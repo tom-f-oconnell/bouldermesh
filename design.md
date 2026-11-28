@@ -280,6 +280,16 @@ from the next best photo that sees it.
   little as other photos cover them. About 0.3-0.6 s a photo on a CPU.
 - **Existing meshes:** "Texture again" (`textureagain.py`) masks text too, so meshes with a kept reconstruction
   are fixed without being made again. Older ones without one get it only when remade.
+- **Mending the mesh it textures.** Texture again rebuilds the mesh TextureMesh colours from its GLB, welding the
+  copies of each vertex OpenMVS split along texture seams. Those copies can be a hair apart (on Spots of Time up to
+  about a tenth of an edge), so welding only exact matches left cracks (11,700 vertices unjoined on Spots of Time,
+  64,000 on Exodia), and where cracks met, faces touching at a single corner; TextureMesh then stopped with
+  std::out_of_range after choosing photos, on Spots of Time, Alphane and Exodia alike (Nov 28). Border vertices
+  within 0.15 of the median edge of each other are now joined, unless that would bring a face's own corners together
+  or leave an edge of more than two faces, and a corner where faces meet only at a point gets a copy for each fan of
+  them. The meshes then come within 0.01% of their original vertex counts, with no such edges or corners, and all
+  three textured as the pipeline had made them. Meshes whose texture is split into several images still aren't
+  replaced: their faces come back ordered by image (NotSame).
 
 ## Where the time goes
 

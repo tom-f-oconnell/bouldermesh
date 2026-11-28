@@ -39,6 +39,38 @@ with tempfile.TemporaryDirectory() as td:
     assert len(V) == 4 and F.shape == (2, 3) and len({tuple(V[i]) for i in F.ravel()}) == 4, (V, F)
     assert (V[F[0]] == np.array(P[:3], "f4")).all() and (V[F[1]] == np.array(P[3:], "f4")).all(), "each face's corners kept in order"
 
+    # mended for TextureMesh: a strip of 2 x 10 squares, its copies of the vertices down x = 5 a hair apart, as in the
+    # GLBs OpenMVS writes, is one surface again; a face's own corners are never joined, however close
+    Q, T = [], []
+    for side, xs in ((0, range(0, 6)), (1, range(5, 11))):
+        base = len(Q)
+        Q += [[x + (1e-5 if side and x == 5 else 0), y, 0] for x in xs for y in range(3)]
+        T += [[base + 3 * i + j, base + 3 * (i + 1) + j, base + 3 * i + j + 1] for i in range(len(xs) - 1) for j in range(2)]
+        T += [[base + 3 * (i + 1) + j, base + 3 * (i + 1) + j + 1, base + 3 * i + j + 1] for i in range(len(xs) - 1) for j in range(2)]
+    tiny = len(Q)
+    Q += [[0, 3, 0], [0.01, 3, 0], [0, 3.01, 0]]      # a face smaller than the stitching distance, on its own
+    T += [[tiny, tiny + 1, tiny + 2]]
+    glb(d / "cracked.glb", Q, T)
+    V, F = textureagain.faces_of(d / "cracked.glb", mend=False)
+    assert len(V) == 39, "unmended, the copies stay apart"
+    V, F = textureagain.faces_of(d / "cracked.glb")
+    assert len(V) == 36 and len(F) == len(T) and len(set(F[-1].tolist())) == 3, (len(V), F[-1])
+    E = np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1)
+    _, n = np.unique(E, axis=0, return_counts=True)
+    assert (n <= 2).all() and (n == 2).sum() == 48, ((n == 2).sum(), "a 10 x 2 grid of squares has 48 inner edges")
+    assert np.allclose(V[F], np.array(Q, "f4")[np.array(T)], atol=1e-4), "faces in their order, where they were"
+    # two faces meeting only at a corner (a bowtie, on which TextureMesh stops): each gets a copy of it
+    glb(d / "bowtie.glb", [[0, 0, 0], [1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0]], [[0, 1, 2], [0, 3, 4]])
+    V, F = textureagain.faces_of(d / "bowtie.glb")
+    assert len(V) == 6 and F[0, 0] != F[1, 0] and (V[F[0, 0]] == V[F[1, 0]]).all(), (V, F)
+    # three faces brought together on one edge by stitching, which TextureMesh can't take either: left apart
+    glb(d / "three.glb", [[0, 0, 0], [0, 1, 0], [1, 0, 0], [1e-5, 0, 0], [0, 1, 0], [-1, 0, 0], [0, 1e-5, 0], [1e-5, 1, 0], [0, 0, 1]],
+        [[0, 1, 2], [3, 4, 5], [6, 7, 8]])
+    V, F = textureagain.faces_of(d / "three.glb")
+    E = np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1)
+    assert np.unique(E, axis=0, return_counts=True)[1].max() <= 2, F
+
+    V, F = textureagain.faces_of(d / "old.glb")
     textureagain.write_ply(d / "mesh.ply", V, F)
     head, body = (d / "mesh.ply").read_bytes().split(b"end_header\n", 1)
     assert b"element vertex 4" in head and b"element face 2" in head and len(body) == 4 * 12 + 2 * 13

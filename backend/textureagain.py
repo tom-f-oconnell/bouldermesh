@@ -39,15 +39,145 @@ class NotSame(RuntimeError):
     """The mesh textured again doesn't have the old one's faces in the same order and places."""
 
 
-def faces_of(glb: Path):
+STITCH = 0.15      # border vertices closer than this share of the median edge are one: see faces_of()
+
+
+def faces_of(glb: Path, mend: bool = True):
     """A GLB's triangles as (welded vertex positions, faces into them), faces in the file's order, vertices split along
-    texture seams joined again."""
+    texture seams joined again.
+
+    With mend, also made fit for TextureMesh, which stops with std::out_of_range on what's left otherwise (Spots of
+    Time, Alphane and Exodia all did, Nov 28): the GLB's copies of a vertex can be a hair apart (up to about a tenth of
+    an edge), leaving cracks, which are stitched (_stitched()), and where faces then meet at a single corner, each fan
+    of them gets a copy of it (_fans_apart()). Faces stay as they were, in the same order.
+    """
     import numpy as np
     j, bufs = meshclean._read_glb(glb)
     P, I, _ = meshclean._geometry(j, bufs)
     P = np.asarray(P, dtype=np.float32)
     uniq, weld = np.unique(P, axis=0, return_inverse=True)
-    return uniq, weld.ravel()[I]
+    V, F = uniq, weld.ravel()[I].astype(np.int64)
+    if mend and len(F):
+        V, F = _fans_apart(*_stitched(V, F))
+    return V, F
+
+
+def _edges(F, nv: int):
+    """Each face's edges as one number each (lower vertex * nv + higher), three a face, in face order."""
+    import numpy as np
+    E = np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1)
+    return E[:, 0] * nv + E[:, 1], E
+
+
+def _stitched(V, F):
+    """Cracks closed: vertices on the border (on an edge of a single face) within STITCH of the median edge of another
+    border vertex are joined, unless that would bring two corners of a face together, and joins that leave an edge of
+    more than two faces are undone. Returns (vertices, faces)."""
+    import numpy as np
+    nv = len(V)
+    key, E = _edges(F, nv)
+    _, inv, count = np.unique(key, return_inverse=True, return_counts=True)
+    border = np.unique(E[count[inv] == 1].ravel())
+    if len(border) < 2:
+        return V, F
+    gap = STITCH * float(np.median(np.linalg.norm(V[F[:, 1]] - V[F[:, 0]], axis=1)))
+    Q = V[border].astype(np.float64)
+    cell = np.floor(Q / gap).astype(np.int64)
+    span = cell.max(0) - cell.min(0) + 3
+    code = lambda c: ((c[:, 0] - cell[:, 0].min() + 1) * span[1] + c[:, 1] - cell[:, 1].min() + 1) * span[2] + c[:, 2] - cell[:, 2].min() + 1  # noqa: E731
+    mine = code(cell)
+    order = np.argsort(mine, kind="stable")
+    sorted_codes = mine[order]
+    pairs = []
+    for dx in (-1, 0, 1):          # the border vertices in the 27 cells round each one
+        for dy in (-1, 0, 1):
+            for dz in (-1, 0, 1):
+                there = code(cell + [dx, dy, dz])
+                lo, hi = np.searchsorted(sorted_codes, there, "left"), np.searchsorted(sorted_codes, there, "right")
+                n = hi - lo
+                a = np.repeat(np.arange(len(Q)), n)
+                b = order[np.repeat(lo, n) + np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n)]
+                keep = a < b
+                pairs.append(np.c_[a[keep], b[keep]])
+    pairs = np.unique(np.vstack(pairs), axis=0)
+    d = np.linalg.norm(Q[pairs[:, 0]] - Q[pairs[:, 1]], axis=1)
+    close = d <= gap
+    pairs = pairs[close][np.argsort(d[close], kind="stable")]       # nearest first
+    on = np.zeros(nv, bool)
+    on[border] = True
+    faces_at: dict[int, set] = {}
+    for f in np.flatnonzero(on[F].any(axis=1)):
+        for v in F[f]:
+            if on[v]:
+                faces_at.setdefault(int(v), set()).add(int(f))
+    parent = np.arange(nv)
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    for i, k in pairs:
+        ra, rb = find(border[i]), find(border[k])
+        if ra == rb or faces_at[ra] & faces_at[rb]:
+            continue
+        lo_, hi_ = min(ra, rb), max(ra, rb)
+        parent[hi_] = lo_
+        faces_at[lo_] = faces_at[lo_] | faces_at.pop(hi_)
+    roots = np.array([find(x) for x in range(nv)])
+    for _ in range(5):              # joins that left an edge of more than two faces, split again
+        key, E = _edges(roots[F], nv)
+        _, inv, count = np.unique(key, return_inverse=True, return_counts=True)
+        bad = np.unique(E[count[inv] > 2].ravel())
+        if not len(bad):
+            break
+        split = np.isin(roots, bad)
+        roots[split] = np.flatnonzero(split)
+    used, new = np.unique(roots, return_inverse=True)
+    return V[used], new.ravel()[F]
+
+
+def _fans_apart(V, F):
+    """A vertex where faces meet only at it (a bowtie: more than two border edges there) given a copy for each fan of
+    faces round it beyond the first. Returns (vertices, faces)."""
+    import numpy as np
+    nv = len(V)
+    key, E = _edges(F, nv)
+    _, inv, count = np.unique(key, return_inverse=True, return_counts=True)
+    odd = np.bincount(E[count[inv] == 1].ravel(), minlength=nv) > 2
+    if not odd.any():
+        return V, F
+    F = F.copy()
+    around: dict[int, list] = {}
+    for f in np.flatnonzero(odd[F].any(axis=1)):
+        for v in F[f]:
+            if odd[v]:
+                around.setdefault(int(v), []).append(int(f))
+    extra = []
+    for v, fs in around.items():
+        fan = {f: f for f in fs}
+
+        def find(x):
+            while fan[x] != x:
+                x = fan[x]
+            return x
+        by_other: dict[int, list] = {}
+        for f in fs:
+            for u in F[f]:
+                if u != v:
+                    by_other.setdefault(int(u), []).append(f)
+        for group in by_other.values():     # faces round v that share another corner are in one fan
+            for g in group[1:]:
+                fan[find(g)] = find(group[0])
+        fans: dict[int, list] = {}
+        for f in fs:
+            fans.setdefault(find(f), []).append(f)
+        for faces in list(fans.values())[1:]:
+            copy = nv + len(extra)
+            extra.append(V[v])
+            for f in faces:
+                F[f][F[f] == v] = copy
+    return np.vstack([V, np.array(extra, V.dtype)]), F
 
 
 def write_ply(path: Path, verts, faces) -> None:
@@ -66,8 +196,8 @@ def write_ply(path: Path, verts, faces) -> None:
 def same_faces(old: Path, new: Path, tol: float = 1e-4) -> str | None:
     """Why new's faces aren't old's, in the same order and places; None if they are."""
     import numpy as np
-    Po, Fo = faces_of(old)
-    Pn, Fn = faces_of(new)
+    Po, Fo = faces_of(old, mend=False)       # where they are in the files, not stitched
+    Pn, Fn = faces_of(new, mend=False)
     if len(Fo) != len(Fn):
         return f"{len(Fn)} faces, where the mesh had {len(Fo)}"
     off = np.abs(Po[Fo] - Pn[Fn]).max() if len(Fo) else 0.0
