@@ -1217,6 +1217,10 @@ No Derivatives, or your own uploads ([license_considerations.md](license_conside
 - *Source photos and video frames*: all; or those free to copy, with only links to the rest, whose copies
   here aren't served; or only those free to copy.
 - *The map opens around a boulder this many km across*: its narrower side, when it opens on a mesh (1 by default).
+- *Meshes of at least this many faces have their textures packed tighter* (2M by default; 0: none): the same pixels on
+  every face in about a quarter less of a phone's graphics memory, done on machines that connect here; the box beside
+  *Texture again* packs any meshes you name. Each mesh's `texrepack.log` says how it went, and its old textures are
+  kept in `texture-before/`.
 - *The "?" tab's Donate button goes to*: an `https://` address of yours for donations (`DONATE_URL` in `.env` starts it);
   while it's empty, the tab has no button.
 
@@ -1267,8 +1271,8 @@ machine. *Run more on* adds up to that many machines (2 by default):
 - **Machines that connect here for work**: for any this server can't reach, such as one behind a lab's firewall. On the
   machine, which needs Python 3.9, Docker you may use, and NVIDIA's container toolkit for the GPU, run the commands
   below. One without an NVIDIA GPU only filters harvests' photos and finds beta (`--tasks`, which also picks what one
-  with a GPU takes), in a slim CPU image (1.9 GB, for x86-64 and ARM64), needing about 4 GB of memory free; meshing on a CPU alone would take
-  hours a climb. Filtering and beta go only to approved machines, as what filtering keeps is what's meshed, and beta is shown to all.
+  with a GPU takes), and on x86-64 packs big meshes' textures tighter, in a slim CPU image (1.9 GB, for x86-64 and
+  ARM64), needing about 4 GB of memory free; meshing on a CPU alone would take hours a climb. Filtering and beta go only to approved machines, as what filtering keeps is what's meshed, and beta is shown to all.
 
       curl -O https://<site>/worker/bouldermesh_worker.py      # or worker/bouldermesh_worker.py in this repository
       python3 bouldermesh_worker.py --setup                    # Debian or Ubuntu: Docker and NVIDIA's toolkit, if missing
@@ -1752,6 +1756,8 @@ gets every optional check; the tests also pass without them.
     python3 tests/test_meshclean.py   # offline: finding and hiding stray pieces on small GLBs, cuts and areas, undo, the cleaned download
     python3 tests/test_glbpack.py     # offline: packed and simplified copies for the viewer, and their cleanups (needs node or deno)
     ./venv/bin/python tests/test_texrepack.py   # offline: textures packed tighter with their pixels unchanged (needs xatlas)
+    ./venv/bin/python tests/test_repack_jobs.py  # offline: which meshes are packed, on a stub machine, and put in place
+    python3 tests/test_texture_sizes.py          # offline: the list's texture pixels, square or packed tighter
     python3 tests/test_worker_setup.py # offline: the worker's --setup, Docker check and offer to start by itself, on machines described
     python3 tests/test_heading.py     # offline: which way a mesh faces, from photos' compasses and Mountain Project's text, and which wins
     python3 tests/test_terrain.py     # offline: elevation squares, with stand-ins for USGS's and IGN's services

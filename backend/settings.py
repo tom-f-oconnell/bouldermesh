@@ -54,6 +54,9 @@ DEFAULTS = {
     # the viewer opens a mesh with at least twice as many faces as a simplified copy of about this many first, then the
     # rest (glbpack.py): 150,000 is about 1 MB, and on Caveman looks the same at a phone's size; 0: no previews
     "viewer.preview_faces": 150_000,
+    # each new mesh made here with at least this many faces has its textures packed tighter (texrepack.py), on machines
+    # that connect here: about a quarter less of a phone's graphics memory on the biggest; 0: none
+    "viewer.repack_faces": 2_000_000,
     "youtube.via": "volunteers_when_refused",   # here | volunteers_when_refused | volunteers (never here: a cloud server)
     "youtube.wide_retry": True,    # a climb's search that finds nothing of it is followed by one without its area's name
     "youtube.research": False,     # every climb searched by an older youtube.SEARCH_METHOD is searched again, at low priority
@@ -139,7 +142,7 @@ CHOICES = {"compute.provider": ("none", "ssh", "aws", "pull"), "site.textures": 
            "site.sources": ("all", "link", "permitted"), "youtube.via": ("here", "volunteers_when_refused", "volunteers"),
            "volunteers.yt_dlp": ("nightly", "stable"),
            "areas.meshes": ("boulders", "climbs"), "mesh.mapper": ("global", "incremental"), "relevance.matcher": ("brute", "flann"), "leaderboard.names": ("new", "all", "none")}
-LIMITS = {"users.quota_mb": (0, 1_000_000), "site.map_km": (0.05, 2000), "boulders.placed_percent": (0, 100), "beta.parallel": (1, 16), "viewer.preview_faces": (0, 5_000_000), "storage.cap_gb": (0, 100000), "storage.warn_percent": (0, 50), "storage.warn_gb": (0, 100000), "storage.offload_percent": (0, 100), "storage.stopped_days": (0, 365), "compute.local_workers": (0, 4), "compute.processing_cores": (1, os.cpu_count() or 1), "compute.remote_workers": (0, 16), "compute.idle_minutes": (1, 240),
+LIMITS = {"users.quota_mb": (0, 1_000_000), "site.map_km": (0.05, 2000), "boulders.placed_percent": (0, 100), "beta.parallel": (1, 16), "viewer.preview_faces": (0, 5_000_000), "viewer.repack_faces": (0, 100_000_000), "storage.cap_gb": (0, 100000), "storage.warn_percent": (0, 50), "storage.warn_gb": (0, 100000), "storage.offload_percent": (0, 100), "storage.stopped_days": (0, 365), "compute.local_workers": (0, 4), "compute.processing_cores": (1, os.cpu_count() or 1), "compute.remote_workers": (0, 16), "compute.idle_minutes": (1, 240),
           "compute.aws.volume_gb": (30, 2000), "volunteers.per_hour": (1, 15), "volunteers.per_day": (1, 200),
           "volunteers.provisional_per_hour": (1, 15), "volunteers.provisional_per_day": (1, 200),
           "volunteers.check_new": (0, 1), "volunteers.check_trusted": (0, 1),

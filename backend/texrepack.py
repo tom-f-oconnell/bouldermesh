@@ -17,12 +17,14 @@ more: on Spots of Time, Alphane and Exodia (Nov 28) texture memory came to 65-74
     python3 backend/texrepack.py <mesh.glb> <out dir> [--fast]
 
 writes <out dir>/mesh.glb, its textures (those packed again as <name>-tight.png, the others as they were) and
-texrepack.json, what was done.
+texrepack.json, what was done. On the site, machines that connect to it do this (remote_job.py --task repack) for meshes
+of at least viewer.repack_faces faces, and install() puts what they made in place of the mesh's own.
 """
 from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import shutil
 import struct
 import sys
@@ -37,10 +39,111 @@ MAX_SIDE = 4096         # pipeline.MAX_TEXTURE: what phones take, and the larges
 BLEED = 0.02            # the share of a texture's corners whose colour may change by over 10 (of 255) with a 1-pixel border:
                         # Spots of Time's first texture (0.95%) rendered the same close up; Exodia's (2.6%) gets 2
 SUFFIX = "-tight"       # new images get new names: textures are cached a day under their own, without the mesh's version
+VERSION = 1             # how textures are packed, in the record beside a mesh packed (RECORD)
+RECORD = "texrepack.json"
 
 
 def available() -> bool:
     return all(importlib.util.find_spec(m) is not None for m in ("xatlas", "numpy", "PIL"))
+
+
+def header(glb: Path) -> dict:
+    """A GLB's JSON, read alone (not its data)."""
+    with open(glb, "rb") as f:
+        head = f.read(20)
+        if len(head) < 20 or head[:4] != b"glTF":
+            raise ValueError(f"{glb.name} isn't a GLB")
+        n, kind = struct.unpack("<II", head[12:20])
+        if kind != 0x4E4F534A:
+            raise ValueError(f"{glb.name} doesn't start with its JSON")
+        return json.loads(f.read(n))
+
+
+def faces_in(glb: Path) -> int:
+    """How many faces a GLB's triangles have, from its JSON."""
+    j = header(glb)
+    return sum(j["accessors"][p["indices"]]["count"] // 3 for m in j.get("meshes", []) for p in m.get("primitives", [])
+               if "indices" in p and p.get("mode", 4) == 4)
+
+
+def images_of(glb: Path) -> list[str]:
+    return [i["uri"] for i in header(glb).get("images", []) if i.get("uri")]
+
+
+def stamp(glb: Path) -> list[int]:
+    s = glb.stat()
+    return [s.st_size, s.st_mtime_ns]
+
+
+def packed(mesh_dir: Path) -> dict | None:
+    """Whether a mesh's textures have been packed tighter: install()'s record, if it's for its mesh.glb as it is now
+    (texturing it again replaces that), or, for a mesh packed by hand before that record was kept (the 32 biggest, on
+    Nov 28), its images being packed ones."""
+    glb = mesh_dir / "mesh.glb"
+    try:
+        rec = json.loads((mesh_dir / RECORD).read_text())
+        if rec.get("mesh") == stamp(glb):
+            return rec
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        return {"by_hand": True} if any(Path(u).stem.endswith(SUFFIX) for u in images_of(glb)) else None
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def _shapes(glb: Path) -> list[tuple]:
+    """Each primitive's count of positions and of indices, in order: what repacking mustn't change."""
+    j = header(glb)
+    return [(j["accessors"][p["attributes"]["POSITION"]]["count"], j["accessors"][p["indices"]]["count"] if "indices" in p else None)
+            for m in j.get("meshes", []) for p in m.get("primitives", [])]
+
+
+def install(mesh_dir: Path, out: Path, log: Log) -> dict:
+    """Put a mesh's textures packed tighter (repack()'s out/: its mesh.glb, the textures it packed again and its
+    record) in place of the mesh's own, as texturing again does: the old mesh.glb and the textures replaced kept in
+    texture-before/ (the last ones only), the replaced ones' JPEG copies dropped, mesh.glb last. A mesh none of whose
+    textures came out smaller is left as it was. Either way its record goes beside it (packed()), which it returns.
+
+    Raises:
+        RuntimeError: what came back isn't the same shape, or a texture is missing (nothing is changed then).
+    """
+    rec = json.loads((out / RECORD).read_text())
+    glb, new = mesh_dir / "mesh.glb", out / "mesh.glb"
+    if any(not t.get("kept") for t in rec.get("textures", [])):
+        if _shapes(new) != _shapes(glb):
+            raise RuntimeError("what came back hasn't the mesh's own primitives, positions and faces")
+        uris = images_of(new)
+        fresh = [u for u in uris if Path(u).stem.endswith(SUFFIX) and not (mesh_dir / u).exists()]
+        missing = [u for u in uris if not (out / u if u in fresh else mesh_dir / u).is_file()]
+        if missing:
+            raise RuntimeError(f"textures missing: {', '.join(missing)}")
+        replaced = sorted(set(images_of(glb)) - set(uris))
+        before = mesh_dir / "texture-before"
+        if before.exists():
+            shutil.rmtree(before)
+        before.mkdir()
+        shutil.copy2(glb, before / "mesh.glb")
+        for u in fresh:
+            shutil.copyfile(out / u, mesh_dir / u)
+        tmp = mesh_dir / "mesh.glb.new"
+        shutil.copyfile(new, tmp)
+        tmp.replace(glb)
+        for u in replaced:      # kept in texture-before/; their JPEG copies (server.shrink_texture()) dropped
+            if (mesh_dir / u).is_file():
+                (mesh_dir / u).replace(before / u)
+            copy = re.compile(re.escape(Path(u).stem) + r"-\d+\.jpg")
+            for c in (mesh_dir / "smaller").iterdir() if (mesh_dir / "smaller").is_dir() else []:
+                if copy.fullmatch(c.name):
+                    c.unlink()
+        (before / "info.json").write_text(json.dumps({"why": "textures packed tighter (texrepack.py)", "at": time.time(),
+                                                      "replaced": replaced}))
+        log(f"textures packed tighter: {len(replaced)} replaced, to {rec['share']:.0%} of their pixels; the old ones kept in texture-before/")
+    else:
+        log("none of its textures came out smaller packed again: left as they were")
+    rec.update(version=VERSION, mesh=stamp(glb), installed=time.time())
+    (mesh_dir / RECORD).write_text(json.dumps(rec, indent=1))
+    return rec
 
 
 def _footprint(old, I, patch, w: int, h: int):

@@ -547,6 +547,17 @@ Texture memory, as the viewer reckons it, on three of the biggest meshes (Nov 28
   laying out the surface afresh, colours resampled) reached 58% at one sharpness per image, visibly softer, as faces'
   texture sharpness varies several times over; at each patch's own sharpness 63%, close to the slow repack's 65%,
   lossily and in 45 minutes of xatlas for Spots of Time alone.
+- **Where and for which.** The 32 meshes of 2M faces or more were packed by hand on hal (Nov 28: 9.5 GB of PNGs to
+  6.5, 21 of 112 images kept as they were, 4.4 hours of CPU, Exodia the longest at 29 minutes and 2 GB). Since then a
+  new mesh made here with at least `viewer.repack_faces` faces (2M by default) is packed on a machine that connects
+  here (`remote_job.py --task repack`, worker script 34 on), slow placement, after meshing and anything else waiting;
+  so is one textured again, and at startup any current mesh that big not packed yet. The admin page sets the size (a
+  change queues those it newly covers) and packs any meshes named. Machines with a GPU take it, as do x86-64 ones
+  without (the ARM64 image has no xatlas: there's no wheel of it). What comes back is put in place as texturing again
+  does (`texrepack.install()`): the old mesh and the textures replaced kept in `texture-before/` (68 meshes' took 4.8
+  GB on the server, Nov 28), the replaced ones' JPEG copies dropped, and `texrepack.json` beside the mesh for its
+  mesh.glb as it is, so texturing it again makes it due again. A mesh whose textures failed isn't tried again by
+  itself until its mesh.glb changes. Nothing about which photos are meshed or placed changes.
 
 ## Placing meshes together (`backend/heading.py`, the viewer's Nearby)
 

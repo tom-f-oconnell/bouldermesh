@@ -88,6 +88,7 @@ import policy  # noqa: E402
 import provenance  # noqa: E402
 import retexture  # noqa: E402
 import textureagain  # noqa: E402
+import texrepack  # noqa: E402
 import texturecheck  # noqa: E402
 import settings as settings_mod  # noqa: E402
 import pipeline  # noqa: E402
@@ -5894,6 +5895,7 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
         current = before if worse else mid
         clean_mesh(mid, log)
         queue_pack(mid, urgent=True)
+        maybe_repack(mid)
         record_sources(mid, pid, log)
         if proj["kind"] == "boulder" and not worse:
             place_climbs(mid, pid, log)
@@ -10329,6 +10331,181 @@ def run_scenery(pid: str) -> bool:
     return False
 
 
+# ---- a mesh's textures packed tighter (texrepack.py), on machines that connect here (never on this server) ----------
+REPACK_SCRIPT = 34      # the oldest machines' script that packs them (remote_job.py --task repack)
+REPACK_WAIT = 1800      # seconds before trying again, when no machine could take it
+REPACK_AT_ONCE = 2      # meshes handed to machines at a time
+_repacks: "queue.Queue[str]" = queue.Queue()
+_repack_busy: set[str] = set()
+_repack_failed: dict[str, list] = {}    # mesh: its mesh.glb's stamp when packing it failed, not tried again by itself until it changes
+# each mesh asked to be packed since the server started: {mid, name, status (queued, waiting for a machine, running, done,
+# failed), frac, why, queued, started, finished, error, share}, for the admin page
+_repack_state: dict[str, dict] = {}
+_repack_sizes: dict[str, tuple] = {}    # mesh: (its files' stamps, faces, packed), so each GLB's header is read once
+
+
+def repack_info(mid: str) -> tuple[int, bool, list] | None:
+    """A mesh's faces, whether its textures are packed tighter already (texrepack.packed()), and its mesh.glb's stamp;
+    None if it has no GLB, or it can't be read."""
+    glb, rec = MESHES / mid / "mesh.glb", MESHES / mid / texrepack.RECORD
+    try:
+        stamp = texrepack.stamp(glb)
+        key = (stamp, rec.stat().st_mtime_ns if rec.exists() else None)
+        got = _repack_sizes.get(mid)
+        if not got or got[0] != key:
+            got = _repack_sizes[mid] = (key, texrepack.faces_in(glb), texrepack.packed(MESHES / mid) is not None)
+        return got[1], got[2], stamp
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def repack_candidates(least: int) -> tuple[list[str], int]:
+    """The current meshes made here with at least `least` faces whose textures aren't packed tighter yet, nor being,
+    nor failed to be as they are, biggest first; and how many of them are packed."""
+    todo, done = [], 0
+    for m in q("SELECT id FROM meshes WHERE replaced_by IS NULL AND source LIKE 'project:%'"):
+        got = repack_info(m["id"])
+        if not got or got[0] < least:
+            continue
+        if got[1]:
+            done += 1
+        elif m["id"] not in _repack_busy and _repack_failed.get(m["id"]) != got[2]:
+            todo.append((got[0], m["id"]))
+    return [mid for _, mid in sorted(todo, reverse=True)], done
+
+
+def queue_repack(mid: str, why: str) -> bool:
+    """Queue a mesh's textures to be packed tighter, unless they're being; whether it was queued."""
+    if mid in _repack_busy:
+        return False
+    _repack_busy.add(mid)
+    name = (q("SELECT name FROM meshes WHERE id=?", mid, one=True) or {}).get("name")
+    _repack_state[mid] = {"mid": mid, "name": name, "status": "queued", "frac": 0.0, "why": why, "queued": time.time(),
+                          "started": None, "finished": None, "error": None}
+    _repacks.put(mid)
+    return True
+
+
+def maybe_repack(mid: str) -> None:
+    """Queue a mesh made here (or textured again) to have its textures packed tighter, if it has viewer.repack_faces
+    faces or more."""
+    least = settings().get("viewer.repack_faces")
+    got = repack_info(mid) if least else None
+    if got and got[0] >= least and not got[1]:
+        queue_repack(mid, f"{got[0]:,} faces")
+
+
+def repack_existing() -> None:
+    """At startup: queue the current meshes of viewer.repack_faces faces or more not packed yet (as the admin page's
+    look does, whenever it's open)."""
+    time.sleep(120)
+    least = settings().get("viewer.repack_faces")
+    for mid in repack_candidates(least)[0] if least else []:
+        queue_repack(mid, f"at least {least:,} faces")
+
+
+def repack_worker() -> None:
+    """Packs meshes' textures tighter, REPACK_AT_ONCE threads of it, on machines that connect here, trying again later
+    when none can take it."""
+    while True:
+        mid = _repacks.get()
+        try:
+            again = run_repack(mid)
+        except Exception as e:      # never let the thread die
+            print(f"{mid}: packing its textures: {type(e).__name__}: {e}", flush=True)
+            again = False
+        if again:
+            threading.Timer(REPACK_WAIT, lambda mid=mid: _repacks.put(mid)).start()
+        else:
+            _repack_busy.discard(mid)
+
+
+class _RepackProgress:
+    """A machine's progress packing a mesh's textures (remote_job.py's "repack"), to its row on the admin page."""
+
+    def __init__(self, st: dict):
+        self.st = st
+
+    def update(self, key: str, frac: float = 0.0, detail=None) -> None:
+        if key == "repack":
+            self.st.update(status="running", frac=round(min(max(frac, 0.0), 1.0), 3), started=self.st.get("started") or time.time())
+
+
+def run_repack(mid: str) -> bool:
+    """Pack a mesh's textures tighter on a machine that connects here (remote_job.py --task repack, with xatlas's slow
+    placement) and put them in place of its own (texrepack.install()); its JPEG and packed copies follow, as its file
+    changed. Said in texrepack.log beside it. Returns whether to try again later (no machine could take it)."""
+    mesh_dir, glb = MESHES / mid, MESHES / mid / "mesh.glb"
+    st = _repack_state.setdefault(mid, {"mid": mid, "queued": time.time()})
+
+    def log(line: str) -> None:
+        with open(mesh_dir / "texrepack.log", "a") as f:
+            f.write(line.rstrip() + "\n")
+    try:
+        if not glb.is_file():
+            raise RuntimeError("it has no mesh.glb")
+        if texrepack.packed(mesh_dir):
+            st.update(status="done", frac=1.0, error=None, finished=time.time())
+            return False
+        stamp = texrepack.stamp(glb)
+        files = {"mesh/mesh.glb": glb, **{f"mesh/{u}": mesh_dir / u for u in texrepack.images_of(glb) if (mesh_dir / u).is_file()}}
+        args = {"slow": True, "mesh": stamp}
+        st.update(status="waiting for a machine", error=None)
+        log(f"-- {time.strftime('%Y-%m-%d %H:%M')}: packing its textures tighter, on a machine")
+        try:
+            with pullwork.priority(pullwork.PRIO_BACKFILL):     # after meshing
+                _, back = MACHINES.task("repack", files, args, f"textures: {mid}", log, tracker=_RepackProgress(st), version=REPACK_SCRIPT,
+                                        same=machine_identity("repack", files, args, texrepack.VERSION))
+        except compute.ComputeUnavailable as e:
+            log(f"waiting for a machine: {e}")
+            st.update(status="queued", error=f"no machine took it yet: {e}")
+            return True
+        try:
+            if texrepack.stamp(glb) != stamp:
+                raise RuntimeError("its mesh changed while its textures were packed (textured again?), so what came back wasn't used")
+            rec = texrepack.install(mesh_dir, back / "out", log)
+        finally:
+            shutil.rmtree(back, ignore_errors=True)
+        queue_pack(mid)
+        _repack_failed.pop(mid, None)
+        st.update(status="done", frac=1.0, share=rec.get("share"), finished=time.time())
+    except Exception as e:  # noqa: BLE001 - said in its log, and the mesh left as it was
+        log(f"FAILED: {type(e).__name__}: {e}")
+        st.update(status="failed", error=f"{type(e).__name__}: {e}", finished=time.time())
+        try:
+            _repack_failed[mid] = texrepack.stamp(glb)
+        except OSError:
+            pass
+    return False
+
+
+def repack_progress() -> dict:
+    """For the admin page: of the current meshes made here with at least viewer.repack_faces faces, how many have their
+    textures packed tighter and how many are still to be (any not queued are queued now, as for the viewer's copies),
+    and the meshes asked to be lately, newest first."""
+    least = settings().get("viewer.repack_faces")
+    todo, done = repack_candidates(least) if least else ([], 0)
+    for mid in todo:
+        queue_repack(mid, f"at least {least:,} faces")
+    rows = sorted(_repack_state.values(), key=lambda r: -(r.get("queued") or 0))
+    return {"faces": least, "packed": done, "busy": len(_repack_busy), "failed": len(_repack_failed),
+            "machines": MACHINES.connected(), "recent": rows[:30]}
+
+
+def admin_repack(body: dict) -> dict:
+    """Queue meshes to have their textures packed tighter (run_repack()), whatever their size: {"ids": "<mesh ids,
+    space or comma separated>"}."""
+    ids = [i for i in re.split(r"[\s,]+", str(body.get("ids") or "")) if i]
+    bad = [i for i in ids if not re.fullmatch(r"[0-9a-f]{12}", i) or not (MESHES / i / "mesh.glb").is_file()]
+    if not ids or bad:
+        raise ValueError(f"no mesh with a GLB: {', '.join(bad)}" if bad else "give the ids of the meshes to pack")
+    n = 0
+    for mid in dict.fromkeys(ids):
+        _repack_failed.pop(mid, None)
+        n += queue_repack(mid, "asked for")
+    return {"result": f"queued {n} mesh(es) to have their textures packed tighter: each one's texrepack.log says how it went"}
+
+
 def scene_free(mid: str) -> bool:
     """Whether a mesh's scene (its splat and panorama) is made only from photos taken with an app of ours (fitted from
     a capture's scenery), and so shown whatever the site's texture setting."""
@@ -10749,6 +10926,7 @@ def run_texture_again(mid: str) -> None:
             meshinputs.save(mesh_dir, {**rec, "texture": json.loads((work / textureagain.TEXTURE_FILE).read_text())})
             tiers_changed()
         queue_pack(mid)
+        maybe_repack(mid)
         try:        # checked again at once, so that it leaves the admin page's list of black-patched ones
             got = texturecheck.check(mesh_dir)
             if got:
@@ -13565,14 +13743,14 @@ ANDROID_RELEASE = "https://github.com/tom-f-oconnell/bouldermesh/releases/downlo
 
 
 JOB_KINDS = {"reconstruct": "meshing", "beta": "finding beta for", "scale": "finding the size of", "filter": "filtering photos of",
-             "splat": "fitting the scenery of"}
+             "splat": "fitting the scenery of", "repack": "packing the textures of"}
 
 
 def describe_job(task: str, label: str) -> dict:
     """What a machine's job is, for its log: {what: "meshing Dino's Egg (boulder)", url: the mesh's page, where it has
-    one}, from its label (a project's id; "beta: <mesh>", "size: <mesh>", "scenery: <mesh>"; "filter: <name>")."""
+    one}, from its label (a project's id; "beta: <mesh>", "size: <mesh>", "scenery: <mesh>", "textures: <mesh>"; "filter: <name>")."""
     kind, base = JOB_KINDS.get(task, task), SITE_URL.rstrip("/") if SITE_URL else ""
-    m = re.fullmatch(r"(?:beta|size|scenery): ([0-9a-f]{12})", label or "")
+    m = re.fullmatch(r"(?:beta|size|scenery|textures): ([0-9a-f]{12})", label or "")
     if m:
         row = q("SELECT name FROM meshes WHERE id=?", m[1], one=True)
         return {"what": f"{kind} {row['name'] if row else m[1]}", "url": f"{base}/m/{m[1]}" if base and row else None}
@@ -13585,7 +13763,7 @@ def describe_job(task: str, label: str) -> dict:
 
 def machine_work() -> dict[str, list]:
     """What machines are doing or waiting to do for each project, by its id: [{task, what, state, machine, minutes}] for
-    its meshing, its harvest's filtering, and finding its mesh's beta, size or scenery, so that the projects tab shows a
+    its meshing, its harvest's filtering, and finding its mesh's beta, size or scenery or packing its textures, so that the projects tab shows a
     project being worked on as such even when its own status isn't running (a finished mesh's size, say)."""
     out: dict[str, list] = {}
     try:
@@ -13596,7 +13774,7 @@ def machine_work() -> dict[str, list]:
     by_name = None
     for j in jobs:
         label = j.get("project") or ""
-        m = re.fullmatch(r"(?:beta|size|scenery): ([0-9a-f]{12})", label)
+        m = re.fullmatch(r"(?:beta|size|scenery|textures): ([0-9a-f]{12})", label)
         pid = by_mesh.get(m[1]) if m else label if re.fullmatch(r"[0-9a-f]{12}", label) else None
         if pid is None and label.startswith("filter: "):
             if by_name is None:
@@ -17268,7 +17446,7 @@ def admin_state() -> dict:
             "notify": NOTIFIER.state(), "pairing": pairing_state(), "feedback": feedback_mod.recent(FEEDBACK), "mesh_list": mesh_list_stats(),
             "usage": {**_usage, "cap": data_cap() or None, "full": full(), **room_left()}, "timings": timings_summary(),
             "stops": [dict(r) for r in q("SELECT at, kind, id, name, was FROM job_stops ORDER BY at DESC LIMIT 30")],
-            "texture_again": texture_again_state(), "black_textures": black_textures(),
+            "texture_again": texture_again_state(), "black_textures": black_textures(), "repack": repack_progress(),
             "packing": pack_progress(), "skyline": skyline_progress(), "rest_waiting": len(rest_waiting()), "youtube_research": research_status(), "untied_meshes": len(untied_meshes()), "old_meshes": old_mesh_report(), "abtests": abtests_state(), "video_holds": q("SELECT what, since, coming, notified FROM video_holds ORDER BY since"), "tiers": {k: v for k, v in mesh_tiers().items() if k != "ids"} | {"texture_ids": mesh_tiers()["ids"]["texture"], "collapsed_scan": dict(_collapsed_scan), "records": dict(_records_state)}, "boulder_shares": boulder_shares(), "cpu_count": len(os.sched_getaffinity(os.getpid())) if hasattr(os, "sched_getaffinity") else os.cpu_count(),
             "offload": offload_mod.state(DATA, q), "backup": backup_state(),
             "manifest": {**manifest_state(), "quiet": manifest_quiet(), "hours": MANIFEST_HOURS}, "lost_blocks": lost_blocks()}
@@ -17892,6 +18070,9 @@ def main() -> None:
     threading.Thread(target=contribution_pump, daemon=True).start()
     threading.Thread(target=site_health_loop, daemon=True).start()
     threading.Thread(target=scenery_worker, daemon=True).start()
+    for i in range(REPACK_AT_ONCE):
+        threading.Thread(target=repack_worker, daemon=True, name=f"repack-{i}").start()
+    threading.Thread(target=repack_existing, daemon=True, name="repack-existing").start()
     threading.Thread(target=reap_machines, daemon=True).start()
     threading.Thread(target=clean_existing_meshes, daemon=True).start()
     threading.Thread(target=orient_existing_meshes, daemon=True).start()
@@ -17950,7 +18131,7 @@ def main() -> None:
                          "open to anyone who can reach this port; set EDIT_TOKEN, or READ_ONLY=1, before exposing it"), flush=True)
     in_docker = Path("/.dockerenv").exists()
     admin_mod.start(admin_mod.Context(settings(), admin_state, apply_settings,
-                                      {"test": admin_test, "end-nodes": admin_end_nodes, "retexture": admin_retexture, "rejected-check": rejected_check, "backup-now": admin_backup_now, "texture-again": admin_texture_again, "rest": admin_rest,
+                                      {"test": admin_test, "end-nodes": admin_end_nodes, "retexture": admin_retexture, "rejected-check": rejected_check, "backup-now": admin_backup_now, "texture-again": admin_texture_again, "repack": admin_repack, "rest": admin_rest,
                                        "remesh-untied": admin_remesh_untied, "inputs-check": admin_inputs_check,
                                        "old-decide": admin_old_decide, "lost-decide": admin_lost_decide, "remake-tier": admin_remake_tier, "frames-check": admin_frames_check, "asks": admin_asks, "ask-set": admin_ask_set, "channels": admin_channels, "channel-set": admin_channel_set, "abtest": admin_abtest,
                                        "volunteer-add": admin_volunteer_add, "volunteer-revoke": admin_volunteer_revoke,

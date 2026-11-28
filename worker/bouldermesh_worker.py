@@ -25,6 +25,7 @@ for climbs and held back), and says once an hour how the hour went.
 
 A machine without an NVIDIA GPU only filters harvests' photos and finds beta by default (--tasks), which need no GPU, a
 few GB of memory and disk, and a slim CPU image (1.9 GB, for x86-64 and ARM64): meshing on a CPU alone takes hours a climb.
+On x86-64 it packs big meshes' textures tighter too, which takes one core for up to half an hour, and 2 GB of memory.
 Nor does one whose GPU has less memory in all than any job needs (3.9 GB); one with less than meshing needs (7.4 GB) takes
 the rest.
 
@@ -114,20 +115,24 @@ from pathlib import Path
 # 31: sends an A/B test's results even if it exits non-zero after them (not what lost them: compute.follow() didn't
 #     take their result line as one)
 # 32: with memory short for a climb (NEED_RAM_GB, now 12), takes filtering, beta and size jobs still (LIGHT_TASKS)
-VERSION = 33
+# 34: packs a mesh's textures tighter (remote_job.py --task repack), on the CPU, with a GPU or (on x86-64) without
+VERSION = 34
 SCRIPT_PATH = "/worker/bouldermesh_worker.py"     # where the server serves it
 AGENT = "bouldermesh-worker"
-TASKS = ("reconstruct", "beta", "scale", "filter", "splat", "abtest")    # remote_job.py's: meshing a climb, finding its beta, finding
-                                                    # its size, filtering a harvest's photos, fitting a capture's scenery,
-                                                    # meshing photos with two COLMAPs to compare them
+TASKS = ("reconstruct", "beta", "scale", "filter", "splat", "abtest", "repack")    # remote_job.py's: meshing a climb, finding
+                                                    # its beta, finding its size, filtering a harvest's photos, fitting a
+                                                    # capture's scenery, meshing photos with two COLMAPs to compare them,
+                                                    # packing a mesh's textures tighter
 # the least GPU memory the server reckons each kind of job may need (pullwork.gpu_need_mb(task, 0)), in MB: a GPU with
 # less than that in all is never given one, so it doesn't take it; with less than any, it works on the CPU instead
-GPU_LEAST_MB = {"reconstruct": 7600, "beta": 4000, "scale": 4000, "filter": 4000, "splat": 8000, "abtest": 7600}
-SMALL_GPU_MB = min(GPU_LEAST_MB.values())
+GPU_LEAST_MB = {"reconstruct": 7600, "beta": 4000, "scale": 4000, "filter": 4000, "splat": 8000, "abtest": 7600, "repack": 0}
+SMALL_GPU_MB = min(v for v in GPU_LEAST_MB.values() if v)
 GPU_LEAST_CAP = {"splat": 7.5}     # the oldest GPUs each kind of job runs on (CUDA compute capability): gsplat is built
                                     # for 7.5 on (the Dockerfile's TORCH_CUDA_ARCH_LIST), so not a GTX 1080's 6.1
 BOOT_GRACE = 300            # seconds after the computer starts in which a GPU's driver that doesn't answer yet is waited for
-CPU_TASKS = ("filter", "beta")     # what a machine without a GPU takes, unless --tasks says otherwise
+# what a machine without a GPU takes, unless --tasks says otherwise: packing textures needs xatlas, which the ARM64 image
+# hasn't (no wheel of it for ARM64)
+CPU_TASKS = ("filter", "beta") + (("repack",) if platform.machine().lower() in ("x86_64", "amd64") else ())
 INPUTS = ("photos", "masks", "mesh", "videos", "more", "scenery", "cache.sqlite", "task.json", "kept")   # what a job's folder may hold
 SEND_EVERY = 5              # seconds between reports of a job's log, which also tell the server it's alive
 AWAY_MAX = 3600             # seconds a job carries on with the server out of reach (as it restarts) before it's given up
@@ -152,7 +157,7 @@ BUSY_GPU_UTIL = 50          # others' GPU use (%), as a median, over which it ta
 # free can take, the rest of a climb stayed under 12 GB in all but 3 of 489 (Nov 24)
 NEED_RAM_GB = float(os.environ.get("BOULDERMESH_NEED_RAM_GB", "12"))
 LIGHT_RAM_GB = 4            # and without meshing: filtering's CLIP model and its matching
-LIGHT_TASKS = ("filter", "beta", "scale")   # what it still takes while memory is short for a climb (memory_short())
+LIGHT_TASKS = ("filter", "beta", "scale", "repack")   # what it still takes while memory is short for a climb (memory_short())
 LIGHT_GB = 2.0              # room for a job's folder and CLIP's weights, without meshing
 # seconds between GPU samples, over which others' use makes it hold back, and over which it must be quiet again to stop
 GPU_EVERY, BUSY_WINDOW, QUIET_WINDOW = (float(x) for x in os.environ.get("BOULDERMESH_GPU_WINDOWS", "5,180,300").split(","))

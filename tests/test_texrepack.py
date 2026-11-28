@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import json
 import pathlib
+import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 
@@ -142,4 +144,63 @@ with tempfile.TemporaryDirectory() as td:
         packed = glbpack.pack(out / "mesh.glb", lambda line: None, preview_faces=0)
         assert packed["full"]["faces"] == len(I0), packed
         print("packed for viewing OK")
+
+    # on a machine (remote_job.py --task repack): mesh/ in; out/ the new mesh.glb, the texture packed again and the
+    # record, not the texture kept as it was (the server has it)
+    job = d / "job"
+    (job / "mesh").mkdir(parents=True)
+    for f in ("mesh.glb", "tex_0.png", "tex_1.png"):
+        shutil.copy(d / f, job / "mesh" / f)
+    (job / "task.json").write_text(json.dumps({"slow": False}))
+    r = subprocess.run([sys.executable, str(ROOT / "backend" / "remote_job.py"), str(job), "--task", "repack"], capture_output=True,
+                       text=True, timeout=600)
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+    assert sorted(f.name for f in (job / "out").iterdir()) == ["mesh.glb", "tex_0-tight.png", "texrepack.json"], list((job / "out").iterdir())
+    assert "@@progress repack 1.0000" in r.stdout and '@@result {"mesh": "", "files": ["mesh.glb", "tex_0-tight.png", "texrepack.json"]' in r.stdout, r.stdout
+    print("on a machine OK")
+
+    # put in place (texrepack.install()): the old mesh and the texture replaced kept in texture-before/, that texture's
+    # JPEG copies dropped (not the new one's, made since), and the record beside it, for the mesh.glb as it is now
+    site = d / "site"
+    (site / "smaller").mkdir(parents=True)
+    for f in ("mesh.glb", "tex_0.png", "tex_1.png"):
+        shutil.copy(d / f, site / f)
+    for n in ("tex_0-2048.jpg", "tex_0-4096.jpg", "tex_1-2048.jpg", "tex_0-tight-2048.jpg"):
+        (site / "smaller" / n).write_bytes(b"jpeg")
+    assert texrepack.packed(site) is None and texrepack.faces_in(site / "mesh.glb") == len(I0)
+    said = []
+    rec = texrepack.install(site, job / "out", said.append)
+    assert texrepack.packed(site) == json.loads(json.dumps(rec)) and rec["mesh"] == texrepack.stamp(site / "mesh.glb"), rec
+    assert texrepack.images_of(site / "mesh.glb") == ["tex_0-tight.png", "tex_1.png"] and "1 replaced" in said[0], said
+    assert (site / "mesh.glb").read_bytes() == (job / "out" / "mesh.glb").read_bytes()
+    assert (site / "tex_0-tight.png").exists() and not (site / "tex_0.png").exists()
+    assert sorted(f.name for f in (site / "texture-before").iterdir()) == ["info.json", "mesh.glb", "tex_0.png"]
+    assert (site / "texture-before" / "mesh.glb").read_bytes() == (d / "mesh.glb").read_bytes()
+    assert sorted(f.name for f in (site / "smaller").iterdir()) == ["tex_0-tight-2048.jpg", "tex_1-2048.jpg"], list((site / "smaller").iterdir())
+    # textured again since (a new mesh.glb): not packed any more; and one packed by hand, before the record, is
+    (site / "mesh.glb").write_bytes((d / "mesh.glb").read_bytes())
+    assert texrepack.packed(site) is None
+    (site / texrepack.RECORD).unlink()
+    shutil.copy(job / "out" / "mesh.glb", site / "mesh.glb")
+    assert texrepack.packed(site) == {"by_hand": True}
+    # what comes back with another shape changes nothing
+    (site / "mesh.glb").write_bytes((d / "mesh.glb").read_bytes())
+    bad = d / "bad"
+    shutil.copytree(job / "out", bad)
+    write_glb(bad / "mesh.glb", [{"P": P, "uv": uv, "I": I[:-1], "image": "tex_0-tight.png"}, full, bare])
+    try:
+        texrepack.install(site, bad, said.append)
+        raise AssertionError("another shape installed")
+    except RuntimeError as e:
+        assert "hasn't the mesh's own" in str(e), e
+    assert (site / "mesh.glb").read_bytes() == (d / "mesh.glb").read_bytes() and not (site / texrepack.RECORD).exists()
+    # none smaller: the mesh left as it was, its record kept so it isn't sent again
+    kept = d / "kept-out"
+    kept.mkdir()
+    shutil.copy(d / "mesh.glb", kept / "mesh.glb")
+    (kept / texrepack.RECORD).write_text(json.dumps({"share": 1.0, "textures": [{"kept": True}, {"kept": True}]}))
+    before = (site / "mesh.glb").read_bytes()
+    texrepack.install(site, kept, said.append)
+    assert (site / "mesh.glb").read_bytes() == before and texrepack.packed(site)["share"] == 1.0 and "left as they were" in said[-1]
+    print("putting it in place OK")
 print("ALL TEXTURE REPACKING TESTS PASSED")

@@ -298,6 +298,11 @@ RUN if ls /tmp/gsplat/*.whl > /dev/null 2>&1; then \
  && rm -rf /tmp/gsplat
 # segno: QR codes on the admin page, of the topic a phone subscribes to for notifications (notify.py)
 RUN pip install --no-cache-dir --break-system-packages segno
+# xatlas: packing meshes' textures tighter (texrepack.py, remote_job.py --task repack), checked here on x86-64; it has no
+# wheel for ARM64, whose machines don't take that (the worker script's CPU_TASKS)
+RUN if [ "$(uname -m)" = x86_64 ]; then \
+      pip install --no-cache-dir --break-system-packages xatlas==0.0.11 && python3 -c "import xatlas; print('xatlas', xatlas.__version__)"; \
+    else pip install --no-cache-dir --break-system-packages --only-binary=:all: xatlas==0.0.11 || echo "xatlas: no wheel for $(uname -m)"; fi
 # YouTube needs a JavaScript runtime and yt-dlp's challenge scripts (yt-dlp-ejs, in its "default" extras) for full
 # support: without them yt-dlp warns that formats may be missing. Deno is the runtime it looks for on PATH.
 RUN pip install --no-cache-dir --break-system-packages --upgrade "yt-dlp[default]" deno \

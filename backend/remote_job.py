@@ -10,9 +10,10 @@ gets relevance.json (its report, nothing moved) and cache.sqlite, with what it w
 {diversity, order} too, diversity.json: the viewpoint check (diversity.assess_unique()) of the photos it kept, in order.
 Or fitting a capture's scenery (splat.py fit_capture()): mesh/, photos/ (the capture's photos the mesh placed), masks/,
 scenery/ (its frames) and task.json (splat.capture_task()); out/ gets the splat, its small copy, scene.json and the
-panorama.
+panorama. Or packing a mesh's textures tighter (texrepack.py): mesh/ (its mesh.glb and textures) and task.json's {slow};
+out/ gets the new mesh.glb, the textures packed again and texrepack.json.
 
-usage: remote_job.py <job dir> [--task beta|scale|filter|splat] [--internet] [--gpu]
+usage: remote_job.py <job dir> [--task beta|scale|filter|splat|repack] [--internet] [--gpu]
 
 Prints the pipeline's log, with its progress as "@@progress <step> <fraction> <detail as JSON>" lines
 and the result as "@@result <JSON>", which the server reads back.
@@ -43,7 +44,8 @@ class PrintedTracker(Tracker):
 # what each task makes in its mesh's folder, which goes back
 MADE = {"beta": re.compile(r"beta\.json|beta_poses\.json|beta_[0-9a-f]{8}\.jpg"),
         "scale": re.compile(r"scale\.json|poses\.json|scale_people\.json|objects\.json"),
-        "splat": re.compile(r"scene\.splat|scene-small\.splat|scene\.json|scene-pano\.webp")}
+        "splat": re.compile(r"scene\.splat|scene-small\.splat|scene\.json|scene-pano\.webp"),
+        "repack": re.compile(r"mesh\.glb|.+-tight\.png|texrepack\.json")}
 
 
 def abtest_task(job: Path, gpu: bool, log) -> int:
@@ -103,6 +105,39 @@ def splat_task(job: Path, log) -> int:
         return 1
     made = sorted(f.name for f in (job / "out").iterdir() if f.is_file() and MADE["splat"].fullmatch(f.name))
     print("@@result " + json.dumps({"mesh": "", "files": made, "splats": record.get("splats")}), flush=True)
+    return 0
+
+
+def repack_task(job: Path, log) -> int:
+    """Pack a mesh's textures tighter (texrepack.repack()) into out/: the textures it keeps as they were aren't sent
+    back, as the server has them."""
+    import texrepack
+    args = json.loads((job / "task.json").read_text()) if (job / "task.json").exists() else {}
+    tracker = PrintedTracker([("repack", "Pack its textures tighter", 1)])
+    tracker.update("repack", 0.0)
+    if not texrepack.available():
+        print("FAILED: this machine's image hasn't xatlas, which packs textures", flush=True)
+        return 1
+    glb = job / "mesh" / "mesh.glb"
+    total = max(1, len(texrepack.images_of(glb)))
+
+    def said(line: str) -> None:
+        log(line)
+        m = re.match(r"texture (\d+):", line)
+        if m:
+            tracker.update("repack", min(1.0, (int(m[1]) + 1) / total))
+    try:
+        rec = texrepack.repack(glb, job / "out", slow=bool(args.get("slow", True)), log=said)
+    except Exception as e:
+        print(f"FAILED: {type(e).__name__}: {e}", flush=True)
+        return 1
+    made = []
+    for f in sorted((job / "out").iterdir()):
+        if f.is_file() and MADE["repack"].fullmatch(f.name):
+            made.append(f.name)
+        elif f.is_file():
+            f.unlink()
+    print("@@result " + json.dumps({"mesh": "", "files": made, "share": rec["share"]}), flush=True)
     return 0
 
 
@@ -189,7 +224,7 @@ def task(job: Path, kind: str, log) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("job", type=Path)
-    ap.add_argument("--task", choices=("beta", "scale", "filter", "splat", "abtest"))
+    ap.add_argument("--task", choices=("beta", "scale", "filter", "splat", "abtest", "repack"))
     ap.add_argument("--internet", action="store_true")
     ap.add_argument("--gpu", action="store_true")
     a = ap.parse_args()
@@ -200,6 +235,8 @@ def main() -> int:
         return splat_task(a.job, log)
     if a.task == "abtest":
         return abtest_task(a.job, a.gpu, log)
+    if a.task == "repack":
+        return repack_task(a.job, log)
     if a.task:
         return task(a.job, a.task, log)
     try:

@@ -399,6 +399,9 @@
       <button class="sec" id="texblack" disabled title="Texture again every current mesh whose texture came out patched with black (OpenMVS 2.4.0's unpatched TextureMesh): found by looking at each one's texture, on a thread of the server's own at low priority">Texture again the black-patched</button></div>
     <div id="texblack-note" class="note"></div>
     <div id="texagain-list" class="note"></div>
+    <div class="row"><input type="text" id="repack-ids" placeholder="mesh ids, e.g. c2a6a38ed672 ebdeeb2837f9" style="flex:1;min-width:200px">
+      <button class="sec" id="repack" title="Pack these meshes' textures tighter, whatever their size: the same pixels on every face, in about a quarter less of a phone's graphics memory on the biggest meshes. On machines that connect here, one core for 5-30 minutes a mesh. Each one's old textures are kept beside it, in texture-before/">Pack textures tighter</button></div>
+    <div id="repack-list" class="note"></div>
     <div style="margin-top:14px"><b>Source photos and video frames</b></div>
     <label class="choice"><input type="radio" name="src" value="all"> Show all <small>(as now)</small></label>
     <label class="choice"><input type="radio" name="src" value="link"> Show those free to copy, and only link to the rest <small>(their copies here aren't shown)</small></label>
@@ -407,7 +410,9 @@
     <label class="choice"><input type="checkbox" id="small-thumbs"> With either of those, still show the rest as small copies <small>(at most 160 px, linking to where each came from, as image search engines do)</small></label>
     <div class="grid" style="margin-top:14px"><div><label>The map opens around a boulder this many km across <small>(its narrower side)</small></label><input type="number" id="map-km" min="0.05" step="0.25"></div>
       <div><label>A mesh opens first as a simplified copy of about this many faces <small>(0: none)</small></label><input type="number" id="preview-faces" min="0" max="5000000" step="10000">
-        <div class="note" id="pack-note"></div></div></div>
+        <div class="note" id="pack-note"></div></div>
+      <div><label>Meshes of at least this many faces have their textures packed tighter <small>(on machines that connect here; 0: none)</small></label><input type="number" id="repack-faces" min="0" max="100000000" step="100000">
+        <div class="note" id="repack-note"></div></div></div>
     <label>The iPhone app's TestFlight public link <small>(https://testflight.apple.com/join/…; shown only to accounts, and to whoever opens an invite; empty: none)</small></label><input type="text" id="testflight-url" maxlength="100" placeholder="https://testflight.apple.com/join/…">
     <label>The "?" tab's Donate button goes to <small>(an https:// address; empty: no button)</small></label><input type="text" id="donate-url" maxlength="300" placeholder="https://…">
     <div class="note">Then the rest of it comes, with a sharper texture. A copy is made only for a mesh with at least twice as
@@ -687,6 +692,7 @@ function render(s){
       : x.status === 'done' ? `done${took != null ? ` in ${mins(took)}` : ''}` : `failed: ${esc(x.error || '')}`;
     return `<tr><td>${esc(x.name || x.mid)} <small>${esc(x.mid)}</small></td><td style="color:${x.status === 'failed' ? 'var(--bad)' : x.status === 'done' ? 'var(--ok)' : 'inherit'}">${said}</td>
       <td><progress max="1" value="${x.status === 'done' ? 1 : x.frac || 0}" style="width:100%"></progress></td></tr>`; }).join('')}</table>` : '';
+  renderRepack(s.repack);
   // meshes whose textures came out black-patched (texturecheck.py), for Texture again the black-patched
   const bt = s.black_textures || { ids: [], meshes: [] };
   $('#texblack').disabled = !bt.ids.length;
@@ -790,6 +796,7 @@ function render(s){
   $('#beta-auto').checked = v['beta.auto'];
   if (document.activeElement !== $('#map-km')) $('#map-km').value = v['site.map_km'];
   if (document.activeElement !== $('#preview-faces')) $('#preview-faces').value = v['viewer.preview_faces'];
+  if (document.activeElement !== $('#repack-faces')) $('#repack-faces').value = v['viewer.repack_faces'];
   $('#pack-note').textContent = packNote(s.packing);
   $('#skyline-auto').checked = v['facing.skyline']; $('#skyline-note').textContent = skylineNote(s.skyline);
   $('#rest-note').textContent = s.rest_waiting ? `${s.rest_waiting} boulder${s.rest_waiting === 1 ? "'s mesh has" : "s' meshes have"} some to mesh` : 'none waiting';
@@ -1015,6 +1022,21 @@ function render(s){
   $('#savecreds').disabled = !cr.can_save;
 }
 // How far the server has got making meshes' copies for the viewer, as the setting above asks
+// Meshes' textures packed tighter on machines (texrepack.py): those of at least the setting's faces, and those asked for
+function renderRepack(r){
+  if (!r) return;
+  const mins = t => t < 90 ? `${Math.round(t)} s` : `${Math.round(t / 60)} min`;
+  $('#repack-note').textContent = !r.faces ? 'None are packed by themselves; the box by Texture again packs those you name.'
+    : `${r.packed} of those packed${r.busy ? `, ${r.busy} to come` : ''}${r.failed ? `; ${r.failed} failed (each one's texrepack.log says why)` : ''}`
+      + (r.busy && !r.machines ? '. No machine is connected to do them.' : '. New meshes this big are packed once made, and those textured again.');
+  $('#repack-list').innerHTML = r.recent.length ? `<table style="margin-top:6px"><tr><th>Mesh</th><th>Status</th><th style="width:40%">Progress</th></tr>${r.recent.map(x => {
+    const now = Date.now() / 1000, took = x.finished && x.started ? x.finished - x.started : x.started ? now - x.started : null;
+    const said = x.status === 'done' ? `done${took != null ? ` in ${mins(took)}` : ''}${x.share ? `, to ${Math.round(x.share * 100)}% of its pixels` : ''}`
+      : x.status === 'failed' ? `failed: ${esc(x.error || '')}` : x.status === 'running' ? `on a machine${took != null ? `, ${mins(took)}` : ''}`
+      : `${esc(x.status)}${x.error ? ` <small>(${esc(x.error)})</small>` : ''}`;
+    return `<tr><td>${esc(x.name || x.mid)} <small>${esc(x.mid)}${x.why ? `, ${esc(x.why)}` : ''}</small></td><td style="color:${x.status === 'failed' ? 'var(--bad)' : x.status === 'done' ? 'var(--ok)' : 'inherit'}">${said}</td>
+      <td><progress max="1" value="${x.status === 'done' ? 1 : x.frac || 0}" style="width:100%"></progress></td></tr>`; }).join('')}</table>` : '';
+}
 function packNote(p){
   if (!p) return '';
   if (!p.available) return 'This server has neither node nor deno to make them with, so meshes open as they are.';
@@ -1363,6 +1385,8 @@ $('#filter-machines').onchange = () => save({ 'relevance.machines': $('#filter-m
 $('#mapper-method').onchange = () => save({ 'mesh.mapper': $('#mapper-method').value });
 $('#texture-second').onchange = () => save({ 'mesh.texture_every_second': $('#texture-second').checked });
 $('#preview-faces').onchange = () => save({ 'viewer.preview_faces': Math.round(+$('#preview-faces').value) });
+$('#repack-faces').onchange = () => save({ 'viewer.repack_faces': Math.round(+$('#repack-faces').value) });
+$('#repack').onclick = async () => { try { msg((await call('/api/admin/actions/repack', { ids: $('#repack-ids').value })).result, 8000); refresh(); } catch (e) { msg(e.message, 8000); } };
 $('#vol-add').onclick = async () => {
   try {
     const own = el => el.value === '' ? null : +el.value;
