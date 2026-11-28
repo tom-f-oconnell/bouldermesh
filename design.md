@@ -496,6 +496,42 @@ own files) showed in 28 s, where its own files would take almost 4 minutes, and 
   Android). Partial display while a file downloads isn't possible with a GLB, as nothing can be drawn until its JSON
   and buffers are all there; the preview is what stands in for that.
 
+## Textures packed tighter (`backend/texrepack.py`)
+
+OpenMVS lays a mesh's texture out in images of up to 4096 pixels a side (`pipeline.MAX_TEXTURE`), each patch of a
+photo in a rectangle of its own. On the hardest climbs' meshes faces cover only 26-35% of those images: the rectangles'
+corners round irregular patches (their bounding boxes cover 69-91%), and the borders round tens of thousands of
+single-face patches (Spots of Time's first image has 70,070 patches, 52% of them single faces). texrepack.py places
+the same patches again with xatlas (`add_uv_mesh`: each patch kept at its scale and the right way up), moves each
+by a whole number of pixels so its pixels copy across exactly, and copies a border round it from the old image.
+Faces and vertices don't change, so a mesh's cleanup, cuts, holds and lines still fit; only texture coordinates and
+images do, and the images get new names (textures are cached a day under their own).
+
+Texture memory, as the viewer reckons it, on three of the biggest meshes (Nov 28):
+
+| Mesh | Now | 2-pixel border, fast | 1-pixel, fast | 1-pixel, slow |
+|---|---|---|---|---|
+| Spots of Time | 268 MB | 220 (82%) | 194 (72%) | 174 (65%) |
+| Alphane | 291 MB | 238 (82%) | 211 (72%) | 196 (67%) |
+| Exodia | 805 MB | 666 (83%) | 628 (78%) | 596 (74%) |
+
+- **Exact:** no pixel belongs to two patches, and colours at faces' middles come out as they were. Rendered close
+  up the 1-pixel version differs from the original by under 0.3 of 255 on average; the server's 2048 copies show
+  no seams either. In headless Chromium on hal's GPU, the viewer's graphics memory fell from 476 to 430 MiB on Spots
+  of Time, and from 1,079 to 967 MiB on Exodia.
+- **Borders:** with 1 pixel between patches, neighbours share it, so smooth sampling at an edge takes some of the
+  neighbour's colour. On most textures that's 0.01-0.05% of patch corners by over 10 (of 255), and doesn't show;
+  on textures of tiny patches more (Spots of Time's first 0.95%, Exodia's 2.6%), so a texture over 2% (BLEED) gets 2.
+- **Slow placement** (xatlas's brute force) takes 5-20 minutes a mesh on one core for 7-9 points; fast, under a
+  minute. Copying the pixels takes 2-5 minutes and up to 2.2 GB, too much for the 2-vCPU server.
+- **What didn't help:** OpenMVS's options for its own layout: `--virtual-face-images 3` made 4 images of Spots of
+  Time's 3 (268,598 patches against 66,693; 70 minutes against 12), `--outlier-threshold 0` 4, `--cost-smoothness-ratio`
+  0.03 and 0.01 the same 3 on Spots of Time, Alphane and Exodia, `--patch-packing-heuristic 0` the same 3 in 48
+  minutes of packing, `--texture-size-multiple 64` one image 7424 pixels square. Baking into new, larger patches (xatlas
+  laying out the surface afresh, colours resampled) reached 58% at one sharpness per image, visibly softer, as faces'
+  texture sharpness varies several times over; at each patch's own sharpness 63%, close to the slow repack's 65%,
+  lossily and in 45 minutes of xatlas for Spots of Time alone.
+
 ## Placing meshes together (`backend/heading.py`, the viewer's Nearby)
 
 Placing meshes around each other needs each one's place, size, which way is up, and which way it faces. On hal's 208

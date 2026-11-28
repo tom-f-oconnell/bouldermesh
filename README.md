@@ -1731,7 +1731,7 @@ accepted. `GET /api/status` says which (`editing`: open, token or none, and `edi
 ## Development
 
 [design.md](design.md) has the measurements behind the relevance filter and people masking.
-`python3 -m venv venv && ./venv/bin/pip install pillow numpy opencv-python-headless torch torchvision open_clip_torch`
+`python3 -m venv venv && ./venv/bin/pip install pillow numpy opencv-python-headless torch torchvision open_clip_torch xatlas`
 gets every optional check; the tests also pass without them.
 
     python3 tests/test_parsers.py     # offline: MP/OpenBeta/Kaya parsers on fixtures
@@ -1749,6 +1749,7 @@ gets every optional check; the tests also pass without them.
     python3 tests/test_diagnostics.py # offline: what's recorded when real processes fail or get killed
     python3 tests/test_meshclean.py   # offline: finding and hiding stray pieces on small GLBs, cuts and areas, undo, the cleaned download
     python3 tests/test_glbpack.py     # offline: packed and simplified copies for the viewer, and their cleanups (needs node or deno)
+    ./venv/bin/python tests/test_texrepack.py   # offline: textures packed tighter with their pixels unchanged (needs xatlas)
     python3 tests/test_worker_setup.py # offline: the worker's --setup, Docker check and offer to start by itself, on machines described
     python3 tests/test_heading.py     # offline: which way a mesh faces, from photos' compasses and Mountain Project's text, and which wins
     python3 tests/test_terrain.py     # offline: elevation squares, with stand-ins for USGS's and IGN's services
