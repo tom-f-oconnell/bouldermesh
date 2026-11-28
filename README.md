@@ -1282,7 +1282,7 @@ machine. *Run more on* adds up to that many machines (2 by default):
   NVIDIA GPU, the script says so and stops, before registering.
 
   **EC2 machines that connect here**: with this choice, *Start an EC2 machine* (under *Machines*) starts an EC2 GPU
-  instance of the AWS settings' type (or the one typed beside the button) that runs this script as a service, with a
+  instance of the AWS settings' type (or the one typed beside the button; both have a list to pick g4dn.xlarge, g4dn.2xlarge or g6.xlarge from, with the vCPUs of quota each needs) that runs this script as a service, with a
   token of its own, so it works alongside the machines you run yourself. Nothing starts or ends one by itself: it runs
   until *End now* (its climb waits for another machine) or *End after its climb* (it's given no new one, and ends once
   that's done). If AWS ends one itself, as when it takes back a spot instance, its token is revoked and your phone is
