@@ -2658,7 +2658,7 @@ addEventListener('keydown', ev => { if (ev.key === 'Escape') setPrefs(false); })
 renderer.domElement.addEventListener('webglcontextlost', ev => { ev.preventDefault(); $('#viewing').textContent = 'The view stopped working: reload the page';
   reportError('webgl-lost', 'the graphics card dropped the view', { mesh: shownMesh || undefined, gpu: gpuName() });
   const d = detailLoad?.id === shownMesh ? detailLoad : null;     // next time, less detail than was in it (or coming)
-  if (d) { lowerBudget(d.fetching ? d.steps.at(-1)?.gpu : d.gpu, 'the view was lost'); try { localStorage.removeItem(DETAIL_TRY); } catch {} }
+  if (d) { reportDetail(d, 'lost'); lowerBudget(d.fetching ? d.steps.at(-1)?.gpu : d.gpu, 'the view was lost'); try { localStorage.removeItem(DETAIL_TRY); } catch {} }
   if (phone.matches) showTitle('The view stopped working: reload the page');     // where a phone has room to say so
   viewNote('The graphics card dropped this view, usually because it ran out of memory. Close other tabs that use it and reload the page.'); });
 // A 1×1 image, for a GLB whose shape alone is wanted: the mesh in view has its textures already
@@ -2901,7 +2901,10 @@ function lowerBudget(bytes, why){
 try {
   const tried = JSON.parse(localStorage.getItem(DETAIL_TRY) || 'null');
   localStorage.removeItem(DETAIL_TRY);
-  if (tried && Date.now() - tried.t < 10 * 60e3) setTimeout(() => lowerBudget(tried.gpu, 'the page went as more detail came'), 0);
+  if (tried && Date.now() - tried.t < 10 * 60e3) setTimeout(() => {
+    if (tried.mesh) reportDetail({ id: tried.mesh, view: tried.view, lod: tried.lod, side: tried.side, gpu: tried.gpu, pk: {} }, 'reloaded');
+    lowerBudget(tried.gpu, 'the page went as more detail came');
+  }, 0);
 } catch {}
 addEventListener('pagehide', () => { try { localStorage.removeItem(DETAIL_TRY); } catch {} });
 // Chrome on Android says how it's connected, and whether data saving is on; elsewhere the preview's speed decides
@@ -2926,6 +2929,8 @@ function moreDetail(d){
   const steps = [], over = [], t = d.pk.texture, faces = d.pk.faces || {}, budget = gpuBudget();
   const cost = (side, lod) => texGpu(t, side) + (faces[lod] || 0) * GPU_FACE_BYTES;
   let side = d.first;
+  d.view = Math.random().toString(36).slice(2, 10);
+  d.side = d.first;
   d.gpu = cost(side, d.lod);
   if (t && d.first) {
     const want = Math.min(deviceSide(), DETAIL_SIDES.find(s => s >= t.side) || 8192);
@@ -2948,6 +2953,7 @@ function moreDetail(d){
   if (!steps.length) return offerOver(d);
   const bytes = steps.reduce((n, s) => n + s.bytes, 0), rate = linkRate(d);
   if (detailChoice === 'full' || (detailChoice === 'auto' && !slowLink() && bytes / rate < DETAIL_SECONDS)) return fetchDetail(d);
+  reportDetail(d, 'button');
   showDetail(`Full detail (${mb(bytes)} MB)`, () => fetchDetail(d));
 }
 // Every face, for editing: the texture still to come, if any, and every face in place of the copy shown
@@ -2959,14 +2965,42 @@ function allFaces(d){
 }
 // More than this device is taken to have room for, if it's asked for (and if it drops the view, its budget falls)
 function offerOver(d){
-  if (detailLoad !== d || !d.over?.length) return showDetail('');
+  if (detailLoad !== d) return showDetail('');
+  reportDetail(d, d.asked ? 'asked' : d.over?.length ? 'over' : 'all');
+  if (!d.over?.length) return showDetail('');
   const bytes = d.over.reduce((n, s) => n + s.bytes, 0);
-  showDetail(`More detail (${mb(bytes)} MB), may be too much for this device`, () => { d.steps = d.over; d.over = []; fetchDetail(d); });
+  showDetail(`More detail (${mb(bytes)} MB), may be too much for this device`, () => { d.asked = true; d.steps = d.over; d.over = []; fetchDetail(d); });
+}
+// This device, roughly, as its browser says: its graphics as named, system and browser (by kind), memory (GB: Chrome's
+// word, at most 8), cores, screen (its CSS pixels, and pixels to one) and the biggest texture its graphics take
+function deviceInfo(){
+  const ua = navigator.userAgent;
+  const os = iOS ? (/iPad|Macintosh/.test(ua) ? 'iPadOS' : 'iOS') : /Android/.test(ua) ? 'Android' : /CrOS/.test(ua) ? 'ChromeOS'
+    : /Mac OS X/.test(ua) ? 'macOS' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : 'other';
+  const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox|FxiOS/.test(ua) ? 'Firefox' : /SamsungBrowser/.test(ua) ? 'Samsung'
+    : /Chrome|CriOS/.test(ua) ? 'Chrome' : /Safari/.test(ua) ? 'Safari' : 'other';
+  return { gpu: gpuName() || undefined, os, browser, app: APP || undefined, memory_gb: navigator.deviceMemory, cores: navigator.hardwareConcurrency,
+           screen: [screen.width, screen.height, Math.round(devicePixelRatio * 100) / 100], max_texture: renderer.capabilities.maxTextureSize,
+           small: smallDevice() };
+}
+// What a mesh's view came to on this device, and why no more (how): all, with nothing more to get; over, more offered on
+// a button as too much for its budget of graphics memory; button, every face offered on a button (a slow link); asked,
+// that more got on the button; failed; lost, the view dropped; reloaded, the page went as more came. Each view's last
+// counts, on the admin page's list of which devices get stuck on what.
+function reportDetail(d, how){
+  if (!d?.view || d.reported === how) return;
+  d.reported = how;
+  const MB = n => n > 0 && isFinite(n) ? Math.round(n / 1e6) : undefined, budget = gpuBudget();
+  let learnt = false;
+  try { learnt = +localStorage.getItem(GPU_LEARNT) > 0; } catch {}
+  sendView({ event: 'detail', mesh: d.id, view: d.view, how, lod: d.lod, side: d.side || undefined, faces: d.pk.faces?.[d.lod],
+             gpu_mb: MB(how === 'lost' && d.fetching ? d.steps.at(-1)?.gpu : d.gpu), budget_mb: MB(budget), learnt: learnt || undefined,
+             over_mb: MB(Math.max(0, ...(d.over || []).map(o => o.gpu || 0))), device: deviceInfo() });
 }
 async function fetchDetail(d){
   if (d.fetching) return;
   d.fetching = true;
-  const mark = { gpu: d.steps.at(-1)?.gpu || 0, t: Date.now() };
+  const mark = { gpu: d.steps.at(-1)?.gpu || 0, t: Date.now(), mesh: d.id, view: d.view, lod: d.lod, side: d.side };
   try { localStorage.setItem(DETAIL_TRY, JSON.stringify(mark)); } catch {}
   const done = () => { d.fetching = false; setTimeout(() => { try { if (JSON.parse(localStorage.getItem(DETAIL_TRY) || 'null')?.t === mark.t) localStorage.removeItem(DETAIL_TRY); } catch {} }, 20000); };
   const total = Math.max(1, d.steps.reduce((n, s) => n + s.bytes, 0));
@@ -2980,6 +3014,7 @@ async function fetchDetail(d){
     } catch (e) {
       if (detailLoad !== d) return done();
       reportError('mesh-detail', e, { mesh: d.id });
+      reportDetail(d, 'failed');
       viewNote(step.kind === 'texture' ? `Showing its texture at ${d.first} pixels, as a sharper one wouldn't load: ${e.message}`
         : `Showing a simplified copy of it, as all of its faces wouldn't load: ${e.message}`);
       done();
@@ -2988,6 +3023,7 @@ async function fetchDetail(d){
     if (detailLoad !== d) return done();
     before += step.bytes;
     d.gpu = step.gpu ?? d.gpu;
+    if (step.kind === 'texture') d.side = step.side;
   }
   done();
   offerOver(d);

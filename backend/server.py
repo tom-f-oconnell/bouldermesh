@@ -2106,11 +2106,14 @@ def pack_mesh(mid: str) -> bool:
         return False
     textures = {}
     if mode != "hidden" and _has("PIL"):
+        from PIL import Image
         for uri in glbpack.image_files(src):
             f = src.parent / uri
             if f.is_file() and f.suffix.lower() in (".png", ".jpg", ".jpeg"):
                 size, copies = shrink_texture(f)
-                textures[uri] = {"side": size, "bytes": {str(s): c.stat().st_size for s, c in copies.items()}}
+                with Image.open(f) as im:      # its header: packed tighter (texrepack.py), a texture needn't be square
+                    wh = list(im.size)
+                textures[uri] = {"side": size, "size": wh, "bytes": {str(s): c.stat().st_size for s, c in copies.items()}}
     glbpack.pack(src, lambda line: print(f"{mid}: {line}", flush=True), extra={"textures": textures}, preview_faces=preview_faces)
     return True
 
@@ -3219,6 +3222,21 @@ def mesh_version(mid: str, mode: str, filename: str) -> str:
     return hashlib.sha1("|".join(parts).encode()).hexdigest()[:12]
 
 
+def texture_sizes(textures: dict) -> tuple[dict[str, int], dict[str, int]]:
+    """For each side the viewer can ask textures at (a pack record's "textures", pack_mesh()), the bytes of all the
+    textures' JPEG copies, and the pixels they put in a graphics card, each copy as shrink_texture() makes it: a texture
+    packed tighter (texrepack.py) needn't be square, and records since then say its "size"."""
+    sides: dict[str, int] = {}
+    pixels: dict[str, int] = {}
+    for t in textures.values():
+        w, h = t.get("size") or (t["side"], t["side"])
+        for s, n in t["bytes"].items():
+            sides[s] = sides.get(s, 0) + n
+            scale = min(1.0, int(s) / max(w, h, 1))
+            pixels[s] = pixels.get(s, 0) + max(1, round(w * scale)) * max(1, round(h * scale))
+    return sides, pixels
+
+
 def pack_info(r: dict) -> dict | None:
     """What the viewer can fetch for a listed mesh instead of its own files: the sizes of its packed copies, and of
     its textures' JPEG copies, and the faces and texture pixels each would put in a graphics card's memory (for the
@@ -3231,13 +3249,8 @@ def pack_info(r: dict) -> dict | None:
         queue_pack(r["id"])
     if not rec:
         return None
-    sides: dict[str, int] = {}
-    pixels: dict[str, int] = {}
-    for t in (rec.get("textures") or {}).values():
-        for s, n in t["bytes"].items():
-            sides[s] = sides.get(s, 0) + n
-            pixels[s] = pixels.get(s, 0) + min(t["side"], int(s)) ** 2
     textures = rec.get("textures") or {}
+    sides, pixels = texture_sizes(textures)
     return {"full": rec["full"]["bytes"], "preview": (rec.get("preview") or {}).get("bytes"),
             "middle": (rec.get("middle") or {}).get("bytes"),
             "faces": {"full": rec["full"].get("faces"), "preview": (rec.get("preview") or {}).get("faces"),
@@ -14048,7 +14061,8 @@ def record_feedback(report: dict, sender: str, user_agent: str, editor: bool) ->
     return True
 
 
-VIEW_EVENTS = ("shown", "left", "frames")
+VIEW_EVENTS = ("shown", "left", "frames", "detail")
+DETAIL_HOWS = ("all", "over", "button", "asked", "failed", "lost", "reloaded")     # the viewer's reportDetail()
 
 
 def record_mesh_view(report: dict, sender: str, editor: bool) -> bool | None:
@@ -14061,8 +14075,14 @@ def record_mesh_view(report: dict, sender: str, editor: bool) -> bool | None:
       after seconds.
     - frames: how smoothly it moved while turned, over n frames: the median and 95th percentile milliseconds a frame,
       and how many took over 100 ms (slow); with the browser's graphics (gpu), memory (GB) and cores, roughly.
+    - detail: what one view of it (view, the page's own random name for it) came to, and why no more (how, DETAIL_HOWS):
+      the copy (lod) and texture side shown, its faces, the graphics memory they take (gpu_mb), the device's budget
+      (budget_mb, learnt if it's from a view it lost), what more on the button would take (over_mb); with the device:
+      its graphics as named, system and browser by kind, memory, cores, screen and biggest texture
+      (sitehealth.devices() counts which get stuck on what).
 
-    Requests for the files don't say, as browsers and Cloudflare keep copies. Not who, nor their browser.
+    Requests for the files don't say, as browsers and Cloudflare keep copies. Not who, nor more of their browser than
+    its kind.
 
     Returns:
         None if there's no such mesh; False if that address has sent too many lately.
@@ -14088,6 +14108,20 @@ def record_mesh_view(report: dict, sender: str, editor: bool) -> bool | None:
                     list_seconds=num("list_seconds"))
     elif event == "left":
         line["left"] = report.get("left") if report.get("left") in ("page", "other") else None
+    elif event == "detail":
+        dev = report.get("device") if isinstance(report.get("device"), dict) else {}
+        word = lambda v, n=20: v[:n] or None if isinstance(v, str) else None  # noqa: E731
+        screen = dev.get("screen") if isinstance(dev.get("screen"), list) else []
+        view = str(report.get("view") or "")
+        line.update(how=report.get("how") if report.get("how") in DETAIL_HOWS else None,
+                    view=view if re.fullmatch(r"[0-9a-z]{4,16}", view) else None,
+                    lod=report.get("lod") if report.get("lod") in glbpack.LODS else None, side=num("side", 0),
+                    faces=num("faces", 0), gpu_mb=num("gpu_mb", 0), budget_mb=num("budget_mb", 0), over_mb=num("over_mb", 0),
+                    learnt=True if report.get("learnt") is True else None,
+                    device={"gpu": word(dev.get("gpu"), 120), "os": word(dev.get("os")), "browser": word(dev.get("browser")),
+                            "app": True if dev.get("app") is True else None, "memory_gb": num("memory_gb", 2, dev),
+                            "cores": num("cores", 0, dev), "max_texture": num("max_texture", 0, dev), "small": dev.get("small") is True,
+                            "screen": [num(k, 2, dict(enumerate(screen))) for k in range(3)] if len(screen) == 3 else None})
     else:
         f = report.get("frames") if isinstance(report.get("frames"), dict) else {}
         line.update(frames={k: num(k, 0, f) for k in ("n", "median_ms", "p95_ms", "slow")}, gpu=str(report.get("gpu") or "")[:120] or None,

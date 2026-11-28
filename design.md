@@ -462,13 +462,29 @@ own files) showed in 28 s, where its own files would take almost 4 minutes, and 
   device*. A device that loses its view, or whose page goes while detail comes in (without leaving it), keeps 70% of
   what it had (or was getting) as its budget from then on, and reports it (`gpu-budget`), so a device the defaults
   are too much for finds its own.
-- **A middle copy for phones.** A mesh of 2M faces or more (19 of 836 on Nov 27, mostly the hardest climbs') also gets
-  one simplified to about 1M faces (`glbpack.MIDDLE_FACES`, moving the surface at most 0.2% of its size: Spots of Time's
-  3.1M became 1.0M, 5.8 MB, moved at most 0.011%), which a phone or tablet fetches in place of every face: 40 MB of
-  graphics memory where all of Spots of Time's take 124 MB. Every face is on the *More detail* button, and editing
-  stray pieces fetches it first. In headless Chromium as a Pixel 7, Spots of Time's page took 62 MB of JavaScript memory
-  with it, against 132 MB with every face. Meshes packed before middle copies were made are packed again, those big
-  enough to have one only.
+- **Which devices get what.** Each view reports what its detail came to (every face, the middle copy or only the
+  preview, and why no more: more on the button as too much, a slow link's button, the view or page lost as more came),
+  with its budget and the device as its browser says: the graphics as named (an iPhone says only "Apple GPU", so its
+  screen size tells models apart), system and browser by kind, memory, cores, screen and biggest texture. The admin
+  page's Site tab lists devices by views, with how many were stuck and on which meshes; the daily summary has a line
+  of it.
+- **A middle copy for phones.** A mesh of 1M faces or more (149 of 928 on Nov 28, mostly the hardest climbs') also gets
+  one simplified to about 500k faces (`glbpack.MIDDLE_FACES`, moving the surface at most 0.2% of its size), which a
+  phone or tablet fetches in place of every face: 20 MB of graphics memory where all of Spots of Time's 3.1M take 124
+  MB. It was 1M faces at first (Nov 27), which still left a phone at Exodia's preview, as its textures and 1M faces
+  didn't fit 256 MB. Every face is on the *More detail* button, and editing stray pieces fetches it first. In headless
+  Chromium as a Pixel 7, Spots of Time's page took 62 MB of JavaScript memory with the 1M copy, against 132 MB with
+  every face.
+- **Simplified copies don't part.** OpenMVS splits a mesh into one primitive per texture image, each with its own
+  copies of the vertices along the edges where they meet, often a hair apart. Simplified one primitive at a time,
+  every such edge was a border, which each side simplified its own way, so the preview and middle copies of meshes
+  with several textures were full of holes: an iPhone showed Exodia's preview riddled with them (Nov 28). Now each
+  primitive is first simplified on its own down to 4 times its share, its borders kept where they are, and then all
+  of what's left together, with border vertices within 0.15 of a median edge of each other taken as one (for the
+  simplifier only: each face keeps its own primitive's vertices). Exodia's preview came out with only a few slivers
+  where every face has some too; it packs in 32 s rather than 23 s, at 1.4 GB of memory at most rather than 1.1 GB
+  (all of it at once, without the first step, took 2.9 GB). Packs record `simplified`, and those made before are
+  made again.
 - **Swapping in more faces.** The new shape's pieces are fetched alongside it, and it's hidden in the frame it's put
   in. They used to be fetched after, so a mesh's stray pieces showed for as long as that took, every time detail came
   in (on 212347b42c3c, 30% of whose faces are hidden, 4% of the view changed for those frames).

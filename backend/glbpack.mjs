@@ -12,7 +12,8 @@
 //                        about <preview faces>,
 //   preview.faces.bin    and for each of its faces a source face it shares a corner with, so in the same piece
 //   middle.glb           likewise, if <middle faces> isn't 0 and the source has at least <make a middle from> faces: for
-//   middle.faces.bin     phones, which get it in place of every face (a third of Spots of Time's 3.1M)
+//   middle.faces.bin     phones, which get it in place of every face (a sixth of Spots of Time's 3.1M)
+// (simplified copies are made of all the primitives together, so they don't part where they meet: simpler())
 // (a simplified copy's record has "error": the most any of its primitives was moved, as a share of that one's size)
 // and prints what it made as JSON. It decodes what it wrote and checks it against the source before it says so.
 import fs from 'node:fs';
@@ -144,6 +145,84 @@ function attribute(w, name, values, width, count) {
   throw new Error(`the attribute ${name} isn't supported`);
 }
 
+// Positions for simplifying a primitive, its seams closed. OpenMVS splits vertices along texture seams, and the copies
+// can be a hair apart (up to about a tenth of an edge), so to the simplifier each side of a seam was a border of its
+// own: simplified apart, they opened cracks all over (the holes in Exodia's preview on a phone, Nov 28). Here border
+// vertices within SEAM_SHARE of the median edge of each other are put in one place (unless two corners of a face), so
+// they're seams it keeps together; the borders left (the mesh's own edges, and where another primitive's faces go on)
+// are kept where they are (LockBorder), so primitives don't part either. The copies keep their own positions.
+const SEAM_SHARE = 0.15;
+function seamed(P, faces) {
+  const n = P.length / 3, nf = faces.length / 3, keys = new Float64Array(faces.length);
+  for (let i = 0; i < faces.length; i += 3) for (let k = 0; k < 3; k++) {     // each edge as a number, sorted: those once are borders
+    const a = faces[i + k], b = faces[i + (k + 1) % 3];
+    keys[i + k] = a < b ? a * n + b : b * n + a;
+  }
+  keys.sort();
+  const border = new Uint8Array(n);
+  for (let i = 0; i < keys.length;) {
+    let j = i + 1;
+    while (j < keys.length && keys[j] === keys[i]) j++;
+    if (j - i === 1) { border[Math.floor(keys[i] / n)] = 1; border[keys[i] % n] = 1; }
+    i = j;
+  }
+  const out = Float32Array.from(P), B = [];
+  for (let v = 0; v < n; v++) if (border[v]) B.push(v);
+  if (B.length < 2) return out;
+  const lengths = new Float32Array(Math.min(nf, 100000));
+  for (let j = 0; j < lengths.length; j++) {
+    const f = 3 * Math.floor(j * nf / lengths.length), a = 3 * faces[f], b = 3 * faces[f + 1];
+    lengths[j] = Math.hypot(P[a] - P[b], P[a + 1] - P[b + 1], P[a + 2] - P[b + 2]);
+  }
+  lengths.sort();
+  const gap = SEAM_SHARE * lengths[lengths.length >> 1];
+  if (!(gap > 0)) return out;
+  // the border vertices by the cell of a grid of `gap` they're in, to find those near each in the 27 cells round it
+  const m = B.length, cell = new Float64Array(3 * m), lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < m; i++) for (let k = 0; k < 3; k++) {
+    const c = Math.floor(P[3 * B[i] + k] / gap);
+    cell[3 * i + k] = c; lo[k] = Math.min(lo[k], c); hi[k] = Math.max(hi[k], c);
+  }
+  const ny = hi[1] - lo[1] + 3, nz = hi[2] - lo[2] + 3;
+  const code = (x, y, z) => ((x - lo[0] + 1) * ny + (y - lo[1] + 1)) * nz + (z - lo[2] + 1);
+  const codes = new Float64Array(m);
+  for (let i = 0; i < m; i++) codes[i] = code(cell[3 * i], cell[3 * i + 1], cell[3 * i + 2]);
+  const order = Uint32Array.from({ length: m }, (_, i) => i).sort((a, b) => codes[a] - codes[b]);
+  const sorted = Float64Array.from(order, i => codes[i]);
+  const first = c => { let a = 0, b = m; while (a < b) { const h = (a + b) >> 1; if (sorted[h] < c) a = h + 1; else b = h; } return a; };
+  // each border vertex's faces, to keep a face's own corners apart
+  const slot = new Int32Array(n).fill(-1);
+  B.forEach((v, i) => { slot[v] = i; });
+  const count = new Uint32Array(m + 1);
+  for (let i = 0; i < faces.length; i++) if (slot[faces[i]] >= 0) count[slot[faces[i]] + 1]++;
+  for (let i = 0; i < m; i++) count[i + 1] += count[i];
+  const fill = count.slice(0, m), around = new Uint32Array(count[m]);
+  for (let i = 0; i < faces.length; i++) if (slot[faces[i]] >= 0) around[fill[slot[faces[i]]]++] = Math.floor(i / 3);
+  const together = (a, b) => {
+    for (let x = count[a]; x < count[a + 1]; x++) for (let y = count[b]; y < count[b + 1]; y++) if (around[x] === around[y]) return true;
+    return false;
+  };
+  const parent = Int32Array.from({ length: m }, (_, i) => i);
+  const find = i => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+  for (let i = 0; i < m; i++) {
+    const a = B[i];
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+      const c = code(cell[3 * i] + dx, cell[3 * i + 1] + dy, cell[3 * i + 2] + dz);
+      for (let s = first(c); s < m && sorted[s] === c; s++) {
+        const j = order[s], b = B[j];
+        if (b <= a || Math.hypot(P[3 * a] - P[3 * b], P[3 * a + 1] - P[3 * b + 1], P[3 * a + 2] - P[3 * b + 2]) > gap || together(i, j)) continue;
+        const ri = find(i), rj = find(j);
+        if (ri !== rj) parent[Math.max(ri, rj)] = Math.min(ri, rj);
+      }
+    }
+  }
+  for (let i = 0; i < m; i++) {
+    const r = B[find(i)], v = B[i];
+    if (r !== v) for (let k = 0; k < 3; k++) out[3 * v + k] = P[3 * r + k];
+  }
+  return out;
+}
+
 // One version of the source: its faces given by make(primitive), which returns {faces, origin} in the source's numbering
 function pack(src, make, lod) {
   const { json } = src, w = new Writer(), out = structuredClone(json), checks = [];
@@ -245,24 +324,62 @@ async function main() {
     fs.writeFileSync(`${outDir}/${lod}.faces.bin`, new Uint8Array(r.origins.buffer));
     made[lod] = { bytes: r.glb.length, faces: r.faces };
   };
-  const full = pack(src, prim => ({ faces: prim.faces, origin: Uint32Array.from({ length: prim.faces.length / 3 }, (_, i) => i) }), 'full');
-  check(full.glb, full.checks, true);
-  write('full', full);
-  // a copy simplified to about `want` faces, each primitive by the same share, moving none more than maxError of its size
+  {     // in a block of its own, so that its copy and checks' decoded arrays can go before the simplified copies are made
+    const full = pack(src, prim => ({ faces: prim.faces, origin: Uint32Array.from({ length: prim.faces.length / 3 }, (_, i) => i) }), 'full');
+    check(full.glb, full.checks, true);
+    write('full', full);
+  }
+  // a copy simplified to about `want` faces, moving none more than maxError of the mesh's size: all its primitives as
+  // one, so that where one primitive's faces go on in another's (as along most of a patch's edge, in a texture split
+  // into several images) they stay joined, then each face back to the primitive whose vertices it has. Simplified one
+  // by one, every such edge was a border of its own, and they parted: Exodia's preview was full of holes (Nov 28).
   const simpler = (lod, want, maxError) => {
-    const share = want / offset;
-    let worst = 0;
-    const r = pack(src, prim => {
-      const target = Math.max(3, Math.floor(prim.faces.length * share / 3) * 3);
-      const [faces, error] = S.simplify(prim.faces, prim.attributes.POSITION.values, 3, target, maxError, []);
-      worst = Math.max(worst, error);
-      const corner = new Uint32Array(prim.vertices);      // for each vertex, a face it's a corner of
-      for (let i = 0; i < prim.faces.length; i++) corner[prim.faces[i]] = Math.floor(i / 3);
-      return { faces, origin: Uint32Array.from({ length: faces.length / 3 }, (_, j) => corner[faces[3 * j]]) };
-    }, lod);
+    const prims = Object.values(src.prims), firsts = [];
+    // first each primitive on its own, its borders where they are (so nothing parts), down to 4 times the share wanted;
+    // then all of what's left together, which, kept to the vertices left, takes little more memory than one by one did
+    // (all at once took 2.9 GB for Exodia's 7.8M faces). The error given is the two steps' added.
+    const share = Math.min(1, 4 * want / offset);
+    let worst = 0, n = 0;
+    for (const prim of prims) {
+      const t = Math.max(3, Math.floor(prim.faces.length * share / 3) * 3);
+      const [f, e] = S.simplify(prim.faces, prim.attributes.POSITION.values, 3, t, maxError, ['LockBorder']);
+      worst = Math.max(worst, e);
+      firsts.push(f);
+      n += f.length;
+    }
+    // the vertices left, numbered anew: each one's primitive (owner), its number there (was), its position, and a face
+    // of its primitive it's a corner of (corner: the simplified faces' origin, for the cleanup's pieces)
+    const I2 = new Uint32Array(n), owner = new Uint32Array(n), was = new Uint32Array(n), corner = new Uint32Array(n), P2 = new Float32Array(3 * n);
+    let at = 0, m = 0;
+    prims.forEach((prim, k) => {
+      const id = new Int32Array(prim.vertices).fill(-1), f = firsts[k], P = prim.attributes.POSITION.values;
+      for (let i = 0; i < f.length; i++) {
+        const v = f[i];
+        if (id[v] < 0) {
+          id[v] = m; owner[m] = k; was[m] = v;
+          P2[3 * m] = P[3 * v]; P2[3 * m + 1] = P[3 * v + 1]; P2[3 * m + 2] = P[3 * v + 2];
+          m++;
+        }
+        I2[at++] = id[v];
+      }
+      for (let i = 0; i < prim.faces.length; i++) if (id[prim.faces[i]] >= 0) corner[id[prim.faces[i]]] = Math.floor(i / 3);
+    });
+    firsts.length = 0;
+    const target = Math.max(3, Math.floor(want) * 3);
+    const [faces, last] = S.simplify(I2, seamed(P2.subarray(0, 3 * m), I2), 3, Math.min(target, I2.length), maxError, []);
+    const error = worst + last;
+    const mine = prims.map(() => []), origins = prims.map(() => []);
+    for (let j = 0; j < faces.length; j += 3) {
+      const k = owner[faces[j]];
+      if (owner[faces[j + 1]] !== k || owner[faces[j + 2]] !== k) throw new Error('a simplified face has corners of two primitives');
+      mine[k].push(was[faces[j]], was[faces[j + 1]], was[faces[j + 2]]);
+      origins[k].push(corner[faces[j]]);
+    }
+    const byPrim = new Map(prims.map((prim, k) => [prim, { faces: Uint32Array.from(mine[k]), origin: Uint32Array.from(origins[k]) }]));
+    const r = pack(src, prim => byPrim.get(prim), lod);
     check(r.glb, r.checks, false);
     write(lod, r);
-    made[lod].error = worst;
+    made[lod].error = error;
   };
   if (previewFaces > 0 && offset >= previewFrom) simpler('preview', previewFaces, PREVIEW_ERROR);
   const middleFaces = +(middleArg || 0), middleFrom = middleFromArg === undefined ? 2 * middleFaces : +middleFromArg;

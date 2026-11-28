@@ -2,7 +2,7 @@
 (server.site_health_loop()) and `python cli.py site-health`.
 
 From the report files server.py keeps in its data folder: mesh-views.jsonl (each mesh shown, given up on while
-loading, or turned slowly), client-errors.jsonl (errors in the page, meshes that wouldn't load, the view's graphics
+loading, or turned slowly, and the detail each view came to on what device: devices()), client-errors.jsonl (errors in the page, meshes that wouldn't load, the view's graphics
 lost), slow-requests.jsonl (the site's requests that took seconds) and page-views.jsonl (each time the page opened, and
 roughly where, for the admin page's map: page_views()). Each line has its time, in UTC.
 """
@@ -66,6 +66,8 @@ def summary(views: list[dict], errors: list[dict], slow: list[dict], since: str,
     before = {(e.get("kind"), e.get("message")) for e in errors if e.get("time", "") < since}
     by_err = collections.Counter((e.get("kind"), e.get("message")) for e in errs)
     gone = [e for e in every if e.get("kind") == "webgl-lost"]
+    details = _last_details(views, since, until)
+    lost_detail = [v for v in details if v.get("how") in ("lost", "reloaded")]
     sl = [r for r in slow if within(r)]
     by_path = collections.defaultdict(list)
     for r in sl:
@@ -78,6 +80,9 @@ def summary(views: list[dict], errors: list[dict], slow: list[dict], since: str,
         "list": {"median": _pct(lists, .5), "p90": _pct(lists, .9)} if lists else None,
         "left": {"n": len(left), "page": sum(v.get("left") == "page" for v in left),
                  "median": _pct([v.get("seconds") or 0 for v in left], .5)} if left else None,
+        "detail": {"n": len(details), **{lod: sum(v.get("lod") == lod for v in details) for lod in ("full", "middle", "preview")},
+                   "over": sum(v.get("how") == "over" for v in details), "lost": len(lost_detail),
+                   "lost_on": collections.Counter(device_name(v.get("device") or {}) for v in lost_detail).most_common(3)} if details else None,
         "frames": {"n": len(frames), "jerky": len(jerky),
                    "gpus": collections.Counter(v.get("gpu") or "?" for v in jerky).most_common(3)} if frames else None,
         "errors": {"n": len(errs), "editor": sum(bool(e.get("editor")) for e in errs), "lost_view": len(gone),
@@ -115,10 +120,67 @@ def page_views(opened: list[dict], since: str, until: str | None = None) -> dict
     }
 
 
+def _last_details(views: list[dict], since: str, until: str | None = None) -> list[dict]:
+    """Visitors' (not editors') "detail" reports from since to until, each view's last (what it came to)."""
+    last: dict = {}
+    for v in views:
+        if v.get("event") == "detail" and not v.get("editor") and since <= v.get("time", "") and (until is None or v["time"] < until):
+            last[v.get("view") or id(v)] = v
+    return list(last.values())
+
+
+def device_name(dev: dict) -> str:
+    """A device as its reports name it: system, browser (and the phone apps), graphics."""
+    gpu = re.sub(r"^ANGLE \((.*)\)$", r"\1", dev.get("gpu") or "graphics unknown")
+    return f"{dev.get('os') or '?'} {'app' if dev.get('app') else dev.get('browser') or '?'}, {gpu}"
+
+
+def devices(views: list[dict], since: str, until: str | None = None) -> list[dict]:
+    """Which devices visitors viewed meshes on, and the detail those views came to (server.record_mesh_view()'s
+    "detail", each view's last), most views first: views (n), how many showed every face (full), a phone's middle copy
+    (middle) or only the preview (preview); had more on a button as too much for the device (over); lost the view or the
+    page as more came (lost); the least graphics memory budget they had (budget_mb, and whether learnt from a view lost),
+    the most graphics memory shown (gpu_mb), their screens and memory as most often said, and the meshes they got stuck on
+    (over, lost or failed) [name, n]."""
+    rows: dict[str, dict] = {}
+    for v in _last_details(views, since, until):
+        dev = v.get("device") or {}
+        r = rows.setdefault(device_name(dev), {"device": device_name(dev), "n": 0, "full": 0, "middle": 0, "preview": 0, "over": 0,
+                                               "lost": 0, "failed": 0, "budget_mb": None, "learnt": False, "gpu_mb": None,
+                                               "_screens": collections.Counter(), "_memory": collections.Counter(), "_stuck": collections.Counter()})
+        r["n"] += 1
+        if v.get("lod") in ("full", "middle", "preview"):
+            r[v["lod"]] += 1
+        how = v.get("how")
+        r["over"] += how == "over"
+        r["lost"] += how in ("lost", "reloaded")
+        r["failed"] += how == "failed"
+        if how in ("over", "lost", "reloaded", "failed"):
+            r["_stuck"][v.get("name") or v["mesh"]] += 1
+        if isinstance(v.get("budget_mb"), (int, float)) and (r["budget_mb"] is None or v["budget_mb"] < r["budget_mb"]):
+            r["budget_mb"], r["learnt"] = v["budget_mb"], bool(v.get("learnt"))
+        if isinstance(v.get("gpu_mb"), (int, float)) and how not in ("lost", "reloaded"):
+            r["gpu_mb"] = max(r["gpu_mb"] or 0, v["gpu_mb"])
+        sc = dev.get("screen")
+        if isinstance(sc, list) and len(sc) == 3 and all(isinstance(x, (int, float)) for x in sc):
+            r["_screens"][f"{sc[0]:g}x{sc[1]:g} @{sc[2]:g}"] += 1
+        if isinstance(dev.get("memory_gb"), (int, float)):
+            r["_memory"][dev["memory_gb"]] += 1
+    out = []
+    for r in sorted(rows.values(), key=lambda r: (-r["n"], r["device"])):
+        r["screens"] = [k for k, _ in r.pop("_screens").most_common(3)]
+        r["memory_gb"] = (r.pop("_memory").most_common(1) or [(None, 0)])[0][0]
+        r["stuck"] = r.pop("_stuck").most_common(5)
+        out.append(r)
+    return out
+
+
 def page_views_for_data(data: Path, now: float | None = None) -> dict:
-    """page_views() over each of SPANS, from a data folder's page-views.jsonl."""
-    opened = read(data, PAGE_VIEWS)
-    return {name: page_views(opened, since_iso(hours, now)) for name, hours in SPANS.items()}
+    """page_views() over each of SPANS, from a data folder's page-views.jsonl, each with the devices() meshes were viewed
+    on then, from its mesh-views.jsonl."""
+    opened, views = read(data, PAGE_VIEWS), read(data, FILES[0])
+    return {name: {**page_views(opened, since_iso(hours, now)), "devices": devices(views, since_iso(hours, now))}
+            for name, hours in SPANS.items()}
 
 
 def note(s: dict, hours: float = 24, opened: dict | None = None) -> tuple[str, str, bool] | None:
@@ -152,6 +214,11 @@ def note(s: dict, hours: float = 24, opened: dict | None = None) -> tuple[str, s
                      + ", ".join(f"{g[:50]} {n}" for g, n in fr["gpus"]) + ".")
     if errs["lost_view"]:
         lines.append(f"The 3D view lost to the graphics card (out of memory): {errs['lost_view']}.")
+    if s.get("detail"):
+        dt = s["detail"]
+        lines.append(f"Detail views came to: {dt['full']} every face, {dt['middle']} a phone's copy, {dt['preview']} only the preview; "
+                     f"{dt['over']} with more on the button as too much for the device"
+                     + (f"; {dt['lost']} lost as more came, on " + ", ".join(f"{d[:50]} {n}" for d, n in dt["lost_on"]) if dt["lost"] else "") + ".")
     if errs["n"]:
         lines.append(f"Errors: {errs['n']}" + (f" ({errs['editor']} editors')" if errs["editor"] else "") + ":")
         lines += [f"  {e['n']}x {'NEW ' if e['new'] else ''}{e['kind']}: {(e['message'] or '')[:110]}" for e in errs["top"]]
@@ -161,6 +228,7 @@ def note(s: dict, hours: float = 24, opened: dict | None = None) -> tuple[str, s
     if slow["n"]:
         lines.append(f"Requests over {SLOW_REQUEST:g} s: {slow['n']}: " + "; ".join(f"{p} {n}x (up to {m:g} s)" for p, n, m in slow["top"]))
     look = bool(any(e["new"] for e in errs["top"]) or slow["n"] or errs["lost_view"] or (s["load"] and s["load"]["slow"])
+                or (s.get("detail") and s["detail"]["lost"])
                 or (s["frames"] and s["frames"]["jerky"]))
     title = f"BoulderMesh's {'day' if hours == 24 else f'last {hours:g} h'}: {s['views']} views, {errs['n']} errors" + (f", {slow['n']} slow requests" if slow["n"] else "")
     return title, "\n".join(lines)[:1990], look

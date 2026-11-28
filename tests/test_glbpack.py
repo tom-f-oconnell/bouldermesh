@@ -179,6 +179,38 @@ with tempfile.TemporaryDirectory() as td:
     assert "middle" not in rec and glbpack.path(src, "middle") is None and not (d / glbpack.DIR / "mesh.middle.glb").exists()
     print("middle copy OK")
 
+    # --- simplified copies don't part where one primitive's faces go on in another's, even with the copies of the
+    # vertices there a hair apart, as OpenMVS writes them (they did: Exodia's preview was full of holes, Nov 28)
+    import subprocess
+    left, right = grid(30, 30), grid(30, 30, x0=30.0)
+    shifted = right[0].copy()
+    edge_l, edge_r = np.flatnonzero(left[0][:, 0] == 30.0), np.flatnonzero(shifted[:, 0] == 30.0)
+    z_at = {float(left[0][v, 1]): left[0][v, 2] for v in edge_l}
+    shifted[edge_r, 2] = [z_at[float(shifted[v, 1])] for v in edge_r]     # the same edge, but for x a hair over
+    shifted[edge_r, 0] += 1e-5
+    (d / "two").mkdir()
+    write_glb(d / "two" / "mesh.glb", [left, (shifted, right[1])])
+    rec2 = glbpack.pack(d / "two" / "mesh.glb", lambda line: None, preview_faces=700, middle_faces=0)
+    assert rec2["preview"]["faces"] < 0.5 * 3600 and rec2["simplified"] == glbpack.SIMPLIFIED, rec2
+    decoder = (ROOT / "backend" / "vendor" / "meshoptimizer" / "meshopt_decoder.mjs").as_uri()
+    (d / "edge.mjs").write_text(f"""import fs from 'node:fs';
+import {{ MeshoptDecoder as D }} from '{decoder}';
+await D.ready;
+const buf = fs.readFileSync(process.argv[2]), n = buf.readUInt32LE(12), json = JSON.parse(buf.toString('utf8', 20, 20 + n)), bin = buf.subarray(28 + n);
+const get = i => {{ const a = json.accessors[i], e = json.bufferViews[a.bufferView].extensions.EXT_meshopt_compression, out = new Uint8Array(e.count * e.byteStride);
+  D.decodeGltfBuffer(out, e.count, e.byteStride, new Uint8Array(bin.buffer, bin.byteOffset + e.byteOffset, e.byteLength), e.mode, e.filter); return out; }};
+console.log(JSON.stringify(json.meshes[0].primitives.map(p => {{
+  const P = new Float32Array(get(p.attributes.POSITION).buffer), I = new Uint32Array(get(p.indices).buffer), ys = new Set();
+  for (const v of I) if (Math.abs(P[3 * v] - 30) < 1e-3) ys.add(Math.round(P[3 * v + 1] * 1000) / 1000);
+  return [...ys].sort((a, b) => a - b);
+}})));""")
+    edges = json.loads(subprocess.run(["node", str(d / "edge.mjs"), str(glbpack.path(d / "two" / "mesh.glb", "preview"))],
+                                      capture_output=True, text=True, check=True).stdout)
+    assert edges[0] == edges[1] and 2 <= len(edges[0]) < 31, edges
+    old = {k: v for k, v in rec2.items() if k != "simplified"}
+    assert not glbpack.made_for(old, 700, 0) and glbpack.made_for(rec2, 700, 0), "made before: made again"
+    print("simplified across primitives OK")
+
     # --- a copy simplified for comparing two meshes: written where asked, with how far it moved the surface; a mesh
     # under twice as many faces is packed whole
     got = glbpack.simplified(src, d / "cmp" / "a.glb", 1000)

@@ -301,6 +301,21 @@ def with_token(tmp: Path) -> None:
         assert frames["frames"] == {"n": 300, "median_ms": 61, "p95_ms": None, "slow": 7} and len(frames["gpu"]) == 120, frames
         assert frames["memory_gb"] == 4 and frames["cores"] == 8 and frames["editor"] is True, frames
         assert "event" not in shown and shown["page_seconds"] == 3.2 and "list_seconds" not in shown, shown
+        # what a view's detail came to, and on what device, roughly: bad values dropped, nothing more of the browser kept
+        req(B, "POST", "/api/mesh-views", {"mesh": mid, "event": "detail", "view": "k3x9q2ab", "how": "over", "lod": "middle", "side": 2048,
+                                           "faces": 499955, "gpu_mb": 210, "budget_mb": 256, "over_mb": "lots", "learnt": "yes",
+                                           "device": {"gpu": "Apple GPU", "os": "iOS", "browser": "Safari", "memory_gb": None, "cores": 4,
+                                                      "screen": [390, 844, 3], "max_texture": 16384, "small": True, "ua": "Mozilla/5.0 (iPhone...)"}},
+            headers={"X-Real-IP": "198.51.100.24"})
+        req(B, "POST", "/api/mesh-views", {"mesh": mid, "event": "detail", "view": "../etc", "how": "rm", "lod": "huge", "device": "x"},
+            headers={"X-Real-IP": "198.51.100.25"})
+        got, bad = [json.loads(x) for x in (tmp / "data" / "mesh-views.jsonl").read_text().splitlines()][-2:]
+        assert {k: got.get(k) for k in ("event", "view", "how", "lod", "side", "faces", "gpu_mb", "budget_mb", "over_mb", "learnt")} == \
+            {"event": "detail", "view": "k3x9q2ab", "how": "over", "lod": "middle", "side": 2048, "faces": 499955, "gpu_mb": 210,
+             "budget_mb": 256, "over_mb": None, "learnt": None}, got
+        assert got["device"] == {"gpu": "Apple GPU", "os": "iOS", "browser": "Safari", "app": None, "memory_gb": None, "cores": 4,
+                                 "max_texture": 16384, "small": True, "screen": [390, 844, 3]}, got["device"]
+        assert (bad.get("view"), bad.get("how"), bad.get("lod"), bad["device"].get("gpu"), bad["device"].get("screen")) == (None,) * 5, bad
         # the page opening: roughly where (Cloudflare's headers, to a tenth of a degree), the linking site's host, ids left out
         cf = {"X-Real-IP": "198.51.100.22", "CF-IPCountry": "FR", "CF-IPCity": "Fontainebleau", "CF-Region": "Ile-de-France",
               "CF-IPLatitude": "48.40471", "CF-IPLongitude": "2.70162"}

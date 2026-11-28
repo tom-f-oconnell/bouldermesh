@@ -31,6 +31,14 @@ def main() -> None:
               {"time": t(14), "mesh": "bb", "event": "left", "left": "other", "seconds": 4}]
     views += [{"time": t(15), "mesh": "aa", "event": "frames", "frames": {"n": 200, "median_ms": 80, "p95_ms": 200, "slow": 40}, "gpu": "Mali-G52"},
               {"time": t(15), "mesh": "bb", "event": "frames", "frames": {"n": 900, "median_ms": 16, "p95_ms": 20, "slow": 0}, "gpu": "RTX"}]
+    iphone = {"gpu": "Apple GPU", "os": "iOS", "browser": "Safari", "screen": [390, 844, 3], "max_texture": 16384, "small": True}
+    pc = {"gpu": "ANGLE (NVIDIA GeForce RTX 3060)", "os": "Windows", "browser": "Chrome", "memory_gb": 8, "screen": [1920, 1080, 1]}
+    detail = lambda h, view, how, lod, dev, **kw: {"time": t(h), "mesh": "ex", "name": "Exodia", "event": "detail", "view": view,  # noqa: E731
+                                                   "how": how, "lod": lod, "device": dev, **kw}
+    views += [detail(16, "v1", "button", "preview", iphone, budget_mb=256), detail(16, "v1", "over", "middle", iphone, budget_mb=256, gpu_mb=210),
+              detail(17, "v2", "reloaded", "middle", iphone, budget_mb=256, gpu_mb=900),
+              detail(18, "v3", "over", "preview", iphone, budget_mb=179, learnt=True, gpu_mb=170),
+              detail(19, "v4", "all", "full", pc, gpu_mb=1100), detail(19, "v5", "all", "full", pc, editor=True)]
     errors = [{"time": BEFORE, "kind": "page", "message": "Failed to fetch"},
               {"time": t(2), "kind": "page", "message": "Failed to fetch"},
               {"time": t(3), "kind": "page", "message": "Script error."},
@@ -55,13 +63,23 @@ def main() -> None:
     assert "Script error." not in top and not any("ethereum" in m for m in top), "extensions' and others' scripts left out"
     assert errs["old_pages"] == 1 and "invalid assignment to const 'active'" not in top, "an old page's: apart"
     assert s["slow"] == {"n": 3, "top": [("GET /api/meshes", 2, 9.0), ("GET /m/<id>", 1, 3.1)]}, s["slow"]
+    # what views came to, each its last report, editors' left out
+    assert s["detail"] == {"n": 4, "full": 1, "middle": 2, "preview": 1, "over": 2, "lost": 1, "lost_on": [("iOS Safari, Apple GPU", 1)]}, s["detail"]
+    devs = sitehealth.devices(views, f"{DAY}00:00:00Z")
+    assert [d["device"] for d in devs] == ["iOS Safari, Apple GPU", "Windows Chrome, NVIDIA GeForce RTX 3060"], devs
+    ios = devs[0]
+    assert (ios["n"], ios["middle"], ios["preview"], ios["over"], ios["lost"], ios["budget_mb"], ios["learnt"], ios["gpu_mb"]) == \
+        (3, 2, 1, 2, 1, 179, True, 210), ios
+    assert ios["screens"] == ["390x844 @3"] and ios["stuck"] == [("Exodia", 3)] and devs[1]["memory_gb"] == 8, devs
 
     title, text, look = sitehealth.note(s)
     assert look and "12 views" in title and "3 slow requests" in title, title
     for bit in ("12 view(s) of 2 mesh(es)", "2 over 10 s, slowest Caveman at 12 s", "Page open to first mesh: median 5 s",
                 "Given up on while loading: 2 (1 by leaving", "Moved badly", "Mali-G52 1", "lost to the graphics card",
                 "NEW page: p.filtered is undefined", "GET /api/meshes 2x (up to 9 s)",
-                "pages older than the one served (tabs left open across a deploy): 1, as 1x invalid assignment"):
+                "pages older than the one served (tabs left open across a deploy): 1, as 1x invalid assignment",
+                "Detail views came to: 1 every face, 2 a phone's copy, 1 only the preview; 2 with more on the button",
+                "1 lost as more came, on iOS Safari, Apple GPU 1"):
         assert bit in text, (bit, text)
     assert len(text) < 2000
 
@@ -105,6 +123,9 @@ def main() -> None:
         (d / "page-views.jsonl").write_text(json.dumps(opened[1]) + "\n")
         spans = sitehealth.page_views_for_data(d, now=1795135980)
         assert set(spans) == {"day", "week", "month"} and spans["week"]["n"] == 1, spans
+        (d / "mesh-views.jsonl").write_text("".join(json.dumps(v) + "\n" for v in views[-6:]))
+        spans = sitehealth.page_views_for_data(d, now=1795135980)
+        assert [r["n"] for r in spans["day"]["devices"]] == [3, 1], spans["day"]["devices"]
     print("site health OK")
 
 

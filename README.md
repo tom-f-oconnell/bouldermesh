@@ -1178,8 +1178,9 @@ line in the log): which, how it was opened (random, climb, meshes, map, area, pr
 such as a texture loaded smaller, but not who or with what. The requests for the mesh files don't tell you that, as browsers
 and Cloudflare keep copies for an hour. The same commands work on any machine running it under Docker.
 
-The same file also has each mesh given up on while it loaded (the page left, or another asked for), and how smoothly each
-moved (milliseconds a frame while turned, with the browser's graphics card). The page's first view adds how long the list of
+The same file also has each mesh given up on while it loaded (the page left, or another asked for), how smoothly each
+moved (milliseconds a frame while turned, with the browser's graphics card), and the detail each view came to on what
+device (its graphics, system and browser by kind, memory, screen), which the admin page's Site tab lists by device. The page's first view adds how long the list of
 meshes took, and how long since the page opened. The server keeps its own requests from visitors that took 3 s or more
 (`data/slow-requests.jsonl`, and a "slow:" line in the log). **`cli.py site-health`** sums up all of it for the last day:
 how long meshes took, those given up on, views that moved badly, the 3D view lost to the graphics card, errors (new ones
@@ -1706,8 +1707,9 @@ accepted. `GET /api/status` says which (`editing`: open, token or none, and `edi
                                                         from anyone, as client-errors are taken (120 an hour an address): one
                                                         each per browser, replaced; mesh_ratings; `cli.py mesh-ratings`
     POST /api/mesh-views {mesh, event?, via, seconds, note?, page_seconds?, list_seconds?, left?, frames?, gpu?, build?}   a mesh a
-                                                        visitor's browser showed (event shown), gave up on loading (left), or
-                                                        moved (frames: {n, median_ms, p95_ms, slow}), as client-errors are
+                                                        visitor's browser showed (event shown), gave up on loading (left),
+                                                        moved (frames: {n, median_ms, p95_ms, slow}), or the detail a view came
+                                                        to (detail: {view, how, lod, side, gpu_mb, budget_mb, device}), as client-errors are
                                                         taken (300 in 10 min an address): kept in data/mesh-views.jsonl;
                                                         `cli.py mesh-views`, `cli.py site-health`
     POST /api/page-views {path, ref?, new?, app?, build?}   the page opened (once a load), as client-errors are taken (30 in 10

@@ -6,7 +6,7 @@ everything else on the server. glbpack.mjs makes them with meshoptimizer, run by
                                   viewer.preview_faces, PREVIEW_FACES by default), simplified to about that many
                                   (Caveman, to 150,000: 1.1 MB), to show while the rest comes
   packed/<stem>.middle.glb        for a mesh of at least twice MIDDLE_FACES, simplified to about that many: what phones
-                                  get in place of every face (only big meshes need it: 19 of 836 on Nov 27)
+                                  get in place of every face (only big meshes need it: 149 of 928 packed on Nov 28)
   packed/<stem>.<lod>.faces.bin   which of the GLB's own faces each of a packed one's comes from, so its cleanup applies
   packed/<stem>.json              what was made, from which version of the GLB: written last, so it says the rest is there
 
@@ -28,7 +28,8 @@ VERSION = 1
 LODS = ("full", "middle", "preview")
 DIR = "packed"
 PREVIEW_FACES = 150_000     # about 1 MB; 0: no previews
-MIDDLE_FACES = 1_000_000    # 40 MB of a phone's graphics memory, against 124 MB for Spots of Time's 3.1M
+MIDDLE_FACES = 500_000      # 20 MB of a phone's graphics memory, against 124 MB for Spots of Time's 3.1M (1M until Nov 28)
+SIMPLIFIED = 2              # how previews and middle copies are made: 2 since they're made of all primitives together
 SCRIPT = Path(__file__).with_name("glbpack.mjs")
 
 
@@ -66,10 +67,12 @@ def record(src: Path) -> dict | None:
 
 def made_for(rec: dict, preview_faces: int, middle_faces: int = MIDDLE_FACES) -> bool:
     """Whether a record's copies were made for previews of preview_faces faces (or for none, if 0), and for middle
-    copies of middle_faces, if the mesh is big enough to have one (those packed before they were made have none)."""
+    copies of middle_faces, if the mesh is big enough to have one (those packed before they were made have none), and
+    any simplified copies the way they're made now (SIMPLIFIED)."""
     small = not middle_faces or rec.get("source_faces", 0) < 2 * middle_faces
     middle_ok = rec.get("middle_target") == middle_faces or (small and "middle" not in rec)
-    return rec.get("preview_target", PREVIEW_FACES) == preview_faces and middle_ok
+    simplified_ok = rec.get("simplified") == SIMPLIFIED or not (rec.get("preview") or rec.get("middle"))
+    return rec.get("preview_target", PREVIEW_FACES) == preview_faces and middle_ok and simplified_ok
 
 
 def path(src: Path, lod: str, faces: bool = False) -> Path | None:
@@ -131,7 +134,7 @@ def pack(src: Path, log: Log = print, extra: dict | None = None, timeout: float 
                 else:
                     dst.unlink(missing_ok=True)
         rec = {"version": VERSION, "source": made_from, "made": time.time(), "preview_target": preview_faces,
-               "middle_target": middle_faces, **made, **(extra or {})}
+               "middle_target": middle_faces, "simplified": SIMPLIFIED, **made, **(extra or {})}
         partial = out / f"{src.stem}.json.partial"
         partial.write_text(json.dumps(rec))
         partial.replace(_record_file(src))
