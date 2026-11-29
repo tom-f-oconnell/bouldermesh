@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import struct
 import subprocess
 import time
@@ -33,6 +34,7 @@ MIDDLE_FACES = 500_000      # 20 MB of a phone's graphics memory, against 124 MB
 # all together (2, as is, or none before) and those of one as they were before that (none; by 2 they came out worse)
 SIMPLIFIED = 3
 SCRIPT = Path(__file__).with_name("glbpack.mjs")
+TRIES = 3                   # at packing a mesh, should Node crash (_run())
 
 
 def runtime() -> list[str] | None:
@@ -134,6 +136,16 @@ def image_files(src: Path) -> list[str]:
     return [i["uri"] for i in _header(src).get("images", []) if i.get("uri") and not i["uri"].startswith("data:") and "/" not in i["uri"]]
 
 
+def _run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess:
+    """Run glbpack.mjs, again (TRIES times in all) if it's killed by a signal: the server's Node 18 now and then crashes in
+    the simplifier (SIGSEGV, 3 runs of 36 on one mesh, by this packer and the one before it), and is fine the next time."""
+    for left in reversed(range(TRIES)):
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env={**os.environ, "DENO_NO_UPDATE_CHECK": "1"})
+        if r.returncode not in (-signal.SIGSEGV, -signal.SIGABRT, -signal.SIGBUS, -signal.SIGILL, -signal.SIGTRAP) or not left:
+            return r
+    raise AssertionError("no tries")
+
+
 def pack(src: Path, log: Log = print, extra: dict | None = None, timeout: float = 900, preview_faces: int = PREVIEW_FACES,
          middle_faces: int = MIDDLE_FACES) -> dict:
     """Make src's packed copies, at a low priority: those there aren't, or that aren't as they'd be made now (lacking()),
@@ -165,9 +177,8 @@ def pack(src: Path, log: Log = print, extra: dict | None = None, timeout: float 
         old, keep = None, set()
     try:
         nice = ["nice", "-n", "15"] if shutil.which("nice") else []
-        r = subprocess.run([*nice, *cmd, str(src), str(tmp), str(preview_faces), str(2 * preview_faces), str(middle_faces),
-                            str(2 * middle_faces), *([f"--keep={','.join(sorted(keep))}"] if keep else [])], capture_output=True, text=True, timeout=timeout,
-                           env={**os.environ, "DENO_NO_UPDATE_CHECK": "1"})
+        r = _run([*nice, *cmd, str(src), str(tmp), str(preview_faces), str(2 * preview_faces), str(middle_faces),
+                            str(2 * middle_faces), *([f"--keep={','.join(sorted(keep))}"] if keep else [])], timeout)
         if r.returncode:
             raise RuntimeError((r.stderr.strip().splitlines() or [f"exit status {r.returncode}"])[-1])
         made = json.loads(r.stdout.strip().splitlines()[-1])
@@ -215,8 +226,7 @@ def simplified(src: Path, dst: Path, faces: int, timeout: float = 900) -> dict:
     tmp.mkdir(parents=True)
     try:
         nice = ["nice", "-n", "15"] if shutil.which("nice") else []
-        r = subprocess.run([*nice, *cmd, str(src), str(tmp), str(faces), str(2 * faces)], capture_output=True, text=True,
-                           timeout=timeout, env={**os.environ, "DENO_NO_UPDATE_CHECK": "1"})
+        r = _run([*nice, *cmd, str(src), str(tmp), str(faces), str(2 * faces)], timeout)
         if r.returncode:
             raise RuntimeError((r.stderr.strip().splitlines() or [f"exit status {r.returncode}"])[-1])
         made = json.loads(r.stdout.strip().splitlines()[-1])

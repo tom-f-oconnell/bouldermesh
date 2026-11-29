@@ -488,6 +488,9 @@ own files) showed in 28 s, where its own files would take almost 4 minutes, and 
   0.98 to 1.16, and three of the biggest are better but not mended: Spots of Time 1.83 (from 7.1), a550b74d1a6e 1.86
   (from 24), and Exodia 2.35 (from 10.4). On 8 of one primitive the old had exactly as much,
   and the new way a little more (1.00 to 1.13), so those are simplified as they were before, byte for byte.
+- **Crashes.** The server's Node 18 now and then crashes in the simplifier (SIGSEGV), by the old packer as by this one: 3 of 36
+  runs on one mesh, in the server's image. A mesh it happened to was left with no copies until its file changed or the
+  server restarted (2818667521f4, Nov 28); it's tried again at once now, 3 times in all. Not when it's killed (memory).
 - **Only what changed is made again.** `lacking()` says which of a mesh's copies aren't as they'd be made now, each on its
   own, and `pack()` makes those and leaves the rest. How a copy was simplified counts only where it made a difference:
   between none and 2 for meshes of several primitives, and between 2 and the rest for those of one. The picture, drawn

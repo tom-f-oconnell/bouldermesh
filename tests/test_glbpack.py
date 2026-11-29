@@ -7,6 +7,7 @@ import base64
 import json
 import os
 import pathlib
+import shutil
 import struct
 import sys
 import tempfile
@@ -261,6 +262,32 @@ console.log(JSON.stringify(json.meshes[0].primitives.map(p => {{
     assert {k: rec[k] for k in ("full", "preview")} == {k: first[k] for k in ("full", "preview")} and "pictured" not in rec, rec
     assert files(one)["mesh.preview.glb"][1] == was["mesh.preview.glb"][1], "made again, the same bytes"
     print("only what changed is made again OK")
+
+    # Node crashing partway is tried again, with what it left half made gone over; one that goes on crashing fails, and one
+    # that fails by itself isn't tried again, nor one killed for its memory
+    real, count = glbpack.runtime(), d / "count"
+    crash = d / "crash.sh"
+    crash.write_text(f"""#!/bin/sh
+echo x >> {count}
+n=$(wc -l < {count})
+if [ $n -le $CRASHES ]; then echo half > "$2/full.glb"; case $HOW in exit) echo broken >&2; exit 3;; *) kill -$HOW $$;; esac; fi
+exec {' '.join(real)} "$@"
+""")
+    crash.chmod(0o755)
+    was_runtime, glbpack.runtime = glbpack.runtime, lambda: [str(crash)]
+    for crashes, how, tries, fine in ((2, "SEGV", 3, True), (9, "SEGV", 3, False), (9, "exit", 1, False), (9, "KILL", 1, False)):
+        count.write_text("")
+        os.environ.update(CRASHES=str(crashes), HOW=how)
+        shutil.rmtree(d / "one" / glbpack.DIR, ignore_errors=True)
+        try:
+            rec = glbpack.pack(one, lambda line: None, preview_faces=700, middle_faces=0)
+            assert fine and rec["full"] == first["full"] and glbpack.path(one, "preview"), (how, rec)
+        except RuntimeError as e:
+            assert not fine and ("broken" if how == "exit" else "exit status -") in str(e), (how, e)
+            assert glbpack.record(one) is None and not list((d / "one" / glbpack.DIR).glob(".*partial"))
+        assert len(count.read_text().splitlines()) == tries, (how, count.read_text())
+    glbpack.runtime = was_runtime
+    print("crashes tried again OK")
     print("simplified across primitives OK")
 
     # --- a copy simplified for comparing two meshes: written where asked, with how far it moved the surface; a mesh
