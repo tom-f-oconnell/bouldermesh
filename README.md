@@ -897,7 +897,7 @@ The image isn't built there: compiling COLMAP wants cores and memory a small ser
 one built elsewhere. On a machine with the meshes to show:
 
     deploy/build.sh                          # from the commit checked out: bouldermesh:public (2.5 GB), bouldermesh:gpu (10.4 GB),
-                                             # and <registry>:<commit>-cpu (1.9 GB), for machines without a GPU
+                                             # and <registry>:<commit>-cpu (2.9 GB), for machines without a GPU
     deploy/ship.sh you@boulders.example.com bouldermesh:public   # pushes both, the server pulls its own; meshes, database
 
 The server's image has torch's CPU build, as it meshes nothing itself. The GPU one, with the CUDA libraries VGGT needs, is

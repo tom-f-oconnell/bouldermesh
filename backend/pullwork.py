@@ -28,7 +28,7 @@ The other jobs (filtering, beta, size) are kept only in memory: a restart ends t
 their callers ask again; a machine still running one is told it's gone.
 
 A machine says which kinds of job it takes (worker script 13 on): one without a GPU only filters harvests' photos, by
-default, and is given a CPU image to run them in (cpu_image): the slim worker one (1.9 GB, x86-64 and ARM64) where built.
+default, and is given a CPU image to run them in (cpu_image): the slim worker one (2.9 GB, x86-64 and ARM64) where built.
 A machine whose owner's work keeps its GPU busy, or whose memory is short, says it's held back, and gets no job; one
 whose memory is short only for a climb says which kinds it takes meanwhile (short_tasks: filtering, beta and size,
 script 32 on), and gets only those; one whose GPU hasn't memory free for the next job's (gpu_need_on()) is held back too, but one whose GPU is smaller than

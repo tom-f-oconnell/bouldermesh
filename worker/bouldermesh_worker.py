@@ -23,8 +23,8 @@ Stop it with Ctrl-C: the climb it was on goes back to the server, for this or an
 It keeps a record of its time in usage.jsonl in ~/.bouldermesh-worker (each job, and each change between working, waiting
 for climbs and held back), and says once an hour how the hour went.
 
-A machine without an NVIDIA GPU only filters harvests' photos and finds beta by default (--tasks), which need no GPU, a
-few GB of memory and disk, and a slim CPU image (1.9 GB, for x86-64 and ARM64): meshing on a CPU alone takes hours a climb.
+A machine without an NVIDIA GPU only filters harvests' photos, finds beta and makes meshes' copies and pictures by default (--tasks), which need no GPU, a
+few GB of memory and disk, and a slim CPU image (2.9 GB, for x86-64 and ARM64): meshing on a CPU alone takes hours a climb.
 On x86-64 it packs big meshes' textures tighter too, which takes one core for up to half an hour, and 2 GB of memory.
 Nor does one whose GPU has less memory in all than any job needs (3.9 GB); one with less than meshing needs (7.4 GB) takes
 the rest.
