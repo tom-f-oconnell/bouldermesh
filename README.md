@@ -1209,6 +1209,11 @@ reach it can change settings, so keep it off public addresses (it refuses to sta
 changes sent by other sites' pages, and requests naming a host that isn't an address or a LAN name
 (`ADMIN_HOSTNAMES` adds names).
 
+**Work in the background.** The Status tab has a bar for each kind of work going on or waiting: meshes' copies for viewing,
+textures packed tighter, beta, climbs' lines, pictures, sizes, skylines, scenery, photos from uploaded videos, and each pass over
+every mesh, as after a change or a restart. Each says how many are done of how many, how many failed, what it's on, what it waits
+for, and roughly how long is left; what finished in the last day is listed below. Meshing and harvests show on their projects and areas.
+
 **What the site shows.** "Free to copy" means public domain, CC0, or a Creative Commons licence without
 No Derivatives, or your own uploads ([license_considerations.md](license_considerations.md) has why).
 - *Mesh textures*: all of them; or only those made from photos free to copy, with a version of each
@@ -1758,6 +1763,7 @@ gets every optional check; the tests also pass without them.
     ./venv/bin/python tests/test_texrepack.py   # offline: textures packed tighter with their pixels unchanged (needs xatlas)
     ./venv/bin/python tests/test_repack_jobs.py  # offline: which meshes are packed, on a stub machine, and put in place
     python3 tests/test_texture_sizes.py          # offline: the list's texture pixels, square or packed tighter
+    python3 tests/test_background.py             # offline: the Status tab's bars, and that every thread has one or a reason not to
     python3 tests/test_worker_setup.py # offline: the worker's --setup, Docker check and offer to start by itself, on machines described
     python3 tests/test_heading.py     # offline: which way a mesh faces, from photos' compasses and Mountain Project's text, and which wins
     python3 tests/test_terrain.py     # offline: elevation squares, with stand-ins for USGS's and IGN's services

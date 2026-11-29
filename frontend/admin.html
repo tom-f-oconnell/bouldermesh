@@ -56,6 +56,8 @@
   .qrs figure:last-child svg{margin-left:auto}
   .qrs figcaption{font-size:12px;color:var(--mute);margin-top:4px}
   .pairqr{margin:10px 0;max-width:260px} .pairqr svg{display:block} .pairqr figcaption{font-size:12px;color:var(--mute);margin-top:4px}
+  .bgrow{margin:12px 0} .bgrow>div:first-child{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:13px}
+  .bgrow .fig{color:var(--mute);font-variant-numeric:tabular-nums} .bgrow progress{width:100%;height:12px;margin-top:4px;accent-color:var(--acc)} .bgrow .note{margin-top:2px}
   /* what the data takes, by kind: ranked bars on one baseline, largest first, one hue */
   .bars{display:grid;grid-template-columns:max-content minmax(60px,1fr) max-content;gap:6px 10px;align-items:center;margin:10px 0 4px;font-size:12px}
   .bars .name{color:var(--fg)} .bars .fig{color:var(--mute);font-variant-numeric:tabular-nums;text-align:right}
@@ -91,6 +93,14 @@
   <div id="backupbanner" hidden></div>
   <div id="lostblocks" hidden></div>
   <div class="pane" id="tab-status" role="tabpanel" aria-labelledby="tabbtn-status">
+  <section id="background">
+    <h2>Work in the background</h2>
+    <div id="bg-rows"><div class="note">Looking…</div></div>
+    <details id="bg-done" hidden style="margin-top:10px"><summary></summary><div></div></details>
+    <div class="note">Each bar is of what's been asked for since there was last none of it left, and carries on over a restart;
+      for a pass over every mesh, of those it goes through. Meshing and harvests show on their projects and areas, and what each
+      machine is doing on the Machines tab.</div>
+  </section>
   <section id="times">
     <h2>How long meshes take</h2>
     <div class="row" style="margin-top:0"><select id="times-since" style="width:auto" aria-label="Which meshes">
@@ -1105,6 +1115,7 @@ function showTab(name){
   }
   if (location.hash.slice(1) !== name) history.replaceState(null, '', '#' + name);
   if (name === 'site') setTimeout(() => loadViews(false), 0);
+  if (name === 'status') setTimeout(loadBackground, 0);
   if (name === 'site' && newestFb != null) { try { localStorage.setItem('admin.fbSeen', newestFb); } catch (e) {} renderBadges(state); }
 }
 document.querySelectorAll('#tabs [data-tab]').forEach(b => b.onclick = () => showTab(b.dataset.tab));
@@ -1626,6 +1637,35 @@ async function loadViews(force){
 function bars(rows, label){
   const most = Math.max(1, ...rows.map(r => r[1]));
   return rows.length ? `<div><b>${label}</b><div class="bars">${rows.map(([name, n]) => `<div class="row"><span class="name">${esc(name)}</span><span class="track"><span class="bar" style="width:${100 * n / most}%"></span></span><span class="fig">${n}</span></div>`).join('')}</div></div>` : '';
+}
+// How far the background work has got (background.py), asked for every 5 s while the Status tab is being looked at
+let bgTimer = null, bgAsked = 0;
+async function loadBackground(){
+  clearTimeout(bgTimer);
+  if ($('#tab-status').hidden || document.hidden) return;
+  const mine = ++bgAsked;
+  try { const s = await call('/api/admin/actions/background', {}); if (mine === bgAsked) renderBackground(s); }
+  catch (e) { if (mine === bgAsked) $('#bg-rows').innerHTML = `<div class="note">Couldn't get it: ${esc(e.message)}. Trying again.</div>`; }
+  if (mine === bgAsked) bgTimer = setTimeout(loadBackground, 5000);
+}
+document.addEventListener('visibilitychange', loadBackground);
+function renderBackground(s){
+  const span = t => t < 90 ? `${Math.max(1, Math.round(t))} s` : t < 5400 ? `${Math.round(t / 60)} min` : t < 172800 ? `${(t / 3600).toFixed(1)} h` : `${Math.round(t / 86400)} days`;
+  const many = (n, unit) => `${n.toLocaleString()} ${unit}${n === 1 ? '' : unit === 'mesh' ? 'es' : 's'}`;
+  $('#bg-rows').innerHTML = s.rows.length ? s.rows.map(r => {
+    if (r.status === 'unknown') return `<div class="bgrow"><div><b>${esc(r.label)}</b> <span class="bad">${esc(r.note)}</span></div></div>`;
+    const bits = [r.now.length ? `on ${r.now.map(esc).join(', ')}` : r.status === 'waiting' ? 'none being done now' : '',
+      r.note ? esc(r.note) : '', r.eta != null ? `about ${span(r.eta)} to go` : '', r.began ? `going ${span(s.at - r.began)}` : ''].filter(Boolean);
+    return `<div class="bgrow"><div><b>${esc(r.label)}</b> <span class="fig">${r.done.toLocaleString()} of ${esc(many(r.of, r.unit))}${
+      r.failed ? ` <span class="bad">(${r.failed.toLocaleString()} failed)</span>` : ''}</span></div>
+      <progress max="1" value="${r.frac}" aria-label="${esc(r.label)}: ${r.done} of ${r.of}"></progress><div class="note">${bits.join(' · ')}</div></div>`; }).join('')
+    : '<div class="note">Nothing: all of it is done.</div>';
+  const done = $('#bg-done');
+  done.hidden = !s.finished.length;
+  done.querySelector('summary').textContent = `Finished in the last day (${s.finished.length})`;
+  done.querySelector('div').innerHTML = `<table><tr><th>What</th><th>How many</th><th>Took</th><th>Ended</th></tr>${s.finished.map(f =>
+    `<tr><td>${esc(f.label)}</td><td>${esc(many(f.done, f.unit))}${f.state === 'stopped' ? ` <span class="warn">of ${f.of.toLocaleString()}: stopped</span>` : ''}${
+      f.failed ? ` <span class="bad">(${f.failed} failed)</span>` : ''}</td><td>${f.began ? span(f.ended - f.began) : ''}</td><td>${span(s.at - f.ended)} ago</td></tr>`).join('')}</table>`;
 }
 // Which devices visitors viewed meshes on, and what detail their views came to (sitehealth.devices()): those stuck on a
 // simplified copy, with more on the button as too much for them, or that lost the view as more came

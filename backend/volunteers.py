@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import parse_qs, urlparse
 
+import background
 import dbconn
 import presence
 import registration
@@ -817,7 +818,7 @@ class Broker:
         image YouTube cuts short (every short video's check had failed: 14 of ace-3's 29 were mismatches and 6 unclear, all matches after, Nov 24).
         Returns how many changed."""
         n = 0
-        for c in self.q("SELECT * FROM checks WHERE state='done' AND mode='given'"):
+        for c in background.each("Storyboard checks compared again", self.q("SELECT * FROM checks WHERE state='done' AND mode='given'"), "check"):
             try:
                 frames = storyboards.load_frames(self.files / "checks" / f"{c['id']}.npz")
                 with zipfile.ZipFile(self.files / "checks" / f"{c['id']}.zip") as z:

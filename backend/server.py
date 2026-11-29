@@ -89,6 +89,7 @@ import provenance  # noqa: E402
 import retexture  # noqa: E402
 import textureagain  # noqa: E402
 import texrepack  # noqa: E402
+import background  # noqa: E402
 import texturecheck  # noqa: E402
 import settings as settings_mod  # noqa: E402
 import pipeline  # noqa: E402
@@ -1922,7 +1923,7 @@ def clean_existing_meshes() -> None:
     if not meshclean.available():
         return
     use_processing_cores()
-    for m in q("SELECT id,name FROM meshes WHERE source LIKE 'project:%' AND filename='mesh.glb' ORDER BY created"):
+    for m in background.each("Cleanups of older meshes", q("SELECT id,name FROM meshes WHERE source LIKE 'project:%' AND filename='mesh.glb' ORDER BY created")):
         if meshclean.load(MESHES / m["id"]) is None:
             clean_mesh(m["id"], lambda line, name=m["name"]: print(f"{name}: {line}", flush=True))
             time.sleep(0.1)
@@ -1983,7 +1984,7 @@ def orient_existing_meshes() -> None:
     checked; most had theirs deleted to save space, so all a report can say is what their photos hold."""
     if not orientation.available():
         return
-    for m in q("SELECT id,source FROM meshes WHERE source LIKE 'project:%' ORDER BY created"):
+    for m in background.each("Which way is up, in older meshes", q("SELECT id,source FROM meshes WHERE source LIKE 'project:%' ORDER BY created")):
         mesh_dir = MESHES / m["id"]
         if orientation.load(mesh_dir) is not None:
             continue
@@ -2013,7 +2014,7 @@ def record_sources(mid: str, pid: str, log) -> None:
 def source_existing_meshes() -> None:
     """Record where the photos of reconstructions from before photo_sources.json came from, from their
     projects as they are now. Those without cameras.json can only list every photo they were given."""
-    for m in q("SELECT id,source FROM meshes WHERE source LIKE 'project:%' ORDER BY created"):
+    for m in background.each("Where older meshes' photos came from", q("SELECT id,source FROM meshes WHERE source LIKE 'project:%' ORDER BY created")):
         pid = m["source"].split(":", 1)[1]
         if provenance.load(MESHES / m["id"]) is None and (PROJECTS / pid).exists() and (MESHES / m["id"]).exists():
             record_sources(m["id"], pid, lambda line, mid=m["id"]: print(f"{mid}: {line}", flush=True))
@@ -2129,10 +2130,13 @@ def pack_worker() -> None:
                 continue     # queued again sooner, and done then
         use_processing_cores()
         _pack_now.update(mid=mid, since=time.time())
+        ok = None       # nothing to make
         try:
             if pack_mesh(mid):
                 _pack_took[:] = [*_pack_took[-19:], time.time() - _pack_now["since"]]
+                ok = True
         except Exception as e:  # never let the thread die
+            ok = False
             print(f"{mid}: packing for viewing failed: {type(e).__name__}: {e}", flush=True)
             try:
                 m = q("SELECT source, filename FROM meshes WHERE id=?", mid, one=True)
@@ -2143,6 +2147,8 @@ def pack_worker() -> None:
                 pass
         finally:
             _pack_now.clear()
+        if ok is not None:
+            PACK_WORK.ended(ok)
 
 
 def pack_progress() -> dict:
@@ -2905,7 +2911,7 @@ def mesh_heading(mid: str) -> dict | None:
 def heading_existing_meshes() -> None:
     """Work out which way meshes from before heading.py (or a change to it) face, newest first."""
     use_processing_cores()
-    for m in q("SELECT id FROM meshes WHERE replaced_by IS NULL ORDER BY created DESC"):
+    for m in background.each("Which way meshes face", q("SELECT id FROM meshes WHERE replaced_by IS NULL ORDER BY created DESC")):
         if (MESHES / m["id"]).is_dir() and not heading_mod.current(MESHES / m["id"]):
             keep_heading(m["id"])
             time.sleep(0.05)
@@ -2919,6 +2925,7 @@ def heading_existing_meshes() -> None:
 # beta_shown()). One mesh at a time, on a thread of its own at the lowest CPU priority: each reads its whole mesh.
 _lines_wanted: "queue.Queue[str]" = queue.Queue()
 _lines_queued: set[str] = set()
+_lines_now: dict = {}       # {mid} while one mesh's are made
 _lines_lock = threading.Lock()
 _lines_tracks: dict[str, tuple[float, str]] = {}    # betalines.tracks() of each mesh's beta.json, by when it was written
 
@@ -2988,9 +2995,14 @@ def lines_worker() -> None:
             _lines_queued.discard(mid)
         try:
             use_processing_cores()
-            make_lines(mid)
+            _lines_now.update(mid=mid)
+            ok = make_lines(mid) or None
         except Exception as e:  # never let the thread die
+            ok = False
             print(f"climbs' lines for mesh {mid} failed ({type(e).__name__}: {e})", flush=True)
+        _lines_now.clear()
+        if ok is not None:
+            LINES_WORK.ended(ok)
 
 
 def beta_shown(mid: str, record: dict | None, want: bool = True) -> dict | None:
@@ -3063,7 +3075,7 @@ def lines_existing_meshes() -> None:
     os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), BETA_NICE)
     use_processing_cores()
     n = made = 0
-    for m in q("SELECT id FROM meshes WHERE replaced_by IS NULL ORDER BY created DESC"):
+    for m in background.each("Climbs' lines, from beta found before", q("SELECT id FROM meshes WHERE replaced_by IS NULL ORDER BY created DESC")):
         d = MESHES / m["id"]
         if not (d / beta_mod.FILE).exists() and not (d / betalines.DRAWN_FILE).exists():
             continue
@@ -3124,12 +3136,15 @@ def skyline_worker() -> None:
             continue
         use_processing_cores()
         _skyline_now.update(mid=mid, since=time.time())
+        ok = True
         try:
             skyline_mesh(mid)
         except Exception as e:  # never let the thread die
+            ok = False
             print(f"{mid}: looking at its skyline failed: {type(e).__name__}: {e}", flush=True)
         finally:
             _skyline_now.clear()
+        SKYLINE_WORK.ended(ok)
 
 
 def skyline_wanted(mid: str) -> bool:
@@ -3271,6 +3286,7 @@ def queue_job(job: dict) -> None:
     """Queue a job someone asked for, keeping a project's with the project, to run again as it was asked for
     if a restart interrupts it, or to queue again after a restart if it hadn't started (requeue_waiting())."""
     _queued_at[id(job)] = time.time()
+    job_work(job["type"])       # its kind's bar on the Status tab, if it's one nobody gave one
     if job.get("pid"):
         q("UPDATE projects SET job=?, job_at=? WHERE id=?", json.dumps(job), _queued_at[id(job)], job["pid"], write=True)
     jobs.put(job)
@@ -3799,7 +3815,7 @@ def rest_existing_meshes() -> None:
     boulders.rest_auto, what a restart cut short carries on (rest_resume()). First, settle_rests()."""
     settle_rests()
     hide_homeless_rests()
-    for m in q("SELECT m.id, m.source, m.boulder FROM meshes m WHERE m.boulder IS NOT NULL AND m.replaced_by IS NULL"):
+    for m in background.each("What boulders' meshes left out", q("SELECT m.id, m.source, m.boulder FROM meshes m WHERE m.boulder IS NOT NULL AND m.replaced_by IS NULL")):
         if is_pool(m["boulder"]) or load_rest(m["id"]) or not (MESHES / m["id"]).is_dir():
             continue
         pid = m["source"].split(":", 1)[1] if m["source"].startswith("project:") else None
@@ -4236,7 +4252,7 @@ def retire_all_covered(log=print) -> int:
         if not st["old"]:
             return 0
         n = 0
-        for m in st["made"]:
+        for m in background.each("Old meshes newer ones cover", st["made"]):
             if mesh_is_old(m) or not (mesh_climbs(m["id"], m["boulder"]) & st["climbs"]):
                 continue
             n += len(retire_covered(m["id"], log))
@@ -4343,7 +4359,7 @@ def old_by_data(log=print) -> dict:
             of.setdefault(c, []).append(m)
     decided = {(r["mesh_id"], r["newer"]): r["verdict"] for r in q("SELECT * FROM old_decisions")}
     flags, decide = {}, []
-    for a in rows:
+    for a in background.each("Meshes compared with newer ones of their climbs", rows):
         mine = climbs[a["id"]]
         if not mine:
             continue
@@ -4434,7 +4450,7 @@ def remesh_untied(log=print) -> dict:
     so on Nov 12, 2026, were pooled as a group just as its whole mesh was queued again, which would have made a second.
     Returns {queued, groups, busy, unread}."""
     out = {"queued": 0, "groups": 0, "busy": 0, "unread": 0}
-    for m in untied_meshes():
+    for m in background.each("Boulders queued to mesh again", untied_meshes(), "boulder"):
         boulder = m["boulder"]
         if leaf_kind(boulder) is None:
             url = None
@@ -4619,7 +4635,7 @@ def pipeline_backfill(mid: str) -> tuple[dict, dict]:
 def pipeline_existing_meshes() -> int:
     """Record what made each mesh from a project whose inputs.json doesn't say (pipeline_backfill()). Returns how many."""
     n = 0
-    for m in q("SELECT id FROM meshes WHERE source LIKE 'project:%'"):
+    for m in background.each("What made each mesh", q("SELECT id FROM meshes WHERE source LIKE 'project:%'")):
         rec = meshinputs.load(MESHES / m["id"])
         if rec is None or "pipeline" in rec:
             continue
@@ -4644,7 +4660,7 @@ def roi_existing_meshes() -> int:
     "roi"; then hold every such record in _roi. One whose pipeline record has --estimate-roi, or OpenMVS before 2.4, wasn't.
     Returns how many were worked out."""
     n, logs = 0, {}
-    for m in q("SELECT id, source, created FROM meshes WHERE source LIKE 'project:%' AND created>=?", roicrop.SINCE):
+    for m in background.each("Whether OpenMVS cropped each mesh", q("SELECT id, source, created FROM meshes WHERE source LIKE 'project:%' AND created>=?", roicrop.SINCE)):
         rec = meshinputs.load(MESHES / m["id"])
         if rec is None:
             continue
@@ -4699,7 +4715,7 @@ def collapsed_existing_meshes() -> int:
     os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), BETA_NICE)
     n, rows = 0, q("SELECT id FROM meshes WHERE replaced_by IS NULL AND source LIKE 'project:%'")
     _collapsed_scan.update(state="running", done=0, of=len(rows))
-    for m in rows:
+    for m in background.each("Looking for photos placed collapsed", rows):
         _collapsed_scan["done"] += 1
         d = MESHES / m["id"]
         rec = meshinputs.load(d)
@@ -4858,7 +4874,7 @@ def frames_check() -> None:
     todo = frames_tier()["unchecked"]
     _frames_check.update(state="running", done=0, of=len(todo), away=0)
     try:
-        for url in todo:
+        for url in background.each("Videos' frames, as they'd be chosen now", todo, "video"):
             if _stopping or _draining:
                 break
             video = youtube_mod.cached(url)
@@ -5062,7 +5078,7 @@ def clip_sweep() -> None:
 def clip_sweep_once() -> int:
     """One pass of clip_sweep(): newest meshes first. Returns how many projects were judged."""
     n = 0
-    for m in q("SELECT id, source FROM meshes WHERE replaced_by IS NULL AND source LIKE 'project:%' ORDER BY created DESC"):
+    for m in background.each("Meshes' photos, by today's CLIP", q("SELECT id, source FROM meshes WHERE replaced_by IS NULL AND source LIKE 'project:%' ORDER BY created DESC")):
         pid = m["source"].split(":", 1)[1]
         rec = meshinputs.load(MESHES / m["id"]) or {}
         if not filtered_from({**rec, "project": pid})[1] or photos_away(pid):
@@ -5252,7 +5268,7 @@ def run_kept(job: dict) -> None:
 def inputs_existing_meshes() -> None:
     """Backfill inputs.json for each mesh made from a project before it was kept (backfill_inputs())."""
     n = 0
-    for m in q("SELECT id FROM meshes WHERE source LIKE 'project:%' ORDER BY created DESC"):
+    for m in background.each("What meshes were made from", q("SELECT id FROM meshes WHERE source LIKE 'project:%' ORDER BY created DESC")):
         if meshinputs.load(MESHES / m["id"]) is None and (MESHES / m["id"]).is_dir():
             try:
                 n += inputs_of(m["id"]) is not None
@@ -5446,7 +5462,7 @@ def inputs_check(budget: float = INPUTS_BUDGET, log=None) -> dict:
         deadline = began + budget
         rows = q("SELECT id, name FROM meshes WHERE replaced_by IS NULL AND source LIKE 'project:%' ORDER BY created")
         out: dict[str, list] = {"changed": [], "unknown": [], "same": []}
-        for i, m in enumerate(rows):
+        for i, m in enumerate(background.each("What meshes would be made from now", rows)):
             if log and i and i % 50 == 0:
                 log(f"{i} of {len(rows)} meshes checked")
             rec = inputs_of(m["id"])
@@ -6017,7 +6033,7 @@ def timings_existing_meshes() -> None:
             _timings.clear()
             print(f"timings: {n} older mesh(es) given theirs from their job logs", flush=True)
         mended = sized = 0
-        for d in MESHES.iterdir() if MESHES.exists() else []:
+        for d in background.each("Timings of older meshes", MESHES.iterdir() if MESHES.exists() else []):
             rec = timings_mod.load(d)
             if rec and "faces" not in rec:      # kept before meshes' sizes were
                 rec["faces"] = timings_mod.face_count(d)
@@ -6173,7 +6189,7 @@ def unlink_boulder_named_videos() -> int:
     n = 0
     rows = q("SELECT cv.climb_id, cv.url, v.title FROM climb_videos cv JOIN videos v ON v.url=cv.url "
              "WHERE cv.found_by='search' AND v.title IS NOT NULL ORDER BY cv.climb_id")
-    for cid, these in itertools.groupby(rows, key=lambda r: r["climb_id"]):
+    for cid, these in itertools.groupby(background.each("Videos found by their boulder's name", rows, "video"), key=lambda r: r["climb_id"]):
         try:
             c = climb_obj(cid)
         except KeyError:
@@ -9726,8 +9742,9 @@ def adopt_old_pools(log=print) -> int:
     makes them), with where each is seen from in it (viewpoints.py), so that its card says which it shows, and each of
     them linked to it. Once each, at start. Returns how many."""
     done = 0
-    for m in q("SELECT m.id, m.source FROM meshes m JOIN projects p ON m.source = 'project:' || p.id "
-               "WHERE m.boulder IS NULL AND p.kind='harvest' AND p.name LIKE ?", "%" + POOLED):
+    for m in background.each("Pooled meshes from before boulders' own", q(
+            "SELECT m.id, m.source FROM meshes m JOIN projects p ON m.source = 'project:' || p.id "
+            "WHERE m.boulder IS NULL AND p.kind='harvest' AND p.name LIKE ?", "%" + POOLED)):
         pid = m["source"].split(":", 1)[1]
         try:
             proj = q("SELECT climb_id FROM projects WHERE id=?", pid, one=True)
@@ -10161,6 +10178,12 @@ def beta_worker(slot: int = 0) -> None:
                 job_run_end(run, outcome)
                 with _beta_lock:
                     _beta_now.pop(mid, None)
+            try:
+                status = (beta_mod.brief(MESHES / mid) or {}).get("status") or ""
+            except Exception:  # noqa: BLE001 - a record that can't be read: counted as failed
+                status = "failed"
+            if outcome != "ended" or status == "done" or status.startswith("failed"):   # not one waiting for videos or a machine
+                BETA_WORK.ended(outcome == "ended" and status == "done")
 
 
 _frames_wake = threading.Event()
@@ -10192,12 +10215,15 @@ def frames_worker() -> None:
                 break
             video, pid = waiting[0], waiting[0].parent.parent.name
             jobctl.begin(low_priority=True)
+            ok = True
             try:
                 frames_from_video(pid, video)
             except Exception as e:  # never let the thread die
+                ok = False
                 append_log(pid, f"video {video.name}: no photos from it: {e}")
             finally:
                 video.unlink(missing_ok=True)
+            FRAMES_WORK.ended(ok)
 
 
 def frames_from_video(pid: str, video: Path) -> None:
@@ -10217,6 +10243,7 @@ def frames_from_video(pid: str, video: Path) -> None:
 
 
 _splats: "queue.Queue[str]" = queue.Queue()
+_splat_now: dict = {}       # {mid} while one is fitted
 
 
 def queue_splat(mid: str) -> None:
@@ -10240,10 +10267,15 @@ def splat_worker() -> None:
         def log(line: str, mid=mid) -> None:
             with open(MESHES / mid / "splat.log", "a") as f:
                 f.write(line + "\n")
+        _splat_now.update(mid=mid)
+        ok = True
         try:
             splat_mod.fit(MESHES / mid, pdir / "photos", pdir / "masks" if (pdir / "masks").is_dir() else None, log)
         except Exception as e:  # never let the thread die
+            ok = False
             log(f"FAILED: {type(e).__name__}: {e}")
+        _splat_now.clear()
+        SPLAT_WORK.ended(ok)
 
 
 # ---- a capture's scenery: frames walked round the rock, fitted as a splat behind its mesh (splat.py) ------------------
@@ -10252,6 +10284,7 @@ SCENERY_VERSION = 27            # the oldest machines' script that fits it (remo
 SCENERY_WAIT = 1800             # seconds before trying again, when no machine with a GPU could take it
 _sceneries: "queue.Queue[str]" = queue.Queue()
 _scenery_busy: set[str] = set()
+_scenery_now: dict = {}     # {pid} while one is fitted, or waits for a machine
 
 
 def scenery_done(pid: str) -> tuple[dict, int]:
@@ -10282,15 +10315,19 @@ def scenery_worker() -> None:
     and tries again later when none can take it."""
     while True:
         pid = _sceneries.get()
+        _scenery_now.update(pid=pid)
+        ok = True
         try:
             again = run_scenery(pid)
         except Exception as e:      # never let the thread die
             append_log(pid, f"the scenery: FAILED: {type(e).__name__}: {e}")
-            again = False
+            again = ok = False
+        _scenery_now.clear()
         if again:
             threading.Timer(SCENERY_WAIT, lambda pid=pid: _sceneries.put(pid)).start()
         else:
             _scenery_busy.discard(pid)
+            SCENERY_WORK.ended(ok)
 
 
 def run_scenery(pid: str) -> bool:
@@ -10412,6 +10449,7 @@ def repack_worker() -> None:
     when none can take it."""
     while True:
         mid = _repacks.get()
+        st = _repack_state.setdefault(mid, {"mid": mid, "queued": time.time()})
         try:
             again = run_repack(mid)
         except Exception as e:      # never let the thread die
@@ -10421,6 +10459,7 @@ def repack_worker() -> None:
             threading.Timer(REPACK_WAIT, lambda mid=mid: _repacks.put(mid)).start()
         else:
             _repack_busy.discard(mid)
+            REPACK_WORK.ended(st.get("status") == "done")
 
 
 class _RepackProgress:
@@ -10964,7 +11003,7 @@ def texture_check_worker() -> None:
         rows = q("SELECT id FROM meshes WHERE replaced_by IS NULL AND source LIKE 'project:%' ORDER BY created DESC")
         _tex_check_pass.update(checked=0, of=len(rows), running=True)
         seen = set()
-        for r in rows:
+        for r in background.each("Textures looked at for black patches", rows):
             seen.add(r["id"])
             try:
                 got = texturecheck.check(MESHES / r["id"])
@@ -11186,7 +11225,7 @@ def backfill_step_runs() -> None:
     if q("SELECT 1 FROM step_runs LIMIT 1"):
         return
     n = 0
-    for r in q("SELECT id, kind, progress, harvest FROM projects WHERE progress IS NOT NULL"):
+    for r in background.each("Steps' times, from projects' last jobs", q("SELECT id, kind, progress, harvest FROM projects WHERE progress IS NOT NULL"), "project"):
         try:
             steps = json.loads(r["progress"])["steps"]
             units = json.loads(r["harvest"]).get("images") if r["harvest"] else None
@@ -11720,6 +11759,10 @@ def run_job(job: dict) -> None:
         job_run_end(run, outcome)
         if job.get("pid"):
             q("UPDATE projects SET job_started=NULL WHERE id=?", job["pid"], write=True)
+        try:
+            job_work_ended(job, outcome)
+        except Exception as e:  # noqa: BLE001 - a record that can't be read: only its bar's count is off
+            print(f"counting a {job['type']} job that ended: {type(e).__name__}: {e}", flush=True)
 
 
 def _run_job(job: dict, low: bool) -> None:
@@ -13003,7 +13046,7 @@ def area_view(raw: str | None) -> dict | None:
 def match_all_areas(again: bool = False) -> dict:
     """match_area() for every upload not yet put in an area (with again, those put automatically too)."""
     n, found = 0, 0
-    for p in q("SELECT id FROM projects WHERE kind='user' AND deleted_at IS NULL" + ("" if again else " AND area IS NULL")):
+    for p in background.each("Uploads' areas", q("SELECT id FROM projects WHERE kind='user' AND deleted_at IS NULL" + ("" if again else " AND area IS NULL")), "upload"):
         rec = match_area(p["id"], again=again)
         n += rec is not None
         found += bool(rec and rec.get("name"))
@@ -13400,7 +13443,7 @@ def shape_existing_meshes() -> None:
     """At startup: each current mesh's shape measures (meshmetrics.shape()), worked out once and kept beside it, for the
     labelling page, at the lowest CPU priority. A mesh made since is measured as the page asks, or at the next start."""
     os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), BETA_NICE)
-    for r in q("SELECT id FROM meshes WHERE replaced_by IS NULL AND COALESCE(demo, 0)=0 ORDER BY created DESC"):
+    for r in background.each("Meshes' shapes", q("SELECT id FROM meshes WHERE replaced_by IS NULL AND COALESCE(demo, 0)=0 ORDER BY created DESC")):
         try:
             meshmetrics.shape(MESHES / r["id"])
         except Exception as e:  # noqa: BLE001 - only the measures are lost
@@ -16726,6 +16769,7 @@ _thumbs: "queue.PriorityQueue[tuple[int, float, str]]" = queue.PriorityQueue()
 _thumb_lock = threading.Lock()
 _thumbing: dict[str, int] = {}      # meshes queued, and how soon: 0 asked for by an editor, 1 new or out of date
 _renderer: dict = {}
+_thumb_now: dict = {}       # {mid} while one is drawn
 
 
 def thumb_site() -> str:
@@ -16827,10 +16871,16 @@ def thumb_worker() -> None:
             if _thumbing.pop(mid, None) is None:
                 continue
         use_processing_cores()
+        _thumb_now.update(mid=mid)
+        began = time.time()
         try:
-            draw_thumb(mid)
+            ok = draw_thumb(mid) or (False if (thumbs_mod.load(MESHES / mid).get("failed_at") or 0) >= began else None)
         except Exception as e:  # never let the thread die
+            ok = False
             print(f"{mid}: drawing its picture failed: {type(e).__name__}: {e}", flush=True)
+        _thumb_now.clear()
+        if ok is not None:
+            THUMB_WORK.ended(ok)
 
 
 # ----------------------------------------------------------------- searching YouTube again (youtube.research)
@@ -16922,6 +16972,8 @@ def research_worker() -> None:
             r = next((x for x in stale if not x["tried"] or now - x["tried"] > RESEARCH_RETRY), None)
             if r:
                 research_one(r)
+                if not q("SELECT 1 FROM climbs WHERE id=? AND yt_tried IS NOT NULL", r["climb_id"], one=True):     # searched, not refused
+                    RESEARCH_WORK.ended()
         except Exception as e:  # never let the thread die
             print(f"searching YouTube again: {type(e).__name__}: {e}", flush=True)
 
@@ -17421,6 +17473,165 @@ def admin_backup_now(_: dict) -> dict:
     tmp.replace(DATA / BACKUP_ASKED)
     return {"result": "asked: the backup machine starts a copy at its next check-in (every 5 minutes), and this page "
                       "says when it's done"}
+
+
+# ---- how far the background work has got, for the admin page's Status tab (background.py) -------------------------------
+# Passes over every mesh say so themselves (background.each()); these are the queues. What each has left is counted as the
+# tab asks, every few seconds while it's open, so it's from what's in memory, or records read again only once they change.
+def _work_named(now: dict, frac: float = 0.0) -> list[dict]:
+    """What a queue's thread is on ({mid} or {pid}, or nothing), as background.Queue's running."""
+    now = dict(now)
+    table, key = ("projects", now.get("pid")) if now.get("pid") else ("meshes", now.get("mid"))
+    if not key:
+        return []
+    return [{"name": (q(f"SELECT name FROM {table} WHERE id=?", key, one=True) or {}).get("name") or key, "frac": frac}]
+
+
+def _beta_left() -> dict:
+    with _beta_lock:
+        going = [b["mid"] for b in sorted(_beta_now.values(), key=lambda b: b["started"])]
+    now, waiting, videos, machine = time.time(), 0, 0, 0
+    for mid in beta_queue():
+        rec = beta_mod.brief(MESHES / mid) or {}
+        if mid in going:
+            continue
+        if (rec.get("machine_wait") or 0) > now:
+            machine += 1
+        elif rec.get("waiting_videos") and not any(youtube_mod.cached(u) for u in rec["waiting_videos"]):
+            videos += 1
+        else:
+            waiting += 1
+    held = [f"{videos} for volunteers to fetch their videos" if videos else "", f"{machine} for a machine" if machine else ""]
+    return {"waiting": waiting, "held": videos + machine, "note": "waiting: " + ", ".join(h for h in held if h) if videos + machine else None,
+            "running": [r for mid in going for r in _work_named({"mid": mid}, ((beta_mod.load(MESHES / mid) or {}).get("at") or {}).get("frac") or 0.0)]}
+
+
+_scale_status: dict[str, tuple] = {}     # mesh: (its scale.json's stamp, its status)
+
+
+def _scale_waiting() -> int:
+    """How many meshes' sizes wait for a machine (run_scale()), each record read again only once it's changed."""
+    n = 0
+    for d in MESHES.iterdir() if MESHES.exists() else []:
+        try:
+            st = (d / scale_mod.FILE).stat()
+        except OSError:
+            continue
+        key = (st.st_mtime_ns, st.st_size)
+        if d.name not in _scale_status or _scale_status[d.name][0] != key:
+            try:
+                _scale_status[d.name] = (key, (scale_mod.load(d) or {}).get("status"))
+            except ValueError:      # one that can't be read
+                _scale_status[d.name] = (key, None)
+        n += _scale_status[d.name][1] == MACHINE_WAIT and not mesh_old(d.name)
+    return n
+
+
+def _jobs_left(kind: str) -> dict:
+    """A kind of job's: those queued, and those workers are running."""
+    with jobs.mutex:
+        waiting = sum(j.get("type") == kind for j in jobs.queue)
+    running = [dict(w.job) for w in list(_workers) if w.job and w.job["job"].get("type") == kind]
+    held = _scale_waiting() if kind == "scale" else 0
+    frac = lambda r: ((_texture_again_state.get(r["job"].get("mid")) or {}).get("frac") if kind == "texture-again"  # noqa: E731
+                      else (job_progress(r["job"]) or 0.0) / 100) or 0.0
+    return {"waiting": waiting, "held": held, "note": f"waiting: {held} for a machine" if held else None,
+            "running": [n for r in running for n in _work_named({"pid": r["job"].get("pid"), "mid": r["job"].get("mid")}, frac(r))]}
+
+
+def _repack_left() -> dict:
+    with_state = [(mid, dict(_repack_state.get(mid) or {})) for mid in list(_repack_busy)]
+    running = [(mid, st) for mid, st in with_state if st.get("status") == "running"]
+    waiting = len(with_state) - len(running)
+    return {"waiting": waiting, "running": [r for mid, st in running for r in _work_named({"mid": mid}, st.get("frac") or 0.0)],
+            "note": "waiting for a machine that connects here to take one" if waiting and not running else None}
+
+
+def _pack_left() -> dict:
+    with _pack_lock:
+        waiting = len(_packing)
+    return {"waiting": waiting, "running": _work_named(_pack_now)}
+
+
+def _thumb_left() -> dict:
+    with _thumb_lock:
+        waiting = len(_thumbing)
+    return {"waiting": waiting, "running": _work_named(_thumb_now)}
+
+
+def _lines_left() -> dict:
+    with _lines_lock:
+        waiting = len(_lines_queued)
+    return {"waiting": waiting, "running": _work_named(_lines_now)}
+
+
+def _skyline_left() -> dict:
+    with _skyline_lock:
+        waiting = len(_skyline_queued)
+    return {"waiting": waiting, "running": _work_named(_skyline_now)}
+
+
+def _scenery_left() -> dict:
+    running = _work_named(_scenery_now)
+    return {"waiting": max(0, len(_scenery_busy) - len(running)), "running": running}
+
+
+def _research_left() -> dict:
+    return {"waiting": len(research_stale()) if settings().get("youtube.research") else 0,
+            "note": "one at a time, only while no running area has a climb waiting or under way"}
+
+
+PACK_WORK = background.queue("pack", "Meshes' copies for viewing (previews and phones' copies)", _pack_left)
+REPACK_WORK = background.queue("repack", "Textures packed tighter, on machines", _repack_left)
+BETA_WORK = background.queue("beta", "Beta", _beta_left)
+LINES_WORK = background.queue("lines", "Climbs' lines", _lines_left)
+THUMB_WORK = background.queue("thumbs", "Meshes' pictures", _thumb_left)
+SKYLINE_WORK = background.queue("skyline", "Which way meshes face, from skylines", _skyline_left)
+SCENERY_WORK = background.queue("scenery", "Captures' scenery, on machines", _scenery_left, "capture")
+SPLAT_WORK = background.queue("splats", "Splats", lambda: {"waiting": _splats.qsize(), "running": _work_named(_splat_now)})
+FRAMES_WORK = background.queue("frames", "Photos from uploaded videos", lambda: {"waiting": sum(f.is_file() for f in PROJECTS.glob("*/videos/*"))}, "video")
+RESEARCH_WORK = background.queue("research", "YouTube searched again for areas' climbs", _research_left, "climb")
+# jobs' kinds: those whose project's card shows how far they've got have no bar here, and any other kind gets one by itself
+JOBS_WITH_CARDS = ("reconstruct", "harvest", "retry", "boulder")
+JOB_LABELS = {"scale": "Meshes' sizes", "texture-again": "Meshes textured again", "retexture": "Textures from only the photos free to copy",
+              "from-cameras": "Meshes made again from their cameras"}
+_job_works: dict[str, background.Queue] = {}
+
+
+def job_work(kind: str) -> "background.Queue | None":
+    """A kind of job's bar, if it has one."""
+    if kind in JOBS_WITH_CARDS:
+        return None
+    if kind not in _job_works:
+        _job_works[kind] = background.queue(f"job:{kind}", JOB_LABELS.get(kind, f"Jobs: {kind}"), lambda: _jobs_left(kind))
+    return _job_works[kind]
+
+
+for _kind in JOB_LABELS:
+    job_work(_kind)
+
+
+def job_work_ended(job: dict, outcome: str) -> None:
+    """Count a job that ended (run_job()) on its kind's bar, unless it only waits for something, to run again."""
+    work = job_work(job["type"])
+    if not work or not (outcome == "ended" or outcome.startswith("error")):     # stopped by hand, or waiting for the backup
+        return
+    ok, mid = outcome == "ended", job.get("mid")
+    if job["type"] == "scale":
+        status = (scale_mod.load(MESHES / mid) or {}).get("status") or ""
+        if status in (MACHINE_WAIT, "queued"):
+            return
+        ok = ok and not status.startswith("failed")
+    elif job["type"] == "texture-again":
+        ok = ok and (_texture_again_state.get(mid) or {}).get("status") != "failed"
+    elif job["type"] == "from-cameras" and (q("SELECT status FROM projects WHERE id=?", job.get("pid"), one=True) or {}).get("status") == "queued":
+        return
+    work.ended(ok)
+
+
+def admin_background(_: dict) -> dict:
+    """The admin page's Status tab: how far the background work has got (background.state())."""
+    return background.state()
 
 
 def admin_state() -> dict:
@@ -18043,6 +18254,7 @@ def main() -> None:
     init_db()
     with db() as con:
         links_mod.init(con)
+    background.load(DATA / "background.json")     # the batches of background work a restart cut into
     threading.Thread(target=startup_links, daemon=True, name="links").start()
     # the list of meshes, the last start's given while it's made again (or made now, with none saved), before anyone asks
     load_mesh_lists()
@@ -18141,7 +18353,7 @@ def main() -> None:
                                        "volunteer-limits": admin_volunteer_limits,
                                        "volunteer-trial": admin_volunteer_trial, "volunteer-trust": admin_volunteer_trust,
                                        "volunteers-skipped": admin_volunteers_skipped, "volunteers-details": admin_volunteers_details,
-                                       "page-views": admin_page_views,
+                                       "page-views": admin_page_views, "background": admin_background,
                                        "volunteers-cancel": admin_volunteers_cancel, "youtube-research": admin_youtube_research, "user-invite": admin_user_invite, "user-rescind": admin_user_rescind, "user-change": admin_user_change,
                                        "user-signin": admin_user_signin, "user-delete": admin_user_delete, "submission": admin_submission, "area": admin_area, "machine-add": admin_machine_add, "machine-show": admin_machine_show,
                                        "machine-revoke": admin_machine_revoke, "ec2-start": admin_ec2_start, "ec2-stop": admin_ec2_stop, "ec2-test": admin_ec2_test, "ec2-topup": admin_ec2_topup, "clear-rejected": admin_clear_rejected,

@@ -562,6 +562,23 @@ Texture memory, as the viewer reckons it, on three of the biggest meshes (Nov 28
   mesh.glb as it is, so texturing it again makes it due again. A mesh whose textures failed isn't tried again by
   itself until its mesh.glb changes. Nothing about which photos are meshed or placed changes.
 
+## Work in the background (`backend/background.py`)
+
+The admin page's Status tab has a bar for each kind of background work, from one of two calls where the work is done:
+
+- **A pass** over a list known when it starts: `for m in background.each("Which way meshes face", rows):`. The time left is
+  from the pace of the last minute, as most of a pass may be skipped in an instant.
+- **A queue**: `background.queue(key, label, left)`, with how to count what's left, told `.ended(ok)` as each thing ends. Its
+  bar is of a batch: what's ended since it was last empty (2 minutes), of that and what's left, kept in `background.json` so
+  that a restart carries on the same one. What's only put back to wait (for a machine, or videos) hasn't ended.
+
+A kind of job with no bar gets one by itself when it's first queued, but for those whose project's card shows how far they
+are (`JOBS_WITH_CARDS`). `tests/test_background.py` reads which threads server.py starts, and fails for one that uses neither
+call and isn't listed there with why, so that something new can't be left without a bar unnoticed.
+
+The tab asks every 5 seconds only while it's open and looked at, apart from the page's own state, and the answer is kept 2
+seconds. With 930 meshes and 60 queued for beta it took 70 ms on hal, two thirds of it `beta_queue()`.
+
 ## Placing meshes together (`backend/heading.py`, the viewer's Nearby)
 
 Placing meshes around each other needs each one's place, size, which way is up, and which way it faces. On hal's 208
