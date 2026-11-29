@@ -2303,6 +2303,21 @@ before it's kept. A mesh made again from another's cameras takes its backdrop ov
 Tried on five of the hardest boulders' meshes (Soudain Seul, The Process, Tsunami, The Dark Side, Muerte por Asfixia):
 32% to 66% of what's round the rock was seen, 16 to 29 of 68 to 154 photos were left out, 10 to 44 s each.
 
+### Splats of web photos, measured (Nov 29, 2026)
+
+With the hardest boulders' meshes placing a hundred photos or more, splats of web photos were tried again, against the
+backdrop above, on photos neither was made from ([experiments/scenery](experiments/scenery/README.md)):
+- Beside the photos it was fitted to (every 8th held out), the splat is clearly better: a mean difference from the
+  photo of 25 against the backdrop's 32, better in 76% of 33 photos.
+- 20 to 45 degrees round the rock from the nearest photo used, it's no better: 48 against 46, better in 50% of 202.
+- In the viewer, from the view a mesh opens in, it's shards and smears over the backdrop, crash pads among them.
+- Frames taken more densely from the shots the placed frames are in can be placed (153 of 160 on Tsunami, in 5
+  minutes, with `incremental.add()` and each matched only near it in time), and change nothing: they're from where the
+  placed frames already were.
+
+So fitting stays off for web photos. What would change it is views from other sides, or shape from elsewhere (the depth
+guide below), not more frames from the same places.
+
 ### From the apps' own frames
 
 Web photos look at the rock, so a capture can bring frames of what's around it, which needn't be exact but has to sit
