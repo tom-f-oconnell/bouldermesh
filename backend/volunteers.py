@@ -549,7 +549,7 @@ class Broker:
 
         Raises:
             LookupError: not this volunteer's to send now.
-            ValueError: too big, a kind of file it can't be, or more than size.
+            ValueError: too big (and it then fails for good), a kind of file it can't be, or more than size.
             OffsetError: not where the file has got to.
         """
         with self.lock:
@@ -560,6 +560,13 @@ class Broker:
                     raise ValueError(f"a storyboard as a zip file of up to {STORYBOARD_MAX // 2**20} MB")
             elif t["kind"] != "video":
                 raise ValueError("only videos and storyboards come in parts")
+            elif ext in VIDEO_EXT and size > MAX_VIDEO:
+                # for good: yt-dlp's own limit doesn't hold for some, and it would come as large from everyone (three
+                # were fetched and refused 110 times in a day, Nov 2026, each queued again as its volunteer moved on)
+                why = f"too large: {size // 2**20} MB, and at most {MAX_VIDEO // 2**20} MB is taken"
+                self._failed(t, why, True)
+                (self.files / f"{task_id}.part").unlink(missing_ok=True)
+                raise ValueError(why)
             elif ext not in VIDEO_EXT or not 0 < size <= MAX_VIDEO:
                 raise ValueError(f"a video of up to {MAX_VIDEO // 2**20} MB, as {', '.join(sorted(VIDEO_EXT))}")
             if t["size"] is not None and (t["size"], t["ext"]) != (size, ext):

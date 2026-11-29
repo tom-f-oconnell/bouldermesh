@@ -72,6 +72,16 @@ if pid == 0:
     os._exit(0)
 assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 1
 
+# --- what reads every mesh comes after the start, and one step that fails leaves the rest
+ran: list = []
+server._start_work = lambda _: None
+server.revive_all = lambda: ran.append(("revive", server._started.is_set())) or 1 / 0
+server.carry_sets_existing = lambda: ran.append(("carry", server._started.is_set())) or 0
+server.requeue_cut_videos = lambda: ran.append(("cut", server._started.is_set())) or 0
+server._started.clear()
+server.start_work(site)
+assert ran == [("revive", True), ("carry", True), ("cut", True)], ran
+
 # --- a page from before a deploy: its script and styles, which the new page hasn't got
 server.page_parts()
 old = "app.00000000000000aa.js"

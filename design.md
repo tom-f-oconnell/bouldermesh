@@ -501,6 +501,11 @@ own files) showed in 28 s, where its own files would take almost 4 minutes, and 
 - **Crashes.** The server's Node 18 now and then crashes in the simplifier (SIGSEGV), by the old packer as by this one: 3 of 36
   runs on one mesh, in the server's image. A mesh it happened to was left with no copies until its file changed or the
   server restarted (2818667521f4, Nov 28); it's tried again at once now, 3 times in all. Not when it's killed (memory).
+- **Cuts and specks.** A mesh edited by hand has the vertices along its cut kept where they are, so that no simplified face
+  crosses it, and each goes by a corner off the cut for which side it's on: shown or hidden whole, they made spikes (400 faces
+  on Spots of Time). And a simplified face cuts corners off its patch of texture: 7% of what Spots of Time's preview showed was
+  texture no face uses, in grey specks. No way of simplifying changed that, so textures' JPEG copies have their unused areas
+  filled from round them (`texcopies.filled()`). Of 11 meshes of one image the most was 1.4% and the rest under 0.5, so only meshes of several have theirs made again.
 - **On machines.** A mesh's copies, its textures' and its picture are made by machines that connect here (`--task pack`, `thumb`;
   worker script 35 on), four of each at a time, new meshes' first and the rest after meshing. A picture is drawn from the
   public site's own page. One no machine takes within 60 s (new) or 10 min, that fails there, or whose result isn't
@@ -601,6 +606,12 @@ done, and Caddy was restarted with it. Now:
   It shows the containers' logs with `docker logs`, whose following ends with the container, in every version.
 - A stop gives the requests being answered 10 s, while still answering new ones, before it closes the port.
 - The page's own files outlast it (`PAGE_ASSETS`), for pages loaded before.
+
+The start itself took 38 s when first measured, 30 of them in three steps that read every mesh's beta record, held back
+by the checks of every mesh that run beside it. Those three come after it (`look_over_meshes()`), as they only queue or
+carry over: ~6 s is left, on a copy of the server's records with its 2 cores. They write to a record only as it is now,
+with no beta worker at it. The pass over climbs' lines, the heaviest of the checks, no longer reads meshes where nothing
+it's made from changed (`lines_stamp()`): 2 s of CPU instead of 22.
 
 Where it replaced a container on an empty test site with nine clients asking throughout, none was refused, and the
 slowest answer took 2.7 s. A view-only copy of the app running meanwhile would shorten that, but would need a mode

@@ -26,6 +26,7 @@ import gzip
 import html
 import hashlib
 import hmac
+import inspect
 import io
 import itertools
 import json
@@ -2091,12 +2092,22 @@ def pack_away(mid: str, src: Path, textures: list[Path], urgent: bool, preview_f
     keep = {lod for lod in keep if not old.get(lod) or all(glbpack.path(src, lod, f) for f in (False, True))}
     look = {lod: glbpack.path(src, lod) for lod in glbpack.unsure(old, preview_faces) if glbpack.path(src, lod, True)} if old else {}
     look = {lod: f for lod, f in look.items() if f}
-    if keep == set(glbpack.LODS):
+    if keep == set(glbpack.LODS) and not (old or {}).get("unfilled"):
         keep = set()
     files = {f"mesh/{src.name}": src, **{f"mesh/{f.name}": f for f in textures}, **{f"mesh/old-{lod}.glb": f for lod, f in look.items()}}
+    mask, hid, cut = glbpack.hidden_faces(src), None, glbpack.cut_of(src)
+    if mask:
+        (DATA / "compute").mkdir(exist_ok=True)
+        with tempfile.NamedTemporaryFile(prefix="bm-inputs-", dir=DATA / "compute", delete=False) as g:
+            g.write(mask)
+        files["mesh/hidden.bin"] = hid = Path(g.name)
     args = {"glb": src.name, "preview": preview_faces, "middle": glbpack.MIDDLE_FACES, "keep": sorted(keep),
             "look": {lod: f"old-{lod}.glb" for lod in look}, "textures": [f.name for f in textures]}
-    back = copies_machine("pack", files, args, f"copies: {mid}", urgent)
+    try:
+        back = copies_machine("pack", files, args, f"copies: {mid}", urgent)
+    finally:
+        if hid:
+            hid.unlink(missing_ok=True)
     if not back:
         return None
     try:
@@ -2115,7 +2126,7 @@ def pack_away(mid: str, src: Path, textures: list[Path], urgent: bool, preview_f
         raise
 
     def maker(_src, tmp, p, m, k, ck) -> dict:
-        if k != keep or set(ck) != set(look) or glbpack.stamp(src) != sent:
+        if k != keep or set(ck) != set(look) or glbpack.stamp(src) != sent or glbpack.cut_of(src) != cut:
             raise RuntimeError("what's wanted changed meanwhile")
         for lod in glbpack.LODS:
             for part in ("glb", "faces.bin"):
@@ -2144,6 +2155,8 @@ def pack_mesh(mid: str, urgent: bool = False) -> bool:
         images = [f for f in images if f.is_file() and f.suffix.lower() in (".png", ".jpg", ".jpeg")]
     # sent only the textures with copies to make
     bare = [f for f in images if not list((src.parent / "smaller").glob(f"{f.stem}-[0-9]*.jpg"))]
+    if (rec or {}).get("unfilled"):     # all of them again
+        bare = images
     away = None
     try:
         away = pack_away(mid, src, bare, urgent, preview_faces)
@@ -2171,6 +2184,9 @@ def pack_mesh(mid: str, urgent: bool = False) -> bool:
     with _pack_here:
         rec = glbpack.record(src)
         if not (rec and glbpack.made_for(rec, preview_faces)):
+            for f in images if (rec or {}).get("unfilled") else []:
+                for c in (src.parent / "smaller").glob(f"{f.stem}-[0-9]*.jpg"):
+                    c.unlink()
             finish()
     return True
 
@@ -3131,23 +3147,85 @@ def draw_line(mid: str, climb: str, points, by: str | None) -> dict:
     return mesh_lines(mid)
 
 
+LINES_CHECKED = DATA / "cache" / "lines-checked.json"      # by mesh: its lines_stamp() when nothing there was to be made
+LINES_FILES = (beta_mod.FILE, beta_mod.POSES_FILE, beta_mod.EDITS_FILE, betalines.FILE, betalines.DRAWN_FILE,
+               meshclean.JSON_FILE, scale_mod.FILE, "cameras.json")
+
+
+def lines_code() -> str:
+    """What says the code that makes climbs' lines is the same: beta's modules (beta*.py), the mesh's pieces' and
+    size's, and make_lines() and what it asks here. With any of it changed, every mesh is looked at again."""
+    here = Path(__file__).parent
+    said = hashlib.sha1()
+    for f in [*sorted(here.glob("beta*.py")), here / "meshclean.py", here / "scale.py"]:
+        said.update(f.name.encode() + b"\0" + f.read_bytes())
+    for fn in (make_lines, lines_of, climb_names, mesh_climbs, metres_per_unit):
+        said.update(inspect.getsource(fn).encode())
+    return said.hexdigest()
+
+
+def lines_stamp(mid: str, code: str) -> str:
+    """What says a mesh's lines needn't be looked at again, without reading its records (megabytes for some): when its
+    LINES_FILES were written, and how long they are; its climbs and their videos; and the code (lines_code())."""
+    files = []
+    for name in LINES_FILES:
+        try:
+            st = (MESHES / mid / name).stat()
+            files.append((name, st.st_mtime_ns, st.st_size, st.st_ino))
+        except OSError:
+            files.append((name,))
+    climbs = list(climb_names(mid))
+    videos = [(r["climb_id"], r["url"]) for r in q("SELECT climb_id, url FROM climb_videos WHERE climb_id IN "
+              f"({','.join('?' * len(climbs))}) ORDER BY climb_id, url", *climbs)] if climbs else []
+    return hashlib.sha1(json.dumps([code, files, climbs, videos]).encode()).hexdigest()[:20]
+
+
+def keep_lines_checked(checked: dict[str, str]) -> None:
+    try:
+        LINES_CHECKED.parent.mkdir(parents=True, exist_ok=True)
+        tmp = LINES_CHECKED.with_suffix(".tmp")
+        tmp.write_text(json.dumps(checked))
+        tmp.replace(LINES_CHECKED)
+    except OSError as e:    # only looked at again at the next start
+        print(f"error: keeping which meshes' lines were looked at: {e}", flush=True)
+
+
 def lines_existing_meshes() -> None:
     """For beta found before its lines were what they are now: its centre track added from its kept poses, and its
     limbs' tracks put in pieces (beta.redraw_lines()), then its climbs' lines made from that (make_lines()), where
-    they aren't already; newest mesh first, at the lowest CPU priority."""
+    they aren't already; newest mesh first, at the lowest CPU priority. Those found to need nothing aren't read again at
+    later starts until what they're made from changes (lines_stamp()). One that missed would be made again as it's
+    looked at (beta_shown())."""
     os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), BETA_NICE)
     use_processing_cores()
     n = made = 0
+    code = lines_code()
+    try:
+        had = json.loads(LINES_CHECKED.read_text())
+    except (OSError, ValueError):
+        had = {}
+    had, checked, last = had if isinstance(had, dict) else {}, {}, time.monotonic()
     for m in background.each("Climbs' lines, from beta found before", q("SELECT id FROM meshes WHERE replaced_by IS NULL ORDER BY created DESC")):
         d = MESHES / m["id"]
         if not (d / beta_mod.FILE).exists() and not (d / betalines.DRAWN_FILE).exists():
             continue
         try:
-            n += beta_mod.redraw_lines(d)
-            made += make_lines(m["id"])
+            stamp = lines_stamp(m["id"], code)      # before, so that a change meanwhile is looked at next time
+            if had.get(m["id"]) == stamp:
+                checked[m["id"]] = stamp
+                continue
+            changed, lines = beta_mod.redraw_lines(d), make_lines(m["id"])
+            n, made = n + changed, made + lines
+            # nothing to do, unless that's as its beta is still being found, or it settled its goes as it looked
+            if not changed and not lines and (beta_mod.brief(d) or {}).get("status") != "running" and lines_stamp(m["id"], code) == stamp:
+                checked[m["id"]] = stamp
+            if time.monotonic() - last > 60:
+                keep_lines_checked({**had, **checked})
+                last = time.monotonic()
         except Exception as e:
             print(f"beta lines for mesh {m['id']} failed ({type(e).__name__}: {e})", flush=True)
         time.sleep(0.05)
+    keep_lines_checked(checked)
     if n:
         print(f"beta lines filtered for {plural(n, 'video')}", flush=True)
     if made:
@@ -10071,10 +10149,13 @@ def requeue_cut_videos() -> int:
         if not cut:
             continue
         was.update({v["url"]: v for v in cut})
-        (d / CUT_FILE).write_text(json.dumps(was))
         urls = {v["url"] for v in cut}
-        beta_mod.save(d, {**rec, "status": "queued", "videos": [v for v in rec["videos"] if v.get("url") not in urls], "progress": None, "at": None,
-                          "resume": True, "queued": time.time(), "ahead": False, "note": f"looking further into {plural(len(cut), 'video')} cut at 150 s"})
+        with _beta_lock:    # only a record still as it was read, that no worker has: else at the next start
+            if m["id"] in _beta_now or beta_mod.load(d) != rec:
+                continue
+            (d / CUT_FILE).write_text(json.dumps(was))
+            beta_mod.save(d, {**rec, "status": "queued", "videos": [v for v in rec["videos"] if v.get("url") not in urls], "progress": None, "at": None,
+                              "resume": True, "queued": time.time(), "ahead": False, "note": f"looking further into {plural(len(cut), 'video')} cut at 150 s"})
         n += len(cut)
     if n:
         _beta_wake.set()
@@ -10116,12 +10197,15 @@ def revive_steps(mid: str) -> list[str]:
     if mesh_old(mid):
         return []
     d, out = MESHES / mid, []
-    rec = beta_mod.load(d) or {}
-    if rec.get("status") == "stopped" and rec.get("note") == OLD_NOTE:
-        beta_mod.save(d, {**rec, "status": "queued", "progress": None, "at": None, "resume": True, "queued": time.time(), "ahead": False,
-                          "note": None})
-        _beta_wake.set()
-        out.append("beta")
+    stopped = lambda rec: rec.get("status") == "stopped" and rec.get("note") == OLD_NOTE  # noqa: E731
+    if stopped(beta_mod.load(d) or {}):
+        with _beta_lock:    # as it is now: someone may have had it found since, and no worker takes it meanwhile
+            rec = beta_mod.load(d) or {}
+            if stopped(rec):
+                beta_mod.save(d, {**rec, "status": "queued", "progress": None, "at": None, "resume": True, "queued": time.time(),
+                                  "ahead": False, "note": None})
+                _beta_wake.set()
+                out.append("beta")
     size = scale_mod.load(d) or {}
     if size.get("status") == "stopped" and size.get("note") == OLD_NOTE and queue_scale(mid):
         out.append("size")
@@ -18461,6 +18545,20 @@ def clear_stale_stages() -> int:
     return len(stale)
 
 
+def look_over_meshes() -> None:
+    """What a start looks for in every mesh's beta, and queues or carries over, after the start itself: each reads every
+    mesh's record, which took 30 of the start's 38 s (Nov 2026), and nothing waits for it. One that fails leaves the rest."""
+    for step, said in ((revive_all, lambda n: f"{plural(n, 'mesh', 'meshes')} no longer old: their beta or size queued again"),
+                       (carry_sets_existing, lambda n: f"{n} mesh(es) given the sets of beta of the older version they took over from"),
+                       (requeue_cut_videos, lambda n: f"finding beta again for {plural(n, 'video')} that had only their first 150 s looked at")):
+        try:
+            n = step()
+            if n:
+                print(said(n), flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"error: {step.__name__} failed ({type(e).__name__}: {e}): tried again at the next start", flush=True)
+
+
 def start_work(server: ThreadingHTTPServer) -> None:
     """What a start does once the site can be looked at: puts what was going on back, starts the workers and the checks of
     every mesh, and serves the admin page, machines and volunteers. Changes, and what says how the jobs stand, wait for
@@ -18474,6 +18572,7 @@ def start_work(server: ThreadingHTTPServer) -> None:
         print("error: the start failed: stopping", flush=True)
         sys.stdout.flush()
         os._exit(1)
+    look_over_meshes()
 
 
 def _start_work(server: ThreadingHTTPServer) -> None:
@@ -18494,9 +18593,6 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     threading.Thread(target=VOLUNTEERS.recompare, daemon=True, name="recompare-checks").start()
     threading.Thread(target=clip_sweep, daemon=True, name="clip-sweep").start()    # current meshes' photos, by today's CLIP   # storyboards' checks, by today's comparison
     again = requeue_waiting() + resume_back()
-    revived = revive_all()
-    if revived:
-        print(f"{plural(revived, 'mesh', 'meshes')} no longer old: their beta or size queued again", flush=True)
     if again:
         print(f"{plural(again, 'job')} people asked for, still waiting when the server stopped, queued again", flush=True)
     threading.Thread(target=worker, daemon=True).start()
@@ -18525,16 +18621,10 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     threading.Thread(target=startup_records, daemon=True, name="inputs-backfill").start()
     threading.Thread(target=backfill_step_runs, daemon=True).start()
     threading.Thread(target=unlink_boulder_named_videos, daemon=True, name="boulder-named-videos").start()
-    carried = carry_sets_existing()
-    if carried:
-        print(f"{carried} mesh(es) given the sets of beta of the older version they took over from", flush=True)
     for d in MESHES.iterdir() if MESHES.exists() else []:
         beta_mod.carry_on(d)        # finding beta and size carry on after a restart, like areas
         if scale_mod.carry_on(d):
             queue_job({"type": "scale", "mid": d.name})
-    again = requeue_cut_videos()
-    if again:
-        print(f"finding beta again for {plural(again, 'video')} that had only their first 150 s looked at", flush=True)
     _beta_spawn()
     threading.Thread(target=watch_usage, daemon=True).start()
     threading.Thread(target=watch_restores, daemon=True).start()

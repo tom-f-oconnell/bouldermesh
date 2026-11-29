@@ -166,12 +166,27 @@ def broker_alone() -> None:
         raise AssertionError("not where it's got to")
     except volunteers.OffsetError as e:
         assert e.have == 0
-    for bad in ((0, 10, "exe", b"x"), (0, 2 * volunteers.MAX_VIDEO, "mp4", b"x"), (0, 3, "mp4", b"toolong")):
+    for bad in ((0, 10, "exe", b"x"), (0, 2 * volunteers.MAX_VIDEO, "exe", b"x"), (0, 3, "mp4", b"toolong")):
         try:
             b.part(alice, t["id"], *bad)
             raise AssertionError(bad)
         except ValueError:
             pass
+    # one too large to take fails for good, as it's the same from everyone: not given again, nor asked for again
+    said: list = []
+    big = volunteers.Broker(TMP / "b4" / "v.sqlite", TMP / "b4" / "files", lambda *x: None, lambda purpose, ref: said.append(ref), probe=lambda p: 4.0)
+    dave = big.volunteer(big.add("Dave")["token"])
+    assert big.want("video", "ddddddddddd", "harvest", "p9")
+    large = big.work(dave, "198.51.100.9")["task"]
+    try:
+        big.part(dave, large["id"], 0, volunteers.MAX_VIDEO + 2**20, "mp4", b"x")
+        raise AssertionError("too large")
+    except ValueError as e:
+        assert "too large" in str(e)
+    row = big.q("SELECT * FROM tasks WHERE id=?", large["id"], one=True)
+    assert row["state"] == "failed" and "601 MB" in row["error"], row
+    assert not big.work(dave, "198.51.100.9").get("task") and not big.want("video", "ddddddddddd", "harvest", "p9")
+    assert big.q("SELECT applied FROM wants", one=True)["applied"] == 1 and not said, "what wanted it no longer waits"
     assert b.part(alice, t["id"], 0, 10, "mp4", b"01234") == 5 and b.received(alice, t["id"]) == 5
     try:
         b.finish(alice, t["id"], {"status": "ok", "info": {}})
