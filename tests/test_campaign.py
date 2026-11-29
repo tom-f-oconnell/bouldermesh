@@ -2633,6 +2633,9 @@ mesh("a1" * 6, 20 * day, climb_id="c1")
 mesh("a0" * 6, 30 * day, replaced_by="a1" * 6)
 put(f"meshes/{'a0' * 6}/mesh.glb", 2 * 2**20)
 put(f"meshes/{'a0' * 6}/sources.json", 10)
+mesh("a3" * 6, 30 * day, replaced_by="a2" * 6)              # replaced 2 days ago: its features may go, its mesh not yet
+put(f"meshes/{'a3' * 6}/mesh.glb", 2 * 2**20)
+put(f"meshes/{'a3' * 6}/{server.reconstruction.FEATURES_FILE}", 2 * 2**20)
 mesh("a2" * 6, 2 * day, climb_id="c2")
 mesh("a5" * 6, 20 * day, climb_id="c5")
 project("d1" * 6, "c1", "done", "a1" * 6)                   # meshed 20 days ago: its photos may go
@@ -2656,7 +2659,8 @@ server.beta_mod.videos = lambda d: {"https://www.youtube.com/watch?v=v5aaaaaaaaa
 got = {c[0]: c[1] for c in server.offload_candidates()}
 assert got == {f"projects/{'d2' * 6}/rejected": "rejected photos", "cache/videos/v1aaaaaaaaa.mp4": "videos",
                f"projects/{'d1' * 6}/photos": "photos", f"projects/{'d1' * 6}/masks": "photos",
-               f"meshes/{'a0' * 6}/mesh.glb": "older meshes"}, got
+               f"meshes/{'a0' * 6}/mesh.glb": "older meshes",
+               f"meshes/{'a3' * 6}/{server.reconstruction.FEATURES_FILE}": "older meshes"}, got
 assert list(got)[0].endswith("rejected"), "rejected photos first"
 assert [c[2] for c in server.videos_done()] == ["v1aaaaaaaaa"], "not v5: its beta is still to be found"
 # a video goes once its own beta is found in each of its meshes, not once all of a mesh's are: c5's mesh still waits for

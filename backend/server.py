@@ -8025,7 +8025,8 @@ def check_room() -> None:
 # fetched videos, once every climb they're of has been meshed (or skipped, or failed) and beta has been found in it, in each of
 # its meshes; the photos and people masks of climbs and boulders meshed MESHED_DAYS ago, or skipped SKIPPED_DAYS ago,
 # none of whose boulder's climbs are still to be harvested or meshed; the features meshes made FEATURES_DAYS ago keep
-# for adding photos to them; and the big files of older versions of meshes replaced KEPT_DAYS ago (the backup's archive keeps
+# for adding photos to them; and the big files of older versions of meshes replaced KEPT_DAYS ago, or their features
+# FEATURES_DAYS after they were (the backup's archive keeps
 # those for good anyway). The web cache's pages older than CACHE_DAYS go too, without the backup (it keeps none). With the
 # data's own disk under OWN_DISK_ROOM free, what's on that disk goes first, as videos (on another disk, data/cache, on the
 # public server) free nothing there.
@@ -8270,10 +8271,12 @@ def offload_candidates() -> list[tuple[str, str, str]]:
         if (MESHES / m["id"] / reconstruction.FEATURES_FILE).is_file():
             out.append((f"meshes/{m['id']}/{reconstruction.FEATURES_FILE}", "features", m["id"]))
     # older versions of meshes, replaced a while ago: their big files
-    for m in q("SELECT m.id FROM meshes m JOIN meshes n ON n.id=m.replaced_by WHERE n.created < ? ORDER BY m.created",
-               now - KEPT_DAYS * 86400):
+    for m in q("SELECT m.id, n.created AS replaced FROM meshes m JOIN meshes n ON n.id=m.replaced_by WHERE n.created < ? ORDER BY m.created",
+               now - min(KEPT_DAYS, FEATURES_DAYS) * 86400):
         d = MESHES / m["id"]
         for f in sorted(d.iterdir()) if d.is_dir() else []:
+            if m["replaced"] >= now - (FEATURES_DAYS if f.name == reconstruction.FEATURES_FILE else KEPT_DAYS) * 86400:
+                continue
             if f.is_file() and f.suffix != ".json" and f.stat().st_size >= MESH_FILE_MIN and offload_mod.PATH.fullmatch(f"meshes/{m['id']}/{f.name}"):
                 out.append((f"meshes/{m['id']}/{f.name}", "older meshes", m["id"]))
     return out
