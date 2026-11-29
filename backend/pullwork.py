@@ -506,10 +506,16 @@ class Board:
             return any(t > cut for t in self.seen.values())
 
     def able(self, task: str) -> int:
-        """How many machines in touch lately take this task, as they last said when asking for work."""
+        """How many machines in touch lately take this task: as they last said when asking for work, or, for one that
+        hasn't asked since this server started (it's been on a job kept over the restart since), by the job it's on
+        being of this task. Until Nov 29, 2026 those weren't counted until they next asked, so after a restart only as
+        much beta was found at once as there were idle machines, while those jobs ran: half an hour, for some."""
         cut = time.time() - CONNECTED
         with self.cond:
-            return sum(1 for i, t in self.seen.items() if t > cut and i in self.takes and (self.takes[i] is None or task in self.takes[i]))
+            there = {i for i, t in self.seen.items() if t > cut}
+            on = {j.machine for j in self.jobs.values() if j.state == "running" and j.task == task}
+            said = sum(1 for i in there if i in self.takes and (self.takes[i] is None or task in self.takes[i]))
+            return said + len((there - set(self.takes)) & on)
 
     def can(self, version: int) -> bool:
         """Whether a machine whose script is this version or newer (as it last said, "script N") has been in touch lately."""

@@ -480,7 +480,7 @@ job = TMP / "remote-job"
 (job / "photos").mkdir()
 (job / "task.json").write_text(json.dumps({"climbs": [{"name": "Alpha"}], "videos": {}, "known": None}))
 seen = {}
-beta.find = lambda mesh, photos, log, report: [report("video 1 of 2: frame 1 of 8", beta.progress_at(0, 2, (0, 8), 5.0, 0.0)),
+beta.find = lambda mesh, photos, log, report, seconds=None: [report("video 1 of 2: frame 1 of 8", beta.progress_at(0, 2, (0, 8), 5.0, 0.0)),
                                                (mesh / "beta.json").write_text("{}"), (mesh / "beta_0123abcd.jpg").write_bytes(b"j"),
                                        (mesh / "notes.html").write_text("x"), seen.update(via=youtube.via, cache=youtube.VIDEO_CACHE)]
 scale.estimate = lambda mesh, photos, masks, climbs, videos, log, known=None: [(mesh / "scale.json").write_text("{}"),
@@ -922,6 +922,10 @@ r = board.work(board.machine(beta_box["token"]), "10.0.0.13", asks14)
 assert r["job"]["id"] == beta_job.id and r["job"]["image"] == image[0], r
 assert (board.able("beta"), board.able("filter")) == (able_before[0] + 1, able_before[1] + 1), "counted as able to"
 assert board.able("reconstruct") < board.able("filter"), "the CPU boxes don't count for meshing"
+# after a restart a machine still on its job hasn't said what it takes: it counts for what its job is, and that alone
+said = board.takes.pop(beta_box["id"])
+assert (board.able("beta"), board.able("filter")) == (able_before[0] + 1, able_before[1]), "by the beta job it's on"
+board.takes[beta_box["id"]] = said
 board.jobs.pop(beta_job.id, None)
 beta_job.input.unlink(missing_ok=True)
 board.cpu_image = lambda name: name
