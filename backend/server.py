@@ -2497,6 +2497,12 @@ def capture_meshes() -> list[dict]:
     return out
 
 
+def kept_capture_meshes(who=None) -> bytes:
+    """/api/capture/meshes (capture_meshes()) as JSON, the same for everyone, kept as visitors' list of meshes is
+    (_mesh_list_for()): making it reads a few files of every mesh, and took 4-43 s when the apps asked (Nov 2026)."""
+    return _mesh_list_for("capture", MESH_LIST_TTL, capture_meshes, who)
+
+
 OFFLINE_SIDE = 2048     # the textures a mesh is kept with on a phone, for its viewer with no signal: as the viewer first shows them
 OFFLINE_API = ("/api/status", "/api/climbs/count", "/api/meshes", "/api/projects", "/api/campaigns", "/api/jobs")
 CDN_URL = r"https://(?:cdn\.jsdelivr\.net|cdnjs\.cloudflare\.com)/[^\"'\s]+"
@@ -13315,7 +13321,7 @@ EDITOR_LIST_TTL = 5
 MESH_LIST_SAVED = DATA / "cache" / "mesh-lists"
 MESH_LIST_SAVE_EVERY = 300
 _mesh_list_lock = threading.Lock()      # the bookkeeping below; never held while a list is made
-# by None (visitors), (editor, account) or "campaigns": its newest copy, as (mark, began, when, body, rows) (_Kept)
+# by None (visitors), (editor, account), or one of OTHER_LISTS: its newest copy, as (mark, began, when, body, rows) (_Kept)
 _mesh_lists_kept: dict = {}
 _mesh_lists_making: dict = {}       # by key: the newest making under way, (began, Future of its _Kept)
 _mesh_list_stale = 0.0      # forget_mesh_list()'s last time: copies begun before it are made again, in the background
@@ -13323,6 +13329,11 @@ _mesh_list_changes: dict = {}       # by who (list_who()): when they last change
 _mesh_list_saved: dict = {}     # by key: when its copy was last written to MESH_LIST_SAVED
 MESH_LIST_STATS = {"since": time.time(), "fresh": 0, "older": 0, "waited": 0, "made": collections.deque(maxlen=500),
                    "day": {"fresh": 0, "older": 0, "waited": 0, "made": []}}
+
+
+# kept and saved the same way, but not lists of meshes as the page has them: the areas (kept_campaigns()), and the phone
+# apps' list (kept_capture_meshes())
+OTHER_LISTS = ("campaigns", "capture")
 
 
 # A kept list: mark (_list_mark() as its making began), began and when (made), body (the JSON sent), and for the meshes'
@@ -13371,12 +13382,12 @@ def _count_mesh_list(kind: str, seconds: float | None = None) -> None:
 
 
 def _make_mesh_list(key, make: Callable[[], object], began: float, fut) -> None:
-    """Make key's list (a /api/meshes body, or /api/campaigns', key "campaigns"), keep it unless a newer one was begun
+    """Make key's list (a /api/meshes body, or one of OTHER_LISTS), keep it unless a newer one was begun
     meanwhile, and settle fut with it."""
     try:
         mark, t = _list_mark(key), time.monotonic()
-        kept = _kept_list(mark, began, make(), key != "campaigns")
-        if key != "campaigns":
+        kept = _kept_list(mark, began, make(), key not in OTHER_LISTS)
+        if key not in OTHER_LISTS:
             _count_mesh_list("made", time.monotonic() - t)
         with _mesh_list_lock:
             had = _mesh_lists_kept.get(key)
@@ -13420,7 +13431,7 @@ def _mesh_list_for(key, ttl: float, make: Callable[[], object], who=None, curren
     current is for a page that didn't find a mesh it was told of (a climb's View): after a start, the saved copies given
     can be hours old, and making them again took ~5 min while the start's work held the CPU (Nov 2026)."""
     mark, need = _list_mark(key), _mesh_list_changes.get(who, 0.0) if who is not None else 0.0
-    counted = key != "campaigns"
+    counted = key not in OTHER_LISTS
     with _mesh_list_lock:
         kept = _mesh_lists_kept.get(key)
         if kept and kept.began >= need and not (current and kept.mark != mark):
@@ -13444,11 +13455,13 @@ def _mesh_list_for(key, ttl: float, make: Callable[[], object], who=None, curren
 
 
 def _list_file(key) -> Path | None:
-    """Where key's copy is saved: visitors', editors' or an account's (one awaiting approval); not the areas'."""
+    """Where key's copy is saved: visitors', editors' or an account's (one awaiting approval); or one of OTHER_LISTS."""
     if key is None:
         return MESH_LIST_SAVED / "visitors.json"
     if isinstance(key, tuple):
         return MESH_LIST_SAVED / f"{'editor' if key[0] else 'account'}-{re.sub(r'[^A-Za-z0-9_-]', '_', key[1] or 'token')}.json"
+    if key in OTHER_LISTS:
+        return MESH_LIST_SAVED / f"{key}.json"
     return None
 
 
@@ -13462,7 +13475,7 @@ def _save_mesh_list(key, kept: _Kept) -> None:
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
         tmp = f.with_suffix(".tmp")
-        tmp.write_bytes(json.dumps({"key": list(key) if key else None, "mark": kept.mark, "began": kept.began}).encode() + b"\n" + kept.body)
+        tmp.write_bytes(json.dumps({"key": list(key) if isinstance(key, tuple) else key, "mark": kept.mark, "began": kept.began}).encode() + b"\n" + kept.body)
         os.replace(tmp, f)
     except OSError as e:
         print(f"error: saving the list of meshes: {type(e).__name__}: {e}", flush=True)
@@ -13476,8 +13489,8 @@ def load_mesh_lists() -> int:
         try:
             head, body = f.read_bytes().split(b"\n", 1)
             h = json.loads(head)
-            key = tuple(h["key"]) if h["key"] else None
-            kept = _kept_list(h["mark"], 0.0, json.loads(body))
+            key = h["key"] if h["key"] in OTHER_LISTS else tuple(h["key"]) if h["key"] else None
+            kept = _kept_list(h["mark"], 0.0, json.loads(body), key not in OTHER_LISTS)
             _mesh_lists_kept.setdefault(key, kept._replace(began=0.0, when=0.0))
             n += 1
         except (OSError, ValueError, KeyError, TypeError) as e:
@@ -15605,7 +15618,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_bytes(kept_mesh_list(self.is_editor(), self.who(), current=bool(qs.get("current"))),
                                        "application/json", "no-cache")
             if p == "/api/capture/meshes":   # for the phone apps: the meshes a capture can add to
-                return self.send_json(capture_meshes())
+                return self.send_bytes(kept_capture_meshes(list_who(self.is_editor(), self.who())), "application/json", "no-cache")
             if p == "/api/capture/fresh":   # for the phone apps: whether the meshes they keep changed, or were rebuilt (?ids=a,b,…)
                 ids = [x for x in ",".join(qs.get("ids") or []).split(",") if re.fullmatch(r"[0-9a-f]+", x)]
                 return self.send_json(capture_fresh(ids, self.who()))

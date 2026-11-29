@@ -116,6 +116,33 @@ def main() -> None:
     assert time.monotonic() - began < 0.5 and key in server._mesh_lists_making, "while it's made again"
     hold.set()
 
+    # the areas' list and the apps': saved for the next start too, given from that at once, and left out of the counts
+    counts = server.mesh_list_stats()
+    for key, kept_by, making in (("campaigns", server.kept_campaigns, "campaigns_listed"), ("capture", server.kept_capture_meshes, "capture_meshes")):
+        one = [{"id": "a1", "name": "Alpha", "climbs": ["Alpha V2"]}]     # climbs as the apps have them: names
+        setattr(server, making, lambda: one)
+        server._mesh_lists_kept.pop(key, None)
+        server.MESH_LIST_SAVED.mkdir(parents=True, exist_ok=True)
+        server._mesh_list_saved.pop(key, None)
+        assert json.loads(kept_by()) == one, key
+        assert (server.MESH_LIST_SAVED / f"{key}.json").is_file(), key
+        server._mesh_lists_kept.clear()
+        assert server.load_mesh_lists() >= 1 and server._mesh_lists_kept[key].rows is None, key
+        hold = threading.Event()
+        setattr(server, making, lambda: (hold.wait(10), [])[1])
+        assert json.loads(kept_by()) == one, f"{key}: the saved copy at once"
+        hold.set()
+        for _ in range(100):
+            if key not in server._mesh_lists_making:
+                break
+            time.sleep(0.02)
+        assert kept_by() == b"[]", f"{key}: then the new one"
+        setattr(server, making, lambda: one)
+        server.forget_mesh_list(("account", "u1"))
+        assert json.loads(kept_by(("account", "u1"))) == one, f"{key}: who changed something waits for a copy begun since"
+    after = server.mesh_list_stats()
+    assert all(after[k] == counts[k] for k in ("fresh", "older", "waited")), (counts, after)
+
     day = server.mesh_list_note()
     assert day and day.startswith("The list of meshes: ") and "waited for it" in day, day
     assert server.mesh_list_note() is None, "the day's counts start again"
