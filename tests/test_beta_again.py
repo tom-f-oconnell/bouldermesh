@@ -117,6 +117,8 @@ assert looked == [A] and asked_volunteers == [], "only what's to look at again a
 assert rec["status"] == "queued" and rec["again"] == [B] and rec["waiting_videos"] == [B], rec
 assert [(v["url"], len(v["holds"]), v.get("who")) for v in rec["videos"]] == [(B, 2, None), (C, 3, beta.WHO_VERSION), (D, 1, None), (A, 5, beta.WHO_VERSION)]
 assert not server.beta_ready(M1), "waiting for B, which the backup brings"
+left = server._beta_left()
+assert left["note"] == "waiting: 1 for the backup to bring back videos to look at again" and left["held"] == 1, "not for volunteers, who aren't asked"
 # room now: asked back, once
 room[0] = 10000.0
 server._again["at"] = 0.0

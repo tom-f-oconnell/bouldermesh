@@ -18228,7 +18228,7 @@ def _work_named(now: dict, frac: float = 0.0) -> list[dict]:
 def _beta_left() -> dict:
     with _beta_lock:
         going = [b["mid"] for b in sorted(_beta_now.values(), key=lambda b: b["started"])]
-    now, waiting, videos, machine = time.time(), 0, 0, 0
+    now, waiting, videos, back, machine = time.time(), 0, 0, 0, 0
     for mid in beta_queue():
         rec = beta_mod.brief(MESHES / mid) or {}
         if mid in going:
@@ -18236,11 +18236,15 @@ def _beta_left() -> dict:
         if (rec.get("machine_wait") or 0) > now:
             machine += 1
         elif rec.get("waiting_videos") and not any(youtube_mod.cached(u) for u in rec["waiting_videos"]):
-            videos += 1
+            if set(rec["waiting_videos"]) <= set(rec.get("again") or ()):   # to look at again: the backup brings them (beta_again_step())
+                back += 1
+            else:
+                videos += 1
         else:
             waiting += 1
-    held = [f"{videos} for volunteers to fetch their videos" if videos else "", f"{machine} for a machine" if machine else ""]
-    return {"waiting": waiting, "held": videos + machine, "note": "waiting: " + ", ".join(h for h in held if h) if videos + machine else None,
+    held = [f"{videos} for volunteers to fetch their videos" if videos else "",
+            f"{back} for the backup to bring back videos to look at again" if back else "", f"{machine} for a machine" if machine else ""]
+    return {"waiting": waiting, "held": videos + back + machine, "note": "waiting: " + ", ".join(h for h in held if h) if videos + back + machine else None,
             "running": [r for mid in going for r in _work_named({"mid": mid}, ((beta_mod.load(MESHES / mid) or {}).get("at") or {}).get("frac") or 0.0)]}
 
 
