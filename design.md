@@ -471,8 +471,8 @@ own files) showed in 28 s, where its own files would take almost 4 minutes, and 
 - **A middle copy for phones.** A mesh of 1M faces or more (149 of 928 on Nov 28, mostly the hardest climbs') also gets
   one simplified to about 500k faces (`glbpack.MIDDLE_FACES`, moving the surface at most 0.2% of its size), which a
   phone or tablet fetches in place of every face: 20 MB of graphics memory where all of Spots of Time's 3.1M take 124
-  MB. It was 1M faces at first (Nov 27), which still left a phone at Exodia's preview, as its textures and 1M faces
-  didn't fit 256 MB. Every face is on the *More detail* button, and editing stray pieces fetches it first. In headless
+  MB. It was 1M faces at first (Nov 27),
+  which with Exodia's textures only just fitted an iPhone (241 of 256 MB). Every face is on the *More detail* button, and editing stray pieces fetches it first. In headless
   Chromium as a Pixel 7, Spots of Time's page took 62 MB of JavaScript memory with the 1M copy, against 132 MB with
   every face.
 - **Simplified copies don't part.** OpenMVS splits a mesh into one primitive per texture image, each with its own
@@ -481,13 +481,19 @@ own files) showed in 28 s, where its own files would take almost 4 minutes, and 
   with several textures were full of holes: an iPhone showed Exodia's preview riddled with them (Nov 28). Now each
   primitive is first simplified on its own down to 4 times its share, its borders kept where they are, and then all
   of what's left together, with border vertices within 0.15 of a median edge of each other taken as one (for the
-  simplifier only: each face keeps its own primitive's vertices). Exodia's preview came out with only a few slivers
-  where every face has some too; it packs in 32 s rather than 23 s, at 1.4 GB of memory at most rather than 1.1 GB
-  (all of it at once, without the first step, took 2.9 GB). Packs record `simplified`, and those made before are made
-  again if their mesh has more than one primitive (`made_for()` reads that from the GLB): the old previews of three
-  meshes of one had the same open edges as their sources, to the last digit. Of the 327 meshes with simplified copies
-  and their GLB on the server (Nov 28), that leaves 105 to make again, and 13 of one primitive that are big enough for
-  the new size of middle copy. A mesh packed again has its picture drawn again too, as it's drawn from the preview.
+  simplifier only: each face keeps its own primitive's vertices). Exodia's preview came out with
+  slivers rather than holes; it packs in 32 s rather than 23 s, at 1.4 GB of memory at most rather than 1.1 GB (all of
+  it at once, without the first step, took 2.9 GB). The measure of it is how long a copy's open edges are beside its source's, hair-apart borders taken as one: of 55 meshes of several
+  primitives (Nov 28), 54 old previews had 1.12 to 35 times as much (one 1.02). Of 27 of them made the new way, 24 have
+  0.98 to 1.16, and three of the biggest are better but not mended: Spots of Time 1.83 (from 7.1), a550b74d1a6e 1.86
+  (from 24), and Exodia 2.35 (from 10.4). On 8 of one primitive the old had exactly as much,
+  and the new way a little more (1.00 to 1.13), so those are simplified as they were before, byte for byte.
+- **Only what changed is made again.** `lacking()` says which of a mesh's copies aren't as they'd be made now, each on its
+  own, and `pack()` makes those and leaves the rest. How a copy was simplified counts only where it made a difference:
+  between none and 2 for meshes of several primitives, and between 2 and the rest for those of one. The picture, drawn
+  from the preview, is drawn again only if that was made again (`pictured`, `mesh_versions()`). At first (35be70f) every
+  simplified copy was marked as old; by how many primitives a mesh has (2c1d702, live Nov 28) those of one that are big
+  enough for a new middle copy still had their previews and pictures made again, the previews a little worse.
 - **Swapping in more faces.** The new shape's pieces are fetched alongside it, and it's hidden in the frame it's put
   in. They used to be fetched after, so a mesh's stray pieces showed for as long as that took, every time detail came
   in (on 212347b42c3c, 30% of whose faces are hidden, 4% of the view changed for those frames).

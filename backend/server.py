@@ -3222,9 +3222,11 @@ def nearby(mid: str, radius: float) -> dict | None:
     return out
 
 
-def mesh_version(mid: str, mode: str, filename: str) -> str:
+def mesh_versions(mid: str, mode: str, filename: str) -> tuple[str, str]:
     """A token for what the viewer is sent for a mesh now, which changes whenever any of it would: how its texture is
-    shown, the file it's sent, its packed copies, its cleanup's pieces of each face, its splat."""
+    shown, the file it's sent, its packed copies, its cleanup's pieces of each face, its splat. And one for what its
+    picture is drawn from, which doesn't when only copies that picture doesn't show were made again (glbpack.pack()'s
+    "pictured")."""
     src = viewer_glb(mid, mode, filename) or served_dir(mid, mode) / filename
     parts = [mode]
     for f in (src, src.parent / meshclean.FACES_FILE, MESHES / mid / splat_mod.FILE, MESHES / mid / splat_mod.PANO_FILE):
@@ -3234,8 +3236,14 @@ def mesh_version(mid: str, mode: str, filename: str) -> str:
         except OSError:
             parts.append("-")
     rec = glbpack.record(src) if src.suffix.lower() == ".glb" else None
-    parts.append(str(rec["made"]) if rec else "-")
-    return hashlib.sha1("|".join(parts).encode()).hexdigest()[:12]
+    token = lambda made: hashlib.sha1("|".join([*parts, str(made) if rec else "-"]).encode()).hexdigest()[:12]  # noqa: E731
+    v = token(rec["made"] if rec else None)
+    return v, token(rec["pictured"]) if rec and "pictured" in rec else v
+
+
+def mesh_version(mid: str, mode: str, filename: str) -> str:
+    """mesh_versions()' first: what its files' addresses carry."""
+    return mesh_versions(mid, mode, filename)[0]
 
 
 def texture_sizes(textures: dict) -> tuple[dict[str, int], dict[str, int]]:
@@ -6119,12 +6127,12 @@ def mesh_files_fields(r: dict) -> None:
     r["pano"] = r["splat"] and (MESHES / r["id"] / splat_mod.PANO_FILE).exists()
     try:
         r["pack"] = pack_info(r)
-        r["v"] = mesh_version(r["id"], r["texture"], r["filename"])     # for its files' addresses
+        r["v"], pictured = mesh_versions(r["id"], r["texture"], r["filename"])     # for its files' addresses, and its picture
     except Exception as e:
-        r["pack"] = r["v"] = None
+        r["pack"] = r["v"] = pictured = None
         print(f"error: mesh {r['id']}'s packed copies: {type(e).__name__}: {e}", flush=True)
     try:
-        r["thumb"] = thumb_info(r)      # its picture, for its card (thumbs.py)
+        r["thumb"] = thumb_info(r, pictured)      # its picture, for its card (thumbs.py)
     except Exception as e:
         r["thumb"] = None
         print(f"error: mesh {r['id']}'s picture: {type(e).__name__}: {e}", flush=True)
@@ -15616,7 +15624,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not row:
                     return self.send_json({"error": "not found"}, 404)
                 mode, rec = texture_mode(m[1], row["source"]), thumbs_mod.load(MESHES / m[1])
-                want = thumbs_mod.key(mesh_version(m[1], mode, row["filename"]), MESHES / m[1], rec.get("pose"))
+                want = thumbs_mod.key(mesh_versions(m[1], mode, row["filename"])[1], MESHES / m[1], rec.get("pose"))
                 return self.send_json({"thumb": thumb_now(m[1], mode), "queued": m[1] in _thumbing,
                                        "failed": rec.get("failed") if rec.get("failed_key") == want else None})
             m = re.fullmatch(r"/meshes/([0-9a-f]+)/([A-Za-z0-9._-]+)", p)
@@ -16789,13 +16797,13 @@ def thumb_now(mid: str, mode: str | None) -> dict | None:
     return {"v": rec["v"], "hand": bool(rec.get("pose"))}
 
 
-def thumb_info(r: dict) -> dict | None:
-    """A listed mesh's picture (thumb_now()); one missing or out of date is queued, once the mesh is packed for viewing,
+def thumb_info(r: dict, version: str | None) -> dict | None:
+    """A listed mesh's picture (thumb_now()), drawn from this version of it (mesh_versions()' second); one missing or out of date is queued, once the mesh is packed for viewing,
     as it's drawn from its preview. Older versions of rebuilt meshes keep what they had."""
     d = MESHES / r["id"]
     if thumbs_mod.available() and not r.get("replaced_by") and (r.get("pack") or not r["filename"].lower().endswith(".glb")):
         rec = thumbs_mod.load(d)
-        want = thumbs_mod.key(r.get("v"), d, rec.get("pose"))
+        want = thumbs_mod.key(version, d, rec.get("pose"))
         if rec.get("key") != want and (rec.get("failed_key") != want or time.time() - (rec.get("failed_at") or 0) > thumbs_mod.RETRY):
             queue_thumb(r["id"])     # one that failed, again after a while: most fail as the server's too busy
     return thumb_now(r["id"], r.get("texture"))
@@ -16834,7 +16842,7 @@ def draw_thumb(mid: str) -> bool:
     mode = texture_mode(mid, m["source"])
     rec = thumbs_mod.load(d)
     pose = rec.get("pose")
-    want = thumbs_mod.key(mesh_version(mid, mode, m["filename"]), d, pose)
+    want = thumbs_mod.key(mesh_versions(mid, mode, m["filename"])[1], d, pose)
     if rec.get("key") == want:
         return False
     out = d / thumbs_mod.DIR

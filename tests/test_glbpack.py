@@ -207,18 +207,60 @@ console.log(JSON.stringify(json.meshes[0].primitives.map(p => {{
     edges = json.loads(subprocess.run(["node", str(d / "edge.mjs"), str(glbpack.path(d / "two" / "mesh.glb", "preview"))],
                                       capture_output=True, text=True, check=True).stdout)
     assert edges[0] == edges[1] and 2 <= len(edges[0]) < 31, edges
-    def as_before(src):     # the record as it was kept before copies were simplified so
+    def as_before(src, how=None, **over):     # the record as it was kept before copies were simplified so, or otherwise
         f = src.parent / glbpack.DIR / f"{src.stem}.json"
-        f.write_text(json.dumps({k: v for k, v in json.loads(f.read_text()).items() if k != "simplified"}))
+        rec = {k: v for k, v in json.loads(f.read_text()).items() if k not in ("simplified", "primitives")} | over
+        f.write_text(json.dumps(rec | ({"simplified": how} if how else {})))
         return glbpack.record(src)
-    old = as_before(d / "two" / "mesh.glb")
-    assert old["primitives"] == 2 and not glbpack.made_for(old, 700, 0) and glbpack.made_for(rec2, 700, 0), "made before: made again"
-    # but not a mesh of one primitive, whose copies simplifying them all together didn't change
+
+    def files(src):
+        return {f.name: (f.stat().st_ino, f.read_bytes()) for f in (src.parent / glbpack.DIR).iterdir() if f.suffix != ".json"}
+    two, one = d / "two" / "mesh.glb", d / "one" / "mesh.glb"
+    old = as_before(two)
+    assert old["primitives"] == 2 and glbpack.lacking(old, 700, 0) == {"preview"} and not glbpack.made_for(old, 700, 0), "parted: made again"
+    assert glbpack.made_for(as_before(two, how=2), 700, 0), "made together already, as now"
+    # only what lacks is made: the preview, the rest the very same files, and the picture, of the preview, drawn again
+    as_before(two)
+    was = files(two)
+    rec = glbpack.pack(two, lambda line: None, preview_faces=700, middle_faces=0)
+    now = files(two)
+    assert {n for n in now if now[n][0] != was[n][0]} == {"mesh.preview.glb", "mesh.preview.faces.bin"}, sorted(now)
+    assert rec["full"] == old["full"] and rec["made"] > old["made"] and "pictured" not in rec and glbpack.made_for(rec, 700, 0), rec
+
+    # a mesh of one primitive has no other to part from: its copies are as they ever were, so made again only if they
+    # were made the way those of several are
     (d / "one").mkdir()
-    write_glb(d / "one" / "mesh.glb", [left])
-    glbpack.pack(d / "one" / "mesh.glb", lambda line: None, preview_faces=700, middle_faces=0)
-    old = as_before(d / "one" / "mesh.glb")
+    write_glb(one, [left])
+    first = glbpack.pack(one, lambda line: None, preview_faces=700, middle_faces=0)
+    old = as_before(one)
     assert old["preview"] and old["primitives"] == 1 and glbpack.made_for(old, 700, 0) and not glbpack.made_for(old, 600, 0), old
+    assert glbpack.lacking(as_before(one, how=2), 700, 0) == {"preview"}
+    # a middle copy wanted of it since: that alone is made, and the picture's version stays as it was
+    old, was = as_before(one), files(one)
+    assert glbpack.lacking(old, 700, 800) == {"middle"}
+    rec = glbpack.pack(one, lambda line: None, preview_faces=700, middle_faces=800)
+    now = files(one)
+    assert set(now) - set(was) == {"mesh.middle.glb", "mesh.middle.faces.bin"} and all(now[n] == was[n] for n in was), sorted(now)
+    assert rec["pictured"] == old["made"] < rec["made"] and rec["preview"] == old["preview"] and rec["primitives"] == 1, rec
+    # and again of another size: the picture's version is still the first's
+    rec = glbpack.pack(one, lambda line: None, preview_faces=700, middle_faces=900)
+    assert rec["pictured"] == old["made"] and rec["middle_target"] == 900 and glbpack.made_for(rec, 700, 900), rec
+    # a copy no longer wanted is dropped, and the rest left; a file that's gone is made again
+    was = files(one)
+    rec = glbpack.pack(one, lambda line: None, preview_faces=700, middle_faces=0)
+    now = files(one)
+    assert "middle" not in rec and set(was) - set(now) == {"mesh.middle.glb", "mesh.middle.faces.bin"} and all(now[n] == was[n] for n in now), sorted(now)
+    (d / "one" / glbpack.DIR / "mesh.full.faces.bin").unlink()
+    rec = glbpack.pack(one, lambda line: None, preview_faces=700, middle_faces=800)
+    assert glbpack.path(one, "full", faces=True) and files(one)["mesh.preview.glb"] == was["mesh.preview.glb"] and rec["pictured"] == old["made"], rec
+    # with the preview dropped, the picture shows every face: drawn again
+    assert "pictured" not in glbpack.pack(one, lambda line: None, preview_faces=0, middle_faces=800)
+    # nothing lacking: made afresh, as asked, the same as at first
+    glbpack.pack(one, lambda line: None, preview_faces=700, middle_faces=0)
+    rec = glbpack.pack(one, lambda line: None, preview_faces=700, middle_faces=0)
+    assert {k: rec[k] for k in ("full", "preview")} == {k: first[k] for k in ("full", "preview")} and "pictured" not in rec, rec
+    assert files(one)["mesh.preview.glb"][1] == was["mesh.preview.glb"][1], "made again, the same bytes"
+    print("only what changed is made again OK")
     print("simplified across primitives OK")
 
     # --- a copy simplified for comparing two meshes: written where asked, with how far it moved the surface; a mesh

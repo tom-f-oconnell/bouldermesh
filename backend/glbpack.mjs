@@ -1,6 +1,7 @@
 // Packs a reconstruction's GLB for the viewer to download (glbpack.py says what for, and runs this with node or deno):
 //
 //     glbpack.mjs <source.glb> <out dir> <preview faces> <make a preview from faces> [<middle faces> <make a middle from faces>]
+//         [--keep=<copy>,...]      (those that are as they'd be made now, which aren't made again)
 //
 // writes into <out dir>
 //   full.glb             the same meshes, primitives and faces, compressed with meshoptimizer (EXT_meshopt_compression):
@@ -13,7 +14,7 @@
 //   preview.faces.bin    and for each of its faces a source face it shares a corner with, so in the same piece
 //   middle.glb           likewise, if <middle faces> isn't 0 and the source has at least <make a middle from> faces: for
 //   middle.faces.bin     phones, which get it in place of every face (a sixth of Spots of Time's 3.1M)
-// (simplified copies are made of all the primitives together, so they don't part where they meet: simpler())
+// (simplified copies of several primitives are made of them all together, so they don't part where they meet: simpler())
 // (a simplified copy's record has "error": the most any of its primitives was moved, as a share of that one's size)
 // and prints what it made as JSON. It decodes what it wrote and checks it against the source before it says so.
 import fs from 'node:fs';
@@ -293,7 +294,8 @@ function check(glb, checks, exact) {
 }
 
 async function main() {
-  const [path, outDir, previewArg, previewFromArg, middleArg, middleFromArg] = process.argv.slice(2);
+  const given = process.argv.slice(2), [path, outDir, previewArg, previewFromArg, middleArg, middleFromArg] = given.filter(a => !a.startsWith('--'));
+  const keep = new Set(given.filter(a => a.startsWith('--keep=')).flatMap(a => a.slice(7).split(',')));
   if (!path || !outDir) throw new Error('usage: glbpack.mjs <source.glb> <out dir> [preview faces] [make a preview from faces] [middle faces] [make a middle from faces]');
   await Promise.all([E.ready, S.ready, D.ready]);
   const started = performance.now();
@@ -324,7 +326,7 @@ async function main() {
     fs.writeFileSync(`${outDir}/${lod}.faces.bin`, new Uint8Array(r.origins.buffer));
     made[lod] = { bytes: r.glb.length, faces: r.faces };
   };
-  {     // in a block of its own, so that its copy and checks' decoded arrays can go before the simplified copies are made
+  if (!keep.has('full')) {     // in a block of its own, so that its copy and checks' decoded arrays can go before the simplified copies are made
     const full = pack(src, prim => ({ faces: prim.faces, origin: Uint32Array.from({ length: prim.faces.length / 3 }, (_, i) => i) }), 'full');
     check(full.glb, full.checks, true);
     write('full', full);
@@ -333,8 +335,20 @@ async function main() {
   // one, so that where one primitive's faces go on in another's (as along most of a patch's edge, in a texture split
   // into several images) they stay joined, then each face back to the primitive whose vertices it has. Simplified one
   // by one, every such edge was a border of its own, and they parted: Exodia's preview was full of holes (Nov 28).
+  // One primitive has no other to part from, and is simplified at once: the steps below gave it slightly more open edges
+  // than its source (1.00-1.13 times, on 8), where this gives exactly its own.
   const simpler = (lod, want, maxError) => {
     const prims = Object.values(src.prims), firsts = [];
+    if (prims.length === 1) {
+      const [prim] = prims, corner = new Uint32Array(prim.vertices);      // for each vertex, a face it's a corner of
+      const [faces, error] = S.simplify(prim.faces, prim.attributes.POSITION.values, 3, Math.max(3, Math.floor(prim.faces.length * (want / offset) / 3) * 3), maxError, []);
+      for (let i = 0; i < prim.faces.length; i++) corner[prim.faces[i]] = Math.floor(i / 3);
+      const r = pack(src, () => ({ faces, origin: Uint32Array.from({ length: faces.length / 3 }, (_, j) => corner[faces[3 * j]]) }), lod);
+      check(r.glb, r.checks, false);
+      write(lod, r);
+      made[lod].error = error;
+      return;
+    }
     // first each primitive on its own, its borders where they are (so nothing parts), down to 4 times the share wanted;
     // then all of what's left together, which, kept to the vertices left, takes little more memory than one by one did
     // (all at once took 2.9 GB for Exodia's 7.8M faces). The error given is the two steps' added.
@@ -381,10 +395,11 @@ async function main() {
     write(lod, r);
     made[lod].error = error;
   };
-  if (previewFaces > 0 && offset >= previewFrom) simpler('preview', previewFaces, PREVIEW_ERROR);
+  if (previewFaces > 0 && offset >= previewFrom && !keep.has('preview')) simpler('preview', previewFaces, PREVIEW_ERROR);
   const middleFaces = +(middleArg || 0), middleFrom = middleFromArg === undefined ? 2 * middleFaces : +middleFromArg;
-  if (middleFaces > 0 && offset >= middleFrom) simpler('middle', middleFaces, MIDDLE_ERROR);
+  if (middleFaces > 0 && offset >= middleFrom && !keep.has('middle')) simpler('middle', middleFaces, MIDDLE_ERROR);
   made.source_faces = offset;
+  made.primitives = Object.keys(src.prims).length;
   made.seconds = Math.round((performance.now() - started) / 100) / 10;
   console.log(JSON.stringify(made));
 }

@@ -29,7 +29,9 @@ LODS = ("full", "middle", "preview")
 DIR = "packed"
 PREVIEW_FACES = 150_000     # about 1 MB; 0: no previews
 MIDDLE_FACES = 500_000      # 20 MB of a phone's graphics memory, against 124 MB for Spots of Time's 3.1M (1M until Nov 28)
-SIMPLIFIED = 2              # how previews and middle copies are made: 2 since they're made of all primitives together
+# how previews and middle copies are made (a record's "simplified"): 3, since those of several primitives are made of them
+# all together (2, as is, or none before) and those of one as they were before that (none; by 2 they came out worse)
+SIMPLIFIED = 3
 SCRIPT = Path(__file__).with_name("glbpack.mjs")
 
 
@@ -65,7 +67,7 @@ def record(src: Path) -> dict | None:
     if r.get("version") != VERSION or r.get("source") != now:
         return None
     if r.get("simplified") != SIMPLIFIED and (r.get("preview") or r.get("middle")) and "primitives" not in r:
-        r["primitives"] = _primitives(src, now)     # packed before SIMPLIFIED: whether that changed its copies (made_for())
+        r["primitives"] = _primitives(src, now)     # packed before SIMPLIFIED: whether that changed its copies (lacking())
     return r
 
 
@@ -84,16 +86,28 @@ def _primitives(src: Path, at: list[int]) -> int:
     return hit[1]
 
 
+def lacking(rec: dict, preview_faces: int, middle_faces: int = MIDDLE_FACES) -> set[str]:
+    """Which of a mesh's copies (LODS) aren't what would be made now, by its record, for previews of preview_faces faces
+    (or none, if 0) and middle copies of middle_faces: to be made, or dropped. Each on its own, so that a change to one
+    leaves the others, and what's made from them, as they were.
+
+    How copies are simplified changed (SIMPLIFIED) only for meshes of several primitives, whose copies parted where those
+    meet: of 55 such meshes' previews measured, 54 had open edges 1.12 to 35 times as long as their sources', and none of
+    8 of one primitive had any more than theirs."""
+    big = lambda least: bool(least) and rec.get("source_faces", 0) >= 2 * least  # noqa: E731
+    how, one = rec.get("simplified"), rec.get("primitives") == 1
+    as_now = how == SIMPLIFIED or (how is None if one else how == 2)
+    out = set()
+    for lod, target, want in (("preview", rec.get("preview_target", PREVIEW_FACES), preview_faces),
+                              ("middle", rec.get("middle_target"), middle_faces)):
+        if bool(rec.get(lod)) != big(want) or (rec.get(lod) and (target != want or not as_now)):
+            out.add(lod)
+    return out
+
+
 def made_for(rec: dict, preview_faces: int, middle_faces: int = MIDDLE_FACES) -> bool:
-    """Whether a record's copies were made for previews of preview_faces faces (or for none, if 0), and for middle
-    copies of middle_faces, if the mesh is big enough to have one (those packed before they were made have none), and
-    any simplified copies as they're made now (SIMPLIFIED), or of a mesh of one primitive, whose copies that didn't
-    change: there was no other for its faces to part from (on three of them the old previews' open edges were their
-    source's own, to the last digit)."""
-    small = not middle_faces or rec.get("source_faces", 0) < 2 * middle_faces
-    middle_ok = rec.get("middle_target") == middle_faces or (small and "middle" not in rec)
-    simplified_ok = rec.get("simplified") == SIMPLIFIED or rec.get("primitives") == 1 or not (rec.get("preview") or rec.get("middle"))
-    return rec.get("preview_target", PREVIEW_FACES) == preview_faces and middle_ok and simplified_ok
+    """Whether a record's copies are all what would be made now (lacking())."""
+    return not lacking(rec, preview_faces, middle_faces)
 
 
 def path(src: Path, lod: str, faces: bool = False) -> Path | None:
@@ -122,7 +136,9 @@ def image_files(src: Path) -> list[str]:
 
 def pack(src: Path, log: Log = print, extra: dict | None = None, timeout: float = 900, preview_faces: int = PREVIEW_FACES,
          middle_faces: int = MIDDLE_FACES) -> dict:
-    """Make src's packed copies, replacing any from before, at a low priority.
+    """Make src's packed copies, at a low priority: those there aren't, or that aren't as they'd be made now (lacking()),
+    leaving the others, with their version ("made") kept if none changes, and the one a mesh's picture is drawn from
+    ("pictured") if the copy that shows does not; or, with nothing lacking, all of them.
 
     Args:
         extra: kept in the record too (the server's sizes of its textures).
@@ -142,16 +158,24 @@ def pack(src: Path, log: Log = print, extra: dict | None = None, timeout: float 
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir()
     made_from = stamp(src)
+    old = record(src)
+    keep = set(LODS) - lacking(old, preview_faces, middle_faces) if old else set()
+    keep = {lod for lod in keep if not old.get(lod) or all(path(src, lod, faces) for faces in (False, True))}
+    if old and keep == set(LODS):
+        old, keep = None, set()
     try:
         nice = ["nice", "-n", "15"] if shutil.which("nice") else []
         r = subprocess.run([*nice, *cmd, str(src), str(tmp), str(preview_faces), str(2 * preview_faces), str(middle_faces),
-                            str(2 * middle_faces)], capture_output=True, text=True, timeout=timeout,
+                            str(2 * middle_faces), *([f"--keep={','.join(sorted(keep))}"] if keep else [])], capture_output=True, text=True, timeout=timeout,
                            env={**os.environ, "DENO_NO_UPDATE_CHECK": "1"})
         if r.returncode:
             raise RuntimeError((r.stderr.strip().splitlines() or [f"exit status {r.returncode}"])[-1])
         made = json.loads(r.stdout.strip().splitlines()[-1])
         _record_file(src).unlink(missing_ok=True)     # what follows isn't what it described
+        made.update({lod: old[lod] for lod in keep if old.get(lod)})
         for lod in LODS:
+            if lod in keep:
+                continue
             for part in ("glb", "faces.bin"):
                 f, dst = tmp / f"{lod}.{part}", out / f"{src.stem}.{lod}.{part}"
                 if f.exists():
@@ -160,6 +184,9 @@ def pack(src: Path, log: Log = print, extra: dict | None = None, timeout: float 
                     dst.unlink(missing_ok=True)
         rec = {"version": VERSION, "source": made_from, "made": time.time(), "preview_target": preview_faces,
                "middle_target": middle_faces, "simplified": SIMPLIFIED, **made, **(extra or {})}
+        shown = "preview" if rec.get("preview") else "full"
+        if old and shown in keep and bool(old.get("preview")) == bool(rec.get("preview")):
+            rec["pictured"] = old.get("pictured", old["made"])
         partial = out / f"{src.stem}.json.partial"
         partial.write_text(json.dumps(rec))
         partial.replace(_record_file(src))
