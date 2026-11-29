@@ -73,4 +73,29 @@ assert server.thumb_info(row(), versions()[1]) and not queued, "a phone's copy m
 packed(300.5)
 server.thumb_info(row(), versions()[1])
 assert queued == [MID], "its preview made again: drawn again"
+# a picture is drawn for visitors' eyes only: not queued or drawn for a mesh they can't see, but once they can
+(d / "thumb.json").unlink(missing_ok=True)
+server._mesh_rows.clear()
+drew = []
+server.draw_away = lambda mid, query, out, urgent: drew.append(mid)
+server._renderer["r"] = type("R", (), {"draw": lambda self, url, out, *a: (_ for _ in ()).throw(RuntimeError("drawn"))})()
+server.thumbs_mod.available = lambda: True
+
+
+def listed(**k):
+    queued.clear()
+    server.mesh_files_fields({**row(), "source": "project:p", "hidden": None, **k})
+    return list(queued)
+
+
+server.q("UPDATE meshes SET hidden='flat' WHERE id=?", MID, write=True)
+assert listed(hidden="flat") == [] and not server.draw_thumb(MID, urgent=True) and not drew and "failed" not in server.thumbs_mod.load(d)
+server.q("UPDATE meshes SET hidden=NULL WHERE id=?", MID, write=True)
+assert listed() == [MID], "queued as soon as it's shown, not when what's kept of its row is old"
+server._mesh_rows.clear()
+waits, server.unapproved_meshes = server.unapproved_meshes, lambda: {MID: "someone"}
+assert listed(awaits_approval=True) == [] and not server.draw_thumb(MID) and not drew
+server.unapproved_meshes = waits
+assert listed() == [MID] and not server.draw_thumb(MID) and drew == [MID]
+print("only meshes visitors see have pictures drawn OK")
 print("ALL PACK VERSION TESTS PASSED")

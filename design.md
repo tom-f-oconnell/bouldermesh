@@ -2670,6 +2670,9 @@ waits for the mesh to be packed, as it's drawn from the preview. One drawn pictu
 its 150k-face preview, with SwiftShader), the view from all its photos 5 s more; the server, with 2 cores, at the lowest
 priority, takes longer. A failure is kept with what it was drawn from, and not tried again until that changes.
 
+**Which.** Only meshes visitors can see: the browser opens the page as a visitor, who isn't shown those hidden or awaiting
+approval, so theirs failed whenever tried. They're queued once unhidden or approved.
+
 **Where.** Beside the mesh, `thumb/large.jpg` and `thumb/small.jpg` (480 x 252, for cards), served at
 `/meshes/<id>/thumb.jpg` and `thumb.small.jpg` with the picture's version, kept a day as textures are. In Docker,
 Chromium and its libraries take about 0.6 GB of the server's image (`THUMBS=1`, the default); the machines'

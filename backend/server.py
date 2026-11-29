@@ -6237,7 +6237,7 @@ def mesh_files_fields(r: dict) -> None:
     """Fill a mesh's row (from the meshes table) with what's read from its files: MESH_ROW_FIELDS, kept (_mesh_rows)."""
     st = settings()
     key = (_mesh_stamp(r["id"]), st.get("site.textures"), st.get("viewer.preview_faces"), r.get("adds_to"), r.get("replaced_by"),
-           r.get("filename"), r.get("source"))
+           r.get("filename"), r.get("source"), r.get("hidden"), r.get("awaits_approval"))
     got = _mesh_rows.get(r["id"])
     if got and got[0] == key and time.time() - got[1] < MESH_ROW_TTL:
         r.update(got[2])
@@ -16447,6 +16447,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not (MESHES / m[1]).is_dir():
                     return self.send_json({"error": "not found"}, 404)
                 pose = thumbs_mod.check_pose(self.read_json().get("pose"))
+                if unseen(m[1]):
+                    return self.send_json({"error": "it's drawn from the page visitors get, and they can't see this mesh"}, 409)
                 rec = thumbs_mod.load(MESHES / m[1])
                 rec.update(pose=pose, failed=None, failed_key=None)
                 thumbs_mod.save(MESHES / m[1], rec)
@@ -17251,14 +17253,22 @@ def thumb_now(mid: str, mode: str | None) -> dict | None:
     return {"v": rec["v"], "hand": bool(rec.get("pose"))}
 
 
+def unseen(mid: str) -> bool:
+    """Whether visitors can't see a mesh: one hidden, or awaiting approval. Its picture can't be drawn, as it's drawn from
+    the page a visitor gets."""
+    m = q("SELECT hidden FROM meshes WHERE id=?", mid, one=True)
+    return bool(m and m["hidden"]) or mid in unapproved_meshes()
+
+
 def thumb_info(r: dict, version: str | None) -> dict | None:
     """A listed mesh's picture (thumb_now()), drawn from this version of it (mesh_versions()' second); one missing or out of date is queued, once the mesh is packed for viewing,
-    as it's drawn from its preview. Older versions of rebuilt meshes keep what they had."""
+    as it's drawn from its preview, and if visitors can see it (unseen()). Older versions of rebuilt meshes keep what they had."""
     d = MESHES / r["id"]
     if thumbs_mod.available() and not r.get("replaced_by") and (r.get("pack") or not r["filename"].lower().endswith(".glb")):
         rec = thumbs_mod.load(d)
         want = thumbs_mod.key(version, d, rec.get("pose"))
-        if rec.get("key") != want and (rec.get("failed_key") != want or time.time() - (rec.get("failed_at") or 0) > thumbs_mod.RETRY):
+        if rec.get("key") != want and (rec.get("failed_key") != want or time.time() - (rec.get("failed_at") or 0) > thumbs_mod.RETRY) \
+                and not unseen(r["id"]):
             queue_thumb(r["id"])     # one that failed, again after a while: most fail as the server's too busy
     return thumb_now(r["id"], r.get("texture"))
 
@@ -17317,7 +17327,7 @@ def draw_thumb(mid: str, urgent: bool = False) -> bool:
     """Draw a mesh's picture (thumbs_mod.Renderer), unless it's drawn already from what it would be now. Whether it
     drew one; a failure is kept, with what it was drawn from and when, so as not to try that again for RETRY seconds."""
     m = q("SELECT source, filename FROM meshes WHERE id=?", mid, one=True)
-    if not m:
+    if not m or unseen(mid):     # hidden since it was queued, perhaps
         return False
     d = MESHES / mid
     mode = texture_mode(mid, m["source"])
