@@ -91,4 +91,26 @@ args, files = told[-1]
 assert args == {"seconds": 600.0} and sent[-1][1] != sent[0][1], "told the minutes; a job kept from before they changed isn't taken up as this one"
 assert files == {f"videos/{'a' * 11}.mp4": b"cut", f"videos/{'b' * 11}.mp4": b"video"}, "B's placed frames are 33 min in: sent whole"
 assert len(cuts) == 1 and cuts[0][cuts[0].index("-t") + 1] == "602"
+
+# ---- found here, not on a machine: run_beta() gives find() the same minutes, and each video's look gets them
+asked: list[dict] = []
+
+
+def analyse(url, *a, **k):
+    asked.append({"url": url, **k})
+    return {"holds": [{"p": [0, 0, 0]}], "reference": None, "poses": [], "with_climber": 1, "frames": 1, "placed_frames": 1}
+
+
+server.offloading = lambda: False
+server.need_back = lambda *a, **k: None
+server.queue_scale = server.want_lines = lambda mid: None
+server.beta_mod.Mesh.load, server.beta_mod._pose_model, server.beta_mod.analyse_video = (lambda _: None), (lambda _: None), analyse
+here[B] = tmp / "b.mp4"
+server.beta_mod.videos = lambda mesh_dir: {A: {"tag": "aa", "title": None, "uploader": None, "frames": {}},
+                                           B: {"tag": "bb", "title": None, "uploader": None, "frames": {}, "times": {"late.jpg": 2000.0}}}
+(d / "beta.json").write_text(json.dumps({"status": "queued", "videos": []}))
+server.run_beta(MID)
+rec = server.beta_mod.load(d)
+assert rec["status"] == "done" and [v["status"] for v in rec["videos"]] == ["done", "done"], (rec["status"], (d / "beta.log").read_text()[-300:])
+assert [(k["url"], k["seconds"], k["begin"]) for k in asked] == [(A, 600.0, 0.0), (B, 600.0, 1990.0)], asked
 print("ALL KEPT BETA TESTS PASSED")

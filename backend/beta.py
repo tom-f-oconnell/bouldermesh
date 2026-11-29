@@ -1171,7 +1171,7 @@ def frames_seen(mesh_dir: Path, tag: str) -> dict | None:
         out.append({"t": f["t"], "kp": f["kp"], "sc": f["sc"], "ref": ref if H else None,
                     "limbs": {k: None if p is None else [round(p[0], 1), round(p[1], 1)] for k, p in points.items()},
                     "holds": seen})
-    return {**v, "fps": FPS, "max_seconds": MAX_SECONDS, "kp_min": KP_MIN, "skeleton": SKELETON,
+    return {**v, "fps": FPS, "max_seconds": v.get("seconds") or LOOKED_BEFORE, "kp_min": KP_MIN, "skeleton": SKELETON,
             "limbs": {k: kind for k, (kind, _, _) in LIMBS.items()}, "poses": out}
 
 
@@ -1260,7 +1260,7 @@ def progress_at(done: int, videos: int, frame: tuple[int, int] | None, started: 
             "started": started, "frac0": round(frac0, 4)}
 
 
-def find(mesh_dir: Path, photos: Path, log: Log, report: Callable[[str, dict], None] | None = None) -> dict:
+def find(mesh_dir: Path, photos: Path, log: Log, report: Callable[[str, dict], None] | None = None, seconds: float | None = None) -> dict:
     """Find the beta in each of a mesh's videos, saving beta.json as it goes, so the page can follow it.
     Videos already done by a search that YouTube's refusal or a restart stopped partway aren't done again. Those here
     already go first, and where videos can't be fetched here now (left to volunteers, or YouTube refusing), the rest are
@@ -1269,6 +1269,7 @@ def find(mesh_dir: Path, photos: Path, log: Log, report: Callable[[str, dict], N
 
     Args:
         report: also told how far it is, as the record's progress (text) and at (progress_at()).
+        seconds: how much of each video to look through at most (MAX_SECONDS if not given): the admin page's.
 
     Returns:
         The record saved.
@@ -1312,8 +1313,9 @@ def find(mesh_dir: Path, photos: Path, log: Log, report: Callable[[str, dict], N
                 report(record["progress"], record["at"])
         progress("downloading")
         try:
-            entry["begin"] = begin_at((v.get("times") or {}).values())
-            result = analyse_video(url, v["frames"], photos, mesh, tracker, mesh_dir / "beta_tmp", log, progress, begin=entry["begin"])
+            entry["begin"] = begin_at((v.get("times") or {}).values(), seconds or MAX_SECONDS)
+            result = analyse_video(url, v["frames"], photos, mesh, tracker, mesh_dir / "beta_tmp", log, progress, begin=entry["begin"],
+                                   seconds=seconds)
             poses[url] = result.pop("poses")
             (mesh_dir / POSES_FILE).write_text(json.dumps(poses))
             entry.update(result, status="done" if result["holds"] else "no holds found")

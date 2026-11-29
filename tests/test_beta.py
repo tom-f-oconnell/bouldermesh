@@ -293,6 +293,18 @@ with tempfile.TemporaryDirectory() as td:
     assert [a["frac"] for a in ats] == [0.3333, 0.3333, 0.5, 0.6667, 0.6667, 0.8333], [a["frac"] for a in ats]
     assert ats[2] == {"done_videos": 1, "videos": 3, "frame": 2, "frames": 4, "frac": 0.5, "started": ats[2]["started"], "frac0": 0.3333}
     assert rec["at"] is None, "none once done"
+    # how much of each video to look through, as it's told (the admin page's minutes), reaches each video's look, and
+    # says where one whose placed frames are past it is looked at from
+    asked: list[dict] = []
+    beta.analyse_video = lambda url, *a, **k: (asked.append(k), analyse(url, *a, **k))[1]
+    found[urls[0]]["times"] = {"yt_t0_000.jpg": 700.0}
+    (d / beta.FILE).unlink()
+    beta.find(d, d, lambda s: None, seconds=600)
+    assert [k["seconds"] for k in asked] == [600] * 3 and [k["begin"] for k in asked] == [690.0, 0.0, 0.0], asked
+    asked.clear()
+    (d / beta.FILE).unlink()
+    assert beta.find(d, d, lambda s: None)["videos"][0]["begin"] == 0.0 and [k["seconds"] for k in asked] == [None] * 3, "not told: beta's own, which 700 s is within"
+    beta.analyse_video = analyse
 
 # --- videos here first: where they can't be fetched now, those here are done and the rest waited for ----------------
 with tempfile.TemporaryDirectory() as td:
