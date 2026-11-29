@@ -10043,7 +10043,7 @@ def run_beta(mid: str) -> None:
         if offloading():
             remote_beta(mid, pid, log)
         else:
-            beta_mod.find(mesh_dir, PROJECTS / pid / "photos", log)
+            beta_mod.find(mesh_dir, PROJECTS / pid / "photos", log, seconds=beta_seconds())
         if (mesh_dir / beta_mod.POSES_FILE).exists():
             queue_scale(mid)    # the climbers' reach is checked against the size there
     except youtube_mod.Refused:     # it says it's waiting, and stays queued: for volunteers to fetch its videos, if any can
@@ -10132,7 +10132,7 @@ CUT_FILE = "beta_cut.json"      # the beta of a mesh's videos as it was when onl
 def requeue_cut_videos() -> int:
     """Queue finding beta again for the videos that were cut short: those looked at while beta stopped at 150 s
     (beta.LEAST_SECONDS) whatever was going on, which ran to that (as many frames, and no word of why it left, which
-    beta has said since it looks further: beta.seen_enough()). Only those in the cache now, so that none loses the beta
+    beta has said since it looks further). Only those in the cache now, so that none loses the beta
     it has for a video that can't be had; only in current meshes whose beta is done; and each once, its beta as it was
     kept in CUT_FILE (a machine on an older image would cut it the same again). The rest of the mesh's videos keep
     theirs (beta.find() carries on from them).
@@ -10266,6 +10266,14 @@ def stop_beta() -> int:
     for c in controls:
         c.stop()
     return len(queued)
+
+
+def beta_seconds() -> float:
+    """How much of each video finding beta looks through at most, in seconds: the admin page's beta.minutes."""
+    try:
+        return 60.0 * float(settings().get("beta.minutes") or 0) or float(beta_mod.MAX_SECONDS)
+    except (TypeError, ValueError):
+        return float(beta_mod.MAX_SECONDS)
 
 
 def beta_slots() -> int:
@@ -11057,7 +11065,9 @@ class _BetaProgress:
 
 
 def remote_beta(mid: str, pid: str, log) -> None:
-    """beta_mod.find(), on a machine that connects here: with its videos from the cache, cut to the seconds it looks at.
+    """beta_mod.find(), on a machine that connects here: with its videos from the cache, cut to the seconds it looks
+    through (beta_seconds(), which it's told too). One looked at from further in (beta_mod.begin_at()) is sent whole:
+    a cut from there would start at its nearest keyframe before, and the times of what's found in it be that far out.
 
     Raises:
         youtube_mod.Refused: some of its videos aren't in the cache, for volunteers to fetch (as run_beta() does).
@@ -11072,20 +11082,25 @@ def remote_beta(mid: str, pid: str, log) -> None:
         raise youtube_mod.Refused({"since": time.time(), "until": time.time() + 3600, "level": 0, "volunteers": True,
                                    "error": "some of its videos aren't here yet"})
     stage = Path(tempfile.mkdtemp(prefix="bm-beta-", dir=DATA / "compute"))
+    seconds = beta_seconds()
     try:
         files = mesh_inputs(mid, pid, sorted({n for v in found.values() for n in v["frames"]}))
         for url in todo:
             src = youtube_mod.cached(url)
             dst = stage / f"{youtube_mod.video_id(url) or src.stem}{src.suffix}"
             try:
-                jobctl.run(["ffmpeg", "-loglevel", "error", "-y", "-t", str(beta_mod.MAX_SECONDS), "-i", str(src), "-an", "-c", "copy",
+                if beta_mod.begin_at((found[url].get("times") or {}).values(), seconds) > 0:
+                    raise ValueError("looked at from further in: sent whole")
+                # a moment more than it looks through, so that it can tell (and say) that the video goes on past that
+                jobctl.run(["ffmpeg", "-loglevel", "error", "-y", "-t", f"{seconds + 2:g}", "-i", str(src), "-an", "-c", "copy",
                             str(dst)], timeout=600)
             except Exception:
                 shutil.copy(src, dst)
             files[f"videos/{dst.name}"] = dst
         beta_mod.save(mesh_dir, {**rec, "status": "running", "progress": "on a machine that connects here", "at": None, "started": time.time()})
-        _, back = MACHINES.task("beta", files, {}, f"beta: {mid}", log, tracker=_BetaProgress(mesh_dir), take_within=TAKE_WITHIN,
-                                same=machine_identity("beta", files, {}, 0))
+        args = {"seconds": seconds}
+        _, back = MACHINES.task("beta", files, args, f"beta: {mid}", log, tracker=_BetaProgress(mesh_dir), take_within=TAKE_WITHIN,
+                                same=machine_identity("beta", files, args, 0))
         try:
             log(f"beta: back from the machine: {', '.join(take_made(back, mid, 'beta')) or 'nothing'}")
         finally:

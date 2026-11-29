@@ -513,8 +513,11 @@ holds. Which of those are the climb's start and finish holds, and which aren't t
 every video of the climb together (*Start and finish holds, and whose holds count*, below). Holds only feet
 touched are foot holds. Each video has its own holds, which can be shown or hidden, and a picture
 of its frame with its tracks and holds drawn on it. Where its climber went is drawn as its climb's line
-(below), not as a line for each hand and foot. It looks at a video's first 150 s, and on to 300 s while the climber is still on the rock (it stops once they've
-been off it for 30 s). Expect a few minutes per video on a CPU. Meshes built before Nov 3 didn't keep their cameras' lenses, and those before Nov 1
+(below), not as a line for each hand and foot. It looks through up to 30 minutes of each video (*Minutes of each
+video beta looks through*, on the admin page): its first 150 s frame by frame, and the rest wherever someone is on
+the rock. Where nobody is (talk, other boulders, a rest between tries) it dozes, looking at one frame every 2 s,
+so a send late in a long video is found without going over all that comes before it. Expect a few minutes per
+video on a CPU, and up to 85 for half an hour of video with someone on the rock throughout. Meshes built before Nov 3 didn't keep their cameras' lenses, and those before Nov 1
 where their photos were placed, so they need rebuilding first. Each new mesh with video frames placed in it
 has its beta found straight after, while its videos are still kept (*Find beta in each new mesh* on the
 admin page's *Areas*); on machines that connect here, meshing comes first, then beta and size.

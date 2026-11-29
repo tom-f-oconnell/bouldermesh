@@ -6019,6 +6019,7 @@ function stopBeta(){
 // and points in the frame are those of the nearest one looked at, as finding beta saw them. dbg: {mid, tag, data (the
 // server's beta.frames_seen(), with the video's signed link or where it is), t, video, group, loop, seen}
 const LIMB_NAME = { lh: 'L hand', rh: 'R hand', lf: 'L foot', rf: 'R foot' };
+const lookSpan = s => s > 600 ? `${Math.round(s / 60)} min` : `${Math.round(s)} s`;      // how much of a video beta looks through
 const LIMB_COLOR = { lh: '#f4f4f4', rh: '#b8b8b8', lf: '#ffd25a', rf: '#e0960f' };    // hands white, feet yellow
 async function openBetaDebug(tag){
   const b = betaState;
@@ -6061,7 +6062,7 @@ function renderBetaDebug(){
       <label title="The holds called, where the frame looked at shows them, ringed thicker while held"><input type="checkbox" class="hl" checked> holds</label></div>
     <div class="row"><span class="say" aria-live="polite"></span></div>
     <canvas class="tl" title="Click or drag to go to a time"></canvas>
-    <div class="meta">${plural(d.frames || 0, 'frame')} looked at, ${d.fps} a second over ${d.begin ? `${d.max_seconds} s from ${Math.round(d.begin)} s in (where its frames placed in the mesh are)` : `the first ${d.max_seconds} s`}: the climber found in
+    <div class="meta">${plural(d.posed ?? d.frames ?? 0, 'frame')} looked at${d.posed != null && d.frames > d.posed ? ` of ${d.frames} gone through (the rest dozed past, nobody being on the rock: grey in the top row)` : ''}, ${d.fps} a second over ${d.begin ? `${lookSpan(d.max_seconds)} from ${Math.round(d.begin)} s in (where its frames placed in the mesh are)` : `the first ${lookSpan(d.max_seconds)}`}: the climber found in
       ${d.with_climber ?? d.poses.length}${d.people ? ` (of ${plural(d.people, 'person', 'people')} followed through it, ${d.climbers} climbing)` : ''}, and matched to a placed frame in ${matched}. Top row:
       <span style="color:var(--ok)">matched</span>, <span style="color:var(--warn)">climber found, not matched</span>,
       <span style="color:var(--bad)">no climber</span>. Then its goes at the climb${Array.isArray(d.attempts) ? '' : ' (none told for it)'}:
@@ -6163,7 +6164,8 @@ function debugSay(at, held){
   const d = dbg.data, t = dbg.t, el = $('#vbetadbg .say');
   if (!el || (dbg.video?.error)) return;
   const what = t < (d.begin || 0) ? `before ${Math.round(d.begin)} s, where it was looked at from`
-    : t > (d.begin || 0) + d.max_seconds ? `past the ${d.max_seconds} s that were looked at`
+    : t > (d.begin || 0) + d.max_seconds ? `past the ${lookSpan(d.max_seconds)} that were looked through`
+    : !at.near && (d.dozed || []).some(z => t >= z[0] - .5 / d.fps && t <= z[1] + .5 / d.fps) ? 'dozed past: nobody had been on the rock for a while, so only a frame every 2 s was looked at'
     : !at.near ? 'no climber found in the frame looked at'
     : at.near.ref ? `frame at ${at.near.t.toFixed(2)} s matched placed photo ${at.near.ref}`
     : `frame at ${at.near.t.toFixed(2)} s: the climber was found, but the frame matched no placed photo, so nothing was cast onto the rock`;
@@ -6226,8 +6228,9 @@ function debugTimeline(){
     if (x.measureText(say).width + 6 < wide) { x.fillStyle = col('--bg'); x.fillText(say, a + 3, 2 + rowH + 8); }
   }
   for (let i = 0; i < (d.frames || 0); i++) {
-    const t = (i + .5) / d.fps, p = dbg.seen.get(Math.round(t * 100));
-    x.fillStyle = col(!p ? '--bad' : p.ref ? '--ok' : '--warn');
+    const t = (d.begin || 0) + (i + .5) / d.fps, p = dbg.seen.get(Math.round(t * 100));
+    const passed = !p && (d.dozed || []).some(z => t >= z[0] - half && t <= z[1] + half);     // dozed past: not looked at
+    x.fillStyle = col(passed ? '--line' : !p ? '--bad' : p.ref ? '--ok' : '--warn');
     x.fillRect(X(t - half), 2, Math.max(1, X(t + half) - X(t - half) - .5), rowH - 3);
   }
   for (const hold of dbg.holds.values()) for (const ct of hold.contacts || []) {

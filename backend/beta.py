@@ -9,6 +9,11 @@ first hands' holds are start holds, the last hands' finish holds, other hands' h
 only feet touched foot holds. People's masks only say where people are, not which parts are hands
 and which feet, which is why a pose model is used.
 
+How much of a video: up to MAX_SECONDS of it (the admin page's beta.minutes), its first LEAST_SECONDS frame by
+frame and the rest wherever someone is on the rock; stretches with nobody on it are dozed through, a frame every
+DOZE_SECONDS, so that a send late in a long video is found without the pose model going over all the talk before it
+(analyse_video()).
+
 Whose hands and feet: everyone found in a frame is followed from frame to frame (follow()), and the one whose hands
 went somewhere over feet that left the ground is the climber (climbing(), chosen()), not the largest in the frame,
 which a spotter in front of the rock is. Where nobody followed climbs, it's the largest, as it always was before.
@@ -49,10 +54,13 @@ FILE, HOLDS_FILE, POSES_FILE = "beta.json", "holds.json", "beta_poses.json"
 ROLES = ("start", "hand", "finish", "foot")     # the order the Tension Board app cycles a hold through
 COLORS = {"start": (60, 210, 25), "hand": (255, 107, 47), "finish": (42, 42, 255), "foot": (245, 61, 255)}   # BGR
 FPS = 2.0               # frames a second looked at
-MAX_SECONDS = 300       # of each video, at most
+MAX_SECONDS = 1800      # of each video, at most, unless told (the admin page's beta.minutes): a send can come late in a long one
+LOOKED_BEFORE = 300     # what that was before it could be told: a video's entry with no "seconds" was looked at for this, at most
 BEFORE_PLACED = 10      # where a video is looked at from its placed frames on (begin_at()): this long before the earliest
-LEAST_SECONDS = 150     # and at least (if it's that long): past this, a video is left once its climber is off the rock,
-IDLE_SECONDS = 30       # for this long (or never was on it): what follows is talk, other rock, the way down
+LEAST_SECONDS = 150     # its first seconds are all looked at. Past them, once nobody has been placed on the rock for
+IDLE_SECONDS = 30       # this long (or ever), it's dozed through (dozes()): talk, other rock, the way down, the next try's rest.
+DOZE_SECONDS = 2.0      # Dozing, one frame this often is looked at: with someone placed on the rock in it, it's looked at closely again
+CHUNK_SECONDS = 300     # a video's frames are cut this many seconds at a time, as they're come to
 DET_EVERY = 5           # frames between person detections; the tracker follows them in between
 HAND_REACH = 0.35       # a hand's point on a hold: this far past the wrist, as a share of the forearm
 STILL = 0.03            # a hand or foot moving less than this share of the rock's size between frames is still
@@ -795,33 +803,63 @@ def chosen(frames: list[list[dict]], score: dict[int, float]) -> list[dict | Non
 
 
 # ------------------------------------------------------------------ one video
-def begin_at(times) -> float:
+def begin_at(times, seconds: float = MAX_SECONDS) -> float:
     """Where in a video to start looking, in seconds, from the times of its frames placed in the mesh (None for those
-    taken before times were kept): its start, as ever, unless some of them are past the first MAX_SECONDS (a moment
-    linked far into a long video, a film that comes to the rock late); then BEFORE_PLACED before the earliest."""
+    taken before times were kept): its start, as ever, unless some of them are past the first `seconds` of it, which
+    are what's looked through (a moment linked far into a long video, a film that comes to the rock late); then
+    BEFORE_PLACED before the earliest."""
     ts = [t for t in times if isinstance(t, (int, float))]
-    if not ts or max(ts) <= MAX_SECONDS:
+    if not ts or max(ts) <= seconds:
         return 0.0
     return max(0.0, min(ts) - BEFORE_PLACED)
 
 
-def frames_of(url: str, tmp: Path, log: Log, begin: float = 0.0) -> list[tuple[float, Path]]:
-    """FPS frames a second of a video, for MAX_SECONDS from begin, at up to 720p, from youtube's cache if it's there:
-    each with its time in the video."""
+def video_of(url: str, tmp: Path) -> Path:
+    """A video's file: from youtube's cache if it's there (as the harvest, or a volunteer, fetched it: then YouTube
+    isn't asked again), else fetched into tmp, at up to 720p."""
     from climbs import youtube
-    from climbs.common import jobctl
     import subprocess
     tmp.mkdir(parents=True, exist_ok=True)
-    video = youtube.cached(url)     # as the harvest, or a volunteer, fetched it: then YouTube isn't asked again
+    video = youtube.cached(url)
     if not video:
         youtube.call(["yt-dlp", "-q", "--no-playlist", "-f", "bv*[height<=720]/b[height<=720]/b", "--max-filesize", "300m",
                       "-o", str(tmp / "video.%(ext)s"), url], timeout=900, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         video = next(p for p in tmp.glob("video.*") if not p.name.endswith((".json", ".part")))
-    jobctl.run(["ffmpeg", "-loglevel", "error", *(["-ss", f"{begin:.2f}"] if begin > 0 else []), "-t", str(MAX_SECONDS), "-i", str(video),
-                "-vf", f"fps={FPS},scale=-2:'min(720,ih)'", "-q:v", "3", str(tmp / "f%05d.jpg")], timeout=900)
-    if video.parent == tmp:
-        video.unlink()
-    return [(begin + (i + 0.5) / FPS, p) for i, p in enumerate(sorted(tmp.glob("f*.jpg")))]
+    return video
+
+
+def video_seconds(video: Path) -> float | None:
+    """How long a video is, as ffprobe says, or None if it won't say."""
+    import subprocess
+    try:
+        got = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(video)],
+                             capture_output=True, text=True, timeout=60).stdout.strip()
+        return float(got) if float(got) > 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def frames_from(video: Path, tmp: Path, begin: float = 0.0, seconds: float = MAX_SECONDS):
+    """FPS frames a second of a video, from begin for up to `seconds`, at up to 720p: each as (its time in the video,
+    its file), in order. They're cut CHUNK_SECONDS at a time, as they're come to, so that a long video isn't all cut
+    into frames before any is looked at, nor what's past where its looking stops. A frame's file is the caller's to
+    delete."""
+    from climbs.common import jobctl
+    at = 0.0
+    while at < seconds - 1e-6:
+        length = min(CHUNK_SECONDS, seconds - at)
+        d = tmp / f"cut{int(at)}"
+        d.mkdir(parents=True, exist_ok=True)
+        jobctl.run(["ffmpeg", "-loglevel", "error", *(["-ss", f"{begin + at:.2f}"] if begin + at > 0 else []), "-t", f"{length:.2f}", "-i", str(video),
+                    "-vf", f"fps={FPS},scale=-2:'min(720,ih)'", "-q:v", "3", str(d / "f%05d.jpg")], timeout=900)
+        got, most = sorted(d.glob("f*.jpg")), int(round(length * FPS))
+        for extra in got[most:]:        # a frame over, by how ffmpeg rounds: the next cut's first
+            extra.unlink()
+        for i, path in enumerate(got[:most]):
+            yield begin + at + (i + 0.5) / FPS, path
+        if len(got) < most - 1:     # the video ended
+            return
+        at += length
 
 
 class Matcher:
@@ -899,27 +937,37 @@ def _pose_model(log: Log):
     return PoseTracker(model, det_frequency=DET_EVERY, tracking=False, backend="onnxruntime", device="cpu")
 
 
-def seen_enough(t: float, on_rock: float | None) -> bool:
-    """Whether a video needn't be looked at past t seconds: it's past LEAST_SECONDS, and its climber was last placed
-    on the rock (on_rock, a time; None for never) IDLE_SECONDS or more before. Long videos go on to talk, other
-    boulders and the walk down, at a second or so of pose model a frame; a rest between goes is shorter."""
+def dozes(t: float, on_rock: float | None) -> bool:
+    """Whether a video is only dozed through at t seconds into what's looked at: it's past LEAST_SECONDS, and nobody
+    was placed on the rock (on_rock, when one last was; None for never) for IDLE_SECONDS or more. Long videos go on to
+    talk, other boulders and the walk down, at a second or so of pose model a frame; and to the next try, or the send,
+    which is why they're dozed through, a frame every DOZE_SECONDS, and not left."""
     return t >= LEAST_SECONDS and (on_rock is None or t - on_rock >= IDLE_SECONDS)
 
 
 def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, tracker, tmp: Path, log: Log,
-                  progress: Callable[..., None] = lambda s, frame=None: None, begin: float = 0.0) -> dict:
+                  progress: Callable[..., None] = lambda s, frame=None: None, begin: float = 0.0, seconds: float | None = None) -> dict:
     """The holds a video's climber used on a mesh.
+
+    The video is looked through from begin for up to `seconds`. Its first LEAST_SECONDS are looked at frame by frame,
+    as is the rest while someone is placed on the rock. Once nobody has been for IDLE_SECONDS it's dozed through
+    (dozes()): one frame every DOZE_SECONDS is looked at, first for whether it shows the rock at all (a match with a
+    placed frame, which is quick), then for people. With someone placed on the rock again it's looked at closely
+    from the frames passed over since the last one looked at, so that what a go began on isn't missed.
 
     Args:
         begin: where in the video to start looking, in seconds (begin_at()).
+        seconds: how much of it to look through at most (MAX_SECONDS if not given).
         placed: the video's frames placed in the mesh: their cameras.json entries, by file name.
         photos: where those frames are.
         progress: told how far it is, as text, and with frame: (frames done, of how many).
 
     Returns:
-        {frames, left, with_climber, placed_frames, approximate_lens, holds, tracks, centre, reference, who, people,
-        climbers, poses}: frames is how many were looked at, left {at, why} if that was fewer than the video has
-        (seen_enough()); tracks are each limb's [t, x, y, z] on the mesh, in pieces (in_pieces()), centre the
+        {frames, posed, dozed, seconds, left, with_climber, placed_frames, approximate_lens, holds, tracks, centre,
+        reference, who, people, climbers, poses}: frames is how many were gone through (looked at or dozed past, FPS
+        a second from begin), posed how many of them the pose model looked at, dozed the stretches dozed through
+        ([[from, to]], seconds into the video), seconds how much could be looked through, left {at, why} if the video
+        goes on past that; tracks are each limb's [t, x, y, z] on the mesh, in pieces (in_pieces()), centre the
         climber's (centre_track()), reference the placed frame most matched, people how many were followed through
         it and climbers how many of them climbed (climbing()), who WHO_VERSION, poses the climber in each frame
         they're found in: {t, kp, sc, ref, H, who}, ref and H None where it matched no placed frame, who the person
@@ -928,29 +976,32 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
     import cv2
     import numpy as np
     from climbs.common import jobctl
-    frames = frames_of(url, tmp, log, begin)
+    seconds = float(seconds or MAX_SECONDS)
+    video = video_of(url, tmp)
+    long = video_seconds(video)
+    most = int(round(min(seconds, max(long - begin, 0.0) if long else seconds) * FPS)) or 1
     matcher = Matcher({n: photos / n for n in placed})
     sizes = {n: v[2] for n, v in matcher.refs.items()}
     tracker.reset()
     used, views = {}, {}
-    everyone: list[list[dict]] = []     # each frame looked at's people, with where each one's hands and feet met the mesh
-    on_rock, looked, left = None, 0, None     # when someone was last placed on the rock; frames looked at; why it stopped early
-    for i, (t, path) in enumerate(frames):
-        jobctl.check()
-        if seen_enough(t - begin, on_rock - begin if on_rock is not None else None):
-            left = {"at": round(t, 2), "why": f"its climber was off the rock for {IDLE_SECONDS} s" if on_rock is not None else "no climber was placed on the rock"}
-            log(f"beta: {url}: left at {t:.0f} s of {frames[-1][0]:.0f}: {left['why']}")
-            break
-        looked = i + 1
-        if i % 10 == 0:
-            progress(f"frame {i + 1} of {len(frames)}", (i, len(frames)))
+    everyone: list[list[dict]] = []     # each frame gone through's people, with where each one's hands and feet met the mesh
+    times: list[float] = []
+    on_rock, posed = None, 0            # when someone was last placed on the rock; frames the pose model looked at
+    passed: list[tuple[int, float, Path]] = []      # the frames dozed past since the last one looked at
+    dozed: list[list[float]] = []
+    every = max(1, int(round(DOZE_SECONDS * FPS)))
+
+    def look(t: float, path: Path) -> list[dict]:
+        """A frame's people, each with where their hands and feet met the mesh."""
+        nonlocal on_rock, posed
+        posed += 1
         im = cv2.imread(str(path))
         kps, scs = tracker(im)
         here = people(kps, scs) if len(kps) else []
         if here:
             name, H = matcher.match(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), [one["box"] for one in here])
             if name is not None:
-                on_rock = t
+                on_rock = t if on_rock is None else max(on_rock, t)
                 if name not in views:
                     views[name] = mesh.view(placed[name], sizes[name])
             for one in here:
@@ -960,8 +1011,45 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
                 for limb, uv in on.items() if name is not None else ():
                     if uv is not None:
                         one["points"][limb] = views[name].hit(cv2.perspectiveTransform(np.float32([[uv]]), H)[0][0])[0]
-        everyone.append(here)
+        return here
+
+    for i, (t, path) in enumerate(frames_from(video, tmp, begin, seconds)):
+        jobctl.check()
+        if i % 10 == 0:
+            progress(f"frame {i + 1} of {most}", (min(i, most), most))
+        times.append(t)
+        everyone.append([])
+        if not dozes(t - begin, on_rock - begin if on_rock is not None else None):
+            everyone[i] = look(t, path)
+            path.unlink()
+            continue
+        if not dozed or dozed[-1][1] < t - 1.5 / FPS:
+            dozed.append([round(t, 2), round(t, 2)])
+        dozed[-1][1] = round(t, 2)
+        if len(passed) < every - 1:     # passed over, unless the next one looked at shows someone on the rock
+            passed.append((i, t, path))
+            continue
+        # a look: is the rock in the frame at all, and if so, is anyone on it
+        if matcher.match(cv2.cvtColor(cv2.imread(str(path)), cv2.COLOR_BGR2GRAY))[0] is not None:
+            tracker.reset()     # so that it looks for people afresh, not where they were when last it looked
+            here = look(t, path)
+            if on_rock == t:    # someone is: the frames passed over are looked at too, and on closely from here
+                dozed[-1][1] = round(passed[0][1] if passed else t, 2)
+                for j, tj, pj in passed:
+                    everyone[j] = look(tj, pj)
+                if dozed[-1][1] <= dozed[-1][0]:
+                    dozed.pop()
+            everyone[i] = here
+        for _, _, pj in passed:
+            pj.unlink()
+        passed = []
         path.unlink()
+    left = None
+    if long and long > begin + seconds + 1:
+        left = {"at": round(begin + seconds, 2), "why": f"it's looked through for {seconds / 60:g} min at most"}
+        log(f"beta: {url}: left at {begin + seconds:.0f} s of {long:.0f}: {left['why']}")
+    if video.parent == tmp:
+        video.unlink()
     shutil.rmtree(tmp, ignore_errors=True)
     min_frames = max(2, int(round(HOLD_SECONDS * FPS)))
     # who the climber is: of everyone followed through it, whoever's hands went furthest over feet that left the ground
@@ -974,7 +1062,7 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
     picked = chosen(everyone, score)
     tracks = {limb: [] for limb in LIMBS}
     poses, seen = [], 0
-    for (t, _), one in zip(frames, picked):
+    for t, one in zip(times, picked):
         for limb in LIMBS:
             tracks[limb].append((t, one["points"][limb] if one is not None else None))
         if one is None:
@@ -987,13 +1075,15 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
                       "H": None if one["H"] is None else [round(float(x), 7) for x in np.asarray(one["H"]).ravel()],
                       "who": one["who"]})
     climbers = sorted(who for who, far in score.items() if far > 0)
-    log(f"beta: {url}: {len(by_who)} people followed, {len(climbers)} of them climbing")
+    log(f"beta: {url}: {len(times)} frames gone through, {posed} looked at, {sum(b - a for a, b in dozed):.0f} s dozed through; "
+        f"{len(by_who)} people followed, {len(climbers)} of them climbing")
     found = {limb: contacts(tr, STILL * mesh.size, min_frames) for limb, tr in tracks.items()}
     centre = centre_track(mesh, placed, sizes, poses, views)
     result = settled(holds(found, HOLD_RADIUS * mesh.size, mesh.ground, GROUND * mesh.size), centre)
     reference = max(used, key=used.get) if used else None
-    return {"frames": looked, "left": left, "with_climber": seen, "placed_frames": sum(used.values()),
-            "approximate_lens": any(lens(placed[n], sizes[n])[4] for n in used), "reference": reference, "holds": result,
+    return {"frames": len(times), "posed": posed, "dozed": dozed, "seconds": seconds, "left": left, "with_climber": seen,
+            "placed_frames": sum(used.values()), "approximate_lens": any(lens(placed[n], sizes[n])[4] for n in used),
+            "reference": reference, "holds": result,
             "tracks": {limb: in_pieces([[round(t, 2), *(round(float(x), 5) for x in p)] for t, p in tr if p is not None], mesh.size)
                        for limb, tr in tracks.items()},
             "centre": centre, "goes": GOES_VERSION, "who": WHO_VERSION, "people": len(by_who), "climbers": len(climbers), "poses": poses}
@@ -1039,7 +1129,8 @@ def frames_seen(mesh_dir: Path, tag: str) -> dict | None:
 
     Returns:
         None if the mesh has no video with that tag; else its beta.json entry (holds, tracks, centre...) with FPS,
-        MAX_SECONDS, KP_MIN, SKELETON and LIMBS, and poses: each frame its climber was found in, {t, kp, sc, ref,
+        max_seconds (how much of it could be looked through: its seconds, or LOOKED_BEFORE for one found before that
+        could be told), KP_MIN, SKELETON and LIMBS, and poses: each frame its climber was found in, {t, kp, sc, ref,
         limbs, holds}, in the frame's pixels (as cut for finding it: at most 720 high). limbs is each hand's and foot's
         point of contact (limb_points()), holds [[id, x, y]] where each hold appears in the frame, through the placed
         frame it matched (ref) and the homography into that, reversed: none where it matched none, or that frame's lens

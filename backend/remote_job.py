@@ -282,8 +282,10 @@ def task(job: Path, kind: str, log) -> int:
         if kind == "beta":
             import beta
             tracker = PrintedTracker([("beta", "Find its beta", 1)])
-            try:
-                beta.find(mesh, photos, log, report=lambda text, at: tracker.update("beta", at["frac"], {**at, "text": text}))
+            try:    # how much of each video to look through, as the server's admin page has it (none sent: beta's own)
+                told = json.loads((job / "task.json").read_text()) if (job / "task.json").exists() else {}
+                beta.find(mesh, photos, log, report=lambda text, at: tracker.update("beta", at["frac"], {**at, "text": text}),
+                          seconds=told.get("seconds") if isinstance(told.get("seconds"), (int, float)) else None)
             except youtube.Refused as e:    # the videos sent are done: beta.json says which are still to come
                 log(f"beta: {e}: the videos sent are done")
         else:

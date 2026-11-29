@@ -1701,8 +1701,8 @@ People's masks say where people are, not which of their parts are hands and whic
 model finds those. On 12 of Relic's video frames, torchvision's Keypoint R-CNN (already in the image)
 found the climber in 10, at 1.83 s a frame on 8 cores, and RTMPose's body-with-feet model (rtmlib) in
 all 12, at 2.03 s, with toes as well as ankles, which is where feet stand on holds. RTMPose is used, with
-people detected every 5th frame and tracked in between, on 2 frames a second of up to 300 s of each video
-(how much of one is looked at is below, under the climbs' lines).
+people detected every 5th frame and tracked in between, on 2 frames a second of up to 30 minutes of each video
+(how much of one is looked at is below, under the climbs' lines and under goes at a climb).
 
 A hand's point is 35% of a forearm past the wrist, and a foot's its big toe, or ankle. Each frame is
 matched (ORB features, ignoring the climber) to the frame of the same video placed in the mesh that it
@@ -1902,7 +1902,7 @@ best. Tried, on the same boulders, with nothing changed for it:
 - With both: median length 4.0 m, 6 lines under 1.5 m (from 10), 9 in doubt (from 11). A video's finish
   is a median 0.59 m from its climb's other videos' (over 1 m for 28%), and its start 0.37 m (15%).
 - *More of each video is looked at*: up to 300 s, for 150 s. Past 150 s it stops once the climber
-  hasn't been placed on the rock for 30 s, or never was (`beta.seen_enough()`): what follows is talk,
+  hasn't been placed on the rock for 30 s, or never was (since Nov 29 it dozes there, and goes on: below): what follows is talk,
   other boulders, the walk down. The same stop inside the first 150 s would have saved 2% of the
   seconds looked at and lost holds held later in 1% of videos (4 of 343: a rest of over 30 s out of
   shot between goes), and at 15 s, 7% and 6%; so the first 150 s are always looked at. The
@@ -2025,6 +2025,36 @@ Only beta found from now on is chosen this way (`who` in a video's entry). The v
 at again. None of them is lost: of the 1,575 (1,651 counting one on two meshes twice), 157 were in the server's
 cache on Nov 28 and the other 1,418 in the backup (1,226 offloaded there, 192 in its archive: 41 GB to bring
 back). Looking at them all again is about 110 hours of one machine at 1.4 s a frame, 14 for those in the cache.
+
+**Looking past 300 s** (`beta.analyse_video()`, `dozes()`, Nov 29). Beta looked at a video's first 150 s, and on
+to 300 s while its climber was on the rock, stopping once they'd been off it for 30 s. A long video's send is
+after its tries, and the talk between them is longer than 30 s. Now:
+
+- Up to 30 minutes of each video are gone through, set on the admin page (*Minutes of each video beta looks
+  through*, `beta.minutes`, 1 to 600), and sent to machines with the job.
+- The first 150 s are looked at frame by frame, as ever, and the rest while someone is placed on the rock.
+- Once nobody has been for 30 s it dozes instead of stopping: one frame every 2 s is looked at, first for whether
+  it shows the rock at all (a match with a placed frame, which is quick), then for people.
+- With someone on the rock again, the frames passed over since the last look are looked at too, so the hold a go
+  began on isn't missed.
+- Frames are cut from the video 300 s at a time as they're come to, not all before any is looked at.
+
+Tried on Austin Hoyt's film of The Process (694 s), in the app's image at nice 10 on 8 of a busy hal's cores:
+
+| | before | now |
+|---|---|---|
+| looked through | 62 to 212 s | all 694 s |
+| frames the pose model looked at | 300 | 588 of 1,388 gone through |
+| dozed through | (stopped) | 400 s, in four stretches |
+| time | about 6 min at the same pace | 14 min |
+| goes found | one, 96 to 180 s | that, and 290 to 313 s: the send's first half, never looked at before |
+
+The send there runs from 284 s to the top at 410 s; the rest of it, on the upper face from other angles, matches
+no placed frame, so nothing of it can be put on the mesh however long is looked at. Its last 280 s are
+celebration, talk and the drive home: dozed through, at a frame every 2 s.
+
+Videos found before aren't looked at further by themselves. Of the 1,651, 128 ran to the 300 s and 70 were left
+early for nobody being on the rock.
 
 **Finishes are missing rather than wrong.** The furthest any go got is the climb's only finish, so one video
 followed further up a slab leaves the rest without (High Plains Drifter: 4 videos top out, within 1.8 m of

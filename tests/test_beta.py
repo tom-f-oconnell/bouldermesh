@@ -17,6 +17,8 @@ except ImportError:
     sys.exit(0)
 import beta  # noqa: E402
 
+analyse_video = beta.analyse_video      # as it is: finding beta in a mesh's videos is tried with it stood in for, below
+
 close = lambda a, b, tol=1e-6: np.allclose(np.asarray(a, float), np.asarray(b, float), atol=tol)  # noqa: E731
 
 # a camera 5 units in front of the origin, looking along +Z at it, with some radial distortion
@@ -99,10 +101,11 @@ assert close(beta.limb_points(kp, sc)["lf"], [310, 380])
 sc[7] = 0.0
 assert beta.limb_points(kp, sc)["lh"] is None, "no elbow, no forearm to reach along"
 
-# how much of a video is looked at: all of its first LEAST_SECONDS, then on while its climber is on the rock
-assert not beta.seen_enough(beta.LEAST_SECONDS - 1, None) and beta.seen_enough(beta.LEAST_SECONDS, None), "no climber placed by then: no more"
-assert not beta.seen_enough(200, 200 - beta.IDLE_SECONDS + 1) and beta.seen_enough(200, 200 - beta.IDLE_SECONDS), "left once they're off it that long"
-assert not beta.seen_enough(100, 10) and beta.MAX_SECONDS > beta.LEAST_SECONDS
+# how much of a video is looked at closely: all of its first LEAST_SECONDS, then while someone is on the rock; the
+# rest is dozed through (the whole of it gone through is further down)
+assert not beta.dozes(beta.LEAST_SECONDS - 1, None) and beta.dozes(beta.LEAST_SECONDS, None), "nobody placed by then: dozing"
+assert not beta.dozes(200, 200 - beta.IDLE_SECONDS + 1) and beta.dozes(200, 200 - beta.IDLE_SECONDS), "once they're off it that long"
+assert not beta.dozes(100, 10) and beta.MAX_SECONDS > beta.LOOKED_BEFORE > beta.LEAST_SECONDS
 
 # the people in a frame: those found well, the largest first (who of them is the climber is further down)
 big, small = np.zeros((26, 2)), np.zeros((26, 2))
@@ -322,8 +325,9 @@ with tempfile.TemporaryDirectory() as td:
 # --- where a video is looked at from: its start, unless its placed frames are past the first five minutes ----------
 assert beta.begin_at([]) == 0.0 and beta.begin_at([None, None]) == 0.0, "frames from before their times were kept"
 assert beta.begin_at([12.0, 140.5, 299.0]) == 0.0, "all within what was always looked at"
-assert beta.begin_at([2895.0, 2950.0, None]) == 2885.0 and beta.begin_at([4.0, 900.0]) == 0.0
-assert beta.seen_enough(40.0, None) is False and beta.seen_enough(160.0, 100.0) is True
+assert beta.begin_at([2895.0, 2950.0, None]) == 2885.0 and beta.begin_at([4.0, 900.0]) == 0.0, "900 s in is within what's looked through"
+assert beta.begin_at([400.0, 900.0], 300) == 390.0, "told to look through 5 min: from its placed frames"
+assert beta.dozes(40.0, None) is False and beta.dozes(160.0, 100.0) is True
 print("where a video is looked at from OK")
 
 # --- who the climber is: everyone found is followed from frame to frame, and whoever's hands went somewhere over
@@ -370,4 +374,84 @@ assert [one["who"] for one in beta.chosen(seq[:5], {big[0]: -1.0, small[0]: -1.0
 assert [one["who"] for one in beta.chosen(seq[:5], {})] == [big[0]] * 5, "nobody climbed: the largest, as before"
 assert beta.chosen([[], seq[0]], {}) [0] is None
 print("who the climber is OK")
+
+# --- a long video gone through: 15 minutes, with a try in its first 20 s, the rock in view with nobody on it to 200 s,
+# talk elsewhere, and the send from 399.25 s. Its first 150 s are looked at frame by frame, the rest dozed through but
+# where someone is on the rock, and the send is found from the hold it began on -------------------------------------
+try:
+    import cv2
+except ImportError:
+    cv2 = None
+if cv2 is not None:
+    wall = beta.Mesh(V, F)          # the two squares above, seen by cam: the nearer is the rock, x and y from 0 to 1
+    SEND = 399.25
+
+    def scene(t):
+        """What a frame at t shows: (the rock is in view, which hold of eight the climber is on or None)."""
+        if t < 20:
+            return True, int(t / 2.5)
+        if SEND <= t < SEND + 32:
+            return True, int((t - SEND) / 4)
+        return t < 200 or 395 <= t < 440, None
+
+    def fake_frames(video, tmp, begin=0.0, seconds=beta.MAX_SECONDS):
+        tmp.mkdir(parents=True, exist_ok=True)
+        for i in range(int(min(seconds, 900 - begin) * beta.FPS)):
+            t = begin + (i + 0.5) / beta.FPS
+            rock, step = scene(t)
+            im = np.zeros((32, 32, 3), np.uint8)
+            im[:, :, 0], im[:, :, 1] = 200 if step is not None else 0, 0 if step is None else 20 * (step + 1)
+            im[:, :, 2] = 255 if rock else 0      # bright enough for the stand-in matcher, which is given it in grey
+            cv2.imwrite(str(tmp / f"f{i:05d}.png"), im)
+            yield t, tmp / f"f{i:05d}.png"
+
+    class FakeMatcher:
+        def __init__(self, placed):
+            self.refs, self.last = {n: (None, None, (640, 480)) for n in placed}, None
+
+        def match(self, gray, person_box=None):
+            return ("ref.jpg", np.eye(3)) if gray.mean() >= 50 else (None, None)
+
+    class FakeTracker:
+        looks, resets = 0, 0
+
+        def reset(self):
+            self.resets += 1
+
+        def __call__(self, im):
+            self.looks += 1
+            if im[:, :, 0].mean() < 150:
+                return np.zeros((0, 26, 2)), np.zeros((0, 26))
+            k = int(round(im[:, :, 1].mean() / 20)) - 1
+            at = lambda x, y: beta.project(cam, (640, 480), [x, y, 0.0])  # noqa: E731
+            kp = np.array([at(0.4, 0.1 + 0.1 * k)] * 26)
+            kp[[9, 7]], kp[[10, 8]] = at(0.3, 0.2 + 0.1 * k), at(0.5, 0.25 + 0.1 * k)       # each hand, its elbow with it
+            kp[[15, 20]], kp[[16, 21]] = at(0.3, 0.06 + 0.07 * k), at(0.5, 0.08 + 0.07 * k)   # each foot
+            return np.array([kp]), np.ones((1, 26))
+
+    real = beta.video_of, beta.video_seconds, beta.frames_from, beta.Matcher
+    with tempfile.TemporaryDirectory() as td:
+        try:
+            beta.video_of = lambda url, tmp: pathlib.Path(td) / "elsewhere.mp4"
+            beta.video_seconds, beta.frames_from, beta.Matcher = (lambda video: 900.0), fake_frames, FakeMatcher
+            said, eye = [], FakeTracker()
+            got = analyse_video("yt/long", {"ref.jpg": cam}, pathlib.Path(td), wall, eye, pathlib.Path(td) / "tmp", said.append)
+            late = sorted(c["t0"] for h in got["holds"] for c in h["contacts"] if c["t0"] > 300)
+            assert (got["frames"], got["seconds"], got["left"]) == (1800, beta.MAX_SECONDS, None), "all 15 minutes gone through"
+            assert late and late[0] == SEND, f"the send, from the frame it began on though that was passed over dozing: {late[:3]}"
+            assert got["climbers"] == 2 and len(got["holds"]) >= 8 and any(h["role"] == "finish" for h in got["holds"])
+            assert 300 < got["posed"] < 560 and got["posed"] == eye.looks, f"the first 150 s, the send, and a frame every 2 s while the rock showed: {got['posed']}"
+            assert [[round(a), round(b)] for a, b in got["dozed"]] == [[150, 398], [461, 900]], got["dozed"]
+            assert eye.resets > 20, "it looks for people afresh each time it looks up from dozing"
+            assert not list((pathlib.Path(td) / "tmp").glob("*")) and any("dozed through" in line for line in said)
+            # told to look through 5 minutes, as before it could be told: the send isn't in them, and it says it stopped
+            short = analyse_video("yt/long", {"ref.jpg": cam}, pathlib.Path(td), wall, FakeTracker(), pathlib.Path(td) / "tmp", said.append, seconds=300)
+            assert (short["frames"], short["left"]["at"]) == (600, 300.0) and not any(c["t0"] > 300 for h in short["holds"] for c in h["contacts"])
+            assert "5 min" in short["left"]["why"] and any("left at 300 s of 900" in line for line in said)
+            # looked at from further in (its placed frames are): times are the video's own
+            far = analyse_video("yt/long", {"ref.jpg": cam}, pathlib.Path(td), wall, FakeTracker(), pathlib.Path(td) / "tmp", said.append, begin=390.0, seconds=120)
+            assert far["frames"] == 240 and min(c["t0"] for h in far["holds"] for c in h["contacts"]) == SEND and far["left"]["at"] == 510.0
+        finally:
+            beta.video_of, beta.video_seconds, beta.frames_from, beta.Matcher = real
+    print("a long video gone through OK")
 print("ALL BETA TESTS PASSED")
