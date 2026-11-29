@@ -2022,7 +2022,9 @@ mesh's other videos, all three have a send, with start and finish holds, where t
 climb's line, made again from their tracks, is one the hands go forward along.
 
 Only beta found from now on is chosen this way (`who` in a video's entry). The videos found before need looking
-at again, which needs them here: 186 of the 1,651 were in the server's cache on Nov 28.
+at again. None of them is lost: of the 1,575 (1,651 counting one on two meshes twice), 157 were in the server's
+cache on Nov 28 and the other 1,418 in the backup (1,226 offloaded there, 192 in its archive: 41 GB to bring
+back). Looking at them all again is about 110 hours of one machine at 1.4 s a frame, 14 for those in the cache.
 
 **Finishes are missing rather than wrong.** The furthest any go got is the climb's only finish, so one video
 followed further up a slab leaves the rest without (High Plains Drifter: 4 videos top out, within 1.8 m of
