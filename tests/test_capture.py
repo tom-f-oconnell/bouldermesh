@@ -450,4 +450,39 @@ server.q("UPDATE meshes SET replaced_by=? WHERE id=?", own_v, old_v, write=True)
 assert server.carry_sets_existing() == 1 and beta.load_sets(server.MESHES / own_v)[0]["holds"][0]["id"] == "h1"
 assert server.carry_sets_existing() == 0, "once"
 print("a rebuilt mesh's sets of beta OK")
+
+# --- and editors' changes to its beta and lines: at the same spots, however the new one's holds are numbered
+old_e, new_e, far_e = "a1" * 6, "a2" * 6, "a3" * 6
+there = lambda p: (s_true * R_true @ p + t_true).tolist()  # noqa: E731
+hp = [[0.0, 1.0, 2.0], [0.0, 2.0, 2.0], [0.5, 3.0, 2.0]]
+for one, cs in ((old_e, cams), (new_e, [moved(c, s_true, R_true, t_true) for c in cams]), (far_e, [])):
+    (server.MESHES / one).mkdir()
+    (server.MESHES / one / "cameras.json").write_text(json.dumps(cs))
+    server.q("INSERT INTO meshes(id,name,filename,source,created) VALUES(?,?,?,?,?)", one, "gym3 (capture)", "mesh.ply", "project:rc", 6.0, write=True)
+de, dn, df = (server.MESHES / x for x in (old_e, new_e, far_e))
+beta.save(de, {"status": "done", "videos": [{"url": "u", "tag": "0123abcd", "holds": [{"id": i, "p": p, "role": "hand"} for i, p in enumerate(hp)]},
+                                           {"url": "w", "tag": "4567abcd", "holds": [{"id": 0, "p": hp[0], "role": "hand"}]}]})
+beta.edit_video(de, "0123abcd", {"name": "Ana"}), beta.edit_video(de, "4567abcd", {"hidden": True})
+beta.edit_video(de, "0123abcd", {"hold": {"id": 0, "role": "foot"}}), beta.edit_video(de, "0123abcd", {"hold": {"id": 2, "drop": True}})
+beta.edit_video(de, "0123abcd", {"hold": {"id": 0, "role": "start"}})
+assert len(beta.load_edits(de)["0123abcd"]["holds"]) == 2, "a hold changed again: one change"
+server.betalines.draw(de, "c1", hp[:2], "Ed")
+(de / server.LINES_HIDDEN_FILE).write_text('["c2"]')
+server.supersede(old_e, new_e)
+beta.save(dn, {"status": "done", "videos": [{"url": "u", "tag": "0123abcd", "holds": [
+    {"id": i, "p": (np.array(there(p)) + 0.01).tolist(), "role": "hand"} for i, p in enumerate([hp[2], [0.0, -1.0, 2.0], hp[0], hp[1]])]}, {"url": "w", "tag": "4567abcd", "holds": []}]})
+got = beta.apply_edits(beta.load(dn), beta.load_edits(dn), True)["videos"]
+assert got[0]["label"] == "Ana" and got[1]["hidden"], got
+assert [(h["role"], bool(h.get("dropped"))) for h in got[0]["holds"]] == [("hand", True), ("hand", False), ("start", False), ("hand", False)], got[0]
+beta.edit_video(dn, "0123abcd", {"hold": {"id": 2, "reset": True}})
+assert [c.get("drop") for c in beta.load_edits(dn)["0123abcd"]["holds"].values()] == [True], "a carried change is undone by its hold"
+dl = server.betalines.load_drawn(dn)["c1"]
+assert dl["by"] == "Ed" and np.allclose(dl["p"], [there(p) for p in hp[:2]], atol=1e-4) and server.hidden_lines(new_e) == {"c2"}
+server.betalines.draw(dn, "c1", None)
+server.make_current(old_e), server.make_current(new_e)
+assert server.betalines.load_drawn(dn) == {}, "one taken away from the newer version isn't brought back"
+server.supersede(old_e, far_e)
+assert not (df / server.betalines.DRAWN_FILE).exists() and server.hidden_lines(far_e) == {"c2"}, "untied: only what isn't at a place"
+assert {t: sorted(set(e) - {"by", "at"}) for t, e in beta.load_edits(df).items()} == {"0123abcd": ["name"], "4567abcd": ["hidden"]}
+print("a rebuilt mesh's changes to beta and lines OK")
 print("ALL CAPTURE TESTS PASSED")

@@ -1855,6 +1855,10 @@ def supersede(old: str, new: str) -> None:
             meshes_changed()
     except Exception as e:
         print(f"carrying sets of beta from mesh {old} to {new} failed ({type(e).__name__}: {e})", flush=True)
+    try:
+        carry_edits_between(old, new)
+    except Exception as e:
+        print(f"carrying editors' changes to beta and lines from mesh {old} to {new} failed ({type(e).__name__}: {e})", flush=True)
     for r in q("SELECT id, boulder, replaced_by FROM meshes WHERE boulder LIKE ?", f"%{REST_MARK}%"):
         if not is_rest(r["boulder"]) or r["id"] in (old, new):
             continue
@@ -2870,6 +2874,45 @@ def carry_sets_between(old: str, new: str) -> list[str]:
     return carry_sets(mine, theirs, found) if found["status"] == "tied" else []
 
 
+def carry_edits_between(old: str, new: str) -> list[str]:
+    """Editors' changes to a mesh's beta and lines carried to the version of it that takes over (supersede()), each kind
+    where that has no record of it: videos' names, which are hidden and their holds' changes (EDITS_FILE), lines drawn
+    by hand (DRAWN_FILE) and which lines are hidden (LINES_HIDDEN_FILE). Where the two share too few cameras to be tied
+    (frames.tie()), what's at places on the rock (holds' changes and drawn lines) can't be, and the rest still is.
+
+    Returns:
+        The files carried.
+    """
+    theirs, mine = MESHES / old, MESHES / new
+    edits, drawn, hidden = beta_mod.load_edits(theirs), betalines.load_drawn(theirs), hidden_lines(old)
+    wanted = {name for name, has in ((beta_mod.EDITS_FILE, edits), (betalines.DRAWN_FILE, drawn), (LINES_HIDDEN_FILE, hidden))
+              if has and not (mine / name).exists()}
+    if not wanted:
+        return []
+    found, move = {}, None
+    if drawn or any(e.get("holds") for e in edits.values()):
+        try:
+            found = frames.tie(json.loads((theirs / "cameras.json").read_text()), json.loads((mine / "cameras.json").read_text()))
+        except (OSError, ValueError):
+            pass
+        if found.get("status") == "tied":
+            move = lambda point: [round(x, 5) for x in frames.apply(found, point)]  # noqa: E731
+    made = {beta_mod.EDITS_FILE: beta_mod.moved_edits(edits, move, found.get("scale", 1.0)),
+            betalines.DRAWN_FILE: {cid: {**one, "p": [move(p) for p in one["p"]]} for cid, one in drawn.items()} if move else {},
+            LINES_HIDDEN_FILE: sorted(hidden)}
+    out = []
+    for name in sorted(wanted):
+        if made[name]:
+            tmp = mine / (name + ".tmp")
+            tmp.write_text(json.dumps(made[name]))
+            tmp.replace(mine / name)
+            out.append(name)
+    if betalines.DRAWN_FILE in out or beta_mod.EDITS_FILE in out:
+        want_lines(new)
+        meshes_changed()
+    return out
+
+
 def carry_sets_existing() -> int:
     """At startup, for meshes that took over from an older version before supersede() carried sets of beta over: each
     current one with no record of sets of its own gets those of the newest of its older versions that has some.
@@ -3366,6 +3409,12 @@ def metres_per_unit(mid: str) -> float | None:
     rec = scale_mod.load(MESHES / mid) or {}
     v = rec.get("metres_per_unit") or (rec.get("previous") or {}).get("metres_per_unit")     # the last found, while found again
     return float(v) if isinstance(v, (int, float)) and v > 0 else None
+
+
+def hold_near(mid: str) -> float | None:
+    """beta.HOLD_NEAR_M in a mesh's units, if its size was found."""
+    size = metres_per_unit(mid)
+    return beta_mod.HOLD_NEAR_M / size if size else None
 
 
 def scale_sd(mid: str) -> float | None:
@@ -5886,7 +5935,7 @@ KEPT_LINKED = (reconstruction.FILE, reconstruction.FEATURES_FILE)
 KEPT_CARRIED = (orientation.CAMERAS_FILE, "orientation.json", modelcheck.FILE, pipeline.MODELS_FILE, pipeline.MAPPER_FILE,
                 "placement.json", incremental_mod.ADD_FILE, "photo_sources.json", "heading.json", "views.json", "rest.json",
                 "scale.json", "scale.log", "scale_people.json", "beta.json", "beta.log", "beta_poses.json", "poses.json",
-                "locate.json", "locate.bin", "holds.json", "frame.json", "scene.splat", "scene-small.splat", "scene.json",
+                beta_mod.EDITS_FILE, betalines.DRAWN_FILE, LINES_HIDDEN_FILE, "locate.json", "locate.bin", "holds.json", beta_mod.SETS_FILE, "frame.json", "scene.splat", "scene-small.splat", "scene.json",
                 "scene-pano.webp", bowl_mod.FILE, bowl_mod.RECORD)
 KEPT_CARRIED_LIKE = ("beta_*.jpg",)
 
@@ -17036,7 +17085,7 @@ class Handler(BaseHTTPRequestHandler):
                         else "a hold changed" if "hold" in body else "changed")
                 try:
                     entry = changing_video(who, m[1], m[2], f"video's beta {said}",
-                                           lambda: beta_mod.edit_video(MESHES / m[1], m[2], body, who_name(who)))
+                                           lambda: beta_mod.edit_video(MESHES / m[1], m[2], body, who_name(who), hold_near(m[1])))
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)
                 return self.send_json({"tag": m[2], "edit": entry})

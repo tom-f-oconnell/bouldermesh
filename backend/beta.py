@@ -43,6 +43,7 @@ import hashlib
 import re
 import importlib.util
 import json
+import math
 import secrets
 import shutil
 import time
@@ -1405,8 +1406,9 @@ EDIT_NAME_MAX = 60
 
 
 def load_edits(mesh_dir: Path) -> dict[str, dict]:
-    """Editors' changes to a mesh's beta from videos: {video tag: {name?, hidden?, holds?: {hold id: {role} | {drop} |
-    {keep}}}}."""
+    """Editors' changes to a mesh's beta from videos: {video tag: {name?, hidden?, holds?: {key: {role} | {drop} |
+    {keep}, with p, where the hold is, and near, how far from there one counts as it}}}. A hold is told by where it is
+    (edited_holds()), as its id is only its place in the list, which finding beta again changes."""
     try:
         got = json.loads((mesh_dir / EDITS_FILE).read_text())
         return got if isinstance(got, dict) else {}
@@ -1427,10 +1429,48 @@ def put_edit(mesh_dir: Path, tag: str, entry: dict | None) -> dict | None:
     return edits.get(tag)
 
 
-def edit_video(mesh_dir: Path, tag: str, changes: dict, by: str | None = None) -> dict | None:
+def edited_holds(holds: list[dict], changes: dict[str, dict]) -> dict[str, str]:
+    """Which of a video's holds each change editors made (load_edits()'s holds) is to, {hold id: the change's key}: the
+    nearest hold within its reach, each hold and change used once, the nearest pairs first."""
+    pairs, out, used = [], {}, set()
+    for key, c in changes.items():
+        for h in holds:
+            if c.get("p"):
+                far = math.dist(c["p"], h["p"])
+                if far <= c.get("near", 0):
+                    pairs.append((far, str(h.get("id")), key))
+            elif key == str(h.get("id")):      # from before where the hold is was kept
+                pairs.append((0.0, key, key))
+    for _, hid, key in sorted(pairs):
+        if hid not in out and key not in used:
+            out[hid] = key
+            used.add(key)
+    return out
+
+
+def moved_edits(edits: dict[str, dict], move=None, scale: float = 1.0) -> dict[str, dict]:
+    """Editors' changes (load_edits()) for another mesh of the same rock, whose coordinates move(p) gives and whose units
+    are scale times as many. With no move, as where a hold is there isn't known: names and hidden videos alone."""
+    out = {}
+    for tag, e in edits.items():
+        one = {k: v for k, v in e.items() if k != "holds"}
+        holds = {k: {**c, "p": move(c["p"]), "near": c.get("near", 0) * scale} for k, c in (e.get("holds") or {}).items() if c.get("p")} if move else {}
+        if holds:
+            one["holds"] = holds
+        if one.get("name") or one.get("hidden") or holds:
+            out[tag] = one
+    return out
+
+
+HOLD_NEAR = 0.04        # a hold is the one an editor changed within this share of the extent of the mesh's holds (HOLD_NEAR_M, if the size is known)
+HOLD_NEAR_M = 0.15
+
+
+def edit_video(mesh_dir: Path, tag: str, changes: dict, by: str | None = None, near: float | None = None) -> dict | None:
     """Change a video's beta as an editor: {name: its name in lists (null: as found), hidden: bool, hold: {id, role} |
     {id, drop: true} (left out) | {id, keep: true} (shown though set aside) | {id, reset: true} (as found)}. Returns its
-    edits entry.
+    edits entry. near: how far from where a hold is, in the mesh's units, one found later counts as it (by default, by
+    HOLD_NEAR).
 
     Raises:
         ValueError: no such video, or not such a change.
@@ -1448,17 +1488,19 @@ def edit_video(mesh_dir: Path, tag: str, changes: dict, by: str | None = None) -
         entry["hidden"] = bool(changes["hidden"])
     if "hold" in changes:
         one = changes["hold"] if isinstance(changes["hold"], dict) else {}
-        hid = str(one.get("id"))
-        if not any(str(h.get("id")) == hid for h in video.get("holds") or []):
+        hid, all_holds = str(one.get("id")), video.get("holds") or []
+        hold = next((h for h in all_holds if str(h.get("id")) == hid), None)
+        if hold is None:
             raise ValueError("there's no such hold in that video's beta")
-        if one.get("reset"):
-            holds.pop(hid, None)
-        elif one.get("drop"):
-            holds[hid] = {"drop": True}
-        elif one.get("keep"):
-            holds[hid] = {"keep": True}
-        elif one.get("role") in ROLES:
-            holds[hid] = {"role": one["role"]}
+        if near is None:
+            at = [h["p"] for v in record["videos"] for h in v.get("holds") or []]
+            near = HOLD_NEAR * max(max(p[k] for p in at) - min(p[k] for p in at) for k in range(3))
+        change = ({} if one.get("reset") else {"drop": True} if one.get("drop") else {"keep": True} if one.get("keep")
+                  else {"role": one["role"]} if one.get("role") in ROLES else None)
+        if change is not None:
+            holds.pop(edited_holds(all_holds, holds).get(hid), None)
+            if change:
+                holds[hold_id(hold["p"])] = {**change, "p": hold["p"], "near": near}
         else:
             raise ValueError("a hold's change: role (" + ", ".join(ROLES) + "), drop, keep or reset")
     entry["holds"] = holds
@@ -1486,9 +1528,9 @@ def apply_edits(record: dict | None, edits: dict[str, dict], editor: bool = Fals
             v["hidden"] = True
         changes = e.get("holds") or {}
         if changes:
-            out = []
+            out, which = [], edited_holds(v.get("holds") or [], changes)
             for h in v.get("holds") or []:
-                c = changes.get(str(h.get("id")))
+                c = changes.get(which.get(str(h.get("id"))))
                 if c and c.get("drop"):
                     if not editor:
                         continue
