@@ -249,13 +249,34 @@ with tempfile.TemporaryDirectory() as td:
     assert bl.key(bl.tracks({"videos": videos[:-2]}), of) != k, "a video's track gone"
     assert bl.key(bl.tracks({"videos": [dict(videos[0], holds=found_holds), *videos[1:]]}), of) != k, "its holds found again"
     assert bl.key(bl.tracks(record), of, "", 1.5) != k and bl.key(bl.tracks(record), of, "", 1.5) == bl.key(bl.tracks(record), of, "", 1.50001), "its scale"
-    # its holds by its lines, by its scale: the wall's size is 3.6, so a reach is 1.08 of its units unsized, 0.7 at 2.5 m a unit
-    some = [{"id": 0, "role": "finish", "p": [0.8, 0.7, 0], "contacts": [held("lh", 5, 8)]},
-            {"id": 1, "role": "start", "p": [2.0, 0.6, 0], "contacts": [held("lh", 0, 1), held("rh", 0, 1)]},
-            {"id": 2, "role": "foot", "p": [1.1, 0.6, 0], "contacts": [held("lf", 5, 8)]}, {"id": 3, "role": "foot", "p": [0.9, 1.5, 0], "contacts": [held("rf", 5, 8)]}]
+    # a video of one climb's holds, by its goes at it (betagoes.py) along the climb's line, by its scale: the wall's
+    # size is 3.6, so a reach is 1.08 of its units unsized, 0.7 at 2.5 m a unit. a1 touches the rock 1.0 from the
+    # line walking in, then goes up it; as found, its last hold is its start, and one touched off the top its finish
+    some = [{"id": 0, "role": "hand", "p": [2.0, 0.6, 0], "contacts": [held("lh", 0, 1), held("rh", 0, 1)]},
+            {"id": 1, "role": "hand", "p": [0.9, 1.0, 0], "contacts": [held("lh", 4, 5.5)]},
+            {"id": 2, "role": "finish", "p": [1.1, 1.6, 0], "contacts": [held("rh", 4.5, 6)]},
+            {"id": 3, "role": "hand", "p": [0.9, 2.2, 0], "contacts": [held("lh", 6, 7)]},
+            {"id": 4, "role": "start", "p": [1.1, 2.9, 0], "contacts": [held("rh", 6.5, 8)]},
+            {"id": 5, "role": "foot", "p": [0.9, 0.5, 0], "contacts": [held("lf", 4, 6)]},
+            {"id": 6, "role": "foot", "p": [1.1, 1.2, 0], "contacts": [held("rf", 6, 8)]},
+            {"id": 7, "role": "finish", "p": [1.0, 3.4, 0], "stray": True, "off": True, "contacts": [held("lh", 30, 31)]}]
     beta.save(d, {"status": "done", "videos": [dict(videos[0], holds=some), *videos[1:]]})
-    assert bl.make(d, of)["holds"] == {}, "1.0 from the line: within a reach of 1.08, and its roles as found"
-    assert bl.make(d, of, metres_per_unit=2.5)["holds"] == {"a1": {"off": [1], "roles": {"0": "start"}}}, "and beyond one of 0.7"
+    told = bl.make(d, of)
+    assert set(told["holds"]) == {"a1"}, "the videos of one climb with holds: the rest have none, or are of two"
+    assert told["holds"]["a1"]["off"] == [7] and told["holds"]["a1"]["roles"] == {"0": "start", "2": "hand", "4": "finish"}, told["holds"]["a1"]
+    assert [(g["sent"], g["shown"]) for g in told["holds"]["a1"]["goes"]] == [(True, True)] and (told["zones"]["A"]["by"], told["zones"]["A"]["videos"]) == ("line", 1)
+    sized = bl.make(d, of, metres_per_unit=2.5)
+    assert sized["holds"]["a1"]["off"] == [0, 7] and sized["holds"]["a1"]["roles"] == {"1": "start", "2": "start", "4": "finish"}, \
+        "the touch is beyond a reach of 0.7; the left hand's last hold is too far below the right's to be a finish"
+    as_shown = bl.shown(beta.load(d), sized)["videos"][0]
+    assert as_shown["attempts"] == sized["holds"]["a1"]["goes"] and [h.get("off", False) for h in as_shown["holds"]] == [True] + [False] * 6 + [True]
+    assert "stray" not in as_shown["holds"][7] and as_shown["holds"][4]["found_role"] == "start", "what its goes say, whatever was marked as found"
+    # a climb whose videos' hands go neither forward along its line nor up: no telling, and none is a start or finish
+    flat = [{"id": k, "role": role, "p": [1.0 + 0.3 * (k % 2), 2.0, 0], "contacts": [held("lh" if k % 2 else "rh", 4 + k, 5 + k)]}
+            for k, role in enumerate(("start", "hand", "hand", "finish"))]
+    beta.save(d, {"status": "done", "videos": [dict(videos[0], holds=flat), *videos[1:]]})
+    untold = bl.make(d, of)
+    assert untold["holds"] == {"a1": {"off": [], "roles": {"0": "hand", "3": "hand"}}} and "A" not in untold["zones"], untold["holds"]
     beta.save(d, record)
     assert bl.key(bl.tracks(record), {c: list(reversed(u)) for c, u in reversed(list(of.items()))}) == k, "in whatever order"
     os.remove(d / bl.FILE)
@@ -265,7 +286,7 @@ with tempfile.TemporaryDirectory() as td:
     os.remove(d / "mesh.ply")
     assert bl.make(d, {"A": ["x"]})["lines"] == {}, "with no tracks, the mesh isn't read"
     beta.save(d, record)
-    assert bl.make(d, of) == {"key": k, "lines": {}, "holds": {}}, "no mesh to read: none, kept as made"
+    assert bl.make(d, of) == {"key": k, "lines": {}, "holds": {}, "zones": {}}, "no mesh to read: none, kept as made"
 
 # ---- a piece its cleanup hides: a fragment in front of the wall's foot, which the start of a track lands on. Its
 # points there are dropped, and the line laid on the wall alone

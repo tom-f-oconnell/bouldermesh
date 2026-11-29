@@ -1,0 +1,642 @@
+"""Goes at a climb: which of what beta followed through a video was someone climbing it, where each go began, how far
+it got and how it ended; and, from every video of a climb together, where the climb starts and where it finishes.
+
+Finding beta (beta.py) follows one person a frame and calls wherever a hand or foot stays still a hold. What it
+follows isn't always the climber on the climb: a talking head with the boulder behind, a close-up of a hand on a hold,
+a spotter, the whole boulder taken for a person in a wide shot. And one video is rarely one clean ascent: goes that
+start partway, goes that end in a fall, an ascent cut together from several shots, the climber lost for half a minute
+on the way up. So a video's own first and last holds say little of where its climb starts and finishes. Here:
+
+  1. followed()   each frame's person, and whether they could be a climber on the rock: all of them in the frame,
+     at_rock()    and the size the climb's climbers are where their hands and feet meet the rock (not someone nearer
+                  the camera: a talking head, a spotter standing out from the wall)
+  2. stretches()  the frames run together where the same person is followed without a jump; a stretch ends in a fall
+                  (they come down fast, or are next seen below where they were), or with them lost
+  3. held()       what each stretch's hands and feet held; forward(): whether hands go on along the climb's line, or
+                  else up, which says what "how far along the climb" can be measured by, if anything
+     goes()       stretches joined into goes: the next carries a go on if it starts no lower than the go had got to,
+                  whatever the camera did meanwhile (a cut to another angle, the climber lost and found); one that
+                  starts back down is another go. A hold touched for a moment before a fall wasn't held
+  4. zones()      over every go of every video of the climb: it starts where the most videos' goes begin, and finishes
+                  at the furthest any got
+  5. given()      a video's holds by that: a go that began at the climb's start and got to its finish is a send, and
+                  a video with one shows that go's holds alone. Start holds are only those a go began on at the
+                  climb's start; finish holds only those at the climb's finish. Holds touched by nobody on a go are
+                  off
+
+How far along a climb a hold is (Along) is by the climb's line (betalines.py) where it has one that its videos' hands
+go forward along, else by how high it is. Lengths are in metres, by the mesh's scale where it's known (per_m: the
+mesh's units a metre). Nothing here looks at a video or the mesh: only at what beta.py kept (beta.json, and each
+frame's person in beta_poses.json), so it's done again whenever any of this changes (VERSION), with no video needed.
+
+What it can't tell, as one person a frame is all that's kept: a spotter or someone watching who is followed in place
+of the climber, standing near the rock, is only told from a climber by their feet (feet_went()).
+"""
+from __future__ import annotations
+
+CLOSE = 1.0             # a person whose limbs make them taller than this share of the frame isn't all in view: a close-up
+TALL_M = (1.3, 2.1)     # metres tall a climb's climbers come out at the rock (tall_m()) at least and most: a mesh's scale is that far out
+TALL = (0.6, 1.3)       # and a person this many times that isn't one of them: taller, they're nearer the camera than the rock
+LOOK = 0.5              # seconds between frames looked at (beta.FPS)
+GAP_SECONDS = 1.5       # a person not found for longer than this isn't followed through it
+JUMP_M = 1.5            # nor one who is this far from where they were a frame before, on the rock: someone else
+GROWN = 1.6             # or this many times the size they were, in the frame
+FALL_M = 1.0            # coming down this far within FALL_SECONDS, or next seen this far below within FALL_AFTER seconds
+FALL_SECONDS = 1.5      # (and within FALL_NEAR_M of where they were, across), is a fall
+FALL_AFTER = 4.0
+FALL_NEAR_M = 2.5
+HELD_SECONDS = 1.5      # a hand's contact shorter than this that ends within LET_GO seconds of a fall wasn't held
+LET_GO = 1.5
+CHAIN_SECONDS = 90.0    # a stretch carries a go on if it starts within this long of the go's last,
+BACK_M = 0.75           # no further back along the climb than this from where the go had got to,
+PACE = 0.5              # and no further on than an arm, and this many metres a second since: no one climbs faster
+ARM_M = 1.9             # a hand's hold this far from those held just before and after it isn't one: no arms span it
+WENT_M = 0.5            # a go gets at least this far along the climb, on two hand holds or more; else it's not a go
+PLANTED_M = 0.25        # on a go the feet move at least this far along the climb, and are on the mesh in FEET_ON or more of the
+FEET_ON = 0.1           # frames they're found in (where they're found in FEET_SEEN of the go's frames: else there's no telling).
+FEET_SEEN = 0.3         # Hands that go up over feet that stay put, or that are on ground the mesh hasn't, are a spotter's
+FORWARD = 0.4           # what "how far along a climb" is measured by: its videos' hands go on along it this much more than back
+ZONE_M = 0.75           # goes that begin (or get) within this of each other along the climb begin (get to) the same place
+VERSION = 1             # raised when any of this would come out differently: every mesh's holds are told again (betalines.key())
+
+
+class Along:
+    """How far along a climb a point is: along a path, and on past either end of it. Past its last point that's by
+    how far from it the point is, whichever way (if it's ahead at all): a line often stops short of its climb's top,
+    and the way on from there, over a lip and up a slab, isn't the way it was going."""
+
+    def __init__(self, P):
+        import numpy as np
+        self.P = np.asarray(P, float)
+        d = np.linalg.norm(np.diff(self.P, axis=0), axis=1)
+        self.S = np.r_[0.0, np.cumsum(d)]
+        unit = lambda v: v / max(float(np.linalg.norm(v)), 1e-12)  # noqa: E731
+        k = max(1, len(self.P) // 5)     # an end's way: over its last fifth, as its very end wobbles
+        self.first, self.last = unit(self.P[k] - self.P[0]), unit(self.P[-1] - self.P[-1 - k])
+
+    @classmethod
+    def up(cls, points) -> "Along | None":
+        """Along straight up through a climb's hand holds, from the lowest to the highest, with no line to go by:
+        right for most climbs, and for one that goes sideways it says nothing went anywhere, so nothing is changed.
+
+        Args:
+            points: hand holds' places, n x 3, +Y up.
+        """
+        import numpy as np
+        X = np.asarray(points, float)
+        if len(X) < 2 or np.ptp(X[:, 1]) < 1e-9:
+            return None
+        mid = np.median(X, axis=0)
+        return cls([[mid[0], X[:, 1].min(), mid[2]], [mid[0], X[:, 1].max(), mid[2]]])
+
+    def _nearest(self, p):
+        import numpy as np
+        A, B = self.P[:-1], self.P[1:]
+        AB = B - A
+        t = np.clip(((p - A) * AB).sum(axis=1) / np.maximum((AB * AB).sum(axis=1), 1e-18), 0.0, 1.0)
+        d = np.linalg.norm(A + t[:, None] * AB - p, axis=1)
+        i = int(np.argmin(d))
+        return float(self.S[i] + t[i] * (self.S[i + 1] - self.S[i])), float(d[i])
+
+    def at(self, p) -> float:
+        """How far along p is: negative before the path's start, more than its length past its end."""
+        import numpy as np
+        p = np.asarray(p, float)
+        s, _ = self._nearest(p)
+        if s <= 1e-9:
+            return min(0.0, float((p - self.P[0]) @ self.first))
+        if s >= self.S[-1] - 1e-9:
+            past = p - self.P[-1]
+            return float(self.S[-1]) + (float(np.linalg.norm(past)) if past @ self.last > 0 else 0.0)
+        return s
+
+    def near(self, p, far: float) -> bool:
+        """Whether p is near enough the climb to be on it: within `far` of the path, or past its end and ahead of it
+        by no more than the path is long (the way on to the top, where the path stops short)."""
+        import numpy as np
+        p = np.asarray(p, float)
+        s, d = self._nearest(p)
+        if d <= far:
+            return True
+        past = p - self.P[-1]
+        return bool(s >= self.S[-1] - 1e-9 and past @ self.last > 0 and d <= max(far, float(self.S[-1])))
+
+
+# ------------------------------------------------------------------ who was followed
+def body_px(kp, sc) -> float | None:
+    """A person's height in a frame's pixels, by their limbs: the upper quartile of what each one found says (its
+    length over its usual share of height, scale.SEGMENTS), as a limb pointing at the camera says too little. None
+    with fewer than three found."""
+    import numpy as np
+    import beta
+    import scale
+    said = [float(np.linalg.norm(kp[a] - kp[b])) / share for pairs, share, _ in scale.SEGMENTS.values() for a, b in pairs
+            if sc[a] >= beta.KP_MIN and sc[b] >= beta.KP_MIN]
+    return float(np.percentile(said, 75)) if len(said) >= 3 else None
+
+
+def tall_m(cam: dict, H, uv, on, px: float, per_m: float) -> float | None:
+    """How tall a person would be, in metres, if they were where they meet the mesh: their height in the frame, by
+    how much a pixel there covers in the placed frame's camera (its lens as fitted, and the homography's enlargement
+    there) at the depth of the nearest of the points of them cast onto the mesh. A climber's hands and feet are on
+    the rock, so that's how far off they are (their middle is cast onto whatever's behind them, which under a roof is
+    well behind), and they come out a person's height. Someone in front of the camera with the boulder behind comes
+    out several times that. None without the camera's lens or the homography.
+
+    Args:
+        cam: the placed frame's cameras.json entry; H: the homography into it, 9 numbers.
+        uv: their centre in the frame; on: where their centre, hands and feet meet the mesh (those that do);
+        px: their height in the frame (body_px()).
+    """
+    import numpy as np
+    import beta
+    lens = cam.get("lens") or {}
+    if not H or not lens.get("width") or not lens.get("height"):
+        return None
+    H, size = np.asarray(H, float).reshape(3, 3), (lens["width"], lens["height"])
+
+    def into(q):
+        w = H @ np.array([q[0], q[1], 1.0])
+        return w[:2] / w[2] if abs(w[2]) > 1e-12 else None
+    a, b, c = into(uv), into((uv[0] + 1, uv[1])), into((uv[0], uv[1] + 1))
+    if a is None or b is None or c is None:
+        return None
+    rays = [np.array(beta.normalized(cam, size, q)) for q in (a, b, c)]
+    spread = float(np.sqrt(abs(np.linalg.det(np.array([rays[1] - rays[0], rays[2] - rays[0]])))))    # of a frame's pixel, at depth 1
+    deep = [z for z in (beta.depth(cam, X) for X in on) if z > 0]
+    return px * spread * min(deep) / per_m if deep else None
+
+
+def followed(video: dict, poses: list[dict] | None, cams: dict[str, dict], per_m: float) -> dict:
+    """Who a video's beta followed, frame by frame, and whether they could be a climber on the rock.
+
+    Args:
+        video: its beta.json entry: centre and tracks, in pieces of [t, x, y, z].
+        poses: its beta_poses.json frames ({t, kp, sc, ref, H}), or None if they weren't kept: then every frame with
+            the centre on the rock counts, there being nothing to tell by.
+        cams: the mesh's placed frames' cameras.json entries, by name.
+        per_m: the mesh's units a metre.
+
+    Returns:
+        {t, ok, bad, c, centre, px, tall, foot, limbs: {limb: n x 3}}, arrays over the frames a person was found in,
+        in time order: ok where they could be a climber at the rock (they met the mesh, and aren't bad), bad where
+        they're a close-up (CLOSE; at_rock() adds those too tall or short to be at the rock), c their centre on the
+        mesh (the middle of their hands and feet on it where the centre wasn't found and two of those were; nan with
+        neither; centre is it without that), px their height in the frame and tall in metres at the rock (tall_m();
+        nan unknown), foot whether a foot of theirs was found in the frame (limbs has where each hand and foot met
+        the mesh, nan where it didn't: a foot found that isn't on the mesh is on the ground in front of it, or in the
+        air).
+    """
+    import numpy as np
+    import beta
+    C = {round(r[0], 2): r[1:] for piece in video.get("centre") or [] for r in piece}
+    L = {limb: {round(r[0], 2): r[1:] for piece in tr for r in piece} for limb, tr in (video.get("tracks") or {}).items()}
+    times = sorted({round(p["t"], 2) for p in poses}) if poses else sorted(C)
+    by_t = {round(p["t"], 2): p for p in poses or []}
+    n = len(times)
+    out = {"t": np.array(times, float), "ok": np.zeros(n, bool), "bad": np.zeros(n, bool), "c": np.full((n, 3), np.nan),
+           "px": np.full(n, np.nan), "tall": np.full(n, np.nan), "limbs": {limb: np.full((n, 3), np.nan) for limb in beta.LIMBS},
+           "foot": np.zeros(n, bool)}
+    feet = [limb for limb, (kind, _, _) in beta.LIMBS.items() if kind == "foot"]
+    for i, t in enumerate(times):
+        if t in C:
+            out["c"][i] = C[t]
+        for limb in beta.LIMBS:
+            if t in L.get(limb, ()):
+                out["limbs"][limb][i] = L[limb][t]
+        p = by_t.get(t)
+        if p is None:
+            continue
+        kp, sc = np.asarray(p["kp"], float), np.asarray(p["sc"], float)
+        out["foot"][i] = any(q is not None for limb, q in beta.limb_points(kp, sc).items() if limb in feet)
+        px = body_px(kp, sc)
+        if px is None:
+            continue
+        out["px"][i] = px
+        cam = cams.get(p.get("ref")) or {}
+        high = min(720.0, float((cam.get("lens") or {}).get("height") or 720.0))     # beta cuts frames to 720 at most
+        if px > CLOSE * high:
+            out["bad"][i] = True
+            continue
+        uv = beta.centre_point(kp, sc)
+        on = [C[t]] + [L[limb][t] for limb in beta.LIMBS if t in L.get(limb, ())] if t in C else []
+        tall = tall_m(cam, p.get("H"), uv, on, px, per_m) if uv is not None and on and cam else None
+        if tall is not None:
+            out["tall"][i] = tall
+    # where the centre isn't found (the hips or shoulders hidden, as from below at a top-out): the middle of the hands
+    # and feet that are, if two or more
+    every = np.stack(list(out["limbs"].values()))
+    there = ~np.isnan(every[:, :, 0])
+    out["centre"] = out["c"].copy()
+    lost = np.isnan(out["c"][:, 0]) & (there.sum(axis=0) >= 2)
+    out["c"][lost] = (np.where(there[:, :, None], every, 0.0).sum(axis=0) / np.maximum(there.sum(axis=0), 1)[:, None])[lost]
+    out["ok"] = ~out["bad"] & ~np.isnan(out["c"][:, 0])
+    return out
+
+
+def at_rock(seen: list[dict]) -> float | None:
+    """Mark the frames of a climb's videos whose person isn't at the rock (bad, and so not ok), in place: those who'd be
+    under TALL[0] or over TALL[1] times as tall there as the climb's climbers come out. That's the middle, over the
+    videos, of each one's lower quartile of how tall its people come out (tall_m()): nobody is behind the rock, so
+    the shortest in a video are those at it, and the rest (spotters, people watching, whoever walks past the camera)
+    are nearer. It's kept within TALL_M, so that a climb whose only video follows a spotter throughout doesn't take
+    the spotter for its climber. Measured against the videos rather than a person's usual height because a mesh's
+    scale is itself found from its climbers, and is some way out.
+
+    Args:
+        seen: followed() of each of the climb's videos.
+
+    Returns:
+        How tall its climbers come out, in metres, or None with no frame measured (then nothing is marked).
+    """
+    import numpy as np
+    low = [float(np.percentile(one["tall"][~np.isnan(one["tall"])], 25)) for one in seen if (~np.isnan(one["tall"])).sum() >= 4]
+    if not low:
+        return None
+    usual = min(max(float(np.median(low)), TALL_M[0]), TALL_M[1])
+    for one in seen:
+        with np.errstate(invalid="ignore"):
+            one["bad"] |= (one["tall"] < TALL[0] * usual) | (one["tall"] > TALL[1] * usual)
+        one["ok"] &= ~one["bad"]
+    return usual
+
+
+def _moved(seen: dict, i: int, j: int) -> tuple[float, float, float] | None:
+    """How a person moved between frames i and j, by the points found on the mesh in both (their centre, each hand
+    and foot): (how far, the middle of what each point moved; how far down, the least any of them came down; how
+    far across, the middle again). None with no point in both, or with only one hand or foot: no telling. Points
+    are compared each with itself, as the middle of whichever were found jumps when one comes or goes."""
+    import numpy as np
+    both = [(P[i], P[j]) for P in [seen["centre"], *seen["limbs"].values()] if not (np.isnan(P[i][0]) or np.isnan(P[j][0]))]
+    if not both or (len(both) < 2 and (np.isnan(seen["centre"][i][0]) or np.isnan(seen["centre"][j][0]))):
+        return None
+    d = np.array([b - a for a, b in both])
+    return float(np.median(np.linalg.norm(d, axis=1))), float(-d[:, 1].max()), float(np.median(np.hypot(d[:, 0], d[:, 2])))
+
+
+def stretches(seen: dict, per_m: float) -> list[dict]:
+    """The stretches of a video one person is followed through.
+
+    Args:
+        seen: followed().
+
+    Returns:
+        [{t0, t1, ended, frames}], in time order: when each began and ended, the frames of it (indices into seen's
+        arrays), and how it ended: "fell" (they came down FALL_M within FALL_SECONDS, or were next seen that far
+        below within FALL_AFTER seconds, near where they'd been), "lost" (not found, or someone else was), or "end"
+        (the video's last frame looked at).
+    """
+    import numpy as np
+    t, px = seen["t"], seen["px"]
+    ok = np.flatnonzero(seen["ok"])
+    out, run = [], []
+
+    def fell(a, b):     # between frames a and b, later
+        m = _moved(seen, a, b)
+        return m is not None and m[1] >= FALL_M * per_m and m[2] <= FALL_NEAR_M * per_m
+
+    def close(why):
+        out.append({"t0": float(t[run[0]]), "t1": float(t[run[-1]]), "ended": why, "frames": [int(i) for i in run]})
+
+    for i in ok:
+        if run:
+            j = run[-1]
+            wait = t[i] - t[j]
+            m = _moved(seen, j, i)
+            if any(fell(k, i) for k in run[-4:] if t[i] - t[k] <= FALL_SECONDS):
+                close("fell")
+                run = []
+            elif wait > GAP_SECONDS or m is None or m[0] > JUMP_M * per_m * min(max(wait / LOOK, 1.0), 2.0) \
+                    or (px[i] > 0 and px[j] > 0 and max(px[i] / px[j], px[j] / px[i]) > GROWN):
+                close("fell" if any(fell(j, k) for k in ok if t[j] < t[k] <= t[j] + FALL_AFTER) else "lost")
+                run = []
+        run.append(i)
+    if run:
+        close("end" if run[-1] == len(t) - 1 else "lost")
+    return out
+
+
+# ------------------------------------------------------------------ goes
+def _hand(limb: str) -> bool:
+    import beta
+    return beta.LIMBS[limb][0] == "hand"
+
+
+def held(video: dict, seen: dict, runs: list[dict]) -> list[tuple]:
+    """What was held in each of a video's stretches.
+
+    Args:
+        video: its beta.json entry, for its holds ([{p, contacts: [{limb, t0, t1}]}]).
+        seen, runs: followed() and stretches() of it.
+
+    Returns:
+        [(stretch, hands, feet)], for the stretches with any: each hand's and foot's contacts in it, in time order, as
+        (t0, t1, limb, hold's index). A contact is a stretch's if its middle is within a second of it, and isn't
+        anyone's if more than half of it was by someone who isn't a climber at the rock (seen's bad).
+    """
+    t, bad = seen["t"], seen["bad"]
+    out = []
+    for run in runs:
+        mine = []
+        for k, h in enumerate(video.get("holds") or []):
+            for x in h["contacts"]:
+                if not run["t0"] - 1.0 <= (x["t0"] + x["t1"]) / 2 <= run["t1"] + 1.0:
+                    continue
+                during = (t >= x["t0"] - 1e-6) & (t <= x["t1"] + 1e-6)
+                if bad[during].sum() * 2 <= during.sum():
+                    mine.append((x["t0"], x["t1"], x["limb"], k))
+        if mine:
+            out.append((run, sorted(x for x in mine if _hand(x[2])), sorted(x for x in mine if not _hand(x[2]))))
+    return out
+
+
+def forward(parts: list[list[tuple]], wheres: list[list[float]]) -> float:
+    """How far a climb's videos' hands go on along it, rather than back: of all that each hand moves along it from
+    one hold to its next within a stretch, the share that's onward less the share that's back, from -1 to 1. Along
+    where a climb really goes it's near 1, a hand's next hold being nearly always further on; along a line that's
+    somewhere else, or the wrong way round, or with whoever was followed not climbing, it's near 0 or below.
+
+    Args:
+        parts: each video's held().
+        wheres: for each video, how far along the climb each of its holds is.
+    """
+    on = back = 0.0
+    for video, where in zip(parts, wheres):
+        for _, hands, _ in video:
+            last: dict[str, int] = {}
+            for x in hands:
+                if x[2] in last and last[x[2]] != x[3]:
+                    d = where[x[3]] - where[last[x[2]]]
+                    on, back = on + max(d, 0.0), back + max(-d, 0.0)
+                last[x[2]] = x[3]
+    return (on - back) / (on + back) if on + back > 0 else 0.0
+
+
+def _ladder(hands: list[tuple], places: list, arm: float) -> list[tuple]:
+    """A stretch's hand contacts without those a ray past the rock gave, or that someone else's hand did: on a hold
+    further than an arm's span from the hand holds held just before and just after it (from the only one, for the
+    first or last). places: where each hold is."""
+    import numpy as np
+    out = []
+    for i, x in enumerate(hands):
+        before = next((y[3] for y in reversed(hands[:i]) if y[3] != x[3]), None)
+        after = next((y[3] for y in hands[i + 1:] if y[3] != x[3]), None)
+        beside = [places[k] for k in (before, after) if k is not None]
+        if beside and all(np.linalg.norm(np.subtract(places[x[3]], p)) > arm for p in beside):
+            continue
+        out.append(x)
+    return out
+
+
+def feet_went(seen: dict, along: Along, t0: float, t1: float) -> float | None:
+    """How far along a climb someone's feet moved in a stretch of time: between where they were at their least and
+    most far along (the 10th and 90th percentiles of each frame's feet found, together), which a climber's do even
+    where they trail the hands to the last (under a roof, until the lip). 0 if their feet were found in the frames
+    and in under FEET_ON of those were on the mesh: they weren't on the rock at all, but on ground the mesh hasn't,
+    in front of it. None if a foot was found in under FEET_SEEN of the frames: no telling.
+
+    Args:
+        seen: followed(); along: how far along the climb a point is; t0, t1: the stretch of time.
+    """
+    import numpy as np
+    import beta
+    feet = np.stack([seen["limbs"][limb] for limb, (kind, _, _) in beta.LIMBS.items() if kind == "foot"])
+    there = ~np.isnan(feet[:, :, 0])
+    during = np.flatnonzero(seen["ok"] & (seen["t"] >= t0 - 1.0) & (seen["t"] <= t1 + 1.0))
+    found = seen["foot"][during] | there[:, during].any(axis=0)
+    if len(during) < 6 or found.sum() < FEET_SEEN * len(during):
+        return None
+    on = [i for i in during if there[:, i].any()]
+    if len(on) < FEET_ON * found.sum():
+        return 0.0
+    at = [float(np.mean([along.at(feet[k][i]) for k in range(len(feet)) if there[k][i]])) for i in on]
+    return float(np.percentile(at, 90) - np.percentile(at, 10))
+
+
+def goes(parts: list[tuple], where: list[float], places: list, per_m: float, near: list[bool] | None = None, feet_up=None) -> list[dict]:
+    """A video's goes at a climb.
+
+    Hand contacts are gone through in time order, stretch by stretch. A stretch carries on the latest go that ended
+    with the climber lost (not in a fall) within CHAIN_SECONDS before, if its hands start no further back along the
+    climb than BACK_M from where that go's had got to, and no further on than could be climbed since (PACE): the
+    camera cut to another angle, or the climber wasn't found for a while, or someone on the ground was followed in
+    between. A stretch with only feet on holds (a walk up the slab at the top) carries one on likewise, by its feet,
+    an arm lower. A go ends, and another begins, where the hands come back down the climb by more than BACK_M (a
+    reset to the start, a downclimb, holds felt from the ground before setting off), measured between the two hands,
+    as the lower hand is often further than that below the upper.
+
+    Args:
+        parts: held() of the video.
+        where: how far along the climb each of its holds is (Along.at()); places: where each is.
+        near: for each hold, whether it's near enough the climb to be its (all, if not given).
+        feet_up: how far along the climb the feet moved in a stretch of time (t0, t1), or None for no telling
+            (feet_went()); not given, nothing is asked of the feet.
+
+    Returns:
+        [{t0, t1, ended, begin, reach, hands, feet, starts, loose}], in time order, for the goes that went somewhere
+        (WENT_M on two hand holds or more, the feet PLANTED_M, where they can be told): begin and reach how far along the climb its first hand hold and the
+        furthest it held are (the mesh's units), ended "fell", "lost" or "end" as its last stretch did, or "down" if
+        the hands came back down, hands and feet its contacts as (t0, t1, limb, hold's index, how far along), starts
+        the indices of the holds it began on (its first hand's, and the other's if that was on before the first moved
+        off, within an arm of it), and loose the holds only touched for a moment before a fall.
+    """
+    back, arm = BACK_M * per_m, ARM_M * per_m
+    placed = lambda xs: [(*x, where[x[3]]) for x in xs if near is None or near[x[3]]]  # noqa: E731
+    made: list[dict] = []     # goes as they're built: {hands, feet, at: each hand's place, got, top, ended, t1}
+
+    def begin(x):
+        made.append({"hands": [x], "feet": [], "at": {x[2]: x[4]}, "got": x[4], "top": x[4], "ended": None, "t1": x[1]})
+
+    def carries_on(run, lead):     # the latest go that a stretch starting with its hands (or feet, an arm up) at lead carries on
+        return next((g for g in reversed(made) if g["ended"] == "lost" and 0 <= run["t0"] - g["t1"] <= CHAIN_SECONDS
+                     and g["got"] - back <= lead <= g["top"] + arm + PACE * per_m * (run["t0"] - g["t1"])), None)
+
+    for run, hands, feet in parts:
+        hands, feet = _ladder(placed(hands), places, arm), placed(feet)
+        if not hands:
+            on = carries_on(run, max(f[4] for f in feet) + arm) if feet else None
+            if on is not None:
+                on["feet"] += feet
+                on["ended"], on["t1"] = run["ended"], run["t1"]
+            continue
+        on = carries_on(run, max(next(x[4] for x in hands if x[2] == limb) for limb in {x[2] for x in hands}))
+        if on is not None:
+            made.remove(on)
+            made.append(on)     # the go this stretch carries on, last
+            on["at"] = {}       # where its hands are now isn't known
+        carried = on is not None
+        for x in hands:
+            go = made[-1] if made else None
+            if go is None or not (carried or go["ended"] is None):
+                begin(x)
+                carried = True      # the rest of this stretch is the go just begun, until its hands come back down
+                continue
+            at = {**go["at"], x[2]: x[4]}
+            body = sum(at.values()) / len(at)
+            if body < go["got"] - back:
+                go["ended"] = "down"
+                begin(x)
+                continue
+            go["hands"].append(x)
+            go["at"], go["got"], go["top"], go["ended"] = at, max(go["got"], body), max(go["top"], x[4]), None
+        go = made[-1]
+        go["ended"], go["t1"] = run["ended"], run["t1"]
+        go["feet"] += [f for f in feet if f[0] >= go["hands"][0][0] - 1.0]
+    out = []
+    for go in sorted(made, key=lambda g: g["hands"][0][0]):
+        fell = go["t1"] if go["ended"] == "fell" else None
+        hands, loose = [], set()
+        for x in go["hands"]:
+            if fell is not None and x[1] >= fell - LET_GO and x[1] - x[0] < HELD_SECONDS and hands:
+                loose.add(x[3])
+            else:
+                hands.append(x)
+        loose -= {x[3] for x in hands}
+        first = hands[0]
+        other = next((x for x in hands if x[2] != first[2]), None)
+        moved = next((x[0] for x in hands if x[2] == first[2] and x[3] != first[3]), None)
+        both = other and (moved is None or other[0] <= moved + 1.0) and abs(other[4] - first[4]) <= arm
+        starts = {first[3]} | ({other[3]} if both else set())
+        one = {"t0": float(hands[0][0]), "t1": float(max(go["t1"], hands[-1][1])), "ended": go["ended"], "begin": float(first[4]),
+               "reach": float(max(x[4] for x in hands)), "hands": hands, "feet": go["feet"], "starts": starts, "loose": loose}
+        if len({x[3] for x in hands}) < 2 or one["reach"] - one["begin"] < WENT_M * per_m:
+            continue
+        up = feet_up(one["t0"], one["t1"]) if feet_up else None
+        if up is None or up >= PLANTED_M * per_m:
+            out.append(one)
+    return out
+
+
+# ------------------------------------------------------------------ a climb's start and finish
+def zones(by_video: dict[str, list[dict]], per_m: float) -> dict | None:
+    """Where a climb starts and finishes, along it, from the goes of all its videos.
+
+    It starts where goes of the most of its videos begin (within ZONE_M of each other), and of places as many videos'
+    do, at the lowest: a climb's start is the same whoever climbs it, so one video's go that begins somewhere else
+    began partway, or with holds felt from the ground, and doesn't move it. It finishes at the furthest any go of
+    any of them got: the highest holds found are its only finish holds, and a go that stops short of them (by more
+    than ZONE_M) fell, was cut, or was lost on the way. So one video followed further than the rest, up the slab
+    over a lip, leaves the rest without finish holds: missing, which is better than wrong.
+
+    Args:
+        by_video: each video's goes().
+
+    Returns:
+        {start, finish, videos}, or None with no go: how far along the climb each is, and how many videos had a go.
+    """
+    import numpy as np
+    having = {u: gs for u, gs in by_video.items() if gs}
+    if not having:
+        return None
+    near = ZONE_M * per_m
+    begins = sorted((g["begin"], u) for u, gs in having.items() for g in gs)
+    most, start = 0, begins[0][0]
+    for b, _ in begins:     # lowest first, so of places as many videos begin, the lowest is kept
+        by = {u for x, u in begins if abs(x - b) <= near}
+        if len(by) > most:
+            most, start = len(by), float(np.median([x for x, _ in begins if abs(x - b) <= near]))
+    return {"start": start, "finish": max(g["reach"] for gs in having.values() for g in gs), "videos": len(having)}
+
+
+def began(go: dict, zone: dict, per_m: float) -> bool:
+    """Whether a go began at its climb's start (zones())."""
+    return abs(go["begin"] - zone["start"]) <= ZONE_M * per_m
+
+
+def sent(go: dict, zone: dict, per_m: float) -> bool:
+    """Whether a go began at its climb's start and got to its finish (zones())."""
+    return began(go, zone, per_m) and go["reach"] >= zone["finish"] - ZONE_M * per_m
+
+
+def given(video: dict, found: list[dict], zone: dict | None, per_m: float, level: float = 0.0) -> tuple[list[str], set[int], list[dict]]:
+    """A video's holds' roles, and which are off, by its goes and its climb's start and finish.
+
+    A video with a send shows that go's holds alone (of several, the one with most hand holds; the later of those):
+    the rest of the video is tries, and whatever else was followed. With none it shows the holds of all its goes.
+    A hold is a start hold if a go shown began on it at the climb's start, a finish hold if it's a hand's furthest
+    along on a go shown that got to the climb's finish, and is itself there (of holds within `level` of a hand's
+    furthest, the last held); else a hand hold, or a foot hold if only feet were on it.
+
+    Args:
+        video: its beta.json entry, for its holds.
+        found: goes() of it.
+        zone: zones() of its climb.
+        level: how much nearer than a hand's furthest hold another may be and count as as far.
+
+    Returns:
+        (a role for each hold, in order; the indices of those off; its goes as kept: {t0, t1, ended, sent, shown,
+        begin, reach} with begin and reach in metres along the climb).
+    """
+    holds = video.get("holds") or []
+    near = ZONE_M * per_m
+    sends = [g for g in found if zone and sent(g, zone, per_m)]
+    best = max(sends, key=lambda g: (len({x[3] for x in g["hands"]}), g["t0"]), default=None)
+    shown = [best] if best else found
+    starts, finishes, handed, on = set(), set(), set(), set()
+    for g in shown:
+        handed |= {x[3] for x in g["hands"]}
+        on |= handed | {x[3] for x in g["feet"]}
+        if zone and began(g, zone, per_m):
+            starts |= g["starts"]
+        if zone and g["reach"] >= zone["finish"] - near:
+            for limb in {x[2] for x in g["hands"]}:
+                mine = [x for x in g["hands"] if x[2] == limb]
+                top = max(x[4] for x in mine)
+                last = max((x for x in mine if x[4] >= top - level), key=lambda x: x[1])
+                if last[4] >= zone["finish"] - near:
+                    finishes.add(last[3])
+    finishes -= starts
+    roles = ["start" if k in starts else "finish" if k in finishes else "hand" if k in handed else "foot" for k in range(len(holds))]
+    kept = [{"t0": round(g["t0"], 2), "t1": round(g["t1"], 2), "ended": g["ended"], "sent": any(g is x for x in sends), "shown": any(g is x for x in shown),
+             "begin": round(g["begin"] / per_m, 2), "reach": round(g["reach"] / per_m, 2)} for g in found]
+    return roles, set(range(len(holds))) - on, kept
+
+
+# ------------------------------------------------------------------ a climb's videos together
+def climb(videos: list[dict], poses: dict[str, list], cams: dict[str, dict], per_m: float, line=None, far: float | None = None,
+          level: float = 0.0) -> dict | None:
+    """Every video of a climb's goes, the climb's start and finish from them, and each video's holds by that.
+
+    How far along the climb a hold is is by the climb's line, if the videos' hands go forward along it (forward(),
+    FORWARD); else by how high it is (Along.up()), if they go forward up that; else there's no telling, and nothing
+    is said of the climb. A line can be where no climb is, or the wrong way round, and a climb can go sideways.
+
+    Args:
+        videos: the climb's videos' beta.json entries (url, holds, centre, tracks).
+        poses: beta_poses.json's, by url; a video not in it is taken as followed() takes one without.
+        cams: the mesh's placed frames' cameras.json entries, by name.
+        per_m: the mesh's units a metre.
+        line: the climb's line's points (n x 3), if it has one to go by.
+        far: with a line, how far from it a hold can be and be the climb's (betalines.reach()).
+        level: as given().
+
+    Returns:
+        {zone: zones(), by: "line" or "height", forward, videos: {url: {roles: [role for each hold], off: [hold
+        indices], goes: [as given() keeps them]}}}, or None where there's no telling how far along anything is.
+    """
+    seen = {v["url"]: followed(v, poses.get(v["url"]), cams, per_m) for v in videos}
+    at_rock(list(seen.values()))
+    parts = {u: held(v, seen[u], stretches(seen[u], per_m)) for v in videos for u in [v["url"]]}
+    ways = []       # what to measure along, best first: (name, Along, each video's holds near it or None)
+    if line is not None and len(line) >= 2:
+        along = Along(line)
+        ways.append(("line", along, {v["url"]: [along.near(h["p"], far) for h in v.get("holds") or []] if far else None for v in videos}))
+    hands = [v["holds"][x[3]]["p"] for v in videos for _, hs, _ in parts[v["url"]] for x in hs]
+    if Along.up(hands) is not None:
+        ways.append(("height", Along.up(hands), {v["url"]: None for v in videos}))
+    for name, along, near in ways:
+        where = {v["url"]: [along.at(h["p"]) for h in v.get("holds") or []] for v in videos}
+        kept = {u: [(run, [x for x in hs if near[u] is None or near[u][x[3]]], fs) for run, hs, fs in parts[u]] for u in parts}
+        went = forward([kept[v["url"]] for v in videos], [where[v["url"]] for v in videos])
+        if went < FORWARD:
+            continue
+        places = {v["url"]: [h["p"] for h in v.get("holds") or []] for v in videos}
+        found = {u: goes(parts[u], where[u], places[u], per_m, near[u], lambda t0, t1, u=u: feet_went(seen[u], along, t0, t1)) for u in parts}
+        zone = zones(found, per_m)
+        out = {}
+        for v in videos:
+            roles, off, told = given(v, found[v["url"]], zone, per_m, level)
+            out[v["url"]] = {"roles": roles, "off": sorted(off), "goes": told}
+        return {"zone": zone and {"start": round(zone["start"] / per_m, 2), "finish": round(zone["finish"] / per_m, 2), "videos": zone["videos"]},
+                "by": name, "forward": round(went, 2), "videos": out}
+    return None

@@ -15722,6 +15722,11 @@ class Handler(BaseHTTPRequestHandler):
                 found = beta_mod.frames_seen(MESHES / m[1], m[2]) if (MESHES / m[1]).is_dir() else None
                 if found is None:
                     return self.send_json({"error": "not found"}, 404)
+                # its holds as they're shown (their roles, and which are off), and its goes at its climb (betagoes.py)
+                shown = next((v for v in (beta_shown(m[1], beta_mod.load(MESHES / m[1]), want=False) or {}).get("videos") or []
+                              if v.get("tag") == m[2]), None)
+                if shown:
+                    found.update(holds=shown.get("holds") or [], attempts=shown.get("attempts"))
                 vid = youtube_mod.video_id(found.get("url") or "")
                 away = _away(video_ids=[vid]) if vid and not beta_video_file(m[1], m[2]) else []
                 wanted = away and q("SELECT wanted FROM offloads WHERE path=?", away[0]["path"], one=True)
