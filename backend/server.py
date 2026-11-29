@@ -10439,10 +10439,13 @@ def beta_again_step() -> dict:
 
 
 def again_worker() -> None:
-    """A thread: beta_again_step(), every half minute (it does nothing more often than AGAIN_EVERY)."""
+    """A thread: beta_again_step(), every half minute (it does nothing more often than AGAIN_EVERY); and beta workers
+    started up to beta_slots() (_beta_spawn()), which the first of them otherwise only does between its own jobs, so
+    that raising beta.parallel, or a machine joining, had to wait out a job of up to half an hour (Nov 29, 2026)."""
     while True:
         time.sleep(30)
         try:
+            _beta_spawn()
             beta_again_step()
         except Exception as e:  # noqa: BLE001 - next time
             print(f"error: looking at videos again: {type(e).__name__}: {e}", flush=True)
