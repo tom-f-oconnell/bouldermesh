@@ -181,7 +181,8 @@
       <input type="number" id="beta-minutes" min="1" max="600" step="1"></div></div>
     <div class="note">A video's first 150 s are looked at frame by frame, and the rest wherever someone is on the rock; where
       nobody is (talk, other boulders, a rest between tries) it's dozed through, one frame every 2 s. So a send late in
-      a long video is found, at little cost for one that's mostly talk. A long video with someone on the rock throughout
+      a long video is found, at little cost for one that's mostly talk. One longer than this is looked through to its
+      end, where its send is, not from its start. A long video with someone on the rock throughout
       costs the most: about 1.4 s a frame on 4 cores, so up to 85 minutes for 30 minutes of it. It was 5 minutes
       before Nov 29, stopping once nobody had been on the rock for 30 s.</div>
     <label class="choice"><input type="checkbox" id="skyline-auto"> Work out which way each mesh faces from the skyline in its photos, where distant mountains show

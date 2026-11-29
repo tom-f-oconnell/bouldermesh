@@ -56,7 +56,8 @@ COLORS = {"start": (60, 210, 25), "hand": (255, 107, 47), "finish": (42, 42, 255
 FPS = 2.0               # frames a second looked at
 MAX_SECONDS = 1800      # of each video, at most, unless told (the admin page's beta.minutes): a send can come late in a long one
 LOOKED_BEFORE = 300     # what that was before it could be told: a video's entry with no "seconds" was looked at for this, at most
-BEFORE_PLACED = 10      # where a video is looked at from its placed frames on (begin_at()): this long before the earliest
+BEFORE_PLACED = 10      # where a video is looked at from its placed frames on (begin_at()): this long before the earliest,
+AFTER_PLACED = 120      # and where to this long after the latest, as the rock goes on showing between the frames taken of it
 LEAST_SECONDS = 150     # its first seconds are all looked at. Past them, once nobody has been placed on the rock for
 IDLE_SECONDS = 30       # this long (or ever), it's dozed through (dozes()): talk, other rock, the way down, the next try's rest.
 DOZE_SECONDS = 2.0      # Dozing, one frame this often is looked at: with someone placed on the rock in it, it's looked at closely again
@@ -803,15 +804,31 @@ def chosen(frames: list[list[dict]], score: dict[int, float]) -> list[dict | Non
 
 
 # ------------------------------------------------------------------ one video
-def begin_at(times, seconds: float = MAX_SECONDS) -> float:
-    """Where in a video to start looking, in seconds, from the times of its frames placed in the mesh (None for those
-    taken before times were kept): its start, as ever, unless some of them are past the first `seconds` of it, which
-    are what's looked through (a moment linked far into a long video, a film that comes to the rock late); then
-    BEFORE_PLACED before the earliest."""
+def begin_at(times, seconds: float = MAX_SECONDS, long: float | None = None) -> float:
+    """Where in a video to start looking, in seconds: `seconds` of it are looked through from there.
+
+    A video no longer than that is looked through from its start. Else it's by where the rock shows in it: the times
+    of its frames placed in the mesh (None for those taken before times were kept), from BEFORE_PLACED before the
+    earliest to AFTER_PLACED after the latest. If that's within its first `seconds`, from its start, as ever; if it
+    fits in `seconds`, from where it begins (a moment linked far into a long video, a film that comes to the rock
+    late); and if it's more than can be looked through, its end is what is: a video's send comes after its tries,
+    late in it, and what's left out is the earlier of them. With no times to go by, a video known to be longer is
+    looked through to its end, for the same reason.
+
+    Args:
+        times: when in the video each of its frames placed in the mesh was taken, or None.
+        seconds: how much of it is looked through.
+        long: how long the video is, if that's known.
+    """
     ts = [t for t in times if isinstance(t, (int, float))]
-    if not ts or max(ts) <= seconds:
+    if long is not None and long <= seconds:
         return 0.0
-    return max(0.0, min(ts) - BEFORE_PLACED)
+    if not ts:
+        return max(0.0, long - seconds) if long else 0.0
+    lo, hi = min(ts) - BEFORE_PLACED, max(ts) + AFTER_PLACED
+    if hi <= seconds:
+        return 0.0
+    return max(0.0, lo if hi - lo <= seconds else hi - seconds)
 
 
 def video_of(url: str, tmp: Path) -> Path:
@@ -950,7 +967,8 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
     """The holds a video's climber used on a mesh.
 
     The video is looked through from begin for up to `seconds`. Its first LEAST_SECONDS are looked at frame by frame,
-    as is the rest while someone is placed on the rock. Once nobody has been for IDLE_SECONDS it's dozed through
+    as is the rest while someone is placed on the rock (all of them in view: not a head talking in front of it). Once
+    nobody has been for IDLE_SECONDS it's dozed through
     (dozes()): one frame every DOZE_SECONDS is looked at, first for whether it shows the rock at all (a match with a
     placed frame, which is quick), then for people. With someone placed on the rock again it's looked at closely
     from the frames passed over since the last one looked at, so that what a go began on isn't missed.
@@ -975,6 +993,7 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
     """
     import cv2
     import numpy as np
+    import betagoes
     from climbs.common import jobctl
     seconds = float(seconds or MAX_SECONDS)
     video = video_of(url, tmp)
@@ -1001,7 +1020,10 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
         if here:
             name, H = matcher.match(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), [one["box"] for one in here])
             if name is not None:
-                on_rock = t if on_rock is None else max(on_rock, t)
+                # someone all in view, that is: a head talking in front of the boulder isn't on it (nor are their
+                # holds anyone's, later: betagoes.CLOSE), and talk goes on for minutes
+                if any((betagoes.body_px(one["kp"], one["sc"]) or float("inf")) <= betagoes.CLOSE * im.shape[0] for one in here):
+                    on_rock = t if on_rock is None else max(on_rock, t)
                 if name not in views:
                     views[name] = mesh.view(placed[name], sizes[name])
             for one in here:
@@ -1313,7 +1335,8 @@ def find(mesh_dir: Path, photos: Path, log: Log, report: Callable[[str, dict], N
                 report(record["progress"], record["at"])
         progress("downloading")
         try:
-            entry["begin"] = begin_at((v.get("times") or {}).values(), seconds or MAX_SECONDS)
+            here = youtube.cached(url)     # how long it is says where one too long to look through is looked at from
+            entry["begin"] = begin_at((v.get("times") or {}).values(), seconds or MAX_SECONDS, video_seconds(here) if here else None)
             result = analyse_video(url, v["frames"], photos, mesh, tracker, mesh_dir / "beta_tmp", log, progress, begin=entry["begin"],
                                    seconds=seconds)
             poses[url] = result.pop("poses")

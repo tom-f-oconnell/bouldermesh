@@ -2056,6 +2056,40 @@ celebration, talk and the drive home: dozed through, at a frame every 2 s.
 Videos found before aren't looked at further by themselves. Of the 1,651, 128 ran to the 300 s and 70 were left
 early for nobody being on the rock.
 
+**Where the send is in a long video** (looked at by eye, Nov 29: a frame every 3 to 12 s of ten videos of 300 s
+or more from the cache, most of them films of hard climbs).
+
+| video | length | the send | ends | before it | after it |
+|---|---|---|---|---|---|
+| Ondra, Soudain Seul | 1,119 s | 904 to 973 s | 87% in | tries, gym, interviews | interview, credits |
+| Pelorson, Soudain Seul | 1,078 s | 892 to 960 s | 89% | tries, interviews | interview |
+| Footprints | 700 s | 120 to 441 s | 63% | titles | the summit, scenery, the way down |
+| Hoyt, The Process | 694 s | 284 to 410 s | 59% | tries | celebration, talk, the drive home |
+| The Dark Side | 586 s | 387 to 448 s | 76% | tries over seasons | on top; credits with tries in them |
+| Finger Fetish | 533 s | 214 to 275 s | 52% | talk | talk |
+| Woods, The Process (uncut) | 370 s | 6 to 350 s | 95% | nothing | nothing |
+| Story of Three Worlds | 337 s | 156 to 304 s | 90% | others on its parts | clips, credits |
+| Galla, The Process | 311 s | 134 to 261 s | 84% | tries | titles |
+| Coudert, Soudain Seul | 300 s | 192 to 258 s | 86% | tries (64% of it) | on top, packing up |
+
+- The send is never in the first half, and ends a median 85% of the way through: in the last quarter for 7 of 10.
+- It isn't at the very end (but in the uncut one): 5% to 48% of the video comes after it, with nobody climbing.
+- It's the last go in the video in 9 of 10. The tenth runs tries under its credits.
+
+What's done with that:
+
+- *Of several sends in a video, the last is the one shown* (`betagoes.given()`): it was the one with most holds.
+  11 of 1,418 videos have two or more, and for 7 the one shown changes.
+- *A video too long to look through is looked through to its end* (`beta.begin_at()`): the last of where the rock
+  shows in it, by its placed frames, or of the video with none to go by. It was its first 300 s.
+- *A head talking in front of the boulder doesn't keep it awake* (`analyse_video()`): only someone all in view,
+  placed on the rock, does. Talk before and after a send, with the rock behind, is minutes long (Finger Fetish:
+  four of them), and a close-up's holds are nobody's anyway (`betagoes.CLOSE`).
+
+Not done: looking from the end back and stopping at the send, which would spare the tries before it (most of what
+the pose model looks at in these). A send can't be told while one video is looked at alone: it's by the climb's
+start and finish, from all its videos.
+
 **Finishes are missing rather than wrong.** The furthest any go got is the climb's only finish, so one video
 followed further up a slab leaves the rest without (High Plains Drifter: 4 videos top out, within 1.8 m of
 each other, and the one followed furthest has the finish holds). The middle of those near the top was tried,

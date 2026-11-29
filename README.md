@@ -516,8 +516,9 @@ of its frame with its tracks and holds drawn on it. Where its climber went is dr
 (below), not as a line for each hand and foot. It looks through up to 30 minutes of each video (*Minutes of each
 video beta looks through*, on the admin page): its first 150 s frame by frame, and the rest wherever someone is on
 the rock. Where nobody is (talk, other boulders, a rest between tries) it dozes, looking at one frame every 2 s,
-so a send late in a long video is found without going over all that comes before it. Expect a few minutes per
-video on a CPU, and up to 85 for half an hour of video with someone on the rock throughout. Meshes built before Nov 3 didn't keep their cameras' lenses, and those before Nov 1
+so a send late in a long video is found without going over all that comes before it. A video longer than that
+is looked through to its end, where its send is, not from its start. Expect a few minutes per video on a CPU, and
+up to 85 for half an hour of video with someone on the rock throughout. Meshes built before Nov 3 didn't keep their cameras' lenses, and those before Nov 1
 where their photos were placed, so they need rebuilding first. Each new mesh with video frames placed in it
 has its beta found straight after, while its videos are still kept (*Find beta in each new mesh* on the
 admin page's *Areas*); on machines that connect here, meshing comes first, then beta and size.

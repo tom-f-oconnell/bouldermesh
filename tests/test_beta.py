@@ -338,7 +338,12 @@ with tempfile.TemporaryDirectory() as td:
 assert beta.begin_at([]) == 0.0 and beta.begin_at([None, None]) == 0.0, "frames from before their times were kept"
 assert beta.begin_at([12.0, 140.5, 299.0]) == 0.0, "all within what was always looked at"
 assert beta.begin_at([2895.0, 2950.0, None]) == 2885.0 and beta.begin_at([4.0, 900.0]) == 0.0, "900 s in is within what's looked through"
-assert beta.begin_at([400.0, 900.0], 300) == 390.0, "told to look through 5 min: from its placed frames"
+# where the rock shows is more than can be looked through: its end is what is (a send comes after the tries)
+assert beta.begin_at([400.0, 900.0], 300) == 900.0 + beta.AFTER_PLACED - 300, "told to look through 5 min: the last of where the rock shows"
+assert beta.begin_at([400.0, 500.0], 300) == 390.0, "it fits: from where the rock first shows"
+assert beta.begin_at([2895.0, 2950.0], long=1700.0) == 0.0 and beta.begin_at([], long=1700.0) == 0.0, "no longer than what's looked through: all of it"
+assert beta.begin_at([], long=4000.0) == 2200.0 and beta.begin_at([None], 600, 4000.0) == 3400.0, "nothing says where the rock shows: its end"
+assert beta.begin_at([100.0, 900.0], long=4000.0) == 0.0, "the rock shows early in a long video: from its start"
 assert beta.dozes(40.0, None) is False and beta.dozes(160.0, 100.0) is True
 print("where a video is looked at from OK")
 
@@ -388,8 +393,9 @@ assert beta.chosen([[], seq[0]], {}) [0] is None
 print("who the climber is OK")
 
 # --- a long video gone through: 15 minutes, with a try in its first 20 s, the rock in view with nobody on it to 200 s,
-# talk elsewhere, and the send from 399.25 s. Its first 150 s are looked at frame by frame, the rest dozed through but
-# where someone is on the rock, and the send is found from the hold it began on -------------------------------------
+# talk elsewhere, the send from 399.25 s, and a minute of a head talking in front of the rock from 500 s. Its first
+# 150 s are looked at frame by frame, the rest dozed through but where someone is on the rock (all of them in view),
+# and the send is found from the hold it began on -------------------------------------------------------------
 try:
     import cv2
 except ImportError:
@@ -404,6 +410,8 @@ if cv2 is not None:
             return True, int(t / 2.5)
         if SEND <= t < SEND + 32:
             return True, int((t - SEND) / 4)
+        if 500 <= t < 560:
+            return True, "head"
         return t < 200 or 395 <= t < 440, None
 
     def fake_frames(video, tmp, begin=0.0, seconds=beta.MAX_SECONDS):
@@ -411,8 +419,8 @@ if cv2 is not None:
         for i in range(int(min(seconds, 900 - begin) * beta.FPS)):
             t = begin + (i + 0.5) / beta.FPS
             rock, step = scene(t)
-            im = np.zeros((32, 32, 3), np.uint8)
-            im[:, :, 0], im[:, :, 1] = 200 if step is not None else 0, 0 if step is None else 20 * (step + 1)
+            im = np.zeros((480, 8, 3), np.uint8)     # as high as the frame the stand-in's people are in
+            im[:, :, 0], im[:, :, 1] = 200 if step is not None else 0, 0 if step is None else 250 if step == "head" else 20 * (step + 1)
             im[:, :, 2] = 255 if rock else 0      # bright enough for the stand-in matcher, which is given it in grey
             cv2.imwrite(str(tmp / f"f{i:05d}.png"), im)
             yield t, tmp / f"f{i:05d}.png"
@@ -434,6 +442,10 @@ if cv2 is not None:
             self.looks += 1
             if im[:, :, 0].mean() < 150:
                 return np.zeros((0, 26, 2)), np.zeros((0, 26))
+            if im[:, :, 1].mean() > 240:       # a head and shoulders, hands waving: their arms alone a third of the frame long
+                kp = np.array([[320.0, 300.0]] * 26)
+                kp[[7, 9]], kp[[8, 10]] = ([150.0, 380.0], [150.0, 220.0]), ([490.0, 380.0], [490.0, 220.0])
+                return np.array([kp]), np.ones((1, 26))
             k = int(round(im[:, :, 1].mean() / 20)) - 1
             at = lambda x, y: beta.project(cam, (640, 480), [x, y, 0.0])  # noqa: E731
             kp = np.array([at(0.4, 0.1 + 0.1 * k)] * 26)
@@ -454,6 +466,7 @@ if cv2 is not None:
             assert got["climbers"] == 2 and len(got["holds"]) >= 8 and any(h["role"] == "finish" for h in got["holds"])
             assert 300 < got["posed"] < 560 and got["posed"] == eye.looks, f"the first 150 s, the send, and a frame every 2 s while the rock showed: {got['posed']}"
             assert [[round(a), round(b)] for a, b in got["dozed"]] == [[150, 398], [461, 900]], got["dozed"]
+            assert not any(c["t0"] >= 461 for h in got["holds"] for c in h["contacts"]), "the talking head's hands aren't on holds: it's dozed through"
             assert eye.resets > 20, "it looks for people afresh each time it looks up from dozing"
             assert not list((pathlib.Path(td) / "tmp").glob("*")) and any("dozed through" in line for line in said)
             # told to look through 5 minutes, as before it could be told: the send isn't in them, and it says it stopped

@@ -11089,7 +11089,7 @@ def remote_beta(mid: str, pid: str, log) -> None:
             src = youtube_mod.cached(url)
             dst = stage / f"{youtube_mod.video_id(url) or src.stem}{src.suffix}"
             try:
-                if beta_mod.begin_at((found[url].get("times") or {}).values(), seconds) > 0:
+                if beta_mod.begin_at((found[url].get("times") or {}).values(), seconds, beta_mod.video_seconds(src)) > 0:
                     raise ValueError("looked at from further in: sent whole")
                 # a moment more than it looks through, so that it can tell (and say) that the video goes on past that
                 jobctl.run(["ffmpeg", "-loglevel", "error", "-y", "-t", f"{seconds + 2:g}", "-i", str(src), "-an", "-c", "copy",

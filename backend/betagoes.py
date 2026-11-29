@@ -57,7 +57,7 @@ FEET_ON = 0.1           # frames they're found in (where they're found in FEET_S
 FEET_SEEN = 0.3         # Hands that go up over feet that stay put, or that are on ground the mesh hasn't, are a spotter's
 FORWARD = 0.4           # what "how far along a climb" is measured by: its videos' hands go on along it this much more than back
 ZONE_M = 0.75           # goes that begin (or get) within this of each other along the climb begin (get to) the same place
-VERSION = 1             # raised when any of this would come out differently: every mesh's holds are told again (betalines.key())
+VERSION = 2             # raised when any of this would come out differently: every mesh's holds are told again (betalines.key())
 
 
 class Along:
@@ -551,8 +551,10 @@ def sent(go: dict, zone: dict, per_m: float) -> bool:
 def given(video: dict, found: list[dict], zone: dict | None, per_m: float, level: float = 0.0) -> tuple[list[str], set[int], list[dict]]:
     """A video's holds' roles, and which are off, by its goes and its climb's start and finish.
 
-    A video with a send shows that go's holds alone (of several, the one with most hand holds; the later of those):
-    the rest of the video is tries, and whatever else was followed. With none it shows the holds of all its goes.
+    A video with a send shows that go's holds alone: the rest of the video is tries, and whatever else was followed.
+    Of several, the last is the one: a video's send comes after its tries, and an earlier go that looks like one is
+    more likely made of two tries, the second carried on from where the first got to. With none it shows the holds
+    of all its goes.
     A hold is a start hold if a go shown began on it at the climb's start, a finish hold if it's a hand's furthest
     along on a go shown that got to the climb's finish, and is itself there (of holds within `level` of a hand's
     furthest, the last held); else a hand hold, or a foot hold if only feet were on it.
@@ -570,7 +572,7 @@ def given(video: dict, found: list[dict], zone: dict | None, per_m: float, level
     holds = video.get("holds") or []
     near = ZONE_M * per_m
     sends = [g for g in found if zone and sent(g, zone, per_m)]
-    best = max(sends, key=lambda g: (len({x[3] for x in g["hands"]}), g["t0"]), default=None)
+    best = max(sends, key=lambda g: g["t0"], default=None)
     shown = [best] if best else found
     starts, finishes, handed, on = set(), set(), set(), set()
     for g in shown:
