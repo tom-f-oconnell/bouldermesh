@@ -2367,7 +2367,7 @@ function iphoneLine(o){
 function renderOrientation(m){
   const el = $('#orient');
   if (downArrows) { scene.remove(downArrows); downArrows = null; }
-  showPerson();      // beside the mesh just shown, or once its size is found
+  showPerson();      // once its size is found, or gone with the mesh before (its beta, startLines(), places them)
   if (!m || !current) { el.style.display = 'none'; return; }
   const o = m.orientation;
   el.style.display = 'block';
@@ -2523,7 +2523,7 @@ function personLabel(){
   label.position.y = 1.07; label.scale.set(.48, .09, 1);
   return label;
 }
-// Where they stand: beside the rock, across the view it's first shown from, as near it as leaves them clear of all of it (an
+// Where they stand on a mesh with no beta: beside the rock, across the view it's first shown from, as near it as leaves them clear of all of it (an
 // overhang could hide them), on the mesh's own ground where it reaches there, else level with the rock's foot. h: their height, in view units.
 function personSpot(obj, h){
   obj.updateMatrixWorld(true);
@@ -2573,26 +2573,87 @@ function fitPerson(){
   for (let i = 0; i < 24 && !seen(); i++) camera.position.sub(controls.target).multiplyScalar(1.06).add(controls.target);
   controls.update(); framedAt = camera.position.clone();
 }
+// The beta on the mesh in view that the person stands at: {mid, p, n}, its points and which way the rock faces at each,
+// in the mesh's own units (n null for holds with no line), or p null for none. Null until it's known: they wait for it.
+let personBeta = null;
+// From its climbs' lines, the one it was opened for or else the longest; failing any, the holds of one set of its beta
+async function findPersonBeta(id, lines){
+  const line = lines.find(l => l.climb === viewedClimb && l.p.length > 1) || lines.filter(l => l.p.length > 1).sort((a, b) => b.p.length - a.p.length)[0];
+  let found = { mid: id, p: line?.p || null, n: line?.n || null };
+  if (!line && hasBeta(meshesById[id])) try {
+    const b = await api(`/api/meshes/${id}/beta`);
+    const held = [...b.sets || [], ...b.found?.videos || []].filter(x => x.holds?.length).sort((a, b) => b.holds.length - a.holds.length)[0];
+    if (held) found.p = held.holds.map(x => x.p);
+  } catch { /* beside the rock, then */ }
+  if (shownMesh !== id || (personBeta?.mid === id && JSON.stringify(personBeta) === JSON.stringify(found))) return;
+  personBeta = found;
+  showPerson();
+}
+// Where they stand for the beta: out from the rock in front of where it starts, the way the rock there faces, a little
+// clear of everything above their shins; {at, out}, or null if which way that is can't be told (a roof, say)
+function betaSpot(obj, h){
+  const node = meshNode();
+  if (!node || !personBeta?.p) return null;
+  node.updateWorldMatrix(true, false);
+  const turn = new THREE.Matrix3().getNormalMatrix(node.matrixWorld), v = new THREE.Vector3(), w = new THREE.Vector3();
+  const on = personBeta.p.map(p => new THREE.Vector3(...p).applyMatrix4(node.matrixWorld)), low = on.reduce((a, p) => Math.min(a, p.y), Infinity);
+  // the part of it within reach from the ground, or what's lowest of it
+  const start = on.map((p, i) => [p, i]).filter(([p]) => p.y <= low + 1.2 * h), mid = new THREE.Vector3(), out = new THREE.Vector3(), pts = [];
+  for (const [p] of start) mid.addScaledVector(p, 1 / start.length);
+  obj.updateMatrixWorld(true);
+  obj.traverse(o => {
+    if (!o.userData.model || !o.geometry?.attributes.position) return;
+    const { position: p, normal } = o.geometry.attributes, idx = o.geometry.index?.array, n = idx ? idx.length : p.count, own = new THREE.Matrix3().getNormalMatrix(o.matrixWorld);
+    for (let i = 0, step = Math.max(1, Math.floor(n / 200000)); i < n; i += step) {
+      const k = idx ? idx[i] : i;
+      v.fromBufferAttribute(p, k).applyMatrix4(o.matrixWorld);
+      pts.push([v.x, v.y, v.z]);
+      if (!personBeta.n && normal && start.some(([q]) => q.distanceToSquared(v) < (.2 * h) ** 2)) out.add(w.fromBufferAttribute(normal, k).applyMatrix3(own).normalize());
+    }
+  });
+  if (personBeta.n) for (const [, i] of start) out.add(w.set(...personBeta.n[i]).applyMatrix3(turn).normalize());
+  const whole = out.length();
+  out.y = 0;
+  if (!(out.length() > .1 * whole)) return null;
+  out.normalize();
+  const ys = pts.map(p => p[1]).sort((a, b) => a - b), foot = ys[Math.floor(.02 * (ys.length - 1))];
+  // how far out a point is in front of the start, and how far to the side
+  const ahead = p => (p[0] - mid.x) * out.x + (p[2] - mid.z) * out.z, aside = p => Math.abs((p[0] - mid.x) * out.z - (p[2] - mid.z) * out.x);
+  const strip = pts.filter(p => aside(p) < .4 * h && ahead(p) > -h), under = Math.max(foot + .4 * h, low);     // what's lower can be ground
+  const rock = strip.filter(p => p[1] > under && ahead(p) < 2.5 * h).map(ahead).sort((a, b) => a - b);
+  // as far as it goes on from the start: what's past a gap they fit in (a tree, say) isn't the rock they stand at
+  let edge = 0;
+  for (const d of rock) if (d > edge) { if (d - edge > .75 * h) break; edge = d; }
+  const reach = strip.reduce((m, p) => Math.max(m, ahead(p)), edge);
+  for (let off = edge + .45 * h; ; off += .1 * h) {
+    const at = mid.clone().addScaledVector(out, off), near = strip.filter(p => Math.hypot(p[0] - at.x, p[2] - at.z) < .3 * h);
+    const floor = near.filter(p => p[1] < under && Math.hypot(p[0] - at.x, p[2] - at.z) < .15 * h).map(p => p[1]).sort((a, b) => a - b);
+    at.y = floor.length ? floor[floor.length >> 1] : foot;
+    if (!near.some(p => p[1] > at.y + .25 * h && p[1] < at.y + 1.1 * h) || off > reach + .4 * h) return { at, out };
+  }
+}
 function showPerson(){
   document.querySelectorAll('#personmode button').forEach(b => b.classList.toggle('on', (b.dataset.person === '1') === personAlways));
   const mpu = current && shownMesh && current.userData.meshId === shownMesh ? meshesById[shownMesh]?.scale?.metres_per_unit : null;
   const want = !!mpu && !thumbMode && !cmp && (personAlways || !quiet);
-  if (person && (!want || person.obj !== current || person.mpu !== mpu)) {
+  if (person && (!want || person.obj !== current || person.mpu !== mpu || person.beta !== personBeta)) {
     scene.remove(person.group);
     person.group.traverse(o => { if (o.material && o.material !== personShape.material) { if (o.isSprite) o.material.map.dispose(); o.material.dispose(); } });
     person = null;
   }
   woke();
-  if (!want || person) return;
+  if (!want || person || personBeta?.mid !== shownMesh) return;     // waiting for its beta
   personShape ||= { geometry: personGeometry(), material: new THREE.MeshStandardMaterial({ color: 0x8fa3c4, roughness: .8 }) };
   const h = PERSON_M / mpu * current.scale.x, group = new THREE.Group();
   const shade = new THREE.Mesh(new THREE.PlaneGeometry(.5, .5), contact.material.clone());
   shade.rotation.x = -Math.PI / 2; shade.position.y = .003;
   group.add(new THREE.Mesh(personShape.geometry, personShape.material), shade, personLabel());
-  group.scale.setScalar(h); group.position.copy(personSpot(current, h));
-  group.rotation.y = Math.atan2(2.2, 2.6);     // facing frameMain()'s view
+  group.scale.setScalar(h);
+  const spot = betaSpot(current, h);
+  group.position.copy(spot ? spot.at : personSpot(current, h));
+  group.rotation.y = spot ? Math.atan2(-spot.out.x, -spot.out.z) : Math.atan2(2.2, 2.6);     // facing the rock, or frameMain()'s view
   scene.add(group);
-  person = { group, obj: current, mpu };
+  person = { group, obj: current, mpu, beta: personBeta };
   fitPerson();
 }
 document.querySelectorAll('#personmode button').forEach(b => b.onclick = () => {
@@ -6798,18 +6859,21 @@ function placeLineLabels(){
 function startLines(id){
   clearLines(); clearTimeout(lineState?.timer);
   lineState = null; showLinesButton();
+  personBeta = null;
   stopLineDraw();
   const m = meshesById[id];     // any mesh of a climb may have a line drawn by hand, beta or none
-  if (!id || thumbMode || !(m?.climbs?.length || m?.boulder_climbs?.length)) return;
+  if (!id || thumbMode) return;
+  if (!(m?.climbs?.length || m?.boulder_climbs?.length)) return void findPersonBeta(id, []);
   const st = lineState = { mid: id, lines: [], of: [], climbs: 0, labels: [], pick: null, tries: 0 };
   st.ask = async () => {
     let r;
-    try { r = await api(`/api/meshes/${id}/lines`); } catch { return; }      // none shown: nothing to say
+    try { r = await api(`/api/meshes/${id}/lines`); } catch { if (lineState === st) findPersonBeta(id, []); return; }      // none shown: nothing to say
     if (lineState !== st) return;
     const same = JSON.stringify(r.lines) === JSON.stringify(st.lines);
     Object.assign(st, { lines: r.lines || [], of: r.of || [], climbs: r.climbs || 0, fails: r.astray_fails });
     if (!same || !st.group) drawLines();
     if (!same && betaState?.mid === id) renderBetaVids();      // its climbs' rows say whether each has a line
+    findPersonBeta(id, st.lines);
     if (r.pending && ++st.tries <= 5) st.timer = setTimeout(st.ask, LINE_RETRY_MS);
   };
   st.ask();
