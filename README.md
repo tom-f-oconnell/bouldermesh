@@ -1542,9 +1542,9 @@ all of it, as the token does. Neither reaches this admin page without the server
 
 **Editing beta from videos:** an editor can rename a video's entry in the lists (✎; to its climber's name, say) and
 hide it (from visitors, and from its climb's line), in the list over the view or the Beta tab. *Holds* there (*Edit
-holds* in the tab) lets them change a hold's role, leave a hold out, or keep one that was set aside. These are kept
-apart from what was found (`beta_edits.json`), so finding beta again keeps them. Only editors see the box to show
-holds set aside.
+holds* in the tab) lets them change a hold's role, leave a hold out, or keep one that was set aside. Tapping a hold's
+ring on the rock picks out its row, and tapping its row its ring. These are kept apart from what was found
+(`beta_edits.json`), so finding beta again keeps them. Only editors see the box to show holds set aside.
 
 **Changes** (People): who changed what, newest first. Each change to a mesh's cleanup, its facing, a set of beta, a
 video's beta as found, a line drawn by hand, a climb's or a mesh's name or place, which version of a mesh is current, and each approval, is

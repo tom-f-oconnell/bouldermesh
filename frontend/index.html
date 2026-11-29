@@ -340,7 +340,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #vbetavids .bv .vholds[aria-pressed=true]{background:var(--acc);color:var(--bg)}
   #vbetavids:has(.vholdlist){max-height:60%} #vbetavids .vholdlist{max-height:none;margin:2px 0 6px 22px}
   @media (max-width:560px){ #vbetavids .bv:has(.vrename){flex-wrap:wrap} #vbetavids .bv:has(.vrename)::after{content:'';flex-basis:100%;order:1}
-    #vbetavids .bv :is(.dbg,.vrename,.vhide,.vholds){order:2} #vbetavids:has(.vholdlist){max-height:45%} }     /* the editors' buttons under its name */
+    #vbetavids .bv :is(.dbg,.vrename,.vhide,.vholds){order:2} #vbetavids:has(.vholdlist){max-height:34%} }     /* the editors' buttons under its name */
   /* the owner's look at one video's beta beside the video (openBetaDebug()) */
   #vbetadbg{position:absolute;top:12px;right:12px;z-index:4;width:min(460px,42%);max-height:calc(100% - 24px);overflow:auto;box-sizing:border-box;
     background:var(--overlay);border:1px solid var(--line);border-radius:6px;padding:8px;font-size:12px} #vbetadbg[hidden]{display:none}
@@ -5891,10 +5891,30 @@ function renameVideo(mid, v){
 const HOLDS_TITLE = "Change its holds' roles, leave holds out, or keep ones set aside";
 function editHolds(b, tag){
   b.editVid = b.editVid === tag ? null : tag;
+  b.editSel = null;
   if (b.editVid) b.shown.add(tag);
   drawBeta(); renderBetaPanel();
 }
-const holdListHtml = v => `<div class="bholds vholdlist">${(v.holds || []).map((h, i) => `<div class="row bhold" data-hold="${h.id}">
+// the hold picked out of the video being edited (again: none), by its row or its ring: both stand out
+function pickHold(b, id){
+  b.editSel = b.editSel === id ? null : id;
+  drawBeta(); renderBetaPanel();
+}
+// Its ring nearest a click, within a fingertip on screen and not behind the rock: others' rings can lie over it
+const TAP_PX = 22;
+function editHoldAt(b, ev){
+  const r = renderer.domElement.getBoundingClientRect(), rock = surfaceUnder(ev), scale = b.node.getWorldScale(new THREE.Vector3()).x;
+  let best = null, least = TAP_PX;
+  for (const o of b.rings || []) {
+    if (!o.visible || !o.userData.hold?.startsWith(b.editVid + '/')) continue;
+    const at = b.node.localToWorld(o.userData.at.clone()), far = at.distanceTo(camera.position), q = at.project(camera);
+    if (q.z > 1 || rock && far > rock.distance + o.userData.lift * scale) continue;
+    const px = Math.hypot((q.x + 1) / 2 * r.width - (ev.clientX - r.left), (1 - q.y) / 2 * r.height - (ev.clientY - r.top));
+    if (px < least) { least = px; best = o.userData.hold.split('/')[1]; }
+  }
+  return best;
+}
+const holdListHtml = v => `<div class="bholds vholdlist">${(v.holds || []).map((h, i) => `<div class="row bhold${betaState?.editSel === String(h.id) ? ' on' : ''}" data-hold="${h.id}">
   <span class="swatch" style="background:${ROLES[h.role]?.color || '#888'}"></span><span class="grow">${i + 1}${h.dropped ? ' · <small class="bad">left out</small>' : h.off ? ' · <small>set aside</small>' : ''}${h.kept ? ' · <small>kept</small>' : ''}${h.edited ? ` · <small>was ${esc(ROLES[h.found_role]?.name || h.found_role || '?')}</small>` : ''}</span>
   <select class="hrole" title="What it's for"${h.dropped ? ' disabled' : ''}>${ROLE_CYCLE.map(r => `<option value="${r}" ${r === h.role ? 'selected' : ''}>${ROLES[r].name}</option>`).join('')}</select>
   ${h.dropped ? '' : h.off && !h.kept ? '<button class="sm sec hkeep" title="Show it, though it was set aside">Keep</button>' : '<button class="sm sec hdrop" title="Leave it out of this video\'s beta">✕</button>'}
@@ -5903,7 +5923,8 @@ function wireHoldList(list, b, tag){
   list.querySelectorAll('.bhold').forEach(h => {
     const id = h.dataset.hold, hold = `${tag}/${id}`;
     h.onmouseenter = () => { for (const r of b.rings || []) r.userData.boost = r.userData.hold === hold ? 2 : 1; woke(); };
-    h.onmouseleave = () => { for (const r of b.rings || []) delete r.userData.boost; woke(); };
+    h.onmouseleave = () => { for (const r of b.rings || []) r.userData.boost = r.userData.hold === `${tag}/${b.editSel}` ? 2 : 1; woke(); };
+    h.onclick = ev => { if (!ev.target.closest('select, button')) pickHold(b, id); };
     h.querySelector('.hrole').onchange = ev => editVideo(b.mid, tag, { hold: { id, role: ev.target.value } });
     h.querySelector('.hdrop')?.addEventListener('click', () => editVideo(b.mid, tag, { hold: { id, drop: true } }));
     h.querySelector('.hkeep')?.addEventListener('click', () => editVideo(b.mid, tag, { hold: { id, keep: true } }));
@@ -6339,8 +6360,11 @@ function drawBeta(){
     // not on faces hidden; faint while another video's are picked out (renderBetaVids())
     const outside = notOf(v.climbs || []);
     // nor those off its climb's line (offLine()), unless asked for: then faint
-    for (const h of v.holds || []) if (!(h.off && !betaState.showOff && betaState.editVid !== v.tag) && !onHiddenFace(h.p, node))
-      ring(h.p, h.role, 'found', h.off || outside || (!!betaState.focus && betaState.focus !== v.tag)).userData.hold = `${v.tag}/${h.id}`;
+    for (const h of v.holds || []) if (!(h.off && !betaState.showOff && betaState.editVid !== v.tag) && !onHiddenFace(h.p, node)) {
+      const picked = betaState.editVid === v.tag && betaState.editSel === String(h.id);
+      const o = ring(h.p, h.role, 'found', !picked && (h.off || outside || (!!betaState.focus && betaState.focus !== v.tag)));
+      Object.assign(o.userData, { hold: `${v.tag}/${h.id}`, ...(picked ? { boost: 2 } : {}) });
+    }
   }
   // how far round a hold reaches, as three circles about it (lines: nothing that goes through the meshes sees them),
   // where the mesh's size is known: the selected hold's, and those given a size
@@ -6956,7 +6980,7 @@ async function setDo(what, from){
 renderer.domElement.addEventListener('click', ev => {
   const b = betaState;
   if (!betaInView() || ev.detail > 1 || !pressedAt || Math.hypot(ev.clientX - pressedAt[0], ev.clientY - pressedAt[1]) > 5) return;
-  if (!b.marking && !b.markers?.length && !dbg && !b.choose) return;
+  if (!b.marking && !b.markers?.length && !dbg && !b.choose && !b.editVid) return;
   const r = renderer.domElement.getBoundingClientRect();
   raycaster.setFromCamera(new THREE.Vector2((ev.clientX - r.left) / r.width * 2 - 1, 1 - (ev.clientY - r.top) / r.height * 2), camera);
   if (b.choose) {
@@ -6965,6 +6989,13 @@ renderer.domElement.addEventListener('click', ev => {
     return;
   }
   if (dbg && !b.marking && debugHoldClick()) return;
+  if (b.editVid && editor && !b.marking) {      // a tap on a ring of the video being edited picks out its row
+    const id = editHoldAt(b, ev);
+    if (id) {
+      betaVidsOpen = true; pickHold(b, id);
+      return document.querySelectorAll('.vholdlist .bhold.on').forEach(x => x.scrollIntoView({ block: 'nearest' }));
+    }
+  }
   if (!b.marking && !b.markers?.length) return;
   const onMarker = raycaster.intersectObjects(b.markers || [], false)[0];
   if (!b.marking) {   // a click on a hold selects it, for its row in the panel
