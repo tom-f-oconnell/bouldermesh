@@ -75,7 +75,7 @@
   #tabs button{background:none;border:1px solid transparent;border-bottom:2px solid transparent;color:var(--mute);padding:7px 12px;border-radius:6px 6px 0 0;font:inherit;cursor:pointer}
   #tabs button:hover{color:var(--fg)}
   #tabs button[aria-selected=true]{color:var(--fg);border-bottom-color:var(--acc)}
-  #tabs .badge{margin-left:6px;background:var(--warn);color:#111;border-radius:9px;padding:0 6px;font-size:11px;font-weight:700}
+  .badge{margin-left:6px;background:var(--warn);color:#111;border-radius:9px;padding:0 6px;font-size:11px;font-weight:700;letter-spacing:0;cursor:help}
   .pane[hidden]{display:none}
   #views-map{height:340px;border-radius:6px;margin-top:10px;background:#0b0d11}
   #views-map .leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.85) contrast(.9)}
@@ -916,7 +916,7 @@ function render(s){
     const when = t => new Date(t * 1000).toLocaleString();
     const off = pr.missing.length || pr.extra.length, alert = !!(off || pr.error);
     box.classList.toggle('alert', alert);
-    $('main')[alert ? 'prepend' : 'append'](box);     // up top while something needs doing
+    $('#tab-status')[alert ? 'prepend' : 'append'](box);     // at the top of its tab while something needs doing
     let h = pr.checked && !off ? `<span class="ok">${esc(pr.caddyfile)} trusts all ${pr.published} of Cloudflare's published ranges.</span>` : '';
     if (off) h = '<b class="warn">Cloudflare\'s published ranges have changed.</b>'
       + (pr.missing.length ? `<div>Not trusted yet: <code>${pr.missing.map(esc).join(' ')}</code></div>` : '')
@@ -1144,13 +1144,24 @@ document.querySelectorAll('#tabs [data-tab]').forEach(b => b.onclick = () => sho
 window.addEventListener('hashchange', () => showTab(location.hash.slice(1)));
 showTab(location.hash.slice(1));
 
-// how many things on each tab wait for you: what asks for approval, comments not seen yet, and Cloudflare's addresses gone wrong
+// what waits for you on each tab: what asks for approval, comments not seen yet, and what's gone wrong (Cloudflare's addresses,
+// no room for data). Each tab's count says what it's of when pointed at, and the same mark is on the heading of each box it's from
 function renderBadges(s){
   if (!s) return;
-  const open = x => x.status !== 'revoked' && x.status !== 'denied';
-  const machines = (s.compute?.machines?.machines || []).filter(m => open(m) && (m.provisional || m.held)).length
-    + (s.volunteers?.volunteers || []).filter(x => open(x) && x.provisional).length;
+  const open = x => x.status !== 'revoked' && x.status !== 'denied', many = (n, one, more) => `${n} ${n === 1 ? one : more}`;
+  const waits = [], wait = (tab, box, n, why) => { if (n) waits.push({ tab, box, n, why }); };
+  const pr = s.proxy_ranges;
+  if (pr && (pr.missing.length || pr.extra.length)) wait('status', '#ranges', '!', `Cloudflare's published ranges no longer match the ones ${pr.caddyfile} trusts`);
+  else if (pr?.error) wait('status', '#ranges', '!', "Cloudflare's published ranges couldn't be checked");
+  if (s.usage?.full) wait('status', '#room', '!', `${s.usage.full}: volunteers are given nothing, and areas take no new climb`);
+  const mach = (s.compute?.machines?.machines || []).filter(open);
+  const asking = mach.filter(m => m.provisional).length, holding = mach.filter(m => !m.provisional && m.held).length;
+  wait('machines', '#compute', asking, `${many(asking, 'machine', 'machines')} waiting for approval`);
+  wait('machines', '#compute', holding, `${many(holding, 'machine', 'machines')} with results held back`);
+  const vols = (s.volunteers?.volunteers || []).filter(x => open(x) && x.provisional).length;
+  wait('machines', '#vols', vols, `${many(vols, 'volunteer', 'volunteers')} waiting for approval`);
   const people = s.users?.on ? (s.users.added || []).filter(x => !x.approved && !x.deleted_at).length : 0;
+  wait('people', '#people', people, `${many(people, 'thing', 'things')} people added, waiting for approval`);
   const fb = s.feedback?.recent || [];
   newestFb = fb.length ? String(fb[0].time) : null;
   let seen = null;
@@ -1159,10 +1170,25 @@ function renderBadges(s){
   const t = f => new Date(f.time).getTime(), seenT = seen == null ? -Infinity : new Date(seen).getTime();
   let site = fb.filter(f => t(f) > seenT).length;
   if (!$('#tab-site').hidden && site) { try { localStorage.setItem('admin.fbSeen', newestFb); } catch (e) {} site = 0; }
-  const counts = { status: $('#ranges').hidden ? 0 : '!', machines, site, people };
+  wait('site', '#feedback', site, `${many(site, 'comment or bug report', 'comments or bug reports')} you haven't seen yet`);
+  // several things in one box or tab: their counts added up, or "!" if any of them is something wrong
+  const mark = (b, ws) => {
+    b.hidden = !ws.length;
+    b.textContent = !ws.length ? '' : ws.some(w => w.n === '!') ? '!' : ws.reduce((a, w) => a + w.n, 0);
+    b.title = ws.map(w => w.why).join('\n');
+  };
+  document.querySelectorAll('main h2 > .badge').forEach(b => b.remove());
+  for (const box of new Set(waits.map(w => w.box))) {
+    const b = document.createElement('span');
+    b.className = 'badge';
+    mark(b, waits.filter(w => w.box === box));
+    $(`${box} h2`).append(b);
+  }
+  const under = w => `${w.why} (under "${$(`${w.box} h2`).firstChild.textContent.trim()}")`;
   for (const tab of TABS) {
-    const b = $(`#tabbtn-${tab} .badge`), n = counts[tab];
-    b.hidden = !n; b.textContent = n || '';
+    const b = $(`#tabbtn-${tab} .badge`);
+    mark(b, waits.filter(w => w.tab === tab).map(w => ({ ...w, why: under(w) })));
+    b.parentElement.title = b.title;     // over the tab's name too
   }
 }
 
