@@ -521,7 +521,8 @@ admin page's *Areas*); on machines that connect here, meshing comes first, then 
 To see where finding beta goes wrong, an editor has a *Debug* button on each video in the list over the view. It
 plays the video with what was found drawn over it: the climber the pose model saw (dashed where it wasn't sure), each
 hand's and foot's point of contact, and the holds, ringed thicker while held. A timeline below shows which frames had
-a climber and matched a placed photo, and each limb's holds. The view follows along with dots where each limb met the
+a climber and matched a placed photo, the video's goes at the climb (a send, a go whose holds show, and in grey a go
+left out for the send; below), and each limb's holds, faint where they're set aside. The view follows along with dots where each limb met the
 rock and bigger rings on the holds held; clicking one of the video's holds there goes to when it was first held.
 `,` and `.` step a frame looked at. A video moved to the backup can be asked back from there.
 
@@ -568,18 +569,28 @@ mesh's beta is found, for every mesh with beta when the server starts (a second 
 lowest CPU priority), and again when its beta, its hidden pieces, its size, or which videos are of which
 climb change. design.md has how, and what was measured.
 
-**Holds by the line.** A hold found over a reach (1.75 m, by the mesh's size as found; 30% of the rock's
-size where it isn't) from its climb's line isn't shown: it's where a hand or foot seemed to be while the
-climber walked in, was off the top or on other rock, or a point that fell past the rock's edge. On 20
-boulders that was 7% of holds. The roles of the rest are given again, by the line: each hand's first
-hold on it is its start hold, and its hold furthest along it its finish (not the last it held, which
-after a fall, another go or the walk off is anything). A video that first shows its climber over a third
-of the way up the line has no start holds, as the start isn't in it. *Show N off their climbs' lines*,
-in the list over the view, shows the hidden ones faint. A line agreed by two videos or more speaks for
-all its climb's videos, and a line from one video only for that video's holds. A line a third of whose
-own videos' holds are beyond a reach of it hides none: then it's the line that's in doubt (11 of 83).
-*Copy to a set* copies a video's holds as shown. The holds given to the phone apps for captures are
-still all those found.
+**Start and finish holds, and whose holds count.** A video is rarely one clean ascent, and who is followed in
+it isn't always the climber. So each video's holds are told by its *goes* at the climb, and the climb's
+start and finish by every video's goes together (`backend/betagoes.py`; design.md has how, and what was
+measured):
+
+- A **go** is one stretch of climbing. It carries on over a cut to another camera, or the climber lost for
+  a while, if they're found again no further back. It ends where they come back down or fall, and a hold
+  only slapped before a fall wasn't held.
+- The climb **starts** where the most of its videos' goes begin, and **finishes** at the furthest any go
+  got. A go that began elsewhere began partway, and has no start holds. One that stopped short fell, was
+  cut, or was lost, and has no finish holds.
+- A video with a **send** (a go from the climb's start to its finish) shows that go's holds alone. Its row
+  in the list over the view says *send*; *no send* means goes that fell short, whose holds all show; *no
+  go* means nobody was found climbing (an editor's alone to see).
+- Holds **set aside** aren't shown: touched by someone not on a go (a spotter, someone watching, the
+  climber on the ground), on another try in a video with a send, or over a reach (1.75 m) from the climb's
+  line. *Show N set aside*, for an editor, shows them faint.
+
+Where a climb's videos say neither which way it goes along its line nor up (a traverse with no line), its
+videos keep their holds, but none is a start or a finish. A video of two climbs on a mesh is told by their
+lines alone, as before. *Copy to a set* copies a video's holds as shown. The holds given to the phone apps
+for captures are still all those found.
 
 **Drawing a line by hand.** An editor has ✎ beside *Lines*: choose the climb, click the rock from its
 start to its top, and *Save*. The line is laid on the rock through those points, in place of the one its
@@ -1603,6 +1614,7 @@ Security, then WAF, then *Rate limiting rules* (or *Security rules*, then a rate
     backend/bundle.py              moving boulders' meshes and their harvests from one copy of the data to another
     backend/beta.py                the holds climbers use, from their hands and feet in videos
     backend/betalines.py           a line for each climb on a mesh, from where its videos' climbers went
+    backend/betagoes.py            each video's goes at its climb, and the climb's start and finish from all of them
     backend/scale.py               how big a mesh is, from the people in its photos and Mountain Project's height
     backend/admin.py               the admin page's server; frontend/admin.html is the page
     backend/settings.py            the admin page's settings, and credentials kept encrypted
@@ -1791,6 +1803,7 @@ gets every optional check; the tests also pass without them.
     python3 tests/test_youtube.py     # offline: telling a climb's videos apart, climbers' sizes in text, leaving YouTube alone when it refuses
     python3 tests/test_beta.py        # offline: cameras, rays, contacts and roles for beta; waiting out YouTube and carrying on
     python3 tests/test_betalines.py   # offline: climbs' lines from their videos' tracks: what's left out, laying them on a mesh, the holds off them
+    python3 tests/test_betagoes.py    # offline: goes at a climb: who was climbing, sends, falls, cuts, spotters; a climb's start and finish
     python3 tests/test_climb_lines.py # offline: lines as the server keeps them: made when asked for, and again when what they're from changes; beta as shown
     python3 tests/test_provenance.py  # offline: where each mesh's photos came from
     python3 tests/test_compute.py     # offline: running reconstructions on other machines, through stand-ins for ssh and AWS

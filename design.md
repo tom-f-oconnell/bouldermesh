@@ -1837,8 +1837,9 @@ near:
   the middle of its climb's other videos' starts, over 1 m for 29% and over 2 m for 12%. Its finish:
   1.02 m, 50% and 21%.
 
-**Roles by the line.** So where a line speaks for a video's holds, they get their roles from it
-(`roles_by_line()`), not from when they were held alone:
+**Roles by the line.** (Since Nov 28 only for a video of two climbs or more on a mesh: one climb's videos
+are told by their goes, in the next section.) So where a line speaks for a video's holds, they get their
+roles from it (`roles_by_line()`), not from when they were held alone:
 
 - A hand's finish hold is its hold furthest along the line, whenever it was held; of holds as far
   along as each other (within 6% of a reach), the last held. A hand is held again lower after a fall,
@@ -1923,6 +1924,91 @@ everything, as rock in front of half of one cut it off mid-word. So that names o
 back don't show through the rock, a few pixels are drawn at each name's point and the graphics card
 is asked whether any passed the rock already drawn (an occlusion query, WebGL 2); without it, a name
 is hidden only where the rock at its point faces away.
+
+## Goes at a climb, and its start and finish (`backend/betagoes.py`)
+
+Roles by the line (above) still took each video on its own: a hand's first hold its start, its furthest its
+finish, whoever was followed and whatever they were doing. Looking at frames of 17 cached videos beside what
+was found for them (Nov 28) showed that's rarely one clean ascent by one person.
+
+**What was seen going wrong.**
+
+| what's in the video | what it did to the holds |
+|---|---|
+| a spotter or someone watching, in front of the rock (2 of Crouching Tiger's 6 videos) | followed in place of the climber, being bigger in the frame: their hands at their sides were start holds |
+| a talking head with the boulder behind, close-ups of a hand on a hold | gestures and demonstrations counted as contacts |
+| a wide shot with a tiny climber | the whole boulder taken for a person now and then, or people on the ground followed |
+| the climber lost for half a minute partway up, or the camera cut to another angle | what's found again read as a new go that starts partway: mid-climb holds as start holds |
+| tries before the send, tries from the middle, falls | their first and last holds beside the send's |
+| a video that stops at the lip, or loses the climber there | its last holds as finish holds, a slab below where others top out |
+| a line that's where no climb is, or the wrong way round | "furthest along the line" meant nothing |
+
+**How it's told now**, from what `beta.py` already keeps (each frame's person in `beta_poses.json`, the tracks
+and holds in `beta.json`), so no video is looked at again:
+
+1. *Who could be a climber at the rock* (`followed()`, `at_rock()`). Not a close-up (taller than the frame by
+   their limbs). Not someone nearer the camera: how tall they'd be at the depth where their hands and feet
+   meet the mesh, against the climb's other people (the middle of each video's lower quartile, kept within 1.3
+   to 2.1 m). A climber comes out 1.25 to 2.6 m in 90% of 1,501 videos; a talking head several times that.
+2. *Stretches* (`stretches()`): frames run together while the same person is followed, compared point with
+   point (centre, each hand and foot). One ends in a fall (down 1 m within 1.5 s, or next seen that far below
+   within 4 s) or with them lost.
+3. *Goes* (`goes()`). A stretch carries on the latest go that ended with the climber lost, if its hands start
+   no more than 0.75 m back along the climb, and no further on than an arm and 0.5 m a second since. A go ends
+   where the hands come back down by 0.75 m. A hand hold further than an arm's span (1.9 m) from those held
+   just before and after it isn't one. A contact under 1.5 s that ends within 1.5 s of a fall wasn't held.
+4. *Not a go*: under 0.5 m of progress or two hand holds; feet that are found in the frames and aren't on the
+   mesh, or that move under 0.25 m along the climb (`feet_went()`): a spotter's hands going up after the
+   climber, over feet on ground the mesh hasn't.
+5. *The climb's start and finish* (`zones()`), from every video's goes. It starts where goes of the most videos
+   begin (within 0.75 m; of equals, the lowest). It finishes at the furthest any go got.
+6. *A video's holds* (`given()`). With a send (a go from the start to within 0.75 m of the finish), that go's
+   alone. Else all its goes', with start holds only on a go that began at the climb's start, and finish holds
+   only at its finish. Holds on no go shown are off.
+
+**How far along a climb** is measured along its line, if its videos' hands go forward along it: of all a hand
+moves along it from one hold to its next, 40% more on than back (`forward()`). Else by height, by the same
+test. Else there's no telling (a traverse with no line): its videos keep their holds, none a start or finish.
+Crouching Tiger's line passed its own check (2% of holds off it) and ran down and sideways from the start: its
+videos' hands don't go forward along it, so it's told by height. Past a line's end, further along is further
+from the end, whichever way, as lines stop short of tops (High Plains Drifter's by 5 m of slab).
+
+**Measured** over the 1,621 videos of one climb on the 414 current meshes with beta, as the site showed them
+and as told now. The harness used the lines as kept and each mesh's scale unbounded, so the site's own
+numbers will differ a little.
+
+| | as it was | by goes |
+|---|---|---|
+| videos with a start hold, a finish hold | 88%, 91% | 63%, 50% |
+| a video's start from its climb's other videos': median, over 1 m | 0.74 m, 36% | 0.34 m, 9% |
+| a video's finish from the others': median, over 1 m | 0.80 m, 40% | 0.35 m, 8% |
+| finish holds below their video's start holds | 3.0% | 0.5% |
+| finish holds over 0.5 m below their video's highest hand hold | 18.4% | 6.2% |
+| holds shown | 30,148 | 25,846 |
+
+The agreement between videos is partly by construction, a start and a finish now being what videos agree on;
+the last two rows aren't. Of the 1,621: 651 have a send, 543 goes but no send, 224 nobody climbing (all their
+holds off), and for 203 there's no telling. 217 videos have two goes or more, 79 of them a send among them.
+
+**Checked by eye**, on those 17 videos, with the climber's skeleton, the holds and the goes drawn over frames
+of them (not every video of every case: one to four of each):
+
+- Right: a send cut together from eight shots (High Plains Drifter: start in a close shot, finish at the
+  summit, where before it finished at the cut); a climber lost for 38 s on the way (Girl On Our Mind); spotter
+  videos left with no holds; a film of tries and interviews left with no start or finish (The Dark Side).
+- Wrong still: a spotter or people watching who stand close to the rock and move about pass as a go where
+  there's no line to be near (The Process); a low traverse whose feet the mesh hasn't under them is left out.
+- A rule that feet must rise 1 m off the ground was tried first and dropped: the ground comes out too high
+  where nobody's feet are cast onto it (under a roof), and it threw out lowball sends (186 videos).
+
+**What it can't do**, as one person a frame is all that was kept: tell a spotter from a climber except by their
+feet and size. `beta.climber()` picks the largest person found, which a spotter in front of the rock is.
+Following everyone and picking who climbs is the fix, and needs each video looked at again.
+
+**Finishes are missing rather than wrong.** The furthest any go got is the climb's only finish, so one video
+followed further up a slab leaves the rest without (High Plains Drifter: 4 videos top out, within 1.8 m of
+each other, and the one followed furthest has the finish holds). The middle of those near the top was tried,
+and called a go that stopped a metre short a send where two videos were all there were.
 
 ## How big a boulder is (`backend/scale.py`)
 

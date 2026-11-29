@@ -348,7 +348,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #vbetadbg .stage{position:relative;background:#000;line-height:0} #vbetadbg video{width:100%;height:auto;max-height:min(52vh,480px);object-fit:contain;display:block}
   #vbetadbg .stage canvas{position:absolute;left:0;top:0;pointer-events:none}
   #vbetadbg .row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px} #vbetadbg .say{flex:1;min-width:12em;color:var(--mute)} #vbetadbg select{width:auto}
-  #vbetadbg canvas.tl{display:block;width:100%;height:78px;margin-top:6px;cursor:pointer;touch-action:none}
+  #vbetadbg canvas.tl{display:block;width:100%;height:90px;margin-top:6px;cursor:pointer;touch-action:none}
   #vbetadbg .away{padding:10px;border:1px dashed var(--line);border-radius:4px;line-height:1.4}
   @media (max-width:860px){ #vbetadbg{left:8px;right:8px;top:8px;width:auto;max-height:60%} }
   #pieces{display:none;max-height:100%;overflow:auto;box-sizing:border-box;background:var(--overlay);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:12px;z-index:2}
@@ -5771,7 +5771,8 @@ async function startBeta(mid){
 // back), and it stays as last left on every mesh until changed.
 let betaVidsOpen = true;
 function renderBetaVids(){
-  const el = $('#vbetavids'), b = betaState, vids = (b?.found?.videos || []).filter(v => v.holds?.length), sets = (b?.sets || []).filter(x => x.holds?.length);
+  // a video all of whose holds are set aside (nobody found climbing in it) is an editor's alone to see
+  const el = $('#vbetavids'), b = betaState, vids = (b?.found?.videos || []).filter(v => v.holds?.length && (editor || v.holds.some(h => !h.off))), sets = (b?.sets || []).filter(x => x.holds?.length);
   el.hidden = !b || b.mid !== shownMesh || !(vids.length || sets.length || b.choose) || thumbMode || !!lineDraw;
   if (el.hidden) return;
   const scrolled = el.scrollTop;
@@ -5789,7 +5790,7 @@ function renderBetaVids(){
   const groupId = gi => groups[gi][3];
   const hidesRest = gi => { const mine = new Set(groups[gi][2].map(v => v.tag)); return vids.some(v => !mine.has(v.tag)) && vids.every(v => mine.has(v.tag) === b.shown.has(v.tag)); };
   if (betaVidsOpen) el.innerHTML += (vids.length > 1 && !ch ? `<label class="bv all"><input type="checkbox" ${all ? 'checked' : ''}><span class="t">Show all from videos</span></label>` : '')
-    + (away && !ch && editor ? `<label class="bv offl" title="Holds found over a reach (about 1.75 m) from their climb's line, or touched only on a go on the rock that never rose (often someone or something else at the rock's foot): where a hand or foot seemed to be while walking in, off the top or on other rock, or a point that fell past the rock's edge. Hidden unless ticked, then faint."><input type="checkbox" ${b.showOff ? 'checked' : ''}><span class="t">Show ${away} set aside</span></label>` : '')
+    + (away && !ch && editor ? `<label class="bv offl" title="Holds that aren't on a go at the climb: touched by someone who wasn't climbing it (a spotter, someone watching, the climber on the ground), on another try in a video that has a send, only slapped before a fall, or found over a reach (about 1.75 m) from the climb's line. Hidden unless ticked, then faint."><input type="checkbox" ${b.showOff ? 'checked' : ''}><span class="t">Show ${away} set aside</span></label>` : '')
     + groups.map(([climb, gs, gv], gi) => (climb !== null ? `<div class="bvclimb">${esc(climb)}</div>` : '')
       + (climb !== null && gv.length && !ch ? `<div class="bv all climball${b.climbFocus === groupId(gi) ? ' on' : ''}" data-group="${gi}" title="Pick to see this climb's beta alone (the rest faint); again to undo">
           <input type="checkbox" class="showall" ${gv.every(v => b.shown.has(v.tag)) ? 'checked' : ''} aria-label="Show all of its videos' holds"><span class="t">Show all</span>
@@ -5799,7 +5800,7 @@ function renderBetaVids(){
   function vidRow(v){ return [v].map(v =>
     `<div class="bv${!ch && b.focus === v.tag ? ' on' : ''}${v.hidden ? ' vhidden' : ''}" data-tag="${v.tag}" title="${esc(v.title || v.url)}${v.hidden ? ' (hidden from visitors)' : ''}">
       <input type="checkbox" ${(ch ? ch.sets.has('video:' + v.tag) : b.shown.has(v.tag)) ? 'checked' : ''} aria-label="${ch ? 'Capture its holds' : 'Show its holds'}">
-      <span class="who">${esc(vset[v.tag]?.label || '')}</span><span class="t">${esc(v.title || v.url)}</span><small${offLine(v).length ? ` title="and ${offLine(v).length} set aside"` : ''}>${n(onLine(v).length)}</small>
+      <span class="who">${esc(vset[v.tag]?.label || '')}</span><span class="t">${esc(v.title || v.url)}</span><small${offLine(v).length ? ` title="and ${offLine(v).length} set aside"` : ''}>${n(onLine(v).length)}</small>${goNote(v)}
       ${editor && !ch ? `<button class="sm sec dbg" title="Play the video with the climber the pose model found and the holds it called drawn over it, the view following along">Debug</button>
       <button class="sm sec vrename" aria-label="Rename" title="${renameTitle(v)}">✎</button><button class="sm sec vhide" title="${hideTitle(v)}">${v.hidden ? 'Unhide' : 'Hide'}</button>
       <button class="sm sec vholds" aria-pressed="${b.editVid === v.tag}" title="${HOLDS_TITLE}">${b.editVid === v.tag ? 'Done' : 'Holds'}</button>` : ''}
@@ -6016,7 +6017,9 @@ function renderBetaDebug(){
     <div class="meta">${plural(d.frames || 0, 'frame')} looked at, ${d.fps} a second over ${d.begin ? `${d.max_seconds} s from ${Math.round(d.begin)} s in (where its frames placed in the mesh are)` : `the first ${d.max_seconds} s`}: the climber found in
       ${d.with_climber ?? d.poses.length}, and matched to a placed frame in ${matched}. Top row:
       <span style="color:var(--ok)">matched</span>, <span style="color:var(--warn)">climber found, not matched</span>,
-      <span style="color:var(--bad)">no climber</span>. Below it each limb's holds, by role.${d.approximate_lens ? ' Its placed frames\' lenses were approximate.' : ''}</div>`;
+      <span style="color:var(--bad)">no climber</span>. Then its goes at the climb${Array.isArray(d.attempts) ? '' : ' (none told for it)'}:
+      <span style="color:var(--time)">a send</span>, <span style="color:var(--acc)">a go whose holds show</span>, and in grey one left out for the send.
+      Below, each limb's holds, by role, faint where set aside.${d.approximate_lens ? ' Its placed frames\' lenses were approximate.' : ''}</div>`;
   el.querySelector('.close').onclick = closeBetaDebug;
   el.querySelector('.fetch')?.addEventListener('click', async () => {
     try {
@@ -6167,8 +6170,14 @@ function debugTimeline(){
   const d = dbg.data, L = 46, W = Math.max(10, w - L - 4), D = debugLength(), X = t => L + W * t / D, half = .5 / d.fps, rowH = 12;
   dbg.tl = { L, W, D };
   x.font = '10px system-ui, sans-serif';
-  const rows = ['seen', 'lh', 'rh', 'lf', 'rf'];
-  rows.forEach((r, k) => { x.fillStyle = col('--mute'); x.fillText(r === 'seen' ? 'looked at' : LIMB_NAME[r], 2, 2 + k * rowH + 9); });
+  const rows = ['seen', 'goes', 'lh', 'rh', 'lf', 'rf'];
+  rows.forEach((r, k) => { x.fillStyle = col('--mute'); x.fillText(r === 'seen' ? 'looked at' : r === 'goes' ? 'goes' : LIMB_NAME[r], 2, 2 + k * rowH + 9); });
+  for (const g of d.attempts || []) {     // its goes at the climb: the send, the tries shown with it, and (grey) those left out
+    const a = X(g.t0 - half), wide = Math.max(2, X(g.t1 + half) - a), say = g.sent ? 'send' : { fell: 'fell', down: 'came down', lost: 'lost', end: 'to the end' }[g.ended] || '';
+    x.fillStyle = col(g.sent ? '--time' : g.shown ? '--acc' : '--mute');
+    x.fillRect(a, 2 + rowH, wide, rowH - 3);
+    if (x.measureText(say).width + 6 < wide) { x.fillStyle = col('--bg'); x.fillText(say, a + 3, 2 + rowH + 8); }
+  }
   for (let i = 0; i < (d.frames || 0); i++) {
     const t = (i + .5) / d.fps, p = dbg.seen.get(Math.round(t * 100));
     x.fillStyle = col(!p ? '--bad' : p.ref ? '--ok' : '--warn');
@@ -6178,7 +6187,9 @@ function debugTimeline(){
     const k = rows.indexOf(ct.limb);
     if (k < 0) continue;
     x.fillStyle = ROLES[hold.role]?.color || '#888';
+    x.globalAlpha = hold.off ? .3 : 1;      // set aside: not on a go at the climb
     x.fillRect(X(ct.t0 - half), 2 + k * rowH, Math.max(2, X(ct.t1 + half) - X(ct.t0 - half)), rowH - 3);
+    x.globalAlpha = 1;
   }
   const lookedTo = (d.begin || 0) + d.max_seconds;
   if (d.begin) { x.fillStyle = col('--line'); x.fillRect(X(0), 2, X(d.begin) - X(0), rows.length * rowH - 3); }    // before where it was looked at from
@@ -6928,9 +6939,18 @@ function labelOf(b, s){
 }
 // each video's holds, as a set of their own (as if each were someone's): by its uploader, else video-N
 const videoSets = b => (b?.found?.videos || []).filter(v => v.holds?.length).map((v, i) => ({ id: 'video:' + v.tag, tag: v.tag, video: v, label: v.label || v.uploader || `video-${i + 1}` }));
-// A video's holds that are its climb's, and those found over a reach from its climb's line (the server marks them off,
-// and gives the rest their roles from what's left: backend/betalines.py): shown, and hidden unless asked for
+// A video's holds that are its climb's, and those that aren't (the server marks them off, and gives the rest their
+// roles: backend/betagoes.py by its goes at the climb, backend/betalines.py by its line): shown, and hidden unless asked for
 const onLine = v => (v.holds || []).filter(h => !h.off), offLine = v => (v.holds || []).filter(h => h.off);
+// What a video's goes at its climb came to (attempts, from backend/betagoes.py; none for a video it wasn't asked of): a
+// send, whose holds alone are shown; tries only, with no start or finish holds but those a try got to; or nobody climbing
+const goNote = v => {
+  if (!Array.isArray(v.attempts)) return '';
+  const k = v.attempts.length;
+  if (v.attempts.some(g => g.sent)) return `<small title="A go from the climb's start to its finish was found in it: its holds are that go's alone${k > 1 ? `, of ${k} goes` : ''}"><span style="color:var(--time)">send</span></small>`;
+  if (k) return `<small title="${k === 1 ? 'One go' : `${k} goes`} at the climb found in it, none from the climb's start to its finish (it began partway, fell, or was cut or lost before the top): a start or finish hold is only one the climb's other videos agree on">no send</small>`;
+  return '<small title="Nobody was found climbing in it: whoever was followed stayed on the ground, or didn\'t go anywhere">no go</small>';
+};
 // a new set (blank, or from: {set} or {video}), the chosen one renamed, shared or not (from: which), or deleted
 async function setDo(what, from){
   const b = betaState;
