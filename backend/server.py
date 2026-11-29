@@ -10326,7 +10326,9 @@ def again_tier(v: dict, told: dict) -> int:
     (who was followed may be why) or it was only looked at so far (the 300 s there were, or left early); 1 if it has
     goes and no send, or its goes couldn't be told; 2 if it has a send."""
     goes = (told.get(v.get("url")) or {}).get("goes")
-    if goes == [] or v.get("left") or (v.get("frames") or 0) >= int(beta_mod.LOOKED_BEFORE * beta_mod.FPS) - 1:
+    cut = int(beta_mod.LEAST_SECONDS * beta_mod.FPS) - 1    # ran to the 150 s beta stopped at before it said why it left
+    if goes == [] or v.get("left") or (v.get("frames") or 0) >= int(beta_mod.LOOKED_BEFORE * beta_mod.FPS) - 1 \
+            or ("left" not in v and (v.get("frames") or 0) in (cut, cut + 1)):
         return 0
     return 2 if any(g.get("sent") for g in goes or []) else 1
 
@@ -10351,10 +10353,15 @@ def again_scan() -> int:
     return _again["total"]
 
 
-def queue_again(mid: str) -> int | None:
+def queue_again(mid: str, ahead: bool = False, every: bool = False) -> int | None:
     """Queue looking again at a mesh's videos whose beta was found as videos were looked at before: those here, or
     that the backup can bring. Not those an editor has changed holds of, whose changes are by hold. Returns how many
-    were queued, or None if it can't be said now (its beta is being found, or changed meanwhile)."""
+    were queued, or None if it can't be said now (its beta is being found, or changed meanwhile).
+
+    Args:
+        ahead: before every mesh queued, as someone asked for this one (the viewer's Find again).
+        every: all its videos with beta, however they were looked at, and those that couldn't be looked at again before.
+    """
     d = MESHES / mid
     rec = beta_mod.load(d)
     if not rec or rec.get("status") not in ("done", "stopped") or mesh_old(mid):
@@ -10364,7 +10371,8 @@ def queue_again(mid: str) -> int | None:
     except Exception:  # noqa: BLE001 - records that can't be read: as it is
         return 0
     edited = {tag for tag, e in beta_mod.load_edits(d).items() if (e or {}).get("holds")}
-    old = [v for v in rec.get("videos") or [] if beta_mod.old_look(v) and v.get("url") in placed and v.get("tag") not in edited]
+    old = [v for v in rec.get("videos") or [] if (beta_mod.old_look(v) or (every and v.get("status") in ("done", "no holds found")))
+           and v.get("url") in placed and v.get("tag") not in edited]
     urls = [v["url"] for v in old if youtube_mod.cached(v["url"]) or video_in_backup(v["url"])]
     with _beta_lock:    # only a record still as it was read, that no worker has
         if mid in _beta_now or beta_mod.load(d) != rec:
@@ -10372,10 +10380,12 @@ def queue_again(mid: str) -> int | None:
         for v in old:
             if v["url"] not in urls:
                 v["again_failed"] = "its video is neither here nor in the backup"
+            else:
+                v.pop("again_failed", None)
         if urls:
             beta_mod.save(d, {**rec, "status": "queued", "again": urls, "resume": True, "progress": None, "at": None, "queued": time.time(),
-                              "ahead": False, "waiting_videos": [u for u in urls if not youtube_mod.cached(u)],
-                              "note": f"looking at {plural(len(urls), 'video')} again, as videos are looked at now"})
+                              "ahead": ahead, "waiting_videos": [u for u in urls if not youtube_mod.cached(u)],
+                              "note": f"looking at {plural(len(urls), 'video')} again" + ("" if every else ", as videos are looked at now")})
         elif len(old) > len(urls):
             beta_mod.save(d, rec)
     if urls:
@@ -16899,6 +16909,21 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "only reconstructed meshes have videos to find beta in"}, 409)
                 if not beta_mod.available():
                     return self.send_json({"error": "finding beta needs rtmlib and onnxruntime (in the Docker image)"}, 501)
+                rec = beta_mod.load(MESHES / m[1]) or {}
+                if rec.get("status") == "done" and any(v.get("status") in ("done", "no holds found") for v in rec.get("videos") or []):
+                    # found already: its videos looked at again, ahead of the rest, each keeping what it has until
+                    # what's found now replaces it (it used to be set aside at once, and its videos asked of volunteers)
+                    n = queue_again(m[1], ahead=True, every=True)
+                    if n is None:
+                        return self.send_json({"error": "already finding it"}, 409)
+                    if not n:
+                        return self.send_json({"error": "none of its videos is here or in the backup to look at again: what was found is kept"}, 409)
+                    with _beta_lock:
+                        if _again["todo"] and m[1] in _again["todo"]:
+                            _again["todo"].remove(m[1])
+                        _again["videos"].pop(m[1], None)
+                    _again["at"] = 0.0      # what it waits for is asked of the backup at the next look
+                    return self.send_json({"queued": True, "again": n}, 202)
                 if not queue_beta(m[1], ahead=True):
                     return self.send_json({"error": "already finding it"}, 409)
                 return self.send_json({"queued": True}, 202)

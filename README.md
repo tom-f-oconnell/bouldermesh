@@ -536,6 +536,9 @@ disk has under twice its floor free. So how long it takes is set by that room, w
 the cache on the public server's system disk it was about 12 GB a night, of some 41 GB;
 `deploy/cache-to-volume.sh` moves the cache back onto the Volume, where it's what the cap's offloading % leaves
 (24 GB on Nov 29, more if *Room for data*'s % is raised). The admin page says how many videos are left.
+*Find again*, on a mesh whose beta is found, does the same for that mesh alone, ahead of the rest, and for every
+video of it however it was looked at: each keeps what it has until what's found now replaces it. (It used to set
+aside what was found at once, and ask volunteers for the videos.)
 
 To see where finding beta goes wrong, an editor has a *Debug* button on each video in the list over the view. It
 plays the video with what was found drawn over it: the climber the pose model saw (dashed where it wasn't sure), each

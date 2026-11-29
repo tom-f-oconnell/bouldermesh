@@ -53,6 +53,8 @@ d1 = mesh(M1, [old(A), old(B, 2), new(C), old(D)], 100.0)
 d2 = mesh(M2, [new(E)], 200.0)                  # nothing to look at again
 d3 = mesh(M3, [], 300.0)                        # a new mesh, its beta queued in the usual way
 server.q("INSERT INTO offloads(path, kind, ref, bytes, marked, done) VALUES(?,?,?,?,?,?)", f"cache/videos/{'b' * 11}.mp4", "videos", "b" * 11, 5000, 1.0, 2.0, write=True)
+assert server.again_tier({"url": A, "frames": 299}, {}) == 0 and server.again_tier({"url": A, "frames": 120, "left": None}, {A: {"goes": [{"sent": True}]}}) == 2
+assert server.again_tier({"url": A, "frames": 120}, {A: {"goes": []}}) == 0 and server.again_tier({"url": A, "frames": 120}, {A: {"goes": [{"sent": False}]}}) == 1
 assert beta.old_look(old(A)) and not beta.old_look(new(C)) and not beta.old_look({**old(A), "again_failed": "x"}) and not beta.old_look({"url": A, "status": "failed: x"})
 assert server.video_in_backup(B) == {"path": f"cache/videos/{'b' * 11}.mp4", "bytes": 5000, "archived": False} and server.video_in_backup(D) is None
 
@@ -136,6 +138,22 @@ assert looked == [A, B] and rec["status"] == "done" and "again" not in rec, rec
 kept = next(v for v in rec["videos"] if v["url"] == B)
 assert len(kept["holds"]) == 2 and kept["again_failed"].startswith("failed: RuntimeError") and not beta.old_look(kept)
 assert server._beta_found(M1, "b" * 11) and server.again_scan() == 0, "nothing left to look at again"
+
+# ---- asked for by someone (the viewer's Find again): every video of the mesh, however it was looked at, ahead of the
+# rest, each keeping what it has meanwhile; the one that failed before is tried again
+fails.clear()
+here[C] = tmp / "a.mp4"
+assert server.queue_again(M1, ahead=True, every=True) == 3
+rec = beta.load(d1)
+assert rec["again"] == [B, C, A] and rec["ahead"] and rec["waiting_videos"] == [] and not any(v.get("again_failed") for v in rec["videos"] if v["url"] != D)
+assert [len(v["holds"]) for v in rec["videos"]] == [2, 3, 1, 5], "as they were"
+assert server.queue_beta(M3) and server.beta_queue() == [M1, M3], "ahead of one with no beta yet"
+beta.save(d3, {"status": "done", "videos": []})
+server.run_beta(M1)
+rec = beta.load(d1)
+assert rec["status"] == "done" and "again" not in rec and sorted((v["url"], len(v["holds"])) for v in rec["videos"]) == sorted([(A, 5), (B, 5), (C, 5), (D, 1)])
+fails.add(B)
+del here[C]
 
 # ---- one whose video the backup no longer has by the time it's wanted keeps its beta, and the mesh is done
 placed[M2] = [E, B]
