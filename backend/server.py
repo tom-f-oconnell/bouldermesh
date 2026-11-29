@@ -10520,6 +10520,10 @@ def run_repack(mid: str) -> bool:
         _repack_failed.pop(mid, None)
         st.update(status="done", frac=1.0, share=rec.get("share"), finished=time.time())
     except Exception as e:  # noqa: BLE001 - said in its log, and the mesh left as it was
+        if texrepack.LACKED in str(e):      # nothing wrong with the mesh: another machine, or that one once its image has it
+            log(f"waiting for a machine that can: {e}")
+            st.update(status="queued", error="the machine that took it hasn't what packs textures: tried again later")
+            return True
         log(f"FAILED: {type(e).__name__}: {e}")
         st.update(status="failed", error=f"{type(e).__name__}: {e}", finished=time.time())
         try:
@@ -10658,22 +10662,49 @@ def mesh_inputs(mid: str, pid: str, photos: list[str]) -> dict[str, Path]:
 
 
 STABLE_INPUTS = ("photos/", "masks/", "more/")     # a job's files whose sizes say what they are (machine_identity())
+# those that come and go without its work being any different: what else is kept beside its mesh, such as what a restart
+# works out of it as the server starts (shape.json); and a beta job's videos, as one that came since is done after it
+PASSING_INPUTS = {"beta": ("mesh/", "videos/"), "scale": ("mesh/",), "repack": ("mesh/",), "filter": ()}
 
 
 def machine_identity(kind: str, files: dict[str, Path], args: dict, rules) -> dict:
     """What a machine's filter, beta or size job is taken up again by after a restart (pullwork's same, as meshing's
     job_identity()): rules (what changes how it's done, as relevance's VERSION), and a fingerprint of what it was
-    asked: its arguments, the names of its files, and the sizes of its photos, masks and anchors. A deploy that
-    changes any of these starts it again rather than taking up what it made."""
-    h = hashlib.sha1(json.dumps([kind, args], sort_keys=True, default=str).encode())
-    for key in sorted(files):
+    asked: its arguments, the names of its files but for PASSING_INPUTS, and the sizes of its photos, masks and anchors.
+    A deploy that changes any of these starts it again rather than taking up what it made."""
+    sizes: dict[str, int | None] = {}
+    for key, f in files.items():
+        try:
+            sizes[key] = Path(f).stat().st_size if key.startswith(STABLE_INPUTS) else None
+        except OSError:
+            sizes[key] = None
+    return {"rules": rules, "fingerprint": _machine_fingerprint(kind, sizes, args)}
+
+
+def _machine_fingerprint(kind: str, sizes: dict[str, int | None], args: dict) -> str:
+    """machine_identity()'s, from a job's files' names and sizes."""
+    h = hashlib.sha1(json.dumps([kind, json.loads(json.dumps(args, default=str))], sort_keys=True).encode())
+    for key in sorted(k for k in sizes if not k.startswith(PASSING_INPUTS.get(kind, ()))):
         h.update(key.encode())
-        if key.startswith(STABLE_INPUTS):
-            try:
-                h.update(str(Path(files[key]).stat().st_size).encode())
-            except OSError:
-                pass
-    return {"rules": rules, "fingerprint": h.hexdigest()}
+        if key.startswith(STABLE_INPUTS) and sizes[key] is not None:
+            h.update(str(sizes[key]).encode())
+    return h.hexdigest()
+
+
+def kept_fingerprint(job: "pullwork.Job") -> str | None:
+    """A machine's job's machine_identity() fingerprint as it's worked out now, from the files it was sent: a job kept
+    over a restart by how it was worked out before, which on Nov 28 dropped 15 minutes of a mesh's beta when a video of
+    its came meanwhile, is still taken up."""
+    if job.task not in PASSING_INPUTS:
+        return None
+    try:
+        with tarfile.open(job.input) as tar:
+            sizes = {m.name: m.size for m in tar if m.isfile()}
+            args = json.loads(tar.extractfile("task.json").read())
+    except (OSError, KeyError, ValueError, tarfile.TarError):
+        return None
+    sizes.pop("task.json", None)
+    return _machine_fingerprint(job.task, sizes, args)
 
 
 def take_made(back: Path, mid: str, kind: str) -> list[str]:
@@ -10743,6 +10774,15 @@ def remote_beta(mid: str, pid: str, log) -> None:
             shutil.rmtree(back, ignore_errors=True)
     finally:
         shutil.rmtree(stage, ignore_errors=True)
+    rec = beta_mod.load(mesh_dir) or {}
+    tried = {v["url"] for v in rec.get("videos", [])}
+    # here since the job was made, which may be one from before a restart (the machine then says it isn't done): done next
+    came = [u for u in found if u not in tried and youtube_mod.cached(u)] if rec.get("status") == "queued" else []
+    if came:
+        log(f"beta: {plural(len(came), 'video')} came since it was sent: looked at next")
+        beta_mod.save(mesh_dir, {**rec, "progress": None, "at": None, "resume": True, "queued": time.time(), "waiting_videos": came})
+        _beta_wake.set()
+        return
     if absent:      # the machine did those here; run_beta() asks volunteers for the rest, and it waits for them
         raise youtube_mod.Refused({"since": time.time(), "until": time.time() + 3600, "level": 0, "volunteers": True,
                                    "error": f"{len(absent)} of its videos aren't here yet"})
@@ -14047,6 +14087,7 @@ MACHINES = pullwork.Board(DATA / "compute" / "machines.sqlite", DATA / "compute"
                           jobctl, machine_rules, lambda m: NOTIFIER.registered("machine", m, f" ({m['client'] or 'a worker script'})"),
                           came_went=came_went("machine"), idle_why=lambda: machines_idle_why(), downloaded=script_downloaded("worker"),
                           cpu_image=lambda image: cpu_image_for(image), describe=lambda task, label: describe_job(task, label))
+MACHINES.refingerprint = kept_fingerprint
 FLEET = ec2fleet.Fleet(DATA / "compute" / "ec2.sqlite", MACHINES, lambda: compute_settings(),
                        lambda: {k: settings().secret(k) for k in ("aws.access_key_id", "aws.secret_access_key")},
                        lambda: server_id(), lambda: WORKER_URL, notify=lambda title, text: NOTIFIER.send(title, text, priority=4))

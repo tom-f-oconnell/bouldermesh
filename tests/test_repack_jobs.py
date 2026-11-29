@@ -86,6 +86,8 @@ machine = {"mode": "work"}
 def task(kind, files, args, label, log, tracker=None, version=None, take_within=None, same=None):
     """A machine that connects here, as a stub: the job's files laid out and remote_job.py run on them."""
     sent.append((kind, sorted(files), args, label, version, same))
+    if machine["mode"] == "lacks":
+        raise RuntimeError(f"FAILED: {texrepack.LACKED}, which packs textures")
     if machine["mode"] == "away":
         raise compute.ComputeUnavailable("no machine has asked this server for work in the last 3 minutes")
     job = pathlib.Path(tempfile.mkdtemp(dir=tmp))
@@ -133,6 +135,9 @@ print("packing a new mesh OK")
 machine["mode"] = "away"
 assert server.run_repack("bbbbbbbbbbbb") is True and server._repack_state["bbbbbbbbbbbb"]["status"] == "queued"
 assert not (small / "texture-before").exists()
+machine["mode"] = "lacks"     # a machine whose image can't: not the mesh's failure, so for another, or that one later
+assert server.run_repack("bbbbbbbbbbbb") is True and server._repack_state["bbbbbbbbbbbb"]["status"] == "queued"
+assert "bbbbbbbbbbbb" not in server._repack_failed and "hasn't what packs textures" in server._repack_state["bbbbbbbbbbbb"]["error"]
 machine["mode"] = "fail"
 assert server.run_repack("bbbbbbbbbbbb") is False and server._repack_state["bbbbbbbbbbbb"]["status"] == "failed"
 assert "FAILED" in (small / "texrepack.log").read_text() and texrepack.images_of(small / "mesh.glb") == ["tex_0.png"]

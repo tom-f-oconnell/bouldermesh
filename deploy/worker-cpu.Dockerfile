@@ -1,6 +1,6 @@
 # The image machines without a GPU run jobs in: filtering a harvest's photos (remote_job.py --task filter) and finding a
 # mesh's beta (--task beta), which need only Python, OpenCV, CLIP (torch's CPU build), ffmpeg and rtmlib's pose model
-# on onnxruntime, not COLMAP, OpenMVS, CUDA or VGGT. rtmlib goes in without its declared dependencies, as in the main
+# on onnxruntime, and on x86-64 packing textures tighter (--task repack), which needs xatlas; not COLMAP, OpenMVS, CUDA or VGGT. rtmlib goes in without its declared dependencies, as in the main
 # Dockerfile, so that Ubuntu's numpy and OpenCV stay; onnxruntime's are listed after. Built for x86-64 and ARM64
 # (Apple Silicon Macs, ARM Windows laptops and Linux boards, under Docker), as one name, by deploy/build.sh:
 #     docker buildx build --platform linux/amd64,linux/arm64 -f deploy/worker-cpu.Dockerfile .
@@ -14,6 +14,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
  && pip install --no-cache-dir --break-system-packages --no-deps rtmlib onnxruntime \
  && pip install --no-cache-dir --break-system-packages flatbuffers protobuf coloredlogs humanfriendly sympy packaging tqdm \
  && python3 -c "import cv2, torch, open_clip, rtmlib, onnxruntime; print('opencv', cv2.__version__, 'torch', torch.__version__, 'onnxruntime', onnxruntime.__version__)"
+# as in the main Dockerfile: no wheel of it for ARM64, whose machines don't take what needs it (the worker script's CPU_TASKS)
+RUN if [ "$(uname -m)" = x86_64 ]; then \
+      pip install --no-cache-dir --break-system-packages xatlas==0.0.11 && python3 -c "import numpy, PIL, xatlas; print('xatlas', xatlas.__version__)"; fi
 WORKDIR /app
 COPY backend ./backend
 ARG BOULDERMESH_COMMIT=

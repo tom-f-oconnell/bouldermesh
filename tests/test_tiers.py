@@ -279,6 +279,34 @@ INTERRUPTED: the server restarted during this job: Retry carries on from the las
     assert one["fingerprint"] != server.machine_identity("filter", {"photos/ph.jpg": ph}, {"a": 2}, [1, 1])["fingerprint"]
     ph.write_bytes(b"123456")
     assert one["fingerprint"] != server.machine_identity("filter", {"photos/ph.jpg": ph, "cache.sqlite": ph}, {"a": 1}, [1, 1])["fingerprint"]
+    # not by what else is kept beside its mesh, which a restart itself adds to as the server starts, nor for beta by its
+    # videos, as more may come: on Nov 28 hal-3's 36 minutes on a mesh's size were lost to its shape.json, and hal-2's on
+    # its beta to a video; and one sent before that was so is known by its own files
+    import tarfile
+    base = {"photos/ph.jpg": ph, "mesh/mesh.glb": ph, "mesh/cameras.json": ph}
+    more = {**base, "mesh/shape.json": ph, "mesh/texrepack.json": ph}
+    fp = lambda kind, files, args: server.machine_identity(kind, files, args, 0)["fingerprint"]  # noqa: E731
+    for kind in ("scale", "beta", "repack"):
+        assert fp(kind, base, {}) == fp(kind, more, {}) != fp(kind, base, {"known": 1}), kind
+    videos = {**more, "videos/abcdefghijk.mp4": ph}
+    assert fp("beta", base, {}) == fp("beta", videos, {}) and fp("scale", base, {}) != fp("scale", videos, {})
+    for files in ({**base, "photos/other.jpg": ph}, {k: v for k, v in base.items() if not k.startswith("photos/")}):
+        assert fp("beta", files, {}) != fp("beta", base, {}), "its photos still count"
+    assert fp("filter", {**base, "more/0/a.jpg": ph}, {}) != fp("filter", base, {})
+    args = {"climbs": [{"name": "Dish", "at": (1.5, 2)}], "videos": {2: "b", 10: "a"}, "known": None}
+    sent = pathlib.Path(tmp) / "sent.tar"
+    with tarfile.open(sent, "w") as tar:
+        for name, f in base.items():
+            tar.add(f, arcname=name)
+        told = pathlib.Path(tmp) / "task.json"
+        told.write_text(json.dumps(args))
+        tar.add(told, arcname="task.json")
+    job = server.pullwork.Job(id="j", label="size: x", input=sent, size=1, internet=False, image="i", task="scale")
+    assert server.kept_fingerprint(job) == fp("scale", more, args) and server.MACHINES.refingerprint is server.kept_fingerprint
+    job.task = "reconstruct"
+    assert server.kept_fingerprint(job) is None, "meshing's is its inputs'"
+    job.task, job.input = "scale", pathlib.Path(tmp) / "gone.tar"
+    assert server.kept_fingerprint(job) is None
     print("jobs kept over a restart OK")
 
     # ---- the frames tier: meshes with a video that would give other frames now (cut from several shots, or long)

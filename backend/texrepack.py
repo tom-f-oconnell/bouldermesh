@@ -41,6 +41,7 @@ BLEED = 0.02            # the share of a texture's corners whose colour may chan
 SUFFIX = "-tight"       # new images get new names: textures are cached a day under their own, without the mesh's version
 VERSION = 1             # how textures are packed, in the record beside a mesh packed (RECORD)
 RECORD = "texrepack.json"
+LACKED = "this machine's image hasn't xatlas"      # what a machine that can't says (remote_job.py): not the mesh's failure
 
 
 def available() -> bool:

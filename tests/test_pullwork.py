@@ -1065,6 +1065,37 @@ ctl.stop()
 got2["thread"].join(10)
 ctl.begin()
 assert isinstance(got2.get("error"), Cancelled) and not board.jobs, got2
+# one still waiting, taken up at once after the restart, when no machine has asked again yet: it waits for them rather
+# than being dropped (Honey Badger's was, a second after the start, Nov 28)
+p3 = project("taken-up-early")
+early = board._new_job("reconstruct", {"photos": p3 / "photos"}, {}, "taken-up-early", image[0], same=SAME)
+early.owner = -1
+board = pullwork.Board(TMP / "data" / "compute" / "machines.sqlite", TMP / "data" / "compute" / "jobs", lambda: image[0], ctl)
+assert not board.connected() and board.jobs[early.id].owner == 0
+logged = []
+poll, pullwork.POLL = pullwork.POLL, 1.5
+got3 = in_thread(board.reconstruct, p3 / "photos", p3 / "work", TMP / "out-early", logged.append, same=SAME)
+time.sleep(2.5)
+assert got3["thread"].is_alive() and early.id in board.jobs and board.jobs[early.id].owner not in (0, -1), (
+    got3, logged, {k: (j.state, j.owner, j.same) for k, j in board.jobs.items()}, early.id)
+got3["thread"].join(10)
+pullwork.POLL = poll
+assert isinstance(got3.get("error"), compute.ComputeUnavailable) and early.id not in board.jobs, "nor for good, with none to do it"
+# one whose fingerprint was worked out another way: known by the files it was sent, if its rules are the same
+for rules, taken in ((7, True), (8, False)):
+    old_way = board._new_job("reconstruct", {"photos": p2 / "photos"}, {}, "old-way", image[0], same={"rules": rules, "fingerprint": "old"})
+    old_way.owner, looked = 0, []
+    board.refingerprint = lambda j, looked=looked: looked.append(j.id) or SAME["fingerprint"]
+    logged = []
+    mine = board._reattach("reconstruct", "old-way", SAME, logged.append)
+    assert (mine is old_way) == taken and looked == ([old_way.id] if taken else []), (rules, mine, logged)
+    assert (old_way.same == SAME) if taken else any("MESH_RULES changed" in line for line in logged)
+    board._drop(old_way) if taken else None
+board.refingerprint = lambda j: "something else"
+old_way = board._new_job("reconstruct", {"photos": p2 / "photos"}, {}, "old-way", image[0], same={**SAME, "fingerprint": "old"})
+old_way.owner = 0
+assert board._reattach("reconstruct", "old-way", SAME, logged.append) is None and old_way.id not in board.jobs, "really another's: dropped"
+board.refingerprint = lambda j: None
 # and kept ones nothing takes up go after ORPHAN_AFTER
 orphan = board._new_job("reconstruct", {"photos": p / "photos"}, {}, "forgotten", image[0], same=SAME)
 orphan.owner, orphan.orphaned = 0, time.time() - pullwork.ORPHAN_AFTER - 1

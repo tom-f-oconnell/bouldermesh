@@ -337,6 +337,13 @@ assert worker.GpuWatch.sample("WARNING: infoROM is corrupted at gpu 0000:01:00.0
 assert worker.GpuWatch.sample("") is None and worker.GpuWatch.sample("[N/A], [N/A], [N/A]\n") is None
 print("reading the GPU OK")
 
+# both the images jobs run in have what packs textures, as machines with a GPU and those without take that: the slim one
+# was forgotten when they began to (Nov 28), and each of the 10 or so jobs the one such machine took failed
+images = [(ROOT / f).read_text() for f in ("Dockerfile", "deploy/worker-cpu.Dockerfile")]
+assert "repack" in worker.TASKS and all('"$(uname -m)" = x86_64' in t and "import" in t and "xatlas" in t for t in images)
+assert len({re.search(r"xatlas==([0-9.]+)", t)[1] for t in images}) == 1, "the same version in each"
+assert "this machine's image hasn't xatlas" in (ROOT / "backend" / "texrepack.py").read_text() and "texrepack.LACKED" in (ROOT / "backend" / "remote_job.py").read_text()
+
 # --- what it takes, by its GPU's memory in all: the CPU below any job's least, and no job its GPU could never hold
 GPU = ["--gpus", "all"]
 fit = worker.Worker.fit_gpu

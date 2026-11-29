@@ -568,6 +568,21 @@ Texture memory, as the viewer reckons it, on three of the biggest meshes (Nov 28
   mesh.glb as it is, so texturing it again makes it due again. A mesh whose textures failed isn't tried again by
   itself until its mesh.glb changes. Nothing about which photos are meshed or placed changes.
 
+## What a restart does to machines' jobs
+
+A machine works on through a restart, and what it was doing is taken up after if it's still what would be asked
+(`machine_identity()`, `job_identity()`). Three things dropped jobs at the deploy of Nov 28 that needn't have been:
+
+- **A mesh's other records counted.** Size and beta jobs were known by the names of every file beside the mesh, and the server
+  adds to those as it starts (`shape.json`), so hal-3's 36 minutes on a mesh's size were done again. Those don't count now.
+- **So did beta's videos**, and one had come: 15 minutes on hal-2. A job is taken up whatever its videos, and those that
+  came since are looked at next.
+- **A waiting job was taken up before any machine had asked** for work, a second after the start, and dropped as if there
+  were none (Honey Badger, which waited 18 minutes to mesh). It waits as long for them as a new job does (45 s).
+
+How a job is known can change without dropping those out at the time: where its fingerprint isn't the one wanted, it's
+worked out again from the files it was sent (`kept_fingerprint()`).
+
 ## Work in the background (`backend/background.py`)
 
 The admin page's Status tab has a bar for each kind of background work, from one of two calls where the work is done:

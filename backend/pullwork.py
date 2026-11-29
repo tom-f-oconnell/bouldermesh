@@ -184,6 +184,7 @@ class Board:
                  describe: Callable[[str, str], dict] = lambda task, label: {}):
         self.db_path, self.files, self.image, self.jobctl = db_path, files, image, jobctl
         self.cpu_image = cpu_image      # the image to run a job in on a machine without a GPU, for the one it was made with
+        self.refingerprint: Callable[[Job], str | None] = lambda job: None     # a kept job's fingerprint, from the files it was sent
         self.describe = describe        # a job's {what, url} for its machine's log: what it does, of which project or mesh
         self.rules, self.registered, self.came_went, self.idle_why = rules, registered, came_went, idle_why
         self.downloaded = downloaded
@@ -298,16 +299,22 @@ class Board:
 
     def _reattach(self, kind: str, label: str, same: dict, log) -> Job | None:
         """The job kept over a restart for this project, taken up by this thread, if it was made under the same
-        MESH_RULES and inputs fingerprint as same's; any other kept for it is dropped (_drop())."""
+        MESH_RULES and inputs fingerprint as same's (or its own files give that fingerprint now: refingerprint, as how
+        it's worked out may have changed since); any other kept for it is dropped (_drop())."""
+        but = lambda s: {k: v for k, v in (s or {}).items() if k != "fingerprint"}  # noqa: E731
+        with self.cond:
+            unsure = [j for j in self.jobs.values() if j.owner == 0 and j.task == kind and j.label == label and j.lasting
+                      and j.same != same and same.get("fingerprint") and but(j.same) == but(same)]
+        again = {j.id for j in unsure if self.refingerprint(j) == same["fingerprint"]}      # (reads its files, so not under the lock)
         with self.cond:
             old = sorted((j for j in self.jobs.values() if j.owner == 0 and j.task == kind and j.label == label),
                          key=lambda j: j.created, reverse=True)
             mine = None
             for j in old:
-                if mine is None and j.lasting and same.get("fingerprint") and j.same == same:
+                if mine is None and j.lasting and same.get("fingerprint") and (j.same == same or j.id in again):
                     mine = j
             if mine:
-                mine.owner, mine.orphaned = threading.get_ident(), None
+                mine.owner, mine.orphaned, mine.same = threading.get_ident(), None, dict(same)
                 if mine.state == "queued":
                     mine.image = self.image() or mine.image     # it hasn't started: in this build's image
                 mine.lines[:0] = [f"remote: taking up job {mine.id} from before the restart ({mine.state}"
@@ -961,8 +968,8 @@ class Board:
         from progress import Tracker
         tracker = tracker or Tracker([])
         job = self._reattach(kind, label, same, log) if same is not None else None
+        until = time.time() + 3 * POLL     # as just after a restart here, before machines have asked again
         if job is None:
-            until = time.time() + 3 * POLL     # as just after a restart here, before machines have asked again
             while not self.connected():
                 if time.time() > until:
                     raise compute.ComputeUnavailable(f"no machine has asked this server for work in the last {CONNECTED // 60} minutes")
@@ -991,7 +998,7 @@ class Board:
                     if why and why != said:
                         log(f"remote: waiting: {why}")
                     said = why
-                if state == "queued" and not self.connected():
+                if state == "queued" and not self.connected() and time.time() > until:     # (a job kept over a restart may be taken up at once)
                     raise compute.ComputeUnavailable(f"no machine has asked this server for work in the last {CONNECTED // 60} minutes")
                 if state == "queued" and take_within is not None and time.time() - job.created > take_within:
                     raise NotTaken(f"no machine took it within {take_within / 60:.0f} min")

@@ -1763,6 +1763,7 @@ gets every optional check; the tests also pass without them.
     ./venv/bin/python tests/test_texrepack.py   # offline: textures packed tighter with their pixels unchanged (needs xatlas)
     ./venv/bin/python tests/test_repack_jobs.py  # offline: which meshes are packed, on a stub machine, and put in place
     python3 tests/test_texture_sizes.py          # offline: the list's texture pixels, square or packed tighter
+    python3 tests/test_kept_beta.py              # offline: a beta job kept over a restart, its videos coming at different times
     python3 tests/test_pack_versions.py          # offline: a mesh packed again keeps its picture, unless the copy that shows changed
     python3 tests/test_background.py             # offline: the Status tab's bars, and that every thread has one or a reason not to
     python3 tests/test_worker_setup.py # offline: the worker's --setup, Docker check and offer to start by itself, on machines described

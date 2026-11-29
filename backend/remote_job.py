@@ -116,7 +116,7 @@ def repack_task(job: Path, log) -> int:
     tracker = PrintedTracker([("repack", "Pack its textures tighter", 1)])
     tracker.update("repack", 0.0)
     if not texrepack.available():
-        print("FAILED: this machine's image hasn't xatlas, which packs textures", flush=True)
+        print(f"FAILED: {texrepack.LACKED}, which packs textures", flush=True)
         return 1
     glb = job / "mesh" / "mesh.glb"
     total = max(1, len(texrepack.images_of(glb)))
