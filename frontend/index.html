@@ -867,7 +867,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   <span class="plabel">Detail</span>
   <span class="seg" id="detailmode" title="How much of each mesh to load. Auto: a simplified copy at once, then all of it, with its texture as sharp as this device can use, unless the connection looks too slow for that, when a button offers it. Full: all of it, always. Preview: the simplified copy only, with the button for the rest."><button data-detail="auto" class="on">Auto</button><button data-detail="full">Full</button><button data-detail="preview">Preview</button></span>
   <span class="plabel">Walls in the way</span>
-  <span class="seg" id="xraymode" title="See-through: the grey backs of a rock (the side of its surface no photo saw, as on the outside of an arch whose inside was photographed) show the rock behind them through them; and once you double-click a spot to look at, whatever comes between you and it is see-through around it. Opaque: every surface solid."><button data-xray="1" class="on">See-through</button><button data-xray="0">Opaque</button></span>
+  <span class="seg" id="xraymode" title="See-through: the grey backs of a rock (the side of its surface no photo saw, as on the outside of an arch whose inside was photographed) show the rock behind them through them, as the person for scale does; and once you double-click a spot to look at, whatever comes between you and it is see-through around it. Opaque: every surface solid."><button data-xray="1" class="on">See-through</button><button data-xray="0">Opaque</button></span>
   <span class="plabel">Person for scale</span>
   <span class="seg" id="personmode" title="A person of average height (1.75 m, 5 ft 9 in) beside the rock, as big as they'd be there, for meshes whose size was found. With notes: while the notes over the view are shown (ⓘ). Always: whether they are or not."><button data-person="0" class="on">With notes</button><button data-person="1">Always</button></span>
   <span class="plabel notapp">Colours</span>
@@ -1760,15 +1760,17 @@ const BACK_COLOR = new THREE.Color(0x808080).toArray().map(x => x.toFixed(4)).jo
 // A mesh we built has its faces' fronts towards the photos, so its backs are rock no photo saw: the back of a sheet, or
 // the outside of an arch whose inside was photographed, which hides that inside from anywhere outside. Fronts are drawn
 // first, each marking the stencil where it lands; then backs, by meshes of their own, faint where a front is behind them
-// and plain grey where none is.
+// and plain grey where none is, marking it with a bit of their own (2): the person for scale, drawn after both, is faint
+// where either's behind them, and solid elsewhere.
 // And once a spot is double-clicked to look at, anything between it and the camera, around it on the screen, is drawn
 // with only some of its pixels (a 4x4 ordered dither), which needs no sorting, as real transparency would.
 let seeThroughOn = true; try { seeThroughOn = localStorage.getItem('bm_xray') !== '0'; } catch {}
 const BACKS_FAINT = .25;         // how much of a back shows over the rock behind it
 const XRAY = { radius: .2, keep: .22, margin: .08, fade: .08 };   // of the smaller side of the view; pixels kept in the middle; of the distance to the spot
-const backsSolid = new THREE.MeshBasicMaterial({ color: 0x808080, side: THREE.BackSide, stencilWrite: true, stencilRef: 1, stencilFunc: THREE.NotEqualStencilFunc });
+const backsSolid = new THREE.MeshBasicMaterial({ color: 0x808080, side: THREE.BackSide, stencilWrite: true, stencilRef: 3, stencilFuncMask: 1, stencilWriteMask: 2,
+  stencilFunc: THREE.NotEqualStencilFunc, stencilZPass: THREE.ReplaceStencilOp });
 const backsFaint = new THREE.MeshBasicMaterial({ color: 0x808080, side: THREE.BackSide, transparent: true, opacity: BACKS_FAINT, depthWrite: false,
-  stencilWrite: true, stencilRef: 1, stencilFunc: THREE.EqualStencilFunc });
+  stencilWrite: true, stencilRef: 1, stencilFuncMask: 1, stencilFunc: THREE.EqualStencilFunc });
 let backs = [];             // [{of: a model mesh, meshes: [solid, faint]}]
 let xrayPicked = false;     // whether the orbit point is a spot double-clicked on the mesh
 const xrayUniforms = { xrayFocus: { value: new THREE.Vector2() }, xrayRadius: { value: 0 }, xrayNear: { value: 0 }, xrayFade: { value: 1 } };
@@ -1817,6 +1819,7 @@ function applySeeThrough(){
     Object.assign(m, { stencilWrite: seeThroughOn, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp });
     m.needsUpdate = true;
   }
+  seePerson();
   showXrayButtons();
   woke();
 }
@@ -1869,6 +1872,7 @@ function showObject(obj, label, plainBacks = false){
       const ours = plainBacks && !!(o.material.map || hasColor);
       seeThrough(o.material, ours);
       if (ours) addBacks(o);
+      else Object.assign(o.material, { stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp });   // for the person in front of it
       if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();
     }
   });
@@ -2471,8 +2475,10 @@ $('#vinfo').onclick = () => {
 };
 // A person of average height beside the rock, for scale, where its size was found: with the notes, or always (bm_person)
 const PERSON_M = 1.75;       // about the average of US men (CDC's 2015-2018 measurements: 175.3 cm)
+const PERSON_FAINT = .45;    // how much of them shows over the rock behind them: with less, they'd look to be behind it
 let personAlways = false; try { personAlways = localStorage.getItem('bm_person') === '1'; } catch {}
-let person = null, personShape = null, framedAt = null;     // {group, obj, of, mpu}: the person in view, and what they were placed beside
+var person = null;           // var: showing a mesh asks (seePerson()) before this has run
+let personShape = null, framedAt = null;     // {group, obj, of, mpu}: the person in view, and what they were placed beside
 // A plain figure 1 unit tall, its feet at 0, facing +Z; no face, as only its size says anything
 function personGeometry(){
   // a limb or a trunk: rings of [middle x, y, z, half its width, half its depth], joined and closed at both ends
@@ -2509,6 +2515,23 @@ function personGeometry(){
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(index); g.computeVertexNormals();
   return g;
+}
+// The person's surface: solid where the rock isn't behind them (all of them, with Opaque), and faint where it is, so that
+// it can be seen through them. The faint part's nearest surface alone (first put in the depth), not the far side of an
+// arm through it, and after the beta's lines, so that those are seen through them too. Its meshes: [solid, nearest, faint].
+function personMeshes(){
+  const look = { color: 0x8fa3c4, roughness: .8 }, over = { stencilWrite: true, stencilRef: 0, stencilFuncMask: 3 };
+  personShape ||= { geometry: personGeometry(), materials: [
+    new THREE.MeshStandardMaterial({ ...look, ...over, stencilFunc: THREE.EqualStencilFunc }),
+    new THREE.MeshBasicMaterial({ ...over, stencilFunc: THREE.NotEqualStencilFunc, transparent: true, colorWrite: false }),
+    new THREE.MeshStandardMaterial({ ...look, ...over, stencilFunc: THREE.NotEqualStencilFunc, transparent: true, opacity: PERSON_FAINT, depthWrite: false })] };
+  return personShape.materials.map((material, i) => Object.assign(new THREE.Mesh(personShape.geometry, material), { renderOrder: [2, 100, 101][i] }));
+}
+function seePerson(){
+  if (!person) return;
+  const [solid, nearest, faint] = person.group.children;
+  solid.material.stencilFunc = seeThroughOn ? THREE.EqualStencilFunc : THREE.AlwaysStencilFunc;
+  nearest.visible = faint.visible = seeThroughOn;
 }
 // Their height, written over their head
 function personLabel(){
@@ -2638,22 +2661,22 @@ function showPerson(){
   const want = !!mpu && !thumbMode && !cmp && (personAlways || !quiet);
   if (person && (!want || person.obj !== current || person.mpu !== mpu || person.beta !== personBeta)) {
     scene.remove(person.group);
-    person.group.traverse(o => { if (o.material && o.material !== personShape.material) { if (o.isSprite) o.material.map.dispose(); o.material.dispose(); } });
+    person.group.traverse(o => { if (o.material && !personShape.materials.includes(o.material)) { if (o.isSprite) o.material.map.dispose(); o.material.dispose(); } });
     person = null;
   }
   woke();
   if (!want || person || personBeta?.mid !== shownMesh) return;     // waiting for its beta
-  personShape ||= { geometry: personGeometry(), material: new THREE.MeshStandardMaterial({ color: 0x8fa3c4, roughness: .8 }) };
   const h = PERSON_M / mpu * current.scale.x, group = new THREE.Group();
   const shade = new THREE.Mesh(new THREE.PlaneGeometry(.5, .5), contact.material.clone());
   shade.rotation.x = -Math.PI / 2; shade.position.y = .003;
-  group.add(new THREE.Mesh(personShape.geometry, personShape.material), shade, personLabel());
+  group.add(...personMeshes(), shade, personLabel());
   group.scale.setScalar(h);
   const spot = betaSpot(current, h);
   group.position.copy(spot ? spot.at : personSpot(current, h));
   group.rotation.y = spot ? Math.atan2(-spot.out.x, -spot.out.z) : Math.atan2(2.2, 2.6);     // facing the rock, or frameMain()'s view
   scene.add(group);
   person = { group, obj: current, mpu, beta: personBeta };
+  seePerson();
   fitPerson();
 }
 document.querySelectorAll('#personmode button').forEach(b => b.onclick = () => {

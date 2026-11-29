@@ -846,7 +846,7 @@ on GLB meshes.
 
 Rock no photo saw can hide rock that was photographed: the inside of an arch is all most photos show, and from
 outside only its grey back is seen. With ⚙ *Walls in the way: See-through* (the default), a mesh's grey backs show
-the rock behind them through them, and they stay solid where there's nothing behind. Double-clicking a spot to look
+the rock behind them through them, and they (and the person for scale) stay solid where there's nothing behind. Double-clicking a spot to look
 at also makes anything that comes between it and you see-through around it, as you turn the view, until the view is
 framed again. *Opaque* draws every surface solid.
 
