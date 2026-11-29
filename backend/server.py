@@ -45,6 +45,8 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
+import zlib
 from collections.abc import Callable
 from email.parser import BytesParser
 from email.policy import HTTP
@@ -52,6 +54,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
+PROCESS_BEGAN = time.time()     # before the imports below, which take a while
 sys.path.insert(0, str(Path(__file__).parent))
 import admin as admin_mod  # noqa: E402
 import areamatch  # noqa: E402
@@ -11942,6 +11945,13 @@ def worker(w: Worker | None = None) -> None:
 
 # ------------------------------------------------------------------ stopping, and what it would interrupt
 STOP_WAIT = float(os.environ.get("STOP_WAIT_MINUTES", "10")) * 60   # docker-compose.yml's stop_grace_period is longer
+FINISH_WAIT = 10    # seconds a stop gives the requests being answered as it comes to finish, still answering new ones
+CLOSE_WAIT = 2      # and, once no more are taken, those that came meanwhile
+START_HOLD = 60     # seconds a change waits for the start to end before it's refused (503)
+START_HELD = ("/api/deploy", "/api/jobs")   # GETs that wait too: their answers would leave out what isn't queued again yet
+_started = threading.Event()     # clear from main() until start_work() is done
+_started.set()
+_answering: dict[int, float] = {}    # the requests being answered: {which: when it came (monotonic)}
 _stopping: dict | None = None    # once a stop has begun: {since, until, waiting_for}
 _draining: dict | None = None    # deploy.sh about to restart it: {since, now, until}: no new work taken; with now, no waiting on stop
 DRAIN_LEASE = 300   # seconds a drain lasts unless deploy.sh says so again (it does every 30 s as it waits): one it left behind ends
@@ -12194,17 +12204,25 @@ def deploy_state() -> dict:
             "eta": round(max(etas)) if etas and len(etas) == len(costly) else None}
 
 
+def finish_requests(wait: float) -> None:
+    """Wait, at most wait seconds, for the requests being answered now (not those that come meanwhile) to finish."""
+    began = time.monotonic()
+    while time.monotonic() - began < wait and any(t <= began for t in list(_answering.values())):
+        time.sleep(0.05)
+
+
 def stop_when_idle(server: ThreadingHTTPServer) -> None:
     """Stop the server (on SIGTERM) once the jobs people started outside areas have finished, as a restart
     interrupts them. Meanwhile it takes no more work, and serves the site as before. It waits at most
     STOP_WAIT, and only for jobs that look like finishing by then, done here: not for one on a machine, which can't
-    report back once Caddy (which machines reach it through) has stopped, as Compose stops it first. deploy.sh's
+    report back while this server is down (nor once Caddy has stopped, in a stop of both). deploy.sh's
     --after is what waits for those, before the stop. Areas' climbs aren't waited for, as a
     restart only pauses them. A second SIGTERM stops it at once."""
     global _stopping
     say = lambda s: print(f"stopping: {s}", flush=True)  # noqa: E731
     if _stopping or (_draining or {}).get("now"):
         say("now, as asked again" if _stopping else "now, as deploy.sh asked")
+        finish_requests(FINISH_WAIT)
         mark_stopped()
         return server.shutdown()
     _stopping = {"since": time.time(), "until": time.time() + STOP_WAIT, "waiting_for": []}
@@ -12220,7 +12238,7 @@ def stop_when_idle(server: ThreadingHTTPServer) -> None:
                 passed.add(ident(j))    # nothing's done yet, and no machine takes it while deploy.sh drains
                 say(f"not waiting for {job_label(j)}, as no machine has taken it yet: after the restart, {AGAIN[j['type']]}")
             elif j["machine_job"] and ident(j) not in passed:
-                passed.add(ident(j))    # Caddy, which machines reach this server through, stops first: it can't report back
+                passed.add(ident(j))    # it can't report back while this server is down
                 say(f"not waiting for {job_label(j)}, as it runs on {j['machine_job']['machine']}, which can't report back "
                     f"while this server stops: " + ("it carries on there, and is taken up after the restart"
                                                      if j["machine_job"]["lasting"] else f"after the restart, {AGAIN[j['type']]}"))
@@ -12246,6 +12264,7 @@ def stop_when_idle(server: ThreadingHTTPServer) -> None:
             f"{state['beta']['queued']} queued")
     say("now" if state["running"] or state["queued"] or state["area_climbs"] else
         "now, as what it waited for has finished" if said else "now: nothing was running")
+    finish_requests(FINISH_WAIT)
     mark_stopped()
     server.shutdown()
 
@@ -14608,7 +14627,35 @@ def page_parts() -> dict:
                       lambda m: moved(m, "js", "text/javascript; charset=utf-8", '<script type="module" src="{}"></script>'),
                       text, count=1, flags=re.S)
         _page.update(mtime=mtime, html=text, assets=assets)
+        keep_assets(assets)
     return _page
+
+
+PAGE_ASSETS = DATA / "cache" / "page-assets"     # the page's own files, for pages loaded before a deploy changed them
+PAGE_ASSETS_KEPT = 40
+
+
+def keep_assets(assets: dict) -> None:
+    """Write the page's own files to PAGE_ASSETS, gzipped, and delete all but the newest PAGE_ASSETS_KEPT there."""
+    try:
+        PAGE_ASSETS.mkdir(parents=True, exist_ok=True)
+        for name, (_, _, packed) in assets.items():
+            part = PAGE_ASSETS / f"{name}.{secrets.token_hex(4)}.part"
+            part.write_bytes(packed)
+            part.replace(PAGE_ASSETS / f"{name}.gz")
+        for old in sorted(PAGE_ASSETS.iterdir(), key=lambda f: f.stat().st_mtime, reverse=True)[PAGE_ASSETS_KEPT:]:
+            old.unlink(missing_ok=True)
+    except OSError as e:    # a full disk: only older pages go without
+        print(f"error: keeping the page's files for older pages: {e}", flush=True)
+
+
+def kept_asset(name: str) -> tuple[str, bytes, bytes] | None:
+    """One of an earlier page's own files (keep_assets()), as page_parts() gives them."""
+    try:
+        packed = (PAGE_ASSETS / f"{name}.gz").read_bytes()
+        return f"text/{'css' if name.endswith('.css') else 'javascript'}; charset=utf-8", gzip.decompress(packed), packed
+    except (OSError, EOFError, zlib.error):
+        return None
 
 
 def mesh_picture(mid: str | None) -> str | None:
@@ -14763,8 +14810,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_body(body, "text/html; charset=utf-8", status, headers)
 
     def send_asset(self, name: str) -> None:
-        """One of the page's own files (page_parts()), kept a year; one an older page named, before a restart, is gone."""
-        found = page_parts()["assets"].get(name)
+        """One of the page's own files (page_parts()), kept a year, or one an older page names, from before a restart (kept_asset())."""
+        found = page_parts()["assets"].get(name) or kept_asset(name)
         if not found:
             return self.send_body(json.dumps({"error": "not found: the page has changed since, so load it again"}).encode(),
                                   "application/json", 404, {"Cache-Control": "no-store"})
@@ -15289,7 +15336,17 @@ class Handler(BaseHTTPRequestHandler):
     # -- timing, and what changes visitors' copy of the meshes list --------
     def parse_request(self):
         self.began, self.code = time.monotonic(), None     # from the request line read, not from waiting for it
-        return super().parse_request()
+        if not super().parse_request():
+            return False
+        if not _started.is_set() and (self.command not in ("GET", "HEAD") or urlparse(self.path).path in START_HELD):
+            if not _started.wait(START_HOLD):
+                self.close_connection = True    # its body isn't read
+                self.send_json({"error": "the site is still starting: try again in a minute"}, 503, {"Retry-After": "30"})
+                self.began = None
+                return False
+            self.began = time.monotonic()
+        _answering[id(self)] = self.began
+        return True
 
     def send_response(self, code, message=None):
         self.code = code
@@ -15300,7 +15357,10 @@ class Handler(BaseHTTPRequestHandler):
         kept lists made again (forget_mesh_list()), and one that took SLOW_SECONDS or more for anyone not editing is
         noted (note_slow_request())."""
         self.began = None
-        super().handle_one_request()
+        try:
+            super().handle_one_request()
+        finally:
+            _answering.pop(id(self), None)
         if self.began is None:
             return
         took, path = time.monotonic() - self.began, urlparse(self.path).path
@@ -15430,7 +15490,7 @@ class Handler(BaseHTTPRequestHandler):
                                        "volunteer_url": VOLUNTEER_URL if VOLUNTEER_PORT else None,
                                        "editing": "none" if READ_ONLY else "token" if EDIT_TOKEN else "open",
                                        "editor": not READ_ONLY and (not EDIT_TOKEN or self.is_editor()), "owner": self.is_owner(),
-                                       "stopping": _stopping, "version": VERSION, "thumbs": thumbs_mod.available(),
+                                       "stopping": _stopping, "started": _started.is_set(), "version": VERSION, "thumbs": thumbs_mod.available(),
                                        # where the admin page is, and how to reach it over SSH (the server's own address,
                                        # which Cloudflare otherwise hides): for the owner only
                                        "admin": admin_link() if self.is_owner() else None})
@@ -18388,19 +18448,22 @@ def clear_stale_stages() -> int:
     return len(stale)
 
 
-def main() -> None:
-    began = time.time()
-    stale = clear_stale_stages()
-    if stale:
-        print(f"{plural(stale, 'staging folder')} left by jobs the last stop cut off: deleting them", flush=True)
-    init_db()
-    with db() as con:
-        links_mod.init(con)
-    background.load(DATA / "background.json")     # the batches of background work a restart cut into
-    threading.Thread(target=startup_links, daemon=True, name="links").start()
-    # the list of meshes, the last start's given while it's made again (or made now, with none saved), before anyone asks
-    load_mesh_lists()
-    threading.Thread(target=visitors_mesh_list, daemon=True, name="mesh-list").start()
+def start_work(server: ThreadingHTTPServer) -> None:
+    """What a start does once the site can be looked at: puts what was going on back, starts the workers and the checks of
+    every mesh, and serves the admin page, machines and volunteers. Changes, and what says how the jobs stand, wait for
+    all of it (_started, Handler.parse_request()). If it fails the process ends, for Docker to start it again."""
+    try:
+        _start_work(server)
+        _started.set()
+        print(f"started: changes, machines and volunteers are let in, {time.time() - PROCESS_BEGAN:.1f} s after the process began", flush=True)
+    except BaseException:   # noqa: BLE001 - a site that looks well but works on nothing would be worse
+        traceback.print_exc()
+        print("error: the start failed: stopping", flush=True)
+        sys.stdout.flush()
+        os._exit(1)
+
+
+def _start_work(server: ThreadingHTTPServer) -> None:
     moved = settle_far_coordinates()
     if moved:
         print(f"{moved} climb(s) whose page's GPS was far from their area's now use their area's", flush=True)
@@ -18483,8 +18546,8 @@ def main() -> None:
     if RANGES:
         threading.Thread(target=RANGES.run, daemon=True).start()
     threading.Thread(target=NOTIFIER.follow, daemon=True).start()     # replies from the phone, while notifications are on
-    host, port = os.environ.get("HOST", "0.0.0.0"), int(os.environ.get("PORT", "8470"))
     mode = "COLMAP + OpenMVS" if pipeline.real_pipeline_ready() else "DEMO (COLMAP/OpenMVS not found)"
+    host, port = server.server_address[:2]
     print(f"BoulderMesh {VERSION or '(no build recorded)'} on http://{host}:{port}  data={DATA}  pipeline={mode}", flush=True)
     print("editing: " + ("none: READ_ONLY=1" if READ_ONLY else "with the token in EDIT_TOKEN" if EDIT_TOKEN else
                          "open to anyone who can reach this port; set EDIT_TOKEN, or READ_ONLY=1, before exposing it"), flush=True)
@@ -18515,12 +18578,38 @@ def main() -> None:
     if WORKER_PORT:
         pullwork.serve(MACHINES, os.environ.get("WORKER_HOST", "0.0.0.0" if in_docker else "127.0.0.1"), WORKER_PORT,
                        lambda line: print(line, flush=True))
-    server = ThreadingHTTPServer((host, port), Handler)
+
+
+class Site(ThreadingHTTPServer):
+    request_queue_size = 128    # connections waiting to be taken: all those Caddy held through a restart come at once
+
+
+def main() -> None:
+    began = time.time()
+    _started.clear()
+    stale = clear_stale_stages()
+    if stale:
+        print(f"{plural(stale, 'staging folder')} left by jobs the last stop cut off: deleting them", flush=True)
+    init_db()
+    with db() as con:
+        links_mod.init(con)
+    background.load(DATA / "background.json")     # the batches of background work a restart cut into
+    threading.Thread(target=startup_links, daemon=True, name="links").start()
+    # the list of meshes, the last start's given while it's made again (or made now, with none saved), before anyone asks
+    load_mesh_lists()
+    threading.Thread(target=visitors_mesh_list, daemon=True, name="mesh-list").start()
+    host, port = os.environ.get("HOST", "0.0.0.0"), int(os.environ.get("PORT", "8470"))
+    server = Site((host, port), Handler)
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=stop_when_idle, args=(server,), daemon=True).start())
     # docker kill -s USR1 <container>: what each thread is doing, written down now (README, "When it hangs")
     signal.signal(signal.SIGUSR1, lambda *_: threading.Thread(target=dump_threads_now, args=("asked for (SIGUSR1)",), daemon=True).start())
+    page_parts()
+    print(f"the site can be looked at, {time.time() - PROCESS_BEGAN:.1f} s after the process began", flush=True)
+    threading.Thread(target=start_work, args=(server,), daemon=True, name="start").start()
     threading.Thread(target=tell_back_up, args=(began, port), daemon=True).start()
     server.serve_forever()
+    server.server_close()      # new connections now fail, so that Caddy holds them for the next start
+    finish_requests(CLOSE_WAIT)
     sys.stdout.flush()
     os._exit(0)     # without waiting on workers' threads, whose jobs the next start marks interrupted
 

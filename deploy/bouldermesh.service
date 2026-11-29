@@ -16,7 +16,11 @@ WorkingDirectory=@DIR@
 # Building first picks up code changes; with nothing changed it takes seconds.
 ExecStartPre=/usr/bin/docker compose build
 # In the foreground, so its log goes to the journal: journalctl -u bouldermesh -f
-ExecStart=/usr/bin/docker compose up --no-build --remove-orphans
+ExecStart=@DIR@/deploy/run.sh
+# systemctl reload: only the app's container, and only if its image or settings changed; Caddy, in the public setup, stays
+# up and holds requests meanwhile (deploy/Caddyfile)
+ExecReload=/usr/bin/docker compose build
+ExecReload=/usr/bin/docker compose up -d --no-build --no-deps bouldermesh
 ExecStop=/usr/bin/docker compose stop
 # what Compose exits with when it's stopped, which isn't a failure
 SuccessExitStatus=130 143

@@ -109,7 +109,7 @@ def main() -> None:
     try:
         for _ in range(50):
             try:
-                urllib.request.urlopen(B + "/api/status", timeout=1)
+                assert json.loads(urllib.request.urlopen(B + "/api/status", timeout=1).read())["started"]
                 break
             except Exception:
                 time.sleep(0.2)

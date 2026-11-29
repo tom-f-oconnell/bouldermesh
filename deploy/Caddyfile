@@ -13,6 +13,16 @@
 	}
 }
 
+# While the app restarts (a deploy), what comes is held and tried again until it answers, rather than refused: what
+# can't connect, and GETs whose connection broke. Under the 100 s after which Cloudflare gives up.
+(hold) {
+	lb_try_duration 60s
+	lb_try_interval 250ms
+	transport http {
+		dial_timeout 2s
+	}
+}
+
 {$SITE_HOST} {$WWW_HOST:} {
 	# compressed on the way: text, as by default, and meshes, splats and cleanups, which Caddy and Cloudflare leave alone
 	# unless told (a reconstruction's own GLB shrinks by about a third, a packed one by a fifth, a cleanup's piece of each
@@ -51,6 +61,7 @@
 	handle @volunteer {
 		reverse_proxy {$VOLUNTEER_UPSTREAM:bouldermesh:47613} {
 			header_up X-Real-IP {client_ip}
+			import hold
 		}
 	}
 	# machines lent for reconstructions, asking this server for work (README, "Running reconstructions elsewhere"): the
@@ -59,9 +70,11 @@
 	handle @worker {
 		reverse_proxy bouldermesh:47614 {
 			header_up X-Real-IP {client_ip}
+			import hold
 		}
 	}
 	reverse_proxy bouldermesh:8470 {
 		header_up X-Real-IP {client_ip}
+		import hold
 	}
 }

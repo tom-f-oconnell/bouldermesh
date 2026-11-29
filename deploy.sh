@@ -168,12 +168,34 @@ elif [ "$check" -ne 0 ]; then
     fi
 fi
 
-on_server 'git pull --ff-only && mkdir -p debug && sudo systemctl restart bouldermesh' || exit 1     # debug/: docker-compose.public.yml's
+on_server 'git pull --ff-only && mkdir -p debug' || exit 1     # debug/: docker-compose.public.yml's
+caddy_id() { on_server 'docker compose ps -q caddy; docker inspect -f "{{.State.StartedAt}}" $(docker compose ps -q caddy)' 2>/dev/null || true; }
+# the unit as it is in the repository is installed first. The whole stack is restarted (Caddy too, so the site is down
+# meanwhile) only when the unit there is from before it could replace the app alone
+if on_server 'systemctl show -p ExecReload --value bouldermesh | grep -q no-deps'; then
+    # Caddy first, so that it holds requests by the time the app stops: its container replaced only if its own Compose
+    # settings changed, then the Caddyfile read again, which drops nothing (one it can't read leaves the last)
+    on_server 'docker compose up -d --no-build --no-deps caddy' || echo "${ask}Caddy's container couldn't be brought up to date: see above${plain}"
+    on_server 'for i in $(seq 20); do docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile 2>/tmp/caddy-reload && exit 0; sleep 1; done; tail -3 /tmp/caddy-reload; exit 1' ||
+        echo "${ask}Caddy couldn't take up deploy/Caddyfile, and goes on with the one it had${plain}"
+    caddy=$(caddy_id)
+    on_server 'sudo deploy/install-systemd.sh > /dev/null && sudo systemctl reload bouldermesh' || exit 1
+    [ "$(caddy_id)" = "$caddy" ] || echo "${ask}Caddy restarted with the app, which it shouldn't have: requests were refused meanwhile${plain}"
+else
+    echo "the systemd unit is from before it could replace the app alone: installing the new one, and restarting Caddy too this once"
+    on_server 'sudo deploy/install-systemd.sh > /dev/null && sudo systemctl restart bouldermesh' || exit 1
+fi
 for _ in $(seq 30); do      # up to a minute for it to answer again
     live=$(on_server "curl -s http://127.0.0.1:\${PORT:-8470}/api/status" 2>/dev/null | python3 -c 'import json, sys; print(json.load(sys.stdin).get("version") or "")' 2>/dev/null || true)
     [ -n "$live" ] && break
     sleep 2
 done
+# answering isn't all of it: changes, machines and volunteers are let in once the rest of the start is done
+for _ in $(seq 150); do
+    on_server "curl -s http://127.0.0.1:\${PORT:-8470}/api/status" 2>/dev/null | grep -Eq '"started": ?true' && { up=1; break; }
+    sleep 2
+done
+[ -n "${up:-}" ] || echo "${ask}it answers, but hasn't finished starting after 5 min: see its log${plain}"
 if [ "$live" = "$want" ]; then
     echo "deployed: the server runs $want"
     # the image it ran before is no container's now: gone, for room (the 75 GB disk). Rolling back means pulling it again

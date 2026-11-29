@@ -59,7 +59,7 @@ class Server:
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         for _ in range(100):
             try:
-                urllib.request.urlopen(self.url + "/api/status", timeout=1).read()
+                assert json.loads(urllib.request.urlopen(self.url + "/api/status", timeout=1).read())["started"]
                 break
             except Exception:
                 time.sleep(0.1)

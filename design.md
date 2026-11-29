@@ -588,6 +588,24 @@ Texture memory, as the viewer reckons it, on three of the biggest meshes (Nov 28
   mesh.glb as it is, so texturing it again makes it due again. A mesh whose textures failed isn't tried again by
   itself until its mesh.glb changes. Nothing about which photos are meshed or placed changes.
 
+## Restarting without refusing visitors
+
+Over 13 deploys on Nov 27-28, 2026, the site was down 33-93 s (median 37): the app listened only once all its start was
+done, and Caddy was restarted with it. Now:
+
+- `main()` listens after what pages need (the database, links, the saved lists of meshes), and `start_work()` does the
+  rest after. Until it's done, changes and the GETs in `START_HELD` wait (`Handler.parse_request()`), and machines' and
+  volunteers' ports aren't open. If it fails, the process ends.
+- Caddy holds what can't connect (`lb_try_duration`), and tries a GET again whose connection broke.
+- The stack runs in the background (`deploy/run.sh`), so that `systemctl reload` can replace the app's container alone.
+  It shows the containers' logs with `docker logs`, whose following ends with the container, in every version.
+- A stop gives the requests being answered 10 s, while still answering new ones, before it closes the port.
+- The page's own files outlast it (`PAGE_ASSETS`), for pages loaded before.
+
+Where it replaced a container on an empty test site with nine clients asking throughout, none was refused, and the
+slowest answer took 2.7 s. A view-only copy of the app running meanwhile would shorten that, but would need a mode
+that starts no workers, and memory the server may not have.
+
 ## What a restart does to machines' jobs
 
 A machine works on through a restart, and what it was doing is taken up after if it's still what would be asked

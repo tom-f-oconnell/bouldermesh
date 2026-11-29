@@ -53,7 +53,7 @@ services:
       VOLUNTEER_UPSTREAM:                   # from .env, optional: where /volunteer/ goes: this machine's app (the default), or
                                             # unix//run/bm-tunnel/volunteer.sock for another's, through deploy/volunteer-tunnel.service
     volumes:
-      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./deploy:/etc/caddy:ro            # the folder, not the Caddyfile, so that a git pull is seen, and `caddy reload` takes it up
       - ./data/tunnel:/run/bm-tunnel        # the SSH tunnel's socket, when volunteers are another machine's
       - caddy_data:/data
       - caddy_config:/config

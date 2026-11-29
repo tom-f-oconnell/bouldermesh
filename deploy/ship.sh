@@ -145,7 +145,7 @@ if [ -n "${PHOTOS:-}" ]; then
     esac
 fi
 if [ -n "$only_image" ]; then
-    [ -n "${DEPLOY_SH:-}" ] || echo "done. On $dest:  cd $remote && sudo systemctl restart bouldermesh   (or docker compose up -d)"
+    [ -n "${DEPLOY_SH:-}" ] || echo "done. On $dest:  cd $remote && sudo systemctl reload bouldermesh   (or docker compose up -d)"
     exit 0
 fi
 echo "meshes: $(du -sh "$data/meshes" | cut -f1)"

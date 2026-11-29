@@ -851,8 +851,9 @@ To have systemd start the Docker Compose stack at boot, restart it if it fails, 
 
 It runs as the user who ran the installer, who must be in the `docker` group, from this
 directory, and reads `.env` here (`COMPOSE_FILE` for the GPU, `PORT`). Each start rebuilds the image
-first, which takes seconds when nothing has changed, so `sudo systemctl restart bouldermesh` deploys
-new code. To remove it: `sudo systemctl disable --now bouldermesh`, then delete the unit file.
+first, which takes seconds when nothing has changed, so `sudo systemctl reload bouldermesh` deploys
+new code, replacing only the app's container (`restart` stops Caddy too, in the public setup, and so refuses visitors
+meanwhile). Reinstall the unit when `deploy/bouldermesh.service` changes (`deploy.sh` does). To remove it: `sudo systemctl disable --now bouldermesh`, then delete the unit file.
 
 **Restarting.** A restart only pauses areas' climbs and finding beta, which carry on afterwards. Jobs started outside an
 area (a harvest or reconstruction started by hand, a retry, recolouring from the admin page)
@@ -929,7 +930,7 @@ the images are built (hal's own copy of the site was stopped on Nov 10, 2026: a 
 
 which builds and ships the images (`deploy/build.sh && deploy/ship.sh bouldermesh bouldermesh:public`), asks the server
 what a restart would cost (`cli.py deploy-check`), and then pulls and restarts it there (`git pull --ff-only && sudo
-systemctl restart bouldermesh`, after making `debug/`, where the owner's phone's debug files go, on the system disk
+systemctl reload bouldermesh`, with Caddy taking up its Caddyfile first, and after making `debug/`, where the owner's phone's debug files go, on the system disk
 rather than the Volume), and ends by saying which version the server then runs. Before building, it checks
 that `ssh bouldermesh` works without asking for anything; if not, it adds the key `~/.ssh/config` gives for that host to
 the ssh agent, asking for its passphrase then rather than after the build (and without a terminal, stops there). Run it
@@ -947,6 +948,9 @@ every 30 s), as when it dies or loses its connection. While it waits, it says wh
 --now` and `--after` choose without asking; without a terminal it waits, for at most `WAIT_MINUTES` (90). The server
 answers these only from itself (`GET /api/deploy`, `POST /api/deploy/drain`), through `docker compose exec`.
 
+- Visitors see a pause of a few seconds, not an error: Caddy stays up and holds requests (up to 60 s) until the new
+  version answers, which it does before the rest of its start ([design.md](design.md), "Restarting without refusing
+  visitors"). Changes, machines and volunteers wait for all of it; `/api/status` then says `"started": true`.
 - It builds what's committed, other sessions' commits too: `git log` first says what would go.
 - Changes to the database apply themselves when the server starts, and the Caddyfile and Compose files come with the
   pull. A change that needs a new setting in the server's `.env` says so; it goes in before the restart.
@@ -1794,6 +1798,7 @@ gets every optional check; the tests also pass without them.
     python3 tests/test_notify.py      # offline: ntfy notifications, their signed Approve and Deny, following the replies
     python3 tests/test_backup.py      # offline: the server's database snapshots, and deploy/backup.sh copying a stand-in server
     python3 tests/test_sitehealth.py  # offline: the daily summary of how the site went for visitors, from made-up reports
+    python3 tests/test_restart.py     # offline: what visitors can see as it starts, what waits, requests finished as it stops
     python3 tests/test_mesh_list.py   # offline: the kept list of meshes: fresh, older while made again, a change waited for
     python3 tests/test_admin.py       # offline: the admin page's settings, credentials and photo permissions
     python3 tests/test_capture.py     # offline: plans and guides for the phone apps, readings in photos, size and place from them, captures merged
