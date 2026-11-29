@@ -8,6 +8,7 @@ import sh.boulderme.core.CaptureFlow
 import sh.boulderme.core.Coverage
 import sh.boulderme.core.GuideMesh
 import sh.boulderme.core.Marker
+import sh.boulderme.core.SeenDraw
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -176,5 +177,81 @@ class MarkerRenderer {
         }
         GLES20.glDisableVertexAttribArray(pos)
         GLES20.glDisable(GLES20.GL_BLEND); GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+    }
+}
+
+/**
+ * The owner's view of lining up (SeenDraw): the last view's features as dots over the camera's picture, and the mesh's
+ * points as rings wherever the mesh is drawn (bigger than the dots: lined up, a feature's dot sits inside its point's
+ * ring). Each is small and faint if matched to nothing, its side's colour if matched (the view's magenta, the mesh's
+ * cyan), and green if its match agrees with others on where the camera was.
+ *
+ * @param density pixels a dp, for the dots' sizes.
+ */
+class FeatureRenderer(private val density: Float) {
+    private val prog = program(
+        // u_Near: how much nearer the camera each is drawn than it is, as a share of how far off it is (its place on the screen stays)
+        "uniform mat4 u_View; uniform mat4 u_Proj; uniform float u_Near; attribute vec3 a_Pos; attribute vec4 a_Col; attribute float a_Size; varying vec4 v_Col; " +
+            "void main() { vec4 v = u_View * vec4(a_Pos, 1.0); v.xyz *= u_Near; gl_Position = u_Proj * v; gl_PointSize = a_Size; v_Col = a_Col; }",
+        "precision mediump float; varying vec4 v_Col; uniform float u_Ring; void main() { float d = length(gl_PointCoord - vec2(0.5)) * 2.0; if (d > 1.0) discard; " +
+            "if (u_Ring > 0.5) { if (d < 0.5) discard; gl_FragColor = d < 0.64 ? vec4(0.0, 0.0, 0.0, v_Col.a * 0.8) : v_Col; } " +
+            "else gl_FragColor = d > 0.7 ? vec4(0.0, 0.0, 0.0, v_Col.a * 0.8) : v_Col; }",
+    )
+
+    private class Points(val n: Int, val pos: FloatBuffer, val col: FloatBuffer, val size: FloatBuffer)
+    private var live: Points? = null
+    private var model: Points? = null
+    private var version = -1
+
+    private fun points(xyz: FloatArray, kind: ByteArray, colors: Array<FloatArray>, dp: FloatArray): Points {
+        val n = kind.size
+        val col = floats(n * 4); val size = floats(n)
+        for (k in kind) { col.put(colors[k.toInt()]); size.put(dp[k.toInt()] * density) }
+        col.position(0); size.position(0)
+        return Points(n, floats(n * 3).apply { put(xyz, 0, n * 3); position(0) }, col, size)
+    }
+
+    /**
+     * @param view the camera's view matrix; modelView it times the mesh's fit (FlowOut.guide), or null where no mesh is drawn.
+     * @param solid the mesh is drawn as a thing of its own (the small model): its points on its far side are hidden by it.
+     */
+    fun draw(seen: SeenDraw, view: FloatArray, modelView: FloatArray?, proj: FloatArray, solid: Boolean) {
+        if (seen.version != version) {
+            live = points(seen.live, seen.liveKind, LIVE, LIVE_DP); model = points(seen.model, seen.modelKind, MODEL, MODEL_DP)
+            version = seen.version
+        }
+        GLES20.glUseProgram(prog)
+        GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        GLES20.glDepthMask(false)
+        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(prog, "u_Proj"), 1, false, proj, 0)
+        val pos = GLES20.glGetAttribLocation(prog, "a_Pos"); val col = GLES20.glGetAttribLocation(prog, "a_Col"); val size = GLES20.glGetAttribLocation(prog, "a_Size")
+        GLES20.glEnableVertexAttribArray(pos); GLES20.glEnableVertexAttribArray(col); GLES20.glEnableVertexAttribArray(size)
+        fun pass(p: Points?, mv: FloatArray, near: Float, ring: Boolean) {
+            if (p == null || p.n == 0) return
+            GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(prog, "u_View"), 1, false, mv, 0)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(prog, "u_Near"), near)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(prog, "u_Ring"), if (ring) 1f else 0f)
+            GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, p.pos); GLES20.glVertexAttribPointer(col, 4, GLES20.GL_FLOAT, false, 0, p.col)
+            GLES20.glVertexAttribPointer(size, 1, GLES20.GL_FLOAT, false, 0, p.size)
+            GLES20.glDrawArrays(GLES20.GL_POINTS, 0, p.n)
+        }
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+        pass(live, view, 1f, false)
+        if (modelView != null) {
+            // the model's points aren't quite on its simplified faces: drawn a little nearer, those on its near side show
+            if (solid) GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+            pass(model, modelView, if (solid) NEARER else 1f, true)
+        }
+        GLES20.glDisableVertexAttribArray(pos); GLES20.glDisableVertexAttribArray(col); GLES20.glDisableVertexAttribArray(size)
+        GLES20.glDepthMask(true); GLES20.glDisable(GLES20.GL_BLEND); GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+    }
+
+    companion object {
+        const val NEARER = 0.95f
+        // by CaptureFlow.SEEN_REST, SEEN_MATCHED, SEEN_AGREE: RGBA, and how many dp across
+        val LIVE = arrayOf(floatArrayOf(1f, 0.3f, 0.9f, 0.55f), floatArrayOf(1f, 0.3f, 0.9f, 1f), floatArrayOf(0.25f, 0.9f, 0.4f, 1f))
+        val MODEL = arrayOf(floatArrayOf(0.25f, 0.85f, 1f, 0.6f), floatArrayOf(0.25f, 0.85f, 1f, 1f), floatArrayOf(0.25f, 0.9f, 0.4f, 1f))
+        val LIVE_DP = floatArrayOf(4f, 9f, 11f)
+        val MODEL_DP = floatArrayOf(6f, 14f, 17f)
     }
 }

@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import sh.boulderme.core.LocateFrame
+import sh.boulderme.core.LocateSeen
+import sh.boulderme.core.SeeingLocator
 import sh.boulderme.core.Located
 import sh.boulderme.core.Locator
 import sh.boulderme.core.Plan
@@ -15,11 +17,15 @@ import java.io.ByteArrayOutputStream
  * Places frames against a mesh on the server (POST /api/capture/locate/<mesh>), which needs signal: nothing, rather
  * than an error, with none, or when the server doesn't answer within ServerLocate.TIMEOUT_S.
  */
-class ServerLocator(private val api: Api) : Locator, TimedLocator {
+class ServerLocator(private val api: Api) : Locator, TimedLocator, SeeingLocator {
     @Volatile override var took: Map<String, Any?> = emptyMap()
+        private set
+    @Volatile override var see = false
+    @Volatile override var seen: List<LocateSeen> = emptyList()
         private set
 
     override suspend fun locate(plan: Plan, frames: List<LocateFrame>): List<Located> = withContext(Dispatchers.IO) {
+        seen = emptyList()
         if (plan.mesh.isEmpty() || frames.isEmpty()) return@withContext emptyList()
         val steps = LinkedHashMap<String, Any?>()
         var at = System.nanoTime()
@@ -29,11 +35,12 @@ class ServerLocator(private val api: Api) : Locator, TimedLocator {
             step("shrink_ms")
             val jpegs = sized.map { jpeg(it.grey, it.w, it.h) }
             step("jpeg_ms")
-            val body = ServerLocate.request(sized, jpegs)
+            val body = ServerLocate.request(sized, jpegs, seen = see)
             step("body_ms"); steps["bytes"] = body.length
             val answer = api.locate(plan.mesh, body, ServerLocate.TIMEOUT_S)
             step("http_ms")         // sending, the server's part (server_ms) and the answer back
             steps.putAll(ServerLocate.took(answer))
+            if (see) seen = ServerLocate.seen(answer, sized)
             ServerLocate.located(answer, sized)
         }.onFailure { steps["error"] = "${it.javaClass.simpleName}: ${it.message}"; step("failed_after_ms") }.getOrDefault(emptyList()).also { took = steps }
     }

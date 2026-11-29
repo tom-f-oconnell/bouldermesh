@@ -3,12 +3,15 @@ mesh's own photos (locate.py's pack: features of its placed photos tied to its m
 frame's camera was, in the mesh's coordinates. The phone pairs that with where its tracking had the same camera
 (app core Locate.fromLocated()) for the mesh-to-world fit.
 
-    request   {frames: [{id, jpeg_b64, lens: {fx, fy, cx, cy, w, h}}]}: 1 to MAX_FRAMES frames, grey or colour JPEGs of
-              about 1280 pixels, each with its lens for that picture
+    request   {frames: [{id, jpeg_b64, lens: {fx, fy, cx, cy, w, h}}], seen?}: 1 to MAX_FRAMES frames, grey or colour
+              JPEGs of about 1280 pixels, each with its lens for that picture
     answer    {located: [{id, c: [x, y, z], q: [w, x, y, z], inliers, rms_px, how}], ms}: those placed, each camera's
               centre and its turn from camera to mesh in image axes (x right, y down, z forward), i.e. the inverse of
               COLMAP's q, t; how: "phone" (as a phone's place() would) or "more" (the server's heavier try); took:
-              how long its parts took, for the owner's traces ({pack_ms, read_ms, frames: [{id, ms, placed, more_ms?, more?}]})
+              how long its parts took, for the owner's traces ({pack_ms, read_ms, frames: [{id, ms, placed, more_ms?, more?}]});
+              and for a request with `seen` true, seen: [{id, placed, features, n_matched, n_agree, matched, rest,
+              points}], what was made of each frame feature by feature at its last try, placed or not (locate.place()'s
+              seen, which says what each is), for the apps' owner's view of lining up
 
 A frame the pack can't place is tried again with more of its features and more RANSAC tries (MORE_OPTS), while
 there's time left (BUDGET_S): on 99 photos of 12 meshes left out of their packs, that placed 71 where the phone's
@@ -283,14 +286,23 @@ class Packs:
                     self.making.pop(key, None)
 
 
-def locate(frames: list[dict], pack, place: Callable, budget_s: float | None = None) -> dict:
+def locate(frames: list[dict], pack, place: Callable, budget_s: float | None = None, seen: bool = False) -> dict:
     """Place each frame against a pack, and those it can't again the heavier way (MORE_OPTS) while there's time. The
-    answer (see above), but for its ms."""
+    answer (see above), but for its ms; with what was made of each frame's features, if `seen`."""
     t0, budget_s = time.monotonic(), BUDGET_S if budget_s is None else budget_s
     located, missed, took = [], [], {}
+    saw = {f["id"]: {} for f in frames} if seen else {}
+
+    def more(f) -> dict:
+        """place()'s `seen` for a frame, afresh for each try, if asked for."""
+        if not seen:
+            return {}
+        saw[f["id"]] = {}
+        return {"seen": saw[f["id"]]}
+
     for f in frames:
         t = time.monotonic()
-        pose = place(pack, f["grey"], f["lens"])
+        pose = place(pack, f["grey"], f["lens"], **more(f))
         took[f["id"]] = {"id": f["id"], "ms": round((time.monotonic() - t) * 1000), "placed": pose is not None}
         if pose is None:
             missed.append(f)
@@ -301,11 +313,15 @@ def locate(frames: list[dict], pack, place: Callable, budget_s: float | None = N
             took[f["id"]]["more"] = "no time left"
             continue
         t = time.monotonic()
-        pose = place(pack, f["grey"], f["lens"], **MORE_OPTS)
+        pose = place(pack, f["grey"], f["lens"], **MORE_OPTS, **more(f))
         took[f["id"]].update(more_ms=round((time.monotonic() - t) * 1000), more=pose is not None)
         if pose is not None:
             located.append({"id": f["id"], **pose_answer(pose), "how": "more"})
-    return {"located": located, "took": {"frames": list(took.values())}}
+    got = {"located": located, "took": {"frames": list(took.values())}}
+    if seen:
+        placed = {a["id"] for a in located}
+        got["seen"] = [{"id": i, "placed": i in placed, **s} for i, s in saw.items()]
+    return got
 
 
 def answer(mid: str, body, who: str, packs: Packs, limits: Limits, place: Callable) -> tuple[dict, int]:
@@ -321,7 +337,7 @@ def answer(mid: str, body, who: str, packs: Packs, limits: Limits, place: Callab
             raise Refused(503, "this mesh's pack is being made: try again soon", retry_s=packs.retry_s(mid, PHONE))
         limits.begin(who)
         try:
-            got = locate(frames, pack, place)
+            got = locate(frames, pack, place, seen=body.get("seen") is True)
         finally:
             limits.end(who)
     except Refused as e:

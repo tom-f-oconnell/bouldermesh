@@ -17,6 +17,17 @@ class LocatePack(val xyz: FloatArray, val point: IntArray, val photo: IntArray, 
     val points: Int get() = xyz.size / 3
     val entries: Int get() = point.size
 
+    /**
+     * x, y, z of its first `most` points other than `but`: build_pack() numbers a mesh's points from those seen in the
+     * most photos down, so these are the ones a new view is likeliest to see again.
+     */
+    fun first(most: Int, but: Set<Int> = emptySet()): FloatArray {
+        val out = ArrayList<Float>()
+        var p = 0
+        while (p < points && out.size < 3 * most) { if (p !in but) { out.add(xyz[3 * p]); out.add(xyz[3 * p + 1]); out.add(xyz[3 * p + 2]) }; p++ }
+        return out.toFloatArray()
+    }
+
     companion object {
         /** Reads a pack's .bin. Throws IllegalArgumentException if it isn't one this reads. */
         fun parse(b: ByteArray): LocatePack {
@@ -37,18 +48,26 @@ class LocatePack(val xyz: FloatArray, val point: IntArray, val photo: IntArray, 
 }
 
 /** Places frames on the phone, against a mesh's pack: each on its own, one after another (a second or more each). */
-class PhoneLocator(private val pack: LocatePack) : Locator, TimedLocator {
+class PhoneLocator(private val pack: LocatePack) : Locator, TimedLocator, SeeingLocator {
     override var took: Map<String, Any?> = emptyMap()
+        private set
+    override var see = false
+    override var seen: List<LocateSeen> = emptyList()
         private set
 
     override suspend fun locate(plan: Plan, frames: List<LocateFrame>): List<Located> {
         val steps = ArrayList<Map<String, Any?>>()
+        val saw = ArrayList<LocateSeen>()
         val out = frames.mapNotNull { f ->
             val lens = f.world.lens.scaledTo(f.w, f.h)
             val step = HashMap<String, Any?>().also { it["id"] = f.id; steps.add(it) }
-            PhoneLocate.place(pack, f.grey, f.w, f.h, lens, steps = step)?.let { Located(f.id, it.pose(lens), it.inliers, it.rmsPx, "phone") }
+            val s = if (see) PhoneLocate.Saw() else null
+            val placed = PhoneLocate.place(pack, f.grey, f.w, f.h, lens, steps = step, saw = s)
+            if (s != null) saw.add(LocateSeen(f.id, "phone", lens, s.features, s.matches, s.agreeing, s.rest, s.matched, s.agree, placed != null, s.model))
+            placed?.let { Located(f.id, it.pose(lens), it.inliers, it.rmsPx, "phone") }
         }
         took = mapOf("frames" to steps)
+        seen = saw
         return out
     }
 }
@@ -72,13 +91,26 @@ object PhoneLocate {
         fun pose(lens: Lens): CameraPose { val r = rot.conj(); return CameraPose(r.rotate(-shift), r, lens) }
     }
 
+    /** What place() made of a picture, feature by feature, as LocateSeen has it (which says what each is). */
+    class Saw {
+        var features = 0
+        var matches = 0
+        var agreeing = 0
+        var rest = FloatArray(0)
+        var matched = FloatArray(0)
+        var agree = BooleanArray(0)
+        var model = FloatArray(0)
+    }
+
     /**
      * Places a grey picture against a pack.
      *
      * @param lens the picture's (its size w by h; OpenCV's pixels, the first pixel's centre at 0).
+     * @param saw filled with what it made of the picture's features, placed or not, if given.
      * @return null if fewer than Locate.MIN_INLIERS matches agree on a place.
      */
-    fun place(pack: LocatePack, grey: ByteArray, w: Int, h: Int, lens: Lens, random: Random = Random(1), steps: MutableMap<String, Any?>? = null): Placed? {
+    fun place(pack: LocatePack, grey: ByteArray, w: Int, h: Int, lens: Lens, random: Random = Random(1), steps: MutableMap<String, Any?>? = null,
+              saw: Saw? = null): Placed? {
         var at = kotlin.time.TimeSource.Monotonic.markNow()
         fun step(name: String) { if (steps != null) { steps[name] = Trace.ms(at); at = kotlin.time.TimeSource.Monotonic.markNow() } }
         val (g, gw, gh) = shrink(grey, w, h)
@@ -90,11 +122,27 @@ object PhoneLocate {
         val xs = DoubleArray(f.size) { f.xs[it] * k + (k - 1) / 2.0 }; val ys = DoubleArray(f.size) { f.ys[it] * k + (k - 1) / 2.0 }
         val m = match(pack, f)
         step("match_ms"); steps?.put("matched", m.size)
-        if (m.size < Locate.MIN_INLIERS) { steps?.put("why", "too few matches"); return null }
+        val agreed = if (saw != null) ArrayList<Int>() else null
+        fun see() {
+            if (saw == null) return
+            val yes = agreed!!.toSet()
+            // those that agree first, then the others, each as match() left them: the strongest features first
+            val order = (m.indices.filter { it in yes } + m.indices.filter { it !in yes }).take(LocateSeen.MATCHED)
+            saw.features = f.size; saw.matches = m.size; saw.agreeing = yes.size
+            saw.matched = FloatArray(order.size * 5).also { out -> for ((i, j) in order.withIndex()) { val (q, p) = m[j]
+                out[5 * i] = xs[q].toFloat(); out[5 * i + 1] = ys[q].toFloat(); out[5 * i + 2] = pack.xyz[3 * p]; out[5 * i + 3] = pack.xyz[3 * p + 1]; out[5 * i + 4] = pack.xyz[3 * p + 2] } }
+            saw.agree = BooleanArray(order.size) { order[it] in yes }
+            val used = m.map { it.first }.toSet()
+            val others = (0 until f.size).filter { it !in used }.sortedByDescending { f.response[it] }.take(LocateSeen.REST)
+            saw.rest = FloatArray(others.size * 2) { val q = others[it / 2]; (if (it % 2 == 0) xs[q] else ys[q]).toFloat() }
+            saw.model = pack.first(LocateSeen.MODEL, m.map { it.second }.toSet())
+        }
+        if (m.size < Locate.MIN_INLIERS) { steps?.put("why", "too few matches"); see(); return null }
         val img = m.map { (q, _) -> xs[q] to ys[q] }
         val obj = m.map { (_, p) -> Vec3(pack.xyz[3 * p].toDouble(), pack.xyz[3 * p + 1].toDouble(), pack.xyz[3 * p + 2].toDouble()) }
-        val placed = ransac(obj, img, lens, random)?.let { it.copy(matched = m.size) }
+        val placed = ransac(obj, img, lens, random, agreed)?.let { it.copy(matched = m.size) }
         step("ransac_ms"); steps?.put("inliers", placed?.inliers); if (placed == null) steps?.put("why", "no place agreed")
+        see()
         return placed
     }
 
@@ -140,7 +188,8 @@ object PhoneLocate {
         return found.sortedByDescending { it.third }.filter { seen.add(it.second) }.map { it.first to it.second }
     }
 
-    private fun ransac(obj: List<Vec3>, img: List<Pair<Double, Double>>, lens: Lens, random: Random): Placed? {
+    /** @param agreed filled with which matches agreed on the best place found, even where they were too few to place by. */
+    private fun ransac(obj: List<Vec3>, img: List<Pair<Double, Double>>, lens: Lens, random: Random, agreed: MutableList<Int>? = null): Placed? {
         val n = obj.size
         val rays = img.map { (u, v) -> Vec3((u - lens.cx) / lens.fx, (v - lens.cy) / lens.fy, 1.0).unit() }
         var best: List<Int> = emptyList(); var bestFit: Similarity? = null
@@ -161,15 +210,16 @@ object PhoneLocate {
             }
         }
         var fit = bestFit ?: return null
-        if (best.size < Locate.MIN_INLIERS) return null
+        fun said(p: Placed?): Placed? { agreed?.let { it.clear(); it.addAll(best) }; return p }
+        if (best.size < Locate.MIN_INLIERS) return said(null)
         repeat(3) {
             fit = refine(fit, best.map { obj[it] }, best.map { img[it] }, lens) ?: fit
             best = inliers(fit, obj, img, lens)
         }
-        if (best.size < Locate.MIN_INLIERS) return null
+        if (best.size < Locate.MIN_INLIERS) return said(null)
         var e2 = 0.0
         for (j in best) { val (du, dv) = residual(fit, obj[j], img[j], lens)!!; e2 += du * du + dv * dv }
-        return Placed(fit.rot, fit.shift, best.size, n, sqrt(e2 / best.size))
+        return said(Placed(fit.rot, fit.shift, best.size, n, sqrt(e2 / best.size)))
     }
 
     private fun residual(s: Similarity, p: Vec3, uv: Pair<Double, Double>, lens: Lens): Pair<Double, Double>? {

@@ -68,6 +68,9 @@ class Store(context: Context) {
     var traceSend: Boolean  // and DebugSender sends those once a capture is over, by itself
         get() = prefs.getBoolean("trace_send", true)
         set(v) = prefs.edit().putBoolean("trace_send", v).apply()
+    var locateFeatures: Boolean     // the owner's: while a mesh is lined up, the features it's lined up by are drawn (CaptureFlow.seeLocate)
+        get() = prefs.getBoolean("locate_features", true)
+        set(v) = prefs.edit().putBoolean("locate_features", v).apply()
     var credit: String      // who photos are credited to, under the licence they're sent with
         get() = prefs.getString("credit", "") ?: ""
         set(v) = prefs.edit().putString("credit", v.trim()).apply()

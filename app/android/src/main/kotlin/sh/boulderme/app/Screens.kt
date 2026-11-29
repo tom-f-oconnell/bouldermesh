@@ -764,6 +764,11 @@ private fun DebugTools(a: MainActivity, go: (Screen) -> Unit) {
     }
     Text("Lines up by itself, that way alone: no turn on the spot and no taps. Leave keeps the test here, apart from captures, to upload for debugging below.", style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant)
+    var features by remember { mutableStateOf(a.store.locateFeatures) }
+    TextButton(onClick = { features = !features; a.store.locateFeatures = features }) { Text(if (features) "Features drawn while lining up: on" else "Features drawn while lining up: off") }
+    Text("In these tests and in captures on a mesh alike, until photos start: the last view's features over the camera's picture (dots) and the mesh's " +
+        "points on the mesh (rings), each faint if matched to nothing, green if its match agrees with others on where the camera was, with the counts at the top.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     val tests = remember { a.store.lineupTests() }
     for (d in tests.take(10)) Row(verticalAlignment = Alignment.CenterVertically) {
         val name = remember(d) { runCatching { Store.json.decodeFromString(Store.Upload.serializer(), File(d, "upload.json").readText()).name }.getOrNull() ?: d.name }

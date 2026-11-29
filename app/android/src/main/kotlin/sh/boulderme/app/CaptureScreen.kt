@@ -50,6 +50,7 @@ import sh.boulderme.core.Focus
 import sh.boulderme.core.CaptureUi
 import sh.boulderme.core.GymUi
 import sh.boulderme.core.LevelUi
+import sh.boulderme.core.LocateUi
 import sh.boulderme.core.Phase
 import sh.boulderme.core.unplacedSaid
 import kotlin.math.atan2
@@ -145,6 +146,26 @@ private class ModelTouch(ctx: android.content.Context, private val c: ArControll
     }
 }
 
+/**
+ * The owner's view of how lining up by itself is going: what the last view came to and all of them so far, and what the
+ * dots and rings drawn over the picture are (FeatureRenderer, whose colours these are).
+ */
+@Composable
+private fun LocateLines(l: LocateUi) {
+    val small = MaterialTheme.typography.bodySmall
+    fun rgb(c: FloatArray) = Color(c[0], c[1], c[2])
+    Text(androidx.compose.ui.text.buildAnnotatedString {
+        append(l.viewText())
+        if (l.view > 0) { append(": "); pushStyle(androidx.compose.ui.text.SpanStyle(color = if (l.placed) GOOD else WARN)); append(if (l.placed) "placed" else "not placed"); pop() }
+    }, color = Color.White, style = small)
+    Text(l.allText(), color = Color.White, style = small)
+    Text(androidx.compose.ui.text.buildAnnotatedString {
+        fun word(text: String, c: Color) { pushStyle(androidx.compose.ui.text.SpanStyle(color = c)); append(text); pop() }
+        word("● this view's features", rgb(FeatureRenderer.LIVE[1])); append("  "); word("○ the mesh's points", rgb(FeatureRenderer.MODEL[1])); append("  ")
+        word("green", rgb(FeatureRenderer.LIVE[2])); append(": matched, and agreeing on where the camera is · small and faint: matched to nothing")
+    }, color = Color.White.copy(alpha = 0.85f), style = small)
+}
+
 /** A gym climb's colour, as a swatch, with how many of its holds have been found and photographed close up, and how widely its colour is taken. */
 @Composable
 private fun GymLine(g: GymUi) {
@@ -221,6 +242,7 @@ fun CaptureScreen(a: MainActivity, what: Screen.Capture, go: (Screen) -> Unit) {
                 Text(failed ?: ui.text, color = if (failed != null) BAD else Color.White, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
                 if (ui.target.isNotEmpty()) Text(ui.target, color = Color.White, style = MaterialTheme.typography.bodySmall)
                 if (ui.note.isNotEmpty()) Text(ui.note, color = if (ui.note.startsWith("Not kept")) WARN else Color.White, style = MaterialTheme.typography.bodySmall)
+                ui.locate?.takeIf { failed == null }?.let { LocateLines(it) }
                 if (ui.phase == Phase.LEVEL && failed == null && ui.tracking) {
                     LinearProgressIndicator(progress = { ui.done.toFloat() / ui.total.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth())
                     Text("${ui.done} of ${ui.total} directions faced", color = Color.White, style = MaterialTheme.typography.bodySmall)

@@ -55,6 +55,80 @@ class FlowTest {
         assertTrue(flow.frame(pose, true, 0.0, 0.004, 0.8, 90).markers.none { it.kind == CaptureFlow.MODEL_HOLD }, "holds on its far side aren't drawn through it")
     }
 
+    /**
+     * The owner's view of lining up: the last view's features are handed on to draw, the frame's own along the rays they
+     * were seen on and the mesh's points with the mesh, and counted, until photos start.
+     */
+    @Test fun theOwnerSeesTheFeaturesItLinesUpBy() {
+        val eye = truth.apply(Vec3(0.0, 1.5, 4.0))
+        val pose = TestWorld.look(eye, truth.apply(Vec3(0.0, 1.5, 0.0)))
+        fun flow(see: Boolean) = CaptureFlow(CaptureSession(TestWorld.plan(), TestWorld.guide(), "f1", "test", "a phone", 0.0)).apply {
+            canLocate = true; seeLocate = see; skipLevel()
+            val rnd = kotlin.random.Random(5)      // what the tracking has found of the wall
+            repeat(60) { truth.apply(Vec3(rnd.nextDouble(-1.0, 1.0), rnd.nextDouble(0.5, 2.5), 0.0)).let { addPoint(it.x, it.y, it.z) } }
+        }
+        /** A view grabbed and answered about: two matches that agree (a, b, where they are), one that doesn't, a feature matched to nothing. */
+        val a = Vec3(-1.0, 0.5, 0.0); val b = Vec3(1.2, 2.0, 0.0); val wrong = Vec3(0.3, 2.9, 0.0)
+        fun seen(f: LocateFrame): LocateSeen {
+            val pa = f.world.project(truth.apply(a))!!; val pb = f.world.project(truth.apply(b))!!
+            return LocateSeen(f.id, "phone", f.world.lens, 900, 3, 2, floatArrayOf(10f, 20f),
+                floatArrayOf(pa.u.toFloat(), pa.v.toFloat(), a.x.toFloat(), a.y.toFloat(), a.z.toFloat(), pb.u.toFloat(), pb.v.toFloat(), b.x.toFloat(), b.y.toFloat(), b.z.toFloat(),
+                    200f, 150f, wrong.x.toFloat(), wrong.y.toFloat(), wrong.z.toFloat()),
+                booleanArrayOf(true, true, false), false, floatArrayOf(1.5f, 2.5f, 0f))
+        }
+        fun at(xyz: FloatArray, i: Int) = Vec3(xyz[3 * i].toDouble(), xyz[3 * i + 1].toDouble(), xyz[3 * i + 2].toDouble())
+
+        val plain = flow(false)
+        assertEquals("locate", plain.frame(pose, true, 0.0, 0.004, 0.1, 90).grab)
+        plain.locateSeen(seen(plain.locateFrame(ByteArray(400 * 300), 400, 300, pose)))
+        plain.frame(pose, true, 0.0, 0.004, 0.2, 90).let { assertTrue(it.seen == null && it.ui.locate == null, "nobody else's phone draws or counts any of it") }
+
+        val flow = flow(true)
+        var out = flow.frame(pose, true, 0.0, 0.004, 0.1, 90)
+        assertTrue(out.grab == "locate" && out.seen == null && out.ui.locate == LocateUi(), "nothing answered about yet: ${out.ui.locate}")
+        val f = flow.locateFrame(ByteArray(400 * 300), 400, 300, pose)
+        flow.locateSeen(seen(f))
+        flow.located(emptyList(), "phone")
+        out = flow.frame(pose, true, 0.0, 0.004, 0.2, 90)
+        val ui = assertNotNull(out.ui.locate)
+        assertEquals(LocateUi(1, "phone", 900, 3, 2, false, 1, 0, false, ui.why), ui)
+        assertTrue("25 matches" in ui.why && "2 agreeing on one place (25 needed)" in ui.viewText() && ui.allText().startsWith("0 of 1 view placed: "), "${ui.viewText()} / ${ui.allText()}")
+        val small = assertNotNull(out.seen)
+        // the least telling first, so that the rest are drawn over them
+        assertEquals(listOf(CaptureFlow.SEEN_REST, CaptureFlow.SEEN_MATCHED, CaptureFlow.SEEN_AGREE, CaptureFlow.SEEN_AGREE), small.liveKind.map { it.toInt() })
+        assertEquals(small.liveKind.toList(), small.modelKind.toList())
+        // the frame's features: on the wall, as far off as the tracking's points there; the mesh's: as the pack has them
+        assertTrue(near(at(small.live, 2), truth.apply(a), 0.02) && near(at(small.live, 3), truth.apply(b), 0.02), "${at(small.live, 2)} for ${truth.apply(a)}")
+        assertTrue(near(at(small.model, 0), Vec3(1.5, 2.5, 0.0), 1e-6) && near(at(small.model, 1), wrong, 1e-6) && near(at(small.model, 2), a, 1e-6))
+        assertTrue(out.guide != null && out.solid, "drawn on the small model")
+        assertTrue(flow.frame(pose, true, 0.0, 0.004, 0.3, 90).seen === small, "made once for each view")
+
+        // lined up by that view: over the rock, each feature is drawn as far off as its point of the mesh, so the two
+        // meet where the fit is right; the mesh's points matched to nothing are left out
+        flow.located(listOf(Located(f.id, f.world.into(truth), 120, 1.0, "phone")), "phone")
+        assertEquals(Phase.CONFIRM, flow.phase)
+        out = flow.frame(pose, true, 0.0, 0.004, 0.4, 90)
+        val over = assertNotNull(out.seen)
+        val fit = assertNotNull(out.guide)
+        assertTrue(over.version != small.version && over.modelKind.none { it.toInt() == CaptureFlow.SEEN_REST } && over.modelKind.size == 3)
+        assertTrue(near(at(over.live, 2), fit.apply(at(over.model, 1)), 1e-3) && near(at(over.live, 3), fit.apply(at(over.model, 2)), 1e-3), "a feature on its point")
+        assertTrue(!near(at(over.live, 1), fit.apply(at(over.model, 0)), 0.3), "but for the match that's wrong")
+        assertTrue(out.ui.locate!!.let { it.linedUp && it.placedViews == 1 && it.allText() == "1 of 1 view placed: lined up" }, out.ui.locate!!.allText())
+
+        // Start again: views from before are forgotten, and answers about them come to nothing
+        flow.restartAlign()
+        flow.locateSeen(seen(f))
+        out = flow.frame(pose, true, 0.0, 0.004, 5.0, 90)
+        assertTrue(out.seen == null && out.ui.locate == LocateUi(), "${out.ui.locate}")
+        flow.locateSeen(seen(flow.locateFrame(ByteArray(400 * 300), 400, 300, pose)))
+        assertNotNull(flow.frame(pose, true, 0.0, 0.004, 5.1, 90).seen)
+        // and none of it once photos start
+        flow.located(listOf(Located(f.id + 1, f.world.into(truth), 120, 1.0, "phone")), "phone")
+        flow.confirmFit()
+        assertEquals(Phase.CAPTURE, flow.phase)
+        flow.frame(pose, true, 0.0, 0.004, 5.2, 90).let { assertTrue(it.seen == null && it.ui.locate == null) }
+    }
+
     @Test fun fromTheSmallModelToPhotos() {
         val flow = CaptureFlow(CaptureSession(TestWorld.plan(), TestWorld.guide(), "f1", "test", "a phone", 0.0))
         var clock = 0.0

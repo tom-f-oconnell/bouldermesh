@@ -12,7 +12,8 @@ those points in that photo (images.bin's observations), within a couple of pixel
                  128 u8 per entry (RootSIFT, as COLMAP stores SIFT: L1-normalised, square-rooted, times 512)
     <out>.json   {v, points, entries, photos: [{name, c}], max_per_photo, max_points, opencv, made, seconds}
 
-An entry is one photo's descriptor of one point; a point seen in several photos has several (up to PER_POINT).
+An entry is one photo's descriptor of one point; a point seen in several photos has several (up to PER_POINT). The
+points are in order of how many photos saw them, the most first (the apps' view of lining up draws the first few).
 place() matches a frame's features against the entries, keeps the best match to each point that a match to another
 point doesn't nearly equal (Lowe's ratio), and finds the camera with PnP-RANSAC.
 """
@@ -32,6 +33,7 @@ VERSION = 1
 PER_POINT = 3           # descriptors kept of each point, from as many photos
 TIE_PX = 2.0            # an OpenCV keypoint this close to where COLMAP saw a point, in the photo's pixels, is of it
 MIN_INLIERS = 25        # Locate.kt's MIN_INLIERS: fewer agreeing matches than this place nothing
+SEEN_REST, SEEN_MATCHED, SEEN_MODEL = 300, 500, 300     # LocateSeen's REST, MATCHED and MODEL: the most of each place() says it saw
 
 
 class LocateError(Exception):
@@ -84,16 +86,16 @@ def _rotation(q):
 # ---- features ----------------------------------------------------------------------------------------------------------
 
 def _sift(grey, max_features: int):
-    """OpenCV SIFT keypoints (x, y, OpenCV's pixels: first pixel's centre at 0) and RootSIFT descriptors (uint8, as
-    COLMAP's), the strongest max_features."""
+    """OpenCV SIFT keypoints (x, y, OpenCV's pixels: first pixel's centre at 0), RootSIFT descriptors (uint8, as
+    COLMAP's) and how strong each is (its response), the strongest max_features."""
     import cv2
     import numpy as np
     sift = cv2.SIFT_create(nfeatures=max_features)
     kps, desc = sift.detectAndCompute(grey, None)
     if desc is None or not len(kps):
-        return np.zeros((0, 2), np.float32), np.zeros((0, 128), np.uint8)
+        return np.zeros((0, 2), np.float32), np.zeros((0, 128), np.uint8), np.zeros(0, np.float32)
     xy = np.array([k.pt for k in kps], np.float32)
-    return xy, root_sift(desc)
+    return xy, root_sift(desc), np.array([k.response for k in kps], np.float32)
 
 
 def root_sift(desc):
@@ -247,7 +249,7 @@ def load_pack(path: Path) -> dict:
 # ---- placing a frame -------------------------------------------------------------------------------------------------------
 
 def place(pack: dict, grey, lens: dict, ratio: float = 0.8, top_k: int | None = None, iters: int = 2000,
-          reproj_px: float = 4.0, max_features: int = 4000, dist=None) -> dict | None:
+          reproj_px: float = 4.0, max_features: int = 4000, dist=None, seen: dict | None = None) -> dict | None:
     """Where the camera that took `grey` was, against a pack.
 
     Args:
@@ -260,6 +262,13 @@ def place(pack: dict, grey, lens: dict, ratio: float = 0.8, top_k: int | None = 
         reproj_px: a match within this many pixels of where its point lands agrees.
         max_features: the picture's features taken, the strongest.
         dist: OpenCV distortion coefficients, if the picture has any.
+        seen: filled, if given, with what was made of the picture feature by feature, placed or not, as the apps'
+            LocateSeen takes it (their owner's view of lining up): features, n_matched and n_agree (how many
+            features, how many of them matched a point, and how many of those agreed on where the camera was),
+            matched ([u, v, x, y, z, agrees] each: where in the picture, its point in mesh coordinates, and 1 if
+            it's one of those agreeing, those first; at most SEEN_MATCHED), rest ([u, v] of the strongest features
+            matched to nothing, at most SEEN_REST) and points ([x, y, z] of the pack's first points but for those
+            matched, at most SEEN_MODEL).
 
     Returns:
         {R, t (world-to-camera, COLMAP's, mesh coordinates), inliers, rms_px, matched}, or None if it couldn't be
@@ -267,8 +276,24 @@ def place(pack: dict, grey, lens: dict, ratio: float = 0.8, top_k: int | None = 
     """
     import cv2
     import numpy as np
-    xy, desc = _sift(grey, max_features)
+    xy, desc, strength = _sift(grey, max_features)
+
+    def saw(qs=(), ps=(), agree=()) -> None:
+        if seen is None:
+            return
+        yes = set(int(i) for i in agree)
+        order = ([i for i in range(len(qs)) if i in yes] + [i for i in range(len(qs)) if i not in yes])[:SEEN_MATCHED]
+        used, hit = set(qs), set(ps)
+        others = [int(q) for q in np.argsort(-strength) if int(q) not in used][:SEEN_REST]
+        seen.update(features=len(xy), n_matched=len(qs), n_agree=len(yes),
+                    matched=[[round(float(xy[qs[i]][0]), 1), round(float(xy[qs[i]][1]), 1),
+                              *(round(float(v), 5) for v in pack["xyz"][ps[i]]), int(i in yes)] for i in order],
+                    rest=[[round(float(xy[q][0]), 1), round(float(xy[q][1]), 1)] for q in others],
+                    points=[[round(float(v), 5) for v in pack["xyz"][p]]
+                            for p in [p for p in range(min(len(pack["xyz"]), SEEN_MODEL + len(hit))) if p not in hit][:SEEN_MODEL]])
+
     if len(xy) < MIN_INLIERS or not len(pack["desc"]):
+        saw()
         return None
     k = min(4, len(pack["desc"]))
     matcher = cv2.BFMatcher(cv2.NORM_L2)
@@ -288,11 +313,12 @@ def place(pack: dict, grey, lens: dict, ratio: float = 0.8, top_k: int | None = 
         sel = [i for i, p in enumerate(ph) if p in keep_photos]
         q_idx = [q_idx[i] for i in sel]; p_idx = [p_idx[i] for i in sel]
     # one match per point: the first (the strongest feature's)
-    seen, qs, ps = set(), [], []
+    taken, qs, ps = set(), [], []
     for q, p in zip(q_idx, p_idx):
-        if p not in seen:
-            seen.add(p); qs.append(q); ps.append(p)
+        if p not in taken:
+            taken.add(p); qs.append(q); ps.append(p)
     if len(qs) < MIN_INLIERS:
+        saw(qs, ps)
         return None
     obj = pack["xyz"][ps].astype(np.float64); img = xy[qs].astype(np.float64)
     K = np.array([[lens["fx"], 0, lens["cx"]], [0, lens["fy"], lens["cy"]], [0, 0, 1]], float)
@@ -300,8 +326,10 @@ def place(pack: dict, grey, lens: dict, ratio: float = 0.8, top_k: int | None = 
     ok, rvec, tvec, inl = cv2.solvePnPRansac(obj, img, K, d, iterationsCount=iters, reprojectionError=reproj_px,
                                              confidence=0.999, flags=cv2.SOLVEPNP_AP3P)
     if not ok or inl is None or len(inl) < MIN_INLIERS:
+        saw(qs, ps, () if inl is None else inl.ravel())
         return None
     inl = inl.ravel()
+    saw(qs, ps, inl)
     rvec, tvec = cv2.solvePnPRefineLM(obj[inl], img[inl], K, d, rvec, tvec)
     proj, _ = cv2.projectPoints(obj[inl], rvec, tvec, K, d)
     err = np.linalg.norm(proj.reshape(-1, 2) - img[inl], axis=1)

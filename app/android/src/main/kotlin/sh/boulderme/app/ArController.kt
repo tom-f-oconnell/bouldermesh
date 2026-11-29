@@ -47,6 +47,7 @@ import sh.boulderme.core.Lens
 import sh.boulderme.core.Plan
 import sh.boulderme.core.Quality
 import sh.boulderme.core.Quat
+import sh.boulderme.core.SeeingLocator
 import sh.boulderme.core.ShotIn
 import sh.boulderme.core.TimedLocator
 import sh.boulderme.core.Trace
@@ -95,6 +96,8 @@ class ArController(
             "locators" to locators.map { it.first }, "device" to "${Build.MANUFACTURER} ${Build.MODEL}", "android" to Build.VERSION.SDK_INT, "app" to BuildInfo.APP)
     }
     init { flow.canLocate = plan != null && locators.isNotEmpty(); if (locateTest) { flow.locateTest = true; flow.skipLevel() } }
+    // the owner's view of lining up, unless Settings has it off: each Locator says what it made of each frame's features
+    init { if (store.owner && store.locateFeatures && flow.canLocate) { flow.seeLocate = true; locators.forEach { (it.second as? SeeingLocator)?.see = true } } }
     private val locating = locators.map { Executors.newSingleThreadExecutor() }      // one thread each, and a frame only to one that's free
     private val locBusy = locators.map { java.util.concurrent.atomic.AtomicBoolean(false) }
     private val lock = Any()        // round every use of the flow: frames are drawn on one thread, photos judged on another
@@ -110,6 +113,8 @@ class ArController(
     private var background: Background? = null
     private var guideRenderer: GuideRenderer? = null
     private var markerRenderer: MarkerRenderer? = null
+    private var featureRenderer: FeatureRenderer? = null
+    private val modelView = FloatArray(16)
     private val view = FloatArray(16); private val proj = FloatArray(16); private val viewProj = FloatArray(16); private val mvp = FloatArray(16)
     private var width = 1; private var height = 1
     private var sensorOrientation = 90
@@ -260,6 +265,7 @@ class ArController(
         background = Background()
         guideRenderer = guide?.let { GuideRenderer(it) }
         markerRenderer = MarkerRenderer()
+        featureRenderer = if (flow.seeLocate) runCatching { FeatureRenderer(activity.resources.displayMetrics.density) }.getOrNull() else null     // the owner's alone: never what stops a capture
     }
 
     override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) {
@@ -311,6 +317,10 @@ class ArController(
             guideRenderer?.draw(mvp, out.alpha, out.solid)
         }
         markerRenderer?.draw(out.markers, viewProj, height * proj[5], plan)       // a metre across at a metre off, in pixels
+        out.seen?.let { seen ->
+            val on = out.guide?.let { fit -> modelView.also { Matrix.multiplyMM(it, 0, view, 0, fit.matrix(), 0) } }
+            featureRenderer?.draw(seen, view, on, proj, out.solid)
+        }
         if (out.tick && tickSame) sounds.tick()
         if (out.shoot) takeStill(frame, pose, exposure, gyro, now)
         else out.grab?.let { if (it == "locate") locateGrab(frame, pose) else grabFrame(frame, pose, exposure, gyro, now, it) }
@@ -494,8 +504,10 @@ class ArController(
                 val began = System.nanoTime()
                 Locate.start(named.second, p, listOf(f)) { found ->
                     val took = (named.second as? TimedLocator)?.took?.takeIf { trace != null }
+                    val seen = (named.second as? SeeingLocator)?.takeIf { it.see }?.seen?.firstOrNull { it.id == f.id }
                     locBusy[i].set(false)
                     synchronized(lock) {
+                        seen?.let { flow.locateSeen(it) }
                         flow.trace("locate", "by" to named.first, "id" to f.id, "wait_ms" to (began - queued) / 1e6, "ms" to ms(began), "placed" to found.size,
                             "inliers" to found.map { it.inliers }, "rms_px" to found.map { it.rmsPx }, "took" to took)
                         flow.located(found, named.first)

@@ -115,9 +115,28 @@ def test_places_a_new_view() -> None:
         turn = np.degrees(np.arccos(np.clip((np.trace(Rg @ R.T) - 1) / 2, -1, 1)))
         assert off < 0.02 and turn < 0.5, (off, turn)
 
-        # a picture of something else places nothing
+        # what it made of the picture, feature by feature (the apps' owner's view of lining up): the matches that
+        # agree first, each feature where its point of the mesh lands; the rest of the features; the pack's first points
+        seen = {}
+        again = locate.place(pack, render(tex, R, t), {"fx": F, "fy": F, "cx": W / 2 - 0.5, "cy": H / 2 - 0.5}, seen=seen)
+        assert again["inliers"] == got["inliers"] and seen["features"] > 500, (again, seen["features"])
+        m = np.array(seen["matched"])
+        assert seen["n_matched"] == got["matched"] and seen["n_agree"] == got["inliers"], (seen["n_matched"], seen["n_agree"])
+        assert len(m) == min(got["matched"], locate.SEEN_MATCHED) and m[:, 5].sum() == min(got["inliers"], len(m)), (len(m), got)
+        assert (np.diff(m[:, 5]) <= 0).all(), "those that agree come first"
+        cam = (Rg @ m[:, 2:5].T).T + tg
+        px = (K() @ cam.T).T
+        off = np.linalg.norm(px[:, :2] / px[:, 2:] - m[:, :2], axis=1)
+        assert (off[m[:, 5] == 1] < 4.5).all(), off
+        assert len(seen["rest"]) == min(locate.SEEN_REST, seen["features"] - got["matched"]), len(seen["rest"])
+        assert len(seen["points"]) == locate.SEEN_MODEL and np.allclose(seen["points"][0], pack["xyz"][[i for i in range(9) if not
+            any(np.allclose(pack["xyz"][i], r, atol=1e-4) for r in m[:, 2:5])][0]], atol=1e-4)
+
+        # a picture of something else places nothing, and says so of its features too
         noise = np.random.default_rng(9).integers(0, 255, (H, W), dtype=np.uint8)
-        assert locate.place(pack, noise, {"fx": F, "fy": F, "cx": W / 2, "cy": H / 2}) is None
+        seen = {}
+        assert locate.place(pack, noise, {"fx": F, "fy": F, "cx": W / 2, "cy": H / 2}, seen=seen) is None
+        assert seen["features"] > 0 and seen["n_agree"] < locate.MIN_INLIERS and len(seen["points"]) == locate.SEEN_MODEL, seen["features"]
 
 
 def test_no_reconstruction() -> None:

@@ -48,10 +48,13 @@ object ServerLocate {
 
     @Serializable private class LensJson(val fx: Double, val fy: Double, val cx: Double, val cy: Double, val w: Int, val h: Int)
     @Serializable private class FrameJson(val id: Int, val jpeg_b64: String, val lens: LensJson)
-    @Serializable private class RequestJson(val frames: List<FrameJson>)
+    @Serializable private class RequestJson(val frames: List<FrameJson>, val seen: Boolean = false)
     @Serializable private class LocatedJson(val id: Int, val c: List<Double>, val q: List<Double>, val inliers: Int,
                                             val rms_px: Double, val how: String = "")
-    @Serializable private class AnswerJson(val located: List<LocatedJson> = emptyList(), val ms: Int = 0)
+    @Serializable private class SeenJson(val id: Int, val features: Int = 0, val n_matched: Int = 0, val n_agree: Int = 0, val placed: Boolean = false,
+                                         val matched: List<List<Double>> = emptyList(), val rest: List<List<Double>> = emptyList(),
+                                         val points: List<List<Double>> = emptyList())
+    @Serializable private class AnswerJson(val located: List<LocatedJson> = emptyList(), val ms: Int = 0, val seen: List<SeenJson> = emptyList())
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -61,12 +64,32 @@ object ServerLocate {
         return mapOf("server_ms" to o["ms"], "server" to o["took"])
     }
 
-    /** The request's body, for frames as sized() made them and their JPEGs (in the same order). */
+    /**
+     * The request's body, for frames as sized() made them and their JPEGs (in the same order). seen: ask what the
+     * server made of each frame feature by feature too (seen(); the owner's view of lining up).
+     */
     @OptIn(ExperimentalEncodingApi::class)
-    fun request(frames: List<Sized>, jpegs: List<ByteArray>): String = json.encodeToString(RequestJson.serializer(), RequestJson(
+    fun request(frames: List<Sized>, jpegs: List<ByteArray>, seen: Boolean = false): String = json.encodeToString(RequestJson.serializer(), RequestJson(
         frames.zip(jpegs).map { (f, j) ->
             FrameJson(f.id, Base64.encode(j), LensJson(f.lens.fx, f.lens.fy, f.lens.cx, f.lens.cy, f.lens.w, f.lens.h))
-        }))
+        }, seen))
+
+    /**
+     * What the server made of each frame, feature by feature, from an answer to a request that asked (its `seen`:
+     * backend/locate.py's place() fills it): in the pixels of the frames as sent. Empty if the answer has none.
+     */
+    fun seen(answer: String, sent: List<Sized>): List<LocateSeen> {
+        val got = runCatching { json.decodeFromString(AnswerJson.serializer(), answer) }.getOrNull() ?: return emptyList()
+        val byId = sent.associateBy { it.id }
+        fun rows(all: List<List<Double>>, n: Int) = all.filter { r -> r.size >= n && r.all { it.isFinite() } }
+        fun flat(ok: List<List<Double>>, n: Int) = FloatArray(ok.size * n) { ok[it / n][it % n].toFloat() }
+        return got.seen.mapNotNull { s ->
+            val f = byId[s.id] ?: return@mapNotNull null
+            val matched = rows(s.matched, 6)        // u, v, x, y, z, and 1 if it agrees
+            LocateSeen(s.id, "server", f.lens, s.features, s.n_matched, s.n_agree, flat(rows(s.rest, 2), 2), flat(matched, 5),
+                BooleanArray(matched.size) { matched[it][5] > 0.5 }, s.placed, flat(rows(s.points, 3), 3))
+        }
+    }
 
     /**
      * The frames the server placed, from its answer: each camera in the mesh's coordinates, with the lens it was sent

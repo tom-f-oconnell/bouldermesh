@@ -105,10 +105,25 @@ in Terms.kt), from the next start (or at once when signing in). The phone's own 
 - **The site owner's debug tools** (Android; at the top of *Settings* when the phone is signed in as the owner):
   *Line up: phone only* / *Server only* on a kept mesh lines up by itself, that way alone, with no turn on the spot and
   no taps (it keeps trying); *Leave* keeps the test apart from captures, listed there with *Upload for debugging*
-  (to the server's debug/lineup/: on the public server, `~/bouldermesh/debug` on its system disk), and *Hold finding* shows each finder's patches
-  (colour, A; the model, B) in a photo taken then or one of a capture's, or *Live* over the camera, with the colour's
-  tolerance, the model's margin (and mask, in a photo); a tap starts again from that hold. Live keeps each tap's frame
-  (and *Keep frame*'s) with what was found in it, in the app's files under `holdlive/`, listed as photos to look at again.
+  (to the server's debug/lineup/: on the public server, `~/bouldermesh/debug` on its system disk).
+  *Features drawn while lining up* (on unless turned off there) shows, in those tests and in the owner's captures on a
+  mesh alike, what the last view placed against the mesh came to, until photos start:
+  - **dots** over the camera's picture are that view's features, and **rings** on the mesh are the mesh's points
+    (on the small model while lining up; over the rock once lined up, where a feature's dot sits inside its point's
+    ring wherever the fit is right, and apart from it by how far out it is);
+  - small and faint: matched to nothing (the strongest 300 of the view's; the 300 of the mesh's points seen in the
+    most photos); magenta dots and cyan rings: matched to one another; green: matched, and agreeing with other matches
+    on where the camera was (at most 500 matches are drawn, those first);
+  - the top of the screen counts them (features, matched, agreeing, against the 25 that must agree for a view to be
+    placed), says which view it was and whether the phone or the server placed it, and how many views are placed
+    so far, with why they haven't lined the mesh up yet.
+
+  The server says what it made of a view's features only when the request asks (`seen`), which only this does.
+
+  *Hold finding* shows each finder's patches (colour, A; the model, B) in a photo taken then or one of a capture's, or
+  *Live* over the camera, with the colour's tolerance, the model's margin (and mask, in a photo); a tap starts again
+  from that hold. Live keeps each tap's frame (and *Keep frame*'s) with what was found in it, in the app's files under
+  `holdlive/`, listed as photos to look at again.
   *Timing traces of captures* (on unless turned off there) keeps, for each capture, how long each part took and how it
   came out (`Trace`): each phase, lining up by the phone and by the server (each step's ms, the server's own part, and
   which placed the frame), each target asked for (a hold close up, with its photos kept and not), each photo's work and

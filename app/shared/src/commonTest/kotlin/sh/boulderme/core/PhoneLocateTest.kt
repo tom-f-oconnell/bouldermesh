@@ -73,6 +73,45 @@ class PhoneLocateTest {
         assertNull(PhoneLocate.place(pack, noise, w, h, lens), "noise places nothing")
     }
 
+    /** What it made of a view, feature by feature (the owner's view of lining up): the same whether the view was placed or not. */
+    @Test fun saysWhatItSawOfAView() {
+        val pack = pack(listOf(camera(0.14, -0.4), camera(-0.14, 0.4)))
+        val truth = camera(0.05, 0.1)
+        val saw = PhoneLocate.Saw()
+        val got = assertNotNull(PhoneLocate.place(pack, render(truth), w, h, lens, saw = saw))
+        assertEquals(got.inliers, PhoneLocate.place(pack, render(truth), w, h, lens)!!.inliers, "asking changes nothing")
+        assertTrue(saw.matches == got.matched && saw.agreeing == got.inliers, "${saw.matches} matched, ${saw.agreeing} agreeing")
+        assertEquals(minOf(got.matched, LocateSeen.MATCHED), saw.agree.size, "no more than can be made out are kept to draw")
+        assertEquals(minOf(got.inliers, LocateSeen.MATCHED), saw.agree.count { it })
+        assertTrue(saw.agree.toList() == saw.agree.toList().sortedDescending(), "those that agree come first")
+        // each match that agrees: its feature is where its point of the mesh lands, from where the view was placed
+        val pose = got.pose(lens)
+        for (i in saw.agree.indices) {
+            val at = assertNotNull(pose.project(Vec3(saw.matched[5 * i + 2].toDouble(), saw.matched[5 * i + 3].toDouble(), saw.matched[5 * i + 4].toDouble())))
+            val off = kotlin.math.hypot(at.u - saw.matched[5 * i], at.v - saw.matched[5 * i + 1])
+            if (saw.agree[i]) assertTrue(off <= PhoneLocate.REPROJ_PX + 0.01, "match $i is $off px off")
+        }
+        assertEquals(minOf(LocateSeen.REST, saw.features - got.matched), saw.rest.size / 2, "the strongest of the features matched to nothing")
+        assertTrue(saw.features > got.matched && saw.model.size == 3 * LocateSeen.MODEL, "${saw.features} features, ${saw.model.size / 3} of the pack's points")
+        assertEquals(pack.xyz.slice(3 until 6) + pack.xyz.slice(9 until 12), pack.first(2, but = setOf(0, 2)).toList(), "the pack's first points, but for those matched")
+
+        // the Locator hands it on, if asked to
+        val locator = PhoneLocator(pack)
+        val frame = LocateFrame(4, render(truth), w, h, CameraPose(Vec3.ZERO, Quat.IDENTITY, lens))
+        Locate.start(locator, TestWorld.plan(), listOf(frame)) { assertEquals(1, it.size) }
+        assertTrue(locator.seen.isEmpty(), "not unless asked")
+        locator.see = true
+        Locate.start(locator, TestWorld.plan(), listOf(frame)) { assertEquals(1, it.size) }
+        val seen = locator.seen.single()
+        assertTrue(seen.id == 4 && seen.by == "phone" && seen.placed && seen.agreeing == got.inliers && seen.matches == got.matched && seen.features == saw.features)
+
+        // noise: placed nowhere, and its features say why
+        val noise = Random(9).let { r -> ByteArray(w * h) { r.nextInt(256).toByte() } }
+        val none = PhoneLocate.Saw()
+        assertNull(PhoneLocate.place(pack, noise, w, h, lens, saw = none))
+        assertTrue(none.features > 0 && none.agreeing < Locate.MIN_INLIERS && none.agreeing == none.agree.count { it } && none.model.isNotEmpty(), "${none.features} features, ${none.agreeing} agreeing")
+    }
+
     @Test fun threePoints() {
         val cam = Similarity(1.0, (Quat.yaw(0.3) * Quat.axisAngle(Vec3(1.0, 0.0, 0.0), 0.2)).unit(), Vec3(0.1, -0.2, 4.0))
         val p = listOf(Vec3(-1.0, 0.2, 0.0), Vec3(0.8, -0.5, 0.3), Vec3(0.1, 0.9, -0.4))

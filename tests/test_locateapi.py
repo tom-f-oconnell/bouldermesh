@@ -160,10 +160,12 @@ POSE = {"R": R.tolist(), "t": (-R @ C).tolist(), "inliers": 80, "rms_px": 1.5, "
 calls = []
 
 
-def place(pk, grey, lens, **opts):
+def place(pk, grey, lens, seen=None, **opts):
     """Placed as a phone would, frame 1; the heavier way, frame 2 as well; neither, frame 3: told apart by a white corner."""
     calls.append(opts)
     one, two = grey[:16, :16].mean() > 200, grey[:16, 16:32].mean() > 200
+    if seen is not None:
+        seen.update(features=900 + len(opts), matched=[[1.0, 2.0, 0.1, 0.2, 0.3, 1]], rest=[[5.0, 6.0]], points=[[1.0, 1.0, 1.0]])
     return POSE if one or (two and opts) else None
 
 
@@ -191,6 +193,11 @@ assert [(f["id"], f["placed"], f.get("more")) for f in took["frames"]] == [(1, T
 assert all(isinstance(f["ms"], int) for f in took["frames"]) and isinstance(took["pack_ms"], int) and isinstance(took["read_ms"], int), took
 assert not lim.busy, "its turn ended"
 assert la.answer("m3", {"frames": []}, "x", packs, lim, place)[1] == 400
+assert "seen" not in got, "only when asked for"
+# asked what it made of each frame's features (the apps' owner's view of lining up): each frame's, as its last try left it
+saw, _ = la.answer("m3", {**body, "seen": True}, "x", packs, lim, place)
+assert [(s["id"], s["placed"], s["features"]) for s in saw["seen"]] == [(1, True, 900), (2, True, 902), (3, False, 902)], saw["seen"]
+assert saw["seen"][0]["matched"] == [[1.0, 2.0, 0.1, 0.2, 0.3, 1]] and saw["seen"][0]["points"] == [[1.0, 1.0, 1.0]] and saw["located"] == got["located"]
 la.BUDGET_S = 0.0       # no time left: not tried the heavier way
 got, _ = la.answer("m3", body, "x", packs, lim, place)
 assert [a["how"] for a in got["located"]] == ["phone"], got

@@ -36,6 +36,29 @@ class ServerLocateTest {
         assertEquals("250.0", f["lens"]!!.jsonObject["fx"]!!.jsonPrimitive.content)
     }
 
+    /** What the server made of each frame's features, when asked (the owner's view of lining up). */
+    @Test fun whatTheServerSaw() {
+        val s = ServerLocate.sized(listOf(frame(3, 640, 480)))
+        assertTrue("\"seen\"" !in ServerLocate.request(s, listOf(byteArrayOf(1))), "not asked for unless wanted")
+        assertEquals("true", Json.parseToJsonElement(ServerLocate.request(s, listOf(byteArrayOf(1)), seen = true)).jsonObject["seen"]!!.jsonPrimitive.content)
+        val answer = """{"located": [], "ms": 90, "seen": [
+            {"id": 3, "placed": false, "features": 812, "n_matched": 640, "n_agree": 12,
+             "matched": [[10.5, 20.0, 0.1, 0.2, 0.3, 1], [30.0, 40.0, 1.0, 2.0, 3.0, 0], [1, 2, 3]],
+             "rest": [[5.0, 6.0], [7.0, 8.0]], "points": [[0.5, 0.25, 0.125]]},
+            {"id": 9, "placed": true, "features": 5}]}"""
+        val got = ServerLocate.seen(answer, s)
+        assertEquals(1, got.size, "a frame that wasn't sent is left out")
+        val l = got[0]
+        assertTrue(l.id == 3 && l.by == "server" && !l.placed && l.features == 812 && l.lens == s[0].lens)
+        assertEquals(listOf(10.5f, 20f, 0.1f, 0.2f, 0.3f, 30f, 40f, 1f, 2f, 3f), l.matched.toList(), "a match cut short is left out")
+        assertEquals(listOf(true, false), l.agree.toList())
+        assertEquals(12, l.agreeing); assertEquals(640, l.matches)
+        assertEquals(listOf(5f, 6f, 7f, 8f), l.rest.toList())
+        assertEquals(listOf(0.5f, 0.25f, 0.125f), l.model.toList())
+        assertEquals(emptyList(), ServerLocate.seen("""{"located": [], "ms": 4}""", s))
+        assertEquals(emptyList(), ServerLocate.seen("<html>busy</html>", s))
+    }
+
     @Test fun theAnswerIsTheCameraInTheMesh() {
         // backend/locateapi.pose_answer() of COLMAP's R (130° about (1, 2, 3)) and t for a camera at (1, -2, 3); the
         // point below is at (0.3, -0.2, 5) in that camera: (335, 230) in its picture (fx 250), by COLMAP's x = R X + t

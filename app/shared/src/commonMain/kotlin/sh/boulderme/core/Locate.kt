@@ -33,6 +33,37 @@ fun interface Locator {
     suspend fun locate(plan: Plan, frames: List<LocateFrame>): List<Located>
 }
 
+/**
+ * What a Locator made of one frame, feature by feature, placed or not: for the owner's view of how lining up is going
+ * (CaptureFlow.seeLocate), which draws the frame's features over the camera's picture and the mesh's points on the mesh.
+ *
+ * @property lens the lens `rest` and `matched` are in the pixels of (the frame as that Locator read it).
+ * @property features how many features were found in the frame; matches how many of them matched a point of the mesh;
+ *   agreeing how many of those agreed with one another on where the camera was (the most that agreed on any one place,
+ *   even when they were too few to place the frame).
+ * @property rest u, v of each of the strongest features matched to no point of the mesh, at most REST.
+ * @property matched u, v, x, y, z of each match: where it is in the frame, and its point in the mesh's coordinates;
+ *   at most MATCHED, those that agree first.
+ * @property agree for each match in `matched`, whether it's one of those agreeing.
+ * @property placed enough agreed (Locate.MIN_INLIERS) for the frame to be placed.
+ * @property model x, y, z of the points of the mesh's pack seen in the most photos, but for those matched: at most MODEL.
+ */
+class LocateSeen(val id: Int, val by: String, val lens: Lens, val features: Int, val matches: Int, val agreeing: Int, val rest: FloatArray,
+                 val matched: FloatArray, val agree: BooleanArray, val placed: Boolean, val model: FloatArray = FloatArray(0)) {
+    companion object {
+        const val REST = 300
+        const val MATCHED = 500
+        const val MODEL = 300
+    }
+}
+
+/** A Locator that can say what it made of each frame of its last locate(), feature by feature: read once it has answered. */
+interface SeeingLocator {
+    /** Whether to keep that (it's the owner's alone: nobody else's phone does the work). */
+    var see: Boolean
+    val seen: List<LocateSeen>
+}
+
 object Locate {
     /** Fewest matches agreeing on a frame's place for it to count. */
     const val MIN_INLIERS = 25

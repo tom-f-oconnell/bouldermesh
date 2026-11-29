@@ -35,7 +35,41 @@ data class CaptureUi(
     val downNote: String = "",      // what became of the turn on the spot's down when the tracking lost its place: shown until dismissed
     val turnAgain: Boolean = false, // and the turn should be done again: offer it (CaptureFlow.turnAgain())
     val gym: GymUi? = null,         // a gym climb's colour, once picked
+    val locate: LocateUi? = null,   // the owner's: how lining up by itself is going, while the mesh is being lined up
 )
+
+/**
+ * How lining up by itself is going, in numbers, for the owner's view of it (CaptureFlow.seeLocate): the last view a
+ * Locator answered about (`view`: which of those tried, from 1; 0 before any answer), and all of them so far.
+ *
+ * @param features how many features that view had; matched how many of them matched a point of the mesh; agreeing how
+ *   many of those agreed on where the camera was (it's placed with Locate.MIN_INLIERS).
+ * @param tried views grabbed so far; placedViews how many of them were placed; linedUp they've given a fit; why not,
+ *   if not (Locate.Result.why).
+ */
+data class LocateUi(val view: Int = 0, val by: String = "", val features: Int = 0, val matched: Int = 0, val agreeing: Int = 0, val placed: Boolean = false,
+                    val tried: Int = 0, val placedViews: Int = 0, val linedUp: Boolean = false, val why: String = "") {
+    val needed: Int get() = Locate.MIN_INLIERS
+
+    fun viewText(): String = if (view == 0) "No view answered about yet" else
+        "View $view, by the $by: $features features, $matched matched to the mesh, $agreeing agreeing on one place ($needed needed)"
+
+    fun allText(): String = "$placedViews of $tried view${if (tried == 1) "" else "s"} placed" + if (linedUp) ": lined up" else if (why.isNotEmpty()) ": $why" else ""
+}
+
+/**
+ * The features of the last view a Locator answered about, for the owner's view of lining up to draw: the frame's own
+ * over the camera's picture, and the mesh's points wherever the mesh is drawn (FlowOut.guide). Each is one of
+ * CaptureFlow.SEEN_REST (matched to nothing), SEEN_MATCHED (to a point of the mesh, or by a feature of the frame) and
+ * SEEN_AGREE (and agreeing with other matches on where the camera was), in that order.
+ *
+ * @property live x, y, z in the world of each of the frame's features: along the ray it was seen on, about as far as
+ *   the rock is (for a match, once the mesh is lined up, as far as its point of the mesh: so that a feature and its
+ *   point are apart by how far out the fit is there, from wherever they're looked at).
+ * @property model x, y, z in the mesh's coordinates of the mesh's points.
+ * @property version another whenever any of it changes.
+ */
+class SeenDraw(val live: FloatArray, val liveKind: ByteArray, val model: FloatArray, val modelKind: ByteArray, val version: Int)
 
 /**
  * How a gym climb's capture stands: its colour's name and what its holds are drawn in, how many have been found and
@@ -109,7 +143,8 @@ class FlowOut(val ui: CaptureUi, val guide: Similarity?, val solid: Boolean, val
               val card: Boolean = false,       // and it's the one with a card in it: say so in shot() (ShotIn.card)
               val grab: String? = null,        // keep this frame, as the tracking has it, for the scenery ("walk" or "pano"): hand it to scenery();
                                                // or "locate": its grey picture to place against the mesh, to locateFrame()
-              val tick: Boolean = false)       // sound a tick now, if the app's set to: a photo from here would add nothing (TICK_S apart)
+              val tick: Boolean = false,       // sound a tick now, if the app's set to: a photo from here would add nothing (TICK_S apart)
+              val seen: SeenDraw? = null)      // the owner's: the features lining up went by, to draw (the mesh's with `guide`)
 
 /**
  * A capture as its screen goes through it, for both phones' apps: they tell it each camera frame, each tap and each
@@ -183,6 +218,17 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
     var canLocate = false
     /** The owner's test of lining up by itself (Settings' debug tools): it keeps trying, and asks for no taps. */
     var locateTest = false
+    /**
+     * The owner's view of lining up (Settings' debug tools): what each Locator made of the last view, feature by feature
+     * (locateSeen()), is drawn (FlowOut.seen) and counted (CaptureUi.locate), until photos start.
+     */
+    var seeLocate = false
+    private var locSeen: LocateSeen? = null             // what was made of the last view answered about
+    private val locDepth = HashMap<Int, Double>()       // how far off the rock was in each frame grabbed, by what the tracking had found
+    private var locResult: Locate.Result? = null        // what the views placed so far came to
+    private var locDraw: SeenDraw? = null               // locSeen as drawn, for the fit it was made for
+    private var locDrawFit: Similarity? = null
+    private var locDrawn = 0
     private val locFrames = ArrayList<LocateFrame>()    // frames grabbed to place against the mesh, and those placed
     private val locFound = ArrayList<Located>()
     private var lastLocGrab = -1e9
@@ -502,6 +548,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         if (plan == null) return
         event("align_restart", "phase" to phase.name); session.clearTaps(); tapMarks.clear(); modelMarks.clear(); meshTap = null; ghost = null; phase = Phase.GHOST; note = ""
         locFrames.clear(); locFound.clear(); locTried = 0; lastLocGrab = -1e9
+        locSeen = null; locDraw = null; locResult = null; locDepth.clear()
         trace("align_restart"); aligned = false; alignFrom = trace?.now() ?: -1.0
     }
 
@@ -514,7 +561,53 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         val f = LocateFrame(locNext++, grey, w, h, CameraPose(pose.centre, pose.rot, pose.lens.scaledTo(w, h)))
         locFrames.add(f)
         event("locate_frame", "id" to f.id, "size" to "${w}x$h")
+        if (seeLocate) {
+            val far = cloud.values.mapNotNull { p -> f.world.project(p)?.takeIf { it.u >= 0 && it.u < w && it.v >= 0 && it.v < h && it.depth in 0.2..30.0 }?.depth }.sorted()
+            if (far.size >= SEEN_DEPTH_LEAST) locDepth[f.id] = far[far.size / 2]
+        }
         return f
+    }
+
+    /** What a Locator made of a frame from locateFrame(), feature by feature (the owner's view of lining up): the last is shown. */
+    fun locateSeen(seen: LocateSeen) {
+        if (!seeLocate || locFrames.none { it.id == seen.id }) return
+        locSeen = seen; locDraw = null
+    }
+
+    private fun locateUi(): LocateUi? {
+        if (!seeLocate || !canLocate || (phase != Phase.GHOST && phase != Phase.ROCK && phase != Phase.CONFIRM)) return null
+        val s = locSeen
+        val r = locResult
+        val all = LocateUi(tried = locFrames.size, placedViews = locFound.map { it.id }.toSet().size, linedUp = r?.fit != null, why = r?.why ?: "")
+        return if (s == null) all else all.copy(view = locFrames.indexOfFirst { it.id == s.id } + 1, by = s.by, features = s.features, matched = s.matches,
+            agreeing = s.agreeing, placed = s.placed)
+    }
+
+    /**
+     * The last view's features, to draw. fit: the mesh's fit, once it's lined up (the small model's points matched to
+     * nothing are left out then, as those on the rock's far side would show through it).
+     */
+    private fun seenDraw(fit: Similarity?): SeenDraw? {
+        val s = locSeen?.takeIf { seeLocate } ?: return null
+        locDraw?.let { if (locDrawFit === fit) return it }
+        val f = locFrames.firstOrNull { it.id == s.id } ?: return null
+        val cam = f.world; val l = s.lens
+        val far = locDepth[s.id] ?: SEEN_DEPTH_M
+        val live = ArrayList<Float>(); val liveKind = ArrayList<Byte>(); val model = ArrayList<Float>(); val modelKind = ArrayList<Byte>()
+        fun live(u: Float, v: Float, depth: Double, kind: Int) {
+            val p = cam.centre + cam.rot.rotate(Vec3((u - l.cx) / l.fx, (v - l.cy) / l.fy, 1.0)) * depth
+            live.add(p.x.toFloat()); live.add(p.y.toFloat()); live.add(p.z.toFloat()); liveKind.add(kind.toByte())
+        }
+        for (i in 0 until s.rest.size / 2) live(s.rest[2 * i], s.rest[2 * i + 1], far, SEEN_REST)
+        if (fit == null) for (i in 0 until s.model.size / 3) { model.add(s.model[3 * i]); model.add(s.model[3 * i + 1]); model.add(s.model[3 * i + 2]); modelKind.add(SEEN_REST.toByte()) }
+        for (kind in listOf(SEEN_MATCHED, SEEN_AGREE)) for (i in s.agree.indices) {
+            if (s.agree[i] != (kind == SEEN_AGREE)) continue
+            val x = s.matched[5 * i + 2]; val y = s.matched[5 * i + 3]; val z = s.matched[5 * i + 4]
+            val depth = fit?.let { cam.project(it.apply(Vec3(x.toDouble(), y.toDouble(), z.toDouble())))?.depth?.takeIf { d -> d in 0.2..30.0 } } ?: far
+            live(s.matched[5 * i], s.matched[5 * i + 1], depth, kind)
+            model.add(x); model.add(y); model.add(z); modelKind.add(kind.toByte())
+        }
+        return SeenDraw(live.toFloatArray(), liveKind.toByteArray(), model.toFloatArray(), modelKind.toByteArray(), ++locDrawn).also { locDraw = it; locDrawFit = fit }
     }
 
     /**
@@ -526,6 +619,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         locFound.addAll(found)
         val known = plan?.frame?.takeIf { !it.scaleGuessed }
         val r = Locate.fromLocated(locFound, locFrames, known?.metresPerUnit, known?.scaleSd)
+        locResult = r
         event("located", "by" to by, "placed" to found.size, "inliers" to found.map { it.inliers }, "rms_px" to found.map { kotlin.math.round(it.rmsPx * 10) / 10 },
             "fit" to (r.fit != null), "frames" to r.frames, "turn_spread_deg" to r.turnSpreadDeg, "centre_off_m" to r.centreOffM, "scale_from" to r.scaleFrom, "why" to r.why)
         trace("located", "by" to by, "placed" to found.size, "fit" to (r.fit != null), "frames" to r.frames, "why" to r.why.ifEmpty { null },
@@ -819,7 +913,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         val base = ui.copy(phase = phase, kept = session.shotCount, scenery = session.sceneryCount, rejected = rejected, note = note, sensors = sensorNote, auto = session.auto, wide = wide, marking = marking,
             reach = when (reach) { 1 -> "whole rock"; 2 -> "its climbs"; else -> "only the holds of $setName" }, card = cardNext, target = "", canCard = false, askMore = 0,
             pairs = session.taps.size, tracking = tracking, level = null, tieLeft = tieLeft, unplaced = session.unplacedScenery(firstSpell),
-            downNote = downNote, turnAgain = turnAgainAsked, gym = gymUi())
+            downNote = downNote, turnAgain = turnAgainAsked, gym = gymUi(), locate = locateUi())
         if (!tracking) {
             ui = base.copy(text = "Hold on: the phone is finding where it is. Move it slowly, looking at the rock.", turnX = 0.0, turnY = 0.0)
             return FlowOut(ui, null, false, 0f, null, emptyList(), false)
@@ -897,12 +991,12 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
                         "Drag to turn it, pinch to zoom, two fingers to move it.") + auto)
                 val onModel = modelMarks.mapIndexed { i, p -> Marker("m$i", g.apply(p), 0.03 * g.scale / ghostScale, Coverage.LEVEL_PART, ALIGN, false) }
                 val grab = if (wantsLocate(pose, tracking, t, sceneryBlurPx(gyroRadS, exposureS, pose.lens.fx) <= STEADY_SCENERY_PX)) { grabbing = true; "locate" } else null
-                return FlowOut(ui, g, true, 1.25f, levels, modelHolds(g, pose) + onModel + tapMarks, false, grab = grab)
+                return FlowOut(ui, g, true, 1.25f, levels, modelHolds(g, pose) + onModel + tapMarks, false, grab = grab, seen = seenDraw(null))
             }
             Phase.CONFIRM -> {
                 fresh()
                 ui = base.copy(turnX = 0.0, turnY = 0.0, text = "Is the coloured mesh sitting on the rock? It tightens by itself as you look it over.")
-                return FlowOut(ui, session.fit, false, 0.8f, levels, markers, false)
+                return FlowOut(ui, session.fit, false, 0.8f, levels, markers, false, seen = session.fit?.let { seenDraw(it) })
             }
             Phase.SCENERY -> {
                 val w = walk!!
@@ -1060,6 +1154,11 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         const val LOCATE_TEST_MOST = 200    // (the owner's line-up test: far more, as it's left to nothing else)
         const val LOCATE_MOVED_M = 0.15     // each from at least this far from the last, or turned this far from it
         const val LOCATE_TURNED_DEG = 8.0
+        const val SEEN_REST = 0             // a feature drawn for the owner's view of lining up (SeenDraw): matched to nothing,
+        const val SEEN_MATCHED = 1          // matched, but not agreeing with the others on where the camera was,
+        const val SEEN_AGREE = 2            // and agreeing
+        const val SEEN_DEPTH_M = 2.0        // how far off a frame's features are drawn where the tracking had found too little to say
+        const val SEEN_DEPTH_LEAST = 8      // (fewer than this many of its points in the frame)
         const val ORBIT_ROCK_M = 2.0        // how far a rock with no mesh is taken to reach from its middle, for the walk round it
         const val SPAN_S = 5.0              // how often how frames are coming is logged
         const val LEVEL_SPREAD_MOST = 0.4   // degrees the directions of a turn on the spot may disagree by, for it to be believed, at first
