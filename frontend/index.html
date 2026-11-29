@@ -334,7 +334,9 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #vbeta .n{display:inline-block;min-width:1.1em;margin-left:3px;padding:0 5px;border-radius:9px;background:var(--line);font-size:.85em;line-height:1.35;text-align:center}
   #vbeta[aria-pressed=true] .n{background:rgba(0,0,0,.18)}
   #vbetavids .bv .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} #vbetavids .bv small{color:var(--mute);white-space:nowrap}
-  #vbetavids .bv .dbg{padding:0 5px;font-size:11px;line-height:1.5}
+  #vbetavids:has(.vrename){max-width:min(480px,calc(100% - 24px))}     /* room for the editors' buttons */
+  #vbetavids .bv[data-tag] .who{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #vbetavids .bv :is(.dbg,.vrename,.vhide){flex:none;padding:0 5px;font-size:11px;line-height:1.5}
   /* the owner's look at one video's beta beside the video (openBetaDebug()) */
   #vbetadbg{position:absolute;top:12px;right:12px;z-index:4;width:min(460px,42%);max-height:calc(100% - 24px);overflow:auto;box-sizing:border-box;
     background:var(--overlay);border:1px solid var(--line);border-radius:6px;padding:8px;font-size:12px} #vbetadbg[hidden]{display:none}
@@ -5793,7 +5795,8 @@ function renderBetaVids(){
     `<div class="bv${!ch && b.focus === v.tag ? ' on' : ''}${v.hidden ? ' vhidden' : ''}" data-tag="${v.tag}" title="${esc(v.title || v.url)}${v.hidden ? ' (hidden from visitors)' : ''}">
       <input type="checkbox" ${(ch ? ch.sets.has('video:' + v.tag) : b.shown.has(v.tag)) ? 'checked' : ''} aria-label="${ch ? 'Capture its holds' : 'Show its holds'}">
       <span class="who">${esc(vset[v.tag]?.label || '')}</span><span class="t">${esc(v.title || v.url)}</span><small${offLine(v).length ? ` title="and ${offLine(v).length} set aside"` : ''}>${n(onLine(v).length)}</small>
-      ${editor && !ch ? `<button class="sm sec dbg" title="Play the video with the climber the pose model found and the holds it called drawn over it, the view following along">Debug</button>` : ''}
+      ${editor && !ch ? `<button class="sm sec dbg" title="Play the video with the climber the pose model found and the holds it called drawn over it, the view following along">Debug</button>
+      <button class="sm sec vrename" aria-label="Rename" title="${renameTitle(v)}">✎</button><button class="sm sec vhide" title="${hideTitle(v)}">${v.hidden ? 'Unhide' : 'Hide'}</button>` : ''}
       ${ch ? '' : `<a href="${esc(v.url)}" target="_blank" rel="noopener" title="Open the video">▶</a>`}</div>`).join(''); }
   if (ch) {
     const k = chosenHolds(b).filter(h => !ch.left.has(h.id)).length;
@@ -5850,6 +5853,9 @@ function renderBetaVids(){
       if (!ev.target.checked && b.focus === tag) b.focus = null;
       drawBeta(); renderBetaPanel();
     };
+    const v = vids.find(x => x.tag === tag);
+    row.querySelector('.vrename')?.addEventListener('click', () => renameVideo(b.mid, v));
+    row.querySelector('.vhide')?.addEventListener('click', () => editVideo(b.mid, tag, { hidden: !v.hidden }));
     row.querySelector('.dbg')?.addEventListener('click', () => openBetaDebug(tag));
     row.onclick = ev => {
       if (ch || ev.target.closest('input, a, button')) return;
@@ -5858,6 +5864,20 @@ function renderBetaVids(){
       drawBeta(); renderBetaPanel();
     };
   });
+}
+// An editor's changes to a video's beta as found, from the list over the view or the Beta tab
+const renameTitle = v => `The name it has in the lists of beta, as the climber's${v.found_label !== undefined ? '; empty for the one found' : ''}`;
+const hideTitle = v => v.hidden ? 'Show it to visitors again, and use it for its climb\'s line' : 'Hide it from visitors, and leave it out of its climb\'s line';
+async function editVideo(mid, tag, change){
+  try {
+    await api(`/api/meshes/${mid}/beta/videos/${tag}`, { method: 'POST', json: change });
+    if (betaState?.mid !== mid) return;     // another mesh's shown since
+    await loadBeta(); drawBeta(); renderBetaPanel();
+  } catch (e) { toast(e.message, 6000); }
+}
+function renameVideo(mid, v){
+  const name = prompt('Its name in the lists of beta (the climber\'s, say); empty for the one found:', v.label || v.uploader || '');
+  if (name !== null) editVideo(mid, v.tag, { name });
 }
 // the beta's sets and videos by climb, [[heading, sets, videos]]: one group with no heading on a mesh of one climb (or
 // none known), else each of its climbs that has some, in the mesh's order, then what's tied to none of them
@@ -6667,8 +6687,8 @@ function renderBetaPanel(){
     ${betaByClimb(b, [], f?.videos || []).map(([climb, , gv]) => (climb !== null ? `<div class="meta" style="margin-top:6px"><b>${esc(climb)}</b></div>` : '') + gv.map(v => `<div class="bvid">
       <label class="row" style="gap:6px"><input type="checkbox" data-tag="${v.tag}" ${b.shown.has(v.tag) ? 'checked' : ''}>
         <span class="grow"><b>${esc(videoSets(b).find(x => x.tag === v.tag)?.label || '')}</b> · <a href="${esc(v.url)}" target="_blank" rel="noopener">${esc(v.title || v.url)}</a>${v.hidden ? ' <small class="warn">hidden from visitors</small>' : ''}</span></label>
-      ${editor ? `<div class="row vedit" data-vtag="${v.tag}" style="margin-top:4px;gap:4px"><button class="sm sec vrename" title="The name it has in the lists of beta, as the climber's${v.found_label !== undefined ? '; empty for the one found' : ''}">Rename</button>
-        <button class="sm sec vhide" title="${v.hidden ? 'Show it to visitors again, and use it for its climb\'s line' : 'Hide it from visitors, and leave it out of its climb\'s line'}">${v.hidden ? 'Unhide' : 'Hide'}</button>
+      ${editor ? `<div class="row vedit" data-vtag="${v.tag}" style="margin-top:4px;gap:4px"><button class="sm sec vrename" title="${renameTitle(v)}">Rename</button>
+        <button class="sm sec vhide" title="${hideTitle(v)}">${v.hidden ? 'Unhide' : 'Hide'}</button>
         ${v.holds?.length ? `<button class="sm sec vholds" aria-pressed="${b.editVid === v.tag}" title="Change its holds' roles, leave holds out, or keep ones set aside">${b.editVid === v.tag ? 'Done' : 'Edit holds'}</button>` : ''}</div>
         ${b.editVid === v.tag ? `<div class="bholds vholdlist">${(v.holds || []).map((h, i) => `<div class="row bhold" data-hold="${h.id}">
           <span class="swatch" style="background:${ROLES[h.role]?.color || '#888'}"></span><span class="grow">${i + 1}${h.dropped ? ' · <small class="bad">left out</small>' : h.off ? ' · <small>set aside</small>' : ''}${h.kept ? ' · <small>kept</small>' : ''}${h.edited ? ` · <small>was ${esc(ROLES[h.found_role]?.name || h.found_role || '?')}</small>` : ''}</span>
@@ -6692,15 +6712,9 @@ function renderBetaPanel(){
   el.querySelectorAll('.tocopy').forEach(c => c.onclick = () => setDo('new', { video: c.dataset.video }));
   el.querySelectorAll('.vedit').forEach(row => {     // an editor's changes to a video's beta as found: each one noted, and undone from the admin page
     const tag = row.dataset.vtag, v = (f?.videos || []).find(x => x.tag === tag), list = row.nextElementSibling?.classList.contains('vholdlist') ? row.nextElementSibling : null;
-    const send = async body => {
-      try { await api(`/api/meshes/${b.mid}/beta/videos/${tag}`, { method: 'POST', json: body }); await loadBeta(); drawBeta(); renderBetaPanel(); }
-      catch (e) { toast(e.message, 6000); }
-    };
-    row.querySelector('.vrename').onclick = () => {
-      const name = prompt('Its name in the lists of beta (the climber\'s, say); empty for the one found:', v?.label || v?.uploader || '');
-      if (name !== null) send({ name });
-    };
-    row.querySelector('.vhide').onclick = () => send({ hidden: !v?.hidden });
+    const send = body => editVideo(b.mid, tag, body);
+    row.querySelector('.vrename').onclick = () => renameVideo(b.mid, v);
+    row.querySelector('.vhide').onclick = () => send({ hidden: !v.hidden });
     row.querySelector('.vholds')?.addEventListener('click', () => { b.editVid = b.editVid === tag ? null : tag; if (b.editVid) b.shown.add(tag); drawBeta(); renderBetaPanel(); });
     list?.querySelectorAll('.bhold').forEach(h => {
       const id = h.dataset.hold, hold = `${tag}/${id}`;

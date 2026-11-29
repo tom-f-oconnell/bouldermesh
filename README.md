@@ -1540,8 +1540,9 @@ harvesting or meshing again); a project's job retried, stopped or meshed next, a
 harvesting a climb, or meshing its boulder or group; finding beta or size; and linking climbs to meshes. Nor do they see beta others keep private, or the admin page's address. An *owner* account may do
 all of it, as the token does. Neither reaches this admin page without the server's own address and password.
 
-**Editing beta from videos:** in the Beta tab, an editor can rename a video's entry in the lists (to its climber's
-name, say), hide it (from visitors, and from its climb's line), and *Edit holds*: change a hold's role, leave a hold
+**Editing beta from videos:** an editor can rename a video's entry in the lists (✎; to its climber's name, say) and
+hide it (from visitors, and from its climb's line), in the list over the view or the Beta tab. In the Beta tab,
+*Edit holds* lets them change a hold's role, leave a hold
 out, or keep one that was set aside. These are kept apart from what was found (`beta_edits.json`), so finding beta
 again keeps them. Only editors see the box to show holds set aside.
 
