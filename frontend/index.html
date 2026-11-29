@@ -336,7 +336,11 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #vbetavids .bv .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} #vbetavids .bv small{color:var(--mute);white-space:nowrap}
   #vbetavids:has(.vrename){max-width:min(480px,calc(100% - 24px))}     /* room for the editors' buttons */
   #vbetavids .bv[data-tag] .who{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  #vbetavids .bv :is(.dbg,.vrename,.vhide){flex:none;padding:0 5px;font-size:11px;line-height:1.5}
+  #vbetavids .bv :is(.dbg,.vrename,.vhide,.vholds){flex:none;padding:0 5px;font-size:11px;line-height:1.5}
+  #vbetavids .bv .vholds[aria-pressed=true]{background:var(--acc);color:var(--bg)}
+  #vbetavids:has(.vholdlist){max-height:60%} #vbetavids .vholdlist{max-height:none;margin:2px 0 6px 22px}
+  @media (max-width:560px){ #vbetavids .bv:has(.vrename){flex-wrap:wrap} #vbetavids .bv:has(.vrename)::after{content:'';flex-basis:100%;order:1}
+    #vbetavids .bv :is(.dbg,.vrename,.vhide,.vholds){order:2} #vbetavids:has(.vholdlist){max-height:45%} }     /* the editors' buttons under its name */
   /* the owner's look at one video's beta beside the video (openBetaDebug()) */
   #vbetadbg{position:absolute;top:12px;right:12px;z-index:4;width:min(460px,42%);max-height:calc(100% - 24px);overflow:auto;box-sizing:border-box;
     background:var(--overlay);border:1px solid var(--line);border-radius:6px;padding:8px;font-size:12px} #vbetadbg[hidden]{display:none}
@@ -5770,6 +5774,7 @@ function renderBetaVids(){
   const el = $('#vbetavids'), b = betaState, vids = (b?.found?.videos || []).filter(v => v.holds?.length), sets = (b?.sets || []).filter(x => x.holds?.length);
   el.hidden = !b || b.mid !== shownMesh || !(vids.length || sets.length || b.choose) || thumbMode || !!lineDraw;
   if (el.hidden) return;
+  const scrolled = el.scrollTop;
   const all = vids.every(v => b.shown.has(v.tag)), some = vids.some(v => b.shown.has(v.tag)), ch = b.choose;
   const vset = Object.fromEntries(videoSets(b).map(x => [x.tag, x]));
   el.innerHTML = `<button class="bvhead meta" aria-expanded="${betaVidsOpen}" title="Click to ${betaVidsOpen ? 'fold the list away' : 'show the list'}">`
@@ -5796,8 +5801,9 @@ function renderBetaVids(){
       <input type="checkbox" ${(ch ? ch.sets.has('video:' + v.tag) : b.shown.has(v.tag)) ? 'checked' : ''} aria-label="${ch ? 'Capture its holds' : 'Show its holds'}">
       <span class="who">${esc(vset[v.tag]?.label || '')}</span><span class="t">${esc(v.title || v.url)}</span><small${offLine(v).length ? ` title="and ${offLine(v).length} set aside"` : ''}>${n(onLine(v).length)}</small>
       ${editor && !ch ? `<button class="sm sec dbg" title="Play the video with the climber the pose model found and the holds it called drawn over it, the view following along">Debug</button>
-      <button class="sm sec vrename" aria-label="Rename" title="${renameTitle(v)}">✎</button><button class="sm sec vhide" title="${hideTitle(v)}">${v.hidden ? 'Unhide' : 'Hide'}</button>` : ''}
-      ${ch ? '' : `<a href="${esc(v.url)}" target="_blank" rel="noopener" title="Open the video">▶</a>`}</div>`).join(''); }
+      <button class="sm sec vrename" aria-label="Rename" title="${renameTitle(v)}">✎</button><button class="sm sec vhide" title="${hideTitle(v)}">${v.hidden ? 'Unhide' : 'Hide'}</button>
+      <button class="sm sec vholds" aria-pressed="${b.editVid === v.tag}" title="${HOLDS_TITLE}">${b.editVid === v.tag ? 'Done' : 'Holds'}</button>` : ''}
+      ${ch ? '' : `<a href="${esc(v.url)}" target="_blank" rel="noopener" title="Open the video">▶</a>`}</div>${editor && !ch && b.editVid === v.tag ? holdListHtml(v) : ''}`).join(''); }
   if (ch) {
     const k = chosenHolds(b).filter(h => !ch.left.has(h.id)).length;
     el.innerHTML += `<button class="sm go"${k ? '' : ' disabled'}>${k ? `Capture ${n(k)}` : 'Tick a set of beta'}</button>`;
@@ -5828,6 +5834,7 @@ function renderBetaVids(){
       b.focus = null; drawBeta(); renderBetaPanel();
     };
   });
+  el.scrollTop = scrolled;
   const every = el.querySelector('.bv.all:not(.climball) input');
   if (every) {
     every.indeterminate = some && !all;
@@ -5856,6 +5863,8 @@ function renderBetaVids(){
     const v = vids.find(x => x.tag === tag);
     row.querySelector('.vrename')?.addEventListener('click', () => renameVideo(b.mid, v));
     row.querySelector('.vhide')?.addEventListener('click', () => editVideo(b.mid, tag, { hidden: !v.hidden }));
+    row.querySelector('.vholds')?.addEventListener('click', () => editHolds(b, tag));
+    if (row.nextElementSibling?.classList.contains('vholdlist')) wireHoldList(row.nextElementSibling, b, tag);
     row.querySelector('.dbg')?.addEventListener('click', () => openBetaDebug(tag));
     row.onclick = ev => {
       if (ch || ev.target.closest('input, a, button')) return;
@@ -5878,6 +5887,28 @@ async function editVideo(mid, tag, change){
 function renameVideo(mid, v){
   const name = prompt('Its name in the lists of beta (the climber\'s, say); empty for the one found:', v.label || v.uploader || '');
   if (name !== null) editVideo(mid, v.tag, { name });
+}
+const HOLDS_TITLE = "Change its holds' roles, leave holds out, or keep ones set aside";
+function editHolds(b, tag){
+  b.editVid = b.editVid === tag ? null : tag;
+  if (b.editVid) b.shown.add(tag);
+  drawBeta(); renderBetaPanel();
+}
+const holdListHtml = v => `<div class="bholds vholdlist">${(v.holds || []).map((h, i) => `<div class="row bhold" data-hold="${h.id}">
+  <span class="swatch" style="background:${ROLES[h.role]?.color || '#888'}"></span><span class="grow">${i + 1}${h.dropped ? ' · <small class="bad">left out</small>' : h.off ? ' · <small>set aside</small>' : ''}${h.kept ? ' · <small>kept</small>' : ''}${h.edited ? ` · <small>was ${esc(ROLES[h.found_role]?.name || h.found_role || '?')}</small>` : ''}</span>
+  <select class="hrole" title="What it's for"${h.dropped ? ' disabled' : ''}>${ROLE_CYCLE.map(r => `<option value="${r}" ${r === h.role ? 'selected' : ''}>${ROLES[r].name}</option>`).join('')}</select>
+  ${h.dropped ? '' : h.off && !h.kept ? '<button class="sm sec hkeep" title="Show it, though it was set aside">Keep</button>' : '<button class="sm sec hdrop" title="Leave it out of this video\'s beta">✕</button>'}
+  ${h.dropped || h.kept || h.edited ? '<button class="sm sec hreset" title="As it was found">Reset</button>' : ''}</div>`).join('')}</div>`;
+function wireHoldList(list, b, tag){
+  list.querySelectorAll('.bhold').forEach(h => {
+    const id = h.dataset.hold, hold = `${tag}/${id}`;
+    h.onmouseenter = () => { for (const r of b.rings || []) r.userData.boost = r.userData.hold === hold ? 2 : 1; woke(); };
+    h.onmouseleave = () => { for (const r of b.rings || []) delete r.userData.boost; woke(); };
+    h.querySelector('.hrole').onchange = ev => editVideo(b.mid, tag, { hold: { id, role: ev.target.value } });
+    h.querySelector('.hdrop')?.addEventListener('click', () => editVideo(b.mid, tag, { hold: { id, drop: true } }));
+    h.querySelector('.hkeep')?.addEventListener('click', () => editVideo(b.mid, tag, { hold: { id, keep: true } }));
+    h.querySelector('.hreset')?.addEventListener('click', () => editVideo(b.mid, tag, { hold: { id, reset: true } }));
+  });
 }
 // the beta's sets and videos by climb, [[heading, sets, videos]]: one group with no heading on a mesh of one climb (or
 // none known), else each of its climbs that has some, in the mesh's order, then what's tied to none of them
@@ -6689,12 +6720,8 @@ function renderBetaPanel(){
         <span class="grow"><b>${esc(videoSets(b).find(x => x.tag === v.tag)?.label || '')}</b> · <a href="${esc(v.url)}" target="_blank" rel="noopener">${esc(v.title || v.url)}</a>${v.hidden ? ' <small class="warn">hidden from visitors</small>' : ''}</span></label>
       ${editor ? `<div class="row vedit" data-vtag="${v.tag}" style="margin-top:4px;gap:4px"><button class="sm sec vrename" title="${renameTitle(v)}">Rename</button>
         <button class="sm sec vhide" title="${hideTitle(v)}">${v.hidden ? 'Unhide' : 'Hide'}</button>
-        ${v.holds?.length ? `<button class="sm sec vholds" aria-pressed="${b.editVid === v.tag}" title="Change its holds' roles, leave holds out, or keep ones set aside">${b.editVid === v.tag ? 'Done' : 'Edit holds'}</button>` : ''}</div>
-        ${b.editVid === v.tag ? `<div class="bholds vholdlist">${(v.holds || []).map((h, i) => `<div class="row bhold" data-hold="${h.id}">
-          <span class="swatch" style="background:${ROLES[h.role]?.color || '#888'}"></span><span class="grow">${i + 1}${h.dropped ? ' · <small class="bad">left out</small>' : h.off ? ' · <small>set aside</small>' : ''}${h.kept ? ' · <small>kept</small>' : ''}${h.edited ? ` · <small>was ${esc(ROLES[h.found_role]?.name || h.found_role || '?')}</small>` : ''}</span>
-          <select class="hrole" title="What it's for"${h.dropped ? ' disabled' : ''}>${ROLE_CYCLE.map(r => `<option value="${r}" ${r === h.role ? 'selected' : ''}>${ROLES[r].name}</option>`).join('')}</select>
-          ${h.dropped ? '' : h.off && !h.kept ? '<button class="sm sec hkeep" title="Show it, though it was set aside">Keep</button>' : '<button class="sm sec hdrop" title="Leave it out of this video\'s beta">✕</button>'}
-          ${h.dropped || h.kept || h.edited ? '<button class="sm sec hreset" title="As it was found">Reset</button>' : ''}</div>`).join('')}</div>` : ''}` : ''}
+        ${v.holds?.length ? `<button class="sm sec vholds" aria-pressed="${b.editVid === v.tag}" title="${HOLDS_TITLE}">${b.editVid === v.tag ? 'Done' : 'Edit holds'}</button>` : ''}</div>
+        ${b.editVid === v.tag ? holdListHtml(v) : ''}` : ''}
       <div class="meta">${v.holds ? roleCounts(onLine(v)) : ''}${offLine(v).length ? ` <small>· ${offLine(v).length} more set aside</small>` : ''} ${onLine(v).length ? `<button class="sm sec tocopy${make ? '' : ' w'}" data-video="${esc(v.url)}" title="A set of these holds, to change" style="margin-left:4px">Copy to a set</button>` : ''} ${v.frames ? `<small>· climber in ${v.with_climber} of ${v.frames} frames, ${v.placed_frames} placed on the mesh${v.approximate_lens ? ', lens approximate' : ''}</small>` : ''}
         ${v.status && v.status !== 'done' ? `<small>· ${esc(v.status)}</small>` : ''}</div>
       ${v.image ? `<img src="/meshes/${b.mid}/${v.image}?v=${f.finished || ''}" alt="" title="The climber's hands (white) and feet (yellow), and the holds they stayed on, drawn on this video's frame placed in the mesh">` : ''}
@@ -6712,19 +6739,10 @@ function renderBetaPanel(){
   el.querySelectorAll('.tocopy').forEach(c => c.onclick = () => setDo('new', { video: c.dataset.video }));
   el.querySelectorAll('.vedit').forEach(row => {     // an editor's changes to a video's beta as found: each one noted, and undone from the admin page
     const tag = row.dataset.vtag, v = (f?.videos || []).find(x => x.tag === tag), list = row.nextElementSibling?.classList.contains('vholdlist') ? row.nextElementSibling : null;
-    const send = body => editVideo(b.mid, tag, body);
     row.querySelector('.vrename').onclick = () => renameVideo(b.mid, v);
-    row.querySelector('.vhide').onclick = () => send({ hidden: !v.hidden });
-    row.querySelector('.vholds')?.addEventListener('click', () => { b.editVid = b.editVid === tag ? null : tag; if (b.editVid) b.shown.add(tag); drawBeta(); renderBetaPanel(); });
-    list?.querySelectorAll('.bhold').forEach(h => {
-      const id = h.dataset.hold, hold = `${tag}/${id}`;
-      h.onmouseenter = () => { for (const r of b.rings || []) r.userData.boost = r.userData.hold === hold ? 2 : 1; woke(); };
-      h.onmouseleave = () => { for (const r of b.rings || []) delete r.userData.boost; woke(); };
-      h.querySelector('.hrole').onchange = ev => send({ hold: { id, role: ev.target.value } });
-      h.querySelector('.hdrop')?.addEventListener('click', () => send({ hold: { id, drop: true } }));
-      h.querySelector('.hkeep')?.addEventListener('click', () => send({ hold: { id, keep: true } }));
-      h.querySelector('.hreset')?.addEventListener('click', () => send({ hold: { id, reset: true } }));
-    });
+    row.querySelector('.vhide').onclick = () => editVideo(b.mid, tag, { hidden: !v.hidden });
+    row.querySelector('.vholds')?.addEventListener('click', () => editHolds(b, tag));
+    if (list) wireHoldList(list, b, tag);
   });
   el.querySelectorAll('.bhold:not(.vholdlist .bhold)').forEach(row => {
     const i = +row.dataset.i, h = b.marked[i];
