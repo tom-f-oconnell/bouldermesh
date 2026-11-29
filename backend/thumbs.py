@@ -27,6 +27,7 @@ DIR, LARGE, SMALL_FILE, RECORD = "thumb", "large.jpg", "small.jpg", "thumb.json"
 TIMEOUT = 600               # seconds one picture may take, page and mesh loading included: at the lowest priority, on
                             # a server busy harvesting, drawing gets little of its CPU
 IDLE = 300                  # seconds the browser stays open with nothing to draw
+LACKED = "this machine's image hasn't the browser that draws pictures"
 RETRY = 3600                # seconds before a picture that failed is tried again, from the same things
 
 

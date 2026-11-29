@@ -35,6 +35,7 @@ MIDDLE_FACES = 500_000      # 20 MB of a phone's graphics memory, against 124 MB
 # those of one are as they were before any of that (none and 3; by 2 they came out worse)
 SIMPLIFIED = 4
 SCRIPT = Path(__file__).with_name("glbpack.mjs")
+LACKED = "this machine's image hasn't node, which makes copies for viewing"
 TRIES = 3                   # at packing a mesh, should Node crash (_run())
 
 
@@ -156,8 +157,41 @@ def _run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess:
     raise AssertionError("no tries")
 
 
+def make(src: Path, out: Path, preview_faces: int, middle_faces: int, keep: set[str], look: dict[str, Path], timeout: float = 900) -> dict:
+    """Run glbpack.mjs here: the copies of src not in keep into out/ (<lod>.glb, <lod>.faces.bin), but for those of look
+    (a copy's file, by its lod) that are as good as they'd be; what it says it made."""
+    cmd = runtime()
+    if not cmd:
+        raise RuntimeError("packing meshes needs node or deno")
+    nice = ["nice", "-n", "15"] if shutil.which("nice") else []
+    r = _run([*nice, *cmd, str(src), str(out), str(preview_faces), str(2 * preview_faces), str(middle_faces), str(2 * middle_faces),
+              *([f"--keep={','.join(sorted(keep))}"] if keep else []), *(f"--check={lod}:{f}" for lod, f in sorted(look.items()))], timeout)
+    if r.returncode:
+        raise RuntimeError((r.stderr.strip().splitlines() or [f"exit status {r.returncode}"])[-1])
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+def check_made(src: Path, out: Path, made: dict, keep: set[str], look: dict[str, Path]) -> None:
+    """RuntimeError if what a machine sent back (made, and its files in out) can't be src's copies."""
+    h = _header(src)
+    faces = sum(h["accessors"][p["indices"]]["count"] // 3 for m in h["meshes"] for p in m["primitives"])
+    kept = made.get("whole", [])
+    if made.get("source_faces") != faces or not set(kept) <= set(look) or not ("full" in keep or "full" in kept or made.get("full")):
+        raise RuntimeError("what came back isn't of this mesh")
+    for lod in LODS:
+        if not made.get(lod):
+            (out / f"{lod}.glb").unlink(missing_ok=True)
+            (out / f"{lod}.faces.bin").unlink(missing_ok=True)
+            continue
+        glb, n = out / f"{lod}.glb", made[lod]["faces"]
+        if lod in keep or lod in kept or not glb.is_file() or glb.stat().st_size != made[lod]["bytes"] \
+                or (out / f"{lod}.faces.bin").stat().st_size != 4 * n or (lod == "full" and n != faces):
+            raise RuntimeError(f"the {lod} copy that came back isn't whole")
+        _header(glb)
+
+
 def pack(src: Path, log: Log = print, extra: dict | None = None, timeout: float = 900, preview_faces: int = PREVIEW_FACES,
-         middle_faces: int = MIDDLE_FACES) -> dict:
+         middle_faces: int = MIDDLE_FACES, maker: Callable[..., dict] | None = None) -> dict:
     """Make src's packed copies, at a low priority: those there aren't, or that aren't as they'd be made now (lacking()),
     leaving the others, with their version ("made") kept if none changes, and the one a mesh's picture is drawn from
     ("pictured") if the copy that shows does not; or, with nothing lacking, all of them.
@@ -166,13 +200,13 @@ def pack(src: Path, log: Log = print, extra: dict | None = None, timeout: float 
         extra: kept in the record too (the server's sizes of its textures).
         preview_faces: about how many faces a preview has, made only for a mesh of at least twice as many; 0: none.
         middle_faces: the same for the middle copy, which phones get in place of every face.
+        maker: makes them in place of make(), as on a machine; checked (check_made()).
 
     Returns:
         The record: {"full": {"bytes", "faces"}, "preview" and "middle": the same, with "error", or absent,
         "source_faces", "seconds", ...}.
     """
-    cmd = runtime()
-    if not cmd:
+    if not maker and not available():
         raise RuntimeError("packing meshes needs node or deno")
     out = src.parent / DIR
     out.mkdir(exist_ok=True)
@@ -188,13 +222,14 @@ def pack(src: Path, log: Log = print, extra: dict | None = None, timeout: float 
     if old and keep == set(LODS):
         old, keep = None, set()
     try:
-        nice = ["nice", "-n", "15"] if shutil.which("nice") else []
-        r = _run([*nice, *cmd, str(src), str(tmp), str(preview_faces), str(2 * preview_faces), str(middle_faces),
-                  str(2 * middle_faces), *([f"--keep={','.join(sorted(keep))}"] if keep else []),
-                  *(f"--check={lod}:{path(src, lod)}" for lod in sorted(look))], timeout)
-        if r.returncode:
-            raise RuntimeError((r.stderr.strip().splitlines() or [f"exit status {r.returncode}"])[-1])
-        made = json.loads(r.stdout.strip().splitlines()[-1])
+        files = {lod: path(src, lod) for lod in look}
+        if maker:
+            made = maker(src, tmp, preview_faces, middle_faces, keep, files)
+            if stamp(src) != made_from:
+                raise RuntimeError("the mesh changed meanwhile")
+            check_made(src, tmp, made, keep, files)
+        else:
+            made = make(src, tmp, preview_faces, middle_faces, keep, files, timeout)
         _record_file(src).unlink(missing_ok=True)     # what follows isn't what it described
         keep |= set(made.pop("whole", []))      # looked at, and as good as made now
         made.update({lod: old[lod] for lod in keep if old.get(lod)})

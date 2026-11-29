@@ -1276,7 +1276,7 @@ machine. *Run more on* adds up to that many machines (2 by default):
 - **Machines that connect here for work**: for any this server can't reach, such as one behind a lab's firewall. On the
   machine, which needs Python 3.9, Docker you may use, and NVIDIA's container toolkit for the GPU, run the commands
   below. One without an NVIDIA GPU only filters harvests' photos and finds beta (`--tasks`, which also picks what one
-  with a GPU takes), and on x86-64 packs big meshes' textures tighter, in a slim CPU image (1.9 GB, for x86-64 and
+  with a GPU takes), makes meshes' copies for viewing and their pictures, and on x86-64 packs big meshes' textures tighter, in a CPU image (2.9 GB, for x86-64 and
   ARM64), needing about 4 GB of memory free; meshing on a CPU alone would take hours a climb. Filtering and beta go only to approved machines, as what filtering keeps is what's meshed, and beta is shown to all.
 
       curl -O https://<site>/worker/bouldermesh_worker.py      # or worker/bouldermesh_worker.py in this repository
@@ -1764,6 +1764,7 @@ gets every optional check; the tests also pass without them.
     ./venv/bin/python tests/test_repack_jobs.py  # offline: which meshes are packed, on a stub machine, and put in place
     python3 tests/test_texture_sizes.py          # offline: the list's texture pixels, square or packed tighter
     python3 tests/test_kept_beta.py              # offline: a beta job kept over a restart, its videos coming at different times
+    ./venv/bin/python tests/test_copies_jobs.py  # offline: copies and pictures made on machines, and here where they can't be (needs node)
     python3 tests/test_pack_versions.py          # offline: a mesh packed again keeps its picture, unless the copy that shows changed
     python3 tests/test_background.py             # offline: the Status tab's bars, and that every thread has one or a reason not to
     python3 tests/test_worker_setup.py # offline: the worker's --setup, Docker check and offer to start by itself, on machines described

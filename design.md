@@ -501,6 +501,11 @@ own files) showed in 28 s, where its own files would take almost 4 minutes, and 
 - **Crashes.** The server's Node 18 now and then crashes in the simplifier (SIGSEGV), by the old packer as by this one: 3 of 36
   runs on one mesh, in the server's image. A mesh it happened to was left with no copies until its file changed or the
   server restarted (2818667521f4, Nov 28); it's tried again at once now, 3 times in all. Not when it's killed (memory).
+- **On machines.** A mesh's copies, its textures' and its picture are made by machines that connect here (`--task pack`, `thumb`;
+  worker script 35 on), four of each at a time, new meshes' first and the rest after meshing. A picture is drawn from the
+  public site's own page. One no machine takes within 60 s (new) or 10 min, that fails there, or whose result isn't
+  right (`check_made()`; the mesh changed meanwhile) is done on this server as before, one at a time. They aren't kept over a
+  restart: each is short, and what wasn't finished is queued again.
 - **Only what changed is made again.** `lacking()` says which of a mesh's copies aren't as they'd be made now, each on its
   own, and `pack()` makes those and leaves the rest. How a copy was made counts only where it made a difference:
   for meshes of one primitive, that's between 2 and the rest. One of several is looked at before it's made again
@@ -2448,8 +2453,8 @@ priority, takes longer. A failure is kept with what it was drawn from, and not t
 
 **Where.** Beside the mesh, `thumb/large.jpg` and `thumb/small.jpg` (480 x 252, for cards), served at
 `/meshes/<id>/thumb.jpg` and `thumb.small.jpg` with the picture's version, kept a day as textures are. In Docker,
-Chromium and its libraries take about 0.6 GB of the server's image (`THUMBS=1`, the default); the machines' build
-leaves them out.
+Chromium and its libraries take about 0.6 GB of the server's image (`THUMBS=1`, the default); the machines'
+have them too, to draw pictures for it.
 
 
 ## Accounts (`backend/accounts.py`)

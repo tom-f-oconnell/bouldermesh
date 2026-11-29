@@ -17,6 +17,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # as in the main Dockerfile: no wheel of it for ARM64, whose machines don't take what needs it (the worker script's CPU_TASKS)
 RUN if [ "$(uname -m)" = x86_64 ]; then \
       pip install --no-cache-dir --break-system-packages xatlas==0.0.11 && python3 -c "import numpy, PIL, xatlas; print('xatlas', xatlas.__version__)"; fi
+# making meshes' copies for viewing (--task pack: node) and drawing their pictures (--task thumb: Chromium), as the main image
+ENV PLAYWRIGHT_CORE=/opt/playwright-core PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+RUN apt-get update && apt-get install -y --no-install-recommends nodejs curl \
+ && mkdir -p $PLAYWRIGHT_CORE \
+ && curl -fsSL https://registry.npmjs.org/playwright-core/-/playwright-core-1.48.2.tgz | tar -xz -C $PLAYWRIGHT_CORE --strip-components=1 \
+ && node $PLAYWRIGHT_CORE/cli.js install --with-deps chromium \
+ && chmod -R a+rX $PLAYWRIGHT_BROWSERS_PATH && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY backend ./backend
 ARG BOULDERMESH_COMMIT=

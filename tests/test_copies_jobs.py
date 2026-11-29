@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Meshes' copies and pictures made on machines (server.copies_machine()): the same copies as here, only what's wanted
+sent, and done here instead when no machine takes it, one fails, or what comes back isn't right. In-process: the
+machine is a stub running remote_job.py here; needs node, numpy and Pillow.
+
+    python3 tests/test_copies_jobs.py
+"""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "backend"))
+tmp = pathlib.Path(tempfile.mkdtemp(prefix="bouldermesh-copies-"))
+os.environ["DATA_DIR"] = str(tmp / "data")
+
+import compute  # noqa: E402
+import glbpack  # noqa: E402
+import pullwork  # noqa: E402
+import server  # noqa: E402
+
+if not glbpack.available():
+    print("no node or deno: skipping")
+    sys.exit(0)
+import numpy as np  # noqa: E402
+from PIL import Image  # noqa: E402
+
+text = (ROOT / "tests" / "test_repack_jobs.py").read_text()
+import struct  # noqa: E402, F401
+exec(text[text.index("def write_glb"):text.index("def mesh(")])
+server.init_db()
+
+
+def mesh(mid: str) -> pathlib.Path:
+    d = server.MESHES / mid
+    d.mkdir(parents=True)
+    write_glb(d / "mesh.glb", 8)        # noqa: F821
+    server.q("INSERT INTO meshes(id,name,filename,source,created) VALUES(?,?,?,?,?)", mid, mid, "mesh.glb", "project:p", 1.0, write=True)
+    return d
+
+
+sent, mode = [], {"do": "work"}
+
+
+def task(kind, files, args, label, log, tracker=None, version=None, take_within=None, same=None):
+    sent.append((kind, sorted(files), args, label, version, take_within, getattr(pullwork._prio, "value", None)))
+    if mode["do"] == "away":
+        raise pullwork.NotTaken("no machine took it")
+    if mode["do"] == "fail":
+        raise compute.job_failed(glbpack.LACKED)
+    job = pathlib.Path(tempfile.mkdtemp(dir=tmp))
+    for n, f in files.items():
+        (job / n).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(f, job / n)
+    (job / "task.json").write_text(json.dumps(args))
+    if kind == "thumb":
+        (job / "out").mkdir()
+        size = (10, 10) if mode["do"] == "small" else server.thumbs_mod.SIZE
+        Image.new("RGB", size).save(job / "out" / "large.jpg", "JPEG")
+        Image.new("RGB", server.thumbs_mod.SMALL).save(job / "out" / "small.jpg", "JPEG")
+        return {}, job
+    r = subprocess.run([sys.executable, str(ROOT / "backend" / "remote_job.py"), str(job), "--task", kind], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    full = job / "out" / "full.glb"
+    if mode["do"] == "cut" and full.exists():
+        full.write_bytes(full.read_bytes()[:-5])
+    if mode["do"] == "other":
+        made = json.loads((job / "out" / "made.json").read_text())
+        (job / "out" / "made.json").write_text(json.dumps({**made, "source_faces": 5}))
+    if mode["do"] == "link" and full.exists():
+        full.unlink()
+        full.symlink_to("/etc/passwd")
+    if mode["do"] == "changed":
+        os.utime(mode["glb"], (1, 1))
+    return {}, job
+
+
+server.MACHINES.task, server.MACHINES.able, server.offloading = task, (lambda kind: 1), (lambda: True)
+server.settings().update({"viewer.preview_faces": 30})
+here, real = [], glbpack.make
+glbpack.make = lambda *a, **k: here.append(1) or real(*a, **k)
+read = lambda d: {str(f.relative_to(d)): f.read_bytes() for p in ("packed", "smaller") for f in sorted((d / p).iterdir()) if f.suffix != ".json"}  # noqa: E731
+
+server.offloading = lambda: False
+ref = mesh("aaaaaaaaaaaa")
+assert server.pack_mesh("aaaaaaaaaaaa") and len(here) == 1 and not sent
+want, rec0 = read(ref), glbpack.record(ref / "mesh.glb")
+server.offloading = lambda: True
+d = mesh("bbbbbbbbbbbb")
+assert server.pack_mesh("bbbbbbbbbbbb", urgent=True) and len(here) == 1, "not here"
+assert read(d) == want, "the same bytes, textures' copies and all"
+rec = glbpack.record(d / "mesh.glb")
+assert {k: rec[k] for k in ("full", "preview", "textures")} == {k: rec0[k] for k in ("full", "preview", "textures")}
+assert sent[-1][1] == ["mesh/mesh.glb", "mesh/tex_0.png"] and sent[-1][3:] == ("copies: bbbbbbbbbbbb", server.COPIES_SCRIPT, 60, pullwork.PRIO_OWNER), sent[-1]
+assert not server.pack_mesh("bbbbbbbbbbbb"), "nothing to make"
+# only a copy of another size: no texture is sent, and the every-face copy stays the very same file
+ino = (d / "packed" / "mesh.full.glb").stat().st_ino
+server.settings().update({"viewer.preview_faces": 40})
+assert server.pack_mesh("bbbbbbbbbbbb") and sent[-1][1] == ["mesh/mesh.glb"] and "full" in sent[-1][2]["keep"] and sent[-1][-2:] == (600, pullwork.PRIO_BACKFILL)
+assert (d / "packed" / "mesh.full.glb").stat().st_ino == ino and glbpack.made_for(glbpack.record(d / "mesh.glb"), 40)
+server.settings().update({"viewer.preview_faces": 30})
+for n, do in enumerate(("away", "fail", "cut", "other", "link", "changed")):
+    mode["do"], mid = do, f"cccccccccc{n:02d}"
+    e = mesh(mid)
+    mode["glb"], before = e / "mesh.glb", len(here)
+    assert server.pack_mesh(mid) and len(here) == before + 1 and read(e) == want, do
+mode["do"] = "work"
+assert server.MACHINES.able and not list((tmp / "data" / "compute").glob("bm-remote-*"))
+server.MACHINES.able = lambda kind: 0
+before, n = len(here), len(sent)
+f = mesh("dddddddddddd")
+assert server.pack_mesh("dddddddddddd") and len(here) == before + 1 and len(sent) == n, "no machine that can: not asked"
+server.MACHINES.able = lambda kind: 1
+print("copies OK")
+
+# here, one at a time, whatever the threads
+server.MACHINES.able, now, most = (lambda kind: 0), [0], [0]
+lock = threading.Lock()
+
+
+def counted(*a, **k):
+    with lock:
+        now[0] += 1
+        most[0] = max(most[0], now[0])
+    try:
+        return real(*a, **k)
+    finally:
+        with lock:
+            now[0] -= 1
+
+
+glbpack.make = counted
+ts = [threading.Thread(target=server.pack_mesh, args=(mesh(f"eeeeeeeeee{i:02d}").name,)) for i in range(4)]
+[t.start() for t in ts], [t.join() for t in ts]
+assert most[0] == 1, most
+server.MACHINES.able = lambda kind: 1
+# pictures: from the public site, taken only if they're what was asked for, else drawn here
+drawn = []
+
+
+class Here:
+    def draw(self, url, out, size=None):
+        drawn.append(url)
+        Image.new("RGB", server.thumbs_mod.SIZE).save(out, "JPEG")
+        return 1.0
+
+
+server._renderer["r"] = Here()
+for site, do, local in (("https://x.example", "work", 0), ("https://x.example", "small", 1), ("https://x.example", "fail", 1), (None, "work", 1), ("http://x.example", "work", 1)):
+    server.SITE_URL, mode["do"], drawn[:] = site, do, []
+    server.thumbs_mod.save(d, {})
+    assert server.draw_thumb("bbbbbbbbbbbb") and len(drawn) == local, (site, do, drawn)
+    assert (d / "thumb" / "large.jpg").is_file() and (d / "thumb" / "small.jpg").is_file() and server.thumbs_mod.load(d)["key"]
+    if not local:
+        assert sent[-1][0] == "thumb" and sent[-1][1] == [] and sent[-1][2]["url"].startswith("https://x.example/m/bbbbbbbbbbbb?thumb="), sent[-1]
+print("pictures OK")
+
+# a machine takes no names but plain ones, nor pictures of anything but a site
+for kind, args in (("pack", {"glb": "../x.glb", "textures": [], "look": {}, "keep": [], "preview": 0, "middle": 0}), ("thumb", {"url": "file:///etc/passwd"})):
+    job = pathlib.Path(tempfile.mkdtemp(dir=tmp))
+    (job / "mesh").mkdir()
+    (job / "task.json").write_text(json.dumps(args))
+    r = subprocess.run([sys.executable, str(ROOT / "backend" / "remote_job.py"), str(job), "--task", kind], capture_output=True, text=True)
+    assert r.returncode == 1 and "FAILED" in r.stdout, r
+d1, d2 = (ROOT / f for f in ("Dockerfile", "deploy/worker-cpu.Dockerfile"))
+assert all("playwright-core-1.48.2" in f.read_text() and "nodejs" in f.read_text() for f in (d1, d2)) and "THUMBS=0" not in (ROOT / "deploy/build.sh").read_text()
+print("ALL COPIES JOB TESTS PASSED")

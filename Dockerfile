@@ -310,8 +310,8 @@ RUN pip install --no-cache-dir --break-system-packages --upgrade "yt-dlp[default
 # py-spy: what a hung process's threads are doing, native frames too (diagnostics.dump_threads(); README, "When it hangs")
 RUN pip install --no-cache-dir --break-system-packages py-spy && py-spy --version
 # Pictures of meshes (backend/thumbs.py): the site's own viewer in a browser with no screen, Chromium as playwright-core
-# downloads it (with the libraries it needs), run by Ubuntu's node. The server's build only: the machines' (deploy/build.sh)
-# passes THUMBS=0, as they don't draw them.
+# downloads it (with the libraries it needs), run by Ubuntu's node, which makes meshes' copies for viewing too
+# (glbpack.py). In the machines' builds as well, which do both for the server (remote_job.py --task pack, thumb).
 ARG THUMBS=1
 ENV PLAYWRIGHT_CORE=/opt/playwright-core PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 RUN if [ "$THUMBS" = 1 ]; then \

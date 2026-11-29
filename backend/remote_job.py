@@ -11,9 +11,12 @@ gets relevance.json (its report, nothing moved) and cache.sqlite, with what it w
 Or fitting a capture's scenery (splat.py fit_capture()): mesh/, photos/ (the capture's photos the mesh placed), masks/,
 scenery/ (its frames) and task.json (splat.capture_task()); out/ gets the splat, its small copy, scene.json and the
 panorama. Or packing a mesh's textures tighter (texrepack.py): mesh/ (its mesh.glb and textures) and task.json's {slow};
-out/ gets the new mesh.glb, the textures packed again and texrepack.json.
+out/ gets the new mesh.glb, the textures packed again and texrepack.json. Or making a mesh's copies for viewing
+(glbpack.py): mesh/ (its GLB, the textures whose JPEG copies are wanted, and old copies to look at) and task.json {glb,
+preview, middle, keep, look, textures}; out/ gets the copies, made.json and smaller/. Or drawing its picture (thumbs.py)
+from the site: task.json {url}; out/ gets large.jpg and small.jpg.
 
-usage: remote_job.py <job dir> [--task beta|scale|filter|splat|repack] [--internet] [--gpu]
+usage: remote_job.py <job dir> [--task beta|scale|filter|splat|repack|pack|thumb] [--internet] [--gpu]
 
 Prints the pipeline's log, with its progress as "@@progress <step> <fraction> <detail as JSON>" lines
 and the result as "@@result <JSON>", which the server reads back.
@@ -141,6 +144,58 @@ def repack_task(job: Path, log) -> int:
     return 0
 
 
+def _names(names) -> list[str]:
+    """Plain file names only."""
+    if any(not isinstance(n, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._ -]*", n) for n in names):
+        raise ValueError("a file's name isn't one")
+    return list(names)
+
+
+def pack_task(job: Path, log) -> int:
+    """Make a mesh's copies for viewing, and its textures', into out/."""
+    import glbpack
+    import texcopies
+    args, mesh, out = json.loads((job / "task.json").read_text()), job / "mesh", job / "out"
+    if not glbpack.available():
+        print(f"FAILED: {glbpack.LACKED}", flush=True)
+        return 1
+    try:
+        out.mkdir(exist_ok=True)
+        for name in _names(args["textures"]):
+            texcopies.shrink_texture(mesh / name)
+        if (mesh / "smaller").is_dir():
+            shutil.move(str(mesh / "smaller"), str(out / "smaller"))
+        look = {lod: mesh / _names([f])[0] for lod, f in args["look"].items() if lod in glbpack.LODS}
+        made = glbpack.make(mesh / _names([args["glb"]])[0], out, int(args["preview"]), int(args["middle"]), set(args["keep"]), look)
+        (out / "made.json").write_text(json.dumps(made))
+    except Exception as e:
+        print(f"FAILED: {type(e).__name__}: {e}", flush=True)
+        return 1
+    print("@@result " + json.dumps({"mesh": "", "files": sorted(f.name for f in out.iterdir())}), flush=True)
+    return 0
+
+
+def thumb_task(job: Path, log) -> int:
+    """Draw a mesh's picture from the site's own page, into out/."""
+    import thumbs
+    args = json.loads((job / "task.json").read_text())
+    if not thumbs.available() or not str(args.get("url")).startswith("https://"):
+        print(f"FAILED: {thumbs.LACKED}", flush=True)
+        return 1
+    (job / "out").mkdir(exist_ok=True)
+    r = thumbs.Renderer(10)
+    try:
+        took = r.draw(args["url"], job / "out" / thumbs.LARGE)
+        thumbs.shrink(job / "out" / thumbs.LARGE, job / "out" / thumbs.SMALL_FILE)
+    except Exception as e:
+        print(f"FAILED: {type(e).__name__}: {e}", flush=True)
+        return 1
+    finally:
+        r.close()
+    print("@@result " + json.dumps({"mesh": "", "files": [thumbs.LARGE, thumbs.SMALL_FILE], "seconds": took}), flush=True)
+    return 0
+
+
 def _step(line: str) -> float:
     """How far a splat's fitting is, from its log line ("splat: step 3001 of 15000, ..."); 0 if it doesn't say."""
     m = re.search(r"step (\d+) of (\d+)", line)
@@ -224,7 +279,7 @@ def task(job: Path, kind: str, log) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("job", type=Path)
-    ap.add_argument("--task", choices=("beta", "scale", "filter", "splat", "abtest", "repack"))
+    ap.add_argument("--task", choices=("beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb"))
     ap.add_argument("--internet", action="store_true")
     ap.add_argument("--gpu", action="store_true")
     a = ap.parse_args()
@@ -237,6 +292,8 @@ def main() -> int:
         return abtest_task(a.job, a.gpu, log)
     if a.task == "repack":
         return repack_task(a.job, log)
+    if a.task in ("pack", "thumb"):
+        return (pack_task if a.task == "pack" else thumb_task)(a.job, log)
     if a.task:
         return task(a.job, a.task, log)
     try:

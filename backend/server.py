@@ -89,6 +89,7 @@ import provenance  # noqa: E402
 import retexture  # noqa: E402
 import textureagain  # noqa: E402
 import texrepack  # noqa: E402
+from texcopies import SHRINK_SIDES, shrink_texture  # noqa: E402
 import background  # noqa: E402
 import texturecheck  # noqa: E402
 import settings as settings_mod  # noqa: E402
@@ -120,7 +121,6 @@ DATA = Path(os.environ.get("DATA_DIR", ROOT / "data")).resolve()
 PROJECTS = DATA / "projects"
 MESHES = DATA / "meshes"
 USE_GPU = os.environ.get("USE_GPU", "1") != "0"   # used if it's there and has room
-SHRINK_SIDES = (2048, 4096, 8192)                # sizes a texture can be asked for, as a JPEG: the viewer shows 2048 first
 MAX_UPLOAD = int(os.environ.get("MAX_UPLOAD_MB", "512")) * 1024 * 1024
 PHOTO_EXT = {".jpg", ".jpeg", ".png"}
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"}   # uploaded to a project, turned into photos
@@ -2020,40 +2020,6 @@ def source_existing_meshes() -> None:
             record_sources(m["id"], pid, lambda line, mid=m["id"]: print(f"{mid}: {line}", flush=True))
 
 
-def shrink_texture(path: Path, sides=SHRINK_SIDES) -> tuple[int, dict[int, Path]]:
-    """JPEG copies of a texture at most each of sides pixels wide and high, kept in smaller/ beside it, made from one
-    reading of it. Where it's no larger than a side, that's a copy at its own size, named for the smallest of SHRINK_SIDES
-    it fits (so made once), or for a JPEG the texture itself.
-
-    Returns:
-        Its larger side, and the copy for each of sides.
-    """
-    from PIL import Image
-    Image.MAX_IMAGE_PIXELS = None    # these are our own files, and the large ones are why we're here
-
-    def name(side: int) -> Path:
-        return path.parent / "smaller" / f"{path.stem}-{side}.jpg"
-    with Image.open(path) as im:     # only its header, until it's converted
-        size = max(im.size)
-        fit = next((s for s in SHRINK_SIDES if s >= size), None)
-        jpeg = path.suffix.lower() in (".jpg", ".jpeg")
-        copies = {s: path if size <= s and jpeg else name(s if size > s or fit is None else fit) for s in sides}
-        todo = sorted({c for c in copies.values() if c != path and not c.exists()}, reverse=True)
-        if not todo:
-            return size, copies
-        rgb = im.convert("RGB")
-    todo[0].parent.mkdir(exist_ok=True)
-    for out in todo:
-        side = int(out.stem.rsplit("-", 1)[1])
-        scale = min(1.0, side / size)
-        small = rgb if scale == 1 else rgb.resize((max(1, round(rgb.width * scale)), max(1, round(rgb.height * scale))),
-                                                  Image.LANCZOS, reducing_gap=3.0)
-        partial = out.with_suffix(".partial")
-        small.save(partial, "JPEG", quality=90)
-        partial.replace(out)
-    return size, copies
-
-
 def shrunk_texture(path: Path, side: int) -> Path:
     """A JPEG copy of a texture at most side pixels wide and high (shrink_texture)."""
     return shrink_texture(path, [side])[1][side]
@@ -2064,7 +2030,27 @@ _packs: "queue.PriorityQueue[tuple[int, float, str]]" = queue.PriorityQueue()
 _pack_lock = threading.Lock()
 _packing: dict[str, int] = {}          # meshes queued, and how soon: 0 asked for by a viewer or new, 1 catching up
 _pack_failed: dict[str, list] = {}     # meshes whose packing failed, and the version of the GLB that failed
-_pack_now: dict = {}                   # the mesh being packed now, and since when
+_pack_now: dict[str, float] = {}       # the meshes being packed now, and since when
+_pack_here = threading.Lock()          # held while one is packed on this server: one at a time, whatever machines do
+COPIES_SCRIPT = 35                     # the oldest machines' script that makes copies and draws pictures
+COPIES_AT_ONCE, PICTURES_AT_ONCE = 4, 4     # meshes handed to machines at a time
+COPIES_TAKE = {0: 60, 1: 600}          # seconds a machine has to take one, urgent or not, before it's done here
+
+
+def copies_machine(kind: str, files: dict[str, Path], args: dict, label: str, urgent: bool) -> Path | None:
+    """Have a machine make a mesh's copies ("pack") or draw its picture ("thumb"): the folder of what it made, the caller's
+    to delete. None if it's to be done here: machines aren't used, none that can is there, none took it in time, or the one that did
+    couldn't."""
+    if not offloading() or not MACHINES.able(kind):
+        return None
+    try:
+        with pullwork.priority(pullwork.PRIO_OWNER if urgent else pullwork.PRIO_BACKFILL):
+            return MACHINES.task(kind, files, args, label, lambda line: None, version=COPIES_SCRIPT, take_within=COPIES_TAKE[not urgent])[1]
+    except (Cancelled, KeyboardInterrupt):
+        raise
+    except Exception as e:  # noqa: BLE001 - done here instead
+        print(f"{label}: not on a machine ({type(e).__name__}: {e}): here instead", flush=True)
+        return None
 _pack_took: list[float] = []           # how long the last few meshes packed took, in seconds
 
 
@@ -2088,13 +2074,56 @@ def queue_pack(mid: str, urgent: bool = False) -> None:
         return
     soon = 0 if urgent else 1
     with _pack_lock:
-        if _packing.get(mid, 2) <= soon:
+        if _packing.get(mid, 2) <= soon or mid in _pack_now:
             return
         _packing[mid] = soon
     _packs.put((soon, time.time(), mid))
 
 
-def pack_mesh(mid: str) -> bool:
+def pack_away(mid: str, src: Path, textures: list[Path], urgent: bool, preview_faces: int) -> dict | None:
+    """Have a machine make a mesh's copies and its textures' (copies_machine()), with the textures' put in place: the
+    arguments of glbpack.pack() that take the rest from what came back, with "back", the folder of it; None: here."""
+    old, sent = glbpack.record(src), glbpack.stamp(src)
+    keep = {lod for lod in glbpack.LODS if lod not in glbpack.lacking(old, preview_faces)} if old else set()
+    keep = {lod for lod in keep if not old.get(lod) or all(glbpack.path(src, lod, f) for f in (False, True))}
+    look = {lod: glbpack.path(src, lod) for lod in glbpack.unsure(old, preview_faces) if glbpack.path(src, lod, True)} if old else {}
+    look = {lod: f for lod, f in look.items() if f}
+    if keep == set(glbpack.LODS):
+        keep = set()
+    files = {f"mesh/{src.name}": src, **{f"mesh/{f.name}": f for f in textures}, **{f"mesh/old-{lod}.glb": f for lod, f in look.items()}}
+    args = {"glb": src.name, "preview": preview_faces, "middle": glbpack.MIDDLE_FACES, "keep": sorted(keep),
+            "look": {lod: f"old-{lod}.glb" for lod in look}, "textures": [f.name for f in textures]}
+    back = copies_machine("pack", files, args, f"copies: {mid}", urgent)
+    if not back:
+        return None
+    try:
+        made = json.loads((back / "out" / "made.json").read_text())
+        stems = {f.stem for f in textures}
+        for f in (back / "out" / "smaller").glob("*.jpg") if (back / "out" / "smaller").is_dir() else []:
+            stem, _, side = f.stem.rpartition("-")
+            if stem in stems and side in {str(x) for x in SHRINK_SIDES} and not f.is_symlink():
+                with open(f, "rb") as g:
+                    if g.read(3) != b"\xff\xd8\xff":
+                        raise RuntimeError("a texture's copy isn't a JPEG")
+                (src.parent / "smaller").mkdir(exist_ok=True)
+                f.replace(src.parent / "smaller" / f.name)
+    except Exception:
+        shutil.rmtree(back, ignore_errors=True)
+        raise
+
+    def maker(_src, tmp, p, m, k, ck) -> dict:
+        if k != keep or set(ck) != set(look) or glbpack.stamp(src) != sent:
+            raise RuntimeError("what's wanted changed meanwhile")
+        for lod in glbpack.LODS:
+            for part in ("glb", "faces.bin"):
+                f = back / "out" / f"{lod}.{part}"
+                if f.is_file() and not f.is_symlink():
+                    shutil.move(str(f), str(tmp / f.name))
+        return made
+    return {"maker": maker, "back": back}
+
+
+def pack_mesh(mid: str, urgent: bool = False) -> bool:
     """A mesh's packed copies (glbpack.py) and its textures' JPEG copies (shrink_texture), as it's shown now, unless
     they're made already, or it isn't a GLB. Whether it made them."""
     m = q("SELECT source, filename FROM meshes WHERE id=?", mid, one=True)
@@ -2106,34 +2135,57 @@ def pack_mesh(mid: str) -> bool:
     rec = glbpack.record(src) if src else None
     if src is None or (rec and glbpack.made_for(rec, preview_faces)) or _pack_failed.get(mid) == glbpack.stamp(src):
         return False
-    textures = {}
+    images = []
     if mode != "hidden" and _has("PIL"):
-        from PIL import Image
-        for uri in glbpack.image_files(src):
-            f = src.parent / uri
-            if f.is_file() and f.suffix.lower() in (".png", ".jpg", ".jpeg"):
+        images = [src.parent / u for u in glbpack.image_files(src)]
+        images = [f for f in images if f.is_file() and f.suffix.lower() in (".png", ".jpg", ".jpeg")]
+    # sent only the textures with copies to make
+    bare = [f for f in images if not list((src.parent / "smaller").glob(f"{f.stem}-[0-9]*.jpg"))]
+    away = None
+    try:
+        away = pack_away(mid, src, bare, urgent, preview_faces)
+    except Exception as e:  # noqa: BLE001
+        print(f"{mid}: what a machine made of its copies wasn't used ({type(e).__name__}: {e}): here instead", flush=True)
+
+    def finish(maker=None) -> None:
+        textures = {}
+        if images:
+            from PIL import Image
+            for f in images:
                 size, copies = shrink_texture(f)
                 with Image.open(f) as im:      # its header: packed tighter (texrepack.py), a texture needn't be square
                     wh = list(im.size)
-                textures[uri] = {"side": size, "size": wh, "bytes": {str(s): c.stat().st_size for s, c in copies.items()}}
-    glbpack.pack(src, lambda line: print(f"{mid}: {line}", flush=True), extra={"textures": textures}, preview_faces=preview_faces)
+                textures[f.name] = {"side": size, "size": wh, "bytes": {str(s): c.stat().st_size for s, c in copies.items()}}
+        glbpack.pack(src, lambda line: print(f"{mid}: {line}", flush=True), extra={"textures": textures}, preview_faces=preview_faces, maker=maker)
+    if away:
+        try:
+            finish(away["maker"])
+            return True
+        except Exception as e:  # noqa: BLE001 - a file it sent isn't right, or the mesh changed
+            print(f"{mid}: what a machine made of its copies wasn't used ({type(e).__name__}: {e}): here instead", flush=True)
+        finally:
+            shutil.rmtree(away["back"], ignore_errors=True)
+    with _pack_here:
+        rec = glbpack.record(src)
+        if not (rec and glbpack.made_for(rec, preview_faces)):
+            finish()
     return True
 
 
 def pack_worker() -> None:
-    """Packs meshes one at a time, on a thread of its own at the lowest CPU priority (glbpack.mjs runs niced too)."""
+    """Packs meshes (COPIES_AT_ONCE threads of it), on machines, or one at a time here, at the lowest CPU priority."""
     os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), BETA_NICE)
     while True:
-        _, _, mid = _packs.get()
+        soon, _, mid = _packs.get()
         with _pack_lock:
-            if _packing.pop(mid, None) is None:
+            if mid in _pack_now or _packing.pop(mid, None) is None:
                 continue     # queued again sooner, and done then
+            _pack_now[mid] = began = time.time()
         use_processing_cores()
-        _pack_now.update(mid=mid, since=time.time())
         ok = None       # nothing to make
         try:
-            if pack_mesh(mid):
-                _pack_took[:] = [*_pack_took[-19:], time.time() - _pack_now["since"]]
+            if pack_mesh(mid, urgent=not soon):
+                _pack_took[:] = [*_pack_took[-19:], time.time() - began]
                 ok = True
         except Exception as e:  # never let the thread die
             ok = False
@@ -2146,7 +2198,7 @@ def pack_worker() -> None:
             except Exception:
                 pass
         finally:
-            _pack_now.clear()
+            _pack_now.pop(mid, None)
         if ok is not None:
             PACK_WORK.ended(ok)
 
@@ -2170,7 +2222,7 @@ def pack_progress() -> dict:
             todo.append(m["id"])
     for mid in todo:
         queue_pack(mid)
-    now = dict(_pack_now)
+    now = next(({"mid": k, "since": v} for k, v in list(_pack_now.items())), {})
     name = now and (q("SELECT name FROM meshes WHERE id=?", now["mid"], one=True) or {}).get("name")
     going = time.time() - now["since"] if now else 0
     each = sorted(_pack_took)[len(_pack_took) // 2] if _pack_took else None     # the median of the last 20
@@ -13842,14 +13894,14 @@ ANDROID_RELEASE = "https://github.com/tom-f-oconnell/bouldermesh/releases/downlo
 
 
 JOB_KINDS = {"reconstruct": "meshing", "beta": "finding beta for", "scale": "finding the size of", "filter": "filtering photos of",
-             "splat": "fitting the scenery of", "repack": "packing the textures of"}
+             "splat": "fitting the scenery of", "repack": "packing the textures of", "pack": "making the copies of", "thumb": "drawing the picture of"}
 
 
 def describe_job(task: str, label: str) -> dict:
     """What a machine's job is, for its log: {what: "meshing Dino's Egg (boulder)", url: the mesh's page, where it has
     one}, from its label (a project's id; "beta: <mesh>", "size: <mesh>", "scenery: <mesh>", "textures: <mesh>"; "filter: <name>")."""
     kind, base = JOB_KINDS.get(task, task), SITE_URL.rstrip("/") if SITE_URL else ""
-    m = re.fullmatch(r"(?:beta|size|scenery|textures): ([0-9a-f]{12})", label or "")
+    m = re.fullmatch(r"(?:beta|size|scenery|textures|copies|picture): ([0-9a-f]{12})", label or "")
     if m:
         row = q("SELECT name FROM meshes WHERE id=?", m[1], one=True)
         return {"what": f"{kind} {row['name'] if row else m[1]}", "url": f"{base}/m/{m[1]}" if base and row else None}
@@ -13873,7 +13925,7 @@ def machine_work() -> dict[str, list]:
     by_name = None
     for j in jobs:
         label = j.get("project") or ""
-        m = re.fullmatch(r"(?:beta|size|scenery|textures): ([0-9a-f]{12})", label)
+        m = re.fullmatch(r"(?:beta|size|scenery|textures|copies|picture): ([0-9a-f]{12})", label)
         pid = by_mesh.get(m[1]) if m else label if re.fullmatch(r"[0-9a-f]{12}", label) else None
         if pid is None and label.startswith("filter: "):
             if by_name is None:
@@ -16823,7 +16875,8 @@ _thumbs: "queue.PriorityQueue[tuple[int, float, str]]" = queue.PriorityQueue()
 _thumb_lock = threading.Lock()
 _thumbing: dict[str, int] = {}      # meshes queued, and how soon: 0 asked for by an editor, 1 new or out of date
 _renderer: dict = {}
-_thumb_now: dict = {}       # {mid} while one is drawn
+_thumb_now: set[str] = set()     # those being drawn
+_thumb_here = threading.Lock()   # held while one is drawn on this server
 
 
 def thumb_site() -> str:
@@ -16858,7 +16911,7 @@ def thumb_info(r: dict, version: str | None) -> dict | None:
 def queue_thumb(mid: str, urgent: bool = False) -> None:
     soon = 0 if urgent else 1
     with _thumb_lock:
-        if _thumbing.get(mid, 2) <= soon:
+        if _thumbing.get(mid, 2) <= soon or (mid in _thumb_now and not urgent):
             return
         _thumbing[mid] = soon
     _thumbs.put((soon, time.time(), mid))
@@ -16878,7 +16931,34 @@ def thumb_pose(mid: str) -> dict | None:
     return viewpoints.photos_view(d)
 
 
-def draw_thumb(mid: str) -> bool:
+def draw_away(mid: str, query: str, out: Path, urgent: bool) -> float | None:
+    """Have a machine draw a mesh's picture from the public site (copies_machine()), into out (its small copy beside it):
+    how many seconds it took; None if it's to be drawn here."""
+    if not (SITE_URL or "").startswith("https://"):
+        return None
+    began = time.time()
+    back = copies_machine("thumb", {}, {"url": f"{SITE_URL}/m/{mid}?{query}"}, f"picture: {mid}", urgent)
+    if not back:
+        return None
+    try:
+        from PIL import Image
+        for name, size in ((thumbs_mod.LARGE, thumbs_mod.SIZE), (thumbs_mod.SMALL_FILE, thumbs_mod.SMALL)):
+            f = back / "out" / name
+            with Image.open(f) as im:
+                if f.is_symlink() or im.format != "JPEG" or im.size != size:
+                    raise RuntimeError("it isn't a picture of the size asked for")
+                im.load()
+        (back / "out" / thumbs_mod.SMALL_FILE).replace(out.with_name(thumbs_mod.SMALL_FILE))
+        (back / "out" / thumbs_mod.LARGE).replace(out)
+        return time.time() - began
+    except Exception as e:  # noqa: BLE001 - drawn here instead
+        print(f"{mid}: the picture a machine drew wasn't used ({type(e).__name__}: {e})", flush=True)
+        return None
+    finally:
+        shutil.rmtree(back, ignore_errors=True)
+
+
+def draw_thumb(mid: str, urgent: bool = False) -> bool:
     """Draw a mesh's picture (thumbs_mod.Renderer), unless it's drawn already from what it would be now. Whether it
     drew one; a failure is kept, with what it was drawn from and when, so as not to try that again for RETRY seconds."""
     m = q("SELECT source, filename FROM meshes WHERE id=?", mid, one=True)
@@ -16894,13 +16974,16 @@ def draw_thumb(mid: str) -> bool:
     out = d / thumbs_mod.DIR
     out.mkdir(exist_ok=True)
     tmp = out / "drawing.jpg"
-    if "r" not in _renderer:
-        _renderer["r"] = thumbs_mod.Renderer(BETA_NICE)
     try:
         camera = pose or thumb_pose(mid)
-        took = _renderer["r"].draw(f"{thumb_site()}/m/{mid}?thumb={quote(json.dumps(camera) if camera else 'auto')}"
-                                   + ("" if pose else "&fit=1"), tmp)
-        thumbs_mod.shrink(tmp, out / thumbs_mod.SMALL_FILE)
+        query = f"thumb={quote(json.dumps(camera) if camera else 'auto')}" + ("" if pose else "&fit=1")
+        took = draw_away(mid, query, tmp, urgent)
+        if took is None:
+            with _thumb_here:
+                if "r" not in _renderer:
+                    _renderer["r"] = thumbs_mod.Renderer(BETA_NICE)
+                took = _renderer["r"].draw(f"{thumb_site()}/m/{mid}?{query}", tmp)
+                thumbs_mod.shrink(tmp, out / thumbs_mod.SMALL_FILE)
         tmp.replace(out / thumbs_mod.LARGE)
     except Exception as e:
         print(f"{mid}: its picture couldn't be drawn: {type(e).__name__}: {e}", flush=True)
@@ -16917,22 +17000,27 @@ def draw_thumb(mid: str) -> bool:
 
 
 def thumb_worker() -> None:
-    """Draws meshes' pictures one at a time, on a thread of its own at the lowest CPU priority, as the browser does."""
+    """Draws meshes' pictures (PICTURES_AT_ONCE threads of it), on machines, or one at a time here, at the lowest CPU priority."""
     os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), BETA_NICE)
     while True:
-        _, _, mid = _thumbs.get()
+        soon, at, mid = _thumbs.get()
         with _thumb_lock:
-            if _thumbing.pop(mid, None) is None:
-                continue
+            busy = mid in _thumb_now        # an editor's new camera, while it's drawn from the old one: after it
+            if not busy:
+                if _thumbing.pop(mid, None) is None:
+                    continue
+                _thumb_now.add(mid)
+        if busy:
+            threading.Timer(5, lambda job=(soon, at, mid): _thumbs.put(job)).start()
+            continue
         use_processing_cores()
-        _thumb_now.update(mid=mid)
         began = time.time()
         try:
-            ok = draw_thumb(mid) or (False if (thumbs_mod.load(MESHES / mid).get("failed_at") or 0) >= began else None)
+            ok = draw_thumb(mid, urgent=not soon) or (False if (thumbs_mod.load(MESHES / mid).get("failed_at") or 0) >= began else None)
         except Exception as e:  # never let the thread die
             ok = False
             print(f"{mid}: drawing its picture failed: {type(e).__name__}: {e}", flush=True)
-        _thumb_now.clear()
+        _thumb_now.discard(mid)
         if ok is not None:
             THUMB_WORK.ended(ok)
 
@@ -17604,13 +17692,13 @@ def _repack_left() -> dict:
 def _pack_left() -> dict:
     with _pack_lock:
         waiting = len(_packing)
-    return {"waiting": waiting, "running": _work_named(_pack_now)}
+    return {"waiting": waiting, "running": [r for mid in list(_pack_now) for r in _work_named({"mid": mid})]}
 
 
 def _thumb_left() -> dict:
     with _thumb_lock:
         waiting = len(_thumbing)
-    return {"waiting": waiting, "running": _work_named(_thumb_now)}
+    return {"waiting": waiting, "running": [r for mid in list(_thumb_now) for r in _work_named({"mid": mid})]}
 
 
 def _lines_left() -> dict:
@@ -18380,10 +18468,12 @@ def main() -> None:
     threading.Thread(target=research_worker, daemon=True, name="youtube-research").start()
     if DOWNLOAD_AHEAD:
         threading.Thread(target=download_ahead_worker, daemon=True, name="download-ahead").start()
-    threading.Thread(target=pack_worker, daemon=True).start()
+    for i in range(COPIES_AT_ONCE):
+        threading.Thread(target=pack_worker, daemon=True, name=f"pack-{i}").start()
     threading.Thread(target=texture_check_worker, daemon=True, name="texture-check").start()
     if thumbs_mod.available():
-        threading.Thread(target=thumb_worker, daemon=True, name="thumbs").start()
+        for i in range(PICTURES_AT_ONCE):
+            threading.Thread(target=thumb_worker, daemon=True, name=f"thumbs-{i}").start()
     print(f"pictures of meshes: {'drawn here' if thumbs_mod.available() else 'not drawn: no node and playwright-core here (thumbs.py)'}", flush=True)
     if splat_mod.enabled():
         why = splat_mod.unavailable()
