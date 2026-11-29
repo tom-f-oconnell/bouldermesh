@@ -249,6 +249,7 @@ class Broker:
             if "restoring" not in {r[1] for r in con.execute("PRAGMA table_info(tasks)")}:
                 # when a queued video was asked of the backup instead (restoring()): not given out meanwhile
                 con.execute("ALTER TABLE tasks ADD COLUMN restoring REAL")
+        self._unprepared = self._found_unprepared()
 
     def db(self) -> sqlite3.Connection:
         con = dbconn.connect(self.db_path, timeout=30)
@@ -420,6 +421,15 @@ class Broker:
             n = len(self.q("SELECT id FROM tasks WHERE state='queued'"))
             self.q("UPDATE tasks SET state='cancelled', finished=? WHERE state='queued'", time.time())
         return n
+
+    def _found_unprepared(self) -> list[str]:
+        """The checks that were being prepared when the server stopped, for resume_checks(), with those given up as that
+        (before they were resumed, up to Nov 29) whose videos are still here."""
+        with self.lock:
+            for c in self.q("SELECT id FROM checks WHERE state='expired' AND task IS NULL"):
+                if (self.files / "checks" / f"{c['id']}.video").exists():
+                    self.q("UPDATE checks SET state='preparing', finished=NULL WHERE id=?", c["id"])
+            return [c["id"] for c in self.q("SELECT id FROM checks WHERE state='preparing' ORDER BY created")]
 
     def requeue_stale(self) -> None:
         cut = time.time() - STALE_MINUTES * 60
@@ -774,6 +784,19 @@ class Broker:
         finally:
             video.unlink(missing_ok=True)
 
+    def resume_checks(self) -> int:
+        """Prepare the checks a restart stopped while they were being prepared (as Broker's start found them, so not any
+        begun since), one at a time. One whose video is gone has failed. Returns how many were prepared."""
+        ids, self._unprepared, n = self._unprepared, [], 0
+        for cid in background.each("Storyboard checks a restart stopped", ids, "check"):
+            if (self.files / "checks" / f"{cid}.video").exists():
+                self._prepare_check(cid)
+                n += 1
+            else:
+                self.q("UPDATE checks SET state='failed', error=?, finished=? WHERE id=? AND state='preparing'",
+                       "a restart stopped it, and its video is gone", time.time(), cid)
+        return n
+
     def _given_refused(self, t: dict, report: dict) -> bool:
         """The storyboard's addresses, as its sender got them, didn't work for the volunteer checking: noted, and (if
         RULES' check_fresh) asked again of a trusted volunteer, who asks YouTube's player for them itself. Whether so."""
@@ -842,18 +865,20 @@ class Broker:
         return n
 
     def _expire_checks(self) -> None:
-        """Checks no trusted volunteer did in CHECK_DAYS given up, and what checks compared deleted after CHECK_KEEP_DAYS:
-        at most once an hour."""
+        """Checks no trusted volunteer did in CHECK_DAYS of being asked given up, what checks compared deleted after
+        CHECK_KEEP_DAYS, and videos left of checks no longer being prepared deleted: at most once an hour."""
         now = time.time()
         if now - getattr(self, "_expired_at", 0) < 3600:
             return
         self._expired_at = now
-        for c in self.q("SELECT id, task FROM checks WHERE state IN ('queued','preparing') AND created<?", now - CHECK_DAYS * 86400):
+        for c in self.q("SELECT c.id, c.task FROM checks c LEFT JOIN tasks t ON t.id=c.task WHERE c.state='queued' AND COALESCE(t.created, c.created)<?", now - CHECK_DAYS * 86400):
             self.q("UPDATE checks SET state='expired', finished=? WHERE id=?", now, c["id"])
             self.q("UPDATE tasks SET state='cancelled', finished=? WHERE id=? AND state='queued'", now, c["task"])
         for f in (self.files / "checks").glob("*"):
             try:
                 if f.suffix in (".npz", ".zip") and f.stat().st_mtime < now - CHECK_KEEP_DAYS * 86400:
+                    f.unlink()
+                elif f.suffix == ".video" and not self.q("SELECT 1 FROM checks WHERE id=? AND state='preparing'", f.stem):
                     f.unlink()
             except OSError:
                 pass

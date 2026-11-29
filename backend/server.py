@@ -19189,6 +19189,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
         print("diagnostics: couldn't let py-spy attach to this process; a thread dump will only have Python's side", flush=True)
     threading.Thread(target=stall_watch, daemon=True, name="stall-watch").start()
     threading.Thread(target=VOLUNTEERS.recompare, daemon=True, name="recompare-checks").start()
+    threading.Thread(target=VOLUNTEERS.resume_checks, daemon=True, name="resume-checks").start()
     threading.Thread(target=clip_sweep, daemon=True, name="clip-sweep").start()    # current meshes' photos, by today's CLIP   # storyboards' checks, by today's comparison
     again = requeue_waiting() + resume_back()
     if again:

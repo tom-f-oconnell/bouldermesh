@@ -18,7 +18,9 @@ from urllib.parse import urlparse
 import numpy as np
 
 SIZE = 80                   # the width frames and tiles are compared at (in pixels; the height as the tile's shape)
-MOST_FRAMES = 1200          # frames kept of a video, at most
+LEAST_RATE = 3.0            # frames kept a second, at least: handheld close-ups change too much in longer than that (Nov 29:
+                            # a right video was 51% matched at 0.4 a second, 56% at 1, 76% at 2, 89% at 3, 94% at 4; 60 others' 7% at 3)
+MOST_FRAMES = 7200          # frames kept of a video, at most
 MOST_FRAGMENTS = 12         # a storyboard of more images than this isn't asked for
 LEAST_WIDTH = 64            # the smallest tiles worth comparing
 FLAT = 4.0                  # a tile varying less than this (grey levels' standard deviation) says nothing: black, or a title card
@@ -77,11 +79,11 @@ def length(spec: dict) -> float:
 
 def video_frames(path: Path, spec: dict, seconds: float | None = None) -> dict:
     """Small grey frames of a video for compare(): {"rate": frames a second, "stretched": array (n, h, w), "fitted":
-    the same letterboxed into the tiles' shape}, at twice the storyboard's rate (fewer for a long video). One ffmpeg,
-    on one thread, at low priority."""
+    the same letterboxed into the tiles' shape}, at twice the storyboard's rate and LEAST_RATE at least (fewer for a
+    video of over 40 minutes: MOST_FRAMES). One ffmpeg, on one thread, at low priority."""
     w, h = shape(spec)
     seconds = seconds or length(spec)
-    rate = min(2 / spec["interval"], MOST_FRAMES / max(seconds, 1))
+    rate = min(max(2 / spec["interval"], LEAST_RATE), MOST_FRAMES / max(seconds, 1))
     graph = (f"[0:v]fps={rate:.6f},format=gray,split[a][b];[a]scale={w}:{h}:flags=area[s];"
              f"[b]scale={w}:{h}:force_original_aspect_ratio=decrease:flags=area,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2[f];[s][f]hstack")
     r = subprocess.run(["nice", "-n", "15", "ffmpeg", "-nostdin", "-v", "error", "-threads", "1", "-i", str(path),
@@ -97,12 +99,15 @@ def video_frames(path: Path, spec: dict, seconds: float | None = None) -> dict:
 
 def save_frames(frames: dict, path: Path) -> None:
     with open(path, "wb") as f:
-        np.savez_compressed(f, rate=np.array(frames["rate"]), stretched=frames["stretched"], fitted=frames["fitted"])
+        # letterboxing does nothing to a video of the tiles' own shape: its frames are kept once
+        same = np.array_equal(frames["stretched"], frames["fitted"])
+        np.savez_compressed(f, rate=np.array(frames["rate"]), stretched=frames["stretched"], **({} if same else {"fitted": frames["fitted"]}))
 
 
 def load_frames(path: Path) -> dict:
     with np.load(path) as z:
-        return {"rate": float(z["rate"]), "stretched": z["stretched"], "fitted": z["fitted"]}
+        stretched = z["stretched"]
+        return {"rate": float(z["rate"]), "stretched": stretched, "fitted": z["fitted"] if "fitted" in z.files else stretched}
 
 
 def tiles(images: list[bytes], spec: dict, size: tuple[int, int] | None = None) -> list[tuple[float, np.ndarray]]:
@@ -155,7 +160,7 @@ def compare(frames: dict, board: list[tuple[float, np.ndarray]], interval: float
     "mismatch" or "unclear", "tiles": compared (not flat), "matched", "share", "median": the median best correlation}."""
     rate = frames["rate"]
     near = max(1.5 * interval, 2.0)
-    both = [_norm(frames["stretched"]), _norm(frames["fitted"])]
+    both = [frames["stretched"], frames["fitted"]]
     n = len(both[0])
     best = []
     for t, tile in board:
@@ -166,7 +171,7 @@ def compare(frames: dict, board: list[tuple[float, np.ndarray]], interval: float
             best.append(-1.0)       # past the video's end: it's shorter than the storyboard says
             continue
         tn = _norm(tile)
-        best.append(float(max((f[lo:hi] * tn).sum(axis=(-2, -1)).max() for f in both)))
+        best.append(float(max((_norm(f[lo:hi]) * tn).sum(axis=(-2, -1)).max() for f in both)))
     matched = sum(b >= MATCH for b in best)
     share = matched / len(best) if best else 0.0
     verdict = ("unclear" if len(best) < LEAST_TILES else "match" if share >= MATCHED else

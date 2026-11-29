@@ -120,6 +120,62 @@ def comparing() -> None:
     assert fitted["verdict"] == "match", fitted
 
 
+def quick_cuts() -> None:
+    """Shots of 1.2 s and tiles 5 s apart (what VFEotYbBhJw was like, Nov 29): a frame every 2.5 s misses most tiles'
+    shots, three a second doesn't; and frames are capped for long videos."""
+    rng, path = np.random.default_rng(1), TMP / "cuts.mp4"
+    shots = np.repeat(rng.integers(0, 255, (125, 9, 16), np.uint8), 12, axis=0)      # 150 s at 10 a second, 1.2 s a shot
+    raw = np.kron(shots, np.ones((1, 20, 20), np.uint8))
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "gray", "-s", "320x180", "-r", "10", "-i", "-",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path)], input=raw.tobytes(), check=True)
+    imgs = board_images(path, 5.0)
+    spec = storyboards.pick([spec_for(imgs, 5.0, 150)], VID)
+    frames = storyboards.video_frames(path, spec)
+    new = storyboards.compare(frames, storyboards.tiles(imgs, spec), spec["interval"])
+    storyboards.save_frames(frames, TMP / "cuts.npz")
+    kept = storyboards.load_frames(TMP / "cuts.npz")
+    assert all(np.array_equal(kept[k], frames[k]) for k in ("stretched", "fitted"))
+    least, storyboards.LEAST_RATE = storyboards.LEAST_RATE, 0
+    old = storyboards.compare(storyboards.video_frames(path, spec), storyboards.tiles(imgs, spec), spec["interval"])
+    storyboards.LEAST_RATE = least
+    print("quick cuts:", new, "was", old)
+    assert frames["rate"] == 3 and new["verdict"] == "match" and new["share"] > old["share"], (new, old)
+    assert storyboards.video_frames(path, spec, 7200)["rate"] == 1
+
+
+def over_a_restart() -> None:
+    def broker():
+        return volunteers.Broker(TMP / "r.sqlite", TMP / "rfiles", lambda t, p, i: None, lambda p, r: None)
+    b = broker()
+    b.probe = lambda path: 60.0
+    checks = TMP / "rfiles" / "checks"
+    checks.mkdir(parents=True)
+    spec = storyboards.pick([spec_for(board_images(TMP / "a.mp4", 2.0), 2.0, 60)], VID)
+    old = time.time() - 5 * 86400
+    # stopped while being prepared; given up as that before; its video gone; done, its video left behind
+    for cid, state, video in (("c1", "preparing", True), ("c2", "expired", True), ("c3", "preparing", False), ("c4", "done", True)):
+        b.q("INSERT INTO checks(id,video_id,volunteer,spec,state,mode,created,task) VALUES(?,?,'x',?,?,'given',?,?)",
+            cid, VID, json.dumps(spec), state, old, "t4" if cid == "c4" else None)
+        if video:
+            os.link(TMP / "a.mp4", checks / f"{cid}.video")
+    states = lambda: {r["id"]: r["state"] for r in b.q("SELECT id, state FROM checks")}  # noqa: E731
+    b = broker()
+    b.probe = lambda path: 60.0
+    b.requeue_stale()       # before they're resumed: theirs are left alone
+    assert sorted(p.name for p in checks.glob("*.video")) == ["c1.video", "c2.video"]
+    assert b.resume_checks() == 2 and b.resume_checks() == 0
+    assert states() == {"c1": "queued", "c2": "queued", "c3": "failed", "c4": "done"}, states()
+    assert not list(checks.glob("*.video")) and len(list(checks.glob("*.npz"))) == 2
+    b._expired_at = 0
+    b.requeue_stale()       # old as checks, but only just asked for
+    assert states()["c1"] == "queued"
+    b.q("UPDATE tasks SET created=?", old)
+    b._expired_at = 0
+    b.requeue_stale()
+    assert states()["c1"] == states()["c2"] == "expired"
+    print("restart: ok")
+
+
 def through_the_broker() -> None:
     told = []
     rules = {**volunteers.RULES, "check_new": 1.0, "check_trusted": 0.0}
@@ -200,5 +256,7 @@ def through_the_broker() -> None:
 
 if __name__ == "__main__":
     comparing()
+    quick_cuts()
     through_the_broker()
+    over_a_restart()
     print("all ok")

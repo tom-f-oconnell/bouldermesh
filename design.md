@@ -1641,8 +1641,11 @@ storyboards: the small frames YouTube's seek bar shows, grids of tiles every few
 - **When the sender's addresses don't work from another IP**, the checker asks YouTube's player for them itself
   (`check_fresh`): one request, as for a video's details, taking a video's turn, but no download.
 - **Comparing.** The server keeps small grey frames of the video, stretched and letterboxed to the tiles' shape, and
-  matches each tile against the frames within its interval and a half of its time. The share of tiles that match
-  gives the verdict. A mismatch is told on the phone; nothing is held back or revoked on its own.
+  matches each tile against the frames within its interval and a half of its time. It keeps two frames a tile and
+  at least three a second: with one every 2.5 s, a right video of handheld close-ups was unclear (Nov 29). The share
+  of tiles that match gives the verdict. A mismatch is told on the phone; nothing is held back or revoked on its own.
+- **Over a restart.** A check whose frames were being made is prepared again at the next start, and the time it has to
+  be done in counts from when it's asked of a volunteer.
 - **How many.** All of untrusted volunteers' videos and a fifth of trusted ones' (admin page). Volunteers who had
   sent 100 videos when this came in (Nov 20, 2026) were trusted from the start.
 

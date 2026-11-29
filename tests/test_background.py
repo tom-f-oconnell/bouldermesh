@@ -218,6 +218,7 @@ print("the server's queues OK")
 # --- every thread server.py starts: followed by background.py, or here with why it needn't be. A new one that works
 # through meshes should use background.each() or a background.queue(); any other goes in this list
 NOT_FOLLOWED = {
+    "again_worker": "goes on for as long as the server does: the admin page's beta bar says how far looking again has got",
     "NOTIFIER.send": "sends one notification", "NOTIFIER.follow": "listens for replies", "RANGES.run": "fetches Cloudflare's addresses",
     "worker": "runs jobs and areas' climbs: run_job() counts the jobs' kinds", "abtest_worker": "A/B tests have a list of their own (Meshing tab)",
     "repack_existing": "only queues", "bowl_existing": "only queues", "skyline_existing_meshes": "only queues", "holds_worker": "watches held-up videos, every few minutes",
@@ -241,7 +242,7 @@ for n in ast.walk(tree):
                 targets.add(ast.unparse(k.value))
 followed = lambda name: "background.each(" in sources.get(name, "") or "_WORK.ended(" in sources.get(name, "")  # noqa: E731
 volunteers = (ROOT / "backend" / "volunteers.py").read_text()
-loose = {t for t in targets if not followed(t) and t not in NOT_FOLLOWED and not (t == "VOLUNTEERS.recompare" and "background.each(" in volunteers)
+loose = {t for t in targets if not followed(t) and t not in NOT_FOLLOWED and not (t in ("VOLUNTEERS.recompare", "VOLUNTEERS.resume_checks") and "background.each(" in volunteers)
          and not (t == "clip_sweep" and followed("clip_sweep_once"))}
 assert not loose, f"started in server.py with nothing on the Status tab saying how far they've got: {sorted(loose)}"
 gone = {t for t in NOT_FOLLOWED if t not in targets}
