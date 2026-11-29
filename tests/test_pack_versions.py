@@ -48,6 +48,17 @@ assert versions()[0] == versions()[1] != first[1], versions()
 (d / glbpack.DIR / "mesh.json").unlink()
 assert versions()[0] == versions()[1], "not packed"
 
+# how far packing has got counts, and queues, only meshes whose file is here: an old version's may be in the backup
+glbpack.available, packs = (lambda: True), []
+server.queue_pack = lambda mid, urgent=False: packs.append(mid)
+for mid in ("bbbbbbbbbbbb", "cccccccccccc"):
+    (server.MESHES / mid).mkdir()
+    server.q("INSERT INTO meshes(id,name,filename,source,created) VALUES(?,?,?,?,?)", mid, "x", "mesh.glb", "project:p", 1.0, write=True)
+(server.MESHES / "bbbbbbbbbbbb" / "mesh.glb").write_bytes(b"glTF")
+p = server.pack_progress()
+assert sorted(packs) == ["aaaaaaaaaaaa", "bbbbbbbbbbbb"], packs
+assert (p["total"], p["left"]) == (2, 2), p
+
 # the picture: not queued while its version is as it was drawn, queued once it isn't
 thumbs.available, queued = (lambda: True), []
 server.queue_thumb = lambda mid, urgent=False: queued.append(mid)

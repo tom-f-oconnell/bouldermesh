@@ -2159,8 +2159,10 @@ def pack_progress() -> dict:
     for m in q("SELECT id, source, filename FROM meshes ORDER BY created DESC"):
         if not m["filename"].lower().endswith(".glb"):
             continue
-        total += 1
         src = viewer_glb(m["id"], texture_mode(m["id"], m["source"]), m["filename"])
+        if not src and not (MESHES / m["id"] / m["filename"]).is_file():    # an old version's, in the backup: nothing to pack (404 of them were queued whenever the admin page asked, Nov 28)
+            continue
+        total += 1
         rec = glbpack.record(src) if src else None
         if rec and glbpack.made_for(rec, want):
             done += 1
