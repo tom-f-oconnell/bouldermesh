@@ -187,6 +187,11 @@ systemctl enable --now bouldermesh-worker
             args = self.launch_args(ec2, itype, spot, "", {"id": "", "name": ""})
             volume = args["BlockDeviceMappings"][0]["Ebs"]["VolumeSize"]
             rate = rate_of(price, volume)
+            most = int(self.settings()["compute.aws.max_machines"])
+            running = len(self.q("SELECT 1 FROM ec2 WHERE ended IS NULL"))
+            if running >= most:
+                raise ValueError(f"{running} EC2 machine{'s' if running != 1 else ''} already running, and the AWS settings "
+                                 f"allow at most {most} at once: end one, or raise that")
             left = self.balance()["left"]
             if left < rate * MIN_HOURS:
                 raise ValueError(f"the EC2 balance has ${left:.2f} left, less than {MIN_HOURS} h of a {itype}"

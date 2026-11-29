@@ -12236,7 +12236,10 @@ def configure_workers() -> None:
                 except Exception as e:
                     print(f"compute: can't use {s['compute.provider']}: {e}", flush=True)
             if provider and s["compute.remote_workers"]:
-                _pool = compute.Pool(provider, s["compute.remote_workers"], s["compute.idle_minutes"])
+                most = s["compute.remote_workers"]
+                if s["compute.provider"] == "aws":
+                    most = min(most, s["compute.aws.max_machines"])
+                _pool = compute.Pool(provider, most, s["compute.idle_minutes"])
                 _executor = compute.RemoteExecutor(_pool, s["compute.image"], s["compute.command"], jobctl)
             _pool_key = key
         _local_meshing = s["compute.local_workers"] > 0

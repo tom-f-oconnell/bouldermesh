@@ -255,6 +255,7 @@
       <div><label>Security group (empty: for AWS instances started when needed, one made, open to SSH from this server only; for EC2 machines that connect here, the VPC's default)</label><input type="text" id="sg"></div>
       <div><label>Subnet (empty: the default VPC's)</label><input type="text" id="subnet"></div>
       <div><label>Disk (GB)</label><input type="number" id="vol" min="30"></div>
+      <div><label>EC2 machines at once, at most <small>(machines that join on their own aren't counted)</small></label><input type="number" id="ec2-max" min="1" max="64"></div>
       <div><label>Instance profile (for pulling from ECR)</label><input type="text" id="profile"></div>
       <div><label class="choice" style="margin-top:28px"><input type="checkbox" id="spot"> Spot instances <small>(cheaper; can be taken back, and the climb then waits)</small></label></div>
     </div>
@@ -733,7 +734,7 @@ function render(s){
     $('#cores').value = Math.min(v['compute.processing_cores'], s.cpu_count || v['compute.processing_cores']); $('#cores').max = s.cpu_count || '';
     $('#idle').value = v['compute.idle_minutes']; $('#image').value = v['compute.image']; $('#hosts').value = v['compute.ssh_hosts'].join('\n');
     $('#region').value = v['compute.aws.region']; $('#itype').value = v['compute.aws.instance_type']; $('#ami').value = v['compute.aws.ami'];
-    $('#sg').value = v['compute.aws.security_group']; $('#subnet').value = v['compute.aws.subnet']; $('#vol').value = v['compute.aws.volume_gb'];
+    $('#sg').value = v['compute.aws.security_group']; $('#subnet').value = v['compute.aws.subnet']; $('#vol').value = v['compute.aws.volume_gb']; $('#ec2-max').value = v['compute.aws.max_machines'];
     $('#profile').value = v['compute.aws.instance_profile']; $('#spot').checked = v['compute.aws.spot']; $('#command').value = v['compute.command'];
   }
   $('#unsaved').textContent = editing ? 'Not saved yet' : '';
@@ -1174,7 +1175,7 @@ $('#save').onclick = () => save({
   'compute.idle_minutes': +$('#idle').value, 'compute.image': $('#image').value, 'compute.command': $('#command').value,
   'compute.ssh_hosts': $('#hosts').value.split('\n'), 'compute.aws.region': $('#region').value, 'compute.aws.instance_type': $('#itype').value,
   'compute.aws.ami': $('#ami').value, 'compute.aws.security_group': $('#sg').value, 'compute.aws.subnet': $('#subnet').value,
-  'compute.aws.volume_gb': +$('#vol').value, 'compute.aws.instance_profile': $('#profile').value, 'compute.aws.spot': $('#spot').checked }, true);
+  'compute.aws.volume_gb': +$('#vol').value, 'compute.aws.max_machines': +$('#ec2-max').value, 'compute.aws.instance_profile': $('#profile').value, 'compute.aws.spot': $('#spot').checked }, true);
 $('#savecreds').onclick = async () => {
   const fields = [...document.querySelectorAll('[data-secret]')].filter(f => f.value);
   if (!fields.length) return msg('Nothing to save');

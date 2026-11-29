@@ -1268,7 +1268,7 @@ machine. *Run more on* adds up to that many machines (2 by default):
 - **Machines reached over SSH**: any you keep running, with Docker (and NVIDIA's container toolkit for
   the GPU), listed as `user@host[:port]`, all reached with one private key saved as a credential.
 - **AWS EC2**: instances started when there's a climb to mesh, a spot `g4dn.2xlarge` (T4 GPU, 8 cores)
-  by default, from AWS's Deep Learning GPU image. Each one is reached over SSH from this server's address
+  by default, from AWS's Deep Learning GPU image, no more at once than *EC2 machines at once* (1 by default). Each one is reached over SSH from this server's address
   only, and ended after *End an idle cloud machine after* minutes without work. One also ends itself
   after a while with no job running, in case this server has gone, and any left running from before a
   restart are ended. Its credentials need EC2 (run, describe and terminate instances, security groups)
@@ -1292,7 +1292,7 @@ machine. *Run more on* adds up to that many machines (2 by default):
   NVIDIA GPU, the script says so and stops, before registering.
 
   **EC2 machines that connect here**: with this choice, *Start an EC2 machine* (under *Machines*) starts an EC2 GPU
-  instance of the AWS settings' type (or the one typed beside the button; both have a list to pick g4dn.xlarge, g4dn.2xlarge or g6.xlarge from, with the vCPUs of quota each needs) that runs this script as a service, with a
+  instance of the AWS settings' type (or the one typed beside the button; both have a list to pick g4dn.xlarge, g4dn.2xlarge or g6.xlarge from, with the vCPUs of quota each needs) if the AWS settings' *EC2 machines at once* (1 by default) aren't already running; machines that join on their own aren't counted in it that runs this script as a service, with a
   token of its own, so it works alongside the machines you run yourself. Nothing starts or ends one by itself: it runs
   until *End now* (its climb waits for another machine) or *End after its climb* (it's given no new one, and ends once
   that's done). If AWS ends one itself, as when it takes back a spot instance, its token is revoked and your phone is

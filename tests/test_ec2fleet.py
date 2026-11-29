@@ -141,6 +141,12 @@ script.write_text(ud)
 assert subprocess.run(["bash", "-n", str(script)]).returncode == 0, "its user data parses"
 
 assert r["price"] == 0.31 and r["volume_gb"] == 210, "a spot price before its zone is known: the dearest zone's"
+try:
+    fleet.start("g6.4xlarge", spot=False)
+    raise AssertionError("should have refused")
+except ValueError as e:
+    assert "1 EC2 machine already running" in str(e) and "at most 1" in str(e), e
+s["compute.aws.max_machines"] = 4
 r2 = fleet.start("g6.4xlarge", spot=False)
 assert r2["instance_type"] == "g6.4xlarge" and board.get(r2["machine_id"])["name"] == "EC2 g6.4xlarge" and r2["price"] == 1.3232
 try:
