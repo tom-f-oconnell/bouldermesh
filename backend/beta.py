@@ -9,11 +9,16 @@ first hands' holds are start holds, the last hands' finish holds, other hands' h
 only feet touched foot holds. People's masks only say where people are, not which parts are hands
 and which feet, which is why a pose model is used.
 
+Whose hands and feet: everyone found in a frame is followed from frame to frame (follow()), and the one whose hands
+went somewhere over feet that left the ground is the climber (climbing(), chosen()), not the largest in the frame,
+which a spotter in front of the rock is. Where nobody followed climbs, it's the largest, as it always was before.
+
 A video can have more than one go on the rock, with time off it between, and what's still at its foot can look
 like a climber too (a spotter, a dog on a jacket). Its holds are split into goes (goes()), and the roles come from
 the go whose climber's centre rose most (by_goes()): the finish holds are the last the hands took up before the
 climber came down (a downclimb, a jump off, a fall), not the last they touched. Holds only touched in goes that
-never rose are marked off ("stray"), as the viewer hides those off their climbs' lines.
+never rose are marked off ("stray"), as the viewer hides those off their climbs' lines. That's a video's holds as
+found; what the site shows is told again from every video of the climb together (betagoes.py, betalines.py).
 
   beta.json      per video: its holds, each limb's track on the mesh and the climber's centre's (centre), both
                  in pieces with spikes taken out, and how far it got
@@ -58,6 +63,15 @@ GO_GAP = 15.0           # seconds with no hand or foot on a hold that part one g
 DROP = 0.5              # a go's climb ends where its climber's centre comes down this share of how far it rose
 CLIMBED = 0.5           # a go whose climber's centre rose less than this share of the most any go's did isn't climbing
 GOES_VERSION = 1        # by_goes() as it is: beta.json's videos made under an older one are settled again (settle_goes())
+PEOPLE_MOST = 12        # people followed in a frame at most: the largest of those found (a climber high up is the smallest there)
+SAME_PERSON = 0.75      # someone within this share of their size (in the frame) of where a person was a frame before (as much
+SAME_SIZE = 1.6         # again each frame since) is that person, if no more than SAME_SIZE times their size, and they were
+SAME_FRAMES = 3         # last found within this many frames: else they're someone new
+WENT = 0.08             # a climber's hands' holds are this share of the rock's size apart, at least, and their feet's places
+PLANTED = 0.04          # this share: hands that go up over feet that stay put, or that aren't on the mesh at all (FEET_ON
+FEET_ON = 0.1           # of the frames a foot is found in), are a spotter's,
+SURE_FRAMES = 10        # for anyone whose feet are found in this many frames: fewer, and there's no telling
+WHO_VERSION = 1         # how the climber is chosen: a video's entry keeps it (who), so those found the old way can be told
 MIN_INLIERS = 25        # feature matches a frame needs with a placed frame to be placed by it
 POSE = {"det": "https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/yolox_m_8xb8-300e_humanart-c2c7a14a.zip",
         "det_input_size": (640, 640),
@@ -675,21 +689,109 @@ def redraw_lines(mesh_dir: Path) -> int:
     return n
 
 
-def climber(kps, scs, previous=None) -> int | None:
-    """Which of the people in a frame is the climber: the largest found well, or nearest where they were."""
+def people(kps, scs) -> list[dict]:
+    """The people found well in a frame (8 keypoints or more), largest first, PEOPLE_MOST at most: each {kp, sc, at:
+    their middle in the frame, size: how big they are in it, box: (x0, y0, x1, y1) round them with room to spare}."""
     import numpy as np
-    best, best_key = None, None
-    for i, (kp, sc) in enumerate(zip(kps, scs)):
+    out = []
+    for kp, sc in zip(kps, scs):
         good = sc >= KP_MIN
         if good.sum() < 8:
             continue
-        pts = kp[good]
-        area = float(np.prod(pts.max(axis=0) - pts.min(axis=0)))
-        centre = pts.mean(axis=0)
-        key = (area / (1 + (np.linalg.norm(centre - previous) / np.sqrt(area + 1)) ** 2)) if previous is not None else area
-        if best_key is None or key > best_key:
-            best, best_key = i, key
-    return best
+        lo, hi = kp[good].min(axis=0), kp[good].max(axis=0)
+        pad = 0.15 * (hi - lo)
+        out.append({"kp": kp, "sc": sc, "at": kp[good].mean(axis=0), "size": float(np.sqrt(np.prod(hi - lo) + 1)), "box": (*(lo - pad), *(hi + pad))})
+    return sorted(out, key=lambda one: -one["size"])[:PEOPLE_MOST]
+
+
+def follow(frames: list[list[dict]]) -> int:
+    """Say who is who from frame to frame: each person (people()) is given a number, who, the same as the person they
+    were in a frame before. That's the one nearest where they are, if within SAME_PERSON of their size of it (for
+    each frame since they were found) and no more than SAME_SIZE times their size, found within SAME_FRAMES frames;
+    the nearest pairs first, so two people close together each keep their own. Anyone else is someone new: after a
+    cut, everyone is.
+
+    Args:
+        frames: each frame's people, in order (changed in place).
+
+    Returns:
+        How many people there were in all.
+    """
+    import numpy as np
+    last: dict[int, tuple[int, dict]] = {}      # each person's last frame and what they were in it
+    n = 0
+    for i, found in enumerate(frames):
+        pairs = []
+        for j, one in enumerate(found):
+            for who, (k, was) in last.items():
+                far = float(np.linalg.norm(one["at"] - was["at"])) / max(one["size"], was["size"])
+                if i - k <= SAME_FRAMES and far <= SAME_PERSON * (i - k) and max(one["size"], was["size"]) <= SAME_SIZE * min(one["size"], was["size"]):
+                    pairs.append((far, j, who))
+        given: dict[int, int] = {}      # which of this frame's people is who
+        for _, j, who in sorted(pairs):
+            if j not in given and who not in given.values():
+                given[j] = who
+        for j, one in enumerate(found):
+            if j not in given:
+                given[j], n = n, n + 1
+            one["who"] = given[j]
+            last[one["who"]] = (i, one)
+    return n
+
+
+def climbing(seen: list[dict], size: float, min_frames: int) -> float:
+    """How far someone's hands went on the rock while they were followed, if they could be a climber; 0 if there's
+    no telling; -1 if they weren't one.
+
+    A climber's hands hold two places or more WENT of the rock's size apart, their feet are on the mesh (in FEET_ON
+    of the frames a foot of theirs is found in) and get about it (PLANTED). A spotter's hands go up after the climber
+    too, over feet that stay where they are, on ground the mesh often hasn't; someone watching touches the rock in one
+    place. Someone followed for SURE_FRAMES or more whose feet aren't on the mesh, or stay put, wasn't climbing. Feet
+    never found (out of shot) say nothing either way, nor does being followed for a moment.
+
+    Args:
+        seen: one person's frames, in order: each {t, points: {limb: where it met the mesh, or None}, feet: whether
+            a foot of theirs was found in the frame}.
+        size: the rock's size.
+        min_frames: frames a hand or foot is still for to be on a hold (as contacts()).
+
+    Returns:
+        The furthest apart two of their hands' holds are, in the mesh's units; or 0; or -1.
+    """
+    import numpy as np
+    feet = {limb: [f["points"][limb] for f in seen if f["points"].get(limb) is not None] for limb, (kind, _, _) in LIMBS.items() if kind == "foot"}
+    found = [f for f in seen if f.get("feet")]
+    sure = len(found) >= SURE_FRAMES
+    if found and sum(1 for f in found if any(f["points"].get(limb) is not None for limb in feet)) < FEET_ON * len(found):
+        return -1.0 if sure else 0.0
+    moved = [float(np.max(np.percentile(ps, 90, axis=0) - np.percentile(ps, 10, axis=0))) for ps in feet.values() if len(ps) >= 4]
+    if sure and moved and max(moved) < PLANTED * size:     # each foot by itself: the two are apart anyway
+        return -1.0
+    hands = [c["p"] for limb, (kind, _, _) in LIMBS.items() if kind == "hand"
+             for c in contacts([(f["t"], f["points"].get(limb)) for f in seen], STILL * size, min_frames)]
+    if len(hands) < 2 or (moved and max(moved) < PLANTED * size):
+        return 0.0
+    H = np.asarray(hands, float)
+    went = float(np.sqrt(((H[:, None, :] - H[None, :, :]) ** 2).sum(axis=2)).max())
+    return went if went >= WENT * size else 0.0
+
+
+def chosen(frames: list[list[dict]], score: dict[int, float]) -> list[dict | None]:
+    """Each frame's climber, of the people in it: the one who climbed furthest while followed (climbing(), by who).
+    With none of them a climber: if the video has one, someone there's no telling of (the climber, perhaps, followed
+    too briefly to tell: the one chosen the frame before, else the largest), but nobody who wasn't climbing; if it
+    has none at all, the one chosen in the frame before if they're still there, else the largest (as every frame's
+    was chosen before people were followed), there being nothing better to go by."""
+    has = any(far > 0 for far in score.values())
+    out, was = [], None
+    for found in frames:
+        best = max(found, key=lambda one: score.get(one["who"], 0.0), default=None)
+        if best is not None and score.get(best["who"], 0.0) <= 0:
+            among = [one for one in found if score.get(one["who"], 0.0) == 0] if has else found
+            best = next((one for one in among if one["who"] == was), among[0] if among else None)
+        was = best["who"] if best is not None else was
+        out.append(best)
+    return out
 
 
 # ------------------------------------------------------------------ one video
@@ -755,12 +857,13 @@ class Matcher:
         """The placed frame a frame matches, and the homography into it, or (None, None).
 
         Args:
-            person_box: (x0, y0, x1, y1) to leave out, as the climber moves and the rock doesn't.
+            person_box: (x0, y0, x1, y1) to leave out, as people move and the rock doesn't; or several of them.
         """
         import numpy as np
         mask = np.full(gray.shape, 255, np.uint8)
-        if person_box is not None:
-            x0, y0, x1, y1 = (int(v) for v in person_box)
+        boxes = [] if person_box is None else [person_box] if np.ndim(person_box) == 1 else list(person_box)
+        for box in boxes:
+            x0, y0, x1, y1 = (int(v) for v in box)
             mask[max(0, y0):max(0, y1), max(0, x0):max(0, x1)] = 0
         kp, des = self.orb.detectAndCompute(gray, mask)
         if des is None or len(kp) < MIN_INLIERS:
@@ -791,7 +894,7 @@ def _pose_model(log: Log):
     # the tracker makes its own model, from whatever it's given to call: here, one with these files
     model = functools.partial(BodyWithFeet, det=det, pose=pose, det_input_size=POSE["det_input_size"],
                               pose_input_size=POSE["pose_input_size"])
-    # tracking off: climber() picks the climber itself, and rtmlib's IoU tracking can lose count of its own ids and
+    # tracking off: follow() says who is who itself, and rtmlib's IoU tracking can lose count of its own ids and
     # fail a whole video (IndexError: pop from empty list, Nov 17); detections still carry over between DET_EVERY
     return PoseTracker(model, det_frequency=DET_EVERY, tracking=False, backend="onnxruntime", device="cpu")
 
@@ -814,11 +917,13 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
         progress: told how far it is, as text, and with frame: (frames done, of how many).
 
     Returns:
-        {frames, left, with_climber, placed_frames, approximate_lens, holds, tracks, centre, reference, poses}: frames
-        is how many were looked at, left {at, why} if that was fewer than the video has (seen_enough()); tracks are
-        each limb's [t, x, y, z] on the mesh, in pieces (in_pieces()), centre the climber's (centre_track()),
-        reference the placed frame most matched, poses the climber in each frame they're found in: {t, kp, sc, ref,
-        H}, ref and H None where it matched no placed frame.
+        {frames, left, with_climber, placed_frames, approximate_lens, holds, tracks, centre, reference, who, people,
+        climbers, poses}: frames is how many were looked at, left {at, why} if that was fewer than the video has
+        (seen_enough()); tracks are each limb's [t, x, y, z] on the mesh, in pieces (in_pieces()), centre the
+        climber's (centre_track()), reference the placed frame most matched, people how many were followed through
+        it and climbers how many of them climbed (climbing()), who WHO_VERSION, poses the climber in each frame
+        they're found in: {t, kp, sc, ref, H, who}, ref and H None where it matched no placed frame, who the person
+        they are of those followed (follow()).
     """
     import cv2
     import numpy as np
@@ -827,9 +932,9 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
     matcher = Matcher({n: photos / n for n in placed})
     sizes = {n: v[2] for n, v in matcher.refs.items()}
     tracker.reset()
-    tracks = {limb: [] for limb in LIMBS}
-    used, seen, prev, views, poses = {}, 0, None, {}, []
-    on_rock, looked, left = None, 0, None     # when the climber was last placed on the rock; frames looked at; why it stopped early
+    used, views = {}, {}
+    everyone: list[list[dict]] = []     # each frame looked at's people, with where each one's hands and feet met the mesh
+    on_rock, looked, left = None, 0, None     # when someone was last placed on the rock; frames looked at; why it stopped early
     for i, (t, path) in enumerate(frames):
         jobctl.check()
         if seen_enough(t - begin, on_rock - begin if on_rock is not None else None):
@@ -841,33 +946,48 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
             progress(f"frame {i + 1} of {len(frames)}", (i, len(frames)))
         im = cv2.imread(str(path))
         kps, scs = tracker(im)
-        who = climber(kps, scs, prev) if len(kps) else None
-        points = {limb: None for limb in LIMBS}
-        if who is not None:
-            seen += 1
-            good = scs[who] >= KP_MIN
-            prev = kps[who][good].mean(axis=0)
-            lo, hi = kps[who][good].min(axis=0), kps[who][good].max(axis=0)
-            pad = 0.15 * (hi - lo)
-            name, H = matcher.match(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), (*(lo - pad), *(hi + pad)))
-            poses.append({"t": round(t, 2), "kp": [[round(float(a), 1), round(float(b), 1)] for a, b in kps[who]],
-                          "sc": [round(float(x), 3) for x in scs[who]], "ref": name,
-                          "H": None if H is None else [round(float(x), 7) for x in np.asarray(H).ravel()]})
+        here = people(kps, scs) if len(kps) else []
+        if here:
+            name, H = matcher.match(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), [one["box"] for one in here])
             if name is not None:
                 on_rock = t
-                used[name] = used.get(name, 0) + 1
                 if name not in views:
                     views[name] = mesh.view(placed[name], sizes[name])
-                for limb, uv in limb_points(kps[who], scs[who]).items():
-                    if uv is None:
-                        continue
-                    q = cv2.perspectiveTransform(np.float32([[uv]]), H)[0][0]
-                    points[limb] = views[name].hit(q)[0]
-        for limb in LIMBS:
-            tracks[limb].append((t, points[limb]))
+            for one in here:
+                on = limb_points(one["kp"], one["sc"])
+                one.update(t=t, ref=name, H=H, points={limb: None for limb in LIMBS},
+                           feet=any(on[limb] is not None for limb, (kind, _, _) in LIMBS.items() if kind == "foot"))
+                for limb, uv in on.items() if name is not None else ():
+                    if uv is not None:
+                        one["points"][limb] = views[name].hit(cv2.perspectiveTransform(np.float32([[uv]]), H)[0][0])[0]
+        everyone.append(here)
         path.unlink()
     shutil.rmtree(tmp, ignore_errors=True)
     min_frames = max(2, int(round(HOLD_SECONDS * FPS)))
+    # who the climber is: of everyone followed through it, whoever's hands went furthest over feet that left the ground
+    follow(everyone)
+    by_who: dict[int, list[dict]] = {}
+    for here in everyone:
+        for one in here:
+            by_who.setdefault(one["who"], []).append(one)
+    score = {who: climbing(seen, mesh.size, min_frames) for who, seen in by_who.items()}
+    picked = chosen(everyone, score)
+    tracks = {limb: [] for limb in LIMBS}
+    poses, seen = [], 0
+    for (t, _), one in zip(frames, picked):
+        for limb in LIMBS:
+            tracks[limb].append((t, one["points"][limb] if one is not None else None))
+        if one is None:
+            continue
+        seen += 1
+        if one["ref"] is not None:
+            used[one["ref"]] = used.get(one["ref"], 0) + 1
+        poses.append({"t": round(t, 2), "kp": [[round(float(a), 1), round(float(b), 1)] for a, b in one["kp"]],
+                      "sc": [round(float(x), 3) for x in one["sc"]], "ref": one["ref"],
+                      "H": None if one["H"] is None else [round(float(x), 7) for x in np.asarray(one["H"]).ravel()],
+                      "who": one["who"]})
+    climbers = sorted(who for who, far in score.items() if far > 0)
+    log(f"beta: {url}: {len(by_who)} people followed, {len(climbers)} of them climbing")
     found = {limb: contacts(tr, STILL * mesh.size, min_frames) for limb, tr in tracks.items()}
     centre = centre_track(mesh, placed, sizes, poses, views)
     result = settled(holds(found, HOLD_RADIUS * mesh.size, mesh.ground, GROUND * mesh.size), centre)
@@ -876,7 +996,7 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
             "approximate_lens": any(lens(placed[n], sizes[n])[4] for n in used), "reference": reference, "holds": result,
             "tracks": {limb: in_pieces([[round(t, 2), *(round(float(x), 5) for x in p)] for t, p in tr if p is not None], mesh.size)
                        for limb, tr in tracks.items()},
-            "centre": centre, "goes": GOES_VERSION, "poses": poses}
+            "centre": centre, "goes": GOES_VERSION, "who": WHO_VERSION, "people": len(by_who), "climbers": len(climbers), "poses": poses}
 
 
 def annotate(photo: Path, cam: dict, result: dict, out: Path) -> None:

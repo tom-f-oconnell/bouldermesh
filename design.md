@@ -2002,8 +2002,27 @@ of them (not every video of every case: one to four of each):
   where nobody's feet are cast onto it (under a roof), and it threw out lowball sends (186 videos).
 
 **What it can't do**, as one person a frame is all that was kept: tell a spotter from a climber except by their
-feet and size. `beta.climber()` picks the largest person found, which a spotter in front of the rock is.
-Following everyone and picking who climbs is the fix, and needs each video looked at again.
+feet and size. That person was the largest found in each frame, which a spotter in front of the rock is.
+
+**Who is followed, from now on** (`beta.follow()`, `climbing()`, `chosen()`). The pose model already found
+everyone in a frame; only the largest was kept. Now each is followed from frame to frame (by where and how big
+they are in it), and each one's hands and feet are cast onto the mesh.
+
+- A climber's hand holds are 8% of the rock's size apart or more, over feet on the mesh that move 4% of it.
+- Someone followed for 5 s whose feet aren't on the mesh, or stay put, wasn't climbing. Where a video has a
+  climber, they're never followed; frames with only them have nobody.
+- Someone there's no telling of (followed for a moment) may be the climber lost and found, and is kept.
+- A video with nobody climbing is as before: the largest, for the goes above to make what they can of.
+
+Tried on three of Crouching Tiger's videos, in the app's image (1.0 to 1.7 s a frame at nice 10 on a busy hal,
+as before: the pose model's time is the same). In the two where the spotter had been followed throughout, the
+climber on the rock is followed instead, wherever the pose model finds them (all of one video's climb; three
+stretches of the other's, where they're small and dark against the rock). Told again by their goes with the
+mesh's other videos, all three have a send, with start and finish holds, where two had no holds at all; and the
+climb's line, made again from their tracks, is one the hands go forward along.
+
+Only beta found from now on is chosen this way (`who` in a video's entry). The videos found before need looking
+at again, which needs them here: 186 of the 1,651 were in the server's cache on Nov 28.
 
 **Finishes are missing rather than wrong.** The furthest any go got is the climb's only finish, so one video
 followed further up a slab leaves the rest without (High Plains Drifter: 4 videos top out, within 1.8 m of

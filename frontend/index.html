@@ -6015,7 +6015,7 @@ function renderBetaDebug(){
     <div class="row"><span class="say" aria-live="polite"></span></div>
     <canvas class="tl" title="Click or drag to go to a time"></canvas>
     <div class="meta">${plural(d.frames || 0, 'frame')} looked at, ${d.fps} a second over ${d.begin ? `${d.max_seconds} s from ${Math.round(d.begin)} s in (where its frames placed in the mesh are)` : `the first ${d.max_seconds} s`}: the climber found in
-      ${d.with_climber ?? d.poses.length}, and matched to a placed frame in ${matched}. Top row:
+      ${d.with_climber ?? d.poses.length}${d.people ? ` (of ${plural(d.people, 'person', 'people')} followed through it, ${d.climbers} climbing)` : ''}, and matched to a placed frame in ${matched}. Top row:
       <span style="color:var(--ok)">matched</span>, <span style="color:var(--warn)">climber found, not matched</span>,
       <span style="color:var(--bad)">no climber</span>. Then its goes at the climb${Array.isArray(d.attempts) ? '' : ' (none told for it)'}:
       <span style="color:var(--time)">a send</span>, <span style="color:var(--acc)">a go whose holds show</span>, and in grey one left out for the send.

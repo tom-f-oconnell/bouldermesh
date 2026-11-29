@@ -104,13 +104,13 @@ assert not beta.seen_enough(beta.LEAST_SECONDS - 1, None) and beta.seen_enough(b
 assert not beta.seen_enough(200, 200 - beta.IDLE_SECONDS + 1) and beta.seen_enough(200, 200 - beta.IDLE_SECONDS), "left once they're off it that long"
 assert not beta.seen_enough(100, 10) and beta.MAX_SECONDS > beta.LEAST_SECONDS
 
-# the climber: the largest well-found person, or the one nearest where they were
+# the people in a frame: those found well, the largest first (who of them is the climber is further down)
 big, small = np.zeros((26, 2)), np.zeros((26, 2))
 big[:, 0], big[:, 1] = np.linspace(0, 200, 26), np.linspace(0, 400, 26)
 small[:, 0], small[:, 1] = np.linspace(500, 560, 26), np.linspace(500, 620, 26)
-assert beta.climber(np.array([small, big]), np.ones((2, 26))) == 1
-assert beta.climber(np.array([small, big]), np.vstack([np.ones(26), np.zeros(26)])) == 0, "only one found well"
-assert beta.climber(np.zeros((0, 26, 2)), np.zeros((0, 26))) is None
+assert [one["at"][0] < 300 for one in beta.people(np.array([small, big]), np.ones((2, 26)))] == [True, False]
+assert [one["at"][0] > 300 for one in beta.people(np.array([small, big]), np.vstack([np.ones(26), np.zeros(26)]))] == [True], "only one found well"
+assert beta.people(np.zeros((0, 26, 2)), np.zeros((0, 26))) == []
 
 # holds marked by hand are checked
 with tempfile.TemporaryDirectory() as td:
@@ -325,4 +325,49 @@ assert beta.begin_at([12.0, 140.5, 299.0]) == 0.0, "all within what was always l
 assert beta.begin_at([2895.0, 2950.0, None]) == 2885.0 and beta.begin_at([4.0, 900.0]) == 0.0
 assert beta.seen_enough(40.0, None) is False and beta.seen_enough(160.0, 100.0) is True
 print("where a video is looked at from OK")
+
+# --- who the climber is: everyone found is followed from frame to frame, and whoever's hands went somewhere over
+# feet that left the ground is the climber, not the largest in the frame ---------------------------------------------
+def person(x, y, tall=100.0):
+    """A person's 26 keypoints in a frame, standing at (x, y) (their feet), `tall` high: all found."""
+    kp = np.array([[x + 0.1 * tall * ((k % 3) - 1), y - tall * (k % 9) / 8] for k in range(26)])
+    return kp, np.ones(26)
+
+spotter, climber_ = person(300, 600, 300), person(600, 400, 120)
+both = beta.people(*map(np.array, zip(spotter, climber_)))
+assert [round(one["size"]) for one in both] == sorted((round(one["size"]) for one in both), reverse=True) and both[0]["at"][0] < 400, "largest first"
+assert beta.people(np.array([spotter[0]]), np.array([np.where(np.arange(26) < 7, 1.0, 0.0)])) == [], "under 8 keypoints found: not followed"
+assert len(beta.people(*map(np.array, zip(*[person(100 * k, 500, 50 + k) for k in range(beta.PEOPLE_MOST + 3)])))) == beta.PEOPLE_MOST
+# followed: each keeps their number while they move a little; two close together each keep their own; someone who
+# jumps across the frame (a cut), or is back after too long, is someone new
+def frame(*where):
+    return beta.people(*map(np.array, zip(*[person(*w) for w in where]))) if where else []
+seq = [frame((300, 600, 300), (600, 400, 120)), frame((310, 600, 300), (600, 380, 120)), frame((320, 600, 300), (605, 350, 120)),
+       frame((330, 600, 300)), frame((335, 600, 300), (610, 300, 120)), frame((1000, 300, 120)), [], [], [], [], frame((330, 600, 300))]
+assert beta.follow(seq) == 4, "the spotter, the climber, whoever is across the frame after the cut, and someone 5 frames on"
+big = [next(one["who"] for one in f if one["size"] > 100) for f in seq[:5]]
+small = [one["who"] for f in seq[:5] for one in f if one["size"] < 100]
+assert len(set(big)) == 1 and len(set(small)) == 1 and big[0] != small[0], "the climber is the same one after a frame not found"
+assert seq[5][0]["who"] not in (big[0], small[0]) and seq[10][0]["who"] not in (big[0], small[0], seq[5][0]["who"])
+# climbing: hands that hold places apart, over feet on the mesh that move
+on = lambda t, lh=None, rh=None, lf=None, rf=None, feet=True: {"t": t, "points": {"lh": lh, "rh": rh, "lf": lf, "rf": rf}, "feet": feet}  # noqa: E731
+up = [on(0.5 * k, [1, 1 + 0.5 * (k // 4), 0], [1.2, 1.2 + 0.5 * (k // 4), 0], [1, 0.2 + 0.5 * (k // 4), 0], [1.2, 0.3 + 0.5 * (k // 4), 0]) for k in range(16)]
+assert abs(beta.climbing(up, 4.0, 2) - np.hypot(0.2, 1.7)) < 1e-6, "the furthest apart two of their hands' holds are"
+planted = [on(f["t"], f["points"]["lh"], f["points"]["rh"], [1, 0.2, 0.5], [1.2, 0.2, 0.5]) for f in up]
+assert beta.climbing(planted, 4.0, 2) == -1, "hands go up, feet stay put: a spotter"
+off_mesh = [on(f["t"], f["points"]["lh"], f["points"]["rh"]) for f in up]
+assert beta.climbing(off_mesh, 4.0, 2) == -1, "feet found in the frames, never on the mesh: standing in front of it"
+assert beta.climbing(planted[:6], 4.0, 2) == 0 and beta.climbing(off_mesh[:6], 4.0, 2) == 0, "followed for 3 s: no telling yet"
+assert beta.climbing([on(f["t"], f["points"]["lh"], f["points"]["rh"], feet=False) for f in up], 4.0, 2) > 1.5, "feet out of shot: no telling"
+assert beta.climbing([on(0.5 * k, [1, 1.5, 0], [1.2, 1.6, 0], [1, 0.2, 0], [1.2, 0.2, 0]) for k in range(16)], 4.0, 2) == -1, "touching the rock in one place, standing"
+assert beta.climbing([], 4.0, 2) == 0 and beta.climbing(up[:1], 4.0, 2) == 0
+# chosen: whoever climbed, though smaller; with nobody climbing, the largest, and the same one while they're there
+picked = beta.chosen(seq[:5], {big[0]: 0.0, small[0]: 1.7})
+assert [one["who"] for one in picked] == [small[0], small[0], small[0], big[0], small[0]], "the climber where they're found, else someone there's no telling of"
+picked = beta.chosen(seq[:5], {big[0]: -1.0, small[0]: 1.7})
+assert [one and one["who"] for one in picked] == [small[0], small[0], small[0], None, small[0]], "but not the spotter"
+assert [one["who"] for one in beta.chosen(seq[:5], {big[0]: -1.0, small[0]: -1.0})] == [big[0]] * 5, "nobody climbing in the whole video: as before"
+assert [one["who"] for one in beta.chosen(seq[:5], {})] == [big[0]] * 5, "nobody climbed: the largest, as before"
+assert beta.chosen([[], seq[0]], {}) [0] is None
+print("who the climber is OK")
 print("ALL BETA TESTS PASSED")
