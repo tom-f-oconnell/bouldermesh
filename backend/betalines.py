@@ -1,28 +1,29 @@
-"""One line for each climb on a mesh, from where the climbers in its videos went: drawn on the rock with the climb's
-name, as a guidebook's topo has them.
+"""One line for each climb on a mesh, along where the hands of the climbers in its videos went: drawn on the rock with
+the climb's name, as a guidebook's topo has them.
 
-Finding beta (beta.py) keeps each video's climber's centre as it's cast onto the rock. One video's track wanders: a ray
-past the rock's edge, the wrong person followed, a walk in to the start, a fall and another go. The videos of one climb
-mostly agree where it goes, though, and a climb's line is where they do:
+A line is where hands went on goes at the climb (betagoes.py), not where the climber's middle was cast onto the mesh,
+which is whatever is behind them: under a roof that's the ground below, and between goes it's wherever they walk. In
+make():
 
-  1. each video's track is cut into runs: its points on pieces of the mesh that its cleanup hides (meshclean.py: stray
-     fragments, far scenery, which a ray past the rock's edge lands on) dropped, its pieces joined where one ends near
-     where and when the next starts, or further off but on the way it was going (_joins()), smoothed over time, and
-     given points evenly along its length. A run that ends up where it started (someone standing, or going there and
-     back) is left out
-  2. of the runs of the climb's own videos (those of no other climb on the mesh), the one that other videos keep near
-     for longest is what the line starts as. Past the first and last points another video comes near, it's kept only
-     while it carries on the way it was going: the rest is one video's wander. A climb with one video, or whose videos
-     never agree, gets its run that ends up furthest away. A video that agrees with nothing isn't used, which is most of
-     what's off: whole videos (another climb, frames matched to the wrong side of the rock). A run that its own video's
-     holds aren't along (held(): a third of them or more beyond a reach of it) comes after every run that they are:
-     it's the climber on the ground by the start, or walking off, which can be further than the climb is long
-  3. each of the line's points is moved to the middle of where the videos near it went, so that no one video's wobble
-     shows, and the line is smoothed along its length
-  4. it's carried on to the last holds its videos' hands reach past its end (to_the_top()): the climber's middle stops
-     an arm's length short of them
-  5. it's laid on the mesh, on what of it shows: each point moved onto the surface nearest it, with the surface's
+  1. a first line, before goes can be told: each stretch someone at the rock was followed through gives a run of the
+     middle of the two holds their hands were on (hand_runs(), betagoes.stretch_ways()), and of the climb's own
+     videos' runs (those of no other climb on the mesh) the one that other videos keep near for longest is the line
+     (climb_line()). A video that agrees with nothing isn't used, which is most of what's off: whole videos (another
+     climb, frames matched to the wrong side of the rock)
+  2. goes are told along that, where the videos' holds bear it out and their hands go forward along it, else by how
+     high holds are (by_goes())
+  3. the line is laid along the goes (lines_of_goes()): each go's hands' way from the holds it began on to the last
+     it held, only where it got further along (betagoes.way()). A send's is the climb, start to finish, and is kept
+     whole; else the go others keep near for longest, cut back towards where they agree. A climb nobody had a go at
+     in any video has no line; one whose goes can't be told keeps the first
+  4. each of the line's points is moved to the middle of where the videos near it went, so that no one video's wobble
+     shows, and the line is smoothed along its length; runs are kept to the rock (on_surface())
+  5. it's carried on to the last holds its videos' hands reach past its end (to_the_top())
+  6. it's laid on the mesh, on what of it shows: each point moved onto the surface nearest it, with the surface's
      normal there, which the viewer draws it flat against
+  7. goes are told again, along the line as it now is: that's what's kept
+
+lines() and runs() still make a line of centre tracks, as they did until Nov 29, 2026, for what gives them those.
 
 Which of a video's holds are its climb's, and which of those its start and finish, is told by its goes at the climb
 and every other video's (betagoes.py, by_goes() here): who was climbing, where each go began and how far it got. A
@@ -61,7 +62,7 @@ from pathlib import Path
 FILE = "lines.json"
 DRAWN_FILE = "lines_drawn.json"
 DRAWN_MOST = 200        # points a line drawn by hand may have
-VERSION = 6             # raised when lines, or what they say of holds, would come out differently, so that they're made again
+VERSION = 7             # raised when lines, or what they say of holds, would come out differently, so that they're made again
 STEP = 0.02             # between a line's points, as a share of the rock's size (as every length here)
 SMOOTH_SECONDS = 1.0    # a track is smoothed over about this long either side
 CHAIN_SECONDS = 4.0     # pieces of a track this close in time,
@@ -85,6 +86,7 @@ REACH = 0.3             # the same where a mesh's size in metres isn't known, as
 REACH_BOUNDS = (0.08, 0.5)      # and the least and most it is, as shares of the rock's size, whatever the scale found says
 ASTRAY = 1 / 3          # a line this share of whose own videos' holds are beyond a reach of it says nothing of holds
 PARTWAY = 1 / 3         # a video that first shows its climber further than this along the line has no start holds
+OFF = 0.4               # of a reach: a hands' run is cut where it's further than this from the mesh (on_surface())
 LEVEL = 0.06            # holds within this share of a reach of a hand's furthest along the line are as far: the last held is its finish
 
 
@@ -301,7 +303,7 @@ def held(run, holds: list, far: float) -> bool:
     return not len(holds) or float(np.mean([_from_line(p, run) > far for p in holds])) < ASTRAY
 
 
-def climb_line(own: list[list], others: list[list], size: float, sure: list[list[bool]] | None = None) -> dict | None:
+def climb_line(own: list[list], others: list[list], size: float, sure: list[list[bool]] | None = None, whole: bool = False) -> dict | None:
     """Where a climb goes, from its videos' runs.
 
     Args:
@@ -310,6 +312,8 @@ def climb_line(own: list[list], others: list[list], size: float, sure: list[list
         size: the rock's size.
         sure: for each of own's videos, whether each of its runs is where the video's holds are (held()). A run that
             isn't is only the line if none is. All are, if not given.
+        whole: a sure run that the line starts as is kept whole, not cut back towards where videos agree: a send's
+            hands' way (lines_of_goes()), which is the climb from its start to its finish whoever else got how far.
 
     Returns:
         {points: n x 3, videos, agree, near}, or None with no run to go by: videos is how many had a run, agree how
@@ -335,11 +339,11 @@ def climb_line(own: list[list], others: list[list], size: float, sure: list[list
             score = (ok, int((seen > 0).sum()), int(seen.sum()), _went(run))
             if best is None or score > best[0]:
                 best = (score, i, run, seen > 0)
-    _, i, line, agreed = best
+    (kept, *_), i, line, agreed = best
     if not agreed.any() and len(clouds) > 1:    # no two of its videos agree: the one that ends up furthest
-        _, i, line = max((((ok, _went(run)), j, run) for j, v in enumerate(own) for run, ok in zip(v, sure[j])), key=lambda x: x[0])
+        (kept, _), i, line = max((((ok, _went(run)), j, run) for j, v in enumerate(own) for run, ok in zip(v, sure[j])), key=lambda x: x[0])
         agreed = np.zeros(len(line), bool)
-    if agreed.mean() >= AGREE:
+    if agreed.mean() >= AGREE and not (whole and kept):
         whole, on = line, np.flatnonzero(agreed)
         a, b = int(on[0]), int(on[-1])
         back = max(1, int(round(AHEAD / STEP)))
@@ -368,7 +372,7 @@ def climb_line(own: list[list], others: list[list], size: float, sure: list[list
     return {"points": line, "videos": len(clouds), "agree": len(near), "near": [given[j] for j in near]}
 
 
-def lines(videos: list[dict], of: dict[str, list[str]], size: float, far: float | None = None) -> dict[str, dict]:
+def lines(videos: list[dict], of: dict[str, list[str]], size: float, far: float | None = None, ran: dict | None = None) -> dict[str, dict]:
     """A line for each of a mesh's climbs that its videos give one.
 
     Args:
@@ -376,6 +380,7 @@ def lines(videos: list[dict], of: dict[str, list[str]], size: float, far: float 
         of: each climb's videos' urls, by its id: every climb on the mesh.
         size: the rock's size.
         far: reach(), for telling the runs their own videos' holds are along (held()); the mesh's size's, if not given.
+        ran: each video's runs, by url, where they aren't its centre track's (runs()): its hands' (hand_runs()).
 
     Returns:
         {climb id: {points, videos, agree, near}}, as climb_line() gives them, near being the urls of the videos the
@@ -385,7 +390,7 @@ def lines(videos: list[dict], of: dict[str, list[str]], size: float, far: float 
     for cid, urls in of.items():
         for u in urls:
             climbs_of.setdefault(u, set()).add(cid)
-    ran = {v["url"]: runs(v.get("centre") or [], size) for v in videos if v.get("url") in climbs_of}
+    ran = {v["url"]: ran.get(v["url"]) or [] if ran is not None else runs(v.get("centre") or [], size) for v in videos if v.get("url") in climbs_of}
     far = reach(size) if far is None else far
     holds = {v["url"]: [h["p"] for h in v.get("holds") or [] if not h.get("stray")] for v in videos if v.get("url") in ran}
     sure = {u: [held(run, holds[u], far) for run in ran[u]] for u in ran}
@@ -396,6 +401,104 @@ def lines(videos: list[dict], of: dict[str, list[str]], size: float, far: float 
         one = climb_line([ran[u] for u in own], [ran[u] for u in others], size, [sure[u] for u in own])
         if one:
             out[cid] = {**one, "near": [(own + others)[k] for k in one["near"]]}
+    return out
+
+
+def hand_run(way: list, size: float):
+    """A go's hands' way (betagoes.way()) as a run, like runs() makes of a centre track: its points STEP apart,
+    smoothed along its length, as the hands' middle steps from hold to hold. None for one that ends up nowhere
+    (MIN_RUN)."""
+    import numpy as np
+    P = np.asarray([p[1:] for p in way], float)
+    if len(P) < 2 or _lengths(P)[-1] < MIN_RUN * size:
+        return None
+    P = _resampled(P, STEP * size)
+    if len(P) >= 3:
+        P = _resampled(_smooth_along(P, SMOOTH * size), STEP * size)
+    return P if len(P) >= 3 and np.linalg.norm(P[-1] - P[0]) >= MIN_RUN * size else None
+
+
+def on_surface(run, surface: "Surface | None", off: float, size: float) -> list:
+    """A hands' run's pieces that are on the rock: cut where its points are further than `off` from the mesh's surface.
+    The hands' middle between two holds is a chord of the rock, a little inside or outside it; where a go's hands were
+    next found on another rock, or the ground, metres away, it's in the air between, and no line goes there. Pieces
+    that end up nowhere (MIN_RUN) are left out. Without a surface to go by, the run as it is."""
+    import numpy as np
+    if surface is None:
+        return [run]
+    on = surface.close(run, off / 2)
+    out, piece = [], []
+    for p, ok in zip(run, on):
+        if ok:
+            piece.append(p)
+        else:
+            out.append(piece)
+            piece = []
+    out.append(piece)
+    return [np.asarray(x) for x in out if len(x) >= 3 and np.linalg.norm(x[-1] - x[0]) >= MIN_RUN * size]
+
+
+def hand_runs(videos: list[dict], of: dict[str, list[str]], size: float, per_m: float, poses: dict[str, list], cams: dict[str, dict],
+              prepared: dict, surface: "Surface | None" = None, off: float = 0.0) -> dict[str, list]:
+    """Each video's runs where its hands went on the rock, stretch by stretch (betagoes.stretch_ways()): {url: [run]},
+    in place of runs() of where its climber's middle was cast (lines()). Under a roof that's the ground below, and
+    between goes it's wherever they walked; hands are on the climb.
+
+    Args:
+        videos: beta.json's, with holds; of: each climb's videos' urls.
+        per_m: the mesh's units a metre; poses, cams: as by_goes() takes them.
+        prepared: betagoes.prepare() of each climb's own videos, by climb id: filled with those made here, for
+            by_goes() to use.
+        surface, off: the mesh's surface, and how far from it a run can be (on_surface()), if it's to be kept to it.
+    """
+    import betagoes
+    climbs_of: dict[str, set] = {}
+    for cid, urls in of.items():
+        for u in urls:
+            climbs_of.setdefault(u, set()).add(cid)
+    out: dict[str, list] = {}
+    for cid, urls in of.items():
+        mine = [v for v in videos if v.get("url") in set(urls) and len(climbs_of[v["url"]]) == 1 and v.get("holds")]
+        if mine:
+            prepared[cid] = betagoes.prepare(mine, poses, cams, per_m)
+            for u, ways in betagoes.stretch_ways(mine, prepared[cid], per_m).items():
+                out[u] = [piece for w in ways for run in [hand_run(w, size)] if run is not None for piece in on_surface(run, surface, off, size)]
+    for v in videos:     # those of two climbs or more: each by itself
+        u = v.get("url")
+        if u in climbs_of and u not in out and v.get("holds"):
+            ways = betagoes.stretch_ways([v], betagoes.prepare([v], poses, cams, per_m), per_m)[u]
+            out[u] = [piece for w in ways for run in [hand_run(w, size)] if run is not None for piece in on_surface(run, surface, off, size)]
+    return out
+
+
+def lines_of_goes(ways: dict[str, list], of: dict[str, list[str]], size: float, surface: "Surface | None" = None,
+                  off: float = 0.0) -> dict[str, dict | None]:
+    """A line for each climb whose videos were told by their goes (by_goes()), along where the hands went on those.
+
+    A send's way is the climb, start to finish, and what the line starts as if there is one (of several, the one
+    other videos' goes keep nearest for longest), kept whole; else the go that others keep near for longest, cut back
+    to where they agree as climb_line() does. A video with no go gives nothing: nobody in it was on the climb.
+
+    Args:
+        ways: {url: [(sent, way)]} for the videos told by their goes: each go's betagoes.way(), and whether it was a send.
+        of: each climb's videos' urls, by its id.
+        size: the rock's size.
+        surface, off: the mesh's surface, and how far from it a run can be (on_surface()), if they're to be kept to it.
+
+    Returns:
+        {climb id: {points, videos, agree, near} or None}, for the climbs with a video told by its goes: None where
+        none of them has a go to lay a line along, which is then no line at all.
+    """
+    out: dict[str, dict | None] = {}
+    for cid, urls in of.items():
+        mine = [u for u in dict.fromkeys(urls) if u in ways]
+        if not mine:
+            continue
+        ran = {u: [(piece, bool(sent)) for sent, w in ways[u] for run in [hand_run(w, size)] if run is not None
+                   for piece in on_surface(run, surface, off, size)] for u in mine}
+        mine = [u for u in mine if ran[u]]
+        one = climb_line([[r for r, _ in ran[u]] for u in mine], [], size, [[ok for _, ok in ran[u]] for u in mine], whole=True) if mine else None
+        out[cid] = {**one, "near": [mine[k] for k in one["near"]]} if one else None
     return out
 
 
@@ -502,7 +605,8 @@ def holds_by_lines(videos: list[dict], of: dict[str, list[str]], laid: dict[str,
     A line speaks for a video's holds if it's agreed by two videos or more, or it came from that video; a line from
     one video alone says nothing of the climb's other videos, which may be the ones that are right. Nor does a line
     speak for any if too many (ASTRAY) of its own videos' holds are beyond a reach of it (astray()): then the line
-    itself is in doubt. A hold is off if it's further than `far` from every line that speaks for its video. The rest
+    itself is in doubt. A hold is off if it's further than `far` from every line that speaks for its video (a little
+    further for one only feet were on: betagoes.reach_of()). The rest
     are given roles again, as if the holds that are off had never been found: by the line (roles_by_line()) where one
     line speaks for the video, and by when each was held alone (beta.roles()) where two do, as a video of two climbs
     has two starts and two finishes, and there's no telling which hold is of which.
@@ -520,6 +624,7 @@ def holds_by_lines(videos: list[dict], of: dict[str, list[str]], laid: dict[str,
     """
     import numpy as np
     import beta
+    import betagoes
     doubt = astray(videos, laid, far)
     sure = {cid: one for cid, one in laid.items() if doubt[cid] < ASTRAY}
     out = {}
@@ -528,7 +633,7 @@ def holds_by_lines(videos: list[dict], of: dict[str, list[str]], laid: dict[str,
         by = [np.asarray(one["p"], float) for cid, one in sure.items() if u in of.get(cid, ()) and (one["agree"] >= 2 or u in one["near"])]
         if not holds or not by:
             continue
-        off = [h["id"] for h in holds if min(_from_line(h["p"], P) for P in by) > far]
+        off = [h["id"] for h in holds if min(_from_line(h["p"], P) for P in by) > betagoes.reach_of(h, far)]
         kept = [h for h in holds if h["id"] not in off]
         if len(by) == 1:
             given = roles_by_line(kept, by[0], far, partway(v.get("centre") or [], by[0], near))
@@ -556,13 +661,13 @@ def borne_out(P, videos: list[dict], far: float) -> bool:
 
 
 def by_goes(videos: list[dict], of: dict[str, list[str]], laid: dict[str, dict], far: float, poses: dict[str, list],
-            cams: dict[str, dict]) -> tuple[dict[str, dict], dict[str, dict], list[str]]:
+            cams: dict[str, dict], ways: dict | None = None, prepared: dict | None = None) -> tuple[dict[str, dict], dict[str, dict], list[str]]:
     """Which of each video's holds are off, and the roles of the rest, by its goes at its climb and those of the
     climb's other videos (betagoes.climb()): for the videos of one climb on the mesh.
 
     How far along a climb a hold is is by the climb's line, if it has one that was drawn by hand, or that two of its
-    videos agree on (or its only video gave) and that its videos' holds bear out (borne_out()), and that their hands
-    go forward along; else by how high it is, if they go forward up that; else there's no telling
+    videos agree on (or the only one that went anywhere gave) and that its videos' holds bear out (borne_out()), and
+    that their hands go forward along; else by how high it is, if they go forward up that; else there's no telling
     (betagoes.forward()).
 
     Args:
@@ -571,6 +676,8 @@ def by_goes(videos: list[dict], of: dict[str, list[str]], laid: dict[str, dict],
         laid: each climb's line, {p: its points (n x 3), agree, drawn}.
         far: reach().
         poses: beta_poses.json's, by url; cams: cameras.json's entries, by name.
+        ways: if given, filled with each told video's goes' hands' ways, for lines_of_goes(): {url: [(sent, way)]}.
+        prepared: betagoes.prepare() of each climb's videos, by climb id, where it's been made (hand_runs()).
 
     Returns:
         ({url: {off: [hold id], roles: {hold id (as text): role}, goes}}, {climb id: {start, finish, videos, by,
@@ -590,9 +697,10 @@ def by_goes(videos: list[dict], of: dict[str, list[str]], laid: dict[str, dict],
         if not mine:
             continue
         one, line = laid.get(cid), None
-        if one is not None and (one.get("drawn") or ((one.get("agree", 0) >= 2 or len(mine) == 1) and borne_out(one["p"], mine, far))):
+        if one is not None and (one.get("drawn") or ((one.get("agree", 0) >= 2 or one.get("videos") == 1 or len(mine) == 1)
+                                                      and borne_out(one["p"], mine, far))):
             line = one["p"]
-        told = betagoes.climb(mine, poses, cams, per_m, line, far, LEVEL * far)
+        told = betagoes.climb(mine, poses, cams, per_m, line, far, LEVEL * far, (prepared or {}).get(cid))
         if told is None:
             untold += [v["url"] for v in mine]
             continue
@@ -601,6 +709,8 @@ def by_goes(videos: list[dict], of: dict[str, list[str]], laid: dict[str, dict],
         for v in mine:
             t = told["videos"][v["url"]]
             off = set(t["off"])
+            if ways is not None:
+                ways[v["url"]] = [(g["sent"], w) for g, w in zip(t["goes"], t["ways"])]
             out[v["url"]] = {"off": [h["id"] for k, h in enumerate(v["holds"]) if k in off],
                              "roles": {str(h["id"]): t["roles"][k] for k, h in enumerate(v["holds"]) if k not in off and t["roles"][k] != h.get("role")},
                              "goes": t["goes"]}
@@ -649,7 +759,7 @@ class Surface:
         used[F.ravel()] = True
         self.V = V = V[used]
         self._F, self._index = F, np.cumsum(used) - 1      # its faces, by the vertices as numbered here
-        self.N, self._box = None, None
+        self.N, self._box, self._coarse = None, None, None
         self.cell, self.low = float(cell), V.min(axis=0).astype(float)
         ijk = np.floor((V - self.low) / self.cell).astype(np.int64)
         self.dims = ijk.max(axis=0) + 1
@@ -720,6 +830,28 @@ class Surface:
                     keys = (c[:, 0] * self.dims[1] + c[:, 1]) * self.dims[2] + c[:, 2]
                     at = np.minimum(np.searchsorted(self.keys, keys), len(self.keys) - 1)
                     out |= inside & (self.keys[at] == keys)
+        return out
+
+    def close(self, P, far: float):
+        """For each of the points P, whether a vertex is within about `far` of it: in its cell of a grid that coarse
+        (made the first time it's asked of), or one beside it, so within one to two times `far`."""
+        import numpy as np
+        if self._coarse is None or self._coarse[0] != far:
+            ijk = np.floor((self.V - self.low) / far).astype(np.int64)
+            dims = ijk.max(axis=0) + 1
+            self._coarse = (far, dims, np.unique((ijk[:, 0] * dims[1] + ijk[:, 1]) * dims[2] + ijk[:, 2]))
+        _, dims, keys = self._coarse
+        P = np.asarray(P, float).reshape(-1, 3)
+        ijk = np.floor((P - self.low) / far).astype(np.int64)
+        out = np.zeros(len(P), bool)
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    c = ijk + (dx, dy, dz)
+                    inside = ((c >= 0) & (c < dims)).all(axis=1)
+                    k = (c[:, 0] * dims[1] + c[:, 1]) * dims[2] + c[:, 2]
+                    at = np.minimum(np.searchsorted(keys, k), len(keys) - 1)
+                    out |= inside & (keys[at] == k)
         return out
 
     def drape(self, P, size: float):
@@ -936,7 +1068,7 @@ def make(mesh_dir: Path, of: dict[str, list[str]], record: dict | None = None, m
     drawn = {cid: one for cid, one in load_drawn(mesh_dir).items() if cid in of and len(one.get("p") or []) >= 2}
     out, changes, zones = {}, {}, {}
     wanted = {u for urls in of.values() for u in urls}
-    videos = [v for v in record.get("videos") or [] if v.get("url") in wanted and v.get("centre")]
+    videos = [v for v in record.get("videos") or [] if v.get("url") in wanted and v.get("holds")]
     try:
         V, F = beta.geometry(mesh_dir) if videos or drawn else (None, None)
     except ValueError:      # no mesh here that can be read: no lines, rather than trying again each time they're asked for
@@ -945,15 +1077,36 @@ def make(mesh_dir: Path, of: dict[str, list[str]], record: dict | None = None, m
         size = beta.rock_size(V)
         shown = shown_faces(mesh_dir, len(F))
         surface = Surface(V, F if shown is None else F[shown], PATCH * size)
-        if shown is not None:
-            videos = [{**v, "centre": on_rock(v["centre"], surface)} for v in videos]
         far = reach(size, metres_per_unit)
-        found = {cid: one for cid, one in lines(videos, of, size, far).items() if cid not in drawn}
-        by_url = {v.get("url"): v for v in record.get("videos") or []}
+        poses, cams = _kept(mesh_dir / beta.POSES_FILE, {}), {c["name"]: c for c in _kept(mesh_dir / "cameras.json", [])}
+        told = record.get("videos") or []
+        if shown is not None:      # a hold on a piece that's hidden is a ray past the rock's edge: nobody held it
+            told = [{**v, "holds": [h if on else {**h, "contacts": []}
+                                    for h, on in zip(v["holds"], surface.near(np.asarray([h["p"] for h in v["holds"]], float)))]}
+                    if v.get("holds") else v for v in told]
+            videos = [v for v in told if v.get("url") in wanted and v.get("holds")]
+        # first along where hands went in each stretch they were on the rock, whatever the order: for telling goes by
+        prepared: dict[str, dict] = {}
+        found = {cid: one for cid, one in lines(videos, of, size, far, hand_runs(videos, of, size, far / REACH_M, poses, cams, prepared,
+                                                                               surface, OFF * far)).items() if cid not in drawn}
+        by_url = {v.get("url"): v for v in told}
         for one in found.values():      # each carried on to its videos' last holds
             one["points"] = to_the_top(one["points"], [by_url[u] for u in one["near"] if u in by_url], far, STEP * size)
         for cid, one in drawn.items():      # as drawn, which speaks for every video of its climb
             found[cid] = {"points": _resampled(np.asarray(one["p"], float), STEP * size), "videos": 0, "agree": 0, "near": [], "drawn": True}
+        # then, for a climb whose videos' goes can be told by that (or by how high holds are), along where their
+        # hands went on those, a send's from start to finish; one nobody had a go at in any of them has none
+        ways: dict[str, list] = {}
+        by_goes(told, of, {cid: {**one, "p": one["points"], **({"agree": 2} if one.get("drawn") else {})} for cid, one in found.items()},
+                far, poses, cams, ways, prepared)
+        for cid, one in lines_of_goes(ways, of, size, surface, OFF * far).items():
+            if cid in drawn:
+                continue
+            if one is None:
+                found.pop(cid, None)
+                continue
+            one["points"] = to_the_top(one["points"], [by_url[u] for u in one["near"] if u in by_url], far, STEP * size)
+            found[cid] = one
         if found:
             every = np.vstack([one["points"] for one in found.values()])
             surface.normals_in(every.min(axis=0) - 4 * PATCH * size, every.max(axis=0) + 4 * PATCH * size)
@@ -967,8 +1120,7 @@ def make(mesh_dir: Path, of: dict[str, list[str]], record: dict | None = None, m
         changes = holds_by_lines(record.get("videos") or [], of, by, far, NEAR * size)
         for cid, share in astray(record.get("videos") or [], by, far).items():
             out[cid]["astray"] = round(share, 3)
-        went, zones, untold = by_goes(record.get("videos") or [], of, by, far, _kept(mesh_dir / beta.POSES_FILE, {}),
-                                      {c["name"]: c for c in _kept(mesh_dir / "cameras.json", [])})
+        went, zones, untold = by_goes(told, of, by, far, poses, cams, prepared=prepared)
         changes.update(went)     # a video of one climb is told by its goes, not by the line alone
         for v in record.get("videos") or []:      # and where its goes can't be told, it has no start or finish holds
             if v.get("url") in untold:

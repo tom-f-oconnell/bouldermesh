@@ -523,6 +523,16 @@ where their photos were placed, so they need rebuilding first. Each new mesh wit
 has its beta found straight after, while its videos are still kept (*Find beta in each new mesh* on the
 admin page's *Areas*); on machines that connect here, meshing comes first, then beta and size.
 
+**Videos looked at before Nov 29, 2026 are looked at again** (*Look again at videos whose beta was found
+before Nov 29*, on the admin page, on unless turned off there). Then the largest person in view was followed,
+through a video's first 5 minutes. They're queued behind every mesh that has no beta yet, those with most to gain
+first: videos nobody was found climbing in, or that were cut short; then those with goes and no send; then the
+rest. Each video keeps the beta it has until what's found now replaces it, and for good if its video can't be had
+or looking at it again fails. Most of the videos are in the backup. They're asked back a few meshes at a time,
+only while the disk they're kept on has room above its floor, and go back to the backup once looked at (the
+videos nothing needs are offloaded when that disk has under twice its floor free). So how long it takes is set by
+that room: on the public server about 12 GB a night, of some 41 GB. The admin page says how many are left.
+
 To see where finding beta goes wrong, an editor has a *Debug* button on each video in the list over the view. It
 plays the video with what was found drawn over it: the climber the pose model saw (dashed where it wasn't sure), each
 hand's and foot's point of contact, and the holds, ringed thicker while held. A timeline below shows which frames had
@@ -557,22 +567,26 @@ them. A mesh of one climb shows its line with its beta. Clicking a name picks th
 going faint, and *Open climb* then goes to that climb; clicking it again undoes it. A line is 6 cm wide where the
 mesh's size is known, else 1.6% of its height, so a long, low mesh doesn't make them thick.
 
-A line is where the climbers in the climb's videos went: each video's track of its climber's centre (halfway
-between the middles of their shoulders and hips, cast onto the rock), and of those the part the videos
-agree on. What's off is left out on the way:
+A line is where the hands of the climbers in the climb's videos went on their goes at it (below): the
+middle of the two holds their hands were on, from the holds a go began on to the last it held, and only
+where that got further along the climb, so that holds felt or gone back to don't take it back and forth.
+A send's is the climb, start to finish, and what the line starts as; without one it's the go the other
+videos keep near for longest, cut back towards where they agree. Then:
 
-- points on pieces of the mesh its cleanup hides (stray fragments, far scenery: where a ray past the
-  rock's edge lands);
-- stretches that end up where they started (someone standing, or walking over and back);
-- whole videos that go nowhere near the others (another climb, or frames matched to the wrong place);
-- the ends of the video the line starts from that no other video shares, unless they carry on the way
-  the line was going (a walk in comes from the side; a climber filmed for longer goes on up).
+- each point moves to the middle of the videos near it, and the line is smoothed along its length;
+- it's kept to the rock: where a go's hands were next found on something else a way off, the part between
+  is in the air, and is cut;
+- it's carried on to the last holds its videos' hands reach past its end.
 
-A climb with one video gets that video's longest stretch, and a climb whose only videos are also of other
-climbs on the mesh gets no line, as there's no telling which climb is which in them. Lines are made once a
-mesh's beta is found, for every mesh with beta when the server starts (a second or two each, at the
-lowest CPU priority), and again when its beta, its hidden pieces, its size, or which videos are of which
-climb change. design.md has how, and what was measured.
+A climb nobody had a go at in any of its videos has no line, whoever was followed walking past it. One
+whose videos' goes can't be told (no saying which way it goes) has a line along where hands were on the
+rock, in whatever order. A climb whose only videos are also of other climbs on the mesh gets none, as
+there's no telling which climb is which in them. Until Nov 29, 2026 a line was where the climber's middle
+was cast onto the mesh, which is whatever is behind them: under a roof that's the ground below.
+
+Lines are made once a mesh's beta is found, for every mesh with beta when the server starts (a second or
+two each, at the lowest CPU priority), and again when its beta, its hidden pieces, its size, or which
+videos are of which climb change. design.md has how, and what was measured.
 
 **Start and finish holds, and whose holds count.** A video is rarely one clean ascent, and who is followed in
 it isn't always the climber. So each video's holds are told by its *goes* at the climb, and the climb's
@@ -1622,7 +1636,7 @@ Security, then WAF, then *Rate limiting rules* (or *Security rules*, then a rate
     backend/viewpoints.py          where each climb on a boulder's own mesh is seen from
     backend/bundle.py              moving boulders' meshes and their harvests from one copy of the data to another
     backend/beta.py                the holds climbers use, from their hands and feet in videos
-    backend/betalines.py           a line for each climb on a mesh, from where its videos' climbers went
+    backend/betalines.py           a line for each climb on a mesh, along where its videos' climbers' hands went
     backend/betagoes.py            each video's goes at its climb, and the climb's start and finish from all of them
     backend/scale.py               how big a mesh is, from the people in its photos and Mountain Project's height
     backend/admin.py               the admin page's server; frontend/admin.html is the page

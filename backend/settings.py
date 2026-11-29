@@ -96,6 +96,10 @@ DEFAULTS = {
     # minutes of each video that beta looks through at most (beta.MAX_SECONDS): past its first 150 s only where
     # someone is on the rock, dozing through the rest, so a send late in a long video is found. For beta found from now on
     "beta.minutes": 30,
+    # look again at the videos whose beta was found as videos were looked at before (the largest person followed, their
+    # first 300 s), behind every mesh that has none yet: those in the backup asked back as the disk has room
+    # (server.beta_again_step())
+    "beta.again": True,
     # work out which way each mesh faces from the skyline in its photos (skyline.py), where distant mountains show;
     # elsewhere it stops at its place's horizon, in about a second
     "facing.skyline": True,

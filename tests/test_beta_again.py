@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Looking again at videos whose beta was found as videos were looked at before (server.beta_again_step(),
+beta.find()'s again): which are queued and in what order, each keeping the beta it has until what's found now replaces
+it, those in the backup asked back only as there's room and waited for, and what can't be had left as it is. The looks
+at videos, the cache and the backup are stubs; offline.
+
+    python3 tests/test_beta_again.py
+"""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import time
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "backend"))
+tmp = pathlib.Path(tempfile.mkdtemp(prefix="bouldermesh-again-"))
+os.environ["DATA_DIR"] = str(tmp)
+
+import server  # noqa: E402
+
+beta = server.beta_mod
+server.init_db()
+(server.DATA / "compute").mkdir(parents=True, exist_ok=True)
+(server.PROJECTS / "p" / "photos").mkdir(parents=True)
+A, B, C, D, E = (f"https://www.youtube.com/watch?v={x * 11}" for x in "abcde")
+here = {A: tmp / "a.mp4"}
+(tmp / "a.mp4").write_bytes(b"video")
+server.youtube_mod.cached = lambda u: here.get(u)
+server.youtube_mod.via = "volunteers"       # as the public server: it fetches no video itself
+old = lambda url, n=1: {"url": url, "tag": url[-2:], "status": "done", "holds": [{"id": k, "p": [0, k, 0]} for k in range(n)], "frames": 120}  # noqa: E731
+new = lambda url: {**old(url, 3), "who": beta.WHO_VERSION, "seconds": 60.0}  # noqa: E731
+
+
+def mesh(mid: str, videos: list[dict], created: float, **more) -> pathlib.Path:
+    d = server.MESHES / mid
+    d.mkdir(parents=True)
+    server.q("INSERT INTO meshes(id,name,filename,source,created,rules) VALUES(?,?,?,?,?,?)", mid, mid, "mesh.glb", "project:p", created,
+             server.MESH_RULES, write=True)
+    beta.save(d, {"status": "done", "videos": videos, "finished": created, **more})
+    return d
+
+
+placed: dict[str, list[str]] = {}
+server.beta_mod.videos = lambda mesh_dir: {u: {"tag": u[-2:], "title": None, "uploader": None, "frames": {}} for u in placed[mesh_dir.name]}
+# M1: A is here, B is in the backup (offloaded), C was found as videos are looked at now, D is nowhere
+M1, M2, M3 = "a" * 12, "b" * 12, "c" * 12
+placed.update({M1: [A, B, C, D], M2: [E], M3: [A]})
+d1 = mesh(M1, [old(A), old(B, 2), new(C), old(D)], 100.0)
+d2 = mesh(M2, [new(E)], 200.0)                  # nothing to look at again
+d3 = mesh(M3, [], 300.0)                        # a new mesh, its beta queued in the usual way
+server.q("INSERT INTO offloads(path, kind, ref, bytes, marked, done) VALUES(?,?,?,?,?,?)", f"cache/videos/{'b' * 11}.mp4", "videos", "b" * 11, 5000, 1.0, 2.0, write=True)
+assert beta.old_look(old(A)) and not beta.old_look(new(C)) and not beta.old_look({**old(A), "again_failed": "x"}) and not beta.old_look({"url": A, "status": "failed: x"})
+assert server.video_in_backup(B) == {"path": f"cache/videos/{'b' * 11}.mp4", "bytes": 5000, "archived": False} and server.video_in_backup(D) is None
+
+# ---- what there is to look at again, found once at a start: M1's three old videos; held here meanwhile
+assert server.beta_again_step() == {"asked": 0, "queued": 0}, "not before the meshes have been looked over"
+assert server.again_scan() == 3 and server._again["todo"] == [M1] and server._again["videos"] == {M1: {"a" * 11, "b" * 11, "d" * 11}}
+(server.youtube_mod.VIDEO_CACHE).mkdir(parents=True, exist_ok=True)
+(server.youtube_mod.VIDEO_CACHE / f"{'a' * 11}.mp4").write_bytes(b"video")
+os.utime(server.youtube_mod.VIDEO_CACHE / f"{'a' * 11}.mp4", (1.0, 1.0))
+assert server.videos_done(busy=set(), now=time.time()) == [], "a video to be looked at again isn't offloaded meanwhile, though its beta is found"
+state = server.again_state()
+assert (state["total"], state["left"], state["meshes"], state["queued"], state["on"]) == (3, 3, 1, 0, True), state
+
+# ---- queued: those here or in the backup; the one that's nowhere keeps its beta, and isn't asked for again. The mesh's
+# beta is as it was meanwhile. With no room, nothing is asked back
+# the room there is: what the cache's disk has free above its floor and a margin, less what's asked back and to come
+free = server.again_room()
+server.q("INSERT INTO offloads(path, kind, ref, bytes, marked, done, wanted) VALUES('projects/abcdef/photos','photos','abcdef',700,1.0,2.0,3.0)", write=True)
+assert abs(free - server.again_room() - 700) < 50 * 2**20, "what's been asked back and hasn't come is spoken for (the disk's own changes aside)"
+server.q("DELETE FROM offloads WHERE path='projects/abcdef/photos'", write=True)
+assert server.cache_over() == 0.0, "the videos are on the data's own disk here: OWN_DISK_ROOM is for that"
+room = [0.0]
+server.again_room = lambda: room[0]
+server._beta_wake.event()
+assert server.beta_again_step() == {"asked": 0, "queued": 2}
+rec = beta.load(d1)
+assert rec["status"] == "queued" and rec["again"] == [A, B] and rec["waiting_videos"] == [B] and rec["resume"] and not rec.get("ahead")
+assert [(v["url"], len(v["holds"]), v.get("again_failed")) for v in rec["videos"]] == \
+    [(A, 1, None), (B, 2, None), (C, 3, None), (D, 1, "its video is neither here nor in the backup")], "all its beta still there"
+assert server._again["todo"] == [] and server._again["videos"] == {} and server.again_state()["queued"] == 1
+assert not server._beta_found(M1, "a" * 11) and not server._beta_found(M1, "b" * 11) and server._beta_found(M1, "c" * 11), "kept here until looked at"
+assert server.beta_again_step() == {"asked": 0, "queued": 0}, "not again within AGAIN_EVERY"
+server._again["at"] = 0.0
+assert server.beta_again_step() == {"asked": 0, "queued": 0} and not server.q("SELECT 1 FROM offloads WHERE wanted IS NOT NULL"), "no room: not asked back"
+# behind a mesh that has no beta yet, though that was queued later
+assert server.queue_beta(M3) and server.beta_queue() == [M3, M1]
+beta.save(d3, {"status": "done", "videos": []})
+
+# ---- looked at again, here: A's beta is what's found now; B, not here, is waited for (from the backup, not volunteers)
+looked: list[str] = []
+fails: set[str] = set()
+
+
+def analyse(url, *a, **k):
+    looked.append(url)
+    if url in fails:
+        raise RuntimeError("no frames")
+    return {"holds": [{"id": k, "p": [1, k, 0]} for k in range(5)], "reference": None, "poses": [], "with_climber": 1, "frames": 1,
+            "placed_frames": 1, "who": beta.WHO_VERSION}
+
+
+asked_volunteers: list[str] = []
+server.offloading = lambda: False
+server.need_back = lambda *a, **k: None
+server.queue_scale = server.want_lines = lambda mid: None
+server.video_wanter = lambda purpose, ref: (lambda url: asked_volunteers.append(url) or True)
+beta.Mesh.load, beta._pose_model, beta.analyse_video = (lambda _: None), (lambda _: None), analyse
+assert server.beta_ready(M1), "A is here"
+server.run_beta(M1)
+rec = beta.load(d1)
+assert looked == [A] and asked_volunteers == [], "only what's to look at again and here; nothing asked of volunteers"
+assert rec["status"] == "queued" and rec["again"] == [B] and rec["waiting_videos"] == [B], rec
+assert [(v["url"], len(v["holds"]), v.get("who")) for v in rec["videos"]] == [(B, 2, None), (C, 3, beta.WHO_VERSION), (D, 1, None), (A, 5, beta.WHO_VERSION)]
+assert not server.beta_ready(M1), "waiting for B, which the backup brings"
+# room now: asked back, once
+room[0] = 10000.0
+server._again["at"] = 0.0
+assert server.beta_again_step() == {"asked": 1, "queued": 0}
+assert [r["path"] for r in server.q("SELECT path FROM offloads WHERE wanted IS NOT NULL")] == [f"cache/videos/{'b' * 11}.mp4"]
+server._again["at"] = 0.0
+assert server.beta_again_step() == {"asked": 0, "queued": 0}
+# it comes; looking at it fails: the beta it had stays, marked so that it isn't tried again
+here[B] = tmp / "a.mp4"
+fails.add(B)
+assert server.beta_ready(M1)
+server.run_beta(M1)
+rec = beta.load(d1)
+assert looked == [A, B] and rec["status"] == "done" and "again" not in rec, rec
+kept = next(v for v in rec["videos"] if v["url"] == B)
+assert len(kept["holds"]) == 2 and kept["again_failed"].startswith("failed: RuntimeError") and not beta.old_look(kept)
+assert server._beta_found(M1, "b" * 11) and server.again_scan() == 0, "nothing left to look at again"
+
+# ---- one whose video the backup no longer has by the time it's wanted keeps its beta, and the mesh is done
+placed[M2] = [E, B]
+beta.save(d2, {"status": "queued", "resume": True, "videos": [new(E), old(B, 4)], "again": [B], "waiting_videos": [B]})
+del here[B]
+server.q("DELETE FROM offloads", write=True)
+server.run_beta(M2)
+rec = beta.load(d2)
+assert rec["status"] == "done" and "again" not in rec and rec["waiting_videos"] == [], rec
+assert [(v["url"], len(v["holds"]), bool(v.get("again_failed"))) for v in rec["videos"]] == [(E, 3, False), (B, 4, True)]
+
+# ---- a look that fails as a whole (a machine's job, say) leaves a mesh only being looked at again done, as it was
+beta.save(d2, {"status": "queued", "resume": True, "videos": [new(E), old(A, 4)], "again": [A], "waiting_videos": []})
+placed[M2] = [E, A]
+server.offloading = lambda: True
+
+
+def broken(*a, **k):
+    raise RuntimeError("the machine's job failed")
+
+
+server.remote_beta = broken
+server.run_beta(M2)
+rec = beta.load(d2)
+assert rec["status"] == "done" and "again" not in rec and "failed" in rec["note"] and len(rec["videos"][1]["holds"]) == 4, rec
+assert server.again_scan() == 1 and server._again["todo"] == [M2], "tried again after the next start"
+# off: nothing is queued
+assert server.settings().get("beta.again") is True, "on unless the admin page says otherwise"
+server.settings().update({"beta.again": False})
+server._again["at"] = 0.0
+assert server.beta_again_step() == {"asked": 0, "queued": 0} and beta.load(d2)["status"] == "done" and not server.again_state()["on"]
+server.settings().update({"beta.again": True})
+server._again["at"] = 0.0
+assert server.beta_again_step() == {"asked": 0, "queued": 1} and beta.load(d2)["again"] == [A]
+print("ALL BETA AGAIN TESTS PASSED")

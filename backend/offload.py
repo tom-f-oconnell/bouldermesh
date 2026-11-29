@@ -226,8 +226,8 @@ _archived: dict = {"mtime": None, "of": {}}
 
 
 def archived(data: Path) -> dict[str, dict[str, str]]:
-    """The fetched videos the backup last said it holds in its archive/: {video id: {"video": path, "details": path}}
-    (paths under data/; details only where it has them). Read again when the file changes."""
+    """The fetched videos the backup last said it holds in its archive/: {video id: {"video": path, "details": path,
+    "bytes": the video's size}} (paths under data/; details only where it has them). Read again when the file changes."""
     f = data / ARCHIVED
     try:
         mtime = f.stat().st_mtime
@@ -239,7 +239,10 @@ def archived(data: Path) -> dict[str, dict[str, str]]:
             parts = line.split("\t")
             if len(parts) == 3 and PATH.fullmatch(parts[2]) and parts[2].startswith("cache/videos/"):
                 name = parts[2].rsplit("/", 1)[1]
-                of.setdefault(name.split(".")[0], {})["details" if name.endswith(".json") else "video"] = parts[2]
+                one = of.setdefault(name.split(".")[0], {})
+                one["details" if name.endswith(".json") else "video"] = parts[2]
+                if not name.endswith(".json") and parts[0].isdigit():
+                    one["bytes"] = int(parts[0])
         _archived.update(mtime=mtime, of={k: v for k, v in of.items() if "video" in v})
     return _archived["of"]
 

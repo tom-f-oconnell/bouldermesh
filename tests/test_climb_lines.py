@@ -49,12 +49,18 @@ def up(x: float) -> list:
 
 
 def video(url: str, x: float, holds=()) -> dict:
-    return {"url": url, "tag": url[-2:], "status": "done", "holds": list(holds), "tracks": {}, "centre": up(x)}
+    return {"url": url, "tag": url[-2:], "status": "done", "holds": list(holds), "tracks": {}, "centre": up(x), "goes": beta_mod.GOES_VERSION}
 
 
 def hold(i: int, role: str, p: list, *held) -> dict:
     """A hold as beta.json has it; held: (limb, t0, t1)."""
     return {"id": i, "role": role, "p": p, "contacts": [{"limb": limb, "t0": t0, "t1": t1} for limb, t0, t1 in held]}
+
+
+def hands(x: float) -> list:
+    """The holds of a climber's hands going straight up the wall at x, left and right in turn: lines are laid along
+    where hands went (betalines.lines_of_goes()), not where the climber's middle was cast."""
+    return [hold(k, "hand", [x + (0.1 if k % 2 else -0.1), 0.7 + 0.3 * k, 0.0], ("rh" if k % 2 else "lh", 1.5 * k, 1.5 * k + 2.5)) for k in range(9)]
 
 
 try:
@@ -84,7 +90,7 @@ try:
           hold(2, "hand", [1.1, 1.5, 0], ("rh", 4, 6)), hold(3, "hand", [2.0, 1.9, 0], ("lh", 5.5, 7)),
           hold(4, "finish", [1.1, 2.5, 0], ("rh", 6.5, 9)), hold(5, "finish", [0.9, 2.9, 0], ("lh", 7.5, 9)),
           hold(6, "foot", [0.9, 0.6, 0], ("lf", 3, 5.5)), hold(7, "foot", [1.1, 1.4, 0], ("rf", 5, 9)), hold(8, "foot", [1.0, 2.0, 0], ("lf", 7, 9))]
-    record = {"status": "done", "videos": [video("yt/a1", 1.0, a1), video("yt/a2", 1.1), video("yt/b1", 3.0), video("yt/stray", 2.0)]}
+    record = {"status": "done", "videos": [video("yt/a1", 1.0, a1), video("yt/a2", 1.1, hands(1.1)), video("yt/b1", 3.0, hands(3.0)), video("yt/stray", 2.0, hands(2.0))]}
     beta_mod.save(d, record)
     assert server.lines_of("aa11", record) == {"ca": ["yt/a1", "yt/a2"], "cb": ["yt/b1"], "cc": []}
     as_found = server.beta_shown("aa11", beta_mod.load(d))
@@ -105,21 +111,23 @@ try:
     assert [(x["climb"], x["name"], x["grade"], x["videos"], x["agree"]) for x in got["lines"]] == \
         [("ca", "Left One", "V3 6A", 2, 2), ("cb", "Right One", "V5 6C", 1, 1)], got["lines"]
     a, b = got["lines"]
-    assert all(abs(p[0] - 1.05) < 0.1 and abs(p[2]) < 0.01 for p in a["p"]) and all(abs(p[0] - 3) < 0.05 for p in b["p"])
-    assert len(a["p"]) == len(a["n"]) and 0 < a["at"] < len(a["p"]) and min(p[1] for p in a["p"]) < 0.7 < 3.3 < max(p[1] for p in a["p"])
+    # along where their hands went (the middle of the two), from the holds they began on to the last they held
+    assert all(0.9 < p[0] < 1.25 and abs(p[2]) < 0.01 for p in a["p"]) and all(abs(p[0] - 3) < 0.11 for p in b["p"])
+    assert len(a["p"]) == len(a["n"]) and 0 < a["at"] < len(a["p"]) and min(p[1] for p in a["p"]) < 0.9 < 2.9 < max(p[1] for p in a["p"])
+    assert min(p[1] for p in b["p"]) < 0.9 and max(p[1] for p in b["p"]) > 3.0, "b1's, carried on to its last hold"
 
     # ---- its beta as shown, by its go at the climb (betagoes.py): the hold far from its climb's line off, the two it
-    # began on its start holds, and each hand's furthest its finish (the wall's size is 3.6 and it has no scale, so a
-    # reach is 1.08 of its units)
+    # began on its start holds, and its left hand's furthest its finish; its right hand's is too far below where the
+    # climb's other video got to (the wall's size is 3.6 and it has no scale, so a reach is 1.08 of its units)
     shown = server.beta_shown("aa11", beta_mod.load(d))["videos"][0]
     seen = {h["id"]: h for h in shown["holds"]}
     assert [i for i, h in seen.items() if h.get("off")] == [0] and seen[0]["role"] == "start"
     assert [(seen[i]["role"], seen[i].get("found_role")) for i in (1, 2, 3, 4, 5)] == \
-        [("start", "hand"), ("start", "hand"), ("hand", None), ("finish", None), ("finish", None)], seen
+        [("start", "hand"), ("start", "hand"), ("hand", None), ("hand", "finish"), ("finish", None)], seen
     assert [(g["sent"], g["shown"]) for g in shown["attempts"]] == [(True, True)], "one go, from the climb's start to its finish"
     assert all("off" not in h and "found_role" not in h for h in beta_mod.load(d)["videos"][0]["holds"]), "beta.json itself is as found"
     made = beta_mod.new_set(d, source={"video": "yt/a1"}, found=server.beta_shown("aa11", beta_mod.load(d)))
-    assert [(h["p"][0], h["role"]) for h in made["holds"]] == [(1.0, "start"), (1.1, "start"), (2.0, "hand"), (1.1, "finish"), (0.9, "finish"),
+    assert [(h["p"][0], h["role"]) for h in made["holds"]] == [(1.0, "start"), (1.1, "start"), (2.0, "hand"), (1.1, "hand"), (0.9, "finish"),
                                                                (0.9, "foot"), (1.1, "foot"), (1.0, "foot")], "a copy of a video's holds: those shown"
     assert len(beta_mod.new_set(d, source={"video": "yt/a1"})["holds"]) == 9, "or, not given what's shown, as found"
     # its size found, 2 m a unit: a reach is 0.875 of its units, so the hold 0.95 from the line is off too, once made again
@@ -132,7 +140,7 @@ try:
     assert server.make_lines("aa11") and not server.mesh_lines("aa11")["pending"]
     seen = {h["id"]: h for h in server.beta_shown("aa11", beta_mod.load(d))["videos"][0]["holds"]}
     assert [i for i, h in seen.items() if h.get("off")] == [0, 3] and (seen[1]["role"], seen[2]["role"]) == ("start", "start")
-    assert next(x for x in server.mesh_lines("aa11")["lines"] if x["climb"] == "ca")["astray"] == round(2 / 9, 3)
+    assert next(x for x in server.mesh_lines("aa11")["lines"] if x["climb"] == "ca")["astray"] == round(2 / 18, 3), "of its two videos' 18 holds, a1's two"
     assert server.mesh_lines("aa11")["astray_fails"] == betalines.ASTRAY, "what the viewer colours an editor's lines by"
     kept = betalines.load(d)
     doubted = json.loads(json.dumps(kept)); doubted["lines"]["ca"]["astray"] = betalines.ASTRAY
@@ -171,7 +179,7 @@ try:
     d2 = server.MESHES / "bb22"
     d2.mkdir()
     wall(d2)
-    beta_mod.save(d2, {"status": "done", "videos": [video("yt/x1", 2.0), video("yt/x2", 2.1)]})
+    beta_mod.save(d2, {"status": "done", "videos": [video("yt/x1", 2.0, hands(2.0)), video("yt/x2", 2.1, hands(2.1))]})
     assert server.lines_of("bb22", beta_mod.load(d2)) == {"cz": ["yt/x1", "yt/x2"]}
     assert server.make_lines("bb22")
     one = server.mesh_lines("bb22")

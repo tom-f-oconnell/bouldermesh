@@ -227,7 +227,36 @@ assert seen is rec and [i for i, x in h.items() if x.get("off")] == [0, 7, 8] an
 assert (h[1]["role"], h[1]["found_role"], h[5]["role"], h[3]["role"]) == ("start", "hand", "finish", "hand") and "found_role" not in h[3]
 assert seen["videos"][1]["holds"] == [found_holds[1]] and bl.shown(None, None) is None and bl.shown({"videos": [{"url": "a1"}]}, None) == {"videos": [{"url": "a1"}]}
 
-# ---- a mesh's: made from its beta and which videos are of which climb, kept, and known to be of them still
+def grips(points, t0=0.0, step=0.3, each=1.5):
+    """The holds a climber's hands took along the straight legs between points: one every `step`, left and right in
+    turn 0.1 either side, a new one every `each` seconds and held for nearly two of those. A mesh's lines are laid
+    along where hands went (lines_of_goes()), not where the climber's middle was cast."""
+    out, t = [], t0
+    for a, b in zip(points, points[1:]):
+        a, b = np.asarray(a, float), np.asarray(b, float)
+        n = max(1, int(round(np.linalg.norm(b - a) / step)))
+        for k in range(n + 1):
+            p = a + (b - a) * k / n + [0.1 if len(out) % 2 else -0.1, 0, 0]
+            out.append({"id": len(out), "role": "hand", "p": [round(float(x), 4) for x in p],
+                        "contacts": [{"limb": "rh" if len(out) % 2 else "lh", "t0": t, "t1": t + 1.8 * each}]})
+            t += each
+    return out
+
+
+def climbed(url, points, t0=0.0, **more):
+    """A video of someone climbing along points: their hands' holds, and a centre track for as long (which says when
+    they were followed, where no poses were kept)."""
+    holds = grips(points, t0)
+    last = holds[-1]["contacts"][0]["t1"]
+    return {"url": url, "goes": beta.GOES_VERSION, "holds": holds, "centre": [[[round(t0 + 0.5 * k, 2), *points[0]] for k in range(int((last - t0) / 0.5) + 2)]], **more}
+
+
+# ---- a mesh's: made from its beta and which videos are of which climb, kept, and known to be of them still. Three
+# go up x = 1 (one only halfway), a fourth is off on its own, one of both this climb and another agrees too
+centre_only = videos
+videos = [climbed("a1", [[1, 0.6, 0], [1, 3.4, 0]]), climbed("a2", [[1.05, 0.6, 0], [0.95, 3.4, 0]]), climbed("a3", [[0.95, 0.6, 0], [1.05, 2.0, 0]]),
+          climbed("off", [[3.5, 0.6, 0], [3.6, 3.4, 0]]), climbed("both", [[1, 0.6, 0], [1, 3.3, 0]]), climbed("b1", [[2, 0.6, 0], [2.6, 3.0, 0]]),
+          {"url": "noise", "centre": []}]
 with tempfile.TemporaryDirectory() as td:
     d = pathlib.Path(td)
     with open(d / "mesh.ply", "w") as f:
@@ -240,7 +269,12 @@ with tempfile.TemporaryDirectory() as td:
     kept = bl.make(d, of)
     assert bl.load(d) == kept and set(kept["lines"]) == {"A", "B"}
     one = kept["lines"]["A"]
-    assert len(one["p"]) == len(one["n"]) > 20 and 0 < one["at"] < len(one["p"]) - 1 and (one["videos"], one["agree"]) == (5, 4)
+    # along the hands of those who had a go at it: not the one off on its own, whose holds are none of the climb's, nor
+    # the video of two climbs, whose goes there's no telling the climb of
+    assert len(one["p"]) == len(one["n"]) > 20 and 0 < one["at"] < len(one["p"]) - 1 and (one["videos"], one["agree"]) == (3, 3)
+    assert all(abs(p[0] - 1) < 0.12 for p in one["p"]) and one["p"][0][1] < 0.9 and one["p"][-1][1] > 3.3, "from the holds they began on to the last"
+    assert [(g["sent"], g["shown"]) for u in ("a1", "a2", "a3") for g in kept["holds"][u]["goes"]] == [(True, True), (True, True), (False, True)]
+    assert kept["holds"]["off"]["goes"] == [] and "goes" not in kept["holds"].get("both", {}), "nobody on the climb in one; no telling in the other"
     assert max(abs(p[2]) for p in one["p"]) < 0.01 and len(json.dumps(kept)) < 20000
     k = bl.key(bl.tracks(record), of)
     assert kept["key"] == k
@@ -260,7 +294,7 @@ with tempfile.TemporaryDirectory() as td:
             {"id": 5, "role": "foot", "p": [0.9, 0.5, 0], "contacts": [held("lf", 4, 6)]},
             {"id": 6, "role": "foot", "p": [1.1, 1.2, 0], "contacts": [held("rf", 6, 8)]},
             {"id": 7, "role": "finish", "p": [1.0, 3.4, 0], "stray": True, "off": True, "contacts": [held("lh", 30, 31)]}]
-    beta.save(d, {"status": "done", "videos": [dict(videos[0], holds=some), *videos[1:]]})
+    beta.save(d, {"status": "done", "videos": [dict(centre_only[0], holds=some), *centre_only[1:]]})
     told = bl.make(d, of)
     assert set(told["holds"]) == {"a1"}, "the videos of one climb with holds: the rest have none, or are of two"
     assert told["holds"]["a1"]["off"] == [7] and told["holds"]["a1"]["roles"] == {"0": "start", "2": "hand", "4": "finish"}, told["holds"]["a1"]
@@ -274,7 +308,7 @@ with tempfile.TemporaryDirectory() as td:
     # a climb whose videos' hands go neither forward along its line nor up: no telling, and none is a start or finish
     flat = [{"id": k, "role": role, "p": [1.0 + 0.3 * (k % 2), 2.0, 0], "contacts": [held("lh" if k % 2 else "rh", 4 + k, 5 + k)]}
             for k, role in enumerate(("start", "hand", "hand", "finish"))]
-    beta.save(d, {"status": "done", "videos": [dict(videos[0], holds=flat), *videos[1:]]})
+    beta.save(d, {"status": "done", "videos": [dict(centre_only[0], holds=flat), *centre_only[1:]]})
     untold = bl.make(d, of)
     assert untold["holds"] == {"a1": {"off": [], "roles": {"0": "hand", "3": "hand"}}} and "A" not in untold["zones"], untold["holds"]
     beta.save(d, record)
@@ -288,8 +322,53 @@ with tempfile.TemporaryDirectory() as td:
     beta.save(d, record)
     assert bl.make(d, of) == {"key": k, "lines": {}, "holds": {}, "zones": {}}, "no mesh to read: none, kept as made"
 
-# ---- a piece its cleanup hides: a fragment in front of the wall's foot, which the start of a track lands on. Its
-# points there are dropped, and the line laid on the wall alone
+# ---- a line is where hands went, not where the climber's middle was cast: under a roof that's the ground below,
+# and between goes it's wherever they walked. One video's middle goes along the wall's foot the whole time its hands
+# go up x = 1; another's hands only touch the rock in passing. The first's line goes up, the second has none
+with tempfile.TemporaryDirectory() as td:
+    d = pathlib.Path(td)
+    with open(d / "mesh.ply", "w") as f:
+        f.write(f"ply\nformat ascii 1.0\nelement vertex {len(V)}\nproperty float x\nproperty float y\nproperty float z\n"
+                f"element face {len(F)}\nproperty list uchar int vertex_indices\nend_header\n")
+        f.write("\n".join(" ".join(f"{x:.5f}" for x in v) for v in V) + "\n")
+        f.write("\n".join(f"3 {a} {b} {c}" for a, b, c in F) + "\n")
+    roofed = climbed("r1", [[1, 0.6, 0], [1, 3.4, 0]])
+    roofed["centre"] = [[[row[0], 0.5 + 3.0 * k / (len(roofed["centre"][0]) - 1), 0.3, 0.0] for k, row in enumerate(roofed["centre"][0])]]
+    touched = {"url": "t1", "goes": beta.GOES_VERSION, "centre": [[[0.5 * k, 2.5 + 0.02 * k, 0.4, 0.0] for k in range(20)]],
+               "holds": [{"id": 0, "role": "hand", "p": [2.5, 1.5, 0], "contacts": [held("lh", 2, 3)]},
+                         {"id": 1, "role": "hand", "p": [2.6, 1.5, 0], "contacts": [held("rh", 2.5, 3.5)]}]}
+    beta.save(d, {"status": "done", "videos": [roofed, touched]})
+    made = bl.make(d, {"R": ["r1"], "T": ["t1"]})
+    assert set(made["lines"]) == {"R"}, "nobody had a go at T: no line, though someone was followed past it"
+    R = made["lines"]["R"]["p"]
+    assert all(abs(p[0] - 1) < 0.12 for p in R) and R[0][1] < 0.9 and R[-1][1] > 3.3, "up where the hands went, not along the foot of the wall"
+    assert "goes" not in made["holds"].get("t1", {}) and set(made["zones"]) == {"R"} and made["zones"]["R"]["by"] == "line", "no telling of T"
+    # a go's hands' way: from the middle of the holds it began on, and only on up the climb: a hold felt lower down
+    # mid-go doesn't take the line back
+    import betagoes
+    go = {"hands": [(0.0, 3.0, "lh", 0, 0.0), (0.5, 4.0, "rh", 1, 0.2), (4.0, 6.0, "lh", 2, 1.0), (5.0, 5.5, "rh", 3, 0.1), (6.0, 8.0, "rh", 4, 1.6)], "starts": {0, 1}}
+    places = [[0.9, 1.0, 0], [1.1, 1.2, 0], [0.9, 2.0, 0], [1.1, 1.1, 0], [1.1, 2.6, 0]]
+    way = betagoes.way(go, places)
+    assert [[round(c, 2) for c in p[1:3]] for p in way] == [[1.0, 1.1], [1.0, 1.6], [1.0, 2.3]], way
+    assert len(betagoes.way(go, places, forward=False)) == 4, "as held, back down and all"
+    assert bl.hand_run(way, SIZE) is not None and bl.hand_run(way[:1], SIZE) is None and bl.hand_run([[0, 1, 1, 0], [1, 1.05, 1.0, 0]], SIZE) is None
+    # a run is kept to the rock: where a go's hands were next found on something else a way off, the run between is in
+    # the air, and is cut there
+    wall = bl.Surface(V, F, bl.PATCH * beta.rock_size(V))
+    gap = np.array([[1.0, 1 + 0.03 * k, 0.0 if k < 25 or k >= 45 else 1.5] for k in range(70)])
+    assert [len(x) for x in bl.on_surface(gap, wall, 0.4, SIZE)] == [25, 25] and len(bl.on_surface(gap, None, 0.4, SIZE)) == 1
+    assert wall.close([[1, 1, 0.3], [1, 1, 1.5], [9, 9, 9]], 0.2).tolist() == [True, False, False]
+    # a send's way is kept whole, though the climb's other video only got partway; without one, the line is cut back
+    # towards where they agree
+    send = np.stack([np.full(40, 1.0), np.linspace(0.6, 3.5, 40), np.zeros(40)], axis=1)
+    part = np.stack([np.full(14, 1.02), np.linspace(0.6, 1.5, 14), np.zeros(14)], axis=1)
+    whole = bl.lines_of_goes({"s": [(True, [[0, *p] for p in send])], "p": [(False, [[0, *p] for p in part])]}, {"C": ["s", "p"], "E": ["none"]}, SIZE)
+    assert set(whole) == {"C"} and whole["C"]["points"][-1][1] > 3.4 and (whole["C"]["videos"], whole["C"]["agree"]) == (2, 2), whole
+    assert bl.lines_of_goes({"s": [], "p": []}, {"C": ["s", "p"]}, SIZE) == {"C": None}, "told, and nobody went anywhere on it: no line"
+
+
+# ---- a piece its cleanup hides: a fragment in front of the wall's foot, which the first holds found are on (rays
+# past the rock's edge). They're nobody's, and the line is laid on the wall alone, from the first hold on it
 with tempfile.TemporaryDirectory() as td:
     d = pathlib.Path(td)
     m = 11
@@ -305,19 +384,24 @@ with tempfile.TemporaryDirectory() as td:
         f.write("\n".join(" ".join(f"{x:.5f}" for x in v) for v in V2) + "\n")
         f.write("\n".join(f"3 {a} {b} {c}" for a, b, c in F2) + "\n")
     climb = [[0.5 * k, 2.0, 0.2 + 0.1 * k, 0.3 if 0.2 + 0.1 * k <= 1.2 else 0.0] for k in range(33)]     # its foot on the fragment
-    beta.save(d, {"status": "done", "videos": [{"url": "s1", "centre": [climb]}]})
+    s1 = climbed("s1", [[2.0, 0.4, 0], [2.0, 3.4, 0]])
+    for h in s1["holds"]:
+        h["p"][2] = 0.3 if h["p"][1] <= 1.2 else 0.0
+    beta.save(d, {"status": "done", "videos": [s1]})
     whole = bl.make(d, {"S": ["s1"]})["lines"]["S"]
-    assert max(p[2] for p in whole["p"]) > 0.2 and min(p[1] for p in whole["p"]) < 0.4, "nothing hidden: the fragment is rock like any"
+    assert max(p[2] for p in whole["p"]) > 0.2 and min(p[1] for p in whole["p"]) < 0.7, "nothing hidden: the fragment is rock like any"
     assert bl.shown_faces(d, len(F2)) is None and bl.shown_stamp(d) == ""
     (d / "cleanup_faces.bin").write_bytes(np.r_[np.zeros(len(F), "<u2"), np.ones(len(SF), "<u2")].tobytes())
     (d / "cleanup.json").write_text(json.dumps({"label_bytes": 2, "faces": len(F2), "pieces": [{"id": 0}, {"id": 1}], "removed": [1]}))
     shown = bl.shown_faces(d, len(F2))
     assert shown.sum() == len(F) and not shown[len(F):].any() and bl.shown_faces(d, len(F2) - 1) is None
     assert bl.key("t", {}, bl.shown_stamp(d)) != bl.key("t", {}, ""), "its cleanup changed: its lines are made again"
-    hidden = bl.make(d, {"S": ["s1"]})["lines"]["S"]
+    made = bl.make(d, {"S": ["s1"]})
+    hidden = made["lines"]["S"]
     wall_z = lambda p: 0.3 * np.exp(-((p[0] - 3) ** 2 + (p[1] - 3) ** 2) / 0.5)  # noqa: E731
     assert max(abs(p[2] - wall_z(p)) for p in hidden["p"]) < 0.01, "on the wall alone"
-    assert 1.1 < min(p[1] for p in hidden["p"]) < 1.5 and max(p[1] for p in hidden["p"]) > 3.2, "from where its track leaves the fragment"
+    assert 1.2 < min(p[1] for p in hidden["p"]) < 1.7 and max(p[1] for p in hidden["p"]) > 3.2, "from the first holds on the wall"
+    assert made["holds"]["s1"]["off"] == [h["id"] for h in s1["holds"] if h["p"][2] > 0.2], "the holds on the fragment are off"
     surface = bl.Surface(V2, F2[shown], bl.PATCH * size)
     assert len(surface.V) == len(V) and surface.near([[2, 0.5, 0.05], [2, 0.5, 0.3], [9, 9, 9]]).tolist() == [True, False, False]
     assert [len(p) for p in bl.on_rock([climb], surface)] == [22] and bl.on_rock([[], climb[:1]], surface) == []

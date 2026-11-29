@@ -1231,7 +1231,7 @@ def load(mesh_dir: Path) -> dict | None:
 
 
 _brief: dict[Path, tuple[tuple[int, int, int], dict | None]] = {}   # brief()'s, by the file's mtime, size and inode
-BRIEF_KEYS = ("status", "ahead", "queued", "machine_wait")
+BRIEF_KEYS = ("status", "ahead", "queued", "machine_wait", "again")
 
 
 def brief(mesh_dir: Path) -> dict | None:
@@ -1256,13 +1256,13 @@ def brief(mesh_dir: Path) -> dict | None:
 
 def summary(record: dict | None) -> dict | None:
     """For the list of meshes: how far finding it got, and what it found (listed: the videos with holds, which the
-    view's list of them shows)."""
+    view's list of them shows; again: how many of its videos are still to be looked at again)."""
     if not record:
         return None
     return {"status": record["status"], "progress": record.get("progress"), "at": record.get("at"), "note": record.get("note"),
             "waiting": record.get("waiting"), "videos": len(record["videos"]), "holds": sum(len(v.get("holds") or []) for v in record["videos"]),
             "listed": sum(1 for v in record["videos"] if v.get("holds")),
-            "waiting_videos": len(record.get("waiting_videos") or [])}
+            "waiting_videos": len(record.get("waiting_videos") or []), "again": len(record.get("again") or [])}
 
 
 def carry_on(mesh_dir: Path) -> None:
@@ -1282,12 +1282,23 @@ def progress_at(done: int, videos: int, frame: tuple[int, int] | None, started: 
             "started": started, "frac0": round(frac0, 4)}
 
 
+def old_look(v: dict) -> bool:
+    """Whether a video's beta was found as videos were looked at before (the largest person followed, its first 300 s:
+    not WHO_VERSION), so that looking at it again may find otherwise; not one whose video couldn't be looked at again
+    (again_failed), which stays as it is."""
+    return v.get("status") in ("done", "no holds found") and v.get("who") != WHO_VERSION and not v.get("again_failed")
+
+
 def find(mesh_dir: Path, photos: Path, log: Log, report: Callable[[str, dict], None] | None = None, seconds: float | None = None) -> dict:
     """Find the beta in each of a mesh's videos, saving beta.json as it goes, so the page can follow it.
     Videos already done by a search that YouTube's refusal or a restart stopped partway aren't done again. Those here
     already go first, and where videos can't be fetched here now (left to volunteers, or YouTube refusing), the rest are
     left until they come: each video's beta is found as soon as it's here, so that it can be offloaded, rather than
     once all of its mesh's are.
+
+    Videos the record lists to look at again (again: their urls, with resume) are done again though they're done: each
+    keeps the beta it has until what's found now replaces it, and for good if looking at it again fails (its entry's
+    again_failed says why). One not here is waited for like any other.
 
     Args:
         report: also told how far it is, as the record's progress (text) and at (progress_at()).
@@ -1304,7 +1315,8 @@ def find(mesh_dir: Path, photos: Path, log: Log, report: Callable[[str, dict], N
     found = videos(mesh_dir)
     before = load(mesh_dir) or {}
     kept = [v for v in before.get("videos", []) if before.get("resume") and v["url"] in found and v["status"] in ("done", "no holds found")]
-    record = {"status": "running", "started": time.time(), "videos": kept, "progress": None, "at": None}
+    again = {u for u in before.get("again") or [] if before.get("resume") and u in {v["url"] for v in kept}}
+    record = {"status": "running", "started": time.time(), "videos": kept, "progress": None, "at": None, **({"again": sorted(again)} if again else {})}
     if not found:
         record.update(status="done", note="none of its photos are frames of videos, or where they were placed wasn't kept")
         save(mesh_dir, record)
@@ -1318,18 +1330,19 @@ def find(mesh_dir: Path, photos: Path, log: Log, report: Callable[[str, dict], N
         poses = {}
     fetchable = youtube.via != "volunteers" and not youtube.refused()
     missing = []
+    first = len(kept) - len(again)      # done before this, and staying as they are
     for url, v in sorted(found.items(), key=lambda uv: youtube.cached(uv[0]) is None):     # those here first
-        if url in {k["url"] for k in kept}:
+        if url in {k["url"] for k in kept} and url not in again:
             continue
-        if not fetchable and youtube.cached(url) is None:
+        if (not fetchable or url in again) and youtube.cached(url) is None:    # one looked at again comes from the backup, never YouTube
             missing.append(url)
             continue
         entry = {"url": url, "tag": v["tag"], "title": v["title"], "uploader": v["uploader"], "placed": len(v["frames"])}
 
         def progress(s, frame=None):
-            done = len(record["videos"])
+            done = len(record["videos"]) - len(again)
             record["progress"] = f"video {done + 1} of {len(found)}: {s}"
-            record["at"] = progress_at(done, len(found), frame, record["started"], len(kept) / len(found))
+            record["at"] = progress_at(done, len(found), frame, record["started"], first / len(found))
             save(mesh_dir, record)
             if report:
                 report(record["progress"], record["at"])
@@ -1357,7 +1370,17 @@ def find(mesh_dir: Path, photos: Path, log: Log, report: Callable[[str, dict], N
             log(f"beta: {url} failed: {e}")
         finally:
             shutil.rmtree(mesh_dir / "beta_tmp", ignore_errors=True)
-        record["videos"].append(entry)
+        if url in again:        # looked at again: what's found now in place of what it had, which a failure leaves as it was
+            again.discard(url)
+            record["again"] = sorted(again)
+            if entry["status"].startswith("failed"):
+                next(x for x in record["videos"] if x["url"] == url)["again_failed"] = entry["status"]
+            else:
+                record["videos"] = [x for x in record["videos"] if x["url"] != url] + [entry]
+            if not again:
+                record.pop("again")
+        else:
+            record["videos"].append(entry)
         save(mesh_dir, record)
     if missing:     # the rest, once they're here
         state = {"since": time.time(), "until": time.time() + 3600, "level": 0, "volunteers": True,

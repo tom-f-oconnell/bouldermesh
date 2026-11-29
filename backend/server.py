@@ -8356,6 +8356,8 @@ def _beta_found(mid: str, vid: str | None = None) -> bool:
     rec = beta_mod.load(MESHES / mid) or {}
     if rec.get("status") == "done" or vid is None:
         return rec.get("status") == "done"
+    if any(youtube_mod.video_id(u) == vid for u in rec.get("again") or []):     # to be looked at again: kept here for that
+        return False
     if any(youtube_mod.video_id(v.get("url")) == vid and v.get("status") in ("done", "no holds found") for v in rec.get("videos") or []):
         return True
     if mid not in _placed_videos:
@@ -8388,8 +8390,11 @@ def videos_done(busy: set[str] | None = None, now: float | None = None) -> list[
     of_boulder = {r["boulder"]: r["id"] for r in q("SELECT id, boulder FROM meshes WHERE boulder IS NOT NULL AND replaced_by IS NULL")}
     area = {r["id"]: r["area_path"] for r in q("SELECT id, area_path FROM climbs")}
     vdir = youtube_mod.VIDEO_CACHE
+    held = set().union(*_again["videos"].values()) if _again["videos"] else set()    # to be looked at again (again_scan())
     for f in sorted((x for x in vdir.iterdir() if x.suffix not in (".json", ".part")), key=lambda x: x.stat().st_mtime) if vdir.is_dir() else []:
         vid = f.name.split(".")[0]
+        if vid in held:
+            continue
         climbs = of.get(vid, set())
         if not climbs:
             done = f.stat().st_mtime < now - CACHE_DAYS * 86400     # of no climb known: once it's sat a while
@@ -8560,6 +8565,16 @@ def want_ahead(log=None) -> list[str]:
 # where offloading is on (a cap and its %), it goes on under the cap too while the data's own disk has less than this
 # free: twice what areas need to go on (CAMPAIGN_MIN_FREE)
 OWN_DISK_ROOM = DISK_WARN_TIMES * CAMPAIGN_MIN_FREE
+OTHER_DISK_ROOM = DISK_WARN_TIMES * OTHER_DISK_FLOOR    # the same for another disk the fetched videos are on (cache_over())
+
+
+def cache_over() -> float:
+    """How far the disk the fetched videos are on is under OTHER_DISK_ROOM free, in bytes, where that's another disk
+    than the data's own (0 where it's the same: OWN_DISK_ROOM is for that)."""
+    for mount, du in (_usage.get("disks") or {}).items():      # as last measured (measure_usage()), like full()
+        if mount == "cache/videos" or "cache/videos".startswith(mount + "/"):
+            return max(0.0, OTHER_DISK_ROOM - du["free"])
+    return 0.0
 
 
 def on_own_disk(path: str) -> bool:
@@ -8592,6 +8607,10 @@ def offload_step() -> dict:
             offload_mod.drop(q, [r["path"]])
     over = max(0.0, _usage["total"] - cap * pct / 100)
     videos_over = max(0.0, videos_size() - youtube_mod.CACHE_BYTES)
+    # the disk the videos are on, where that's not the data's own, short of OTHER_DISK_ROOM: the videos nothing needs go
+    # too, or it fills to its floor far under VIDEO_CACHE_GB, with nothing to make room (and none for those asked back
+    # to be looked at again: beta_again_step())
+    videos_over += cache_over()
     disk_over = max(0.0, OWN_DISK_ROOM - _usage.get("free", OWN_DISK_ROOM))
     need = over + videos_over + disk_over
     if need <= 0:
@@ -8804,6 +8823,8 @@ def take_restores() -> list[str]:
         n = resume_back()
         if n:
             log_server(f"offload: {plural(n, 'job')} waiting for what came back queued again")
+        if any(p.startswith("cache/videos/") for p in back):    # what waited for a video to look at again (beta_ready())
+            _beta_wake.set()
     return back
 
 
@@ -9685,8 +9706,8 @@ def _link_now(camp_id: str, source_id: str) -> bool:
     return True
 
 
-def plural(n: int, one: str) -> str:
-    return f"{n} {one}{'' if n == 1 else 's'}"
+def plural(n: int, one: str, many: str | None = None) -> str:
+    return f"{n} {one if n == 1 else many or one + 's'}"
 
 
 _settled: dict[tuple[str, str], tuple] = {}     # (area, lowest area) -> its climbs' states when settle_clusters() last looked
@@ -10051,6 +10072,17 @@ def run_beta(mid: str) -> None:
         rec = beta_mod.load(mesh_dir) or {}
         done = {v["url"] for v in rec.get("videos", [])}
         missing = [u for u in beta_mod.videos(mesh_dir) if u not in done and not youtube_mod.cached(u)]
+        # those to look at again that aren't here come from the backup, as there's room (beta_again_step()), never
+        # from volunteers; one the backup hasn't keeps the beta it has
+        back = [u for u in rec.get("again") or [] if not youtube_mod.cached(u)]
+        kept = [u for u in back if not video_in_backup(u)]
+        if kept:
+            rec["again"] = [u for u in rec["again"] if u not in kept]
+            for v in rec.get("videos", []):
+                if v.get("url") in kept:
+                    v["again_failed"] = "its video is neither here nor in the backup"
+            log(f"beta: {len(kept)} video(s) not looked at again, as they're neither here nor in the backup: {', '.join(kept)}")
+        back = [u for u in back if u not in kept]
         # those volunteers can't bring (not YouTube's, or their fetches failed for good lately: want() says) aren't
         # waited for, but noted as not to be had; until Nov 26, 2026, a mesh waited for them for good, as beta to come
         # (Joshua Tree: Instagram posts, and a video volunteers got 403s for)
@@ -10060,12 +10092,17 @@ def run_beta(mid: str) -> None:
             rec["videos"] = rec.get("videos", []) + [{"url": u, "status": "failed: can't be had: " + (
                 "volunteers fetch only YouTube's videos" if not youtube_mod.video_id(u) else "volunteers' fetches of it failed")} for u in gone]
             log(f"beta: {len(gone)} video(s) left out, as volunteers can't bring them: {', '.join(gone)}")
-        if coming:      # it waits for them, which volunteers, if any, are asked for
-            beta_mod.save(mesh_dir, {**rec, "status": "queued", "progress": None, "at": None, "waiting_videos": coming})
-            log(f"beta: {len(coming)} video(s) " + ("asked of volunteers" if want else "to wait for: there are no volunteers to ask"))
-        elif gone:
+        if coming or back:      # it waits for them, which volunteers, if any, are asked for
+            beta_mod.save(mesh_dir, {**rec, "status": "queued", "progress": None, "at": None, "resume": True, "waiting_videos": coming + back})
+            if coming:
+                log(f"beta: {len(coming)} video(s) " + ("asked of volunteers" if want else "to wait for: there are no volunteers to ask"))
+            if back:
+                log(f"beta: {len(back)} video(s) to look at again are in the backup: asked back as there's room")
+        elif gone or kept:
+            if not rec.get("again"):
+                rec.pop("again", None)
             beta_mod.save(mesh_dir, {**rec, "status": "done", "progress": None, "at": None, "waiting_videos": [], "finished": time.time(),
-                                     "note": f"{plural(len(gone), 'video')} left out: volunteers can't bring them"})
+                                     "note": f"{plural(len(gone), 'video')} left out: volunteers can't bring them" if gone else rec.get("note")})
     except pullwork.NotTaken as e:      # to the back of the queue, so the next isn't held up behind it
         log(f"beta: {e}: tried again later")
         beta_mod.save(mesh_dir, {**(beta_mod.load(mesh_dir) or {"videos": []}), "status": "queued", "progress": None, "at": None, "resume": True,
@@ -10079,7 +10116,12 @@ def run_beta(mid: str) -> None:
         beta_mod.save(mesh_dir, {**(beta_mod.load(mesh_dir) or {"videos": []}), "status": "stopped", "progress": None, "at": None})
     except Exception as e:
         log(f"FAILED: {type(e).__name__}: {e}")
-        beta_mod.save(mesh_dir, {**(beta_mod.load(mesh_dir) or {"videos": []}), "status": f"failed: {type(e).__name__}: {e}", "progress": None, "at": None})
+        rec = beta_mod.load(mesh_dir) or {"videos": []}
+        if rec.pop("again", None):      # its videos were only being looked at again: the beta it has stands, tried again after a start
+            beta_mod.save(mesh_dir, {**rec, "status": "done", "progress": None, "at": None, "waiting_videos": [],
+                                     "note": f"looking at its videos again failed ({type(e).__name__}: {e})"[:300]})
+        else:
+            beta_mod.save(mesh_dir, {**rec, "status": f"failed: {type(e).__name__}: {e}", "progress": None, "at": None})
     want_lines(mid)     # its climbs' lines, from the videos done: all of them, or those so far
 
 
@@ -10178,6 +10220,9 @@ def beta_ready(mid: str) -> bool:
     waiting = rec.get("waiting_videos") or ()
     if waiting and any(youtube_mod.cached(u) for u in waiting):     # each video's beta as soon as it's here
         return True
+    again = set(rec.get("again") or ())
+    if again:       # those to look at again: here, or as the backup brings them (beta_again_step() asks, as there's room)
+        return any(youtube_mod.cached(u) for u in again) or any(u not in again for u in waiting)
     if waiting:     # one here that wasn't waited for, as a mesh queued before videos were done one by one; not one
         # tried already that failed, which would be sent to a machine again every few seconds, failing each time
         done = {v.get("url") for v in (beta_mod.load(MESHES / mid) or {}).get("videos") or []}
@@ -10230,8 +10275,176 @@ def revive_all() -> int:
     return n
 
 
+# Beta found as videos were looked at before (beta_mod.old_look(): the largest person followed, only the first 300 s) is
+# found again as they're looked at now, video by video, behind every mesh that has none yet. Each video keeps the beta it
+# has until what's found now replaces it (beta_mod.find()'s again). Most of the videos are in the backup: they're asked
+# back a few meshes at a time, only as the disk the cache is on has room above its floor, and go back there by the
+# usual offloading once looked at (offload_step()'s cache_over), so it takes as many nights as the room is small.
+AGAIN_MESHES = 6            # meshes waiting for videos from the backup to look at again, at once
+AGAIN_KEEP_FREE = 3 * 2**30     # kept free above the disk's floor when videos are asked back for it
+AGAIN_GUESS = 60 * 2**20    # a video's size, where the backup's list of its archive doesn't say
+AGAIN_EVERY = 120           # seconds between looks at what to queue and ask for next
+AGAIN_LOOK = 25             # meshes looked at for queueing, each time
+_again: dict = {"todo": None, "videos": {}, "at": 0.0, "total": 0}     # todo: mesh ids still to queue, in order (again_scan());
+# videos: their videos' ids, by mesh, which stay here meanwhile (videos_done()); total: how many videos there were at the start
+
+
+def video_in_backup(url: str) -> dict | None:
+    """Where the backup holds a fetched video that isn't here: {path, bytes, archived, details}, offloaded there (and
+    not lost) or in its archive; None if it has neither."""
+    vid = youtube_mod.video_id(url)
+    if not vid:
+        return None
+    row = q("SELECT path, bytes FROM offloads WHERE kind='videos' AND ref=? AND done IS NOT NULL AND lost IS NULL AND approved IS NULL",
+            vid, one=True)
+    if row:
+        return {"path": row["path"], "bytes": row["bytes"] or AGAIN_GUESS, "archived": False}
+    a = offload_mod.archived(DATA).get(vid)
+    if a:
+        return {"path": a["video"], "details": a.get("details"), "bytes": a.get("bytes") or AGAIN_GUESS, "archived": True}
+    return None
+
+
+def again_room() -> float:
+    """How much video may be asked back from the backup now, in bytes: what the disk the cache is on has free above its
+    floor and AGAIN_KEEP_FREE, and what the data has under the share of its cap that starts offloading (as
+    want_ahead(): bringing back never sends other things away), less what's been asked back and hasn't come."""
+    sizes = {a["video"]: a.get("bytes") or AGAIN_GUESS for a in offload_mod.archived(DATA).values()}
+    coming = sum(r["bytes"] or 0 for r in q("SELECT bytes FROM offloads WHERE done IS NOT NULL AND wanted IS NOT NULL AND lost IS NULL"))
+    coming += sum(sizes.get(r["path"], 0) for r in q("SELECT path FROM archive_wants"))
+    youtube_mod.VIDEO_CACHE.mkdir(parents=True, exist_ok=True)
+    floor = CAMPAIGN_MIN_FREE if on_own_disk("cache/videos") else OTHER_DISK_FLOOR
+    room = shutil.disk_usage(youtube_mod.VIDEO_CACHE).free - floor - AGAIN_KEEP_FREE - coming
+    cap, pct = data_cap(), settings().get("storage.offload_percent")
+    if cap and pct and "total" in _usage:
+        room = min(room, cap * pct / 100 - _usage["total"] - coming)
+    return room
+
+
+def again_tier(v: dict, told: dict) -> int:
+    """How much a video stands to gain from being looked at again, least first: 0 if nobody was found climbing in it
+    (who was followed may be why) or it was only looked at so far (the 300 s there were, or left early); 1 if it has
+    goes and no send, or its goes couldn't be told; 2 if it has a send."""
+    goes = (told.get(v.get("url")) or {}).get("goes")
+    if goes == [] or v.get("left") or (v.get("frames") or 0) >= int(beta_mod.LOOKED_BEFORE * beta_mod.FPS) - 1:
+        return 0
+    return 2 if any(g.get("sent") for g in goes or []) else 1
+
+
+def again_scan() -> int:
+    """Every current mesh with videos whose beta was found as videos were looked at before, in the order they're
+    looked at again (_again): those that stand to gain most first (again_tier()), newest first among those. A mesh
+    stopped while its videos were being looked at again is one of them. Returns how many videos."""
+    found, videos = [], {}
+    for m in q("SELECT id, created FROM meshes WHERE replaced_by IS NULL ORDER BY created DESC"):
+        d = MESHES / m["id"]
+        rec = beta_mod.load(d)
+        if not rec or not (rec.get("status") == "done" or (rec.get("status") == "stopped" and rec.get("again"))) or mesh_old(m["id"]):
+            continue
+        old = [v for v in rec.get("videos") or [] if beta_mod.old_look(v)]
+        if not old:
+            continue
+        told = (betalines.load(d) or {}).get("holds") or {}
+        found.append((min(again_tier(v, told) for v in old), -(m["created"] or 0), m["id"]))
+        videos[m["id"]] = {youtube_mod.video_id(v["url"]) for v in old}
+    _again.update(todo=[mid for *_, mid in sorted(found)], videos=videos, total=sum(len(v) for v in videos.values()))
+    return _again["total"]
+
+
+def queue_again(mid: str) -> int | None:
+    """Queue looking again at a mesh's videos whose beta was found as videos were looked at before: those here, or
+    that the backup can bring. Not those an editor has changed holds of, whose changes are by hold. Returns how many
+    were queued, or None if it can't be said now (its beta is being found, or changed meanwhile)."""
+    d = MESHES / mid
+    rec = beta_mod.load(d)
+    if not rec or rec.get("status") not in ("done", "stopped") or mesh_old(mid):
+        return 0
+    try:
+        placed = beta_mod.videos(d)
+    except Exception:  # noqa: BLE001 - records that can't be read: as it is
+        return 0
+    edited = {tag for tag, e in beta_mod.load_edits(d).items() if (e or {}).get("holds")}
+    old = [v for v in rec.get("videos") or [] if beta_mod.old_look(v) and v.get("url") in placed and v.get("tag") not in edited]
+    urls = [v["url"] for v in old if youtube_mod.cached(v["url"]) or video_in_backup(v["url"])]
+    with _beta_lock:    # only a record still as it was read, that no worker has
+        if mid in _beta_now or beta_mod.load(d) != rec:
+            return None
+        for v in old:
+            if v["url"] not in urls:
+                v["again_failed"] = "its video is neither here nor in the backup"
+        if urls:
+            beta_mod.save(d, {**rec, "status": "queued", "again": urls, "resume": True, "progress": None, "at": None, "queued": time.time(),
+                              "ahead": False, "waiting_videos": [u for u in urls if not youtube_mod.cached(u)],
+                              "note": f"looking at {plural(len(urls), 'video')} again, as videos are looked at now"})
+        elif len(old) > len(urls):
+            beta_mod.save(d, rec)
+    if urls:
+        _beta_wake.set()
+    return len(urls)
+
+
+def beta_again_step() -> dict:
+    """Carry on looking at videos again (beta.again): ask the backup, as there's room, for the videos that meshes queued
+    for it wait for; and queue more meshes, any whose videos are all here, and those that need some from the backup
+    while fewer than AGAIN_MESHES wait for theirs. Returns {asked, queued}: videos asked back, and queued."""
+    did = {"asked": 0, "queued": 0}
+    if _again["todo"] is None or not settings().get("beta.again") or _draining or _stopping or time.time() - _again["at"] < AGAIN_EVERY:
+        return did
+    _again["at"] = time.time()
+    waiting, room = 0, again_room()
+    for d in MESHES.iterdir() if MESHES.exists() else []:
+        brief = beta_mod.brief(d)
+        if not brief or not brief.get("again") or brief["status"] != "queued":
+            continue
+        away = [u for u in brief["again"] if not youtube_mod.cached(u)]
+        waiting += bool(away)
+        for u in away:
+            where = video_in_backup(u)
+            if not where:       # run_beta() leaves it as it is, when it next looks
+                continue
+            if where["archived"]:
+                if q("SELECT 1 FROM archive_wants WHERE path=?", where["path"]) or where["bytes"] > room:
+                    continue
+                offload_mod.want_archived(DATA, q, [where["path"]] + ([where["details"]] if where.get("details") else []))
+            elif q("SELECT 1 FROM offloads WHERE path=? AND wanted IS NOT NULL", where["path"]) or where["bytes"] > room:
+                continue
+            else:
+                offload_mod.want(DATA, q, [where["path"]])
+            room -= where["bytes"]
+            did["asked"] += 1
+    later = []
+    for mid in _again["todo"][:AGAIN_LOOK]:
+        rec = beta_mod.load(MESHES / mid) or {}
+        away = any(beta_mod.old_look(v) and not youtube_mod.cached(v.get("url")) for v in rec.get("videos") or [])
+        if away and waiting >= AGAIN_MESHES:
+            later.append(mid)
+            continue
+        n = queue_again(mid)
+        if n is None:
+            later.append(mid)
+            continue
+        _again["videos"].pop(mid, None)
+        waiting += bool(n and away)
+        did["queued"] += n
+    _again["todo"] = later + _again["todo"][AGAIN_LOOK:]
+    if did["asked"] or did["queued"]:
+        log_server(f"beta: looking again: {plural(did['queued'], 'video')} queued, {plural(did['asked'], 'video')} asked back from the backup; "
+                   f"{plural(len(_again['todo']), 'mesh', 'meshes')} still to queue")
+    return did
+
+
+def again_state() -> dict:
+    """How looking at videos again stands, for the admin page: {on, total (videos there were to look at again when the
+    server started), left (videos of meshes not yet queued), meshes (those), queued (meshes queued or waiting for
+    their videos)}."""
+    queued = sum(1 for d in (MESHES.iterdir() if MESHES.exists() else []) if ((beta_mod.brief(d) or {}).get("again")))
+    return {"on": bool(settings().get("beta.again")), "total": _again["total"], "left": sum(len(v) for v in _again["videos"].values()),
+            "meshes": len(_again["todo"] or []), "queued": queued, "looked": _again["todo"] is not None}
+
+
 def beta_queue() -> list[str]:
-    """Meshes queued to find beta in, in the order it'll take them: those asked for one at a time first. Old ones
+    """Meshes queued to find beta in, in the order it'll take them: those asked for one at a time first, and those
+    whose videos are only looked at again (beta_again_step()) last, behind any mesh that has none yet. Old ones
     (mesh_old()) are dropped from it, as what replaces them gets its own."""
     found = []
     for d in MESHES.iterdir() if MESHES.exists() else []:
@@ -10239,7 +10452,7 @@ def beta_queue() -> list[str]:
         if rec and rec["status"] == "queued" and mesh_old(d.name):
             beta_mod.save(d, {**(beta_mod.load(d) or rec), "status": "stopped", "progress": None, "at": None, "note": OLD_NOTE})
         elif rec and rec["status"] == "queued":
-            found.append(((not rec.get("ahead"), rec.get("queued") or 0), d.name))
+            found.append(((not rec.get("ahead"), bool(rec.get("again")), rec.get("queued") or 0), d.name))
     return [mid for _, mid in sorted(found)]
 
 
@@ -10329,6 +10542,10 @@ def beta_worker(slot: int = 0) -> None:
                 _beta_spawn()
             except Exception as e:  # never let the thread die
                 print(f"scale requeue error: {e!r}", flush=True)
+            try:
+                beta_again_step()
+            except Exception as e:  # noqa: BLE001 - next time
+                print(f"error: looking at videos again: {type(e).__name__}: {e}", flush=True)
         while not _stopping and not _draining and slot < beta_slots():
             mid = _beta_take()
             if not mid:
@@ -11076,6 +11293,7 @@ def remote_beta(mid: str, pid: str, log) -> None:
     found = beta_mod.videos(mesh_dir)
     rec = beta_mod.load(mesh_dir) or {}
     done = {v["url"] for v in rec.get("videos", []) if rec.get("resume") and v.get("status") in ("done", "no holds found")}
+    done -= set(rec.get("again") or [])     # looked at again, though done (beta_again_step())
     todo = [u for u in found if u not in done and youtube_mod.cached(u)]   # those here: the rest once they come
     absent = [u for u in found if u not in done and not youtube_mod.cached(u)]
     if not todo:
@@ -18175,7 +18393,7 @@ def admin_state() -> dict:
             "notify": NOTIFIER.state(), "pairing": pairing_state(), "feedback": feedback_mod.recent(FEEDBACK), "mesh_list": mesh_list_stats(),
             "usage": {**_usage, "cap": data_cap() or None, "full": full(), **room_left()}, "timings": timings_summary(),
             "stops": [dict(r) for r in q("SELECT at, kind, id, name, was FROM job_stops ORDER BY at DESC LIMIT 30")],
-            "texture_again": texture_again_state(), "black_textures": black_textures(), "repack": repack_progress(),
+            "texture_again": texture_again_state(), "black_textures": black_textures(), "repack": repack_progress(), "beta_again": again_state(),
             "packing": pack_progress(), "skyline": skyline_progress(), "rest_waiting": len(rest_waiting()), "youtube_research": research_status(), "untied_meshes": len(untied_meshes()), "old_meshes": old_mesh_report(), "abtests": abtests_state(), "video_holds": q("SELECT what, since, coming, notified FROM video_holds ORDER BY since"), "tiers": {k: v for k, v in mesh_tiers().items() if k != "ids"} | {"texture_ids": mesh_tiers()["ids"]["texture"], "collapsed_scan": dict(_collapsed_scan), "records": dict(_records_state)}, "boulder_shares": boulder_shares(), "cpu_count": len(os.sched_getaffinity(os.getpid())) if hasattr(os, "sched_getaffinity") else os.cpu_count(),
             "offload": offload_mod.state(DATA, q), "backup": backup_state(),
             "manifest": {**manifest_state(), "quiet": manifest_quiet(), "hours": MANIFEST_HOURS}, "lost_blocks": lost_blocks()}
@@ -18766,7 +18984,9 @@ def look_over_meshes() -> None:
     mesh's record, which took 30 of the start's 38 s (Nov 2026), and nothing waits for it. One that fails leaves the rest."""
     for step, said in ((revive_all, lambda n: f"{plural(n, 'mesh', 'meshes')} no longer old: their beta or size queued again"),
                        (carry_sets_existing, lambda n: f"{n} mesh(es) given the sets of beta of the older version they took over from"),
-                       (requeue_cut_videos, lambda n: f"finding beta again for {plural(n, 'video')} that had only their first 150 s looked at")):
+                       (requeue_cut_videos, lambda n: f"finding beta again for {plural(n, 'video')} that had only their first 150 s looked at"),
+                       (again_scan, lambda n: f"{plural(n, 'video')} whose beta was found as videos were looked at before: looked at again"
+                                              + ("" if settings().get("beta.again") else " once the admin page says to"))):
         try:
             n = step()
             if n:

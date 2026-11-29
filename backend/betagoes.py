@@ -57,7 +57,8 @@ FEET_ON = 0.1           # frames they're found in (where they're found in FEET_S
 FEET_SEEN = 0.3         # Hands that go up over feet that stay put, or that are on ground the mesh hasn't, are a spotter's
 FORWARD = 0.4           # what "how far along a climb" is measured by: its videos' hands go on along it this much more than back
 ZONE_M = 0.75           # goes that begin (or get) within this of each other along the climb begin (get to) the same place
-VERSION = 2             # raised when any of this would come out differently: every mesh's holds are told again (betalines.key())
+FEET_FAR = 1.3          # reaches from its climb's line a hold only feet were on can be (reach_of()): the line is where hands went
+VERSION = 3             # raised when any of this would come out differently: every mesh's holds are told again (betalines.key())
 
 
 class Along:
@@ -322,6 +323,12 @@ def _hand(limb: str) -> bool:
     return beta.LIMBS[limb][0] == "hand"
 
 
+def reach_of(hold: dict, far: float) -> float:
+    """How far from its climb's line a hold can be and be the climb's: `far` (betalines.reach()), and FEET_FAR of that
+    for one only feet were on. The line is where hands went: at a start reached up for, the feet are a body below."""
+    return far * (1.0 if any(_hand(c["limb"]) for c in hold.get("contacts") or []) else FEET_FAR)
+
+
 def held(video: dict, seen: dict, runs: list[dict]) -> list[tuple]:
     """What was held in each of a video's stretches.
 
@@ -507,6 +514,75 @@ def goes(parts: list[tuple], where: list[float], places: list, per_m: float, nea
     return out
 
 
+def way(go: dict, places: list, forward: bool = True) -> list[list[float]]:
+    """Where a go's hands went, on the rock: the middle of the holds its hands were on, each time one took a hold.
+
+    A climb's line is laid along these (betalines.lines_of_goes()), not where the climber's middle was cast onto the
+    mesh: that's whatever is behind them, which under a roof is the ground, and it goes wherever they walk between
+    goes. Their hands are on the climb.
+
+    Args:
+        go: one of goes(), for its hands' contacts (and the holds it began on); or {hands} alone, of a stretch.
+        places: where each of the video's holds is.
+        forward: only where the hands' middle got further along the climb than it had been (by how far along each
+            contact is, its fifth value): a line doesn't go back and forth as someone feeling holds does.
+
+    Returns:
+        [[t, x, y, z]], in time order: where the hands' middle was from each t. It begins at the middle of the holds
+        the go began on.
+    """
+    import numpy as np
+    hands = sorted(go["hands"])
+    at, far = {}, {}
+    for k in go.get("starts") or ():      # both hands' first holds, where it began with both on
+        first = next((x for x in hands if x[3] == k), None)
+        if first is not None and first[2] not in at:
+            at[first[2]], far[first[2]] = np.asarray(places[k], float), first[4]
+    out, got = [], None
+    for x in hands:
+        at[x[2]], far[x[2]] = np.asarray(places[x[3]], float), x[4]
+        mid, body = np.mean(list(at.values()), axis=0), sum(far.values()) / len(far)
+        if out and (np.linalg.norm(mid - np.asarray(out[-1][1:])) <= 1e-9 or (forward and body <= got)):
+            continue
+        out.append([float(x[0]), *(float(c) for c in mid)])
+        got = body if got is None else max(got, body)
+    return out
+
+
+def prepare(videos: list[dict], poses: dict[str, list], cams: dict[str, dict], per_m: float) -> dict:
+    """What climb() first works out of a climb's videos, which doesn't depend on what's measured along: who was
+    followed in each and whether they could be a climber at the rock (followed(), at_rock()), and what was held in
+    each stretch (held()). {seen, parts}, by url: for climb() and stretch_ways() to share, and to be made once where a
+    climb is told twice (betalines.make())."""
+    seen = {v["url"]: followed(v, poses.get(v["url"]), cams, per_m) for v in videos}
+    at_rock(list(seen.values()))
+    return {"seen": seen, "parts": {v["url"]: held(v, seen[v["url"]], stretches(seen[v["url"]], per_m)) for v in videos}}
+
+
+def stretch_ways(videos: list[dict], prepared: dict, per_m: float) -> dict[str, list]:
+    """Where the hands went in each stretch of each video (way()): {url: [way]}, for the stretches with two hand
+    holds or more. Before anything says how far along a climb a hold is, these are what a first line is laid along
+    (betalines.make()): where hands were on the rock. How far along is, for these, along the way the stretch's holds
+    mostly lie, in the direction they were held in over time: someone feeling holds, or going up and down a move,
+    doesn't make the way go back and forth."""
+    import numpy as np
+    arm, out = ARM_M * per_m, {}
+    for v in videos:
+        places = [h["p"] for h in v.get("holds") or []]
+        ways = []
+        for _, hs, _ in prepared["parts"][v["url"]]:
+            hands = _ladder([(*x, 0.0) for x in hs], places, arm)
+            if len({x[3] for x in hands}) < 2:
+                continue
+            P, t = np.asarray([places[x[3]] for x in hands], float), np.asarray([x[0] for x in hands], float)
+            along = (P - P.mean(axis=0)) @ np.linalg.svd(P - P.mean(axis=0), full_matrices=False)[2][0]
+            if (t - t.mean()) @ along < 0:
+                along = -along
+            ways.append(way({"hands": [(*x[:4], float(a)) for x, a in zip(hands, along)]}, places))
+        out[v["url"]] = ways
+    return out
+
+
 # ------------------------------------------------------------------ a climb's start and finish
 def zones(by_video: dict[str, list[dict]], per_m: float) -> dict | None:
     """Where a climb starts and finishes, along it, from the goes of all its videos.
@@ -596,7 +672,7 @@ def given(video: dict, found: list[dict], zone: dict | None, per_m: float, level
 
 # ------------------------------------------------------------------ a climb's videos together
 def climb(videos: list[dict], poses: dict[str, list], cams: dict[str, dict], per_m: float, line=None, far: float | None = None,
-          level: float = 0.0) -> dict | None:
+          level: float = 0.0, prepared: dict | None = None) -> dict | None:
     """Every video of a climb's goes, the climb's start and finish from them, and each video's holds by that.
 
     How far along the climb a hold is is by the climb's line, if the videos' hands go forward along it (forward(),
@@ -611,18 +687,19 @@ def climb(videos: list[dict], poses: dict[str, list], cams: dict[str, dict], per
         line: the climb's line's points (n x 3), if it has one to go by.
         far: with a line, how far from it a hold can be and be the climb's (betalines.reach()).
         level: as given().
+        prepared: prepare() of these videos, if it's been made already.
 
     Returns:
         {zone: zones(), by: "line" or "height", forward, videos: {url: {roles: [role for each hold], off: [hold
-        indices], goes: [as given() keeps them]}}}, or None where there's no telling how far along anything is.
+        indices], goes: [as given() keeps them], ways: [way() of each of those goes]}}}, or None where there's no
+        telling how far along anything is.
     """
-    seen = {v["url"]: followed(v, poses.get(v["url"]), cams, per_m) for v in videos}
-    at_rock(list(seen.values()))
-    parts = {u: held(v, seen[u], stretches(seen[u], per_m)) for v in videos for u in [v["url"]]}
+    prepared = prepared or prepare(videos, poses, cams, per_m)
+    seen, parts = prepared["seen"], prepared["parts"]
     ways = []       # what to measure along, best first: (name, Along, each video's holds near it or None)
     if line is not None and len(line) >= 2:
         along = Along(line)
-        ways.append(("line", along, {v["url"]: [along.near(h["p"], far) for h in v.get("holds") or []] if far else None for v in videos}))
+        ways.append(("line", along, {v["url"]: [along.near(h["p"], reach_of(h, far)) for h in v.get("holds") or []] if far else None for v in videos}))
     hands = [v["holds"][x[3]]["p"] for v in videos for _, hs, _ in parts[v["url"]] for x in hs]
     if Along.up(hands) is not None:
         ways.append(("height", Along.up(hands), {v["url"]: None for v in videos}))
@@ -638,7 +715,7 @@ def climb(videos: list[dict], poses: dict[str, list], cams: dict[str, dict], per
         out = {}
         for v in videos:
             roles, off, told = given(v, found[v["url"]], zone, per_m, level)
-            out[v["url"]] = {"roles": roles, "off": sorted(off), "goes": told}
+            out[v["url"]] = {"roles": roles, "off": sorted(off), "goes": told, "ways": [way(g, places[v["url"]]) for g in found[v["url"]]]}
         return {"zone": zone and {"start": round(zone["start"] / per_m, 2), "finish": round(zone["finish"] / per_m, 2), "videos": zone["videos"]},
                 "by": name, "forward": round(went, 2), "videos": out}
     return None

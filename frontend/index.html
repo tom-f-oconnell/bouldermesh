@@ -5643,6 +5643,8 @@ function betaLine(m){
   // what's found so far, while more is to come (the videos here are done first): then why it waits, in yellow
   const sofar = b && b.status !== 'done' && b.videos ? `${b.holds} hold${b.holds === 1 ? '' : 's'} found in ${videosHtml(m, b.videos)} so far · ` : '';
   const wait = t => `${sofar}<span style="color:var(--warn)">${t}</span>`;
+  // its videos looked at again as videos are looked at now (the server's beta_again_step()): the beta it has stays meanwhile
+  if (b?.status === 'queued' && b.again) return `${holdsFrom(m)} · <span style="color:var(--warn)">${b.waiting_videos ? `waiting for ${plural(b.waiting_videos, 'video')} from the backup, to look at again` : `queued to look at ${plural(b.again, 'video')} again`}</span>`;
   if (b?.status === 'queued' && b.waiting_videos) return wait(`waiting for ${plural(b.waiting_videos, 'more video')}, which volunteers fetch`);
   if (b?.status === 'queued' && b.waiting) return wait(`waiting: YouTube is refusing this server's downloads until about ${hhmm(b.waiting)}`);
   if (b?.status === 'queued') return sofar + 'queued to find its beta';

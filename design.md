@@ -1734,46 +1734,84 @@ A mesh of several climbs shows where each goes: one line a climb, on the rock, w
 have them. They replaced the lines the viewer drew for every video (each hand and foot, and the
 climber's centre), which were many, unlabelled, and no better than the worst video.
 
-**What a line is made from.** The climber's centre, not their hands. Drawn on five boulders' meshes
-(123 videos), each video's hand holds joined in order zigzag across the rock, and the videos of one
-climb agree only loosely; their centre tracks mostly lie along one path. The centre is four large
-joints, found in about half again as many frames as both wrists are (in a dozen videos of one boulder),
-a wrist often being hidden behind the climber. It's cast onto the rock behind the climber, so a camera
-off to one side puts it to that side of where they are, by about their distance from the wall.
-Averaging videos filmed from different places should take some of that out, which wasn't measured.
+**What a line is made from** (since Nov 29, 2026): where climbers' hands went on their goes at the climb
+(`betagoes.py`, below), not where their middles were cast.
 
-**What's left out**, in the order it's done:
+The climber's centre was the first choice, for being found in more frames than both wrists and for lying
+along one path where hand holds joined in order zigzag. But it's cast onto whatever is behind the climber.
+Under a roof that's the ground below: on Grand Illusion (https://boulderme.sh/m/14168594641e) the line
+lay on the cave's floor, 44% of its points on ground facing up, while the hands' holds ran along the roof
+above it. And between goes the centre goes wherever the climber walks. Hands are on the climb.
+
+The zigzag is dealt with in two ways. The line follows the middle of the two holds the hands are on, which
+moves half as far sideways as either hand. And it only goes where that middle got further along the climb
+than it had been, so a hold felt, or gone back to, doesn't take it back.
+
+How it's made (`make()`):
+
+1. *A first line along hands, before goes can be told.* Each stretch someone at the rock was followed
+   through gives a run of their hands' middle (`stretch_ways()`), further along being along the way the
+   stretch's holds mostly lie, in the order held. `climb_line()` picks the run the climb's other videos
+   keep near for longest, as it did of centre runs.
+2. *Goes*, told along that line where the videos' holds bear it out and their hands go forward along it,
+   else by how high holds are (`by_goes()`).
+3. *The line along the goes* (`lines_of_goes()`). A send's way is the climb, start to finish: it's what
+   the line starts as, and is kept whole. Without a send it's the go others keep near for longest, cut
+   back towards where they agree. Each point then moves to the middle of the videos near it, as before.
+4. *Kept to the rock* (`on_surface()`). A run is cut where it's over 0.4 of a reach from the mesh. A go
+   carried on over a cut can have its hands next found on another rock, metres away, and the line between
+   was in the air (Poison Dwarf Direct).
+5. *Goes told again* by the line as it now is, which is what's kept.
+
+A climb told by its goes with no go in any video has no line. One whose goes can't be told keeps the first
+line. A hold only feet were on may be 1.3 reaches from the line and be the climb's (`reach_of()`): the line
+is where hands were, and at a start reached up for the feet are a body below it.
+
+**Measured** over the 414 current meshes with beta on Nov 28 (766 climbs), sizes from the kept lines'
+spacing and nothing laid on a mesh:
+
+| | lines as they were | along hands |
+|---|---|---|
+| climbs with a line | 535 | 499 (450 along goes, 49 first lines) |
+| shown hand holds from their line, median | 0.44 m | 0.25 m |
+| the same, the worst tenth of lines | 1.25 m | 0.44 m |
+| lines over 1 m from their own hand holds | 60 | 3 |
+| length over distance from end to end, median | 1.18 | 1.11 |
+| that over 1.5 (winding lines) | 45 | 17 |
+| climbs measured along their line, not by height | 345 | 409 |
+| videos with a send / goes and no send / no go | 648 / 536 / 209 | 642 / 538 / 198 |
+| holds shown: start / hand / finish / foot | 1,696 / 9,819 / 1,198 / 10,211 | 1,743 / 9,823 / 1,136 / 10,168 |
+
+- 44 climbs lose their line: nobody had a go at them in any video. No two videos agreed on 42 of those lines.
+- Lines get longer on highballs, where the centre was lost near the top: Footprints 4.4 to 14.3 m, The
+  Process 6.4 to 15.8 m.
+- On Grand Illusion the line went from 44% on ground facing up and 4% overhanging to 1% and 81%.
+- Looked at by eye, laid on the mesh in slices along the line, on three meshes only (Grand Illusion's, Poison
+  Dwarf Boulder, and a five-climb face where the old lines stopped halfway up and the new reach the top).
+
+**What was left out of centre runs**, as lines were made until then (`lines()` and `runs()` still do this,
+for what calls them with centre tracks):
 
 1. Points on pieces of the mesh its cleanup hides. A ray past the rock's edge lands on scenery or a
-   stray fragment, which is what the cleanup hides. Lines are also laid only on what shows, so none
-   hangs in the air where a piece is hidden.
+   stray fragment, which is what the cleanup hides. Now a hold on such a piece is nobody's, and off.
 2. Runs that end up within 12% of the rock's size of where they began: standing about, or a walk over
-   and back. A track's pieces (beta.py breaks it at jumps of 10% and gaps of a second) are joined into a
-   run where the next starts within 4 s and 15% of the last, which is the tracker losing the climber for
-   a moment; a fall is a bigger jump, so each go at a climb is a run of its own.
+   and back.
 3. Videos that don't agree with the others. The line starts as the run that other videos of the climb
    keep within 8% of for longest, so a video of another climb, or one matched to the wrong part of
    the rock, never starts a line and adds nothing to one.
 4. That run's ends where no other video goes, unless they carry on within 60° of the way the line was
-   going. Cutting to the agreed part alone lost the tops of climbs that only one video follows over
-   the lip; keeping every end kept walks in to the start.
+   going.
 
 Then each point moves to the middle of the videos near it (each video counting once), twice, and the
 line is smoothed over 4% of the rock's size along its length. Smoothing fits a straight line through
 the points near each one rather than averaging them, as an average pulls a path's ends in: by 8% of
 the rock's size, on a test track crossing an eighth of the rock a second.
 
-A climb with one video gets its run that ends up furthest away, as does one whose videos never agree.
-That run was sometimes the climber on the ground by the start, which can be further than the climb is long.
-So a run that its own video's holds aren't along (a third or more of them beyond a reach of it, the test a
-finished line is given) comes after every run that they are, whatever else is said for it. Over the 423
-lines of 254 meshes on Nov 26, 2026, that changed 16 and removed none: lines failing that test went from 39
-to 25, and of the 7 lying mostly on the ground, 5 moved onto the rock. Two masks of what's ground were tried
-first and did worse: one by shape (surface facing up, in patches joined from the mesh's foot) fixed those
-lines but marked ledges, and cut or removed good lines; one by texture (SegFormer's ADE20K classes on the
-placed photos, voted onto the faces) called gravel and slabs under a boulder rock, and fixed 2 of the 7. A
-video of two climbs on the mesh can agree with a line but not start one: a climb with only such videos
-has none.
+Two masks of what's ground were tried on Nov 26, to keep centre lines off it, and did worse than leaving
+it to the videos' holds: one by shape (surface facing up, in patches joined from the mesh's foot) marked
+ledges, and cut or removed good lines; one by texture (SegFormer's ADE20K classes on the placed photos,
+voted onto the faces) called gravel and slabs under a boulder rock. A video of two climbs on the mesh can
+agree with a first line but not start one: a climb with only such videos has none.
 
 **On the five boulders**, 38 climbs had videos and 34 got lines. 27 of those were agreed by two videos
 or more, and 7 came from a climb's only video. The four without each had one video: three with next to
@@ -2055,6 +2093,34 @@ celebration, talk and the drive home: dozed through, at a frame every 2 s.
 
 Videos found before aren't looked at further by themselves. Of the 1,651, 128 ran to the 300 s and 70 were left
 early for nobody being on the rock.
+
+**Looking again at videos found before** (`server.beta_again_step()`, `beta.find()`'s `again`). The climber
+choice and the look past 300 s only change what a video gives when it's looked at, and on Nov 29 none on the
+site had been: every one of 1,575 was found the old way. So they're looked at again, by themselves, unless the
+admin page's *Look again* is off.
+
+- *Which.* A video's entry in beta.json says how it was looked at (`who`); one without is old
+  (`beta.old_look()`). A start lists every current mesh with any (`again_scan()`), most to gain first: a
+  video nobody was found climbing in, or cut at 300 s, or left early; then goes and no send; then sends.
+- *Nothing is lost meanwhile.* A mesh's record lists the videos to look at again (`again`) and keeps their
+  entries. Each is replaced when what's found now comes, and stays for good if its video is neither here
+  nor in the backup, or looking at it fails (`again_failed`). A job that fails as a whole leaves the mesh
+  done, as it was, to be tried after the next start.
+- *Behind new work.* Meshes only being looked at again come after every mesh that has no beta yet
+  (`beta_queue()`).
+- *Videos from the backup.* 157 were in the cache on Nov 28; the rest are offloaded or in the backup's
+  archive (41 GB). They're asked back only while the disk the cache is on would keep its floor and 3 GB
+  free, and the data stays under the share of its cap that starts offloading (`again_room()`), for at
+  most six meshes waiting at once. Volunteers are never asked for one.
+- *Room made again.* Nothing used to send videos away while that disk filled: it's another disk than the
+  data's own on the public server, with 31 GB free against a 50 GB video cap it can't hold. Now the
+  videos nothing needs are offloaded while it has under twice its floor free (`cache_over()`), which also
+  stops a harvest's videos filling it to the floor, where fetching stops. A video to be looked at again
+  isn't one nothing needs until it has been.
+- *How long.* Offloaded files are deleted after the backup's nightly copy confirms them, so room comes
+  back once a night: about 12 GB a night on the public server, so three or four nights for the 41 GB. The
+  machines aren't what limits it: Gerty did 360 frames a minute over Nov 19 to 29, disco 293 and atlas 222,
+  which would be 7 to 17 hours for all of it.
 
 **Where the send is in a long video** (looked at by eye, Nov 29: a frame every 3 to 12 s of ten videos of 300 s
 or more from the cache, most of them films of hard climbs).

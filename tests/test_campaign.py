@@ -1882,7 +1882,7 @@ assert server.jobs_state()["beta"] == {"running": None, "queued": 3, "youtube": 
 refusal = {"since": 0, "until": time.time() + 3600, "level": 0, "error": "not a bot"}
 
 
-def refused(mesh_dir, photos, log):
+def refused(mesh_dir, photos, log, **more):
     server.beta_mod.save(mesh_dir, {"status": "queued", "videos": [], "waiting": refusal["until"], "resume": True})
     raise server.youtube_mod.Refused(refusal)
 find, server.beta_mod.find = server.beta_mod.find, refused
@@ -1891,7 +1891,7 @@ assert server.beta_mod.load(server.MESHES / "aaaaaaaaaaa3")["status"] == "queued
 assert server.stop_beta() == 3 and server.beta_queue() == [], "stopping unqueues them all"
 assert {server.beta_mod.load(server.MESHES / m)["status"] for m in ("aaaaaaaaaaa1", "aaaaaaaaaaa2", "aaaaaaaaaaa3")} == {"stopped"}
 # old meshes: not queued, and dropped from the queue, as one becomes old while queued
-server.beta_mod.find = lambda *a: None
+server.beta_mod.find = lambda *a, **more: None
 fresh()
 for mid, rules, old_data in (("bbbbbbbbbbb1", 0, None), ("bbbbbbbbbbb2", server.MESH_RULES, "newer"),
                              ("bbbbbbbbbbb3", server.MESH_RULES, None)):

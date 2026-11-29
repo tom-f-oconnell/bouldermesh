@@ -170,10 +170,10 @@ with tempfile.TemporaryDirectory() as td:
     assert beta.delete_set(d, blank["id"]) and not beta.delete_set(d, blank["id"]) and len(beta.load_sets(d)) == 5
     beta.save(d, {"status": "running", "videos": [{"holds": [{}, {}]}]})
     assert beta.summary(beta.load(d)) == {"status": "running", "progress": None, "at": None, "note": None, "waiting": None, "videos": 1, "holds": 2, "listed": 1,
-                                         "waiting_videos": 0}
+                                         "waiting_videos": 0, "again": 0}
     beta.carry_on(d)
     assert beta.load(d)["status"] == "queued" and beta.load(d)["resume"], "a restart queues it again, keeping what's done"
-    assert beta.brief(d) == {"status": "queued", "ahead": None, "queued": None, "machine_wait": None, "waiting_videos": ()}
+    assert beta.brief(d) == {"status": "queued", "ahead": None, "queued": None, "machine_wait": None, "again": None, "waiting_videos": ()}
     b = beta.brief(d)
     b["status"] = "changed"
     assert beta.brief(d)["status"] == "queued", "a caller's copy, not the cached one"

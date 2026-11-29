@@ -185,6 +185,9 @@
       end, where its send is, not from its start. A long video with someone on the rock throughout
       costs the most: about 1.4 s a frame on 4 cores, so up to 85 minutes for 30 minutes of it. It was 5 minutes
       before Nov 29, stopping once nobody had been on the rock for 30 s.</div>
+    <label class="choice"><input type="checkbox" id="beta-again"> Look again at videos whose beta was found before Nov 29
+      <small>(when the largest person in view was followed, through a video's first 5 minutes; each keeps the beta it has until what's found now replaces it)</small></label>
+    <div class="note" id="beta-again-note"></div>
     <label class="choice"><input type="checkbox" id="skyline-auto"> Work out which way each mesh faces from the skyline in its photos, where distant mountains show
       <small>(to about 10°, as a start for turning it by hand in Nearby; in the background, once its size is known)</small></label>
     <div class="note" id="skyline-note"></div>
@@ -841,6 +844,7 @@ function render(s){
   $('#rest-auto').checked = v['boulders.rest_auto'];
   if (document.activeElement !== $('#beta-parallel')) $('#beta-parallel').value = v['beta.parallel'];
   if (document.activeElement !== $('#beta-minutes')) $('#beta-minutes').value = v['beta.minutes'];
+  $('#beta-again').checked = v['beta.again']; $('#beta-again-note').textContent = betaAgainNote(s.beta_again);
   if (document.activeElement !== $('#placed-percent')) $('#placed-percent').value = v['boulders.placed_percent'];
   $('#placed-note').innerHTML = placedNote(s.boulder_shares || [], v['boulders.placed_percent']);
   const u = s.usage || {}, gb = b => (b / 2 ** 30).toFixed(1) + ' GB';
@@ -1081,6 +1085,14 @@ function placedNote(meshes, least){
     <b>Short of it</b> (the climbs under it)<ul>${short.map(m => line(m, m.climbs.filter(under))).join('') || '<li>none</li>'}</ul></details>`;
 }
 // How far looking at meshes' skylines has got: most stop at their place's horizon, which is too near
+// how looking at old videos again stands (the server's again_state())
+function betaAgainNote(a) {
+  if (!a || !a.looked) return 'Counting the videos to look at again…';
+  if (!a.total) return 'No video is left to look at again.';
+  const waiting = a.queued ? `${a.queued} mesh${a.queued === 1 ? '' : 'es'} queued or waiting for videos from the backup` : 'none queued now';
+  const left = a.left ? `${a.left} of the ${a.total} videos there were when the server started are in ${a.meshes} mesh${a.meshes === 1 ? '' : 'es'} still to queue` : `all ${a.total} videos there were when the server started are queued or done`;
+  return `${left}; ${waiting}. They go behind every mesh that has no beta yet. Most are in the backup: they're asked back as the disk has room above its floor, and go back once looked at, so this takes as many nights as the room is small.` + (a.on ? '' : ' Off now: none is queued or asked back.');
+}
 function skylineNote(k){
   if (!k || !k.total) return '';
   let text = `Looked at ${k.checked} of ${k.total} meshes; a facing found for ${k.found}.`;
@@ -1377,6 +1389,7 @@ $('#via').onchange = () => save({ 'youtube.via': $('#via').value });
 $('#area-meshes').onchange = () => save({ 'areas.meshes': $('#area-meshes').value });
 $('#matcher').onchange = () => save({ 'relevance.matcher': $('#matcher').value });
 $('#beta-auto').onchange = () => save({ 'beta.auto': $('#beta-auto').checked });
+$('#beta-again').onchange = () => save({ 'beta.again': $('#beta-again').checked });
 $('#skyline-auto').onchange = () => save({ 'facing.skyline': $('#skyline-auto').checked });
 $('#lostblocks').onclick = async e => {
   const b = e.target.closest('button[data-lost]');
