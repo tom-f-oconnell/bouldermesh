@@ -751,10 +751,11 @@ If a browser can't load a mesh's texture, the viewer tries it smaller, then says
 on a mesh means no photo shows that side, including the backs of surfaces.
 
 The settings, under ⚙ at the right of the view's bar, hold the mesh as *Surface* or *Wireframe*, what's behind it,
-how much detail to load, walls in the way, and colours. ⓘ beside it shows the notes over the view (texture problems,
-stray-piece cleanup, how it was levelled and sized, and on a computer how to move round it), which are hidden to start
-with; a dot on it means a note came while they were. The bar names what's in view, with the areas it was made for in
-brackets.
+how much detail to load, walls in the way, the person for scale, and colours. ⓘ beside it shows the notes over the view
+(texture problems, stray-piece cleanup, how it was levelled and sized, and on a computer how to move round it), which are
+hidden to start with; a dot on it means a note came while they were. With them, a mesh whose size was found has a person
+of average height (1.75 m) beside it, for scale; *Always*, in the settings, keeps them there with the notes hidden. The
+bar names what's in view, with the areas it was made for in brackets.
 
 *Solid* and *Scene* choose what's behind a mesh: the page's colour, or a sky over ground the colour of the
 rock's foot, with a soft shadow under it (the default, until a browser chooses *Solid*). A mesh made from photos has a

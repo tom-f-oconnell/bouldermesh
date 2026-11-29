@@ -843,7 +843,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
         </div>
         <button class="sm sec" id="ratebtn" title="Rate this mesh: bad, OK or good, with a comment if you like. Kept in this browser, and sent to the site. Click again to fold the box away." aria-expanded="false">Rate</button>
       </div>
-        <button class="sec sm" id="vinfo" aria-pressed="false" aria-label="Notes over the view" title="Notes over the view: about its texture, its stray pieces, how it was framed and scaled, and on a computer how to move round it. Click again to hide them, and the rating box too. A dot: there's a note now."><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="6.75"/><path d="M8 7.2v4.3" stroke-linecap="round"/><circle cx="8" cy="4.9" r=".55" fill="currentColor"/></svg></button>
+        <button class="sec sm" id="vinfo" aria-pressed="false" aria-label="Notes over the view" title="Notes over the view: about its texture, its stray pieces, how it was framed and scaled, a person beside it for scale, and on a computer how to move round it. Click again to hide them, and the rating box too. A dot: there's a note now."><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="6.75"/><path d="M8 7.2v4.3" stroke-linecap="round"/><circle cx="8" cy="4.9" r=".55" fill="currentColor"/></svg></button>
         <button class="sec sm" id="vreport" aria-label="Report a problem" title="Report a problem with this mesh or the site: opens the ? tab's form, as a bug report about the mesh in view"></button>
       </div>
       <div id="hud">Pick a mesh, or drop a mesh file here. Drag to orbit · scroll to zoom to the pointer · double-click to centre · right-drag to pan</div>
@@ -866,6 +866,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   <span class="seg" id="detailmode" title="How much of each mesh to load. Auto: a simplified copy at once, then all of it, with its texture as sharp as this device can use, unless the connection looks too slow for that, when a button offers it. Full: all of it, always. Preview: the simplified copy only, with the button for the rest."><button data-detail="auto" class="on">Auto</button><button data-detail="full">Full</button><button data-detail="preview">Preview</button></span>
   <span class="plabel">Walls in the way</span>
   <span class="seg" id="xraymode" title="See-through: the grey backs of a rock (the side of its surface no photo saw, as on the outside of an arch whose inside was photographed) show the rock behind them through them; and once you double-click a spot to look at, whatever comes between you and it is see-through around it. Opaque: every surface solid."><button data-xray="1" class="on">See-through</button><button data-xray="0">Opaque</button></span>
+  <span class="plabel">Person for scale</span>
+  <span class="seg" id="personmode" title="A person of average height (1.75 m, 5 ft 9 in) beside the rock, as big as they'd be there, for meshes whose size was found. With notes: while the notes over the view are shown (ⓘ). Always: whether they are or not."><button data-person="0" class="on">With notes</button><button data-person="1">Always</button></span>
   <span class="plabel notapp">Colours</span>
   <span class="seg notapp" id="theme" title="Colours: the browser's setting, or light or dark here"><button data-theme="system" class="on">System</button><button data-theme="light">Light</button><button data-theme="dark">Dark</button></span>
 </span>
@@ -2331,6 +2333,7 @@ function frameMain(){
   controls.target.copy(mainBox(current).getCenter(new THREE.Vector3()));
   // further back on a screen taller than it's wide, as a phone's is, so that the rock fits across it too
   camera.position.copy(controls.target).add(new THREE.Vector3(2.2, .8, 2.6).multiplyScalar(Math.max(1, 1 / camera.aspect))); controls.update();
+  framedAt = camera.position.clone();
 }
 // ---- which way is down: how a mesh was levelled, and how that compares with any phone gravity readings (an iPhone's own, or the apps')
 const COLOR_ESTIMATE = 0xf5c04a, COLOR_PHONE = 0x5cc8ff;
@@ -2362,6 +2365,7 @@ function iphoneLine(o){
 function renderOrientation(m){
   const el = $('#orient');
   if (downArrows) { scene.remove(downArrows); downArrows = null; }
+  showPerson();      // beside the mesh just shown, or once its size is found
   if (!m || !current) { el.style.display = 'none'; return; }
   const o = m.orientation;
   el.style.display = 'block';
@@ -2452,6 +2456,7 @@ let quiet = true; try { quiet = localStorage.getItem('bm_notes') !== 'shown'; } 
 function showQuiet(){
   $('#viewer').classList.toggle('quiet', quiet); $('#vinfo').setAttribute('aria-pressed', String(!quiet));
   if (!quiet) $('#vinfo').classList.remove('dot');
+  if (current) showPerson();
 }
 showQuiet();
 // the climb whose line is picked out (drawLines()), else the one the mesh was opened for, else its first
@@ -2462,6 +2467,136 @@ $('#vinfo').onclick = () => {
   try { localStorage.setItem('bm_notes', quiet ? 'hidden' : 'shown'); } catch {}
   showQuiet();
 };
+// A person of average height beside the rock, for scale, where its size was found: with the notes, or always (bm_person)
+const PERSON_M = 1.75;       // about the average of US men (CDC's 2015-2018 measurements: 175.3 cm)
+let personAlways = false; try { personAlways = localStorage.getItem('bm_person') === '1'; } catch {}
+let person = null, personShape = null, framedAt = null;     // {group, obj, of, mpu}: the person in view, and what they were placed beside
+// A plain figure 1 unit tall, its feet at 0, facing +Z; no face, as only its size says anything
+function personGeometry(){
+  // a limb or a trunk: rings of [middle x, y, z, half its width, half its depth], joined and closed at both ends
+  const pos = [], index = [], around = 24;
+  const tube = rings => {
+    const start = pos.length / 3;
+    for (const [x, y, z, w, d] of rings) for (let i = 0; i < around; i++) {
+      const a = 2 * Math.PI * i / around;
+      pos.push(x + w * Math.sin(a), y, z + d * Math.cos(a));
+    }
+    for (let r = 0; r < rings.length - 1; r++) for (let i = 0; i < around; i++) {
+      const a = start + r * around + i, b = start + r * around + (i + 1) % around;
+      index.push(a, b, a + around, b, b + around, a + around);
+    }
+    for (const [r, flip] of [[0, true], [rings.length - 1, false]]) {
+      const at = start + r * around, c = pos.length / 3;
+      pos.push(rings[r][0], rings[r][1], rings[r][2]);
+      for (let i = 0; i < around; i++) { const a = at + i, b = at + (i + 1) % around; index.push(...(flip ? [c, b, a] : [c, a, b])); }
+    }
+  };
+  tube([[0, .455, 0, .035, .035], [0, .475, 0, .083, .058], [0, .52, 0, .094, .064], [0, .56, 0, .088, .058], [0, .62, 0, .08, .052], [0, .69, 0, .093, .059],
+        [0, .745, 0, .104, .062], [0, .785, 0, .108, .056], [0, .81, 0, .098, .046], [0, .825, 0, .066, .038], [0, .836, 0, .034, .033], [0, .875, .004, .03, .032]]);
+  const head = [];
+  for (let i = 0; i <= 12; i++) { const a = Math.PI * i / 12, r = Math.max(.001, Math.sin(a)), jaw = i < 6 ? .86 + .14 * i / 6 : 1; head.push([0, .932 - .068 * Math.cos(a), .008, .044 * r * jaw, .054 * r * jaw]); }
+  tube(head);
+  for (const s of [-1, 1]) {
+    tube([[s * .054, .03, -.006, .018, .022], [s * .053, .06, -.006, .02, .023], [s * .053, .15, -.008, .028, .033], [s * .052, .205, -.01, .033, .039],
+          [s * .05, .27, 0, .029, .033], [s * .049, .31, .004, .031, .035], [s * .048, .4, .002, .042, .046], [s * .047, .47, 0, .047, .056], [s * .045, .51, 0, .044, .056]]);
+    tube([[s * .057, 0, .03, .026, .07], [s * .057, .012, .03, .028, .073], [s * .056, .026, .018, .024, .056], [s * .055, .04, -.004, .019, .027]]);
+    tube([[s * .172, .405, .02, .004, .006], [s * .17, .42, .02, .012, .019], [s * .166, .455, .016, .015, .023], [s * .161, .48, .011, .015, .018],
+          [s * .158, .5, .008, .015, .016], [s * .15, .56, .002, .022, .023], [s * .142, .62, -.002, .02, .022], [s * .132, .69, 0, .027, .03],
+          [s * .118, .76, 0, .032, .035], [s * .107, .795, 0, .027, .032], [s * .1, .81, 0, .008, .012]]);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(index); g.computeVertexNormals();
+  return g;
+}
+// Their height, written over their head
+function personLabel(){
+  const c = document.createElement('canvas'); c.width = 512; c.height = 96;
+  const g = c.getContext('2d'), inches = Math.round(PERSON_M / FT * 12);
+  g.font = '600 56px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.lineWidth = 12; g.lineJoin = 'round'; g.strokeStyle = 'rgba(0,0,0,.7)'; g.fillStyle = '#fff';
+  const text = `${PERSON_M} m (${Math.floor(inches / 12)}′${inches % 12}″)`;
+  g.strokeText(text, 256, 48); g.fillText(text, 256, 48);
+  const map = new THREE.CanvasTexture(c); map.colorSpace = THREE.SRGBColorSpace;
+  const label = new THREE.Sprite(new THREE.SpriteMaterial({ map, transparent: true, depthWrite: false, fog: false }));
+  label.position.y = 1.07; label.scale.set(.48, .09, 1);
+  return label;
+}
+// Where they stand: beside the rock, across the view it's first shown from, as near it as leaves them clear of all of it (an
+// overhang could hide them), on the mesh's own ground where it reaches there, else level with the rock's foot. h: their height, in view units.
+function personSpot(obj, h){
+  obj.updateMatrixWorld(true);
+  const v = new THREE.Vector3(), pts = [], box = mainBox(obj), mid = box.getCenter(new THREE.Vector3());
+  obj.traverse(o => {
+    if (!o.userData.model || !o.geometry?.attributes.position) return;
+    const p = o.geometry.attributes.position, idx = o.geometry.index?.array, n = idx ? idx.length : p.count;    // the faces shown, as in mainBox()
+    for (let i = 0, step = Math.max(1, Math.floor(n / 200000)); i < n; i += step) pts.push(v.fromBufferAttribute(p, idx ? idx[i] : i).applyMatrix4(o.matrixWorld).toArray());
+  });
+  const right = new THREE.Vector3(2.6, 0, -2.2).normalize();     // frameMain()'s view's right
+  // the lowest of what's shown: footing()'s is of hidden pieces too, which can be far below the rock
+  const ys = pts.map(p => p[1]).sort((a, b) => a - b), foot = ys.length ? ys[Math.floor(.02 * (ys.length - 1))] : box.min.y;
+  const far = box.getSize(v).length() / 2 + h, inBox = pts.filter(p => p[0] >= box.min.x && p[0] <= box.max.x && p[2] >= box.min.z && p[2] <= box.max.z);
+  // how far across a point is as that view shows it: nearer it, rock hides more of what's beside the rock's middle
+  const k = Math.max(1, 1 / camera.aspect), eye = Math.hypot(2.2, 2.6) * k, toward = new THREE.Vector3(2.2, 0, 2.6).normalize();
+  const across = p => ((p[0] - mid.x) * right.x + (p[2] - mid.z) * right.z) * eye / Math.max(.3 * eye, eye - (p[0] - mid.x) * toward.x - (p[2] - mid.z) * toward.z);
+  let best = null;
+  for (const side of [1, -1]) {     // the left only where that's clearly nearer
+    const along = inBox.map(p => side * across(p)).sort((a, b) => a - b);
+    const edge = along.length ? along[Math.floor(.98 * (along.length - 1))] : 0;
+    for (let off = edge + .55 * h; ; off += .1 * h) {
+      const at = mid.clone().addScaledVector(right, side * off);
+      const near = pts.filter(p => Math.hypot(p[0] - at.x, p[2] - at.z) < .3 * h);
+      const under = near.filter(p => p[1] < foot + .4 * h && Math.hypot(p[0] - at.x, p[2] - at.z) < .15 * h).map(p => p[1]).sort((a, b) => a - b);
+      at.y = under.length ? under[under.length >> 1] : foot;
+      // ground, rather than rock or a bush: nothing from their knees up to over their head
+      const clear = !near.some(p => p[1] > at.y + .25 * h && p[1] < at.y + 1.1 * h);
+      if (!clear && off <= far) continue;
+      const cost = off + (clear ? 0 : 100 * h) + (side < 0 ? .5 * h : 0);
+      if (!best || cost < best.cost) best = { cost, at };
+      break;
+    }
+  }
+  return best.at;
+}
+// The view moved straight back till all of the person is in it, if it's still as it was framed (framedAt): a view
+// someone has moved is theirs
+function fitPerson(){
+  if (!person || sway || !framedAt || camera.position.distanceTo(framedAt) > 1e-3) return;
+  const h = person.group.scale.y, p = person.group.position, seen = () => {
+    camera.updateMatrixWorld(true);
+    return [[0, 0], [0, 1.12], [-.25, .5], [.25, .5]].every(([x, y]) => {
+      const q = new THREE.Vector3(x * h, 0, 0).applyQuaternion(camera.quaternion).add(p).setY(p.y + y * h).project(camera);
+      return Math.abs(q.x) < .94 && Math.abs(q.y) < .86 && q.z < 1;
+    });
+  };
+  for (let i = 0; i < 24 && !seen(); i++) camera.position.sub(controls.target).multiplyScalar(1.06).add(controls.target);
+  controls.update(); framedAt = camera.position.clone();
+}
+function showPerson(){
+  document.querySelectorAll('#personmode button').forEach(b => b.classList.toggle('on', (b.dataset.person === '1') === personAlways));
+  const mpu = current && shownMesh && current.userData.meshId === shownMesh ? meshesById[shownMesh]?.scale?.metres_per_unit : null;
+  const want = !!mpu && !thumbMode && !cmp && (personAlways || !quiet);
+  if (person && (!want || person.obj !== current || person.mpu !== mpu)) {
+    scene.remove(person.group);
+    person.group.traverse(o => { if (o.material && o.material !== personShape.material) { if (o.isSprite) o.material.map.dispose(); o.material.dispose(); } });
+    person = null;
+  }
+  woke();
+  if (!want || person) return;
+  personShape ||= { geometry: personGeometry(), material: new THREE.MeshStandardMaterial({ color: 0x8fa3c4, roughness: .8 }) };
+  const h = PERSON_M / mpu * current.scale.x, group = new THREE.Group();
+  const shade = new THREE.Mesh(new THREE.PlaneGeometry(.5, .5), contact.material.clone());
+  shade.rotation.x = -Math.PI / 2; shade.position.y = .003;
+  group.add(new THREE.Mesh(personShape.geometry, personShape.material), shade, personLabel());
+  group.scale.setScalar(h); group.position.copy(personSpot(current, h));
+  group.rotation.y = Math.atan2(2.2, 2.6);     // facing frameMain()'s view
+  scene.add(group);
+  person = { group, obj: current, mpu };
+  fitPerson();
+}
+document.querySelectorAll('#personmode button').forEach(b => b.onclick = () => {
+  personAlways = b.dataset.person === '1'; try { localStorage.setItem('bm_person', personAlways ? '1' : '0'); } catch {}
+  showPerson();
+});
 // The wireframe: only the edges of the mesh's triangles, in the accent colour, in place of its surface
 let wire = false; try { wire = localStorage.getItem('bm_wire') === '1'; } catch {}
 // ?notex: a copy of the mesh kept on a phone without its textures (the apps' offline viewer): its shape alone, as a wireframe
@@ -7156,7 +7291,7 @@ function endLocal(){
 function clearView(){
   loadSeq++; $('#loading').hidden = true;
   if (current) scene.remove(current);
-  current = null; clearBacks();
+  current = null; clearBacks(); showPerson();
   showTitle('', ''); viewNote('');
   $('#viewing').textContent = ''; $('#vsway').disabled = true;
   $('#hud').textContent = 'Pick a mesh, or drop a mesh file here. Drag to orbit · scroll to zoom to the pointer · double-click to centre · right-drag to pan';
@@ -7495,6 +7630,7 @@ async function startCompare(a, b){
   c.flat = LOCAL_COLORS.map(color => new THREE.MeshStandardMaterial({ color, side: THREE.DoubleSide, roughness: .85 }));
   c.heat = [0, 1].map(() => new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: .85 }));
   b.ready = true;
+  showPerson();      // gone while two are compared
   viewNote('');
   $('#viewing').textContent = `Comparing ${nameOf(a)} with ${nameOf(b)}${a.site && b.site ? '' : ' (not uploaded)'}`;
   applyCompare();
@@ -7515,6 +7651,7 @@ function endCompare(){
   }
   for (const m of [...c.flat || [], ...c.heat || []]) m.dispose();
   if (current) current.visible = true;
+  showPerson();
 }
 function cmpSay(c, text, warn = false){ c.say = text; c.warn = warn; if (cmp === c) renderCmp(); }
 function cmpBusy(c, text, frac = 0){
