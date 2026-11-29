@@ -10059,13 +10059,16 @@ def run_beta(mid: str) -> None:
     def log(line: str) -> None:
         with open(mesh_dir / "beta.log", "a") as f:
             f.write(line.rstrip() + "\n")
+    # its videos only looked at again, and its size found already: that stands. Finding it again took a machine as long
+    # as the beta did (22 min for one mesh, Nov 29, 2026), and the mesh had no size meanwhile
+    sized = bool((beta_mod.load(mesh_dir) or {}).get("again")) and (scale_mod.load(mesh_dir) or {}).get("status") in ("done", "nothing to go by")
     try:
         need_back([pid], "finding its beta")
         if offloading():
             remote_beta(mid, pid, log)
         else:
             beta_mod.find(mesh_dir, PROJECTS / pid / "photos", log, seconds=beta_seconds())
-        if (mesh_dir / beta_mod.POSES_FILE).exists():
+        if (mesh_dir / beta_mod.POSES_FILE).exists() and not sized:
             queue_scale(mid)    # the climbers' reach is checked against the size there
     except youtube_mod.Refused:     # it says it's waiting, and stays queued: for volunteers to fetch its videos, if any can
         want = video_wanter("beta", mid)

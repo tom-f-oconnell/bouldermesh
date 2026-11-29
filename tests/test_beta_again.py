@@ -109,13 +109,17 @@ def analyse(url, *a, **k):
 asked_volunteers: list[str] = []
 server.offloading = lambda: False
 server.need_back = lambda *a, **k: None
-server.queue_scale = server.want_lines = lambda mid: None
+sizes: list[str] = []
+server.queue_scale, server.want_lines = sizes.append, lambda mid: None
+(d1 / "scale.json").write_text(json.dumps({"status": "done", "metres_per_unit": 1.0}))
 server.video_wanter = lambda purpose, ref: (lambda url: asked_volunteers.append(url) or True)
 beta.Mesh.load, beta._pose_model, beta.analyse_video = (lambda _: None), (lambda _: None), analyse
 assert server.beta_ready(M1), "A is here"
 server.run_beta(M1)
 rec = beta.load(d1)
 assert looked == [A] and asked_volunteers == [], "only what's to look at again and here; nothing asked of volunteers"
+(d1 / beta.POSES_FILE).write_text("{}")
+assert sizes == [], "its size is found already: not found again for its videos being looked at again"
 assert rec["status"] == "queued" and rec["again"] == [B] and rec["waiting_videos"] == [B], rec
 assert [(v["url"], len(v["holds"]), v.get("who")) for v in rec["videos"]] == [(B, 2, None), (C, 3, beta.WHO_VERSION), (D, 1, None), (A, 5, beta.WHO_VERSION)]
 assert not server.beta_ready(M1), "waiting for B, which the backup brings"
@@ -137,6 +141,8 @@ rec = beta.load(d1)
 assert looked == [A, B] and rec["status"] == "done" and "again" not in rec, rec
 kept = next(v for v in rec["videos"] if v["url"] == B)
 assert len(kept["holds"]) == 2 and kept["again_failed"].startswith("failed: RuntimeError") and not beta.old_look(kept)
+assert sizes == []
+(d1 / "scale.json").unlink()
 assert server._beta_found(M1, "b" * 11) and server.again_scan() == 0, "nothing left to look at again"
 
 # ---- asked for by someone (the viewer's Find again): every video of the mesh, however it was looked at, ahead of the
@@ -152,6 +158,7 @@ beta.save(d3, {"status": "done", "videos": []})
 server.run_beta(M1)
 rec = beta.load(d1)
 assert rec["status"] == "done" and "again" not in rec and sorted((v["url"], len(v["holds"])) for v in rec["videos"]) == sorted([(A, 5), (B, 5), (C, 5), (D, 1)])
+assert sizes == [M1], "one with no size yet has it found after, as ever"
 fails.add(B)
 del here[C]
 
