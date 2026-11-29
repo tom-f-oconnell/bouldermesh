@@ -247,9 +247,9 @@
       <div><label>Instance type</label><div class="inline"><input type="text" id="itype">
         <select class="itype-pick" data-for="itype" title="Fill in one of these; or type any instance type">
           <option value="">Pick one…</option>
-          <option value="g4dn.xlarge">g4dn.xlarge: T4, 4 vCPU, 16 GB (needs a quota of 4)</option>
-          <option value="g4dn.2xlarge">g4dn.2xlarge: T4, 8 vCPU, 32 GB (needs 8)</option>
-          <option value="g6.xlarge">g6.xlarge: L4, 4 vCPU, 16 GB (needs 4)</option>
+          <option value="g4dn.xlarge">g4dn.xlarge: T4 GPU (16 GB), 4 vCPU, 16 GB RAM (needs a quota of 4)</option>
+          <option value="g4dn.2xlarge">g4dn.2xlarge: T4 GPU (16 GB), 8 vCPU, 32 GB RAM (needs 8)</option>
+          <option value="g6.xlarge">g6.xlarge: L4 GPU (24 GB), 4 vCPU, 16 GB RAM (needs 4)</option>
         </select></div></div>
       <div><label>AMI (empty: AWS's latest Deep Learning base GPU AMI)</label><input type="text" id="ami"></div>
       <div><label>Security group (empty: for AWS instances started when needed, one made, open to SSH from this server only; for EC2 machines that connect here, the VPC's default)</label><input type="text" id="sg"></div>
@@ -292,9 +292,9 @@
         <div><label>Instance type <small>(empty: the one above)</small></label><div class="inline"><input type="text" id="ec2-type" placeholder="g4dn.2xlarge">
         <select class="itype-pick" data-for="ec2-type" title="Fill in one of these; or type any instance type">
           <option value="">Pick one…</option>
-          <option value="g4dn.xlarge">g4dn.xlarge: T4, 4 vCPU, 16 GB (needs a quota of 4)</option>
-          <option value="g4dn.2xlarge">g4dn.2xlarge: T4, 8 vCPU, 32 GB (needs 8)</option>
-          <option value="g6.xlarge">g6.xlarge: L4, 4 vCPU, 16 GB (needs 4)</option>
+          <option value="g4dn.xlarge">g4dn.xlarge: T4 GPU (16 GB), 4 vCPU, 16 GB RAM (needs a quota of 4)</option>
+          <option value="g4dn.2xlarge">g4dn.2xlarge: T4 GPU (16 GB), 8 vCPU, 32 GB RAM (needs 8)</option>
+          <option value="g6.xlarge">g6.xlarge: L4 GPU (24 GB), 4 vCPU, 16 GB RAM (needs 4)</option>
         </select></div></div>
         <div class="row" style="margin-top:22px"><button id="ec2-start">Start an EC2 machine</button><button class="sec" id="ec2-test">Check it could start one</button></div>
       </div>
