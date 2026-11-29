@@ -618,6 +618,10 @@ videos keep their holds, but none is a start or a finish. A video of two climbs 
 lines alone, as before. *Copy to a set* copies a video's holds as shown. The holds given to the phone apps
 for captures are still all those found.
 
+**Hiding a line.** An editor has *Hide line* in each climb's row of the list over the view, and in ✎'s box. Visitors
+then don't see that line, and editors see it faint. Holds are judged by it as before. It's kept with that mesh, in
+`lines_hidden.json`, and *Changes* (People) puts it back. *✎ line* in the row draws it again.
+
 **Drawing a line by hand.** An editor has ✎ beside *Lines*: choose the climb, click the rock from its
 start to its top, and *Save*. The line is laid on the rock through those points, in place of the one its
 videos gave, or where they gave none (a mesh with no beta can have lines this way). It starts from the
@@ -1590,7 +1594,7 @@ ring on the rock picks out its row, and tapping its row its ring. These are kept
 (`beta_edits.json`), so finding beta again keeps them. Only editors see the box to show holds set aside.
 
 **Changes** (People): who changed what, newest first. Each change to a mesh's cleanup, its facing, a set of beta, a
-video's beta as found, a line drawn by hand, a climb's or a mesh's name or place, which version of a mesh is current, and each approval, is
+video's beta as found, a line drawn by hand or hidden, a climb's or a mesh's name or place, which version of a mesh is current, and each approval, is
 listed by whom; *every request* adds each change an editor or the owner made of any kind. *Put back* makes any of
 those but an approval as it was before that change; a cleanup is put back whole, as it was then (later changes to it
 go too, and can be put back from their own rows). A mesh's own files are never changed by its cleanup.

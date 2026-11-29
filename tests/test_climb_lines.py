@@ -209,6 +209,25 @@ try:
     server.draw_line("aa11", "ca", None, None)
     server._lines_wanted.get_nowait(); server._lines_queued.clear()
     assert server.make_lines("aa11") and "drawn" not in next(x for x in server.mesh_lines("aa11")["lines"] if x["climb"] == "ca")
+    # ---- a line hidden by an editor: not given to visitors, marked for editors, nothing made again, and put back
+    beta_before = server.beta_shown("aa11", beta_mod.load(d))
+    server.changing_line_hidden({"id": "e1", "name": "Ed", "role": "editor"}, "aa11", "ca", "line hidden", True)
+    seen_by = lambda editor: {x["climb"]: x for x in server.mesh_lines("aa11", editor)["lines"]}    # noqa: E731
+    assert seen_by(True)["ca"]["hidden"] and "hidden" not in seen_by(True)["cb"]
+    assert "ca" not in seen_by(False) and "cb" in seen_by(False)
+    assert not server.mesh_lines("aa11")["pending"] and not server.make_lines("aa11"), "nothing to make again"
+    assert server.beta_shown("aa11", beta_mod.load(d)) == beta_before, "holds are judged by it still"
+    server.hide_line("aa11", "cc", True)
+    assert next(x for x in server.mesh_lines("aa11", False)["of"] if x["climb"] == "cc")["drawn"] is None, "nor its drawn points"
+    server.hide_line("aa11", "cc", False)
+    change = server.q("SELECT * FROM changes WHERE kind='line' ORDER BY id DESC LIMIT 1", one=True)
+    server.revert_change(change["id"])
+    assert "ca" in seen_by(False) and "hidden" not in seen_by(True)["ca"], "put back"
+    try:
+        server.hide_line("aa11", "cz", True)
+        raise AssertionError("not a climb of this mesh")
+    except ValueError:
+        pass
     for bad in ([[1, 2, 3]], "x", [[1, 2]], [[1, 2, float("nan")], [1, 2, 3]], [[0, 0, 0]] * 201):
         try:
             server.draw_line("aa11", "ca", bad, None)

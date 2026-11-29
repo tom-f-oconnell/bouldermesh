@@ -318,6 +318,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   hr.bsep{border:0;border-top:1px solid var(--line);margin:6px 0}
   #vbetavids .bvclimb{font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute);margin:8px 4px 2px}
   #vbetavids .bvclimb:first-of-type{margin-top:2px}
+  #vbetavids .climball button{flex:none;padding:0 5px;font-size:11px;line-height:1.5}
+  @media (max-width:560px){ #vbetavids .climball:has(.lhide){flex-wrap:wrap} }
   #vbetavids .climball{cursor:pointer} #vbetavids .climball .hiderest{margin-left:8px}
   #vbetavids .bv.set .who{font-weight:600;white-space:nowrap} #vbetavids .go{width:100%;margin-top:6px}
   /* above it while beta shows: the videos its holds came from, each shown or not, and one picked out */
@@ -5978,7 +5980,7 @@ function renderBetaVids(){
     + groups.map(([climb, gs, gv], gi) => (climb !== null ? `<div class="bvclimb">${esc(climb)}</div>` : '')
       + (climb !== null && gv.length && !ch ? `<div class="bv all climball${b.climbFocus === groupId(gi) ? ' on' : ''}" data-group="${gi}" title="Pick to see this climb's beta alone (the rest faint); again to undo">
           <input type="checkbox" class="showall" ${gv.every(v => b.shown.has(v.tag)) ? 'checked' : ''} aria-label="Show all of its videos' holds"><span class="t">Show all</span>
-          <input type="checkbox" class="hiderest" ${hidesRest(gi) ? 'checked' : ''} aria-label="Hide the other climbs' videos' holds"><small>Hide rest</small></div>` : '')
+          <input type="checkbox" class="hiderest" ${hidesRest(gi) ? 'checked' : ''} aria-label="Hide the other climbs' videos' holds"><small>Hide rest</small>${lineButtons(groupId(gi))}</div>` : '')
       + gs.map(setRow).join('')
       + (gs.length && gv.length ? '<hr class="bsep">' : '') + gv.map(vidRow).join('')).join('');
   function vidRow(v){ return [v].map(v =>
@@ -6006,13 +6008,15 @@ function renderBetaVids(){
       if (!box.checked && tags.includes(b.focus)) b.focus = null;
       drawBeta(); renderBetaPanel();
     };
+    row.querySelector('.ldraw')?.addEventListener('click', () => openLineDraw(groupId(gi)));
+    row.querySelector('.lhide')?.addEventListener('click', () => hideLine(groupId(gi)));
     rest.onchange = () => {
       if (rest.checked) { b.beforeHide = new Set(b.shown); b.shown = new Set(tags); }
       else b.shown = new Set([...(b.beforeHide || vids.map(v => v.tag)), ...tags]);
       b.focus = null; drawBeta(); renderBetaPanel();
     };
     row.onclick = ev => {
-      if (ev.target.tagName === 'INPUT') return;
+      if (ev.target.closest('input, button')) return;
       b.climbFocus = b.climbFocus === groupId(gi) ? null : groupId(gi);
       const own = groups[gi][1];      // and its hand-made set shown, if the one shown isn't of it
       if (b.climbFocus != null && own.length && !own.some(x => x.id === b.sid)) chooseSet(own[0].id);
@@ -6743,11 +6747,11 @@ function drawLines(){
   const cf = betaState?.mid === st.mid ? betaState.climbFocus : null, only = cf != null ? cf : st.pick;
   for (const line of st.lines) {
     if (line.p.length < 2) continue;
-    const faint = only != null && only !== line.climb;
+    const faint = only != null ? only !== line.climb : !!line.hidden;     // one hidden from visitors: an editor's alone to see
     const doubt = lineDoubt(line, st.fails);
     const ribbon = new THREE.Mesh(lineRibbon(line, width, unit * LINE_RAISE), lineMaterial(faint, doubt || LINE_COLOR));
     ribbon.renderOrder = 2; ribbon.userData.beta = true; g.add(ribbon);
-    const label = lineLabel(named(line) + (doubt ? ` · ${Math.round(line.astray * 100)}% of holds off it` : ''), faint);
+    const label = lineLabel(named(line) + (doubt ? ` · ${Math.round(line.astray * 100)}% of holds off it` : '') + (line.hidden ? ' · hidden' : ''), faint);
     Object.assign(label.userData, { climb: line.climb, at: new THREE.Vector3(...line.p[line.at]), normal: new THREE.Vector3(...line.n[line.at]) });
     label.position.copy(label.userData.at); label.renderOrder = 5; g.add(label); st.labels.push(label);
     const probe = lineProbe(label);
@@ -6805,6 +6809,7 @@ function startLines(id){
     const same = JSON.stringify(r.lines) === JSON.stringify(st.lines);
     Object.assign(st, { lines: r.lines || [], of: r.of || [], climbs: r.climbs || 0, fails: r.astray_fails });
     if (!same || !st.group) drawLines();
+    if (!same && betaState?.mid === id) renderBetaVids();      // its climbs' rows say whether each has a line
     if (r.pending && ++st.tries <= 5) st.timer = setTimeout(st.ask, LINE_RETRY_MS);
   };
   st.ask();
@@ -6836,6 +6841,27 @@ function drawFrom(climb){      // the points to start from: as it was drawn; els
   const from = was || (line ? line.p.filter((_, i) => i % 5 === 0 || i === line.p.length - 1) : []);
   return from.map(p => new THREE.Vector3(...p));
 }
+// An editor hides a climb's line from visitors, or shows it again: from its climb's row in the beta list, or the box a
+// line's drawn in
+const hasLine = climb => !!lineState && (lineState.lines.some(l => l.climb === climb) || lineState.of.some(c => c.climb === climb && (c.drawn || c.hidden)));
+const lineHidden = climb => !!lineState?.of.find(c => c.climb === climb)?.hidden;
+const hideLineTitle = climb => lineHidden(climb) ? 'Show its line to visitors again' : 'Hide its line from visitors: its holds and videos stay';
+function lineButtons(climb){
+  if (!editor || lineState?.mid !== betaState?.mid || !lineState?.of.some(c => c.climb === climb)) return '';
+  return `<span class="grow"></span><button class="sm sec ldraw" title="${hasLine(climb) ? 'Draw its line again by hand' : 'Draw its line by hand'}">✎ line</button>`
+    + (hasLine(climb) ? `<button class="sm sec lhide" title="${hideLineTitle(climb)}">${lineHidden(climb) ? 'Show' : 'Hide'} line</button>` : '');
+}
+async function hideLine(climb){
+  const st = lineState, hidden = !lineHidden(climb);
+  try {
+    const r = await api(`/api/meshes/${st.mid}/lines/${climb}`, { method: 'POST', json: { hidden } });
+    if (lineState !== st) return;
+    Object.assign(st, { lines: r.lines || [], of: r.of || [], climbs: r.climbs || 0, fails: r.astray_fails });
+    drawLines(); renderBetaVids(); renderLineDraw();
+    toast(hidden ? 'Its line is hidden from visitors' : 'Visitors see its line again', 3000);
+    if (r.pending) refreshLines();
+  } catch (e) { toast(e.message, 6000); }
+}
 function renderLineDraw(){
   const d = lineDraw, st = lineState, el = $('#vlinedraw');
   if (!d || !st) return;
@@ -6849,14 +6875,15 @@ function renderLineDraw(){
     }
   }
   node.add(g);
-  const has = st.of.find(c => c.climb === d.climb)?.drawn;
+  const one = st.of.find(c => c.climb === d.climb), has = one?.drawn;
   el.hidden = false;
   el.innerHTML = `<b>Draw a climb's line</b>
     <select aria-label="The climb">${st.of.map(c => `<option value="${esc(c.climb)}" ${c.climb === d.climb ? 'selected' : ''}>${esc(named(c))}${c.drawn ? ' · drawn' : st.lines.some(l => l.climb === c.climb) ? ' · from its videos' : ' · no line'}</option>`).join('')}</select>
-    <div class="meta">Click the rock along the climb, from its start to its top: ${d.pts.length} point${d.pts.length === 1 ? '' : 's'}. The line is laid on the rock between them.</div>
+    ${one?.hidden ? '<div class="meta warn">Hidden from visitors</div>' : ''}<div class="meta">Click the rock along the climb, from its start to its top: ${d.pts.length} point${d.pts.length === 1 ? '' : 's'}. The line is laid on the rock between them.</div>
     <div class="row"><button class="sm sec undo"${d.pts.length ? '' : ' disabled'}>Undo</button><button class="sm sec clear"${d.pts.length ? '' : ' disabled'}>Clear</button>
       <button class="sm save"${d.pts.length > 1 ? '' : ' disabled'}>Save</button>${has ? '<button class="sm sec gone" title="Forget the line drawn: the one its videos give, if any, is its line again">Remove drawn</button>' : ''}
-      <button class="sm sec close">Close</button></div>`;
+      ${hasLine(d.climb) ? `<button class="sm sec lhide" title="${hideLineTitle(d.climb)}">${one?.hidden ? 'Show' : 'Hide'} line</button>` : ''}<button class="sm sec close">Close</button></div>`;
+  el.querySelector('.lhide')?.addEventListener('click', () => hideLine(d.climb));
   el.querySelector('select').onchange = ev => { d.climb = ev.target.value; d.pts = drawFrom(d.climb); renderLineDraw(); };
   el.querySelector('.undo').onclick = () => { d.pts.pop(); renderLineDraw(); };
   el.querySelector('.clear').onclick = () => { d.pts = []; renderLineDraw(); };
@@ -6874,16 +6901,16 @@ function renderLineDraw(){
   if (has) el.querySelector('.gone').onclick = () => send('DELETE');
   woke();
 }
-$('#vldraw').onclick = () => {
+$('#vldraw').onclick = () => lineDraw ? stopLineDraw() : openLineDraw();
+function openLineDraw(which){
   const st = lineState;
-  if (lineDraw) return stopLineDraw();
   if (!editor || !st?.of?.length || st.mid !== shownMesh || !current) return;
   if (betaState?.marking) setMarking(false);
-  const climb = (st.pick && st.of.some(c => c.climb === st.pick) ? st.pick : null) || (viewedClimb && st.of.some(c => c.climb === viewedClimb) ? viewedClimb : null)
+  const climb = st.of.find(c => c.climb === which)?.climb || (st.pick && st.of.some(c => c.climb === st.pick) ? st.pick : null) || (viewedClimb && st.of.some(c => c.climb === viewedClimb) ? viewedClimb : null)
     || (st.of.find(c => !c.drawn && !st.lines.some(l => l.climb === c.climb)) || st.of[0]).climb;      // the one picked out; else the first with no line
   lineDraw = { climb, pts: drawFrom(climb), group: null };
   showLinesButton(); renderBetaVids(); renderLineDraw();
-};
+}
 renderer.domElement.addEventListener('click', ev => {     // a point of the line being drawn, where the rock was clicked
   if (!lineDraw || !current || ev.detail > 1 || !pressedAt || Math.hypot(ev.clientX - pressedAt[0], ev.clientY - pressedAt[1]) > 5) return;
   const hit = surfaceUnder(ev, false, [current]);

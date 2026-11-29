@@ -3117,6 +3117,7 @@ def mesh_lines(mid: str, editor: bool = True) -> dict:
     """A mesh's climbs' lines, for the viewer: {lines: [{climb, name, grade, p, n, at, videos, agree, astray, drawn}],
     of, climbs, pending, astray_fails}, in the order of its climbs' names; of is every climb the mesh is of ([{climb,
     name, grade, drawn: the points of its line drawn by hand, if it has one}], for drawing one), and climbs how many.
+    A climb's line an editor hid (hide_line()) is marked hidden, there and in of, and isn't given to anyone else.
     astray_fails is the share of a line's videos' holds off it (its astray) at which it's in doubt (betalines.ASTRAY):
     editors see such lines in red, and to anyone else (not editor) they aren't given at all. pending: those kept aren't
     of its beta, its climbs' videos and the lines drawn on it as they are now (or none are kept yet), so they're being
@@ -3125,7 +3126,10 @@ def mesh_lines(mid: str, editor: bool = True) -> dict:
     record, drawn = _beta_record(d), betalines.load_drawn(d)
     of = lines_of(mid, record)
     rows = {r["id"]: r for r in q(f"SELECT id, name, grade FROM climbs WHERE id IN ({','.join('?' * len(of)) or 'NULL'})", *of)}
-    every = [{"climb": cid, "name": rows[cid]["name"], "grade": rows[cid]["grade"], "drawn": (drawn.get(cid) or {}).get("p")} for cid in of if cid in rows]
+    hidden = hidden_lines(mid)
+    every = [{"climb": cid, "name": rows[cid]["name"], "grade": rows[cid]["grade"],
+              "drawn": (drawn.get(cid) or {}).get("p") if editor or cid not in hidden else None,
+              **({"hidden": True} if editor and cid in hidden else {})} for cid in of if cid in rows]
     if not record.get("videos") and not drawn:
         return {"lines": [], "of": every, "climbs": len(of), "pending": False, "astray_fails": betalines.ASTRAY}
     had = betalines.load(d) or {}
@@ -3133,7 +3137,8 @@ def mesh_lines(mid: str, editor: bool = True) -> dict:
     if pending:
         want_lines(mid)
     kept = had.get("lines") or {}
-    shown = {cid: one for cid, one in kept.items() if editor or one.get("drawn") or (one.get("astray") or 0) < betalines.ASTRAY}
+    shown = {cid: {**one, "hidden": True} if cid in hidden else one for cid, one in kept.items()
+             if editor or cid not in hidden and (one.get("drawn") or (one.get("astray") or 0) < betalines.ASTRAY)}
     return {"lines": [{"climb": cid, "name": rows[cid]["name"], "grade": rows[cid]["grade"], **shown[cid]} for cid in of if cid in shown and cid in rows],
             "of": every, "climbs": len(of), "pending": pending, "astray_fails": betalines.ASTRAY}
 
@@ -3148,6 +3153,38 @@ def draw_line(mid: str, climb: str, points, by: str | None) -> dict:
     if climb not in climb_names(mid):
         raise ValueError("this mesh isn't of that climb")
     betalines.draw(MESHES / mid, climb, points, by)
+    return mesh_lines(mid)
+
+
+LINES_HIDDEN_FILE = "lines_hidden.json"     # in a mesh's folder: the ids of the climbs whose lines editors hid
+_lines_hidden_lock = threading.Lock()
+
+
+def hidden_lines(mid: str) -> set[str]:
+    """The climbs whose lines an editor hid on a mesh."""
+    try:
+        got = json.loads((MESHES / mid / LINES_HIDDEN_FILE).read_text())
+        return set(got) if isinstance(got, list) else set()
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
+def hide_line(mid: str, climb: str, hidden: bool) -> dict:
+    """Hide a climb's line on a mesh from visitors, or show it again. Holds are judged by it either way. Returns
+    mesh_lines().
+
+    Raises:
+        ValueError: the mesh isn't of that climb.
+    """
+    if climb not in climb_names(mid):
+        raise ValueError("this mesh isn't of that climb")
+    with _lines_hidden_lock:
+        have = hidden_lines(mid)
+        (have.add if hidden else have.discard)(climb)
+        path = MESHES / mid / LINES_HIDDEN_FILE
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(sorted(have)))
+        tmp.replace(path)
     return mesh_lines(mid)
 
 
@@ -14328,6 +14365,15 @@ def changing_row(who: dict | None, table: str, rid: str, fields: tuple, fn) -> N
     return out
 
 
+def changing_line_hidden(who: dict | None, mid: str, climb: str, what: str, hidden: bool) -> dict:
+    """Hide a climb's line on a mesh, or show it (hide_line()), noting who did and whether it was hidden, to put back."""
+    before = climb in hidden_lines(mid)
+    out = hide_line(mid, climb, hidden)
+    if before != hidden:
+        record_change(who, "line", mid, climb, f"{what}: {climb_name_of(climb)}", before={"hidden": before}, after={"hidden": hidden})
+    return out
+
+
 def changing_video(who: dict | None, mid: str, tag: str, what: str, fn):
     """Change a video's beta as found by fn() (beta.edit_video()), noting who did and its edits before, to put back."""
     before = beta_mod.load_edits(MESHES / mid).get(tag)
@@ -14382,6 +14428,8 @@ def revert_change(cid: int, who: dict = REVERTER) -> dict:
         changing_sets(who, mid, what, lambda: put_set_back(mid, row["target"], before["set"]))
     elif row["kind"] == "beta-video":
         changing_video(who, mid, row["target"], what, lambda: beta_mod.put_edit(MESHES / mid, row["target"], before["edit"]))
+    elif row["kind"] == "line" and "hidden" in before:
+        changing_line_hidden(who, mid, row["target"], what, before["hidden"])
     elif row["kind"] == "line":
         changing_line(who, mid, row["target"], what, lambda: (betalines.put_drawn(MESHES / mid, row["target"], before["line"]), mesh_lines(mid)))
     elif row["kind"] in ("climb", "mesh"):
@@ -16731,11 +16779,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"id": mid, "name": name, "filename": main, "skipped": skipped}, 201)
 
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/lines/([0-9a-f]+)", p)
-            if m:   # a climb's line drawn by hand: {points: [[x, y, z]]}, on the mesh from its start to its top
+            if m:   # a climb's line drawn by hand: {points: [[x, y, z]]}, on the mesh from its start to its top; or {hidden}
                 if not (MESHES / m[1]).is_dir():
                     return self.send_json({"error": "not found"}, 404)
                 try:
-                    points, who = self.read_json().get("points"), self.who() or OWNER
+                    body, who = self.read_json(), self.who() or OWNER
+                    if "hidden" in body:
+                        return self.send_json(changing_line_hidden(who, m[1], m[2], "line hidden" if body["hidden"] else "line shown again",
+                                                                   bool(body["hidden"])))
+                    points = body.get("points")
                     return self.send_json(changing_line(who, m[1], m[2], "line drawn by hand",
                                                         lambda: draw_line(m[1], m[2], points, who_name(who))))
                 except ValueError as e:
