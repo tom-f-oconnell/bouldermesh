@@ -10280,11 +10280,11 @@ def revive_all() -> int:
 # has until what's found now replaces it (beta_mod.find()'s again). Most of the videos are in the backup: they're asked
 # back a few meshes at a time, only as the disk the cache is on has room above its floor, and go back there by the
 # usual offloading once looked at (offload_step()'s cache_over), so it takes as many nights as the room is small.
-AGAIN_MESHES = 6            # meshes waiting for videos from the backup to look at again, at once
+AGAIN_MESHES = 12           # meshes waiting for videos from the backup to look at again, at once
 AGAIN_KEEP_FREE = 3 * 2**30     # kept free above the disk's floor when videos are asked back for it
 AGAIN_GUESS = 60 * 2**20    # a video's size, where the backup's list of its archive doesn't say
 AGAIN_EVERY = 120           # seconds between looks at what to queue and ask for next
-AGAIN_LOOK = 25             # meshes looked at for queueing, each time
+AGAIN_LOOK = 25             # meshes queued, at most, each time
 _again: dict = {"todo": None, "videos": {}, "at": 0.0, "total": 0}     # todo: mesh ids still to queue, in order (again_scan());
 # videos: their videos' ids, by mesh, which stay here meanwhile (videos_done()); total: how many videos there were at the start
 
@@ -10385,8 +10385,9 @@ def queue_again(mid: str) -> int | None:
 
 def beta_again_step() -> dict:
     """Carry on looking at videos again (beta.again): ask the backup, as there's room, for the videos that meshes queued
-    for it wait for; and queue more meshes, any whose videos are all here, and those that need some from the backup
-    while fewer than AGAIN_MESHES wait for theirs. Returns {asked, queued}: videos asked back, and queued."""
+    for it wait for; and queue more meshes (AGAIN_LOOK at most each time), any whose videos are all here, and those that
+    need some from the backup while fewer than AGAIN_MESHES wait for theirs. On a thread of its own (again_worker()):
+    the beta workers are in their jobs for minutes at a time. Returns {asked, queued}: videos asked back, and queued."""
     did = {"asked": 0, "queued": 0}
     if _again["todo"] is None or not settings().get("beta.again") or _draining or _stopping or time.time() - _again["at"] < AGAIN_EVERY:
         return did
@@ -10412,13 +10413,17 @@ def beta_again_step() -> dict:
                 offload_mod.want(DATA, q, [where["path"]])
             room -= where["bytes"]
             did["asked"] += 1
-    later = []
-    for mid in _again["todo"][:AGAIN_LOOK]:
-        rec = beta_mod.load(MESHES / mid) or {}
-        away = any(beta_mod.old_look(v) and not youtube_mod.cached(v.get("url")) for v in rec.get("videos") or [])
-        if away and waiting >= AGAIN_MESHES:
+    # every mesh still to queue is gone through, in order, by what's in the cache's folder now (read once): one whose
+    # videos are all here never waits behind those that wait for theirs
+    cache = youtube_mod.VIDEO_CACHE
+    here = {f.name.split(".")[0] for f in cache.iterdir() if f.suffix != ".json" and not f.name.endswith(".part")} if cache.is_dir() else set()
+    later, tried = [], 0
+    for mid in _again["todo"]:
+        away = bool(_again["videos"].get(mid, set()) - here)
+        if tried >= AGAIN_LOOK or (away and waiting >= AGAIN_MESHES):
             later.append(mid)
             continue
+        tried += 1
         n = queue_again(mid)
         if n is None:
             later.append(mid)
@@ -10426,11 +10431,21 @@ def beta_again_step() -> dict:
         _again["videos"].pop(mid, None)
         waiting += bool(n and away)
         did["queued"] += n
-    _again["todo"] = later + _again["todo"][AGAIN_LOOK:]
+    _again["todo"] = later
     if did["asked"] or did["queued"]:
         log_server(f"beta: looking again: {plural(did['queued'], 'video')} queued, {plural(did['asked'], 'video')} asked back from the backup; "
                    f"{plural(len(_again['todo']), 'mesh', 'meshes')} still to queue")
     return did
+
+
+def again_worker() -> None:
+    """A thread: beta_again_step(), every half minute (it does nothing more often than AGAIN_EVERY)."""
+    while True:
+        time.sleep(30)
+        try:
+            beta_again_step()
+        except Exception as e:  # noqa: BLE001 - next time
+            print(f"error: looking at videos again: {type(e).__name__}: {e}", flush=True)
 
 
 def again_state() -> dict:
@@ -10532,6 +10547,8 @@ def beta_worker(slot: int = 0) -> None:
     with _beta_lock:
         _beta_controls.append(control)
     use_control(control)
+    if slot == 0:
+        threading.Thread(target=again_worker, daemon=True, name="beta-again").start()
     while True:
         wake.wait(timeout=60)
         wake.clear()
@@ -10542,10 +10559,6 @@ def beta_worker(slot: int = 0) -> None:
                 _beta_spawn()
             except Exception as e:  # never let the thread die
                 print(f"scale requeue error: {e!r}", flush=True)
-            try:
-                beta_again_step()
-            except Exception as e:  # noqa: BLE001 - next time
-                print(f"error: looking at videos again: {type(e).__name__}: {e}", flush=True)
         while not _stopping and not _draining and slot < beta_slots():
             mid = _beta_take()
             if not mid:

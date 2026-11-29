@@ -529,9 +529,13 @@ through a video's first 5 minutes. They're queued behind every mesh that has no 
 first: videos nobody was found climbing in, or that were cut short; then those with goes and no send; then the
 rest. Each video keeps the beta it has until what's found now replaces it, and for good if its video can't be had
 or looking at it again fails. Most of the videos are in the backup. They're asked back a few meshes at a time,
-only while the disk they're kept on has room above its floor, and go back to the backup once looked at (the
-videos nothing needs are offloaded when that disk has under twice its floor free). So how long it takes is set by
-that room: on the public server about 12 GB a night, of some 41 GB. The admin page says how many are left.
+only while the disk they're kept on has room above its floor and the data stays under the share of its cap that
+starts offloading, and go back to the backup once looked at: the videos nothing needs are offloaded past
+`VIDEO_CACHE_GB` (10 on the public server), and, where they're on another disk than the data's own, while that
+disk has under twice its floor free. So how long it takes is set by that room, which comes back once a night. With
+the cache on the public server's system disk it was about 12 GB a night, of some 41 GB;
+`deploy/cache-to-volume.sh` moves the cache back onto the Volume, where it's what the cap's offloading % leaves
+(24 GB on Nov 29, more if *Room for data*'s % is raised). The admin page says how many videos are left.
 
 To see where finding beta goes wrong, an editor has a *Debug* button on each video in the list over the view. It
 plays the video with what was found drawn over it: the climber the pose model saw (dashed where it wasn't sure), each
@@ -1058,7 +1062,8 @@ videos have a cap of their own within it, `VIDEO_CACHE_GB`. With notifications o
 0.5% of the cap is left (about 5 climbs' and boulders' worth at 60 GB), and when the cap is reached, each once until
 there's room again; *Room for data* changes the %, or sets a number of GB instead, and says how many climbs' worth both
 are. Part of the data can sit on another disk: `deploy/cache-to-system-disk.sh` moves `data/cache` onto the
-public server's system disk (mounted back at the same path), and the cap counts it as before; with less than
+public server's system disk (mounted back at the same path; `deploy/cache-to-volume.sh` moves it back, once the
+Volume has the room), and the cap counts it as before; with less than
 `OTHER_DISK_FLOOR_GB` (15) free on that disk, volunteers and areas wait, as at the cap. Above 70% of the cap, what the backup holds and nothing uses is offloaded to it ("Offloading to the backup", below).
 ship.sh deletes the server's images no container uses before sending a new one, so that each ship leaves only the build
 before.

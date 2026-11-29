@@ -160,6 +160,23 @@ server.run_beta(M2)
 rec = beta.load(d2)
 assert rec["status"] == "done" and "again" not in rec and "failed" in rec["note"] and len(rec["videos"][1]["holds"]) == 4, rec
 assert server.again_scan() == 1 and server._again["todo"] == [M2], "tried again after the next start"
+# a mesh whose videos are all here never waits behind those waiting for theirs from the backup: with as many waiting
+# as may (AGAIN_MESHES), one that needs the backup stays to be queued, and the one after it, all here, is queued
+M4, M5 = "d" * 12, "e" * 12
+placed.update({M4: [B], M5: [A]})
+d4, d5 = mesh(M4, [old(B)], 50.0), mesh(M5, [old(A, 2)], 40.0)
+server.q("INSERT INTO offloads(path, kind, ref, bytes, marked, done) VALUES(?,?,?,?,?,?)", f"cache/videos/{'b' * 11}.mp4", "videos", "b" * 11, 5000, 1.0, 2.0, write=True)
+beta.save(d2, {"status": "done", "videos": [new(E)]})
+assert server.again_scan() == 2 and server._again["todo"] == [M4, M5]
+most, server.AGAIN_MESHES = server.AGAIN_MESHES, 0
+server._again["at"] = 0.0
+assert server.beta_again_step() == {"asked": 0, "queued": 1} and server._again["todo"] == [M4] and beta.load(d5)["again"] == [A]
+server.AGAIN_MESHES = most
+server._again["at"] = 0.0
+assert server.beta_again_step() == {"asked": 0, "queued": 1} and beta.load(d4)["waiting_videos"] == [B] and server._again["todo"] == []
+beta.save(d4, {"status": "done", "videos": [new(B)]}); beta.save(d5, {"status": "done", "videos": [new(A)]})
+beta.save(d2, {"status": "done", "videos": [new(E), old(A, 4)]})
+assert server.again_scan() == 1 and server._again["todo"] == [M2]
 # off: nothing is queued
 assert server.settings().get("beta.again") is True, "on unless the admin page says otherwise"
 server.settings().update({"beta.again": False})

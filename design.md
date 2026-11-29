@@ -2111,16 +2111,20 @@ admin page's *Look again* is off.
 - *Videos from the backup.* 157 were in the cache on Nov 28; the rest are offloaded or in the backup's
   archive (41 GB). They're asked back only while the disk the cache is on would keep its floor and 3 GB
   free, and the data stays under the share of its cap that starts offloading (`again_room()`), for at
-  most six meshes waiting at once. Volunteers are never asked for one.
-- *Room made again.* Nothing used to send videos away while that disk filled: it's another disk than the
-  data's own on the public server, with 31 GB free against a 50 GB video cap it can't hold. Now the
-  videos nothing needs are offloaded while it has under twice its floor free (`cache_over()`), which also
-  stops a harvest's videos filling it to the floor, where fetching stops. A video to be looked at again
-  isn't one nothing needs until it has been.
+  most twelve meshes waiting at once. Volunteers are never asked for one. A mesh whose videos are all here never
+  waits behind those: every mesh still to queue is gone through each time, on a thread of its own, as the beta
+  workers are in their jobs for minutes at a time.
+- *Room made again.* Videos nothing needs were sent away only past `VIDEO_CACHE_GB` (10 on the public
+  server) or the cap's %, whatever room their own disk had: on the public server that was the system disk,
+  with 31 GB free and a 15 GB floor at which fetching stops. Now they also go while that disk has under
+  twice its floor free (`cache_over()`), where it's another disk than the data's own. A video to be looked
+  at again isn't one nothing needs until it has been.
 - *How long.* Offloaded files are deleted after the backup's nightly copy confirms them, so room comes
-  back once a night: about 12 GB a night on the public server, so three or four nights for the 41 GB. The
-  machines aren't what limits it: Gerty did 360 frames a minute over Nov 19 to 29, disco 293 and atlas 222,
-  which would be 7 to 17 hours for all of it.
+  back once a night. With the cache on the system disk that was about 12 GB a night, so three or four
+  nights for the 41 GB. `deploy/cache-to-volume.sh` moves the cache back onto the Volume (106 GB free on
+  Nov 29): then it's what the data has under 70% of its cap, 24 GB that day, and all of it at once if
+  *Room for data*'s % is raised to about 80. The machines aren't what limits it: Gerty did 360 frames a
+  minute over Nov 19 to 29, disco 293 and atlas 222, which would be 7 to 17 hours for all of it.
 
 **Where the send is in a long video** (looked at by eye, Nov 29: a frame every 3 to 12 s of ten videos of 300 s
 or more from the cache, most of them films of hard climbs).
