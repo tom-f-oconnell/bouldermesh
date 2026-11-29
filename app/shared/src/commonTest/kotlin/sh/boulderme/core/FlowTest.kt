@@ -102,6 +102,19 @@ class FlowTest {
         assertTrue(near(at(small.model, 0), Vec3(1.5, 2.5, 0.0), 1e-6) && near(at(small.model, 1), wrong, 1e-6) && near(at(small.model, 2), a, 1e-6))
         assertTrue(out.guide != null && out.solid, "drawn on the small model")
         assertTrue(flow.frame(pose, true, 0.0, 0.004, 0.3, 90).seen === small, "made once for each view")
+        // a line from each matched feature to its point on the small model, only while the model is near the features
+        // in the picture (here it's a metre in front of the phone, a good way off them), or whatever, if set to
+        assertEquals(3, small.pairs)
+        flow.seenLinesWithin = 0.05
+        assertNull(flow.frame(pose, true, 0.0, 0.004, 0.31, 90).lines, "the small model is nowhere near the rock in the picture")
+        flow.seenLinesWithin = 99.0
+        out = flow.frame(pose, true, 0.0, 0.004, 0.32, 90)
+        val joined = assertNotNull(out.lines)
+        assertEquals(listOf(CaptureFlow.SEEN_MATCHED, CaptureFlow.SEEN_AGREE, CaptureFlow.SEEN_AGREE), joined.kind.map { it.toInt() })
+        assertTrue(near(at(joined.ends, 2), at(small.live, 2), 1e-6) && near(at(joined.ends, 3), out.guide!!.apply(a), 1e-4), "from the feature to its point as the model has it")
+        flow.seenLinesWithin = 0.0
+        assertNull(flow.frame(pose, true, 0.0, 0.004, 0.33, 90).lines, "never, if set so")
+        flow.seenLinesWithin = 0.05
 
         // lined up by that view: over the rock, each feature is drawn as far off as its point of the mesh, so the two
         // meet where the fit is right; the mesh's points matched to nothing are left out
@@ -114,6 +127,9 @@ class FlowTest {
         assertTrue(near(at(over.live, 2), fit.apply(at(over.model, 1)), 1e-3) && near(at(over.live, 3), fit.apply(at(over.model, 2)), 1e-3), "a feature on its point")
         assertTrue(!near(at(over.live, 1), fit.apply(at(over.model, 0)), 0.3), "but for the match that's wrong")
         assertTrue(out.ui.locate!!.let { it.linedUp && it.placedViews == 1 && it.allText() == "1 of 1 view placed: lined up" }, out.ui.locate!!.allText())
+        // and the lines are drawn, as the mesh is on its features: nothing long but the wrong match's
+        val stubs = assertNotNull(out.lines)
+        assertTrue(near(at(stubs.ends, 2), at(stubs.ends, 3), 1e-3) && near(at(stubs.ends, 4), at(stubs.ends, 5), 1e-3) && !near(at(stubs.ends, 0), at(stubs.ends, 1), 0.3))
 
         // Start again: views from before are forgotten, and answers about them come to nothing
         flow.restartAlign()

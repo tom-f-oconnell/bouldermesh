@@ -743,6 +743,9 @@ fun scanQr(a: MainActivity, done: (String?, String?) -> Unit) {
 }
 
 
+/** What "Lines between matches" goes through (Store.locateLines): never, shares of the picture's shorter side, and always. */
+private val LINES_WITHIN = listOf(0f, 0.05f, 0.1f, 0.2f, 0.4f, 99f)
+
 /**
  * The site owner's tools, at the top of Settings: lining up one of the meshes kept here by the phone alone or the server
  * alone (a capture kept nowhere: Leave ends it), and a look at how a gym climb's holds are found, in a photo (HoldLab).
@@ -768,6 +771,13 @@ private fun DebugTools(a: MainActivity, go: (Screen) -> Unit) {
     TextButton(onClick = { features = !features; a.store.locateFeatures = features }) { Text(if (features) "Features drawn while lining up: on" else "Features drawn while lining up: off") }
     Text("In these tests and in captures on a mesh alike, until photos start: the last view's features over the camera's picture (dots) and the mesh's " +
         "points on the mesh (rings), each faint if matched to nothing, green if its match agrees with others on where the camera was, with the counts at the top.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    var lines by remember { mutableStateOf(a.store.locateLines) }
+    TextButton(enabled = features, onClick = { lines = LINES_WITHIN[(LINES_WITHIN.indexOfFirst { it >= lines - 1e-4f }.coerceAtLeast(0) + 1) % LINES_WITHIN.size]; a.store.locateLines = lines }) {
+        Text("Lines between matches: " + if (lines <= 0f) "never" else if (lines >= LINES_WITHIN.last()) "always" else "when within ${(lines * 100).toInt()}% of the picture")
+    }
+    Text("A line from each matched feature to its point of the mesh, while the mesh as drawn (the small model, moved and turned over the rock; or the mesh once " +
+        "lined up) is that near the features: the middle one of the green matches no further from its point than that share of the picture's shorter side.",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     val tests = remember { a.store.lineupTests() }
     for (d in tests.take(10)) Row(verticalAlignment = Alignment.CenterVertically) {

@@ -162,7 +162,7 @@ private fun LocateLines(l: LocateUi) {
     Text(androidx.compose.ui.text.buildAnnotatedString {
         fun word(text: String, c: Color) { pushStyle(androidx.compose.ui.text.SpanStyle(color = c)); append(text); pop() }
         word("● this view's features", rgb(FeatureRenderer.LIVE[1])); append("  "); word("○ the mesh's points", rgb(FeatureRenderer.MODEL[1])); append("  ")
-        word("green", rgb(FeatureRenderer.LIVE[2])); append(": matched, and agreeing on where the camera is · small and faint: matched to nothing")
+        word("green", rgb(FeatureRenderer.LIVE[2])); append(": matched, and agreeing on where the camera is · small and faint: matched to nothing · lines: a match's feature to its point, while the mesh is near them")
     }, color = Color.White.copy(alpha = 0.85f), style = small)
 }
 

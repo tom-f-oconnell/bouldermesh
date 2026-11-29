@@ -7,8 +7,10 @@ import com.google.ar.core.Frame
 import sh.boulderme.core.CaptureFlow
 import sh.boulderme.core.Coverage
 import sh.boulderme.core.GuideMesh
+import sh.boulderme.core.LocateSeen
 import sh.boulderme.core.Marker
 import sh.boulderme.core.SeenDraw
+import sh.boulderme.core.SeenLines
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -184,7 +186,8 @@ class MarkerRenderer {
  * The owner's view of lining up (SeenDraw): the last view's features as dots over the camera's picture, and the mesh's
  * points as rings wherever the mesh is drawn (bigger than the dots: lined up, a feature's dot sits inside its point's
  * ring). Each is small and faint if matched to nothing, its side's colour if matched (the view's magenta, the mesh's
- * cyan), and green if its match agrees with others on where the camera was.
+ * cyan), and green if its match agrees with others on where the camera was. While the mesh is drawn near the features
+ * (SeenLines), a line joins each matched feature to its point: green if it agrees, else from magenta to cyan.
  *
  * @param density pixels a dp, for the dots' sizes.
  */
@@ -197,6 +200,14 @@ class FeatureRenderer(private val density: Float) {
             "if (u_Ring > 0.5) { if (d < 0.5) discard; gl_FragColor = d < 0.64 ? vec4(0.0, 0.0, 0.0, v_Col.a * 0.8) : v_Col; } " +
             "else gl_FragColor = d > 0.7 ? vec4(0.0, 0.0, 0.0, v_Col.a * 0.8) : v_Col; }",
     )
+
+    private val lineProg = program(
+        "uniform mat4 u_View; uniform mat4 u_Proj; attribute vec3 a_Pos; attribute vec4 a_Col; varying vec4 v_Col; " +
+            "void main() { gl_Position = u_Proj * (u_View * vec4(a_Pos, 1.0)); v_Col = a_Col; }",
+        "precision mediump float; varying vec4 v_Col; void main() { gl_FragColor = v_Col; }",
+    )
+    private val linePos = floats(LocateSeen.MATCHED * 6)
+    private val lineCol = floats(LocateSeen.MATCHED * 8)
 
     private class Points(val n: Int, val pos: FloatBuffer, val col: FloatBuffer, val size: FloatBuffer)
     private var live: Points? = null
@@ -214,15 +225,17 @@ class FeatureRenderer(private val density: Float) {
     /**
      * @param view the camera's view matrix; modelView it times the mesh's fit (FlowOut.guide), or null where no mesh is drawn.
      * @param solid the mesh is drawn as a thing of its own (the small model): its points on its far side are hidden by it.
+     * @param lines the lines between matches to draw now, under the dots and rings, if any.
      */
-    fun draw(seen: SeenDraw, view: FloatArray, modelView: FloatArray?, proj: FloatArray, solid: Boolean) {
+    fun draw(seen: SeenDraw, view: FloatArray, modelView: FloatArray?, proj: FloatArray, solid: Boolean, lines: SeenLines? = null) {
         if (seen.version != version) {
             live = points(seen.live, seen.liveKind, LIVE, LIVE_DP); model = points(seen.model, seen.modelKind, MODEL, MODEL_DP)
             version = seen.version
         }
-        GLES20.glUseProgram(prog)
         GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
         GLES20.glDepthMask(false)
+        if (lines != null) drawLines(lines, view, proj)
+        GLES20.glUseProgram(prog)
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(prog, "u_Proj"), 1, false, proj, 0)
         val pos = GLES20.glGetAttribLocation(prog, "a_Pos"); val col = GLES20.glGetAttribLocation(prog, "a_Col"); val size = GLES20.glGetAttribLocation(prog, "a_Size")
         GLES20.glEnableVertexAttribArray(pos); GLES20.glEnableVertexAttribArray(col); GLES20.glEnableVertexAttribArray(size)
@@ -246,8 +259,32 @@ class FeatureRenderer(private val density: Float) {
         GLES20.glDepthMask(true); GLES20.glDisable(GLES20.GL_BLEND); GLES20.glEnable(GLES20.GL_DEPTH_TEST)
     }
 
+    private fun drawLines(lines: SeenLines, view: FloatArray, proj: FloatArray) {
+        val n = minOf(lines.kind.size, LocateSeen.MATCHED)
+        if (n == 0) return
+        linePos.position(0); linePos.put(lines.ends, 0, n * 6); linePos.position(0)
+        lineCol.position(0)
+        for (i in 0 until n) if (lines.kind[i].toInt() == CaptureFlow.SEEN_AGREE) { lineCol.put(LINE_AGREE); lineCol.put(LINE_AGREE) } else { lineCol.put(LINE_LIVE); lineCol.put(LINE_MODEL) }
+        lineCol.position(0)
+        GLES20.glUseProgram(lineProg)
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+        GLES20.glLineWidth(1.5f * density)
+        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(lineProg, "u_View"), 1, false, view, 0)
+        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(lineProg, "u_Proj"), 1, false, proj, 0)
+        val pos = GLES20.glGetAttribLocation(lineProg, "a_Pos"); val col = GLES20.glGetAttribLocation(lineProg, "a_Col")
+        GLES20.glEnableVertexAttribArray(pos); GLES20.glEnableVertexAttribArray(col)
+        GLES20.glVertexAttribPointer(pos, 3, GLES20.GL_FLOAT, false, 0, linePos); GLES20.glVertexAttribPointer(col, 4, GLES20.GL_FLOAT, false, 0, lineCol)
+        GLES20.glDrawArrays(GLES20.GL_LINES, 0, n * 2)
+        GLES20.glDisableVertexAttribArray(pos); GLES20.glDisableVertexAttribArray(col)
+        GLES20.glLineWidth(1f)
+    }
+
     companion object {
         const val NEARER = 0.95f
+        // a line between a match's feature and its point: green all along if it agrees, else its feature's end magenta and its point's cyan
+        val LINE_AGREE = floatArrayOf(0.25f, 0.9f, 0.4f, 0.9f)
+        val LINE_LIVE = floatArrayOf(1f, 0.3f, 0.9f, 0.7f)
+        val LINE_MODEL = floatArrayOf(0.25f, 0.85f, 1f, 0.7f)
         // by CaptureFlow.SEEN_REST, SEEN_MATCHED, SEEN_AGREE: RGBA, and how many dp across
         val LIVE = arrayOf(floatArrayOf(1f, 0.3f, 0.9f, 0.55f), floatArrayOf(1f, 0.3f, 0.9f, 1f), floatArrayOf(0.25f, 0.9f, 0.4f, 1f))
         val MODEL = arrayOf(floatArrayOf(0.25f, 0.85f, 1f, 0.6f), floatArrayOf(0.25f, 0.85f, 1f, 1f), floatArrayOf(0.25f, 0.9f, 0.4f, 1f))

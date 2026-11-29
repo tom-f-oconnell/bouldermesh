@@ -97,7 +97,8 @@ class ArController(
     }
     init { flow.canLocate = plan != null && locators.isNotEmpty(); if (locateTest) { flow.locateTest = true; flow.skipLevel() } }
     // the owner's view of lining up, unless Settings has it off: each Locator says what it made of each frame's features
-    init { if (store.owner && store.locateFeatures && flow.canLocate) { flow.seeLocate = true; locators.forEach { (it.second as? SeeingLocator)?.see = true } } }
+    init { if (store.owner && store.locateFeatures && flow.canLocate) { flow.seeLocate = true; flow.seenLinesWithin = store.locateLines.toDouble()
+        locators.forEach { (it.second as? SeeingLocator)?.see = true } } }
     private val locating = locators.map { Executors.newSingleThreadExecutor() }      // one thread each, and a frame only to one that's free
     private val locBusy = locators.map { java.util.concurrent.atomic.AtomicBoolean(false) }
     private val lock = Any()        // round every use of the flow: frames are drawn on one thread, photos judged on another
@@ -319,7 +320,7 @@ class ArController(
         markerRenderer?.draw(out.markers, viewProj, height * proj[5], plan)       // a metre across at a metre off, in pixels
         out.seen?.let { seen ->
             val on = out.guide?.let { fit -> modelView.also { Matrix.multiplyMM(it, 0, view, 0, fit.matrix(), 0) } }
-            featureRenderer?.draw(seen, view, on, proj, out.solid)
+            featureRenderer?.draw(seen, view, on, proj, out.solid, out.lines)
         }
         if (out.tick && tickSame) sounds.tick()
         if (out.shoot) takeStill(frame, pose, exposure, gyro, now)

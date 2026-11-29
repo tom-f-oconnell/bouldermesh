@@ -67,9 +67,19 @@ data class LocateUi(val view: Int = 0, val by: String = "", val features: Int = 
  *   the rock is (for a match, once the mesh is lined up, as far as its point of the mesh: so that a feature and its
  *   point are apart by how far out the fit is there, from wherever they're looked at).
  * @property model x, y, z in the mesh's coordinates of the mesh's points.
+ * @property pairs how many matches there are: the last that many of `live` and of `model` are one another's, in order.
  * @property version another whenever any of it changes.
  */
-class SeenDraw(val live: FloatArray, val liveKind: ByteArray, val model: FloatArray, val modelKind: ByteArray, val version: Int)
+class SeenDraw(val live: FloatArray, val liveKind: ByteArray, val model: FloatArray, val modelKind: ByteArray, val pairs: Int, val version: Int)
+
+/**
+ * Lines to draw from each matched feature of the view to its point of the mesh, where the mesh is drawn now, while the
+ * two are near one another in the picture (CaptureFlow.seenLinesWithin).
+ *
+ * @property ends x, y, z in the world of each line's two ends, the feature's then its point's: six numbers a line.
+ * @property kind each line's CaptureFlow.SEEN_MATCHED or SEEN_AGREE.
+ */
+class SeenLines(val ends: FloatArray, val kind: ByteArray)
 
 /**
  * How a gym climb's capture stands: its colour's name and what its holds are drawn in, how many have been found and
@@ -144,7 +154,8 @@ class FlowOut(val ui: CaptureUi, val guide: Similarity?, val solid: Boolean, val
               val grab: String? = null,        // keep this frame, as the tracking has it, for the scenery ("walk" or "pano"): hand it to scenery();
                                                // or "locate": its grey picture to place against the mesh, to locateFrame()
               val tick: Boolean = false,       // sound a tick now, if the app's set to: a photo from here would add nothing (TICK_S apart)
-              val seen: SeenDraw? = null)      // the owner's: the features lining up went by, to draw (the mesh's with `guide`)
+              val seen: SeenDraw? = null,      // the owner's: the features lining up went by, to draw (the mesh's with `guide`)
+              val lines: SeenLines? = null)    // and a line from each matched one to its point of the mesh, while they're near
 
 /**
  * A capture as its screen goes through it, for both phones' apps: they tell it each camera frame, each tap and each
@@ -223,6 +234,12 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
      * (locateSeen()), is drawn (FlowOut.seen) and counted (CaptureUi.locate), until photos start.
      */
     var seeLocate = false
+    /**
+     * A line joins each matched feature to its point of the mesh while the mesh, as drawn, is this near the view's
+     * features in the picture: the middle one of the matches that agree (of them all, with fewer than SEEN_LINES_LEAST
+     * agreeing) no further from its point than this share of the picture's shorter side. 0: never.
+     */
+    var seenLinesWithin = SEEN_LINES_WITHIN
     private var locSeen: LocateSeen? = null             // what was made of the last view answered about
     private val locDepth = HashMap<Int, Double>()       // how far off the rock was in each frame grabbed, by what the tracking had found
     private var locResult: Locate.Result? = null        // what the views placed so far came to
@@ -607,7 +624,30 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
             live(s.matched[5 * i], s.matched[5 * i + 1], depth, kind)
             model.add(x); model.add(y); model.add(z); modelKind.add(kind.toByte())
         }
-        return SeenDraw(live.toFloatArray(), liveKind.toByteArray(), model.toFloatArray(), modelKind.toByteArray(), ++locDrawn).also { locDraw = it; locDrawFit = fit }
+        return SeenDraw(live.toFloatArray(), liveKind.toByteArray(), model.toFloatArray(), modelKind.toByteArray(), s.agree.size, ++locDrawn)
+            .also { locDraw = it; locDrawFit = fit }
+    }
+
+    /** The lines between a view's matched features and their points of the mesh, drawn by `guide`, if they're near enough now (seenLinesWithin). */
+    private fun seenLines(d: SeenDraw?, guide: Similarity?, pose: CameraPose): SeenLines? {
+        if (d == null || guide == null || d.pairs == 0 || seenLinesWithin <= 0) return null
+        val n = d.pairs; val l0 = d.liveKind.size - n; val m0 = d.modelKind.size - n
+        val ends = FloatArray(6 * n)
+        val apart = DoubleArray(n)
+        val side = minOf(pose.lens.w, pose.lens.h).toDouble()
+        var agreeing = 0
+        for (i in 0 until n) {
+            val a = Vec3(d.live[3 * (l0 + i)].toDouble(), d.live[3 * (l0 + i) + 1].toDouble(), d.live[3 * (l0 + i) + 2].toDouble())
+            val b = guide.apply(Vec3(d.model[3 * (m0 + i)].toDouble(), d.model[3 * (m0 + i) + 1].toDouble(), d.model[3 * (m0 + i) + 2].toDouble()))
+            ends[6 * i] = a.x.toFloat(); ends[6 * i + 1] = a.y.toFloat(); ends[6 * i + 2] = a.z.toFloat()
+            ends[6 * i + 3] = b.x.toFloat(); ends[6 * i + 4] = b.y.toFloat(); ends[6 * i + 5] = b.z.toFloat()
+            val pa = pose.project(a); val pb = pose.project(b)
+            apart[i] = if (pa == null || pb == null) Double.POSITIVE_INFINITY else kotlin.math.hypot(pa.u - pb.u, pa.v - pb.v) / side
+            if (d.liveKind[l0 + i].toInt() == SEEN_AGREE) agreeing++
+        }
+        val by = (if (agreeing >= SEEN_LINES_LEAST) apart.filterIndexed { i, _ -> d.liveKind[l0 + i].toInt() == SEEN_AGREE } else apart.toList()).sorted()
+        if (by[by.size / 2] > seenLinesWithin) return null
+        return SeenLines(ends, d.liveKind.copyOfRange(l0, l0 + n))
     }
 
     /**
@@ -991,12 +1031,14 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
                         "Drag to turn it, pinch to zoom, two fingers to move it.") + auto)
                 val onModel = modelMarks.mapIndexed { i, p -> Marker("m$i", g.apply(p), 0.03 * g.scale / ghostScale, Coverage.LEVEL_PART, ALIGN, false) }
                 val grab = if (wantsLocate(pose, tracking, t, sceneryBlurPx(gyroRadS, exposureS, pose.lens.fx) <= STEADY_SCENERY_PX)) { grabbing = true; "locate" } else null
-                return FlowOut(ui, g, true, 1.25f, levels, modelHolds(g, pose) + onModel + tapMarks, false, grab = grab, seen = seenDraw(null))
+                val seen = seenDraw(null)
+                return FlowOut(ui, g, true, 1.25f, levels, modelHolds(g, pose) + onModel + tapMarks, false, grab = grab, seen = seen, lines = seenLines(seen, g, pose))
             }
             Phase.CONFIRM -> {
                 fresh()
                 ui = base.copy(turnX = 0.0, turnY = 0.0, text = "Is the coloured mesh sitting on the rock? It tightens by itself as you look it over.")
-                return FlowOut(ui, session.fit, false, 0.8f, levels, markers, false, seen = session.fit?.let { seenDraw(it) })
+                val seen = session.fit?.let { seenDraw(it) }
+                return FlowOut(ui, session.fit, false, 0.8f, levels, markers, false, seen = seen, lines = seenLines(seen, session.fit, pose))
             }
             Phase.SCENERY -> {
                 val w = walk!!
@@ -1159,6 +1201,8 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         const val SEEN_AGREE = 2            // and agreeing
         const val SEEN_DEPTH_M = 2.0        // how far off a frame's features are drawn where the tracking had found too little to say
         const val SEEN_DEPTH_LEAST = 8      // (fewer than this many of its points in the frame)
+        const val SEEN_LINES_WITHIN = 0.1   // seenLinesWithin, unless the app says: a tenth of the picture's shorter side
+        const val SEEN_LINES_LEAST = 4      // with fewer matches agreeing than this, how near the mesh is goes by all the matches
         const val ORBIT_ROCK_M = 2.0        // how far a rock with no mesh is taken to reach from its middle, for the walk round it
         const val SPAN_S = 5.0              // how often how frames are coming is logged
         const val LEVEL_SPREAD_MOST = 0.4   // degrees the directions of a turn on the spot may disagree by, for it to be believed, at first

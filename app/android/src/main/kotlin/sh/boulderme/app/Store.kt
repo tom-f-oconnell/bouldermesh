@@ -71,6 +71,9 @@ class Store(context: Context) {
     var locateFeatures: Boolean     // the owner's: while a mesh is lined up, the features it's lined up by are drawn (CaptureFlow.seeLocate)
         get() = prefs.getBoolean("locate_features", true)
         set(v) = prefs.edit().putBoolean("locate_features", v).apply()
+    var locateLines: Float          // and a line joins each matched feature to its point while the mesh is drawn this near them (CaptureFlow.seenLinesWithin)
+        get() = prefs.getFloat("locate_lines", sh.boulderme.core.CaptureFlow.SEEN_LINES_WITHIN.toFloat())
+        set(v) = prefs.edit().putFloat("locate_lines", v).apply()
     var credit: String      // who photos are credited to, under the licence they're sent with
         get() = prefs.getString("credit", "") ?: ""
         set(v) = prefs.edit().putString("credit", v.trim()).apply()

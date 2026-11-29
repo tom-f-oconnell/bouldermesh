@@ -114,6 +114,11 @@ in Terms.kt), from the next start (or at once when signing in). The phone's own 
   - small and faint: matched to nothing (the strongest 300 of the view's; the 300 of the mesh's points seen in the
     most photos); magenta dots and cyan rings: matched to one another; green: matched, and agreeing with other matches
     on where the camera was (at most 500 matches are drawn, those first);
+  - a line joins each matched feature to its point (green if it agrees, else magenta at the feature and cyan at
+    the point) while the mesh as drawn is near the features: the small model moved and turned over the rock, or the
+    mesh once lined up, where a line is how far out the fit is there. *Lines between matches* sets how near: the
+    middle one of the green matches (of them all, with fewer than 4 green) within 5, 10 (at first), 20 or 40% of
+    the picture's shorter side of its point, or never, or always;
   - the top of the screen counts them (features, matched, agreeing, against the 25 that must agree for a view to be
     placed), says which view it was and whether the phone or the server placed it, and how many views are placed
     so far, with why they haven't lined the mesh up yet.
