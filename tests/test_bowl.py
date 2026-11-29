@@ -150,7 +150,6 @@ assert rec["photos"] == 16 and len(rec["used"]) == 16 and not rec["left_out"] an
 R = rec["radius"]
 assert near(look(rec, pano, [0.6 * R, 0, 0]), BROWN) and near(look(rec, pano, [-0.6 * R, 0, 0]), GREEN), (look(rec, pano, [0.6 * R, 0, 0]), look(rec, pano, [-0.6 * R, 0, 0]))
 assert near(look(rec, pano, [0, 2.5, R]), PALE, 40) and near(look(rec, pano, [0, 2.5, -R]), DARK, 40), (look(rec, pano, [0, 2.5, R]), look(rec, pano, [0, 2.5, -R]))
-assert near(look(rec, pano, [0, 3 * R, R]), SKY, 60), look(rec, pano, [0, 3 * R, R])
 magenta = lambda p: int(((p[..., 0].astype(int) - p[..., 1]) > 90).sum())  # noqa: E731
 assert magenta(pano) == 0, "people are left out"
 assert not ((np.abs(pano.astype(int) - ROCK).max(-1) < 12).mean() > 0.2), "the rock itself isn't painted on the bowl"
@@ -200,22 +199,24 @@ assert bowl.framed(shadow) is None, "dark, but not in from its edges"
 mesh, photos, masks = scene(tmp / "barred")
 old = {**bowl.make(mesh, photos, masks, log=said.append, width=384), "version": 1}
 names = sorted(p.name for p in photos.iterdir())
-assert not bowl.outdated(old, names, photos, mesh) and not bowl.outdated({"version": 1, "none": "too few"}, names, photos, mesh) and bowl.outdated({**old, "version": 0}, names, photos, mesh)
+assert bowl.outdated(old) and not bowl.outdated({"version": 1, "none": "too few"})
 for name in names:
     img = np.asarray(Image.open(photos / name)).copy()
     img[:30], img[-60:] = 0, 0
     Image.fromarray(img).save(photos / name, quality=95)
-assert bowl.outdated(old, names, photos, mesh)
 rec = bowl.make(mesh, photos, masks, log=said.append, width=384)
 pano = np.asarray(Image.open(mesh / bowl.FILE).convert("RGB"))
 assert pano.max(axis=2).min() > 40, "no black anywhere"
-rgb, seen_at = np.full((90, 180, 3), 100, np.float32), np.zeros((90, 180), np.float32)
-seen_at[30:60], rgb[57:60] = 1, 10
-rings = bowl._rings(rgb, seen_at)
-low = np.broadcast_to((np.arange(90) >= 45)[:, None], seen_at.shape)
-assert rings[-1].max() < 20 and bowl._ground_below(rings, rgb, seen_at, low)[-1].min() > 70, "a scrap of shadow isn't all the ground"
-seen_at[:] = 1
-assert bowl._ground_below(rings, rgb, seen_at, low) is rings, "ground that was seen is left"
+# where no photo looked: one colour above the horizon, one below, whatever each latitude's own scraps were
+rgb, seen_at = np.zeros((90, 180, 3), np.float32), np.zeros((90, 180), np.float32)
+at = math.pi / 2 - (np.arange(90) + 0.5) / 90 * math.pi
+rgb[30:45:2], rgb[31:45:2], rgb[45:70] = 180, 220, 60
+seen_at[30:70, :20] = 1
+rings = bowl._rings(rgb, seen_at, at)
+assert abs(rings[:30] - 200).max() < 8 and abs(rings[60:] - 60).max() < 8 and (np.diff(rings[:, 0]) <= 0).all(), "no stripes"
+seen_at[45:] = 0
+assert bowl._rings(rgb, seen_at, at).min() > 190, "a side nothing was seen on takes the other's"
+assert (bowl._rings(rgb, seen_at * 0, at) == 128).all()
 bowl.keep(mesh, old)
 assert bowl.load(mesh) == {**old, "version": bowl.VERSION}
 print("black round photos OK")
@@ -333,18 +334,15 @@ server.mesh_files_fields(row)
 assert row["texture"] == "hidden" and row["bowl"] is None, row
 server.settings().update({"site.textures": "all"})
 assert server.describe_job("bowl", "backdrop: aaaaaaaaaaaa")["what"] == "painting the backdrop of Mesh a"
-# one of an older version that would come out the same is kept; with bars in a photo, it's made again
-(d / bowl.RECORD).write_text(json.dumps({**bowl.load(d), "version": 1}))
-assert server.bowl_wanted("aaaaaaaaaaaa")
-server.bowl_current("aaaaaaaaaaaa")
-assert not server.bowl_wanted("aaaaaaaaaaaa") and bowl.load(d)["version"] == bowl.VERSION
-(d / bowl.RECORD).write_text(json.dumps({**bowl.load(d), "version": 1}))
-dark = np.asarray(Image.open(server.PROJECTS / "p1" / "photos" / "yt_000.jpg")).copy()
-dark[-40:] = 0
-Image.fromarray(dark).save(server.PROJECTS / "p1" / "photos" / "yt_000.jpg")
+# of an older version's, one that would come out otherwise is made again, and a note that there can't be one is kept
+was = bowl.load(d)
+(d / bowl.RECORD).write_text(json.dumps({**was, "version": 1}))
 server.bowl_current("aaaaaaaaaaaa")
 assert server.bowl_wanted("aaaaaaaaaaaa")
-bowl.keep(d, bowl.load(d))
+(d / bowl.RECORD).write_text(json.dumps({"version": 1, "none": "too few"}))
+server.bowl_current("aaaaaaaaaaaa")
+assert not server.bowl_wanted("aaaaaaaaaaaa") and bowl.load(d) == {"version": bowl.VERSION, "none": "too few"}
+bowl.keep(d, was)
 # no machine takes it: again later, nothing noted; what comes back that isn't a backdrop isn't kept, nor asked again until a restart
 mode["do"] = "away"
 e = mesh_of("bbbbbbbbbbbb", "p2")

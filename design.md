@@ -2376,8 +2376,8 @@ lands in each. Left out of a photo: what the mesh hides from it (its vertices, l
 - Where photos overlap, those near the median there are mixed by their weights: most from a photo's middle, and from
   photos that saw the spot from the side the bowl's middle does.
 - Patches of ground far more colourful, lighter or darker than the ground mostly is are taken out: pads, mostly.
-- What no photo saw is filled from what's round it near by, and further off from its latitude's colours all the way
-  round. Above the highest anything was seen, it's what the photos saw highest up.
+- What no photo saw is filled from what's round it near by, and further off from the average of what was seen on
+  its side of the horizon.
 - The ground is blurred over the ground itself (4% of the bowl's radius), and the whole by 2.5 degrees.
 
 A lens's radial terms are only fitted over its photo. Far outside it they can bend a point back into the photo, which
@@ -2398,9 +2398,12 @@ rock's colours, so it fades into the plain sky's from 15 to 40 degrees up (real 
 
 **Black round the photos.** Some videos have bars above and below or either side, or a fisheye's black corners. Version
 1 painted those as if they were there: Epitaph's ground, of which nothing straight down was seen, came out black
-throughout, from its film's bars. `framed()` finds them in each photo. Ground below all that was seen
-takes the colour of all the ground seen, when the lowest seen is nearly black (`_ground_below()`). As the server starts, a version 1 backdrop is
-made again only if one of its photos has some or its ground is nearly black straight down (`outdated()`, which reads the photos small); the rest are kept.
+throughout, from its film's bars. `framed()` finds them in each photo.
+
+**Where no photo looked.** Each latitude's average colour, as version 1 had it, was of a few scraps drawn all the way
+round: stripes, with a scrap of shadow for all the ground. It's now one colour above the horizon and one below, the
+average of all that was seen on each side, turning from one to the other about the horizon (`_rings()`). Every version
+1 picture is made again for that; notes that a mesh can't have one are kept (`outdated()`).
 
 **Where it's made.** About half a minute of one core and 700 MB, so not on a small server: when the server meshes
 nothing itself it's a job for the machines that connect here (`remote_job.py --task bowl`, worker script 36, CPU only),

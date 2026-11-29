@@ -10,8 +10,8 @@ rock's foot out to a wall WALL scene radii off. Each point of the bowl takes its
 corners some videos have, and ground seen at a grazing angle, where whatever stands on it
 would smear. Photos lit unlike the rest, or that disagree with the rest where they overlap (a title card, a shot at
 night), are left out; where photos overlap, those near the median count; vivid patches on the ground (pads) are taken
-out. What no photo saw is filled from what's round it near by, and further off from its latitude's colours all the way
-round; the ground is blurred evenly over itself, and the whole by BLUR_DEG.
+out. What no photo saw is filled from what's round it near by, and further off from the average of what's seen above the
+horizon or below it; the ground is blurred evenly over itself, and the whole by BLUR_DEG.
 
 It's kept as one equirectangular picture, FILE, as seen from the bowl's middle at the height the photos were taken from
 (RECORD's "eye"): its pixel (i, j) of W by H is what's seen from there along (cos lat sin lon, sin lat, cos lat cos lon)
@@ -51,7 +51,8 @@ DEPTH_W = 256           # the width of each photo's picture of how far off the m
 EDGES = (0.05, 0.06, 0.08)      # a photo's left and right, top, and bottom left out, as shares of its size
 GRAZING_DEG = 10.0
 BLACK = 16              # what's no lighter than this, in from a photo's edges, is no part of what it shows (bars, a fisheye's corners)
-DIM = 40                # ground nothing lighter than this, that no photo saw, is taken from the rest of the ground instead
+SIDES_DEG = (-50.0, 30.0)         # where no photo looked, it's the average colour of what was seen from the horizon to
+HORIZON_DEG = 4.0       # each of these, turning from the one to the other about this far either side of it
 FRAME_W = 240           # the width a photo is looked at for that at
 GAINS = (0.6, 1.7)      # a photo that would need brightening or darkening beyond these to match the rest is left out
 APART = 1.8             # as is one this many times further from the rest, where they overlap, than photos mostly are
@@ -245,24 +246,11 @@ def framed(img):
     return cv2.dilate(black, np.ones((5, 5), np.uint8)) == 0
 
 
-def outdated(record: dict, names: list[str], photos: Path, mesh_dir: Path) -> bool:
-    """Whether a bowl of an older VERSION would come out otherwise now, quicker than making it again: version 1 took the
-    black round a photo for what it showed, and could have nearly black ground no photo saw (_ground_below()), so only
-    those with such photos or such ground would. One that there couldn't be, for too
-    little seen, couldn't now either."""
-    import cv2
-    if record.get("version") != 1:
-        return True
-    if record.get("none"):
-        return False
-    made = cv2.imread(str(mesh_dir / FILE))
-    if made is None or made[-1].max() < DIM + 5:
-        return True
-    for name in names:
-        img = cv2.imread(str(photos / name), cv2.IMREAD_REDUCED_COLOR_8 | cv2.IMREAD_IGNORE_ORIENTATION)
-        if img is not None and framed(img) is not None:
-            return True
-    return False
+def outdated(record: dict) -> bool:
+    """Whether a bowl of an older VERSION would come out otherwise now, known without making it again: not where it was
+    found that there couldn't be one, for too little seen, as no more is seen now; but every picture has gaps, which
+    version 1 filled otherwise."""
+    return not (record.get("version") == 1 and record.get("none"))
 
 
 def keep(mesh_dir: Path, record: dict) -> None:
@@ -348,43 +336,22 @@ def _median(C, Wt, gains=None, rows: int = 64):
     return out
 
 
-def _rings(rgb, weight):
-    """Each latitude's colour, averaged round by weight, with the latitudes nothing was seen at taken from those either
-    side: the sky's colours above, the ground's below, whichever way one looks. Above the highest latitude seen, it's
-    what the photos saw highest up, each way they looked (sky, or the trees' tops). (H, 3)."""
-    import cv2
+def _rings(rgb, weight, lat):
+    """What's drawn at each latitude where no photo looked near, (H, 3): one colour above the horizon and one below it,
+    the average of all that was seen on each side, turning from one to the other over HORIZON_DEG. (Each latitude's own
+    average would be of a few scraps, and drawn all the way round, stripes.) A side nothing was seen on takes the other's.
+    """
     import numpy as np
-    total = weight.sum(axis=1)
-    known = total >= 4
-    if not known.any():
-        return np.full((len(rgb), 3), 128, np.float32)
-    mean = (rgb * weight[..., None]).sum(axis=1) / np.maximum(total, 1e-6)[:, None]
-    rows = np.arange(len(rgb))
-    rings = np.stack([np.interp(rows, rows[known], mean[known, k]) for k in range(3)], axis=1).astype(np.float32)
-    first = int(rows[known][0])
-    cols = np.flatnonzero((weight > 0).any(axis=0))
-    if first > 0 and len(cols):
-        tops = (weight[:, cols] > 0).argmax(axis=0)
-        high = tops <= first + 0.1 * len(rgb)          # the ways the photos looked highest
-        rings[:first] = np.mean([rgb[t:t + 4, c][weight[t:t + 4, c] > 0].mean(axis=0) for t, c in zip(tops[high], cols[high])], axis=0)
-    return cv2.GaussianBlur(np.repeat(rings[:, None, :], 3, axis=1), (0, 0), 6.0, borderType=cv2.BORDER_REPLICATE)[:, 1, :]
+    deg = np.degrees(lat)
 
-
-def _ground_below(rings, rgb, weight, on_ground):
-    """Each latitude's colour, with the ground below the lowest latitude seen from all the ground that was seen, where
-    the lowest alone is nearly black: a scrap of shadow there would otherwise be all of the ground."""
-    import numpy as np
-    known = np.flatnonzero(weight.sum(axis=1) >= 4)
-    w = weight * on_ground
-    if not len(known) or known[-1] >= len(rings) - 1 or not w.any():
-        return rings
-    last, colour = int(known[-1]), (rgb * w[..., None]).sum(axis=(0, 1)) / w.sum()
-    if rings[-1].max() >= DIM or colour.max() <= rings[-1].max():
-        return rings
-    out = rings.copy()
-    start = max(0, last - round(0.06 * len(rings)))     # eased into over the rows above it
-    t = np.clip((np.arange(len(rings)) - start) / max(1, last - start), 0, 1)[:, None]
-    return (out * (1 - t) + colour * t).astype(np.float32)
+    def average(rows):
+        w = weight[rows]
+        return (rgb[rows] * w[..., None]).sum(axis=(0, 1)) / w.sum() if w.sum() >= 4 else None
+    up, down = average((deg > 0) & (deg < SIDES_DEG[1])), average((deg < 0) & (deg > SIDES_DEG[0]))
+    grey = np.full(3, 128.0)
+    up, down = (next((c for c in pair if c is not None), grey) for pair in ((up, down), (down, up)))
+    t = 1 / (1 + np.exp(-deg / HORIZON_DEG))[:, None]
+    return (down * (1 - t) + up * t).astype(np.float32)
 
 
 def _even_ground(rgb, X, on_ground, bowl: dict, side: int = 192):
@@ -504,11 +471,10 @@ def paint(cams: list[dict], photos: Path, masks: Path | None, V, bowl: dict, log
     if share < MIN_SEEN:
         raise Unusable(f"its photos show only {share:.0%} of what's round the rock")
 
-    # what wasn't seen: from what's round it near by, and further off from its latitude's colours all the way round;
+    # what wasn't seen: from what's round it near by, and further off from its side of the horizon's average colour;
     # what one photo alone saw counts for less, so that its outline doesn't show
     sure = np.clip((seen + 1) / 3.0, 0, 1) * got
-    rings = _ground_below(_rings(raw, sure), raw, sure, on_ground)
-    rings = np.broadcast_to(rings[:, None, :], raw.shape)
+    rings = np.broadcast_to(_rings(raw, sure, lat)[:, None, :], raw.shape)
     sigma = BLUR_DEG / (360 / width)
     reach = np.clip(_blur(sure.astype(np.float32), 1.5 * sigma) * 1.6, 0, 1)[..., None]
     out = fill(raw, sure.astype(np.float32)) * reach + rings * (1 - reach)
