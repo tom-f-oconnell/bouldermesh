@@ -118,6 +118,46 @@ before, n = len(here), len(sent)
 f = mesh("dddddddddddd")
 assert server.pack_mesh("dddddddddddd") and len(here) == before + 1 and len(sent) == n, "no machine that can: not asked"
 server.MACHINES.able = lambda kind: 1
+# textures' copies from before they were filled: those alone made again, on a machine or here, and the picture's version with them
+glbpack._primitives = lambda src, at: 2
+for able in (1, 0):
+    server.MACHINES.able = lambda kind, able=able: able
+    f = server.MESHES / "bbbbbbbbbbbb" / "packed" / "mesh.json"
+    glbpack.pack(d / "mesh.glb", lambda line: None, extra={"textures": rec["textures"]}, preview_faces=30)
+    old = {k: v for k, v in json.loads(f.read_text()).items() if k not in ("filled", "pictured")} | {"primitives": 2}
+    f.write_text(json.dumps(old))
+    jpg = next((d / "smaller").glob("*.jpg"))
+    jpg.write_bytes(b"\xff\xd8\xffold")
+    ino = (d / "packed" / "mesh.full.glb").stat().st_ino
+    assert glbpack.record(d / "mesh.glb")["unfilled"] and not glbpack.made_for(glbpack.record(d / "mesh.glb"), 30)
+    assert server.pack_mesh("bbbbbbbbbbbb")
+    r = glbpack.record(d / "mesh.glb")
+    assert glbpack.made_for(r, 30) and r["made"] == old["made"] and r["pictured"] > old["made"] and len(jpg.read_bytes()) > 100, (able, r)
+    assert (d / "packed" / "mesh.full.glb").stat().st_ino == ino, "no copy of its shape made again"
+server.MACHINES.able = lambda kind: 1
+
+# a machine of an older image, which says nothing of filling: its copies aren't taken, and nothing of them is put in place
+real, made_old = server.MACHINES.task, []
+def older(*a, **k):  # noqa: E302
+    ev, back = real(*a, **k)
+    f = back / "out" / "made.json"
+    f.write_text(json.dumps({k: v for k, v in json.loads(f.read_text()).items() if k != "did"}))
+    made_old.append(back)
+    return ev, back
+server.MACHINES.task = older  # noqa: E305
+f = server.MESHES / "bbbbbbbbbbbb" / "packed" / "mesh.json"
+f.write_text(json.dumps({k: v for k, v in json.loads(f.read_text()).items() if k != "filled"} | {"primitives": 2}))
+jpg = next((d / "smaller").glob("*.jpg"))
+jpg.write_bytes(b"\xff\xd8\xffold")
+src = d / "mesh.glb"
+try:
+    server.pack_away("bbbbbbbbbbbb", src, [x for x in d.glob("*.png")], False, 30)
+    raise AssertionError("an older image's copies taken")
+except RuntimeError as e:
+    assert "too old" in str(e), e
+assert made_old and not made_old[0].exists() and jpg.read_bytes() == b"\xff\xd8\xffold"
+server.MACHINES.task = real
+assert server.pack_mesh("bbbbbbbbbbbb") and glbpack.made_for(glbpack.record(src), 30)
 print("copies OK")
 
 # here, one at a time, whatever the threads

@@ -180,6 +180,44 @@ with tempfile.TemporaryDirectory() as td:
     assert "middle" not in rec and glbpack.path(src, "middle") is None and not (d / glbpack.DIR / "mesh.middle.glb").exists()
     print("middle copy OK")
 
+    # --- none of a simplified copy's faces crosses the cut of a mesh edited by hand, and each is on the side it was on; made
+    # again when that changes, and not for pieces cleanup found by itself
+    cd = d / "cutmesh"
+    cd.mkdir()
+    sheet = grid(60, 40)
+    write_glb(cd / "mesh.glb", [sheet])
+    nf = len(sheet[1].reshape(-1, 3))
+    mids = sheet[0][sheet[1].reshape(-1, 3)].mean(1)
+    lab = (mids[:, 0] + mids[:, 1] * 0.7 > 41.3).astype("<u2")
+    cut = lambda **k: (cd / "cleanup.json").write_text(json.dumps({"edits": 1, "removed": [1], "label_bytes": 2, **k}))
+    cut(edits=0)
+    lab.tofile(cd / "cleanup_faces.bin")
+    r0 = glbpack.pack(cd / "mesh.glb", lambda line: None, preview_faces=900, middle_faces=0)
+    assert r0["cut"] is None and glbpack.made_for(glbpack.record(cd / "mesh.glb"), 900, 0)
+
+    def wrong():        # of the preview's faces, how many aren't where the side they're taken for was
+        o = np.fromfile(glbpack.path(cd / "mesh.glb", "preview", faces=True), "<u4")
+        import subprocess
+        (d / "corn.mjs").write_text(f"""import fs from 'node:fs';
+import {{ MeshoptDecoder as D }} from '{(ROOT / "backend/vendor/meshoptimizer/meshopt_decoder.mjs").as_uri()}';
+await D.ready; const b = fs.readFileSync(process.argv[2]), n = b.readUInt32LE(12), j = JSON.parse(b.toString('utf8', 20, 20 + n)), x = b.subarray(28 + n);
+const g = i => {{ const a = j.accessors[i], e = j.bufferViews[a.bufferView].extensions.EXT_meshopt_compression, o = new Uint8Array(e.count * e.byteStride); D.decodeGltfBuffer(o, e.count, e.byteStride, new Uint8Array(x.buffer, x.byteOffset + e.byteOffset, e.byteLength), e.mode, e.filter); return o.buffer; }};
+const p = j.meshes[0].primitives[0]; console.log(JSON.stringify([Array.from(new Float32Array(g(p.attributes.POSITION))), Array.from(new Uint32Array(g(p.indices)))]));""")
+        P, F = json.loads(subprocess.run(["node", str(d / "corn.mjs"), str(glbpack.path(cd / "mesh.glb", "preview"))], capture_output=True, text=True, check=True).stdout)
+        T = np.array(P).reshape(-1, 3)[np.array(F).reshape(-1, 3)]
+        s = T[..., 0] + T[..., 1] * 0.7 - 41.3
+        return int(((s.max(1) > 2.6) & (lab[o] == 0)).sum() + ((s.min(1) < -2.6) & (lab[o] == 1)).sum())
+    before = wrong()
+    cut()
+    assert not glbpack.made_for(glbpack.record(cd / "mesh.glb"), 900, 0), "cut since: made again"
+    full = (cd / "packed" / "mesh.full.glb").stat().st_ino
+    r1 = glbpack.pack(cd / "mesh.glb", lambda line: None, preview_faces=900, middle_faces=0)
+    assert before > 0 and wrong() == 0 and r1["cut"], (before, wrong())
+    assert (cd / "packed" / "mesh.full.glb").stat().st_ino == full and glbpack.made_for(glbpack.record(cd / "mesh.glb"), 900, 0)
+    cut(removed=[0])
+    assert not glbpack.made_for(glbpack.record(cd / "mesh.glb"), 900, 0)
+    print("cuts OK")
+
     # --- simplified copies don't part where one primitive's faces go on in another's, even with the copies of the
     # vertices there a hair apart, as OpenMVS writes them (they did: Exodia's preview was full of holes, Nov 28)
     import subprocess

@@ -1,6 +1,7 @@
 // Packs a reconstruction's GLB for the viewer to download (glbpack.py says what for, and runs this with node or deno):
 //
 //     glbpack.mjs <source.glb> <out dir> <preview faces> <make a preview from faces> [<middle faces> <make a middle from faces>]
+//         [--hidden=<file>]        (a byte for each of the source's faces, 1 for one cleanup hides: simplified, none crosses the cut)
 //         [--keep=<copy>,...]      (those that are as they'd be made now, which aren't made again)
 //         [--check=<copy>:<file>]  (one that may be: not made if its seams are as closed as they'd be now, and printed as "whole")
 //
@@ -387,7 +388,7 @@ function check(glb, checks, exact) {
     const near = (v, s) => Math.abs(pos[3 * v] - P[3 * s]) <= tol && Math.abs(pos[3 * v + 1] - P[3 * s + 1]) <= tol && Math.abs(pos[3 * v + 2] - P[3 * s + 2]) <= tol;
     for (let j = 0; j < faces.length / 3; j++) {
       const o = c.origins[j];
-      const fits = exact ? [0, 1, 2].every(k => near(faces[3 * j + k], src[3 * o + k])) : [0, 1, 2].some(k => near(faces[3 * j], src[3 * o + k]));
+      const fits = exact ? [0, 1, 2].every(k => near(faces[3 * j + k], src[3 * o + k])) : [0, 1, 2].some(k => [0, 1, 2].some(n => near(faces[3 * j + n], src[3 * o + k])));
       if (!fits) throw new Error(`face ${j} isn't where its source face ${o} was`);
     }
   }
@@ -451,6 +452,18 @@ async function main() {
     check(full.glb, full.checks, true);
     write('full', full);
   }
+  // the vertices on a cut, with faces hidden and shown both: kept where they are, so that no simplified face is on both sides
+  const hidden = given.filter(a => a.startsWith('--hidden=')).map(a => fs.readFileSync(a.slice(9)))[0], cuts = new Map();
+  if (hidden && hidden.length !== offset) throw new Error("the hidden faces aren't this mesh's");
+  for (const p of hidden ? Object.values(src.prims) : []) {
+    const v = new Uint8Array(p.vertices);
+    for (let i = 0; i < p.faces.length; i++) v[p.faces[i]] |= hidden[p.offset + Math.floor(i / 3)] ? 2 : 1;
+    cuts.set(p, v.map(x => x === 3 ? 1 : 0));
+  }
+  const simplify = (I, P, want, error, flags, lock) => lock
+    ? S.simplifyWithAttributes(I, P, 3, new Float32Array(P.length / 3), 1, [0], lock, want, error, flags) : S.simplify(I, P, 3, want, error, flags);
+  // the corner a simplified face goes by for which side it's on: one that isn't on the cut, if it has one
+  const side = (cut, a, b, c) => !cut || !cut[a] ? a : !cut[b] ? b : !cut[c] ? c : a;
   // a copy simplified to about `want` faces, moving none more than maxError of the mesh's size: all its primitives as
   // one, so that where one primitive's faces go on in another's (as along most of a patch's edge, in a texture split
   // into several images) they stay joined, then each face back to the primitive whose vertices it has. Simplified one
@@ -461,9 +474,9 @@ async function main() {
     const prims = Object.values(src.prims), firsts = [];
     if (prims.length === 1) {
       const [prim] = prims, corner = new Uint32Array(prim.vertices);      // for each vertex, a face it's a corner of
-      const [faces, error] = S.simplify(prim.faces, prim.attributes.POSITION.values, 3, Math.max(3, Math.floor(prim.faces.length * (want / offset) / 3) * 3), maxError, []);
+      const [faces, error] = simplify(prim.faces, prim.attributes.POSITION.values, Math.max(3, Math.floor(prim.faces.length * (want / offset) / 3) * 3), maxError, [], cuts.get(prim));
       for (let i = 0; i < prim.faces.length; i++) corner[prim.faces[i]] = Math.floor(i / 3);
-      const r = pack(src, () => ({ faces, origin: Uint32Array.from({ length: faces.length / 3 }, (_, j) => corner[faces[3 * j]]) }), lod);
+      const r = pack(src, () => ({ faces, origin: Uint32Array.from({ length: faces.length / 3 }, (_, j) => corner[side(cuts.get(prim), faces[3 * j], faces[3 * j + 1], faces[3 * j + 2])]) }), lod);
       check(r.glb, r.checks, false);
       write(lod, r);
       made[lod].error = error;
@@ -476,7 +489,7 @@ async function main() {
     let worst = 0, n = 0;
     for (const prim of prims) {
       const t = Math.max(3, Math.floor(prim.faces.length * share / 3) * 3);
-      const [f, e] = S.simplify(prim.faces, prim.attributes.POSITION.values, 3, t, maxError, ['LockBorder']);
+      const [f, e] = simplify(prim.faces, prim.attributes.POSITION.values.subarray(0, 3 * prim.vertices), t, maxError, ['LockBorder'], cuts.get(prim));
       worst = Math.max(worst, e);
       firsts.push(f);
       n += f.length;
@@ -499,15 +512,16 @@ async function main() {
       for (let i = 0; i < prim.faces.length; i++) if (id[prim.faces[i]] >= 0) corner[id[prim.faces[i]]] = Math.floor(i / 3);
     });
     firsts.length = 0;
+    const cut = hidden && Uint8Array.from({ length: m }, (_, v) => cuts.get(prims[owner[v]])[was[v]]);
     const target = Math.max(3, Math.floor(want) * 3);
-    const [faces, last] = S.simplify(I2, seamed(P2.subarray(0, 3 * m), I2, gap()), 3, Math.min(target, I2.length), maxError, []);
+    const [faces, last] = simplify(I2, seamed(P2.subarray(0, 3 * m), I2, gap()), Math.min(target, I2.length), maxError, [], cut);
     const error = worst + last;
     const mine = prims.map(() => []), origins = prims.map(() => []);
     for (let j = 0; j < faces.length; j += 3) {
       const k = owner[faces[j]];
       if (owner[faces[j + 1]] !== k || owner[faces[j + 2]] !== k) throw new Error('a simplified face has corners of two primitives');
       mine[k].push(was[faces[j]], was[faces[j + 1]], was[faces[j + 2]]);
-      origins[k].push(corner[faces[j]]);
+      origins[k].push(corner[side(cut, faces[j], faces[j + 1], faces[j + 2])]);
     }
     const byPrim = new Map(prims.map((prim, k) => [prim, { faces: Uint32Array.from(mine[k]), origin: Uint32Array.from(origins[k]) }]));
     const r = pack(src, prim => byPrim.get(prim), lod);

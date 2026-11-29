@@ -485,7 +485,7 @@ own files) showed in 28 s, where its own files would take almost 4 minutes, and 
   slivers rather than holes; it packs in 32 s rather than 23 s, at 1.4 GB of memory at most rather than 1.1 GB (all of
   it at once, without the first step, took 2.9 GB). The measure of it is how long a
   copy's open edges are beside its source's, hair-apart borders taken as one: 54 of the 55 meshes of several primitives
-  measured had previews with 1.12 to 35 times as much, and none of 18 of one had more, so those are simplified as before.
+  measured had previews with 1.12 to 35 times as much, and none of 10 of one had more, so those are simplified as before.
 - **And have no holes.** Closing the seams first (live Nov 28 from 35be70f to this) put two corners of a face in one place
   wherever vertices were close together along a seam: near was by the median edge of faces simplified once already, 2-3 times
   the source's, and only each pair joined was looked at, not all they'd been joined to. The simplifier drops such faces: 59,880
@@ -505,7 +505,7 @@ own files) showed in 28 s, where its own files would take almost 4 minutes, and 
   crosses it, and each goes by a corner off the cut for which side it's on: shown or hidden whole, they made spikes (400 faces
   on Spots of Time). And a simplified face cuts corners off its patch of texture: 7% of what Spots of Time's preview showed was
   texture no face uses, in grey specks. No way of simplifying changed that, so textures' JPEG copies have their unused areas
-  filled from round them (`texcopies.filled()`). Of 11 meshes of one image the most was 1.4% and the rest under 0.5, so only meshes of several have theirs made again.
+  filled from round them (`texcopies.filled()`); a machine's copies made without either are refused. Of 11 meshes of one image the most was 1.4% and the rest under 0.5, so only meshes of several have theirs made again.
 - **On machines.** A mesh's copies, its textures' and its picture are made by machines that connect here (`--task pack`, `thumb`;
   worker script 35 on), four of each at a time, new meshes' first and the rest after meshing. A picture is drawn from the
   public site's own page. One no machine takes within 60 s (new) or 10 min, that fails there, or whose result isn't

@@ -72,6 +72,12 @@ def record(src: Path) -> dict | None:
         return None
     if r.get("simplified") != SIMPLIFIED and "primitives" not in r:
         r["primitives"] = _primitives(src, now)     # packed before SIMPLIFIED: whether that changed its copies (lacking())
+    if r.get("preview") or r.get("middle"):
+        now = cut_of(src)
+        if now != r.get("cut"):
+            r["cut_now"] = now      # cut since, or by what no copy of it was made by: lacking()
+        if not r.get("filled") and (r.get("primitives") or _primitives(src, stamp(src))) > 1 and r.get("textures"):
+            r["unfilled"] = True    # its textures' copies, from before their unused areas were filled (texcopies.py): made again
     return r
 
 
@@ -96,14 +102,14 @@ def lacking(rec: dict, preview_faces: int, middle_faces: int = MIDDLE_FACES) -> 
     that a change to one leaves the others, and what's made from them, as they were.
 
     How copies are made changed (SIMPLIFIED) for meshes of several primitives only, whose copies parted where those meet,
-    or had holes there. None of the 18 of one primitive measured had either."""
+    or had holes there. None of the 10 of one primitive measured had either."""
     big = lambda least: bool(least) and rec.get("source_faces", 0) >= 2 * least  # noqa: E731
     how, one = rec.get("simplified"), rec.get("primitives") == 1
     as_now = how == SIMPLIFIED or (one and how in (None, 3))
     out = set() if as_now or one else {"full"}
     for lod, target, want in (("preview", rec.get("preview_target", PREVIEW_FACES), preview_faces),
                               ("middle", rec.get("middle_target"), middle_faces)):
-        if bool(rec.get(lod)) != big(want) or (rec.get(lod) and (target != want or not as_now)):
+        if bool(rec.get(lod)) != big(want) or (rec.get(lod) and (target != want or not as_now or "cut_now" in rec)):
             out.add(lod)
     return out
 
@@ -112,7 +118,7 @@ def unsure(rec: dict, preview_faces: int, middle_faces: int = MIDDLE_FACES) -> s
     """Which of those lacking() may do as they are, for glbpack.mjs to look at (--check): the copy of every face, if its
     grid is fine enough; and those simplified all together (2 and 3), if they've no holes either."""
     lacks = lacking(rec, preview_faces, middle_faces)
-    if rec.get("primitives") == 1 or rec.get("simplified") == SIMPLIFIED:
+    if rec.get("primitives") == 1 or rec.get("simplified") == SIMPLIFIED or "cut_now" in rec:
         return set()
     wants = {"preview": (rec.get("preview_target", PREVIEW_FACES), preview_faces), "middle": (rec.get("middle_target"), middle_faces)}
     return {lod for lod in lacks if lod == "full" or (rec.get("simplified") in (2, 3) and rec.get(lod) and wants[lod][0] == wants[lod][1])}
@@ -120,7 +126,7 @@ def unsure(rec: dict, preview_faces: int, middle_faces: int = MIDDLE_FACES) -> s
 
 def made_for(rec: dict, preview_faces: int, middle_faces: int = MIDDLE_FACES) -> bool:
     """Whether a record's copies are all what would be made now (lacking())."""
-    return not lacking(rec, preview_faces, middle_faces)
+    return not lacking(rec, preview_faces, middle_faces) and not rec.get("unfilled")
 
 
 def path(src: Path, lod: str, faces: bool = False) -> Path | None:
@@ -131,6 +137,29 @@ def path(src: Path, lod: str, faces: bool = False) -> Path | None:
         return None
     p = src.parent / DIR / f"{src.stem}.{lod}.{'faces.bin' if faces else 'glb'}"
     return p if p.is_file() else None
+
+
+def cut_of(src: Path) -> str | None:
+    """Which faces a mesh edited by hand hides, as a token: its simplified copies are made so that none crosses the cut. None
+    for one whose pieces are all as cleanup found them, which are apart anyway."""
+    try:
+        c = json.loads((src.parent / "cleanup.json").read_text())
+        if not c.get("edits") or not c.get("removed"):
+            return None
+        st = (src.parent / "cleanup_faces.bin").stat()
+        return f"{st.st_size}.{st.st_mtime_ns}." + ",".join(str(x) for x in sorted(c["removed"]))
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def hidden_faces(src: Path) -> bytes | None:
+    """A byte for each of src's faces, 1 for one hidden, for glbpack.mjs's --hidden; None where cut_of() is."""
+    if not cut_of(src):
+        return None
+    import numpy as np
+    c = json.loads((src.parent / "cleanup.json").read_text())
+    labels = np.fromfile(src.parent / "cleanup_faces.bin", f"<u{int(c.get('label_bytes') or 2)}")
+    return np.isin(labels, c["removed"]).astype("u1").tobytes()
 
 
 def _header(src: Path) -> dict:
@@ -157,7 +186,8 @@ def _run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess:
     raise AssertionError("no tries")
 
 
-def make(src: Path, out: Path, preview_faces: int, middle_faces: int, keep: set[str], look: dict[str, Path], timeout: float = 900) -> dict:
+def make(src: Path, out: Path, preview_faces: int, middle_faces: int, keep: set[str], look: dict[str, Path], timeout: float = 900,
+         hidden: Path | None = None) -> dict:
     """Run glbpack.mjs here: the copies of src not in keep into out/ (<lod>.glb, <lod>.faces.bin), but for those of look
     (a copy's file, by its lod) that are as good as they'd be; what it says it made."""
     cmd = runtime()
@@ -165,7 +195,8 @@ def make(src: Path, out: Path, preview_faces: int, middle_faces: int, keep: set[
         raise RuntimeError("packing meshes needs node or deno")
     nice = ["nice", "-n", "15"] if shutil.which("nice") else []
     r = _run([*nice, *cmd, str(src), str(out), str(preview_faces), str(2 * preview_faces), str(middle_faces), str(2 * middle_faces),
-              *([f"--keep={','.join(sorted(keep))}"] if keep else []), *(f"--check={lod}:{f}" for lod, f in sorted(look.items()))], timeout)
+              *([f"--keep={','.join(sorted(keep))}"] if keep else []), *(f"--check={lod}:{f}" for lod, f in sorted(look.items())),
+              *([f"--hidden={hidden}"] if hidden else [])], timeout)
     if r.returncode:
         raise RuntimeError((r.stderr.strip().splitlines() or [f"exit status {r.returncode}"])[-1])
     return json.loads(r.stdout.strip().splitlines()[-1])
@@ -213,13 +244,13 @@ def pack(src: Path, log: Log = print, extra: dict | None = None, timeout: float 
     tmp = out / f".{src.stem}.partial"
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir()
-    made_from = stamp(src)
+    made_from, cut = stamp(src), cut_of(src)
     old = record(src)
     keep = set(LODS) - lacking(old, preview_faces, middle_faces) if old else set()
     there = lambda lod: all(path(src, lod, faces) for faces in (False, True))  # noqa: E731
     keep = {lod for lod in keep if not old.get(lod) or there(lod)}
     look = {lod for lod in unsure(old, preview_faces, middle_faces) if there(lod)} if old else set()
-    if old and keep == set(LODS):
+    if old and keep == set(LODS) and not old.get("unfilled"):
         old, keep = None, set()
     try:
         files = {lod: path(src, lod) for lod in look}
@@ -229,7 +260,10 @@ def pack(src: Path, log: Log = print, extra: dict | None = None, timeout: float 
                 raise RuntimeError("the mesh changed meanwhile")
             check_made(src, tmp, made, keep, files)
         else:
-            made = make(src, tmp, preview_faces, middle_faces, keep, files, timeout)
+            mask = hidden_faces(src)
+            if mask:
+                (tmp / "hidden.bin").write_bytes(mask)
+            made = make(src, tmp, preview_faces, middle_faces, keep, files, timeout, tmp / "hidden.bin" if mask else None)
         _record_file(src).unlink(missing_ok=True)     # what follows isn't what it described
         keep |= set(made.pop("whole", []))      # looked at, and as good as made now
         made.update({lod: old[lod] for lod in keep if old.get(lod)})
@@ -243,13 +277,15 @@ def pack(src: Path, log: Log = print, extra: dict | None = None, timeout: float 
                 else:
                     dst.unlink(missing_ok=True)
         rec = {"version": VERSION, "source": made_from, "made": time.time(), "preview_target": preview_faces,
-               "middle_target": middle_faces, "simplified": SIMPLIFIED, **made, **(extra or {})}
+               "middle_target": middle_faces, "simplified": SIMPLIFIED, "cut": cut, "filled": True, **made, **(extra or {})}
         shown = "preview" if rec.get("preview") else "full"
         if old and keep == set(LODS):     # nothing's other than it was
             rec["made"] = old["made"]
             rec.update({"pictured": old["pictured"]} if "pictured" in old else {})
         elif old and shown in keep and bool(old.get("preview")) == bool(rec.get("preview")):
             rec["pictured"] = old.get("pictured", old["made"])
+        if old and old.get("unfilled"):     # its picture has the specks
+            rec["pictured"] = time.time()
         partial = out / f"{src.stem}.json.partial"
         partial.write_text(json.dumps(rec))
         partial.replace(_record_file(src))

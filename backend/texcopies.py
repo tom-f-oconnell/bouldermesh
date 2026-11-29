@@ -6,7 +6,37 @@ from pathlib import Path
 SHRINK_SIDES = (2048, 4096, 8192)                # sizes a texture can be asked for, as a JPEG: the viewer shows 2048 first
 
 
-def shrink_texture(path: Path, sides=SHRINK_SIDES) -> tuple[int, dict[int, Path]]:
+GREY = (128, 128, 128)      # what OpenMVS (and texrepack.py) leave where no face has its texture
+
+
+def filled(im):
+    """A texture with its unused areas given the colours round them: averaged down to fewer and fewer pixels, and taken back
+    up where there are none. A simplified face cuts corners off its patch, and showed specks of the grey there. A used pixel of
+    exactly that grey (at most 0.002% of them, where measured) becomes its neighbours' colour too."""
+    import numpy as np
+    from PIL import Image
+    a = np.asarray(im)
+    unused = (a == np.array(GREY, "u1")).all(-1)
+    if not unused.any() or unused.all():
+        return im
+    x, w = np.where(unused[..., None], 0, a).astype("f4"), (~unused).astype("f4")
+    up = []
+    while max(w.shape) > 1:
+        up.append((x, w))
+        pad = ((0, w.shape[0] % 2), (0, w.shape[1] % 2))
+        x, w = np.pad(x, (*pad, (0, 0))), np.pad(w, pad)
+        x = x[::2, ::2] + x[1::2, ::2] + x[::2, 1::2] + x[1::2, 1::2]
+        w = w[::2, ::2] + w[1::2, ::2] + w[::2, 1::2] + w[1::2, 1::2]
+        has = w > 0
+        x[has] /= w[has][:, None]
+        w = has.astype("f4")
+    for y, w in reversed(up):
+        z = x.repeat(2, 0).repeat(2, 1)[:y.shape[0], :y.shape[1]]
+        x = np.where(w[..., None] > 0, y, z)
+    return Image.fromarray(np.clip(x, 0, 255).astype("u1"))
+
+
+def shrink_texture(path: Path, sides=SHRINK_SIDES, fill: bool = True) -> tuple[int, dict[int, Path]]:
     """JPEG copies of a texture at most each of sides pixels wide and high, kept in smaller/ beside it, made from one
     reading of it. Where it's no larger than a side, that's a copy at its own size, named for the smallest of SHRINK_SIDES
     it fits (so made once), or for a JPEG the texture itself.
@@ -28,6 +58,8 @@ def shrink_texture(path: Path, sides=SHRINK_SIDES) -> tuple[int, dict[int, Path]
         if not todo:
             return size, copies
         rgb = im.convert("RGB")
+    if fill:
+        rgb = filled(rgb)
     todo[0].parent.mkdir(exist_ok=True)
     for out in todo:
         side = int(out.stem.rsplit("-", 1)[1])

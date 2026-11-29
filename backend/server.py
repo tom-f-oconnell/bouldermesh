@@ -2092,16 +2092,28 @@ def pack_away(mid: str, src: Path, textures: list[Path], urgent: bool, preview_f
     keep = {lod for lod in keep if not old.get(lod) or all(glbpack.path(src, lod, f) for f in (False, True))}
     look = {lod: glbpack.path(src, lod) for lod in glbpack.unsure(old, preview_faces) if glbpack.path(src, lod, True)} if old else {}
     look = {lod: f for lod, f in look.items() if f}
-    if keep == set(glbpack.LODS):
+    if keep == set(glbpack.LODS) and not (old or {}).get("unfilled"):
         keep = set()
     files = {f"mesh/{src.name}": src, **{f"mesh/{f.name}": f for f in textures}, **{f"mesh/old-{lod}.glb": f for lod, f in look.items()}}
+    mask, hid, cut = glbpack.hidden_faces(src), None, glbpack.cut_of(src)
+    if mask:
+        (DATA / "compute").mkdir(exist_ok=True)
+        with tempfile.NamedTemporaryFile(prefix="bm-inputs-", dir=DATA / "compute", delete=False) as g:
+            g.write(mask)
+        files["mesh/hidden.bin"] = hid = Path(g.name)
     args = {"glb": src.name, "preview": preview_faces, "middle": glbpack.MIDDLE_FACES, "keep": sorted(keep),
             "look": {lod: f"old-{lod}.glb" for lod in look}, "textures": [f.name for f in textures]}
-    back = copies_machine("pack", files, args, f"copies: {mid}", urgent)
+    try:
+        back = copies_machine("pack", files, args, f"copies: {mid}", urgent)
+    finally:
+        if hid:
+            hid.unlink(missing_ok=True)
     if not back:
         return None
     try:
         made = json.loads((back / "out" / "made.json").read_text())
+        if not {"filled", *(["cut"] if mask else [])} <= set(made.pop("did", None) or []):
+            raise RuntimeError("the machine's image is too old to fill textures or keep to a cut")
         stems = {f.stem for f in textures}
         for f in (back / "out" / "smaller").glob("*.jpg") if (back / "out" / "smaller").is_dir() else []:
             stem, _, side = f.stem.rpartition("-")
@@ -2116,7 +2128,7 @@ def pack_away(mid: str, src: Path, textures: list[Path], urgent: bool, preview_f
         raise
 
     def maker(_src, tmp, p, m, k, ck) -> dict:
-        if k != keep or set(ck) != set(look) or glbpack.stamp(src) != sent:
+        if k != keep or set(ck) != set(look) or glbpack.stamp(src) != sent or glbpack.cut_of(src) != cut:
             raise RuntimeError("what's wanted changed meanwhile")
         for lod in glbpack.LODS:
             for part in ("glb", "faces.bin"):
@@ -2145,6 +2157,8 @@ def pack_mesh(mid: str, urgent: bool = False) -> bool:
         images = [f for f in images if f.is_file() and f.suffix.lower() in (".png", ".jpg", ".jpeg")]
     # sent only the textures with copies to make
     bare = [f for f in images if not list((src.parent / "smaller").glob(f"{f.stem}-[0-9]*.jpg"))]
+    if (rec or {}).get("unfilled"):     # all of them again
+        bare = images
     away = None
     try:
         away = pack_away(mid, src, bare, urgent, preview_faces)
@@ -2172,6 +2186,9 @@ def pack_mesh(mid: str, urgent: bool = False) -> bool:
     with _pack_here:
         rec = glbpack.record(src)
         if not (rec and glbpack.made_for(rec, preview_faces)):
+            for f in images if (rec or {}).get("unfilled") else []:
+                for c in (src.parent / "smaller").glob(f"{f.stem}-[0-9]*.jpg"):
+                    c.unlink()
             finish()
     return True
 
