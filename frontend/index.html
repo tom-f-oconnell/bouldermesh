@@ -2723,16 +2723,20 @@ panoSky.onBeforeRender = () => { if (current) panoSky.material.uniforms.toMesh.v
 // seen from the bowl's eye, laid out as the panorama's is: each fragment takes the colour of the way it lies from there.
 // Drawn after the plain sky and ground and over them (it has no gaps), before the panorama, neither depth tested nor
 // written: the plain ground's depth still hides what's under it, and nothing behind the rock is nearer than the wall.
+// Photos seldom show what's overhead, so the picture's top is a guess, often of rock: it fades into the plain sky from 15
+// degrees up to 40.
 // Only its inside is drawn. A view that would leave it (zoomed far out, or from high up) is kept inside: the bowl is
 // drawn wider, or higher, about the middle of its ground (bowlFit()), each fragment still coloured as where it was, so
 // the ground under the rock stays put and the picture only stretches, which blurred as it is doesn't show.
 const bowlMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.ShaderMaterial({
   side: THREE.BackSide, depthTest: false, depthWrite: false, fog: false,
-  uniforms: { map: { value: null }, eye: { value: new THREE.Vector3() }, foot: { value: new THREE.Vector3() }, grow: { value: new THREE.Vector2(1, 1) } },
+  uniforms: { map: { value: null }, eye: { value: new THREE.Vector3() }, foot: { value: new THREE.Vector3() }, grow: { value: new THREE.Vector2(1, 1) },
+    top: sky.material.uniforms.top, horizon: sky.material.uniforms.horizon },
   vertexShader: 'uniform vec3 eye; uniform vec3 foot; uniform vec2 grow; varying vec3 vDir;\nvoid main(){ vDir = position - eye;\n'
     + '  gl_Position = projectionMatrix * modelViewMatrix * vec4(foot + (position - foot) * grow.xyx, 1.0); }',
-  fragmentShader: 'uniform sampler2D map; varying vec3 vDir;\nvoid main(){ vec3 d = normalize(vDir);\n'
-    + '  gl_FragColor = vec4(texture2D(map, vec2(atan(d.x, d.z) / 6.2831853 + 0.5, 0.5 - asin(clamp(d.y, -1.0, 1.0)) / 3.1415927)).rgb, 1.0);\n#include <colorspace_fragment>\n}',
+  fragmentShader: 'uniform sampler2D map; uniform vec3 top; uniform vec3 horizon; varying vec3 vDir;\nvoid main(){ vec3 d = normalize(vDir); float lat = asin(clamp(d.y, -1.0, 1.0));\n'
+    + '  vec3 c = texture2D(map, vec2(atan(d.x, d.z) / 6.2831853 + 0.5, 0.5 - lat / 3.1415927)).rgb;\n'
+    + '  gl_FragColor = vec4(mix(c, mix(horizon, top, pow(max(d.y, 0.0), 0.6)), smoothstep(0.2618, 0.6981, lat)), 1.0);\n#include <colorspace_fragment>\n}',
 }));
 Object.assign(bowlMesh, { renderOrder: -1.5, frustumCulled: false, visible: false, matrixAutoUpdate: false });
 // a soft shadow under the rock, drawn just over the ground (polygonOffset, so the two don't flicker into each other)

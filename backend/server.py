@@ -11110,11 +11110,26 @@ def queue_bowl(mid: str, soon: bool = False) -> bool:
     return True
 
 
+def bowl_current(mid: str) -> None:
+    """Keep a mesh's backdrop of an older version, if it would come out no different now."""
+    record = bowl_mod.load(MESHES / mid)
+    if record and record.get("version") != bowl_mod.VERSION and bowl_wanted(mid):
+        pid, names, _ = bowl_photos(mid)
+        if not bowl_mod.outdated(record, names, PROJECTS / pid / "photos", MESHES / mid):
+            bowl_mod.keep(MESHES / mid, record)
+
+
 def bowl_existing() -> None:
-    """At startup: queue the current meshes made here that have no backdrop as bowl.py makes them now, newest first."""
+    """At startup: queue the current meshes made here that have no backdrop as bowl.py makes them now, newest first. One
+    of an older version that would come out no different (bowl.outdated()) is kept, and not made again."""
     time.sleep(180)
+    os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), BETA_NICE)
     for m in q("SELECT id FROM meshes WHERE replaced_by IS NULL AND source LIKE 'project:%' ORDER BY created DESC"):
         if (MESHES / m["id"]).is_dir():
+            try:
+                bowl_current(m["id"])
+            except Exception as e:  # noqa: BLE001 - made again, then
+                print(f"{m['id']}: looking at its backdrop: {type(e).__name__}: {e}", flush=True)
             queue_bowl(m["id"])
         time.sleep(0.02)
 

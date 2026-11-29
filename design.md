@@ -2393,7 +2393,14 @@ sky; it isn't tried again until `bowl.VERSION` is raised.
 rock as the view moves, which a picture at infinity wouldn't. Each fragment takes the colour of the way it lies from
 the bowl's eye. It's drawn over the plain sky and ground, before the panorama and the splat, without depth. A view
 that would leave the bowl (zoomed far out) is kept inside: the bowl is drawn wider about the middle of its ground,
-each fragment coloured as where it was.
+each fragment coloured as where it was. Photos seldom show what's overhead, and what the picture has there is often the
+rock's colours, so it fades into the plain sky's from 15 to 40 degrees up (real treetops and overcast above that too).
+
+**Black round the photos.** Some videos have bars above and below or either side, or a fisheye's black corners. Version
+1 painted those as if they were there: Epitaph's ground, of which nothing straight down was seen, came out black
+throughout, from its film's bars. `framed()` finds them in each photo. Ground below all that was seen
+takes the colour of all the ground seen, when the lowest seen is nearly black (`_ground_below()`). As the server starts, a version 1 backdrop is
+made again only if one of its photos has some or its ground is nearly black straight down (`outdated()`, which reads the photos small); the rest are kept.
 
 **Where it's made.** About half a minute of one core and 700 MB, so not on a small server: when the server meshes
 nothing itself it's a job for the machines that connect here (`remote_job.py --task bowl`, worker script 36, CPU only),

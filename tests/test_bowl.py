@@ -181,6 +181,45 @@ spot = look(rec, pano, [2.6, 0, 0])
 assert spot[0] - spot[2] < 110 and near(look(rec, pano, [0.6 * rec["radius"], 0, 0]), BROWN), spot
 print("left out OK")
 
+# --- a video's bars, subtitles on them, and a fisheye's corners aren't painted, and a photo without them is left whole
+plain = np.full((H, W, 3), 90, np.uint8)
+assert bowl.framed(plain) is None
+barred = plain.copy()
+barred[:40], barred[-40:] = 0, 0
+barred[-25:-15, 120:200:2] = 255
+shows = bowl.framed(barred)
+assert not shows[:28].any() and not shows[-28:].any() and shows[40:-40].all(), shows.mean(axis=1)
+sides = plain.copy()
+sides[:, :60], sides[:, -60:] = 0, 0
+assert not bowl.framed(sides)[:, :44].any() and bowl.framed(sides)[:, 55:-55].all()
+fish = np.where((np.hypot(*(np.mgrid[0:H, 0:W] - np.array([H / 2, W / 2])[:, None, None])) < 150)[..., None], plain, 0).astype(np.uint8)
+assert not bowl.framed(fish)[:8, :8].any() and bowl.framed(fish)[60:120, 60:180].all()
+shadow = plain.copy()
+shadow[80:160, 100:220] = 0
+assert bowl.framed(shadow) is None, "dark, but not in from its edges"
+mesh, photos, masks = scene(tmp / "barred")
+old = {**bowl.make(mesh, photos, masks, log=said.append, width=384), "version": 1}
+names = sorted(p.name for p in photos.iterdir())
+assert not bowl.outdated(old, names, photos, mesh) and not bowl.outdated({"version": 1, "none": "too few"}, names, photos, mesh) and bowl.outdated({**old, "version": 0}, names, photos, mesh)
+for name in names:
+    img = np.asarray(Image.open(photos / name)).copy()
+    img[:30], img[-60:] = 0, 0
+    Image.fromarray(img).save(photos / name, quality=95)
+assert bowl.outdated(old, names, photos, mesh)
+rec = bowl.make(mesh, photos, masks, log=said.append, width=384)
+pano = np.asarray(Image.open(mesh / bowl.FILE).convert("RGB"))
+assert pano.max(axis=2).min() > 40, "no black anywhere"
+rgb, seen_at = np.full((90, 180, 3), 100, np.float32), np.zeros((90, 180), np.float32)
+seen_at[30:60], rgb[57:60] = 1, 10
+rings = bowl._rings(rgb, seen_at)
+low = np.broadcast_to((np.arange(90) >= 45)[:, None], seen_at.shape)
+assert rings[-1].max() < 20 and bowl._ground_below(rings, rgb, seen_at, low)[-1].min() > 70, "a scrap of shadow isn't all the ground"
+seen_at[:] = 1
+assert bowl._ground_below(rings, rgb, seen_at, low) is rings, "ground that was seen is left"
+bowl.keep(mesh, old)
+assert bowl.load(mesh) == {**old, "version": bowl.VERSION}
+print("black round photos OK")
+
 # --- a lens's radial term doesn't fold what's far off its axis back into the photo
 lens = {"model": 2, "width": 320, "height": 240, "params": [260.0, 160.0, 120.0, -0.25]}
 pts = np.array([[0.1, 0.0, 1.0], [2.0, 0.0, 1.0], [0.0, 0.0, -1.0]])
@@ -294,6 +333,18 @@ server.mesh_files_fields(row)
 assert row["texture"] == "hidden" and row["bowl"] is None, row
 server.settings().update({"site.textures": "all"})
 assert server.describe_job("bowl", "backdrop: aaaaaaaaaaaa")["what"] == "painting the backdrop of Mesh a"
+# one of an older version that would come out the same is kept; with bars in a photo, it's made again
+(d / bowl.RECORD).write_text(json.dumps({**bowl.load(d), "version": 1}))
+assert server.bowl_wanted("aaaaaaaaaaaa")
+server.bowl_current("aaaaaaaaaaaa")
+assert not server.bowl_wanted("aaaaaaaaaaaa") and bowl.load(d)["version"] == bowl.VERSION
+(d / bowl.RECORD).write_text(json.dumps({**bowl.load(d), "version": 1}))
+dark = np.asarray(Image.open(server.PROJECTS / "p1" / "photos" / "yt_000.jpg")).copy()
+dark[-40:] = 0
+Image.fromarray(dark).save(server.PROJECTS / "p1" / "photos" / "yt_000.jpg")
+server.bowl_current("aaaaaaaaaaaa")
+assert server.bowl_wanted("aaaaaaaaaaaa")
+bowl.keep(d, bowl.load(d))
 # no machine takes it: again later, nothing noted; what comes back that isn't a backdrop isn't kept, nor asked again until a restart
 mode["do"] = "away"
 e = mesh_of("bbbbbbbbbbbb", "p2")

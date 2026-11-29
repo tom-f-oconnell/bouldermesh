@@ -6,7 +6,8 @@ light and season each was taken, with pads and people on the ground. Stitched sh
 it's the colours of the place, where they are. So the picture is painted on a bowl round the rock: a flat ground at the
 rock's foot out to a wall WALL scene radii off. Each point of the bowl takes its colour from the photos that saw it
 (by where it lands in each, as cameras.json placed them), less what the mesh hides from a photo, what shows a person
-(the project's masks), a photo's edges (logos, borders), and ground seen at a grazing angle, where whatever stands on it
+(the project's masks), a photo's edges (logos, borders), the black bars or
+corners some videos have, and ground seen at a grazing angle, where whatever stands on it
 would smear. Photos lit unlike the rest, or that disagree with the rest where they overlap (a title card, a shot at
 night), are left out; where photos overlap, those near the median count; vivid patches on the ground (pads) are taken
 out. What no photo saw is filled from what's round it near by, and further off from its latitude's colours all the way
@@ -32,7 +33,8 @@ from pathlib import Path
 from typing import Callable
 
 Log = Callable[[str], None]
-VERSION = 1             # raised when the picture would come out otherwise: older ones are made again
+VERSION = 2             # raised when the picture would come out otherwise: older ones are made again, where
+                        # outdated() finds it would for theirs
 FILE = "scene-bowl.webp"
 RECORD = "bowl.json"
 WIDTH = 768             # the picture's width, its height half that: about half a degree a pixel, as it's blurred anyway
@@ -48,6 +50,9 @@ MAX_POINTS = 400_000    # of the mesh's vertices, for what it hides from each ph
 DEPTH_W = 256           # the width of each photo's picture of how far off the mesh is
 EDGES = (0.05, 0.06, 0.08)      # a photo's left and right, top, and bottom left out, as shares of its size
 GRAZING_DEG = 10.0
+BLACK = 16              # what's no lighter than this, in from a photo's edges, is no part of what it shows (bars, a fisheye's corners)
+DIM = 40                # ground nothing lighter than this, that no photo saw, is taken from the rest of the ground instead
+FRAME_W = 240           # the width a photo is looked at for that at
 GAINS = (0.6, 1.7)      # a photo that would need brightening or darkening beyond these to match the rest is left out
 APART = 1.8             # as is one this many times further from the rest, where they overlap, than photos mostly are
 NEAR = 45.0             # of the photos that saw a spot, those within this of their median (0 to 255) are mixed
@@ -208,6 +213,63 @@ def _read(path: Path, lens: dict):
     return cv2.imread(str(path), reduce | cv2.IMREAD_IGNORE_ORIENTATION)
 
 
+def framed(img):
+    """Where a photo shows something, rather than the black round it: a video's bars, above and below or either side
+    (whatever subtitles are on them), or a fisheye's corners. A bool (h, w) at FRAME_W wide, or None if it all does.
+
+    A bar is the rows (or columns) in from an edge that are mostly black; corners are what's black and joined to a
+    photo's corners, where at least 3 of them are.
+    """
+    import cv2
+    import numpy as np
+    h, w = max(8, round(img.shape[0] * FRAME_W / img.shape[1])), FRAME_W
+    light = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA).max(axis=2)
+    black = np.zeros((h, w), np.uint8)
+    run = lambda line: int(np.argmin(np.append(line, False)))  # noqa: E731 - how many are black from its start
+    rows = np.percentile(light, 75, axis=1) <= BLACK
+    top, bottom = run(rows), run(rows[::-1])
+    if top + bottom < h:
+        black[:top], black[h - bottom:] = 1, 1
+        cols = np.percentile(light[top:h - bottom], 75, axis=0) <= BLACK
+        left, right = run(cols), run(cols[::-1])
+        black[:, :left], black[:, w - right:] = 1, 1
+    else:
+        black[:] = 1
+    dark = (light <= BLACK).astype(np.uint8)
+    corners = [(1, 1), (w - 2, 1), (1, h - 2), (w - 2, h - 2)]
+    if sum(int(dark[y, x]) for x, y in corners) >= 3:
+        _, pieces = cv2.connectedComponents(dark)
+        black |= np.isin(pieces, [pieces[y, x] for x, y in corners if dark[y, x]]).astype(np.uint8)
+    if black.mean() < 0.005:
+        return None
+    return cv2.dilate(black, np.ones((5, 5), np.uint8)) == 0
+
+
+def outdated(record: dict, names: list[str], photos: Path, mesh_dir: Path) -> bool:
+    """Whether a bowl of an older VERSION would come out otherwise now, quicker than making it again: version 1 took the
+    black round a photo for what it showed, and could have nearly black ground no photo saw (_ground_below()), so only
+    those with such photos or such ground would. One that there couldn't be, for too
+    little seen, couldn't now either."""
+    import cv2
+    if record.get("version") != 1:
+        return True
+    if record.get("none"):
+        return False
+    made = cv2.imread(str(mesh_dir / FILE))
+    if made is None or made[-1].max() < DIM + 5:
+        return True
+    for name in names:
+        img = cv2.imread(str(photos / name), cv2.IMREAD_REDUCED_COLOR_8 | cv2.IMREAD_IGNORE_ORIENTATION)
+        if img is not None and framed(img) is not None:
+            return True
+    return False
+
+
+def keep(mesh_dir: Path, record: dict) -> None:
+    """Note that a mesh's bowl is as it would be made now (outdated())."""
+    _write(mesh_dir, {**record, "version": VERSION})
+
+
 def _sample(cam: dict, photos: Path, masks: Path | None, V, X, D, on_ground, tolerance: float):
     """What a photo shows of the bowl's points X (seen from the eye along D): colours (H, W, 3, 0 to 255) and a weight
     for each (0 to 255; 0 where it doesn't show them), or None if it shows none.
@@ -256,6 +318,10 @@ def _sample(cam: dict, photos: Path, masks: Path | None, V, X, D, on_ground, tol
         m = cv2.erode(cv2.resize(m, (img.shape[1], img.shape[0]), interpolation=cv2.INTER_NEAREST),
                       np.ones((2 * max(2, img.shape[1] // 120) + 1,) * 2, np.uint8))
         inside &= cv2.remap(m, pu, pv, cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT) > 127
+    shows = framed(img)
+    if shows is not None:
+        shows = cv2.resize(shows.astype(np.uint8), (img.shape[1], img.shape[0]), interpolation=cv2.INTER_NEAREST)
+        inside &= cv2.remap(shows, pu, pv, cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT) > 0
     edge = np.minimum(np.minimum(u, W - 1 - u) / (W / 2), np.minimum(v, H - 1 - v) / (H / 2))
     same_side = np.clip((ray / far[..., None] * D).sum(-1), 0, 1)
     weight = np.where(inside, np.clip(edge, 0, 1) ** 2 * same_side ** 4, 0)
@@ -302,6 +368,23 @@ def _rings(rgb, weight):
         high = tops <= first + 0.1 * len(rgb)          # the ways the photos looked highest
         rings[:first] = np.mean([rgb[t:t + 4, c][weight[t:t + 4, c] > 0].mean(axis=0) for t, c in zip(tops[high], cols[high])], axis=0)
     return cv2.GaussianBlur(np.repeat(rings[:, None, :], 3, axis=1), (0, 0), 6.0, borderType=cv2.BORDER_REPLICATE)[:, 1, :]
+
+
+def _ground_below(rings, rgb, weight, on_ground):
+    """Each latitude's colour, with the ground below the lowest latitude seen from all the ground that was seen, where
+    the lowest alone is nearly black: a scrap of shadow there would otherwise be all of the ground."""
+    import numpy as np
+    known = np.flatnonzero(weight.sum(axis=1) >= 4)
+    w = weight * on_ground
+    if not len(known) or known[-1] >= len(rings) - 1 or not w.any():
+        return rings
+    last, colour = int(known[-1]), (rgb * w[..., None]).sum(axis=(0, 1)) / w.sum()
+    if rings[-1].max() >= DIM or colour.max() <= rings[-1].max():
+        return rings
+    out = rings.copy()
+    start = max(0, last - round(0.06 * len(rings)))     # eased into over the rows above it
+    t = np.clip((np.arange(len(rings)) - start) / max(1, last - start), 0, 1)[:, None]
+    return (out * (1 - t) + colour * t).astype(np.float32)
 
 
 def _even_ground(rgb, X, on_ground, bowl: dict, side: int = 192):
@@ -424,7 +507,8 @@ def paint(cams: list[dict], photos: Path, masks: Path | None, V, bowl: dict, log
     # what wasn't seen: from what's round it near by, and further off from its latitude's colours all the way round;
     # what one photo alone saw counts for less, so that its outline doesn't show
     sure = np.clip((seen + 1) / 3.0, 0, 1) * got
-    rings = np.broadcast_to(_rings(raw, sure)[:, None, :], raw.shape)
+    rings = _ground_below(_rings(raw, sure), raw, sure, on_ground)
+    rings = np.broadcast_to(rings[:, None, :], raw.shape)
     sigma = BLUR_DEG / (360 / width)
     reach = np.clip(_blur(sure.astype(np.float32), 1.5 * sigma) * 1.6, 0, 1)[..., None]
     out = fill(raw, sure.astype(np.float32)) * reach + rings * (1 - reach)
