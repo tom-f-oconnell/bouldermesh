@@ -2528,7 +2528,8 @@ def kept_capture_meshes(who=None) -> bytes:
 
 
 OFFLINE_SIDE = 2048     # the textures a mesh is kept with on a phone, for its viewer with no signal: as the viewer first shows them
-OFFLINE_API = ("/api/status", "/api/climbs/count", "/api/meshes", "/api/projects", "/api/campaigns", "/api/jobs")
+OFFLINE_API = ("/api/status", "/api/climbs/count", "/api/meshes", "/api/campaigns")
+# not /api/projects or /api/jobs: nothing the viewer shows, and each can take several seconds
 CDN_URL = r"https://(?:cdn\.jsdelivr\.net|cdnjs\.cloudflare\.com)/[^\"'\s]+"
 
 

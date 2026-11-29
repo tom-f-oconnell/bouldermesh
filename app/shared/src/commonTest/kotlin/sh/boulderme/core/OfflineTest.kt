@@ -38,8 +38,8 @@ class OfflineTest {
     @Test fun keepingAMesh() {
         val bundle = OfflineBundle("ab", "v1", "/m/ab", listOf(
             OfflineFile("/m/ab"), OfflineFile("https://cdn.example/lib/a.js", lib = true), OfflineFile("/api/meshes/ab/cleanup"),
-            OfflineFile("/meshes/ab/mesh.glb?lod=preview&v=v1", 1000), OfflineFile("/meshes/ab/t.jpg?max=2048", 5000, texture = true)),
-            OfflineSizes(1000, 6000))
+            OfflineFile("/meshes/ab/mesh.glb?lod=preview&v=v1", 100_000), OfflineFile("/meshes/ab/t.jpg?max=2048", 500_000, texture = true)),
+            OfflineSizes(100_000, 600_000))
         val asked = ArrayList<String>()
         val answers = mapOf(
             "https://boulderme.sh/m/ab" to Triple(200, "text/html", "<html>"),
@@ -56,7 +56,7 @@ class OfflineTest {
             OfflineFetch(bundle, textures, server,
                 fetch = { url, got, done ->
                     asked.add(url); val a = answers[url]!!
-                    if (url == fail) done(0, null, null, "no signal") else { got(400); got(800); done(a.first, a.second, a.third.encodeToByteArray(), null) }
+                    if (url == fail) done(0, null, null, "no signal") else { got(40_000); got(80_000); done(a.first, a.second, a.third.encodeToByteArray(), null) }
                 },
                 lib = { libs[it] },
                 keep = { key, lib, status, type, body -> KeptFile(if (lib) "lib-${libs.size}" else "f${key.length}", status, type).also { if (lib) libs[key] = it to body } },
@@ -65,19 +65,36 @@ class OfflineTest {
         }
         val (plain, why) = run(false)
         assertNull(why)
-        // by the sized files' bytes: the mesh's 1000 is all of it without textures, and comes 400 and 800 at a time
-        assertEquals(listOf(0.0, 0.4, 0.8, 1.0), said.map { kotlin.math.round(it * 100) / 100 }, "how far it's got")
+        // the mesh's 100,000 bytes, 40,000 at a time, after three files of no known size at 20,000 each; b.js, found, counts nothing
+        fun near(x: Double) = said.any { kotlin.math.abs(it - x) < 0.006 }
+        for (x in listOf(0.0, 20 / 160.0, 40 / 160.0, 60 / 160.0, 100 / 160.0, 140 / 160.0, 1.0)) assertTrue(near(x), "$x: how far it's got: $said")
+        assertTrue(said.any { it > 0.0 && it < 20 / 160.0 - 0.01 }, "it moves during a file of no known size too: $said")
         assertTrue(said.zipWithNext().all { (a, b) -> b > a }, "only ever growing")
         assertTrue(plain!!.files.keys.none { "t.jpg" in it } && !plain.textures, "without its textures")
         assertTrue("https://cdn.example/lib/b.js" in plain.files && plain.files["/api/meshes/ab/cleanup"]!!.status == 404, "what the library imports; the API as it answered")
         asked.clear()
         val (textured, _) = run(true)
         assertEquals(1.0, said.last())
-        fun near(x: Double) = said.any { kotlin.math.abs(it - x) < 0.006 }
-        assertTrue(near(1000.0 / 6000) && near(1800.0 / 6000), "the textures' bytes count too: $said")
+        // 600,000 bytes sized, so the three others are a quarter of it all: 66,666 each
+        assertTrue(near(0.25) && near(0.25 + 80 / 800.0) && near(0.25 + 180 / 800.0), "the textures' bytes count too: $said")
         assertTrue(textured!!.textures && "/meshes/ab/t.jpg?max=2048" in textured.files)
         assertTrue(asked.none { "cdn.example" in it }, "libraries kept already aren't fetched again: $asked")
         assertTrue(run(true, "https://boulderme.sh/meshes/ab/mesh.glb?lod=preview&v=v1").second!!.contains("no signal"), "the mesh has to come")
+    }
+
+    @Test fun gettingAMeshOnlyGrows() {
+        val said = ArrayList<Double>()
+        val p = KeepProgress { said.add(it) }
+        p.plan(false, 12_000); p.plan(true, 500_000); p.plan(true, 900_000); p.planned(); p.pack(300_000); p.packed()
+        assertEquals(0.2, said.last(), 1e-9)
+        p.files(0.0); p.files(0.5)
+        assertEquals(0.6, said.last(), 1e-9, "the viewer's files are the rest of the bar")
+        p.files(1.0)
+        assertEquals(1.0, said.last(), 1e-9)
+        assertTrue(said.zipWithNext().all { (a, b) -> b > a } && said.size >= 7, "$said")
+        said.clear()
+        KeepProgress { said.add(it) }.apply { files(0.0); files(0.5) }
+        assertEquals(0.5, said.last(), 1e-9, "its plan here already: they're all of it")
     }
 
     @Test fun saysWhetherAKeptMeshIsCurrent() {

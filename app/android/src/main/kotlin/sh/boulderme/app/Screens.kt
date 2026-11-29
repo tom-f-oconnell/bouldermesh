@@ -356,17 +356,19 @@ fun BrowseScreen(a: MainActivity, getFirst: Boolean, go: (Screen) -> Unit) {
         scope.launch {
             for (r in list) {
                 progress = progress + (r.id to 0.0)
+                val come = sh.boulderme.core.KeepProgress { progress = progress + (r.id to it) }
                 try {
                     withContext(Dispatchers.IO) {
                         val wait = { a.store.awaitDownloads({ isActive }) { waiting = r.id }; waiting = null }
                         if (r.id !in have) {
                             wait()
-                            val (plan, guide) = a.api.plan(r.id)
-                            a.store.savePlan(r.id, plan, guide)
-                            runCatching { a.store.plan(r.id)?.let { p -> a.api.locatePack(p)?.let { a.store.saveLocatePack(r.id, it) } } }     // for lining up with no taps and no signal
+                            val (plan, guide) = a.api.plan(r.id, come::plan)
+                            a.store.savePlan(r.id, plan, guide); come.planned()
+                            runCatching { a.store.plan(r.id)?.let { p -> a.api.locatePack(p, come::pack)?.let { a.store.saveLocatePack(r.id, it) } } }     // for lining up with no taps and no signal
+                            come.packed()
                             have = have + r.id
                         }
-                        val index = a.store.offline.fetch(a.api, a.store, r.id, textures, progress = { progress = progress + (r.id to it) }, wait = wait)
+                        val index = a.store.offline.fetch(a.api, a.store, r.id, textures, progress = come::files, wait = wait)
                         viewing = viewing + (r.id to index)
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) { throw e

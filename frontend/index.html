@@ -8695,7 +8695,7 @@ else {
   if (linkCard) opened.finally(linkCard);       // gone once its mesh's own loading takes over, or if nothing loads
   await pageListed;
   if (!linked) openFromAddress();
-  if (editor) { await refreshProjects(); poll(); }     // their tab is hidden from everyone else (body.readonly); poll() gets them if it's shown
+  if (editor) { await refreshProjects().catch(e => console.warn('no projects:', e.message)); poll(); }     // their tab is hidden from everyone else (body.readonly); poll() gets them if it's shown
   campaignLoop();
 }
 addEventListener('hashchange', () => { if (openSearchLink()) searchClimbs(); else openLinked(); });

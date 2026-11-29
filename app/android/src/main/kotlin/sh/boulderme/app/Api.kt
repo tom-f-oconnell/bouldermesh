@@ -27,9 +27,9 @@ class Api(internal val store: Store) {
         return c
     }
 
-    private fun read(c: HttpURLConnection): ByteArray {
+    private fun read(c: HttpURLConnection, got: (Long) -> Unit = {}): ByteArray {
         val code = c.responseCode
-        val body = (if (code in 200..299) c.inputStream else c.errorStream)?.use { it.readBytes() } ?: ByteArray(0)
+        val body = (if (code in 200..299) c.inputStream else c.errorStream)?.use { it.readTelling(c.contentLength, got) } ?: ByteArray(0)
         if (code !in 200..299) {
             val said = runCatching { json.parseToJsonElement(body.decodeToString()).jsonObject["error"]?.jsonPrimitive?.content }.getOrNull()
             throw IOException(said ?: "the server answered $code")
@@ -85,13 +85,13 @@ class Api(internal val store: Store) {
         return read(c).decodeToString()
     }
 
-    /** A mesh's locate pack (PhoneLocate), by its plan's locate_url; null if it names none or the pack isn't made yet. */
-    fun locatePack(plan: sh.boulderme.core.Plan): ByteArray? {
+    /** A mesh's locate pack (PhoneLocate), by its plan's locate_url; null if it names none or the pack isn't made yet. `got` is told the bytes come. */
+    fun locatePack(plan: sh.boulderme.core.Plan, got: (Long) -> Unit = {}): ByteArray? {
         if (plan.locateUrl.isEmpty()) return null
         val c = open(plan.locateUrl)
         c.connectTimeout = 8_000; c.readTimeout = 30_000
         if (c.responseCode != 200) { c.errorStream?.close(); return null }
-        return read(c)
+        return read(c, got)
     }
 
     /** A file kept on the phone for debugging (the owner's), to the server's debug/<kind>/<session>/<name>. */
@@ -105,11 +105,11 @@ class Api(internal val store: Store) {
         read(c)
     }
 
-    /** A mesh's plan and guide, as text and bytes, to keep. */
-    fun plan(mesh: String): Pair<String, ByteArray> {
-        val text = read(open("/api/capture/plan/$mesh")).decodeToString()
+    /** A mesh's plan and guide, as text and bytes, to keep. `got` is told the bytes come of the plan (false), then of the guide (true). */
+    fun plan(mesh: String, got: (guide: Boolean, n: Long) -> Unit = { _, _ -> }): Pair<String, ByteArray> {
+        val text = read(open("/api/capture/plan/$mesh")) { got(false, it) }.decodeToString()
         val url = json.parseToJsonElement(text).jsonObject["guide_url"]?.jsonPrimitive?.content ?: throw IOException("the plan names no guide")
-        return text to read(open(url))
+        return text to read(open(url)) { got(true, it) }
     }
 
     /**

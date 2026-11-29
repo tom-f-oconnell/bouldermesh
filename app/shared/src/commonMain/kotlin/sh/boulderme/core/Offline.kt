@@ -113,8 +113,9 @@ object Offline {
  *         meanwhile telling `got` how many bytes of it have come so far, if it can.
  *     lib: a library kept already, by address, with its body. keep: keeps a file, answering what it's kept as.
  *     done: the copy's index once all is kept, or why not.
- *     progress: how much of the copy has come, 0 to 1, said as it grows (by half a percent or more): by the bytes of the
- *         files the server gave a size for (the mesh and its textures, nearly all of it), else by the files.
+ *     progress: how much of the copy has come, 0 to 1, said as it grows (by half a percent or more): by the files' bytes,
+ *         those the server gave no size for (the page, its scripts, the API's answers) counted alike, and together as at
+ *         least UNSIZED_SHARE of it, as they come first and can take longer than the mesh. Modules found imported count nothing.
  */
 class OfflineFetch(
     private val bundle: OfflineBundle, private val textures: Boolean, private val server: String,
@@ -126,17 +127,18 @@ class OfflineFetch(
     private val progress: (Double) -> Unit = {},
 ) {
     private val todo = ArrayDeque(Offline.wanted(bundle, textures))
-    private val total = todo.sumOf { it.bytes ?: 0L }
-    private var files = todo.size
-    private var finished = 0
-    private var sized = 0L      // bytes of the files finished that the server gave a size for
+    private val each = todo.partition { it.bytes == null }.let { (unsized, sized) ->      // what a file of no known size counts as
+        maxOf(UNSIZED_BYTES, (sized.sumOf { it.bytes ?: 0L } * UNSIZED_SHARE / (1 - UNSIZED_SHARE) / maxOf(unsized.size, 1)).toLong())
+    }
+    private val total = maxOf(todo.sumOf { weight(it) }, 1L)
+    private var past = 0L       // what the files finished count as
     private var said = -1
     private val seen = HashSet(todo.map { it.url })
     private val found = HashSet<String>()      // modules found imported, not named by the bundle: kept if they come
     private val kept = LinkedHashMap<String, KeptFile>()
     private var bytes = 0L
 
-    fun start() { tell(0); next() }
+    fun start() { say(0L); next() }
 
     private fun next() {
         while (true) {
@@ -150,7 +152,7 @@ class OfflineFetch(
                 continue
             }
             val address = if (f.url.startsWith("/")) server.trimEnd('/') + f.url else f.url
-            fetch(address, { n -> tell(minOf(n, f.bytes ?: 0L)) }) { status, type, body, why ->
+            fetch(address, { n -> tell(f, n) }) { status, type, body, why ->
                 val api = f.url.startsWith("/api/")
                 when {
                     f.url in found && (body == null || status !in 200..299) -> { finish(f); next() }
@@ -171,15 +173,54 @@ class OfflineFetch(
 
     private fun follow(url: String, type: String?, body: ByteArray) {
         if (type?.contains("javascript") != true && !url.endsWith(".js")) return
-        for (dep in Offline.imports(url, body.decodeToString())) if (seen.add(dep)) { found.add(dep); todo.addLast(OfflineFile(dep, lib = true)); files++ }
+        for (dep in Offline.imports(url, body.decodeToString())) if (seen.add(dep)) { found.add(dep); todo.addLast(OfflineFile(dep, bytes = 0, lib = true)) }
     }
 
-    private fun finish(f: OfflineFile) { finished++; sized += f.bytes ?: 0L; tell(0) }
+    private fun weight(f: OfflineFile): Long = f.bytes ?: each
 
-    /** Says how far the copy has got, `current` bytes into the file being fetched. */
-    private fun tell(current: Long) {
-        val part = if (total > 0) (sized + current).toDouble() / total else finished.toDouble() / maxOf(files, 1)
-        val step = (part.coerceIn(0.0, 1.0) * 200).toInt()
-        if (step != said) { said = step; progress(step / 200.0) }
+    private fun finish(f: OfflineFile) { past += weight(f); say(past) }
+
+    /** Says how far the copy has got, `n` bytes into the file being fetched. */
+    private fun tell(f: OfflineFile, n: Long) = say(past + (f.bytes?.let { minOf(n, it) } ?: (each * KeepProgress.toward(n)).toLong()))
+
+    private fun say(come: Long) {
+        val step = ((come.toDouble() / total).coerceIn(0.0, 1.0) * 200).toInt()
+        if (step > said) { said = step; progress(step / 200.0) }
+    }
+
+    private companion object {
+        const val UNSIZED_BYTES = 20_000L
+        const val UNSIZED_SHARE = 0.25
+    }
+}
+
+/**
+ * How much of a mesh being got has come, 0 to 1: its plan, guide and locate pack (to capture it), then its files for the
+ * viewer (OfflineFetch's progress). Only ever grows, as it's said to `say`.
+ */
+class KeepProgress(private val say: (Double) -> Unit) {
+    private var said = 0.0
+    private fun to(part: Double) { if (part >= said + 0.005 || (part >= 1.0 && said < 1.0)) { said = part; say(part) } }
+
+    /** `n` bytes of the plan or its guide have come. */
+    fun plan(guide: Boolean, n: Long) = to(if (guide) PLAN + (GUIDE - PLAN) * toward(n) else PLAN * toward(n))
+    fun planned() = to(GUIDE)
+    fun pack(n: Long) = to(GUIDE + (PACK - GUIDE) * toward(n))
+    fun packed() = to(PACK)
+    /** The viewer's files: `part` of them, the whole bar if nothing came before them. */
+    fun files(part: Double) {
+        val start = from ?: said.also { from = it }
+        to(start + (1 - start) * part)
+    }
+    private var from: Double? = null
+
+    companion object {
+        private const val PLAN = 0.04
+        private const val GUIDE = 0.15
+        private const val PACK = 0.2
+        private const val HALF = 400_000.0
+
+        /** How far along a file of unknown size is, by the bytes come: nearing 1, never there. */
+        fun toward(n: Long): Double = n / (n + HALF)
     }
 }

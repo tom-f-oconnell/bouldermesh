@@ -121,14 +121,15 @@ class MeshUpdates(private val store: IosStore, private val api: IosApi) {
             if (why == null) refresh(then)
         }
         Net.await({ store.downloadWifiOnly }, { busy[mesh] = "Waiting for Wi-Fi"; then() }) {
-            api.plan(target) { plan, guide, why ->
+            val come = sh.boulderme.core.KeepProgress { busy[mesh] = "Getting… ${(it * 100).toInt()}%"; then() }
+            api.plan(target, come::plan) { plan, guide, why ->
                 if (plan == null || guide == null) return@plan after(why)
-                store.savePlan(target, plan, guide)
+                store.savePlan(target, plan, guide); come.planned()
                 fetchLocatePack(store, api, target)
                 if (textures == null) return@plan after(null)
                 api.offline(target) { bundle, whyNot ->
                     if (bundle == null) after("the viewer's copy: $whyNot")
-                    else store.offline.fetch(api, target, textures, bundle, progress = { busy[mesh] = "Getting… ${(it * 100).toInt()}%"; then() }) { _, w ->
+                    else store.offline.fetch(api, target, textures, bundle, progress = come::files) { _, w ->
                         after(w?.let { "the viewer's copy: $it" })
                     }
                 }

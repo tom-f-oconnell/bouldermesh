@@ -3,6 +3,7 @@ package sh.boulderme.app
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import sh.boulderme.core.KeepProgress
 import sh.boulderme.core.MeshFresh
 
 /**
@@ -12,16 +13,18 @@ import sh.boulderme.core.MeshFresh
  *
  * Args:
  *     wait: blocks until it may be fetched (Store.awaitDownloads()).
- *     progress: how much of the viewer's copy has come, 0 to 1.
+ *     progress: how much of it has come, 0 to 1 (KeepProgress).
  */
 fun keepMesh(a: MainActivity, mesh: String, viewer: Boolean?, again: Boolean = false, wait: () -> Unit = {}, progress: (Double) -> Unit = {}) {
+    val come = KeepProgress(progress)
     if (again || a.store.plan(mesh) == null) {
         wait()
-        val (plan, guide) = a.api.plan(mesh)
-        a.store.savePlan(mesh, plan, guide)
-        runCatching { a.store.plan(mesh)?.let { p -> a.api.locatePack(p)?.let { a.store.saveLocatePack(mesh, it) } } }     // for lining up with no taps and no signal
+        val (plan, guide) = a.api.plan(mesh, come::plan)
+        a.store.savePlan(mesh, plan, guide); come.planned()
+        runCatching { a.store.plan(mesh)?.let { p -> a.api.locatePack(p, come::pack)?.let { a.store.saveLocatePack(mesh, it) } } }     // for lining up with no taps and no signal
+        come.packed()
     }
-    if (viewer != null) a.store.offline.fetch(a.api, a.store, mesh, viewer, progress = progress, wait = wait)
+    if (viewer != null) a.store.offline.fetch(a.api, a.store, mesh, viewer, progress = come::files, wait = wait)
 }
 
 /**

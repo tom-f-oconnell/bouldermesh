@@ -10,6 +10,7 @@ import platform.UIKit.navigationController
 import platform.UIKit.UIModalPresentationFullScreen
 import platform.UIKit.UITextField
 import platform.UIKit.secondaryLabelColor
+import sh.boulderme.core.KeepProgress
 import sh.boulderme.core.TERMS
 import sh.boulderme.core.SignInHelp
 import platform.Foundation.NSURL
@@ -273,6 +274,7 @@ class Browse(private val app: App, private var getFirst: Boolean = false) : Form
         busy.addAll(list.map { it.id })
         rebuild()
         got[r.id] = 0.0
+        val come = KeepProgress { got[r.id] = it; show(r.id) }
         fun after(why: String?) {
             if (why != null) error = "${r.name}: $why"
             busy.remove(r.id); got.remove(r.id)
@@ -281,15 +283,15 @@ class Browse(private val app: App, private var getFirst: Boolean = false) : Form
         fun wait(on: Boolean) { waiting = if (on) r.id else null; rebuild() }
         fun viewer() = app.api.offline(r.id) { bundle, why ->
             if (bundle == null) after("the viewer's copy: $why")
-            else app.store.offline.fetch(app.api, r.id, textures, bundle, progress = { got[r.id] = it; show(r.id) }, waiting = ::wait) { _, whyNot ->
+            else app.store.offline.fetch(app.api, r.id, textures, bundle, progress = come::files, waiting = ::wait) { _, whyNot ->
                 after(whyNot?.let { "the viewer's copy: $it" })
             }
         }
         if (app.store.plan(r.id) != null) viewer()
         else Net.await({ app.store.downloadWifiOnly }, { wait(true) }) {
             if (waiting == r.id) wait(false)
-            app.api.plan(r.id) { plan, guide, why ->
-                if (plan != null && guide != null) { app.store.savePlan(r.id, plan, guide); fetchLocatePack(app.store, app.api, r.id); viewer() } else after(why)
+            app.api.plan(r.id, come::plan) { plan, guide, why ->
+                if (plan != null && guide != null) { app.store.savePlan(r.id, plan, guide); come.planned(); fetchLocatePack(app.store, app.api, r.id); viewer() } else after(why)
             }
         }
     }

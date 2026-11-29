@@ -36,9 +36,9 @@ class IosApi(private val store: IosStore) {
     private fun call(path: String, method: String = "GET", body: NSData? = null, type: String? = null, done: (ByteArray?, String?) -> Unit) =
         fetch(path, method, body, type) { bytes, why, _ -> done(bytes, why) }
 
-    /** As call(), also answering the HTTP status (0: none came). */
+    /** As call(), also answering the HTTP status (0: none came); `got` is told how many bytes have come, a few times a second. */
     private fun fetch(path: String, method: String = "GET", body: NSData? = null, type: String? = null, timeout: Double = 120.0,
-                      done: (ByteArray?, String?, Int) -> Unit) {
+                      got: ((Long) -> Unit)? = null, done: (ByteArray?, String?, Int) -> Unit) {
         val url = NSURL.URLWithString(store.server + path)
         if (url == null) { done(null, "the server's address isn't one", 0); return }
         val req = NSMutableURLRequest.requestWithURL(url)
@@ -48,7 +48,8 @@ class IosApi(private val store: IosStore) {
         if (store.token.isNotEmpty()) req.setValue("Bearer ${store.token}", forHTTPHeaderField = "Authorization")
         if (type != null) req.setValue(type, forHTTPHeaderField = "Content-Type")
         if (body != null) req.setHTTPBody(body)
-        NSURLSession.sharedSession.dataTaskWithRequest(req) { data, response, error ->
+        var watch: platform.Foundation.NSTimer? = null
+        val task = NSURLSession.sharedSession.dataTaskWithRequest(req) { data, response, error ->
             val code = (response as? NSHTTPURLResponse)?.statusCode?.toInt() ?: 0
             val bytes = data?.toBytes() ?: ByteArray(0)
             val why = when {
@@ -56,8 +57,10 @@ class IosApi(private val store: IosStore) {
                 code !in 200..299 -> runCatching { json.parseToJsonElement(bytes.decodeToString()).jsonObject["error"]?.jsonPrimitive?.content }.getOrNull() ?: "the server answered $code"
                 else -> null
             }
-            dispatch_async(dispatch_get_main_queue()) { if (why == null) done(bytes, null, code) else done(null, why, code) }
-        }.resume()
+            dispatch_async(dispatch_get_main_queue()) { watch?.invalidate(); if (why == null) done(bytes, null, code) else done(null, why, code) }
+        }
+        if (got != null) watch = platform.Foundation.NSTimer.scheduledTimerWithTimeInterval(0.25, repeats = true) { _ -> got(task.countOfBytesReceived) }
+        task.resume()
     }
 
     private fun post(path: String, body: String, done: (JsonObject?, String?) -> Unit) =
@@ -99,12 +102,13 @@ class IosApi(private val store: IosStore) {
         fetch(plan.locateUrl, timeout = 30.0) { bytes, _, code -> done(if (code == 200) bytes else null) }
     }
 
-    /** A mesh's plan and guide, as text and bytes, to keep. */
-    fun plan(mesh: String, done: (String?, ByteArray?, String?) -> Unit) = call("/api/capture/plan/$mesh") { bytes, why ->
+    /** A mesh's plan and guide, as text and bytes, to keep. `got` is told the bytes come of the plan (false), then of the guide (true). */
+    fun plan(mesh: String, got: ((guide: Boolean, n: Long) -> Unit)? = null, done: (String?, ByteArray?, String?) -> Unit) =
+        fetch("/api/capture/plan/$mesh", got = got?.let { g -> { n -> g(false, n) } }) { bytes, why, _ ->
         val text = bytes?.decodeToString()
         val url = text?.let { runCatching { json.parseToJsonElement(it).jsonObject["guide_url"]?.jsonPrimitive?.content }.getOrNull() }
         if (text == null || url == null) done(null, null, why ?: "the plan names no guide")
-        else call(url) { guide, whyNot -> if (guide != null) done(text, guide, null) else done(null, null, whyNot) }
+        else fetch(url, got = got?.let { g -> { n -> g(true, n) } }) { guide, whyNot, _ -> if (guide != null) done(text, guide, null) else done(null, null, whyNot) }
     }
 
     /**

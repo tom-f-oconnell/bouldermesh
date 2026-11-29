@@ -110,15 +110,18 @@ fun Api.raw(url: String, server: String = store.server, timeoutMs: Int = 120_000
     try {
         val code = c.responseCode
         val body = (if (code in 200..299) c.inputStream else c.errorStream)?.use { input ->
-            if (got == null) input.readBytes() else {
-                val out = java.io.ByteArrayOutputStream(maxOf(c.contentLength, 32 * 1024))
-                val chunk = ByteArray(64 * 1024)
-                while (true) { val n = input.read(chunk); if (n < 0) break; out.write(chunk, 0, n); got(out.size().toLong()) }
-                out.toByteArray()
-            }
+            if (got == null) input.readBytes() else input.readTelling(c.contentLength, got)
         } ?: ByteArray(0)
         return Triple(code, c.contentType, body)
     } finally { c.disconnect() }
+}
+
+/** All of a stream (of `size` bytes, if known), telling `got` how many have come as they do. */
+fun java.io.InputStream.readTelling(size: Int, got: (Long) -> Unit): ByteArray {
+    val out = java.io.ByteArrayOutputStream(maxOf(size, 32 * 1024))
+    val chunk = ByteArray(64 * 1024)
+    while (true) { val n = read(chunk); if (n < 0) break; out.write(chunk, 0, n); got(out.size().toLong()) }
+    return out.toByteArray()
 }
 
 /** Whether the server answers within a few seconds: if not, the viewer shows what's kept. */

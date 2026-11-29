@@ -223,6 +223,7 @@ assert all(f.get("lib") for f in off["files"] if f["url"].startswith("https://")
 whole = next(f for f in off["files"] if f["url"] == f"/meshes/{mid}/mesh.ply?v={off['v']}")
 assert whole["bytes"] == (mdir / "mesh.ply").stat().st_size and off["bytes"] == {"plain": whole["bytes"], "textured": whole["bytes"]}, off["bytes"]
 assert f"/api/meshes/{mid}/beta" in urls, "its beta, to show with no signal"
+assert not {"/api/projects", "/api/jobs"} & set(urls), "what's slow, and not the viewer's"
 assert server.offline_bundle("0" * 12) is None
 print("what the viewer fetches OK")
 # whether a phone's copy of a mesh is as the server has it: its plan's key, which changes with its holds; a rebuild's mesh
