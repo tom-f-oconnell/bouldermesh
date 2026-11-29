@@ -483,17 +483,29 @@ own files) showed in 28 s, where its own files would take almost 4 minutes, and 
   of what's left together, with border vertices within 0.15 of a median edge of each other taken as one (for the
   simplifier only: each face keeps its own primitive's vertices). Exodia's preview came out with
   slivers rather than holes; it packs in 32 s rather than 23 s, at 1.4 GB of memory at most rather than 1.1 GB (all of
-  it at once, without the first step, took 2.9 GB). The measure of it is how long a copy's open edges are beside its source's, hair-apart borders taken as one: of 55 meshes of several
-  primitives (Nov 28), 54 old previews had 1.12 to 35 times as much (one 1.02). Of 27 of them made the new way, 24 have
-  0.98 to 1.16, and three of the biggest are better but not mended: Spots of Time 1.83 (from 7.1), a550b74d1a6e 1.86
-  (from 24), and Exodia 2.35 (from 10.4). On 8 of one primitive the old had exactly as much,
-  and the new way a little more (1.00 to 1.13), so those are simplified as they were before, byte for byte.
+  it at once, without the first step, took 2.9 GB). The measure of it is how long a
+  copy's open edges are beside its source's, hair-apart borders taken as one: 54 of the 55 meshes of several primitives
+  measured had previews with 1.12 to 35 times as much, and none of 18 of one had more, so those are simplified as before.
+- **And have no holes.** Closing the seams first (live Nov 28 from 35be70f to this) put two corners of a face in one place
+  wherever vertices were close together along a seam: near was by the median edge of faces simplified once already, 2-3 times
+  the source's, and only each pair joined was looked at, not all they'd been joined to. The simplifier drops such faces: 59,880
+  of 1.1M on Exodia, each a hole. Now near is by the source's edges, nearest are joined first, and never so as to squeeze a
+  face. Previews' open edges beside their sources' went from 2.4 to 0.8 on Exodia, 1.8 to 0.9 on Spots of Time, 1.9 to 1.0 on
+  a550b74d1a6e and 2.4 to 1.0 on 74148a8fee45 (under 1 as a simplified border is shorter).
+- **One grid where a primitive's own is coarse.** Positions are kept to 16 bits, so to a step by how far out a primitive
+  reaches, and each primitive's is its own. Where they meet they rounded apart, by up to half a face's edge on Spots of
+  Time (0.0020 of 0.0036): fine cracks in every copy, that of every face too, seen only close up (and what let the cut tool's
+  cuts leak, Nov 27). A mesh of several primitives any of which would be rounded to more than 1/8 of the median edge has them
+  all put on one grid of that (1/4 wasn't enough), in as many bits as it takes: Exodia's every-face copy went from 20 times
+  its source's open edges to 1.0, in 40 MB rather than 35. The others, and those of one primitive, aren't touched.
 - **Crashes.** The server's Node 18 now and then crashes in the simplifier (SIGSEGV), by the old packer as by this one: 3 of 36
   runs on one mesh, in the server's image. A mesh it happened to was left with no copies until its file changed or the
   server restarted (2818667521f4, Nov 28); it's tried again at once now, 3 times in all. Not when it's killed (memory).
 - **Only what changed is made again.** `lacking()` says which of a mesh's copies aren't as they'd be made now, each on its
-  own, and `pack()` makes those and leaves the rest. How a copy was simplified counts only where it made a difference:
-  between none and 2 for meshes of several primitives, and between 2 and the rest for those of one. The picture, drawn
+  own, and `pack()` makes those and leaves the rest. How a copy was made counts only where it made a difference:
+  for meshes of one primitive, that's between 2 and the rest. One of several is looked at before it's made again
+  (`--check`): its copies stay, files and version and all, if their grid isn't coarse and those simplified have no more open
+  edges than 1.02 times the source's. (On a coarse grid the rounding would hide the holes, but then all are made again.) The picture, drawn
   from the preview, is drawn again only if that was made again (`pictured`, `mesh_versions()`). At first (35be70f) every
   simplified copy was marked as old; by how many primitives a mesh has (2c1d702, live Nov 28) those of one that are big
   enough for a new middle copy still had their previews and pictures made again, the previews a little worse.

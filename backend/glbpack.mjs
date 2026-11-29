@@ -2,6 +2,7 @@
 //
 //     glbpack.mjs <source.glb> <out dir> <preview faces> <make a preview from faces> [<middle faces> <make a middle from faces>]
 //         [--keep=<copy>,...]      (those that are as they'd be made now, which aren't made again)
+//         [--check=<copy>:<file>]  (one that may be: not made if its seams are as closed as they'd be now, and printed as "whole")
 //
 // writes into <out dir>
 //   full.glb             the same meshes, primitives and faces, compressed with meshoptimizer (EXT_meshopt_compression):
@@ -23,6 +24,8 @@ import { MeshoptSimplifier as S } from './vendor/meshoptimizer/meshopt_simplifie
 import { MeshoptDecoder as D } from './vendor/meshoptimizer/meshopt_decoder.mjs';
 
 const POSITION_BITS = 16, NORMAL_BITS = 12;
+const GRID_SHARE = 1 / 8;        // of the median edge: a mesh of several primitives whose positions would be rounded to more than this
+                                 // has them all rounded to this alike, so that its seams don't open (gridOf())
 const PREVIEW_ERROR = 0.01;      // the most a preview may differ from the source, as a share of its size
 const MIDDLE_ERROR = 0.002;      // and the middle copy, which is looked at as closely as every face
 const GLB = 0x46546c67, JSON_CHUNK = 0x4e4f534a, BIN_CHUNK = 0x004e4942;
@@ -120,14 +123,20 @@ class Writer {
   }
 }
 
-function attribute(w, name, values, width, count) {
+function attribute(w, name, values, width, count, grid = 0) {
   if (!(values instanceof Float32Array)) throw new Error(`${name} isn't floats, which isn't supported`);
   if (name === 'POSITION' || name === 'NORMAL') {
     if (width !== 3) throw new Error(`${name} isn't 3D`);
-    const bits = name === 'POSITION' ? POSITION_BITS : NORMAL_BITS;
+    let bits = name === 'POSITION' ? POSITION_BITS : NORMAL_BITS;
+    if (name === 'POSITION' && grid) {      // on the mesh's grid, with the bits to hold that exactly
+      let most = 0;
+      values = values.map(x => { const r = Math.round(x / grid) * grid; most = Math.max(most, Math.abs(r)); return r; });
+      bits = Math.min(24, Math.max(bits, Math.ceil(Math.log2(most / grid + 1)) + 1));
+    }
     const raw = E.encodeFilterExp(values, count, 12, bits, 'SharedComponent'), shown = decodeExp(raw, count * 3);
     const extra = {};
     if (name === 'POSITION') {
+      if (grid && shown.some((x, i) => x !== values[i])) throw new Error('positions changed in packing');
       extra.min = [Infinity, Infinity, Infinity]; extra.max = [-Infinity, -Infinity, -Infinity];
       for (let i = 0; i < shown.length; i++) { const k = i % 3; if (shown[i] < extra.min[k]) extra.min[k] = shown[i]; if (shown[i] > extra.max[k]) extra.max[k] = shown[i]; }
     }
@@ -146,82 +155,173 @@ function attribute(w, name, values, width, count) {
   throw new Error(`the attribute ${name} isn't supported`);
 }
 
-// Positions for simplifying a primitive, its seams closed. OpenMVS splits vertices along texture seams, and the copies
-// can be a hair apart (up to about a tenth of an edge), so to the simplifier each side of a seam was a border of its
-// own: simplified apart, they opened cracks all over (the holes in Exodia's preview on a phone, Nov 28). Here border
-// vertices within SEAM_SHARE of the median edge of each other are put in one place (unless two corners of a face), so
-// they're seams it keeps together; the borders left (the mesh's own edges, and where another primitive's faces go on)
-// are kept where they are (LockBorder), so primitives don't part either. The copies keep their own positions.
+// Border vertices within this share of the source's median edge of each other are the same place, split: OpenMVS splits
+// vertices along texture seams, and the copies can be a hair apart (up to about a tenth of an edge)
 const SEAM_SHARE = 0.15;
-function seamed(P, faces) {
-  const n = P.length / 3, nf = faces.length / 3, keys = new Float64Array(faces.length);
-  for (let i = 0; i < faces.length; i += 3) for (let k = 0; k < 3; k++) {     // each edge as a number, sorted: those once are borders
+// A copy made before seams were closed as they are now (seamed()) has holes if its open edges are longer than this many
+// times its source's, and is made again (--check)
+const HOLES = 1.02;
+
+// SEAM_SHARE of the median edge of some primitives' faces ([{P, faces}]), as a length
+function seamGap(parts) {
+  const total = parts.reduce((n, p) => n + p.faces.length / 3, 0), step = 3 * Math.max(1, Math.ceil(total / 100000)), L = [];
+  for (const { P, faces } of parts) for (let f = 0; f < faces.length; f += step) {
+    const a = 3 * faces[f], b = 3 * faces[f + 1];
+    L.push(Math.hypot(P[a] - P[b], P[a + 1] - P[b + 1], P[a + 2] - P[b + 2]));
+  }
+  return L.length ? SEAM_SHARE * Float64Array.from(L).sort()[L.length >> 1] : 0;
+}
+
+// The grid all of a mesh's positions are put on, a power of two, or 0 if each primitive's own rounding is fine enough, or
+// it's the only one (on its own rounding alone, copies of a vertex stay together). POSITION_BITS round a primitive's to a
+// step by how far out it reaches: neighbours' differ, and so do their copies of the vertices where they meet, by up to
+// half a face on the biggest meshes (Spots of Time: 0.002, of edges of 0.0036). Fine cracks in every copy (Nov 28).
+function gridOf(parts) {
+  if (parts.length < 2) return 0;
+  let most = 0, step = 0;
+  for (const { P } of parts) {
+    const far = [0, 0, 0];
+    for (let i = 0; i < P.length; i++) far[i % 3] = Math.max(far[i % 3], Math.abs(P[i]));
+    for (const x of far) if (x > 0) { most = Math.max(most, x); step = Math.max(step, 2 ** (Math.floor(Math.log2(x)) + 2 - POSITION_BITS)); }
+  }
+  const edge = seamGap(parts) / SEAM_SHARE, want = 2 ** Math.floor(Math.log2(edge * GRID_SHARE));
+  if (!(edge > 0) || step <= edge * GRID_SHARE) return 0;
+  return Math.max(want, 2 ** (Math.floor(Math.log2(most)) - 21));      // as fine as 24 bits hold
+}
+
+// The edges of one face only, as numbers (a * n + b, a < b, of n vertices)
+function borderEdges(n, faces) {
+  const keys = new Float64Array(faces.length);
+  for (let i = 0; i < faces.length; i += 3) for (let k = 0; k < 3; k++) {
     const a = faces[i + k], b = faces[i + (k + 1) % 3];
     keys[i + k] = a < b ? a * n + b : b * n + a;
   }
   keys.sort();
-  const border = new Uint8Array(n);
+  let at = 0;
   for (let i = 0; i < keys.length;) {
     let j = i + 1;
     while (j < keys.length && keys[j] === keys[i]) j++;
-    if (j - i === 1) { border[Math.floor(keys[i] / n)] = 1; border[keys[i] % n] = 1; }
+    if (j - i === 1) keys[at++] = keys[i];
     i = j;
   }
-  const out = Float32Array.from(P), B = [];
-  for (let v = 0; v < n; v++) if (border[v]) B.push(v);
-  if (B.length < 2) return out;
-  const lengths = new Float32Array(Math.min(nf, 100000));
-  for (let j = 0; j < lengths.length; j++) {
-    const f = 3 * Math.floor(j * nf / lengths.length), a = 3 * faces[f], b = 3 * faces[f + 1];
-    lengths[j] = Math.hypot(P[a] - P[b], P[a + 1] - P[b + 1], P[a + 2] - P[b + 2]);
-  }
-  lengths.sort();
-  const gap = SEAM_SHARE * lengths[lengths.length >> 1];
-  if (!(gap > 0)) return out;
-  // the border vertices by the cell of a grid of `gap` they're in, to find those near each in the 27 cells round it
-  const m = B.length, cell = new Float64Array(3 * m), lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  return keys.slice(0, at);
+}
+
+// The pairs of points (X, 3 numbers each) within gap of each other: {d, i, j}, each in step, nearest first
+function near(X, gap) {
+  const m = X.length / 3, cell = new Float64Array(3 * m), lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < m; i++) for (let k = 0; k < 3; k++) {
-    const c = Math.floor(P[3 * B[i] + k] / gap);
+    const c = Math.floor(X[3 * i + k] / gap);
     cell[3 * i + k] = c; lo[k] = Math.min(lo[k], c); hi[k] = Math.max(hi[k], c);
   }
-  const ny = hi[1] - lo[1] + 3, nz = hi[2] - lo[2] + 3;
-  const code = (x, y, z) => ((x - lo[0] + 1) * ny + (y - lo[1] + 1)) * nz + (z - lo[2] + 1);
+  const ny = hi[1] - lo[1] + 3, nz = hi[2] - lo[2] + 3, code = (x, y, z) => ((x - lo[0] + 1) * ny + (y - lo[1] + 1)) * nz + (z - lo[2] + 1);
   const codes = new Float64Array(m);
   for (let i = 0; i < m; i++) codes[i] = code(cell[3 * i], cell[3 * i + 1], cell[3 * i + 2]);
-  const order = Uint32Array.from({ length: m }, (_, i) => i).sort((a, b) => codes[a] - codes[b]);
-  const sorted = Float64Array.from(order, i => codes[i]);
+  const order = new Uint32Array(m);
+  for (let i = 0; i < m; i++) order[i] = i;
+  order.sort((a, b) => codes[a] - codes[b]);
+  const sorted = new Float64Array(m);
+  for (let i = 0; i < m; i++) sorted[i] = codes[order[i]];
   const first = c => { let a = 0, b = m; while (a < b) { const h = (a + b) >> 1; if (sorted[h] < c) a = h + 1; else b = h; } return a; };
-  // each border vertex's faces, to keep a face's own corners apart
-  const slot = new Int32Array(n).fill(-1);
-  B.forEach((v, i) => { slot[v] = i; });
-  const count = new Uint32Array(m + 1);
+  let room = 1024, n = 0, D = new Float64Array(room), I = new Uint32Array(room), J = new Uint32Array(room);
+  for (let i = 0; i < m; i++) for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+    const c = code(cell[3 * i] + dx, cell[3 * i + 1] + dy, cell[3 * i + 2] + dz);
+    for (let s = first(c); s < m && sorted[s] === c; s++) {
+      const j = order[s];
+      if (j <= i) continue;
+      const d = Math.hypot(X[3 * i] - X[3 * j], X[3 * i + 1] - X[3 * j + 1], X[3 * i + 2] - X[3 * j + 2]);
+      if (d > gap) continue;
+      if (n === room) { room *= 2; const g = (T, A) => { const B = new T(room); B.set(A); return B; }; D = g(Float64Array, D); I = g(Uint32Array, I); J = g(Uint32Array, J); }
+      D[n] = d; I[n] = i; J[n] = j; n++;
+    }
+  }
+  const by = new Uint32Array(n);
+  for (let k = 0; k < n; k++) by[k] = k;
+  by.sort((a, b) => D[a] - D[b] || a - b);
+  return { i: by.map(k => I[k]), j: by.map(k => J[k]) };
+}
+
+// Positions for simplifying faces, their seams closed: border vertices within gap (seamGap()) of each other put in one
+// place, nearest first, so that they're seams the simplifier keeps together rather than borders that part. Never so that
+// two corners of a face would be in one place, however many vertices are joined to bring them there: it drops such faces,
+// and each was a hole (59,880 of 1.1M on Exodia, where pairs alone were looked at, within a gap of the median edge of
+// faces simplified once already; Nov 28). The copies themselves keep their own positions.
+function seamed(P, faces, gap) {
+  const n = P.length / 3, out = Float32Array.from(P), slot = new Int32Array(n).fill(-1), B = [];
+  for (const key of borderEdges(n, faces)) { slot[Math.floor(key / n)] = 0; slot[key % n] = 0; }
+  for (let v = 0; v < n; v++) if (slot[v] === 0) { slot[v] = B.length; B.push(v); }
+  const m = B.length;
+  if (m < 2 || !(gap > 0)) return out;
+  const count = new Uint32Array(m + 1);       // each border vertex's faces
   for (let i = 0; i < faces.length; i++) if (slot[faces[i]] >= 0) count[slot[faces[i]] + 1]++;
   for (let i = 0; i < m; i++) count[i + 1] += count[i];
   const fill = count.slice(0, m), around = new Uint32Array(count[m]);
   for (let i = 0; i < faces.length; i++) if (slot[faces[i]] >= 0) around[fill[slot[faces[i]]]++] = Math.floor(i / 3);
-  const together = (a, b) => {
+  const X = new Float64Array(3 * m);
+  for (let i = 0; i < m; i++) for (let k = 0; k < 3; k++) X[3 * i + k] = P[3 * B[i] + k];
+  const root = new Int32Array(m), next = new Int32Array(m);      // those joined: the one they stand for, and each the next, round
+  for (let i = 0; i < m; i++) root[i] = next[i] = i;
+  const shareFace = (a, b) => {
     for (let x = count[a]; x < count[a + 1]; x++) for (let y = count[b]; y < count[b + 1]; y++) if (around[x] === around[y]) return true;
     return false;
   };
-  const parent = Int32Array.from({ length: m }, (_, i) => i);
-  const find = i => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
-  for (let i = 0; i < m; i++) {
-    const a = B[i];
-    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
-      const c = code(cell[3 * i] + dx, cell[3 * i + 1] + dy, cell[3 * i + 2] + dz);
-      for (let s = first(c); s < m && sorted[s] === c; s++) {
-        const j = order[s], b = B[j];
-        if (b <= a || Math.hypot(P[3 * a] - P[3 * b], P[3 * a + 1] - P[3 * b + 1], P[3 * a + 2] - P[3 * b + 2]) > gap || together(i, j)) continue;
-        const ri = find(i), rj = find(j);
-        if (ri !== rj) parent[Math.max(ri, rj)] = Math.min(ri, rj);
-      }
-    }
+  const squeezes = (a, b) => {
+    let x = a;
+    do { let y = b; do { if (shareFace(x, y)) return true; y = next[y]; } while (y !== b); x = next[x]; } while (x !== a);
+    return false;
+  };
+  const pairs = near(X, gap);
+  for (let k = 0; k < pairs.i.length; k++) {
+    const a = root[pairs.i[k]], b = root[pairs.j[k]];
+    if (a === b || squeezes(a, b)) continue;
+    const to = Math.min(a, b), from = Math.max(a, b);
+    let y = from;
+    do { root[y] = to; y = next[y]; } while (y !== from);
+    [next[to], next[from]] = [next[from], next[to]];
   }
-  for (let i = 0; i < m; i++) {
-    const r = B[find(i)], v = B[i];
-    if (r !== v) for (let k = 0; k < 3; k++) out[3 * v + k] = P[3 * r + k];
-  }
+  for (let i = 0; i < m; i++) if (root[i] !== i) for (let k = 0; k < 3; k++) out[3 * B[i] + k] = P[3 * B[root[i]] + k];
   return out;
+}
+
+// How long the open edges of some primitives' faces ([{P, faces}]) are together: edges of one face only, once border
+// vertices within gap of each other, of one primitive or of two, are taken as one
+function openLength(parts, gap) {
+  const xs = [], ends = [];
+  for (const { P, faces } of parts) {
+    const n = P.length / 3, id = new Int32Array(n).fill(-1);
+    const at = v => { if (id[v] < 0) { id[v] = xs.length / 3; xs.push(P[3 * v], P[3 * v + 1], P[3 * v + 2]); } return id[v]; };
+    for (const key of borderEdges(n, faces)) ends.push(at(Math.floor(key / n)), at(key % n));
+  }
+  const X = Float64Array.from(xs), m = X.length / 3, parent = new Int32Array(m), joined = new Float64Array(ends.length / 2), by = new Uint32Array(joined.length);
+  if (!m || !(gap > 0)) return 0;
+  for (let i = 0; i < m; i++) parent[i] = i;
+  const find = i => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+  const pairs = near(X, gap);
+  for (let k = 0; k < pairs.i.length; k++) { const a = find(pairs.i[k]), b = find(pairs.j[k]); if (a !== b) parent[Math.max(a, b)] = Math.min(a, b); }
+  for (let e = 0; e < joined.length; e++) {
+    const a = find(ends[2 * e]), b = find(ends[2 * e + 1]);
+    by[e] = e; joined[e] = a === b ? -1 - e : a < b ? a * m + b : b * m + a;      // (below 0: its ends are one)
+  }
+  by.sort((a, b) => joined[a] - joined[b]);
+  let total = 0;
+  for (let i = 0; i < by.length;) {
+    let j = i + 1;
+    while (j < by.length && joined[by[j]] === joined[by[i]]) j++;
+    const a = 3 * ends[2 * by[i]], b = 3 * ends[2 * by[i] + 1];
+    if (j - i === 1 && joined[by[i]] >= 0) total += Math.hypot(X[a] - X[b], X[a + 1] - X[b + 1], X[a + 2] - X[b + 2]);
+    i = j;
+  }
+  return total;
+}
+
+// A packed copy's primitives, as a viewer would decode them
+function partsOf(glb) {
+  const { json, bin } = readGlb(glb), got = i => {
+    const a = json.accessors[i], e = json.bufferViews[a.bufferView].extensions.EXT_meshopt_compression, out = new Uint8Array(e.count * e.byteStride);
+    D.decodeGltfBuffer(out, e.count, e.byteStride, new Uint8Array(bin.buffer, bin.byteOffset + e.byteOffset, e.byteLength), e.mode, e.filter);
+    return out.buffer;
+  };
+  return json.meshes.flatMap(m => m.primitives.map(p => ({ P: new Float32Array(got(p.attributes.POSITION)), faces: new Uint32Array(got(p.indices)) })));
 }
 
 // One version of the source: its faces given by make(primitive), which returns {faces, origin} in the source's numbering
@@ -233,7 +333,7 @@ function pack(src, make, lod) {
     const { faces, was, origins } = reorder(made.faces, made.origin);
     const attributes = {}, shown = {};
     for (const [name, a] of Object.entries(prim.attributes)) {
-      const r = attribute(w, name, gather(a.values, a.width, was), a.width, was.length);
+      const r = attribute(w, name, gather(a.values, a.width, was), a.width, was.length, src.grid);
       attributes[name] = r.index; shown[name] = r;
     }
     const indices = w.accessor(w.view(new Uint8Array(faces.buffer), faces.length, 4, 'TRIANGLES', null, 34963), 5125, faces.length, 'SCALAR');
@@ -296,6 +396,7 @@ function check(glb, checks, exact) {
 async function main() {
   const given = process.argv.slice(2), [path, outDir, previewArg, previewFromArg, middleArg, middleFromArg] = given.filter(a => !a.startsWith('--'));
   const keep = new Set(given.filter(a => a.startsWith('--keep=')).flatMap(a => a.slice(7).split(',')));
+  const olds = new Map(given.filter(a => a.startsWith('--check=')).map(a => [a.slice(8, a.indexOf(':')), a.slice(a.indexOf(':') + 1)]));
   if (!path || !outDir) throw new Error('usage: glbpack.mjs <source.glb> <out dir> [preview faces] [make a preview from faces] [middle faces] [make a middle from faces]');
   await Promise.all([E.ready, S.ready, D.ready]);
   const started = performance.now();
@@ -326,7 +427,26 @@ async function main() {
     fs.writeFileSync(`${outDir}/${lod}.faces.bin`, new Uint8Array(r.origins.buffer));
     made[lod] = { bytes: r.glb.length, faces: r.faces };
   };
-  if (!keep.has('full')) {     // in a block of its own, so that its copy and checks' decoded arrays can go before the simplified copies are made
+  const parts = () => Object.values(src.prims).map(p => ({ P: p.attributes.POSITION.values.subarray(0, 3 * p.vertices), faces: p.faces }));
+  let gapIs, openIs;
+  const gap = () => gapIs ??= seamGap(parts());
+  src.grid = gridOf(parts());
+  // whether a copy made before is as it would be now, or as good: on no coarser a grid than it would be, and if simplified,
+  // with no holes its source hasn't. A few seconds, where making it, and drawing the mesh's picture again, take a minute
+  // or more. (On a coarse grid the holes couldn't be told from its rounding; but then it's made again anyway.)
+  const whole = lod => {
+    if (!olds.has(lod)) return false;
+    let ok = !src.grid;
+    if (ok && lod !== 'full') {
+      openIs ??= openLength(parts(), gap());
+      const copy = openLength(partsOf(fs.readFileSync(olds.get(lod))), gap());
+      (made.open ??= { source: +openIs.toPrecision(5) })[lod] = +copy.toPrecision(5);
+      ok = copy <= HOLES * openIs;
+    }
+    if (ok) (made.whole ??= []).push(lod);
+    return ok;
+  };
+  if (!keep.has('full') && !whole('full')) {     // in a block of its own, so that its copy and checks' decoded arrays can go before the simplified copies are made
     const full = pack(src, prim => ({ faces: prim.faces, origin: Uint32Array.from({ length: prim.faces.length / 3 }, (_, i) => i) }), 'full');
     check(full.glb, full.checks, true);
     write('full', full);
@@ -380,7 +500,7 @@ async function main() {
     });
     firsts.length = 0;
     const target = Math.max(3, Math.floor(want) * 3);
-    const [faces, last] = S.simplify(I2, seamed(P2.subarray(0, 3 * m), I2), 3, Math.min(target, I2.length), maxError, []);
+    const [faces, last] = S.simplify(I2, seamed(P2.subarray(0, 3 * m), I2, gap()), 3, Math.min(target, I2.length), maxError, []);
     const error = worst + last;
     const mine = prims.map(() => []), origins = prims.map(() => []);
     for (let j = 0; j < faces.length; j += 3) {
@@ -395,11 +515,12 @@ async function main() {
     write(lod, r);
     made[lod].error = error;
   };
-  if (previewFaces > 0 && offset >= previewFrom && !keep.has('preview')) simpler('preview', previewFaces, PREVIEW_ERROR);
+  if (previewFaces > 0 && offset >= previewFrom && !keep.has('preview') && !whole('preview')) simpler('preview', previewFaces, PREVIEW_ERROR);
   const middleFaces = +(middleArg || 0), middleFrom = middleFromArg === undefined ? 2 * middleFaces : +middleFromArg;
-  if (middleFaces > 0 && offset >= middleFrom && !keep.has('middle')) simpler('middle', middleFaces, MIDDLE_ERROR);
+  if (middleFaces > 0 && offset >= middleFrom && !keep.has('middle') && !whole('middle')) simpler('middle', middleFaces, MIDDLE_ERROR);
   made.source_faces = offset;
   made.primitives = Object.keys(src.prims).length;
+  made.grid = src.grid;
   made.seconds = Math.round((performance.now() - started) / 100) / 10;
   console.log(JSON.stringify(made));
 }

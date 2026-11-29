@@ -30,9 +30,10 @@ LODS = ("full", "middle", "preview")
 DIR = "packed"
 PREVIEW_FACES = 150_000     # about 1 MB; 0: no previews
 MIDDLE_FACES = 500_000      # 20 MB of a phone's graphics memory, against 124 MB for Spots of Time's 3.1M (1M until Nov 28)
-# how previews and middle copies are made (a record's "simplified"): 3, since those of several primitives are made of them
-# all together (2, as is, or none before) and those of one as they were before that (none; by 2 they came out worse)
-SIMPLIFIED = 3
+# how copies are made (a record's "simplified"): 4, since those of several primitives are made with their seams closed
+# squeezing no face (2 and 3: many were; none: one by one, so they parted), and on one grid where their own would be coarse;
+# those of one are as they were before any of that (none and 3; by 2 they came out worse)
+SIMPLIFIED = 4
 SCRIPT = Path(__file__).with_name("glbpack.mjs")
 TRIES = 3                   # at packing a mesh, should Node crash (_run())
 
@@ -68,7 +69,7 @@ def record(src: Path) -> dict | None:
         return None
     if r.get("version") != VERSION or r.get("source") != now:
         return None
-    if r.get("simplified") != SIMPLIFIED and (r.get("preview") or r.get("middle")) and "primitives" not in r:
+    if r.get("simplified") != SIMPLIFIED and "primitives" not in r:
         r["primitives"] = _primitives(src, now)     # packed before SIMPLIFIED: whether that changed its copies (lacking())
     return r
 
@@ -90,21 +91,30 @@ def _primitives(src: Path, at: list[int]) -> int:
 
 def lacking(rec: dict, preview_faces: int, middle_faces: int = MIDDLE_FACES) -> set[str]:
     """Which of a mesh's copies (LODS) aren't what would be made now, by its record, for previews of preview_faces faces
-    (or none, if 0) and middle copies of middle_faces: to be made, or dropped. Each on its own, so that a change to one
-    leaves the others, and what's made from them, as they were.
+    (or none, if 0) and middle copies of middle_faces: to be made, dropped, or looked at (unsure()). Each on its own, so
+    that a change to one leaves the others, and what's made from them, as they were.
 
-    How copies are simplified changed (SIMPLIFIED) only for meshes of several primitives, whose copies parted where those
-    meet: of 55 such meshes' previews measured, 54 had open edges 1.12 to 35 times as long as their sources', and none of
-    8 of one primitive had any more than theirs."""
+    How copies are made changed (SIMPLIFIED) for meshes of several primitives only, whose copies parted where those meet,
+    or had holes there. None of the 18 of one primitive measured had either."""
     big = lambda least: bool(least) and rec.get("source_faces", 0) >= 2 * least  # noqa: E731
     how, one = rec.get("simplified"), rec.get("primitives") == 1
-    as_now = how == SIMPLIFIED or (how is None if one else how == 2)
-    out = set()
+    as_now = how == SIMPLIFIED or (one and how in (None, 3))
+    out = set() if as_now or one else {"full"}
     for lod, target, want in (("preview", rec.get("preview_target", PREVIEW_FACES), preview_faces),
                               ("middle", rec.get("middle_target"), middle_faces)):
         if bool(rec.get(lod)) != big(want) or (rec.get(lod) and (target != want or not as_now)):
             out.add(lod)
     return out
+
+
+def unsure(rec: dict, preview_faces: int, middle_faces: int = MIDDLE_FACES) -> set[str]:
+    """Which of those lacking() may do as they are, for glbpack.mjs to look at (--check): the copy of every face, if its
+    grid is fine enough; and those simplified all together (2 and 3), if they've no holes either."""
+    lacks = lacking(rec, preview_faces, middle_faces)
+    if rec.get("primitives") == 1 or rec.get("simplified") == SIMPLIFIED:
+        return set()
+    wants = {"preview": (rec.get("preview_target", PREVIEW_FACES), preview_faces), "middle": (rec.get("middle_target"), middle_faces)}
+    return {lod for lod in lacks if lod == "full" or (rec.get("simplified") in (2, 3) and rec.get(lod) and wants[lod][0] == wants[lod][1])}
 
 
 def made_for(rec: dict, preview_faces: int, middle_faces: int = MIDDLE_FACES) -> bool:
@@ -172,17 +182,21 @@ def pack(src: Path, log: Log = print, extra: dict | None = None, timeout: float 
     made_from = stamp(src)
     old = record(src)
     keep = set(LODS) - lacking(old, preview_faces, middle_faces) if old else set()
-    keep = {lod for lod in keep if not old.get(lod) or all(path(src, lod, faces) for faces in (False, True))}
+    there = lambda lod: all(path(src, lod, faces) for faces in (False, True))  # noqa: E731
+    keep = {lod for lod in keep if not old.get(lod) or there(lod)}
+    look = {lod for lod in unsure(old, preview_faces, middle_faces) if there(lod)} if old else set()
     if old and keep == set(LODS):
         old, keep = None, set()
     try:
         nice = ["nice", "-n", "15"] if shutil.which("nice") else []
         r = _run([*nice, *cmd, str(src), str(tmp), str(preview_faces), str(2 * preview_faces), str(middle_faces),
-                            str(2 * middle_faces), *([f"--keep={','.join(sorted(keep))}"] if keep else [])], timeout)
+                  str(2 * middle_faces), *([f"--keep={','.join(sorted(keep))}"] if keep else []),
+                  *(f"--check={lod}:{path(src, lod)}" for lod in sorted(look))], timeout)
         if r.returncode:
             raise RuntimeError((r.stderr.strip().splitlines() or [f"exit status {r.returncode}"])[-1])
         made = json.loads(r.stdout.strip().splitlines()[-1])
         _record_file(src).unlink(missing_ok=True)     # what follows isn't what it described
+        keep |= set(made.pop("whole", []))      # looked at, and as good as made now
         made.update({lod: old[lod] for lod in keep if old.get(lod)})
         for lod in LODS:
             if lod in keep:
@@ -196,7 +210,10 @@ def pack(src: Path, log: Log = print, extra: dict | None = None, timeout: float 
         rec = {"version": VERSION, "source": made_from, "made": time.time(), "preview_target": preview_faces,
                "middle_target": middle_faces, "simplified": SIMPLIFIED, **made, **(extra or {})}
         shown = "preview" if rec.get("preview") else "full"
-        if old and shown in keep and bool(old.get("preview")) == bool(rec.get("preview")):
+        if old and keep == set(LODS):     # nothing's other than it was
+            rec["made"] = old["made"]
+            rec.update({"pictured": old["pictured"]} if "pictured" in old else {})
+        elif old and shown in keep and bool(old.get("preview")) == bool(rec.get("preview")):
             rec["pictured"] = old.get("pictured", old["made"])
         partial = out / f"{src.stem}.json.partial"
         partial.write_text(json.dumps(rec))

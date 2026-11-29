@@ -218,15 +218,90 @@ console.log(JSON.stringify(json.meshes[0].primitives.map(p => {{
         return {f.name: (f.stat().st_ino, f.read_bytes()) for f in (src.parent / glbpack.DIR).iterdir() if f.suffix != ".json"}
     two, one = d / "two" / "mesh.glb", d / "one" / "mesh.glb"
     old = as_before(two)
-    assert old["primitives"] == 2 and glbpack.lacking(old, 700, 0) == {"preview"} and not glbpack.made_for(old, 700, 0), "parted: made again"
-    assert glbpack.made_for(as_before(two, how=2), 700, 0), "made together already, as now"
+    assert old["primitives"] == 2 and glbpack.lacking(old, 700, 0) == {"full", "preview"} and not glbpack.made_for(old, 700, 0), "parted: made again"
+    assert glbpack.unsure(old, 700, 0) == {"full"}, "its every-face copy only if its grid is coarse"
     # only what lacks is made: the preview, the rest the very same files, and the picture, of the preview, drawn again
-    as_before(two)
     was = files(two)
     rec = glbpack.pack(two, lambda line: None, preview_faces=700, middle_faces=0)
     now = files(two)
     assert {n for n in now if now[n][0] != was[n][0]} == {"mesh.preview.glb", "mesh.preview.faces.bin"}, sorted(now)
     assert rec["full"] == old["full"] and rec["made"] > old["made"] and "pictured" not in rec and glbpack.made_for(rec, 700, 0), rec
+    # made all together, but squeezing faces (2 and 3): looked at, and left entirely as it was, with its version, if it has no
+    # holes; made again if it has. The same if only its middle copy has
+    for how in (2, 3):
+        old = as_before(two, how=how)
+        assert glbpack.lacking(old, 700, 0) == glbpack.unsure(old, 700, 0) == {"full", "preview"}, old
+        was = files(two)
+        rec = glbpack.pack(two, lambda line: None, preview_faces=700, middle_faces=0)
+        assert files(two) == was and rec["made"] == old["made"] and rec["simplified"] == glbpack.SIMPLIFIED and "pictured" not in rec, rec
+        assert rec["open"]["preview"] <= 1.02 * rec["open"]["source"] and {k: rec[k] for k in ("full", "preview")} == {k: old[k] for k in ("full", "preview")}, rec
+    holed = [(P, np.delete(I.reshape(-1, 3), slice(200, 260), axis=0).ravel()) for P, I in (left, (shifted, right[1]))]
+    (d / "holed").mkdir()
+    write_glb(d / "holed" / "mesh.glb", holed)
+    glbpack.pack(d / "holed" / "mesh.glb", lambda line: None, preview_faces=0, middle_faces=0)
+    preview = d / "two" / glbpack.DIR / "mesh.preview.glb"
+    preview.write_bytes(glbpack.path(d / "holed" / "mesh.glb", "full").read_bytes())
+    old, was = as_before(two, how=3), files(two)
+    rec = glbpack.pack(two, lambda line: None, preview_faces=700, middle_faces=0)
+    now = files(two)
+    assert rec["open"]["preview"] > 1.1 * rec["open"]["source"] and {n for n in now if now[n][0] != was[n][0]} == {"mesh.preview.glb", "mesh.preview.faces.bin"}, rec
+    assert rec["made"] > old["made"] and "pictured" not in rec
+    old = as_before(two, how=3, preview_target=600)
+    assert glbpack.unsure(old, 700, 0) == {"full"}, "of another size: made again, whatever it's like"
+
+    def look(src, lod="preview"):       # how long a copy's open edges are beside its source's, as glbpack.mjs tells
+        r = subprocess.run([*glbpack.runtime(), str(src), str(d / "looked"), "700", "1400", "0", "0",
+                            f"--check={lod}:{glbpack.path(src, lod)}"], capture_output=True, text=True, check=True)
+        o = json.loads(r.stdout.strip().splitlines()[-1])["open"]
+        return o[lod] / o["source"]
+    (d / "looked").mkdir()
+
+    # no face is squeezed closing the seams: where two primitives meet in vertices far closer together than most, as along
+    # OpenMVS's tiny patches, joining those near each other one after another brought both ends of a face together, which
+    # simplifying then dropped
+    def strip(x0, n=24, m=900, gap=0.04):
+        P = np.array([(x0 + i, j * gap, 0.2 * np.sin((x0 + i) / 3) * np.cos(j * gap)) for i in range(n + 1) for j in range(m + 1)], "f4")
+        q = lambda i, j: i * (m + 1) + j  # noqa: E731
+        return P, np.array([v for i in range(n) for j in range(m) for v in (q(i, j), q(i + 1, j), q(i, j + 1), q(i + 1, j), q(i + 1, j + 1), q(i, j + 1))], "u4")
+    (d / "fine").mkdir()
+    a, (Pb, Ib) = strip(0.0), strip(24.0)
+    Pb[:901, 0] += 1e-4
+    Pb[:901, 2] = a[0][-901:, 2]
+    write_glb(d / "fine" / "mesh.glb", [a, (Pb, Ib)])
+    rec = glbpack.pack(d / "fine" / "mesh.glb", lambda line: None, preview_faces=8000, middle_faces=0)
+    assert rec["preview"]["faces"] <= 9000 and look(d / "fine" / "mesh.glb") <= 1.02, (rec, look(d / "fine" / "mesh.glb"))
+
+    # one grid for all of a mesh whose own rounding is coarse: two primitives either side of 4096, beyond which positions
+    # would be rounded to a quarter, short of it an eighth, meet at the same places; one that's fine enough isn't touched,
+    # nor is one of a single primitive, whatever its rounding
+    def far(x0, n=30):
+        P, I = grid(n, 30, x0=x0)
+        P = P.copy()
+        P[:, 0] += 0.1
+        return P, I
+    (d / "far").mkdir()
+    A, B = far(4070.0 - 30), far(4070.0)
+    z_at = {float(y): z for x, y, z in A[0] if abs(x - 4070.1) < 0.01}
+    for v in np.flatnonzero(np.abs(B[0][:, 0] - 4070.1) < 0.01):     # the same edge, as far as floats this far out tell
+        B[0][v, 2] = z_at[float(B[0][v, 1])]
+    write_glb(d / "far" / "mesh.glb", [A, B])
+    rec = glbpack.pack(d / "far" / "mesh.glb", lambda line: None, preview_faces=700, middle_faces=0)
+    assert rec["grid"] == 0.125 and rec["preview"], rec
+    for lod in ("full", "preview"):
+        out = subprocess.run(["node", "--input-type=module", "-e", (d / "edge.mjs").read_text().replace("process.argv[2]", "process.argv[1]").replace(
+            "Math.abs(P[3 * v] - 30) < 1e-3) ys.add(Math.round(P[3 * v + 1] * 1000) / 1000)", "Math.abs(P[3 * v] - 4070.1) < 0.4) ys.add(P[3 * v] + '/' + Math.round(P[3 * v + 1]))")
+            .replace("(a, b) => a - b", ""), str(glbpack.path(d / "far" / "mesh.glb", lod))], capture_output=True, text=True, check=True)
+        e = json.loads(out.stdout)
+        assert e[0] == e[1] and len(e[0]) >= 2 and {x.split("/")[0] for x in e[0]} == {"4070.125"}, (lod, sorted(set(e[0]) ^ set(e[1])), rec["grid"])
+    old = as_before(d / "far" / "mesh.glb", how=3, grid=None)
+    was = files(d / "far" / "mesh.glb")
+    rec = glbpack.pack(d / "far" / "mesh.glb", lambda line: None, preview_faces=700, middle_faces=0)
+    now = files(d / "far" / "mesh.glb")
+    assert all(now[n][0] != was[n][0] for n in was) and rec["grid"] == 0.125, "made before it had one: all of them again"
+    assert glbpack.record(two)["grid"] == 0 and glbpack.pack(d / "fine" / "mesh.glb", lambda line: None, preview_faces=8000, middle_faces=0)["grid"] == 0
+    (d / "lone").mkdir()
+    write_glb(d / "lone" / "mesh.glb", [B])      # (the one past 4096)
+    assert glbpack.pack(d / "lone" / "mesh.glb", lambda line: None, preview_faces=700, middle_faces=0)["grid"] == 0
 
     # a mesh of one primitive has no other to part from: its copies are as they ever were, so made again only if they
     # were made the way those of several are
@@ -235,7 +310,8 @@ console.log(JSON.stringify(json.meshes[0].primitives.map(p => {{
     first = glbpack.pack(one, lambda line: None, preview_faces=700, middle_faces=0)
     old = as_before(one)
     assert old["preview"] and old["primitives"] == 1 and glbpack.made_for(old, 700, 0) and not glbpack.made_for(old, 600, 0), old
-    assert glbpack.lacking(as_before(one, how=2), 700, 0) == {"preview"}
+    assert glbpack.made_for(as_before(one, how=3), 700, 0)
+    assert glbpack.lacking(as_before(one, how=2), 700, 0) == {"preview"} and not glbpack.unsure(glbpack.record(one), 700, 0)
     # a middle copy wanted of it since: that alone is made, and the picture's version stays as it was
     old, was = as_before(one), files(one)
     assert glbpack.lacking(old, 700, 800) == {"middle"}
