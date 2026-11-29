@@ -686,7 +686,7 @@ assert "no climbs for now: held back: others keep its GPU busy" in out and out.c
 r = subprocess.run([sys.executable, str(SCRIPT), "--server", URL, "--token", box["token"], "--home", str(TMP / "gbox"), "--once",
                     "--need-ram-gb", "1e6"], env=genv, capture_output=True, text=True, timeout=60)
 c = board.current(box["id"])
-assert c["state"] == "idle" and "taking only beta, filter, pack, repack, scale, thumb for now (" in c["why"] and "a climb may need 1e+06 GB" in c["why"], (c, r.stdout)
+assert c["state"] == "idle" and "taking only beta, bowl, filter, pack, repack, scale, thumb for now (" in c["why"] and "a climb may need 1e+06 GB" in c["why"], (c, r.stdout)
 r = subprocess.run([sys.executable, str(SCRIPT), "--server", URL, "--token", box["token"], "--home", str(TMP / "gbox-meshing"), "--once",
                     "--need-ram-gb", "1e6", "--tasks", "reconstruct"], env=genv, capture_output=True, text=True, timeout=60)
 assert "GB of memory free, and a climb may need 1e+06 GB" in r.stdout and board.current(box["id"])["state"] == "held back", r.stdout

@@ -180,13 +180,16 @@ server.queue_job({"type": "texture-again", "mid": "aaaaaaaaaaaa"})
 server.queue_job({"type": "reconstruct", "pid": "p"})
 server.queue_job({"type": "newkind", "mid": "aaaaaaaaaaaa"})
 server._repack_busy.update(("aaaaaaaaaaaa", "bbbbbbbbbbbb"))
+server._bowl_busy.update(("aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc"))
+server._bowl_now["bbbbbbbbbbbb"] = 1.0
 server._repack_state["aaaaaaaaaaaa"] = {"mid": "aaaaaaaaaaaa", "status": "running", "frac": 0.5}
 (M / "bbbbbbbbbbbb" / "scale.json").write_text(json.dumps({"status": server.MACHINE_WAIT}))
 got = {r["key"]: r for r in state()["rows"]}
-assert {k: v["of"] for k, v in got.items()} == {"beta": 2, "lines": 1, "skyline": 1, "thumbs": 1, "pack": 1, "scenery": 1, "repack": 2,
+assert {k: v["of"] for k, v in got.items()} == {"beta": 2, "lines": 1, "skyline": 1, "thumbs": 1, "pack": 1, "scenery": 1, "repack": 2, "bowls": 3,
                                                 "job:texture-again": 1, "job:scale": 1, "job:newkind": 1}, {k: v["of"] for k, v in got.items()}
 assert got["repack"]["now"] == ["Mesh a"] and got["repack"]["frac"] == 0.25 and got["job:scale"]["held"] == 1, got["repack"]
 assert got["job:texture-again"]["status"] == "waiting" and got["pack"]["unit"] == "mesh", got
+assert got["bowls"]["now"] == ["Mesh b"] and got["bowls"]["label"] == "Backdrops from meshes' photos", got["bowls"]
 json.dumps(state())
 # jobs as they end: one only waiting to run again isn't counted; a kind never heard of gets a bar; those with cards don't
 counts = lambda kind: (background._queues[f"job:{kind}"].done, background._queues[f"job:{kind}"].failed)  # noqa: E731
@@ -217,7 +220,7 @@ print("the server's queues OK")
 NOT_FOLLOWED = {
     "NOTIFIER.send": "sends one notification", "NOTIFIER.follow": "listens for replies", "RANGES.run": "fetches Cloudflare's addresses",
     "worker": "runs jobs and areas' climbs: run_job() counts the jobs' kinds", "abtest_worker": "A/B tests have a list of their own (Meshing tab)",
-    "repack_existing": "only queues", "skyline_existing_meshes": "only queues", "holds_worker": "watches held-up videos, every few minutes",
+    "repack_existing": "only queues", "bowl_existing": "only queues", "skyline_existing_meshes": "only queues", "holds_worker": "watches held-up videos, every few minutes",
     "contribution_pump": "queues held uploads", "site_health_loop": "sends the daily summary", "reap_machines": "ends idle machines",
     "download_ahead_worker": "fetches climbs' pages ahead as turns allow: nothing is worked out again", "snapshot_worker": "copies the database",
     "watch_usage": "measures the data (Room for data)", "watch_restores": "takes what the backup sends (Backups)", "drain_watch": "a deploy's wait",

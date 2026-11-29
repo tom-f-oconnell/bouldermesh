@@ -1089,7 +1089,8 @@ def script_fetch(handler: BaseHTTPRequestHandler) -> dict:
 HELPER_JOBS = {"filter": "sorts each climb's photos from the web into those that show its boulder and those that don't",
                "beta": "finds the holds climbers use in each boulder's videos, from where their hands and feet go",
                "pack": "makes the smaller copies of each mesh that the site shows first, and on phones",
-               "thumb": "draws the picture of each mesh on its card and links"}
+               "thumb": "draws the picture of each mesh on its card and links",
+               "bowl": "paints the ground and surroundings behind each mesh, from the photos it was made from"}
 
 
 def helper_jobs_text() -> str:

@@ -116,7 +116,7 @@ RULES = {"provisional_work": False, "registrations_per_address": 5, "max_waiting
 
 TASK_NAMES = {"reconstruct": "meshing", "abtest": "meshing tests", "filter": "filtering", "beta": "beta",
               "scale": "sizes", "splat": "scenery", "repack": "packing textures",
-              "pack": "copies for viewing", "thumb": "pictures"}     # each kind of job, as said to whoever reads why a machine waits
+              "pack": "copies for viewing", "thumb": "pictures", "bowl": "backdrops"}     # each kind of job, as said to whoever reads why a machine waits
 DRAIN_TASKS = ("filter",)    # what machines still take while paused: short, and a running harvest waits on it, here otherwise
 
 
@@ -1105,7 +1105,7 @@ def gpu_need_mb(kind: str, photos: int) -> int:
     COLMAP not place the photos; for the others, OTHER_GPU_MB."""
     if kind == "splat":
         return SPLAT_GPU_MB
-    if kind in ("repack", "pack", "thumb"):        # the CPU's alone
+    if kind in ("repack", "pack", "thumb", "bowl"):        # the CPU's alone
         return 0
     if kind not in ("reconstruct", "abtest"):
         return OTHER_GPU_MB

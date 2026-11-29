@@ -14,9 +14,11 @@ panorama. Or packing a mesh's textures tighter (texrepack.py): mesh/ (its mesh.g
 out/ gets the new mesh.glb, the textures packed again and texrepack.json. Or making a mesh's copies for viewing
 (glbpack.py): mesh/ (its GLB, the textures whose JPEG copies are wanted, and old copies to look at) and task.json {glb,
 preview, middle, keep, look, textures}; out/ gets the copies, made.json and smaller/. Or drawing its picture (thumbs.py)
-from the site: task.json {url}; out/ gets large.jpg and small.jpg.
+from the site: task.json {url}; out/ gets large.jpg and small.jpg. Or painting its backdrop (bowl.py): mesh/ (its GLB,
+cameras.json, and its cleanup and size if it has them), photos/ (those it placed) and masks/; out/ gets scene-bowl.webp
+and bowl.json, or bowl.json alone, saying why it has none.
 
-usage: remote_job.py <job dir> [--task beta|scale|filter|splat|repack|pack|thumb] [--internet] [--gpu]
+usage: remote_job.py <job dir> [--task beta|scale|filter|splat|repack|pack|thumb|bowl] [--internet] [--gpu]
 
 Prints the pipeline's log, with its progress as "@@progress <step> <fraction> <detail as JSON>" lines
 and the result as "@@result <JSON>", which the server reads back.
@@ -48,7 +50,8 @@ class PrintedTracker(Tracker):
 MADE = {"beta": re.compile(r"beta\.json|beta_poses\.json|beta_[0-9a-f]{8}\.jpg"),
         "scale": re.compile(r"scale\.json|poses\.json|scale_people\.json|objects\.json"),
         "splat": re.compile(r"scene\.splat|scene-small\.splat|scene\.json|scene-pano\.webp"),
-        "repack": re.compile(r"mesh\.glb|.+-tight\.png|texrepack\.json")}
+        "repack": re.compile(r"mesh\.glb|.+-tight\.png|texrepack\.json"),
+        "bowl": re.compile(r"scene-bowl\.webp|bowl\.json")}
 
 
 def abtest_task(job: Path, gpu: bool, log) -> int:
@@ -108,6 +111,27 @@ def splat_task(job: Path, log) -> int:
         return 1
     made = sorted(f.name for f in (job / "out").iterdir() if f.is_file() and MADE["splat"].fullmatch(f.name))
     print("@@result " + json.dumps({"mesh": "", "files": made, "splats": record.get("splats")}), flush=True)
+    return 0
+
+
+def bowl_task(job: Path, log) -> int:
+    """A mesh's backdrop from the photos it placed (bowl.make()) into out/: its picture and bowl.json, or bowl.json
+    alone, saying why it has none."""
+    import bowl
+    tracker = PrintedTracker([("bowl", "Paint its backdrop", 1)])
+    tracker.update("bowl", 0.0)
+    out = job / "out"
+    out.mkdir(exist_ok=True)
+    try:
+        record = bowl.make(job / "mesh", job / "photos", job / "masks" if (job / "masks").is_dir() else None, out, log)
+    except bowl.Unusable as e:
+        log(f"no backdrop: {e}")
+        record = bowl.none(out, str(e))
+    except Exception as e:
+        print(f"FAILED: {type(e).__name__}: {e}", flush=True)
+        return 1
+    made = sorted(f.name for f in out.iterdir() if f.is_file() and MADE["bowl"].fullmatch(f.name))
+    print("@@result " + json.dumps({"mesh": "", "files": made, "none": record.get("none"), "seen": record.get("seen")}), flush=True)
     return 0
 
 
@@ -281,7 +305,7 @@ def task(job: Path, kind: str, log) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("job", type=Path)
-    ap.add_argument("--task", choices=("beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb"))
+    ap.add_argument("--task", choices=("beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl"))
     ap.add_argument("--internet", action="store_true")
     ap.add_argument("--gpu", action="store_true")
     a = ap.parse_args()
@@ -294,6 +318,8 @@ def main() -> int:
         return abtest_task(a.job, a.gpu, log)
     if a.task == "repack":
         return repack_task(a.job, log)
+    if a.task == "bowl":
+        return bowl_task(a.job, log)
     if a.task in ("pack", "thumb"):
         return (pack_task if a.task == "pack" else thumb_task)(a.job, log)
     if a.task:

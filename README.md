@@ -732,7 +732,11 @@ with; a dot on it means a note came while they were. The bar names what's in vie
 brackets.
 
 *Solid* and *Scene* choose what's behind a mesh: the page's colour, or a sky over ground the colour of the
-rock's foot, with a soft shadow under it (the default, until a browser chooses *Solid*). Around a reconstructed mesh with a splat (`scene.splat`, from `backend/splat.py`),
+rock's foot, with a soft shadow under it (the default, until a browser chooses *Solid*). A mesh made from photos has a
+backdrop painted from them in place of that plain ground and sky: the ground it stands on and what's round it, blurred
+(`backend/bowl.py`, made on machines that connect here for each new mesh, and for older ones whose photos are still
+here as the server starts; design.md, "A backdrop from the placed photos"). It's made from all of a mesh's photos, so
+it's shown only where the site shows all its textures. Around a reconstructed mesh with a splat (`scene.splat`, from `backend/splat.py`),
 *Scene* also shows what its photos saw around the rock, where enough of them saw it, and the plain sky and ground
 elsewhere. Fitting splats is off (`SPLATS=1` turns it on for new meshes, and `python3 cli.py splat <mesh_id>` fits one),
 as it needs CUDA builds of torch and gsplat, and the few photos most meshes are placed from make poor ones: design.md,
@@ -1783,6 +1787,7 @@ gets every optional check; the tests also pass without them.
     python3 tests/test_texture_sizes.py          # offline: the list's texture pixels, square or packed tighter
     python3 tests/test_kept_beta.py              # offline: a beta job kept over a restart, its videos coming at different times
     ./venv/bin/python tests/test_copies_jobs.py  # offline: copies and pictures made on machines, and here where they can't be (needs node)
+    ./venv/bin/python tests/test_bowl.py         # offline: a mesh's backdrop from its photos on a made-up scene, as a machine's job and as the server hands it out
     python3 tests/test_pack_versions.py          # offline: a mesh packed again keeps its picture, unless the copy that shows changed
     python3 tests/test_background.py             # offline: the Status tab's bars, and that every thread has one or a reason not to
     python3 tests/test_worker_setup.py # offline: the worker's --setup, Docker check and offer to start by itself, on machines described

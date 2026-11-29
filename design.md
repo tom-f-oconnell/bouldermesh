@@ -2220,6 +2220,59 @@ against the mesh's model. The image's torch is the CPU build, so fitting would a
 gsplat, or an image of its own. The viewer draws a splat with GaussianSplats3D, which sorts its blobs in a worker made
 from a blob: URL, using WebAssembly; the page's policy allows both (`worker-src blob:`, `'wasm-unsafe-eval'`).
 
+### A backdrop from the placed photos (`backend/bowl.py`)
+
+Every mesh made from photos gets a backdrop from those photos alone, with no new placing or fitting: the ground it
+stands on and what's round it, blurred. It's what the *Scene* background shows where there's no splat, and behind one
+where there is.
+
+**Why blurred.** Web photos look at the rock. What they show of its surroundings is slivers round each frame's edges,
+in whatever light and season each was taken, with pads and people on the ground. A census of 47 videos found for the
+hardest boulders (8.3 hours, Nov 28, 2026) found no shot made for scenery: none goes round a boulder, and the 1% that
+is scenery alone is cutaways with no rock in view, which nothing ties to a mesh. Stitched sharp, the placed photos give
+recognisable patches with seams between them and ghosts where they disagree; blurred by a few degrees, they give the
+colours of the place, where they are.
+
+**The bowl.** The picture is painted on a bowl in the mesh's frame: a flat ground at the rock's foot out to a wall
+2.5 scene radii off, closed over above. Each point of it takes its colour from the photos that saw it, by where it
+lands in each. Left out of a photo: what the mesh hides from it (its vertices, less the pieces cleanup hides), people
+(the project's masks), its edges, and ground seen at under 10 degrees, where whatever stands on it would smear.
+- A photo lit unlike the rest (by more than 0.6 to 1.7 times), or unlike the rest where they overlap (a title card,
+  a shot at night), is left out, and the record says which and why.
+- Where photos overlap, those near the median there are mixed by their weights: most from a photo's middle, and from
+  photos that saw the spot from the side the bowl's middle does.
+- Patches of ground far more colourful, lighter or darker than the ground mostly is are taken out: pads, mostly.
+- What no photo saw is filled from what's round it near by, and further off from its latitude's colours all the way
+  round. Above the highest anything was seen, it's what the photos saw highest up.
+- The ground is blurred over the ground itself (4% of the bowl's radius), and the whole by 2.5 degrees.
+
+A lens's radial terms are only fitted over its photo. Far outside it they can bend a point back into the photo, which
+painted each photo's outline across the bowl until `pixels()` refused points beyond the photo's corners.
+
+**What's kept.** `scene-bowl.webp`, 768 by 384 (a few kilobytes): the bowl as seen from its middle, at the height the
+photos were taken from, laid out as the panorama is. `bowl.json` says where the bowl is (centre, ground, radius, eye),
+which photos were used and why the rest weren't, and how much of what's round the rock was seen. A mesh whose photos
+show too little (fewer than 5 usable, or under 6% seen) gets `bowl.json` alone, saying so, and the plain ground and
+sky; it isn't tried again until `bowl.VERSION` is raised.
+
+**In the viewer.** The picture is drawn on the bowl's own shape, in the mesh's frame, so the ground stays under the
+rock as the view moves, which a picture at infinity wouldn't. Each fragment takes the colour of the way it lies from
+the bowl's eye. It's drawn over the plain sky and ground, before the panorama and the splat, without depth. A view
+that would leave the bowl (zoomed far out) is kept inside: the bowl is drawn wider about the middle of its ground,
+each fragment coloured as where it was.
+
+**Where it's made.** About half a minute of one core and 700 MB, so not on a small server: when the server meshes
+nothing itself it's a job for the machines that connect here (`remote_job.py --task bowl`, worker script 36, CPU only),
+given the mesh's GLB, cameras and cleanup and the photos it placed with their masks. Each new mesh has one queued;
+as the server starts, so does each current mesh without one whose photos are still here. Photos in the backup aren't
+asked back for it. What a machine sends back is checked to be a WebP of the right shape and a record of this version
+before it's kept. A mesh made again from another's cameras takes its backdrop over.
+
+**Whose photos.** It's made from all of a mesh's photos, so it's shown only where the site shows all its textures.
+
+Tried on five of the hardest boulders' meshes (Soudain Seul, The Process, Tsunami, The Dark Side, Muerte por Asfixia):
+32% to 66% of what's round the rock was seen, 16 to 29 of 68 to 154 photos were left out, 10 to 44 s each.
+
 ### From the apps' own frames
 
 Web photos look at the rock, so a capture can bring frames of what's around it, which needn't be exact but has to sit

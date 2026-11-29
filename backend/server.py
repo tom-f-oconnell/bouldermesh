@@ -101,6 +101,7 @@ import pipeline  # noqa: E402
 import proxy_ranges  # noqa: E402
 import pullwork  # noqa: E402
 import splat as splat_mod  # noqa: E402
+import bowl as bowl_mod  # noqa: E402
 import timings as timings_mod  # noqa: E402
 import steptimes as steptimes_mod  # noqa: E402
 import viewpoints  # noqa: E402
@@ -1906,6 +1907,7 @@ def take_over(mid: str, pid: str, log, demo: bool = False, carried: bool = False
     if not (carried and (scale_mod.load(MESHES / mid) or {}).get("status") == "done"):     # its size, carried over
         queue_scale(mid)
     queue_splat(mid)
+    queue_bowl(mid, soon=True)
     if (PROJECTS / pid / "scenery" / SCENERY_DONE).exists():     # a capture's scenery, all sent before its mesh was made
         queue_scenery(pid)
     if settings().get("beta.auto") and beta_mod.videos(MESHES / mid) and not (carried and (MESHES / mid / "beta.json").exists()):
@@ -5848,7 +5850,7 @@ KEPT_CARRIED = (orientation.CAMERAS_FILE, "orientation.json", modelcheck.FILE, p
                 "placement.json", incremental_mod.ADD_FILE, "photo_sources.json", "heading.json", "views.json", "rest.json",
                 "scale.json", "scale.log", "scale_people.json", "beta.json", "beta.log", "beta_poses.json", "poses.json",
                 "locate.json", "locate.bin", "holds.json", "frame.json", "scene.splat", "scene-small.splat", "scene.json",
-                "scene-pano.webp")
+                "scene-pano.webp", bowl_mod.FILE, bowl_mod.RECORD)
 KEPT_CARRIED_LIKE = ("beta_*.jpg",)
 
 
@@ -6084,6 +6086,7 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
             if not (carried and (scale_mod.load(MESHES / mid) or {}).get("status") == "done"):     # its size, carried over
                 queue_scale(mid)
             queue_splat(mid)
+            queue_bowl(mid, soon=True)
             if (pdir / "scenery" / SCENERY_DONE).exists():     # a capture's scenery, all sent before its mesh was made
                 queue_scenery(pid)
             if settings().get("beta.auto") and beta_mod.videos(MESHES / mid) and not (carried and (MESHES / mid / "beta.json").exists()):
@@ -6216,7 +6219,7 @@ def timings_existing_meshes() -> None:
 _mesh_rows: dict[str, tuple] = {}
 MESH_ROW_TTL = 600
 MESH_ROW_FIELDS = ("texture", "cleanup", "orientation", "sources", "beta", "beta_public", "marked", "scale", "tie", "cameras_kept", "timings",
-                   "metrics", "check", "splat", "pano", "pack", "v", "thumb")
+                   "metrics", "check", "splat", "pano", "bowl", "pack", "v", "thumb")
 
 
 def _mesh_stamp(mid: str) -> tuple:
@@ -6268,6 +6271,7 @@ def mesh_files_fields(r: dict) -> None:
         print(f"error: mesh {r['id']}'s model check: {type(e).__name__}: {e}", flush=True)
     r["splat"] = (r.get("texture") == "full" or scene_free(r["id"])) and (MESHES / r["id"] / splat_mod.FILE).exists()
     r["pano"] = r["splat"] and (MESHES / r["id"] / splat_mod.PANO_FILE).exists()
+    r["bowl"] = bowl_shown(r["id"]) if r.get("texture") == "full" else None
     try:
         r["pack"] = pack_info(r)
         r["v"], pictured = mesh_versions(r["id"], r["texture"], r["filename"])     # for its files' addresses, and its picture
@@ -10709,6 +10713,171 @@ def admin_repack(body: dict) -> dict:
     return {"result": f"queued {n} mesh(es) to have their textures packed tighter: each one's texrepack.log says how it went"}
 
 
+# ---- a mesh's backdrop: the ground and what's round it, painted from its placed photos (bowl.py) ---------------------
+BOWL_SCRIPT = 36        # the oldest machines' script that makes one (remote_job.py --task bowl)
+BOWL_WAIT = 1800        # seconds before trying again, when no machine could take it
+BOWL_AT_ONCE = 2        # meshes handed to machines at a time
+BOWL_INPUTS = (orientation.CAMERAS_FILE, meshclean.JSON_FILE, meshclean.FACES_FILE, "scale.json")    # of a mesh's folder, beside its GLB
+_bowls: "queue.PriorityQueue[tuple[int, float, str]]" = queue.PriorityQueue()
+_bowl_busy: set[str] = set()
+_bowl_now: dict[str, float] = {}       # the meshes whose backdrop is being made, or waits for a machine to take it, and since when
+_bowl_failed: set[str] = set()         # those whose making failed: not tried again by themselves until the server restarts
+
+
+def bowl_shown(mid: str) -> dict | None:
+    """What the viewer draws a mesh's backdrop by (bowl.shown()), with "v", which changes when its picture does; None
+    if it has none."""
+    shown = bowl_mod.shown(MESHES / mid)
+    if shown:
+        try:
+            st = (MESHES / mid / bowl_mod.FILE).stat()
+        except OSError:
+            return None
+        shown["v"] = f"{st.st_size:x}-{st.st_mtime_ns // 1_000_000:x}"
+    return shown
+
+
+def bowl_photos(mid: str) -> tuple[str, list[str], int] | None:
+    """A mesh's project, which of its placed photos are here, and how many it placed; None if it wasn't made from a
+    project's photos, or their places weren't kept."""
+    m = q("SELECT source FROM meshes WHERE id=?", mid, one=True)
+    if not m or not (m["source"] or "").startswith("project:"):
+        return None
+    pid = m["source"].split(":", 1)[1]
+    try:
+        names = [c["name"] for c in json.loads((MESHES / mid / orientation.CAMERAS_FILE).read_text()) if c.get("lens")]
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return pid, [n for n in names if (PROJECTS / pid / "photos" / n).is_file()], len(names)
+
+
+def bowl_wanted(mid: str) -> bool:
+    """Whether a mesh's backdrop is to be made: it has none as bowl.py makes them now, nor a note of why it has none,
+    and most of the photos it placed are here rather than in the backup (which isn't asked for them, for a backdrop)."""
+    if mid in _bowl_failed or (bowl_mod.load(MESHES / mid) or {}).get("version") == bowl_mod.VERSION:
+        return False
+    got = bowl_photos(mid)
+    return bool(got) and len(got[1]) >= max(bowl_mod.MIN_PHOTOS, got[2] / 2)
+
+
+def queue_bowl(mid: str, soon: bool = False) -> bool:
+    """Queue a mesh's backdrop to be made, if it's wanted (bowl_wanted()) and isn't queued; whether it was. soon: a new
+    mesh's, before those catching up."""
+    if mid in _bowl_busy or not bowl_wanted(mid):
+        return False
+    _bowl_busy.add(mid)
+    _bowls.put((0 if soon else 1, time.time(), mid))
+    return True
+
+
+def bowl_existing() -> None:
+    """At startup: queue the current meshes made here that have no backdrop as bowl.py makes them now, newest first."""
+    time.sleep(180)
+    for m in q("SELECT id FROM meshes WHERE replaced_by IS NULL AND source LIKE 'project:%' ORDER BY created DESC"):
+        if (MESHES / m["id"]).is_dir():
+            queue_bowl(m["id"])
+        time.sleep(0.02)
+
+
+def bowl_worker() -> None:
+    """Makes meshes' backdrops, BOWL_AT_ONCE threads of it: on machines that connect here when this server meshes nothing
+    itself, trying again later when none can take one; else here, at the lowest CPU priority."""
+    os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), BETA_NICE)
+    while True:
+        _, _, mid = _bowls.get()
+        use_processing_cores()
+        _bowl_now[mid] = time.time()
+        ok = again = False
+        try:
+            again = run_bowl(mid)
+            ok = True
+        except Exception as e:      # never let the thread die
+            _bowl_failed.add(mid)
+            print(f"{mid}: making its backdrop: {type(e).__name__}: {e}", flush=True)
+        _bowl_now.pop(mid, None)
+        if again:
+            threading.Timer(BOWL_WAIT, lambda mid=mid: _bowls.put((1, time.time(), mid))).start()
+        else:
+            _bowl_busy.discard(mid)
+            BOWL_WORK.ended(ok)
+
+
+def take_bowl(out: Path, mid: str) -> dict:
+    """Put what a machine made of a mesh's backdrop (remote_job.py --task bowl's out/) in the mesh's folder: its
+    picture and record, or the record alone that says why it has none. Returns the record.
+
+    Raises:
+        RuntimeError: it isn't what bowl.py makes now: no record, another version's, or a picture that isn't one.
+    """
+    from PIL import Image
+    record = bowl_mod.load(out)
+    if not record or record.get("version") != bowl_mod.VERSION:
+        raise RuntimeError("what came back isn't a backdrop as bowl.py makes them now")
+    if record.get("none"):
+        return bowl_mod.none(MESHES / mid, str(record["none"])[:300])
+    if not bowl_mod.shown(out):
+        raise RuntimeError("what came back doesn't say where the backdrop is")
+    try:
+        with Image.open(out / bowl_mod.FILE) as im:
+            if im.format != "WEBP" or not 64 <= im.width <= 4096 or im.height * 2 != im.width:
+                raise ValueError(f"a {im.format} of {im.width} by {im.height}")
+            im.verify()
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"the picture that came back isn't a backdrop's ({e})") from e
+    os.replace(out / bowl_mod.FILE, MESHES / mid / bowl_mod.FILE)
+    os.replace(out / bowl_mod.RECORD, MESHES / mid / bowl_mod.RECORD)
+    return record
+
+
+def run_bowl(mid: str) -> bool:
+    """Make a mesh's backdrop (bowl.py): on a machine that connects here (remote_job.py --task bowl), given its GLB, its
+    cameras, its cleanup and the photos it placed with their masks; or here, when this server meshes too. Said in
+    bowl.log beside it. Returns whether to try again later (no machine could take it)."""
+    mesh_dir = MESHES / mid
+    if not bowl_wanted(mid):
+        return False
+    pid, names, placed = bowl_photos(mid)
+    glb = meshclean.mesh_file(mesh_dir)
+
+    def log(line: str) -> None:
+        with open(mesh_dir / "bowl.log", "a") as f:
+            f.write(line.rstrip() + "\n")
+    log(f"-- {time.strftime('%Y-%m-%d %H:%M')}: its backdrop, from {len(names)} of the {placed} photos it placed")
+    if not glb:
+        bowl_mod.none(mesh_dir, "it has no mesh to read")
+        return False
+    photos, masks = PROJECTS / pid / "photos", PROJECTS / pid / "masks"
+    try:
+        if offloading():
+            files = {f"mesh/{glb.name}": glb, **{f"mesh/{n}": mesh_dir / n for n in BOWL_INPUTS if (mesh_dir / n).is_file()}}
+            for n in names:
+                files[f"photos/{n}"] = photos / n
+                if (masks / f"{n}.png").is_file():
+                    files[f"masks/{n}.png"] = masks / f"{n}.png"
+            try:
+                with pullwork.priority(pullwork.PRIO_BACKFILL):     # after meshing: it's a backdrop
+                    _, back = MACHINES.task("bowl", files, {"version": bowl_mod.VERSION}, f"backdrop: {mid}", log, version=BOWL_SCRIPT)
+            except compute.ComputeUnavailable as e:
+                log(f"waiting for a machine: {e}")
+                return True
+            try:
+                record = take_bowl(back / "out", mid)
+            finally:
+                shutil.rmtree(back, ignore_errors=True)
+        else:
+            try:
+                record = bowl_mod.make(mesh_dir, photos, masks if masks.is_dir() else None, log=log)
+            except bowl_mod.Unusable as e:
+                record = bowl_mod.none(mesh_dir, str(e))
+        log(f"none: {record['none']}" if record.get("none") else f"made: {record.get('seen', 0):.0%} of what's round the rock seen")
+    except Cancelled:
+        raise
+    except Exception as e:  # noqa: BLE001 - said in its log, and the mesh left with the plain ground and sky
+        _bowl_failed.add(mid)
+        log(f"FAILED: {type(e).__name__}: {e}")
+    return False
+
+
 def scene_free(mid: str) -> bool:
     """Whether a mesh's scene (its splat and panorama) is made only from photos taken with an app of ours (fitted from
     a capture's scenery), and so shown whatever the site's texture setting."""
@@ -14012,14 +14181,15 @@ ANDROID_RELEASE = "https://github.com/tom-f-oconnell/bouldermesh/releases/downlo
 
 
 JOB_KINDS = {"reconstruct": "meshing", "beta": "finding beta for", "scale": "finding the size of", "filter": "filtering photos of",
-             "splat": "fitting the scenery of", "repack": "packing the textures of", "pack": "making the copies of", "thumb": "drawing the picture of"}
+             "splat": "fitting the scenery of", "repack": "packing the textures of", "pack": "making the copies of", "thumb": "drawing the picture of",
+             "bowl": "painting the backdrop of"}
 
 
 def describe_job(task: str, label: str) -> dict:
     """What a machine's job is, for its log: {what: "meshing Dino's Egg (boulder)", url: the mesh's page, where it has
     one}, from its label (a project's id; "beta: <mesh>", "size: <mesh>", "scenery: <mesh>", "textures: <mesh>"; "filter: <name>")."""
     kind, base = JOB_KINDS.get(task, task), SITE_URL.rstrip("/") if SITE_URL else ""
-    m = re.fullmatch(r"(?:beta|size|scenery|textures|copies|picture): ([0-9a-f]{12})", label or "")
+    m = re.fullmatch(r"(?:beta|size|scenery|textures|copies|picture|backdrop): ([0-9a-f]{12})", label or "")
     if m:
         row = q("SELECT name FROM meshes WHERE id=?", m[1], one=True)
         return {"what": f"{kind} {row['name'] if row else m[1]}", "url": f"{base}/m/{m[1]}" if base and row else None}
@@ -14043,7 +14213,7 @@ def machine_work() -> dict[str, list]:
     by_name = None
     for j in jobs:
         label = j.get("project") or ""
-        m = re.fullmatch(r"(?:beta|size|scenery|textures|copies|picture): ([0-9a-f]{12})", label)
+        m = re.fullmatch(r"(?:beta|size|scenery|textures|copies|picture|backdrop): ([0-9a-f]{12})", label)
         pid = by_mesh.get(m[1]) if m else label if re.fullmatch(r"[0-9a-f]{12}", label) else None
         if pid is None and label.startswith("filter: "):
             if by_name is None:
@@ -15901,6 +16071,12 @@ class Handler(BaseHTTPRequestHandler):
                 scene = name in (splat_mod.FILE, splat_mod.SMALL_FILE, splat_mod.PANO_FILE)
                 if scene and mode != "full" and not scene_free(mid):     # what's around the rock, learnt from all its photos
                     return self.send_json({"error": "not shown: the scene is made from photos that aren't all free to copy"}, 403)
+                if name == bowl_mod.FILE:       # its backdrop, from all its photos too: its own version in its address
+                    if mode != "full":
+                        return self.send_json({"error": "not shown: the backdrop is made from photos that aren't all free to copy"}, 403)
+                    shown = bowl_shown(mid)
+                    kept = shown and qs.get("b") == [shown["v"]]
+                    return self.send_file(MESHES / mid / name, cache=f"public, max-age={TEXTURE_CACHE}" if kept else None)
                 base = MESHES / mid if scene else served_dir(mid, mode)
                 f = base / name
                 is_image = f.suffix.lower() in (".png", ".jpg", ".jpeg")
@@ -17882,6 +18058,13 @@ def _scenery_left() -> dict:
     return {"waiting": max(0, len(_scenery_busy) - len(running)), "running": running}
 
 
+def _bowl_left() -> dict:
+    going = list(_bowl_now)
+    waiting = max(0, len(_bowl_busy) - len(going))
+    return {"waiting": waiting, "running": [r for mid in going for r in _work_named({"mid": mid})],
+            "note": "made on machines that connect here" if (waiting or going) and offloading() else None}
+
+
 def _research_left() -> dict:
     return {"waiting": len(research_stale()) if settings().get("youtube.research") else 0,
             "note": "one at a time, only while no running area has a climb waiting or under way"}
@@ -17895,6 +18078,7 @@ THUMB_WORK = background.queue("thumbs", "Meshes' pictures", _thumb_left)
 SKYLINE_WORK = background.queue("skyline", "Which way meshes face, from skylines", _skyline_left)
 SCENERY_WORK = background.queue("scenery", "Captures' scenery, on machines", _scenery_left, "capture")
 SPLAT_WORK = background.queue("splats", "Splats", lambda: {"waiting": _splats.qsize(), "running": _work_named(_splat_now)})
+BOWL_WORK = background.queue("bowls", "Backdrops from meshes' photos", _bowl_left)
 FRAMES_WORK = background.queue("frames", "Photos from uploaded videos", lambda: {"waiting": sum(f.is_file() for f in PROJECTS.glob("*/videos/*"))}, "video")
 RESEARCH_WORK = background.queue("research", "YouTube searched again for areas' climbs", _research_left, "climb")
 # jobs' kinds: those whose project's card shows how far they've got have no bar here, and any other kind gets one by itself
@@ -18609,6 +18793,9 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     for i in range(REPACK_AT_ONCE):
         threading.Thread(target=repack_worker, daemon=True, name=f"repack-{i}").start()
     threading.Thread(target=repack_existing, daemon=True, name="repack-existing").start()
+    for i in range(BOWL_AT_ONCE):
+        threading.Thread(target=bowl_worker, daemon=True, name=f"bowl-{i}").start()
+    threading.Thread(target=bowl_existing, daemon=True, name="bowl-existing").start()
     threading.Thread(target=reap_machines, daemon=True).start()
     threading.Thread(target=clean_existing_meshes, daemon=True).start()
     threading.Thread(target=orient_existing_meshes, daemon=True).start()

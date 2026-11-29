@@ -1721,6 +1721,7 @@ renderer.setAnimationLoop(now => {
   lastDraw = now;
   liftRings(); placeLineLabels();
   if (splat?.viewer && current) splat.viewer.matrix.copy(current.matrixWorld);   // the splat is in the mesh's own frame
+  if (bowlMesh.visible && current) bowlFit();   // and so is its backdrop
   const near = THREE.MathUtils.clamp(camera.position.distanceTo(controls.target) / 50, 1e-4, .01);   // so a close surface isn't clipped
   if (near !== camera.near) { camera.near = near; camera.updateProjectionMatrix(); }
   syncBacks();
@@ -2518,6 +2519,24 @@ const panoSky = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 16), new THREE.Sh
 Object.assign(panoSky, { renderOrder: -1, frustumCulled: false, visible: false });
 const panoTurn = new THREE.Matrix4();
 panoSky.onBeforeRender = () => { if (current) panoSky.material.uniforms.toMesh.value.setFromMatrix4(panoTurn.extractRotation(current.matrixWorld)).transpose(); };
+// A mesh's backdrop (backend/bowl.py): the ground it stands on and what's round it, painted from its photos and blurred,
+// on a bowl in the mesh's own frame: a flat ground out to a wall, closed over above. Unlike the panorama it's drawn on
+// that shape, where the photos were, so that its ground stays under the rock as the view moves. Its picture is what's
+// seen from the bowl's eye, laid out as the panorama's is: each fragment takes the colour of the way it lies from there.
+// Drawn after the plain sky and ground and over them (it has no gaps), before the panorama, neither depth tested nor
+// written: the plain ground's depth still hides what's under it, and nothing behind the rock is nearer than the wall.
+// Only its inside is drawn. A view that would leave it (zoomed far out, or from high up) is kept inside: the bowl is
+// drawn wider, or higher, about the middle of its ground (bowlFit()), each fragment still coloured as where it was, so
+// the ground under the rock stays put and the picture only stretches, which blurred as it is doesn't show.
+const bowlMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthTest: false, depthWrite: false, fog: false,
+  uniforms: { map: { value: null }, eye: { value: new THREE.Vector3() }, foot: { value: new THREE.Vector3() }, grow: { value: new THREE.Vector2(1, 1) } },
+  vertexShader: 'uniform vec3 eye; uniform vec3 foot; uniform vec2 grow; varying vec3 vDir;\nvoid main(){ vDir = position - eye;\n'
+    + '  gl_Position = projectionMatrix * modelViewMatrix * vec4(foot + (position - foot) * grow.xyx, 1.0); }',
+  fragmentShader: 'uniform sampler2D map; varying vec3 vDir;\nvoid main(){ vec3 d = normalize(vDir);\n'
+    + '  gl_FragColor = vec4(texture2D(map, vec2(atan(d.x, d.z) / 6.2831853 + 0.5, 0.5 - asin(clamp(d.y, -1.0, 1.0)) / 3.1415927)).rgb, 1.0);\n#include <colorspace_fragment>\n}',
+}));
+Object.assign(bowlMesh, { renderOrder: -1.5, frustumCulled: false, visible: false, matrixAutoUpdate: false });
 // a soft shadow under the rock, drawn just over the ground (polygonOffset, so the two don't flicker into each other)
 const contact = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false,
   polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, map: (() => {
@@ -2529,7 +2548,7 @@ const contact = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasi
 })() }));
 contact.rotation.x = -Math.PI / 2;
 contact.visible = false;
-const backdrop = new THREE.Group(); backdrop.add(sky, ground, contact, panoSky); backdrop.visible = false; scene.add(backdrop);
+const backdrop = new THREE.Group(); backdrop.add(sky, ground, contact, bowlMesh, panoSky); backdrop.visible = false; scene.add(backdrop);
 // Where the rock meets the ground, how wide it is there, and the colour of its foot, from its vertices
 function footing(obj){
   obj.updateMatrixWorld(true);
@@ -2581,7 +2600,35 @@ function applyScene(){
     if (f.color) ground.material.color.setRGB(...f.color.map(x => x * .85), THREE.SRGBColorSpace);
     else ground.material.color.setHex(0x9a8f7e);
   }
-  if (current || splat || pano) { loadSplat(); loadPano(); }     // not before a mesh is shown, which is also before its id is known
+  if (current || splat || pano || bowl) { loadSplat(); loadPano(); loadBowl(); }     // not before a mesh is shown, which is also before its id is known
+}
+let bowl = null;     // {id, v, tex, b}: the backdrop drawn round the mesh now
+const bowlCam = new THREE.Vector3(), bowlInv = new THREE.Matrix4();
+function bowlFit(){
+  bowlMesh.matrix.copy(current.matrixWorld); bowlMesh.matrixWorldNeedsUpdate = true;
+  const b = bowl?.b; if (!b) return;
+  bowlCam.copy(camera.position).applyMatrix4(bowlInv.copy(current.matrixWorld).invert());       // the view, in the mesh's frame
+  const out = Math.hypot(bowlCam.x - b.centre[0], bowlCam.z - b.centre[1]) / b.radius, up = (bowlCam.y - b.ground) / (b.top * b.radius);
+  bowlMesh.material.uniforms.grow.value.set(Math.max(1, out / .7), Math.max(1, up / .7));
+}
+function loadBowl(){
+  const id = shownMesh, b = meshesById[id]?.bowl, want = bgMode === 'scene' && !!id && !!b && !thumbMode;
+  if (bowl && (!want || bowl.id !== id || bowl.v !== b.v)) {
+    bowlMesh.visible = false; bowlMesh.material.uniforms.map.value = null; bowl.tex?.dispose(); bowlMesh.geometry.dispose(); bowl = null;
+  }
+  if (!want || bowl) return;
+  const mine = bowl = { id, v: b.v, tex: null, b };
+  new THREE.TextureLoader().load(`/meshes/${id}/scene-bowl.webp?b=${encodeURIComponent(b.v)}`, tex => {
+    if (bowl !== mine) return tex.dispose();
+    // blurred already, so drawn as it is: no mipmaps, whose coarser levels would show a seam where its longitude wraps round
+    Object.assign(tex, { colorSpace: THREE.SRGBColorSpace, flipY: false, generateMipmaps: false, minFilter: THREE.LinearFilter, wrapS: THREE.RepeatWrapping });
+    const high = b.top * b.radius;
+    bowlMesh.geometry = new THREE.CylinderGeometry(b.radius, b.radius, high, 64, 1).translate(b.centre[0], b.ground + high / 2, b.centre[1]);
+    bowlMesh.material.uniforms.eye.value.set(...b.eye); bowlMesh.material.uniforms.foot.value.set(b.centre[0], b.ground, b.centre[1]);
+    mine.tex = bowlMesh.material.uniforms.map.value = tex; bowlMesh.visible = true;
+  }, undefined, () => {
+    if (bowl === mine) bowl = null;       // the plain ground and sky show: nothing to say
+  });
 }
 let pano = null;     // {id, tex}: the panorama drawn round the view now
 function loadPano(){
