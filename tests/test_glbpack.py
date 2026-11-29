@@ -207,8 +207,18 @@ console.log(JSON.stringify(json.meshes[0].primitives.map(p => {{
     edges = json.loads(subprocess.run(["node", str(d / "edge.mjs"), str(glbpack.path(d / "two" / "mesh.glb", "preview"))],
                                       capture_output=True, text=True, check=True).stdout)
     assert edges[0] == edges[1] and 2 <= len(edges[0]) < 31, edges
-    old = {k: v for k, v in rec2.items() if k != "simplified"}
-    assert not glbpack.made_for(old, 700, 0) and glbpack.made_for(rec2, 700, 0), "made before: made again"
+    def as_before(src):     # the record as it was kept before copies were simplified so
+        f = src.parent / glbpack.DIR / f"{src.stem}.json"
+        f.write_text(json.dumps({k: v for k, v in json.loads(f.read_text()).items() if k != "simplified"}))
+        return glbpack.record(src)
+    old = as_before(d / "two" / "mesh.glb")
+    assert old["primitives"] == 2 and not glbpack.made_for(old, 700, 0) and glbpack.made_for(rec2, 700, 0), "made before: made again"
+    # but not a mesh of one primitive, whose copies simplifying them all together didn't change
+    (d / "one").mkdir()
+    write_glb(d / "one" / "mesh.glb", [left])
+    glbpack.pack(d / "one" / "mesh.glb", lambda line: None, preview_faces=700, middle_faces=0)
+    old = as_before(d / "one" / "mesh.glb")
+    assert old["preview"] and old["primitives"] == 1 and glbpack.made_for(old, 700, 0) and not glbpack.made_for(old, 600, 0), old
     print("simplified across primitives OK")
 
     # --- a copy simplified for comparing two meshes: written where asked, with how far it moved the surface; a mesh

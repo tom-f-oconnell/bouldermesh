@@ -62,16 +62,37 @@ def record(src: Path) -> dict | None:
         now = stamp(src)
     except (OSError, json.JSONDecodeError):
         return None
-    return r if r.get("version") == VERSION and r.get("source") == now else None
+    if r.get("version") != VERSION or r.get("source") != now:
+        return None
+    if r.get("simplified") != SIMPLIFIED and (r.get("preview") or r.get("middle")) and "primitives" not in r:
+        r["primitives"] = _primitives(src, now)     # packed before SIMPLIFIED: whether that changed its copies (made_for())
+    return r
+
+
+_prims: dict[Path, tuple[list[int], int]] = {}      # a GLB's primitives, by its stamp: read once, as every list of meshes asks
+
+
+def _primitives(src: Path, at: list[int]) -> int:
+    hit = _prims.get(src)
+    if not hit or hit[0] != at:
+        try:
+            j = _header(src)
+            hit = (at, sum(len(m.get("primitives", [])) for m in j.get("meshes", [])))
+        except (OSError, ValueError, struct.error):
+            hit = (at, 0)
+        _prims[src] = hit
+    return hit[1]
 
 
 def made_for(rec: dict, preview_faces: int, middle_faces: int = MIDDLE_FACES) -> bool:
     """Whether a record's copies were made for previews of preview_faces faces (or for none, if 0), and for middle
     copies of middle_faces, if the mesh is big enough to have one (those packed before they were made have none), and
-    any simplified copies the way they're made now (SIMPLIFIED)."""
+    any simplified copies as they're made now (SIMPLIFIED), or of a mesh of one primitive, whose copies that didn't
+    change: there was no other for its faces to part from (on three of them the old previews' open edges were their
+    source's own, to the last digit)."""
     small = not middle_faces or rec.get("source_faces", 0) < 2 * middle_faces
     middle_ok = rec.get("middle_target") == middle_faces or (small and "middle" not in rec)
-    simplified_ok = rec.get("simplified") == SIMPLIFIED or not (rec.get("preview") or rec.get("middle"))
+    simplified_ok = rec.get("simplified") == SIMPLIFIED or rec.get("primitives") == 1 or not (rec.get("preview") or rec.get("middle"))
     return rec.get("preview_target", PREVIEW_FACES) == preview_faces and middle_ok and simplified_ok
 
 
@@ -85,14 +106,18 @@ def path(src: Path, lod: str, faces: bool = False) -> Path | None:
     return p if p.is_file() else None
 
 
-def image_files(src: Path) -> list[str]:
-    """The files a GLB's images are in, beside it, from its JSON alone."""
+def _header(src: Path) -> dict:
+    """A GLB's JSON, read alone."""
     with open(src, "rb") as f:
         magic, _, _, n, kind = struct.unpack("<IIIII", f.read(20))
         if magic != 0x46546C67 or kind != 0x4E4F534A:
             raise ValueError("not a GLB file")
-        j = json.loads(f.read(n))
-    return [i["uri"] for i in j.get("images", []) if i.get("uri") and not i["uri"].startswith("data:") and "/" not in i["uri"]]
+        return json.loads(f.read(n))
+
+
+def image_files(src: Path) -> list[str]:
+    """The files a GLB's images are in, beside it, from its JSON alone."""
+    return [i["uri"] for i in _header(src).get("images", []) if i.get("uri") and not i["uri"].startswith("data:") and "/" not in i["uri"]]
 
 
 def pack(src: Path, log: Log = print, extra: dict | None = None, timeout: float = 900, preview_faces: int = PREVIEW_FACES,

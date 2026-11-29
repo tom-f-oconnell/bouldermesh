@@ -483,8 +483,11 @@ own files) showed in 28 s, where its own files would take almost 4 minutes, and 
   of what's left together, with border vertices within 0.15 of a median edge of each other taken as one (for the
   simplifier only: each face keeps its own primitive's vertices). Exodia's preview came out with only a few slivers
   where every face has some too; it packs in 32 s rather than 23 s, at 1.4 GB of memory at most rather than 1.1 GB
-  (all of it at once, without the first step, took 2.9 GB). Packs record `simplified`, and those made before are
-  made again.
+  (all of it at once, without the first step, took 2.9 GB). Packs record `simplified`, and those made before are made
+  again if their mesh has more than one primitive (`made_for()` reads that from the GLB): the old previews of three
+  meshes of one had the same open edges as their sources, to the last digit. Of the 327 meshes with simplified copies
+  and their GLB on the server (Nov 28), that leaves 105 to make again, and 13 of one primitive that are big enough for
+  the new size of middle copy. A mesh packed again has its picture drawn again too, as it's drawn from the preview.
 - **Swapping in more faces.** The new shape's pieces are fetched alongside it, and it's hidden in the frame it's put
   in. They used to be fetched after, so a mesh's stray pieces showed for as long as that took, every time detail came
   in (on 212347b42c3c, 30% of whose faces are hidden, 4% of the view changed for those frames).
