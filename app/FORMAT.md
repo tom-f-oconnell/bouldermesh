@@ -198,7 +198,9 @@ photos the turn set right, and whether a turn again was offered), `turn_again`, 
 first few tries and each change), `tap_model`, `tap_rock`, `refine`, `fit_confirmed`, `spell` (with the turn's spell and its photos), `reopen` (a capture carried on: the lines after it are
 the later visit's, their t from its own first frame), `ring` (another ring
 round the rock asked for: its number), `shoot`,
-`shot`, `no_shot`, `error`, `start_failed`, and the screen's buttons. Its upload never holds the rest up.
+`shot` (both, and `shutter_lapsed`, with the smear the phone's motion was taken to give, blur_px, in its two parts and
+what they're from: turn_px from gyro_rad_s, move_px from speed_m_s across what's far_m off. `shoot`'s is the motion as
+the photo was asked for; `shot`'s as it was judged, a moment later), `no_shot`, `error`, `start_failed`, and the screen's buttons. Its upload never holds the rest up.
 
 **Crashes**: what the app wrote as it crashed, one file each, sent with the next capture uploaded to
 `POST /api/projects/<id>/capture/crash` and kept in its project's `crashes/`; the owner's phone is told.

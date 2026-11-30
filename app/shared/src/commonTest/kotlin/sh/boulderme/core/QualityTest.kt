@@ -64,6 +64,9 @@ class QualityTest {
         assertTrue(TestWorld.near(Quality.blurPx(0.2, 0.0, 0.004, 3000.0, null), 2.4, 1e-9))
         // walking at 0.5 m/s past rock 2 m off through the same shutter: 3 pixels
         assertTrue(TestWorld.near(Quality.blurPx(0.0, 0.5, 0.004, 3000.0, 2.0), 3.0, 1e-9))
+        // both at once, in its parts
+        val both = Quality.smear(0.2, 0.5, 0.004, 3000.0, 2.0)
+        assertTrue(TestWorld.near(both.turnPx, 2.4, 1e-9) && TestWorld.near(both.movePx, 3.0, 1e-9) && TestWorld.near(both.px, 5.4, 1e-9), "$both")
         assertTrue(!Quality.judge(null, 2.4).ok && Quality.judge(null, 0.5).ok && !Quality.judge(null, 0.5, tracking = false).ok)
     }
 }

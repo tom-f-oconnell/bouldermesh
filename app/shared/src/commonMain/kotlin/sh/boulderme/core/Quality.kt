@@ -73,7 +73,21 @@ object Quality {
      * second) and its moving (metres a second, across a subject `distanceM` away).
      */
     fun blurPx(gyroRadS: Double, speedMS: Double, exposureS: Double, fx: Double, distanceM: Double?): Double =
-        gyroRadS * exposureS * fx + if (distanceM != null && distanceM > 0.05) speedMS * exposureS / distanceM * fx else 0.0
+        smear(gyroRadS, speedMS, exposureS, fx, distanceM).px
+
+    /**
+     * blurPx() with its two parts kept apart, and what they were worked out from: for the capture's log, where photos'
+     * own sharpness can then say which part (if either) foretells a blurred photo on a given phone.
+     */
+    data class Smear(val gyroRadS: Double, val speedMS: Double, val exposureS: Double, val farM: Double?, val turnPx: Double, val movePx: Double) {
+        val px: Double get() = turnPx + movePx
+        /** A log line's fields for it. */
+        fun fields(): Array<Pair<String, Any?>> = arrayOf("turn_px" to turnPx, "move_px" to movePx, "gyro_rad_s" to gyroRadS, "speed_m_s" to speedMS, "far_m" to farM)
+    }
+
+    fun smear(gyroRadS: Double, speedMS: Double, exposureS: Double, fx: Double, distanceM: Double?): Smear =
+        Smear(gyroRadS, speedMS, exposureS, distanceM, gyroRadS * exposureS * fx,
+            if (distanceM != null && distanceM > 0.05) speedMS * exposureS / distanceM * fx else 0.0)
 
     /** The verdict on a photo: whether to keep it, and if not, why, in words for the person holding the phone. */
     data class Verdict(val ok: Boolean, val blurPx: Double, val reasons: List<String>)

@@ -17,7 +17,8 @@ data class FrameOut(val hint: Hint, val shoot: Boolean, val progress: Progress, 
                     val still: Boolean = false,     // a photo taken now should be a full-size still: it's of a hold wanted in detail
                     val status: String = "",        // how that hold stands, in a line
                     val steadyS: Double = 0.0,      // how long the phone has held still enough for a photo, to this frame
-                    val redundant: Boolean = false) // something's still to do, but a photo from just here would add nothing to it
+                    val redundant: Boolean = false, // something's still to do, but a photo from just here would add nothing to it
+                    val smear: Quality.Smear? = null)   // blurPx in its parts, for the log
 
 /** Something to draw in the world: a hold, an edge or a marked spot, coloured by how done it is (Coverage.LEVEL_*). */
 data class Marker(val id: String, val world: Vec3, val radiusM: Double, val level: Int, val kind: String, val current: Boolean,
@@ -44,7 +45,8 @@ data class ShotIn(
 )
 
 /** The verdict on it: whether to keep its file, why not if not, what it helped, and the text to put in the file. */
-data class ShotOut(val record: ShotRecord, val kept: Boolean, val why: List<String>, val helped: List<String>, val userComment: String)
+data class ShotOut(val record: ShotRecord, val kept: Boolean, val why: List<String>, val helped: List<String>, val userComment: String,
+                   val smear: Quality.Smear? = null)    // the smear it was judged by, in its parts: the phone's motion as it was judged, not as it was taken
 
 /**
  * One capture, from lining the mesh up to the last photo: the phone's apps feed it what their sensors and camera say,
@@ -310,15 +312,15 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
             val eye = if (still) inMesh.copy(lens = f.stillLens!!) else inMesh      // as the photo taken now would see it
             // how far off what's being photographed is; from a view to stand at, that's the rock, taken as a few metres off
             val far = target?.let { if (it.target.isView) VIEW_FAR_M else inMesh.centre.distance(it.target.point) * cov.metresPerUnit }
-            val blur = Quality.blurPx(f.gyroRadS, speed, f.exposureS, eye.lens.fx, far)
+            val smear = Quality.smear(f.gyroRadS, speed, f.exposureS, eye.lens.fx, far); val blur = smear.px
             val steadyS = steadyFor(blur, f.t)      // counted when all's done too: Take still takes one
-            if (target == null) return FrameOut(Hint(Hint.Kind.DONE, if (progress.total == 0) "Nothing to do here: widen what counts" else "Done: every part that counts is covered. Finish, or widen to the rest."), false, progress, blur, steadyS = steadyS)
+            if (target == null) return FrameOut(Hint(Hint.Kind.DONE, if (progress.total == 0) "Nothing to do here: widen what counts" else "Done: every part that counts is covered. Finish, or widen to the rest."), false, progress, blur, steadyS = steadyS, smear = smear)
             val worth = cov.gain(eye, enough = 1) > 0
             val hint = shootHint(cov.hint(eye, target, f.uprightDeg), worth, steadyS)
-            return FrameOut(hint, auto && steadyS >= STEADY_FOR_S && worth && f.t - lastShotT >= MIN_GAP_S, progress, blur, still, if (close) cov.status(target!!) else "", steadyS, !worth)
+            return FrameOut(hint, auto && steadyS >= STEADY_FOR_S && worth && f.t - lastShotT >= MIN_GAP_S, progress, blur, still, if (close) cov.status(target!!) else "", steadyS, !worth, smear)
         }
         if (orb != null) {
-            val blur = Quality.blurPx(f.gyroRadS, speed, f.exposureS, f.pose.lens.fx, f.pose.centre.distance(orb.centre))
+            val smear = Quality.smear(f.gyroRadS, speed, f.exposureS, f.pose.lens.fx, f.pose.centre.distance(orb.centre)); val blur = smear.px
             val steadyS = steadyFor(blur, f.t)
             val useful = orb.useful(f.pose)
             val g = gym
@@ -326,7 +328,7 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
             current = raw.targetId?.takeIf { orb.spot(it) != null }
             val hint = shootHint(raw, useful, steadyS)
             return FrameOut(hint, auto && steadyS >= STEADY_FOR_S && useful && f.t - lastShotT >= MIN_GAP_S, orb.progress(), blur, steadyS = steadyS,
-                redundant = !useful && hint.kind != Hint.Kind.DONE)
+                redundant = !useful && hint.kind != Hint.Kind.DONE, smear = smear)
         }
         return FrameOut(Hint(Hint.Kind.NONE, "Tap the middle of the rock to start"), false, none, 0.0)
     }
@@ -385,7 +387,7 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
             orb != null -> s.pose.centre.distance(orb.centre)
             else -> null
         }
-        val blur = Quality.blurPx(s.gyroRadS, speed, s.exposureS ?: 0.01, s.pose.lens.fx, far)
+        val smear = Quality.smear(s.gyroRadS, speed, s.exposureS ?: 0.01, s.pose.lens.fx, far); val blur = smear.px
         val usual = if (sharps.size >= USUAL_FROM) sharps.sorted()[(sharps.size * 3) / 4] else null
         val verdict = Quality.judge(s.stats, blur, s.tracking, usual)
         if (verdict.ok) s.stats?.takeIf { it.detail >= Quality.DETAIL_LEAST }?.let { sharps.add(it.sharp) }
@@ -445,7 +447,7 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
         val record = ShotRecord(name, blob, verdict.ok, verdict.reasons, notes + listOfNotNull(light) + warn, helped)
         shots.add(record)
         if (verdict.ok) kept++
-        return ShotOut(record, verdict.ok, verdict.reasons, helped, blob.userComment())
+        return ShotOut(record, verdict.ok, verdict.reasons, helped, blob.userComment(), smear)
     }
 
     /**

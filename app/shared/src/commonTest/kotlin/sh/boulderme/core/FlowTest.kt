@@ -245,6 +245,9 @@ class FlowTest {
         for (k in listOf("start", "phase", "tracking", "tap_model", "tap_rock", "fit_confirmed", "hint", "shoot", "shot", "shutter", "no_shot", "reach", "skip", "camera"))
             assertTrue(k in kinds, "$k: $kinds")
         assertTrue(lines.any { "\"kept\":false" in it && "soft" in it }, "a photo not kept, and why")
+        // a photo's smear in its two parts, as it was asked for and as it was judged
+        for (k in listOf("shoot", "shot")) assertTrue(lines.filter { "\"e\":\"$k\"" in it }.all { l -> listOf("blur_px", "turn_px", "move_px", "gyro_rad_s", "speed_m_s", "far_m").all { "\"$it\":" in l } },
+            lines.first { "\"e\":\"$k\"" in it })
         assertTrue(kinds.count { it == "phase" } < 10 && lines.size < 80, "a line a change, not a line a frame: ${lines.size}")
         // and the owner's trace: each phase with how long the last took, how it was lined up, each target and photo
         flow.frame(close, true, 0.0, 0.004, t + 7.0, 90)     // the next target, once skipped

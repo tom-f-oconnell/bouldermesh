@@ -1080,11 +1080,11 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
                 // the button's photo waits for the phone to hold still, as one taken by itself does; a card photo is taken only by the button
                 val steady = out.steadyS >= CaptureSession.STEADY_FOR_S
                 if (wantShot && wantAt == null) wantAt = t
-                if (wantShot && !steady && t - wantAt!! > WAIT_S) { wantShot = false; event("shutter_lapsed", "blur_px" to out.blurPx); note = "Not taken: the phone didn't hold still. Brace it, or move more slowly, and press Take again." }
+                if (wantShot && !steady && t - wantAt!! > WAIT_S) { wantShot = false; event("shutter_lapsed", "blur_px" to out.blurPx, *(out.smear?.fields() ?: emptyArray())); note = "Not taken: the phone didn't hold still. Brace it, or move more slowly, and press Take again." }
                 val pressed = wantShot && steady
                 val shoot = (if (cardNext) pressed else out.shoot || pressed) && !inFlight
                 if (shoot) { inFlight = true; autoShot = !pressed; shotAt = t; wantShot = false; cardShot = cardNext; shootAt = trace?.now() ?: -1.0
-                    trace("shoot", "auto" to out.shoot, "pressed" to pressed, "card" to cardNext, "blur_px" to out.blurPx, "steady_s" to out.steadyS, "target" to target); event("shoot", "auto" to out.shoot, "still" to out.still, "card" to cardNext, "blur_px" to out.blurPx, "steady_s" to out.steadyS) }
+                    trace("shoot", "auto" to out.shoot, "pressed" to pressed, "card" to cardNext, "blur_px" to out.blurPx, "steady_s" to out.steadyS, "target" to target); event("shoot", "auto" to out.shoot, "still" to out.still, "card" to cardNext, "blur_px" to out.blurPx, "steady_s" to out.steadyS, *(out.smear?.fields() ?: emptyArray())) }
                 else if (wantShot && !steady) ui = ui.copy(text = "Hold still: the photo is taken as soon as the phone is steady")
                 ui = ui.copy(waiting = wantShot, note = note, ring = session.ringNow, flash = t - shotAt < FLASH_S)
                 // ticks while a photo from here would add nothing, quiet for a moment round each photo, so its ding is heard alone
@@ -1107,7 +1107,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         event("shot", "name" to out.record.name, "kept" to out.kept, "why" to out.why.joinToString("; ").ifEmpty { null }, "helped" to out.helped.size,
             "notes" to out.record.notes.joinToString("; ").ifEmpty { null }, "sharp" to s.stats?.sharp, "exposure_s" to s.exposureS, "iso" to s.iso, "focus_m" to s.focusM,
             "corners" to out.record.blob.feat?.n, "tried" to out.record.blob.feat?.tried, "best_links" to out.record.blob.feat?.best, "ar_pts" to out.record.blob.feat?.arPts,
-            "ar_cells" to out.record.blob.feat?.arCells)
+            "ar_cells" to out.record.blob.feat?.arCells, "blur_px" to out.smear?.px, *(out.smear?.fields() ?: emptyArray()))
         targetShots++; if (out.kept) targetKept++
         trace("shot", "name" to out.record.name, "kept" to out.kept, "why" to out.why.joinToString("; ").ifEmpty { null }, "target" to target,
             "judge_ms" to Trace.ms(judged), "since_asked_s" to if (shootAt >= 0) (trace?.now() ?: 0.0) - shootAt else null)
