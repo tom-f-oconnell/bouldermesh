@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Climbs set in a gym · BoulderMesh</title>
+<style>
+  :root { --bg: #f6f5f2; --card: #fff; --fg: #222; --mute: #6b6b6b; --line: #ddd; --focus: #2a6fdb; --wall: #e4e1da; --faint: #b9b6ae;
+          --good: #1a8a3a; --warn: #c97a00; --bad: #c62828; --start: #2a6fdb; --hand: #7a4fd0; --finish: #c2409a; --foot: #6f7780; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #17181a; --card: #222427; --fg: #e8e8e8; --mute: #9a9a9a; --line: #3a3c40; --focus: #6fa3ff; --wall: #303236; --faint: #5a5c61;
+            --good: #5fd07f; --warn: #f0a63a; --bad: #ff6b6b; --start: #6fa3ff; --hand: #b89cff; --finish: #ee82c8; --foot: #a3abb5; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, sans-serif; }
+  header { padding: 12px 16px 8px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 19px; margin: 4px 0; }
+  a { color: var(--focus); }
+  .mute, small { color: var(--mute); }
+  main { padding: 4px 16px 48px; max-width: 1200px; }
+  h2 { font-size: 15px; margin: 22px 0 6px; }
+  p, li { max-width: 70em; }
+  p { margin: 4px 0 8px; }
+  ul { margin: 4px 0 8px; padding-left: 20px; }
+  button, select, input { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--fg); border-radius: 6px; padding: 4px 8px; }
+  button { cursor: pointer; }
+  input[type=text] { width: min(100%, 30em); }
+  label { display: block; margin: 6px 0; }
+  .scroll { overflow-x: auto; }
+  table { border-collapse: collapse; }
+  td, th { text-align: left; padding: 4px 14px 4px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--mute); font-weight: 500; font-size: 12px; white-space: nowrap; }
+  td.n { white-space: nowrap; }
+  .walls { display: flex; flex-wrap: wrap; gap: 14px; }
+  .walls figure { margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; max-width: 100%; }
+  .walls svg { display: block; width: min(560px, 86vw); height: auto; }
+  .walls figcaption { font-size: 12px; color: var(--mute); margin-top: 4px; }
+  .sw { display: inline-block; width: 11px; height: 11px; border-radius: 50%; border: 1px solid var(--line); vertical-align: -1px; margin-right: 3px; }
+  .good { color: var(--good); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+  .start { color: var(--start); } .hand { color: var(--hand); } .finish { color: var(--finish); } .foot { color: var(--foot); }
+  #msg { color: var(--mute); margin-top: 10px; }
+</style>
+</head>
+<body>
+<header>
+  <div><a id="up" href="/gyms">← The gym</a></div>
+  <h1 id="name">Climbs set in a gym</h1>
+  <div class="mute" id="sum"></div>
+</header>
+<main>
+  <div id="msg">Loading…</div>
+  <div id="page"></div>
+</main>
+<script type="module">
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
+let token = null;
+try { token = localStorage.getItem('bm_token'); } catch {}
+async function api(url, opt = {}) {
+  opt.headers = { ...(opt.headers || {}), ...(token ? { Authorization: 'Bearer ' + token } : {}) };
+  if (opt.json) { opt.body = JSON.stringify(opt.json); opt.headers['Content-Type'] = 'application/json'; opt.method ||= 'POST'; }
+  const r = await fetch(url, opt), j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+const [, , gid, , pid] = location.pathname.split('/');
+const say = t => { $('#msg').textContent = t || ''; };
+const when = t => t ? new Date(t * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+const MODES = { free: 'any hold, anywhere', 'as set': 'only holds where they are now' };
+// how unlike two holds are (0 the same): about 0.03 is the same hold measured twice, 0.05 a size apart
+const unlikeClass = u => u == null ? 'mute' : u < 0.06 ? 'good' : u < 0.12 ? 'warn' : 'bad';
+const spaceClass = c => c < 3 ? 'good' : c < 8 ? 'warn' : 'bad';
+const wallClass = d => Math.abs(d) < 8 ? 'good' : Math.abs(d) < 20 ? 'warn' : 'bad';
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+
+let gym;
+
+async function listPage() {
+  document.title = `Climbs set in ${gym.name} · BoulderMesh`;
+  $('#name').textContent = `Climbs set in ${gym.name}`;
+  $('#sum').textContent = `${plural(gym.holds, 'hold')} in its library, ${plural(gym.sections.reduce((n, s) => n + s.panels.length, 0), 'wall panel')}`;
+  const { replicas } = await api(`/api/gyms/${gid}/replicas`);
+  const rows = replicas.map(r => `<tr><td><a href="/gym/${gid}/replicas/${r.id}">${esc(r.name || r.mesh)}</a></td><td>${esc(MODES[r.mode] || r.mode)}</td>
+    <td>${r.status === 'done' ? (r.found ? plural(r.holds_n, 'hold') + (r.totals.missing ? `, <span class="bad">${r.totals.missing} with none to stand in</span>` : '') : 'fits on no wall') : esc(r.status + (r.error ? ': ' + r.error : ''))}</td>
+    <td class="n ${r.found ? unlikeClass(r.totals.unlike) : ''}">${r.found && r.totals.unlike != null ? r.totals.unlike.toFixed(2) : ''}</td>
+    <td class="n ${r.found ? spaceClass(r.totals.spacing_cm) : ''}">${r.found ? r.totals.spacing_cm + ' cm' : ''}</td>
+    <td class="n mute">${when(r.made || r.asked)}</td></tr>`).join('');
+  const sections = gym.sections.length > 1 ? `<label>Which walls <select id="section">${gym.sections.map((s, i) =>
+    `<option value="${s.id}">${plural(s.panels.length, 'panel')}, ${s.panels.reduce((a, p) => a + (p.area_m2 || 0), 0).toFixed(0)} m² (${plural(s.meshes.length, 'capture')})</option>`).join('')}</select></label>` : '';
+  $('#page').innerHTML = `
+    <p>A climb from a boulder's mesh, set here: which of this gym's holds to put where, turned how, so that each is to a hand
+    what the rock's is and they're as far apart. How it's worked out, and what it can't tell, is in the notes with each one.</p>
+    ${rows ? `<div class="scroll"><table><tr><th>Climb</th><th>Set with</th><th></th><th>Holds unlike</th><th>Spacing out by</th><th>Made</th></tr>${rows}</table></div>` : '<p class="mute">None yet.</p>'}
+    <h2>Set another</h2>
+    <label>The climb's mesh: its link, or its id <input type="text" id="mesh" placeholder="https://boulderme.sh/m/…"> <button id="find">Look up</button></label>
+    <div id="pick"></div>`;
+  $('#find').onclick = async () => {
+    const mid = (($('#mesh').value.match(/([0-9a-f]{8,})\/?$/) || [])[1] || '').trim();
+    if (!mid) { $('#pick').innerHTML = '<p class="warn">That has no mesh id in it.</p>'; return; }
+    try {
+      const b = await api(`/api/meshes/${mid}/beta`);
+      const sets = (b.sets || []).filter(s => (s.holds || []).length).map(s => `<option value="set:${esc(s.id)}">Set: ${esc(s.name || s.id)} (${plural(s.holds.length, 'hold')})</option>`);
+      const vids = ((b.found || {}).videos || []).filter(v => (v.holds || []).some(h => !h.off) && !v.hidden)
+        .map(v => `<option value="video:${esc(v.tag)}">Video: ${esc(v.label || v.title || v.tag)} (${plural(v.holds.filter(h => !h.off).length, 'hold')})</option>`);
+      if (!sets.length && !vids.length) { $('#pick').innerHTML = '<p class="warn">That mesh has no beta: no holds marked on it, and none found in its videos.</p>'; return; }
+      $('#pick').innerHTML = `<label>Whose holds <select id="what">${sets.join('')}${vids.join('')}</select></label>
+        <label>Set with <select id="mode"><option value="free">any hold of the library, anywhere on the walls</option><option value="as set">only holds where they are on the walls now</option></select></label>
+        ${sections}<button id="go">Set it</button> <span class="mute">It takes a minute or so; longer the first time here, as the library's holds are measured.</span>`;
+      $('#go').onclick = async () => {
+        const [kind, id] = $('#what').value.split(/:(.*)/);
+        try {
+          const made = await api(`/api/gyms/${gid}/replicas`, { json: { mesh: mid, [kind]: id, mode: $('#mode').value, section: ($('#section') || {}).value } });
+          location.href = `/gym/${gid}/replicas/${made.id}`;
+        } catch (e) { say(e.message); }
+      };
+    } catch (e) { $('#pick').innerHTML = `<p class="warn">${esc(e.message)}</p>`; }
+  };
+  say('');
+}
+
+function where(plan, h, panels) {
+  // a hold's panel and its place on it: free plans say; as set, the panel its place is nearest
+  if (h.panel != null && h.at) return { panel: panels.find(p => p.id === h.panel), u: h.at[0], v: h.at[1] };
+  let best = null;
+  for (const p of panels) {
+    const d = sub(h.p, p.o), off = Math.abs(dot(d, p.n));
+    if (!best || off < best.off) best = { panel: p, u: dot(d, p.u), v: dot(d, p.v), off };
+  }
+  return best;
+}
+
+function drawing(plan, panel, mine, lib, others) {
+  const pts = (panel.outline || []).concat(mine.map(m => [m.u, m.v]));
+  let u0 = Math.min(...pts.map(p => p[0])), u1 = Math.max(...pts.map(p => p[0])), v0 = Math.min(...pts.map(p => p[1])), v1 = Math.max(...pts.map(p => p[1]));
+  const pad = 0.15; u0 -= pad; u1 += pad; v0 -= pad; v1 += pad;
+  const X = u => (u - u0).toFixed(3), Y = v => (v1 - v).toFixed(3);          // up the wall is up the page
+  const faint = others.map(o => `<circle cx="${X(o.u)}" cy="${Y(o.v)}" r="${(o.r_m || 0.04).toFixed(3)}" fill="none" stroke="var(--faint)" stroke-width="0.008"/>`).join('');
+  const marks = mine.map(m => {
+    const e = lib[m.h.lib] || {}, r = Math.max(0.03, e.r_m || 0.05), t = (m.h.turn_deg || 0) * Math.PI / 180;
+    const fill = (e.colours && e.colours[0] && e.colours[0].rgb) || 'var(--card)';
+    return `<g><title>${esc(m.n + ': ' + (m.h.hold ? m.h.hold.text : ''))}</title>
+      <circle cx="${X(m.u)}" cy="${Y(m.v)}" r="${r.toFixed(3)}" fill="${fill}" fill-opacity="0.55" stroke="var(--${m.h.role})" stroke-width="0.014"/>
+      ${m.h.turn_deg != null ? `<line x1="${X(m.u)}" y1="${Y(m.v)}" x2="${X(m.u - r * Math.sin(t))}" y2="${Y(m.v + r * Math.cos(t))}" stroke="var(--${m.h.role})" stroke-width="0.014"/>` : ''}
+      <text x="${X(m.u + r + 0.02)}" y="${Y(m.v - 0.03)}" font-size="0.085" fill="var(--fg)">${m.n}</text></g>`;
+  }).join('');
+  const outline = (panel.outline || []).length ? `<polygon points="${panel.outline.map(p => X(p[0]) + ',' + Y(p[1])).join(' ')}" fill="var(--wall)" stroke="var(--line)" stroke-width="0.01"/>` : '';
+  const lean = panel.overhang_deg;
+  const tilt = Math.abs(lean) < 2 ? 'upright' : `${Math.abs(lean).toFixed(0)}° ${lean > 0 ? 'overhanging' : 'slab'}`;
+  return `<figure><svg viewBox="0 0 ${(u1 - u0).toFixed(3)} ${(v1 - v0).toFixed(3)}" role="img" aria-label="Where the holds go on this panel">${outline}${faint}${marks}</svg>
+    <figcaption>A ${esc(panel.kind || 'wall')}, ${tilt}, ${(u1 - u0 - 2 * pad).toFixed(1)} m across as drawn. Each circle is a hold's footprint, its line the way the hold's own top points${others.length ? '; the faint circles are the other holds on the wall' : ''}.</figcaption></figure>`;
+}
+
+async function planPage() {
+  let plan;
+  for (;;) {
+    plan = await api(`/api/gyms/${gid}/replicas/${pid}`);
+    $('#name').textContent = `${plan.name || 'A climb'}, set in ${gym.name}`;
+    document.title = `${plan.name || 'A climb'} in ${gym.name} · BoulderMesh`;
+    if (plan.status === 'done' || plan.status === 'failed') break;
+    say(plan.status === 'queued' ? 'Waiting its turn…' : `Working: ${plan.step || ''}…`);
+    await new Promise(r => setTimeout(r, 2500));
+  }
+  $('#sum').innerHTML = `Set with ${esc(MODES[plan.mode] || plan.mode)} · from <a href="/m/${esc(plan.mesh)}">the rock's mesh</a> · <a href="/gym/${gid}/replicas">all set here</a>`;
+  if (plan.status === 'failed') return say(`It couldn't be set: ${plan.error}`);
+  if (!plan.found) return say('The climb fits on none of this gym\'s walls as they\'re known: every hold has to land on a wall.');
+  const sec = gym.sections.find(s => s.id === plan.section) || gym.sections[0];
+  const lib = Object.fromEntries(gym.library.map(e => [e.id, e]));
+  const placed = plan.holds.map((h, i) => ({ h, n: i + 1, ...(h.missing ? {} : where(plan, h, sec.panels)) }));
+  const used = [...new Set(placed.filter(m => m.panel).map(m => m.panel))];
+  const others = (plan.on_wall || []).filter(o => !plan.holds.some(h => h.set === o.id)).map(o => ({ ...o, ...where(plan, o, sec.panels) }));
+  const t = plan.totals, edges = plan.holds.map(h => h.edge_mm).filter(e => e != null).sort((a, b) => a - b);
+  const notes = [];
+  const sc = plan.scale || {};
+  if (sc.low && sc.high && sc.metres_per_unit) {
+    const pct = Math.round(100 * Math.max(sc.high / sc.metres_per_unit - 1, 1 - sc.low / sc.metres_per_unit));
+    notes.push(`<b>The rock's size is known to about ${pct}%.</b> Every distance here is that sure and no surer: two holds 1.5 m apart may be ${Math.round(1.5 * pct)} cm nearer or further.`);
+  }
+  if (edges.length && edges[Math.floor(edges.length / 2)] > 3.5)
+    notes.push(`<b>The rock's mesh is coarse at these holds</b>: triangles ${edges[0].toFixed(0)} to ${edges[edges.length - 1].toFixed(0)} mm long. So the holds are matched by their shape at that size (a bulge, a dish, which way it faces), not by what fingers get: a crimp can't be told from a smaller one. Holds photographed close up with the app are matched finely.`);
+  if (t.unseen) notes.push(`<b>${plural(t.unseen, 'hold')} the rock's mesh doesn't show at all</b> (a hole in it there): placed for the spacing, with any hold. Pick by eye.`);
+  if (t.missing) notes.push(`<b class="bad">${plural(t.missing, 'hold')} with nothing near enough on the wall</b> to stand in: one would have to be added there.`);
+  if (Math.abs(t.wall_deg) >= 8) notes.push(`<b class="${wallClass(t.wall_deg)}">The wall is ${Math.abs(t.wall_deg).toFixed(0)}° ${t.wall_deg > 0 ? 'steeper' : 'less steep'} than the rock</b> on average. The holds are matched as gravity has them (a level edge stays level), so it'll climb ${t.wall_deg > 0 ? 'harder' : 'easier'} on the body than the rock does.`);
+  const first = placed.find(m => m.panel);
+  const rows = placed.map((m, i) => {
+    const h = m.h, role = `<span class="${h.role}">${esc(h.role)}</span>`;
+    const rock = h.unseen ? '<span class="mute">not in the mesh</span>' : esc(h.rock ? h.rock.text : '') + (h.given ? ' <small>(as described)</small>' : '');
+    if (h.missing) return `<tr><td class="n">${m.n}</td><td>${role}</td><td>${rock}</td><td colspan="7" class="bad">nothing near enough on the wall</td></tr>`;
+    const e = lib[h.lib] || {}, sw = e.colours && e.colours[0] ? `<span class="sw" style="background:${esc(e.colours[0].rgb)}"></span>${esc(e.colours[0].name || '')} ` : '';
+    const prev = placed.slice(0, i).reverse().find(o => o.panel === m.panel);
+    const step = prev ? `${Math.round(100 * Math.abs(m.u - prev.u))} cm ${m.u >= prev.u ? 'right' : 'left'}, ${Math.round(100 * Math.abs(m.v - prev.v))} cm ${m.v >= prev.v ? 'up' : 'down'} from ${prev.n}` : m === first ? (plan.mode === 'free' ? 'the first: put it where the climb should start, and the rest from it' : 'where it is: see the drawing') : 'on another panel';
+    const next = (h.others || []).map(o => `${esc(o.lib)} at ${o.turn_deg.toFixed(0)}° (${o.unlike.toFixed(2)})`).join(', ');
+    return `<tr><td class="n">${m.n}</td><td>${role}</td><td>${rock}</td>
+      <td>${sw}<a href="/gym/${gid}">${esc(h.lib)}</a>${h.set ? ' <small>as it\'s set</small>' : ''}<br><small>${esc(h.hold ? h.hold.text : '')}</small></td>
+      <td class="n">${h.turn_deg != null ? h.turn_deg.toFixed(0) + '°' : ''}</td><td>${step}</td>
+      <td class="n ${unlikeClass(h.unlike)}">${h.unlike != null ? h.unlike.toFixed(2) : '?'}</td>
+      <td class="n ${spaceClass(h.spacing_cm)}">${h.spacing_cm.toFixed(1)} cm</td>
+      <td class="n ${wallClass(h.wall_deg)}">${h.wall_deg > 0 ? '+' : ''}${h.wall_deg.toFixed(0)}°</td><td><small>${next}</small></td></tr>`;
+  }).join('');
+  $('#page').innerHTML = `
+    <p>${plural(plan.holds.length, 'hold')}. Holds unlike by <b class="${unlikeClass(t.unlike)}">${t.unlike != null ? t.unlike.toFixed(2) : '?'}</b> on average
+      (0 is the same hold; 0.03 is one hold measured twice; 0.05 is a size apart, a 20 mm edge for a 30), spacing out by
+      <b class="${spaceClass(t.spacing_cm)}">${t.spacing_cm} cm</b>.</p>
+    ${notes.length ? `<ul>${notes.map(n => `<li>${n}</li>`).join('')}</ul>` : ''}
+    <h2>Where they go</h2>
+    <div class="walls">${used.map(p => drawing(plan, p, placed.filter(m => m.panel === p), lib, others.filter(o => o.panel === p))).join('')}</div>
+    <p class="mute">Outlines: <span class="start">start</span>, <span class="hand">hand</span>, <span class="finish">finish</span>, <span class="foot">foot</span>. Turns are anticlockwise, seen from in front, from the way the hold was up when the library first saw it.</p>
+    <h2>Hold by hold</h2>
+    <div class="scroll"><table><tr><th>#</th><th>Role</th><th>The rock's hold</th><th>The gym's hold, as put</th><th>Turned</th><th>Where, along the wall</th><th>Unlike</th><th>Spacing out</th><th>Wall against rock</th><th>Next best</th></tr>${rows}</table></div>
+    <p class="mute">Made ${when(plan.made)}${plan.took_s ? ` in ${plan.took_s} s` : ''}. Spacing out: how far a hold is from where the rock's is, against the holds round it.
+      Wall against rock: how much steeper (+) the gym's wall is there.</p>`;
+  say('');
+}
+
+try {
+  gym = await api(`/api/gyms/${gid}`);
+  $('#up').href = `/gym/${gid}`;
+  $('#up').textContent = `← ${gym.name}`;
+  await (pid ? planPage() : listPage());
+} catch (e) { say(e.message); }
+</script>
+</body>
+</html>

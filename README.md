@@ -884,6 +884,33 @@ the viewer draws the library's model of it there (*Gym holds: From the library*,
 It has only been run on made-up walls (`tests/test_gyms.py`): [design.md](design.md#gyms-walls-and-hold-libraries-backendgymspy-gymwallpy-holdlibpy)
 has how it works, what was measured and what isn't handled.
 
+### A climb from the rock, set in a gym
+
+A boulder's climb can be set on a gym's walls from the gym's own holds (`backend/replica.py`): which library hold stands
+in for each of the rock's, where on the wall, and turned how. What counts, most first: that each hold is to a hand what
+the rock's is (how deep and how wide it is for fingers, and which way its surfaces face, as gravity has them:
+`backend/grip.py`); that the holds are as far apart as the rock's; and that the wall is as steep.
+
+- **Asking for one** (editors): a gym's *Climbs set here* page (`/gym/<id>/replicas`). Give it a mesh's link, pick one
+  of its sets of beta or one of its videos' holds, and how to set it. It's made in the background, in a minute or so.
+- **Two ways to set.** *Any hold, anywhere* takes any library hold at any turn, each no more often than the gym has it.
+  *Only holds where they are now* lays the climb over what's on the wall (a spray wall, or a gym you can't reset) and
+  says which holds to use.
+- **The plan's page** draws each wall with the holds on it, and lists them: the rock's hold and the gym's side by side
+  in words (*edge, 20 mm deep, 95 mm wide (5 fingers), 10° incut, pulled down*), each hold's turn, how far it is from
+  the one before, how unlike the two holds are, and the next best holds if that one's in use.
+- **What it says it can't tell.** How well the rock's size is known (every distance scales with it). How coarse the
+  rock's mesh is at each hold: on a mesh from web photos (triangles of 1 to 2 cm) holds are matched as bulges and
+  dishes, not by what fingers get, and a hold captured close up with the app is matched finely. Holds the mesh doesn't
+  show at all. How much steeper or less steep the wall is than the rock.
+
+From a shell, without the site: `python3 backend/replica.py <data folder> <gym id> <mesh id> --set <set id>` (or
+`--video <tag>`; `--as-set` for only the holds on the wall; `--keep` to keep the plan for the page).
+
+It has been run on made-up holds and walls, and on one real climb's mesh against made-up holds; no real gym has been
+captured yet. [design.md](design.md#replicas-of-outdoor-climbs-on-a-gyms-walls-backendreplicapy-grippy) has how it
+works, what was measured and what isn't handled.
+
 ## Areas from GPS
 
 An upload that isn't of a climb in an area here (a capture of a new rock, say) is put in the area its photos' GPS is
@@ -1890,6 +1917,9 @@ gets every optional check; the tests also pass without them.
     python3 tests/test_capture.py     # offline: plans and guides for the phone apps, readings in photos, size and place from them, captures merged
     python3 tests/test_gyms.py        # offline: which gym a capture is of; made-up walls' panels and holds; holds found again, turned, from below
     python3 tests/test_gym_server.py  # offline: gym captures looked over by the server, the set of holds to photograph close up, /api/gyms
+    python3 tests/test_grip.py        # offline: what a hand gets from holds of known shape: depth, width, lean, pull; turned records; rough and coarse meshes
+    python3 tests/test_replica.py     # offline: a made-up climb set in a made-up gym, anywhere and with only the holds on the wall; over a lip; unseen and described holds
+    python3 tests/test_replica_server.py  # offline: a climb set in a fixture gym by the server, asked for and read as its page does
     python3 tests/test_api.py         # spins up the server on a free port, runs the whole flow incl. a harvest job
     python3 tests/test_public.py      # the editing token and read-only modes, other sites' pages refused, the page's policy and headers, what's served how
     python3 tests/test_links.py       # offline: the names in climbs' and boulders' links, clashes, renames, deleted meshes

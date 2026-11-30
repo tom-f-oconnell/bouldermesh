@@ -82,6 +82,7 @@ import frames  # noqa: E402
 import gyms as gyms_mod  # noqa: E402
 import gymwall  # noqa: E402
 import holdlib  # noqa: E402
+import replica as replica_mod  # noqa: E402
 import links as links_mod  # noqa: E402
 import thumbs as thumbs_mod  # noqa: E402
 import meshinputs  # noqa: E402
@@ -3362,6 +3363,118 @@ def mesh_gym(mid: str) -> dict | None:
             "holds": [{**{k: h.get(k) for k in ("id", "p", "r_m", "h_m", "seen", "colour", "lib", "new", "full", "filled", "matrix", "marked", "kind")},
                        "glb": f"/gyms/{gym['id']}/holds/{h['lib']}.glb?v={versions[h['lib']]}" if h.get("lib") in versions else None} for h in rec["holds"]],
             "panels": [{k: pan.get(k) for k in ("id", "kind", "overhang_deg", "area_m2")} for pan in rec["panels"]], "notes": rec.get("notes") or []}
+
+
+# ---------------------------------------------------------------------------------------------- replicas
+# A climb set in a gym (replica.py): which of the gym's library holds go where on its walls, turned how, to stand in for
+# the rock's. Asked for by an editor from the gym's page, made on a thread of its own (a library's holds are measured the
+# first time one is made there, a few seconds each), and kept in the gym's folder, where its page reads it.
+_replicas_wanted: "queue.Queue[dict]" = queue.Queue()
+
+
+def replica_holds(mid: str, set_id: str | None, video: str | None) -> tuple[list[dict], str | None]:
+    """The holds a replica is of, as the viewer shows them, and what they're called: one of a mesh's sets of beta, or
+    one of its videos' (without those its climb's line or an editor left out).
+
+    Raises:
+        ValueError: no such set or video, or it has no holds.
+    """
+    if set_id:
+        one = next((s for s in beta_mod.load_sets(MESHES / mid) if s["id"] == set_id), None)
+        if one is None:
+            raise ValueError("the mesh has no such set of beta")
+        holds = [{"id": h.get("id"), "p": h["p"], "role": h.get("role"), "r_m": h.get("r_m"), "given": h.get("given")} for h in one.get("holds") or []]
+        name = one.get("name")
+    else:
+        found = beta_mod.apply_edits(beta_shown(mid, beta_mod.load(MESHES / mid), want=False), beta_mod.load_edits(MESHES / mid))
+        one = next((v for v in (found or {}).get("videos") or [] if v.get("tag") == video), None)
+        if one is None:
+            raise ValueError("the mesh has no such video's beta")
+        holds = [{"id": h.get("id"), "p": h["p"], "role": h.get("role")} for h in one.get("holds") or [] if not h.get("off")]
+        name = one.get("label") or one.get("title")
+    if not holds:
+        raise ValueError("that has no holds")
+    return holds, name
+
+
+def want_replica(gid: str, body: dict, by: str | None) -> dict:
+    """Ask for a climb to be set in a gym: {mesh, set | video, mode: "free" | "as set", section?}. Returns the plan as
+    it's kept meanwhile ({id, status: "queued", ...}), which make_replica() fills in.
+
+    Raises:
+        ValueError: no such gym or mesh, or not such an ask.
+    """
+    mid, set_id, video = str(body.get("mesh") or ""), body.get("set") or None, body.get("video") or None
+    mode = body.get("mode") or "free"
+    if not gyms_mod.get(GYMS, gid):
+        raise ValueError("no such gym")
+    if not re.fullmatch(r"[0-9a-f]+", mid) or not (MESHES / mid).is_dir():
+        raise ValueError("no such mesh")
+    if bool(set_id) == bool(video) or mode not in ("free", "as set"):
+        raise ValueError("give a mesh, one of its sets of beta or videos, and free or as set")
+    stub = replica_mod.keep(GYMS / gid, {"status": "queued", "asked": time.time(), "by": by, "gym": gid, "mesh": mid, "set": set_id and str(set_id),
+                                         "video": video and str(video), "mode": mode, "section": body.get("section") or None})
+    _replicas_wanted.put(stub)
+    return stub
+
+
+def make_replica(stub: dict) -> dict:
+    """Make a plan asked for (want_replica()) and keep it: done, or failed with why."""
+    gid, mid, began = stub["gym"], stub["mesh"], time.time()
+    say = lambda **kw: replica_mod.keep(GYMS / gid, {**stub, **kw})  # noqa: E731
+    try:
+        size = metres_per_unit(mid)
+        if not size:
+            raise ValueError("the mesh's size isn't known, so neither is how far apart its holds are")
+        holds, name = replica_holds(mid, stub.get("set"), stub.get("video"))
+        say(status="making", step="measuring the gym's holds")
+        gym = replica_mod.gym(GYMS, gid, MESHES, stub.get("section"))
+        say(status="making", step="measuring the climb's holds", name=name)
+        V, F = gyms_mod.read_mesh(MESHES / mid)
+        cl = replica_mod.climb(V, F, holds, size)
+        say(status="making", step="setting", name=name)
+        got = replica_mod.plan(cl, gym, stub["mode"])
+        try:
+            sized = json.loads((MESHES / mid / "scale.json").read_text())
+        except (OSError, ValueError):
+            sized = {}
+        return say(**got, status="done", name=name, section=gym["section"], took_s=round(time.time() - began, 1),
+                   scale={k: sized.get(k) for k in ("metres_per_unit", "low", "high", "method")})
+    except ValueError as e:
+        return say(status="failed", error=str(e))
+    except Exception as e:  # noqa: BLE001 - whoever asked is told, whatever it was
+        print(f"replica {stub.get('id')} of mesh {mid} in gym {gid} failed ({type(e).__name__}: {e})\n{traceback.format_exc()}", flush=True)
+        return say(status="failed", error=f"{type(e).__name__}: {e}")
+
+
+def replica_worker() -> None:
+    """Makes the plans asked for, one at a time, at the lowest CPU priority; those a restart left unmade first."""
+    os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), BETA_NICE)
+    for gym in gyms_mod.load(GYMS):
+        for left in replica_mod.listed(GYMS / gym["id"]):
+            if left.get("status") in ("queued", "making"):
+                _replicas_wanted.put(left)
+    while True:
+        stub = _replicas_wanted.get()
+        try:
+            use_processing_cores()
+            make_replica(stub)
+        except Exception as e:  # never let the thread die
+            print(f"replica {stub.get('id')} failed ({type(e).__name__}: {e})", flush=True)
+
+
+def replica_view(gid: str, pid: str) -> dict | None:
+    """A kept plan for its page; one set with the holds on the wall has them all ("on_wall": [{id, lib, p}], the
+    gym's frame), to draw the chosen ones among."""
+    got = replica_mod.kept(GYMS / gid, pid)
+    gym = got and gyms_mod.get(GYMS, gid)
+    if not gym:
+        return None
+    if got.get("mode") == "as set" and got.get("status") == "done":
+        records = [r for r in (gyms_mod.record(MESHES / x) for x in gym_meshes(gym)) if r]
+        got["on_wall"] = [{"id": s["hold"], "lib": s.get("lib"), "p": s["p"], "r_m": s.get("r_m")}
+                          for s in gyms_mod.set_now(GYMS / gid, records) if s["section"] == got.get("section")]
+    return got
 
 
 def mesh_heading(mid: str) -> dict | None:
@@ -16397,6 +16510,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_file(FRONTEND / "label.html")
             if p == "/gyms" or re.fullmatch(r"/gym/[0-9a-f]{8}", p):   # the gyms, and one gym's walls and hold library: a page of their own
                 return self.send_file(FRONTEND / "gym.html")
+            if re.fullmatch(r"/gym/[0-9a-f]{8}/replicas(/[0-9a-f]{8})?", p):   # climbs set in a gym, and one of them: a page of their own too
+                return self.send_file(FRONTEND / "replica.html")
+            m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})/replicas(?:/([0-9a-f]{8}))?", p)
+            if m:   # the climbs set in a gym (without their holds), or one of them
+                if not gym_view(m[1], gym_seen_by(self.who(), self.is_editor())):
+                    return self.send_json({"error": "not found"}, 404)
+                if m[2]:
+                    got = replica_view(m[1], m[2])
+                    return self.send_json(got) if got and not self.unseen(got.get("mesh") or "") else self.send_json({"error": "not found"}, 404)
+                return self.send_json({"replicas": [r for r in replica_mod.listed(GYMS / m[1]) if not self.unseen(r.get("mesh") or "")]})
             if p == "/api/gyms":
                 hidden = gym_seen_by(self.who(), self.is_editor())
                 return self.send_json({"gyms": [g for g in (gym_summary(g, hidden) for g in gyms_mod.load(GYMS)) if g]})
@@ -17003,6 +17126,12 @@ class Handler(BaseHTTPRequestHandler):
                   time.time(), "user", body.get("climb_id"), me["id"], None if me["id"] is None else int(pre), "pre-approved" if pre else None,
                   time.time() if pre else None, write=True)
                 return self.send_json({"id": pid, "name": name}, 201)
+            m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})/replicas", p)
+            if m:   # {mesh, set | video, mode, section?}: set a climb in a gym (made in the background: its plan says when it's done)
+                try:
+                    return self.send_json(want_replica(m[1], self.read_json(), me.get("name")), 201)
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 400)
             m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})(/again)?", p)
             if m:   # {name}: what a gym is called; or /again: all its captures looked over again, from an empty library
                 if m[2]:
@@ -19619,6 +19748,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     threading.Thread(target=lines_existing_meshes, daemon=True, name="beta-lines-backfill").start()
     threading.Thread(target=gym_worker, daemon=True, name="gyms").start()
     threading.Thread(target=gyms_existing, daemon=True, name="gyms-existing").start()
+    threading.Thread(target=replica_worker, daemon=True, name="replicas").start()
     threading.Thread(target=skyline_worker, daemon=True).start()
     threading.Thread(target=adopt_old_pools, daemon=True).start()
     threading.Thread(target=retire_all_covered, daemon=True, name="retire-covered").start()

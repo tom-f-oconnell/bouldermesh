@@ -3236,3 +3236,133 @@ Android capture's mesh resolves a small hold isn't known.
 mesh), where `experiments/mapper/incr/details.py` could mesh each hold from its close-ups at full resolution. Bolt
 holes and T-nuts. Telling touching holds apart by colour. Cutting earlier captures again once later ones know more of
 their wall. Finding the same shape across gyms.
+
+## Replicas of outdoor climbs on a gym's walls (`backend/replica.py`, `grip.py`)
+
+**What it's for.** Given a climb on a boulder's mesh (the holds of a set of beta, or those a video's climber used) and
+a gym (its walls' panels and its library of holds, above), say which of the gym's holds to put where, turned how, to
+climb like the rock. What counts was given, most first: the holds (how they're grabbed: how much of the fingers fits
+where, and the angle of their surfaces), the spacing between them, and only then the wall's shape and angle.
+
+### What a hand gets from a hold (`grip.py`)
+
+Two holds are alike when a hand gets the same from both, whatever they look like. So a hold's record is not its shape
+but what its surface offers each way of pulling, and it's made the same way from a patch of a boulder's mesh and from
+a library hold's model on a wall.
+
+- **Samples.** The surface within 12 cm of the hold (a rock hold's place from a video is only good to several
+  centimetres, so the patch is where a hand may be) becomes samples 2.5 mm apart, each with its area and the way it
+  faces. Every triangle's area is counted exactly once. A sample faces the mean way of the surface within 6 mm of it
+  that faces within 60° of it: a fingertip's pad takes a mesh's roughness as one surface.
+- **Where a finger gets to.** A sample counts if a 9 mm ball resting on it is clear of the rest of the surface (by
+  9 mm less the samples' own roughness), or it's within 8 mm of one where that's so. So an edge 4 mm deep under a wall
+  counts whole, a pocket 20 mm across counts to its back, and a slot 12 mm across only at its rim.
+- **What holds a pull.** A sample holds a pull (the way the hand pulls the hold) if its surface faces against it to
+  within 40° (a chalked hand's friction), fully when square on and less towards 40°.
+- **How much of a finger, a hand.** For each of 162 directions of pull and each of four sizes of disc (7, 14, 28 and
+  50 mm radius: a fingertip's pad, a finger's two joints, four fingers' pads, a palm), the record keeps the most of a
+  disc that size that holds the pull, anywhere in the patch. An edge 8 mm deep is 0.7 of a fingertip's disc and 0.1 of
+  a palm's; a pocket and an edge of one depth differ at the sizes wider than the pocket. That is "how much of your
+  fingers fits where", without naming what kind of hold it is.
+- **Pinches.** Pulls two opposite ways held by faces 1 to 9.5 cm apart, on something that stands out (the two sides
+  of a hole face each other, and aren't one), best between 2 and 7 cm.
+- **Turned.** Directions are in a frame of gravity's: up, and the level way the wall faces. A library hold's record
+  is made once, in its own frame, and read at any turn on any wall by reading its directions turned (within the
+  triangle of directions each falls in). The wall's angle then needs nothing of its own: a flat edge on rock leaning
+  20° over slopes 20°, and is matched by a hold whose top slopes 20° once it's on the gym's wall, whatever that wall's
+  angle.
+- **Comparing.** How unlike two records are is the root mean square of their differences over directions and sizes,
+  0 to 1. Every direction counts alike except pressing into the wall, which the wall holds whatever is on it; a foot's
+  hold counts by pushes down and a little in. A hold as good in a way nobody is seen to pull is still a different hold.
+- **In words.** For people, a record is also put as a climber would (`summary()`): *edge, 20 mm deep, 95 mm wide (5
+  fingers), 10° incut, pulled down*, from the pull it's best in beyond what its bare wall would hold. The words are
+  for reading; nothing is matched by them.
+
+Measured on holds of known shape (`tests/test_grip.py`, `gripshapes.py`):
+
+| | |
+|---|---|
+| An edge 4 to 45 mm deep: its depth as read | within 1.5 mm, or 8% |
+| Its fit under each size of disc, against what a strip that deep covers of one | within 0.07 |
+| An edge leaning 25° either way: its lean as read | within 4° |
+| Pockets 20, 40 and 60 mm across | 1, 2 and 3 fingers |
+| The same hold made again turned, against its record turned | 0.02 to 0.04 unlike |
+| A hold turned 10° against itself | 0.07 to 0.12 |
+| Neighbours: a 6 against a 10 mm edge, a 15 against a 20, a 20 against a 30 | 0.05, 0.035, 0.05 |
+| A 20 mm edge against a two-finger pocket, a jug, a pinch, a sloper | 0.16, 0.17, 0.19, 0.25 |
+| 17 holds each in a mesh as a boulder's (3 mm triangles), turned, on walls from 10° slab to 30° over: nearest its own model | 17 of 17 |
+| The same with 0.5 mm of noise on 5 mm triangles | its own or a neighbour in size, every time; its own 10 or more of 17 |
+
+So the same hold measured twice is about 0.03 apart and holds a size apart about 0.05: a size is as fine as it
+tells, and only on a mesh fine enough to show it.
+
+### Coarse meshes
+
+A mesh from web photos has triangles of 7 to 20 mm, and what it shows of a hold is a bulge or a dish. Zarzamora's
+(Albarracín, [boulderme.sh/m/0e2544472d37](https://boulderme.sh/m/0e2544472d37)) has 2.5 to 23 mm at the 19 of one
+video's 21 holds that it shows, and nearly all of them read as *sloper, 30 to 85 mm deep*, facing some way: true of
+the mesh, and nothing a hand would say of the rock. Made-up holds meshed as coarsely (a grid of 15 mm squares) were
+mostly nearest the smallest edge or dome in the library when compared with its fine models: a replica set from that
+would be harder than the climb.
+
+So a library hold's record is also made as a mesh with triangles of 5, 10 and 20 mm would have it (`blurred()`: each
+sample moved to the middle of the surface within that far of it, facing the mean way it faces), and a rock hold is
+compared with the one as coarse as its own mesh. Sizes of disc under about one and a half triangles count for less.
+Each plan says how coarse the rock's mesh is at each hold.
+
+This is a guess at what a coarse mesh does to a hold, not a measurement. On a made-up coarse mesh (a grid of 10 mm
+squares, as photos from in front would give) the library's records made that coarse were nearer it than its fine ones
+for all six holds tried (0.02 to 0.21 unlike against 0.04 to 0.25); least so for a jug, whose incut that grid loses
+and the blur keeps. What a real mesh does (rounds edges by a triangle or two, fills in what no photo saw into, makes
+up the tops of holds above the cameras) wants a hold captured both ways: close up, and in a web mesh.
+
+The way round it today: a hold someone knows can be described instead (`"given": {"shape": "ledge", "depth": 10,
+"width": 70, "lean_deg": 0}` on a set's hold: `gripshapes.py`'s shapes), and is matched as described. Nothing on the
+site writes that yet.
+
+### Setting (`replica.py`)
+
+- **Whole, then unrolled.** The climb is put on the walls whole (turned about the vertical to face each wall, and
+  15° either side; moved over each wall 10 cm at a time, then settled to a few millimetres), each hold going to the
+  nearest place on a wall. Where the walls aren't the rock's shape that squashes it: a climb over a lip, put whole on
+  one flat wall, has its top holds well in front of it. So the holds are then moved along their walls until each
+  pair is as far apart as on the rock (nearer pairs counting more), and as nearly as far above one another as that
+  allows. Spacing is scored by those distances.
+- **Holds.** With any hold anywhere, each of the climb's holds is compared with every library hold at every 10° of
+  turn on the wall it landed on, and they're given out so the total is least with none used more often than the gym
+  has it (and none so big it would overlap its neighbour). With only the holds on the wall, the climb (as it is, and
+  unrolled onto each way the walls face) is laid over the wall starting from each likely pairing of one of its holds
+  with one set there, each hold taking the best of those within 30 cm of where it's wanted, the whole then moved to
+  fit them and tried again; a hold with nothing near is said to be missing.
+- **What costs what.** Holds 0.06 unlike cost as much as a hold 5 cm out against its neighbours, or (a quarter of) a
+  wall 15° off the rock's angle; a foot's hold half a hand's. These are the setter's `GRIP_SD`, `SPACE_SD_M`,
+  `WALL_SD_DEG` and `WEIGHTS`: chosen, not measured.
+- **The plan** has, for each hold: the library hold, its place and turn, how unlike it is, how far its spacing is out,
+  the wall's angle against the rock's, both holds in words (in the same frame, so they can be read against each
+  other), the next best three, and how coarse the rock's mesh is there.
+
+Measured on made-up climbs (`tests/test_replica.py`, `tests/test_replica_server.py`):
+
+| | |
+|---|---|
+| Nine holds of known shape on rock leaning 20° over, set from a library of 15 on walls upright, 20° over and a 10° slab | each its own shape, within 10° of its turn, on the 20° wall, spacing under 1 cm |
+| The same on a gym with only the upright wall | set there, and said to be 20° less steep |
+| The same over a lip (the rock leans back 40° above 1.6 m), on one flat wall | put whole, holds over 15 cm off the wall; unrolled, spacing under 4 cm, the same way up |
+| With only the holds on a wall: the nine among 60 others, 1.5 cm out of place | the nine |
+| A library made from a fixture capture by `holdlib.py` (eight smooth holds), five of them on a made-up rock | on the wall: each found where it's set; anywhere: spacing under 2 cm, 3 or more of 5 their own shape |
+| Zarzamora's 21 holds (one video's) on made-up flat walls, from 18 made-up holds | 14 s to measure the climb, 16 s the library (once), 7 s to set; spacing out by 10 cm (46 cm before unrolling: it goes from under a roof over a lip) |
+
+**Not handled.**
+
+- *No real gym yet.* Everything on the gym's side is from made-up holds and walls.
+- *T-nuts.* A hold is put anywhere on a panel; a bolt-on goes on the nearest T-nut, some centimetres off.
+- *Where the hand is on a big hold.* A hold's middle goes where the rock's hold is, though a jug's lip may be 5 cm
+  from its middle. The record keeps where each pull is held best (`at`), unused so far.
+- *Volumes*, and big holds as several holds (a rail matched with both hands).
+- *The holds already on a wall* when setting anywhere: nothing keeps a new hold off them.
+- *Which way a climber pulls.* A video's beta knows where the climber's body was at each hold; pulls that way could
+  count for more (`grip.pulls(towards=)`), and aren't given yet.
+- *A wall less steep than the rock* isn't made up for with worse holds: the plan says how far off it is.
+- *The rock's level.* A web mesh's down is good to about 10°, and so then is every hold's lean.
+- *Climbs that share nothing with a flat wall* (through a cave, round an arete) are unrolled like any other, and say
+  how far out they are.
