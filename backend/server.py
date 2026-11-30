@@ -3327,6 +3327,8 @@ def gym_view(gid: str, hidden: set[str] | None) -> dict | None:
         if not proj:
             continue
         mid = proj["mesh_id"] if proj["mesh_id"] and (MESHES / proj["mesh_id"]).is_dir() else None
+        if mid and hidden is not None and q("SELECT 1 FROM meshes WHERE id=? AND hidden IS NOT NULL", mid, one=True):
+            mid = None      # hidden as a failure (hide_mesh()): not a visitor's to see, nor are the holds only it has
         rec = gyms_mod.record(MESHES / mid) if mid else None
         caps.append({"project": c["project"], "mesh": mid, "name": proj["name"], "at": c.get("at"), "status": proj["status"],
                      "holds": len(rec["holds"]) if rec else None, "new": sum(1 for h in rec["holds"] if h.get("new")) if rec else None,
