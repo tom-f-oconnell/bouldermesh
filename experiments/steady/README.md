@@ -37,46 +37,68 @@ two meshes differ anyway). `k2` and `k4` are smeared and also skewed by three ti
 picture to the other, as a camera that reads its picture out a line at a time (over some 25 ms) bends it while the
 phone turns. Each set is meshed by the app's own pipeline as it meshes a capture.
 
-Each run's cameras are lined up with where the phone's tracking had them, which is in metres, so the meshes share a
-frame: "surface" is how far `s0`'s surface is from the set's (median and 90th percentile, mm), "missing" the share of
-it over 10 mm away. "Texture" is the apps' sharpness measure of the textured mesh, drawn from where five of the photos
-were taken, as a share of `s0` and `s0b`'s.
+Each run's cameras are lined up with `s0`'s own, photo for photo (less the few a run placed somewhere else: photos
+meshing ties on weakly land differently each run, smeared or not), and `s0`'s with where the phone's tracking had
+them, which is in metres. "Surface" is how far `s0`'s surface is from the set's (median and 90th percentile, mm),
+"missing" the share of it over 10 mm away. "Texture" is the apps' sharpness measure of the textured mesh, drawn from
+where four or five of the photos were taken, as a share of `s0` and `s0b`'s.
 
-In both captures below a smear of 2 or 4 pixels on every photo leaves the shape where two runs of the same photos
-leave it; the texture is about a tenth less sharp at 2 pixels and a quarter at 4. At 8 the shape goes too.
+**Smear alone hardly touches the shape.** At 2 and 4 pixels on every photo, all three captures' surfaces are where two
+runs of the same photos leave them; at 8 the boulder's still is, the gym wall's is a little off and the nightstand's
+clearly. **The texture pays:** a tenth to a fifth less sharp at 2 pixels, a quarter to a third at 4.
 
-The skew costs the shape far more than the smear does. What counts is the angle the picture is bent by: 6 pixels
-across the iPhone's 4032 (2 thousandths of a radian) cost little; 12 across it, or 6 across the Pixel's 1920 (4
-thousandths), left a sixth to a quarter of the surface over 10 mm out. At a read-out of 25 ms those are a phone
-turning at 0.08 and 0.16 rad/s, whatever its shutter: hence relaxed's limit on turning, 0.09 rad/s. The read-out time
-is a guess for both phones, and neither's lens stabilising is in this, so it wants checking against real captures:
-their logs now have each photo's turning rate, to set beside how well meshing placed it.
+**The skew costs the shape far more.** What counts is the angle the picture is bent by, from one side to the other:
 
-(The boulder's runs were still going when this was written.)
+| Bent by | Surface over 10 mm off (and with the same photos unbent) |
+|---|---|
+| 2 thousandths of a radian (6 px of the iPhone's 4032) | nightstand 6% (1%), boulder 2.4% (0.5%) |
+| 4 (12 px of the iPhone's, 6 of the Pixel's 1920) | nightstand 16%, boulder 9%, gym wall 23% (5%) |
+| 9 (12 px of the Pixel's) | gym wall 53% |
 
-### Books on a nightstand, indoors (iPhone 13, 19 photos of 4032 x 3024, 1/120 s)
+At a read-out of 25 ms, 2 and 4 thousandths are a phone turning at 0.08 and 0.16 rad/s, whatever its shutter: hence
+relaxed's limit on turning, 0.09 rad/s. The read-out time is a guess for both phones, and neither's lens stabilising
+is in this, so it wants checking against real captures: their logs now have each photo's turning rate, to set beside
+how well meshing placed it.
+
+### A boulder out of doors (iPhone 13, 55 photos of 4032 x 3024, 51 placed, 1/250 to 1/500 s)
 
 | Set | Placed | Surface, median mm | 90th | Missing | Texture |
 |---|---|---|---|---|---|
-| s0b (same photos again) | 19 | 1.0 | 2.9 | 0.9% | 0.96 (s0: 1.04) |
-| s2 | 19 | 1.3 | 4.2 | 1.7% | 0.91 |
-| s4 | 19 | 1.2 | 3.7 | 1.4% | 0.77 |
-| s8 | 19 | 3.3 | 10.8 | 11.3% | 0.63 |
-| mix4 | 19 | 1.1 | 3.4 | 1.1% | 0.81 |
-| k2 (2 px, bent by 6) | 19 | 1.6 | 6.0 | 3.9% | 0.79 |
-| k4 (4 px, bent by 12) | 19 | 4.6 | 13.7 | 17% | 0.75 |
+| s0b (same photos again) | 51 | 0.8 | 3.0 | 0.5% | 0.99 (s0: 1.01) |
+| s2 | 51 | 0.9 | 2.5 | 0.5% | 0.78 |
+| s4 | 51 | 0.8 | 2.3 | 0.4% | 0.69 |
+| s8 | 51 | 0.9 | 2.4 | 0.6% | 0.70 |
+| mix4 | 50 | 0.9 | 3.3 | 0.5% | 0.77 |
+| k2 (2 px, bent by 6) | 49 | 1.1 | 4.6 | 2.4% | 0.77 |
+| k4 (4 px, bent by 12) | 49 | 1.6 | 9.2 | 9.3% | 0.73 |
 
 ### A gym wall (Pixel 6, 34 photos of 1920 x 1080, 1/60 s)
 
 | Set | Placed | Surface, median mm | 90th | Missing | Texture |
 |---|---|---|---|---|---|
-| s0b (same photos again) | 34 | 3.2 | 7.4 | 4.7% | 1.04 (s0: 0.96) |
-| s2 | 34 | 3.5 | 8.4 | 7.3% | 0.91 |
-| s4 | 34 | 3.5 | 8.4 | 7.3% | 0.76 |
-| s8 | 34 | 12.2 | 38.5 | 58% | 0.74 |
+| s0b (same photos again) | 34 | 3.2 | 7.5 | 4.8% | 1.04 (s0: 0.96) |
+| s2 | 34 | 3.6 | 8.6 | 7.7% | 0.91 |
+| s4 | 34 | 3.5 | 8.4 | 7.2% | 0.76 |
+| s8 | 34 | 4.0 | 10.0 | 10% | 0.74 |
 | mix4 | 34 | 3.6 | 8.8 | 8.0% | 0.95 |
-| k2 (2 px, bent by 6) | 34 | 6.6 | 21.0 | 26% | 0.85 |
-| k4 (4 px, bent by 12) | 34 | 12.8 | 36.6 | 61% | 0.79 |
+| k2 (2 px, bent by 6) | 34 | 6.0 | 16.1 | 23% | 0.85 |
+| k4 (4 px, bent by 12) | 34 | 10.7 | 35.4 | 53% | 0.79 |
+
+### Books on a nightstand, indoors (iPhone 13, 19 photos of 4032 x 3024, 1/120 s)
+
+| Set | Placed | Surface, median mm | 90th | Missing | Texture |
+|---|---|---|---|---|---|
+| s0b (same photos again) | 19 | 1.0 | 2.9 | 1.0% | 0.96 (s0: 1.04) |
+| s2 | 19 | 1.3 | 4.4 | 1.9% | 0.91 |
+| s4 | 19 | 1.2 | 3.8 | 1.4% | 0.77 |
+| s8 | 19 | 3.3 | 10.8 | 11% | 0.63 |
+| mix4 | 19 | 1.1 | 3.2 | 1.0% | 0.81 |
+| k2 (2 px, bent by 6) | 19 | 1.6 | 7.1 | 6.1% | 0.79 |
+| k4 (4 px, bent by 12) | 19 | 4.5 | 12.7 | 16% | 0.75 |
+
+Lined up through the phone's tracking alone (as this was first done), two of the boulder's runs and the gym's `s8`
+looked far worse than they are: the tracking's places are only good to a centimetre or five, and one or two photos
+that landed elsewhere pulled the whole fit.
 
 ## What isn't in this
 
@@ -92,4 +114,4 @@ their logs now have each photo's turning rate, to set beside how well meshing pl
         --entrypoint python3 bouldermesh:gpu /exp/smear.py /in /steady/$C
     ./run_all.sh $P/$C                 # or ./run_sets.sh $P/$C k2 k4
     docker run --rm --user $(id -u):$(id -g) -v $P:/steady -v <its capture.json's folder>:/cap:ro -v $PWD:/exp:ro \
-        --entrypoint python3 bouldermesh:gpu /exp/compare.py /steady/$C /cap/capture.json
+        --entrypoint python3 bouldermesh:gpu /exp/compare.py /steady/$C /cap/capture.json     # --geometry: all but the drawing, again

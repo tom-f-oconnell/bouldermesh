@@ -1,9 +1,11 @@
 """What each smeared set of a capture came to, against its own s0: compare.py <root> <capture.json> [photos to draw from]
 
 For every set under <root> that finished: the photos placed and the model's own numbers; how far its surface is from
-s0's, in millimetres (each run's cameras are lined up with where the phone's tracking had them, which is in metres, so
-runs share a frame and a scale); and how sharp the textured mesh is, drawn from where five of the photos were taken,
-by the apps' own measure of a photo (Quality.imageStats' sharp). Writes <root>/compare.json and, for a look, the same
+s0's, in millimetres (each run's cameras are lined up with s0's own, photo for photo, and s0's with where the phone's
+tracking had them, which is in metres: the tracking's places are only good to a centimetre or two, too loose to line
+two runs up by); and how sharp the textured mesh is, drawn from where five of the photos were taken,
+by the apps' own measure of a photo (Quality.imageStats' sharp). With --geometry, the sharpness is taken from the
+compare.json already there and only the rest worked out again. Writes <root>/compare.json and, for a look, the same
 patch of each set's photo and of its mesh drawn from there: <root>/tiles/<photo>-<set>-photo.png and -mesh.png.
 
 Runs in an image of the app (numpy, OpenCV, the backend at /app/backend).
@@ -112,18 +114,35 @@ def draw(V, F, UV, T, images, cam, box):
     return out, np.isfinite(depth).mean()
 
 
-def to_metres(cams: list[dict], ar: dict):
-    """The similarity taking a run's own frame to the phone's tracking's (metres), from the cameras' places in both:
-    (scale, R, T) for x -> scale * R x + T, and how far off the cameras then are (rms, metres)."""
-    A = np.array([-bowl.rotation(c["q"]).T @ np.asarray(c["t"]) for c in cams if c["name"] in ar])
-    B = np.array([ar[c["name"]] for c in cams if c["name"] in ar])
-    ma, mb = A.mean(0), B.mean(0)
-    U, S, Vt = np.linalg.svd((B - mb).T @ (A - ma) / len(A))
-    D = np.diag([1, 1, np.sign(np.linalg.det(U) * np.linalg.det(Vt))])
-    R = U @ D @ Vt
-    s = np.trace(np.diag(S) @ D) / ((A - ma) ** 2).sum(1).mean()
-    T = mb - s * R @ ma
-    return s, R, T, float(np.sqrt((((s * A @ R.T + T) - B) ** 2).sum(1).mean()))
+def centres(cams: list[dict]) -> dict:
+    """Where each camera is, by its photo's name, in its run's own frame."""
+    return {c["name"]: -bowl.rotation(c["q"]).T @ np.asarray(c["t"]) for c in cams}
+
+
+def to_frame(own: dict, other: dict):
+    """The similarity taking a run's own frame to another (the phone's tracking's, in metres, or another run's), from
+    the places of the cameras both have: (scale, R, T) for x -> scale * R x + T, how far off those cameras then are
+    (rms, in the other's units), and how many of them were left out of it. A camera over three times as far off as
+    the middle one is (a photo meshing tied on weakly lands somewhere else each run) is left out, and it's fitted again.
+    """
+    names = [n for n in own if n in other]
+    A = np.array([own[n] for n in names])
+    B = np.array([other[n] for n in names])
+    use = np.ones(len(A), bool)
+    for _ in range(3):
+        a, b = A[use], B[use]
+        ma, mb = a.mean(0), b.mean(0)
+        U, S, Vt = np.linalg.svd((b - mb).T @ (a - ma) / len(a))
+        D = np.diag([1, 1, np.sign(np.linalg.det(U) * np.linalg.det(Vt))])
+        R = U @ D @ Vt
+        s = np.trace(np.diag(S) @ D) / ((a - ma) ** 2).sum(1).mean()
+        T = mb - s * R @ ma
+        off = np.linalg.norm((s * A @ R.T + T) - B, axis=1)
+        keep = off <= max(3 * np.median(off), 1e-9)
+        if (keep == use).all():
+            break
+        use = keep
+    return s, R, T, float(np.sqrt((off[use] ** 2).mean())), int((~use).sum())
 
 
 def nearest(from_pts, to_pts):
@@ -134,7 +153,10 @@ def nearest(from_pts, to_pts):
 
 
 def main() -> None:
+    geometry_only = "--geometry" in sys.argv
+    sys.argv = [a for a in sys.argv if a != "--geometry"]
     root, record = Path(sys.argv[1]), json.loads(Path(sys.argv[2]).read_text())
+    kept = {r["set"]: r for r in json.loads((root / "compare.json").read_text())} if geometry_only else {}
     ar = {s["name"]: s["blob"]["ar"]["p"] for s in record["shots"] if s.get("kept") and s["blob"].get("ar")}
     runs = {}
     for name in SETS:
@@ -143,15 +165,24 @@ def main() -> None:
             continue
         cams = json.loads((d / "out" / "cameras.json").read_text())
         V, F, UV, T, images = load_mesh(d / "out")
-        s, R, Tm, rms = to_metres(cams, ar)
+        own = centres(cams)
         log = (d / "run.log").read_text(errors="replace")
         off = re.findall(r"its points are ([\d.]+) px off", log)
         pts = re.findall(r"(\d+) placed, (\d+) points", log)
         runs[name] = {"cams": {c["name"]: c for c in cams}, "V": V, "F": F, "UV": UV, "T": T, "images": images,
-                      "Vm": s * V @ R.T + Tm, "row": {"set": name, "photos": len(list((d / "photos").glob("*.jpg"))), "placed": len(cams),
+                      "own": own, "row": {"set": name, "photos": len(list((d / "photos").glob("*.jpg"))), "placed": len(cams),
                       "points": int(pts[-1][1]) if pts else None, "px_off": float(off[-1]) if off else None, "faces": len(F),
-                      "cameras_off_mm": round(rms * 1000, 1), "seconds": json.loads((d / "done.json").read_text())["seconds"]}}
+                      "seconds": json.loads((d / "done.json").read_text())["seconds"]}}
     base = runs["s0"]
+    s0, R0, T0, rms0, _ = to_frame(base["own"], ar)
+    for name, r in runs.items():
+        # into s0's frame by the cameras the two share, then into metres as s0 goes
+        s, R, T, rms, out = (1.0, np.eye(3), np.zeros(3), 0.0, 0) if name == "s0" else to_frame(r["own"], base["own"])
+        r["Vm"] = s0 * (s * r["V"] @ R.T + T) @ R0.T + T0
+        r["row"].update(tracking_off_mm=round(rms0 * 1000, 1), cameras_off_mm=round(rms * s0 * 1000, 1), cameras_elsewhere=out)
+        for k in ("photo_sharp", "mesh_sharp", "drawn"):
+            if name in kept and k in kept[name]:
+                r["row"][k] = kept[name][k]
     rng = np.random.default_rng(0)
     some = base["Vm"][rng.choice(len(base["Vm"]), min(len(base["Vm"]), 150000), replace=False)]
     for name, r in runs.items():
@@ -164,7 +195,7 @@ def main() -> None:
     # the same patch of five photos (where s0's photo has most to see, and its mesh is drawn all over), and of each
     # set's mesh drawn from where it placed that photo
     names = sys.argv[3:] or [n for n in sorted(base["cams"]) if all(n in r["cams"] for r in runs.values())]
-    names = names if sys.argv[3:] else [names[round(i * (len(names) - 1) / 4)] for i in range(5)]
+    names = [] if geometry_only else names if sys.argv[3:] else [names[round(i * (len(names) - 1) / 4)] for i in range(5)]
     (root / "tiles").mkdir(exist_ok=True)
     for photo in names:
         grey = cv2.cvtColor(np.asarray(Image.open(root / "s0" / "photos" / photo).convert("RGB")), cv2.COLOR_RGB2GRAY)
