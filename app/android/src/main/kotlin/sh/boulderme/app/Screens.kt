@@ -784,7 +784,7 @@ private fun DebugTools(a: MainActivity, go: (Screen) -> Unit) {
     val tests = remember { a.store.lineupTests() }
     for (d in tests.take(10)) Row(verticalAlignment = Alignment.CenterVertically) {
         val name = remember(d) { runCatching { Store.json.decodeFromString(Store.Upload.serializer(), File(d, "upload.json").readText()).name }.getOrNull() ?: d.name }
-        Text(name, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f), maxLines = 2)
+        DebugName(a, d, name, Modifier.weight(1f))
         DebugUpload(a, d, "lineup")
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -792,6 +792,15 @@ private fun DebugTools(a: MainActivity, go: (Screen) -> Unit) {
         OutlinedButton(onClick = { go(Screen.HoldLive) }) { Text("Live") }
     }
     TraceSettings(a)
+}
+
+/** A kept test or trace, as a list has it: its name, over when it began. */
+@Composable
+private fun DebugName(a: MainActivity, d: File, name: String, modifier: Modifier) = Column(modifier) {
+    Text(name, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+    val at = remember(d) { android.text.format.DateUtils.formatDateTime(a, a.store.debugAt(d),
+        android.text.format.DateUtils.FORMAT_SHOW_DATE or android.text.format.DateUtils.FORMAT_SHOW_TIME or android.text.format.DateUtils.FORMAT_ABBREV_ALL) }
+    Text(at, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 /**
@@ -815,7 +824,7 @@ private fun TraceSettings(a: MainActivity) {
         val name = remember(d) { runCatching { Store.json.parseToJsonElement(File(d, "info.json").readText()).let { it as kotlinx.serialization.json.JsonObject }["name"]
             ?.let { (it as kotlinx.serialization.json.JsonPrimitive).content } }.getOrNull() ?: d.name }
         var said by remember(d) { mutableStateOf(if (DebugSender.allSent(d)) "Sent" else null) }
-        Text(name, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f), maxLines = 2)
+        DebugName(a, d, name, Modifier.weight(1f))
         TextButton(enabled = said == null || said == "Failed", onClick = {
             said = "Sending…"
             scope.launch { said = withContext(Dispatchers.IO) { if (DebugSender.send(a.store, a.api, d, "capture", always = true)) "Sent" else "Failed" } }

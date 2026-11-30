@@ -205,11 +205,23 @@ class Store(context: Context) {
     /** The owner's line-up tests, kept apart from captures (never uploaded as one): files/lineup/<id>/, newest first. */
     val lineups = File(root, "lineup")
     fun keepLineupTest(id: String) { lineups.mkdirs(); File(captures, id).renameTo(File(lineups, id)) }
-    fun lineupTests(): List<File> = (lineups.listFiles { f -> f.isDirectory } ?: emptyArray()).sortedByDescending { it.lastModified() }
+    fun lineupTests(): List<File> = (lineups.listFiles { f -> f.isDirectory } ?: emptyArray()).sortedByDescending { debugAt(it) }
+
+    /**
+     * When a kept test or trace began (Unix ms): as its record or info.json says, else when its trace was written, for
+     * one from before info.json said. Not its folder's own time, which sending it changes.
+     */
+    fun debugAt(d: File): Long {
+        fun started(name: String) = runCatching {
+            (json.parseToJsonElement(File(d, name).readText()) as kotlinx.serialization.json.JsonObject)["started"]
+                ?.let { (it as kotlinx.serialization.json.JsonPrimitive).content.toDouble() }?.let { (it * 1000).toLong() }
+        }.getOrNull()
+        return started("capture.json") ?: started("info.json") ?: File(d, sh.boulderme.core.Trace.FILE).lastModified().takeIf { it > 0 } ?: d.lastModified()
+    }
 
     /** The owner's debug files of one kind (a capture's trace: "capture"), each session's in a folder of its own: files/debug/<kind>/<session>/. */
     fun debugDir(kind: String, session: String) = File(File(File(root, "debug"), kind), session)
-    fun debugSessions(kind: String): List<File> = (File(File(root, "debug"), kind).listFiles { f -> f.isDirectory } ?: emptyArray()).sortedByDescending { it.lastModified() }
+    fun debugSessions(kind: String): List<File> = (File(File(root, "debug"), kind).listFiles { f -> f.isDirectory } ?: emptyArray()).sortedByDescending { debugAt(it) }
 
     /** What a capture holds, grouped by what each part was for (CaptureContents), with its record if it can be read. */
     fun contents(id: String): Pair<List<ContentGroup>, CaptureRecord?> {

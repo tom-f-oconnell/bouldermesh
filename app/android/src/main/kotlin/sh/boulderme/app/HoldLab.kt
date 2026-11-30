@@ -168,33 +168,42 @@ fun HoldLabScreen(a: MainActivity, go: (Screen) -> Unit) {
 
 /**
  * Sends a folder of kept debug files (a live hold-finding session's) to the server's debug/holdlive/<its name>/, those
- * not sent before (each noted in its .sent): for looking at there, without finding them on the phone.
+ * not sent before (each noted in its .sent): for looking at there, without finding them on the phone. Once all have
+ * been, it says so and offers nothing. files: how many pictures it's to have, for one still being added to.
  */
 @Composable
-fun DebugUpload(a: MainActivity, d: File, kind: String = "holdlive") {
+fun DebugUpload(a: MainActivity, d: File, kind: String = "holdlive", files: Int = 0) {
     var said by remember(d) { mutableStateOf<String?>(null) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val sentFile = File(d, ".sent")
+    // its files not sent yet, those in folders (a capture's photos/) named by their path, with __ for each /
+    fun unsent(): List<Pair<File, String>> {
+        val sent = sentFile.takeIf { it.exists() }?.readLines()?.toSet() ?: emptySet()
+        return d.walkTopDown().filter { it.isFile && !it.name.startsWith(".") }
+            .map { it to it.relativeTo(d).path.replace(File.separator, "__") }.filter { it.second !in sent }.sortedBy { it.second }.toList()
+    }
+    val all = remember(d, files, said) { unsent().isEmpty() && (d.list()?.count { it.endsWith(".jpg") } ?: 0) >= files }
+    if (all && said?.startsWith("Sending") != true) {
+        TextButton(enabled = false, onClick = {}) { Text(said?.takeIf { it.startsWith("Sent") } ?: "Uploaded") }
+        return
+    }
     TextButton(enabled = said == null || said!!.startsWith("Sent") || said!!.startsWith("Failed"), onClick = {
         said = "Sending…"
         scope.launch {
             said = withContext(Dispatchers.IO) {
                 runCatching {
-                    val sent = sentFile.takeIf { it.exists() }?.readLines()?.toMutableSet() ?: mutableSetOf()
-                    // its files, those in folders (a capture's photos/) named by their path, with __ for each /
-                    val todo = d.walkTopDown().filter { it.isFile && !it.name.startsWith(".") }
-                        .map { it to it.relativeTo(d).path.replace(File.separator, "__") }.filter { it.second !in sent }.sortedBy { it.second }.toList()
+                    val todo = unsent()
                     for ((i, pair) in todo.withIndex()) {
                         val (f, name) = pair
                         said = "Sending ${i + 1} of ${todo.size}…"
                         a.api.debugFile(kind, d.name, name, f.readBytes())
-                        sent += name; sentFile.appendText(name + "\n")
+                        sentFile.appendText(name + "\n")
                     }
-                    "Sent: ${sent.size} files, in the server's debug/$kind/${d.name}"
+                    "Sent: ${todo.size} file${if (todo.size == 1) "" else "s"}, in the server's debug/$kind/${d.name}"
                 }.getOrElse { "Failed: ${it.message}" }
             }
         }
-    }) { Text(said ?: "Upload for debugging") }
+    }) { Text(said?.takeIf { !it.startsWith("Sent") } ?: "Upload for debugging") }
 }
 
 @Composable

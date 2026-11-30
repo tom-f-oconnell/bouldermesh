@@ -104,7 +104,7 @@ in Terms.kt), from the next start (or at once when signing in). The phone's own 
 
 - **The site owner's debug tools** (Android; at the top of *Settings* when the phone is signed in as the owner):
   *Line up: phone only* / *Server only* on a kept mesh lines up by itself, that way alone, with no turn on the spot and
-  no taps (it keeps trying); *Leave* keeps the test apart from captures, listed there with *Upload for debugging*
+  no taps (it keeps trying); *Leave* keeps the test apart from captures, listed there with when it began and, until it's been sent, *Upload for debugging*
   (to the server's debug/lineup/: on the public server, `~/bouldermesh/debug` on its system disk).
   *Features drawn while lining up* (on unless turned off there) shows, in those tests and in the owner's captures on a
   mesh alike, what the last view placed against the mesh came to, until photos start:

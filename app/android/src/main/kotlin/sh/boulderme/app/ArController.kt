@@ -89,6 +89,7 @@ class ArController(
     }
     // the owner's timing trace (Trace), unless Settings has it off: held in memory, written as the capture pauses or ends
     private val trace: Trace? = if (store.owner && store.traceOn) Trace() else null
+    private val traceStarted = System.currentTimeMillis() / 1000.0
     private val traceDir = trace?.let { store.debugDir("capture", id) }
     init {
         flow.trace = trace
@@ -190,7 +191,7 @@ class ArController(
             d.mkdirs()
             File(d, "info.json").writeText(kotlinx.serialization.json.buildJsonObject {
                 put("name", kotlinx.serialization.json.JsonPrimitive(name)); put("mesh", kotlinx.serialization.json.JsonPrimitive(plan?.mesh))
-                put("gym", kotlinx.serialization.json.JsonPrimitive(gymOn))
+                put("gym", kotlinx.serialization.json.JsonPrimitive(gymOn)); put("started", kotlinx.serialization.json.JsonPrimitive(traceStarted))
             }.toString())
             File(d, Trace.FILE + ".partial").writeText(text)
             File(d, Trace.FILE + ".partial").renameTo(File(d, Trace.FILE))
