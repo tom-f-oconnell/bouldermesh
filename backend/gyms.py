@@ -243,7 +243,7 @@ def tie_by_photos(pack_file: Path, photos: Path, cams: list[dict], most: int = L
 
 def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None, metres_per_unit: float, cams: list[dict],
         photos: Path | None = None, marked: list[dict] | None = None, floors: bool = False, ties: dict[str, dict] | None = None,
-        log=None, now: float | None = None) -> dict:
+        log=None, now: float | None = None, replaces: list[str] | None = None) -> dict:
     """Look a gym capture's mesh over: its panels, its holds, and which library holds they are. The library takes those
     that are new to it (seen well enough: SEEN_LEAST), and what the mesh gave it before is left out first, so a mesh
     looked over again changes nothing: its holds are the entries they were.
@@ -254,6 +254,7 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
         marked: the holds its phone found or had marked, [{id, p}] in the mesh's coordinates.
         floors: holds lying on a floor count (a capture taken to add holds).
         ties: other meshes of the gym it's tied to (kept with what's found, for the gym's walls).
+        replaces: older meshes of the same capture: what they gave the library goes, as this one's holds are theirs.
 
     Returns:
         What's kept as RECORD.
@@ -287,7 +288,8 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
         name_of[hid] = str(left[k].get("id") or f"m{k}")
         taken.add(k)
     lib = holdlib.Library(gym_dir)
-    lib.forget(mesh)
+    for was in [mesh] + list(replaces or []):
+        lib.forget(was)
     rows = []
     for h in sorted(holds, key=lambda h: -h.seen):      # the best seen first: of two of one shape, it's the model
         pan = panels[h.panel]

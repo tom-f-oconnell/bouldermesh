@@ -3040,7 +3040,8 @@ know which made a mesh. Once sized, a mesh whose app photos' fixes agree to 5 m 
 (`place_from_phone()`), with where it was kept. What took each upload is kept with its project, for whatever a phone
 model's lens or sensors turn out to need.
 
-**Gym climbs, by their holds' colour (`Gym.kt`).** A gym climb's holds are usually all one colour, unlike those of
+**Gym climbs, by their holds' colour (`Gym.kt`).** (What the server makes of a gym's captures, its walls and its
+library of holds, is [below](#gyms-walls-and-hold-libraries-backendgymspy-gymwallpy-holdlibpy).) A gym climb's holds are usually all one colour, unlike those of
 the other climbs on its stretch of wall, so one tapped hold names the rest. *Gym capture…* is a capture with no
 mesh whose first tap is on a hold: its colour (CIELAB, the mean of the patch tapped) is the climb's, the sides behind
 the wall are marked out of reach, and every hold of that colour found in the photos becomes a spot to photograph close
@@ -3113,3 +3114,92 @@ routes only decides between a place's route and bouldering areas, and distance d
 a person chose or looked over its area; moderators exist only for areas listed here. It's a label, and changes nothing
 meshed, so `MESH_RULES` stays.
 
+## Gyms: walls and hold libraries (`backend/gyms.py`, `gymwall.py`, `holdlib.py`)
+
+**What it's for.** A gym's holds come off the wall every few weeks and go back on somewhere else, turned some other
+way; the wall stays. So a hold photographed all round once is known for good, and a later capture that only sees it
+from the ground (a hold four metres up shows its underside and front, never its top) can be given the rest. That needs
+three things kept per gym: which captures are of it, its walls, and its holds as shapes.
+
+**Which gym.** A gym has no page to be found by, only a place. A gym capture (a gym climb's, or one taken to add
+holds) within a quarter of a mile of a known gym is of it; further from them all, it starts a new one there, named
+"Gym near <lat>, <lng>" until an editor renames it (the admin page's *gyms.radius_m*, 402 m at first). The gym is
+where the middle one of its captures was taken, so one poor fix indoors doesn't move it. A capture adding to a gym
+capture's mesh is of its gym whatever its own fix says. Two gyms within the radius of each other would be one: not
+handled, as nothing here can tell them apart.
+
+**Walls first, then holds.** A mesh of a stretch of wall is split into flat panels (`gymwall.panels()`), and whatever
+stands out from a panel is a hold or a volume (`holdlib.cut()`).
+
+- *Panels.* One face's normal says little: a mesh is as rough as its faces are small. So the mesh is cut into 8 cm
+  patches, each with the plane nearest its faces; the way most flat patches face, and how far along that way most of
+  them are, gives a plane, which is then fitted to the faces within 2 cm of it. Faces within 1.2 cm are that panel's
+  bare wall; pieces of them that don't touch are panels of their own. Then the next plane, until under 0.25 m² is left.
+- *A panel* has which way is out and up, how far it overhangs, where bare wall was seen (5 cm cells), and how rough
+  the mesh is on it (its vertices against the wall just round each, so a panel that bows doesn't count as rough).
+- *Holds.* What's 6 mm or more out from a panel, in pieces of 3 cm² to 0.6 m² that reach 1 cm out somewhere, each
+  measured from a plane fitted to the bare wall within 8 cm of it rather than from the panel's own. Floors are left out
+  unless the capture was taken to add holds (they may be lying on one).
+- *Not handled.* Holds that touch (one bump: one hold); a hold on a volume too small to be a panel; curved walls
+  (they come out as many small panels, or none); holds thinner than 6 mm.
+
+**A hold is a picture of how far it stands out.** Seen square on, a bump on a flat wall is a height map (4 mm cells),
+and two sightings of one hold are the same map turned about the wall's normal and slid along it. `holdlib.align()`
+tries every turn 7.5° apart on a coarse copy, then closes in on the best three to half a degree and a millimetre.
+
+- *Only what was seen counts.* A mesher fills what no photo saw with a guess. A face counts as seen if two cameras
+  look at it from within 72° of square on (what's in the way isn't checked); a cell whose top wasn't seen is left out
+  of the comparison. So a hold seen from below is matched on its underside and front alone.
+- *How alike.* The maps' mean difference where both were seen, against 1.6 times what one hold's own two sightings
+  differ by: half a millimetre, a fiftieth of how far it stands out, and two thirds of how rough the two meshes are.
+  Scoring against the meshes' own roughness is what lets one limit serve a fine mesh and a coarse one. Their footprints
+  must also share 70% of what either covers, and 45% of them must have been seen in both.
+- *Left and right.* A mirrored hold is another hold, as no turn makes one the other. One shape in two colours is one
+  entry with two colours.
+
+**The library** (`holdlib.Library`, `data/gyms/<gym>/`) keeps each shape once: its map, its piece of the mesh as a
+GLB in its own frame (the wall at z = 0, +Z out, +Y up as first captured, metres, vertex colours from the photos that
+saw it best), its colours, and every sighting with its turn. A sighting that saw a tenth more of the hold than the
+model has becomes the model, turned into the model's frame so that earlier sightings' turns still hold. A hold seen
+under 35% is looked for but never added. A mesh looked over again gives the same entries: its sightings are taken out
+first, and entries nothing has seen any more go.
+
+**What a capture gets back.** Each of its holds says which library hold it is and how that lies on it, as a matrix
+from the model's coordinates to the mesh's (`gymholds.json`). Where the library knows more of a hold than the capture
+saw, the site's viewer draws the library's model there (*Gym holds: From the library*). The holds the library doesn't
+know all round (80% seen) are kept as a set of beta on the mesh, *New to the gym's library*, which the apps' *Capture
+hold closeups…* then photographs from every side: the round trip that fills the library in.
+
+**Walls across sets.** Captures each have a frame of their own. Two are tied where they share photos (a capture
+adding to a mesh: `frame.json`), or where one's photos can be placed against the other's locate pack, as the apps line
+a mesh up: the wall is the same whatever is bolted to it. Tied captures' panels go into one section
+(`gymwall.merge()`), a panel joining the one it lies on (within 4° and 3 cm), its plane found again from both and the
+bare wall either saw: a patch under a hold in one set is bare in the next. Untied captures are sections of their own.
+A gym's walls are made afresh from its captures each time one changes, so nothing is merged twice. Today the merged
+wall is shown (the gym's page) and kept for the replica setter; a capture's own holds are still cut against its own
+panels, as nothing yet says the merged plane is the better one.
+
+**Measured, on made-up walls only** (`tests/test_gyms.py`: procedural holds 7 to 20 cm across on a flat wall, the mesh
+5 mm triangles roughened by 1.5 mm, photographed all round, then set again elsewhere at other turns on a wall of
+another angle and photographed only from below):
+
+| | |
+|---|---|
+| holds found, and where | 12 of 12, within 1.5 cm |
+| seen from below | 60 to 85% of each |
+| the same hold, from below against all round | scores 0.33 to 0.76 (the limit is 1) |
+| another hold of like size | 1.73 at least |
+| the library's model laid on the hold seen from below | within 6 mm, 9 in 10 of its points |
+| with the mesh 0.5 to 3 mm rough (16 holds) | same hold 0.60 to 0.77 at most; another 1.11 to 1.53 at least |
+
+**On real data** only two things could be tried, as no capture of a real gym wall exists yet (the one gym capture on
+the server is of a sink): tying by photos, where a capture's own 10 photos placed against the mesh it added to gave
+the tie their joint reconstruction did to 0.4° and 5 mm (11 mm at worst, across 1.2 m); and that a real mesh (461,000
+faces) is looked over in 2 s. Every threshold above is a guess until real walls are captured: holds from one maker's
+set differ less than these made-up ones, real meshes are rough in patches rather than evenly, and how well a 1080p
+Android capture's mesh resolves a small hold isn't known.
+
+**Not built.** Finer models: a hold's model has the capture mesh's own triangles (about a centimetre on a web-sized
+mesh), where `experiments/mapper/incr/details.py` could mesh each hold from its close-ups at full resolution. Bolt
+holes and T-nuts. Telling touching holds apart by colour. Cutting a capture's holds against the merged wall. Finding
+the same shape across gyms.

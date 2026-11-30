@@ -563,9 +563,9 @@ def matrix(pan: gymwall.Panel, at, pose: dict | None, metres_per_unit: float, li
 
 # ---- files -----------------------------------------------------------------------------------------------------------
 
-def write_glb(path: Path, V, F, C=None, rgb: str | None = None) -> None:
+def write_glb(path: Path, V, F, C=None, rgb: str | None = None, per_vertex: bool = True) -> None:
     """A hold's model as a GLB: its vertices (metres), their normals and colours (C: uint8 per vertex; else one colour,
-    "#rrggbb", or grey), and its triangles, both sides drawn."""
+    "#rrggbb", or grey; as its material's colour alone without per_vertex), and its triangles, both sides drawn."""
     import numpy as np
     V, F = np.asarray(V, np.float32), np.asarray(F, np.uint32)
     nrm = np.zeros((len(V), 3), np.float64)
@@ -573,24 +573,25 @@ def write_glb(path: Path, V, F, C=None, rgb: str | None = None) -> None:
     for j in range(3):
         np.add.at(nrm, F[:, j], fn)
     nrm = (nrm / np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-12)).astype(np.float32)
+    one = [int(rgb[i:i + 2], 16) for i in (1, 3, 5)] if rgb else [150, 150, 150]
     if C is None:
-        one = [int(rgb[i:i + 2], 16) for i in (1, 3, 5)] if rgb else [150, 150, 150]
         C = np.tile(np.array(one, np.uint8), (len(V), 1))
     col = np.concatenate([np.asarray(C, np.uint8)[:, :3], np.full((len(V), 1), 255, np.uint8)], axis=1)
-    parts = [V.tobytes(), nrm.tobytes(), col.tobytes(), F.tobytes()]
+    parts = [V.tobytes(), nrm.tobytes(), F.tobytes()] + ([col.tobytes()] if per_vertex else [])
     views, at = [], 0
     for k, part in enumerate(parts):
-        views.append({"buffer": 0, "byteOffset": at, "byteLength": len(part), "target": 34963 if k == 3 else 34962})
+        views.append({"buffer": 0, "byteOffset": at, "byteLength": len(part), "target": 34963 if k == 2 else 34962})
         at += len(part) + (-len(part)) % 4
     blob = b"".join(part + b"\0" * ((-len(part)) % 4) for part in parts)
     doc = {"asset": {"version": "2.0", "generator": "bouldermesh holdlib"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
-           "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1, "COLOR_0": 2}, "indices": 3, "material": 0}]}],
-           "materials": [{"doubleSided": True, "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1], "metallicFactor": 0, "roughnessFactor": 0.85}}],
+           "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1, **({"COLOR_0": 3} if per_vertex else {})}, "indices": 2, "material": 0}]}],
+           "materials": [{"doubleSided": True, "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1] if per_vertex else [c / 255 for c in one] + [1],
+                                                                       "metallicFactor": 0, "roughnessFactor": 0.85}}],
            "accessors": [{"bufferView": 0, "componentType": 5126, "count": len(V), "type": "VEC3",
                           "min": [float(x) for x in V.min(axis=0)], "max": [float(x) for x in V.max(axis=0)]},
                          {"bufferView": 1, "componentType": 5126, "count": len(V), "type": "VEC3"},
-                         {"bufferView": 2, "componentType": 5121, "count": len(V), "type": "VEC4", "normalized": True},
-                         {"bufferView": 3, "componentType": 5125, "count": int(F.size), "type": "SCALAR"}],
+                         {"bufferView": 2, "componentType": 5125, "count": int(F.size), "type": "SCALAR"}]
+           + ([{"bufferView": 3, "componentType": 5121, "count": len(V), "type": "VEC4", "normalized": True}] if per_vertex else []),
            "bufferViews": views, "buffers": [{"byteLength": len(blob)}]}
     text = json.dumps(doc).encode()
     text += b" " * ((-len(text)) % 4)

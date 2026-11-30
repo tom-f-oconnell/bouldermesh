@@ -79,6 +79,9 @@ import dbconn  # noqa: E402
 import feedback as feedback_mod  # noqa: E402
 import sitehealth as sitehealth_mod  # noqa: E402
 import frames  # noqa: E402
+import gyms as gyms_mod  # noqa: E402
+import gymwall  # noqa: E402
+import holdlib  # noqa: E402
 import links as links_mod  # noqa: E402
 import thumbs as thumbs_mod  # noqa: E402
 import meshinputs  # noqa: E402
@@ -3024,6 +3027,337 @@ def place_from_phone(mid: str, log=None) -> dict | None:
         log(f"place: put where its {pos['n']} app photos' GPS fixes say, good to {pos['acc_m']} m"
             + (f": {moved:.0f} m from where its climb's page had it" if moved is not None else ""))
     return placed
+
+
+# ---------------------------------------------------------------------------------------------- gyms
+# A gym capture (a gym climb's, or one taken to add holds: gym_capture()) is of the gym it was taken in (gyms.py: the
+# nearest within the admin page's gyms.radius_m, else a new one). Once its mesh is made it's looked over (make_gym()):
+# its wall's panels, the holds on them, and which of the gym's library each is (holdlib.py), on a thread of its own at
+# the lowest CPU priority, one mesh at a time: the library has one writer.
+GYMS = DATA / "gyms"
+GYM_TIES_MOST = 3       # other meshes of its gym a capture's photos are placed against, to tie their walls (the newest)
+GYM_AGAIN_S = 600       # a mesh whose gym's other meshes' locate packs were still being made is looked over again this much later
+_gyms_wanted: "queue.Queue[str | tuple]" = queue.Queue()     # meshes to look over; and gym_worker()'s other jobs
+_gyms_queued: set[str] = set()
+_gyms_again: set[str] = set()       # those looked over again once already, for the packs
+_gym_now: dict = {}
+_gyms_lock = threading.Lock()
+
+
+def gym_capture(rec) -> bool:
+    """Whether a capture's record is a gym capture's: a gym climb's (its holds found by their colour), or one taken to
+    add holds to the gym's library (mode "holds")."""
+    return isinstance(rec, dict) and (isinstance(rec.get("gym"), dict) or rec.get("mode") == "holds")
+
+
+def project_gym(pid: str, put: bool = True) -> dict | None:
+    """The gym a capture's project is of: the one it's in, or (with put) the one gyms.assign() puts it in now, by where
+    its record says it was taken (else its photos' GPS). A capture adding to a gym capture's mesh is of that gym, whatever
+    kind it is itself (hold closeups of a gym climb's mesh). None for a capture that isn't a gym's."""
+    got = gyms_mod.of_project(GYMS, pid)
+    if got or not put:
+        return got
+    rec = _read_json(PROJECTS / pid / CAPTURE_FILE)
+    if not isinstance(rec, dict):
+        return None
+    like = None
+    if isinstance(rec.get("mesh"), str):
+        m = q("SELECT source FROM meshes WHERE id=?", rec["mesh"], one=True)
+        like = m["source"].split(":", 1)[1] if m and (m["source"] or "").startswith("project:") else None
+        like = like if like and gyms_mod.of_project(GYMS, like) else None
+    if not gym_capture(rec) and not like:
+        return None
+    place = rec.get("place") if isinstance(rec.get("place"), dict) else {}
+    lat, lng = place.get("lat"), place.get("lng")
+    if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (lat, lng)) or abs(lat) > 90 or abs(lng) > 180 or (abs(lat) < 1e-6 and abs(lng) < 1e-6):
+        pos = project_position(pid) or {}
+        lat, lng = pos.get("lat"), pos.get("lng")
+    got = gyms_mod.assign(GYMS, pid, lat, lng, float(settings().get("gyms.radius_m") or gyms_mod.RADIUS_M), like=like)
+    append_log(pid, f"gym: a capture of {got['name']}" + (", the gym of the mesh it adds to" if like else f", {plural(len(got['captures']), 'capture')} of it so far")
+               if got else "gym: a gym capture, but nothing says where it was taken: it's of no gym, so its holds join no library")
+    return got
+
+
+def want_gym(mid: str) -> None:
+    """Have a gym capture's mesh looked over, soon (gym_worker())."""
+    with _gyms_lock:
+        if mid in _gyms_queued:
+            return
+        _gyms_queued.add(mid)
+    _gyms_wanted.put(mid)
+
+
+def capture_marks(mid: str, pid: str) -> tuple[list[dict], float | None]:
+    """The holds a capture's phone found or had marked (its record's "marked"), in its mesh's coordinates, by the photos
+    of each one's spell of tracking as the mesh placed them (phonedata.session_fits(), as phone_holds() puts them on
+    it); and the mesh's metres a unit by the same fits (the middle one of the spells'), for a mesh not sized yet."""
+    import phonedata
+    rec = _read_json(PROJECTS / pid / CAPTURE_FILE)
+    try:
+        cams = json.loads((MESHES / mid / "cameras.json").read_text())
+    except (OSError, ValueError):
+        cams = []
+    fits = phonedata.session_fits(cams, phonedata.blobs(PROJECTS / pid / "photos", [c["name"] for c in cams])) if cams else {}
+    marked = [m for m in (rec.get("marked") or []) if isinstance(m, dict) and isinstance(m.get("p"), list) and len(m["p"]) == 3
+              and all(isinstance(x, (int, float)) for x in m["p"]) and m.get("s") in fits] if isinstance(rec, dict) else []
+    return ([{"id": str(m.get("id") or f"m{k}")[:20], "p": phonedata.to_model(fits[m["s"]], m["p"])} for k, m in enumerate(marked)],
+            statistics.median(f["s"] for f in fits.values()) if fits else None)
+
+
+def gym_meshes(gym: dict) -> list[str]:
+    """A gym's captures' meshes that are here now, each capture's current one."""
+    out = []
+    for c in gym.get("captures") or []:
+        proj = q("SELECT mesh_id FROM projects WHERE id=?", c["project"], one=True)
+        if proj and proj["mesh_id"] and (MESHES / proj["mesh_id"]).is_dir():
+            out.append(proj["mesh_id"])
+    return out
+
+
+def gym_ties(mid: str, pid: str, others: list[str], cams: list[dict], log) -> tuple[dict[str, dict], bool]:
+    """How other meshes of its gym sit in a mesh's coordinates, for the gym's walls: the mesh it adds to, by the cameras
+    they share (its frame.json: tie_capture()); and up to GYM_TIES_MOST of the newest others, by its own photos placed
+    against their locate packs (gyms.tie_by_photos()). Returns ({mesh: {scale, rot, shift}}, whether a pack was still
+    being made: worth asking again later)."""
+    ties: dict[str, dict] = {}
+    tie = frames.load(MESHES / mid)
+    if tie and tie.get("status") == "tied" and tie.get("of") in others:
+        ties[tie["of"]] = gymwall.similarity(tie["scale"], tie["rot"], tie["shift"])
+    waiting = False
+    mine = {f.name for f in (PROJECTS / pid / "photos").iterdir()} if (PROJECTS / pid / "photos").is_dir() else set()
+    merged = set((_read_json(PROJECTS / pid / MERGED_FILE) or {}).get("photos") or [])
+    own = [c for c in cams if c.get("name") in mine and c.get("name") not in merged]       # not those of the mesh it was meshed together with
+    newest = sorted((m for m in others if m not in ties), key=lambda m: -((q("SELECT created FROM meshes WHERE id=?", m, one=True) or {}).get("created") or 0))
+    for other in newest[:GYM_TIES_MOST]:
+        if len(own) < gyms_mod.LOCATE_LEAST:
+            break
+        try:
+            pack = locateapi.pack(other)
+            if pack is None:
+                waiting = True
+                continue
+            found = gyms_mod.tie_by_photos(pack, PROJECTS / pid / "photos", own)
+            if found:
+                ties[other] = found
+                log(f"gym: tied to mesh {other} of the same gym, by its photos placed against that mesh's")
+        except locateapi.Refused:
+            continue
+        except Exception as e:  # noqa: BLE001 - a tie is a nicety: its walls are then a section of their own
+            log(f"gym: placing its photos against mesh {other} failed ({type(e).__name__}: {e})")
+    return ties, waiting
+
+
+def make_gym(mid: str, force: bool = False) -> bool:
+    """Look a gym capture's mesh over (gyms.run()): its panels and holds, kept with it (gymholds.json), its holds put in
+    its gym's library, the gym's walls made again from all its captures, and the holds the library doesn't know all
+    round kept as a set of beta on the mesh ("New to the gym's library": beta.gym_set()), which the apps' Capture hold
+    closeups… then asks for. Whether it did: not for a mesh that isn't a gym capture's, or one already looked over
+    (unless force), or one whose size nothing says."""
+    m = q("SELECT source FROM meshes WHERE id=?", mid, one=True)
+    pid = m["source"].split(":", 1)[1] if m and (m["source"] or "").startswith("project:") else None
+    if not pid or not (MESHES / mid).is_dir() or not (PROJECTS / pid).is_dir():
+        return False
+    gym = project_gym(pid)
+    if not gym or (gyms_mod.current(MESHES / mid) and not force):
+        return False
+    log = lambda line: append_log(pid, line)  # noqa: E731
+    rec = _read_json(PROJECTS / pid / CAPTURE_FILE) or {}
+    try:
+        cams = json.loads((MESHES / mid / "cameras.json").read_text())
+    except (OSError, ValueError):
+        cams = []
+    marked, by_phone = capture_marks(mid, pid)
+    size = metres_per_unit(mid) or by_phone
+    if not size:
+        log("gym: its mesh's size isn't known (too few of its photos were placed for the phone's tracking to say): its holds can't be measured")
+        return False
+    gyms_mod.note_mesh(GYMS, pid, mid)
+    gym = gyms_mod.get(GYMS, gym["id"])
+    others = [x for x in gym_meshes(gym) if x != mid]
+    ties, waiting = gym_ties(mid, pid, others, cams, log)
+    before = [r["id"] for r in q("SELECT id FROM meshes WHERE source=? AND id<>?", f"project:{pid}", mid)]     # older versions of it: their sightings go
+    found = gyms_mod.run(MESHES / mid, GYMS / gym["id"], gym["id"], mid, pid, size, cams, PROJECTS / pid / "photos", marked,
+                         floors=rec.get("mode") == "holds", ties=ties, log=log, replaces=before)
+    records = [r for r in (gyms_mod.record(MESHES / x) for x in gym_meshes(gym)) if r]
+    walls = gyms_mod.rebuild_walls(GYMS / gym["id"], records)
+    section = next((sec for sec in walls["sections"] if any(x["mesh"] == mid for x in sec["meshes"])), None)
+    if section and len(section["meshes"]) > 1:
+        log(f"gym: its wall is one stretch with {plural(len(section['meshes']) - 1, 'other capture')}'s: {plural(len(section['panels']), 'panel')} between them")
+    proj = q("SELECT user_id FROM projects WHERE id=?", pid, one=True)
+    user = ACCOUNTS.get(proj["user_id"]) if proj and proj.get("user_id") else None
+    try:
+        made = beta_mod.gym_set(MESHES / mid, gym["id"], gyms_mod.wanted(found), user["id"] if user else None, user["name"] if user else None)
+        if made:
+            log(f"gym: {plural(len(made['holds']), 'hold')} the library doesn't know all round, kept as the set of beta \"{made['name']}\": "
+                "Capture hold closeups… on this mesh, with that set, photographs them from every side")
+    except ValueError as e:
+        log(f"gym: the holds new to the library weren't kept as a set of beta: {e}")
+    meshes_changed()
+    if waiting and mid not in _gyms_again:      # its gym's other meshes' packs were being made: once more, for the ties
+        _gyms_again.add(mid)
+        timer = threading.Timer(GYM_AGAIN_S, lambda: (gyms_mod.record(MESHES / mid) or {}).get("ties") == found.get("ties") and _gym_again(mid))
+        timer.daemon = True
+        timer.start()
+    return True
+
+
+def _gym_again(mid: str) -> None:
+    """Look a mesh over again whatever it has (want_gym() of one marked to be)."""
+    with _gyms_lock:
+        _gyms_forced.add(mid)
+    want_gym(mid)
+
+
+_gyms_forced: set[str] = set()
+
+
+def gym_forget(mid: str) -> None:
+    """A gym capture's mesh is going (deleted): its sightings leave its gym's library, the holds only it had seen with
+    them, and the gym's walls are made again without it. Done on the gyms' own thread, as the library has one writer;
+    asked for before the mesh's folder goes, which says which gym."""
+    rec = gyms_mod.record(MESHES / mid)
+    if rec and rec.get("gym"):
+        _gyms_wanted.put(("forget", rec["gym"], mid))
+
+
+def gym_again(gid: str) -> dict:
+    """Look all of a gym's captures' meshes over again, oldest first, from an empty library (a change to how holds are
+    cut or told apart; a library gone wrong)."""
+    gym = gyms_mod.get(GYMS, gid)
+    if not gym:
+        return {"error": "no such gym"}
+    meshes = sorted(gym_meshes(gym), key=lambda m: (q("SELECT created FROM meshes WHERE id=?", m, one=True) or {}).get("created") or 0)
+    _gyms_wanted.put(("reset", gid))
+    for mid in meshes:
+        _gym_again(mid)
+    return {"result": f"{plural(len(meshes), 'capture')} of {gym['name']} to be looked over again, from an empty library"}
+
+
+def _gym_job(job: tuple) -> None:
+    """The gyms' thread's other work: ("forget", gym, mesh) (gym_forget()) and ("reset", gym) (gym_again())."""
+    gdir = GYMS / job[1]
+    lib = holdlib.Library(gdir)
+    if job[0] == "forget":
+        lib.forget(job[2])
+        lib.prune()
+        lib.save()
+        gym = gyms_mod.get(GYMS, job[1])
+        gyms_mod.rebuild_walls(gdir, [r for r in (gyms_mod.record(MESHES / x) for x in gym_meshes(gym or {}) if x != job[2]) if r])
+    elif job[0] == "reset":
+        for e in lib.holds:
+            e["instances"] = []
+        lib.prune()
+        lib.save()
+
+
+def gym_worker() -> None:
+    """Looks over the gym captures' meshes asked for (want_gym()), one at a time, at the lowest CPU priority."""
+    os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), BETA_NICE)
+    while True:
+        mid = _gyms_wanted.get()
+        if isinstance(mid, tuple):
+            try:
+                _gym_job(mid)
+            except Exception as e:  # never let the thread die
+                print(f"gym: {mid[0]} of {mid[1:]} failed ({type(e).__name__}: {e})", flush=True)
+            continue
+        with _gyms_lock:
+            _gyms_queued.discard(mid)
+            force = mid in _gyms_forced
+            _gyms_forced.discard(mid)
+        try:
+            use_processing_cores()
+            _gym_now.update(mid=mid)
+            ok = make_gym(mid, force) or None
+        except Exception as e:  # never let the thread die
+            ok = False
+            print(f"looking over gym mesh {mid} failed ({type(e).__name__}: {e})\n{traceback.format_exc()}", flush=True)
+        _gym_now.clear()
+        if ok is not None:
+            GYM_WORK.ended(ok)
+
+
+def gyms_existing() -> None:
+    """At startup: the gym captures' meshes not looked over yet, or not by this version of the code, oldest first."""
+    rows = q("SELECT p.id AS pid, p.mesh_id AS mid FROM projects p JOIN meshes m ON m.id=p.mesh_id WHERE p.deleted_at IS NULL ORDER BY m.created")
+    for r in background.each("Gym captures' meshes", [r for r in rows if (PROJECTS / r["pid"] / CAPTURE_FILE).is_file()], "capture"):
+        try:
+            if project_gym(r["pid"]) and not gyms_mod.current(MESHES / r["mid"]):
+                want_gym(r["mid"])
+        except Exception as e:  # noqa: BLE001
+            print(f"gym: looking at project {r['pid']} failed ({type(e).__name__}: {e})", flush=True)
+
+
+def gym_seen_by(me: dict | None, editor: bool) -> set[str] | None:
+    """The projects whose captures someone may not see (they wait to be approved, and aren't theirs): None for an editor."""
+    if editor or (me and accounts_mod.is_editor(me)):
+        return None
+    return {r["id"] for r in q("SELECT id, user_id FROM projects WHERE user_id IS NOT NULL AND COALESCE(approved, 0)<>1")
+            if not (me and r["user_id"] == me["id"])}
+
+
+def gym_summary(gym: dict, hidden: set[str] | None) -> dict | None:
+    """A gym for the list of them: {id, name, lat, lng, captures, holds (its library's), full (those known all round)};
+    None if whoever asks may see none of its captures."""
+    caps = [c for c in gym.get("captures") or [] if hidden is None or c["project"] not in hidden]
+    if not caps:
+        return None
+    lib = holdlib.Library(GYMS / gym["id"]).holds
+    seen = [e for e in lib if hidden is None or any(i.get("project") not in hidden for i in e.get("instances") or [])]
+    return {"id": gym["id"], "name": gym["name"], "named": bool(gym.get("named")), "lat": gym["lat"], "lng": gym["lng"], "captures": len(caps),
+            "holds": len(seen), "full": sum(1 for e in seen if e.get("full"))}
+
+
+def gym_view(gid: str, hidden: set[str] | None) -> dict | None:
+    """A gym, for its page: its summary, its captures ({project, mesh, name, at, holds, new, wanted}), its library's holds
+    ({id, kind, r_m, h_m, seen, full, count, colours, faces, glb (its model's address), sightings: [{mesh, hold,
+    turn_deg}]}, the most seen first) and its walls' sections ({id, meshes, panels: [{id, kind, overhang_deg, area_m2,
+    seen, outline, o, u, v, n}]}). Captures waiting to be approved, and holds only they have seen, are left out for whoever may not see them."""
+    gym = gyms_mod.get(GYMS, gid)
+    head = gym and gym_summary(gym, hidden)
+    if not head:
+        return None
+    caps = []
+    for c in gym["captures"]:
+        if hidden is not None and c["project"] in hidden:
+            continue
+        proj = q("SELECT name, mesh_id, status FROM projects WHERE id=?", c["project"], one=True)
+        if not proj:
+            continue
+        mid = proj["mesh_id"] if proj["mesh_id"] and (MESHES / proj["mesh_id"]).is_dir() else None
+        rec = gyms_mod.record(MESHES / mid) if mid else None
+        caps.append({"project": c["project"], "mesh": mid, "name": proj["name"], "at": c.get("at"), "status": proj["status"],
+                     "holds": len(rec["holds"]) if rec else None, "new": sum(1 for h in rec["holds"] if h.get("new")) if rec else None,
+                     "wanted": len(gyms_mod.wanted(rec)) if rec else None, "panels": len(rec["panels"]) if rec else None})
+    shown = {c["mesh"] for c in caps if c["mesh"]}
+    holds = []
+    for e in holdlib.Library(GYMS / gid).holds:
+        sightings = [{"mesh": i["mesh"], "hold": i["hold"], "turn_deg": i.get("turn_deg")} for i in e.get("instances") or [] if i.get("mesh") in shown]
+        if not sightings:
+            continue
+        holds.append({**{k: e.get(k) for k in ("id", "kind", "r_m", "h_m", "seen", "full", "count", "colours", "faces", "area_m2")},
+                      "glb": f"/gyms/{gid}/holds/{e['id']}.glb?v={int(e.get('model_v') or 1)}", "sightings": sightings})
+    holds.sort(key=lambda h: (-len(h["sightings"]), -h["r_m"]))
+    walls = gymwall.load(GYMS / gid)
+    sections = [{"id": sec["id"], "meshes": [x["mesh"] for x in sec["meshes"] if x["mesh"] in shown],
+                 "panels": [{k: pan.get(k) for k in ("id", "kind", "overhang_deg", "area_m2", "seen", "outline", "o", "u", "v", "n")} for pan in sec["panels"]]}
+                for sec in walls["sections"] if any(x["mesh"] in shown for x in sec["meshes"])]
+    return {**head, "captures": caps, "library": holds, "sections": sections, "radius_m": float(settings().get("gyms.radius_m") or gyms_mod.RADIUS_M)}
+
+
+def mesh_gym(mid: str) -> dict | None:
+    """What a gym capture's mesh was found to hold (gyms.run()'s record), for the viewer: {gym: {id, name}, holds: [{id,
+    p, r_m, h_m, seen, colour, lib, new, full, filled, matrix, glb, marked}], panels: [{id, kind, overhang_deg, area_m2}]};
+    None for a mesh that isn't one, or hasn't been looked over."""
+    rec = gyms_mod.record(MESHES / mid)
+    gym = rec and gyms_mod.get(GYMS, rec.get("gym") or "")
+    if not rec or not gym:
+        return None
+    versions = {e["id"]: int(e.get("model_v") or 1) for e in holdlib.Library(GYMS / gym["id"]).holds}
+    return {"gym": {"id": gym["id"], "name": gym["name"]},
+            "holds": [{**{k: h.get(k) for k in ("id", "p", "r_m", "h_m", "seen", "colour", "lib", "new", "full", "filled", "matrix", "marked", "kind")},
+                       "glb": f"/gyms/{gym['id']}/holds/{h['lib']}.glb?v={versions[h['lib']]}" if h.get("lib") in versions else None} for h in rec["holds"]],
+            "panels": [{k: pan.get(k) for k in ("id", "kind", "overhang_deg", "area_m2")} for pan in rec["panels"]], "notes": rec.get("notes") or []}
 
 
 def mesh_heading(mid: str) -> dict | None:
@@ -6133,6 +6467,11 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
                 phone_holds(mid, pid, log, added_to if added_to and not waits else None)
             except Exception as e:
                 log(f"capture: adding the holds marked on the phone failed ({type(e).__name__}: {e})")
+            try:
+                if project_gym(pid):
+                    want_gym(mid)       # its wall's panels and holds, and its gym's library (make_gym())
+            except Exception as e:
+                log(f"gym: finding which gym it's of failed ({type(e).__name__}: {e})")
         before = proj["mesh_id"] if proj["mesh_id"] and proj["mesh_id"] != mid and q("SELECT id FROM meshes WHERE id=?", proj["mesh_id"]) else None
         judged = before and keep_better and not mesh_is_old(q("SELECT source, rules FROM meshes WHERE id=?", before, one=True))
         placed = fewer_placed(before, mid, pdir / "photos") if judged else None      # never an old one over it
@@ -9405,6 +9744,10 @@ def delete_project(pid: str) -> tuple[dict, int]:
     q("DELETE FROM projects WHERE id=?", pid, write=True)
     q("DELETE FROM offloads WHERE path LIKE ?", f"projects/{pid}/%", write=True)     # nothing there to bring back
     shutil.rmtree(PROJECTS / pid, ignore_errors=True)
+    try:
+        gyms_mod.drop(GYMS, pid)        # a gym capture: no longer one of its gym's (its holds stay in the library while a mesh of it does)
+    except OSError:
+        pass
     return {"deleted": pid}, 200
 
 
@@ -16046,6 +16389,41 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_page()
             if p == "/label":   # the labelling page: its data only for editors (/api/labels)
                 return self.send_file(FRONTEND / "label.html")
+            if p == "/gyms" or re.fullmatch(r"/gym/[0-9a-f]{8}", p):   # the gyms, and one gym's walls and hold library: a page of their own
+                return self.send_file(FRONTEND / "gym.html")
+            if p == "/api/gyms":
+                hidden = gym_seen_by(self.who(), self.is_editor())
+                return self.send_json({"gyms": [g for g in (gym_summary(g, hidden) for g in gyms_mod.load(GYMS)) if g]})
+            if p == "/api/gyms/near":   # for the phone apps: the gym a place is in, if any (?lat=&lng=), with how to get its library
+                try:
+                    lat, lng = float((qs.get("lat") or [""])[0]), float((qs.get("lng") or [""])[0])
+                    assert abs(lat) <= 90 and abs(lng) <= 180
+                except (ValueError, AssertionError):
+                    return self.send_json({"error": "lat and lng, in degrees"}, 400)
+                radius = float(settings().get("gyms.radius_m") or gyms_mod.RADIUS_M)
+                near = gyms_mod.near(GYMS, lat, lng, radius)
+                head = near and gym_summary(near, gym_seen_by(self.who(), self.is_editor()))
+                return self.send_json({"gym": {**head, "m": near["m"], "library": f"/api/gyms/{near['id']}/library"} if head else None, "radius_m": radius})
+            m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})(/library)?", p)
+            if m:   # a gym, for its page; or its library as the phone apps take it (holdlib.Library.pack())
+                hidden = gym_seen_by(self.who(), self.is_editor())
+                view = gym_view(m[1], hidden)
+                if not view:
+                    return self.send_json({"error": "not found"}, 404)
+                if not m[2]:
+                    return self.send_json(view)
+                shown = {h["id"] for h in view["library"]}
+                pack = holdlib.Library(GYMS / m[1]).pack()
+                return self.send_json({**pack, "gym": m[1], "name": view["name"], "holds": [h for h in pack["holds"] if h["id"] in shown]})
+            m = re.fullmatch(r"/gyms/([0-9a-f]{8})/holds/([0-9a-f]{8})\.glb", p)
+            if m:   # a library hold's model: named by its version (?v=), so kept a year
+                return self.send_file(GYMS / m[1] / "holds" / f"{m[2]}.glb", cache=ASSET_CACHE if qs.get("v") else None)
+            m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/gym", p)
+            if m:   # what a gym capture's mesh holds: its holds, and the library's model of each
+                if self.unseen(m[1]):
+                    return self.send_json({"error": "not found"}, 404)
+                got = mesh_gym(m[1])
+                return self.send_json(got) if got else self.send_json({"error": "not a gym capture's mesh, or not looked over yet"}, 404)
             if p == "/api/labels":
                 if not self.is_editor():
                     return self.send_json({"error": "only editors label meshes"}, 403)
@@ -16612,6 +16990,13 @@ class Handler(BaseHTTPRequestHandler):
                   time.time(), "user", body.get("climb_id"), me["id"], None if me["id"] is None else int(pre), "pre-approved" if pre else None,
                   time.time() if pre else None, write=True)
                 return self.send_json({"id": pid, "name": name}, 201)
+            m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})(/again)?", p)
+            if m:   # {name}: what a gym is called; or /again: all its captures looked over again, from an empty library
+                if m[2]:
+                    got = gym_again(m[1])
+                    return self.send_json(got, 404 if "error" in got else 200)
+                got = gyms_mod.rename(GYMS, m[1], str(self.read_json().get("name") or ""))
+                return self.send_json({"id": got["id"], "name": got["name"]}) if got else self.send_json({"error": "no such gym, or no name given"}, 400)
             m = re.fullmatch(r"/api/submissions/([0-9a-f]+)/(approve|decline)", p)
             if m:   # what an account added, by the owner or a moderator of its area
                 try:
@@ -16694,7 +17079,12 @@ class Handler(BaseHTTPRequestHandler):
                 tmp.replace(PROJECTS / m[1] / CAPTURE_FILE)
                 device = note_device(m[1], record.get("device") or "unknown phone", record.get("app"))
                 append_log(m[1], f"capture: {len(record['shots'])} photos taken with the app ({str(record.get('app') or '?')[:60]}) on {device}")
-                return self.send_json({"kept": len(record["shots"])})
+                gym = None
+                try:
+                    gym = project_gym(m[1])     # a gym capture: which gym, by where it was taken
+                except Exception as e:
+                    append_log(m[1], f"gym: finding which gym it's of failed ({type(e).__name__}: {e})")
+                return self.send_json({"kept": len(record["shots"]), **({"gym": {"id": gym["id"], "name": gym["name"]}} if gym else {})})
             m = re.fullmatch(r"/api/projects/([0-9a-f]+)/scenery", p)
             if m:   # frames of what's around the rock, from a phone app's capture: kept apart from the photos it's meshed from
                 pid = m[1]
@@ -17313,6 +17703,7 @@ class Handler(BaseHTTPRequestHandler):
                   f"its mesh was deleted: done with {other['name']}" if other else "its mesh was deleted",
                   "done" if other else "failed", item["campaign_id"], item["source_id"], write=True)
             keep_gone(m[1])     # for its /m/ links
+            gym_forget(m[1])    # a gym capture's: out of its gym's library and walls
             q("DELETE FROM meshes WHERE id=?", m[1], write=True)
             q("DELETE FROM mesh_links WHERE mesh_id=?", m[1], write=True)
             q("DELETE FROM mesh_ratings WHERE mesh_id=?", m[1], write=True)
@@ -18480,6 +18871,7 @@ PACK_WORK = background.queue("pack", "Meshes' copies for viewing (previews and p
 REPACK_WORK = background.queue("repack", "Textures packed tighter, on machines", _repack_left)
 BETA_WORK = background.queue("beta", "Beta", _beta_left)
 LINES_WORK = background.queue("lines", "Climbs' lines", _lines_left)
+GYM_WORK = background.queue("gyms", "Gym captures' walls and holds", lambda: {"waiting": len(_gyms_queued), "running": _work_named(_gym_now)}, "capture")
 THUMB_WORK = background.queue("thumbs", "Meshes' pictures", _thumb_left)
 SKYLINE_WORK = background.queue("skyline", "Which way meshes face, from skylines", _skyline_left)
 SCENERY_WORK = background.queue("scenery", "Captures' scenery, on machines", _scenery_left, "capture")
@@ -19212,6 +19604,8 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     threading.Thread(target=heading_existing_meshes, daemon=True).start()
     threading.Thread(target=lines_worker, daemon=True, name="climb-lines").start()
     threading.Thread(target=lines_existing_meshes, daemon=True, name="beta-lines-backfill").start()
+    threading.Thread(target=gym_worker, daemon=True, name="gyms").start()
+    threading.Thread(target=gyms_existing, daemon=True, name="gyms-existing").start()
     threading.Thread(target=skyline_worker, daemon=True).start()
     threading.Thread(target=adopt_old_pools, daemon=True).start()
     threading.Thread(target=retire_all_covered, daemon=True, name="retire-covered").start()

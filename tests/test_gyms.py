@@ -22,7 +22,7 @@ import gymwall  # noqa: E402
 import gyms  # noqa: E402
 import holdlib  # noqa: E402
 from capture_fixture import quat  # noqa: E402
-from gym_fixture import below, front, shape, wall  # noqa: E402
+from gym_fixture import below, front, shape, wall, write_mesh  # noqa: E402
 
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="bouldermesh-gyms-"))
 rng = np.random.default_rng(11)
@@ -123,7 +123,7 @@ assert len(holdlib.cut(flat["V"] * flat["metres_per_unit"], flat["F"], fp, fo, c
 
 # ---- the same holds, set again elsewhere at other turns, seen only from below ------------------------------------------------
 order = [int(s) for s in rng.permutation(seeds)]
-w2 = wall(place(order), seed=2, noise_m=0.0015, overhang_deg=5.0, yaw_deg=-70.0, metres_per_unit=0.9)
+w2 = wall(place(order), seed=2, noise_m=0.0015, overhang_deg=5.0, yaw_deg=-70.0, metres_per_unit=0.9, floor=False)
 c2 = below(w2)
 pans2, holds2, _ = looked(w2, c2)
 assert len(holds2) == 12 and all(0.4 < h.seen < 0.95 for h in holds2), [round(h.seen, 2) for h in holds2]
@@ -146,21 +146,6 @@ assert len(same) == 12 and max(same) < 0.85 * holdlib.SCORE_MOST, sorted(same)
 assert min(other) > 1.15 * holdlib.SCORE_MOST, sorted(other)[:5]
 
 # ---- the library ------------------------------------------------------------------------------------------------------
-def write_mesh(d: pathlib.Path, w: dict) -> None:
-    """A mesh's folder as the server keeps it, as far as gyms.run() reads: mesh.glb."""
-    d.mkdir(parents=True)
-    V, F = w["V"].astype("<f4"), w["F"].astype("<u4")
-    blob = V.tobytes() + F.tobytes()
-    doc = {"asset": {"version": "2.0"}, "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
-           "accessors": [{"bufferView": 0, "componentType": 5126, "count": len(V), "type": "VEC3"}, {"bufferView": 1, "componentType": 5125, "count": F.size, "type": "SCALAR"}],
-           "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": V.nbytes}, {"buffer": 0, "byteOffset": V.nbytes, "byteLength": F.nbytes}],
-           "buffers": [{"byteLength": len(blob)}]}
-    text = json.dumps(doc).encode()
-    text += b" " * ((-len(text)) % 4)
-    (d / "mesh.glb").write_bytes(struct.pack("<III", 0x46546C67, 2, 28 + len(text) + len(blob)) + struct.pack("<II", len(text), 0x4E4F534A) + text
-                                 + struct.pack("<II", len(blob), 0x004E4942) + blob)
-
-
 gdir = gyms.folder(root, a["id"])
 write_mesh(tmp / "m1", w1)
 fr1, k1 = w1["frame"], w1["metres_per_unit"]
@@ -181,7 +166,7 @@ assert model["H"].shape == (one["n"], one["n"]) and abs(float(model["H"].max()) 
 glb = (gdir / "holds" / f"{one['id']}.glb").read_bytes()
 assert glb[:4] == b"glTF" and struct.unpack("<I", glb[8:12])[0] == len(glb)
 head = json.loads(glb[20:20 + struct.unpack("<I", glb[12:16])[0]])
-assert head["accessors"][0]["count"] == len(model["V"]) and head["accessors"][3]["count"] == model["F"].size
+assert head["accessors"][0]["count"] == len(model["V"]) and head["accessors"][2]["count"] == model["F"].size and head["accessors"][3]["type"] == "VEC4"
 assert abs(head["accessors"][0]["max"][2] - one["h_m"]) < 0.004 and head["accessors"][0]["min"][2] > -0.011, "metres, the wall at 0"
 
 # a hold's matrix puts its library model back on the mesh where the hold is
@@ -227,7 +212,7 @@ for r in r2["holds"]:
 assert worst < 0.008, f"the library's models, laid on the holds seen from below, are within {worst * 1000:.1f} mm of them at worst (9 in 10 of their points)"
 
 # a hold the library has never seen is new to it, and wanted close up; one seen too little isn't added
-w3 = wall([{"seed": 40, "at": (0.5, 1.0), "turn_deg": 10.0}, {"seed": 5, "at": (1.3, 1.0), "turn_deg": 200.0}], size=(1.8, 1.6), seed=3, noise_m=0.0015)
+w3 = wall([{"seed": 40, "at": (0.5, 1.0), "turn_deg": 10.0}, {"seed": 5, "at": (1.3, 1.0), "turn_deg": 200.0}], size=(1.8, 1.6), seed=3, noise_m=0.0015, floor=False)
 write_mesh(tmp / "m3", w3)
 r3 = gyms.run(tmp / "m3", gdir, a["id"], "m3", "p9", w3["metres_per_unit"], below(w3), now=30.0)
 new = [r for r in r3["holds"] if r["new"]]

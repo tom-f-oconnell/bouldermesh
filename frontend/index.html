@@ -37,6 +37,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #prefs{position:fixed;z-index:2600;display:none;grid-template-columns:auto auto;gap:10px 12px;align-items:center;padding:12px;
     background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.45)}
   body.prefs-open #prefs{display:grid} #prefs .plabel{font-size:12px;color:var(--mute)} #prefs .seg{margin-left:0;justify-self:start}
+  #prefs .gymoff{display:none!important}
   .prefsbtn[aria-expanded=true]{background:var(--line)}
   /* icons in buttons as tall as the words in their neighbours: the line keeps the height of a small button's text */
   .prefsbtn .gear{font-size:15px;line-height:0;vertical-align:-1px} #vinfo svg,#vshare svg,#vreport svg,.cardshare svg,.cardembed svg{width:14px;height:14px;vertical-align:-3px}
@@ -870,6 +871,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   <span class="seg" id="xraymode" title="See-through: the grey backs of a rock (the side of its surface no photo saw, as on the outside of an arch whose inside was photographed) show the rock behind them through them, as the person for scale does; and once you double-click a spot to look at, whatever comes between you and it is see-through around it. Opaque: every surface solid."><button data-xray="1" class="on">See-through</button><button data-xray="0">Opaque</button></span>
   <span class="plabel">Person for scale</span>
   <span class="seg" id="personmode" title="A person of average height (1.75 m, 5 ft 9 in) beside the rock, as big as they'd be there, for meshes whose size was found. With notes: while the notes over the view are shown (ⓘ). Always: whether they are or not."><button data-person="0" class="on">With notes</button><button data-person="1">Always</button></span>
+  <span class="plabel gymonly gymoff">Gym holds</span>
+  <span class="seg gymonly gymoff" id="gymmode" title="On a gym capture's mesh. From the library: a hold this capture saw only part of (from below, say) is drawn as its gym's library knows it, from a capture that saw it all round: the same hold, found again by its shape. As captured: only what this capture's photos gave."><button data-gymlib="1" class="on">From the library</button><button data-gymlib="0">As captured</button></span>
   <span class="plabel notapp">Colours</span>
   <span class="seg notapp" id="theme" title="Colours: the browser's setting, or light or dark here"><button data-theme="system" class="on">System</button><button data-theme="light">Light</button><button data-theme="dark">Dark</button></span>
 </span>
@@ -2372,6 +2375,7 @@ function renderOrientation(m){
   const el = $('#orient');
   if (downArrows) { scene.remove(downArrows); downArrows = null; }
   showPerson();      // once its size is found, or gone with the mesh before (its beta, startLines(), places them)
+  showGymHolds();
   if (!m || !current) { el.style.display = 'none'; return; }
   const o = m.orientation;
   el.style.display = 'block';
@@ -2682,6 +2686,44 @@ function showPerson(){
 document.querySelectorAll('#personmode button').forEach(b => b.onclick = () => {
   personAlways = b.dataset.person === '1'; try { localStorage.setItem('bm_person', personAlways ? '1' : '0'); } catch {}
   showPerson();
+});
+// A gym capture's holds that its gym's library knows better than the capture saw them (one seen only from below is
+// known all round from an earlier capture of the same hold: holdlib.py): each drawn as the library's model, laid on the
+// mesh where the hold is (/api/meshes/<id>/gym gives where), unless the settings say as captured (bm_gymholds)
+let gymLib = true; try { gymLib = localStorage.getItem('bm_gymholds') !== '0'; } catch {}
+let gymHolds = null, gymAsked = null;     // {group, obj, mid}: those drawn; {mid, got}: the mesh last asked about, and what came
+const gymModels = new Map();
+const gymModel = url => { if (!gymModels.has(url)) gymModels.set(url, new GLTFLoader().loadAsync(url).then(g => g.scene)); return gymModels.get(url); };
+async function showGymHolds(){
+  document.querySelectorAll('#gymmode button').forEach(b => b.classList.toggle('on', (b.dataset.gymlib === '1') === gymLib));
+  const mid = current && shownMesh && current.userData.meshId === shownMesh && !thumbMode && !cmp ? shownMesh : null;
+  if (gymHolds && (gymHolds.obj !== current || gymHolds.mid !== mid || !gymLib)) { scene.remove(gymHolds.group); gymHolds = null; woke(); }
+  if (!mid) { document.querySelectorAll('#prefs .gymonly').forEach(e => e.classList.add('gymoff')); return; }
+  if (gymAsked?.mid !== mid) gymAsked = { mid, got: api(`/api/meshes/${mid}/gym`).catch(() => null) };
+  const asked = gymAsked, got = await asked.got, obj = current;
+  if (gymAsked !== asked || !obj || obj.userData.meshId !== mid) return;      // another mesh since
+  const filled = (got?.holds || []).filter(h => h.filled && h.glb && h.matrix?.length === 16);
+  document.querySelectorAll('#prefs .gymonly').forEach(e => e.classList.toggle('gymoff', !filled.length));
+  if (!gymLib || gymHolds || !filled.length) return;
+  const group = new THREE.Group();
+  obj.updateWorldMatrix(true, false);
+  group.matrixAutoUpdate = false; group.matrix.copy(obj.matrixWorld);     // a hold's place is in the mesh's own coordinates
+  gymHolds = { group, obj, mid };
+  scene.add(group);
+  for (const h of filled) {
+    let made;
+    try { made = (await gymModel(h.glb)).clone(); } catch { continue; }
+    if (gymHolds?.group !== group) return;
+    made.matrixAutoUpdate = false; made.matrix.fromArray(h.matrix);
+    // drawn over the capture's own surface of the hold where the two lie together
+    made.traverse(o => { if (o.isMesh) { o.material = o.material.clone(); Object.assign(o.material, { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }); } });
+    group.add(made);
+    woke();
+  }
+}
+document.querySelectorAll('#gymmode button').forEach(b => b.onclick = () => {
+  gymLib = b.dataset.gymlib === '1'; try { localStorage.setItem('bm_gymholds', gymLib ? '1' : '0'); } catch {}
+  showGymHolds();
 });
 // The wireframe: only the edges of the mesh's triangles, in the accent colour, in place of its surface
 let wire = false; try { wire = localStorage.getItem('bm_wire') === '1'; } catch {}

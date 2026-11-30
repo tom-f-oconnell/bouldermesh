@@ -1667,12 +1667,46 @@ def new_set(mesh_dir: Path, name=None, climb=None, author=None, source: dict | N
 CAPTURE_SET_NAME = "Marked on the phone"
 
 
+HOLDS_SET_NAME = "Holds added to the gym's library"
+GYM_SET_NAME = "New to the gym's library"
+
+
 def capture_set_name(record: dict) -> str:
     """What the set of a capture's holds marked on the phone is called: a gym climb's (its record's "gym", its holds
-    found by their colour) after that colour, "Yellow climb (gym)"; else CAPTURE_SET_NAME."""
+    found by their colour) after that colour, "Yellow climb (gym)"; one taken to add holds to a gym's library (mode
+    "holds"), HOLDS_SET_NAME; else CAPTURE_SET_NAME."""
+    if isinstance(record, dict) and record.get("mode") == "holds":
+        return HOLDS_SET_NAME
     gym = record.get("gym") if isinstance(record, dict) else None
     name = gym.get("name") if isinstance(gym, dict) else None
     return f"{_text(name, 20).capitalize()} climb (gym)" if isinstance(name, str) and name.strip() else CAPTURE_SET_NAME
+
+
+def gym_set(mesh_dir: Path, gym: str, holds: list[dict], owner: str | None = None, author: str | None = None) -> dict | None:
+    """The set of a gym capture's mesh's holds that its gym's library doesn't know all round (gyms.wanted()),
+    GYM_SET_NAME: what a capture of hold closeups on the mesh is then for. It's the server's own, made again each time
+    the mesh is looked over: its holds are replaced by those given (each {p, r_m}, a hand; SET_HOLDS_MOST at most, the
+    first), whatever anyone changed of them, and it goes when there are none.
+
+    Returns:
+        The set, or None if there are no such holds.
+    """
+    sets = load_sets(mesh_dir)
+    one = next((s for s in sets if (s.get("from") or {}).get("gym") == gym), None)
+    if not holds:
+        if one is not None:
+            save_sets(mesh_dir, [s for s in sets if s is not one])
+        return None
+    now = time.time()
+    if one is None:
+        taken = {s["name"] for s in sets}
+        name = GYM_SET_NAME if GYM_SET_NAME not in taken else f"{GYM_SET_NAME} ({secrets.token_hex(2)})"
+        one = {"id": secrets.token_hex(4), "name": name, "climb": None, "author": _text(author, SET_AUTHOR_MAX), "created": now, "from": {"gym": gym},
+               "owner": owner, "shared": True}
+        sets.append(one)
+    one.update(holds=_checked([{"p": [float(x) for x in h["p"]], "role": "hand", "r_m": h.get("r_m")} for h in holds[:SET_HOLDS_MOST]]), updated=now)
+    save_sets(mesh_dir, sets)
+    return one
 
 
 def capture_set(mesh_dir: Path, capture: str, holds: list[dict], owner: str | None = None, author: str | None = None,

@@ -863,6 +863,25 @@ well, and has *Show this one first* to choose which of them their climbs open. M
 all the photos into a new mesh. What took each upload's photos is kept with its project. Neither app has run on a phone
 yet.
 
+## Gyms
+
+A gym capture from the apps (*Gym capture…*, a climb by its holds' colour; or *Add gym holds…*) is put in the gym it
+was taken in: the nearest within a quarter of a mile, else a new one there (the admin page's radius; `/gyms` lists
+them, and an editor renames one on its page). Once its mesh is made, its wall is split into flat panels and what
+stands out from them is its holds (`backend/gymwall.py`, `holdlib.py`). Each hold is looked up in the gym's library
+by its shape, at any turn, and added if it's new. So a hold seen only from below in a later set is known all round:
+the viewer draws the library's model of it there (*Gym holds: From the library*, in the settings).
+
+- **A gym's page** (`/gym/<id>`): its captures, its walls (each panel's angle and size), and its library, each hold a
+  small model to turn.
+- **Holds the library has only seen part of** are kept on the capture's mesh as a set of beta, *New to the gym's
+  library*: the apps' *Capture hold closeups…* with that set photographs them from every side.
+- **Walls** of captures that can be tied (shared photos, or one's photos placed against the other's mesh) are put
+  together, so bare wall hidden under one set's holds is filled in by the next.
+
+It has only been run on made-up walls (`tests/test_gyms.py`): [design.md](design.md#gyms-walls-and-hold-libraries-backendgymspy-gymwallpy-holdlibpy)
+has how it works, what was measured and what isn't handled.
+
 ## Areas from GPS
 
 An upload that isn't of a climb in an area here (a capture of a new rock, say) is put in the area its photos' GPS is
@@ -1680,6 +1699,10 @@ Security, then WAF, then *Rate limiting rules* (or *Security rules*, then a rate
     backend/captureplan.py         for the phone apps: what of a mesh to photograph, and a light copy of it to draw
     backend/phonedata.py           what the apps record in each photo, and a mesh's size and place from it
     backend/frames.py              one mesh's coordinates in another's, from the cameras they share: a capture's mesh and the one it adds to
+    backend/gyms.py                which gym a capture is of, and a gym capture's mesh looked over: its panels, its holds, its gym's library
+    backend/gymwall.py             a wall's flat panels from a mesh, and tied captures' panels put together
+    backend/holdlib.py             holds cut from a mesh's panels, laid on one another at any turn, and a gym's library of them
+    frontend/gym.html              the gyms, and a gym's captures, walls and hold library (/gyms, /gym/<id>)
     app/                           the phone apps (Kotlin: shared logic, Android, iPhone); not sent to the image build
     cli.py                         command-line access to the same code
     deploy/                        systemd services and an installer, the public setup's Caddyfile, and ship.sh for a public server
@@ -1793,6 +1816,14 @@ accepted. `GET /api/status` says which (`editing`: open, token or none, and `edi
     POST /api/projects/<id>/capture/points             the points its tracking found, as a file (4 MB at most)
     POST /api/meshes/<id>/prefer {on?}                 of a capture's mesh and the mesh it adds to, the one their climbs
                                                        open first (on: false takes the choice back: then the newest)
+    GET  /api/gyms                                     the gyms: {gyms: [{id, name, lat, lng, captures, holds, full}]}
+    GET  /api/gyms/near?lat=&lng=                      the gym a place is in, if any, with where its library is (the apps')
+    GET  /api/gyms/<id>                                a gym: its captures, its walls' sections and panels, its library's holds
+    GET  /api/gyms/<id>/library                        its library as the apps take it: each hold's size, colours and whether it's known all round
+    GET  /gyms/<id>/holds/<hold>.glb                   a library hold's model (metres; the wall at z = 0, +Z out of it)
+    GET  /api/meshes/<id>/gym                          a gym capture's mesh's holds: which library hold each is, and where its model lies
+    POST /api/gyms/<id> {name}                         rename a gym
+    POST /api/gyms/<id>/again                          look all its captures' meshes over again, from an empty library
 
 ## Development
 
@@ -1855,6 +1886,8 @@ gets every optional check; the tests also pass without them.
     python3 tests/test_mesh_list.py   # offline: the kept list of meshes: fresh, older while made again, a change waited for
     python3 tests/test_admin.py       # offline: the admin page's settings, credentials and photo permissions
     python3 tests/test_capture.py     # offline: plans and guides for the phone apps, readings in photos, size and place from them, captures merged
+    python3 tests/test_gyms.py        # offline: which gym a capture is of; made-up walls' panels and holds; holds found again, turned, from below
+    python3 tests/test_gym_server.py  # offline: gym captures looked over by the server, the set of holds to photograph close up, /api/gyms
     python3 tests/test_api.py         # spins up the server on a free port, runs the whole flow incl. a harvest job
     python3 tests/test_public.py      # the editing token and read-only modes, other sites' pages refused, the page's policy and headers, what's served how
     python3 tests/test_links.py       # offline: the names in climbs' and boulders' links, clashes, renames, deleted meshes

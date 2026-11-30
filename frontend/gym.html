@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gyms · BoulderMesh</title>
+<style>
+  :root { --bg: #f6f5f2; --card: #fff; --fg: #222; --mute: #6b6b6b; --line: #ddd; --focus: #2a6fdb; --part: #7a4fd0; --wall: #c9c6bf; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #17181a; --card: #222427; --fg: #e8e8e8; --mute: #9a9a9a; --line: #3a3c40; --focus: #6fa3ff; --part: #b89cff; --wall: #4a4c50; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, sans-serif; }
+  header { padding: 12px 16px 8px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 19px; margin: 4px 0; display: inline-block; }
+  a { color: var(--focus); }
+  .mute, small { color: var(--mute); }
+  main { padding: 4px 16px 48px; max-width: 1200px; }
+  h2 { font-size: 15px; margin: 22px 0 6px; }
+  p { margin: 4px 0 8px; max-width: 70em; }
+  button { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--fg); border-radius: 6px; padding: 3px 8px; cursor: pointer; }
+  table { border-collapse: collapse; }
+  td, th { text-align: left; padding: 3px 14px 3px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--mute); font-weight: 500; font-size: 12px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; cursor: pointer; }
+  .card:hover { border-color: var(--focus); }
+  .card canvas { display: block; width: 100%; aspect-ratio: 1; background: var(--wall); }
+  .card .body { padding: 6px 8px 8px; font-size: 13px; }
+  .sw { display: inline-block; width: 11px; height: 11px; border-radius: 50%; border: 1px solid var(--line); vertical-align: -1px; margin-right: 3px; }
+  .part { color: var(--part); }
+  .gyms a.card { display: block; padding: 10px 12px; color: inherit; text-decoration: none; }
+  .walls { display: flex; flex-wrap: wrap; gap: 14px; }
+  .walls figure { margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  .walls svg { display: block; max-width: 260px; max-height: 200px; }
+  .walls figcaption { font-size: 12px; color: var(--mute); margin-top: 4px; max-width: 260px; }
+  dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--fg); padding: 0; width: min(92vw, 720px); }
+  dialog::backdrop { background: rgba(0, 0, 0, .5); }
+  dialog canvas { display: block; width: 100%; aspect-ratio: 4 / 3; background: var(--wall); touch-action: none; }
+  dialog .body { padding: 8px 12px 12px; }
+  #msg { color: var(--mute); margin-top: 10px; }
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+            "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<header>
+  <div><a href="/">← The site</a> <span class="mute" id="up"></span></div>
+  <h1 id="name">Gyms</h1> <button id="rename" hidden>Rename</button>
+  <div class="mute" id="sum"></div>
+</header>
+<main>
+  <div id="msg">Loading…</div>
+  <div id="page"></div>
+</main>
+<dialog id="look"><canvas id="big"></canvas><div class="body"><div id="about"></div><p class="mute">Drag to turn it, scroll or pinch to zoom. The flat grey under it is the wall.</p><button id="close">Close</button></div></dialog>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
+const cm = m => m >= 0.095 ? `${Math.round(m * 100)} cm` : `${(m * 100).toFixed(1)} cm`;
+let token = null;
+try { token = localStorage.getItem('bm_token'); } catch {}
+async function api(url, opt = {}) {
+  opt.headers = { ...(opt.headers || {}), ...(token ? { Authorization: 'Bearer ' + token } : {}) };
+  if (opt.json) { opt.body = JSON.stringify(opt.json); opt.headers['Content-Type'] = 'application/json'; opt.method ||= 'POST'; }
+  const r = await fetch(url, opt), j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+// ---- holds' models, drawn ------------------------------------------------------------------------------------------------
+const loader = new GLTFLoader(), models = new Map();
+const model = url => { if (!models.has(url)) models.set(url, loader.loadAsync(url).then(g => g.scene)); return models.get(url); };
+// A hold's model with the wall under it, lit from above its top left: its own frame has +Z out of the wall and +Y up it
+function stage(hold, obj) {
+  const scene = new THREE.Scene(), reach = Math.max(hold.r_m * 2.2, 0.05);
+  scene.background = new THREE.Color(0xd9d6cf);
+  const wall = new THREE.Mesh(new THREE.PlaneGeometry(reach * 2, reach * 2), new THREE.MeshStandardMaterial({ color: 0xb9b6ae, roughness: 1 }));
+  wall.position.z = -0.0005;
+  scene.add(wall, obj.clone(), new THREE.HemisphereLight(0xffffff, 0x777777, 1.6));
+  const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+  sun.position.set(-1, 2, 2.5);
+  scene.add(sun);
+  return { scene, reach };
+}
+const eye = (camera, reach, h) => { camera.position.set(reach * 0.9, -reach * 1.5, reach * 1.9 + h); camera.up.set(0, 0, 1); camera.lookAt(0, 0, h / 2); };
+let small = null;      // one renderer for every card's picture
+async function picture(hold, canvas) {
+  const obj = await model(hold.glb);
+  small ||= new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+  small.setSize(340, 340, false);
+  const { scene, reach } = stage(hold, obj), camera = new THREE.PerspectiveCamera(32, 1, reach / 50, reach * 20);
+  eye(camera, reach, hold.h_m);
+  small.render(scene, camera);
+  canvas.width = canvas.height = 340;
+  canvas.getContext('2d').drawImage(small.domElement, 0, 0);
+}
+let big = null;
+async function look(hold) {
+  const dlg = $('#look'), canvas = $('#big');
+  $('#about').innerHTML = about(hold, true);
+  dlg.showModal();
+  const obj = await model(hold.glb), { scene, reach } = stage(hold, obj);
+  big?.stop();
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setSize(canvas.clientWidth, canvas.clientHeight, false);
+  const camera = new THREE.PerspectiveCamera(32, canvas.clientWidth / canvas.clientHeight, reach / 50, reach * 30);
+  eye(camera, reach, hold.h_m);
+  const controls = new OrbitControls(camera, canvas);
+  controls.target.set(0, 0, hold.h_m / 2);
+  let on = true;
+  const frame = () => { if (!on) return; controls.update(); renderer.render(scene, camera); requestAnimationFrame(frame); };
+  big = { stop() { on = false; controls.dispose(); renderer.dispose(); } };
+  frame();
+}
+$('#close').onclick = () => $('#look').close();
+$('#look').addEventListener('close', () => { big?.stop(); big = null; });
+
+// ---- the page ----------------------------------------------------------------------------------------------------------------
+const swatches = h => (h.colours || []).map(c => `<span class="sw" style="background:${esc(c.rgb)}" title="${esc(c.name)}"></span>`).join('');
+let captureNames = {};
+function about(h, long) {
+  const colours = (h.colours || []).map(c => c.name).join(', ');
+  const seen = h.full ? 'known all round' : `<span class="part">${Math.round(h.seen * 100)}% of it seen: wanted close up</span>`;
+  const times = `${plural(h.sightings.length, 'sighting')}${h.count > 1 ? `, ${h.count} at once` : ''}`;
+  return `${swatches(h)}<b>${h.kind === 'volume' ? 'Volume' : 'Hold'}</b> ${cm(h.r_m * 2)} across, ${cm(h.h_m)} out<br>${seen}<br><span class="mute">${times}${long && colours ? ` · ${esc(colours)}` : ''}${long ? ` · ${h.faces} triangles` : ''}</span>`
+    + (long ? `<br><span class="mute">Seen in ${[...new Set(h.sightings.map(s => s.mesh))].map(m => `<a href="/m/${esc(m)}">${esc(captureNames[m] || m)}</a>`).join(', ')}</span>` : '');
+}
+function wallFigure(sec, n, names) {
+  const pans = sec.panels.filter(p => p.outline?.length >= 3 && p.kind !== 'floor');      // the floor in front of it isn't the wall
+  if (!pans.length) return '';
+  // each panel as its outline, looked at square on, side by side
+  let x = 0;
+  const parts = pans.map(p => {
+    const us = p.outline.map(q => q[0]), vs = p.outline.map(q => q[1]);
+    const u0 = Math.min(...us), v1 = Math.max(...vs), w = Math.max(...us) - u0, h = v1 - Math.min(...vs);
+    const d = p.outline.map((q, i) => `${i ? 'L' : 'M'}${(x + q[0] - u0).toFixed(2)} ${(v1 - q[1]).toFixed(2)}`).join(' ') + 'Z';
+    const out = { d, x, w, h, p };
+    x += w + 0.15;
+    return out;
+  });
+  const high = Math.max(...parts.map(q => q.h)), wide = x - 0.15;
+  const said = p => p.kind === 'roof' ? 'roof' : Math.abs(p.overhang_deg) < 2 ? 'vertical' : p.overhang_deg > 0 ? `${Math.round(p.overhang_deg)}° overhanging` : `${Math.round(-p.overhang_deg)}° slab`;
+  return `<figure><svg viewBox="-0.05 -0.05 ${(wide + 0.1).toFixed(2)} ${(high + 0.1).toFixed(2)}" width="${Math.round(Math.min(260, wide * 60))}" preserveAspectRatio="xMidYMax meet">
+    ${parts.map(q => `<path d="${q.d}" fill="var(--wall)" stroke="var(--mute)" stroke-width="0.02"><title>${esc(said(q.p))}, ${q.p.area_m2} m²</title></path>`).join('')}</svg>
+    <figcaption>Wall ${n}: ${parts.map(q => `${said(q.p)}, ${q.w.toFixed(1)} m by ${q.h.toFixed(1)} m${q.p.seen > 1 ? `, from ${q.p.seen} captures` : ''}`).join(' · ')}
+    <br>Captures: ${sec.meshes.map(m => `<a href="/m/${esc(m)}">${esc(names[m] || m)}</a>`).join(', ')}</figcaption></figure>`;
+}
+async function gymPage(id) {
+  const g = await api(`/api/gyms/${id}`);
+  document.title = `${g.name} · Gyms · BoulderMesh`;
+  $('#name').textContent = g.name;
+  $('#up').innerHTML = '· <a href="/gyms">All gyms</a>';
+  $('#sum').textContent = `${plural(g.captures.length, 'capture')} · ${plural(g.holds, 'hold')} in its library, ${g.full} known all round · gym captures taken within ${Math.round(g.radius_m)} m of here are of this gym`;
+  if (token) { $('#rename').hidden = false; $('#rename').onclick = async () => {
+    const name = prompt('What is this gym called?', g.name);
+    if (!name) return;
+    try { await api(`/api/gyms/${id}`, { json: { name } }); location.reload(); } catch (e) { $('#msg').textContent = e.message; }
+  }; }
+  const names = captureNames = Object.fromEntries(g.captures.filter(c => c.mesh).map(c => [c.mesh, c.name]));
+  const wanted = g.captures.reduce((n, c) => n + (c.wanted || 0), 0);
+  $('#page').innerHTML = `
+    <h2>Captures</h2>
+    <table><tr><th>Capture</th><th>Holds found</th><th>New to the library</th><th>Wanted close up</th></tr>
+    ${g.captures.map(c => `<tr><td>${c.mesh ? `<a href="/m/${esc(c.mesh)}">${esc(c.name)}</a>` : esc(c.name)}</td>
+      <td>${c.holds ?? `<span class="mute">${c.mesh ? 'not looked over yet' : 'not meshed yet'}</span>`}</td><td>${c.new ?? ''}</td><td>${c.wanted ? `<span class="part">${c.wanted}</span>` : c.wanted ?? ''}</td></tr>`).join('')}</table>
+    ${wanted ? `<p class="mute">A hold wanted close up is one the library has only seen part of (from below, say). In the app: get that capture's mesh, then
+      <i>Capture hold closeups…</i> with the set <i>New to the gym's library</i>; or <i>Add gym holds…</i> at the wall.</p>` : ''}
+    <h2>Walls</h2>
+    ${g.sections.length ? `<div class="walls">${g.sections.map((s, i) => wallFigure(s, i + 1, names)).join('')}</div>
+      <p class="mute">Each flat panel of wall as its captures saw it, square on. Captures of one stretch of wall are one wall here where they could be tied
+      (shared photos, or one's photos placed against the other's mesh); otherwise each is a wall of its own.</p>` : '<p class="mute">None found yet.</p>'}
+    <h2>Hold library</h2>
+    ${g.library.length ? `<div class="grid">${g.library.map((h, i) => `<div class="card" data-i="${i}"><canvas width="8" height="8"></canvas><div class="body">${about(h)}</div></div>`).join('')}</div>`
+      : '<p class="mute">No holds yet: they come from this gym\'s captures, once meshed.</p>'}`;
+  // each card's picture, as it comes into view
+  const todo = [];
+  let busy = false;
+  const next = async () => {
+    if (busy) return;
+    busy = true;
+    while (todo.length) { const card = todo.shift(); try { await picture(g.library[+card.dataset.i], card.querySelector('canvas')); } catch { /* left grey */ } }
+    busy = false;
+  };
+  const seen = new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting) { seen.unobserve(e.target); todo.push(e.target); } next(); }, { rootMargin: '300px' });
+  document.querySelectorAll('.card[data-i]').forEach(c => { seen.observe(c); c.onclick = () => look(g.library[+c.dataset.i]); });
+}
+async function listPage() {
+  const { gyms } = await api('/api/gyms');
+  $('#sum').textContent = 'Where gym captures were taken with the app. Captures taken near one another are of one gym.';
+  $('#page').innerHTML = gyms.length ? `<div class="grid gyms" style="margin-top:14px">${gyms.map(g => `<a class="card" href="/gym/${esc(g.id)}"><b>${esc(g.name)}</b><br>
+    <span class="mute">${plural(g.captures, 'capture')} · ${plural(g.holds, 'hold')}, ${g.full} known all round</span></a>`).join('')}</div>`
+    : '<p class="mute">None yet. A gym appears here with its first gym capture from the app (<i>Gym capture…</i> or <i>Add gym holds…</i>).</p>';
+}
+const m = location.pathname.match(/^\/gym\/([0-9a-f]{8})$/);
+(m ? gymPage(m[1]) : listPage()).then(() => { $('#msg').textContent = ''; }).catch(e => { $('#msg').textContent = e.message === 'not found' ? 'No such gym.' : e.message; });
+</script>
+</body>
+</html>

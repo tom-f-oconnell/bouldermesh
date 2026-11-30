@@ -29,6 +29,15 @@ Each side's tests read files the other really wrote (`shared/src/jvmTest/resourc
                                           A mesh is then shown in the site's own viewer, /m/<mesh>, in a web view given the
                                           phone's token (as the page keeps it: localStorage bm_token)
 
+    GET /api/gyms/near?lat=<deg>&lng=<deg>  {gym: {id, name, m, captures, holds, full, library} | null, radius_m}: the gym a
+                                          place is in (the nearest within radius_m; m: how far), for a gym capture
+                                          about to start: library is where its hold library is
+    GET /api/gyms/<gym>/library           {v, gym, name, holds: [{id, kind, r_m, h_m, full, labs: [[L, a, b]]}]}: its
+                                          library as a phone takes it (shared HoldLibrary.kt): each hold's size (r_m:
+                                          the radius of a circle as big as its footprint; h_m: how far it stands out),
+                                          its colours (CIELAB, as the apps' Picture has them) and whether the library
+                                          knows it all round (full). kind: "hold" or "volume"
+
 **The plan** (JSON). Lengths are the mesh's own units unless they say metres; +Y is up.
 
     v, made, key          the format's version (3: sets, roles, need.detail and need.texture; a hold's sets, holds and detail_m); when it was made; what it was made from: a capture's record gives
@@ -207,7 +216,17 @@ changed: `to`), `photo_ms` (Android: what a photo cost, acquire_ms and copy_ms o
 **Crashes**: what the app wrote as it crashed, one file each, sent with the next capture uploaded to
 `POST /api/projects/<id>/capture/crash` and kept in its project's `crashes/`; the owner's phone is told.
 
+**A gym capture's gym.** The answer to `POST /api/projects/<id>/capture` has `gym: {id, name}` when the record is a gym
+capture's (it has `gym`, or `mode` "holds") or adds to a gym capture's mesh: the gym it's of, by its `place` (else its
+photos' GPS): the nearest within the server's radius, else one made there.
+
 ## On the server, once a capture is meshed
+
+A gym capture's mesh is looked over (backend/gyms.py): its wall's panels, the holds on them, and which hold of its
+gym's library each is, kept beside it as `gymholds.json` (`GET /api/meshes/<mesh>/gym`). The holds the library
+doesn't know all round become a set of beta of the uploader's on the mesh, "New to the gym's library", which a plan's
+`sets` then lists like any other: a capture for that set (hold closeups) is what fills the library in.
+
 
 A capture's mesh is kept beside the mesh it added to (`meshes.adds_to`), never in its place, and tied to it by
 `frame.json` in its folder: how the former mesh's coordinates sit in its own. `backend/frames.py` has the format and

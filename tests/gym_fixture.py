@@ -6,6 +6,7 @@ took it.
     shape(seed)                 a hold's shape: how far it stands out at each spot round its middle
     wall(placed, ...)           a wall with holds on it: {V, F, cams, metres_per_unit, frame, placed}
     below(w), front(w)          cameras that only look up at it from the ground, or stand all round each hold
+    write_mesh(folder, w)       the wall as a mesh's folder (mesh.glb)
 """
 from __future__ import annotations
 
@@ -129,7 +130,15 @@ def front(w: dict) -> list[dict]:
 
 
 def below(w: dict, eye: float = -0.6) -> list[dict]:
-    """Cameras that only look up at the wall: from below its foot (`eye` up the wall, so under every hold), a step or two out."""
+    """Cameras that only look up at the wall: from below its foot (`eye` up the wall, so under every hold: for a wall
+    made with no floor, which they'd be under), a step or two out."""
     width = w["size"][0]
     spots = [((x, eye, out), (x + dx, 1.2)) for x in np.linspace(0.1, width - 0.1, 7) for out in (0.9, 1.5) for dx in (-0.4, 0.0, 0.4)]
     return _cams(w, spots, "below")
+
+
+def write_mesh(d, w: dict) -> None:
+    """A made-up wall as a mesh's folder, as far as gyms.run() and the site's viewer read one: mesh.glb, plain grey."""
+    import holdlib
+    d.mkdir(parents=True)
+    holdlib.write_glb(d / "mesh.glb", w["V"], w["F"], rgb="#b9b6ae", per_vertex=False)

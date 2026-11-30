@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Gyms as the server keeps them: a gym capture put in its gym when its record arrives, its mesh looked over once made
+(make_gym()), the holds its gym's library doesn't know all round kept as a set of beta, and what the site and the apps
+are told of gyms (/api/gyms…). On made-up walls (gym_fixture.py), with no meshing."""
+from __future__ import annotations
+
+import json
+import math
+import os
+import pathlib
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "backend"))
+sys.path.insert(0, str(ROOT / "tests"))
+tmp = pathlib.Path(tempfile.mkdtemp(prefix="bouldermesh-gymserver-"))
+os.environ["DATA_DIR"] = str(tmp)
+for name in ("EDIT_TOKEN", "READ_ONLY"):
+    os.environ.pop(name, None)
+
+import numpy as np  # noqa: E402
+from PIL import Image  # noqa: E402
+
+import beta  # noqa: E402
+import gyms  # noqa: E402
+import holdlib  # noqa: E402
+import phonedata  # noqa: E402
+import server  # noqa: E402
+from gym_fixture import below, front, wall, write_mesh  # noqa: E402
+
+server.init_db()
+HERE = (34.1601, -118.1353)
+green = Image.new("RGB", (1080, 1920), (30, 160, 60))
+
+
+def capture(pid: str, mid: str, w: dict, cams: list[dict], record: dict, at=HERE, created: float = 1.0) -> None:
+    """A gym capture as the server has it once meshed: its project (photos with where the phone was, its record) and
+    its mesh (mesh.glb, cameras.json)."""
+    pdir = server.PROJECTS / pid
+    (pdir / "photos").mkdir(parents=True)
+    k = w["metres_per_unit"]
+    for cam in cams:        # the phone's world: the mesh's, in metres, moved a little
+        p = [float(x) for x in phonedata._centre(cam) * k + [1.0, 0.2, -3.0]]
+        exif = Image.Exif()
+        exif.get_ifd(phonedata.EXIF_IFD)[phonedata.USER_COMMENT] = b"ASCII\0\0\0" + phonedata.MARK + json.dumps({"v": 1, "ar": {"s": "a", "p": p}}).encode()
+        green.save(pdir / "photos" / cam["name"], exif=exif, quality=60)
+    fr = w["frame"]
+    marked = [{"id": f"g{i + 1}", "s": "a", "p": [float(x) for x in fr["o"] + h["at"][0] * fr["u"] + h["at"][1] * fr["v"] + 0.02 * fr["n"] + [1.0, 0.2, -3.0]]}
+              for i, h in enumerate(w["placed"])]
+    (pdir / server.CAPTURE_FILE).write_text(json.dumps({"v": 9, "shots": [], "marked": marked, "place": {"lat": at[0], "lng": at[1], "acc_m": 20.0, "n": 5}, **record}))
+    server.q("INSERT INTO projects(id,name,created,kind,status,mesh_id) VALUES(?,?,?,?,?,?)", pid, f"capture {pid}", created, "user", "done", mid, write=True)
+    write_mesh(server.MESHES / mid, w)
+    (server.MESHES / mid / "cameras.json").write_text(json.dumps(cams))
+    server.q("INSERT INTO meshes(id,name,filename,source,created) VALUES(?,?,?,?,?)", mid, f"capture {pid}", "mesh.glb", f"project:{pid}", created, write=True)
+
+
+def log_of(pid: str) -> str:
+    return (server.PROJECTS / pid / "job.log").read_text() if (server.PROJECTS / pid / "job.log").exists() else server.q("SELECT log FROM projects WHERE id=?", pid, one=True)["log"]
+
+
+# ---- a gym climb's capture, photographed all round: its gym, its holds, its library ---------------------------------------
+spots = [{"seed": s, "at": at, "turn_deg": 40.0 * s} for s, at in zip(range(5), ((0.4, 0.5), (1.0, 0.5), (1.6, 0.5), (0.7, 1.1), (1.3, 1.1)))]
+w1 = wall(spots, size=(2.0, 1.6), seed=1, noise_m=0.0015)
+capture("aaaa00000001", "bbbb00000001", w1, front(w1), {"gym": {"name": "green", "holds": []}, "mode": "orbit"})
+assert server.gym_capture({"gym": {"name": "green"}}) and server.gym_capture({"mode": "holds"}) and not server.gym_capture({"mode": "orbit"}) and not server.gym_capture(None)
+assert server.project_gym("aaaa00000001", put=False) is None
+g = server.project_gym("aaaa00000001")
+assert g and g["name"].startswith("Gym near 34.1601") and "gym: a capture of Gym near" in log_of("aaaa00000001"), g
+assert server.make_gym("bbbb00000001") is True
+rec = gyms.record(server.MESHES / "bbbb00000001")
+assert rec["gym"] == g["id"] and len(rec["holds"]) == 5 and abs(rec["metres_per_unit"] - w1["metres_per_unit"]) < 1e-3, "sized by the phone's places, with no scale found yet"
+assert sorted(h["marked"] for h in rec["holds"]) == ["g1", "g2", "g3", "g4", "g5"] and all(h["new"] and h["full"] for h in rec["holds"])
+assert all(h["colour"]["name"] == "green" for h in rec["holds"]), rec["holds"][0]["colour"]
+assert "5 hold(s) on them: 0 the library knew, 5 new to it" in log_of("aaaa00000001"), log_of("aaaa00000001")
+assert server.make_gym("bbbb00000001") is False, "looked over already"
+assert not [s for s in beta.load_sets(server.MESHES / "bbbb00000001") if (s.get("from") or {}).get("gym")], "all known all round: nothing to ask for"
+assert gyms.get(server.GYMS, g["id"])["captures"][0]["mesh"] == "bbbb00000001"
+
+# ---- the same holds set again, seen from below, 150 m off by its fix; and a hold the library has never seen ---------------------
+north = lambda m: (HERE[0] + m / 111_195.0, HERE[1])  # noqa: E731
+again = [{"seed": s, "at": at, "turn_deg": 100.0 + 70.0 * s} for s, at in zip((3, 1, 4, 30), ((0.4, 0.7), (1.0, 0.7), (1.6, 0.7), (1.0, 1.2)))]
+w2 = wall(again, size=(2.0, 1.6), seed=2, noise_m=0.0015, overhang_deg=30.0, yaw_deg=-20.0, metres_per_unit=1.4, floor=False)
+capture("aaaa00000002", "bbbb00000002", w2, below(w2), {"gym": {"name": "green", "holds": []}, "mode": "orbit"}, at=north(150), created=2.0)
+assert server.project_gym("aaaa00000002")["id"] == g["id"], "within a quarter of a mile: the same gym"
+assert server.make_gym("bbbb00000002") is True
+rec2 = gyms.record(server.MESHES / "bbbb00000002")
+known = [h for h in rec2["holds"] if not h["new"]]
+assert len(rec2["holds"]) == 4 and len(known) == 3 and all(h["filled"] and h["full"] for h in known), rec2["holds"]
+(new,) = [h for h in rec2["holds"] if h["new"]]
+assert not new["full"] and new["marked"] == "g4"
+(ask,) = [s for s in beta.load_sets(server.MESHES / "bbbb00000002") if (s.get("from") or {}).get("gym") == g["id"]]
+assert ask["name"] == beta.GYM_SET_NAME and len(ask["holds"]) == 1 and np.allclose(ask["holds"][0]["p"], new["p"], atol=1e-4) and ask["holds"][0]["role"] == "hand", ask
+assert "1 hold the library doesn't know all round" in log_of("aaaa00000002") and "3 known better from the library" in log_of("aaaa00000002"), log_of("aaaa00000002")
+lib = holdlib.Library(server.GYMS / g["id"])
+assert len(lib.holds) == 6 and sum(e["full"] for e in lib.holds) == 5
+
+# ---- a capture taken to add holds, far away: another gym; its holds lie on a floor -----------------------------------------
+w3 = wall([{"seed": 30, "at": (0.5, 0.5), "turn_deg": 15.0}], size=(1.0, 1.0), seed=3, noise_m=0.0015, overhang_deg=-90.0, floor=False)
+capture("aaaa00000003", "bbbb00000003", w3, front(w3), {"mode": "holds"}, at=north(2500), created=3.0)
+g3 = server.project_gym("aaaa00000003")
+assert g3["id"] != g["id"]
+assert server.make_gym("bbbb00000003") is True
+rec3 = gyms.record(server.MESHES / "bbbb00000003")
+assert rec3["floors"] and len(rec3["holds"]) == 1 and rec3["holds"][0]["full"] and [p["kind"] for p in rec3["panels"]] == ["floor"], rec3["panels"]
+assert beta.capture_set_name({"mode": "holds"}) == beta.HOLDS_SET_NAME and beta.capture_set_name({"gym": {"name": "yellow"}}) == "Yellow climb (gym)"
+
+# a capture that's no gym's; and one nothing places
+(server.PROJECTS / "aaaa00000004" / "photos").mkdir(parents=True)
+(server.PROJECTS / "aaaa00000004" / server.CAPTURE_FILE).write_text(json.dumps({"mode": "orbit", "shots": [], "place": {"lat": HERE[0], "lng": HERE[1]}}))
+server.q("INSERT INTO projects(id,name,created,kind,status) VALUES(?,?,?,?,?)", "aaaa00000004", "a rock", 4.0, "user", "new", write=True)
+assert server.project_gym("aaaa00000004") is None and len(gyms.load(server.GYMS)) == 2
+(server.PROJECTS / "aaaa00000005" / "photos").mkdir(parents=True)
+(server.PROJECTS / "aaaa00000005" / server.CAPTURE_FILE).write_text(json.dumps({"mode": "holds", "shots": []}))
+server.q("INSERT INTO projects(id,name,created,kind,status) VALUES(?,?,?,?,?)", "aaaa00000005", "holds", 5.0, "user", "new", write=True)
+assert server.project_gym("aaaa00000005") is None and "nothing says where it was taken" in log_of("aaaa00000005")
+# hold closeups of a gym climb's mesh (a capture adding to it, not itself a gym capture): of its gym
+(server.PROJECTS / "aaaa00000006" / "photos").mkdir(parents=True)
+(server.PROJECTS / "aaaa00000006" / server.CAPTURE_FILE).write_text(json.dumps({"mode": "plan", "mesh": "bbbb00000002", "shots": []}))
+server.q("INSERT INTO projects(id,name,created,kind,status) VALUES(?,?,?,?,?)", "aaaa00000006", "closeups", 6.0, "user", "new", write=True)
+assert server.project_gym("aaaa00000006")["id"] == g["id"] and "the gym of the mesh it adds to" in log_of("aaaa00000006")
+
+# ---- what the site and the apps are told -----------------------------------------------------------------------------------
+view = server.gym_view(g["id"], None)
+assert view["captures"][0]["mesh"] == "bbbb00000001" and view["captures"][1]["wanted"] == 1 and view["holds"] == 6 and view["full"] == 5, view["captures"]
+assert len(view["library"]) == 6 and view["library"][0]["glb"].startswith(f"/gyms/{g['id']}/holds/") and len(view["library"][0]["sightings"]) == 2
+assert len(view["sections"]) == 2 and all(any(p["kind"] == "wall" for p in s["panels"]) for s in view["sections"]), "two walls, tied by nothing"
+assert server.gym_view(g["id"], {"aaaa00000001", "aaaa00000002", "aaaa00000006"}) is None, "nothing of it for someone who may see none of its captures"
+part = server.gym_view(g["id"], {"aaaa00000002"})
+assert len(part["captures"]) == 2 and len(part["library"]) == 5, "a capture waiting to be approved, and the hold only it has seen, aren't shown"
+mg = server.mesh_gym("bbbb00000002")
+assert mg["gym"]["id"] == g["id"] and len(mg["holds"]) == 4 and all(h["glb"] and len(h["matrix"]) == 16 for h in mg["holds"]) and server.mesh_gym("bbbb0000ffff") is None
+
+httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+threading.Thread(target=httpd.serve_forever, daemon=True).start()
+B = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+
+def get(path: str, raw: bool = False):
+    with urllib.request.urlopen(B + path) as r:
+        body = r.read()
+        return (body, dict(r.headers)) if raw else json.loads(body)
+
+
+def post(path: str, body: dict):
+    req = urllib.request.Request(B + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req) as r:
+        return json.loads(r.read())
+
+
+listed = get("/api/gyms")["gyms"]
+assert {x["id"] for x in listed} == {g["id"], g3["id"]} and next(x for x in listed if x["id"] == g["id"])["captures"] == 3
+near = get(f"/api/gyms/near?lat={north(300)[0]}&lng={HERE[1]}")
+assert near["gym"]["id"] == g["id"] and near["radius_m"] == 402.0 and near["gym"]["library"] == f"/api/gyms/{g['id']}/library" and 200 < near["gym"]["m"] < 300
+assert get(f"/api/gyms/near?lat={north(1200)[0]}&lng={HERE[1]}")["gym"] is None
+pack = get(near["gym"]["library"])
+assert pack["gym"] == g["id"] and len(pack["holds"]) == 6 and all(h["labs"] and h["r_m"] > 0 for h in pack["holds"]) and sum(h["full"] for h in pack["holds"]) == 5
+body, headers = get(view["library"][0]["glb"], raw=True)
+assert body[:4] == b"glTF" and "max-age=31536000" in headers["Cache-Control"] and headers["Content-Type"] == "model/gltf-binary", headers
+assert get("/api/meshes/bbbb00000002/gym")["gym"]["id"] == g["id"]
+for missing in ("/api/meshes/bbbb0000ffff/gym", "/api/gyms/00000000", "/gyms/00000000/holds/00000000.glb"):
+    try:
+        get(missing)
+        raise AssertionError(missing)
+    except urllib.error.HTTPError as e:
+        assert e.code == 404, (missing, e.code)
+page, headers = get(f"/gym/{g['id']}", raw=True)
+assert b"<title>" in page and headers["Content-Type"].startswith("text/html") and get("/gyms", raw=True)[0] == page
+assert post(f"/api/gyms/{g['id']}", {"name": "The Home Wall"})["name"] == "The Home Wall" and get(f"/api/gyms/{g['id']}")["name"] == "The Home Wall"
+
+# ---- looked over again from an empty library; a mesh deleted leaves its gym ---------------------------------------------------
+threading.Thread(target=server.gym_worker, daemon=True).start()
+assert "2 captures" in post(f"/api/gyms/{g['id']}/again", {})["result"]
+deadline = time.time() + 120
+while time.time() < deadline and (server._gyms_queued or server._gym_now or not server._gyms_wanted.empty()):
+    time.sleep(0.2)
+lib = holdlib.Library(server.GYMS / g["id"])
+assert len(lib.holds) == 6 and sum(e["full"] for e in lib.holds) == 5 and all(e["created"] > 100 for e in lib.holds), "made afresh, the same"
+assert len(gyms.record(server.MESHES / "bbbb00000002")["holds"]) == 4
+server.gym_forget("bbbb00000002")
+deadline = time.time() + 30
+while time.time() < deadline and not server._gyms_wanted.empty():
+    time.sleep(0.1)
+time.sleep(0.5)
+lib = holdlib.Library(server.GYMS / g["id"])
+assert len(lib.holds) == 5 and all(len(e["instances"]) == 1 for e in lib.holds), "the hold only it had seen goes with it"
+server.delete_project("aaaa00000003")
+assert gyms.of_project(server.GYMS, "aaaa00000003") is None
+httpd.shutdown()
+print("ok")
