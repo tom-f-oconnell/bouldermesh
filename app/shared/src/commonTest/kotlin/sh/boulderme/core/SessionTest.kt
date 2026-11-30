@@ -319,13 +319,16 @@ class SessionTest {
         val s = session()
         val aim = truth.apply(Vec3(-0.5, 1.0, 0.0))
         val pose = TestWorld.look(truth.apply(Vec3(-0.5, 1.0, 1.1)), aim)
-        // turning 0.15 rad/s through a 1/250 s shutter at 3000 pixels: 1.8 pixels. Too much for Strict however long
+        // turning 0.08 rad/s through a 1/125 s shutter at 3000 pixels: 1.9 pixels. Too much for Strict however long
         // it lasts; Relaxed takes it at its first frame, though not 3 pixels; Off takes whatever
-        assertTrue(!s.frame(FrameIn(pose, 0.15, 0.004, true, 1.0)).shoot && !s.frame(FrameIn(pose, 0.15, 0.004, true, 1.5)).shoot)
+        assertTrue(!s.frame(FrameIn(pose, 0.08, 0.008, true, 1.0)).shoot && !s.frame(FrameIn(pose, 0.08, 0.008, true, 1.5)).shoot)
         s.steadiness = Steadiness.RELAXED
-        assertTrue(!s.frame(FrameIn(pose, 0.25, 0.004, true, 1.6)).steady)
-        val relaxed = s.frame(FrameIn(pose, 0.15, 0.004, true, 1.7))
+        assertTrue(!s.frame(FrameIn(pose, 0.125, 0.008, true, 1.6)).steady)
+        val relaxed = s.frame(FrameIn(pose, 0.08, 0.008, true, 1.7))
         assertTrue(relaxed.steady && relaxed.shoot && "aking the photo" in relaxed.hint.text, relaxed.hint.text)
+        // nor while it turns faster than 0.09 rad/s, though a short shutter makes little smear of it: 0.2 rad/s
+        // through 1/1000 s is 0.6 pixels, and bends the picture as it's read out
+        assertTrue(!s.frame(FrameIn(pose, 0.2, 0.001, true, 1.75)).steady)
         s.steadiness = Steadiness.OFF
         assertTrue(s.frame(FrameIn(pose, 0.5, 0.004, true, 1.8)).shoot)
         // a sharp photo the phone was turning for (3 pixels expected): only Strict goes by the expectation

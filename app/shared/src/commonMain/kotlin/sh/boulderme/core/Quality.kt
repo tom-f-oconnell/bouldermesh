@@ -19,12 +19,18 @@ data class ImageStats(val sharp: Double, val detail: Double, val clipHigh: Doubl
  * How still the phone has to be for a photo: its smear from the phone's own motion (Quality.smear()) at most `gatePx`
  * for `dwellS` before one is taken (no limit if null), and one that comes out expected to be smeared by more than
  * `rejectPx` not kept (none if null: then only what its pixels show of it decides, Quality.SHARP_OF_USUAL).
+ * `turnRadS`: nor is one taken while the phone turns faster than this, however short its shutter (none if null). A
+ * camera reads its picture out a line at a time, over a time that isn't its shutter's, and a phone turning meanwhile
+ * bends the picture: no smear to see, but its lines no longer agree with one place for the camera.
  */
-enum class Steadiness(val key: String, val gatePx: Double?, val dwellS: Double, val rejectPx: Double?) {
+enum class Steadiness(val key: String, val gatePx: Double?, val dwellS: Double, val rejectPx: Double?, val turnRadS: Double? = null) {
     STRICT("strict", 1.0, 0.3, 1.5),
     // experiments/steady: every photo of a capture smeared by 2 pixels left its mesh's shape as two runs of the same
-    // photos leave it, and its texture about a tenth less sharp
-    RELAXED("relaxed", 2.0, 0.0, null),
+    // photos leave it, and its texture about a tenth less sharp. Bent as well, by what a read-out of 25 ms would make
+    // of the same turning, the shape suffered once the bend passed some 2 thousandths of a radian across the picture:
+    // 0.09 rad/s for that long. (Strict, by its pixel of smear, already holds an iPhone's 12 MP stills at 1/120 s to
+    // half that, and a Pixel 6's frames to about that.)
+    RELAXED("relaxed", 2.0, 0.0, null, 0.09),
     OFF("off", null, 0.0, null);
 
     fun next(): Steadiness = entries[(ordinal + 1) % entries.size]

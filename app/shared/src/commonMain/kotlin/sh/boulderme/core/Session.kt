@@ -320,8 +320,8 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
             // how far off what's being photographed is; from a view to stand at, that's the rock, taken as a few metres off
             val far = target?.let { if (it.target.isView) VIEW_FAR_M else inMesh.centre.distance(it.target.point) * cov.metresPerUnit }
             val smear = Quality.smear(f.gyroRadS, speed, f.exposureS, eye.lens.fx, far); val blur = smear.px
-            val steadyS = steadyFor(blur, f.t)      // counted when all's done too: Take still takes one
-            val steady = steadyNow(blur, steadyS)
+            val steadyS = steadyFor(smear, f.t)      // counted when all's done too: Take still takes one
+            val steady = steadyNow(smear, steadyS)
             if (target == null) return FrameOut(Hint(Hint.Kind.DONE, if (progress.total == 0) "Nothing to do here: widen what counts" else "Done: every part that counts is covered. Finish, or widen to the rest."), false, progress, blur, steadyS = steadyS, steady = steady, smear = smear)
             val worth = cov.gain(eye, enough = 1) > 0
             val doomed = lightRefused(f.pose)
@@ -330,8 +330,8 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
         }
         if (orb != null) {
             val smear = Quality.smear(f.gyroRadS, speed, f.exposureS, f.pose.lens.fx, f.pose.centre.distance(orb.centre)); val blur = smear.px
-            val steadyS = steadyFor(blur, f.t)
-            val steady = steadyNow(blur, steadyS)
+            val steadyS = steadyFor(smear, f.t)
+            val steady = steadyNow(smear, steadyS)
             val useful = orb.useful(f.pose)
             val doomed = lightRefused(f.pose)
             val g = gym
@@ -364,16 +364,18 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
         return h.copy(text = lead + (if (lead.isEmpty()) say.replaceFirstChar { it.uppercase() } else say) + if (why.isEmpty()) "" else " ($why)")
     }
 
-    /** How long the phone has been still enough for a photo, up to this frame at `t` whose blur is `blur`: 0 if it isn't now. */
-    private fun steadyFor(blur: Double, t: Double): Double {
-        val gate = steadiness.gatePx
-        if (gate != null && blur > gate) { steadySince = null; return 0.0 }
+    /** Whether a photo taken now, smeared as `smear` has it, would be still enough for `steadiness`. */
+    private fun stillEnough(smear: Quality.Smear): Boolean =
+        steadiness.gatePx.let { it == null || smear.px <= it } && steadiness.turnRadS.let { it == null || smear.gyroRadS <= it }
+
+    /** How long the phone has been still enough for a photo, up to this frame at `t`: 0 if it isn't now. */
+    private fun steadyFor(smear: Quality.Smear, t: Double): Double {
+        if (!stillEnough(smear)) { steadySince = null; return 0.0 }
         return t - (steadySince ?: t.also { steadySince = it })
     }
 
     /** Whether the phone is still enough for a photo now, and has been for as long as `steadiness` asks. */
-    private fun steadyNow(blur: Double, steadyS: Double): Boolean =
-        steadiness.gatePx.let { it == null || blur <= it } && steadyS >= steadiness.dwellS
+    private fun steadyNow(smear: Quality.Smear, steadyS: Double): Boolean = stillEnough(smear) && steadyS >= steadiness.dwellS
 
     /**
      * Whether a photo from `pose` would be the one just not kept for its light over again: the phone hasn't moved

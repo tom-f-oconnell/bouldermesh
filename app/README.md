@@ -171,7 +171,8 @@ in Terms.kt), from the next start (or at once when signing in). The phone's own 
   black, or if the phone had lost track of where it was. Sky and sunlit ground at a picture's edges are let be. After
   one not kept for its light, Auto takes no other until the phone has moved 10 cm or turned 8°.
 - **Steady** (the capture screen's button, kept from one capture to the next): *strict* takes a photo once that smear
-  has been under 1 pixel for 0.3 s; *relaxed* at the first frame it's under 2, and keeps a photo by what its pixels
+  has been under 1 pixel for 0.3 s; *relaxed* at the first frame it's under 2 with the phone turning no faster than
+  0.09 rad/s (a camera reads its picture out a line at a time, and turning bends it however short the shutter), and keeps a photo by what its pixels
   show (softer than half this capture's usual isn't kept, which is about 3 pixels of smear) and not by the smear
   expected; *off* takes at once and keeps likewise. What relaxed gives up, measured: [experiments/steady](../experiments/steady/README.md).
 - **Each photo carries** its readings in its EXIF (`BMSH1:` in UserComment, and the usual GPS tags), and the capture a
