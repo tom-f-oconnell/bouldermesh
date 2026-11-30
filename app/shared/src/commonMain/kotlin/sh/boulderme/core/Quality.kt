@@ -19,17 +19,21 @@ data class ImageStats(val sharp: Double, val detail: Double, val clipHigh: Doubl
  * How still the phone has to be for a photo: its smear from the phone's own motion (Quality.smear()) at most `gatePx`
  * for `dwellS` before one is taken (no limit if null), and one that comes out expected to be smeared by more than
  * `rejectPx` not kept (none if null: then only what its pixels show of it decides, Quality.SHARP_OF_USUAL).
- * `turnRadS`: nor is one taken while the phone turns faster than this, however short its shutter (none if null). A
- * camera reads its picture out a line at a time, over a time that isn't its shutter's, and a phone turning meanwhile
- * bends the picture: no smear to see, but its lines no longer agree with one place for the camera.
+ * `turnRadS`: nor is one taken while the phone turns faster than this, however short its shutter (none if null), and
+ * one the phone turned faster than `rejectTurnRadS` for isn't kept (none if null). A camera reads its picture out a
+ * line at a time, over a time that isn't its shutter's, and a phone turning meanwhile bends the picture: no smear to
+ * see, but its lines no longer agree with one place for the camera.
  */
-enum class Steadiness(val key: String, val gatePx: Double?, val dwellS: Double, val rejectPx: Double?, val turnRadS: Double? = null) {
-    STRICT("strict", 1.0, 0.3, 1.5),
+enum class Steadiness(val key: String, val gatePx: Double?, val dwellS: Double, val rejectPx: Double?, val turnRadS: Double? = null,
+                      val rejectTurnRadS: Double? = null) {
     // experiments/steady: every photo of a capture smeared by 2 pixels left its mesh's shape as two runs of the same
-    // photos leave it, and its texture about a tenth less sharp. Bent as well, by what a read-out of 25 ms would make
-    // of the same turning, the shape suffered once the bend passed some 2 thousandths of a radian across the picture:
-    // 0.09 rad/s for that long. (Strict, by its pixel of smear, already holds an iPhone's 12 MP stills at 1/120 s to
-    // half that, and a Pixel 6's frames to about that.)
+    // photos leave it, and its texture a tenth to a fifth less sharp. Bent as well, by what a read-out of 25 ms would
+    // make of the same turning, the shape suffered once the bend passed some 2 thousandths of a radian across the
+    // picture: 0.09 rad/s for that long, whatever the shutter. Strict's pixel of smear holds an iPhone's 12 MP stills
+    // at 1/120 s to half that, and a Pixel 6's frames to about that, but in sunlight (1/500 s) the iPhone's only to
+    // twice it and the Pixel's to four times it: so the limit is strict's too, and a photo taken (by Take, say) at
+    // over half as much again isn't kept, as with its smear.
+    STRICT("strict", 1.0, 0.3, 1.5, 0.09, 0.135),
     RELAXED("relaxed", 2.0, 0.0, null, 0.09),
     OFF("off", null, 0.0, null);
 
@@ -130,11 +134,15 @@ object Quality {
      * @param usualSharp how sharp this capture's good photos have been, if there are enough to say: one well under that
      *   is soft, whatever the lens and the phone's own sharpening make of "sharp".
      * @param motionLimit the smear from the phone's own motion a photo is kept with (Steadiness.rejectPx): null for any.
+     * @param turnRadS how fast the phone was turning as the picture was taken, and `turnLimit` how fast a photo is kept
+     *   with (Steadiness.rejectTurnRadS): null for any.
      */
-    fun judge(stats: ImageStats?, blurPx: Double, tracking: Boolean = true, usualSharp: Double? = null, motionLimit: Double? = BLUR_PX): Verdict {
+    fun judge(stats: ImageStats?, blurPx: Double, tracking: Boolean = true, usualSharp: Double? = null, motionLimit: Double? = BLUR_PX,
+              turnRadS: Double = 0.0, turnLimit: Double? = null): Verdict {
         val why = ArrayList<String>()
         var light: String? = null
         if (motionLimit != null && blurPx > motionLimit) why.add("the phone was moving (about ${(blurPx * 10).toInt() / 10.0} pixels of blur)")
+        else if (turnLimit != null && turnRadS > turnLimit) why.add("the phone was turning (it bends the picture, however short the shutter)")
         if (stats != null) {
             val least = usualSharp?.let { max(SHARP_FLOOR, SHARP_OF_USUAL * it) } ?: SHARP_LEAST
             if (stats.detail >= DETAIL_LEAST && stats.sharp < least) why.add("it came out soft: out of focus, or blurred")

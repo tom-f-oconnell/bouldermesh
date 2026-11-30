@@ -181,15 +181,17 @@ in Terms.kt), from the next start (or at once when signing in). The phone's own 
   drift apart. In simulation this finds down to about 0.1°. On a Pixel 6 the turn never finished until a fix in
   Nov 2026 (every one came out "didn't add up"); since then it's untried on a phone.
 - **A photo isn't kept** if the phone's own motion would have smeared it by more than 1.5 pixels (from its gyroscope
-  and its speed as the picture was taken, and the shutter time), if it's much softer than this capture's others, if
+  and its speed as the picture was taken, and the shutter time) or the phone was turning faster than 0.135 rad/s (8° a
+  second), if it's much softer than this capture's others, if
   more than 5% of its middle (half its width by half its height) is blown out, or 25% of all of it, or 25% of it is
   black, or if the phone had lost track of where it was. Sky and sunlit ground at a picture's edges are let be. After
   one not kept for its light, Auto takes no other until the phone has moved 10 cm or turned 8°.
 - **Steady** (the capture screen's button, kept from one capture to the next): *strict* takes a photo once that smear
-  has been under 1 pixel for 0.3 s; *relaxed* at the first frame it's under 2 with the phone turning no faster than
-  0.09 rad/s (a camera reads its picture out a line at a time, and turning bends it however short the shutter), and keeps a photo by what its pixels
-  show (softer than half this capture's usual isn't kept, which is about 3 pixels of smear) and not by the smear
-  expected; *off* takes at once and keeps likewise. What relaxed gives up, measured: [experiments/steady](../experiments/steady/README.md).
+  has been under 1 pixel for 0.3 s; *relaxed* at the first frame it's under 2, and keeps a photo by what its pixels
+  show (softer than half this capture's usual isn't kept, which is about 3 pixels of smear) and not by the smear or
+  the turning expected; *off* takes at once and keeps likewise. Strict and relaxed both take none while the phone
+  turns faster than 0.09 rad/s (5° a second): a camera reads its picture out a line at a time, and turning bends it
+  however short the shutter, which in sunlight strict's pixel of smear alone let through at two to four times that. What relaxed gives up, measured: [experiments/steady](../experiments/steady/README.md).
 - **Each photo carries** its readings in its EXIF (`BMSH1:` in UserComment, and the usual GPS tags), and the capture a
   record (`capture.json`): [FORMAT.md](FORMAT.md). The server uses them to level the mesh, size it (from how far the
   phone moved between photos), turn it to north and put it on the map.

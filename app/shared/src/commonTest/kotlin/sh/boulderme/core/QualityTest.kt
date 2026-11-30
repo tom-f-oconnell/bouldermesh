@@ -68,6 +68,8 @@ class QualityTest {
         val white = ImageStats(1.0, 8.0, 0.3, 0.0, 220.0, clipHighMid = 0.0)
         assertTrue(Quality.judge(white, 0.2).reasons.single().contains("30% of it"))
         assertTrue(Quality.judge(null, 2.4, motionLimit = null).ok, "with no limit on its motion, only its pixels decide")
+        assertTrue(Quality.judge(null, 0.4, turnRadS = 0.2, turnLimit = 0.135).reasons.single().contains("turning") && Quality.judge(null, 0.4, turnRadS = 0.2).ok)
+        assertTrue(Quality.judge(null, 3.0, turnRadS = 0.2, turnLimit = 0.135).reasons.single().contains("moving"), "one reason for the phone's motion, not two")
         assertTrue(Steadiness.of("relaxed") == Steadiness.RELAXED && Steadiness.of(null) == Steadiness.STRICT && Steadiness.OFF.next() == Steadiness.STRICT)
         val dark = Quality.imageStats(ByteArray(w * h) { if (it % 2 == 0) 2 else 90 }, w, h)
         assertTrue(Quality.judge(dark, 0.2).reasons.any { "dark" in it })

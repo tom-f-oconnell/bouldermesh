@@ -2973,9 +2973,12 @@ a short history, lined up with the camera's clock) and the tracked speed as of t
 the latest reading (a frame is 0.18 s old by the time a Pixel 6 handles it, so a tap on Take jolted the phone into a
 photo already taken) and the speed as the photo was judged, half a second on: of 573 photos in the first nine captures
 108 weren't kept for moving, and by the measure above they were as sharp as the rest. How still is still enough is the
-capture screen's *Steady*: strict (the above), relaxed (under 2 pixels and turning no faster than 0.09 rad/s, no wait,
-kept by its pixels alone) or off; experiments/steady has what smear costs a mesh, and what the bend of a picture read
-out a line at a time costs it, which is more.
+capture screen's *Steady*: strict (the above), relaxed (under 2 pixels, no wait, kept by its pixels alone) or off;
+experiments/steady has what smear costs a mesh, and what the bend of a picture read out a line at a time costs it,
+which is more. That bend is the turning's over the read-out's time, not the shutter's, so a short shutter is no help:
+strict and relaxed both take no photo while the phone turns faster than 0.09 rad/s, and strict keeps none it turned
+faster than 0.135 for (since Nov 30; its pixel of smear had held turning to that only indoors, and in sunlight let
+through two to four times it). The read-out's 25 ms is a guess for both phones.
 
 **Which way is down.** It sets the steepness of every wall in the mesh, where a climb at 45° is far harder than one
 at 40°, so the aim is well under a degree. Meshes from the web don't come near: of 245 in the site's data on

@@ -56,7 +56,8 @@ clearly. **The texture pays:** a tenth to a fifth less sharp at 2 pixels, a quar
 | 9 (12 px of the Pixel's) | gym wall 53% |
 
 At a read-out of 25 ms, 2 and 4 thousandths are a phone turning at 0.08 and 0.16 rad/s, whatever its shutter: hence
-relaxed's limit on turning, 0.09 rad/s. The read-out time is a guess for both phones, and neither's lens stabilising
+the limit on turning, 0.09 rad/s, relaxed's and (since Nov 30) strict's too, whose pixel of smear holds turning to
+that at an indoor shutter but lets two (the iPhone) to four (the Pixel) times it through at 1/500 s. The read-out time is a guess for both phones, and neither's lens stabilising
 is in this, so it wants checking against real captures: their logs now have each photo's turning rate, to set beside
 how well meshing placed it.
 

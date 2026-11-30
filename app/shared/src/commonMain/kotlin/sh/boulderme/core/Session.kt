@@ -435,7 +435,7 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
         }
         val smear = Quality.smear(s.gyroRadS, s.speedMS ?: speed, s.exposureS ?: 0.01, s.pose.lens.fx, far); val blur = smear.px
         val usual = if (sharps.size >= USUAL_FROM) sharps.sorted()[(sharps.size * 3) / 4] else null
-        val verdict = Quality.judge(s.stats, blur, s.tracking, usual, steadiness.rejectPx)
+        val verdict = Quality.judge(s.stats, blur, s.tracking, usual, steadiness.rejectPx, smear.gyroRadS, steadiness.rejectTurnRadS)
         // too bright or too dark: Auto takes no other from this view (a card's photo is asked for by hand anyway)
         if (verdict.light != null && !s.card) { refused = s.pose; refusedWhy = verdict.light } else if (verdict.ok) refused = null
         if (verdict.ok) s.stats?.takeIf { it.detail >= Quality.DETAIL_LEAST }?.let { sharps.add(it.sharp) }

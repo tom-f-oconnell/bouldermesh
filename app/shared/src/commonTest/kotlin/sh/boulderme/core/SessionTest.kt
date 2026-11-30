@@ -23,8 +23,8 @@ class SessionTest {
 
     private fun sensors(t: Double) = SensorSample(Vec3(0.0, 9.81, 0.0), Vec3.ZERO, Vec3(20.0, 5.0, -40.0), 3, 120.0, 5.0, GpsFix(34.01, -116.16, 1200.0, 3.0, t - 0.5), t)
 
-    private fun take(s: CaptureSession, pose: CameraPose, t: Double, stats: ImageStats? = this.stats, gyro: Double = 0.0) =
-        s.shot(ShotIn(pose, sensors(t), stats, 0.004, 80.0, 2.0, true, "ar1", t, 1.7e9 + t, gyroRadS = gyro))
+    private fun take(s: CaptureSession, pose: CameraPose, t: Double, stats: ImageStats? = this.stats, gyro: Double = 0.0, exposure: Double = 0.004) =
+        s.shot(ShotIn(pose, sensors(t), stats, exposure, 80.0, 2.0, true, "ar1", t, 1.7e9 + t, gyroRadS = gyro))
 
     @Test fun hintsAreTheScreens() {
         val cov = Coverage(TestWorld.plan(), TestWorld.guide())
@@ -313,6 +313,22 @@ class SessionTest {
         assertEquals(3, s.record(20.0).shots.size)
         s.skipCurrent("out of reach")
         assertTrue(s.record(20.0).skipped.isEmpty() || s.record(20.0).skipped.values.all { it == "out of reach" })
+    }
+
+    @Test fun strictTurning() {
+        val s = session()
+        val pose = TestWorld.look(truth.apply(Vec3(-0.5, 1.0, 1.1)), truth.apply(Vec3(-0.5, 1.0, 0.0)))
+        // 0.2 rad/s through 1/1000 s at 3000 pixels is 0.6 pixels of smear, within Strict's one: but the picture is
+        // bent as it's read out, so no photo takes itself however long that lasts, until the phone turns slower
+        assertTrue(!s.frame(FrameIn(pose, 0.2, 0.001, true, 1.0)).steady && !s.frame(FrameIn(pose, 0.2, 0.001, true, 1.6)).steady)
+        assertTrue(s.frame(FrameIn(pose, 0.08, 0.001, true, 1.7)).steadyS == 0.0)
+        val slower = s.frame(FrameIn(pose, 0.08, 0.001, true, 1.7 + Steadiness.STRICT.dwellS))
+        assertTrue(slower.steady && slower.shoot, slower.hint.text)
+        // one taken while it turned so (by Take) isn't kept, with half as much again let by, as with smear
+        assertTrue(take(s, pose, 3.0, gyro = 0.2, exposure = 0.001).why.single().contains("turning"))
+        assertTrue(take(s, pose, 4.0, gyro = 0.12, exposure = 0.001).kept)
+        s.steadiness = Steadiness.RELAXED
+        assertTrue(take(s, pose, 5.0, gyro = 0.2, exposure = 0.001).kept, "Relaxed keeps by a photo's pixels alone")
     }
 
     @Test fun steadinessAndLight() {
