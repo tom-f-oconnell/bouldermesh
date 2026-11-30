@@ -1,0 +1,343 @@
+#!/usr/bin/env python3
+"""Gyms (gyms.py), their walls (gymwall.py) and their hold libraries (holdlib.py), on made-up walls (gym_fixture.py):
+which gym a capture is of; a wall's panels and the holds on them; a hold found again, turned, from below; a gym's walls
+from two captures."""
+from __future__ import annotations
+
+import json
+import math
+import pathlib
+import struct
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "backend"))
+sys.path.insert(0, str(ROOT / "tests"))
+
+import numpy as np  # noqa: E402
+
+import frames  # noqa: E402
+import gymwall  # noqa: E402
+import gyms  # noqa: E402
+import holdlib  # noqa: E402
+from capture_fixture import quat  # noqa: E402
+from gym_fixture import below, front, shape, wall  # noqa: E402
+
+tmp = pathlib.Path(tempfile.mkdtemp(prefix="bouldermesh-gyms-"))
+rng = np.random.default_rng(11)
+
+# ---- which gym a capture is of --------------------------------------------------------------------------------------
+root = tmp / "gyms"
+here = (34.1601, -118.1353)
+a = gyms.assign(root, "p1", *here, now=1.0)
+assert a["name"].startswith("Gym near 34.1601") and not a["named"], a
+north = lambda m: (here[0] + m / 111_195.0, here[1])  # noqa: E731
+assert abs(gyms.metres(*here, *north(400)) - 400) < 1
+assert gyms.assign(root, "p2", *north(390), now=2.0)["id"] == a["id"], "a capture a quarter of a mile off is of the same gym"
+b = gyms.assign(root, "p3", *north(1200), name="  The   Other Gym ", now=3.0)
+assert b["id"] != a["id"] and b["name"] == "The Other Gym" and b["named"], b
+assert gyms.assign(root, "p4", None, None, like="p3")["id"] == b["id"], "a capture adding to a gym capture's mesh is of its gym, with no fix of its own"
+assert gyms.assign(root, "p5", None, None) is None, "and one nothing places is of none"
+assert gyms.assign(root, "p2", *north(1200))["id"] == a["id"], "a capture stays in the gym it was put in"
+assert gyms.of_project(root, "p4")["id"] == b["id"] and gyms.of_project(root, "p5") is None
+assert gyms.near(root, *north(100))["id"] == a["id"] and gyms.near(root, *north(700)) is None
+assert gyms.near(root, *north(700), radius_m=900) is not None
+gyms.note_mesh(root, "p1", "aa11")
+assert gyms.of_mesh(root, "aa11")["id"] == a["id"]
+assert gyms.rename(root, a["id"], "Home wall")["name"] == "Home wall" and gyms.get(root, a["id"])["named"]
+g = gyms.get(root, a["id"])
+assert abs(g["lat"] - (here[0] + north(390)[0]) / 2) < 1e-5, "a gym is where the middle one of its captures was taken"
+gyms.drop(root, "p2")
+assert gyms.of_project(root, "p2") is None
+
+# ---- grids -----------------------------------------------------------------------------------------------------------
+m = np.zeros((8, 9), bool)
+m[1:7, 1:8] = True
+m[3:5, 3:6] = False        # a hole
+m[0, 0] = True             # touching the rest only at a corner
+lab, n = gymwall.label(m)
+assert n == 1 and gymwall.label(m, diagonal=False)[1] == 2
+assert gymwall.fill_holes(m)[3:5, 3:6].all() and not gymwall.fill_holes(m)[7, 8]
+assert gymwall.dilate(m)[7, 8] and not gymwall.erode(m)[1, 1] and gymwall.erode(gymwall.dilate(m))[3:5, 3:6].all(), "grown then shrunk, a small hole is closed"
+assert gymwall.hull([(0, 0), (1, 0), (1, 1), (0, 1), (0.5, 0.5)]) == [[0, 0], [1, 0], [1, 1], [0, 1]]
+
+
+# ---- a wall's panels, and the holds on them ------------------------------------------------------------------------------
+def place(seeds, cols=4, size=(2.4, 2.0), jitter=0.05):
+    out = []
+    for k, s in enumerate(seeds):
+        x = 0.3 + (k % cols) * (size[0] - 0.6) / (cols - 1) + rng.uniform(-jitter, jitter)
+        y = 0.3 + (k // cols) * 0.45 + rng.uniform(-jitter, jitter)
+        out.append({"seed": s, "at": (x, y), "turn_deg": float(rng.uniform(0, 360))})
+    return out
+
+
+def looked(w, cams):
+    """A made-up wall's panels and holds, each hold with which made-up hold it is (truth) and how that one was turned."""
+    k = w["metres_per_unit"]
+    V = w["V"] * k
+    cs = holdlib.cameras(cams, k)
+    pans, owner = gymwall.panels(V, w["F"], eyes=np.array([c["c"] for c in cs]))
+    holds, notes = holdlib.cut(V, w["F"], pans, owner, cs)
+    fr = w["frame"]
+    for h in holds:
+        d = [float(np.linalg.norm(h.p - (fr["o"] + p["at"][0] * fr["u"] + p["at"][1] * fr["v"]))) for p in w["placed"]]
+        j = int(np.argmin(d))
+        h.truth, h.turn, h.off = w["placed"][j]["seed"], w["placed"][j]["turn_deg"], d[j]
+    return pans, holds, notes
+
+
+seeds = list(range(12))
+w1 = wall(place(seeds), seed=1, noise_m=0.0015, overhang_deg=15.0)
+c1 = front(w1)
+pans, holds, notes = looked(w1, c1)
+assert sorted(p.kind for p in pans) == ["floor", "wall"], [p.kind for p in pans]
+wallp = next(p for p in pans if p.kind == "wall")
+assert abs(wallp.overhang_deg - 15.0) < 0.3, wallp.overhang_deg
+assert math.degrees(math.acos(float(wallp.n @ w1["frame"]["n"]))) < 0.3 and math.degrees(math.acos(float(wallp.v @ w1["frame"]["v"]))) < 0.5
+assert 0.8 * 4.8 < wallp.area + sum(h.area for h in holds) <= 4.9, wallp.area
+assert 0.001 < wallp.rough < 0.0025, wallp.rough
+again = gymwall.Panel.of(json.loads(json.dumps(wallp.record())))
+assert (again.mask == wallp.mask).all() and np.allclose(again.o, wallp.o, atol=1e-4) and again.kind == "wall" and abs(again.rough - wallp.rough) < 1e-5
+assert again.contains(0.0, 0.0) and not again.contains(5.0, 0.0)
+assert not notes and len(holds) == 12, (len(holds), notes)
+assert sorted(h.truth for h in holds) == seeds and max(h.off for h in holds) < 0.015, "each hold is found, where it is"
+assert all(h.seen > 0.9 and h.full for h in holds), "photographed all round, all of each was seen"
+for h in holds:
+    f, _ = shape(h.truth)
+    truth_h = float(max(f(x, y) for x in np.linspace(-0.12, 0.12, 49) for y in np.linspace(-0.12, 0.12, 49)))
+    assert abs(h.h_m - truth_h) < 0.006, (h.id, h.h_m, truth_h)
+    assert h.V[:, 2].max() < h.h_m + 0.004 and h.V[:, 2].min() > -0.01 and (np.abs(h.V[:, :2]).max() < h.H.shape[0] * holdlib.CELL)
+    nz = np.cross(h.V[h.F[:, 1]] - h.V[h.F[:, 0]], h.V[h.F[:, 2]] - h.V[h.F[:, 0]])[:, 2]
+    assert nz.sum() > 0, "a model's faces face out of the wall"
+
+# no floor holds unless asked for: a hold lying on the floor is one only with floors
+k1 = w1["metres_per_unit"]
+flat = wall([{"seed": 3, "at": (0.5, 0.5), "turn_deg": 20.0}], size=(1.2, 1.0), overhang_deg=-90.0, floor=False, seed=5)     # a wall laid flat: a floor
+cf = holdlib.cameras(front(flat), flat["metres_per_unit"])
+fp, fo = gymwall.panels(flat["V"] * flat["metres_per_unit"], flat["F"], eyes=np.array([c["c"] for c in cf]))
+assert [p.kind for p in fp] == ["floor"]
+assert holdlib.cut(flat["V"] * flat["metres_per_unit"], flat["F"], fp, fo, cf)[0] == []
+assert len(holdlib.cut(flat["V"] * flat["metres_per_unit"], flat["F"], fp, fo, cf, floors=True)[0]) == 1
+
+# ---- the same holds, set again elsewhere at other turns, seen only from below ------------------------------------------------
+order = [int(s) for s in rng.permutation(seeds)]
+w2 = wall(place(order), seed=2, noise_m=0.0015, overhang_deg=5.0, yaw_deg=-70.0, metres_per_unit=0.9)
+c2 = below(w2)
+pans2, holds2, _ = looked(w2, c2)
+assert len(holds2) == 12 and all(0.4 < h.seen < 0.95 for h in holds2), [round(h.seen, 2) for h in holds2]
+by_truth = {h.truth: h for h in holds}
+same, other = [], []
+for h in holds2:
+    for model in holds:
+        if max(model.r_m, h.r_m) / min(model.r_m, h.r_m) > holdlib.SIZE_RATIO:
+            continue
+        pose = holdlib.align((h.H, h.M), (model.H, model.M), None, (h.rough, model.rough))
+        if pose is None:
+            continue
+        if model.truth == h.truth:
+            turn_off = abs((pose["turn_deg"] - (h.turn - model.turn) + 180) % 360 - 180)
+            assert turn_off < 8 and math.hypot(*pose["shift"]) < 0.012, (h.truth, turn_off, pose)      # how well it then lies on it is checked below
+            same.append(pose["score"])
+        elif pose["iou"] >= holdlib.IOU_LEAST:
+            other.append(pose["score"])
+assert len(same) == 12 and max(same) < 0.85 * holdlib.SCORE_MOST, sorted(same)
+assert min(other) > 1.15 * holdlib.SCORE_MOST, sorted(other)[:5]
+
+# ---- the library ------------------------------------------------------------------------------------------------------
+def write_mesh(d: pathlib.Path, w: dict) -> None:
+    """A mesh's folder as the server keeps it, as far as gyms.run() reads: mesh.glb."""
+    d.mkdir(parents=True)
+    V, F = w["V"].astype("<f4"), w["F"].astype("<u4")
+    blob = V.tobytes() + F.tobytes()
+    doc = {"asset": {"version": "2.0"}, "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+           "accessors": [{"bufferView": 0, "componentType": 5126, "count": len(V), "type": "VEC3"}, {"bufferView": 1, "componentType": 5125, "count": F.size, "type": "SCALAR"}],
+           "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": V.nbytes}, {"buffer": 0, "byteOffset": V.nbytes, "byteLength": F.nbytes}],
+           "buffers": [{"byteLength": len(blob)}]}
+    text = json.dumps(doc).encode()
+    text += b" " * ((-len(text)) % 4)
+    (d / "mesh.glb").write_bytes(struct.pack("<III", 0x46546C67, 2, 28 + len(text) + len(blob)) + struct.pack("<II", len(text), 0x4E4F534A) + text
+                                 + struct.pack("<II", len(blob), 0x004E4942) + blob)
+
+
+gdir = gyms.folder(root, a["id"])
+write_mesh(tmp / "m1", w1)
+fr1, k1 = w1["frame"], w1["metres_per_unit"]
+marks = [{"id": f"g{i}", "p": list((fr1["o"] + p["at"][0] * fr1["u"] + p["at"][1] * fr1["v"] + 0.02 * fr1["n"]) / k1)} for i, p in enumerate(w1["placed"][:5])]
+marks.append({"id": "gX", "p": list((fr1["o"] + 2.2 * fr1["u"] + 1.9 * fr1["v"]) / k1)})       # bare wall: no hold there
+said: list[str] = []
+r1 = gyms.run(tmp / "m1", gdir, a["id"], "m1", "p1", k1, c1, marked=marks, log=said.append, now=10.0)
+assert len(r1["holds"]) == 12 and all(h["new"] and h["full"] and h["lib"] and not h["filled"] for h in r1["holds"]), r1["holds"][0]
+assert sorted(h["marked"] for h in r1["holds"] if h["marked"]) == [f"g{i}" for i in range(5)] and [u["id"] for u in r1["unmodelled"]] == ["gX"]
+assert "12 hold(s)" in said[-1] and "12 new to it" in said[-1] and "1 of the 6 the phone marked" in said[-1], said
+assert gyms.current(tmp / "m1") and gyms.record(tmp / "m1")["holds"] == r1["holds"]
+assert gyms.wanted(r1) == []
+lib = holdlib.Library(gdir)
+assert len(lib.holds) == 12 and all(e["full"] and e["count"] == 1 and len(e["instances"]) == 1 for e in lib.holds)
+one = lib.holds[0]
+model = holdlib.load_map(gdir, one["id"])
+assert model["H"].shape == (one["n"], one["n"]) and abs(float(model["H"].max()) - one["h_m"]) < 1e-3 and len(model["F"]) == one["faces"]
+glb = (gdir / "holds" / f"{one['id']}.glb").read_bytes()
+assert glb[:4] == b"glTF" and struct.unpack("<I", glb[8:12])[0] == len(glb)
+head = json.loads(glb[20:20 + struct.unpack("<I", glb[12:16])[0]])
+assert head["accessors"][0]["count"] == len(model["V"]) and head["accessors"][3]["count"] == model["F"].size
+assert abs(head["accessors"][0]["max"][2] - one["h_m"]) < 0.004 and head["accessors"][0]["min"][2] > -0.011, "metres, the wall at 0"
+
+# a hold's matrix puts its library model back on the mesh where the hold is
+h0 = r1["holds"][0]
+M = np.asarray(h0["matrix"], float).reshape(4, 4).T
+top = holdlib.load_map(gdir, h0["lib"])["V"]
+on_mesh = (M @ np.c_[top, np.ones(len(top))].T).T[:, :3]
+near_mesh = np.abs(w1["V"][None, ::7] - on_mesh[::25, None]).sum(axis=2).min(axis=1)
+assert float(np.median(near_mesh)) < 0.02 / k1, float(np.median(near_mesh))
+
+# looked over again, a mesh changes nothing
+r1b = gyms.run(tmp / "m1", gdir, a["id"], "m1", "p1", k1, c1, marked=marks, now=11.0)
+lib = holdlib.Library(gdir)
+assert len(lib.holds) == 12 and all(len(e["instances"]) == 1 for e in lib.holds) and len(r1b["holds"]) == 12
+assert [(h["id"], h["lib"], h["new"]) for h in r1b["holds"]] == [(h["id"], h["lib"], False) for h in r1["holds"]], "each the entry it was"
+
+# the second capture: every hold is one the library knows, and known better from it than from below
+write_mesh(tmp / "m2", w2)
+said.clear()
+r2 = gyms.run(tmp / "m2", gdir, a["id"], "m2", "p2", w2["metres_per_unit"], c2, log=said.append, now=20.0)
+lib = holdlib.Library(gdir)
+assert len(lib.holds) == 12, f"{len(lib.holds)} holds in the library: the same twelve, set again, are the same twelve"
+truth_of_lib = {r["lib"]: next(h.truth for h in holds if h.id == r["id"]) for r in r1["holds"]}
+for r in r2["holds"]:
+    h = next(x for x in holds2 if x.id == r["id"])
+    assert r["lib"] and not r["new"] and truth_of_lib[r["lib"]] == h.truth, (r["id"], h.truth, r)
+    assert r["full"] and r["filled"] and r["score"] <= holdlib.SCORE_MOST
+assert "12 the library knew, 0 new" in said[-1] and "12 known better from the library" in said[-1], said
+assert all(e["count"] == 1 and len(e["instances"]) == 2 for e in lib.holds)
+# its top, which no photo from below saw, is where the made-up hold's top is: the library's model, laid on it
+fr2, k2 = w2["frame"], w2["metres_per_unit"]
+worst = 0.0
+for r in r2["holds"]:
+    placed = next(p for p in w2["placed"] if p["seed"] == truth_of_lib[r["lib"]])
+    f, _ = shape(placed["seed"])
+    M = np.asarray(r["matrix"], float).reshape(4, 4).T
+    P = (M @ np.c_[holdlib.load_map(gdir, r["lib"])["V"], np.ones(len(holdlib.load_map(gdir, r["lib"])["V"]))].T).T[:, :3] * k2 - fr2["o"]
+    x, y, z = P @ fr2["u"] - placed["at"][0], P @ fr2["v"] - placed["at"][1], P @ fr2["n"]
+    t = math.radians(placed["turn_deg"])
+    lx, ly = math.cos(t) * x + math.sin(t) * y, -math.sin(t) * x + math.cos(t) * y
+    off = np.abs(z - f(lx, ly))
+    worst = max(worst, float(np.percentile(off[z > 0.008], 90)))
+assert worst < 0.008, f"the library's models, laid on the holds seen from below, are within {worst * 1000:.1f} mm of them at worst (9 in 10 of their points)"
+
+# a hold the library has never seen is new to it, and wanted close up; one seen too little isn't added
+w3 = wall([{"seed": 40, "at": (0.5, 1.0), "turn_deg": 10.0}, {"seed": 5, "at": (1.3, 1.0), "turn_deg": 200.0}], size=(1.8, 1.6), seed=3, noise_m=0.0015)
+write_mesh(tmp / "m3", w3)
+r3 = gyms.run(tmp / "m3", gdir, a["id"], "m3", "p9", w3["metres_per_unit"], below(w3), now=30.0)
+new = [r for r in r3["holds"] if r["new"]]
+assert len(r3["holds"]) == 2 and len(new) == 1 and not new[0]["full"], r3["holds"]
+assert [x["id"] for x in gyms.wanted(r3)] == [new[0]["id"]], "the hold the library doesn't know all round is the one to photograph close up"
+lib = holdlib.Library(gdir)
+assert len(lib.holds) == 13 and sum(1 for e in lib.holds if not e["full"]) == 1
+# seen all round later, it becomes the model, and earlier sightings keep their turns
+w4 = wall([{"seed": 40, "at": (0.9, 0.8), "turn_deg": 250.0}], size=(1.8, 1.6), seed=4, noise_m=0.0015)
+write_mesh(tmp / "m4", w4)
+r4 = gyms.run(tmp / "m4", gdir, a["id"], "m4", "p9", w4["metres_per_unit"], front(w4), now=40.0)
+lib = holdlib.Library(gdir)
+e40 = next(e for e in lib.holds if e["id"] == new[0]["lib"])
+assert len(lib.holds) == 13 and r4["holds"][0]["lib"] == e40["id"] and e40["full"] and e40["source"]["mesh"] == "m4" and e40["model_v"] == 2, e40
+assert gyms.wanted(gyms.run(tmp / "m3", gdir, a["id"], "m3", "p9", w3["metres_per_unit"], below(w3), now=41.0)) == [], "and it's no longer wanted in the capture from below"
+pack = holdlib.Library(gdir).pack()
+assert len(pack["holds"]) == 13 and all(set(h) == {"id", "kind", "r_m", "h_m", "full", "labs"} for h in pack["holds"])
+# what a mesh gave goes with it
+lib = holdlib.Library(gdir)
+for mesh in ("m1", "m2"):
+    lib.forget(mesh)
+assert lib.prune() == 11 and len(lib.holds) == 2, len(lib.holds)       # left: the hold m3 saw too (seed 5), and m4's
+
+# ---- holds' colours from their photos -------------------------------------------------------------------------------------
+assert holdlib.colour_name(holdlib.rgb_to_lab([230, 200, 20])) == "yellow" and holdlib.colour_name(holdlib.rgb_to_lab([30, 110, 200])) == "blue"
+back = holdlib.lab_to_hex(holdlib.rgb_to_lab([200, 30, 40]))
+assert holdlib.colour_name(holdlib.rgb_to_lab([20, 20, 20])) == "black" and all(abs(int(back[i:i + 2], 16) - c) <= 1 for i, c in ((1, 200), (3, 30), (5, 40))), back
+from PIL import Image  # noqa: E402
+wc = wall([{"seed": 7, "at": (0.6, 0.6), "turn_deg": 0.0}], size=(1.2, 1.2), seed=6, noise_m=0.001, floor=False)
+cc = front(wc)
+cs = holdlib.cameras(cc, wc["metres_per_unit"])
+pc, oc = gymwall.panels(wc["V"] * wc["metres_per_unit"], wc["F"], eyes=np.array([c["c"] for c in cs]))
+hc, _ = holdlib.cut(wc["V"] * wc["metres_per_unit"], wc["F"], pc, oc, cs)
+(tmp / "photos").mkdir()
+frc = wc["frame"]
+for cam, c in zip(cc, cs):      # each photo: grey wall, the hold's own patch of it green
+    img = np.full((1920, 1080, 3), 128, np.uint8)
+    d = np.array([0.6, 0.6])
+    centre = c["R"] @ ((frc["o"] + 0.6 * frc["u"] + 0.6 * frc["v"] + 0.02 * frc["n"]) - c["c"])
+    u, v = c["fx"] * centre[0] / centre[2] + c["cx"], c["fy"] * centre[1] / centre[2] + c["cy"]
+    yy, xx = np.ogrid[:1920, :1080]
+    img[(xx - u) ** 2 + (yy - v) ** 2 < (0.045 / centre[2] * c["fx"]) ** 2] = (30, 160, 60)
+    Image.fromarray(img).save(tmp / "photos" / cam["name"], quality=92)
+assert holdlib.paint(hc, pc, cs, tmp / "photos") == 1 and holdlib.colour_name(hc[0].lab) == "green", hc[0].lab
+assert hc[0].C.shape == (len(hc[0].V), 3)
+
+# ---- a gym's walls, from two captures of one wall ----------------------------------------------------------------------
+# the same wall twice, with other holds on it (another set), the second capture's mesh in a frame and size of its own,
+# and three photos of the first taken again in the second: what ties them
+big = [{"seed": 20 + i, "at": at, "turn_deg": 30.0 * i, "r": 0.15, "h": 0.07} for i, at in enumerate(((0.5, 0.45), (1.5, 0.45), (0.5, 1.15), (1.5, 1.15)))]
+set_a = wall(big, size=(2.0, 1.6), seed=7, noise_m=0.001, overhang_deg=20.0, yaw_deg=10.0, metres_per_unit=0.5)
+set_b = wall([{"seed": 24 + i, "at": at, "turn_deg": 50.0 * i} for i, at in enumerate(((1.0, 0.4), (1.0, 0.8), (1.0, 1.2)))], size=(2.0, 1.6), seed=8, noise_m=0.001,
+             overhang_deg=20.0, yaw_deg=10.0, metres_per_unit=0.5)
+turn = math.radians(40.0)
+Rb = np.array([[math.cos(turn), 0, math.sin(turn)], [0, 1, 0], [-math.sin(turn), 0, math.cos(turn)]])
+sb, tb = 1.7, np.array([0.4, -0.2, 3.0])
+set_b["V"] = sb * set_b["V"] @ Rb.T + tb             # b's own coordinates: x_b = sb * Rb @ x_a + tb
+set_b["metres_per_unit"] = 0.5 / sb
+for key in ("u", "v", "n"):
+    set_b["frame"][key] = Rb @ set_b["frame"][key]
+set_b["frame"]["o"] = (sb * Rb @ (set_b["frame"]["o"] / 0.5) + tb) * set_b["metres_per_unit"]
+ca = front(set_a)
+cb = [{**c, "name": "b_" + c["name"]} for c in front(set_b)]
+
+
+def moved_cam(cam: dict) -> dict:
+    """A camera of set_a's frame as set_b's has it."""
+    R = holdlib._rotation(cam["q"])
+    c = sb * Rb @ (-R.T @ np.asarray(cam["t"], float)) + tb
+    R2 = R @ Rb.T
+    return {**cam, "q": quat(R2), "t": list(-R2 @ c)}
+
+
+shared = [moved_cam(c) for c in ca[:5]]
+tie = frames.tie(ca, cb + shared)
+assert tie["status"] == "tied" and abs(tie["scale"] - sb) < 1e-3, tie
+ties = {"wa": gymwall.similarity(tie["scale"], tie["rot"], tie["shift"])}
+g2 = gyms.folder(root, b["id"])
+write_mesh(tmp / "wa", set_a)
+write_mesh(tmp / "wb", set_b)
+ra = gyms.run(tmp / "wa", g2, b["id"], "wa", "p3", set_a["metres_per_unit"], ca, now=50.0)
+rb = gyms.run(tmp / "wb", g2, b["id"], "wb", "p4", set_b["metres_per_unit"], cb + shared, ties=ties, now=60.0)
+assert len(ra["holds"]) == 4 and len(rb["holds"]) == 3 and len(holdlib.Library(g2).holds) == 7
+walls = gyms.rebuild_walls(g2, [rb, ra])
+assert len(walls["sections"]) == 1, "the two captures are one section: they're tied"
+sec = walls["sections"][0]
+assert [m["mesh"] for m in sec["meshes"]] == ["wa", "wb"] and sorted(p["kind"] for p in sec["panels"]) == ["floor", "wall"], [p["kind"] for p in sec["panels"]]
+wp = next(p for p in sec["panels"] if p["kind"] == "wall")
+assert wp["seen"] == 2 and abs(wp["overhang_deg"] - 20.0) < 0.5, wp
+alone_a = next(p for p in ra["panels"] if p["kind"] == "wall")
+bare = lambda p: sum(sum(r[1::2]) for r in p["grid"]["rows"]) * gymwall.CELL ** 2  # noqa: E731
+assert bare(alone_a) < 2.0 * 1.6 - 0.1 and bare(wp) > bare(alone_a) + 0.1, "bare wall one set hid under its holds, the other saw"
+assert bare(wp) < 2.0 * 1.6 + 0.3
+# with no tie, they're two sections
+assert len(gyms.rebuild_walls(g2, [ra, {**rb, "ties": {}}])["sections"]) == 2
+walls = gyms.rebuild_walls(g2, [ra, rb])
+now_set = gyms.set_now(g2, [ra, rb])
+assert len(now_set) == 3 and {s["mesh"] for s in now_set} == {"wb"}, "what's set now is the later capture's holds"
+# each in the section's frame (set_a's metres): where the made-up hold is
+fa = set_a["frame"]
+for s in now_set:
+    spot = np.asarray(s["p"]) - fa["o"]
+    at = (float(spot @ fa["u"]), float(spot @ fa["v"]))
+    assert min(math.hypot(at[0] - p["at"][0], at[1] - p["at"][1]) for p in set_b["placed"]) < 0.02, at
+    assert len(s["matrix"]) == 16
+
+# captures tied by photos placed against the other's mesh: frames.tie() through gymwall.tie_by_located()
+located = [{"name": c["name"], "R": holdlib._rotation(c["q"]).tolist(), "t": c["t"]} for c in ca[:6]]     # set_b's photos, where set_a's mesh has them
+found = gymwall.tie_by_located(located, [{**c, "name": ca[i]["name"]} for i, c in enumerate(shared)] + [moved_cam(ca[5])])
+assert found and abs(found["scale"] - sb) < 1e-3 and np.allclose(found["rot"], Rb, atol=1e-4), found
+assert gymwall.tie_by_located(located[:2], shared) is None
+
+print("ok")

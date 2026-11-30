@@ -1,0 +1,755 @@
+"""A gym's holds: each cut from a capture's mesh as what stands out from a wall panel, kept as a model in the gym's
+library, and found again in later captures, so that a hold seen only from below is known all round.
+
+A hold on a flat panel (gymwall.py) is a bump on it. Seen from in front, a bump is a picture: how far each spot of the
+panel stands out. That height map, with which of its spots a camera really saw, is what a hold is known by here:
+
+    cut()       the bumps on a mesh's panels, each a Hold: its height map (CELL metres a cell, the panel's own way up
+                at the top), which cells were seen (a mesher fills what no photo saw with a guess: cells whose top no
+                camera looked at aren't trusted), its piece of the mesh in its own frame, and its size
+    align()     one hold's map laid on another's: turned about the wall's normal and slid along the wall until they
+                agree where both were seen. A hold is bolted on at any turn, so every turn is tried
+    Library     a gym's holds as shapes (library.json, holds/<id>.npz and .glb). find() is the entry a hold is, if
+                any; take() adds a hold as a new entry, or as one more sighting of an old one, whose model it replaces
+                if it saw more of it
+
+A hold's own frame: the origin on the wall where its middle is (z = 0 is the wall), +Z out of the wall, +Y up the wall
+and +X to the right as it was when its model was captured, in metres; its faces are wound to face out of it. An entry is a shape; where one is set is a
+sighting: its turn (anticlockwise seen from in front) and slide from the model. Holds of one shape in two colours are
+one entry with two colours. Left- and right-handed versions of a shape are two entries, as no turn makes one the other.
+
+What isn't handled: holds that touch (one bump: one hold); a hold on a volume too small to be a panel of its own (the
+two are one bump); what's hidden under a lip (a height map only has the top of each spot: the model's mesh has the
+rest, where a camera saw it); holds thinner than H_MIN.
+"""
+from __future__ import annotations
+
+import json
+import math
+import secrets
+import struct
+import time
+from pathlib import Path
+
+import gymwall
+
+VERSION = 1
+FILE = "library.json"
+CELL = 0.004            # a height map's cell, metres
+H_MIN = 0.006           # a spot this far out from its panel is part of a hold: under it is the mesh's own roughness
+PEAK_MIN = 0.010        # and a hold stands out at least this far somewhere
+CUT_M = 0.003           # a hold's model is the faces with a corner this far out: the wall round and under it is left out
+AREA_MIN = 3e-4         # a hold's footprint, square metres: at least 3 square cm,
+AREA_MOST = 0.6         # and at most this: bigger is the building
+REACH_MOST = 0.45       # what's further out from a panel than this isn't on it
+VOLUME_R = 0.2          # a hold whose footprint is as big as a circle of this radius is a volume
+SEEN_VIEWS = 2          # cameras that have to look at a face for it to count as seen
+SEEN_DEG = 72.0         # each from within this of square on to it
+SEEN_FAR = 8.0          # and this near, metres
+FULL = 0.8              # a hold with this share of its surface seen is known all round
+PER_CELL = 4            # points taken of the mesh for each cell of a height map
+TOP_M = 0.002           # a cell's top was seen if a seen point of it is within this of its highest
+SCORE_MOST = 1.0        # two holds are one shape if their maps differ by no more than this (score(): against what one hold's would),
+ALLOW = 1.6             # which is this many times what one hold's maps from two captures differ by on average (expected())
+IOU_LEAST = 0.7         # and their footprints, where both were seen, share this much
+RING_M = 0.08           # the wall this far round a hold is what its heights are measured from
+COVER_LEAST = 0.45      # where at least this share of their footprints was seen in both
+SIZE_RATIO = 1.45       # and only holds within this of each other in size are compared,
+HEIGHT_RATIO = 1.7      # and this in how far they stand out (or HEIGHT_SLACK of each other)
+HEIGHT_SLACK = 0.008
+TRY_MOST = 8            # the entries nearest a hold in size that it's laid on
+BETTER_BY = 0.1         # a sighting replaces its entry's model if it saw this much more of the hold
+
+
+class Hold:
+    """A bump cut from a mesh's panel.
+
+    Attributes:
+        id: its name in its capture ("h1", …). panel: the index of its panel in the capture's.
+        at: (u, v) of its origin on the panel, metres. p: that point, in the mesh's frame (metres).
+        H: its height map [n, n], metres above the panel: row i is (i - n // 2) * CELL up the wall from the origin,
+            column j as far to the right. M: which cells were seen (a cell of bare wall counts as seen).
+        V, F: its piece of the mesh, in its own frame. C: its vertices' colours (uint8), if its photos were read.
+        r_m: the radius of a circle as big as its footprint. h_m: how far it stands out. seen: the share of its
+            surface cameras saw. lab: its colour (CIELAB), if known. faces: its faces in the capture's mesh.
+        rough: how rough its capture's mesh is (its panel's, gymwall.Panel.rough).
+        lift: how far out from its panel's plane the wall just round it is, which its heights are measured from.
+    """
+
+    def __init__(self, hid: str, panel: int, at, p, H, M, V, F, seen: float, faces=None, rough: float = 0.0, lift: float = 0.0):
+        import numpy as np
+        self.id, self.panel, self.at, self.p = hid, panel, (float(at[0]), float(at[1])), np.asarray(p, float)
+        self.H, self.M = np.asarray(H, np.float32), np.asarray(M, bool)
+        self.V, self.F, self.C = np.asarray(V, np.float32), np.asarray(F, np.int32), None
+        foot = self.H > H_MIN
+        self.area = float(foot.sum()) * CELL * CELL
+        self.r_m = math.sqrt(self.area / math.pi)
+        self.h_m = float(self.H.max()) if self.H.size else 0.0
+        self.volume = float(self.H[foot].sum()) * CELL * CELL
+        self.seen, self.lab, self.faces, self.rough, self.lift = float(seen), None, faces, float(rough), float(lift)
+
+    @property
+    def kind(self) -> str:
+        return "volume" if self.r_m >= VOLUME_R else "hold"
+
+    @property
+    def full(self) -> bool:
+        return self.seen >= FULL
+
+
+# ---- cameras -------------------------------------------------------------------------------------------------------------
+
+def _rotation(q):
+    import numpy as np
+    w, x, y, z = q
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+                     [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+                     [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])
+
+
+def cameras(cams: list[dict], metres_per_unit: float = 1.0) -> list[dict]:
+    """A mesh's cameras (its cameras.json), in metres: [{name, R (world to camera), c (its centre), fx, fy, cx, cy, w, h}].
+    A lens's distortion is left out: a hold's place in a photo is wanted to a few pixels only."""
+    import numpy as np
+    out = []
+    for cam in cams or []:
+        try:
+            R = _rotation(cam["q"])
+            c = -R.T @ np.asarray(cam["t"], float) * metres_per_unit
+            lens = cam.get("lens") or {}
+            par = [float(x) for x in lens.get("params") or []]
+            w, h = float(lens.get("width") or 0), float(lens.get("height") or 0)
+            if lens.get("model") in (1, 4, 5, 6) and len(par) >= 4:       # PINHOLE, OPENCV…: fx, fy, cx, cy
+                fx, fy, cx, cy = par[:4]
+            elif len(par) >= 3:                                            # SIMPLE_PINHOLE, SIMPLE_RADIAL, RADIAL: f, cx, cy
+                fx, fy, cx, cy = par[0], par[0], par[1], par[2]
+            else:
+                fx = fy = cx = cy = 0.0
+            out.append({"name": cam.get("name"), "R": R, "c": c, "fx": fx, "fy": fy, "cx": cx, "cy": cy, "w": w, "h": h})
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+def views(P, N, cams: list[dict]):
+    """How many cameras look at each point of a surface (P, with its unit normal N) from within SEEN_DEG of square on,
+    SEEN_FAR or nearer, with it in their picture. What's in the way isn't looked for."""
+    import numpy as np
+    P, N = np.asarray(P, float), np.asarray(N, float)
+    count = np.zeros(len(P), np.int32)
+    cos_most = math.cos(math.radians(SEEN_DEG))
+    for cam in cams:
+        d = cam["c"] - P
+        far = np.linalg.norm(d, axis=1)
+        ok = (far < SEEN_FAR) & ((d * N).sum(axis=1) > cos_most * far)
+        if cam["fx"] > 0 and cam["w"] > 0:
+            x = -d @ cam["R"].T
+            z = np.maximum(x[:, 2], 1e-9)
+            u, v = cam["fx"] * x[:, 0] / z + cam["cx"], cam["fy"] * x[:, 1] / z + cam["cy"]
+            ok &= (x[:, 2] > 0.05) & (u >= 0) & (u < cam["w"]) & (v >= 0) & (v < cam["h"])
+        count += ok
+    return count
+
+
+# ---- cutting holds from a mesh ---------------------------------------------------------------------------------------
+
+def _points(V, F, faces, rng):
+    """Points spread over some faces of a mesh, PER_CELL to each CELL of their area: (the points, each one's face)."""
+    import numpy as np
+    a, b, c = V[F[faces, 0]], V[F[faces, 1]], V[F[faces, 2]]
+    area = np.linalg.norm(np.cross(b - a, c - a), axis=1) / 2
+    n = np.maximum(1, np.ceil(area / (CELL * CELL) * PER_CELL)).astype(np.int64)
+    k = np.repeat(np.arange(len(faces)), n)
+    r1, r2 = np.sqrt(rng.random(len(k))), rng.random(len(k))
+    pts = (1 - r1)[:, None] * a[k] + (r1 * (1 - r2))[:, None] * b[k] + (r1 * r2)[:, None] * c[k]
+    return np.vstack([pts, a, b, c]), np.concatenate([faces[k], faces, faces, faces])
+
+
+def cut(V, F, panels: list[gymwall.Panel], owner, cams: list[dict] | None = None, floors: bool = False) -> tuple[list[Hold], list[str]]:
+    """The holds on a mesh's panels.
+
+    Args:
+        V, F: the mesh, metres. panels, owner: gymwall.panels()'s of it.
+        cams: its cameras (cameras()), to say what of each hold was seen; None: all of it counts as seen.
+        floors: bumps on floors count too (holds laid out on one to be captured).
+
+    Returns:
+        (the holds, biggest first, named h1, h2, …; notes of what was left out and why).
+    """
+    import numpy as np
+    V, F, owner = np.asarray(V, float), np.asarray(F, np.int64), np.asarray(owner)
+    C, N, A = gymwall.face_geometry(V, F)
+    rng = np.random.default_rng(20261129)
+    out: list[Hold] = []
+    notes: list[str] = []
+    for k, pan in enumerate(panels):
+        if pan.kind == "floor" and not floors:
+            continue
+        cu, cv, ch = pan.coords(C)
+        grid, gu0, gv0 = pan.reach()
+        hv = (V - pan.o) @ pan.n
+        fh = hv[F]
+        cand = np.flatnonzero(((owner < 0) | (owner == k)) & gymwall.inside(grid, gu0, gv0, cu, cv) & (fh.max(axis=1) > H_MIN)
+                              & (fh.min(axis=1) > -0.05) & (ch < REACH_MOST))
+        if not len(cand):
+            continue
+        seen_face = np.ones(len(F), bool)
+        if cams is not None:
+            seen_face[cand] = views(C[cand], N[cand], cams) >= SEEN_VIEWS
+        pts, face = _points(V, F, cand, rng)
+        pu, pv, ph = pan.coords(pts)
+        u0, v0 = math.floor(float(pu.min()) / CELL) * CELL - 4 * CELL, math.floor(float(pv.min()) / CELL) * CELL - 4 * CELL
+        w, h = int((float(pu.max()) - u0) / CELL) + 5, int((float(pv.max()) - v0) / CELL) + 5
+        if w * h > 60_000_000:
+            notes.append(f"panel {pan.id}: too big to look over for holds ({w * CELL:.0f} m by {h * CELL:.0f} m)")
+            continue
+        cell = ((pv - v0) / CELL).astype(np.int64) * w + ((pu - u0) / CELL).astype(np.int64)
+        top = np.zeros(w * h, np.float32)
+        np.maximum.at(top, cell, ph.astype(np.float32))
+        top_seen = np.zeros(w * h, np.float32)
+        sees = seen_face[face]
+        np.maximum.at(top_seen, cell[sees], ph[sees].astype(np.float32))
+        filled = np.bincount(cell, minlength=w * h).reshape(h, w) > 0
+        top, top_seen = top.reshape(h, w), top_seen.reshape(h, w)
+        # a cell no point landed in, among cells some did: as high as those round it
+        near = np.zeros((h, w), np.float32); nn = np.zeros((h, w), np.float32); near_seen = np.zeros((h, w), np.float32)
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dy or dx:
+                    src = (slice(max(0, -dy), h - max(0, dy)), slice(max(0, -dx), w - max(0, dx)))
+                    dst = (slice(max(0, dy), h - max(0, -dy)), slice(max(0, dx), w - max(0, -dx)))
+                    near[dst] += np.where(filled[src], top[src], 0); nn[dst] += filled[src]; near_seen[dst] += np.where(filled[src], top_seen[src], 0)
+        gap = ~filled & (nn >= 5)
+        top[gap] = near[gap] / nn[gap]; top_seen[gap] = near_seen[gap] / nn[gap]
+        bump = top >= H_MIN
+        lab, count = gymwall.label(gymwall.dilate(gymwall.erode(bump, 1), 1) & bump)
+        if not count:
+            continue
+        sizes = np.bincount(lab[lab >= 0], minlength=count)
+        peaks = np.zeros(count, np.float32)
+        np.maximum.at(peaks, lab[lab >= 0], top[lab >= 0])
+        fj, fi = ((cu[cand] - u0) / CELL).astype(np.int64), ((cv[cand] - v0) / CELL).astype(np.int64)
+        wall = np.flatnonzero(owner == k)
+        for piece in np.argsort(-sizes).tolist():
+            area = float(sizes[piece]) * CELL * CELL
+            if area < AREA_MIN or peaks[piece] < PEAK_MIN:
+                continue
+            if area > AREA_MOST:
+                notes.append(f"panel {pan.id}: a bump of {area:.2f} square metres left out: too big to be a hold or a volume")
+                continue
+            ii, jj = np.nonzero(lab == piece)
+            i0, i1, j0, j1 = max(0, int(ii.min()) - 3), min(h, int(ii.max()) + 4), max(0, int(jj.min()) - 3), min(w, int(jj.max()) + 4)
+            core = lab[i0:i1, j0:j1] == piece
+            mine = gymwall.dilate(core, 2) & bump[i0:i1, j0:j1] & ((lab[i0:i1, j0:j1] == piece) | (lab[i0:i1, j0:j1] < 0))
+            tops = np.where(mine, top[i0:i1, j0:j1], 0.0)
+            mi, mj = np.nonzero(mine)
+            wgt = tops[mi, mj]
+            ci, cj = int(round(float((mi * wgt).sum() / wgt.sum()))), int(round(float((mj * wgt).sum() / wgt.sum())))
+            half = int(math.ceil(float(np.hypot(mi - ci, mj - cj).max()))) + 3
+            n = 2 * half + 1
+            H, M = np.zeros((n, n), np.float32), np.ones((n, n), bool)
+            ys, xs = np.arange(n) + ci - half, np.arange(n) + cj - half
+            oky, okx = (ys >= 0) & (ys < mine.shape[0]), (xs >= 0) & (xs < mine.shape[1])
+            sub = np.ix_(ys[oky], xs[okx]); to = np.ix_(np.flatnonzero(oky), np.flatnonzero(okx))
+            H[to] = tops[sub]
+            M[to] = np.where(mine[sub], top_seen[i0:i1, j0:j1][sub] >= top[i0:i1, j0:j1][sub] - TOP_M, ~bump[i0:i1, j0:j1][sub])     # another hold's cells: not known
+            at = (u0 + (j0 + cj + 0.5) * CELL, v0 + (i0 + ci + 0.5) * CELL)
+            # its heights are from the wall just round it, not from the whole panel's plane: a panel bows, and a
+            # plane fitted to all of it can be a few millimetres off here
+            ring = wall[(np.abs(cu[wall] - at[0]) < half * CELL + RING_M) & (np.abs(cv[wall] - at[1]) < half * CELL + RING_M)]
+            lift = np.zeros(3)
+            if len(ring) >= 12:
+                G = np.stack([cu[ring] - at[0], cv[ring] - at[1], np.ones(len(ring))], axis=1) * np.sqrt(A[ring])[:, None]
+                got = np.linalg.lstsq(G, ch[ring] * np.sqrt(A[ring]), rcond=None)[0]
+                if abs(got[2]) < 2 * gymwall.TOL and abs(got[0]) < 0.15 and abs(got[1]) < 0.15:
+                    lift = got
+                    axis = (np.arange(n) - half) * CELL
+                    H = np.where(H > 0, np.maximum(H - (lift[0] * axis[None, :] + lift[1] * axis[:, None] + lift[2]), 0.0), 0.0).astype(np.float32)
+            near_it = gymwall.dilate(mine, 1)
+            fi_l, fj_l = fi - i0, fj - j0
+            inside = (fi_l >= 0) & (fi_l < mine.shape[0]) & (fj_l >= 0) & (fj_l < mine.shape[1])
+            own = np.zeros(len(cand), bool)
+            own[inside] = near_it[fi_l[inside], fj_l[inside]]
+            faces = cand[own & (fh[cand].max(axis=1) > CUT_M)]
+            if not len(faces):
+                continue
+            used, inv = np.unique(F[faces].ravel(), return_inverse=True)
+            vu, vv, vh = pan.coords(V[used])
+            local = np.stack([vu - at[0], vv - at[1], vh - (lift[0] * (vu - at[0]) + lift[1] * (vv - at[1]) + lift[2])], axis=1)
+            seen = float(A[faces][seen_face[faces]].sum() / max(float(A[faces].sum()), 1e-12))
+            tri = inv.reshape(-1, 3)
+            if float((N[faces] @ pan.n * A[faces]).sum()) < 0:      # a mesh wound inside out: a model's faces face out of the hold
+                tri = tri[:, ::-1]
+            out.append(Hold("", k, at, pan.point(at[0], at[1], lift[2]), H, M, local, tri, seen, faces, pan.rough, lift[2]))
+    out.sort(key=lambda hold: -hold.area)
+    for i, hold in enumerate(out):
+        hold.id = f"h{i + 1}"
+    return out, notes
+
+
+# ---- colour ----------------------------------------------------------------------------------------------------------
+
+def rgb_to_lab(rgb):
+    """sRGB (0-255) to CIELAB (D65), as the apps' Picture.rgbToLab()."""
+    import numpy as np
+    c = np.asarray(rgb, float) / 255.0
+    lin = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+    x = (0.4124 * lin[..., 0] + 0.3576 * lin[..., 1] + 0.1805 * lin[..., 2]) / 0.95047
+    y = 0.2126 * lin[..., 0] + 0.7152 * lin[..., 1] + 0.0722 * lin[..., 2]
+    z = (0.0193 * lin[..., 0] + 0.1192 * lin[..., 1] + 0.9505 * lin[..., 2]) / 1.08883
+    f = lambda t: np.where(t > 0.008856, np.cbrt(t), 7.787 * t + 16.0 / 116)  # noqa: E731
+    fx, fy, fz = f(x), f(y), f(z)
+    return np.stack([116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)], axis=-1)
+
+
+def lab_to_hex(lab) -> str:
+    l, a, b = (float(x) for x in lab)
+    fy = (l + 16) / 116; fx = fy + a / 500; fz = fy - b / 200
+    inv = lambda t: t ** 3 if t ** 3 > 0.008856 else (t - 16.0 / 116) / 7.787  # noqa: E731
+    x, y, z = inv(fx) * 0.95047, inv(fy), inv(fz) * 1.08883
+    out = "#"
+    for c in (3.2406 * x - 1.5372 * y - 0.4986 * z, -0.9689 * x + 1.8758 * y + 0.0415 * z, 0.0557 * x - 0.2040 * y + 1.0570 * z):
+        s = 12.92 * c if c <= 0.0031308 else 1.055 * max(c, 0.0) ** (1 / 2.4) - 0.055
+        out += f"{min(255, max(0, int(s * 255))):02x}"
+    return out
+
+
+def colour_name(lab) -> str:
+    """What a colour is called, roughly, as the apps' HoldColour.nameOf()."""
+    l, a, b = (float(x) for x in lab)
+    c = math.hypot(a, b)
+    if c < 13.0:
+        return "black" if l < 30 else "white" if l > 78 else "grey"
+    h = math.degrees(math.atan2(b, a)) % 360
+    if h < 20 or h >= 345:
+        return "pink" if l > 62 else "red"
+    if h < 55:
+        return "pink" if l > 70 and c < 50 else "brown" if l < 35 and c < 30 else "red"
+    if h < 85:
+        return "brown" if l < 45 and c < 40 else "orange"
+    if h < 125:
+        return "yellow"
+    if h < 175:
+        return "green"
+    if h < 225:
+        return "teal"
+    if h < 295:
+        return "blue"
+    return "pink" if l > 60 else "purple"
+
+
+def paint(holds: list[Hold], panels: list[gymwall.Panel], cams: list[dict], photos: Path, most: int = 4, log=None) -> int:
+    """Colour each hold's vertices from the photos that see it best (up to `most` each), and give it its colour: the
+    middle one of its vertices standing out from the wall. Returns how many were coloured. Needs PIL; a hold none of
+    whose photos can be read is left as it was."""
+    import numpy as np
+    try:
+        from PIL import Image
+    except ImportError:
+        return 0
+    kept: dict[str, "object"] = {}
+
+    def picture(name: str):
+        if name not in kept:
+            if len(kept) >= 6:
+                kept.pop(next(iter(kept)))
+            try:
+                with Image.open(Path(photos) / name) as im:
+                    kept[name] = np.asarray(im.convert("RGB"))
+            except (OSError, ValueError):
+                kept[name] = None
+        return kept[name]
+    done = 0
+    usable = [c for c in cams if c["fx"] > 0 and c["w"] > 0 and c.get("name")]
+    for hold in holds:
+        pan = panels[hold.panel]
+        world = pan.point(hold.V[:, 0] + hold.at[0], hold.V[:, 1] + hold.at[1], hold.V[:, 2])
+        nv = np.zeros((len(hold.V), 3))
+        a, b, c = hold.V[hold.F[:, 0]], hold.V[hold.F[:, 1]], hold.V[hold.F[:, 2]]
+        fn = np.cross(b - a, c - a)
+        for j in range(3):
+            np.add.at(nv, hold.F[:, j], fn)
+        nv = nv / np.maximum(np.linalg.norm(nv, axis=1, keepdims=True), 1e-12)
+        nworld = np.multiply.outer(nv[:, 0], pan.u) + np.multiply.outer(nv[:, 1], pan.v) + np.multiply.outer(nv[:, 2], pan.n)
+        scored = []
+        for cam in usable:
+            d = cam["c"] - world
+            far = np.linalg.norm(d, axis=1)
+            x = -d @ cam["R"].T
+            z = np.maximum(x[:, 2], 1e-9)
+            u, v = cam["fx"] * x[:, 0] / z + cam["cx"], cam["fy"] * x[:, 1] / z + cam["cy"]
+            ok = (x[:, 2] > 0.05) & (u >= 0) & (u < cam["w"] - 1) & (v >= 0) & (v < cam["h"] - 1) & (far < SEEN_FAR)
+            if ok.mean() < 0.5:
+                continue
+            facing = np.where(ok, np.clip((d * nworld).sum(axis=1) / np.maximum(far, 1e-9), 0, 1) / np.maximum(far, 0.05), 0.0)
+            scored.append((float(facing.sum()), cam, u, v, facing))
+        scored.sort(key=lambda s: -s[0])
+        best = np.zeros(len(world)); rgb = np.zeros((len(world), 3), np.uint8)
+        for _, cam, u, v, facing in scored[:most]:
+            img = picture(cam["name"])
+            if img is None or abs(img.shape[1] - cam["w"]) > 2 or abs(img.shape[0] - cam["h"]) > 2:
+                continue
+            better = facing > best
+            if better.any():
+                rgb[better] = img[np.clip(v[better].astype(np.int64), 0, img.shape[0] - 1), np.clip(u[better].astype(np.int64), 0, img.shape[1] - 1)]
+                best[better] = facing[better]
+        got = best > 0
+        if not got.any():
+            continue
+        out = (hold.V[:, 2] > H_MIN) & got
+        lab = np.median(rgb_to_lab(rgb[out if out.sum() >= 3 else got]), axis=0)
+        rgb[~got] = np.median(rgb[got], axis=0).astype(np.uint8)
+        hold.C, hold.lab = rgb, [round(float(x), 1) for x in lab]
+        done += 1
+    if log and holds:
+        log(f"gym: {done} of {len(holds)} holds coloured from their photos")
+    return done
+
+
+# ---- laying one hold on another -------------------------------------------------------------------------------------
+
+def _laid(H, M, theta, dx, dy, n: int, step: int = 1):
+    """A hold's map as it lies on another's grid ([n, n], every `step`th cell of it) once turned by each theta
+    (radians, anticlockwise) and slid by each (dx, dy) metres: (heights, seen), each [poses, cells, cells]."""
+    import numpy as np
+    theta, dx, dy = (np.asarray(x, float)[:, None, None] for x in (theta, dx, dy))
+    half_to, half = n // 2, H.shape[0] // 2
+    axis = (np.arange(0, n, step) - half_to) * CELL
+    X, Y = np.meshgrid(axis, axis)
+    c, s = np.cos(theta), np.sin(theta)
+    x, y = X[None] - dx, Y[None] - dy
+    j = (c * x + s * y) / CELL + half       # where each cell of the grid is on the hold's own map
+    i = (-s * x + c * y) / CELL + half
+    j0, i0 = np.floor(j).astype(np.int64), np.floor(i).astype(np.int64)
+    fj, fi = j - j0, i - i0
+    size = H.shape[0]
+
+    def at(ii, jj):
+        ok = (ii >= 0) & (ii < size) & (jj >= 0) & (jj < size)
+        return np.where(ok, H[np.clip(ii, 0, size - 1), np.clip(jj, 0, size - 1)], 0.0)
+    heights = (at(i0, j0) * (1 - fi) * (1 - fj) + at(i0, j0 + 1) * (1 - fi) * fj + at(i0 + 1, j0) * fi * (1 - fj) + at(i0 + 1, j0 + 1) * fi * fj)
+    ni, nj = np.rint(i).astype(np.int64), np.rint(j).astype(np.int64)
+    ok = (ni >= 0) & (ni < size) & (nj >= 0) & (nj < size)
+    seen = np.where(ok, M[np.clip(ni, 0, size - 1), np.clip(nj, 0, size - 1)], True)
+    return heights, seen
+
+
+def _differ(Ha, Ma, Hb, Mb, poses, step: int):
+    """For each pose (theta, dx, dy) of hold b on hold a's grid: (how far their heights differ where both were seen and
+    either is a hold, metres on average; the share of their footprints that's so)."""
+    import numpy as np
+    n = Ha.shape[0]
+    a, ma = Ha[::step, ::step][None], Ma[::step, ::step][None]
+    err, cover = np.zeros(len(poses)), np.zeros(len(poses))
+    per = max(1, int(1_500_000 // max(1, a.shape[1] * a.shape[2])))
+    P = np.asarray(poses, float)
+    for k in range(0, len(P), per):
+        hb, mb = _laid(Hb, Mb, P[k:k + per, 0], P[k:k + per, 1], P[k:k + per, 2], n, step)
+        foot = (a > H_MIN) | (hb > H_MIN)
+        both = foot & ma & mb
+        count = both.sum(axis=(1, 2))
+        err[k:k + per] = (np.abs(a - hb) * both).sum(axis=(1, 2)) / np.maximum(count, 1)
+        cover[k:k + per] = count / np.maximum(foot.sum(axis=(1, 2)), 1)
+    return err, cover
+
+
+def expected(h_m: float, rough_a: float = 0.0, rough_b: float = 0.0) -> float:
+    """How far one hold's maps from two captures differ on average, laid on each other as well as they go (metres):
+    half a millimetre, a fiftieth of how far it stands out (its sides are steep, and the fit is good to a millimetre or
+    two along the wall), and two thirds of how rough the two meshes are. Measured on made-up walls (tests/test_gyms.py)
+    with meshes 1 to 3 mm rough; real ones are untried."""
+    return 0.0005 + 0.02 * h_m + 0.65 * math.sqrt((rough_a ** 2 + rough_b ** 2) / 2)
+
+
+def score(err: float, h_m: float, rough_a: float = 0.0, rough_b: float = 0.0) -> float:
+    """How unlike two holds are: how far their maps differ (metres, laid on each other as well as they go) against ALLOW
+    times what one hold's would (expected()). Up to SCORE_MOST: one shape."""
+    return err / (ALLOW * expected(h_m, rough_a, rough_b))
+
+
+def align(a: tuple, b: tuple, sure: float | None = None, rough: tuple[float, float] = (0.0, 0.0)) -> dict | None:
+    """Lay hold b on hold a: the turn and slide of b that make the two's height maps agree best where both were seen.
+
+    Every turn is tried, 7.5 degrees apart, with b slid a little each way (by more for a bigger hold: what was seen of
+    one puts its middle off by a share of its size), on a coarse copy of the maps; the best few are then closed in on,
+    turn and slide in turn, to half a degree and a millimetre or so.
+
+    Args:
+        a, b: each (H, M): a height map and which of its cells were seen (Hold's).
+        sure: a score under which the first pose closed in on is taken, without the others being tried.
+        rough: how rough the two's meshes are (Hold.rough), for the score.
+
+    Returns:
+        {turn_deg (b's, anticlockwise seen from in front), shift: [dx, dy] metres (b's origin in a's frame), err
+        (metres), cover (the share of their footprints seen in both), iou (of the two's footprints, where both were
+        seen: what they share of what either covers), score}, or None if no pose has COVER_LEAST of their footprints
+        seen in both.
+    """
+    import numpy as np
+    (Ha, Ma), (Hb, Mb) = a, b
+    n = Ha.shape[0]
+    if n < Hb.shape[0]:         # a's grid has to hold b however it's turned
+        pad = (Hb.shape[0] - n + 1) // 2
+        Ha, Ma = np.pad(Ha, pad), np.pad(Ma, pad, constant_values=True)
+        n = Ha.shape[0]
+    tall = max(float(Ha.max()), float(Hb.max()))
+    coarse, fine = max(1, round(n / 24)), 1 if n <= 80 else 2
+    s = max(0.008, 0.15 * math.sqrt(float((Ha > H_MIN).sum()) * CELL * CELL / math.pi))
+    poses = [(t, x, y) for t in np.radians(np.arange(0, 360, 7.5)) for x in (-s, 0.0, s) for y in (-s, 0.0, s)]
+    err, cover = _differ(Ha, Ma, Hb, Mb, poses, coarse)
+    err = np.where(cover >= COVER_LEAST * 0.8, err, np.inf)
+    best = None
+    tried: list[float] = []
+    for k in np.argsort(err).tolist():
+        if not np.isfinite(err[k]) or len(tried) >= 3:
+            break
+        t0, x0, y0 = poses[k]
+        if any(abs((t0 - t + math.pi) % (2 * math.pi) - math.pi) < math.radians(12) for t in tried):
+            continue
+        tried.append(t0)
+        e = c = None
+        for dts, k_slide in (((-6, -4.5, -3, -1.5, 0, 1.5, 3, 4.5, 6), 0.375), ((-1.5, -1, -0.5, 0, 0.5, 1, 1.5), 0.25), ((-0.5, 0, 0.5), 0.125)):
+            for local in ([(t0 + math.radians(dt), x0, y0) for dt in dts],
+                          [(t0, x0 + i * k_slide * s, y0 + j * k_slide * s) for i in ((-2, -1, 0, 1, 2) if k_slide > 0.3 else (-1, 0, 1))
+                           for j in ((-2, -1, 0, 1, 2) if k_slide > 0.3 else (-1, 0, 1))]):
+                es, cs = _differ(Ha, Ma, Hb, Mb, local, fine)
+                es = np.where(cs >= COVER_LEAST, es, np.inf)
+                j = int(np.argmin(es))
+                if np.isfinite(es[j]):
+                    (t0, x0, y0), e, c = local[j], float(es[j]), float(cs[j])
+        if e is not None and (best is None or e < best["err"]):
+            best = {"turn_deg": round(math.degrees(t0) % 360, 2), "shift": [round(x0, 4), round(y0, 4)], "err": e, "cover": c}
+            if sure is not None and score(e, tall, *rough) <= sure:
+                break
+    if best is None:
+        return None
+    hb, mb = _laid(Hb, Mb, [math.radians(best["turn_deg"])], [best["shift"][0]], [best["shift"][1]], n)
+    fa, fb, both = Ha > H_MIN, hb[0] > H_MIN, Ma & mb[0]
+    best["iou"] = round(float((fa & fb & both).sum()) / max(1.0, float(((fa | fb) & both).sum())), 3)
+    best["score"] = round(score(best["err"], tall, *rough), 3)
+    best["err"], best["cover"] = round(best["err"], 5), round(best["cover"], 3)
+    return best
+
+
+def turned(H, M, V, pose: dict, n: int):
+    """A hold as it is in the frame of one it was laid on (align()'s pose of the other on it, undone): its map on a
+    grid [n, n], and its vertices."""
+    import numpy as np
+    t = math.radians(pose["turn_deg"])
+    dx, dy = pose["shift"]
+    c, s = math.cos(t), math.sin(t)
+    # a point p of this hold is the model's R(t) q + shift: so q = R(-t) (p - shift)
+    back = (-(c * dx + s * dy), -(-s * dx + c * dy))
+    Hn, Mn = _laid(H, M, [-t], [back[0]], [back[1]], n)
+    P = np.asarray(V, float)
+    x, y = P[:, 0] - dx, P[:, 1] - dy
+    return Hn[0].astype(np.float32), Mn[0], np.stack([c * x + s * y, -s * x + c * y, P[:, 2]], axis=1).astype(np.float32)
+
+
+def matrix(pan: gymwall.Panel, at, pose: dict | None, metres_per_unit: float, lift: float = 0.0) -> list[float]:
+    """What takes a library model's own coordinates (metres) to a mesh's, for a hold at `at` on a panel of it, its model
+    turned and slid by `pose` (None: as it lies), `lift` out from the panel's plane: 16 numbers, column by column, as
+    three.js takes them."""
+    import numpy as np
+    t = math.radians(pose["turn_deg"]) if pose else 0.0
+    dx, dy = pose["shift"] if pose else (0.0, 0.0)
+    c, s = math.cos(t), math.sin(t)
+    ax = (c * pan.u + s * pan.v) / metres_per_unit
+    ay = (-s * pan.u + c * pan.v) / metres_per_unit
+    az = pan.n / metres_per_unit
+    o = pan.point(at[0] + dx, at[1] + dy, lift) / metres_per_unit
+    return [round(float(x), 6) for col in (ax, ay, az, o) for x in (*col, 1.0 if col is o else 0.0)]
+
+
+# ---- files -----------------------------------------------------------------------------------------------------------
+
+def write_glb(path: Path, V, F, C=None, rgb: str | None = None) -> None:
+    """A hold's model as a GLB: its vertices (metres), their normals and colours (C: uint8 per vertex; else one colour,
+    "#rrggbb", or grey), and its triangles, both sides drawn."""
+    import numpy as np
+    V, F = np.asarray(V, np.float32), np.asarray(F, np.uint32)
+    nrm = np.zeros((len(V), 3), np.float64)
+    fn = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]).astype(np.float64)
+    for j in range(3):
+        np.add.at(nrm, F[:, j], fn)
+    nrm = (nrm / np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-12)).astype(np.float32)
+    if C is None:
+        one = [int(rgb[i:i + 2], 16) for i in (1, 3, 5)] if rgb else [150, 150, 150]
+        C = np.tile(np.array(one, np.uint8), (len(V), 1))
+    col = np.concatenate([np.asarray(C, np.uint8)[:, :3], np.full((len(V), 1), 255, np.uint8)], axis=1)
+    parts = [V.tobytes(), nrm.tobytes(), col.tobytes(), F.tobytes()]
+    views, at = [], 0
+    for k, part in enumerate(parts):
+        views.append({"buffer": 0, "byteOffset": at, "byteLength": len(part), "target": 34963 if k == 3 else 34962})
+        at += len(part) + (-len(part)) % 4
+    blob = b"".join(part + b"\0" * ((-len(part)) % 4) for part in parts)
+    doc = {"asset": {"version": "2.0", "generator": "bouldermesh holdlib"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+           "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1, "COLOR_0": 2}, "indices": 3, "material": 0}]}],
+           "materials": [{"doubleSided": True, "pbrMetallicRoughness": {"baseColorFactor": [1, 1, 1, 1], "metallicFactor": 0, "roughnessFactor": 0.85}}],
+           "accessors": [{"bufferView": 0, "componentType": 5126, "count": len(V), "type": "VEC3",
+                          "min": [float(x) for x in V.min(axis=0)], "max": [float(x) for x in V.max(axis=0)]},
+                         {"bufferView": 1, "componentType": 5126, "count": len(V), "type": "VEC3"},
+                         {"bufferView": 2, "componentType": 5121, "count": len(V), "type": "VEC4", "normalized": True},
+                         {"bufferView": 3, "componentType": 5125, "count": int(F.size), "type": "SCALAR"}],
+           "bufferViews": views, "buffers": [{"byteLength": len(blob)}]}
+    text = json.dumps(doc).encode()
+    text += b" " * ((-len(text)) % 4)
+    tmp = Path(path).with_suffix(".glb.tmp")
+    with open(tmp, "wb") as f:
+        f.write(struct.pack("<III", 0x46546C67, 2, 28 + len(text) + len(blob)))
+        f.write(struct.pack("<II", len(text), 0x4E4F534A) + text)
+        f.write(struct.pack("<II", len(blob), 0x004E4942) + blob)
+    tmp.replace(path)
+
+
+def load_map(gym_dir: Path, hid: str) -> dict | None:
+    """A library hold's model as kept: {H, M, cell, V, F, C (or None)}; None if it has none."""
+    import numpy as np
+    try:
+        with np.load(Path(gym_dir) / "holds" / f"{hid}.npz") as z:
+            return {"H": z["H"], "M": z["M"], "cell": float(z["cell"]), "V": z["V"], "F": z["F"], "C": z["C"] if "C" in z else None}
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+class Library:
+    """A gym's holds, as kept in its folder. One writer at a time (the server's gym work is one thread)."""
+
+    def __init__(self, gym_dir: Path):
+        self.dir = Path(gym_dir)
+        try:
+            rec = json.loads((self.dir / FILE).read_text())
+            self.holds: list[dict] = rec["holds"] if isinstance(rec.get("holds"), list) else []
+        except (OSError, ValueError, KeyError, AttributeError):
+            self.holds = []
+        self._maps: dict[str, dict] = {}
+
+    def save(self) -> None:
+        self.dir.mkdir(parents=True, exist_ok=True)
+        tmp = self.dir / (FILE + ".tmp")
+        tmp.write_text(json.dumps({"v": VERSION, "updated": time.time(), "holds": self.holds}))
+        tmp.replace(self.dir / FILE)
+
+    def map(self, hid: str) -> dict | None:
+        if hid not in self._maps:
+            got = load_map(self.dir, hid)
+            if got is None:
+                return None
+            self._maps[hid] = got
+        return self._maps[hid]
+
+    def forget(self, mesh: str) -> None:
+        """Leave out a mesh's sightings (it's being looked over again, or it's gone). Its entries stay until prune(), so
+        that the same holds found again in it are the same entries."""
+        for e in self.holds:
+            e["instances"] = [i for i in e.get("instances") or [] if i.get("mesh") != mesh]
+
+    def prune(self) -> int:
+        """Drop the entries nothing has seen (after forget()): returns how many went."""
+        gone = [e for e in self.holds if not e.get("instances")]
+        for e in gone:
+            self.holds.remove(e)
+            self._maps.pop(e["id"], None)
+            for ext in ("npz", "glb"):
+                (self.dir / "holds" / f"{e['id']}.{ext}").unlink(missing_ok=True)
+        return len(gone)
+
+    def find(self, hold: Hold) -> tuple[dict, dict] | None:
+        """The entry a hold is, with how its model lies on it (align()), or None. Only entries about its size are
+        tried, the nearest in size first."""
+        near = []
+        for e in self.holds:
+            if e.get("kind") != hold.kind and not (0.8 * VOLUME_R < hold.r_m < 1.25 * VOLUME_R):
+                continue
+            big, small = max(e["r_m"], hold.r_m), max(min(e["r_m"], hold.r_m), 1e-6)
+            tall, low = max(e["h_m"], hold.h_m), min(e["h_m"], hold.h_m)
+            if big / small > SIZE_RATIO or (tall / max(low, 1e-6) > HEIGHT_RATIO and tall - low > HEIGHT_SLACK):
+                continue
+            near.append((math.log(big / small) + 0.5 * math.log(max(tall, 1e-6) / max(low, 1e-6)), e))
+        best = None
+        for _, e in sorted(near, key=lambda x: x[0])[:TRY_MOST]:
+            model = self.map(e["id"])
+            if model is None:
+                continue
+            pose = align((hold.H, hold.M), (model["H"], model["M"]), SCORE_MOST / 2, (hold.rough, e.get("rough_m") or 0.0))
+            if pose and pose["score"] <= SCORE_MOST and pose["iou"] >= IOU_LEAST and (best is None or pose["score"] < best[1]["score"]):
+                best = (e, pose)
+        return best
+
+    def _keep_model(self, e: dict, H, M, V, F, C, seen: float, source: dict, rough: float = 0.0) -> None:
+        import numpy as np
+        (self.dir / "holds").mkdir(parents=True, exist_ok=True)
+        arrays = {"H": np.asarray(H, np.float32), "M": np.asarray(M, bool), "cell": np.float32(CELL), "V": np.asarray(V, np.float32), "F": np.asarray(F, np.int32)}
+        if C is not None:
+            arrays["C"] = np.asarray(C, np.uint8)
+        tmp = self.dir / "holds" / f"{e['id']}.tmp.npz"
+        np.savez_compressed(tmp, **arrays)
+        tmp.replace(self.dir / "holds" / f"{e['id']}.npz")
+        rgb = (e.get("colours") or [{}])[0].get("rgb")
+        write_glb(self.dir / "holds" / f"{e['id']}.glb", V, F, C, rgb)
+        foot = arrays["H"] > H_MIN
+        e.update(r_m=round(math.sqrt(float(foot.sum()) * CELL * CELL / math.pi), 4), h_m=round(float(arrays["H"].max()), 4),
+                 area_m2=round(float(foot.sum()) * CELL * CELL, 5), volume_m3=round(float(arrays["H"][foot].sum()) * CELL * CELL, 7),
+                 seen=round(seen, 3), full=seen >= FULL, source=source, rough_m=round(rough, 5), n=int(arrays["H"].shape[0]), faces=int(len(F)), model_v=int(e.get("model_v") or 0) + 1)
+        e["kind"] = "volume" if e["r_m"] >= VOLUME_R else "hold"
+        self._maps[e["id"]] = {**arrays, "cell": CELL, "C": arrays.get("C")}
+
+    def take(self, hold: Hold, mesh: str, project: str | None = None, at: float | None = None, add: bool = True) -> dict | None:
+        """Put a hold in the library: as one more sighting of the entry it is (find()), or as a new entry.
+
+        A sighting that saw BETTER_BY more of the hold than its entry's model has becomes the model, turned and slid
+        into the model's own frame, so that earlier sightings' turns still hold.
+
+        Args:
+            add: whether a hold that's no entry becomes one (not one seen too little to be a model).
+
+        Returns:
+            {lib: the entry's id, new: whether it was made now, pose: how the entry's model lies on this hold
+            ({turn_deg, shift, score, cover}; none for a new entry), better: whether this hold became its model,
+            filled: whether the model knows more of the hold than this sighting saw}; None for a hold that's no entry
+            and isn't added.
+        """
+        now = at or time.time()
+        found = self.find(hold)
+        source = {"mesh": mesh, "project": project, "hold": hold.id}
+        if found is None and not add:
+            return None
+        if found is None:
+            e = {"id": secrets.token_hex(4), "v": VERSION, "kind": hold.kind, "colours": [], "instances": [], "count": 0, "created": now}
+            self._colour(e, hold)
+            self._keep_model(e, hold.H, hold.M, hold.V, hold.F, hold.C, hold.seen, source, hold.rough)
+            self.holds.append(e)
+            pose, new, better = None, True, True
+        else:
+            e, pose = found
+            new, better = False, hold.seen > (e.get("seen") or 0.0) + BETTER_BY
+            self._colour(e, hold)
+            if better:
+                H, M, V = turned(hold.H, hold.M, hold.V, pose, max(hold.H.shape[0], int(e.get("n") or 0)) | 1)
+                self._keep_model(e, H, M, V, hold.F, hold.C, hold.seen, source, hold.rough)
+        e["instances"].append({"mesh": mesh, "project": project, "hold": hold.id, "at": now, "seen": round(hold.seen, 3),
+                               **({"turn_deg": pose["turn_deg"], "shift": pose["shift"], "score": pose["score"]} if pose else {"turn_deg": 0.0, "shift": [0.0, 0.0]})})
+        per_mesh: dict[str, int] = {}
+        for i in e["instances"]:
+            per_mesh[i["mesh"]] = per_mesh.get(i["mesh"], 0) + 1
+        e["count"], e["updated"] = max(per_mesh.values()), now
+        return {"lib": e["id"], "new": new, "pose": pose, "better": better, "filled": not new and not better and (e.get("seen") or 0) > hold.seen + BETTER_BY}
+
+    def _colour(self, e: dict, hold: Hold) -> None:
+        """Count a hold's colour among its entry's: one of those it has (by name), or one more."""
+        if hold.lab is None:
+            return
+        name = colour_name(hold.lab)
+        for c in e["colours"]:
+            if c["name"] == name:
+                k = c["n"]
+                c["lab"] = [round((a * k + b) / (k + 1), 1) for a, b in zip(c["lab"], hold.lab)]
+                c["n"], c["rgb"] = k + 1, lab_to_hex(c["lab"])
+                return
+        e["colours"].append({"name": name, "lab": [round(float(x), 1) for x in hold.lab], "rgb": lab_to_hex(hold.lab), "n": 1})
+
+    def pack(self) -> dict:
+        """What a phone is given of the library, to tell a hold it finds from one that's new (app/FORMAT.md):
+        {v, holds: [{id, kind, r_m, h_m, full, labs: [[L, a, b]]}]}."""
+        return {"v": VERSION, "holds": [{"id": e["id"], "kind": e["kind"], "r_m": e["r_m"], "h_m": e["h_m"], "full": bool(e.get("full")),
+                                         "labs": [c["lab"] for c in e.get("colours") or []]} for e in self.holds]}
