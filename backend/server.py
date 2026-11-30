@@ -3402,6 +3402,7 @@ def mesh_gym(mid: str) -> dict | None:
 # the rock's. Asked for by an editor from the gym's page, made on a thread of its own (a library's holds are measured the
 # first time one is made there, a few seconds each), and kept in the gym's folder, where its page reads it.
 _replicas_wanted: "queue.Queue[dict]" = queue.Queue()
+_replica_now: dict = {}     # the mesh whose climb is being set ({mid}), for the Status tab
 
 
 def replica_holds(mid: str, set_id: str | None, video: str | None) -> tuple[list[dict], str | None]:
@@ -3488,11 +3489,15 @@ def replica_worker() -> None:
                 _replicas_wanted.put(left)
     while True:
         stub = _replicas_wanted.get()
+        ok = False
         try:
             use_processing_cores()
-            make_replica(stub)
+            _replica_now.update(mid=stub.get("mesh"))
+            ok = make_replica(stub).get("status") == "done"
         except Exception as e:  # never let the thread die
             print(f"replica {stub.get('id')} failed ({type(e).__name__}: {e})", flush=True)
+        _replica_now.clear()
+        REPLICA_WORK.ended(ok)
 
 
 def replica_view(gid: str, pid: str) -> dict | None:
@@ -19046,6 +19051,7 @@ REPACK_WORK = background.queue("repack", "Textures packed tighter, on machines",
 BETA_WORK = background.queue("beta", "Beta", _beta_left)
 LINES_WORK = background.queue("lines", "Climbs' lines", _lines_left)
 GYM_WORK = background.queue("gyms", "Gym captures' walls and holds", lambda: {"waiting": len(_gyms_queued), "running": _work_named(_gym_now)}, "capture")
+REPLICA_WORK = background.queue("replicas", "Climbs set in gyms", lambda: {"waiting": _replicas_wanted.qsize(), "running": _work_named(_replica_now)}, "plan")
 THUMB_WORK = background.queue("thumbs", "Meshes' pictures", _thumb_left)
 SKYLINE_WORK = background.queue("skyline", "Which way meshes face, from skylines", _skyline_left)
 SCENERY_WORK = background.queue("scenery", "Captures' scenery, on machines", _scenery_left, "capture")
