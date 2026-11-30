@@ -101,8 +101,20 @@ object Registration {
         return DoubleArray(n) { v[it][best] }
     }
 
-    /** How a refinement went: the fit, how many of the points given lay on the mesh, and how far off they were (metres, rms). */
-    data class Refined(val fit: Similarity, val matched: Int, val rmsM: Double)
+    /**
+     * How a refinement went: the fit, how many of the points given lay on the mesh, and how far off they were (metres,
+     * rms). on, before: how many of them lie within ON_M of it by that fit, and by the one it started from; null if not counted.
+     */
+    data class Refined(val fit: Similarity, val matched: Int, val rmsM: Double, val on: Int? = null, val before: Int? = null)
+
+    /** How many of these points (in the world) lie within ON_M of the mesh by a fit. */
+    fun countOn(fit: Similarity, points: List<Vec3>, guide: GuideMesh, nearest: GuideMesh.Nearest): Int {
+        val inv = fit.inverse()
+        return points.count { w ->
+            val (f, _) = nearest.of(inv.apply(w), ON_M / fit.scale) ?: return@count false
+            abs((fit.apply(guide.centre(f)) - w) dot fit.dir(guide.normal(f))) <= ON_M
+        }
+    }
 
     /**
      * Tightens a fit against points the phone's tracking found in the world: each is matched to the nearest face of
@@ -179,6 +191,7 @@ object Registration {
     }
 
     const val MIN_MATCHED = 30
+    const val ON_M = 0.08       // a point this near a face is on it, as near as the last rounds of refine() look
 
     internal fun mean(p: List<Vec3>): Vec3 {
         var x = 0.0; var y = 0.0; var z = 0.0

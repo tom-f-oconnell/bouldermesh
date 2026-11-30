@@ -325,6 +325,20 @@ class SessionTest {
         assertNull(s.refine(pts.map { it + Vec3(5.0, 0.0, 0.0) }), "points nowhere near it leave the fit alone")
     }
 
+    @Test fun slidingOffTheMesh() {
+        val s = session()
+        val start = assertNotNull(s.fit)
+        assertTrue(!s.held, "taps are tightened")
+        val worse = Registration.Refined(start.copy(shift = start.shift + Vec3(0.1, 0.0, 0.0)), 100, 0.03, on = 99, before = 100)
+        assertNull(s.refineWith(start, worse), "a fit that leaves points that were on the mesh off it isn't taken")
+        assertEquals(start, s.fit)
+        assertNotNull(s.refineWith(start, worse.copy(on = 100)))
+        s.located(start)
+        assertTrue(s.held)
+        s.clearTaps()
+        assertTrue(!s.held)
+    }
+
     @Test fun aRockWithNoMesh() {
         val s = CaptureSession(null, null, "t3", "test", "phone", 0.0)
         val mid = Vec3(1.0, 1.0, -3.0)

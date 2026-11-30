@@ -4,7 +4,7 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Sends the owner's capture traces (Trace, kept in Store.debugDir("capture", <id>)) to the server's
+ * Sends the owner's capture traces (Trace, with the capture's log and tracked points, kept in Store.debugDir("capture", <id>)) to the server's
  * debug/capture/<id>/, by itself, once a capture is over: never while one runs, so that sending doesn't change the
  * timings being measured. A file is sent again only if it changed since (a capture carried on). Only over Wi-Fi when
  * captures are (Store.uploadWifiOnly); Settings can turn it off (Store.traceSend), and send them by hand.

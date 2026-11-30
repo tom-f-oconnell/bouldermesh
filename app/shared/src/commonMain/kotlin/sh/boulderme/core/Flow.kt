@@ -657,6 +657,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
     fun located(found: List<Located>, by: String, frames: Int = 1) {
         locTried += frames
         locFound.addAll(found)
+        for (l in found) trace("placed", "by" to by, "id" to l.id, "mesh" to said(l.mesh), "world" to locFrames.firstOrNull { it.id == l.id }?.world?.let(::said))
         val known = plan?.frame?.takeIf { !it.scaleGuessed }
         val r = Locate.fromLocated(locFound, locFrames, known?.metresPerUnit, known?.scaleSd)
         locResult = r
@@ -668,6 +669,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         if (phase != Phase.GHOST && phase != Phase.ROCK) return
         traceAligned("located", "by" to by, "frames" to r.frames, "scale_from" to r.scaleFrom)
         session.located(fit)
+        trace("located_fit", "fit" to said(fit), "turn_spread_deg" to r.turnSpreadDeg, "centre_off_m" to r.centreOffM)
         tapMarks.clear(); modelMarks.clear(); meshTap = null
         phase = Phase.CONFIRM; levelsDirty = true
         note = "Lined up by itself, from ${r.frames} view${if (r.frames == 1) "" else "s"} matched to the mesh's photos" + if (by == "server") " (on the server)." else "."
@@ -868,7 +870,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
      */
     fun refineDue(now: Double): Tighten? {
         val fit = session.fit
-        if (plan == null || fit == null || refining || (phase != Phase.CONFIRM && phase != Phase.CAPTURE)) return null
+        if (plan == null || fit == null || session.held || refining || (phase != Phase.CONFIRM && phase != Phase.CAPTURE)) return null
         if (now - lastRefine < (if (phase == Phase.CAPTURE) REFINE_EVERY_S * 2 else REFINE_EVERY_S) || cloud.size < REFINE_LEAST) return null
         lastRefine = now
         refining = true
@@ -881,12 +883,19 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
     fun tightened(work: Tighten, found: Registration.Refined?) {
         refining = false
         val r = found?.let { session.refineWith(work.start, it) }
+        trace("refined", "taken" to (r != null), "on" to found?.on, "before" to found?.before, "start" to said(work.start), "fit" to found?.fit?.let(::said),
+            "cloud" to cloud.size, "pose" to lastPose?.let(::said))
         event("refine", "points" to work.points.size, "found" to (found != null), "taken" to (r != null), "matched" to found?.matched, "rms_m" to found?.rmsM,
             "moved_m" to found?.fit?.apply(Vec3.ZERO)?.distance(work.start.apply(Vec3.ZERO)))
         r ?: return
         if (phase == Phase.CONFIRM) note = "Fitted to ${r.matched} points the phone tracks, ${(r.rmsM * 1000).toInt() / 10.0} cm off."
         levelsDirty = true
     }
+
+    private fun rounded(v: List<Double>) = v.map { round(it * 1e5) / 1e5 }
+    /** A fit and a pose, as the trace has them (its numbers keep three places, too few for a turn: these are text, with five). */
+    private fun said(f: Similarity) = (rounded(listOf(f.scale, f.rot.w, f.rot.x, f.rot.y, f.rot.z) + f.shift.toList())).joinToString(" ")
+    private fun said(p: CameraPose) = (rounded(p.centre.toList() + p.rot.toList())).joinToString(" ")
 
     // ---- each frame --------------------------------------------------------------------------------------------------
     /**
@@ -1036,7 +1045,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
             }
             Phase.CONFIRM -> {
                 fresh()
-                ui = base.copy(turnX = 0.0, turnY = 0.0, text = "Is the coloured mesh sitting on the rock? It tightens by itself as you look it over.")
+                ui = base.copy(turnX = 0.0, turnY = 0.0, text = "Is the coloured mesh sitting on the rock?" + if (session.held) "" else " It tightens by itself as you look it over.")
                 val seen = session.fit?.let { seenDraw(it) }
                 return FlowOut(ui, session.fit, false, 0.8f, levels, markers, false, seen = seen, lines = seenLines(seen, session.fit, pose))
             }

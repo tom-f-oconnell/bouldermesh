@@ -355,7 +355,7 @@ fun CaptureScreen(a: MainActivity, what: Screen.Capture, go: (Screen) -> Unit) {
         confirmButton = { TextButton(onClick = {
             leaving = false
             if (what.locateOnly != null) { controller.finish(); a.store.keepLineupTest(controller.id); go(Screen.Settings) }     // a test of lining up: kept apart, to upload for debugging
-            else if (ui.kept > 0) { controller.finish(); go(Screen.Done(controller.id)) } else { a.store.deleteCapture(controller.id); go(Screen.Home) }
+            else if (ui.kept > 0) { controller.finish(); go(Screen.Done(controller.id)) } else { controller.left(); a.store.deleteCapture(controller.id); go(Screen.Home) }
         }) { Text(if (ui.kept > 0) "Finish" else "Leave") } },
         dismissButton = { TextButton(onClick = { leaving = false }) { Text("Carry on") } })
 }

@@ -134,7 +134,8 @@ in Terms.kt), from the next start (or at once when signing in). The phone's own 
   which placed the frame), each target asked for (a hold close up, with its photos kept and not), each photo's work and
   a gym climb's holds found in it. It's held in memory while the capture runs, written when it pauses or ends, and sent
   by itself afterwards (never during one) to the server's debug/capture/<capture id>/, unless *Sent by themselves* is
-  off; the latest are listed there with *Send*.
+  off; the latest are listed there with *Send*. With it go each change to the fit and where the phone was then, the
+  capture's log and the points tracked, also for a capture left with no photos kept (which is otherwise deleted).
 
 - **What counts as done** comes with each mesh from the server (`need` in its plan): a hold seen at 0.5 mm of rock a
   pixel from 4 directions at least 15° apart, other rock on a climb at 1.5 mm from 3, and each edge where the mesh

@@ -2916,7 +2916,12 @@ and texture show.
 shift are all that's unknown: two spots tapped on both give them (`Registration.fromTaps()`), and need not be
 accurate, because the fit is then tightened against the points the phone tracks on the rock (point-to-plane, the
 furthest quarter left out each round, the size free to change a tenth a round, and tilt allowed up to 20° for a mesh
-that wasn't quite level). Tapping the mesh happens on a small model of it put a metre in front of the phone, turned as
+that wasn't quite level). A fit from placed frames isn't tightened where the mesh's size is known, and no fit is taken that
+leaves fewer points on the mesh than the one before. In a gym most of the points are on what the mesh lacks (22% of one
+room's were within 40 cm of it), and pull the fit off it: replayed on two captures' own points from fits 5 cm off,
+tightening left one at 11 cm in the median (some runs over 50, the mesh up to 1.4 times its size) and the other at 23.
+Holding the size and tilt helped the first and made the second worse.
+Tapping the mesh happens on a small model of it put a metre in front of the phone, turned as
 its photos saw it, since a mesh drawn at full size somewhere unknown can't be tapped. Recognising the rock from the
 camera's picture instead (matching against the mesh's photos) would save the taps, but needs the server or a much
 heavier app, and fails in just the cases where the mesh is poor.

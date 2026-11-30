@@ -109,13 +109,21 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
         return solveTaps()
     }
 
-    fun clearTaps() { taps.clear(); fit = null; refined = null }
+    fun clearTaps() { taps.clear(); fit = null; refined = null; held = false }
 
-    /** Lines the mesh up by a fit found with no taps (Locate.fromLocated()): taps so far are dropped. */
-    fun located(f: Similarity) { taps.clear(); refined = null; setFit(f) }
+    /** Whether the fit is left as it is rather than tightened: from placed frames, with a size the plan knows. */
+    var held = false
+        private set
+
+    /**
+     * Lines the mesh up by a fit found with no taps (Locate.fromLocated()): taps so far are dropped. With
+     * the size known such a fit isn't tightened: the points tracked, many of them on what isn't the mesh, pull it off.
+     */
+    fun located(f: Similarity) { taps.clear(); refined = null; held = plan?.frame?.scaleGuessed == false; setFit(f) }
 
     private fun solveTaps(): Similarity? {
         val f = Registration.fromTaps(taps) ?: return null
+        held = false
         setFit(f)
         return f
     }
@@ -137,7 +145,8 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
      */
     fun tighter(start: Similarity, worldPoints: List<Vec3>): Registration.Refined? {
         val g = guide ?: return null; val n = nearest ?: return null
-        return Registration.refine(start, worldPoints, g, n)
+        val r = Registration.refine(start, worldPoints, g, n) ?: return null
+        return r.copy(on = Registration.countOn(r.fit, worldPoints, g, n), before = Registration.countOn(start, worldPoints, g, n))
     }
 
     /** Takes a fit tighter() made from `start`, unless the fit has been set afresh since, or this one is more likely wrong than that was. */
@@ -145,6 +154,8 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
         if (fit != start) return null
         // a fit that moved the mesh a long way, or that few points agree with, is more likely wrong than the taps were
         if (r.rmsM > 0.15 || r.fit.apply(Vec3.ZERO).distance(start.apply(Vec3.ZERO)) > 1.5) return null
+        // one that leaves points off the mesh that were on it is sliding away from it: most points in a gym are on what isn't the mesh
+        if (r.on != null && r.before != null && r.on < r.before) return null
         refined = r
         setFit(r.fit)
         return r

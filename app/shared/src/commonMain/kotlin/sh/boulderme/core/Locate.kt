@@ -15,8 +15,8 @@ import kotlin.math.sqrt
  *
  * Two ways place frames, behind one Locator: on the phone, against the mesh's locate pack (backend/locate.py, kept
  * with the mesh's offline copy), and on the server (POST /api/capture/locate/<mesh>), which needs signal. Whichever
- * answers with a fit that passes fromLocated()'s checks first is used, then tightened by Registration.refine() as
- * the taps' fit is.
+ * answers with a fit that passes fromLocated()'s checks first is used, and left as it is if the plan knew the mesh's
+ * size (CaptureSession.held), else tightened by Registration.refine() as the taps' fit is.
  */
 
 /** A frame to place: its picture (grey, w*h bytes, rows as stored) and where the phone's tracking had the camera. */

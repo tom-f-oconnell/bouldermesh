@@ -194,8 +194,17 @@ class ArController(
             }.toString())
             File(d, Trace.FILE + ".partial").writeText(text)
             File(d, Trace.FILE + ".partial").renameTo(File(d, Trace.FILE))
+            // and the log and the points tracked, which a capture left with no photos kept would otherwise lose
+            val (log, points) = synchronized(lock) { flow.logText() to flow.points() }
+            for ((file, bytes) in listOf("capture-log.jsonl" to log.encodeToByteArray(), "points.bin" to points)) {
+                File(d, "$file.partial").writeBytes(bytes)
+                File(d, "$file.partial").renameTo(File(d, file))
+            }
         }
     }
+    /** Says in the owner's trace that the capture was left with nothing kept: its debug files stay, though the capture goes. */
+    fun left() = synchronized(lock) { flow.event("left"); flow.trace("left") }
+
     /** Lets the camera go. Closing ARCore's session takes seconds, so it's done after the photos still being saved, off the main thread. */
     fun close() {
         val s = session
