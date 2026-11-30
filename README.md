@@ -874,7 +874,7 @@ by its shape, at any turn, and added if it's new. So a hold seen only from below
 the viewer draws the library's model of it there (*Gym holds: From the library*, in the settings).
 
 - **A gym's page** (`/gym/<id>`): its captures, its walls (each panel's angle and size), and its library, each hold a
-  small model to turn.
+  small model to turn, with what a hand gets from it in words (`backend/grip.py`, measured as each mesh is looked over).
 - **Holds the library has only seen part of** are kept on the capture's mesh as a set of beta, *New to the gym's
   library*: the apps' *Capture hold closeups…* with that set photographs them from every side.
 - **Walls** of captures that can be tied (shared photos, or one's photos placed against the other's mesh) are put

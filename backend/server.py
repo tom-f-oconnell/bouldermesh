@@ -3195,6 +3195,10 @@ def make_gym(mid: str, force: bool = False) -> bool:
     except ValueError as e:
         log(f"gym: the holds new to the library weren't kept as a set of beta: {e}")
     meshes_changed()
+    try:    # each of its library's holds measured for the hand (grip.py: a second or two each, once a model), here on the
+        replica_mod.library(GYMS / gym["id"])       # gyms' thread: for the gym's page, and so that a replica needn't wait for it
+    except Exception as e:  # noqa: BLE001 - a line on a page: the library itself is done
+        log(f"gym: measuring what a hand gets from its library's holds failed ({type(e).__name__}: {e})")
     if waiting and mid not in _gyms_again:      # its gym's other meshes' packs were being made: once more, for the ties
         _gyms_again.add(mid)
         timer = threading.Timer(GYM_AGAIN_S, lambda: (gyms_mod.record(MESHES / mid) or {}).get("ties") == found.get("ties") and _gym_again(mid))
@@ -3311,10 +3315,38 @@ def gym_summary(gym: dict, hidden: set[str] | None) -> dict | None:
             "holds": len(seen), "full": sum(1 for e in seen if e.get("full")), **({"lat": gym["lat"], "lng": gym["lng"]} if hidden is None else {})}
 
 
+_gym_grips: dict[str, tuple[int, str | None]] = {}      # a library hold's grip in words, by its kept record's file and that file's time
+
+
+def gym_grip(gid: str, hid: str) -> str | None:
+    """What a hand gets from a library hold, in words ("edge, 24 mm deep, 63 mm wide (3 fingers), …": grip.summary()), from
+    the record the replica setter keeps of it (replica.library(): made by make_gym(), or by the first replica asked
+    for). Only read here, never measured: None for a hold with none kept yet."""
+    path = GYMS / gid / replica_mod.GRIPS / f"{hid}.npz"
+    try:
+        stamp = path.stat().st_mtime_ns
+    except OSError:
+        return None
+    had = _gym_grips.get(str(path))
+    if had and had[0] == stamp:
+        return had[1]
+    text = None
+    try:
+        got = replica_mod.grip.load(path)
+        rec = got and next((r for name, r in got[0].items() if float(name) == 0.0), None)       # as its model is, not as a coarser mesh would have it
+        text = rec and str(replica_mod.grip.summary(rec).get("text") or "")[:200] or None
+    except Exception:  # noqa: BLE001 - a line on a page
+        text = None
+    if len(_gym_grips) > 5000:
+        _gym_grips.clear()
+    _gym_grips[str(path)] = (stamp, text)
+    return text
+
+
 def gym_view(gid: str, hidden: set[str] | None) -> dict | None:
     """A gym, for its page: its summary, its captures ({project, mesh, name, at, holds, new, wanted}), its library's holds
     ({id, kind, r_m, h_m, seen, full, count, colours, faces, glb (its model's address), sightings: [{mesh, hold,
-    turn_deg}]}, the most seen first) and its walls' sections ({id, meshes, panels: [{id, kind, overhang_deg, area_m2,
+    turn_deg}], grip (what a hand gets from it, in words: gym_grip())}, the most seen first) and its walls' sections ({id, meshes, panels: [{id, kind, overhang_deg, area_m2,
     seen, outline, o, u, v, n}]}). Captures waiting to be approved, and holds only they have seen, are left out for whoever may not see them."""
     gym = gyms_mod.get(GYMS, gid)
     head = gym and gym_summary(gym, hidden)
@@ -3341,7 +3373,7 @@ def gym_view(gid: str, hidden: set[str] | None) -> dict | None:
         if not sightings:
             continue
         holds.append({**{k: e.get(k) for k in ("id", "kind", "r_m", "h_m", "seen", "full", "count", "colours", "faces", "area_m2")},
-                      "glb": f"/gyms/{gid}/holds/{e['id']}.glb?v={int(e.get('model_v') or 1)}", "sightings": sightings})
+                      "glb": f"/gyms/{gid}/holds/{e['id']}.glb?v={int(e.get('model_v') or 1)}", "sightings": sightings, "grip": gym_grip(gid, e["id"])})
     holds.sort(key=lambda h: (-len(h["sightings"]), -h["r_m"]))
     walls = gymwall.load(GYMS / gid)
     sections = [{"id": sec["id"], "meshes": [x["mesh"] for x in sec["meshes"] if x["mesh"] in shown],

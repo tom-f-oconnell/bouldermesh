@@ -150,6 +150,8 @@ assert len(holdlib.Library(server.GYMS / g["id"]).holds) == 6 and len(json.loads
 view = server.gym_view(g["id"], None)
 assert view["captures"][0]["mesh"] == "bbbb00000001" and view["captures"][1]["wanted"] == 1 and view["holds"] == 6 and view["full"] == 5, view["captures"]
 assert len(view["library"]) == 6 and view["library"][0]["glb"].startswith(f"/gyms/{g['id']}/holds/") and len(view["library"][0]["sightings"]) == 2
+assert all(h["grip"] and "mm" in h["grip"] for h in view["library"]), "each hold, as a hand finds it (grip.py), measured as its mesh was looked over: " + str(view["library"][0]["grip"])
+assert server.gym_grip(g["id"], "00000000") is None and server.gym_grip(g["id"], view["library"][0]["id"]) == view["library"][0]["grip"]
 assert len(view["sections"]) == 2 and all(any(p["kind"] == "wall" for p in s["panels"]) for s in view["sections"]), "two walls, tied by nothing"
 assert server.gym_view(g["id"], {"aaaa00000001", "aaaa00000002", "aaaa00000006"}) is None, "nothing of it for someone who may see none of its captures"
 part = server.gym_view(g["id"], {"aaaa00000002"})

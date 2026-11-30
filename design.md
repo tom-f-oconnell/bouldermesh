@@ -3196,7 +3196,9 @@ first, and entries nothing has seen any more go.
 from the model's coordinates to the mesh's (`gymholds.json`). Where the library knows more of a hold than the capture
 saw, the site's viewer draws the library's model there (*Gym holds: From the library*). The holds the library doesn't
 know all round (80% seen) are kept as a set of beta on the mesh, *New to the gym's library*, which the apps' *Capture
-hold closeups…* then photographs from every side: the round trip that fills the library in.
+hold closeups…* then photographs from every side: the round trip that fills the library in. Last, each library hold
+is measured for the hand (`replica.library()`, a second or two a hold, once a model), on the same thread: the gym's
+page says it in words under each hold, and a replica asked for later needn't wait for it.
 
 **Walls across sets.** Captures each have a frame of their own. Two are tied where they share photos (a capture
 adding to a mesh: `frame.json`), or where one's photos can be placed against the other's locate pack, as the apps line

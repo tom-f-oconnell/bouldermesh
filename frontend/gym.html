@@ -131,7 +131,7 @@ function about(h, long) {
   const colours = (h.colours || []).map(c => c.name).join(', ');
   const seen = h.full ? 'known all round' : `<span class="part">${Math.round(h.seen * 100)}% of it seen: wanted close up</span>`;
   const times = `${plural(h.sightings.length, 'sighting')}${h.count > 1 ? `, ${h.count} at once` : ''}`;
-  return `${swatches(h)}<b>${h.kind === 'volume' ? 'Volume' : 'Hold'}</b> ${cm(h.r_m * 2)} across, ${cm(h.h_m)} out<br>${seen}<br><span class="mute">${times}${long && colours ? ` · ${esc(colours)}` : ''}${long ? ` · ${h.faces} triangles` : ''}</span>`
+  return `${swatches(h)}<b>${h.kind === 'volume' ? 'Volume' : 'Hold'}</b> ${cm(h.r_m * 2)} across, ${cm(h.h_m)} out${h.grip ? `<br>${esc(h.grip)}` : ''}<br>${seen}<br><span class="mute">${times}${long && colours ? ` · ${esc(colours)}` : ''}${long ? ` · ${h.faces} triangles` : ''}</span>`
     + (long ? `<br><span class="mute">Seen in ${[...new Set(h.sightings.map(s => s.mesh))].map(m => `<a href="/m/${esc(m)}">${esc(captureNames[m] || m)}</a>`).join(', ')}</span>` : '');
 }
 function wallFigure(sec, n, names) {
