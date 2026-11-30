@@ -34,6 +34,9 @@ import platform.AVFoundation.isWhiteBalanceModeSupported
 import platform.AVFoundation.setWhiteBalanceMode
 import platform.AVFoundation.authorizationStatusForMediaType
 import platform.AVFoundation.setActiveMaxExposureDuration
+import platform.AVFoundation.setExposureTargetBias
+import platform.AVFoundation.minExposureTargetBias
+import platform.AVFoundation.maxExposureTargetBias
 import platform.CoreFoundation.CFDictionaryRef
 import platform.CoreFoundation.CFRelease
 import platform.CoreFoundation.CFRetain
@@ -159,6 +162,7 @@ import sh.boulderme.core.GuideMesh
 import sh.boulderme.core.ImuClock
 import sh.boulderme.core.ImageStats
 import sh.boulderme.core.Lens
+import sh.boulderme.core.Exposure
 import sh.boulderme.core.Features
 import sh.boulderme.core.LICENCE
 import sh.boulderme.core.Marker
@@ -279,6 +283,7 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
     private var clockSaid = 0
     private var clockUsed = 0.0
     private var cameraSet = false
+    private var biasEv = 0.0        // the stops the camera is asked to expose by, off what it would choose (Exposure.bias())
     // how wide the photos are, in pixels: wider than the frames ARKit tracks with where it gives full-size ones (guessed at
     // 12 megapixels until the first comes), so that what's asked for is what a photo will show, not what a frame does
     private var stillWidth: Int? = null
@@ -373,6 +378,7 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
             if (ARWorldTrackingConfiguration.supportsSceneReconstruction(ARSceneReconstructionMesh)) config.sceneReconstruction = ARSceneReconstructionMesh   // with lidar, taps land on bare rock
             sceneView.session.runWithConfiguration(config)
             cameraSet = false
+            biasEv = 0.0
             val f = config.videoFormat
             flow.event("camera", "device" to machine(), "ios" to UIDevice.currentDevice.systemVersion, "app" to IosStore.APP,
                 "image" to f.imageResolution.useContents { "${width.toInt()}x${height.toInt()}" }, "fps" to f.framesPerSecond, "still_w" to stillWidth,
@@ -403,6 +409,22 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
     }
 
     /**
+     * A little less exposure than the camera would give, in sunlight, so that sunlit rock isn't blown out; none out of
+     * it (Exposure.bias(), by the shutter time the camera is using). Looked at now and then, and said in the log when
+     * it changes.
+     */
+    private fun setBias(exposure: Double) {
+        val to = Exposure.bias(biasEv, exposure)
+        if (to == biasEv) return
+        val device = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera ?: return
+        if (!device.lockForConfiguration(null)) return
+        device.setExposureTargetBias(to.toFloat().coerceIn(device.minExposureTargetBias, device.maxExposureTargetBias), completionHandler = null)
+        device.unlockForConfiguration()
+        biasEv = to
+        flow.event("exposure_bias", "ev" to to, "exposure_s" to exposure)
+    }
+
+    /**
      * Holds the camera's white balance as it is, once photos start: one rock photographed with one balance textures as
      * one rock, not a patchwork. Its exposure is left to follow the light (a sunlit side and a shaded one can't share one),
      * and each photo says what its own was.
@@ -423,6 +445,7 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
         val frame = if (failed == null) sceneView.session.currentFrame else null
         if (frame == null) { show(ui.copy(text = failed ?: "Starting the camera…", phase = if (failed != null) Phase.FAILED else Phase.STARTING)); return }
         if (!cameraSet && ticks > 12) setCamera()
+        if (cameraSet && ticks % 30 == 0) setBias(frame.camera.exposureDuration)
         val camera = frame.camera
         val tracking = camera.trackingState == ARTrackingState.ARTrackingStateNormal
         val now = app.sensors.now()

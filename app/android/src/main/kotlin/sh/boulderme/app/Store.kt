@@ -49,6 +49,12 @@ class Store(context: Context) {
     var steadiness: String  // how still the phone has to be for a photo (core Steadiness' key), as the capture screen was left
         get() = prefs.getString("steadiness", "strict") ?: "strict"
         set(v) = prefs.edit().putString("steadiness", v).apply()
+    var fullPhotos: Boolean // photos are full-size stills asked of the camera itself (StillCamera), not the frames ARCore tracks with
+        get() = prefs.getBoolean("full_photos", false)
+        set(v) = prefs.edit().putBoolean("full_photos", v).apply()
+    var fullPhotosFailed: String    // why they couldn't be had on this phone, the last time a capture tried: none is tried while this is set
+        get() = prefs.getString("full_photos_failed", "") ?: ""
+        set(v) = prefs.edit().putString("full_photos_failed", v).apply()
     var tickSame: Boolean   // a tick over and over while a photo from where the phone is would add nothing
         get() = prefs.getBoolean("tick_same", false)
         set(v) = prefs.edit().putBoolean("tick_same", v).apply()

@@ -497,6 +497,8 @@ fun SettingsScreen(a: MainActivity, go: (Screen) -> Unit) {
     var credit by remember { mutableStateOf(a.store.credit) }
     var anonFirst by remember { mutableStateOf(a.store.anonFirst) }
     var dingKept by remember { mutableStateOf(a.store.dingKept) }
+    var fullPhotos by remember { mutableStateOf(a.store.fullPhotos) }
+    var fullFailed by remember { mutableStateOf(a.store.fullPhotosFailed) }
     var tickSame by remember { mutableStateOf(a.store.tickSame) }
     var gymPanorama by remember { mutableStateOf(a.store.gymPanorama) }
     var gymScenery by remember { mutableStateOf(a.store.gymScenery) }
@@ -541,6 +543,14 @@ fun SettingsScreen(a: MainActivity, go: (Screen) -> Unit) {
         OutlinedButton(onClick = { a.store.guidesHidden = ""; a.store.compassAsked = false; hidden = "" }) { Text("Show tips again") }
         Text(if (hidden.isEmpty() && !a.store.compassAsked) "Each capture starts with how its kind goes, until you tick Don't show again there." else
             "Each kind of capture you ticked Don't show again for starts with how it goes again, and the compass is asked about again.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Section("Photos")
+        TextButton(onClick = { fullPhotos = !fullPhotos; a.store.fullPhotos = fullPhotos; a.store.fullPhotosFailed = ""; fullFailed = "" }) {
+            Text(if (fullPhotos) "Full-size photos: on" else "Full-size photos: off")
+        }
+        Text((if (fullFailed.isNotEmpty()) "They couldn't be had the last time a capture tried ($fullFailed), so captures are taking the camera's frames. Turn this off and on to try again. " else "") +
+            "Off, a photo is a frame the camera gives while it tracks the phone (1920 x 1080). On, it's a still at the camera's full size, with its shutter kept short " +
+            "and its white balance held from the first photo on; a photo then takes a moment longer. New, and not yet proven on many phones: a capture that can't have them goes back to frames by itself and says so.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Section("Sounds while capturing")
         TextButton(onClick = { dingKept = !dingKept; a.store.dingKept = dingKept }) { Text(if (dingKept) "A bell when a photo is kept: on" else "A bell when a photo is kept: off") }

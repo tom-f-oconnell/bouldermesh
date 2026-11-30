@@ -152,6 +152,17 @@ data class CameraPose(val centre: Vec3, val rot: Quat, val lens: Lens) {
         else -> CameraPose(centre, (rot * Quat.axisAngle(Vec3(0.0, 0.0, 1.0), -deg * kotlin.math.PI / 180)).unit(), lens.turned(deg))
     }
 
+    /**
+     * The camera a share `f` of the way from this one to `o` (0 this, 1 that), for a picture taken between two the
+     * tracking gave: along the straight line, and the short way round. This one's lens.
+     */
+    fun towards(o: CameraPose, f: Double): CameraPose {
+        val same = rot.w * o.rot.w + rot.x * o.rot.x + rot.y * o.rot.y + rot.z * o.rot.z >= 0       // q and -q are one rotation
+        val g = if (same) f else -f
+        return CameraPose(centre + (o.centre - centre) * f,
+            Quat(rot.w * (1 - f) + o.rot.w * g, rot.x * (1 - f) + o.rot.x * g, rot.y * (1 - f) + o.rot.y * g, rot.z * (1 - f) + o.rot.z * g).unit(), lens)
+    }
+
     companion object {
         /**
          * From a tracking pose given the OpenGL way (x right, y up, z towards the viewer, relative to the picture as
@@ -170,6 +181,16 @@ data class Lens(val fx: Double, val fy: Double, val cx: Double, val cy: Double, 
     fun scaledTo(width: Int, height: Int): Lens {
         val sx = width.toDouble() / w; val sy = height.toDouble() / h
         return Lens(fx * sx, fy * sy, cx * sx, cy * sy, width, height)
+    }
+
+    /**
+     * The same lens for a picture of another shape from the same sensor, where both are read across the sensor's whole
+     * width (as a 4:3 sensor's 16:9 frames and its 4:3 stills are): the same scale both ways, and what the taller one
+     * has more of, half above and half below.
+     */
+    fun recut(width: Int, height: Int): Lens {
+        val s = width.toDouble() / w
+        return Lens(fx * s, fy * s, cx * s, cy * s + (height - h * s) / 2, width, height)
     }
 
     /** The same lens for the picture turned clockwise by a quarter (90), a half (180) or three quarters (270). */

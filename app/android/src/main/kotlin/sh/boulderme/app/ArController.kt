@@ -2,6 +2,8 @@ package sh.boulderme.app
 
 import android.app.Activity
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ImageFormat
 import android.graphics.Rect
 import android.graphics.YuvImage
@@ -44,6 +46,7 @@ import sh.boulderme.core.Features
 import sh.boulderme.core.LICENCE
 import sh.boulderme.core.CaptureSession
 import sh.boulderme.core.CaptureUi
+import sh.boulderme.core.Exposure
 import sh.boulderme.core.GuideMesh
 import sh.boulderme.core.ImuClock
 import sh.boulderme.core.Lens
@@ -58,6 +61,7 @@ import sh.boulderme.core.Trace
 import sh.boulderme.core.Vec3
 import java.io.File
 import java.io.FileOutputStream
+import java.util.EnumSet
 import java.util.concurrent.Executors
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
@@ -68,7 +72,9 @@ import javax.microedition.khronos.opengles.GL10
  * over the camera's picture, and saves the photos, each with its readings in its EXIF.
  *
  * Photos are the frames ARCore itself reads from the camera (it gives no larger while it tracks): 1920 x 1080 on most
- * phones, so a hold needs photographing from nearer than a phone's full-size photo would.
+ * phones, so a hold needs photographing from nearer than a phone's full-size photo would. Or, with Settings' full-size
+ * photos on (Store.fullPhotos), stills asked of the camera itself, which is then opened here and lent to ARCore
+ * (StillCamera): if that can't be had, or gives nothing, the capture goes back to ARCore's frames by itself and says so.
  */
 class ArController(
     private val activity: Activity, private val store: Store, private val sensors: PhoneSensors,
@@ -149,6 +155,24 @@ class ArController(
     }
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
+    // full-size stills (StillCamera): as Settings has it, unless it failed here before; a capture carried on, as its photos are
+    private var fullWanted = reopen?.let { Reopen.record(runCatching { File(dir, "capture.json").readText() }.getOrNull())?.shots?.firstOrNull { it.kept }?.blob?.k }
+        ?.let { maxOf(it.w, it.h) > FRAME_MOST } ?: (store.fullPhotos && store.fullPhotosFailed.isEmpty())
+    @Volatile private var stills: StillCamera? = null
+    @Volatile private var stillsOn = false      // photos are its stills, not ARCore's frames
+    @Volatile private var startDue = false      // its camera is to be opened, once there's a texture for its picture
+    @Volatile private var resumed = false
+    @Volatile private var gotFrame = false
+    @Volatile private var everStill = false               // a still has come: from then on a capture's photos are all stills, for one size
+    private var stillFails = 0
+    private var stillLight = 0                  // stills in a row with the exposure asked for (Exposure.still()) that came out too bright or too dark
+    private var stillBias = 0.0
+    /** A frame ARCore gave: when its picture was taken on the camera's clock, where the phone was, and how fast it was moving. */
+    private class Seen(val atNs: Long, val pose: CameraPose, val tracking: Boolean, val speed: Double)
+    private val seen = ArrayDeque<Seen>()       // the last few seconds' frames, for where a still between two of them was taken: drawing thread only
+    private class Came(val still: Still, val asked: Long, val came: Long)
+    private val came = java.util.concurrent.ConcurrentLinkedQueue<Came>()
+    private val drawing = Any()                 // held while a frame is drawn: ARCore's session isn't closed under one (fullFailed())
     private val sounds = Sounds()
     private val dingKept = store.dingKept; private val tickSame = store.tickSame
     private var session: Session? = null
@@ -183,21 +207,24 @@ class ArController(
         try {
             if (session == null) {
                 if (ArCoreApk.getInstance().requestInstall(activity, !installAsked) == ArCoreApk.InstallStatus.INSTALL_REQUESTED) { installAsked = true; return null }
-                val s = Session(activity)
-                // the largest picture ARCore will read out while it tracks
-                s.getSupportedCameraConfigs(CameraConfigFilter(s)).maxByOrNull { it.imageSize.width.toLong() * it.imageSize.height }?.let { s.cameraConfig = it }
-                s.configure(Config(s).apply {
-                    focusMode = Config.FocusMode.AUTO          // holds are photographed from well under a metre
-                    updateMode = Config.UpdateMode.BLOCKING    // a frame drawn for each the camera gives, and none twice
-                    planeFindingMode = Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
-                    if (s.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) depthMode = Config.DepthMode.AUTOMATIC     // taps then land on bare rock
-                })
+                var lent: Session? = null
+                if (fullWanted) try {
+                    val l = newSession(true)
+                    try { stills = StillCamera(activity, l, { e, fields -> synchronized(lock) { flow.event(e, *fields) } }, ::fullFailed) }
+                    catch (e: Exception) { runCatching { l.close() }; throw e }
+                    stillsOn = true
+                    lent = l
+                } catch (e: Exception) {     // no session of that kind here, or no still worth having from this camera: ARCore's frames, as without
+                    noFull(e.message ?: e.javaClass.simpleName)
+                }
+                val s = lent ?: newSession(false)
                 val cfg = s.cameraConfig
                 synchronized(lock) {
                     flow.event("camera", "device" to "${Build.MANUFACTURER} ${Build.MODEL}", "android" to Build.VERSION.SDK_INT, "app" to BuildInfo.APP,
                         "image" to "${cfg.imageSize.width}x${cfg.imageSize.height}", "texture" to "${cfg.textureSize.width}x${cfg.textureSize.height}",
                         "fps" to "${cfg.fpsRange.lower}-${cfg.fpsRange.upper}", "depth_sensor" to cfg.depthSensorUsage.name,
-                        "depth" to s.isDepthModeSupported(Config.DepthMode.AUTOMATIC), "configs" to s.getSupportedCameraConfigs(CameraConfigFilter(s)).size)
+                        "depth" to s.isDepthModeSupported(Config.DepthMode.AUTOMATIC), "configs" to s.getSupportedCameraConfigs(CameraConfigFilter(s)).size,
+                        "still" to stills?.size?.let { "${it.width}x${it.height}" })
                     flow.trace("camera", "image" to "${cfg.imageSize.width}x${cfg.imageSize.height}", "fps" to "${cfg.fpsRange.lower}-${cfg.fpsRange.upper}")
                 }
                 sensorOrientation = runCatching {
@@ -205,7 +232,12 @@ class ArController(
                 }.getOrNull() ?: 90
                 session = s
             }
-            session?.resume()
+            resumed = true
+            // lent to ARCore, the camera is opened from the drawing thread once there's a texture for its picture, and ARCore resumed on it
+            if (stills != null) {
+                startDue = true
+                if (!gotFrame) main.postDelayed({ if (stills != null && resumed && !gotFrame) fullFailed("no picture came from the camera in ${NO_FRAME_MS / 1000} s") }, NO_FRAME_MS)
+            } else session?.resume()
             synchronized(lock) { flow.trace("resume") }
             return null
         } catch (e: Exception) {
@@ -219,8 +251,54 @@ class ArController(
         }
     }
 
+    /** ARCore's session, set up as a capture wants it: on a camera this opens itself (`shared`, for StillCamera), or on ARCore's own. */
+    private fun newSession(shared: Boolean): Session {
+        val s = if (shared) Session(activity, EnumSet.of(Session.Feature.SHARED_CAMERA)) else Session(activity)
+        // the largest picture ARCore will read out while it tracks
+        s.getSupportedCameraConfigs(CameraConfigFilter(s)).maxByOrNull { it.imageSize.width.toLong() * it.imageSize.height }?.let { s.cameraConfig = it }
+        s.configure(Config(s).apply {
+            focusMode = Config.FocusMode.AUTO          // holds are photographed from well under a metre
+            updateMode = Config.UpdateMode.BLOCKING    // a frame drawn for each the camera gives, and none twice
+            planeFindingMode = Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
+            if (s.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) depthMode = Config.DepthMode.AUTOMATIC     // taps then land on bare rock
+        })
+        return s
+    }
+
+    /** Full-size photos can't be had on this phone, and why: said in the log, and kept for Settings to say, so that the next capture doesn't try. */
+    private fun noFull(why: String) {
+        fullWanted = false
+        stillsOn = false
+        synchronized(lock) { flow.event("camera_shared_failed", "why" to why, "stills" to everStill); flow.trace("camera_shared_failed", "why" to why) }
+        if (!everStill) store.fullPhotosFailed = why
+    }
+
+    /**
+     * The camera lent to ARCore failed, or gave nothing (StillCamera's `failed`, on its thread; or no frame in
+     * NO_FRAME_MS): the capture goes on with ARCore's own camera and its frames, on a new session, once this one is closed.
+     */
+    private fun fullFailed(why: String) {
+        main.post {
+            val st = stills ?: return@post
+            val s = session
+            noFull(why)
+            stills = null; session = null; startDue = false
+            synchronized(lock) { flow.say("Full-size photos didn't work here ($why): taking the camera's frames instead.") }
+            // closing ARCore's session takes seconds, and a new one can't be had till it's done
+            Thread({
+                synchronized(drawing) {     // not under a frame being drawn with it
+                    st.close()
+                    runCatching { s?.close() }
+                }
+                main.post { if (!closed && resumed) resume()?.let { said -> synchronized(lock) { flow.say(said) } } }
+            }, "camera-fallback").start()
+        }
+    }
+
     fun pause() {
-        session?.pause()
+        resumed = false
+        startDue = false
+        stills?.stop() ?: session?.pause()
         if (trace != null) { synchronized(lock) { flow.trace("pause") }; runCatching { worker.execute { writeTrace() } } }
     }
 
@@ -250,9 +328,9 @@ class ArController(
     /** Lets the camera go. Closing ARCore's session takes seconds, so it's done after the photos still being saved, off the main thread. */
     fun close() {
         closed = true
-        val s = session
-        session = null
-        worker.execute { s?.close(); sounds.release() }
+        val s = session; val st = stills
+        session = null; stills = null
+        worker.execute { st?.close(); s?.close(); sounds.release() }
         worker.shutdown()
         locating.forEach { it.shutdown() }
     }
@@ -329,16 +407,27 @@ class ArController(
         session?.setDisplayGeometry(rotation(), w, h)
     }
 
-    override fun onDrawFrame(gl: GL10?) {
+    override fun onDrawFrame(gl: GL10?) = synchronized(drawing) { draw() }
+
+    private fun draw() {
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
         val s = session ?: return
         val bg = background ?: return
+        val st = stills
+        if (st != null) {
+            if (startDue) { startDue = false; runCatching { s.setCameraTextureName(bg.texture) }; st.start() }
+            if (!st.active) return      // its camera is still opening: ARCore has nothing yet
+        }
         val frame = try { s.setCameraTextureName(bg.texture); s.setDisplayGeometry(rotation(), width, height); s.update() } catch (e: Exception) { return }
+        if (frame.timestamp != 0L) gotFrame = true
         bg.draw(frame)
         val camera = frame.camera
         val tracking = camera.trackingState == TrackingState.TRACKING
         val now = sensors.now()
         val pose = corePose(camera)
+        // what the flow is shown is the photo's picture: a still's, where photos are stills (taller than a frame, and larger)
+        val full = st != null && stillsOn
+        val shown = if (full) pose.copy(lens = pose.lens.recut(st!!.size.width, st.size.height)) else pose
         val tap = pendingTap
         pendingTap = null
         if (tracking) {
@@ -365,8 +454,11 @@ class ArController(
             // the slow half of tightening the fit holds no lock: frames go on being drawn meanwhile
             flow.refineDue(now)?.let { work -> worker.execute { val t0 = System.nanoTime(); val found = flow.tighter(work)
                 synchronized(lock) { flow.trace("refine", "ms" to ms(t0), "points" to work.points.size, "found" to (found != null), "matched" to found?.matched, "rms_m" to found?.rmsM); flow.tightened(work, found) } } }
-            flow.frame(pose, tracking, gyro, exposure, now, uprightDeg(), accel, sensorOrientation)
+            flow.frame(shown, tracking, gyro, if (full) st!!.shutter(exposure) else exposure, now, uprightDeg(), accel, sensorOrientation).also {
+                if (full) { seen.addLast(Seen(runCatching { frame.androidCameraTimestamp }.getOrDefault(0L), pose, tracking, flow.speedNow())); while (seen.size > SEEN_FRAMES) seen.removeFirst() }
+            }
         }
+        if (st != null) settle(st, now)
         out.levels?.let { guideRenderer?.setLevels(it) }
         out.guide?.let { fit ->
             Matrix.multiplyMM(mvp, 0, viewProj, 0, fit.matrix(), 0)
@@ -378,7 +470,7 @@ class ArController(
             featureRenderer?.draw(seen, view, on, proj, out.solid, out.lines)
         }
         if (out.tick && tickSame) sounds.tick()
-        if (out.shoot) takeStill(frame, pose, exposure, gyro, now)
+        if (out.shoot) { if (full) askStill(st!!, exposure) else takeStill(frame, pose, exposure, gyro, now) }
         else out.grab?.let { if (it == "locate") locateGrab(frame, pose) else grabFrame(frame, pose, exposure, gyro, now, it) }
         if (now - lastUi > 0.12) { lastUi = now; main.post { onUi(out.ui) } }
     }
@@ -468,10 +560,24 @@ class ArController(
         val grabMs = ms(g0)     // on the drawing thread: a frame held up this long
         val queued = System.nanoTime()
         worker.execute {
+            develop(nv21, w, h, pose, true, sample, shutter, iso, focus, gyro, speed, now, unix, upright, g0, queued,
+                listOf("grab_ms" to grabMs, "acquire_ms" to acquireMs, "copy_ms" to copyMs), listOf("readout_ms" to readoutMs, "ois" to ois, "eis" to eis))
+        }
+    }
+
+    /**
+     * Judges a photo and, if it's kept, stores it: on the worker's thread, for a frame of ARCore's or a still alike.
+     * @param nv21 its pixels as the sensor read them out, w by h; `pose` the camera for that picture
+     * @param cost what it took so far, for the owner's trace and the log; `more` what else the log's line is to say of it
+     * @return what the flow made of it, or null if it couldn't be judged
+     */
+    private fun develop(nv21: ByteArray, w: Int, h: Int, pose: CameraPose, tracking: Boolean, sample: sh.boulderme.core.SensorSample, shutter: Double, iso: Double?,
+                        focus: Double?, gyro: Double, speed: Double, now: Double, unix: Double, upright: Int, g0: Long, queued: Long,
+                        cost: List<Pair<String, Any?>>, more: List<Pair<String, Any?>>): sh.boulderme.core.ShotOut? {
             try {
                 val took = if (trace != null) LinkedHashMap<String, Any?>() else null
                 var at = System.nanoTime()
-                took?.set("grab_ms", grabMs); took?.set("acquire_ms", acquireMs); took?.set("copy_ms", copyMs); took?.set("queue_ms", (at - queued) / 1e6)
+                cost.forEach { took?.set(it.first, it.second) }; took?.set("queue_ms", (at - queued) / 1e6)
                 fun step(name: String) { if (took != null) { val n = System.nanoTime(); took[name] = (n - at) / 1e6; at = n } }
                 val stats = Quality.imageStats(nv21, w, h, w)       // NV21 starts with its brightness, a byte a pixel
                 step("stats_ms")
@@ -487,7 +593,7 @@ class ArController(
                 if (gymOn) { step("colour_ms"); took?.set("colour_found", blobs != null) }
                 val modelBlobs = pic?.let { p -> holdFinder?.let { HoldModel.blobs(p, it) } }
                 if (gymOn && holdFinder != null) { step("model_ms"); took?.set("model_found", modelBlobs != null) }
-                val out = synchronized(lock) { flow.shot(ShotIn(stored, sample, stats, shutter, iso, focus, true, arSession, now, unix, sensorOrientation, gyro, turn,
+                val out = synchronized(lock) { flow.shot(ShotIn(stored, sample, stats, shutter, iso, focus, tracking, arSession, now, unix, sensorOrientation, gyro, turn,
                     features = features, blobs = blobs, modelBlobs = modelBlobs, speedMS = speed)) }
                 step("judge_ms")
                 if (out.kept) {
@@ -503,13 +609,116 @@ class ArController(
                     step("save_ms")
                 }
                 // what a photo cost the drawing thread (a frame held up that long), and all of it: in every capture's log
-                synchronized(lock) { flow.event("photo_ms", "name" to out.record.name, "acquire_ms" to acquireMs, "copy_ms" to copyMs, "grab_ms" to grabMs, "total_ms" to ms(g0),
-                    "readout_ms" to readoutMs, "ois" to ois, "eis" to eis) }
+                synchronized(lock) { flow.event("photo_ms", "name" to out.record.name, *cost.toTypedArray(), "total_ms" to ms(g0), "size" to "${w}x$h", *more.toTypedArray()) }
                 if (took != null) synchronized(lock) { flow.trace("photo", "name" to out.record.name, "kept" to out.kept, "size" to "${w}x$h", "total_ms" to ms(g0), *took.toList().toTypedArray()) }
+                return out
             } catch (e: Exception) {
                 synchronized(lock) { flow.say("A photo couldn't be saved: ${e.message}") }
+                return null
+            }
+    }
+
+    // ---- a photo that's a full-size still (StillCamera) --------------------------------------------------------------
+    /** Asks the camera for a still: it comes a moment later, on the camera's thread, and settle() places it. */
+    private fun askStill(st: StillCamera, exposure: Double) {
+        val asked = System.nanoTime()
+        stillBias = Exposure.bias(stillBias, st.exposureS ?: exposure, told = false)     // ARCore's frames are exposed as the camera chooses
+        st.shoot(stillBias) { still ->
+            if (still != null) { came.add(Came(still, asked, System.nanoTime())); return@shoot }
+            val off = synchronized(lock) {
+                flow.noShot("The camera gave no full-size picture.")
+                // none has ever come: this capture's photos are ARCore's frames after all (one that has, and a capture stays with stills, for one size)
+                (!everStill && ++stillFails >= STILL_TRIES).also { if (it) { flow.event("stills_off", "tries" to stillFails); flow.say("Full-size photos didn't come: taking the camera's frames instead.") } }
+            }
+            if (off) { stillsOn = false; store.fullPhotosFailed = "the camera gave no full-size picture" }
+        }
+    }
+
+    /**
+     * Places each still that has come, once ARCore has given a frame from after it (the still is a picture between two
+     * of ARCore's), and hands it to the worker: on the drawing thread, where the frames and the motion sensors'
+     * history are.
+     */
+    private fun settle(st: StillCamera, now: Double) {
+        while (true) {
+            val c = came.peek() ?: return
+            val newest = seen.lastOrNull()
+            if ((newest == null || newest.atNs < c.still.atNs) && System.nanoTime() - c.came < FRAME_WAIT_NS) return
+            came.poll()
+            val after = seen.firstOrNull { it.atNs >= c.still.atNs }
+            val before = seen.lastOrNull { it.atNs < c.still.atNs }
+            // between the two frames either side of it, if it's neither's; else the nearer one's, if that's near
+            val (at, tracking, how) = when {
+                after != null && after.atNs == c.still.atNs -> Triple(after.pose, after.tracking, "frame")
+                after != null && before != null && after.atNs - before.atNs < NEAR_NS ->
+                    Triple(before.pose.towards(after.pose, (c.still.atNs - before.atNs).toDouble() / (after.atNs - before.atNs)), before.tracking && after.tracking, "between")
+                else -> (listOfNotNull(before, after).minByOrNull { kotlin.math.abs(it.atNs - c.still.atNs) }?.takeIf { kotlin.math.abs(it.atNs - c.still.atNs) < NEAR_NS })
+                    ?.let { Triple(it.pose, it.tracking, "near") } ?: Triple(seen.lastOrNull()?.pose, false, "none")
+            }
+            if (at == null) { synchronized(lock) { flow.noShot("The camera's picture couldn't be placed.") }; continue }
+            val speed = (after ?: before)?.speed ?: 0.0
+            val gyro = (imu.gyroAt(c.still.atNs / 1e9) ?: sensors.gyro)?.norm ?: 0.0
+            val pose = at.copy(lens = at.lens.recut(st.size.width, st.size.height))
+            val sample = sensors.sample()
+            val upright = uprightDeg()
+            val unix = System.currentTimeMillis() / 1000.0
+            val queued = System.nanoTime()
+            val still = c.still
+            worker.execute {
+                val g0 = c.asked
+                val (nv21, w, h) = try { jpegNv21(still.jpeg) } catch (e: Throwable) {       // out of memory, too
+                    synchronized(lock) { flow.noShot("The camera's picture couldn't be read: ${e.message ?: e.javaClass.simpleName}") }
+                    return@execute
+                }
+                val out = develop(nv21, w, h, pose, tracking, sample, still.exposureS ?: exposure, still.iso, still.focusM, gyro, speed, now, unix, upright, g0, queued,
+                    listOf("wait_ms" to (c.came - c.asked) / 1e6, "placed" to how, "decode_ms" to ms(queued)),
+                    listOf("readout_ms" to still.readoutMs, "ois" to still.ois, "exp_s" to still.exposureS, "iso" to still.iso, "set" to still.set, "bias_ev" to still.biasEv, "white" to still.white))
+                    ?: return@execute
+                everStill = true
+                // the first one kept sets the white balance for the rest
+                if (out.kept && !still.white && st.keepWhite(still)) synchronized(lock) { flow.event("white_kept", "name" to out.record.name) }
+                // an exposure asked for that keeps coming out wrong is left to the camera
+                if (still.set) {
+                    if (out.why.any { "too bright" in it || "too dark" in it }) {
+                        if (++stillLight >= STILL_TRIES && st.setExposure) { st.setExposure = false; synchronized(lock) { flow.event("still_exposure_auto", "after" to stillLight) } }
+                    } else stillLight = 0
+                }
             }
         }
+    }
+
+    /** A JPEG's pixels as NV21 (its brightness, then its colour in pairs of bytes to four pixels, V first), full range as a JPEG's are. */
+    private fun jpegNv21(jpeg: ByteArray): Triple<ByteArray, Int, Int> {
+        val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 })
+            ?: error("not a picture")
+        try {
+            val w = bitmap.width and 1.inv(); val h = bitmap.height and 1.inv()
+            val out = ByteArray(w * h * 3 / 2)
+            val rows = 32
+            val px = IntArray(w * rows)     // a few rows at a time: all of it at once is 50 MB
+            var y = 0
+            while (y < h) {
+                val n = minOf(rows, h - y)
+                bitmap.getPixels(px, 0, w, 0, y, w, n)
+                for (r in 0 until n) {
+                    val row = y + r
+                    var i = r * w; var o = row * w
+                    val even = row and 1 == 0
+                    var c = w * h + (row / 2) * w
+                    for (x in 0 until w) {
+                        val p = px[i++]
+                        val red = (p shr 16) and 0xff; val green = (p shr 8) and 0xff; val blue = p and 0xff
+                        out[o++] = ((77 * red + 150 * green + 29 * blue + 128) shr 8).toByte()
+                        if (even && x and 1 == 0) {
+                            out[c++] = (((128 * red - 107 * green - 21 * blue + 128) shr 8) + 128).toByte()
+                            out[c++] = (((-43 * red - 85 * green + 128 * blue + 128) shr 8) + 128).toByte()
+                        }
+                    }
+                }
+                y += n
+            }
+            return Triple(out, w, h)
+        } finally { bitmap.recycle() }
     }
 
     /**
@@ -658,5 +867,11 @@ class ArController(
     companion object {
         const val SCENERY_QUALITY = 85     // JPEG quality of the scenery's frames: a backdrop, not the rock
         const val UNKNOWN_EXPOSURE_S = 1.0 / 120     // until the camera says: about the longest it uses out of doors in daylight
+        const val FRAME_MOST = 2000         // a photo with a side longer than this is a still, not one of ARCore's frames
+        const val NO_FRAME_MS = 8000L       // no frame from a camera lent to ARCore by now: it isn't working
+        const val STILL_TRIES = 2           // stills that didn't come, before any has: ARCore's frames instead
+        const val SEEN_FRAMES = 150         // frames kept for placing stills by: five seconds of them
+        const val FRAME_WAIT_NS = 500_000_000L      // how long a still waits for ARCore's frame of its own moment
+        const val NEAR_NS = 250_000_000L    // frames this far apart or less are near enough to place a still between, or by
     }
 }

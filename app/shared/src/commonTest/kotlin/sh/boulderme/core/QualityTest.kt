@@ -1,5 +1,6 @@
 package sh.boulderme.core
 
+import kotlin.math.abs
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertTrue
@@ -81,5 +82,38 @@ class QualityTest {
         val both = Quality.smear(0.2, 0.5, 0.004, 3000.0, 2.0)
         assertTrue(TestWorld.near(both.turnPx, 2.4, 1e-9) && TestWorld.near(both.movePx, 3.0, 1e-9) && TestWorld.near(both.px, 5.4, 1e-9), "$both")
         assertTrue(!Quality.judge(null, 2.4).ok && Quality.judge(null, 0.5).ok && !Quality.judge(null, 0.5, tracking = false).ok)
+    }
+
+    @Test fun exposureAsked() {
+        // indoors at 1/30 s and ISO 200: a still at 1/120 s and ISO 800, as bright
+        val (t, g) = Exposure.still(1.0 / 30, 200.0, 0.0, 50.0, 3200.0)
+        assertTrue(abs(t - 1.0 / 120) < 1e-9 && abs(g - 800.0) < 1e-6, "$t $g")
+        // darker than the gain can make up: the gain at its most, and the shutter as long as that needs
+        val (t2, g2) = Exposure.still(1.0 / 15, 1600.0, 0.0, 50.0, 3200.0)
+        assertTrue(g2 == 3200.0 && abs(t2 - 1.0 / 30) < 1e-9, "$t2 $g2")
+        // sunlight at the least gain: half a stop less, by the shutter
+        assertTrue(Exposure.bias(0.0, 1.0 / 500) == Exposure.SUN_EV && Exposure.bias(0.0, 1.0 / 60) == 0.0)
+        val (t3, g3) = Exposure.still(1.0 / 500, 50.0, Exposure.SUN_EV, 50.0, 3200.0)
+        assertTrue(g3 == 50.0 && abs(t3 * 500 - 0.7071) < 1e-3, "$t3 $g3")
+        // a camera told of the bias shows a shorter shutter for it: 1/250 s becomes 1/354 s, and that doesn't end it,
+        // nor does light between sun and shade change it either way
+        assertTrue(Exposure.bias(Exposure.SUN_EV, 1.0 / 354) == Exposure.SUN_EV && Exposure.bias(Exposure.SUN_EV, 1.0 / 260) == Exposure.SUN_EV)
+        assertTrue(Exposure.bias(0.0, 1.0 / 200) == 0.0 && Exposure.bias(Exposure.SUN_EV, 1.0 / 200) == 0.0, "1/200 s with the bias is 1/141 without: shade")
+        assertTrue(Exposure.bias(Exposure.SUN_EV, 1.0 / 200, told = false) == Exposure.SUN_EV, "a camera not told of it: 1/200 s is its own, between the two")
+    }
+
+    @Test fun stillBetweenFrames() {
+        // a 16:9 frame's lens for the 4:3 still of the same sensor: as wide, with as much more above as below
+        val still = Lens(1357.0, 1357.0, 961.0, 544.0, 1920, 1080).recut(4080, 3072)
+        assertTrue(abs(still.fx - 1357.0 * 2.125) < 1e-9 && abs(still.cx - 961.0 * 2.125) < 1e-9 && abs(still.cy - (544.0 * 2.125 + 388.5)) < 1e-9 && still.h == 3072, "$still")
+        // and the camera for a still taken a quarter of the way from one frame to the next
+        val lens = Lens(1000.0, 1000.0, 500.0, 500.0, 1000, 1000)
+        val a = CameraPose(Vec3(0.0, 0.0, 0.0), Quat.axisAngle(Vec3(0.0, 1.0, 0.0), 0.0), lens)
+        val b = CameraPose(Vec3(0.4, 0.0, 0.0), Quat.axisAngle(Vec3(0.0, 1.0, 0.0), 0.02), lens)
+        val q = a.towards(b, 0.25)
+        val want = Quat.axisAngle(Vec3(0.0, 1.0, 0.0), 0.005)
+        assertTrue(abs(q.centre.x - 0.1) < 1e-12 && abs(q.rot.w - want.w) < 1e-7 && abs(q.rot.y - want.y) < 1e-7, "$q")
+        val flipped = a.towards(b.copy(rot = Quat(-b.rot.w, -b.rot.x, -b.rot.y, -b.rot.z)), 0.25)
+        assertTrue(abs(abs(flipped.rot.y) - want.y) < 1e-7, "the same rotation written the other way round: $flipped")
     }
 }

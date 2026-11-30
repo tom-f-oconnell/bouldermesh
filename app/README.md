@@ -197,7 +197,15 @@ in Terms.kt), from the next start (or at once when signing in). The phone's own 
   phone moved between photos), turn it to north and put it on the map.
 - **Android photos are small**: ARCore only gives the frames it tracks with (1920 x 1080 on most phones), so a hold
   needs photographing from about 70 cm or nearer. An iPhone gives its full 12 megapixels while tracking, and its
-  shutter is kept to 1/120 s or shorter.
+  shutter is kept to 1/120 s or shorter; in sunlight (its own shutter at 1/250 s or shorter) it's asked to expose
+  half a stop less, for sunlit rock not to blow out.
+- **Full-size photos on Android** (Settings, off as it comes: new, and as of Nov 30, 2026 never run on a phone): the
+  app opens the camera itself and lends it to ARCore, and a photo is a still asked of the camera between ARCore's
+  frames (4080 x 3072 on a Pixel 6), placed between the frames either side of it. Its shutter is kept to
+  1/120 s with the gain making it up, half a stop less in sunlight, and the first kept photo's white balance is held
+  for the rest, where the camera lets these be asked. A camera that can't be had so, gives no frame in 8 s or no still
+  in two tries puts the capture back on ARCore's frames by itself, says so, and Settings then says why until it's
+  turned off and on. A capture carried on takes photos the size its first were.
 - A capture's mesh is new, beside the one it adds to, and linked to the same climbs: which to keep is yours.
 - **The web views' JavaScript bridges**: Android's `window.BoulderMeshApp` (the share sheet, and keeping beta marked
   with no signal) and iOS's `bmBeta` message (`WKScriptMessageHandler`, with the drafts given back as

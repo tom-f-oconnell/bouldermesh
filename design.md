@@ -3019,9 +3019,20 @@ needs nothing: both systems give each frame's own, and COLMAP refines it. An acc
 on a table was built first and taken out: nothing levelled a mesh by it.
 
 **The cameras.** ARCore gives only the frames it tracks with to an app that wants both tracking and pictures (1920 x
-1080 on most phones), and no control of the shutter; its shared-camera mode can take full-size stills, but only by
-interrupting the tracking that the guidance runs on. So Android photos are small and holds need to be shot
-from nearer. ARKit hands over full 12-megapixel frames while tracking (iOS 16), and the camera under it can be told to
+1080 on most phones), and no control of the shutter. So Android photos are small and holds need to be shot from
+nearer. Its shared-camera mode, where the app opens the camera and lends it to ARCore, is behind Settings' full-size
+photos (StillCamera, Nov 30, 2026; off as it comes, never yet run on a phone). ARCore asks for its own frames there
+as ever, and an app may not replace that asking, so the frames' exposure stays ARCore's; but a single picture may be
+asked for between them, and that is the still: to its own full-size surface alone, so that ARCore misses a frame
+for it and is never handed a picture it didn't ask for, and where the phone was for it is between where the frames
+either side have it. Being one picture, its exposure is the app's to ask whole: the frames' own, with the shutter cut to 1/120 s
+and the gain raised to match, and the white balance of the capture's first photo. Its surface is not one of those
+ARCore is told of, which it would fill with every frame. Google's guide lists "an occasional high-res still" among
+what a high-end phone's camera gives beside ARCore's streams, and shows no way of asking for one; nothing found says
+anyone has. What it may cost is the frames the camera stalls for while it makes the still, which the tracking has to
+bridge. Every way it can fail to start falls back to ARCore's own camera. The still's lens is ARCore's for its
+frames, cut to the still's shape (Lens.recut(): both read across the sensor's width), which is near enough for the
+guidance and a start for meshing, which finds its own. ARKit hands over full 12-megapixel frames while tracking (iOS 16), and the camera under it can be told to
 keep its shutter to 1/120 s. On the iPhone, frames are read by a timer 12 times a second and Kotlin's memory swept
 after each: ARKit starts dropping the camera's pictures once about a dozen frames are held, and Kotlin holds anything
 it has seen until its next sweep. And a button holds what it does, which holds its screen, which holds the button: a
