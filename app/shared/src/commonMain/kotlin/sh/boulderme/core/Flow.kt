@@ -27,6 +27,7 @@ data class CaptureUi(
     val canCard: Boolean = false,   // a photo with a bank card beside that hold can be asked for; card: the next photo is it
     val card: Boolean = false,
     val waiting: Boolean = false,   // Take was pressed: the photo is taken once the phone holds still
+    val steadiness: Steadiness = Steadiness.STRICT,     // how still that is
     val level: LevelUi? = null,     // how the turn on the spot is going, while it's going
     val ring: Int = 0,              // the ring round the rock photos go by now (0: none, the mesh's targets)
     val flash: Boolean = false,     // a photo is being taken now: flash the screen, so one taken by itself is seen to be
@@ -467,6 +468,12 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
     /** Takes a photo once the phone holds still enough for it: at once if it already is, else within the next WAIT_S. */
     fun shutter() { event("shutter", "waiting" to wantShot); if (!wantShot) { wantShot = true; wantAt = null } }
     fun setAuto(on: Boolean) { event("auto", "on" to on); session.auto = on }
+
+    /** How still the phone has to be for a photo, from now on: Strict as it starts, unless the app was left on another. */
+    fun setSteadiness(to: Steadiness) { event("steadiness", "to" to to.key); session.steadiness = to }
+
+    /** How fast the phone is moving as of the last frame: for a photo's ShotIn.speedMS, read as the picture is taken. */
+    fun speedNow(): Double = session.speedNow
     fun skip() { event("skip", "target" to session.currentTarget); session.skipCurrent("skipped on the phone"); levelsDirty = true }
     fun toggleMarking() { marking = !marking; gymTap = null; event("marking", "on" to marking) }
 
@@ -959,7 +966,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
             }
             lostAt = null; tracked = true
         }
-        val base = ui.copy(phase = phase, kept = session.shotCount, scenery = session.sceneryCount, rejected = rejected, note = note, sensors = sensorNote, auto = session.auto, wide = wide, marking = marking,
+        val base = ui.copy(phase = phase, kept = session.shotCount, scenery = session.sceneryCount, rejected = rejected, note = note, sensors = sensorNote, auto = session.auto, steadiness = session.steadiness, wide = wide, marking = marking,
             reach = when (reach) { 1 -> "whole rock"; 2 -> "its climbs"; else -> "only the holds of $setName" }, card = cardNext, target = "", canCard = false, askMore = 0,
             pairs = session.taps.size, tracking = tracking, level = null, tieLeft = tieLeft, unplaced = session.unplacedScenery(firstSpell),
             downNote = downNote, turnAgain = turnAgainAsked, gym = gymUi(), locate = locateUi())
@@ -1078,13 +1085,13 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
                     "from round it (press Take): they place this visit's scenery and panorama on the mesh")
                 if (cardNext) ui = ui.copy(text = "Hold a bank card flat on the rock beside the hold, all of it in the picture and out of any glare, and press the shutter")
                 // the button's photo waits for the phone to hold still, as one taken by itself does; a card photo is taken only by the button
-                val steady = out.steadyS >= CaptureSession.STEADY_FOR_S
+                val steady = out.steady
                 if (wantShot && wantAt == null) wantAt = t
                 if (wantShot && !steady && t - wantAt!! > WAIT_S) { wantShot = false; event("shutter_lapsed", "blur_px" to out.blurPx, *(out.smear?.fields() ?: emptyArray())); note = "Not taken: the phone didn't hold still. Brace it, or move more slowly, and press Take again." }
                 val pressed = wantShot && steady
                 val shoot = (if (cardNext) pressed else out.shoot || pressed) && !inFlight
                 if (shoot) { inFlight = true; autoShot = !pressed; shotAt = t; wantShot = false; cardShot = cardNext; shootAt = trace?.now() ?: -1.0
-                    trace("shoot", "auto" to out.shoot, "pressed" to pressed, "card" to cardNext, "blur_px" to out.blurPx, "steady_s" to out.steadyS, "target" to target); event("shoot", "auto" to out.shoot, "still" to out.still, "card" to cardNext, "blur_px" to out.blurPx, "steady_s" to out.steadyS, *(out.smear?.fields() ?: emptyArray())) }
+                    trace("shoot", "auto" to out.shoot, "pressed" to pressed, "card" to cardNext, "blur_px" to out.blurPx, "steady_s" to out.steadyS, "target" to target); event("shoot", "auto" to out.shoot, "still" to out.still, "card" to cardNext, "blur_px" to out.blurPx, "steady_s" to out.steadyS, "steadiness" to session.steadiness.key, *(out.smear?.fields() ?: emptyArray())) }
                 else if (wantShot && !steady) ui = ui.copy(text = "Hold still: the photo is taken as soon as the phone is steady")
                 ui = ui.copy(waiting = wantShot, note = note, ring = session.ringNow, flash = t - shotAt < FLASH_S)
                 // ticks while a photo from here would add nothing, quiet for a moment round each photo, so its ding is heard alone
@@ -1107,7 +1114,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         event("shot", "name" to out.record.name, "kept" to out.kept, "why" to out.why.joinToString("; ").ifEmpty { null }, "helped" to out.helped.size,
             "notes" to out.record.notes.joinToString("; ").ifEmpty { null }, "sharp" to s.stats?.sharp, "exposure_s" to s.exposureS, "iso" to s.iso, "focus_m" to s.focusM,
             "corners" to out.record.blob.feat?.n, "tried" to out.record.blob.feat?.tried, "best_links" to out.record.blob.feat?.best, "ar_pts" to out.record.blob.feat?.arPts,
-            "ar_cells" to out.record.blob.feat?.arCells, "blur_px" to out.smear?.px, *(out.smear?.fields() ?: emptyArray()))
+            "ar_cells" to out.record.blob.feat?.arCells, "blur_px" to out.smear?.px, *(out.smear?.fields() ?: emptyArray()), "speed_after_m_s" to out.speedAfterMS)
         targetShots++; if (out.kept) targetKept++
         trace("shot", "name" to out.record.name, "kept" to out.kept, "why" to out.why.joinToString("; ").ifEmpty { null }, "target" to target,
             "judge_ms" to Trace.ms(judged), "since_asked_s" to if (shootAt >= 0) (trace?.now() ?: 0.0) - shootAt else null)

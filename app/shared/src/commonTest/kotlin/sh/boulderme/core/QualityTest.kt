@@ -57,7 +57,18 @@ class QualityTest {
     @Test fun exposureAndMotion() {
         val bright = Quality.imageStats(ByteArray(w * h) { if (it % 3 == 0) 255.toByte() else 120.toByte() }, w, h)
         val v = Quality.judge(bright, 0.2)
-        assertTrue(bright.clipHigh > 0.2 && !v.ok && v.reasons.any { "bright" in it }, "$bright")
+        assertTrue(bright.clipHigh > 0.2 && !v.ok && v.reasons.any { "bright" in it } && v.light == "too bright", "$bright")
+        // sky across the top fifth of the picture: blown out, but not where the rock is
+        val sky = Quality.imageStats(ByteArray(w * h) { if (it / w < h / 5) 255.toByte() else (90 + it % 7 * 9).toByte() }, w, h)
+        assertTrue(sky.clipHigh > 0.15 && sky.clipHighMid < 0.01 && Quality.judge(sky, 0.2).ok, "$sky")
+        // a tenth of its middle blown out, and little of the rest
+        val glare = Quality.imageStats(ByteArray(w * h) { if (it / w in h * 4 / 10 until h * 5 / 10 && it % w in w / 4 until w * 3 / 4) 255.toByte() else (90 + it % 7 * 9).toByte() }, w, h)
+        assertTrue(glare.clipHigh < 0.1 && glare.clipHighMid > 0.15 && Quality.judge(glare, 0.2).reasons.single().contains("middle"), "$glare")
+        // and most of it blown out, wherever
+        val white = ImageStats(1.0, 8.0, 0.3, 0.0, 220.0, clipHighMid = 0.0)
+        assertTrue(Quality.judge(white, 0.2).reasons.single().contains("30% of it"))
+        assertTrue(Quality.judge(null, 2.4, motionLimit = null).ok, "with no limit on its motion, only its pixels decide")
+        assertTrue(Steadiness.of("relaxed") == Steadiness.RELAXED && Steadiness.of(null) == Steadiness.STRICT && Steadiness.OFF.next() == Steadiness.STRICT)
         val dark = Quality.imageStats(ByteArray(w * h) { if (it % 2 == 0) 2 else 90 }, w, h)
         assertTrue(Quality.judge(dark, 0.2).reasons.any { "dark" in it })
         // turning 0.2 rad/s through a 1/250 s shutter at 3000 pixels of focal length: 2.4 pixels

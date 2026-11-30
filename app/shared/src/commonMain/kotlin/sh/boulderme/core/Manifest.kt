@@ -62,7 +62,8 @@ data class ShotBlob(
 @Serializable data class BlobLens(val fx: Double, val fy: Double, val cx: Double, val cy: Double, val w: Int, val h: Int)
 @Serializable data class BlobExposure(val t: Double? = null, val iso: Double? = null, @SerialName("focus_m") val focusM: Double? = null)
 @Serializable data class BlobQuality(val sharp: Double? = null, @SerialName("blur_px") val blurPx: Double, @SerialName("clip_hi") val clipHi: Double? = null,
-                                     @SerialName("clip_lo") val clipLo: Double? = null, val ok: Boolean)
+                                     @SerialName("clip_lo") val clipLo: Double? = null, val ok: Boolean,
+                                     @SerialName("clip_mid") val clipMid: Double? = null)     // clip_hi of the picture's middle alone
 
 /** A photo in a capture's record: its file, its readings, the verdict on it and the targets it helped. */
 @Serializable

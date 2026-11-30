@@ -2964,8 +2964,17 @@ and kept in the mesh's record of its photos.
 **Judging a photo.** Before: the blur its own motion would cause, from the gyroscope, the tracked speed and the shutter
 time, in pixels; a photo takes itself only under 1. After: sharpness as fine detail over detail at a quarter of the
 size, the lesser of across and down so that blur in one direction shows; compared with this capture's own usual once
-there are five, since phones sharpen differently. Clipping from every 8th pixel. A photo that fails is not kept and the
-screen says why.
+there are five, since phones sharpen differently. Clipping from every 8th pixel: of the picture's middle for too bright
+(the sky and sunlit ground round a rock are at its edges: in the first captures out of doors they had 43 of one
+boulder's 102 photos turned away), of all of it for too dark. A photo that fails is not kept and the screen says why.
+
+The motion is the phone's as the picture was taken: the gyroscope's reading at the picture's own time (the apps keep
+a short history, lined up with the camera's clock) and the tracked speed as of that frame. Until Nov 29, 2026 it was
+the latest reading (a frame is 0.18 s old by the time a Pixel 6 handles it, so a tap on Take jolted the phone into a
+photo already taken) and the speed as the photo was judged, half a second on: of 573 photos in the first nine captures
+108 weren't kept for moving, and by the measure above they were as sharp as the rest. How still is still enough is the
+capture screen's *Steady*: strict (the above), relaxed (under 2 pixels, no wait, kept by its pixels alone) or off;
+experiments/steady has what smear costs a mesh.
 
 **Which way is down.** It sets the steepness of every wall in the mesh, where a climb at 45° is far harder than one
 at 40°, so the aim is well under a degree. Meshes from the web don't come near: of 245 in the site's data on

@@ -46,6 +46,9 @@ class Store(context: Context) {
     var dingKept: Boolean   // a soft bell each time a photo is kept
         get() = prefs.getBoolean("ding_kept", false)
         set(v) = prefs.edit().putBoolean("ding_kept", v).apply()
+    var steadiness: String  // how still the phone has to be for a photo (core Steadiness' key), as the capture screen was left
+        get() = prefs.getString("steadiness", "strict") ?: "strict"
+        set(v) = prefs.edit().putString("steadiness", v).apply()
     var tickSame: Boolean   // a tick over and over while a photo from where the phone is would add nothing
         get() = prefs.getBoolean("tick_same", false)
         set(v) = prefs.edit().putBoolean("tick_same", v).apply()

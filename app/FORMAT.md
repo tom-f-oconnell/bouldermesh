@@ -106,7 +106,7 @@ EXIF UserComment, `BMSH1:` followed by JSON in plain ASCII:
                           later visit the next spell; its record keeps its first `started` and fit, and every visit's turns
     k                     {fx, fy, cx, cy, w, h}: the lens, for this picture's size
     exp                   {t, iso, focus_m}
-    q                     {sharp, blur_px, clip_hi, clip_lo, ok}: how it was judged
+    q                     {sharp, blur_px, clip_hi, clip_lo, clip_mid (clip_hi of its middle alone), ok}: how it was judged
 
 A photo's blob may also have: `ref: "id1-card"` with `ref_hold` (a bank card, 85.60 by 53.98 mm, lies flat on the rock
 beside that hold: for the hold's size, and to be left out of everything else); `still: 1` (a full-size still on a
@@ -200,7 +200,9 @@ the later visit's, their t from its own first frame), `ring` (another ring
 round the rock asked for: its number), `shoot`,
 `shot` (both, and `shutter_lapsed`, with the smear the phone's motion was taken to give, blur_px, in its two parts and
 what they're from: turn_px from gyro_rad_s, move_px from speed_m_s across what's far_m off. `shoot`'s is the motion as
-the photo was asked for; `shot`'s as it was judged, a moment later), `no_shot`, `error`, `start_failed`, and the screen's buttons. Its upload never holds the rest up.
+the photo was asked for, with the `steadiness` then (strict, relaxed or off); `shot`'s as the picture was taken, which
+is what it's judged by, with speed_after_m_s, the speed by the time it was judged), `steadiness` (the screen's Steady
+changed: `to`), `photo_ms` (Android: what a photo cost, acquire_ms and copy_ms of them on the drawing thread), `no_shot`, `error`, `start_failed`, and the screen's buttons. Its upload never holds the rest up.
 
 **Crashes**: what the app wrote as it crashed, one file each, sent with the next capture uploaded to
 `POST /api/projects/<id>/capture/crash` and kept in its project's `crashes/`; the owner's phone is told.

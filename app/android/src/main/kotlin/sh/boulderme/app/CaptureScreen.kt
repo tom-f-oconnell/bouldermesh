@@ -304,6 +304,7 @@ fun CaptureScreen(a: MainActivity, what: Screen.Capture, go: (Screen) -> Unit) {
                         }
                         Button(onClick = { controller.shutter() }) { Text(if (ui.waiting) "Hold still…" else "Take") }
                         FilledTonalButton(onClick = { controller.setAuto(!ui.auto) }) { Text(if (ui.auto) "Auto: on" else "Auto: off") }
+                        FilledTonalButton(onClick = { controller.setSteadiness(ui.steadiness.next()) }) { Text("Steady: ${ui.steadiness.key}") }
                         if (plan != null) {
                             if (ui.canSkip) FilledTonalButton(onClick = { controller.skip() }) { Text("Skip this") }
                             FilledTonalButton(onClick = { controller.toggleWide() }) { Text("Doing: ${ui.reach}") }

@@ -164,6 +164,7 @@ import sh.boulderme.core.Quality
 import sh.boulderme.core.Quat
 import sh.boulderme.core.SensorSample
 import sh.boulderme.core.ShotIn
+import sh.boulderme.core.Steadiness
 import sh.boulderme.core.Similarity
 import sh.boulderme.core.UploadState
 import sh.boulderme.core.Vec3
@@ -218,7 +219,8 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
     private val dir = app.store.captureDir(id)
     init { plan?.let { app.store.keepPlan(id, it) } }
     private val core = CaptureSession(plan.takeIf { guide != null }, guide, id, IosStore.APP, machine(), NSDate().timeIntervalSince1970)
-    private val flow = CaptureFlow(core.apply { licence = LICENCE; credit = this@CaptureController.app.store.credit.ifBlank { null } }, set, app.store.anonFirst,
+    private val flow = CaptureFlow(core.apply { licence = LICENCE; credit = this@CaptureController.app.store.credit.ifBlank { null }
+        steadiness = Steadiness.of(this@CaptureController.app.store.steadiness) }, set, app.store.anonFirst,
         app.store.levelLimit, app.store.levelTilts, gym = gym && mesh == null,
         panorama = !(gym && mesh == null) || app.store.gymPanorama, sceneryOn = !(gym && mesh == null) || app.store.gymScenery).apply { onSettings = { limit, tilts -> this@CaptureController.app.store.levelLimit = limit; this@CaptureController.app.store.levelTilts = tilts } }
     private val gymOn = flow.isGym
@@ -610,6 +612,10 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
         stillWidth = pose.lens.w
         val tracking = camera.trackingState == ARTrackingState.ARTrackingStateNormal
         val sample = app.sensors.sample()
+        // how the phone was turning and moving as the picture was taken, not as it's judged once its pixels are read
+        app.sensors.feed(imu)
+        val gyro = (imu.gyroAt(frame.timestamp) ?: sample.gyro)?.norm ?: 0.0
+        val speed = flow.speedNow()
         val exposure = camera.exposureDuration
         val iso = ((frame.exifData["ISOSpeedRatings"] as? List<*>)?.firstOrNull() as? Number)?.toDouble()
         val now = app.sensors.now()
@@ -625,8 +631,8 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
             val modelBlobs = pic?.let { p -> holdFinder?.let { HoldModel.blobs(p, it) } }
             dispatch_async(dispatch_get_main_queue()) {
                 val stored = pose.turned(turn)
-                val out = flow.shot(ShotIn(stored, sample, stats, exposure, iso, null, tracking, arSession, now, unix, SENSOR_ORIENTATION, sample.gyro?.norm ?: 0.0, turn,
-                    features = features, blobs = blobs, modelBlobs = modelBlobs))
+                val out = flow.shot(ShotIn(stored, sample, stats, exposure, iso, null, tracking, arSession, now, unix, SENSOR_ORIENTATION, gyro, turn,
+                    features = features, blobs = blobs, modelBlobs = modelBlobs, speedMS = speed))
                 if (out.kept && dingKept) sounds.ding()
                 if (out.kept) dispatch_async(background) {
                     val ok = writeJpeg(frame, "$dir/photos/${out.record.name}", out.userComment, sample, stored.lens, exposure, turn, unix)
@@ -825,7 +831,7 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
         arrow.hidden = !turn
         flash.hidden = !now.flash
         if (turn) arrow.transform = CGAffineTransformMakeRotation(atan2(-now.turnY, now.turnX))     // the screen's y runs down
-        val want = "${now.phase}/${now.auto}/${now.canSkip}/${now.reach}/${now.canCard}/${now.card}/${now.askMore}/${now.scenery > 0}/${now.marking}/${now.guided}/${now.pairs > 0}/${now.kept > 0}/${now.waiting}/${now.ring}/${now.downNote.isNotEmpty()}/${now.turnAgain}/${now.level?.canLooser}/${now.level?.canStricter}/${now.gym?.copy(holds = 0, done = 0)}"
+        val want = "${now.phase}/${now.auto}/${now.steadiness}/${now.canSkip}/${now.reach}/${now.canCard}/${now.card}/${now.askMore}/${now.scenery > 0}/${now.marking}/${now.guided}/${now.pairs > 0}/${now.kept > 0}/${now.waiting}/${now.ring}/${now.downNote.isNotEmpty()}/${now.turnAgain}/${now.level?.canLooser}/${now.level?.canStricter}/${now.gym?.copy(holds = 0, done = 0)}"
         if (want != buttonsFor) { buttonsFor = want; offer(now) }
     }
 
@@ -861,6 +867,7 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
             Phase.CAPTURE -> {
                 if (now.askMore > 0) buttons.addArrangedSubview(makeRow(makeButton("Photograph ${if (now.askMore == 1) "it" else "them"} too", Look.FILLED) { flow.more(true) }, makeButton("No") { flow.more(false) }))
                 buttons.addArrangedSubview(makeRow(makeButton(if (now.waiting) "Hold still…" else "Take", Look.FILLED) { flow.shutter() }, makeButton(if (now.auto) "Auto: on" else "Auto: off") { flow.setAuto(!now.auto) }, leave))
+                buttons.addArrangedSubview(makeRow(makeButton("Steady: ${now.steadiness.key}") { val to = now.steadiness.next(); flow.setSteadiness(to); app.store.steadiness = to.key }))
                 now.gym?.takeIf { it.unchecked > 0 }?.let { g ->
                     buttons.addArrangedSubview(makeLabel("${g.unchecked} ${g.name} hold${if (g.unchecked == 1) "" else "s"} found to check (grey rings): not asked for close up until kept",
                         WARN, size = 13.0))

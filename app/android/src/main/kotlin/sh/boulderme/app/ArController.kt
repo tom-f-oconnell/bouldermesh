@@ -49,6 +49,7 @@ import sh.boulderme.core.Quality
 import sh.boulderme.core.Quat
 import sh.boulderme.core.SeeingLocator
 import sh.boulderme.core.ShotIn
+import sh.boulderme.core.Steadiness
 import sh.boulderme.core.TimedLocator
 import sh.boulderme.core.Trace
 import sh.boulderme.core.Vec3
@@ -80,7 +81,7 @@ class ArController(
     init { plan?.let { store.keepPlan(id, it) } }
     private val guide = guide.takeIf { plan != null }
     private val core = CaptureSession(plan, this.guide, id, BuildInfo.APP, "${Build.MANUFACTURER} ${Build.MODEL}", System.currentTimeMillis() / 1000.0)
-    private val flow = CaptureFlow(core.apply { licence = LICENCE; credit = store.credit.ifBlank { null } }, set, store.anonFirst, store.levelLimit, store.levelTilts, gym = gym && plan == null,
+    private val flow = CaptureFlow(core.apply { licence = LICENCE; credit = store.credit.ifBlank { null }; steadiness = Steadiness.of(store.steadiness) }, set, store.anonFirst, store.levelLimit, store.levelTilts, gym = gym && plan == null,
         panorama = !(gym && plan == null) || store.gymPanorama, sceneryOn = !(gym && plan == null) || store.gymScenery)
         .apply { onSettings = { limit, tilts -> store.levelLimit = limit; store.levelTilts = tilts } }
     init {
@@ -234,6 +235,7 @@ class ArController(
     fun dismissDownNote() = synchronized(lock) { flow.dismissDownNote() }
     fun shutter() = synchronized(lock) { flow.shutter() }
     fun setAuto(on: Boolean) = synchronized(lock) { flow.setAuto(on) }
+    fun setSteadiness(to: Steadiness) = synchronized(lock) { flow.setSteadiness(to); store.steadiness = to.key }
     fun skip() = synchronized(lock) { flow.skip() }
     fun toggleMarking() = synchronized(lock) { flow.toggleMarking() }
     fun gymTap(mode: String) = synchronized(lock) { flow.gymTap(mode) }
@@ -305,12 +307,13 @@ class ArController(
         }
         if (frames++ % 10 == 0) runCatching { frame.imageMetadata.getLong(ImageMetadata.SENSOR_EXPOSURE_TIME) / 1e9 }.getOrNull()?.takeIf { it > 0 }?.let { exposure = it }
         val exposure = exposure
-        val gyro = sensors.gyro?.norm ?: 0.0
-        // the accelerometer as it read when this frame's picture was taken, not as it reads now
+        // the accelerometer and the gyroscope as they read when this frame's picture was taken, not as they read now: a
+        // frame is about 0.18 s old by here (a Pixel 6), and a photo is this frame, so a tap on Take jolts the phone after it
         sensors.drain(imu)
         val shotAt = runCatching { frame.androidCameraTimestamp / 1e9 }.getOrNull()?.takeIf { kotlin.math.abs(it - now) < 1.0 } ?: now
         val clocked = if (tracking) imu.frame(shotAt, pose.rot) else null
         val accel = imu.accelAt(shotAt) ?: sensors.accel
+        val gyro = (imu.gyroAt(shotAt) ?: sensors.gyro)?.norm ?: 0.0
         val out = synchronized(lock) {
             // the first few tries, and then each time what's used changes: not a line every two seconds
             clocked?.takeIf { clockSaid++ < 5 || kotlin.math.abs(it.usedS - clockUsed) > 0.002 }?.let { clockUsed = it.usedS; flow.event("imu_clock", "offset_s" to it.offsetS, "fit_rad_s" to it.fitRadS, "motion_rad_s" to it.motionRadS, "taken" to it.taken,
@@ -399,12 +402,15 @@ class ArController(
     // ---- a photo -----------------------------------------------------------------------------------------------------
     private fun takeStill(frame: Frame, pose: CameraPose, exposure: Double, gyro: Double, now: Double) {
         val g0 = System.nanoTime()
+        val speed = synchronized(lock) { flow.speedNow() }      // as of this frame, which is the photo
         val image: Image = try { frame.acquireCameraImage() } catch (e: Exception) {
             synchronized(lock) { flow.noShot(if (e is NotYetAvailableException) null else "The camera gave no picture: ${e.message}") }
             return
         }
+        val acquireMs = ms(g0)
         val w = image.width; val h = image.height
         val nv21 = try { toNv21(image) } finally { image.close() }
+        val copyMs = ms(g0) - acquireMs
         val sample = sensors.sample()
         val meta = runCatching { frame.imageMetadata }.getOrNull()
         val shutter = meta?.let { m -> runCatching { m.getLong(ImageMetadata.SENSOR_EXPOSURE_TIME) / 1e9 }.getOrNull() }?.takeIf { it > 0 }?.also { this.exposure = it } ?: exposure
@@ -418,7 +424,7 @@ class ArController(
             try {
                 val took = if (trace != null) LinkedHashMap<String, Any?>() else null
                 var at = System.nanoTime()
-                took?.set("grab_ms", grabMs); took?.set("queue_ms", (at - queued) / 1e6)
+                took?.set("grab_ms", grabMs); took?.set("acquire_ms", acquireMs); took?.set("copy_ms", copyMs); took?.set("queue_ms", (at - queued) / 1e6)
                 fun step(name: String) { if (took != null) { val n = System.nanoTime(); took[name] = (n - at) / 1e6; at = n } }
                 val stats = Quality.imageStats(nv21, w, h, w)       // NV21 starts with its brightness, a byte a pixel
                 step("stats_ms")
@@ -435,7 +441,7 @@ class ArController(
                 val modelBlobs = pic?.let { p -> holdFinder?.let { HoldModel.blobs(p, it) } }
                 if (gymOn && holdFinder != null) { step("model_ms"); took?.set("model_found", modelBlobs != null) }
                 val out = synchronized(lock) { flow.shot(ShotIn(stored, sample, stats, shutter, iso, focus, true, arSession, now, unix, sensorOrientation, gyro, turn,
-                    features = features, blobs = blobs, modelBlobs = modelBlobs)) }
+                    features = features, blobs = blobs, modelBlobs = modelBlobs, speedMS = speed)) }
                 step("judge_ms")
                 if (out.kept) {
                     if (dingKept) sounds.ding()
@@ -449,6 +455,8 @@ class ArController(
                     save()
                     step("save_ms")
                 }
+                // what a photo cost the drawing thread (a frame held up that long), and all of it: in every capture's log
+                synchronized(lock) { flow.event("photo_ms", "name" to out.record.name, "acquire_ms" to acquireMs, "copy_ms" to copyMs, "grab_ms" to grabMs, "total_ms" to ms(g0)) }
                 if (took != null) synchronized(lock) { flow.trace("photo", "name" to out.record.name, "kept" to out.kept, "size" to "${w}x$h", "total_ms" to ms(g0), *took.toList().toTypedArray()) }
             } catch (e: Exception) {
                 synchronized(lock) { flow.say("A photo couldn't be saved: ${e.message}") }
@@ -559,11 +567,19 @@ class ArController(
         val y = image.planes[0]; val u = image.planes[1]; val v = image.planes[2]
         val yb = y.buffer
         for (row in 0 until h) { yb.position(row * y.rowStride); yb.get(out, row * w, w) }
+        // each colour plane read out whole, then woven from the copies: a read of the buffer a pixel was what held a
+        // frame up for most of the 0.4 s a photo's grab took
         val ub = u.buffer; val vb = v.buffer
+        ub.position(0); vb.position(0)
+        val ua = ByteArray(ub.remaining()); val va = ByteArray(vb.remaining())
+        ub.get(ua); vb.get(va)
         var at = w * h
-        for (row in 0 until h / 2) for (col in 0 until w / 2) {
-            out[at++] = vb.get(row * v.rowStride + col * v.pixelStride)
-            out[at++] = ub.get(row * u.rowStride + col * u.pixelStride)
+        for (row in 0 until h / 2) {
+            var ui = row * u.rowStride; var vi = row * v.rowStride
+            for (col in 0 until w / 2) {
+                out[at++] = va[vi]; out[at++] = ua[ui]
+                ui += u.pixelStride; vi += v.pixelStride
+            }
         }
         return out
     }

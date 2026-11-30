@@ -17,6 +17,7 @@ data class FrameOut(val hint: Hint, val shoot: Boolean, val progress: Progress, 
                     val still: Boolean = false,     // a photo taken now should be a full-size still: it's of a hold wanted in detail
                     val status: String = "",        // how that hold stands, in a line
                     val steadyS: Double = 0.0,      // how long the phone has held still enough for a photo, to this frame
+                    val steady: Boolean = false,    // and whether that's long enough for one now (Steadiness)
                     val redundant: Boolean = false, // something's still to do, but a photo from just here would add nothing to it
                     val smear: Quality.Smear? = null)   // blurPx in its parts, for the log
 
@@ -42,11 +43,14 @@ data class ShotIn(
     val modelBlobs: List<Blob>? = null,
     val arPoints: Int? = null,          // the points the tracking was following as it was taken, and those it had found in what it shows
     val arCells: Int? = null,
+    val speedMS: Double? = null,        // how fast the phone was moving as it was taken (CaptureSession.speedNow then), where the app can
+                                        // say: without it, its speed as it's judged, which is a moment later
 )
 
 /** The verdict on it: whether to keep its file, why not if not, what it helped, and the text to put in the file. */
 data class ShotOut(val record: ShotRecord, val kept: Boolean, val why: List<String>, val helped: List<String>, val userComment: String,
-                   val smear: Quality.Smear? = null)    // the smear it was judged by, in its parts: the phone's motion as it was judged, not as it was taken
+                   val smear: Quality.Smear? = null,    // the smear it was judged by, in its parts
+                   val speedAfterMS: Double? = null)    // how fast the phone was moving by the time it was judged, for the log
 
 /**
  * One capture, from lining the mesh up to the last photo: the phone's apps feed it what their sensors and camera say,
@@ -68,6 +72,7 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
         private set
     val taps = ArrayList<Pair<Vec3, Vec3>>()
     var auto = true                     // photos take themselves when one's worth taking
+    var steadiness = Steadiness.STRICT  // how still the phone has to be for a photo
     /** Which way is down, if a turn on the spot found it (else the tracking's own): for photos of its spell only (levelSpell). */
     var level: Level? = null
         private set
@@ -97,6 +102,8 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
     private var speed = 0.0
     private var lastShotT = -1e9
     private var steadySince: Double? = null
+    private var refused: CameraPose? = null     // where the last photo not kept for its light was taken from: Auto takes no other from there
+    private var refusedWhy = ""
     private var kept = 0
     private var earlier: CaptureRecord? = null      // the capture as it was finished, if this carries it on (restore())
 
@@ -314,20 +321,24 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
             val far = target?.let { if (it.target.isView) VIEW_FAR_M else inMesh.centre.distance(it.target.point) * cov.metresPerUnit }
             val smear = Quality.smear(f.gyroRadS, speed, f.exposureS, eye.lens.fx, far); val blur = smear.px
             val steadyS = steadyFor(blur, f.t)      // counted when all's done too: Take still takes one
-            if (target == null) return FrameOut(Hint(Hint.Kind.DONE, if (progress.total == 0) "Nothing to do here: widen what counts" else "Done: every part that counts is covered. Finish, or widen to the rest."), false, progress, blur, steadyS = steadyS, smear = smear)
+            val steady = steadyNow(blur, steadyS)
+            if (target == null) return FrameOut(Hint(Hint.Kind.DONE, if (progress.total == 0) "Nothing to do here: widen what counts" else "Done: every part that counts is covered. Finish, or widen to the rest."), false, progress, blur, steadyS = steadyS, steady = steady, smear = smear)
             val worth = cov.gain(eye, enough = 1) > 0
-            val hint = shootHint(cov.hint(eye, target, f.uprightDeg), worth, steadyS)
-            return FrameOut(hint, auto && steadyS >= STEADY_FOR_S && worth && f.t - lastShotT >= MIN_GAP_S, progress, blur, still, if (close) cov.status(target!!) else "", steadyS, !worth, smear)
+            val doomed = lightRefused(f.pose)
+            val hint = shootHint(cov.hint(eye, target, f.uprightDeg), worth, steady, doomed)
+            return FrameOut(hint, auto && steady && worth && !doomed && f.t - lastShotT >= MIN_GAP_S, progress, blur, still, if (close) cov.status(target!!) else "", steadyS, steady, !worth, smear)
         }
         if (orb != null) {
             val smear = Quality.smear(f.gyroRadS, speed, f.exposureS, f.pose.lens.fx, f.pose.centre.distance(orb.centre)); val blur = smear.px
             val steadyS = steadyFor(blur, f.t)
+            val steady = steadyNow(blur, steadyS)
             val useful = orb.useful(f.pose)
+            val doomed = lightRefused(f.pose)
             val g = gym
             val raw = orb.hint(f.pose, f.uprightDeg, { s -> if (s.gym && g?.colour != null) "the ${g.colour!!.name} hold" else "the spot you marked" }, { s -> s.gym && g?.high(s.p) == true })
             current = raw.targetId?.takeIf { orb.spot(it) != null }
-            val hint = shootHint(raw, useful, steadyS)
-            return FrameOut(hint, auto && steadyS >= STEADY_FOR_S && useful && f.t - lastShotT >= MIN_GAP_S, orb.progress(), blur, steadyS = steadyS,
+            val hint = shootHint(raw, useful, steady, doomed)
+            return FrameOut(hint, auto && steady && useful && !doomed && f.t - lastShotT >= MIN_GAP_S, orb.progress(), blur, steadyS = steadyS, steady = steady,
                 redundant = !useful && hint.kind != Hint.Kind.DONE, smear = smear)
         }
         return FrameOut(Hint(Hint.Kind.NONE, "Tap the middle of the rock to start"), false, none, 0.0)
@@ -336,16 +347,18 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
     /**
      * A hint to take a photo, said as what will happen: with Auto on, that it takes itself once the phone holds still;
      * with it off, to press Take. A photo from here that would add nothing (`worth` false) isn't asked for: a step along is.
+     * Nor, by itself, is another from where the last was too bright or too dark (`doomed`): a change of view is.
      */
-    private fun shootHint(h: Hint, worth: Boolean, steadyS: Double): Hint {
+    private fun shootHint(h: Hint, worth: Boolean, steady: Boolean, doomed: Boolean = false): Hint {
         if (h.kind != Hint.Kind.SHOOT) return h
         // what the hint said besides "hold still": a ring's number before it, why this photo after it
         val at = h.text.indexOf("old still").takeIf { it >= 1 } ?: return h
         val lead = h.text.substring(0, at - 1); val why = h.text.substring(at + "old still".length).removePrefix(":").trim()
         val say = when {
             !worth -> return h.copy(kind = Hint.Kind.ANGLE, text = lead + (if (lead.isEmpty()) "G" else "g") + "ot this view: step along a little, or point at another part")
-            !auto -> if (steadyS < STEADY_FOR_S) "hold still and press Take" else "press Take"
-            steadyS < STEADY_FOR_S -> "hold still: the photo takes itself once the phone is steady"
+            doomed -> "$refusedWhy from here: turn or move a little" + (if (refusedWhy == "too bright") " (less sky or sunlit ground in the middle of the picture)" else "") + ", or press Take to try again"
+            !auto -> if (!steady) "hold still and press Take" else "press Take"
+            !steady -> "hold still: the photo takes itself once the phone is steady"
             else -> "taking the photo…"
         }
         return h.copy(text = lead + (if (lead.isEmpty()) say.replaceFirstChar { it.uppercase() } else say) + if (why.isEmpty()) "" else " ($why)")
@@ -353,9 +366,28 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
 
     /** How long the phone has been still enough for a photo, up to this frame at `t` whose blur is `blur`: 0 if it isn't now. */
     private fun steadyFor(blur: Double, t: Double): Double {
-        if (blur > STEADY_PX) { steadySince = null; return 0.0 }
+        val gate = steadiness.gatePx
+        if (gate != null && blur > gate) { steadySince = null; return 0.0 }
         return t - (steadySince ?: t.also { steadySince = it })
     }
+
+    /** Whether the phone is still enough for a photo now, and has been for as long as `steadiness` asks. */
+    private fun steadyNow(blur: Double, steadyS: Double): Boolean =
+        steadiness.gatePx.let { it == null || blur <= it } && steadyS >= steadiness.dwellS
+
+    /**
+     * Whether a photo from `pose` would be the one just not kept for its light over again: the phone hasn't moved
+     * REFUSED_M or turned REFUSED_DEG since. Forgotten once it has.
+     */
+    private fun lightRefused(pose: CameraPose): Boolean {
+        val was = refused ?: return false
+        if (was.centre.distance(pose.centre) < REFUSED_M && angleDeg(was.forward, pose.forward) < REFUSED_DEG) return true
+        refused = null
+        return false
+    }
+
+    /** How fast the phone is moving, metres a second, as of the last frame: for ShotIn.speedMS. */
+    val speedNow: Double get() = speed
 
     /**
      * Counts a frame of the scenery (kind "walk" or "pano"), as stored: its pose is the stored picture's (turned by
@@ -387,9 +419,11 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
             orb != null -> s.pose.centre.distance(orb.centre)
             else -> null
         }
-        val smear = Quality.smear(s.gyroRadS, speed, s.exposureS ?: 0.01, s.pose.lens.fx, far); val blur = smear.px
+        val smear = Quality.smear(s.gyroRadS, s.speedMS ?: speed, s.exposureS ?: 0.01, s.pose.lens.fx, far); val blur = smear.px
         val usual = if (sharps.size >= USUAL_FROM) sharps.sorted()[(sharps.size * 3) / 4] else null
-        val verdict = Quality.judge(s.stats, blur, s.tracking, usual)
+        val verdict = Quality.judge(s.stats, blur, s.tracking, usual, steadiness.rejectPx)
+        // too bright or too dark: Auto takes no other from this view (a card's photo is asked for by hand anyway)
+        if (verdict.light != null && !s.card) { refused = s.pose; refusedWhy = verdict.light } else if (verdict.ok) refused = null
         if (verdict.ok) s.stats?.takeIf { it.detail >= Quality.DETAIL_LEAST }?.let { sharps.add(it.sharp) }
         s.sensors.mag?.norm?.let { fields.add(it) }
         val usualField = if (fields.size >= 8) fields.sorted()[fields.size / 2] else null
@@ -438,7 +472,7 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
             ar = BlobAr(s.arSession, s.pose.centre.toList(), s.pose.rot.toList(), if (s.tracking) "normal" else "limited", s.span, if (s.paused) 1 else null),
             k = s.pose.lens.let { BlobLens(it.fx, it.fy, it.cx, it.cy, it.w, it.h) },
             exp = BlobExposure(s.exposureS, s.iso, s.focusM),
-            q = BlobQuality(s.stats?.sharp, blur, s.stats?.clipHigh, s.stats?.clipLow, verdict.ok),
+            q = BlobQuality(s.stats?.sharp, blur, s.stats?.clipHigh, s.stats?.clipLow, verdict.ok, s.stats?.clipHighMid),
             ref = if (s.card) CARD else null, refHold = if (s.card) cardOf?.target?.holds?.firstOrNull() ?: cardOf?.target?.id else null,
             feat = if (matching == null && s.arPoints == null) null else BlobFeat(matching?.features ?: 0, matching?.links?.size ?: 0, matching?.best,
                 matching?.links?.maxByOrNull { it.second }?.first, s.arPoints, s.arCells),
@@ -447,7 +481,7 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
         val record = ShotRecord(name, blob, verdict.ok, verdict.reasons, notes + listOfNotNull(light) + warn, helped)
         shots.add(record)
         if (verdict.ok) kept++
-        return ShotOut(record, verdict.ok, verdict.reasons, helped, blob.userComment(), smear)
+        return ShotOut(record, verdict.ok, verdict.reasons, helped, blob.userComment(), smear, speed)
     }
 
     /**
@@ -535,9 +569,8 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
         const val NEIGHBOURS = 5
         const val MATCHED_MOST = 300
         const val HARSH_CLIP = 0.01     // this share of a picture blown out and as much black: lit and shaded rock together
-        const val STEADY_PX = 1.0       // a photo takes itself only when the phone's own motion would smear it less than this
-        const val STEADY_FOR_S = 0.3    // and has been for this long: a photo lands about half a second after it's asked for, and
-                                        // one steady frame alone often turned out to be a pause in a swing, blurred by then
+        const val REFUSED_M = 0.10      // Auto takes no photo again from where one wasn't kept for its light, until the phone has
+        const val REFUSED_DEG = 8.0     // moved or turned this far
         const val MIN_GAP_S = 0.6       // and no sooner than this after the last
         const val SPEED_SMOOTH_S = 0.15
         const val USUAL_FROM = 5        // photos kept before their sharpness says what's usual

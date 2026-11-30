@@ -276,7 +276,7 @@ class SessionTest {
         assertTrue(s.shotCount in 8..60, "${s.shotCount} photos")
         assertTrue(Hint.Kind.CLOSER in kinds && Hint.Kind.ANGLE in kinds, "it asked to come closer and for other angles: $kinds")
         assertEquals(Hint.Kind.DONE, s.frame(FrameIn(TestWorld.look(at, aim), 0.0, 0.004, true, t + 1)).hint.kind)
-        assertTrue(s.frame(FrameIn(TestWorld.look(at, aim), 0.0, 0.004, true, t + 1.5)).steadyS >= CaptureSession.STEADY_FOR_S, "still counted when done, for Take")
+        assertTrue(s.frame(FrameIn(TestWorld.look(at, aim), 0.0, 0.004, true, t + 1.5)).steadyS >= Steadiness.STRICT.dwellS, "still counted when done, for Take")
         val rec = s.record(900.0)
         assertTrue(rec.mode == "plan" && rec.mesh == "abc" && rec.shots.size == s.shotCount && rec.progress!!.done == p.done)
         assertTrue(near(rec.fit!!.scale, 1.25, 1e-6) && rec.fit!!.taps == 2 && rec.json().contains("\"tilt_deg\""))
@@ -290,7 +290,7 @@ class SessionTest {
         assertTrue("Line the mesh up" in unlined.frame(FrameIn(pose, 0.0, 0.004, true, 0.0)).hint.text)
         assertTrue(!s.frame(FrameIn(pose, 0.0, 0.004, false, 0.0)).shoot, "not while it's lost")
         assertTrue(!s.frame(FrameIn(pose, 0.0, 0.004, true, 0.8)).shoot, "nor the moment it's still: it waits to see it stay so")
-        assertTrue(s.frame(FrameIn(pose, 0.0, 0.004, true, 0.8 + CaptureSession.STEADY_FOR_S)).shoot)
+        assertTrue(s.frame(FrameIn(pose, 0.0, 0.004, true, 0.8 + Steadiness.STRICT.dwellS)).shoot)
         assertTrue(!s.frame(FrameIn(pose, 0.5, 0.004, true, 2.0)).shoot, "nor while it's turning: 6 pixels of blur")
         val moved = TestWorld.look(pose.centre + Vec3(0.5, 0.0, 0.0), truth.apply(Vec3(-0.5, 1.0, 0.0)))
         assertTrue(!s.frame(FrameIn(moved, 0.0, 0.004, true, 2.1)).shoot, "nor while it's moving: half a metre in a tenth of a second")
@@ -313,6 +313,57 @@ class SessionTest {
         assertEquals(3, s.record(20.0).shots.size)
         s.skipCurrent("out of reach")
         assertTrue(s.record(20.0).skipped.isEmpty() || s.record(20.0).skipped.values.all { it == "out of reach" })
+    }
+
+    @Test fun steadinessAndLight() {
+        val s = session()
+        val aim = truth.apply(Vec3(-0.5, 1.0, 0.0))
+        val pose = TestWorld.look(truth.apply(Vec3(-0.5, 1.0, 1.1)), aim)
+        // turning 0.15 rad/s through a 1/250 s shutter at 3000 pixels: 1.8 pixels. Too much for Strict however long
+        // it lasts; Relaxed takes it at its first frame, though not 3 pixels; Off takes whatever
+        assertTrue(!s.frame(FrameIn(pose, 0.15, 0.004, true, 1.0)).shoot && !s.frame(FrameIn(pose, 0.15, 0.004, true, 1.5)).shoot)
+        s.steadiness = Steadiness.RELAXED
+        assertTrue(!s.frame(FrameIn(pose, 0.25, 0.004, true, 1.6)).steady)
+        val relaxed = s.frame(FrameIn(pose, 0.15, 0.004, true, 1.7))
+        assertTrue(relaxed.steady && relaxed.shoot && "aking the photo" in relaxed.hint.text, relaxed.hint.text)
+        s.steadiness = Steadiness.OFF
+        assertTrue(s.frame(FrameIn(pose, 0.5, 0.004, true, 1.8)).shoot)
+        // a sharp photo the phone was turning for (3 pixels expected): only Strict goes by the expectation
+        s.steadiness = Steadiness.STRICT
+        assertTrue(take(s, pose, 2.0, gyro = 0.25).why.single().contains("moving"))
+        s.steadiness = Steadiness.RELAXED
+        assertTrue(take(s, pose, 3.0, gyro = 0.25).kept)
+        assertTrue(!take(s, pose, 3.5, ImageStats(0.05, 8.0, 0.0, 0.0, 120.0), gyro = 0.25).kept, "one that's soft still isn't kept")
+        s.steadiness = Steadiness.STRICT
+        // how fast the phone was moving as the picture was taken counts, not how fast it is by the time it's judged
+        val moved = TestWorld.look(pose.centre + Vec3(0.5, 0.0, 0.0), aim)
+        s.frame(FrameIn(moved, 0.0, 0.004, true, 4.0)); s.frame(FrameIn(moved, 0.0, 0.004, true, 4.4)); s.frame(FrameIn(moved, 0.0, 0.004, true, 4.8))
+        val still = s.speedNow
+        val on = TestWorld.look(moved.centre + Vec3(0.3, 0.0, 0.0), aim)
+        s.frame(FrameIn(on, 0.0, 0.004, true, 4.9))       // 0.3 m in a tenth of a second, after the picture
+        assertTrue(still < 0.05 && s.speedNow > 0.5, "$still, ${s.speedNow}")
+        val late = s.shot(ShotIn(moved, sensors(5.0), stats, 0.004, 80.0, 2.0, true, "ar1", 5.0, 1.7e9 + 5.0))
+        assertTrue(late.why.any { "moving" in it } && late.speedAfterMS!! > 0.5, "without the picture's own speed, the speed as it's judged: ${late.why}")
+        val timely = s.shot(ShotIn(moved, sensors(5.1), stats, 0.004, 80.0, 2.0, true, "ar1", 5.1, 1.7e9 + 5.1, speedMS = still))
+        assertTrue(timely.kept && timely.smear!!.movePx < 0.2, "${timely.why}")
+        // too bright in its middle: Auto takes no other from there, and says what would help; Take still can
+        val there = TestWorld.look(pose.centre + Vec3(-0.6, 0.3, 0.0), aim)
+        for (t in listOf(8.0, 8.4, 8.8)) s.frame(FrameIn(there, 0.0, 0.004, true, t))
+        val glare = take(s, there, 9.0, ImageStats(1.0, 8.0, 0.3, 0.0, 200.0))
+        assertTrue(!glare.kept && glare.why.single().contains("bright"), "${glare.why}")
+        s.frame(FrameIn(there, 0.0, 0.004, true, 10.0))
+        val again = s.frame(FrameIn(there, 0.0, 0.004, true, 10.5))
+        assertTrue(!again.shoot && again.steady, "not by itself from the same view, though Take would")
+        if (again.hint.kind == Hint.Kind.SHOOT) assertTrue("too bright from here" in again.hint.text.lowercase() && "Take" in again.hint.text, again.hint.text)
+        // sky at its edges alone is no reason
+        assertTrue(Quality.judge(ImageStats(1.0, 8.0, 0.2, 0.0, 150.0, clipHighMid = 0.01), 0.2).ok)
+        // from somewhere else, it's asked for again
+        val elsewhere = TestWorld.look(there.centre + Vec3(0.0, 0.3, 0.0), aim)
+        s.frame(FrameIn(elsewhere, 0.0, 0.004, true, 12.0)); s.frame(FrameIn(elsewhere, 0.0, 0.004, true, 12.2))
+        val after = s.frame(FrameIn(elsewhere, 0.0, 0.004, true, 12.6))
+        assertTrue("from here" !in after.hint.text, after.hint.text)
+        val back = s.frame(FrameIn(there, 0.0, 0.004, true, 14.0))
+        assertTrue("from here" !in back.hint.text, "forgotten once the phone has moved on: ${back.hint.text}")
     }
 
     @Test fun tightenedInASession() {

@@ -10,23 +10,44 @@ import kotlin.math.min
  * down it, whichever is less (a phone's motion smears one way only). A blur of a few pixels takes most of the first
  * and little of the second, so it falls severalfold; what it is for a sharp photo depends on the lens and on what's in
  * the picture (more for fine texture than for plain edges), which is why a capture's own photos say what's usual.
+ * `clipHighMid` is how much is blown out of its middle alone (half its width by half its height): the sky and sunlit
+ * ground round a rock are at a picture's edges, the rock that's aimed at in its middle.
  */
-data class ImageStats(val sharp: Double, val detail: Double, val clipHigh: Double, val clipLow: Double, val mean: Double)
+data class ImageStats(val sharp: Double, val detail: Double, val clipHigh: Double, val clipLow: Double, val mean: Double, val clipHighMid: Double = clipHigh)
+
+/**
+ * How still the phone has to be for a photo: its smear from the phone's own motion (Quality.smear()) at most `gatePx`
+ * for `dwellS` before one is taken (no limit if null), and one that comes out expected to be smeared by more than
+ * `rejectPx` not kept (none if null: then only what its pixels show of it decides, Quality.SHARP_OF_USUAL).
+ */
+enum class Steadiness(val key: String, val gatePx: Double?, val dwellS: Double, val rejectPx: Double?) {
+    STRICT("strict", 1.0, 0.3, 1.5),
+    // experiments/steady: every photo of a capture smeared by 2 pixels left its mesh's shape as two runs of the same
+    // photos leave it, and its texture about a tenth less sharp
+    RELAXED("relaxed", 2.0, 0.0, null),
+    OFF("off", null, 0.0, null);
+
+    fun next(): Steadiness = entries[(ordinal + 1) % entries.size]
+
+    companion object { fun of(key: String?): Steadiness = entries.firstOrNull { it.key == key } ?: STRICT }
+}
 
 object Quality {
-    const val BLUR_PX = 1.5           // more smear than this from the phone's own turning and moving: taken again
+    const val BLUR_PX = 1.5           // more smear than this from the phone's own turning and moving: taken again (Steadiness.STRICT's)
     const val SHARP_LEAST = 0.10      // less fine detail than this, of a photo with detail to see: blurred or out of focus
     const val SHARP_OF_USUAL = 0.5    // or, once a capture has shown what sharp is on this phone, less than this share of that
     const val SHARP_FLOOR = 0.05      // and never asked to be less than this
     const val COARSE = 4              // the size detail is compared against: this many pixels to one
     const val DETAIL_LEAST = 0.6      // less detail than this at a quarter of the size: blank (sky, a blank wall), sharpness unknown
-    const val CLIP_HIGH = 0.05        // more of it blown out than this: over-exposed
+    const val CLIP_HIGH = 0.05        // more of its middle blown out than this: over-exposed
+    const val CLIP_HIGH_ALL = 0.25    // or this much of all of it, wherever
     const val CLIP_LOW = 0.25         // more of it black than this: under-exposed
     const val CROP = 1024             // the middle of the photo looked at, at full size, pixels a side
 
     /**
      * A photo's stats from its brightness alone, one byte a pixel, `stride` bytes a row.
-     * Sharpness is from its middle CROP pixels square, at full size; clipping from every 8th pixel of all of it.
+     * Sharpness is from its middle CROP pixels square, at full size; clipping from every 8th pixel of all of it, and
+     * of its middle (half its width by half its height) apart.
      */
     fun imageStats(luma: ByteArray, width: Int, height: Int, stride: Int = width): ImageStats {
         val side = min(CROP, min(width, height)) / COARSE * COARSE
@@ -54,18 +75,22 @@ object Quality {
         val cx = if (nc > 0) coarseX / nc / per else 0.0; val cy = if (nc > 0) coarseY / nc / per else 0.0
         val across = if (cx > 1e-6) fineX / nf / cx else 0.0
         val down = if (cy > 1e-6) fineY / nf / cy else 0.0
-        var hi = 0; var lo = 0; var n = 0; var sum = 0L
+        var hi = 0; var lo = 0; var n = 0; var sum = 0L; var hiMid = 0; var nMid = 0
         var y = 0
         while (y < height) {
+            val rowMid = y >= height / 4 && y < height - height / 4
             var x = 0
             while (x < width) {
                 val v = px(x, y)
-                if (v >= 250) hi++ else if (v <= 5) lo++
+                val mid = rowMid && x >= width / 4 && x < width - width / 4
+                if (v >= 250) { hi++; if (mid) hiMid++ } else if (v <= 5) lo++
+                if (mid) nMid++
                 sum += v; n++; x += 8
             }
             y += 8
         }
-        return ImageStats(min(across, down), (cx + cy) / 2, hi.toDouble() / max(1, n), lo.toDouble() / max(1, n), sum.toDouble() / max(1, n))
+        return ImageStats(min(across, down), (cx + cy) / 2, hi.toDouble() / max(1, n), lo.toDouble() / max(1, n), sum.toDouble() / max(1, n),
+            hiMid.toDouble() / max(1, nMid))
     }
 
     /**
@@ -89,24 +114,31 @@ object Quality {
         Smear(gyroRadS, speedMS, exposureS, distanceM, gyroRadS * exposureS * fx,
             if (distanceM != null && distanceM > 0.05) speedMS * exposureS / distanceM * fx else 0.0)
 
-    /** The verdict on a photo: whether to keep it, and if not, why, in words for the person holding the phone. */
-    data class Verdict(val ok: Boolean, val blurPx: Double, val reasons: List<String>)
+    /**
+     * The verdict on a photo: whether to keep it, and if not, why, in words for the person holding the phone. `light`
+     * is "too bright" or "too dark" if that's among why: holding stiller won't help another from the same view.
+     */
+    data class Verdict(val ok: Boolean, val blurPx: Double, val reasons: List<String>, val light: String? = null)
 
     /**
      * @param usualSharp how sharp this capture's good photos have been, if there are enough to say: one well under that
      *   is soft, whatever the lens and the phone's own sharpening make of "sharp".
+     * @param motionLimit the smear from the phone's own motion a photo is kept with (Steadiness.rejectPx): null for any.
      */
-    fun judge(stats: ImageStats?, blurPx: Double, tracking: Boolean = true, usualSharp: Double? = null): Verdict {
+    fun judge(stats: ImageStats?, blurPx: Double, tracking: Boolean = true, usualSharp: Double? = null, motionLimit: Double? = BLUR_PX): Verdict {
         val why = ArrayList<String>()
-        if (blurPx > BLUR_PX) why.add("the phone was moving (about ${(blurPx * 10).toInt() / 10.0} pixels of blur)")
+        var light: String? = null
+        if (motionLimit != null && blurPx > motionLimit) why.add("the phone was moving (about ${(blurPx * 10).toInt() / 10.0} pixels of blur)")
         if (stats != null) {
             val least = usualSharp?.let { max(SHARP_FLOOR, SHARP_OF_USUAL * it) } ?: SHARP_LEAST
             if (stats.detail >= DETAIL_LEAST && stats.sharp < least) why.add("it came out soft: out of focus, or blurred")
-            if (stats.clipHigh > CLIP_HIGH) why.add("too bright: ${(stats.clipHigh * 100).toInt()}% of it is blown out")
-            if (stats.clipLow > CLIP_LOW) why.add("too dark: ${(stats.clipLow * 100).toInt()}% of it is black")
+            // blown out where the rock is, in the middle; the sky and sunlit ground at a picture's edges are let be
+            if (stats.clipHighMid > CLIP_HIGH) { light = "too bright"; why.add("too bright: ${(stats.clipHighMid * 100).toInt()}% of the middle of it is blown out") }
+            else if (stats.clipHigh > CLIP_HIGH_ALL) { light = "too bright"; why.add("too bright: ${(stats.clipHigh * 100).toInt()}% of it is blown out") }
+            if (stats.clipLow > CLIP_LOW) { light = light ?: "too dark"; why.add("too dark: ${(stats.clipLow * 100).toInt()}% of it is black") }
         }
         if (!tracking) why.add("the phone had lost track of where it was")
-        return Verdict(why.isEmpty(), blurPx, why)
+        return Verdict(why.isEmpty(), blurPx, why, light)
     }
 }
 
