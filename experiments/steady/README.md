@@ -108,6 +108,21 @@ that landed elsewhere pulled the whole fit.
 - Nothing here is a capture taken unsteadily on purpose: the logs' shoot and shot lines have each photo's smear in
   its parts (turning, moving) since Nov 29, for the next captures to say how well the expectation holds on each phone.
 
+## The read-out time and the lenses' stabilising (Nov 30)
+
+Both phones' main cameras are stabilised: the Pixel 6's lens moves, the iPhone 13's sensor. Neither's read-out time
+was found published for the pictures the apps take.
+
+- **Pixel 6:** Android's camera says both of each frame, and ARCore passes them on: since Nov 30 a capture's log has
+  them with each photo (`photo_ms`: readout_ms, ois, eis). ARCore's own figures for the lens are one set a capture
+  (the same centre for every photo), so they say nothing of where the lens was.
+- **iPhone 13:** iOS says neither. But ARKit's centre of the picture moves from photo to photo, by 4 to 12 pixels of
+  4032 over a capture (0.4 to 2 a photo, standard deviation) in the four captures here, as a sensor being moved to
+  steady the picture would have it; so the stabilising looks to be on, and a slow turn's bend partly taken out. Its
+  sensor reads 4K at 60 a second, 2268 lines in under 17 ms: at that rate a still's 3024 are under 22 ms, so 25 is on
+  the long side for it, if stills are read as fast. To measure it: a photo at a short shutter under a light that
+  flickers with the mains is banded, and the bands in its height over 120 (the flicker's rate, here) are its read-out.
+
 ## Running it
 
     P=<a folder for the sets>; C=<a capture's project id>

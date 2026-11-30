@@ -458,6 +458,11 @@ class ArController(
         val shutter = meta?.let { m -> runCatching { m.getLong(ImageMetadata.SENSOR_EXPOSURE_TIME) / 1e9 }.getOrNull() }?.takeIf { it > 0 }?.also { this.exposure = it } ?: exposure
         val iso = meta?.let { m -> runCatching { m.getInt(ImageMetadata.SENSOR_SENSITIVITY).toDouble() }.getOrNull() }
         val focus = meta?.let { m -> runCatching { m.getFloat(ImageMetadata.LENS_FOCUS_DISTANCE).toDouble() }.getOrNull() }?.takeIf { it > 0 }?.let { 1 / it }
+        // for the log: how long the sensor says it took to read this picture out, top line to bottom (a phone turning
+        // meanwhile bends it: Steadiness.turnRadS), and whether its lens and its picture were being held steady (0 is off)
+        val readoutMs = meta?.let { m -> runCatching { m.getLong(ImageMetadata.SENSOR_ROLLING_SHUTTER_SKEW) / 1e6 }.getOrNull() }
+        fun mode(key: Int) = meta?.let { m -> runCatching { m.getByte(key).toInt() }.recoverCatching { m.getInt(key) }.getOrNull() }
+        val ois = mode(ImageMetadata.LENS_OPTICAL_STABILIZATION_MODE); val eis = mode(ImageMetadata.CONTROL_VIDEO_STABILIZATION_MODE)
         val upright = uprightDeg()
         val unix = System.currentTimeMillis() / 1000.0
         val grabMs = ms(g0)     // on the drawing thread: a frame held up this long
@@ -498,7 +503,8 @@ class ArController(
                     step("save_ms")
                 }
                 // what a photo cost the drawing thread (a frame held up that long), and all of it: in every capture's log
-                synchronized(lock) { flow.event("photo_ms", "name" to out.record.name, "acquire_ms" to acquireMs, "copy_ms" to copyMs, "grab_ms" to grabMs, "total_ms" to ms(g0)) }
+                synchronized(lock) { flow.event("photo_ms", "name" to out.record.name, "acquire_ms" to acquireMs, "copy_ms" to copyMs, "grab_ms" to grabMs, "total_ms" to ms(g0),
+                    "readout_ms" to readoutMs, "ois" to ois, "eis" to eis) }
                 if (took != null) synchronized(lock) { flow.trace("photo", "name" to out.record.name, "kept" to out.kept, "size" to "${w}x$h", "total_ms" to ms(g0), *took.toList().toTypedArray()) }
             } catch (e: Exception) {
                 synchronized(lock) { flow.say("A photo couldn't be saved: ${e.message}") }
