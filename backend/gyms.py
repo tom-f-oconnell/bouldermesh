@@ -20,6 +20,8 @@ photos, and which library hold each is, adding those that are new. What it found
                more of it than this capture saw), marked (the capture's own name for it, if its phone found it)}]
     unmodelled [{id, p}]: holds the phone marked where the mesh has no bump
     ties       {mesh: {scale, rot, shift}}: other meshes of the gym this one is tied to (theirs to its coordinates)
+    lent       [panel]: panels only other captures of its wall saw, which its holds were cut from too (a hold's `panel`
+               may be one of these); wall_from_others: how many of its own panels they knew more bare wall of
     notes      what was left out, and why
 """
 from __future__ import annotations
@@ -137,11 +139,16 @@ def assign(root: Path, project: str, lat: float | None, lng: float | None, radiu
         if mine is None:
             return None
         mine["captures"].append({"project": project, "mesh": None, "lat": lat, "lng": lng, "at": now or time.time()})
-        fixes = [(c["lat"], c["lng"]) for c in mine["captures"] if c.get("lat") is not None and c.get("lng") is not None]
-        if fixes:
-            mine["lat"], mine["lng"] = round(_median([f[0] for f in fixes]), 6), round(_median([f[1] for f in fixes]), 6)
+        _place(mine)
         _save(root, all_gyms)
         return mine
+
+
+def _place(gym: dict) -> None:
+    """Put a gym where the middle one of its captures was taken (where it was, if none of them says)."""
+    fixes = [(c["lat"], c["lng"]) for c in gym["captures"] if c.get("lat") is not None and c.get("lng") is not None]
+    if fixes:
+        gym["lat"], gym["lng"] = round(_median([f[0] for f in fixes]), 6), round(_median([f[1] for f in fixes]), 6)
 
 
 def note_mesh(root: Path, project: str, mesh: str | None) -> None:
@@ -176,6 +183,7 @@ def drop(root: Path, project: str) -> None:
             kept = [c for c in g["captures"] if c["project"] != project]
             if len(kept) != len(g["captures"]):
                 g["captures"] = kept
+                _place(g)
                 _save(root, all_gyms)
                 return
 
@@ -243,9 +251,29 @@ def tie_by_photos(pack_file: Path, photos: Path, cams: list[dict], most: int = L
     return gymwall.tie_by_located(placed, cams) if len(placed) >= LOCATE_LEAST else None
 
 
+def prior_panels(records: list[dict], ties: dict[str, dict] | None, metres_per_unit: float) -> list[gymwall.Panel]:
+    """What other captures know of a capture's wall: the panels of the section of the first mesh it's tied to, in its
+    own frame (metres), from the walls those captures make by themselves.
+
+    Args:
+        records: what run() kept of the gym's other meshes (not this one's own).
+        ties: {mesh: the similarity taking that mesh's units to this one's}.
+        metres_per_unit: this mesh's size.
+    """
+    if not ties:
+        return []
+    for sec in walls_of(records)["sections"]:
+        for m in sec["meshes"]:
+            t = ties.get(m["mesh"])
+            if t is not None:       # the section's metres -> that mesh's units -> this one's units -> its metres
+                here = gymwall.compose(gymwall.similarity(metres_per_unit), gymwall.compose(t, gymwall.inverse({"scale": m["scale"], "rot": m["rot"], "shift": m["shift"]})))
+                return [gymwall.moved(gymwall.Panel.of(p), here) for p in sec["panels"]]
+    return []
+
+
 def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None, metres_per_unit: float, cams: list[dict],
         photos: Path | None = None, marked: list[dict] | None = None, floors: bool = False, ties: dict[str, dict] | None = None,
-        log=None, now: float | None = None, replaces: list[str] | None = None) -> dict:
+        log=None, now: float | None = None, replaces: list[str] | None = None, prior: list[gymwall.Panel] | None = None) -> dict:
     """Look a gym capture's mesh over: its panels, its holds, and which library holds they are. The library takes those
     that are new to it (seen well enough: SEEN_LEAST), and what the mesh gave it before is left out first, so a mesh
     looked over again changes nothing: its holds are the entries they were.
@@ -257,6 +285,9 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
         floors: holds lying on a floor count (a capture taken to add holds).
         ties: other meshes of the gym it's tied to (kept with what's found, for the gym's walls).
         replaces: older meshes of the same capture: what they gave the library goes, as this one's holds are theirs.
+        prior: what other captures know of its wall (prior_panels()): its holds are cut with that too (bare wall they
+            saw is wall here; a panel only they saw is one here), so a hold isn't missed for the wall round it being
+            hidden, in this set, under others.
 
     Returns:
         What's kept as RECORD.
@@ -268,10 +299,17 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
     Vm = V * metres_per_unit
     cs = holdlib.cameras(cams, metres_per_unit)
     eyes = np.array([c["c"] for c in cs]) if cs else None
-    panels, owner = gymwall.panels(Vm, F, eyes=eyes)
+    own, owner = gymwall.panels(Vm, F, eyes=eyes)
+    panels, lent = gymwall.with_prior(own, prior) if prior else (own, [])
     holds, notes = holdlib.cut(Vm, F, panels, owner, cs or None, floors) if panels else ([], [])
-    if not panels:
+    if not own:
         notes.append("no flat panel of wall found in it")
+    if lent:        # a bump on a panel only other captures saw, that's one of its own panels' already: once
+        mine = [h for h in holds if h.panel < len(own)]
+        holds = mine + [h for h in holds if h.panel >= len(own) and all(float(np.linalg.norm(h.p - o.p)) > max(h.r_m, o.r_m) for o in mine)]
+        holds.sort(key=lambda h: -h.area)
+        for i, h in enumerate(holds):
+            h.id = f"h{i + 1}"
     if photos is not None and cs and holds:
         try:
             holdlib.paint(holds, panels, cs, Path(photos), log=log)
@@ -317,14 +355,17 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
     lib.save()
     rows.sort(key=lambda r: int(r["id"][1:]))
     rec = {"v": VERSION, "holdlib": holdlib.VERSION, "gym": gym, "mesh": mesh, "project": project, "made": now or time.time(),
-           "metres_per_unit": metres_per_unit, "floors": bool(floors), "panels": [p.record() for p in panels], "holds": rows,
+           "metres_per_unit": metres_per_unit, "floors": bool(floors), "panels": [p.record() for p in own], "holds": rows,
+           # the panels only other captures of the wall saw, as lent to this one to cut its holds from (not its own: not put in the gym's walls again)
+           "lent": [p.record() for p in lent], "wall_from_others": sum(1 for a, b in zip(own, panels) if int(b.mask.sum()) > int(a.mask.sum())),
            "unmodelled": [{"id": str(m.get("id") or f"m{k}"), "p": [round(float(x), 5) for x in m["p"]]} for k, m in enumerate(left) if k not in taken],
            "ties": ties or {}, "notes": notes, "seconds": round(time.time() - t0, 1)}
     tmp = Path(mesh_dir) / (RECORD + ".tmp")
     tmp.write_text(json.dumps(rec))
     tmp.replace(Path(mesh_dir) / RECORD)
     known = sum(1 for r in rows if r["lib"] and not r["new"])
-    say(f"gym: {len(panels)} panel(s) of wall" + (f" ({', '.join(f'{p.overhang_deg:+.0f}°' for p in panels if p.kind == 'wall')} past vertical)" if panels else "")
+    say(f"gym: {len(own)} panel(s) of wall" + (f" ({', '.join(f'{p.overhang_deg:+.0f}°' for p in own if p.kind == 'wall')} past vertical)" if own else "")
+        + (f", with {rec['wall_from_others']} of them known further from other captures and {len(lent)} only from those" if prior and (lent or rec["wall_from_others"]) else "")
         + f", {len(rows)} hold(s) on them: {known} the library knew, {sum(1 for r in rows if r['new'])} new to it, "
         f"{sum(1 for r in rows if not r['lib'])} seen too little to tell; {sum(1 for r in rows if r['filled'])} known better from the library than from this capture"
         + (f"; {len(rec['unmodelled'])} of the {len(left)} the phone marked have no bump in the mesh" if rec["unmodelled"] else ""))
@@ -337,13 +378,20 @@ def wanted(rec: dict) -> list[dict]:
     return [{"id": r["id"], "p": r["p"], "r_m": r["r_m"], "lib": r["lib"]} for r in rec.get("holds") or [] if not r.get("full") and r.get("kind") != "volume"]
 
 
-def rebuild_walls(gym_dir: Path, records: list[dict]) -> dict:
-    """A gym's walls, from what run() kept of each of its meshes, oldest first (gymwall.merge()). Written to its folder."""
+def walls_of(records: list[dict]) -> dict:
+    """A gym's walls, from what run() kept of each of its meshes, oldest first (gymwall.merge()): each mesh's own panels,
+    those tied to one another in one section."""
     walls = {"v": gymwall.VERSION, "sections": []}
     for rec in sorted(records, key=lambda r: r.get("made") or 0):
         found = [gymwall.Panel.of(p) for p in rec.get("panels") or []]
         if found:
             gymwall.merge(walls, rec["mesh"], found, rec["metres_per_unit"], rec.get("ties") or {})
+    return walls
+
+
+def rebuild_walls(gym_dir: Path, records: list[dict]) -> dict:
+    """A gym's walls (walls_of()), written to its folder."""
+    walls = walls_of(records)
     walls["updated"] = time.time()
     gymwall.save(gym_dir, walls)
     return walls

@@ -3176,8 +3176,9 @@ def make_gym(mid: str, force: bool = False) -> bool:
     others = [x for x in gym_meshes(gym) if x != mid]
     ties, waiting = gym_ties(mid, pid, others, cams, log)
     before = [r["id"] for r in q("SELECT id FROM meshes WHERE source=? AND id<>?", f"project:{pid}", mid)]     # older versions of it: their sightings go
+    prior = gyms_mod.prior_panels([r for r in (gyms_mod.record(MESHES / x) for x in others) if r], ties, size)     # the wall as other captures know it
     found = gyms_mod.run(MESHES / mid, GYMS / gym["id"], gym["id"], mid, pid, size, cams, PROJECTS / pid / "photos", marked,
-                         floors=rec.get("mode") == "holds", ties=ties, log=log, replaces=before)
+                         floors=rec.get("mode") == "holds", ties=ties, log=log, replaces=before, prior=prior)
     records = [r for r in (gyms_mod.record(MESHES / x) for x in gym_meshes(gym)) if r]
     walls = gyms_mod.rebuild_walls(GYMS / gym["id"], records)
     section = next((sec for sec in walls["sections"] if any(x["mesh"] == mid for x in sec["meshes"])), None)

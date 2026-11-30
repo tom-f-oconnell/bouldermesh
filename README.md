@@ -878,7 +878,8 @@ the viewer draws the library's model of it there (*Gym holds: From the library*,
 - **Holds the library has only seen part of** are kept on the capture's mesh as a set of beta, *New to the gym's
   library*: the apps' *Capture hold closeups…* with that set photographs them from every side.
 - **Walls** of captures that can be tied (shared photos, or one's photos placed against the other's mesh) are put
-  together, so bare wall hidden under one set's holds is filled in by the next.
+  together, so bare wall hidden under one set's holds is filled in by the next, and a capture's holds are cut with
+  what the others know of its wall.
 
 It has only been run on made-up walls (`tests/test_gyms.py`): [design.md](design.md#gyms-walls-and-hold-libraries-backendgymspy-gymwallpy-holdlibpy)
 has how it works, what was measured and what isn't handled.

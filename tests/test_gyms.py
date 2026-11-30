@@ -319,6 +319,44 @@ for s in now_set:
     assert min(math.hypot(at[0] - p["at"][0], at[1] - p["at"][1]) for p in set_b["placed"]) < 0.02, at
     assert len(s["matrix"]) == 16
 
+# a third capture of that wall, of which it saw bare wall only on the right (the left's is out of its photos, or under
+# other holds): by itself it misses the hold on the left, with no wall there to measure it from; with what the first
+# capture knows of the wall, it has it
+set_c = wall([{"seed": 31, "at": (0.4, 0.8), "turn_deg": 25.0}, {"seed": 32, "at": (1.5, 0.8), "turn_deg": 140.0}], size=(2.0, 1.6), seed=9, noise_m=0.001,
+             overhang_deg=20.0, yaw_deg=10.0, metres_per_unit=0.5, floor=False)
+fc, kc = set_c["frame"], set_c["metres_per_unit"]
+local = set_c["V"] * kc - fc["o"]
+across, out_from = local @ fc["u"], local @ fc["n"]
+bare_left = ((across[set_c["F"]] < 0.85) & (out_from[set_c["F"]] < 0.004)).all(axis=1)
+set_c["F"] = set_c["F"][~bare_left]
+cc3 = [{**c, "name": "c_" + c["name"]} for c in front(set_c)] + ca[:5]       # five of the first capture's photos taken again: what ties them
+tie_c = frames.tie(ca, cc3)
+assert tie_c["status"] == "tied" and abs(tie_c["scale"] - 1) < 1e-6
+write_mesh(tmp / "wc", set_c)
+alone = gyms.run(tmp / "wc", g2, b["id"], "wc", "p6", kc, cc3, now=70.0)
+assert len(alone["holds"]) == 1 and not alone["lent"] and alone["wall_from_others"] == 0, [h["at"] for h in alone["holds"]]
+ties_c = {"wa": gymwall.similarity(tie_c["scale"], tie_c["rot"], tie_c["shift"])}
+prior = gyms.prior_panels([ra, rb], ties_c, kc)
+assert sorted(p.kind for p in prior) == ["floor", "wall"]
+said.clear()
+helped = gyms.run(tmp / "wc", g2, b["id"], "wc", "p6", kc, cc3, ties=ties_c, prior=prior, log=said.append, now=71.0)
+assert len(helped["holds"]) == 2 and helped["wall_from_others"] == 1 and not helped["lent"], (len(helped["holds"]), helped["wall_from_others"], said)
+assert "known further from other captures" in said[-1], said[-1]
+left = min(helped["holds"], key=lambda h: h["at"][0])
+truth_h = float(max(shape(31)[0](x, y) for x in np.linspace(-0.1, 0.1, 41) for y in np.linspace(-0.1, 0.1, 41)))
+assert abs(left["h_m"] - truth_h) < 0.006 and left["seen"] > 0.8, (left["h_m"], truth_h, left["seen"])
+assert len(gyms.walls_of([ra, rb, helped])["sections"]) == 1 and len(gyms.record(tmp / "wc")["panels"]) == len(alone["panels"]), "its own panels are what it gives the gym's walls"
+# a panel only the others saw: all its bare wall gone from this capture's mesh
+set_d = wall([{"seed": 33, "at": (1.0, 0.8), "turn_deg": 70.0}], size=(2.0, 1.6), seed=10, noise_m=0.001, overhang_deg=20.0, yaw_deg=10.0, metres_per_unit=0.5, floor=False)
+local = set_d["V"] * kc - fc["o"]
+set_d["F"] = set_d["F"][~((local @ fc["n"])[set_d["F"]] < 0.004).all(axis=1)]
+cd4 = [{**c, "name": "d_" + c["name"]} for c in front(set_d)] + ca[:5]
+write_mesh(tmp / "wd", set_d)
+assert gyms.run(tmp / "wd", g2, b["id"], "wd", "p7", kc, cd4, now=80.0)["holds"] == []
+lone = gyms.run(tmp / "wd", g2, b["id"], "wd", "p7", kc, cd4, ties=ties_c, prior=prior, now=81.0)
+assert len(lone["holds"]) == 1 and len(lone["lent"]) == 1 and lone["holds"][0]["panel"] == lone["lent"][0]["id"] and lone["panels"] == [], lone["holds"]
+assert len(lone["holds"][0]["matrix"]) == 16 and abs(lone["holds"][0]["at"][0]) < 2 and lone["holds"][0]["lib"]
+
 # captures tied by photos placed against the other's mesh: frames.tie() through gymwall.tie_by_located()
 located = [{"name": c["name"], "R": holdlib._rotation(c["q"]).tolist(), "t": c["t"]} for c in ca[:6]]     # set_b's photos, where set_a's mesh has them
 found = gymwall.tie_by_located(located, [{**c, "name": ca[i]["name"]} for i, c in enumerate(shared)] + [moved_cam(ca[5])])

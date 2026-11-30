@@ -179,6 +179,7 @@ async function gymPage(id) {
       <p class="mute">Each flat panel of wall as its captures saw it, square on. Captures of one stretch of wall are one wall here where they could be tied
       (shared photos, or one's photos placed against the other's mesh); otherwise each is a wall of its own.</p>` : '<p class="mute">None found yet.</p>'}
     <h2>Hold library</h2>
+    <p><a href="/gym/${esc(id)}/replicas">Climbs set here…</a> <span class="mute">outdoor climbs set on this gym's walls from these holds</span></p>
     ${g.library.length ? `<div class="grid">${g.library.map((h, i) => `<div class="card" data-i="${i}"><canvas width="8" height="8"></canvas><div class="body">${about(h)}</div></div>`).join('')}</div>`
       : '<p class="mute">No holds yet: they come from this gym\'s captures, once meshed.</p>'}`;
   // each card's picture, as it comes into view

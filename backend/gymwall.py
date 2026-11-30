@@ -9,7 +9,8 @@ Captures of one gym each have a frame of their own. Where two can be tied (they 
 mesh does, or one's photos can be placed against the other's: tie_by_located()), their panels go into one section
 (merge()), a panel of the later capture joining the one it lies on: its plane found again from both, and the bare wall
 either saw. A patch hidden under a hold in one set is bare in another, so a section's panels fill in from set to set.
-Captures that can't be tied are sections of their own.
+Captures that can't be tied are sections of their own. A capture's holds are then cut with what the others know of its
+wall (with_prior()): bare wall they saw counts as wall here too.
 
     walls.json      {v, sections: [{id, meshes: [{mesh, scale, rot, shift}], panels: [panel]}]}
     a panel         {id, o, u, v, n, kind, overhang_deg, area_m2, grid: {u0, v0, cell, w, h, rows}, outline, seen}
@@ -494,6 +495,27 @@ def join(a: Panel, b: Panel) -> Panel:
     v = unit(a.v - float(a.v @ n) * n)      # a's own way up it, on the new plane: its grid stays where it was
     both = ga | gb
     return Panel(o, n, both, u0, v0, float(both.sum()) * CELL * CELL, a.up, a.id, a.seen + 1, np.cross(v, n), v, rough=min(a.rough, b.rough) if a.rough and b.rough else a.rough or b.rough)
+
+
+def with_prior(own: list[Panel], prior: list[Panel]) -> tuple[list[Panel], list[Panel]]:
+    """A capture's panels with what other captures of the same wall know of it (`prior`: their panels, in this
+    capture's frame), for cutting its holds. A panel of its own takes the bare wall they saw of it too, as where a hold
+    on it can be: its plane stays its own, the one its own mesh lies on. A panel only they saw (all of it under holds
+    here, or its bare wall outside this capture's photos) is added as they have it; floors aren't.
+
+    Returns:
+        (the panels to cut holds from: its own, in their order, then those added; those added).
+    """
+    left = [q for q in prior if q.kind != "floor"]
+    out = []
+    for a in own:
+        for q in list(left):
+            if same(a, q):
+                ga, gb, u0, v0 = _on(a, q)
+                a = Panel(a.o, a.n, ga | gb, u0, v0, a.area, a.up, a.id, a.seen, a.u, a.v, faces=a.faces, rough=a.rough)
+                left.remove(q)
+        out.append(a)
+    return out + left, left
 
 
 def load(gym_dir: Path) -> dict:

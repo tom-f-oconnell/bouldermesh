@@ -128,6 +128,24 @@ assert server.project_gym("aaaa00000005") is None and "nothing says where it was
 server.q("INSERT INTO projects(id,name,created,kind,status) VALUES(?,?,?,?,?)", "aaaa00000006", "closeups", 6.0, "user", "new", write=True)
 assert server.project_gym("aaaa00000006")["id"] == g["id"] and "the gym of the mesh it adds to" in log_of("aaaa00000006")
 
+# ---- another set on the first capture's wall, tied to it (as a capture adding to its mesh is): one stretch of wall ----------------
+w4 = wall([{"seed": 41, "at": (0.5, 0.8), "turn_deg": 10.0}, {"seed": 0, "at": (1.4, 0.9), "turn_deg": 200.0}], size=(2.0, 1.6), seed=4, noise_m=0.0015)
+capture("aaaa00000007", "bbbb00000007", w4, front(w4), {"gym": {"name": "green", "holds": []}, "mode": "orbit"}, created=7.0)
+(server.MESHES / "bbbb00000007" / "frame.json").write_text(json.dumps({"v": 1, "of": "bbbb00000001", "how": "cameras", "status": "tied", "scale": 1.0,
+                                                                     "rot": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "shift": [0, 0, 0]}))
+assert server.make_gym("bbbb00000007") is True
+rec7 = gyms.record(server.MESHES / "bbbb00000007")
+assert list(rec7["ties"]) == ["bbbb00000001"] and len(rec7["holds"]) == 2 and sorted(h["new"] for h in rec7["holds"]) == [False, True], rec7["holds"]
+assert "its wall is one stretch with 1 other capture's" in log_of("aaaa00000007"), log_of("aaaa00000007")
+stretch = next(sec for sec in json.loads((server.GYMS / g["id"] / "walls.json").read_text())["sections"] if len(sec["meshes"]) == 2)
+assert {m["mesh"] for m in stretch["meshes"]} == {"bbbb00000001", "bbbb00000007"} and max(p["seen"] for p in stretch["panels"]) == 2
+server.gym_forget("bbbb00000007")     # (its gym's thread isn't running yet: done at once, below, by hand)
+server._gym_job(server._gyms_wanted.get_nowait())
+server.q("DELETE FROM meshes WHERE id=?", "bbbb00000007", write=True)
+server.q("UPDATE projects SET mesh_id=NULL WHERE id=?", "aaaa00000007", write=True)
+gyms.drop(server.GYMS, "aaaa00000007")
+assert len(holdlib.Library(server.GYMS / g["id"]).holds) == 6 and len(json.loads((server.GYMS / g["id"] / "walls.json").read_text())["sections"]) == 2
+
 # ---- what the site and the apps are told -----------------------------------------------------------------------------------
 view = server.gym_view(g["id"], None)
 assert view["captures"][0]["mesh"] == "bbbb00000001" and view["captures"][1]["wanted"] == 1 and view["holds"] == 6 and view["full"] == 5, view["captures"]

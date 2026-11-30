@@ -3203,9 +3203,13 @@ adding to a mesh: `frame.json`), or where one's photos can be placed against the
 a mesh up: the wall is the same whatever is bolted to it. Tied captures' panels go into one section
 (`gymwall.merge()`), a panel joining the one it lies on (within 4° and 3 cm), its plane found again from both and the
 bare wall either saw: a patch under a hold in one set is bare in the next. Untied captures are sections of their own.
-A gym's walls are made afresh from its captures each time one changes, so nothing is merged twice. Today the merged
-wall is shown (the gym's page) and kept for the replica setter; a capture's own holds are still cut against its own
-panels, as nothing yet says the merged plane is the better one.
+A gym's walls are made afresh from its captures each time one changes, so nothing is merged twice.
+
+A capture's holds are cut with what the others of its section know of the wall (`gymwall.with_prior()`). Bare wall
+they saw counts as wall here too, so a hold isn't missed because the wall round it is, in this set, under other holds
+or out of the photos. A panel only they saw is lent to it whole. Where a capture has a panel of its own, the plane
+stays its own: the one its own mesh lies on, where a tie between captures is a centimetre off. Earlier captures aren't
+cut again when a later one fills their wall in.
 
 **Measured, on made-up walls only** (`tests/test_gyms.py`: procedural holds 7 to 20 cm across on a flat wall, the mesh
 5 mm triangles roughened by 1.5 mm, photographed all round, then set again elsewhere at other turns on a wall of
@@ -3218,6 +3222,7 @@ another angle and photographed only from below):
 | the same hold, from below against all round | scores 0.33 to 0.76 (the limit is 1) |
 | another hold of like size | 1.73 at least |
 | the library's model laid on the hold seen from below | within 6 mm, 9 in 10 of its points |
+| a hold with no bare wall of its own capture's round it | missed alone; found, its height within 6 mm, with an earlier capture's wall |
 | with the mesh 0.5 to 3 mm rough (16 holds) | same hold 0.60 to 0.77 at most; another 1.11 to 1.53 at least |
 
 **On real data** only two things could be tried, as no capture of a real gym wall exists yet (the one gym capture on
@@ -3229,5 +3234,5 @@ Android capture's mesh resolves a small hold isn't known.
 
 **Not built.** Finer models: a hold's model has the capture mesh's own triangles (about a centimetre on a web-sized
 mesh), where `experiments/mapper/incr/details.py` could mesh each hold from its close-ups at full resolution. Bolt
-holes and T-nuts. Telling touching holds apart by colour. Cutting a capture's holds against the merged wall. Finding
-the same shape across gyms.
+holes and T-nuts. Telling touching holds apart by colour. Cutting earlier captures again once later ones know more of
+their wall. Finding the same shape across gyms.
