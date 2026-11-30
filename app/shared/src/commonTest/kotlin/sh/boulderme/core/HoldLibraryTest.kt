@@ -31,7 +31,7 @@ class HoldLibraryTest {
     }
 
     @Test fun whatTheServerSendsIsRead() {
-        val lib = assertNotNull(HoldLibrary.parse("""{"v": 1, "gym": "0a1b2c3d", "name": "Gym near 34.1601, -118.1353", "holds": [
+        val lib = assertNotNull(HoldLibrary.parse("""{"v": 1, "gym": "0a1b2c3d", "name": "Gym 0a1b2c3d", "holds": [
             {"id": "aa11bb22", "kind": "hold", "r_m": 0.0612, "h_m": 0.0431, "full": true, "labs": [[57.8, -54.5, 41.7]]},
             {"id": "cc33dd44", "kind": "volume", "r_m": 0.31, "h_m": 0.2, "full": false, "labs": [], "more": 1}]}"""))
         assertTrue(lib.pack.gym == "0a1b2c3d" && lib.size == 2 && lib.full == 1 && lib.pack.holds[1].kind == "volume" && lib.pack.holds[0].rM == 0.0612)

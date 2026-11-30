@@ -31,7 +31,7 @@ rng = np.random.default_rng(11)
 root = tmp / "gyms"
 here = (34.1601, -118.1353)
 a = gyms.assign(root, "p1", *here, now=1.0)
-assert a["name"].startswith("Gym near 34.1601") and not a["named"], a
+assert a["name"] == f"Gym {a['id']}" and not a["named"], a
 north = lambda m: (here[0] + m / 111_195.0, here[1])  # noqa: E731
 assert abs(gyms.metres(*here, *north(400)) - 400) < 1
 assert gyms.assign(root, "p2", *north(390), now=2.0)["id"] == a["id"], "a capture a quarter of a mile off is of the same gym"

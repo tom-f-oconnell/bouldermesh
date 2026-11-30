@@ -3297,15 +3297,16 @@ def gym_seen_by(me: dict | None, editor: bool) -> set[str] | None:
 
 
 def gym_summary(gym: dict, hidden: set[str] | None) -> dict | None:
-    """A gym for the list of them: {id, name, lat, lng, captures, holds (its library's), full (those known all round)};
-    None if whoever asks may see none of its captures."""
+    """A gym for the list of them: {id, name, captures, holds (its library's), full (those known all round)}, and for an
+    editor where it is (lat, lng: a wall at someone's home is a gym too, so nobody else is told); None if whoever asks
+    may see none of its captures."""
     caps = [c for c in gym.get("captures") or [] if hidden is None or c["project"] not in hidden]
     if not caps:
         return None
     lib = holdlib.Library(GYMS / gym["id"]).holds
     seen = [e for e in lib if hidden is None or any(i.get("project") not in hidden for i in e.get("instances") or [])]
-    return {"id": gym["id"], "name": gym["name"], "named": bool(gym.get("named")), "lat": gym["lat"], "lng": gym["lng"], "captures": len(caps),
-            "holds": len(seen), "full": sum(1 for e in seen if e.get("full"))}
+    return {"id": gym["id"], "name": gym["name"], "named": bool(gym.get("named")), "captures": len(caps),
+            "holds": len(seen), "full": sum(1 for e in seen if e.get("full")), **({"lat": gym["lat"], "lng": gym["lng"]} if hidden is None else {})}
 
 
 def gym_view(gid: str, hidden: set[str] | None) -> dict | None:
@@ -14024,6 +14025,8 @@ def project_has_area(proj: dict) -> str | None:
     rec = _read_json(PROJECTS / proj["id"] / CAPTURE_FILE)
     if isinstance(rec, dict) and rec.get("mesh"):
         return "it adds to a mesh"
+    if gym_capture(rec):
+        return "it's a gym capture: of its gym (project_gym()), not of a crag near it"
     return None
 
 
@@ -16395,6 +16398,11 @@ class Handler(BaseHTTPRequestHandler):
                 hidden = gym_seen_by(self.who(), self.is_editor())
                 return self.send_json({"gyms": [g for g in (gym_summary(g, hidden) for g in gyms_mod.load(GYMS)) if g]})
             if p == "/api/gyms/near":   # for the phone apps: the gym a place is in, if any (?lat=&lng=), with how to get its library
+                # only for whoever is signed in (an app about to capture is): asked of many places, it would say where a
+                # gym is, and a wall at someone's home is a gym too. How far off its middle is, only an editor is told
+                me = self.who()
+                if me is None:
+                    return self.send_json({"error": "sign in to ask which gym a place is in"}, 401)
                 try:
                     lat, lng = float((qs.get("lat") or [""])[0]), float((qs.get("lng") or [""])[0])
                     assert abs(lat) <= 90 and abs(lng) <= 180
@@ -16402,8 +16410,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "lat and lng, in degrees"}, 400)
                 radius = float(settings().get("gyms.radius_m") or gyms_mod.RADIUS_M)
                 near = gyms_mod.near(GYMS, lat, lng, radius)
-                head = near and gym_summary(near, gym_seen_by(self.who(), self.is_editor()))
-                return self.send_json({"gym": {**head, "m": near["m"], "library": f"/api/gyms/{near['id']}/library"} if head else None, "radius_m": radius})
+                hidden = gym_seen_by(me, self.is_editor())
+                head = near and gym_summary(near, hidden)
+                return self.send_json({"gym": {**head, **({"m": near["m"]} if hidden is None else {}), "library": f"/api/gyms/{near['id']}/library"} if head else None,
+                                       "radius_m": radius})
             m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})(/library)?", p)
             if m:   # a gym, for its page; or its library as the phone apps take it (holdlib.Library.pack())
                 hidden = gym_seen_by(self.who(), self.is_editor())

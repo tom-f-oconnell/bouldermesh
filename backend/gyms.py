@@ -112,7 +112,8 @@ def assign(root: Path, project: str, lat: float | None, lng: float | None, radiu
         lat, lng: where it was taken; None if nothing says.
         like: a project that's of the same wall (the capture adds to its mesh): its gym is this one's, wherever the
             fixes say.
-        name: what to call a gym made now, if anything said ("Gym near 34.1601, -118.1353" otherwise).
+        name: what to call a gym made now, if anything said ("Gym 3fa9c1d2", after its id, otherwise: not after where
+            it is, as a wall at someone's home is a gym too, and a gym's name is shown to everyone).
 
     Returns:
         The gym, or None where nothing says where the capture was taken and it adds to nothing.
@@ -129,7 +130,8 @@ def assign(root: Path, project: str, lat: float | None, lng: float | None, radiu
             mine = min(close, key=lambda c: c[0])[1] if close else None
             if mine is None:
                 given = " ".join(str(name or "").split())[:80]
-                mine = {"id": secrets.token_hex(4), "name": given or f"Gym near {lat:.4f}, {lng:.4f}", "named": bool(given),
+                gid = secrets.token_hex(4)
+                mine = {"id": gid, "name": given or f"Gym {gid}", "named": bool(given),
                         "lat": round(lat, 6), "lng": round(lng, 6), "created": now or time.time(), "captures": []}
                 all_gyms.append(mine)
         if mine is None:

@@ -1817,7 +1817,7 @@ accepted. `GET /api/status` says which (`editing`: open, token or none, and `edi
     POST /api/projects/<id>/capture/points             the points its tracking found, as a file (4 MB at most)
     POST /api/meshes/<id>/prefer {on?}                 of a capture's mesh and the mesh it adds to, the one their climbs
                                                        open first (on: false takes the choice back: then the newest)
-    GET  /api/gyms                                     the gyms: {gyms: [{id, name, lat, lng, captures, holds, full}]}
+    GET  /api/gyms                                     the gyms: {gyms: [{id, name, captures, holds, full}]} (where each is, for editors only)
     GET  /api/gyms/near?lat=&lng=                      the gym a place is in, if any, with where its library is (the apps')
     GET  /api/gyms/<id>                                a gym: its captures, its walls' sections and panels, its library's holds
     GET  /api/gyms/<id>/library                        its library as the apps take it: each hold's size, colours and whether it's known all round

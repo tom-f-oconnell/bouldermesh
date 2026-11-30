@@ -3149,8 +3149,10 @@ three things kept per gym: which captures are of it, its walls, and its holds as
 
 **Which gym.** A gym has no page to be found by, only a place. A gym capture (a gym climb's, or one taken to add
 holds) within a quarter of a mile of a known gym is of it; further from them all, it starts a new one there, named
-"Gym near <lat>, <lng>" until an editor renames it (the admin page's *gyms.radius_m*, 402 m at first). The gym is
-where the middle one of its captures was taken, so one poor fix indoors doesn't move it. A capture adding to a gym
+after its id until an editor renames it (the admin page's *gyms.radius_m*, 402 m at first). Not after where it is,
+and only editors are told that: a wall at someone's home is a gym too. The gym is where the middle one of its captures
+was taken, so one poor fix indoors doesn't move it. A gym capture isn't put in an outdoor area by its GPS, as other
+uploads are. A capture adding to a gym
 capture's mesh is of its gym whatever its own fix says. Two gyms within the radius of each other would be one: not
 handled, as nothing here can tell them apart.
 

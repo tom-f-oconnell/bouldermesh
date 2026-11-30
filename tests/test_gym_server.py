@@ -71,7 +71,8 @@ capture("aaaa00000001", "bbbb00000001", w1, front(w1), {"gym": {"name": "green",
 assert server.gym_capture({"gym": {"name": "green"}}) and server.gym_capture({"mode": "holds"}) and not server.gym_capture({"mode": "orbit"}) and not server.gym_capture(None)
 assert server.project_gym("aaaa00000001", put=False) is None
 g = server.project_gym("aaaa00000001")
-assert g and g["name"].startswith("Gym near 34.1601") and "gym: a capture of Gym near" in log_of("aaaa00000001"), g
+assert g and g["name"] == f"Gym {g['id']}" and f"gym: a capture of Gym {g['id']}" in log_of("aaaa00000001"), g
+assert server.project_has_area({"id": "aaaa00000001", "kind": "user"}).startswith("it's a gym capture"), "a gym capture isn't put in a crag near it"
 assert server.make_gym("bbbb00000001") is True
 rec = gyms.record(server.MESHES / "bbbb00000001")
 assert rec["gym"] == g["id"] and len(rec["holds"]) == 5 and abs(rec["metres_per_unit"] - w1["metres_per_unit"]) < 1e-3, "sized by the phone's places, with no scale found yet"
@@ -157,10 +158,19 @@ def post(path: str, body: dict):
 
 listed = get("/api/gyms")["gyms"]
 assert {x["id"] for x in listed} == {g["id"], g3["id"]} and next(x for x in listed if x["id"] == g["id"])["captures"] == 3
+assert "lat" in listed[0] and "lat" not in server.gym_summary(gyms.get(server.GYMS, g["id"]), set()), "where a gym is, is for editors only"
 near = get(f"/api/gyms/near?lat={north(300)[0]}&lng={HERE[1]}")
 assert near["gym"]["id"] == g["id"] and near["radius_m"] == 402.0 and near["gym"]["library"] == f"/api/gyms/{g['id']}/library" and 200 < near["gym"]["m"] < 300
 assert get(f"/api/gyms/near?lat={north(1200)[0]}&lng={HERE[1]}")["gym"] is None
-assert {"id", "name", "m", "holds", "full", "library"} <= set(near["gym"]), "what the apps' NearGym reads (app/shared HoldLibrary.kt)"
+server.EDIT_TOKEN = "s3cret"       # a site with a token: which gym a place is in isn't told to someone not signed in
+try:
+    get(f"/api/gyms/near?lat={HERE[0]}&lng={HERE[1]}")
+    raise AssertionError("told to anyone")
+except urllib.error.HTTPError as e:
+    assert e.code == 401, e.code
+assert "lat" not in get("/api/gyms")["gyms"][0], "nor where a gym is"
+server.EDIT_TOKEN = None
+assert {"id", "name", "holds", "full", "library"} <= set(near["gym"]), "what the apps' NearGym reads (app/shared HoldLibrary.kt)"
 pack = get(near["gym"]["library"])
 assert {"v", "gym", "name", "holds"} <= set(pack) and set(pack["holds"][0]) == {"id", "kind", "r_m", "h_m", "full", "labs"}, "and their LibraryPack"
 assert pack["gym"] == g["id"] and len(pack["holds"]) == 6 and all(h["labs"] and h["r_m"] > 0 for h in pack["holds"]) and sum(h["full"] for h in pack["holds"]) == 5

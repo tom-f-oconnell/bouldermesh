@@ -29,9 +29,10 @@ Each side's tests read files the other really wrote (`shared/src/jvmTest/resourc
                                           A mesh is then shown in the site's own viewer, /m/<mesh>, in a web view given the
                                           phone's token (as the page keeps it: localStorage bm_token)
 
-    GET /api/gyms/near?lat=<deg>&lng=<deg>  {gym: {id, name, m, captures, holds, full, library} | null, radius_m}: the gym a
-                                          place is in (the nearest within radius_m; m: how far), for a gym capture
-                                          about to start: library is where its hold library is
+    GET /api/gyms/near?lat=<deg>&lng=<deg>  {gym: {id, name, captures, holds, full, library} | null, radius_m}: the gym a
+                                          place is in (the nearest within radius_m), for a gym capture about to start:
+                                          library is where its hold library is. Only for a phone that's signed in (401
+                                          otherwise); an editor's also has m, how far off the gym's middle is, and where it is
     GET /api/gyms/<gym>/library           {v, gym, name, holds: [{id, kind, r_m, h_m, full, labs: [[L, a, b]]}]}: its
                                           library as a phone takes it (shared HoldLibrary.kt): each hold's size (r_m:
                                           the radius of a circle as big as its footprint; h_m: how far it stands out),
