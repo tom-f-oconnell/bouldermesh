@@ -55,6 +55,7 @@ sealed interface Screen {
                        val focus: sh.boulderme.core.Focus? = null,                         // for BetaDrafts.FOCUS: the sets and holds chosen
                        val reopen: String? = null,                                         // a capture finished earlier, to carry on (Reopen)
                        val gym: Boolean = false,                                           // a gym climb, its holds found by their colour
+                       val holds: Boolean = false,                                         // holds for the gym's library: every colour, from every side
                        val locateOnly: String? = null) : Screen                            // the owner's test of lining up by one way alone ("phone", "server"): kept nowhere
     data class Done(val id: String) : Screen
     /** Before uploading: the holds the app found by itself, to keep or leave out (HoldReview). */
@@ -180,7 +181,7 @@ class MainActivity : ComponentActivity() {
             "capture" -> {
                 val asked = intent.getStringExtra("mesh")
                 val mesh = asked?.takeIf { it != "none" } ?: store.downloaded().firstOrNull()?.mesh?.takeIf { asked == null }
-                Screen.Capture(mesh, mesh?.let { store.plan(it)?.name } ?: "A rock", intent.getStringExtra("set"), gym = intent.getBooleanExtra("gym", false))
+                Screen.Capture(mesh, mesh?.let { store.plan(it)?.name } ?: "A rock", intent.getStringExtra("set"), gym = intent.getBooleanExtra("gym", false) || intent.getBooleanExtra("holds", false), holds = intent.getBooleanExtra("holds", false))
             }
             "viewer" -> store.downloaded().firstOrNull()?.let { Screen.Viewer(it.mesh, it.name) } ?: Screen.Home
             "upload", "photo" -> (intent.getStringExtra("capture") ?: store.captureIds().firstOrNull())?.let { id ->

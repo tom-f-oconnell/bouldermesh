@@ -16,13 +16,18 @@ object CaptureGuide {
         OUTDOOR_NEW("outdoor_new", "An outdoor capture"),
         OUTDOOR_ADD("outdoor_add", "Adding to a mesh"),
         CLOSEUPS("closeups", "Hold closeups"),
-        GYM_NEW("gym_new", "A gym capture");
+        GYM_NEW("gym_new", "A gym capture"),
+        GYM_HOLDS("gym_holds", "Adding gym holds");
 
         val adding: Boolean get() = this == OUTDOOR_ADD || this == CLOSEUPS
     }
 
-    /** The kind of a capture: of a gym climb (with no mesh), adding to a mesh, or for one of its sets of beta (`set`). */
-    fun kind(mesh: String?, set: String?, gym: Boolean): Kind = when {
+    /**
+     * The kind of a capture: of a gym climb (with no mesh), of holds for the gym's library (`holds`), adding to a mesh,
+     * or for one of its sets of beta (`set`).
+     */
+    fun kind(mesh: String?, set: String?, gym: Boolean, holds: Boolean = false): Kind = when {
+        mesh == null && holds -> Kind.GYM_HOLDS
         mesh == null && gym -> Kind.GYM_NEW
         mesh == null -> Kind.OUTDOOR_NEW
         set != null -> Kind.CLOSEUPS
@@ -65,7 +70,28 @@ object CaptureGuide {
         "The words at the top say where to stand. Walk along the wall, not round it: each hold of the climb's colour " +
         "is found in the photos, then asked for close up. Other climbs' holds of the same colour nearby are found too: " +
         "Not part of it, then tap the hold, leaves one out. Add a hold, then tap it, adds one that was missed. " +
-        "Colour: narrower or wider changes how alike a hold's colour must be."
+        "Colour: narrower or wider changes how alike a hold's colour must be.\n" +
+        "New holds only: (where the gym has a library) leaves the holds it already knows all round, and asks for the " +
+        "rest, ringed in magenta, from every side."
+
+    private val HOLDS_TAP = "1. Tap a hold" to
+        "There's no turn on the spot: a hold's model is the same whichever way it's bolted on, so which way is down " +
+        "doesn't matter here. Point the phone at the holds and tap right on one. The holds may be on a wall, or laid " +
+        "out on a floor or a table, a hand's width apart at least."
+
+    private val HOLDS_PHOTOS = "2. Photograph each hold from every side" to
+        "Each hold found is ringed and asked for close up: straight on, then from its left, its right, above and below, " +
+        "as the words and arrows at the top say. That's what lets the server model all of it. A hold too high to reach " +
+        "is asked for only from below.\n" +
+        "With the phone's hold-finding model, every hold in the photos is found, whatever its colour; without it, tap " +
+        "each hold (Add a hold). Holds found by themselves are grey until you keep them (Check them). Not a hold, then " +
+        "a ring, leaves one out.\n" +
+        "New holds only: leaves the holds the gym's library already knows all round, and rings the rest in magenta. The " +
+        "phone only goes by colour and size, so it leans towards calling a hold new."
+
+    private val HOLDS_FINISH = "3. Finish and upload" to
+        "Finish keeps the photos on the phone, to upload then or later. Once meshed on the server, each hold joins the " +
+        "gym's library: the gym is the one within a quarter of a mile of where you are, or a new one."
 
     private val SCENERY = "Scenery (if you like)" to
         "Scenery has you walk round the rock filming its surroundings. Back to the rock returns to the photos."
@@ -81,6 +107,7 @@ object CaptureGuide {
         Kind.OUTDOOR_ADD -> listOf(TURN, LINE_UP, PHOTOS, SCENERY, FINISH)
         Kind.CLOSEUPS -> listOf(TURN, LINE_UP, CLOSE, FINISH)
         Kind.GYM_NEW -> listOf(TURN, HOLD, GYM_PHOTOS, FINISH)
+        Kind.GYM_HOLDS -> listOf(HOLDS_TAP, HOLDS_PHOTOS, HOLDS_FINISH)
     }
 
     /** A dialog's title for a kind of capture. */

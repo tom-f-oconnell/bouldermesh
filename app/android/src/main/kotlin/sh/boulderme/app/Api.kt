@@ -67,6 +67,16 @@ class Api(internal val store: Store) {
         return json.decodeFromString(sh.boulderme.core.AccountProjects.serializer(), read(c).decodeToString()).projects
     }
 
+    /**
+     * The gym a place is in, if the server knows of one there, with its hold library as the server sends it
+     * (HoldLibrary.parse() reads it); null if there's no gym there yet.
+     */
+    fun gymLibrary(lat: Double, lng: Double): Pair<sh.boulderme.core.NearGym, String>? {
+        val near = sh.boulderme.core.HoldLibrary.near(read(open("/api/gyms/near?lat=$lat&lng=$lng").apply { connectTimeout = 8_000; readTimeout = 20_000 }).decodeToString()) ?: return null
+        val path = near.library ?: return null
+        return near to read(open(path).apply { connectTimeout = 8_000; readTimeout = 30_000 }).decodeToString()
+    }
+
     /** Every file the site's viewer fetches to show a mesh, to keep for showing it with no signal (OfflineStore). */
     fun offline(mesh: String): sh.boulderme.core.OfflineBundle = json.decodeFromString(read(open("/api/capture/offline/$mesh")).decodeToString())
 

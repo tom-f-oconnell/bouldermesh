@@ -32,7 +32,10 @@ import sh.boulderme.core.Locator
 import sh.boulderme.core.PhoneLocate
 import sh.boulderme.core.Axes
 import sh.boulderme.core.Blobs
+import sh.boulderme.core.HoldLibrary
 import sh.boulderme.core.HoldModel
+import sh.boulderme.core.KeptLibraries
+import sh.boulderme.core.KeptLibrary
 import sh.boulderme.core.Picture
 import sh.boulderme.core.CameraPose
 import sh.boulderme.core.CaptureFlow
@@ -73,6 +76,7 @@ class ArController(
     reopen: String? = null,         // the id of a capture finished earlier, to carry on (Reopen)
     private val locators: List<Pair<String, Locator>> = emptyList(),   // what places frames against the mesh, by name ("phone", "server")
     gym: Boolean = false,           // a gym climb: its holds found by their colour (CaptureFlow's gym)
+    holds: Boolean = false,         // holds for the gym's library: every colour, from every side, with no turn on the spot (CaptureFlow's holds)
     locateTest: Boolean = false,    // the owner's test of lining up by itself: no turn on the spot, no taps asked for
     private val onUi: (CaptureUi) -> Unit,
 ) : GLSurfaceView.Renderer {
@@ -82,7 +86,7 @@ class ArController(
     private val guide = guide.takeIf { plan != null }
     private val core = CaptureSession(plan, this.guide, id, BuildInfo.APP, "${Build.MANUFACTURER} ${Build.MODEL}", System.currentTimeMillis() / 1000.0)
     private val flow = CaptureFlow(core.apply { licence = LICENCE; credit = store.credit.ifBlank { null }; steadiness = Steadiness.of(store.steadiness) }, set, store.anonFirst, store.levelLimit, store.levelTilts, gym = gym && plan == null,
-        panorama = !(gym && plan == null) || store.gymPanorama, sceneryOn = !(gym && plan == null) || store.gymScenery)
+        panorama = !(gym && plan == null) || store.gymPanorama, sceneryOn = !(gym && plan == null) || store.gymScenery, holds = holds && plan == null)
         .apply { onSettings = { limit, tilts -> store.levelLimit = limit; store.levelTilts = tilts } }
     init {
         if (reopen != null) flow.reopen(Reopen.record(File(dir, "capture.json").readText()) ?: error("the record of $reopen can't be read"),
@@ -107,6 +111,42 @@ class ArController(
     private val gymOn = flow.isGym
     private val holdFinder: HoldFinder? = if (gymOn) { val t0 = System.nanoTime(); HoldFinder.load(activity).also { trace?.add("model_load", "ms" to ms(t0), "found" to (it != null)) } } else null      // B, where the APK has the model
     init { flow.gymModel = holdFinder != null }
+    @Volatile private var closed = false
+    init {
+        if (gymOn) {
+            flow.gymNewOnly(store.gymNewOnly, quiet = true)
+            Thread({ gymLibrary() }, "gym-library").start()
+        }
+    }
+
+    /**
+     * The gym's hold library, for telling the holds found from those new to it: asked of the server for where the phone
+     * is, once it has a fix (it waits up to a minute for one: indoors they come slowly), and kept for next time; with no
+     * signal, the one kept from a capture within the gym's reach of here, if there is one.
+     */
+    private fun gymLibrary() {
+        var fix = sensors.sample().gps
+        var waited = 0
+        while (fix == null && waited < 30 && !closed) { Thread.sleep(2000); waited++; fix = sensors.sample().gps }
+        if (fix == null || closed) return
+        val t0 = System.nanoTime()
+        val kept = KeptLibraries.parse(store.gymLibraries)
+        var how = "server"
+        val got: Pair<HoldLibrary, String>? = try {
+            Api(store).gymLibrary(fix.lat, fix.lng)?.let { (near, text) ->
+                HoldLibrary.parse(text)?.let { lib ->
+                    store.gymLibraries = KeptLibraries.write(KeptLibraries.with(kept, KeptLibrary(near.id, near.name, fix.lat, fix.lng, lib.pack, System.currentTimeMillis() / 1000.0)))
+                    lib to near.name
+                }
+            }
+        } catch (e: Exception) {      // no signal, or the server didn't answer: what's kept
+            how = "kept"
+            KeptLibraries.near(kept, fix.lat, fix.lng)?.let { HoldLibrary(it.pack) to it.name }
+        }
+        if (closed) return
+        synchronized(lock) { flow.gymLibrary(got?.first, got?.second ?: "") }
+        trace?.add("gym_library", "from" to how, "ms" to ms(t0), "holds" to got?.first?.size, "waited_s" to waited * 2)
+    }
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private val sounds = Sounds()
@@ -209,6 +249,7 @@ class ArController(
 
     /** Lets the camera go. Closing ARCore's session takes seconds, so it's done after the photos still being saved, off the main thread. */
     fun close() {
+        closed = true
         val s = session
         session = null
         worker.execute { s?.close(); sounds.release() }
@@ -242,6 +283,7 @@ class ArController(
     fun gymWider() = synchronized(lock) { flow.gymWider() }
     fun gymNarrower() = synchronized(lock) { flow.gymNarrower() }
     fun gymFinder(f: String) = synchronized(lock) { flow.gymFinder(f) }
+    fun gymNewOnly(on: Boolean) { store.gymNewOnly = on; synchronized(lock) { flow.gymNewOnly(on) } }
     fun gymToCheck() = synchronized(lock) { flow.gymToCheck() }
     fun gymCheck(keep: Collection<String>?, reject: Collection<String>?) = synchronized(lock) { flow.gymCheck(keep, reject) }
     fun toggleWide() = synchronized(lock) { flow.toggleWide() }

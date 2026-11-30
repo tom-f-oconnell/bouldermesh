@@ -143,7 +143,10 @@ import sh.boulderme.core.Locate
 import sh.boulderme.core.PhoneLocate
 import sh.boulderme.core.Axes
 import sh.boulderme.core.Blobs
+import sh.boulderme.core.HoldLibrary
 import sh.boulderme.core.HoldModel
+import sh.boulderme.core.KeptLibraries
+import sh.boulderme.core.KeptLibrary
 import sh.boulderme.core.Picture
 import sh.boulderme.core.CameraPose
 import sh.boulderme.core.CaptureFlow
@@ -212,6 +215,7 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
                         focus: sh.boulderme.core.Focus? = null,     // for BetaDrafts.FOCUS: the sets and holds chosen
                         reopen: String? = null,     // the id of a capture finished earlier, to carry on (Reopen)
                         gym: Boolean = false,       // a gym climb: its holds found by their colour (CaptureFlow's gym)
+                        holds: Boolean = false,     // holds for the gym's library: every colour, from every side, with no turn on the spot
                         private val done: (String?) -> Unit) : UIViewController(nibName = null, bundle = null) {
     private val plan = mesh?.let { app.store.plan(it) }?.let { p -> focus?.let { sh.boulderme.core.BetaDrafts.focused(p, it) } ?: p }
     private val guide: GuideMesh? = if (plan != null && mesh != null) app.store.guide(mesh) else null
@@ -222,10 +226,36 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
     private val flow = CaptureFlow(core.apply { licence = LICENCE; credit = this@CaptureController.app.store.credit.ifBlank { null }
         steadiness = Steadiness.of(this@CaptureController.app.store.steadiness) }, set, app.store.anonFirst,
         app.store.levelLimit, app.store.levelTilts, gym = gym && mesh == null,
-        panorama = !(gym && mesh == null) || app.store.gymPanorama, sceneryOn = !(gym && mesh == null) || app.store.gymScenery).apply { onSettings = { limit, tilts -> this@CaptureController.app.store.levelLimit = limit; this@CaptureController.app.store.levelTilts = tilts } }
+        panorama = !(gym && mesh == null) || app.store.gymPanorama, sceneryOn = !(gym && mesh == null) || app.store.gymScenery, holds = holds && mesh == null).apply { onSettings = { limit, tilts -> this@CaptureController.app.store.levelLimit = limit; this@CaptureController.app.store.levelTilts = tilts } }
     private val gymOn = flow.isGym
     private val holdFinder: HoldFinder? = if (gymOn) HoldFinder.load() else null      // B, where the app has the model
     init { flow.gymModel = holdFinder != null }
+    init { if (gymOn) flow.gymNewOnly(app.store.gymNewOnly, quiet = true) }
+    private var libraryTries = 0
+    private var libraryAsked = false
+
+    /**
+     * The gym's hold library, for telling the holds found from those new to it: asked of the server for where the phone
+     * is, once it has a fix (tried every two seconds for a minute: indoors they come slowly), and kept for next time;
+     * with no signal, the one kept from a capture within the gym's reach of here, if there is one.
+     */
+    private fun gymLibrary() {
+        if (!gymOn || libraryAsked) return
+        val fix = app.sensors.fix
+        if (fix == null) {
+            if (libraryTries++ < 30) NSTimer.scheduledTimerWithTimeInterval(2.0, repeats = false) { _ -> if (timer != null) gymLibrary() }
+            return
+        }
+        libraryAsked = true
+        val kept = KeptLibraries.parse(app.store.gymLibraries)
+        app.api.gymLibrary(fix.lat, fix.lng) { near, pack, failed ->
+            val lib = pack?.let { HoldLibrary.parse(it) }
+            if (near != null && lib != null) {
+                app.store.gymLibraries = KeptLibraries.write(KeptLibraries.with(kept, KeptLibrary(near.id, near.name, fix.lat, fix.lng, lib.pack, NSDate().timeIntervalSince1970)))
+                flow.gymLibrary(lib, near.name)
+            } else if (failed) KeptLibraries.near(kept, fix.lat, fix.lng)?.let { flow.gymLibrary(HoldLibrary(it.pack), it.name) }
+        }
+    }
     init {
         if (reopen != null) flow.reopen(Reopen.record(Files.readText("$dir/capture.json")) ?: error("the record of $reopen can't be read"),
             Files.readBytes("$dir/points.bin"), Files.readText("$dir/capture-log.jsonl") ?: "")
@@ -349,6 +379,7 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
                 "scene_mesh" to ARWorldTrackingConfiguration.supportsSceneReconstruction(ARSceneReconstructionMesh))
         }
         timer = NSTimer.scheduledTimerWithTimeInterval(1.0 / 12, repeats = true) { _ -> tick() }
+        gymLibrary()
     }
 
     override fun viewWillDisappear(animated: Boolean) {
@@ -817,8 +848,7 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
         }
         if (capturing) {
             bar.progress = now.done.toFloat() / now.total
-            counts.text = listOfNotNull(now.gym?.let { g -> "${g.done}/${g.holds} ${g.name} holds photographed close up · colour ${g.tolerance + 1} of ${g.tolerances} wide" +
-                    if (g.finders.size > 1) " · found by ${g.finder}" else "" },
+            counts.text = listOfNotNull(now.gym?.line(), now.gym?.libraryLine(),
                 "${now.done}/${now.total} ${if (now.guided) "parts" else "sides and spots"}", if (now.holds > 0 && now.guided) "${now.holdsDone}/${now.holds} holds" else null,
                 "${now.kept} photos", if (now.rejected > 0) "${now.rejected} not kept" else null).joinToString(" · ")
         }
@@ -831,7 +861,7 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
         arrow.hidden = !turn
         flash.hidden = !now.flash
         if (turn) arrow.transform = CGAffineTransformMakeRotation(atan2(-now.turnY, now.turnX))     // the screen's y runs down
-        val want = "${now.phase}/${now.auto}/${now.steadiness}/${now.canSkip}/${now.reach}/${now.canCard}/${now.card}/${now.askMore}/${now.scenery > 0}/${now.marking}/${now.guided}/${now.pairs > 0}/${now.kept > 0}/${now.waiting}/${now.ring}/${now.downNote.isNotEmpty()}/${now.turnAgain}/${now.level?.canLooser}/${now.level?.canStricter}/${now.gym?.copy(holds = 0, done = 0)}"
+        val want = "${now.phase}/${now.auto}/${now.steadiness}/${now.canSkip}/${now.reach}/${now.canCard}/${now.card}/${now.askMore}/${now.scenery > 0}/${now.marking}/${now.guided}/${now.pairs > 0}/${now.kept > 0}/${now.waiting}/${now.ring}/${now.downNote.isNotEmpty()}/${now.turnAgain}/${now.level?.canLooser}/${now.level?.canStricter}/${now.gym?.copy(holds = 0, done = 0, known = 0)}"
         if (want != buttonsFor) { buttonsFor = want; offer(now) }
     }
 
@@ -869,21 +899,24 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
                 buttons.addArrangedSubview(makeRow(makeButton(if (now.waiting) "Hold still…" else "Take", Look.FILLED) { flow.shutter() }, makeButton(if (now.auto) "Auto: on" else "Auto: off") { flow.setAuto(!now.auto) }, leave))
                 buttons.addArrangedSubview(makeRow(makeButton("Steady: ${now.steadiness.key}") { val to = now.steadiness.next(); flow.setSteadiness(to); app.store.steadiness = to.key }))
                 now.gym?.takeIf { it.unchecked > 0 }?.let { g ->
-                    buttons.addArrangedSubview(makeLabel("${g.unchecked} ${g.name} hold${if (g.unchecked == 1) "" else "s"} found to check (grey rings): not asked for close up until kept",
-                        WARN, size = 13.0))
+                    buttons.addArrangedSubview(makeLabel(g.uncheckedLine(), WARN, size = 13.0))
                     buttons.addArrangedSubview(makeRow(makeButton("Check them", Look.FILLED) { checkHolds() },
                         makeButton("Keep all") { flow.gymCheck(null, emptyList()) }, makeButton("Reject all") { flow.gymCheck(emptyList(), null) }))
                 }
                 now.gym?.let { g ->
-                    buttons.addArrangedSubview(makeRow(makeButton(if (g.tap == "add") "Tap a hold of it…" else "Add a ${g.name} hold") { flow.gymTap("add") },
-                        makeButton(if (g.tap == "drop") "Tap its ring…" else "Not part of it") { flow.gymTap("drop") }, makeButton("Skip this", enabled = now.canSkip) { flow.skip() }))
-                    buttons.addArrangedSubview(makeRow(*listOfNotNull(makeButton("Colour: narrower", enabled = g.tolerance > 0) { flow.gymNarrower() },
-                        makeButton("Colour: wider", enabled = g.tolerance < g.tolerances - 1) { flow.gymWider() },
-                        if (g.finders.size > 1) makeButton("Found by: ${g.finder}") { flow.gymFinder(g.finders[(g.finders.indexOf(g.finder) + 1) % g.finders.size]) } else null).toTypedArray()))
+                    buttons.addArrangedSubview(makeRow(makeButton(g.addLabel()) { flow.gymTap("add") },
+                        makeButton(g.dropLabel()) { flow.gymTap("drop") }, makeButton("Skip this", enabled = now.canSkip) { flow.skip() }))
+                    // only the holds new to the gym's library, ringed in magenta and asked for from every side
+                    val row = listOfNotNull(if (g.all || g.library >= 0) makeButton(g.newOnlyLabel()) { app.store.gymNewOnly = !g.newOnly; flow.gymNewOnly(!g.newOnly) } else null,
+                        if (g.colourMatters) makeButton("Colour: narrower", enabled = g.tolerance > 0) { flow.gymNarrower() } else null,
+                        if (g.colourMatters) makeButton("Colour: wider", enabled = g.tolerance < g.tolerances - 1) { flow.gymWider() } else null,
+                        if (g.finders.size > 1) makeButton("Found by: ${g.finder}") { flow.gymFinder(g.finders[(g.finders.indexOf(g.finder) + 1) % g.finders.size]) } else null)
+                    if (row.isNotEmpty()) buttons.addArrangedSubview(makeRow(*row.toTypedArray()))
                 }
                 buttons.addArrangedSubview(if (now.guided) makeRow(makeButton("Skip this", enabled = now.canSkip) { flow.skip() }, makeButton("Doing: ${now.reach}") { flow.toggleWide() },
                         *(if (now.canCard || now.card) arrayOf(makeButton(if (now.card) "No card" else "Card photo") { flow.toggleCard() }) else emptyArray()))
-                    else makeRow(makeButton(if (now.marking) "Tap the hold…" else "Mark a hold") { flow.toggleMarking() }, makeButton("Can't reach that side") { flow.blockSide() }))
+                    else makeRow(*listOfNotNull(if (now.gym?.all == true) null else makeButton(if (now.marking) "Tap the hold…" else "Mark a hold") { flow.toggleMarking() },      // holds for the library: Add a hold is that
+                        makeButton("Can't reach that side") { flow.blockSide() }).toTypedArray()))
                 val ring = makeButton(if (now.ring > 1) "Another ring (on ${now.ring})" else "Another ring") { flow.newRing() }
                 buttons.addArrangedSubview(if (!now.guided) makeRow(ring)
                     else makeRow(*listOfNotNull(makeButton(if (now.marking) "Tap the hold…" else "Mark a hold") { flow.toggleMarking() }, ring,

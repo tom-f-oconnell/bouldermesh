@@ -160,7 +160,7 @@ fun HomeScreen(a: MainActivity, go: (Screen) -> Unit) {
     }
     // how its kind of capture goes, first, unless that was said not to be shown again
     val guide: (Screen.Capture) -> Unit = { c ->
-        if (CaptureGuide.kind(c.mesh, c.set, c.gym).key in CaptureGuide.hidden(a.store.guidesHidden)) begin(c) else guiding = c
+        if (CaptureGuide.kind(c.mesh, c.set, c.gym, c.holds).key in CaptureGuide.hidden(a.store.guidesHidden)) begin(c) else guiding = c
     }
     // the first outdoor capture, while the compass hasn't been calibrated: whether to do that first
     val start: (Screen.Capture) -> Unit = { c ->
@@ -232,6 +232,9 @@ fun HomeScreen(a: MainActivity, go: (Screen) -> Unit) {
         Section("From scratch")
         OutlinedButton(onClick = { gym = false; naming = true }, modifier = Modifier.fillMaxWidth()) { Text("Outdoor capture…") }
         OutlinedButton(onClick = { gym = true; naming = true }, modifier = Modifier.fillMaxWidth()) { Text("Gym capture…") }
+        // holds for the gym's library, not a climb: nothing to name, and no turn on the spot
+        OutlinedButton(onClick = { start(Screen.Capture(null, "Gym holds, " + java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale.US).format(java.util.Date()), gym = true, holds = true)) },
+            modifier = Modifier.fillMaxWidth()) { Text("Add gym holds…") }
 
         val check = @Composable {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -290,9 +293,9 @@ fun HomeScreen(a: MainActivity, go: (Screen) -> Unit) {
     // the holds chosen in the viewer for closeups (ViewerScreen's ?choose): started as any capture is
     LaunchedEffect(Unit) { ChosenCapture.take()?.let { start(it) } }
     guiding?.let { c ->
-        GuideDialog(CaptureGuide.kind(c.mesh, c.set, c.gym), "Start", starting = true, dismiss = { guiding = null }) { hide ->
+        GuideDialog(CaptureGuide.kind(c.mesh, c.set, c.gym, c.holds), "Start", starting = true, dismiss = { guiding = null }) { hide ->
             guiding = null
-            if (hide) a.store.guidesHidden = CaptureGuide.hide(a.store.guidesHidden, CaptureGuide.kind(c.mesh, c.set, c.gym))
+            if (hide) a.store.guidesHidden = CaptureGuide.hide(a.store.guidesHidden, CaptureGuide.kind(c.mesh, c.set, c.gym, c.holds))
             begin(c)
         }
     }

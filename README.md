@@ -865,7 +865,8 @@ yet.
 
 ## Gyms
 
-A gym capture from the apps (*Gym capture…*, a climb by its holds' colour; or *Add gym holds…*) is put in the gym it
+A gym capture from the apps (*Gym capture…*, a climb by its holds' colour; or *Add gym holds…*, holds of any colour
+photographed from every side, with no turn on the spot: [app/README.md](app/README.md)) is put in the gym it
 was taken in: the nearest within a quarter of a mile, else a new one there (the admin page's radius; `/gyms` lists
 them, and an editor renames one on its page). Once its mesh is made, its wall is split into flat panels and what
 stands out from them is its holds (`backend/gymwall.py`, `holdlib.py`). Each hold is looked up in the gym's library

@@ -15,7 +15,7 @@ phone yet**: see [What's been checked](#whats-been-checked).
    place (the old one stays while a capture still to be sent was taken to add to it).
 2. **Before a capture**, *Calibrate* the compass: half a minute of turning the phone every which way, away from metal.
    The first outdoor capture asks whether to, while it hasn't been. Each capture starts with how its kind goes (outdoor,
-   adding to a mesh, hold closeups, gym), until *Don't show again* for that kind; *Settings* shows each, and *Show tips
+   adding to a mesh, hold closeups, gym, gym holds), until *Don't show again* for that kind; *Settings* shows each, and *Show tips
    again* brings them, and the compass question, back.
 3. **At the rock**, press *Capture* on its mesh. It first asks for **one slow turn all the way round on the spot**, with
    the phone held as for a photo, steadily and at the same angle to you all the way round (it needn't be upright): that's how
@@ -79,6 +79,21 @@ and holds two climbs share, aren't told apart either way. Holds found (not tappe
 not asked for close up until checked. *Check them* lists each with where it came from (colour or model, in how many
 photos) and a piece of the photo it's clearest in, ringed, to keep or reject; *Keep all* and *Reject all* do so at once.
 Any still unchecked at the end are asked about on *Check its holds* before uploading, and Upload stays off until then.
+
+Holds for a gym's library: *Add gym holds…*, then tap a hold. There's no turn on the spot, no compass and no scenery:
+a hold's model is the same however it's bolted on, so only the hold matters. Each hold found is asked for close up
+from every side a phone can get to (straight on, its left, its right, above, below), which is what lets the server
+model all of it; the holds may be on a wall, or laid out on a floor or a table.
+
+- With the phone's hold-finding model, every hold in the photos is found, whatever its colour (grey rings until kept,
+  as a climb's are). Without it, each hold is tapped (*Add a hold*), and others of the colours tapped are found.
+- The server puts the capture in the gym it was taken in (the nearest within a quarter of a mile, else a new one),
+  and its holds in that gym's library, once it's meshed. The site's `/gyms` shows each gym's library.
+- *New holds only* (in either kind of gym capture, where the gym has a library): the holds the library already knows
+  all round are left, drawn faint, and the rest are ringed in magenta and asked for from every side. The phone gets
+  the library when the capture starts, by where it is (the last one got is kept for no signal). It goes by colour and
+  size alone, so it leans towards calling a hold new; the server tells holds apart by shape, and keeps any it didn't
+  know as a set of beta on the capture's mesh, *New to the gym's library*, for *Capture hold closeups…*.
 
 *Mark a hold* (with or without a mesh): tap a hold on the rock, and it's asked for close up. Once the capture is meshed,
 the holds you marked are on the mesh as a set of beta of yours, *Marked on the phone* (each a hand hold: change the

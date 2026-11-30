@@ -166,14 +166,19 @@ private fun LocateLines(l: LocateUi) {
     }, color = Color.White.copy(alpha = 0.85f), style = small)
 }
 
-/** A gym climb's colour, as a swatch, with how many of its holds have been found and photographed close up, and how widely its colour is taken. */
+/**
+ * A gym climb's colour, as a swatch, with how many of its holds have been found and photographed close up, and how widely
+ * its colour is taken (for holds of every colour, the colour new ones are ringed in); and under it the gym's library,
+ * if the phone has it.
+ */
 @Composable
 private fun GymLine(g: GymUi) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.size(14.dp).background(Color(0xFF000000 or g.rgb.toLong()), RoundedCornerShape(3.dp)))
-        Text("${g.done}/${g.holds} ${g.name} holds photographed close up · colour ${g.tolerance + 1} of ${g.tolerances} wide" +
-            if (g.finders.size > 1) " · found by ${g.finder}" else "", color = Color.White, style = MaterialTheme.typography.bodySmall)
+        // the climb's colour; or, of holds of every colour, the colour new ones are ringed in, while only those are asked for
+        if (!g.all || (g.newOnly && g.library >= 0)) Box(Modifier.size(14.dp).background(Color(0xFF000000 or g.rgb.toLong()), RoundedCornerShape(3.dp)))
+        Text(g.line(), color = Color.White, style = MaterialTheme.typography.bodySmall)
     }
+    g.libraryLine()?.let { Text(it, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodySmall) }
 }
 
 /** The camera with the mesh and what's left to photograph drawn over it, the hint, and the few buttons a capture has. */
@@ -201,7 +206,7 @@ fun CaptureScreen(a: MainActivity, what: Screen.Capture, go: (Screen) -> Unit) {
         }
         return
     }
-    val controller = remember { ArController(a, a.store, a.sensors, plan, guide, if (what.reopen != null) what.name else what.name + (what.locateOnly?.let { " (line-up test: $it only)" } ?: " (capture)"), what.set, what.reopen, locators(a, plan).filter { what.locateOnly == null || it.first == what.locateOnly }, what.gym, locateTest = what.locateOnly != null) { ui = it } }
+    val controller = remember { ArController(a, a.store, a.sensors, plan, guide, if (what.reopen != null) what.name else what.name + (what.locateOnly?.let { " (line-up test: $it only)" } ?: " (capture)"), what.set, what.reopen, locators(a, plan).filter { what.locateOnly == null || it.first == what.locateOnly }, what.gym, what.holds, locateTest = what.locateOnly != null) { ui = it } }
     val view = remember {
         GLSurfaceView(a).apply {
             preserveEGLContextOnPause = true
@@ -250,8 +255,7 @@ fun CaptureScreen(a: MainActivity, what: Screen.Capture, go: (Screen) -> Unit) {
                 }
                 ui.gym?.let { g -> if (ui.phase == Phase.CAPTURE) GymLine(g) }
                 ui.gym?.takeIf { it.unchecked > 0 && ui.phase == Phase.CAPTURE }?.let { g ->
-                    Text("${g.unchecked} ${g.name} hold${if (g.unchecked == 1) "" else "s"} found to check (grey rings): not asked for close up until kept",
-                        color = WARN, style = MaterialTheme.typography.bodySmall)
+                    Text(g.uncheckedLine(), color = WARN, style = MaterialTheme.typography.bodySmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Button(onClick = { checking = controller.gymToCheck() }) { Text("Check them") }
                         FilledTonalButton(onClick = { controller.gymCheck(null, emptyList()) }) { Text("Keep all") }
@@ -311,15 +315,19 @@ fun CaptureScreen(a: MainActivity, what: Screen.Capture, go: (Screen) -> Unit) {
                             if (ui.canCard || ui.card) FilledTonalButton(onClick = { controller.toggleCard() }) { Text(if (ui.card) "No card" else "Card photo") }
                         }
                         ui.gym?.let { g ->
-                            FilledTonalButton(onClick = { controller.gymTap("add") }) { Text(if (g.tap == "add") "Tap a hold of it…" else "Add a ${g.name} hold") }
-                            FilledTonalButton(onClick = { controller.gymTap("drop") }) { Text(if (g.tap == "drop") "Tap its ring…" else "Not part of it") }
+                            FilledTonalButton(onClick = { controller.gymTap("add") }) { Text(g.addLabel()) }
+                            FilledTonalButton(onClick = { controller.gymTap("drop") }) { Text(g.dropLabel()) }
                             if (ui.canSkip && plan == null) FilledTonalButton(onClick = { controller.skip() }) { Text("Skip this") }
-                            FilledTonalButton(onClick = { controller.gymNarrower() }, enabled = g.tolerance > 0) { Text("Colour: narrower") }
-                            FilledTonalButton(onClick = { controller.gymWider() }, enabled = g.tolerance < g.tolerances - 1) { Text("Colour: wider") }
+                            // only the holds new to the gym's library, ringed in magenta and asked for from every side
+                            if (g.all || g.library >= 0) FilledTonalButton(onClick = { controller.gymNewOnly(!g.newOnly) }) { Text(g.newOnlyLabel()) }
+                            if (g.colourMatters) {
+                                FilledTonalButton(onClick = { controller.gymNarrower() }, enabled = g.tolerance > 0) { Text("Colour: narrower") }
+                                FilledTonalButton(onClick = { controller.gymWider() }, enabled = g.tolerance < g.tolerances - 1) { Text("Colour: wider") }
+                            }
                             if (g.finders.size > 1) FilledTonalButton(onClick = { controller.gymFinder(g.finders[(g.finders.indexOf(g.finder) + 1) % g.finders.size]) }) {
                                 Text("Found by: ${g.finder}") }
                         }
-                        FilledTonalButton(onClick = { controller.toggleMarking() }) { Text(if (ui.marking) "Tap the hold…" else "Mark a hold") }
+                        if (ui.gym?.all != true) FilledTonalButton(onClick = { controller.toggleMarking() }) { Text(if (ui.marking) "Tap the hold…" else "Mark a hold") }      // holds for the library: Add a hold is that
                         if (plan == null || ui.ring > 0) FilledTonalButton(onClick = { controller.blockSide() }) { Text("Can't reach that side") }
                         FilledTonalButton(onClick = { controller.newRing() }) { Text(if (ui.ring > 1) "Another ring (on ${ui.ring})" else "Another ring") }
                         if (controller.sceneryOn) FilledTonalButton(onClick = { controller.startScenery() }) { Text(if (ui.scenery > 0) "Scenery (${ui.scenery})" else "Scenery") }

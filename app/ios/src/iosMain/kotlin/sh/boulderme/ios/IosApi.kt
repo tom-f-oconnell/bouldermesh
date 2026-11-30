@@ -84,6 +84,19 @@ class IosApi(private val store: IosStore) {
             done(bytes?.decodeToString(), why)
         }
 
+    /**
+     * The gym a place is in, with its hold library as the server sends it (HoldLibrary.parse() reads it): neither, if
+     * the server knows of no gym there; `failed` if it couldn't be asked (no signal).
+     */
+    fun gymLibrary(lat: Double, lng: Double, done: (near: sh.boulderme.core.NearGym?, pack: String?, failed: Boolean) -> Unit) =
+        fetch("/api/gyms/near?lat=$lat&lng=$lng", timeout = 20.0) { bytes, _, _ ->
+            val near = bytes?.let { sh.boulderme.core.HoldLibrary.near(it.decodeToString()) }
+            val path = near?.library
+            if (bytes == null) done(null, null, true)
+            else if (near == null || path == null) done(null, null, false)
+            else fetch(path, timeout = 30.0) { pack, _, _ -> if (pack == null) done(null, null, true) else done(near, pack.decodeToString(), false) }
+        }
+
     /** The current meshes made from photos, which a capture can add to. */
     fun meshes(done: (List<MeshRow>?, String?) -> Unit) = call("/api/capture/meshes") { bytes, why ->
         val rows = bytes?.let { runCatching { json.decodeFromString(ListSerializer(MeshRow.serializer()), it.decodeToString()) }.getOrNull() }

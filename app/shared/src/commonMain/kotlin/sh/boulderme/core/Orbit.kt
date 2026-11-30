@@ -31,7 +31,42 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
         var skipped = false
         var needGsdM = SPOT_GSD_M
         var rM = 0.08
-        fun done() = skipped || (dirs.size >= SPOT_VIEWS && (bestGsdM ?: 1.0) <= needGsdM)
+        /**
+         * The sides it's wanted from close up, for a model of it all round (Coverage.SIDE_*: straight on, and its left,
+         * right, above and below, SIDES_DEG round, where a phone can get to); empty: any SPOT_VIEWS directions will do.
+         */
+        var sides: Set<Int> = emptySet()
+        /** Which way it faces: the wall's normal at it, if known; else the way its first close photo saw it from. */
+        var front: Vec3? = null
+        /** The sides it has a close view from. */
+        val had = HashSet<Int>()
+        fun done() = skipped || if (sides.isEmpty()) dirs.size >= SPOT_VIEWS && (bestGsdM ?: 1.0) <= needGsdM else had.containsAll(sides)
+
+        /** Which side of it a view from `towards` (a unit vector, from it to the phone) is of; null while which way it faces isn't known. */
+        fun sideOf(towards: Vec3): Int? {
+            val n = front ?: return null
+            if (angleDeg(towards, n) < SIDES_DEG / 2) return Coverage.SIDE_FRONT
+            val (a, b) = axes(n)
+            val x = towards dot a; val y = towards dot b
+            return if (abs(x) >= abs(y)) (if (x > 0) Coverage.SIDE_RIGHT else Coverage.SIDE_LEFT) else (if (y > 0) Coverage.SIDE_ABOVE else Coverage.SIDE_BELOW)
+        }
+
+        /** Where a phone would be for a close view of it from one of its sides, `far` metres off. */
+        fun sideSpot(side: Int, far: Double): Vec3 {
+            val n = front ?: return p
+            val (a, b) = axes(n)
+            val round = SIDES_DEG * kotlin.math.PI / 180
+            val dir = when (side) { Coverage.SIDE_RIGHT -> a; Coverage.SIDE_LEFT -> -a; Coverage.SIDE_ABOVE -> b; Coverage.SIDE_BELOW -> -b; else -> Vec3.ZERO }
+            return p + (if (side == Coverage.SIDE_FRONT) n else n * kotlin.math.cos(round) + dir * kotlin.math.sin(round)) * far
+        }
+
+        /** Across its face (to the right of someone looking at it) and up along it; on a roof, where gravity says neither, any. */
+        private fun axes(n: Vec3): Pair<Vec3, Vec3> {
+            var a = Vec3.UP cross n
+            if (a.norm < 0.3) a = Vec3(1.0, 0.0, 0.0) cross n
+            a = a.unit()
+            return a to (n cross a)
+        }
     }
 
     val ring = Array(sectors) { Sector() }      // the first ring's photos, and which sides are out of reach, for every ring
@@ -91,6 +126,7 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
         val gsd = seesSpot(pose, s) ?: return false
         if (gsd > s.needGsdM * Coverage.GOOD_ENOUGH) return false
         val towards = (pose.centre - s.p).unit()
+        if (s.sides.isNotEmpty()) return s.sideOf(towards).let { it == null || (it in s.sides && it !in s.had) }
         return s.dirs.none { angleDeg(it, towards) < VIEW_DEG } || (s.bestGsdM ?: 1.0) > s.needGsdM && gsd <= s.needGsdM
     }
 
@@ -118,7 +154,13 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
             val gsd = seesSpot(pose, s) ?: continue
             if (s.bestGsdM == null || gsd < s.bestGsdM!!) s.bestGsdM = gsd
             val towards = (pose.centre - s.p).unit()
-            if (gsd <= s.needGsdM * Coverage.GOOD_ENOUGH && s.dirs.none { angleDeg(it, towards) < VIEW_DEG }) { s.dirs.add(towards); helped.add(s.id) }
+            val close = gsd <= s.needGsdM * Coverage.GOOD_ENOUGH
+            if (close && s.sides.isNotEmpty()) {
+                if (s.front == null) s.front = towards      // nothing says which way the wall faces there: as it was first seen close
+                val side = s.sideOf(towards)
+                if (side != null && s.had.add(side) && s.id !in helped) helped.add(s.id)
+            }
+            if (close && s.dirs.none { angleDeg(it, towards) < VIEW_DEG }) { s.dirs.add(towards); if (s.id !in helped) helped.add(s.id) }
         }
         last = pose
         return helped
@@ -180,6 +222,19 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
                 return Hint(Hint.Kind.CLOSER, "Move ${Coverage.metres(move)} closer to ${what(s)}", s.id, moveM = move)
             }
             val towards = (pose.centre - s.p).unit()
+            if (s.sides.isNotEmpty()) {
+                val now = s.sideOf(towards) ?: return Hint(Hint.Kind.SHOOT, "Hold still", s.id)        // its first close photo says which way it faces
+                if (now in s.sides && now !in s.had) return Hint(Hint.Kind.SHOOT, "Hold still", s.id)
+                val next = s.sides.filter { it !in s.had }.minOrNull() ?: return Hint(Hint.Kind.SHOOT, "Hold still", s.id)
+                // which way to move the phone, as the screen has it: towards where that side is seen from
+                val to = pose.rot.conj().rotate(s.sideSpot(next, dm) - pose.centre)
+                val (sx, sy) = Coverage.toScreen(to.x, to.y, uprightDeg)
+                val n = hypot(sx, sy).let { if (it > 1e-9) it else 1.0 }
+                val words = if (next == Coverage.SIDE_FRONT) "Now ${what(s)} straight on, as close" else
+                    "Now ${what(s)} from ${Coverage.SIDE_WORDS[next]}, as close: move the phone ${Coverage.metres(dm * kotlin.math.sin(SIDES_DEG * kotlin.math.PI / 180))} " +
+                        "${listOf("", "to the left", "to the right", "up", "down")[next]} and point it back at the hold"
+                return Hint(Hint.Kind.ANGLE, words, s.id, turnX = sx / n, turnY = -sy / n)
+            }
             if (s.dirs.any { angleDeg(it, towards) < VIEW_DEG })
                 return Hint(Hint.Kind.ANGLE, "Good. Step ${Coverage.metres(dm * tan(VIEW_DEG * 1.3 * kotlin.math.PI / 180))} to one side for another angle on it", s.id)
             return Hint(Hint.Kind.SHOOT, "Hold still", s.id)
@@ -221,5 +276,7 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
         const val RING_BAND_M = 0.5         // a photo this near a ring's height is of that ring
         const val RING_APART_M = 0.9        // and a new ring starts at least this far above or below the others
         const val WALL_KEEP_DEG = 80.0      // a gym's wall: the sides this far round from where it was tapped from are those to walk to
+        const val SIDES_DEG = 40.0          // a spot wanted from every side: its left, right, above and below are views this far round from
+                                            // straight on (as Plan's need for a hold in detail), and straight on is within half of it
     }
 }

@@ -107,6 +107,8 @@ g3 = server.project_gym("aaaa00000003")
 assert g3["id"] != g["id"]
 assert server.make_gym("bbbb00000003") is True
 rec3 = gyms.record(server.MESHES / "bbbb00000003")
+sent = json.loads((ROOT / "app" / "shared" / "src" / "jvmTest" / "resources" / "app" / "capture.json").read_text())      # a record as the apps write one
+assert server.gym_capture(sent) and sent["v"] == 9 and {"all", "library"} <= set(sent["gym"]) and {"lab", "lib"} <= set(sent["gym"]["holds"][0]), sent["gym"]
 assert rec3["floors"] and len(rec3["holds"]) == 1 and rec3["holds"][0]["full"] and [p["kind"] for p in rec3["panels"]] == ["floor"], rec3["panels"]
 assert beta.capture_set_name({"mode": "holds"}) == beta.HOLDS_SET_NAME and beta.capture_set_name({"gym": {"name": "yellow"}}) == "Yellow climb (gym)"
 
@@ -158,7 +160,9 @@ assert {x["id"] for x in listed} == {g["id"], g3["id"]} and next(x for x in list
 near = get(f"/api/gyms/near?lat={north(300)[0]}&lng={HERE[1]}")
 assert near["gym"]["id"] == g["id"] and near["radius_m"] == 402.0 and near["gym"]["library"] == f"/api/gyms/{g['id']}/library" and 200 < near["gym"]["m"] < 300
 assert get(f"/api/gyms/near?lat={north(1200)[0]}&lng={HERE[1]}")["gym"] is None
+assert {"id", "name", "m", "holds", "full", "library"} <= set(near["gym"]), "what the apps' NearGym reads (app/shared HoldLibrary.kt)"
 pack = get(near["gym"]["library"])
+assert {"v", "gym", "name", "holds"} <= set(pack) and set(pack["holds"][0]) == {"id", "kind", "r_m", "h_m", "full", "labs"}, "and their LibraryPack"
 assert pack["gym"] == g["id"] and len(pack["holds"]) == 6 and all(h["labs"] and h["r_m"] > 0 for h in pack["holds"]) and sum(h["full"] for h in pack["holds"]) == 5
 body, headers = get(view["library"][0]["glb"], raw=True)
 assert body[:4] == b"glTF" and "max-age=31536000" in headers["Cache-Control"] and headers["Content-Type"] == "model/gltf-binary", headers

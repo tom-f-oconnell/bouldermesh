@@ -306,7 +306,16 @@ class Gym {
      * A hold of the climb: where, how far round, in how many photos it was found, and its id as a spot of the capture;
      * `picked` if tapped, `ok` if tapped or kept when it was checked (keep()): only those are asked for close up.
      */
-    class Hold(val id: String, var p: Vec3, var rM: Double, var photos: Int, var picked: Boolean = false, var ok: Boolean = false)
+    class Hold(val id: String, var p: Vec3, var rM: Double, var photos: Int, var picked: Boolean = false, var ok: Boolean = false) {
+        /** Its colour (CIELAB: the patches it was found by, averaged), if any patch found it. */
+        var lab: Triple<Double, Double, Double>? = null
+        /** The hold of the gym's library it could be (HoldLibrary.known()): its id; null if it looks new, or there's no library. */
+        var known: String? = null
+        /** Which way the wall faces at it (wallNormal()), if the points the phone tracks say. */
+        var normal: Vec3? = null
+        /** What to draw it in: its own colour, made bright enough to see over a picture. */
+        val rgb: Int? get() = lab?.let { (l, a, b) -> Picture.labToRgb(l.coerceIn(35.0, 85.0), a, b) }
+    }
     private class Pick(val p: Vec3, val blob: Blob, val spell: Int)
 
     val photos = ArrayList<Photo>()
@@ -314,6 +323,22 @@ class Gym {
         private set
     /** Which finder's patches count: "colour" (A) or "model" (B). */
     var finder = FINDER_COLOUR
+    /**
+     * Every hold counts, whatever its colour: a capture to add holds to the gym's library, not of one climb. With the
+     * model's patches (B), every patch it finds is a hold; with the colour finder's, those of the colours tapped (each
+     * tap adds its hold's colour: the finder alone can't tell a hold from a painted panel).
+     */
+    var all = false
+    /** The gym's library, if the phone has it: each hold found is looked up in it (Hold.known). */
+    var library: HoldLibrary? = null
+        set(v) { field = v; refresh() }
+    /**
+     * Only holds new to the library are asked for close up, from every side; those it knows are left (drawn faint). With
+     * no library, nothing is known, so every hold is asked for as it would be anyway.
+     */
+    var newOnly = false
+    private var cloud: List<Vec3> = emptyList()         // the points the phone tracked, as of the last photo,
+    private var cloudNew = false                        // and whether the holds' walls have been read from them yet
     private val picks = ArrayList<Pick>()
     private val dropped = ArrayList<Pair<Vec3, Int>>()      // holds said not to be part of it, each with its spell
     private val kept = ArrayList<Pair<Vec3, Int>>()         // and those said to be, as found then
@@ -337,7 +362,7 @@ class Gym {
     fun pick(picture: Picture, pose: CameraPose, u: Double, v: Double, world: Vec3?, spell: Int, add: Boolean): Blob? {
         val blob = blobAt(Blobs.find(picture), picture, u, v) ?: return null
         val c = colour
-        if (add && c != null) c.add(blob) else { colour = HoldColour(blob); picks.clear() }
+        if ((add || all) && c != null) c.add(blob) else { colour = HoldColour(blob); picks.clear() }
         if (world != null) picks.add(Pick(world, blob, spell))
         if (floorY == null) floorY = pose.centre.y - EYE_M
         this.spell = spell
@@ -384,6 +409,8 @@ class Gym {
     /** Where a hold came from, in words. */
     fun how(h: Hold): String = when {
         h.picked -> "Tapped by you"
+        all && finder == FINDER_MODEL -> "Found by the hold-finding model, in ${h.photos} photos"
+        all -> "Found by its colour (as a hold you tapped), in ${h.photos} photos"
         finder == FINDER_MODEL -> "Found by the hold-finding model, then its colour (${colour?.name}, as the hold you tapped), in ${h.photos} photos"
         else -> "Found by its colour (${colour?.name}, as the hold you tapped), in ${h.photos} photos"
     }
@@ -409,6 +436,7 @@ class Gym {
     fun addPhoto(name: String, pose: CameraPose, spell: Int, colour: List<Blob>, model: List<Blob>?, cloud: Collection<Vec3>) {
         val grid = DepthGrid(pose, cloud)
         photos.add(Photo(name, pose, spell, colour, model, colour.map { grid.lift(it) }, model?.map { b -> grid.lift(b) }))
+        this.cloud = cloud.toList(); cloudNew = true
         this.spell = spell
         heights.add(pose.centre.y)
         floorY = heights.sorted()[heights.size / 2] - EYE_M
@@ -416,8 +444,8 @@ class Gym {
     }
 
     /** A patch of the colour in a photo: the ray from the camera through its middle, the photo, and its size in pixels. */
-    private class Ray(val o: Vec3, val d: Vec3, val photo: Int, val fx: Double, val rPx: Double)
-    private class Group(val p: Vec3, val photos: Int, val rM: Double, val picked: Boolean)
+    private class Ray(val o: Vec3, val d: Vec3, val photo: Int, val fx: Double, val rPx: Double, val blob: Blob)
+    private class Group(val p: Vec3, val photos: Int, val rM: Double, val picked: Boolean, val lab: Triple<Double, Double, Double>? = null)
 
     /**
      * The photos' patches of the climb's colour, as places in the world, grouped into holds: those of the spell now.
@@ -427,16 +455,18 @@ class Gym {
      * few times over, closing in. A hold needs three photos' rays, or two that agree with the tracked points.
      */
     fun refresh() {
-        val c = colour ?: run { holds.clear(); return }
+        val c = colour
+        if (c == null && !all) { holds.clear(); return }
         val rays = ArrayList<Ray>()
         val seeds = ArrayList<Pair<Vec3, Boolean>>()        // guesses, and whether from tracked points (else rays meeting)
         val bare = ArrayList<Ray>()
         for ((k, ph) in photos.withIndex()) {
             if (ph.spell != spell) continue
-            val (blobs, at) = if (finder == FINDER_MODEL && ph.model != null) ph.model to ph.modelAt!! else ph.colour to ph.colourAt
+            val byModel = finder == FINDER_MODEL && ph.model != null
+            val (blobs, at) = if (byModel) ph.model!! to ph.modelAt!! else ph.colour to ph.colourAt
             for ((i, b) in blobs.withIndex()) {
-                if (!c.matches(b)) continue
-                val r = Ray(ph.pose.centre, rayOf(ph.pose, b.u, b.v), k, ph.pose.lens.fx, b.radiusPx)
+                if (!(all && byModel) && c?.matches(b) != true) continue
+                val r = Ray(ph.pose.centre, rayOf(ph.pose, b.u, b.v), k, ph.pose.lens.fx, b.radiusPx, b)
                 rays.add(r)
                 val p = at[i]
                 if (p != null) seeds.add(p to true) else if (bare.size < RAYS_MOST) bare.add(r)
@@ -446,11 +476,11 @@ class Gym {
             if (bare[i].photo == bare[j].photo || angleDeg(bare[i].d, bare[j].d) < MEET_DEG) continue
             meet(bare[i].o, bare[i].d, bare[j].o, bare[j].d)?.let { seeds.add(it to false) }
         }
-        val picked = picks.filter { it.spell == spell }.map { it.p }
         val groups = ArrayList<Group>()
         fun taken(p: Vec3) = groups.any { it.p.distance(p) < max(JOIN_M, it.rM) }
-        for (p in picked) refine(p, rays)?.let { g -> groups.add(Group(if (g.p.distance(p) < JOIN_MOST_M) g.p else p, g.photos, g.rM, true)) }
-            ?: groups.add(Group(p, 0, 0.05, true))
+        for (pk in picks.filter { it.spell == spell }) { val p = pk.p; val own = Triple(pk.blob.l, pk.blob.a, pk.blob.b)
+            refine(p, rays)?.let { g -> groups.add(Group(if (g.p.distance(p) < JOIN_MOST_M) g.p else p, g.photos, g.rM, true, g.lab ?: own)) }
+                ?: groups.add(Group(p, 0, 0.05, true, own)) }
         for ((seed, tracked) in seeds) {
             if (taken(seed)) continue
             val g = refine(seed, rays) ?: continue
@@ -461,6 +491,9 @@ class Gym {
         val found = groups.filter { g -> dropped.none { (p, s) -> s == spell && p.distance(g.p) <= max(DROP_M, g.rM) } }
         // the same ids as before for the same holds, so that what their photos so far gave them stays
         val was = ArrayList(holds)
+        val eye = photos.lastOrNull { it.spell == spell }?.pose?.centre
+        val walls = cloudNew        // which way the wall faces at each hold: read again only when there are new points to read it from
+        cloudNew = false
         holds.clear()
         for (g in found.sortedByDescending { it.photos }) {
             val old = was.minByOrNull { it.p.distance(g.p) }?.takeIf { it.p.distance(g.p) <= KEEP_ID_M }
@@ -468,6 +501,9 @@ class Gym {
             val h = old ?: Hold("g${nextId++}", g.p, g.rM, 0)
             h.p = g.p; h.rM = g.rM.coerceIn(MIN_R_M, MAX_R_M); h.photos = g.photos; h.picked = g.picked
             h.ok = g.picked || h.id in keptIds || kept.any { (p, s) -> s == spell && p.distance(g.p) <= max(DROP_M, g.rM) }
+            h.lab = g.lab ?: h.lab
+            h.known = h.lab?.let { (l, a, b) -> library?.known(l, a, b, h.rM)?.id }
+            if (eye != null && (walls || h.normal == null)) h.normal = wallNormal(cloud, h.p, eye) ?: h.normal
             holds.add(h)
         }
     }
@@ -495,7 +531,8 @@ class Gym {
             tol = max(REFINE_LAST_M, tol * 0.5)
         }
         val sizes = support.map { it.rPx / it.fx * it.o.distance(p) }.sorted()
-        return Group(p, support.size, sizes[sizes.size / 2], false)
+        val n = support.size.toDouble()
+        return Group(p, support.size, sizes[sizes.size / 2], false, Triple(support.sumOf { it.blob.l } / n, support.sumOf { it.blob.a } / n, support.sumOf { it.blob.b } / n))
     }
 
     /** The point nearest all these rays (least squares), or null if they're too nearly parallel to say. */
@@ -543,16 +580,28 @@ class Gym {
 
     /** What it's sent as, with the capture's record. */
     fun record(): RecordGym? {
-        val c = colour ?: return null
-        return RecordGym(c.name, hex(c.rgb), c.tolerance, finder,
-            c.yes.map { listOf(it.l, it.a, it.b).map { x -> kotlin.math.round(x * 10) / 10 } },
-            holds.map { RecordGymHold(it.id, it.p.toList(), it.rM, it.photos, if (it.picked) 1 else null) },
-            photos.sumOf { it.colour.size }, photos.sumOf { it.model?.size ?: 0 })
+        val c = colour
+        if (c == null && !all) return null
+        fun tenths(x: Double) = kotlin.math.round(x * 10) / 10
+        return RecordGym(c?.name ?: ANY, hex(c?.rgb ?: NEW_RGB), c?.tolerance ?: 1.0, finder,
+            c?.yes?.map { listOf(it.l, it.a, it.b).map(::tenths) } ?: emptyList(),
+            holds.map { RecordGymHold(it.id, it.p.toList(), it.rM, it.photos, if (it.picked) 1 else null, it.lab?.toList()?.map(::tenths), it.known) },
+            photos.sumOf { it.colour.size }, photos.sumOf { it.model?.size ?: 0 },
+            all = if (all) 1 else null,
+            library = library?.let { RecordLibrary(it.pack.gym, it.size, it.full, if (newOnly) 1 else null) })
+    }
+
+    /** What a hold found is called: "the yellow hold" for a climb's; its own colour's name where every colour counts. */
+    fun called(h: Hold?): String {
+        val own = h?.lab?.let { (l, a, b) -> HoldColour.nameOf(l, a, b) }
+        return "the ${(if (all) own else colour?.name ?: own) ?: ""} hold".replace("  ", " ")
     }
 
     companion object {
         const val FINDER_COLOUR = "colour"
         const val FINDER_MODEL = "model"
+        const val ANY = "any"           // what a capture of holds of every colour records as its colour's name
+        const val NEW_RGB = 0xD63CF0    // what a hold new to the gym's library is ringed in: magenta, unlike any hold or how done one is
         const val MIN_PHOTOS = 2        // a hold found in fewer photos (and not tapped) isn't one: one photo alone may be a passing patch
         const val JOIN_M = 0.06         // holds placed this near each other (or within the first's size) are one: a big hold's middle moves with the view
         const val JOIN_MOST_M = 0.2     // a tapped hold the photos put further than this from the tap stays where tapped

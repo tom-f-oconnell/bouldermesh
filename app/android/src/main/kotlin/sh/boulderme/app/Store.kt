@@ -58,6 +58,12 @@ class Store(context: Context) {
     var gymScenery: Boolean     // a gym capture offers the walk round for the scenery, as an outdoor one does
         get() = prefs.getBoolean("gym_scenery", false)
         set(v) = prefs.edit().putBoolean("gym_scenery", v).apply()
+    var gymNewOnly: Boolean     // a gym capture asks only for the holds new to the gym's library, as the capture screen was left
+        get() = prefs.getBoolean("gym_new_only", false)
+        set(v) = prefs.edit().putBoolean("gym_new_only", v).apply()
+    var gymLibraries: String    // the gyms' hold libraries got so far (core KeptLibraries), for a gym capture with no signal
+        get() = File(root, "gym-libraries.json").takeIf { it.exists() }?.readText() ?: ""
+        set(v) { File(root, "gym-libraries.json.part").let { it.writeText(v); it.renameTo(File(root, "gym-libraries.json")) } }
     var topHalf: Boolean    // the account's role (HALF_ROLE) has the app drawn in the screen's top half only
         get() = prefs.getBoolean("top_half", false)
         set(v) { prefs.edit().putBoolean("top_half", v).apply(); onTopHalf?.invoke(v) }

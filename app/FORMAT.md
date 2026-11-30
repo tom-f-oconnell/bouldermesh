@@ -125,10 +125,14 @@ last before) and `k_src: "derived"` (its lens was worked out from the tracking c
 
 **The record** (`capture.json`, kept whole in the project):
 
-    v, id, app, device, started, ended     v is 8 (1: no plan, level or down_agree_deg; one `ar.s` whatever happened; 2: no detail, licence or credit; 4: no marked; 5: `level`, not `levels`)
+    v, id, app, device, started, ended     v is 9 (1: no plan, level or down_agree_deg; one `ar.s` whatever happened; 2: no detail, licence or credit; 4: no marked; 5: `level`, not `levels`;
+                                           8: no mode "holds", gym.all, gym.library, nor a gym hold's lab and lib)
     plan                  {key, made, guide}: the plan the capture went by, and its guide's sha1
     mesh, climbs          the mesh it adds to (none: a rock with no mesh), and the climbs it was kept to, if any
-    mode                  "plan" or "orbit"
+    mode                  "plan" (guided by a mesh), "orbit" (a rock or a gym climb with none) or "holds" (v 9: holds for a
+                          gym's library, each photographed from every side: no turn on the spot, so `levels` is empty
+                          and every photo's down_src is "ar"; they may lie on a floor. The server names its set of
+                          holds "Holds added to the gym's library")
     fit                   {scale, rot, shift, tilt_deg, taps, matched, rms_m}: the mesh-to-world fit used; tilt_deg is how
                           far off level the mesh turned out to be, and scale its metres a unit
     place                 {lat, lng, alt, acc_m, n, seconds}: its GPS fixes averaged, the phone moving about the rock
@@ -166,7 +170,11 @@ last before) and `k_src: "derived"` (its lens was worked out from the tracking c
                           drawn in ("#rrggbb"), how widely it was taken (1 as first set), whether the colour finder's patches
                           or a hold-finding model's counted, the CIELAB colour of each hold tapped as being of it, the holds
                           found (in the tracking's world, as marked's; picked if tapped; photos: how many found it), and
-                          how many patches each finder found in all its photos
+                          how many patches each finder found in all its photos. v 9: all: 1 for holds of every colour
+                          (mode "holds"; name is then "any", unless holds were tapped); library: {gym, holds, full,
+                          new_only}, the gym's library as the phone had it (how many holds, how many known all round,
+                          and 1 if only holds new to it were asked for); and each hold's lab (its colour, CIELAB) and
+                          lib (the library's hold the phone took it for, by colour and size: a guess the server doesn't use)
     checked               [id] (v 8): holds of marked the app found by itself (a gym climb's, not tapped), each looked over
                           and kept by the uploader on the phone, while capturing or before sending. Those left out are gone from marked and
                           gym's holds; a capture with found holds not in checked isn't sent

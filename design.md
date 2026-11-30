@@ -3088,6 +3088,32 @@ climb's of the same colour, kept out by place), or take the colour wider or narr
   CPU (ONNX Runtime's dynamic quantization: 200-280 ms against 115-165 ms at 640 x 360); a calibrated static
   quantization might run faster on a phone, untried. To be timed on a phone from its capture log.
 
+**Holds for a gym's library (`Flow`'s `holds`, `HoldLibrary.kt`).** *Add gym holds…* is a gym capture with everything
+taken out that a hold's model doesn't need. What the server makes of it is under
+[Gyms](#gyms-walls-and-hold-libraries-backendgymspy-gymwallpy-holdlibpy).
+
+- *No turn on the spot.* The turn finds which way is down to a fraction of a degree, for how steep a mesh's walls
+  are. A hold is bolted on at any turn, and its model is measured from the wall it's on, so down says nothing of it.
+  No compass, panorama or scenery either. The photos' fixes are still kept: they say which gym.
+- *Every colour.* With the hold-finding model (B), each patch it finds is a hold, whatever its colour; a hold's own
+  colour is the mean of its patches'. Without it, only holds of the colours tapped are found: the colour finder alone
+  can't tell a hold from a painted panel.
+- *Every side, with no mesh.* A spot of a capture with no mesh used to want any four directions 15° apart. A hold for
+  the library wants what a set's hold wants with a mesh (`Coverage`'s sides): straight on within 20°, and its left,
+  right, above and below 40° round, each close enough (half a millimetre a pixel). Which way it faces is the wall's
+  normal there, from a plane fitted to the points the phone tracks within 45 cm (`wallNormal()`: refused where they
+  aren't flat, as at a corner); failing that, the way its first close photo saw it. A side a phone can't get to (under
+  the floor, above reach) isn't asked for, and a hold out of reach is asked for from below, as any gym hold is.
+- *The library on the phone.* The capture asks the server which gym the phone is in and gets its library: each
+  hold's size, colours and whether it's known all round. A found hold counts as known if the library has one of its
+  colour (hue within 18°) within 1.7 times its size, known all round. That's all a phone can say from a patch of
+  colour a few metres off, and it's wrong often: many holds share a colour and a size. So it only decides what's asked
+  for (*New holds only*), it leans towards new, and the server's verdict, by shape, is the one that counts: a hold the
+  server didn't know goes into the mesh's *New to the gym's library* set for a capture of closeups.
+
+None of it has run on a phone: the flow, the sides and the library are tested on the JVM against a made-up wall
+(`GymTest`, `HoldLibraryTest`), and both apps compile.
+
 **Not yet.** Neither app has run on a phone. Sharpness thresholds are guesses. There's no choosing which climbs to
 capture for (the core has it: `Scope.climbs`), no QR scan for pairing, and uploads are over the site's ordinary
 routes, so a capture of a few hundred photos wants Wi-Fi.

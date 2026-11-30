@@ -107,7 +107,7 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
     private var kept = 0
     private var earlier: CaptureRecord? = null      // the capture as it was finished, if this carries it on (restore())
 
-    val mode: String get() = if (plan != null) "plan" else "orbit"
+    val mode: String get() = if (plan != null) "plan" else if (gym?.all == true) "holds" else "orbit"
     val shotCount: Int get() = kept
     val currentTarget: String? get() = current
 
@@ -180,12 +180,24 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
     fun syncGym() {
         val g = gym ?: return; val orb = orbit ?: return
         val fx = lastPose?.lens?.fx ?: shots.lastOrNull { it.kept }?.blob?.k?.fx ?: DEFAULT_FX
-        val ids = g.holds.filter { it.ok }.map { it.id }.toSet()
+        // found but not checked yet: not asked for until kept; nor, with only new holds wanted, one the gym's library knows
+        fun asked(h: Gym.Hold) = h.ok && !(g.newOnly && h.known != null)
+        val ids = g.holds.filter(::asked).map { it.id }.toSet()
         for (s in orb.spots.filter { it.gym && it.id !in ids }) orb.removeSpot(s.id)
+        val floor = g.floorY
         for (h in g.holds) {
-            if (!h.ok) continue         // found but not checked yet: not asked for until kept
+            if (!asked(h)) continue
             val s = orb.spot(h.id) ?: orb.addSpot(h.p, h.id, gym = true)
             s.p = h.p; s.rM = h.rM; s.needGsdM = g.bestGsdM(h.p, fx)
+            if (s.had.isEmpty()) h.normal?.let { s.front = it }      // once a side is had, which way it faces stays as those were told by
+            // a hold for the library (every hold of a capture to add holds; one new to it, where only those are wanted)
+            // is wanted from every side a phone can get to: not from under the floor, nor from higher than it can be
+            // held. One with no such side (out of reach) is asked for as any hold is: from below, as finely as can be
+            val detail = (g.all || (g.newOnly && g.library != null)) && !g.high(h.p)
+            s.sides = if (!detail) emptySet() else (Coverage.SIDE_FRONT..Coverage.SIDE_BELOW).filter { side ->
+                val y = s.sideSpot(side, Gym.STANDOFF_M).y
+                floor == null || s.front == null || (y >= floor + SIDE_LOW_M && y <= floor + Gym.REACH_M)
+            }.toSet()
         }
     }
 
@@ -335,7 +347,7 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
             val useful = orb.useful(f.pose)
             val doomed = lightRefused(f.pose)
             val g = gym
-            val raw = orb.hint(f.pose, f.uprightDeg, { s -> if (s.gym && g?.colour != null) "the ${g.colour!!.name} hold" else "the spot you marked" }, { s -> s.gym && g?.high(s.p) == true })
+            val raw = orb.hint(f.pose, f.uprightDeg, { s -> if (s.gym && g != null) g.called(g.holds.firstOrNull { it.id == s.id }) else "the spot you marked" }, { s -> s.gym && g?.high(s.p) == true })
             current = raw.targetId?.takeIf { orb.spot(it) != null }
             val hint = shootHint(raw, useful, steady, doomed)
             return FrameOut(hint, auto && steady && useful && !doomed && f.t - lastShotT >= MIN_GAP_S, orb.progress(), blur, steadyS = steadyS, steady = steady,
@@ -514,13 +526,19 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
             val mine = if (cov.detail(s)) (s.target.detailM ?: radius) else radius      // a hold wanted in detail: the part of the rock that's wanted
             out.add(Marker(s.target.id, f.apply(s.target.point), mine, cov.level(s), s.target.kind, s.target.id == current, s.target.role.takeIf { s.target.isHold }))
         }
-        val rgb = gym?.colour?.rgb
+        val g = gym
+        // a gym hold's ring: the climb's colour; its own, where every colour counts; and where only holds new to the
+        // gym's library are wanted, the one colour that says so
+        fun ring(h: Gym.Hold?): Int? = if (g == null) null else if (g.all) h?.rgb ?: g.colour?.rgb else g.colour?.rgb
+        val news = g != null && g.newOnly && g.library != null
         orbit?.spots?.forEach { s ->
             out.add(Marker(s.id, s.p, if (s.gym) s.rM else 0.08, if (s.skipped) Coverage.LEVEL_SKIPPED else if (s.done()) Coverage.LEVEL_DONE else if (s.dirs.isNotEmpty()) Coverage.LEVEL_PART else Coverage.LEVEL_TODO,
-                "hold", s.id == current, rgb = if (s.gym) rgb else null))
+                "hold", s.id == current, rgb = if (!s.gym) null else if (news) Gym.NEW_RGB else ring(g?.holds?.firstOrNull { it.id == s.id })))
         }
         // a gym climb's holds found but not checked yet: grey, as what doesn't count yet
-        gym?.unchecked?.forEach { h -> out.add(Marker(h.id, h.p, h.rM, Coverage.LEVEL_OUT, "hold", false, rgb = rgb)) }
+        g?.unchecked?.forEach { h -> out.add(Marker(h.id, h.p, h.rM, Coverage.LEVEL_OUT, "hold", false, rgb = ring(h))) }
+        // and those the library knows, left alone: faint too, in their own colour
+        if (news) g!!.holds.filter { it.ok && it.known != null }.forEach { h -> out.add(Marker(h.id, h.p, h.rM, Coverage.LEVEL_OUT, "hold", false, rgb = ring(h))) }
         return out
     }
 
@@ -558,6 +576,7 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
 
     companion object {
         const val DEFAULT_FX = 1500.0   // a phone's tracking frames' focal length, pixels, until one says
+        const val SIDE_LOW_M = 0.1      // a hold's side is one a phone can get to if it's seen from at least this far above the floor
         const val MARK_NEAR_M = 0.3     // a hold marked on the phone faces the way the mesh does within this of it
         const val MARK_REACH_M = 0.15   // as a target: this far round it (the server's captureplan.HOLD_RADIUS_M)
         const val MARK_DETAIL_M = 0.075 // and the hold itself, wanted in detail (beta.HOLD_R_M)

@@ -57,6 +57,12 @@ class IosStore {
     var gymScenery: Boolean     // a gym capture offers the walk round for the scenery, as an outdoor one does
         get() = prefs.boolForKey("gym_scenery")
         set(v) = prefs.setBool(v, forKey = "gym_scenery")
+    var gymNewOnly: Boolean     // a gym capture asks only for the holds new to the gym's library, as the capture screen was left
+        get() = prefs.boolForKey("gym_new_only")
+        set(v) = prefs.setBool(v, forKey = "gym_new_only")
+    var gymLibraries: String    // the gyms' hold libraries got so far (core KeptLibraries), for a gym capture with no signal
+        get() = Files.readText("${Files.docs}/gym-libraries.json") ?: ""
+        set(v) { Files.write("${Files.docs}/gym-libraries.json", v) }
     var credit: String      // who photos are credited to, under the licence they're sent with
         get() = prefs.stringForKey("credit") ?: ""
         set(v) = prefs.setObject(v.trim(), forKey = "credit")
