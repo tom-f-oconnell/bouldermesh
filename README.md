@@ -904,13 +904,16 @@ the rock's is (how deep and how wide it is for fingers, and which way its surfac
 - **What it says it can't tell.** How well the rock's size is known (every distance scales with it). How coarse the
   rock's mesh is at each hold: on a mesh from web photos (triangles of 1 to 2 cm) holds are matched as bulges and
   dishes, not by what fingers get, and a hold captured close up with the app is matched finely. Holds the mesh doesn't
-  show at all. How much steeper or less steep the wall is than the rock.
+  show at all. Which of the gym's holds its photos only partly showed: the rest of such a hold's model is a guess, so
+  it says how much, and holds seen whole are used where they come as close. How much steeper or less steep the wall
+  is than the rock.
 
 From a shell, without the site: `python3 backend/replica.py <data folder> <gym id> <mesh id> --set <set id>` (or
 `--video <tag>`; `--as-set` for only the holds on the wall; `--keep` to keep the plan for the page).
 
-It has been run on made-up holds and walls, and on one real climb's mesh against made-up holds; no real gym has been
-captured yet. [design.md](design.md#replicas-of-outdoor-climbs-on-a-gyms-walls-backendreplicapy-grippy) has how it
+It has been run on made-up holds and walls, and on one real climb's mesh against made-up holds. The first real gym
+capture (four holds, close up) has no wall big enough to set a climb on: a gym needs its walls captured too, a few
+metres of them. [design.md](design.md#replicas-of-outdoor-climbs-on-a-gyms-walls-backendreplicapy-grippy) has how it
 works, what was measured and what isn't handled.
 
 ## Areas from GPS
@@ -1920,8 +1923,8 @@ gets every optional check; the tests also pass without them.
     python3 tests/test_capture.py     # offline: plans and guides for the phone apps, readings in photos, size and place from them, captures merged
     python3 tests/test_gyms.py        # offline: which gym a capture is of; made-up walls' panels and holds; holds found again, turned, from below
     python3 tests/test_gym_server.py  # offline: gym captures looked over by the server, the set of holds to photograph close up, /api/gyms
-    python3 tests/test_grip.py        # offline: what a hand gets from holds of known shape: depth, width, lean, pull; turned records; rough and coarse meshes
-    python3 tests/test_replica.py     # offline: a made-up climb set in a made-up gym, anywhere and with only the holds on the wall; over a lip; unseen and described holds
+    python3 tests/test_grip.py        # offline: what a hand gets from holds of known shape: depth, width, lean, pull; turned records; rough and coarse meshes; what a mesher bridged
+    python3 tests/test_replica.py     # offline: a made-up climb set in a made-up gym, anywhere and with only the holds on the wall; over a lip; unseen, described and part-guessed holds
     python3 tests/test_replica_server.py  # offline: a climb set in a fixture gym by the server, asked for and read as its page does
     python3 tests/test_api.py         # spins up the server on a free port, runs the whole flow incl. a harvest job
     python3 tests/test_public.py      # the editing token and read-only modes, other sites' pages refused, the page's policy and headers, what's served how

@@ -51,6 +51,8 @@ LIBRARY_MM = (60.0, 250.0)  # a library hold's is its footprint and a little, wi
 UNSEEN_M = 0.06             # a hold this far from any of the mesh is one the mesh doesn't show,
 UNSEEN_EDGE_MM = 40.0       # and so is one where its triangles are this long: a hole filled in, not rock that was seen
 HEIGHT = 0.15               # what keeping holds as far above one another counts for, against keeping them as far apart
+GUESS_UNLIKE = 0.15         # a library hold whose model is all a mesher's guess counts as this much more unlike any hold
+                            # of the rock's (about what holds of different kinds are apart), and in its share for less
 FOLDER, GRIPS = "replicas", "grips"         # in a gym's folder: plans, and its library holds' records
 
 
@@ -202,12 +204,16 @@ def panel(pid, o, u, v, n, mask=None, u0: float = 0.0, v0: float = 0.0, cell: fl
 
 
 def library_hold(hid, V, F, r_m: float | None = None, count: int = 1, kind: str = "hold", mm_per_unit: float = 1000.0,
-                 recs: dict | None = None) -> dict:
+                 recs: dict | None = None, captured: bool = False) -> dict:
     """A gym's hold for the setter, from its model (in a hold's own frame: the wall is z = 0, +z out, +y up as it was
     captured, its middle at the origin; metres unless `mm_per_unit` says otherwise).
 
     Its record is made at each of grip.COARSE_MM, to compare with a rock hold's from a mesh that coarse ("recs",
     {coarseness: record}; given, they aren't made again).
+
+    `captured` says the model is from photos, not a made shape: "guessed" is then the share of it that's its mesher's
+    bridging over what no photo saw (grip.patch()), and all of it where its triangles are too long for a hold its
+    size to have any shape (longer than half its radius). The setter is that much less keen on it (GUESS_UNLIKE).
     """
     np = _np()
     V = np.asarray(V, float)
@@ -215,9 +221,13 @@ def library_hold(hid, V, F, r_m: float | None = None, count: int = 1, kind: str 
         r_m = float(np.sqrt((V[:, :2] ** 2).sum(1)).max()) * mm_per_unit / 1000 if len(V) else 0.05
     if recs is None:
         radius = min(max(r_m * 1000 + 20, LIBRARY_MM[0]), LIBRARY_MM[1])
-        recs = {c: grip.patch(V, F, [0, 0, 0], np.eye(3), mm_per_unit, radius, wall=True, blur_mm=c) for c in grip.COARSE_MM}
-    return {"id": hid, "kind": kind, "r_m": float(r_m), "count": int(count), "recs": recs, "rec": recs[grip.COARSE_MM[0]],
-            "summary": grip.summary(recs[grip.COARSE_MM[0]])}
+        recs = {c: grip.patch(V, F, [0, 0, 0], np.eye(3), mm_per_unit, radius, wall=True, blur_mm=c, guess=captured) for c in grip.COARSE_MM}
+        if captured and recs[grip.COARSE_MM[0]]["edge_mm"] > 500 * r_m:
+            for rec in recs.values():
+                rec["guessed"] = 1.0
+    rec = recs[grip.COARSE_MM[0]]
+    return {"id": hid, "kind": kind, "r_m": float(r_m), "count": int(count), "recs": recs, "rec": rec,
+            "guessed": float(rec.get("guessed") or 0.0), "summary": grip.summary(rec)}
 
 
 def instance(sid, lib, p, R) -> dict:
@@ -497,6 +507,7 @@ def _free(cl: dict, gym: dict, progress=None) -> dict | None:
     D = np.sqrt(((X[:, None] - X[None]) ** 2).sum(2))
     room = (D + np.eye(len(X)) * 1e9).min(1) if len(X) > 1 else np.full(1, np.inf)      # how far each hold's nearest neighbour is
     crowded = WEIGHTS["crowded"] * (radius[None, :] > 0.55 * room[:, None])
+    unsure = GUESS_UNLIKE * np.array([h.get("guessed") or 0.0 for h in lib])
     columns = np.concatenate([np.full(min(h["count"], len(X)), i) for i, h in enumerate(lib)])
     if len(columns) < len(X):
         raise ValueError(f"the gym's library has {len(columns)} holds to use and the climb needs {len(X)}")
@@ -545,7 +556,7 @@ def _free(cl: dict, gym: dict, progress=None) -> dict | None:
                     tables[yi, int(k)] = _table(cl, rock, stacks, np.stack([q["u"], q["v"], q["n"]], 1))
                 on = pi == k
                 unlike[on], turn[on] = tables[yi, int(k)][0][on], tables[yi, int(k)][1][on]
-            each = wt[:, None] * (WEIGHTS["grip"] * (unlike / GRIP_SD) ** 2 + crowded)
+            each = wt[:, None] * (WEIGHTS["grip"] * ((unlike + unsure) / GRIP_SD) ** 2 + crowded)
             chosen = columns[_assign(each[:, columns])]
             total = float(cost + each[np.arange(len(X)), chosen].sum())
             if best is None or total < best["score"]:
@@ -589,6 +600,7 @@ def _as_set(cl: dict, gym: dict, progress=None) -> dict | None:
     coarse = np.array(_coarse(cl))
     B = {float(c): np.stack([_turned_stack(grip.vector(by_id[s["lib"]]["recs"][float(c)])[None], s["R"])[0] for s in there])
          for c in np.unique(coarse)}
+    unsure = GUESS_UNLIKE * np.array([by_id[s["lib"]].get("guessed") or 0.0 for s in there])
     walls, on = np.unique(np.round(Nw, 2), axis=0, return_inverse=True)         # the holds on walls facing one way
     on = on.ravel()
     miss = WEIGHTS["missing"]
@@ -605,7 +617,7 @@ def _as_set(cl: dict, gym: dict, progress=None) -> dict | None:
                 rows = np.flatnonzero(coarse == c)
                 unlike[np.ix_(rows, cols)] = _differ(A[rows], W[rows], B[float(c)][cols])
         ang = np.degrees(np.arccos(np.clip(Nr @ Nw.T, -1, 1)))
-        own = wt[:, None] * (WEIGHTS["grip"] * (unlike / GRIP_SD) ** 2 + WEIGHTS["wall"] * (ang / WALL_SD_DEG) ** 2)
+        own = wt[:, None] * (WEIGHTS["grip"] * ((unlike + unsure) / GRIP_SD) ** 2 + WEIGHTS["wall"] * (ang / WALL_SD_DEG) ** 2)
         starts = {(i, int(s)) for i in range(len(X)) for s in np.argsort(own[i])[:12]}
         shapes = [Y]                                                # the climb as it is, and unrolled onto each way the walls face
         for n in walls:
@@ -667,10 +679,12 @@ def plan(cl: dict, gym: dict, mode: str = "free", progress=None) -> dict:
         it is from the holds round it than the rock's is), "off_wall_cm" (how far in front of the wall, or below zero
         behind, the rock's hold would be were the climb put there whole),
         "wall_deg" (the gym's wall's overhang there less the rock's), "rock" and "hold": grip.summary()s of the
-        rock's hold and of the gym's as it's put, "edge_mm": how coarse the rock's mesh is there; free: "panel", "at":
+        rock's hold and of the gym's as it's put, "edge_mm": how coarse the rock's mesh is there, "guessed": the share
+        of the gym's hold's model that's a guess (library_hold()); free: "panel", "at":
         [u, v], "turn_deg", "others": [{"lib", "turn_deg", "unlike"}] the next best; as set: "set" (which of the
         holds on the wall), or "missing": True where none can stand in}], "totals": {"unlike" (mean), "spacing_cm"
-        (root mean square), "wall_deg" (mean, signed), "missing", "unseen"}}.
+        (root mean square), "wall_deg" (mean, signed), "missing", "unseen", "guessed" (how many of the holds put are
+        ones with grip.GUESS_SAY of their model guessed)}}.
 
     Raises:
         ValueError: the gym has nothing to set with.
@@ -711,7 +725,7 @@ def plan(cl: dict, gym: dict, mode: str = "free", progress=None) -> dict:
             off = float((wanted - inst["p"]) @ wall[:, 2])
             one.update(set=inst["id"], p=[round(float(x), 4) for x in inst["p"]],
                        wall_deg=round(overhang_deg(wall[:, 2]) - h["overhang_deg"], 1))
-        one.update(lib=lib["id"], unlike=None if h["unseen"] else round(unlike, 3),
+        one.update(lib=lib["id"], unlike=None if h["unseen"] else round(unlike, 3), guessed=round(float(lib.get("guessed") or 0.0), 2),
                    spacing_cm=round(100 * SPACE_SD_M * math.sqrt(max(0.0, float(got["space"][i]))), 1), off_wall_cm=round(100 * off, 1))
         # the gym's hold as it's put, in the rock hold's own frame: the two summaries then speak of the same directions
         as_put = grip.turned(lib["rec"], h["frame"] @ R.T @ wall)
@@ -723,7 +737,8 @@ def plan(cl: dict, gym: dict, mode: str = "free", progress=None) -> dict:
                totals={"unlike": round(float(np.mean(seen)), 3) if seen else None,
                        "spacing_cm": round(float(np.sqrt(np.mean([h["spacing_cm"] ** 2 for h in put]))), 1) if put else None,
                        "wall_deg": round(float(np.mean([h["wall_deg"] for h in put])), 1) if put else None,
-                       "missing": len(holds) - len(put), "unseen": sum(1 for h in holds if h["unseen"])})
+                       "missing": len(holds) - len(put), "unseen": sum(1 for h in holds if h["unseen"]),
+                       "guessed": sum(1 for h in put if h["guessed"] >= grip.GUESS_SAY)})
     return out
 
 
@@ -799,7 +814,7 @@ def library(gym_dir: Path, progress=None) -> list[dict]:
             m = holdlib.load_map(gym_dir, e["id"])
             if m is None or not len(m["F"]):
                 continue
-            one = library_hold(e["id"], m["V"], m["F"], e.get("r_m"), max(1, int(e.get("count") or 1)), e.get("kind") or "hold")
+            one = library_hold(e["id"], m["V"], m["F"], e.get("r_m"), max(1, int(e.get("count") or 1)), e.get("kind") or "hold", captured=True)
             grip.save(folder / f"{e['id']}.npz", one["recs"], stamp=np.array(stamp))
         else:
             one = library_hold(e["id"], np.zeros((0, 3)), np.zeros((0, 3), int), e.get("r_m") or 0.05, max(1, int(e.get("count") or 1)),
@@ -901,7 +916,8 @@ def text(plan: dict) -> str:
         return "The climb fits on none of the gym's walls."
     t = plan["totals"]
     lines = [f"{plan['mode']}: holds unlike by {t['unlike']} on average (0 the same), spacing out by {t['spacing_cm']} cm, "
-             f"wall {t['wall_deg']:+.0f}° against the rock's, {t['missing']} missing, {t['unseen']} the mesh doesn't show"]
+             f"wall {t['wall_deg']:+.0f}° against the rock's, {t['missing']} missing, {t['unseen']} the mesh doesn't show, "
+             f"{t.get('guessed', 0)} of the gym's holds part guessed"]
     for h in plan["holds"]:
         rock = h["rock"]["text"] if h.get("rock") else "not in the mesh"
         if h.get("missing"):

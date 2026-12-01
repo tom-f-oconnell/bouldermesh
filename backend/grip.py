@@ -24,7 +24,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-VERSION = 1
+VERSION = 2
 FRICTION_DEG = 40.0             # a surface holds pulls within this of square on to it (a chalked hand on rock or plastic)
 FINGER_MM = 9.0                 # the ball that must be able to rest on a sample: a finger's radius, with SLACK off it
 REACH_MM = 8.0                  # and how far past where it rests a fingertip's pad still gets
@@ -38,6 +38,10 @@ FINGER_WIDE_MM = 20.0           # a finger's width, for saying how many fit
 PAD_MM = 6.0                    # a fingertip's pad takes the surface under it as one: which way a sample faces is the mean over this far
 PAD_DEG = 60.0                  # of the samples facing within this of it (so not round a sharp edge)
 COARSE_MM = (0.0, 5.0, 10.0, 20.0)      # a library hold's record is also made as meshes with triangles this long would have it
+GUESS_MM = 20.0                 # a triangle longer than this (a finger's width), and GUESS_TIMES the mesh's own there,
+GUESS_TIMES = 4.0               # is where a mesher bridged what no photo saw: its guess, not surface
+GUESS_SAY = 0.25                # a record with this share of its surface guessed says so,
+GUESS_MOST = 0.5                # and one with this much says nothing else
 
 
 def _np():
@@ -330,7 +334,7 @@ def frame_of(up, out):
 
 
 def patch(V, F, centre, frame, mm_per_unit: float, radius_mm: float = PATCH_MM, wall: bool = False,
-          spacing: float | None = None, blur_mm: float = 0.0, out=None) -> dict:
+          spacing: float | None = None, blur_mm: float = 0.0, out=None, guess: bool = False) -> dict:
     """The record of a mesh round a point.
 
     Args:
@@ -345,10 +349,13 @@ def patch(V, F, centre, frame, mm_per_unit: float, radius_mm: float = PATCH_MM, 
             compare with one from such a mesh.
         out: the way the wall round the patch faces, in the mesh's coordinates (the frame's z for a hold's model; else
             the mean way the patch itself faces, unless given).
+        guess: the mesh is from photos, so its much longer triangles (GUESS_MM, GUESS_TIMES) are where its mesher
+            bridged what none of them saw. Not for a made shape, whose big flat faces are what it is.
 
     Returns:
         measure()'s, with "edge_mm" (the median edge of the mesh's triangles there: detail much finer than it isn't
-        in the record), "spacing" and "v" (VERSION).
+        in the record), "guessed" (the share of the mesh's surface in the patch that's such bridging, 0..1; 0 unless
+        `guess`), "spacing" and "v" (VERSION).
     """
     np = _np()
     V = np.asarray(V, np.float64)
@@ -365,6 +372,7 @@ def patch(V, F, centre, frame, mm_per_unit: float, radius_mm: float = PATCH_MM, 
     spacing = spacing if given else max(SPACING_MM, blur_mm / 3)
     while True:
         P, N, A = samples(X, F, spacing, within=reach + spacing)
+        own = float(A[(P ** 2).sum(1) <= radius_mm * radius_mm].sum())
         if wall:
             P, N, A = _on_wall(P, N, A, reach, spacing)
         keep = (P ** 2).sum(1) <= reach * reach
@@ -372,11 +380,17 @@ def patch(V, F, centre, frame, mm_per_unit: float, radius_mm: float = PATCH_MM, 
         if given or len(P) <= SAMPLES_MAX:
             break
         spacing *= math.sqrt(len(P) / SAMPLES_MAX) * 1.05
+    guessed = 0.0
+    if guess and len(F) and own > 0:
+        long = F[edges.reshape(3, -1).max(0) > max(GUESS_MM, GUESS_TIMES * edge_mm)]
+        if len(long):
+            Pg, _, Ag = samples(X, long, spacing, within=reach + spacing)
+            guessed = min(1.0, float(Ag[(Pg ** 2).sum(1) <= radius_mm * radius_mm].sum()) / own)
     if blur_mm > 0 and len(P):
         P, N = blurred(P, N, A, blur_mm)
     out = [0.0, 0.0, 1.0] if wall and out is None else None if out is None else np.asarray(frame, float) @ np.asarray(out, float)
     got = measure(P, N, A, spacing, inside=(P ** 2).sum(1) <= radius_mm * radius_mm, out=out)
-    got.update(edge_mm=max(edge_mm, blur_mm), spacing=float(spacing), v=VERSION)
+    got.update(edge_mm=max(edge_mm, blur_mm), guessed=guessed, spacing=float(spacing), v=VERSION)
     return got
 
 
@@ -545,7 +559,8 @@ def summary(rec: dict, kind: str = "hand", towards=None) -> dict:
         "fingers" (how many fit side by side, at most 8: two hands), "lean_deg" (how far the surface holding it faces
         back towards the wall's side, as gravity has it: above zero incut, below sloping, so an edge square to a wall
         that leans 20 degrees over slopes 20), "fit": [4] at SCALES_MM, beyond what the bare wall holds, "pinch": 0..1
-        (the most, any way), "kind": a word for it, "text": all of it as a phrase}.
+        (the most, any way), "kind": a word for it, "guessed": the share of the surface that's a mesher's guess (patch()),
+        "text": all of it as a phrase: nothing but that too little was seen, for one mostly guessed}.
     """
     np = _np()
     D = directions()
@@ -586,13 +601,19 @@ def summary(rec: dict, kind: str = "hand", towards=None) -> dict:
     slope = "flat" if abs(lean) < 4 else f"{abs(lean):.0f}° {'incut' if lean > 0 else 'sloping'}"
     text = what if what == "nothing to hold" else (
         f"{what}, {depth:.0f} mm deep, {width:.0f} mm wide ({fingers} finger{'' if fingers == 1 else 's'}), {slope}, pulled {way}")
+    guessed = float(rec.get("guessed") or 0.0)
+    if guessed >= GUESS_MOST:
+        text = "too little of it seen to say"
+    elif guessed >= GUESS_SAY:
+        text += f"; about {10 * round(10 * guessed):.0f}% of it not seen (a guess there)"
     return {"pull": [round(float(x), 3) for x in d], "way": way, "depth_mm": round(depth, 1), "width_mm": round(width, 1),
-            "fingers": fingers, "lean_deg": round(lean, 1), "fit": fit, "pinch": round(pinch, 3), "kind": what, "text": text}
+            "fingers": fingers, "lean_deg": round(lean, 1), "fit": fit, "pinch": round(pinch, 3), "kind": what,
+            "guessed": round(guessed, 2), "text": text}
 
 
 # ------------------------------------------------------------------------------------------------------------ files
 KEYS = ("fit", "pinch", "at", "depth", "width", "face", "out")
-NUMBERS = ("edge_mm", "spacing", "area_mm2", "samples")
+NUMBERS = ("edge_mm", "spacing", "area_mm2", "samples", "guessed")
 
 
 def save(path: Path, recs: dict, **more) -> None:

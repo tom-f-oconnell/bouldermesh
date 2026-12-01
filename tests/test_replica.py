@@ -153,6 +153,20 @@ assert sorted(h["lib"] == "jug" for h in got["holds"]) == [False, True], [h["lib
 got = replica.plan(cl2, gym, "free")
 assert [h["lib"] for h in got["holds"]] == ["jug", "jug"]
 
+# a hold whose model is part a mesher's guess is passed over for one as good that was seen, and said where it's used
+part = {c: dict(r, guessed=0.4) for c, r in by_name["jug"]["recs"].items()}
+twin = dict(by_name["jug"], id="jug half seen", recs=part, rec=part[grip.COARSE_MM[0]], guessed=0.4)
+got = replica.plan(cl2, {"panels": panels, "library": [twin] + library}, "free")
+assert [h["lib"] for h in got["holds"]] == ["jug", "jug"] and got["totals"]["guessed"] == 0, [h["lib"] for h in got["holds"]]
+got = replica.plan(cl2, {"panels": panels, "library": [twin]}, "free")
+assert got["totals"]["guessed"] == 2 and all(h["guessed"] == 0.4 and "40% of it not seen" in h["hold"]["text"] for h in got["holds"]), got["holds"]
+assert "2 of the gym's holds part guessed" in replica.text(got)
+# a model from photos: one evenly meshed is all seen, and one with triangles too long for its size to show a shape is all guess
+assert replica.library_hold("seen", *gs.finer(*SHAPES["edge20"], 3), mm_per_unit=1.0, captured=True)["guessed"] == 0
+speck = replica.library_hold("speck", *SHAPES["rail40"], mm_per_unit=1.0, captured=True)        # a dozen triangles 40 to 130 mm long
+assert speck["guessed"] == 1 and speck["summary"]["text"] == "too little of it seen to say", speck["summary"]
+assert by_name["edge20"]["guessed"] == 0, "a made shape's big faces are what it is"
+
 # a gym with no wall as steep sets it on the nearest, and says how far off that is
 flat = replica.plan(cl, {"panels": panels[:1], "library": library}, "free")
 assert flat["found"] and all(h["panel"] == "upright" for h in flat["holds"])

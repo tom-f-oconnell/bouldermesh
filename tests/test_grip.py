@@ -153,12 +153,30 @@ for name in ("edge20", "two", "ledge45", "crimp10", "dome"):
 assert nearer >= 4, nearer
 assert grip.channels(15)[0] < grip.channels(0)[0] and abs(grip.channels(15).sum() - 1) < 1e-9
 
+# ------------------------------------------------ what a mesher bridged over, where no photo saw: how much, and said
+V, F = gs.finer(*gs.ledge(20, 100), 3)
+area = lambda V, F: 0.5 * np.linalg.norm(np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]), axis=1).sum()  # noqa: E731
+low = np.array([[-50.0, -20, 25], [50.0, -20, 25], [0, -80.0, 0], [-60, 40.0, 0], [60, 40.0, 0]])    # long triangles from its lip to the wall
+Vb = np.vstack([V, low])
+for tris, said in (([[0, 2, 1]], "% of it not seen"), ([[0, 2, 1], [0, 1, 4], [0, 4, 3]], "too little of it seen to say")):
+    Fb = np.vstack([F, np.array(tris) + len(V)])
+    rec = made((Vb, Fb), guess=True)
+    share = (area(Vb, Fb) - area(V, F)) / area(Vb, Fb)
+    assert abs(rec["guessed"] - share) < 0.02 and (share >= grip.GUESS_MOST) == (len(tris) > 1), (rec["guessed"], share)
+    about = grip.summary(rec)
+    assert said in about["text"] and abs(about["guessed"] - share) < 0.03, about
+    assert grip.turned(rec, gs.spin(30))["guessed"] == rec["guessed"]
+    assert made((Vb, Fb))["guessed"] == 0 and "seen" not in grip.summary(made((Vb, Fb)))["text"], "only a mesh from photos is asked"
+assert made((V, F), guess=True)["guessed"] == 0 and made(gs.finer(*gs.dome(), 6), guess=True)["guessed"] == 0
+bridged = rec
+
 # ---------------------------------------------------------------------------------------------------------------- files
 with tempfile.TemporaryDirectory() as tmp:
     path = pathlib.Path(tmp) / "a.npz"
-    grip.save(path, {0.0: recs["jug"], 5.0: recs["two"]}, stamp=np.array([1.0, 2.0]))
+    grip.save(path, {0.0: recs["jug"], 5.0: recs["two"], 10.0: bridged}, stamp=np.array([1.0, 2.0]))
     got, more = grip.load(path)
-    assert set(got) == {"0.0", "5.0"} and np.allclose(got["0.0"]["fit"], recs["jug"]["fit"]) and list(more["stamp"]) == [1.0, 2.0]
+    assert got["10.0"]["guessed"] == bridged["guessed"] > 0.5 and got["0.0"]["guessed"] == 0
+    assert set(got) == {"0.0", "5.0", "10.0"} and np.allclose(got["0.0"]["fit"], recs["jug"]["fit"]) and list(more["stamp"]) == [1.0, 2.0]
     assert got["5.0"]["samples"] == recs["two"]["samples"] and abs(got["5.0"]["edge_mm"] - recs["two"]["edge_mm"]) < 1e-9
     assert grip.summary(got["0.0"]) == grip.summary(recs["jug"])
     assert grip.load(pathlib.Path(tmp) / "none.npz") is None

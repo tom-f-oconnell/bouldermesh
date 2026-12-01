@@ -3392,6 +3392,32 @@ The way round it today: a hold someone knows can be described instead (`"given":
 "width": 70, "lean_deg": 0}` on a set's hold: `gripshapes.py`'s shapes), and is matched as described. Nothing on the
 site writes that yet.
 
+### Holds a gym's photos only partly showed
+
+The first holds from a real gym (one capture, Nov 30, four holds in its library) were each seen from one side. A
+mesher bridges what no photo saw with a few long triangles, from the hold's crest down to the wall, and a record
+made of those reads as a hold: *edge, 27 mm deep, 16° incut* for what is a rounded lobe with a flat fill beside it.
+`holdlib.py`'s own `seen` doesn't catch it (0.84 for that hold): it counts a face as seen when two cameras face
+it, and they face a fill too.
+
+So a model from photos says how much of it is such bridging (`grip.patch(guess=True)`, a record's `guessed`): the
+share of its surface on triangles longer than a finger's width (20 mm) and than four times the model's median. A
+model whose median triangle is longer than half the hold's radius has no shape at all and counts as all guess (an
+11-triangle hold 14 mm in radius, among those four). Made shapes aren't asked: their big flat faces are what they
+are.
+
+| Model | Share guessed |
+|---|---|
+| Three objects photographed all round at home (62,000 to 6,700 triangles) | 0.03 to 0.04 |
+| The real gym's three holds with a shape (65,000, 1,100 and 570 triangles) | 0.56, 0.30, 0.26 |
+| Its 11-triangle hold | all |
+
+A hold with a quarter or more guessed says so after its words (*…; about 30% of it not seen*), on the gym's page
+and in a plan; with half or more it says only *too little of it seen to say*. The setter counts a hold as more
+unlike any of the rock's by 0.15 times its share (`GUESS_UNLIKE`: about what holds of different kinds are apart),
+so one seen whole is preferred where it comes close, and a plan counts the part-guessed holds it used. The rock's
+side has no such share yet: a rock hold counts as unseen only where the median triangle round it is over 40 mm.
+
 ### Setting (`replica.py`)
 
 - **Whole, then unrolled.** The climb is put on the walls whole (turned about the vertical to face each wall, and
@@ -3426,7 +3452,9 @@ Measured on made-up climbs (`tests/test_replica.py`, `tests/test_replica_server.
 
 **Not handled.**
 
-- *No real gym yet.* Everything on the gym's side is from made-up holds and walls.
+- *No climb set in a real gym yet.* The one real gym so far (Nov 30) is close-ups: four holds, part seen, on under
+  a square metre of wall, which no climb fits on. Every plan so far is on made-up holds and walls.
+- *A rock hold beside a filled hole* is measured with the fill as if it were rock (see above).
 - *T-nuts.* A hold is put anywhere on a panel; a bolt-on goes on the nearest T-nut, some centimetres off.
 - *Where the hand is on a big hold.* A hold's middle goes where the rock's hold is, though a jug's lip may be 5 cm
   from its middle. The record keeps where each pull is held best (`at`), unused so far.
