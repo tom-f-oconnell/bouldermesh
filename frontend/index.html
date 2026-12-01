@@ -2407,7 +2407,7 @@ function madeHtml(m){
   return `<div><b>Made:</b> ${parts.join('; ')}${t.from_log ? ' (from its log)' : ''}.</div>`;
 }
 const FT = 0.3048;
-const SIZE_BY = { video: 'climbers\' limbs in its videos', photos: 'climbers\' limbs in its photos', standing: 'people standing near it', stated: 'Mountain Project\'s height for the problem', object: 'the object of known size in its photos' };
+const SIZE_BY = { video: 'climbers\' limbs in its videos', photos: 'climbers\' limbs in its photos', standing: 'people standing near it', stated: 'Mountain Project\'s height for the problem', object: 'the object of known size in its photos', phone: 'how far the phone\'s motion tracking says it moved between photos' };
 function sizeHtml(m){
   if (m.source === 'upload' || !m.cameras_kept) return '';
   const s = m.scale, again = label => `<button class="sm sec findsize" title="Looks for people in its photos, measures them against the rock, and checks Mountain Project's height">${label}</button>`;
