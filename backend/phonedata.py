@@ -24,6 +24,11 @@ EXIF_IFD, USER_COMMENT = 0x8769, 0x9286
 AR_SD = 0.02            # log sd of a scale from motion tracking, however well its places fit: its own drift
 AR_MIN = 4              # photos of one session a scale from it needs
 AR_SPREAD = 0.3         # metres its places have to be spread over (rms), to say anything of scale
+TRACK_LEAST = 4         # placed photos of one session that tracked() needs
+TRACK_M = 0.15          # metres a camera may be from where the phone's tracking has it, and
+TRACK_SHARE = 0.05      # the share of the others' spread it may (tracking drifts as it goes), and
+TRACK_DEG = 10.0        # how far it may be turned from it
+TRACK_TRIES = 4000      # pairs of cameras tried for what most agree on
 GPS_MIN = 4             # photos with fixes a position needs
 GPS_WORST = 25.0        # metres: a fix that says it may be further off than this isn't used
 EARTH = 6378137.0
@@ -130,6 +135,84 @@ def session_fits(cams: list[dict], blobs: dict[str, dict]) -> dict[str, dict]:
         rms = float(np.sqrt((np.linalg.norm(Y[keep] - (s * (R @ X[keep].T).T + t), axis=1) ** 2).mean()))
         out[session] = {"s": s, "R": R, "t": t, "n": n, "of": len(pairs), "rms_m": rms, "spread_m": spread}
     return out
+
+
+def _turn(q):
+    """The rotation matrix of a quaternion (w, x, y, z)."""
+    import numpy as np
+    w, x, y, z = q
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+                     [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+                     [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])
+
+
+def _degrees(R) -> float:
+    return math.degrees(math.acos(max(-1.0, min(1.0, (float(R.trace()) - 1) / 2))))
+
+
+def tracked(cams: list[dict], blobs: dict[str, dict]) -> dict | None:
+    """How a model's cameras sit against the phone's own tracking of where each was and how it was turned, which doesn't
+    depend on the photos' matches. For each session, the most photos that agree on one similarity are found (from pairs
+    of cameras, whose turns give the rotation: three places would not say it where they lie along a line), and the rest
+    are off: further than TRACK_M (or TRACK_SHARE of how far the agreeing ones are spread) or turned more than
+    TRACK_DEG. It says where the two disagree, not which is right: tracking can jump or drift.
+
+    Returns:
+        {photos, agree, sessions, off: {photo: [metres, degrees]}} of the placed photos whose session has TRACK_LEAST or
+        more, or None if no session has.
+    """
+    import numpy as np
+    by: dict[str, list[tuple]] = {}
+    for cam in cams:
+        ar = (blobs.get(cam["name"]) or {}).get("ar") or {}
+        p, q = ar.get("p"), ar.get("q")
+        if isinstance(p, list) and len(p) == 3 and isinstance(q, list) and len(q) == 4 and ar.get("track", "normal") == "normal":
+            by.setdefault(str(ar.get("s", "")), []).append(
+                (cam["name"], _centre(cam), _turn(cam["q"]).T, np.asarray(p, float), _turn(q)))
+    photos = agree = sessions = 0
+    off: dict[str, list[float]] = {}
+    for got in by.values():
+        if len(got) < TRACK_LEAST:
+            continue
+        sessions += 1
+        X, Y = np.array([g[1] for g in got]), np.array([g[3] for g in got])
+        turns = np.array([g[4] @ g[2].T for g in got])       # what takes the model's axes to the session's, as each photo has it
+        best = None
+        pairs = [(i, j) for i in range(len(got)) for j in range(i + 1, len(got))]
+        for i, j in pairs[::max(1, len(pairs) // TRACK_TRIES)]:
+            if _degrees(turns[i].T @ turns[j]) > TRACK_DEG:
+                continue
+            d, e = turns[i] @ (X[j] - X[i]), Y[j] - Y[i]
+            if np.linalg.norm(e) < TRACK_M or d @ e <= 0:
+                continue
+            s = float(d @ e / (d @ d))
+            t = (Y[i] + Y[j] - s * turns[i] @ (X[i] + X[j])) / 2
+            far = np.linalg.norm(Y - (s * (turns[i] @ X.T).T + t), axis=1)
+            ok = (far <= TRACK_M) & (np.einsum("nij,ij->n", turns, turns[i]) >= 1 + 2 * math.cos(math.radians(TRACK_DEG)))
+            if best is None or (ok.sum(), -far[ok].sum()) > (best[0].sum(), -best[1]):
+                best = (ok, far[ok].sum())
+        photos += len(got)
+        if best is None or best[0].sum() < 3:
+            off.update({g[0]: None for g in got})
+            continue
+        ok = best[0]
+        for _ in range(4):      # fitted to those that agree, and who agrees told again by that fit
+            s, R, t = similarity(X[ok], Y[ok])
+            U, _, Vt = np.linalg.svd(sum(turns[ok]))        # their mean turn: steadier than the places' where those are near a line
+            R = U @ np.diag([1, 1, np.sign(np.linalg.det(U @ Vt))]) @ Vt
+            A, B = (R @ (X[ok] - X[ok].mean(axis=0)).T).T, Y[ok] - Y[ok].mean(axis=0)
+            s = float((A * B).sum() / (A * A).sum())
+            t = Y[ok].mean(axis=0) - s * R @ X[ok].mean(axis=0)
+            far = np.linalg.norm(Y - (s * (R @ X.T).T + t), axis=1)
+            spread = float(np.sqrt(((Y[ok] - Y[ok].mean(axis=0)) ** 2).sum(axis=1).mean()))
+            turned = np.array([_degrees(R.T @ g) for g in turns])
+            now = (far <= max(TRACK_M, TRACK_SHARE * spread)) & (turned <= TRACK_DEG)
+            if now.sum() < 3 or (now == ok).all():
+                break
+            ok = now
+        agree += int(ok.sum())
+        off.update({g[0]: [round(float(far[k]), 3), round(float(turned[k]), 1)] for k, g in enumerate(got) if not ok[k]})
+    return {"photos": photos, "agree": agree, "sessions": sessions, "off": off} if photos else None
 
 
 def scale_estimates(cams: list[dict], blobs: dict[str, dict]) -> list[dict]:

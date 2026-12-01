@@ -486,4 +486,39 @@ server.supersede(old_e, far_e)
 assert not (df / server.betalines.DRAWN_FILE).exists() and server.hidden_lines(far_e) == {"c2"}, "untied: only what isn't at a place"
 assert {t: sorted(set(e) - {"by", "at"}) for t, e in beta.load_edits(df).items()} == {"0123abcd": ["name"], "4567abcd": ["hidden"]}
 print("a rebuilt mesh's changes to beta and lines OK")
+# --- where a model's cameras are against the phone's tracking ----------------------------------------------------------
+def quat(R):
+    w = np.sqrt(max(0.0, 1 + np.trace(R))) / 2
+    return [float(w), *(float(x) for x in np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]]) / (4 * w))]
+
+
+def turned(axis, deg):
+    k, a = np.asarray(axis, float) / np.linalg.norm(axis), np.radians(deg)
+    K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+    return np.eye(3) + np.sin(a) * K + (1 - np.cos(a)) * K @ K
+
+
+def tracked_case(spoil):
+    """Twelve photos in an arc: placed as they were tracked, less a centimetre, but those spoil() moves in the model."""
+    cams, blobs = [], {}
+    world, shift = turned([1, 2, 3], 70), np.array([5.0, -2, 1])        # the model: turned, shifted and half the size
+    for k in range(12):
+        p, R = np.array([0.1 * k, 0.02 * (k % 3), 0.3 * np.sin(k / 4)]), turned([0, 1, 0], 4 * k)
+        blobs[f"{k}.jpg"] = {"ar": {"s": "a", "p": [float(x) for x in p], "q": quat(R), "track": "normal"}}
+        p, R = spoil(k, p + rng.normal(0, 0.003, 3), R)
+        c, M = 0.5 * world @ p + shift, (world @ R).T
+        cams.append({"name": f"{k}.jpg", "q": quat(M), "t": [float(x) for x in -M @ c]})
+    return phonedata.tracked(cams, blobs)
+
+
+fine = tracked_case(lambda k, p, R: (p, R))
+assert fine == {"photos": 12, "agree": 12, "sessions": 1, "off": {}}, fine
+block = tracked_case(lambda k, p, R: (turned([0, 1, 0], 30) @ p, turned([0, 1, 0], 30) @ R) if k >= 8 else (p, R))
+assert sorted(block["off"]) == ["10.jpg", "11.jpg", "8.jpg", "9.jpg"] and all(abs(d - 30) < 3 for _, d in block["off"].values()), block
+far = tracked_case(lambda k, p, R: (p + [0, 0.4, 0], R) if k == 5 else (p, R))
+assert list(far["off"]) == ["5.jpg"] and 0.35 < far["off"]["5.jpg"][0] < 0.45 and far["agree"] == 11, far
+none = tracked_case(lambda k, p, R: (rng.normal(0, 1, 3), turned(rng.normal(0, 1, 3), 100)))
+assert none["agree"] < 6, none
+assert phonedata.tracked([{"name": "x.jpg", "q": [1, 0, 0, 0], "t": [0, 0, 0]}], {}) is None, "no phone's photos"
+print("cameras against the phone's tracking OK")
 print("ALL CAPTURE TESTS PASSED")

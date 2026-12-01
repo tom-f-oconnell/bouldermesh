@@ -5226,6 +5226,8 @@ function metricsLine(m){
   const c = m.check;
   if (c && c.ok === true) parts.push(`<span title="${esc(c.why || '')}">model check passed${c.pair_med_deg != null ? ` (${c.pair_med_deg}°)` : ''}</span>`);
   else if (c && c.ok === false) parts.push(`<span style="color:#d33" title="Its cameras don't agree with its own photos: the mesh may be wrong">model check failed: ${esc(c.why || (c.failed || []).join(', '))}</span>`);
+  const off = c && c.phone ? Object.keys(c.phone.off || {}).length : 0;     // photos placed where the phone's own tracking doesn't have them
+  if (off) parts.push(`<span style="color:#c60" title="${esc(Object.entries(c.phone.off).map(([n, o]) => o ? `${n}: ${o[0]} m, ${o[1]}° off` : n).join('\n'))}">${off} of ${c.phone.photos} photos not where the phone tracked them</span>`);
   const where = m.areas && m.areas.length ? m.areas.join(', ') : '';
   const path = (m.area_path || []).map(s => s.replace(/^\* /, '')).join(' › ');
   return (where || parts.length) ? `<div class="meta"${path ? ` title="Mountain Project: ${esc(path)}"` : ''}>${where ? `<b>${esc(where)}</b>${parts.length ? ' · ' : ''}` : ''}${parts.join(' · ')}</div>` : '';

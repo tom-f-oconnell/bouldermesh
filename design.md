@@ -2591,6 +2591,13 @@ failure out, as either placing has them placed again, for far less than placing 
 looked in once (`collapsed_existing_meshes()`, kept in `inputs.json`), and the admin page's *Place again the
 collapsed* remakes those with any from scratch, with old meshes; a mesh made again from its cameras refuses them.
 
+**Against the phone's tracking** (Nov 30, 2026). Photos the apps took also say where the phone's own tracking had it and
+how it was turned, which owes nothing to their matches. `phonedata.tracked()` finds the most placed photos that agree
+with it on one similarity, and says which others are over 0.15 m (or 5% of the others' spread) or 10 degrees off:
+check.json's `phone`, in the log and in orange on the mesh's card. It decides nothing. Over the twelve captures there
+were, eight had none off. A gym hold's capture that failed as split had 5 of 13 off by 0.28-0.39 m and 30-41 degrees;
+and three that passed had 1 to 3 (14-56 degrees): with few verified pairs, the check above has little to go by.
+
 ## Threads and memory (`pipeline.cpu_budget()`, `extract_threads()`)
 
 COLMAP and OpenMVS start a thread for each core they see, and in a container that's every core of the machine, even
