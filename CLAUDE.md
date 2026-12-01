@@ -22,3 +22,7 @@
   for this Dec 1). It sends over SSH at once, with no deploy. The note says what each column is and which commit, in the
   user's local time. Only what's for them to look at, not every screenshot taken; never secrets or others' private data.
   Delete nothing there: the user does.
+- YouTube videos, their details or searches for an experiment: ask the server's volunteers with `python3 deploy/ask.py
+  new "Title" --video <id> --search "words"`, then `status` and `get <id> <folder>` (it goes over SSH, needs no token,
+  and `close <id>` when done). Never fetch from YouTube on hal or the server itself. A volunteer brings 15 videos an hour
+  at most, after harvests': ask for what the experiment needs, and warn the user first if that's more than a few dozen.

@@ -1653,6 +1653,28 @@ Re-downloading a video from a trusted volunteer would check every frame, but cos
 refusal risk, and couldn't be compared byte for byte anyway. What a storyboard misses, tampering shorter than its
 interval, has little to gain for meshing.
 
+### Asks from the owner's tools (`backend/devasks.py`, `deploy/ask.py`)
+
+An experiment run on another machine (the board pilot on hal, Dec 1, 2026) needs videos too, and can't fetch them: hal
+is throttled, and the server never asks YouTube itself. Volunteers are the only way, and only the server can ask them.
+
+- **An ask is a file sent over SSH**, as the Dev tab's pictures are: `deploy/ask.py new` writes
+  `debug/asks/<id>/ask.json` (videos and details by YouTube id, searches by their words). The server looks every 20 s,
+  asks volunteers under the purpose "dev", and writes `status.json` beside it: each thing queued, being fetched, here,
+  or failed with why, and how many volunteers were heard from lately.
+- **No token.** Whoever can sign in to the server may ask, and nothing new listens to the internet. A route with a
+  token of its own was the other way: it would have made the server a way to have anyone's volunteers fetch any video
+  for whoever held the token, to be guarded and expired, for the sake of tools that already have SSH.
+- **What comes goes where a harvest's would**: videos into the video cache, searches among the saved ones, details
+  into the videos table. So a video the site already has is here at once, and one fetched for an ask serves a climb
+  later. `ask.py get` copies videos from the cache with rsync, and can be run again as more come.
+- **Behind harvests.** Asks rank with fresh beta, after every harvest's videos (`volunteer_rank()`), and are limited
+  to 60 videos an ask and 20 open asks: a volunteer brings 15 videos an hour at most.
+- **Kept while open.** A cached video of no climb may be moved to the backup after a while (`videos_done()`). One an
+  open ask names isn't, until `ask.py close` or the ask is two weeks old.
+- **Not there:** part of a video (volunteers bring whole ones), a channel's or playlist's list of videos, and anything
+  above 1080p or 500 MB.
+
 ## Registering, and approving from a phone (`backend/registration.py`, `backend/notify.py`)
 
 Handing out tokens by hand doesn't scale past a few people, so the volunteer and worker scripts make their own token,

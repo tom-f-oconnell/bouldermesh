@@ -1174,6 +1174,12 @@ page of its own, until its Delete. They send it over SSH from any checkout, need
 It goes in `debug/dev/` on the server (`bouldermesh` in `~/.ssh/config`, or `BM_SERVER`); only the admin page serves it. How fast each
 send went, and how its SSH connection did, is kept where it's run: `python3 deploy/show.py --log`.
 
+**YouTube for an experiment on another machine** goes through the server's volunteers too, as nothing else may fetch
+it: `python3 deploy/ask.py new "Title" --video <id or address> --search "words"` writes an ask into `debug/asks/` over
+SSH, the server asks its volunteers (after harvests' videos), and `python3 deploy/ask.py get <id> <folder>` copies what
+has come from the server's video cache. `status` lists asks and `close <id>` ends one: until then, or for two weeks, its
+videos aren't moved to the backup. The admin page's volunteers section says what's open.
+
 **What else the public setup does.** The container has no capabilities, can't gain privileges, and runs as uid 1000
 (`BM_USER` in `.env` changes it; `./data` must be writable by that user). Pages come with a Content-Security-Policy that
 allows only the site's own scripts, by their hashes, and the two CDNs; images and map tiles from anywhere; and no framing.
@@ -1786,6 +1792,7 @@ Security, then WAF, then *Rate limiting rules* (or *Security rules*, then a rate
     backend/admin.py               the admin page's server; frontend/admin.html is the page
     backend/ground.py              the ground by a capture's mesh, from the points its phone tracked
     backend/devshow.py             the admin page's Dev tab; deploy/show.py puts things on it
+    backend/devasks.py             what the owner's tools ask of volunteers (videos, searches); deploy/ask.py asks and copies
     backend/settings.py            the admin page's settings, and credentials kept encrypted
     backend/volunteers.py          volunteers fetching YouTube videos: their tokens, the queue, and their port
     backend/splat.py               splats of the scene around a mesh, for the viewer's Scene background (off: SPLATS=1)
@@ -2008,6 +2015,7 @@ gets every optional check; the tests also pass without them.
     python3 tests/test_mesh_list.py   # offline: the kept list of meshes: fresh, older while made again, a change waited for
     python3 tests/test_ground.py      # offline: the ground by a capture's mesh, from its phone's tracked points
     python3 tests/test_devshow.py     # offline: the admin page's Dev tab, and what's put up on it
+    python3 tests/test_devasks.py     # offline: asks of volunteers from the owner's tools, their statuses, and deploy/ask.py
     python3 tests/test_admin.py       # offline: the admin page's settings, credentials and photo permissions
     python3 tests/test_capture.py     # offline: plans and guides for the phone apps, readings in photos, size and place from them, captures merged
     python3 tests/test_gyms.py        # offline: which gym a capture is of; made-up walls' panels and holds; holds found again, turned, from below

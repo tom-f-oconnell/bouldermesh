@@ -58,6 +58,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 PROCESS_BEGAN = time.time()     # before the imports below, which take a while
 sys.path.insert(0, str(Path(__file__).parent))
 import admin as admin_mod  # noqa: E402
+import devasks  # noqa: E402
 import devshow  # noqa: E402
 import areamatch  # noqa: E402
 import photostrip  # noqa: E402
@@ -9447,6 +9448,7 @@ def videos_done(busy: set[str] | None = None, now: float | None = None) -> list[
     area = {r["id"]: r["area_path"] for r in q("SELECT id, area_path FROM climbs")}
     vdir = youtube_mod.VIDEO_CACHE
     held = set().union(*_again["videos"].values()) if _again["videos"] else set()    # to be looked at again (again_scan())
+    held |= devasks.held(DEBUG / "asks", now)     # and those an open ask of the owner's tools names, until it's closed
     for f in sorted((x for x in vdir.iterdir() if x.suffix not in (".json", ".part")), key=lambda x: x.stat().st_mtime) if vdir.is_dir() else []:
         vid = f.name.split(".")[0]
         if vid in held:
@@ -19827,6 +19829,51 @@ def _add_volunteers_videos(pid: str) -> None:
                "late": True, "why": "for volunteers' videos"})     # not asked for by anyone: said so in deploy.sh's list
 
 
+ASKS_EVERY = 20     # seconds between looks at what the owner's tools asked of volunteers (devasks.py)
+
+
+def dev_ask_look(kind: str, key: str) -> dict | None:
+    """What there is of something an ask named (devasks.step()'s look): a video in the cache, a search saved, a video's
+    details known, each "here"; else how its latest task with volunteers stands, or None if it has none."""
+    if kind == "search":
+        rec = youtube_mod.cached_search(key)
+        if rec:
+            return {"state": "here", "results": rec["results"], "fetched": rec.get("fetched")}
+    elif kind == "video":
+        vdir = youtube_mod.VIDEO_CACHE
+        f = next((x for x in sorted(vdir.glob(f"{key}.*")) if x.suffix != ".json" and not x.name.endswith(".part")), None) if vdir.is_dir() else None
+        if f:
+            return {"state": "here", "file": f.name, "bytes": f.stat().st_size, "details": youtube_mod.cached_details(key)}
+    else:
+        row = q("SELECT url, title, uploader, channel_id, channel_url, duration, upload_date, license, description FROM videos "
+                "WHERE url=? AND description IS NOT NULL", f"https://www.youtube.com/watch?v={key}", one=True)
+        if row or youtube_mod.cached_details(key):
+            return {"state": "here", "details": dict(row) if row else youtube_mod.cached_details(key)}
+    t = VOLUNTEERS.q("SELECT state, error FROM tasks WHERE kind=? AND video_id=? ORDER BY created DESC LIMIT 1", kind, key, one=True)
+    if not t:
+        return None
+    return {"state": {"assigned": "fetching", "queued": "queued", "failed": "failed"}.get(t["state"], "queued"), "error": t["error"]}
+
+
+def dev_asks_step() -> int:
+    """One look at the asks of the owner's tools (deploy/ask.py): what they name is asked of volunteers, whoever fetches
+    YouTube for this server otherwise, and each ask's status written. How many statuses changed."""
+    def about() -> dict:
+        now = time.time()
+        heard = VOLUNTEERS.q("SELECT refused_until FROM volunteers WHERE revoked IS NULL AND last_seen>?", now - 1800)
+        return {"volunteers": len(heard), "resting": sum((v["refused_until"] or 0) > now for v in heard), "paused": full()}
+    return devasks.step(DEBUG / "asks", lambda kind, key, ask: VOLUNTEERS.want(kind, key, "dev", ask), dev_ask_look, about)
+
+
+def dev_asks_worker() -> None:
+    while True:
+        try:
+            dev_asks_step()
+        except Exception as e:  # never let the thread die
+            print(f"asks of volunteers: {type(e).__name__}: {e}", flush=True)
+        time.sleep(ASKS_EVERY)
+
+
 def volunteer_rules() -> dict:
     """The admin page's limits for volunteers (volunteers.RULES)."""
     s = settings().all()
@@ -20443,7 +20490,7 @@ def admin_state() -> dict:
             "policy": counts, "retexture_queued": len(_retexturing), "site_port": int(os.environ.get("PORT", "8470")),
             "proxy_ranges": RANGES.state() if RANGES else None, "version": VERSION,
             "worker_image": compute_settings()["compute.image"], "own_image": OWN_IMAGE, "machines_image": MACHINES_IMAGE,
-            "volunteers": {**VOLUNTEERS.state(), "served": bool(VOLUNTEER_PORT), "url": VOLUNTEER_URL},
+            "volunteers": {**VOLUNTEERS.state(), "served": bool(VOLUNTEER_PORT), "url": VOLUNTEER_URL, "asks": devasks.listing(DEBUG / "asks")},
             "notify": NOTIFIER.state(), "pairing": pairing_state(), "feedback": feedback_mod.recent(FEEDBACK), "mesh_list": mesh_list_stats(),
             "usage": {**_usage, "cap": data_cap() or None, "full": full(), **room_left()}, "timings": timings_summary(),
             "stops": [dict(r) for r in q("SELECT at, kind, id, name, was FROM job_stops ORDER BY at DESC LIMIT 30")],
@@ -21131,6 +21178,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     threading.Thread(target=drain_watch, daemon=True, name="drain-watch").start()
     threading.Thread(target=frames_worker, daemon=True).start()
     threading.Thread(target=research_worker, daemon=True, name="youtube-research").start()
+    threading.Thread(target=dev_asks_worker, daemon=True, name="dev-asks").start()
     if DOWNLOAD_AHEAD:
         threading.Thread(target=download_ahead_worker, daemon=True, name="download-ahead").start()
     for i in range(COPIES_AT_ONCE):

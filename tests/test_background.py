@@ -230,6 +230,7 @@ NOT_FOLLOWED = {
     "tell_back_up": "says it's up", "start_work": "the start itself, which the log follows", "dump_threads_now": "writes the threads' dump", "startup_records": "runs the four passes, each followed",
     "climb_additions": "one look at the uploads waiting to join their climbs: each has its own card's progress",
     "gym_names_worker": "asks OpenStreetMap what a gym or two are called, an hour apart: each is a line in the log",
+    "dev_asks_worker": "looks at what the owner's tools asked of volunteers, every few seconds: each ask has its own status file",
     "go": "starts one project's next job", "make": "measures one pair of meshes",
     "run": "a function's own thread: old_by_data(), remesh_untied() and inputs_check() follow themselves; match_area() is one upload",
 }
