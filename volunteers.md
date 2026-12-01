@@ -350,7 +350,7 @@ An area's climb isn't meshed until YouTube has been searched for it, by the serv
 ask, it waits, harvested again to try each day, unless its area's *mesh without searching YouTube* is ticked (when starting
 it, or on its card). *Fetch the videos and searches harvests went without* asks volunteers added since for those searches.
 
-An area's climb whose harvest asked volunteers for anything waits for it (*waiting for volunteers* on the Areas tab),
+An area's climb whose harvest asked volunteers for anything waits for it (*waiting for volunteers* on its area's card, under *Jobs*),
 rather than being meshed once without and again with it: once the search's results have come, it's harvested again,
 which may ask for the videos they found, and once those have come, it's harvested again and meshed. A climb that has
 waited `VOLUNTEER_WAIT_HOURS` (24) is meshed with what has come, and what comes later rebuilds it, as before. An area

@@ -53,33 +53,44 @@ honoured including its `Crawl-delay` (60 s on MP, so each further MP page or pho
 minute; documented APIs like Commons and Flickr are exempt from robots rules, which address
 crawlers). The server downloads ahead in the minutes no harvest is waiting for (`DOWNLOAD_AHEAD`, on unless 0): the
 Mountain Project pages and photos of each running area's next 8 climbs, which their harvests would ask for anyway, so
-the same requests at the same pace, but done by the time a harvest gets there. The Climbs tab's *Import* takes one climb's link; a whole area is an area's job
-(the Areas tab), whose list of climbs comes from Mountain Project in one request. A climb
+the same requests at the same pace, but done by the time a harvest gets there. *Import*, under *Jobs*, *Climbs*, takes one climb's link; a whole area is an area's job
+(*Jobs*, *Areas*), whose list of climbs comes from Mountain Project in one request. A climb
 imported on its own counts as the area's that lists it, and an area's job that comes to it
 uses its mesh, or carries on from its harvest, rather than doing them again. KAYA's terms
 prohibit scraping and circumventing their app, so the Kaya adapter only records links
 and imports files you already hold.
 
-**climbing-history.org** is a fourth source, for hard climbs anywhere (Mountain Project is thin outside the US). The
-Climbs tab's *Import* takes a climb's link (`climbing-history.org/climb/826/burden-of-dreams`): its name, grade, crag,
+**climbing-history.org** is a fourth source, for hard climbs anywhere (Mountain Project is thin outside the US). *Import*
+(*Jobs*, *Climbs*) takes a climb's link (`climbing-history.org/climb/826/burden-of-dreams`): its name, grade, crag,
 first ascent, and position (its own where the site has one, else its crag's). Its videos are the YouTube links in its
 ascents' references. Instagram posts are only listed, never fetched. A list of its hardest boulder problems
-(`climbing-history.org/hardest?discipline=boulder&grade=8C%2B`) goes in the Areas tab's *Start a job* box, like an
+(`climbing-history.org/hardest?discipline=boulder&grade=8C%2B`) goes in the *Start a job* box under *Jobs*, *Areas*, like an
 area: with *First N meshes*, its hardest N, and its card says how far that's got. Its terms allow browsing and ask only
 that automated traffic not load its servers, so pages are cached and requests seconds apart. A climb that's also on
 Mountain Project here is linked to it by name and position: the Mountain Project climb is given the page's videos, and
 its boulder is meshed the usual way too. The admin page's *Footage to ask for* lists the climbers whose footage is only
 on Instagram, with a message drafted for each, to send yourself. `design.md` has the rest.
 
-The Climbs tab lists climbs by when their newest mesh was made, newest first, or by *Grade*, hardest first; the arrow
-beside it turns either round, and the browser remembers both. Meshes of no climb are listed among them, tagged *mesh only*:
-by grade, where their names end in one, else last, as climbs without a V grade are.
+**The tabs.** Everyone has *Meshes*, *Outdoor*, *Indoor*, *Upload* and *?*:
 
-The Climbs tab's search finds every climb from a source by its name (*climbing-history.org*, *climbing history*,
-*OpenBeta*, *Kaya*), as well as those it names; Mountain Project's name doesn't, as nearly every climb is from it. The
-share button beside the box copies a link to that search, which opens the Climbs tab with it, its *Hide climbs without
-meshes* box as it was: e.g. `https://boulderme.sh/#climbs=climbing-history&meshed=0` lists every climbing-history.org
-climb here.
+| Tab | What's in it |
+|---|---|
+| *Meshes* | Every mesh, searched, sorted and filtered. A mesh's climbs open their details (photos, videos, where it is) under its card. |
+| *Outdoor* | *Areas*: the areas with meshes, under the part of the world each is in; *Lists*: climbs from all over that belong together (climbing-history.org's hardest). Picking either lists its meshes. A phone has *List* and *Map* buttons to go between the areas' list and their map. |
+| *Indoor* | *Gyms*, each a link to its page; *Boards*, to come. |
+| *Upload* | Your own photos or videos made into a mesh, of a climb found by searching or under a name; for editors, a finished mesh; and what you've added. Greyed without an account, with how to sign in. |
+| *Jobs* | The owner's alone: *Climbs* (import one climb's link, and every climb, with or without a mesh), *Areas* (areas' jobs) and *Projects* (the areas' and other people's). |
+
+The *Meshes* tab's search takes words from a mesh's name, its climbs' names and grades, its boulder or its area, and
+lists under the meshes the climbs that match and have no mesh yet. The share button beside the box copies a link to that
+search (`https://boulderme.sh/#find=evilution`; the older `#climbs=` links open it too). What the filter is set to shows
+over the list, each part with a cross to drop it: picking an area under *Outdoor* sets the filter to that area.
+
+Under *Jobs*, *Climbs* lists climbs by when their newest mesh was made, newest first, or by *Grade*, hardest first; the arrow
+beside it turns either round, and the browser remembers both. Meshes of no climb are listed among them, tagged *mesh only*:
+by grade, where their names end in one, else last, as climbs without a V grade are. Its search finds every climb from a
+source by its name (*climbing-history.org*, *climbing history*, *OpenBeta*, *Kaya*), as well as those it names; Mountain
+Project's name doesn't, as nearly every climb is from it.
 
 Videos' frames: a video of one shot gives the sharpest frame of each equal stretch of it. One cut together from several
 shots, over 15 minutes, or linked at a moment (`?t=2900`) gives its frames to the distinct views it has, from that moment
@@ -136,8 +147,8 @@ area_path, boulder_name, description/location/protection, images[], videos[], cr
   browser, wherever it's sent from (`cli.py mesh-ratings` lists them, with the comments). The Meshes tab sorts by everyone's average
   or your own rating (unrated past the bad end), and under *Filter* can hide those rated bad (1.5 or under on average, bad 1, OK 2, good
   3) or those you rated bad, and each card shows your rating and the average.
-* In the Areas tab, the boulder a climb is harvested for names its Mountain Project page, and each of its climbs opens
-  under Climbs, with its photos.
+* On an area's card (*Jobs*, *Areas*), the boulder a climb is harvested for names its Mountain Project page, and each of its climbs opens
+  under *Jobs*, *Climbs*, with its photos.
 
 ## Harvest → rough photogrammetry
 
@@ -810,7 +821,7 @@ moved, it's left where it is.
 which opens the boulder's mesh, or when it has several made apart (a side its main mesh left out, a climb's own), lists
 them, each with the climbs it shows, to pick from; and the mesh's own, `/m/<id>`, which opens that one, with *Newest*
 over *Rate* once it's been rebuilt. A phone hands the link to its share sheet, to pick the app; a computer copies it.
-The share button on each card in the Climbs and Meshes tabs does the same with that climb's or mesh's link, without
+The share button on each card of a mesh or a climb does the same with that climb's or mesh's link, without
 opening it. The embed button beside it (`</>`) copies the HTML that shows that climb's newest mesh, or that exact mesh,
 in 3D on another site's page: an `<iframe>` of `/embed/c/<name>` or `/embed/m/<id>` (`/embed/b/<name>` works too). It
 shows the mesh's picture until *View in 3D* is pressed, and its title and *boulderme.sh* button open it here in a new
@@ -1100,7 +1111,7 @@ answers these only from itself (`GET /api/deploy`, `POST /api/deploy/drain`), th
   COLMAP and OpenMVS again.
 
 **Changing things.** With `EDIT_TOKEN` set, the page has an *Edit…* button in its header: enter the token there (it
-stays in that browser) and the controls appear, with the Areas and Projects tabs. The button is then replaced by
+stays in that browser) and the controls appear, with the *Jobs* tab (the owner's: an editor's account has the controls without it). The button is then replaced by
 *Forget edit token*, which forgets the token in that browser. On a phone, rather than type it, press *Show a QR for
 a phone* on the admin page and scan it, with *Scan* in *Edit…* or with the phone's camera app. The QR holds a code that
 gets the token once, within 5 minutes, not the token itself; each use is logged, and sent through ntfy if notifications
@@ -1168,7 +1179,7 @@ addresses when they say who it is, and so does the app's own log. A firewall can
 those addresses ([cloudflare.com/ips](https://www.cloudflare.com/ips/)), so that no one goes around the proxy. Cloudflare
 changes them rarely; the public setup checks its list once a day, and the admin page says when it no longer matches the
 Caddyfile's, which the firewall should follow too. Each project's log is
-public, as the Projects tab shows it, so it reveals where photos came from and the names of compute machines, not
+public, as its project's card shows it, so it reveals where photos came from and the names of compute machines, not
 credentials. Back up `data/` yourself: a mesh is an hour of compute. Compute credentials are kept as before
 (encrypted on the admin page, or in `.env`), and cloud machines accept SSH only from this server's address.
 
@@ -1757,7 +1768,7 @@ Security, then WAF, then *Rate limiting rules* (or *Security rules*, then a rate
     backend/climbs/relevance.py    filter for photos substantially of the boulder
     backend/climbs/diversity.py    de-dup + view-graph diversity estimate
     backend/climbs/htmlmini.py     tiny DOM on html.parser (no bs4 needed)
-    frontend/index.html            UI: Climbs / Projects / Meshes tabs, three.js viewer, Leaflet map
+    frontend/index.html            UI: the tabs (Meshes, Outdoor, Indoor, Upload, Jobs), three.js viewer, Leaflet map
     backend/captureplan.py         for the phone apps: what of a mesh to photograph, and a light copy of it to draw
     backend/phonedata.py           what the apps record in each photo, and a mesh's size and place from it
     backend/frames.py              one mesh's coordinates in another's, from the cameras they share: a capture's mesh and the one it adds to

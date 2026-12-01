@@ -2844,6 +2844,27 @@ Chromium and its libraries take about 0.6 GB of the server's image (`THUMBS=1`, 
 have them too, to draw pictures for it.
 
 
+## The page's tabs (`frontend/index.html`)
+
+Reorganised on 2026-12-01, to make the page simpler for someone who only looks. Until then it had Climbs, Meshes, Areas
+and Projects, the last hidden from visitors.
+
+- **Meshes is the one list.** Climbs and Meshes showed much the same things twice, and a visitor had to learn which to
+  use. Meshes now has the search (a mesh's own name, its climbs' names and grades, its areas, where they are: all in the
+  list the page already holds, so it's instant), a Grade order (a mesh's hardest climb), and its climbs' details under
+  its card. Climbs with no mesh are fetched only for a search (`/api/climbs?unmeshed=1`) and listed under the meshes.
+- **The filter shows over the list**, as chips with a cross each, so that an area picked elsewhere (Outdoor, the map)
+  doesn't leave a list that's silently short.
+- **Outdoor and Indoor are ways in**, not lists of their own: an area or a list sets the Meshes filter. Areas are
+  grouped by the part of the world they're in, from their meshes' climbs' Mountain Project paths (`areaRegion()`): no
+  per-area setting. Lists are the areas whose climbs are all over (`off_map`).
+- **Upload is for anyone signed in**: one form (a climb found by searching, or a name; then the files), a finished mesh
+  folded away for editors, and the account's own projects with their progress. An account's token may also send a
+  large file in parts (`/api/uploads`, in `USER_MAY`), as a video needs.
+- **Jobs is the owner's**: the climbs' list with Import, the areas' jobs, and every project that isn't the owner's own
+  upload. A climb's details open there when the owner is in Jobs, else in Meshes.
+- A tab with tabs of its own shows a `.subtabs` row; each pane is still `pane-<name>`, and `goTab()` takes either name.
+
 ## Accounts (`backend/accounts.py`)
 
 **What they're for.** Friends adding to the site: photos and videos for climbs, captures from the apps, their own beta.

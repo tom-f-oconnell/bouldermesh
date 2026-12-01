@@ -14083,7 +14083,9 @@ USER_MAY = (("POST", r"/api/meshes/[0-9a-f]+/beta/sets"), ("PATCH", r"/api/meshe
             ("DELETE", r"/api/meshes/[0-9a-f]+/beta/sets/[0-9a-z]+"),
             # what it adds: a project of its own (photos, videos, an app's capture), meshed when its turn comes
             ("POST", r"/api/projects"), ("POST", r"/api/projects/[0-9a-f]+/(photos|capture|capture/points|capture/log|capture/crash|reconstruct|scenery|scenery/done|area)"),
-            ("DELETE", r"/api/projects/[0-9a-f]+"), ("POST", r"/api/submissions/[0-9a-f]+/(approve|decline)"))
+            ("DELETE", r"/api/projects/[0-9a-f]+"), ("POST", r"/api/submissions/[0-9a-f]+/(approve|decline)"),
+            # a large file of its own (a video, from the Upload tab) sent in parts, for the request that adds it to name
+            ("POST", r"/api/uploads"), ("POST", r"/api/uploads/[0-9a-f]{12}"))
 # what an editor may not change, of what the editing token may: the owner's alone (is_owner()). Deleting a project is
 # checked where it's done, as an editor may delete its own.
 OWNER_ONLY = (("DELETE", r"/api/meshes/[0-9a-f]+"), ("DELETE", r"/api/climbs/[0-9a-f]+"), ("DELETE", r"/api/campaigns/[0-9a-f]+"),
@@ -17478,10 +17480,13 @@ class Handler(BaseHTTPRequestHandler):
                 no_old, no_via = bool(qs.get("no_old")), bool(qs.get("no_via")) or not settings().get("site.via_links")
                 visitor = not self.is_editor()
                 fresh = (f" AND NOT {OLD_ANY}" if no_old else "") + (" AND m.hidden IS NULL" if visitor else "")
-                if qs.get("meshed"):
-                    conds.append(f"(id IN (SELECT l.climb_id FROM mesh_links l LEFT JOIN meshes m ON m.id=l.mesh_id WHERE 1{fresh}"
-                                 + (" AND COALESCE(l.note,'') NOT LIKE ?" if no_via else "") + ") OR area_path IN "
-                                 f"(SELECT boulder FROM meshes m WHERE boulder IS NOT NULL AND replaced_by IS NULL{fresh}))")
+                # meshed=1: only climbs with a mesh; unmeshed=1: only those with none (the Meshes tab's search lists them
+                # under its meshes), areas' own rows left out
+                if qs.get("meshed") or qs.get("unmeshed"):
+                    has = (f"(id IN (SELECT l.climb_id FROM mesh_links l LEFT JOIN meshes m ON m.id=l.mesh_id WHERE 1{fresh}"
+                           + (" AND COALESCE(l.note,'') NOT LIKE ?" if no_via else "") + ") OR COALESCE(area_path IN "
+                           f"(SELECT boulder FROM meshes m WHERE boulder IS NOT NULL AND replaced_by IS NULL{fresh}), 0))")
+                    conds.append(has if qs.get("meshed") else f"NOT {has} AND COALESCE(kind,'')!='area'")
                     args += [SHARED + "%"] if no_via else []
                 try:
                     limit = min(max(int((qs.get("limit") or ["500"])[0]), 1), 2000)

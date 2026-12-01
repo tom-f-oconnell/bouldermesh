@@ -115,12 +115,34 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   main{display:grid;grid-template-columns:400px 1fr;min-height:0}
   aside{border-right:1px solid var(--line);overflow:hidden;background:var(--panel);display:flex;flex-direction:column;min-height:0}
   .tabs{display:flex;border-bottom:1px solid var(--line)}
-  .tabs button{flex:1;background:transparent;color:var(--mute);border:0;border-bottom:2px solid transparent;padding:10px;border-radius:0;font-weight:600}
+  .tabs button{flex:1;background:transparent;color:var(--mute);border:0;border-bottom:2px solid transparent;padding:10px 4px;border-radius:0;font-weight:600}
   .tabs button.on{color:var(--fg);border-bottom-color:var(--acc)}
+  .tabs button.dim{opacity:.55}     /* Upload, for someone not signed in: there, but only to say how */
+  /* a tab's own tabs (Outdoor's Areas and Lists, say), under the tabs */
+  .subtabs{display:flex;gap:6px;padding:8px 14px 0} .subtabs[hidden]{display:none}
+  .subtabs button{background:transparent;color:var(--mute);border:1px solid var(--line);border-radius:999px;padding:3px 12px;font-size:12px;font-weight:600}
+  .subtabs button.on{color:var(--fg);border-color:var(--acc)}
+  /* Outdoor: the areas under the part of the world each is in, and the lists; Indoor's gyms the same way */
+  #oareas details,.olist{border:1px solid var(--line);border-radius:8px;background:var(--bg);margin-bottom:8px}
+  #oareas summary{padding:8px 10px;font-size:13px;color:var(--fg);font-weight:600} #oareas summary small{font-weight:400;color:var(--mute);margin-left:6px}
+  #oareas .osub{padding:6px 10px 2px;font-size:11px;text-transform:uppercase;letter-spacing:.6px;color:var(--mute);border-top:1px solid var(--line)}
+  .orow{display:flex;gap:8px;align-items:baseline;width:100%;text-align:left;background:transparent;color:var(--fg);border:0;border-radius:0;padding:6px 10px;font-size:13px;font-weight:400;text-decoration:none}
+  .orow:hover{background:var(--src-bg)} .orow .grow{min-width:0} .orow small{color:var(--mute);white-space:nowrap}
+  .olist .orow{border-radius:8px;padding:9px 10px}
+  /* the Meshes tab's filter as it stands, over the list: each part with a cross to drop it */
+  #m-chips:empty{display:none} #m-chips{margin:0 0 8px} #m-chips .chip{cursor:default} #m-chips .chip button{background:transparent;border:0;color:var(--mute);padding:0 0 0 5px;font-size:11px;cursor:pointer}
+  #m-chips .chip button:hover{color:var(--fg)}
+  #m-search-x[hidden],#m-share[hidden]{display:none}
+  #m-nomesh h3{font-size:12px;text-transform:uppercase;letter-spacing:.8px;color:var(--mute);margin:14px 0 8px}
+  #m-nomesh .card{cursor:pointer} #m-nomesh .card.opening{cursor:progress;opacity:.6}
+  /* Upload: the climb picked by searching, and what an account may press on its own cards there (hidden from anyone not editing elsewhere) */
+  #up-climb-found:empty{display:none} #up-climb-found{border:1px solid var(--line);border-radius:6px;margin-top:4px;max-height:220px;overflow:auto;background:var(--bg)}
+  #pane-upload section[hidden],#up-climb-box[hidden],#up-climb-picked[hidden]{display:none}
+  #pane-upload p{font-size:13px;margin:0 0 8px} #pane-upload a{color:var(--acc)}
+  body.account #my-projects>.card>.row label.file,body.account #my-projects>.card>.row>.rec,body.account #my-projects>.card>.row>.del{display:revert!important}
   .pane{display:none;overflow:auto;padding:14px;flex:1;flex-direction:column;gap:16px}
   .pane.on{display:flex}
   section h2{font-size:12px;text-transform:uppercase;letter-spacing:.8px;color:var(--mute);margin:0 0 8px}
-  section h2 a.byname{text-transform:none;letter-spacing:0;font-size:12px;font-weight:400;color:var(--acc)}
   .card{border:1px solid var(--line);border-radius:8px;padding:10px;background:var(--bg);margin-bottom:8px}
   .card.active{border-color:var(--acc)}
   .chip.dim{color:var(--dim);opacity:.8}
@@ -152,7 +174,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   body.readonly .findsize,body.readonly button.find,body.readonly:not(.account) button.mark,body.readonly:not(.account) #vbadd,
   body.readonly .tryskipped,body.readonly .editopt,body.readonly .pause,body.readonly .unpause,body.readonly #pieces .undo,
   body.readonly #nearby [data-save],body.readonly #nearby [data-unedit],
-  body.readonly .tabs button[data-tab=projects],body.readonly .projs,body.readonly .campacts{display:none!important}
+  body.readonly .tabs button[data-tab=jobs],body.notowner .tabs button[data-tab=jobs],body.noupload .tabs button[data-tab=upload],
+  body.readonly .projs,body.readonly .campacts{display:none!important}
   /* what an editor may not do: the site's owner's alone (OWNER_ONLY in server.py): deleting, areas' jobs, harvesting and meshing
      again, a project's job retried, stopped or meshed next, finding beta or size, and linking */
   body.notowner .owneronly,body.notowner .linksel,body.notowner .unlink,body.notowner .harvest,body.notowner .meshboulder,
@@ -472,6 +495,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   .bhold{gap:6px;padding:2px 4px;border-radius:5px;font-size:12px;cursor:pointer} .bhold.on{outline:1px solid var(--acc);outline-offset:-1px}
   .bhold select{width:auto;padding:2px 4px;font-size:12px}
   .phone{display:none}
+  #oa-view,#am-view{display:none}     /* a phone's switch between the areas' list and their map */
+  #am-view{position:absolute;top:10px;right:10px;z-index:600;background:var(--overlay)} #areamap .seg button{padding:5px 12px;font-size:13px}
   /* A phone's progress loading a mesh, over whichever view is showing until the mesh is ready to see */
   #loading{position:fixed;inset:0;z-index:2500;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.3);pointer-events:none}
   #loading[hidden]{display:none}
@@ -487,6 +512,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   /* A phone shows either the controls or the view, which then has the whole screen, with nothing over the mesh */
   @media (max-width:860px){
     body,main{grid-template-columns:minmax(0,1fr)} aside{border-right:0} #right{display:none} .phone{display:inline-block}
+    #oa-view,#am-view{display:inline-flex} #oa-view button{padding:5px 12px;font-size:13px} #areamap .areahead{display:none}
     body.full{grid-template-rows:1fr} body.full header,body.full aside{display:none} body.full #right{display:grid}
     header{padding:6px 10px;gap:8px;flex-wrap:wrap;min-width:0;max-width:100vw;box-sizing:border-box} header h1{display:none}
     /* the page itself never scrolls on a phone (its panes and notes scroll inside): nothing that overflows the view, as
@@ -571,22 +597,132 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
 <main>
   <aside>
     <div class="tabs">
-      <button data-tab="climbs" class="on">Climbs</button>
-      <button data-tab="meshes">Meshes</button>
-      <button data-tab="areas">Areas</button>
-      <button data-tab="projects">Projects</button>
+      <button data-tab="meshes" class="on">Meshes</button>
+      <button data-tab="outdoor">Outdoor</button>
+      <button data-tab="indoor">Indoor</button>
+      <button data-tab="upload">Upload</button>
+      <button data-tab="jobs">Jobs</button>
       <button data-tab="help" title="Leave a comment, report a bug, or support the site" aria-label="Comments, bug reports and support">?</button>
     </div>
+    <!-- a tab's own tabs: each shows one pane (pane-<data-pane>) -->
+    <div class="subtabs" data-of="outdoor" hidden><button data-pane="oareas" class="on">Areas</button><button data-pane="lists">Lists</button></div>
+    <div class="subtabs" data-of="indoor" hidden><button data-pane="gyms" class="on">Gyms</button><button data-pane="boards">Boards</button></div>
+    <div class="subtabs" data-of="jobs" hidden><button data-pane="climbs" class="on">Climbs</button><button data-pane="areas">Areas</button><button data-pane="projects">Projects</button></div>
 
-    <!-- ============================ CLIMBS ============================ -->
-    <div class="pane on" id="pane-climbs">
+    <!-- ============================ MESHES ============================ -->
+    <div class="pane on" id="pane-meshes">
+      <section>
+        <h2>Meshes <small id="m-count"></small></h2>
+        <div class="row" style="margin-bottom:6px"><input type="text" id="m-search" class="grow" autocomplete="off" placeholder="search: climb, boulder, area, grade" aria-label="Search the meshes" title="Each word in a mesh's name, its climbs' names and grades, its boulder or its area. Climbs that match and have no mesh yet are listed under the meshes."><button class="sm sec" id="m-search-x" type="button" hidden aria-label="Clear the search" title="Clear the search">✕</button><button class="sm sec cardshare" id="m-share" type="button" hidden aria-label="Share this search" title="Share a link to this search: on a phone, with its apps; elsewhere, copied for you to paste"></button></div>
+        <div class="row" style="margin-bottom:6px">
+          <label>Sort by <select id="m-sort" style="width:auto">
+            <option value="created">Newest</option><option value="grade">Grade</option><option value="faces">Faces</option><option value="placed">Photos placed</option>
+            <option value="views">Distinct viewpoints</option><option value="around">Coverage around the rock</option>
+            <option value="share">Share of its photos placed</option><option value="rating">Rating (everyone's)</option>
+            <option value="mine">My rating</option></select></label>
+          <button class="sm sec" id="m-dir" title="Reverse the order">↓</button>
+        </div>
+        <details id="m-filter" style="margin-bottom:8px"><summary>Filter <small id="m-filter-note"></small><span id="m-clear-wrap"><button class="sm sec" id="m-clear" title="All meshes, every area, every range back to its ends, and nothing hidden for its rating or lack of beta">Clear the filter</button></span></summary>
+          <div class="meta" style="margin-bottom:4px" title="Each placed photo counts once among those taken within 15° of the same direction from the rock, so many frames of one video count about once. Coverage: how much of a full circle round the rock its photos see, from above.">Distinct viewpoints count photos taken from nearly the same spot once; coverage is how far round the rock its photos go. A filter left at its ends leaves out nothing, and meshes without that number stay.</div>
+          <div class="row" id="m-kinds" style="margin:4px 0 6px" title="Climbs: made for one climb. Groups: from the photos of more than one, but not every climb on a rock Mountain Project names as one boulder (pools of climbs whose photos match, and boulders' meshes that don't place every climb on them). Boulders: every climb known on a rock Mountain Project names as one boulder, each placed by its own photos. Meshes linked to no climb show only with all three ticked. At least one stays ticked."><span class="meta">Of:</span>
+            <label><input type="checkbox" data-kind="boulders"> <span>Boulders</span></label>
+            <label><input type="checkbox" data-kind="groups"> <span>Groups</span></label>
+            <label><input type="checkbox" data-kind="climbs"> <span>Climbs</span></label></div>
+          <div id="m-areas"></div>
+          <div id="m-ranges"></div>
+          <div class="checks" style="margin-top:8px">
+            <label title="Rated 1.5 or under on average, with bad 1, OK 2 and good 3"><input type="checkbox" id="m-nobad"> Hide those rated bad</label>
+            <label title="Those you rated bad in their 3D view, in this browser"><input type="checkbox" id="m-nomine"> Hide those I rated bad</label>
+            <label title="Those with holds found in their videos or marked by hand"><input type="checkbox" id="m-onlybeta"> Only meshes with beta</label></div>
+          <div class="checks" style="margin-top:6px"><label><input type="checkbox" id="m-older"> Show older versions of rebuilt meshes</label></div>
+        </details>
+        <div id="m-chips" class="chips"></div>
+        <div id="m-climb-open"></div>
+        <div id="meshes"></div>
+        <div id="m-nomesh"></div>
+      </section>
+    </div>
+    <!-- ============================ OUTDOOR: AREAS ============================ -->
+    <div class="pane" id="pane-oareas">
+      <section>
+        <h2 class="row" style="align-items:baseline"><span class="grow">Areas <small id="oa-count"></small></span>
+          <span class="seg phone" id="oa-view" role="group" aria-label="The areas as a list or on a map"><button class="on" data-v="list">List</button><button data-v="map">Map</button></span></h2>
+        <p class="meta" style="margin:0 0 8px">Pick an area to list its meshes.</p>
+        <div id="oareas"></div>
+      </section>
+    </div>
+
+    <!-- ============================ OUTDOOR: LISTS ============================ -->
+    <div class="pane" id="pane-lists">
+      <section>
+        <h2>Lists <small id="ol-count"></small></h2>
+        <p class="meta" style="margin:0 0 8px">Climbs from all over that belong together, like the hardest in the world. Pick a list for its meshes.</p>
+        <div id="olists"></div>
+      </section>
+    </div>
+
+    <!-- ============================ INDOOR: GYMS ============================ -->
+    <div class="pane" id="pane-gyms">
+      <section>
+        <h2>Gyms <small id="g-count"></small></h2>
+        <p class="meta" style="margin:0 0 8px">Gyms' walls and hold libraries, from captures taken with the phone apps.</p>
+        <div id="gyms"></div>
+      </section>
+    </div>
+
+    <!-- ============================ INDOOR: BOARDS ============================ -->
+    <div class="pane" id="pane-boards">
+      <section>
+        <h2>Boards</h2>
+        <p class="status">Coming soon: training boards that are the same in every gym (the MoonBoard in its versions, the Tension Board and others), with their holds and climbs.</p>
+      </section>
+    </div>
+
+    <!-- ============================ UPLOAD ============================ -->
+    <div class="pane" id="pane-upload">
+      <section id="up-signin" hidden>
+        <h2>Add your own photos</h2>
+        <p>Photos and videos of a boulder can be added here, to be made into a mesh. That needs an account.</p>
+        <p><a href="#" id="up-signin-go">Sign in</a> if you have one. Accounts are by invitation for now: to ask for one,
+          <a href="#" id="up-ask">leave a comment</a>.</p>
+      </section>
+      <section id="up-add">
+        <h2>Add photos or videos</h2>
+        <p class="meta" style="margin:0 0 8px">Your own, of one boulder, from all round it: a few dozen photos, or a slow video. They're made into a mesh of their own.</p>
+        <div id="up-climb-box">
+          <input type="text" id="up-climb" autocomplete="off" placeholder="the climb they're of: search by name (optional)" aria-label="The climb they're of" style="width:100%">
+          <div id="up-climb-found"></div>
+        </div>
+        <div id="up-climb-picked" class="row" hidden style="margin-bottom:6px"><span class="grow"></span><button class="sm sec" type="button" title="Choose another climb, or none">✕</button></div>
+        <input type="text" id="pname" placeholder="a name for them (e.g. Big Columbia Boulder, west face)" aria-label="A name for them" style="width:100%;margin-top:6px">
+        <div class="row" style="margin-top:8px"><span class="upfile"><button id="up-go" type="button">Choose photos or videos…</button><input type="file" id="up-files" multiple accept="image/jpeg,image/png,video/*" hidden></span>
+          <span class="meta grow" id="up-note" role="status"></span></div>
+      </section>
+      <section id="up-mesh">
+        <details id="up-mesh-box"><summary>Upload a finished mesh instead</summary>
+          <p class="meta" style="margin:6px 0">A mesh made elsewhere: it's shown here first, and uploaded once you say so.</p>
+          <div class="row" style="margin-bottom:8px">
+            <label class="file"><button class="sec" type="button">Upload mesh (.ply .obj .glb .stl)</button>
+              <input type="file" id="meshfile" multiple accept=".ply,.obj,.mtl,.glb,.gltf,.stl,.bin,.png,.jpg,.jpeg"></label>
+            <select id="upclimb" style="width:170px"><option value="">link to climb (optional)</option></select>
+          </div>
+        </details>
+      </section>
+      <section id="up-mine">
+        <h2>Your uploads <small class="meta" id="up-quota" style="text-transform:none;font-weight:normal;letter-spacing:0"></small></h2>
+        <div id="my-projects"></div>
+      </section>
+    </div>
+
+    <!-- ============================ JOBS: CLIMBS (the owner's) ============================ -->
+    <div class="pane" id="pane-climbs">
       <section class="w">
         <h2>Import</h2>
         <div class="row">
           <input type="text" id="imp-url" class="grow" placeholder="mountainproject.com route URL · climbing-history.org/climb/… · openbeta.io/climbs/<uuid> · kaya link">
           <button id="imp-go">Import</button>
         </div>
-        <p class="meta" style="margin:6px 0 0">One climb's link. A whole area, or a climbing-history.org list of the hardest: start a job for it in the Areas tab.</p>
+        <p class="meta" style="margin:6px 0 0">One climb's link. A whole area, or a climbing-history.org list of the hardest: start a job for it under Areas, beside this.</p>
         <details style="margin-top:8px"><summary>Add manually / Kaya export</summary>
           <div class="row" style="margin-top:6px"><input type="text" id="m-name" placeholder="name" class="grow"><input type="text" id="m-grade" placeholder="grade" style="width:80px"></div>
           <div class="row" style="margin-top:6px"><input type="text" id="m-boulder" placeholder="boulder name" class="grow"><input type="text" id="m-ll" placeholder="lat, lng" style="width:150px"></div>
@@ -598,7 +734,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
       </section>
       <section>
         <h2>Climbs <small id="c-count"></small></h2>
-        <div class="row" style="margin-bottom:6px"><input type="text" id="c-filter" class="grow" placeholder="search every climb: name, boulder, area, grade" title="Each word in a climb's name, boulder, area or grade. A source's name (climbing-history.org, OpenBeta, Kaya) finds every climb from there too; Mountain Project's doesn't, as nearly all are from it."><button class="sm sec cardshare" id="c-share" type="button" hidden aria-label="Share this search" title="Share a link to this search, which opens the Climbs tab with it: on a phone, with its apps; elsewhere, copied for you to paste"></button></div>
+        <div class="row" style="margin-bottom:6px"><input type="text" id="c-filter" class="grow" placeholder="search every climb: name, boulder, area, grade" title="Each word in a climb's name, boulder, area or grade. A source's name (climbing-history.org, OpenBeta, Kaya) finds every climb from there too; Mountain Project's doesn't, as nearly all are from it."></div>
         <div class="checks" style="margin-bottom:6px"><label><input type="checkbox" id="c-meshed" checked autocomplete="off"> Hide climbs without meshes</label></div>
         <div class="row" style="margin-bottom:6px">
           <label title="Newest mesh: when each climb's newest mesh was made; a search's words in a name come first. Grade: climbs of no V grade come last. Meshes of no climb are listed among them.">Sort by <select id="c-sort" style="width:auto">
@@ -617,7 +753,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
       </section>
     </div>
 
-    <!-- ============================ AREAS ============================ -->
+    <!-- ============================ JOBS: AREAS (the owner's) ============================ -->
     <div class="pane" id="pane-areas">
       <section class="w">
         <details id="ca-box" open><summary><h2>Start a job</h2></summary>
@@ -677,22 +813,14 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
         <h2>Areas <small class="meta" id="areas-tally" style="text-transform:none;font-weight:normal"></small>
           <small class="meta" id="areas-loading" style="text-transform:none;font-weight:normal"><span class="minispin"></span> loading…</small></h2>
         <div id="campaigns"></div>
-        <p class="meta" style="margin-top:14px"><a href="/gyms">Gyms</a>: their walls and hold libraries, from gym captures taken with the apps.</p>
       </section>
     </div>
 
-    <!-- ============================ PROJECTS ============================ -->
+    <!-- ============================ JOBS: PROJECTS (the owner's) ============================ -->
     <div class="pane" id="pane-projects">
-      <section class="w">
-        <h2>New project (your own photos)</h2>
-        <div class="row">
-          <input type="text" id="pname" placeholder="Project name (e.g. Big Columbia Boulder, west face)" class="grow">
-          <select id="pclimb" style="width:160px"><option value="">no climb link</option></select>
-          <button id="create">Create</button>
-        </div>
-      </section>
       <section>
         <h2>Projects (photos → mesh)</h2>
+        <p class="meta" style="margin:0 0 8px">The areas', and other people's. Your own are on the Upload tab.</p>
         <div id="p-interrupted"></div>
         <div id="projects"></div>
       </section>
@@ -732,41 +860,6 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
         <a id="donate" target="_blank" rel="noopener noreferrer">Donate</a>
       </section>
     </div>
-
-    <!-- ============================ MESHES ============================ -->
-    <div class="pane" id="pane-meshes">
-      <section>
-        <h2 class="row" style="align-items:baseline"><span class="grow">Meshes <small id="m-count"></small></span><a href="#" id="m-byname" class="byname" title="Find a climb by its name, boulder, area or grade, on the Climbs tab">Search by name</a></h2>
-        <div class="row w" style="margin-bottom:8px">
-          <label class="file"><button class="sec" type="button">Upload mesh (.ply .obj .glb .stl)</button>
-            <input type="file" id="meshfile" multiple accept=".ply,.obj,.mtl,.glb,.gltf,.stl,.bin,.png,.jpg,.jpeg"></label>
-          <select id="upclimb" style="width:170px"><option value="">link to climb (optional)</option></select>
-        </div>
-        <div class="row" style="margin-bottom:6px">
-          <label>Sort by <select id="m-sort" style="width:auto">
-            <option value="created">Newest</option><option value="faces">Faces</option><option value="placed">Photos placed</option>
-            <option value="views">Distinct viewpoints</option><option value="around">Coverage around the rock</option>
-            <option value="share">Share of its photos placed</option><option value="rating">Rating (everyone's)</option>
-            <option value="mine">My rating</option></select></label>
-          <button class="sm sec" id="m-dir" title="Reverse the order">↓</button>
-        </div>
-        <details id="m-filter" style="margin-bottom:8px"><summary>Filter <small id="m-filter-note"></small><span id="m-clear-wrap"><button class="sm sec" id="m-clear" title="All meshes, every area, every range back to its ends, and nothing hidden for its rating or lack of beta">Clear the filter</button></span></summary>
-          <div class="meta" style="margin-bottom:4px" title="Each placed photo counts once among those taken within 15° of the same direction from the rock, so many frames of one video count about once. Coverage: how much of a full circle round the rock its photos see, from above.">Distinct viewpoints count photos taken from nearly the same spot once; coverage is how far round the rock its photos go. A filter left at its ends leaves out nothing, and meshes without that number stay.</div>
-          <div class="row" id="m-kinds" style="margin:4px 0 6px" title="Climbs: made for one climb. Groups: from the photos of more than one, but not every climb on a rock Mountain Project names as one boulder (pools of climbs whose photos match, and boulders' meshes that don't place every climb on them). Boulders: every climb known on a rock Mountain Project names as one boulder, each placed by its own photos. Meshes linked to no climb show only with all three ticked. At least one stays ticked."><span class="meta">Of:</span>
-            <label><input type="checkbox" data-kind="boulders"> <span>Boulders</span></label>
-            <label><input type="checkbox" data-kind="groups"> <span>Groups</span></label>
-            <label><input type="checkbox" data-kind="climbs"> <span>Climbs</span></label></div>
-          <div id="m-areas"></div>
-          <div id="m-ranges"></div>
-          <div class="checks" style="margin-top:8px">
-            <label title="Rated 1.5 or under on average, with bad 1, OK 2 and good 3"><input type="checkbox" id="m-nobad"> Hide those rated bad</label>
-            <label title="Those you rated bad in their 3D view, in this browser"><input type="checkbox" id="m-nomine"> Hide those I rated bad</label>
-            <label title="Those with holds found in their videos or marked by hand"><input type="checkbox" id="m-onlybeta"> Only meshes with beta</label></div>
-          <div class="checks" style="margin-top:6px"><label><input type="checkbox" id="m-older"> Show older versions of rebuilt meshes</label></div>
-        </details>
-        <div id="meshes"></div>
-      </section>
-    </div>
   </aside>
 
   <div id="right">
@@ -789,7 +882,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
       <div id="linkmenu" hidden></div>
       <div id="vtop">
         <div id="vtopr">
-          <button class="sm sec" id="vclimb" hidden title="The climb this mesh is of, under Climbs, with its photos and details">Open climb</button>
+          <button class="sm sec" id="vclimb" hidden title="The climb this mesh is of, with its photos and details">Open climb</button>
           <div id="pieces"></div>
         </div>
         <div id="viewnote"></div>
@@ -847,7 +940,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
       <div id="drop">Drop mesh file to upload &amp; view</div>
     </div>
     <div id="map"></div>
-    <div id="areamap"><div class="areahead">Areas with meshes: pick one to list its meshes, or pick a mesh on the left</div>
+    <div id="areamap"><span class="seg" id="am-view" role="group" aria-label="The areas as a list or on a map"><button data-v="list">List</button><button class="on" data-v="map">Map</button></span><div class="areahead">Areas with meshes: pick one to list its meshes, or pick a mesh on the left</div>
       <div class="arealoading"><span class="minispin"></span> Loading the areas…</div></div>
   </div>
 </main>
@@ -937,9 +1030,10 @@ const appBeta = window.BoulderMeshApp?.keepBeta ? {
   : null;
 const noSignal = e => !!appBeta && e instanceof TypeError;
 const isDraftOnly = s => !!s && String(s.id).startsWith('local-');
-// the changes api() sends from a browser that isn't an editor's: an account's own, its sets of beta, and what it added
-// (deleted from its panel)
-const accountMay = url => /^\/api\/account\//.test(url) || (!!account && /^\/api\/(meshes\/[0-9a-f]+\/beta\/sets(\/|$)|projects\/[0-9a-f]+$)/.test(url));
+// the changes api() sends from a browser that isn't an editor's: an account's own, its sets of beta, and what it adds on
+// the Upload tab (a project of its own: made, its photos and videos sent, in parts if large, its mesh asked for, its area
+// chosen, or deleted), as the server's USER_MAY has them
+const accountMay = url => /^\/api\/account\//.test(url) || (!!account && /^\/api\/(meshes\/[0-9a-f]+\/beta\/sets(\/|$)|projects(\/[0-9a-f]+(\/(photos|reconstruct|area))?)?$|uploads(\/[0-9a-f]+)?(\?|$))/.test(url));
 // the server's renderer drawing a mesh's picture (backend/thumbs.py), at /m/<id>?thumb=auto or ?thumb=<a camera, as
 // JSON>: the view alone, its whole size, with no controls, notes or reports, from its preview copy without a splat
 const thumbMode = new URLSearchParams(location.search).get('thumb'), thumbFit = !!new URLSearchParams(location.search).get('fit');
@@ -1238,12 +1332,34 @@ const fmtLL = (lat,lng) => (lat==null||lng==null) ? '—' : `${(+lat).toFixed(5)
 document.querySelectorAll('label.file > button').forEach(b => b.onclick = () => b.parentNode.querySelector('input').click());
 
 // tabs + right pane
-document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
-  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x===b));
-  document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.id === 'pane-' + b.dataset.tab));
-  if (b.dataset.tab === 'projects') { if (polling) projectDetails(); poll(); }     // followed while it shows (poll() draws them)
-  if (b.dataset.tab === 'areas') { campaignLoop(); if (!phone.matches) { viewChosen++; showRight('areas', true); } }     // every 5 s while it shows; the areas' map beside it
-});
+// A tab shows one pane (pane-<its name>), or has tabs of its own (.subtabs: Outdoor, Indoor, Jobs), each showing one: the
+// one of them last chosen. goTab() takes a tab's name or a pane's, and says whether it's this visitor's to see (Jobs is
+// the owner's alone)
+const TAB_OF = {};      // each pane under a tab with tabs of its own: that tab
+document.querySelectorAll('.subtabs').forEach(s => s.querySelectorAll('button').forEach(b => { TAB_OF[b.dataset.pane] = s.dataset.of; }));
+const mainTab = () => document.querySelector('.tabs button.on').dataset.tab;
+const paneOn = id => $('#pane-' + id).classList.contains('on');
+function goTab(name){
+  const tab = TAB_OF[name] || name, btn = document.querySelector(`.tabs button[data-tab="${tab}"]`);
+  if (!btn || getComputedStyle(btn).display === 'none') return false;
+  const subs = document.querySelector(`.subtabs[data-of="${tab}"]`);
+  if (subs && TAB_OF[name]) subs.querySelectorAll('button').forEach(x => x.classList.toggle('on', x.dataset.pane === name));
+  const pane = subs ? subs.querySelector('button.on').dataset.pane : tab;
+  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === btn));
+  document.querySelectorAll('.subtabs').forEach(x => { x.hidden = x !== subs; });
+  document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.id === 'pane-' + pane));
+  if (pane === 'projects' || pane === 'upload') { if (pane === 'upload') showUpload(); if (editor || account) { if (polling) projectDetails(); poll(); } }     // followed while it shows (poll() draws them)
+  if (pane === 'areas') campaignLoop();      // every 5 s while it shows
+  if (pane === 'oareas' || pane === 'lists') renderOutdoor();
+  if (pane === 'gyms') loadGyms();
+  if (['oareas', 'lists', 'areas'].includes(pane) && !phone.matches) { viewChosen++; showRight('areas', true); }     // the areas' map beside them
+  return true;
+}
+document.querySelectorAll('.tabs button').forEach(b => { b.onclick = () => goTab(b.dataset.tab); });
+document.querySelectorAll('.subtabs button').forEach(b => { b.onclick = () => goTab(b.dataset.pane); });
+// a project's card: under Jobs for the owner, else among its account's own, on Upload
+const goProjects = () => goTab('projects') || goTab('upload');
+const isOwner = () => editor && statusCache.owner !== false;
 // The ? tab's form: a comment or bug report, to POST /api/feedback (data/feedback.jsonl there), from anyone, editing or
 // not. Its hidden "website" field is for bots that fill in every field: the server drops what comes with it filled in.
 // The viewer's Report a problem button, beside its notes' button: the form, as a bug report about the mesh in view
@@ -1279,7 +1395,7 @@ $('#vreport').onclick = () => {
   $('#fb-note').textContent = '';
   if (APP) { $('#fbdlg').showModal(); return $('#fb-text').focus(); }
   setFull(false);     // on a phone, out of the view on its own, to the tabs
-  document.querySelector('.tabs button[data-tab=help]').click();
+  goTab('help');
   $('#fb-text').focus();
 };
 $('#fb').addEventListener('submit', async ev => {
@@ -1481,7 +1597,7 @@ function drawAreas(){
     const said = [esc(p.a), plural2(p.n, 'mesh'), ...(editor && look ? [esc(p.note || look[2].split(':')[0])] : [])].join(' · ');
     L.circleMarker([p.lat, p.lng], { radius: Math.min(22, 7 + 2.5 * Math.sqrt(p.n)), color: colour, weight: 2, fillOpacity: p.n ? .6 : .25 })
       .bindTooltip(said, { permanent: true, direction: 'right', offset: [10, 0], className: 'arealabel' })
-      .on('click', () => p.n ? listArea(p.a) : (document.querySelector('.tabs button[data-tab=areas]').click(), setFull(false)))
+      .on('click', () => p.n ? listArea(p.a) : (goTab('areas'), setFull(false)))
       .addTo(areaLayer);
   }
   if (!areaFitted && pts.length) {      // the whole world's map, centred on where the areas are, as near as fits them all
@@ -1490,14 +1606,171 @@ function drawAreas(){
   }
   requestAnimationFrame(placeAreaLabels);      // once the labels are in the page, with their sizes
 }
+// ---- Outdoor: the areas with meshes, under the part of the world each is in (a dropdown for each part), and the lists
+// (climbs from all over that belong together: climbing-history.org's hardest). Picking either lists its meshes. Where an
+// area is comes from its meshes' climbs' Mountain Project paths: a US state at the top, or International, a continent,
+// a country; climbing-history.org's start with the country
+const US_STATES = new Set(('Alabama Alaska Arizona Arkansas California Colorado Connecticut Delaware Florida Georgia Hawaii Idaho Illinois Indiana Iowa Kansas Kentucky '
+  + 'Louisiana Maine Maryland Massachusetts Michigan Minnesota Mississippi Missouri Montana Nebraska Nevada New_Hampshire New_Jersey New_Mexico New_York North_Carolina '
+  + 'North_Dakota Ohio Oklahoma Oregon Pennsylvania Rhode_Island South_Carolina South_Dakota Tennessee Texas Utah Vermont Virginia Washington West_Virginia Wisconsin Wyoming '
+  + 'Washington_DC').split(' ').map(x => x.replace(/_/g, ' ')));
+const CONTINENTS = { Europe: 'Austria Belgium Bulgaria Croatia Czechia Denmark Finland France Germany Greece Hungary Iceland Ireland Italy Netherlands Norway Poland Portugal Romania Russia Serbia Slovakia Slovenia Spain Sweden Switzerland Turkey Ukraine United_Kingdom',
+  'North America': 'Canada Mexico Cuba Greenland', 'South America': 'Argentina Bolivia Brazil Chile Colombia Ecuador Peru Venezuela',
+  Asia: 'China India Indonesia Iran Israel Japan Jordan Kazakhstan Malaysia Mongolia Nepal Oman Philippines Singapore South_Korea Taiwan Thailand Vietnam',
+  Africa: 'Egypt Kenya Madagascar Morocco Namibia South_Africa Tanzania Zimbabwe', Oceania: 'Australia New_Zealand' };
+const CONTINENT_OF = Object.fromEntries(Object.entries(CONTINENTS).flatMap(([k, v]) => v.split(' ').map(c => [c.replace(/_/g, ' '), k])));
+const ELSEWHERE = 'Elsewhere';
+// [the part of the world, the state or country in it] of a path, or null with none
+function areaRegion(path){
+  const p = (path || []).map(x => x.replace(/^\* /, ''));
+  if (!p.length) return null;
+  if (p[0] === 'International') return [p[1] || ELSEWHERE, p[2] || ''];
+  if (US_STATES.has(p[0])) return ['United States', p[0]];
+  if (p[0] === 'United States') return ['United States', p[1] || ''];
+  return [CONTINENT_OF[p[0]] || ELSEWHERE, p[0]];
+}
+let regionsOpen = new Set();
+try { regionsOpen = new Set(JSON.parse(localStorage.getItem('bm_regions') || '[]')); } catch {}
+let outdoorKey = '';
+function renderOutdoor(){
+  const el = $('#oareas'), lists = $('#olists');
+  if (!meshesReady) { el.innerHTML = lists.innerHTML = '<div class="status"><span class="minispin"></span> loading…</div>'; outdoorKey = ''; return; }
+  const by = {};      // each area or list: how many meshes, where their climbs are, and whether it's a list
+  for (const m of meshesCache) {
+    if (m.replaced_by) continue;
+    const r = areaRegion(m.area_path);
+    for (const a of new Set(meshAreas(m))) {
+      if (a === NO_AREA) continue;
+      const x = (by[a] ||= { a, n: 0, at: {}, list: false });
+      x.n++;
+      if (m.off_map?.includes(a)) x.list = true;
+      if (r) x.at[r.join('|')] = (x.at[r.join('|')] || 0) + 1;
+    }
+  }
+  const key = JSON.stringify(by);
+  if (key === outdoorKey) return;      // drawn already
+  outdoorKey = key;
+  const all = Object.values(by), found = all.filter(x => x.list), areas = all.filter(x => !x.list);
+  const row = x => `<button class="orow" data-area="${esc(x.a)}" title="List its meshes"><span class="grow">${esc(x.a)}</span><small>${plural2(x.n, 'mesh')}</small></button>`;
+  const regions = {};
+  for (const x of areas) {      // where most of its meshes' climbs are
+    const [region, sub] = (Object.entries(x.at).sort((a, b) => b[1] - a[1])[0]?.[0] || ELSEWHERE + '|').split('|');
+    ((regions[region] ||= {})[sub] ||= []).push(x);
+  }
+  const order = Object.keys(regions).sort((a, b) => (b === 'United States') - (a === 'United States') || (a === ELSEWHERE) - (b === ELSEWHERE) || a.localeCompare(b));
+  $('#oa-count').textContent = areas.length ? `(${areas.length})` : '';
+  el.innerHTML = order.map(region => {
+    const subs = regions[region], inIt = Object.values(subs).flat();
+    return `<details data-region="${esc(region)}"${regionsOpen.has(region) || order.length === 1 ? ' open' : ''}><summary>${esc(region)}<small>${plural(inIt.length, 'area')} · ${plural2(inIt.reduce((t, x) => t + x.n, 0), 'mesh')}</small></summary>
+      ${Object.keys(subs).sort((a, b) => !a - !b || a.localeCompare(b)).map(sub => `${sub || Object.keys(subs).length > 1 ? `<div class="osub">${esc(sub || 'Elsewhere in it')}</div>` : ''}${subs[sub].sort((a, b) => a.a.localeCompare(b.a)).map(row).join('')}`).join('')}</details>`;
+  }).join('') || '<div class="status">No areas with meshes yet.</div>';
+  $('#ol-count').textContent = found.length ? `(${found.length})` : '';
+  lists.innerHTML = found.sort((a, b) => a.a.localeCompare(b.a)).map(x => `<div class="olist">${row(x)}</div>`).join('') || '<div class="status">No lists yet.</div>';
+}
+for (const id of ['#oareas', '#olists']) $(id).addEventListener('click', ev => { const b = ev.target.closest('[data-area]'); if (b) listArea(b.dataset.area); });
+$('#oareas').addEventListener('toggle', ev => {
+  const r = ev.target.dataset?.region;
+  if (!r) return;
+  ev.target.open ? regionsOpen.add(r) : regionsOpen.delete(r);
+  try { localStorage.setItem('bm_regions', JSON.stringify([...regionsOpen])); } catch {}
+}, true);
+// on a phone, which shows the tabs or the view: between the areas' list and their map, from either
+// (the map is fitted to its areas again each time: made while a phone showed the tabs, it had no size to fit them to)
+$('#oa-view').onclick = ev => { if (ev.target.dataset.v === 'map') { viewChosen++; areaFitted = false; areaKey = ''; showRight('areas'); } };
+$('#am-view').onclick = ev => { if (ev.target.dataset.v === 'list') { setFull(false); goTab('oareas'); } };
+
+// ---- Indoor: the gyms (each a page of its own: its walls and hold library)
+let gymsAsked = 0;
+async function loadGyms(){
+  if (Date.now() - gymsAsked < 60000) return;
+  gymsAsked = Date.now();
+  const el = $('#gyms');
+  if (!el.children.length) el.innerHTML = '<div class="status"><span class="minispin"></span> loading…</div>';
+  try {
+    const { gyms } = await api('/api/gyms');
+    $('#g-count').textContent = gyms.length ? `(${gyms.length})` : '';
+    el.innerHTML = gyms.map(g => `<div class="olist"><a class="orow" href="/gym/${esc(g.id)}" title="Its walls and hold library"><span class="grow">${esc(g.name)}</span><small>${plural(g.captures, 'capture')} · ${plural(g.holds, 'hold')}</small></a></div>`).join('')
+      || '<div class="status">No gyms yet: a gym is made by capturing one of its walls with the phone app.</div>';
+  } catch (e) { gymsAsked = 0; el.innerHTML = `<div class="status">Couldn't list the gyms: ${esc(e.message)}</div>`; }
+}
+
+// ---- Upload: your own photos or videos made into a mesh (a project of your own: of a climb found by searching, or under
+// a name), an editor's finished mesh, and what you've added. Without an account, how to get to one
+let upClimb = null, upSeq = 0, upT;
+function showUpload(){
+  const may = editor || !!account?.accepted;
+  document.querySelector('.tabs button[data-tab=upload]').classList.toggle('dim', !may);
+  $('#up-signin').hidden = may; $('#up-add').hidden = $('#up-mine').hidden = !may; $('#up-mesh').hidden = !editor;
+  if (may && account && !$('#up-quota').dataset.asked) {      // how much of its room it has used
+    $('#up-quota').dataset.asked = '1';
+    api('/api/account/projects').then(r => { if (r.quota != null) $('#up-quota').textContent = `· ${(r.used / 2 ** 20 / 1000).toFixed(1)} of ${(r.quota / 2 ** 20 / 1000).toFixed(1)} GB used`; }).catch(() => {});
+  }
+}
+$('#up-signin-go').onclick = ev => { ev.preventDefault(); account ? openAccount() : openEdit(true); };
+$('#up-ask').onclick = ev => {
+  ev.preventDefault(); goTab('help');
+  const c = document.querySelector('input[name=fbkind][value=comment]'); if (c) c.checked = true;
+  $('#fb-text').focus();
+};
+function pickUpClimb(c){
+  upClimb = c;
+  $('#up-climb-box').hidden = !!c; $('#up-climb-picked').hidden = !c;
+  $('#up-climb-found').replaceChildren(); $('#up-climb').value = '';
+  if (c) $('#up-climb-picked span').innerHTML = `Of <b>${esc(named(c, true))}</b> <small class="meta">${esc((c.area_path || []).slice(-2).join(' › '))}</small>`;
+  $('#pname').placeholder = c ? `a name for them (optional: ${named(c)}, if left empty)` : 'a name for them (e.g. Big Columbia Boulder, west face)';
+}
+$('#up-climb-picked button').onclick = () => { pickUpClimb(null); $('#up-climb').focus(); };
+$('#up-climb').oninput = () => {
+  clearTimeout(upT);
+  upT = setTimeout(async () => {
+    const text = $('#up-climb').value.trim(), seq = ++upSeq, box = $('#up-climb-found');
+    if (text.length < 2) return box.replaceChildren();
+    let found;
+    try { found = await api(`/api/climbs?${new URLSearchParams({ q: text, limit: 12 })}`); } catch { return; }
+    if (seq !== upSeq) return;
+    box.replaceChildren(...found.filter(c => !['mesh', 'area'].includes(c.kind)).map(c => {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'orow';
+      b.innerHTML = `<span class="grow">${esc(named(c, true))}</span><small>${esc((c.area_path || []).slice(-2).join(' › '))}</small>`;
+      b.onclick = () => pickUpClimb(c);
+      return b;
+    }));
+    if (!box.children.length) box.innerHTML = '<div class="status" style="padding:6px 10px">No climb matches. They can be added without one, under a name.</div>';
+  }, 250);
+};
+$('#up-go').onclick = () => {
+  if (!upClimb && !$('#pname').value.trim()) { $('#up-note').textContent = 'First pick the climb they\'re of, or give them a name.'; return $('#pname').focus(); }
+  $('#up-files').click();
+};
+$('#up-files').onchange = async ev => {
+  const files = [...ev.target.files], note = $('#up-note'), go = $('#up-go');
+  ev.target.value = '';
+  if (!files.length) return;
+  const name = $('#pname').value.trim() || named(upClimb);
+  go.disabled = true; note.textContent = 'Starting…';
+  let made = null;
+  try {
+    made = await api('/api/projects', { method: 'POST', json: { name, climb_id: upClimb?.id || null } });
+    active = made.id;
+    const res = await sendFiles(`/api/projects/${made.id}/photos`, files, 'photos', { progress: (n, t) => { note.textContent = `Uploading ${plural(files.length, 'file')}: ${mb(n)} of ${mb(t)} MB…`; } });
+    const saved = res.flatMap(r => r.saved || []), videos = res.flatMap(r => r.videos || []);
+    note.textContent = `Saved ${plural(saved.length, 'photo')}${videos.length ? ` and ${plural(videos.length, 'video')}` : ''}. Add any more on its card below, then press Reconstruct there to have its mesh made.`;
+    $('#pname').value = ''; pickUpClimb(null);
+  } catch (e) { note.textContent = `${made ? 'Upload failed' : 'Couldn\'t start'}: ${e.message}${made ? '. What was sent is on its card below: add the rest there.' : ''}`; }
+  go.disabled = false;
+  await refreshProjects().catch(() => {});
+  poll();
+};
+$('#pname').addEventListener('keydown', e => { if (e.key === 'Enter') $('#up-go').click(); });
+
 // An area's meshes, in the Meshes tab: as if only its box under Areas were ticked
 function listArea(a){
   meshView.hidden = [...new Set(meshesCache.flatMap(meshAreas))].filter(x => x !== a);
   saveMeshView();
-  document.querySelector('.tabs button[data-tab=meshes]').click();
+  goTab('meshes');
   renderMeshes();
   setFull(false);
-  toast(`Meshes in ${a}: tick the other areas, or Clear, for all of them`, 5000);
+  $('#pane-meshes').scrollTop = 0;
+  toast(`Meshes in ${a}: its cross over the list brings back the rest`, 5000);
 }
 
 // ---------------------------------------------------------------- 3D viewer
@@ -2466,7 +2739,7 @@ function showQuiet(){
 }
 showQuiet();
 // the climb whose line is picked out (drawLines()), else the one the mesh was opened for, else its first
-$('#vclimb').onclick = () => { const id = (lineState?.mid === shownMesh && lineState.pick) || viewedClimb || $('#vclimb').dataset.climb; if (id) openClimb(id); };
+$('#vclimb').onclick = () => { const id = (lineState?.mid === shownMesh && lineState.pick) || viewedClimb || $('#vclimb').dataset.climb; if (id) openClimb(id, true, shownMesh); };
 $('#vinfo').onclick = () => {
   quiet = !quiet;
   if (quiet) { viewNote(''); setRateOpen(false); }
@@ -3947,6 +4220,7 @@ try { const k = JSON.parse(localStorage.getItem('bm_climb_sort')); if (['meshed'
 const climbOrder = () => `meshes=1&sort=${climbSort.sort}${climbSort.desc ? '' : '&asc=1'}`;
 const climbPage = (query, offset, limit = CLIMB_PAGE, order = climbOrder()) => api(`/api/climbs?${query ? query + '&' : ''}${order}&limit=${limit}&offset=${offset}`);
 async function refreshClimbs(){
+  if (!editor) return;      // the list is under Jobs, the owner's; a visitor's search of climbs is the Meshes tab's
   const n = Math.max(CLIMB_PAGE, climbsCache.length);     // as many as were scrolled to, so the list doesn't shrink under you
   const order = climbOrder();
   const [list, count] = await Promise.all([climbPage('', 0, n, order), api('/api/climbs/count').catch(() => ({}))]);
@@ -3958,7 +4232,7 @@ async function refreshClimbs(){
   if (document.body.classList.contains('readonly')) return;
   const some = await climbPage('', 0, 500, 'sort=added').catch(() => climbsCache);
   climbsPick = some.filter(c => !['area', 'mesh'].includes(c.kind)).slice(0, 500);
-  for (const sel of [$('#pclimb'), $('#upclimb')]) {
+  for (const sel of [$('#upclimb')]) {
     const first = sel.options[0].outerHTML;
     sel.innerHTML = first + climbsPick.map(c => `<option value="${c.id}">${esc(named(c, true))}</option>`).join('');
   }
@@ -4061,9 +4335,9 @@ function renderClimbs(){
   el.innerHTML = list.length ? '' : `<div class="status">${!climbsCache.length ? 'No climbs yet — paste a Mountain Project or OpenBeta link above.' : query ? 'No climbs match.' : 'No climbs.'}</div>`;
   for (const c of list) el.appendChild(climbCard(c));
   climbsTail(el, searching ? climbsFoundMore : climbsMore);
-  if (openClimbEl && openClimbId) placeClimb(openClimbEl, openClimbId);   // the list was made again around it
+  if (openClimbEl && openClimbId && climbHome?.jobs) placeClimb(openClimbEl, openClimbId);   // the list was made again around it
 }
-$('#c-filter').oninput = () => { searchShown(); clearTimeout(searchT); searchT = setTimeout(searchClimbs, 250); };
+$('#c-filter').oninput = () => { clearTimeout(searchT); searchT = setTimeout(searchClimbs, 250); };
 $('#c-meshed').onchange = () => searchClimbs();
 function climbSortShown(){
   const grade = climbSort.sort === 'grade';
@@ -4081,24 +4355,21 @@ function sortClimbs(sort, desc){
 $('#c-sort').onchange = () => sortClimbs($('#c-sort').value, true);
 $('#c-dir').onclick = () => sortClimbs(climbSort.sort, !climbSort.desc);
 climbSortShown();
-// a search's own link, /#climbs=<its words>&meshed=<1 or 0, its "Hide climbs without meshes" box>: opens the Climbs tab with it
-const searchShown = () => { $('#c-share').hidden = !linkable || !$('#c-filter').value.trim(); };
-$('#c-share').innerHTML = SHARE_ICON;
-$('#c-share').onclick = ev => {
-  const text = $('#c-filter').value.trim(), h = new URLSearchParams({ climbs: text, meshed: $('#c-meshed').checked ? '1' : '0' });
-  shareLink(`Climbs: ${text}`, `${location.origin}/#${h}`, ev.currentTarget);
+const searchShown = () => { const any = !!$('#m-search').value.trim(); $('#m-share').hidden = !linkable || !any; $('#m-search-x').hidden = !any; };
+$('#m-share').innerHTML = SHARE_ICON;
+$('#m-share').onclick = ev => {
+  const text = $('#m-search').value.trim();
+  shareLink(`BoulderMesh: ${text}`, `${location.origin}/#${new URLSearchParams({ find: text })}`, ev.currentTarget);
 };
+// /#find=<words> (and /#climbs=<words>, as the Climbs tab's search made them until Dec 2026): the Meshes tab, searched
 function openSearchLink(){
-  const h = new URLSearchParams(location.hash.slice(1));
-  if (!h.has('climbs')) return false;
-  $('#c-filter').value = h.get('climbs');
-  if (h.has('meshed')) $('#c-meshed').checked = h.get('meshed') !== '0';
+  const h = new URLSearchParams(location.hash.slice(1)), text = h.get('find') ?? h.get('climbs');
+  if (text == null) return false;
+  $('#m-search').value = text;
   searchShown(); setFull(false);
-  document.querySelector('.tabs button[data-tab=climbs]').click();
+  goTab('meshes');
   return true;
 }
-// the Meshes tab's "Search by name": the Climbs tab, its search box ready to type in
-$('#m-byname').onclick = ev => { ev.preventDefault(); document.querySelector('.tabs button[data-tab=climbs]').click(); $('#c-filter').focus(); };
 $('#c-doubtful').onchange = () => searchClimbs();
 $('#c-multi').onchange = () => searchClimbs();
 // the two meshes left out of the climbs' list, kept for next time
@@ -4120,20 +4391,27 @@ function climberSize(v){
   return `${parts.join(', ')} (${v.uploader || 'uploader'}${v.height_cm == null && v.ape_index_cm == null && v.wingspan_cm == null ? ', from their channel' : ''})`;
 }
 let openClimbId = null, openClimbEl = null;
-// A climb's details go under its card in the list, or at the top of the pane when the list doesn't show it
+// Where a climb's details go. {jobs}: in the owner's list of climbs (Jobs), under its card, or at the top when the list
+// doesn't show it. Otherwise in the Meshes tab: under the climb's own row if it has no mesh, else under the card of the
+// mesh it was opened from ({mesh}), or at the top of the list
+let climbHome = null;
+const CLIMB_CARDS = '#climbs > .card, #m-nomesh > .card';
 function placeClimb(d, id){
   if (openClimbEl && openClimbEl !== d) openClimbEl.remove();
   openClimbEl = d;
-  document.querySelectorAll('#climbs > .card.open').forEach(x => x.classList.remove('open'));
-  const card = document.querySelector(`#climbs > .card[data-id="${id}"]`);
-  d.classList.toggle('under', !!card);
-  if (card) { card.classList.add('open'); card.after(d); $('#climb-open').replaceChildren(); }
-  else $('#climb-open').replaceChildren(d);
+  document.querySelectorAll(CLIMB_CARDS).forEach(x => x.classList.remove('open'));
+  const jobs = !!climbHome?.jobs;
+  const own = document.querySelector(`${jobs ? '#climbs' : '#m-nomesh'} > .card[data-id="${id}"]`);
+  const card = own || (!jobs && climbHome?.mesh && document.querySelector(`#meshes > .card[data-mesh="${climbHome.mesh}"]`)) || null;
+  d.classList.toggle('under', !!own);
+  if (own) own.classList.add('open');
+  if (card) card.after(d); else (jobs ? $('#climb-open') : $('#m-climb-open')).replaceChildren(d);
+  for (const slot of [$('#climb-open'), $('#m-climb-open')]) if (!slot.contains(d)) slot.replaceChildren();
 }
 function closeClimb(){
-  if (climbOpening) { climbOpening = null; document.querySelectorAll('#climbs > .card.opening').forEach(x => x.classList.remove('opening')); }
+  if (climbOpening) { climbOpening = null; document.querySelectorAll(CLIMB_CARDS).forEach(x => x.classList.remove('opening')); }
   openClimbEl?.remove(); openClimbEl = null; openClimbId = null;
-  document.querySelectorAll('#climbs > .card.open').forEach(x => x.classList.remove('open'));
+  document.querySelectorAll(CLIMB_CARDS).forEach(x => x.classList.remove('open'));
 }
 // A climb's meshes, a current one before an older version, newest first: its own, or (shared) those an area linked it to
 // that were made for another climb on its boulder
@@ -4254,10 +4532,18 @@ function boulderHtml(c){
 }
 const boulderReads = new Set();     // climbs whose boulder's page the card has asked to have read, once a load
 let climbOpening = null;    // the climb whose details are being fetched: only the last one asked for is shown
-async function openClimb(id, focus=true){
+// from: the mesh whose card (or view) it was opened from, for its details to go under that card; left out, they stay
+// where the last climb's were
+async function openClimb(id, focus=true, from){
   const mine = climbOpening = { id };
-  if (focus) { setFull(false); document.querySelector('.tabs button[data-tab=climbs]').click(); }    // at once, while they come
-  const busy = () => document.querySelectorAll('#climbs > .card').forEach(x => x.classList.toggle('opening', climbOpening?.id === x.dataset.id));
+  if (focus) {    // at once, while they come
+    setFull(false);
+    const jobs = isOwner() && mainTab() === 'jobs';
+    if (from !== undefined || !climbHome || !!climbHome.jobs !== jobs) climbHome = jobs ? { jobs: true } : { mesh: from || null };
+    goTab(jobs ? 'climbs' : 'meshes');
+  }
+  climbHome ||= { mesh: null };
+  const busy = () => document.querySelectorAll(CLIMB_CARDS).forEach(x => x.classList.toggle('opening', climbOpening?.id === x.dataset.id));
   busy();
   let c;
   try { c = await api('/api/climbs/' + id); }
@@ -4328,11 +4614,11 @@ async function openClimb(id, focus=true){
     const again = b.meshes.length ? ' again, as a new version' : '';
     const which = b.routes ? `every climb on it: ${b.routes} on its Mountain Project page, ${b.known} known here so far` : `all ${b.known} climbs known on it`;
     if (!ask(`Mesh ${b.name}${again} from the photos of ${which}?${same ? ' Its photos are the same as when it was last meshed.' : ''} Those never harvested are harvested first, at about a minute each for their Mountain Project pages, and stay as their own harvests; those harvested already aren't again. Meshing then takes most of an hour. No climb's own mesh is changed.`)) return;
-    try { const r = await api(`/api/climbs/${id}/boulder`, { method: 'POST', json: { again: same } }); toast('Queued → see Projects tab'); active = r.project_id; d.remove(); openClimb(id, false); poll(); }
+    try { const r = await api(`/api/climbs/${id}/boulder`, { method: 'POST', json: { again: same } }); toast('Queued: its project is under Jobs'); active = r.project_id; d.remove(); openClimb(id, false); poll(); }
     catch (e) { toast(e.message, 6000); }
   });
   d.querySelectorAll('[data-twin]').forEach(a => a.onclick = ev => { ev.preventDefault(); openClimb(a.dataset.twin); });
-  d.querySelectorAll('[data-proj]').forEach(ch => ch.onclick = () => { document.querySelector('.tabs button[data-tab=projects]').click(); active = ch.dataset.proj; refreshProjects(); });
+  d.querySelectorAll('[data-proj]').forEach(ch => ch.onclick = () => { goProjects(); active = ch.dataset.proj; refreshProjects(); });
   d.querySelector('.linksel').onchange = async ev => {
     if (!ev.target.value) return;
     await api(`/api/meshes/${ev.target.value}/links`, { method: 'POST', json: { climb_id: id } });
@@ -4346,15 +4632,15 @@ async function openClimb(id, focus=true){
     if (!how) return;
     if (how === 'whole') {
       try { const r = await api(`/api/climbs/${id}/whole`, { method: 'POST', json: { what: scratch ? 'harvest' : 'new', sources } });
-            toast(`Queued: ${r.how}` + (r.area ? ' (in its area, on the Areas tab)' : ' → see Projects tab'), 8000); if (r.project_id) active = r.project_id; openClimb(id, false); poll(); }
+            toast(`Queued: ${r.how}` + (r.area ? ' (in its area, under Jobs)' : ': its project is under Jobs'), 8000); if (r.project_id) active = r.project_id; openClimb(id, false); poll(); }
       catch (e) { toast(e.message, 8000); }
       return;
     }
     const r = await api(`/api/climbs/${id}/harvest`, { method: 'POST', json: { sources, reconstruct: d.querySelector('.autorec').checked, filter: d.querySelector('.relfilter').checked,
                                                                               new_only: !!harvests.length && !b.classList.contains('scratch') } });
-    toast('Harvest queued → see Projects tab'); active = r.project_id;
+    toast('Harvest queued: its project is under Jobs'); active = r.project_id;
     openClimb(id, false);
-    document.querySelector('.tabs button[data-tab=projects]').click(); poll();
+    goProjects(); poll();
   });
   d.querySelector('.details')?.addEventListener('click', async () => {
     toast('Fetching… (Mountain Project asks for up to a minute between pages)', 120000);
@@ -4363,7 +4649,7 @@ async function openClimb(id, focus=true){
   });
   d.querySelector('.del').onclick = async () => { if (await askDanger(`Delete climb "${c.name}"?`, 'Its meshes are kept.', 'Delete climb')) { await api('/api/climbs/' + id, { method: 'DELETE' }); closeClimb(); refreshClimbs(); refreshMeshes(); } };
   placeClimb(d, id);
-  if (focus) d.scrollIntoView({ block: 'nearest' });
+  if (focus) { d.scrollIntoView({ block: 'nearest' }); setTimeout(() => { if (d.isConnected) d.scrollIntoView({ block: 'nearest' }); }, 200); }     // again once the cards round it are laid out
   if (editor && c.boulder && c.boulder.kind == null && c.source === 'mountainproject' && !boulderReads.has(id)) {
     boulderReads.add(id);     // a climb imported on its own: whether it's on one boulder, and how many climbs are on it
     api(`/api/climbs/${id}/boulder/read`, { method: 'POST' })
@@ -4426,6 +4712,11 @@ function projectState(p){
   const what = [...new Set(left.map(x => x.split(' ')[0]))].join(' and ');     // "beta", "size"
   return { label: `${base}; ${what} to come`, cls: 'queued', tip: `Still to do: ${left.join('; ')}` };
 }
+// Whose a project is: one made by hand (not an area's harvest or boulder) by this account, or with no account's name on
+// it for the owner. Those are on the Upload tab; the rest under Jobs, which only the owner has: nobody else's page makes
+// cards for them
+const myProject = p => p.kind === 'user' && (p.user_id ? p.user_id === account?.id : isOwner());
+const projectsHere = list => isOwner() ? list : list.filter(myProject);
 async function refreshProjects(){
   // three bands, as the Areas tab's: what's going on (running, harvesting, queued, or a machine at work for it); then what's
   // going on at low priority (a low-priority area's, or remaking an old mesh); then the rest (meshed, stopped, failed...),
@@ -4433,12 +4724,14 @@ async function refreshProjects(){
   const going = p => ['running', 'harvesting', 'queued'].includes(p.status) || (p.work || []).length > 0;
   const rank = p => (!going(p) ? 6 : p.low_priority ? 3 : 0) + ((['running', 'harvesting'].includes(p.status) || (p.work || []).some(w => w.state === 'running')) ? 0
     : (p.status === 'queued' || (p.work || []).length) ? 1 : 2);
-  const list = (await api('/api/projects')).map((p, i) => {
+  const list = projectsHere(await api('/api/projects')).map((p, i) => {
     // a job kept from before a restart isn't work under way: shown apart (workTag()), and not counted as being worked on
     p.kept = (p.work || []).filter(w => w.kept); p.work = (p.work || []).filter(w => !w.kept);
     return [p, i];
   }).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(x => x[0]);
-  const el = $('#projects'); el.innerHTML = list.length ? '' : '<div class="status">No projects yet.</div>';
+  const el = $('#projects'), mine = $('#my-projects');
+  el.innerHTML = list.some(p => !myProject(p)) ? '' : '<div class="status">No projects yet.</div>';
+  mine.innerHTML = list.some(myProject) ? '' : '<div class="status">Nothing yet: what you add here, or capture with the phone app, is listed here.</div>';
   projectCards.clear();
   const cut = list.filter(p => p.status === 'interrupted').length;
   $('#p-interrupted').innerHTML = cut ? `<div class="row" style="margin-bottom:8px"><span class="grow status">${cut} interrupted by a server restart</span>
@@ -4456,7 +4749,7 @@ async function refreshProjects(){
         <label class="file"><button class="sec sm" type="button">Add photos or videos</button><input type="file" multiple accept="image/jpeg,image/png,video/*"></label>
         ${editor && ['held', 'queued', 'running', 'stopped', 'failed', 'interrupted'].includes(p.status) ? `<button class="next sm sec" title="Mesh it next, on the machines: ahead of everything else waiting for one, without stopping what's running">Mesh next</button>` : ''}
         ${RETRYABLE.includes(p.status) ? `<button class="retry sm" title="Tries again from the last step it finished, rather than from the start${(p.areas || []).some(a => a.kind === 'climb') ? '. In its area it goes next, resumed if it was paused; a stopped area runs only what\'s asked for again, and stops' : ''}">Retry</button>` : ''}
-        ${busy || p.back_wait ? '<button class="stop sm sec" title="Stops its job now, or takes it out of the queue; Retry carries on from the last step it finished. An area\'s climb in progress is paused on the Areas tab instead">Stop</button>' : ''}
+        ${busy || p.back_wait ? '<button class="stop sm sec" title="Stops its job now, or takes it out of the queue; Retry carries on from the last step it finished. An area\'s climb in progress is paused on its area\'s card instead">Stop</button>' : ''}
         <button class="rec sm ${recLook(p).sec ? 'sec' : ''}" title="${esc(recLook(p).tip)}" ${busy?'disabled':''}>Reconstruct</button>
         ${p.mesh_id?'<button class="sec sm view">View mesh</button>':''}
         ${p.climb_id?`<button class="sec sm climb">Climb</button>`:''}
@@ -4489,7 +4782,7 @@ async function refreshProjects(){
         if (!how) return;
         if (how === 'whole') {
           try { const r = await api(`/api/climbs/${p.climb_id}/whole`, { method: 'POST', json: { what: 'rebuild' } });
-                toast(`Queued: ${r.how || 'its boulder meshed again'}` + (r.area ? ' (in its area, on the Areas tab)' : ''), 8000); if (r.project_id) active = r.project_id; poll(); }
+                toast(`Queued: ${r.how || 'its boulder meshed again'}` + (r.area ? ' (in its area, under Jobs)' : ''), 8000); if (r.project_id) active = r.project_id; poll(); }
           catch (e) { toast(e.message, 8000); }
           return;
         }
@@ -4501,7 +4794,7 @@ async function refreshProjects(){
       if (!await projectSure(p, 'stop')) return;
       try {
         const r = await api(`/api/projects/${p.id}/stop`, {method:'POST'});
-        toast(r.paused ? `Paused ${r.paused.map(x => `${x.climb} in ${x.area}`).join(', ')}: resume it on the Areas tab` : 'Stopped: Retry carries on with it', 8000);
+        toast(r.paused ? `Paused ${r.paused.map(x => `${x.climb} in ${x.area}`).join(', ')}: resume it under Jobs, in its area` : 'Stopped: Retry carries on with it', 8000);
         refreshProjects();
       }
       catch(e){ toast(e.message, 8000); }
@@ -4530,7 +4823,7 @@ async function refreshProjects(){
     });
     d.querySelector('.area-pick')?.addEventListener('click', ev => ev.stopPropagation());
     d.onclick = ev => { if (ev.target.tagName !== 'BUTTON') { active = p.id; loadDetail(p.id, d); } };
-    el.appendChild(d);
+    (myProject(p) ? mine : el).appendChild(d);
     projectCards.set(p.id, d);
     // the rest load when clicked: an area can make hundreds. Only while the tab shows (it opening loads them:
     // projectDetails()), and one not busy only when it's changed since its last (detailKept)
@@ -4540,7 +4833,7 @@ async function refreshProjects(){
   }
 }
 const inSight = el => { const r = el?.getBoundingClientRect(); return !!r && r.bottom > 0 && r.top < innerHeight && r.width > 0; };
-const projectsShown = () => $('#pane-projects').classList.contains('on') && !document.hidden;
+const projectsShown = () => (paneOn('projects') || paneOn('upload')) && !document.hidden;
 // each project's details as last fetched, with its row of the list then: drawn again as they were while that's unchanged
 const detailKept = new Map();
 function projectDetails(){
@@ -4556,12 +4849,12 @@ const AREA_STATES = { pending: 'still to go', running: 'in progress', waiting: '
 const AREA_KINDS = { boulder: 'the mesh of its boulder', group: 'the mesh of a group of its climbs whose photos match',
                      rest: 'the mesh of what its boulder\'s mesh left out' };
 function projectAreasHtml(p){
-  return (p.areas || []).map(a => a.kind === 'gps' ? gpsAreaHtml(p, a) : `<div class="meta" style="margin-top:4px">For the area <a href="#" data-area="${esc(a.id)}" title="Its card, on the Areas tab">${esc(a.name)}</a>:
+  return (p.areas || []).map(a => a.kind === 'gps' ? gpsAreaHtml(p, a) : `<div class="meta" style="margin-top:4px">For the area <a href="#" data-area="${esc(a.id)}" title="Its card, under Jobs">${esc(a.name)}</a>:
     ${a.kind === 'climb' ? `${esc(a.climb)}, ${a.paused ? 'paused' : AREA_STATES[a.status] || esc(a.status)}` : `${AREA_KINDS[a.kind] || esc(a.kind)}, of ${plural(a.climbs, 'climb')} on its list`}</div>`).join('');
 }
 // an upload's area, by its photos' GPS: the area here (its card) or on Mountain Project; and, where several are close by and
 // nobody has chosen, which it's in, asked of whoever may change it
-const areaLink = a => a.campaign ? `<a href="#" data-area="${esc(a.campaign)}" title="Its card, on the Areas tab">${esc(a.name)}</a>`
+const areaLink = a => a.campaign ? `<a href="#" data-area="${esc(a.campaign)}" title="Its card, under Jobs">${esc(a.name)}</a>`
   : a.url ? `<a href="${esc(a.url)}" target="_blank" rel="noopener" title="Its page on Mountain Project">${esc(a.name)}</a>` : esc(a.name);
 function gpsAreaHtml(p, a){
   if (!a.name) return `<div class="meta" style="margin-top:4px">No area from its GPS: ${esc(a.why || 'none found')}</div>`;
@@ -4572,7 +4865,7 @@ function gpsAreaHtml(p, a){
   return `<div class="meta" style="margin-top:4px">In the area ${areaLink(a)}, by its photos' GPS${a.auto ? ` <small title="${esc(a.why || '')}">(put there automatically${a.reviewed ? ', looked over' : ''})</small>` : ''}</div>${ask}`;
 }
 async function showArea(id){
-  document.querySelector('.tabs button[data-tab=areas]').click();
+  if (!goTab('areas')) return;      // areas' jobs are the owner's
   await refreshCampaigns().catch(() => null);
   document.querySelector(`#campaigns [data-camp="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'start' });
 }
@@ -4718,11 +5011,11 @@ async function poll(){
   let shown = null;
   try {
     while (true) {
-      const list = await api('/api/projects');
+      const list = projectsHere(await api('/api/projects'));
       const busy = list.some(p => BUSY.includes(p.status));
       // followed every 2.5 s only on the Projects tab, or while a job asked for here runs: otherwise an area's harvest,
       // always busy, kept every page fetching its projects (over 300 KB) every 2.5 s; the areas' own loop notices new meshes
-      const followed = !document.hidden && ($('#pane-projects').classList.contains('on') || list.some(p => p.id === active && BUSY.includes(p.status)));
+      const followed = !document.hidden && (paneOn('projects') || paneOn('upload') || list.some(p => p.id === active && BUSY.includes(p.status)));
       if (busy && !followed) break;
       const now = list.map(p => [p.id, p.status, p.mesh_id].join()).join(';');
       if (now !== shown || !list.every(p => projectCards.has(p.id))) await refreshProjects();
@@ -4750,12 +5043,6 @@ async function poll(){
     polling = false;
   }
 }
-$('#create').onclick = async () => {
-  const name = $('#pname').value.trim(); if (!name) return $('#pname').focus();
-  const p = await api('/api/projects', {method:'POST', json: {name, climb_id: $('#pclimb').value || null}});
-  $('#pname').value = ''; active = p.id; refreshProjects();
-};
-$('#pname').addEventListener('keydown', e => { if (e.key === 'Enter') $('#create').click(); });
 
 // ---------------------------------------------------------------- areas
 const ORDER_NAMES = { popularity: 'most popular first', rating: 'highest rated first', data: 'most photos and videos first', list: 'hardest first, as climbing-history.org lists them' };
@@ -5053,7 +5340,7 @@ $('#campaigns').addEventListener('click', ev => {
   const a = ev.target.closest('a[data-proj]');
   if (!a) return;
   ev.preventDefault();
-  document.querySelector('.tabs button[data-tab=projects]').click();
+  goProjects();
   active = a.dataset.proj;
   refreshProjects();
 });
@@ -5073,7 +5360,7 @@ async function campaignLoop(){
   const list = await refreshCampaigns().catch(() => []);
   const active = list.some(c => c.current || c.status === 'running' || c.status === 'stopping');
   const shown = id => $('#pane-' + id).classList.contains('on') && !document.hidden;
-  if (active && !polling && shown('projects')) poll();     // its jobs' progress, for the Projects tab only
+  if (active && !polling && (shown('projects') || shown('upload')) && (editor || account)) poll();     // its jobs' progress, only where projects show
   // every 5 s while the Areas tab shows them working; otherwise each minute, to notice new meshes (a phone's lists
   // were refetched and rebuilt every 5 s, over a MB, while areas ran)
   campaignTimer = setTimeout(campaignLoop, active && shown('areas') ? 5000 : 60000);
@@ -5202,8 +5489,23 @@ const MESH_METRICS = [
   { key: 'share', label: 'Share of photos placed', fmt: n => Math.round(100 * n) + '%' },
 ];
 const NO_AREA = '(no area)';
+// a V grade's place among them (V-easy lowest; a + or - a third of a grade), and a mesh's: its hardest climb's
+function gradeRank(g){
+  const v = /\bV(-?easy|\d+)([+-])?/i.exec(g || '');
+  return v ? (/easy/i.test(v[1]) ? -1 : +v[1]) + (v[2] === '+' ? .3 : v[2] === '-' ? -.3 : 0) : null;
+}
+function meshGrade(m){
+  if (m._grade !== undefined) return m._grade;
+  const all = [...(m.climbs || []).filter(c => !c.shared), ...(m.boulder_climbs || [])].map(c => gradeRank(c.grade) ?? gradeRank(c.name)).filter(v => v != null);
+  return (m._grade = all.length ? Math.max(...all) : null);
+}
+// what the search looks through for a mesh: its name, its climbs' names and grades, its areas, and where they are; accents aside
+const fold = t => String(t ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const meshHay = m => (m._hay ??= fold([m.name, ...[...(m.climbs || []), ...(m.boulder_climbs || [])].flatMap(c => [c.name, c.grade]), ...(m.areas || []), ...(m.area_path || [])].join(' ')));
+let meshWords = [];     // the search's words, as the list was last drawn
 function meshMetric(m, key){
   const x = m.metrics || {};
+  if (key === 'grade') return meshGrade(m);
   if (key === 'share') return x.placed && x.photos_in ? Math.min(1, x.placed / x.photos_in) : null;
   if (key === 'created') return m.created;
   if (key === 'rating') return m.rating?.n ? m.rating.mean : 0;     // unrated: past the bad end
@@ -5269,6 +5571,7 @@ function renderMeshFilter(all){
   }
 }
 function meshShown(m){
+  if (meshWords.length && !meshWords.every(w => meshHay(m).includes(w))) return false;
   if (meshView.hideKinds.length && (!meshKind(m) || meshView.hideKinds.includes(meshKind(m)))) return false;
   if (meshAreas(m).every(a => meshView.hidden.includes(a))) return false;
   if (meshView.noBad && m.rating?.n && m.rating.mean <= 1.5) return false;
@@ -5316,6 +5619,65 @@ $('#m-clear').onclick = () => {
   Object.assign(meshView, { ranges: {}, hidden: [], hideKinds: [], noBad: false, noMineBad: false, onlyBeta: false });
   saveMeshView(); renderMeshes();
 };
+// The filter as it stands, over the list (seen with its box closed): its areas (each, up to four, else how many), its
+// kinds, each range, and its three boxes, each with a cross that drops it
+function meshChips(all){
+  const chips = [], areas = [...new Set(all.flatMap(meshAreas))], on = areas.filter(a => !meshView.hidden.includes(a));
+  const drop = change => () => { change(); saveMeshView(); renderMeshes(); };
+  if (on.length < areas.length) {
+    if (on.length <= 4) for (const a of on) chips.push([a, `Only meshes in ${on.join(', ')} are listed: drop this for ${on.length > 1 ? 'the others of them' : 'every area'}`,
+      drop(() => { meshView.hidden = on.length > 1 ? [...meshView.hidden, a] : []; })]);
+    else chips.push([`${on.length} of ${areas.length} areas`, 'Drop this for every area', drop(() => { meshView.hidden = []; })]);
+  }
+  if (meshView.hideKinds.length) chips.push([['boulders', 'groups', 'climbs'].filter(k => !meshView.hideKinds.includes(k)).map(k => KIND_NAMES[k]).join(' and ') + ' only',
+    'Drop this for boulders, groups and climbs alike', drop(() => { meshView.hideKinds = []; })]);
+  for (const def of MESH_METRICS) {
+    const [a, b] = meshView.ranges[def.key] || [null, null];
+    if (a == null && b == null) continue;
+    chips.push([`${def.label}: ${a != null ? def.fmt(a) : ''}${a != null && b != null ? ' – ' : a != null ? ' or more' : 'up to '}${b != null ? def.fmt(b) : ''}`, 'Drop this range',
+      drop(() => { delete meshView.ranges[def.key]; })]);
+  }
+  if (meshView.noBad) chips.push(['Not rated bad', 'Drop this', drop(() => { meshView.noBad = false; })]);
+  if (meshView.noMineBad) chips.push(['Not rated bad by me', 'Drop this', drop(() => { meshView.noMineBad = false; })]);
+  if (meshView.onlyBeta) chips.push(['With beta', 'Drop this', drop(() => { meshView.onlyBeta = false; })]);
+  const el = $('#m-chips'); el.replaceChildren();
+  for (const [text, tip, undo] of chips) {
+    const c = document.createElement('span'); c.className = 'chip'; c.textContent = text;
+    const x = document.createElement('button'); x.type = 'button'; x.textContent = '✕'; x.title = tip; x.setAttribute('aria-label', `${text}: ${tip}`); x.onclick = undo;
+    c.append(x); el.append(c);
+  }
+}
+// ---- the Meshes tab's search: the meshes at once, here; and from the server, the climbs that match and have no mesh
+// yet, listed under them, each opening its details (its photos, its videos and where it is)
+let nomeshSeq = 0, nomeshT, nomeshFound = [];
+function renderNomesh(){
+  const el = $('#m-nomesh'); el.replaceChildren();
+  if (!nomeshFound.length) return;
+  const h = document.createElement('h3'); h.textContent = `Climbs with no mesh yet (${nomeshFound.length}${nomeshFound.length === NOMESH_MOST ? ' or more' : ''})`; el.append(h);
+  for (const c of nomeshFound) {
+    const d = document.createElement('div'); d.className = 'card'; d.dataset.id = c.id;
+    d.innerHTML = `<div class="row"><span class="name grow">${esc(namedParts(c).name)} <small>${esc(gradeLeft(c))}</small></span></div>
+      <div class="meta">${esc(c.boulder_name && c.boulder_name !== c.name ? c.boulder_name + ' · ' : '')}${esc((c.area_path || []).slice(-3).join(' › '))}</div>`;
+    d.onclick = ev => guardedPress(ev, () => { c.id === openClimbId && openClimbEl || c.id === climbOpening?.id ? closeClimb() : openClimb(c.id, true, null); });
+    el.append(d);
+  }
+  if (openClimbEl && openClimbId && !climbHome?.jobs) placeClimb(openClimbEl, openClimbId);
+}
+const NOMESH_MOST = 30;
+async function searchNomesh(){
+  const text = $('#m-search').value.trim(), seq = ++nomeshSeq;
+  let found = [];
+  if (text) try { found = await api(`/api/climbs?${new URLSearchParams({ q: text, unmeshed: '1', sort: 'grade', limit: NOMESH_MOST })}`); } catch { return; }
+  if (seq !== nomeshSeq) return;
+  nomeshFound = found.filter(c => c.kind !== 'mesh');
+  renderNomesh();
+}
+function meshSearched(){
+  searchShown(); renderMeshes(false);
+  clearTimeout(nomeshT); nomeshT = setTimeout(searchNomesh, 300);
+}
+$('#m-search').oninput = meshSearched;
+$('#m-search-x').onclick = () => { $('#m-search').value = ''; meshSearched(); $('#m-search').focus(); };
 // ---- rating a mesh, from its 3D view: bad, OK or good, and a comment. Kept in this browser (bm_ratings), and sent to the
 // site each time either changes, which keeps one of each for every browser (an id made here, bm_browser)
 const RATING_NAMES = { 1: 'bad', 2: 'OK', 3: 'good' };
@@ -5494,6 +5856,7 @@ async function refreshMeshes(current = false){
   await scrollStill();
   renderMeshes(); showBetaButtons();     // beta found since for the mesh in view: its button
   meshesReady = true; drawAreas();
+  if (paneOn('oareas') || paneOn('lists')) renderOutdoor();
 }
 // the cards whose list of climbs is open (folded away to start with), kept as the list is drawn again
 const climbListsOpen = new Set();
@@ -5554,8 +5917,10 @@ function renderMeshes(filter = true){
   if (filter) renderMeshFilter(all);
   $('#m-sort').value = meshView.sort; $('#m-dir').textContent = meshView.desc ? '↓' : '↑';
   $('#m-nobad').checked = !!meshView.noBad; $('#m-nomine').checked = !!meshView.noMineBad; $('#m-onlybeta').checked = !!meshView.onlyBeta;
-  $('#m-dir').title = meshView.desc ? 'Largest (or newest) first: click for the other way' : 'Smallest (or oldest) first: click for the other way';
+  $('#m-dir').title = meshView.desc ? 'Largest (newest, or hardest) first: click for the other way' : 'Smallest (oldest, or easiest) first: click for the other way';
+  meshWords = fold($('#m-search').value).split(/\s+/).filter(Boolean);
   const shown = all.filter(meshShown);
+  meshChips(all);
   const key = meshView.sort, sign = meshView.desc ? -1 : 1;
   shown.sort((a, b) => { const x = meshMetric(a, key), y = meshMetric(b, key); return (x == null) - (y == null) || sign * ((x ?? 0) - (y ?? 0)); });
   const narrowed = shown.length < all.length;
@@ -5567,7 +5932,7 @@ function renderMeshes(filter = true){
   // each mesh once, however many climbs link to it; a boulder's own mesh and its climbs' own are each one
   $('#m-count').textContent = meshesCache.length ? `(${narrowed ? `${shown.length} shown of ` : ''}${meshesCache.length - older}${$('#m-older').checked && older ? `, and ${older} older` : ''})` : '';
   $('#m-older').parentNode.lastChild.textContent = ` Show older versions of rebuilt meshes (${older})`;
-  if (meshesCache.length && !shown.length) el.innerHTML = '<div class="status">No mesh fits the filter.</div>';
+  if (meshesCache.length && !shown.length) el.innerHTML = `<div class="status">${meshWords.length ? 'No mesh matches the search' + (narrowed && shown.length < all.filter(m => meshWords.every(w => meshHay(m).includes(w))).length ? ' and fits the filter.' : '.') : 'No mesh fits the filter.'}</div>`;
   for (const m of shown) {     // the mesh in view highlighted in its place
     const d = document.createElement('div'); d.className = 'card mesh' + (m.hidden ? ' dim' : '') + (m.id === pinnedMesh ? ' pinned' : '');
     d.dataset.mesh = m.id;
@@ -5577,6 +5942,7 @@ function renderMeshes(filter = true){
     // (a pool's again only where they can be unlinked here)
     const pooledIds = new Set((m.boulder_climbs || []).map(c => c.id));
     const chips = (m.boulder_climbs || []).map(c => `<span class="chip" data-from="${c.id}" title="${c.view ? `Look at it from where ${esc(c.name)}'s own photos were taken (${plural(c.view.photos, 'photo')})` : `None of ${esc(c.name)}'s own photos were placed in it: opens the climb`}">${c.view ? '👁 ' : ''}${esc(named(c, true))}</span>`).join('')
+      + (!editor && sole ? `<span class="chip" data-climb="${sole.id}" title="This climb's photos, videos and where it is">climb details</span>` : '')
       + m.climbs.filter(c => editor || (c !== sole && !pooledIds.has(c.id))).map(c=>`<span class="chip${c.shared ? ' shared' : ''}" data-climb="${c.id}" ${c.shared ? 'title="Linked by an area as on the same boulder as the climb this was made for: it may not show this climb\'s side"' : ''}>${esc(named(c, true))}${c.shared ? ' <small>same boulder</small>' : ''} <span class="unlink" data-unlink="${c.id}" title="unlink">✕</span></span>`).join('');
     const n = new Set([...pooledIds, ...m.climbs.map(c => c.id)]).size;
     d.innerHTML = `${m.thumb ? `<img class="mthumb" loading="lazy" alt="" src="/meshes/${m.id}/thumb.small.jpg?v=${m.thumb.v}" title="View it">` : ''}<div class="grow"><span class="name">${meshNameHtml(m)}</span>${m.demo?'<span class="tag">demo</span>':''}${m.replaced_by?'<span class="tag">older version</span>':''}${m.hidden ? `<span class="tag" style="color:var(--bad)" title="Hidden from visitors as a failure: ${esc(m.hidden)}">hidden: failed</span>` : ''}${m.awaits_approval ? '<span class="tag" title="Made from what an account added, which hasn\'t been approved yet: only that account and the site\'s owner see it">waiting to be approved</span>' : ''}${m.kept_to ? `<span class="tag" title="Kept from visitors: an upload in no climbing area, or of a place the site's owner keeps to themselves">${m.kept_to === 'owner' ? 'only the owner sees it' : 'only editors see it'}</span>` : ''}${editor && m.old ? '<span class="tag" title="Made before the rules for what an area meshes last changed (which climbs make one boulder, which photos the filter keeps): to be made again under them">old</span>' : ''}${editor && m.old_data && !m.old ? `<span class="tag" title="A newer mesh, made under the same rules from photos this one lacked, is of every climb this one is of: kept, but left out of visitors' lists of a boulder's meshes">old (data)</span>` : ''}${croppedTag(m)}${pooledTags(m)}${ratingTags(m)}${m.texture === 'hidden' ? '<span class="tag" title="Hidden on the admin page, as not all its photos are clearly free to copy">texture hidden</span>' : m.texture === 'permitted' ? '<span class="tag" title="Made from only its photos that are clearly free to copy">open-photo texture</span>' : ''}<br><small>${esc(m.filename)} · ${fmtSize(m.size)} · ${m.source==='upload'?'uploaded':'reconstructed'} ${fmtWhen(m.created)} · 📍 ${fmtLL(m.lat,m.lng)}${m.cleanup?.hidden ? ` · ${m.cleanup.hidden} stray piece${m.cleanup.hidden === 1 ? '' : 's'} hidden` : ''}${m.orientation ? ` · ${downSummary(m.orientation)}` : ''}</small>
@@ -5626,11 +5992,11 @@ function renderMeshes(filter = true){
     d.querySelector('.fly')?.addEventListener('click', () => flyTo(m.lat, m.lng));
     d.querySelector('.setll')?.addEventListener('click', async () => { const ll = parseLL(prompt('lat, lng')); if (!ll) return; await api('/api/meshes/'+m.id, {method:'PATCH', json:{lat:ll[0], lng:ll[1]}}); refreshMeshes(); });
     d.querySelector('.del').onclick = async () => { if (await askDanger(`Delete mesh "${meshTitle(m)}"?`, 'Its files are deleted from the server (the nightly backup keeps a copy of what it last had for 30 days), and its climbs no longer show it.', 'Delete mesh')) { await api('/api/meshes/' + m.id, {method:'DELETE'}); refreshMeshes(); refreshClimbs(); } };
-    d.querySelectorAll('[data-climb]').forEach(ch => ch.onclick = ev => { if (ev.target.dataset.unlink) return; openClimb(ch.dataset.climb); });
+    d.querySelectorAll('[data-climb]').forEach(ch => ch.onclick = ev => { if (ev.target.dataset.unlink) return; openClimb(ch.dataset.climb, true, m.id); });
     d.querySelector('details.mclimbs')?.addEventListener('toggle', ev => { ev.target.open ? climbListsOpen.add(m.id) : climbListsOpen.delete(m.id); });
     d.querySelectorAll('[data-from]').forEach(ch => ch.onclick = () => {
       const c = m.boulder_climbs.find(x => x.id === ch.dataset.from);
-      c?.view ? viewMesh(m.id, c.id, 'meshes') : openClimb(ch.dataset.from);
+      c?.view ? viewMesh(m.id, c.id, 'meshes') : openClimb(ch.dataset.from, true, m.id);
     });
     d.querySelectorAll('[data-unlink]').forEach(x => x.onclick = async ev => { ev.stopPropagation(); if (!ask('Take this climb off this mesh? Linking it again puts it back.')) return; await api(`/api/meshes/${m.id}/links/${x.dataset.unlink}`, {method:'DELETE'}); refreshMeshes(); refreshClimbs(); });
     const link = d.querySelector('.linksel');
@@ -5642,6 +6008,7 @@ function renderMeshes(filter = true){
     }
     el.appendChild(d);
   }
+  if (openClimbEl && openClimbId && !climbHome?.jobs) placeClimb(openClimbEl, openClimbId);     // the list was made again around it
   meshScrollRestore();
 }
 // via: how it was asked for, for the server's record of what's viewed (reportView())
@@ -8411,7 +8778,7 @@ async function scanPairing(dlg){
   }
   stopCamera();
 }
-function openEdit(){    // on a phone, Scan has the focus, rather than the token, which would bring up the keyboard
+function openEdit(signin = false){    // on a phone, Scan has the focus, rather than the token, which would bring up the keyboard; signin: its "Sign in with a code" open
   const dlg = $('#editdlg');
   dlg.innerHTML = `<p>While it's in its first stage of development, this site is read-only, and only its developer can change things. Later, anyone will be able to add their own photos and videos.</p>
     <p>Changing things here needs this site's editing token, which this browser then keeps.</p>
@@ -8430,6 +8797,7 @@ function openEdit(){    // on a phone, Scan has the focus, rather than the token
     catch (e) { say.textContent = sentence(e.message); }
   };
   dlg.querySelector('.takecode')?.addEventListener('click', take);
+  if (signin === true && dlg.querySelector('details')) { dlg.querySelector('details').open = true; setTimeout(() => dlg.querySelector('.code')?.focus(), 50); }
   dlg.querySelector('.code')?.addEventListener('keydown', ev => { if (ev.key === 'Enter') take(); });
   const use = () => { const t = dlg.querySelector('.tok').value.trim(); if (t && keepToken(t)) location.reload(); };
   dlg.querySelector('.use').onclick = use;
@@ -8673,12 +9041,14 @@ if (statusCache.editing === 'token' && !thumbMode && !embedMode) {      // accou
   if (accountInfo?.accounts) account = accountInfo.user || null; else accountInfo = null;
 }
 if (statusCache.editing === 'none') $('#viewonly').style.display = '';
+document.body.classList.toggle('noupload', statusCache.editing === 'none');     // a view-only copy: nothing can be added
+showUpload();
 if (statusCache.editing === 'token') {
   const b = $('#edit');      // Edit… without a token; with one accepted, only Forget edit token says so
   b.style.display = editor || account ? 'none' : '';
   b.textContent = 'Edit…';
   b.title = 'This copy of the site is view-only. Enter its editing token to change things from here.';
-  b.onclick = openEdit;
+  b.onclick = () => openEdit();
   if (editor) {
     const f = $('#forget');
     f.style.display = '';
@@ -8733,17 +9103,17 @@ else if (embedMode) {     // its picture's button pressed: its mesh, the picture
   else { $('#eplay').classList.add('none'); $('#eplay .go').textContent = 'Nothing to show here yet'; }
 }
 else {
-  openSearchLink();      // before the list's first search, so it's this one
+  if (openSearchLink()) searchNomesh();      // before the list is first drawn, so it's drawn searched
   pageListed = Promise.all([refreshClimbs(), refreshMeshes()]);     // together: each can take seconds
   // a link's mesh as soon as its lookup says which (openFromAddress()), not after the lists
   const opened = linked ? openFromAddress() : null;
   if (linkCard) opened.finally(linkCard);       // gone once its mesh's own loading takes over, or if nothing loads
   await pageListed;
   if (!linked) openFromAddress();
-  if (editor) { await refreshProjects().catch(e => console.warn('no projects:', e.message)); poll(); }     // their tab is hidden from everyone else (body.readonly); poll() gets them if it's shown
+  if (editor || account?.accepted) { await refreshProjects().catch(e => console.warn('no projects:', e.message)); poll(); }     // nobody else has any to show; poll() gets them where they're shown
   campaignLoop();
 }
-addEventListener('hashchange', () => { if (openSearchLink()) searchClimbs(); else openLinked(); });
+addEventListener('hashchange', () => { if (openSearchLink()) meshSearched(); else openLinked(); });
 $('#vnewest').onclick = () => { const n = newestOf(shownMesh); if (n && n !== shownMesh) viewMesh(n, null, 'newest', viewedClimb); };
 $('#vothers').onclick = ev => guardedPress(ev, async () => {
   const b = meshesById[shownMesh]?.boulder_link, el = $('#vothers');
@@ -8797,11 +9167,11 @@ function controlsTip(tries = 0){
   tip.style.top = Math.max(8, r.top + r.height * .35 - tip.offsetHeight / 2) + 'px';
   tip.querySelector('.next').onclick = () => { tipSeen('controls'); tip.remove(); };
 }
-// the first time the climbs' search is used: what's in it so far, and how to ask for more (shown once, like the tips)
-$('#c-filter').addEventListener('focus', () => {
+// the first time the meshes' search is used: what's in it so far, and how to ask for more (shown once, like the tips)
+$('#m-search').addEventListener('focus', () => {
   if (tipsSeen().search || document.querySelector('#tip')) return;
-  const el = $('#c-filter'), tip = document.createElement('div'); tip.id = 'tip'; tip.setAttribute('role', 'dialog');
-  tip.innerHTML = `<div>So far there are only the climbs of the <a href="#" class="go-areas">areas</a> added by hand. To ask for another
+  const el = $('#m-search'), tip = document.createElement('div'); tip.id = 'tip'; tip.setAttribute('role', 'dialog');
+  tip.innerHTML = `<div>So far there are only the climbs of the <a href="#" class="go-areas">areas</a> added by hand, and not all of those have a mesh yet. To ask for another
     area, <a href="#" class="go-comment">leave a comment</a>.</div><div class="row"><button class="sm next">Got it</button></div>`;
   document.body.append(tip);
   const r = el.getBoundingClientRect();
@@ -8810,10 +9180,10 @@ $('#c-filter').addEventListener('focus', () => {
   tip.style.top = r.bottom + 10 + 'px';
   const done = () => { tipSeen('search'); tip.remove(); };
   tip.querySelector('.next').onclick = done;
-  tip.querySelector('.go-areas').onclick = ev => { ev.preventDefault(); done(); document.querySelector('.tabs button[data-tab=areas]').click(); };
+  tip.querySelector('.go-areas').onclick = ev => { ev.preventDefault(); done(); goTab('oareas'); };
   tip.querySelector('.go-comment').onclick = ev => {
     ev.preventDefault(); done();
-    document.querySelector('.tabs button[data-tab=help]').click();
+    goTab('help');
     const c = document.querySelector('input[name=fbkind][value=comment]'); if (c) c.checked = true;
     $('#fb-text').focus();
   };

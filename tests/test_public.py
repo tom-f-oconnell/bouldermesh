@@ -340,6 +340,8 @@ def with_token(tmp: Path) -> None:
         # a climb whose only mesh is hidden: to visitors, unmeshed; editors see it counted as hidden
         meshed = lambda **h: [c["id"] for c in req(B, "GET", "/api/climbs?meshed=1", headers=h)[2]]  # noqa: E731
         assert cid not in meshed() and cid in meshed(**AUTH)
+        unmeshed = lambda **h: [c["id"] for c in req(B, "GET", "/api/climbs?unmeshed=1", headers=h)[2]]  # noqa: E731
+        assert cid in unmeshed() and cid not in unmeshed(**AUTH)
         seen = req(B, "GET", f"/api/climbs/{cid}")[2]
         assert (seen["n_links"], seen["meshes"]) == (0, []), seen
         seen = req(B, "GET", f"/api/climbs/{cid}", headers=AUTH)[2]

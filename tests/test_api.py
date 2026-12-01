@@ -629,6 +629,10 @@ def run(B: str, tmp: Path) -> None:
     st, only = req(B, "GET", "/api/climbs?meshed=1")
     st, every = req(B, "GET", "/api/climbs")
     assert st == 200 and [c["id"] for c in only] == [cid] and len(every) > 1 and all(c["n_links"] for c in only), (only, len(every))
+    # unmeshed=1: the rest (the Meshes tab's search lists them under its meshes), but no area's own row
+    st, rest = req(B, "GET", "/api/climbs?unmeshed=1")
+    assert st == 200 and {c["id"] for c in rest} == {c["id"] for c in every if c["kind"] != "area"} - {cid} and rest, (rest, len(every))
+    assert [c["id"] for c in req(B, "GET", "/api/climbs?unmeshed=1&q=Test+Problem")[1]] == [], "the meshed one isn't found among them"
 
     # --- harvest: climb photos served by this very server stand in for web photos ------------
     views, dup, small = synthetic_photo_set()
