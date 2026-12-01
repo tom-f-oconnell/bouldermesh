@@ -678,7 +678,7 @@ fun SettingsScreen(a: MainActivity, go: (Screen) -> Unit) {
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Section("Tips")
         OutlinedButton(onClick = { a.store.guidesHidden = ""; a.store.compassAsked = false; a.store.tipsAgain++; tipsReset = true }) { Text("Show tips again") }
-        if (tipsReset) Text("Done: they'll show again.", color = GOOD)
+        if (tipsReset) Text(sh.boulderme.core.ViewerTips.DONE, color = GOOD)
         Text(sh.boulderme.core.ViewerTips.AGAIN, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Section("Credits")
         Text(sh.boulderme.core.HoldModel.CREDITS_NOTE, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

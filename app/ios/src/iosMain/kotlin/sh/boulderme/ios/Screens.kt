@@ -388,8 +388,11 @@ class Browse(private val app: App, private var getFirst: Boolean = false) : Form
 class Settings(private val app: App) : Form("Settings") {
     private var code = ""
     private var said: Pair<String, Boolean>? = null
+    private var tipsReset = false
 
     override fun build() {
+        section("This app")
+        text("boulderme.sh ${IosStore.VERSION}")
         field("Server", app.store.server) { app.store.server = it.ifBlank { IosStore.DEFAULT_SERVER } }
         field("Credit my photos to", app.store.credit) { app.store.credit = it.take(80) }
         text("Photos you send are published under Creative Commons Attribution 4.0 (CC BY 4.0): the site and anyone else may use them, crediting this name.")
@@ -447,9 +450,10 @@ class Settings(private val app: App) : Form("Settings") {
         section("Tips")
         button("Show tips again") {
             app.store.guidesHidden = ""; app.store.compassAsked = false; app.store.tipsAgain++
-            screen.tell("Tips", sh.boulderme.core.ViewerTips.AGAIN)
+            tipsReset = true; rebuild()
         }
-        text("boulderme.sh ${IosStore.VERSION}", UIColor.secondaryLabelColor, small = true)
+        if (tipsReset) text(sh.boulderme.core.ViewerTips.DONE, GOOD)
+        text(sh.boulderme.core.ViewerTips.AGAIN, UIColor.secondaryLabelColor, small = true)
         section("Credits")
         text(sh.boulderme.core.HoldModel.CREDITS_NOTE, UIColor.secondaryLabelColor, small = true)
         for ((name, by, licence, url) in sh.boulderme.core.HoldModel.CREDITS) add(linkText("", name, url, " by $by ($licence)", 13.0))
