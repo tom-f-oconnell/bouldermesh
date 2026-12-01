@@ -694,7 +694,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
       </section>
       <section id="up-add">
         <h2>Add photos or videos</h2>
-        <p class="meta" style="margin:0 0 8px">Your own, of one boulder, from all round it: a few dozen photos, or a slow video. They're made into a mesh of their own.</p>
+        <p class="meta" style="margin:0 0 8px">Your own, of one boulder: a few dozen photos from all round it, or a slow video. With a climb picked, they're added to that climb's photos and its mesh is made again with them. Under a name alone, they're made into a mesh of their own.</p>
         <div id="up-climb-box">
           <input type="text" id="up-climb" autocomplete="off" placeholder="the climb they're of: search by name (optional)" aria-label="The climb they're of" style="width:100%">
           <div id="up-climb-found"></div>
@@ -826,7 +826,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     <div class="pane" id="pane-projects">
       <section>
         <h2>Projects (photos → mesh)</h2>
-        <p class="meta" style="margin:0 0 8px">The areas', and other people's. Your own are on the Upload tab.</p>
+        <p class="meta" style="margin:0 0 8px">Everyone's: the areas', other people's, and your own (which are on the Upload tab too).</p>
         <div id="p-interrupted"></div>
         <div id="projects"></div>
       </section>
@@ -1612,7 +1612,10 @@ function drawAreas(){
   }
   if (!areaFitted && pts.length) {      // the whole world's map, centred on where the areas are, as near as fits them all
     areaFitted = ready;
-    amap.fitBounds(areaLayer.getBounds(), { padding: [60, 60], maxZoom: 5 });
+    // on a phone the world is too small to tell areas apart: the parts of it opened in the list (Outdoor's dropdowns),
+    // or else the part with the most meshes
+    const part = phone.matches ? phonePart(pts) : null;
+    amap.fitBounds(part ? L.latLngBounds(part.map(p => [p.lat, p.lng])) : areaLayer.getBounds(), { padding: part ? [50, 50] : [60, 60], maxZoom: part ? 7 : 5 });
   }
   requestAnimationFrame(placeAreaLabels);      // once the labels are in the page, with their sizes
 }
@@ -1639,6 +1642,19 @@ function areaRegion(path){
   if (p[0] === 'United States') return ['United States', p[1] || ''];
   return [CONTINENT_OF[p[0]] || ELSEWHERE, p[0]];
 }
+// The areas a phone's map opens on, of those it draws: those in the parts of the world open in the list, or else in the
+// part with the most meshes; null where the parts aren't known (the list not drawn yet)
+let areaPartOf = {};      // each area's part of the world, as the list last had them
+function phonePart(pts){
+  const known = pts.filter(p => areaPartOf[p.a]);
+  if (!known.length) return null;
+  const open = known.filter(p => regionsOpen.has(areaPartOf[p.a]));
+  if (open.length) return open;
+  const n = {};
+  for (const p of known) n[areaPartOf[p.a]] = (n[areaPartOf[p.a]] || 0) + p.n;
+  const most = Object.keys(n).sort((a, b) => n[b] - n[a])[0];
+  return known.filter(p => areaPartOf[p.a] === most);
+}
 let regionsOpen = new Set();
 try { regionsOpen = new Set(JSON.parse(localStorage.getItem('bm_regions') || '[]')); } catch {}
 let outdoorKey = '';
@@ -1661,11 +1677,13 @@ function renderOutdoor(){
   if (key === outdoorKey) return;      // drawn already
   outdoorKey = key;
   const all = Object.values(by), found = all.filter(x => x.list), areas = all.filter(x => !x.list);
+  areaPartOf = {};
   const row = x => `<button class="orow" data-area="${esc(x.a)}" title="List its meshes"><span class="grow">${esc(x.a)}</span><small>${plural2(x.n, 'mesh')}</small></button>`;
   const regions = {};
   for (const x of areas) {      // where most of its meshes' climbs are
     const [region, sub] = (Object.entries(x.at).sort((a, b) => b[1] - a[1])[0]?.[0] || ELSEWHERE + '|').split('|');
     ((regions[region] ||= {})[sub] ||= []).push(x);
+    areaPartOf[x.a] = region;
   }
   const order = Object.keys(regions).sort((a, b) => (b === 'United States') - (a === 'United States') || (a === ELSEWHERE) - (b === ELSEWHERE) || a.localeCompare(b));
   $('#oa-count').textContent = areas.length ? `(${areas.length})` : '';
@@ -1759,11 +1777,16 @@ $('#up-files').onchange = async ev => {
   go.disabled = true; note.textContent = 'Starting…';
   let made = null;
   try {
-    made = await api('/api/projects', { method: 'POST', json: { name, climb_id: upClimb?.id || null } });
+    const climb = upClimb;
+    made = await api('/api/projects', { method: 'POST', json: { name, climb_id: climb?.id || null, into_climb: !!climb } });
     active = made.id;
     const res = await sendFiles(`/api/projects/${made.id}/photos`, files, 'photos', { progress: (n, t) => { note.textContent = `Uploading ${plural(files.length, 'file')}: ${mb(n)} of ${mb(t)} MB…`; } });
     const saved = res.flatMap(r => r.saved || []), videos = res.flatMap(r => r.videos || []);
-    note.textContent = `Saved ${plural(saved.length, 'photo')}${videos.length ? ` and ${plural(videos.length, 'video')}` : ''}. Add any more on its card below, then press Reconstruct there to have its mesh made.`;
+    const got = `Saved ${plural(saved.length, 'photo')}${videos.length ? ` and ${plural(videos.length, 'video')}` : ''}`;
+    if (made.into_climb) {      // a climb's: sent at once, to join its own photos (once approved, unless this account's are as they come)
+      const r = await api(`/api/projects/${made.id}/reconstruct`, { method: 'POST' });
+      note.textContent = `${got}. ${r.held ? `They're added to ${named(climb)}, and its mesh made again, once they're approved.` : `They're being added to ${named(climb)}, and its mesh made again: the card below says how far that is.`}`;
+    } else note.textContent = `${got}. Add any more on its card below, then press Reconstruct there to have its mesh made.`;
     $('#pname').value = ''; pickUpClimb(null);
   } catch (e) { note.textContent = `${made ? 'Upload failed' : 'Couldn\'t start'}: ${e.message}${made ? '. What was sent is on its card below: add the rest there.' : ''}`; }
   go.disabled = false;
@@ -4765,6 +4788,9 @@ const gbOf = b => b >= 2 ** 30 ? `${(b / 2 ** 30).toFixed(1)} GB` : `${Math.max(
 const offloadedTag = (bytes, what, resume) => bytes ? `<span class="status offloaded" title="${esc(`${gbOf(bytes)} of ${what} offloaded to the backup `
   + `while it was stopped, to make room. ${resume} brings ${bytes === 1 ? 'it' : 'them'} back first, if the server has room for ${gbOf(bytes)}, and it carries on once they're here.`)}">data offloaded: ${gbOf(bytes)}</span>` : '';
 function projectState(p){
+  // photos added to a climb (the Upload tab): never meshed by themselves, so how adding them stands, in the server's words
+  if (p.adding) return { label: p.adding.state, cls: p.adding.going ? 'queued' : p.adding.mesh ? 'done' : p.status,
+    tip: 'Photos added to a climb join that climb\'s own, and its mesh is made again with them: they aren\'t meshed by themselves' };
   // what a machine is doing for it now, else what's still to do for its mesh (beta in its videos, its size): /api/projects' left
   const running = (p.work || []).filter(w => w.state === 'running'), queued = (p.work || []).filter(w => w.state !== 'running');
   const doing = (running.length ? running : queued).map(w => w.what.replace(/ (of|for)$/, '')).join(', ');
@@ -4778,10 +4804,15 @@ function projectState(p){
   return { label: `${base}; ${what} to come`, cls: 'queued', tip: `Still to do: ${left.join('; ')}` };
 }
 // Whose a project is: one made by hand (not an area's harvest or boulder) by this account, or with no account's name on
-// it for the owner. Those are on the Upload tab; the rest under Jobs, which only the owner has: nobody else's page makes
-// cards for them
+// it for the owner. Those are on the Upload tab; under Jobs, which only the owner has, is every project: nobody else's
+// page asks for the rest, or makes cards for them
 const myProject = p => p.kind === 'user' && (p.user_id ? p.user_id === account?.id : isOwner());
 const projectsHere = list => isOwner() ? list : list.filter(myProject);
+const projectsUrl = () => isOwner() ? '/api/projects' : '/api/projects?mine=1';
+// The owner's own are on Upload and, with everyone's, under Jobs: a second card there (projectTwins), made with the first
+// and filled in (its photos, its log) only while Jobs shows it
+const projectTwins = new Map();
+const cardsOf = id => [projectCards.get(id), projectTwins.get(id)].filter(Boolean);
 async function refreshProjects(){
   // three bands, as the Areas tab's: what's going on (running, harvesting, queued, or a machine at work for it); then what's
   // going on at low priority (a low-priority area's, or remaking an old mesh); then the rest (meshed, stopped, failed...),
@@ -4789,15 +4820,15 @@ async function refreshProjects(){
   const going = p => ['running', 'harvesting', 'queued'].includes(p.status) || (p.work || []).length > 0;
   const rank = p => (!going(p) ? 6 : p.low_priority ? 3 : 0) + ((['running', 'harvesting'].includes(p.status) || (p.work || []).some(w => w.state === 'running')) ? 0
     : (p.status === 'queued' || (p.work || []).length) ? 1 : 2);
-  const list = projectsHere(await api('/api/projects')).map((p, i) => {
+  const list = projectsHere(await api(projectsUrl())).map((p, i) => {
     // a job kept from before a restart isn't work under way: shown apart (workTag()), and not counted as being worked on
     p.kept = (p.work || []).filter(w => w.kept); p.work = (p.work || []).filter(w => !w.kept);
     return [p, i];
   }).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(x => x[0]);
   const el = $('#projects'), mine = $('#my-projects');
-  el.innerHTML = list.some(p => !myProject(p)) ? '' : '<div class="status">No projects yet.</div>';
+  el.innerHTML = isOwner() && list.length ? '' : '<div class="status">No projects yet.</div>';
   mine.innerHTML = list.some(myProject) ? '' : '<div class="status">Nothing yet: what you add here, or capture with the phone app, is listed here.</div>';
-  projectCards.clear();
+  projectCards.clear(); projectTwins.clear();
   const cut = list.filter(p => p.status === 'interrupted').length;
   $('#p-interrupted').innerHTML = cut ? `<div class="row" style="margin-bottom:8px"><span class="grow status">${cut} interrupted by a server restart</span>
     <button class="sm" title="Each carries on from the last step it finished, or starts if it hadn't">Retry ${cut} interrupted</button></div>` : '';
@@ -4805,7 +4836,9 @@ async function refreshProjects(){
     try { const r = await api('/api/projects/retry-interrupted', { method: 'POST' }); toast(`Queued ${r.queued} of ${r.of} to try again`); poll(); }
     catch (e) { toast(e.message); }
   });
-  for (const p of list) {
+  // each project's card where it goes: one's own on Upload, and for the owner every one under Jobs (its own a second time)
+  const placed = list.flatMap(p => [...(myProject(p) ? [[p, mine, false]] : []), ...(isOwner() ? [[p, el, myProject(p)]] : [])]);
+  for (const [p, into, twin] of placed) {
     const d = document.createElement('div'); d.className = 'card' + (p.id===active ? ' active' : '');
     const busy = BUSY.includes(p.status);
     d.innerHTML = `<div class="row"><b class="grow">${esc(p.name)}${p.kind==='harvest'?'<span class="tag climb">harvest</span>':p.kind==='boulder'?'<span class="tag climb" title="Every photo its climbs\' harvests found, together">boulder</span>':''}</b><span class="statcol"><span class="status ${projectState(p).cls}" title="${esc(projectState(p).tip)}">${esc(projectState(p).label)}${p.demo?' (demo)':''}</span>${offloadedTag(p.away_bytes, 'its photos were', 'Retry')}</span>${[...(p.work || []), ...(p.kept || [])].map(workTag).join('')}${p.low_priority ? `<span class="tag low" title="${LOW_TIP}">low priority</span>` : ''}</div>
@@ -4815,8 +4848,8 @@ async function refreshProjects(){
         ${editor && ['held', 'queued', 'running', 'stopped', 'failed', 'interrupted'].includes(p.status) ? `<button class="next sm sec" title="Mesh it next, on the machines: ahead of everything else waiting for one, without stopping what's running">Mesh next</button>` : ''}
         ${RETRYABLE.includes(p.status) ? `<button class="retry sm" title="Tries again from the last step it finished, rather than from the start${(p.areas || []).some(a => a.kind === 'climb') ? '. In its area it goes next, resumed if it was paused; a stopped area runs only what\'s asked for again, and stops' : ''}">Retry</button>` : ''}
         ${busy || p.back_wait ? '<button class="stop sm sec" title="Stops its job now, or takes it out of the queue; Retry carries on from the last step it finished. An area\'s climb in progress is paused on its area\'s card instead">Stop</button>' : ''}
-        <button class="rec sm ${recLook(p).sec ? 'sec' : ''}" title="${esc(recLook(p).tip)}" ${busy?'disabled':''}>Reconstruct</button>
-        ${p.mesh_id?'<button class="sec sm view">View mesh</button>':''}
+        <button class="rec sm ${recLook(p).sec ? 'sec' : ''}" title="${esc(recLook(p).tip)}" ${busy || (p.adding && ['adding', 'held'].includes(p.status)) ? 'disabled' : ''}>${p.adding ? (p.status === 'new' ? 'Send to its climb' : 'Send again') : 'Reconstruct'}</button>
+        ${p.mesh_id || p.adding?.mesh ? '<button class="sec sm view">View mesh</button>' : ''}
         ${p.climb_id?`<button class="sec sm climb">Climb</button>`:''}
         <span class="grow"></span><button class="danger sm del" title="Delete project">✕</button>
       </div>
@@ -4852,7 +4885,10 @@ async function refreshProjects(){
           return;
         }
       }
-      try { await api(`/api/projects/${p.id}/reconstruct`, {method:'POST'}); toast('Reconstruction queued'); active = p.id; poll(); }
+      try {
+        const r = await api(`/api/projects/${p.id}/reconstruct`, {method:'POST'});
+        toast(!p.adding ? 'Reconstruction queued' : r.held ? 'Sent: they\'re added once approved' : `Sent: being added to ${p.adding.climb}`, 5000); active = p.id; await refreshProjects(); poll();
+      }
       catch(e){ toast(e.message); }
     };
     d.querySelector('.stop')?.addEventListener('click', async () => {
@@ -4872,7 +4908,7 @@ async function refreshProjects(){
       try { await api(`/api/projects/${p.id}/retry`, {method:'POST'}); toast('Queued to try again'); active = p.id; poll(); }
       catch(e){ toast(e.message); }
     });
-    d.querySelector('.view')?.addEventListener('click', () => viewMesh(p.mesh_id, null, 'project'));
+    d.querySelector('.view')?.addEventListener('click', () => viewMesh(p.mesh_id || p.adding.mesh, null, 'project'));
     d.querySelector('.climb')?.addEventListener('click', () => openClimb(p.climb_id));
     d.querySelector('.del').onclick = async () => {
       if (!await projectSure(p, 'delete')) return;
@@ -4888,13 +4924,13 @@ async function refreshProjects(){
     });
     d.querySelector('.area-pick')?.addEventListener('click', ev => ev.stopPropagation());
     d.onclick = ev => { if (ev.target.tagName !== 'BUTTON') { active = p.id; loadDetail(p.id, d); } };
-    (myProject(p) ? mine : el).appendChild(d);
-    projectCards.set(p.id, d);
-    // the rest load when clicked: an area can make hundreds. Only while the tab shows (it opening loads them:
+    into.appendChild(d);
+    (twin ? projectTwins : projectCards).set(p.id, d);
+    // the rest load when clicked: an area can make hundreds. Only while its pane shows (it opening loads them:
     // projectDetails()), and one not busy only when it's changed since its last (detailKept)
-    d._first = projectCards.size <= 15 || busy || p.id === active;
+    d._first = into.children.length <= 15 || busy || p.id === active;
     d._sig = busy ? null : JSON.stringify(p);
-    if (d._first && projectsShown()) loadDetail(p.id, d, d._sig);
+    if (d._first && d.offsetParent) loadDetail(p.id, d, d._sig);
   }
 }
 const inSight = el => { const r = el?.getBoundingClientRect(); return !!r && r.bottom > 0 && r.top < innerHeight && r.width > 0; };
@@ -4902,7 +4938,7 @@ const projectsShown = () => (paneOn('projects') || paneOn('upload')) && !documen
 // each project's details as last fetched, with its row of the list then: drawn again as they were while that's unchanged
 const detailKept = new Map();
 function projectDetails(){
-  for (const [id, d] of projectCards) if (d._first && !d._loaded) loadDetail(id, d, d._sig);
+  for (const [id, d] of [...projectCards, ...projectTwins]) if (d._first && !d._loaded && d.offsetParent) loadDetail(id, d, d._sig);     // those in the pane that shows
 }
 document.addEventListener('visibilitychange', () => { if (projectsShown()) projectDetails(); });
 const LOW_TIP = 'Remaking an old mesh (made before the rules for what an area meshes last changed, or another climb\'s), or of an area set to low priority: it runs only when nothing else is waiting, here or on the machines.';
@@ -4939,6 +4975,7 @@ async function showArea(id){
 // back since its mesh, its climbs' photos changed) or it failed, stopped or was interrupted (then beside Retry); else a
 // quiet one, asked about first, as a mesh from the same photos would probably come out the same (/api/projects since_mesh)
 function recLook(p){
+  if (p.adding) return { sec: p.status !== 'new', tip: `Adds these photos to ${p.adding.climb}'s own (any added since they were last sent, too), and has its mesh made again with them${account && !editor ? ', once they\'re approved' : ''}` };
   if (p.status !== 'done' || !p.mesh_id) return { sec: RETRYABLE.includes(p.status), tip: 'Makes a new mesh from the start' };
   const s = p.since_mesh, still = [...new Set((p.left || []).map(x => x.split(' ')[0]))].join(' and ');
   const busyNote = (p.work || []).length || still ? `\n\nMachines are still ${still ? `finding its mesh's ${still}` : 'working for its mesh'}: that work would go to a mesh about to be replaced.` : '';
@@ -5066,7 +5103,7 @@ async function loadDetail(id, card, sig = null){
   } else hi.innerHTML = '';
   const log = card.querySelector('.log');
   if (p.log) { log.style.display = 'block'; log.textContent = p.log; log.scrollTop = log.scrollHeight; }
-  const st = card.querySelector('.status'); st.textContent = p.status + (p.demo?' (demo)':''); st.className = 'status ' + p.status;
+  if (!p.adding) { const st = card.querySelector('.status'); st.textContent = p.status + (p.demo?' (demo)':''); st.className = 'status ' + p.status; }     // photos for a climb keep the list's words for how adding them stands
 }
 let polling = false;
 let pollMeshes = null;      // the projects' meshes when the lists were last fetched for them
@@ -5076,16 +5113,15 @@ async function poll(){
   let shown = null;
   try {
     while (true) {
-      const list = projectsHere(await api('/api/projects'));
-      const busy = list.some(p => BUSY.includes(p.status));
+      const list = projectsHere(await api(projectsUrl()));
+      const working = list.some(p => BUSY.includes(p.status)), busy = working || list.some(p => p.adding?.going);     // photos on their way into a climb's mesh too, looked at less often
       // followed every 2.5 s only on the Projects tab, or while a job asked for here runs: otherwise an area's harvest,
       // always busy, kept every page fetching its projects (over 300 KB) every 2.5 s; the areas' own loop notices new meshes
       const followed = !document.hidden && (paneOn('projects') || paneOn('upload') || list.some(p => p.id === active && BUSY.includes(p.status)));
       if (busy && !followed) break;
-      const now = list.map(p => [p.id, p.status, p.mesh_id].join()).join(';');
+      const now = list.map(p => [p.id, p.status, p.mesh_id, p.adding?.state].join()).join(';');
       if (now !== shown || !list.every(p => projectCards.has(p.id))) await refreshProjects();
-      else await Promise.all(list.filter(p => BUSY.includes(p.status) && inSight(projectCards.get(p.id)))
-        .map(p => loadDetail(p.id, projectCards.get(p.id))));     // a busy one's progress: those in sight
+      else await Promise.all(list.filter(p => BUSY.includes(p.status)).flatMap(p => cardsOf(p.id).filter(inSight).map(d => loadDetail(p.id, d))));     // a busy one's progress: those in sight
       if (projectsShown()) projectDetails();      // any not loaded yet, as the tab opened while the list was coming
       shown = now;
       // a new mesh, whatever else is still going (a queue that never empties kept them from the lists till a reload);
@@ -5100,7 +5136,7 @@ async function poll(){
         }
       }
       if (!busy) break;
-      await new Promise(r => setTimeout(r, 2500));
+      await new Promise(r => setTimeout(r, working ? 2500 : 15000));
     }
   } catch (e) {   // e.g. the server restarting: the area loop or the next action starts this again
     console.warn('polling stopped:', e.message);

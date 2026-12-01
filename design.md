@@ -2883,8 +2883,30 @@ and Projects, the last hidden from visitors.
 - **Upload is for anyone signed in**: one form (a climb found by searching, or a name; then the files), a finished mesh
   folded away for editors, and the account's own projects with their progress. An account's token may also send a
   large file in parts (`/api/uploads`, in `USER_MAY`), as a video needs.
-- **Jobs is the owner's**: the climbs' list with Import, the areas' jobs, and every project that isn't the owner's own
-  upload. A climb's details open there when the owner is in Jobs, else in Meshes.
+- **Jobs is the owner's**: the climbs' list with Import, the areas' jobs, and every project. The owner's own uploads
+  have a second card there (`projectTwins`), filled in only while that pane shows; anyone else's page asks only for
+  its own (`/api/projects?mine=1`). A climb's details open there when the owner is in Jobs, else in Meshes.
+
+### Photos added to a climb (`add_to_climb()` in server.py)
+
+Photos uploaded for a climb were a project of their own, meshed alone: a second, worse mesh of a rock that had one. Now
+(2026-12-01) they're a project only to hold the files and say whose they are (`projects.adding`), and are never meshed
+by themselves:
+
+- **They join the climb's own harvest**, as links, named `up<project>_<name>` (not a search's prefix, so the filter
+  trusts them as it does the climb's page photos), with a `sources.json` entry crediting the account under the terms'
+  licence. Every way the climb is meshed (its own mesh, its boulder's, an area's group) reads that harvest, so no path
+  needed changing, and later rebuilds keep them.
+- **Approval comes first** for an ordinary account (held, with the notification's Approve and Decline, or the admin
+  page's People); the owner, editors and uploaders skip it. The idle pump that meshes other held uploads leaves these.
+- **Then the climb is meshed again**, by `reprocess_whole()` where it has a boulder or an area, else from its own
+  harvest. A climb never harvested is harvested first. All of it is steps of one function the pump calls each minute,
+  each step waiting (in words, on the card) while the climb is busy, its photos are in the backup, or a video is
+  still becoming frames; nothing sits in the job queue meanwhile.
+- **The owner is told twice**: when the photos join, and when a mesh given them exists (found by its `inputs.json`),
+  with how many it placed. After a week with none, once more, and it's no longer watched.
+- `MESH_RULES` isn't raised: only a climb that gets photos changes, and it's remade then.
+- Not done: taking a declined or deleted upload's photos back out of a climb they already joined.
 - A tab with tabs of its own shows a `.subtabs` row; each pane is still `pane-<name>`, and `goTab()` takes either name.
 
 ## Accounts (`backend/accounts.py`)

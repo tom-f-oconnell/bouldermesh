@@ -524,6 +524,8 @@ def init_db() -> None:
         for c in ("area", "area_campaign"):
             if c not in cols:
                 con.execute(f"ALTER TABLE projects ADD COLUMN {c} TEXT")
+        if "adding" not in cols:    # photos added to a climb, to be meshed with that climb's (add_to_climb()): how that stands, as JSON
+            con.execute("ALTER TABLE projects ADD COLUMN adding TEXT")
         for n, since in sorted(MESH_RULES_SINCE.items()):     # those made before it was kept: by when they were made
             con.execute("UPDATE meshes SET rules=? WHERE rules IS NULL AND source LIKE 'project:%' AND created>=?", (n, since))
         # an area's climbs' boulders were their area paths joined by "/", which a name with one in it ("Drifter/Smoking
@@ -14313,8 +14315,11 @@ def added_note(proj: dict, now: float | None = None) -> tuple[str, str]:
     return (f"Added by {who}: {proj['name']}",
             f"{who} added {plural(n, 'photo')} as \"{proj['name']}\", {verb} {when} ({ago} before this notification). "
             + ("Tap to see them all. " if SITE_URL and n else "")
-            + f"Approve to mesh it {soon} and show it on the site, or Decline; or on the admin page's People. Until then "
-            "it's meshed when nothing else is waiting.")
+            + (f"They're for {(q('SELECT name FROM climbs WHERE id=?', proj.get('climb_id'), one=True) or {}).get('name') or 'a climb'}: Approve to add "
+               "them to its own photos and have its mesh made again, or Decline; or on the admin page's People. Nothing is done with them until then."
+               if proj.get("adding") else
+               f"Approve to mesh it {soon} and show it on the site, or Decline; or on the admin page's People. Until then "
+               "it's meshed when nothing else is waiting."))
 
 
 def added_links(proj: dict) -> dict:
@@ -14370,6 +14375,11 @@ def mesh_next(pid: str) -> dict:
     moved = MACHINES.reprioritise(pid, PRIO_NEXT)
     if proj.get("user_id") and proj.get("approved") != 1:
         q("UPDATE projects SET approved=1, approved_by='the owner', approved_at=? WHERE id=?", time.time(), pid, write=True)
+    if proj.get("adding"):      # photos for a climb: nothing of its own to mesh; added to the climb now
+        if proj["status"] in (HELD, "new"):
+            q("UPDATE projects SET status=? WHERE id=?", ADDING, pid, write=True)
+        additions_soon()
+        return {"result": "its photos are added to their climb, whose mesh is made again in its turn"}
     running = any(w.job and w.job["job"].get("pid") == pid for w in list(_workers))
     if moved or running:
         return {"result": "moved to the front of the machines' queue" if moved else "running already: its next machine job goes first"}
@@ -14423,6 +14433,233 @@ def link_contribution(pid: str) -> None:
             log(f"capture: adding the holds marked on the phone failed ({type(e).__name__}: {e})")
 
 
+# ---- Photos added to a climb (the Upload tab, with a climb picked): never meshed by themselves. Once they may be used
+# (at once from the owner, an editor or an account whose uploads are approved as they come; else once approved, from
+# the notification or the admin page's People), they're linked into the climb's own harvest, beside what was found
+# online, and the climb is meshed again as its card's "mesh again" would: its boulder or its area's group with it. The
+# owner's phone is told when they're added and when the mesh is made. projects.adding keeps how it stands:
+#   climb        the climb
+#   wait         why it isn't added yet, in words (its videos still becoming photos, the climb being harvested...)
+#   harvest_asked  the harvest asked for a climb that had none
+#   merged, harvest, names  when its photos joined which harvest, and under what names there
+#   queued_at, how  when the climb was asked to be meshed again, and how (reprocess_whole()'s words)
+#   done, mesh, placed  when a mesh made from them was found, which, and how many of them it placed
+#   gave_up      when it stopped being watched, with no such mesh after ADDITION_DAYS
+ADDING, ADDED = "adding", "added"     # a project's status: approved and to be added to its climb; added
+ADDITION_DAYS = 7
+_additions_lock = threading.Lock()
+
+
+def addition_names(pid: str, names: list[str]) -> dict[str, str]:
+    """The name each of a project's photos takes in its climb's harvest: its own, marked as added by this project (and
+    not from a search, so the filter trusts it: relevance.is_trusted()), a video's frame still named as one (is_frame())."""
+    tag = f"up{pid[:8]}_"
+    return {n: (f"vid_{tag}{n[4:]}" if n.startswith("vid_") else tag + n) for n in names}
+
+
+def submit_addition(pid: str) -> dict:
+    """Whoever added photos for a climb says they're all there: added to the climb at once if they may be (the owner's,
+    or an account's whose uploads are approved as they come), else held until approved, the owner's phone told.
+
+    Raises:
+        ValueError: there's nothing to add, or it's waiting already.
+    """
+    proj = q("SELECT * FROM projects WHERE id=?", pid, one=True)
+    if proj["status"] in (ADDING, HELD):
+        raise ValueError("already sent: " + ("waiting to be approved" if proj["status"] == HELD else "being added to its climb"))
+    videos = PROJECTS / pid / "videos"
+    if not added_photos(pid) and not (videos.is_dir() and any(videos.iterdir())):
+        raise ValueError("add a photo or a video first")
+    state = {k: v for k, v in json.loads(proj["adding"]).items() if k in ("climb", "names", "harvest", "merged")}    # sent again: what's new joins
+    if not proj.get("user_id") or proj.get("approved") == 1:
+        q("UPDATE projects SET status=?, adding=?, progress=NULL WHERE id=?", ADDING, json.dumps(state), pid, write=True)
+        additions_soon()
+        return {"queued": True, "adding": True}
+    q("UPDATE projects SET status=?, adding=?, progress=NULL, job=NULL, job_at=? WHERE id=?", HELD, json.dumps(state), time.time(), pid, write=True)
+    if NOTIFIER.conf()["enabled"]:
+        threading.Thread(target=NOTIFIER.send, args=(*added_note(proj), NOTIFIER.buttons("project", pid, "Decline"), 3, ["inbox_tray"]),
+                         kwargs=added_links(proj), daemon=True).start()
+    return {"queued": False, "held": True, "adding": True, "why": "they're added to the climb, and its mesh made again, once they're approved"}
+
+
+def additions_soon() -> None:
+    """Look at the photos waiting to be added to climbs now, rather than at the pump's next turn."""
+    threading.Thread(target=climb_additions, daemon=True, name="additions").start()
+
+
+def climb_additions() -> None:
+    """One look at every project of photos for a climb that's approved and not finished with: add_to_climb() for each."""
+    with _additions_lock:
+        for proj in q("SELECT * FROM projects WHERE adding IS NOT NULL AND status IN (?,?) AND deleted_at IS NULL ORDER BY created", ADDING, ADDED):
+            try:
+                state = json.loads(proj["adding"])
+                if state.get("done") or state.get("gave_up"):
+                    continue
+                was = json.dumps(state, sort_keys=True)
+                status = add_to_climb(proj, state)
+                if json.dumps(state, sort_keys=True) != was or status != proj["status"]:
+                    q("UPDATE projects SET adding=?, status=? WHERE id=?", json.dumps(state), status, proj["id"], write=True)
+            except Exception as e:  # noqa: BLE001 - one that can't be added doesn't hold up the rest
+                print(f"{proj['id']}: adding its photos to their climb failed ({type(e).__name__}: {e})", flush=True)
+
+
+def add_to_climb(proj: dict, state: dict) -> str:
+    """One step for photos added to a climb, changing `state` (projects.adding) as it goes: their joining the climb's
+    harvest, once that can be (the harvest asked for first, if the climb has none); the climb asked to be meshed again;
+    then the mesh made from them looked for. Returns the project's status now."""
+    pid, cid = proj["id"], state["climb"]
+    who = (ACCOUNTS.get(proj["user_id"]) or {}).get("name") if proj.get("user_id") else None
+    climb = climb_row(cid)
+    if not climb:
+        state["gave_up"], state["wait"] = time.time(), "its climb is no longer here"
+        return proj["status"]
+    tell = lambda title, text, tags, **kw: threading.Thread(target=NOTIFIER.send, args=(title, text, None, 3, tags), kwargs=kw, daemon=True).start()  # noqa: E731
+    slug = climb_slugs([cid]).get(cid)
+    link = {"click": f"{SITE_URL.rstrip('/')}/c/{slug}"} if SITE_URL and slug else {}
+    if proj["status"] == ADDING and not state.get("queued_at"):
+        if not addition_merge(proj, state, climb, who):
+            return ADDING
+        state.pop("wait", None)
+        if not state.get("told"):
+            state["told"] = time.time()
+            tell(f"Photos added to {climb['name']}", f"{who or 'The owner'} added {plural(len(state['names']), 'photo')} to {climb['name']}"
+                 f" (\"{proj['name']}\"). They're with its own photos now, and its mesh is being made again.", ["camera"], **link)
+    found = addition_mesh(climb, state)
+    if found:
+        state["done"], state["mesh"], state["placed"] = time.time(), found[0], found[1]
+        state.pop("wait", None)
+        append_log(pid, f"its climb's mesh was made again with them: {found[1]} of {len(state['names'])} placed in mesh {found[0]}")
+        tell(f"{climb['name']} meshed again", f"{climb['name']}'s mesh was made again with the {plural(len(state['names']), 'photo')} "
+             f"{who or 'the owner'} added: {found[1]} of them placed.", ["white_check_mark"],
+             **({"click": f"{SITE_URL.rstrip('/')}/m/{found[0]}"} if SITE_URL else {}))
+        return ADDED
+    if not state.get("queued_at"):
+        boulder = boulder_of(climb["area_path"])
+        listed = q("SELECT 1 FROM campaign_items WHERE climb_id=? LIMIT 1", cid, one=True)
+        if not boulder or (not listed and leaf_kind(boulder) == "group"):
+            # no boulder or area's group to mesh it with: its own mesh, from its own harvest
+            hp = q("SELECT status FROM projects WHERE id=?", state["harvest"], one=True)
+            if hp and hp["status"] not in ("queued", "running", "harvesting"):
+                q("UPDATE projects SET status='queued', progress=NULL WHERE id=?", state["harvest"], write=True)
+                queue_job({"type": "reconstruct", "pid": state["harvest"], "internet": True})
+                state["queued_at"], state["how"] = time.time(), "meshed again from its own photos"
+            else:
+                state["wait"] = "its climb is being worked on: its mesh is made again after"
+        else:
+            said, code = reprocess_whole(cid, "rebuild")
+            if code == 202:
+                state["queued_at"], state["how"] = time.time(), said.get("how") or "its boulder meshed again"
+            else:       # being worked on now: asked again at the next look, unless what's under way makes a mesh from them
+                state["wait"] = f"its mesh is made again once this is through: {said.get('error')}"
+        if state.get("queued_at"):
+            state.pop("wait", None)
+            append_log(pid, f"its climb asked to be meshed again ({state['how']})")
+        return ADDED if state.get("queued_at") else ADDING
+    if time.time() - state["queued_at"] > ADDITION_DAYS * 86400:
+        state["gave_up"] = time.time()
+        append_log(pid, f"no mesh was made from them in {ADDITION_DAYS} days: no longer watched")
+        tell(f"{climb['name']}: no mesh from added photos", f"{ADDITION_DAYS} days after {who or 'the owner'}'s photos were added to "
+             f"{climb['name']}, no mesh has been made from them: its project or its area's card says why.", ["warning"], **link)
+    return ADDED
+
+
+def addition_merge(proj: dict, state: dict, climb: dict, who: str | None) -> bool:
+    """Link a project's photos into its climb's newest harvest (asked for now, if the climb has none), with where they
+    came from. False, with state["wait"] saying why, while that can't be yet."""
+    pid, cid = proj["id"], climb["id"]
+    videos = PROJECTS / pid / "videos"
+    if videos.is_dir() and any(f.is_file() for f in videos.iterdir()):
+        state["wait"] = "its videos are being turned into photos"
+        return False
+    names = added_photos(pid)
+    if not names:
+        state["wait"] = "it has no photos"
+        return False
+    had = climb_harvests(cid)
+    asked = state.get("harvest_asked") and q("SELECT id, status FROM projects WHERE id=?", state["harvest_asked"], one=True)
+    if not had and not asked:
+        if q("SELECT 1 FROM projects WHERE climb_id=? AND kind='harvest' AND status IN ('queued','running','harvesting','waiting')", cid, one=True):
+            state["wait"] = "its climb's photos are being gathered"
+            return False
+        hp = new_id()
+        (PROJECTS / hp / "photos").mkdir(parents=True)
+        q("INSERT INTO projects(id,name,created,kind,climb_id,status) VALUES(?,?,?,?,?,'queued')", hp, f"{climb['name']} (harvest)"[:80],
+          time.time(), "harvest", cid, write=True)
+        queue_job({"type": "harvest", "pid": hp, "sources": HARVEST_SOURCES, "reconstruct": False, "filter": True})
+        state["harvest_asked"], state["wait"] = hp, "its climb's photos are being gathered first"
+        append_log(pid, f"its climb had no photos of its own gathered yet: asked for (project {hp})")
+        return False
+    hp = had[0] if had else asked["id"]      # a harvest that found nothing still takes them
+    if q("SELECT 1 FROM projects WHERE id=? AND status IN ('queued','running','harvesting','waiting')", hp, one=True):
+        state["wait"] = "its climb's photos are being gathered" if not had else "its climb is being worked on"
+        return False
+    try:
+        need_back([hp], "adding photos to a climb's own")
+    except (PhotosAway, LostData) as e:
+        state["wait"] = f"its climb's photos are in the backup: {e}"[:200]
+        return False
+    dest, taken = PROJECTS / hp / "photos", addition_names(pid, names)
+    dest.mkdir(parents=True, exist_ok=True)
+    joined = []
+    for n, to in taken.items():
+        if not (dest / to).exists():
+            _link_or_copy(PROJECTS / pid / "photos" / n, dest / to)
+            joined.append(to)
+    licence = accounts_mod.LICENCE if proj.get("user_id") else "the owner's own photo"
+    try:
+        mine = _read_json(PROJECTS / hp / "sources.json") or {}
+        files = [f for f in mine.get("files") or [] if f.get("file") not in set(joined)]
+        files += [{"file": to, "source": "upload", "license": licence, "credit": who, "added_by": pid} for to in joined]
+        (PROJECTS / hp / "sources.json").write_text(json.dumps({**mine, "files": files}))
+    except Exception as e:  # noqa: BLE001 - they're still its photos, named as uploads
+        append_log(pid, f"recording where its photos came from failed ({type(e).__name__}: {e})")
+    state.update(merged=time.time(), harvest=hp, names=sorted(set(state.get("names") or []) | set(taken.values())))
+    append_log(pid, f"{plural(len(joined), 'photo')} added to {climb['name']}'s own (project {hp})")
+    append_log(hp, f"-- {plural(len(joined), 'photo')} added by {who or 'the owner'} (project {pid}, \"{proj['name']}\")")
+    return True
+
+
+def addition_mesh(climb: dict, state: dict) -> tuple[str, int] | None:
+    """The newest current mesh of a climb (its own, its boulder's, or one it's linked to) made since photos were added
+    to it and given any of them (its inputs.json says): its id, and how many of them it placed. None if there's none yet."""
+    if not state.get("merged"):
+        return None
+    ours, boulder = set(state.get("names") or []), boulder_of(climb["area_path"])
+    for m in q("SELECT id FROM meshes WHERE created>? AND replaced_by IS NULL AND (source=? OR boulder=? OR id IN "
+               "(SELECT mesh_id FROM mesh_links WHERE climb_id=?)) ORDER BY created DESC", state["merged"], f"project:{state['harvest']}",
+               boulder or "-", climb["id"]):
+        given = ((meshinputs.load(MESHES / m["id"]) or {}).get("photos") or {}).get("files") or {}
+        record = _read_json(MESHES / m["id"] / provenance.FILE) or {}
+        used = {p.get("file") for p in record.get("photos") or []}
+        if ours & set(given) or ours & used:
+            return m["id"], len(ours & used) if record.get("basis") == "placed" else len(ours & (used or set(given)))
+    return None
+
+
+def addition_view(proj: dict) -> dict:
+    """How photos added to a climb stand, for their card: {climb: its name, state: in words, mesh, placed, of}."""
+    state = json.loads(proj["adding"]) if isinstance(proj["adding"], str) else proj["adding"]
+    climb = q("SELECT name FROM climbs WHERE id=?", state.get("climb"), one=True)
+    name = (climb or {}).get("name") or "a climb that's gone"
+    n = len(state.get("names") or [])
+    if state.get("done"):
+        said = f"in {name}'s mesh: {state.get('placed', 0)} of {n} placed"
+    elif state.get("gave_up"):
+        said = state.get("wait") or f"added to {name}, but no mesh was made from them"
+    elif proj["status"] == HELD:
+        said = f"waiting to be approved, then added to {name}"
+    elif proj.get("approved") == -1:
+        said = "declined"
+    elif state.get("queued_at"):
+        said = f"added to {name}: its mesh is being made again"
+    elif proj["status"] == ADDING:
+        said = f"being added to {name}" + (f": {state['wait']}" if state.get("wait") else "")
+    else:
+        said = f"for {name}: not sent yet"
+    return {"climb": name, "state": said, "mesh": state.get("mesh"), "placed": state.get("placed"), "of": n,
+            "going": proj["status"] in (ADDING, HELD) or bool(state.get("queued_at") and not state.get("done") and not state.get("gave_up"))}
+
+
 def approve_project(pid: str, by: dict, ok: bool = True) -> dict:
     """Approve or decline what an account added. Approved: it's no longer counted against the account, its mesh is linked
     and shown, and a mesh still to make moves ahead of the backfill (or is meshed next, as mesh_next() does, if its
@@ -14440,6 +14677,12 @@ def approve_project(pid: str, by: dict, ok: bool = True) -> dict:
     append_log(pid, f"{'approved' if ok else 'declined'} by {by.get('name') or 'the owner'}")
     record_change(by, "approval", proj.get("mesh_id"), pid, f"{'approved' if ok else 'declined'} {proj.get('name') or pid}, added by "
                   f"{(ACCOUNTS.get(proj['user_id']) or {}).get('name') or 'an account'}")
+    if proj.get("adding"):      # photos for a climb: added to it now, or not at all
+        if proj["status"] == HELD:
+            q("UPDATE projects SET status=? WHERE id=?", ADDING if ok else "new", pid, write=True)
+        if ok:
+            additions_soon()
+        return submission_row(q("SELECT * FROM projects WHERE id=?", pid, one=True))
     if ok:
         proj = q("SELECT * FROM projects WHERE id=?", pid, one=True)
         if (ACCOUNTS.get(proj["user_id"]) or {}).get("mesh_next") and proj["status"] in (HELD, "queued", "running"):
@@ -14724,6 +14967,7 @@ def submission_row(proj: dict) -> dict:
     return {"id": proj["id"], "name": proj["name"], "created": proj["created"], "status": proj["status"], "user": user.get("name"), "user_id": proj["user_id"],
             "approved": proj.get("approved"), "approved_by": proj.get("approved_by"), "deleted_at": proj.get("deleted_at"), "mesh": proj.get("mesh_id"),
             "climb_id": proj.get("climb_id"), "adds_to": capture.get("mesh"), "device": proj.get("device"), "area": area_view(proj.get("area")),
+            **({"adding": addition_view(proj)} if proj.get("adding") else {}),
             "photos": sum(1 for f in photos.iterdir() if f.suffix.lower() in PHOTO_EXT) if photos.exists() else 0, "bytes": project_bytes(proj["id"])}
 
 
@@ -15281,6 +15525,7 @@ def contribution_pump() -> None:
         try:
             if _stopping or _draining:
                 continue
+            climb_additions()
             if shutil.disk_usage(DATA).free < CAMPAIGN_MIN_FREE:
                 gone = purge_deleted(CAMPAIGN_MIN_FREE)
                 if gone:
@@ -15289,7 +15534,8 @@ def contribution_pump() -> None:
                     or any(j["state"] == "queued" for j in MACHINES.running()))
             if busy:
                 continue
-            held = q("SELECT id, job FROM projects WHERE status=? AND user_id IS NOT NULL AND deleted_at IS NULL ORDER BY job_at LIMIT 1", HELD, one=True)
+            held = q("SELECT id, job FROM projects WHERE status=? AND user_id IS NOT NULL AND deleted_at IS NULL AND adding IS NULL "
+                     "ORDER BY job_at LIMIT 1", HELD, one=True)     # not photos for a climb, which are only added once approved
             if held and held["job"]:
                 q("UPDATE projects SET status='queued' WHERE id=?", held["id"], write=True)
                 queue_job(json.loads(held["job"]))
@@ -17202,11 +17448,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(deploy_state())
             # ---- projects
             if p == "/api/projects":
-                every, areas = q("SELECT id,name,created,status,mesh_id,demo,kind,climb_id,boulder,user_id,approved,deleted_at,"
+                every, areas = q("SELECT id,name,created,status,mesh_id,demo,kind,climb_id,boulder,user_id,approved,deleted_at,adding,"
                                 "harvest IS NOT NULL AS has_harvest, back_wait IS NOT NULL AS back_wait FROM projects ORDER BY created DESC"), project_areas()
                 me = self.who()     # what an account added and nobody approved is its own and the owner's to see; what it deleted, the owner's
                 rows = [r for r in every if not r["user_id"] or (r["approved"] == 1 and not r["deleted_at"]) or
                         (me and (accounts_mod.is_editor(me) or (r["user_id"] == me["id"] and not r["deleted_at"])))]
+                if qs.get("mine"):      # only what this account added itself (the Upload tab of anyone but the owner)
+                    rows = [r for r in rows if me and me["id"] is not None and r["user_id"] == me["id"]]
                 kept_back = withheld_projects()     # uploads of no climbing area, or the owner's alone
                 rows = [r for r in rows if may_see(kept_back.get(r["id"]), me)]
                 work, left, low = machine_work(), steps_left(), low_projects()
@@ -17217,6 +17465,10 @@ class Handler(BaseHTTPRequestHandler):
                 harvests = harvest_keys(pooled, every) if pooled else None
                 for r in rows:
                     del r["has_harvest"]
+                    if r["adding"]:     # photos for a climb: how adding them stands, in place of a mesh of its own
+                        r["adding"] = addition_view(r)
+                    else:
+                        del r["adding"]
                     if r["id"] in areas:
                         r["areas"] = areas[r["id"]]
                         # remaking an old mesh (queue_old()), or a low-priority area's (set_area_low()): after everything else
@@ -17711,10 +17963,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "you're at your storage limit: export and delete something you added, or wait for it to be approved"}, 413)
                 (PROJECTS / pid / "photos").mkdir(parents=True)
                 pre = me["id"] is not None and me["role"] in accounts_mod.PRE_APPROVED
-                q("INSERT INTO projects(id,name,created,kind,climb_id,user_id,approved,approved_by,approved_at) VALUES(?,?,?,?,?,?,?,?,?)", pid, name,
+                # into_climb: photos added to its climb, meshed with that climb's own and not by themselves (add_to_climb())
+                into = bool(body.get("into_climb")) and bool(body.get("climb_id")) and climb_row(str(body["climb_id"])) is not None
+                q("INSERT INTO projects(id,name,created,kind,climb_id,user_id,approved,approved_by,approved_at,adding) VALUES(?,?,?,?,?,?,?,?,?,?)", pid, name,
                   time.time(), "user", body.get("climb_id"), me["id"], None if me["id"] is None else int(pre), "pre-approved" if pre else None,
-                  time.time() if pre else None, write=True)
-                return self.send_json({"id": pid, "name": name}, 201)
+                  time.time() if pre else None, json.dumps({"climb": str(body["climb_id"])}) if into else None, write=True)
+                return self.send_json({"id": pid, "name": name, "into_climb": into}, 201)
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/described", p)
             if m:   # {set | video, hold, given, try?}: what one of a climb's holds is, by someone who knows it
                 if not (MESHES / m[1]).is_dir():
@@ -17891,12 +18145,17 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/api/projects/([0-9a-f]+)/reconstruct", p)
             if m:
                 pid = m[1]
-                proj = q("SELECT status, kind, user_id FROM projects WHERE id=?", pid, one=True)
+                proj = q("SELECT status, kind, user_id, adding FROM projects WHERE id=?", pid, one=True)
                 if not proj:
                     return self.send_json({"error": "not found"}, 404)
                 me = self.who() or OWNER
                 if me["role"] != "owner" and proj["user_id"] != me["id"]:     # an editor: its own alone (an account's, by own_project())
                     return self.send_json({"error": "only the site's owner may mesh a project that isn't yours"}, 403)
+                if proj["adding"]:      # photos for a climb: added to its own, and its mesh made again (never meshed by themselves)
+                    try:
+                        return self.send_json(submit_addition(pid), 202)
+                    except ValueError as e:
+                        return self.send_json({"error": str(e)}, 409)
                 if proj["status"] in ("queued", "running", "harvesting", HELD):
                     return self.send_json({"error": "already running" if proj["status"] != HELD else "already waiting its turn"}, 409)
                 n = len([f for f in (PROJECTS / pid / "photos").iterdir() if f.suffix.lower() in PHOTO_EXT]) if (PROJECTS / pid / "photos").is_dir() else 0
@@ -19311,6 +19570,8 @@ def notify_act(verb: str, kind: str, rid: str) -> str:
             return f"nothing to do for {verb}"
         approve_project(rid, {"role": "owner", "name": "the owner"}, verb == "approve")
         nxt = (ACCOUNTS.get(proj["user_id"]) or {}).get("mesh_next")
+        if proj.get("adding") and verb == "approve":
+            return f"approved {name}: its photos are added to their climb, whose mesh is made again"
         return f"approved {name}: meshed {'next' if nxt else 'in its turn'}, and shown" if verb == "approve" else f"declined {name}"
     found = VOLUNTEERS.get(rid) if kind == "volunteer" else MACHINES.get(rid) if kind == "machine" else None
     if not found:

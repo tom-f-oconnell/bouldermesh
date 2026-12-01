@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Photos an account adds to a climb (the Upload tab, with a climb picked): never meshed by themselves; held until the
+owner approves, unless the account's uploads are approved as they come; then linked into the climb's own harvest, with
+who they're from, and the climb meshed again. Starts the server on a free port, in demo mode; offline (the climb's
+"web photos" come from the server itself, as in test_api.py).
+
+    python3 tests/test_additions.py
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "backend"))
+sys.path.insert(0, str(ROOT / "tests"))
+import accounts  # noqa: E402
+from test_api import synthetic_photo_set  # noqa: E402
+from test_public import AUTH, Server, req  # noqa: E402
+
+
+def soon(check, what: str, timeout: float = 180):
+    """What check() returns once it's truthy."""
+    end = time.time() + timeout
+    while time.time() < end:
+        got = check()
+        if got:
+            return got
+        time.sleep(0.5)
+    raise AssertionError(f"not in {timeout:g} s: {what}")
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    tmp = Path(tmp)
+    srv = Server(tmp, EDIT_TOKEN="an-editing-token", READ_ONLY="auto", HTTP_ALLOW_PRIVATE="1", TERRAIN_OFFLINE="1", YOUTUBE_OFFLINE="1",
+                 RELEVANCE_SKIP="boulder", HARVEST_DDG="0", CONTRIBUTION_PUMP_SECONDS="1")
+    try:
+        B, A = srv.url, f"http://127.0.0.1:{srv.admin_port}"
+        admin = lambda name, body: req(A, "POST", f"/api/admin/actions/{name}", body)[2]       # noqa: E731
+        views, _, _ = synthetic_photo_set()
+
+        def account(name: str, role: str = "user") -> dict:
+            made = req(B, "POST", "/api/account/join", {"invite": admin("user-invite", {"role": role})["invite"]["code"], "name": name})[2]
+            tok = {"Authorization": f"Bearer {made['token']}"}
+            assert req(B, "POST", "/api/account/terms", {"version": accounts.TERMS_VERSION}, tok)[2]["user"]["accepted"]
+            return tok
+
+        # a climb with a harvest and a mesh of its own, from photos this server hands out
+        cid = req(B, "POST", "/api/climbs/manual", {"name": "Add Here", "grade": "V3"}, AUTH)[2]["id"]
+        host = req(B, "POST", "/api/projects", {"name": "photo host"}, AUTH)[2]["id"]
+        photos = [("photos", f"h{i}.jpg", v) for i, v in enumerate(views[:8])]
+        assert req(B, "POST", f"/api/projects/{host}/photos", headers=AUTH, files=photos)[0] == 200
+        con = sqlite3.connect(tmp / "data" / "bouldermesh.sqlite")
+        data = json.loads(con.execute("SELECT data FROM climbs WHERE id=?", (cid,)).fetchone()[0])
+        data["images"] = [{"url": f"{B}/photos/{host}/{f}", "kind": "image", "page": None, "title": f, "credit": None, "license": "test",
+                           "width": None, "height": None, "source": "test"} for _, f, _ in photos]
+        con.execute("UPDATE climbs SET data=? WHERE id=?", (json.dumps(data), cid))
+        con.commit()
+        con.close()
+        st, _, hv = req(B, "POST", f"/api/climbs/{cid}/harvest", {"sources": ["climb"], "reconstruct": True}, AUTH)
+        assert st == 202, hv
+        hp = hv["project_id"]
+        soon(lambda: req(B, "GET", f"/api/projects/{hp}", headers=AUTH)[2]["status"] in ("done", "failed"), "the climb's own mesh")
+        first = [m["id"] for m in req(B, "GET", "/api/meshes", headers=AUTH)[2] if m["source"] == f"project:{hp}"]
+        assert len(first) == 1, first
+        hdir = tmp / "data" / "projects" / hp
+        ups = lambda: sorted(f.name for f in (hdir / "photos").iterdir() if f.name.startswith("up"))     # noqa: E731
+
+        # --- an account's photos for it: held, and nothing done with them, until the owner approves
+        ANA = account("Ana")
+        st, _, made = req(B, "POST", "/api/projects", {"name": "Ana's side", "climb_id": cid, "into_climb": True}, ANA)
+        assert st == 201 and made["into_climb"], made
+        pid = made["id"]
+        assert req(B, "POST", f"/api/projects/{pid}/reconstruct", headers=ANA)[0] == 409, "nothing to add yet"
+        extra = [("photos", f"mine{i}.jpg", v) for i, v in enumerate(views[8:11])]
+        assert req(B, "POST", f"/api/projects/{pid}/photos", headers=ANA, files=extra)[0] == 200
+        st, _, sent = req(B, "POST", f"/api/projects/{pid}/reconstruct", headers=ANA)
+        assert st == 202 and sent["held"] and sent["adding"] and not sent["queued"], sent
+        assert req(B, "POST", f"/api/projects/{pid}/reconstruct", headers=ANA)[0] == 409, "sent already"
+        mine = lambda tok=ANA: req(B, "GET", "/api/projects?mine=1", headers=tok)[2]       # noqa: E731
+        row = mine()
+        assert [r["id"] for r in row] == [pid] and row[0]["status"] == "held" and "waiting to be approved" in row[0]["adding"]["state"], row
+        assert len(req(B, "GET", "/api/projects", headers=AUTH)[2]) > 1, "the owner's list has everyone's"
+        time.sleep(4)       # several turns of the pump, which meshes other held things when idle: not this
+        row = mine()[0]
+        assert row["status"] == "held" and not row["mesh_id"] and ups() == [], (row, ups())
+
+        # --- approved: its photos join the climb's own, credited, and the climb is meshed again; never a mesh of its own
+        assert req(B, "POST", f"/api/submissions/{pid}/approve", {}, AUTH)[0] == 200
+        done = soon(lambda: (lambda r: r if r["adding"]["mesh"] else None)(mine()[0]), "the climb meshed again with them")
+        assert done["status"] == "added" and not done["mesh_id"] and not done["adding"]["going"], done
+        assert done["adding"]["mesh"] not in first and done["adding"]["of"] == 3 and "Add Here's mesh" in done["adding"]["state"], done
+        assert ups() == [f"up{pid[:8]}_mine{i}.jpg" for i in range(3)], ups()
+        entries = [f for f in json.loads((hdir / "sources.json").read_text())["files"] if f.get("added_by") == pid]
+        assert len(entries) == 3 and {(f["source"], f["license"], f["credit"]) for f in entries} == {("upload", accounts.LICENCE, "Ana")}, entries
+        new = [m for m in req(B, "GET", "/api/meshes", headers=AUTH)[2] if m["id"] == done["adding"]["mesh"]][0]
+        assert new["source"] == f"project:{hp}" and cid in [c["id"] for c in new["climbs"]], new
+        assert not [m for m in req(B, "GET", "/api/meshes", headers=AUTH)[2] if m["source"] == f"project:{pid}"], "no mesh of its own"
+        log = req(B, "GET", f"/api/projects/{pid}", headers=ANA)[2]["log"]
+        assert "added to Add Here's own" in log and "meshed again" in log, log
+        print("an account's photos for a climb: held, approved, added, meshed with the climb's OK")
+
+        # --- more photos, sent again: only the new ones join
+        assert req(B, "POST", f"/api/projects/{pid}/photos", headers=ANA, files=[("photos", "later.jpg", views[11])])[0] == 200
+        st, _, again = req(B, "POST", f"/api/projects/{pid}/reconstruct", headers=ANA)
+        assert st == 202 and again["queued"], again      # approved already
+        soon(lambda: len(ups()) == 4 and mine()[0]["adding"]["mesh"] not in (None, done["adding"]["mesh"]), "meshed again with the later one")
+        print("sent again with more OK")
+
+        # --- an account whose uploads are approved as they come: added without the owner
+        BO = account("Bo", "uploader")
+        bp = req(B, "POST", "/api/projects", {"name": "Bo's", "climb_id": cid, "into_climb": True}, BO)[2]["id"]
+        assert req(B, "POST", f"/api/projects/{bp}/photos", headers=BO, files=[("photos", "bo.jpg", views[12])])[0] == 200
+        st, _, sent = req(B, "POST", f"/api/projects/{bp}/reconstruct", headers=BO)
+        assert st == 202 and sent["queued"] and not sent.get("held"), sent
+        soon(lambda: mine(BO)[0]["adding"]["mesh"], "an uploader's photos in the climb's mesh, with nobody's approval")
+        assert f"up{bp[:8]}_bo.jpg" in ups()
+        assert [r["id"] for r in mine(BO)] == [bp] and [r["id"] for r in mine()] == [pid], "each account's own"
+        print("an uploader's, without approval OK")
+
+        # --- declined: nothing joins
+        dp = req(B, "POST", "/api/projects", {"name": "Not these", "climb_id": cid, "into_climb": True}, ANA)[2]["id"]
+        assert req(B, "POST", f"/api/projects/{dp}/photos", headers=ANA, files=[("photos", "no.jpg", views[13])])[0] == 200
+        assert req(B, "POST", f"/api/projects/{dp}/reconstruct", headers=ANA)[2]["held"]
+        assert req(B, "POST", f"/api/submissions/{dp}/decline", {}, AUTH)[0] == 200
+        time.sleep(3)
+        row = [r for r in mine() if r["id"] == dp][0]
+        assert row["adding"]["state"] == "declined" and not any(dp[:8] in n for n in ups()), (row, ups())
+        print("declined OK")
+
+        # --- a project with a climb but not for it (as before): meshed by itself when asked
+        op = req(B, "POST", "/api/projects", {"name": "By itself", "climb_id": cid}, AUTH)[2]
+        assert not op["into_climb"]
+        assert "adding" not in [r for r in req(B, "GET", "/api/projects", headers=AUTH)[2] if r["id"] == op["id"]][0]
+    finally:
+        srv.stop()
+print("ALL ADDITIONS TESTS PASSED")
