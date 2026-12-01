@@ -19,6 +19,19 @@ import admin  # noqa: E402
 import devshow  # noqa: E402
 import show  # noqa: E402
 
+SS = """0      736    10.0.0.5:41000   178.105.53.11:22   timer:(on,255ms,0)
+\t ts sack cubic wscale:9,10 rto:372 rtt:%s/8.6 minrtt:150 mss:1448 cwnd:%d bytes_sent:%d bytes_retrans:%d bytes_acked:9 send 473073bps
+0      0      10.0.0.5:42000   178.105.53.11:22
+\t ts sack cubic rto:372 rtt:99/8.6 cwnd:10 bytes_sent:500 send 1bps minrtt:90
+"""
+one, two = show.parse_ss(SS % (171.4, 7, 1000, 10)), show.parse_ss(SS % (189.8, 14, 101000, 2010))
+assert one["10.0.0.5:41000 178.105.53.11:22"] == {"sent": 1000, "again": 10, "rtt": 171.4, "cwnd": 7} and len(one) == 2, one
+assert show.path_of(one, [one, two]) == {"rtt_ms": 189.8, "cwnd": 14, "loss_pct": 2.0, "total_kb": 100}
+assert show.path_of(one, [one]) is None and show.path_of({}, []) is None
+show.connections = lambda server: {}
+assert show.send("x", ["cat"], ["true"])[0] and not show.send("x", ["false"], ["true"])[0] and not show.send("x", ["true"], ["false"])[0]
+ok, how = show.send("x", ["sleep", "5"], ["true"], wait=.3)
+assert not ok and how["hung"] and how["path"] is None and how["seconds"] < 2, how
 ONE, TWO = "20261201-120000-splats", "20261201-130000-later"
 with tempfile.TemporaryDirectory() as td:
     td = pathlib.Path(td)

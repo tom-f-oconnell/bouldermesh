@@ -1114,7 +1114,8 @@ admin page last across `deploy/ship.sh`, which keeps the machine's own settings 
 **The Dev tab** of the admin page lists what coding agents put up to look at (comparisons, clips, reports), each with a
 page of its own, until its Delete. They send it over SSH from any checkout, needing no deploy:
 `python3 deploy/show.py "Title" --note "What to look for" --row "From the front" a.png="Before" b.png="After"`.
-It goes in `debug/dev/` on the server (`bouldermesh` in `~/.ssh/config`, or `BM_SERVER`); only the admin page serves it.
+It goes in `debug/dev/` on the server (`bouldermesh` in `~/.ssh/config`, or `BM_SERVER`); only the admin page serves it. How fast each
+send went, and how its SSH connection did, is kept where it's run: `python3 deploy/show.py --log`.
 
 **What else the public setup does.** The container has no capabilities, can't gain privileges, and runs as uid 1000
 (`BM_USER` in `.env` changes it; `./data` must be writable by that user). Pages come with a Content-Security-Policy that
