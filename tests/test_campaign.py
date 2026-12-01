@@ -2436,6 +2436,62 @@ assert exports == [False, True] and again["added"] == 2 and len(got) == 7, (expo
 assert got["Delta2"]["rank"] == 6 and got["Epsilon"]["rank"] == 7 and got["Alpha"]["rank"] == 1, "after those listed, in its order"
 assert server.create_campaign(url, "popularity", check_new=True)["added"] == 0, "each once"
 server.stop_campaign(c["id"])
+
+# one entered again while it's still being listed (a slow export, the page having given up) is listed once
+fresh()
+asked, answer = threading.Event(), threading.Event()
+
+
+def slow_export(aid, sort="popularity", fresh=False):
+    exports.append(fresh)
+    asked.set()
+    assert answer.wait(20)
+    return server.mp_mod.parse_area_csv(CSV)
+
+
+exports.clear()
+server.mp_mod.export_area_csv = slow_export
+entered: list[dict] = []
+twice = [threading.Thread(target=lambda: entered.append(server.create_campaign(url, "popularity"))) for _ in range(2)]
+twice[0].start()
+assert asked.wait(20)
+twice[1].start()
+time.sleep(0.3)
+answer.set()
+for t in twice:
+    t.join(20)
+assert len(entered) == 2 and len({c["id"] for c in entered}) == 1 and exports == [False], (entered, exports)
+assert sorted(bool(c.get("again")) for c in entered) == [False, True] and len(server.q("SELECT id FROM campaigns")) == 1
+assert server.create_campaign(url, "popularity", CSV)["again"], "a CSV of it, with its URL, too"
+
+
+def no_export(aid, sort="popularity", fresh=False):
+    raise ValueError("down")
+
+
+server.mp_mod.export_area_csv = no_export
+for _ in range(2):      # one that failed to list can be entered again
+    try:
+        server.create_campaign("https://www.mountainproject.com/area/55/x", "popularity")
+        raise AssertionError("should have failed")
+    except ValueError as e:
+        assert "down" in str(e), e
+
+# a climb on two areas' lists isn't worked on for both at once, nor while one has it waiting for volunteers
+fresh()
+server.settings().update({"areas.meshes": "climbs"})
+a, b = (server.create_campaign("", "popularity", sub({"Alpha"})) for _ in range(2))
+w2 = server.Worker("two")
+server._workers[:] = [server._first, w2]
+camp, item = server._claim(server._first)
+assert server._claim(w2) is None and server.campaign_status(b["id"]) == "running", "left, its area not done"
+server._first.campaign = server._first.boulder = server._first.doing = server._first.item = None
+server.set_item(camp["id"], item["source_id"], status="waiting")
+assert server.climbs_under_way(b["id"], []) == {item["source_id"]} and not server.climbs_under_way(a["id"], [])
+server.q("UPDATE campaigns SET status='stopped' WHERE id=?", camp["id"], write=True)
+assert server._claim(w2)[0]["id"] == b["id"], "taken up once the other is stopped"
+w2.campaign = w2.boulder = w2.doing = w2.item = None
+server._workers[:] = [server._first]
 server.mp_mod.export_area_csv = real_export
 server.settings().update({"areas.meshes": "climbs"})
 print("overlapping areas OK")
@@ -3258,7 +3314,8 @@ print("what a restart would cost OK")
 fresh()
 url_of = lambda n: f"https://www.mountainproject.com/area/1000{n}/area-{n}"  # noqa: E731
 real_export = server.mp_mod.export_area_csv
-server.mp_mod.export_area_csv = lambda aid, sort="popularity", fresh=False: server.mp_mod.parse_area_csv(CSV)
+# (climbs of its own for each, as one on two areas' lists isn't taken while the other has it waiting)
+server.mp_mod.export_area_csv = lambda aid, sort="popularity", fresh=False: server.mp_mod.parse_area_csv(CSV.replace("/route/", f"/route/{aid}"))
 first, second, third = (server.create_campaign(url_of(n), "popularity") for n in (1, 2, 3))
 assert first["priority"] < second["priority"] < third["priority"]
 for c, name in ((first, "first"), (second, "second"), (third, "third")):

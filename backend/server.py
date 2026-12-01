@@ -7739,6 +7739,7 @@ _first = Worker("this server", control=shared_control)   # what threads that are
 _workers: list[Worker] = [_first]
 _workers_lock = threading.Lock()
 _claim_lock = threading.Lock()
+_listing: dict[str, threading.Lock] = {}    # by area's id: one entered twice at once is listed once (create_campaign())
 _here = threading.local()
 _pool: compute.Pool | None = None
 _old_pools: list[compute.Pool] = []
@@ -7786,6 +7787,8 @@ def create_campaign(area: str, order: str = "popularity", csv_text: str | None =
     An area listed already is taken up again rather than listed twice, with these settings: what it has done stays
     done, so that a larger max_meshes only goes on to the next ones. Its list stays as it was, but for the climbs
     check_new adds, after the rest, so that its order doesn't change. It's returned with "again" true, and "added".
+    So is one entered while it's still being listed, as when a slow listing's page gave up and it was entered again
+    (The Gunks, Dec 1, 2026, then two areas): it waits for the first. A CSV given with an area's URL or id counts as it.
     """
     if order not in CAMPAIGN_ORDERS:
         raise ValueError(f"order must be one of {', '.join(CAMPAIGN_ORDERS)}")
@@ -7802,43 +7805,45 @@ def create_campaign(area: str, order: str = "popularity", csv_text: str | None =
         raise ValueError("enter a Mountain Project area URL, like https://www.mountainproject.com/area/105720495/joshua-tree-national-park, "
                          "or a climbing-history.org list of the hardest boulder problems, like "
                          "https://climbing-history.org/hardest?discipline=boulder&grade=8C%2B")
-    old = q("SELECT * FROM campaigns WHERE area_id=? ORDER BY created DESC LIMIT 1", aid, one=True) if aid and not csv_text else None
-    if old:
-        added = 0
-        if check_new and hardest:
-            recs = ch_mod.fetch_list(hardest, fresh=True)[1]
-            added = add_new_climbs(old["id"], recs)
-            rank_as_listed(old["id"], recs)
-        elif check_new:
-            added = add_new_climbs(old["id"], mp_mod.export_area_csv(aid, sort="popularity", fresh=True))
-        q("UPDATE campaigns SET ord=?, max_meshes=?, count_failures=?, without_youtube=?, same_photos_once=?, keep_better=?, "
-          "mapper_below=?, mapper_more=?, priority=? WHERE id=?", order, max_meshes, int(bool(count_failures)), int(bool(without_youtube)),
-          int(bool(same_photos_once)), int(bool(keep_better)), mapper["mapper_below"], mapper["mapper_more"], next_priority(),
-          old["id"], write=True)
-        record_run(old["id"])
-        if start and old["status"] in ("stopped", "done"):
-            q("UPDATE campaigns SET status='running', note=NULL, only_retries=0 WHERE id=?", old["id"], write=True)
-        return {**q("SELECT * FROM campaigns WHERE id=?", old["id"], one=True), "again": True, "added": added}
-    listed = None
-    if hardest:
-        listed, recs = ch_mod.fetch_list(hardest)
-        if not recs:
-            raise ValueError("climbing-history.org lists no boulder problems there")
-    else:
-        recs = mp_mod.parse_area_csv(csv_text) if csv_text else mp_mod.export_area_csv(aid, sort="popularity")
-        if not recs:
-            raise ValueError("Mountain Project lists no boulder problems under that area")
-    common = os.path.commonprefix([c.area_path for c in recs])
-    cid = new_id()
-    note = "Mountain Project's export stops at 1000 climbs: these are the most popular 1000" if len(recs) >= 1000 and not hardest else None
-    q("INSERT INTO campaigns(id,name,area_id,ord,created,note,status,without_youtube,max_meshes,count_failures,same_photos_once,"
-      "keep_better,mapper_below,mapper_more,priority) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", cid,
-      listed or (common[-1].strip("* ") if common else f"area {aid}"), aid, order, time.time(), note, "running" if start else "stopped",
-      int(bool(without_youtube)), max_meshes, int(bool(count_failures)), int(bool(same_photos_once)), int(bool(keep_better)),
-      mapper["mapper_below"], mapper["mapper_more"], next_priority(), write=True)
-    add_new_climbs(cid, recs)
-    record_run(cid)
-    return q("SELECT * FROM campaigns WHERE id=?", cid, one=True)
+    with _listing.setdefault(aid, threading.Lock()) if aid else contextlib.nullcontext():
+        old = q("SELECT * FROM campaigns WHERE area_id=? ORDER BY created DESC LIMIT 1", aid, one=True) if aid else None
+        if old:
+            added = 0
+            if check_new and hardest:
+                recs = ch_mod.fetch_list(hardest, fresh=True)[1]
+                added = add_new_climbs(old["id"], recs)
+                rank_as_listed(old["id"], recs)
+            elif check_new:
+                added = add_new_climbs(old["id"], mp_mod.parse_area_csv(csv_text) if csv_text
+                                       else mp_mod.export_area_csv(aid, sort="popularity", fresh=True))
+            q("UPDATE campaigns SET ord=?, max_meshes=?, count_failures=?, without_youtube=?, same_photos_once=?, keep_better=?, "
+              "mapper_below=?, mapper_more=?, priority=? WHERE id=?", order, max_meshes, int(bool(count_failures)), int(bool(without_youtube)),
+              int(bool(same_photos_once)), int(bool(keep_better)), mapper["mapper_below"], mapper["mapper_more"], next_priority(),
+              old["id"], write=True)
+            record_run(old["id"])
+            if start and old["status"] in ("stopped", "done"):
+                q("UPDATE campaigns SET status='running', note=NULL, only_retries=0 WHERE id=?", old["id"], write=True)
+            return {**q("SELECT * FROM campaigns WHERE id=?", old["id"], one=True), "again": True, "added": added}
+        listed = None
+        if hardest:
+            listed, recs = ch_mod.fetch_list(hardest)
+            if not recs:
+                raise ValueError("climbing-history.org lists no boulder problems there")
+        else:
+            recs = mp_mod.parse_area_csv(csv_text) if csv_text else mp_mod.export_area_csv(aid, sort="popularity")
+            if not recs:
+                raise ValueError("Mountain Project lists no boulder problems under that area")
+        common = os.path.commonprefix([c.area_path for c in recs])
+        cid = new_id()
+        note = "Mountain Project's export stops at 1000 climbs: these are the most popular 1000" if len(recs) >= 1000 and not hardest else None
+        q("INSERT INTO campaigns(id,name,area_id,ord,created,note,status,without_youtube,max_meshes,count_failures,same_photos_once,"
+          "keep_better,mapper_below,mapper_more,priority) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", cid,
+          listed or (common[-1].strip("* ") if common else f"area {aid}"), aid, order, time.time(), note, "running" if start else "stopped",
+          int(bool(without_youtube)), max_meshes, int(bool(count_failures)), int(bool(same_photos_once)), int(bool(keep_better)),
+          mapper["mapper_below"], mapper["mapper_more"], next_priority(), write=True)
+        add_new_climbs(cid, recs)
+        record_run(cid)
+        return q("SELECT * FROM campaigns WHERE id=?", cid, one=True)
 
 
 def add_new_climbs(cid: str, recs: list[Climb]) -> int:
@@ -9676,7 +9681,9 @@ def _claim(w: Worker, low: bool | None = None):
         if camp["only_retries"]:
             items = [i for i in items if i["retry"]]
         active = {x.boulder for x in others if x.boulder}     # boulders being harvested: theirs first (funnelled)
-        free = [i for i in items if i["boulder"] and i["boulder"] in active] or items
+        taken = climbs_under_way(camp["id"], others)
+        free = [i for i in items if i["source_id"] not in taken]
+        free = [i for i in free if i["boulder"] and i["boulder"] in active] or free
         if not free or not mine:
             if not items and not any(x.campaign == camp["id"] for x in others):
                 own = "AND COALESCE(old_rerun, 0)=0"     # what's queued again at low priority doesn't hold it up
@@ -9705,6 +9712,15 @@ def _claim(w: Worker, low: bool | None = None):
     return None if low is False else _claim_old(w, others)
 
 
+def climbs_under_way(camp_id: str, others: list[Worker]) -> set[str]:
+    """The climbs (source_ids) an area leaves for now, as areas' lists may overlap: those other workers are on, for
+    whichever area, and those another running area has waiting for volunteers. They're taken up after that, and one
+    that got a mesh is done with it."""
+    waiting = q("SELECT i.source_id FROM campaign_items i JOIN campaigns c ON c.id=i.campaign_id "
+                "WHERE i.status='waiting' AND c.status='running' AND c.id!=?", camp_id)
+    return {x.item for x in others if x.item} | {r["source_id"] for r in waiting}
+
+
 def _claim_old(w: Worker, others: list[Worker]):
     """With nothing else for any area to take: the next of every area's climbs queued again as their meshes are old
     (queue_old()), whatever the area's status, one interrupted first, then by the areas' order and each one's own. The
@@ -9723,7 +9739,8 @@ def _claim_old(w: Worker, others: list[Worker]):
             settle_boulder(camp["id"], b["boulder"])
     taken = {x.boulder for x in others if x.boulder}
     items = [(camp, i) for camp in camps for i in ordered_pending(camp, old=True) if i["old_rerun"]]
-    items = [(c, i) for c, i in items if not (i["boulder"] and i["boulder"] in taken)]
+    under_way = {camp["id"]: climbs_under_way(camp["id"], others) for camp in camps}
+    items = [(c, i) for c, i in items if not (i["boulder"] and i["boulder"] in taken) and i["source_id"] not in under_way[c["id"]]]
     if not items:
         return None
     # old meshes first, then YouTube's re-searches, then the admin page's remakes (REMAKE_RANKS); stable: else in the areas' order
