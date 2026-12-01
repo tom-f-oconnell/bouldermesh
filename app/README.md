@@ -12,7 +12,9 @@ phone yet**: see [What's been checked](#whats-been-checked).
    what each takes. They're kept on the phone, with their holds and beta, for capturing and for the viewer, and work
    with no signal. When Home or *Get meshes* comes up with signal, each kept mesh whose holds, beta, mesh or size have
    changed on the server says so, with *Update*; one rebuilt there offers *Get the newer mesh*, which takes the old one's
-   place (the old one stays while a capture still to be sent was taken to add to it).
+   place (the old one stays while a capture still to be sent was taken to add to it). Searching lists the newest first;
+   a mesh already on the phone has *View* beside it. On Home, *Add to a mesh* lists those kept, newest first, and folds
+   away when pressed.
 2. **Before a capture**, *Calibrate* the compass: half a minute of turning the phone every which way, away from metal.
    The first outdoor capture asks whether to, while it hasn't been. Each capture starts with how its kind goes (outdoor,
    adding to a mesh, hold closeups, gym, gym holds), until *Don't show again* for that kind; *Settings* shows each, and *Show tips
@@ -39,7 +41,9 @@ phone yet**: see [What's been checked](#whats-been-checked).
    Missed the scenery or the panorama? While you're still at the rock and nothing is sent, *Add more* on the capture
    carries it on: the turn on the spot again (the panorama), line up again, then 8 or so photos of the rock before
    *Scenery*, as they place this visit's frames on the mesh.
-6. **Once it's meshed**, get it from *Get meshes…*, then *View* shows it in the site's own viewer (`/m/<id>?app=android`
+6. **Once it's meshed**, it's got by itself when Home next finds that out (*Settings*: *On Wi-Fi* as it comes,
+   *Always* or *Never*; each once, so one removed stays removed), or get it from *Get meshes…*; then *View*, on it or
+   on its capture, shows it in the site's own viewer (`/m/<id>?app=android`
    or `ios`: the view alone, with only the settings that apply to it at its top right, and a bug report form over it).
    *Your captures* on Home, folded away until pressed, lists the captures on the phone (with their size) and the
    account's on the server. Home asks the server how each upload stands whenever it comes up and there's a connection

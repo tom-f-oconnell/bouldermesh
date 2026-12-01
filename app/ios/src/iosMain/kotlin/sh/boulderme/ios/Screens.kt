@@ -81,7 +81,8 @@ private const val VIEW_HINT = "To view its mesh, get it from Get meshes… above
 class Home(private val app: App) : Form("boulderme.sh") {
     override fun appear() {
         app.uploader.onChange = { rebuild() }
-        app.statuses.refresh { rebuild() }      // each time Home comes up: whether what was sent is meshed yet
+        // each time Home comes up: whether what was sent is meshed yet, and those that are got, as Settings allows
+        app.statuses.refresh { rebuild(); app.autoGets.start { rebuild() } }
         BetaSync.send(app) { rebuild() }        // beta marked with no signal, sent
         app.meshUpdates.refresh { rebuild() }   // and whether the meshes kept here changed on the server
     }
@@ -170,10 +171,22 @@ class Home(private val app: App) : Form("boulderme.sh") {
             "The app says where to stand and takes each photo when it's worth taking.", UIColor.secondaryLabelColor)
         add(linkText("To browse existing meshes, visit the site at ", "boulderme.sh", "https://boulderme.sh"))
 
-        section("Add to a mesh")
-        val plans = app.store.downloaded()
+        section("From scratch")
+        button("Outdoor capture…") { screen.ask("What is it?", "The rock's or climb's name", "Start") { capture(null, it.take(60)) } }
+        // a gym climb: one of its holds tapped, the rest of its colour found in the photos
+        button("Gym capture…") { screen.ask("Which climb?", "The gym and climb, e.g. \"Yellow V3, the cave\"", "Start") { capture(null, it.take(60), gym = true) } }
+        // holds for the gym's library, not a climb: nothing to name, and no turn on the spot
+        button("Add gym holds…") {
+            val day = platform.Foundation.NSDateFormatter().apply { dateFormat = "d MMM HH:mm"; locale = platform.Foundation.NSLocale("en_US_POSIX") }.stringFromDate(platform.Foundation.NSDate())
+            capture(null, "Gym holds, $day", gym = true, holds = true)
+        }
+
+        // the meshes kept here, newest first: folded away when pressed, Get meshes… above them either way
+        val plans = sh.boulderme.core.newestFirst(app.store.downloaded(), { it.finished }, { it.name })
+        button((if (app.store.plansFolded) "▸ " else "▾ ") + "Add to a mesh (${plans.size})", Look.PLAIN) { app.store.plansFolded = !app.store.plansFolded; rebuild() }
+        button("Get meshes…") { push(Browse(app)) }
         if (plans.isEmpty()) text("None downloaded yet. Get the meshes you'll visit while you have signal: they work with none afterwards.")
-        for (p in plans) {
+        if (!app.store.plansFolded) for (p in plans) {
             text(p.name.ifEmpty { p.mesh }, bold = true)
             text(summary(p), small = true)
             val f = app.meshUpdates.state[p.mesh]
@@ -192,17 +205,9 @@ class Home(private val app: App) : Form("boulderme.sh") {
             }
         }
         app.meshUpdates.error?.let { text(it, BAD, small = true) }
-        button("Get meshes…") { push(Browse(app)) }
-
-        section("From scratch")
-        button("Outdoor capture…") { screen.ask("What is it?", "The rock's or climb's name", "Start") { capture(null, it.take(60)) } }
-        // a gym climb: one of its holds tapped, the rest of its colour found in the photos
-        button("Gym capture…") { screen.ask("Which climb?", "The gym and climb, e.g. \"Yellow V3, the cave\"", "Start") { capture(null, it.take(60), gym = true) } }
-        // holds for the gym's library, not a climb: nothing to name, and no turn on the spot
-        button("Add gym holds…") {
-            val day = platform.Foundation.NSDateFormatter().apply { dateFormat = "d MMM HH:mm"; locale = platform.Foundation.NSLocale("en_US_POSIX") }.stringFromDate(platform.Foundation.NSDate())
-            capture(null, "Gym holds, $day", gym = true, holds = true)
-        }
+        // the meshes of captures, being got by themselves (Settings)
+        if (app.autoGets.progress.isNotEmpty()) text("Getting your captures' meshes (${app.autoGets.progress.size})…", small = true)
+        app.autoGets.error?.let { text(it, BAD, small = true) }
 
         val ids = app.store.captureIds()
         val uploads = ids.mapNotNull { id -> app.store.upload(id)?.let { id to it } }
@@ -214,11 +219,12 @@ class Home(private val app: App) : Form("boulderme.sh") {
         if (uploads.isNotEmpty()) section("Captures on this phone")
         fun check() {
             val at = app.store.statusesAt
-            row(makeButton(if (app.statuses.busy) "Checking…" else "Check if meshed", enabled = !app.statuses.busy) { app.statuses.refresh(pressed = true) { rebuild() }; rebuild() },
+            row(makeButton(if (app.statuses.busy) "Checking…" else "Check if meshed", enabled = !app.statuses.busy) { app.statuses.refresh(pressed = true) { rebuild(); app.autoGets.start { rebuild() } }; rebuild() },
                 makeLabel(if (at > 0) "Last asked ${ago(at)}" else "", UIColor.secondaryLabelColor, size = 13.0))
             app.statuses.error?.let { text(it, WARN, small = true) }
         }
         val checkHere = uploads.any { it.second.meshAsked || it.second.done }
+        val onPhone = app.store.downloaded().map { it.mesh }.toSet()      // meshes kept here, whose captures open them
         if (checkHere) check()
         for ((id, u) in uploads) {
             val busy = app.uploader.busy(id)
@@ -228,7 +234,9 @@ class Home(private val app: App) : Form("boulderme.sh") {
             val mb = (Files.treeSize(app.store.captureDir(id)) / 100_000) / 10.0
             text("$mb MB · $status", color, small = true)
             if (server?.area?.ask == true) text("Which area is it in? Open it to say", WAIT, small = true)
-            if (server?.meshed != null) text(VIEW_HINT, UIColor.secondaryLabelColor, small = true)
+            val meshed = server?.meshed
+            if (meshed != null && meshed !in onPhone) text(if (meshed in app.autoGets.progress) "Getting its mesh…" else VIEW_HINT, UIColor.secondaryLabelColor, small = true)
+            val view = if (meshed != null && meshed in onPhone) makeButton("View") { push(ViewerController(app, meshed, u.name)) } else null
             val delete = makeButton("Delete", Look.PLAIN, !busy) {
                 screen.confirm("Delete this capture?", if (u.done) "Its photos are on the server; this takes them off the phone." else "Its ${u.photos} photos haven't all been sent, and can't be got back.",
                     "Delete", "Keep", danger = true) { app.store.deleteCapture(id); rebuild() }
@@ -236,7 +244,7 @@ class Home(private val app: App) : Form("boulderme.sh") {
             val unchecked = !u.done && !u.recordSent && captureRecord(app, id)?.let { HoldReview.unchecked(it).isNotEmpty() } == true
             val send = if (u.done) null else if (unchecked) makeButton("Check its holds", Look.FILLED) { push(HoldsForm(app, id)) }
                 else makeButton(if (u.sent.isEmpty()) "Upload" else "Carry on", Look.FILLED, !busy) { app.uploader.start(id); rebuild() }
-            row(*listOfNotNull(send, delete).toTypedArray())
+            row(*listOfNotNull(send, view, delete).toTypedArray())
         }
 
         // the account's captures on the server that aren't on the phone: after the app was deleted, or sent from another
@@ -251,7 +259,9 @@ class Home(private val app: App) : Form("boulderme.sh") {
             val server = app.statuses.state[x.id] ?: UploadStatus(x.status, x.mesh, approved = true)
             val (status, tone) = server.said()
             text((if (x.created > 0) ago(x.created) + " · " else "") + "${x.photos} photo${if (x.photos == 1) "" else "s"} · $status", toneColor(tone), small = true)
-            if (server.meshed != null) text(VIEW_HINT, UIColor.secondaryLabelColor, small = true)
+            val meshed = server.meshed
+            if (meshed != null && meshed in onPhone) button("View") { push(ViewerController(app, meshed, x.title)) }
+            else if (meshed != null) text(VIEW_HINT, UIColor.secondaryLabelColor, small = true)
         }
     }
 }
@@ -337,14 +347,16 @@ class Browse(private val app: App, private var getFirst: Boolean = false) : Form
         val fresh = app.meshUpdates.state
         // a mesh here a rebuild replaced: listed by its newer one, which brings it up to date in its place
         val replaced = plans.keys.mapNotNull { old -> fresh[old]?.newer?.let { it to old } }.toMap()
-        val match = all.filter { r -> search.isBlank() || r.name.contains(search, true) || r.climbs.any { it.contains(search, true) } }
-            .sortedWith(compareBy<MeshRow> { metres(it) ?: Double.MAX_VALUE }.thenBy { it.name.lowercase() })
+        // nearest first; once searched for, the newest
+        val found = all.filter { r -> search.isBlank() || r.name.contains(search, true) || r.climbs.any { it.contains(search, true) } }
+        val match = if (search.isNotBlank()) sh.boulderme.core.newestFirst(found, { it.created }, { it.name })
+            else found.sortedWith(compareBy<MeshRow> { metres(it) ?: Double.MAX_VALUE }.thenBy { it.name.lowercase() })
         bars.clear()
         if (app.store.downloadWifiOnly) text(if (waiting != null) "Waiting for Wi-Fi: meshes are got only over Wi-Fi (Settings)." else "Meshes are got only over Wi-Fi (Settings).",
             if (waiting != null) WAIT else UIColor.secondaryLabelColor, small = true)
         val near = match.filter { (metres(it) ?: 1e9) <= 2000 && it.id !in have && it.id !in busy }
         if (near.size > 1 && search.isBlank()) button("Get the ${minOf(near.size, 40)} within 2 km") { ask(near.take(40)) }
-        text(if (app.sensors.fix == null) "No GPS fix yet: listed by name." else "Nearest first.", small = true)
+        text(if (search.isNotBlank()) "Newest first." else if (app.sensors.fix == null) "No GPS fix yet: listed by name." else "Nearest first.", small = true)
         for (r in match.take(shown)) {
             val far = metres(r)?.let { if (it < 950) "${(it / 10).toInt() * 10} m" else "${(it / 100).toInt() / 10.0} km" }
             text(r.name.ifEmpty { r.id }, bold = true)
@@ -359,7 +371,8 @@ class Browse(private val app: App, private var getFirst: Boolean = false) : Form
                 (old ?: r.id) in app.meshUpdates.busy -> text(app.meshUpdates.busy[old ?: r.id] ?: "Updating…", small = true)
                 old != null -> button("Get, in place of the older one") { app.meshUpdates.update(old) { rebuild() } }
                 stale -> button("Update") { app.meshUpdates.update(r.id) { rebuild() } }
-                r.id in have && kept != null -> text(if (kept.textures) "On this phone" else "On this phone · wireframe", GOOD, small = true)
+                r.id in have && kept != null -> row(makeLabel(if (kept.textures) "On this phone" else "On this phone · wireframe", GOOD, size = 13.0),
+                    makeButton("View") { push(ViewerController(app, r.id, r.name.ifEmpty { r.id })) })
                 r.id in have -> button("Keep for viewing") { ask(listOf(r)) }
                 else -> button("Get") { ask(listOf(r)) }
             }
@@ -394,6 +407,12 @@ class Settings(private val app: App) : Form("Settings") {
             app.store.uploadWifiOnly = !app.store.uploadWifiOnly; rebuild()
         }
         text("Only over Wi-Fi waits for one (not a phone's hotspot), and carries on by itself once there's one, while the app is open.", UIColor.secondaryLabelColor, small = true)
+        text("Get the meshes of your captures once they're meshed:")
+        row(*sh.boulderme.core.AutoGet.entries.map { k ->
+            makeButton(k.said.replaceFirstChar { it.uppercase() }, if (k == app.store.autoGet) Look.FILLED else Look.TINTED) { app.store.autoGet = k; rebuild() }
+        }.toTypedArray())
+        text("With their textures, when Home finds out they're meshed and there's a connection that may be used (not mobile data, for On Wi-Fi, " +
+            "or while meshes are got only over Wi-Fi). Each is got once: one removed stays removed.", UIColor.secondaryLabelColor, small = true)
         section("Uploading")
         button(if (app.store.anonFirst) "Holds others marked privately: asked for from the start" else "Holds others marked privately: asked about at the end", Look.PLAIN) {
             app.store.anonFirst = !app.store.anonFirst; rebuild()

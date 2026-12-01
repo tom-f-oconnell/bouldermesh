@@ -78,6 +78,15 @@ class IosStore {
     var uploadWifiOnly: Boolean     // captures are sent only over Wi-Fi, waiting for it if need be
         get() = prefs.boolForKey("upload_wifi_only")
         set(v) { prefs.setBool(v, forKey = "upload_wifi_only"); Net.changed() }
+    var autoGet: sh.boulderme.core.AutoGet      // whether a capture's mesh is got by itself once it's meshed (AutoGets)
+        get() = sh.boulderme.core.AutoGet.of(prefs.stringForKey("auto_get"))
+        set(v) = prefs.setObject(v.key, forKey = "auto_get")
+    var autoGot: Set<String>        // the meshes got by themselves so far: not got again once removed
+        get() = (prefs.stringForKey("auto_got") ?: "").split(",").filter { it.isNotEmpty() }.toSet()
+        set(v) = prefs.setObject(v.joinToString(","), forKey = "auto_got")
+    var plansFolded: Boolean        // Home's list of meshes kept here, folded away
+        get() = prefs.boolForKey("plans_folded")
+        set(v) = prefs.setBool(v, forKey = "plans_folded")
     var magNote: String
         get() = prefs.stringForKey("mag_note") ?: ""
         set(v) = prefs.setObject(v, forKey = "mag_note")

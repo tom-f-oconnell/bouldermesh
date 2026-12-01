@@ -138,6 +138,48 @@ class MeshUpdates(private val store: IosStore, private val api: IosApi) {
     }
 }
 
+/**
+ * The meshes of this phone's own captures, got by themselves once the server says they're meshed (AutoGet.due()), with
+ * their textures, as Settings allows: looked at after Home asks how the uploads stand, never on a timer. One that fails
+ * isn't tried again until the app is next opened.
+ */
+class AutoGets(private val store: IosStore, private val api: IosApi, private val statuses: Statuses) {
+    val progress = LinkedHashMap<String, Double>()      // those being got, with how much of each has come
+    var error: String? = null
+    private val failed = HashSet<String>()
+
+    /** Starts getting those due; `then` once each starts and is done (not as each part comes, which would build Home again too often). */
+    fun start(then: () -> Unit) {
+        if (!store.autoGet.allows(Net.online, Net.onWifi) || (store.downloadWifiOnly && !Net.onWifi) || progress.isNotEmpty()) return
+        val projects = store.captureIds().mapNotNull { store.upload(it)?.project }
+        val due = sh.boulderme.core.AutoGet.due(projects, statuses.state, store.downloaded().map { it.mesh }.toSet(), store.autoGot + failed)
+        if (due.isEmpty()) return
+        due.forEach { progress[it] = 0.0 }
+        then()
+        next(due, then)
+    }
+
+    private fun next(list: List<String>, then: () -> Unit) {
+        val mesh = list.firstOrNull() ?: return
+        val come = sh.boulderme.core.KeepProgress { progress[mesh] = it }
+        fun after(why: String?) {
+            progress.remove(mesh)
+            if (why == null) { store.autoGot = store.autoGot + mesh; error = null } else { failed += mesh; error = "Couldn't get a capture's mesh: $why" }
+            then()
+            next(list.drop(1), then)
+        }
+        api.plan(mesh, come::plan) { plan, guide, why ->
+            if (plan == null || guide == null) return@plan after(why)
+            store.savePlan(mesh, plan, guide); come.planned()
+            fetchLocatePack(store, api, mesh)
+            api.offline(mesh) { bundle, whyNot ->
+                if (bundle == null) after("the viewer's copy: $whyNot")
+                else store.offline.fetch(api, mesh, true, bundle, progress = come::files) { _, w -> after(w?.let { "the viewer's copy: $it" }) }
+            }
+        }
+    }
+}
+
 /** How a capture stands, in words and colour: on the phone, being sent, or what the server says of it. */
 fun uploadSaid(u: UploadState, sending: String?, server: UploadStatus?): Pair<String, UIColor?> = when {
     sending != null -> sending to if (sending == Uploader.WAITING) WAIT else null

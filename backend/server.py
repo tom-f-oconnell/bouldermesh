@@ -2364,7 +2364,7 @@ def capture_plan(mid: str) -> dict | None:
     """A mesh's plan for the phone apps (captureplan.py): what of it to photograph, its holds closest, and a light copy
     of it to draw over the camera. Made when first asked for, and again once its mesh, cameras, holds or scale have
     changed; with what only this server knows of it (its name, place and heading). None if there's no such mesh."""
-    m = q("SELECT id, name, lat, lng, boulder, source FROM meshes WHERE id=?", mid, one=True)
+    m = q("SELECT id, name, lat, lng, boulder, source, created FROM meshes WHERE id=?", mid, one=True)
     d = MESHES / mid
     if not m or not d.is_dir():
         return None
@@ -2401,7 +2401,7 @@ def capture_plan(mid: str) -> dict | None:
                                     sets=[{"id": one["id"], "name": one["name"], "climb": one.get("climb")} for one in sets] + found)
     facing = mesh_heading(mid)
     frame = {**plan["frame"], "scale_sd": scale_sd(mid) if not plan["frame"].get("scale_guessed") else None}
-    return {**plan, "frame": frame, "mesh": mid, "name": m["name"], "lat": m["lat"], "lng": m["lng"], "heading_deg": facing["deg"] if facing else None,
+    return {**plan, "frame": frame, "mesh": mid, "name": m["name"], "created": m["created"], "lat": m["lat"], "lng": m["lng"], "heading_deg": facing["deg"] if facing else None,
             "guide_url": f"/api/capture/guide/{mid}.bin?v={plan['guide']['sha1']}", "locate_url": locate_url(mid)}
 
 
@@ -2495,15 +2495,15 @@ def capture_fresh(ids: list[str], me: dict | None) -> dict[str, dict]:
 
 def capture_meshes() -> list[dict]:
     """The meshes a capture with the phone apps can add to: the current ones made from photos whose cameras are known
-    (what a plan is made from), each with where it is, the climbs it's of and how many holds are known on it. Light, for
-    a phone with little signal to list and pick from."""
+    (what a plan is made from), each with where it is, when it was made, the climbs it's of and how many holds are known
+    on it. Light, for a phone with little signal to list and pick from."""
     of: dict[str, list[str]] = {}
     for l in q("SELECT l.mesh_id, c.name, c.grade FROM mesh_links l JOIN climbs c ON c.id=l.climb_id WHERE COALESCE(l.note,'') NOT LIKE ? "
                "ORDER BY c.name", SHARED + "%"):
         of.setdefault(l["mesh_id"], []).append(" ".join(x for x in (l["name"], l["grade"]) if x))
     on: dict[str, list[str]] = {}
     out = []
-    for m in q("SELECT id, name, lat, lng, boulder, filename, source FROM meshes WHERE replaced_by IS NULL AND source LIKE 'project:%' ORDER BY name"):
+    for m in q("SELECT id, name, lat, lng, boulder, filename, source, created FROM meshes WHERE replaced_by IS NULL AND source LIKE 'project:%' ORDER BY name"):
         d = MESHES / m["id"]
         if not (d / "cameras.json").exists():
             continue
@@ -2522,7 +2522,7 @@ def capture_meshes() -> list[dict]:
         except Exception:
             size = None
         out.append({"id": m["id"], "name": m["name"], "lat": m["lat"], "lng": m["lng"], "climbs": climbs or [], "holds": holds,
-                    "sets": [one["name"] for one in sets if one.get("shared", True)], "bytes": size})
+                    "sets": [one["name"] for one in sets if one.get("shared", True)], "bytes": size, "created": m["created"]})
     return out
 
 

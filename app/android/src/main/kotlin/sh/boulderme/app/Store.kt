@@ -105,6 +105,15 @@ class Store(context: Context) {
     var uploadWifiOnly: Boolean     // captures are sent only over Wi-Fi, waiting for it if need be
         get() = prefs.getBoolean("upload_wifi_only", false)
         set(v) { prefs.edit().putBoolean("upload_wifi_only", v).apply(); changed() }
+    var autoGet: sh.boulderme.core.AutoGet      // whether a capture's mesh is got by itself once it's meshed (AutoGets)
+        get() = sh.boulderme.core.AutoGet.of(prefs.getString("auto_get", null))
+        set(v) = prefs.edit().putString("auto_get", v.key).apply()
+    var autoGot: Set<String>        // the meshes got by themselves so far: not got again once removed
+        get() = prefs.getStringSet("auto_got", null)?.toSet() ?: emptySet()
+        set(v) = prefs.edit().putStringSet("auto_got", v).apply()
+    var plansFolded: Boolean        // Home's list of meshes kept here, folded away
+        get() = prefs.getBoolean("plans_folded", false)
+        set(v) = prefs.edit().putBoolean("plans_folded", v).apply()
 
     /** Whether the phone is on Wi-Fi (or a cable) that isn't metered, as a phone's hotspot is: what "only over Wi-Fi" waits for. */
     fun onWifi(): Boolean {

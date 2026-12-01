@@ -1,8 +1,12 @@
 package sh.boulderme.app
 
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import sh.boulderme.core.AutoGet
 import sh.boulderme.core.KeepProgress
 import sh.boulderme.core.MeshFresh
 
@@ -66,6 +70,41 @@ object MeshUpdates {
             error.value = "Couldn't update it: ${e.message}"
         } finally {
             busy.value = busy.value - mesh
+        }
+    }
+}
+
+/**
+ * The meshes of this phone's own captures, got by themselves once the server says they're meshed (AutoGet.due()), with
+ * their textures, as Settings allows: looked at after Home asks how the uploads stand, never on a timer. One that fails
+ * isn't tried again until the app is next opened.
+ */
+object AutoGets {
+    val progress = MutableStateFlow<Map<String, Double>>(emptyMap())     // those being got, with how much of each has come
+    val error = MutableStateFlow<String?>(null)
+    private val failed = HashSet<String>()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    fun start(a: MainActivity) {
+        val store = a.store
+        val onWifi = store.onWifi()
+        if (!store.autoGet.allows(store.online(), onWifi) || (store.downloadWifiOnly && !onWifi) || progress.value.isNotEmpty()) return
+        val projects = store.captureIds().mapNotNull { store.upload(it)?.project }
+        val due = AutoGet.due(projects, Statuses.state.value, store.downloaded().map { it.mesh }.toSet(), store.autoGot + failed)
+        if (due.isEmpty()) return
+        progress.value = due.associateWith { 0.0 }
+        scope.launch {
+            for (mesh in due) {
+                try {
+                    keepMesh(a, mesh, viewer = true) { progress.value = progress.value + (mesh to it) }
+                    store.autoGot = store.autoGot + mesh
+                    error.value = null
+                } catch (e: Exception) {
+                    failed += mesh
+                    error.value = "Couldn't get a capture's mesh: ${e.message}"
+                }
+                progress.value = progress.value - mesh
+            }
         }
     }
 }

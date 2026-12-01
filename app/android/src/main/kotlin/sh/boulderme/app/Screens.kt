@@ -135,7 +135,7 @@ private fun summary(p: Plan): String {
 @Composable
 fun HomeScreen(a: MainActivity, go: (Screen) -> Unit) {
     var tick by remember { mutableIntStateOf(0) }       // bumped to read the store again
-    val plans = remember(tick) { a.store.downloaded() }
+    val plans = remember(tick) { sh.boulderme.core.newestFirst(a.store.downloaded(), { it.finished }, { it.name }) }
     val captures = remember(tick) { a.store.captureIds().mapNotNull { id -> a.store.upload(id)?.let { id to it } } }
     val unchecked = remember(captures) { captures.associate { (id, u) -> id to (!u.recordSent && captureRecord(a, id)?.let { HoldReview.unchecked(it).isNotEmpty() } == true) } }
     val sending by Uploader.state.collectAsState()
@@ -154,6 +154,7 @@ fun HomeScreen(a: MainActivity, go: (Screen) -> Unit) {
     var guiding by remember { mutableStateOf<Screen.Capture?>(null) }
     var compass by remember { mutableStateOf<Screen.Capture?>(null) }
     var showCaptures by remember { mutableStateOf(false) }
+    var plansFolded by remember { mutableStateOf(a.store.plansFolded) }
     val begin: (Screen.Capture) -> Unit = { c ->
         if (a.has(Manifest.permission.CAMERA) && a.has(Manifest.permission.ACCESS_FINE_LOCATION)) go(c)
         else { wanted = c; ask.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) }
@@ -173,7 +174,11 @@ fun HomeScreen(a: MainActivity, go: (Screen) -> Unit) {
     val checkFailed by Statuses.error.collectAsState()
     val sent by Statuses.sent.collectAsState()
     val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) { Statuses.refresh(a.store, a.api) }      // each time Home comes up: whether what was sent is meshed yet
+    // each time Home comes up: whether what was sent is meshed yet, and those that are got, as Settings allows
+    LaunchedEffect(Unit) { Statuses.refresh(a.store, a.api); AutoGets.start(a) }
+    val autoGetting by AutoGets.progress.collectAsState()
+    val autoFailed by AutoGets.error.collectAsState()
+    LaunchedEffect(autoGetting.keys) { tick++ }
     LaunchedEffect(Unit) { BetaSync.send(a); tick++; MeshUpdates.refresh(a) }   // beta marked with no signal sent; whether the meshes kept here changed
     val fresh by MeshUpdates.state.collectAsState()
     val updating by MeshUpdates.busy.collectAsState()
@@ -203,9 +208,21 @@ fun HomeScreen(a: MainActivity, go: (Screen) -> Unit) {
         }, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (refused) Text("Capturing needs the camera: allow it in the phone's settings for this app.", color = BAD)
 
-        Section("Add to a mesh")
+        Section("From scratch")
+        OutlinedButton(onClick = { gym = false; naming = true }, modifier = Modifier.fillMaxWidth()) { Text("Outdoor capture…") }
+        OutlinedButton(onClick = { gym = true; naming = true }, modifier = Modifier.fillMaxWidth()) { Text("Gym capture…") }
+        // holds for the gym's library, not a climb: nothing to name, and no turn on the spot
+        OutlinedButton(onClick = { start(Screen.Capture(null, "Gym holds, " + java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale.US).format(java.util.Date()), gym = true, holds = true)) },
+            modifier = Modifier.fillMaxWidth()) { Text("Add gym holds…") }
+
+        // the meshes kept here, newest first: folded away when pressed, Get meshes… above them either way
+        TextButton(onClick = { plansFolded = !plansFolded; a.store.plansFolded = plansFolded }, contentPadding = PaddingValues(0.dp)) {
+            Text((if (plansFolded) "▸ " else "▾ ") + "Add to a mesh (${plans.size})".uppercase(), style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        OutlinedButton(onClick = { go(Screen.Browse()) }, modifier = Modifier.fillMaxWidth()) { Text("Get meshes…") }
         if (plans.isEmpty()) Text("None downloaded yet. Get the meshes you'll visit while you have signal: they work with none afterwards.")
-        for (p in plans) Card(Modifier.fillMaxWidth()) {
+        if (!plansFolded) for (p in plans) Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(p.name.ifEmpty { p.mesh }, fontWeight = FontWeight.SemiBold)
                 Text(summary(p), style = MaterialTheme.typography.bodySmall)
@@ -227,18 +244,16 @@ fun HomeScreen(a: MainActivity, go: (Screen) -> Unit) {
             }
         }
         updateFailed?.let { Text(it, color = BAD, style = MaterialTheme.typography.bodySmall) }
-        OutlinedButton(onClick = { go(Screen.Browse()) }, modifier = Modifier.fillMaxWidth()) { Text("Get meshes…") }
-
-        Section("From scratch")
-        OutlinedButton(onClick = { gym = false; naming = true }, modifier = Modifier.fillMaxWidth()) { Text("Outdoor capture…") }
-        OutlinedButton(onClick = { gym = true; naming = true }, modifier = Modifier.fillMaxWidth()) { Text("Gym capture…") }
-        // holds for the gym's library, not a climb: nothing to name, and no turn on the spot
-        OutlinedButton(onClick = { start(Screen.Capture(null, "Gym holds, " + java.text.SimpleDateFormat("d MMM HH:mm", java.util.Locale.US).format(java.util.Date()), gym = true, holds = true)) },
-            modifier = Modifier.fillMaxWidth()) { Text("Add gym holds…") }
+        if (autoGetting.isNotEmpty()) {     // the meshes of captures, being got by themselves (Settings)
+            val part = autoGetting.values.average()
+            Text("Getting your captures' meshes (${autoGetting.size})… ${(part * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+            LinearProgressIndicator(progress = { part.toFloat() }, modifier = Modifier.fillMaxWidth())
+        }
+        autoFailed?.let { Text(it, color = BAD, style = MaterialTheme.typography.bodySmall) }
 
         val check = @Composable {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(enabled = !checking, onClick = { scope.launch { Statuses.refresh(a.store, a.api, pressed = true) } }) { Text(if (checking) "Checking…" else "Check if meshed") }
+                OutlinedButton(enabled = !checking, onClick = { scope.launch { Statuses.refresh(a.store, a.api, pressed = true); AutoGets.start(a) } }) { Text(if (checking) "Checking…" else "Check if meshed") }
                 val at = a.store.statusesAt
                 if (at > 0) Text("Last asked " + android.text.format.DateUtils.getRelativeTimeSpanString(at), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -246,6 +261,7 @@ fun HomeScreen(a: MainActivity, go: (Screen) -> Unit) {
             checkFailed?.let { Text(it, color = WARN, style = MaterialTheme.typography.bodySmall) }
         }
         val checkHere = captures.any { it.second.meshAsked || it.second.done }
+        val onPhone = remember(plans) { plans.map { it.mesh }.toSet() }      // meshes kept here, whose captures open them
         // what's been captured, on the phone and on the server: folded away until pressed
         val sizes = remember(tick) { captures.associate { (id, _) -> id to a.store.captureDir(id).walkTopDown().filter { it.isFile }.sumOf { it.length() } } }
         if (captures.isNotEmpty() || sent.isNotEmpty()) TextButton(onClick = { showCaptures = !showCaptures }, contentPadding = PaddingValues(0.dp)) {
@@ -262,8 +278,12 @@ fun HomeScreen(a: MainActivity, go: (Screen) -> Unit) {
                     val (status, color) = uploadSaid(u, sending[id]?.takeIf { Uploader.busy(id) }, server)
                     Text("%.1f MB · ".format((sizes[id] ?: 0L) / 1e6) + status, style = MaterialTheme.typography.bodySmall, color = color)
                     if (server?.area?.ask == true) Text("Which area is it in? Open it to say", style = MaterialTheme.typography.bodySmall, color = WAIT)
-                    if (server?.meshed != null) Text(VIEW_HINT, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val meshed = server?.meshed
+                    val kept = meshed != null && meshed in onPhone
+                    if (meshed != null && !kept) Text(if (meshed in autoGetting) "Getting its mesh…" else VIEW_HINT, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (meshed != null && kept) OutlinedButton(onClick = { go(Screen.Viewer(meshed, u.name)) }) { Text("View") }
                         if (!u.done && !u.recordSent && unchecked[id] == true) Button(onClick = { go(Screen.Holds(id)) }) { Text("Check its holds") }
                         else if (!u.done) Button(enabled = !Uploader.busy(id), onClick = { Uploader.start(a.store, a.api, id) }) { Text(if (u.sent.isEmpty()) "Upload" else "Carry on") }
                         TextButton(enabled = !Uploader.busy(id), onClick = { removing = id }) { Text("Delete") }
@@ -285,7 +305,9 @@ fun HomeScreen(a: MainActivity, go: (Screen) -> Unit) {
                     val (status, tone) = server.said()
                     val day = if (x.created > 0) android.text.format.DateUtils.formatDateTime(a, (x.created * 1000).toLong(), android.text.format.DateUtils.FORMAT_SHOW_DATE) + " · " else ""
                     Text("$day${x.photos} photo${if (x.photos == 1) "" else "s"} · $status", style = MaterialTheme.typography.bodySmall, color = toneColor(tone))
-                    if (server.meshed != null) Text(VIEW_HINT, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val meshed = server.meshed
+                    if (meshed != null && meshed in onPhone) OutlinedButton(onClick = { go(Screen.Viewer(meshed, x.title)) }) { Text("View") }
+                    else if (meshed != null) Text(VIEW_HINT, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -351,8 +373,10 @@ fun BrowseScreen(a: MainActivity, getFirst: Boolean, go: (Screen) -> Unit) {
     LaunchedEffect(rows) { viewing = withContext(Dispatchers.IO) { rows.orEmpty().associate { it.id to a.store.offline.index(it.id) } } }
     val here = a.sensors.fix
     fun metres(r: MeshRow): Double? { val lat = r.lat; val lng = r.lng; return if (here != null && lat != null && lng != null) GpsAverager.metresApart(here.lat, here.lng, lat, lng) else null }
-    val shown = (rows ?: emptyList()).filter { r -> search.isBlank() || r.name.contains(search, true) || r.climbs.any { it.contains(search, true) } }
-        .sortedWith(compareBy<MeshRow> { metres(it) ?: Double.MAX_VALUE }.thenBy { it.name.lowercase() })
+    // nearest first; once searched for, the newest
+    val match = (rows ?: emptyList()).filter { r -> search.isBlank() || r.name.contains(search, true) || r.climbs.any { it.contains(search, true) } }
+    val shown = if (search.isNotBlank()) sh.boulderme.core.newestFirst(match, { it.created }, { it.name })
+        else match.sortedWith(compareBy<MeshRow> { metres(it) ?: Double.MAX_VALUE }.thenBy { it.name.lowercase() })
     // one after another: the server makes each mesh's plan as it's first asked for; then what the viewer needs of it
     fun get(list: List<MeshRow>, textures: Boolean) {
         busy = busy + list.map { it.id }
@@ -398,7 +422,7 @@ fun BrowseScreen(a: MainActivity, getFirst: Boolean, go: (Screen) -> Unit) {
         if (rows != null) {
             val near = shown.filter { (metres(it) ?: 1e9) <= 2000 && it.id !in have }
             if (near.size > 1 && search.isBlank()) OutlinedButton(onClick = { asking = near.take(40) }) { Text("Get the ${minOf(near.size, 40)} within 2 km") }
-            Text(if (here == null) "No GPS fix yet: listed by name." else "Nearest first.", style = MaterialTheme.typography.bodySmall)
+            Text(if (search.isNotBlank()) "Newest first." else if (here == null) "No GPS fix yet: listed by name." else "Nearest first.", style = MaterialTheme.typography.bodySmall)
         }
         if (a.store.downloadWifiOnly) Text(if (waiting != null) "Waiting for Wi-Fi: meshes are got only over Wi-Fi (Settings)." else "Meshes are got only over Wi-Fi (Settings).",
             style = MaterialTheme.typography.bodySmall, color = if (waiting != null) WAIT else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -423,7 +447,10 @@ fun BrowseScreen(a: MainActivity, getFirst: Boolean, go: (Screen) -> Unit) {
                         (old ?: r.id) in updating -> Text(updating[old ?: r.id] ?: "Updating…")
                         old != null -> TextButton(onClick = { scope.launch { MeshUpdates.update(a, old); have = a.store.downloaded().map { it.mesh }.toSet() } }) { Text("Get, in place of the older one") }
                         stale -> TextButton(onClick = { scope.launch { MeshUpdates.update(a, r.id); viewing = viewing + (r.id to a.store.offline.index(r.id)) } }) { Text("Update") }
-                        r.id in have && kept != null -> Text(if (kept.textures) "On phone" else "On phone · wireframe", color = GOOD)
+                        r.id in have && kept != null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (kept.textures) "On phone" else "On phone · wireframe", color = GOOD)
+                            TextButton(onClick = { go(Screen.Viewer(r.id, r.name.ifEmpty { r.id }, Screen.Browse())) }) { Text("View") }
+                        }
                         r.id in have -> TextButton(onClick = { asking = listOf(r) }) { Text("Keep for viewing") }
                         else -> TextButton(onClick = { asking = listOf(r) }) { Text("Get") }
                     }
@@ -504,6 +531,7 @@ fun SettingsScreen(a: MainActivity, go: (Screen) -> Unit) {
     var gymScenery by remember { mutableStateOf(a.store.gymScenery) }
     var downWifi by remember { mutableStateOf(a.store.downloadWifiOnly) }
     var upWifi by remember { mutableStateOf(a.store.uploadWifiOnly) }
+    var autoGet by remember { mutableStateOf(a.store.autoGet) }
     var token by remember { mutableStateOf(a.store.token) }
     var code by remember { mutableStateOf("") }
     var said by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
@@ -563,6 +591,17 @@ fun SettingsScreen(a: MainActivity, go: (Screen) -> Unit) {
         TextButton(onClick = { downWifi = !downWifi; a.store.downloadWifiOnly = downWifi }) { Text(if (downWifi) "Getting meshes: only over Wi-Fi" else "Getting meshes: over Wi-Fi or mobile data") }
         TextButton(onClick = { upWifi = !upWifi; a.store.uploadWifiOnly = upWifi }) { Text(if (upWifi) "Sending captures: only over Wi-Fi" else "Sending captures: over Wi-Fi or mobile data") }
         Text("Only over Wi-Fi waits for one (not a phone's hotspot), and carries on by itself once there's one, while the app is open.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Get the meshes of your captures once they're meshed:")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (k in sh.boulderme.core.AutoGet.entries) {
+                val pick = { autoGet = k; a.store.autoGet = k }
+                if (k == autoGet) Button(onClick = pick) { Text(k.said.replaceFirstChar { it.uppercase() }) }
+                else OutlinedButton(onClick = pick) { Text(k.said.replaceFirstChar { it.uppercase() }) }
+            }
+        }
+        Text("With their textures, when Home finds out they're meshed and there's a connection that may be used (not mobile data, for On Wi-Fi, " +
+            "or while meshes are got only over Wi-Fi). Each is got once: one removed stays removed.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Section("Uploading")
         OutlinedTextField(credit, { credit = it.take(80); a.store.credit = credit }, label = { Text("Credit my photos to") }, singleLine = true, modifier = Modifier.fillMaxWidth())

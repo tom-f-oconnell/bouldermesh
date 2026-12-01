@@ -10,6 +10,7 @@ data class Plan(
     val v: Int = 1,
     val key: String = "",           // what it was made from: a capture's record names it, so the server knows which plan the capture went by
     val made: Double = 0.0,
+    val created: Double = 0.0,      // when its mesh was made (seconds since 1970); 0 from a server before it said
     val mesh: String = "",
     val name: String = "",
     val lat: Double? = null,
@@ -34,6 +35,9 @@ data class Plan(
         val hex = roles[role ?: return null]?.removePrefix("#")?.takeIf { it.length == 6 } ?: return null
         return (0..2).map { (hex.substring(2 * it, 2 * it + 2).toIntOrNull(16) ?: return null) / 255f }
     }
+
+    /** When its mesh was made, or if the server didn't say, when this plan of it was. */
+    val finished: Double get() = if (created > 0) created else made
 
     /** Its sets of beta that have holds to capture: a capture can be for one of them. */
     val setsWithHolds: List<PlanSet> get() = sets.filter { it.targets.isNotEmpty() }
