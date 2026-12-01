@@ -12,7 +12,9 @@ phone yet**: see [What's been checked](#whats-been-checked).
    what each takes. They're kept on the phone, with their holds and beta, for capturing and for the viewer, and work
    with no signal. When Home or *Get meshes* comes up with signal, each kept mesh whose holds, beta, mesh or size have
    changed on the server says so, with *Update*; one rebuilt there offers *Get the newer mesh*, which takes the old one's
-   place (the old one stays while a capture still to be sent was taken to add to it). Searching lists the newest first;
+   place (the old one stays while a capture still to be sent was taken to add to it). Home does either by itself, as
+   *Settings* says (*Update the meshes on this phone*: *On Wi-Fi* as it comes, *Always* or *Never*), but for a mesh with
+   a capture still to be sent. Searching lists the newest first;
    a mesh already on the phone has *View* beside it. On Home, *Add to a mesh* lists those kept, newest first, and folds
    away when pressed.
 2. **Before a capture**, *Calibrate* the compass: half a minute of turning the phone every which way, away from metal.

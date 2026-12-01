@@ -17,7 +17,10 @@ data class MeshRow(val id: String, val name: String = "", val lat: Double? = nul
 fun <T> newestFirst(list: List<T>, made: (T) -> Double, name: (T) -> String): List<T> =
     list.sortedWith(compareByDescending<T> { made(it) }.thenBy { name(it).lowercase() })
 
-/** Whether a capture's mesh is got onto the phone by itself once it's meshed (Settings): always, only on Wi-Fi, or never. */
+/**
+ * When something is got onto the phone by itself (Settings): always, only on Wi-Fi, or never. There's one of these for
+ * captures' meshes once they're meshed, and one for the meshes kept here that changed on the server.
+ */
 enum class AutoGet(val key: String, val said: String) {
     ALWAYS("always", "always"), WIFI("wifi", "on Wi-Fi"), NEVER("never", "never");
 
@@ -29,6 +32,9 @@ enum class AutoGet(val key: String, val said: String) {
 
     companion object {
         val DEFAULT = WIFI
+        /** What Settings says under when kept meshes are brought up to date. */
+        const val UPDATE_SAID = "When Home finds out that a mesh's holds, beta, mesh or size changed, or that it was rebuilt, with or without textures as " +
+            "it was got. Not one with a capture still to be sent: that has Update on Home, as does any not updated by itself."
         fun of(key: String?): AutoGet = entries.firstOrNull { it.key == key } ?: DEFAULT
 
         /**
@@ -38,6 +44,18 @@ enum class AutoGet(val key: String, val said: String) {
          */
         fun due(projects: List<String?>, statuses: Map<String, UploadStatus>, have: Set<String>, got: Set<String>): List<String> =
             projects.filterNotNull().mapNotNull { statuses[it]?.meshed }.filter { it !in have && it !in got }.distinct()
+
+        /**
+         * The kept meshes to bring up to date by themselves: those (`have`, with their plans' keys) changed or rebuilt on
+         * the server (`fresh`), but for any a capture still to be sent was taken to add to (`unsent`), which couldn't be
+         * carried on once its plan changed (Reopen), any being got already (`getting`), and any tried before at the
+         * version it would come to (`tried`: MeshFresh.version).
+         */
+        fun updates(have: Map<String, String>, fresh: Map<String, MeshFresh>, unsent: Collection<String?>, getting: Set<String>, tried: Set<String>): List<String> =
+            have.filter { (mesh, key) ->
+                val f = fresh[mesh]
+                f != null && f.stale(key) && mesh !in unsent && mesh !in getting && (f.newer ?: mesh) !in getting && f.version(mesh) !in tried
+            }.keys.toList()
     }
 }
 
@@ -58,6 +76,9 @@ data class MeshFresh(val key: String? = null, val newer: String? = null, @Serial
         gone -> "No longer on the server: the copy here still works"
         else -> null
     }
+
+    /** What bringing `mesh` up to date would come to: the mesh that takes its place, or it with its plan of now. */
+    fun version(mesh: String): String = "$mesh ${newer ?: key}"
 
     /** What its button says. */
     val action: String get() = if (newer != null) "Get the newer mesh" else "Update"

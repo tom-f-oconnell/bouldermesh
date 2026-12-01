@@ -111,6 +111,9 @@ class Store(context: Context) {
     var autoGet: sh.boulderme.core.AutoGet      // whether a capture's mesh is got by itself once it's meshed (AutoGets)
         get() = sh.boulderme.core.AutoGet.of(prefs.getString("auto_get", null))
         set(v) = prefs.edit().putString("auto_get", v.key).apply()
+    var autoUpdate: sh.boulderme.core.AutoGet   // whether kept meshes changed on the server are brought up to date by themselves (MeshUpdates.auto())
+        get() = sh.boulderme.core.AutoGet.of(prefs.getString("auto_update", null))
+        set(v) = prefs.edit().putString("auto_update", v.key).apply()
     var autoGot: Set<String>        // the meshes got by themselves so far: not got again once removed
         get() = prefs.getStringSet("auto_got", null)?.toSet() ?: emptySet()
         set(v) = prefs.edit().putStringSet("auto_got", v).apply()

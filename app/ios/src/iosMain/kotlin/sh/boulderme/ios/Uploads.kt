@@ -93,12 +93,37 @@ class Statuses(private val store: IosStore, private val api: IosApi) {
  * Whether the meshes kept on the phone are as the server has them now (MeshFresh, by mesh), asked each time Home or Get
  * meshes comes up while there's a connection, never on its own; and bringing one up to date: its plan and the viewer's
  * copy got again, or for one rebuilt, the newer mesh got in its place (the old one then goes, unless a capture still to
- * be sent goes by it).
+ * be sent goes by it). Home does that by itself as Settings allows (auto()).
  */
 class MeshUpdates(private val store: IosStore, private val api: IosApi) {
     var state: Map<String, sh.boulderme.core.MeshFresh> = emptyMap()
     val busy = HashMap<String, String>()        // those being brought up to date, with how far they've got
     var error: String? = null
+    private val tried = HashSet<String>()       // the versions auto() has gone for since the app was opened
+    private var running = false
+
+    /** The meshes being got by this now: those brought up to date, and those taking others' places. */
+    val getting: Set<String> get() = busy.keys.flatMap { listOfNotNull(it, state[it]?.newer) }.toSet()
+
+    private fun unsent() = store.captureIds().mapNotNull { store.upload(it) }.filter { !it.done }.map { it.mesh }
+
+    /**
+     * Brings those that changed up to date, one at a time, each once at each version until the app is next opened; looks
+     * before each at whether Settings and the connection allow it, and that Home still shows (`showing`). `others`: the
+     * meshes being got otherwise. `each` as each starts and is done (not as each part comes, which would build Home again
+     * too often).
+     */
+    fun auto(others: () -> Set<String>, showing: () -> Boolean, each: () -> Unit) { if (!running) next(others, showing, each) }
+
+    private fun next(others: () -> Set<String>, showing: () -> Boolean, each: () -> Unit) {
+        running = false
+        if (!showing() || !store.autoUpdate.allows(Net.online, Net.onWifi) || (store.downloadWifiOnly && !Net.onWifi)) return
+        val have = store.downloaded().associate { it.mesh to it.key }
+        val mesh = sh.boulderme.core.AutoGet.updates(have, state, unsent(), getting + others(), tried).firstOrNull() ?: return
+        tried += state.getValue(mesh).version(mesh)
+        running = true
+        update(mesh, shown = false, done = { each(); next(others, showing, each) }, then = each)
+    }
 
     fun refresh(then: () -> Unit) = Net.known {
         val have = store.downloaded().map { it.mesh }
@@ -106,22 +131,26 @@ class MeshUpdates(private val store: IosStore, private val api: IosApi) {
         api.fresh(have) { got, _ -> if (got != null) { state = got; then() } }     // with none, what it said last stands
     }
 
-    fun update(mesh: String, then: () -> Unit) {
-        val fresh = state[mesh] ?: return
-        if (mesh in busy) return
+    /** Brings one up to date. `then` as it goes on (`shown`: as each part comes too), `done` once it's over either way. */
+    fun update(mesh: String, shown: Boolean = true, done: () -> Unit = {}, then: () -> Unit) {
+        val fresh = state[mesh] ?: return done()
+        if (mesh in busy) return done()
         busy[mesh] = "Starting…"; error = null; then()
         val target = fresh.newer ?: mesh
         val textures = store.offline.index(mesh)?.textures
         fun after(why: String?) {
             busy.remove(mesh)
             if (why != null) error = "Couldn't update it: $why"
-            else if (fresh.newer != null && sh.boulderme.core.MeshFresh.mayDrop(mesh, store.captureIds().mapNotNull { store.upload(it) }.filter { !it.done }.map { it.mesh }))
+            else if (fresh.newer != null && sh.boulderme.core.MeshFresh.mayDrop(mesh, unsent()))
                 store.removePlan(mesh)
             then()
             if (why == null) refresh(then)
+            done()
         }
+        // got by itself, as a capture's
+        if (fresh.newer != null && store.plan(target) != null && (textures == null || store.offline.index(target) != null)) return after(null)
         Net.await({ store.downloadWifiOnly }, { busy[mesh] = "Waiting for Wi-Fi"; then() }) {
-            val come = sh.boulderme.core.KeepProgress { busy[mesh] = "Getting… ${(it * 100).toInt()}%"; then() }
+            val come = sh.boulderme.core.KeepProgress { busy[mesh] = if (shown) "Getting… ${(it * 100).toInt()}%" else "Getting…"; if (shown) then() }
             api.plan(target, come::plan) { plan, guide, why ->
                 if (plan == null || guide == null) return@plan after(why)
                 store.savePlan(target, plan, guide); come.planned()
@@ -143,7 +172,7 @@ class MeshUpdates(private val store: IosStore, private val api: IosApi) {
  * their textures, as Settings allows: looked at after Home asks how the uploads stand, never on a timer. One that fails
  * isn't tried again until the app is next opened.
  */
-class AutoGets(private val store: IosStore, private val api: IosApi, private val statuses: Statuses) {
+class AutoGets(private val store: IosStore, private val api: IosApi, private val statuses: Statuses, private val updates: MeshUpdates) {
     val progress = LinkedHashMap<String, Double>()      // those being got, with how much of each has come
     var error: String? = null
     private val failed = HashSet<String>()
@@ -152,7 +181,7 @@ class AutoGets(private val store: IosStore, private val api: IosApi, private val
     fun start(then: () -> Unit) {
         if (!store.autoGet.allows(Net.online, Net.onWifi) || (store.downloadWifiOnly && !Net.onWifi) || progress.isNotEmpty()) return
         val projects = store.captureIds().mapNotNull { store.upload(it)?.project }
-        val due = sh.boulderme.core.AutoGet.due(projects, statuses.state, store.downloaded().map { it.mesh }.toSet(), store.autoGot + failed)
+        val due = sh.boulderme.core.AutoGet.due(projects, statuses.state, store.downloaded().map { it.mesh }.toSet() + updates.getting, store.autoGot + failed)
         if (due.isEmpty()) return
         due.forEach { progress[it] = 0.0 }
         then()

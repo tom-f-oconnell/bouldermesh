@@ -179,7 +179,8 @@ fun HomeScreen(a: MainActivity, go: (Screen) -> Unit) {
     val autoGetting by AutoGets.progress.collectAsState()
     val autoFailed by AutoGets.error.collectAsState()
     LaunchedEffect(autoGetting.keys) { tick++ }
-    LaunchedEffect(Unit) { BetaSync.send(a); tick++; MeshUpdates.refresh(a) }   // beta marked with no signal sent; whether the meshes kept here changed
+    // beta marked with no signal sent; whether the meshes kept here changed, and those that did got again, as Settings allows
+    LaunchedEffect(Unit) { BetaSync.send(a); tick++; MeshUpdates.refresh(a); MeshUpdates.auto(a) { tick++ } }
     val fresh by MeshUpdates.state.collectAsState()
     val updating by MeshUpdates.busy.collectAsState()
     val updateFailed by MeshUpdates.error.collectAsState()
@@ -532,6 +533,7 @@ fun SettingsScreen(a: MainActivity, go: (Screen) -> Unit) {
     var downWifi by remember { mutableStateOf(a.store.downloadWifiOnly) }
     var upWifi by remember { mutableStateOf(a.store.uploadWifiOnly) }
     var autoGet by remember { mutableStateOf(a.store.autoGet) }
+    var autoUpdate by remember { mutableStateOf(a.store.autoUpdate) }
     var token by remember { mutableStateOf(a.store.token) }
     var code by remember { mutableStateOf("") }
     var said by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
@@ -603,6 +605,15 @@ fun SettingsScreen(a: MainActivity, go: (Screen) -> Unit) {
         Text("With their textures, when Home finds out they're meshed and there's a connection that may be used (not mobile data, for On Wi-Fi, " +
             "or while meshes are got only over Wi-Fi). Each is got once: one removed stays removed.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Update the meshes on this phone when they change on the server:")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (k in sh.boulderme.core.AutoGet.entries) {
+                val pick = { autoUpdate = k; a.store.autoUpdate = k }
+                if (k == autoUpdate) Button(onClick = pick) { Text(k.said.replaceFirstChar { it.uppercase() }) }
+                else OutlinedButton(onClick = pick) { Text(k.said.replaceFirstChar { it.uppercase() }) }
+            }
+        }
+        Text(sh.boulderme.core.AutoGet.UPDATE_SAID, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Section("Uploading")
         OutlinedTextField(credit, { credit = it.take(80); a.store.credit = credit }, label = { Text("Credit my photos to") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         Text("Photos you send are published under Creative Commons Attribution 4.0 (CC BY 4.0): the site and anyone else may use them, crediting this name.",

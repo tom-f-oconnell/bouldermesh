@@ -44,4 +44,13 @@ class ListingTest {
         )
         assertEquals(listOf("m1", "m6"), AutoGet.due(listOf("p1", null, "p2", "p3", "p4", "p5", "p6", "p7", "p8"), statuses, setOf("m4"), setOf("m5")))
     }
+
+    @Test
+    fun updatesOnlyChangedNotBeingCapturedGotOrTried() {
+        val have = listOf("same", "changed", "rebuilt", "gone", "unsent", "getting", "newer-getting", "tried", "tried-older", "unasked").associateWith { "k1" }
+        val fresh = mapOf("same" to MeshFresh("k1"), "changed" to MeshFresh("k2"), "rebuilt" to MeshFresh(newer = "r2"), "gone" to MeshFresh(gone = true),
+            "unsent" to MeshFresh("k2"), "getting" to MeshFresh("k2"), "newer-getting" to MeshFresh(newer = "n2"), "tried" to MeshFresh("k2"), "tried-older" to MeshFresh("k3"))
+        assertEquals(listOf("changed", "rebuilt", "tried-older"),
+            AutoGet.updates(have, fresh, listOf("unsent", null), setOf("getting", "n2"), setOf("tried k2", "tried-older k2")))
+    }
 }

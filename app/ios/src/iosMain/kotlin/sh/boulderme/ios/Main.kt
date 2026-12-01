@@ -24,7 +24,7 @@ class App {
     val uploader = Uploader(store, api)
     val statuses = Statuses(store, api)
     val meshUpdates = MeshUpdates(store, api)
-    val autoGets = AutoGets(store, api, statuses)
+    val autoGets = AutoGets(store, api, statuses, meshUpdates)
 
     init { Net.onWifi }     // starts watching the network, so that it's known before it's asked
 }

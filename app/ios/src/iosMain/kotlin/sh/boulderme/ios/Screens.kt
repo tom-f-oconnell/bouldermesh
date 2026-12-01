@@ -84,7 +84,10 @@ class Home(private val app: App) : Form("boulderme.sh") {
         // each time Home comes up: whether what was sent is meshed yet, and those that are got, as Settings allows
         app.statuses.refresh { rebuild(); app.autoGets.start { rebuild() } }
         BetaSync.send(app) { rebuild() }        // beta marked with no signal, sent
-        app.meshUpdates.refresh { rebuild() }   // and whether the meshes kept here changed on the server
+        app.meshUpdates.refresh {       // and whether the meshes kept here changed on the server: those that did are got again, as Settings allows
+            rebuild()
+            app.meshUpdates.auto({ app.autoGets.progress.keys.toSet() }, { screen.view.window != null }) { rebuild() }
+        }
     }
 
     init {      // top right: Calibrate, and Settings as the site's gear, as tall as the buttons beside it
@@ -413,6 +416,11 @@ class Settings(private val app: App) : Form("Settings") {
         }.toTypedArray())
         text("With their textures, when Home finds out they're meshed and there's a connection that may be used (not mobile data, for On Wi-Fi, " +
             "or while meshes are got only over Wi-Fi). Each is got once: one removed stays removed.", UIColor.secondaryLabelColor, small = true)
+        text("Update the meshes on this phone when they change on the server:")
+        row(*sh.boulderme.core.AutoGet.entries.map { k ->
+            makeButton(k.said.replaceFirstChar { it.uppercase() }, if (k == app.store.autoUpdate) Look.FILLED else Look.TINTED) { app.store.autoUpdate = k; rebuild() }
+        }.toTypedArray())
+        text(sh.boulderme.core.AutoGet.UPDATE_SAID, UIColor.secondaryLabelColor, small = true)
         section("Uploading")
         button(if (app.store.anonFirst) "Holds others marked privately: asked for from the start" else "Holds others marked privately: asked about at the end", Look.PLAIN) {
             app.store.anonFirst = !app.store.anonFirst; rebuild()
