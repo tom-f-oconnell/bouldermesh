@@ -16,3 +16,9 @@
   [a] at its question: no new work is taken, and it restarts once what's in progress has finished. The large
   WAIT_MINUTES matches [a] at a terminal, which waits as long as it takes; without it, a run with no terminal restarts
   anyway after 90 min.
+- Whenever there are pictures, side-by-side comparisons, clips or reports for the user to look at, put them on the admin
+  page's Dev tab with `python3 deploy/show.py "Title" --note "what to look for" --row "label" a.png="Before"
+  b.png="After"` and say its title, rather than giving paths in a scratch folder (the user mostly works over SSH, and asked
+  for this Dec 1). It sends over SSH at once, with no deploy. The note says what each column is and which commit, in the
+  user's local time. Only what's for them to look at, not every screenshot taken; never secrets or others' private data.
+  Delete nothing there: the user does.

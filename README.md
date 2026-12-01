@@ -1108,6 +1108,11 @@ free to copy aren't served (most harvested photos are copyrighted: [license_cons
 and *Mesh textures: all*. `SITE_SOURCES` and `SITE_TEXTURES` in `.env` change those starting points; choices made on its
 admin page last across `deploy/ship.sh`, which keeps the machine's own settings when it replaces the rest of its database.
 
+**The Dev tab** of the admin page lists what coding agents put up to look at (comparisons, clips, reports), each with a
+page of its own, until its Delete. They send it over SSH from any checkout, needing no deploy:
+`python3 deploy/show.py "Title" --note "What to look for" --row "From the front" a.png="Before" b.png="After"`.
+It goes in `debug/dev/` on the server (`bouldermesh` in `~/.ssh/config`, or `BM_SERVER`); only the admin page serves it.
+
 **What else the public setup does.** The container has no capabilities, can't gain privileges, and runs as uid 1000
 (`BM_USER` in `.env` changes it; `./data` must be writable by that user). Pages come with a Content-Security-Policy that
 allows only the site's own scripts, by their hashes, and the two CDNs; images and map tiles from anywhere; and no framing.
@@ -1719,6 +1724,7 @@ Security, then WAF, then *Rate limiting rules* (or *Security rules*, then a rate
     backend/betagoes.py            each video's goes at its climb, and the climb's start and finish from all of them
     backend/scale.py               how big a mesh is, from the people in its photos and Mountain Project's height
     backend/admin.py               the admin page's server; frontend/admin.html is the page
+    backend/devshow.py             the admin page's Dev tab; deploy/show.py puts things on it
     backend/settings.py            the admin page's settings, and credentials kept encrypted
     backend/volunteers.py          volunteers fetching YouTube videos: their tokens, the queue, and their port
     backend/splat.py               splats of the scene around a mesh, for the viewer's Scene background (off: SPLATS=1)
@@ -1814,7 +1820,7 @@ accepted. `GET /api/status` says which (`editing`: open, token or none, and `edi
                                                         a bit for each face of the viewer's copy (lod), gzipped, in base64
     POST /api/meshes/{id}/cleanup/undo                  the cleanup as it was before its last change (20 are kept)
     GET  /api/meshes/{id}/sources                       each photo in the mesh: source, URL, page, credit, licence
-    On the admin page's port: GET /api/admin/state · POST /api/admin/settings · POST /api/admin/secrets
+    On the admin page's port: GET /api/admin/state · GET /api/admin/dev · GET /dev/{id}[/{file}] · POST /api/admin/settings · POST /api/admin/secrets
     POST /api/admin/actions/{test,end-nodes,retexture,machine-add,machine-revoke,volunteer-add,volunteer-revoke,
          volunteer-approve,volunteer-deny,machine-approve,machine-deny,notify-topics,notify-test,...}
     On VOLUNTEER_PORT and WORKER_PORT, with the token a script made: POST /volunteer/api/register · POST /worker/api/register {name, version, client}
@@ -1930,6 +1936,7 @@ gets every optional check; the tests also pass without them.
     python3 tests/test_sitehealth.py  # offline: the daily summary of how the site went for visitors, from made-up reports
     python3 tests/test_restart.py     # offline: what visitors can see as it starts, what waits, requests finished as it stops
     python3 tests/test_mesh_list.py   # offline: the kept list of meshes: fresh, older while made again, a change waited for
+    python3 tests/test_devshow.py     # offline: the admin page's Dev tab, and what's put up on it
     python3 tests/test_admin.py       # offline: the admin page's settings, credentials and photo permissions
     python3 tests/test_capture.py     # offline: plans and guides for the phone apps, readings in photos, size and place from them, captures merged
     python3 tests/test_gyms.py        # offline: which gym a capture is of; made-up walls' panels and holds; holds found again, turned, from below

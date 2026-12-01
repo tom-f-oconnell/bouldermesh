@@ -58,6 +58,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 PROCESS_BEGAN = time.time()     # before the imports below, which take a while
 sys.path.insert(0, str(Path(__file__).parent))
 import admin as admin_mod  # noqa: E402
+import devshow  # noqa: E402
 import areamatch  # noqa: E402
 import accounts as accounts_mod  # noqa: E402
 import beta as beta_mod  # noqa: E402
@@ -18218,6 +18219,12 @@ def _has(mod: str) -> bool:
 ADMIN_PORT = int(os.environ.get("ADMIN_PORT", "36184"))
 
 
+def admin_dev_delete(body: dict) -> dict:
+    """Delete something agents put up on the admin page's Dev tab."""
+    devshow.delete(DEBUG / "dev", str(body.get("id") or ""))
+    return {"result": "deleted"}
+
+
 def admin_link() -> dict:
     """Where an editor's browser may find the admin page, and how to reach it over SSH from elsewhere, for the main page's
     Admin button: addresses and a command, nothing secret.
@@ -20146,7 +20153,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
                                        "machine-approve": admin_machine_approve, "machine-deny": admin_machine_deny,
                                        "machine-diagnostics": admin_machine_diagnostics,
                                        "notify-topics": admin_notify_topics, "changes": admin_changes, "change-revert": admin_change_revert, "notify-test": admin_notify_test, "edit-pair": admin_edit_pair,
-                                       "measure": admin_measure}),
+                                       "measure": admin_measure, "dev-delete": admin_dev_delete}, DEBUG / "dev"),
                     os.environ.get("ADMIN_HOST", "0.0.0.0" if in_docker else "127.0.0.1"), ADMIN_PORT)
     if VOLUNTEER_PORT:
         volunteers_mod.serve(VOLUNTEERS, os.environ.get("VOLUNTEER_HOST", "0.0.0.0" if in_docker else "127.0.0.1"), VOLUNTEER_PORT,

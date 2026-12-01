@@ -21,6 +21,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable
 
+import devshow
+
 PAGE = Path(__file__).resolve().parents[1] / "frontend" / "admin.html"
 ICON = PAGE.with_name("favicon-admin.svg")     # the page's own, as this server serves nothing else of frontend/
 # Leaflet from cdnjs and OpenStreetMap's tiles, for the map of where the site's pages were opened from
@@ -44,8 +46,9 @@ class Context:
     """What the admin page can see and do, given by the server."""
 
     def __init__(self, settings, state: Callable[[], dict], apply: Callable[[], None],
-                 actions: dict[str, Callable[[dict], dict]]):
+                 actions: dict[str, Callable[[dict], dict]], dev: Path | None = None):
         self.settings, self.state, self.apply, self.actions = settings, state, apply, actions
+        self.dev = dev      # what agents put up, for the Dev tab (devshow.py)
 
 
 def handler_for(ctx: Context, password: str | None):
@@ -55,13 +58,14 @@ def handler_for(ctx: Context, password: str | None):
         def log_message(self, fmt, *args):
             pass
 
-        def _send(self, code: int, body: bytes, kind: str) -> None:
+        def _send(self, code: int, body: bytes, kind: str, csp: str = CSP) -> None:
             self.send_response(code)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Frame-Options", "DENY")
-            self.send_header("Content-Security-Policy", CSP)
+            self.send_header("Content-Security-Policy", csp)
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             self.wfile.write(body)
 
@@ -101,6 +105,17 @@ def handler_for(ctx: Context, password: str | None):
                 return self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
             if self.path == "/api/admin/state":
                 return self.json(ctx.state())
+            if ctx.dev and self.path == "/api/admin/dev":
+                return self.json(devshow.listing(ctx.dev))
+            parts = self.path.split("?")[0].split("/")[1:]
+            if ctx.dev and parts[0] == "dev" and len(parts) == 2:
+                rec = devshow.load(ctx.dev, parts[1])
+                if rec:
+                    return self._send(200, devshow.page(rec).encode(), "text/html; charset=utf-8", devshow.PAGE_CSP)
+            if ctx.dev and parts[0] == "dev" and len(parts) == 3:
+                found = devshow.find(ctx.dev, parts[1], parts[2])
+                if found:
+                    return self._send(200, found[0].read_bytes(), found[1], devshow.FILE_CSP)
             self.json({"error": "not found"}, 404)
 
         def do_POST(self):

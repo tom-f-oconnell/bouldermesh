@@ -81,6 +81,7 @@
   #views-map .leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.85) contrast(.9)}
   #views-map .leaflet-tooltip{background:var(--panel);color:var(--fg);border:1px solid var(--line)}
   #views-span button[aria-pressed=true]{border-color:var(--acc);color:var(--acc)}
+  .dev{display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-bottom:1px solid var(--line)} .dev>div{flex:1;min-width:0} .dev img,.dev .noimg{width:96px;height:64px;object-fit:cover;flex:none}
   .days{display:flex;align-items:flex-end;gap:2px;height:60px;margin-top:10px} .days div{flex:1;background:var(--acc);min-height:1px;border-radius:2px 2px 0 0} .days[hidden]{display:none}
   #views-lists>div{min-width:0} #views-lists .name{overflow-wrap:anywhere} @media (max-width:560px){#views-lists{grid-template-columns:1fr}}
   @media (max-width:480px){#tabs{padding:8px 8px 0;gap:0} #tabs button{padding:7px 8px}}
@@ -88,7 +89,7 @@
 </head>
 <body>
 <header><h1>boulderme.sh admin</h1><span class="note" id="where"></span></header>
-<nav id="tabs" role="tablist"><button type="button" role="tab" id="tabbtn-status" data-tab="status">Status<span class="badge" hidden></span></button><button type="button" role="tab" id="tabbtn-meshing" data-tab="meshing">Meshing<span class="badge" hidden></span></button><button type="button" role="tab" id="tabbtn-machines" data-tab="machines">Machines<span class="badge" hidden></span></button><button type="button" role="tab" id="tabbtn-site" data-tab="site">Site<span class="badge" hidden></span></button><button type="button" role="tab" id="tabbtn-people" data-tab="people">People<span class="badge" hidden></span></button></nav>
+<nav id="tabs" role="tablist"><button type="button" role="tab" id="tabbtn-status" data-tab="status">Status<span class="badge" hidden></span></button><button type="button" role="tab" id="tabbtn-meshing" data-tab="meshing">Meshing<span class="badge" hidden></span></button><button type="button" role="tab" id="tabbtn-machines" data-tab="machines">Machines<span class="badge" hidden></span></button><button type="button" role="tab" id="tabbtn-site" data-tab="site">Site<span class="badge" hidden></span></button><button type="button" role="tab" id="tabbtn-people" data-tab="people">People<span class="badge" hidden></span></button><button type="button" role="tab" id="tabbtn-dev" data-tab="dev">Dev<span class="badge" hidden></span></button></nav>
 <main>
   <div id="backupbanner" hidden></div>
   <div id="lostblocks" hidden></div>
@@ -526,6 +527,13 @@
     <div class="note" id="pair-note"></div>
     <div class="row"><button class="sec" id="pair-show">Show a QR for a phone</button></div>
     <div id="pair-body"></div>
+  </section>
+  </div>
+  <div class="pane" id="tab-dev" role="tabpanel" aria-labelledby="tabbtn-dev">
+  <section>
+    <h2>To look at</h2>
+    <div class="note">Comparisons and pictures agents put up with <code>deploy/show.py</code>, newest first. Each opens in a tab of its own; those not opened yet in this browser are tagged new.</div>
+    <div id="dev-list"></div>
   </section>
   </div>
 </main>
@@ -1151,8 +1159,39 @@ function showTab(name){
   if (location.hash.slice(1) !== name) history.replaceState(null, '', '#' + name);
   if (name === 'site') setTimeout(() => loadViews(false), 0);
   if (name === 'status') setTimeout(loadBackground, 0);
+  if (name === 'dev') setTimeout(loadDev, 0);
   if (name === 'site' && newestFb != null) { try { localStorage.setItem('admin.fbSeen', newestFb); } catch (e) {} renderBadges(state); }
 }
+// ---- the Dev tab: what agents put up to look at; which have been opened is kept in this browser
+let devList = [];
+const devSeen = () => { try { return new Set(JSON.parse(localStorage.getItem('admin.devSeen') || '[]')); } catch { return new Set(); } };
+async function loadDev(){
+  try { devList = await call('/api/admin/dev'); } catch (e) { $('#dev-list').textContent = e.message; return; }
+  renderDev();
+}
+function devBadge(){
+  const seen = devSeen(), fresh = devList.filter(d => !seen.has(d.id)).length, b = $('#tabbtn-dev .badge');
+  b.hidden = !fresh; b.textContent = fresh || ''; b.parentElement.title = b.title = fresh ? `${fresh} not opened yet` : '';
+}
+function renderDev(){
+  const seen = devSeen();
+  devBadge();
+  $('#dev-list').innerHTML = devList.length ? devList.map(d => `<div class="dev" data-id="${esc(d.id)}">`
+    + (d.thumb ? `<img loading="lazy" alt="" src="/dev/${esc(d.id)}/${encodeURIComponent(d.thumb)}">` : '<span class="noimg"></span>')
+    + `<div><a href="/dev/${esc(d.id)}" target="_blank">${esc(d.title)}</a>${seen.has(d.id) ? '' : ' <span class="tag">new</span>'}`
+    + `<div class="note">${esc(new Date(d.at * 1000).toLocaleString())} · ${d.files} file${d.files === 1 ? '' : 's'}, ${(d.bytes / 1e6).toFixed(1)} MB${d.by ? ' · ' + esc(d.by) : ''}</div>`
+    + (d.note ? `<div class="note">${esc(d.note.split('\n')[0])}</div>` : '') + '</div><button class="danger">Delete</button></div>').join('') : '<div class="note">Nothing yet.</div>';
+}
+for (const ev of ['click', 'auxclick']) $('#dev-list').addEventListener(ev, async e => {
+  const d = devList.find(x => x.id === e.target.closest('.dev')?.dataset.id);
+  if (d && e.target.closest('a')) {
+    try { localStorage.setItem('admin.devSeen', JSON.stringify([...devSeen(), d.id].filter(i => devList.some(x => x.id === i)))); } catch {}
+    setTimeout(renderDev, 0);
+  } else if (d && ev === 'click' && e.target.closest('button') && confirm(`Delete "${d.title}" and its pictures?`)) {
+    try { await call('/api/admin/actions/dev-delete', { id: d.id }); loadDev(); } catch (x) { msg(x.message, 8000); }
+  }
+});
+setTimeout(loadDev, 0); setInterval(() => { if (!document.hidden) loadDev(); }, 60000);
 document.querySelectorAll('#tabs [data-tab]').forEach(b => b.onclick = () => showTab(b.dataset.tab));
 window.addEventListener('hashchange', () => showTab(location.hash.slice(1)));
 showTab(location.hash.slice(1));
@@ -1203,6 +1242,7 @@ function renderBadges(s){
     mark(b, waits.filter(w => w.tab === tab).map(w => ({ ...w, why: under(w) })));
     b.parentElement.title = b.title;     // over the tab's name too
   }
+  devBadge();
 }
 
 function refresh(polled = false){
