@@ -14190,7 +14190,7 @@ OWNER_ONLY = (("DELETE", r"/api/meshes/[0-9a-f]+"), ("DELETE", r"/api/climbs/[0-
               ("POST", r"/api/meshes/[0-9a-f]+/(beta|scale)"), ("POST", r"/api/meshes/(beta-all|beta-stop|scale-all)"),
               # a project's job retried, stopped or meshed next; every one a restart interrupted retried
               ("POST", r"/api/gyms/[0-9a-f]{8}/seen"),
-              ("POST", r"/api/projects/[0-9a-f]+/(retry|stop|next)"), ("POST", r"/api/projects/retry-interrupted"),
+              ("POST", r"/api/projects/[0-9a-f]+/(retry|stop|next|take-out)"), ("POST", r"/api/projects/retry-interrupted"),
               # which climbs a mesh is of, and which of a capture's meshes its climbs show first
               ("POST", r"/api/meshes/[0-9a-f]+/(links|prefer)"), ("DELETE", r"/api/meshes/[0-9a-f]+/links/[0-9a-f]+"))
 OWNER = {"id": None, "name": None, "role": "owner", "areas": ["*"], "accepted": True, "quota_mb": None, "created": None}
@@ -14470,7 +14470,8 @@ def submit_addition(pid: str) -> dict:
     videos = PROJECTS / pid / "videos"
     if not added_photos(pid) and not (videos.is_dir() and any(videos.iterdir())):
         raise ValueError("add a photo or a video first")
-    state = {k: v for k, v in json.loads(proj["adding"]).items() if k in ("climb", "names", "harvest", "merged")}    # sent again: what's new joins
+    was = json.loads(proj["adding"])
+    state = {k: v for k, v in was.items() if k in (("climb",) if was.get("taken_out") else ("climb", "names", "harvest", "merged"))}    # sent again: what's new joins; after being taken out, all of it
     if not proj.get("user_id") or proj.get("approved") == 1:
         q("UPDATE projects SET status=?, adding=?, progress=NULL WHERE id=?", ADDING, json.dumps(state), pid, write=True)
         additions_soon()
@@ -14493,7 +14494,7 @@ def climb_additions() -> None:
         for proj in q("SELECT * FROM projects WHERE adding IS NOT NULL AND status IN (?,?) AND deleted_at IS NULL ORDER BY created", ADDING, ADDED):
             try:
                 state = json.loads(proj["adding"])
-                if state.get("done") or state.get("gave_up"):
+                if state.get("done") or state.get("gave_up") or state.get("taken_out"):
                     continue
                 was = json.dumps(state, sort_keys=True)
                 status = add_to_climb(proj, state)
@@ -14636,13 +14637,97 @@ def addition_mesh(climb: dict, state: dict) -> tuple[str, int] | None:
     return None
 
 
+def given_meshes(names: set[str], since: float, climb: dict, harvest: str) -> list[dict]:
+    """A climb's meshes (its own, its boulder's, those it's linked to), current or not, made since `since` and given
+    any of these photos (inputs.json): newest first, each {id, created, replaced_by, source}."""
+    out = []
+    for m in q("SELECT id, created, replaced_by, source FROM meshes WHERE created>? AND (source=? OR boulder=? OR id IN "
+               "(SELECT mesh_id FROM mesh_links WHERE climb_id=?)) ORDER BY created DESC", since, f"project:{harvest}",
+               boulder_of(climb["area_path"]) or "-", climb["id"]):
+        if names & set(((meshinputs.load(MESHES / m["id"]) or {}).get("photos") or {}).get("files") or {}):
+            out.append(m)
+    return out
+
+
+def take_out(pid: str, by: dict | None = None) -> dict:
+    """Take the photos a project added to a climb out of it again, in one go: unlinked from the climb's harvest (and
+    from the project of any mesh given them), so nothing made later has them; then each current mesh given them gives
+    way to the version before it (make_current(): that version's own beta, size, splat and scenery come back with it,
+    as they're kept with each version), where that version is the one they were first added to. Where there's no such
+    version to go back to (meshes were made again since, for other reasons too, or the one before is gone), the climb is
+    meshed again without them instead. The project itself stays, as its account's, marked taken out.
+
+    Returns:
+        {"reverted": [mesh ids current again], "remeshing": whether the climb was asked to be meshed again, "photos": how many were taken out}
+
+    Raises:
+        ValueError: it never joined a climb, or was taken out already, or the climb is being worked on now.
+    """
+    with _additions_lock:
+        proj = q("SELECT * FROM projects WHERE id=?", pid, one=True)
+        state = json.loads(proj["adding"]) if proj and proj.get("adding") else None
+        if not state or not state.get("merged"):
+            raise ValueError("its photos never joined a climb: decline or delete it instead")
+        if state.get("taken_out"):
+            raise ValueError("its photos were taken out already")
+        climb, hp, names = climb_row(state["climb"]), state["harvest"], set(state.get("names") or [])
+        if q("SELECT 1 FROM projects WHERE id=? AND status IN ('queued','running','harvesting')", hp, one=True):
+            raise ValueError("its climb is being worked on now: try again once that's through")
+        given = given_meshes(names, state["merged"], climb, hp) if climb else []
+        # out of the climb's own photos, and of whatever was meshed with them (a boulder's pool keeps links of its own)
+        holders = {hp} | {m["source"].split(":", 1)[1] for m in given if (m["source"] or "").startswith("project:")}
+        gone = 0
+        for holder in holders:
+            for n in names:
+                for f in (PROJECTS / holder / "photos" / n, PROJECTS / holder / "masks" / f"{n}.png", PROJECTS / holder / "rejected" / n):
+                    if f.is_file():
+                        f.unlink()
+                        gone += f.parent.name == "photos" and holder == hp
+            src = _read_json(PROJECTS / holder / "sources.json")
+            if src and any(f.get("file") in names for f in src.get("files") or []):
+                (PROJECTS / holder / "sources.json").write_text(json.dumps({**src, "files": [f for f in src["files"] if f.get("file") not in names]}))
+        reverted, remesh = [], False
+        for head in [m for m in given if not m["replaced_by"]]:
+            chain = [m for m in given if m["id"] == head["id"] or m["replaced_by"] == head["id"]]
+            before = q("SELECT id FROM meshes WHERE replaced_by=? AND created<? ORDER BY created DESC LIMIT 1", head["id"], state["merged"], one=True)
+            if len(chain) == 1 and before and (MESHES / before["id"]).is_dir():
+                make_current(before["id"])
+                reverted.append(before["id"])
+            else:
+                remesh = True
+        if remesh and climb:
+            boulder = boulder_of(climb["area_path"])
+            listed = q("SELECT 1 FROM campaign_items WHERE climb_id=? LIMIT 1", climb["id"], one=True)
+            if not boulder or (not listed and leaf_kind(boulder) == "group"):
+                q("UPDATE projects SET status='queued', progress=NULL WHERE id=?", hp, write=True)
+                queue_job({"type": "reconstruct", "pid": hp, "internet": True})
+            else:
+                said, code = reprocess_whole(climb["id"], "rebuild")
+                if code != 202:
+                    append_log(hp, f"-- not meshed again after photos were taken out ({said.get('error')}): mesh it again from its card")
+        state.update(taken_out=time.time(), reverted=reverted, remeshing=remesh)
+        state.pop("wait", None)
+        q("UPDATE projects SET adding=?, status='new' WHERE id=?", json.dumps(state), pid, write=True)
+        who = (by or {}).get("name") or "the owner"
+        said = (f"{plural(gone, 'photo')} taken out of {climb['name'] if climb else 'its climb'} by {who}: "
+                + (f"mesh {', '.join(reverted)} current again" if reverted else "")
+                + (("; " if reverted else "") + "the climb meshed again without them" if remesh else "")
+                + ("no mesh had been made from them" if not reverted and not remesh else ""))
+        append_log(pid, said)
+        append_log(hp, "-- " + said)
+        record_change(by, "approval", reverted[0] if reverted else None, pid, f"took the photos of {proj.get('name') or pid} out of {climb['name'] if climb else 'their climb'}")
+        return {"reverted": reverted, "remeshing": remesh, "photos": gone}
+
+
 def addition_view(proj: dict) -> dict:
     """How photos added to a climb stand, for their card: {climb: its name, state: in words, mesh, placed, of}."""
     state = json.loads(proj["adding"]) if isinstance(proj["adding"], str) else proj["adding"]
     climb = q("SELECT name FROM climbs WHERE id=?", state.get("climb"), one=True)
     name = (climb or {}).get("name") or "a climb that's gone"
     n = len(state.get("names") or [])
-    if state.get("done"):
+    if state.get("taken_out"):
+        said = f"taken out of {name}: " + ("its mesh is being made again without them" if state.get("remeshing") else "its mesh is as it was before them")
+    elif state.get("done"):
         said = f"in {name}'s mesh: {state.get('placed', 0)} of {n} placed"
     elif state.get("gave_up"):
         said = state.get("wait") or f"added to {name}, but no mesh was made from them"
@@ -14656,8 +14741,10 @@ def addition_view(proj: dict) -> dict:
         said = f"being added to {name}" + (f": {state['wait']}" if state.get("wait") else "")
     else:
         said = f"for {name}: not sent yet"
-    return {"climb": name, "state": said, "mesh": state.get("mesh"), "placed": state.get("placed"), "of": n,
-            "going": proj["status"] in (ADDING, HELD) or bool(state.get("queued_at") and not state.get("done") and not state.get("gave_up"))}
+    out = bool(state.get("taken_out"))
+    return {"climb": name, "state": said, "mesh": None if out else state.get("mesh"), "placed": state.get("placed"), "of": n,
+            "in": bool(state.get("merged")) and not out,      # in the climb's photos now: the owner may take them out (take_out())
+            "going": not out and (proj["status"] in (ADDING, HELD) or bool(state.get("queued_at") and not state.get("done") and not state.get("gave_up")))}
 
 
 def approve_project(pid: str, by: dict, ok: bool = True) -> dict:
@@ -18171,6 +18258,12 @@ class Handler(BaseHTTPRequestHandler):
                 queue_job({"type": "reconstruct", "pid": pid, "internet": proj["kind"] in ("harvest", "boulder")})
                 return self.send_json({"queued": True, "position": jobs.qsize()}, 202)
 
+            m = re.fullmatch(r"/api/projects/([0-9a-f]+)/take-out", p)
+            if m:   # the owner's: its photos out of the climb they were added to, and the climb as it was before them (take_out())
+                try:
+                    return self.send_json(take_out(m[1], self.who() or OWNER))
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 409)
             m = re.fullmatch(r"/api/projects/([0-9a-f]+)/retry", p)
             if m:
                 return self.send_json(*retry_project(m[1]))

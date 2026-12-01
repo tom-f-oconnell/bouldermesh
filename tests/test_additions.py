@@ -122,6 +122,26 @@ with tempfile.TemporaryDirectory() as tmp:
         assert [r["id"] for r in mine(BO)] == [bp] and [r["id"] for r in mine()] == [pid], "each account's own"
         print("an uploader's, without approval OK")
 
+        # --- taken out again, in one go. Bo's, the last in: the mesh before it is current again at once, with nothing made
+        current = lambda: [m["id"] for m in req(B, "GET", "/api/meshes?current=1", headers=AUTH)[2] if m["source"] == f"project:{hp}" and not m["replaced_by"]]  # noqa: E731
+        with_bo, with_later = mine(BO)[0]["adding"]["mesh"], mine()[0]["adding"]["mesh"]
+        assert current() == [with_bo] and mine(BO)[0]["adding"]["in"]
+        assert req(B, "POST", f"/api/projects/{bp}/take-out", headers=BO)[0] in (401, 403), "the owner's alone"
+        st, _, out = req(B, "POST", f"/api/projects/{bp}/take-out", headers=AUTH)
+        assert st == 200 and out == {"reverted": [with_later], "remeshing": False, "photos": 1}, out
+        assert current() == [with_later] and f"up{bp[:8]}_bo.jpg" not in ups() and len(ups()) == 4, (current(), ups())
+        files = [f["file"] for f in json.loads((hdir / "sources.json").read_text())["files"]]
+        assert not any(bp[:8] in f for f in files) and sum(pid[:8] in f for f in files) == 4, files
+        row = mine(BO)[0]
+        assert row["status"] == "new" and "as it was before them" in row["adding"]["state"] and not row["adding"]["in"] and not row["adding"]["mesh"], row
+        assert req(B, "POST", f"/api/projects/{bp}/take-out", headers=AUTH)[0] == 409, "once"
+        # Ana's, which two meshes were made from: no one version to go back to, so the climb is meshed again without them
+        st, _, out = req(B, "POST", f"/api/projects/{pid}/take-out", headers=AUTH)
+        assert st == 200 and out["reverted"] == [] and out["remeshing"] and out["photos"] == 4, out
+        assert ups() == []
+        soon(lambda: current() and current()[0] not in (with_bo, with_later, done["adding"]["mesh"], *first), "meshed again without them")
+        print("taken out: back to the version before, or meshed again without OK")
+
         # --- declined: nothing joins
         dp = req(B, "POST", "/api/projects", {"name": "Not these", "climb_id": cid, "into_climb": True}, ANA)[2]["id"]
         assert req(B, "POST", f"/api/projects/{dp}/photos", headers=ANA, files=[("photos", "no.jpg", views[13])])[0] == 200

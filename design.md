@@ -2906,7 +2906,12 @@ by themselves:
 - **The owner is told twice**: when the photos join, and when a mesh given them exists (found by its `inputs.json`),
   with how many it placed. After a week with none, once more, and it's no longer watched.
 - `MESH_RULES` isn't raised: only a climb that gets photos changes, and it's remade then.
-- Not done: taking a declined or deleted upload's photos back out of a climb they already joined.
+- **Taking them out again is one action** (`take_out()`, *Take out of its climb* on the upload's card, the owner's):
+  the photos are unlinked from the climb's harvest and from the project of any mesh given them, so nothing made later
+  has them; and each current mesh given them gives way to the version before (`make_current()`). A version's beta,
+  size, splat and scenery are kept in its own folder, so they come back with it, and nothing is computed. Only where
+  there's no one version to go back to (the climb was meshed again since, for other reasons too) is it meshed again
+  without them instead. Beta marked by hand on the version with them stays on that version, now an older one.
 - A tab with tabs of its own shows a `.subtabs` row; each pane is still `pane-<name>`, and `goTab()` takes either name.
 
 ## Accounts (`backend/accounts.py`)
