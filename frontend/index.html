@@ -385,7 +385,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #vbetadbg .away{padding:10px;border:1px dashed var(--line);border-radius:4px;line-height:1.4}
   @media (max-width:860px){ #vbetadbg{left:8px;right:8px;top:8px;width:auto;max-height:60%} }
   #pieces{display:none;max-height:100%;overflow:auto;box-sizing:border-box;background:var(--overlay);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:12px;z-index:2}
-  #pieces .row{margin-top:6px;gap:6px;flex-wrap:wrap}
+  #pieces .foldrow{margin-top:8px} #pieces .row{margin-top:6px;gap:6px;flex-wrap:wrap}
   #pieces .tools{margin-left:0} #pieces .tools button{padding:4px 8px} #pieces label{display:inline-flex;gap:4px;align-items:center}
   #stroke{position:absolute;pointer-events:none;z-index:1;overflow:visible}
   #stroke polyline,#stroke polygon{fill:none;stroke:var(--acc);stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round}
@@ -404,7 +404,9 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #pieces .list{max-height:260px;overflow:auto;margin-top:6px;display:grid;grid-template-columns:1fr auto;gap:3px 8px;align-items:center}
   #orient{display:none;position:absolute;left:12px;bottom:12px;max-width:430px;background:var(--overlay);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:12px;line-height:1.45;z-index:2}
   @media (min-width:861px){
-    #orient,#viewnote{top:60px;bottom:auto;left:12px;right:auto;max-width:430px;max-height:40%;overflow:auto} #viewnote{z-index:3}
+    /* a passing note above the box, so that its heading can be reached */
+    #vnotes{position:absolute;top:60px;left:12px;max-width:430px;max-height:60%;display:flex;flex-direction:column;align-items:flex-start;gap:6px;z-index:2;pointer-events:none}
+    #vnotes>*{position:static;max-width:100%;min-height:0;box-sizing:border-box;overflow:auto;pointer-events:auto} #vnotes>#viewnote{flex:none}
   }
   /* a climb never meshed on its own, opened on the mesh made for another on its boulder: said over the view, always */
   #vvia{position:absolute;left:50%;transform:translateX(-50%);top:12px;z-index:3;max-width:min(560px,calc(100% - 24px));background:var(--warn-bg);
@@ -453,7 +455,11 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #ratebtn[aria-expanded=true]{background:var(--line)} #ratebtn .fold{font-size:10px;margin-left:5px;opacity:.8}
   .bpanel .head a,.bpanel .brow a{color:inherit;text-decoration:underline dotted;text-underline-offset:2px}
   #orient b{font-weight:600} #orient .key{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
-  #orient div+div{margin-top:5px} #orient button{margin-left:6px}
+  #orient div+div{margin-top:5px} #orient button:not(.vfold){margin-left:6px}
+  /* a box's heading over the view, which folds away what's under it */
+  @media (max-width:860px){ .vfold{padding:4px 0!important} }
+  .vfold{display:flex;align-items:baseline;gap:8px;width:100%;margin:0;padding:0;border:0;background:none;color:var(--mute);font:inherit;text-align:left;cursor:pointer}
+  .vfold span{font-size:10px;margin-left:auto} #orient .vfold+*{margin-top:4px} #orient.folded>:not(.vfold){display:none}
   .notice{font-size:12px;color:var(--mute);border-left:3px solid var(--line);padding:4px 8px}
   .bar{height:6px;background:var(--line);border-radius:3px;overflow:hidden}
   .bar i{display:block;height:100%;background:var(--acc);transition:width .4s}
@@ -539,7 +545,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     #hud{display:none!important}
     #orient,#viewnote{top:56px;bottom:auto;left:8px;right:8px;max-width:none;max-height:35%;overflow:auto} #viewnote{z-index:3}
     #vtop{display:flex;flex-direction:column;align-items:stretch;gap:6px;position:absolute;top:6px;left:8px;right:8px;max-height:calc(100% - 60px);z-index:3;pointer-events:none}
-    #vtop>*{pointer-events:auto} #vtopr{position:static;max-width:none;min-height:44px;pointer-events:none}
+    #vnotes{display:contents} #vtop>*,#vnotes>*{pointer-events:auto} #vtopr{position:static;max-width:none;min-height:44px;pointer-events:none}
     #pieces{max-width:100%;max-height:35vh} #vtop #orient,#vtop #viewnote{position:static;flex:none}
     #viewer{--vbeta-h:30px} #vbl{left:8px;max-width:calc(100% - 28px - var(--vcorner-w,0px))} #vbeta,#vlines{font-size:14px;padding:0 12px} #vbadd{font-size:16px}
     #vbetavids,#vlinedraw{left:8px;bottom:calc(var(--vbl-h,30px) + 26px)} #vbetavids{max-height:30%;font-size:13px}
@@ -561,7 +567,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   html.app header,html.app aside,html.app .viewbar,html.app #vtitle,html.app #vclimb,html.app #vextra,html.app #nearby,
   html.app #map,html.app #areamap,html.app #prefs .notapp,html.app.notex #prefs .wire{display:none!important}
   #appbar{display:none} html.app #appbar{position:absolute;top:8px;right:8px;z-index:4;display:flex;gap:6px;align-items:center}
-  html.app #orient,html.app #viewnote{top:54px} html.app #vtopr{top:54px} html.app #vtop{top:50px} html.app #vtopr{min-height:0}
+  html.app #orient,html.app #viewnote,html.app #vnotes{top:54px} html.app #vtopr{top:54px} html.app #vtop{top:50px} html.app #vtopr{min-height:0}
   /* its buttons all one height, a finger's: Rate and Beta with their words, the icons' scaled up as they are drawn
      elsewhere (a little wider than high), and share at the left of settings */
   html.app #ratebtn,html.app #vbeta,html.app #vbadd,html.app #vlines{font-size:14px;height:34px;padding:0 12px;box-sizing:border-box} html.app #viewer{--vbeta-h:34px}
@@ -885,8 +891,10 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
           <button class="sm sec" id="vclimb" hidden title="The climb this mesh is of, with its photos and details">Open climb</button>
           <div id="pieces"></div>
         </div>
-        <div id="viewnote"></div>
-        <div id="orient"></div>
+        <div id="vnotes">
+          <div id="viewnote"></div>
+          <div id="orient"></div>
+        </div>
       </div>
       <div id="nearby" hidden></div>
       <div id="vvia" hidden></div>
@@ -2265,14 +2273,19 @@ function applyPieces(){
   refreshLines();     // its climbs' lines are laid on what shows
 }
 function pieceLabel(p){ return `${p.faces.toLocaleString()} faces · ${p.size.map(x => x < 10 ? x.toFixed(1) : x.toFixed(0)).join(' × ')}${p.id === 0 ? ' · main' : ''}`; }
+const foldHead = (label, open) => `<button class="vfold" aria-expanded="${open}" title="Click to ${open ? 'fold this away' : 'show more'}">${label}<span aria-hidden="true">${open ? '▾' : '▸'}</span></button>`;
+let piecesOpen = null;      // the mesh whose stray pieces are listed: folded away on each mesh until asked for, its buttons always there
 function renderPieces(){
   const el = $('#pieces');
   $('#viewer').classList.toggle('cutting', !!pieces?.editing && !pieces.deleted);
   if (!pieces || (!pieces.deleted && pieces.record.pieces.length < 2)) { el.style.display = 'none'; return; }
   el.style.display = 'block';
   syncTool();
+  const open = piecesOpen === pieces.id, head = foldHead('Stray pieces', open);
+  const bindFold = () => { el.querySelector('.vfold').onclick = () => { piecesOpen = open ? null : pieces.id; renderPieces(); }; };
   if (pieces.deleted) {
-    el.innerHTML = `${pieces.never ? 'Showing the whole mesh.' : 'Cleanup removed: showing the whole mesh.'}<div class="row"><button class="sm sec redo">${pieces.never ? 'Hide stray pieces' : 'Clean up again'}</button>${pieces.undo ? '<button class="sm sec undo" title="Bring back the cleanup as it was">Undo</button>' : ''}</div>`;
+    el.innerHTML = `${head}${!open ? '' : pieces.never ? 'Showing the whole mesh.' : 'Cleanup removed: showing the whole mesh.'}<div class="row"><button class="sm sec redo">${pieces.never ? 'Hide stray pieces' : 'Clean up again'}</button>${pieces.undo ? '<button class="sm sec undo" title="Bring back the cleanup as it was">Undo</button>' : ''}</div>`;
+    bindFold();
     el.querySelector('.redo').onclick = redoCleanup;
     el.querySelector('.undo')?.addEventListener('click', undoCleanup);
     return;
@@ -2280,7 +2293,8 @@ function renderPieces(){
   const r = pieces.record, hide = new Set(r.removed), hiddenFaces = r.pieces.filter(p => hide.has(p.id)).reduce((t, p) => t + p.faces, 0);
   const pct = 100 * hiddenFaces / r.faces, what = r.removed.length ? `${r.removed.length} stray piece${r.removed.length === 1 ? '' : 's'} hidden, ${pct < 0.1 ? 'under 0.1' : pct.toFixed(1)}% of faces.` : 'No pieces hidden.';
   if (!pieces.editing) {
-    el.innerHTML = `${what}<div class="row"><button class="sm sec edit">Edit</button><button class="sm sec del" title="Show the whole mesh again. Its files were never changed.">Remove cleanup</button></div>`;
+    el.innerHTML = `${head}${open ? what : ''}<div class="row"><button class="sm sec edit">Edit</button><button class="sm sec del" title="Show the whole mesh again. Its files were never changed.">Remove cleanup</button></div>`;
+    bindFold();
     el.querySelector('.edit').onclick = () => {     // the view stays as it is: See everything frames it all
       if (pieces.slim) return viewMesh(pieces.id);     // opened as a visitor: again, with what editing needs (slimPieces())
       pieces.editing = true; applyPieces(); renderPieces();
@@ -2290,11 +2304,12 @@ function renderPieces(){
   }
   const tools = Object.entries(TOOLS).map(([k, t]) => `<button data-tool="${k}" class="${editTool === k ? 'on' : ''}" title="${esc(t.help)}">${t.label}</button>`).join('');
   const needsAll = editTool !== 'move' && simplifiedCopy(pieces.lod);
-  el.innerHTML = `${pieces.busy ? '<b>Working on it…</b>' : esc(TOOLS[editTool].help)}<br>${what}
+  el.innerHTML = `${pieces.busy ? '<b>Working on it…</b>' : esc(TOOLS[editTool].help)}
     <div class="row"><span class="seg tools">${tools}</span>${editTool === 'hide' ? `<label title="Also hide the faces behind the nearest surface, inside the line"><input type="checkbox" class="behind" ${hideBehind ? 'checked' : ''}> and what's behind</label>` : ''}</div>
     ${needsAll ? '<div class="row"><small>This needs every face, and only a simplified copy is loaded.</small><button class="sm sec all">Load all faces</button></div>' : ''}
     <div class="row"><button class="sm done">Done</button><button class="sm sec undo" ${r.undo && !pieces.busy ? '' : 'disabled'} title="Take back the last change">Undo</button><button class="sm sec fit">See everything</button><button class="sm sec redo">Back to automatic</button></div>
-    <div class="list">${r.pieces.slice(0, 200).map(p => `<span>${hide.has(p.id) ? '<s>' : ''}${pieceLabel(p)}${hide.has(p.id) ? '</s>' : ''}</span><button class="sm sec" data-piece="${p.id}">${hide.has(p.id) ? 'Show' : 'Hide'}</button>`).join('')}</div>`;
+    <div class="foldrow">${head}</div>${!open ? '' : `${what}<div class="list">${r.pieces.slice(0, 200).map(p => `<span>${hide.has(p.id) ? '<s>' : ''}${pieceLabel(p)}${hide.has(p.id) ? '</s>' : ''}</span><button class="sm sec" data-piece="${p.id}">${hide.has(p.id) ? 'Show' : 'Hide'}</button>`).join('')}</div>`}`;
+  bindFold();
   el.querySelector('.done').onclick = () => { pieces.editing = false; applyPieces(); renderPieces(); refreshMeshes(); };
   el.querySelector('.undo').onclick = undoCleanup;
   el.querySelector('.fit').onclick = fitEverything;
@@ -2636,6 +2651,13 @@ function iphoneLine(o){
   if (!kept) return 'none.';
   return `unusable: ${plural(kept, 'photo has', 'photos have')} it, ${p.status === 'no_cameras' ? 'but where photos were placed wasn\'t kept' : 'but none was placed'}.`;
 }
+let orientFolded = false;      // the box of notes about the mesh: folded to its heading until ⓘ is pressed again, or it is
+function foldOrient(el){
+  el.classList.toggle('folded', orientFolded);
+  el.querySelector('.vfold')?.remove();
+  el.insertAdjacentHTML('afterbegin', foldHead('Info', !orientFolded));
+  el.querySelector('.vfold').onclick = () => { orientFolded = !orientFolded; foldOrient(el); };
+}
 function renderOrientation(m){
   const el = $('#orient');
   if (downArrows) { scene.remove(downArrows); downArrows = null; }
@@ -2644,12 +2666,13 @@ function renderOrientation(m){
   if (!m || !current) { el.style.display = 'none'; return; }
   const o = m.orientation;
   el.style.display = 'block';
-  if (!o) { el.innerHTML = esc(m.source === 'upload' ? 'Down: unknown (uploads aren\'t levelled).' : 'Down: unknown.') + sizeHtml(m) + madeHtml(m); bindSize(el, m); return; }
+  if (!o) { el.innerHTML = '<div>' + esc(m.source === 'upload' ? 'Down: unknown (uploads aren\'t levelled).' : 'Down: unknown.') + '</div>' + sizeHtml(m) + madeHtml(m); foldOrient(el); bindSize(el, m); return; }
   const p = o.iphone, hasBoth = !!p.down, used = o.method === 'iphone', agree = o.estimate.photos_agree_deg;
   const key = c => hasBoth ? `<span class="key" style="background:#${c.toString(16).padStart(6, '0')}"></span>` : '';
   el.innerHTML = `<div>${key(COLOR_ESTIMATE)}<b>Framing down estimate:</b> ${used ? `not used, ${p.off_estimate_deg}° from phone gravity` : 'used'}${agree != null ? `; photos' bottom edges a median ${agree}° off` : ''}.</div>
     <div>${key(COLOR_PHONE)}<b>Phone gravity:</b> ${iphoneLine(o)}${p.status === 'no_cameras' && p.kept_with_readings ? '<button class="sm sec rebuild" title="Builds a new mesh and keeps this one. The reading only counts if the new run places that photo, and the new mesh can come out worse.">Rebuild to try it</button>' : ''}</div>` + sizeHtml(m);
   el.insertAdjacentHTML('beforeend', madeHtml(m));
+  foldOrient(el);
   bindSize(el, m);
   el.querySelector('.rebuild')?.addEventListener('click', async ev => {
     ev.target.disabled = true;
@@ -2742,6 +2765,8 @@ $('#vclimb').onclick = () => { const id = (lineState?.mid === shownMesh && lineS
 $('#vinfo').onclick = () => {
   quiet = !quiet;
   if (quiet) { viewNote(''); setRateOpen(false); }
+  orientFolded = false; if ($('#orient .vfold')) foldOrient($('#orient'));
+  if (!quiet && piecesOpen) { piecesOpen = null; renderPieces(); }
   showQuiet();
 };
 // A person of average height beside the rock, for scale, where its size was found: with the notes, or always (bm_person)

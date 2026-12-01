@@ -776,7 +776,8 @@ on a mesh means no photo shows that side, including the backs of surfaces.
 The settings, under ⚙ at the right of the view's bar, hold the mesh as *Surface* or *Wireframe*, what's behind it,
 how much detail to load, walls in the way, the person for scale, and colours. ⓘ beside it shows the notes over the view
 (texture problems, stray-piece cleanup, how it was levelled and sized, and on a computer how to move round it), which are
-hidden to start with; a dot on it means a note came while they were. With them, a mesh whose size is clear has a person
+hidden each time the page opens; a dot on it means a note came while they were. Its *Info* box and *Stray pieces* fold
+away by their headings; *Stray pieces* starts folded, with its buttons still there. With them, a mesh whose size is clear has a person
 of average height (1.75 m) beside it, for scale, or in front of the start of its beta and facing it, where it has some;
 *Always*, in the settings, keeps them there with the notes hidden. The bar names what's in view, with the areas it was
 made for in brackets.
