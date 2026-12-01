@@ -103,26 +103,45 @@ object KeptLibraries {
 }
 
 /**
- * The wall just round a spot, as the points the phone tracks have it: the unit normal of the plane nearest those
- * within `reach` of the spot, facing `towards` (where the phone is). Null with too few points, or points that aren't
- * flat enough to say (a corner, clutter): a gym's wall is flat panels, and a hold's sides are told by it.
+ * The wall just round a spot, as the points the phone tracks have it: the unit normal of the plane most of those
+ * within `reach` of the spot are near, facing `towards` (where the phone is). Null with too few points, or with no one
+ * wall to speak of there (a corner, clutter): a gym's wall is flat panels, and a hold's sides are told by it.
+ *
+ * On the first real capture of a hold (a Pixel 6, Nov 2026) the points within reach were spread 10 cm either side of the
+ * wall (each is kept as first seen, some from across the room), half of them on holds; this was 8 or 9 degrees from the
+ * wall its mesh then gave.
  */
 fun wallNormal(points: Collection<Vec3>, at: Vec3, towards: Vec3, reach: Double = 0.45, least: Int = 14): Vec3? {
     val near = points.filter { it.distance(at) <= reach }
     if (near.size < least) return null
-    var mid = Vec3.ZERO
-    for (p in near) mid += p
-    mid = mid / near.size.toDouble()
-    // their spread, and its two widest directions (each by multiplying a direction through it until it settles): the
-    // plane's normal is square to both
+    val wall = planeOf(near) ?: return null
+    if (wall.on < maxOf(6.0, ON_LEAST * near.size) || wall.across < 1e-4 || sqrt(wall.across) < 2 * wall.thick) return null
+    // a corner isn't a wall: the points off it making about as good a plane of their own, at an angle to it
+    val other = planeOf(near.filter { abs((it - wall.mid) dot wall.n) > BAND_M })
+    if (other != null && other.on >= OTHER_SHARE * wall.on && angleDeg(other.n, wall.n).let { it > CORNER_DEG && it < 180 - CORNER_DEG }) return null
+    return if ((towards - at) dot wall.n >= 0) wall.n else -wall.n
+}
+
+/** A plane among points: its normal, a point on it, how many of the points are within BAND_M of it, how far those stray from it (RMS), and their spread across it the narrower way. */
+private class Plane(val n: Vec3, val mid: Vec3, val on: Int, val thick: Double, val across: Double)
+
+/** The plane through the middle of points that they stray least from, by their spread's two widest directions; null if they don't say. */
+private fun fitted(on: List<Vec3>): Plane? {
+    if (on.size < 6) return null
+    var m = Vec3.ZERO
+    for (p in on) m += p
+    m = m / on.size.toDouble()
     val c = DoubleArray(9)
-    for (p in near) {
-        val d = doubleArrayOf(p.x - mid.x, p.y - mid.y, p.z - mid.z)
-        for (i in 0..2) for (j in 0..2) c[3 * i + j] += d[i] * d[j] / near.size
+    for (p in on) {
+        val d = doubleArrayOf(p.x - m.x, p.y - m.y, p.z - m.z)
+        for (i in 0..2) for (j in 0..2) c[3 * i + j] += d[i] * d[j] / on.size
     }
     fun through(v: Vec3) = Vec3(c[0] * v.x + c[1] * v.y + c[2] * v.z, c[3] * v.x + c[4] * v.y + c[5] * v.z, c[6] * v.x + c[7] * v.y + c[8] * v.z)
+    // each widest direction by multiplying a direction through the spread until it settles; the second from another
+    // start, as points spread evenly both ways across a plane (made-up ones are) leave the first as its own start
+    // flattened onto it, and the same start with that taken off is nothing
     fun widest(square: Vec3?): Pair<Vec3, Double> {
-        var v = Vec3(0.61, 0.53, 0.59)
+        var v = if (square == null) Vec3(0.61, 0.53, 0.59) else Vec3(0.37, -0.71, 0.6)
         var size = 0.0
         repeat(40) {
             if (square != null) v -= square * (v dot square)
@@ -133,12 +152,51 @@ fun wallNormal(points: Collection<Vec3>, at: Vec3, towards: Vec3, reach: Double 
         }
         return v to size
     }
-    val first = widest(null).first
-    val (second, across) = widest(first)
-    val n = (first cross second).unit()
-    val thick = sqrt(maxOf(0.0, n dot through(n)))      // how far the points stray from the plane, RMS
-    if (n.norm < 0.5 || across < 1e-4 || thick > FLAT_M || sqrt(across) < 2 * thick) return null
-    return if ((towards - at) dot n >= 0) n else -n
+    val along = widest(null).first
+    val (second, across) = widest(along)
+    val n = (along cross second).unit()
+    if (n.norm < 0.5) return null
+    return Plane(n, m, on.size, sqrt(maxOf(0.0, n dot through(n))), across)
 }
 
-private const val FLAT_M = 0.035        // tracked points are a centimetre or two off, and holds stand out from the wall: flatter than this is a wall
+/** A plane fitted again to the points within each of `bands` of it in turn, and how many are within the last of where it ends. */
+private fun closedIn(pts: List<Vec3>, from: Vec3, normal: Vec3, bands: List<Double>): Plane? {
+    var mid = from; var n = normal
+    var fit: Plane? = null
+    for (b in bands) {
+        fit = fitted(pts.filter { abs((it - mid) dot n) <= b }) ?: return null
+        mid = fit.mid; n = fit.n
+    }
+    val f = fit ?: return null
+    return Plane(f.n, f.mid, pts.count { abs((it - f.mid) dot f.n) <= bands.last() }, f.thick, f.across)
+}
+
+/**
+ * The plane most of the points are within BAND_M of. From the plane through them all, closed in on those nearest it:
+ * on a wall with holds, that's the wall. At a corner it's neither wall but a plane between them, so planes through
+ * three of the points at a time are tried too, and the one with most points near it is taken instead where it has
+ * clearly more (BETTER) once fitted to them. Null with too few points for one.
+ */
+private fun planeOf(pts: List<Vec3>): Plane? {
+    val whole = fitted(pts) ?: return null
+    var best = closedIn(pts, whole.mid, whole.n, listOf(2 * BAND_M, BAND_M))
+    var seed = 0x2545F491L      // the same tries every time, so that the same points give the same wall
+    fun pick(): Vec3 { seed = seed * 6364136223846793005L + 1442695040888963407L; return pts[((seed ushr 33) % pts.size).toInt()] }
+    var most = 0; var by: Pair<Vec3, Vec3>? = null
+    repeat(PLANE_TRIES) {
+        val a = pick(); val cross = (pick() - a) cross (pick() - a)
+        if (cross.norm < 1e-3) return@repeat        // three too near one line to say
+        val n = cross.unit()
+        val on = pts.count { abs((it - a) dot n) <= BAND_M }
+        if (on > most) { most = on; by = a to n }
+    }
+    by?.let { (a, n) -> closedIn(pts, a, n, listOf(BAND_M, BAND_M)) }?.let { tried -> if (best.let { it == null || tried.on >= BETTER * it.on }) best = tried }
+    return best
+}
+
+private const val BAND_M = 0.03         // a point within this of a plane is on it: tracked points on a wall are a centimetre or three off it
+private const val ON_LEAST = 0.2        // a wall has this share of the points near on it, whatever holds stand out from it,
+private const val OTHER_SHARE = 0.5     // and no other plane at more than CORNER_DEG to it with this share of as many: that's a corner
+private const val CORNER_DEG = 30.0
+private const val PLANE_TRIES = 160     // planes through three points tried for the one with most points on it,
+private const val BETTER = 1.25         // taken where it has this many times as many on it as the one closed in on from them all

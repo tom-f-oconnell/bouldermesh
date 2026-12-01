@@ -417,19 +417,44 @@ class MagCalibration {
 /**
  * One place from many GPS fixes taken standing still in the open: each weighed by how good it says it is, those far
  * from the rest left out.
+ *
+ * It's fed for as long as the app is open, so only the fixes from where the phone is now count: back from the newest,
+ * to when it was last somewhere else (GONE fixes in a row further from the middle of the newest few than HERE_M, or
+ * than twice what they say they're good to). Before it did that, the first real gym captures (Nov 2026) gave their
+ * place as 0.9 to 1.2 km from where their photos' own fixes put them, "good to a metre": the average of the whole way
+ * there from where the app had been opened.
  */
 class GpsAverager {
     private val fixes = ArrayList<GpsFix>()
 
-    fun add(f: GpsFix) { if (f.accM in 0.0..WORST_M) fixes.add(f) }
-    val count: Int get() = fixes.size
-    val seconds: Double get() = if (fixes.size < 2) 0.0 else fixes.last().t - fixes.first().t
+    fun add(f: GpsFix) {
+        if (f.accM !in 0.0..WORST_M) return
+        fixes.add(f)
+        if (fixes.size > KEEP_MOST) fixes.subList(0, fixes.size - KEEP_MOST).clear()
+    }
+    /** How many fixes it has from where the phone is now. */
+    val count: Int get() = here().size
+    val seconds: Double get() = here().let { if (it.size < 2) 0.0 else it.last().t - it.first().t }
+
+    /** The fixes since the phone was last somewhere else. */
+    private fun here(): List<GpsFix> {
+        if (fixes.isEmpty()) return fixes
+        val last = fixes.takeLast(HERE_LAST)
+        val lat = last.map { it.lat }.sorted()[last.size / 2]; val lng = last.map { it.lng }.sorted()[last.size / 2]
+        val reach = max(HERE_M, 2 * last.map { it.accM }.sorted()[last.size / 2])
+        var from = fixes.size - 1; var away = 0
+        for (i in fixes.indices.reversed()) {
+            if (metresApart(lat, lng, fixes[i].lat, fixes[i].lng) <= reach) { from = i; away = 0 } else if (++away >= GONE) break
+        }
+        return fixes.subList(from, fixes.size)
+    }
 
     data class Result(val lat: Double, val lng: Double, val alt: Double?, val accM: Double, val n: Int, val seconds: Double)
 
     fun result(): Result? {
         if (fixes.isEmpty()) return null
-        var keep: List<GpsFix> = fixes
+        val here = here()
+        var keep: List<GpsFix> = here
         var lat = 0.0; var lng = 0.0
         repeat(3) {
             val w = keep.sumOf { 1 / (it.accM * it.accM) }
@@ -445,11 +470,15 @@ class GpsAverager {
         // fixes a few seconds apart share most of what's wrong with them: every 10 s counts as one more
         val independent = max(1.0, 1 + (keep.last().t - keep.first().t) / 10.0)
         val typical = keep.map { it.accM }.sorted()[keep.size / 2]
-        return Result(lat, lng, if (alts.isEmpty()) null else alts.average(), typical / sqrt(independent), keep.size, seconds)
+        return Result(lat, lng, if (alts.isEmpty()) null else alts.average(), typical / sqrt(independent), keep.size, here.last().t - here.first().t)
     }
 
     companion object {
         const val WORST_M = 30.0
+        const val HERE_M = 15.0         // a fix within this of the middle of the newest HERE_LAST (or twice what they say they're good to) is of where the phone is;
+        const val HERE_LAST = 10
+        const val GONE = 5              // this many in a row that aren't, going back: the phone was somewhere else then
+        const val KEEP_MOST = 7200      // a fix a second for two hours
         fun metresApart(lat1: Double, lng1: Double, lat2: Double, lng2: Double): Double {
             val r = 6378137.0
             val dn = (lat2 - lat1) * kotlin.math.PI / 180 * r

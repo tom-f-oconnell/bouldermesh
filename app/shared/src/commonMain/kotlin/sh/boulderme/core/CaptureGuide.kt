@@ -17,7 +17,7 @@ object CaptureGuide {
         OUTDOOR_ADD("outdoor_add", "Adding to a mesh"),
         CLOSEUPS("closeups", "Hold closeups"),
         GYM_NEW("gym_new", "A gym capture"),
-        GYM_HOLDS("gym_holds", "Adding gym holds");
+        GYM_HOLDS("gym_holds2", "Adding gym holds");       // 2: how it goes changed (only tapped holds, sides by name), so it's shown again
 
         val adding: Boolean get() = this == OUTDOOR_ADD || this == CLOSEUPS
     }
@@ -76,17 +76,21 @@ object CaptureGuide {
 
     private val HOLDS_TAP = "1. Tap a hold" to
         "There's no turn on the spot: a hold's model is the same whichever way it's bolted on, so which way is down " +
-        "doesn't matter here. Point the phone at the holds and tap right on one. The holds may be on a wall, or laid " +
-        "out on a floor or a table, a hand's width apart at least."
+        "doesn't matter here. Point the phone at a hold and tap right on it, from where you see all of it: a step or " +
+        "two back is best. The holds may be on a wall, or laid out on a floor or a table, a hand's width apart at least.\n" +
+        "Only the holds you tap are photographed. Add a hold, then a tap, adds another: as many as you like in one capture."
 
-    private val HOLDS_PHOTOS = "2. Photograph each hold from every side" to
-        "Each hold found is ringed and asked for close up: straight on, then from its left, its right, above and below, " +
-        "as the words and arrows at the top say. That's what lets the server model all of it. A hold too high to reach " +
-        "is asked for only from below.\n" +
-        "With the phone's hold-finding model, every hold in the photos is found, whatever its colour; without it, tap " +
-        "each hold (Add a hold). Holds found by themselves are grey until you keep them (Check them). Not a hold, then " +
-        "a ring, leaves one out.\n" +
-        "New holds only: leaves the holds the gym's library already knows all round, and rings the rest in magenta. The " +
+    private val HOLDS_PHOTOS = "2. Photograph each hold from its sides" to
+        "Walk up to the hold. Photos take themselves on the way in and as you move round it: those are what join the " +
+        "close ones together when it's meshed, so there's no need to hurry past them.\n" +
+        "Within arm's length it's asked for from each side in turn: straight on, its left, its right, above and below " +
+        "(about 40 degrees round each way), whichever is nearest where the phone is. The line under the hint says " +
+        "which sides it has and which are still wanted, and the arrow which way to move the phone.\n" +
+        "Can't get it from… leaves out the side being asked for, where another hold or a wall is in the way. Skip this " +
+        "leaves the hold as it is. With several holds, the nearest unfinished one in the picture is the one asked for.\n" +
+        "Find others has the app find the other holds in the photos too, grey until you keep them (Check them). Close " +
+        "to a hold it can take its parts for several holds, so it's off unless you turn it on.\n" +
+        "New holds only leaves the holds the gym's library already knows all round, and rings the rest in magenta. The " +
         "phone only goes by colour and size, so it leans towards calling a hold new."
 
     private val HOLDS_FINISH = "3. Finish and upload" to

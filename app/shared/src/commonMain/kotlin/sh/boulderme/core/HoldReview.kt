@@ -28,8 +28,10 @@ object HoldReview {
         val out = record.marked.map { m ->
             val g = gymHolds[m.id]
             val colour = gym?.name?.let { "$it, " } ?: ""
+            val own = g?.lab?.takeIf { it.size == 3 }?.let { HoldColour.nameOf(it[0], it[1], it[2]) }      // where every colour counts, a hold's own
             val (found, how) = when {
                 g != null && g.picked == 1 -> false to "Tapped by you"
+                g != null && gym?.all == 1 -> true to "Found by ${if (gym.finder == Gym.FINDER_MODEL) "the hold-finding model" else "its colour"}${own?.let { " ($it)" } ?: ""}, in ${photos(g.photos)}"
                 g != null && gym?.finder == Gym.FINDER_MODEL ->
                     true to "Found by the hold-finding model, then its colour (${colour}as the hold you tapped), in ${photos(g.photos)}"
                 g != null -> true to "Found by its colour (${colour}as the hold you tapped), in ${photos(g.photos)}"
@@ -51,7 +53,7 @@ object HoldReview {
         if (all.isEmpty()) return null
         val found = all.count { it.found }; val tapped = all.size - found
         val parts = listOfNotNull(
-            if (found > 0) "$found found by the app" + (record.gym?.let { g -> if (g.finder == Gym.FINDER_MODEL) " (the hold-finding model, then their colour, ${g.name})" else " (by their colour, ${g.name}, as the hold you tapped)" } ?: "") else null,
+            if (found > 0) "$found found by the app" + (record.gym?.let { g -> if (g.all == 1) " (holds of any colour, kept by you)" else if (g.finder == Gym.FINDER_MODEL) " (the hold-finding model, then their colour, ${g.name})" else " (by their colour, ${g.name}, as the hold you tapped)" } ?: "") else null,
             if (tapped > 0) "$tapped tapped by you" else null)
         return "${plural(all.size, "hold")} to add to the mesh as a set of beta: " + parts.joinToString(", ")
     }

@@ -126,8 +126,10 @@ last before) and `k_src: "derived"` (its lens was worked out from the tracking c
 
 **The record** (`capture.json`, kept whole in the project):
 
-    v, id, app, device, started, ended     v is 9 (1: no plan, level or down_agree_deg; one `ar.s` whatever happened; 2: no detail, licence or credit; 4: no marked; 5: `level`, not `levels`;
-                                           8: no mode "holds", gym.all, gym.library, nor a gym hold's lab and lib)
+    v, id, app, device, started, ended     v is 10 (1: no plan, level or down_agree_deg; one `ar.s` whatever happened; 2: no detail, licence or credit; 4: no marked; 5: `level`, not `levels`;
+                                           8: no mode "holds", gym.all, gym.library, nor a gym hold's lab and lib;
+                                           9: no gym.others, nor what the capture got of each gym hold; and a capture of
+                                           holds sent every hold it found, kept or not)
     plan                  {key, made, guide}: the plan the capture went by, and its guide's sha1
     mesh, climbs          the mesh it adds to (none: a rock with no mesh), and the climbs it was kept to, if any
     mode                  "plan" (guided by a mesh), "orbit" (a rock or a gym climb with none) or "holds" (v 9: holds for a
@@ -136,7 +138,9 @@ last before) and `k_src: "derived"` (its lens was worked out from the tracking c
                           holds "Holds added to the gym's library")
     fit                   {scale, rot, shift, tilt_deg, taps, matched, rms_m}: the mesh-to-world fit used; tilt_deg is how
                           far off level the mesh turned out to be, and scale its metres a unit
-    place                 {lat, lng, alt, acc_m, n, seconds}: its GPS fixes averaged, the phone moving about the rock
+    place                 {lat, lng, alt, acc_m, n, seconds}: its GPS fixes averaged, the phone moving about the rock.
+                          Until v 10's apps this was every fix since the app was opened, wherever the phone had been
+                          since (0.9 to 1.2 km out on the first gym captures): the server goes by the photos' own fixes
     levels                [{s, down, tilt_deg, offset, offset_deg, spread_deg, sectors, samples, expected_deg, axis_tilt_deg,
                           gravity, force_mean, limit_deg}]: each turn on the spot that found down, in the world of its
                           spell of tracking s (as a photo's ar.s) and only there: which way is down there; how far the
@@ -175,7 +179,16 @@ last before) and `k_src: "derived"` (its lens was worked out from the tracking c
                           (mode "holds"; name is then "any", unless holds were tapped); library: {gym, holds, full,
                           new_only}, the gym's library as the phone had it (how many holds, how many known all round,
                           and 1 if only holds new to it were asked for); and each hold's lab (its colour, CIELAB) and
-                          lib (the library's hold the phone took it for, by colour and size: a guess the server doesn't use)
+                          lib (the library's hold the phone took it for, by colour and size: a guess the server doesn't use).
+                          v 10: others: 1 if, of holds of every colour, the others in the photos were found too (else
+                          only those tapped count, and only they are here). A capture of holds sends its tapped holds
+                          and those found that were kept on the phone, never the rest. And what the capture got of each
+                          hold photographed from its sides: sides (those it has a close view from: "front", "left",
+                          "right", "above", "below"), sides_of (those wanted), sides_out (those left out on the phone:
+                          Can't get it from…), views (photos that had it in view), front (which way the phone took it to
+                          face, a unit vector in the tracking's world, which its sides were told by), front_from ("wall":
+                          the tracked points round it; "view": its first close photo) and gsd_mm (its finest view). The
+                          server holds these against the mesh (gymholds.json's holds' `phone`)
     checked               [id] (v 8): holds of marked the app found by itself (a gym climb's, not tapped), each looked over
                           and kept by the uploader on the phone, while capturing or before sending. Those left out are gone from marked and
                           gym's holds; a capture with found holds not in checked isn't sent
@@ -206,12 +219,15 @@ the server fits them once the capture's mesh is made (backend/splat.py) and puts
 **How it went** (`capture-log.jsonl`, sent last, to `POST /api/projects/<id>/capture/log`; kept in the project as
 `capture-log.jsonl`): JSON lines, each {t: seconds since the capture's first frame, e: what, ...}, written as the
 capture runs (app/shared EventLog.kt), a line for each change and not each frame: `start`, `camera` (how the app set
-its camera up), `phase`, `tracking`, `says` and `hint` (when what's asked for changes), `frames` (every 5 s: fps, the
+its camera up), `phase`, `tracking`, `says` and `hint` (when what's asked for changes; with the `side` of a hold it asks for and how far off the hold is, from_m), `frames` (every 5 s: fps, the
 longest gap, untracked frames), `level` (each whole turn on the spot: whether taken, and everything its fit found, as
 the record's levels have it, with why one was rejected: "few", "singular" or "not_gravity"), `level_redo` (a direction
 of the turn cleared to face again, with the fit so far), `level_limit` (Looser or Stricter), `level_limit_refused` (Looser past the phone's own down), `level_skipped` (with the
 fit so far and the phone's own down's likely error), `down_note` (the tracking lost its place after a turn: how many
 photos the turn set right, and whether a turn again was offered), `turn_again`, `down_note_dismissed`,
+`hold` (v 10, a capture of holds: each hold being photographed, whenever it changes: where it's taken to be (p) and how big, front and front_from, the
+sides wanted and had, views, and for the photo that changed it photo_side, photo_from_m and photo_off_front_deg; a tapped hold
+put again by the tracked points shows as a line with a new p), `drop_side` (Can't get it from…), `gym_others` (Find others),
 `imu_clock` (how far the motion sensors' clock is from the camera's, found by matching the gyroscope to the tracking: the
 first few tries and each change), `tap_model`, `tap_rock`, `refine`, `fit_confirmed`, `spell` (with the turn's spell and its photos), `reopen` (a capture carried on: the lines after it are
 the later visit's, their t from its own first frame), `ring` (another ring
@@ -232,7 +248,9 @@ photos' GPS): the nearest within the server's radius, else one made there.
 ## On the server, once a capture is meshed
 
 A gym capture's mesh is looked over (backend/gyms.py): its wall's panels, the holds on them, and which hold of its
-gym's library each is, kept beside it as `gymholds.json` (`GET /api/meshes/<mesh>/gym`). The holds the library
+gym's library each is, kept beside it as `gymholds.json` (`GET /api/meshes/<mesh>/gym`). A hold the phone marked has
+`phone` there: how far the phone had it from its bump (off_m), how far from square to its wall the phone took it to
+face (front_off_deg), and the sides it counted, each also a line of the project's log. The holds the library
 doesn't know all round become a set of beta of the uploader's on the mesh, "New to the gym's library", which a plan's
 `sets` then lists like any other: a capture for that set (hold closeups) is what fills the library in.
 

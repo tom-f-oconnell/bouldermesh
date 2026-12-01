@@ -81,12 +81,23 @@ photos) and a piece of the photo it's clearest in, ringed, to keep or reject; *K
 Any still unchecked at the end are asked about on *Check its holds* before uploading, and Upload stays off until then.
 
 Holds for a gym's library: *Add gym holds…*, then tap a hold. There's no turn on the spot, no compass and no scenery:
-a hold's model is the same however it's bolted on, so only the hold matters. Each hold found is asked for close up
-from every side a phone can get to (straight on, its left, its right, above, below), which is what lets the server
-model all of it; the holds may be on a wall, or laid out on a floor or a table.
+a hold's model is the same however it's bolted on, so only the hold matters. The holds may be on a wall, or laid out
+on a floor or a table.
 
-- With the phone's hold-finding model, every hold in the photos is found, whatever its colour (grey rings until kept,
-  as a climb's are). Without it, each hold is tapped (*Add a hold*), and others of the colours tapped are found.
+- **Only the holds you tap are photographed.** *Add a hold*, then a tap, adds another: as many as you like in one
+  capture. Tap from where you see all of the hold, a step or two back. A hold tapped from further off is put again
+  where the tap's line meets the points the phone tracks, as you walk up to it.
+- **Photos take themselves on the way in and round it**, wherever the hold is seen from somewhere new. Those are what
+  join the close ones together when it's meshed.
+- **Within arm's length it's asked for from each side**: straight on, its left, its right, above and below, about
+  40° round each way, whichever still wanted is nearest where the phone is. The line under the hint lists the sides it
+  has and those still wanted. *Can't get it from…* leaves out the side being asked for (another hold or a wall in the
+  way); *Skip this* leaves the hold.
+- **Steady starts at relaxed** in these captures: a phone held at arm's length round a hold isn't as still as one
+  pointed at a rock.
+- *Find others* (off as it comes) has the app find the other holds in the photos too, of any colour with the phone's
+  hold-finding model, of the colours tapped without it: grey rings until kept (*Check them*). Close to a hold it takes
+  the hold's chalked and shaded parts for several holds, which is why it's off. Those not kept aren't sent.
 - The server puts the capture in the gym it was taken in (the nearest within a quarter of a mile, else a new one),
   and its holds in that gym's library, once it's meshed. The site's `/gyms` shows each gym's library.
 - *New holds only* (in either kind of gym capture, where the gym has a library): the holds the library already knows

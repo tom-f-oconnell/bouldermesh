@@ -361,6 +361,7 @@ class ArController(
     fun gymWider() = synchronized(lock) { flow.gymWider() }
     fun gymNarrower() = synchronized(lock) { flow.gymNarrower() }
     fun gymFinder(f: String) = synchronized(lock) { flow.gymFinder(f) }
+    fun gymOthers(on: Boolean) = synchronized(lock) { flow.gymOthers(on) }
     fun gymNewOnly(on: Boolean) { store.gymNewOnly = on; synchronized(lock) { flow.gymNewOnly(on) } }
     fun gymToCheck() = synchronized(lock) { flow.gymToCheck() }
     fun gymCheck(keep: Collection<String>?, reject: Collection<String>?) = synchronized(lock) { flow.gymCheck(keep, reject) }

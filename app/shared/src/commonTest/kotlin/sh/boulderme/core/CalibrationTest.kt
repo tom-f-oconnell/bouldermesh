@@ -169,6 +169,19 @@ class CalibrationTest {
         assertEquals(60, r.n)
         assertTrue(GpsAverager.metresApart(r.lat, r.lng, 34.01, -116.16) < 1.0 && r.accM < 2.0 && r.seconds >= 59.0, "$r")
         assertTrue(near(GpsAverager.metresApart(34.0, -116.0, 34.001, -116.0), 111.3, 0.3))
+        // the phone walked on, the app still open: 1.5 km in 20 minutes, then two minutes indoors, where fixes are poorer.
+        // Only the fixes from where it now is count (the first real gym captures gave the average of the way there)
+        val b = GpsAverager()
+        for (i in 0 until 300) b.add(GpsFix(34.16 + 1e-5 * ((i * 7) % 5 - 2), -118.135, 250.0, 4.0, i.toDouble()))
+        for (i in 0 until 1200) b.add(GpsFix(34.16 + 0.0015 * i / 1200, -118.135 - 0.016 * i / 1200, 250.0, 6.0, 300.0 + i))
+        for (i in 0 until 120) b.add(GpsFix(34.1615 + 1e-4 * ((i * 7) % 5 - 2) / 2, -118.151 + 1e-4 * ((i * 3) % 5 - 2) / 2, 255.0, 13.0, 1500.0 + i))
+        val there = b.result()!!
+        assertTrue(GpsAverager.metresApart(there.lat, there.lng, 34.1615, -118.151) < 15.0, "${GpsAverager.metresApart(there.lat, there.lng, 34.1615, -118.151)} m off: $there")
+        assertTrue(there.n in 100..170 && there.seconds < 170.0 && b.count in there.n..170, "$there of ${b.count}")
+        // one stray fix, or a few, isn't the phone having moved
+        for (i in 0 until 3) b.add(GpsFix(34.165, -118.151, 255.0, 13.0, 1620.0 + i))
+        for (i in 0 until 20) b.add(GpsFix(34.1615, -118.151, 255.0, 13.0, 1623.0 + i))
+        assertTrue(b.result()!!.let { it.n > 120 && GpsAverager.metresApart(it.lat, it.lng, 34.1615, -118.151) < 15.0 }, "${b.result()}")
     }
 
     @Test fun sensorsGraded() {

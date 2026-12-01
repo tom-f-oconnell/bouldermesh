@@ -690,7 +690,7 @@ fun CalibrateScreen(a: MainActivity, go: (Screen) -> Unit) {
         val place = a.sensors.place.result()
         Text(if (!a.has(Manifest.permission.ACCESS_FINE_LOCATION)) "Location isn't allowed for this app yet: starting a capture asks for it."
             else if (place == null) "No fix yet. Under open sky it takes up to a minute."
-            else "$fixes fixes so far, good to about %.1f m together. Nothing to do: a capture averages its fixes, and each photo carries its own.".format(place.accM))
+            else "$fixes fixes here so far, good to about %.1f m together. Nothing to do: a capture averages the fixes from where it's taken, and each photo carries its own.".format(place.accM))
 
         Section("Which way is down")
         Text("Nothing to do here: each capture starts by asking for one slow turn on the spot, which finds it to a fraction of a degree whatever this phone's sensors are off by.")

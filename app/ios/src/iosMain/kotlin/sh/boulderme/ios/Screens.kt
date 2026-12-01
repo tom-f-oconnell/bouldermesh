@@ -473,7 +473,7 @@ class Calibrate(private val app: App) : Form("Calibrate") {
         val place = app.sensors.place.result()
         text(if (app.sensors.locationRefused) "Location isn't allowed for this app: allow it in Settings for photos to say where they were taken, and for a compass from true north."
             else if (place == null) "No fix yet. Under open sky it takes up to a minute."
-            else "${app.sensors.place.count} fixes so far, good to about ${(place.accM * 10).toInt() / 10.0} m together. Nothing to do: a capture averages its fixes, and each photo carries its own.")
+            else "${place.n} fixes here so far, good to about ${(place.accM * 10).toInt() / 10.0} m together. Nothing to do: a capture averages the fixes from where it's taken, and each photo carries its own.")
 
         section("Which way is down")
         text("Nothing to do here: each capture starts by asking for one slow turn on the spot, which finds it to a fraction of a degree whatever this phone's sensors are off by.")

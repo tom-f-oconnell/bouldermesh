@@ -171,7 +171,7 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
     }
 
     /** Starts capturing a rock with no mesh: its middle, in the world. */
-    fun startOrbit(centre: Vec3) { orbit = Orbit(centre) }
+    fun startOrbit(centre: Vec3) { orbit = Orbit(centre, spotsOnly = gym?.all == true) }     // holds for a gym's library: only the holds, no walking round
 
     /**
      * Makes the orbit's spots the gym climb's holds as now found and kept (Gym.Hold.ok): new ones added, those no longer
@@ -189,14 +189,14 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
             if (!asked(h)) continue
             val s = orb.spot(h.id) ?: orb.addSpot(h.p, h.id, gym = true)
             s.p = h.p; s.rM = h.rM; s.needGsdM = g.bestGsdM(h.p, fx)
-            if (s.had.isEmpty()) h.normal?.let { s.front = it }      // once a side is had, which way it faces stays as those were told by
+            if (s.had.isEmpty()) h.normal?.let { s.front = it; s.frontFrom = "wall" }      // once a side is had, which way it faces stays as those were told by
             // a hold for the library (every hold of a capture to add holds; one new to it, where only those are wanted)
             // is wanted from every side a phone can get to: not from under the floor, nor from higher than it can be
             // held. One with no such side (out of reach) is asked for as any hold is: from below, as finely as can be
             val detail = (g.all || (g.newOnly && g.library != null)) && !g.high(h.p)
             s.sides = if (!detail) emptySet() else (Coverage.SIDE_FRONT..Coverage.SIDE_BELOW).filter { side ->
                 val y = s.sideSpot(side, Gym.STANDOFF_M).y
-                floor == null || s.front == null || (y >= floor + SIDE_LOW_M && y <= floor + Gym.REACH_M)
+                side !in s.dropped && (floor == null || s.front == null || (y >= floor + SIDE_LOW_M && y <= floor + Gym.REACH_M))
             }.toSet()
         }
     }
@@ -341,7 +341,9 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
             return FrameOut(hint, auto && steady && worth && !doomed && f.t - lastShotT >= MIN_GAP_S, progress, blur, still, if (close) cov.status(target!!) else "", steadyS, steady, !worth, smear)
         }
         if (orb != null) {
-            val smear = Quality.smear(f.gyroRadS, speed, f.exposureS, f.pose.lens.fx, f.pose.centre.distance(orb.centre)); val blur = smear.px
+            // how far off what's photographed is: the rock's middle; of a capture of holds, the nearest hold
+            val far = (if (orb.spotsOnly) orb.spots.minOfOrNull { f.pose.centre.distance(it.p) } else null) ?: f.pose.centre.distance(orb.centre)
+            val smear = Quality.smear(f.gyroRadS, speed, f.exposureS, f.pose.lens.fx, far); val blur = smear.px
             val steadyS = steadyFor(smear, f.t)
             val steady = steadyNow(smear, steadyS)
             val useful = orb.useful(f.pose)
@@ -351,6 +353,7 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
             current = raw.targetId?.takeIf { orb.spot(it) != null }
             val hint = shootHint(raw, useful, steady, doomed)
             return FrameOut(hint, auto && steady && useful && !doomed && f.t - lastShotT >= MIN_GAP_S, orb.progress(), blur, steadyS = steadyS, steady = steady,
+                status = current?.let { orb.spot(it) }?.let(::sidesSaid) ?: "",
                 redundant = !useful && hint.kind != Hint.Kind.DONE, smear = smear)
         }
         return FrameOut(Hint(Hint.Kind.NONE, "Tap the middle of the rock to start"), false, none, 0.0)
@@ -509,6 +512,25 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
         return if (last != null) ranked + last else ranked
     }
 
+    /**
+     * A side of the hold being asked for can't be had (`side`: Coverage.SIDE_*, as the hint asked: Hint.side): it's no
+     * longer wanted. Returns what was dropped, in words, or null if nothing was being asked for from a side.
+     */
+    fun dropSide(side: Int?): String? {
+        val id = current ?: return null
+        if (side == null || orbit?.dropSide(id, side) != true) return null
+        return Coverage.SIDE_WORDS[side]
+    }
+
+    /** How a hold wanted from its sides stands, in a line: the sides it has, and those still wanted. Empty for any other spot. */
+    fun sidesSaid(s: Orbit.Spot): String {
+        if (s.sides.isEmpty()) return ""
+        val got = s.sides.filter { it in s.had }.sorted().map { Coverage.SIDE_WORDS[it] }
+        val left = s.sides.filter { it !in s.had }.sorted().map { Coverage.SIDE_WORDS[it] }
+        return (if (got.isEmpty()) "No side of it yet" else "Have it from ${got.joinToString(", ")}") +
+            (if (left.isEmpty()) ": all that's asked for" else ". Still wanted: ${left.joinToString(", ")}") + " · ${s.views.size} photo${if (s.views.size == 1) "" else "s"} of it"
+    }
+
     /** Leaves the target being asked for (out of reach, or not wanted), and goes on to the next. */
     fun skipCurrent(why: String) { current?.let { if (orbit?.skipSpot(it) != true) coverage?.skip(it, why) }; current = null }
 
@@ -562,8 +584,12 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
             detail = set?.let { id -> cov?.let { c -> plan?.sets?.firstOrNull { it.id == id }.let { s -> RecordDetail(id, c.reached(), s?.of.orEmpty(), s?.left.orEmpty()) } } }, licence = licence, credit = credit,
             shots = shots.toList(), scenery = scenery.toList(),
             marked = marked.map { h -> RecordMarked(h.id, spellName(h.spell), h.world.toList(), h.mesh?.toList()) } +
-                (gym?.let { g -> g.holds.map { RecordMarked(it.id, spellName(g.spell), it.p.toList()) } } ?: emptyList()),
-            gym = gym?.record(),
+                (gym?.let { g -> g.sent.map { RecordMarked(it.id, spellName(g.spell), it.p.toList()) } } ?: emptyList()),
+            // each hold with what the capture got of it: the sides wanted and had, which way it was taken to face and by what
+            gym = gym?.record()?.let { g -> g.copy(holds = g.holds.map { h -> orbit?.spot(h.id)?.let { sp ->
+                h.copy(sides = sp.had.sorted().map { Coverage.SIDE_NAMES[it] }, sidesOf = sp.sides.sorted().map { Coverage.SIDE_NAMES[it] },
+                    sidesOut = sp.dropped.sorted().map { Coverage.SIDE_NAMES[it] }.takeIf { it.isNotEmpty() }, views = sp.views.size.takeIf { orbit?.spotsOnly == true } ?: sp.dirs.size,
+                    front = sp.front?.toList(), frontFrom = sp.frontFrom, gsdMm = sp.bestGsdM?.let { it * 1000 }) } ?: h }) },
             checked = (earlier?.checked.orEmpty() + (gym?.holds?.filter { it.ok && !it.picked }?.map { it.id } ?: emptyList())).distinct(),
         )
     }

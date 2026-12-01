@@ -872,7 +872,7 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
         if (capturing) {
             bar.progress = now.done.toFloat() / now.total
             counts.text = listOfNotNull(now.gym?.line(), now.gym?.libraryLine(),
-                "${now.done}/${now.total} ${if (now.guided) "parts" else "sides and spots"}", if (now.holds > 0 && now.guided) "${now.holdsDone}/${now.holds} holds" else null,
+                "${now.done}/${now.total} ${if (now.guided) "parts" else now.gym?.takeIf { now.holdsOnly }?.counted() ?: "sides and spots"}", if (now.holds > 0 && now.guided) "${now.holdsDone}/${now.holds} holds" else null,
                 "${now.kept} photos", if (now.rejected > 0) "${now.rejected} not kept" else null).joinToString(" · ")
         }
         // a direction to face again, or an agreement asked for that's no better than the phone's own, in the warning's colour
@@ -933,15 +933,19 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
                     val row = listOfNotNull(if (g.all || g.library >= 0) makeButton(g.newOnlyLabel()) { app.store.gymNewOnly = !g.newOnly; flow.gymNewOnly(!g.newOnly) } else null,
                         if (g.colourMatters) makeButton("Colour: narrower", enabled = g.tolerance > 0) { flow.gymNarrower() } else null,
                         if (g.colourMatters) makeButton("Colour: wider", enabled = g.tolerance < g.tolerances - 1) { flow.gymWider() } else null,
-                        if (g.finders.size > 1) makeButton("Found by: ${g.finder}") { flow.gymFinder(g.finders[(g.finders.indexOf(g.finder) + 1) % g.finders.size]) } else null)
+                        // holds for the library: only those tapped, unless the others in the photos are asked for too (to check)
+                        if (g.all) makeButton(g.othersLabel()) { flow.gymOthers(!g.others) } else null,
+                        if (g.finders.size > 1 && (!g.all || g.others)) makeButton("Found by: ${g.finder}") { flow.gymFinder(g.finders[(g.finders.indexOf(g.finder) + 1) % g.finders.size]) } else null)
                     if (row.isNotEmpty()) buttons.addArrangedSubview(makeRow(*row.toTypedArray()))
                 }
                 buttons.addArrangedSubview(if (now.guided) makeRow(makeButton("Skip this", enabled = now.canSkip) { flow.skip() }, makeButton("Doing: ${now.reach}") { flow.toggleWide() },
                         *(if (now.canCard || now.card) arrayOf(makeButton(if (now.card) "No card" else "Card photo") { flow.toggleCard() }) else emptyArray()))
-                    else makeRow(*listOfNotNull(if (now.gym?.all == true) null else makeButton(if (now.marking) "Tap the hold…" else "Mark a hold") { flow.toggleMarking() },      // holds for the library: Add a hold is that
+                    // holds for the library: Add a hold is Mark a hold; and there's nothing to walk round, only a side of a hold to leave out
+                    else if (now.holdsOnly) makeRow(makeButton(if (now.side.isEmpty()) "Can't get that side" else "Can't get it from ${now.side}", enabled = now.side.isNotEmpty()) { flow.blockSide() })
+                    else makeRow(*listOfNotNull(if (now.gym?.all == true) null else makeButton(if (now.marking) "Tap the hold…" else "Mark a hold") { flow.toggleMarking() },
                         makeButton("Can't reach that side") { flow.blockSide() }).toTypedArray()))
                 val ring = makeButton(if (now.ring > 1) "Another ring (on ${now.ring})" else "Another ring") { flow.newRing() }
-                buttons.addArrangedSubview(if (!now.guided) makeRow(ring)
+                if (!now.holdsOnly) buttons.addArrangedSubview(if (!now.guided) makeRow(ring)
                     else makeRow(*listOfNotNull(makeButton(if (now.marking) "Tap the hold…" else "Mark a hold") { flow.toggleMarking() }, ring,
                         if (now.ring > 0) makeButton("Can't reach that side") { flow.blockSide() } else null).toTypedArray()))
                 if (flow.sceneryOn) buttons.addArrangedSubview(makeRow(makeButton(if (now.scenery > 0) "Scenery (more)" else "Scenery") { flow.startScenery()?.let { flow.say(it) } }))

@@ -33,6 +33,7 @@ data class Hint(
     val kind: Kind, val text: String, val targetId: String? = null,
     val turnX: Double = 0.0, val turnY: Double = 0.0, val moveM: Double = 0.0,
     val u: Double? = null, val v: Double? = null,
+    val side: Int? = null,      // the side of a hold it asks for (Coverage.SIDE_*), where it asks for one
 ) {
     enum class Kind { NONE, TURN, CLOSER, BACK, FACE, ANGLE, EDGE, GO, SHOOT, DONE }
 }

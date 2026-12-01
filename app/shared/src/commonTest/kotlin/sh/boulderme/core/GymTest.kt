@@ -227,6 +227,8 @@ class GymTest {
     @Test fun withAModelEveryHoldCountsWhateverItsColour() {
         val gym = Gym().apply { all = true; useFinder(Gym.FINDER_MODEL) }
         for ((i, x) in listOf(-0.8, -0.3, 0.3, 0.8).withIndex()) { val pose = at(x); val pic = picture(pose); gym.addPhoto("p$i", pose, 1, Blobs.find(pic), modelBlobs(pic), cloud) }
+        assertTrue(gym.holds.isEmpty() && !gym.others, "as it comes, only holds tapped count")
+        gym.others = true
         assertEquals(holds.size, gym.holds.size, "all eight, with nothing tapped: ${gym.holds.map { it.p }}")
         for (hd in holds) {
             val found = assertNotNull(gym.holds.firstOrNull { it.p.distance(Vec3(hd.x, hd.y, 0.04)) < 0.05 }, "a hold at ${hd.x}, ${hd.y}")
@@ -238,14 +240,17 @@ class GymTest {
         assertTrue(gym.unchecked.size == holds.size && "hold-finding model" in gym.how(gym.holds[0]))
         assertEquals("the blue hold", gym.called(gym.holds.minByOrNull { it.p.distance(Vec3(0.3, 1.1, 0.04)) }))
         // the colour finder alone: only holds of the colours tapped, as it can't tell a hold from a painted panel
-        val byColour = Gym().apply { all = true }
+        val byColour = Gym().apply { all = true; others = true }
         val first = at(0.0)
         for (spot in listOf(Vec3(-0.6, 1.0, 0.04), Vec3(0.3, 1.1, 0.04))) { val tap = first.project(spot)!!; assertNotNull(byColour.pick(picture(first), first, tap.u, tap.v, spot, 1, add = false)) }
         for ((i, x) in listOf(-0.8, -0.3, 0.3, 0.8).withIndex()) { val pose = at(x); byColour.addPhoto("p$i", pose, 1, Blobs.find(picture(pose)), null, cloud) }
         assertEquals(holds.count { it.rgb == yellow || it.rgb == blue }, byColour.holds.size, "the yellow and the blue: each tap adds its colour")
         val r = assertNotNull(byColour.record())
         assertTrue(r.all == 1 && r.tapped.size == 2 && r.holds.all { it.lab?.size == 3 } && r.library == null, "$r")
-        assertTrue(assertNotNull(gym.record()).let { it.name == Gym.ANY && it.all == 1 && it.tapped.isEmpty() && it.holds.size == holds.size })
+        // those found are sent only once kept: a capture of holds has no check of them later
+        assertTrue(assertNotNull(gym.record()).let { it.name == Gym.ANY && it.all == 1 && it.others == 1 && it.tapped.isEmpty() && it.holds.isEmpty() })
+        gym.keep()
+        assertEquals(holds.size, gym.record()!!.holds.size)
     }
 
     @Test fun aSpotWantedFromEverySide() {
@@ -264,9 +269,10 @@ class GymTest {
         assertTrue(next.kind == Hint.Kind.ANGLE && "from its left" in next.text && "to the left" in next.text && next.turnX < -0.9, "$next")
         assertTrue("g1" !in o.add(from(Coverage.SIDE_FRONT)), "another from straight on adds nothing")
         assertEquals(Hint.Kind.SHOOT, o.hint(from(Coverage.SIDE_LEFT)).kind)
+        assertEquals(Coverage.SIDE_LEFT, next.side, "the side it asks for, for Can't get that side")
         for (side in listOf(Coverage.SIDE_LEFT, Coverage.SIDE_RIGHT, Coverage.SIDE_ABOVE)) { assertTrue("g1" in o.add(from(side))); assertTrue(!s.done()) }
         val last = o.hint(from(Coverage.SIDE_ABOVE))
-        assertTrue("from below" in last.text && last.turnY < -0.9, "$last")
+        assertTrue("from below" in last.text && "lower the phone" in last.text && last.turnY < -0.9, "$last")
         o.add(from(Coverage.SIDE_BELOW))
         assertTrue(s.done() && s.had.size == 5)
         // a side a phone can't get to isn't wanted; and with nothing saying which way the wall faces, it's as first seen close
@@ -302,10 +308,20 @@ class GymTest {
         }
         for (x in listOf(-0.8, -0.3, 0.3, 0.8)) take(at(x))
         val gym = flow.session.gym!!
-        assertEquals(holds.size, gym.holds.size, "every hold, of every colour")
         var ui = flow.frame(at(0.0), true, 0.0, 0.004, t + 0.1, 0).ui
-        assertTrue(ui.gym!!.let { it.all && it.holds == 1 && it.unchecked == holds.size - 1 && it.finder == Gym.FINDER_MODEL && it.library == -1 && it.libraryLine() == null }, "${ui.gym}")
-        assertTrue(ui.gym!!.let { it.addLabel() == "Add a hold" && it.dropLabel() == "Not a hold" && "from every side" in it.line() && "7 holds found to check" in it.uncheckedLine() && !it.colourMatters })
+        // as it comes: only the hold tapped, however many the model sees in the photos; and no stricter than relaxed
+        assertTrue(gym.holds.size == 1 && gym.holds[0].picked && gym.unchecked.isEmpty(), "${gym.holds.map { it.p }}")
+        assertTrue(ui.gym!!.let { it.all && !it.others && it.holds == 1 && it.unchecked == 0 && it.sides == 5 && "1 hold tapped: 0 of the 5 sides" in it.line() && it.othersLabel() == "Find others: off" }, "${ui.gym} ${ui.gym!!.line()}")
+        assertEquals(Steadiness.RELAXED, ui.steadiness)
+        assertTrue(flow.session.orbit!!.spotsOnly && ui.total == 5 && ui.done == 0, "its sides are all there is to do: ${ui.done}/${ui.total}")
+        assertEquals(1, flow.session.record(98.0).let { it.marked.size + (it.gym!!.holds.size - 1) }, "and only it is sent")
+        // Find others: every hold in the photos, of every colour, to check
+        flow.gymOthers(true)
+        assertEquals(holds.size, gym.holds.size, "every hold, of every colour")
+        ui = flow.frame(at(0.0), true, 0.0, 0.004, t + 0.15, 0).ui
+        assertTrue(ui.gym!!.let { it.all && it.others && it.holds == 1 && it.unchecked == holds.size - 1 && it.finder == Gym.FINDER_MODEL && it.library == -1 && it.libraryLine() == null }, "${ui.gym}")
+        assertTrue(ui.gym!!.let { it.addLabel() == "Add a hold" && it.dropLabel() == "Not a hold" && "7 holds found to check" in it.uncheckedLine() && !it.colourMatters })
+        assertEquals(1, flow.session.record(98.5).gym!!.holds.size, "those found and not kept aren't sent")
         flow.gymCheck(null, emptyList())
         val spots = flow.session.orbit!!.spots.filter { it.gym }
         assertEquals(holds.size, spots.size)
@@ -318,8 +334,16 @@ class GymTest {
         take(TestWorld.look(low.sideSpot(Coverage.SIDE_FRONT, 0.45), low.p, phone))
         ui = flow.frame(TestWorld.look(low.sideSpot(Coverage.SIDE_FRONT, 0.45), low.p, phone), true, 0.0, 0.004, t + 0.1, 0).ui
         assertTrue("from its left" in ui.text && "yellow hold" in ui.text, ui.text)
-        for (side in Coverage.SIDE_LEFT..Coverage.SIDE_BELOW) take(TestWorld.look(low.sideSpot(side, 0.45), low.p, phone))
+        assertTrue("Have it from straight on. Still wanted: its left, its right, above, below" in ui.target, ui.target)
+        // a side that can't be had is left out: the one being asked for
+        flow.blockSide()
+        ui = flow.frame(TestWorld.look(low.sideSpot(Coverage.SIDE_FRONT, 0.45), low.p, phone), true, 0.0, 0.004, t + 0.2, 0).ui
+        assertTrue("Left out" in ui.note && "its left" in ui.note && "its left" !in ui.target && "from its right" in ui.text, "${ui.note} / ${ui.target} / ${ui.text}")
+        assertEquals(setOf(Coverage.SIDE_FRONT, Coverage.SIDE_RIGHT, Coverage.SIDE_ABOVE, Coverage.SIDE_BELOW), flow.session.orbit!!.spot(low.id)!!.sides)
+        for (side in Coverage.SIDE_RIGHT..Coverage.SIDE_BELOW) take(TestWorld.look(low.sideSpot(side, 0.45), low.p, phone))
         assertTrue(flow.session.orbit!!.spot(low.id)!!.done(), "${flow.session.orbit!!.spot(low.id)!!.had}")
+        assertTrue("\"e\":\"drop_side\"" in flow.logText() && "\"side\":\"left\"" in flow.logText() && "\"e\":\"hold\"" in flow.logText() && "\"front_from\":\"wall\"" in flow.logText() &&
+            "\"photo_side\":\"below\"" in flow.logText(), "what each photo did for each hold is in the log")
         // the gym's library, as the phone got it: the yellow holds look known (its colour, about its size); the rest are new
         val lib = HoldLibrary(LibraryPack(gym = "0a1b2c3d", holds = listOf(LibraryHold("aa11bb22", rM = 0.065, hM = 0.04, full = true, labs = listOf(labOf(yellow))),
             LibraryHold("cc33dd44", rM = 0.065, hM = 0.04, full = false, labs = listOf(labOf(blue))))))
@@ -339,12 +363,94 @@ class GymTest {
         assertEquals(holds.size, flow.session.orbit!!.spots.count { it.gym })
         // sent as a capture of holds: no turn on the spot in it, each hold with its colour and what it was taken to be
         val record = flow.session.record(99.0)
-        assertTrue(record.mode == "holds" && record.v == 9 && record.levels.isEmpty() && record.shots.all { it.blob.downSrc != "turn" }, record.mode)
+        assertTrue(record.mode == "holds" && record.v == 10 && record.levels.isEmpty() && record.shots.all { it.blob.downSrc != "turn" }, record.mode)
         val g = assertNotNull(record.gym)
         assertTrue(g.all == 1 && g.name == "yellow" && g.library == RecordLibrary("0a1b2c3d", 2, 1, null) && g.holds.size == holds.size, "$g")
         assertTrue(g.holds.count { it.lib == "aa11bb22" } == yellows.size && g.holds.all { it.lab != null })
+        // and what the capture got of each: the sides it has of those wanted, and what said which way it faces
+        val sent = g.holds.minByOrNull { Vec3.of(it.p).distance(low.p) }!!
+        assertTrue(sent.sides == listOf("front", "right", "above", "below") && sent.sidesOf == sent.sides && sent.sidesOut == listOf("left") && sent.frontFrom == "wall" && sent.front?.size == 3 && (sent.views ?: 0) >= 4 &&
+            (sent.gsdMm ?: 9.0) < 0.5, "$sent")
+        assertTrue(g.others == 1)
         assertTrue("\"mode\":\"holds\"" in flow.logText() && "\"e\":\"gym_library\"" in flow.logText() && "\"e\":\"gym_new_only\"" in flow.logText())
         assertTrue("compass" !in ui.sensors)
+    }
+
+    @Test fun aHoldTappedFromAcrossTheRoomIsPutWhereItsRayMeetsTheTrackedPoints() {
+        val flow = CaptureFlow(CaptureSession(null, null, "h2", "test", "a phone", 0.0), holds = true)
+        var t = 0.0
+        val first = at(0.0)
+        flow.frame(first, true, 0.0, 0.004, t, 0)
+        for (p in cloud) flow.addPoint(p.x, p.y, p.z)
+        // the tap meets the world half a metre behind the hold (as the phone guessed on the first real capture, from 4.3 m)
+        val spot = Vec3(-0.6, 1.0, 0.04)
+        val along = (spot - first.centre).unit()
+        flow.tap(first.centre, along, { picture(first) to first }) { spot + along * 0.5 }
+        val hold = { flow.session.gym!!.holds.single() }
+        assertTrue(hold().p.distance(spot) > 0.45, "with no points on it yet, where the tap said")
+        assertTrue(flow.session.orbit!!.spot(hold().id)!!.p.distance(spot) > 0.45)
+        // walking up to it, the phone tracks points on the hold: within the second, it's put there, and so is what's asked for
+        for (dx in listOf(-0.03, 0.03)) for (dy in listOf(-0.03, 0.0, 0.03)) flow.addPoint(spot.x + dx, spot.y + dy, 0.04)
+        for (i in 0 until 4) { t += 0.4; flow.frame(first, true, 0.0, 0.004, t, 0) }
+        assertTrue(hold().p.distance(spot) < 0.05 && hold().id == "g1" && hold().picked, "${hold().p}")
+        assertTrue(flow.session.orbit!!.spot("g1")!!.p.distance(spot) < 0.05)
+        assertTrue(Regex("\"e\":\"hold\",\"id\":\"g1\",\"p\":\"-0\\.6\\d* ").containsMatchIn(flow.logText()), flow.logText().lines().filter { "\"hold\"" in it }.joinToString("\n"))
+        // its size is the patch tapped's, for how far off it now is; and a second hold tapped is another, with its own colour's name
+        assertTrue(hold().rM in 0.04..0.09, "${hold().rM}")
+        flow.gymTap("add")
+        val other = Vec3(0.3, 1.1, 0.04)
+        flow.tap(first.centre, (other - first.centre).unit(), { picture(first) to first }) { other }
+        val both = flow.session.gym!!.holds
+        assertTrue(both.size == 2 && both.all { it.picked } && both.map { it.id }.toSet() == setOf("g1", "g2"), "${both.map { it.id to it.p }}")
+        assertEquals(setOf("the yellow hold", "the blue hold"), both.map { flow.session.gym!!.called(it) }.toSet())
+        assertEquals(2, flow.session.orbit!!.spots.count { it.gym && it.sides.size == 5 }, "each asked for from its sides")
+        // Not a hold, then a tap on one: it's gone, tap and all, and the tracked points don't bring it back; tapped again, it's one again
+        flow.gymTap("drop")
+        flow.tap(first.centre, (other - first.centre).unit(), { picture(first) to first }) { other }
+        for (i in 0 until 4) { t += 0.4; flow.frame(first, true, 0.0, 0.004, t, 0) }
+        assertEquals(listOf("g1"), flow.session.gym!!.holds.map { it.id })
+        assertEquals(1, flow.session.orbit!!.spots.count { it.gym })
+        flow.gymTap("add")
+        flow.tap(first.centre, (other - first.centre).unit(), { picture(first) to first }) { other }
+        assertEquals(setOf("g1", "g3"), flow.session.gym!!.holds.map { it.id }.toSet())
+    }
+
+    @Test fun holdsAloneAreAskedForWithNothingToWalkRound() {
+        val phone = Lens(1400.0, 1400.0, 540.0, 960.0, 1080, 1920)
+        val o = Orbit(Vec3(0.0, 1.5, 0.0), spotsOnly = true)
+        assertTrue(o.rings.isNotEmpty() && o.hint(TestWorld.look(Vec3(0.0, 1.5, 3.0), Vec3(0.0, 1.5, 0.0), phone)).let { it.kind == Hint.Kind.DONE && "Tap a hold" in it.text })
+        val s = o.addSpot(Vec3(0.0, 1.5, 0.0), "g1", gym = true)
+        s.front = Vec3(0.0, 0.0, 1.0); s.sides = (Coverage.SIDE_FRONT..Coverage.SIDE_BELOW).toSet(); s.rM = 0.11; s.needGsdM = 0.4 / 1400
+        assertEquals(Progress(5, 0, 0, 1, 0), o.progress())
+        // on the way in: a photo wherever it's seen from somewhere new, from up to a few times as far as is close
+        val far = TestWorld.look(Vec3(0.0, 1.5, 3.0), s.p, phone)
+        assertTrue(!o.useful(far) && o.hint(far).let { it.kind == Hint.Kind.CLOSER && "closer" in it.text }, "from across the room, nothing yet")
+        val nearer = TestWorld.look(Vec3(0.0, 1.5, 1.4), s.p, phone)
+        assertTrue(o.useful(nearer) && "g1" in o.add(nearer) && s.views.size == 1 && s.had.isEmpty(), "a photo on the way in counts for no side")
+        assertTrue(!o.useful(nearer), "another from the same place adds nothing")
+        assertTrue(o.useful(TestWorld.look(Vec3(0.0, 1.5, 0.9), s.p, phone)), "from half as far again nearer, it does")
+        assertTrue(o.useful(TestWorld.look(Vec3(0.4, 1.5, 1.35), s.p, phone)), "and from 16 degrees round")
+        // from 55 cm (inside one and a half times what's finest), it isn't asked to be nearer: a photo there counts
+        val close = TestWorld.look(s.sideSpot(Coverage.SIDE_RIGHT, 0.55), s.p, phone)
+        assertEquals(Hint.Kind.SHOOT, o.hint(close).kind)
+        o.add(close)
+        assertEquals(setOf(Coverage.SIDE_RIGHT), s.had)
+        // the side asked for next is the one nearest where the phone is: from its right, straight on rather than its left
+        val next = o.hint(close)
+        assertTrue(next.side == Coverage.SIDE_FRONT && "straight on" in next.text, "$next")
+        // a big hold is looked at while any of it is in the picture, not only its middle
+        val beside = TestWorld.look(s.sideSpot(Coverage.SIDE_FRONT, 0.4), s.p + Vec3(0.2, 0.0, 0.0), phone)
+        assertTrue(beside.project(s.p)!!.u < 0 && o.hint(beside).targetId == "g1", "${beside.project(s.p)}")
+        // a side that can't be had is dropped, and then isn't counted; the last one can't be
+        assertTrue(o.dropSide("g1", Coverage.SIDE_BELOW) && !o.dropSide("g1", Coverage.SIDE_BELOW) && s.sides.size == 4)
+        assertEquals(Progress(4, 1, 0, 1, 0), o.progress())
+        for (side in listOf(Coverage.SIDE_FRONT, Coverage.SIDE_LEFT, Coverage.SIDE_ABOVE)) o.add(TestWorld.look(s.sideSpot(side, 0.4), s.p, phone))
+        assertTrue(s.done() && o.progress() == Progress(4, 4, 0, 1, 1) && "Done" in o.hint(close).text, "${o.progress()}")
+        // with another to do out of the picture: which way to point the camera, never "at the rock"
+        val t = o.addSpot(Vec3(2.5, 1.5, 0.0), "g2", gym = true)
+        t.sides = setOf(Coverage.SIDE_FRONT); t.front = Vec3(0.0, 0.0, 1.0)
+        val away = o.hint(TestWorld.look(s.sideSpot(Coverage.SIDE_FRONT, 0.4), s.p, phone))
+        assertTrue(away.kind == Hint.Kind.TURN && away.targetId == "g2" && "rock" !in away.text, "$away")
     }
 
     @Test fun onlyNewHoldsOfAClimbAreAskedForFromEverySide() {

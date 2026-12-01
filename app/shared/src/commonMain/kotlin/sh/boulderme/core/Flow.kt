@@ -23,6 +23,8 @@ data class CaptureUi(
     val scenery: Int = 0,           // frames kept for the scenery round the rock
     val reach: String = "",         // what counts, in words: "whole rock", "its climbs", or "the holds of <a set of beta>"
     val target: String = "",        // how the hold being photographed in detail stands
+    val side: String = "",          // holds for a gym's library: the side of a hold being asked for ("its left"), which Can't get it from… leaves out
+    val holdsOnly: Boolean = false, // and that it is one: only holds tapped, nothing to walk round (no rings, no sides of a rock)
     val askMore: Int = 0,           // everything asked for is done, and this many holds others marked privately are left: photograph them too?
     val canCard: Boolean = false,   // a photo with a bank card beside that hold can be asked for; card: the next photo is it
     val card: Boolean = false,
@@ -96,13 +98,21 @@ data class GymUi(val name: String, val rgb: Int, val holds: Int, val done: Int, 
                  val libraryFull: Int = 0,      // and those of them it knows all round
                  val gymName: String = "",      // the gym, as the server calls it
                  val known: Int = 0,            // of the holds found here, those the library looks to know
-                 val newOnly: Boolean = false)  // only holds new to the library are asked for
+                 val newOnly: Boolean = false,  // only holds new to the library are asked for
+                 val others: Boolean = false,   // of every colour: holds in the photos are found by themselves too, not only those tapped
+                 val sides: Int = 0, val sidesDone: Int = 0)    // and their sides asked for in all, and had
 {
     private fun holds(n: Int) = "$n ${if (all) "" else "$name "}hold${if (n == 1) "" else "s"}"
 
     /** How it stands, in a line under the hint. */
-    fun line(): String = (if (all) "$done/$holds holds photographed from every side" else "$done/$holds $name holds photographed close up · colour ${tolerance + 1} of $tolerances wide") +
-        (if (finders.size > 1) " · found by $finder" else "") + (if (newOnly && library >= 0) " · $known the library knows, left" else "")
+    fun line(): String = (if (all) "$holds hold${if (holds == 1) "" else "s"} tapped: $sidesDone of the $sides sides asked for photographed, $done done"
+        else "$done/$holds $name holds photographed close up · colour ${tolerance + 1} of $tolerances wide") +
+        (if (finders.size > 1 && (!all || others)) " · found by $finder" else "") + (if (newOnly && library >= 0) " · $known the library knows, left" else "")
+
+    fun othersLabel(): String = "Find others: ${if (others) "on" else "off"}"
+
+    /** What the capture's progress counts, after "3/5 ". */
+    fun counted(): String = if (all) "sides of the hold${if (holds == 1) "" else "s"} tapped" else "sides and spots"
 
     fun uncheckedLine(): String = "${holds(unchecked)} found to check (grey rings): not asked for close up until kept"
 
@@ -113,8 +123,8 @@ data class GymUi(val name: String, val rgb: Int, val holds: Int, val done: Int, 
     fun addLabel(): String = if (tap == "add") (if (all) "Tap a hold…" else "Tap a hold of it…") else if (all) "Add a hold" else "Add a $name hold"
     fun dropLabel(): String = if (tap == "drop") "Tap its ring…" else if (all) "Not a hold" else "Not part of it"
     fun newOnlyLabel(): String = "New holds only: ${if (newOnly) "on" else "off"}"
-    /** Whether how widely the colour is taken matters: not where the model's every patch counts. */
-    val colourMatters: Boolean get() = !all || finder == Gym.FINDER_COLOUR
+    /** Whether how widely the colour is taken matters: not where only tapped holds count, nor where the model's every patch does. */
+    val colourMatters: Boolean get() = !all || (others && finder == Gym.FINDER_COLOUR)
 }
 
 /**
@@ -338,6 +348,12 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
     private var lastFrameT = -1.0
 
     init { session.set = set.takeIf { setName != null }; session.anon = anonFromStart; session.setScope(Scope(minPrio = reach)) }
+    // a capture of holds starts no stricter than relaxed: a phone held close to a hold, at arm's length round its sides,
+    // isn't held as still as one pointed at a rock from a few metres (on the first real one, Take gave up 5 times in 9)
+    init { if (isHolds && session.steadiness == Steadiness.STRICT) session.steadiness = Steadiness.RELAXED }
+    private var askedSide: Int? = null      // the side of a hold the hint asks for now, if it asks for one
+    private var placedT = -1e9              // when the tapped holds were last put by the tracked points
+    private val saidHolds = HashMap<String, String>()   // each hold as the log last had it
 
     /** Something the app itself wants in the log (how its camera was set up, an error it caught): what, and what else of it. */
     fun event(e: String, vararg fields: Pair<String, Any?>) = log.add(now, e, *fields)
@@ -545,6 +561,20 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         session.syncGym(); levelsDirty = true
         event("gym_library", "gym" to lib?.pack?.gym, "holds" to lib?.size, "full" to lib?.full, "known_here" to g.holds.count { it.known != null })
         if (lib != null && phase == Phase.CAPTURE) note = "${name.ifEmpty { "This gym" }}'s library has ${lib.size} hold${if (lib.size == 1) "" else "s"}, ${lib.full} known all round"
+    }
+
+    /**
+     * In a capture of holds: the holds in the photos are found by themselves too (grey rings, to check and keep), or
+     * only those tapped count. Off as it comes, as close to one hold the finders make many of it.
+     */
+    fun gymOthers(on: Boolean) {
+        val g = gym ?: return
+        g.others = on
+        session.syncGym(); levelsDirty = true
+        event("gym_others", "on" to on, "holds" to g.holds.size, "unchecked" to g.unchecked.size)
+        note = if (on) "Other holds in the photos are found too (grey rings): Check them keeps those to photograph. From close, one hold's parts can each be found as a hold"
+            else "Only the holds you tap are photographed"
+        logHolds()
     }
 
     /** Only holds new to the gym's library are asked for (from every side), the rest left; or every hold, as without a library. `quiet`: without saying so. */
@@ -761,6 +791,14 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         levelsDirty = true
     }
     fun blockSide() {
+        if (session.orbit?.spotsOnly == true) {     // holds for the library: the side of the hold now asked for can't be had
+            val side = askedSide
+            val dropped = session.dropSide(side)
+            event("drop_side", "target" to session.currentTarget, "side" to side?.let { Coverage.SIDE_NAMES[it] }, "dropped" to (dropped != null))
+            note = if (dropped != null) "Left out: this hold from $dropped" else "Nothing to leave out: no side of a hold is being asked for now (or it's the only one left: Skip this leaves the hold)"
+            levelsDirty = true; logHolds()
+            return
+        }
         val way = lastPose?.let { session.orbit?.blockNext(it) }
         event("block_side", "then" to way)
         note = when (way) {
@@ -825,12 +863,12 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
                     trace("gym_pick", "found" to (got != null), "picture" to (pic != null), "picture_ms" to pictureMs, "pick_ms" to Trace.ms(t1), "holds" to gym.holds.size)
                     event("gym_pick", "found" to (got != null), "picture" to (pic != null), "name" to gym.colour?.name, "lab" to got?.let { listOf(it.l, it.a, it.b) }, "holds" to gym.holds.size)
                     if (got == null) { note = if (pic == null) "The camera's picture couldn't be read: tap again." else if (gym.all) "No hold made out there: tap right on one." else "No colour to go by there: tap right on a hold of the climb."; return }
-                    session.startOrbit(world)
-                    session.orbit!!.blockBehind(from)
+                    session.startOrbit(if (gym.all) gym.holds.firstOrNull()?.p ?: world else world)
+                    if (!gym.all) session.orbit!!.blockBehind(from)
                     session.syncGym()
-                    phase = Phase.CAPTURE; levelsDirty = true
-                    note = if (gym.all) "That hold is asked for close up, from every side. " + (if (gymModel) "The others in each photo are found by themselves (grey rings, to check)."
-                        else "Add a hold, then a tap, adds another: this phone has no model to find them by itself, only others of the colours tapped.")
+                    phase = Phase.CAPTURE; levelsDirty = true; logHolds()
+                    note = if (gym.all) "That hold is asked for close up, from each side in turn; photos take themselves on the way in and round it. " +
+                        "Add a hold, then a tap, adds another. Can't get that side leaves out a side that's blocked."
                         else "The climb's holds are ${gym.colour!!.name}: those of its colour are found in each photo, then asked for close up. " +
                         "Other climbs' holds of this colour nearby are found too: Not part of it, then tap one, leaves it out."
                 }
@@ -976,6 +1014,11 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
     fun frame(pose: CameraPose, tracking: Boolean, gyroRadS: Double, exposureS: Double, t: Double, uprightDeg: Int,
               accel: Vec3? = null, sensorOrientation: Int = 90, stillLens: Lens? = null): FlowOut {
         now = t
+        // a capture of holds: each second, the tapped holds are put where the points tracked since have them
+        if (isHolds && phase == Phase.CAPTURE && tracking && t - placedT >= PLACE_EVERY_S) {
+            placedT = t
+            if (gym?.seen(cloud.values) == true) { session.syncGym(); levelsDirty = true; logHolds() }
+        }
         if (said == null) event("start", "guided" to (plan != null), "mode" to session.mode, "mesh" to plan?.mesh, "plan" to plan?.key, "set" to set, "reach" to reach,
             "lens" to "${pose.lens.w}x${pose.lens.h} fx ${pose.lens.fx.toInt()}", "still" to stillLens?.let { "${it.w}x${it.h} fx ${it.fx.toInt()}" })
         // how frames are coming: every SPAN_S, how many, the longest wait between two, and how many untracked
@@ -1009,6 +1052,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         if ((phase == Phase.CAPTURE || phase == Phase.SCENERY) && h != null) {
             val key = h.kind to h.targetId
             if (key != saidHint) { event("hint", "kind" to h.kind.name, "target" to h.targetId, "text" to h.text, "move_m" to h.moveM.takeIf { it != 0.0 },
+                "side" to h.side?.let { Coverage.SIDE_NAMES[it] }, "from_m" to h.targetId?.let { id -> session.orbit?.spot(id)?.p?.distance(lastPose?.centre ?: Vec3.ZERO) },
                 "done" to out.ui.done, "total" to out.ui.total); saidHint = key }
             lastHint = null
         } else if (phase != Phase.CAPTURE && phase != Phase.SCENERY && out.ui.text != saidText && tracking) { event("says", "text" to out.ui.text); saidText = out.ui.text }
@@ -1128,7 +1172,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
                 return FlowOut(ui, session.fit, false, 0.3f, null, emptyList(), false, grab = grab)
             }
             Phase.CENTRE -> {
-                ui = base.copy(text = if (gym?.all == true) "Tap a hold to add to the gym's library. No turn on the spot is needed: a hold's model is the same however it's turned"
+                ui = base.copy(text = if (gym?.all == true) "Tap a hold to add to the gym's library, from wherever you see it whole. Then walk up to it: it's asked for from each side in turn"
                     else if (gym != null) "Tap a hold of the climb you're capturing: its colour picks out the rest of its holds" else "Tap the middle of the rock")
                 return FlowOut(ui, null, false, 0f, null, emptyList(), false)
             }
@@ -1140,7 +1184,11 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
                 val p = out.progress
                 ui = base.copy(text = out.hint.text, turnX = out.hint.turnX, turnY = out.hint.turnY, total = p.total, done = p.done + p.skipped, holds = p.holds,
                     holdsDone = p.holdsDone, canSkip = out.hint.targetId != null && (plan != null || session.orbit?.spot(out.hint.targetId) != null),
-                    target = out.status, canCard = out.status.isNotEmpty())
+                    target = out.status, canCard = out.status.isNotEmpty() && plan != null, holdsOnly = session.orbit?.spotsOnly == true,
+                    // a side can be left out while it's asked for and isn't the hold's last
+                    side = out.hint.side?.takeIf { sd -> session.orbit?.spotsOnly == true && out.hint.targetId?.let { session.orbit?.spot(it) }?.let { sd in it.sides && it.sides.size > 1 } == true }
+                        ?.let { Coverage.SIDE_WORDS[it] } ?: "")
+                askedSide = out.hint.side
                 val left = if (out.hint.kind == Hint.Kind.DONE && !askedMore) session.coverage?.anonLeft() ?: 0 else 0
                 if (left > 0) ui = ui.copy(askMore = left, text = "Done. $left more hold${if (left == 1) " has" else "s have"} been marked here by others, privately. Photograph ${if (left == 1) "it" else "them"} too?")
                 val tie = tieLeft
@@ -1177,7 +1225,8 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         event("shot", "name" to out.record.name, "kept" to out.kept, "why" to out.why.joinToString("; ").ifEmpty { null }, "helped" to out.helped.size,
             "notes" to out.record.notes.joinToString("; ").ifEmpty { null }, "sharp" to s.stats?.sharp, "exposure_s" to s.exposureS, "iso" to s.iso, "focus_m" to s.focusM,
             "corners" to out.record.blob.feat?.n, "tried" to out.record.blob.feat?.tried, "best_links" to out.record.blob.feat?.best, "ar_pts" to out.record.blob.feat?.arPts,
-            "ar_cells" to out.record.blob.feat?.arCells, "blur_px" to out.smear?.px, *(out.smear?.fields() ?: emptyArray()), "speed_after_m_s" to out.speedAfterMS)
+            "ar_cells" to out.record.blob.feat?.arCells, "blur_px" to out.smear?.px, *(out.smear?.fields() ?: emptyArray()), "speed_after_m_s" to out.speedAfterMS,
+            "helped_ids" to out.helped.takeIf { it.isNotEmpty() }?.joinToString(","))
         targetShots++; if (out.kept) targetKept++
         trace("shot", "name" to out.record.name, "kept" to out.kept, "why" to out.why.joinToString("; ").ifEmpty { null }, "target" to target,
             "judge_ms" to Trace.ms(judged), "since_asked_s" to if (shootAt >= 0) (trace?.now() ?: 0.0) - shootAt else null)
@@ -1198,6 +1247,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
             newHolds = gym.unchecked.size - uncheckedWas
         }
         cardShot = false
+        logHolds(s.pose)
         // a gym capture doesn't ask for the compass to be calibrated: its facing hardly matters indoors (Calibrate still can)
         sensorNote = out.record.notes.filter { gym == null || it != Sensors.CALIBRATE_NOTE }.joinToString(" · ")
         val how = if (autoShot) "taken by itself (Auto)" else "taken"
@@ -1210,6 +1260,30 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         return out
     }
 
+    /**
+     * Each hold being photographed, as it now stands, into the log (and the owner's trace) whenever it's changed: where
+     * it's taken to be and how big, which way it's taken to face and what says so (the wall round it, or the first close
+     * photo of it), the sides wanted of it and those it has, and how many photos have it. `from`: where the photo that
+     * changed it was taken, to say which side of it that was and from how far.
+     */
+    private fun logHolds(from: CameraPose? = null) {
+        val orb = session.orbit ?: return; val g = gym ?: return
+        for (sp in orb.spots.filter { it.gym }) {
+            val hold = g.holds.firstOrNull { it.id == sp.id }
+            fun r3(v: Vec3) = listOf(v.x, v.y, v.z).joinToString(" ") { (kotlin.math.round(it * 1000) / 1000).toString() }
+            val state = "${r3(sp.p)}|${sp.front?.let(::r3)}|${sp.sides.sorted()}|${sp.had.sorted()}|${sp.views.size}|${sp.skipped}"
+            if (saidHolds[sp.id] == state) continue
+            saidHolds[sp.id] = state
+            val towards = from?.let { (it.centre - sp.p).unit() }
+            val fields = arrayOf<Pair<String, Any?>>("id" to sp.id, "p" to r3(sp.p), "r_m" to sp.rM, "front" to sp.front?.let(::r3), "front_from" to sp.frontFrom,
+                "wanted" to sp.sides.sorted().joinToString(",") { Coverage.SIDE_NAMES[it] }, "had" to sp.had.sorted().joinToString(",") { Coverage.SIDE_NAMES[it] },
+                "views" to sp.views.size, "done" to sp.done(), "skipped" to sp.skipped.takeIf { it }, "known" to hold?.known, "need_mm" to sp.needGsdM * 1000,
+                "photo_from_m" to from?.centre?.distance(sp.p), "photo_side" to towards?.let { sp.sideOf(it) }?.let { Coverage.SIDE_NAMES[it] },
+                "photo_off_front_deg" to towards?.let { t -> sp.front?.let { angleDeg(t, it) } })
+            event("hold", *fields); trace("hold", *fields)
+        }
+    }
+
     private fun gymUi(): GymUi? {
         val g = gym ?: return null; val c = g.colour
         if (c == null && !g.all) return null
@@ -1218,7 +1292,8 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         return GymUi(c?.name ?: "", if (g.all) Gym.NEW_RGB else c!!.rgb, spots.size, spots.count { it.done() },
             c?.let { HoldColour.TOLERANCES.indexOfFirst { t -> t >= it.tolerance - 1e-9 } } ?: 2, HoldColour.TOLERANCES.size,
             gymTap, g.finder, if (g.hasModel || gymModel) listOf(Gym.FINDER_COLOUR, Gym.FINDER_MODEL) else listOf(Gym.FINDER_COLOUR), g.unchecked.size,
-            all = g.all, library = lib?.size ?: -1, libraryFull = lib?.full ?: 0, gymName = gymName, known = g.holds.count { it.ok && it.known != null }, newOnly = g.newOnly)
+            all = g.all, library = lib?.size ?: -1, libraryFull = lib?.full ?: 0, gymName = gymName, known = g.holds.count { it.ok && it.known != null }, newOnly = g.newOnly,
+            others = g.others, sides = spots.sumOf { maxOf(1, it.sides.size) }, sidesDone = spots.sumOf { sp -> if (sp.sides.isEmpty()) (if (sp.done()) 1 else 0) else sp.had.count { it in sp.sides } })
     }
 
     /**
@@ -1269,6 +1344,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         const val ZOOM_LEAST = 0.3          // how much smaller and bigger than it's first placed the small model can be made
         const val ZOOM_MOST = 25.0
         const val CELL_M = 0.05             // tracked points are kept one to each of these
+        const val PLACE_EVERY_S = 1.0       // how often a capture of holds puts its tapped holds by the tracked points
         const val CLOUD_MOST = 20000
         const val REFINE_POINTS = 2000
         const val REFINE_LEAST = 150

@@ -36,6 +36,17 @@ class HoldReviewTest {
     }
 
     @Test
+    fun holdsOfEveryColourAreEachCalledTheirOwn() {
+        // a capture of holds for a gym's library: the colour first tapped (blue) isn't what the others found are
+        val any = gym.copy(all = 1, finder = Gym.FINDER_MODEL, holds = listOf(RecordGymHold("g1", listOf(0.0, 0.0, 2.0), 0.04, 12, picked = 1, lab = listOf(40.0, 0.0, -30.0)),
+            RecordGymHold("g2", listOf(0.3, 0.0, 2.0), 0.04, 9, lab = listOf(85.0, 0.0, 80.0)), RecordGymHold("g3", listOf(0.0, 0.2, 2.0), 0.04, 20, lab = listOf(50.0, -45.0, 35.0))))
+        val holds = HoldReview.holds(record(marked, any, shots))
+        assertEquals("Found by the hold-finding model (yellow), in 9 photos", holds.first { it.id == "g2" }.how)
+        assertEquals("Found by the hold-finding model (green), in 20 photos", holds.first { it.id == "g3" }.how)
+        assertTrue("any colour" in HoldReview.said(record(marked, any, shots))!! && "blue" !in HoldReview.said(record(marked, any, shots))!!)
+    }
+
+    @Test
     fun keepingDropsTheRestAndRemembers() {
         val r = HoldReview.keep(record(marked, gym, shots), setOf("g3"))
         assertEquals(listOf("o1", "g1", "g3"), r.marked.map { it.id })
