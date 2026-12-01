@@ -1733,7 +1733,7 @@ Marking by hand cycles a hold start, hand, finish, foot, then off. That's the or
 
 ## Climbs' lines (`backend/betalines.py`)
 
-A mesh of several climbs shows where each goes: one line a climb, on the rock, with its name, as topos
+A mesh shows where each of its climbs goes: one line a climb, on the rock, with its name, as topos
 have them. They replaced the lines the viewer drew for every video (each hand and foot, and the
 climber's centre), which were many, unlabelled, and no better than the worst video.
 

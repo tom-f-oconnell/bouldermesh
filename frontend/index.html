@@ -6829,8 +6829,8 @@ function liftRings(){
   }
 }
 // ---- climbs' lines: where each climb on the mesh goes, as the climbers in its videos went (backend/betalines.py),
-// drawn flat on the rock with the climb's name beside it, as a guidebook's topo has them. On a mesh of several climbs
-// they show with it, until the Lines button hides them; on a mesh of one, its line shows with its beta.
+// drawn flat on the rock with the climb's name beside it, as a guidebook's topo has them. They show with the mesh, of
+// one climb or several, with its beta open or not, until the Lines button hides them.
 // Each is a ribbon LINE_WIDTH_M across where the mesh's size is known, else LINE_WIDTH of its height (not its longest
 // side, which on a long low boulder made them thick), kept between LINE_WIDTH_MIN and LINE_WIDTH of its longest side;
 // raised LINE_RAISE off the rock (a share of the boulder's size, as the rest) and
@@ -6943,12 +6943,11 @@ function lineProbe(label){
 // whether the lines of the mesh in view are to show now
 function linesWanted(){
   const st = lineState;
-  if (!st?.lines?.length || thumbMode || !current || current.userData.meshId !== st.mid || betaState?.choose) return false;
-  return st.climbs > 1 ? linesOn : betaState?.mid === st.mid || st.lines.some(l => l.drawn);      // one drawn by hand shows with its mesh
+  return !!(linesOn && st?.lines?.length && !thumbMode && current && current.userData.meshId === st.mid && !betaState?.choose);
 }
 function showLinesButton(){
   const b = $('#vlines'), st = lineState;
-  b.hidden = !(st?.lines?.length && st.climbs > 1 && st.mid === shownMesh) || !!thumbMode;
+  b.hidden = !(st?.lines?.length && st.mid === shownMesh) || !!thumbMode;
   b.setAttribute('aria-pressed', String(linesOn));
   b.title = linesOn ? "Each climb's line, where the climbers in its videos went: press to hide them. A name picks its line out, and Open climb then goes to it."
       + (editor ? " A red line is in doubt: a third or more of its videos' holds are beyond a reach of it, and visitors don't see it. Towards orange, it's nearly so." : '')

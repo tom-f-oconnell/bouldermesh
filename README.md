@@ -573,9 +573,9 @@ at (Nov 2026): about 10 hours on the CPU, more while meshing runs alongside.
 
 ### Climbs' lines
 
-A mesh of several climbs shows a line for each climb that has beta, drawn on the rock in cyan with the
+A mesh shows a line for each of its climbs that has beta, drawn on the rock in cyan with the
 climb's name beside it, as a guidebook's topo has them. *Lines*, by the *Beta* button, hides and shows
-them. A mesh of one climb shows its line with its beta. Clicking a name picks that line out, the others
+them, with the beta open or not. Clicking a name picks that line out, the others
 going faint, and *Open climb* then goes to that climb; clicking it again undoes it. A line is 6 cm wide where the
 mesh's size is known, else 1.6% of its height, so a long, low mesh doesn't make them thick.
 
