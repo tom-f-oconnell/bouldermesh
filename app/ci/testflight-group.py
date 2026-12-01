@@ -37,21 +37,28 @@ def token(issuer: str) -> str:
                       open(keys[-1]).read(), algorithm="ES256", headers={"kid": kid, "typ": "JWT"})
 
 
-def call(tok: str, method: str, path: str, body: dict | None = None) -> dict:
+def call(tok: str, method: str, path: str, body: dict | None = None, wait404: float = 0) -> dict:
+    """The API's answer, exiting with Apple's reason if it refuses; a 404 is tried again for up to `wait404` seconds."""
+    until = time.monotonic() + wait404
     req = urllib.request.Request(API + path, method=method, data=json.dumps(body).encode() if body else None,
                                  headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            raw = r.read()
-            return json.loads(raw) if raw else {}
-    except urllib.error.HTTPError as e:
-        got = e.read().decode(errors="replace")
+    while True:
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                raw = r.read()
+                return json.loads(raw) if raw else {}
+        except urllib.error.HTTPError as e:
+            got, code = e.read().decode(errors="replace"), e.code
+        if code == 404 and time.monotonic() < until:
+            print(f"{method} {path}: 404, trying again in 30 s", flush=True)
+            time.sleep(30)
+            continue
         try:
             errs = json.loads(got).get("errors") or []
             said = "; ".join(f"{x.get('title')}: {x.get('detail')}" for x in errs) or got
         except ValueError:
             said = got
-        sys.exit(f"App Store Connect refused {method} {path} ({e.code}): {said}")
+        sys.exit(f"App Store Connect refused {method} {path} ({code}): {said}")
 
 
 def publish(issuer: str, app: str, number: str, notes: str) -> None:
@@ -84,17 +91,17 @@ def publish(issuer: str, app: str, number: str, notes: str) -> None:
               if not g["attributes"].get("isInternalGroup")]
     if not groups:
         sys.exit("no external group to add it to: make one (--make)")
+    # Apple can list a build as VALID and yet, for a while, say there's no such build when it's added (builds 71 and 76)
     for g in groups:
-        call(tok, "POST", f"/betaGroups/{g['id']}/relationships/builds", {"data": [{"type": "builds", "id": build}]})
+        call(token(issuer), "POST", f"/betaGroups/{g['id']}/relationships/builds",
+             {"data": [{"type": "builds", "id": build}]}, wait404=600)
         print(f"build {number} added to {g['attributes'].get('name')!r}")
-    req = urllib.request.Request(API + "/betaAppReviewSubmissions", method="POST", data=json.dumps({"data": {
-        "type": "betaAppReviewSubmissions", "relationships": {"build": {"data": {"type": "builds", "id": build}}}}}).encode(),
-        headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"})
     try:
-        urllib.request.urlopen(req, timeout=60).read()
+        call(token(issuer), "POST", "/betaAppReviewSubmissions", {"data": {"type": "betaAppReviewSubmissions",
+             "relationships": {"build": {"data": {"type": "builds", "id": build}}}}}, wait404=600)
         print("sent for beta review: testers get it once Apple approves (minutes for a version already approved)")
-    except urllib.error.HTTPError as e:
-        print(f"::warning::build {number} not sent for beta review ({e.code}): {e.read().decode(errors='replace')[:500]}")
+    except SystemExit as e:
+        print(f"::warning::build {number} not sent for beta review: {str(e)[:500]}")
 
 
 def main() -> None:
