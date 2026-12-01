@@ -644,7 +644,7 @@ def run(B: str, tmp: Path) -> None:
     con.close()
     st, hv = req(B, "POST", f"/api/climbs/{cid}/harvest", {"sources": ["climb", "google", "youtube"], "reconstruct": True})
     assert st == 202, hv
-    pr = wait_project(B, hv["project_id"], timeout=300)
+    pr = wait_project(B, hv["project_id"], timeout=300, until=("done", "failed"))     # "harvested" for a moment, before it's meshed
     assert pr["status"] == "done", pr["status"] + "\n" + pr["log"]
     assert "youtube search: skipped (YOUTUBE_OFFLINE is set)" in pr["log"], "nothing asked of YouTube from here"
     h = pr["harvest"]
@@ -683,11 +683,11 @@ def run(B: str, tmp: Path) -> None:
     print("ALL API TESTS PASSED")
 
 
-def wait_project(B, pid, timeout=60):
+def wait_project(B, pid, timeout=60, until=("done", "failed", "harvested")):
     for _ in range(int(timeout * 2)):
         time.sleep(0.5)
         st, pr = req(B, "GET", f"/api/projects/{pid}")
-        if pr["status"] in ("done", "failed", "harvested"):
+        if pr["status"] in until:
             return pr
     raise TimeoutError(pid)
 
