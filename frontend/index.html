@@ -598,6 +598,11 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
         <h2>Climbs <small id="c-count"></small></h2>
         <div class="row" style="margin-bottom:6px"><input type="text" id="c-filter" class="grow" placeholder="search every climb: name, boulder, area, grade" title="Each word in a climb's name, boulder, area or grade. A source's name (climbing-history.org, OpenBeta, Kaya) finds every climb from there too; Mountain Project's doesn't, as nearly all are from it."><button class="sm sec cardshare" id="c-share" type="button" hidden aria-label="Share this search" title="Share a link to this search, which opens the Climbs tab with it: on a phone, with its apps; elsewhere, copied for you to paste"></button></div>
         <div class="checks" style="margin-bottom:6px"><label><input type="checkbox" id="c-meshed" checked autocomplete="off"> Hide climbs without meshes</label></div>
+        <div class="row" style="margin-bottom:6px">
+          <label title="Newest mesh: when each climb's newest mesh was made; a search's words in a name come first. Grade: climbs of no V grade come last. Meshes of no climb are listed among them.">Sort by <select id="c-sort" style="width:auto">
+            <option value="meshed">Newest mesh</option><option value="grade">Grade</option></select></label>
+          <button class="sm sec" id="c-dir">↓</button>
+        </div>
         <details id="c-more" style="margin-bottom:8px"><summary>More options</summary>
           <div class="checks" style="margin-top:6px;flex-direction:column;gap:4px">
             <label title="Their page's GPS is far from their area's, or they're far from the other climbs on their boulder: put them right where they came from, then import them again"><input type="checkbox" id="c-doubtful" autocomplete="off"> Only climbs whose coordinates look wrong <span id="c-doubtful-n"></span></label>
@@ -3904,17 +3909,23 @@ async function scrollStill(ms = 800, most = 10000){
   const began = performance.now();
   while (performance.now() - lastScroll < ms && performance.now() - began < most) await pause(200);
 }
-const climbPage = (query, offset, limit = CLIMB_PAGE) => api(`/api/climbs?${query ? query + '&' : ''}limit=${limit}&offset=${offset}`);
+// meshes of no climb are listed among the climbs (kind 'mesh'), in the same order
+let climbSort = { sort: 'meshed', desc: true };
+try { const k = JSON.parse(localStorage.getItem('bm_climb_sort')); if (['meshed', 'grade'].includes(k?.sort)) climbSort = { sort: k.sort, desc: k.desc !== false }; } catch {}
+const climbOrder = () => `meshes=1&sort=${climbSort.sort}${climbSort.desc ? '' : '&asc=1'}`;
+const climbPage = (query, offset, limit = CLIMB_PAGE, order = climbOrder()) => api(`/api/climbs?${query ? query + '&' : ''}${order}&limit=${limit}&offset=${offset}`);
 async function refreshClimbs(){
   const n = Math.max(CLIMB_PAGE, climbsCache.length);     // as many as were scrolled to, so the list doesn't shrink under you
-  const [list, count] = await Promise.all([climbPage('', 0, n), api('/api/climbs/count').catch(() => ({}))]);
+  const order = climbOrder();
+  const [list, count] = await Promise.all([climbPage('', 0, n, order), api('/api/climbs/count').catch(() => ({}))]);
   await scrollStill();
+  if (order !== climbOrder()) return;     // sorted another way meanwhile: that fetches its own
   climbsCache = list; climbsMore = list.length === n; climbsTotal = count.climbs ?? null; climbsDoubtful = count.doubtful ?? null; climbsMulti = count.multi ?? null;
   await searchClimbs(true);
   // fill selects (editors only: thousands of options to make), from the newest 500
   if (document.body.classList.contains('readonly')) return;
-  const some = climbsCache.length >= 500 || !climbsMore ? climbsCache : await climbPage('', 0, 500).catch(() => climbsCache);
-  climbsPick = some.filter(c => c.kind !== 'area').slice(0, 500);
+  const some = await climbPage('', 0, 500, 'sort=added').catch(() => climbsCache);
+  climbsPick = some.filter(c => !['area', 'mesh'].includes(c.kind)).slice(0, 500);
   for (const sel of [$('#pclimb'), $('#upclimb')]) {
     const first = sel.options[0].outerHTML;
     sel.innerHTML = first + climbsPick.map(c => `<option value="${c.id}">${esc(named(c, true))}</option>`).join('');
@@ -3974,7 +3985,22 @@ function climbsCount(list, searching){
 }
 const SOURCE_NAME = { mountainproject: 'Mountain Project', openbeta: 'OpenBeta', kaya: 'Kaya', climbinghistory: 'climbing-history.org' };
 const SOURCE_TAG = { climbinghistory: 'climbing-history.org' };     // what a card's source tag says, where it isn't the source's key
+// a mesh of no climb, among the climbs
+function looseCard(m){
+  const d = document.createElement('div'); d.className = 'card' + (m.hidden ? ' dim' : ''); d.dataset.id = m.id;
+  d.innerHTML = `<div class="row"><span class="name grow">${esc(m.name)} <span class="tag" title="A mesh no climb is linked to">mesh only</span>${m.hidden ? '<span class="tag" style="color:var(--bad)">hidden: mesh failed</span>' : ''}${m.awaits_approval ? '<span class="tag">waiting to be approved</span>' : ''}</span>
+      ${linkable ? '<button class="sm sec cardshare" aria-label="Share" title="Share a link to this exact mesh: on a phone, with its apps; elsewhere, copied for you to paste">' + SHARE_ICON + '</button>' : ''}
+      ${embeddable ? '<button class="sm sec cardembed" aria-label="Embed" title="Embed: copy the code that shows this exact mesh in 3D on another site\'s page">' + EMBED_ICON + '</button>' : ''}
+      <button class="sm ${shownMesh === m.id ? '' : 'sec '}viewmesh">View</button></div>
+    ${m.lat != null ? `<div class="meta">📍 <b>${fmtLL(m.lat, m.lng)}</b></div>` : ''}`;
+  d.querySelector('.cardshare')?.addEventListener('click', ev => shareLink(m.name, location.origin + exactLink(m.id), ev.currentTarget));
+  d.querySelector('.cardembed')?.addEventListener('click', ev => copyEmbed(m.name, exactLink(m.id), ev.currentTarget));
+  const open = ev => viewMeshPressed(ev, m.id, null, 'climb');
+  d.onclick = ev => { if (ev.target.closest('.viewmesh') || !ev.target.closest('button, a')) open(ev); };
+  return d;
+}
 function climbCard(c){
+  if (c.kind === 'mesh') return looseCard(c);
   const meshes = (c.n_links || 0) + (c.n_boulder || 0), multi = $('#c-multi').checked && meshes > 1;
   // for an editor, the green counts only meshes made under the current rules, and the old ones are counted apart
   const oldN = editor ? (c.n_links_old || 0) + (c.n_boulder_old || 0) : 0;
@@ -4007,6 +4033,22 @@ function renderClimbs(){
 }
 $('#c-filter').oninput = () => { searchShown(); clearTimeout(searchT); searchT = setTimeout(searchClimbs, 250); };
 $('#c-meshed').onchange = () => searchClimbs();
+function climbSortShown(){
+  const grade = climbSort.sort === 'grade';
+  $('#c-sort').value = climbSort.sort; $('#c-dir').textContent = climbSort.desc ? '↓' : '↑';
+  $('#c-dir').title = `${climbSort.desc ? (grade ? 'Hardest' : 'Newest') : grade ? 'Easiest' : 'Oldest'} first: click for the other way`;
+  $('#c-dir').setAttribute('aria-label', $('#c-dir').title);
+}
+function sortClimbs(sort, desc){
+  climbSort = { sort, desc }; climbSortShown();
+  try { localStorage.setItem('bm_climb_sort', JSON.stringify(climbSort)); } catch {}
+  climbsCache = []; searchSeq++;     // a page of the new order, rather than as many as were scrolled to
+  if (climbsFound) climbsFound = [];
+  refreshClimbs().catch(e => toast('Sorting failed: ' + e.message, 5000));
+}
+$('#c-sort').onchange = () => sortClimbs($('#c-sort').value, true);
+$('#c-dir').onclick = () => sortClimbs(climbSort.sort, !climbSort.desc);
+climbSortShown();
 // a search's own link, /#climbs=<its words>&meshed=<1 or 0, its "Hide climbs without meshes" box>: opens the Climbs tab with it
 const searchShown = () => { $('#c-share').hidden = !linkable || !$('#c-filter').value.trim(); };
 $('#c-share').innerHTML = SHARE_ICON;
@@ -5826,7 +5868,7 @@ function markShown(){
   document.querySelector('header').classList.toggle('named', !!(has && name) && phone.matches);
   $('#random').classList.toggle('sec', has);
   const on = shownClimbs();
-  document.querySelectorAll('#climbs .card').forEach(d => d.querySelector('.viewmesh')?.classList.toggle('sec', !on.has(d.dataset.id)));
+  document.querySelectorAll('#climbs .card').forEach(d => d.querySelector('.viewmesh')?.classList.toggle('sec', !on.has(d.dataset.id) && d.dataset.id !== shownMesh));
 }
 function viewMesh(id, from, via = '', climb = null){
   const m = meshesById[id];

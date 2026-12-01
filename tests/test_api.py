@@ -614,6 +614,11 @@ def run(B: str, tmp: Path) -> None:
     assert len(every) > 1 and [c["id"] for c in req(B, "GET", "/api/climbs?limit=1")[1]] == every[:1]
     assert [c["id"] for c in req(B, "GET", "/api/climbs?limit=1&offset=1")[1]] == every[1:2]
     assert req(B, "GET", "/api/climbs?limit=many")[0] == 400, "whole numbers only"
+    made = lambda query: [(c["name"], c["kind"]) for c in req(B, "GET", f"/api/climbs?{query}")[1]]  # noqa: E731
+    assert [n for n, _ in made("sort=grade")][:2] == ["The Egg", "Test Problem"], "hardest first"
+    assert [n for n, _ in made("sort=grade&asc=1")][0] == "No Coords", made("sort=grade&asc=1")
+    assert made("")[0][0] == "Test Problem", "the newest mesh first, those without one last"
+    assert req(B, "GET", "/api/climbs?sort=height")[0] == 400
     n = req(B, "GET", "/api/climbs/count")[1]
     assert n["climbs"] == len(req(B, "GET", "/api/climbs")[1]) >= 3 and n["doubtful"] == 0, n
     many = [c for c in req(B, "GET", "/api/climbs")[1] if c["n_links"] + c["n_boulder"] > 1]

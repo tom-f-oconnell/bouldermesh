@@ -3178,8 +3178,33 @@ assert climbs_found("meshed=1&no_via=1") == set(look) - {"ce", "cg"}
 assert climbs_found("meshed=1&no_old=1&no_via=1") == {"cb", "cd"}
 with urllib.request.urlopen(f"http://127.0.0.1:{web.server_port}/api/climbs?meshed=1&no_old=1&no_via=1") as r:
     assert {c["id"]: c["n_links"] for c in json.loads(r.read()) if c["id"] in look} == {"cb": 1, "cd": 1}
+
+
+def climbs_listed(query: str) -> list:
+    with urllib.request.urlopen(f"http://127.0.0.1:{web.server_port}/api/climbs?{query}") as r:
+        return [c["id"] for c in json.loads(r.read())]
+
+
+# sorted by newest mesh, or grade; meshes of no climb among them
+made("lo", since + 90)
+made("lr", since + 95)
+made("lg", since - 10000, source="upload")
+server.q("UPDATE meshes SET replaced_by='lo' WHERE id='lr'", write=True)
+server.q("UPDATE meshes SET name='sink v7 (capture)' WHERE id='lg'", write=True)
+some = lambda query, ids: [c for c in climbs_listed(query) if c in ids]  # noqa: E731
+assert some("", ["ca", "cb", "cc", "cd", "cf", "lo"]) == ["cb", "cd", "cf", "ca", "cc"], "no meshes unless asked for"
+assert some("meshes=1", ["ca", "cb", "cc", "cd", "cf", "lo", "lr"]) == ["cb", "lo", "cd", "cf", "ca", "cc"]
+assert some("meshes=1&asc=1", ["ca", "cb", "lo"]) == ["ca", "lo", "cb"]
+whole = climbs_listed("meshes=1")
+assert sum((climbs_listed(f"meshes=1&limit=2&offset={i}") for i in range(0, len(whole), 2)), []) == whole, "page by page"
+for cid, g in (("ca", "V2-3 5+"), ("cb", "5.10c 6b 20 VII E2 5b V10 4"), ("cc", "V2+ 5+"), ("cd", "V-easy 3")):
+    server.q("UPDATE climbs SET grade=? WHERE id=?", g, cid, write=True)
+assert some("meshes=1&sort=grade", ["ca", "cb", "cc", "cd", "cf", "lg"]) == ["cb", "lg", "ca", "cc", "cd", "cf"], "none last"
+assert some("meshes=1&sort=grade&asc=1", ["ca", "cb", "cc", "cd", "cf", "lg"]) == ["cd", "cc", "ca", "lg", "cb", "cf"], "either way"
+assert some("meshes=1&q=sink", ["lg", "lo"]) == ["lg"]
+assert server.grade_rank(None, "Unnamed V50") is None and server.grade_rank("V4-") < server.grade_rank("V4") < server.grade_rank("V4+")
 web.shutdown()
-print("hiding old and neighbours' meshes OK")
+print("hiding old and neighbours' meshes, and sorting climbs OK")
 
 # --- beta found in each new mesh with video frames placed in it; kept videos beta can't use, deleted once settled ------
 fresh()

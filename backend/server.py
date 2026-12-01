@@ -1129,6 +1129,55 @@ MESH_COUNT = ("((SELECT COUNT(*) FROM mesh_links l WHERE l.climb_id=climbs.id AN
               " + (SELECT COUNT(*) FROM meshes b WHERE b.boulder=climbs.area_path AND b.replaced_by IS NULL AND b.hidden IS NULL))")
 
 
+GRADE_V = re.compile(r"\bV(-?easy|\d+)(?:-(\d+)|([+-]))?(?![\w])", re.I)
+
+
+def grade_rank(grade: str | None, name: str | None = None) -> float | None:
+    """How hard a climb is, to sort by: by its V grade, wherever in its grade that is (after a route's), else at the end
+    of its name, if one that can be (V17 or under). V4- is under V4, V4+ over it, and V4-5 halfway to V5. None for none."""
+    m, named = GRADE_V.search(grade or ""), False
+    if not m:
+        m, named = re.search(GRADE_V.pattern + r"(?: \(capture\))*\s*$", name or "", re.I), True
+    if not m:
+        return None
+    low = -1 if "easy" in m[1].lower() else int(m[1])
+    if named and low > 17:
+        return None
+    high = int(m[2]) if m[2] else low
+    return (low + high) / 2 + {"-": -1 / 3, "+": 1 / 3}.get(m[3], 0)
+
+
+CLIMB_SORTS = ("meshed", "grade", "added")
+
+
+def newest_meshes(fresh: str, no_via: bool, unseen: set[str]) -> tuple[dict[str, float], dict[str, float]]:
+    """When each climb's newest mesh was made, and each boulder's (by climbs.area_path), of those its card counts.
+
+    Args:
+        fresh: SQL leaving out meshes m, as climb_rows() has it.
+        no_via: leave out those an area linked a climb to that were made for another climb.
+        unseen: meshes whoever asks can't see, as they await approval.
+    """
+    own, boulders = {}, {}
+    for r in q(f"SELECT l.climb_id, l.mesh_id, m.created FROM mesh_links l JOIN meshes m ON m.id=l.mesh_id WHERE 1{fresh}"
+               + (" AND COALESCE(l.note,'') NOT LIKE ?" if no_via else ""), *([SHARED + "%"] if no_via else [])):
+        if r["mesh_id"] not in unseen:
+            own[r["climb_id"]] = max(own.get(r["climb_id"], 0), r["created"] or 0)
+    for r in q(f"SELECT m.id, m.boulder, m.created FROM meshes m WHERE boulder IS NOT NULL AND replaced_by IS NULL{fresh}"):
+        if r["id"] not in unseen:
+            boulders[r["boulder"]] = max(boulders.get(r["boulder"], 0), r["created"] or 0)
+    return own, boulders
+
+
+def climbless_meshes(fresh: str, unseen: set[str], words: list[str]) -> list[dict]:
+    """Current meshes no climb is linked to, and on no climb's boulder, for the Climbs tab to list among the climbs:
+    with each word in their name or boulder. fresh and unseen are as newest_meshes() has them."""
+    sql = (f"SELECT m.* FROM meshes m WHERE m.replaced_by IS NULL{fresh} AND NOT EXISTS (SELECT 1 FROM mesh_links l WHERE l.mesh_id=m.id)"
+           " AND (m.boulder IS NULL OR m.boulder NOT IN (SELECT area_path FROM climbs WHERE area_path IS NOT NULL))")
+    sql += " AND (m.name LIKE ? OR m.boulder LIKE ?)" * len(words)
+    return [m for m in q(sql, *[f"%{w}%" for w in words for _ in range(2)]) if m["id"] not in unseen]
+
+
 HIDDEN_NOTE = "its mesh was hidden as a failure: "
 
 
@@ -17234,20 +17283,24 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/campaigns":   # kept, as the Areas tab asks every 5 s while areas run (kept_campaigns())
                 return self.send_bytes(kept_campaigns(list_who(self.is_editor(), self.who())), "application/json", "no-cache")
             # ---- climbs
-            if p == "/api/climbs":   # the newest, or with q those of every climb with each of its words: limit (most 2000) from offset
-                sql, args, order = "SELECT id FROM climbs", [], []
+            if p == "/api/climbs":   # each climb, or with q those with each of its words: limit (most 2000) from offset
+                # sort: by newest mesh (meshed, the default), grade (hardest first) or when added; asc=1 turns it round.
+                # meshes=1: meshes of no climb too, among them, as {kind: "mesh"}
+                sort, asc = (qs.get("sort") or ["meshed"])[0], bool(qs.get("asc"))
+                if sort not in CLIMB_SORTS:
+                    return self.send_json({"error": f"sort is one of {', '.join(CLIMB_SORTS)}"}, 400)
+                args = []
                 conds, doubts = [], coord_doubts()
                 if qs.get("doubtful"):    # only those whose coordinates look wrong
                     conds.append(f"id IN ({','.join('?' * len(doubts)) or 'NULL'})")
                     args += list(doubts)
                 text = (qs.get("q") or [""])[0].strip()
-                for word in SOURCE_PHRASE.sub("climbing-history", text).split()[:8]:
+                words = SOURCE_PHRASE.sub("climbing-history", text).split()[:8]
+                for word in words:
                     src = SOURCE_WORDS.get(re.sub(r"(org|com|io)$", "", re.sub(r"[^a-z]", "", word.lower())))
                     conds.append("(name LIKE ? OR boulder_name LIKE ? OR area_path LIKE ? OR grade LIKE ?"
                                  + (" OR source=?)" if src else ")"))
                     args += [f"%{word}%"] * 4 + [src] * bool(src)
-                if text:
-                    order, oargs = ["lower(name)=lower(?) DESC", "name LIKE ? DESC"], [text, f"%{text}%"]
                 if qs.get("source"):
                     conds.append("source=?")
                     args.append(qs["source"][0])
@@ -17260,20 +17313,42 @@ class Handler(BaseHTTPRequestHandler):
                                  + (" AND COALESCE(l.note,'') NOT LIKE ?" if no_via else "") + ") OR area_path IN "
                                  f"(SELECT boulder FROM meshes m WHERE boulder IS NOT NULL AND replaced_by IS NULL{fresh}))")
                     args += [SHARED + "%"] if no_via else []
-                if conds:
-                    sql += " WHERE " + " AND ".join(conds)
-                if qs.get("multi"):     # those with more than one mesh first, to pick out
-                    order = [f"{mesh_count(no_old)} > 1 DESC"] + order
                 try:
                     limit = min(max(int((qs.get("limit") or ["500"])[0]), 1), 2000)
                     offset = max(int((qs.get("offset") or ["0"])[0]), 0)
                 except ValueError:
                     return self.send_json({"error": "limit and offset are whole numbers"}, 400)
-                sql += " ORDER BY " + ", ".join(order + ["created DESC"]) + f" LIMIT {limit} OFFSET {offset}"
-                ids = [r["id"] for r in q(sql, *args, *([SHARED + "%"] if qs.get("multi") else []), *(oargs if text else []))]
+                multi = bool(qs.get("multi"))     # those with more than one mesh first, to pick out
+                rows = q("SELECT id, name, grade, area_path, created" + (f", {mesh_count(no_old)} > 1 AS multi" if multi else "")
+                         + " FROM climbs" + (" WHERE " + " AND ".join(conds) if conds else ""),
+                         *([SHARED + "%"] if multi else []), *args)
+                me, waiting = self.who(), unapproved_meshes()
+                unseen = {m for m, whose in waiting.items() if not (me and (accounts_mod.is_editor(me) or whose == me["id"]))}
+                own, on_boulder = newest_meshes(fresh, no_via, unseen)
+                for r in rows:
+                    r["made"] = max(own.get(r["id"], 0), on_boulder.get(r["area_path"], 0)) or None
+                loose = {}
+                if qs.get("meshes") and not qs.get("doubtful") and not qs.get("source"):
+                    loose = {m["id"]: m for m in climbless_meshes(fresh, unseen, words)}
+                    rows += [{"id": m["id"], "name": m["name"], "grade": None, "created": m["created"], "made": m["created"]}
+                             for m in loose.values()]
+
+                def place(r):
+                    first = [not r.get("multi")]
+                    if text and sort != "grade":     # what's called that first; by grade, only by grade
+                        name = (r["name"] or "").lower()
+                        first += [name != text.lower(), text.lower() not in name]
+                    key = {"meshed": r["made"], "added": r["created"]}.get(sort) if sort != "grade" else grade_rank(r["grade"], r["name"])
+                    # none last either way; alike, the newest first
+                    return (*first, key is None, (key or 0) * (1 if asc else -1), -(r["made"] or 0), -(r["created"] or 0), r["id"])
+                rows = sorted(rows, key=place)[offset:offset + limit]
+                ids = [r["id"] for r in rows if r["id"] not in loose]
                 slugs = climb_slugs(ids)
-                return self.send_json([{**r, "coords_doubt": doubts.get(r["id"]), "slug": slugs.get(r["id"])}
-                                       for r in climb_rows(ids, no_old=no_old, no_via=no_via, visitor=visitor)])
+                full = {r["id"]: {**r, "coords_doubt": doubts.get(r["id"]), "slug": slugs.get(r["id"])}
+                        for r in climb_rows(ids, no_old=no_old, no_via=no_via, visitor=visitor)}
+                full.update({mid: {"kind": "mesh", **{k: m[k] for k in ("id", "name", "created", "lat", "lng", "hidden")},
+                                   "awaits_approval": mid in waiting} for mid, m in loose.items()})
+                return self.send_json([full[r["id"]] for r in rows if r["id"] in full])
             if p == "/api/climbs/count":
                 return self.send_json({"climbs": q("SELECT count(*) AS n FROM climbs", one=True)["n"], "doubtful": len(coord_doubts()),
                                        "multi": q(f"SELECT count(*) AS n FROM climbs WHERE {MESH_COUNT} > 1", SHARED + "%", one=True)["n"]})

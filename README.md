@@ -71,6 +71,10 @@ Mountain Project here is linked to it by name and position: the Mountain Project
 its boulder is meshed the usual way too. The admin page's *Footage to ask for* lists the climbers whose footage is only
 on Instagram, with a message drafted for each, to send yourself. `design.md` has the rest.
 
+The Climbs tab lists climbs by when their newest mesh was made, newest first, or by *Grade*, hardest first; the arrow
+beside it turns either round, and the browser remembers both. Meshes of no climb are listed among them, tagged *mesh only*:
+by grade, where their names end in one, else last, as climbs without a V grade are.
+
 The Climbs tab's search finds every climb from a source by its name (*climbing-history.org*, *climbing history*,
 *OpenBeta*, *Kaya*), as well as those it names; Mountain Project's name doesn't, as nearly every climb is from it. The
 share button beside the box copies a link to that search, which opens the Climbs tab with it, its *Hide climbs without
