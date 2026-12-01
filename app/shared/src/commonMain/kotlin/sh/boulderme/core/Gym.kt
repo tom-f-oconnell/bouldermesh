@@ -476,14 +476,15 @@ class Gym {
             if (bare[i].photo == bare[j].photo || angleDeg(bare[i].d, bare[j].d) < MEET_DEG) continue
             meet(bare[i].o, bare[i].d, bare[j].o, bare[j].d)?.let { seeds.add(it to false) }
         }
+        val byPhoto = rays.groupBy { it.photo }.values.toList()
         val groups = ArrayList<Group>()
         fun taken(p: Vec3) = groups.any { it.p.distance(p) < max(JOIN_M, it.rM) }
         for (pk in picks.filter { it.spell == spell }) { val p = pk.p; val own = Triple(pk.blob.l, pk.blob.a, pk.blob.b)
-            refine(p, rays)?.let { g -> groups.add(Group(if (g.p.distance(p) < JOIN_MOST_M) g.p else p, g.photos, g.rM, true, g.lab ?: own)) }
+            refine(p, byPhoto)?.let { g -> groups.add(Group(if (g.p.distance(p) < JOIN_MOST_M) g.p else p, g.photos, g.rM, true, g.lab ?: own)) }
                 ?: groups.add(Group(p, 0, 0.05, true, own)) }
         for ((seed, tracked) in seeds) {
             if (taken(seed)) continue
-            val g = refine(seed, rays) ?: continue
+            val g = refine(seed, byPhoto) ?: continue
             if (g.photos < MIN_PHOTOS || (g.photos < 3 && !(tracked && g.p.distance(seed) < AGREE_M))) continue
             if (g.photos < SEEN_SHARE * inView(g.p)) continue       // rays of different holds of the colour meeting by chance
             if (!taken(g.p)) groups.add(g)
@@ -520,12 +521,22 @@ class Gym {
      * Where the rays near `seed` meet most nearly: each photo's nearest ray within reach, the point that's nearest them
      * all, again with the reach narrowed. Null if fewer than two photos' rays come near, or they're too nearly one way.
      */
-    private fun refine(seed: Vec3, rays: List<Ray>): Group? {
+    private fun refine(seed: Vec3, byPhoto: List<List<Ray>>): Group? {
         var p = seed
         var tol = REFINE_FIRST_M
-        var support: List<Ray> = emptyList()
+        val support = ArrayList<Ray>(byPhoto.size)
         repeat(REFINE_ROUNDS) {
-            support = rays.groupBy { it.photo }.values.mapNotNull { rs -> rs.minByOrNull { rayDistance(it.o, it.d, p) }?.takeIf { rayDistance(it.o, it.d, p) <= tol + MEET_PER_M * it.o.distance(p) } }
+            support.clear()
+            for (rs in byPhoto) {
+                var best: Ray? = null
+                var least = Double.POSITIVE_INFINITY
+                for (r in rs) {
+                    val d = rayDistance2(r, p)
+                    if (d < least) { least = d; best = r }
+                }
+                val r = best ?: continue
+                if (sqrt(least) <= tol + MEET_PER_M * r.o.distance(p)) support.add(r)
+            }
             if (support.size < 2) return null
             p = nearest(support) ?: return null
             tol = max(REFINE_LAST_M, tol * 0.5)
@@ -535,21 +546,33 @@ class Gym {
         return Group(p, support.size, sizes[sizes.size / 2], false, Triple(support.sumOf { it.blob.l } / n, support.sumOf { it.blob.a } / n, support.sumOf { it.blob.b } / n))
     }
 
+    /**
+     * rayDistance() squared, making no objects: with a capture's hundreds of patches a photo it's asked many millions of
+     * times, under the lock that the drawing waits for (it froze the picture for up to 7.6 s a photo, Nov 30, 2026).
+     */
+    private fun rayDistance2(r: Ray, p: Vec3): Double {
+        val x = p.x - r.o.x; val y = p.y - r.o.y; val z = p.z - r.o.z
+        val t = max(0.0, x * r.d.x + y * r.d.y + z * r.d.z)
+        val dx = x - r.d.x * t; val dy = y - r.d.y * t; val dz = z - r.d.z * t
+        return dx * dx + dy * dy + dz * dz
+    }
+
     /** The point nearest all these rays (least squares), or null if they're too nearly parallel to say. */
     private fun nearest(rays: List<Ray>): Vec3? {
-        val a = DoubleArray(9); val b = DoubleArray(3)
+        var xx = 0.0; var xy = 0.0; var xz = 0.0; var yy = 0.0; var yz = 0.0; var zz = 0.0
+        var bx = 0.0; var by = 0.0; var bz = 0.0
         for (r in rays) {
-            val d = doubleArrayOf(r.d.x, r.d.y, r.d.z); val o = doubleArrayOf(r.o.x, r.o.y, r.o.z)
-            for (i in 0..2) for (j in 0..2) {
-                val m = (if (i == j) 1.0 else 0.0) - d[i] * d[j]
-                a[3 * i + j] += m; b[i] += m * o[j]
-            }
+            val d = r.d; val o = r.o
+            val along = d dot o
+            xx += 1 - d.x * d.x; xy -= d.x * d.y; xz -= d.x * d.z; yy += 1 - d.y * d.y; yz -= d.y * d.z; zz += 1 - d.z * d.z
+            bx += o.x - d.x * along; by += o.y - d.y * along; bz += o.z - d.z * along
         }
-        val det = a[0] * (a[4] * a[8] - a[5] * a[7]) - a[1] * (a[3] * a[8] - a[5] * a[6]) + a[2] * (a[3] * a[7] - a[4] * a[6])
+        val cx = yy * zz - yz * yz; val cy = xz * yz - xy * zz; val cz = xy * yz - xz * yy      // the symmetric matrix's cofactors
+        val det = xx * cx + xy * cy + xz * cz
         if (abs(det) < 1e-6 * rays.size * rays.size * rays.size) return null
-        fun col(k: Int) = DoubleArray(9) { idx -> if (idx % 3 == k) b[idx / 3] else a[idx] }
-        fun det3(m: DoubleArray) = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6])
-        return Vec3(det3(col(0)) / det, det3(col(1)) / det, det3(col(2)) / det)
+        return Vec3((cx * bx + cy * by + cz * bz) / det,
+                    (cy * bx + (xx * zz - xz * xz) * by + (xy * xz - xx * yz) * bz) / det,
+                    (cz * bx + (xy * xz - xx * yz) * by + (xx * yy - xy * xy) * bz) / det)
     }
 
     /** Where two rays come nearest each other, if that's ahead of both and they pass within MEET_M of each other there. */
