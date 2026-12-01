@@ -801,6 +801,35 @@ server.q(f"DELETE FROM projects WHERE id IN ('{of_area}','{checked}','{before}',
 with server.jobs.mutex:
     server.jobs.queue.clear()
 assert json.loads(server.q("SELECT job FROM projects WHERE id=?", ran, one=True)["job"])["resume"], "it had started: Retry carries on with it"
+# stopped between its harvest and its meshing ("harvested", its job started and not ended), a job is queued again to carry
+# on if it had more to do: its mesh, or its boulder's, but not a harvest alone, nor one whose photos can't make a mesh.
+# What an earlier mesh of it left is dropped, unless it was carrying on with that
+H = {"type": "harvest", "sources": [], "reconstruct": True}
+gap = {}
+for name, job, harvest, began in (("mesh", H, {}, True), ("resumed", {**H, "resume": True}, {}, True), ("boulder", {"type": "boulder"}, {}, True),
+                                  ("then", {**H, "reconstruct": False, "then_boulder": '["x"]'}, {}, True),
+                                  ("alone", {**H, "reconstruct": False}, {}, True), ("poor", H, "poor", True), ("ended", H, {}, False)):
+    p = gap[name] = busy_harvest(job, "harvest complete: 14 image(s)", status="harvested")
+    (server.PROJECTS / p / "work").mkdir()
+    server.q("UPDATE projects SET job_started=?, harvest=? WHERE id=?", time.time() if began else None, json.dumps({"diversity": harvest}), p, write=True)
+real_judge, server.diversity_mod.judge = server.diversity_mod.judge, lambda d: "poor" if d == "poor" else "good"
+server.init_db()
+server.diversity_mod.judge = real_judge
+got = {k: dict(server.q("SELECT status, job, job_started FROM projects WHERE id=?", p, one=True)) for k, p in gap.items()}
+assert {k for k, r in got.items() if r["status"] == "queued" and json.loads(r["job"])["resume"]} == {"mesh", "resumed", "boulder", "then"}, got
+assert all(got[k]["status"] == "harvested" for k in ("alone", "poor", "ended")) and not any(r["job_started"] for r in got.values()), got
+assert {k for k, p in gap.items() if not (server.PROJECTS / p / "work").exists()} == {"mesh", "boulder", "then"}
+assert "queued again, to carry on" in server.read_log(gap["mesh"])
+server.q(f"DELETE FROM projects WHERE id IN ({','.join('?' * len(gap))})", *gap.values(), write=True)
+# one carried on whose harvest was finished is left harvested if it isn't meshed, not harvesting
+server.q("INSERT INTO climbs(id,source,source_id,url,name,data) VALUES('gapclimb0001','test','gap','x','Gap',?)",
+         json.dumps(server.Climb(source="test", source_id="gap", url="x", name="Gap").to_dict()), write=True)
+carried = busy_harvest({**H, "reconstruct": False}, "harvest complete: 14 image(s)")
+server.q("UPDATE projects SET climb_id='gapclimb0001', harvest=? WHERE id=?", json.dumps({"images": 3, "diversity": {}}), carried, write=True)
+server.run_harvest(carried, set(), False, resume=True)
+assert server.q("SELECT status FROM projects WHERE id=?", carried, one=True)["status"] == "harvested", server.read_log(carried)
+server.q("DELETE FROM projects WHERE id=?", carried, write=True)
+server.q("DELETE FROM climbs WHERE id='gapclimb0001'", write=True)
 # one that a worker here had started (job_started, run_job()) is queued again by itself, carrying on, ahead of those
 # asked for after it; one an area's climb runs as part of it (no job_started) isn't
 server.q("UPDATE projects SET status='running', job_started=? WHERE id=?", time.time(), ran, write=True)

@@ -568,9 +568,11 @@ def init_db() -> None:
         con.execute("UPDATE campaigns SET status='running', only_retries=1, note=NULL WHERE status='done' AND EXISTS (SELECT 1 FROM "
                     "campaign_items i WHERE i.campaign_id=campaigns.id AND i.status='pending' AND i.redo IS NOT NULL "
                     "AND COALESCE(i.old_rerun, 0)=0 AND i.paused IS NULL)")
-        started = con.execute("SELECT id, job FROM projects WHERE status IN ('running','harvesting') AND job IS NOT NULL "
-                              "AND job_started IS NOT NULL").fetchall()     # not an area's climb's, run as part of it
+        started = con.execute("SELECT id, status, job, harvest FROM projects WHERE status IN ('running','harvesting','harvested') "
+                              "AND job IS NOT NULL AND job_started IS NOT NULL").fetchall()     # not an area's climb's, run as part of it
         for r in started:
+            if r["status"] == "harvested" and not harvest_goes_on(r):
+                continue
             try:
                 job = {**json.loads(r["job"]), "resume": True}      # it had started: it carries on from the last step it finished
             except ValueError:
@@ -603,6 +605,23 @@ def init_db() -> None:
     for r in waiting:
         append_log(r["id"], "-- the server restarted during this job: it's queued again, to carry on from the last step it finished"
                    if r["id"] in resumed else "-- the server restarted before this job started: it's queued again, as it was")
+
+
+def harvest_goes_on(r) -> bool:
+    """Whether a project a restart found harvested, with its job started and not ended (stopped between its harvest and
+    its meshing), had more to do: its mesh to make, unless its photos can't make one, or its boulder's. Its work folder is
+    then dropped, as it would have been as meshing began (else it'd carry on from a mesh made before of other photos),
+    unless the job was carrying on with it already. r: the project's id, job and harvest."""
+    try:
+        job = json.loads(r["job"])
+        poor = diversity_mod.judge((json.loads(r["harvest"] or "{}") or {}).get("diversity")) == "poor"
+    except (ValueError, AttributeError):
+        return False
+    if not (job.get("then_boulder") or not poor and (job["type"] != "harvest" or job.get("reconstruct"))):
+        return False
+    if job["type"] in ("harvest", "boulder") and not job.get("resume"):
+        shutil.rmtree(PROJECTS / r["id"] / "work", ignore_errors=True)
+    return True
 
 
 def job_through(con, r) -> bool:
@@ -7403,6 +7422,7 @@ def run_harvest(pid: str, sources: set[str], reconstruct: bool, relevance_filter
         if finished:
             summary = json.loads(finished)
             log("the photos were already harvested")
+            q("UPDATE projects SET status='harvested' WHERE id=?", pid, write=True)      # what it's left as, if it isn't meshed
         else:
             if (resume or again) and not add:
                 for partial in ("photos", "rejected"):
@@ -7720,6 +7740,7 @@ def run_boulder(pid: str, resume: bool = False, fetch: bool = True, keep_better:
         if finished:
             summary = json.loads(finished)
             log("its climbs' photos were already pooled")
+            q("UPDATE projects SET status='harvested' WHERE id=?", pid, write=True)      # what it's left as, if it isn't meshed
         else:
             for partial in ("photos", "rejected"):
                 shutil.rmtree(pdir / partial, ignore_errors=True)
