@@ -47,7 +47,7 @@ class Store(context: Context) {
         get() = prefs.getBoolean("ding_kept", false)
         set(v) = prefs.edit().putBoolean("ding_kept", v).apply()
     var steadiness: String  // how still the phone has to be for a photo (core Steadiness' key), as the capture screen was left
-        get() = prefs.getString("steadiness", "strict") ?: "strict"
+        get() = prefs.getString("steadiness", null) ?: sh.boulderme.core.Steadiness.DEFAULT.key
         set(v) = prefs.edit().putString("steadiness", v).apply()
     var fullPhotos: Boolean // photos are full-size stills asked of the camera itself (StillCamera), not the frames ARCore tracks with
         get() = prefs.getBoolean("full_photos", false)

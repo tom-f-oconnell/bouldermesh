@@ -57,7 +57,7 @@ object CaptureGuide {
     private val PHOTOS = "3. Take photos" to
         "The words and arrows at the top say where to stand and where to point. With Auto on, each photo is " +
         "taken by itself once the phone is steady and the view adds something; Take takes one yourself. Steady: says " +
-        "how steady: strict to begin with, relaxed where holding still is hard (up a pole, on soft mats), off for at once.\n" +
+        "how steady: relaxed to begin with, strict for the sharpest photos where holding still is easy, off for at once.\n" +
         "Skip this passes over a part you can't get to, and Can't reach that side over a whole side. Doing: " +
         "switches what counts: the whole rock, or only its climbs. Mark a hold asks for close photos of a hold you tap."
 

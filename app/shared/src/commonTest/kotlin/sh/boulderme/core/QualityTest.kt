@@ -71,7 +71,7 @@ class QualityTest {
         assertTrue(Quality.judge(null, 2.4, motionLimit = null).ok, "with no limit on its motion, only its pixels decide")
         assertTrue(Quality.judge(null, 0.4, turnRadS = 0.2, turnLimit = 0.135).reasons.single().contains("turning") && Quality.judge(null, 0.4, turnRadS = 0.2).ok)
         assertTrue(Quality.judge(null, 3.0, turnRadS = 0.2, turnLimit = 0.135).reasons.single().contains("moving"), "one reason for the phone's motion, not two")
-        assertTrue(Steadiness.of("relaxed") == Steadiness.RELAXED && Steadiness.of(null) == Steadiness.STRICT && Steadiness.OFF.next() == Steadiness.STRICT)
+        assertTrue(Steadiness.of("relaxed") == Steadiness.RELAXED && Steadiness.of(null) == Steadiness.RELAXED && Steadiness.OFF.next() == Steadiness.STRICT)
         val dark = Quality.imageStats(ByteArray(w * h) { if (it % 2 == 0) 2 else 90 }, w, h)
         assertTrue(Quality.judge(dark, 0.2).reasons.any { "dark" in it })
         // turning 0.2 rad/s through a 1/250 s shutter at 3000 pixels of focal length: 2.4 pixels

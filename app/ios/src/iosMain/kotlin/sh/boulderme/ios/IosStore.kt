@@ -46,7 +46,7 @@ class IosStore {
         get() = prefs.boolForKey("ding_kept")
         set(v) = prefs.setBool(v, forKey = "ding_kept")
     var steadiness: String  // how still the phone has to be for a photo (core Steadiness' key), as the capture screen was left
-        get() = prefs.stringForKey("steadiness") ?: "strict"
+        get() = prefs.stringForKey("steadiness") ?: sh.boulderme.core.Steadiness.DEFAULT.key
         set(v) = prefs.setObject(v, forKey = "steadiness")
     var tickSame: Boolean   // a tick over and over while a photo from where the phone is would add nothing
         get() = prefs.boolForKey("tick_same")

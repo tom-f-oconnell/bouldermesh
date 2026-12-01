@@ -39,7 +39,14 @@ enum class Steadiness(val key: String, val gatePx: Double?, val dwellS: Double, 
 
     fun next(): Steadiness = entries[(ordinal + 1) % entries.size]
 
-    companion object { fun of(key: String?): Steadiness = entries.firstOrNull { it.key == key } ?: STRICT }
+    companion object {
+        /**
+         * What the apps' captures start with until the capture screen's button is pressed: relaxed for now (the user,
+         * Dec 1). A session made without saying is still strict, as the tests of strict go by.
+         */
+        val DEFAULT = RELAXED
+        fun of(key: String?): Steadiness = entries.firstOrNull { it.key == key } ?: DEFAULT
+    }
 }
 
 object Quality {

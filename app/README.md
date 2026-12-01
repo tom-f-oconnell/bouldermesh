@@ -35,8 +35,9 @@ phone yet**: see [What's been checked](#whats-been-checked).
    stop for a photo at each halving of the distance. The app takes a photo by itself when you're holding still somewhere useful, and says so
    when one came out blurred or badly lit. *Skip this* leaves what can't be reached (too high, the back). *Take* takes
    one whatever is in view, as soon as you hold still (*Hold still…* while it waits, up to 8 s).
-   *Steady:* says how still that is: *strict* as it starts; *relaxed* where holding still is hard (on a pole, hanging
-   off the wall, on a gym's soft mats), for a mesh as good in shape and a little softer to look at; *off* takes at once.
+   *Steady:* says how still that is: *relaxed* as it starts (for now), for a mesh as good in shape as strict's and a
+   little softer to look at, and what suits a pole, hanging off the wall or a gym's soft mats; *strict* for the
+   sharpest photos; *off* takes at once.
 5. **Finish**, then *Upload* once you have signal. The server meshes your photos together with the mesh's own.
    Missed the scenery or the panorama? While you're still at the rock and nothing is sent, *Add more* on the capture
    carries it on: the turn on the spot again (the panorama), line up again, then 8 or so photos of the rock before
@@ -202,7 +203,7 @@ in Terms.kt), from the next start (or at once when signing in). The phone's own 
   more than 5% of its middle (half its width by half its height) is blown out, or 25% of all of it, or 25% of it is
   black, or if the phone had lost track of where it was. Sky and sunlit ground at a picture's edges are let be. After
   one not kept for its light, Auto takes no other until the phone has moved 10 cm or turned 8°.
-- **Steady** (the capture screen's button, kept from one capture to the next): *strict* takes a photo once that smear
+- **Steady** (the capture screen's button, kept from one capture to the next; *relaxed* until it's pressed): *strict* takes a photo once that smear
   has been under 1 pixel for 0.3 s; *relaxed* at the first frame it's under 2, and keeps a photo by what its pixels
   show (softer than half this capture's usual isn't kept, which is about 3 pixels of smear) and not by the smear or
   the turning expected; *off* takes at once and keeps likewise. Strict and relaxed both take none while the phone
