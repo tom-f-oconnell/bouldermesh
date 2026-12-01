@@ -63,6 +63,17 @@ print("cameras OK")
 
 with tempfile.TemporaryDirectory() as td:
     td = Path(td)
+    # what a mesh's splat was fitted from
+    src = td / "src"
+    src.mkdir()
+    assert splat.source(src) is None, "no splat"
+    (src / splat.FILE).write_bytes(b"")
+    assert splat.source(src) == "photos", "no record"
+    for rec, want in (({"sources": "capture", "nudges": {"pano_x_01.jpg": []}}, "turn"), ({"nudges": {}}, "photos"),
+                      ({"sources": "capture", "nudges": {"pano_x_01.jpg": [], "scn_x_001.jpg": []}}, "walk")):
+        (src / splat.RECORD).write_text(json.dumps(rec))
+        assert splat.source(src) == want, rec
+
     # the .splat rows: 32 bytes, as GaussianSplats3D reads them (rotation bytes w, x, y, z)
     means = np.array([[1, 2, 3], [-1, 0, .5]], np.float32)
     scales = np.array([[.1, .2, .3], [1, 1, 1]], np.float32)

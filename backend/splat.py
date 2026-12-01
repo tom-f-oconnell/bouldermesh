@@ -67,6 +67,20 @@ def unavailable() -> str | None:
     return None
 
 
+def source(mesh_dir: Path) -> str | None:
+    """What a mesh's splat was fitted from: "walk" (frames of a capture's scenery walk, perhaps with others), "turn" (a
+    capture's turn on the spot and photos of the rock, with no walk) or "photos" (the mesh's photos alone, or nothing
+    says). None without a splat. A walk's frames are known by their names (app/FORMAT.md)."""
+    if not (mesh_dir / FILE).exists():
+        return None
+    try:
+        rec = json.loads((mesh_dir / RECORD).read_text())
+        names = list(rec.get("nudges") or {}) if rec.get("sources") == "capture" else []
+    except (OSError, ValueError, AttributeError):
+        names = []
+    return "walk" if any(n.startswith("scn_") for n in names) else "turn" if names else "photos"
+
+
 def rotation(q) -> "list[list[float]]":
     """World to camera, from COLMAP's quaternion w, x, y, z."""
     w, x, y, z = q

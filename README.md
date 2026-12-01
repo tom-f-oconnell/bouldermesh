@@ -775,7 +775,8 @@ here as the server starts; design.md, "A backdrop from the placed photos"). It's
 it's shown only where the site shows all its textures. Around a mesh with a splat (`scene.splat`, from
 `backend/splat.py`), *Scene* also shows what its photos saw around the rock, behind the mesh and fading into the backdrop;
 *Splats: Hide* leaves it out (they show by default). The admin page sets how far from the rock splats start
-(`viewer.splat_clear`, in times its radius: 1.2). Fitting splats is off (`SPLATS=1` turns it on for new meshes, and `python3 cli.py splat <mesh_id>` fits one),
+(`viewer.splat_clear`, in times its radius: 1.2), and whether splats made without a
+capture's scenery walk show (`viewer.splats_no_walk`, on), saying how many there are. Fitting splats is off (`SPLATS=1` turns it on for new meshes, and `python3 cli.py splat <mesh_id>` fits one),
 as it needs CUDA builds of torch and gsplat, and the few photos most meshes are placed from make poor ones: design.md,
 "Scenes around meshes". A splat is learnt from all of a mesh's photos, so it's shown only where the site shows all its textures.
 A capture from the phone apps can walk round the rock for its scenery (the capture screen's *Scenery*): its frames

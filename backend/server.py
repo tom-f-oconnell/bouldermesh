@@ -7027,7 +7027,7 @@ def _mesh_stamp(mid: str) -> tuple:
 def mesh_files_fields(r: dict) -> None:
     """Fill a mesh's row (from the meshes table) with what's read from its files: MESH_ROW_FIELDS, kept (_mesh_rows)."""
     st = settings()
-    key = (_mesh_stamp(r["id"]), st.get("site.textures"), st.get("viewer.preview_faces"), r.get("adds_to"), r.get("replaced_by"),
+    key = (_mesh_stamp(r["id"]), st.get("site.textures"), st.get("viewer.preview_faces"), st.get("viewer.splats_no_walk"), r.get("adds_to"), r.get("replaced_by"),
            r.get("filename"), r.get("source"), r.get("hidden"), r.get("awaits_approval"))
     got = _mesh_rows.get(r["id"])
     if got and got[0] == key and time.time() - got[1] < MESH_ROW_TTL:
@@ -7060,8 +7060,10 @@ def mesh_files_fields(r: dict) -> None:
     except Exception as e:
         r["check"] = None
         print(f"error: mesh {r['id']}'s model check: {type(e).__name__}: {e}", flush=True)
-    r["splat"] = (r.get("texture") == "full" or scene_free(r["id"])) and (MESHES / r["id"] / splat_mod.FILE).exists()
-    r["pano"] = r["splat"] and (MESHES / r["id"] / splat_mod.PANO_FILE).exists()
+    scene = r.get("texture") == "full" or scene_free(r["id"])
+    came = splat_mod.source(MESHES / r["id"])
+    r["splat"] = bool(scene and (came == "walk" or came and st.get("viewer.splats_no_walk")))
+    r["pano"] = scene and (MESHES / r["id"] / splat_mod.PANO_FILE).exists()
     r["bowl"] = bowl_shown(r["id"]) if r.get("texture") == "full" else None
     try:
         r["pack"] = pack_info(r)
@@ -11471,6 +11473,18 @@ def frames_from_video(pid: str, video: Path) -> None:
 
 _splats: "queue.Queue[str]" = queue.Queue()
 _splat_now: dict = {}       # {mid} while one is fitted
+
+
+def splat_counts() -> dict:
+    """How many meshes (but for deleted ones) have a splat, by what it was fitted from (splat.source()), for the admin page."""
+    out = {"walk": 0, "turn": 0, "photos": 0}
+    ids = {r["id"] for r in q("SELECT id FROM meshes")}
+    for f in MESHES.glob(f"*/{splat_mod.FILE}"):
+        if f.parent.name in ids:
+            came = splat_mod.source(f.parent)
+            if came:
+                out[came] += 1
+    return out
 
 
 def queue_splat(mid: str) -> None:
@@ -19410,7 +19424,7 @@ def admin_state() -> dict:
             "usage": {**_usage, "cap": data_cap() or None, "full": full(), **room_left()}, "timings": timings_summary(),
             "stops": [dict(r) for r in q("SELECT at, kind, id, name, was FROM job_stops ORDER BY at DESC LIMIT 30")],
             "texture_again": texture_again_state(), "black_textures": black_textures(), "repack": repack_progress(), "beta_again": again_state(),
-            "packing": pack_progress(), "skyline": skyline_progress(), "rest_waiting": len(rest_waiting()), "youtube_research": research_status(), "untied_meshes": len(untied_meshes()), "old_meshes": old_mesh_report(), "abtests": abtests_state(), "video_holds": q("SELECT what, since, coming, notified FROM video_holds ORDER BY since"), "tiers": {k: v for k, v in mesh_tiers().items() if k != "ids"} | {"texture_ids": mesh_tiers()["ids"]["texture"], "collapsed_scan": dict(_collapsed_scan), "records": dict(_records_state)}, "boulder_shares": boulder_shares(), "cpu_count": len(os.sched_getaffinity(os.getpid())) if hasattr(os, "sched_getaffinity") else os.cpu_count(),
+            "packing": pack_progress(), "splats": splat_counts(), "skyline": skyline_progress(), "rest_waiting": len(rest_waiting()), "youtube_research": research_status(), "untied_meshes": len(untied_meshes()), "old_meshes": old_mesh_report(), "abtests": abtests_state(), "video_holds": q("SELECT what, since, coming, notified FROM video_holds ORDER BY since"), "tiers": {k: v for k, v in mesh_tiers().items() if k != "ids"} | {"texture_ids": mesh_tiers()["ids"]["texture"], "collapsed_scan": dict(_collapsed_scan), "records": dict(_records_state)}, "boulder_shares": boulder_shares(), "cpu_count": len(os.sched_getaffinity(os.getpid())) if hasattr(os, "sched_getaffinity") else os.cpu_count(),
             "offload": offload_mod.state(DATA, q), "backup": backup_state(),
             "manifest": {**manifest_state(), "quiet": manifest_quiet(), "hours": MANIFEST_HOURS}, "lost_blocks": lost_blocks()}
 

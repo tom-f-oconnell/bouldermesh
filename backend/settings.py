@@ -57,6 +57,7 @@ DEFAULTS = {
     # rest (glbpack.py): 150,000 is about 1 MB, and on Caveman looks the same at a phone's size; 0: no previews
     "viewer.preview_faces": 150_000,
     "viewer.splat_clear": 1.2,             # no splat nearer a rock's middle than this many times its radius; 0: no clear space
+    "viewer.splats_no_walk": True,         # show splats fitted with no frames of a capture's scenery walk too
     # each new mesh made here with at least this many faces has its textures packed tighter (texrepack.py), on machines
     # that connect here: about a quarter less of a phone's graphics memory on the biggest; 0: none
     "viewer.repack_faces": 2_000_000,

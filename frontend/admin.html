@@ -437,6 +437,8 @@
       <div><label>Meshes of at least this many faces have their textures packed tighter <small>(on machines that connect here; 0: none)</small></label><input type="number" id="repack-faces" min="0" max="100000000" step="100000">
         <div class="note" id="repack-note"></div></div>
       <div><label>Splats start this many times the rock's radius from its middle <small>(0: no clear space round it)</small></label><input type="number" id="splat-clear" min="0" max="10" step="0.1"></div></div>
+    <label class="choice"><input type="checkbox" id="splats-no-walk"> Show splats made without a scenery walk too <small>(panoramas and backdrops show either way)</small></label>
+    <div class="note" id="splats-note"></div>
     <label>The iPhone app's TestFlight public link <small>(https://testflight.apple.com/join/…; shown only to accounts, and to whoever opens an invite; empty: none)</small></label><input type="text" id="testflight-url" maxlength="100" placeholder="https://testflight.apple.com/join/…">
     <label>The "?" tab's Donate button goes to <small>(an https:// address; empty: no button)</small></label><input type="text" id="donate-url" maxlength="300" placeholder="https://…">
     <div class="note">Then the rest of it comes, with a sharper texture. A copy is made only for a mesh with at least twice as
@@ -818,6 +820,7 @@ function render(s){
   $('#texture-second').checked = v['mesh.texture_every_second'];
   $('#mapper-method').value = v['mesh.mapper'] || 'incremental';
   $('#beta-auto').checked = v['beta.auto'];
+  $('#splats-no-walk').checked = v['viewer.splats_no_walk']; $('#splats-note').textContent = splatsNote(s.splats);
   if (document.activeElement !== $('#splat-clear')) $('#splat-clear').value = v['viewer.splat_clear'];
   if (document.activeElement !== $('#map-km')) $('#map-km').value = v['site.map_km'];
   if (document.activeElement !== $('#gym-radius')) $('#gym-radius').value = v['gyms.radius_m'];
@@ -1064,6 +1067,12 @@ function renderRepack(r){
       : `${esc(x.status)}${x.error ? ` <small>(${esc(x.error)})</small>` : ''}`;
     return `<tr><td>${esc(x.name || x.mid)} <small>${esc(x.mid)}${x.why ? `, ${esc(x.why)}` : ''}</small></td><td style="color:${x.status === 'failed' ? 'var(--bad)' : x.status === 'done' ? 'var(--ok)' : 'inherit'}">${said}</td>
       <td><progress max="1" value="${x.status === 'done' ? 1 : x.frac || 0}" style="width:100%"></progress></td></tr>`; }).join('')}</table>` : '';
+}
+function splatsNote(n){
+  if (!n) return '';
+  const meshes = k => `${k} mesh${k === 1 ? '' : 'es'}`, other = n.turn + n.photos;
+  return `${meshes(other)} with a splat made without a walk` + (other ? ` (${n.turn} from a capture's turn on the spot and rock photos, ${n.photos} from a mesh's photos alone)` : '')
+    + `; ${meshes(n.walk)} with one made with a walk.`;
 }
 function packNote(p){
   if (!p) return '';
@@ -1441,6 +1450,7 @@ $('#remesh-untied').onclick = async () => { try { msg((await call('/api/admin/ac
 $('#yt-research').onclick = async () => { try { msg((await call('/api/admin/actions/youtube-research', {})).result, 8000); refresh(); } catch (e) { msg(e.message, 8000); } };
 $('#wide-retry').onchange = () => save({ 'youtube.wide_retry': $('#wide-retry').checked });
 $('#rest-all').onclick = async () => { try { msg((await call('/api/admin/actions/rest', {})).result, 8000); refresh(); } catch (e) { msg(e.message, 8000); } };
+$('#splats-no-walk').onchange = () => save({ 'viewer.splats_no_walk': $('#splats-no-walk').checked });
 $('#splat-clear').onchange = () => save({ 'viewer.splat_clear': +$('#splat-clear').value });
 $('#map-km').onchange = () => save({ 'site.map_km': +$('#map-km').value });
 $('#gym-radius').onchange = () => save({ 'gyms.radius_m': +$('#gym-radius').value });
