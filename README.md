@@ -657,7 +657,7 @@ Photogrammetry alone can't tell a boulder from a pebble. Once a mesh is reconstr
 the climbers in its photos: their limb lengths against usual body proportions, at the depth where their
 hands and feet meet the rock. Where a video or its channel gives the climber's height or ape index, that's
 used. People standing near the rock and Mountain Project's height for the problem count too, for less.
-The panel at the bottom left of the viewer then says how tall the rock is where the photos look, with a
+The notes over the view (ⓘ) then say about how tall the rock is near where the photos look, with a
 range. Videos of one rock agree to about 10% on the median rock, and Mountain Project's height to about
 25% for half of them ([design.md](design.md) has the rest). *Find size* finds it again. Meshes made
 before Nov 8 haven't been sized: `curl -X POST localhost:8470/api/meshes/scale-all` queues them all (with
@@ -1385,7 +1385,7 @@ first, as they didn't keep their cameras' lenses.
 **How long meshes take.** Each mesh keeps how long it took (`timings.json` in its folder): where it was made (this
 server, or which machine), each tool's time, CPU time and memory, how many photos were placed and whether VGGT placed
 them, and for one another machine made, the wait for it and the time from start to finish. Its details on the main
-page say so (*Made:*), and the admin page gives medians by what made them and how many photos went in, over the last
+page (ⓘ) say so, and the admin page gives medians by what made them and how many photos went in, over the last
 week or all. Meshes made before Nov 10 get theirs from their job logs at startup: only their tools' times.
 
 **Credentials** are saved encrypted with `BOULDERMESH_SECRETS_KEY`, which stays in `.env`, outside
