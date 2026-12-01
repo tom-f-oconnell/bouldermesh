@@ -316,6 +316,10 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #vbeta[aria-pressed=true],#vbadd[aria-pressed=true],#vlines[aria-pressed=true],#vldraw[aria-pressed=true]{background:var(--acc);color:var(--acc-fg);border-color:var(--acc)}
   #vbadd{min-width:var(--vbeta-h);padding-left:6px;padding-right:6px;font-weight:600;margin-left:-6px}
   #vbeta.none{opacity:.75;cursor:default}
+  /* what the holds' colours mean, on a row of its own above the buttons, while holds are added or edited */
+  #vlegend{order:1;flex:0 0 100%;box-sizing:border-box;display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;padding:5px 8px;font-size:12px;
+    background:var(--overlay);border:1px solid var(--line);border-radius:6px} #vlegend[hidden]{display:none}
+  #vlegend span{display:inline-flex;align-items:center;gap:5px} #vlegend .away{margin-left:auto}
   hr.bsep{border:0;border-top:1px solid var(--line);margin:6px 0}
   #vbetavids .bvclimb{font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute);margin:8px 4px 2px}
   #vbetavids .bvclimb:first-of-type{margin-top:2px}
@@ -459,8 +463,6 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #srctip .src.on{background:var(--line)}
   #srctip .key{width:12px;height:3px;margin-top:8px}
   #srctip .lic{color:var(--mute)}
-  .legend{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;margin-top:6px}
-  .legend span{display:inline-flex;align-items:center;gap:5px} #b-legend{cursor:help}
   .swatch{display:inline-block;width:11px;height:11px;border-radius:50%;border:1px solid var(--swatch-line)}
   .bvid{margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
   .bv.vhidden .t,.bv.vhidden .who{opacity:.5;text-decoration:line-through}
@@ -769,8 +771,6 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     <div class="pane" id="pane-beta">
       <section>
         <h2>Beta</h2>
-        <div class="legend" id="b-legend" tabindex="0" title="Where climbers put their hands and feet, found in the videos each mesh was built from, and holds you mark yourself, in the Tension Board app's colours"></div>
-        <div class="notice" id="b-legend-note" hidden></div>
         <div id="beta-open" style="margin-top:10px"></div>
       </section>
       <section>
@@ -840,6 +840,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
         <button class="sm sec" id="vbadd" hidden aria-pressed="false" aria-label="Add beta" title="Add beta: click the rock to mark a start hold, then click a hold again for hand, finish, foot, then none. Press again to stop.">+</button>
         <button class="sm sec" id="vlines" hidden aria-pressed="true">Lines</button>
         <button class="sm sec" id="vldraw" hidden aria-pressed="false" aria-label="Draw a climb's line" title="Draw a climb's line by hand, or draw one again: click the rock from its start to its top">✎</button>
+        <div id="vlegend" hidden role="note" aria-label="What the holds' colours mean"></div>
         <div id="vold" hidden title="Made before the rules for what an area meshes last changed (which climbs make one boulder, which photos the filter keeps): to be made again under them">old</div>
       </div>
       <div id="vcorner">
@@ -1128,7 +1129,7 @@ const TIPS = [
 const TIPS_KEY = 'bm_tips_v1';
 const tipsSeen = () => { try { return JSON.parse(localStorage.getItem(TIPS_KEY) || '{}'); } catch { return {}; } };
 const tipSeen = (key, all = false) => {
-  try { localStorage.setItem(TIPS_KEY, JSON.stringify(all ? Object.fromEntries(TIPS.map(t => [t.key, 1])) : { ...tipsSeen(), [key]: 1 })); } catch {}
+  try { localStorage.setItem(TIPS_KEY, JSON.stringify(all ? { ...tipsSeen(), ...Object.fromEntries(TIPS.map(t => [t.key, 1])) } : { ...tipsSeen(), [key]: 1 })); } catch {}
 };
 const toast = (msg, ms=3500) => { if (overMesh()) return; const t=$('#toast'); t.textContent=msg; t.style.display='block'; clearTimeout(toastT); toastT=setTimeout(()=>t.style.display='none', ms); };
 const fmtSize = n => n>1e6 ? (n/1e6).toFixed(1)+' MB' : (n/1e3).toFixed(0)+' kB';
@@ -5942,9 +5943,6 @@ const HOLD_R = [['small', 0.04], ['one hand', 0.075], ['two hands', 0.15]], HOLD
 let betaChosen = {};    // the set chosen on each mesh, for this session
 try { betaChosen = JSON.parse(sessionStorage.getItem('bm_betaset')) || {}; } catch {}
 let betaPoll = null;
-// what the colours are of, over them on hover (title), and on a phone, where there's no hover, under them on a tap
-$('#b-legend').onclick = () => { const n = $('#b-legend-note'); n.textContent = $('#b-legend').title; n.hidden = !n.hidden || !phone.matches; };
-$('#b-legend').innerHTML = Object.values(ROLES).map(r => `<span><span class="swatch" style="background:${r.color}"></span>${r.name}</span>`).join('');
 function videoCount(m){ return m.sources?.sources?.find(x => x.source === 'youtube')?.videos || 0; }
 const hhmm = t => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 // what of its beta anyone may see (the server's beta_public): the holds a visitor is shown, from how many betas (its
@@ -6629,8 +6627,21 @@ function showBetaButton(){
     : 'No beta on this mesh yet' + (mayBeta() ? ': + adds some' : '');
   b.setAttribute('aria-pressed', String(open));
   add.setAttribute('aria-pressed', String(open && !!betaState.marking));
+  showLegend();
   add.title = open && betaState.marking ? 'Stop marking holds' : 'Add beta: click the rock to mark a start hold, then click a hold again for hand, finish, foot, then none. Press again to stop.';
 }
+// What the holds' colours mean, while holds are added (+) or a video's are edited (Holds): put away until the next time,
+// or for good (the tips' holdcolors: "Show the tips again" brings it back)
+let legendAway = false, legendNever = false;      // legendNever: for storage that throws
+function showLegend(){
+  const el = $('#vlegend'), b = betaState, on = !!b && b.mid === shownMesh && !thumbMode && (b.marking || editor && !!b.editVid);
+  if (!on) legendAway = false;
+  el.hidden = !on || legendAway || legendNever || !!tipsSeen().holdcolors;
+}
+$('#vlegend').innerHTML = Object.values(ROLES).map(r => `<span><span class="swatch" style="background:${r.color}"></span>${r.name}</span>`).join('')
+  + '<button class="sm sec never">Don\'t show again</button><button class="sm sec away" title="Hide this until you next add or edit holds" aria-label="Dismiss">✕</button>';
+$('#vlegend .away').onclick = () => { legendAway = true; showLegend(); };
+$('#vlegend .never').onclick = () => { legendNever = true; tipSeen('holdcolors'); showLegend(); };
 $('#vbadd').onclick = async () => {
   if (!shownMesh || !mayBeta()) return;
   if (betaState?.mid === shownMesh && betaState.marking) return setMarking(false);
@@ -8883,7 +8894,7 @@ $('#c-filter').addEventListener('focus', () => {
     $('#fb-text').focus();
   };
 });
-$('#tips-again').onclick = () => { try { localStorage.removeItem(TIPS_KEY); } catch {} document.querySelector('#tip')?.remove(); document.querySelector('.tabs button[data-tab]')?.click(); setTimeout(showTips, 300); };
+$('#tips-again').onclick = () => { try { localStorage.removeItem(TIPS_KEY); } catch {} legendAway = legendNever = false; showLegend(); document.querySelector('#tip')?.remove(); document.querySelector('.tabs button[data-tab]')?.click(); setTimeout(showTips, 300); };
 </script>
 </body>
 </html>
