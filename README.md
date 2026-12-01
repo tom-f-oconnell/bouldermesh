@@ -892,6 +892,14 @@ the viewer draws the library's model of it there (*Gym holds: From the library*,
   together, so bare wall hidden under one set's holds is filled in by the next, and a capture's holds are cut with
   what the others know of its wall.
 
+- **Who sees a gym** is the owner's to say on its page: *only me* (a wall at home: it, its captures and any other
+  capture taken within its radius are the owner's alone), *editors* (as a gym starts), or *everyone*.
+- **A made-up gym** to try the setter on, which only the owner sees: `python3 backend/demogym.py <data folder>`.
+
+Uploads in no climbing area (no climb, boulder or area of theirs, nor of the mesh they add to) are kept to editors and
+whoever added them, as those not approved yet are. They're left out of every list, map and link's preview; their files
+aren't locked, for anyone who has their address already.
+
 It's tested on made-up walls (`tests/test_gyms.py`), and the first real captures (Nov 30, 2026) changed how holds
 are captured and how a close-up's wall is found: [design.md](design.md#gyms-walls-and-hold-libraries-backendgymspy-gymwallpy-holdlibpy)
 has how it works, what was measured and what isn't handled.
@@ -1756,6 +1764,7 @@ Security, then WAF, then *Rate limiting rules* (or *Security rules*, then a rate
     backend/gyms.py                which gym a capture is of, and a gym capture's mesh looked over: its panels, its holds, its gym's library
     backend/gymwall.py             a wall's flat panels from a mesh, and tied captures' panels put together
     backend/holdlib.py             holds cut from a mesh's panels, laid on one another at any turn, and a gym's library of them
+    backend/demogym.py             a made-up gym (holds of known shape, three walls) to try the setter on
     frontend/gym.html              the gyms, and a gym's captures, walls and hold library (/gyms, /gym/<id>)
     app/                           the phone apps (Kotlin: shared logic, Android, iPhone); not sent to the image build
     cli.py                         command-line access to the same code
@@ -1878,6 +1887,7 @@ accepted. `GET /api/status` says which (`editing`: open, token or none, and `edi
     GET  /api/meshes/<id>/gym                          a gym capture's mesh's holds: which library hold each is, and where its model lies
     POST /api/gyms/<id> {name}                         rename a gym
     POST /api/gyms/<id>/again                          look all its captures' meshes over again, from an empty library
+    POST /api/gyms/<id>/seen {seen}                    who may see it and its captures: owner, editors or all (the owner's to say)
     POST /api/gyms/<id>/move {project, to}             put one of its captures in another gym (to: its id) or one of its own ("new")
 
 ## Development
@@ -1943,6 +1953,7 @@ gets every optional check; the tests also pass without them.
     python3 tests/test_admin.py       # offline: the admin page's settings, credentials and photo permissions
     python3 tests/test_capture.py     # offline: plans and guides for the phone apps, readings in photos, size and place from them, captures merged
     python3 tests/test_gyms.py        # offline: which gym a capture is of; made-up walls' panels and holds; holds found again, turned, from below
+    python3 tests/test_withheld.py    # offline: what's kept from visitors and from editors (uploads in no area, a wall at home), and the made-up gym
     python3 tests/test_gym_server.py  # offline: gym captures looked over by the server, the set of holds to photograph close up, /api/gyms
     python3 tests/test_grip.py        # offline: what a hand gets from holds of known shape: depth, width, lean, pull; turned records; rough and coarse meshes; what a mesher bridged
     python3 tests/test_replica.py     # offline: a made-up climb set in a made-up gym, anywhere and with only the holds on the wall; over a lip; unseen, described and part-guessed holds

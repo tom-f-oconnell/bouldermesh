@@ -335,7 +335,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert req(B, "POST", f"/api/submissions/{pid}/approve", {}, BO)[0] == 403
         st, _, done = req(B, "POST", f"/api/submissions/{pid}/approve", {}, AUTH)
         assert st == 200 and done["approved"] == 1 and done["approved_by"] == "the owner", done
-        assert req(B, "GET", "/api/account/projects", headers=ANA)[2]["used"] == 0 and pid in listed()
+        assert req(B, "GET", "/api/account/projects", headers=ANA)[2]["used"] == 0
+        assert pid in listed(ANA) and pid in listed(AUTH) and pid not in listed() and pid not in listed(BO), "of no climbing area: editors' and Ana's"
         # deleting marks: gone from Ana's list and her quota, still the owner's to see, keep or remove
         other = req(B, "GET", "/api/account/projects", headers=ANA)[2]["projects"][0]["id"]
         assert other != pid and req(B, "DELETE", f"/api/projects/{other}", headers=ANA)[2] == {"deleted": other, "kept_for_now": True}

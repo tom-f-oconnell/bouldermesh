@@ -263,7 +263,7 @@ def with_token(tmp: Path) -> None:
         assert st == 201, (st, p)
         st, _, p = req(B, "POST", "/api/projects", {"name": "plain"}, headers=AUTH)
         assert st == 201, (st, p)
-        assert len(req(B, "GET", "/api/projects")[2]) == 3
+        assert len(req(B, "GET", "/api/projects", headers=AUTH)[2]) == 3 and req(B, "GET", "/api/projects")[2] == [], "uploads of no climbing area: editors'"
 
         # what's the client's fault is a 400, not a 500
         st, _, e = req(B, "POST", "/api/climbs/import", {"url": "ftp://x"}, headers=AUTH)
@@ -532,7 +532,7 @@ def in_parts(tmp: Path) -> None:
                            form={"uploads": uid})
             assert st == 200 and r == {"saved": ["a.png"], "videos": ["walk.mp4"]}, r
             for _ in range(60):
-                proj = req(B, "GET", f"/api/projects/{pid}")[2]
+                proj = req(B, "GET", f"/api/projects/{pid}", headers=AUTH)[2]
                 if not proj["videos_waiting"]:
                     break
                 time.sleep(0.5)

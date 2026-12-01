@@ -165,9 +165,18 @@ async function gymPage(id) {
     if (!name) return;
     try { await api(`/api/gyms/${id}`, { json: { name } }); location.reload(); } catch (e) { $('#msg').textContent = e.message; }
   }; }
+  if (g.seen) {     // the owner's: who may see it
+    const choices = { owner: 'only me (and captures taken near it)', editors: 'editors', all: 'everyone' };
+    $('#sum').insertAdjacentHTML('beforeend', ` · <label>Seen by <select id="seen">${Object.entries(choices).map(([k, t]) => `<option value="${k}"${k === g.seen ? ' selected' : ''}>${t}</option>`).join('')}</select></label>`);
+    $('#seen').onchange = async ev => {
+      try { await api(`/api/gyms/${id}/seen`, { json: { seen: ev.target.value } }); $('#msg').textContent = 'Kept.'; g.seen = ev.target.value; }
+      catch (e) { $('#msg').textContent = e.message; ev.target.value = g.seen; }
+    };
+  }
   const names = captureNames = Object.fromEntries(g.captures.filter(c => c.mesh).map(c => [c.mesh, c.name]));
   const wanted = g.captures.reduce((n, c) => n + (c.wanted || 0), 0);
   $('#page').innerHTML = `
+    ${g.demo ? '<p>A made-up gym, to try the setter on: no capture is of it.</p>' : ''}
     <h2>Captures</h2>
     <table><tr><th>Capture</th><th>Holds found</th><th>New to the library</th><th>Wanted close up</th>${g.others ? '<th>Wrong gym?</th>' : ''}</tr>
     ${g.captures.map(c => `<tr><td>${c.mesh ? `<a href="/m/${esc(c.mesh)}">${esc(c.name)}</a>` : esc(c.name)}</td>

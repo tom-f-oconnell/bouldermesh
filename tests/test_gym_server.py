@@ -188,6 +188,9 @@ try:
     raise AssertionError("told to anyone")
 except urllib.error.HTTPError as e:
     assert e.code == 401, e.code
+assert get("/api/gyms")["gyms"] == [], "nor that there's one, until its owner says it's everyone's"
+for one in gyms.load(server.GYMS):
+    gyms.set_seen(server.GYMS, one["id"], "all")
 assert "lat" not in get("/api/gyms")["gyms"][0], "nor where a gym is"
 server.EDIT_TOKEN = None
 assert {"id", "name", "holds", "full", "library"} <= set(near["gym"]), "what the apps' NearGym reads (app/shared HoldLibrary.kt)"

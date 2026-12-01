@@ -2541,8 +2541,8 @@ def capture_fresh(ids: list[str], me: dict | None) -> dict[str, dict]:
     """For the phone apps: whether each mesh they keep is as the server has it now, by id. {key} (its plan's key now:
     another than the phone's plan has means its holds, beta, mesh or size changed), {newer, newer_name} (it was rebuilt:
     the current mesh that replaces it), or {gone} (no longer here, and nothing replaces it)."""
-    waiting = unapproved_meshes()
-    visible = lambda mid: mid not in waiting or (me and (accounts_mod.is_editor(me) or waiting[mid] == me["id"]))  # noqa: E731
+    kept_back = withheld_meshes()
+    visible = lambda mid: may_see(kept_back.get(mid), me)  # noqa: E731
     out: dict[str, dict] = {}
     for mid in ids[:200]:
         row = q("SELECT id, replaced_by FROM meshes WHERE id=?", mid, one=True)
@@ -3337,7 +3337,7 @@ def gym_again(gid: str) -> dict:
     """Look all of a gym's captures' meshes over again, oldest first, from an empty library (a change to how holds are
     cut or told apart; a library gone wrong)."""
     gym = gyms_mod.get(GYMS, gid)
-    if not gym:
+    if not gym or gym.get("demo"):      # a made-up gym's holds are of no capture: emptied, its library couldn't be made again
         return {"error": "no such gym"}
     meshes = sorted(gym_meshes(gym), key=lambda m: (q("SELECT created FROM meshes WHERE id=?", m, one=True) or {}).get("created") or 0)
     _gyms_wanted.put(("reset", gid))
@@ -3446,11 +3446,11 @@ def gyms_existing() -> None:
 
 
 def gym_seen_by(me: dict | None, editor: bool) -> set[str] | None:
-    """The projects whose captures someone may not see (they wait to be approved, and aren't theirs): None for an editor."""
+    """The projects whose captures someone may not see (withheld_projects()): None for an editor, who sees all of any gym
+    they may see at all (Handler.gym_closed())."""
     if editor or (me and accounts_mod.is_editor(me)):
         return None
-    return {r["id"] for r in q("SELECT id, user_id FROM projects WHERE user_id IS NOT NULL AND COALESCE(approved, 0)<>1")
-            if not (me and r["user_id"] == me["id"])}
+    return {pid for pid, kept in withheld_projects().items() if not may_see(kept, me)}
 
 
 def gym_summary(gym: dict, hidden: set[str] | None) -> dict | None:
@@ -3458,11 +3458,11 @@ def gym_summary(gym: dict, hidden: set[str] | None) -> dict | None:
     editor where it is (lat, lng: a wall at someone's home is a gym too, so nobody else is told); None if whoever asks
     may see none of its captures."""
     caps = [c for c in gym.get("captures") or [] if hidden is None or c["project"] not in hidden]
-    if not caps:
+    if not caps and not gym.get("demo"):
         return None
     lib = holdlib.Library(GYMS / gym["id"]).holds
-    seen = [e for e in lib if hidden is None or any(i.get("project") not in hidden for i in e.get("instances") or [])]
-    return {"id": gym["id"], "name": gym["name"], "named": bool(gym.get("named")), "captures": len(caps),
+    seen = [e for e in lib if hidden is None or gym.get("demo") or any(i.get("project") not in hidden for i in e.get("instances") or [])]
+    return {"id": gym["id"], "name": gym["name"], "named": bool(gym.get("named")), "captures": len(caps), "demo": bool(gym.get("demo")),
             "holds": len(seen), "full": sum(1 for e in seen if e.get("full")), **({"lat": gym["lat"], "lng": gym["lng"]} if hidden is None else {})}
 
 
@@ -3521,7 +3521,7 @@ def gym_view(gid: str, hidden: set[str] | None) -> dict | None:
     holds = []
     for e in holdlib.Library(GYMS / gid).holds:
         sightings = [{"mesh": i["mesh"], "hold": i["hold"], "turn_deg": i.get("turn_deg")} for i in e.get("instances") or [] if i.get("mesh") in shown]
-        if not sightings:
+        if not sightings and not gym.get("demo"):
             continue
         holds.append({**{k: e.get(k) for k in ("id", "kind", "r_m", "h_m", "seen", "full", "count", "colours", "faces", "area_m2")},
                       "glb": f"/gyms/{gid}/holds/{e['id']}.glb?v={int(e.get('model_v') or 1)}", "sightings": sightings, "grip": gym_grip(gid, e["id"])})
@@ -3529,10 +3529,10 @@ def gym_view(gid: str, hidden: set[str] | None) -> dict | None:
     walls = gymwall.load(GYMS / gid)
     sections = [{"id": sec["id"], "meshes": [x["mesh"] for x in sec["meshes"] if x["mesh"] in shown],
                  "panels": [{k: pan.get(k) for k in ("id", "kind", "overhang_deg", "area_m2", "seen", "outline", "o", "u", "v", "n")} for pan in sec["panels"]]}
-                for sec in walls["sections"] if any(x["mesh"] in shown for x in sec["meshes"])]
+                for sec in walls["sections"] if gym.get("demo") or any(x["mesh"] in shown for x in sec["meshes"])]
     # for an editor, the other gyms (nearest first, with how far), to move a capture to: a phone's fix indoors can be far enough out to put one in the wrong gym
     others = sorted(({"id": o["id"], "name": o["name"], "m": round(gyms_mod.metres(gym["lat"], gym["lng"], o["lat"], o["lng"]))}
-                     for o in gyms_mod.load(GYMS) if o["id"] != gid), key=lambda o: o["m"]) if hidden is None else None
+                     for o in gyms_mod.load(GYMS) if o["id"] != gid and not o.get("demo")), key=lambda o: o["m"]) if hidden is None else None
     return {**head, "captures": caps, "library": holds, "sections": sections, "radius_m": float(settings().get("gyms.radius_m") or gyms_mod.RADIUS_M),
             **({"others": others} if others is not None else {})}
 
@@ -14094,6 +14094,7 @@ OWNER_ONLY = (("DELETE", r"/api/meshes/[0-9a-f]+"), ("DELETE", r"/api/climbs/[0-
               # finding beta or size, of one mesh or all
               ("POST", r"/api/meshes/[0-9a-f]+/(beta|scale)"), ("POST", r"/api/meshes/(beta-all|beta-stop|scale-all)"),
               # a project's job retried, stopped or meshed next; every one a restart interrupted retried
+              ("POST", r"/api/gyms/[0-9a-f]{8}/seen"),
               ("POST", r"/api/projects/[0-9a-f]+/(retry|stop|next)"), ("POST", r"/api/projects/retry-interrupted"),
               # which climbs a mesh is of, and which of a capture's meshes its climbs show first
               ("POST", r"/api/meshes/[0-9a-f]+/(links|prefer)"), ("DELETE", r"/api/meshes/[0-9a-f]+/links/[0-9a-f]+"))
@@ -14642,23 +14643,25 @@ def submissions(user: dict | None = None, mine: str | None = None) -> list[dict]
     return [submission_row(r) for r in rows]
 
 
-def mesh_list(editor: bool, me: dict | None, waiting: dict[str, str]) -> list[dict]:
+def mesh_list(editor: bool, me: dict | None, waiting: dict[str, tuple]) -> list[dict]:
     """/api/meshes: every mesh, with its climbs, boulder, ratings and links, as one asking sees them: those hidden as
-    failures only for editors, and those awaiting approval (waiting, unapproved_meshes()) only for their account and
-    whoever approves. Takes a couple of CPU-seconds with ~600 meshes (Nov 2026), so visitors get visitors_mesh_list()."""
+    failures only for editors, and those kept back (waiting, withheld_meshes()) only for those who may see them. Takes a couple of CPU-seconds with ~600 meshes (Nov 2026), so visitors get visitors_mesh_list()."""
     with settings().snapshot():
         return _mesh_list(editor, me, waiting)
 
 
-def _mesh_list(editor: bool, me: dict | None, waiting: dict[str, str]) -> list[dict]:
+def _mesh_list(editor: bool, me: dict | None, waiting: dict[str, tuple]) -> list[dict]:
     rows = q("SELECT * FROM meshes ORDER BY created DESC")
     if not editor:    # hidden as failures (hide_mesh()): only editors see them, tagged so
         rows = [r for r in rows if not r["hidden"]]
-    if waiting:     # made from what an account added, not yet approved: its account's and the owner's to see
-        rows = [r for r in rows if r["id"] not in waiting or (me and (accounts_mod.is_editor(me) or waiting[r["id"]] == me["id"]))]
+    if waiting:     # kept back: not yet approved, of no climbing area, or the owner's alone
+        rows = [r for r in rows if may_see(waiting.get(r["id"]), me)]
+        unapproved = unapproved_meshes()
         for r in rows:
-            if r["id"] in waiting:
+            if r["id"] in unapproved:
                 r["awaits_approval"] = True
+            elif r["id"] in waiting:
+                r["kept_to"] = waiting[r["id"]][1]      # who it's kept to, for its tag
     links = q("SELECT l.mesh_id, l.note, c.id, c.name, c.grade, c.url, c.area_path FROM mesh_links l JOIN climbs c ON c.id=l.climb_id")
     by, leaves = {}, {}
     for l in links:     # shared: an area linked it as on the same boulder as the climb the mesh was made for
@@ -14998,10 +15001,10 @@ def shape_existing_meshes() -> None:
         time.sleep(0.2)
 
 
-def mesh_list_key(editor: bool, me: dict | None, waiting: dict[str, str]):
+def mesh_list_key(editor: bool, me: dict | None, waiting: dict[str, tuple]):
     """Which kept /api/meshes someone gets: their own, (editor, account), as an editor, or an account with meshes
-    awaiting approval (the owner's, or theirs), sees theirs alone; anyone else visitors' (None)."""
-    if editor or (me and (accounts_mod.is_editor(me) or me["id"] in waiting.values())):
+    kept back (withheld_meshes()) sees theirs alone; anyone else visitors' (None)."""
+    if editor or (me and (accounts_mod.is_editor(me) or me["id"] in {w[0] for w in waiting.values()})):
         return (editor, (me or {}).get("id"))
     return None
 
@@ -15011,7 +15014,7 @@ def list_who(editor: bool, me: dict | None):
     return ("editor" if editor else "account", (me or {}).get("id")) if editor or me else None
 
 
-def kept_mesh_list(editor: bool, me: dict | None, waiting: dict[str, str] | None = None, current: bool = False) -> bytes:
+def kept_mesh_list(editor: bool, me: dict | None, waiting: dict[str, tuple] | None = None, current: bool = False) -> bytes:
     """/api/meshes as someone sees it (mesh_list()), as JSON: kept for each of mesh_list_key()'s, made at most once in its
     time (MESH_LIST_TTL for visitors; EDITOR_LIST_TTL for editors, so that what's worked out in the background shows
     soon), and again as soon as meshes_mark() changes or anything changes through the site (_mesh_list_for()). Every
@@ -15019,11 +15022,11 @@ def kept_mesh_list(editor: bool, me: dict | None, waiting: dict[str, str] | None
     made afresh for every asking, 20 visitors arriving together waited up to a minute. What only shows in it (a rating,
     a mesh hidden or linked) reaches others once it's made again, though who changed it waits to see it at once. With
     current (?current=1), a copy lacking meshes made, deleted or replaced since is waited past (_mesh_list_for())."""
-    waiting = unapproved_meshes() if waiting is None else waiting
+    waiting = withheld_meshes() if waiting is None else waiting
     key = mesh_list_key(editor, me, waiting)
     if key is None:
-        return _mesh_list_for(None, MESH_LIST_TTL, lambda: mesh_list(False, None, unapproved_meshes()), list_who(editor, me), current)
-    return _mesh_list_for(key, EDITOR_LIST_TTL, lambda: mesh_list(editor, me, unapproved_meshes()), list_who(editor, me), current)
+        return _mesh_list_for(None, MESH_LIST_TTL, lambda: mesh_list(False, None, withheld_meshes()), list_who(editor, me), current)
+    return _mesh_list_for(key, EDITOR_LIST_TTL, lambda: mesh_list(editor, me, withheld_meshes()), list_who(editor, me), current)
 
 
 def visitors_mesh_list() -> bytes:
@@ -15034,6 +15037,81 @@ def visitors_mesh_list() -> bytes:
 def unapproved_meshes() -> dict[str, str]:
     """Meshes made from what accounts added that isn't approved: {mesh: the account}. Shown to that account and to whoever may approve."""
     return {r["mesh_id"]: r["user_id"] for r in q("SELECT mesh_id, user_id FROM projects WHERE user_id IS NOT NULL AND COALESCE(approved, 0)<>1 AND mesh_id IS NOT NULL")}
+
+
+_fixes: dict[str, tuple[int, tuple[float, float] | None]] = {}      # where a capture was taken, by its project: its record's time, and (lat, lng)
+
+
+def capture_fix(pid: str) -> tuple[float, float] | None:
+    """Where a capture's record says it was taken (gyms.fix_of()), read again only when that changes."""
+    f = PROJECTS / pid / CAPTURE_FILE
+    try:
+        stamp = f.stat().st_mtime_ns
+    except OSError:
+        return None
+    had = _fixes.get(pid)
+    if not had or had[0] != stamp:
+        fix = gyms_mod.fix_of(_read_json(f) or {})
+        had = _fixes[pid] = (stamp, fix[:2] if fix else None)
+    return had[1]
+
+
+def withheld_projects() -> dict[str, tuple[str | None, str]]:
+    """Uploads kept from the site's visitors: {project: (its account, who else may see it: "owner" or "editors")}.
+
+    One taken within the gyms' radius of a gym the owner keeps to themselves (gyms.seen_by(): a wall at home), or of that
+    gym, is the owner's alone. Otherwise one awaiting approval, or in no climbing area (no climb, boulder or area of its
+    own, nor of the mesh it adds to), is editors'; but a gym's, approved, is anyone's once that gym is.
+    """
+    all_gyms = gyms_mod.load(GYMS)
+    of_gym = {c["project"]: g for g in all_gyms for c in g.get("captures") or []}
+    private = [g for g in all_gyms if gyms_mod.seen_by(g) == "owner" and not g.get("demo")]
+    radius = float(settings().get("gyms.radius_m") or gyms_mod.RADIUS_M)
+    out: dict[str, tuple[str | None, str]] = {}
+    placed: dict[str, bool] = {}
+    rows = q("SELECT id, user_id, approved, climb_id, boulder, area, mesh_id FROM projects WHERE kind='user' OR user_id IS NOT NULL ORDER BY created")
+    if not rows:
+        return out
+    marks, sources = ",".join("?" * len(rows)), [f"project:{r['id']}" for r in rows]
+    linked = {r["source"] for r in q(f"SELECT DISTINCT source FROM meshes WHERE source IN ({marks}) AND id IN (SELECT mesh_id FROM mesh_links)", *sources)}
+    adds = {r["source"]: r["base"] for r in q(f"SELECT m.source, b.source AS base FROM meshes m JOIN meshes b ON b.id=m.adds_to WHERE m.source IN ({marks})", *sources)}
+    ids = {r["id"] for r in rows}
+    for r in rows:
+        src, gym = f"project:{r['id']}", of_gym.get(r["id"])
+        base = (adds.get(src) or "").removeprefix("project:")
+        view = area_view(r["area"])
+        placed[r["id"]] = bool(r["climb_id"] or r["boulder"] or src in linked or (view and view["name"]) or
+                               (base and (placed.get(base) if base in ids else True)))
+        fix = capture_fix(r["id"]) if private else None
+        if (gym and gyms_mod.seen_by(gym) == "owner") or (out.get(base) or ("", ""))[1] == "owner" or \
+                (fix and any(gyms_mod.metres(*fix, g["lat"], g["lng"]) <= radius for g in private)):
+            out[r["id"]] = (r["user_id"], "owner")
+        elif (r["user_id"] and r["approved"] != 1) or not (placed[r["id"]] or (gym and gyms_mod.seen_by(gym) == "all")):
+            out[r["id"]] = (r["user_id"], "editors")
+    return out
+
+
+def withheld_meshes() -> dict[str, tuple[str | None, str]]:
+    """The meshes, older versions too, of uploads kept from visitors (withheld_projects()), and those awaiting approval
+    (unapproved_meshes()): {mesh: (its account, who else may see it)}, for may_see()."""
+    projects = withheld_projects()
+    out = {mid: (uid, "editors") for mid, uid in unapproved_meshes().items()}
+    if projects:
+        marks = ",".join("?" * len(projects))
+        for r in q(f"SELECT id, source FROM meshes WHERE source IN ({marks})", *[f"project:{p}" for p in projects]):
+            out[r["id"]] = projects[r["source"].split(":", 1)[1]]
+        for r in q(f"SELECT id, mesh_id FROM projects WHERE mesh_id IS NOT NULL AND id IN ({marks})", *projects):
+            out[r["mesh_id"]] = projects[r["id"]]
+    return out
+
+
+def may_see(kept: tuple[str | None, str] | None, me: dict | None) -> bool:
+    """Whether someone may see what's kept back (a value of withheld_meshes() or withheld_projects()), or isn't (None)."""
+    if kept is None:
+        return True
+    if me is None:
+        return False
+    return bool(me["id"] and me["id"] == kept[0]) or me["role"] == "owner" or (kept[1] == "editors" and accounts_mod.is_editor(me))
 
 
 SITE_HEALTH_HOUR = 16      # UTC: the day's summary is sent then, 8 in the morning in California (9 in summer)
@@ -16135,6 +16213,8 @@ def link_page(kind: str, key: str, embed: bool = False) -> tuple[int, str, str |
             (200, page_head("Two meshes compared", SITE_TEXT, None, False), None, {})
     if kind == "m":
         m = q("SELECT name FROM meshes WHERE id=?", key, one=True) if re.fullmatch(r"[0-9a-f]+", key) else None
+        if m and key in withheld_meshes():      # a page's head is anyone's to read: nothing of it there
+            return 200, page_head("A mesh", SITE_TEXT, None, False), None, {}
         g = None if m else gone_mesh(key) if re.fullmatch(r"[0-9a-f]+", key) else None
         if not m and not g:
             return 404, page_head("No such mesh", SITE_TEXT, None, False), None, {}
@@ -16475,12 +16555,20 @@ class Handler(BaseHTTPRequestHandler):
         return user is not None and user["accepted"]
 
     def unseen(self, mid: str) -> bool:
-        """Whether a mesh waits to be approved, and isn't the sender's to see (theirs, or they're the site's owner)."""
+        """Whether a mesh is hidden or kept back (withheld_meshes()), and isn't the sender's to see."""
         if not self.is_editor() and q("SELECT 1 FROM meshes WHERE id=? AND hidden IS NOT NULL", mid, one=True):
             return True     # hidden as a failure (hide_mesh())
-        waiting = unapproved_meshes()
+        return not may_see(withheld_meshes().get(mid), self.who())
+
+    def withheld_from(self) -> set[str]:
+        """The meshes kept back from whoever asks."""
         me = self.who()
-        return mid in waiting and not (me and (accounts_mod.is_editor(me) or waiting[mid] == me["id"]))
+        return {mid for mid, kept in withheld_meshes().items() if not may_see(kept, me)}
+
+    def gym_closed(self, gid: str) -> bool:
+        """Whether a gym is one its owner keeps from whoever asks (gyms.seen_by())."""
+        gym = gyms_mod.get(GYMS, gid)
+        return bool(gym) and gyms_mod.seen_by(gym) == "owner" and (self.who() or {}).get("role") != "owner"
 
     def locate_pack(self, mid: str, versioned: bool) -> None:
         """GET /api/capture/locate-pack/<mesh>.bin: the pack the apps place frames against with no signal (locate.py),
@@ -16857,7 +16945,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": str(e)}, 400)
             m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})/replicas(?:/([0-9a-f]{8}))?", p)
             if m:   # the climbs set in a gym (without their holds), or one of them
-                if not gym_view(m[1], gym_seen_by(self.who(), self.is_editor())):
+                if self.gym_closed(m[1]) or not gym_view(m[1], gym_seen_by(self.who(), self.is_editor())):
                     return self.send_json({"error": "not found"}, 404)
                 if m[2]:
                     got = replica_view(m[1], m[2])
@@ -16865,7 +16953,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"replicas": [r for r in replica_mod.listed(GYMS / m[1]) if not self.unseen(r.get("mesh") or "")]})
             if p == "/api/gyms":
                 hidden = gym_seen_by(self.who(), self.is_editor())
-                return self.send_json({"gyms": [g for g in (gym_summary(g, hidden) for g in gyms_mod.load(GYMS)) if g]})
+                return self.send_json({"gyms": [g for g in (gym_summary(g, hidden) for g in gyms_mod.load(GYMS) if not self.gym_closed(g["id"])) if g]})
             if p == "/api/gyms/near":   # for the phone apps: the gym a place is in, if any (?lat=&lng=), with how to get its library
                 # only for whoever is signed in (an app about to capture is): asked of many places, it would say where a
                 # gym is, and a wall at someone's home is a gym too. How far off its middle is, only an editor is told
@@ -16880,13 +16968,17 @@ class Handler(BaseHTTPRequestHandler):
                 radius = float(settings().get("gyms.radius_m") or gyms_mod.RADIUS_M)
                 near = gyms_mod.near(GYMS, lat, lng, radius)
                 hidden = gym_seen_by(me, self.is_editor())
-                head = near and gym_summary(near, hidden)
+                head = None if not near or self.gym_closed(near["id"]) else gym_summary(near, hidden)
                 return self.send_json({"gym": {**head, **({"m": near["m"]} if hidden is None else {}), "library": f"/api/gyms/{near['id']}/library"} if head else None,
                                        "radius_m": radius})
             m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})(/library)?", p)
             if m:   # a gym, for its page; or its library as the phone apps take it (holdlib.Library.pack())
                 hidden = gym_seen_by(self.who(), self.is_editor())
-                view = gym_view(m[1], hidden)
+                view = None if self.gym_closed(m[1]) else gym_view(m[1], hidden)
+                if view and view.get("others"):
+                    view["others"] = [o for o in view["others"] if not self.gym_closed(o["id"])]
+                if view and self.is_owner():
+                    view["seen"] = gyms_mod.seen_by(gyms_mod.get(GYMS, m[1]))
                 if not view:
                     return self.send_json({"error": "not found"}, 404)
                 if not m[2]:
@@ -16906,7 +16998,8 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/labels":
                 if not self.is_editor():
                     return self.send_json({"error": "only editors label meshes"}, 403)
-                return self.send_json(labels_view())
+                kept_back, view = self.withheld_from(), labels_view()
+                return self.send_json({**view, "meshes": [r for r in view["meshes"] if r["id"] not in kept_back]})
             m = re.fullmatch(r"/api/abtests/([^/]+)", p)
             if m:   # an A/B test, for an editor's page comparing its runs (/api/compare/ has their meshes)
                 if READ_ONLY or (EDIT_TOKEN and not self.is_editor()):   # as /api/status says who's an editor
@@ -16946,7 +17039,7 @@ class Handler(BaseHTTPRequestHandler):
                 # the whole of it to open them; null with none kept
                 kind, key = m[1], unquote(m[2])
                 editor, me = self.is_editor(), self.who()
-                lkey = mesh_list_key(editor, me, unapproved_meshes())
+                lkey = mesh_list_key(editor, me, withheld_meshes())
                 if kind == "m":
                     g = gone_mesh(key)
                     if g:
@@ -17006,6 +17099,8 @@ class Handler(BaseHTTPRequestHandler):
                 me = self.who()     # what an account added and nobody approved is its own and the owner's to see; what it deleted, the owner's
                 rows = [r for r in every if not r["user_id"] or (r["approved"] == 1 and not r["deleted_at"]) or
                         (me and (accounts_mod.is_editor(me) or (r["user_id"] == me["id"] and not r["deleted_at"])))]
+                kept_back = withheld_projects()     # uploads of no climbing area, or the owner's alone
+                rows = [r for r in rows if may_see(kept_back.get(r["id"]), me)]
                 work, left, low = machine_work(), steps_left(), low_projects()
                 gone = {x["path"]: x["bytes"] or 0 for x in q("SELECT path, bytes FROM offloads WHERE done IS NOT NULL AND "
                                                             "approved IS NULL AND lost IS NULL AND path LIKE 'projects/%'")}
@@ -17030,6 +17125,9 @@ class Handler(BaseHTTPRequestHandler):
                         if away:    # its data was offloaded: resuming brings it back first
                             r["away_bytes"] = away
                 return self.send_json(rows)
+            m = re.match(r"/api/projects/([0-9a-f]+)(?:/|$)", p)
+            if m and not may_see(withheld_projects().get(m[1]), self.who()):
+                return self.send_json({"error": "not found"}, 404)
             m = re.fullmatch(r"/api/projects/([0-9a-f]+)/effects", p)
             if m:   # what stopping or deleting it would do, to say first
                 fx = project_effects(m[1])
@@ -17104,7 +17202,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_bytes(kept_mesh_list(self.is_editor(), self.who(), current=bool(qs.get("current"))),
                                        "application/json", "no-cache")
             if p == "/api/capture/meshes":   # for the phone apps: the meshes a capture can add to
-                return self.send_bytes(kept_capture_meshes(list_who(self.is_editor(), self.who())), "application/json", "no-cache")
+                body = kept_capture_meshes(list_who(self.is_editor(), self.who()))      # the same for everyone, so what this one may not see goes now
+                if unseen_ids := self.withheld_from():
+                    body = json.dumps([r for r in json.loads(body) if r["id"] not in unseen_ids]).encode()
+                return self.send_bytes(body, "application/json", "no-cache")
             if p == "/api/capture/fresh":   # for the phone apps: whether the meshes they keep changed, or were rebuilt (?ids=a,b,…)
                 ids = [x for x in ",".join(qs.get("ids") or []).split(",") if re.fullmatch(r"[0-9a-f]+", x)]
                 return self.send_json(capture_fresh(ids, self.who()))
@@ -17113,6 +17214,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(capture_status(ids, self.who()))
             m = re.fullmatch(r"/api/capture/plan/([0-9a-f]+)", p)
             if m:   # for the phone apps: what of a mesh to photograph (capture_plan())
+                if not may_see(withheld_meshes().get(m[1]), self.who()):
+                    return self.send_json({"error": "not found"}, 404)
                 try:
                     plan = capture_plan(m[1])
                 except ValueError as e:
@@ -17120,9 +17223,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(plan) if plan else self.send_json({"error": "not found"}, 404)
             m = re.fullmatch(r"/api/capture/offline/([0-9a-f]+)", p)
             if m:   # for the phone apps: what the viewer fetches of a mesh, to keep for showing it with no signal (offline_bundle())
-                waiting = unapproved_meshes()
-                me = self.who()
-                if m[1] in waiting and not (me and (accounts_mod.is_editor(me) or waiting[m[1]] == me["id"])):
+                if not may_see(withheld_meshes().get(m[1]), self.who()):
                     return self.send_json({"error": "not found"}, 404)
                 got = offline_bundle(m[1])
                 return self.send_json(got) if got else self.send_json({"error": "not found"}, 404)
@@ -17239,7 +17340,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "radius: a number of metres"}, 400)
                 if not NEARBY_RADIUS[0] <= radius <= NEARBY_RADIUS[1]:
                     return self.send_json({"error": f"radius: from {NEARBY_RADIUS[0]:g} to {NEARBY_RADIUS[1]:g} metres"}, 400)
-                found = nearby(m[1], radius)
+                kept_back = self.withheld_from()
+                found = nearby(m[1], radius) if m[1] not in kept_back else None
+                if found:
+                    found["meshes"] = [x for x in found["meshes"] if x["id"] not in kept_back]
                 return self.send_json(found) if found else self.send_json({"error": "not found"}, 404)
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/terrain", p)
             if m:   # the ground around it, for Nearby: where its heights are, and how they lie around the mesh
@@ -17388,8 +17492,7 @@ class Handler(BaseHTTPRequestHandler):
                 rows = q("SELECT id, name, grade, area_path, created" + (f", {mesh_count(no_old)} > 1 AS multi" if multi else "")
                          + " FROM climbs" + (" WHERE " + " AND ".join(conds) if conds else ""),
                          *([SHARED + "%"] if multi else []), *args)
-                me, waiting = self.who(), unapproved_meshes()
-                unseen = {m for m, whose in waiting.items() if not (me and (accounts_mod.is_editor(me) or whose == me["id"]))}
+                unseen, waiting = self.withheld_from(), unapproved_meshes()
                 own, on_boulder = newest_meshes(fresh, no_via, unseen)
                 for r in rows:
                     r["made"] = max(own.get(r["id"], 0), on_boulder.get(r["area_path"], 0)) or None
@@ -17444,7 +17547,10 @@ class Handler(BaseHTTPRequestHandler):
                 for r in q("SELECT id,name,grade,kind,lat,lng,coord_source,boulder_name,source FROM climbs WHERE lat IS NOT NULL"):
                     feats.append({"type": "Feature", "geometry": {"type": "Point", "coordinates": [r["lng"], r["lat"]]},
                                   "properties": {"layer": "climb", **r}})
-                for r in q("SELECT id,name,lat,lng,filename FROM meshes WHERE lat IS NOT NULL"):
+                unseen = self.withheld_from()
+                for r in q("SELECT id,name,lat,lng,filename FROM meshes WHERE lat IS NOT NULL" + ("" if self.is_editor() else " AND hidden IS NULL")):
+                    if r["id"] in unseen:
+                        continue
                     feats.append({"type": "Feature", "geometry": {"type": "Point", "coordinates": [r["lng"], r["lat"]]},
                                   "properties": {"layer": "mesh", **r}})
                 return self.send_json({"type": "FeatureCollection", "features": feats})
@@ -17505,12 +17611,20 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": str(e)}, 400)
             m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})/replicas", p)
             if m:   # {mesh, set | video, mode, section?}: set a climb in a gym (made in the background: its plan says when it's done)
+                if self.gym_closed(m[1]):
+                    return self.send_json({"error": "no such gym"}, 404)
                 try:
                     return self.send_json(want_replica(m[1], self.read_json(), me.get("name")), 201)
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)
-            m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})(/again|/move)?", p)
+            m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})(/again|/move|/seen)?", p)
             if m:   # {name}: what a gym is called; /again: all its captures looked over again, from an empty library;
+                if self.gym_closed(m[1]):
+                    return self.send_json({"error": "no such gym"}, 404)
+                if m[2] == "/seen":     # /seen {seen}: who may see it and its captures (gyms.SEEN), the owner's to say
+                    if not gyms_mod.set_seen(GYMS, m[1], str(self.read_json().get("seen") or "")):
+                        return self.send_json({"error": "no such gym, or not one of " + ", ".join(gyms_mod.SEEN)}, 400)
+                    return self.send_json({"seen": gyms_mod.seen_by(gyms_mod.get(GYMS, m[1]))})
                 if m[2] == "/move":     # /move {project, to: a gym's id, or "new"}: one of its captures put in another gym, or one of its own
                     body = self.read_json()
                     to = str(body.get("to") or "")
@@ -18554,10 +18668,10 @@ def thumb_now(mid: str, mode: str | None) -> dict | None:
 
 
 def unseen(mid: str) -> bool:
-    """Whether visitors can't see a mesh: one hidden, or awaiting approval. Its picture can't be drawn, as it's drawn from
+    """Whether visitors can't see a mesh: one hidden, or kept back (withheld_meshes()). Its picture can't be drawn, as it's drawn from
     the page a visitor gets."""
     m = q("SELECT hidden FROM meshes WHERE id=?", mid, one=True)
-    return bool(m and m["hidden"]) or mid in unapproved_meshes()
+    return bool(m and m["hidden"]) or mid in withheld_meshes()
 
 
 def thumb_info(r: dict, version: str | None) -> dict | None:

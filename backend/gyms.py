@@ -7,7 +7,7 @@ middle one of its photos' own (fix_of()), and an editor can move a capture put i
 
 Each gym has a folder, <data>/gyms/<gym>/, with its hold library (holdlib.py: library.json, holds/) and its walls
 (gymwall.py: walls.json); index.json beside the folders lists the gyms: [{id, name, lat, lng, created, captures:
-[{project, mesh, lat, lng, at}]}].
+[{project, mesh, lat, lng, at}], seen (who may see it: seen_by()), demo (a made-up one, with no captures: demogym.py)}].
 
 run() looks a capture's mesh over once it's made: its wall's panels, the holds on them, each hold's colour from its
 photos, and which library hold each is, adding those that are new. What it found is kept with the mesh, as RECORD:
@@ -48,6 +48,7 @@ LOCATE_PHOTOS = 10      # photos of a capture placed against another's mesh, at 
 LOCATE_LEAST = 4        # and how many have to be placed
 FIX_WORST_M = 50.0      # a photo's own fix that says it's good to this counts towards where its capture was taken,
 FIX_LEAST = 3           # which this many of them say, before the record's own `place` is asked
+SEEN = ("owner", "editors", "all")      # who may see a gym and its captures: the site's owner alone, editors too, or anyone
 REFIX_M = 100.0         # a capture put in a gym by a fix this far from what its record now says is put again
 
 _lock = threading.RLock()
@@ -176,6 +177,23 @@ def rename(root: Path, gid: str, name: str) -> dict | None:
         if g is None or not name:
             return None
         g["name"], g["named"] = name, True
+        _save(root, all_gyms)
+        return g
+
+
+def seen_by(gym: dict) -> str:
+    """Who may see a gym and its captures (SEEN): "editors" unless the site's owner said otherwise."""
+    return gym.get("seen") if gym.get("seen") in SEEN else "editors"
+
+
+def set_seen(root: Path, gid: str, seen: str) -> dict | None:
+    """Keep who may see a gym (seen_by()). Returns it, or None for no such gym or choice."""
+    with _lock:
+        all_gyms = load(root)
+        g = next((g for g in all_gyms if g["id"] == gid), None)
+        if g is None or seen not in SEEN:
+            return None
+        g["seen"] = seen
         _save(root, all_gyms)
         return g
 
