@@ -443,7 +443,7 @@ class ViewerController(private val app: App, private val mesh: String, private v
         val keep = if (token.isEmpty()) "localStorage.removeItem('bm_token')" else "localStorage.setItem('bm_token',${JsonPrimitive(token)})"
         val own = if (kept != null) "${Offline.SCHEME}://${Offline.HOST}/" else "$server/"
         config.userContentController.addUserScript(WKUserScript(
-            "if (location.href.indexOf(${JsonPrimitive(own)}) === 0) { try { $keep } catch (e) {} }",
+            "if (location.href.indexOf(${JsonPrimitive(own)}) === 0) { try { $keep } catch (e) {} ${sh.boulderme.core.ViewerTips.script(app.store.tipsAgain)} }",
             WKUserScriptInjectionTime.WKUserScriptInjectionTimeAtDocumentStart, true))
         // beta changed with no signal: the page hands it to the app (bmBeta), and starts with what the app keeps (BetaDrafts)
         config.userContentController.addScriptMessageHandler(bridge, name = "bmBeta")

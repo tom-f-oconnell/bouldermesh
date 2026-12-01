@@ -40,6 +40,9 @@ class Store(context: Context) {
     var compassAsked: Boolean   // whether to calibrate the compass was asked before an outdoor capture: not again
         get() = prefs.getBoolean("compass_asked", false)
         set(v) = prefs.edit().putBoolean("compass_asked", v).apply()
+    var tipsAgain: Int      // how often "Show tips again" was pressed: the viewer's page forgets its tips once for each (ViewerTips)
+        get() = prefs.getInt("tips_again", 0)
+        set(v) = prefs.edit().putInt("tips_again", v).apply()
     var anonFirst: Boolean  // holds others marked privately are asked for from the start of a capture, not at its end
         get() = prefs.getBoolean("anon_first", false)
         set(v) = prefs.edit().putBoolean("anon_first", v).apply()

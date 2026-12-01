@@ -293,7 +293,7 @@ fun ViewerScreen(a: MainActivity, s: Screen.Viewer, go: (Screen) -> Unit) {
                 // site's viewer alone (app)
                 val page = "$server/m/${s.mesh}?app=android" + (if (copy != null && !copy.textures) "&notex=1" else "") + if (s.choose) "&choose=1" else ""
                 val keep = if (a.store.token.isEmpty()) "localStorage.removeItem('bm_token')" else "localStorage.setItem('bm_token',${JsonPrimitive(a.store.token)})"
-                loadDataWithBaseURL("$server/", "<!doctype html><script>try{$keep}catch(e){};location.replace(${JsonPrimitive(page)})</script>", "text/html", "utf-8", null)
+                loadDataWithBaseURL("$server/", "<!doctype html><script>try{$keep}catch(e){};${sh.boulderme.core.ViewerTips.script(a.store.tipsAgain)};location.replace(${JsonPrimitive(page)})</script>", "text/html", "utf-8", null)
             }
         }, onRelease = { it.destroy() })
     }

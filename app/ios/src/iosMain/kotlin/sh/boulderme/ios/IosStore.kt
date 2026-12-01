@@ -39,6 +39,9 @@ class IosStore {
     var compassAsked: Boolean   // whether to calibrate the compass was asked before an outdoor capture: not again
         get() = prefs.boolForKey("compass_asked")
         set(v) = prefs.setBool(v, forKey = "compass_asked")
+    var tipsAgain: Int      // how often "Show tips again" was pressed: the viewer's page forgets its tips once for each (ViewerTips)
+        get() = prefs.integerForKey("tips_again").toInt()
+        set(v) = prefs.setInteger(v.toLong(), forKey = "tips_again")
     var anonFirst: Boolean  // holds others marked privately are asked for from the start of a capture, not at its end
         get() = prefs.boolForKey("anon_first")
         set(v) = prefs.setBool(v, forKey = "anon_first")

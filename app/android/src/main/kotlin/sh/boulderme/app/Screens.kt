@@ -540,7 +540,7 @@ fun SettingsScreen(a: MainActivity, go: (Screen) -> Unit) {
     var other by remember { mutableStateOf<Pair<String?, String>?>(null) }     // a code for another device, and what to do with it
     var advanced by remember { mutableStateOf(false) }
     var guide by remember { mutableStateOf<CaptureGuide.Kind?>(null) }
-    var hidden by remember { mutableStateOf(a.store.guidesHidden) }
+    var tipsReset by remember { mutableStateOf(false) }
     val update by Updates.state.collectAsState()
     val scope = rememberCoroutineScope()
     var owner by remember { mutableStateOf(a.store.owner) }
@@ -570,10 +570,6 @@ fun SettingsScreen(a: MainActivity, go: (Screen) -> Unit) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (k in CaptureGuide.Kind.entries.drop(2)) OutlinedButton(onClick = { guide = k }) { Text(k.title) }
         }
-        OutlinedButton(onClick = { a.store.guidesHidden = ""; a.store.compassAsked = false; hidden = "" }) { Text("Show tips again") }
-        Text(if (hidden.isEmpty() && !a.store.compassAsked) "Each capture starts with how its kind goes, until you tick Don't show again there." else
-            "Each kind of capture you ticked Don't show again for starts with how it goes again, and the compass is asked about again.",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Section("Photos")
         TextButton(onClick = { fullPhotos = !fullPhotos; a.store.fullPhotos = fullPhotos; a.store.fullPhotosFailed = ""; fullFailed = "" }) {
             Text(if (fullPhotos) "Full-size photos: on" else "Full-size photos: off")
@@ -680,6 +676,10 @@ fun SettingsScreen(a: MainActivity, go: (Screen) -> Unit) {
         }
         Text("Off by default: a gym wall's surroundings are rarely worth a backdrop, and the turn on the spot goes the same either way.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Section("Tips")
+        OutlinedButton(onClick = { a.store.guidesHidden = ""; a.store.compassAsked = false; a.store.tipsAgain++; tipsReset = true }) { Text("Show tips again") }
+        if (tipsReset) Text("Done: they'll show again.", color = GOOD)
+        Text(sh.boulderme.core.ViewerTips.AGAIN, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Section("Credits")
         Text(sh.boulderme.core.HoldModel.CREDITS_NOTE, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         for ((name, by, licence, url) in sh.boulderme.core.HoldModel.CREDITS) Text(buildAnnotatedString {

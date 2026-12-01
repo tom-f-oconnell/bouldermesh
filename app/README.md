@@ -20,7 +20,7 @@ phone yet**: see [What's been checked](#whats-been-checked).
 2. **Before a capture**, *Calibrate* the compass: half a minute of turning the phone every which way, away from metal.
    The first outdoor capture asks whether to, while it hasn't been. Each capture starts with how its kind goes (outdoor,
    adding to a mesh, hold closeups, gym, gym holds), until *Don't show again* for that kind; *Settings* shows each, and *Show tips
-   again* brings them, and the compass question, back.
+   again* towards its bottom brings them, the compass question and the viewer's own tips back.
 3. **At the rock**, press *Capture* on its mesh. It first asks for **one slow turn all the way round on the spot**, with
    the phone held as for a photo, steadily and at the same angle to you all the way round (it needn't be upright): that's how
    it finds which way is down (below). Then a small model of the

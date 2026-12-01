@@ -395,7 +395,6 @@ class Settings(private val app: App) : Form("Settings") {
         text("Photos you send are published under Creative Commons Attribution 4.0 (CC BY 4.0): the site and anyone else may use them, crediting this name.")
         section(CaptureGuide.TITLE)
         for (k in CaptureGuide.Kind.entries) button(k.title) { screen.tell(CaptureGuide.title(k), CaptureGuide.text(k)) }
-        button("Show tips again") { app.store.guidesHidden = ""; app.store.compassAsked = false; screen.tell("Tips", "Each kind of capture starts with how it goes again, and the compass is asked about again.") }
         section("Sounds while capturing")
         button(if (app.store.dingKept) "A bell when a photo is kept: on" else "A bell when a photo is kept: off", Look.PLAIN) { app.store.dingKept = !app.store.dingKept; rebuild() }
         button(if (app.store.tickSame) "Ticking while there's nothing new to photograph from where the phone is: on" else "Ticking while there's nothing new to photograph from where the phone is: off", Look.PLAIN) {
@@ -445,6 +444,11 @@ class Settings(private val app: App) : Form("Settings") {
             app.store.gymScenery = !app.store.gymScenery; rebuild()
         }
         text("Off by default: a gym wall's surroundings are rarely worth a backdrop, and the turn on the spot goes the same either way.", UIColor.secondaryLabelColor, small = true)
+        section("Tips")
+        button("Show tips again") {
+            app.store.guidesHidden = ""; app.store.compassAsked = false; app.store.tipsAgain++
+            screen.tell("Tips", sh.boulderme.core.ViewerTips.AGAIN)
+        }
         text("boulderme.sh ${IosStore.VERSION}", UIColor.secondaryLabelColor, small = true)
         section("Credits")
         text(sh.boulderme.core.HoldModel.CREDITS_NOTE, UIColor.secondaryLabelColor, small = true)
