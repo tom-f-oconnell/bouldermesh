@@ -212,4 +212,14 @@ assert server.beta_again_step() == {"asked": 0, "queued": 0} and beta.load(d2)["
 server.settings().update({"beta.again": True})
 server._again["at"] = 0.0
 assert server.beta_again_step() == {"asked": 0, "queued": 1} and beta.load(d2)["again"] == [A]
+# the admin page's counts: each climb once, by the best of its current meshes; a mesh not looked through yet is to do
+rows = [{"source": "project:p", "cameras_kept": True, "sources": {"sources": [{"source": "youtube", "videos": 2}]}, "beta": {"status": st} if st else None,
+         "climbs": [{"id": c} for c in cs], **more} for st, cs, more in (
+    ("done", ["x"], {}), (None, ["x", "y"], {}), ("queued", ["z"], {}), ("done", ["w"], {"old": True}), ("done", ["w"], {"replaced_by": "m"}),
+    (None, ["v"], {"sources": {"sources": []}}), (None, [], {"old_data": 1}))]
+server.kept_mesh_list = lambda *a, **k: json.dumps(rows).encode()
+server._beta_counts.clear()
+assert server.beta_counts() == {"checked": 1, "unchecked": 2, "novideo": 1, "todo": 1}, server.beta_counts()
+got = server.admin_beta({})
+assert got["counts"]["todo"] == 1 and {"runs", "queued", "youtube", "available"} <= set(got), got
 print("ALL BETA AGAIN TESTS PASSED")

@@ -116,7 +116,7 @@ on a floor or a table.
 
 *Mark a hold* (with or without a mesh): tap a hold on the rock, and it's asked for close up. Once the capture is meshed,
 the holds you marked are on the mesh as a set of beta of yours, *Marked on the phone* (each a hand hold: change the
-roles in the site's *Beta* tab), and on the mesh you were adding to as well.
+roles in the site's list of beta over the view), and on the mesh you were adding to as well.
 
 *Another ring* (with or without a mesh) asks for the rock all round again from another height: hold the phone at least
 0.9 m higher or lower than before (crouched, or up on a pole), and keep it near that height all the way round; the

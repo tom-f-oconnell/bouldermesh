@@ -207,7 +207,7 @@ channel description too, along with any climber's height, wingspan or ape index 
 
 YouTube is asked for one thing at a time across the whole server, 8-15 s apart. When it answers with its
 bot check ("Sign in to confirm you're not a bot"), the server leaves it alone for an hour, then 2, 4 and 8
-hours while it still does. Meanwhile harvests skip videos, finding beta waits, and the *Beta* tab says until
+hours while it still does. Meanwhile harvests skip videos, finding beta waits, and the admin page's *Status* says until
 when; volunteers fetch them if there are any ("Volunteers fetching YouTube videos"), or else an area's *look for new
 videos* gets them later. A refused search pauses searches the same way, apart from downloads, and harvests meanwhile go
 without searching (design.md has when searching would move to volunteers).
@@ -508,16 +508,16 @@ by their Mountain Project id, and replaces nothing. A public server's database i
 
 ## Beta: the holds climbers use
 
-The *Beta* tab shows a mesh with its holds coloured as the Tension Board app does: green start holds,
+The *Beta* button over the view shows a mesh's holds, coloured as the Tension Board app does: green start holds,
 blue hand holds, magenta foot-only holds and red finish holds (start and hand holds can be used as feet
-too). *Find beta* looks at each video with frames placed in the mesh. A pose model finds the people in each
+too). *Find beta*, at the foot of the list it opens (the site's owner's), looks at each video with frames placed in the mesh. A pose model finds the people in each
 frame, and each is followed from frame to frame. The climber is whoever's hands went somewhere over feet that
 left the ground, not the largest person in the frame, which a spotter standing in front of the rock often is.
 Their hands and feet are cast onto the mesh, and the points where one stayed still for at least a second are
 holds. Which of those are the climb's start and finish holds, and which aren't the climb's at all, is told from
 every video of the climb together (*Start and finish holds, and whose holds count*, below). Holds only feet
-touched are foot holds. Each video has its own holds, which can be shown or hidden, and a picture
-of its frame with its tracks and holds drawn on it. Where its climber went is drawn as its climb's line
+touched are foot holds. Each video has its own holds, which can be shown or hidden. A picture
+of its frame with its tracks and holds drawn on it is in *Debug* (below). Where its climber went is drawn as its climb's line
 (below), not as a line for each hand and foot. It looks through up to 30 minutes of each video (*Minutes of each
 video beta looks through*, on the admin page): its first 150 s frame by frame, and the rest wherever someone is on
 the rock. Where nobody is (talk, other boulders, a rest between tries) it dozes, looking at one frame every 2 s,
@@ -553,18 +553,21 @@ left out for the send; below), and each limb's holds, faint where they're set as
 rock and bigger rings on the holds held; clicking one of the video's holds there goes to when it was first held.
 `,` and `.` step a frame looked at. A video moved to the backup can be asked back from there.
 
-*Mark holds* lets you set the holds yourself: clicking the rock adds a start hold, and clicking a hold
+*+*, beside the *Beta* button, lets you set the holds yourself: clicking the rock adds a start hold, and clicking a hold
 again makes it a hand hold, then a finish hold, then a foot hold, then removes it, as setting a climb in
-the Tension Board app does. These are saved with the mesh, apart from those found in videos.
+the Tension Board app does. These are saved with the mesh as a set of beta, apart from those found in videos.
 
-The tab lists only meshes with beta, those with the most holds marked by hand first, then those with the most found
-in videos. Above them it counts climbs: those checked (a current mesh of theirs, not an old one, has had its videos
-looked through, whatever was found), those not yet (no mesh, only old ones, or not looked through), and those whose
-meshes have no video frames to look in.
+In the list over the view, the chosen set has its buttons under it: *Holds* (each hold's role and size, and taking it
+out), *Rename*, *Duplicate*, *Delete* and *Shared with everyone*. Another's set has only *Duplicate*. *New set* is below
+the sets and videos, and *Copy* on a video's row makes a set of its holds.
 
-*Find beta in all N not done* queues every mesh with video frames whose beta hasn't been found, and *Stop
-finding beta* unqueues them. The one being found has a bar, as the Areas tab's do: how far through its videos and the
-frames of the one it's on, and its time going and left, whether it runs here or on a machine that connects here. Beta is found one mesh at a time here, and on machines that
+The admin page's *Status* counts climbs under *Finding beta*: those checked (a current mesh of theirs, not an old one,
+has had its videos looked through, whatever was found), those not yet (no mesh, only old ones, or not looked through),
+and those whose meshes have no video frames to look in.
+
+*Find beta in all N meshes not done*, there, queues every mesh with video frames whose beta hasn't been found, and *Stop
+finding beta* unqueues them. Each being found has a bar: how far through its videos and the
+frames of the one it's on, whether it runs here or on a machine that connects here. Beta is found one mesh at a time here, and on machines that
 connect here as many at once as there are machines taking it (with or without a GPU: the pose model runs on the CPU,
 about 1.4 s a frame on 4 cores, so 5 to 10 minutes a video), up to *Meshes to find beta in at once* on the admin page
 (3), each with its own bar. Each runs on a thread of its own at the lowest CPU
@@ -1657,8 +1660,7 @@ harvesting a climb, or meshing its boulder or group; finding beta or size; and l
 all of it, as the token does. Neither reaches this admin page without the server's own address and password.
 
 **Editing beta from videos:** an editor can rename a video's entry in the lists (✎; to its climber's name, say) and
-hide it (from visitors, and from its climb's line), in the list over the view or the Beta tab. *Holds* there (*Edit
-holds* in the tab) lets them change a hold's role, leave a hold out, or keep one that was set aside. Tapping a hold's
+hide it (from visitors, and from its climb's line), in the list over the view, which lists those with no holds found to editors too. *Holds* there lets them change a hold's role, leave a hold out, or keep one that was set aside. Tapping a hold's
 ring on the rock picks out its row, and tapping its row its ring. These are kept apart from what was found
 (`beta_edits.json`), so finding beta again keeps them (holds by where they are), and a rebuilt mesh takes them over. Only editors see the box to
 show holds set aside.

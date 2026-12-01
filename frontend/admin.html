@@ -102,6 +102,12 @@
       for a pass over every mesh, of those it goes through. Meshing and harvests show on their projects and areas, and what each
       machine is doing on the Machines tab.</div>
   </section>
+  <section id="beta">
+    <h2>Finding beta</h2>
+    <div id="beta-now"><div class="note">Looking…</div></div>
+    <div class="row"><button class="sec" id="beta-all" hidden title="Queues every mesh with frames of videos whose beta hasn't been found, alongside meshing and at the lowest priority: a few minutes a video."></button>
+      <button class="danger" id="beta-stop" hidden>Stop finding beta</button></div>
+  </section>
   <section id="times">
     <h2>How long meshes take</h2>
     <div class="row" style="margin-top:0"><select id="times-since" style="width:auto" aria-label="Which meshes">
@@ -1752,9 +1758,30 @@ async function loadBackground(){
   const mine = ++bgAsked;
   try { const s = await call('/api/admin/actions/background', {}); if (mine === bgAsked) renderBackground(s); }
   catch (e) { if (mine === bgAsked) $('#bg-rows').innerHTML = `<div class="note">Couldn't get it: ${esc(e.message)}. Trying again.</div>`; }
+  try { const s = await call('/api/admin/actions/beta', {}); if (mine === bgAsked) renderBetaNow(s); }
+  catch (e) { if (mine === bgAsked) $('#beta-now').innerHTML = `<div class="note">Couldn't get it: ${esc(e.message)}. Trying again.</div>`; }
   if (mine === bgAsked) bgTimer = setTimeout(loadBackground, 5000);
 }
 document.addEventListener('visibilitychange', loadBackground);
+$('#beta-all').onclick = async () => { try { msg((await call('/api/admin/actions/beta-all', {})).result, 8000); loadBackground(); } catch (e) { msg(e.message, 8000); } };
+$('#beta-stop').onclick = async () => {
+  if (!await askDanger('Stop finding beta?', 'What\'s being looked at now is stopped, and every mesh queued for it is unqueued. Beta already found stays.', 'Stop')) return;
+  try { msg((await call('/api/admin/actions/beta-stop', {})).result, 8000); loadBackground(); } catch (e) { msg(e.message, 8000); }
+};
+// Finding beta: each mesh it's on, with how far through its videos, how many wait, and the climbs checked so far
+function renderBetaNow(s){
+  const c = s.counts, climbs = n => `${n.toLocaleString()} climb${n === 1 ? '' : 's'}`;
+  const at = a => a ? `${(100 * a.frac).toFixed(0)}% · video ${Math.min(a.done_videos + 1, a.videos)} of ${a.videos}${a.frames ? `, frame ${a.frame + 1} of ${a.frames}` : a.done_videos < a.videos ? ', downloading' : ''}${a.where === 'machine' ? ', on a machine' : ''}` : 'starting';
+  $('#beta-now').innerHTML = s.runs.map(r => `<div class="bgrow"><div><b>${esc(r.name)}</b> <span class="fig">${at(r.at)}</span></div>
+      <progress max="1" value="${r.at ? r.at.frac : 0}" aria-label="Finding beta in ${esc(r.name)}"></progress></div>`).join('')
+    + `<div>${s.runs.length ? '' : 'None being found now; '}${s.queued.toLocaleString()} queued</div>`
+    + (s.youtube ? `<div class="bad">YouTube is refusing this server's downloads (its bot check) until about ${new Date(s.youtube.until * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}: finding beta waits until then, and harvests meanwhile skip videos.</div>` : '')
+    + `<div class="note">${climbs(c.checked)} checked for beta in their videos, ${climbs(c.unchecked)} not yet${c.novideo ? `, and ${c.novideo.toLocaleString()} with no video to check` : ''}</div>`
+    + (s.available ? '' : '<div class="note warn">Finding beta needs rtmlib and onnxruntime, which the Docker image has.</div>');
+  $('#beta-all').hidden = !c.todo || !s.available;
+  $('#beta-all').textContent = `Find beta in ${c.todo === 1 ? 'the mesh' : `all ${c.todo} meshes`} not done`;
+  $('#beta-stop').hidden = !s.runs.length && !s.queued;
+}
 function renderBackground(s){
   const span = t => t < 90 ? `${Math.max(1, Math.round(t))} s` : t < 5400 ? `${Math.round(t / 60)} min` : t < 172800 ? `${(t / 3600).toFixed(1)} h` : `${Math.round(t / 86400)} days`;
   const many = (n, unit) => `${n.toLocaleString()} ${unit}${n === 1 ? '' : unit === 'mesh' ? 'es' : 's'}`;

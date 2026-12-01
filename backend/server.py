@@ -11314,6 +11314,36 @@ def beta_findable() -> list[str]:
     return out
 
 
+_beta_counts: dict = {}      # beta_counts(), kept: {at, counts}
+
+
+def beta_counts() -> dict:
+    """How far finding beta has got over every mesh, for the admin page: {checked, unchecked, novideo, todo}. Of the
+    climbs: those with a current mesh (not an older version, nor old) whose videos have all been looked through,
+    whatever was found; those whose current meshes have no video frames placed to look in; and the others (no mesh, only
+    old ones, or not looked through yet). All a mesh is of count: its own climbs, those linked as on the same boulder, and
+    a pooled mesh's. todo: the meshes with videos whose beta hasn't been found and isn't queued. Kept for a minute."""
+    if _beta_counts and time.time() - _beta_counts["at"] < 60:
+        return _beta_counts["counts"]
+    rank, best, todo = {"checked": 2, "todo": 1, "novideo": 0}, {}, 0
+    for r in json.loads(kept_mesh_list(True, OWNER)):
+        if r.get("replaced_by") or r.get("old"):
+            continue
+        status = (r.get("beta") or {}).get("status")
+        videos = any(s.get("source") == "youtube" and s.get("videos") for s in (r.get("sources") or {}).get("sources") or [])
+        findable = r["source"].startswith("project:") and r.get("cameras_kept") and videos
+        todo += bool(findable and status not in ("done", "queued", "running") and not r.get("old_data"))
+        state = "checked" if status == "done" else "todo" if findable else "novideo"
+        for c in [*(r.get("climbs") or []), *(r.get("boulder_climbs") or [])]:
+            if c["id"] not in best or rank[state] > rank[best[c["id"]]]:
+                best[c["id"]] = state
+    n = {k: sum(v == k for v in best.values()) for k in rank}
+    total = max(q("SELECT count(*) AS n FROM climbs", one=True)["n"], len(best))
+    counts = {"checked": n["checked"], "unchecked": total - n["checked"] - n["novideo"], "novideo": n["novideo"], "todo": todo}
+    _beta_counts.update(at=time.time(), counts=counts)
+    return counts
+
+
 def stop_beta() -> int:
     """Stop finding beta: the mesh it's on, and those queued. Returns how many were queued."""
     queued = beta_queue()
@@ -19404,6 +19434,28 @@ def admin_background(_: dict) -> dict:
     return background.state()
 
 
+def admin_beta(_: dict) -> dict:
+    """The admin page's Status tab: finding beta (jobs_state()'s beta: what's running, and how many are queued) and how
+    far it's got over every mesh (beta_counts())."""
+    return {**jobs_state()["beta"], "counts": beta_counts(), "available": beta_mod.available()}
+
+
+def admin_beta_all(_: dict) -> dict:
+    """Queue every mesh with videos whose beta hasn't been found."""
+    if not beta_mod.available():
+        return {"result": "finding beta needs rtmlib and onnxruntime (in the Docker image)"}
+    n = sum(queue_beta(mid) for mid in beta_findable())
+    _beta_counts.clear()
+    return {"result": f"queued {plural(n, 'mesh', 'meshes')} to find beta in"}
+
+
+def admin_beta_stop(_: dict) -> dict:
+    """Stop finding beta, and unqueue the meshes waiting for it."""
+    n = stop_beta()
+    _beta_counts.clear()
+    return {"result": f"stopped finding beta; {n} unqueued"}
+
+
 def admin_state() -> dict:
     """What the admin page shows: settings, which credentials are set, the workers, and how many meshes
     each texture setting would affect."""
@@ -20143,7 +20195,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
                                        "volunteer-limits": admin_volunteer_limits,
                                        "volunteer-trial": admin_volunteer_trial, "volunteer-trust": admin_volunteer_trust,
                                        "volunteers-skipped": admin_volunteers_skipped, "volunteers-details": admin_volunteers_details,
-                                       "page-views": admin_page_views, "background": admin_background,
+                                       "page-views": admin_page_views, "background": admin_background, "beta": admin_beta, "beta-all": admin_beta_all, "beta-stop": admin_beta_stop,
                                        "volunteers-cancel": admin_volunteers_cancel, "youtube-research": admin_youtube_research, "user-invite": admin_user_invite, "user-rescind": admin_user_rescind, "user-change": admin_user_change,
                                        "user-signin": admin_user_signin, "user-delete": admin_user_delete, "submission": admin_submission, "area": admin_area, "machine-add": admin_machine_add, "machine-show": admin_machine_show,
                                        "machine-revoke": admin_machine_revoke, "ec2-start": admin_ec2_start, "ec2-stop": admin_ec2_stop, "ec2-test": admin_ec2_test, "ec2-topup": admin_ec2_topup, "clear-rejected": admin_clear_rejected,
