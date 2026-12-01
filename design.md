@@ -3468,6 +3468,39 @@ mesh), where `experiments/mapper/incr/details.py` could mesh each hold from its 
 holes and T-nuts. Telling touching holds apart by colour. Cutting earlier captures again once later ones know more of
 their wall. Finding the same shape across gyms.
 
+### Who sees a new gym, what it's called, and its holds sorted (2026-12-01)
+
+**The first uploader is asked whether a new gym is public**, by the server, on the upload's page in the apps
+(`gym_ask()` in the upload's status, `answer_gym()`), not as the capture is taken: there's signal by then, and the
+server knows whether the capture started a gym or joined one. It asks only while every capture of the gym is that
+uploader's and nobody has said who sees it; a later capture taken within the radius joins the same gym, so nobody is
+asked twice for one place. Unanswered, or answered no, the gym is its uploaders' and editors'. Yes makes it
+everyone's, which also puts its place on the map; its captures still wait for approval as any upload does.
+
+**Names from OpenStreetMap** (`gymnames.py`). The right question is "the named places of climbing near here", which
+is Overpass's. Its public servers are often full (on the day this was built none of three answered most tries, from
+hal or the site's server), so a lookup is a background job, retried hourly, never something a page waits on. When
+no Overpass server answers, Nominatim's search is asked for places named for climbing in the same box: it only finds
+gyms whose names say so, so its finding none settles nothing. Nominatim's reverse lookup was tried and is no use: it
+gives the nearest place of any kind. Both are asked about a box of about 10 km, never the gym's own place, and a gym
+kept to the owner isn't looked up at all. `MATCH_M` (150 m) is a guess: no real gym has been named this way yet.
+
+**Hold types** (`holdtypes.py`) are read off what `grip.py` already measures of each library hold's model: no new
+measuring, no photos, no trained model. The hold datasets the hold finder was trained on (experiments/holds) mark
+where holds are, not what sort, so they're no help here. Every threshold is a guess, checked only against made-up
+holds: the page says the sorting is rough, and an editor's choice replaces it. A pocket and a small edge both take
+two fingers; what tells them apart here is only that a pocket is a hole in something wider. A chip is a small hold
+whose best surface slopes. Volumes are by size (`holdlib.VOLUME_R`), and whether one is part of the wall for setting
+is an editor's to say (`fixed`): the setter doesn't place volumes yet, so nothing reads it.
+
+**Hidden and deleted holds** are marks beside the library (`marks.json`), not changes to it: the library has one
+writer (the gyms' thread), and a deleted bump has to stay in it, or the next capture of that wall would add it again
+as a new hold. Deleted means left out of everything that reads the library (the page, the apps' pack, the viewer's
+models, the setter); hidden means only editors see it, and the setter leaves it out too.
+
+**The photos a hold is seen in** (`hold_photos()`) are worked out when a hold is opened: its place in each capture's
+mesh projected into that capture's cameras, the nearest and most square on first. Nothing checks what's in the way.
+
 ## Replicas of outdoor climbs on a gym's walls (`backend/replica.py`, `grip.py`)
 
 **What it's for.** Given a climb on a boulder's mesh (the holds of a set of beta, or those a video's climber used) and

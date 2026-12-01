@@ -198,6 +198,42 @@ def set_seen(root: Path, gid: str, seen: str) -> dict | None:
         return g
 
 
+def set_asked(root: Path, gid: str, public: bool, by: str | None = None, now: float | None = None) -> dict | None:
+    """Keep what a gym's first uploader said when asked whether it's a public one: everyone's ("all") if so, else its
+    uploaders' and editors' ("editors"); and that it was asked, so nobody is again for a capture taken there. Returns it."""
+    with _lock:
+        all_gyms = load(root)
+        g = next((g for g in all_gyms if g["id"] == gid), None)
+        if g is None:
+            return None
+        g["seen"] = "all" if public else "editors"
+        g["asked"] = {"public": bool(public), "by": by, "at": now or time.time()}
+        _save(root, all_gyms)
+        return g
+
+
+def set_osm(root: Path, gid: str, found: dict | None, now: float | None = None) -> dict | None:
+    """Keep what OpenStreetMap calls a gym (gymnames.lookup()'s answer, or None for nothing found): its name too, unless
+    someone named it by hand; and when it was asked, either way. Returns it."""
+    with _lock:
+        all_gyms = load(root)
+        g = next((g for g in all_gyms if g["id"] == gid), None)
+        if g is None:
+            return None
+        g["osm_asked"] = now or time.time()
+        if found:
+            g["osm"] = {k: found.get(k) for k in ("name", "osm", "m")}
+            if not g.get("named"):
+                g["name"] = found["name"]
+        _save(root, all_gyms)
+        return g
+
+
+def has_name(gym: dict) -> bool:
+    """Whether a gym has a name of its own: one given by hand, or OpenStreetMap's; not "Gym <its id>"."""
+    return bool(gym.get("named") or (gym.get("osm") and gym.get("name") == gym["osm"].get("name")))
+
+
 def drop(root: Path, project: str) -> None:
     """Take a capture out of its gym (its project is gone). A gym left with none stays, with its library."""
     with _lock:

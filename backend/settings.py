@@ -51,6 +51,7 @@ DEFAULTS = {
     "site.small_thumbs": True,             # with sources link/permitted: small copies of the rest anyway, linking to where they came from
     "site.map_km": 1.0,                    # how many km across (its narrower side) the map opens around a boulder
     "gyms.radius_m": 402.0,                # gym captures taken this near a gym are of it (a quarter of a mile): gyms.py
+    "gyms.osm_names": True,                # a gym nobody named is called what OpenStreetMap calls the climbing gym there: gymnames.py
     "apps.testflight_url": "",             # the iPhone app's public TestFlight link (https://testflight.apple.com/join/…), shown to accounts; none while empty
     "site.donate_url": "",                 # where the "?" tab's Donate button goes (https://…); none while empty (DONATE_URL starts it)
     # the viewer opens a mesh with at least twice as many faces as a simplified copy of about this many first, then the

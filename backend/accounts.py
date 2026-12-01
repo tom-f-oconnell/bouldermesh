@@ -86,6 +86,8 @@ class Accounts:
             have = {r[1] for r in con.execute("PRAGMA table_info(users)")}
             if "mesh_next" not in have:
                 con.execute("ALTER TABLE users ADD COLUMN mesh_next INTEGER DEFAULT 0")
+            if "uploads_anon" not in have:     # its uploads shown to others as anonymous (1; and while null) or under its name (0)
+                con.execute("ALTER TABLE users ADD COLUMN uploads_anon INTEGER")
             if "beta_anon" not in have:     # its beta shown to others as anonymous (1) or under its name (0); null: not asked yet
                 con.execute("ALTER TABLE users ADD COLUMN beta_anon INTEGER")
 
@@ -105,7 +107,8 @@ class Accounts:
             return None
         return {**row, "areas": json.loads(row["areas"]) if row.get("areas") else [], "disabled": bool(row["disabled"]),
                 "mesh_next": bool(row.get("mesh_next")), "accepted": row.get("terms") == TERMS_VERSION,
-                "beta_anon": None if row.get("beta_anon") is None else bool(row["beta_anon"])}
+                "beta_anon": None if row.get("beta_anon") is None else bool(row["beta_anon"]),
+                "uploads_anon": None if row.get("uploads_anon") is None else bool(row["uploads_anon"])}
 
     # ---- invites -------------------------------------------------------------------------------------------------------
     def invite(self, role: str = "user", areas: list | None = None, note: str | None = None, days: float = INVITE_DAYS,
@@ -197,6 +200,8 @@ class Accounts:
             self._q("UPDATE users SET quota_mb=? WHERE id=?", quota, uid)
         if "mesh_next" in changes:
             self._q("UPDATE users SET mesh_next=? WHERE id=?", int(bool(changes["mesh_next"])), uid)
+        if "uploads_anon" in changes:
+            self._q("UPDATE users SET uploads_anon=? WHERE id=?", int(bool(changes["uploads_anon"])), uid)
         if "beta_anon" in changes:
             self._q("UPDATE users SET beta_anon=? WHERE id=?", int(bool(changes["beta_anon"])), uid)
         if "disabled" in changes:
@@ -282,4 +287,4 @@ def is_editor(user: dict | None) -> bool:
 
 def public(user: dict) -> dict:
     """An account as it's told about itself."""
-    return {k: user.get(k) for k in ("id", "name", "role", "areas", "accepted", "quota_mb", "created", "beta_anon")}
+    return {k: user.get(k) for k in ("id", "name", "role", "areas", "accepted", "quota_mb", "created", "beta_anon", "uploads_anon")}

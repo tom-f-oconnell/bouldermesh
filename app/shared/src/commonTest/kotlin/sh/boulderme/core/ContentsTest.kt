@@ -53,6 +53,17 @@ class ContentsTest {
         assertEquals(listOf("unknown"), CaptureContents.group(null, null, listOf("cap_k_001.jpg"), emptyList(), emptyMap()).map { it.key })
     }
 
+    @Test fun asksOnceWhetherANewGymIsPublic() {
+        val got = Plan.json.decodeFromString(kotlinx.serialization.builtins.MapSerializer(kotlinx.serialization.serializer<String>(), UploadStatus.serializer()),
+            """{"ab": {"status": "done", "gym": {"id": "0a1b2c3d", "name": "Gym 0a1b2c3d", "ask": true, "public": false}},
+                "cd": {"status": "done", "gym": {"id": "0a1b2c3d", "name": "The Arch", "ask": false, "public": true}}, "ef": {"status": "done", "gym": null}}""")
+        assertEquals(true, got["ab"]?.gym?.ask)
+        assertEquals("A capture of Gym 0a1b2c3d", got["ab"]?.gym?.said())
+        assertEquals("A capture of The Arch, which everyone sees", got["cd"]?.gym?.said())
+        assertEquals("A capture of The Arch, which only its uploaders and the site's editors see", got["cd"]?.gym?.copy(public = false)?.said())
+        assertEquals(null, got["ef"]?.gym)
+    }
+
     @Test fun saysHowAnUploadStands() {
         assertEquals("Meshed; size queued. Only you can see it until it's approved" to "good",
             UploadStatus("done", "m1", approved = false, left = listOf("size queued")).said())

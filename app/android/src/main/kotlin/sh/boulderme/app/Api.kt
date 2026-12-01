@@ -214,6 +214,9 @@ class Api(internal val store: Store) {
     /** Which of the areas close by an upload is in (UploadArea.choices[k]), as its uploader says. */
     fun chooseArea(project: String, k: Int) { postJson("/api/projects/$project/area", "{\"k\": $k}") }
 
+    /** Whether an upload's gym is a public one (UploadGym.ask), as its uploader says. */
+    fun answerGym(project: String, public: Boolean) { postJson("/api/projects/$project/gym", "{\"public\": $public}") }
+
     fun sendPoints(project: String, file: File) {
         val c = open("/api/projects/$project/capture/points", "POST")
         c.doOutput = true

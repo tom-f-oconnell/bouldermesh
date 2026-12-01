@@ -146,6 +146,44 @@ server.q("UPDATE projects SET mesh_id=NULL WHERE id=?", "aaaa00000007", write=Tr
 gyms.drop(server.GYMS, "aaaa00000007")
 assert len(holdlib.Library(server.GYMS / g["id"]).holds) == 6 and len(json.loads((server.GYMS / g["id"] / "walls.json").read_text())["sections"]) == 2
 
+# ---- a new gym's uploader is asked once whether it's a public one; until then, and if not, it's its uploaders' and editors' ------
+asked = server.gym_ask("aaaa00000003")
+assert asked == {"id": g3["id"], "name": g3["name"], "ask": True, "public": False} and server.gym_ask("aaaa00000004") is None
+assert server.capture_status(["aaaa00000003"], None)["aaaa00000003"]["gym"]["ask"], "the apps are told with each upload's status"
+server.q("UPDATE projects SET user_id='someone' WHERE id='aaaa00000002'", write=True)
+assert not server.gym_ask("aaaa00000001")["ask"], "not of a gym others have captured at too"
+server.q("UPDATE projects SET user_id=NULL WHERE id='aaaa00000002'", write=True)
+assert server.answer_gym("aaaa00000003", True, {"name": "Ada"}) == {"id": g3["id"], "name": g3["name"], "ask": False, "public": True}
+assert gyms.seen_by(gyms.get(server.GYMS, g3["id"])) == "all" and "is a public gym" in log_of("aaaa00000003")
+try:
+    server.answer_gym("aaaa00000003", False, None)
+    raise AssertionError("asked twice")
+except ValueError:
+    pass
+assert server.answer_gym("aaaa00000001", False, None)["public"] is False and gyms.seen_by(gyms.get(server.GYMS, g["id"])) == "editors"
+all_gyms = gyms.load(server.GYMS)       # as they were, for what follows
+for one in all_gyms:
+    one.pop("seen", None)
+gyms._save(server.GYMS, all_gyms)
+
+# ---- a gym nobody named is called what OpenStreetMap calls the climbing gym there (asked of nothing here) -----------------
+assert {x["id"] for x in server.gyms_to_name()} == {g["id"], g3["id"]}
+places = []
+def fake(lat, lng, agent):      # noqa: E302
+    places.append((lat, lng))
+    if len(places) == 1:
+        raise OSError("full")
+    return {"name": "The Arch", "osm": "way/42", "m": 31}
+assert server.name_gyms(fake, apart_s=0) == 1 and len(places) == 2, "one couldn't be asked about: tried again next time"
+named = next(x for x in gyms.load(server.GYMS) if x.get("osm"))
+assert named["name"] == "The Arch" and not named.get("named") and gyms.has_name(named) and [x["id"] for x in server.gyms_to_name()] == [next(i for i in (g["id"], g3["id"]) if i != named["id"])]
+assert server.gym_view(named["id"], None)["osm"] == "way/42" and server.gym_summary(named, None)["named"]
+gyms.rename(server.GYMS, named["id"], f"Gym {named['id']}")     # by hand, back to what the rest of this expects
+all_gyms = gyms.load(server.GYMS)
+for one in all_gyms:
+    one.pop("named", None), one.pop("osm", None), one.pop("osm_asked", None)
+gyms._save(server.GYMS, all_gyms)
+
 # ---- what the site and the apps are told -----------------------------------------------------------------------------------
 view = server.gym_view(g["id"], None)
 assert view["captures"][0]["mesh"] == "bbbb00000001" and view["captures"][1]["wanted"] == 1 and view["holds"] == 6 and view["full"] == 5, view["captures"]
@@ -209,6 +247,39 @@ for missing in ("/api/meshes/bbbb0000ffff/gym", "/api/gyms/00000000", "/gyms/000
     except urllib.error.HTTPError as e:
         assert e.code == 404, (missing, e.code)
 # a gym's address is the site's page (with it in the right side, in a frame of its own page, which only this site may frame)
+# ---- holds sorted into types; an editor's marks: hidden, deleted, a type, a volume fixed; the photos a hold is seen in ---------------
+import holdtypes  # noqa: E402
+lib_view = get(f"/api/gyms/{g['id']}")
+assert lib_view["editor"] and [t for t, _ in lib_view["types"]] == list(holdtypes.TYPES) and all(h["type"] in holdtypes.TYPES and h["type"] == h["type_auto"] and h["state"] == "shown" for h in lib_view["library"])
+print("types:", sorted((h["type"], h["type_why"], h["grip"]) for h in lib_view["library"]))
+a, b, c = (h["id"] for h in lib_view["library"][:3])
+assert post(f"/api/gyms/{g['id']}/holds", {"ids": [a, b], "state": "hidden"})["marked"] == 2
+assert post(f"/api/gyms/{g['id']}/holds", {"ids": [b], "state": "deleted", "type": "pocket"})["marked"] == 1
+assert post(f"/api/gyms/{g['id']}/holds", {"ids": [c], "type": "volume", "fixed": True})["marked"] == 1
+states = {h["id"]: h for h in get(f"/api/gyms/{g['id']}")["library"]}
+assert (states[a]["state"], states[b]["state"], states[c]["state"]) == ("hidden", "deleted", "shown") and states[b]["type"] == "pocket" and states[b]["typed"]
+assert states[c]["type"] == "volume" and states[c]["fixed"] is True and states[c]["type_auto"] != "volume"
+for_all = server.gym_view(g["id"], set())
+assert {a, b}.isdisjoint(h["id"] for h in for_all["library"]) and len(for_all["library"]) == 4 and for_all["holds"] == 4 and not for_all["editor"] and "state" not in for_all["library"][0]
+assert get(f"/api/gyms/{g['id']}")["holds"] == 5, "an editor's count has the hidden, not the deleted"
+assert b not in {h["id"] for h in get(near["gym"]["library"])["holds"]} and a in {h["id"] for h in get(near["gym"]["library"])["holds"]}, "the apps' pack: without the deleted"
+assert all(h["glb"] is None for h in server.mesh_gym("bbbb00000001")["holds"] if h["lib"] == b), "nor is its model drawn in the viewer"
+import replica  # noqa: E402
+assert {a, b}.isdisjoint(x["id"] for x in replica.library(server.GYMS / g["id"])), "nor does the setter use what's hidden or deleted"
+for bad in ({"ids": [a], "state": "gone"}, {"ids": [a], "type": "bucket"}, {"ids": ["00000000"], "state": "hidden"}):
+    try:
+        post(f"/api/gyms/{g['id']}/holds", bad)
+        raise AssertionError(bad)
+    except urllib.error.HTTPError as e:
+        assert e.code in (400, 404), e.code
+assert post(f"/api/gyms/{g['id']}/holds", {"ids": [a, b, c], "state": "shown", "type": "auto", "fixed": None})["marked"] == 3 and holdtypes.marks(server.GYMS / g["id"]) == {}
+seen_in = get(f"/api/gyms/{g['id']}/holds/{a}/photos")["sightings"]
+assert seen_in and all(s["photos"] and s["mesh"].startswith("bbbb") for s in seen_in), seen_in
+first = seen_in[0]["photos"][0]
+assert 0 <= first["x"] <= 1 and 0 <= first["y"] <= 1 and 0 < first["r"] <= 0.5 and get(first["url"], raw=True)[1]["Content-Type"] == "image/jpeg", first
+print("photos:", seen_in[0]["hold"], [(ph["name"], ph["x"], ph["y"], ph["r"]) for ph in seen_in[0]["photos"]])
+assert [c["by"] for c in lib_view["captures"]] == [None] * len(lib_view["captures"]), "the site's own captures are from nobody"
+
 page, headers = get(f"/gym/{g['id']}", raw=True)
 assert b"<title>" in page and headers["Content-Type"].startswith("text/html") and headers["X-Frame-Options"] == "DENY"
 assert get("/gyms", raw=True)[0] == page == get("/", raw=True)[0] == get(f"/gym/{g['id']}/replicas", raw=True)[0]

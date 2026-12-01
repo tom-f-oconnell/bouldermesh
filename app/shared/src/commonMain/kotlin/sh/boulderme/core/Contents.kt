@@ -131,10 +131,27 @@ data class UploadArea(val name: String? = null, val auto: Boolean = false, val a
     fun said(): String? = name?.let { "In the area $it" + if (auto) ", by where its photos were taken" else "" }
 }
 
+/**
+ * The gym a gym capture was put in, by where it was taken; with ask, it's a new one nobody has said who sees, so its
+ * uploader is asked whether it's a public gym (POST /api/projects/<id>/gym {public}). Asked once for a gym: a later
+ * capture taken there is of the same gym, which has its answer.
+ */
+@Serializable
+data class UploadGym(val id: String = "", val name: String = "", val ask: Boolean = false, val public: Boolean = false) {
+    fun said(): String = "A capture of $name" + if (ask) "" else if (public) ", which everyone sees" else ", which only its uploaders and the site's editors see"
+
+    companion object {
+        const val QUESTION = "Is this a public climbing gym? If it is, everyone sees it on the site: its place on the gyms' map, its walls and its holds. " +
+            "If not (a wall at home, say), only you and the site's editors do."
+        const val YES = "Yes, a public gym"
+        const val NO = "No, keep it to me"
+    }
+}
+
 /** What the server says of one of this phone's uploads (its /api/capture/status). */
 @Serializable
 data class UploadStatus(val status: String = "", val mesh: String? = null, val approved: Boolean = false, val left: List<String> = emptyList(),
-                        val failure: String? = null, @SerialName("mesh_gone") val meshGone: Boolean = false, val area: UploadArea? = null) {
+                        val failure: String? = null, @SerialName("mesh_gone") val meshGone: Boolean = false, val area: UploadArea? = null, val gym: UploadGym? = null) {
     /** Its mesh, to view, if it has one still there: while it's being made again too. */
     val meshed: String? get() = mesh?.takeIf { !meshGone }
 

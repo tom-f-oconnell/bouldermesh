@@ -107,7 +107,7 @@ on a floor or a table.
   hold-finding model, of the colours tapped without it: grey rings until kept (*Check them*). Close to a hold it takes
   the hold's chalked and shaded parts for several holds, which is why it's off. Those not kept aren't sent.
 - The server puts the capture in the gym it was taken in (the nearest within a quarter of a mile, else a new one),
-  and its holds in that gym's library, once it's meshed. The site's *Indoor > Gyms* (`/gyms`) shows each gym's library.
+  and its holds in that gym's library, once it's meshed. The site's *Indoor > Gyms* (`/gyms`) shows each gym's library. The first capture of a new gym asks, on its upload's page, whether it's a public gym: everyone sees a public one; any other only you and the site's editors.
 - *New holds only* (in either kind of gym capture, where the gym has a library): the holds the library already knows
   all round are left, drawn faint, and the rest are ringed in magenta and asked for from every side. The phone gets
   the library when the capture starts, by where it is (the last one got is kept for no signal). It goes by colour and

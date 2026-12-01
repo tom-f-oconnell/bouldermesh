@@ -43,6 +43,7 @@ import platform.darwin.dispatch_get_main_queue
 import sh.boulderme.core.CaptureContents
 import sh.boulderme.core.UploadState
 import sh.boulderme.core.SentCapture
+import sh.boulderme.core.UploadGym
 import sh.boulderme.core.UploadStatus
 
 /** Waiting: yellow, as nothing else is. */
@@ -300,6 +301,22 @@ class UploadForm(private val app: App, private val id: String) : Form("What's in
                     }
                 }
                 areaError?.let { text(it, BAD, small = true) }
+            }
+        }
+        server?.gym?.let { gym ->       // the gym it's of; and for a new one, whether it's a public gym, asked once
+            text(gym.said(), small = true)
+            if (gym.ask && u.project != null) {
+                text(UploadGym.QUESTION, WAIT)
+                for ((label, public) in listOf(UploadGym.YES to true, UploadGym.NO to false)) {
+                    button(label, Look.PLAIN, !choosing) {
+                        choosing = true; areaError = null; rebuild()
+                        app.api.answerGym(u.project!!, public) { why ->
+                            areaError = why?.let { "Couldn't say so: $it" }
+                            app.statuses.refresh { choosing = false; rebuild() }
+                        }
+                    }
+                }
+                if (server.area?.ask != true) areaError?.let { text(it, BAD, small = true) }
             }
         }
         server?.meshed?.let { mesh ->

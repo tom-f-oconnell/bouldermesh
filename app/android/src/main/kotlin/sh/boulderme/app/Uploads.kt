@@ -55,6 +55,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import sh.boulderme.core.CaptureContents
 import sh.boulderme.core.SentCapture
 import sh.boulderme.core.UploadArea
+import sh.boulderme.core.UploadGym
 import sh.boulderme.core.UploadStatus
 import java.io.File
 
@@ -158,6 +159,7 @@ fun UploadScreen(a: MainActivity, id: String, go: (Screen) -> Unit) {
                 Text(said, color = color)
                 ReopenButton(a, id, u, go)
                 server?.area?.let { AreaQuestion(a, u.project ?: "", it) }
+                server?.gym?.let { GymQuestion(a, u.project ?: "", it) }
                 server?.meshed?.let { mesh ->
                     TextButton(onClick = { go(Screen.Viewer(mesh, u.name, Screen.Upload(id))) }) { Text("View its mesh") }
                     KeepMesh(a, mesh, u.name)
@@ -216,6 +218,28 @@ private fun AreaQuestion(a: MainActivity, project: String, area: UploadArea) {
                 busy = false
             }
         }) { Text(c.label() + if (k == 0) " · as it is" else "") }
+    }
+    error?.let { Text(it, color = BAD, style = MaterialTheme.typography.bodySmall) }
+}
+
+/** The gym the server put a gym capture in; and, for a new one, whether it's a public gym, asked once. */
+@Composable
+private fun GymQuestion(a: MainActivity, project: String, gym: UploadGym) {
+    val scope = rememberCoroutineScope()
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    Text(gym.said(), style = MaterialTheme.typography.bodySmall)
+    if (!gym.ask) return
+    Text(UploadGym.QUESTION, color = WAIT)
+    for ((label, public) in listOf(UploadGym.YES to true, UploadGym.NO to false)) {
+        OutlinedButton(enabled = !busy, onClick = {
+            busy = true
+            scope.launch {
+                error = runCatching { withContext(Dispatchers.IO) { a.api.answerGym(project, public) } }.exceptionOrNull()?.let { "Couldn't say so: ${it.message}" }
+                Statuses.refresh(a.store, a.api)
+                busy = false
+            }
+        }) { Text(label) }
     }
     error?.let { Text(it, color = BAD, style = MaterialTheme.typography.bodySmall) }
 }

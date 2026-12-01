@@ -173,6 +173,9 @@ class IosApi(private val store: IosStore) {
     /** Which of the areas close by an upload is in (UploadArea.choices[k]), as its uploader says. */
     fun chooseArea(project: String, k: Int, done: (String?) -> Unit) = post("/api/projects/$project/area", "{\"k\": $k}") { obj, why -> done(if (obj != null) null else why) }
 
+    /** Whether an upload's gym is a public one (UploadGym.ask), as its uploader says. */
+    fun answerGym(project: String, public: Boolean, done: (String?) -> Unit) = post("/api/projects/$project/gym", "{\"public\": $public}") { obj, why -> done(if (obj != null) null else why) }
+
     private fun uploadTo(route: String, path: String, name: String, done: (String?) -> Unit) {
         val file = NSData.dataWithContentsOfFile(path)
         if (file == null) { done("$name can't be read"); return }

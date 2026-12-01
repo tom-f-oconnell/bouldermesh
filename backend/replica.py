@@ -799,6 +799,8 @@ def library(gym_dir: Path, progress=None) -> list[dict]:
     folder = gym_dir / GRIPS
     folder.mkdir(parents=True, exist_ok=True)
     entries = [e for e in lib.holds if e.get("kind") != "volume"]
+    import holdtypes
+    put_by = {k for k, v in holdtypes.marks(gym_dir).items() if v.get("state")}     # hidden or deleted by editors: measured still, never set
     out = []
     for i, e in enumerate(entries):
         model = gym_dir / "holds" / f"{e['id']}.npz"
@@ -823,7 +825,8 @@ def library(gym_dir: Path, progress=None) -> list[dict]:
         one = library_hold(e["id"], np.zeros((0, 3)), np.zeros((0, 3), int), e.get("r_m") or 0.05, max(1, int(e.get("count") or 1)),
                            e.get("kind") or "hold", recs=recs, missing=float(e.get("open") or 0.0))
         one.update(colour=((e.get("colours") or [{}])[0]).get("rgb"), h_m=e.get("h_m"), seen=e.get("seen"), full=e.get("full"))
-        out.append(one)
+        if e["id"] not in put_by:
+            out.append(one)
         if progress:
             progress(i + 1, len(entries))
     have = {e["id"] for e in lib.holds}

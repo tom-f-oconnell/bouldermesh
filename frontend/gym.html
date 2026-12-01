@@ -36,6 +36,17 @@
   dialog canvas { display: block; width: 100%; aspect-ratio: 4 / 3; background: var(--wall); touch-action: none; }
   dialog .body { padding: 8px 12px 12px; }
   #msg { color: var(--mute); margin-top: 10px; }
+  h3 { font-size: 14px; margin: 18px 0 4px; } h3 small { font-weight: 400; }
+  .colour { font-size: 12px; color: var(--mute); margin: 8px 0 4px; }
+  .card .tools { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 0 8px 8px; font-size: 12px; }
+  .card .tools button, .card .tools select, #bulk button, #bulk select { font-size: 12px; padding: 2px 6px; }
+  select { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--fg); border-radius: 6px; }
+  .card.picked { border-color: var(--focus); box-shadow: 0 0 0 2px var(--focus); }
+  .card.put canvas { opacity: .55; }
+  #bulk { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; background: var(--bg); border-bottom: 1px solid var(--line); padding: 6px 0; margin: 4px 0; }
+  .tag { border: 1px solid var(--line); border-radius: 999px; padding: 0 6px; font-size: 11px; color: var(--mute); }
+  #photo { width: min(96vw, 1100px); } #photo .frame { position: relative; line-height: 0; } #photo img { width: 100%; max-height: 80vh; object-fit: contain; display: block; }
+  #photo .ring { position: absolute; border: 3px solid #5cc8ff; border-radius: 50%; box-shadow: 0 0 0 1px rgba(0, 0, 0, .7), inset 0 0 0 1px rgba(0, 0, 0, .7); pointer-events: none; }
 </style>
 <script type="importmap">
 {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
@@ -53,6 +64,7 @@
   <div id="page"></div>
 </main>
 <dialog id="look"><canvas id="big"></canvas><div class="body"><div id="about"></div><p class="mute">Drag to turn it, scroll or pinch to zoom. The flat grey under it is the wall.</p><button id="close">Close</button></div></dialog>
+<dialog id="photo"><div class="frame"><img id="photoimg" alt=""><div class="ring" id="ring"></div></div><div class="body"><span id="photosay"></span> <button id="photoclose">Close</button></div></dialog>
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -125,6 +137,7 @@ async function look(hold) {
   const dlg = $('#look'), canvas = $('#big');
   $('#about').innerHTML = about(hold, true);
   dlg.showModal();
+  seenIn(hold);
   const obj = await model(hold.glb), { scene, reach } = stage(hold, obj);
   big?.stop();
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -140,17 +153,49 @@ async function look(hold) {
   frame();
 }
 $('#close').onclick = () => $('#look').close();
+// a dialog is left by a click outside it too (its backdrop is the dialog's own box, round what it holds)
+for (const id of ['#look', '#photo']) $(id).addEventListener('click', ev => { if (ev.target === ev.currentTarget) ev.currentTarget.close(); });
+$('#photoclose').onclick = () => $('#photo').close();
+// One of a capture's photos, with a ring where the hold is in it (x, y, r: shares of the picture's width and height)
+function showPhoto(ph, said) {
+  const img = $('#photoimg'), ring = $('#ring');
+  ring.hidden = true;
+  img.onload = () => {       // the picture is fitted inside its box: the ring goes by where it's drawn
+    const k = Math.min(img.clientWidth / img.naturalWidth, img.clientHeight / img.naturalHeight), w = img.naturalWidth * k, h = img.naturalHeight * k;
+    const x0 = (img.clientWidth - w) / 2, y0 = (img.clientHeight - h) / 2, r = Math.max(14, ph.r * w);
+    Object.assign(ring.style, { left: `${x0 + ph.x * w - r}px`, top: `${y0 + ph.y * h - r}px`, width: `${2 * r}px`, height: `${2 * r}px` });
+    ring.hidden = false;
+  };
+  img.src = ph.url;
+  $('#photosay').textContent = said;
+  if (!$('#photo').open) $('#photo').showModal();
+}
+// A hold's sightings with their photos, under what's said of it in its dialog: asked for when it's opened
+async function seenIn(hold) {
+  const el = $('#seenin');
+  if (!el) return;
+  try {
+    const { sightings } = await api(`/api/gyms/${gymId}/holds/${hold.id}/photos`);
+    if ($('#seenin') !== el) return;
+    el.innerHTML = 'Seen in ' + (sightings.map((s, i) => `<a href="/m/${esc(s.mesh)}">${esc(s.name || s.mesh)}</a>`
+      + (s.photos.length ? ` (${s.photos.map((ph, k) => `<a href="${esc(ph.url)}" data-s="${i}" data-k="${k}" class="ph">photo ${k + 1}</a>`).join(', ')})` : ' (in none of its photos)')).join(' · ') || 'no capture you can see');
+    el.querySelectorAll('a.ph').forEach(a => { a.onclick = ev => { ev.preventDefault(); const s = sightings[+a.dataset.s]; showPhoto(s.photos[+a.dataset.k], `${s.name || s.mesh} · ${s.photos[+a.dataset.k].name}: the ring is where the hold is`); }; });
+  } catch { /* the captures' links stay */ }
+}
 $('#look').addEventListener('close', () => { big?.stop(); big = null; });
 
 // ---- the page ----------------------------------------------------------------------------------------------------------------
 const swatches = h => (h.colours || []).map(c => `<span class="sw" style="background:${esc(c.rgb)}" title="${esc(c.name)}"></span>`).join('');
-let captureNames = {};
+let captureNames = {}, gymId = null;
+const TYPE_ONE = { jug: 'Jug', crimp: 'Crimp', edge: 'Edge', pinch: 'Pinch', sloper: 'Sloper', pocket: 'Pocket', chip: 'Chip', volume: 'Volume', unsorted: 'Hold' };
 function about(h, long) {
   const colours = (h.colours || []).map(c => c.name).join(', ');
   const seen = h.full ? 'known all round' : `<span class="part">${Math.round(h.seen * 100)}% of it seen: wanted close up</span>`;
   const times = `${plural(h.sightings.length, 'sighting')}${h.count > 1 ? `, ${h.count} at once` : ''}`;
-  return `${swatches(h)}<b>${h.kind === 'volume' ? 'Volume' : 'Hold'}</b> ${cm(h.r_m * 2)} across, ${cm(h.h_m)} out${h.grip ? `<br>${esc(h.grip)}` : ''}<br>${seen}<br><span class="mute">${times}${long && colours ? ` · ${esc(colours)}` : ''}${long ? ` · ${h.faces} triangles` : ''}</span>`
-    + (long ? `<br><span class="mute">Seen in ${[...new Set(h.sightings.map(s => s.mesh))].map(m => `<a href="/m/${esc(m)}">${esc(captureNames[m] || m)}</a>`).join(', ')}</span>` : '');
+  const fixed = h.type !== 'volume' || h.fixed == null ? '' : `<br><span class="mute">${h.fixed ? 'Part of the wall, as far as setting goes' : 'Moved by setters, like a hold'}</span>`;
+  const sorted = long ? `<br><span class="mute">Sorted as ${h.typed ? `a ${TYPE_ONE[h.type].toLowerCase()} by an editor (by its shape: ${TYPE_ONE[h.type_auto].toLowerCase()}, ${esc(h.type_why)})` : `${esc(h.type_why)}`}</span>` : '';
+  return `${swatches(h)}<b>${TYPE_ONE[h.type] || 'Hold'}</b> ${cm(h.r_m * 2)} across, ${cm(h.h_m)} out${h.grip ? `<br>${esc(h.grip.replace(/^[a-z]+, (?=\d)/, ''))}` : ''}<br>${seen}${fixed}${sorted}<br><span class="mute">${times}${long && colours ? ` · ${esc(colours)}` : ''}${long ? ` · ${h.faces} triangles` : ''}</span>`
+    + (long ? `<br><span class="mute" id="seenin">Seen in ${[...new Set(h.sightings.map(s => s.mesh))].map(m => `<a href="/m/${esc(m)}">${esc(captureNames[m] || m)}</a>`).join(', ')}</span>` : '');
 }
 function wallFigure(sec, n, names) {
   const pans = sec.panels.filter(p => p.outline?.length >= 3 && p.kind !== 'floor');      // the floor in front of it isn't the wall
@@ -172,12 +217,52 @@ function wallFigure(sec, n, names) {
     <figcaption>Wall ${n}: ${parts.map(q => `${said(q.p)}, ${q.w.toFixed(1)} m by ${q.h.toFixed(1)} m${q.p.seen > 1 ? `, from ${q.p.seen} captures` : ''}`).join(' · ')}
     <br>Captures: ${sec.meshes.map(m => `<a href="/m/${esc(m)}">${esc(names[m] || m)}</a>`).join(', ')}</figcaption></figure>`;
 }
+// The library's holds by type (in the server's order), and by colour within each: the colour most of a hold's sightings
+// had. An editor's cards have a tick to pick several, and what can be said of one: its type, hidden or not, deleted
+const colourOf = h => h.colours?.[0]?.name || '';
+function card(h, i, editor) {
+  const st = h.state || 'shown';
+  const tools = !editor ? '' : `<div class="tools"><label title="Pick it, to say something of several at once"><input type="checkbox" class="pick"> pick</label>
+    ${st === 'deleted' ? '<button data-do="shown">Restore</button>' : `<select class="settype" title="Its type: by its shape unless an editor says">${typeOptions(h)}</select>
+      ${h.type === 'volume' ? `<select class="setfixed" title="Whether setters treat it as part of the wall"><option value="">wall or movable?</option><option value="1"${h.fixed === true ? ' selected' : ''}>part of the wall</option><option value="0"${h.fixed === false ? ' selected' : ''}>movable</option></select>` : ''}
+      <button data-do="${st === 'hidden' ? 'shown' : 'hidden'}" title="${st === 'hidden' ? 'Everyone sees it again' : 'Only editors see it'}">${st === 'hidden' ? 'Show' : 'Hide'}</button>
+      <button data-do="deleted" title="Out of the library for everyone: the page, the apps, the viewer and the setter. It can be restored from Deleted, at the bottom">Delete</button>`}</div>`;
+  return `<div class="card${st === 'shown' ? '' : ' put'}" data-i="${i}"><canvas width="8" height="8"></canvas><div class="body">${about(h)}</div>${tools}</div>`;
+}
+let TYPES = [];
+const typeOptions = h => `<option value="auto"${h.typed ? '' : ' selected'}>${esc(TYPE_ONE[h.type_auto])} (by its shape)</option>` + TYPES.filter(([t]) => t !== 'unsorted').map(([t]) => `<option value="${t}"${h.typed && h.type === t ? ' selected' : ''}>${esc(TYPE_ONE[t])}</option>`).join('');
+function grouped(holds, lib, editor) {
+  return TYPES.map(([t, title]) => {
+    const mine = holds.filter(h => h.type === t);
+    if (!mine.length) return '';
+    const colours = [...new Set(mine.map(colourOf))].sort((a, b) => !a - !b || a.localeCompare(b));
+    return `<h3>${esc(title)} <small class="mute">(${mine.length})</small></h3>` + colours.map(c => {
+      const these = mine.filter(h => colourOf(h) === c);
+      return `${colours.length > 1 || c ? `<div class="colour">${these[0].colours?.[0] ? `<span class="sw" style="background:${esc(these[0].colours[0].rgb)}"></span>` : ''}${esc(c || 'colour not known')} (${these.length})</div>` : ''}
+        <div class="grid">${these.map(h => card(h, lib.indexOf(h), editor)).join('')}</div>`;
+    }).join('');
+  }).join('');
+}
+function libraryHtml(g) {
+  const of = st => g.library.filter(h => (h.state || 'shown') === st), shown = of('shown'), hidden = of('hidden'), deleted = of('deleted');
+  if (!g.library.length) return '<p class="mute">No holds yet: they come from this gym\'s captures, once meshed.</p>';
+  return `${g.editor ? `<div id="bulk"><span id="picked" class="mute">Tick <i>pick</i> on holds to hide, show, delete or sort several at once.</span>
+      <span id="bulkdo" hidden><button data-do="hidden">Hide</button> <button data-do="shown">Show</button> <button data-do="deleted">Delete</button>
+      <select id="bulktype"><option value="">Sort as…</option><option value="auto">by its shape</option>${TYPES.filter(([t]) => t !== 'unsorted').map(([t]) => `<option value="${t}">${esc(TYPE_ONE[t])}</option>`).join('')}</select>
+      <button id="unpick">Pick none</button></span></div>` : ''}
+    ${grouped(shown, g.library, g.editor) || '<p class="mute">None shown.</p>'}
+    ${hidden.length ? `<h2>Hidden holds <small class="mute">(${hidden.length}): only editors see these</small></h2>${grouped(hidden, g.library, true)}` : ''}
+    ${deleted.length ? `<details style="margin-top:22px"><summary><b>Deleted holds</b> <span class="mute">(${deleted.length}): nobody else sees these, and nothing uses them</span></summary>
+      <div class="grid" style="margin-top:8px">${deleted.map(h => card(h, g.library.indexOf(h), true)).join('')}</div></details>` : ''}`;
+}
 async function gymPage(id) {
   const g = await api(`/api/gyms/${id}`);
+  gymId = id; TYPES = g.types;
   document.title = `${g.name} · Gyms · BoulderMesh`;
   $('#name').textContent = g.name;
   tellSite({ bm: 'at', path: `/gym/${id}`, title: g.name });
   $('#sum').textContent = `${plural(g.captures.length, 'capture')} · ${plural(g.holds, 'hold')} in its library, ${g.full} known all round · gym captures taken within ${Math.round(g.radius_m)} m of here are of this gym`;
+  if (g.osm) $('#sum').insertAdjacentHTML('beforeend', ` · named from <a href="https://www.openstreetmap.org/${esc(g.osm)}" target="_blank" rel="noopener">OpenStreetMap</a>`);
   if (token) { $('#rename').hidden = false; $('#rename').onclick = async () => {
     const name = prompt('What is this gym called?', g.name);
     if (!name) return;
@@ -196,8 +281,9 @@ async function gymPage(id) {
   $('#page').innerHTML = `
     ${g.demo ? '<p>A made-up gym, to try the setter on: no capture is of it.</p>' : ''}
     <h2>Captures</h2>
-    <table><tr><th>Capture</th><th>Holds found</th><th>New to the library</th><th>Wanted close up</th>${g.others ? '<th>Wrong gym?</th>' : ''}</tr>
+    <table><tr><th>Capture</th><th>From</th><th>Holds found</th><th>New to the library</th><th>Wanted close up</th>${g.others ? '<th>Wrong gym?</th>' : ''}</tr>
     ${g.captures.map(c => `<tr><td>${c.mesh ? `<a href="/m/${esc(c.mesh)}">${esc(c.name)}</a>` : esc(c.name)}</td>
+      <td>${c.by ? esc(c.by.name) + (g.editor && c.by.anon ? ' <span class="tag" title="This account\'s uploads are anonymous: only editors see its name here">anonymous to others</span>' : '') : '<span class="mute">the site\'s own</span>'}</td>
       <td>${c.holds ?? `<span class="mute">${c.mesh ? 'not looked over yet' : 'not meshed yet'}</span>`}</td><td>${c.new ?? ''}</td><td>${c.wanted ? `<span class="part">${c.wanted}</span>` : c.wanted ?? ''}</td>
       ${g.others ? `<td><select class="move" data-project="${esc(c.project)}"><option value="">Move to…</option>
         ${g.others.map(o => `<option value="${esc(o.id)}">${esc(o.name)} (${o.m} m away)</option>`).join('')}<option value="new">A gym of its own</option></select></td>` : ''}</tr>`).join('')}</table>
@@ -211,8 +297,28 @@ async function gymPage(id) {
       (shared photos, or one's photos placed against the other's mesh); otherwise each is a wall of its own.</p>` : '<p class="mute">None found yet.</p>'}
     <h2>Hold library</h2>
     <p><a href="/in/gym/${esc(id)}/replicas">Climbs set here…</a> <span class="mute">outdoor climbs set on this gym's walls from these holds</span></p>
-    ${g.library.length ? `<div class="grid">${g.library.map((h, i) => `<div class="card" data-i="${i}"><canvas width="8" height="8"></canvas><div class="body">${about(h)}</div></div>`).join('')}</div>`
-      : '<p class="mute">No holds yet: they come from this gym\'s captures, once meshed.</p>'}`;
+    <p class="mute">Sorted into types by each hold's shape (what a hand gets from it), then by colour. The sorting is automatic and rough for now${g.editor ? ': put a hold right with its type box' : ''}.</p>
+    ${libraryHtml(g)}`;
+  // an editor's tools: one hold's, or all those picked
+  const say = async (ids, what) => {
+    if (!ids.length) return;
+    if (what.state === 'deleted' && !confirm(`Delete ${ids.length === 1 ? 'this hold' : `these ${ids.length} holds`} from the library? ${ids.length === 1 ? 'It' : 'They'} can be restored from Deleted, at the bottom.`)) return;
+    try { await api(`/api/gyms/${id}/holds`, { json: { ids, ...what } }); tellSite({ bm: 'changed' }); const y = scrollY; await gymPage(id); scrollTo(0, y); }
+    catch (e) { $('#msg').textContent = e.message; }
+  };
+  const picked = () => [...document.querySelectorAll('.card.picked')].map(c => g.library[+c.dataset.i].id);
+  const showPicked = () => { const n = picked().length; if ($('#bulkdo')) { $('#bulkdo').hidden = !n; $('#picked').textContent = n ? `${plural(n, 'hold')} picked:` : 'Tick pick on holds to hide, show, delete or sort several at once.'; } };
+  document.querySelectorAll('.card .tools').forEach(tools => {
+    const c = tools.closest('.card'), h = g.library[+c.dataset.i];
+    tools.onclick = ev => ev.stopPropagation();      // not the card's: that opens the hold
+    tools.querySelector('.pick').onchange = ev => { c.classList.toggle('picked', ev.target.checked); showPicked(); };
+    tools.querySelectorAll('button[data-do]').forEach(b => { b.onclick = () => say([h.id], { state: b.dataset.do }); });
+    const type = tools.querySelector('.settype'); if (type) type.onchange = () => say([h.id], { type: type.value });
+    const fixed = tools.querySelector('.setfixed'); if (fixed) fixed.onchange = () => say([h.id], { fixed: fixed.value === '' ? null : fixed.value === '1' });
+  });
+  document.querySelectorAll('#bulkdo button[data-do]').forEach(b => { b.onclick = () => say(picked(), { state: b.dataset.do }); });
+  if ($('#bulktype')) $('#bulktype').onchange = () => { if ($('#bulktype').value) say(picked(), { type: $('#bulktype').value }); };
+  if ($('#unpick')) $('#unpick').onclick = () => { document.querySelectorAll('.card.picked').forEach(c => { c.classList.remove('picked'); c.querySelector('.pick').checked = false; }); showPicked(); };
   document.querySelectorAll('select.move').forEach(sel => { sel.onchange = async () => {
     const to = sel.value, name = sel.selectedOptions[0].textContent;
     if (!to) return;

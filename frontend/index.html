@@ -9207,12 +9207,17 @@ function openAccount(){
   const role = account.role === 'user' ? '' : ` (${account.role === 'owner' ? "the site's owner" : account.role === 'editor' ? 'an editor' : esc(account.role)})`;
   const dlg = acctDlg(`<p>Signed in as <b>${esc(account.name)}</b>${role}: what you add is credited to this name.</p>
     <label class="row" style="gap:6px;margin:0 0 10px"><input type="checkbox" class="betaanon" ${betaAnon() ? 'checked' : ''}> Show my beta to others anonymously (as anonymous-1, anonymous-2…), not under my name</label>
+    <label class="row" style="gap:6px;margin:0 0 10px"><input type="checkbox" class="upanon" ${account.uploads_anon !== false ? 'checked' : ''}> Show what I upload to others as from "anonymous", not under my name (editors still see whose it is)</label>
     ${account.accepted ? '' : '<p>You haven\'t accepted the site\'s terms yet, so nothing can be added. <button class="sm sec toterms">Read them</button></p>'}
     ${appsHtml()}<p style="margin-bottom:4px"><b>What I've added</b></p><div class="mine" style="margin:0 0 10px"><p>Loading…</p></div>
     <div class="pair"></div><p class="err"></p>
     <div class="row" style="gap:8px;justify-content:flex-end;flex-wrap:wrap"><button class="sm sec pairgo">Sign in another device</button><button class="sm sec out">Sign out</button><button class="sm close">Close</button></div>`);
   dlg.querySelector('.toterms')?.addEventListener('click', openTerms);
   dlg.querySelector('.betaanon').onchange = ev => setBetaAnon(ev.target.checked);
+  dlg.querySelector('.upanon').onchange = async ev => {      // who a gym's captures are said to be from, on its page
+    try { account = (await api('/api/account/settings', { method: 'POST', json: { uploads_anon: ev.target.checked } })).user; }
+    catch (e) { ev.target.checked = !ev.target.checked; toast('Couldn\'t save that: ' + e.message, 6000); }
+  };
   bindApps(dlg);
   showAdded(dlg);
   dlg.querySelector('.out').onclick = () => { if (confirm('Sign out of this browser? Signing in again needs a code from another of your devices, or a new invite.')) signOut(); };

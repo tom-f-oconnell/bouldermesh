@@ -912,6 +912,17 @@ the viewer draws the library's model of it there (*Gym holds: From the library*,
 
 - **A gym's page** (`/gym/<id>`, picked from the gyms' list or their map, and shown in the page's right side): its captures, its walls (each panel's angle and size), and its library, each hold a
   small model to turn, with what a hand gets from it in words (`backend/grip.py`, measured as each mesh is looked over).
+  Each capture says who it's from: "anonymous" for an account that shows its uploads so (as accounts start; the
+  box is in the account's panel, apart from the one for beta), though editors see the name.
+- **The library is sorted by type, then colour**: jugs, crimps, edges, pinches, slopers, pockets, chips (footholds:
+  small, with no clear edge), volumes, and those too little was seen of to say. The sorting is automatic, from each
+  hold's shape (`backend/holdtypes.py`), and rough: an editor puts a hold right with its type box, and says of a
+  volume whether setters treat it as part of the wall or move it.
+- **Editors hide or delete holds**, one at a time or several ticked at once. A hidden hold is listed for editors
+  under the rest; a deleted one is left out of the page, the apps, the viewer and the setter, and can be restored
+  from *Deleted holds* at the bottom.
+- **A hold's photos**: opening a hold lists the captures it's seen in, each with links to the photos that see it
+  best, shown with a ring round the hold. A click outside the hold's view closes it, as Close and Esc do.
 - **Holds the library has only seen part of** are kept on the capture's mesh as a set of beta, *New to the gym's
   library*: the apps' *Capture hold closeups…* with that set photographs them from every side.
 - **Walls** of captures that can be tied (shared photos, or one's photos placed against the other's mesh) are put
@@ -920,6 +931,13 @@ the viewer draws the library's model of it there (*Gym holds: From the library*,
 
 - **Who sees a gym** is the owner's to say on its page: *only me* (a wall at home: it, its captures and any other
   capture taken within its radius are the owner's alone), *editors* (as a gym starts), or *everyone*.
+- **A new gym's first uploader is asked** in the app, on the upload's page, whether it's a public gym: if so it's
+  everyone's and on the gyms' map, else its uploaders' and editors'. It's asked once for a gym: a later capture taken
+  within the radius is of the same gym.
+- **A gym nobody named is called what OpenStreetMap calls the climbing gym there** (`backend/gymnames.py`; the
+  admin page's box turns it off), looked up in the background within 150 m of where its captures were taken, and
+  said on its page to be from there. A name given by hand replaces it. A gym kept to the owner is never looked up,
+  and the servers asked are told only a box of about 10 km that the gym is in.
 - **A made-up gym** to try the setter on, which only the owner sees: `python3 backend/demogym.py <data folder>`.
 
 Uploads in no climbing area (no climb, boulder or area of theirs, nor of the mesh they add to) are kept to editors and
@@ -1793,6 +1811,8 @@ Security, then WAF, then *Rate limiting rules* (or *Security rules*, then a rate
     backend/captureplan.py         for the phone apps: what of a mesh to photograph, and a light copy of it to draw
     backend/phonedata.py           what the apps record in each photo, and a mesh's size and place from it
     backend/frames.py              one mesh's coordinates in another's, from the cameras they share: a capture's mesh and the one it adds to
+    backend/holdtypes.py           a gym's library holds sorted into types (jug, crimp, …), and what editors said of each (hidden, deleted, its type)
+    backend/gymnames.py            what OpenStreetMap calls the climbing gym at a place
     backend/gyms.py                which gym a capture is of, and a gym capture's mesh looked over: its panels, its holds, its gym's library
     backend/gymwall.py             a wall's flat panels from a mesh, and tied captures' panels put together
     backend/holdlib.py             holds cut from a mesh's panels, laid on one another at any turn, and a gym's library of them
@@ -1915,6 +1935,9 @@ accepted. `GET /api/status` says which (`editing`: open, token or none, and `edi
     GET  /api/gyms                                     the gyms: {gyms: [{id, name, captures, holds, full}]} (where each is, for editors only)
     GET  /api/gyms/near?lat=&lng=                      the gym a place is in, if any, with where its library is (the apps')
     GET  /api/gyms/<id>                                a gym: its captures, its walls' sections and panels, its library's holds
+    GET  /api/gyms/<id>/holds/<hold>/photos            the photos a library hold is seen in, by capture, with where it is in each
+    POST /api/gyms/<id>/holds {ids, state?, type?, fixed?}   editors: holds shown, hidden or deleted; their type (or auto); a volume part of the wall or not
+    POST /api/projects/<id>/gym {public}               its uploader's answer to whether its new gym is a public one
     GET  /api/gyms/<id>/library                        its library as the apps take it: each hold's size, colours and whether it's known all round
     GET  /gyms/<id>/holds/<hold>.glb                   a library hold's model (metres; the wall at z = 0, +Z out of it)
     GET  /api/meshes/<id>/gym                          a gym capture's mesh's holds: which library hold each is, and where its model lies
@@ -1990,6 +2013,7 @@ gets every optional check; the tests also pass without them.
     python3 tests/test_gyms.py        # offline: which gym a capture is of; made-up walls' panels and holds; holds found again, turned, from below
     python3 tests/test_photostrip.py  # offline: photos' metadata left out of what's sent, the picture the same to the bit
     python3 tests/test_withheld.py    # offline: what's kept from visitors and from editors (uploads in no area, a wall at home), and the made-up gym
+    python3 tests/test_holdtypes.py   # offline: holds sorted into types, editors' marks, a gym's name picked from OpenStreetMap's answer
     python3 tests/test_gym_server.py  # offline: gym captures looked over by the server, the set of holds to photograph close up, /api/gyms
     python3 tests/test_grip.py        # offline: what a hand gets from holds of known shape: depth, width, lean, pull; turned records; rough and coarse meshes; what a mesher bridged
     python3 tests/test_replica.py     # offline: a made-up climb set in a made-up gym, anywhere and with only the holds on the wall; over a lip; unseen, described and part-guessed holds
