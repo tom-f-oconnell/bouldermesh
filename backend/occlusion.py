@@ -16,6 +16,7 @@ from typing import Callable
 Log = Callable[[str], None]
 Progress = Callable[..., None]   # progress(fraction, detail)
 PHOTO_EXT = {".jpg", ".jpeg", ".png"}
+HOLDS = "holds.json"     # beside the masks: the part of each photo that's a hold being captured and the wall round it (phonedata.hold_discs())
 SHARES = "people.json"   # the share of each photo that is people, next to its masks
 GPU_MIN_FREE_MB = 1500   # free GPU memory it wants before using one: the model's own peak is a few hundred MB
 _model = None
@@ -101,10 +102,26 @@ def person_mask(path: Path, log: Log, grow: float = 0.02):
     return cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))).astype(bool)
 
 
+def without_holds(mask, discs: list):
+    """A people mask with what it has of the holds being captured taken out: gym holds are taken for people (all 11
+    photos of the first capture of a big one).
+
+    Args:
+        discs: [[u, v, radius]] in the photo's pixels (phonedata.hold_discs()).
+    """
+    import cv2
+    import numpy as np
+    keep = np.zeros(mask.shape, np.uint8)
+    for u, v, r in discs:
+        cv2.circle(keep, (int(round(u)), int(round(v))), max(1, int(round(r))), 1, -1)
+    return mask & (keep == 0)
+
+
 def write_masks(images: Path, out: Path, name_for: Callable[[Path], str], log: Log,
                 progress: Progress | None = None, gpu: bool = True) -> dict[str, float]:
     """Write a mask for every photo, 0 where there are people and 255 elsewhere, and the share of
-    each photo that is people to out/people.json. A mask newer than its photo is kept as it is.
+    each photo that is people to out/people.json. A mask newer than its photo is kept as it is. Where out/holds.json says
+    which part of a photo is a hold being captured, nothing there is taken for a person.
 
     Args:
         name_for: mask file name for a photo.
@@ -124,9 +141,11 @@ def write_masks(images: Path, out: Path, name_for: Callable[[Path], str], log: L
             release()
     out.mkdir(parents=True, exist_ok=True)
     photos = sorted(p for p in images.iterdir() if p.suffix.lower() in PHOTO_EXT and not p.name.endswith(".mask.png"))
-    record = out / SHARES
+    record, holds = out / SHARES, out / HOLDS
     shares = json.loads(record.read_text()) if record.exists() else {}
-    todo = [p for p in photos if not ((out / name_for(p)).exists() and (out / name_for(p)).stat().st_mtime >= p.stat().st_mtime
+    discs = json.loads(holds.read_text()) if holds.exists() else {}
+    since = lambda p: max(p.stat().st_mtime, holds.stat().st_mtime if p.name in discs else 0)  # noqa: E731
+    todo = [p for p in photos if not ((out / name_for(p)).exists() and (out / name_for(p)).stat().st_mtime >= since(p)
                                      and p.name in shares)]
     if len(todo) < len(photos):
         log(f"occlusion: {len(photos) - len(todo)} of {len(photos)} photos already have a mask")
@@ -134,6 +153,8 @@ def write_masks(images: Path, out: Path, name_for: Callable[[Path], str], log: L
         if progress:
             progress(i / max(1, len(todo)), f"{i} of {len(todo)} photos")
         mask = person_mask(p, log)
+        if p.name in discs:
+            mask = without_holds(mask, discs[p.name])
         shares[p.name] = float(mask.mean())
         cv2.imwrite(str(out / name_for(p)), np.where(mask, 0, 255).astype(np.uint8))
         if i % 20 == 19:   # so an interrupted run keeps what it did

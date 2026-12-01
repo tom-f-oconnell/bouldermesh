@@ -54,9 +54,10 @@ class HoldsCheck {
         for (s in shots) {
             val pz = pose(s)
             val (pic, img) = picture(s.name) ?: continue
-            val asked = flow.frame(pz, true, 0.0, 0.004, t + 0.1, 0).ui.text
-            flow.shutter()
-            var shot = false
+            val was = flow.frame(pz, true, 0.0, 0.004, t + 0.1, 0)
+            val asked = was.ui.text
+            var shot = was.shoot
+            if (!shot) flow.shutter()
             repeat(12) { if (!shot) { t += 0.5; shot = flow.frame(pz, true, 0.0, 0.004, t, 0).shoot } }
             if (!shot) { println("${s.name}: no photo taken there (${flow.frame(pz, true, 0.0, 0.004, t, 0).ui.text})"); continue }
             val logits = seg?.logits(HoldModel.input(pic), pic.w, pic.h)
@@ -72,7 +73,7 @@ class HoldsCheck {
             if (hold != null && spot != null) println("    ${hold.id} at ${hold.p.said()}" + (truth?.let { " (${"%.2f".format(it.distance(hold.p))} m off)" } ?: "") +
                 ", r ${"%.2f".format(hold.rM)}, in ${hold.photos} photos; from the phone ${"%.2f".format(pz.centre.distance(hold.p))} m; faces ${spot.front?.said()}" +
                 (wall?.let { w -> spot.front?.let { " (${"%.0f".format(angleDeg(it, w))}° off the wall's)" } } ?: "") + " by ${if (hold.normal != null) "the wall" else "its first close photo"}" +
-                "; sides ${spot.had.sorted().map { Coverage.SIDE_NAMES[it] }} of ${spot.sides.sorted().map { Coverage.SIDE_NAMES[it] }}; done ${spot.done()}")
+                "; sides ${spot.had.sorted().map { Coverage.SIDE_NAMES[it] }} of ${spot.sides.sorted().map { Coverage.SIDE_NAMES[it] }}; done ${spot.done()}; ${spot.close.size} close, ${spot.linked().size} joined up")
             // the photo, with what the model calls a hold washed white and the hold ringed where it's taken to be
             val g = img.createGraphics()
             if (mask != null) { g.color = Color(255, 255, 255, 110); val k = pic.step.toInt()

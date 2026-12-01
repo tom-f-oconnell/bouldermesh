@@ -204,7 +204,7 @@ def panel(pid, o, u, v, n, mask=None, u0: float = 0.0, v0: float = 0.0, cell: fl
 
 
 def library_hold(hid, V, F, r_m: float | None = None, count: int = 1, kind: str = "hold", mm_per_unit: float = 1000.0,
-                 recs: dict | None = None, captured: bool = False) -> dict:
+                 recs: dict | None = None, captured: bool = False, missing: float = 0.0) -> dict:
     """A gym's hold for the setter, from its model (in a hold's own frame: the wall is z = 0, +z out, +y up as it was
     captured, its middle at the origin; metres unless `mm_per_unit` says otherwise).
 
@@ -213,7 +213,8 @@ def library_hold(hid, V, F, r_m: float | None = None, count: int = 1, kind: str 
 
     `captured` says the model is from photos, not a made shape: "guessed" is then the share of it that's its mesher's
     bridging over what no photo saw (grip.patch()), and all of it where its triangles are too long for a hold its
-    size to have any shape (longer than half its radius). The setter is that much less keen on it (GUESS_UNLIKE).
+    size to have any shape (longer than half its radius). `missing`, the share of its surface that's holes in the model
+    (holdlib's "open"), counts as guessed too: there's nothing there to say what a hand would get. The setter is that much less keen on it (GUESS_UNLIKE).
     """
     np = _np()
     V = np.asarray(V, float)
@@ -225,6 +226,8 @@ def library_hold(hid, V, F, r_m: float | None = None, count: int = 1, kind: str 
         if captured and recs[grip.COARSE_MM[0]]["edge_mm"] > 500 * r_m:
             for rec in recs.values():
                 rec["guessed"] = 1.0
+    if missing > 0:
+        recs = {c: {**r, "guessed": 1 - (1 - float(r.get("guessed") or 0.0)) * (1 - missing)} for c, r in recs.items()}
     rec = recs[grip.COARSE_MM[0]]
     return {"id": hid, "kind": kind, "r_m": float(r_m), "count": int(count), "recs": recs, "rec": rec,
             "guessed": float(rec.get("guessed") or 0.0), "summary": grip.summary(rec)}
@@ -816,9 +819,9 @@ def library(gym_dir: Path, progress=None) -> list[dict]:
                 continue
             one = library_hold(e["id"], m["V"], m["F"], e.get("r_m"), max(1, int(e.get("count") or 1)), e.get("kind") or "hold", captured=True)
             grip.save(folder / f"{e['id']}.npz", one["recs"], stamp=np.array(stamp))
-        else:
-            one = library_hold(e["id"], np.zeros((0, 3)), np.zeros((0, 3), int), e.get("r_m") or 0.05, max(1, int(e.get("count") or 1)),
-                               e.get("kind") or "hold", recs=recs)
+            recs = one["recs"]
+        one = library_hold(e["id"], np.zeros((0, 3)), np.zeros((0, 3), int), e.get("r_m") or 0.05, max(1, int(e.get("count") or 1)),
+                           e.get("kind") or "hold", recs=recs, missing=float(e.get("open") or 0.0))
         one.update(colour=((e.get("colours") or [{}])[0]).get("rgb"), h_m=e.get("h_m"), seen=e.get("seen"), full=e.get("full"))
         out.append(one)
         if progress:

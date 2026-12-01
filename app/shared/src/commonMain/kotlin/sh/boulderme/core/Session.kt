@@ -189,7 +189,7 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
             if (!asked(h)) continue
             val s = orb.spot(h.id) ?: orb.addSpot(h.p, h.id, gym = true)
             s.p = h.p; s.rM = h.rM; s.needGsdM = g.bestGsdM(h.p, fx)
-            if (s.had.isEmpty()) h.normal?.let { s.front = it; s.frontFrom = "wall" }      // once a side is had, which way it faces stays as those were told by
+            if (s.had.isEmpty() && s.close.isEmpty()) h.normal?.let { s.front = it; s.frontFrom = "wall" }      // once a side is had, which way it faces stays as those were told by
             // a hold for the library (every hold of a capture to add holds; one new to it, where only those are wanted)
             // is wanted from every side a phone can get to: not from under the floor, nor from higher than it can be
             // held. One with no such side (out of reach) is asked for as any hold is: from below, as finely as can be
@@ -526,7 +526,10 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
     fun sidesSaid(s: Orbit.Spot): String {
         if (s.sides.isEmpty()) return ""
         val got = s.sides.filter { it in s.had }.sorted().map { Coverage.SIDE_WORDS[it] }
-        val left = s.sides.filter { it !in s.had }.sorted().map { Coverage.SIDE_WORDS[it] }
+        val left = s.sides.filter { it !in s.had }.sorted().map { k ->
+            val n = if (orbit?.spotsOnly == true) s.counted(k).size else 0
+            Coverage.SIDE_WORDS[k] + (if (n > 0) " ($n of ${s.needs(k)}${if (n >= s.needs(k)) ", further round" else ""})" else "")
+        }
         return (if (got.isEmpty()) "No side of it yet" else "Have it from ${got.joinToString(", ")}") +
             (if (left.isEmpty()) ": all that's asked for" else ". Still wanted: ${left.joinToString(", ")}") + " · ${s.views.size} photo${if (s.views.size == 1) "" else "s"} of it"
     }

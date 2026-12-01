@@ -234,4 +234,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [p["id"] for p in replica.listed(gym_dir)] == [kept["id"]] and "holds" not in replica.listed(gym_dir)[0]
     assert replica.kept(gym_dir, "nope") is None and replica.kept(gym_dir, "../x") is None
 
+# holes in a captured hold's model count as guessed, in its record too (so its summary says so), and a whole one's doesn't change
+_V, _F = np.array([[-0.05, -0.05, 0.03], [0.05, -0.05, 0.03], [0.05, 0.05, 0.03], [-0.05, 0.05, 0.03]]), np.array([[0, 1, 2], [0, 2, 3]])
+_a, _b = (replica.library_hold("x", _V, _F, 0.06, missing=m) for m in (0.0, 0.4))
+assert _a["guessed"] == 0.0 and abs(_b["guessed"] - 0.4) < 1e-9 and abs(_b["rec"]["guessed"] - 0.4) < 1e-9 and "not seen" in _b["summary"]["text"], _b["summary"]
+
 print("ok")

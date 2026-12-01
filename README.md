@@ -210,7 +210,8 @@ without searching (design.md has when searching would move to volunteers).
 
 People are found in every photo before reconstruction, and their masks are kept in
 `data/projects/<id>/masks/` (`<photo>.png`, black where people are), with the share of each photo
-that is people in `masks/people.json`. Only photos without an up-to-date mask are looked at again.
+that is people in `masks/people.json`. In a capture of holds for a gym's library, nothing near the holds tapped is
+taken for a person (`masks/holds.json`). Only photos without an up-to-date mask are looked at again.
 
 Downloaded images stay on your server for reconstruction only; most are copyrighted by
 their photographers. `sources.json` lets you credit or remove any of them.

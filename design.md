@@ -3312,6 +3312,39 @@ the smaller least area, the hold is cut whole: 8.3 cm proud, 61% of it seen. Not
 library yet, so every threshold of the matching is still a guess: holds from one maker's set differ less than these
 made-up ones, and real meshes are rough in patches rather than evenly.
 
+**Holes.** The next capture (a big hold, 11 photos) had no underside in its mesh, and was "85% seen", all round: that
+share was only of the surface there was. Now a hold's `open` is about how much of it isn't there (`holdlib.gaps()`): for
+each loop of the mesh's edges that rises from the wall on the hold, the lesser of the loop's area filled across and a
+curtain from it back to the wall. It counts as not seen (that hold: 65%), the map's cells over it as not known, and in
+the setter as guessed. Like a hold's `seen`, it's an estimate: that one's hole was about a quarter of it. A mesh looked
+over again now also makes its own entries' models again: before, one found again kept the share seen it had first.
+
+**Why its underside was missing.** Three photos looked up at it, 29 to 83° from the others, and OpenMVS paired none of
+them with another: they got no depth map. One photo had been enough for the app to tick *from below*. In a capture of
+holds alone a side now takes three close photos, 8° or more apart, no more than 25° from the next all the way back to
+straight on, with most of the hold in each (`Orbit.SIDE_PHOTOS`…). Played back through that, only *straight on* of the
+real capture's five sides is had. The angles are picked by that one capture, and no capture has been made by them yet.
+
+**Holds taken for people.** The people masks had part of a hold in all 11 photos, and half of one beside it went
+missing. For a capture to add holds, the server says where in each photo the tapped holds are, by the phone's own
+tracking, with 60 cm of wall round each (`phonedata.hold_discs()`, `masks/holds.json`), and no mask covers that. Anyone
+in front of it there is meshed too. Photos from other captures it's meshed with keep their masks.
+
+**Tried, not used** (Nov 30, 2026, on the four hold captures that made a mesh, their cameras kept): giving OpenMVS
+neighbours for the photos it paired with none (`--view-neighbors-file`), and taking points two photos agree on rather
+than three. The tapped hold as `holdlib.cut()` finds it, its people masks as above:
+
+| | the big hold, seen / open | another, seen / open | mesh area of the two that failed or barely passed, m² |
+|---|---|---|---|
+| as now | 64% / 22% | 52% / 22% | 0.5, 1.5 |
+| unpaired photos given neighbours | 69% / 14% | 66% / 0% | 0.5, 1.5 |
+| two photos enough | 69% / 0% | 67% / 0% | 1.7, 2.7 |
+| both | 77% / 9% | 72% / 0% | 1.9, 2.7 |
+
+Neighbours alone add some real surface and don't roughen the wall (1.7 against 1.9 mm, 1.4 against 1.3). Two photos
+enough mostly adds guesses and flaps. Neither closes the big hold's underside with surface seen: that takes the photos.
+Nothing here measured whether what was added is right, as there's nothing to hold it against.
+
 **Not built.** Finer models: a hold's model has the capture mesh's own triangles (about a centimetre on a web-sized
 mesh), where `experiments/mapper/incr/details.py` could mesh each hold from its close-ups at full resolution. Bolt
 holes and T-nuts. Telling touching holds apart by colour. Cutting earlier captures again once later ones know more of

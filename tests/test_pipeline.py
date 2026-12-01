@@ -494,6 +494,15 @@ else:
             (images / "3.jpg").write_bytes(b"x")
             occlusion.write_masks(images, out, lambda f: f"{f.name}.png", print)
             assert looked == ["1.jpg", "3.jpg"], looked
+            # nothing near a hold being captured is a person, elsewhere in the photo still is; and its mask is made again
+            looked.clear()
+            (out / occlusion.HOLDS).write_text(json.dumps({"2.jpg": [[0, 0, 1]]}))
+            os.utime(out / occlusion.HOLDS, (future, future))
+            shares = occlusion.write_masks(images, out, lambda f: f"{f.name}.png", print)
+            assert "2.jpg" in looked and "0.jpg" not in looked and shares["2.jpg"] == 0.0 and shares["0.jpg"] == 0.125, (looked, shares)
+            (out / occlusion.HOLDS).write_text(json.dumps({"2.jpg": [[3, 3, 1]]}))
+            os.utime(out / occlusion.HOLDS, (future + 5, future + 5))
+            assert occlusion.write_masks(images, out, lambda f: f"{f.name}.png", print)["2.jpg"] == 0.125
         finally:
             occlusion.person_mask = saved
 

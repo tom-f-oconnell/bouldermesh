@@ -1271,13 +1271,13 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         for (sp in orb.spots.filter { it.gym }) {
             val hold = g.holds.firstOrNull { it.id == sp.id }
             fun r3(v: Vec3) = listOf(v.x, v.y, v.z).joinToString(" ") { (kotlin.math.round(it * 1000) / 1000).toString() }
-            val state = "${r3(sp.p)}|${sp.front?.let(::r3)}|${sp.sides.sorted()}|${sp.had.sorted()}|${sp.views.size}|${sp.skipped}"
+            val state = "${r3(sp.p)}|${sp.front?.let(::r3)}|${sp.sides.sorted()}|${sp.had.sorted()}|${sp.close.size}|${sp.views.size}|${sp.skipped}"
             if (saidHolds[sp.id] == state) continue
             saidHolds[sp.id] = state
             val towards = from?.let { (it.centre - sp.p).unit() }
             val fields = arrayOf<Pair<String, Any?>>("id" to sp.id, "p" to r3(sp.p), "r_m" to sp.rM, "front" to sp.front?.let(::r3), "front_from" to sp.frontFrom,
                 "wanted" to sp.sides.sorted().joinToString(",") { Coverage.SIDE_NAMES[it] }, "had" to sp.had.sorted().joinToString(",") { Coverage.SIDE_NAMES[it] },
-                "views" to sp.views.size, "done" to sp.done(), "skipped" to sp.skipped.takeIf { it }, "known" to hold?.known, "need_mm" to sp.needGsdM * 1000,
+                "close" to sp.close.size, "linked" to sp.linked().size, "views" to sp.views.size, "done" to sp.done(), "skipped" to sp.skipped.takeIf { it }, "known" to hold?.known, "need_mm" to sp.needGsdM * 1000,
                 "photo_from_m" to from?.centre?.distance(sp.p), "photo_side" to towards?.let { sp.sideOf(it) }?.let { Coverage.SIDE_NAMES[it] },
                 "photo_off_front_deg" to towards?.let { t -> sp.front?.let { angleDeg(t, it) } })
             event("hold", *fields); trace("hold", *fields)

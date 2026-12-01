@@ -445,7 +445,7 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
         pan = panels[h.panel]
         row = {"id": h.id, "panel": pan.id, "at": [round(h.at[0], 4), round(h.at[1], 4)],
                "p": [round(float(x), 5) for x in (h.p + pan.n * h.h_m / 2) / metres_per_unit], "r_m": round(h.r_m, 4), "h_m": round(h.h_m, 4),
-               "seen": round(h.seen, 3), "kind": h.kind, "marked": name_of.get(h.id), **({"phone": phone[h.id]} if h.id in phone else {}),
+               "seen": round(h.seen, 3), "open": round(h.open, 3), "kind": h.kind, "marked": name_of.get(h.id), **({"phone": phone[h.id]} if h.id in phone else {}),
                "colour": {"lab": h.lab, "rgb": holdlib.lab_to_hex(h.lab), "name": holdlib.colour_name(h.lab)} if h.lab else None}
         took = lib.take(h, mesh, project, now, add=h.seen >= SEEN_LEAST)
         if took:

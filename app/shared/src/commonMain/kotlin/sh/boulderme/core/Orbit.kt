@@ -51,6 +51,63 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
         val dropped = HashSet<Int>()
         /** Where photos that had it in view were taken from, relative to it: one more from somewhere new is worth taking (spotsOnly). */
         val views = ArrayList<Vec3>()
+        /** Where its close photos were taken from, as unit vectors from it: what its sides are counted by, in a capture of holds alone. */
+        val close = ArrayList<Vec3>()
+
+        /**
+         * Which of its close views join up with one from straight on, each no more than LINK_DEG from the next: a photo
+         * further round than that from every other shares too little with them for the mesher to use it.
+         */
+        fun linked(): Set<Int> {
+            val n = front ?: return emptySet()
+            val got = close.indices.filter { angleDeg(close[it], n) < SIDES_DEG / 2 }.toHashSet()
+            if (got.isEmpty() && Coverage.SIDE_FRONT in dropped && close.isNotEmpty()) got.add(0)     // it can't be had from straight on: from wherever it first was
+            val todo = ArrayDeque(got.toList())
+            while (todo.isNotEmpty()) {
+                val v = close[todo.removeFirst()]
+                for (k in close.indices) if (k !in got && angleDeg(close[k], v) <= LINK_DEG) { got.add(k); todo.add(k) }
+            }
+            return got
+        }
+
+        /** Its close views that count for a side: those of it that join up. */
+        fun counted(side: Int): List<Vec3> = linked().map { close[it] }.filter { sideOf(it) == side }
+
+        /** How many photos a side takes. */
+        fun needs(side: Int) = if (side == Coverage.SIDE_FRONT) 1 else SIDE_PHOTOS
+
+        /** Whether a side has enough close photos that join up, one of them far enough round. */
+        fun enough(side: Int): Boolean = counted(side).let { v ->
+            v.size >= needs(side) && (side == Coverage.SIDE_FRONT || v.any { angleDeg(it, front!!) >= SIDES_DEG - SIDE_SLACK })
+        }
+
+        /**
+         * The view to take next for a side: between its close views that join up and one that doesn't; else on round from
+         * the furthest, a step that still overlaps with it.
+         */
+        fun nextView(side: Int): Vec3 {
+            val n = front ?: return Vec3.UP
+            if (side == Coverage.SIDE_FRONT || linked().isEmpty()) return n
+            val have = linked()
+            val lone = close.indices.filter { it !in have && sideOf(close[it]) == side }
+            lone.flatMap { k -> have.map { it to k } }.minByOrNull { (i, k) -> angleDeg(close[i], close[k]) }?.let { (i, k) ->
+                val gap = angleDeg(close[i], close[k])
+                return toward(close[i], close[k], minOf(STEP_VIEW_DEG, gap / 2))
+            }
+            val (a, b) = axes(n)
+            val dir = when (side) { Coverage.SIDE_RIGHT -> a; Coverage.SIDE_LEFT -> -a; Coverage.SIDE_ABOVE -> b; else -> -b }
+            val out = counted(side).maxOfOrNull { angleDeg(it, n) } ?: (SIDES_DEG / 2 + 2 - STEP_VIEW_DEG)
+            val round = out + STEP_VIEW_DEG
+            return if (round <= SIDE_MOST) toward(n, dir, round)
+            else (SIDE_MOST downTo SIDES_DEG.toInt() / 2 + 5 step 5).map { toward(n, dir, it.toDouble()) }.maxByOrNull { v -> close.minOf { angleDeg(it, v) } }!!
+        }
+
+        private fun toward(from: Vec3, to: Vec3, deg: Double): Vec3 {
+            val u = from.unit(); val w = (to - u * (u dot to)).let { if (it.norm > 1e-9) it.unit() else return u }
+            val r = deg * kotlin.math.PI / 180
+            return u * kotlin.math.cos(r) + w * kotlin.math.sin(r)
+        }
+
         fun done() = skipped || if (sides.isEmpty()) dirs.size >= SPOT_VIEWS && (bestGsdM ?: 1.0) <= needGsdM else had.containsAll(sides)
 
         /** Which side of it a view from `towards` (a unit vector, from it to the phone) is of; null while which way it faces isn't known. */
@@ -152,11 +209,33 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
         return s.views.none { angleDeg(it, from) < PASS_DEG && from.norm / it.norm in 1 / PASS_STEP..PASS_STEP }
     }
 
+    /** The nearest a photo of a hold can be and still have most of it in the picture, unless that's too far to see it finely. */
+    private fun nearest(pose: CameraPose, s: Spot): Double =
+        (s.rM * pose.lens.fx / (FITS * minOf(pose.lens.w, pose.lens.h) / 2)).coerceAtMost(s.needGsdM * Coverage.GOOD_ENOUGH * pose.lens.fx * 0.8)
+
+    /** Whether a photo from here would be one more close view of a hold wanted from overlapping views: fine enough, with most of it in. */
+    private fun closeView(pose: CameraPose, s: Spot): Boolean {
+        val gsd = seesSpot(pose, s) ?: return false
+        val at = pose.project(s.p) ?: return false
+        return gsd <= s.needGsdM * Coverage.GOOD_ENOUGH && pose.centre.distance(s.p) >= nearest(pose, s) * 0.95 &&
+            at.u >= 0 && at.v >= 0 && at.u <= pose.lens.w && at.v <= pose.lens.h && (pose.centre - s.p).unit().let { t -> s.close.none { angleDeg(it, t) < APART_DEG } }
+    }
+
+    /** Whether a view joins up with a hold's others (or there are none yet to join up with). */
+    private fun joins(s: Spot, towards: Vec3): Boolean = s.linked().let { have -> have.isEmpty() || have.any { angleDeg(s.close[it], towards) <= LINK_DEG } }
+
+    /** Whether a view is between a hold's close views that join up and one that doesn't: worth having whichever side it's of. */
+    private fun bridges(s: Spot, towards: Vec3): Boolean {
+        val have = s.linked()
+        return have.any { angleDeg(s.close[it], towards) <= LINK_DEG } && s.close.indices.any { it !in have && angleDeg(s.close[it], towards) <= LINK_DEG }
+    }
+
     private fun spotGain(pose: CameraPose, s: Spot): Boolean {
         if (s.done()) return false
         val gsd = seesSpot(pose, s) ?: return false
         if (gsd > s.needGsdM * Coverage.GOOD_ENOUGH) return false
         val towards = (pose.centre - s.p).unit()
+        if (spotsOnly && s.sides.isNotEmpty()) return closeView(pose, s) && s.sideOf(towards).let { it == null || (it in s.sides && it !in s.had && joins(s, towards)) || bridges(s, towards) }
         if (s.sides.isNotEmpty()) return s.sideOf(towards).let { it == null || (it in s.sides && it !in s.had) }
         return s.dirs.none { angleDeg(it, towards) < VIEW_DEG } || (s.bestGsdM ?: 1.0) > s.needGsdM && gsd <= s.needGsdM
     }
@@ -190,8 +269,12 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
             val close = gsd <= s.needGsdM * Coverage.GOOD_ENOUGH
             if (close && s.sides.isNotEmpty()) {
                 if (s.front == null) { s.front = towards; s.frontFrom = "view" }      // nothing says which way the wall faces there: as it was first seen close
+                if (spotsOnly) {
+                    if (closeView(pose, s)) { s.close.add(towards); if (s.id !in helped) helped.add(s.id) }
+                    s.sides.filterTo(s.had) { s.enough(it) }
+                }
                 val side = s.sideOf(towards)
-                if (side != null && s.had.add(side) && s.id !in helped) helped.add(s.id)
+                if (!spotsOnly && side != null && s.had.add(side) && s.id !in helped) helped.add(s.id)
             }
             if (close && s.dirs.none { angleDeg(it, towards) < VIEW_DEG }) { s.dirs.add(towards); if (s.id !in helped) helped.add(s.id) }
         }
@@ -263,6 +346,11 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
                 return Hint(Hint.Kind.CLOSER, "Move ${Coverage.metres(move)} closer to ${what(s)}", s.id, moveM = move)
             }
             val towards = (pose.centre - s.p).unit()
+            if (spotsOnly && s.sides.isNotEmpty()) {
+                val least = nearest(pose, s)
+                if (dm < least * 0.95) return Hint(Hint.Kind.BACK, "Move back ${Coverage.metres(least - dm)}, to have all of ${what(s)} in the picture", s.id)
+                return overlapHint(pose, s, dm, uprightDeg, what)
+            }
             if (s.sides.isNotEmpty()) {
                 val now = s.sideOf(towards) ?: return Hint(Hint.Kind.SHOOT, "Hold still", s.id)        // its first close photo says which way it faces
                 if (now in s.sides && now !in s.had) return Hint(Hint.Kind.SHOOT, "Hold still", s.id, side = now)
@@ -311,6 +399,33 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
         return Hint(Hint.Kind.FACE, say("step round to your ${if (best < 0) "left" else "right"}, or mark that side as out of reach"), turnX = best.toDouble())
     }
 
+    /** What to do next for a hold wanted from overlapping views, near enough to it: take one here, or which way to move the phone. */
+    private fun overlapHint(pose: CameraPose, s: Spot, dm: Double, uprightDeg: Int, what: (Spot) -> String): Hint {
+        val towards = (pose.centre - s.p).unit()
+        val now = s.sideOf(towards)
+        if (now == null || spotGain(pose, s)) {
+            val at = pose.project(s.p)
+            if (at != null && at.u >= 0 && at.v >= 0 && at.u <= pose.lens.w && at.v <= pose.lens.h) return Hint(Hint.Kind.SHOOT, "Hold still", s.id, side = now)
+        }
+        val (side, view) = s.sides.filter { it !in s.had }.map { it to s.nextView(it) }.maxByOrNull { (k, v) -> (v dot towards) - 1e-6 * k }
+            ?: return Hint(Hint.Kind.SHOOT, "Hold still", s.id)
+        val move = angleDeg(view, towards)
+        if (move < APART_DEG / 2) {
+            // there already, so it isn't in the middle of the picture: which way to point
+            val c = pose.rot.conj().rotate(s.p - pose.centre)
+            val (sx, sy) = Coverage.toScreen(c.x, c.y, uprightDeg); val n = hypot(sx, sy).let { if (it > 1e-9) it else 1.0 }
+            return Hint(Hint.Kind.TURN, "Point the camera at the middle of ${what(s)}", s.id, turnX = sx / n, turnY = -sy / n, side = side)
+        }
+        val to = pose.rot.conj().rotate(s.p + view * dm - pose.centre)
+        val (sx, sy) = Coverage.toScreen(to.x, to.y, uprightDeg)
+        val n = hypot(sx, sy).let { if (it > 1e-9) it else 1.0 }
+        val far = Coverage.metres(dm * kotlin.math.sin(minOf(move, 90.0) * kotlin.math.PI / 180))
+        val k = s.counted(side).size
+        val which = if (side == Coverage.SIDE_FRONT) "straight on" else "from ${Coverage.SIDE_WORDS[side]}" + (if (k in 1 until s.needs(side)) " (${k + 1} of ${s.needs(side)})" else "")
+        val how = if (abs(sx) >= abs(sy)) (if (sx > 0) "to the right" else "to the left") else (if (sy > 0) "down" else "up")
+        return Hint(Hint.Kind.ANGLE, "Now ${what(s)} $which: move the phone $far $how, and keep it pointed at the hold", s.id, turnX = sx / n, turnY = -sy / n, side = side)
+    }
+
     /** Which way to turn the phone to have a spot in its picture. */
     private fun pointAt(pose: CameraPose, next: Spot, uprightDeg: Int, what: (Spot) -> String, left: Int): Hint {
         val c = pose.rot.conj().rotate(next.p - pose.centre)
@@ -335,6 +450,17 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
         const val PASS_STEP = 1.5           // times nearer or further) is worth taking, out to PASS_FAR times as far as is close,
         const val PASS_FAR = 4.0
         const val PASS_MOST = 80            // up to this many of one hold
+        // a capture of holds alone, whose mesh comes from these photos and no others: each side takes SIDE_PHOTOS close
+        // ones (the mesher believes a surface three photos agree on), at least APART_DEG apart, no more than LINK_DEG
+        // from the next all the way back to straight on, and one of them within SIDE_SLACK of SIDES_DEG round. The first
+        // real capture's photos from below were 29 to 83 degrees from the others, and the mesher used none of them
+        const val SIDE_PHOTOS = 3
+        const val APART_DEG = 8.0
+        const val LINK_DEG = 25.0
+        const val STEP_VIEW_DEG = 16.0      // how far round the next is asked for
+        const val SIDE_SLACK = 5.0
+        const val SIDE_MOST = 65            // degrees round: further and it's along the wall
+        const val FITS = 1.2                // a close photo is from where a hold's radius is at most this much of half the picture's narrower side
         const val SIDES_DEG = 40.0          // a spot wanted from every side: its left, right, above and below are views this far round from
                                             // straight on (as Plan's need for a hold in detail), and straight on is within half of it
     }

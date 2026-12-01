@@ -183,12 +183,36 @@ pp, po = gymwall.panels(bridged["V"] * kp, bridged["F"], eyes=np.array([c["c"] f
 hb = holdlib.cut(bridged["V"] * kp, bridged["F"], pp, po, cp)[0]
 whole = holdlib.cut(part["V"] * kp, part["F"], *gymwall.panels(part["V"] * kp, part["F"], eyes=np.array([c["c"] for c in cp])), cp)[0]
 assert len(hb) == 1 and len(whole) == 1 and whole[0].seen > 0.9 and whole[0].full, [(h.seen, h.full) for h in whole]
-assert 0.3 < hb[0].seen < 0.7 and not hb[0].full, hb[0].seen
+assert 0.3 < hb[0].seen / (1 - hb[0].open) < 0.7 and not hb[0].full, hb[0].seen
 was, holdlib.FILL_AREAS = holdlib.FILL_AREAS, 1e12
 try:
-    assert holdlib.cut(bridged["V"] * kp, bridged["F"], pp, po, cp)[0][0].seen > 0.9, "which is that rule's doing: the cameras face the bridge"
+    one = holdlib.cut(bridged["V"] * kp, bridged["F"], pp, po, cp)[0][0]
+    assert one.seen / (1 - one.open) > 0.9, "which is that rule's doing: the cameras face the bridge"
 finally:
     holdlib.FILL_AREAS = was
+assert hb[0].open < 0.3 and whole[0].open < 0.02, "nothing missing of it but the bridge's two ends, which are open"
+
+# the same side of it not meshed at all: a hole, which counts as surface not seen, and over which its map knows nothing.
+# A mesh's corners split where its texture is cut are no holes; and a mesh that ends at the hold has one there
+holed = part["F"][keep]
+hh = holdlib.cut(part["V"] * kp, holed, *gymwall.panels(part["V"] * kp, holed, eyes=np.array([c["c"] for c in cp])), cp)[0]
+assert len(hh) == 1 and 0.2 < hh[0].open < 0.6 and hh[0].seen < 0.75 and not hh[0].full, [(h.open, h.seen) for h in hh]
+lost = abs(whole[0].open - hh[0].open) * float(np.linalg.norm(np.cross(*[whole[0].V[whole[0].F[:, k]] - whole[0].V[whole[0].F[:, 0]] for k in (1, 2)]), axis=1).sum() / 2)
+assert 0.002 < lost < 0.03, lost
+assert (~hh[0].M).sum() > (~whole[0].M).sum() + 20, "the cells over the hole aren't known to be bare wall"
+Vs, Fs = (part["V"] * kp)[part["F"]].reshape(-1, 3), np.arange(3 * len(part["F"])).reshape(-1, 3)
+split = holdlib.cut(Vs, Fs, *gymwall.panels(Vs, Fs, eyes=np.array([c["c"] for c in cp])), cp)[0]
+assert len(split) == 1 and abs(split[0].open - whole[0].open) < 0.01, split[0].open
+# looked over again, a hold's model is what's made of its mesh now, even where less of it was seen than was thought
+with tempfile.TemporaryDirectory() as td:
+    lib = holdlib.Library(pathlib.Path(td))
+    lib.take(whole[0], "m1")
+    lib.forget("m1")
+    worse = holdlib.Hold(whole[0].id, 0, whole[0].at, whole[0].p, whole[0].H, whole[0].M, whole[0].V, whole[0].F, hh[0].seen, rough=whole[0].rough, open_share=hh[0].open)
+    again = lib.take(worse, "m1")
+    assert (again["better"] and not again["new"] and lib.holds[0]["seen"] == round(hh[0].seen, 3) and lib.holds[0]["open"] == round(hh[0].open, 3) and not lib.holds[0]["full"])
+    lib.forget("m1")
+    assert lib.take(whole[0], "m1")["better"] and lib.holds[0]["full"]
 
 # no floor holds unless asked for: a hold lying on the floor is one only with floors
 k1 = w1["metres_per_unit"]

@@ -233,6 +233,42 @@ def to_model(fit: dict, p) -> list[float]:
     return [float(x) for x in fit["R"].T @ (np.asarray(p, float) - fit["t"]) / fit["s"]]
 
 
+HOLD_WALL_M = 0.6      # the wall this far round a hold being captured (from its edge) is part of what's captured
+
+
+def hold_discs(rec: dict, found: dict[str, dict]) -> dict[str, list]:
+    """Where the holds of a capture to add holds to a gym's library (mode "holds"), and the wall round each, are in its
+    photos, by the phone's own tracking: {photo: [[u, v, radius] in pixels]}. Empty for any other capture.
+
+    Args:
+        rec: the capture's record. found: its photos' readings (blobs()).
+    """
+    if not isinstance(rec, dict) or rec.get("mode") != "holds":
+        return {}
+    gym = rec.get("gym") if isinstance(rec.get("gym"), dict) else {}
+    size = {str(h.get("id")): h.get("r_m") for h in gym.get("holds") or [] if isinstance(h, dict)}
+    out: dict[str, list] = {}
+    for name, blob in found.items():
+        ar, k = blob.get("ar") or {}, blob.get("k") or {}
+        try:
+            fx, fy, cx, cy = (float(k[a]) for a in ("fx", "fy", "cx", "cy"))
+            w, x, y, z = (float(a) for a in ar["q"])
+            R = [[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+                 [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+                 [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]]
+            for m in rec.get("marked") or []:
+                if m.get("s") != ar.get("s"):
+                    continue
+                d = [float(a) - float(b) for a, b in zip(m["p"], ar["p"])]
+                cx_, cy_, depth = (sum(R[i][j] * d[i] for i in range(3)) for j in range(3))
+                if depth > 0.05:
+                    r = min(float(size.get(str(m.get("id"))) or 0.1), 0.5) + HOLD_WALL_M
+                    out.setdefault(name, []).append([round(cx + fx * cx_ / depth, 1), round(cy + fy * cy_ / depth, 1), round(fx * r / depth, 1)])
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+    return out
+
+
 def position(cams: list[dict], blobs: dict[str, dict], metres_per_unit: float, point=None, north: float | None = None) -> dict | None:
     """Where a levelled mesh is, from the GPS fixes of its placed photos: the phone's places around it, as the model
     has them, turned and shifted onto their fixes. Fixes far from the rest are left out.

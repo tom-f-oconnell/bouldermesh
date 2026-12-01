@@ -33,7 +33,7 @@ from pathlib import Path
 
 import gymwall
 
-VERSION = 2     # 2: the mesher's fill isn't counted as seen
+VERSION = 3     # 2: the mesher's fill isn't counted as seen; 3: nor are the holes where nothing was meshed (gaps())
 FILE = "library.json"
 CELL = 0.004            # a height map's cell, metres
 H_MIN = 0.006           # a spot this far out from its panel is part of a hold: under it is the mesh's own roughness
@@ -49,6 +49,7 @@ FILL_TIMES = 4.0        # and FILL_AREAS times the middle one's area, is the mes
 FILL_AREAS = 25.0       # something seen (the first real holds' models were 26 to 56% such faces, and counted as seen)
 SEEN_DEG = 72.0         # each from within this of square on to it
 SEEN_FAR = 8.0          # and this near, metres
+OPEN_M = 0.006          # an edge of the mesh with nothing beyond it, this far out from the wall, is a hole in a hold
 FULL = 0.8              # a hold with this share of its surface seen is known all round
 PER_CELL = 4            # points taken of the mesh for each cell of a height map
 TOP_M = 0.002           # a cell's top was seen if a seen point of it is within this of its highest
@@ -77,9 +78,11 @@ class Hold:
             surface cameras saw. lab: its colour (CIELAB), if known. faces: its faces in the capture's mesh.
         rough: how rough its capture's mesh is (its panel's, gymwall.Panel.rough).
         lift: how far out from its panel's plane the wall just round it is, which its heights are measured from.
+        open: the share of its whole surface that isn't there: holes in its piece of the mesh (gaps()).
     """
 
-    def __init__(self, hid: str, panel: int, at, p, H, M, V, F, seen: float, faces=None, rough: float = 0.0, lift: float = 0.0):
+    def __init__(self, hid: str, panel: int, at, p, H, M, V, F, seen: float, faces=None, rough: float = 0.0, lift: float = 0.0,
+                 open_share: float = 0.0):
         import numpy as np
         self.id, self.panel, self.at, self.p = hid, panel, (float(at[0]), float(at[1])), np.asarray(p, float)
         self.H, self.M = np.asarray(H, np.float32), np.asarray(M, bool)
@@ -90,6 +93,7 @@ class Hold:
         self.h_m = float(self.H.max()) if self.H.size else 0.0
         self.volume = float(self.H[foot].sum()) * CELL * CELL
         self.seen, self.lab, self.faces, self.rough, self.lift = float(seen), None, faces, float(rough), float(lift)
+        self.open = float(open_share)
 
     @property
     def kind(self) -> str:
@@ -168,6 +172,59 @@ def _points(V, F, faces, rng):
     return np.vstack([pts, a, b, c]), np.concatenate([faces[k], faces, faces, faces])
 
 
+def rims(V, F):
+    """A mesh's edges with a face on one side only, as that face has them: (from, to) vertices, and the loop each is in.
+    Corners in one place are one: a textured mesh's are split where its texture is cut."""
+    import numpy as np
+    _, first, inv = np.unique(np.asarray(V, np.float32), axis=0, return_index=True, return_inverse=True)
+    F = first[inv.ravel()][F]
+    F = F[(F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 2] != F[:, 0])]
+    E = np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])
+    key = np.sort(E, axis=1)
+    n = int(F.max()) + 1 if len(F) else 1
+    _, inv, count = np.unique(key[:, 0].astype(np.int64) * n + key[:, 1], return_inverse=True, return_counts=True)
+    E = E[count[inv.ravel()] == 1]
+    root = {int(v): int(v) for v in E.ravel()}
+
+    def top(v: int) -> int:
+        while root[v] != v:
+            root[v] = root[root[v]]
+            v = root[v]
+        return v
+    for a, b in E.tolist():
+        root[top(a)] = top(b)
+    return E, np.array([top(int(a)) for a in E[:, 0]], np.int64)
+
+
+def gaps(V, E, loop, h, mine, within):
+    """About how much of a hold's surface isn't in its mesh, by the edges of the mesh's holes on it.
+
+    A hole's area is the lesser of two: the loop filled across its middle, and a curtain from its edges on the hold
+    straight back to the wall. The second is what there is for a mesh that just ends at the hold.
+
+    Args:
+        E, loop: rims() of the mesh. h: each edge's two ends' heights out from the wall [n, 2], metres.
+        mine: which of the edges are on the hold. within: and which are near enough to be of a hole it has to itself.
+
+    Returns:
+        (square metres missing, the triangles [n, 3, 3] filling the holes the hold has to itself).
+    """
+    import numpy as np
+    high = mine & (h.max(axis=1) > OPEN_M)
+    area, fills = 0.0, []
+    for k in np.unique(loop[high]):
+        on, whole = high & (loop == k), loop == k
+        curtain = float((np.linalg.norm(V[E[on, 0]] - V[E[on, 1]], axis=1) * np.maximum(h[on].mean(axis=1), 0)).sum())
+        mid = V[E[whole].ravel()].mean(axis=0)
+        fan = np.stack([V[E[whole, 0]], V[E[whole, 1]], np.repeat(mid[None], int(whole.sum()), axis=0)], axis=1)
+        # a slit (a big triangle's side along many small ones') is a loop round nothing: its two sides cancel
+        across = float(np.linalg.norm(np.cross(fan[:, 0] - mid, fan[:, 1] - mid).sum(axis=0)) / 2)
+        area += min(curtain, across)
+        if within[whole].all() and across > 2 * CELL * CELL:
+            fills.append(fan)
+    return area, np.concatenate(fills) if fills else np.zeros((0, 3, 3))
+
+
 def cut(V, F, panels: list[gymwall.Panel], owner, cams: list[dict] | None = None, floors: bool = False) -> tuple[list[Hold], list[str]]:
     """The holds on a mesh's panels.
 
@@ -185,6 +242,7 @@ def cut(V, F, panels: list[gymwall.Panel], owner, cams: list[dict] | None = None
     rng = np.random.default_rng(20261129)
     out: list[Hold] = []
     notes: list[str] = []
+    open_edges, open_loop = rims(V, F)
     for k, pan in enumerate(panels):
         if pan.kind == "floor" and not floors:
             continue
@@ -285,15 +343,53 @@ def cut(V, F, panels: list[gymwall.Panel], owner, cams: list[dict] | None = None
             used, inv = np.unique(F[faces].ravel(), return_inverse=True)
             vu, vv, vh = pan.coords(V[used])
             local = np.stack([vu - at[0], vv - at[1], vh - (lift[0] * (vu - at[0]) + lift[1] * (vv - at[1]) + lift[2])], axis=1)
-            seen = float(A[faces][seen_face[faces]].sum() / max(float(A[faces].sum()), 1e-12))
+            own_area = max(float(A[faces].sum()), 1e-12)
+            missing, M = _missing(V, pan, open_edges, open_loop, at, lift, near_it, (i0, j0, u0, v0), half, H, M)
+            seen = float(A[faces][seen_face[faces]].sum() / (own_area + missing))
             tri = inv.reshape(-1, 3)
             if float((N[faces] @ pan.n * A[faces]).sum()) < 0:      # a mesh wound inside out: a model's faces face out of the hold
                 tri = tri[:, ::-1]
-            out.append(Hold("", k, at, pan.point(at[0], at[1], lift[2]), H, M, local, tri, seen, faces, pan.rough, lift[2]))
+            out.append(Hold("", k, at, pan.point(at[0], at[1], lift[2]), H, M, local, tri, seen, faces, pan.rough, lift[2], missing / (own_area + missing)))
     out.sort(key=lambda hold: -hold.area)
     for i, hold in enumerate(out):
         hold.id = f"h{i + 1}"
     return out, notes
+
+
+def _missing(V, pan, E, loop, at, lift, near, origin, half: int, H, M):
+    """The area of a hold's holes (gaps()), and its map of what was seen with the cells over them not seen."""
+    import numpy as np
+    if not len(E):
+        return 0.0, M
+    i0, j0, u0, v0 = origin
+    u, v, h = pan.coords(V[E.ravel()])
+    h = (h - (lift[0] * (u - at[0]) + lift[1] * (v - at[1]) + lift[2])).reshape(-1, 2)
+    mid = V[E].mean(axis=1)
+    mu, mv, mh = pan.coords(mid)
+    reach = (half + 2) * CELL
+    close = (np.abs(mu - at[0]) < reach) & (np.abs(mv - at[1]) < reach) & (h.max(axis=1) < REACH_MOST) & (h.min(axis=1) > -0.05)
+    fi, fj = np.floor((mv - v0) / CELL).astype(np.int64) - i0, np.floor((mu - u0) / CELL).astype(np.int64) - j0
+    ok = close & (fi >= 0) & (fi < near.shape[0]) & (fj >= 0) & (fj < near.shape[1])
+    on = np.zeros(len(E), bool)
+    grown = gymwall.dilate(near, 1)
+    on[ok] = grown[fi[ok], fj[ok]]
+    low = close & (h.max(axis=1) <= OPEN_M)      # a hole's edge on the wall at the hold's foot is the hold's too
+    area, fan = gaps(V, E, loop, h, on | low, (np.abs(mu - at[0]) < 2.5 * reach) & (np.abs(mv - at[1]) < 2.5 * reach))
+    if len(fan):
+        n = M.shape[0]
+        M = M.copy()
+        t = np.linspace(0, 1, 12)
+        a, b = [x.ravel() for x in np.meshgrid(t, t)]
+        keep = a + b <= 1
+        a, b = a[keep], b[keep]
+        P = (fan[:, None, 0] * (1 - a - b)[None, :, None] + fan[:, None, 1] * a[None, :, None] + fan[:, None, 2] * b[None, :, None]).reshape(-1, 3)
+        pu, pv, _ = pan.coords(P)
+        i, j = np.round((pv - at[1]) / CELL).astype(np.int64) + n // 2, np.round((pu - at[0]) / CELL).astype(np.int64) + n // 2
+        ok = (i >= 0) & (i < n) & (j >= 0) & (j < n)
+        i, j = i[ok], j[ok]
+        bare = H[i, j] <= 0
+        M[i[bare], j[bare]] = False
+    return area, M
 
 
 # ---- colour ----------------------------------------------------------------------------------------------------------
@@ -686,7 +782,7 @@ class Library:
                 best = (e, pose)
         return best
 
-    def _keep_model(self, e: dict, H, M, V, F, C, seen: float, source: dict, rough: float = 0.0) -> None:
+    def _keep_model(self, e: dict, H, M, V, F, C, seen: float, source: dict, rough: float = 0.0, open_share: float = 0.0) -> None:
         import numpy as np
         (self.dir / "holds").mkdir(parents=True, exist_ok=True)
         arrays = {"H": np.asarray(H, np.float32), "M": np.asarray(M, bool), "cell": np.float32(CELL), "V": np.asarray(V, np.float32), "F": np.asarray(F, np.int32)}
@@ -700,7 +796,7 @@ class Library:
         foot = arrays["H"] > H_MIN
         e.update(r_m=round(math.sqrt(float(foot.sum()) * CELL * CELL / math.pi), 4), h_m=round(float(arrays["H"].max()), 4),
                  area_m2=round(float(foot.sum()) * CELL * CELL, 5), volume_m3=round(float(arrays["H"][foot].sum()) * CELL * CELL, 7),
-                 seen=round(seen, 3), full=seen >= FULL, source=source, rough_m=round(rough, 5), n=int(arrays["H"].shape[0]), faces=int(len(F)), model_v=int(e.get("model_v") or 0) + 1)
+                 seen=round(seen, 3), open=round(open_share, 3), full=seen >= FULL, source=source, rough_m=round(rough, 5), n=int(arrays["H"].shape[0]), faces=int(len(F)), model_v=int(e.get("model_v") or 0) + 1)
         e["kind"] = "volume" if e["r_m"] >= VOLUME_R else "hold"
         self._maps[e["id"]] = {**arrays, "cell": CELL, "C": arrays.get("C")}
 
@@ -727,16 +823,18 @@ class Library:
         if found is None:
             e = {"id": secrets.token_hex(4), "v": VERSION, "kind": hold.kind, "colours": [], "instances": [], "count": 0, "created": now}
             self._colour(e, hold)
-            self._keep_model(e, hold.H, hold.M, hold.V, hold.F, hold.C, hold.seen, source, hold.rough)
+            self._keep_model(e, hold.H, hold.M, hold.V, hold.F, hold.C, hold.seen, source, hold.rough, hold.open)
             self.holds.append(e)
             pose, new, better = None, True, True
         else:
             e, pose = found
-            new, better = False, hold.seen > (e.get("seen") or 0.0) + BETTER_BY
+            # its model's own mesh looked over again: what was made of it then is out of date, better or worse
+            again = (e.get("source") or {}).get("mesh") == mesh and not any(i.get("mesh") == mesh for i in e["instances"])
+            new, better = False, again or hold.seen > (e.get("seen") or 0.0) + BETTER_BY
             self._colour(e, hold)
             if better:
                 H, M, V = turned(hold.H, hold.M, hold.V, pose, max(hold.H.shape[0], int(e.get("n") or 0)) | 1)
-                self._keep_model(e, H, M, V, hold.F, hold.C, hold.seen, source, hold.rough)
+                self._keep_model(e, H, M, V, hold.F, hold.C, hold.seen, source, hold.rough, hold.open)
         e["instances"].append({"mesh": mesh, "project": project, "hold": hold.id, "at": now, "seen": round(hold.seen, 3),
                                **({"turn_deg": pose["turn_deg"], "shift": pose["shift"], "score": pose["score"]} if pose else {"turn_deg": 0.0, "shift": [0.0, 0.0]})})
         per_mesh: dict[str, int] = {}

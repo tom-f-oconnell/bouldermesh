@@ -183,7 +183,7 @@ last before) and `k_src: "derived"` (its lens was worked out from the tracking c
                           v 10: others: 1 if, of holds of every colour, the others in the photos were found too (else
                           only those tapped count, and only they are here). A capture of holds sends its tapped holds
                           and those found that were kept on the phone, never the rest. And what the capture got of each
-                          hold photographed from its sides: sides (those it has a close view from: "front", "left",
+                          hold photographed from its sides: sides (those it has enough close photos of that join up: "front", "left",
                           "right", "above", "below"), sides_of (those wanted), sides_out (those left out on the phone:
                           Can't get it from…), views (photos that had it in view), front (which way the phone took it to
                           face, a unit vector in the tracking's world, which its sides were told by), front_from ("wall":
@@ -226,7 +226,7 @@ of the turn cleared to face again, with the fit so far), `level_limit` (Looser o
 fit so far and the phone's own down's likely error), `down_note` (the tracking lost its place after a turn: how many
 photos the turn set right, and whether a turn again was offered), `turn_again`, `down_note_dismissed`,
 `hold` (v 10, a capture of holds: each hold being photographed, whenever it changes: where it's taken to be (p) and how big, front and front_from, the
-sides wanted and had, views, and for the photo that changed it photo_side, photo_from_m and photo_off_front_deg; a tapped hold
+sides wanted and had, close and linked (its close photos, and how many join up with one from straight on), views, and for the photo that changed it photo_side, photo_from_m and photo_off_front_deg; a tapped hold
 put again by the tracked points shows as a line with a new p), `drop_side` (Can't get it from…), `gym_others` (Find others),
 `imu_clock` (how far the motion sensors' clock is from the camera's, found by matching the gyroscope to the tracking: the
 first few tries and each change), `tap_model`, `tap_rock`, `refine`, `fit_confirmed`, `spell` (with the turn's spell and its photos), `reopen` (a capture carried on: the lines after it are

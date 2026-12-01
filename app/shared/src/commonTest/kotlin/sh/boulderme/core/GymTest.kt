@@ -340,7 +340,11 @@ class GymTest {
         ui = flow.frame(TestWorld.look(low.sideSpot(Coverage.SIDE_FRONT, 0.45), low.p, phone), true, 0.0, 0.004, t + 0.2, 0).ui
         assertTrue("Left out" in ui.note && "its left" in ui.note && "its left" !in ui.target && "from its right" in ui.text, "${ui.note} / ${ui.target} / ${ui.text}")
         assertEquals(setOf(Coverage.SIDE_FRONT, Coverage.SIDE_RIGHT, Coverage.SIDE_ABOVE, Coverage.SIDE_BELOW), flow.session.orbit!!.spot(low.id)!!.sides)
-        for (side in Coverage.SIDE_RIGHT..Coverage.SIDE_BELOW) take(TestWorld.look(low.sideSpot(side, 0.45), low.p, phone))
+        val sp = flow.session.orbit!!.spot(low.id)!!
+        for (side in Coverage.SIDE_RIGHT..Coverage.SIDE_BELOW) repeat(Orbit.SIDE_PHOTOS) {
+            assertTrue(side !in sp.had, "one photo doesn't make a side")
+            take(TestWorld.look(sp.p + sp.nextView(side) * 0.45, sp.p, phone))
+        }
         assertTrue(flow.session.orbit!!.spot(low.id)!!.done(), "${flow.session.orbit!!.spot(low.id)!!.had}")
         assertTrue("\"e\":\"drop_side\"" in flow.logText() && "\"side\":\"left\"" in flow.logText() && "\"e\":\"hold\"" in flow.logText() && "\"front_from\":\"wall\"" in flow.logText() &&
             "\"photo_side\":\"below\"" in flow.logText(), "what each photo did for each hold is in the log")
@@ -358,7 +362,7 @@ class GymTest {
         assertTrue(asked.size == holds.size - yellows.size && ui.gym!!.newOnly && ui.gym!!.holds == asked.size && "the library knows, left" in ui.gym!!.line(), "${asked.size} ${ui.gym}")
         val rings = flow.session.markers().filter { it.rgb != null }
         assertEquals(asked.size, rings.count { it.rgb == Gym.NEW_RGB && it.level != Coverage.LEVEL_OUT }, "new ones in the one colour that says so")
-        assertEquals(yellows.size, rings.count { it.rgb != Gym.NEW_RGB && it.level == Coverage.LEVEL_OUT }, "known ones faint, in their own")
+        assertEquals(yellows.size, rings.count { m -> m.rgb != Gym.NEW_RGB && m.level == Coverage.LEVEL_OUT && gym.unchecked.none { it.id == m.id } }, "known ones faint, in their own")
         flow.gymNewOnly(false)
         assertEquals(holds.size, flow.session.orbit!!.spots.count { it.gym })
         // sent as a capture of holds: no turn on the spot in it, each hold with its colour and what it was taken to be
@@ -434,7 +438,7 @@ class GymTest {
         val close = TestWorld.look(s.sideSpot(Coverage.SIDE_RIGHT, 0.55), s.p, phone)
         assertEquals(Hint.Kind.SHOOT, o.hint(close).kind)
         o.add(close)
-        assertEquals(setOf(Coverage.SIDE_RIGHT), s.had)
+        assertTrue(s.had.isEmpty() && s.close.size == 1, "one photo from a side, 40 degrees from any other, is no side of it: ${s.had}")
         // the side asked for next is the one nearest where the phone is: from its right, straight on rather than its left
         val next = o.hint(close)
         assertTrue(next.side == Coverage.SIDE_FRONT && "straight on" in next.text, "$next")
@@ -443,14 +447,47 @@ class GymTest {
         assertTrue(beside.project(s.p)!!.u < 0 && o.hint(beside).targetId == "g1", "${beside.project(s.p)}")
         // a side that can't be had is dropped, and then isn't counted; the last one can't be
         assertTrue(o.dropSide("g1", Coverage.SIDE_BELOW) && !o.dropSide("g1", Coverage.SIDE_BELOW) && s.sides.size == 4)
-        assertEquals(Progress(4, 1, 0, 1, 0), o.progress())
-        for (side in listOf(Coverage.SIDE_FRONT, Coverage.SIDE_LEFT, Coverage.SIDE_ABOVE)) o.add(TestWorld.look(s.sideSpot(side, 0.4), s.p, phone))
+        assertEquals(Progress(4, 0, 0, 1, 0), o.progress())
+        // followed from there, its hints end with every side had, each photo it asks for one that counts
+        var shots = 1; var at = close
+        while (!s.done() && shots < 20) {
+            val h = o.hint(at)
+            if (h.kind != Hint.Kind.SHOOT) { val k = s.sides.filter { it !in s.had }.maxByOrNull { (s.nextView(it) dot (at.centre - s.p).unit()) - 1e-6 * it }!!
+                assertEquals(k, h.side, "$h"); at = TestWorld.look(s.p + s.nextView(k) * 0.5, s.p, phone) }
+            assertEquals(Hint.Kind.SHOOT, o.hint(at).kind, "${o.hint(at)}")
+            assertTrue("g1" in o.add(at)); shots++
+        }
+        assertTrue(shots in 8..12, "$shots photos for four sides")
+        for (v in s.close) assertTrue(s.close.any { it !== v && angleDeg(it, v) <= Orbit.LINK_DEG }, "each overlaps with another")
         assertTrue(s.done() && o.progress() == Progress(4, 4, 0, 1, 1) && "Done" in o.hint(close).text, "${o.progress()}")
         // with another to do out of the picture: which way to point the camera, never "at the rock"
         val t = o.addSpot(Vec3(2.5, 1.5, 0.0), "g2", gym = true)
         t.sides = setOf(Coverage.SIDE_FRONT); t.front = Vec3(0.0, 0.0, 1.0)
         val away = o.hint(TestWorld.look(s.sideSpot(Coverage.SIDE_FRONT, 0.4), s.p, phone))
         assertTrue(away.kind == Hint.Kind.TURN && away.targetId == "g2" && "rock" !in away.text, "$away")
+    }
+
+    @Test fun aSideTakesPhotosThatJoinUp() {
+        val phone = Lens(1400.0, 1400.0, 540.0, 960.0, 1080, 1920)
+        val o = Orbit(Vec3(0.0, 1.5, 0.0), spotsOnly = true)
+        val s = o.addSpot(Vec3(0.0, 1.5, 0.0), "g1", gym = true)
+        s.front = Vec3(0.0, 0.0, 1.0); s.sides = (Coverage.SIDE_FRONT..Coverage.SIDE_BELOW).toSet(); s.rM = 0.1; s.needGsdM = 0.0005
+        fun below(deg: Double) = (deg * kotlin.math.PI / 180).let { TestWorld.look(s.p + Vec3(0.0, -kotlin.math.sin(it), kotlin.math.cos(it)) * 0.6, s.p, phone) }
+        o.add(below(0.0))
+        assertEquals(setOf(Coverage.SIDE_FRONT), s.had)
+        // the first real capture's: from below in jumps too big to overlap
+        for (d in listOf(49.0, 68.0, 84.0)) o.add(below(d))
+        assertTrue(Coverage.SIDE_BELOW !in s.had && s.linked().size == 1, "${s.had}")
+        // it asks for what's between, and that's what makes it a side
+        val next = s.nextView(Coverage.SIDE_BELOW)
+        assertTrue(angleDeg(next, s.front!!) in 14.0..25.0 && angleDeg(next, s.close[1]) < 49, "${angleDeg(next, s.front!!)}")
+        assertTrue(o.useful(below(25.0)) && "from below" in o.hint(below(60.0)).text, o.hint(below(60.0)).text)
+        o.add(below(25.0))
+        assertTrue(Coverage.SIDE_BELOW in s.had, "25, 49, 68 and 84 round, each within reach of the next: ${s.had}")
+        // too near to have the hold in the picture: back
+        s.rM = 0.25
+        val near = TestWorld.look(s.p + Vec3(-0.3, 0.0, 0.0) + Vec3(0.0, 0.0, 0.3), s.p, phone)
+        assertTrue(o.hint(near).let { it.kind == Hint.Kind.BACK && "Move back" in it.text } && near.centre.let { c -> o.add(near); s.close.none { angleDeg(it, (c - s.p)) < 1 } }, "${o.hint(near)}")
     }
 
     @Test fun onlyNewHoldsOfAClimbAreAskedForFromEverySide() {

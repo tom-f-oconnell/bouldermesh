@@ -6640,6 +6640,26 @@ def kept_for_add(mid: str, pdir: Path, remote: bool, log) -> Path | None:
     return kept
 
 
+def mark_holds(pid: str, log) -> None:
+    """Say, beside a project's people masks, where in its photos the holds being captured are (phonedata.hold_discs()), so
+    that none is masked as a person. Written only when that changes: masks made before it are made again."""
+    import phonedata
+    pdir = PROJECTS / pid
+    rec = _read_json(pdir / CAPTURE_FILE)
+    if not isinstance(rec, dict) or rec.get("mode") != "holds":
+        return
+    names = sorted(f.name for f in (pdir / "photos").iterdir() if f.suffix.lower() in (".jpg", ".jpeg", ".png"))
+    discs = phonedata.hold_discs(rec, phonedata.blobs(pdir / "photos", names))
+    to = pdir / "masks" / pipeline.occlusion.HOLDS
+    if not discs or _read_json(to) == discs:
+        return
+    to.parent.mkdir(exist_ok=True)
+    tmp = to.with_suffix(".tmp")
+    tmp.write_text(json.dumps(discs))
+    tmp.replace(to)
+    log(f"occlusion: nothing near the {plural(len(rec.get('marked') or []), 'hold')} being captured is taken for a person, in {plural(len(discs), 'photo')}")
+
+
 def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = None, resume: bool = False,
                     keep_better: bool = False, add_to: str | None = None, from_kept: str | None = None) -> str | None:
     """Make a project's mesh.
@@ -6669,6 +6689,7 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
             clip_unchecked(pid, log)
         if (pdir / CAPTURE_FILE).exists():      # photos taken with the app, perhaps to add to a mesh: with that mesh's photos
             added_to = merge_capture(pid, log)
+            mark_holds(pid, log)
     except (PhotosAway, LostData) as e:     # it waits for them, as for a machine; or for the admin page, if they're lost
         log(str(e))
         q("UPDATE projects SET status='stopped' WHERE id=?", pid, write=True)

@@ -278,4 +278,26 @@ assert gyms.fix_of(rec1)[2] == "photos" and server.project_gym("aaaa00000001")["
 server.delete_project("aaaa00000003")
 assert gyms.of_project(server.GYMS, "aaaa00000003") is None
 httpd.shutdown()
+# where the holds being captured are in each photo, by the phone's tracking (w first in its turns): beside the people masks, for the mesher
+p9 = server.PROJECTS / "aaaa00000009"
+(p9 / "photos").mkdir(parents=True)
+(p9 / "photos" / "a.jpg").write_bytes(b"x")
+cap9 = {"mode": "holds", "marked": [{"id": "g1", "s": "s1", "p": [0.2, 0.0, 2.0]}, {"id": "g2", "s": "s2", "p": [0.0, 0.0, 2.0]}],
+        "gym": {"holds": [{"id": "g1", "r_m": 0.1}]}}
+blob9 = {"ar": {"s": "s1", "p": [0.0, 0.0, 0.0], "q": [1.0, 0.0, 0.0, 0.0]}, "k": {"fx": 1000.0, "fy": 1000.0, "cx": 540.0, "cy": 960.0}}
+assert phonedata.hold_discs(cap9, {"a.jpg": blob9}) == {"a.jpg": [[640.0, 960.0, 350.0]]}, "only of the photo's own spell of tracking"
+half = math.sqrt(0.5)
+turned = {**blob9, "ar": {**blob9["ar"], "q": [half, 0.0, half, 0.0]}}       # turned to look along +x
+assert phonedata.hold_discs({**cap9, "marked": [{"id": "g1", "s": "s1", "p": [2.0, 0.0, -0.2]}]}, {"a.jpg": turned}) == {"a.jpg": [[640.0, 960.0, 350.0]]}
+assert phonedata.hold_discs({**cap9, "mode": "orbit"}, {"a.jpg": blob9}) == {} and phonedata.hold_discs(cap9, {"a.jpg": {"ar": {"q": [1]}}}) == {}
+(p9 / server.CAPTURE_FILE).write_text(json.dumps(cap9))
+was_blobs, phonedata.blobs = phonedata.blobs, lambda photos, names: {n: blob9 for n in names}
+try:
+    said = []
+    server.mark_holds("aaaa00000009", said.append)
+    server.mark_holds("aaaa00000009", said.append)
+finally:
+    phonedata.blobs = was_blobs
+assert json.loads((p9 / "masks" / "holds.json").read_text()) == {"a.jpg": [[640.0, 960.0, 350.0]]} and len(said) == 1, said
+
 print("ok")
