@@ -84,14 +84,14 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   body.thumb{grid-template-rows:1fr} body.thumb main{grid-template-columns:minmax(0,1fr)} body.thumb #right{display:grid;grid-template-rows:1fr}
   body.thumb header,body.thumb aside,body.thumb .viewbar,body.thumb #vtitle,body.thumb #vcorner,body.thumb #vbeta,body.thumb #vextra,body.thumb #hud,
   body.thumb #viewnote,body.thumb #pieces,body.thumb #orient,body.thumb #nearby,body.thumb #map,body.thumb .toast,body.thumb #loading,
-  body.thumb #linkmenu,body.thumb #srctip,body.thumb #prefs,body.thumb #tip,body.thumb #areamap,body.thumb dialog{display:none!important}
+  body.thumb #linkmenu,body.thumb #srctip,body.thumb #prefs,body.thumb #tip,body.thumb #areamap,body.thumb #gymmap,body.thumb #gympage,body.thumb dialog{display:none!important}
   /* a link's embed (/embed/<c|b|m>/<key>, for another site's page to show in a frame): the view alone, under what the
      server puts over it (embed_overlay()): its title and the site's button, each opening it here in a new tab, the
      full screen button, and until it's pressed the mesh's picture, with a button to view it in 3D */
   body.embed{grid-template-rows:1fr} body.embed main{grid-template-columns:minmax(0,1fr)} body.embed #right{display:grid;grid-template-rows:1fr}
   body.embed header,body.embed aside,body.embed .viewbar,body.embed #vtitle,body.embed #vtop,body.embed #vcorner,body.embed #vbl,body.embed #vextra,
   body.embed #vbetavids,body.embed #vlinedraw,body.embed #vbetadbg,body.embed #vvia,body.embed #localbar,body.embed #nearby,body.embed #hud,
-  body.embed #drop,body.embed #appbar,body.embed #map,body.embed #areamap,body.embed #linkmenu,body.embed #srctip,body.embed #prefs,
+  body.embed #drop,body.embed #appbar,body.embed #map,body.embed #areamap,body.embed #gymmap,body.embed #gympage,body.embed #linkmenu,body.embed #srctip,body.embed #prefs,
   body.embed dialog{display:none!important}
   #embed{display:none} body.embed #embed{display:block;position:fixed;inset:0;z-index:1500;pointer-events:none} #embed>*{pointer-events:auto}
   #eplay{position:absolute;inset:0;display:grid;place-items:center;padding:0;border:0;border-radius:0;background:var(--deep);color:var(--fg);overflow:hidden}
@@ -276,10 +276,14 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
      give way (cut short) before anything wraps */
   .viewbar button{white-space:nowrap;flex:none} .viewbar select{min-width:8em;flex:0 1 auto}
   .viewbar .status{margin-left:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  #viewer,#map,#areamap{position:relative;min-height:0;display:none}
-  #viewer.on,#map.on,#areamap.on{display:block}
+  #viewer,#map,#areamap,#gymmap,#gympage{position:relative;min-height:0;display:none}
+  #viewer.on,#map.on,#areamap.on,#gymmap.on,#gympage.on{display:block}
+  /* Indoor's gyms: their map, and the gym picked (its walls, hold library and the climbs set in it), in a frame */
+  #gympage iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:var(--bg)}
+  #gymmap .leaflet-tooltip.arealabel{background:var(--overlay);color:var(--fg);border:1px solid var(--line);font-size:12px;font-weight:600;padding:2px 6px}
+  .orow.on{background:var(--src-bg)} .orow .gshown{color:var(--time);border:1px solid currentColor;border-radius:999px;padding:0 6px;font-size:11px} .orow .gshown.eds{color:var(--mute)}
   /* the areas with meshes, in place of the 3D view until a mesh is loaded (areaMap()) */
-  #areamap .areahead{position:absolute;top:10px;left:50%;transform:translateX(-50%);z-index:500;background:var(--overlay);border:1px solid var(--line);
+  #areamap .areahead,#gymmap .areahead{position:absolute;top:10px;left:50%;transform:translateX(-50%);z-index:500;background:var(--overlay);border:1px solid var(--line);
     border-radius:8px;padding:6px 12px;font-size:13px;max-width:calc(100% - 24px);text-align:center;pointer-events:none}
   #areamap .arealoading{position:absolute;top:48px;left:50%;transform:translateX(-50%);z-index:500;background:var(--overlay);border:1px solid var(--line);
     border-radius:8px;padding:5px 10px;font-size:12px;display:flex;align-items:center;gap:8px;pointer-events:none}
@@ -502,7 +506,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   .bhold select{width:auto;padding:2px 4px;font-size:12px}
   .phone{display:none}
   #oa-view,#am-view{display:none}     /* a phone's switch between the areas' list and their map */
-  #am-view{position:absolute;top:10px;right:10px;z-index:600;background:var(--overlay)} #areamap .seg button{padding:5px 12px;font-size:13px}
+  #am-view,#gm-view{position:absolute;top:10px;right:10px;z-index:600;background:var(--overlay)} #areamap .seg button,#gymmap .seg button{padding:5px 12px;font-size:13px}
   /* A phone's progress loading a mesh, over whichever view is showing until the mesh is ready to see */
   #loading{position:fixed;inset:0;z-index:2500;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.3);pointer-events:none}
   #loading[hidden]{display:none}
@@ -518,7 +522,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   /* A phone shows either the controls or the view, which then has the whole screen, with nothing over the mesh */
   @media (max-width:860px){
     body,main{grid-template-columns:minmax(0,1fr)} aside{border-right:0} #right{display:none} .phone{display:inline-block}
-    #oa-view,#am-view{display:inline-flex} #oa-view button{padding:5px 12px;font-size:13px} #areamap .areahead{display:none}
+    #oa-view,#am-view,#g-view,#gm-view{display:inline-flex} #oa-view button,#g-view button{padding:5px 12px;font-size:13px} #areamap .areahead,#gymmap .areahead{display:none}
     body.full{grid-template-rows:1fr} body.full header,body.full aside{display:none} body.full #right{display:grid}
     header{padding:6px 10px;gap:8px;flex-wrap:wrap;min-width:0;max-width:100vw;box-sizing:border-box} header h1{display:none}
     /* the page itself never scrolls on a phone (its panes and notes scroll inside): nothing that overflows the view, as
@@ -565,7 +569,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
      settings that apply to it (and the button for its full detail) at its top right */
   html.app body{grid-template-rows:1fr} html.app main{grid-template-columns:minmax(0,1fr)} html.app #right{display:grid;grid-template-rows:1fr}
   html.app header,html.app aside,html.app .viewbar,html.app #vtitle,html.app #vclimb,html.app #vextra,html.app #nearby,
-  html.app #map,html.app #areamap,html.app #prefs .notapp,html.app.notex #prefs .wire{display:none!important}
+  html.app #map,html.app #areamap,html.app #gymmap,html.app #gympage,html.app #prefs .notapp,html.app.notex #prefs .wire{display:none!important}
   #appbar{display:none} html.app #appbar{position:absolute;top:8px;right:8px;z-index:4;display:flex;gap:6px;align-items:center}
   html.app #orient,html.app #viewnote,html.app #vnotes{top:54px} html.app #vtopr{top:54px} html.app #vtop{top:50px} html.app #vtopr{min-height:0}
   /* its buttons all one height, a finger's: Rate and Beta with their words, the icons' scaled up as they are drawn
@@ -670,8 +674,10 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     <!-- ============================ INDOOR: GYMS ============================ -->
     <div class="pane" id="pane-gyms">
       <section>
-        <h2>Gyms <small id="g-count"></small></h2>
-        <p class="meta" style="margin:0 0 8px">Gyms' walls and hold libraries, from captures taken with the phone apps.</p>
+        <h2 class="row" style="align-items:baseline"><span class="grow">Gyms <small id="g-count"></small></span>
+          <span class="seg phone" id="g-view" role="group" aria-label="The gyms as a list or on a map"><button class="on" data-v="list">List</button><button data-v="map">Map</button></span></h2>
+        <p class="meta" style="margin:0 0 8px">Gyms' walls and hold libraries, from captures taken with the phone apps. Pick a gym for its page.</p>
+        <div class="row" style="margin-bottom:8px"><input type="text" id="g-search" class="grow" autocomplete="off" placeholder="search the gyms by name" aria-label="Search the gyms by name" title="Each word in a gym's name. A gym nobody has named yet is found by no search."><button class="sm sec" id="g-search-x" type="button" title="Clear the search" hidden>✕</button></div>
         <div id="gyms"></div>
       </section>
     </div>
@@ -948,6 +954,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
       <div id="drop">Drop mesh file to upload &amp; view</div>
     </div>
     <div id="map"></div>
+    <div id="gymmap"><span class="seg" id="gm-view" role="group" aria-label="The gyms as a list or on a map"><button data-v="list">List</button><button class="on" data-v="map">Map</button></span><div class="areahead">Gyms: pick one for its walls and hold library</div></div>
+    <div id="gympage"><iframe id="gymframe" title="The gym picked"></iframe></div>
     <div id="areamap"><span class="seg" id="am-view" role="group" aria-label="The areas as a list or on a map"><button data-v="list">List</button><button class="on" data-v="map">Map</button></span><div class="areahead">Areas with meshes: pick one to list its meshes, or pick a mesh on the left</div>
       <div class="arealoading"><span class="minispin"></span> Loading the areas…</div></div>
   </div>
@@ -1361,7 +1369,8 @@ function goTab(name){
   if (pane === 'projects' || pane === 'upload') { if (pane === 'upload') showUpload(); if (editor || account) { if (polling) projectDetails(); poll(); } }     // followed while it shows (poll() draws them)
   if (pane === 'areas') campaignLoop();      // every 5 s while it shows
   if (pane === 'oareas' || pane === 'lists') renderOutdoor();
-  if (pane === 'gyms') loadGyms();
+  if (pane === 'gyms') { loadGyms(); if (!phone.matches) showGyms(true); }      // their map beside them, or the gym picked
+  else if (gymsShown()) leaveGyms(['oareas', 'lists', 'areas'].includes(pane) && !phone.matches);
   if (['oareas', 'lists', 'areas'].includes(pane) && !phone.matches) { viewChosen++; showRight('areas', true); }     // the areas' map beside them
   return true;
 }
@@ -1440,24 +1449,28 @@ function setFull(on){
   if ($('#map').classList.contains('on')) setTimeout(() => map.invalidateSize(), 50);
 }
 $('#tofull').onclick = () => setFull(true); $('#toctl').onclick = () => setFull(false);
-// which: '3d', 'map', or 'areas' (the areas with meshes, while no mesh is loaded: areaMap())
+// which: '3d', 'map', 'areas' (the areas with meshes, while no mesh is loaded: areaMap()), 'gyms' (Indoor's gyms' map:
+// gymMap()) or 'gym' (the gym picked there, in its frame)
+const RIGHT = { '3d': 'viewer', map: 'map', areas: 'areamap', gyms: 'gymmap', gym: 'gympage' };
+const rightNow = () => Object.keys(RIGHT).find(k => $('#' + RIGHT[k]).classList.contains('on')) || '3d';
+const besideView = which => ['areas', 'gyms', 'gym'].includes(which);     // shown in place of the 3D view, not the climbs' map
 // The mesh in the page's address loads in the background as the page starts; once you've chosen what the right side
 // shows meanwhile (the areas' tab, or the map), that load doesn't take it back: the mesh is there when you go to it
 let viewChosen = 0, addressLoad = null;     // times a view was chosen; the count as the address's load began, until its
                                             // first mesh load takes it (loadMeshUrl()): a mesh opened by hand is shown
 function vmapLabel(which){
-  $('#vmap').textContent = which === 'map' || (which === 'areas' && current) ? (phone.matches ? '3D' : '3D viewer') : 'Map';    // one button goes between them
+  $('#vmap').textContent = which === 'map' || (besideView(which) && current) ? (phone.matches ? '3D' : '3D viewer') : 'Map';    // one button goes between them
 }
 function showRight(which, keepControls = false){
   if (!keepControls) setFull(true);
   if (which !== 'map') map.stop();      // any pan or zoom still easing out, which would go on behind the view
-  $('#viewer').classList.toggle('on', which==='3d'); $('#map').classList.toggle('on', which==='map'); $('#areamap').classList.toggle('on', which==='areas');
+  for (const k in RIGHT) $('#' + RIGHT[k]).classList.toggle('on', k === which);
   vmapLabel(which);
-  if (which==='map') { setTimeout(()=>map.invalidateSize(), 50); } else if (which === 'areas') areaMap(); else resize();
+  if (which==='map') { setTimeout(()=>map.invalidateSize(), 50); } else if (which === 'areas') areaMap(); else if (which === 'gyms') gymMap(); else if (which === '3d') resize();
 }
 $('#vmap').onclick = () => {
   viewChosen++;
-  if ($('#areamap').classList.contains('on') && current) return showRight('3d');
+  if (besideView(rightNow()) && current) { const gyms = gymsShown(); showRight('3d'); if (gyms && shownMesh) setLink(shownMesh); return; }
   if ($('#map').classList.contains('on')) return showRight(current || !$('#loading').hidden ? '3d' : 'areas');
   endSway(); showRight('map');
   const m = shownMesh && meshesById[shownMesh];
@@ -1707,20 +1720,113 @@ $('#oareas').addEventListener('toggle', ev => {
 $('#oa-view').onclick = ev => { if (ev.target.dataset.v === 'map') { viewChosen++; areaFitted = false; areaKey = ''; showRight('areas'); } };
 $('#am-view').onclick = ev => { if (ev.target.dataset.v === 'list') { setFull(false); goTab('oareas'); } };
 
-// ---- Indoor: the gyms (each a page of its own: its walls and hold library)
-let gymsAsked = 0;
+// ---- Indoor: the gyms. Their list (searched by the names given by hand: one nobody named is "Gym <its id>", which no
+// search finds), and beside it their map, a point for each gym whose place this visitor is told (/api/gyms: everyone's
+// gyms; all an editor may see), labelled where it has a name. Picking one, in either, shows its page in the right side
+// in place of the map: gym.html in a frame (at /in/gym/<id>; the climbs set in it are replica.html there), which says
+// what it shows and asks for meshes by messages (gymSaid()). The page's address follows: /gyms, /gym/<id>, and what the
+// frame goes to under that; each opens the page with it shown.
+let gymsAsked = 0, gymsCache = [], gymOpen = null, gymAt = null;     // the gym picked; the address its frame last said it shows
+let gmap = null, gymLayer = null, gymKey = '', gymFitted = false;
+const GYM_SHOWN = { owner: ['owner only', 'Only the site\'s owner sees it, and its captures'], editors: ['editors only', 'Only editors see it, and its captures: not on the site for visitors'],
+                    all: ['', 'Everyone sees it, and it\'s on the gyms\' map'] };
+const gymsShown = () => ['gyms', 'gym'].includes(rightNow());
+const gymAddress = () => { if (!thumbMode && !embedMode) try { history.replaceState(null, '', gymOpen ? gymAt || `/gym/${gymOpen}` : '/gyms'); } catch {} };
+function gymsFound(){
+  const words = $('#g-search').value.toLowerCase().split(/\s+/).filter(Boolean);
+  return words.length ? gymsCache.filter(g => g.named && words.every(w => g.name.toLowerCase().includes(w))) : gymsCache;
+}
+function drawGymList(){
+  const el = $('#gyms'), found = gymsFound(), searched = !!$('#g-search').value.trim();
+  $('#g-search-x').hidden = !searched;
+  $('#g-count').textContent = gymsCache.length ? `(${searched ? found.length + ' of ' : ''}${gymsCache.length})` : '';
+  const shown = g => { const x = GYM_SHOWN[g.shown]; return x?.[0] ? ` <span class="gshown${g.shown === 'editors' ? ' eds' : ''}" title="${esc(x[1])}">${x[0]}</span>` : ''; };
+  el.innerHTML = found.map(g => `<div class="olist"><button class="orow${g.id === gymOpen ? ' on' : ''}" data-gym="${esc(g.id)}" title="Its walls and hold library"><span class="grow">${esc(g.name)}${shown(g)}</span><small>${plural(g.captures, 'capture')} · ${plural(g.holds, 'hold')}</small></button></div>`).join('')
+    || `<div class="status">${searched ? 'No gym of that name.' : 'No gyms yet: a gym is made by capturing one of its walls with the phone app.'}</div>`;
+  drawGyms();
+}
 async function loadGyms(){
   if (Date.now() - gymsAsked < 60000) return;
   gymsAsked = Date.now();
   const el = $('#gyms');
   if (!el.children.length) el.innerHTML = '<div class="status"><span class="minispin"></span> loading…</div>';
   try {
-    const { gyms } = await api('/api/gyms');
-    $('#g-count').textContent = gyms.length ? `(${gyms.length})` : '';
-    el.innerHTML = gyms.map(g => `<div class="olist"><a class="orow" href="/gym/${esc(g.id)}" title="Its walls and hold library"><span class="grow">${esc(g.name)}</span><small>${plural(g.captures, 'capture')} · ${plural(g.holds, 'hold')}</small></a></div>`).join('')
-      || '<div class="status">No gyms yet: a gym is made by capturing one of its walls with the phone app.</div>';
+    gymsCache = (await api('/api/gyms')).gyms;
+    drawGymList();
   } catch (e) { gymsAsked = 0; el.innerHTML = `<div class="status">Couldn't list the gyms: ${esc(e.message)}</div>`; }
 }
+function gymMap(){
+  if (!gmap) {
+    gmap = L.map('gymmap', { zoomControl: true, worldCopyJump: true, minZoom: 1 }).setView([30, -40], 2);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(gmap);
+  }
+  setTimeout(() => { gmap.invalidateSize(); drawGyms(); }, 50);
+}
+// The gyms the search finds, of those with places: everyone's in the areas' blue, the rest (an editor's to see) grey and dashed
+function drawGyms(){
+  if (!gmap || !$('#gymmap').classList.contains('on')) return;
+  const pts = gymsFound().filter(g => g.lat != null && g.lng != null), key = JSON.stringify(pts);
+  if (key === gymKey) return;
+  gymKey = key;
+  if (gymLayer) gymLayer.clearLayers(); else gymLayer = L.featureGroup().addTo(gmap);
+  for (const g of pts) {
+    const kept = g.shown && g.shown !== 'all';
+    const said = [g.named ? esc(g.name) : 'A gym with no name yet', plural(g.captures, 'capture'), plural(g.holds, 'hold'), ...(kept ? [GYM_SHOWN[g.shown][0]] : [])].join(' · ');
+    const m = L.circleMarker([g.lat, g.lng], { radius: 9, color: kept ? '#8a8f98' : '#5cc8ff', weight: 2, fillOpacity: kept ? .3 : .6, ...(kept ? { dashArray: '4 3' } : {}) })
+      .on('click', () => openGym(g.id)).addTo(gymLayer);
+    if (g.named) m.bindTooltip(esc(g.name), { permanent: true, direction: 'right', offset: [10, 0], className: 'arealabel' });
+    else m.bindTooltip(said, { direction: 'right', offset: [10, 0], className: 'arealabel' });
+    m.getElement()?.setAttribute('aria-label', said);
+  }
+  // fitted to them the first time, and to what a search finds: no nearer than a town, as one gym alone has no extent
+  if (pts.length && (!gymFitted || $('#g-search').value.trim())) { gymFitted = true; gmap.fitBounds(gymLayer.getBounds(), { padding: [60, 60], maxZoom: 11 }); }
+}
+// The gyms' side of the page: the gym picked if there is one, else their map (keep: the tabs stay in view on a phone)
+function showGyms(keep = false){
+  viewChosen++;
+  showRight(gymOpen ? 'gym' : 'gyms', keep);
+  gymAddress();
+}
+// A gym's page in the right side; path: what of it (/gym/<id>/replicas…), for an address that says
+function openGym(id, path = null){
+  const want = '/in' + (path || `/gym/${id}`), frame = $('#gymframe');
+  let has = null; try { has = frame.contentWindow.location.pathname; } catch {}
+  if (gymOpen !== id || has !== want) frame.src = want;
+  gymOpen = id; gymAt = path;
+  document.querySelectorAll('#gyms .orow').forEach(b => b.classList.toggle('on', b.dataset.gym === id));
+  showGyms();
+}
+function closeGym(){
+  gymOpen = gymAt = null;
+  document.querySelectorAll('#gyms .orow.on').forEach(b => b.classList.remove('on'));
+  showGyms(true);
+  if (phone.matches) setFull(false);      // back to their list there
+}
+// Another tab chosen while the gyms' side shows: the 3D view back (unless the areas' map is about to be), and the address the mesh's again
+function leaveGyms(toAreas){
+  if (!toAreas) showRight(current || !$('#loading').hidden ? '3d' : 'areas', true);
+  if (shownMesh) setLink(shownMesh); else try { history.replaceState(null, '', '/'); } catch {}
+}
+// What a gym's page says (gym.html, replica.html): where it is now, back to the map, a mesh to open, or the list out of date
+function gymSaid(ev){
+  const d = ev.data;
+  if (ev.origin !== location.origin || ev.source !== $('#gymframe').contentWindow || !d?.bm) return;
+  if (d.bm === 'at' && /^\/gym\/[0-9a-f]{8}(\/replicas(\/[0-9a-f]{8})?)?$/.test(d.path || '')) {
+    gymOpen = d.path.split('/')[2]; gymAt = d.path;
+    document.querySelectorAll('#gyms .orow').forEach(b => b.classList.toggle('on', b.dataset.gym === gymOpen));
+    if (rightNow() === 'gym') gymAddress();
+  } else if (d.bm === 'gyms') closeGym();
+  else if (d.bm === 'changed') { gymsAsked = 0; gymKey = ''; loadGyms(); }
+  else if (d.bm === 'mesh' && /^[0-9a-f]+$/.test(d.id || '')) {
+    if (meshesById[d.id]) viewMesh(d.id); else location.href = '/m/' + d.id;      // one not in the lists (an older version): by its link
+  }
+}
+addEventListener('message', gymSaid);
+$('#gyms').addEventListener('click', ev => { const b = ev.target.closest('[data-gym]'); if (b) openGym(b.dataset.gym); });
+$('#g-search').addEventListener('input', drawGymList);
+$('#g-search-x').onclick = () => { $('#g-search').value = ''; drawGymList(); $('#g-search').focus(); };
+$('#g-view').onclick = ev => { if (ev.target.dataset.v === 'map') { gymOpen = gymAt = null; gymFitted = false; gymKey = ''; showGyms(); } };
+$('#gm-view').onclick = ev => { if (ev.target.dataset.v === 'list') { setFull(false); goTab('gyms'); } };
 
 // ---- Upload: your own photos or videos made into a mesh (a project of your own: of a climb found by searching, or under
 // a name), an editor's finished mesh, and what you've added. Without an account, how to get to one
@@ -3350,6 +3456,7 @@ function applyTheme(){
   volunteerLink();
   document.querySelectorAll('#theme button').forEach(b => b.classList.toggle('on', b.dataset.theme === themeChoice));
   scene.background.set(getComputedStyle(document.documentElement).getPropertyValue('--bg').trim());
+  try { $('#gymframe').contentWindow?.postMessage({ bm: 'theme' }, location.origin); } catch {}     // a gym's page takes the page's colours
   applyWire();      // its colour follows the theme's accent
   applyScene();     // and the scene's sky follows light or dark
 }
@@ -3553,7 +3660,7 @@ async function loadMeshUrl(url, filename, label, id, local = false){
     obj.userData.meshId = id || null;     // which mesh it is, for beta started while it loaded (betaInView())
     showObject(obj, label, !!id && meshesById[id]?.source !== 'upload');
     if (passive())      // kept out of view: the button beside it now goes to it
-      vmapLabel($('#areamap').classList.contains('on') ? 'areas' : $('#map').classList.contains('on') ? 'map' : '3d');
+      vmapLabel(rightNow());
     toast(note ? 'Loaded, with a problem: see the note on the view' : 'Loaded ' + label, note ? 5000 : 1500);
     if (id) { if (loadingView?.id === id) loadingView = null; reportView(id, via, (performance.now() - began) / 1000, note); frameStats = { id, ms: [], prev: 0 }; }
     if (id) setTimeout(controlsTip, 1000);     // the first mesh a browser shows: how to move round it, once it's settled
@@ -9199,6 +9306,9 @@ if (!editor) $('#hud').textContent = 'Pick a mesh. Drag to orbit · scroll to zo
 // a page opened with no mesh, climb or boulder to show: the areas in place of the empty 3D view, the controls kept in view on a
 // phone; at once, from what this browser drew last, as the lists below can take seconds
 if (!thumbMode && !embedMode && !/^\/[cbm]\//.test(location.pathname) && !new URLSearchParams(location.hash.slice(1)).get('mesh')) showRight('areas', true);
+// a link to the gyms, or to one of them (or the climbs set in it): Indoor's Gyms, with that in the right side
+const gymLink = !thumbMode && !embedMode && !APP && location.pathname.match(/^\/gyms$|^\/gym\/([0-9a-f]{8})(?:\/replicas(?:\/[0-9a-f]{8})?)?$/);
+if (gymLink) { const path = location.pathname; goTab('gyms'); if (gymLink[1]) openGym(gymLink[1], path); else showGyms(true); }
 if (!thumbMode && !embedMode) {      // the areas list from this browser's last copy at once; then the new one, alongside the rest, for it and the map
   try { const kept = JSON.parse(localStorage.getItem('bm_campaigns') || 'null'); if (Array.isArray(kept)) refreshCampaigns(kept).catch(() => {}); } catch {}
   refreshCampaigns().catch(() => {});

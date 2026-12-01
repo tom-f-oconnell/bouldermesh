@@ -6,9 +6,7 @@
 <title>Gyms · BoulderMesh</title>
 <style>
   :root { --bg: #f6f5f2; --card: #fff; --fg: #222; --mute: #6b6b6b; --line: #ddd; --focus: #2a6fdb; --part: #7a4fd0; --wall: #c9c6bf; }
-  @media (prefers-color-scheme: dark) {
-    :root { --bg: #17181a; --card: #222427; --fg: #e8e8e8; --mute: #9a9a9a; --line: #3a3c40; --focus: #6fa3ff; --part: #b89cff; --wall: #4a4c50; }
-  }
+  :root[data-theme=dark] { --bg: #17181a; --card: #222427; --fg: #e8e8e8; --mute: #9a9a9a; --line: #3a3c40; --focus: #6fa3ff; --part: #b89cff; --wall: #4a4c50; }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, sans-serif; }
   header { padding: 12px 16px 8px; border-bottom: 1px solid var(--line); }
@@ -29,7 +27,6 @@
   .card .body { padding: 6px 8px 8px; font-size: 13px; }
   .sw { display: inline-block; width: 11px; height: 11px; border-radius: 50%; border: 1px solid var(--line); vertical-align: -1px; margin-right: 3px; }
   .part { color: var(--part); }
-  .gyms a.card { display: block; padding: 10px 12px; color: inherit; text-decoration: none; }
   .walls { display: flex; flex-wrap: wrap; gap: 14px; }
   .walls figure { margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
   .walls svg { display: block; max-width: 260px; max-height: 200px; }
@@ -47,7 +44,7 @@
 </head>
 <body>
 <header>
-  <div><a href="/">← The site</a> <span class="mute" id="up"></span></div>
+  <div><a href="/gyms">← All gyms</a></div>
   <h1 id="name">Gyms</h1> <button id="rename" hidden>Rename</button>
   <div class="mute" id="sum"></div>
 </header>
@@ -65,6 +62,27 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
 const cm = m => m >= 0.095 ? `${Math.round(m * 100)} cm` : `${(m * 100).toFixed(1)} cm`;
+// This page is shown in the site's own page, in its right side (a frame, at /in/…): opened on its own, it goes there. It
+// takes the page's colours, and tells it what to do through say(): {bm: 'at', path, title} (what's shown, for the
+// address), 'gyms' (back to the gyms' map), 'mesh' (id: open it in the 3D view), 'changed' (the gyms' list is out of date)
+const SITE = window.parent;
+if (SITE === window) location.replace(location.pathname.replace(/^\/in/, '') + location.search);
+const tellSite = msg => SITE.postMessage(msg, location.origin);
+function colours() {
+  try {
+    const from = SITE.getComputedStyle(SITE.document.documentElement), root = document.documentElement;
+    root.dataset.theme = from.colorScheme.includes('light') ? 'light' : 'dark';
+    for (const [mine, its] of [['bg', 'bg'], ['card', 'panel'], ['fg', 'fg'], ['mute', 'mute'], ['line', 'line'], ['focus', 'acc']]) root.style.setProperty('--' + mine, from.getPropertyValue('--' + its));
+  } catch {}
+}
+colours();
+addEventListener('message', ev => { if (ev.origin === location.origin && ev.data?.bm === 'theme') colours(); });
+document.addEventListener('click', ev => {
+  const a = ev.target.closest?.('a[href]'), href = a?.getAttribute('href') || '';
+  const mesh = href.match(/^\/m\/([0-9a-f]+)$/);
+  if (mesh) { ev.preventDefault(); tellSite({ bm: 'mesh', id: mesh[1] }); }
+  else if (href === '/gyms') { ev.preventDefault(); tellSite({ bm: 'gyms' }); }
+});
 let token = null;
 try { token = localStorage.getItem('bm_token'); } catch {}
 async function api(url, opt = {}) {
@@ -158,18 +176,18 @@ async function gymPage(id) {
   const g = await api(`/api/gyms/${id}`);
   document.title = `${g.name} · Gyms · BoulderMesh`;
   $('#name').textContent = g.name;
-  $('#up').innerHTML = '· <a href="/gyms">All gyms</a>';
+  tellSite({ bm: 'at', path: `/gym/${id}`, title: g.name });
   $('#sum').textContent = `${plural(g.captures.length, 'capture')} · ${plural(g.holds, 'hold')} in its library, ${g.full} known all round · gym captures taken within ${Math.round(g.radius_m)} m of here are of this gym`;
   if (token) { $('#rename').hidden = false; $('#rename').onclick = async () => {
     const name = prompt('What is this gym called?', g.name);
     if (!name) return;
-    try { await api(`/api/gyms/${id}`, { json: { name } }); location.reload(); } catch (e) { $('#msg').textContent = e.message; }
+    try { await api(`/api/gyms/${id}`, { json: { name } }); tellSite({ bm: 'changed' }); location.reload(); } catch (e) { $('#msg').textContent = e.message; }
   }; }
   if (g.seen) {     // the owner's: who may see it
-    const choices = { owner: 'only me (and captures taken near it)', editors: 'editors', all: 'everyone' };
+    const choices = { owner: 'only me (and captures taken near it)', editors: 'editors', all: 'everyone (and it\'s on the gyms\' map)' };
     $('#sum').insertAdjacentHTML('beforeend', ` · <label>Seen by <select id="seen">${Object.entries(choices).map(([k, t]) => `<option value="${k}"${k === g.seen ? ' selected' : ''}>${t}</option>`).join('')}</select></label>`);
     $('#seen').onchange = async ev => {
-      try { await api(`/api/gyms/${id}/seen`, { json: { seen: ev.target.value } }); $('#msg').textContent = 'Kept.'; g.seen = ev.target.value; }
+      try { await api(`/api/gyms/${id}/seen`, { json: { seen: ev.target.value } }); $('#msg').textContent = 'Kept.'; g.seen = ev.target.value; tellSite({ bm: 'changed' }); }
       catch (e) { $('#msg').textContent = e.message; ev.target.value = g.seen; }
     };
   }
@@ -192,14 +210,14 @@ async function gymPage(id) {
       <p class="mute">Each flat panel of wall as its captures saw it, square on. Captures of one stretch of wall are one wall here where they could be tied
       (shared photos, or one's photos placed against the other's mesh); otherwise each is a wall of its own.</p>` : '<p class="mute">None found yet.</p>'}
     <h2>Hold library</h2>
-    <p><a href="/gym/${esc(id)}/replicas">Climbs set here…</a> <span class="mute">outdoor climbs set on this gym's walls from these holds</span></p>
+    <p><a href="/in/gym/${esc(id)}/replicas">Climbs set here…</a> <span class="mute">outdoor climbs set on this gym's walls from these holds</span></p>
     ${g.library.length ? `<div class="grid">${g.library.map((h, i) => `<div class="card" data-i="${i}"><canvas width="8" height="8"></canvas><div class="body">${about(h)}</div></div>`).join('')}</div>`
       : '<p class="mute">No holds yet: they come from this gym\'s captures, once meshed.</p>'}`;
   document.querySelectorAll('select.move').forEach(sel => { sel.onchange = async () => {
     const to = sel.value, name = sel.selectedOptions[0].textContent;
     if (!to) return;
     if (!confirm(`Move this capture to ${to === 'new' ? 'a gym of its own' : name}? Its holds leave this gym's library.`)) { sel.value = ''; return; }
-    try { const r = await api(`/api/gyms/${id}/move`, { json: { project: sel.dataset.project, to } }); location.href = `/gym/${r.gym.id}`; }
+    try { const r = await api(`/api/gyms/${id}/move`, { json: { project: sel.dataset.project, to } }); tellSite({ bm: 'changed' }); location.href = `/in/gym/${r.gym.id}`; }
     catch (e) { $('#msg').textContent = e.message; sel.value = ''; }
   }; });
   // each card's picture, as it comes into view
@@ -214,15 +232,8 @@ async function gymPage(id) {
   const seen = new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting) { seen.unobserve(e.target); todo.push(e.target); } next(); }, { rootMargin: '300px' });
   document.querySelectorAll('.card[data-i]').forEach(c => { seen.observe(c); c.onclick = () => look(g.library[+c.dataset.i]); });
 }
-async function listPage() {
-  const { gyms } = await api('/api/gyms');
-  $('#sum').textContent = 'Where gym captures were taken with the app. Captures taken near one another are of one gym.';
-  $('#page').innerHTML = gyms.length ? `<div class="grid gyms" style="margin-top:14px">${gyms.map(g => `<a class="card" href="/gym/${esc(g.id)}"><b>${esc(g.name)}</b><br>
-    <span class="mute">${plural(g.captures, 'capture')} · ${plural(g.holds, 'hold')}, ${g.full} known all round</span></a>`).join('')}</div>`
-    : '<p class="mute">None yet. A gym appears here with its first gym capture from the app (<i>Gym capture…</i> or <i>Add gym holds…</i>).</p>';
-}
-const m = location.pathname.match(/^\/gym\/([0-9a-f]{8})$/);
-(m ? gymPage(m[1]) : listPage()).then(() => { $('#msg').textContent = ''; }).catch(e => { $('#msg').textContent = e.message === 'not found' ? 'No such gym.' : e.message; });
+const m = location.pathname.match(/^\/in\/gym\/([0-9a-f]{8})$/);
+gymPage(m[1]).then(() => { $('#msg').textContent = ''; }).catch(e => { $('#msg').textContent = e.message === 'not found' ? 'No such gym.' : e.message; });
 </script>
 </body>
 </html>

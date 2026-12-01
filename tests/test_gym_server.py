@@ -178,7 +178,8 @@ def post(path: str, body: dict):
 
 listed = get("/api/gyms")["gyms"]
 assert {x["id"] for x in listed} == {g["id"], g3["id"]} and next(x for x in listed if x["id"] == g["id"])["captures"] == 3
-assert "lat" in listed[0] and "lat" not in server.gym_summary(gyms.get(server.GYMS, g["id"]), set()), "where a gym is, is for editors only"
+assert "lat" in listed[0] and listed[0]["shown"] == "editors", "an editor is told where a gym is, and who sees it"
+assert not {"lat", "shown"} & set(server.gym_summary(gyms.get(server.GYMS, g["id"]), set())), "nobody else is, of a gym that isn't everyone's"
 near = get(f"/api/gyms/near?lat={north(300)[0]}&lng={HERE[1]}")
 assert near["gym"]["id"] == g["id"] and near["radius_m"] == 402.0 and near["gym"]["library"] == f"/api/gyms/{g['id']}/library" and 200 < near["gym"]["m"] < 300
 assert get(f"/api/gyms/near?lat={north(1200)[0]}&lng={HERE[1]}")["gym"] is None
@@ -191,7 +192,8 @@ except urllib.error.HTTPError as e:
 assert get("/api/gyms")["gyms"] == [], "nor that there's one, until its owner says it's everyone's"
 for one in gyms.load(server.GYMS):
     gyms.set_seen(server.GYMS, one["id"], "all")
-assert "lat" not in get("/api/gyms")["gyms"][0], "nor where a gym is"
+told = get("/api/gyms")["gyms"][0]
+assert "lat" in told and "shown" not in told, "everyone's gym is on the gyms' map: its place is told"
 server.EDIT_TOKEN = None
 assert {"id", "name", "holds", "full", "library"} <= set(near["gym"]), "what the apps' NearGym reads (app/shared HoldLibrary.kt)"
 pack = get(near["gym"]["library"])
@@ -206,8 +208,13 @@ for missing in ("/api/meshes/bbbb0000ffff/gym", "/api/gyms/00000000", "/gyms/000
         raise AssertionError(missing)
     except urllib.error.HTTPError as e:
         assert e.code == 404, (missing, e.code)
+# a gym's address is the site's page (with it in the right side, in a frame of its own page, which only this site may frame)
 page, headers = get(f"/gym/{g['id']}", raw=True)
-assert b"<title>" in page and headers["Content-Type"].startswith("text/html") and get("/gyms", raw=True)[0] == page
+assert b"<title>" in page and headers["Content-Type"].startswith("text/html") and headers["X-Frame-Options"] == "DENY"
+assert get("/gyms", raw=True)[0] == page == get("/", raw=True)[0] == get(f"/gym/{g['id']}/replicas", raw=True)[0]
+for inner, name in ((f"/in/gym/{g['id']}", "gym.html"), (f"/in/gym/{g['id']}/replicas", "replica.html")):
+    body, headers = get(inner, raw=True)
+    assert body == (server.FRONTEND / name).read_bytes() and headers["X-Frame-Options"] == "SAMEORIGIN", inner
 assert post(f"/api/gyms/{g['id']}", {"name": "The Home Wall"})["name"] == "The Home Wall" and get(f"/api/gyms/{g['id']}")["name"] == "The Home Wall"
 
 # ---- looked over again from an empty library; a mesh deleted leaves its gym ---------------------------------------------------

@@ -7,10 +7,8 @@
 <style>
   :root { --bg: #f6f5f2; --card: #fff; --fg: #222; --mute: #6b6b6b; --line: #ddd; --focus: #2a6fdb; --wall: #e4e1da; --faint: #b9b6ae;
           --good: #1a8a3a; --warn: #c97a00; --bad: #c62828; --start: #2a6fdb; --hand: #7a4fd0; --finish: #c2409a; --foot: #6f7780; }
-  @media (prefers-color-scheme: dark) {
-    :root { --bg: #17181a; --card: #222427; --fg: #e8e8e8; --mute: #9a9a9a; --line: #3a3c40; --focus: #6fa3ff; --wall: #303236; --faint: #5a5c61;
+  :root[data-theme=dark] { --bg: #17181a; --card: #222427; --fg: #e8e8e8; --mute: #9a9a9a; --line: #3a3c40; --focus: #6fa3ff; --wall: #303236; --faint: #5a5c61;
             --good: #5fd07f; --warn: #f0a63a; --bad: #ff6b6b; --start: #6fa3ff; --hand: #b89cff; --finish: #ee82c8; --foot: #a3abb5; }
-  }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, sans-serif; }
   header { padding: 12px 16px 8px; border-bottom: 1px solid var(--line); }
@@ -43,7 +41,7 @@
 </head>
 <body>
 <header>
-  <div><a id="up" href="/gyms">← The gym</a></div>
+  <div><a id="up" href="/gyms">← The gyms</a></div>
   <h1 id="name">Climbs set in a gym</h1>
   <div class="mute" id="sum"></div>
 </header>
@@ -55,6 +53,27 @@
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
+// This page is shown in the site's own page, in its right side (a frame, at /in/…): opened on its own, it goes there. It
+// takes the page's colours, and tells it what to do through say(): {bm: 'at', path, title} (what's shown, for the
+// address), 'gyms' (back to the gyms' map), 'mesh' (id: open it in the 3D view), 'changed' (the gyms' list is out of date)
+const SITE = window.parent;
+if (SITE === window) location.replace(location.pathname.replace(/^\/in/, '') + location.search);
+const tellSite = msg => SITE.postMessage(msg, location.origin);
+function colours() {
+  try {
+    const from = SITE.getComputedStyle(SITE.document.documentElement), root = document.documentElement;
+    root.dataset.theme = from.colorScheme.includes('light') ? 'light' : 'dark';
+    for (const [mine, its] of [['bg', 'bg'], ['card', 'panel'], ['fg', 'fg'], ['mute', 'mute'], ['line', 'line'], ['focus', 'acc']]) root.style.setProperty('--' + mine, from.getPropertyValue('--' + its));
+  } catch {}
+}
+colours();
+addEventListener('message', ev => { if (ev.origin === location.origin && ev.data?.bm === 'theme') colours(); });
+document.addEventListener('click', ev => {
+  const a = ev.target.closest?.('a[href]'), href = a?.getAttribute('href') || '';
+  const mesh = href.match(/^\/m\/([0-9a-f]+)$/);
+  if (mesh) { ev.preventDefault(); tellSite({ bm: 'mesh', id: mesh[1] }); }
+  else if (href === '/gyms') { ev.preventDefault(); tellSite({ bm: 'gyms' }); }
+});
 let token = null;
 try { token = localStorage.getItem('bm_token'); } catch {}
 async function api(url, opt = {}) {
@@ -64,7 +83,7 @@ async function api(url, opt = {}) {
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 }
-const [, , gid, , pid] = location.pathname.split('/');
+const [, , , gid, , pid] = location.pathname.split('/');
 const say = t => { $('#msg').textContent = t || ''; };
 const when = t => t ? new Date(t * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
 const MODES = { free: 'any hold, anywhere', 'as set': 'only holds where they are now' };
@@ -82,7 +101,7 @@ async function listPage() {
   $('#name').textContent = `Climbs set in ${gym.name}`;
   $('#sum').textContent = `${plural(gym.holds, 'hold')} in its library, ${plural(gym.sections.reduce((n, s) => n + s.panels.length, 0), 'wall panel')}`;
   const { replicas } = await api(`/api/gyms/${gid}/replicas`);
-  const rows = replicas.map(r => `<tr><td><a href="/gym/${gid}/replicas/${r.id}">${esc(r.name || r.mesh)}</a></td><td>${esc(MODES[r.mode] || r.mode)}</td>
+  const rows = replicas.map(r => `<tr><td><a href="/in/gym/${gid}/replicas/${r.id}">${esc(r.name || r.mesh)}</a></td><td>${esc(MODES[r.mode] || r.mode)}</td>
     <td>${r.status === 'done' ? (r.found ? plural(r.holds_n, 'hold') + (r.totals.missing ? `, <span class="bad">${r.totals.missing} with none to stand in</span>` : '') : 'fits on no wall') : esc(r.status + (r.error ? ': ' + r.error : ''))}</td>
     <td class="n ${r.found ? unlikeClass(r.totals.unlike) : ''}">${r.found && r.totals.unlike != null ? r.totals.unlike.toFixed(2) : ''}</td>
     <td class="n ${r.found ? spaceClass(r.totals.spacing_cm) : ''}">${r.found ? r.totals.spacing_cm + ' cm' : ''}</td>
@@ -114,7 +133,7 @@ async function listPage() {
         const [kind, id] = $('#what').value.split(/:(.*)/);
         try {
           const made = await api(`/api/gyms/${gid}/replicas`, { json: { mesh: mid, [kind]: id, mode: $('#mode').value, section: ($('#section') || {}).value } });
-          location.href = `/gym/${gid}/replicas/${made.id}`;
+          location.href = `/in/gym/${gid}/replicas/${made.id}`;
         } catch (e) { say(e.message); }
       };
     } catch (e) { $('#pick').innerHTML = `<p class="warn">${esc(e.message)}</p>`; }
@@ -164,7 +183,7 @@ async function planPage() {
     say(plan.status === 'queued' ? 'Waiting its turn…' : `Working: ${plan.step || ''}…`);
     await new Promise(r => setTimeout(r, 2500));
   }
-  $('#sum').innerHTML = `Set with ${esc(MODES[plan.mode] || plan.mode)} · from <a href="/m/${esc(plan.mesh)}">the rock's mesh</a> · <a href="/describe/${esc(plan.mesh)}?${plan.set ? 'set=' + encodeURIComponent(plan.set) : 'video=' + encodeURIComponent(plan.video)}">describe its holds</a> · <a href="/gym/${gid}/replicas">all set here</a>`;
+  $('#sum').innerHTML = `Set with ${esc(MODES[plan.mode] || plan.mode)} · from <a href="/m/${esc(plan.mesh)}">the rock's mesh</a> · <a target="_top" href="/describe/${esc(plan.mesh)}?${plan.set ? 'set=' + encodeURIComponent(plan.set) : 'video=' + encodeURIComponent(plan.video)}">describe its holds</a> · <a href="/in/gym/${gid}/replicas">all set here</a>`;
   if (plan.status === 'failed') return say(`It couldn't be set: ${plan.error}`);
   if (!plan.found) return say('The climb fits on none of this gym\'s walls as they\'re known: every hold has to land on a wall.');
   const sec = gym.sections.find(s => s.id === plan.section) || gym.sections[0];
@@ -195,7 +214,7 @@ async function planPage() {
     const step = prev ? `${Math.round(100 * Math.abs(m.u - prev.u))} cm ${m.u >= prev.u ? 'right' : 'left'}, ${Math.round(100 * Math.abs(m.v - prev.v))} cm ${m.v >= prev.v ? 'up' : 'down'} from ${prev.n}` : m === first ? (plan.mode === 'free' ? 'the first: put it where the climb should start, and the rest from it' : 'where it is: see the drawing') : 'on another panel';
     const next = (h.others || []).map(o => `${esc(o.lib)} at ${o.turn_deg.toFixed(0)}° (${o.unlike.toFixed(2)})`).join(', ');
     return `<tr><td class="n">${m.n}</td><td>${role}</td><td>${rock}</td>
-      <td>${sw}<a href="/gym/${gid}">${esc(h.lib)}</a>${h.set ? ' <small>as it\'s set</small>' : ''}<br><small>${esc(h.hold ? h.hold.text : '')}</small></td>
+      <td>${sw}<a href="/in/gym/${gid}">${esc(h.lib)}</a>${h.set ? ' <small>as it\'s set</small>' : ''}<br><small>${esc(h.hold ? h.hold.text : '')}</small></td>
       <td class="n">${h.turn_deg != null ? h.turn_deg.toFixed(0) + '°' : ''}</td><td>${step}</td>
       <td class="n ${unlikeClass(h.unlike)}">${h.unlike != null ? h.unlike.toFixed(2) : '?'}</td>
       <td class="n ${spaceClass(h.spacing_cm)}">${h.spacing_cm.toFixed(1)} cm</td>
@@ -218,7 +237,8 @@ async function planPage() {
 
 try {
   gym = await api(`/api/gyms/${gid}`);
-  $('#up').href = `/gym/${gid}`;
+  $('#up').href = `/in/gym/${gid}`;
+  tellSite({ bm: 'at', path: location.pathname.replace(/^\/in/, ''), title: `Climbs set in ${gym.name}` });
   $('#up').textContent = `← ${gym.name}`;
   await (pid ? planPage() : listPage());
 } catch (e) { say(e.message); }

@@ -2880,6 +2880,17 @@ and Projects, the last hidden from visitors.
 - **Outdoor and Indoor are ways in**, not lists of their own: an area or a list sets the Meshes filter. Areas are
   grouped by the part of the world they're in, from their meshes' climbs' Mountain Project paths (`areaRegion()`): no
   per-area setting. Lists are the areas whose climbs are all over (`off_map`).
+- **A gym's page is inside the page** (2026-12-01; until then `/gyms` and `/gym/<id>` were pages of their own, and
+  coming back from one lost the tab and the mesh in view). Indoor's Gyms has the gyms' list, searched by the names
+  given by hand (one nobody named is "Gym <its id>", which no search finds), and beside it their map: a point for each
+  gym whose place the visitor is told, labelled if it has a name. A gym picked in either shows in the right side, in
+  place of the map. It's `gym.html` (and `replica.html` for the climbs set there) in a frame at `/in/gym/<id>…`, which
+  only this site may frame, rather than rewritten into `index.html`: they keep their own 3D drawing of holds, and say
+  what they show by messages (`gymSaid()`), so the address is `/gyms`, `/gym/<id>`, `/gym/<id>/replicas…` and each opens
+  the page with that shown. A mesh's link in a gym's page opens it in the 3D view, with the gym still picked in the list.
+- **Where a gym is, is told to everyone only once its owner says it's everyone's** (*Seen by: everyone*, which says
+  it puts it on the map), as a wall at someone's home is a gym too; editors see every gym they may, those not
+  everyone's grey on the map and tagged in the list (*editors only*, *owner only*).
 - **Upload is for anyone signed in**: one form (a climb found by searching, or a name; then the files), a finished mesh
   folded away for editors, and the account's own projects with their progress. An account's token may also send a
   large file in parts (`/api/uploads`, in `USER_MAY`), as a video needs.

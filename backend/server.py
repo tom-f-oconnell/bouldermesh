@@ -3463,16 +3463,20 @@ def gym_seen_by(me: dict | None, editor: bool) -> set[str] | None:
 
 
 def gym_summary(gym: dict, hidden: set[str] | None) -> dict | None:
-    """A gym for the list of them: {id, name, captures, holds (its library's), full (those known all round)}, and for an
-    editor where it is (lat, lng: a wall at someone's home is a gym too, so nobody else is told); None if whoever asks
-    may see none of its captures."""
+    """A gym for the list of them and their map: {id, name, named (by hand), captures, holds (its library's), full (those
+    known all round)}; where it is (lat, lng) for an editor, and for anyone once its owner has said it's everyone's
+    (gyms.seen_by(): a wall at someone's home is a gym too, so no other's place is told); and for an editor who may see
+    it (shown: gyms.SEEN). None if whoever asks may see none of its captures."""
     caps = [c for c in gym.get("captures") or [] if hidden is None or c["project"] not in hidden]
     if not caps and not gym.get("demo"):
         return None
     lib = holdlib.Library(GYMS / gym["id"]).holds
     seen = [e for e in lib if hidden is None or gym.get("demo") or any(i.get("project") not in hidden for i in e.get("instances") or [])]
     return {"id": gym["id"], "name": gym["name"], "named": bool(gym.get("named")), "captures": len(caps), "demo": bool(gym.get("demo")),
-            "holds": len(seen), "full": sum(1 for e in seen if e.get("full")), **({"lat": gym["lat"], "lng": gym["lng"]} if hidden is None else {})}
+            "holds": len(seen), "full": sum(1 for e in seen if e.get("full")),
+            **({"lat": gym["lat"], "lng": gym["lng"]} if gym.get("lat") is not None and gym.get("lng") is not None
+               and (hidden is None or (gyms_mod.seen_by(gym) == "all" and not gym.get("demo"))) else {}),
+            **({"shown": gyms_mod.seen_by(gym)} if hidden is None else {})}
 
 
 _gym_grips: dict[str, tuple[int, str | None]] = {}      # a library hold's grip in words, by its kept record's file and that file's time
@@ -16779,14 +16783,15 @@ class Handler(BaseHTTPRequestHandler):
     sys_version = ""        # not the Python version
     timeout = 120           # seconds a connection may sit idle, so that stalled clients don't hold threads for ever
     head_only = False       # answering a HEAD request: once the headers have gone, nothing more is sent
-    frameable = False       # the answer may be shown in another site's frame (an embed's page: send_page()), this once
+    frameable = False       # the answer may be shown in another site's frame (an embed's page: send_page()), this once;
+                            # "same": only in this site's own (a gym's page, in the main page's right side)
 
     # -- helpers ----------------------------------------------------------
     def end_headers(self):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
-        if not self.frameable:
-            self.send_header("X-Frame-Options", "DENY")
+        if self.frameable is not True:
+            self.send_header("X-Frame-Options", "SAMEORIGIN" if self.frameable == "same" else "DENY")
         self.frameable = False
         self.send_header("Permissions-Policy", "camera=(self), microphone=(), geolocation=()")   # the camera: Edit…'s Scan button
         super().end_headers()
@@ -17422,9 +17427,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_page()
             if p == "/label":   # the labelling page: its data only for editors (/api/labels)
                 return self.send_file(FRONTEND / "label.html")
-            if p == "/gyms" or re.fullmatch(r"/gym/[0-9a-f]{8}", p):   # the gyms, and one gym's walls and hold library: a page of their own
+            # The gyms' map, a gym, the climbs set in it and one of them: the page, with Indoor's Gyms open and that in its
+            # right side, in a frame of the same address under /in (gym.html, replica.html)
+            if p == "/gyms" or re.fullmatch(r"/gym/[0-9a-f]{8}(/replicas(/[0-9a-f]{8})?)?", p):
+                return self.send_page()
+            if re.fullmatch(r"/in/gym/[0-9a-f]{8}", p):
+                self.frameable = "same"
                 return self.send_file(FRONTEND / "gym.html")
-            if re.fullmatch(r"/gym/[0-9a-f]{8}/replicas(/[0-9a-f]{8})?", p):   # climbs set in a gym, and one of them: a page of their own too
+            if re.fullmatch(r"/in/gym/[0-9a-f]{8}/replicas(/[0-9a-f]{8})?", p):
+                self.frameable = "same"
                 return self.send_file(FRONTEND / "replica.html")
             if re.fullmatch(r"/describe/[0-9a-f]+", p):   # a climb's holds described by hand: its data only for editors
                 return self.send_file(FRONTEND / "describe.html")

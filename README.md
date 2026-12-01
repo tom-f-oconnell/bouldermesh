@@ -903,14 +903,14 @@ yet.
 
 A gym capture from the apps (*Gym capture…*, a climb by its holds' colour; or *Add gym holds…*, the holds tapped
 photographed from each side, with no turn on the spot: [app/README.md](app/README.md)) is put in the gym it
-was taken in: the nearest within a quarter of a mile, else a new one there (the admin page's radius; `/gyms` lists
-them, and an editor renames one on its page). Where it was taken is the middle one of its photos' own GPS fixes; an
+was taken in: the nearest within a quarter of a mile, else a new one there (the admin page's radius; the page's *Indoor > Gyms* lists
+them and shows them on a map (`/gyms`), and an editor renames one on its page). Where it was taken is the middle one of its photos' own GPS fixes; an
 editor can also move a capture to another gym, or to one of its own, from the gym's page (*Wrong gym?*). Once its mesh is made, its wall is split into flat panels and what
 stands out from them is its holds (`backend/gymwall.py`, `holdlib.py`). Each hold is looked up in the gym's library
 by its shape, at any turn, and added if it's new. So a hold seen only from below in a later set is known all round:
 the viewer draws the library's model of it there (*Gym holds: From the library*, in the settings).
 
-- **A gym's page** (`/gym/<id>`): its captures, its walls (each panel's angle and size), and its library, each hold a
+- **A gym's page** (`/gym/<id>`, picked from the gyms' list or their map, and shown in the page's right side): its captures, its walls (each panel's angle and size), and its library, each hold a
   small model to turn, with what a hand gets from it in words (`backend/grip.py`, measured as each mesh is looked over).
 - **Holds the library has only seen part of** are kept on the capture's mesh as a set of beta, *New to the gym's
   library*: the apps' *Capture hold closeups…* with that set photographs them from every side.
@@ -1792,7 +1792,7 @@ Security, then WAF, then *Rate limiting rules* (or *Security rules*, then a rate
     backend/gymwall.py             a wall's flat panels from a mesh, and tied captures' panels put together
     backend/holdlib.py             holds cut from a mesh's panels, laid on one another at any turn, and a gym's library of them
     backend/demogym.py             a made-up gym (holds of known shape, three walls) to try the setter on
-    frontend/gym.html              the gyms, and a gym's captures, walls and hold library (/gyms, /gym/<id>)
+    frontend/gym.html              a gym's captures, walls and hold library, framed in the page's right side (/gym/<id>; /gyms is their list and map, in index.html)
     app/                           the phone apps (Kotlin: shared logic, Android, iPhone); not sent to the image build
     cli.py                         command-line access to the same code
     deploy/                        systemd services and an installer, the public setup's Caddyfile, and ship.sh for a public server

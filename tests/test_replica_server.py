@@ -110,7 +110,7 @@ def post(path: str, body: dict):
         return json.loads(resp.read())
 
 
-assert b"Climbs set in a gym" in get(f"/gym/{gid}/replicas", raw=True) and b"Climbs set in a gym" in get(f"/gym/{gid}/replicas/0123abcd", raw=True)
+assert b"Climbs set in a gym" in get(f"/in/gym/{gid}/replicas", raw=True) and b"Climbs set in a gym" in get(f"/in/gym/{gid}/replicas/0123abcd", raw=True)
 stub = post(f"/api/gyms/{gid}/replicas", {"mesh": ROCK, "set": "set1", "mode": "as set"})
 assert stub["status"] == "queued" and get(f"/api/gyms/{gid}/replicas/{stub['id']}")["status"] == "queued"
 done = server.make_replica(server._replicas_wanted.get_nowait())        # as replica_worker() would
