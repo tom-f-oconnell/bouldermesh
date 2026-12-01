@@ -2668,7 +2668,8 @@ function betaSpot(obj, h){
 }
 function showPerson(){
   document.querySelectorAll('#personmode button').forEach(b => b.classList.toggle('on', (b.dataset.person === '1') === personAlways));
-  const mpu = current && shownMesh && current.userData.meshId === shownMesh ? meshesById[shownMesh]?.scale?.metres_per_unit : null;
+  // a size with no height of the rock to it isn't clear (sizeHtml())
+  const size = current && shownMesh && current.userData.meshId === shownMesh ? meshesById[shownMesh]?.scale : null, mpu = size?.height_m ? size.metres_per_unit : null;
   const want = !!mpu && !thumbMode && !cmp && (personAlways || !quiet);
   if (person && (!want || person.obj !== current || person.mpu !== mpu || person.beta !== personBeta)) {
     scene.remove(person.group);
