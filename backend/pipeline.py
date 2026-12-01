@@ -28,6 +28,7 @@ import diagnostics
 import gputurn
 import incremental
 import meshopts
+import neighbours
 import occlusion
 import orientation
 import reconstruction
@@ -359,7 +360,8 @@ def write_record(work: Path, out_dir: Path, texture: dict | None) -> dict:
            "features": {**features_record(read(work / EXTRACT_FILE), how, read(work / FALLBACKS_FILE) or []),
                         "gpu_sift": GPU_SIFT, "least": PLAIN_SIFT_LEAST},
            "mapper": how.get("mapper"), "vggt_skipped": next((f["why"] for f in read(work / FALLBACKS_FILE) or []
-                                                               if f.get("step") == VGGT_SKIPPED), None), "dense": _mvs24(MVS24_DENSIFY), "mesh": _mvs24(MVS24_MESH), "texture": texture}
+                                                               if f.get("step") == VGGT_SKIPPED), None), "dense": _mvs24(MVS24_DENSIFY), 
+           "neighbours_given": len((work / neighbours.FILE).read_text().splitlines()) if (work / neighbours.FILE).exists() else 0, "mesh": _mvs24(MVS24_MESH), "texture": texture}
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / PIPELINE_FILE).write_text(json.dumps(rec, indent=1))
@@ -623,6 +625,70 @@ def _geometric(tracker: Tracker, passes: int = 2) -> Callable[[str], None]:
             state["last"] = pct
             tracker.update("dense", 0.45 + 0.40 * min(1.0, (state["passes"] + pct) / passes), "checking depth consistency")
     return watch
+
+
+def _densify(densify: list[str], work: Path, log: Log, tracker: Tracker, use_gpu: bool) -> None:
+    """Run DensifyPointCloud with these arguments: OpenMVS's CUDA build where the image has one and a GPU has room, else
+    (or if that fails) the CPU build."""
+    cuda, passes = _mvs_cuda("DensifyPointCloud"), GEOMETRIC_ITERS if "--geometric-iters" in densify else 2
+    watch = _geometric(tracker, passes)
+    if cuda:
+        with _gpu_turn("DensifyPointCloud", log, use_gpu):
+            gpu, why = mvs_gpu_choice(use_gpu)
+            log(f"DensifyPointCloud: using the {'GPU' if gpu else 'CPU'} ({why})")
+            if gpu:
+                try:
+                    _run([cuda, *densify, "--cuda-device", "-1"], work, log, watch)
+                    return
+                except RuntimeError as e:   # the CPU build carries on from the depth maps made so far
+                    log(f"DensifyPointCloud: GPU run failed ({e}), carrying on with the CPU")
+                    _fell_back(work, "DensifyPointCloud", f"the GPU run failed ({e}): carried on with the CPU build", log)
+    _run([_mvs("DensifyPointCloud"), *densify], work, log, watch)
+
+
+def _densify_lone(densify: list[str], dense: Path, work: Path, log: Log, tracker: Tracker, use_gpu: bool) -> None:
+    """Densify a capture of holds again with neighbours given to the photos OpenMVS paired with none (neighbours.py), if
+    there are any and they share enough points with others. If that fails, or gives fewer points, the cloud made without
+    them stays."""
+    try:
+        names = neighbours.order(work / "scene.mvs", [c["name"] for c in orientation.read_cameras(dense / "sparse")])
+        ks = neighbours.lone(work, len(names)) if names else []
+        given = neighbours.choose(dense / "sparse", names, ks) if ks else {}
+    except Exception as e:
+        log(f"neighbours: couldn't look for photos paired with none ({type(e).__name__}: {e})")
+        return
+    if not names:
+        log("neighbours: the scene doesn't have each photo once, so none is given neighbours")
+        return
+    if not ks:
+        return
+    log(f"neighbours: OpenMVS paired {len(ks)} of {len(names)} photos with none; {len(given)} of those share enough with others"
+        + (": " + "; ".join(f"{names[k]} with {', '.join(names[j] for j in js)}" for k, js in given.items()) if given else ""))
+    if not given:
+        return
+    made = [work / "scene_dense.mvs", work / "scene_dense.ply"]
+    for f in made:
+        if f.exists():
+            f.replace(f.with_name(f.name + ".alone"))
+    for f in work.glob("depth*.dmap"):
+        f.unlink()
+    path = work / neighbours.FILE
+    path.write_text("".join(f"{k} {' '.join(map(str, js))}\n" for k, js in given.items()))
+    aside = [f.with_name(f.name + ".alone") for f in made]
+    try:
+        _densify([*densify, "--view-neighbors-file", str(path)], work, log, tracker, use_gpu)
+        before, after = neighbours.ply_points(aside[1]), neighbours.ply_points(made[1])
+        why = f"there are fewer points with them ({after:,}, {before:,} without)" if before and after is not None and after < before else None
+    except RuntimeError as e:
+        why = f"densifying with them failed ({e})"
+        if not aside[0].exists():
+            raise
+    if why:
+        log(f"neighbours: {why}: keeping what was made without")
+        path.unlink()
+        for f, kept in zip(made, aside):
+            if kept.exists():
+                kept.replace(f)
 
 
 # --------------------------------------------------------------------------
@@ -1826,21 +1892,11 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
         tracker.update("dense")
         densify = ["scene.mvs", "-w", str(work), "--resolution-level", "2", *mask_args, *mvs_threads(),
                    *(["--mask-path", str(dense / "images")] if mask_args else []), *_mvs24(MVS24_DENSIFY)]
-        cuda, on_gpu = _mvs_cuda("DensifyPointCloud"), False
-        passes = GEOMETRIC_ITERS if "--geometric-iters" in densify else 2
-        if cuda:
-            with _gpu_turn("DensifyPointCloud", log, use_gpu):
-                gpu, why = mvs_gpu_choice(use_gpu)
-                log(f"DensifyPointCloud: using the {'GPU' if gpu else 'CPU'} ({why})")
-                if gpu:
-                    try:
-                        _run([cuda, *densify, "--cuda-device", "-1"], work, log, _geometric(tracker, passes))
-                        on_gpu = True
-                    except RuntimeError as e:   # the CPU build carries on from the depth maps made so far
-                        log(f"DensifyPointCloud: GPU run failed ({e}), carrying on with the CPU")
-                        _fell_back(work, "DensifyPointCloud", f"the GPU run failed ({e}): carried on with the CPU build", log)
-        if not on_gpu:
-            _run([_mvs("DensifyPointCloud"), *densify], work, log, _geometric(tracker, passes))
+        if (work / neighbours.FILE).exists():   # an interrupted run's, whose depth maps these go with
+            densify += ["--view-neighbors-file", str(work / neighbours.FILE)]
+        _densify(densify, work, log, tracker, use_gpu)
+        if (images.parent / "masks" / occlusion.HOLDS).exists() and not (work / neighbours.FILE).exists():
+            _densify_lone(densify, dense, work, log, tracker, use_gpu)
         _finish(work, "dense")
 
     if not _finished(work, "mesh"):

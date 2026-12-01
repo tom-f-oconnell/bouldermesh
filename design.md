@@ -3330,9 +3330,14 @@ missing. For a capture to add holds, the server says where in each photo the tap
 tracking, with 60 cm of wall round each (`phonedata.hold_discs()`, `masks/holds.json`), and no mask covers that. Anyone
 in front of it there is meshed too. Photos from other captures it's meshed with keep their masks.
 
-**Tried, not used** (Nov 30, 2026, on the four hold captures that made a mesh, their cameras kept): giving OpenMVS
-neighbours for the photos it paired with none (`--view-neighbors-file`), and taking points two photos agree on rather
-than three. The tapped hold as `holdlib.cut()` finds it, its people masks as above:
+**Photos paired with none** (Nov 30, 2026, tried on the four hold captures that made a mesh, their cameras kept). In a
+capture of holds (it has a `masks/holds.json`), photos OpenMVS pairs with no other are given neighbours
+(`neighbours.py`, `--view-neighbors-file`): up to five sharing 10 or more of the model's points, seen 3 to 65° apart.
+OpenMVS says what it paired only in its own log, after the fact, so the dense step is run again, from no depth maps: 2
+to 6 s more on a GPU, only where a photo has no pair. If that fails, or the cloud has fewer points, the first is kept: of the four, one gained
+51% of its points, one 16%, one 0.5%, and one lost 6%. `pipeline.json` says how
+many were given any. Taking points two photos agree on rather than three was tried and isn't used. The tapped hold as
+`holdlib.cut()` finds it, its people masks as above:
 
 | | the big hold, seen / open | another, seen / open | mesh area of the two that failed or barely passed, m² |
 |---|---|---|---|

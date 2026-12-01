@@ -1699,6 +1699,7 @@ Security, then WAF, then *Rate limiting rules* (or *Security rules*, then a rate
     backend/server.py              HTTP server, SQLite, uploads, job worker (reconstruct + harvest)
     backend/pipeline.py            COLMAP/OpenMVS driver (single-camera and internet-collection modes) + demo fallback
     backend/occlusion.py           person masks for reconstruction
+    backend/neighbours.py          neighbours for a hold capture's photos that OpenMVS pairs with none
     backend/progress.py            per-step job progress, behind the UI's progress bars
     backend/climbs/common.py       Climb/Media types, cached + rate-limited + robots-aware HTTP client
     backend/climbs/mountainproject.py, openbeta.py, kaya.py, climbinghistory.py   adapters

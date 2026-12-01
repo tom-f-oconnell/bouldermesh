@@ -646,6 +646,100 @@ finally:
     pipeline.mvs_version = saved_version
 print("depth maps' device OK")
 
+# ---- a hold capture's photos that OpenMVS pairs with none are given neighbours, and its depth maps made again
+import math  # noqa: E402
+import struct  # noqa: E402
+
+import neighbours  # noqa: E402
+
+with tempfile.TemporaryDirectory() as td:
+    assert neighbours.lone(pathlib.Path(td), 3) == []
+    (pathlib.Path(td) / "DensifyPointCloud-1.log").write_text(
+        "12:00:00 [ScnDense] Reference image   0 paired with 2 views\n12:00:00 [ScnDense] Reference image   2 paired with 0 views\n"
+        "12:00:00 [ScnDense] Reference image   1 paired with 0 views\n")
+    (pathlib.Path(td) / "DensifyPointCloud-2.log").write_text("12:00:00 [ScnDense] Reference image   1 paired with 1 views\n")
+    assert neighbours.lone(pathlib.Path(td), 4) == [2, 3], "3 isn't mentioned"
+
+
+def write_model(d, cams):
+    """cams: [(image id, name, centre, point ids)]; the points are near the origin, and nothing is turned."""
+    d.mkdir(parents=True, exist_ok=True)
+    b = struct.pack("<Q", len(cams))
+    for iid, name, c, ids in cams:
+        b += struct.pack("<I4d3di", iid, 1, 0, 0, 0, *(-x for x in c), 1) + name.encode() + b"\0" + struct.pack("<Q", len(ids) + 1)
+        b += b"".join(struct.pack("<ddq", 0, 0, i) for i in [*ids, -1])
+    (d / "images.bin").write_bytes(b)
+    b = struct.pack("<Q", 40)
+    for i in range(40):     # with tracks of differing lengths, to be stepped over
+        b += struct.pack("<Q3d3BdQ", i, 0.01 * (i % 5), 0.01 * (i // 5), 0, 9, 9, 9, 0.5, i % 3) + struct.pack("<ii", 1, 2) * (i % 3)
+    (d / "points3D.bin").write_bytes(b)
+
+
+def at(deg):
+    return 2 * math.sin(math.radians(deg)), 0, -2 * math.cos(math.radians(deg))
+
+
+def lone_run(marked, scene_has=None, fails=False, pairs=0, points=120):
+    with tempfile.TemporaryDirectory() as td:
+        tmp, logged, runs = pathlib.Path(td), [], []
+        images, work, dense = tmp / "photos", tmp / "work", tmp / "work" / "dense"
+        (tmp / "masks").mkdir()
+        images.mkdir()
+        for i in range(6):
+            (images / f"{i}.jpg").write_bytes(b"x")
+        if marked:
+            (tmp / "masks" / "holds.json").write_text("{}")
+        # ids the other way round from the scene's order, which is what counts
+        cams = [(9, "0.jpg", at(40), range(40)), (8, "1.jpg", at(0), range(40)), (7, "2.jpg", at(38.5), range(40)),
+                (6, "3.jpg", at(-44), range(40)), (5, "4.jpg", at(20), range(30)), (4, "5.jpg", at(10), range(5))]
+
+        def fake_run(cmd, cwd, log, watch=None):
+            if cmd[1] == "mapper":
+                model(work / "sparse", "0", 6)
+            if cmd[1] == "image_undistorter":
+                (dense / "images").mkdir(parents=True)
+                write_model(dense / "sparse", cams)
+            if "InterfaceCOLMAP" in cmd[0]:
+                (work / "scene.mvs").write_bytes(b"".join(f"/w/images/{n}\0".encode() for n in scene_has or [c[1] for c in cams]))
+            if "DensifyPointCloud" in cmd[0]:
+                forced = "--view-neighbors-file" in cmd
+                runs.append((work / neighbours.FILE).read_text() if forced else None)
+                assert not list(work.glob("depth*.dmap")), "the depth maps made before are out of the way"
+                if forced and fails:
+                    raise RuntimeError("DensifyPointCloud exited with -6")
+                (work / "depth0001.dmap").write_bytes(b"d")
+                (work / "scene_dense.mvs").write_text("forced" if forced else "alone")
+                (work / "scene_dense.ply").write_bytes(b"ply\nelement vertex %d\nend_header\n" % (points if forced else 100))
+                (work / f"DensifyPointCloud-{len(runs)}.log").write_text("".join(     # where it says this, not on its output
+                    f"12:00:00 [ScnDense] Reference image   {k} paired with {pairs if k in (0, 5) and not forced else 3} views\n"
+                    for k in range(6)))
+            if "ReconstructMesh" in cmd[0]:
+                runs.append((work / "scene_dense.mvs").read_text())
+                assert neighbours.ply_points(work / "scene_dense.ply") == (points if runs[-1] == "forced" else 100), "the cloud that goes with it"
+                (work / "scene_dense_mesh.ply").write_bytes(b"ply")
+        saved = pipeline._run, pipeline.COLMAP, pipeline._mvs, occlusion.available
+        pipeline._run, pipeline.COLMAP, pipeline._mvs, occlusion.available = fake_run, "colmap", (lambda name: name), (lambda: False)
+        try:
+            pipeline.reconstruct_colmap_openmvs(images, work, tmp / "out", logged.append, False)
+        finally:
+            pipeline._run, pipeline.COLMAP, pipeline._mvs, occlusion.available = saved
+        return runs, logged, json.loads((tmp / "out" / pipeline.PIPELINE_FILE).read_text())["neighbours_given"]
+
+
+# 0: 20 degrees from 4 (30 points), 40 from 1 (40 of them, worth 25): 2 is too near, 3 too far; 5 shares too few with any
+runs, llog, given = lone_run(True)
+assert runs == [None, "0 4 1\n", "forced"] and given == 1, runs
+assert any("paired 2 of 6 photos with none; 1 of those" in l and "0.jpg with 4.jpg, 1.jpg" in l for l in llog), llog
+assert lone_run(False)[0::2] == ([None, "alone"], 0), "no other mesh is touched"
+assert lone_run(True, pairs=2)[0] == [None, "alone"], "nor one whose photos are all paired"
+runs, llog, given = lone_run(True, fails=True)
+assert runs == [None, "0 4 1\n", "alone"] and given == 0 and any("keeping what was made without" in l for l in llog), (runs, given)
+assert lone_run(True, scene_has=["1.jpg", "0.jpg", "2.jpg", "3.jpg", "4.jpg", "5.jpg"])[0][1] == "0 4 2 1 3\n"
+runs, llog, given = lone_run(True, points=90)
+assert runs[-1] == "alone" and given == 0 and any("fewer points with them (90, 100 without)" in l for l in llog), (runs, llog)
+assert lone_run(True, scene_has=["0.jpg", "1.jpg"])[0] == [None, "alone"], "a scene without them all: left alone"
+print("lone photos' neighbours OK")
+
 # GPU_SIFT (on unless GPU_SIFT=0): internet photos' features as plain SIFT on the GPU; with no GPU, or if it fails, the CPU's
 pipeline.GPU_SIFT = True
 try:

@@ -6642,7 +6642,8 @@ def kept_for_add(mid: str, pdir: Path, remote: bool, log) -> Path | None:
 
 def mark_holds(pid: str, log) -> None:
     """Say, beside a project's people masks, where in its photos the holds being captured are (phonedata.hold_discs()), so
-    that none is masked as a person. Written only when that changes: masks made before it are made again."""
+    that none is masked as a person. Written only when that changes: masks made before it are made again. Written even if
+    it has none, as it also says that this is a capture of holds (pipeline._densify_lone())."""
     import phonedata
     pdir = PROJECTS / pid
     rec = _read_json(pdir / CAPTURE_FILE)
@@ -6651,13 +6652,14 @@ def mark_holds(pid: str, log) -> None:
     names = sorted(f.name for f in (pdir / "photos").iterdir() if f.suffix.lower() in (".jpg", ".jpeg", ".png"))
     discs = phonedata.hold_discs(rec, phonedata.blobs(pdir / "photos", names))
     to = pdir / "masks" / pipeline.occlusion.HOLDS
-    if not discs or _read_json(to) == discs:
+    if _read_json(to) == discs:
         return
     to.parent.mkdir(exist_ok=True)
     tmp = to.with_suffix(".tmp")
     tmp.write_text(json.dumps(discs))
     tmp.replace(to)
-    log(f"occlusion: nothing near the {plural(len(rec.get('marked') or []), 'hold')} being captured is taken for a person, in {plural(len(discs), 'photo')}")
+    if discs:
+        log(f"occlusion: nothing near the {plural(len(rec.get('marked') or []), 'hold')} being captured is taken for a person, in {plural(len(discs), 'photo')}")
 
 
 def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = None, resume: bool = False,

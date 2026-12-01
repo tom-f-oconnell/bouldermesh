@@ -296,8 +296,17 @@ try:
     said = []
     server.mark_holds("aaaa00000009", said.append)
     server.mark_holds("aaaa00000009", said.append)
+    phonedata.blobs = lambda photos, names: {}
+    (server.PROJECTS / "aaaa00000010" / "photos").mkdir(parents=True)
+    (server.PROJECTS / "aaaa00000010" / server.CAPTURE_FILE).write_text(json.dumps(cap9))
+    server.mark_holds("aaaa00000010", said.append)
+    (server.PROJECTS / "aaaa00000011" / "photos").mkdir(parents=True)
+    (server.PROJECTS / "aaaa00000011" / server.CAPTURE_FILE).write_text(json.dumps({**cap9, "mode": "orbit"}))
+    server.mark_holds("aaaa00000011", said.append)
 finally:
     phonedata.blobs = was_blobs
+assert json.loads((server.PROJECTS / "aaaa00000010" / "masks" / "holds.json").read_text()) == {}, "said even where none is found"
+assert not (server.PROJECTS / "aaaa00000011" / "masks").exists(), "only of a capture of holds"
 assert json.loads((p9 / "masks" / "holds.json").read_text()) == {"a.jpg": [[640.0, 960.0, 350.0]]} and len(said) == 1, said
 
 print("ok")
