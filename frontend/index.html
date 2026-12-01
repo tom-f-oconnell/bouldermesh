@@ -5129,13 +5129,15 @@ function progressHtml(p){
 // a project's photo as the admin page allows: shown, a link to where it came from, or nothing
 function photoThumb(id, name, access){
   const show = access?.show || 'show';
-  if (show === 'show') return `<a href="/photos/${id}/${esc(name)}" target="_blank" rel="noopener"><img src="/photos/${id}/${esc(name)}" title="${esc(name)}: opens full size" loading="lazy"></a>`;
+  const by = access?.link ? '?' + esc(access.link) : '';
+  if (show === 'show') return `<a href="/photos/${id}/${esc(name)}${by}" target="_blank" rel="noopener"><img src="/photos/${id}/${esc(name)}?thumb=1${access?.link ? '&amp;' + esc(access.link) : ''}" title="${esc(name)}: opens full size" loading="lazy"></a>`;
   return show === 'link' && access.page ? `<a class="chip" href="${esc(access.page)}" target="_blank" rel="noopener" title="${esc(name)}: not shown here, as it isn't clearly free to copy">${esc(name.split('_')[0])} ↗</a>` : '';
 }
 // a photo the filter left out: large enough to judge, opening full size, with a button to put it back
 function filteredTile(id, x, access){
+  const by = access?.link ? '?' + esc(access.link) : '';
   const show = access?.show || 'show', title = `${esc(x.why)}: opens full size`;
-  const pic = show === 'show' ? `<a href="/photos/${id}/rejected/${esc(x.file)}" target="_blank" rel="noopener"><img src="/photos/${id}/rejected/${esc(x.file)}" title="${title}" loading="lazy"></a>`
+  const pic = show === 'show' ? `<a href="/photos/${id}/rejected/${esc(x.file)}${by}" target="_blank" rel="noopener"><img src="/photos/${id}/rejected/${esc(x.file)}${by}" title="${title}" loading="lazy"></a>`
     : show === 'link' && access.page ? `<a class="hidden" href="${esc(access.page)}" target="_blank" rel="noopener" title="Not shown here, as it isn't clearly free to copy">${esc(x.file.split('_')[1] || x.file)} ↗</a>`
     : `<span class="hidden" title="Not shown here, as it isn't clearly free to copy">not shown</span>`;
   return `<div class="tile" data-file="${esc(x.file)}">${pic}<button class="sm sec back">Put back</button></div>`;
@@ -5173,7 +5175,7 @@ async function loadDetail(id, card, sig = null){
       ${[...new Set(p.filtered.map(x => x.why))].map(why => {
         const group = p.filtered.filter(x => x.why === why);
         return `<div class="why"><span>${esc(why[0].toUpperCase() + why.slice(1))} (${group.length})</span>${group.length > 1 ? '<button class="sm sec all">Put all back</button>' : ''}</div>
-          <div class="tiles">${group.map(x => filteredTile(id, x, p.access?.[x.file.split('_').slice(1).join('_')])).join('')}</div>`;
+          <div class="tiles">${group.map(x => filteredTile(id, x, { ...p.access?.[x.file.split('_').slice(1).join('_')], link: p.photo_link })).join('')}</div>`;
       }).join('')}</details>` : '';
     fl.querySelectorAll('.tile .back').forEach(b => b.onclick = ev => { ev.stopPropagation(); putBack(id, card, [b.closest('.tile')]); });
     fl.querySelectorAll('.why .all').forEach(b => b.onclick = ev => { ev.stopPropagation(); putBack(id, card, [...b.parentNode.nextElementSibling.querySelectorAll('.tile:not(.back)')], b); });
@@ -5186,7 +5188,7 @@ async function loadDetail(id, card, sig = null){
   if (th.dataset.names !== photoNames || !p.photos.length) {
     th.dataset.names = photoNames;
     kept.querySelector('.head').innerHTML = p.photos.length ? `<b>Kept for the mesh (${p.photos.length})</b>${p.photos.length > 30 ? ': the first 30' : ''}` : '';
-    th.innerHTML = p.photos.slice(0, 30).map(x => photoThumb(id, x, p.access?.[x])).join('') + (p.photos.length>30 ? `<span class="status">+${p.photos.length-30}</span>` : '');
+    th.innerHTML = p.photos.slice(0, 30).map(x => photoThumb(id, x, { ...p.access?.[x], link: p.photo_link })).join('') + (p.photos.length>30 ? `<span class="status">+${p.photos.length-30}</span>` : '');
     if (!p.photos.length) th.innerHTML = `<span class="status">${p.kind==='harvest'||p.kind==='boulder'?'No photos harvested yet.':'No photos yet — add 20–80 overlapping shots around the object, or a video walking around it.'}</span>`;
   }
   const kn = card.querySelector('.known'), known = JSON.stringify(p.known_object);
@@ -5542,10 +5544,10 @@ async function showPhotos(of, title){
   body.innerHTML = '<div class="status">Loading…</div>';
   pop.classList.add('open');
   try {
-    const { groups } = await api(`/api/projects/${of.project}/photo-groups${of.climb ? `?climb=${encodeURIComponent(of.climb)}` : ''}`);
+    const { groups, photo_link: link } = await api(`/api/projects/${of.project}/photo-groups${of.climb ? `?climb=${encodeURIComponent(of.climb)}` : ''}`);
     const tile = x => x.show === 'show'
-      ? `<a href="/photos/${of.project}/${esc(x.file)}" target="_blank" rel="noopener" title="${esc(x.file)}: opens full size"><img src="/photos/${of.project}/${esc(x.file)}?thumb" loading="lazy" alt=""></a>`
-      : x.small ? `<a href="${esc(x.page || '#')}" target="_blank" rel="noopener" title="A small copy only, as it isn't clearly free to copy${x.page ? ': opens where it came from' : ''}"><img src="/photos/${of.project}/${esc(x.file)}?thumb" loading="lazy" alt="" class="small"></a>`
+      ? `<a href="/photos/${of.project}/${esc(x.file)}${link ? '?' + esc(link) : ''}" target="_blank" rel="noopener" title="${esc(x.file)}: opens full size"><img src="/photos/${of.project}/${esc(x.file)}?thumb=1${link ? '&amp;' + esc(link) : ''}" loading="lazy" alt=""></a>`
+      : x.small ? `<a href="${esc(x.page || '#')}" target="_blank" rel="noopener" title="A small copy only, as it isn't clearly free to copy${x.page ? ': opens where it came from' : ''}"><img src="/photos/${of.project}/${esc(x.file)}?thumb=1${link ? '&amp;' + esc(link) : ''}" loading="lazy" alt="" class="small"></a>`
       : x.show === 'link' && x.page ? `<a href="${esc(x.page)}" target="_blank" rel="noopener" title="Not shown here, as it isn't clearly free to copy: opens where it came from">where it came from ↗</a>`
       : '<span title="Not shown here, as it isn\'t clearly free to copy">not shown</span>';
     const n = groups.reduce((t, g) => t + g.photos.length, 0);
@@ -6915,7 +6917,7 @@ function renderBetaDebug(){
       <span style="color:var(--bad)">no climber</span>. Then its goes at the climb${Array.isArray(d.attempts) ? '' : ' (none told for it)'}:
       <span style="color:var(--time)">a send</span>, <span style="color:var(--acc)">a go whose holds show</span>, and in grey one left out for the send.
       Below, each limb's holds, by role, faint where set aside.${d.approximate_lens ? ' Its placed frames\' lenses were approximate.' : ''}${d.placed_frames != null ? ` ${plural(d.placed_frames, 'frame')} of it placed on the mesh.` : ''}</div>
-    ${d.image ? `<img class="still" src="/meshes/${dbg.mid}/${d.image}?v=${betaState?.found?.finished || ''}" alt="" title="The climber's hands (white) and feet (yellow), and the holds they stayed on, drawn on this video's frame placed in the mesh">` : ''}`;
+    ${d.image ? `<img class="still" src="/meshes/${dbg.mid}/${d.image}?v=${betaState?.found?.finished || ''}${d.photo_link ? '&amp;' + esc(d.photo_link) : ''}" alt="" title="The climber's hands (white) and feet (yellow), and the holds they stayed on, drawn on this video's frame placed in the mesh">` : ''}`;
   const still = el.querySelector('.still');
   if (still) still.onerror = () => still.remove();     // not shown where the video isn't free to copy
   el.querySelector('.close').onclick = closeBetaDebug;

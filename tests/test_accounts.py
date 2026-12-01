@@ -463,7 +463,8 @@ with tempfile.TemporaryDirectory() as tmp:
         req(B, "POST", f"/api/submissions/{ana_next}/approve", {}, AUTH)
         assert "meshed next, as its account is set to be" in (tmp / "data" / "projects" / ana_next / "job.log").read_text()
         # its page of photos, for the owner's phone from the notification
-        st, _, page = req(B, "GET", f"/added/{ana_next}")
+        assert req(B, "GET", f"/added/{ana_next}")[0] == 404, "of no climbing area: by its signed link, or whoever may see it"
+        st, _, page = req(B, "GET", f"/added/{ana_next}", headers=AUTH)
         page = page.decode()
         assert st == 200 and page.count(f'src="/photos/{ana_next}/') == 3 and "Added by Ana" in page, page
         assert req(B, "GET", "/added/0123456789ab")[0] == 404

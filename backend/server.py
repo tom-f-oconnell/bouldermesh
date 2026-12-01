@@ -60,6 +60,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import admin as admin_mod  # noqa: E402
 import devshow  # noqa: E402
 import areamatch  # noqa: E402
+import photostrip  # noqa: E402
 import accounts as accounts_mod  # noqa: E402
 import beta as beta_mod  # noqa: E402
 import betalines  # noqa: E402
@@ -12365,6 +12366,58 @@ def _video_sig(mid: str, tag: str, until: int) -> str:
     return hmac.new(VIDEO_LINK_KEY, f"{mid}/{tag}/{until}".encode(), hashlib.sha256).hexdigest()[:32]
 
 
+PHOTO_LINK_HOURS = 12       # the page's links to photos kept from visitors
+ADDED_LINK_HOURS = 14 * 24  # the owner's notification's, of what was added
+_photo_key: list[bytes] = []
+_photo_key_lock = threading.Lock()
+
+
+def photo_key() -> bytes:
+    """What photos' links are signed with: kept in the data folder, so that they outlast a restart."""
+    with _photo_key_lock:
+        if not _photo_key:
+            f = DATA / "photo-links.key"
+            if not f.is_file() or f.stat().st_size < 32:
+                tmp = f.with_suffix(".part")
+                tmp.unlink(missing_ok=True)
+                with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
+                    out.write(secrets.token_bytes(32))
+                tmp.replace(f)
+            _photo_key.append(f.read_bytes())
+        return _photo_key[0]
+
+
+def photo_link(ref: str, hours: float = PHOTO_LINK_HOURS) -> str:
+    """What's added to the address of a photo kept from visitors (a project's, or a frame drawn on in a mesh's folder), as
+    an <img> can't send who asks: until when it's good, and that signed, for that project or mesh alone."""
+    until = int(time.time() + hours * 3600)
+    return f"e={until}&s={_photo_sig(ref, until)}"
+
+
+def _photo_sig(ref: str, until: int) -> str:
+    return hmac.new(photo_key(), f"photos/{ref}/{until}".encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def photo_link_ok(ref: str, qs: dict) -> bool:
+    try:
+        until = int((qs.get("e") or [""])[0])
+    except ValueError:
+        return False
+    return until > time.time() and hmac.compare_digest((qs.get("s") or [""])[0].encode(), _photo_sig(ref, until).encode())
+
+
+def photos_kept(pid: str) -> tuple[str | None, str] | None:
+    """Who a project's photos are kept to (withheld_projects()'s), or None: worked out only for uploads, as a page of
+    photos asks for each."""
+    row = q("SELECT kind, user_id FROM projects WHERE id=?", pid, one=True)
+    return withheld_projects().get(pid) if row and (row["kind"] == "user" or row["user_id"]) else None
+
+
+# what of a mesh's folder anyone with its id may fetch though it's kept from visitors: the mesh itself. The rest lists its
+# photos, or says where they were taken from, or holds what was found in them
+OPEN_MESH_FILES = {".glb", ".gltf", ".ply", ".obj", ".stl", ".mtl", ".png", ".jpg", ".jpeg", ".webp", ".splat"}
+
+
 def video_link(mid: str, tag: str) -> str:
     """A link to a beta video of a mesh's, signed, for VIDEO_LINK_HOURS."""
     until = int(time.time() + VIDEO_LINK_HOURS * 3600)
@@ -12723,14 +12776,14 @@ def photo_thumb(pid: str, folder: str, name: str, px: int = THUMB_PX) -> Path | 
         return None
     dst = PHOTO_THUMBS / pid / f"{folder}_{name}{'' if px == THUMB_PX else f'.{px}'}.jpg"
     if not dst.exists() or dst.stat().st_mtime < src.stat().st_mtime:
-        from PIL import Image
+        from PIL import Image, ImageOps
         dst.parent.mkdir(parents=True, exist_ok=True)
         with Image.open(src) as im:
             im.draft("RGB", (px * 2, px * 2))   # JPEG: decode at a fraction of full size
-            im = im.convert("RGB")
+            im = ImageOps.exif_transpose(im).convert("RGB")     # the small copy doesn't say which way up it is
             im.thumbnail((px, px))
             tmp = dst.with_suffix(".part")
-            im.save(tmp, "JPEG", quality=80)
+            im.save(tmp, "JPEG", quality=80, comment=b"")
             tmp.replace(dst)
     return dst
 
@@ -14333,7 +14386,9 @@ def added_links(proj: dict) -> dict:
     if not SITE_URL or not names:
         return {}
     base = SITE_URL.rstrip("/")
-    return {"click": f"{base}/added/{proj['id']}", "attach": f"{base}/photos/{proj['id']}/{names[len(names) // 2]}?thumb"}
+    sign = f"{photo_link(proj['id'], ADDED_LINK_HOURS)}" if photos_kept(proj["id"]) else ""
+    return {"click": f"{base}/added/{proj['id']}" + (f"?{sign}" if sign else ""),
+            "attach": f"{base}/photos/{proj['id']}/{names[len(names) // 2]}?thumb=1" + (f"&{sign}" if sign else "")}
 
 
 def added_photos(pid: str) -> list[str]:
@@ -14346,15 +14401,16 @@ ADDED_PAGE_MOST = 200       # photos shown on what an account added's page
 
 def added_page(pid: str) -> bytes | None:
     """A plain page of what an account added: who, under what name, how it stands, and its photos, small, each opening
-    full size. For the owner's phone, from the notification asking to approve it, where there's no editing token: so it's
-    open to whoever has the (random) id, as its photos are. None if there's no such thing added."""
+    full size. For the owner's phone, from the notification asking to approve it, where there's no editing token: so what's
+    kept from visitors is opened by the notification's signed link, and the rest by its (random) id. None if there's no such thing added."""
     proj = q("SELECT * FROM projects WHERE id=?", pid, one=True)
     if not proj or not proj.get("user_id"):
         return None
     row, names = submission_row(proj), added_photos(pid)
     e = html.escape
     state = {1: "approved", -1: "declined"}.get(proj.get("approved"), "waiting to be approved")
-    pics = "".join(f'<a href="/photos/{pid}/{e(n)}"><img src="/photos/{pid}/{e(n)}?thumb" loading="lazy" alt="{e(n)}"></a>' for n in names[:ADDED_PAGE_MOST])
+    sign = photo_link(pid) if photos_kept(pid) else ""
+    pics = "".join(f'<a href="/photos/{pid}/{e(n)}{"?" + e(sign) if sign else ""}"><img src="/photos/{pid}/{e(n)}?thumb=1{"&amp;" + e(sign) if sign else ""}" loading="lazy" alt="{e(n)}"></a>' for n in names[:ADDED_PAGE_MOST])
     more = f"<p>and {len(names) - ADDED_PAGE_MOST} more</p>" if len(names) > ADDED_PAGE_MOST else ""
     return f"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex"><title>{e(proj['name'])}</title>
@@ -16869,7 +16925,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-File-Size", str(len(data)))
         self.send_header("Cache-Control", cache or f"public, max-age={FILE_CACHE}")
         self.end_headers()
-        self.wfile.write(data)
+        if not self.head_only:
+            self.wfile.write(data)
 
     def send_rows(self, obj: dict, rows: list[bytes] | None) -> None:
         """obj as JSON, with rows (list_rows()'s, already JSON) as its "rows": a list, or null."""
@@ -17660,6 +17717,7 @@ class Handler(BaseHTTPRequestHandler):
                 proj["harvest"] = json.loads(proj["harvest"]) if proj.get("harvest") else None
                 proj["known_object"] = known_object(m[1])
                 proj["area"] = area_view(proj.get("area"))
+                proj["photo_link"] = photo_link(m[1]) if photos_kept(m[1]) else None
                 rejected = PROJECTS / m[1] / "rejected"
                 try:
                     clipped = "boulder" in json.loads((PROJECTS / m[1] / "relevance.json").read_text()).get("methods", [])
@@ -17687,26 +17745,40 @@ class Handler(BaseHTTPRequestHandler):
             if m:
                 if not (PROJECTS / m[1]).is_dir():
                     return self.send_json({"error": "not found"}, 404)
-                return self.send_json({"groups": photo_groups(m[1], (qs.get("climb") or [None])[0])})
+                return self.send_json({"groups": photo_groups(m[1], (qs.get("climb") or [None])[0]),
+                                       "photo_link": photo_link(m[1]) if photos_kept(m[1]) else None})
             m = re.fullmatch(r"/added/([0-9a-f]+)", p)
             if m:   # what an account added, for the owner's phone (added_page())
-                page = added_page(m[1])
+                kept = photos_kept(m[1])
+                page = added_page(m[1]) if not kept or may_see(kept, self.who()) or photo_link_ok(m[1], qs) else None
                 return self.send_body(page, "text/html; charset=utf-8", 200, {"Cache-Control": "no-store"}) if page \
                     else self.send_json({"error": "not found"}, 404)
             m = re.fullmatch(r"/photos/([0-9a-f]+)/(rejected/)?([A-Za-z0-9._-]+)", p)
             if m:   # rejected photos are named <reason>_<name>; ?thumb: a small copy (photo_thumb())
+                kept = photos_kept(m[1])        # an upload kept from visitors: by a signed link, or asked for by who may see it
+                if kept and not photo_link_ok(m[1], qs) and not may_see(kept, self.who()):
+                    return self.send_json({"error": "not found"}, 404)
+                private = "private, no-store" if kept else None
+                thumb = "thumb" in parse_qs(u.query, keep_blank_values=True)
                 name = m[3].split("_", 1)[1] if m[2] and "_" in m[3] else m[3]
                 shown = policy.source_access(settings().get("site.sources"), photo_entry(m[1], name)) == "show"
-                if not shown and not ("thumb" in qs and settings().get("site.small_thumbs")):
+                if not shown and not (thumb and settings().get("site.small_thumbs")):
                     return self.send_json({"error": "not shown: it isn't clearly free to copy"}, 403)
                 folder = "rejected" if m[2] else "photos"
-                if "thumb" in qs:   # one not clearly free to copy: only a SMALL_PX copy
+                if thumb:   # one not clearly free to copy: only a SMALL_PX copy
                     try:
                         small = photo_thumb(m[1], folder, m[3], THUMB_PX if shown else SMALL_PX)
                     except (OSError, ValueError) as e:
                         return self.send_json({"error": f"no small copy: {e}"}, 500)
-                    return self.send_file(small, cache="public, max-age=86400") if small else self.send_json({"error": "not found"}, 404)
-                return self.send_file(PROJECTS / m[1] / folder / m[3])
+                    return self.send_file(small, cache=private or "public, max-age=86400") if small else self.send_json({"error": "not found"}, 404)
+                f = PROJECTS / m[1] / folder / m[3]
+                if f.suffix.lower() not in PHOTO_EXT | {".webp"} or not f.is_file():
+                    return self.send_json({"error": "not found"}, 404)
+                try:        # never as it's kept: it says where it was taken
+                    data = photostrip.strip(f.read_bytes())
+                except ValueError as e:
+                    return self.send_json({"error": f"not shown: {e}"}, 415)
+                return self.send_bytes(data, SERVED_TYPES.get(f.suffix.lower(), "application/octet-stream"), private)
             # ---- meshes
             if p == "/api/meshes/mark":     # cheap to ask often: changes when /api/meshes would (a mesh made, gone, replaced)
                 return self.send_json({"mark": meshes_mark()})
@@ -17760,6 +17832,7 @@ class Handler(BaseHTTPRequestHandler):
                 vid = youtube_mod.video_id(found.get("url") or "")
                 away = _away(video_ids=[vid]) if vid and not beta_video_file(m[1], m[2]) else []
                 wanted = away and q("SELECT wanted FROM offloads WHERE path=?", away[0]["path"], one=True)
+                found["photo_link"] = photo_link(m[1]) if m[1] in withheld_meshes() else None
                 found.update(video=video_link(m[1], m[2]) if beta_video_file(m[1], m[2]) else None,
                              away={"bytes": sum(r["bytes"] or 0 for r in away), "asked": bool(wanted and wanted["wanted"])} if away else None)
                 return self.send_json(found)
@@ -17830,6 +17903,9 @@ class Handler(BaseHTTPRequestHandler):
                       (SELECT GROUP_CONCAT(cv.climb_id || ':' || cv.found_by || ':' || COALESCE(cv.frames,'')) FROM climb_videos cv
                        WHERE cv.url=v.url) AS climbs
                     FROM videos v LEFT JOIN channels c ON c.channel_url=v.channel_url ORDER BY v.url"""))
+            m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/(?:inputs|sources|heading|terrain)", p)
+            if m and not may_see(withheld_meshes().get(m[1]), self.who()):      # they name its photos, or say where it is
+                return self.send_json({"error": "not found"}, 404)
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/inputs", p)
             if m:   # what it was made from (meshinputs.py): ?files=1 with each photo's size and SHA-1
                 record = inputs_of(m[1]) if (MESHES / m[1]).is_dir() else None
@@ -17908,11 +17984,18 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/meshes/([0-9a-f]+)/([A-Za-z0-9._-]+)", p)
             if m:
                 mid, name = m[1], m[2]
+                private = None
+                closed = Path(name).suffix.lower() not in OPEN_MESH_FILES and name != meshclean.FACES_FILE
+                if closed or name.startswith("beta_"):
+                    kept = withheld_meshes().get(mid)
+                    if kept and not may_see(kept, self.who()) and (closed or not photo_link_ok(mid, qs)):
+                        return self.send_json({"error": "not found"}, 404)
+                    private = "private, no-store" if kept else None
                 if name.startswith("beta_"):     # a video's frame, drawn on: shown as the video's licence allows
                     v = next((v for v in (beta_mod.load(MESHES / mid) or {}).get("videos", []) if v.get("image") == name), None)
                     if not v or policy.source_access(settings().get("site.sources"), video_entry(v["url"])) != "show":
                         return self.send_json({"error": "not shown: it isn't clearly free to copy"}, 403)
-                    return self.send_file(MESHES / mid / name)
+                    return self.send_file(MESHES / mid / name, cache=private)
                 mode = texture_mode(mid)
                 scene = name in (splat_mod.FILE, splat_mod.SMALL_FILE, splat_mod.PANO_FILE)
                 if scene and mode != "full" and not scene_free(mid):     # what's around the rock, learnt from all its photos
@@ -17964,7 +18047,7 @@ class Handler(BaseHTTPRequestHandler):
                     if data is None:
                         return self.send_json({"error": "this mesh isn't packed yet"}, 404)
                     return self.send_bytes(data, cache=cache)
-                return self.send_file(f, download="download" in qs, cache=None if "download" in qs else cache)
+                return self.send_file(f, download="download" in qs, cache=private if private else None if "download" in qs else cache)
             if p == "/api/campaigns":   # kept, as the Areas tab asks every 5 s while areas run (kept_campaigns())
                 return self.send_bytes(kept_campaigns(list_who(self.is_editor(), self.who())), "application/json", "no-cache")
             # ---- climbs

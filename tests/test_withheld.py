@@ -139,6 +139,89 @@ def check() -> None:
 assert gyms.set_seen(server.GYMS, home["id"], "owner") and gyms.set_seen(server.GYMS, home["id"], "x") is None
 check()
 
+# ---- photos: an upload's kept from visitors by a signed link or who may see it, and never with where they were taken --------
+import io  # noqa: E402
+import re  # noqa: E402
+import time  # noqa: E402
+from PIL import Image  # noqa: E402
+
+
+def raw(path: str, headers: dict = NOBODY, method: str = "GET"):
+    try:
+        with urllib.request.urlopen(urllib.request.Request(B + path, headers=headers, method=method)) as resp:
+            return resp.status, resp.headers, resp.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers, e.read()
+
+
+exif = Image.Exif()
+exif[0x0112] = 6
+exif.get_ifd(0x8825).update({1: "N", 2: (34.0, 9.0, 36.0)})
+exif.get_ifd(0x8769)[0x9286] = b"ASCII\0\0\0SECRET"
+buf = io.BytesIO()
+Image.new("RGB", (900, 600), (90, 60, 30)).save(buf, "JPEG", exif=exif.tobytes(), comment=b"SECRET")
+FILES = ("inputs.json", "photo_sources.json", "cameras.json", "poses.json", "reconstruction.tar.gz", "features.db.gz", "locate.bin")
+for pid, mid in NAMES:
+    (server.PROJECTS / pid / "rejected").mkdir()
+    for f in ("photos/cap_1.jpg", "rejected/card_cap_2.jpg"):
+        (server.PROJECTS / pid / f).write_bytes(buf.getvalue())
+    for f in (*FILES, server.meshclean.FACES_FILE):
+        (server.MESHES / mid / f).write_bytes(b"{}")
+    (server.MESHES / mid / "cameras.json").write_text("[]")
+    (server.PROJECTS / pid / "photos" / "notes.txt").write_text("SECRET")
+links = {}
+for who, (headers, may) in MAY.items():
+    for (pid, mid), name in NAMES.items():
+        for path in (f"/photos/{pid}/cap_1.jpg", f"/photos/{pid}/rejected/card_cap_2.jpg"):
+            st, h, body = raw(path, headers)
+            assert (st == 200) == (name in may), (who, name, path, st)
+            assert b"SECRET" not in body and (st != 200 or not Image.open(io.BytesIO(body)).getexif().get_ifd(0x8825)), (who, name)
+            assert st != 200 or ("no-store" in h["Cache-Control"]) == (name not in SHOWN), (who, name, h["Cache-Control"])
+        st, h, body = raw(f"/photos/{pid}/cap_1.jpg?thumb", headers)
+        assert (st == 200) == (name in may) and b"SECRET" not in body, (who, name, "thumb")
+        assert st != 200 or ("no-store" in h["Cache-Control"]) == (name not in SHOWN), (who, name, "thumb")
+        assert st != 200 or Image.open(io.BytesIO(body)).size == (213, 320), (who, name, "small, and the right way up")
+        for f in FILES:
+            st, h, _ = raw(f"/meshes/{mid}/{f}", headers)
+            assert (st == 200) == (name in may), (who, name, f, st)
+            assert st != 200 or ("no-store" in h["Cache-Control"]) == (name not in SHOWN), (who, name, f, h["Cache-Control"])
+        assert raw(f"/meshes/{mid}/mesh.glb", headers)[0] == raw(f"/meshes/{mid}/{server.meshclean.FACES_FILE}", headers)[0] == 200, "the mesh itself stays open"
+        for what in ("inputs", "sources", "heading", "terrain"):
+            assert name in may or raw(f"/api/meshes/{mid}/{what}", headers)[0] == 404, (who, name, what)
+        if name in may:
+            links[name] = req(f"/api/projects/{pid}", headers)[1]["photo_link"]
+            assert bool(links[name]) == (name not in SHOWN) == bool(req(f"/api/projects/{pid}/photo-groups", headers)[1]["photo_link"]), (who, name)
+        if name != "courtyard" and name != "sink":
+            assert (raw(f"/added/{pid}", headers)[0] == 200) == (name in may), (who, name, "added")
+pid = desk[0]
+assert raw(f"/photos/{pid}/cap_1.jpg?{links['desk']}")[0] == 200 == raw(f"/photos/{pid}/rejected/card_cap_2.jpg?thumb=1&{links['desk']}")[0]
+assert raw(f"/photos/{sink[0]}/cap_1.jpg?{links['desk']}")[0] == 404, "a link is for one upload"
+assert raw(f"/photos/{pid}/cap_1.jpg?{server.photo_link(pid, -1)}")[0] == 404 and raw(f"/photos/{pid}/cap_1.jpg?{links['desk'][:-1]}x")[0] == 404
+later = re.sub(r"e=\d+", f"e={int(time.time()) + 10**7}", links["desk"])
+assert raw(f"/photos/{pid}/cap_1.jpg?{later}")[0] == 404 and raw(f"/photos/{pid}/cap_1.jpg?e=x&s=%C3%A9")[0] == 404
+assert raw(f"/meshes/{desk[1]}/cameras.json?{server.photo_link(desk[1])}")[0] == 404, "photos' links open nothing else"
+assert raw(f"/photos/{rock[0]}/notes.txt", OWNER)[0] == 404
+st, h, body = raw(f"/photos/{rock[0]}/cap_1.jpg", method="HEAD")
+assert st == 200 and body == b"" and int(h["Content-Length"]) > 100
+(server.PROJECTS / rock[0] / "photos" / "bad.jpg").write_bytes(b"SECRET")
+assert raw(f"/photos/{rock[0]}/bad.jpg")[0] == 415, "one that can't be read isn't sent as it is"
+assert (server.PROJECTS / rock[0] / "photos" / "cap_1.jpg").read_bytes() == buf.getvalue(), "what's kept isn't changed"
+page = raw(f"/added/{pid}?{server.photo_link(pid, 1)}")[2].decode()
+srcs = [x.replace("&amp;", "&") for x in re.findall(r'(?:src|href)="(/photos/[^"]+)"', page)]
+assert len(srcs) == 2 and all(raw(x)[0] == 200 for x in srcs), srcs
+server.SITE_URL = "https://example.org"
+got = server.added_links(server.q("SELECT * FROM projects WHERE id=?", pid, one=True))
+assert all(raw(x.removeprefix("https://example.org"))[0] == 200 for x in got.values()) and "thumb=1&e=" in got["attach"], got
+key = (tmp / "photo-links.key")
+assert key.stat().st_mode & 0o777 == 0o600
+server._photo_key.clear()       # as a restart
+assert raw(f"/photos/{pid}/cap_1.jpg?{links['desk']}")[0] == 200
+# what isn't free to copy: a small copy only, with ?thumb as with ?thumb=1
+(server.PROJECTS / rock[0] / "photos" / "ddg_1.jpg").write_bytes(buf.getvalue())
+server.settings().update({"site.sources": "link", "site.small_thumbs": True})
+assert raw(f"/photos/{rock[0]}/ddg_1.jpg")[0] == 403
+assert max(Image.open(io.BytesIO(raw(f"/photos/{rock[0]}/ddg_1.jpg?thumb")[2])).size) == server.SMALL_PX
+
 # the owner says who sees a gym: not an editor, nor for one kept from them anything else
 seen = f"/api/gyms/{wall['id']}/seen"
 assert req(seen, EDITOR, {"seen": "all"})[0] == 403 and req(seen, OTHER, {"seen": "all"})[0] == 401 and req(seen, OWNER, {"seen": "x"})[0] == 400

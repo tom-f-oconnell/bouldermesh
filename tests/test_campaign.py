@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import sys
 import tempfile
 import threading
@@ -4704,8 +4705,9 @@ try:
     assert server.added_links(server.q("SELECT * FROM projects WHERE id='ad0000000001'", one=True)) == {}, "no SITE_URL"
     real_site, server.SITE_URL = server.SITE_URL, "https://example.org/"
     try:
-        assert server.added_links(server.q("SELECT * FROM projects WHERE id='ad0000000001'", one=True)) == {
-            "click": "https://example.org/added/ad0000000001", "attach": "https://example.org/photos/ad0000000001/a.jpg?thumb"}
+        got = server.added_links(server.q("SELECT * FROM projects WHERE id='ad0000000001'", one=True))
+        assert re.fullmatch(r"https://example\.org/added/ad0000000001\?e=\d+&s=[0-9a-f]{32}", got["click"]), got      # signed: it isn't approved
+        assert re.fullmatch(r"https://example\.org/photos/ad0000000001/a\.jpg\?thumb=1&e=\d+&s=[0-9a-f]{32}", got["attach"]), got
         assert "Tap to see them all" in server.added_note(server.q("SELECT * FROM projects WHERE id='ad0000000001'", one=True))[1]
         assert server.added_links(server.q("SELECT * FROM projects WHERE id='ad0000000002'", one=True)) == {}, "no photos"
     finally:
