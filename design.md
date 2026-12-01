@@ -3109,15 +3109,38 @@ taken out that a hold's model doesn't need. What the server makes of it is under
 - *No turn on the spot.* The turn finds which way is down to a fraction of a degree, for how steep a mesh's walls
   are. A hold is bolted on at any turn, and its model is measured from the wall it's on, so down says nothing of it.
   No compass, panorama or scenery either. The photos' fixes are still kept: they say which gym.
-- *Every colour.* With the hold-finding model (B), each patch it finds is a hold, whatever its colour; a hold's own
-  colour is the mean of its patches'. Without it, only holds of the colours tapped are found: the colour finder alone
-  can't tell a hold from a painted panel.
-- *Every side, with no mesh.* A spot of a capture with no mesh used to want any four directions 15° apart. A hold for
+- *Only the holds tapped.* As first built, every patch the hold-finding model (B) found in the photos was a hold. On
+  the first real capture that made 142 "holds" from 10 photos of one: from 40 cm, a chalked hold's lit and shaded
+  parts are each a patch. So only tapped holds count, and *Find others* turns the finding on (`Gym.others`); with it
+  off, no photo's patches are even made guesses of (`refresh()`'s `finding`).
+- *Where a tapped hold is.* A tap meets the world where the phone guesses, which from 4.3 m was half a metre behind
+  the hold. The tap is kept as a ray, and the hold is put where the ray first meets the points the phone tracks (four
+  within 12 cm of each other along it: `alongRay()`), at each photo and each second between (`Gym.seen()`). On that
+  capture's points this is 5 cm from the hold's middle in its mesh. The patches of the photos don't move it, as a
+  climb's hold is moved by them.
+- *No rock to walk round.* The orbit has no rings or sectors (`Orbit.spotsOnly`): progress is the holds' sides, and
+  with no hold in the picture the hint points at the nearest one left. A hold is looked at while any of it is in the
+  picture, not only its middle, which close to a big hold is often outside it.
+- *Each side, with no mesh.* A spot of a capture with no mesh used to want any four directions 15° apart. A hold for
   the library wants what a set's hold wants with a mesh (`Coverage`'s sides): straight on within 20°, and its left,
-  right, above and below 40° round, each close enough (half a millimetre a pixel). Which way it faces is the wall's
-  normal there, from a plane fitted to the points the phone tracks within 45 cm (`wallNormal()`: refused where they
-  aren't flat, as at a corner); failing that, the way its first close photo saw it. A side a phone can't get to (under
-  the floor, above reach) isn't asked for, and a hold out of reach is asked for from below, as any gym hold is.
+  right, above and below 40° round, each close enough (within one and a half times half a millimetre a pixel; nearer
+  isn't asked for once a photo from here would count). The side asked for is the one still wanted that's nearest
+  where the phone is, and *Can't get it from…* leaves it out (`Spot.dropped`). A side a phone can't get to (under the
+  floor, above reach) isn't asked for, and a hold out of reach is asked for from below, as any gym hold is.
+- *Which way a hold faces* is the wall's normal there, from the points the phone tracks within 45 cm
+  (`wallNormal()`). Those are kept as first seen, some from across the room: on the real capture they were spread
+  10 cm either side of the wall, half of them on holds. So the plane through them all is closed in on those within
+  6 cm and then 3 cm of it, which gave the wall to 8 or 9°. At a corner that settles on neither wall, so the plane
+  through three points with most points near it is taken instead where it has clearly more, and where the points off
+  it make another such plane at an angle, there's no wall to speak of. Failing a wall, the way the hold's first close
+  photo saw it, which on that capture was 43° out.
+- *Photos on the way.* A photo is also taken wherever a hold is seen from somewhere new (12° round, or half as far
+  again nearer, out to four times as far as counts as close: `PASS_*`). The first real capture had 10 photos, all
+  close and none between, and 7 were placed. And Steady starts at relaxed: under strict, 5 of 9 presses of Take gave
+  up, the phone at arm's length turning too fast.
+- *What it kept of itself.* Each hold's place, facing and what said so, sides wanted and had, and which side each
+  photo counted for go in the log (`hold`) and the record (v 10), and the server holds them against the mesh
+  (`gyms.told()`): how far the phone had the hold from its bump, and how far off its wall it took it to face.
 - *The library on the phone.* The capture asks the server which gym the phone is in and gets its library: each
   hold's size, colours and whether it's known all round. A found hold counts as known if the library has one of its
   colour (hue within 18°) within 1.7 times its size, known all round. That's all a phone can say from a patch of
@@ -3125,7 +3148,12 @@ taken out that a hold's model doesn't need. What the server makes of it is under
   for (*New holds only*), it leans towards new, and the server's verdict, by shape, is the one that counts: a hold the
   server didn't know goes into the mesh's *New to the gym's library* set for a capture of closeups.
 
-None of it has run on a phone: the flow, the sides and the library are tested on the JVM against a made-up wall
+The first real capture (a Pixel 6, Nov 30, 2026) is what the list above answers. It's kept as a replay: `HoldsCheck`
+(jvmTest, run with `BM_HOLDS_CHECK`) puts a capture's own photos, poses and tracked points through the flow again and
+says, photo by photo, where the hold was taken to be against where its mesh has it. With the code as it was, it gives
+the capture's own log back; with it as it is, the hold 5 cm off, facing 9° off its wall, and the sides its photos were
+really of (right, above, left). What it can't say is when the phone first had points on the hold, as they're kept
+without their times. None of the changes has run on a phone; the rest is tested on the JVM against a made-up wall
 (`GymTest`, `HoldLibraryTest`), and both apps compile.
 
 **Not yet.** Neither app has run on a phone. Sharpness thresholds are guesses. There's no choosing which climbs to
@@ -3167,8 +3195,21 @@ after its id until an editor renames it (the admin page's *gyms.radius_m*, 402 m
 and only editors are told that: a wall at someone's home is a gym too. The gym is where the middle one of its captures
 was taken, so one poor fix indoors doesn't move it. A gym capture isn't put in an outdoor area by its GPS, as other
 uploads are. A capture adding to a gym
-capture's mesh is of its gym whatever its own fix says. Two gyms within the radius of each other would be one: not
-handled, as nothing here can tell them apart.
+capture's mesh is of its gym whatever its own fix says.
+
+*Where a capture was taken* is the middle one of its photos' own fixes (`gyms.fix_of()`), not its record's `place`.
+The apps average their fixes into `place` for as long as they're open, and didn't notice the phone moving on: the
+first three real captures, taken 1.5 km from where the app had been opened, gave places 0.9 to 1.2 km out, each "good
+to a metre", while their photos' fixes (good to 12 to 15 m indoors) agreed to 20 m. So the first joined a wall at a
+home on the way, and the other two made a gym between the two.
+
+The apps now average only the fixes from where the phone is (`GpsAverager.here()`). A capture put in a gym by a
+place over 100 m from its photos' fixes is put again when the server starts (`gym_refix()`, `gyms.refix()`): its
+sightings leave the one library, and its mesh is looked over again for the other. On a copy of the live list that
+puts those three in one gym, 1.48 km from the home wall's.
+
+Two walls within the radius of each other are still one gym, as nothing here can tell them apart: an editor moves a
+capture to another gym or to one of its own (`gyms.move()`, the gym page's *Wrong gym?*).
 
 **Walls first, then holds.** A mesh of a stretch of wall is split into flat panels (`gymwall.panels()`), and whatever
 stands out from a panel is a hold or a volume (`holdlib.cut()`).
@@ -3177,6 +3218,11 @@ stands out from a panel is a hold or a volume (`holdlib.cut()`).
   patches, each with the plane nearest its faces; the way most flat patches face, and how far along that way most of
   them are, gives a plane, which is then fitted to the faces within 2 cm of it. Faces within 1.2 cm are that panel's
   bare wall; pieces of them that don't touch are panels of their own. Then the next plane, until under 0.25 m² is left.
+- *A close-up's wall.* A capture of one hold is a third of a square metre at most, its wall a rim round the hold: the
+  first real one was 0.15 m² in all, 0.09 of it wall, so it had no panel and no hold. A mesh of less than a square
+  metre asks for a quarter of what it has instead (`least_area()`), never under 0.02 m². And a flat piece smaller
+  than 0.25 m² that lies over a bigger panel and stands out from it is something on that panel, not wall: that
+  hold's own flat face was 0.03 m², 17° from the wall.
 - *A panel* has which way is out and up, how far it overhangs, where bare wall was seen (5 cm cells), and how rough
   the mesh is on it (its vertices against the wall just round each, so a panel that bows doesn't count as rough).
 - *Holds.* What's 6 mm or more out from a panel, in pieces of 3 cm² to 0.6 m² that reach 1 cm out somewhere, each
@@ -3241,12 +3287,15 @@ another angle and photographed only from below):
 | a hold with no bare wall of its own capture's round it | missed alone; found, its height within 6 mm, with an earlier capture's wall |
 | with the mesh 0.5 to 3 mm rough (16 holds) | same hold 0.60 to 0.77 at most; another 1.11 to 1.53 at least |
 
-**On real data** only two things could be tried, as no capture of a real gym wall exists yet (the one gym capture on
-the server is of a sink): tying by photos, where a capture's own 10 photos placed against the mesh it added to gave
-the tie their joint reconstruction did to 0.4° and 5 mm (11 mm at worst, across 1.2 m); and that a real mesh (461,000
-faces) is looked over in 2 s. Every threshold above is a guess until real walls are captured: holds from one maker's
-set differ less than these made-up ones, real meshes are rough in patches rather than evenly, and how well a 1080p
-Android capture's mesh resolves a small hold isn't known.
+**On real data**, before any capture of a gym wall existed, two things could be tried: tying by photos, where a
+capture's own 10 photos placed against the mesh it added to gave the tie their joint reconstruction did to 0.4° and
+5 mm (11 mm at worst, across 1.2 m); and that a real mesh (461,000 faces) is looked over in 2 s.
+
+The first three real captures (Nov 30, 2026, one hold each, close up) gave one mesh with no panel (above), one whose
+model check failed, and one with a wall and six holds on it. On the first, with the smaller least area, the hold is
+cut whole: 22 cm across, 8.3 cm proud, 75% of it seen. Nothing has been matched against a library yet, so every
+threshold of the matching is still a guess: holds from one maker's set differ less than these made-up ones, and real
+meshes are rough in patches rather than evenly.
 
 **Not built.** Finer models: a hold's model has the capture mesh's own triangles (about a centimetre on a web-sized
 mesh), where `experiments/mapper/incr/details.py` could mesh each hold from its close-ups at full resolution. Bolt

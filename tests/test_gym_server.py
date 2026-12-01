@@ -109,7 +109,7 @@ assert g3["id"] != g["id"]
 assert server.make_gym("bbbb00000003") is True
 rec3 = gyms.record(server.MESHES / "bbbb00000003")
 sent = json.loads((ROOT / "app" / "shared" / "src" / "jvmTest" / "resources" / "app" / "capture.json").read_text())      # a record as the apps write one
-assert server.gym_capture(sent) and sent["v"] == 9 and {"all", "library"} <= set(sent["gym"]) and {"lab", "lib"} <= set(sent["gym"]["holds"][0]), sent["gym"]
+assert server.gym_capture(sent) and sent["v"] == 10 and {"all", "others", "library"} <= set(sent["gym"]) and {"lab", "lib", "sides", "sides_of", "sides_out", "views", "front", "front_from", "gsd_mm"} <= set(sent["gym"]["holds"][0]), sent["gym"]
 assert rec3["floors"] and len(rec3["holds"]) == 1 and rec3["holds"][0]["full"] and [p["kind"] for p in rec3["panels"]] == ["floor"], rec3["panels"]
 assert beta.capture_set_name({"mode": "holds"}) == beta.HOLDS_SET_NAME and beta.capture_set_name({"gym": {"name": "yellow"}}) == "Yellow climb (gym)"
 
@@ -223,6 +223,58 @@ while time.time() < deadline and not server._gyms_wanted.empty():
 time.sleep(0.5)
 lib = holdlib.Library(server.GYMS / g["id"])
 assert len(lib.holds) == 5 and all(len(e["instances"]) == 1 for e in lib.holds), "the hold only it had seen goes with it"
+# a capture put in the wrong gym by its fix is moved to one of its own: its holds leave this gym's library for that one's
+view = get(f"/api/gyms/{g['id']}")
+assert all(o["id"] != g["id"] and {"id", "name", "m"} <= set(o) for o in view["others"]), "an editor is told the other gyms it could go to"
+before = len(holdlib.Library(server.GYMS / g["id"]).holds)
+moved = post(f"/api/gyms/{g['id']}/move", {"project": "aaaa00000001", "to": "new"})
+own = moved["gym"]["id"]
+assert own != g["id"] and "looked over again" in moved["result"], moved
+deadline = time.time() + 120
+while time.time() < deadline and (server._gyms_queued or server._gym_now or not server._gyms_wanted.empty()):
+    time.sleep(0.2)
+time.sleep(0.5)
+assert gyms.of_project(server.GYMS, "aaaa00000001")["id"] == own and gyms.record(server.MESHES / "bbbb00000001")["gym"] == own
+theirs, left = holdlib.Library(server.GYMS / own), holdlib.Library(server.GYMS / g["id"])
+assert len(theirs.holds) == before and all(i["mesh"] == "bbbb00000001" for e in theirs.holds for i in e["instances"]), (len(theirs.holds), before)
+assert not any(i["mesh"] == "bbbb00000001" for e in left.holds for i in e["instances"]), "and none of its sightings stay behind"
+assert g["id"] in [o["id"] for o in get(f"/api/gyms/{own}")["others"]] and len(get(f"/api/gyms/{own}")["others"]) == len(view["others"]) + 1
+for bad, code in (({"project": "aaaa00000001", "to": "new"}, 404), ({"project": "aaaa00000001", "to": "nope"}, 400)):
+    try:
+        post(f"/api/gyms/{g['id']}/move", bad)
+        raise AssertionError(bad)
+    except urllib.error.HTTPError as e:
+        assert e.code == code, (bad, e.code)
+assert post(f"/api/gyms/{own}/move", {"project": "aaaa00000001", "to": g["id"]})["gym"]["id"] == g["id"], "and back"
+deadline = time.time() + 120
+while time.time() < deadline and (server._gyms_queued or server._gym_now or not server._gyms_wanted.empty()):
+    time.sleep(0.2)
+time.sleep(0.5)
+# a capture put in its gym by its record's `place` (an older app's: the average of the way there) is put again by its photos'
+# own fixes, here 1.5 km on: a gym of its own, its mesh looked over again for it. One whose fixes agree is left
+assert server.gym_refix("aaaa00000001", "bbbb00000001") is False, "no photo of its record has a fix: nothing better is known"
+rec1 = json.loads((server.PROJECTS / "aaaa00000001" / server.CAPTURE_FILE).read_text())
+rec1["shots"] = [{"name": f"p{i}.jpg", "kept": True, "blob": {"gps": {"lat": north(1500 + 5 * i)[0], "lng": HERE[1], "acc": 13.0}}} for i in range(6)]
+(server.PROJECTS / "aaaa00000001" / server.CAPTURE_FILE).write_text(json.dumps(rec1))
+assert server.gym_refix("aaaa00000001", "bbbb00000001") is True
+real = gyms.of_project(server.GYMS, "aaaa00000001")
+assert real["id"] not in (g["id"], own) and abs(gyms.metres(real["lat"], real["lng"], *north(1512))) < 5, real
+assert "by its photos' own fixes, 15" in log_of("aaaa00000001") and f"a capture of {real['name']} now" in log_of("aaaa00000001"), log_of("aaaa00000001")[-300:]
+deadline = time.time() + 120
+while time.time() < deadline and (server._gyms_queued or server._gym_now or not server._gyms_wanted.empty()):
+    time.sleep(0.2)
+time.sleep(0.5)
+assert gyms.record(server.MESHES / "bbbb00000001")["gym"] == real["id"] and len(holdlib.Library(server.GYMS / real["id"]).holds) == before
+assert server.gym_refix("aaaa00000001", "bbbb00000001") is False, "put right once"
+# a mesh whose model failed its own check gives the gym nothing: its bumps may not be there
+(server.MESHES / "bbbb00000001" / "check.json").write_text(json.dumps({"v": 3, "ok": False, "failed": ["split"], "why": "58% of its cameras agree as one group"}))
+assert server.make_gym("bbbb00000001", force=True) is True
+bad = gyms.record(server.MESHES / "bbbb00000001")
+assert bad["holds"] == [] and bad["panels"] == [] and "failed its check (split)" in bad["notes"][0] and gyms.current(server.MESHES / "bbbb00000001"), bad["notes"]
+assert holdlib.Library(server.GYMS / real["id"]).holds == [] and "gym: its model failed its check (split)" in log_of("aaaa00000001")
+(server.MESHES / "bbbb00000001" / "check.json").write_text(json.dumps({"v": 3, "ok": True, "failed": []}))
+assert server.make_gym("bbbb00000001", force=True) is True and len(holdlib.Library(server.GYMS / real["id"]).holds) == before, "and passing it again, all of it"
+assert gyms.fix_of(rec1)[2] == "photos" and server.project_gym("aaaa00000001")["id"] == real["id"]
 server.delete_project("aaaa00000003")
 assert gyms.of_project(server.GYMS, "aaaa00000003") is None
 httpd.shutdown()

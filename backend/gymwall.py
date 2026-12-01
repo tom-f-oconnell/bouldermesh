@@ -34,7 +34,11 @@ FIT_TOL = 0.02          # and faces this near are what its plane is fitted to
 FACING_DEG = 60.0       # how far a bare-wall face's normal may lean from the panel's: a mesh's small bumps tilt its faces a lot
 PATCH = 0.08            # which way the wall faces is read from patches of the mesh this big,
 PATCH_FLAT = 0.006      # those that are flat to this (RMS): one with a hold in it isn't
-MIN_AREA = 0.25         # a panel has at least this much bare wall, square metres
+MIN_AREA = 0.25         # a panel has at least this much bare wall, square metres;
+SMALL_SHARE = 0.25      # of a mesh of less wall than a few panels (a close-up of one hold), this share of all it has,
+SMALL_AREA = 0.02       # and never less than this
+BUMP_OVER = 0.6         # a flat piece smaller than MIN_AREA with this share of it over a bigger panel, standing out
+BUMP_OUT = (0.006, 0.45)    # from it by this much, is something on that panel (a hold's flat face, a volume), not wall
 MOST = 24               # panels looked for in one mesh
 SAME_DEG = 4.0          # panels of two captures are one if their normals are this near,
 SAME_M = 0.03           # their planes this near where they meet,
@@ -303,17 +307,29 @@ def _patches(C, N, A):
     return patch, mid, normal, np.sqrt(np.maximum(vals[:, 0], 0))
 
 
-def panels(V, F, up=(0.0, 1.0, 0.0), eyes=None, min_area: float = MIN_AREA, most: int = MOST) -> tuple[list[Panel], "object"]:
+def least_area(total: float) -> float:
+    """The least bare wall a panel of a mesh of `total` square metres has.
+
+    MIN_AREA for a mesh of a wall. A capture of one hold from close up is a third of a square metre at most, with the
+    wall as a rim round the hold: the first real one (Nov 2026) was 0.15 m2 in all, 0.09 of it wall, and found no panel
+    (so no hold) under MIN_AREA. Its hold's own flat face was 0.03 m2, which the share keeps from being a panel.
+    """
+    return min(MIN_AREA, max(SMALL_AREA, SMALL_SHARE * total))
+
+
+def panels(V, F, up=(0.0, 1.0, 0.0), eyes=None, min_area: float | None = None, most: int = MOST) -> tuple[list[Panel], "object"]:
     """The flat panels of a mesh of a wall.
 
     The biggest flat piece is found first, by which way most of the mesh's flat patches face and how far along that way
     most of them are, its plane fitted to the faces near it, and its faces taken out; then the next, until what's left
     has no flat piece of min_area. A plane's faces that don't touch (two panels in line, either side of a corner) are
-    panels of their own.
+    panels of their own. A piece smaller than MIN_AREA that lies over a bigger panel and stands out from it is left as
+    something on that panel (BUMP_OVER, BUMP_OUT), for the holds to be cut from.
 
     Args:
         V, F: the mesh, metres.
         eyes: where its photos were taken from, if known: a panel faces them (else the way its faces do).
+        min_area: the least bare wall a panel has; None for what the mesh's size says (least_area()).
 
     Returns:
         (the panels, biggest first; each face's panel as an index into them, -1 for none).
@@ -321,6 +337,8 @@ def panels(V, F, up=(0.0, 1.0, 0.0), eyes=None, min_area: float = MIN_AREA, most
     import numpy as np
     V, F = np.asarray(V, float), np.asarray(F, np.int64)
     C, N, A = face_geometry(V, F)
+    if min_area is None:
+        min_area = least_area(float(A.sum()))
     patch, pmid, pnormal, pthick = _patches(C, N, A)
     flat = pthick < PATCH_FLAT
     owner = np.full(len(F), -1, np.int64)
@@ -382,6 +400,8 @@ def panels(V, F, up=(0.0, 1.0, 0.0), eyes=None, min_area: float = MIN_AREA, most
             if got < min_area:
                 continue
             ii, jj = np.nonzero(grid)
+            if got < MIN_AREA and _on_a_panel(frame.point(u0 + (jj + 0.5) * CELL, v0 + (ii + 0.5) * CELL), got, out):
+                continue
             i0, i1, j0, j1 = int(ii.min()), int(ii.max()) + 1, int(jj.min()), int(jj.max()) + 1
             mid = (C[mine] * A[mine, None]).sum(axis=0) / A[mine].sum()
             mid = mid - float((mid - c0) @ n0) * n0
@@ -400,6 +420,19 @@ def panels(V, F, up=(0.0, 1.0, 0.0), eyes=None, min_area: float = MIN_AREA, most
     rank = np.full(len(out) + 1, -1, np.int64)
     rank[order] = np.arange(len(order))
     return [out[k] for k in order], rank[owner]
+
+
+def _on_a_panel(P, area: float, found: list[Panel]) -> bool:
+    """Whether a small flat piece (its cells' middles P, its area) is something on one of the panels found so far."""
+    import numpy as np
+    for big in found:
+        if big.area < 2 * area:
+            continue
+        u, v, h = big.coords(P)
+        grid, gu0, gv0 = big.reach()
+        if float(inside(grid, gu0, gv0, u, v).mean()) >= BUMP_OVER and BUMP_OUT[0] <= float(np.median(h)) <= BUMP_OUT[1]:
+            return True
+    return False
 
 
 # ---- several captures' walls together -------------------------------------------------------------------------------

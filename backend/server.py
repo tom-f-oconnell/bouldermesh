@@ -3068,9 +3068,9 @@ def project_gym(pid: str, put: bool = True) -> dict | None:
         like = like if like and gyms_mod.of_project(GYMS, like) else None
     if not gym_capture(rec) and not like:
         return None
-    place = rec.get("place") if isinstance(rec.get("place"), dict) else {}
-    lat, lng = place.get("lat"), place.get("lng")
-    if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (lat, lng)) or abs(lat) > 90 or abs(lng) > 180 or (abs(lat) < 1e-6 and abs(lng) < 1e-6):
+    fix = gyms_mod.fix_of(rec)      # its photos' own fixes first: an older app's `place` may be the average of the way there
+    lat, lng = fix[:2] if fix else (None, None)
+    if not fix:
         pos = project_position(pid) or {}
         lat, lng = pos.get("lat"), pos.get("lng")
     got = gyms_mod.assign(GYMS, pid, lat, lng, float(settings().get("gyms.radius_m") or gyms_mod.RADIUS_M), like=like)
@@ -3101,8 +3101,24 @@ def capture_marks(mid: str, pid: str) -> tuple[list[dict], float | None]:
     fits = phonedata.session_fits(cams, phonedata.blobs(PROJECTS / pid / "photos", [c["name"] for c in cams])) if cams else {}
     marked = [m for m in (rec.get("marked") or []) if isinstance(m, dict) and isinstance(m.get("p"), list) and len(m["p"]) == 3
               and all(isinstance(x, (int, float)) for x in m["p"]) and m.get("s") in fits] if isinstance(rec, dict) else []
-    return ([{"id": str(m.get("id") or f"m{k}")[:20], "p": phonedata.to_model(fits[m["s"]], m["p"])} for k, m in enumerate(marked)],
-            statistics.median(f["s"] for f in fits.values()) if fits else None)
+    # what the phone made of each of a gym's holds as it photographed it (its record's gym.holds, from v 10), for gyms.run()
+    # to hold against the mesh: which way it took the hold to face, turned as its point is, and the sides it counted
+    told = {str(h.get("id")): h for h in ((rec.get("gym") or {}).get("holds") or []) if isinstance(h, dict)} if isinstance(rec, dict) else {}
+
+    def one(k: int, m: dict) -> dict:
+        out = {"id": str(m.get("id") or f"m{k}")[:20], "p": phonedata.to_model(fits[m["s"]], m["p"])}
+        t = told.get(str(m.get("id"))) or {}
+        front = t.get("front")
+        if isinstance(front, list) and len(front) == 3 and all(isinstance(x, (int, float)) for x in front):
+            tip = phonedata.to_model(fits[m["s"]], [a + b for a, b in zip(m["p"], front)])
+            d = [a - b for a, b in zip(tip, out["p"])]
+            n = math.sqrt(sum(x * x for x in d))
+            if n > 0:
+                out["front"] = [x / n for x in d]
+        out.update({k2: t[k2] for k2 in ("front_from", "sides", "sides_of", "sides_out", "views", "gsd_mm", "picked") if t.get(k2) is not None})
+        return out
+
+    return ([one(k, m) for k, m in enumerate(marked)], statistics.median(f["s"] for f in fits.values()) if fits else None)
 
 
 def gym_meshes(gym: dict) -> list[str]:
@@ -3178,8 +3194,14 @@ def make_gym(mid: str, force: bool = False) -> bool:
     ties, waiting = gym_ties(mid, pid, others, cams, log)
     before = [r["id"] for r in q("SELECT id FROM meshes WHERE source=? AND id<>?", f"project:{pid}", mid)]     # older versions of it: their sightings go
     prior = gyms_mod.prior_panels([r for r in (gyms_mod.record(MESHES / x) for x in others) if r], ties, size)     # the wall as other captures know it
+    # a mesh whose model failed its own check (cameras placed as a block in the wrong spot, say) has walls and bumps that
+    # aren't there: none of it goes into the gym's walls or its library
+    check = modelcheck.load(MESHES / mid)
+    untrusted = f"its model failed its check ({', '.join(check.get('failed') or []) or 'not ok'}): no wall or hold is taken from it" if check and check.get("ok") is False else None
+    if untrusted:
+        log(f"gym: {untrusted}")
     found = gyms_mod.run(MESHES / mid, GYMS / gym["id"], gym["id"], mid, pid, size, cams, PROJECTS / pid / "photos", marked,
-                         floors=rec.get("mode") == "holds", ties=ties, log=log, replaces=before, prior=prior)
+                         floors=rec.get("mode") == "holds", ties=ties, log=log, replaces=before, prior=prior, untrusted=untrusted)
     records = [r for r in (gyms_mod.record(MESHES / x) for x in gym_meshes(gym)) if r]
     walls = gyms_mod.rebuild_walls(GYMS / gym["id"], records)
     section = next((sec for sec in walls["sections"] if any(x["mesh"] == mid for x in sec["meshes"])), None)
@@ -3239,6 +3261,26 @@ def gym_again(gid: str) -> dict:
     return {"result": f"{plural(len(meshes), 'capture')} of {gym['name']} to be looked over again, from an empty library"}
 
 
+def gym_move(gid: str, pid: str, to: str | None) -> dict:
+    """Put one of a gym's captures in another gym (`to`, its id) or in a new one of its own (None): gyms.move() says why
+    it's needed. Its mesh's sightings leave the old gym's library and walls, and the mesh is looked over again for the
+    gym it's now in, both on the gyms' thread."""
+    old = gyms_mod.get(GYMS, gid)
+    cap = old and next((c for c in old["captures"] if c["project"] == pid), None)
+    if not cap:
+        return {"error": "no such capture of that gym"}
+    moved = gyms_mod.move(GYMS, pid, to)
+    if not moved:
+        return {"error": "no such gym to move it to"}
+    proj = q("SELECT mesh_id FROM projects WHERE id=?", pid, one=True)
+    mid = proj and proj["mesh_id"] if proj and proj["mesh_id"] and (MESHES / proj["mesh_id"]).is_dir() else None
+    if mid:
+        _gyms_wanted.put(("forget", gid, mid))
+        _gym_again(mid)
+    meshes_changed()
+    return {"result": f"moved to {moved[1]['name']}" + (": its mesh is being looked over again for that gym's library" if mid else ""), "gym": {"id": moved[1]["id"], "name": moved[1]["name"]}}
+
+
 def _gym_job(job: tuple) -> None:
     """The gyms' thread's other work: ("forget", gym, mesh) (gym_forget()) and ("reset", gym) (gym_again())."""
     gdir = GYMS / job[1]
@@ -3283,12 +3325,36 @@ def gym_worker() -> None:
             GYM_WORK.ended(ok)
 
 
+def gym_refix(pid: str, mid: str | None = None) -> bool:
+    """Put a gym capture where its record now says it was taken, if that's far (gyms.REFIX_M) from where it was put
+    by: an older app's `place`, which could be a kilometre out (gyms.fix_of()). Its gym changes with it where that says
+    so (gyms.refix()): its mesh's sightings then leave the old gym's library, and the mesh is looked over again for the
+    new one's. Whether its gym changed."""
+    gym = gyms_mod.of_project(GYMS, pid)
+    cap = gym and next(c for c in gym["captures"] if c["project"] == pid)
+    rec = _read_json(PROJECTS / pid / CAPTURE_FILE) or {}
+    fix = gyms_mod.fix_of(rec)
+    if not cap or not fix or fix[2] != "photos" or isinstance(rec.get("mesh"), str):     # one adding to a mesh is of that mesh's gym, whatever its fixes say
+        return False
+    off = gyms_mod.metres(fix[0], fix[1], cap["lat"], cap["lng"]) if cap.get("lat") is not None and cap.get("lng") is not None else None
+    if off is not None and off <= gyms_mod.REFIX_M:
+        return False
+    moved = gyms_mod.refix(GYMS, pid, fix[0], fix[1], float(settings().get("gyms.radius_m") or gyms_mod.RADIUS_M))
+    append_log(pid, "gym: where it was taken is now by its photos' own fixes" + (f", {off:.0f} m from where the app's average of its fixes had it" if off is not None else "")
+               + (f": a capture of {moved[1]['name']} now, not {moved[0]['name']}" if moved else ": still a capture of the same gym"))
+    if moved and mid and (MESHES / mid).is_dir():
+        _gyms_wanted.put(("forget", moved[0]["id"], mid))
+        _gym_again(mid)
+    return bool(moved)
+
+
 def gyms_existing() -> None:
-    """At startup: the gym captures' meshes not looked over yet, or not by this version of the code, oldest first."""
+    """At startup: the gym captures' meshes not looked over yet, or not by this version of the code, oldest first; and
+    each capture put where its record now says it was taken (gym_refix())."""
     rows = q("SELECT p.id AS pid, p.mesh_id AS mid FROM projects p JOIN meshes m ON m.id=p.mesh_id WHERE p.deleted_at IS NULL ORDER BY m.created")
     for r in background.each("Gym captures' meshes", [r for r in rows if (PROJECTS / r["pid"] / CAPTURE_FILE).is_file()], "capture"):
         try:
-            if project_gym(r["pid"]) and not gyms_mod.current(MESHES / r["mid"]):
+            if project_gym(r["pid"]) and not gym_refix(r["pid"], r["mid"]) and not gyms_mod.current(MESHES / r["mid"]):
                 want_gym(r["mid"])
         except Exception as e:  # noqa: BLE001
             print(f"gym: looking at project {r['pid']} failed ({type(e).__name__}: {e})", flush=True)
@@ -3379,7 +3445,11 @@ def gym_view(gid: str, hidden: set[str] | None) -> dict | None:
     sections = [{"id": sec["id"], "meshes": [x["mesh"] for x in sec["meshes"] if x["mesh"] in shown],
                  "panels": [{k: pan.get(k) for k in ("id", "kind", "overhang_deg", "area_m2", "seen", "outline", "o", "u", "v", "n")} for pan in sec["panels"]]}
                 for sec in walls["sections"] if any(x["mesh"] in shown for x in sec["meshes"])]
-    return {**head, "captures": caps, "library": holds, "sections": sections, "radius_m": float(settings().get("gyms.radius_m") or gyms_mod.RADIUS_M)}
+    # for an editor, the other gyms (nearest first, with how far), to move a capture to: a phone's fix indoors can be far enough out to put one in the wrong gym
+    others = sorted(({"id": o["id"], "name": o["name"], "m": round(gyms_mod.metres(gym["lat"], gym["lng"], o["lat"], o["lng"]))}
+                     for o in gyms_mod.load(GYMS) if o["id"] != gid), key=lambda o: o["m"]) if hidden is None else None
+    return {**head, "captures": caps, "library": holds, "sections": sections, "radius_m": float(settings().get("gyms.radius_m") or gyms_mod.RADIUS_M),
+            **({"others": others} if others is not None else {})}
 
 
 def mesh_gym(mid: str) -> dict | None:
@@ -17169,8 +17239,15 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(want_replica(m[1], self.read_json(), me.get("name")), 201)
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)
-            m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})(/again)?", p)
-            if m:   # {name}: what a gym is called; or /again: all its captures looked over again, from an empty library
+            m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})(/again|/move)?", p)
+            if m:   # {name}: what a gym is called; /again: all its captures looked over again, from an empty library;
+                if m[2] == "/move":     # /move {project, to: a gym's id, or "new"}: one of its captures put in another gym, or one of its own
+                    body = self.read_json()
+                    to = str(body.get("to") or "")
+                    if to != "new" and not re.fullmatch(r"[0-9a-f]{8}", to):
+                        return self.send_json({"error": "to: a gym's id, or \"new\""}, 400)
+                    got = gym_move(m[1], str(body.get("project") or ""), None if to == "new" else to)
+                    return self.send_json(got, 404 if "error" in got else 200)
                 if m[2]:
                     got = gym_again(m[1])
                     return self.send_json(got, 404 if "error" in got else 200)

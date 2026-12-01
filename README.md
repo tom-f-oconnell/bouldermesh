@@ -865,10 +865,11 @@ yet.
 
 ## Gyms
 
-A gym capture from the apps (*Gym capture…*, a climb by its holds' colour; or *Add gym holds…*, holds of any colour
-photographed from every side, with no turn on the spot: [app/README.md](app/README.md)) is put in the gym it
+A gym capture from the apps (*Gym capture…*, a climb by its holds' colour; or *Add gym holds…*, the holds tapped
+photographed from each side, with no turn on the spot: [app/README.md](app/README.md)) is put in the gym it
 was taken in: the nearest within a quarter of a mile, else a new one there (the admin page's radius; `/gyms` lists
-them, and an editor renames one on its page). Once its mesh is made, its wall is split into flat panels and what
+them, and an editor renames one on its page). Where it was taken is the middle one of its photos' own GPS fixes; an
+editor can also move a capture to another gym, or to one of its own, from the gym's page (*Wrong gym?*). Once its mesh is made, its wall is split into flat panels and what
 stands out from them is its holds (`backend/gymwall.py`, `holdlib.py`). Each hold is looked up in the gym's library
 by its shape, at any turn, and added if it's new. So a hold seen only from below in a later set is known all round:
 the viewer draws the library's model of it there (*Gym holds: From the library*, in the settings).
@@ -881,7 +882,8 @@ the viewer draws the library's model of it there (*Gym holds: From the library*,
   together, so bare wall hidden under one set's holds is filled in by the next, and a capture's holds are cut with
   what the others know of its wall.
 
-It has only been run on made-up walls (`tests/test_gyms.py`): [design.md](design.md#gyms-walls-and-hold-libraries-backendgymspy-gymwallpy-holdlibpy)
+It's tested on made-up walls (`tests/test_gyms.py`), and the first real captures (Nov 30, 2026) changed how holds
+are captured and how a close-up's wall is found: [design.md](design.md#gyms-walls-and-hold-libraries-backendgymspy-gymwallpy-holdlibpy)
 has how it works, what was measured and what isn't handled.
 
 ### A climb from the rock, set in a gym
@@ -1853,6 +1855,7 @@ accepted. `GET /api/status` says which (`editing`: open, token or none, and `edi
     GET  /api/meshes/<id>/gym                          a gym capture's mesh's holds: which library hold each is, and where its model lies
     POST /api/gyms/<id> {name}                         rename a gym
     POST /api/gyms/<id>/again                          look all its captures' meshes over again, from an empty library
+    POST /api/gyms/<id>/move {project, to}             put one of its captures in another gym (to: its id) or one of its own ("new")
 
 ## Development
 

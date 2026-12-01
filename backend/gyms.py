@@ -2,7 +2,8 @@
 
 A gym has no page to be found by, so it's known by where it is: a gym capture (one taken with the app as a gym
 climb's, or to add holds) within RADIUS_M of a gym already known is of that gym, and one further from them all starts
-a new one there (assign()). A phone's fix indoors is tens of metres off at worst, well inside that.
+a new one there (assign()). A phone's fix indoors is tens of metres off at worst, well inside that; a capture's is the
+middle one of its photos' own (fix_of()), and an editor can move a capture put in the wrong gym (move()).
 
 Each gym has a folder, <data>/gyms/<gym>/, with its hold library (holdlib.py: library.json, holds/) and its walls
 (gymwall.py: walls.json); index.json beside the folders lists the gyms: [{id, name, lat, lng, created, captures:
@@ -17,7 +18,8 @@ photos, and which library hold each is, adding those that are new. What it found
                rgb, name}, lib (the library hold it is), new (it's a new one), full (the library knows that hold all
                round), turn_deg, shift, score (how its library model lies on it: holdlib.align()), matrix (the library
                model's coordinates to the mesh's, 16 numbers, column by column), filled (the library's model knows
-               more of it than this capture saw), marked (the capture's own name for it, if its phone found it)}]
+               more of it than this capture saw), marked (the capture's own name for it, if its phone found it), phone
+               (what the phone made of it, held against the bump: told())}]
     unmodelled [{id, p}]: holds the phone marked where the mesh has no bump
     ties       {mesh: {scale, rot, shift}}: other meshes of the gym this one is tied to (theirs to its coordinates)
     lent       [panel]: panels only other captures of its wall saw, which its holds were cut from too (a hold's `panel`
@@ -36,7 +38,7 @@ from pathlib import Path
 import gymwall
 import holdlib
 
-VERSION = 1
+VERSION = 2             # 2: a close-up's wall is a panel (gymwall.least_area()), and a hold's `phone`
 INDEX = "index.json"
 RECORD = "gymholds.json"
 RADIUS_M = 402.0        # a quarter of a mile: gym captures this near a gym are of it (the admin page's gyms.radius_m)
@@ -44,6 +46,9 @@ SEEN_LEAST = 0.35       # a hold with less of it seen than this is looked for in
 MARK_M = 0.08           # a hold the phone marked is the bump within this of it (or within the bump's own reach)
 LOCATE_PHOTOS = 10      # photos of a capture placed against another's mesh, at most, to tie the two
 LOCATE_LEAST = 4        # and how many have to be placed
+FIX_WORST_M = 50.0      # a photo's own fix that says it's good to this counts towards where its capture was taken,
+FIX_LEAST = 3           # which this many of them say, before the record's own `place` is asked
+REFIX_M = 100.0         # a capture put in a gym by a fix this far from what its record now says is put again
 
 _lock = threading.RLock()
 
@@ -188,6 +193,104 @@ def drop(root: Path, project: str) -> None:
                 return
 
 
+def fix_of(rec: dict) -> tuple[float, float, str] | None:
+    """Where a capture's record says it was taken.
+
+    The middle one of its photos' own fixes (those good to FIX_WORST_M); failing FIX_LEAST of those, its `place`. Not
+    `place` first: that's the app's average of the fixes since it was opened, and until the apps of record v 10 it
+    didn't notice the phone moving on. The first real gym captures' places were 0.9 to 1.2 km from where their photos'
+    fixes put them (which agreed to 20 m), each "good to a metre": the average of the way there.
+
+    Returns:
+        (lat, lng, "photos" or "place"), or None if neither says.
+    """
+    def ok(lat, lng) -> bool:
+        return all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (lat, lng)) and abs(lat) <= 90 and abs(lng) <= 180 \
+            and not (abs(lat) < 1e-6 and abs(lng) < 1e-6)
+    fixes = []
+    for s in (rec.get("shots") or []) if isinstance(rec, dict) else []:
+        g = ((s.get("blob") or {}).get("gps") or {}) if isinstance(s, dict) else {}
+        acc = g.get("acc")
+        if ok(g.get("lat"), g.get("lng")) and (not isinstance(acc, (int, float)) or 0 <= acc <= FIX_WORST_M):
+            fixes.append((float(g["lat"]), float(g["lng"])))
+    if len(fixes) >= FIX_LEAST:
+        return _median([f[0] for f in fixes]), _median([f[1] for f in fixes]), "photos"
+    place = rec.get("place") if isinstance(rec, dict) and isinstance(rec.get("place"), dict) else {}
+    return (float(place["lat"]), float(place["lng"]), "place") if ok(place.get("lat"), place.get("lng")) else None
+
+
+def refix(root: Path, project: str, lat: float, lng: float, radius_m: float = RADIUS_M, now: float | None = None) -> tuple[dict, dict] | None:
+    """Put right where a capture was taken, and with it which gym it's of.
+
+    It stays in its gym if that's still within radius_m of where its other captures put it. Otherwise it joins the
+    nearest other gym within radius_m; failing one, it stays if it's its gym's only capture (the gym moves with it),
+    and starts a new gym if not. A gym nobody named that's left with no capture goes from the list (its folder stays).
+
+    Returns:
+        (the gym it was in, the gym it's in now) if those differ, else None.
+    """
+    with _lock:
+        all_gyms = load(root)
+        old = next((g for g in all_gyms if any(c["project"] == project for c in g["captures"])), None)
+        if old is None:
+            return None
+        mine = next(c for c in old["captures"] if c["project"] == project)
+        mine["lat"], mine["lng"] = lat, lng
+        rest = {**old, "captures": [c for c in old["captures"] if c is not mine]}
+        _place(rest)
+        stays = bool(rest["captures"]) and metres(lat, lng, rest["lat"], rest["lng"]) <= radius_m
+        close = [] if stays else [c for c in ((metres(lat, lng, g["lat"], g["lng"]), g) for g in all_gyms if g is not old) if c[0] <= radius_m]
+        if stays or (not close and not rest["captures"]):
+            _place(old)
+            _save(root, all_gyms)
+            return None
+        if close:
+            new = min(close, key=lambda c: c[0])[1]
+        else:
+            gid = secrets.token_hex(4)
+            new = {"id": gid, "name": f"Gym {gid}", "named": False, "lat": round(lat, 6), "lng": round(lng, 6), "created": now or time.time(), "captures": []}
+            all_gyms.append(new)
+        old["captures"] = rest["captures"]
+        new["captures"].append(mine)
+        _place(old)
+        _place(new)
+        _save(root, [g for g in all_gyms if g["captures"] or g.get("named")])
+        return old, new
+
+
+def move(root: Path, project: str, to: str | None = None, now: float | None = None) -> tuple[dict, dict] | None:
+    """Put a capture in another gym, or in a new one of its own.
+
+    For where the fixes put it in the wrong one: two walls within the radius of each other are one gym to assign(), and
+    nothing here can tell them apart. Both gyms are then where the middle one of their captures was taken, so the next
+    capture goes by where they've settled; a gym left with no capture stays, with its library (as drop() leaves it).
+
+    Args:
+        to: the gym to put it in; None for a new one where it was taken (where its old gym is, if nothing says).
+
+    Returns:
+        (the gym it was in, the gym it's in now), or None if it's in no gym, `to` isn't one, or it's there already.
+    """
+    with _lock:
+        all_gyms = load(root)
+        old = next((g for g in all_gyms if any(c["project"] == project for c in g["captures"])), None)
+        new = next((g for g in all_gyms if g["id"] == to), None) if to else None
+        if old is None or (to and (new is None or new is old)):
+            return None
+        mine = next(c for c in old["captures"] if c["project"] == project)
+        if new is None:
+            gid = secrets.token_hex(4)
+            at = (mine["lat"], mine["lng"]) if mine.get("lat") is not None and mine.get("lng") is not None else (old["lat"], old["lng"])
+            new = {"id": gid, "name": f"Gym {gid}", "named": False, "lat": round(at[0], 6), "lng": round(at[1], 6), "created": now or time.time(), "captures": []}
+            all_gyms.append(new)
+        old["captures"] = [c for c in old["captures"] if c is not mine]
+        new["captures"].append(mine)
+        _place(old)
+        _place(new)
+        _save(root, all_gyms)
+        return old, new
+
+
 # ---- a capture's mesh ---------------------------------------------------------------------------------------------------
 
 def record(mesh_dir: Path) -> dict | None:
@@ -273,7 +376,7 @@ def prior_panels(records: list[dict], ties: dict[str, dict] | None, metres_per_u
 
 def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None, metres_per_unit: float, cams: list[dict],
         photos: Path | None = None, marked: list[dict] | None = None, floors: bool = False, ties: dict[str, dict] | None = None,
-        log=None, now: float | None = None, replaces: list[str] | None = None, prior: list[gymwall.Panel] | None = None) -> dict:
+        log=None, now: float | None = None, replaces: list[str] | None = None, prior: list[gymwall.Panel] | None = None, untrusted: str | None = None) -> dict:
     """Look a gym capture's mesh over: its panels, its holds, and which library holds they are. The library takes those
     that are new to it (seen well enough: SEEN_LEAST), and what the mesh gave it before is left out first, so a mesh
     looked over again changes nothing: its holds are the entries they were.
@@ -285,6 +388,8 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
         floors: holds lying on a floor count (a capture taken to add holds).
         ties: other meshes of the gym it's tied to (kept with what's found, for the gym's walls).
         replaces: older meshes of the same capture: what they gave the library goes, as this one's holds are theirs.
+        untrusted: why the mesh isn't to be believed, if it isn't (its model check failed): then nothing of it is
+            taken as wall or hold, only kept as looked over, with that as its note.
         prior: what other captures know of its wall (prior_panels()): its holds are cut with that too (bare wall they
             saw is wall here; a panel only they saw is one here), so a hold isn't missed for the wall round it being
             hidden, in this set, under others.
@@ -299,11 +404,14 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
     Vm = V * metres_per_unit
     cs = holdlib.cameras(cams, metres_per_unit)
     eyes = np.array([c["c"] for c in cs]) if cs else None
-    own, owner = gymwall.panels(Vm, F, eyes=eyes)
-    panels, lent = gymwall.with_prior(own, prior) if prior else (own, [])
-    holds, notes = holdlib.cut(Vm, F, panels, owner, cs or None, floors) if panels else ([], [])
-    if not own:
-        notes.append("no flat panel of wall found in it")
+    if untrusted:       # a mesh not to be believed: nothing of it becomes wall or hold, and what an older version of it gave goes
+        own, owner, panels, lent, holds, notes = [], None, [], [], [], [untrusted]
+    else:
+        own, owner = gymwall.panels(Vm, F, eyes=eyes)
+        panels, lent = gymwall.with_prior(own, prior) if prior else (own, [])
+        holds, notes = holdlib.cut(Vm, F, panels, owner, cs or None, floors) if panels else ([], [])
+        if not own:
+            notes.append("no flat panel of wall found in it")
     if lent:        # a bump on a panel only other captures saw, that's one of its own panels' already: once
         mine = [h for h in holds if h.panel < len(own)]
         holds = mine + [h for h in holds if h.panel >= len(own) and all(float(np.linalg.norm(h.p - o.p)) > max(h.r_m, o.r_m) for o in mine)]
@@ -322,11 +430,13 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
                     for k, m in enumerate(left) for h in holds), key=lambda x: x[0])
     taken: set[int] = set()
     by_id = {h.id: h for h in holds}
+    phone: dict[str, dict] = {}     # what the phone made of each hold it marked, held against the bump (told())
     for d, k, hid in pairs:
         if k in taken or hid in name_of or d > max(MARK_M, 1.5 * by_id[hid].r_m):
             continue
         name_of[hid] = str(left[k].get("id") or f"m{k}")
         taken.add(k)
+        phone[hid] = told(left[k], d, panels[by_id[hid].panel].n)
     lib = holdlib.Library(gym_dir)
     for was in [mesh] + list(replaces or []):
         lib.forget(was)
@@ -335,7 +445,7 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
         pan = panels[h.panel]
         row = {"id": h.id, "panel": pan.id, "at": [round(h.at[0], 4), round(h.at[1], 4)],
                "p": [round(float(x), 5) for x in (h.p + pan.n * h.h_m / 2) / metres_per_unit], "r_m": round(h.r_m, 4), "h_m": round(h.h_m, 4),
-               "seen": round(h.seen, 3), "kind": h.kind, "marked": name_of.get(h.id),
+               "seen": round(h.seen, 3), "kind": h.kind, "marked": name_of.get(h.id), **({"phone": phone[h.id]} if h.id in phone else {}),
                "colour": {"lab": h.lab, "rgb": holdlib.lab_to_hex(h.lab), "name": holdlib.colour_name(h.lab)} if h.lab else None}
         took = lib.take(h, mesh, project, now, add=h.seen >= SEEN_LEAST)
         if took:
@@ -369,7 +479,37 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
         + f", {len(rows)} hold(s) on them: {known} the library knew, {sum(1 for r in rows if r['new'])} new to it, "
         f"{sum(1 for r in rows if not r['lib'])} seen too little to tell; {sum(1 for r in rows if r['filled'])} known better from the library than from this capture"
         + (f"; {len(rec['unmodelled'])} of the {len(left)} the phone marked have no bump in the mesh" if rec["unmodelled"] else ""))
+    for r in rows:      # how well the phone had each hold it photographed from its sides: the capture's own check of itself
+        ph = r.get("phone") or {}
+        if ph.get("sides_of"):
+            say(f"gym: the phone had {r['marked']} {ph['off_m'] * 100:.0f} cm from its bump ({r['id']})"
+                + (f", facing {ph['front_off_deg']:.0f}° off its wall (by {'the wall round it' if ph.get('front_from') == 'wall' else 'its first close photo'})" if ph.get("front_off_deg") is not None else "")
+                + f"; sides photographed: {', '.join(ph.get('sides') or []) or 'none'} of {', '.join(ph['sides_of'])}"
+                + (f" ({', '.join(ph['sides_out'])} left out on the phone)" if ph.get("sides_out") else "")
+                + (f"; in {ph['views']} photos" if ph.get("views") is not None else ""))
     return rec
+
+
+def told(mark: dict, off_m: float, normal) -> dict:
+    """What a phone made of a hold as it photographed it, held against the hold's bump in the mesh.
+
+    Args:
+        mark: the hold as the phone had it, in the mesh's coordinates ({id, p, front, front_from, sides, sides_of,
+            sides_out, views, gsd_mm}: all but id and p only from apps that keep them, the record's v 10).
+        off_m: how far its point is from the bump's middle.
+        normal: which way the bump's panel faces.
+
+    Returns:
+        {off_m, front_off_deg (how far from square to its wall the phone took it to face, which its sides were told
+        by; None if the phone didn't say), front_from, sides, sides_of, sides_out, views, gsd_mm}, those kept.
+    """
+    import numpy as np
+    out: dict = {"off_m": round(float(off_m), 3)}
+    front = mark.get("front")
+    if front is not None:
+        out["front_off_deg"] = round(math.degrees(math.acos(float(np.clip(np.asarray(front, float) @ np.asarray(normal, float), -1.0, 1.0)))), 1)
+    out.update({k: mark[k] for k in ("front_from", "sides", "sides_of", "sides_out", "views", "gsd_mm") if mark.get(k) is not None})
+    return out
 
 
 def wanted(rec: dict) -> list[dict]:

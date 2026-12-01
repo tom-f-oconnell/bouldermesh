@@ -50,6 +50,42 @@ g = gyms.get(root, a["id"])
 assert abs(g["lat"] - (here[0] + north(390)[0]) / 2) < 1e-5, "a gym is where the middle one of its captures was taken"
 gyms.drop(root, "p2")
 assert gyms.of_project(root, "p2") is None
+# a capture in the wrong gym (a fix indoors a few hundred metres out) is moved: to a gym of its own, or to another
+assert gyms.assign(root, "p6", *north(250), now=6.0)["id"] == a["id"], "as the first real gym capture joined a wall at a home 250 m away"
+old, own = gyms.move(root, "p6", now=7.0)
+assert old["id"] == a["id"] and own["id"] not in (a["id"], b["id"]) and own["name"] == f"Gym {own['id']}" and gyms.of_project(root, "p6")["id"] == own["id"]
+assert abs(own["lat"] - north(250)[0]) < 1e-5 and abs(gyms.get(root, a["id"])["lat"] - here[0]) < 1e-5, "each gym is where its own captures were taken"
+assert gyms.assign(root, "p7", *north(260), now=8.0)["id"] == own["id"], "and the next capture there is of the new one, the nearer"
+assert gyms.move(root, "p7", b["id"])[1]["id"] == b["id"] and gyms.of_project(root, "p7")["id"] == b["id"]
+assert gyms.move(root, "p7", b["id"]) is None and gyms.move(root, "p7", "00000000") is None and gyms.move(root, "nope") is None
+assert [c["project"] for c in gyms.get(root, own["id"])["captures"]] == ["p6"] and len(gyms.load(root)) == 3
+
+# where a capture was taken: its photos' own fixes, not its record's `place` (an older app's average of the whole way there)
+shot = lambda at, acc=12.0: {"name": "x.jpg", "kept": True, "blob": {"gps": {"lat": at[0], "lng": at[1], "acc": acc}}}  # noqa: E731
+rec_far = {"place": {"lat": north(1200)[0], "lng": here[1], "acc_m": 1.0, "n": 300, "seconds": 2000.0},
+           "shots": [shot(north(2400 + d)) for d in (0, 8, -6, 15)] + [shot(north(5000), acc=400.0), {"name": "y.jpg", "blob": {}}]}
+lat, lng, by = gyms.fix_of(rec_far)
+assert by == "photos" and abs(gyms.metres(lat, lng, *north(2404)) ) < 6, (lat, lng, by)
+assert gyms.fix_of({"place": rec_far["place"], "shots": rec_far["shots"][:2]})[2] == "place", "two photos' fixes aren't enough to say"
+assert gyms.fix_of({"shots": []}) is None and gyms.fix_of({"place": {"lat": 0.0, "lng": 0.0}}) is None and gyms.fix_of(None) is None
+# captures put in gyms by such places are put again by their photos' fixes, as the first real ones were: one that joined
+# a wall at a home on the way, and two that made a gym of their own between there and where all three were taken
+root2 = tmp / "gyms2"
+home = gyms.assign(root2, "h1", *here, now=1.0)
+assert gyms.assign(root2, "h2", *north(3), now=2.0)["id"] == home["id"] and gyms.assign(root2, "g1", *north(250), now=3.0)["id"] == home["id"]
+mid = gyms.assign(root2, "g2", *north(1000), now=4.0)
+assert mid["id"] != home["id"] and gyms.assign(root2, "g3", *north(1100), now=5.0)["id"] == mid["id"]
+was, real = gyms.refix(root2, "g1", lat, lng, now=6.0)
+assert was["id"] == home["id"] and real["id"] not in (home["id"], mid["id"]) and gyms.metres(real["lat"], real["lng"], lat, lng) < 1
+assert abs(gyms.get(root2, home["id"])["lat"] - (here[0] + north(3)[0]) / 2) < 1e-5, "the home wall is where its own two were taken again"
+assert gyms.refix(root2, "g2", *north(2411))[1]["id"] == real["id"] and gyms.get(root2, mid["id"]) is not None
+assert gyms.refix(root2, "g3", *north(2395))[1]["id"] == real["id"] and gyms.get(root2, mid["id"]) is None, "a gym nobody named, left with no capture, goes"
+assert sorted(c["project"] for c in gyms.get(root2, real["id"])["captures"]) == ["g1", "g2", "g3"] and len(gyms.load(root2)) == 2
+# one whose fix was a little out stays where it is; so does a gym's only capture with no other gym near (the gym moves with it)
+assert gyms.refix(root2, "g2", *north(2380)) is None and gyms.of_project(root2, "g2")["id"] == real["id"]
+lone = gyms.assign(root2, "g4", *north(5000), now=7.0)
+assert gyms.refix(root2, "g4", *north(6000)) is None and abs(gyms.get(root2, lone["id"])["lat"] - north(6000)[0]) < 1e-5
+assert gyms.refix(root2, "nope", *here) is None
 
 # ---- grids -----------------------------------------------------------------------------------------------------------
 m = np.zeros((8, 9), bool)
@@ -112,6 +148,22 @@ for h in holds:
     nz = np.cross(h.V[h.F[:, 1]] - h.V[h.F[:, 0]], h.V[h.F[:, 2]] - h.V[h.F[:, 0]])[:, 2]
     assert nz.sum() > 0, "a model's faces face out of the wall"
 
+# one hold from close up: a mesh with less wall in all than a panel is asked to have (the first real capture of a hold was
+# 0.15 m2, and found no panel). Its wall is still a panel, and the hold's own flat face isn't one
+assert gymwall.least_area(5.0) == gymwall.MIN_AREA and abs(gymwall.least_area(0.2) - 0.05) < 1e-9 and gymwall.least_area(0.01) == gymwall.SMALL_AREA
+near = wall([{"seed": 0, "at": (0.22, 0.22), "flat": (0.1, 0.06)}], size=(0.45, 0.45), floor=False, seed=6)
+kn = near["metres_per_unit"]
+cn = holdlib.cameras(front(near), kn)
+eyes_n = np.array([c["c"] for c in cn])
+assert gymwall.panels(near["V"] * kn, near["F"], eyes=eyes_n, min_area=gymwall.MIN_AREA)[0] == [], "under the area a wall's panel has, none"
+np_, no_ = gymwall.panels(near["V"] * kn, near["F"], eyes=eyes_n)
+assert [p.kind for p in np_] == ["wall"] and 0.12 < np_[0].area < 0.18, [(p.kind, p.area) for p in np_]
+hn = holdlib.cut(near["V"] * kn, near["F"], np_, no_, cn)[0]
+assert len(hn) == 1 and abs(hn[0].h_m - 0.06) < 0.006 and 0.09 < hn[0].r_m < 0.16, [(h.r_m, h.h_m) for h in hn]
+small, _ = gymwall.panels(near["V"] * kn, near["F"], eyes=eyes_n, min_area=0.02)
+assert [p.kind for p in small] == ["wall"], "its flat top (0.03 m2) stands out from the wall round it: not a panel, whatever the least area"
+assert not gymwall._on_a_panel(np_[0].point(np.array([0.0, 0.05]), np.array([0.0, 0.05]), 0.6), 0.03, np_), "a flat piece far off a panel isn't something on it"
+
 # no floor holds unless asked for: a hold lying on the floor is one only with floors
 k1 = w1["metres_per_unit"]
 flat = wall([{"seed": 3, "at": (0.5, 0.5), "turn_deg": 20.0}], size=(1.2, 1.0), overhang_deg=-90.0, floor=False, seed=5)     # a wall laid flat: a floor
@@ -151,11 +203,20 @@ write_mesh(tmp / "m1", w1)
 fr1, k1 = w1["frame"], w1["metres_per_unit"]
 marks = [{"id": f"g{i}", "p": list((fr1["o"] + p["at"][0] * fr1["u"] + p["at"][1] * fr1["v"] + 0.02 * fr1["n"]) / k1)} for i, p in enumerate(w1["placed"][:5])]
 marks.append({"id": "gX", "p": list((fr1["o"] + 2.2 * fr1["u"] + 1.9 * fr1["v"]) / k1)})       # bare wall: no hold there
+# what the phone made of the first as it photographed it (an app's record from v 10): facing 10 degrees off square to the wall
+lean = math.radians(10.0)
+marks[0].update(front=list(math.cos(lean) * fr1["n"] + math.sin(lean) * fr1["u"]), front_from="wall", sides=["front", "left"],
+                sides_of=["front", "left", "right", "above"], sides_out=["below"], views=9)
 said: list[str] = []
 r1 = gyms.run(tmp / "m1", gdir, a["id"], "m1", "p1", k1, c1, marked=marks, log=said.append, now=10.0)
 assert len(r1["holds"]) == 12 and all(h["new"] and h["full"] and h["lib"] and not h["filled"] for h in r1["holds"]), r1["holds"][0]
 assert sorted(h["marked"] for h in r1["holds"] if h["marked"]) == [f"g{i}" for i in range(5)] and [u["id"] for u in r1["unmodelled"]] == ["gX"]
-assert "12 hold(s)" in said[-1] and "12 new to it" in said[-1] and "1 of the 6 the phone marked" in said[-1], said
+assert "12 hold(s)" in said[-2] and "12 new to it" in said[-2] and "1 of the 6 the phone marked" in said[-2], said
+# held against the mesh: how far the phone had it from its bump, and how far off its wall it took it to face
+ph = next(h for h in r1["holds"] if h["marked"] == "g0")["phone"]
+assert ph["off_m"] < 0.03 and abs(ph["front_off_deg"] - 10.0) < 0.6 and ph["sides"] == ["front", "left"] and ph["views"] == 9, ph
+assert "the phone had g0" in said[-1] and "facing 10° off its wall (by the wall round it)" in said[-1] and "front, left of front, left, right, above (below left out" in said[-1], said[-1]
+assert all(set(h["phone"]) == {"off_m"} for h in r1["holds"] if h["marked"] and h["marked"] != "g0"), "an older app's holds: only how far off"
 assert gyms.current(tmp / "m1") and gyms.record(tmp / "m1")["holds"] == r1["holds"]
 assert gyms.wanted(r1) == []
 lib = holdlib.Library(gdir)

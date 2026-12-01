@@ -169,9 +169,13 @@ async function gymPage(id) {
   const wanted = g.captures.reduce((n, c) => n + (c.wanted || 0), 0);
   $('#page').innerHTML = `
     <h2>Captures</h2>
-    <table><tr><th>Capture</th><th>Holds found</th><th>New to the library</th><th>Wanted close up</th></tr>
+    <table><tr><th>Capture</th><th>Holds found</th><th>New to the library</th><th>Wanted close up</th>${g.others ? '<th>Wrong gym?</th>' : ''}</tr>
     ${g.captures.map(c => `<tr><td>${c.mesh ? `<a href="/m/${esc(c.mesh)}">${esc(c.name)}</a>` : esc(c.name)}</td>
-      <td>${c.holds ?? `<span class="mute">${c.mesh ? 'not looked over yet' : 'not meshed yet'}</span>`}</td><td>${c.new ?? ''}</td><td>${c.wanted ? `<span class="part">${c.wanted}</span>` : c.wanted ?? ''}</td></tr>`).join('')}</table>
+      <td>${c.holds ?? `<span class="mute">${c.mesh ? 'not looked over yet' : 'not meshed yet'}</span>`}</td><td>${c.new ?? ''}</td><td>${c.wanted ? `<span class="part">${c.wanted}</span>` : c.wanted ?? ''}</td>
+      ${g.others ? `<td><select class="move" data-project="${esc(c.project)}"><option value="">Move to…</option>
+        ${g.others.map(o => `<option value="${esc(o.id)}">${esc(o.name)} (${o.m} m away)</option>`).join('')}<option value="new">A gym of its own</option></select></td>` : ''}</tr>`).join('')}</table>
+    ${g.others ? `<p class="mute">A capture is put in the gym nearest where its photos' GPS fixes say it was taken, which can be the wrong one
+      where two walls are close. Moving a capture takes its holds out of this gym's library and looks its mesh over again for the other's.</p>` : ''}
     ${wanted ? `<p class="mute">A hold wanted close up is one the library has only seen part of (from below, say). In the app: get that capture's mesh, then
       <i>Capture hold closeups…</i> with the set <i>New to the gym's library</i>; or <i>Add gym holds…</i> at the wall.</p>` : ''}
     <h2>Walls</h2>
@@ -182,6 +186,13 @@ async function gymPage(id) {
     <p><a href="/gym/${esc(id)}/replicas">Climbs set here…</a> <span class="mute">outdoor climbs set on this gym's walls from these holds</span></p>
     ${g.library.length ? `<div class="grid">${g.library.map((h, i) => `<div class="card" data-i="${i}"><canvas width="8" height="8"></canvas><div class="body">${about(h)}</div></div>`).join('')}</div>`
       : '<p class="mute">No holds yet: they come from this gym\'s captures, once meshed.</p>'}`;
+  document.querySelectorAll('select.move').forEach(sel => { sel.onchange = async () => {
+    const to = sel.value, name = sel.selectedOptions[0].textContent;
+    if (!to) return;
+    if (!confirm(`Move this capture to ${to === 'new' ? 'a gym of its own' : name}? Its holds leave this gym's library.`)) { sel.value = ''; return; }
+    try { const r = await api(`/api/gyms/${id}/move`, { json: { project: sel.dataset.project, to } }); location.href = `/gym/${r.gym.id}`; }
+    catch (e) { $('#msg').textContent = e.message; sel.value = ''; }
+  }; });
   // each card's picture, as it comes into view
   const todo = [];
   let busy = false;

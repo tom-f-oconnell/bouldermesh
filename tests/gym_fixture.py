@@ -55,7 +55,8 @@ def wall(placed: list[dict], size=(2.4, 2.0), step: float = 0.005, overhang_deg:
     """A wall with holds on it, as a capture's mesh.
 
     Args:
-        placed: the holds: [{seed, at: (x, y) metres from the wall's bottom left, turn_deg, r, h}] (r, h optional).
+        placed: the holds: [{seed, at: (x, y) metres from the wall's bottom left, turn_deg, r, h}] (r, h optional; with
+            flat: (half width, height), a flat-topped block instead of the seed's shape).
         size: the wall's width and height, metres. step: its mesh's triangles' short sides.
         overhang_deg, yaw_deg: how far it leans over, and which way it faces. metres_per_unit: the mesh's size.
         noise_m: how rough the mesh is (each vertex moved in and out by about this).
@@ -72,6 +73,9 @@ def wall(placed: list[dict], size=(2.4, 2.0), step: float = 0.005, overhang_deg:
     Z = np.zeros_like(X)
     for h in placed:
         f, reach = shape(h["seed"], h.get("r"), h.get("h"))
+        if h.get("flat"):       # a block with a flat top instead: (half its width, how far it stands out), its sides a centimetre wide
+            half, out = h["flat"]
+            f, reach = (lambda x, y, half=half, out=out: out * np.clip((half - np.maximum(np.abs(x), np.abs(y))) / 0.01, 0, 1)), half * 1.5
         x0, y0 = h["at"]
         j0, j1 = max(0, int((x0 - reach) / step)), min(nx, int((x0 + reach) / step) + 2)
         i0, i1 = max(0, int((y0 - reach) / step)), min(ny, int((y0 + reach) / step) + 2)
