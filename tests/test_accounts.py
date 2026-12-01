@@ -263,6 +263,8 @@ print("the server's accounts OK")
 
 # --- what an account adds: its own, within its quota, meshed last until approved, deleted only by marking -----------------
 import io  # noqa: E402
+import sqlite3  # noqa: E402
+import time  # noqa: E402
 import zipfile  # noqa: E402
 import urllib.request  # noqa: E402
 from test_public import PNG  # noqa: E402
@@ -325,6 +327,37 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (tmp / "data" / "projects" / pid / "scenery" / "scn_x_001.jpg").is_file() and not (tmp / "data" / "projects" / pid / "photos" / "scn_x_001.jpg").exists()
         assert req(B, "POST", f"/api/projects/{pid}/scenery", headers=BO, files=[("files", "x.jpg", b"x")])[0] == 403
         assert req(B, "POST", f"/api/projects/{pid}/scenery/done", {}, ANA)[2] == {"frames": 2, "queued": False}, "no mesh yet: fitted once it's made"
+        # its mesh's splat and panorama: hidden for everyone by Ana or an editor, not by Bo, nor once its photos were put in
+        # with another mesh's
+        db = sqlite3.connect(tmp / "data" / "bouldermesh.sqlite")
+        own, joined, pooled = "ab" * 6, "ac" * 6, "ad" * 6
+        for m, more in ((own, {}), (joined, {"adds_to": own}), (pooled, {"boulder": "x"})):
+            (tmp / "data" / "meshes" / m).mkdir(parents=True)
+            row = {"id": m, "name": m, "filename": "mesh.glb", "source": f"project:{pid}", "created": time.time(), **more}
+            db.execute(f"INSERT INTO meshes({','.join(row)}) VALUES({','.join('?' * len(row))})", list(row.values()))
+        db.commit()
+        hide = lambda m, h, body={"splat": True}: req(B, "POST", f"/api/meshes/{m}/scene", body, h)     # noqa: E731
+        st, _, r = hide(own, ANA)
+        assert st == 200 and r == {"scene_hidden": {"splat": True, "panorama": False}}, (st, r)
+        assert hide(own, ANA, {"panorama": True})[2] == {"scene_hidden": {"splat": True, "panorama": True}}
+        assert hide(own, BO)[0] in (403, 404) and hide(own, None)[0] == 401
+        assert hide(joined, ANA)[0] == 403 and hide(pooled, ANA)[0] == 403 and hide(joined, AUTH)[0] == 200
+        assert hide(own, ANA, {"rock": True})[0] == 400 and hide(own, ANA, {"splat": 1})[0] == 400 and hide(own, ANA, {})[0] == 400
+        (tmp / "data" / "meshes" / own / "scene.splat").write_bytes(b"x" * 32)
+        st, _, e = req(B, "GET", f"/meshes/{own}/scene.splat", headers=AUTH)
+        assert st == 403 and "hidden for this mesh" in e["error"], (st, e)
+        (tmp / "data" / "projects" / pid / "merged.json").write_text("{}")
+        assert hide(own, ANA)[0] == 403 and hide(own, AUTH, {"splat": False})[2]["scene_hidden"]["splat"] is False
+        (tmp / "data" / "projects" / pid / "merged.json").unlink()
+        db.execute("DELETE FROM meshes WHERE id=?", (pooled,))      # of no boulder there is: the list can't be made with it
+        db.commit()
+        st, _, listing = req(B, "GET", "/api/meshes?current=1", headers=ANA)
+        assert st == 200, listing
+        rows = {m["id"]: m for m in listing}
+        assert rows[own]["scene_may"] and rows[own]["scene_hidden"] == {"splat": False, "panorama": True} and not rows[joined].get("scene_may"), rows
+        db.execute("DELETE FROM meshes WHERE id IN (?, ?, ?)", (own, joined, pooled))
+        db.commit()
+        db.close()
         # the export: its own files, as a zip
         with urllib.request.urlopen(urllib.request.Request(B + f"/api/account/projects/{pid}/export", headers=ANA)) as z:
             names = zipfile.ZipFile(io.BytesIO(z.read())).namelist()

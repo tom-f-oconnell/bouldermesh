@@ -2964,6 +2964,8 @@ def carry_edits_between(old: str, new: str) -> list[str]:
         The files carried.
     """
     theirs, mine = MESHES / old, MESHES / new
+    if (theirs / SCENE_HIDDEN_FILE).exists() and not (mine / SCENE_HIDDEN_FILE).exists():
+        shutil.copyfile(theirs / SCENE_HIDDEN_FILE, mine / SCENE_HIDDEN_FILE)
     edits, drawn, hidden = beta_mod.load_edits(theirs), betalines.load_drawn(theirs), hidden_lines(old)
     described = describe_mod.load(theirs)
     wanted = {name for name, has in ((beta_mod.EDITS_FILE, edits), (betalines.DRAWN_FILE, drawn), (LINES_HIDDEN_FILE, hidden),
@@ -3931,6 +3933,46 @@ def hide_line(mid: str, climb: str, hidden: bool) -> dict:
         tmp.write_text(json.dumps(sorted(have)))
         tmp.replace(path)
     return mesh_lines(mid)
+
+
+SCENE_HIDDEN_FILE = "scene_hidden.json"     # in a mesh's folder: which parts of what's around it are hidden (SCENE_PARTS), for everyone
+SCENE_PARTS = ("splat", "panorama")         # the panorama both sharp (splat.PANO_FILE) and blurred (bowl.py)
+_scene_hidden_lock = threading.Lock()
+
+
+def hidden_scene(mid: str) -> dict[str, bool]:
+    """Which parts of what's around a mesh are hidden: {splat, panorama}."""
+    got = _read_json(MESHES / mid / SCENE_HIDDEN_FILE)
+    return {k: bool(isinstance(got, dict) and got.get(k)) for k in SCENE_PARTS}
+
+
+def hide_scene(mid: str, hidden: dict) -> dict[str, bool]:
+    """Hide parts of what's around a mesh from everyone, or show them: those of SCENE_PARTS hidden has. Returns hidden_scene().
+
+    Raises:
+        ValueError: it isn't {splat?: bool, panorama?: bool}.
+    """
+    if not isinstance(hidden, dict) or not hidden or any(k not in SCENE_PARTS or not isinstance(v, bool) for k, v in hidden.items()):
+        raise ValueError("send {splat: true or false, panorama: true or false}: whether each is hidden")
+    with _scene_hidden_lock:
+        now = {**hidden_scene(mid), **hidden}
+        tmp = MESHES / mid / (SCENE_HIDDEN_FILE + ".tmp")
+        tmp.write_text(json.dumps(now))
+        tmp.replace(MESHES / mid / SCENE_HIDDEN_FILE)
+    return now
+
+
+def scene_own(uid: str, mid: str | None = None) -> set[str]:
+    """The meshes (or just mid, if it's one) made from an account's own uploads alone, whose splats and panoramas it may
+    hide: not one that its photos were put in with others' (a capture that added to a mesh), nor a boulder's or a pool's."""
+    rows = q("SELECT m.id, p.id AS pid FROM meshes m JOIN projects p ON m.source = 'project:' || p.id WHERE p.user_id=? AND p.deleted_at IS NULL "
+             "AND m.adds_to IS NULL AND m.boulder IS NULL" + (" AND m.id=?" if mid else ""), uid, *([mid] if mid else []))
+    return {r["id"] for r in rows if not (PROJECTS / r["pid"] / MERGED_FILE).exists()}
+
+
+def may_scene(me: dict | None, mid: str) -> bool:
+    """Whether someone may hide a mesh's splat or panorama: an editor any's, an account its own's (scene_own())."""
+    return bool(me) and (not limited(me) or mid in scene_own(me["id"], mid))
 
 
 LINES_CHECKED = DATA / "cache" / "lines-checked.json"      # by mesh: its lines_stamp() when nothing there was to be made
@@ -6637,7 +6679,7 @@ KEPT_LINKED = (reconstruction.FILE, reconstruction.FEATURES_FILE)
 KEPT_CARRIED = (orientation.CAMERAS_FILE, "orientation.json", modelcheck.FILE, pipeline.MODELS_FILE, pipeline.MAPPER_FILE,
                 "placement.json", incremental_mod.ADD_FILE, "photo_sources.json", "heading.json", "views.json", "rest.json",
                 "scale.json", "scale.log", "scale_people.json", "beta.json", "beta.log", "beta_poses.json", "poses.json",
-                beta_mod.EDITS_FILE, betalines.DRAWN_FILE, LINES_HIDDEN_FILE, describe_mod.FILE, "locate.json", "locate.bin", "holds.json", beta_mod.SETS_FILE, "frame.json", "scene.splat", "scene-small.splat", "scene.json",
+                beta_mod.EDITS_FILE, betalines.DRAWN_FILE, LINES_HIDDEN_FILE, SCENE_HIDDEN_FILE, describe_mod.FILE, "locate.json", "locate.bin", "holds.json", beta_mod.SETS_FILE, "frame.json", "scene.splat", "scene-small.splat", "scene.json",
                 "scene-pano.webp", bowl_mod.FILE, bowl_mod.RECORD)
 KEPT_CARRIED_LIKE = ("beta_*.jpg",)
 
@@ -7036,7 +7078,7 @@ def timings_existing_meshes() -> None:
 _mesh_rows: dict[str, tuple] = {}
 MESH_ROW_TTL = 600
 MESH_ROW_FIELDS = ("texture", "cleanup", "orientation", "sources", "beta", "beta_public", "marked", "scale", "tie", "cameras_kept", "timings",
-                   "metrics", "check", "splat", "pano", "bowl", "ground", "pack", "v", "thumb")
+                   "metrics", "check", "splat", "pano", "bowl", "ground", "scene_has", "scene_hidden", "pack", "v", "thumb")
 
 
 def _mesh_stamp(mid: str) -> tuple:
@@ -7091,6 +7133,12 @@ def mesh_files_fields(r: dict) -> None:
     r["splat"] = bool(scene and (came == "walk" or came and st.get("viewer.splats_no_walk")))
     r["pano"] = scene and (MESHES / r["id"] / splat_mod.PANO_FILE).exists()
     r["bowl"] = bowl_shown(r["id"]) if r.get("texture") == "full" else None
+    r["scene_has"] = {"splat": r["splat"], "panorama": bool(r["pano"] or r["bowl"])}      # whether there's any, hidden or not
+    r["scene_hidden"] = hidden_scene(r["id"])
+    if r["scene_hidden"]["splat"]:
+        r["splat"] = False
+    if r["scene_hidden"]["panorama"]:
+        r["pano"], r["bowl"] = False, None
     r["ground"] = ground_mod.shown(MESHES / r["id"])
     try:
         r["pack"] = pack_info(r)
@@ -14124,6 +14172,8 @@ USER_MAY = (("POST", r"/api/meshes/[0-9a-f]+/beta/sets"), ("PATCH", r"/api/meshe
             ("DELETE", r"/api/meshes/[0-9a-f]+/beta/sets/[0-9a-z]+"),
             # what it adds: a project of its own (photos, videos, an app's capture), meshed when its turn comes
             ("POST", r"/api/projects"), ("POST", r"/api/projects/[0-9a-f]+/(photos|capture|capture/points|capture/log|capture/crash|reconstruct|scenery|scenery/done|area)"),
+            # whether its own upload's mesh shows its splat and its panorama (may_scene())
+            ("POST", r"/api/meshes/[0-9a-f]+/scene"),
             ("DELETE", r"/api/projects/[0-9a-f]+"), ("POST", r"/api/submissions/[0-9a-f]+/(approve|decline)"),
             # a large file of its own (a video, from the Upload tab) sent in parts, for the request that adds it to name
             ("POST", r"/api/uploads"), ("POST", r"/api/uploads/[0-9a-f]{12}"))
@@ -14725,7 +14775,10 @@ def _mesh_list(editor: bool, me: dict | None, waiting: dict[str, tuple]) -> list
     pooled_views = {r["id"]: viewpoints.load(MESHES / r["id"]) or {} for r in rows if r["boulder"]}
     homes = boulder_homes([r for r in rows if not r.get("replaced_by")], pooled_views)
     least, known_on = settings().get("boulders.placed_percent"), climbs_by_area()
+    own = scene_own(me["id"]) if me and limited(me) else set()
     for r in rows:
+        if editor or r["id"] in own:
+            r["scene_may"] = True       # may hide its splat and panorama (may_scene())
         r["climbs"] = by.get(r["id"], [])
         r["rating"] = rated.get(r["id"])
         r["old"] = mesh_is_old(r)
@@ -15245,7 +15298,7 @@ def contribution_pump() -> None:
 
 
 # ----------------------------------------------------------------- who changed what, and putting it back
-CHANGE_KINDS_BACK = ("cleanup", "heading", "beta-set", "beta-video", "line", "climb", "mesh", "current")     # those revert_change() can put back
+CHANGE_KINDS_BACK = ("cleanup", "heading", "beta-set", "beta-video", "line", "scene", "climb", "mesh", "current")     # those revert_change() can put back
 CLIMB_FIELDS = ("name", "grade", "lat", "lng", "boulder_name", "kind", "url", "coord_source")     # a climb's, as an editor changes them
 MESH_FIELDS = ("name", "lat", "lng")
 
@@ -15351,6 +15404,16 @@ def changing_line_hidden(who: dict | None, mid: str, climb: str, what: str, hidd
     return out
 
 
+def changing_scene(who: dict | None, mid: str, what: str, hidden: dict) -> dict:
+    """Hide parts of what's around a mesh, or show them (hide_scene()), noting who did and what was hidden, to put back."""
+    before = hidden_scene(mid)
+    after = hide_scene(mid, hidden)
+    if before != after:
+        record_change(who, "scene", mid, None, what, before=before, after=after)
+        forget_mesh_list()
+    return after
+
+
 def changing_video(who: dict | None, mid: str, tag: str, what: str, fn):
     """Change a video's beta as found by fn() (beta.edit_video()), noting who did and its edits before, to put back."""
     before = beta_mod.load_edits(MESHES / mid).get(tag)
@@ -15407,6 +15470,8 @@ def revert_change(cid: int, who: dict = REVERTER) -> dict:
         changing_video(who, mid, row["target"], what, lambda: beta_mod.put_edit(MESHES / mid, row["target"], before["edit"]))
     elif row["kind"] == "line" and "hidden" in before:
         changing_line_hidden(who, mid, row["target"], what, before["hidden"])
+    elif row["kind"] == "scene":
+        changing_scene(who, mid, what, before)
     elif row["kind"] == "line":
         changing_line(who, mid, row["target"], what, lambda: (betalines.put_drawn(MESHES / mid, row["target"], before["line"]), mesh_lines(mid)))
     elif row["kind"] in ("climb", "mesh"):
@@ -17448,6 +17513,9 @@ class Handler(BaseHTTPRequestHandler):
                 scene = name in (splat_mod.FILE, splat_mod.SMALL_FILE, splat_mod.PANO_FILE)
                 if scene and mode != "full" and not scene_free(mid):     # what's around the rock, learnt from all its photos
                     return self.send_json({"error": "not shown: the scene is made from photos that aren't all free to copy"}, 403)
+                hid = hidden_scene(mid) if scene or name == bowl_mod.FILE else None
+                if hid and hid["splat" if name in (splat_mod.FILE, splat_mod.SMALL_FILE) else "panorama"]:
+                    return self.send_json({"error": "not shown: hidden for this mesh"}, 403)
                 if name == bowl_mod.FILE:       # its backdrop, from all its photos too: its own version in its address
                     if mode != "full":
                         return self.send_json({"error": "not shown: the backdrop is made from photos that aren't all free to copy"}, 403)
@@ -17929,6 +17997,18 @@ class Handler(BaseHTTPRequestHandler):
                     points = body.get("points")
                     return self.send_json(changing_line(who, m[1], m[2], "line drawn by hand",
                                                         lambda: draw_line(m[1], m[2], points, who_name(who))))
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 400)
+            m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/scene", p)
+            if m:   # {splat?, panorama?}: whether each is hidden on it, for everyone
+                if not (MESHES / m[1]).is_dir() or self.unseen(m[1]):
+                    return self.send_json({"error": "not found"}, 404)
+                if not may_scene(me, m[1]):
+                    return self.send_json({"error": "that mesh isn't of your own upload alone: an editor may"}, 403)
+                try:
+                    body = self.read_json()
+                    said = [f"{k} {'hidden' if v else 'shown again'}" for k, v in body.items()] if isinstance(body, dict) else []
+                    return self.send_json({"scene_hidden": changing_scene(me, m[1], ", ".join(map(str, said)) or "scene", body)})
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/cleanup", p)

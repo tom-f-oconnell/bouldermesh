@@ -1865,7 +1865,7 @@ function showChanges(r) {
   const who = $('#chg-who'), had = who.value;
   who.innerHTML = '<option value="">anyone</option>' + r.people.map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join('');
   who.value = had;
-  const kinds = { cleanup: 'cleanup', heading: 'facing', 'beta-set': 'beta set', 'beta-video': 'video beta', line: 'line', climb: 'climb', mesh: 'mesh', current: 'version', approval: 'approval', request: 'request' };
+  const kinds = { cleanup: 'cleanup', heading: 'facing', 'beta-set': 'beta set', 'beta-video': 'video beta', line: 'line', scene: 'splat or panorama', climb: 'climb', mesh: 'mesh', current: 'version', approval: 'approval', request: 'request' };
   const mesh = id => !id ? '' : r.site_url ? `<a href="${esc(r.site_url)}/m/${esc(id)}" target="_blank" rel="noopener">${esc(id)}</a>` : esc(id);
   $('#chg-list').innerHTML = !r.changes.length ? '<div class="note">No changes noted yet.</div>' : `<table><tr><th>#</th><th>When</th><th>Who</th><th>Kind</th><th>What</th><th>Mesh</th><th></th></tr>${
     r.changes.map(c => `<tr><td>${c.id}</td><td>${new Date(c.at * 1000).toLocaleString()}</td><td>${esc(c.who)}</td><td>${esc(kinds[c.kind] || c.kind)}</td>

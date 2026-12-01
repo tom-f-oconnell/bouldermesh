@@ -2347,6 +2347,12 @@ shell they started on, and hid the sharper panorama), in front of the rock's mid
 6 rock radii off. Round the rock a clear space is kept (`viewer.splat_clear`, 1.2 of its radius, soft-edged), where the
 bowl's ground shows. A browser that can't have its shader changed shows no splat. Tried on one capture only.
 
+The sharp panorama's lower edge, cut at 8 degrees below level, fades in from there up to 6 above, into the bowl's ground.
+
+**Hidden on one mesh** (`scene_hidden.json`, `may_scene()`): the splat, or the panorama and bowl, aren't listed and their
+files are refused. Who may: an editor; an account, where the mesh's project is its own, adds to no mesh, has joined no
+other's photos and isn't a boulder's or a pool's. A later version of the mesh keeps it.
+
 The splat is fitted with gsplat to the photos a reconstruction placed, from `cameras.json`, as COLMAP's own points
 aren't kept: it starts from the mesh's vertices and a shell of points around the scene. People masks keep passers-by out,
 and each photo gets a colour correction of its own while fitting, for the light it was taken in. A random background

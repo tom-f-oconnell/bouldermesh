@@ -962,6 +962,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   <span class="seg" id="bgmode" title="Behind a mesh: the plain page colour, or a scene: a sky over ground the colour of the rock's foot, and around a reconstructed mesh, where its photos show it, what's really there"><button data-bg="solid">Solid</button><button data-bg="scene" class="on">Scene</button></span>
   <span class="plabel">Splats</span>
   <span class="seg" id="splatmode" title="With the Scene background, around a rock captured with its surroundings: what's near it, as its photos show it, over the blurred backdrop and behind the rock. Hide: the backdrop alone."><button data-splat="1" class="on">Show</button><button data-splat="0">Hide</button></span>
+  <span class="plabel sceneall" hidden>This mesh, for everyone</span>
+  <span class="sceneall" id="sceneall" hidden></span>
   <span class="plabel">Detail</span>
   <span class="seg" id="detailmode" title="How much of each mesh to load. Auto: a simplified copy at once, then all of it, with its texture as sharp as this device can use, unless the connection looks too slow for that, when a button offers it. Full: all of it, always. Preview: the simplified copy only, with the button for the rest."><button data-detail="auto" class="on">Auto</button><button data-detail="full">Full</button><button data-detail="preview">Preview</button></span>
   <span class="plabel">Walls in the way</span>
@@ -3072,7 +3074,8 @@ const ground = new THREE.Mesh(new THREE.CircleGeometry(150, 64), new THREE.MeshL
 ground.rotation.x = -Math.PI / 2;
 sky.renderOrder = ground.renderOrder = -2;     // drawn first, then the panorama over them, then everything else
 // The panorama (backend/splat.py's panorama()) over the sky and ground by its alpha, so that they still show where
-// nothing was seen. It's drawn round the camera, as a skybox is, as if infinitely far: what's far off looks the same way
+// nothing was seen. Its lower edge (8 degrees down, splat.PANO_LOWEST_DEG) fades in up to 6 degrees above level, into
+// what's drawn there before it: the bowl's ground and wall, or the plain ground and sky. It's drawn round the camera, as a skybox is, as if infinitely far: what's far off looks the same way
 // from anywhere the view goes, being many times further off than that (on a sphere round the mesh it would shift as the
 // view moved, by a degree or more zoomed out). So it follows only the mesh's turn, not where it is or its size. It blends
 // without being `transparent`, which would draw it after the mesh; neither depth tested nor written, so the ground still
@@ -3087,7 +3090,8 @@ const panoSky = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 16), new THREE.Sh
   uniforms: { map: { value: null }, toMesh: { value: new THREE.Matrix3() } },
   vertexShader: 'uniform mat3 toMesh; varying vec3 vDir;\nvoid main(){ vDir = toMesh * position; gl_Position = projectionMatrix * viewMatrix * vec4(cameraPosition + position, 1.0); }',
   fragmentShader: 'uniform sampler2D map; varying vec3 vDir;\nvoid main(){ vec3 d = normalize(vDir);\n'
-    + '  gl_FragColor = texture2D(map, vec2(atan(d.x, d.z) / 6.2831853 + 0.5, 0.5 - asin(clamp(d.y, -1.0, 1.0)) / 3.1415927));\n#include <colorspace_fragment>\n}',
+    + '  gl_FragColor = texture2D(map, vec2(atan(d.x, d.z) / 6.2831853 + 0.5, 0.5 - asin(clamp(d.y, -1.0, 1.0)) / 3.1415927));\n'
+    + '  gl_FragColor.a *= smoothstep(-0.1396, 0.1047, asin(clamp(d.y, -1.0, 1.0)));\n#include <colorspace_fragment>\n}',
 }));
 Object.assign(panoSky, { renderOrder: -1, frustumCulled: false, visible: false });
 const panoTurn = new THREE.Matrix4();
@@ -3181,6 +3185,7 @@ function applyScene(){
     if (f.color) ground.material.color.setRGB(...f.color.map(x => x * .85), THREE.SRGBColorSpace);
     else ground.material.color.setHex(0x9a8f7e);
   }
+  showSceneAll();
   if (current || splat || pano || bowl) { loadSplat(); loadPano(); loadBowl(); }     // not before a mesh is shown, which is also before its id is known
 }
 let bowl = null;     // {id, v, tex, b}: the backdrop drawn round the mesh now
@@ -3285,6 +3290,23 @@ async function loadSplat(){
     viewNote(`Showing the plain scene: what's around this rock wouldn't load (${e.message || e}).`);
   }
 }
+// The mesh in view's splat and panorama, hidden or shown for everyone: for editors, and for who uploaded it
+const SCENE_PARTS = { splat: 'Splat', panorama: 'Panorama' };
+function showSceneAll(){
+  const row = current && shownMesh ? meshesById[shownMesh] : null, has = row?.scene_may && !thumbMode ? Object.keys(SCENE_PARTS).filter(k => row.scene_has?.[k]) : [];
+  document.querySelectorAll('#prefs .sceneall').forEach(e => { e.hidden = !has.length; });
+  const html = has.map(k => `<label title="Whether anyone sees it on this mesh, whatever their own settings"><input type="checkbox" data-part="${k}" ${row.scene_hidden?.[k] ? '' : 'checked'}> ${SCENE_PARTS[k]}</label>`).join(' ');
+  if ($('#sceneall').dataset.html !== html) { $('#sceneall').innerHTML = html; $('#sceneall').dataset.html = html; }
+}
+$('#sceneall').addEventListener('change', async ev => {
+  const id = shownMesh, part = ev.target.dataset.part, hidden = !ev.target.checked;
+  try {
+    await api(`/api/meshes/${id}/scene`, { method: 'POST', json: { [part]: hidden } });
+    await refreshMeshes(); applyScene();
+    toast(`${SCENE_PARTS[part]} ${hidden ? 'hidden' : 'shown'} on this mesh, for everyone`, 3000);
+  } catch (e) { ev.target.checked = hidden; toast(e.message, 6000); }
+  delete $('#sceneall').dataset.html; showSceneAll();
+});
 document.querySelectorAll('#splatmode button').forEach(b => b.onclick = () => {
   splatOn = b.dataset.splat === '1';
   try { localStorage.setItem('bm_splat', splatOn ? '1' : '0'); } catch {}
