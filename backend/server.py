@@ -106,6 +106,7 @@ import settings as settings_mod  # noqa: E402
 import pipeline  # noqa: E402
 import proxy_ranges  # noqa: E402
 import pullwork  # noqa: E402
+import ground as ground_mod  # noqa: E402
 import splat as splat_mod  # noqa: E402
 import bowl as bowl_mod  # noqa: E402
 import timings as timings_mod  # noqa: E402
@@ -1984,6 +1985,7 @@ def take_over(mid: str, pid: str, log, demo: bool = False, carried: bool = False
         return
     if not (carried and (scale_mod.load(MESHES / mid) or {}).get("status") == "done"):     # its size, carried over
         queue_scale(mid)
+    find_ground(mid, pid)
     queue_splat(mid)
     queue_bowl(mid, soon=True)
     if (PROJECTS / pid / "scenery" / SCENERY_DONE).exists():     # a capture's scenery, all sent before its mesh was made
@@ -2426,6 +2428,9 @@ def save_capture_points(pid: str, raw: bytes) -> tuple[dict, int]:
     tmp = PROJECTS / pid / (CAPTURE_POINTS_FILE + ".part")
     tmp.write_bytes(raw)
     tmp.replace(PROJECTS / pid / CAPTURE_POINTS_FILE)
+    made = q("SELECT mesh_id FROM projects WHERE id=?", pid, one=True)["mesh_id"]
+    if made:        # they came after its mesh was made
+        find_ground(made, pid)
     return {"kept": n}, 200
 
 
@@ -6896,6 +6901,7 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
         if not demo and not worse:
             if not (carried and (scale_mod.load(MESHES / mid) or {}).get("status") == "done"):     # its size, carried over
                 queue_scale(mid)
+            find_ground(mid, pid)
             queue_splat(mid)
             queue_bowl(mid, soon=True)
             if (pdir / "scenery" / SCENERY_DONE).exists():     # a capture's scenery, all sent before its mesh was made
@@ -7030,7 +7036,7 @@ def timings_existing_meshes() -> None:
 _mesh_rows: dict[str, tuple] = {}
 MESH_ROW_TTL = 600
 MESH_ROW_FIELDS = ("texture", "cleanup", "orientation", "sources", "beta", "beta_public", "marked", "scale", "tie", "cameras_kept", "timings",
-                   "metrics", "check", "splat", "pano", "bowl", "pack", "v", "thumb")
+                   "metrics", "check", "splat", "pano", "bowl", "ground", "pack", "v", "thumb")
 
 
 def _mesh_stamp(mid: str) -> tuple:
@@ -7085,6 +7091,7 @@ def mesh_files_fields(r: dict) -> None:
     r["splat"] = bool(scene and (came == "walk" or came and st.get("viewer.splats_no_walk")))
     r["pano"] = scene and (MESHES / r["id"] / splat_mod.PANO_FILE).exists()
     r["bowl"] = bowl_shown(r["id"]) if r.get("texture") == "full" else None
+    r["ground"] = ground_mod.shown(MESHES / r["id"])
     try:
         r["pack"] = pack_info(r)
         r["v"], pictured = mesh_versions(r["id"], r["texture"], r["filename"])     # for its files' addresses, and its picture
@@ -11525,6 +11532,40 @@ def frames_from_video(pid: str, video: Path) -> None:
 
 _splats: "queue.Queue[str]" = queue.Queue()
 _splat_now: dict = {}       # {mid} while one is fitted
+
+
+_ground_lock = threading.Lock()
+
+
+def find_ground(mid: str, pid: str | None) -> None:
+    """Find the ground by a capture's mesh (ground.py), from the points its phone tracked, unless that's known: for where the
+    viewer's person stands. Nothing that goes wrong with it matters to the mesh. One at a time: reading a big mesh takes memory."""
+    d = MESHES / mid
+    if not pid or not (PROJECTS / pid / CAPTURE_POINTS_FILE).exists() or ground_mod.load(d):
+        return
+    try:
+        with _ground_lock:
+            import numpy as np
+            pos, faces = meshclean._geometry(*meshclean._read_glb(meshclean.mesh_file(d)))[:2]
+            faces = np.asarray(faces).reshape(-1, 3)
+            kept = scale_mod.kept_faces(d, len(faces))
+            faces = faces if kept is None else faces[kept]
+            V = np.asarray(pos)[faces[::max(1, len(faces) // 20000), 0]]
+            del pos, faces, kept
+            rec = ground_mod.find(d, PROJECTS / pid, V)
+            if rec:
+                ground_mod.save(d, rec)
+    except Exception as e:
+        print(f"{mid}: finding the ground by it: {type(e).__name__}: {e}", flush=True)
+
+
+def ground_existing() -> None:
+    """At startup: find the ground by the captures' meshes that haven't had it looked for as ground.py does now."""
+    time.sleep(120)
+    rows = [m for m in q("SELECT id, source FROM meshes WHERE replaced_by IS NULL AND source LIKE 'project:%' ORDER BY created DESC")
+            if (PROJECTS / m["source"].split(":", 1)[1] / CAPTURE_POINTS_FILE).exists() and not ground_mod.load(MESHES / m["id"])]
+    for m in background.each("The ground by captures' meshes", rows):
+        find_ground(m["id"], m["source"].split(":", 1)[1])
 
 
 def splat_counts() -> dict:
@@ -20271,6 +20312,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     for i in range(BOWL_AT_ONCE):
         threading.Thread(target=bowl_worker, daemon=True, name=f"bowl-{i}").start()
     threading.Thread(target=bowl_existing, daemon=True, name="bowl-existing").start()
+    threading.Thread(target=ground_existing, daemon=True, name="ground-existing").start()
     threading.Thread(target=reap_machines, daemon=True).start()
     threading.Thread(target=clean_existing_meshes, daemon=True).start()
     threading.Thread(target=orient_existing_meshes, daemon=True).start()

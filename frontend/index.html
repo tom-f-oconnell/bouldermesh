@@ -2677,6 +2677,8 @@ function madeHtml(m){
 }
 const FT = 0.3048;
 const SIZE_BY = { video: 'climbers\' limbs in videos', photos: 'climbers\' limbs in photos', standing: 'people standing near it', stated: 'Mountain Project\'s height', object: 'the object of known size', phone: 'the phone\'s motion tracking' };
+// Whether a capture's mesh stops well above the ground by it: it's a piece of the rock, and its height isn't the rock's
+const partOfRock = m => m.ground?.gap_m >= .3;
 function sizeHtml(m){
   if (m.source === 'upload' || !m.cameras_kept) return '';
   const s = m.scale, again = label => `<button class="sm sec findsize" title="Looks for people in its photos, measures them against the rock, and checks Mountain Project's height">${label}</button>`;
@@ -2686,7 +2688,7 @@ function sizeHtml(m){
   const r = s.height_m / s.metres_per_unit, lo = s.low * r, hi = s.high * r, mp = s.stated;
   const from = [s.videos ? `${s.videos} video${s.videos === 1 ? '' : 's'}` : '', s.photos ? 'photos' : '', s.standing ? `${s.standing} standing` : ''].filter(Boolean).join(', ')
     + (s.object ? `${s.videos || s.photos || s.standing ? '; ' : ''}${esc(s.object.what)} measured ${s.object.n} time${s.object.n === 1 ? '' : 's'}` : '');
-  return `<div><b>Size:</b> ~${s.height_m.toFixed(1)} m (${Math.round(s.height_m / FT)} ft) tall (${lo.toFixed(1)}–${hi.toFixed(1)} m), mostly by ${SIZE_BY[s.method] || s.method}${from ? ` (${from})` : ''}.`
+  return `<div><b>Size:</b> ~${s.height_m.toFixed(1)} m (${Math.round(s.height_m / FT)} ft) tall${partOfRock(m) ? ", what's meshed," : ''} (${lo.toFixed(1)}–${hi.toFixed(1)} m), mostly by ${SIZE_BY[s.method] || s.method}${from ? ` (${from})` : ''}.`
     + `${mp ? ` Mountain Project: ${Math.round(mp.m / FT)} ft.` : ''}${again('Find again')}</div>`;
 }
 function bindSize(el, m){
@@ -2817,6 +2819,23 @@ function personLabel(){
 }
 // Where they stand on a mesh with no beta: beside the rock, across the view it's first shown from, as near it as leaves them clear of all of it (an
 // overhang could hide them), on the mesh's own ground where it reaches there, else level with the rock's foot. h: their height, in view units.
+// The ground by a capture's mesh as its phone's tracked points have it (backend/ground.py), under or over a point of the
+// view; null where it isn't known. Good only near the mesh, so further off it's as at the edge of where it is.
+function trackedGround(x, z){
+  const g = shownMesh && current?.userData.meshId === shownMesh && !thumbMode && !cmp ? meshesById[shownMesh]?.ground : null, node = g && meshNode();
+  if (!node) return null;
+  node.updateWorldMatrix(true, false);
+  const p = new THREE.Vector3(x, 0, z).applyMatrix4(new THREE.Matrix4().copy(node.matrixWorld).invert());
+  const dx = p.x - g.middle[0], dz = p.z - g.middle[1], k = Math.min(1, g.reach / (Math.hypot(dx, dz) || 1));
+  const X = g.middle[0] + dx * k, Z = g.middle[1] + dz * k;
+  return new THREE.Vector3(p.x, g.plane[0] * X + g.plane[1] * Z + g.plane[2], p.z).applyMatrix4(node.matrixWorld).y;
+}
+// Where someone h tall would have their feet: on the mesh's own ground (the heights of what's under them, floor), else on
+// the ground found by it, else at the mesh's foot
+function standOn(at, floor, foot, h){
+  const g = trackedGround(at.x, at.z), own = floor.length ? floor[floor.length >> 1] : null;
+  return own != null && (g == null || Math.abs(own - g) < .15 * h) ? own : g ?? foot;
+}
 function personSpot(obj, h){
   obj.updateMatrixWorld(true);
   const v = new THREE.Vector3(), pts = [], box = mainBox(obj), mid = box.getCenter(new THREE.Vector3());
@@ -2840,7 +2859,7 @@ function personSpot(obj, h){
       const at = mid.clone().addScaledVector(right, side * off);
       const near = pts.filter(p => Math.hypot(p[0] - at.x, p[2] - at.z) < .3 * h);
       const under = near.filter(p => p[1] < foot + .4 * h && Math.hypot(p[0] - at.x, p[2] - at.z) < .15 * h).map(p => p[1]).sort((a, b) => a - b);
-      at.y = under.length ? under[under.length >> 1] : foot;
+      at.y = standOn(at, under, foot, h);
       // ground, rather than rock or a bush: nothing from their knees up to over their head
       const clear = !near.some(p => p[1] > at.y + .25 * h && p[1] < at.y + 1.1 * h);
       if (!clear && off <= far) continue;
@@ -2920,7 +2939,7 @@ function betaSpot(obj, h){
   for (let off = edge + .45 * h; ; off += .1 * h) {
     const at = mid.clone().addScaledVector(out, off), near = strip.filter(p => Math.hypot(p[0] - at.x, p[2] - at.z) < .3 * h);
     const floor = near.filter(p => p[1] < under && Math.hypot(p[0] - at.x, p[2] - at.z) < .15 * h).map(p => p[1]).sort((a, b) => a - b);
-    at.y = floor.length ? floor[floor.length >> 1] : foot;
+    at.y = standOn(at, floor, foot, h);
     if (!near.some(p => p[1] > at.y + .25 * h && p[1] < at.y + 1.1 * h) || off > reach + .4 * h) return { at, out };
   }
 }
@@ -3125,7 +3144,10 @@ function applyScene(){
   scene.background = new THREE.Color(on ? s.horizon : getComputedStyle(root).getPropertyValue('--bg').trim());
   document.querySelectorAll('#bgmode button').forEach(b => b.classList.toggle('on', b.dataset.bg === bgMode));
   document.querySelectorAll('#splatmode button').forEach(b => b.classList.toggle('on', (b.dataset.splat === '1') === splatOn));
-  const f = on && current ? current.userData.footing ??= footing(current) : null;
+  let f = on && current ? current.userData.footing ??= footing(current) : null;
+  const mid = current && mainBox(current).getCenter(new THREE.Vector3()), low = mid ? trackedGround(mid.x, mid.z) : null;     // where it's known, below a mesh that ends above it
+  if (f && low != null && low < f.y) f = { ...f, y: low };
+  if (grid) grid.position.y = Math.min(-.001, low ?? 0);
   ground.visible = contact.visible = !!f;     // with no mesh, only the sky: no ground to look down at, or a shadow of nothing
   if (terrainShown) ground.visible = false;
   if (f) {

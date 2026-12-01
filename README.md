@@ -1746,6 +1746,7 @@ Security, then WAF, then *Rate limiting rules* (or *Security rules*, then a rate
     backend/betagoes.py            each video's goes at its climb, and the climb's start and finish from all of them
     backend/scale.py               how big a mesh is, from the people in its photos and Mountain Project's height
     backend/admin.py               the admin page's server; frontend/admin.html is the page
+    backend/ground.py              the ground by a capture's mesh, from the points its phone tracked
     backend/devshow.py             the admin page's Dev tab; deploy/show.py puts things on it
     backend/settings.py            the admin page's settings, and credentials kept encrypted
     backend/volunteers.py          volunteers fetching YouTube videos: their tokens, the queue, and their port
@@ -1960,6 +1961,7 @@ gets every optional check; the tests also pass without them.
     python3 tests/test_sitehealth.py  # offline: the daily summary of how the site went for visitors, from made-up reports
     python3 tests/test_restart.py     # offline: what visitors can see as it starts, what waits, requests finished as it stops
     python3 tests/test_mesh_list.py   # offline: the kept list of meshes: fresh, older while made again, a change waited for
+    python3 tests/test_ground.py      # offline: the ground by a capture's mesh, from its phone's tracked points
     python3 tests/test_devshow.py     # offline: the admin page's Dev tab, and what's put up on it
     python3 tests/test_admin.py       # offline: the admin page's settings, credentials and photo permissions
     python3 tests/test_capture.py     # offline: plans and guides for the phone apps, readings in photos, size and place from them, captures merged

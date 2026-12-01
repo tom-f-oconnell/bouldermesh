@@ -2475,6 +2475,22 @@ its torch, in a stage with CUDA's compiler. A phone gets `scene-small.splat`, th
 panorama (`scene-pano.webp`, equirectangular in the mesh's frame, transparent where nothing was seen) is drawn behind
 the splat, over the drawn sky and ground.
 
+### The ground by a capture's mesh (`backend/ground.py`)
+
+A capture's photos often show only part of a rock, so its mesh ends above the ground, and the person for scale, stood at
+the mesh's foot, floated (0.7 m up on Triceratops, whose mesh is 0.9 m of a bigger rock). The phone's tracking found the
+ground as it went, in metres. Of its points within 1 m of the mesh, `ground.py` takes the broadest low plane at most 10
+degrees from level, where it has 1.5 times the cells of the levels just above, hardly anything below it, the phone
+mostly 0.5 to 2.3 m over it, and the same height from each half of the points and from a wider ring.
+
+Tried on the 12 captures with a mesh to read (Dec 1, 2026). On the six whose mesh reaches the floor it's within 4 cm of
+the mesh's own foot, which it doesn't use. Four whose mesh ends above it have the gap: 0.71 m (Triceratops) and 0.93 to
+1.43 m (three close-ups of holds). Two (Desk, Laundry Basket) have no plane that stands out (ratios 1.05 and 0.26), and
+keep the mesh's foot. Triceratops is the weakest found, at 1.78, so the least ratio, 1.5, is a guess between these.
+
+The viewer stands the person on it (on the mesh's own ground where that agrees), and puts its plain ground and grid
+there. The notes say "what's meshed" of a size where the mesh ends 0.3 m or more above it.
+
 ### Depth as a guide where few photos look (not built)
 
 With few photos, a splat puts each blob at whatever depth reproduces the photos it was fitted to. Seen from anywhere
