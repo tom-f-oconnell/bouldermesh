@@ -14649,16 +14649,60 @@ def given_meshes(names: set[str], since: float, climb: dict, harvest: str) -> li
     return out
 
 
+def bring_beta_back(later: str, earlier: str) -> str:
+    """Beta marked on a later version of a mesh brought to an earlier one that's made current again (take_out()), at the
+    same spots of the rock, by the cameras the two placed from the same photos (frames.tie()): each set of beta the
+    earlier lacks, as it is (its owner's, shared or not, as it was), one changed on the later since it was carried
+    there as it is now, and the lines drawn by hand for climbs the earlier has none for. Nothing is taken off either:
+    the later version keeps all of its own. Returns what was brought, in words, or why nothing could be."""
+    theirs, mine = MESHES / later, MESHES / earlier
+    sets, drawn = beta_mod.load_sets(theirs), betalines.load_drawn(theirs)
+    if not sets and not drawn:
+        return "no beta of its own to bring"
+    try:
+        found = frames.tie(json.loads((theirs / "cameras.json").read_text()), json.loads((mine / "cameras.json").read_text()))
+    except (OSError, ValueError):
+        return "its beta couldn't be brought: one of the two meshes' cameras weren't kept"
+    if found["status"] != "tied":
+        return f"its beta couldn't be brought, as the two meshes couldn't be lined up ({found.get('why') or 'too few cameras shared'})"
+    move = lambda point: [round(x, 5) for x in frames.apply(found, point)]  # noqa: E731
+    have = beta_mod.load_sets(mine)
+    at = {one["id"]: k for k, one in enumerate(have)}
+    new = changed = 0
+    for one in sets:
+        moved = {**one, "holds": [{**h, "id": h.get("id") or beta_mod.hold_id(h["p"]), "p": move(h["p"])} for h in one["holds"]],
+                 "from": {"mesh": later, "set": one["id"]}}
+        if one["id"] not in at:
+            have.append(moved)
+            new += 1
+        elif (one.get("updated") or 0) > (have[at[one["id"]]].get("updated") or 0) + 1:     # changed there since it was carried
+            have[at[one["id"]]] = moved
+            changed += 1
+    if new or changed:
+        beta_mod.save_sets(mine, have)
+    lines = betalines.load_drawn(mine)
+    more = {cid: {**one, "p": [move(p) for p in one["p"]]} for cid, one in drawn.items() if cid not in lines}
+    if more:
+        tmp = mine / (betalines.DRAWN_FILE + ".tmp")
+        tmp.write_text(json.dumps({**lines, **more}))
+        tmp.replace(mine / betalines.DRAWN_FILE)
+        want_lines(earlier)
+    said = [x for x in (new and f"{plural(new, 'set')} of beta", changed and f"{plural(changed, 'set')} as changed since", more and f"{plural(len(more), 'line')} drawn by hand") if x]
+    return ("brought from the version with them: " + ", ".join(said)) if said else "all its beta was on the version before already"
+
+
 def take_out(pid: str, by: dict | None = None) -> dict:
     """Take the photos a project added to a climb out of it again, in one go: unlinked from the climb's harvest (and
     from the project of any mesh given them), so nothing made later has them; then each current mesh given them gives
     way to the version before it (make_current(): that version's own beta, size, splat and scenery come back with it,
-    as they're kept with each version), where that version is the one they were first added to. Where there's no such
+    as they're kept with each version, and what was marked on the version with them is brought to it where the two
+    line up: bring_beta_back()), where that version is the one they were first added to. Where there's no such
     version to go back to (meshes were made again since, for other reasons too, or the one before is gone), the climb is
     meshed again without them instead. The project itself stays, as its account's, marked taken out.
 
     Returns:
-        {"reverted": [mesh ids current again], "remeshing": whether the climb was asked to be meshed again, "photos": how many were taken out}
+        {"reverted": [mesh ids current again], "remeshing": whether the climb was asked to be meshed again, "photos": how many
+        were taken out, "beta": what beta came to each mesh current again from the version with them, in words}
 
     Raises:
         ValueError: it never joined a climb, or was taken out already, or the climb is being worked on now.
@@ -14686,13 +14730,18 @@ def take_out(pid: str, by: dict | None = None) -> dict:
             src = _read_json(PROJECTS / holder / "sources.json")
             if src and any(f.get("file") in names for f in src.get("files") or []):
                 (PROJECTS / holder / "sources.json").write_text(json.dumps({**src, "files": [f for f in src["files"] if f.get("file") not in names]}))
-        reverted, remesh = [], False
-        for head in [m for m in given if not m["replaced_by"]]:
+        reverted, remesh, beta = [], False, []
+        heads = [m for m in given if not m["replaced_by"]]
+        for head in heads:
             chain = [m for m in given if m["id"] == head["id"] or m["replaced_by"] == head["id"]]
             before = q("SELECT id FROM meshes WHERE replaced_by=? AND created<? ORDER BY created DESC LIMIT 1", head["id"], state["merged"], one=True)
             if len(chain) == 1 and before and (MESHES / before["id"]).is_dir():
                 make_current(before["id"])
                 reverted.append(before["id"])
+                try:    # what was marked on the version with them, on this one too, where the two line up
+                    beta.append(f"mesh {before['id']}: {bring_beta_back(head['id'], before['id'])}")
+                except Exception as e:  # noqa: BLE001 - the mesh is back either way
+                    beta.append(f"mesh {before['id']}: its beta couldn't be brought ({type(e).__name__}: {e})")
             else:
                 remesh = True
         if remesh and climb:
@@ -14705,18 +14754,20 @@ def take_out(pid: str, by: dict | None = None) -> dict:
                 said, code = reprocess_whole(climb["id"], "rebuild")
                 if code != 202:
                     append_log(hp, f"-- not meshed again after photos were taken out ({said.get('error')}): mesh it again from its card")
-        state.update(taken_out=time.time(), reverted=reverted, remeshing=remesh)
+        state.update(taken_out=time.time(), reverted=reverted, remeshing=remesh, was=[m["id"] for m in heads], beta=beta)
         state.pop("wait", None)
         q("UPDATE projects SET adding=?, status='new' WHERE id=?", json.dumps(state), pid, write=True)
         who = (by or {}).get("name") or "the owner"
         said = (f"{plural(gone, 'photo')} taken out of {climb['name'] if climb else 'its climb'} by {who}: "
                 + (f"mesh {', '.join(reverted)} current again" if reverted else "")
                 + (("; " if reverted else "") + "the climb meshed again without them" if remesh else "")
-                + ("no mesh had been made from them" if not reverted and not remesh else ""))
+                + ("no mesh had been made from them" if not reverted and not remesh else "") + "".join(f"; {b}" for b in beta))
         append_log(pid, said)
         append_log(hp, "-- " + said)
         record_change(by, "approval", reverted[0] if reverted else None, pid, f"took the photos of {proj.get('name') or pid} out of {climb['name'] if climb else 'their climb'}")
-        return {"reverted": reverted, "remeshing": remesh, "photos": gone}
+        if beta:
+            meshes_changed()
+        return {"reverted": reverted, "remeshing": remesh, "photos": gone, "beta": beta}
 
 
 def addition_view(proj: dict) -> dict:
@@ -14742,7 +14793,10 @@ def addition_view(proj: dict) -> dict:
     else:
         said = f"for {name}: not sent yet"
     out = bool(state.get("taken_out"))
-    return {"climb": name, "state": said, "mesh": None if out else state.get("mesh"), "placed": state.get("placed"), "of": n,
+    # mesh: the climb's with them, or once they're out the version before, current again; was: once they're out, the
+    # version made with them, kept as an older one, which whoever added them can still open
+    return {"climb": name, "state": said, "mesh": ((state.get("reverted") or [None])[0] if out else state.get("mesh")),
+            "was": (state.get("was") or [None])[0] if out else None, "placed": state.get("placed"), "of": n,
             "in": bool(state.get("merged")) and not out,      # in the climb's photos now: the owner may take them out (take_out())
             "going": not out and (proj["status"] in (ADDING, HELD) or bool(state.get("queued_at") and not state.get("done") and not state.get("gave_up")))}
 

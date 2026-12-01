@@ -4850,6 +4850,7 @@ async function refreshProjects(){
         ${busy || p.back_wait ? '<button class="stop sm sec" title="Stops its job now, or takes it out of the queue; Retry carries on from the last step it finished. An area\'s climb in progress is paused on its area\'s card instead">Stop</button>' : ''}
         <button class="rec sm ${recLook(p).sec ? 'sec' : ''}" title="${esc(recLook(p).tip)}" ${busy || (p.adding && ['adding', 'held'].includes(p.status)) ? 'disabled' : ''}>${p.adding ? (p.status === 'new' ? 'Send to its climb' : 'Send again') : 'Reconstruct'}</button>
         ${p.mesh_id || p.adding?.mesh ? '<button class="sec sm view">View mesh</button>' : ''}
+        ${p.adding?.was ? `<button class="sec sm viewwas" title="The version of ${esc(p.adding.climb)}'s mesh made with these photos, kept as an older version, with the beta marked on it">View it with these</button>` : ''}
         ${p.adding?.in && isOwner() ? `<button class="sec sm takeout owneronly" title="Takes these photos out of ${esc(p.adding.climb)}'s own, and puts its mesh back to the version before them, with that version's beta, size and scenery; or, if it's been meshed again since for other reasons, meshes it again without them">Take out of its climb</button>` : ''}
         ${p.climb_id?`<button class="sec sm climb">Climb</button>`:''}
         <span class="grow"></span><button class="danger sm del" title="Delete project">✕</button>
@@ -4910,8 +4911,9 @@ async function refreshProjects(){
       catch(e){ toast(e.message); }
     });
     d.querySelector('.view')?.addEventListener('click', () => viewMesh(p.mesh_id || p.adding.mesh, null, 'project'));
+    d.querySelector('.viewwas')?.addEventListener('click', () => viewMesh(p.adding.was, null, 'project'));
     d.querySelector('.takeout')?.addEventListener('click', async () => {
-      if (!await askDanger(`Take "${p.name}" out of ${p.adding.climb}?`, `Its photos leave ${p.adding.climb}'s own, and its mesh goes back to the version before them, with that version's beta, size and scenery (or is made again without them, if it's been meshed again since). The upload itself stays with its account.`, 'Take them out')) return;
+      if (!await askDanger(`Take "${p.name}" out of ${p.adding.climb}?`, `Its photos leave ${p.adding.climb}'s own, and its mesh goes back to the version before them, with that version's beta, size and scenery, and what's been marked on the version with them where the two line up (or is made again without them, if it's been meshed again since). The version with them is kept as an older one, and the upload stays with its account.`, 'Take them out')) return;
       try {
         const r = await api(`/api/projects/${p.id}/take-out`, { method: 'POST' });
         toast(`${plural(r.photos, 'photo')} taken out` + (r.reverted.length ? ': its mesh is as it was before them' : '') + (r.remeshing ? ': it\'s being meshed again without them' : ''), 8000);

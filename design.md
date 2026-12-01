@@ -2911,7 +2911,13 @@ by themselves:
   has them; and each current mesh given them gives way to the version before (`make_current()`). A version's beta,
   size, splat and scenery are kept in its own folder, so they come back with it, and nothing is computed. Only where
   there's no one version to go back to (the climb was meshed again since, for other reasons too) is it meshed again
-  without them instead. Beta marked by hand on the version with them stays on that version, now an older one.
+  without them instead.
+- **Beta goes both ways, and nothing is taken off.** The version with the photos is kept as an older one, with all
+  that was marked on it; whoever added them can open it (*View it with these*) beside the one current again. What was
+  marked on it comes to the restored version too, where the two line up by the cameras they share (`frames.tie()`):
+  by `supersede()` where that had no beta of its own, else `bring_beta_back()`, which adds the sets it lacks and the
+  lines drawn by hand. A set keeps its owner and whether it's shared, so one kept private shows only to them. Beta
+  the uploader added isn't undone: only the mesh everyone sees is.
 - A tab with tabs of its own shows a `.subtabs` row; each pane is still `pane-<name>`, and `goTab()` takes either name.
 
 ## Accounts (`backend/accounts.py`)

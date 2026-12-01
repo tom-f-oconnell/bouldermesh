@@ -89,7 +89,9 @@ when the photos are added, and when the mesh made from them is there (with how m
 photos were never gathered has them gathered first. The card on *Upload* says how far it's got. *Take out of its climb*, on
 that card for the owner, undoes it in one go: the photos leave the climb's own, and its mesh goes back to the version
 before them, with that version's beta, size and scenery (or, if it was meshed again since for other reasons, is made
-again without them).
+again without them). The version made with them is kept as an older one, which whoever added them can still open from
+their card (*View it with these*), and beta marked on it is brought to the restored mesh where the two line up, each
+set as it was: one kept private shows only to its owner.
 
 The *Meshes* tab's search takes words from a mesh's name, its climbs' names and grades, its boulder or its area, and
 lists under the meshes the climbs that match and have no mesh yet. The share button beside the box copies a link to that

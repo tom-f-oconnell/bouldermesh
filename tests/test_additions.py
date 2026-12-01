@@ -126,14 +126,34 @@ with tempfile.TemporaryDirectory() as tmp:
         current = lambda: [m["id"] for m in req(B, "GET", "/api/meshes?current=1", headers=AUTH)[2] if m["source"] == f"project:{hp}" and not m["replaced_by"]]  # noqa: E731
         with_bo, with_later = mine(BO)[0]["adding"]["mesh"], mine()[0]["adding"]["mesh"]
         assert current() == [with_bo] and mine(BO)[0]["adding"]["in"]
+        # beta Bo marks on the version with his photos, kept to himself: on the version before too, once that's current again
+        st, _, own = req(B, "POST", f"/api/meshes/{with_bo}/beta/sets", {"name": "Bo's way", "shared": False}, BO)
+        assert st in (200, 201), own
+        sid = (own.get("set") or own)["id"]
+        assert req(B, "PATCH", f"/api/meshes/{with_bo}/beta/sets/{sid}", {"holds": [{"p": [0.1, 0.2, 0.3], "role": "hand"}]}, BO)[0] == 200
         assert req(B, "POST", f"/api/projects/{bp}/take-out", headers=BO)[0] in (401, 403), "the owner's alone"
+        # the version before has a set of its own already, so this one is added to its (not just carried, as to a version with none)
+        assert req(B, "POST", f"/api/meshes/{with_later}/beta/sets", {"name": "There before"}, AUTH)[0] in (200, 201)
+        # (a demo mesh keeps no cameras: the same five given to both versions here, so they line up as they are)
+        cams = [{"name": f"h{i}.jpg", "q": [1.0, 0.0, 0.0, 0.0], "t": [float(i), float(i * i % 3), 2.0 + i % 2]} for i in range(5)]
+        for mid in (with_bo, with_later):
+            (tmp / "data" / "meshes" / mid / "cameras.json").write_text(json.dumps(cams))
         st, _, out = req(B, "POST", f"/api/projects/{bp}/take-out", headers=AUTH)
-        assert st == 200 and out == {"reverted": [with_later], "remeshing": False, "photos": 1}, out
+        assert st == 200 and (out["reverted"], out["remeshing"], out["photos"]) == ([with_later], False, 1) and len(out["beta"]) == 1, out
+        has = lambda mid, tok: "Bo's way" in json.dumps(req(B, "GET", f"/api/meshes/{mid}/beta", headers=tok)[2])  # noqa: E731
+        assert has(with_bo, BO), "still on the version with them, which whoever added them still opens"
+        assert "brought from the version with them: 1 set of beta" in out["beta"][0], out
+        assert "There before" in json.dumps(req(B, "GET", f"/api/meshes/{with_later}/beta", headers=ANA)[2]), "what it had stays"
+        assert has(with_later, BO) and not has(with_later, ANA) and not has(with_bo, ANA), "his own, kept to himself, on both"
+        kept = [x for x in json.loads((tmp / "data" / "meshes" / with_later / "betasets.json").read_text())["sets"] if x["name"] == "Bo's way"][0]
+        assert kept["from"] == {"mesh": with_bo, "set": sid} and [round(x, 3) for x in kept["holds"][0]["p"]] == [0.1, 0.2, 0.3], kept
+        assert with_bo in [m["id"] for m in req(B, "GET", "/api/meshes", headers=BO)[2]], "listed for them, as an older version"
         assert current() == [with_later] and f"up{bp[:8]}_bo.jpg" not in ups() and len(ups()) == 4, (current(), ups())
         files = [f["file"] for f in json.loads((hdir / "sources.json").read_text())["files"]]
         assert not any(bp[:8] in f for f in files) and sum(pid[:8] in f for f in files) == 4, files
         row = mine(BO)[0]
-        assert row["status"] == "new" and "as it was before them" in row["adding"]["state"] and not row["adding"]["in"] and not row["adding"]["mesh"], row
+        assert row["status"] == "new" and "as it was before them" in row["adding"]["state"] and not row["adding"]["in"], row
+        assert (row["adding"]["mesh"], row["adding"]["was"]) == (with_later, with_bo), row
         assert req(B, "POST", f"/api/projects/{bp}/take-out", headers=AUTH)[0] == 409, "once"
         # Ana's, which two meshes were made from: no one version to go back to, so the climb is meshed again without them
         st, _, out = req(B, "POST", f"/api/projects/{pid}/take-out", headers=AUTH)
