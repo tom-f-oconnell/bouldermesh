@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Describe a climb's holds · BoulderMesh</title>
+<style>
+  :root { --bg: #f6f5f2; --card: #fff; --fg: #222; --mute: #6b6b6b; --line: #ddd; --focus: #2a6fdb; --bad: #c62828;
+          --start: #2a6fdb; --hand: #7a4fd0; --finish: #c2409a; --foot: #6f7780; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #17181a; --card: #222427; --fg: #e8e8e8; --mute: #9a9a9a; --line: #3a3c40; --focus: #6fa3ff; --bad: #ff6b6b;
+          --start: #6fa3ff; --hand: #b89cff; --finish: #ee82c8; --foot: #a3abb5; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, sans-serif; }
+  header, main { padding: 10px 16px; max-width: 1100px; }
+  h1 { font-size: 19px; margin: 4px 0; }
+  a { color: var(--focus); }
+  .mute { color: var(--mute); } .bad { color: var(--bad); }
+  p { max-width: 65em; margin: 4px 0 8px; }
+  .cols { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+  .cols > div { flex: 1 1 300px; min-width: 0; }
+  svg { width: 100%; max-height: 75vh; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+  svg g, .row { cursor: pointer; }
+  .row { display: block; width: 100%; text-align: left; border: 1px solid transparent; background: none; color: inherit; font: inherit; padding: 4px 8px; border-radius: 6px; }
+  .row.on { border-color: var(--focus); background: var(--card); }
+  .start { color: var(--start); } .hand { color: var(--hand); } .finish { color: var(--finish); } .foot { color: var(--foot); }
+  #form { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-bottom: 10px; }
+  label { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin: 5px 0; }
+  input, select, button.b { font: inherit; border: 1px solid var(--line); background: var(--bg); color: var(--fg); border-radius: 6px; padding: 4px 8px; }
+  input { width: 6em; }
+</style>
+</head>
+<body>
+<header><a id="up" href="/">← The mesh</a><h1>Describe a climb's holds</h1><div class="mute" id="sum"></div></header>
+<main>
+  <p>A hold you know can be described, and gym replicas then match what you say in place of what the mesh shows. A description is
+    kept with the spot on the rock, so every set of beta and video that uses the hold has it. Plans already made don't change: set the climb again.</p>
+  <p id="msg" class="mute" role="status">Loading…</p>
+  <div class="cols"><div id="map"></div><div><div id="form" hidden></div><div id="list"></div></div></div>
+</main>
+<script type="module">
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+let token = null;
+try { token = localStorage.getItem('bm_token'); } catch {}
+const mid = location.pathname.split('/')[2], qs = new URLSearchParams(location.search);
+const url = `/api/meshes/${mid}/described`, ask = qs.get('set') ? { set: qs.get('set') } : { video: qs.get('video') };
+async function api(u, body) {
+  const r = await fetch(u, { headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+const SHAPES = { ledge: 'Edge, crimp or ledge', jug: 'Jug (30° incut)', pocket: 'Pocket', block: 'Pinch, rail or block', dome: 'Sloper (a dome)' };
+const NAMES = { depth: 'Depth, mm', width: 'Width, mm', height: 'Height, mm', radius: 'Radius of its curve, mm', lean_deg: 'Incut, ° (below 0: sloping; 0: square to the rock\'s face)' };
+const OF = { 'block.depth': 'Stands out, mm', 'dome.height': 'Stands out, mm', 'block.height': 'Length, mm', 'block.width': 'Across, as pinched, mm' };
+const said = g => `${SHAPES[g.shape]}: ` + Object.entries(g).filter(([k]) => !['shape', 'turn_deg'].includes(k)).map(([k, v]) =>
+  k === 'lean_deg' ? (v ? `${Math.abs(v)}° ${v > 0 ? 'incut' : 'sloping'}` : 'square') : `${k} ${v} mm`).join(', ') + (g.turn_deg ? `, turned ${g.turn_deg}°` : '');
+const say = t => { $('#msg').textContent = t; };
+let data, chosen = null, asked = 0, timer;
+
+function draw() {
+  $('#list').innerHTML = data.holds.map((h, i) => `<button class="row ${i === chosen ? 'on' : ''}" data-i="${i}"><b>${i + 1}</b> <span class="${esc(h.role)}">${esc(h.role)}</span> `
+    + (h.given ? esc(said(h.given)) : '<span class="mute">as the mesh shows it</span>') + '</button>').join('');
+  if (data.holds.every(h => h.at)) {
+    const xs = data.holds.map(h => h.at[0]), ys = data.holds.map(h => h.at[1]), x0 = Math.min(...xs) - .3, y1 = Math.max(...ys) + .3;
+    const w = Math.max(...xs) + .3 - x0 + (Math.max(...xs) - x0) * .05, t = y1 - Math.min(...ys) + .3, k = Math.max(w, t) / 30;
+    $('#map').innerHTML = `<svg viewBox="0 0 ${w} ${t}" role="img" aria-label="The holds as seen from where the photos were taken">` + data.holds.map((h, i) =>
+      `<g data-i="${i}"><circle cx="${h.at[0] - x0}" cy="${y1 - h.at[1]}" r="${k * .6}" fill="var(--${esc(h.role)})" fill-opacity="${h.given ? 1 : .25}" stroke="${i === chosen ? 'var(--fg)' : `var(--${esc(h.role)})`}" stroke-width="${k * (i === chosen ? .2 : .1)}"/>
+       <text x="${h.at[0] - x0 + k * .8}" y="${y1 - h.at[1] + k * .3}" font-size="${k}" fill="var(--fg)">${i + 1}</text></g>`).join('')
+      + '</svg><p class="mute">The holds as seen from where the photos were taken. Filled: described.</p>';
+  } else $('#map').innerHTML = '<p class="mute">Where the photos were taken from isn\'t known, so the holds aren\'t drawn.</p>';
+  for (const el of document.querySelectorAll('[data-i]')) el.onclick = () => { chosen = +el.dataset.i; draw(); form(data.holds[chosen].given || { shape: 'ledge' }); $('#form').scrollIntoView({ block: 'nearest' }); };
+}
+
+function read() {
+  const g = { shape: $('#shape').value };
+  for (const el of document.querySelectorAll('#form input')) g[el.name] = el.value.trim() === '' ? null : Number(el.value);
+  return g;
+}
+
+function form(g) {
+  const h = data.holds[chosen];
+  const fields = Object.entries({ ...data.shapes[g.shape], turn_deg: [-180, 180, 0] }).map(([k, [a, b, d]]) =>
+    `<label>${k === 'turn_deg' ? 'Turned anticlockwise, ° (90: pulled right; -90: left; 180: up)' : OF[g.shape + '.' + k] || NAMES[k]}
+     <input type="number" name="${k}" min="${a}" max="${b}" step="any" value="${g[k] ?? d}"></label>`).join('');
+  $('#form').hidden = false;
+  $('#form').innerHTML = `<b>Hold ${chosen + 1}</b><label>Shape <select id="shape">${Object.entries(SHAPES).map(([k, t]) => `<option value="${k}" ${k === g.shape ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+    ${fields}<p id="reads" class="mute"></p><button class="b" id="save">Save</button> ${h.given ? '<button class="b" id="forget">Go by the mesh instead</button>' : ''}`;
+  $('#shape').onchange = () => form({ shape: $('#shape').value });
+  for (const el of document.querySelectorAll('#form input')) el.oninput = preview;
+  $('#save').onclick = () => send(read());
+  if ($('#forget')) $('#forget').onclick = () => send(null);
+  preview();
+}
+
+function preview() {
+  const n = ++asked, hold = data.holds[chosen].id, given = read();
+  clearTimeout(timer);
+  $('#reads').className = 'mute'; $('#reads').textContent = 'Reading it…';
+  timer = setTimeout(async () => {
+    try { const r = await api(url, { ...ask, hold, given, try: true }); if (n === asked) $('#reads').textContent = `To a hand, as gravity has it: ${r.text}. The rock there ${Math.abs(r.overhang_deg) < 2 ? 'is upright' : r.overhang_deg > 0 ? `overhangs ${r.overhang_deg}°` : `is a ${-r.overhang_deg}° slab`}, by the mesh.`; }
+    catch (e) { if (n === asked) { $('#reads').className = 'bad'; $('#reads').textContent = e.message; } }
+  }, 500);
+}
+
+async function send(given) {
+  try {
+    ++asked; clearTimeout(timer);
+    $('#save').disabled = true;
+    data = await api(url, { ...ask, hold: data.holds[chosen].id, given });
+    draw(); form(data.holds[chosen].given || { shape: 'ledge' });
+    say(given ? `Hold ${chosen + 1} is kept as described.` : `Hold ${chosen + 1} goes by the mesh.`);
+  } catch (e) { $('#save').disabled = false; say(e.message); }
+}
+
+$('#up').href = `/m/${mid}`;
+try {
+  data = await api(`${url}?${new URLSearchParams(ask)}`);
+  $('#sum').textContent = data.name || '';
+  draw(); say('');
+} catch (e) { say(e.message); }
+</script>
+</body>
+</html>

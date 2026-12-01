@@ -895,6 +895,9 @@ the rock's is (how deep and how wide it is for fingers, and which way its surfac
 
 - **Asking for one** (editors): a gym's *Climbs set here* page (`/gym/<id>/replicas`). Give it a mesh's link, pick one
   of its sets of beta or one of its videos' holds, and how to set it. It's made in the background, in a minute or so.
+- **Describing its holds** (editors): the form and each plan link to `/describe/<mesh>`, where a hold you know is put as an
+  edge, jug, pocket, pinch or sloper with its measures, and matched as that in place of what the mesh shows. It's kept
+  with the spot on the rock, for every set and video that uses it.
 - **Two ways to set.** *Any hold, anywhere* takes any library hold at any turn, each no more often than the gym has it.
   *Only holds where they are now* lays the climb over what's on the wall (a spray wall, or a gym you can't reset) and
   says which holds to use.
@@ -1925,7 +1928,7 @@ gets every optional check; the tests also pass without them.
     python3 tests/test_gym_server.py  # offline: gym captures looked over by the server, the set of holds to photograph close up, /api/gyms
     python3 tests/test_grip.py        # offline: what a hand gets from holds of known shape: depth, width, lean, pull; turned records; rough and coarse meshes; what a mesher bridged
     python3 tests/test_replica.py     # offline: a made-up climb set in a made-up gym, anywhere and with only the holds on the wall; over a lip; unseen, described and part-guessed holds
-    python3 tests/test_replica_server.py  # offline: a climb set in a fixture gym by the server, asked for and read as its page does
+    python3 tests/test_replica_server.py  # offline: a climb set in a fixture gym by the server, asked for and read as its page does; holds described by hand
     python3 tests/test_api.py         # spins up the server on a free port, runs the whole flow incl. a harvest job
     python3 tests/test_public.py      # the editing token and read-only modes, other sites' pages refused, the page's policy and headers, what's served how
     python3 tests/test_links.py       # offline: the names in climbs' and boulders' links, clashes, renames, deleted meshes

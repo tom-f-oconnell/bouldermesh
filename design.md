@@ -3397,8 +3397,12 @@ and the blur keeps. What a real mesh does (rounds edges by a triangle or two, fi
 up the tops of holds above the cameras) wants a hold captured both ways: close up, and in a web mesh.
 
 The way round it today: a hold someone knows can be described instead (`"given": {"shape": "ledge", "depth": 10,
-"width": 70, "lean_deg": 0}` on a set's hold: `gripshapes.py`'s shapes), and is matched as described. Nothing on the
-site writes that yet.
+"width": 70, "lean_deg": 0}`: `gripshapes.py`'s shapes), and is matched as described. Editors do that at
+`/describe/<mesh>?set=<id>` or `?video=<tag>`, which reads a description back as a hand would have it on the rock's face
+there. `backend/describe.py` keeps them in the mesh's `described.json`, each by where it is (a climb's hold within 6 cm
+of it), not by a hold's id: so it is every set's and video's that uses the hold, outlasts finding beta again, and goes
+to a rebuilt mesh with editors' other changes. It isn't taken to a capture tied to the mesh, which may show the hold
+better than it was described.
 
 ### Holds a gym's photos only partly showed
 

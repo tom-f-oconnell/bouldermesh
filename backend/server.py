@@ -82,6 +82,7 @@ import frames  # noqa: E402
 import gyms as gyms_mod  # noqa: E402
 import gymwall  # noqa: E402
 import holdlib  # noqa: E402
+import describe as describe_mod  # noqa: E402
 import replica as replica_mod  # noqa: E402
 import links as links_mod  # noqa: E402
 import thumbs as thumbs_mod  # noqa: E402
@@ -2890,12 +2891,14 @@ def carry_edits_between(old: str, new: str) -> list[str]:
     """
     theirs, mine = MESHES / old, MESHES / new
     edits, drawn, hidden = beta_mod.load_edits(theirs), betalines.load_drawn(theirs), hidden_lines(old)
-    wanted = {name for name, has in ((beta_mod.EDITS_FILE, edits), (betalines.DRAWN_FILE, drawn), (LINES_HIDDEN_FILE, hidden))
+    described = describe_mod.load(theirs)
+    wanted = {name for name, has in ((beta_mod.EDITS_FILE, edits), (betalines.DRAWN_FILE, drawn), (LINES_HIDDEN_FILE, hidden),
+                                       (describe_mod.FILE, described))
               if has and not (mine / name).exists()}
     if not wanted:
         return []
     found, move = {}, None
-    if drawn or any(e.get("holds") for e in edits.values()):
+    if drawn or described or any(e.get("holds") for e in edits.values()):
         try:
             found = frames.tie(json.loads((theirs / "cameras.json").read_text()), json.loads((mine / "cameras.json").read_text()))
         except (OSError, ValueError):
@@ -2904,7 +2907,8 @@ def carry_edits_between(old: str, new: str) -> list[str]:
             move = lambda point: [round(x, 5) for x in frames.apply(found, point)]  # noqa: E731
     made = {beta_mod.EDITS_FILE: beta_mod.moved_edits(edits, move, found.get("scale", 1.0)),
             betalines.DRAWN_FILE: {cid: {**one, "p": [move(p) for p in one["p"]]} for cid, one in drawn.items()} if move else {},
-            LINES_HIDDEN_FILE: sorted(hidden)}
+            LINES_HIDDEN_FILE: sorted(hidden),
+            describe_mod.FILE: {"holds": describe_mod.moved(described, move, found.get("scale", 1.0))} if move and described else {}}
     out = []
     for name in sorted(wanted):
         if made[name]:
@@ -3486,7 +3490,7 @@ def replica_holds(mid: str, set_id: str | None, video: str | None) -> tuple[list
         one = next((s for s in beta_mod.load_sets(MESHES / mid) if s["id"] == set_id), None)
         if one is None:
             raise ValueError("the mesh has no such set of beta")
-        holds = [{"id": h.get("id"), "p": h["p"], "role": h.get("role"), "r_m": h.get("r_m"), "given": h.get("given")} for h in one.get("holds") or []]
+        holds = [{"id": h.get("id"), "p": h["p"], "role": h.get("role"), "r_m": h.get("r_m")} for h in one.get("holds") or []]
         name = one.get("name")
     else:
         found = beta_mod.apply_edits(beta_shown(mid, beta_mod.load(MESHES / mid), want=False), beta_mod.load_edits(MESHES / mid))
@@ -3497,7 +3501,60 @@ def replica_holds(mid: str, set_id: str | None, video: str | None) -> tuple[list
         name = one.get("label") or one.get("title")
     if not holds:
         raise ValueError("that has no holds")
-    return holds, name
+    holds = [{**h, "id": str(h["id"] if h.get("id") is not None else beta_mod.hold_id(h["p"]))} for h in holds]
+    return describe_mod.apply(holds, describe_mod.load(MESHES / mid)), name
+
+
+_describing = threading.Lock()      # one description read or kept at a time
+
+
+def described_view(mid: str, set_id: str | None, video: str | None) -> dict:
+    """A climb's holds for the page that describes them (describe.py): {name, shapes, holds: [{id, role, given?, at?}]},
+    in the order a plan has them.
+
+    Raises:
+        ValueError: as replica_holds(), or the mesh's size isn't known.
+    """
+    size = metres_per_unit(mid)
+    if not size:
+        raise ValueError("the mesh's size isn't known, so no replica of its climbs can be set")
+    holds, name = replica_holds(mid, set_id, video)
+    try:
+        at = describe_mod.front(holds, json.loads((MESHES / mid / "cameras.json").read_text()), size)
+    except (OSError, ValueError):
+        at = None
+    return {"name": name, "shapes": describe_mod.SHAPES,
+            "holds": [{"id": h["id"], "role": h.get("role") or "hand", "given": h.get("given"), "at": at and at[i]} for i, h in enumerate(holds)]}
+
+
+def describe_hold(mid: str, body: dict, who: dict | None) -> dict:
+    """Describe a climb's hold: {set | video, hold, given (null: go by the mesh), try?}. Returns described_view(); with
+    try, nothing is kept, and it's how the hold would read ({text, overhang_deg}).
+
+    Raises:
+        ValueError: no such climb or hold, or not a description.
+    """
+    set_id, video, given = body.get("set") or None, body.get("video") or None, body.get("given")
+    if bool(set_id) == bool(video):
+        raise ValueError("give one of the mesh's sets of beta or videos")
+    size = metres_per_unit(mid)
+    if not size:
+        raise ValueError("the mesh's size isn't known, so no replica of its climbs can be set")
+    if given is not None or body.get("try"):
+        given = describe_mod.checked(given)
+    with _describing:
+        holds, name = replica_holds(mid, set_id, video)
+        hold = next((h for h in holds if h["id"] == str(body.get("hold"))), None)
+        if hold is None:
+            raise ValueError("the climb has no such hold")
+        if body.get("try"):
+            V, F = gyms_mod.read_mesh(MESHES / mid)
+            one = replica_mod.climb(V, F, [{**hold, "given": given}], size)["holds"][0]
+            return {"text": one["summary"]["text"], "overhang_deg": one["overhang_deg"]}
+        describe_mod.put(MESHES / mid, holds, hold["id"], given, size, (who or {}).get("name"))
+    record_change(who, "hold-described", mid, hold["id"], f"hold of {name or mid} " + ("described" if given else "no longer described"),
+                  before={"given": hold.get("given")}, after={"given": given})
+    return described_view(mid, set_id, video)
 
 
 def want_replica(gid: str, body: dict, by: str | None) -> dict:
@@ -6494,7 +6551,7 @@ KEPT_LINKED = (reconstruction.FILE, reconstruction.FEATURES_FILE)
 KEPT_CARRIED = (orientation.CAMERAS_FILE, "orientation.json", modelcheck.FILE, pipeline.MODELS_FILE, pipeline.MAPPER_FILE,
                 "placement.json", incremental_mod.ADD_FILE, "photo_sources.json", "heading.json", "views.json", "rest.json",
                 "scale.json", "scale.log", "scale_people.json", "beta.json", "beta.log", "beta_poses.json", "poses.json",
-                beta_mod.EDITS_FILE, betalines.DRAWN_FILE, LINES_HIDDEN_FILE, "locate.json", "locate.bin", "holds.json", beta_mod.SETS_FILE, "frame.json", "scene.splat", "scene-small.splat", "scene.json",
+                beta_mod.EDITS_FILE, betalines.DRAWN_FILE, LINES_HIDDEN_FILE, describe_mod.FILE, "locate.json", "locate.bin", "holds.json", beta_mod.SETS_FILE, "frame.json", "scene.splat", "scene-small.splat", "scene.json",
                 "scene-pano.webp", bowl_mod.FILE, bowl_mod.RECORD)
 KEPT_CARRIED_LIKE = ("beta_*.jpg",)
 
@@ -16619,6 +16676,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_file(FRONTEND / "gym.html")
             if re.fullmatch(r"/gym/[0-9a-f]{8}/replicas(/[0-9a-f]{8})?", p):   # climbs set in a gym, and one of them: a page of their own too
                 return self.send_file(FRONTEND / "replica.html")
+            if re.fullmatch(r"/describe/[0-9a-f]+", p):   # a climb's holds described by hand: its data only for editors
+                return self.send_file(FRONTEND / "describe.html")
+            m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/described", p)
+            if m:   # ?set= or ?video=: a climb's holds and how each is described (describe.py)
+                if READ_ONLY or (EDIT_TOKEN and not self.is_editor()):
+                    return self.send_json({"error": "describing holds is for editors: sign in"}, 401)
+                if not (MESHES / m[1]).is_dir():
+                    return self.send_json({"error": "not found"}, 404)
+                try:
+                    return self.send_json(described_view(m[1], (qs.get("set") or [None])[0], (qs.get("video") or [None])[0]))
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 400)
             m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})/replicas(?:/([0-9a-f]{8}))?", p)
             if m:   # the climbs set in a gym (without their holds), or one of them
                 if not gym_view(m[1], gym_seen_by(self.who(), self.is_editor())):
@@ -17233,6 +17302,14 @@ class Handler(BaseHTTPRequestHandler):
                   time.time(), "user", body.get("climb_id"), me["id"], None if me["id"] is None else int(pre), "pre-approved" if pre else None,
                   time.time() if pre else None, write=True)
                 return self.send_json({"id": pid, "name": name}, 201)
+            m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/described", p)
+            if m:   # {set | video, hold, given, try?}: what one of a climb's holds is, by someone who knows it
+                if not (MESHES / m[1]).is_dir():
+                    return self.send_json({"error": "not found"}, 404)
+                try:
+                    return self.send_json(describe_hold(m[1], self.read_json(), self.who()))
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 400)
             m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})/replicas", p)
             if m:   # {mesh, set | video, mode, section?}: set a climb in a gym (made in the background: its plan says when it's done)
                 try:

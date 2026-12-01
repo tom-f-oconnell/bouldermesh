@@ -883,6 +883,7 @@ def climb_of(mesh_dir: Path, set_id: str | None = None, video: str | None = None
         ValueError: the mesh's size isn't known, or it has no such set or video, or that has no holds.
     """
     import beta
+    import describe
     import gyms
     mesh_dir = Path(mesh_dir)
     try:
@@ -895,7 +896,7 @@ def climb_of(mesh_dir: Path, set_id: str | None = None, video: str | None = None
         one = next((s for s in beta.load_sets(mesh_dir) if s["id"] == set_id), None)
         if one is None:
             raise ValueError("the mesh has no such set of beta")
-        holds = [{"id": h.get("id"), "p": h["p"], "role": h.get("role"), "r_m": h.get("r_m"), "given": h.get("given")} for h in one.get("holds") or []]
+        holds = [{"id": h.get("id"), "p": h["p"], "role": h.get("role"), "r_m": h.get("r_m")} for h in one.get("holds") or []]
         about.update(set=set_id, name=one.get("name"))
     else:
         record = beta.apply_edits(beta.load(mesh_dir), beta.load_edits(mesh_dir))
@@ -907,7 +908,7 @@ def climb_of(mesh_dir: Path, set_id: str | None = None, video: str | None = None
     if not holds:
         raise ValueError("that has no holds")
     V, F = gyms.read_mesh(mesh_dir)
-    return climb(V, F, holds, mpu, progress=progress), about
+    return climb(V, F, describe.apply(holds, describe.load(mesh_dir)), mpu, progress=progress), about
 
 
 def text(plan: dict) -> str:

@@ -155,6 +155,75 @@ try:
 except urllib.error.HTTPError as e:
     assert e.code == 400 and "set" in json.loads(e.read())["error"]
 
+# ---- a hold described by hand: read back, kept where it is, matched as described, forgotten ------------------------------
+import describe  # noqa: E402
+D = f"/api/meshes/{ROCK}/described"
+assert b"Describe a climb's holds" in get(f"/describe/{ROCK}", raw=True)
+view = get(D + "?set=set1")
+assert len(view["holds"]) == 5 and not any(h["given"] for h in view["holds"]) and view["holds"][0]["at"] is None, view
+rock_cams = front(r)
+(server.MESHES / ROCK / "cameras.json").write_text(json.dumps(rock_cams))
+view = get(D + "?set=set1")
+for a, x in zip(view["holds"], on_rock):        # as seen from in front: the right way round
+    for b, y in zip(view["holds"], on_rock):
+        assert abs((a["at"][0] - b["at"][0]) - (x["at"][0] - y["at"][0])) < 0.25 and abs((a["at"][1] - b["at"][1]) - 0.966 * (x["at"][1] - y["at"][1])) < 0.1, (a, b)
+hid = view["holds"][2]["id"]
+pocket = {"shape": "pocket", "width": 40, "height": 25, "depth": 25}
+tried = post(D, {"set": "set1", "hold": hid, "given": pocket, "try": True})
+assert tried["text"].startswith("pocket") and "2 fingers" in tried["text"] and abs(tried["overhang_deg"] - 15) < 4, tried
+left_ledge = post(D, {"set": "set1", "hold": hid, "given": {"shape": "ledge", "turn_deg": -90}, "try": True})
+assert "to the left" in left_ledge["text"], left_ledge
+assert not (server.MESHES / ROCK / describe.FILE).exists(), "a try keeps nothing"
+view = post(D, {"set": "set1", "hold": hid, "given": pocket})
+assert view["holds"][2]["given"] == {**pocket, "turn_deg": 0.0} and sum(bool(h["given"]) for h in view["holds"]) == 1, view
+view = post(D, {"set": "set1", "hold": hid, "given": {**pocket, "width": 60}})
+assert len(describe.load(server.MESHES / ROCK)) == 1 and view["holds"][2]["given"]["width"] == 60
+for bad in ({"shape": "cube"}, {"shape": ["ledge"]}, {"shape": "ledge", "depth": 0}, {"shape": "ledge", "depth": None}, {"shape": "ledge", "depth": float("nan")},
+            {"shape": "dome", "radius": 50, "height": 80}, "ledge"):
+    try:
+        describe.checked(bad)
+        raise AssertionError(bad)
+    except ValueError:
+        pass
+for shape, measures in describe.SHAPES.items():     # at its least and its most, every shape can be read
+    for k in (0, 1):
+        given = {"shape": shape, **{name: m[k] for name, m in measures.items()}}
+        assert post(D, {"set": "set1", "hold": hid, "given": given, "try": True})["text"], given
+for body in ({"set": "set1", "hold": "nope", "given": pocket}, {"hold": hid, "given": pocket}, {"set": "set1", "hold": hid, "try": True}):
+    try:
+        post(D, body)
+        raise AssertionError(body)
+    except urllib.error.HTTPError as e:
+        assert e.code == 400, body
+# another set's hold 3 cm away is the same hold; one 20 cm away isn't
+p = holds[2]["p"]
+both = [{"id": "a", "p": [p[0], p[1] + 0.03 / 0.61, p[2]]}, {"id": "b", "p": [p[0], p[1] + 0.2 / 0.61, p[2]]}]
+assert [bool(h.get("given")) for h in describe.apply(both, describe.load(server.MESHES / ROCK))] == [True, False]
+assert replica.climb_of(server.MESHES / ROCK, "set1")[0]["holds"][2]["given"], "from a shell too"
+stub3 = post(f"/api/gyms/{gid}/replicas", {"mesh": ROCK, "set": "set1"})
+server.make_replica(server._replicas_wanted.get_nowait())
+told = get(f"/api/gyms/{gid}/replicas/{stub3['id']}")
+assert [h["given"] for h in told["holds"]] == [False, False, True, False, False] and told["holds"][2]["rock"]["kind"] in ("edge", "pocket"), told["holds"][2]
+# only editors may see or change them, on a site with a token
+server.EDIT_TOKEN = "secret"
+try:
+    for ask in (lambda: get(D + "?set=set1"), lambda: post(D, {"set": "set1", "hold": hid, "given": None})):
+        try:
+            ask()
+            raise AssertionError("not an editor")
+        except urllib.error.HTTPError as e:
+            assert e.code == 401
+finally:
+    server.EDIT_TOKEN = ""
+# a rebuilt mesh takes it over, at the same spot in its own coordinates
+NEW = "cccc00000002"
+(server.MESHES / NEW).mkdir()
+(server.MESHES / NEW / "cameras.json").write_text(json.dumps([{**c, "t": [2 * x for x in c["t"]]} for c in rock_cams]))    # twice the units
+assert describe.FILE in server.carry_edits_between(ROCK, NEW)
+one = next(iter(describe.load(server.MESHES / NEW).values()))
+assert np.allclose(one["p"], 2 * np.array(p), atol=1e-3) and abs(one["near"] - 2 * describe.NEAR_M / 0.61) < 1e-3 and one["given"]["width"] == 60, one
+assert not any(h["given"] for h in post(D, {"set": "set1", "hold": hid, "given": None})["holds"]) and not describe.load(server.MESHES / ROCK)
+
 # a plan a restart left unmade is made when the worker starts
 left = post(f"/api/gyms/{gid}/replicas", {"mesh": ROCK, "set": "set1", "mode": "as set"})
 server._replicas_wanted.get_nowait()
