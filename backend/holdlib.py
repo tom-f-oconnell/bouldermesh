@@ -33,7 +33,7 @@ from pathlib import Path
 
 import gymwall
 
-VERSION = 1
+VERSION = 2     # 2: the mesher's fill isn't counted as seen
 FILE = "library.json"
 CELL = 0.004            # a height map's cell, metres
 H_MIN = 0.006           # a spot this far out from its panel is part of a hold: under it is the mesh's own roughness
@@ -44,6 +44,9 @@ AREA_MOST = 0.6         # and at most this: bigger is the building
 REACH_MOST = 0.45       # what's further out from a panel than this isn't on it
 VOLUME_R = 0.2          # a hold whose footprint is as big as a circle of this radius is a volume
 SEEN_VIEWS = 2          # cameras that have to look at a face for it to count as seen
+FILL_EDGE_M = 0.02      # a face with a side longer than this, and than FILL_TIMES the middle one of its panel's bumps' faces',
+FILL_TIMES = 4.0        # and FILL_AREAS times the middle one's area, is the mesher's fill over what wasn't seen, not
+FILL_AREAS = 25.0       # something seen (the first real holds' models were 26 to 56% such faces, and counted as seen)
 SEEN_DEG = 72.0         # each from within this of square on to it
 SEEN_FAR = 8.0          # and this near, metres
 FULL = 0.8              # a hold with this share of its surface seen is known all round
@@ -196,6 +199,12 @@ def cut(V, F, panels: list[gymwall.Panel], owner, cams: list[dict] | None = None
         seen_face = np.ones(len(F), bool)
         if cams is not None:
             seen_face[cand] = views(C[cand], N[cand], cams) >= SEEN_VIEWS
+        # the mesher's bridges over what no photo saw aren't seen, whichever cameras they face: big triangles from a
+        # hold's crest down to the wall behind it, where the rest of the mesh is a millimetre or two fine. Big both
+        # ways: a long sliver up a steep side is what a coarse mesh makes of something it did see
+        tri = V[F[cand]]
+        edge = np.linalg.norm(tri - tri[:, [1, 2, 0]], axis=2).max(axis=1)
+        seen_face[cand[(edge > max(FILL_EDGE_M, FILL_TIMES * float(np.median(edge)))) & (A[cand] > FILL_AREAS * float(np.median(A[cand])))]] = False
         pts, face = _points(V, F, cand, rng)
         pu, pv, ph = pan.coords(pts)
         u0, v0 = math.floor(float(pu.min()) / CELL) * CELL - 4 * CELL, math.floor(float(pv.min()) / CELL) * CELL - 4 * CELL

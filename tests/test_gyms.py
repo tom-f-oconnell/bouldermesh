@@ -164,6 +164,32 @@ small, _ = gymwall.panels(near["V"] * kn, near["F"], eyes=eyes_n, min_area=0.02)
 assert [p.kind for p in small] == ["wall"], "its flat top (0.03 m2) stands out from the wall round it: not a panel, whatever the least area"
 assert not gymwall._on_a_panel(np_[0].point(np.array([0.0, 0.05]), np.array([0.0, 0.05]), 0.6), 0.03, np_), "a flat piece far off a panel isn't something on it"
 
+# a hold seen from one side: the mesher bridges from its crest down to the wall behind with a few big triangles (over
+# half of the first real hold's model was that). Whichever cameras face them, those aren't seen
+step = 0.004
+part = wall([{"seed": 4, "at": (0.3, 0.3), "turn_deg": 0.0, "r": 0.08, "h": 0.05}], size=(0.6, 0.6), step=step, floor=False, seed=8, noise_m=0.0005)
+nx = ny = int(0.6 / step) + 1
+j0, j1, i0, i1, s10 = 75, 75 + 40, 75 - 40, 75 + 40, 10
+cells = np.arange((ny - 1) * (nx - 1)).reshape(ny - 1, nx - 1)
+gone = cells[i0:i1, j0:j1].ravel()
+keep = np.ones(len(part["F"]), bool)
+keep[gone] = keep[gone + (ny - 1) * (nx - 1)] = False
+at = lambda i, j: i * nx + j  # noqa: E731
+fan = [t for i in range(i0, i1, s10) for t in ((at(i, j0), at(i, j1), at(i + s10, j1)), (at(i, j0), at(i + s10, j1), at(i + s10, j0)))]
+bridged = {**part, "F": np.vstack([part["F"][keep], np.array(fan)])}
+kp = part["metres_per_unit"]
+cp = holdlib.cameras(front(part), kp)
+pp, po = gymwall.panels(bridged["V"] * kp, bridged["F"], eyes=np.array([c["c"] for c in cp]))
+hb = holdlib.cut(bridged["V"] * kp, bridged["F"], pp, po, cp)[0]
+whole = holdlib.cut(part["V"] * kp, part["F"], *gymwall.panels(part["V"] * kp, part["F"], eyes=np.array([c["c"] for c in cp])), cp)[0]
+assert len(hb) == 1 and len(whole) == 1 and whole[0].seen > 0.9 and whole[0].full, [(h.seen, h.full) for h in whole]
+assert 0.3 < hb[0].seen < 0.7 and not hb[0].full, hb[0].seen
+was, holdlib.FILL_AREAS = holdlib.FILL_AREAS, 1e12
+try:
+    assert holdlib.cut(bridged["V"] * kp, bridged["F"], pp, po, cp)[0][0].seen > 0.9, "which is that rule's doing: the cameras face the bridge"
+finally:
+    holdlib.FILL_AREAS = was
+
 # no floor holds unless asked for: a hold lying on the floor is one only with floors
 k1 = w1["metres_per_unit"]
 flat = wall([{"seed": 3, "at": (0.5, 0.5), "turn_deg": 20.0}], size=(1.2, 1.0), overhang_deg=-90.0, floor=False, seed=5)     # a wall laid flat: a floor

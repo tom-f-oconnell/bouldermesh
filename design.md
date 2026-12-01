@@ -3245,6 +3245,13 @@ tries every turn 7.5° apart on a coarse copy, then closes in on the best three 
 - *Only what was seen counts.* A mesher fills what no photo saw with a guess. A face counts as seen if two cameras
   look at it from within 72° of square on (what's in the way isn't checked); a cell whose top wasn't seen is left out
   of the comparison. So a hold seen from below is matched on its underside and front alone.
+- *The fill itself isn't seen.* The first real holds were each photographed from one side, and the mesher bridged
+  from each one's crest down to the wall behind with a fan of 10 to 20 cm triangles, where the rest of the mesh is
+  a millimetre fine. Cameras face a bridge as they face anything, so those holds counted as 84 and 89% seen, "known
+  all round" (bm1 found it, drawing the models: 26 to 56% of their area was such faces). A face with a side over
+  2 cm and four times the middle one of its panel's bumps', and 25 times the middle one's area, now isn't seen
+  (`FILL_*`): those holds are 38 and 12% seen. Big both ways, as a long sliver up a steep side is what a coarse
+  mesh makes of something it did see.
 - *How alike.* The maps' mean difference where both were seen, against 1.6 times what one hold's own two sightings
   differ by: half a millimetre, a fiftieth of how far it stands out, and two thirds of how rough the two meshes are.
   Scoring against the meshes' own roughness is what lets one limit serve a fine mesh and a coarse one. Their footprints
@@ -3299,10 +3306,11 @@ capture's own 10 photos placed against the mesh it added to gave the tie their j
 5 mm (11 mm at worst, across 1.2 m); and that a real mesh (461,000 faces) is looked over in 2 s.
 
 The first three real captures (Nov 30, 2026, one hold each, close up) gave one mesh with no panel (above), one whose
-model check failed, and one with a wall and six holds on it. On the first, with the smaller least area, the hold is
-cut whole: 22 cm across, 8.3 cm proud, 75% of it seen. Nothing has been matched against a library yet, so every
-threshold of the matching is still a guess: holds from one maker's set differ less than these made-up ones, and real
-meshes are rough in patches rather than evenly.
+model failed its check (nothing is taken from such a mesh: `run()`'s `untrusted`), and one with a wall and six bumps
+on it, three of them seen enough to join the library (35 to 40%, the mesher's fill not counted). On the first, with
+the smaller least area, the hold is cut whole: 8.3 cm proud, 61% of it seen. Nothing has been matched against a
+library yet, so every threshold of the matching is still a guess: holds from one maker's set differ less than these
+made-up ones, and real meshes are rough in patches rather than evenly.
 
 **Not built.** Finer models: a hold's model has the capture mesh's own triangles (about a centimetre on a web-sized
 mesh), where `experiments/mapper/incr/details.py` could mesh each hold from its close-ups at full resolution. Bolt
