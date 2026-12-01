@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 import devshow  # noqa: E402
 
 MOST_MB = 200
+WAIT_S = 600      # how long sending may take
 
 
 def rows_of(files: list[str], rows: list[list[str]]) -> list[tuple[str, list[str]]]:
@@ -95,10 +96,14 @@ def main() -> int:
     remote = f"mkdir -p {shlex.quote(tmp)} && tar -x -C {shlex.quote(tmp)} && mv {shlex.quote(tmp)} bouldermesh/debug/dev/{shlex.quote(id_)}"
     tar = subprocess.Popen(["tar", "-c", "-C", str(out), "--owner=0", "--group=0", "--mode=u=rw,go=r", *sorted(p.name for p in out.iterdir())],
                            stdout=subprocess.PIPE)
-    sent = subprocess.run(["ssh", "-o", "BatchMode=yes", os.environ.get("BM_SERVER", "bouldermesh"), remote], stdin=tar.stdout)
+    try:
+        sent = subprocess.run(["ssh", "-o", "BatchMode=yes", os.environ.get("BM_SERVER", "bouldermesh"), remote], stdin=tar.stdout,
+                              timeout=WAIT_S).returncode == 0
+    except subprocess.TimeoutExpired:      # a shared connection that has died hangs rather than failing
+        sent = False
     tar.stdout.close()
-    if tar.wait() or sent.returncode:
-        print("not shown: sending it failed", file=sys.stderr)
+    if tar.wait() or not sent:
+        print(f"not shown: sending it over SSH failed, or took over {WAIT_S} s (it's kept in {out})", file=sys.stderr)
         return 1
     shutil.rmtree(work)
     print(f"on the admin page's Dev tab: {a.title!r}, at /dev/{id_}")
