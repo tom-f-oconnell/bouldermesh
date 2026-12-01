@@ -726,14 +726,19 @@ PAIR_BASE = 2147483647          # COLMAP's pair id: PAIR_BASE * the lower image 
 def check_model(model: Path, db: Path, out_dir: Path, log: Log, images: Path | None = None) -> dict | None:
     """The model's check of itself (modelcheck.py), of the levelled model the mesh is made from, kept beside the mesh
     as check.json and said in the log; with the photos (`images`), also where its cameras aren't where the tracking of
-    the phone that took them has them (phonedata.tracked()), as its "phone". It decides nothing about the mesh and never fails one: whatever goes wrong is
-    logged and nothing is written."""
+    the phone that took them has them (phonedata.tracked()), as its "phone". A model that fails only for being split passes where
+    the groups are only unjoined (modelcheck.linked()) and every photo is where the phone tracked it. It decides nothing about the mesh
+    and never fails one: whatever goes wrong is logged and nothing is written."""
     try:
         import modelcheck
         c = modelcheck.check(model, db)
         phone = _by_phone(model, images, log) if images else None
         if phone:
             c["phone"] = phone
+            if c["failed"] == ["split"] and phone["agree"] == c["placed"] and modelcheck.linked(model, db):
+                # nothing disagrees: groups with no usable pair between them, that share points and are where they were tracked
+                c.update(ok=True, failed=[], unlinked=True, why="its photos fall into groups no usable pair joins, with nothing at "
+                         f"odds between them, sharing points and all where the phone tracked them; {c['why'].partition('; ')[2]}")
         modelcheck.save(out_dir, c)
         log(modelcheck.line(c))
         return c
@@ -1431,6 +1436,51 @@ def _judge_placing(model: Path, db: Path) -> dict:
             "placed": len(cams), "keep": len(cams) - len(out), "out": out}
 
 
+def _place_by_phone(db: Path, images: Path, sparse: Path, work: Path, log: Log, tracker: Tracker, model: Path | None,
+                    registered: int) -> tuple[Path | None, int]:
+    """A capture whose photos the mapper left some of out, or placed some of where the phone's tracking doesn't have
+    them, placed again from the phone's own places (phoneplace.py), and kept where more of its photos are where the
+    tracking has them and its cameras are no further from their photos' pairs. Any other photos: as they were. Whatever
+    goes wrong costs only the time. Returns the model and how many photos it places."""
+    import phoneplace
+    try:
+        names = [f.name for f in images.iterdir() if f.suffix.lower() in (".jpg", ".jpeg", ".png")]
+        blobs = phoneplace.phonedata.blobs(images, names)
+        mine = phoneplace.session(blobs)
+        if len(mine) < phoneplace.phonedata.TRACK_LEAST:
+            return model, registered
+        old = phoneplace.judged(model, db, blobs) if model is not None else None
+        placed = {c["name"] for c in orientation.read_cameras(model)} if model is not None else set()
+        if old and not old["off"] and not set(mine) - placed:
+            return model, registered
+        log(f"== COLMAP: placing the photos from where the phone tracked them ({len(set(mine) - placed)} of them left out, "
+            f"{old['off'] if old else 0} placed where it doesn't have them)")
+        tracker.update("rest", 0, "placing them from the phone's tracking")
+        made = phoneplace.place(COLMAP4 or COLMAP, db, images, blobs, work / "phoneplace", log, lambda cmd: _run(cmd, work, log))
+        if made is None:
+            return model, registered
+        new = phoneplace.judged(made, db, blobs)
+        keep, why = phoneplace.better(new, old)
+        log(f"from the phone's places: {new['tied']} photos, {new['agree']} where it tracked them: "
+            f"{'kept' if keep else 'not kept'}: {why}")
+        brief = lambda j: {k: v for k, v in j.items() if k != "pairs"} if j else None  # noqa: E731
+        phoneplace.save(work, {"new": brief(new), "old": brief(old), "kept": keep, "why": why})
+        if not keep:
+            return model, registered
+        if model is not None:       # kept in work/: the largest model in sparse/ is the one meshed, and this may be smaller
+            model.rename(work / f"before_phone_{model.name}")
+        to = sparse / "phone"
+        made.rename(to)
+        for other in [m for m in sparse.iterdir() if m != to and m.is_dir()]:     # its photos may be in this one too
+            other.rename(work / f"before_phone_{other.name}")
+        return to, new["placed"]
+    except Cancelled:
+        raise
+    except Exception as e:  # noqa: BLE001 - only costs the time
+        log(f"placing from the phone's tracking failed ({type(e).__name__}: {e})")
+        return _largest_model(sparse)
+
+
 def _keep_consistent(db: Path, images: Path, sparse: Path, work: Path, log: Log, tracker: Tracker, model: Path,
                      registered: int, n_images: int, min_registered: int, internet: bool) -> tuple[Path, int]:
     """Only cameras placed consistently go on to the mesh. A placing by the global mapper whose own check fails (its
@@ -1789,6 +1839,9 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
         model, registered = _keep_consistent(db, images, sparse, work, log, tracker, model, registered, n_images,
                                              min_registered, internet)
         _finish(work, "consistent")
+    if not _finished(work, "phone") and add_to is None and kept is None and not internet:
+        model, registered = _place_by_phone(db, images, sparse, work, log, tracker, model, registered)
+        _finish(work, "phone")
     log(f"registered {registered}/{n_images} images in the largest model")
     try:
         rec = write_models(sparse, work, db, model)
@@ -1832,6 +1885,8 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
             shutil.copyfile(work / MODELS_FILE, out_dir / MODELS_FILE)
         if (work / FALLBACKS_FILE).exists():
             shutil.copyfile(work / FALLBACKS_FILE, out_dir / FALLBACKS_FILE)
+        if (work / "phoneplace.json").exists():      # what placing from the phone's tracking came to (phoneplace.py)
+            shutil.copyfile(work / "phoneplace.json", out_dir / "phoneplace.json")
         if (work / incremental.ADD_FILE).exists():     # photos added to a mesh's model, or a full solve a gate asked for
             shutil.copyfile(work / incremental.ADD_FILE, out_dir / incremental.ADD_FILE)
         how = json.loads((work / MAPPER_FILE).read_text()) if (work / MAPPER_FILE).exists() else None

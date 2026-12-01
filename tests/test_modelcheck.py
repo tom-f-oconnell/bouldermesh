@@ -204,4 +204,70 @@ with tempfile.TemporaryDirectory() as tmp:
     m = tmp / "apart" / "model"
     assert modelcheck.collapsed(m) == [], "none, all at their depths"
     print("collapsed cameras OK")
+
+with tempfile.TemporaryDirectory() as td:       # groups with no pair between them: unjoined where they share points, else not
+    tmp = pathlib.Path(td)
+    cams = cameras()
+    write_model(tmp / "m", cams)
+    write_db(tmp / "db", cams)
+    assert modelcheck.linked(tmp / "m", tmp / "db"), "one group"
+    con = sqlite3.connect(tmp / "db")
+    for i in range(N):
+        for j in range(i + 1, N):
+            if (i < 8) != (j < 8):
+                con.execute("DELETE FROM two_view_geometries WHERE pair_id=?", ((i + 1) * modelcheck.MAX_IMAGE_ID + j + 1,))
+    con.commit()
+    c = modelcheck.check(tmp / "m", tmp / "db")
+    assert c["failed"] == ["split"] and c["agree_groups"] == [8, 4], c
+    assert modelcheck.linked(tmp / "m", tmp / "db"), "they share all their points"
+    real = modelcheck.photo_points
+    modelcheck.photo_points = lambda m: {n: p if n < "p08" else {q + 1000 for q in p} for n, p in real(m).items()}
+    assert not modelcheck.linked(tmp / "m", tmp / "db"), "they share none"
+    modelcheck.photo_points = real
+    at, bent = [(rot([0, 1, 0], 60) @ R, t, f) if i >= 8 else (R, t, f) for i, (R, t, f) in enumerate(cams)], tmp / "bent"
+    write_model(bent, at)
+    write_db(tmp / "db2", cams)
+    c = modelcheck.check(bent, tmp / "db2")
+    assert "split" in c["failed"] and not modelcheck.linked(bent, tmp / "db2"), "pairs between them disagree"
+    # pipeline.check_model() passes such a model only where every photo is where the phone tracked it
+    saved = pipeline._by_phone
+    for agree, ok in ((N, True), (N - 1, False)):
+        pipeline._by_phone = lambda m, i, log: {"photos": N, "agree": agree, "sessions": 1, "off": {}}
+        (tmp / "o").mkdir(exist_ok=True)
+        c = pipeline.check_model(tmp / "m", tmp / "db", tmp / "o", lambda s: None, tmp)
+        assert c["ok"] is ok and bool(c.get("unlinked")) is ok, (agree, c)
+    pipeline._by_phone = saved
+    print("unjoined groups OK")
+
+# ---- placing from the phone's positions (phoneplace.py): what's kept, and which photos aren't
+import phoneplace  # noqa: E402
+J = lambda tied, agree, off=0, med=1.0, deg=1.0: {"placed": tied, "tied": tied, "agree": agree, "off": off, "med": med, "pairs": {("a", "b"): deg}}  # noqa: E731
+assert phoneplace.better(J(14, 14), J(10, 10))[0] and phoneplace.better(J(14, 14), None)[0]
+assert phoneplace.better(J(11, 11), J(12, 10, off=2))[0], "fewer, where the mapper's has some the tracking disagrees with"
+for new, old, why in ((J(10, 10), J(10, 10), "no more agree"), (J(29, 29), J(64, 62, off=2), "fewer agree"),
+                      (J(5, 5), J(4, 4), "too few"), (J(9, 9), J(10, 8), "fewer, with none off"),
+                      (J(14, 14, deg=2.0), J(10, 10), "worse on the pairs both place"), (J(14, 14, med=2.7), J(10, 10), "worse overall")):
+    assert not phoneplace.better(new, old)[0], why
+blob = lambda s, x, track="normal": {"ar": {"s": s, "p": [x, 0, 0], "q": [1, 0, 0, 0], "track": track}, "k": {"fx": 1000, "w": 1920, "h": 1080}}  # noqa: E731
+got = {"a.jpg": blob("1", 0), "b.jpg": blob("2", 1), "c.jpg": blob("2", 2), "d.jpg": blob("2", 3, "limited"), "e.jpg": {}}
+assert phoneplace.session(got) == ["b.jpg", "c.jpg"] and phoneplace.session({}) == []
+with tempfile.TemporaryDirectory() as td:
+    tmp = pathlib.Path(td)
+    con = sqlite3.connect(tmp / "db")
+    con.executescript("CREATE TABLE images (image_id, name, camera_id); CREATE TABLE cameras (camera_id, width, height);"
+                      "INSERT INTO images VALUES (4, 'b.jpg', 1), (7, 'c.jpg', 1); INSERT INTO cameras VALUES (1, 960, 540);")
+    con.commit()
+    assert phoneplace.write_start(tmp / "start", tmp / "db", ["b.jpg", "c.jpg", "gone.jpg"], got) == ["b.jpg", "c.jpg"]
+    assert (tmp / "start" / "cameras.txt").read_text() == "1 SIMPLE_RADIAL 960 540 500.0000 480.0 270.0 0\n"
+    rows = [line.split() for line in (tmp / "start" / "images.txt").read_text().splitlines() if line]
+    assert [(r[0], float(r[5]), r[9]) for r in rows] == [("4", -1.0, "b.jpg"), ("7", -2.0, "c.jpg")], rows
+pts = {"a": set(range(40)), "b": set(range(20, 60)), "c": set(range(40, 80)), "d": set(range(100, 140)), "e": set(range(5))}
+saved = modelcheck.photo_points, phoneplace.orientation.read_cameras, phoneplace.phonedata.tracked
+modelcheck.photo_points, phoneplace.orientation.read_cameras = (lambda m: pts), (lambda m: [])
+phoneplace.phonedata.tracked = lambda cams, blobs: {"off": {"c": [1, 1]}}
+assert phoneplace.unsure(None, {}) == ["c", "d", "e"], "off, sharing nothing, seeing too few"
+phoneplace.phonedata.tracked = lambda cams, blobs: None
+assert phoneplace.unsure(None, {}) == ["d", "e"]
+modelcheck.photo_points, phoneplace.orientation.read_cameras, phoneplace.phonedata.tracked = saved
+print("placing from the phone's positions OK")
 print("ALL MODEL CHECK TESTS PASSED")

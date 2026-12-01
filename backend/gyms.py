@@ -374,6 +374,16 @@ def prior_panels(records: list[dict], ties: dict[str, dict] | None, metres_per_u
     return []
 
 
+OFF_SHARE = 0.1     # a mesh with more of its photos than this not where the phone's tracking has them isn't taken from
+
+
+def untracked(check: dict | None) -> bool:
+    """Whether a mesh's tracking check (check.json's "phone") has too many of its photos elsewhere for its walls and
+    holds to be believed. A few of many can be the tracking's own jump (3 of 65 in one capture)."""
+    phone = (check or {}).get("phone") or {}
+    return len(phone.get("off") or {}) > OFF_SHARE * (phone.get("photos") or 0)
+
+
 def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None, metres_per_unit: float, cams: list[dict],
         photos: Path | None = None, marked: list[dict] | None = None, floors: bool = False, ties: dict[str, dict] | None = None,
         log=None, now: float | None = None, replaces: list[str] | None = None, prior: list[gymwall.Panel] | None = None, untrusted: str | None = None) -> dict:

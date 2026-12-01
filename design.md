@@ -2594,9 +2594,27 @@ collapsed* remakes those with any from scratch, with old meshes; a mesh made aga
 **Against the phone's tracking** (Nov 30, 2026). Photos the apps took also say where the phone's own tracking had it and
 how it was turned, which owes nothing to their matches. `phonedata.tracked()` finds the most placed photos that agree
 with it on one similarity, and says which others are over 0.15 m (or 5% of the others' spread) or 10 degrees off:
-check.json's `phone`, in the log and in orange on the mesh's card. It decides nothing. Over the twelve captures there
+check.json's `phone`, in the log and in orange on the mesh's card. Over the twelve captures there
 were, eight had none off. A gym hold's capture that failed as split had 5 of 13 off by 0.28-0.39 m and 30-41 degrees;
 and three that passed had 1 to 3 (14-56 degrees): with few verified pairs, the check above has little to go by.
+
+It decides three things (Dec 1). A gym's library and walls take nothing from a mesh with over a tenth of its photos off
+(`gyms.untracked()`; not any, as tracking can jump: 3 of 65 in one capture). A model that fails only as split passes
+where every photo is where it was tracked, no pair between its groups disagrees, and the groups share points
+(`modelcheck.linked()`): tracking alone isn't enough, as a placing that started from it agrees with it anyway. And:
+
+**Placing from the phone's positions** (`phoneplace.py`). Where the mapper left photos of a capture out, or placed some
+where the tracking doesn't have them, the largest session's photos are placed where they were tracked, the verified
+matches triangulated from there and everything refined, over VGGT's three rounds. Photos that end up off, see few points,
+or share too few with the largest part are dropped. It's kept only where more photos agree with the tracking than the
+mapper's, no fewer are placed (unless the mapper's has some off), and its cameras are no further from their pairs.
+
+On hal, with and without it: the red hold went from 10 photos to 14, with its underside and the wall there, which a photo
+from below shows and the mesh without it lacks; a small indoor capture from 8 to 11 (a box's side was the mesher's fill
+before); two boulders from 21 to 26 and 51 to 55. Two green holds' stayed as they were: one's three other photos share no
+point with the rest. Lined up by the cameras both place, the surfaces are 3 to 5 mm apart (median; 1 between two runs of the
+red hold's photos); which is nearer the truth isn't known. The second boulder's mesh is no bigger for its four photos. Ten of
+the red hold's were placed only once its photos weren't masked as people; a filter dropped for a whole capture wasn't needed.
 
 ## Threads and memory (`pipeline.cpu_budget()`, `extract_threads()`)
 

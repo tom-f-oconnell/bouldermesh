@@ -132,6 +132,40 @@ def read_model(model: Path) -> tuple[dict[str, dict], list[float], float]:
     return cams, errs, (sum(lens) / len(lens) if lens else 0.0)
 
 
+def photo_points(model: Path) -> dict[str, set[int]]:
+    """The points each photo of a binary COLMAP model sees, by photo name."""
+    import numpy as np
+    out = {}
+    with open(model / "images.bin", "rb") as f:
+        for _ in range(struct.unpack("<Q", f.read(8))[0]):
+            f.read(64)
+            name = b""
+            while (c := f.read(1)) != b"\0":
+                name += c
+            n = struct.unpack("<Q", f.read(8))[0]
+            p = np.frombuffer(f.read(24 * n), np.dtype([("x", "<f8"), ("y", "<f8"), ("p", "<i8")]))["p"]
+            out[name.decode()] = set(p[p != -1].tolist())
+    return out
+
+
+def linked(model: Path, db: Path) -> bool:
+    """Whether the groups a model splits into (agreeing_groups()) are only unjoined, rather than at odds: no verified
+    pair between them disagrees with the model, and all of them hold together by UNTIED or more points that two share."""
+    cams, _, _ = read_model(Path(model))
+    pairs = pair_list(cams, db)
+    groups, _ = agreeing_groups(cams, db, pairs=pairs)
+    of = {n: i for i, g in enumerate(groups) for n in g}
+    if any(of[a] != of[b] for a, b, _ in pairs):      # an agreeing one would have made them one group
+        return False
+    points = photo_points(Path(model))
+    seen = [set().union(*(points.get(n, set()) for n in g)) for g in groups]
+    reached, grew = {0}, True
+    while grew:
+        new = {j for j in range(len(seen)) if j not in reached and any(len(seen[i] & seen[j]) >= UNTIED for i in reached)}
+        reached, grew = reached | new, bool(new)
+    return len(reached) == len(groups)
+
+
 AGREE_DEG = 12.0       # a pair agrees with the model when its turn is within this of what its photos' geometry allows
 
 

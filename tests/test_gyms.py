@@ -474,4 +474,7 @@ found = gymwall.tie_by_located(located, [{**c, "name": ca[i]["name"]} for i, c i
 assert found and abs(found["scale"] - sb) < 1e-3 and np.allclose(found["rot"], Rb, atol=1e-4), found
 assert gymwall.tie_by_located(located[:2], shared) is None
 
+for off, photos, no in ((0, 12, False), (2, 7, True), (3, 65, False), (5, 13, True)):      # real captures' tracking checks
+    assert gyms.untracked({"phone": {"photos": photos, "off": {str(k): None for k in range(off)}}}) is no, (off, photos)
+assert not gyms.untracked(None) and not gyms.untracked({"ok": True})
 print("ok")

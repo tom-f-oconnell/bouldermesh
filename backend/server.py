@@ -3202,6 +3202,18 @@ def make_gym(mid: str, force: bool = False) -> bool:
     # aren't there: none of it goes into the gym's walls or its library
     check = modelcheck.load(MESHES / mid)
     untrusted = f"its model failed its check ({', '.join(check.get('failed') or []) or 'not ok'}): no wall or hold is taken from it" if check and check.get("ok") is False else None
+    if check and "phone" not in check:      # made before the tracking check: now, from its cameras and its photos' own readings
+        try:
+            import phonedata
+            t = phonedata.tracked(cams, phonedata.blobs(PROJECTS / pid / "photos", [c["name"] for c in cams]))
+            if t:
+                check["phone"] = t
+                modelcheck.save(MESHES / mid, check)
+        except Exception as e:  # noqa: BLE001 - a check that can't be made says nothing
+            log(f"gym: its tracking check wasn't made ({type(e).__name__}: {e})")
+    if not untrusted and gyms_mod.untracked(check):
+        untrusted = (f"{len(check['phone']['off'])} of its {check['phone']['photos']} photos aren't where the phone's tracking has them: "
+                     "no wall or hold is taken from it")
     if untrusted:
         log(f"gym: {untrusted}")
     found = gyms_mod.run(MESHES / mid, GYMS / gym["id"], gym["id"], mid, pid, size, cams, PROJECTS / pid / "photos", marked,
