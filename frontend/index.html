@@ -2926,9 +2926,10 @@ function loadPano(){
 // has 4 GB of memory or less (only Chrome says) gets the scene's 150k most visible blobs, scene-small.splat, rather than
 // all of up to 400k: about a third of the download, of the sorting its CPU does as the view turns, and of the memory
 const smallScene = (matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 600) || (navigator.deviceMemory || 8) <= 4;
+const SHOW_SPLATS = false;     // off: its blobs come between the view and the mesh, which nothing of the scene may
 let splat = null;     // {id, viewer}: the splat drawn behind the mesh now
 async function loadSplat(){
-  const id = shownMesh, want = bgMode === 'scene' && !!id && !!meshesById[id]?.splat && !thumbMode;
+  const id = shownMesh, want = SHOW_SPLATS && bgMode === 'scene' && !!id && !!meshesById[id]?.splat && !thumbMode;
   if (splat && (!want || splat.id !== id)) { if (splat.viewer) { scene.remove(splat.viewer); splat.viewer.dispose?.(); } splat = null; }
   if (!want || splat) return;
   const mine = splat = { id, viewer: null };

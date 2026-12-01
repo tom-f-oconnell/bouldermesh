@@ -2337,7 +2337,9 @@ seen. At none, machines finish their climbs (an hour of a climb is cheaper than 
 
 The viewer's *Scene* background is a sky over ground the colour of the rock's foot (the mean colour of its lowest 6% by
 height, from its vertex colours or texture), with a soft shadow under it and a little fog, all drawn in the browser. A
-Gaussian splat of what the photos saw around the rock can go in front of that sky and ground.
+Gaussian splat of what the photos saw around the rock can go in front of that sky and ground, but since Dec 1, 2026
+none is drawn (`SHOW_SPLATS` in the viewer): blobs outside the rock's box still come between the view and the mesh,
+and nothing of the scene may. A capture's panorama and the backdrop, which are behind everything, still are.
 
 The splat is fitted with gsplat to the photos a reconstruction placed, from `cameras.json`, as COLMAP's own points
 aren't kept: it starts from the mesh's vertices and a shell of points around the scene. People masks keep passers-by out,
