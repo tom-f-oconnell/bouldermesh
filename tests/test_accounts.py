@@ -263,6 +263,7 @@ print("the server's accounts OK")
 
 # --- what an account adds: its own, within its quota, meshed last until approved, deleted only by marking -----------------
 import io  # noqa: E402
+import json  # noqa: E402
 import sqlite3  # noqa: E402
 import time  # noqa: E402
 import zipfile  # noqa: E402
@@ -346,11 +347,40 @@ with tempfile.TemporaryDirectory() as tmp:
         (tmp / "data" / "meshes" / own / "scene.splat").write_bytes(b"x" * 32)
         st, _, e = req(B, "GET", f"/meshes/{own}/scene.splat", headers=AUTH)
         assert st == 403 and "hidden for this mesh" in e["error"], (st, e)
+        # each change is noted, by whom, and can be put back, as can the putting back; hiding what's hidden isn't one
+        noted = lambda: [c for c in admin("changes", {})["changes"] if c["kind"] == "scene" and c["mesh_id"] == own]     # noqa: E731
+        state = lambda: json.loads((tmp / "data" / "meshes" / own / "scene_hidden.json").read_text())     # noqa: E731
+
+        def listed_as(want: dict) -> None:      # in the list too, once it's been made again in the background
+            for _ in range(100):
+                got = {m["id"]: m for m in req(B, "GET", "/api/meshes?current=1", headers=AUTH)[2]}[own]["scene_hidden"]
+                if got == want:
+                    return
+                time.sleep(0.1)
+            raise AssertionError((got, want))
+        db.execute("DELETE FROM meshes WHERE id=?", (pooled,))      # of no boulder there is: the list can't be made with it
+        db.commit()
+        n = len(noted())
+        assert n == 2 and all(c["who"] == "Ana" and c["revertable"] for c in noted()), noted()
+        assert hide(own, ANA)[0] == 200 and len(noted()) == n
+        last = max(noted(), key=lambda c: c["id"])
+        assert last["what"] == "panorama hidden" and state() == {"splat": True, "panorama": True}, last
+        assert admin("change-revert", {"id": last["id"]})["reverted"] == last["id"] and state() == {"splat": True, "panorama": False}
+        listed_as({"splat": True, "panorama": False})
+        again = max(noted(), key=lambda c: c["id"])
+        assert again["id"] != last["id"] and "put back" in again["what"] and len(noted()) == n + 1, again
+        admin("change-revert", {"id": again["id"]})
+        assert state() == {"splat": True, "panorama": True}, "and that put back in turn"
+        first = min(noted(), key=lambda c: c["id"])
+        admin("change-revert", {"id": first["id"]})
+        assert state() == {"splat": False, "panorama": False}, "as before the first: both shown"
+        listed_as({"splat": False, "panorama": False})
+        st, _, e = req(A, "POST", "/api/admin/actions/change-revert", {"id": first["id"]})
+        assert st == 400 and "nothing to put back" in e["error"], e
+        assert hide(own, ANA, {"splat": True, "panorama": True})[0] == 200
         (tmp / "data" / "projects" / pid / "merged.json").write_text("{}")
         assert hide(own, ANA)[0] == 403 and hide(own, AUTH, {"splat": False})[2]["scene_hidden"]["splat"] is False
         (tmp / "data" / "projects" / pid / "merged.json").unlink()
-        db.execute("DELETE FROM meshes WHERE id=?", (pooled,))      # of no boulder there is: the list can't be made with it
-        db.commit()
         st, _, listing = req(B, "GET", "/api/meshes?current=1", headers=ANA)
         assert st == 200, listing
         rows = {m["id"]: m for m in listing}
