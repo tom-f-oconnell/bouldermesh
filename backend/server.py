@@ -16917,7 +16917,7 @@ class Handler(BaseHTTPRequestHandler):
                                        "known_objects": {k: v[2] for k, v in scale_mod.KNOWN.items()},
                                        "opencv": _has("cv2"), "pillow": _has("PIL"),
                                        "policy": {"textures": settings().get("site.textures"), "sources": settings().get("site.sources")},
-                                       "map_km": settings().get("site.map_km"), "via_links": settings().get("site.via_links"),
+                                       "map_km": settings().get("site.map_km"), "splat_clear": settings().get("viewer.splat_clear"), "via_links": settings().get("site.via_links"),
                                        "donate_url": settings().get("site.donate_url") or None,   # the "?" tab's Donate button
                                        # the volunteers' page, for the header's Volunteer button, where this server takes them
                                        "volunteer_url": VOLUNTEER_URL if VOLUNTEER_PORT else None,

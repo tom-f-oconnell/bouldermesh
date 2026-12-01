@@ -872,6 +872,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   <span class="seg wire" id="wiremode" title="The mesh's surface, or only the edges of its triangles, to see how it's built"><button data-wire="0" class="on">Surface</button><button data-wire="1">Wireframe</button></span>
   <span class="plabel">Background</span>
   <span class="seg" id="bgmode" title="Behind a mesh: the plain page colour, or a scene: a sky over ground the colour of the rock's foot, and around a reconstructed mesh, where its photos show it, what's really there"><button data-bg="solid">Solid</button><button data-bg="scene" class="on">Scene</button></span>
+  <span class="plabel">Splats</span>
+  <span class="seg" id="splatmode" title="With the Scene background, around a rock captured with its surroundings: what's near it, as its photos show it, over the blurred backdrop and behind the rock. Hide: the backdrop alone."><button data-splat="1" class="on">Show</button><button data-splat="0">Hide</button></span>
   <span class="plabel">Detail</span>
   <span class="seg" id="detailmode" title="How much of each mesh to load. Auto: a simplified copy at once, then all of it, with its texture as sharp as this device can use, unless the connection looks too slow for that, when a button offers it. Full: all of it, always. Preview: the simplified copy only, with the button for the rest."><button data-detail="auto" class="on">Auto</button><button data-detail="full">Full</button><button data-detail="preview">Preview</button></span>
   <span class="plabel">Walls in the way</span>
@@ -1734,6 +1736,7 @@ renderer.setAnimationLoop(now => {
   if (now - lastMove > STILL_MS && now - lastDraw < STILL_EVERY_MS) return;
   lastDraw = now;
   liftRings(); placeLineLabels();
+  if (splat?.mat) splat.mat.uniforms.clear.value = splatClear();
   if (splat?.viewer && current) splat.viewer.matrix.copy(current.matrixWorld);   // the splat is in the mesh's own frame
   if (bowlMesh.visible && current) bowlFit();   // and so is its backdrop
   const near = THREE.MathUtils.clamp(camera.position.distanceTo(controls.target) / 50, 1e-4, .01);   // so a close surface isn't clipped
@@ -2866,6 +2869,7 @@ function applyScene(){
   scene.fog = on ? new THREE.Fog(s.horizon, 8, 140) : null;
   scene.background = new THREE.Color(on ? s.horizon : getComputedStyle(root).getPropertyValue('--bg').trim());
   document.querySelectorAll('#bgmode button').forEach(b => b.classList.toggle('on', b.dataset.bg === bgMode));
+  document.querySelectorAll('#splatmode button').forEach(b => b.classList.toggle('on', (b.dataset.splat === '1') === splatOn));
   const f = on && current ? current.userData.footing ??= footing(current) : null;
   ground.visible = contact.visible = !!f;     // with no mesh, only the sky: no ground to look down at, or a shadow of nothing
   if (terrainShown) ground.visible = false;
@@ -2926,10 +2930,41 @@ function loadPano(){
 // has 4 GB of memory or less (only Chrome says) gets the scene's 150k most visible blobs, scene-small.splat, rather than
 // all of up to 400k: about a third of the download, of the sorting its CPU does as the view turns, and of the memory
 const smallScene = (matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 600) || (navigator.deviceMemory || 8) <= 4;
-const SHOW_SPLATS = false;     // off: its blobs come between the view and the mesh, which nothing of the scene may
+let splatOn = true; try { splatOn = localStorage.getItem('bm_splat') !== '0'; } catch {}   // the Splat button: on unless turned off
+// A splat is drawn as part of the backdrop: after the bowl and panorama and before the mesh, neither depth tested nor
+// written, so the mesh is painted over it and no blob is ever in front of the rock. It blends without being
+// `transparent`, which would draw it after the mesh, and leaves the canvas's own alpha alone, as the panorama does.
+// To merge with the blurred bowl, its blobs fade out towards the bowl's wall (with no bowl, as far out as one would be);
+// so do those nearer the view than the rock, which would be smears beside it, and all of them as the view goes
+// much further off than a capture's photos are, from where a splat is shards. And a clear space is kept round the rock
+// (the admin page's viewer.splat_clear, in times the rock's own radius). All in the mesh's own frame.
+const splatClear = () => statusCache?.splat_clear ?? 1.2;
+const SPLAT_AT = 'vColor = uintToRGBAVec(sampledCenterColor.r);';     // in GaussianSplats3D's vertex shader (0.4.7, as imported)
+function splatBehind(m, id){
+  const mat = m?.material, b = meshesById[id]?.bowl;
+  if (!mat?.vertexShader.includes(SPLAT_AT)) throw new Error("its blobs can't be drawn behind the rock");
+  const box = mainBox(current), inv = new THREE.Matrix4().copy(current.matrixWorld).invert();
+  const mid = box.getCenter(new THREE.Vector3()).applyMatrix4(inv);
+  const half = box.getSize(new THREE.Vector3()).length() / 2 * inv.getMaxScaleOnAxis();
+  Object.assign(mat.uniforms, { clear: { value: splatClear() }, rockMid: { value: mid }, rockHalf: { value: half }, wall: { value: b ? b.radius : half * 3 },
+    wallMid: { value: b ? new THREE.Vector2(...b.centre) : new THREE.Vector2(mid.x, mid.z) } });
+  mat.vertexShader = mat.vertexShader.replace('void main', 'uniform float clear; uniform vec3 rockMid; uniform float rockHalf; uniform float wall; uniform vec2 wallMid;\nvoid main')
+    .replace(SPLAT_AT, SPLAT_AT + `
+      { float out_ = length(splatCenter.xz - wallMid) / wall;
+        float rockZ = -(modelViewMatrix * vec4(rockMid, 1.0)).z, unit = length(modelViewMatrix[0].xyz);
+        vColor.a *= (1.0 - smoothstep(0.45, 1.0, out_)) * smoothstep(rockZ - rockHalf * unit, rockZ, -viewCenter.z);
+        float off_ = length((modelViewMatrix * vec4(rockMid, 1.0)).xyz) / (rockHalf * unit);
+        vColor.a *= 1.0 - smoothstep(3.0, 6.0, off_);
+        if (clear > 0.0) vColor.a *= smoothstep(clear * 0.8, clear * 1.2, length(splatCenter.xz - rockMid.xz) / rockHalf);
+        if (vColor.a < 0.01) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; } }`);
+  Object.assign(mat, { transparent: false, depthTest: false, depthWrite: false, blending: THREE.CustomBlending,
+    blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor, needsUpdate: true });
+  m.renderOrder = -.5;
+  return mat;
+}
 let splat = null;     // {id, viewer}: the splat drawn behind the mesh now
 async function loadSplat(){
-  const id = shownMesh, want = SHOW_SPLATS && bgMode === 'scene' && !!id && !!meshesById[id]?.splat && !thumbMode;
+  const id = shownMesh, want = splatOn && bgMode === 'scene' && !!id && !!meshesById[id]?.splat && !thumbMode;
   if (splat && (!want || splat.id !== id)) { if (splat.viewer) { scene.remove(splat.viewer); splat.viewer.dispose?.(); } splat = null; }
   if (!want || splat) return;
   const mine = splat = { id, viewer: null };
@@ -2937,14 +2972,22 @@ async function loadSplat(){
     const GS = await import('https://cdn.jsdelivr.net/npm/@mkkellogg/gaussian-splats-3d@0.4.7/build/gaussian-splats-3d.module.js');
     if (splat !== mine) return;
     const viewer = new GS.DropInViewer({ sharedMemoryForWorkers: false, gpuAcceleratedSort: false, sphericalHarmonicsDegree: 0 });
-    viewer.matrixAutoUpdate = false;
+    viewer.matrixAutoUpdate = viewer.visible = false;      // until it's made to draw behind the mesh
     mine.viewer = viewer; scene.add(viewer);
     await viewer.addSplatScene(`/meshes/${id}/${smallScene ? 'scene-small' : 'scene'}.splat${meshesById[id]?.v ? `?v=${meshesById[id].v}` : ''}`, { showLoadingUI: false, format: GS.SceneFormat.Splat, splatAlphaRemovalThreshold: 5 });
+    if (splat !== mine) return;
+    mine.mat = splatBehind(viewer.splatMesh || viewer.viewer?.splatMesh, id);
+    viewer.visible = true;
   } catch (e) {
     if (splat === mine) { if (mine.viewer) scene.remove(mine.viewer); splat = null; }
     viewNote(`Showing the plain scene: what's around this rock wouldn't load (${e.message || e}).`);
   }
 }
+document.querySelectorAll('#splatmode button').forEach(b => b.onclick = () => {
+  splatOn = b.dataset.splat === '1';
+  try { localStorage.setItem('bm_splat', splatOn ? '1' : '0'); } catch {}
+  applyScene();
+});
 document.querySelectorAll('#bgmode button').forEach(b => b.onclick = () => {
   bgMode = b.dataset.bg;
   try { localStorage.setItem('bm_bg', bgMode); } catch {}

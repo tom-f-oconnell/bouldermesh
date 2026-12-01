@@ -772,13 +772,15 @@ rock's foot, with a soft shadow under it (the default, until a browser chooses *
 backdrop painted from them in place of that plain ground and sky: the ground it stands on and what's round it, blurred
 (`backend/bowl.py`, made on machines that connect here for each new mesh, and for older ones whose photos are still
 here as the server starts; design.md, "A backdrop from the placed photos"). It's made from all of a mesh's photos, so
-it's shown only where the site shows all its textures. Splats of what's around the rock (`scene.splat`, from
-`backend/splat.py`) aren't shown, as their blobs get in the way of the mesh (`SHOW_SPLATS` in `frontend/index.html`). Fitting splats is off (`SPLATS=1` turns it on for new meshes, and `python3 cli.py splat <mesh_id>` fits one),
+it's shown only where the site shows all its textures. Around a mesh with a splat (`scene.splat`, from
+`backend/splat.py`), *Scene* also shows what its photos saw around the rock, behind the mesh and fading into the backdrop;
+*Splats: Hide* leaves it out (they show by default). The admin page sets how far from the rock splats start
+(`viewer.splat_clear`, in times its radius: 1.2). Fitting splats is off (`SPLATS=1` turns it on for new meshes, and `python3 cli.py splat <mesh_id>` fits one),
 as it needs CUDA builds of torch and gsplat, and the few photos most meshes are placed from make poor ones: design.md,
-"Scenes around meshes". A splat is learnt from all of a mesh's photos, so it's sent only where the site shows all its textures.
+"Scenes around meshes". A splat is learnt from all of a mesh's photos, so it's shown only where the site shows all its textures.
 A capture from the phone apps can walk round the rock for its scenery (the capture screen's *Scenery*): its frames
 are fitted as a splat on a machine with a GPU once the capture's mesh is made, with a panorama of what's far off from
-the turn the capture starts with, and the panorama is shown whatever the texture setting, as they're the capture's own photos.
+the turn the capture starts with, and shown whatever the texture setting, as they're the capture's own photos.
 
 The climbs list hides climbs without meshes until that box is unticked. Under *More options*, it can show only climbs
 whose coordinates look wrong, or pick out those with more than one mesh (their own, pools of them with others, and their

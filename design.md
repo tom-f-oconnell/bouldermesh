@@ -2337,9 +2337,15 @@ seen. At none, machines finish their climbs (an hour of a climb is cheaper than 
 
 The viewer's *Scene* background is a sky over ground the colour of the rock's foot (the mean colour of its lowest 6% by
 height, from its vertex colours or texture), with a soft shadow under it and a little fog, all drawn in the browser. A
-Gaussian splat of what the photos saw around the rock can go in front of that sky and ground, but since Dec 1, 2026
-none is drawn (`SHOW_SPLATS` in the viewer): blobs outside the rock's box still come between the view and the mesh,
-and nothing of the scene may. A capture's panorama and the backdrop, which are behind everything, still are.
+Gaussian splat of what the photos saw around the rock can go in front of that sky and ground.
+
+**Behind the mesh, and merged with the backdrop.** Blobs outside the rock's box still came between the view and the
+mesh, and from further off a splat is shards. So the viewer (`splatBehind()`) draws it after the bowl and panorama and
+before the mesh, without depth: the mesh is painted over it, and no blob is ever in front of the rock. Its shader is
+changed so that blobs fade out from 0.45 of the way to the bowl's wall (most of Triceratops's are beyond it, on the
+shell they started on, and hid the sharper panorama), in front of the rock's middle, and all of them as the view goes 3 to
+6 rock radii off. Round the rock a clear space is kept (`viewer.splat_clear`, 1.2 of its radius, soft-edged), where the
+bowl's ground shows. A browser that can't have its shader changed shows no splat. Tried on one capture only.
 
 The splat is fitted with gsplat to the photos a reconstruction placed, from `cameras.json`, as COLMAP's own points
 aren't kept: it starts from the mesh's vertices and a shell of points around the scene. People masks keep passers-by out,
