@@ -45,9 +45,12 @@ class IosStore {
     var dingKept: Boolean   // a soft bell each time a photo is kept
         get() = prefs.boolForKey("ding_kept")
         set(v) = prefs.setBool(v, forKey = "ding_kept")
+    // stored under a new name each time every phone is to start from the default again, the choice under the old one
+    // left unread: "steadiness_2" when the default became relaxed (Dec 1)
+    private val STEADINESS = "steadiness_2"
     var steadiness: String  // how still the phone has to be for a photo (core Steadiness' key), as the capture screen was left
-        get() = prefs.stringForKey("steadiness") ?: sh.boulderme.core.Steadiness.DEFAULT.key
-        set(v) = prefs.setObject(v, forKey = "steadiness")
+        get() = prefs.stringForKey(STEADINESS) ?: sh.boulderme.core.Steadiness.DEFAULT.key
+        set(v) = prefs.setObject(v, forKey = STEADINESS)
     var tickSame: Boolean   // a tick over and over while a photo from where the phone is would add nothing
         get() = prefs.boolForKey("tick_same")
         set(v) = prefs.setBool(v, forKey = "tick_same")

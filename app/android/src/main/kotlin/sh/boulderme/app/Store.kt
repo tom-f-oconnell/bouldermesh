@@ -46,9 +46,12 @@ class Store(context: Context) {
     var dingKept: Boolean   // a soft bell each time a photo is kept
         get() = prefs.getBoolean("ding_kept", false)
         set(v) = prefs.edit().putBoolean("ding_kept", v).apply()
+    // stored under a new name each time every phone is to start from the default again, the choice under the old one
+    // left unread: "steadiness_2" when the default became relaxed (Dec 1)
+    private val STEADINESS = "steadiness_2"
     var steadiness: String  // how still the phone has to be for a photo (core Steadiness' key), as the capture screen was left
-        get() = prefs.getString("steadiness", null) ?: sh.boulderme.core.Steadiness.DEFAULT.key
-        set(v) = prefs.edit().putString("steadiness", v).apply()
+        get() = prefs.getString(STEADINESS, null) ?: sh.boulderme.core.Steadiness.DEFAULT.key
+        set(v) = prefs.edit().putString(STEADINESS, v).apply()
     var fullPhotos: Boolean // photos are full-size stills asked of the camera itself (StillCamera), not the frames ARCore tracks with
         get() = prefs.getBoolean("full_photos", false)
         set(v) = prefs.edit().putBoolean("full_photos", v).apply()
