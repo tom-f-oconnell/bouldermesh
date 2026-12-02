@@ -120,7 +120,7 @@ from pathlib import Path
 # 36: paints a mesh's backdrop from its placed photos (--task bowl), on the CPU, with a GPU or without
 # 37: textures a mesh again from its kept cameras and placed photos, keeping its shape (--task texture): on the CPU, but
 #     only on machines with a GPU, as the slim image the others run has no COLMAP or OpenMVS
-VERSION = 37
+VERSION = 38
 SCRIPT_PATH = "/worker/bouldermesh_worker.py"     # where the server serves it
 AGENT = "bouldermesh-worker"
 TASKS = ("reconstruct", "beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl", "texture")    # remote_job.py's: meshing a climb, finding
@@ -146,6 +146,7 @@ AWAY_EVERY = 60             # the most seconds between tries to reach it again m
 KEPT_LINES = 20000          # a job's log kept meanwhile: the first line and the latest, beyond this
 AWAY_CODES = (502, 503, 504, 520, 521, 522, 523, 524)   # the server, or the way there (Cloudflare), is away
 GPU_LOCK = "gpu.lock"       # under --data: jobs' GPU steps take turns by it (backend/gputurn.py), however many workers run
+APP = os.environ.get("BOULDERMESH_APP", "/app")    # where the image keeps BoulderMesh, for --in-image (a test's own)
 JOB_ID = re.compile(r"[0-9a-f]{12}")
 GB = 2**30                  # as df -h counts them
 CLIMB_GB = 3.0              # a climb's job folder at its biggest: its photos, COLMAP's and OpenMVS's work, its results
@@ -277,7 +278,7 @@ class GpuWatch:
         except (OSError, subprocess.SubprocessError, IndexError, ValueError):
             return None
 
-    def job_start(self, container: str) -> None:
+    def job_start(self, container: str | None) -> None:
         """A job's container starts: its share of the GPU's use is measured from now (job_end())."""
         with self.lock:
             self.job = {"container": container, "id": None, "busy": 0.0, "last": time.time()}
@@ -304,6 +305,11 @@ class GpuWatch:
                 job["busy"] += util / 100 * job.get("share", 0.0) * dt
             return
         job["share_at"] = now
+        if job["container"] is None:    # --in-image: this container's GPU is the job's alone
+            with self.lock:
+                job["share"] = 1.0
+                job["busy"] += util / 100 * dt
+            return
         if not job["id"]:
             r = subprocess.run(["docker", "inspect", "-f", "{{.Id}}", job["container"]], capture_output=True, text=True, timeout=30)
             job["id"] = r.stdout.strip() if r.returncode == 0 else None
@@ -1205,13 +1211,15 @@ class Worker:
         self.home = Path(args.data or args.home).expanduser().resolve()    # jobs/, and data/: the models jobs download
         self.settings = Path(args.home).expanduser().resolve()              # config.json, and pulled.json
         self.server = Server(args.server, args.token)
-        self.gpu = self.gpu_args(args.gpu)
+        self.in_image = getattr(args, "in_image", None)
+        # --in-image: the GPU's docker arguments go unused, but say whether jobs get it
+        self.gpu = (["--gpus", "all"] if args.gpu != "none" and driver_answers() else []) if self.in_image else self.gpu_args(args.gpu)
         self.gpu_info = gpu_report()            # sent with every ask, the first before any job
         self.doing = {"what": "starting", "since": time.time()}     # for diagnostics
         self.diag_busy = False
         if self.gpu_info:
             log(f"GPU, as nvidia-smi has it: {gpu_summary(self.gpu_info)}")
-        if self.gpu[:1] == ["--gpus"] and cgroup_driver() == "systemd":
+        if self.gpu[:1] == ["--gpus"] and not self.in_image and cgroup_driver() == "systemd":
             log(f"WARNING: jobs get the GPU by --gpus: {GPUS_LOSS}. --setup switches CDI on in Docker (it restarts Docker)")
         first, card = (GpuWatch.sample(), GpuWatch.gpu_name()) if self.gpu else (None, None)
         given = tuple(t for t in TASKS if t in (args.tasks or "").split(","))
@@ -1345,16 +1353,20 @@ class Worker:
         state.write_text(json.dumps(left))
 
     def client(self) -> dict:
-        docker = subprocess.run(["docker", "version", "--format", "{{.Server.Version}}"], capture_output=True, text=True)
-        if docker.returncode:
-            raise SystemExit(f"can't use Docker: {(docker.stderr or docker.stdout).strip()[-300:]}")
+        if self.in_image:
+            runs = f"in {self.in_image}"
+        else:
+            docker = subprocess.run(["docker", "version", "--format", "{{.Server.Version}}"], capture_output=True, text=True)
+            if docker.returncode:
+                raise SystemExit(f"can't use Docker: {(docker.stderr or docker.stdout).strip()[-300:]}")
+            runs = f"docker {docker.stdout.strip()}"
         blocked = update_blocked(self.server.url)
-        return {"version": VERSION, "client": f"{socket.gethostname()}: docker {docker.stdout.strip()}, script {VERSION}"
+        return {"version": VERSION, "client": f"{socket.gethostname()}: {runs}, script {VERSION}"
                 + ("" if self.tasks == TASKS else f"; takes {', '.join(self.tasks)} only")
                 + (f"; won't update itself: {blocked.split(',')[0]}" if blocked else "")
                 + ("" if getattr(self.args, "diagnostics", None) is not False else "; sends no diagnostics"),
                 "gpu": bool(self.gpu), "cpus": self.args.cpus, "gpu_name": self.watch.name if self.watch else None, "gpu_small": self.small_gpu,
-                "tasks": list(self.tasks), "gpu_info": self.gpu_info}
+                "tasks": list(self.tasks), "gpu_info": self.gpu_info, **({"in_image": self.in_image} if self.in_image else {})}
 
     # -- one job --------------------------------------------------------------------------------------------------------
     def do(self, job: dict) -> None:
@@ -1369,10 +1381,13 @@ class Worker:
         if short and task not in short[1]:      # a server too old to know it's short of memory for a climb
             self.server.call(f"{api}/done", {"status": "released"})
             raise NotHere(f"the server sent a {task} job, and only {', '.join(short[1])} fit now: {short[0]}")
+        if self.in_image and image != self.in_image:    # a server too old to know (pullwork.Board.work())
+            self.server.call(f"{api}/done", {"status": "released"})
+            raise NotHere(f"the job is for {image}, and this machine runs only in {self.in_image}")
         if self.args.image_prefix and not image.startswith(self.args.image_prefix):
             self.server.call(f"{api}/done", {"status": "released"})
             raise SystemExit(f"the server asked for {image}, and this machine only runs images starting {self.args.image_prefix}")
-        short = self.data_room() or (self.image_room(image) if not have_image(image) else None)
+        short = self.data_room() or (self.image_room(image) if not self.in_image and not have_image(image) else None)
         if short:
             self.server.call(f"{api}/done", {"status": "released"})
             raise SystemExit(f"not enough room for the job, so it's given back: {short}")
@@ -1384,32 +1399,30 @@ class Worker:
             self.fetch(api, int(job["size"]), work / "input.tar")
             extract(work / "input.tar", work / "job")
             (work / "input.tar").unlink()
-            if not have_image(image):
+            if not self.in_image and not have_image(image):
                 self.doing = {"what": f"pulling {image} for job {jid}", "since": time.time()}
                 code, last = self.stream(api, ["docker", "pull", "-q", image], f"remote: pulling {image}")
                 if code:
                     raise NotHere(f"couldn't pull {image}: {last}")
                 self.prune_pulled(image)
-            self.container = f"bmw-{jid}"
             lock = self.home / GPU_LOCK     # shared by the workers on this machine whose --data is the same
             if self.gpu:
                 lock.touch()
-            cmd = ["docker", "run", "--rm", "--init", "--name", self.container, "--user", f"{os.getuid()}:{os.getgid()}",
-                   "-e", "HOME=/tmp", "-e", "DATA_DIR=/data", "-v", f"{self.home / 'data'}:/data", "-v", f"{work / 'job'}:/job",
-                   *(["-v", f"{lock}:/gpu.lock", "-e", "GPU_LOCK=/gpu.lock"] if self.gpu else []),
-                   "--security-opt", "no-new-privileges", "--cap-drop", "ALL", *self.gpu,
-                   *(["--cpus", str(self.args.cpus)] if self.args.cpus else []), *self.args.docker_arg, image,
-                   "nice", "-n", str(self.args.nice), "python3", "/app/backend/remote_job.py", "/job",
-                   *(["--task", task] if task != "reconstruct" else []), *(["--internet"] if job.get("internet") else []),
-                   *(["--gpu"] if self.gpu else [])]
-            if self.watch:
-                self.watch.job_start(self.container)
-            self.doing = {"what": f"running job {jid} ({task})", "since": time.time()}
-            code, last = self.stream(api, cmd, f"remote: running on {socket.gethostname()}" + (" with its GPU" if self.gpu else ""))
+            job_args = ["nice", "-n", str(self.args.nice), "python3", f"{APP if self.in_image else '/app'}/backend/remote_job.py",
+                        str(work / "job") if self.in_image else "/job", *(["--task", task] if task != "reconstruct" else []),
+                        *(["--internet"] if job.get("internet") else []), *(["--gpu"] if self.gpu else [])]
+            if self.in_image:   # run here, in this container of the image: as its own process group, to stop it whole
+                env = {**os.environ, "DATA_DIR": str(self.home / "data"), **({"GPU_LOCK": str(lock)} if self.gpu else {})}
+                if self.watch:
+                    self.watch.job_start(None)
+                self.doing = {"what": f"running job {jid} ({task})", "since": time.time()}
+                code, last = self.stream(api, job_args, f"remote: running on {socket.gethostname()}, in its image"
+                                         + (" with its GPU" if self.gpu else ""), env=env)
+            else:
+                code, last = self.in_docker(api, jid, image, lock, job_args)
             used = {"gpu": self.watch.job_end()} if self.watch else {}
-            self.container = None
-            if code == DOCKER_FAILED:   # Docker couldn't start it (a full disk, the daemon restarting): this machine's
-                raise NotHere(f"Docker couldn't run it: {self.docker_said or last}")    # trouble, not the job's
+            if code == DOCKER_FAILED and not self.in_image:     # Docker couldn't start it (a full disk, the daemon
+                raise NotHere(f"Docker couldn't run it: {self.docker_said or last}")    # restarting): this machine's trouble
             if code and task == "abtest" and self.result_seen:     # its summary written: what failed after is no loss
                 log(f"job {jid} exited with {code} after its result: sending what it made")
                 code = 0
@@ -1447,6 +1460,22 @@ class Worker:
             self.stop_container()
             shutil.rmtree(work, ignore_errors=True)
 
+    def in_docker(self, api: str, jid: str, image: str, lock: Path, job_args: list[str]) -> tuple[int, str]:
+        """Run a job's command in its image, in a container of its own: its exit code and last line (stream())."""
+        work = self.home / "jobs" / jid
+        self.container = f"bmw-{jid}"
+        cmd = ["docker", "run", "--rm", "--init", "--name", self.container, "--user", f"{os.getuid()}:{os.getgid()}",
+               "-e", "HOME=/tmp", "-e", "DATA_DIR=/data", "-v", f"{self.home / 'data'}:/data", "-v", f"{work / 'job'}:/job",
+               *(["-v", f"{lock}:/gpu.lock", "-e", "GPU_LOCK=/gpu.lock"] if self.gpu else []),
+               "--security-opt", "no-new-privileges", "--cap-drop", "ALL", *self.gpu,
+               *(["--cpus", str(self.args.cpus)] if self.args.cpus else []), *self.args.docker_arg, image, *job_args]
+        if self.watch:
+            self.watch.job_start(self.container)
+        self.doing = {"what": f"running job {jid}", "since": time.time()}
+        code, last = self.stream(api, cmd, f"remote: running on {socket.gethostname()}" + (" with its GPU" if self.gpu else ""))
+        self.container = None
+        return code, last
+
     def stop_container(self) -> None:
         if self.container:
             subprocess.run(["docker", "rm", "-f", self.container], capture_output=True)
@@ -1480,7 +1509,7 @@ class Worker:
                         raise
                     sent = e.answer["received"]
 
-    def stream(self, api: str, cmd: list[str], first: str) -> tuple[int, str]:
+    def stream(self, api: str, cmd: list[str], first: str, env: dict | None = None) -> tuple[int, str]:
         """Run a command, sending what it prints to the server every few seconds (and saying it's alive even when it
         prints nothing). Stops it if the server no longer wants the job. While the server is out of reach (as it
         restarts), the command carries on, and what it prints is kept (KEPT_LINES), and sent once the server is back,
@@ -1491,7 +1520,9 @@ class Worker:
             Its exit code, and the last line it printed that wasn't progress.
         """
         lines: queue.Queue = queue.Queue()
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, errors="replace")
+        group = env is not None     # --in-image: the job's own process group, to stop it whole
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, errors="replace",
+                                env=env, start_new_session=group)
 
         def read():
             for line in proc.stdout:
@@ -1543,6 +1574,11 @@ class Worker:
             return code, last
         except BaseException:
             self.stop_container()
+            if group:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    pass
             proc.kill()
             raise
 
@@ -1900,6 +1936,8 @@ def main() -> None:
     ap.add_argument("--diagnostics", dest="diagnostics", action="store_true", default=None, help=argparse.SUPPRESS)
     ap.add_argument("--no-auto-update", action="store_true", help="don't replace this script with a newer one when the server "
                     "has one (it says so instead)")
+    ap.add_argument("--in-image", metavar="IMAGE", help="run jobs here, without Docker, as this machine is itself a container "
+                    "of IMAGE (as a rented vast.ai one, which the server starts with this): only jobs in IMAGE are taken")
     ap.add_argument("--setup", action="store_true", help="install what's missing of Docker and NVIDIA's container toolkit, "
                     "on Debian or Ubuntu, asking before each step, and stop")
     args = ap.parse_args()
@@ -1934,7 +1972,7 @@ def main() -> None:
         else:
             conf[k] = getattr(args, k)
     args.gpu = args.gpu or "auto"
-    problem = docker_problem(machine_state(), args.gpu)
+    problem = None if args.in_image else docker_problem(machine_state(), args.gpu)
     if problem:     # before registering a machine that can't work
         if problem.startswith("you can't use Docker yet"):     # nothing to install
             raise SystemExit(problem)

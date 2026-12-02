@@ -323,6 +323,24 @@ shutil.rmtree(back)
 run = [line for line in (fake / "calls").read_text().splitlines() if line.startswith("run ")][-1]
 assert "remote_job.py /job --task beta" in run, run
 assert not board.jobs and not list((TMP / "data" / "compute" / "jobs").glob("*"))
+# in its image, without Docker (--in-image, as on vast.ai): the job run here, as a process
+app = TMP / "app" / "backend"
+app.mkdir(parents=True)
+(app / "remote_job.py").write_text("import os, subprocess, sys\nos.environ['JOB'] = sys.argv[1]\n"
+                                   "sys.exit(subprocess.call(['sh', '-c', os.environ['FAKE_JOB']]))\n")
+docker_calls = (fake / "calls").read_text()
+got = in_thread(board.task, "beta", {"mesh/cameras.json": src / "cameras.json"}, {"why": "test"}, "beta: in image", print)
+time.sleep(0.5)
+r = worker(hal["token"], "--once", "--in-image", "ghcr.io/me/bouldermesh:other", env={**ENV, "FAKE_JOB": made, "BOULDERMESH_APP": str(TMP / "app")})
+assert "jobs waiting are for another image" in r.stdout + r.stderr and "value" not in got, r.stdout + r.stderr
+r = worker(hal["token"], "--once", "--in-image", image[0], env={**ENV, "FAKE_JOB": made + ' && test "$DATA_DIR" = "' + str(TMP / "home" / "data") + '"',
+                                                                  "BOULDERMESH_APP": str(TMP / "app")})
+got["thread"].join(30)
+assert "value" in got and got["value"][0]["files"] == ["beta.json"], (got, r.stdout, r.stderr)
+shutil.rmtree(got["value"][1])
+assert (fake / "calls").read_text() == docker_calls, "no Docker"
+assert f"in {image[0]}, script" in board.machine(hal["token"])["client"], board.machine(hal["token"])["client"]
+print("in its image OK")
 # texturing a mesh again (script 37 on): its GLB, kept reconstruction, placed photos and masks laid out for the job, the
 # new GLB and its texture back; the CPU's alone, and kept over a restart for what asked for it to take up again
 tex = project("texture-in")

@@ -1515,6 +1515,17 @@ machine. *Run more on* adds up to that many machines (2 by default):
   the last top-up left. With none left, they're given no new climb and end once theirs is done, or at once $2 past it;
   a top-up before then lets them carry on.
 
+  **vast.ai machines that connect here**: *Rent a vast.ai machine* (under *Machines*) rents the cheapest vast.ai offer,
+  on demand, with one of the GPUs listed there and within its limits (price an hour, GPU memory, memory, host
+  reliability, download speed, disk, and how many at once). It needs a vast.ai account with credit, and its API key
+  (made at https://cloud.vast.ai/manage-keys/) saved under *Credentials*. A vast.ai instance is itself a container, with
+  no Docker inside, so it's rented with the server's image for machines and runs the worker script in it
+  (`--in-image`): it takes only jobs made for that image, and once a newer one is deployed it's given no new climb and
+  ends once its climb is done. One that hasn't asked for work 45 minutes after it was rented is ended, as is one vast.ai
+  ends, and your phone is told. Most hosts are people's own machines, which can see the photos jobs send and the
+  machine's token. What they cost comes out of a balance of their own, separate from EC2's, kept the same way, at
+  vast.ai's hourly price (its disk included). *Check the key and the cheapest offer* rents nothing.
+
   The first time, it makes the machine's token, asks a name (optional) and registers it; the machine then waits under
   *Machines* (shown with this choice) for *Approve*, here or from a notification on your phone (see "Approving
   volunteers and machines" below). Or *Add machine* there shows a command with a token of the admin page's, approved
@@ -2029,6 +2040,7 @@ gets every optional check; the tests also pass without them.
     python3 tests/test_compute.py     # offline: running reconstructions on other machines, through stand-ins for ssh and AWS
     python3 tests/test_pullwork.py    # offline: machines that connect here for work, through the script and a stand-in for docker; registering, approval, held meshes
     python3 tests/test_ec2fleet.py    # offline: EC2 machines that connect here, started and ended from the admin page, through stand-ins for AWS
+    python3 tests/test_vastfleet.py   # offline: vast.ai machines the same way, through a stand-in for its API
     python3 tests/test_notify.py      # offline: ntfy notifications, their signed Approve and Deny, following the replies
     python3 tests/test_backup.py      # offline: the server's database snapshots, and deploy/backup.sh copying a stand-in server
     python3 tests/test_sitehealth.py  # offline: the daily summary of how the site went for visitors, from made-up reports

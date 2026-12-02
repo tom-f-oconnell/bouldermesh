@@ -619,7 +619,9 @@ class Board:
                 return {"wait": POLL, "why": f"held back: {why}", "held": True}
             else:
                 version = int(_number(client.get("version")) or 1)
+                in_image = client.get("in_image")     # a machine that's itself a container of one image (vast.ai's)
                 could = [j for j in self.jobs.values() if j.state == "queued" and j.version <= version and j.owner != 0
+                         and (not in_image or j.image == in_image)
                          and (not waiting or j.task == "reconstruct") and (tasks is None or j.task in tasks)
                          and (short is None or j.task in short)
                          and (not self.paused or j.task in DRAIN_TASKS)]     # paused: only short jobs, as a harvest's filtering
@@ -645,6 +647,10 @@ class Board:
                     why = f"its GPU has {free / 1024:.1f} GB free, and the next job may need {least / 1024:.1f} GB"
                     self._state(m, "held back", why)
                     return {"wait": POLL, "why": f"held back: {why}", "held": True}
+                if not mine and in_image and any(j.state == "queued" and j.image != in_image for j in self.jobs.values()):
+                    why = f"it runs only in {in_image}, and the jobs waiting are for another image"
+                    self._state(m, "idle", why)
+                    return {"wait": POLL, "why": f"nothing for it: {why}"}
                 if not mine:
                     try:
                         why = self.idle_why()

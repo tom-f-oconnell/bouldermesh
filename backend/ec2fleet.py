@@ -59,7 +59,11 @@ class Fleet:
         url: the address machines reach this server at (WORKER_URL), or None.
         notify: called with (title, text) when AWS ends one itself, and as the balance runs down.
         client: makes a boto3 client for a service; compute.aws_client() by default (AWS's price list in us-east-1).
+
+    The balance, ending them (at once or once their climb is done) and noticing ones gone are the same for any provider
+    (vastfleet.py's too): a provider's own are start(), test(), _terminate(), _refresh() and rate().
     """
+    KIND = "EC2"
 
     def __init__(self, db_path: Path, board, settings: Callable[[], dict], creds: Callable[[], dict],
                  server_id: Callable[[], str], url: Callable[[], str | None],
@@ -78,15 +82,16 @@ class Fleet:
                              address TEXT, stop_after_job REAL, ended REAL, ended_why TEXT)""")
             have = {r[1] for r in con.execute("PRAGMA table_info(ec2)")}
             for col, kind in (("volume_gb", "INTEGER"), ("price_at", "REAL"), ("cost", "REAL DEFAULT 0"), ("costed_at", "REAL"),
-                              ("stop_why", "TEXT")):
+                              ("stop_why", "TEXT"), ("image", "TEXT")):
                 if col not in have:
                     con.execute(f"ALTER TABLE ec2 ADD COLUMN {col} {kind}")
             con.execute("CREATE TABLE IF NOT EXISTS topups(at REAL, amount REAL)")
             # left: the balance just after the last top-up; warned, out: what you've been told since
             con.execute("CREATE TABLE IF NOT EXISTS budget(id INTEGER PRIMARY KEY CHECK (id=1), left REAL, warned INTEGER, out INTEGER)")
             con.execute("INSERT OR IGNORE INTO budget VALUES(1, 0, 0, 0)")
+        self.parked_why = f"to be ended once its climb is done ({self.KIND})"
         for r in self.q("SELECT machine_id FROM ec2 WHERE ended IS NULL AND stop_after_job IS NOT NULL"):
-            self.board.parked[r["machine_id"]] = PARKED
+            self.board.parked[r["machine_id"]] = self.parked_why
 
     def db(self) -> sqlite3.Connection:
         con = sqlite3.connect(self.db_path, timeout=30)
@@ -186,7 +191,7 @@ systemctl enable --now bouldermesh-worker
                                  "pricing:GetProducts")
             args = self.launch_args(ec2, itype, spot, "", {"id": "", "name": ""})
             volume = args["BlockDeviceMappings"][0]["Ebs"]["VolumeSize"]
-            rate = rate_of(price, volume)
+            rate = self.rate(price, volume)
             most = int(self.settings()["compute.aws.max_machines"])
             running = len(self.q("SELECT 1 FROM ec2 WHERE ended IS NULL"))
             if running >= most:
@@ -235,7 +240,7 @@ systemctl enable --now bouldermesh-worker
                 raise ValueError(f"EC2 wouldn't start a {itype}{' spot' if spot else ''} instance: {e}") from None
         region = self.settings()["compute.aws.region"]
         price = self._spot_price(ec2, itype) if spot else self._ondemand_price(itype, region)
-        cost = (f"about ${rate_of(price, args['BlockDeviceMappings'][0]['Ebs']['VolumeSize']):.3f} an hour with its disk "
+        cost = (f"about ${self.rate(price, args['BlockDeviceMappings'][0]['Ebs']['VolumeSize']):.3f} an hour with its disk "
                 "and address" if price is not None else "its price not found (it needs ec2:DescribeSpotPriceHistory and "
                 "pricing:GetProducts), so it wouldn't start")
         return (f"account {account}: allowed to start a {itype}{' spot' if spot else ''} instance from {args['ImageId']}, "
@@ -250,7 +255,7 @@ systemctl enable --now bouldermesh-worker
         """End one: at once, or with after_job once its climb is done (it's given no new one meanwhile)."""
         r = self.row(iid)
         if not r or r["ended"]:
-            raise ValueError("no such EC2 machine running")
+            raise ValueError(f"no such {self.KIND} machine running")
         if after_job and self.board.busy(r["machine_id"]):
             self._park(r, "asked")
             return f"{r['name']} ({iid}) is given no new climb, and ends once its climb is done"
@@ -259,20 +264,23 @@ systemctl enable --now bouldermesh-worker
 
     def _park(self, r: dict, why: str) -> None:
         self.q("UPDATE ec2 SET stop_after_job=?, stop_why=? WHERE instance_id=?", time.time(), why, r["instance_id"])
-        self.board.parked[r["machine_id"]] = PARKED
+        self.board.parked[r["machine_id"]] = self.parked_why
+
+    def _terminate(self, r: dict) -> None:
+        try:
+            self.client("ec2").terminate_instances(InstanceIds=[r["instance_id"]])
+        except Exception as e:
+            if "NotFound" not in str(e):
+                raise
 
     def _end(self, r: dict, why: str, terminate: bool = True) -> None:
         self._accrue()
         if terminate:
-            try:
-                self.client("ec2").terminate_instances(InstanceIds=[r["instance_id"]])
-            except Exception as e:
-                if "NotFound" not in str(e):
-                    raise
+            self._terminate(r)
         self.board.parked.pop(r["machine_id"], None)
         self.board.revoke(r["machine_id"])
         self.q("UPDATE ec2 SET ended=?, ended_why=? WHERE instance_id=?", time.time(), why, r["instance_id"])
-        self.log(f"ec2: {r['name']} ({r['instance_id']}) {why}")
+        self.log(f"{self.KIND.lower()}: {r['name']} ({r['instance_id']}) {why}")
 
     # -- every minute -------------------------------------------------------------------------------------------------
     def sweep(self) -> None:
@@ -289,13 +297,17 @@ systemctl enable --now bouldermesh-worker
         live = self.q("SELECT * FROM ec2 WHERE ended IS NULL")
         for r in live:
             if r["stop_after_job"]:
-                self.board.parked[r["machine_id"]] = PARKED
+                self.board.parked[r["machine_id"]] = self.parked_why
                 if not self.board.busy(r["machine_id"]):
-                    self._end(r, "ended once its climb was done, as the EC2 balance ran out" if r["stop_why"] == "balance"
-                              else "ended once its climb was done, as asked")
+                    self._end(r, "ended once its climb was done, " + {
+                        "balance": f"as the {self.KIND} balance ran out",
+                        "image": "as a newer image was deployed"}.get(r["stop_why"], "as asked"))
         live = [r for r in live if not self.row(r["instance_id"])["ended"]]
-        if not live:
-            return
+        if live:
+            self._refresh(live)
+
+    def _refresh(self, live: list[dict]) -> None:
+        """Notice those AWS ended itself, and each one's state, address and (hourly, for spot) price."""
         ec2 = self.client("ec2")
         found = {i["InstanceId"]: i for res in ec2.describe_instances(Filters=[{"Name": f"tag:{TAG}", "Values": [self.server_id()]}])
                  ["Reservations"] for i in res["Instances"]}
@@ -370,7 +382,11 @@ systemctl enable --now bouldermesh-worker
                 since = r["costed_at"] or r["started"]
                 if now > since:
                     self.q("UPDATE ec2 SET cost=COALESCE(cost, 0)+?, costed_at=? WHERE instance_id=?",
-                           (now - since) / 3600 * rate_of(r["price"], r["volume_gb"]), now, r["instance_id"])
+                           (now - since) / 3600 * self.rate(r["price"], r["volume_gb"]), now, r["instance_id"])
+
+    def rate(self, price: float | None, volume_gb: int | None) -> float:
+        """Dollars an hour for one at this price, with its disk (GB) and whatever else it's charged for."""
+        return rate_of(price, volume_gb)
 
     def balance(self) -> dict:
         """{topped (all top-ups), spent (by every instance), left, per_hour (the running ones'), hours_left (at that
@@ -379,7 +395,7 @@ systemctl enable --now bouldermesh-worker
             self._accrue()
             topped = self.q("SELECT COALESCE(SUM(amount), 0) AS t FROM topups")[0]["t"]
             spent = self.q("SELECT COALESCE(SUM(cost), 0) AS s FROM ec2")[0]["s"]
-            per_hour = sum(rate_of(r["price"], r["volume_gb"]) for r in self.q("SELECT * FROM ec2 WHERE ended IS NULL"))
+            per_hour = sum(self.rate(r["price"], r["volume_gb"]) for r in self.q("SELECT * FROM ec2 WHERE ended IS NULL"))
             left = topped - spent
             return {"topped": round(topped, 2), "spent": round(spent, 4), "left": round(left, 4), "per_hour": round(per_hour, 4),
                     "hours_left": round(max(left, 0) / per_hour, 1) if per_hour else None,
@@ -400,7 +416,7 @@ systemctl enable --now bouldermesh-worker
                     self.q("UPDATE ec2 SET stop_after_job=NULL, stop_why=NULL WHERE instance_id=?", r["instance_id"])
                     self.board.parked.pop(r["machine_id"], None)
                     carried += 1
-        self.log(f"ec2: balance {'topped up by' if amount > 0 else 'lowered by'} ${abs(amount):.2f}, ${left:.2f} left")
+        self.log(f"{self.KIND.lower()}: balance {'topped up by' if amount > 0 else 'lowered by'} ${abs(amount):.2f}, ${left:.2f} left")
         return f"${left:.2f} left" + (f"; {carried} machine(s) stopping as it ran out carry on" if carried else "")
 
     def _enforce(self, live: list[dict]) -> None:
@@ -411,20 +427,20 @@ systemctl enable --now bouldermesh-worker
         left, rate = b["left"], f"${b['per_hour']:.2f} an hour"
         if left <= -OVERRUN:
             for r in live:
-                self._end(r, f"ended at once, ${-left:.2f} past the end of the EC2 balance")
-            self.notify("EC2 balance spent: machines ended", f"${-left:.2f} past the end of the balance, so {len(live)} "
-                        "EC2 machine(s) ended at once; their climbs wait for other machines. Top it up to start more.")
+                self._end(r, f"ended at once, ${-left:.2f} past the end of the {self.KIND} balance")
+            self.notify(f"{self.KIND} balance spent: machines ended", f"${-left:.2f} past the end of the balance, so {len(live)} "
+                        f"{self.KIND} machine(s) ended at once; their climbs wait for other machines. Top it up to start more.")
         elif left <= 0:
             parking = [r for r in live if not r["stop_after_job"]]
             for r in parking:
                 self._park(r, "balance")
             if not flags["out"]:
                 self.q("UPDATE budget SET out=1")
-                self.notify("EC2 balance spent", f"The EC2 balance is spent ({rate} was running): {len(live)} machine(s) get "
+                self.notify(f"{self.KIND} balance spent", f"The {self.KIND} balance is spent ({rate} was running): {len(live)} machine(s) get "
                             f"no new climb and end once theirs is done, or at once ${OVERRUN:.0f} past it. A top-up lets them carry on.")
         elif left <= WARN * (flags["left"] or 0) and not flags["warned"]:
             self.q("UPDATE budget SET warned=1")
-            self.notify("EC2 balance running low", f"${left:.2f} left of the EC2 balance, at {rate}: about "
+            self.notify(f"{self.KIND} balance running low", f"${left:.2f} left of the {self.KIND} balance, at {rate}: about "
                         f"{b['hours_left']} h. Top it up on the admin page to keep the machines going.")
 
     def state(self) -> dict:
@@ -435,7 +451,7 @@ systemctl enable --now bouldermesh-worker
         rows = self.q("SELECT * FROM ec2 WHERE ended IS NULL OR ended>? ORDER BY started DESC", now - ENDED_KEPT)
         for r in rows:
             r["hours"] = round(((r["ended"] or now) - r["started"]) / 3600, 2)
-            r["rate"] = round(rate_of(r["price"], r["volume_gb"]), 4) if r["price"] is not None else None
+            r["rate"] = round(self.rate(r["price"], r["volume_gb"]), 4) if r["price"] is not None else None
             r["cost"] = round(r["cost"] or 0, 2)
         return {"machines": rows, "url": self.url() or None, "balance": balance}
 
@@ -462,5 +478,3 @@ def rate_of(price: float | None, volume_gb: int | None) -> float:
     """Dollars an hour for an instance at this price, with its disk and public address."""
     return (price or 0) + (volume_gb or 0) * DISK_RATE + ADDRESS_RATE
 
-
-PARKED = "to be ended once its climb is done (EC2)"

@@ -73,6 +73,7 @@ import incremental as incremental_mod  # noqa: E402
 import scale as scale_mod  # noqa: E402
 import compute  # noqa: E402
 import ec2fleet  # noqa: E402
+import vastfleet  # noqa: E402
 import diagnostics  # noqa: E402
 import glbpack  # noqa: E402
 import heading as heading_mod  # noqa: E402
@@ -14301,6 +14302,10 @@ def reap_machines() -> None:
         except Exception as e:
             print(f"ec2: sweep failed ({type(e).__name__}: {e})", flush=True)
         try:
+            VAST.sweep()        # and vast.ai's
+        except Exception as e:
+            print(f"vast.ai: sweep failed ({type(e).__name__}: {e})", flush=True)
+        try:
             MACHINES.sweep()    # machines that stopped asking: offline, in their record
             MACHINES.hourly()   # and once an hour, each one's time working, idle, held back or offline
         except Exception as e:
@@ -14337,7 +14342,7 @@ def compute_state() -> dict:
     return {"workers": [{"name": w.name, "remote": w.remote, "error": w.error, "busy": slot_doing(w)}
                         for w in _workers if not w.retired],
             "pool": _pool.status() if _pool else None, "local_meshing": _local_meshing,
-            "machines": {**MACHINES.state(), "served": bool(WORKER_PORT), "url": WORKER_URL}, "ec2": FLEET.state()}
+            "machines": {**MACHINES.state(), "served": bool(WORKER_PORT), "url": WORKER_URL}, "ec2": FLEET.state(), "vast": VAST.state()}
 
 
 # ----------------------------------------------------------------- machines that connect here for work
@@ -16632,6 +16637,8 @@ MACHINES = pullwork.Board(DATA / "compute" / "machines.sqlite", DATA / "compute"
 MACHINES.refingerprint = kept_fingerprint
 FLEET = ec2fleet.Fleet(DATA / "compute" / "ec2.sqlite", MACHINES, lambda: compute_settings(),
                        lambda: {k: settings().secret(k) for k in ("aws.access_key_id", "aws.secret_access_key")},
+                       lambda: server_id(), lambda: WORKER_URL, notify=lambda title, text: NOTIFIER.send(title, text, priority=4))
+VAST = vastfleet.Fleet(DATA / "compute" / "vast.sqlite", MACHINES, lambda: compute_settings(), lambda: settings().secret("vast.api_key"),
                        lambda: server_id(), lambda: WORKER_URL, notify=lambda title, text: NOTIFIER.send(title, text, priority=4))
 
 
@@ -20888,7 +20895,7 @@ def admin_test(_: dict) -> dict:
 
 def ec2_pull() -> None:
     if settings().get("compute.provider") != "pull":
-        raise ValueError("EC2 machines started here connect for work: choose \"Machines that connect here for work\" first")
+        raise ValueError("EC2 and vast.ai machines started here connect for work: choose \"Machines that connect here for work\" first")
 
 
 def admin_ec2_start(body: dict) -> dict:
@@ -20915,6 +20922,30 @@ def admin_ec2_test(body: dict) -> dict:
     return {"result": FLEET.test(body.get("instance_type"))}
 
 
+def admin_vast_start(_: dict) -> dict:
+    ec2_pull()
+    r = VAST.start()
+    return {"result": f"rented {r['name']} (vast.ai {r['instance_id']}, ${r['price']:.3f} an hour): it joins the machines "
+                      "once its host has downloaded the image, often 5-20 minutes"}
+
+
+def admin_vast_stop(body: dict) -> dict:
+    return {"result": VAST.stop(str(body.get("id") or ""), after_job=bool(body.get("after_job")))}
+
+
+def admin_vast_topup(body: dict) -> dict:
+    try:
+        amount = float(body.get("amount"))
+    except (TypeError, ValueError):
+        raise ValueError("give an amount in dollars, such as 50") from None
+    return {"result": "vast.ai balance: " + VAST.top_up(amount)}
+
+
+def admin_vast_test(_: dict) -> dict:
+    ec2_pull()
+    return {"result": VAST.test()}
+
+
 def admin_end_nodes(_: dict) -> dict:
     ended = 0
     for pool in [_pool, *_old_pools]:
@@ -20927,10 +20958,11 @@ def admin_end_nodes(_: dict) -> dict:
         if iid not in busy:
             prov.stop(compute.Node(host="", user="", id=iid))
             ended += 1
-    for r in FLEET.state()["machines"]:
-        if not r["ended"]:
-            FLEET.stop(r["instance_id"])
-            ended += 1
+    for fleet in (FLEET, VAST):
+        for r in fleet.state()["machines"]:
+            if not r["ended"]:
+                fleet.stop(r["instance_id"])
+                ended += 1
     return {"result": f"ended {ended} machine(s); any in use end when their climb is done"}
 
 
@@ -21593,7 +21625,8 @@ def _start_work(server: ThreadingHTTPServer) -> None:
                                        "page-views": admin_page_views, "background": admin_background, "beta": admin_beta, "beta-all": admin_beta_all, "beta-stop": admin_beta_stop,
                                        "volunteers-cancel": admin_volunteers_cancel, "youtube-research": admin_youtube_research, "user-invite": admin_user_invite, "user-rescind": admin_user_rescind, "user-change": admin_user_change,
                                        "user-signin": admin_user_signin, "user-delete": admin_user_delete, "submission": admin_submission, "area": admin_area, "machine-add": admin_machine_add, "machine-show": admin_machine_show,
-                                       "machine-revoke": admin_machine_revoke, "ec2-start": admin_ec2_start, "ec2-stop": admin_ec2_stop, "ec2-test": admin_ec2_test, "ec2-topup": admin_ec2_topup, "clear-rejected": admin_clear_rejected,
+                                       "machine-revoke": admin_machine_revoke, "ec2-start": admin_ec2_start, "ec2-stop": admin_ec2_stop, "ec2-test": admin_ec2_test, "ec2-topup": admin_ec2_topup,
+                                       "vast-start": admin_vast_start, "vast-stop": admin_vast_stop, "vast-test": admin_vast_test, "vast-topup": admin_vast_topup, "clear-rejected": admin_clear_rejected,
                                        "volunteers-forget": lambda _: {"result": f"forgot {VOLUNTEERS.forget_gone()} volunteer(s)"},
                                        "machines-forget": lambda _: {"result": f"forgot {MACHINES.forget_gone()} machine(s)"},
                                        "volunteer-approve": admin_volunteer_approve, "volunteer-deny": admin_volunteer_deny,

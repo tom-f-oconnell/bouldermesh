@@ -317,6 +317,32 @@
         <div class="row" style="margin-top:22px"><button id="ec2-start">Start an EC2 machine</button><button class="sec" id="ec2-test">Check it could start one</button></div>
       </div>
     </div>
+    <div id="vast">
+      <h3>vast.ai machines that connect here</h3>
+      <div class="note">Each rents the cheapest vast.ai offer within the limits below, on demand, and runs the worker script
+        in this server's image for machines (above), with a token of its own, alongside the other machines. It needs the
+        vast.ai API key under Credentials, with credit on the vast.ai account. Its host downloads the image first (often
+        5-20 minutes); one that hasn't asked for work within 45 minutes is ended, and you're told. Once a newer image is
+        deployed, those in the old one are given no new climb and end once theirs is done.</div>
+      <div class="note">Most vast.ai hosts are people's own machines: they can see the photos a job sends, and the
+        machine's token. What they cost comes out of a balance of its own, separate from EC2's, at vast.ai's hourly price
+        (its disk included), with the same warnings and stops as EC2's. vast.ai's own credit is a second limit.</div>
+      <div id="vast-balance" style="margin-top:8px"></div>
+      <div class="inline" style="margin-top:6px"><input type="number" id="vast-amount" step="any" placeholder="dollars" style="width:110px">
+        <button class="sec" id="vast-topup">Add to the balance</button> <small class="note">(less than 0 takes some away)</small></div>
+      <div id="vast-list"></div>
+      <div class="grid">
+        <div><label>GPUs, any of <small>(as vast.ai names them, comma-separated)</small></label><input type="text" id="vast-gpus"></div>
+        <div><label>At most, dollars an hour</label><input type="number" id="vast-price" step="0.01" min="0.01"></div>
+        <div><label>GPU memory, at least (GB)</label><input type="number" id="vast-gpu-gb" min="8"></div>
+        <div><label>Memory, at least (GB)</label><input type="number" id="vast-ram" min="8"></div>
+        <div><label>Host reliability, at least <small>(vast.ai's score, 0-1)</small></label><input type="number" id="vast-rel" step="0.01" min="0" max="1"></div>
+        <div><label>Download speed, at least <small>(as vast.ai counts it)</small></label><input type="number" id="vast-down" min="0"></div>
+        <div><label>Disk (GB)</label><input type="number" id="vast-disk" min="40"></div>
+        <div><label>vast.ai machines at once, at most</label><input type="number" id="vast-max" min="1" max="64"></div>
+      </div>
+      <div class="row"><button class="sec" id="vast-save">Save</button><button id="vast-start">Rent a vast.ai machine</button><button class="sec" id="vast-test">Check the key and the cheapest offer</button></div>
+    </div>
   </section>
   <section id="vols">
     <h2>Volunteers fetching YouTube videos</h2>
@@ -398,6 +424,8 @@
       <div><label>AWS secret access key <span data-status="aws.secret_access_key"></span></label><input type="password" data-secret="aws.secret_access_key" autocomplete="off"></div>
     </div>
     <div class="note">For AWS EC2 instances. Without them, AWS's usual places are used (~/.aws, or an instance role); the instances get an SSH key of their own.</div>
+    <label>vast.ai API key <span data-status="vast.api_key"></span></label><input type="password" data-secret="vast.api_key" autocomplete="off">
+    <div class="note">For vast.ai machines: made at <a href="https://cloud.vast.ai/manage-keys/" target="_blank" rel="noopener">cloud.vast.ai/manage-keys</a>.</div>
     <label>SSH private key <span data-status="ssh.private_key"></span></label><textarea data-secret="ssh.private_key" autocomplete="off"></textarea>
     <div class="note">For machines reached over SSH: one key for all of them.</div>
     <div class="row"><button id="savecreds">Save credentials</button><span class="note">Saved encrypted, and never shown again: leave a field empty to keep what's there.</span></div>
@@ -776,6 +804,9 @@ function render(s){
     $('#region').value = v['compute.aws.region']; $('#itype').value = v['compute.aws.instance_type']; $('#ami').value = v['compute.aws.ami'];
     $('#sg').value = v['compute.aws.security_group']; $('#subnet').value = v['compute.aws.subnet']; $('#vol').value = v['compute.aws.volume_gb']; $('#ec2-max').value = v['compute.aws.max_machines'];
     $('#profile').value = v['compute.aws.instance_profile']; $('#spot').checked = v['compute.aws.spot']; $('#command').value = v['compute.command'];
+    $('#vast-gpus').value = v['compute.vast.gpus']; $('#vast-price').value = v['compute.vast.max_price']; $('#vast-gpu-gb').value = v['compute.vast.min_gpu_gb'];
+    $('#vast-ram').value = v['compute.vast.min_ram_gb']; $('#vast-rel').value = v['compute.vast.min_reliability']; $('#vast-down').value = v['compute.vast.min_down_mbps'];
+    $('#vast-disk').value = v['compute.vast.disk_gb']; $('#vast-max').value = v['compute.vast.max_machines'];
   }
   $('#unsaved').textContent = editing ? 'Not saved yet' : '';
   $('#cores-of').textContent = s.cpu_count ? `(1 to ${s.cpu_count}, all by default)` : '';
@@ -817,25 +848,11 @@ function render(s){
   $('#mach-list').innerHTML += goneLine('mach', ms.machines.filter(m => gone(m.status)), 'machine');
   const waiting = ms.jobs.filter(j => j.state === 'queued');
   if (waiting.length) $('#mach-list').innerHTML += `<div class="note">${waiting.length} climb(s) waiting for a machine.</div>`;
-  const fleet = s.compute.ec2 || { machines: [] }, live = fleet.machines.filter(r => !r.ended), ended = fleet.machines.filter(r => r.ended);
-  $('#ec2').style.display = v['compute.provider'] === 'pull' || live.length ? '' : 'none';
+  $('#ec2').style.display = v['compute.provider'] === 'pull' || (s.compute.ec2 || { machines: [] }).machines.some(r => !r.ended) ? '' : 'none';
+  $('#vast').style.display = v['compute.provider'] === 'pull' || (s.compute.vast || { machines: [] }).machines.some(r => !r.ended) ? '' : 'none';
   $('#ec2-type').placeholder = v['compute.aws.instance_type'];
-  const machOf = id => ms.machines.find(m => m.id === id);
-  const ec2Row = r => {
-    const m = machOf(r.machine_id);
-    return `<tr><td>${esc(r.name)}<div class="note">${esc(r.instance_id)}, ${esc(r.instance_type)}${r.spot ? ', spot' : ''}${r.zone ? `, ${esc(r.zone)}` : ''}${r.address ? `, ${esc(r.address)}` : ''}</div></td>
-      <td>${r.ended ? `<span class="note">${esc(r.ended_why || 'ended')}</span>` : `${esc(r.state || '')}${m ? `, <span class="${m.status === 'working' ? 'ok' : m.status === 'held back' ? 'warn' : ''}">${esc(m.status)}</span>` : ''}${
-        r.stop_after_job ? '<div class="note warn">ends once its climb is done</div>' : ''}`}</td>
-      <td>${r.hours.toFixed(1)} h <span class="note">(~$${r.cost.toFixed(2)}${!r.ended && r.rate !== null ? `, $${r.rate.toFixed(3)}/h` : ''})</span></td>
-      <td>${r.ended ? '' : `${r.stop_after_job ? '' : `<button data-ec2after="${esc(r.instance_id)}" title="It's given no new climb, and ends once the one it has is done (at once, if it has none)">End after its climb</button> `}<button class="danger" data-ec2now="${esc(r.instance_id)}">End now</button>`}</td></tr>`;
-  };
-  const bal = fleet.balance;
-  if (bal) $('#ec2-balance').innerHTML = `<b class="${bal.left <= 0 ? 'bad' : bal.last && bal.left <= 0.2 * bal.last ? 'warn' : ''}">$${bal.left.toFixed(2)} left</b>
-    <span class="note">of $${bal.topped.toFixed(2)} topped up in all${bal.per_hour ? `; $${bal.per_hour.toFixed(2)} an hour running${bal.hours_left !== null ? `, about ${bal.hours_left} h left` : ''}` : ''}</span>`;
-  const head = '<tr><th>Machine</th><th>Now</th><th>Up</th><th></th></tr>';
-  $('#ec2-list').innerHTML = (live.length ? `<table>${head}${live.map(ec2Row).join('')}</table>` : '<div class="note">None running.</div>')
-    + (ended.length ? `<details><summary class="note">${ended.length} ended in the last week</summary><table>${head}${ended.map(ec2Row).join('')}</table></details>` : '')
-    + (fleet.url ? '' : '<div class="note warn">Neither WORKER_URL, VOLUNTEER_URL nor SITE_HOST is set, so an EC2 machine wouldn\'t know where to connect.</div>');
+  renderFleet('ec2', 'EC2', s.compute.ec2, ms);
+  renderFleet('vast', 'vast.ai', s.compute.vast, ms);
   if ((ms.changes || []).length) $('#mach-list').innerHTML += `<details${machChangesOpen ? ' open' : ''} id="mach-changes"><summary class="note">Latest changes</summary><table>${
     ms.changes.map(c => `<tr><td>${new Date(c.start * 1000).toLocaleString()}</td><td>${esc(c.name || c.machine)}</td><td>${esc(c.state)}${c.why ? `: ${esc(c.why)}` : ''}</td></tr>`).join('')}</table></details>`;
   $('#mach-changes')?.addEventListener('toggle', ev => { machChangesOpen = ev.target.open; });
@@ -1278,11 +1295,32 @@ function refresh(polled = false){
   })();
   return refreshing;
 }
+// EC2's or vast.ai's machines started here: their balance, and those running and ended
+function renderFleet(key, kind, fleet, ms){
+  fleet = fleet || { machines: [] };
+  const live = fleet.machines.filter(r => !r.ended), ended = fleet.machines.filter(r => r.ended);
+  const machOf = id => ms.machines.find(m => m.id === id);
+  const row = r => {
+    const m = machOf(r.machine_id);
+    return `<tr><td>${esc(r.name)}<div class="note">${esc(r.instance_id)}, ${esc(r.instance_type)}${r.spot ? ', spot' : ''}${r.zone || r.region && key === 'vast' ? `, ${esc(r.zone || r.region)}` : ''}${r.address ? `, ${esc(r.address)}` : ''}</div></td>
+      <td>${r.ended ? `<span class="note">${esc(r.ended_why || 'ended')}</span>` : `${esc(r.state || '')}${m ? `, <span class="${m.status === 'working' ? 'ok' : m.status === 'held back' ? 'warn' : ''}">${esc(m.status)}</span>` : ''}${
+        r.stop_after_job ? '<div class="note warn">ends once its climb is done</div>' : ''}`}</td>
+      <td>${r.hours.toFixed(1)} h <span class="note">(~$${r.cost.toFixed(2)}${!r.ended && r.rate !== null ? `, $${r.rate.toFixed(3)}/h` : ''})</span></td>
+      <td>${r.ended ? '' : `${r.stop_after_job ? '' : `<button data-after="${esc(r.instance_id)}" title="It's given no new climb, and ends once the one it has is done (at once, if it has none)">End after its climb</button> `}<button class="danger" data-now="${esc(r.instance_id)}">End now</button>`}</td></tr>`;
+  };
+  const bal = fleet.balance;
+  if (bal) $(`#${key}-balance`).innerHTML = `<b class="${bal.left <= 0 ? 'bad' : bal.last && bal.left <= 0.2 * bal.last ? 'warn' : ''}">$${bal.left.toFixed(2)} left</b>
+    <span class="note">of $${bal.topped.toFixed(2)} topped up in all${bal.per_hour ? `; $${bal.per_hour.toFixed(2)} an hour running${bal.hours_left !== null ? `, about ${bal.hours_left} h left` : ''}` : ''}</span>`;
+  const head = '<tr><th>Machine</th><th>Now</th><th>Up</th><th></th></tr>';
+  $(`#${key}-list`).innerHTML = (live.length ? `<table>${head}${live.map(row).join('')}</table>` : '<div class="note">None running.</div>')
+    + (ended.length ? `<details><summary class="note">${ended.length} ended in the last week</summary><table>${head}${ended.map(row).join('')}</table></details>` : '')
+    + (fleet.url ? '' : `<div class="note warn">Neither WORKER_URL, VOLUNTEER_URL nor SITE_HOST is set, so a ${kind} machine wouldn't know where to connect.</div>`);
+}
 async function save(changes, compute){
   try { const s = await call('/api/admin/settings', changes); if (compute) editing = false; render(s); msg('Saved'); }
   catch (e) { msg(e.message, 8000); refresh(); }
 }
-$('#compute').addEventListener('input', ev => { if (['mach-name', 'ec2-type', 'ec2-amount'].includes(ev.target.id) || ev.target.dataset.for === 'ec2-type') return; editing = true; $('#unsaved').textContent = 'Not saved yet'; });
+$('#compute').addEventListener('input', ev => { if (['mach-name', 'ec2-type', 'ec2-amount', 'vast-amount'].includes(ev.target.id) || ev.target.dataset.for === 'ec2-type') return; editing = true; $('#unsaved').textContent = 'Not saved yet'; });
 document.querySelectorAll('input[name=tex]').forEach(r => r.onchange = () => save({ 'site.textures': r.value }));
 document.querySelectorAll('input[name=src]').forEach(r => r.onchange = () => save({ 'site.sources': r.value }));
 $('#small-thumbs').onchange = () => save({ 'site.small_thumbs': $('#small-thumbs').checked });
@@ -1295,7 +1333,30 @@ $('#save').onclick = () => save({
   'compute.idle_minutes': +$('#idle').value, 'compute.image': $('#image').value, 'compute.command': $('#command').value,
   'compute.ssh_hosts': $('#hosts').value.split('\n'), 'compute.aws.region': $('#region').value, 'compute.aws.instance_type': $('#itype').value,
   'compute.aws.ami': $('#ami').value, 'compute.aws.security_group': $('#sg').value, 'compute.aws.subnet': $('#subnet').value,
-  'compute.aws.volume_gb': +$('#vol').value, 'compute.aws.max_machines': +$('#ec2-max').value, 'compute.aws.instance_profile': $('#profile').value, 'compute.aws.spot': $('#spot').checked }, true);
+  'compute.aws.volume_gb': +$('#vol').value, 'compute.aws.max_machines': +$('#ec2-max').value, 'compute.aws.instance_profile': $('#profile').value, 'compute.aws.spot': $('#spot').checked,
+  'compute.vast.gpus': $('#vast-gpus').value, 'compute.vast.max_price': +$('#vast-price').value, 'compute.vast.min_gpu_gb': +$('#vast-gpu-gb').value,
+  'compute.vast.min_ram_gb': +$('#vast-ram').value, 'compute.vast.min_reliability': +$('#vast-rel').value, 'compute.vast.min_down_mbps': +$('#vast-down').value,
+  'compute.vast.disk_gb': +$('#vast-disk').value, 'compute.vast.max_machines': +$('#vast-max').value }, true);
+$('#vast-save').onclick = () => $('#save').click();
+$('#vast-start').onclick = async () => {
+  if (editing) { msg('Save the settings first', 6000); return; }
+  if (!confirm(`Rent the cheapest vast.ai machine with one of ${$('#vast-gpus').value}, at most $${(+$('#vast-price').value).toFixed(2)} an hour? It costs money until you end it here.`)) return;
+  msg('Renting…', 90000);
+  try { msg((await call('/api/admin/actions/vast-start', {})).result, 12000); refresh(); } catch (e) { msg(e.message, 12000); }
+};
+$('#vast-test').onclick = async () => { msg('Checking…', 60000); try { msg((await call('/api/admin/actions/vast-test', {})).result, 15000); } catch (e) { msg(e.message, 12000); } };
+$('#vast-topup').onclick = async () => {
+  const amount = +$('#vast-amount').value;
+  if (!amount) { msg('Give an amount in dollars', 6000); return; }
+  if (!confirm(amount > 0 ? `Add $${amount.toFixed(2)} to the vast.ai balance?` : `Take $${(-amount).toFixed(2)} from the vast.ai balance?`)) return;
+  try { msg((await call('/api/admin/actions/vast-topup', { amount })).result, 8000); $('#vast-amount').value = ''; refresh(); } catch (e) { msg(e.message, 8000); }
+};
+$('#vast-list').addEventListener('click', async ev => {
+  const d = ev.target.dataset, id = d.after || d.now;
+  if (!id) return;
+  if (d.now && !confirm('End this vast.ai machine now? A climb it\'s meshing waits for another machine.')) return;
+  try { msg((await call('/api/admin/actions/vast-stop', { id, after_job: !!d.after })).result, 8000); refresh(); } catch (e) { msg(e.message, 8000); }
+});
 $('#savecreds').onclick = async () => {
   const fields = [...document.querySelectorAll('[data-secret]')].filter(f => f.value);
   if (!fields.length) return msg('Nothing to save');
@@ -1322,10 +1383,10 @@ document.querySelectorAll('.itype-pick').forEach(sel => sel.addEventListener('ch
 }));
 $('#ec2-test').onclick = async () => { msg('Checking…', 60000); try { msg((await call('/api/admin/actions/ec2-test', { instance_type: $('#ec2-type').value.trim() })).result, 12000); } catch (e) { msg(e.message, 12000); } };
 $('#ec2-list').addEventListener('click', async ev => {
-  const d = ev.target.dataset, id = d.ec2after || d.ec2now;
+  const d = ev.target.dataset, id = d.after || d.now;
   if (!id) return;
-  if (d.ec2now && !confirm('End this EC2 machine now? A climb it\'s meshing waits for another machine.')) return;
-  try { msg((await call('/api/admin/actions/ec2-stop', { id, after_job: !!d.ec2after })).result, 8000); refresh(); } catch (e) { msg(e.message, 8000); }
+  if (d.now && !confirm('End this EC2 machine now? A climb it\'s meshing waits for another machine.')) return;
+  try { msg((await call('/api/admin/actions/ec2-stop', { id, after_job: !!d.after })).result, 8000); refresh(); } catch (e) { msg(e.message, 8000); }
 });
 $('#test').onclick = async () => { msg('Testing…', 60000); try { msg((await call('/api/admin/actions/test', {})).result, 12000); } catch (e) { msg(e.message, 12000); } };
 $('#end').onclick = async () => { if (!confirm('End every cloud machine this server started? Jobs on them wait and run again.')) return; try { msg((await call('/api/admin/actions/end-nodes', {})).result); refresh(); } catch (e) { msg(e.message, 8000); } };

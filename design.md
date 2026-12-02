@@ -2497,6 +2497,14 @@ behind, so a limit there overshoots. Each minute each running instance is charge
 price, plus its disk and public IPv4 address at us-east-1's prices), so a change of spot price applies from when it was
 seen. At none, machines finish their climbs (an hour of a climb is cheaper than meshing it again) up to $2 over.
 
+**vast.ai machines that connect here** (`backend/vastfleet.py`) are EC2's (`ec2fleet.Fleet`: balance, ending, parking)
+with vast.ai's renting, with a balance of their own (the user, Dec 1). A vast.ai instance is a Docker container with no
+Docker inside (only its beta VMs have that: consumer GPUs only, slow to start, more failed launches), so the instance
+runs the GPU image itself and the worker script runs jobs as processes in it (`--in-image`). An instance's image is
+fixed when it's rented, so the board gives such a machine only jobs made for its image, and a deploy of a new image
+ends them once their climb is done. Community hosts take everything, private uploads included (the user, Dec 1),
+though their owners can read what jobs send. Offers taken meanwhile are common, so the next few are tried.
+
 ## Scenes around meshes (`backend/splat.py`)
 
 The viewer's *Scene* background is a sky over ground the colour of the rock's foot (the mean colour of its lowest 6% by
