@@ -6,7 +6,8 @@ which to hide, and keeps that beside it, for the viewer to apply and for a clean
 made on request.
 
   cleanup.json        the pieces, which are hidden, and the rule used
-  cleanup_faces.bin   the piece of every face, in the order of the GLB's primitives
+  cleanup_faces.bin   the piece of every face, in the order of the GLB's primitives (put in a new order with the GLB's
+                      faces when texturing again brings them back in another: reorder())
   cleanup.undo/       the cleanup as it was before each of the last UNDO_KEEP changes, to undo them
   cleanup.history/    the cleanup as it was before each change through the site, by a key the server's log of
                       changes gives it (keep()), for the owner to put back (restore()); never pruned
@@ -477,6 +478,65 @@ def undo(mesh_dir: Path) -> dict:
     (d / f"{steps[-1]}.json").unlink()
     (d / f"{steps[-1]}.labels.z").unlink(missing_ok=True)
     return record
+
+
+def reorder_staged(mesh_dir: Path, order) -> Path | None:
+    """The first half of reorder(): the cleanup's faces' pieces in a new order (order[i]: which face, of the order they're
+    in now, is face i), written beside them but not in their place, for the GLB they fit to be put in place first (as
+    texturing again does). None where there's no cleanup to put in order.
+
+    Raises:
+        ValueError: order isn't one of the mesh's faces each.
+    """
+    import numpy as np
+    record = load(mesh_dir)
+    if not record or record.get("deleted") or not (mesh_dir / FACES_FILE).exists():
+        return None
+    labels = _read_labels(mesh_dir, record)
+    order = np.asarray(order, np.int64)
+    if len(order) != len(labels) or len(order) != record["faces"] or (len(order) and (order.min() < 0 or order.max() >= len(labels))):
+        raise ValueError("the new order of faces doesn't fit the cleanup")
+    staged = mesh_dir / (FACES_FILE + ".reordered")
+    staged.write_bytes(np.ascontiguousarray(labels[order]).tobytes())
+    return staged
+
+
+def reorder_finish(mesh_dir: Path, staged: Path, primitives: list[dict], order) -> None:
+    """The second half of reorder(): the staged pieces put in place, with the GLB's primitives in the record; the
+    cleanups kept to undo or put back (UNDO_DIR, HISTORY_DIR) put in the same order, so that they still fit; and the
+    cleaned download, made on request, dropped."""
+    import numpy as np
+    staged.replace(mesh_dir / FACES_FILE)
+    record = load(mesh_dir)
+    record["primitives"] = primitives
+    _write_json(mesh_dir, record)
+    (mesh_dir / CLEANED_FILE).unlink(missing_ok=True)
+    order = np.asarray(order, np.int64)
+    for d in (mesh_dir / UNDO_DIR, mesh_dir / HISTORY_DIR):
+        for z in sorted(d.glob("*.labels.z")) if d.is_dir() else []:
+            rec_file = z.with_name(z.name[:-len(".labels.z")] + ".json")
+            try:
+                kept = json.loads(rec_file.read_text())
+                labels = np.frombuffer(zlib.decompress(z.read_bytes()), {2: "<u2", 4: "<u4"}[kept["label_bytes"]])
+            except (OSError, ValueError, KeyError, TypeError, zlib.error):
+                continue
+            if len(labels) != len(order):       # of another mesh's faces (an old cleanup's, before a remake): left
+                continue
+            tmp = z.with_name(z.name + ".partial")
+            tmp.write_bytes(zlib.compress(np.ascontiguousarray(labels[order]).tobytes(), 1))
+            tmp.replace(z)
+            if isinstance(kept.get("primitives"), list):
+                kept["primitives"] = primitives
+                rec_file.write_text(json.dumps(kept))
+
+
+def reorder(mesh_dir: Path, order, primitives: list[dict]) -> None:
+    """Put a mesh's cleanup (its faces' pieces, and those kept to undo or put back) in a new order of its faces, as
+    when texturing again brings them back in another (textureagain.face_order()): order[i] is which face, of the
+    order they're in now, is face i. Nothing to do where it has no cleanup."""
+    staged = reorder_staged(mesh_dir, order)
+    if staged:
+        reorder_finish(mesh_dir, staged, primitives, order)
 
 
 def delete(mesh_dir: Path) -> None:

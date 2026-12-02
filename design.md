@@ -288,8 +288,8 @@ from the next best photo that sees it.
   within 0.15 of the median edge of each other are now joined, unless that would bring a face's own corners together
   or leave an edge of more than two faces, and a corner where faces meet only at a point gets a copy for each fan of
   them. The meshes then come within 0.01% of their original vertex counts, with no such edges or corners, and all
-  three textured as the pipeline had made them. Meshes whose texture is split into several images still aren't
-  replaced: their faces come back ordered by image (NotSame).
+  three textured as the pipeline had made them. Meshes whose texture is split into several images come back with
+  their faces ordered by image: since Dec 1 their cleanup is put in the new order (below, "How sharp a texture is").
 
 ## Where the time goes
 
@@ -642,8 +642,19 @@ the median mesh, 14 to 32% from the 5th to the 95th percentile, and the next ban
   meshes), and of the 390 measured only a capture whose lens came out with none (k of 0.00006) gains nothing, the
   rest 11% or more of the top band. So no check tells meshes apart, and `TEXTURE_VERSION` went to 3.
 - **Which can be textured again.** Of the 409 current meshes with a kept reconstruction, 298 have their texture in one
-  image and can be. The other 111, the biggest, have several images, and TextureMesh orders faces by image, so their
-  faces come back in another order (`NotSame`): the tier leaves them out, and Texture again says so at once.
+  image, which keep their faces' order when textured again. The other 111, the biggest, have several, and TextureMesh
+  orders faces by image, so theirs come back in another order. The cleanup (the pieces each mesh hides, 11 of those
+  111 edited by hand) is the one thing kept by faces' numbers, so it's put in the new order as the mesh is installed:
+  - **Matching** (`textureagain.face_order()`): each face by its three corners. On Muerte por Asfixia (2.08M faces,
+    three images) 2,078,399 came back where they were to the bit, and 5,900 that the stitching of cracks had moved a
+    little were matched to the nearest, one of them past the old tolerance (a chain of joins moved a big face's corner
+    0.0042, against 0.0039). 3.3 s on hal. A face that isn't one of the old ones, or any left over, and nothing is
+    changed (`NotSame`).
+  - **Reordering** (`meshclean.reorder()`): the pieces' file, the cleanups kept to undo and put back, and the record's
+    primitives; the cleaned download is made again. Its 390,711 hidden faces (4 hand edits) were hidden in the same
+    places after. `texture-before/` keeps the old order's pieces with the old mesh.
+  - **What follows the file** (packed copies, size, skyline, backdrop, the viewer) reads the pieces as they are, or is
+    made again as the mesh changed. Beta, lines and holds are kept as places, not faces.
 - **Where they're textured again.** On the server (2 cores, 3.8 GB of memory), TextureMesh takes about 5 times a
   machine's: some 30 hours for the 298, against 7.3 hours of the machines' own texture steps. And 15 of them have over
   0.9M faces, where its two tries (1.03M and 1.38M faces, Nov 16) both ended with SIGABRT. So when the server meshes

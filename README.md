@@ -346,8 +346,8 @@ and `texture`): `PIPELINE_VERSION` and `TEXTURE_VERSION` in backend/pipeline.py,
 features its placing kept and why. Meshes from before that are counted as version 1 of each. The admin page counts,
 beside the old meshes, those made by an older pipeline, those made from the CPU's SIFT without GPU SIFT's being tried or
 after it failed (not where the CPU's was judged better), those textured by older texturing whose reconstruction was
-kept and whose texture is one image (with several, a mesh's faces come back in another order, so it has to be made
-again), and those with photos they weren't made from. *Texture again* colours the third kind again, keeping their shape:
+kept (one whose texture is in several images comes back with its faces in another order, and its cleanup is put in
+that order), and those with photos they weren't made from. *Texture again* colours the third kind again, keeping their shape:
 on the machines that connect here, two at a time, after meshing (on this server, one at a time, where it meshes too),
 and those still waiting at a restart carry on after it. The others' buttons queue them to be made again from the
 photos they have, at low priority (after old meshes, and the CPU-SIFT ones last), on an area's climb of each: a

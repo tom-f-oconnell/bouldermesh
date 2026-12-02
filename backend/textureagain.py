@@ -12,9 +12,11 @@ Each step is the pipeline's own (pipeline.py), from the photos' undistortion on:
      along texture seams), as a PLY;
   5. OpenMVS's TextureMesh, as the pipeline runs it.
 
-The new GLB must have the same faces, in the same order and places, as the old one: the mesh's cleanup (its hidden
-pieces, meshclean.py) and anything else that names faces by their index stays right. Where it doesn't (an atlas split
-into several textures orders faces by texture), nothing is changed and NotSame says so.
+The new GLB must have the same faces in the same places as the old one. A mesh whose texture is one image keeps their
+order too. One whose atlas is split into several images doesn't: TextureMesh orders faces by image, and which face
+goes in which changes with the texturing. face_order() matches each new face to its old one by its corners, and the
+mesh's cleanup (meshclean.reorder(), the one thing kept by faces' numbers) is put in the new order as it's installed.
+Where the faces aren't the old ones, nothing is changed and NotSame says so.
 
 It runs where the mesh is (texture_again(), then install()), or on a machine that's sent the mesh's GLB, its kept
 reconstruction and its placed photos (remote_job.py --task texture): there collect() gathers what goes back, and
@@ -225,6 +227,122 @@ def same_faces(old: Path, new: Path, tol: float = 1e-4) -> str | None:
     return None if off <= tol * scale else f"its faces aren't in the same order or places (up to {off:.3g} apart)"
 
 
+MOVED_MOST = 200_000    # faces matched by nearness rather than exactly (face_order()): beyond this many, they aren't the same
+
+
+def face_order(old: Path, new: Path, tol: float = 1e-4):
+    """Which of old's faces each of new's is: None where they're in the same order (each within tol of the mesh's size,
+    as same_faces()), else an array, new's face i being old's face order[i].
+
+    Each face is known by its three corners, in their order. Most are where they were to the bit, and are matched by
+    those; the rest, where faces_of()'s stitching moved a corner (Muerte por Asfixia: 5,900 of its 2.08M faces), to the
+    nearest within tol of the mesh's size, or, for the few left (stitching joins in chains, which moved one corner of a
+    big face 0.0042 there, against a tol of 0.0039), within a quarter of the face's shortest edge and nearer than any
+    other. Faces in the same place (a doubled face) are told apart by their order.
+
+    Raises:
+        NotSame: a face of new's isn't one of old's, or old's aren't each matched once.
+    """
+    import numpy as np
+    Co, Cn = _corners(old), _corners(new)
+    if len(Co) != len(Cn):
+        raise NotSame(f"not used: textured again, it has {len(Cn)} faces, where the mesh had {len(Co)}")
+    n = len(Co)
+    if not n:
+        return None
+    if float(np.abs(Co - Cn).max()) <= tol * (float(np.abs(Co).max()) or 1.0):
+        return None
+    limit = tol * (float(np.abs(Co).max()) or 1.0)
+    ho, hn = _hashes(Co), _hashes(Cn)
+    so, sn = np.argsort(ho, kind="stable"), np.argsort(hn, kind="stable")
+    hos, hns = ho[so], hn[sn]
+    # within a run of the same hash, the k-th new face to the k-th old one
+    occ = np.arange(n) - np.searchsorted(hns, hns, "left")
+    start, end = np.searchsorted(hos, hns, "left"), np.searchsorted(hos, hns, "right")
+    order = np.full(n, -1, np.int64)
+    ok = occ < end - start
+    cand = so[np.where(ok, start + occ, 0)]
+    ok &= (Co[cand] == Cn[sn]).all(axis=(1, 2))
+    order[sn[ok]] = cand[ok]
+    left_new = np.flatnonzero(order < 0)
+    if len(left_new):
+        if len(left_new) > MOVED_MOST:
+            raise NotSame(f"not used: textured again, {len(left_new)} of its {n} faces aren't where the mesh's are")
+        taken = np.zeros(n, bool)
+        taken[order[order >= 0]] = True
+        left_old = np.flatnonzero(~taken)
+        _nearest(Co, Cn, left_old, left_new, order, limit)
+        _farther(Co, Cn, order)
+    if (order < 0).any() or len(np.unique(order)) != n:
+        bad = int((order < 0).sum())
+        raise NotSame(f"not used: textured again, {bad or 'some'} of its faces aren't the mesh's own")
+    return order
+
+
+FARTHER_MOST = 2000     # faces left after _nearest() that _farther() looks at, each against all the old ones left
+
+
+def _farther(Co, Cn, order) -> None:
+    """Match the new faces _nearest() left (into order) to the old ones left: each to the nearest, where that's within
+    a quarter of the old face's shortest edge and every other is at least twice as far."""
+    import numpy as np
+    left_new = np.flatnonzero(order < 0)
+    if not len(left_new) or len(left_new) > FARTHER_MOST:
+        return
+    taken = np.zeros(len(Co), bool)
+    taken[order[order >= 0]] = True
+    left_old = np.flatnonzero(~taken)
+    if not len(left_old):
+        return
+    for i in left_new:
+        off = np.abs(Co[left_old] - Cn[i]).max(axis=(1, 2))
+        k = np.argsort(off)[:2]
+        j = int(left_old[k[0]])
+        edges = np.linalg.norm(Co[j] - Co[j][[1, 2, 0]], axis=1)
+        if off[k[0]] <= 0.25 * float(edges.min()) and (len(k) < 2 or off[k[1]] >= 2 * off[k[0]]):
+            order[i] = j
+            left_old = left_old[left_old != j]
+            if not len(left_old):
+                return
+
+
+def _hashes(C):
+    """A 64-bit number for each face's nine coordinates, as their bits."""
+    import numpy as np
+    bits = np.ascontiguousarray(C, dtype="<f4").reshape(len(C), 9).view("<u4").astype(np.uint64)
+    h = np.full(len(C), np.uint64(1469598103934665603))
+    with np.errstate(over="ignore"):
+        for k in range(9):
+            h = (h ^ bits[:, k]) * np.uint64(1099511628211)
+            h ^= h >> np.uint64(29)
+    return h
+
+
+def _nearest(Co, Cn, left_old, left_new, order, limit: float) -> None:
+    """Match the new faces left_new to the old ones left_old (into order) whose corners are each within limit of
+    theirs, the nearest first; one with none is left at -1."""
+    import numpy as np
+    if not len(left_old):
+        return
+    cell = max(limit, 1e-12) * 2
+    key = lambda c: tuple(np.floor(c / cell).astype(np.int64))  # noqa: E731
+    grid: dict[tuple, list[int]] = {}
+    for i in left_old:
+        grid.setdefault(key(Co[i].mean(0)), []).append(int(i))
+    free = set(int(i) for i in left_old)
+    steps = [(a, b, c) for a in (-1, 0, 1) for b in (-1, 0, 1) for c in (-1, 0, 1)]
+    for i in left_new:
+        k = key(Cn[i].mean(0))
+        cands = [j for d in steps for j in grid.get((k[0] + d[0], k[1] + d[1], k[2] + d[2]), ()) if j in free]
+        if not cands:
+            continue
+        off = np.abs(Co[cands] - Cn[i]).max(axis=(1, 2))
+        best = int(np.argmin(off))
+        if off[best] <= limit:
+            order[i] = cands[best]
+            free.discard(cands[best])
+
+
 Progress = Callable[[str, float], None]
 STEPS = {"undistort": (0.05, 0.3), "masks": (0.3, 0.35), "import": (0.35, 0.4), "sharpen": (0.4, 0.45),
          "texture": (0.45, 0.97)}   # each step's share
@@ -310,9 +428,7 @@ def texture_again(mesh_dir: Path, photos: Path, masks: Path | None, work: Path, 
         raise RuntimeError("TextureMesh made no GLB")
     (work / TEXTURE_FILE).write_text(json.dumps(pipeline.texture_record(dense / "images", mask_args)))
     say("check", 0.98)
-    why = same_faces(old, new)
-    if why:
-        raise NotSame(f"not used: textured again, {why}")
+    face_order(old, new)      # the same faces, in whatever order (the server matches them again as it takes them)
     return new
 
 
@@ -333,7 +449,10 @@ def checked(mesh_dir: Path, out: Path) -> Path:
     Raises:
         RuntimeError: its GLB or record isn't there, the GLB's images aren't the textures beside it, or one isn't a
             picture a texture could be.
-        NotSame: its faces aren't the mesh's own, in the same order and places.
+        NotSame: its faces aren't the mesh's own, in the same places (face_order()).
+
+    Returns:
+        (the new GLB, face_order()'s: None for its faces in the same order, else which old face each new one is).
     """
     from PIL import Image
     new = out / GLB
@@ -357,20 +476,18 @@ def checked(mesh_dir: Path, out: Path) -> Path:
                 im.verify()
         except Exception as e:  # noqa: BLE001 - whatever Pillow makes of it
             raise RuntimeError(f"a texture that came back isn't a picture a texture could be ({name}: {e})") from e
-    why = same_faces(mesh_dir / "mesh.glb", new)
-    if why:
-        raise NotSame(f"not used: textured again, {why}")
-    return new
+    return new, face_order(mesh_dir / "mesh.glb", new)
 
 
-def install(mesh_dir: Path, new: Path, log: Log) -> None:
+def install(mesh_dir: Path, new: Path, log: Log, order=None) -> None:
     """Put a mesh textured again (texture_again()) in place of the mesh's own: mesh.glb and its textures, the old ones
-    kept in texture-before/ (the last ones only)."""
+    kept in texture-before/ (the last ones only, with the cleanup's faces as they were). With order (face_order()'s),
+    its faces came back in another order, and its cleanup is put in that order (meshclean.reorder())."""
     before = mesh_dir / "texture-before"
     if before.exists():
         shutil.rmtree(before)
     before.mkdir()
-    for f in [mesh_dir / "mesh.glb", *mesh_dir.glob("scene_dense_mesh_texture_*")]:
+    for f in [mesh_dir / "mesh.glb", mesh_dir / meshclean.FACES_FILE, *mesh_dir.glob("scene_dense_mesh_texture_*")]:
         if f.is_file():
             shutil.copy2(f, before / f.name)
     for f in [*mesh_dir.glob("scene_dense_mesh_texture_*"), *(mesh_dir / "smaller").glob("scene_dense_mesh_texture_*")]:
@@ -380,7 +497,17 @@ def install(mesh_dir: Path, new: Path, log: Log) -> None:
             shutil.copyfile(f, mesh_dir / f.name)
     tmp = mesh_dir / "mesh.glb.new"
     shutil.copyfile(new, tmp)
+    staged = meshclean.reorder_staged(mesh_dir, order) if order is not None else None    # written before the swap
     tmp.replace(mesh_dir / "mesh.glb")
-    (before / "info.json").write_text(json.dumps({"why": "textured again (textureagain.py)"}))
-    log("textured again: the mesh's texture replaced, the old one kept in texture-before/")
+    if staged:
+        meshclean.reorder_finish(mesh_dir, staged, _primitive_faces(mesh_dir / "mesh.glb"), order)
+    (before / "info.json").write_text(json.dumps({"why": "textured again (textureagain.py)", "reordered": order is not None}))
+    log("textured again: the mesh's texture replaced, the old one kept in texture-before/"
+        + ("; its faces came back in another order, and its cleanup was put in that order" if order is not None else ""))
+
+
+def _primitive_faces(glb: Path) -> list[dict]:
+    """A GLB's primitives and their faces, as meshclean's record keeps them."""
+    j, bufs = meshclean._read_glb(glb)
+    return meshclean._geometry(j, bufs)[2]
 

@@ -83,6 +83,39 @@ with tempfile.TemporaryDirectory() as td:
     glb(d / "fewer.glb", [[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]])
     assert textureagain.same_faces(d / "old.glb", d / "fewer.glb") == "1 faces, where the mesh had 2"
 
+    # which old face each new one is: none needed in the same order; a shuffle found, by exact corners and by nearness;
+    # doubled faces told apart; a face that isn't the mesh's, a corner turned, or a face too few: not the same
+    assert textureagain.face_order(d / "old.glb", d / "new.glb") is None
+    assert textureagain.face_order(d / "old.glb", d / "swapped.glb").tolist() == [1, 0]
+    rng = np.random.default_rng(3)
+    n = 3000
+    base = rng.random((n, 3, 3)).astype("f4") * 10
+    base[7] = base[11]          # a doubled face
+    glb(d / "many.glb", base.reshape(-1, 3), np.arange(3 * n).reshape(n, 3))
+    perm = rng.permutation(n)
+    moved = base[perm].copy()
+    moved[:40] += rng.uniform(-1e-4, 1e-4, (40, 3, 3)).astype("f4")      # a hair apart, as a stitched crack leaves them
+    big = next(i for i in range(40, n) if perm[i] not in (7, 11) and np.linalg.norm(moved[i] - moved[i][[1, 2, 0]], axis=1).min() > 1)
+    moved[big, 0] += 0.02       # a corner of a big face moved further, by a chain of stitched joins: past tol, but its own
+    glb(d / "shuffled.glb", moved.reshape(-1, 3), np.arange(3 * n).reshape(n, 3))
+    order = textureagain.face_order(d / "many.glb", d / "shuffled.glb")
+    assert len(np.unique(order)) == n and np.abs(base[order] - moved).max() < 0.03 and order[big] == perm[big], "each new face is the old one it was"
+    assert all(order[i] == perm[i] for i in range(n) if perm[i] not in (7, 11)) and {order[i] for i in range(n) if perm[i] in (7, 11)} == {7, 11}
+    for bad, why in ((lambda c: c[5].__iadd__(0.5), "aren't the mesh's own"), (lambda c: c.__setitem__(5, c[5][[1, 2, 0]]), "aren't the mesh's own")):
+        c = moved.copy()
+        bad(c)
+        glb(d / "bad.glb", c.reshape(-1, 3), np.arange(3 * n).reshape(n, 3))
+        try:
+            textureagain.face_order(d / "many.glb", d / "bad.glb")
+            raise AssertionError("not the same faces")
+        except textureagain.NotSame as e:
+            assert why in str(e), e
+    try:
+        textureagain.face_order(d / "old.glb", d / "fewer.glb")
+        raise AssertionError("fewer faces")
+    except textureagain.NotSame as e:
+        assert "1 faces, where the mesh had 2" in str(e), e
+
     # put in place: mesh.glb and the textures replaced, shrunk copies dropped, the old ones kept in texture-before/
     mesh = d / "mesh"
     (mesh / "smaller").mkdir(parents=True)

@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
@@ -35,6 +36,7 @@ except ImportError:
     print("numpy or Pillow not installed: skipping")
     sys.exit(0)
 import compute  # noqa: E402
+import meshclean  # noqa: E402
 import meshinputs  # noqa: E402
 import pipeline  # noqa: E402
 import pullwork  # noqa: E402
@@ -139,8 +141,9 @@ def task(kind, files, args, label, log, tracker=None, version=None, take_within=
     assert (st["status"], st["step"], st["frac"], st["machine"]) == ("running", "texture", 0.5, "hal-2"), st
     out = pathlib.Path(tempfile.mkdtemp(dir=tmp)) / "out"
     out.mkdir()
-    faces = [[1, 3, 2], [0, 1, 2]] if machine["mode"] == "swapped" else [[0, 1, 2], [1, 3, 2]]
-    write_glb(out / textureagain.GLB, SQUARE, faces, uris=(TEX, "other.png") if machine["mode"] == "extra" else (TEX,))
+    faces = [[1, 3, 2], [0, 1, 2]] if machine["mode"] in ("swapped", "moved") else [[0, 1, 2], [1, 3, 2]]
+    corners = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0.5]] if machine["mode"] == "moved" else SQUARE
+    write_glb(out / textureagain.GLB, corners, faces, uris=(TEX, "other.png") if machine["mode"] == "extra" else (TEX,))
     if machine["mode"] == "notpicture":
         (out / TEX).write_bytes(b"<svg onload=alert(1)>")
     else:
@@ -185,7 +188,7 @@ assert "on a machine: 2 placed photos" in log and "hal-2 (GPU) took it" in log a
 print("textured again on a machine OK")
 
 # ---- what comes back that isn't the mesh textured again: refused, the mesh left as it was
-for mode, why in (("swapped", "order or places"), ("notpicture", "isn't a picture"), ("extra", "isn't a mesh and its textures"),
+for mode, why in (("moved", "aren't the mesh's own"), ("notpicture", "isn't a picture"), ("extra", "isn't a mesh and its textures"),
                   ("norecord", "can't be read"), ("changed", "its mesh changed"), ("fail", "TextureMesh exited")):
     mid = f"b{len(sent):011d}"
     d = mesh(mid)
@@ -201,10 +204,43 @@ assert packs == ["aaaaaaaaaaaa"], "nothing else changed"
 machine["mode"] = "work"
 print("refusing what isn't it OK")
 
+# ---- its faces back in another order (a texture in several images): taken, its cleanup put in their order, and the
+# cleanups kept to undo and put back too; texture-before/ keeps the old order's
+d = mesh("a0000000000s")
+picture(d / "scene_dense_mesh_texture_1.png", 41)       # several images, as such a mesh has
+clean = {"created": 1.0, "faces": 2, "label_bytes": 2, "primitives": [{"mesh": 0, "primitive": 0, "faces": 2}],
+         "pieces": [{"id": 0, "faces": 1, "area": 0.5}, {"id": 1, "faces": 1, "area": 0.5}], "automatic": [], "removed": [1], "edits": 1}
+(d / "cleanup.json").write_text(json.dumps(clean))
+(d / "cleanup_faces.bin").write_bytes(np.array([0, 1], "<u2").tobytes())
+for sub_dir, name in (("cleanup.undo", "1"), ("cleanup.history", "abc")):
+    (d / sub_dir).mkdir()
+    (d / sub_dir / f"{name}.json").write_text(json.dumps({**clean, "removed": []}))
+    (d / sub_dir / f"{name}.labels.z").write_bytes(zlib.compress(np.array([0, 0], "<u2").tobytes()))
+(d / "cleanup.history" / "other.json").write_text(json.dumps({**clean, "faces": 3}))      # of another mesh's faces: left
+(d / "cleanup.history" / "other.labels.z").write_bytes(zlib.compress(np.array([4, 5, 6], "<u2").tobytes()))
+(d / "cleanup.undo" / "2.json").write_text(json.dumps(clean))
+(d / "cleanup.undo" / "2.labels.z").write_bytes(zlib.compress(np.array([7, 8], "<u2").tobytes()))
+(d / meshclean.CLEANED_FILE).write_bytes(b"the old cleaned download")
+machine["mode"] = "swapped"
+assert server.run_texture_remote("a0000000000s") is False
+st = server._texture_again_state["a0000000000s"]
+assert st["status"] == "done", st
+assert np.frombuffer((d / "cleanup_faces.bin").read_bytes(), "<u2").tolist() == [1, 0], "the hidden face is hidden still, at its new number"
+assert np.frombuffer((d / "texture-before" / "cleanup_faces.bin").read_bytes(), "<u2").tolist() == [0, 1]
+unz = lambda f: np.frombuffer(zlib.decompress(f.read_bytes()), "<u2").tolist()  # noqa: E731
+assert unz(d / "cleanup.undo" / "2.labels.z") == [8, 7] and unz(d / "cleanup.history" / "other.labels.z") == [4, 5, 6]
+assert meshclean.load(d)["removed"] == [1] and meshclean.load(d)["primitives"] == [{"mesh": 0, "primitive": 0, "faces": 2}]
+assert not (d / meshclean.CLEANED_FILE).exists() and not (d / "cleanup_faces.bin.reordered").exists()
+assert "came back in another order" in (d / "texture-again.log").read_text()
+assert textureagain.face_order(d / "texture-before" / "mesh.glb", d / "mesh.glb").tolist() == [1, 0]
+# undone after: the cleanup as it was before its last edit, in the new order
+assert meshclean.undo(d)["removed"] == [1] and np.frombuffer((d / "cleanup_faces.bin").read_bytes(), "<u2").tolist() == [8, 7]
+machine["mode"] = "work"
+print("faces in another order OK")
+
 # ---- what can't be textured again, said before anything is sent
 n = len(sent)
-for mid, make, why in (("c00000000001", lambda d: picture(d / "scene_dense_mesh_texture_1.png", 1), "several images"),
-                       ("c00000000002", lambda d: (d / reconstruction.FILE).unlink(), "reconstruction wasn't kept"),
+for mid, make, why in (("c00000000002", lambda d: (d / reconstruction.FILE).unlink(), "reconstruction wasn't kept"),
                        ("c00000000003", lambda d: (photos / "b.jpg").rename(photos / "gone.jpg"), "1 of its 2 placed photos aren't in its project (b.jpg)"),
                        ("c00000000004", lambda d: q("UPDATE meshes SET source='upload' WHERE id='c00000000004'", write=True), "made here from a project's photos")):
     d = mesh(mid)
@@ -292,7 +328,7 @@ try:
     run_worker(1)
     assert ended == [True] and "dddddddddddd" not in server._texturing_again and asked() == [], (ended, asked())
     assert (d / "texture-before").is_dir() and meshinputs.load(d)["texture"]["version"] == pipeline.TEXTURE_VERSION
-    machine["mode"] = "swapped"
+    machine["mode"] = "moved"
     e = mesh("eeeeeeeeeeee")
     server.queue_texture_again("eeeeeeeeeeee")
     run_worker(1)
@@ -349,10 +385,10 @@ try:
     assert (st["status"], st["where"], st["frac"]) == ("done", "here", 1.0) and asked() == [] and "abcabcabcabc" not in server._texturing_again, st
     assert Image.open(here / TEX).getpixel((0, 0)) == (120, 120, 120) and (here / "texture-before" / "mesh.glb").is_file()
     assert meshinputs.load(here)["texture"]["sharp"] == [2, 2] and packs[-1] == "abcabcabcabc" and not (server.DATA / "work" / "texture-abcabcabcabc").exists()
-    split = mesh("abcabcabcab2")
-    picture(split / "scene_dense_mesh_texture_1.png", 1)
+    mesh("abcabcabcab2")
+    q("UPDATE meshes SET source='upload' WHERE id='abcabcabcab2'", write=True)
     server.run_texture_again("abcabcabcab2")
-    assert server._texture_again_state["abcabcabcab2"]["status"] == "failed" and "several images" in server._texture_again_state["abcabcabcab2"]["error"]
+    assert server._texture_again_state["abcabcabcab2"]["status"] == "failed" and "project's photos" in server._texture_again_state["abcabcabcab2"]["error"]
 finally:
     textureagain.texture_again = real_again
     server._local_meshing = False
@@ -438,7 +474,7 @@ assert json.loads(printed[-1].removeprefix("@@result ")) == {"mesh": "", "files"
 assert sorted(f.name for f in (job / "out").iterdir()) == sorted(made) and not (job / "work").exists(), "only what goes back, and its work cleared"
 steps = [p.split(" ", 3) for p in printed if p.startswith("@@progress texture ")]
 assert 20 < len(steps) < 40 and steps[0][3] == '"starting"' and steps[-1][2:] == ["0.4500", '"texture"'], (len(steps), steps[-1])
-assert textureagain.checked(server.MESHES / "ffffffffffff", job / "out") == job / "out" / textureagain.GLB, "what the server takes"
+assert textureagain.checked(server.MESHES / "ffffffffffff", job / "out") == (job / "out" / textureagain.GLB, None), "what the server takes"
 # as a job of its own, where the tools aren't (this computer, unless it has them): it says so, for another machine
 if not textureagain.available():
     job2 = pathlib.Path(tempfile.mkdtemp(dir=tmp))
