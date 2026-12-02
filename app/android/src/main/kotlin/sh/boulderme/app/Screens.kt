@@ -313,8 +313,9 @@ fun HomeScreen(a: MainActivity, go: (Screen) -> Unit) {
             }
         }
     }
-    // the holds chosen in the viewer for closeups (ViewerScreen's ?choose): started as any capture is
-    LaunchedEffect(Unit) { ChosenCapture.take()?.let { start(it) } }
+    // the holds chosen in the viewer for closeups (ViewerScreen's ?choose), or a link's: started as any capture is
+    val chosen by ChosenCapture.next.collectAsState()
+    LaunchedEffect(chosen) { if (chosen != null) ChosenCapture.take()?.let { start(it) } }
     guiding?.let { c ->
         GuideDialog(CaptureGuide.kind(c.mesh, c.set, c.gym, c.holds), "Start", starting = true, dismiss = { guiding = null }) { hide ->
             guiding = null

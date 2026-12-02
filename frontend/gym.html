@@ -27,6 +27,7 @@
   .card .body { padding: 6px 8px 8px; font-size: 13px; }
   .sw { display: inline-block; width: 11px; height: 11px; border-radius: 50%; border: 1px solid var(--line); vertical-align: -1px; margin-right: 3px; }
   .part { color: var(--part); }
+  a.capmore { display: inline-block; margin-top: 3px; padding: 2px 8px; border: 1px solid var(--focus); border-radius: 6px; color: var(--fg); text-decoration: none; font-size: 12px; }
   .walls { display: flex; flex-wrap: wrap; gap: 14px; }
   .walls figure { margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
   .walls svg { display: block; max-width: 260px; max-height: 200px; }
@@ -126,6 +127,19 @@ function boardCell(c, boards) {
     <option value=""${now === '' ? ' selected' : ''}>${esc(unsaid)}</option><option value="no"${now === 'no' ? ' selected' : ''}>Not a board</option>
     ${boards.map(x => `<optgroup label="${esc(x.name)}">${x.variants.map(v => `<option value="${esc(v.id)}"${v.id === now ? ' selected' : ''}>${esc(x.name)}: ${esc(v.name)}${v.id === b.looked && now !== v.id ? ' (as it looks)' : ''}</option>`).join('')}</optgroup>`).join('')}</select>`;
 }
+
+// The phone app's "Capture more" of a hold the library wants close up (hold.capture: given to someone signed in), on a
+// phone: a link the app answers to (app/shared CaptureLink), which opens it on that hold of its capture's mesh. Android's
+// is an intent, which goes to the site's page for getting the app if it isn't installed; an iPhone's does nothing then
+const PHONE = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+function appLink(c) {
+  const q = Object.entries({ mesh: c.mesh, name: c.name || '', set: c.set, hold: c.hold, server: location.origin })      // %20, not +: iOS reads + as itself
+    .map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+  return /Android/i.test(navigator.userAgent) ? `intent://capture?${q}#Intent;scheme=bouldermesh;package=sh.boulderme.app;S.browser_fallback_url=${encodeURIComponent(location.origin + '/#app')};end`
+    : `bouldermesh://capture?${q}`;
+}
+const captureMore = h => h.capture && PHONE ? `<br><a class="capmore" href="${esc(appLink(h.capture))}" target="_top"
+  title="Opens the phone app on this hold of ${esc(h.capture.name || 'its capture')}'s mesh, to photograph it close up from every side">Capture more</a>` : '';
 
 async function api(url, opt = {}) {
   opt.headers = { ...(opt.headers || {}), ...(token ? { Authorization: 'Bearer ' + token } : {}) };
@@ -270,7 +284,7 @@ let captureNames = {}, gymId = null;
 const TYPE_ONE = { jug: 'Jug', crimp: 'Crimp', edge: 'Edge', pinch: 'Pinch', sloper: 'Sloper', pocket: 'Pocket', chip: 'Chip', volume: 'Volume', unsorted: 'Hold' };
 function about(h, long) {
   const colours = (h.colours || []).map(c => c.name).join(', ');
-  const seen = h.full ? 'known all round' : `<span class="part">${Math.round(h.seen * 100)}% of it seen: wanted close up</span>`;
+  const seen = (h.full ? 'known all round' : `<span class="part">${Math.round(h.seen * 100)}% of it seen: wanted close up</span>`) + captureMore(h);
   const times = `${plural(h.sightings.length, 'sighting')}${h.count > 1 ? `, ${h.count} at once` : ''}`;
   const fixed = h.type !== 'volume' || h.fixed == null ? '' : `<br><span class="mute">${h.fixed ? 'Part of the wall, as far as setting goes' : 'Moved by setters, like a hold'}</span>`;
   const sorted = long ? `<br><span class="mute">Sorted as ${h.typed ? `a ${TYPE_ONE[h.type].toLowerCase()} by an editor (by its shape: ${TYPE_ONE[h.type_auto].toLowerCase()}, ${esc(h.type_why)})` : `${esc(h.type_why)}`}</span>` : '';
@@ -435,13 +449,14 @@ async function gymPage(id) {
     seen.observe(c);
     c.onclick = ev => {
       if (longDone === c) { longDone = null; return; }      // the click that ends a long press
+      if (ev.target.closest('a.capmore')) return;           // the app's, not the card's
       if (c.classList.contains('pickable') && (ev.shiftKey || document.querySelector('.card.picked'))) pick(c);
       else look(g.library[+c.dataset.i]);
     };
     if (!c.classList.contains('pickable')) return;
     c.onmousedown = ev => { if (ev.shiftKey) ev.preventDefault(); };      // no text selected by the shift-click
     c.onpointerdown = ev => {
-      if (ev.button || ev.target.closest('.tools')) return;
+      if (ev.button || ev.target.closest('.tools, a.capmore')) return;
       clearTimeout(pressed?.t);
       longDone = null;
       pressed = { x: ev.clientX, y: ev.clientY, t: setTimeout(() => { pressed = null; longDone = c; pick(c); navigator.vibrate?.(20); }, 500) };

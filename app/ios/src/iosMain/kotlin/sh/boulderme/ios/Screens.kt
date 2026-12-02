@@ -122,6 +122,32 @@ class Home(private val app: App) : Form("boulderme.sh") {
         screen.presentViewController(c, animated = true, completion = null)
     }
 
+    /**
+     * The site's "Capture more" (CaptureLink): a capture adding to a mesh, of one hold alone if the link says. The mesh
+     * is got first if it isn't on the phone, or is without that hold; then started as any capture is.
+     */
+    fun captureFrom(link: sh.boulderme.core.CaptureLink) {
+        if (link.elsewhere(app.store.server)) return screen.tell("Not captured", "That link is for ${link.server}, and this app sends to ${app.store.server}: change Server in Settings first.")
+        val busy = { screen.presentedViewController is CaptureController }
+        if (busy()) return screen.tell("Not now", "Finish or leave this capture first, then open the link again.")
+        fun start(plan: sh.boulderme.core.Plan) {
+            val focus = link.focus(plan)
+            if (link.oneHold && focus == null) return screen.tell(link.name, "It no longer asks for that hold close up: it may have been photographed already.")
+            if (busy()) return screen.tell("Not now", "Finish or leave this capture first, then open the link again.")
+            screen.navigationController?.popToViewController(screen, animated = false)
+            capture(link.mesh, plan.name.ifEmpty { link.name }, if (focus != null) sh.boulderme.core.BetaDrafts.FOCUS else null, focus = focus)
+        }
+        val have = app.store.plan(link.mesh)
+        if (have != null && (!link.oneHold || link.focus(have) != null)) return start(have)
+        app.api.plan(link.mesh) { plan, guide, why ->
+            if (plan == null || guide == null) return@plan screen.tell("Couldn't get ${link.name}", why ?: "the server sent nothing")
+            app.store.savePlan(link.mesh, plan, guide)
+            fetchLocatePack(app.store, app.api, link.mesh)
+            rebuild()
+            app.store.plan(link.mesh)?.let { start(it) } ?: screen.tell("Couldn't get ${link.name}", "the plan the server sent couldn't be read")
+        }
+    }
+
     private var code = ""
     private var said: Pair<String, Boolean>? = null
     private var signingIn = false

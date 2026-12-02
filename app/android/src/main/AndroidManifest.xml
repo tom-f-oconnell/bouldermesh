@@ -32,6 +32,13 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="bouldermesh" android:host="pair" />
             </intent-filter>
+            <!-- the site's "Capture more": bouldermesh://capture?mesh=<id>&… (MainActivity.captureFrom(), CaptureLink) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="bouldermesh" android:host="capture" />
+            </intent-filter>
         </activity>
     </application>
 </manifest>

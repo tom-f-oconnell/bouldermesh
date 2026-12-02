@@ -100,6 +100,10 @@ assert ask["name"] == beta.GYM_SET_NAME and len(ask["holds"]) == 1 and np.allclo
 assert "1 hold the library doesn't know all round" in log_of("aaaa00000002") and "3 known better from the library" in log_of("aaaa00000002"), log_of("aaaa00000002")
 lib = holdlib.Library(server.GYMS / g["id"])
 assert len(lib.holds) == 6 and sum(e["full"] for e in lib.holds) == 5
+# where the apps ask for closeups of a hold: only for someone signed in, of the hold its library doesn't know all round
+asks = [h["capture"] for h in server.gym_view(g["id"], None, capture=True)["library"] if h.get("capture")]
+assert asks == [{"mesh": "bbbb00000002", "name": "capture aaaa00000002", "set": ask["id"], "hold": ask["holds"][0]["id"]}], asks
+assert not any(h.get("capture") for h in server.gym_view(g["id"], None)["library"])
 
 # ---- a capture taken to add holds, far away: another gym; its holds lie on a floor -----------------------------------------
 w3 = wall([{"seed": 30, "at": (0.5, 0.5), "turn_deg": 15.0}], size=(1.0, 1.0), seed=3, noise_m=0.0015, overhang_deg=-90.0, floor=False)

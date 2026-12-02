@@ -1,6 +1,7 @@
 package sh.boulderme.app
 
 import android.annotation.SuppressLint
+import kotlinx.coroutines.flow.getAndUpdate
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -354,11 +355,11 @@ class ShareSheet(private val ctx: android.content.Context, private val store: St
     }
 }
 
-/** The capture chosen in the viewer (?choose), for Home to start once it's back. */
+/** The capture chosen in the viewer (?choose), or by a link from the site (MainActivity.captureFrom()), for Home to start once it's up. */
 object ChosenCapture {
-    @Volatile private var next: Screen.Capture? = null
-    fun set(c: Screen.Capture) { next = c }
-    fun take(): Screen.Capture? = next.also { next = null }
+    val next = kotlinx.coroutines.flow.MutableStateFlow<Screen.Capture?>(null)
+    fun set(c: Screen.Capture) { next.value = c }
+    fun take(): Screen.Capture? = next.getAndUpdate { null }
 }
 
 /** Keeps an upload's mesh for the viewer with no signal: asks how (with textures or without) once the server says what each takes. */

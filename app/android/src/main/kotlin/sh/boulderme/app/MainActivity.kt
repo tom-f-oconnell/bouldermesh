@@ -1,6 +1,8 @@
 package sh.boulderme.app
 
 import sh.boulderme.core.TERMS_VERSION
+import sh.boulderme.core.BetaDrafts
+import sh.boulderme.core.CaptureLink
 import android.Manifest
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -95,6 +97,7 @@ class MainActivity : ComponentActivity() {
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) tryOut()
         if (store.token.isEmpty() && !store.signInAsked && screen == Screen.Home) screen = Screen.SignIn
         signInFrom(intent)
+        captureFrom(intent)
         if (intent?.action == Updates.ACTION) Updates.installerSaid(this, intent)
         topHalf = store.topHalf
         store.onTopHalf = { v -> runOnUiThread { topHalf = v } }
@@ -196,6 +199,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         if (intent.action == Updates.ACTION) return Updates.installerSaid(this, intent)
         signInFrom(intent)
+        captureFrom(intent)
     }
 
     /**
@@ -221,6 +225,40 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 Toast.makeText(this, said, Toast.LENGTH_LONG).show()
                 if (store.token.isNotEmpty() && screen == Screen.SignIn) screen = Screen.Home
+            }
+        }.start()
+    }
+
+    /**
+     * The site's "Capture more" (CaptureLink): a capture adding to a mesh, of one hold alone if the link says. The mesh
+     * is got first if it isn't on the phone, or is without that hold; Home then starts the capture as any other.
+     */
+    private fun captureFrom(intent: Intent?) {
+        val data = intent?.data ?: return
+        val link = CaptureLink.of(data.scheme, data.host, data.queryParameterNames.associateWith { data.getQueryParameter(it) }) ?: return
+        intent.data = null      // once: not again as the activity is made again
+        val tell = { said: String -> Toast.makeText(this, said, Toast.LENGTH_LONG).show() }
+        if (link.elsewhere(store.server)) return tell("That link is for ${link.server}, and this app sends to ${store.server}: change Server in Settings first.")
+        if (screen is Screen.Capture) return tell("Finish or leave this capture first, then open the link again.")
+        val have = store.plan(link.mesh)
+        if (have == null || (link.oneHold && link.focus(have) == null)) tell("Getting ${link.name}…")
+        Thread {
+            val got = runCatching {
+                if (have == null || (link.oneHold && link.focus(have) == null)) keepMesh(this, link.mesh, viewer = null, again = true)
+                store.plan(link.mesh)
+            }
+            runOnUiThread {
+                val plan = got.getOrNull()
+                val focus = plan?.let { link.focus(it) }
+                when {
+                    plan == null -> tell("Couldn't get ${link.name}: ${got.exceptionOrNull()?.message ?: "the server sent nothing"}")
+                    link.oneHold && focus == null -> tell("${link.name} no longer asks for that hold close up: it may have been photographed already.")
+                    screen is Screen.Capture -> tell("Finish or leave this capture first, then open the link again.")
+                    else -> {
+                        ChosenCapture.set(Screen.Capture(link.mesh, plan.name.ifEmpty { link.name }, if (focus != null) BetaDrafts.FOCUS else null, focus = focus))
+                        screen = Screen.Home
+                    }
+                }
             }
         }.start()
     }

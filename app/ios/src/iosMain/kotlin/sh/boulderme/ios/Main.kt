@@ -98,15 +98,16 @@ fun signIn(app: App, code: String, done: (String, Boolean) -> Unit) = app.api.pa
 
 /**
  * A link the app was opened by (AppDelegate.swift, SceneDelegate): the site's "Sign the app in" on this phone (frontend/index.html,
- * appsHtml()), bouldermesh://pair?code=<a pairing code of the account's>&server=<the site>. A link for a server other
- * than the app's is refused, so a link from elsewhere can't send this phone's captures somewhere else. Answers whether
- * it was one of the app's.
+ * appsHtml()), bouldermesh://pair?code=<a pairing code of the account's>&server=<the site>; or its "Capture more"
+ * (CaptureLink: Home.captureFrom()). A link for a server other than the app's is refused, so a link from elsewhere
+ * can't send this phone's captures somewhere else. Answers whether it was one of the app's.
  */
 fun openLink(url: String): Boolean {
     val (app, home) = running ?: return false
     val link = NSURLComponents.componentsWithString(url) ?: return false
-    if (link.scheme != "bouldermesh" || link.host != "pair") return false
     val query = link.queryItems?.mapNotNull { it as? NSURLQueryItem }?.associate { it.name to it.value } ?: emptyMap()
+    sh.boulderme.core.CaptureLink.of(link.scheme, link.host, query)?.let { home.captureFrom(it); return true }
+    if (link.scheme != "bouldermesh" || link.host != "pair") return false
     val code = query["code"]?.takeIf { it.isNotBlank() } ?: return true
     val server = query["server"]?.trimEnd('/')
     if (server != null && server != app.store.server.trimEnd('/')) {

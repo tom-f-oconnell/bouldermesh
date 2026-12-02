@@ -113,6 +113,9 @@ on a floor or a table.
   the library when the capture starts, by where it is (the last one got is kept for no signal). It goes by colour and
   size alone, so it leans towards calling a hold new; the server tells holds apart by shape, and keeps any it didn't
   know as a set of beta on the capture's mesh, *New to the gym's library*, for *Capture hold closeups…*.
+- On a phone signed in to the site, a gym's library on the site has *Capture more* on each hold it wants close up:
+  it opens the app on that hold alone (getting the capture's mesh first if the phone hasn't it), by a
+  `bouldermesh://capture` link (CaptureLink.kt).
 
 *Mark a hold* (with or without a mesh): tap a hold on the rock, and it's asked for close up. Once the capture is meshed,
 the holds you marked are on the mesh as a set of beta of yours, *Marked on the phone* (each a hand hold: change the

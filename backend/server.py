@@ -3817,8 +3817,9 @@ def hold_photos(gid: str, hid: str, hidden: set[str] | None, me: dict | None) ->
     return out
 
 
-def gym_view(gid: str, hidden: set[str] | None) -> dict | None:
-    """A gym, for its page: its summary, its captures ({project, mesh, name, at, holds, new, wanted, by (who it's from:
+def gym_view(gid: str, hidden: set[str] | None, capture: bool = False) -> dict | None:
+    """A gym, for its page (with capture, for someone signed in, each hold's capture: where the apps ask for closeups of
+    it, gym_capture_links(), if anywhere): its summary, its captures ({project, mesh, name, at, holds, new, wanted, by (who it's from:
     capture_by())}), its library's holds ({id, kind, r_m, h_m, seen, full, count, colours (the most seen first), faces,
     glb (its model's address), up_deg (the turn about the wall's normal that puts its one edge or face to grab at its
     top, for holdtypes.UPRIGHT types: drawn so), sightings: [{mesh, hold, turn_deg}], grip (what a hand gets from it,
@@ -3849,6 +3850,7 @@ def gym_view(gid: str, hidden: set[str] | None) -> dict | None:
                      "wanted": len(gyms_mod.wanted(rec)) if rec else None, "panels": len(rec["panels"]) if rec else None,
                      **({"board": board_said(c["project"])} if hidden is None else {})})
     shown = {c["mesh"] for c in caps if c["mesh"]}
+    links, names = gym_capture_links(gid, shown) if capture else {}, {c["mesh"]: c["name"] for c in caps if c["mesh"]}
     holds, said, by_default = [], holdtypes.marks(GYMS / gid), {}
     for e in holdlib.Library(GYMS / gid).holds:
         mark = said.get(e["id"]) or {}
@@ -3868,8 +3870,10 @@ def gym_view(gid: str, hidden: set[str] | None) -> dict | None:
             if (mark.get("type") or auto_up) in holdtypes.UPRIGHT:
                 auto, why, summary, up_deg = auto_up, why_up, summary["up"]["summary"], summary["up"]["deg"]
         colours = sorted(e.get("colours") or [], key=lambda c: -int(c.get("n") or 0))
+        ask = max((links[k] for k in ((x["mesh"], x["hold"]) for x in sightings) if k in links), key=lambda a: a["made"], default=None)
         holds.append({**{k: e.get(k) for k in ("id", "kind", "r_m", "h_m", "seen", "full", "count", "faces", "area_m2")}, "colours": colours,
                       "glb": f"/gyms/{gid}/holds/{e['id']}.glb?v={int(e.get('model_v') or 1)}", "sightings": sightings, "up_deg": up_deg,
+                      **({"capture": {"mesh": ask["mesh"], "name": names.get(ask["mesh"]), "set": ask["set"], "hold": ask["hold"]}} if ask else {}),
                       **({"waiting": sum(1 for x in sightings if x["merge"] == "waiting")} if hidden is None else {}),
                       "grip": str((summary or {}).get("text") or "")[:200] or None,
                       "type": mark.get("type") or auto, "type_auto": auto, "type_why": why, "typed": bool(mark.get("type")),
@@ -3897,6 +3901,23 @@ def gym_view(gid: str, hidden: set[str] | None) -> dict | None:
     return {**head, "captures": caps, "library": holds, "sections": sections, "radius_m": float(settings().get("gyms.radius_m") or gyms_mod.RADIUS_M),
             "types": [[t, holdtypes.PLURAL[t]] for t in holdtypes.TYPES], "editor": hidden is None, **({"osm": osm["osm"]} if osm else {}),
             **({"others": others} if others is not None else {})}
+
+
+def gym_capture_links(gid: str, meshes: set[str]) -> dict[tuple[str, str], dict]:
+    """Where the apps can be asked for closeups of a gym's captures' holds that its library doesn't know all round: the
+    hold at the same spot in the capture's mesh's "New to the gym's library" set (beta.gym_set()), which the apps'
+    Capture hold closeups… takes. By (mesh, the hold's id in the mesh's record), each {mesh, made (when the mesh was
+    looked over), set, hold (the set's id for it)}."""
+    out = {}
+    for mid in meshes:
+        rec = gyms_mod.record(MESHES / mid)
+        one = rec and next((s for s in beta_mod.load_sets(MESHES / mid) if (s.get("from") or {}).get("gym") == gid), None)
+        for h in rec.get("holds") or [] if one else []:
+            p = h.get("p") or []
+            got = next((x for x in one["holds"] if len(p) == 3 and sum((a - b) ** 2 for a, b in zip(x["p"], p)) < 1e-8), None)
+            if got:
+                out[(mid, h["id"])] = {"mesh": mid, "made": rec.get("made") or 0, "set": one["id"], "hold": got["id"]}
+    return out
 
 
 def mesh_gym(mid: str) -> dict | None:
@@ -18670,7 +18691,7 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})(/library)?", p)
             if m:   # a gym, for its page; or its library as the phone apps take it (holdlib.Library.pack())
                 hidden = gym_seen_by(self.who(), self.is_editor())
-                view = None if self.gym_closed(m[1]) else gym_view(m[1], hidden)
+                view = None if self.gym_closed(m[1]) else gym_view(m[1], hidden, capture=not m[2] and self.who() is not None)
                 if view and view.get("others"):
                     view["others"] = [o for o in view["others"] if not self.gym_closed(o["id"])]
                 if view and self.is_owner():

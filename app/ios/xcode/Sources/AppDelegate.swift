@@ -27,7 +27,8 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         }
     }
 
-    // the site's "Sign the app in" on this phone: bouldermesh://pair?code=…&server=… (Main.kt, openLink())
+    // the site's "Sign the app in" on this phone, bouldermesh://pair?code=…&server=…, and its "Capture more",
+    // bouldermesh://capture?mesh=…&… (Main.kt, openLink())
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
         for context in URLContexts { _ = MainKt.openLink(url: context.url.absoluteString) }
     }
