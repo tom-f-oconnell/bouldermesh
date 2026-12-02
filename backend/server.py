@@ -12059,6 +12059,7 @@ def repack_worker() -> None:
             threading.Timer(REPACK_WAIT, lambda mid=mid: _repacks.put(mid)).start()
         else:
             repack_ended(mid)
+            REPACK_WORK.ended(st.get("status") == "done")
 
 
 def repack_ended(mid: str) -> None:
@@ -12066,7 +12067,6 @@ def repack_ended(mid: str) -> None:
     (pack_worker())."""
     _repack_busy.discard(mid)
     queue_pack(mid)
-    REPACK_WORK.ended((_repack_state.get(mid) or {}).get("status") == "done")
 
 
 class _RepackProgress:
