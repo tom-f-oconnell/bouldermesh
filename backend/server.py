@@ -20019,6 +20019,8 @@ def volunteer_delivered(task: dict, path: Path | None, info: dict) -> None:
     if task["kind"] == "search":
         youtube_mod.save_search(info["query"], info["results"], "volunteer")
         return
+    if task["kind"] == "sizes":     # which sizes YouTube has it at: kept with the task, where VOLUNTEERS.sizes() reads them
+        return
     if task["kind"] == "full":      # at its full size, for an ask: beside the cache, whose copy is what climbs' work uses
         if path:
             FULL_VIDEOS.mkdir(parents=True, exist_ok=True)
@@ -20156,14 +20158,20 @@ FULL_VIDEOS = youtube_mod.VIDEO_CACHE.parent / "videos-full"    # videos asked f
 
 def dev_ask_look(kind: str, key: str) -> dict | None:
     """What there is of something an ask named (devasks.step()'s look): a video in the cache, a search saved, a video's
-    details known, each "here"; else how its latest task with volunteers stands, or None if it has none."""
+    details or sizes known, each "here"; else how its latest task with volunteers stands, or None if it has none. A
+    video wanted at its full size that isn't here is "unsized" until a volunteer has said which sizes YouTube has it
+    at (with how the task asking that stands), and "no bigger" if it would come no taller than the cache's copy."""
     if kind == "search":
         rec = youtube_mod.cached_search(key)
         if rec:
             return {"state": "here", "results": rec["results"], "fetched": rec.get("fetched")}
+    elif kind == "sizes":
+        sizes = VOLUNTEERS.sizes(key)
+        if sizes:
+            return {"state": "here", "sizes": sizes, "have": cached_height(key)}
     elif kind in ("video", "full"):
         vdir = FULL_VIDEOS if kind == "full" else youtube_mod.VIDEO_CACHE
-        f = next((x for x in sorted(vdir.glob(f"{key}.*")) if x.suffix != ".json" and not x.name.endswith(".part")), None) if vdir.is_dir() else None
+        f = video_file(vdir, key)
         if f:
             details = youtube_mod.cached_details(key)
             if kind == "full":
@@ -20171,7 +20179,16 @@ def dev_ask_look(kind: str, key: str) -> dict | None:
                     details = json.loads((vdir / f"{key}.json").read_text())
                 except (OSError, ValueError):
                     pass
-            return {"state": "here", "file": f.name, "bytes": f.stat().st_size, "details": details}
+            return {"state": "here", "file": f.name, "bytes": f.stat().st_size, "details": details,
+                    **({"height": video_height(f)} if kind == "full" else {})}
+        if kind == "full":      # only fetched where it would come bigger than the cache's copy: the video's sizes say
+            sizes = VOLUNTEERS.sizes(key)
+            if not sizes:
+                t = VOLUNTEERS.q("SELECT state, error FROM tasks WHERE kind='sizes' AND video_id=? ORDER BY created DESC LIMIT 1", key, one=True) or {}
+                return {"state": "unsized", "task": t.get("state"), "error": t.get("error")}
+            would, have = volunteers_mod.would_come(sizes, full=True), cached_height(key) or volunteers_mod.would_come(sizes) or 0
+            if not would or would <= have:
+                return {"state": "no bigger", "have": have, "tallest": sizes[0]["height"], "would": would}
     else:
         row = q("SELECT url, title, uploader, channel_id, channel_url, duration, upload_date, license, description FROM videos "
                 "WHERE url=? AND description IS NOT NULL", f"https://www.youtube.com/watch?v={key}", one=True)
@@ -20181,6 +20198,33 @@ def dev_ask_look(kind: str, key: str) -> dict | None:
     if not t:
         return None
     return {"state": {"assigned": "fetching", "queued": "queued", "failed": "failed"}.get(t["state"], "queued"), "error": t["error"]}
+
+
+_heights: dict[tuple, int | None] = {}
+
+
+def video_height(f: Path) -> int | None:
+    """How tall a video file's picture is (volunteers_mod.probe_height()), asked of ffprobe once a file."""
+    try:
+        key = (str(f), f.stat().st_size)    # not its time: being used changes that (youtube.cached())
+    except OSError:
+        return None
+    if key not in _heights:
+        if len(_heights) > 5000:
+            _heights.clear()
+        _heights[key] = volunteers_mod.probe_height(f)
+    return _heights[key]
+
+
+def cached_height(vid: str) -> int | None:
+    """How tall the video cache's copy of a video is, or None if it has none."""
+    f = video_file(youtube_mod.VIDEO_CACHE, vid)
+    return video_height(f) if f else None
+
+
+def video_file(folder: Path, vid: str) -> Path | None:
+    """A video by its YouTube id in a folder of them (the cache, or FULL_VIDEOS), whole; None if it isn't there."""
+    return next((x for x in sorted(folder.glob(f"{vid}.*")) if x.suffix != ".json" and not x.name.endswith(".part")), None) if folder.is_dir() else None
 
 
 def dev_asks_step() -> int:

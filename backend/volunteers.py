@@ -86,6 +86,8 @@ VIDEO_EXT = {"mp4", "webm", "mkv", "mov", "m4v", "3gp"}
 # both from the server, so none needs updating. A 20 minute video at 2160p is 2 to 3 GB.
 FULL_FORMAT = "bv*[height<=2160][filesize<?3500M][filesize_approx<?3500M]/bv*[height<=1440][filesize<?3500M][filesize_approx<?3500M]/b"
 FULL_MAX = 4000 * 2**20
+FULL_FITS = 3500 * 10**6    # FULL_FORMAT's own limit (yt-dlp's M is a million bytes), as would_come() reads it
+SIZES_MOST = 40             # of a video's formats kept, as scripts send at most
 FAILED_DAYS = 30            # a video that failed for good isn't asked for again for this long
 # what YouTube says of a video that won't come however often it's asked: removed, private, members-only, or its account
 # closed. Volunteer scripts say so themselves (their FOR_GOOD, with more), but before version 7 missed "This video is
@@ -96,7 +98,7 @@ VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 CHANNEL_ID = re.compile(r"UC[A-Za-z0-9_-]{22}")
 WORDS = re.compile(r"[^\x00-\x1f\x7f]{3,200}")
 KEYS = {"video": VIDEO_ID, "details": VIDEO_ID, "search": WORDS, "channel": CHANNEL_ID, "storyboard": VIDEO_ID,
-        "full": VIDEO_ID}   # what names each kind of task
+        "full": VIDEO_ID, "sizes": VIDEO_ID}   # what names each kind of task
 OLD_KINDS = ("video", "details")    # what a script that doesn't say does
 SEARCH_RESULTS = 15         # results a search asks for, as the server's own (youtube.MAX_RESULTS)
 DETAILS = {"title": 500, "uploader": 200, "channel": 200, "channel_id": 100, "channel_url": 300, "uploader_url": 300,
@@ -127,6 +129,29 @@ def clean_details(info: dict, video_id: str) -> dict:
     return out
 
 
+def clean_sizes(given) -> list[dict]:
+    """The sizes YouTube has a video at, as a volunteer's script said them (from version 18; its sizes()): {height,
+    width, fps, bytes, codec} each, numbers only where they are numbers, the tallest first, SIZES_MOST at most."""
+    def number(x, most: int) -> int | None:
+        return int(x) if isinstance(x, (int, float)) and not isinstance(x, bool) and 0 < x <= most else None
+    out = []
+    for f in given if isinstance(given, list) else []:
+        if isinstance(f, dict) and number(f.get("height"), 20000):
+            out.append({"height": number(f["height"], 20000), "width": number(f.get("width"), 40000), "fps": number(f.get("fps"), 1000),
+                        "bytes": number(f.get("bytes"), 10**13), "codec": re.sub(r"[^a-z0-9]", "", str(f.get("codec") or "").lower())[:4]})
+    out.sort(key=lambda x: (-x["height"], -(x["bytes"] or 0)))
+    return out[:SIZES_MOST]
+
+
+def would_come(sizes: list[dict], full: bool = False) -> int | None:
+    """How tall a video would come, of these sizes of it (clean_sizes()), fetched as usual (VIDEO_FORMAT) or at its
+    full size (FULL_FORMAT): the tallest within the format's height that fits its bytes, a size of unknown bytes
+    passing as it does for yt-dlp. None if none does: yt-dlp then takes whatever YouTube gives as one file."""
+    most, fits = (2160, FULL_FITS) if full else (1080, 500 * 10**6)
+    ok = [f["height"] for f in sizes if f["height"] <= most and (f.get("bytes") is None or f["bytes"] < fits)]
+    return max(ok) if ok else None
+
+
 def clean_results(results) -> list[dict]:
     """A volunteer's search results, cut to what youtube.result() keeps, with their addresses made here."""
     out = []
@@ -154,6 +179,16 @@ def probe_duration(path: Path) -> float | None:
             return None
         return float(info["format"]["duration"])
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return None
+
+
+def probe_height(path: Path) -> int | None:
+    """How tall a video file's picture is, in pixels, by ffprobe, or None if it can't tell."""
+    try:
+        out = subprocess.run([shutil.which("ffprobe") or "ffprobe", "-v", "error", "-select_streams", "v:0",
+                              "-show_entries", "stream=height", "-of", "json", str(path)], capture_output=True, text=True, timeout=120)
+        return int(json.loads(out.stdout or "{}")["streams"][0]["height"])
+    except (OSError, ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError):
         return None
 
 
@@ -380,15 +415,15 @@ class Broker:
             except Exception as e:  # noqa: BLE001 - oldest first, as before, rather than none given
                 print(f"volunteers: ranking a task failed: {e!r}", flush=True)
                 return 0
-        best = min(rows, key=lambda r: (r["kind"] != "storyboard", rank(r), r["kind"] in ("details", "channel"), r["created"]))
+        best = min(rows, key=lambda r: (r["kind"] != "storyboard", rank(r), r["kind"] in ("details", "channel", "sizes"), r["created"]))
         best.pop("wanted", None)
         return best
 
     def want(self, kind: str, video_id: str, purpose: str, ref: str) -> bool:
-        """Ask volunteers for a video ("video") or its details ("details") by its id, a search ("search") by its
-        words, or a channel's name and description ("channel") by its id, for purpose and ref (as ready() is called
-        with). Whether it's coming: false for one that failed for good lately. (The tasks table keeps the id or words
-        as video_id.)"""
+        """Ask volunteers for a video ("video"), its details ("details") or the sizes YouTube has it at ("sizes": its
+        details again, from a script that says them) by its id, a search ("search") by its words, or a channel's name
+        and description ("channel") by its id, for purpose and ref (as ready() is called with). Whether it's coming:
+        false for one that failed for good lately. (The tasks table keeps the id or words as video_id.)"""
         if kind not in KEYS or not KEYS[kind].fullmatch(video_id or ""):
             return False
         with self.lock:
@@ -401,6 +436,19 @@ class Broker:
                 self.q("INSERT INTO tasks(id,kind,video_id,state,created) VALUES(?,?,?,'queued',?)", task["id"], kind, video_id, time.time())
             self.q("INSERT OR IGNORE INTO wants(task,purpose,ref,created) VALUES(?,?,?,?)", task["id"], purpose, ref, time.time())
         return True
+
+    def sizes(self, video_id: str) -> list[dict] | None:
+        """The sizes YouTube has a video at (clean_sizes()), as the latest volunteer to say them did: scripts from
+        version 18 do, with each video, its details, and when asked for them alone. None if none has."""
+        for t in self.q("SELECT info FROM tasks WHERE kind IN ('sizes','video','full','details') AND video_id=? AND state='done' "
+                        "AND info LIKE '%\"sizes\": [{%' ORDER BY finished DESC LIMIT 3", video_id):
+            try:
+                found = clean_sizes(json.loads(t["info"]).get("sizes"))
+            except (ValueError, AttributeError):
+                continue
+            if found:
+                return found
+        return None
 
     def restoring(self, task_ids) -> None:
         """These queued videos were asked of the backup, which has them: not given to volunteers for RESTORE_WAIT, unless
@@ -650,6 +698,12 @@ class Broker:
                 info = clean_channel(report.get("info") or {}, t["video_id"])
             else:
                 info = clean_details(report.get("info") or {}, t["video_id"])
+                info["sizes"] = clean_sizes(report.get("sizes"))
+                came = report.get("came") if isinstance(report.get("came"), list) else []
+                info["came"] = [x if isinstance(x, int) and not isinstance(x, bool) and 0 < x < 40000 else None for x in came[:2]] or None
+                if t["kind"] == "sizes" and not info["sizes"]:
+                    self._failed(t, "it didn't say which sizes the video has", False)
+                    return {"ok": False}
             path = None
             if t["kind"] in ("video", "full"):
                 if not f.exists() or t["size"] is None or f.stat().st_size != t["size"]:
@@ -988,7 +1042,7 @@ class Broker:
                 c["videos"], c["gb"] = r["n"], round(r["bytes"] / 2**30, 2)
             elif r["kind"] == "search":
                 c["searches"] = r["n"]
-            elif r["kind"] in ("details", "channel"):
+            elif r["kind"] in ("details", "channel", "sizes"):
                 c["details"] += r["n"]
             c["last"] = max(c["last"], r["last"] or 0)
         rows = {v["id"]: v for v in self.q("SELECT id, name, created, revoked, registered_ip FROM volunteers")}

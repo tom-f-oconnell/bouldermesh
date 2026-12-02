@@ -78,6 +78,37 @@ assert devasks.held(root, 1000.0 + devasks.OPEN_DAYS * 86400 + 1) == set()
 assert devasks.held(root, 2400.0) == set() and devasks.step(root, want, lambda k, key: None, now=2400.0) == 0
 assert devasks.listing(root, now=2400.0)[0]["open"] is False
 
+# a video at its full size: its sizes are asked first, once; it's fetched only if one of them is bigger than the cache's copy
+(root / "20261201-160000-full").mkdir()
+(root / "20261201-160000-full" / devasks.ASK).write_text(json.dumps({"title": "Full", "at": 3000.0, "full": [V1, V2], "sizes": [V3]}))
+del wanted[:]
+refuse.clear()
+known.clear()
+known[("full", V1)], known[("full", V2)] = {"state": "unsized"}, {"state": "unsized"}
+look = lambda k, key: known.get((k, key))  # noqa: E731
+assert devasks.step(root, want, look, now=3100.0) == 1
+assert wanted == [("sizes", V1, "20261201-160000-full"), ("sizes", V2, "20261201-160000-full"), ("sizes", V3, "20261201-160000-full")], wanted
+assert [(i["kind"], i["state"]) for i in devasks.status(root, "20261201-160000-full")["items"]] == [("full", "sizing"), ("full", "sizing"), ("sizes", "queued")]
+assert devasks.step(root, want, look, now=3200.0) == 0 and len(wanted) == 3, "its sizes are asked for once"
+known[("full", V1)] = {"state": "no bigger", "have": 1080, "tallest": 1080, "would": 1080}     # said, and there's nothing more to have
+known[("full", V2)] = None                                                                     # said, and one is bigger: nothing is known of the video itself yet
+known[("sizes", V3)] = {"state": "here", "sizes": [{"height": 2160, "bytes": 3 * 10**9}], "have": 720}
+assert devasks.step(root, want, look, now=3300.0) == 1
+assert wanted[3:] == [("full", V2, "20261201-160000-full")], wanted
+st = devasks.status(root, "20261201-160000-full")
+assert [(i["state"], i.get("asked")) for i in st["items"]] == [("no bigger", False), ("queued", True), ("here", True)], st
+assert st["items"][0]["tallest"] == 1080 and st["items"][2]["sizes"][0]["height"] == 2160
+assert devasks.held(root, 3300.0) == set(), "a full-size copy isn't the cache's"
+(root / "20261201-170000-unsizable").mkdir()
+(root / "20261201-170000-unsizable" / devasks.ASK).write_text(json.dumps({"title": "No sizes", "at": 3000.0, "full": [V3]}))
+known[("full", V3)] = {"state": "unsized"}
+devasks.step(root, want, look, now=3400.0)
+known[("full", V3)] = {"state": "unsized", "task": "failed", "error": "Private video"}
+devasks.step(root, want, look, now=3500.0)
+assert devasks.status(root, "20261201-170000-unsizable")["items"][0]["state"] == "failed" and len(wanted) == 5
+for name in ("20261201-160000-full", "20261201-170000-unsizable"):
+    (root / name / devasks.CLOSED).write_text("")
+
 # ---- the tool: an ask's record, and its commands against a folder standing in for the server's home
 assert ask.video_id("https://www.youtube.com/watch?v=D20XS_quEX0&t=4s") == "D20XS_quEX0" and ask.video_id("https://youtu.be/D20XS_quEX0") == "D20XS_quEX0"
 assert ask.video_id("https://www.youtube.com/shorts/D20XS_quEX0") == "D20XS_quEX0" and ask.video_id("D20XS_quEX0x") is None and ask.video_id("vimeo.com/1") is None
@@ -165,7 +196,7 @@ assert ask.main(["status"]) == 0 and ask.main(["status", aid]) == 0
 import volunteers  # noqa: E402
 
 got: list = []
-b = volunteers.Broker(TMP / "broker" / "v.sqlite", TMP / "broker" / "files", lambda t, path, info: got.append((t["kind"], path.read_bytes(), info["title"])),
+b = volunteers.Broker(TMP / "broker" / "v.sqlite", TMP / "broker" / "files", lambda t, path, info: got.append((t["kind"], path and path.read_bytes(), info["title"])),
                       lambda *a: None, probe=lambda path: 12.0)
 vol = b.get(b.add("carol")["id"])
 assert b.want("full", V3, "dev", "a1") and b.want("video", V2, "dev", "a1")
@@ -196,9 +227,50 @@ try:
 except ValueError:
     pass
 
-full_ask = ask.send(ask.build("Full", "tests", [], [], [], time.time() + 2, full=[V3]))
+# the sizes YouTube has a video at, as scripts say them from version 18: kept clean, and what would come of them
+sizes = [{"height": 1080, "width": 1920, "fps": 30, "bytes": 4 * 10**8, "codec": "avc1"}, {"height": 2160, "width": 3840, "fps": 29.97, "bytes": 2 * 10**9, "codec": "vp09.00.50"},
+         {"height": 2160, "bytes": 5 * 10**9, "codec": "av01"}, {"height": "tall"}, "nonsense", {"height": 720, "bytes": None, "url": "https://example.com/leak"}]
+clean = volunteers.clean_sizes(sizes)
+assert [(f["height"], f["bytes"], f["codec"]) for f in clean] == [(2160, 5 * 10**9, "av01"), (2160, 2 * 10**9, "vp09"), (1080, 4 * 10**8, "avc1"), (720, None, "")], clean
+assert all(set(f) == {"height", "width", "fps", "bytes", "codec"} for f in clean) and clean[1]["fps"] == 29 and volunteers.clean_sizes("no") == []
+assert volunteers.would_come(clean) == 1080 and volunteers.would_come(clean, full=True) == 2160
+assert volunteers.would_come([f for f in clean if f["bytes"] != 2 * 10**9], full=True) == 1080, "a 2160p too big to send isn't what comes"
+assert volunteers.would_come([{"height": 4320, "bytes": 10**9}], full=True) is None and volunteers.would_come([{"height": 1080, "bytes": 9 * 10**8}, {"height": 480, "bytes": None}]) == 480
+# asked of a script that says them, and only of one: an older script isn't given the task, and one that says none fails it
+assert b.sizes(V1) is None and b.want("sizes", V1, "dev", "a2")
+assert b.work(old_only, "198.51.100.2", kinds=["details", "search"]).get("task") is None
+eve = b.get(b.add("eve")["id"])
+t = b.work(eve, "198.51.100.3", kinds=["video", "details", "sizes"])["task"]
+assert (t["kind"], t["video_id"]) == ("sizes", V1), t
+assert b.finish(eve, t["id"], {"status": "ok", "info": {"title": "One", "duration": 12.0}}) == {"ok": False} and b.sizes(V1) is None
+t = b.work(eve, "198.51.100.3", kinds=["video", "details", "sizes"])["task"]
+assert b.finish(eve, t["id"], {"status": "ok", "info": {"title": "One", "duration": 12.0}, "sizes": sizes, "came": None}) == {"ok": True}
+assert [f["height"] for f in b.sizes(V1)] == [2160, 2160, 1080, 720] and len(got) == 2 and got[-1][0] == "sizes", got
+# and said with a video's details too
+assert b.want("details", V2, "dev", "a2")
+t = b.work(eve, "198.51.100.3", kinds=["video", "details", "sizes"])["task"]
+b.finish(eve, t["id"], {"status": "ok", "info": {"title": "Two", "duration": 12.0}, "sizes": [{"height": 480, "bytes": 10**7}], "came": [854, 480]})
+assert b.sizes(V2) == [{"height": 480, "width": None, "fps": None, "bytes": 10**7, "codec": ""}] and b.sizes(V3) is None
+assert "came" in json.loads(b.q("SELECT info FROM tasks WHERE id=?", t["id"], one=True)["info"])
+
+# an ask for one at its full size: its sizes first, then only the video that has a bigger one
+full_ask = ask.send(ask.build("Full", "tests", [], [], [], time.time() + 2, full=[V3, V1], sizes=[V2]))
 assert server.dev_asks_step() == 1
-assert server.VOLUNTEERS.q("SELECT t.kind FROM wants w JOIN tasks t ON t.id=w.task WHERE w.ref=?", full_ask) == [{"kind": "full"}]
+kinds = lambda: sorted((w["kind"], w["video_id"]) for w in server.VOLUNTEERS.q(  # noqa: E731
+    "SELECT t.kind, t.video_id FROM wants w JOIN tasks t ON t.id=w.task WHERE w.ref=?", full_ask))
+assert kinds() == [("sizes", V1), ("sizes", V2), ("sizes", V3)], kinds()
+assert [i["state"] for i in ask.fetch(full_ask)[1]["items"]] == ["sizing", "sizing", "queued"]
+said = {V3: sizes, V1: [{"height": 1080, "bytes": 3 * 10**8}, {"height": 720, "bytes": 10**8}], V2: [{"height": 1440, "bytes": 10**9}]}
+for vid, given in said.items():
+    server.VOLUNTEERS.q("UPDATE tasks SET state='done', finished=?, info=? WHERE kind='sizes' AND video_id=?", time.time(),
+                        json.dumps({"title": "T", "sizes": volunteers.clean_sizes(given)}), vid)
+assert server.dev_asks_step() == 1
+assert kinds() == [("full", V3), ("sizes", V1), ("sizes", V2), ("sizes", V3)], kinds()
+items = ask.fetch(full_ask)[1]["items"]
+assert [i["state"] for i in items] == ["queued", "no bigger", "here"] and items[1]["tallest"] == 1080 and items[1]["have"] == 1080, items
+assert items[2]["sizes"][0]["height"] == 1440 and items[2].get("have") is None
+assert ask.sizes_line(volunteers.clean_sizes(sizes), 1080) == "2160p 5.00 GB, 1080p 0.40 GB, 720p; the cache's copy is 1080p"
+assert "1 with nothing bigger" in ask.summary(*ask.fetch(full_ask)) and "1 of 1 videos' sizes here" in ask.summary(*ask.fetch(full_ask))
 part = TMP / "incoming-full.webm"
 part.write_bytes(b"much bigger")
 server.volunteer_delivered({"kind": "full", "video_id": V3}, part, {**info, "url": f"https://www.youtube.com/watch?v={V3}", "title": "Three, at 2160p"})
@@ -207,8 +279,9 @@ assert server.dev_asks_step() == 1
 item = ask.fetch(full_ask)[1]["items"][0]
 assert item["kind"] == "full" and item["state"] == "here" and item["file"] == f"{V3}.webm" and item["details"]["title"] == "Three, at 2160p", item
 ask.copy = lambda names, folder, where=ask.VIDEOS: [shutil.copy2(home / where / n, folder / n) for n in names] is not None
-assert ask.get(full_ask, TMP / "got-full") == 0 and (TMP / "got-full" / "full" / f"{V3}.webm").read_bytes() == b"much bigger"
-assert "1 of 1 videos at full size here" in ask.summary(*ask.fetch(full_ask)) and ask.main(["close", full_ask]) == 0
+assert ask.get(full_ask, TMP / "got-full") == 1 and (TMP / "got-full" / "full" / f"{V3}.webm").read_bytes() == b"much bigger"
+assert "1 of 2 videos at full size here (1 with nothing bigger)" in ask.summary(*ask.fetch(full_ask)), ask.summary(*ask.fetch(full_ask))
+assert ask.main(["status", full_ask]) == 0 and ask.main(["close", full_ask]) == 0
 for bad in (lambda: ask.build("t", "", [], [], [], 1.0, full=[f"{i:011d}" for i in range(7)]), lambda: ask.build("t", "", [], [], [], 1.0, full=["nope"])):
     try:
         bad()

@@ -1796,6 +1796,14 @@ is throttled, and the server never asks YouTube itself. Volunteers are the only 
   server, so none needed updating (`volunteers.FULL_FORMAT`, the broker's kind "full"). They're kept beside the cache
   (`cache/videos-full`), so that the cache's copy stays the one climbs' work uses, and nothing moves them to the
   backup or deletes them: that's by hand, once an experiment is done with them. No storyboard check is made of one.
+- **Only where a bigger one exists.** The first full-size ask named two videos, and one came back the same 1080p
+  as the cache's copy: nobody knew which sizes YouTube had it at before a volunteer had sent 330 MB again. From
+  version 18 the script says them with every video and its details (each size's height and bytes, from yt-dlp's own
+  list, with none of its addresses), and the broker keeps them with the task (`Broker.sizes()`). A full-size video
+  whose sizes nobody has said is asked for those first (the kind "sizes": its details once more, given only to scripts
+  that say them), and is fetched only if what would come (`volunteers.would_come()`, which reads the sizes as the
+  format does) is taller than the cache's copy. One with nothing bigger is left as "no bigger". `ask.py new --sizes`
+  asks for the sizes alone, to choose by before any gigabyte moves.
 - **Not there:** part of a video (volunteers bring whole ones), and a channel's or playlist's list of videos.
 
 ## Registering, and approving from a phone (`backend/registration.py`, `backend/notify.py`)

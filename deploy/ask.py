@@ -4,6 +4,7 @@
     python3 deploy/ask.py new "Title" --search "tension board 2 installation" --video D20XS_quEX0 --details Bo8Z5DHvnb0
     python3 deploy/ask.py new "Title" --soon --video D20XS_quEX0     # before harvests' videos, not after: 25 videos at most
     python3 deploy/ask.py new "Title" --full D20XS_quEX0             # at its full size (up to 2160p, 4 GB): 6 an ask at most
+    python3 deploy/ask.py new "Title" --sizes D20XS_quEX0            # which sizes YouTube has it at: nothing is fetched
     python3 deploy/ask.py status                # every ask, a line each
     python3 deploy/ask.py status <id>           # one ask: each thing it named, and how it stands
     python3 deploy/ask.py get <id> <folder>     # copy what has come: videos, their details, searches' results
@@ -15,6 +16,9 @@ BM_SERVER says otherwise, and the server asks its volunteers, who bring whole vi
 video cache. `get` copies them from there with rsync, and can be run again as more come. So whoever can sign in to the
 server can ask, and there's no token to keep. A volunteer fetches 15 videos an hour at most: ask for what an
 experiment needs, not for everything a search found.
+
+A video asked for at its full size is fetched only if it would come bigger than the cache's copy: its sizes are asked
+first where no volunteer has said them, and `status` then says "no bigger" of one with nothing more to give.
 """
 from __future__ import annotations
 
@@ -77,11 +81,11 @@ FULL_MOST = 6       # as the server's (devasks.MOST): videos at their full size 
 
 
 def build(title: str, by: str, videos: list[str], details: list[str], searches: list[str], at: float, soon: bool = False,
-          full: list[str] | None = None) -> dict:
+          full: list[str] | None = None, sizes: list[str] | None = None) -> dict:
     """An ask's record. Raises ValueError for a video that isn't one, an ask for nothing, too many videos to go ahead of
     harvests' (soon), or too many at their full size."""
     ids = {}
-    for name, given in (("videos", videos), ("details", details), ("full", full or [])):
+    for name, given in (("videos", videos), ("details", details), ("full", full or []), ("sizes", sizes or [])):
         ids[name] = []
         for v in given:
             vid = video_id(v)
@@ -91,14 +95,15 @@ def build(title: str, by: str, videos: list[str], details: list[str], searches: 
     words = [re.sub(r"\s+", " ", s).strip() for s in searches]
     if any(not 3 <= len(w) <= 200 for w in words):
         raise ValueError("a search is 3 to 200 characters")
-    if not (ids["videos"] or ids["details"] or ids["full"] or words):
-        raise ValueError("nothing asked for: name a --video, --full, --details or --search")
+    if not (ids["videos"] or ids["details"] or ids["full"] or ids["sizes"] or words):
+        raise ValueError("nothing asked for: name a --video, --full, --details, --sizes or --search")
     if soon and len(set(ids["videos"])) + len(set(ids["full"])) > SOON_MOST:
         raise ValueError(f"an ask goes ahead of harvests' videos with {SOON_MOST} videos at most")
     if len(set(ids["full"])) > FULL_MOST:
         raise ValueError(f"an ask has {FULL_MOST} videos at their full size at most: each is gigabytes of a volunteer's sending")
     return {"title": title, "by": by, "at": at, "videos": list(dict.fromkeys(ids["videos"])), "full": list(dict.fromkeys(ids["full"])),
-            "details": list(dict.fromkeys(ids["details"])), "searches": list(dict.fromkeys(words)), "soon": bool(soon)}
+            "details": list(dict.fromkeys(ids["details"])), "sizes": list(dict.fromkeys(ids["sizes"])),
+            "searches": list(dict.fromkeys(words)), "soon": bool(soon)}
 
 
 def send(rec: dict) -> str:
@@ -139,23 +144,38 @@ def summary(rec: dict | None, status: dict | None, closed: bool) -> str:
         return "not taken up: the server hasn't looked at it (it looks every 20 s, if it runs a version that does)"
     n: dict[str, list[int]] = {}
     for i in status.get("items") or []:
-        c = n.setdefault(i["kind"], [0, 0, 0])
+        c = n.setdefault(i["kind"], [0, 0, 0, 0])
         c[0] += i["state"] == "here"
         c[1] += 1
         c[2] += i["state"] in ("failed", "refused")
-    names = {"video": "videos", "search": "searches", "full": "videos at full size"}
-    parts = [f"{c[0]} of {c[1]} {names.get(kind, kind)} here" + (f" ({c[2]} failed)" if c[2] else "") for kind, c in n.items()]
+        c[3] += i["state"] == "no bigger"
+    names = {"video": "videos", "search": "searches", "full": "videos at full size", "sizes": "videos' sizes"}
+    parts = [f"{c[0]} of {c[1]} {names.get(kind, kind)} here" + (f" ({c[2]} failed)" if c[2] else "")
+             + (f" ({c[3]} with nothing bigger)" if c[3] else "") for kind, c in n.items()]
     who = f"{status.get('volunteers', 0)} volunteer(s) heard from in the last half hour" + (
         f", {status['resting']} of them resting" if status.get("resting") else "")
     return ", ".join(parts) + ("; ahead of harvests' videos" if status.get("soon") else "") + f"; {who}" + (
         f"; none given work: {status['paused']}" if status.get("paused") else "") + ("; closed" if closed else "")
 
 
+def sizes_line(sizes: list[dict], have: int | None = None) -> str:
+    """A video's sizes in a line: the largest of each height, the tallest first, and how tall the cache's copy is."""
+    best: dict[int, int | None] = {}
+    for f in sizes or []:
+        if f.get("height") and (f["height"] not in best or (f.get("bytes") or 0) > (best[f["height"]] or 0)):
+            best[f["height"]] = f.get("bytes")
+    parts = [f"{h}p" + (f" {b / 1e9:.2f} GB" if b and b >= 1e8 else f" {b / 1e6:.0f} MB" if b else "") for h, b in sorted(best.items(), reverse=True)][:5]
+    return ", ".join(parts) + (f"; the cache's copy is {have}p" if have else "")
+
+
 def show(id_: str, rec: dict | None, status: dict | None, closed: bool) -> None:
     print(f"{id_}: {(rec or {}).get('title', '')}\n  {summary(rec, status, closed)}")
     for i in (status or {}).get("items") or []:
         d = i.get("details") or {}
-        extra = (f"{i.get('bytes', 0) / 2**20:.0f} MB, {d.get('duration') or '?'} s, {d.get('title') or ''}" if i["kind"] in ("video", "full") and i["state"] == "here"
+        extra = (f"{i.get('bytes', 0) / 2**20:.0f} MB, {str(i['height']) + 'p, ' if i.get('height') else ''}{d.get('duration') or '?'} s, {d.get('title') or ''}"
+                 if i["kind"] in ("video", "full") and i["state"] == "here"
+                 else f"YouTube's tallest is {i.get('tallest')}p, the cache's copy {i.get('have')}p" if i["state"] == "no bigger"
+                 else sizes_line(i.get("sizes"), i.get("have")) if i["kind"] == "sizes" and i["state"] == "here"
                  else f"{len(i.get('results') or [])} results" if i["kind"] == "search" and i["state"] == "here"
                  else d.get("title") or "" if i["state"] == "here" else i.get("error") or "")
         print(f"  {i['kind']:8} {i['key'][:60]:60} {i['state']:9} {extra}"[:200])
@@ -199,6 +219,7 @@ def main(argv: list[str] | None = None) -> int:
     new.add_argument("--video", action="append", default=[], nargs="+")
     new.add_argument("--full", action="append", default=[], nargs="+", help="videos at their full size: up to 2160p and 4 GB each")
     new.add_argument("--details", action="append", default=[], nargs="+")
+    new.add_argument("--sizes", action="append", default=[], nargs="+", help="which sizes YouTube has these videos at: nothing is fetched")
     new.add_argument("--search", action="append", default=[], nargs="+")
     new.add_argument("--by", default=os.environ.get("BM_BY", ""))
     new.add_argument("--soon", action="store_true", help="before harvests' videos, not after")
@@ -214,7 +235,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "new":
         flat = lambda groups: [x for g in groups for x in g]  # noqa: E731
         try:
-            rec = build(args.title, args.by, flat(args.video), flat(args.details), flat(args.search), time.time(), args.soon, flat(args.full))
+            rec = build(args.title, args.by, flat(args.video), flat(args.details), flat(args.search), time.time(), args.soon, flat(args.full),
+                        flat(args.sizes))
         except ValueError as e:
             ap.error(str(e))
         if args.dry_run:

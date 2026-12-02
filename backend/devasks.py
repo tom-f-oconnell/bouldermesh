@@ -8,8 +8,8 @@ no token to keep or to leak.
 
 Each ask is a folder, DEBUG/asks/<id>/:
 
-    ask.json     {title, by, at, videos: [YouTube ids], full: [ids], details: [ids], searches: [words], soon}, written once by
-                 ask.py. soon: volunteers bring it before harvests' videos rather than after them (`ask.py new
+    ask.json     {title, by, at, videos: [YouTube ids], full: [ids], details: [ids], sizes: [ids], searches: [words],
+                 soon}, written once by ask.py. soon: volunteers bring it before harvests' videos rather than after them (`ask.py new
                  --soon`), for an ask of at most SOON_MOST videos that someone is waiting on
     status.json  written here, whenever something changes: {id, title, by, at, updated, volunteers (how many are
                  connected), paused (why none is given work, if so), items: [{kind, key, state, ...}]}
@@ -18,11 +18,16 @@ Each ask is a folder, DEBUG/asks/<id>/:
 
 `full` are videos wanted at their full size (up to 2160p and 4 GB, where a video comes at 1080p and 500 MB at most):
 a few at a time, as each is gigabytes of a volunteer's sending. They're kept beside the cache, in cache/videos-full,
-which nothing moves to the backup or deletes: they're for deleting by hand once an experiment is done with them.
+which nothing moves to the backup or deletes: they're for deleting by hand once an experiment is done with them. One
+is only fetched where it would come bigger than the cache's copy. That takes knowing which sizes YouTube has the video
+at, which volunteers' scripts say from version 18 (with each video and its details): where none has said, they're
+asked first ("sizing"), and a video with nothing bigger is left at that ("no bigger"), costing nobody anything.
+`sizes` asks for just that of a video: each size's height and bytes, to choose by before asking for any.
 
 An item's state is "here" (a video: `file`, its name in the server's video cache, `bytes` and `details`; a search:
-`results`; details: `details`), "queued", "fetching", "failed" (with `error`) or "refused" (it failed for good lately:
-volunteers.FAILED_DAYS). What volunteers bring goes where it would for a harvest: videos into the video cache,
+`results`; details: `details`; sizes: `sizes`, and `have`, how tall the cache's copy is), "queued", "fetching",
+"failed" (with `error`) or "refused" (it failed for good lately: volunteers.FAILED_DAYS); a full-size video's may
+also be "sizing" or "no bigger" (with `have`, and `tallest`, the tallest YouTube has). What volunteers bring goes where it would for a harvest: videos into the video cache,
 searches among the saved searches, details into the videos table. ask.py copies videos from the cache over SSH.
 
 The server calls step() every few seconds (server.py's dev_asks_worker()) with what it asks volunteers through and how
@@ -40,8 +45,9 @@ ASK, STATUS, CLOSED = "ask.json", "status.json", "closed"
 ID = re.compile(r"[0-9]{8}-[0-9]{6}-[a-z0-9-]{1,60}")      # as the Dev tab's (devshow.ID): in the order they were made
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 WORDS = re.compile(r"[^\x00-\x1f\x7f]{3,200}")              # as volunteers.WORDS
-KINDS = (("videos", "video", VIDEO_ID), ("full", "full", VIDEO_ID), ("details", "details", VIDEO_ID), ("searches", "search", WORDS))
-MOST = {"video": 60, "full": 6, "details": 300, "search": 80}   # of each kind in one ask: a volunteer fetches 15 videos an hour
+KINDS = (("videos", "video", VIDEO_ID), ("full", "full", VIDEO_ID), ("details", "details", VIDEO_ID), ("sizes", "sizes", VIDEO_ID),
+         ("searches", "search", WORDS))
+MOST = {"video": 60, "full": 6, "details": 300, "sizes": 300, "search": 80}   # of each kind in one ask: a volunteer fetches 15 videos an hour
 OPEN_MOST = 20          # asks looked at, the oldest first: more than this are left until some close
 OPEN_DAYS = 14          # an ask closes itself this long after it was made
 SOON_MOST = 25          # videos an ask may name and still go ahead of harvests': about an hour of two volunteers' fetching
@@ -109,9 +115,17 @@ def step(root: Path, want: Callable[[str, str, str], bool], look: Callable[[str,
         for kind, key in ask["items"]:
             old = was.get((kind, key)) or {}
             found = look(kind, key) or {}
-            item = {"kind": kind, "key": key, "asked": bool(old.get("asked"))}
-            if found.get("state") == "here":
+            item = {"kind": kind, "key": key, "asked": bool(old.get("asked")), "sized": old.get("sized")}
+            if found.get("state") in ("here", "no bigger"):
                 item.update(found)
+            elif found.get("state") == "unsized":   # a full-size video's sizes first: it's fetched only if one is bigger
+                if not old.get("sized"):
+                    coming = want("sizes", key, ask["id"])
+                    item.update(sized=True, state="sizing" if coming else "refused",
+                                error=None if coming else "its sizes couldn't be had not long ago: not asked for again yet")
+                else:
+                    item.update(state="failed" if found.get("task") == "failed" else old["state"] if old.get("state") == "refused" else "sizing",
+                                error=found.get("error") if found.get("task") == "failed" else old.get("error"))
             elif old.get("state") == "refused":
                 item.update(state="refused", error=old.get("error"))
             elif not item["asked"]:     # asked once: one that failed since isn't asked for over and over

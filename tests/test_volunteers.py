@@ -65,7 +65,11 @@ if vid.startswith("warned"):
     sys.stderr.write("WARNING: [youtube] " + vid + ": Some web client https formats have been skipped as they are missing a url. "
                      "YouTube is forcing SABR streaming for this client.\\n")
 info = {"id": vid, "title": "Relic V9 Joshua Tree", "uploader": "a climber", "duration": 4.0, "description": "I'm 180 cm tall",
-        "webpage_url": url, "formats": [{"url": "https://rr1---sn.googlevideo.com/videoplayback?ip=203.0.113.9"}]}
+        "webpage_url": url, "width": 1920, "height": 1080,
+        "formats": [{"url": "https://rr1---sn.googlevideo.com/videoplayback?ip=203.0.113.9"},
+                    {"format_id": "137", "vcodec": "avc1.640028", "height": 1080, "width": 1920, "fps": 30, "filesize": 123456, "url": "https://rr1---sn.googlevideo.com/videoplayback?ip=203.0.113.9"},
+                    {"format_id": "313", "vcodec": "vp09.00.50.08", "height": 2160, "width": 3840, "fps": 29.97, "filesize_approx": 999999.5},
+                    {"format_id": "140", "vcodec": "none", "acodec": "mp4a.40.2"}, {"format_id": "sb0", "vcodec": "none", "height": 27, "width": 48}]}
 if "-J" in args:
     print(json.dumps(info)); sys.exit(0)
 out = args[args.index("-o") + 1]
@@ -196,7 +200,7 @@ def broker_alone() -> None:
     assert b.part(alice, t["id"], 5, 10, "mp4", b"56789") == 10
     assert b.finish(alice, t["id"], {"status": "ok", "info": {"duration": 4, "title": "x" * 1000, "formats": ["ip=1"]}})["ok"]
     task, path, info = got[0]
-    assert task["video_id"] == "aaaaaaaaaaa" and path.name.endswith(".mp4") and set(info) <= set(volunteers.DETAILS) | {"url", "duration"}
+    assert task["video_id"] == "aaaaaaaaaaa" and path.name.endswith(".mp4") and set(info) <= set(volunteers.DETAILS) | {"url", "duration", "sizes", "came"}
     assert info["url"] == "https://www.youtube.com/watch?v=aaaaaaaaaaa" and len(info["title"]) == 500
     assert ready == [("beta", "m1")], "p1 still wants bbbbbbbbbbb; m1 wanted only this"
     try:
@@ -377,6 +381,12 @@ def script_and_broker() -> None:
         assert vid == "vvvvvvvvvvv" and data == video.read_bytes() and info["uploader"] == "a climber", info
         assert "formats" not in info and "203.0.113.9" not in json.dumps(info), "nothing of the volunteer's own"
         assert ready == [("harvest", "p1")]
+        # with it, the sizes YouTube has the video at (scripts from 18): the pictures' only, with no address of yt-dlp's
+        assert b.sizes("vvvvvvvvvvv") == [{"height": 2160, "width": 3840, "fps": 30, "bytes": 999999, "codec": "vp09"},
+                                          {"height": 1080, "width": 1920, "fps": 30, "bytes": 123456, "codec": "avc1"}], b.sizes("vvvvvvvvvvv")
+        kept = json.loads(b.q("SELECT info FROM tasks WHERE kind='video' AND video_id='vvvvvvvvvvv'", one=True)["info"])
+        assert kept["came"] == [1920, 1080] and "203.0.113.9" not in json.dumps(kept) and volunteers.would_come(kept["sizes"], full=True) == 2160
+        assert b.sizes("ddddddddddd") is None
         cmd = (TMP / "fake.log").read_text().splitlines()[-1]
         assert "--sleep-requests 0.75" in cmd and volunteers.VIDEO_FORMAT in cmd and cmd.endswith("https://www.youtube.com/watch?v=vvvvvvvvvvv")
 
@@ -391,6 +401,11 @@ def script_and_broker() -> None:
         state = json.loads((TMP / "home" / "state.json").read_text())
         gaps = sorted(state["fetched"])
         assert gaps[1] - gaps[0] >= 8 and not state["paged"], "8-15 s between fetches, and details count as videos"
+        # a video's sizes: said with its details, and asked for alone of a script that says them
+        assert b.sizes("ddddddddddd")[0]["height"] == 2160 and b.want("sizes", "zzzzzzzzzzz", "dev", "ask-1")
+        out = volunteer()
+        assert "fetching the sizes of https://www.youtube.com/watch?v=zzzzzzzzzzz" in out and b.sizes("zzzzzzzzzzz")[0]["height"] == 2160, out
+        assert "--skip-download" in (TMP / "fake.log").read_text().splitlines()[-1] and len(json.loads((TMP / "home" / "state.json").read_text())["fetched"]) == 3
 
         # a search, and a channel's description: only words and an id from the server, counted apart from videos
         b.want("search", "Relic V9 Joshua Tree", "harvest", "p4")
@@ -403,8 +418,8 @@ def script_and_broker() -> None:
         assert "sent" in out and got[-1][2]["description"] == "I'm 6 ft tall", out
         assert (TMP / "fake.log").read_text().splitlines()[-1].endswith("https://www.youtube.com/channel/UC" + "b" * 22)
         state = json.loads((TMP / "home" / "state.json").read_text())
-        assert len(state["paged"]) == 2 and len(state["fetched"]) == 2, state
-        assert [r["kind"] for r in b.q("SELECT kind FROM given ORDER BY at")][-4:] == ["video", "details", "search", "channel"]
+        assert len(state["paged"]) == 2 and len(state["fetched"]) == 3, state
+        assert [r["kind"] for r in b.q("SELECT kind FROM given ORDER BY at")][-5:] == ["video", "details", "sizes", "search", "channel"]
 
         # a trial (version 14): the server's choice of yt-dlp's clients, for videos (not searches), said with each result
         vid_id = b.q("SELECT id FROM volunteers", one=True)["id"]

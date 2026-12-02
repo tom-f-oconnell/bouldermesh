@@ -66,7 +66,9 @@ from pathlib import Path
 # 16: sends a video's storyboard (YouTube's small seek-bar frames) with it, and fetches others' storyboards from
 #     i.ytimg.com when the server asks, to check that videos volunteers sent are the ones asked for
 # 17: 16's storyboards without a dict union (|), which stopped it on Python 3.8 as it sent a video
-VERSION = 17
+# 18: says which sizes YouTube has a video at (their heights and bytes), with each video and its details and when the
+#     server asks for them alone ("sizes"), so that a video is only asked for bigger where a bigger one exists
+VERSION = 18
 SCRIPT_PATH = "/volunteer/bouldermesh_volunteer.py"     # where the server serves it
 AGENT = "bouldermesh-volunteer"
 POT_PLUGIN = "bgutil-ytdlp-pot-provider"    # PO tokens' yt-dlp plugin, which scripts 13 and 14 installed: removed
@@ -75,11 +77,11 @@ TRIAL_KEYS = {"player_client": re.compile(r"-?[a-z_]{2,20}(,-?[a-z_]{2,20}){0,5}
 TRIAL_NAME = re.compile(r"[A-Za-z0-9_.-]{1,40}")
 TOOLS_PYTHON = (3, 11)      # the oldest Python today's yt-dlp runs on (and Deno's package wants 3.10)
 FETCHED_PYTHON = "3.12"     # what uv fetches for them when this computer has none as new
-KINDS = ["video", "details", "search", "channel", "storyboard"]   # what this version does
+KINDS = ["video", "details", "search", "channel", "storyboard", "sizes"]   # what this version does
 # Videos and their details go through YouTube's player, where its bot check is (it refused hal after hours at 20-30 an
 # hour, fetched in bursts): spread over each hour, an hour's share apart (3600 / per hour seconds) times a random number
 # in SPREAD. Searches and channels' pages never met it there, so they have their own allowance, PAGES_*.
-CLASS = {"video": "video", "details": "video", "search": "page", "channel": "page", "storyboard": "page"}
+CLASS = {"video": "video", "details": "video", "sizes": "video", "search": "page", "channel": "page", "storyboard": "page"}
 GAP = (8.0, 15.0)           # seconds between one request to YouTube and the next, of any kind, at random in this range
 SPREAD = (0.9, 1.25)
 PER_HOUR, PER_DAY = 15, 200  # videos (and videos' details): the most, whatever the server allows
@@ -107,6 +109,7 @@ FOR_GOOD = re.compile(r"Video unavailable|video is unavailable|video is no longe
 STORYBOARD_HOSTS = ("i.ytimg.com", "i9.ytimg.com")
 STORYBOARD_MOST, STORYBOARD_WIDTH = 12, 64      # images in a storyboard at most; the narrowest tiles worth having
 STORYBOARD_BYTES = 8 * 2**20
+SIZES_MOST = 40             # of a video's formats told to the server (sizes())
 BROWSER = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 KEEP = ("title", "uploader", "channel", "channel_id", "channel_url", "uploader_url", "duration", "upload_date",
         "description", "license")
@@ -204,6 +207,21 @@ def storyboards(info: dict, vid: str) -> list[dict]:
         if frags and all(storyboard_url(x["url"], vid) for x in frags):
             out.append({**{k: f.get(k) for k in ("format_id", "width", "height", "rows", "columns", "fps")}, "fragments": frags})     # not |: Python 3.8 has none for dicts
     return out
+
+
+def sizes(info: dict) -> list[dict]:
+    """The sizes YouTube has a video at, from yt-dlp's formats: {height, width, fps, bytes (None if YouTube doesn't
+    say), codec} for each with a picture, the tallest first, SIZES_MOST at most. No address of yt-dlp's is in it."""
+    out = []
+    for f in info.get("formats") or []:
+        if not isinstance(f, dict) or str(f.get("vcodec") or "none") == "none" or not isinstance(f.get("height"), int):
+            continue
+        size = f.get("filesize") or f.get("filesize_approx")
+        out.append({"height": f["height"], "width": f.get("width") if isinstance(f.get("width"), int) else None,
+                    "fps": round(f["fps"]) if isinstance(f.get("fps"), (int, float)) else None,
+                    "bytes": int(size) if isinstance(size, (int, float)) else None, "codec": str(f.get("vcodec"))[:4]})
+    out.sort(key=lambda x: (-x["height"], -(x["bytes"] or 0)))
+    return out[:SIZES_MOST]
 
 
 def best_storyboard(found: list[dict]) -> dict | None:
@@ -640,7 +658,7 @@ class Volunteer:
                              f"reading the description of https://www.youtube.com/channel/{cid}")
         if kind == "storyboard":
             return self.storyboard(task)
-        if not VIDEO_ID.fullmatch(vid) or kind not in ("video", "details"):
+        if not VIDEO_ID.fullmatch(vid) or kind not in ("video", "details", "sizes"):
             raise RuntimeError(f"the server asked for something this script doesn't do: {task}")
         url = f"https://www.youtube.com/watch?v={vid}"
         work = self.home / "work"
@@ -649,10 +667,10 @@ class Volunteer:
         done = f"/volunteer/api/tasks/{task['id']}/done"
         try:
             self.wait_turn("video")
-            log(f"fetching {'the video' if kind == 'video' else 'the details of'} {url}")
+            log(f"fetching {'the video' if kind == 'video' else 'the sizes of' if kind == 'sizes' else 'the details of'} {url}")
             self.fetched_now("video")
             began = time.time()
-            if kind == "details":
+            if kind != "video":
                 r = self.run_ytdlp(["-J", "--skip-download", "--no-playlist", url], work, trial=True)
             else:
                 r = self.run_ytdlp(["--no-progress", "--no-playlist", "-f", task["format"], "--max-filesize", task["max_filesize"],
@@ -673,18 +691,19 @@ class Volunteer:
                 return
             self.state["refusal_level"] = -1
             self.save()
-            kbps = None
-            if kind == "details":
+            kbps, came = None, None
+            if kind != "video":
                 info = json.loads(r.stdout)
             else:
                 info = json.loads((work / "video.info.json").read_text())
                 video = self.video_file(work)
+                came = [info.get("width"), info.get("height")]      # the size it came at, of sizes()
                 kbps, slow = self.speed(video.stat().st_size, time.time() - began)
                 if slow:
                     found.append({"kind": "throttled", "what": f"the video came at {kbps:.0f} KB/s"})
                 self.send(task, video)
             out = self.server.call(done, {"status": "ok", "info": {k: info.get(k) for k in KEEP}, "health": self.health(found, kbps),
-                                          "storyboards": storyboards(info, vid)})
+                                          "storyboards": storyboards(info, vid), "sizes": sizes(info), "came": came})
             log("sent" if out.get("ok") else f"the server didn't take it: {out}")
             self.react(found)
         except KeyboardInterrupt:
