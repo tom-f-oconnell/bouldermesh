@@ -25,7 +25,7 @@ from climbs.common import JobControl  # noqa: E402
 
 class FakeEC2:
     def __init__(self):
-        self.calls, self.instances, self.n = [], {}, 0
+        self.calls, self.instances, self.n, self.out_of = [], {}, 0, set()
 
     def describe_images(self, ImageIds):
         return {"Images": [{"RootDeviceName": "/dev/sda1", "BlockDeviceMappings": [
@@ -37,6 +37,9 @@ class FakeEC2:
             raise Exception("An error occurred (DryRunOperation) when calling the RunInstances operation: Request would have succeeded")
         if kw["InstanceType"] == "p5.48xlarge":
             raise Exception("VcpuLimitExceeded: You have requested more vCPU capacity than your current vCPU limit of 0")
+        if (kw.get("Placement") or {}).get("AvailabilityZone") in self.out_of:
+            raise Exception("An error occurred (InsufficientInstanceCapacity) when calling the RunInstances operation: "
+                            "There is no Spot capacity available that matches your request.")
         self.n += 1
         iid = f"i-{self.n}"
         tags = {t["Key"]: t["Value"] for t in kw["TagSpecifications"][0]["Tags"]}
@@ -159,9 +162,8 @@ try:
     fleet.start("p5.48xlarge", spot=True)
     raise AssertionError("should have failed")
 except ValueError as e:
-    assert "VcpuLimitExceeded" in str(e)
-gone = board.q("SELECT * FROM machines ORDER BY created DESC")[0]
-assert len(board.q("SELECT * FROM machines")) == before + 1 and gone["revoked"], "its token revoked when AWS refused"
+    assert "VcpuLimitExceeded" in str(e) and "quota" in str(e) and "Spot Instance Requests" in str(e), e
+assert len(board.q("SELECT * FROM machines")) == before, "no revoked machine left behind when AWS refused"
 url[0] = None
 try:
     fleet.start()
@@ -297,4 +299,21 @@ assert fleet.balance()["spent"] == spent, "nothing charged once ended"
 st = fleet.state()
 assert st["balance"]["left"] < 0 and st["machines"][0]["cost"] > 0 and st["machines"][0]["rate"] == round(rate, 4), st
 print("balance OK")
+# --- out of stock where AWS picked: the other zones, and told apart from the quota --------------------------------------
+fleet.top_up(50)
+ec2.out_of = {None, "us-east-1a"}
+r3 = fleet.start("g4dn.2xlarge", spot=True)
+assert [c[1].get("Placement") for c in ec2.calls if c[0] == "run"][-3:] == [None, {"AvailabilityZone": "us-east-1a"},
+                                                                          {"AvailabilityZone": "us-east-1b"}], \
+    "out of stock where AWS picked: the other zones, cheapest first"
+fleet.stop(r3["instance_id"])
+n = len(board.q("SELECT * FROM machines"))
+ec2.out_of = {None, "us-east-1a", "us-east-1b"}
+try:
+    fleet.start("g4dn.2xlarge", spot=True)
+    raise AssertionError("should have failed")
+except ValueError as e:
+    assert "no spare g4dn.2xlarge spot" in str(e) and "not your quota" in str(e) and "us-east-1b" in str(e), e
+assert len(board.q("SELECT * FROM machines")) == n, "none left behind"
+print("out of stock OK")
 print("ALL EC2 FLEET TESTS PASSED")

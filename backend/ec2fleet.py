@@ -197,12 +197,23 @@ systemctl enable --now bouldermesh-worker
                 raise ValueError(f"the EC2 balance has ${left:.2f} left, less than {MIN_HOURS} h of a {itype}"
                                  f"{' spot' if spot else ''} instance (about ${rate:.2f} an hour): top it up first")
             machine = self.board.add(f"EC2 {itype}")
+            tried = []
             try:
                 args = self.launch_args(ec2, itype, spot, self.user_data(url, machine["token"]), machine)
-                iid = ec2.run_instances(**args)["Instances"][0]["InstanceId"]
+                # AWS picks a zone first; out of stock there, the others where the type is sold (with no subnet set)
+                for zone in [None] + ([] if "SubnetId" in args else self._zones(ec2, itype)):
+                    try:
+                        iid = ec2.run_instances(**args, **({"Placement": {"AvailabilityZone": zone}} if zone else {}))["Instances"][0]["InstanceId"]
+                        break
+                    except Exception as e:
+                        if CAPACITY not in str(e):
+                            raise
+                        tried.append(zone or "AWS's pick")
+                else:
+                    raise RuntimeError(CAPACITY)
             except Exception as e:
-                self.board.revoke(machine["id"])
-                raise ValueError(f"EC2 wouldn't start a {itype}: {e}") from None
+                self.board.discard(machine["id"])
+                raise ValueError(refusal(e, itype, spot, tried)) from None
             now = time.time()
             self.q("INSERT INTO ec2(instance_id, machine_id, name, instance_type, spot, region, started, state, price, "
                    "price_at, volume_gb, cost, costed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", iid, machine["id"],
@@ -322,6 +333,16 @@ systemctl enable --now bouldermesh-worker
         except Exception:
             return None
 
+    def _zones(self, ec2, itype: str) -> list[str]:
+        """The region's zones selling this type, cheapest spot price first (from the price history, which needs no
+        further permission)."""
+        try:
+            h = ec2.describe_spot_price_history(InstanceTypes=[itype], ProductDescriptions=["Linux/UNIX"], StartTime=time.time())
+            prices = {p["AvailabilityZone"]: float(p["SpotPrice"]) for p in h["SpotPriceHistory"]}
+            return sorted(prices, key=prices.get)
+        except Exception:
+            return []
+
     def _ondemand_price(self, itype: str, region: str) -> float | None:
         """An on-demand Linux instance's price an hour, from AWS's price list."""
         if (itype, region) in self._prices:
@@ -417,6 +438,24 @@ systemctl enable --now bouldermesh-worker
             r["rate"] = round(rate_of(r["price"], r["volume_gb"]), 4) if r["price"] is not None else None
             r["cost"] = round(r["cost"] or 0, 2)
         return {"machines": rows, "url": self.url() or None, "balance": balance}
+
+
+CAPACITY = "InsufficientInstanceCapacity"
+QUOTA = ("VcpuLimitExceeded", "MaxSpotInstanceCountExceeded", "InstanceLimitExceeded")
+
+
+def refusal(e: Exception, itype: str, spot: bool, tried: list[str]) -> str:
+    """Why AWS wouldn't start one, told apart: out of stock (AWS's, nothing to do with the account) or the account's
+    quota (which the ones already running count against)."""
+    kind = f"{itype}{' spot' if spot else ''}"
+    if CAPACITY in str(e):
+        return (f"AWS has no spare {kind} instance right now (tried {', '.join(tried)}). That's AWS running out of "
+                f"them, not your quota: try again later, another type, or {'on-demand' if spot else 'spot'}")
+    if any(q in str(e) for q in QUOTA):
+        return (f"your AWS account's quota won't fit a {kind} instance, with any already running counted: raise "
+                f"\"All G and VT {'Spot Instance Requests' if spot else 'instances'}\" (in vCPUs) in Service Quotas, or end "
+                f"one first. AWS said: {e}")
+    return f"EC2 wouldn't start a {kind}: {e}"
 
 
 def rate_of(price: float | None, volume_gb: int | None) -> float:

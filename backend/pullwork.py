@@ -389,6 +389,14 @@ class Board:
                 self.q(f"DELETE FROM {table} WHERE {column}=?", mid)
         return len(gone)
 
+    def discard(self, mid: str) -> None:
+        """Forget a machine just added that never connected, as when what was to run it couldn't be started."""
+        if not self.q("SELECT 1 FROM machine_jobs WHERE machine_id=? LIMIT 1", mid):
+            for table, column in (("machine_states", "machine_id"), ("machines", "id")):
+                self.q(f"DELETE FROM {table} WHERE {column}=?", mid)
+        else:
+            self.revoke(mid)
+
     def revoke(self, mid: str, status: str | None = None) -> None:
         """Its token stops working at once, and what it was doing goes to another machine; what it made and is held
         goes. status "denied" for one never approved."""
