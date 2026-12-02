@@ -485,6 +485,20 @@ assert kept == {"01": ("Apart Films", "Ann"), "02": (None, "Bo"), "03": ("MadBou
 assert server.video_info("https://www.youtube.com/watch?v=apart000001")["climber"] == "Ann"
 server.q("UPDATE channels SET name='Apart Films 2' WHERE channel_url='https://www.youtube.com/channel/UCapart'", write=True)
 assert server.video_info("https://www.youtube.com/watch?v=apart000001")["uploader"] == "Apart Films 2", "its channel's name as last read"
+# a channel's climber: for its videos that name none of their own, at once; found by its name, id or address
+server.save_video({"url": "https://www.youtube.com/watch?v=apart000004", "uploader": "Apart Films", "channel_url": "https://www.youtube.com/channel/UCapart"})
+try:
+    server.admin_channel_climber_set({"channel": "Nobody's Channel", "climber": "Ed"})
+    raise AssertionError("no such channel")
+except ValueError as e:
+    assert "no channel" in str(e), e
+server.admin_channel_climber_set({"channel": "apart films 2", "climber": "Ed"})
+assert server.video_info("https://www.youtube.com/watch?v=apart000004")["climber"] == "Ed"
+assert server.video_info("https://www.youtube.com/watch?v=apart000001")["climber"] == "Ann", "its own climber first"
+(row,) = server.admin_channel_climbers({})["channels"]
+assert (row["name"], row["climber"], row["videos"], row["own"]) == ("Apart Films 2", "Ed", 2, 1), row
+server.admin_channel_climber_set({"channel": "https://www.youtube.com/channel/UCapart", "climber": ""})
+assert server.video_info("https://www.youtube.com/watch?v=apart000004")["climber"] is None and not server.admin_channel_climbers({})["channels"]
 print("climbers apart from uploaders OK")
 
 ch.http.get_text, ch.http.get_json = real_get_text, real_get_json

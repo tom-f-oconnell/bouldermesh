@@ -1774,7 +1774,8 @@ ring on the rock picks out its row, and tapping its row its ring. These are kept
 show holds set aside.
 Each video's beta is called by who climbs in it (where climbing-history.org or its description, "Climber: …", names
 them) or else its uploader's (YouTube channel's current) name, or by its title: the admin page's choice, under Beta (`beta.names`), which also
-names sets copied from a video and replicas of one.
+names sets copied from a video and replicas of one. A channel that's mostly one person's (Breaking Beta) can be given
+its climber under Channels' climbers, for its videos that name none themselves.
 
 **Changes** (People): who changed what, newest first. Each change to a mesh's cleanup, its facing, a set of beta, a
 video's beta as found, a line drawn by hand or hidden, a climb's or a mesh's name or place, which version of a mesh is current, and each approval, is

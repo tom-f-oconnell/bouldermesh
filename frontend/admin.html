@@ -565,6 +565,16 @@
       <button class="sec" id="chan-load">Show the list</button></div>
     <div id="chan-list"></div>
   </section>
+  <section id="channel-climbers">
+    <h2>Channels' climbers</h2>
+    <p class="note">Who climbs in a channel's videos, for those of its videos that don't say themselves (climbing-history.org, or a
+      "Climber: …" line in the description): their beta is called by this name. For a channel that's mostly one person's;
+      an editor can still rename any one video's beta.</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><input type="text" id="cc-chan" placeholder="the channel's name, address or id (UC…)" style="flex:1;min-width:220px">
+      <input type="text" id="cc-who" placeholder="who climbs in its videos" style="width:200px"><button class="sec" id="cc-set">Set</button>
+      <button class="sec" id="cc-load">Show them</button></div>
+    <div id="cc-list"></div>
+  </section>
   <section id="holders">
     <h2>Copyright holders to ask</h2>
     <p class="note">Whose photos the site's meshes are made from, where their licence doesn't clearly allow showing a texture painted
@@ -1612,6 +1622,25 @@ async function loadChannels(){
   }));
 }
 $('#chan-load').onclick = loadChannels;
+// ---- channels' climbers: who climbs in a channel's videos, where they don't say
+async function loadChannelClimbers(){
+  let got;
+  try { got = await call('/api/admin/actions/channel-climbers', {}); } catch (e) { return msg(e.message, 8000); }
+  $('#cc-list').innerHTML = got.channels.length ? got.channels.map((c, i) => `<div data-cc="${i}" style="margin:6px 0">
+      <b><a href="${esc(c.channel_url)}" target="_blank" rel="noopener">${esc(c.name || c.channel_url)}</a></b>: ${esc(c.climber)}
+      <span class="note">· ${c.videos - c.own} of its ${c.videos} video(s) here take it${c.own ? ` (${c.own} name their own)` : ''}</span>
+      <button class="sec">Remove</button></div>`).join('')
+    : '<p class="note">None yet.</p>';
+  $('#cc-list').querySelectorAll('[data-cc]').forEach(d => d.querySelector('button').onclick = async () => {
+    try { msg((await call('/api/admin/actions/channel-climber-set', { channel: got.channels[+d.dataset.cc].channel_url, climber: '' })).result, 5000); loadChannelClimbers(); }
+    catch (e) { msg(e.message, 8000); }
+  });
+}
+$('#cc-load').onclick = loadChannelClimbers;
+$('#cc-set').onclick = async () => {
+  try { msg((await call('/api/admin/actions/channel-climber-set', { channel: $('#cc-chan').value, climber: $('#cc-who').value })).result, 5000); $('#cc-chan').value = $('#cc-who').value = ''; loadChannelClimbers(); }
+  catch (e) { msg(e.message, 8000); }
+};
 $('#chan-block').onclick = async () => {
   try { msg((await call('/api/admin/actions/channel-set', { channel: $('#chan-add').value, name: $('#chan-name').value, state: 'blocked' })).result, 5000); $('#chan-add').value = $('#chan-name').value = ''; loadChannels(); }
   catch (e) { msg(e.message, 8000); }

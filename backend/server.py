@@ -339,6 +339,9 @@ def init_db() -> None:
         -- footage again, for the admin page to block or allow; "allowed", looked at and fine, never suspected again
         CREATE TABLE IF NOT EXISTS channels_out(key TEXT PRIMARY KEY, channel_id TEXT, channel_url TEXT, name TEXT, state TEXT,
           why TEXT, video TEXT, at REAL);
+        -- who climbs in a channel's videos, as the admin page says (admin_channel_climber_set()): for those whose own
+        -- source or description names nobody
+        CREATE TABLE IF NOT EXISTS channel_climbers(channel_url TEXT PRIMARY KEY, climber TEXT, at REAL);
         CREATE TABLE IF NOT EXISTS asks(climber TEXT PRIMARY KEY, status TEXT, note TEXT, updated REAL, climbs TEXT);
         -- copyright holders asked for permission to use their photos (holders.py): where each ask got to (holders.STATES),
         -- and when permission was given, which "uploads so far" covers the uploads up to
@@ -13590,9 +13593,11 @@ def photo_groups(pid: str, climb: str | None = None) -> list[dict]:
 
 
 # a video's uploader is its channel's name as last read where that's known, rather than as when the video's were (a
-# channel renamed since: Brute Climbing, now JHM Climbing)
-VIDEO_ROWS = """SELECT v.url, v.license, COALESCE(NULLIF(TRIM(c.name), ''), v.uploader) AS uploader, v.climber, v.channel_id,
-                v.channel_url, v.upload_date FROM videos v LEFT JOIN channels c ON c.channel_url=v.channel_url"""
+# channel renamed since: Brute Climbing, now JHM Climbing); its climber, where neither its source nor its description
+# names one, its channel's as the admin page set it
+VIDEO_ROWS = """SELECT v.url, v.license, COALESCE(NULLIF(TRIM(c.name), ''), v.uploader) AS uploader,
+                COALESCE(v.climber, cc.climber) AS climber, v.channel_id, v.channel_url, v.upload_date FROM videos v
+                LEFT JOIN channels c ON c.channel_url=v.channel_url LEFT JOIN channel_climbers cc ON cc.channel_url=v.channel_url"""
 _grants: dict = {"by": None}    # holders.py's channels that gave permission, by key (yt:<channel id>), as grants() keeps them
 
 
@@ -21874,6 +21879,42 @@ def admin_channel_set(body: dict) -> dict:
     return {"result": f"{row.get('name') or row['key']}: {'taken off the list' if state == 'remove' else state}"}
 
 
+def admin_channel_climbers(_: dict) -> dict:
+    """The channels given a climber, with their names and how many videos of theirs are known, and how many of those
+    name a climber of their own (which comes first)."""
+    rows = q("""SELECT cc.channel_url, cc.climber, cc.at, (SELECT name FROM channels c WHERE c.channel_url=cc.channel_url) AS name,
+                       (SELECT COUNT(*) FROM videos v WHERE v.channel_url=cc.channel_url) AS videos,
+                       (SELECT COUNT(*) FROM videos v WHERE v.channel_url=cc.channel_url AND v.climber IS NOT NULL) AS own
+                FROM channel_climbers cc ORDER BY cc.at DESC""")
+    return {"result": f"{len(rows)} channel(s)", "channels": rows}
+
+
+def admin_channel_climber_set(body: dict) -> dict:
+    """Say who climbs in a channel's videos: {"channel": its id (UC...), its address (https://www.youtube.com/channel/UC...)
+    or its name as a video of it here gives it, "climber": a name, or empty to say no one}. Each of its videos whose own
+    source or description names no climber is called by this one's name, at once."""
+    given, who = str(body.get("channel") or "").strip(), str(body.get("climber") or "").strip()[:80]
+    m = re.search(r"UC[A-Za-z0-9_-]{22}", given)
+    if m:
+        url = f"https://www.youtube.com/channel/{m[0]}"
+    else:
+        found = {r["channel_url"] for r in q("SELECT channel_url FROM channels WHERE LOWER(TRIM(name))=LOWER(?) OR channel_url=? UNION "
+                                               "SELECT channel_url FROM videos WHERE (LOWER(TRIM(uploader))=LOWER(?) OR channel_url=?) "
+                                               "AND channel_url IS NOT NULL", given, given, given, given)}
+        if len(found) != 1:
+            raise ValueError(f"no channel here is called {given!r}: give its id (UC and 22 characters) or address" if not found
+                             else f"{len(found)} channels here are called {given!r}: give its id (UC and 22 characters) or address")
+        url = found.pop()
+    if who:
+        q("INSERT OR REPLACE INTO channel_climbers(channel_url, climber, at) VALUES(?,?,?)", url, who, time.time(), write=True)
+    else:
+        q("DELETE FROM channel_climbers WHERE channel_url=?", url, write=True)
+    _video_infos["at"] = 0.0        # meshes' records show it at once
+    _records.clear()
+    name = (q("SELECT name FROM channels WHERE channel_url=?", url, one=True) or {}).get("name") or url
+    return {"result": f"{name}: {who if who else 'no climber of its own'}"}
+
+
 def admin_asks(_: dict) -> dict:
     asks = asks_listed()
     return {"result": f"{len(asks)} climber(s)", "asks": asks, "states": list(ASK_STATES)}
@@ -22265,7 +22306,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     admin_mod.start(admin_mod.Context(settings(), admin_state, apply_settings,
                                       {"test": admin_test, "end-nodes": admin_end_nodes, "retexture": admin_retexture, "rejected-check": rejected_check, "backup-now": admin_backup_now, "texture-again": admin_texture_again, "texture-keep": admin_texture_keep, "texture-put-back": admin_texture_put_back, "repack": admin_repack, "rest": admin_rest,
                                        "remesh-untied": admin_remesh_untied, "inputs-check": admin_inputs_check,
-                                       "old-decide": admin_old_decide, "lost-decide": admin_lost_decide, "remake-tier": admin_remake_tier, "frames-check": admin_frames_check, "asks": admin_asks, "ask-set": admin_ask_set, "channels": admin_channels, "channel-set": admin_channel_set, "holders": admin_holders, "holder-set": admin_holder_set, "holders-thumbs": admin_holders_thumbs, "abtest": admin_abtest,
+                                       "old-decide": admin_old_decide, "lost-decide": admin_lost_decide, "remake-tier": admin_remake_tier, "frames-check": admin_frames_check, "asks": admin_asks, "ask-set": admin_ask_set, "channels": admin_channels, "channel-set": admin_channel_set, "channel-climbers": admin_channel_climbers, "channel-climber-set": admin_channel_climber_set, "holders": admin_holders, "holder-set": admin_holder_set, "holders-thumbs": admin_holders_thumbs, "abtest": admin_abtest,
                                        "volunteer-add": admin_volunteer_add, "volunteer-revoke": admin_volunteer_revoke,
                                        "volunteer-limits": admin_volunteer_limits,
                                        "volunteer-trial": admin_volunteer_trial, "volunteer-trust": admin_volunteer_trust,
