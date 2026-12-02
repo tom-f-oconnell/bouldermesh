@@ -11,7 +11,7 @@ how closely each hold shape ends up seen. What it found is in [design.md](../../
 | File | What it does |
 |---|---|
 | `layout.py` | A board's holds from Tension's own hold tables: place, shape, turn, material, and which sizes have each |
-| `lineup.py` | Lines a picture up with a layout, from its wooden holds (or, on bare plywood, its plastic ones); the camera's place from that; tells a board from the app's picture of one |
+| `lineup.py` | (Now `backend/boardlineup.py`, the site's too: this name stays for these scripts.) Lines a picture up with a layout, from its wooden holds (or, on bare plywood, its plastic ones); the camera's place from that; tells a board from the app's picture of one |
 | `photos.py` | Every picture of a folder against both layouts, with the board's size told from which parts are there |
 | `video.py` | A video's frames, each followed from the one before where the camera didn't move |
 | `coverage.py` | From which of 25 directions, and how closely, each shape was seen |

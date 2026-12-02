@@ -115,6 +115,17 @@ document.addEventListener('click', ev => {
 });
 let token = null;
 try { token = localStorage.getItem('bm_token'); } catch {}
+// an editor's box for whether a capture is of a training board: unsaid (with what it looked like, if anything), not
+// one, or which; it's a board's once said, whoever took it
+function boardCell(c, boards) {
+  const b = c.board || {}, now = b.state === 'confirmed' ? b.variant : b.state === 'rejected' ? 'no' : '';
+  const label = vid => { for (const x of boards) for (const v of x.variants) if (v.id === vid) return `${x.name}: ${v.name}`; return vid; };
+  const unsaid = b.looked ? `Looks like ${label(b.looked)}: unsaid` : b.seen ? 'Not found to be one: unsaid' : 'Not looked at yet: unsaid';
+  return `<select class="board" data-project="${esc(c.project)}" data-was="${esc(now)}" aria-label="Whether this capture is of a training board">
+    <option value=""${now === '' ? ' selected' : ''}>${esc(unsaid)}</option><option value="no"${now === 'no' ? ' selected' : ''}>Not a board</option>
+    ${boards.map(x => `<optgroup label="${esc(x.name)}">${x.variants.map(v => `<option value="${esc(v.id)}"${v.id === now ? ' selected' : ''}>${esc(x.name)}: ${esc(v.name)}${v.id === b.looked && now !== v.id ? ' (as it looks)' : ''}</option>`).join('')}</optgroup>`).join('')}</select>`;
+}
+
 async function api(url, opt = {}) {
   opt.headers = { ...(opt.headers || {}), ...(token ? { Authorization: 'Bearer ' + token } : {}) };
   if (opt.json) { opt.body = JSON.stringify(opt.json); opt.headers['Content-Type'] = 'application/json'; opt.method ||= 'POST'; }
@@ -326,6 +337,8 @@ function libraryHtml(g) {
 }
 async function gymPage(id) {
   const g = await api(`/api/gyms/${id}`);
+  // an editor says which captures are of a training board (boards.py): the boards to choose from
+  const boardList = g.editor ? ((await api('/api/boards').catch(() => null))?.boards || []) : [];
   gymId = id; TYPES = g.types;
   document.title = `${g.name} · Gyms · BoulderMesh`;
   $('#name').textContent = g.name;
@@ -350,10 +363,11 @@ async function gymPage(id) {
   $('#page').innerHTML = `
     ${g.demo ? '<p>A made-up gym, to try the setter on: no capture is of it.</p>' : ''}
     <h2>Captures</h2>
-    <table><tr><th>Capture</th><th>From</th><th>Holds found</th><th>New to the library</th><th>Wanted close up</th>${g.others ? '<th>Wrong gym?</th>' : ''}</tr>
+    <table><tr><th>Capture</th><th>From</th><th>Holds found</th><th>New to the library</th><th>Wanted close up</th>${g.editor ? '<th title="Editors\' alone: whether a capture is of a training board, whose models its holds then go to">Board?</th>' : ''}${g.others ? '<th>Wrong gym?</th>' : ''}</tr>
     ${g.captures.map(c => `<tr><td>${c.mesh ? `<a href="/m/${esc(c.mesh)}">${esc(c.name)}</a>` : esc(c.name)}</td>
       <td>${c.by ? esc(c.by.name) + (g.editor && c.by.anon ? ' <span class="tag" title="This account\'s uploads are anonymous: only editors see its name here">anonymous to others</span>' : '') : '<span class="mute">the site\'s own</span>'}</td>
       <td>${c.holds ?? `<span class="mute">${c.mesh ? 'not looked over yet' : 'not meshed yet'}</span>`}</td><td>${c.new ?? ''}</td><td>${c.wanted ? `<span class="part">${c.wanted}</span>` : c.wanted ?? ''}</td>
+      ${g.editor ? `<td>${boardCell(c, boardList)}</td>` : ''}
       ${g.others ? `<td><select class="move" data-project="${esc(c.project)}"><option value="">Move to…</option>
         ${g.others.map(o => `<option value="${esc(o.id)}">${esc(o.name)} (${o.m} m away)</option>`).join('')}<option value="new">A gym of its own</option></select></td>` : ''}</tr>`).join('')}</table>
     ${g.others ? `<p class="mute">A capture is put in the gym nearest where its photos' GPS fixes say it was taken, which can be the wrong one
@@ -388,6 +402,11 @@ async function gymPage(id) {
   document.querySelectorAll('#bulkdo button[data-do]').forEach(b => { b.onclick = () => say(picked(), { state: b.dataset.do }); });
   if ($('#bulktype')) $('#bulktype').onchange = () => { if ($('#bulktype').value) say(picked(), { type: $('#bulktype').value }); };
   if ($('#unpick')) $('#unpick').onclick = () => { document.querySelectorAll('.card.picked').forEach(c => { c.classList.remove('picked'); c.querySelector('.pick').checked = false; }); showPicked(); };
+  document.querySelectorAll('select.board').forEach(sel => { sel.onchange = async () => {
+    const v = sel.value, body = v === '' ? { decision: 'clear' } : v === 'no' ? { decision: 'reject' } : { decision: 'confirm', variant: v };
+    try { await api(`/api/boards/captures/${sel.dataset.project}`, { json: body }); sel.dataset.was = v; $('#msg').textContent = 'Kept.'; tellSite({ bm: 'changed' }); }
+    catch (e) { $('#msg').textContent = e.message; sel.value = sel.dataset.was; }
+  }; });
   document.querySelectorAll('select.move').forEach(sel => { sel.onchange = async () => {
     const to = sel.value, name = sel.selectedOptions[0].textContent;
     if (!to) return;

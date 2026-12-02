@@ -3961,8 +3961,17 @@ every variant uses the same holds at other places and turns, so footage of any v
   YouTube searches made by volunteers (the board by name with each kind of video that shows holds close up, and the
   series known to film it), and a web photo search. What's found is ranked by what its title says (`rank()`): naming
   the board counts most, then the kinds that show holds close, with shorts and other boards marked down.
+- **Gym captures of a board** (the user, Dec 2: anyone's, once confirmed). A board in a gym is captured with the
+  apps as any wall is: no option for it, as it's needed a handful of times until the shapes are known, and one easily
+  forgotten before capturing. Once meshed, a gym capture is looked at on the gyms' thread (`look()`): six of its
+  photos, spread through it, lined up with each kept layout (`backend/boardlineup.py`, the pilot's line-up, a few
+  seconds a photo); two of them, and a third of those tried, fitting one layout says it looks like that board, at the
+  biggest size any of them saw. That only lists it, for editors (Indoor > Boards, its gym's page): it's a board's
+  once an editor confirms it, or says which board it is where none was found (a Kilter or a MoonBoard, whose
+  layouts aren't kept). Its holds stay in its gym's library either way. On 19 photos of the gyms' 7 captures when
+  built, none lined up with either layout.
 - **Not built:** fetching the likeliest videos, lining them up, and making hold models, which is what would fill
-  Indoor > Boards. The pilot below does the first two by hand, and is the evidence for how to build them. A board's
+  Indoor > Boards; nor do confirmed captures feed any models yet. The pilot below does the first two by hand, and is the evidence for how to build them. A board's
   hold models, once there are any, are shown and not offered as files (the user, Dec 1, 2026).
 
 ## Boards: the pilot (`experiments/boards`)
@@ -3982,7 +3991,7 @@ column and row, direction on a 16-point compass, material, and the smallest boar
 - The tables stay out of the repository: `layout.py` reads them from a path. The app's database, which also has the
   positions, isn't needed for this board, and its pictures aren't used.
 
-**Lining a picture up** (`lineup.py`) uses the wooden holds, and nothing learned:
+**Lining a picture up** (`lineup.py`, now `backend/boardlineup.py`) uses the wooden holds, and nothing learned:
 
 1. *Spots.* The panel is black and the wooden holds pale, so they're found as spots paler and yellower than what's
    round them, at the size of a hold. Brightness alone finds each plastic hold's light cap instead, and in one gym's

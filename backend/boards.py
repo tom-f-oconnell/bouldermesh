@@ -9,13 +9,19 @@ shared across them: every picture of any variant adds to the same shapes (design
     variants()  every variant, flat, by id ("tb2-mirror-12x12")
     Store       what's kept of them, under <data>/boards: layouts/<variant>.json (where each hold is, which shape,
                 turned how: the maker's own, so kept there and never in this repository, and sent only to the
-                owner), jobs.json (the jobs), found/<job>.json (what a job found)
+                owner), jobs.json (the jobs), found/<job>.json (what a job found), captures.json (gym captures
+                looked at for a board, and what editors said of them)
     tension_layouts()  the Tension Board 2's ten layouts from Tension's two public hold tables
     queries(), rank()  what a job searches for, and which of what it finds is worth fetching first
 
 A job (Jobs > Boards) finds footage of a board: YouTube searches, through volunteers, and web photos. What it finds
 is ranked by what its words say of it. Fetching, lining up with the layout and making hold models from there aren't
 built into the site yet: experiments/boards does the first two by hand (design.md, "Boards: the pilot").
+
+A board in a gym is captured with the apps as any wall is. Each gym capture's photos are lined up with the boards whose
+layouts are kept (look(): a few of its photos, boardlineup.best_fit()), and one that fits is listed for editors as
+looking like that board; it's a board's only once an editor says so (Store.decide(), which can also say which board a
+capture is that wasn't found), whoever took it. Its holds stay in its gym's library either way.
 """
 from __future__ import annotations
 
@@ -31,6 +37,11 @@ PITCH_MM = 200.0        # the Tension Boards' column and row, as their installat
 DIRS = ("N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW")
 TENSION_TABLES = {"mirror": "https://tensionclimbing.com/pages/hold-details-table-mirror-layout",
                   "spray": "https://tensionclimbing.com/pages/hold-details-table-spray-layout"}
+LOOK_VERSION = 1        # captures looked at by an older look() are looked at again
+LOOK_PHOTOS = 6         # a capture's photos lined up with the boards, at most: spread through it
+LOOK_LEAST = 2          # it looks like a board if this many of them line up with one of its layouts,
+LOOK_SHARE = 1 / 3      # and this share of those tried
+DECISIONS = ("confirm", "reject", "clear")
 # which crops of Tension's full table each size of the Tension Board 2 has (high x wide, in feet, as Tension names them)
 TB2_CROPS = {"10x8": ("10x8",), "12x8": ("10x8", "12x8 Expansion"), "10x12": ("10x8", "10x12 Expansion"),
              "12x12": ("10x8", "12x8 Expansion", "10x12 Expansion", "12x12 Expansion"),
@@ -258,6 +269,67 @@ class Store:
             (self.root / "found" / f"{jid}.json").unlink(missing_ok=True)
         return True
 
+    # -- gym captures, looked at for a board: {project: {project, gym, looked: look()'s, with v and at; state: None,
+    # "confirmed" or "rejected"; variant (which board it is, once confirmed); by, decided (who said so, and when)}}
+    def captures(self) -> dict[str, dict]:
+        try:
+            got = json.loads((self.root / "captures.json").read_text())
+            return got if isinstance(got, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _save_captures(self, caps: dict[str, dict]) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        tmp = self.root / "captures.tmp"
+        tmp.write_text(json.dumps(caps))
+        tmp.replace(self.root / "captures.json")
+
+    def looked(self, project: str, gym: str | None, found: dict, now: float | None = None) -> dict:
+        """What look() made of a capture, kept with anything already said of it."""
+        with _lock:
+            caps = self.captures()
+            rec = caps.get(project) or {"project": project, "state": None, "variant": None, "by": None, "decided": None}
+            rec.update(gym=gym, looked={**found, "v": LOOK_VERSION, "at": now or time.time()})
+            caps[project] = rec
+            self._save_captures(caps)
+        return rec
+
+    def needs_look(self, project: str) -> bool:
+        rec = self.captures().get(project)
+        return not rec or (rec.get("looked") or {}).get("v") != LOOK_VERSION
+
+    def decide(self, project: str, decision: str, variant: str | None = None, by: str | None = None, gym: str | None = None,
+               now: float | None = None) -> dict:
+        """An editor's word on a capture: "confirm" it's a board (the variant given, else the one it was found to look
+        like), "reject" (it isn't one), or "clear" what was said. Raises ValueError for anything else, or a confirm with
+        no board to be."""
+        if decision not in DECISIONS:
+            raise ValueError("decision: one of " + ", ".join(DECISIONS))
+        if variant and variant not in variants():
+            raise ValueError("no such board")
+        with _lock:
+            caps = self.captures()
+            rec = caps.get(project) or {"project": project, "gym": gym, "looked": None}
+            if decision == "confirm":
+                variant = variant or (rec.get("looked") or {}).get("variant")
+                if not variant:
+                    raise ValueError("say which board it is: it wasn't found to look like one")
+                rec.update(state="confirmed", variant=variant)
+            else:
+                rec.update(state="rejected" if decision == "reject" else None, variant=None)
+            rec.update(by=by if decision != "clear" else None, decided=(now or time.time()) if decision != "clear" else None)
+            if gym and not rec.get("gym"):
+                rec["gym"] = gym
+            caps[project] = rec
+            self._save_captures(caps)
+        return rec
+
+    def forget_capture(self, project: str) -> None:
+        with _lock:
+            caps = self.captures()
+            if caps.pop(project, None) is not None:
+                self._save_captures(caps)
+
     def found(self, jid: str) -> dict:
         try:
             return json.loads((self.root / "found" / f"{jid}.json").read_text()) if ID.fullmatch(jid) else {}
@@ -315,15 +387,74 @@ class Store:
                            likely=sum(1 for r in ranked if r["score"] >= 5), finished=now)
 
 
-def catalog(store: Store | None = None, private: bool = False) -> list[dict]:
+def board_of(rec: dict | None) -> str | None:
+    """The board a capture is, once confirmed: its variant's id."""
+    return rec.get("variant") if rec and rec.get("state") == "confirmed" else None
+
+
+def look(photos: list[Path], layouts: dict[str, list[dict]], most: int = LOOK_PHOTOS) -> dict:
+    """Whether a capture's photos are of a board whose layout is kept (layouts: by variant id; only the Tension Board
+    2's can be lined up yet, boardlineup.py), from `most` of them spread through it. A photo of part of a board fits
+    a smaller size of it as well, so the board is the layout most of them fit, at the biggest size any of them saw.
+
+    Returns:
+        {tried, lined (photos that fit a layout), variant (the board it looks like, or None), votes ({variant: photos}),
+        mm (how far the holds' spots were from where the fit put them, at the median of the photos that fit)}
+    """
+    import cv2      # only here: the server's other work has no use for it
+
+    import boardlineup
+    keys = {}
+    for vid, holds in layouts.items():
+        parts = vid.split("-")
+        if parts[0] == "tb2" and len(parts) == 3 and parts[2] in boardlineup.SIZES and holds:
+            keys[(parts[1], parts[2])] = holds
+    photos = sorted(photos)
+    if len(photos) > most:
+        photos = [photos[round(i * (len(photos) - 1) / (most - 1))] for i in range(most)] if most > 1 else photos[:1]
+    tried, fits = 0, []
+    for p in photos:
+        im = cv2.imread(str(p))
+        if im is None:
+            continue
+        tried += 1
+        if not keys:
+            continue
+        key, r = boardlineup.best_fit(im, keys)
+        if key and r.get("ok"):
+            fits.append((key, float(r.get("mm_median") or 0.0)))
+    votes: dict[str, int] = {}
+    for (name, size), _ in fits:
+        votes[f"tb2-{name}-{size}"] = votes.get(f"tb2-{name}-{size}", 0) + 1
+    variant = None
+    by_name: dict[str, list[str]] = {}
+    for (name, size), _ in fits:
+        by_name.setdefault(name, []).append(size)
+    if by_name:
+        name = max(by_name, key=lambda n: len(by_name[n]))
+        if len(by_name[name]) >= LOOK_LEAST and len(by_name[name]) >= LOOK_SHARE * tried:
+            order = list(boardlineup.SIZES)
+            variant = f"tb2-{name}-{max(by_name[name], key=lambda s: len(boardlineup.SIZES[s]) * 10 + order.index(s))}"
+    mm = sorted(m for _, m in fits)
+    return {"tried": tried, "lined": len(fits), "variant": variant, "votes": votes, "mm": round(mm[len(mm) // 2], 1) if mm else None}
+
+
+def catalog(store: Store | None = None, private: bool = False, editor: bool = False) -> list[dict]:
     """The boards for the page: each family with its variants. With private (the owner's), each variant says what's
-    known of its layout; for everyone else only what the makers' own pages say."""
+    known of its layout; for everyone else only what the makers' own pages say. With editor, each says how many gym
+    captures editors have said are of it (captures)."""
     out = []
+    confirmed: dict[str, int] = {}
+    if editor and store:
+        for rec in store.captures().values():
+            if board_of(rec):
+                confirmed[board_of(rec)] = confirmed.get(board_of(rec), 0) + 1
     for f in FAMILIES:
         vs = []
         for end, name, more in f["variants"]:
             vid = f"{f['id']}-{end}"
-            vs.append({"id": vid, "name": name, **({"known": store.known(vid)} if private and store else {})})
+            vs.append({"id": vid, "name": name, **({"known": store.known(vid)} if private and store else {}),
+                       **({"captures": confirmed.get(vid, 0)} if editor else {})})
         out.append({"id": f["id"], "maker": f["maker"], "name": f["name"], "about": f["about"], "sets": f["sets"],
                     "angles": [min(f["angles"]), max(f["angles"])] if len(f["angles"]) > 2 else f["angles"],
                     "adjustable": len(f["angles"]) > 2, "variants": vs, "models": 0})

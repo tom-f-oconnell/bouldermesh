@@ -706,6 +706,13 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
         <p class="status" id="b-soon" hidden>Coming soon: training boards that are the same in every gym (the MoonBoard in its versions, the Tension Board and others), with their holds and climbs.</p>
         <div id="boards"></div>
       </section>
+      <section id="b-caps-sec" hidden>
+        <h2>Gym captures of boards <small id="b-caps-count"></small></h2>
+        <p class="meta" style="margin:0 0 8px">Captures whose photos line up with a board's layout, and those an editor has said are or aren't one (only editors see this).
+          A capture is a board's once confirmed, whoever took it, and its holds then go to that board's models; they stay in its gym's library either way.
+          A board that wasn't found can be said on its gym's page.</p>
+        <div id="b-caps"></div>
+      </section>
     </div>
 
     <!-- ============================ UPLOAD ============================ -->
@@ -1803,11 +1810,43 @@ const mmss = s => s == null ? '' : `${Math.floor(s / 60)}:${String(Math.floor(s 
 async function loadBoards(now){
   if (!now && Date.now() - boardsAsked < 15000) return;
   boardsAsked = Date.now();
-  try { boardsCache = await api('/api/boards'); drawBoards(); }
+  try {
+    const [b, caps] = await Promise.all([api('/api/boards'), editor ? api('/api/boards/captures').catch(() => null) : null]);
+    boardsCache = { ...b, captures: caps?.captures ?? null }; drawBoards();
+  }
   catch (e) { boardsAsked = 0; $('#boards').innerHTML = `<div class="status">Couldn't list the boards: ${esc(e.message)}</div>`; }
   clearTimeout(boardsTimer);
   if (paneOn('bjobs') && (boardsCache?.jobs || []).some(j => j.status === 'finding')) boardsTimer = setTimeout(() => loadBoards(true), 15000);
 }
+function boardOptions(chosen){
+  return (boardsCache?.boards || []).map(b => `<optgroup label="${esc(b.name)}">${b.variants.map(v =>
+    `<option value="${esc(v.id)}"${v.id === chosen ? ' selected' : ''}>${esc(b.name)}: ${esc(v.name)}</option>`).join('')}</optgroup>`).join('');
+}
+function drawBoardCaptures(){
+  // editors': gym captures that look like a board (boards.look()), to confirm, or that someone said are or aren't one
+  const caps = boardsCache?.captures;
+  $('#b-caps-sec').hidden = !editor || !caps;
+  if (!editor || !caps) return;
+  const waiting = caps.filter(c => !c.state).length;
+  $('#b-caps-count').textContent = caps.length ? `(${caps.length}${waiting ? `, ${waiting} to confirm` : ''})` : '';
+  $('#b-caps').innerHTML = caps.map(c => `<div class="card" data-project="${esc(c.project)}">
+    <div class="row"><b class="grow">${c.mesh ? `<a href="/m/${esc(c.mesh)}">${esc(c.name)}</a>` : esc(c.name)}</b>
+      <a class="meta" href="/in/gym/${esc(c.gym.id)}" data-gym="${esc(c.gym.id)}">${esc(c.gym.name)}</a></div>
+    ${c.looked?.variant ? `<div class="meta">Looks like the ${esc(c.looked.label)}: ${c.looked.lined} of ${c.looked.tried} of its photos line up with it.</div>`
+      : '<div class="meta">Wasn\'t found to look like a board.</div>'}
+    ${c.state ? `<div class="meta">${c.state === 'confirmed' ? `A ${esc(c.label)}` : 'Not a board'}, said by ${esc(c.by || 'an editor')}.
+        <button class="sm sec" data-do="clear">Undo</button></div>`
+      : `<div class="row"><select class="grow" aria-label="Which board">${boardOptions(c.looked?.variant)}</select>
+        <button class="sm" data-do="confirm">Confirm</button><button class="sm sec" data-do="reject">Not a board</button></div>`}</div>`).join('')
+    || '<div class="status">None yet: gym captures are looked at for a board once meshed.</div>';
+}
+async function sayBoardCapture(project, decision, variant){
+  try {
+    await api(`/api/boards/captures/${project}`, { method: 'POST', json: { decision, variant } });
+    loadBoards(true);
+  } catch (e) { toast(e.message, 6000); }
+}
+
 function drawBoards(){
   // A board (or variant) with nothing to show yet (no hold models) is greyed and can't be opened, and is listed for
   // editors alone: everyone else sees the boards that have some, or the old "coming soon" while none has
@@ -1817,9 +1856,10 @@ function drawBoards(){
   $('#b-soon').hidden = !!list.length || !boardsCache;
   $('#boards').innerHTML = list.map(b => `<div class="card${b.models ? '' : ' off'}" aria-disabled="${!b.models}"><b>${esc(b.name)}</b> <span class="meta">${esc(b.maker)}</span>
     <div class="meta">${esc(b.about)} ${b.adjustable ? `${b.angles[0]}° to ${b.angles[1]}°` : b.angles.map(a => a + '°').join(' or ')}. Hold sets: ${esc(b.sets.join(', '))}.</div>
-    <div class="chips">${b.variants.map(v => `<span class="chip${v.models ?? b.models ? '' : ' off'}" style="cursor:${v.models ?? b.models ? 'default' : 'not-allowed'}" aria-disabled="${!(v.models ?? b.models)}"${v.known ? ` title="Its layout is known: ${v.known.holds} holds of ${v.known.shapes} shapes"` : ''}>${esc(v.name)}</span>`).join('')}</div>
+    <div class="chips">${b.variants.map(v => `<span class="chip${v.models ?? b.models ? '' : ' off'}" style="cursor:${v.models ?? b.models ? 'default' : 'not-allowed'}" aria-disabled="${!(v.models ?? b.models)}"${v.known || v.captures ? ` title="${[v.known ? `Its layout is known: ${v.known.holds} holds of ${v.known.shapes} shapes` : '', v.captures ? `${v.captures} gym capture${v.captures === 1 ? '' : 's'} of it` : ''].filter(Boolean).join('. ')}"` : ''}>${esc(v.name)}${v.captures ? ` · ${v.captures}` : ''}</span>`).join('')}</div>
     ${b.variants.some(v => v.known) ? `<div class="meta">Layout known (every hold's place and shape): ${esc(b.variants.filter(v => v.known).map(v => v.name).join(', '))}.</div>` : ''}
     <div class="meta">${b.models ? `${b.models} hold shapes have models` : 'No hold models yet.'}</div></div>`).join('') || (editor && boardsCache ? '<div class="status">No boards.</div>' : '');
+  drawBoardCaptures();
   const pick = $('#bj-board');
   if (pick.options.length < 2) pick.insertAdjacentHTML('beforeend', list.map(b => `<optgroup label="${esc(b.maker)}: ${esc(b.name)}"><option value="${esc(b.id)}">${esc(b.name)}: any layout and size</option>${
     b.variants.map(v => `<option value="${esc(v.id)}">${esc(b.name)}: ${esc(v.name)}</option>`).join('')}</optgroup>`).join(''));
@@ -1842,6 +1882,14 @@ $('#bj-go').onclick = async () => {
     $('#bj-name').value = ''; drawBoards(); loadBoards(true);
   } catch (e) { note.textContent = e.message; }
 };
+$('#b-caps').addEventListener('click', ev => {
+  const g = ev.target.closest('[data-gym]');
+  if (g) { ev.preventDefault(); goTab('gyms'); openGym(g.dataset.gym); return; }
+  const btn = ev.target.closest('button[data-do]'), card = ev.target.closest('[data-project]');
+  if (!btn || !card) return;
+  btn.disabled = true;
+  sayBoardCapture(card.dataset.project, btn.dataset.do, btn.dataset.do === 'confirm' ? card.querySelector('select')?.value : undefined);
+});
 $('#bjobs').onclick = async ev => {
   const id = ev.target.closest('.card')?.dataset.id, what = ev.target.dataset.do;
   if (!id || !what) return;

@@ -3403,6 +3403,7 @@ def make_gym(mid: str, force: bool = False) -> bool:
     if not gym or (gyms_mod.current(MESHES / mid) and not force):
         return False
     log = lambda line: append_log(pid, line)  # noqa: E731
+    want_board_look(pid)        # whether it's of a board: after this, on the same thread
     rec = _read_json(PROJECTS / pid / CAPTURE_FILE) or {}
     try:
         cams = json.loads((MESHES / mid / "cameras.json").read_text())
@@ -3545,7 +3546,10 @@ def gym_may_merge(gid: str):
 def _gym_job(job: tuple) -> None:
     """The gyms' thread's other work: ("forget", gym, mesh) (gym_forget()), ("reset", gym) (gym_again()) and ("merge",
     gym, hold): a hold's model made again, as an editor said which sightings it may take (no notification: it's
-    seen on the gym's page)."""
+    seen on the gym's page); and ("board", project): a capture looked at for a board (board_look())."""
+    if job[0] == "board":
+        board_look(job[1])
+        return
     gdir = GYMS / job[1]
     lib = holdlib.Library(gdir, gym_may_merge(job[1]))
     if job[0] == "forget":
@@ -3625,6 +3629,8 @@ def gyms_existing() -> None:
         try:
             if project_gym(r["pid"]) and not gym_refix(r["pid"], r["mid"]) and not gyms_mod.current(MESHES / r["mid"]):
                 want_gym(r["mid"])
+            if gyms_mod.of_project(GYMS, r["pid"]):
+                want_board_look(r["pid"])
         except Exception as e:  # noqa: BLE001
             print(f"gym: looking at project {r['pid']} failed ({type(e).__name__}: {e})", flush=True)
 
@@ -3792,7 +3798,8 @@ def gym_view(gid: str, hidden: set[str] | None) -> dict | None:
         rec = gyms_mod.record(MESHES / mid) if mid else None
         caps.append({"project": c["project"], "mesh": mid, "name": proj["name"], "at": c.get("at"), "status": proj["status"], "by": capture_by(proj["user_id"], hidden is None),
                      "holds": len(rec["holds"]) if rec else None, "new": sum(1 for h in rec["holds"] if h.get("new")) if rec else None,
-                     "wanted": len(gyms_mod.wanted(rec)) if rec else None, "panels": len(rec["panels"]) if rec else None})
+                     "wanted": len(gyms_mod.wanted(rec)) if rec else None, "panels": len(rec["panels"]) if rec else None,
+                     **({"board": board_said(c["project"])} if hidden is None else {})})
     shown = {c["mesh"] for c in caps if c["mesh"]}
     holds, said, by_default = [], holdtypes.marks(GYMS / gid), {}
     for e in holdlib.Library(GYMS / gid).holds:
@@ -18423,7 +18430,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"replicas": [r for r in replica_mod.listed(GYMS / m[1]) if not self.unseen(r.get("mesh") or "")]})
             if p == "/api/boards":     # the boards, as their makers' pages have them; what's kept of them and their jobs, the owner's alone
                 owner = self.is_owner()
-                return self.send_json({"boards": boards_mod.catalog(BOARDS, owner), **({"jobs": board_jobs()} if owner else {})})
+                return self.send_json({"boards": boards_mod.catalog(BOARDS, owner, owner or self.is_editor()), **({"jobs": board_jobs()} if owner else {})})
+            if p == "/api/boards/captures":     # editors': gym captures that look like a board, or were said to be or not (?gym= for one gym's, all looked at)
+                if not (self.is_owner() or self.is_editor()):
+                    return self.send_json({"error": "only editors see this"}, 403)
+                gid = (qs.get("gym") or [""])[0]
+                return self.send_json({"captures": board_captures(lambda g: not self.gym_closed(g), gid if re.fullmatch(r"[0-9a-f]{8}", gid) else None)})
             if p == "/api/gyms":
                 hidden = gym_seen_by(self.who(), self.is_editor())
                 return self.send_json({"gyms": [g for g in (gym_summary(g, hidden) for g in gyms_mod.load(GYMS) if not self.gym_closed(g["id"])) if g]})
@@ -19560,6 +19572,20 @@ class Handler(BaseHTTPRequestHandler):
                 ids = [upsert_climb(c) for c in recs]
                 return self.send_json({"imported": [climb_row(i) for i in ids]}, 201)
 
+            m = re.fullmatch(r"/api/boards/captures/([0-9a-f]+)", p)
+            if m:   # an editor's word on a gym capture: {decision: confirm (it's a board: variant, else the one it looks like), reject, or clear}
+                gym = gyms_mod.of_project(GYMS, m[1])
+                if not gym or self.gym_closed(gym["id"]) or not q("SELECT 1 FROM projects WHERE id=? AND deleted_at IS NULL", m[1], one=True):
+                    return self.send_json({"error": "no such gym capture"}, 404)
+                b = self.read_json()
+                who = self.who()
+                try:
+                    rec = BOARDS.decide(m[1], str(b.get("decision") or ""), str(b.get("variant") or "") or None, (who or {}).get("name") or "the owner", gym["id"])
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 400)
+                record_change(who, "board-capture", None, m[1], f"gym capture {m[1]}: " + (f"a {boards_mod.variants()[rec['variant']]['label']}"
+                              if rec["state"] == "confirmed" else "not a board" if rec["state"] == "rejected" else "board or not, unsaid"))
+                return self.send_json({"capture": next((c for c in board_captures(lambda g: True, gym["id"]) if c["project"] == m[1]), None)})
             if p == "/api/boards/jobs":
                 b = self.read_json()
                 try:
@@ -20659,6 +20685,68 @@ def board_jobs() -> list[dict]:
         known = BOARDS.known(job["board"]) if job.get("board") in boards_mod.variants() else BOARDS.known("tb2-mirror-12x12") if job.get("family") == "tb2" else None
         out.append({**{k: v for k, v in job.items() if k != "asked"}, "layout": known, "top": (found.get("videos") or [])[:30]})
     return out
+
+
+def board_layouts() -> dict[str, list[dict]]:
+    """The layouts kept, by variant (only the owner is ever sent them)."""
+    return {vid: holds for vid in boards_mod.variants() if (holds := BOARDS.layout(vid))}
+
+
+def board_look(pid: str) -> dict | None:
+    """Line a gym capture's photos up with the boards whose layouts are kept (boards.look(), a few seconds a photo, on
+    the gyms' thread), and keep what that found. One that looks like a board is listed for editors to say whether it
+    is (Indoor > Boards, and its gym's page). None if it isn't a gym's capture, or no layout is kept to look for."""
+    gym = gyms_mod.of_project(GYMS, pid)
+    layouts = board_layouts()
+    if not gym or not layouts or not (PROJECTS / pid / "photos").is_dir():
+        return None
+    photos = [f for f in (PROJECTS / pid / "photos").iterdir() if f.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp")]
+    found = boards_mod.look(photos, layouts)
+    rec = BOARDS.looked(pid, gym["id"], found)
+    if found["variant"]:
+        label = boards_mod.variants()[found["variant"]]["label"]
+        append_log(pid, f"board: {found['lined']} of {found['tried']} of its photos line up with the {label}: an editor's to confirm (Indoor > Boards)")
+        if not rec.get("state"):
+            threading.Thread(target=NOTIFIER.send, args=("A gym capture looks like a board", f"{label}, at {gym['name']}: confirm it or not under Indoor > Boards."),
+                             kwargs={"priority": 2, "tags": ["climbing"]}, daemon=True).start()
+    return rec
+
+
+def board_said(pid: str) -> dict:
+    """For a gym's page, to an editor: what a capture was found to look like and what was said of it ({looked: variant
+    or None, or None if not looked at yet; state; variant})."""
+    rec = BOARDS.captures().get(pid) or {}
+    return {"looked": (rec["looked"] or {}).get("variant") if rec.get("looked") else None, "seen": bool(rec.get("looked")),
+            "state": rec.get("state"), "variant": rec.get("variant")}
+
+
+def want_board_look(pid: str) -> None:
+    """Have a gym capture looked at for a board, on the gyms' thread, unless it has been by this version of look()."""
+    if BOARDS.needs_look(pid):
+        _gyms_wanted.put(("board", pid))
+
+
+def board_captures(may_see: Callable[[str], bool], gym: str | None = None) -> list[dict]:
+    """The gym captures found to look like a board, or that editors have said are or aren't one, newest first, of the
+    gyms someone may see (may_see(gym)): {project, gym: {id, name}, mesh, name, looked: {variant, label, lined, tried},
+    state, variant, label, by, decided}. With gym, every capture of that gym looked at, whatever was found."""
+    labels = {vid: v["label"] for vid, v in boards_mod.variants().items()}
+    out = []
+    for rec in BOARDS.captures().values():
+        g = gyms_mod.of_project(GYMS, rec["project"])
+        looked = rec.get("looked") or {}
+        if not g or not may_see(g["id"]) or (gym and g["id"] != gym) or (not gym and not looked.get("variant") and not rec.get("state")):
+            continue
+        proj = q("SELECT name, mesh_id FROM projects WHERE id=? AND deleted_at IS NULL", rec["project"], one=True)
+        if not proj:
+            continue
+        out.append({"project": rec["project"], "gym": {"id": g["id"], "name": g["name"]},
+                    "mesh": proj["mesh_id"] if proj["mesh_id"] and (MESHES / proj["mesh_id"]).is_dir() else None, "name": proj["name"],
+                    "looked": {"variant": looked.get("variant"), "label": labels.get(looked.get("variant")), "lined": looked.get("lined"),
+                               "tried": looked.get("tried"), "at": looked.get("at")} if looked else None,
+                    "state": rec.get("state"), "variant": rec.get("variant"), "label": labels.get(rec.get("variant")), "by": rec.get("by"),
+                    "decided": rec.get("decided")})
+    return sorted(out, key=lambda c: -max((c["looked"] or {}).get("at") or 0, c["decided"] or 0))
 
 
 ASKS_EVERY = 20     # seconds between looks at what the owner's tools asked of volunteers (devasks.py)
