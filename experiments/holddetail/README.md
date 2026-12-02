@@ -82,9 +82,10 @@ band by band, the two slid over each other first (`picture.py texture`):
   photo's pixels, where 2 is the least a picture can carry. Agreement is 0.54 at 11 mm, 0.38 at 8 mm, 0.22 at 5.7 mm.
 - **What's wrong shows**: streaks where a patch is stretched over noisy triangles, speckle (TextureMesh sharpens the
   texture, noise and all: `--sharpness-weight` is 0.5 unless told; turning it off wasn't tried), seams across a hold,
-  grey triangles, and here and there the climber's hand or shoe, which the people masks miss close up.
-- **The best photo of a marked hold often has the climber on it** (the hold was found from a hand or foot): a patch
-  for a hold has to be chosen for being clear of people, not only fine.
+  and grey triangles.
+- **The best photo of a marked hold often has the climber on it** (the hold was found from a hand or foot). The people
+  masks do mark them (14 to 42% of the window in eight such photos looked at; this test let a photo in with up to 40%
+  of a region hidden): a patch for a hold has to be taken from a photo clear of people, not only a fine one.
 
 ### A video's frames laid over each other
 
