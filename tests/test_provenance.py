@@ -100,3 +100,13 @@ with tempfile.TemporaryDirectory() as td:
     assert by["yt_other_000.jpg"]["license"] is None and by["ddg_aa.jpg"]["license"] is None, by
     assert provenance.load(mesh)["photos"][0]["license"].startswith("frame from"), "without a lookup, as recorded"
     assert provenance.unrecorded(None) and provenance.unrecorded("frame from linked beta video; x") and not provenance.unrecorded("CC BY 2.0")
+# a frame credited to climbing-history.org's climber (harvests before Dec 2, 2026): credited to its uploader instead
+with tempfile.TemporaryDirectory() as td:
+    mesh, other = pathlib.Path(td), "https://www.youtube.com/watch?v=zzz"
+    (mesh / provenance.FILE).write_text(json.dumps({"basis": "placed", "photos": [
+        {"file": f"yt_{TAG}_000.jpg", "source": "youtube", "url": VIDEO, "license": None, "credit": "Cy"},
+        {"file": "yt_other_000.jpg", "source": "youtube", "url": other, "license": None, "credit": "Di"}]}))
+    known = {VIDEO: {"license": None, "uploader": "Al", "climber": "Cy"}, other: {"license": None, "uploader": None, "climber": "Di"}}
+    by = {p["file"]: p for p in provenance.load(mesh, known.get)["photos"]}
+    assert (by[f"yt_{TAG}_000.jpg"]["credit"], by[f"yt_{TAG}_000.jpg"]["climber"]) == ("Al", "Cy"), by
+    assert (by["yt_other_000.jpg"]["credit"], by["yt_other_000.jpg"]["climber"]) == (None, "Di"), "an uploader not known isn't the climber"

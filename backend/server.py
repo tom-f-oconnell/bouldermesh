@@ -226,6 +226,20 @@ def db() -> sqlite3.Connection:
     return con
 
 
+def climbers_apart(con) -> None:
+    """Set apart the climbers climbing-history.org names, which its videos' records kept as their uploaders until
+    Dec 2, 2026: each such video's climber is kept as that, and its uploader is its channel's name if that's known,
+    else unknown."""
+    for (data,) in con.execute("SELECT data FROM climbs WHERE source=?", (ch_mod.SOURCE,)).fetchall():
+        for m in (json.loads(data or "{}").get("videos") or []):
+            who = m.get("climber") or m.get("credit")
+            if not who or not m.get("url"):
+                continue
+            con.execute("UPDATE videos SET climber=? WHERE url=? AND climber IS NULL", (who, m["url"]))
+            con.execute("""UPDATE videos SET uploader=(SELECT c.name FROM channels c WHERE c.channel_url=videos.channel_url)
+                           WHERE url=? AND uploader=?""", (m["url"], who))
+
+
 def init_db() -> None:
     for d in (PROJECTS, MESHES):
         d.mkdir(parents=True, exist_ok=True)
@@ -354,6 +368,10 @@ def init_db() -> None:
         if "boulder" not in cols:   # a mesh of a whole boulder (a boulder project's): the area path of its climbs
             con.execute("ALTER TABLE meshes ADD COLUMN boulder TEXT")
         con.execute("CREATE INDEX IF NOT EXISTS meshes_boulder ON meshes(boulder)")    # its climbs' count of them (MESH_COUNT)
+        cols = {r[1] for r in con.execute("PRAGMA table_info(videos)")}
+        if "climber" not in cols:   # who climbs in it, where its source says; before Dec 2, 2026 kept as its uploader
+            con.execute("ALTER TABLE videos ADD COLUMN climber TEXT")
+            climbers_apart(con)
         cols = {r[1] for r in con.execute("PRAGMA table_info(video_holds)")}
         if "told_h" not in cols:    # holds told of before marks were kept: quiet ones (told as made) never, others at the first
             con.execute("ALTER TABLE video_holds ADD COLUMN told_h REAL")
@@ -7529,8 +7547,9 @@ def save_video(v: dict) -> dict:
     """Keep a video's details (youtube.details()) in the videos table; what they say about the climber's size."""
     s = youtube_mod.stats(f"{v.get('title') or ''}\n{v.get('description') or ''}")
     q("""INSERT INTO videos(url,title,uploader,channel_id,channel_url,duration,upload_date,license,description,fetched,
-                            height_cm,wingspan_cm,ape_index_cm,first_person,quotes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                            height_cm,wingspan_cm,ape_index_cm,first_person,quotes,climber) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
          ON CONFLICT(url) DO UPDATE SET title=COALESCE(excluded.title,title), uploader=COALESCE(excluded.uploader,uploader),
+           climber=COALESCE(excluded.climber,climber),
            channel_id=COALESCE(excluded.channel_id,channel_id), channel_url=COALESCE(excluded.channel_url,channel_url),
            duration=COALESCE(excluded.duration,duration), upload_date=COALESCE(excluded.upload_date,upload_date),
            license=COALESCE(excluded.license,license), description=COALESCE(excluded.description,description),
@@ -7543,7 +7562,7 @@ def save_video(v: dict) -> dict:
       v["url"], v.get("title"), v.get("uploader"), v.get("channel_id"), v.get("channel_url"), v.get("duration"),
       v.get("upload_date"), v.get("license") if v.get("description") is not None else None, v.get("description"),
       time.time(), s["height_cm"], s["wingspan_cm"], s["ape_index_cm"], int(s["first_person"]),
-      json.dumps(s["quotes"]) if s["quotes"] else None, write=True)
+      json.dumps(s["quotes"]) if s["quotes"] else None, v.get("climber"), write=True)
     return s
 
 
@@ -13567,7 +13586,7 @@ def photo_groups(pid: str, climb: str | None = None) -> list[dict]:
     return [{"source": k, "photos": by[k]} for k in sorted(by, key=lambda k: order.index(k) if k in order else len(order))]
 
 
-VIDEO_COLS = "url, license, uploader, channel_id, channel_url, upload_date"
+VIDEO_COLS = "url, license, uploader, climber, channel_id, channel_url, upload_date"
 _grants: dict = {"by": None}    # holders.py's channels that gave permission, by key (yt:<channel id>), as grants() keeps them
 
 
@@ -13580,7 +13599,7 @@ def grants() -> dict[str, dict]:
 
 def _video_row(row) -> dict:
     """A videos table row as provenance.load wants it: its licence the channel's permission where that covers it."""
-    info = {k: row[k] for k in ("license", "uploader", "channel_id", "channel_url", "upload_date")}
+    info = {k: row[k] for k in ("license", "uploader", "climber", "channel_id", "channel_url", "upload_date")}
     g = grants().get(f"yt:{row['channel_id']}") if row["channel_id"] else None
     if g and holders_mod.grant_covers(g, row["upload_date"]):
         info.update(license=holders_mod.grant_licence({**g, "name": g["name"] or row["uploader"]}), granted=True)
@@ -13588,7 +13607,7 @@ def _video_row(row) -> dict:
 
 
 def video_info(url: str) -> dict | None:
-    """What the videos table knows of a video, for provenance.load: its licence, uploader and channel; None if nothing.
+    """What the videos table knows of a video, for provenance.load: its licence, uploader, climber and channel; None if nothing.
     Found by its id where its address isn't the one kept (a thumbnail's watch address, say)."""
     row = q(f"SELECT {VIDEO_COLS} FROM videos WHERE url=?", url, one=True)
     vid = None if row else youtube_mod.video_id(url)
@@ -18706,11 +18725,12 @@ class Handler(BaseHTTPRequestHandler):
                 for v in (found or {}).get("videos", []):     # a video's frames, drawn on, are copies of it
                     entry = video_entry(v["url"])
                     access = policy.source_access(setting, entry)
-                    v["uploader"] = v.get("uploader") or entry.get("uploader")     # older beta didn't record it
+                    # as the videos table has them now: older beta didn't record the uploader, or kept the climber as it
+                    v["uploader"], v["climber"] = entry.get("uploader") or (None if entry.get("climber") else v.get("uploader")), entry.get("climber")
                     if access != "show":
                         v.pop("image", None)
                     if access == "hide":
-                        v.update(url=None, title="a video that isn't clearly free to copy", uploader=None)
+                        v.update(url=None, title="a video that isn't clearly free to copy", uploader=None, climber=None)
                     v["name"] = beta_mod.video_name(v, setting_names)     # what the lists call it
                 me = self.who()     # sets not shared are their owner's alone to see, and the site's owner's
                 sets = beta_mod.visible(beta_mod.load_sets(MESHES / m[1]), (me or {}).get("id"), bool(me) and me["role"] == "owner")
@@ -21762,7 +21782,7 @@ def asks_listed() -> list[dict]:
             a["climber_url"] = a["climber_url"] or post.get("climber_url")
             c = a["climbs"].setdefault(r["id"], {"id": r["id"], "name": r["name"], "grade": (d.get("grades") or {}).get("font") or r["grade"],
                                                  "crag": raw.get("crag"), "url": r["url"], "eight_a": (d.get("cross_refs") or {}).get("8a"),
-                                                 "posts": [], "videos": len(tube), "theirs": sum(v.get("credit") == who for v in tube)})
+                                                 "posts": [], "videos": len(tube), "theirs": sum((v.get("climber") or v.get("credit")) == who for v in tube)})
             c["posts"].append(post["url"])
     kept = {r["climber"]: r for r in q("SELECT * FROM asks")}
     out = []

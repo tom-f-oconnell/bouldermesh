@@ -116,8 +116,8 @@ def load(mesh_dir: Path, videos: Callable[[str], dict | None] | None = None) -> 
     """The record kept with a mesh, or None.
 
     Args:
-        videos: what's known of a video by its URL, {"license", "uploader"} or None, for frames whose licence
-            or credit the harvest hadn't recorded: the server learns these after some harvests.
+        videos: what's known of a video by its URL, {"license", "uploader", "climber"} or None: for frames whose
+            or credit the harvest hadn't recorded, as the server learns these after some harvests; and their climber.
     """
     path = mesh_dir / FILE
     if not path.exists():
@@ -133,6 +133,10 @@ def load(mesh_dir: Path, videos: Callable[[str], dict | None] | None = None) -> 
                     info = {k: v for k, v in info.items() if k not in ("granted", "license")}
                 if (unrecorded(p.get("license")) or info.get("granted")) and info.get("license"):
                     p["license"] = info["license"]
+                if info.get("climber"):     # harvests before Dec 2, 2026 credited climbing-history.org's climber
+                    p["climber"] = info["climber"]
+                    if p.get("credit") == info["climber"]:
+                        p["credit"] = None
                 if not p.get("credit") and info.get("uploader"):
                     p["credit"] = info["uploader"]
             elif thumb := thumbnail_video(p):   # a web image search's copy of a video's thumbnail: its channel's

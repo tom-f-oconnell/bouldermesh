@@ -82,10 +82,11 @@ assert c.grade == "V17 9A" and c.grades == {"vscale": "V17", "font": "9A"}, (c.g
 assert c.area_path == ["Finland", "Uusimaa", "Loviisa", "Lappnor"] and c.area_urls == [f"{BASE}/crag/17691/lappnor"], c.area_path
 assert c.fa == "Nalle Hukkataival, 24th Oct 2016" and c.search_place == "Lappnor", (c.fa, c.search_place)
 # its ascents' videos first, in the page's order, then its own notes'; none twice; never the site's own links
-assert [(v.url[-11:], v.credit, v.start) for v in c.videos if "youtube" in v.url] == [
+assert [(v.url[-11:], v.climber, v.start) for v in c.videos if "youtube" in v.url] == [
     ("jX2exjenOqE", "Nalle Hukkataival", None), ("SlUw8X7xuq0", "Will Bosi", None), ("U2dMcEgWtpc", "Makoto Yamauchi", 2900.0),
     ("FIV4ZyKaHmA", "Makoto Yamauchi", 65.0), ("XXW0pTnkQjc", "Ryuichi Murai", None), ("NOTEnoteNOT", None, None)], c.videos
 assert [v.url for v in c.videos if "vimeo" in v.url] == ["https://vimeo.com/138381117"], "a film to pay for isn't a video to fetch"
+assert not any(v.credit for v in c.videos), "the climber isn't who uploaded it"
 assert c.videos[0].title == "Nalle Hukkataival, 2016-10-24" and all(v.page == c.url and v.source == "climbinghistory" for v in c.videos)
 # Instagram is listed, with whose ascent each post was given for, and isn't among its videos
 who = {"climber_url": f"{BASE}/climber/1/x"}     # the climber's own page there, for asking them for it
@@ -461,6 +462,26 @@ try:
 except ValueError as e:
     assert "id" in str(e), e
 print("channels left out OK")
+
+# its climbers aren't its videos' uploaders: a harvest keeps them apart, and those kept as uploaders before are set apart
+from climbs import harvest  # noqa: E402
+assert harvest._people(Media(url="u", kind="video", source=ch.SOURCE, credit="Ann")) == (None, "Ann"), "a climb read before Dec 2"
+assert harvest._people(Media(url="u", kind="video", source=ch.SOURCE, climber="Ann")) == (None, "Ann")
+assert harvest._people(Media(url="u", kind="video", source="youtube-search", credit="mellow")) == ("mellow", None)
+old_ch = Climb(source=ch.SOURCE, source_id="ch-apart", url="https://x/ch-apart", name="Apart",
+               videos=[Media(url="https://www.youtube.com/watch?v=apart000001", kind="video", credit="Ann"),
+                       Media(url="https://www.youtube.com/watch?v=apart000002", kind="video", credit="Bo")])
+server.upsert_climb(old_ch)
+server.q("INSERT INTO channels(channel_url,name) VALUES(?,?)", "https://www.youtube.com/channel/UCapart", "Apart Films", write=True)
+for url, who, chan in (("https://www.youtube.com/watch?v=apart000001", "Ann", "https://www.youtube.com/channel/UCapart"),
+                       ("https://www.youtube.com/watch?v=apart000002", "Bo", None)):
+    server.save_video({"url": url, "uploader": who, "channel_url": chan})
+with server.db() as con:
+    server.climbers_apart(con)
+kept = {r["url"][-2:]: (r["uploader"], r["climber"]) for r in server.q("SELECT url, uploader, climber FROM videos WHERE url LIKE '%apart%'")}
+assert kept == {"01": ("Apart Films", "Ann"), "02": (None, "Bo")}, kept
+assert server.video_info("https://www.youtube.com/watch?v=apart000001")["climber"] == "Ann"
+print("climbers apart from uploaders OK")
 
 ch.http.get_text, ch.http.get_json = real_get_text, real_get_json
 print("ALL CLIMBING-HISTORY TESTS PASSED")

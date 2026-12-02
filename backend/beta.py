@@ -1200,7 +1200,7 @@ def frames_seen(mesh_dir: Path, tag: str) -> dict | None:
 
 # ------------------------------------------------------------------ a mesh
 def videos(mesh_dir: Path) -> dict[str, dict]:
-    """A mesh's videos with frames placed in it: {url: {tag, title, uploader, frames: {name: camera}, times: {name:
+    """A mesh's videos with frames placed in it: {url: {tag, title, uploader, climber, frames: {name: camera}, times: {name:
     seconds into the video, or None}}}."""
     import provenance
     record = provenance.load(mesh_dir)
@@ -1212,7 +1212,7 @@ def videos(mesh_dir: Path) -> dict[str, dict]:
     for p in record["photos"]:
         if p.get("source") == "youtube" and p.get("url") and p["file"] in placed:
             v = out.setdefault(p["url"], {"tag": hashlib.sha1(p["url"].encode()).hexdigest()[:8], "title": p.get("title"),
-                                           "uploader": p.get("credit"), "frames": {}, "times": {}})
+                                           "uploader": p.get("credit"), "climber": p.get("climber"), "frames": {}, "times": {}})
             v["frames"][p["file"]] = placed[p["file"]]
             v["times"][p["file"]] = p.get("t")      # seconds into the video, where its harvest kept them
     return out
@@ -1338,7 +1338,7 @@ def find(mesh_dir: Path, photos: Path, log: Log, report: Callable[[str, dict], N
         if (not fetchable or url in again) and youtube.cached(url) is None:    # one looked at again comes from the backup, never YouTube
             missing.append(url)
             continue
-        entry = {"url": url, "tag": v["tag"], "title": v["title"], "uploader": v["uploader"], "placed": len(v["frames"])}
+        entry = {"url": url, "tag": v["tag"], "title": v["title"], "uploader": v["uploader"], "climber": v.get("climber"), "placed": len(v["frames"])}
 
         def progress(s, frame=None):
             done = len(record["videos"]) - len(again)
@@ -1667,9 +1667,9 @@ def new_set(mesh_dir: Path, name=None, climb=None, author=None, source: dict | N
 
 def video_name(video: dict, names: str = "uploader") -> str | None:
     """What a video's beta is called, by the admin page's beta.names: with names "uploader", an editor's name for it
-    (its label, the climber's) or else its uploader's; with "title", its title. Each falls back to the other; None if
-    it has none of them."""
-    order = ("title", "label", "uploader") if names == "title" else ("label", "uploader", "title")
+    (its label), else its climber's where its source said (climbing-history.org), else its uploader's (its YouTube
+    channel's); with "title", its title. Each falls back to the others; None if it has none of them."""
+    order = ("title", "label", "climber", "uploader") if names == "title" else ("label", "climber", "uploader", "title")
     return next((video[k] for k in order if video.get(k)), None)
 
 

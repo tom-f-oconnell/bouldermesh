@@ -162,6 +162,7 @@ with tempfile.TemporaryDirectory() as td:
     v = {"title": "Flash", "uploader": "Climber", "label": "Alex"}
     assert beta.video_name(v) == "Alex" and beta.video_name(v, "title") == "Flash" and beta.video_name({"title": "Flash"}) == "Flash"
     assert beta.video_name({"uploader": "Climber"}, "title") == "Climber" and beta.video_name({}) is None
+    assert beta.video_name({"title": "Flash", "uploader": "mellow", "climber": "Ann"}) == "Ann" and beta.video_name({"title": "Flash", "climber": "Ann"}, "title") == "Flash"
     for bad in ({"set": "nope"}, {"video": "nope"}):
         try:
             beta.new_set(d, source=bad)

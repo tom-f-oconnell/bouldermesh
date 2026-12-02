@@ -956,7 +956,8 @@ def harvest(c: Climb, project_dir: Path, log: Log, sources: set[str] | None = No
                              # for a frame of a video of several shots: which video and shot, as the filter needs it to match
                              **({"shot": info["unsure"][f.name]} if (info.get("unsure") or {}).get(f.name) else {}),
                              "found_by": "search" if v.source == "youtube-search" else "page",
-                             "title": info.get("title") or v.title, "credit": info.get("uploader") or v.credit,
+                             "title": info.get("title") or v.title, "credit": info.get("uploader") or _people(v)[0],
+                             **({"climber": _people(v)[1]} if _people(v)[1] else {}),
                              "license": info.get("license") or "frame from linked beta video; licence not recorded"})
     if pool_from:
         manifest += pool(project_dir, pool_from, log)
@@ -1018,12 +1019,20 @@ def harvest(c: Climb, project_dir: Path, log: Log, sources: set[str] | None = No
     return {"images": len([p for p in photos_dir.iterdir() if p.suffix.lower() in (".jpg", ".png")]),
             "video_frames": sum(f.exists() for f in frames), "queries": queries, "diversity": report,
             "videos": [{"url": v.url, "found_by": "search" if v.source == "youtube-search" else "page", "title": v.title,
-                        "uploader": v.credit, "frames": 0,
+                        "uploader": _people(v)[0], "climber": _people(v)[1], "frames": 0,
                         **{k: x for k, x in infos.get(v.url, {}).items() if k not in ("times", "unsure")}} for v in videos],
             "relevance": {k: filtered[k] for k in ("methods", "counts")} if filtered else None, "asked": asked,
             **({"reused": reused} if reused else {}),
             "youtube_checked": yt["checked"], **({} if yt["checked"] else {"unsearched": yt.get("words")}),
             **({"youtube_method": youtube.SEARCH_METHOD} if yt["checked"] and yt.get("words") else {})}
+
+
+def _people(v: Media) -> tuple[str | None, str | None]:
+    """A video's (uploader, climber), as its source gave them: climbing-history.org names the climber, which climbs
+    read from it before Dec 2, 2026 kept as their videos' credit."""
+    if v.source == "climbinghistory":
+        return None, v.climber or v.credit
+    return v.credit, v.climber
 
 
 def _normalise_images(photos_dir: Path, log: Log) -> None:

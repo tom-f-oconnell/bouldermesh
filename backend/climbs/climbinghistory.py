@@ -198,10 +198,10 @@ def parse_climb(html: str, url: str) -> Climb:
                 continue
             seen.add(yt[1])
             videos.append(Media(url=f"https://www.youtube.com/watch?v={yt[1]}", kind="video", page=url, source=SOURCE,
-                                credit=asc.get("climber") if asc else None, title=who, start=start))
+                                climber=asc.get("climber") if asc else None, title=who, start=start))
         elif vm and vm[0] not in seen:
             seen.add(vm[0])
-            videos.append(Media(url=vm[0], kind="video", page=url, source=SOURCE, credit=asc.get("climber") if asc else None,
+            videos.append(Media(url=vm[0], kind="video", page=url, source=SOURCE, climber=asc.get("climber") if asc else None,
                                 title=who))
         elif ig and ig[1] not in seen:
             seen.add(ig[1])

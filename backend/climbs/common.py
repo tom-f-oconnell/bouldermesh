@@ -82,6 +82,7 @@ class Media:
     height: int | None = None
     source: str | None = None     # adapter name
     start: float | None = None    # for a video: the moment its link points to, in seconds (a send within a long film)
+    climber: str | None = None    # for a video: who climbs in it, where its page says (climbing-history.org's ascents)
 
     def to_dict(self):
         return dataclasses.asdict(self)

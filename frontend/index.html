@@ -7045,7 +7045,7 @@ function renderBetaVids(){
   // where that says something more (its title's in the row's tooltip)
   const vidWho = v => { const w = vset[v.tag]?.label || v.label || ''; return w === v.name ? '' : w; };
   function vidRow(v){ return [v].map(v =>
-    `<div class="bv${!ch && b.focus === v.tag ? ' on' : ''}${v.hidden ? ' vhidden' : ''}" data-tag="${v.tag}" title="${esc(v.title || v.url)}${v.hidden ? ' (hidden from visitors)' : ''}">
+    `<div class="bv${!ch && b.focus === v.tag ? ' on' : ''}${v.hidden ? ' vhidden' : ''}" data-tag="${v.tag}" title="${esc(v.title || v.url)}${v.uploader && v.uploader !== v.name ? `, by ${esc(v.uploader)}` : ''}${v.hidden ? ' (hidden from visitors)' : ''}">
       ${v.holds?.length ? `<input type="checkbox" ${(ch ? ch.sets.has('video:' + v.tag) : b.shown.has(v.tag)) ? 'checked' : ''} aria-label="${ch ? 'Capture its holds' : 'Show its holds'}">` : ''}
       <span class="who">${esc(vidWho(v))}</span><span class="t">${esc(v.name || v.title || v.url)}</span><small${offLine(v).length ? ` title="and ${offLine(v).length} set aside"` : ''}>${v.holds?.length ? n(onLine(v).length) : ''}${v.status && v.status !== 'done' ? `${v.holds?.length ? ' · ' : ''}${esc(v.status)}` : ''}</small>${v.holds?.length ? goNote(v) : ''}
       ${editor && !ch ? `<button class="sm sec dbg" title="Play the video with the climber the pose model found and the holds it called drawn over it, the view following along">Debug</button>
@@ -7141,7 +7141,7 @@ async function editVideo(mid, tag, change){
   } catch (e) { toast(e.message, 6000); }
 }
 function renameVideo(mid, v){
-  const name = prompt('Its name in the lists of beta (the climber\'s, say); empty for the one found:', v.label || v.uploader || '');
+  const name = prompt('Its name in the lists of beta (the climber\'s, say); empty for the one found:', v.label || v.climber || v.uploader || '');
   if (name !== null) editVideo(mid, v.tag, { name });
 }
 const HOLDS_TITLE = "Change its holds' roles, leave holds out, or keep ones set aside";
@@ -8212,8 +8212,8 @@ function labelOf(b, s){
   if (own.includes(s)) return own.length > 1 ? `yours (${own.indexOf(s) + 1})` : 'yours';
   return s.anon_n ? `anonymous-${s.anon_n}` : s.author || 'the site';
 }
-// each video's holds, as a set of their own (as if each were someone's): by its uploader, else video-N
-const videoSets = b => (b?.found?.videos || []).filter(v => v.holds?.length).map((v, i) => ({ id: 'video:' + v.tag, tag: v.tag, video: v, label: v.label || v.uploader || `video-${i + 1}` }));
+// each video's holds, as a set of their own (as if each were someone's): by its climber or uploader, else video-N
+const videoSets = b => (b?.found?.videos || []).filter(v => v.holds?.length).map((v, i) => ({ id: 'video:' + v.tag, tag: v.tag, video: v, label: v.label || v.climber || v.uploader || `video-${i + 1}` }));
 // A video's holds that are its climb's, and those that aren't (the server marks them off, and gives the rest their
 // roles: backend/betagoes.py by its goes at the climb, backend/betalines.py by its line): shown, and hidden unless asked for
 const onLine = v => (v.holds || []).filter(h => !h.off), offLine = v => (v.holds || []).filter(h => h.off);
