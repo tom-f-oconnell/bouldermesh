@@ -326,6 +326,9 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   .leaflet-popup-content a{color:var(--acc)}
   .leaflet-popup-content{max-height:260px;overflow:auto}
   .leaflet-popup-content hr{border:0;border-top:1px solid var(--line)}
+  #betatip{position:absolute;left:12px;top:12px;z-index:5;max-width:min(380px,calc(100% - 24px));background:var(--panel);border:1px solid var(--line);
+    border-radius:8px;padding:10px 12px;font-size:13px;box-shadow:0 4px 14px rgba(0,0,0,.35)} #betatip[hidden]{display:none} #betatip .row{gap:8px;justify-content:flex-end;margin-top:8px}
+  dialog.danger-ask .visrows{max-height:40vh;overflow:auto;font-size:13px;margin:0 0 10px} dialog.danger-ask .visrows div{padding:2px 0}
   .toast{position:fixed;bottom:16px;right:16px;background:var(--panel);border:1px solid var(--line);padding:10px 14px;border-radius:8px;max-width:420px;display:none;z-index:2000}
   a{color:var(--acc)}
   details summary{cursor:pointer;color:var(--mute);font-size:12px}
@@ -385,6 +388,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #vbetavids .bv[data-tag] .who{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   #vbetavids .bv :is(.dbg,.vrename,.vhide,.vholds,.vcopy),#vbetavids .bvdo button,#vbetavids .bstatus .find{flex:none;padding:0 5px;font-size:11px;line-height:1.5}
   #vbetavids .bvdo{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;padding:2px 4px 4px 22px} #vbetavids .bvdo label{display:inline-flex;align-items:center;gap:4px}
+  #vbetavids .bvdo select{font-size:11px;padding:0 2px;height:auto;width:auto}
   #vbetavids .ofset .bvdo{padding-left:4px} #vbetavids .bstatus{border-top:1px solid var(--line);margin-top:6px;padding:5px 4px 2px} #vbetavids .bvhead.barehead{margin:6px 4px 2px;width:calc(100% - 4px)}
   #vbetavids :is(.vholds,.setholds)[aria-pressed=true]{background:var(--acc);color:var(--bg)}
   #vbetavids:has(.vholdlist){max-height:60%} #vbetavids .vholdlist{max-height:none;margin:2px 0 6px 22px}
@@ -980,6 +984,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
         <button class="sm sec" id="vothers" hidden></button>
       </div>
       <div id="vbetavids" hidden></div>
+      <div id="betatip" hidden></div>
       <div id="vlinedraw" hidden></div>
       <div id="vbetadbg" hidden></div>
       <div id="vbl">
@@ -7039,7 +7044,8 @@ async function loadBeta(){
     betaState.loaded = r.sets || [];
     betaState.sets = withDrafts(betaState, betaState.loaded);
     if (!(betaState.marking && betaState.sid === null))     // marking into a set still to be made
-      chooseSet(betaState.sets.some(s => s.id === betaState.sid) ? betaState.sid : betaChosen[betaState.mid], false);
+      if (betaState.sid !== null || betaChosen[betaState.mid] !== null)      // null: unpicked, by clicking the chosen set again
+        chooseSet(betaState.sets.some(s => s.id === betaState.sid) ? betaState.sid : betaChosen[betaState.mid], false);
     if (!r.offline && betaState.sets.some(s => s.draft) || betaState.gone?.length && !r.offline) sendDrafts(betaState);
   }
   if (fresh) betaState.shown = new Set((r.found?.videos || []).filter(v => v.holds?.length).map(v => v.tag));
@@ -7084,9 +7090,9 @@ function renderBetaVids(){
     + (ch ? `Hold closeups: tick the sets, then tap any hold to leave it out` : `Beta${betaVidsOpen ? ': pick a set to see it' : ''}`)
     + `<span class="fold" aria-hidden="true">${betaVidsOpen ? '▾' : '▴'}</span></button>`;
   const n = k => `${k} hold${k === 1 ? '' : 's'}`, away = vids.reduce((k, v) => k + offLine(v).length, 0);
-  const setRow = x => `<div class="bv set${!ch && x.id === b.sid ? ' on' : ''}" data-set="${esc(x.id)}">
+  const setRow = x => `<div class="bv set${!ch && x.id === b.sid ? ' on' : ''}" data-set="${esc(x.id)}"${!ch && x.id === b.sid ? ' title="Click again to unpick it"' : ''}>
       ${ch ? `<input type="checkbox" ${ch.sets.has(x.id) ? 'checked' : ''} aria-label="Capture its holds">` : ''}
-      <span class="who">${esc(labelOf(b, x))}</span><span class="t">${esc(x.name)}</span><small>${n(x.holds.length)}${x.shared === false ? ' · not shared' : ''}${x.draft ? ' · not sent' : ''}</small></div>${!ch && x.id === b.sid && mayBeta() ? setActions(b, x) : ''}`;
+      <span class="who">${esc(labelOf(b, x))}</span><span class="t">${esc(x.name)}</span><small>${n(x.holds.length)}${x.shared === false ? ' · not shared' : x.anon && mineSet(x) ? ' · anonymous' : ''}${x.draft ? ' · not sent' : ''}</small></div>${!ch && x.id === b.sid && mayBeta() ? setActions(b, x) : ''}`;
   // on a boulder's or a group's mesh, under each of its climbs with beta: its hand-made sets, a line, then its videos'
   const groups = betaByClimb(b, sets, vids);
   const groupId = gi => groups[gi][3];
@@ -7099,8 +7105,7 @@ function renderBetaVids(){
           <input type="checkbox" class="hiderest" ${hidesRest(gi) ? 'checked' : ''} aria-label="Hide the other climbs' videos' holds"><small>Hide rest</small>${lineButtons(groupId(gi))}</div>` : '')
       + gs.map(setRow).join('')
       + (gs.length && gv.length ? '<hr class="bsep">' : '') + gv.map(vidRow).join('')).join('')
-    + (ch ? '' : (mayBeta() ? `<div class="bvdo"><button class="sm sec setnew" title="A set with no holds yet${account ? ', of your own' : ''}">New set</button></div>` : '')
-      + (bare.length ? `<button class="bvhead meta barehead" aria-expanded="${!!b.bareOpen}">${plural(bare.length, 'video')} with no holds found<span class="fold" aria-hidden="true">${b.bareOpen ? '▾' : '▴'}</span></button>${b.bareOpen ? bare.map(vidRow).join('') : ''}` : '')
+    + (ch ? '' : (bare.length ? `<button class="bvhead meta barehead" aria-expanded="${!!b.bareOpen}">${plural(bare.length, 'video')} with no holds found<span class="fold" aria-hidden="true">${b.bareOpen ? '▾' : '▴'}</span></button>${b.bareOpen ? bare.map(vidRow).join('') : ''}` : '')
       + betaStatus(b));
   function vidRow(v){ return [v].map(v =>
     `<div class="bv${!ch && b.focus === v.tag ? ' on' : ''}${v.hidden ? ' vhidden' : ''}" data-tag="${v.tag}" title="${esc(v.title || v.url)}${v.hidden ? ' (hidden from visitors)' : ''}">
@@ -7153,7 +7158,6 @@ function renderBetaVids(){
       drawBeta();
     };
   }
-  el.querySelector('.setnew')?.addEventListener('click', () => setDo('new'));
   el.querySelector('.barehead')?.addEventListener('click', () => { b.bareOpen = !b.bareOpen; renderBetaVids(); });
   el.querySelector('.bstatus .find')?.addEventListener('click', () => findBeta(b.mid));
   wireSetActions(el, b);
@@ -7161,6 +7165,7 @@ function renderBetaVids(){
     const id = row.dataset.set;
     row.onclick = ev => {
       if (ch) { if (ev.target.tagName !== 'INPUT') return; ev.target.checked ? ch.sets.add(id) : ch.sets.delete(id); }
+      else if (b.sid === id) { if (ev.target.closest('button, select, input')) return; b.sid = null; b.marked = []; b.sel = null; b.editSet = null; setMarking(false); rememberSet(b); }
       else chooseSet(id);
       drawBeta(); renderBetaVids();
     };
@@ -7175,7 +7180,7 @@ function renderBetaVids(){
     });
     const v = [...vids, ...bare].find(x => x.tag === tag);
     row.querySelector('.vrename')?.addEventListener('click', () => renameVideo(b.mid, v));
-    row.querySelector('.vcopy')?.addEventListener('click', () => setDo('new', { video: tag }));
+    row.querySelector('.vcopy')?.addEventListener('click', () => setDo('new', { video: tag }, v.climbs?.length === 1 ? v.climbs[0] : undefined));
     row.querySelector('.vhide')?.addEventListener('click', () => editVideo(b.mid, tag, { hidden: !v.hidden }));
     row.querySelector('.vholds')?.addEventListener('click', () => editHolds(b, tag));
     if (row.nextElementSibling?.classList.contains('vholdlist')) wireHoldList(row.nextElementSibling, b, tag);
@@ -7573,7 +7578,8 @@ function betaN(m){
 // whether a mesh with no beta has something of it for an editor to see: finding it, or what finding it looked at
 const canOpenEmpty = m => editor && !!m && (!!m.beta || m.source?.startsWith('project:') && !!m.cameras_kept && videoCount(m) > 0);
 // the view's Beta button, with how many sets of beta the mesh has (none: it does nothing), and beside it '+' for whoever
-// may add beta (an editor, or an account: from an invite), which marks holds on the rock, in a set of their own
+// may add beta (an editor, or an account: from an invite), which marks holds on the rock: in the set chosen, if theirs to
+// change, else in their own for the climb (one each), made once the first hold is marked
 function showBetaButtons(){
   const b = $('#vbeta'), add = $('#vbadd'), m = shownMesh && meshesById[shownMesh];
   const open = !!betaState && betaState.mid === shownMesh, n = betaN(m);
@@ -7587,7 +7593,7 @@ function showBetaButtons(){
   b.setAttribute('aria-pressed', String(open));
   add.setAttribute('aria-pressed', String(open && !!betaState.marking));
   showLegend();
-  add.title = open && betaState.marking ? 'Stop marking holds' : 'Add beta: click the rock to mark a start hold, then click a hold again for hand, finish, foot, then none. Press again to stop.';
+  add.title = open && betaState.marking ? 'Stop marking holds' : 'Add beta (to your set for the climb, or a new one): click the rock to mark a start hold, then click a hold again for hand, finish, foot, then none. Press again to stop.';
 }
 // What the holds' colours mean, while holds are added (+) or a video's are edited (Holds): put away until the next time,
 // or for good (the tips' holdcolors: "Show the tips again" brings it back)
@@ -7609,12 +7615,42 @@ $('#vbadd').onclick = async () => {
     if (betaState?.mid !== shownMesh) return;
   }
   const b = betaState;
-  if (!maySet(chosenSet(b))) {      // another's set: marking goes in one of this browser's own, or a new one
-    const own = b.sets.find(s => maySet(s));
-    if (own) chooseSet(own.id); else { b.sid = null; b.marked = []; b.sel = null; }
+  const cur = chosenSet(b);
+  if (!cur || !mineSet(cur)) {      // none chosen, or another's: its own set for the climb, or a new one (an editor: or the one chosen)
+    const climb = await pickClimb(b, cur && maySet(cur) ? cur : null);
+    if (climb === undefined || betaState !== b) return;
+    const own = climb === CHOSEN ? cur : b.sets.find(s => mineSet(s) && setClimb(b, s) === climb);
+    if (own) chooseSet(own.id);
+    else { b.sid = null; b.marked = []; b.sel = null; b.newClimb = climb; }
   }
   setMarking(true); drawBeta();
 };
+// the climb a set is for: its own, or the mesh's only one
+const setClimb = (b, s) => s.climb || (Object.keys(b.climbs || {}).length === 1 ? Object.keys(b.climbs)[0] : null);
+// whether a set is this browser's own: its account's (one each a climb), or the site's to an editor with no account
+const mineSet = s => isDraftOnly(s) || (account ? s.owner === account.id : editor && s.owner == null);
+// which climb '+' marks beta for: the mesh's only one (or none) without asking; of several, as picked (null: none of
+// them; undefined: not picked). An editor with another's set chosen may pick that instead (CHOSEN).
+const CHOSEN = {};
+function pickClimb(b, theirs){
+  const names = b.climbs || {}, ids = Object.keys(names);
+  if (ids.length < 2 && !theirs) return Promise.resolve(ids[0] || null);
+  return new Promise(done => {
+    const dlg = document.createElement('dialog'); dlg.className = 'danger-ask';
+    const has = id => b.sets.some(s => mineSet(s) && setClimb(b, s) === id);
+    const own = ids.length < 2 ? [ids[0] || ''] : [...ids, ''];
+    dlg.innerHTML = `<p style="margin-top:0">${ids.length < 2 ? 'Add holds to' : 'Which climb is your beta for?'}</p>
+      <div style="display:flex;flex-direction:column;gap:6px">${own.map(id => `<button class="sm sec" data-c="${esc(id)}" style="text-align:left">${ids.length < 2 ? 'Your own set' : id ? esc(names[id]) : 'Another climb, or none of these'}${has(id || null) ? ' <small class="meta">(yours: add to it)</small>' : ''}</button>`).join('')}
+        ${theirs ? `<button class="sm sec theirs" style="text-align:left">${esc(labelOf(b, theirs))}'s, chosen: ${esc(theirs.name)}</button>` : ''}</div>
+      <div class="row" style="margin-top:10px"><span class="grow"></span><button class="sm sec no">Cancel</button></div>`;
+    let got;
+    dlg.querySelectorAll('[data-c]').forEach(x => x.onclick = () => { got = x.dataset.c || null; dlg.close(); });
+    dlg.querySelector('.theirs')?.addEventListener('click', () => { got = CHOSEN; dlg.close(); });
+    dlg.querySelector('.no').onclick = () => dlg.close();
+    dlg.onclose = () => { dlg.remove(); done(got); };
+    document.body.append(dlg); dlg.showModal();
+  });
+}
 // pressed while the mesh still loads, its beta is fetched at once and drawn as the mesh appears (loadMeshUrl())
 $('#vbeta').onclick = () => betaState?.mid === shownMesh ? stopBeta() : shownMesh && (betaN(meshesById[shownMesh]) || canOpenEmpty(meshesById[shownMesh])) && startBeta(shownMesh);
 // whether the mesh in view is the one beta is for: not the one before it, still shown while beta's loads
@@ -8082,12 +8118,15 @@ const holdSizes = h => {
   return [...HOLD_R, ...(odd ? [[`${+(r * 100).toFixed(1)} cm`, r]] : [])].map(([name, v]) => `<option value="${v}" ${v === r ? 'selected' : ''}>${name}</option>`).join('');
 };
 function setActions(b, s){
-  const dup = `<button class="sm sec setdup" title="A copy of this set${account ? ', of your own' : ''}, to change">Duplicate</button>`;
+  const dup = mineSet(s) ? '' : `<button class="sm sec setdup" title="A copy of this set${account ? ', of your own' : ''}, to change (one set each a climb)">Duplicate</button>`;
   if (!maySet(s)) return `<div class="bvdo">${dup}<small>${s.author ? esc(s.author) + '\'s' : 'The site\'s'}: duplicate it for a copy of your own to change</small></div>`;
   const open = b.editSet === s.id;
+  const shows = account && mineSet(s) ? `<select class="setvis" title="Who sees it. New sets show as your account says (your name, at the top)">${BETA_VIS.map(([v, say]) =>
+      `<option value="${v}" ${setVis(s) === v ? 'selected' : ''}>${say}</option>`).join('')}</select>`
+    : `<label title="Unticked, only ${account ? 'you and the site\'s owner see' : 'the site\'s owner sees'} it: its holds are still used, unnamed, to guide captures"><input type="checkbox" class="setshared" ${s.shared === false ? '' : 'checked'}> Shared with everyone</label>`;
   return `<div class="bvdo"><button class="sm sec setholds" aria-pressed="${open}" title="Its holds: what each is for, its size, and taking it out">${open ? 'Done' : 'Holds'}</button>
       <button class="sm sec setname">Rename</button>${dup}<button class="sm sec setdel">Delete</button>
-      <label title="Unticked, only ${account ? 'you and the site\'s owner see' : 'the site\'s owner sees'} it: its holds are still used, unnamed, to guide captures"><input type="checkbox" class="setshared" ${s.shared === false ? '' : 'checked'}> Shared with everyone</label></div>`
+      ${shows}</div>`
     + (open ? `<div class="bholds vholdlist ofset">${b.marked.map((h, i) => `<div class="row bhold${i === b.sel ? ' on' : ''}" data-i="${i}">
       <span class="swatch" style="background:${ROLES[h.role].color}"></span><span class="grow">${i + 1}</span>
       <select class="role" title="What it's for">${ROLE_CYCLE.map(r => `<option value="${r}" ${r === h.role ? 'selected' : ''}>${ROLES[r].name}</option>`).join('')}</select>
@@ -8102,6 +8141,7 @@ function wireSetActions(el, b){
   on('.setname', () => setDo('rename'));
   on('.setdel', () => setDo('delete'));
   on('.setshared', ev => setDo('share', ev.target.checked), 'change');
+  on('.setvis', ev => setDo('vis', ev.target.value), 'change');
   on('.setholds', () => { b.editSet = b.editSet === b.sid ? null : b.sid; b.sel = null; drawBeta(); showBetaButtons(); });
   on('.clearmine', () => { if (ask('Remove the holds of this set?', true)) { b.marked.length = 0; b.sel = null; saveMarked(); } });
   el.querySelectorAll('.ofset .bhold').forEach(row => {
@@ -8148,8 +8188,8 @@ function betaCount(b){
 // ---- beta changed in the apps with no signal: each set as it was last, handed to the app (window.BoulderMeshApp on
 // Android, the bmBeta message on iOS, which gives them back as BM_BETA_DRAFTS), which keeps them per mesh, captures
 // their holds and sends them once there's signal (app/shared's BetaDrafts); this page sends them too, opened with signal
-const localSet = (name = 'Marked on the phone', holds = []) => ({ id: 'local-' + Math.random().toString(16).slice(2, 10), name, holds, shared: true, draft: true,
-  owner: account?.id, author: account?.name, created: Date.now() / 1000 });
+const localSet = (name = 'Marked on the phone', holds = [], climb = null) => ({ id: 'local-' + Math.random().toString(16).slice(2, 10), name, holds, climb, draft: true,
+  ...visFields(betaVis()), owner: account?.id, author: account?.name, created: Date.now() / 1000 });
 function keepDrafts(b){
   appBeta?.keep(b.mid, [...b.sets.filter(s => s.draft).map(s => ({ id: s.id, name: s.name, holds: s.holds, shared: s.shared !== false, local: isDraftOnly(s) })),
                         ...(b.gone || [])]);
@@ -8201,11 +8241,13 @@ async function sendDrafts(b){
 const betaKept = new Set();
 async function realSet(b, s){
   if (!s) {
-    try { s = await api(`/api/meshes/${b.mid}/beta/sets`, { method: 'POST', json: {} }); }
-    catch (e) { if (!noSignal(e)) throw e; s = localSet(); }
-    s.holds = b.marked; b.sets.push(s); sharedNotice();
+    const climb = b.newClimb ?? null;
+    try { s = await api(`/api/meshes/${b.mid}/beta/sets`, { method: 'POST', json: climb ? { climb } : {} }); }
+    catch (e) { if (!noSignal(e)) throw e; s = localSet(undefined, [], climb); }
+    b.newClimb = undefined;
+    s.holds = b.marked; b.sets.push(s); betaTip();
   } else if (isDraftOnly(s)) {      // made with no signal: the server's own now, if there's signal
-    try { Object.assign(s, { id: (await api(`/api/meshes/${b.mid}/beta/sets`, { method: 'POST', json: { name: s.name, shared: s.shared !== false } })).id }); }
+    try { Object.assign(s, { id: (await api(`/api/meshes/${b.mid}/beta/sets`, { method: 'POST', json: { name: s.name, shared: s.shared !== false, anon: !!s.anon, ...(s.climb ? { climb: s.climb } : {}) } })).id }); }
     catch (e) { if (!noSignal(e)) throw e; return s; }
     keepDrafts(b);
   } else if (s.id === 'marked' && !betaKept.has(b.mid)) {
@@ -8233,34 +8275,48 @@ function saveMarked(){
     if (betaState === b) { betaCount(b); drawBeta(); showBetaButtons(); }
   });
 }
-// whether an account's beta shows to others as anonymous: its setting (asked when it first adds beta), or as chosen in
-// this browser with no signal, to send once there is; anonymous until it's said
-function betaAnon(){
-  if (account?.beta_anon != null) return account.beta_anon;
-  try { const kept = localStorage.getItem('bm_beta_anon'); if (kept) return kept === '1'; } catch {}
-  return true;
+// How a set of beta shows (the server's accounts.BETA_VIS): each set as it says, a new one as its account's beta_vis
+// says (under its name until it's changed), the account told so by betaTip() the first time it adds beta
+const BETA_VIS = [['named', 'Under my name'], ['anon', 'Anonymously'], ['private', 'Only to me']];
+const visSay = v => (BETA_VIS.find(x => x[0] === v) || BETA_VIS[0])[1].toLowerCase();
+const betaVis = () => account?.beta_vis || 'named';
+const setVis = s => s.shared === false ? 'private' : s.anon ? 'anon' : 'named';
+const visFields = v => ({ shared: v !== 'private', anon: v === 'anon' });
+async function saveBetaVis(v){
+  account = (await api('/api/account/settings', { method: 'POST', json: { beta_vis: v } })).user;
 }
-async function setBetaAnon(on){
-  try { localStorage.setItem('bm_beta_anon', on ? '1' : '0'); } catch {}
-  if (account) account.beta_anon = on;
-  try { account = (await api('/api/account/settings', { method: 'POST', json: { beta_anon: on } })).user; try { localStorage.removeItem('bm_beta_anon'); } catch {} }
-  catch (e) { if (!noSignal(e) && !(e instanceof TypeError)) toast('Couldn\'t save that: ' + e.message, 6000); }
-  if (betaState) loadBeta().catch(() => {});
+// once, when an account first adds beta: how it shows, and a way to the setting for it (its account's dialog, over the page)
+function betaTip(){
+  const el = $('#betatip');
+  if (!account || account.beta_told || !el.hidden) return;
+  el.innerHTML = `Your beta shows to everyone under your name, <b>${esc(account.name)}</b>. You can make it show anonymously, or to you alone, in your account's settings.
+    <div class="row"><button class="sm sec change">Change it</button><button class="sm ok">OK</button></div>`;
+  const told = async () => { el.hidden = true; try { await saveBetaVis(betaVis()); } catch {} };
+  el.querySelector('.ok').onclick = told;
+  el.querySelector('.change').onclick = async () => { await told(); openAccount(); $('#acctdlg .betavis')?.focus(); };
+  el.hidden = false;
 }
-// once, to an account, when it first adds beta: whether others see it under its name or anonymously (anonymous unless
-// it says), and that a set is shared unless it says not
-function sharedNotice(){
-  if (!account || account.beta_anon != null) return;
-  try { if (localStorage.getItem('bm_beta_anon')) return; } catch {}
+// an account's setting changed: then, if any of its sets show otherwise, which, and whether to change them all to it
+async function changeBetaVis(v, select){
+  try { await saveBetaVis(v); }
+  catch (e) { if (select) select.value = betaVis(); return toast('Couldn\'t save that: ' + e.message, 6000); }
+  let others;
+  try { others = (await api('/api/account/beta')).sets.filter(s => s.vis !== v); } catch { return; }
+  if (!others.length) return;
   const dlg = document.createElement('dialog'); dlg.className = 'danger-ask';
-  dlg.innerHTML = `<p style="margin-top:0">Show the beta you add to others under your name (${esc(account.name)}), or anonymously (as anonymous-1, anonymous-2…)?
-    You can change this later in your account (your name, at the top).</p>
-    <p>Each set is also shared with everyone unless you untick 'Shared with everyone' under it in the list of beta over the view: its holds still guide captures, unnamed.</p>
-    <div class="row" style="gap:8px"><span class="grow"></span><button class="sm sec named">Under my name</button><button class="sm anon">Anonymously</button></div>`;
-  let chose = true;
-  dlg.querySelector('.named').onclick = () => { chose = false; dlg.close(); };
-  dlg.querySelector('.anon').onclick = () => dlg.close();
-  dlg.onclose = () => { dlg.remove(); setBetaAnon(chose); };
+  dlg.innerHTML = `<p style="margin-top:0">New beta now shows ${visSay(v)}. ${others.length === 1 ? 'One of your sets shows' : `${others.length} of your sets show`} otherwise:</p>
+    <div class="visrows">${others.map(s => `<div><b>${esc(s.climb || s.mesh_name || s.mesh)}</b>${s.climb && s.mesh_name ? ` <span class="meta">(${esc(s.mesh_name)})</span>` : ''}: ${esc(s.name)},
+      ${plural(s.holds, 'hold')} · ${visSay(s.vis)}</div>`).join('')}</div>
+    <div class="row"><span class="grow"></span><button class="sm sec no">Leave them</button><button class="sm toall">Change ${others.length === 1 ? 'it' : `all ${others.length}`} to show ${visSay(v)}</button></div>`;
+  dlg.querySelector('.no').onclick = () => dlg.close();
+  dlg.querySelector('.toall').onclick = async ev => {
+    ev.target.disabled = true;
+    try { const r = await api('/api/account/beta', { method: 'POST', json: { vis: v, sets: others.map(s => [s.mesh, s.id]) } }); toast(`Changed ${plural(r.changed, 'set')}.`, 4000); }
+    catch (e) { toast('Couldn\'t change them: ' + e.message, 6000); }
+    dlg.close();
+    if (betaState) loadBeta().then(() => { renderBetaVids(); drawBeta(); }).catch(() => {});
+  };
+  dlg.onclose = () => dlg.remove();
   document.body.append(dlg); dlg.showModal();
 }
 // what a set of beta is shown as: this account's "yours" (numbered if it has several), "anonymous-N", or its author
@@ -8284,8 +8340,9 @@ const goNote = v => {
   if (k) return `<small title="${k === 1 ? 'One go' : `${k} goes`} at the climb found in it, none from the climb's start to its finish (it began partway, fell, or was cut or lost before the top): a start or finish hold is only one the climb's other videos agree on">no send</small>`;
   return '<small title="Nobody was found climbing in it: whoever was followed stayed on the ground, or didn\'t go anywhere">no go</small>';
 };
-// a new set (blank, or from: {set} or {video}), the chosen one renamed, shared or not (from: which), or deleted
-async function setDo(what, from){
+// a new set (blank, or from: {set} or {video}; for a climb), the chosen one renamed, shown as from says (vis: BETA_VIS),
+// shared or not (from: which), or deleted
+async function setDo(what, from, climb){
   const b = betaState;
   try {
     await b.saving;
@@ -8293,7 +8350,7 @@ async function setDo(what, from){
     if (what === 'new') {
       if (from?.set) from = { set: maySet(s) ? (await realSet(b, s)).id : s.id };
       let made;
-      try { if (isDraftOnly(s) && from?.set) throw new TypeError('not on the server yet'); made = await api(`/api/meshes/${b.mid}/beta/sets`, { method: 'POST', json: from ? { from } : {} }); }
+      try { if (isDraftOnly(s) && from?.set) throw new TypeError('not on the server yet'); made = await api(`/api/meshes/${b.mid}/beta/sets`, { method: 'POST', json: { ...(from ? { from } : {}), ...(climb ? { climb } : {}) } }); }
       catch (e) {     // with no signal: a set of this phone's, kept until there is (BetaDrafts in app/shared)
         if (!noSignal(e)) throw e;
         const video = from?.video && (b.found?.videos || []).find(v => v.url === from.video || v.tag === from.video);
@@ -8302,7 +8359,7 @@ async function setDo(what, from){
                         (like?.holds || (video ? onLine(video) : [])).map(h => ({ p: h.p, role: h.role || 'hand', ...(h.r_m ? { r_m: h.r_m } : {}) })));
         keepLater(b, made);
       }
-      b.sets.push(made); chooseSet(made.id); sharedNotice();
+      b.sets.push(made); chooseSet(made.id); betaTip();
     }
     else if (!s) return;
     else if (what === 'rename') {
@@ -8310,6 +8367,10 @@ async function setDo(what, from){
       if (!name?.trim()) return;
       s = await realSet(b, s);
       s.name = (await patchSet(b, s, { name })).name;
+    }
+    else if (what === 'vis') {      // from: how it shows (BETA_VIS)
+      s = await realSet(b, s);
+      Object.assign(s, await patchSet(b, s, visFields(from)));
     }
     else if (what === 'share') {      // from: whether everyone sees it
       s = await realSet(b, s);
@@ -9650,7 +9711,8 @@ function appsHtml(){
 function openAccount(){
   const role = account.role === 'user' ? '' : ` (${account.role === 'owner' ? "the site's owner" : account.role === 'editor' ? 'an editor' : esc(account.role)})`;
   const dlg = acctDlg(`<p>Signed in as <b>${esc(account.name)}</b>${role}: what you add is credited to this name.</p>
-    <label class="row" style="gap:6px;margin:0 0 10px"><input type="checkbox" class="betaanon" ${betaAnon() ? 'checked' : ''}> Show my beta to others anonymously (as anonymous-1, anonymous-2…), not under my name</label>
+    <label class="row" style="gap:6px;margin:0 0 10px" title="Each set can be changed on its own, under it in the list of beta over the view">New beta I add shows
+      <select class="betavis">${BETA_VIS.map(([v, say]) => `<option value="${v}" ${betaVis() === v ? 'selected' : ''}>${v === 'anon' ? 'Anonymously (as anonymous-1, anonymous-2…)' : v === 'private' ? 'Only to me (its holds still guide captures, unnamed)' : say}</option>`).join('')}</select></label>
     <label class="row" style="gap:6px;margin:0 0 10px"><input type="checkbox" class="upanon" ${account.uploads_anon !== false ? 'checked' : ''}> Show what I upload to others as from "anonymous", not under my name (editors still see whose it is)</label>
     ${account.accepted ? '' : '<p>You haven\'t accepted the site\'s terms yet, so nothing can be added. <button class="sm sec toterms">Read them</button></p>'}
     <p style="margin-bottom:4px"><b>My gyms</b> <span class="meta">where I climb: offered first when a climb is set in a gym (the two-holds button on a mesh's card)</span></p>
@@ -9659,7 +9721,7 @@ function openAccount(){
     <div class="pair"></div><p class="err"></p>
     <div class="row" style="gap:8px;justify-content:flex-end;flex-wrap:wrap"><button class="sm sec pairgo">Sign in another device</button><button class="sm sec out">Sign out</button><button class="sm close">Close</button></div>`);
   dlg.querySelector('.toterms')?.addEventListener('click', openTerms);
-  dlg.querySelector('.betaanon').onchange = ev => setBetaAnon(ev.target.checked);
+  dlg.querySelector('.betavis').onchange = ev => changeBetaVis(ev.target.value, ev.target);
   dlg.querySelector('.upanon').onchange = async ev => {      // who a gym's captures are said to be from, on its page
     try { account = (await api('/api/account/settings', { method: 'POST', json: { uploads_anon: ev.target.checked } })).user; }
     catch (e) { ev.target.checked = !ev.target.checked; toast('Couldn\'t save that: ' + e.message, 6000); }

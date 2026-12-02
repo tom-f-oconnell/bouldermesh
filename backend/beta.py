@@ -1616,8 +1616,19 @@ def visible(sets: list[dict], user: str | None = None, every: bool = False) -> l
     return [s for s in sets if every or s.get("shared", True) or (user is not None and s.get("owner") == user)]
 
 
+def vis_of(one: dict, anon: bool = False) -> str:
+    """How a set shows (accounts.BETA_VIS): to its owner alone, to everyone anonymously, or under its author's name. A set
+    from before sets said whether they're anonymous is as `anon`, its owner's beta_anon."""
+    return "private" if not one.get("shared", True) else "anon" if one.get("anon", anon) else "named"
+
+
+def vis_fields(vis: str) -> dict:
+    """A set's shared and anon, for it to show as vis (accounts.BETA_VIS)."""
+    return {"shared": vis != "private", "anon": vis == "anon"}
+
+
 def new_set(mesh_dir: Path, name=None, climb=None, author=None, source: dict | None = None, owner: str | None = None,
-            shared: bool = True, found: dict | None = None, names: str = "uploader") -> dict:
+            shared: bool = True, found: dict | None = None, names: str = "uploader", anon: bool = False) -> dict:
     """Add a set of beta to a mesh: blank, or a copy of another of its sets ({"set": id}) or of the holds a video's
     climber was found to use ({"video": its url or tag}).
 
@@ -1626,6 +1637,7 @@ def new_set(mesh_dir: Path, name=None, climb=None, author=None, source: dict | N
             rest's roles as the lines give them: betalines.shown()), to copy a video's holds as they're seen; else as
             they were found.
         names: what a copy of a video's holds is named "From …" after: video_name()'s.
+        anon: whether others see it as anonymous-N, not under its author's name.
 
     Returns:
         The set made.
@@ -1660,7 +1672,7 @@ def new_set(mesh_dir: Path, name=None, climb=None, author=None, source: dict | N
         label = f"{base[:SET_NAME_MAX - 4]} {n}"
     now = time.time()
     made = {"id": secrets.token_hex(4), "name": label, "climb": _text(climb, 80), "author": _text(author, SET_AUTHOR_MAX), "created": now, "updated": now,
-            "from": came, "holds": holds[:SET_HOLDS_MOST], "owner": owner, "shared": bool(shared)}
+            "from": came, "holds": holds[:SET_HOLDS_MOST], "owner": owner, "shared": bool(shared), "anon": bool(anon)}
     save_sets(mesh_dir, sets + [made])
     return made
 
@@ -1719,10 +1731,10 @@ def gym_set(mesh_dir: Path, gym: str, holds: list[dict], owner: str | None = Non
 
 
 def capture_set(mesh_dir: Path, capture: str, holds: list[dict], owner: str | None = None, author: str | None = None,
-                name: str = CAPTURE_SET_NAME) -> dict:
+                name: str = CAPTURE_SET_NAME, vis: str = "named") -> dict:
     """The set of beta of the holds marked on a phone in a capture (its project's id), made the first time it's asked
-    for, with each hold a hand until its maker says. Asked again (a mesh made again, or approved later), it's the set
-    made before, as it now is: whatever its owner has changed of it stays.
+    for, with each hold a hand until its maker says, showing as vis (its owner's beta_vis). Asked again (a mesh made
+    again, or approved later), it's the set made before, as it now is: whatever its owner has changed of it stays.
 
     Raises:
         ValueError: as new_set().
@@ -1730,7 +1742,7 @@ def capture_set(mesh_dir: Path, capture: str, holds: list[dict], owner: str | No
     one = next((s for s in load_sets(mesh_dir) if (s.get("from") or {}).get("capture") == capture), None)
     if one is not None:
         return one
-    made = new_set(mesh_dir, name, author=author, owner=owner)
+    made = new_set(mesh_dir, name, author=author, owner=owner, **vis_fields(vis))
     sets = load_sets(mesh_dir)
     one = next(s for s in sets if s["id"] == made["id"])
     one.update({"from": {"capture": capture}, "holds": _checked([{"p": h["p"], "role": h.get("role") or "hand"} for h in holds][:SET_HOLDS_MOST])})
@@ -1739,7 +1751,8 @@ def capture_set(mesh_dir: Path, capture: str, holds: list[dict], owner: str | No
 
 
 def update_set(mesh_dir: Path, sid: str, changes: dict) -> dict:
-    """Change a set's name, climb, author, holds or whether it's shared (those given). Returns it. Raises ValueError: no such set, or bad holds."""
+    """Change a set's name, climb, author, holds, whether it's shared or whether it's anonymous (those given). Returns it.
+    Raises ValueError: no such set, or bad holds."""
     sets = load_sets(mesh_dir)
     one = next((s for s in sets if s["id"] == sid), None)
     if one is None:
@@ -1748,8 +1761,9 @@ def update_set(mesh_dir: Path, sid: str, changes: dict) -> dict:
         one["holds"] = _checked(changes["holds"])
     if "name" in changes:
         one["name"] = _text(changes["name"], SET_NAME_MAX) or one["name"]
-    if "shared" in changes:
-        one["shared"] = bool(changes["shared"])
+    for field in ("shared", "anon"):
+        if field in changes:
+            one[field] = bool(changes[field])
     for field, most in (("climb", 80), ("author", SET_AUTHOR_MAX)):
         if field in changes:
             one[field] = _text(changes[field], most)

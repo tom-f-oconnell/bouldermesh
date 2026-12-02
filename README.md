@@ -588,9 +588,17 @@ rock and bigger rings on the holds held; clicking one of the video's holds there
 again makes it a hand hold, then a finish hold, then a foot hold, then removes it, as setting a climb in
 the Tension Board app does. These are saved with the mesh as a set of beta, apart from those found in videos.
 
+Each account has one set a climb. *+* adds to the set chosen in the list if it's yours. Otherwise it adds to your set for
+the climb, or starts one with the first hold, asking which climb on a mesh of several. Clicking the chosen set again
+unpicks it. An editor may also pick another's chosen set there.
+
 In the list over the view, the chosen set has its buttons under it: *Holds* (each hold's role and size, and taking it
-out), *Rename*, *Duplicate*, *Delete* and *Shared with everyone*. Another's set has only *Duplicate*. *New set* is below
-the sets and videos, and *Copy* on a video's row makes a set of its holds.
+out), *Rename*, *Delete*, and who sees it: *Under my name*, *Anonymously* or *Only to me*. Another's set has only
+*Duplicate*, and *Copy* on a video's row makes a set of its holds.
+
+New sets show as the account's setting says (*New beta I add shows*, in the account's dialog), under its name at first.
+The first set it makes brings a tip saying so, with a way to that setting. Changing the setting lists the account's
+sets that show otherwise, with a button to change them all to match.
 
 The admin page's *Status* counts climbs under *Finding beta*: those checked (a current mesh of theirs, not an old one,
 has had its videos looked through, whatever was found), those not yet (no mesh, only old ones, or not looked through),
@@ -1930,10 +1938,11 @@ accepted. `GET /api/status` says which (`editing`: open, token or none, and `edi
     POST /api/account/join {invite, name} · /pair/take {code}     an account from an invite; a device from a pairing code
     POST /api/account/terms {version} · /pair · /signout           with an account's token: accept the terms, a code, sign out
     GET /api/account/projects · /api/account/projects/{id}/export   what the account added and holds; one of them as a zip
+    GET|POST /api/account/beta {vis, sets}              the account's sets of beta and how each shows; those listed (or all) shown as vis
     POST /api/projects/{id}/scenery · /scenery/done      a capture's frames of what's around the rock; all sent: fit its backdrop
     GET /api/submissions · POST /api/submissions/{id}/approve|decline   what accounts added, for the owner and moderators
-    POST /api/meshes/{id}/beta/sets {name, climb, author, from}   a new set of beta: blank, or from {set} or {video}
-    PATCH|DELETE /api/meshes/{id}/beta/sets/{set}       its name, climb, author or holds ([{id, p, role, r_m}]); or gone
+    POST /api/meshes/{id}/beta/sets {name, climb, author, from, shared, anon}   a new set of beta: blank, or from {set} or {video}; an account's one a climb
+    PATCH|DELETE /api/meshes/{id}/beta/sets/{set}       its name, climb, author, holds ([{id, p, role, r_m}]), shared or anon; or gone
     POST /api/meshes/{id}/scale                         find its size (scale.json: metres per unit, and each estimate)
     POST /api/meshes/scale-all {again}                  size every reconstructed mesh not yet sized, or all of them
     GET|POST|DELETE /api/meshes/{id}/cleanup · PATCH /api/meshes/{id}/cleanup {removed} · GET /meshes/{id}/mesh.glb?cleaned=1

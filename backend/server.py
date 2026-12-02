@@ -3029,7 +3029,8 @@ def phone_holds(mid: str, pid: str, log=None, target: str | None = None) -> dict
         places.append((target, [{**h, "p": [round(x, 5) for x in frames.back(tie, h["p"])]} for h in holds]))
     for where, these in places:
         try:
-            one = beta_mod.capture_set(MESHES / where, pid, these, user["id"] if user else None, user["name"] if user else None, name=name)
+            one = beta_mod.capture_set(MESHES / where, pid, these, user["id"] if user else None, user["name"] if user else None, name=name,
+                                       vis=(user or {}).get("beta_vis") or "named")
             out["sets"].append({"mesh": where, "set": one["id"]})
         except ValueError as e:
             say(f"capture: the holds marked on the phone weren't added to mesh {where}: {e}")
@@ -3051,18 +3052,55 @@ def climb_names(mid: str) -> dict[str, str]:
 
 
 def anonymised(sets: list[dict], me: dict | None) -> list[dict]:
-    """Sets of beta as someone sees them: those of accounts whose beta is anonymous (beta_anon) numbered, anon_n, in the
-    order they were made (whoever made them), and without their author or owner, but to their owner and the site's."""
+    """Sets of beta as someone sees them: the anonymous ones (their own anon; one from before sets said, as its owner's
+    beta_anon) numbered, anon_n, in the order they were made (whoever made them), and without their author or owner,
+    but to their owner and the site's."""
     anon = {u["id"] for u in ACCOUNTS.users() if u.get("beta_anon")} if ACCOUNTS else set()
     out, n = [], 0
     for s in sorted(sets, key=lambda s: s.get("created") or 0):
-        if s.get("owner") in anon:
+        if s.get("owner") is not None and beta_mod.vis_of({**s, "shared": True}, s.get("owner") in anon) == "anon":
             n += 1
             s = {**s, "anon_n": n}
             if not me or (me.get("id") != s["owner"] and me.get("role") != "owner"):
                 s = {k: v for k, v in s.items() if k not in ("author", "owner")}
         out.append(s)
     return out
+
+
+def own_sets(uid: str) -> list[tuple[str, dict]]:
+    """An account's sets of beta on every mesh: (the mesh's id, the set)."""
+    return [(d.name, one) for d in (sorted(MESHES.iterdir()) if MESHES.is_dir() else []) if (d / beta_mod.SETS_FILE).is_file()
+            for one in beta_mod.load_sets(d) if one.get("owner") == uid]
+
+
+def own_beta(user: dict) -> list[dict]:
+    """An account's sets of beta, as its account page lists them: each with its mesh's and climb's names, how many holds,
+    and how it shows (vis: accounts.BETA_VIS)."""
+    sets = own_sets(user["id"])
+    mids, cids = sorted({mid for mid, _ in sets}), sorted({one["climb"] for _, one in sets if one.get("climb")})
+    meshes = {r["id"]: r["name"] for r in q(f"SELECT id, name FROM meshes WHERE id IN ({','.join('?' * len(mids)) or 'NULL'})", *mids)}
+    climbs = {r["id"]: r["name"] for r in q(f"SELECT id, name FROM climbs WHERE id IN ({','.join('?' * len(cids)) or 'NULL'})", *cids)}
+    return [{"mesh": mid, "mesh_name": meshes.get(mid), "id": one["id"], "name": one["name"], "climb": climbs.get(one.get("climb")),
+             "holds": len(one.get("holds") or []), "vis": beta_mod.vis_of(one, bool(user.get("beta_anon")))} for mid, one in sets]
+
+
+def stamp_anon(user: dict):
+    """Write on each of an account's sets of beta from before sets said whether they're anonymous what its beta_anon has
+    made them, so that changing that leaves them as they are."""
+    for mid in sorted({mid for mid, one in own_sets(user["id"]) if "anon" not in one}):
+        sets = beta_mod.load_sets(MESHES / mid)
+        for one in sets:
+            if one.get("owner") == user["id"] and "anon" not in one:
+                one["anon"] = bool(user.get("beta_anon"))
+        beta_mod.save_sets(MESHES / mid, sets)
+
+
+def mesh_climb(mid: str, climb) -> str | None:
+    """The climb a set of beta on a mesh is for: the one given, else the mesh's only climb if it has only one."""
+    if climb:
+        return str(climb)
+    ids = list(climb_names(mid))
+    return ids[0] if len(ids) == 1 else None
 
 
 def has_own_sets(mesh_dir: Path) -> bool:
@@ -18083,13 +18121,31 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"error": "that needs an account's own token"}, 401)
             if p == "/api/account/terms":
                 return self.send_json({"user": accounts_mod.public(ACCOUNTS.accept(user["id"], body.get("version")))})
-            if p == "/api/account/settings":    # its own choices: {beta_anon, uploads_anon}, whether others see its beta, and its uploads, as anonymous; {gyms}, those it climbs at
+            if p == "/api/account/settings":    # its own choices: {beta_vis}, how its new sets of beta show; {uploads_anon}, whether others see its uploads as anonymous; {gyms}, those it climbs at
                 changes = {k: bool(body[k]) for k in ("beta_anon", "uploads_anon") if k in body}
+                if "beta_vis" in body:
+                    changes["beta_vis"] = body["beta_vis"]
+                    if body["beta_vis"] in accounts_mod.BETA_VIS and (body["beta_vis"] == "anon") != bool(user.get("beta_anon")):
+                        stamp_anon(user)    # its sets as they were: changing how new ones show changes none of them
                 if "gyms" in body:      # only gyms it may see: one it can't is as one that isn't
                     hidden, wanted = gym_seen_by(user, self.is_editor()), body["gyms"] if isinstance(body["gyms"], list) else []
                     changes["gyms"] = [g for g in dict.fromkeys(str(x) for x in wanted)
                                        if (gym := gyms_mod.get(GYMS, g)) and not self.gym_closed(g) and gym_summary(gym, hidden)]
                 return self.send_json({"user": accounts_mod.public(ACCOUNTS.change(user["id"], changes) if changes else user)})
+            if p == "/api/account/beta":    # its sets of beta, every one (or those of {sets: [[mesh, set], ...]}), to show as {vis}
+                vis = body.get("vis")
+                if vis not in accounts_mod.BETA_VIS:
+                    return self.send_json({"error": "beta shows as one of " + ", ".join(accounts_mod.BETA_VIS)}, 400)
+                stamp_anon(user)
+                only = {tuple(x) for x in body["sets"] if isinstance(x, list) and len(x) == 2} if isinstance(body.get("sets"), list) else None
+                changed = 0
+                for mid in sorted({mid for mid, _ in own_sets(user["id"])}):
+                    for one in [one for one in beta_mod.load_sets(MESHES / mid) if one.get("owner") == user["id"]]:
+                        if (only is None or (mid, one["id"]) in only) and beta_mod.vis_of(one) != vis:
+                            changing_sets(user, mid, "set of beta changed (shown as " + vis + ")",
+                                          lambda: beta_mod.update_set(MESHES / mid, one["id"], beta_mod.vis_fields(vis)))
+                            changed += 1
+                return self.send_json({"changed": changed, "sets": own_beta(ACCOUNTS.get(user["id"]))})
             if p == "/api/account/pair":     # with a link to it, and that as a QR: for the phone app's Scan, or a phone's camera
                 made = ACCOUNTS.pair_code(user["id"])
                 link = f"{SITE_URL or 'http://' + self.headers.get('Host', '127.0.0.1')}/#signin={made['code']}"
@@ -18801,6 +18857,11 @@ class Handler(BaseHTTPRequestHandler):
                     v["climbs"] = [r["climb_id"] for r in q("SELECT climb_id FROM climb_videos WHERE url=?", v.get("url")) if r["climb_id"] in climbs] if v.get("url") else []
                 return self.send_json({"found": found, "marked": {"holds": sets[0]["holds"], "updated": sets[0].get("updated")} if sets else {"holds": []},
                                        "sets": sets, "climbs": climbs, "available": beta_mod.available()})
+            if p == "/api/account/beta":    # this account's sets of beta, on every mesh, and how each shows
+                me = self.who()
+                if not me or me["id"] is None:
+                    return self.send_json({"error": "that needs an account's own token"}, 401)
+                return self.send_json({"sets": own_beta(me)})
             if p == "/api/account/projects":    # what this account added, and what it holds against its quota
                 me = self.who()
                 if not me or me["id"] is None:
@@ -19739,11 +19800,23 @@ class Handler(BaseHTTPRequestHandler):
                     seen = beta_mod.visible(beta_mod.load_sets(MESHES / m[1]), me["id"])
                     if not any(one["id"] == source["set"] for one in seen):
                         return self.send_json({"error": "there's no such set to copy"}, 400)
+                climb = body.get("climb") or (isinstance(source, dict) and source.get("set") and next(
+                    (one.get("climb") for one in beta_mod.load_sets(MESHES / m[1]) if one["id"] == source["set"]), None))
+                climb = mesh_climb(m[1], climb)
+                if me["id"] is not None and any(mesh_climb(m[1], one.get("climb")) == climb
+                                                for one in beta_mod.load_sets(MESHES / m[1]) if one.get("owner") == me["id"]):
+                    return self.send_json({"error": "you have beta for this climb here already: change that, or delete it first"}, 409)
+                # how it shows: as the account's setting says (beta_vis), but kept to itself if it says so, or as it says
+                vis = beta_mod.vis_fields(me.get("beta_vis") or "named")
+                if body.get("shared") is False:
+                    vis["shared"] = False
+                if "anon" in body:
+                    vis["anon"] = bool(body["anon"])
                 try:    # an account's set is its own, under its name; a video's holds are copied as they're shown
                     seen = beta_shown(m[1], beta_mod.load(MESHES / m[1])) if isinstance(source, dict) and source.get("video") else None
                     return self.send_json(changing_sets(me, m[1], "set of beta made", lambda: beta_mod.new_set(
-                        MESHES / m[1], body.get("name"), body.get("climb"), me["name"] or body.get("author"), source,
-                        owner=me["id"], shared=body.get("shared", True) is not False, found=seen, names=settings().get("beta.names"))), 201)
+                        MESHES / m[1], body.get("name"), climb, me["name"] or body.get("author"), source,
+                        owner=me["id"], found=seen, names=settings().get("beta.names"), **vis)), 201)
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/beta/videos/([0-9a-f]{8})", p)
@@ -19866,7 +19939,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.own_set(m[1], m[2]):
                     return self.send_json({"error": "that set of beta isn't yours to change"}, 403)
                 if limited(self.who() or OWNER):
-                    changes = {k: v for k, v in changes.items() if k in ("name", "climb", "holds", "shared")}    # its author is its account
+                    changes = {k: v for k, v in changes.items() if k in ("name", "climb", "holds", "shared", "anon")}    # its author is its account
                 try:
                     return self.send_json(changing_sets(self.who(), m[1], "set of beta changed (" + ", ".join(sorted(changes)) + ")",
                                                         lambda: beta_mod.update_set(MESHES / m[1], m[2], changes)))

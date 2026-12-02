@@ -169,6 +169,37 @@ with tempfile.TemporaryDirectory() as tmp:
         assert req(B, "POST", f"/api/meshes/{mid}/beta/sets", {"from": {"set": quiet["id"]}}, ANA)[0] == 400
         assert req(B, "PATCH", f"/api/meshes/{mid}/beta/sets/{mine['id']}", {"shared": False}, ANA)[2]["shared"] is False
         assert names() == ["The site's"] and names(ANA) == ["Mine", "The site's"]
+        # one set each a climb: here, the mesh's (it has none); how new sets show, as the account says, and its others changed to that
+        st, _, r = req(B, "POST", f"/api/meshes/{mid}/beta/sets", {"name": "Another"}, ANA)
+        assert st == 409 and "already" in r["error"], (st, r)
+        user = req(B, "GET", "/api/account", headers=ANA)[2]["user"]
+        assert user["beta_vis"] == "named" and not user["beta_told"], user
+        assert req(B, "POST", "/api/account/settings", {"beta_vis": "nobody"}, ANA)[0] == 400
+        user = req(B, "POST", "/api/account/settings", {"beta_vis": "anon"}, ANA)[2]["user"]
+        assert user["beta_vis"] == "anon" and user["beta_told"] and user["beta_anon"], user
+        st, _, own = req(B, "GET", "/api/account/beta", headers=ANA)
+        assert st == 200 and [(s["mesh"], s["name"], s["vis"]) for s in own["sets"]] == [(mid, "Mine", "private")], own
+        assert names() == ["The site's"], "its private set stays so"
+        other = "cd" * 6
+        (tmp / "data" / "meshes" / other).mkdir()
+        st, _, made = req(B, "POST", f"/api/meshes/{other}/beta/sets", {}, ANA)
+        assert st == 201 and made["anon"] and made["shared"], made
+        seen = req(B, "GET", f"/api/meshes/{other}/beta")[2]["sets"]
+        assert seen[0]["anon_n"] == 1 and "author" not in seen[0] and "owner" not in seen[0], seen
+        assert req(B, "GET", f"/api/meshes/{other}/beta", headers=ANA)[2]["sets"][0]["author"] == "Ana", "but to itself"
+        st, _, r = req(B, "POST", "/api/account/beta", {"vis": "named", "sets": [[other, made["id"]]]}, ANA)
+        assert st == 200 and r["changed"] == 1 and sorted(s["vis"] for s in r["sets"]) == ["named", "private"], r
+        assert req(B, "GET", f"/api/meshes/{other}/beta")[2]["sets"][0]["author"] == "Ana"
+        req(B, "POST", "/api/account/settings", {"beta_vis": "named"}, ANA)
+        assert req(B, "DELETE", f"/api/meshes/{other}/beta/sets/{made['id']}", headers=ANA)[0] == 200
+        # a set from before sets said whether they're anonymous: as its owner's beta_anon was, and stays so when that changes
+        beta.save_sets(tmp / "data" / "meshes" / other, [{"id": "old1", "name": "Old", "holds": [], "owner": ana["user"]["id"], "shared": True, "created": 1}])
+        assert "anon_n" not in req(B, "GET", f"/api/meshes/{other}/beta")[2]["sets"][0]
+        req(B, "POST", "/api/account/settings", {"beta_vis": "anon"}, ANA)
+        assert "anon_n" not in req(B, "GET", f"/api/meshes/{other}/beta")[2]["sets"][0], "changing the setting changes none of its sets"
+        assert beta.load_sets(tmp / "data" / "meshes" / other)[0]["anon"] is False
+        req(B, "POST", "/api/account/settings", {"beta_vis": "named"}, ANA)
+        beta.save_sets(tmp / "data" / "meshes" / other, [])
         # another device, by a code; signing out; an account closed from the admin page
         made = req(B, "POST", "/api/account/pair", {}, ANA)[2]
         code = made["code"]
