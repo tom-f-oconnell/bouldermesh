@@ -2919,7 +2919,10 @@ and Projects, the last hidden from visitors.
 - **Upload is for anyone signed in**: one form (a climb found by searching, or a name; then the files), a finished mesh
   folded away for editors, and the account's own projects with their progress. An account's token may also send a
   large file in parts (`/api/uploads`, in `USER_MAY`), as a video needs.
-- **Jobs is the owner's**: the climbs' list with Import, the areas' jobs, and every project. The owner's own uploads
+- **Indoor's Boards lists the training boards** as their makers have them (`backend/boards.py`): each board, its
+  layouts or setups, sizes, hold sets and angles. None has hold models yet. What's kept of a board's layout is the
+  maker's own, and only the owner is told of it ("Boards", below).
+- **Jobs is the owner's**: the climbs' list with Import, the areas' jobs, boards' jobs, and every project. The owner's own uploads
   have a second card there (`projectTwins`), filled in only while that pane shows; anyone else's page asks only for
   its own (`/api/projects?mine=1`). A climb's details open there when the owner is in Jobs, else in Meshes.
 
@@ -3687,6 +3690,26 @@ Measured on made-up climbs (`tests/test_replica.py`, `tests/test_replica_server.
 - *The rock's level.* A web mesh's down is good to about 10°, and so then is every hold's lean.
 - *Climbs that share nothing with a flat wall* (through a cave, round an arete) are unrolled like any other, and say
   how far out they are.
+
+## Boards (`backend/boards.py`)
+
+**What a board is here.** A maker's board with its variants: a layout or setup, a size, sometimes an angle. It has no
+place, unlike a gym: the same board is in hundreds of them. Its hold shapes belong to the board, not the variant, as
+every variant uses the same holds at other places and turns, so footage of any variant adds to the same shapes.
+
+- **The list** (`FAMILIES`) is what anyone can read off the makers' pages: the Tension Board 2 (Mirror and Spray, five
+  sizes), the Tension Board 1, the MoonBoard's six setups, and the Kilter Board's Original and Homewall layouts. It's
+  in the repository, and shown to everyone under Indoor > Boards.
+- **A layout** (where each hold is, which shape, turned how) is the maker's own work. It's kept in the server's data
+  (`boards/layouts/`), never in the repository, and only the owner is told what's kept. The Tension Board 2's ten come
+  from Tension's two public hold tables, fetched the first time one of its jobs runs. No other board has one yet.
+- **A job** (Jobs > Boards) is for a board, one variant of it, or a board typed in by name. So far it finds footage:
+  YouTube searches made by volunteers (the board by name with each kind of video that shows holds close up, and the
+  series known to film it), and a web photo search. What's found is ranked by what its title says (`rank()`): naming
+  the board counts most, then the kinds that show holds close, with shorts and other boards marked down.
+- **Not built:** fetching the likeliest videos, lining them up, and making hold models, which is what would fill
+  Indoor > Boards. The pilot below does the first two by hand, and is the evidence for how to build them. A board's
+  hold models, once there are any, are shown and not offered as files (the user, Dec 1, 2026).
 
 ## Boards: the pilot (`experiments/boards`)
 

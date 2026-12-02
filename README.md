@@ -77,9 +77,9 @@ on Instagram, with a message drafted for each, to send yourself. `design.md` has
 |---|---|
 | *Meshes* | Every mesh, searched, sorted and filtered. A mesh's climbs open their details (photos, videos, where it is) under its card. |
 | *Outdoor* | *Areas*: the areas with meshes, under the part of the world each is in; *Lists*: climbs from all over that belong together (climbing-history.org's hardest). Picking either lists its meshes. A phone has *List* and *Map* buttons to go between the areas' list and their map. |
-| *Indoor* | *Gyms*, each a link to its page; *Boards*, to come. |
+| *Indoor* | *Gyms*, each a link to its page; *Boards*: the training boards that are the same in every gym (the Tension Boards, the MoonBoard's setups, the Kilter Board's layouts), with their variants. None has hold models to show yet. |
 | *Upload* | Your own photos or videos: added to a climb found by searching, whose mesh is then made again with them, or made into a mesh of their own under a name; for editors, a finished mesh; and what you've added. Greyed without an account, with how to sign in. |
-| *Jobs* | The owner's alone: *Climbs* (import one climb's link, and every climb, with or without a mesh), *Areas* (areas' jobs) and *Projects* (everyone's, the owner's own uploads among them). |
+| *Jobs* | The owner's alone: *Climbs* (import one climb's link, and every climb, with or without a mesh), *Areas* (areas' jobs), *Boards* (a job finds footage of a board, picked from the list or typed in by name: YouTube searches made by volunteers and web photos, ranked by what their titles say; fetching and lining them up isn't built in yet) and *Projects* (everyone's, the owner's own uploads among them). |
 
 **Photos added to a climb** (*Upload*, with a climb picked) are never meshed by themselves. From the owner, an editor or
 an account whose uploads are approved as they come (the *uploader* role), they join the climb's own photos at once; from
@@ -1792,6 +1792,7 @@ Security, then WAF, then *Rate limiting rules* (or *Security rules*, then a rate
     backend/scale.py               how big a mesh is, from the people in its photos and Mountain Project's height
     backend/admin.py               the admin page's server; frontend/admin.html is the page
     backend/ground.py              the ground by a capture's mesh, from the points its phone tracked
+    backend/boards.py              training boards: the boards listed, their layouts (kept in the data, not here), jobs that find footage
     backend/devshow.py             the admin page's Dev tab; deploy/show.py puts things on it
     backend/devasks.py             what the owner's tools ask of volunteers (videos, searches); deploy/ask.py asks and copies
     backend/settings.py            the admin page's settings, and credentials kept encrypted
@@ -2018,6 +2019,7 @@ gets every optional check; the tests also pass without them.
     python3 tests/test_devshow.py     # offline: the admin page's Dev tab, and what's put up on it
     python3 tests/test_devasks.py     # offline: asks of volunteers from the owner's tools, their statuses, and deploy/ask.py
     python3 tests/test_boards.py      # offline: a made-up board lined up with its layout from a known camera (experiments/boards)
+    python3 tests/test_board_jobs.py  # offline: the boards listed, a layout from a hold table, a job's searches and ranking, /api/boards
     python3 tests/test_admin.py       # offline: the admin page's settings, credentials and photo permissions
     python3 tests/test_capture.py     # offline: plans and guides for the phone apps, readings in photos, size and place from them, captures merged
     python3 tests/test_gyms.py        # offline: which gym a capture is of; made-up walls' panels and holds; holds found again, turned, from below

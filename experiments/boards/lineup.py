@@ -29,6 +29,7 @@ SPOT_LEAST = 3.5        # a spot stands out from what's round it by this many ti
 LATTICES = 3            # the sizes of spot whose lattices hold the most spots are held against the layout
 SHARE_LEAST = 0.5       # a picture is lined up if this share of the wooden holds the fit puts in it have a spot,
 MARGIN_LEAST = 0.2      # the fit beats every other slide and way round by this much a matched hold (place()'s scores),
+MARGIN_FLOOR = 12.0     # and by at least this much: with a few holds matched, a wrong place can score nearly as well as the next
 MM_MOST = 30.0          # and the spots are no further than this from their holds on the board, at the median
 GROW_TOL = 0.22         # a spot belongs to the lattice within this of a whole place on it (in steps)
 SEEDS = 40              # cells tried to grow the lattice from
@@ -315,7 +316,7 @@ def lineup(im, holds: list[dict], found: list[dict] | None = None, gates: bool =
         return best
     if best.get("ok") and (best["share"] < SHARE_LEAST or best["matched"] < LEAST_SPOTS):
         best = {**best, "ok": False, "why": f"only {best['matched']} of the {best['wood_in_view']} wooden holds it puts in the picture have a spot"}
-    elif best.get("ok") and (best["score"] <= 0 or best["score"] - best["second"] < MARGIN_LEAST * best["matched"]):
+    elif best.get("ok") and (best["score"] <= 0 or best["score"] - best["second"] < max(MARGIN_FLOOR, MARGIN_LEAST * best["matched"])):
         best = {**best, "ok": False, "why": "the spots fit this layout hardly better one way than another"}
     elif best.get("ok") and best["mm_median"] > MM_MOST:
         best = {**best, "ok": False, "why": f"its holds' spots are {best['mm_median']:.0f} mm from where the layout has them, at the median"}

@@ -58,6 +58,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 PROCESS_BEGAN = time.time()     # before the imports below, which take a while
 sys.path.insert(0, str(Path(__file__).parent))
 import admin as admin_mod  # noqa: E402
+import boards as boards_mod  # noqa: E402
 import devasks  # noqa: E402
 import devshow  # noqa: E402
 import areamatch  # noqa: E402
@@ -14423,6 +14424,8 @@ OWNER_ONLY = (("DELETE", r"/api/meshes/[0-9a-f]+"), ("DELETE", r"/api/climbs/[0-
               ("POST", r"/api/meshes/[0-9a-f]+/(beta|scale)"), ("POST", r"/api/meshes/(beta-all|beta-stop|scale-all)"),
               # a project's job retried, stopped or meshed next; every one a restart interrupted retried
               ("POST", r"/api/gyms/[0-9a-f]{8}/seen"),
+              # boards' jobs: started, stopped and removed
+              ("POST", r"/api/boards/jobs"), ("POST", r"/api/boards/jobs/[0-9a-f]{8}/stop"), ("DELETE", r"/api/boards/jobs/[0-9a-f]{8}"),
               ("POST", r"/api/projects/[0-9a-f]+/(retry|stop|next|take-out)"), ("POST", r"/api/projects/retry-interrupted"),
               # which climbs a mesh is of, and which of a capture's meshes its climbs show first
               ("POST", r"/api/meshes/[0-9a-f]+/(links|prefer)"), ("DELETE", r"/api/meshes/[0-9a-f]+/links/[0-9a-f]+"))
@@ -17690,6 +17693,9 @@ class Handler(BaseHTTPRequestHandler):
                     got = replica_view(m[1], m[2])
                     return self.send_json(got) if got and not self.unseen(got.get("mesh") or "") else self.send_json({"error": "not found"}, 404)
                 return self.send_json({"replicas": [r for r in replica_mod.listed(GYMS / m[1]) if not self.unseen(r.get("mesh") or "")]})
+            if p == "/api/boards":     # the boards, as their makers' pages have them; what's kept of them and their jobs, the owner's alone
+                owner = self.is_owner()
+                return self.send_json({"boards": boards_mod.catalog(BOARDS, owner), **({"jobs": board_jobs()} if owner else {})})
             if p == "/api/gyms":
                 hidden = gym_seen_by(self.who(), self.is_editor())
                 return self.send_json({"gyms": [g for g in (gym_summary(g, hidden) for g in gyms_mod.load(GYMS) if not self.gym_closed(g["id"])) if g]})
@@ -18804,6 +18810,20 @@ class Handler(BaseHTTPRequestHandler):
                 ids = [upsert_climb(c) for c in recs]
                 return self.send_json({"imported": [climb_row(i) for i in ids]}, 201)
 
+            if p == "/api/boards/jobs":
+                b = self.read_json()
+                try:
+                    BOARDS.start(b.get("board"), b.get("name"), b.get("sources") or [])
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 400)
+                threading.Thread(target=boards_step, daemon=True).start()
+                return self.send_json({"jobs": board_jobs()}, 201)
+            m = re.fullmatch(r"/api/boards/jobs/([0-9a-f]{8})/stop", p)
+            if m:
+                if not BOARDS.change(m[1], status="stopped", note="stopped"):
+                    return self.send_json({"error": "not found"}, 404)
+                return self.send_json({"jobs": board_jobs()})
+
             if p == "/api/campaigns":
                 b = self.read_json()
                 try:
@@ -19141,6 +19161,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"error": "that set of beta isn't yours to delete"}, 403)
             gone = (MESHES / m[1]).is_dir() and changing_sets(self.who(), m[1], "set of beta deleted", lambda: beta_mod.delete_set(MESHES / m[1], m[2]))
             return self.send_json({"deleted": m[2]} if gone else {"error": "not found"}, 200 if gone else 404)
+        m = re.fullmatch(r"/api/boards/jobs/([0-9a-f]{8})", p)
+        if m:   # a board's job and what it found; the board's layout stays
+            if not BOARDS.remove(m[1]):
+                return self.send_json({"error": "not found"}, 404)
+            return self.send_json({"jobs": board_jobs()})
         m = re.fullmatch(r"/api/campaigns/([0-9a-f]+)", p)
         if m:   # the list goes; meshes and projects it made stay
             stop_campaign(m[1])
@@ -19827,6 +19852,53 @@ def _add_volunteers_videos(pid: str) -> None:
     q("UPDATE projects SET status='queued', progress=NULL WHERE id=?", pid, write=True)
     queue_job({"type": "harvest", "pid": pid, "sources": sorted(HARVEST_SOURCES), "reconstruct": False, "again": True, "add": True,
                "late": True, "why": "for volunteers' videos"})     # not asked for by anyone: said so in deploy.sh's list
+
+
+BOARDS = boards_mod.Store(DATA / "boards")
+BOARDS_EVERY = 30   # seconds between steps of boards' jobs (boards.py)
+
+
+def board_tables() -> dict[str, list[dict]]:
+    """The Tension Board 2's two hold tables, from Tension's own pages (kept a month): what its layouts are made from."""
+    return {name: boards_mod.table_rows(climbs_http.get_text(url, ttl=30 * 86400)) for name, url in boards_mod.TENSION_TABLES.items()}
+
+
+def board_photos(queries: list[str]) -> list[dict]:
+    """Web photos a board's job found, by DuckDuckGo: where each is, the page it's on, and its size. None is fetched."""
+    found = harvest_mod.ddg_images(queries, lambda line: None)
+    return [{"url": m.url, "page": m.page, "title": m.title, "width": m.width, "height": m.height} for m in found if m.url]
+
+
+def boards_step() -> int:
+    """One step of every board's job that's finding footage: its searches asked of volunteers, as every YouTube search
+    is while this server leaves YouTube to them, and what they found ranked. How many jobs moved on."""
+    moved = 0
+    for job in BOARDS.jobs():
+        if job["status"] != "finding":
+            continue
+        after = BOARDS.step(job, lambda words: (youtube_mod.cached_search(words) or {}).get("results"),
+                            lambda words, jid: VOLUNTEERS.want("search", words, "board", jid), board_photos, board_tables)
+        moved += after != job
+    return moved
+
+
+def boards_worker() -> None:
+    while True:
+        try:
+            boards_step()
+        except Exception as e:  # never let the thread die
+            print(f"boards' jobs: {type(e).__name__}: {e}", flush=True)
+        time.sleep(BOARDS_EVERY)
+
+
+def board_jobs() -> list[dict]:
+    """Boards' jobs for the Jobs tab, newest first, each with the likeliest of what it found."""
+    out = []
+    for job in sorted(BOARDS.jobs(), key=lambda j: -j["created"]):
+        found = BOARDS.found(job["id"]) if job["status"] == "found" else {}
+        known = BOARDS.known(job["board"]) if job.get("board") in boards_mod.variants() else BOARDS.known("tb2-mirror-12x12") if job.get("family") == "tb2" else None
+        out.append({**{k: v for k, v in job.items() if k != "asked"}, "layout": known, "top": (found.get("videos") or [])[:30]})
+    return out
 
 
 ASKS_EVERY = 20     # seconds between looks at what the owner's tools asked of volunteers (devasks.py)
@@ -21187,6 +21259,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     threading.Thread(target=frames_worker, daemon=True).start()
     threading.Thread(target=research_worker, daemon=True, name="youtube-research").start()
     threading.Thread(target=dev_asks_worker, daemon=True, name="dev-asks").start()
+    threading.Thread(target=boards_worker, daemon=True, name="boards").start()
     if DOWNLOAD_AHEAD:
         threading.Thread(target=download_ahead_worker, daemon=True, name="download-ahead").start()
     for i in range(COPIES_AT_ONCE):

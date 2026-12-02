@@ -231,6 +231,7 @@ NOT_FOLLOWED = {
     "climb_additions": "one look at the uploads waiting to join their climbs: each has its own card's progress",
     "gym_names_worker": "asks OpenStreetMap what a gym or two are called, an hour apart: each is a line in the log",
     "dev_asks_worker": "looks at what the owner's tools asked of volunteers, every few seconds: each ask has its own status file",
+    "boards_worker": "steps boards' jobs, every half minute: each has its own card under Jobs", "boards_step": "one step of them, at once when one is started",
     "go": "starts one project's next job", "make": "measures one pair of meshes",
     "run": "a function's own thread: old_by_data(), remesh_untied() and inputs_check() follow themselves; match_area() is one upload",
 }

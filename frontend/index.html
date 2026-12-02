@@ -617,7 +617,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     <!-- a tab's own tabs: each shows one pane (pane-<data-pane>) -->
     <div class="subtabs" data-of="outdoor" hidden><button data-pane="oareas" class="on">Areas</button><button data-pane="lists">Lists</button></div>
     <div class="subtabs" data-of="indoor" hidden><button data-pane="gyms" class="on">Gyms</button><button data-pane="boards">Boards</button></div>
-    <div class="subtabs" data-of="jobs" hidden><button data-pane="climbs" class="on">Climbs</button><button data-pane="areas">Areas</button><button data-pane="projects">Projects</button></div>
+    <div class="subtabs" data-of="jobs" hidden><button data-pane="climbs" class="on">Climbs</button><button data-pane="areas">Areas</button><button data-pane="bjobs">Boards</button><button data-pane="projects">Projects</button></div>
 
     <!-- ============================ MESHES ============================ -->
     <div class="pane on" id="pane-meshes">
@@ -685,8 +685,9 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     <!-- ============================ INDOOR: BOARDS ============================ -->
     <div class="pane" id="pane-boards">
       <section>
-        <h2>Boards</h2>
-        <p class="status">Coming soon: training boards that are the same in every gym (the MoonBoard in its versions, the Tension Board and others), with their holds and climbs.</p>
+        <h2>Boards <small id="b-count"></small></h2>
+        <p class="meta" style="margin:0 0 8px">Training boards that are the same in every gym. Their hold shapes are being worked out from photos and videos of them: none has models to show yet.</p>
+        <div id="boards"></div>
       </section>
     </div>
 
@@ -825,6 +826,33 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
         <h2>Areas <small class="meta" id="areas-tally" style="text-transform:none;font-weight:normal"></small>
           <small class="meta" id="areas-loading" style="text-transform:none;font-weight:normal"><span class="minispin"></span> loading…</small></h2>
         <div id="campaigns"></div>
+      </section>
+    </div>
+
+    <!-- ============================ JOBS: BOARDS (the owner's) ============================ -->
+    <div class="pane" id="pane-bjobs">
+      <section class="w">
+        <details id="bj-box" open><summary><h2>Start a job</h2></summary>
+        <div class="row">
+          <select id="bj-board" class="grow" aria-label="The board" title="A board's every layout and size share their hold shapes, so footage of any of them adds to all: pick one layout and size only to search for it by name too"><option value="">choose a board…</option></select>
+        </div>
+        <input type="text" id="bj-name" autocomplete="off" placeholder="or another board's name" aria-label="Another board's name" style="width:100%;margin-top:6px" title="A board that isn't listed is searched for by this name. Nothing is known of its layout, so what's found can only be listed.">
+        <div class="checks" style="margin-top:8px"><span class="meta">Look in:</span>
+          <label title="Searches made by volunteers' computers, as every YouTube search is: by the board's name with each kind of video that shows holds close up (installation, hold reviews, unboxing, builds, setting), and for the series known to film it"><input type="checkbox" id="bj-yt" checked autocomplete="off"> YouTube</label>
+          <label title="A DuckDuckGo image search for the board: listed with their pages, not fetched"><input type="checkbox" id="bj-web" checked autocomplete="off"> Web photos</label></div>
+        <div style="text-align:center;margin-top:10px"><button id="bj-go">Find footage</button> <span class="meta" id="bj-note" role="status"></span></div>
+        <details style="margin-top:8px"><summary>Details</summary><div class="notice" style="margin-top:6px">
+          <p>A job looks for footage of a board and ranks it: videos whose titles name the board come first, then the kinds
+            that show holds close up, rather than the first results of one search. For the Tension Board 2 it also fetches
+            the board's layout from Tension's own hold tables, which stays on this server, for the owner alone.</p>
+          <p>From there it isn't built yet: fetching the likeliest videos, lining their frames up with the layout, and making
+            hold models from what they show. The pilot does the first two by hand (design.md, "Boards: the pilot").</p>
+        </div></details>
+        </details>
+      </section>
+      <section>
+        <h2>Boards' jobs</h2>
+        <div id="bjobs"></div>
       </section>
     </div>
 
@@ -1369,6 +1397,7 @@ function goTab(name){
   if (pane === 'projects' || pane === 'upload') { if (pane === 'upload') showUpload(); if (editor || account) { if (polling) projectDetails(); poll(); } }     // followed while it shows (poll() draws them)
   if (pane === 'areas') campaignLoop();      // every 5 s while it shows
   if (pane === 'oareas' || pane === 'lists') renderOutdoor();
+  if (pane === 'boards' || pane === 'bjobs') loadBoards(true);
   if (pane === 'gyms') { loadGyms(); if (!phone.matches) showGyms(true); }      // their map beside them, or the gym picked
   else if (gymsShown()) leaveGyms(['oareas', 'lists', 'areas'].includes(pane) && !phone.matches);
   if (['oareas', 'lists', 'areas'].includes(pane) && !phone.matches) { viewChosen++; showRight('areas', true); }     // the areas' map beside them
@@ -1745,6 +1774,55 @@ function drawGymList(){
     || `<div class="status">${searched ? 'No gym of that name.' : 'No gyms yet: a gym is made by capturing one of its walls with the phone app.'}</div>`;
   drawGyms();
 }
+// Boards (Indoor > Boards, and the owner's Jobs > Boards): the boards as their makers have them, and the jobs that look
+// for footage of them. Asked again every 15 s while a job is finding and its pane shows
+let boardsCache = null, boardsAsked = 0, boardsTimer = 0;
+const mmss = s => s == null ? '' : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+async function loadBoards(now){
+  if (!now && Date.now() - boardsAsked < 15000) return;
+  boardsAsked = Date.now();
+  try { boardsCache = await api('/api/boards'); drawBoards(); }
+  catch (e) { boardsAsked = 0; $('#boards').innerHTML = `<div class="status">Couldn't list the boards: ${esc(e.message)}</div>`; }
+  clearTimeout(boardsTimer);
+  if (paneOn('bjobs') && (boardsCache?.jobs || []).some(j => j.status === 'finding')) boardsTimer = setTimeout(() => loadBoards(true), 15000);
+}
+function drawBoards(){
+  const list = boardsCache?.boards || [], jobs = boardsCache?.jobs;
+  $('#b-count').textContent = list.length ? `(${list.length})` : '';
+  $('#boards').innerHTML = list.map(b => `<div class="card"><b>${esc(b.name)}</b> <span class="meta">${esc(b.maker)}</span>
+    <div class="meta">${esc(b.about)} ${b.adjustable ? `${b.angles[0]}° to ${b.angles[1]}°` : b.angles.map(a => a + '°').join(' or ')}. Hold sets: ${esc(b.sets.join(', '))}.</div>
+    <div class="chips">${b.variants.map(v => `<span class="chip" style="cursor:default"${v.known ? ` title="Its layout is known: ${v.known.holds} holds of ${v.known.shapes} shapes"` : ''}>${esc(v.name)}${v.known ? ' ✓' : ''}</span>`).join('')}</div>
+    <div class="meta">${b.models ? `${b.models} hold shapes have models` : 'No hold models yet.'}</div></div>`).join('') || '<div class="status">No boards.</div>';
+  const pick = $('#bj-board');
+  if (pick.options.length < 2) pick.insertAdjacentHTML('beforeend', list.map(b => `<optgroup label="${esc(b.maker)}: ${esc(b.name)}"><option value="${esc(b.id)}">${esc(b.name)}: any layout and size</option>${
+    b.variants.map(v => `<option value="${esc(v.id)}">${esc(b.name)}: ${esc(v.name)}</option>`).join('')}</optgroup>`).join(''));
+  if (!jobs) return;
+  $('#bjobs').innerHTML = jobs.map(j => `<div class="card" data-id="${esc(j.id)}"><div class="row"><b class="grow">${esc(j.label)}</b>
+      ${j.status === 'finding' ? '<button class="sm sec" data-do="stop">Stop</button>' : ''}<button class="sm danger" data-do="remove" title="The job and what it found; the board's layout stays">Remove</button></div>
+    <div class="meta">${j.status === 'finding' ? `<span class="minispin"></span> finding footage${j.note ? ': ' + esc(j.note) : ''}` : j.status === 'stopped' ? 'stopped'
+      : `found ${j.videos} video${j.videos === 1 ? '' : 's'} (${j.likely} whose titles name the board)${j.sources.includes('web') ? ` and ${j.photos} web photo${j.photos === 1 ? '' : 's'}` : ''}`}
+      · ${esc(j.sources.map(x => x === 'youtube' ? 'YouTube' : 'web photos').join(', '))}</div>
+    <div class="meta">${j.layout ? `Its layout is known: ${j.layout.holds} holds of ${j.layout.shapes} shapes.` : j.layout_note ? esc(j.layout_note) : j.family ? 'Its layout isn\'t known here yet.' : 'Not a board listed here: nothing is known of its layout.'}
+      ${j.status === 'found' ? 'Fetching these, lining them up and making hold models isn\'t built yet.' : ''}</div>
+    ${(j.top || []).length ? `<details><summary class="meta">The likeliest ${j.top.length}</summary>${j.top.map(v => `<div class="meta"><a href="https://www.youtube.com/watch?v=${esc(v.id)}" target="_blank" rel="noopener">${esc(v.title || v.id)}</a>
+      · ${esc(v.channel || v.uploader || '')} · ${mmss(v.duration)} · ${esc(v.why)}</div>`).join('')}</details>` : ''}</div>`).join('') || '<div class="status">No jobs yet.</div>';
+}
+$('#bj-go').onclick = async () => {
+  const note = $('#bj-note'), sources = [$('#bj-yt').checked && 'youtube', $('#bj-web').checked && 'web'].filter(Boolean);
+  note.textContent = '';
+  try {
+    boardsCache = { ...boardsCache, ...(await api('/api/boards/jobs', { method: 'POST', json: { board: $('#bj-board').value || null, name: $('#bj-name').value, sources } })) };
+    $('#bj-name').value = ''; drawBoards(); loadBoards(true);
+  } catch (e) { note.textContent = e.message; }
+};
+$('#bjobs').onclick = async ev => {
+  const id = ev.target.closest('.card')?.dataset.id, what = ev.target.dataset.do;
+  if (!id || !what) return;
+  try {
+    boardsCache = { ...boardsCache, ...(await api(`/api/boards/jobs/${id}${what === 'stop' ? '/stop' : ''}`, { method: what === 'stop' ? 'POST' : 'DELETE' })) };
+    drawBoards();
+  } catch (e) { $('#bj-note').textContent = e.message; }
+};
 async function loadGyms(){
   if (Date.now() - gymsAsked < 60000) return;
   gymsAsked = Date.now();

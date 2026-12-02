@@ -4,8 +4,8 @@
 
 Frames are taken `every` seconds (further apart in a long video, to at most MOST frames), each lined up from the frame
 before it where that holds (lineup.follow(): a tripod's video is the same view throughout) and from nothing otherwise
-(photos.best_fit()). Writes <out>/frames.json: {video, seconds, every, size, frames: [{t, ok, layout, size, H, f, assumed,
-C, matched, wood_in_view, holds_in_view, mm_median, followed}]}, and a few overlays to look at.
+(photos.best_fit()). Writes <out>/frames.json: {video, seconds, every, size, frames: [{t, ok, layout, size, wh, H, f, assumed,
+C, matched, wood_in_view, holds_in_view, mm_median, score, second, followed}]}, and a few overlays to look at.
 """
 from __future__ import annotations
 
@@ -67,7 +67,8 @@ def _run(args: tuple[list[str], float, float, dict[str, str]]) -> list[dict]:
             p = lineup.pose(r["H"], im.shape[1], im.shape[0])
             row.update(ok=True, layout=key[0], size=key[1], wh=[im.shape[1], im.shape[0]], H=np.asarray(r["H"]).tolist(), f=p["f"], assumed=p["assumed"], C=p["C"],
                        matched=r["matched"], wood_in_view=r["wood_in_view"], holds_in_view=r["holds_in_view"],
-                       mm_median=round(r["mm_median"], 1), followed=bool(r.get("followed")))
+                       mm_median=round(r["mm_median"], 1), score=round(float(r["score"]), 1), second=round(float(r["second"]), 1),
+                       followed=bool(r.get("followed")))
             before = r
         else:
             row["why"] = r.get("why")

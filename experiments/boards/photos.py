@@ -40,7 +40,8 @@ def size_of(holds: list[dict], r: dict) -> str:
 def best_fit(im, layouts: dict[tuple[str, str], list[dict]]) -> tuple[tuple[str, str] | None, dict]:
     """The layout and size a picture fits best. The picture is lined up with each layout's biggest board, its size told
     from which parts of that have spots (size_of()), and lined up again with that size's own holds, so that the holds
-    a smaller board hasn't got aren't asked for. Between layouts, the one with more of its wooden holds matched."""
+    a smaller board hasn't got aren't asked for. Between layouts, the one whose place for the board stands furthest above
+    its next best: the wrong layout's best place is no better than chance (128 against 12, on one frame)."""
     found = lineup.lattices(im)
     best_key, best = None, {"ok": False, "why": "no layout fits", "spots": 0}
     for name in sorted({k[0] for k in layouts}):
@@ -51,7 +52,7 @@ def best_fit(im, layouts: dict[tuple[str, str], list[dict]]) -> tuple[tuple[str,
             continue
         key = (name, size_of(layouts[(name, BIGGEST)], big))
         r = lineup.lineup(im, layouts[key], found)
-        if r.get("ok") and (not best.get("ok") or (r["share"] * min(1.0, r["matched"] / 40), r["score"]) > (best["share"] * min(1.0, best["matched"] / 40), best["score"])):
+        if r.get("ok") and (not best.get("ok") or r["score"] - r["second"] > best["score"] - best["second"]):
             best_key, best = key, r
         elif not best.get("ok") and r.get("spots", 0) >= best.get("spots", 0):
             best = r
