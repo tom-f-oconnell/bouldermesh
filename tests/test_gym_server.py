@@ -140,7 +140,11 @@ assert "its wall is one stretch with 1 other capture's" in log_of("aaaa00000007"
 stretch = next(sec for sec in json.loads((server.GYMS / g["id"] / "walls.json").read_text())["sections"] if len(sec["meshes"]) == 2)
 assert {m["mesh"] for m in stretch["meshes"]} == {"bbbb00000001", "bbbb00000007"} and max(p["seen"] for p in stretch["panels"]) == 2
 server.gym_forget("bbbb00000007")     # (its gym's thread isn't running yet: done at once, below, by hand)
-server._gym_job(server._gyms_wanted.get_nowait())
+waiting = []
+while not server._gyms_wanted.empty():      # behind what else the captures asked for (a board look at each), which isn't wanted here
+    waiting.append(server._gyms_wanted.get_nowait())
+assert ("forget", g["id"], "bbbb00000007") in waiting, waiting
+server._gym_job(("forget", g["id"], "bbbb00000007"))
 server.q("DELETE FROM meshes WHERE id=?", "bbbb00000007", write=True)
 server.q("UPDATE projects SET mesh_id=NULL WHERE id=?", "aaaa00000007", write=True)
 gyms.drop(server.GYMS, "aaaa00000007")

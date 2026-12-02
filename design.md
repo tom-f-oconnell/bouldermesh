@@ -3966,7 +3966,10 @@ Measured on made-up climbs (`tests/test_replica.py`, `tests/test_replica_server.
   a hold's piece of the mesh, or bare wall (the wall round a hold's footprint, seen past its edge, is left out). A
   spot's size in pixels and its distance give its size in mm: 7.5 to 22 on the wall is a T-nut. Spots within 7 mm
   of one another from several photos are one, kept if two or more found it and at least 30% of those that could
-  have. `gyms.run()` keeps them with the capture (`tnuts`, and each hold's `holes` in its library model's own
+  have. A hole in a hold is its bolt's if it's dark and 9 mm or wider (an empty bolt hole), or if enough of the
+  photos that found it saw a bolt head round it (`ringed()`): going out from the dark hex socket, the head's light
+  metal rim, then the dark recess it sits in, then the hold, the rim lighter than socket and recess most of the way
+  round (chalk's speckle is light and dark at only some angles). `gyms.run()` keeps them with the capture (`tnuts`, and each hold's `holes` in its library model's own
   coordinates); `VERSION` 3 looks every gym capture over again for them.
 - **Setting on them** (the setter's *Holds on T-nuts*, on when 20 or more are known): after each candidate place
   and its holds are chosen, each hold is moved so that a bolt hole of its (turned as it's to be put) is over a
@@ -3979,13 +3982,13 @@ Measured:
 | | |
 |---|---|
 | A made-up wall photographed from five sides (T-nuts every 20 cm, a seam, 3 mm dirt, a hold over one T-nut) | every T-nut photos saw well found within 3 mm, 10-12 mm across; nothing else; the hold's bolt hole found in its middle |
-| The first real close-up capture (960fc1494b69, one green hold, 0.09 m² of wall, 10 photos at 1080p) | the 4 T-nuts beside the hold, each within a few mm of where the photos show one; 7 small holes on the hold, its bolt's not told from a set screw's (below) |
+| The first real close-up capture (960fc1494b69, one green hold, 0.09 m² of wall, 10 photos at 1080p) | the 4 T-nuts beside the hold, each within a few mm of where the photos show one; 7 small holes on the hold, of which the bolt's alone is called a bolt's (its ring seen in 2 of the 4 photos that found it). Without the ring's going all round, a patch of chalk was a bolt's too |
+| The made-up hold with a bolt head in a recess (6 mm socket) and a set screw's hole (4.5 mm) beside it | the bolt's, by its ring in every photo; the screw's not |
 | Nine holds on a wall with T-nuts every 20 cm | each bolt hole on its own T-nut to 2 mm, moved 15 cm at most, spacing out by under 12 cm; every 5 cm: moved under 4 cm |
 
-- *Not handled.* A bolted hold's hole shows mostly as its bolt head's hex socket, 4-6 mm, as narrow as a set
-  screw's hole, so the real hold's bolt hole wasn't found as one, and holds go by their middles; a ring (a dark
-  recess round a lighter head) would tell them apart. The sizes are from common hardware, not measured on many
-  real captures. T-nuts under holds aren't seen, so a wall's T-nuts are known only where it's bare.
+- *Not handled.* The ring's contrasts (`RING_*`) are set on one real hold and made-up ones: a head painted the
+  hold's colour, or in a recess too shallow to shadow, isn't seen as one, and that hold goes by its middle. The
+  sizes are from common hardware, not measured on many real captures. T-nuts under holds aren't seen, so a wall's T-nuts are known only where it's bare.
 
 ### Asked for from a mesh's card
 

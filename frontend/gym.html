@@ -274,7 +274,7 @@ function about(h, long) {
   const times = `${plural(h.sightings.length, 'sighting')}${h.count > 1 ? `, ${h.count} at once` : ''}`;
   const fixed = h.type !== 'volume' || h.fixed == null ? '' : `<br><span class="mute">${h.fixed ? 'Part of the wall, as far as setting goes' : 'Moved by setters, like a hold'}</span>`;
   const sorted = long ? `<br><span class="mute">Sorted as ${h.typed ? `a ${TYPE_ONE[h.type].toLowerCase()} by an editor (by its shape: ${TYPE_ONE[h.type_auto].toLowerCase()}, ${esc(h.type_why)})` : `${esc(h.type_why)}`}</span>` : '';
-  const holes = !long || !h.holes?.found ? '' : `<br><span class="mute">${plural(h.holes.found, 'hole')} found in its photos${h.holes.bolts ? `, ${h.holes.bolts === 1 ? 'one' : h.holes.bolts} wide enough for its bolt` : ''}</span>`;
+  const holes = !long || !h.holes?.found ? '' : `<br><span class="mute">${plural(h.holes.found, 'hole')} found in its photos${h.holes.bolts ? `, ${h.holes.bolts === 1 ? 'one' : h.holes.bolts} its bolt's` : ''}</span>`;
   return `${swatches(h)}<b>${TYPE_ONE[h.type] || 'Hold'}</b> ${cm(h.r_m * 2)} across, ${cm(h.h_m)} out${h.grip ? `<br>${esc(h.grip.replace(/^[a-z]+, (?=\d)/, ''))}` : ''}<br>${seen}${fixed}${sorted}<br><span class="mute">${times}${long && colours ? ` · ${esc(colours)}` : ''}${long ? ` · ${h.faces} triangles` : ''}</span>${holes}`
     + (long ? `<br><span class="mute" id="seenin">${[...new Set(h.sightings.map(s => s.mesh))].map(m => esc(captureNames[m] || 'a capture')).join(' · ')}</span>` : '');
 }

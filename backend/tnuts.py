@@ -14,9 +14,14 @@ millimetres of one another are one; one is kept if at least VIEWS_LEAST photos f
 those near and square enough on to have seen it did. Dirt, chalk, a route's tag's letters can be dark round spots too,
 but are rarely seen as such from several sides at one place.
 
-What's unsure: the sizes (BOLT_MM and the T-nut's) are guesses from common hardware, not measured on real captures
-yet; a spot under a hold's edge, seen past it, may be put on the wall behind; holes on a hold's underside are seldom
-photographed.
+A hold with its bolt in shows little of its hole as dark: the bolt head's hex socket, no wider than a set screw's
+hole. What tells them apart is round it (ringed()): the head's light metal rim, then the dark recess it sits in,
+then the hold. A hole is a bolt's if enough of the photos that found it saw that ring, or if it's dark and wide (an
+empty bolt hole).
+
+What's unsure: the sizes (BOLT_MM and the T-nut's) and the ring's contrasts (RING_*) are guesses from common hardware
+and one real capture; a spot under a hold's edge, seen past it, may be put on the wall behind; holes on a hold's
+underside are seldom photographed.
 """
 from __future__ import annotations
 
@@ -33,8 +38,15 @@ SPOTS_MOST = 4000       # the darkest spots of a photo kept
 NEAR_M = 0.05           # a ray this near a hold's pieces' bounds is tried against its faces
 WALL_MM = (7.5, 22.0)   # a T-nut's hole is this wide (one is 10 to 12 mm; dirt a few)
 HOLE_MM = (3.0, 30.0)   # and a hole in a hold, its bolt's or a set screw's
-BOLT_MM = 6.0           # a hole in a hold at least this wide may be its bolt's (a set screw's is 3-5 mm; the bolt's head's
-                        # hex socket, the darkest of its recess, can be as small as this)
+BOLT_MM = 9.0           # a dark hole in a hold this wide is an empty bolt hole (a set screw's is 3-5 mm, and a bolt's head's
+                        # hex socket, all that's dark of a bolted one, 4-6 mm: that's told by its ring, ringed())
+RING_OUT = 4.0          # a spot's surroundings are looked at out to this many times its radius
+RING_LIGHT = 0.12       # a bolt head's rim is lighter than its socket by this share of the hold's surface round it,
+RING_DARK = 0.10        # and the recess round the head darker than the rim by this share,
+RING_UNDER = 0.06       # and darker than the surface round it by this share
+RING_ROUND = 0.7        # and the rim is lighter than the socket and the recess at this share of the way round (chalk's
+                        # speckle, light and dark grains, isn't: it's a ring at only some angles)
+RING_VOTES = 0.4        # a hole is a bolt's if this share of the photos that found it (and two at least) saw its ring
 SAME_MM = 7.0           # spots this near one another (or 0.45 of their size, if more) are one
 VIEWS_LEAST = 2         # photos that have to find one
 SHARE_LEAST = 0.3       # of those near and square enough on to have seen it
@@ -104,6 +116,44 @@ def spots(gray, sigmas=SIGMAS, most: int = SPOTS_MOST):
         near = np.hypot(S[:, 0] - S[i, 0], S[:, 1] - S[i, 1]) < 0.6 * ACROSS * np.maximum(S[:, 2], S[i, 2])     # within its edge
         taken |= near
     return S[keep]
+
+
+def ringed(gray, x: float, y: float, r0: float) -> float:
+    """Whether a dark spot (at x, y, r0 pixels across its middle) is a bolt's head in its recess: going out from its
+    middle, dark (the head's hex socket), light (the head's metal rim, or its washer), dark again (the recess's
+    shadow), then the hold's own surface, lighter. A set screw's hole is dark, then the surface. Each ring is the mean
+    of 24 points round it, so a slant (an ellipse) blurs but doesn't hide it; and the rim has to be lighter than the
+    socket and the recess most of the way round, which chalk's speckle isn't.
+
+    Returns:
+        How wide the recess is, pixels (0: not a bolt's head).
+    """
+    np = _np()
+    steps = np.arange(0.0, RING_OUT + 1e-9, 0.2)
+    a = np.linspace(0, 2 * math.pi, 24, endpoint=False)
+    xs = np.rint(x + np.multiply.outer(steps * r0, np.cos(a))).astype(np.int64)
+    ys = np.rint(y + np.multiply.outer(steps * r0, np.sin(a))).astype(np.int64)
+    if xs.min() < 0 or ys.min() < 0 or xs.max() >= gray.shape[1] or ys.max() >= gray.shape[0]:
+        return 0.0
+    seen = np.asarray(gray, np.float32)[ys, xs]
+    prof = seen.mean(1)
+    surface = float(np.median(prof[steps >= RING_OUT - 0.8]))
+    centre = float(prof[:2].mean())
+    if surface <= 8:
+        return 0.0
+    rim = np.flatnonzero((steps >= 0.3) & (steps <= 2.4))
+    i = int(rim[np.argmax(prof[rim])])
+    after = np.flatnonzero((steps > steps[i]) & (steps <= steps[i] + 1.8))
+    if not len(after):
+        return 0.0
+    j = int(after[np.argmin(prof[after])])
+    peak, trough = float(prof[i]), float(prof[j])
+    if peak - centre < RING_LIGHT * surface or peak - trough < RING_DARK * surface or surface - trough < RING_UNDER * surface:
+        return 0.0
+    if ((seen[i] > seen[j]) & (seen[i] > seen[:2].mean(0))).mean() < RING_ROUND:
+        return 0.0
+    out = np.flatnonzero((steps > steps[j]) & (prof >= trough + 0.6 * (surface - trough)))
+    return 2 * float(steps[out[0]]) * r0 if len(out) else 0.0
 
 
 def _rays(cam: dict, S):
@@ -295,7 +345,8 @@ def find(panels: list, holds: list, cams: list[dict], photos, own: int | None = 
             lu, lv, lz = pan.coords(c + on_hold[k] * d[k])
             dm = size_px[k] * on_hold[k] / cam["fx"] * 1000 / math.sqrt(max(0.3, float(-(d[k] @ pan.n))))
             if HOLE_MM[0] <= dm <= HOLE_MM[1]:
-                hold_spots[h.id].append((lu - h.at[0], lv - h.at[1], lz, dm, ci, S[k, 3]))
+                rim = ringed(gray, S[k, 0], S[k, 1], size_px[k] / 2)
+                hold_spots[h.id].append((lu - h.at[0], lv - h.at[1], lz, dm, ci, S[k, 3], float(rim > 0)))
         walled = np.flatnonzero(~held & (which >= 0))
         if not len(walled):
             continue
@@ -342,12 +393,14 @@ def find(panels: list, holds: list, cams: list[dict], photos, own: int | None = 
             of = _could_see(pan.point(q[0] + h.at[0], q[1] + h.at[1], q[2]), None, usable)
             if views < SHARE_LEAST * of:
                 continue
-            got.append({"p": [round(float(x), 4) for x in q], "d_mm": round(dm, 1), "views": views, "of": of, "bolt": dm >= BOLT_MM})
+            ringed_in = len(set(A[idx][A[idx, 6] > 0, 4].astype(int).tolist()))      # photos that saw a bolt head's ring there
+            bolt = dm >= BOLT_MM or ringed_in >= max(2, RING_VOTES * views)
+            got.append({"p": [round(float(x), 4) for x in q], "d_mm": round(dm, 1), "views": views, "of": of, "ringed": ringed_in, "bolt": bolt})
         if got:
             holes[h.id] = got
     if log:
         log(f"gym: {len(tnuts)} T-nut(s) found in the walls' photos, and {sum(len(v) for v in holes.values())} hole(s) in "
-            f"{len(holes)} of {len(holds)} hold(s) ({sum(1 for v in holes.values() for x in v if x['bolt'])} wide enough for a bolt)")
+            f"{len(holes)} of {len(holds)} hold(s) ({sum(1 for v in holes.values() for x in v if x['bolt'])} of them a bolt's)")
     return tnuts, holes
 
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """T-nuts and holds' holes found in photos (tnuts.py): a made-up wall with T-nuts on a grid, a seam between its sheets
-and specks of dirt, a hold bolted over one T-nut with its bolt hole in the middle of its face, photographed from
-several sides. Offline, a few seconds."""
+and specks of dirt, a hold bolted over one T-nut (its bolt's head in a recess in the middle of its face, a set screw's
+hole beside it), photographed from several sides. Offline, a few seconds."""
 from __future__ import annotations
 
 import math
@@ -25,6 +25,7 @@ import tnuts  # noqa: E402
 # the wall: the plane z = 0 seen from +z, 1.2 m square round the origin; T-nuts every 20 cm, 11 mm across
 NUTS = [(u, v) for u in np.arange(-0.5, 0.51, 0.2) for v in np.arange(-0.5, 0.51, 0.2)]
 HOLD_AT, HOLD_HALF, HOLD_OUT = (0.1, 0.1), 0.06, 0.03       # a hold over the T-nut at (0.1, 0.1): a block 12 cm square, 3 cm out
+SCREW = (0.035, -0.03)                                      # a set screw's hole on its face, 4.5 mm across
 SPECKS = [(0.0, -0.2), (-0.2, 0.2)]                         # 3 mm dirt: too small for a T-nut
 pan = gymwall.Panel([0, 0, 0], [0, 0, 1], np.ones((int(1.2 / gymwall.CELL), int(1.2 / gymwall.CELL)), bool), -0.6, -0.6, 1.44,
                     up=(0, 1, 0), pid="p1", u=[1, 0, 0], v=[0, 1, 0])
@@ -68,7 +69,11 @@ def render(cam):
     Q = c + t_face[..., None] * d
     dx, dy = Q[..., 0] - HOLD_AT[0], Q[..., 1] - HOLD_AT[1]
     face = (t_face > 0) & (np.abs(dx) <= HOLD_HALF) & (np.abs(dy) <= HOLD_HALF)
-    img = np.where(face, np.where(np.hypot(dx, dy) < 0.006, 30.0, 110.0), img)
+    r = np.hypot(dx, dy)
+    # the bolt: its head's hex socket (6 mm), its light rim (to 13 mm), the dark recess round it (to 20 mm); the screw's hole
+    bolt = np.where(r < 0.003, 30.0, np.where(r < 0.0065, 185.0, np.where(r < 0.010, 35.0, 110.0)))
+    bolt = np.where(np.hypot(dx - SCREW[0], dy - SCREW[1]) < 0.00225, 30.0, bolt)
+    img = np.where(face, bolt, img)
     for axis, side in ((0, -1), (0, 1), (1, -1), (1, 1)):
         plane = HOLD_AT[axis] + side * HOLD_HALF
         t_side = (plane - c[axis]) / d[..., axis]
@@ -100,14 +105,24 @@ for t in found:
     near = min(math.hypot(t["at"][0] - u, t["at"][1] - v) for (u, v) in NUTS if (u, v) not in under)
     assert near < 0.004, t
     assert 8.0 <= t["d_mm"] <= 15.0 and t["views"] >= 2, t
-# the hold's bolt hole: in its middle on its face, wide enough for a bolt
-assert list(holes) == ["h1"] and len(holes["h1"]) == 1, holes
-bolt = holes["h1"][0]
-assert bolt["bolt"] and np.linalg.norm(np.array(bolt["p"]) - [0, 0, HOLD_OUT]) < 0.004 and 8 <= bolt["d_mm"] <= 16, bolt
+# the hold's bolt: its socket in its middle, a bolt's by the ring round it; the set screw's hole, no wider, isn't
+assert list(holes) == ["h1"] and len(holes["h1"]) == 2, holes
+bolt = next(x for x in holes["h1"] if np.linalg.norm(np.array(x["p"]) - [0, 0, HOLD_OUT]) < 0.004)
+screw = next(x for x in holes["h1"] if x is not bolt)
+assert bolt["bolt"] and bolt["d_mm"] < tnuts.BOLT_MM and bolt["ringed"] >= 2, bolt
+assert not screw["bolt"] and screw["ringed"] == 0 and np.linalg.norm(np.array(screw["p"][:2]) - SCREW) < 0.004, screw
 # in the library model's own coordinates: a model put on the wall 90 degrees turned has it where the turn puts it
 M = holdlib.matrix(pan, HOLD_AT, {"turn_deg": 90.0, "shift": [0.0, 0.0]}, 1.0)
-inm = tnuts.in_model(holes["h1"], hold, pan, M, 1.0)
+inm = tnuts.in_model([bolt], hold, pan, M, 1.0)
 assert np.linalg.norm(np.array(inm[0]["p"]) - [0, 0, HOLD_OUT]) < 0.004, inm
+# an empty bolt hole, dark and wide, is a bolt's with no ring; a profile of the hold alone isn't one
+flat = np.full((200, 200), 110, np.uint8)
+assert tnuts.ringed(flat, 100, 100, 5) == 0
+yy, xx = np.mgrid[0:200, 0:200]
+rr = np.hypot(xx - 100, yy - 100)
+target = np.where(rr < 5, 30, np.where(rr < 11, 185, np.where(rr < 17, 35, 110))).astype(np.uint8)
+assert 30 <= tnuts.ringed(target, 100, 100, 5) <= 40, tnuts.ringed(target, 100, 100, 5)
+assert tnuts.ringed(np.where(rr < 5, 30, 110).astype(np.uint8), 100, 100, 5) == 0, "a set screw's: dark, then the hold"
 # several captures' finds as one
 m = tnuts.merged([{"p": [0, 0, 0], "views": 2, "d_mm": 10}, {"p": [0.005, 0, 0], "views": 3, "d_mm": 12}, {"p": [0.1, 0, 0], "views": 2, "d_mm": 11}])
 assert len(m) == 2 and m[0]["views"] == 5 and abs(m[0]["p"][0] - 0.003) < 1e-6, m
