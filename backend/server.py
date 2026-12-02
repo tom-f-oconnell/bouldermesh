@@ -6289,7 +6289,13 @@ def mesh_tiers(fresh: bool = False) -> dict:
     ids["roi"], ids["roi_replace"] = [mid for mid, _ in cropped], replace
     shares = [s for _, s in cropped]
     adds = adds_summary()
-    report = {"roi": len(cropped), "roi_urgent": sum(s is not None and s > roicrop.URGENT for s in shares),
+    try:
+        alone = alone_tier()
+    except Exception as e:  # noqa: BLE001 - only this count
+        print(f"tiers: alone: {type(e).__name__}: {e}", flush=True)
+        alone = {"climbs": 0, "carriers": []}
+    ids["alone"] = alone["carriers"]
+    report = {"alone": alone["climbs"], "alone_boulders": len(alone["carriers"]), "roi": len(cropped), "roi_urgent": sum(s is not None and s > roicrop.URGENT for s in shares),
               "roi_flagged": sum(s is not None and s > roicrop.FLAG for s in shares), "roi_unknown": shares.count(None),
               "roi_replace": len(replace), "collapsed": len(ids["collapsed"]), "vggt": len(ids["vggt"]), "clip": len(ids["clip"]), "clip_waits": clip_waits,
               "frames": len(ids["frames"]), "frames_unchecked": len(framing["unchecked"]), "frames_check": dict(_frames_check),
@@ -8871,7 +8877,18 @@ def pool_fell_short(pid: str | None) -> bool:
     p = q("SELECT status, mesh_id FROM projects WHERE id=?", pid, one=True) if pid else None
     if not p or p["status"] == "done":
         return False
-    return p["status"] == "harvested" or (p["status"] == "failed" and bool(too_few_placed(pid)))
+    if p["status"] != "failed":
+        return p["status"] == "harvested"
+    try:    # its log read once while it's unchanged: alone_tier() asks of every boulder's, every TIERS_EVERY
+        stamp = (PROJECTS / pid / "job.log").stat().st_mtime
+    except OSError:
+        stamp = None
+    if pid not in _short or _short[pid][0] != stamp:
+        _short[pid] = (stamp, bool(too_few_placed(pid)))
+    return _short[pid][1]
+
+
+_short: dict[str, tuple[float | None, bool]] = {}    # pool_fell_short() of failed projects: {pid: (their log's mtime, it)}
 
 
 def pooled_climbs(pid: str) -> list[str]:
@@ -8880,14 +8897,6 @@ def pooled_climbs(pid: str) -> list[str]:
         return [c["id"] for c in json.loads((PROJECTS / pid / CLIMBS_FILE).read_text())["climbs"] if c.get("projects")]
     except (OSError, ValueError, KeyError, TypeError):
         return []
-
-
-def pooled_at(pid: str) -> float:
-    """When a boulder's or pool's project last pooled its climbs' photos (its climbs.json); 0 if it hasn't."""
-    try:
-        return float(json.loads((PROJECTS / pid / CLIMBS_FILE).read_text()).get("created") or 0)
-    except (OSError, ValueError, TypeError):
-        return 0.0
 
 
 def has_own_mesh(climb_id: str) -> bool:
@@ -9069,7 +9078,7 @@ def alone_tier() -> dict:
     for p in q("SELECT id, boulder FROM projects WHERE kind='boulder' AND boulder IS NOT NULL AND status IN ('harvested','failed')"):
         key = p["boulder"]
         if is_rest(key) or is_pool(key) or not pool_fell_short(p["id"]) or boulder_mesh_stands(key) \
-                or _split_done.get(key, 0) > pooled_at(p["id"]):
+                or _split_done.get(key, 0) > (pooled_at(key) or 0):
             continue
         members = pooled_climbs(p["id"])
         if not members:
@@ -21975,7 +21984,7 @@ def admin_holder_set(body: dict) -> dict:
 
 def admin_remake_tier(body: dict) -> dict:
     """Queue the meshes of one of mesh_tiers()'s tiers to be made again at low priority (queue_remakes()):
-    {"tier": "pipeline" | "fallback" | "new_data" | "grouping" | "roi" | "collapsed" | "vggt" | "clip" | "frames", "add": true to add new photos to meshes' models rather than
+    {"tier": "pipeline" | "fallback" | "new_data" | "grouping" | "roi" | "collapsed" | "vggt" | "clip" | "frames" | "alone", "add": true to add new photos to meshes' models rather than
     remake}."""
     tier = body.get("tier")
     if tier not in REMAKE_RANKS:
@@ -21991,6 +22000,18 @@ def admin_remake_tier(body: dict) -> dict:
                 + (f"; {kept['busy']} busy or queued already" if kept["busy"] else "")
                 + (f"; {full['queued']} that kept no cameras to be made from scratch" if full and full["queued"] else "")
                 + (f" ({full['not_in_area']} of those in no area, left)" if full and full["not_in_area"] else "")}
+    if tier == "alone":     # each boulder's climbs in smaller pools, or on their own, by a climb of it in its area
+        n = 0
+        for c in mesh_tiers(fresh=True)["ids"]["alone"]:
+            row = q("SELECT status FROM campaign_items WHERE campaign_id=? AND source_id=? AND redo IS NULL", c["campaign"], c["source"], one=True)
+            if not row:
+                continue
+            set_item(c["campaign"], c["source"], status="pending", retry=0, redo="split", was=row["status"], redo_started=0,
+                     old_rerun=REMAKE_RANKS["alone"], note=f"queued to {REDO_NAMES['split']}, at low priority")
+            n += 1
+        tiers_changed()
+        return {"result": f"queued {plural(n, 'boulder')} whose climbs' photos weren't enough together, to mesh their climbs in smaller "
+                          "pools where their photos match, or on their own, at low priority"}
     if tier == "frames":    # their climbs harvested again, for the frames, then meshed again
         got = queue_reframes(mesh_tiers(fresh=True)["ids"]["frames"])
         return {"result": f"queued {got['queued']} climb(s) to be harvested again and rebuilt at low priority"

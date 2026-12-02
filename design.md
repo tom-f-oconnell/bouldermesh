@@ -1196,6 +1196,16 @@ cost of one reconstruction a boulder. Whether a boulder's mesh shows each climb 
 hasn't been measured yet: if some are much worse, `areas.meshes` "climbs" meshes every climb on its own, as from Nov 9.
 A climb volunteers fetch more for later is harvested again, and its boulder meshed again as a new version.
 
+**When a boulder's photos aren't enough together (Dec 2).** Pooling comes first, as one mesh of a rock is wanted
+rather than one per climb. Until Dec 2, when a boulder's pool was judged too few viewpoints, or placed too few photos,
+its climbs were left skipped with it, though 32 of the 312 such climbs then had their own harvests judged enough to
+mesh. Now the climbs with no mesh are compared (`link_climbs()`, as an area's climbs on a lowest area of several rocks
+are) and those whose photos match, short of all of them again, are pooled; a pool that falls short too, and each climb
+matching none, falls back to the climb on its own where its own harvest's verdict is marginal or good
+(`split_short_pool()`). Each is tried once since it was last harvested (`own_tried`). A failure that says nothing about
+the photos (a machine's disk full, say) doesn't count: those are retried as they are. Boulders from before are a tier
+of their own on the admin page, queued on one of their climbs as a "split" redo.
+
 **What a boulder's mesh leaves out (Nov 11).** The Buttermilks' Drifter/Smoking Boulder showed what meshing each climb
 its boulder's mesh hardly showed on its own from its whole harvest did:
 - **What was made.** It placed 139 of the 234 photos pooled from 9 climbs. Smoking, East Face Sit and Les Trois

@@ -355,6 +355,12 @@ climb's mesh by rebuilding it, a boulder's by meshing its boulder again, a pool'
 change touches, those get a tier of their own; only where none can is `PIPELINE_VERSION` raised (a change to how
 photos are placed or meshed) or `TEXTURE_VERSION` (to texturing alone).
 
+**When a boulder's photos aren't enough together.** Areas mesh a boulder whole first. When its climbs' photos together
+are judged too few viewpoints, or too few of them can be placed together, its climbs with no mesh are meshed in smaller
+pools where their photos match, and each left whose own photos are enough on its own (once since it was last
+harvested). A machine's failure isn't taken for that: it's retried as it is. The admin page counts the climbs on
+boulders from before this that would be tried so, and *Smaller pools, then alone* queues them at low priority.
+
 **Meshes OpenMVS cropped.** From Nov 15 to Nov 24, 2026, OpenMVS 2.4 guessed a region of interest for each mesh, chose
 each depth map's neighbouring photos by it and dropped the dense points outside it (93% of Swing Dance Boulder's).
 `backend/roicrop.py` reads from each such mesh's job log whether it was densified so and how much was cut (kept in its
@@ -2036,6 +2042,7 @@ gets every optional check; the tests also pass without them.
     python3 tests/test_forget_videos.py # offline: deleting kept videos by hand, on the server and the backup
     python3 tests/test_archive_restore.py # offline: videos volunteers are asked for, sent back from the backup's archive instead
     python3 tests/test_tiers.py       # offline: what made each mesh, what's out of date by tier, remaking a tier
+    python3 tests/test_pool_split.py  # offline: a boulder's photos not enough together: smaller pools, then each alone
     python3 tests/test_frames.py      # offline: a video's frames on made-up videos: repeats, one shot, an edit's shots, a linked moment, a long video
     python3 tests/test_kept.py        # offline: a mesh made again from its cameras as they were, what they made carried over
     python3 tests/test_textmask.py    # offline: text masked for texturing (the detector itself only if cached, or MODELS=1)

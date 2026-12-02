@@ -395,14 +395,16 @@ got = items(c["id"])
 assert got["Alpha"]["mesh_id"] == got["Alpha2"]["mesh_id"] == server.q("SELECT mesh_id FROM projects WHERE kind='boulder'", one=True)["mesh_id"]
 server.q("DELETE FROM pools WHERE key='poolkey'", write=True)
 print("rebuilding a boulder meshed whole OK")
-# a boulder whose pooled photos aren't enough: its climbs are skipped with it
+# a boulder whose pooled photos aren't enough: each of its climbs whose own are enough meshed on its own (split_short_pool();
+# until Dec 2, 2026, all were skipped with it), the others skipped with it
 fresh()
 server.q("DELETE FROM projects", write=True)
-outcome["pooled"] = "poor"
+outcome.update(pooled="poor", Alpha2="poor")
 c = server.create_campaign("", "popularity", HEAD + "".join(line for line in CSV.splitlines(True)[1:] if line.split(",")[0] in ("Alpha", "Alpha2")))
 run_all(c["id"], limit=10)
 got = items(c["id"])
-assert got["Alpha"]["status"] == got["Alpha2"]["status"] == "skipped" and not got["Alpha"]["mesh_id"], (got["Alpha"], got["Alpha2"])
+assert got["Alpha"]["status"] == "done" and got["Alpha"]["mesh_id"] and "on its own" in got["Alpha"]["note"], got["Alpha"]
+assert got["Alpha2"]["status"] == "skipped" and not got["Alpha2"]["mesh_id"], got["Alpha2"]
 assert "not enough different viewpoints" in got["Alpha2"]["note"] and server.campaign_status(c["id"]) == "done"
 pipeline.reconstruct = real_rec
 outcome.clear()
