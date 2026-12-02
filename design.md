@@ -3989,6 +3989,14 @@ every variant uses the same holds at other places and turns, so footage of any v
   panel's middle being column F. A site is the same hold on every board of that setup, so captures pool by setup and
   site. A hold set twice is one library model at two sites, as the gym library already makes two holds of one shape
   in any capture (two sightings of one entry, `holdlib.Library.take()`), and the list shows the sites one model is at.
+- **A Kilter Board Original's are named the same way** (the user, Dec 2), though Kilter's app names holds by its own
+  ids, not by place: the names are ours. Its bolt-on holds sit on a 20 cm square grid (Kilter's specification, 2018),
+  a hold in every hole, so the grid is that board's layout as far as which hold is where: 18 columns by 18 rows on a
+  12x12 (323 bolt-ons: all but one), 12 by 18 on an 8x12, 24 by 18 on a 16x12, 11 by 15 on a 7x10 and 18 by 21 on a
+  12x14, each counted from Kilter's own numbers of bolt-ons. Columns are lettered from the left (A to R on a 12x12)
+  and rows numbered from the bottom. The screw-on feet between them aren't named. The sizes nest in Kilter's app, but
+  which of a bigger board's columns a smaller one's are isn't known here, so names are per size. The Homewall
+  layouts aren't named: nothing found says their grid.
 - **Not built:** fetching the likeliest videos, lining them up, and making hold models from them. The pilot below does the first two by hand, and is the evidence for how to build them. A board's
   hold models, once there are any, are shown and not offered as files (the user, Dec 1, 2026).
 

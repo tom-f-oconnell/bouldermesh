@@ -20834,7 +20834,7 @@ def board_identify(pid: str) -> dict | None:
         except (OSError, ValueError):
             cams = []
         got = boardholds.identify(rec, cams, PROJECTS / pid / "photos", layout) if layout else \
-            boardholds.identify_grid(rec, sites, len(boards_mod.MOON_COLUMNS), max(x["row"] for x in sites), boards_mod.MOON_PITCH_MM)
+            boardholds.identify_grid(rec, sites, max(x["col"] for x in sites) + 1, max(x["row"] for x in sites), boards_mod.grid_pitch(vid))
     BOARDS.keep_holds(pid, {**head, **got})
     label = boards_mod.variants()[vid]["label"]
     append_log(pid, f"board: {len(got['holds'])} of its {got.get('of', 0)} holds are the {label}'s, "

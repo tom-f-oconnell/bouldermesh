@@ -46,6 +46,13 @@ MOON_COLUMNS = "ABCDEFGHIJK"
 MOON_PITCH_MM = 200.0
 MOON_JOINTS = (6, 12)       # rows after which the next is MOON_JOINT_MM further
 MOON_JOINT_MM = 20.0
+# a Kilter Board Original's bolt-on holds sit on a 20 cm square grid too (Kilter's own specification, 2018), a hold
+# in every hole: (columns, rows) by size, from its counts of bolt-ons (323 on a 12x12: 18 by 18 but one). Kilter's
+# app names holds by its own ids, not by place, so these names are ours, in the MoonBoard's way: a column letter from
+# the left and a row from the bottom, "A1"; the screw-on feet between them aren't named. The sizes nest in Kilter's
+# app, but which columns of a bigger board a smaller one's are isn't known here, so a name is of its size's grid
+KILTER_PITCH_MM = 200.0
+KILTER_GRIDS = {"7x10": (11, 15), "8x12": (12, 18), "12x12": (18, 18), "12x14": (18, 21), "16x12": (24, 18)}
 LOOK_VERSION = 1        # captures looked at by an older look() are looked at again
 LOOK_PHOTOS = 6         # a capture's photos lined up with the boards, at most: spread through it
 LOOK_LEAST = 2          # it looks like a board if this many of them line up with one of its layouts,
@@ -423,17 +430,26 @@ class Store:
 
 
 def grid(vid: str) -> list[dict] | None:
-    """A board's sites named by its grid, for a board whose holds are known by where they are (the MoonBoard), not by a
-    layout kept here: [{id ("F7"), col, row, x, y (mm: x from the middle column, to the right as you face it; y up
-    from the bottom row)}]; None for any other board."""
+    """A board's sites named by its grid, for a board whose holds are known by where they are (the MoonBoard, the
+    Kilter Board Original), not by a layout kept here: [{id ("F7"), col, row, x, y (mm: x from the middle column, to
+    the right as you face it; y up from the bottom row)}]; None for any other board."""
     v = variants().get(vid)
-    if not v or v["family"] != "moonboard":
+    if not v:
         return None
-    rows = 12 if "mini" in vid else 18
-    mid = (len(MOON_COLUMNS) - 1) / 2
-    return [{"id": f"{c}{r}", "col": i, "row": r, "x": (i - mid) * MOON_PITCH_MM,
-             "y": (r - 1) * MOON_PITCH_MM + MOON_JOINT_MM * sum(r > j for j in MOON_JOINTS)}
-            for r in range(1, rows + 1) for i, c in enumerate(MOON_COLUMNS)]
+    if v["family"] == "moonboard":
+        letters, rows, pitch, joints = MOON_COLUMNS, 12 if "mini" in vid else 18, MOON_PITCH_MM, MOON_JOINTS
+    elif v["family"] == "kilter-original" and vid.rsplit("-", 1)[1] in KILTER_GRIDS:
+        cols, rows = KILTER_GRIDS[vid.rsplit("-", 1)[1]]
+        letters, pitch, joints = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[:cols], KILTER_PITCH_MM, ()
+    else:
+        return None
+    mid = (len(letters) - 1) / 2
+    return [{"id": f"{c}{r}", "col": i, "row": r, "x": (i - mid) * pitch, "y": (r - 1) * pitch + MOON_JOINT_MM * sum(r > j for j in joints)}
+            for r in range(1, rows + 1) for i, c in enumerate(letters)]
+
+
+def grid_pitch(vid: str) -> float:
+    return KILTER_PITCH_MM if vid.startswith("kilter-") else MOON_PITCH_MM
 
 
 def board_of(rec: dict | None) -> str | None:

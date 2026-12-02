@@ -117,7 +117,7 @@ assert next(x for x in SITES if x["id"] == "F7")["y"] - next(x for x in SITES if
 site = {x["id"]: x for x in SITES}
 
 
-def moon(names: list[str], tilt_deg: float = 2.0, panel_mid: str = "F") -> dict:
+def moon(names: list[str], tilt_deg: float = 2.0, panel_mid: str = "F", site: dict = site) -> dict:
     """A MoonBoard capture's record: its holds at these sites, on a panel whose grid is turned a little from its up."""
     rng = np.random.default_rng(len(names))
     a = math.radians(tilt_deg)
@@ -158,6 +158,13 @@ for case, these, by in (("whole", names, "holds"), ("no outer columns", [x for x
         assert np.linalg.norm(C[:3, 3]) < 0.015 and abs(np.linalg.det(C[:3, :3]) - 1) < 0.02, (case, h["id"], C.round(3))
 moon_pool = boardholds.pool([{**mg, "gym": "g2", "project": "p2", "mesh": "m2", "variant": "moonboard-masters-2019"}])
 assert "moonboard-masters-2019 C9" in moon_pool and moon_pool["moonboard-masters-2019 C9"]["best"]["lib"] == moon_pool["moonboard-masters-2019 H14"]["best"]["lib"]
+# a Kilter Board Original: its own grid (18 by 18 on a 12x12), named by us in the same way
+KILTER = boards.grid("kilter-original-12x12")
+assert len(KILTER) == 324 and KILTER[-1]["id"] == "R18" and len(boards.grid("kilter-original-16x12")) == 432 and boards.grid("kilter-homewall-7x10-mainline") is None
+kname = ["A1", "R18", "A18", "R2", "I9", "J9", "C14", "P5", "F17", "M11", "D3", "Q15", "G8", "K13", "B10", "O7", "H16", "L4", "E12", "N18"]
+kg = boardholds.identify_grid(moon(kname, -1.5, "I", {x["id"]: x for x in KILTER}), KILTER, 18, 18, boards.grid_pitch("kilter-original-12x12"))
+assert kg["ok"] and sorted(h["id"] for h in kg["holds"]) == sorted(kname) and kg["columns_by"] == "holds", kg.get("why")
+assert all(h["id"] == t for h, t in ((h, next(x["truth"] for x in moon(kname, -1.5, "I", {x["id"]: x for x in KILTER})["holds"] if x["id"] == h["hold"])) for h in kg["holds"]))
 assert not boardholds.identify_grid(moon(["A1", "K1"] + [f"F{r}" for r in range(1, 19)] + ["F18"]), SITES, 11, 12, 200.0)["ok"], "more rows than a Mini has"
 
 # ---- the server: confirmed, identified on the gyms' thread; counted for editors alone; unsaid, dropped

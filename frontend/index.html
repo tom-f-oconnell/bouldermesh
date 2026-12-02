@@ -1863,7 +1863,7 @@ function drawBoards(){
     <div class="meta">${esc(b.about)} ${b.adjustable ? `${b.angles[0]}° to ${b.angles[1]}°` : b.angles.map(a => a + '°').join(' or ')}. Hold sets: ${esc(b.sets.join(', '))}.</div>
     <div class="chips">${b.variants.map(v => `<span class="chip${v.models ?? b.models ? '' : ' off'}" style="cursor:${v.models ?? b.models ? 'default' : 'not-allowed'}" aria-disabled="${!(v.models ?? b.models)}"${v.known || v.captures ? ` title="${[v.known ? `Its layout is known: ${v.known.holds} holds of ${v.known.shapes} shapes` : '', v.captures ? `${v.captures} gym capture${v.captures === 1 ? '' : 's'} of it` : ''].filter(Boolean).join('. ')}"` : ''}>${esc(v.name)}${v.captures ? ` · ${v.captures}` : ''}</span>`).join('')}</div>
     ${b.variants.some(v => v.known) ? `<div class="meta">Layout known (every hold's place and shape): ${esc(b.variants.filter(v => v.known).map(v => v.name).join(', '))}.</div>` : ''}
-    <div class="meta">${b.models ? `${b.models} ${b.id === 'moonboard' ? 'holds (by their place on its grid)' : 'hold shapes'} have models` : 'No hold models yet.'}</div>
+    <div class="meta">${b.models ? `${b.models} ${b.id === 'moonboard' || b.id === 'kilter-original' ? 'holds (by their place on its grid)' : 'hold shapes'} have models` : 'No hold models yet.'}</div>
     ${editor && b.models ? `<details class="b-shapes" data-family="${esc(b.id)}"><summary class="meta">Its shapes' models, from gym captures (editors only)</summary><div class="meta">Loading…</div></details>` : ''}</div>`).join('') || (editor && boardsCache ? '<div class="status">No boards.</div>' : '');
   drawBoardCaptures();
   const pick = $('#bj-board');
