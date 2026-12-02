@@ -175,7 +175,9 @@ class Coverage(val plan: Plan, val guide: GuideMesh?, var metresPerUnit: Double 
 
     /**
      * The sides a hold wanted in detail is to be seen from: straight on, and each of its left, right, above and below
-     * that a phone can get to (not in the ground, not above reach, not with rock in the way).
+     * that a phone can get to (not in the ground, not above reach, not with rock in the way). Where the plan says which
+     * sides it's wanted from (Target.sides: what a gym's library hasn't seen of it faces those), straight on and those
+     * alone; or all it can get to, if it can get to none of those.
      */
     fun sidesWanted(s: State): Set<Int> {
         if (needFor(s).sidesDeg == null) return emptySet()
@@ -188,8 +190,10 @@ class Coverage(val plan: Plan, val guide: GuideMesh?, var metresPerUnit: Double 
             if (guide != null && !guide.clear(from, s.target.point, 0.3 * from.distance(s.target.point))) continue
             out.add(side)
         }
-        s.wanted = out; s.wantedAt = metresPerUnit
-        return out
+        val asked = s.target.sides?.mapNotNull { SIDE_NAMES.indexOf(it).takeIf { i -> i >= 0 } }?.toSet()
+        val only = asked?.takeIf { it.isNotEmpty() }?.let { a -> out.filter { it == SIDE_FRONT || it in a }.toSet().takeIf { it.size > 1 || a == setOf(SIDE_FRONT) } }
+        s.wanted = only ?: out; s.wantedAt = metresPerUnit
+        return s.wanted!!
     }
 
     /** The steps of a hold's ladder that are needed, not only asked for on the way in: its nearest Need.ties, which tie its close photos to the rest. */

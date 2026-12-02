@@ -127,7 +127,8 @@ data class Target(
     val sets: List<String> = emptyList(),       // a hold: the sets of beta it's in,
     val holds: List<String> = emptyList(),      // which holds of theirs it is (ids that outlast a plan),
     val anon: Boolean = false,                  // a hold of a set someone keeps to themselves: a spot to photograph, with no role, set or name
-    @SerialName("detail_m") val detailM: Double? = null,    // and how far round it reaches, in metres: what a close capture of it is of
+    @SerialName("detail_m") val detailM: Double? = null,    // and how far round it reaches, in metres: what a close capture of it is of,
+    val sides: List<String>? = null,            // and the sides it's wanted from (Coverage.SIDE_NAMES), where the server says: a gym's library's hold, what it hasn't seen of it
 ) {
     val point: Vec3 get() = Vec3.of(p)
     val normal: Vec3 get() = Vec3.of(n)

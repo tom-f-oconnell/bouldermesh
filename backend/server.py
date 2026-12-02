@@ -2544,7 +2544,7 @@ def capture_plan(mid: str) -> dict | None:
                                     sets=[{"id": one["id"], "name": one["name"], "climb": one.get("climb")} for one in sets] + found)
     facing = mesh_heading(mid)
     frame = {**plan["frame"], "scale_sd": scale_sd(mid) if not plan["frame"].get("scale_guessed") else None}
-    return {**plan, "frame": frame, "mesh": mid, "name": m["name"], "created": m["created"], "lat": m["lat"], "lng": m["lng"], "heading_deg": facing["deg"] if facing else None,
+    return {**plan, "targets": gym_plan_sides(mid, plan["targets"]), "frame": frame, "mesh": mid, "name": m["name"], "created": m["created"], "lat": m["lat"], "lng": m["lng"], "heading_deg": facing["deg"] if facing else None,
             "guide_url": f"/api/capture/guide/{mid}.bin?v={plan['guide']['sha1']}", "locate_url": locate_url(mid)}
 
 
@@ -3910,13 +3910,57 @@ def gym_capture_links(gid: str, meshes: set[str]) -> dict[tuple[str, str], dict]
     looked over), set, hold (the set's id for it)}."""
     out = {}
     for mid in meshes:
-        rec = gyms_mod.record(MESHES / mid)
-        one = rec and next((s for s in beta_mod.load_sets(MESHES / mid) if (s.get("from") or {}).get("gym") == gid), None)
-        for h in rec.get("holds") or [] if one else []:
-            p = h.get("p") or []
-            got = next((x for x in one["holds"] if len(p) == 3 and sum((a - b) ** 2 for a, b in zip(x["p"], p)) < 1e-8), None)
-            if got:
-                out[(mid, h["id"])] = {"mesh": mid, "made": rec.get("made") or 0, "set": one["id"], "hold": got["id"]}
+        got = gym_set_holds(mid, gid)
+        for one, x, h, rec in got[1] if got else []:
+            out[(mid, h["id"])] = {"mesh": mid, "made": rec.get("made") or 0, "set": one["id"], "hold": x["id"]}
+    return out
+
+
+def gym_set_holds(mid: str, gid: str | None = None) -> tuple[str, list[tuple[dict, dict, dict, dict]]] | None:
+    """A gym capture's mesh's "New to the gym's library" set (beta.gym_set()), of its gym (gid, or whichever's it has),
+    with each of its holds' row in the mesh's record (gyms.run()'s: matched by spot): (the gym's id, [(the set, the
+    set's hold, the row, the record)]). None if it has no such set, or hasn't been looked over."""
+    rec = gyms_mod.record(MESHES / mid)
+    one = rec and next((s for s in beta_mod.load_sets(MESHES / mid) if (s.get("from") or {}).get("gym") and (gid is None or s["from"]["gym"] == gid)), None)
+    if not one:
+        return None
+    out = []
+    for h in rec.get("holds") or []:
+        p = h.get("p") or []
+        x = next((x for x in one["holds"] if len(p) == 3 and sum((a - b) ** 2 for a, b in zip(x["p"], p)) < 1e-8), None)
+        if x:
+            out.append((one, x, h, rec))
+    return one["from"]["gym"], out
+
+
+def gym_plan_sides(mid: str, targets: list[dict]) -> list[dict]:
+    """A gym capture's plan's targets, each hold its gym's library wants close up with the sides to photograph it from
+    (sides: captureplan.sides_for()), by which way what the library hasn't seen of it faces (holdlib.unseen(), turned
+    from the library's model into the mesh by the record's matrix). Asked each time the plan is: the library learns
+    from other captures. Those it can't say for are as they were, and the apps then ask for every side."""
+    got = gym_set_holds(mid)
+    if not got or not got[1]:
+        return targets
+    lib = holdlib.Library(GYMS / got[0])
+    by_id = {e["id"]: e for e in lib.holds}
+    ways: dict[str, list[list[float]]] = {}
+    for _, x, h, _ in got[1]:
+        e, m = by_id.get(h.get("lib")), h.get("matrix")
+        if not e or not m or len(m) != 16:
+            continue
+        try:
+            unseen = lib.unseen(e)
+        except Exception as ex:  # noqa: BLE001 - every side is asked for instead
+            log_server(f"gym: which way hold {e['id']}'s unseen part faces couldn't be worked out ({type(ex).__name__}: {ex})")
+            continue
+        for w in unseen or []:
+            d = [w[0] * m[i] + w[1] * m[4 + i] + w[2] * m[8 + i] for i in range(3)]
+            ways.setdefault(x["id"], []).append(d + [w[3]])
+    out = []
+    for t in targets:
+        ids = t.get("holds") or []      # each of its holds such a hold: one of another set too may be wanted from every side
+        sides = captureplan.sides_for([w for hid in ids for w in ways[hid]], t["n"]) if ids and all(hid in ways for hid in ids) and t.get("kind") == "hold" else None
+        out.append({**t, "sides": sides} if sides else t)
     return out
 
 

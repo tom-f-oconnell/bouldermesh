@@ -116,6 +116,9 @@ on a floor or a table.
 - On a phone signed in to the site, a gym's library on the site has *Capture more* on each hold it wants close up:
   it opens the app on that hold alone (getting the capture's mesh first if the phone hasn't it), by a
   `bouldermesh://capture` link (CaptureLink.kt).
+- Closeups of a hold the library wants ask, besides straight on, only for the sides that what it hasn't seen of the
+  hold faces (its holes and the mesher's guesses, as the library's model has them now, from every capture of it), where
+  a phone can get to them; every side if it can't say, or can get to none of them.
 
 *Mark a hold* (with or without a mesh): tap a hold on the rock, and it's asked for close up. Once the capture is meshed,
 the holds you marked are on the mesh as a set of beta of yours, *Marked on the phone* (each a hand hold: change the

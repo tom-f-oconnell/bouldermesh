@@ -104,6 +104,10 @@ assert len(lib.holds) == 6 and sum(e["full"] for e in lib.holds) == 5
 asks = [h["capture"] for h in server.gym_view(g["id"], None, capture=True)["library"] if h.get("capture")]
 assert asks == [{"mesh": "bbbb00000002", "name": "capture aaaa00000002", "set": ask["id"], "hold": ask["holds"][0]["id"]}], asks
 assert not any(h.get("capture") for h in server.gym_view(g["id"], None)["library"])
+plan = server.capture_plan("bbbb00000002")
+(t,) = [t for t in plan["targets"] if ask["holds"][0]["id"] in (t.get("holds") or [])]
+assert t["sides"] == ["above"], "seen from below: what it hasn't seen of it is its top, so only that side's asked for, besides straight on"
+assert not any(x.get("sides") for x in server.capture_plan("bbbb00000001")["targets"]), "nothing the library wants of it"
 
 # ---- a capture taken to add holds, far away: another gym; its holds lie on a floor -----------------------------------------
 w3 = wall([{"seed": 30, "at": (0.5, 0.5), "turn_deg": 15.0}], size=(1.0, 1.0), seed=3, noise_m=0.0015, overhang_deg=-90.0, floor=False)

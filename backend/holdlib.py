@@ -13,6 +13,8 @@ panel stands out. That height map, with which of its spots a camera really saw, 
                 any; take() adds a hold as a new entry, or as one more sighting of an old one. Each sighting's own piece
                 is kept (holds/<id>/<mesh>_<hold>.npz, in the entry's frame), and the entry's model is made of all
                 those it may take (remodel(): merge())
+    unseen()    which ways what isn't seen of a model faces: for asking the phone apps for closeups from those sides
+                (captureplan.sides_for())
 
 A hold's own frame: the origin on the wall where its middle is (z = 0 is the wall), +Z out of the wall, +Y up the wall
 and +X to the right as it was when its model was captured, in metres; its faces are wound to face out of it. An entry is a shape; where one is set is a
@@ -71,6 +73,7 @@ HEIGHT_RATIO = 1.7      # and this in how far they stand out (or HEIGHT_SLACK of
 HEIGHT_SLACK = 0.008
 TRY_MOST = 8            # the entries nearest a hold in size that it's laid on
 BETTER_BY = 0.1         # a hold is known better from its entry than from a sighting that saw this much less of it
+BACK_Z = -0.7           # a guessed face facing this far into the wall is a hold's back, which no photo can see (unseen())
 MERGE_M = 0.003         # a sighting's surface this near what's already in a merged model is already there (alignment is good
                         # to a millimetre or two along the wall), or twice its meshes' roughness if that's more
 
@@ -755,14 +758,18 @@ def merge(pieces: list[dict], rgb: str | None = None) -> dict:
         rgb: the colour of a piece with none of its own, "#rrggbb".
 
     Returns:
-        {H, M, V, F, C (None if no piece had colours), seen, open, rough, used: the pieces any of whose faces are in it}.
-        Its share seen is the base's, with what the others add counted first against the base's guesses they replace
-        and then against its holes.
+        {H, M, V, F, C (None if no piece had colours), seen, open, rough, used: the pieces any of whose faces are in it,
+        unseen: which ways what isn't seen of it faces (unseen())}. Its share seen is the base's, with what the others
+        add counted first against the base's guesses they replace and then against its holes.
     """
     import numpy as np
     base = pieces[0]
     if len(pieces) == 1:
-        return {**{k: base.get(k) for k in ("H", "M", "V", "F", "C", "seen", "open", "rough")}, "used": [0]}
+        V, F = np.asarray(base["V"], float), np.asarray(base["F"])
+        own, opened = float(_areas(V, F).sum()), float(base.get("open") or 0.0)
+        guessed = np.flatnonzero(~np.asarray(base["S"], bool)) if base.get("S") is not None else np.zeros(0, np.int64)
+        return {**{k: base.get(k) for k in ("H", "M", "V", "F", "C", "seen", "open", "rough")}, "used": [0],
+                "unseen": unseen(V, F, guessed, opened * own / (1 - opened) if opened < 1 else 0.0)}
     reach = max(MERGE_M, 2 * max(float(p.get("rough") or 0) for p in pieces))
     seen_of = [np.ones(len(p["F"]), bool) if p.get("S") is None else np.asarray(p["S"], bool) for p in pieces]
     F0, V0 = np.asarray(base["F"]), np.asarray(base["V"], float)
@@ -817,7 +824,77 @@ def merge(pieces: list[dict], rgb: str | None = None) -> dict:
         H = np.where(take, h, H)
         known |= m
     return {"H": H, "M": known, "V": np.vstack(Vs), "F": np.vstack(Fs).astype(np.int32), "C": np.vstack(Cs) if coloured else None,
-            "seen": seen_a / total, "open": left / total, "rough": float(base.get("rough") or 0.0), "used": sorted({k for k, f in parts if len(f)})}
+            "seen": seen_a / total, "open": left / total, "rough": float(base.get("rough") or 0.0), "used": sorted({k for k, f in parts if len(f)}),
+            "unseen": unseen(V0, F0, guesses[~gone], left)}
+
+
+def unseen(V, F, guessed, missing: float) -> list[list[float]]:
+    """Which ways what isn't seen of a hold's model faces, in its own frame: the mesher's guesses where no photo saw
+    (`guessed`: faces of V, F) by their normals, those facing into the wall (its back) left out; and its holes, where
+    nothing was meshed (`missing`: their area, square metres), shared between them by how big each is, each facing as
+    a lid over it would (its rim's vector area: the rim is the open edges further out than OPEN_M, each a hole's as
+    they join, wound as the faces beside it are, which face out of the hold). Each way faced is snapped to the nearest
+    of 26 (the axes and their diagonals) to keep few: [[x, y, z (the area's mean way, a unit vector), its share of the
+    hold's whole surface]], the most first. None faced any way known: [].
+    """
+    import numpy as np
+    V, F, guessed = np.asarray(V, float), np.asarray(F), np.asarray(guessed, np.int64)
+    ways, areas = np.zeros((0, 3)), np.zeros(0)
+    if len(guessed):
+        cr = np.cross(V[F[guessed, 1]] - V[F[guessed, 0]], V[F[guessed, 2]] - V[F[guessed, 0]])
+        a = np.linalg.norm(cr, axis=1) / 2
+        n = cr / np.maximum(2 * a, 1e-12)[:, None]
+        keep = n[:, 2] > BACK_Z
+        ways, areas = n[keep], a[keep]
+    if missing > 0 and len(F):
+        e = np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]])
+        s = np.sort(e, axis=1)
+        _, first, counts = np.unique(s[:, 0] * (int(F.max()) + 1) + s[:, 1], return_index=True, return_counts=True)
+        e = e[first[counts == 1]]
+        e = e[(V[e[:, 0], 2] + V[e[:, 1], 2]) / 2 > OPEN_M]
+        if len(e):
+            verts, ab = np.unique(e, return_inverse=True)
+            ab = ab.reshape(-1, 2)
+            hole = np.arange(len(verts))       # each rim vertex's hole: the least of those joined to it, spread along the rims
+            while True:
+                least = hole[ab].min(axis=1)
+                was = hole.copy()
+                np.minimum.at(hole, ab[:, 0], least)
+                np.minimum.at(hole, ab[:, 1], least)
+                hole = hole[hole]
+                if (hole == was).all():
+                    break
+            _, of = np.unique(hole[ab[:, 0]], return_inverse=True)
+            A, B = V[e[:, 0]], V[e[:, 1]]
+            k = int(of.max()) + 1
+            ends, count = np.zeros((k, 3)), np.bincount(of, minlength=k)[:, None]
+            np.add.at(ends, of, A + B)
+            c = ends / (2 * count)
+            # around its own middle c: sum (a - c) x (b - c) = sum a x b - (sum a - sum b) x c
+            sab, sa, sb = np.zeros((k, 3)), np.zeros((k, 3)), np.zeros((k, 3))
+            np.add.at(sab, of, np.cross(A, B))
+            np.add.at(sa, of, A)
+            np.add.at(sb, of, B)
+            lids = -(sab - np.cross(sa - sb, c)) / 2        # the rim runs against a lid's own way round
+            size = np.linalg.norm(lids, axis=1)
+            # one facing into the wall is the piece's own edge, where it was cut from the wall, not a hole
+            keep = (size > 1e-12) & (lids[:, 2] > BACK_Z * np.maximum(size, 1e-12))
+            lids, size = lids[keep], size[keep]
+            if len(lids):
+                ways, areas = np.vstack([ways, lids / size[:, None]]), np.concatenate([areas, missing * size / size.sum()])
+    total = float(_areas(V, F).sum()) + missing
+    if not len(areas) or total <= 0:
+        return []
+    snap = np.clip(np.round(ways * 1.2), -1, 1).astype(np.int64)
+    snap[~snap.any(axis=1), 2] = 1
+    _, group = np.unique((snap[:, 0] + 1) * 9 + (snap[:, 1] + 1) * 3 + snap[:, 2] + 1, return_inverse=True)
+    out = []
+    for g in range(int(group.max()) + 1):
+        m = group == g
+        w = (ways[m] * areas[m][:, None]).sum(axis=0)
+        w = w / (np.linalg.norm(w) or 1.0)
+        out.append([round(float(x), 3) for x in w] + [round(float(areas[m].sum()) / total, 4)])
+    return sorted([o for o in out if o[3] >= 0.001], key=lambda o: -o[3])
 
 
 # ---- files -----------------------------------------------------------------------------------------------------------
@@ -977,12 +1054,9 @@ class Library:
         that saw most of all, if it may take none. Not for an entry with a sighting whose piece wasn't kept (from
         before they were): its model stays as it is until that one's mesh is looked over again. Whether its model
         changed."""
-        insts = e.get("instances") or []
-        got = [(i, self.piece(e["id"], i)) for i in insts]
-        if not got or any(p is None for _, p in got):
+        use = self._use(e)
+        if use is None:
             return False
-        use = [(i, p) for i, p in got if self.may(e["id"], i)] or [max(got, key=lambda x: x[1]["seen"])]
-        use.sort(key=lambda x: -x[1]["seen"])
         sig = [[key(i), round(p["seen"], 4), int(len(p["F"])), round(p["open"], 4)] for i, p in use]
         if e.get("model_of") == sig and (self.dir / "holds" / f"{e['id']}.npz").is_file():
             return False
@@ -993,7 +1067,26 @@ class Library:
                          m["rough"], m["open"])
         e["merged"] = [key(use[k][0]) for k in m["used"]]
         e["model_of"] = sig
+        e["unseen"] = m["unseen"]
         return True
+
+    def unseen(self, e: dict) -> list[list[float]] | None:
+        """Which ways what isn't seen of an entry's model faces (merge()'s unseen), as its model was last made; worked
+        out again from its pieces (not kept) for one made before that was kept. None if it can't be."""
+        if "unseen" in e:
+            return e["unseen"]
+        use = self._use(e)
+        return None if use is None else merge([p for _, p in use])["unseen"]
+
+    def _use(self, e: dict) -> list[tuple[dict, dict]] | None:
+        """The sightings an entry's model is made of, with their pieces, the one that saw most first: those it may
+        take, else the one that saw most of all. None if a sighting's piece wasn't kept."""
+        got = [(i, self.piece(e["id"], i)) for i in e.get("instances") or []]
+        if not got or any(p is None for _, p in got):
+            return None
+        use = [(i, p) for i, p in got if self.may(e["id"], i)] or [max(got, key=lambda x: x[1]["seen"])]
+        use.sort(key=lambda x: -x[1]["seen"])
+        return use
 
     def find(self, hold: Hold) -> tuple[dict, dict] | None:
         """The entry a hold is, with how its model lies on it (align()), or None. Only entries about its size are

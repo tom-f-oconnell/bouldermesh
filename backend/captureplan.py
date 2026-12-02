@@ -420,6 +420,37 @@ def build(V, F, cams: list[dict], holds: list[dict], climbs: list[dict], metres_
     return plan, guide
 
 
+SIDES = ("front", "left", "right", "above", "below")     # a hold's sides, as the apps name them (Coverage.SIDE_NAMES)
+SIDE_SHARE = 0.15       # a side is asked for if at least this share of what isn't seen of a hold faces it
+
+
+def sides_for(ways: list[list[float]], n, sides_deg: float = NEED["detail"]["sides_deg"]) -> list[str] | None:
+    """The sides of a hold to photograph it from closely: those that SIDE_SHARE of what isn't seen of it faces, by the
+    way each part faces ([[x, y, z, share]], in the mesh's coordinates: holdlib.unseen() turned into them) and the hold's
+    target's normal n. Each way is put on a side as the apps put a view (Coverage.faceAxes() and sideOf(): straight on
+    within half sides_deg, else the side it's most round to). None if nothing is said of which way it faces."""
+    import numpy as np
+    n = np.asarray(n, float)
+    n = n / (np.linalg.norm(n) or 1.0)
+    a = np.cross(UP, n)
+    if np.linalg.norm(a) < 0.3:
+        a = np.cross((1.0, 0.0, 0.0), n)
+    a = a / np.linalg.norm(a)
+    b = np.cross(n, a)
+    got = dict.fromkeys(SIDES, 0.0)
+    for w in ways:
+        d = np.asarray(w[:3], float)
+        d = d / (np.linalg.norm(d) or 1.0)
+        if math.degrees(math.acos(max(-1.0, min(1.0, float(d @ n))))) < sides_deg / 2:
+            side = "front"
+        else:
+            x, y = float(d @ a), float(d @ b)
+            side = ("right" if x > 0 else "left") if abs(x) >= abs(y) else ("above" if y > 0 else "below")
+        got[side] += float(w[3])
+    total = sum(got.values())
+    return [k for k in SIDES if got[k] >= SIDE_SHARE * total] if total > 0 else None
+
+
 def key(version: str, holds_stamp: float, scale) -> str:
     """What a mesh's plan was made from: what the viewer is sent for it, its holds, and its scale."""
     return hashlib.sha1(f"{VERSION}|{version}|{holds_stamp}|{scale}".encode()).hexdigest()[:12]

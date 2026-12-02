@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 import numpy as np  # noqa: E402
 
+import captureplan  # noqa: E402
 import frames  # noqa: E402
 import gymwall  # noqa: E402
 import gyms  # noqa: E402
@@ -235,10 +236,14 @@ with tempfile.TemporaryDirectory() as td:
     assert len(lib.holds) == 1 and other["lib"] == first["lib"] and not other["new"], other
     assert not other["better"] and e["merged"] == ["m1_h1"] and e["seen"] == round(right[0].seen, 3), "p2's isn't taken yet"
     assert (pathlib.Path(td) / "holds" / e["id"] / "m2_h1.npz").is_file()
+    ways = lib.unseen(e)        # what isn't seen of it faces where m1's hole is
+    assert ways and ways[0][0] > 0.9 and captureplan.sides_for(ways, (0, 0, 1)) == ["right"], ways
+    assert captureplan.sides_for([[w[1], -w[0], w[2], w[3]] for w in ways], (0, 0, 1)) == ["below"], "turned a quarter on its wall"
     allowed.add("p2")
     v = e["model_v"]
     assert lib.remodel(e) and e["model_v"] == v + 1 and sorted(e["merged"]) == ["m1_h1", "m2_h1"], e
     assert e["seen"] > max(right[0].seen, left[0].seen) + 0.05 and e["open"] < min(right[0].open, left[0].open), (e["seen"], e["open"], right[0].seen, left[0].seen)
+    assert e["unseen"] == [] and lib.unseen(e) == [] and captureplan.sides_for([], (0, 0, 1)) is None, "each saw the other's hole: nothing left"
     merged = holdlib.load_map(pathlib.Path(td), e["id"])
     assert len(merged["F"]) > max(len(right[0].F), len(left[0].F)) and len(merged["F"]) < len(right[0].F) + len(left[0].F)
     assert merged["V"][:, 0].min() < right[0].V[:, 0].min() - 0.01 or merged["V"][:, 0].max() > right[0].V[:, 0].max() + 0.01, "it reaches where the base had no mesh"
