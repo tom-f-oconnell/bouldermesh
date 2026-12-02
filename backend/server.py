@@ -3747,6 +3747,7 @@ def mesh_gym(mid: str) -> dict | None:
 # the rock's. Asked for by an editor from the gym's page, made on a thread of its own (a library's holds are measured the
 # first time one is made there, a few seconds each), and kept in the gym's folder, where its page reads it.
 _replicas_wanted: "queue.Queue[dict]" = queue.Queue()
+REPLICAS_WAITING = 3    # plans an account that isn't an editor may have waiting at once
 _replica_now: dict = {}     # the mesh whose climb is being set ({mid}), for the Status tab
 
 
@@ -14423,6 +14424,8 @@ USER_MAY = (("POST", r"/api/meshes/[0-9a-f]+/beta/sets"), ("PATCH", r"/api/meshe
             ("POST", r"/api/projects"), ("POST", r"/api/projects/[0-9a-f]+/(photos|capture|capture/points|capture/log|capture/crash|reconstruct|scenery|scenery/done|area|gym)"),
             # whether its own upload's mesh shows its splat and its panorama (may_scene())
             ("POST", r"/api/meshes/[0-9a-f]+/scene"),
+            # a climb set in a gym it may see, from a mesh it may see (the card's button: one plan at a time is made)
+            ("POST", r"/api/gyms/[0-9a-f]{8}/replicas"),
             ("DELETE", r"/api/projects/[0-9a-f]+"), ("POST", r"/api/submissions/[0-9a-f]+/(approve|decline)"),
             # a large file of its own (a video, from the Upload tab) sent in parts, for the request that adds it to name
             ("POST", r"/api/uploads"), ("POST", r"/api/uploads/[0-9a-f]{12}"))
@@ -17381,8 +17384,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"error": "that needs an account's own token"}, 401)
             if p == "/api/account/terms":
                 return self.send_json({"user": accounts_mod.public(ACCOUNTS.accept(user["id"], body.get("version")))})
-            if p == "/api/account/settings":    # its own choices: {beta_anon, uploads_anon}, whether others see its beta, and its uploads, as anonymous
+            if p == "/api/account/settings":    # its own choices: {beta_anon, uploads_anon}, whether others see its beta, and its uploads, as anonymous; {gyms}, those it climbs at
                 changes = {k: bool(body[k]) for k in ("beta_anon", "uploads_anon") if k in body}
+                if "gyms" in body:      # only gyms it may see: one it can't is as one that isn't
+                    hidden, wanted = gym_seen_by(user, self.is_editor()), body["gyms"] if isinstance(body["gyms"], list) else []
+                    changes["gyms"] = [g for g in dict.fromkeys(str(x) for x in wanted)
+                                       if (gym := gyms_mod.get(GYMS, g)) and not self.gym_closed(g) and gym_summary(gym, hidden)]
                 return self.send_json({"user": accounts_mod.public(ACCOUNTS.change(user["id"], changes) if changes else user)})
             if p == "/api/account/pair":     # with a link to it, and that as a QR: for the phone app's Scan, or a phone's camera
                 made = ACCOUNTS.pair_code(user["id"])
@@ -18413,10 +18420,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": str(e)}, 400)
             m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})/replicas", p)
             if m:   # {mesh, set | video, mode, section?}: set a climb in a gym (made in the background: its plan says when it's done)
-                if self.gym_closed(m[1]):
+                gym = gyms_mod.get(GYMS, m[1])
+                if not gym or self.gym_closed(m[1]) or not gym_summary(gym, gym_seen_by(self.who(), self.is_editor())):
                     return self.send_json({"error": "no such gym"}, 404)
+                body = self.read_json()
+                if self.unseen(str(body.get("mesh") or "")):
+                    return self.send_json({"error": "no such mesh"}, 400)
+                if not self.is_editor() and sum(1 for w in list(_replicas_wanted.queue) if w.get("by") == me.get("name")) >= REPLICAS_WAITING:
+                    return self.send_json({"error": f"{REPLICAS_WAITING} of yours are waiting to be set already: try again once one is done"}, 429)
                 try:
-                    return self.send_json(want_replica(m[1], self.read_json(), me.get("name")), 201)
+                    return self.send_json(want_replica(m[1], body, me.get("name")), 201)
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)
             m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})/holds", p)

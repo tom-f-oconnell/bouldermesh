@@ -139,6 +139,9 @@ async function listPage() {
     } catch (e) { $('#pick').innerHTML = `<p class="warn">${esc(e.message)}</p>`; }
   };
   say('');
+  // opened for a mesh (a card's button in the site's page, ?mesh=): looked up at once, and shown
+  const asked = new URLSearchParams(location.search).get('mesh') || '';
+  if (/^[0-9a-f]{8,}$/.test(asked)) { $('#mesh').value = asked; await $('#find').onclick(); $('#mesh').closest('label').scrollIntoView({ block: 'start' }); }
 }
 
 function where(plan, h, panels) {

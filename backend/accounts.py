@@ -36,6 +36,7 @@ EDITORS = ("owner", "editor")       # roles that may change what the editing tok
 PRE_APPROVED = ("owner", "editor", "moderator", "uploader")     # roles whose uploads are approved as they come
 RANK = {"owner": 0, "editor": 1, "moderator": 1, "user": 2, "uploader": 2, "george": 2}      # whose work goes first: the owner's, moderators', then users'
 NAME_MAX = 40
+GYMS_MOST = 12      # gyms an account may list as its own
 INVITE_DAYS = 14
 PAIR_SECONDS = 600
 TOKENS_MOST = 8             # devices an account may have signed in at once: the oldest goes when another joins
@@ -90,6 +91,8 @@ class Accounts:
                 con.execute("ALTER TABLE users ADD COLUMN uploads_anon INTEGER")
             if "beta_anon" not in have:     # its beta shown to others as anonymous (1) or under its name (0); null: not asked yet
                 con.execute("ALTER TABLE users ADD COLUMN beta_anon INTEGER")
+            if "gyms" not in have:     # the gyms it climbs at (ids, as JSON), offered first where a gym is to be picked
+                con.execute("ALTER TABLE users ADD COLUMN gyms TEXT")
 
     def _con(self):
         con = sqlite3.connect(self.path, timeout=30)
@@ -108,7 +111,8 @@ class Accounts:
         return {**row, "areas": json.loads(row["areas"]) if row.get("areas") else [], "disabled": bool(row["disabled"]),
                 "mesh_next": bool(row.get("mesh_next")), "accepted": row.get("terms") == TERMS_VERSION,
                 "beta_anon": None if row.get("beta_anon") is None else bool(row["beta_anon"]),
-                "uploads_anon": None if row.get("uploads_anon") is None else bool(row["uploads_anon"])}
+                "uploads_anon": None if row.get("uploads_anon") is None else bool(row["uploads_anon"]),
+                "gyms": json.loads(row["gyms"]) if row.get("gyms") else []}
 
     # ---- invites -------------------------------------------------------------------------------------------------------
     def invite(self, role: str = "user", areas: list | None = None, note: str | None = None, days: float = INVITE_DAYS,
@@ -183,7 +187,8 @@ class Accounts:
 
     # ---- changing one --------------------------------------------------------------------------------------------------
     def change(self, uid: str, changes: dict) -> dict:
-        """Change an account's role, areas, quota_mb (None: the site's default), disabled, mesh_next or name: those given."""
+        """Change an account's role, areas, quota_mb (None: the site's default), disabled, mesh_next, name or gyms (ids,
+        in its own order, GYMS_MOST at most): those given."""
         user = self.get(uid)
         if user is None:
             raise Refused("there's no such account")
@@ -204,6 +209,11 @@ class Accounts:
             self._q("UPDATE users SET uploads_anon=? WHERE id=?", int(bool(changes["uploads_anon"])), uid)
         if "beta_anon" in changes:
             self._q("UPDATE users SET beta_anon=? WHERE id=?", int(bool(changes["beta_anon"])), uid)
+        if "gyms" in changes:
+            gyms = list(dict.fromkeys(str(g) for g in changes["gyms"] or []))
+            if len(gyms) > GYMS_MOST:
+                raise Refused(f"{GYMS_MOST} gyms at most")
+            self._q("UPDATE users SET gyms=? WHERE id=?", json.dumps(gyms), uid)
         if "disabled" in changes:
             self._q("UPDATE users SET disabled=? WHERE id=?", int(bool(changes["disabled"])), uid)
             if changes["disabled"]:
@@ -287,4 +297,4 @@ def is_editor(user: dict | None) -> bool:
 
 def public(user: dict) -> dict:
     """An account as it's told about itself."""
-    return {k: user.get(k) for k in ("id", "name", "role", "areas", "accepted", "quota_mb", "created", "beta_anon", "uploads_anon")}
+    return {k: user.get(k) for k in ("id", "name", "role", "areas", "accepted", "quota_mb", "created", "beta_anon", "uploads_anon", "gyms")}

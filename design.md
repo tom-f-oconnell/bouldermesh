@@ -3788,6 +3788,24 @@ Measured on made-up climbs (`tests/test_replica.py`, `tests/test_replica_server.
 - *Climbs that share nothing with a flat wall* (through a cave, round an arete) are unrolled like any other, and say
   how far out they are.
 
+### Asked for from a mesh's card
+
+A mesh's card has a button for it (two overlapped holds, under the embed button; the owner's climb cards too), as
+that's where someone looking at a climb is, not on a gym's page.
+
+- **Who.** Editors, and any account that has accepted the terms (`USER_MAY`): before, editors alone. A plan takes a
+  minute of one thread, so an account that isn't an editor may have three waiting at once (`REPLICAS_WAITING`), and
+  only of a mesh and in a gym it may see. Visitors get no button: they could ask for nothing.
+- **Which meshes.** Those with beta (holds found in a video, or marked), as there's nothing to set otherwise.
+- **Which gym.** An account lists the gyms it climbs at in its panel (`gyms` in accounts.sqlite, twelve at most,
+  only gyms it may see), and the button's menu offers those, with any other behind *Another gym…*. With none listed
+  (and for the owner's token, which is no account) the menu is a search of every gym by name.
+- **Then** the gym's setter opens in the gyms' side of the page with the mesh looked up
+  (`/gym/<id>/replicas?mesh=<id>`), the list of meshes left as it was, to set another from.
+- **Boards.** The menu lists the boards whose hold shapes have models (`models` in `/api/boards`). None has, so it's
+  shown empty and says so. Nothing sets a climb on a board yet: that needs hold models, and a setter that picks from
+  a board's fixed holes in place of putting holds anywhere.
+
 ## Boards (`backend/boards.py`)
 
 **What a board is here.** A maker's board with its variants: a layout or setup, a size, sometimes an angle. It has no

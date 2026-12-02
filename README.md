@@ -967,8 +967,11 @@ in for each of the rock's, where on the wall, and turned how. What counts, most 
 the rock's is (how deep and how wide it is for fingers, and which way its surfaces face, as gravity has them:
 `backend/grip.py`); that the holds are as far apart as the rock's; and that the wall is as steep.
 
-- **Asking for one** (editors): a gym's *Climbs set here* page (`/gym/<id>/replicas`). Give it a mesh's link, pick one
-  of its sets of beta or one of its videos' holds, and how to set it. It's made in the background, in a minute or so.
+- **Asking for one** (anyone signed in): the two-holds button on a mesh's card, under its embed button, where the mesh
+  has beta. It asks which gym: your own (*My gyms*, in your account's panel), or any gym by name while you've listed
+  none. The gym's *Climbs set here* page (`/gym/<id>/replicas`) then opens with the mesh looked up: pick one of its sets
+  of beta or one of its videos' holds, and how to set it. It's made in the background, in a minute or so. The button's
+  boards list stays empty until a board's holds have models.
 - **Describing its holds** (editors): the form and each plan link to `/describe/<mesh>`, where a hold you know is put as an
   edge, jug, pocket, pinch or sloper with its measures, and matched as that in place of what the mesh shows. It's kept
   with the spot on the rock, for every set and video that uses it.

@@ -66,6 +66,11 @@ with tempfile.TemporaryDirectory() as tmp:
     # george: a user whose phone apps draw only in the screen's top half; nothing more may it do
     geo = a.join(a.invite("george", now=1000.0)["code"], "George", now=1006.0)["user"]
     assert geo["role"] == "george" and accounts.RANK["george"] == accounts.RANK["user"] and not accounts.may_moderate(geo, "c1")
+    # the gyms it climbs at: in its own order, each once, told back to it; so many at most
+    assert a.get(ana["user"]["id"])["gyms"] == [] and a.change(ana["user"]["id"], {"gyms": ["bb", "aa", "bb"]})["gyms"] == ["bb", "aa"]
+    assert accounts.public(a.get(ana["user"]["id"]))["gyms"] == ["bb", "aa"]
+    assert "at most" in refused(a.change, ana["user"]["id"], {"gyms": [f"{i:08x}" for i in range(accounts.GYMS_MOST + 1)]})
+    assert a.change(ana["user"]["id"], {"gyms": []})["gyms"] == []
     a.change(ana["user"]["id"], {"disabled": True})
     assert a.user_for(ana["token"]) is None and a.get(ana["user"]["id"])["disabled"]
     assert accounts.RANK["owner"] < accounts.RANK["moderator"] < accounts.RANK["user"] and "CC BY 4.0" in accounts.TERMS
@@ -127,6 +132,12 @@ with tempfile.TemporaryDirectory() as tmp:
         assert st == 201 and mine["owner"] == ana["user"]["id"] and mine["author"] == "Ana" and mine["shared"], mine
         st, _, site = req(B, "POST", f"/api/meshes/{mid}/beta/sets", {"name": "The site's"}, AUTH)
         assert st == 201 and site["owner"] is None
+        # its own gyms: one it can't see (or that isn't) is left out; and a climb set in a gym is an account's to ask for
+        # (tests/test_replica_server.py has one made), where the gym is one it may see
+        st, _, r = req(B, "POST", "/api/account/settings", {"gyms": ["00000000", "not a gym"]}, ANA)
+        assert st == 200 and r["user"]["gyms"] == [], r
+        assert req(B, "POST", "/api/gyms/00000000/replicas", {"mesh": mid, "set": "s"}, ANA)[0] == 404
+        assert req(B, "POST", "/api/gyms/00000000/replicas", {"mesh": mid, "set": "s"})[0] == 401, "not a visitor's"
         hold = [{"p": [0, 1, 2], "role": "start"}]
         assert req(B, "PATCH", f"/api/meshes/{mid}/beta/sets/{mine['id']}", {"holds": hold, "author": "X"}, ANA)[2]["author"] == "Ana"
         assert req(B, "PATCH", f"/api/meshes/{mid}/beta/sets/{site['id']}", {"holds": hold}, ANA)[0] == 403

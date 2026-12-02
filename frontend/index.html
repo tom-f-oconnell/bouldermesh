@@ -40,7 +40,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #prefs .gymoff{display:none!important}
   .prefsbtn[aria-expanded=true]{background:var(--line)}
   /* icons in buttons as tall as the words in their neighbours: the line keeps the height of a small button's text */
-  .prefsbtn .gear{font-size:15px;line-height:0;vertical-align:-1px} #vinfo svg,#vshare svg,#vreport svg,.cardshare svg,.cardembed svg{width:14px;height:14px;vertical-align:-3px}
+  .prefsbtn .gear{font-size:15px;line-height:0;vertical-align:-1px} #vinfo svg,#vshare svg,#vreport svg,.cardshare svg,.cardembed svg,.cardreplica svg{width:14px;height:14px;vertical-align:-3px}
   #vinfo[aria-pressed=true]{background:var(--line)} #vinfo{position:relative}
   #vinfo.dot::after{content:'';position:absolute;top:2px;right:2px;width:6px;height:6px;border-radius:50%;background:var(--warn)}
   .seg button{background:transparent;color:var(--mute);border:0;border-radius:0;padding:3px 8px;font-size:12px} .seg button.on{color:var(--fg);background:var(--line)}
@@ -303,6 +303,16 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #vtitle{display:none} #viewing .area{opacity:.8}
   #linkmenu{position:absolute;z-index:4;display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:8px;
     background:var(--overlay);border:1px solid var(--line);box-shadow:0 4px 16px rgba(0,0,0,.3);max-width:calc(100% - 16px)}
+  /* a card's replica button's menu: the gym (or board) to set its climb in */
+  #setmenu{position:fixed;z-index:1200;display:flex;flex-direction:column;gap:6px;padding:10px;border-radius:8px;width:270px;max-width:calc(100vw - 16px);
+    max-height:calc(100vh - 16px);overflow:auto;background:var(--panel);border:1px solid var(--line);box-shadow:0 4px 16px rgba(0,0,0,.3)}
+  #setmenu[hidden]{display:none} #setmenu .what{font-size:12px;color:var(--mute)} #setmenu .what b{color:var(--fg)}
+  #setmenu button.gym{display:flex;gap:8px;align-items:baseline;text-align:left;width:100%} #setmenu button.gym small{color:var(--mute);white-space:nowrap}
+  #setmenu .hint{font-size:11px;color:var(--mute)} #setmenu .hint a{color:var(--acc);cursor:pointer}
+  #setmenu select,#setmenu input{width:100%} #setmenu .found{display:flex;flex-direction:column;gap:4px}
+  body.thumb #setmenu,body.embed #setmenu{display:none!important}
+  .mygyms .chips{margin:0 0 6px} .mygyms .chip{cursor:default} .mygyms .chip button{background:transparent;border:0;color:var(--mute);padding:0 0 0 5px;font-size:11px;cursor:pointer}
+  .mygyms .found{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
   #linkmenu[hidden]{display:none} #viewer canvas{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
   #linkmenu .url{font-size:11px;color:var(--mute);max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;user-select:all}
   #hud{position:absolute;left:12px;top:12px;font-size:12px;color:var(--mute);background:var(--overlay-soft);padding:6px 10px;border-radius:6px;pointer-events:none;max-width:70%}
@@ -601,6 +611,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
 </header>
 <dialog id="admindlg"></dialog>
 <dialog id="editdlg"></dialog>
+<div id="setmenu" hidden></div>
 <dialog id="acctdlg"></dialog>
 <dialog id="fbdlg"><h2>Report a problem</h2></dialog>
 <dialog id="bpick"></dialog>
@@ -1823,15 +1834,18 @@ $('#bjobs').onclick = async ev => {
     drawBoards();
   } catch (e) { $('#bj-note').textContent = e.message; }
 };
-async function loadGyms(){
-  if (Date.now() - gymsAsked < 60000) return;
+let gymsWait = null;      // the list being asked for, or as last asked: for what waits for it (a card's replica menu, the account's gyms)
+function loadGyms(){
+  if (Date.now() - gymsAsked < 60000) return gymsWait;
   gymsAsked = Date.now();
   const el = $('#gyms');
   if (!el.children.length) el.innerHTML = '<div class="status"><span class="minispin"></span> loading…</div>';
-  try {
-    gymsCache = (await api('/api/gyms')).gyms;
-    drawGymList();
-  } catch (e) { gymsAsked = 0; el.innerHTML = `<div class="status">Couldn't list the gyms: ${esc(e.message)}</div>`; }
+  return gymsWait = (async () => {
+    try {
+      gymsCache = (await api('/api/gyms')).gyms;
+      drawGymList();
+    } catch (e) { gymsAsked = 0; el.innerHTML = `<div class="status">Couldn't list the gyms: ${esc(e.message)}</div>`; }
+  })();
 }
 function gymMap(){
   if (!gmap) {
@@ -2085,6 +2099,75 @@ async function copyEmbed(title, path, btn){
   if (!await copyText(code)) return toast(`Couldn't copy it: ${code}`, 15000);
   toast('Embed code copied: paste it into your page\'s HTML where the 3D view should go. It shows the mesh\'s picture, which opens the view.', 6000);
   btn.innerHTML = COPIED_ICON; setTimeout(() => { btn.innerHTML = EMBED_ICON; }, 1500);
+}
+// A card's replica button: its climb set in a gym, from the gym's own holds (replica.html, in the gyms' side of the page:
+// the setter opens with the mesh looked up). Its menu picks where: the account's own gyms (its account panel's My gyms),
+// or any gym by name while it has none; and a board, of those whose holds have models. For whoever may ask for one
+// (server.py's USER_MAY): editors, and accounts that have accepted the terms. Not in the phone apps.
+const REPLICA_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.6 10.3C2.9 9.7 1.8 8.3 1.8 6.4c0-2.5 1.9-4.3 4.5-4.3 2.2 0 3.9 1.2 4.4 3"/><path d="M6.2 10.4c0-2.4 1.8-4 4.2-4 2.3 0 4 1.6 4 3.8 0 2.3-1.7 3.9-4.2 3.9-2.3 0-4-1.5-4-3.7z"/><circle cx="10.3" cy="10.2" r=".7" fill="currentColor"/></svg>';
+const settable = () => !APP && !thumbMode && !embedMode && (editor || !!account?.accepted);
+const replicaBtn = () => `<button class="sm sec cardreplica" aria-label="Set it in a gym" title="Set this climb in a gym: which of the gym's holds to put where on its walls, to stand in for the rock's">${REPLICA_ICON}</button>`;
+const SET_FOUND = 8;      // gyms a search in the menu lists at once
+function gymsNamed(text, but = []){
+  const words = text.toLowerCase().split(/\s+/).filter(Boolean);
+  return gymsCache.filter(g => !but.includes(g.id) && (words.length ? g.named && words.every(w => g.name.toLowerCase().includes(w)) : true));
+}
+function closeSetMenu(){ $('#setmenu').hidden = true; }
+async function setMenu(btn, mid, title){
+  const menu = $('#setmenu');
+  if (!menu.hidden && menu.dataset.mesh === mid) return closeSetMenu();
+  menu.dataset.mesh = mid;
+  const place = () => {     // under the button, kept on the screen
+    const r = btn.getBoundingClientRect();
+    menu.style.left = Math.max(8, Math.min(r.left, innerWidth - menu.offsetWidth - 8)) + 'px';
+    menu.style.top = Math.max(8, Math.min(r.bottom + 4, innerHeight - menu.offsetHeight - 8)) + 'px';
+  };
+  const head = `<span class="what">Set <b>${esc(title)}</b> in a gym, from its holds</span>`;
+  menu.innerHTML = `${head}<span class="hint"><span class="minispin"></span> loading…</span>`;
+  menu.hidden = false; place();
+  await Promise.all([loadGyms(), boardsCache ? null : loadBoards(true)]);
+  if (menu.hidden || menu.dataset.mesh !== mid) return;
+  const mine = (account?.gyms || []).map(id => gymsCache.find(g => g.id === id)).filter(Boolean);
+  const row = g => `<button class="sm sec gym" data-gym="${esc(g.id)}"><span class="grow">${esc(g.name)}</span><small>${plural(g.holds, 'hold')}</small></button>`;
+  const boards = (boardsCache?.boards || []).filter(b => b.models);
+  let all = !mine.length;     // any gym, by name: while it has none of its own, or asked for
+  const draw = () => {
+    const found = all ? gymsNamed(menu.querySelector('input')?.value || '', mine.map(g => g.id)) : [];
+    const typed = menu.querySelector('input')?.value || '';
+    menu.innerHTML = `${head}${mine.map(row).join('')}
+      ${all ? `${gymsCache.length > mine.length ? `<input type="text" autocomplete="off" placeholder="search the gyms by name" aria-label="Search the gyms by name" value="${esc(typed)}">` : ''}
+        <div class="found">${found.slice(0, SET_FOUND).map(row).join('') || `<span class="hint">${typed.trim() ? 'No gym of that name.' : mine.length ? 'No other gyms.' : 'No gyms yet: a gym is made by capturing one of its walls with the phone app.'}</span>`}
+        ${found.length > SET_FOUND ? `<span class="hint">and ${found.length - SET_FOUND} more: type some of its name</span>` : ''}</div>`
+        : '<button class="sm sec other">Another gym…</button>'}
+      <select class="board" aria-label="Set it on a board" ${boards.length ? '' : 'disabled'} title="${boards.length ? 'A training board, the same in every gym: the climb from the holds it has' : 'A climb can be set on a board once its hold shapes have models: none has yet (Indoor, Boards)'}">
+        <option value="">${boards.length ? 'or on a board…' : 'Boards: none ready yet'}</option>${boards.map(b => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('')}</select>
+      ${account?.id && !mine.length ? '<span class="hint">Climb at one of them? <a class="tomine">Add it to your account</a>, and it\'s listed here without a search.</span>' : ''}`;
+    place();
+  };
+  draw();
+  menu.oninput = ev => {      // the gyms as typed, the typing kept
+    if (!ev.target.matches('input')) return;
+    const at = ev.target.selectionStart; draw();
+    const box = menu.querySelector('input'); box.focus(); box.setSelectionRange(at, at);
+  };
+  menu.onchange = ev => { if (ev.target.matches('select.board') && ev.target.value) { closeSetMenu(); goTab('boards'); } };
+  menu.onclick = ev => {
+    if (ev.target.closest('.other')) { all = true; draw(); return menu.querySelector('input')?.focus(); }
+    if (ev.target.closest('.tomine')) { closeSetMenu(); return openAccount(); }
+    const g = ev.target.closest('button.gym');
+    if (!g) return;
+    closeSetMenu();
+    openGym(g.dataset.gym, `/gym/${g.dataset.gym}/replicas?mesh=${mid}`);
+  };
+}
+document.addEventListener('pointerdown', ev => { if (!$('#setmenu').hidden && !ev.target.closest('#setmenu, .cardreplica')) closeSetMenu(); });
+addEventListener('keydown', ev => { if (ev.key === 'Escape' && !$('#setmenu').hidden) closeSetMenu(); });
+// A climb's card: the mesh View would show, if it has holds to set (found in its videos, or marked)
+function setClimb(c, btn){
+  const p = pickClimbMesh(c.id, climbHides()), m = p && meshesById[p.id];
+  if (!m) return toast('No mesh is linked to this climb yet.');
+  if (!hasBeta(m)) return toast('Its mesh has no beta yet: no holds found in its videos, and none marked on it. There\'s nothing to set.', 6000);
+  setMenu(btn, m.id, named(c));
 }
 function linkMenu(x, y){
   const choices = linkable ? shareChoices() : [];
@@ -4590,12 +4673,14 @@ function climbCard(c){
   d.innerHTML = `<div class="row"><span class="name grow">${esc(namedParts(c).name)} <small>${esc(gradeLeft(c))}</small>${c.kind==='area'?'<span class="tag">area</span>':''}<span class="tag src">${esc(SOURCE_TAG[c.source] || c.source)}</span>${ownN>0?`<span class="tag ok">${ownN} mesh</span>`:''}${!c.n_links && c.n_shared?`<span class="tag" title="Not meshed on its own: an area linked it to the mesh made for ${esc(c.shared_of)}, as it's on the same boulder (before areas meshed every climb). That mesh may not show this climb's side.">no mesh of its own · via ${esc(c.shared_of)}</span>`:''}${boulderN>0?'<span class="tag ok" title="Its boulder has a mesh of its own, from the photos of every climb on it">boulder mesh</span>':''}${hiddenN?`<span class="tag" style="color:var(--bad)" title="${allHidden ? 'Every mesh of it is hidden from visitors as a failure: to them it has no mesh, and it isn\'t among the meshed climbs' : `${hiddenN} of its meshes ${hiddenN === 1 ? 'is' : 'are'} hidden from visitors as failures`}">${allHidden ? 'hidden: mesh failed' : `${hiddenN} mesh${hiddenN === 1 ? '' : 'es'} hidden`}</span>`:''}${oldN?`<span class="tag" title="Made before the rules for what an area meshes last changed (which climbs make one boulder, which photos the filter keeps): to be made again under them">${oldN} old mesh${oldN === 1 ? '' : 'es'}</span>`:''}${multi?`<span class="tag" title="Its own meshes, and pools of it with others: ${c.n_links}; its boulder's: ${c.n_boulder}">${meshes} meshes</span>`:''}${c.coords_doubt?`<span class="tag bad" title="${esc(c.coords_doubt.why)}">⚠ coordinates</span>`:''}</span>
       ${linkable && c.slug ? '<button class="sm sec cardshare" aria-label="Share" title="Share a link to this climb, which opens its newest mesh: on a phone, with its apps; elsewhere, copied for you to paste">' + SHARE_ICON + '</button>' : ''}
       ${embeddable && c.slug && (c.n_links || c.n_boulder || c.n_shared) ? '<button class="sm sec cardembed" aria-label="Embed" title="Embed: copy the code that shows this climb\'s newest mesh in 3D on another site\'s page">' + EMBED_ICON + '</button>' : ''}
+      ${settable() && (c.n_links || c.n_boulder || c.n_shared) ? replicaBtn() : ''}
       <button class="sm ${shownClimbs().has(c.id) ? '' : 'sec '}viewmesh" ${c.n_links || c.n_boulder || c.n_shared ? '' : 'disabled'} title="${c.n_links ? 'Show its newest mesh' : c.n_boulder ? 'Show its boulder\'s mesh, from where its own photos were taken' : c.n_shared ? 'Show the mesh of another climb on its boulder' : 'No mesh is linked to it yet'}">View</button></div>
     <div class="meta">${esc(c.boulder_name && c.boulder_name!==c.name ? c.boulder_name + ' · ' : '')}${esc((c.area_path||[]).slice(-3).join(' › '))}</div>
     <div class="meta">📍 <b>${fmtLL(c.lat,c.lng)}</b> ${c.coord_source?`<small>(${esc(c.coord_source)})</small>`:'<small>no coordinates</small>'} · ${c.n_images} photo(s) · ${c.n_videos} video(s)</div>
     ${c.coords_doubt ? `<div class="meta bad">Coordinates look wrong: ${esc(c.coords_doubt.why)}.${c.url ? ` <a href="${esc(c.url)}" target="_blank" rel="noopener">Put them right on ${esc(SOURCE_NAME[c.source] || c.source)} ↗</a>, then paste its link above to import it again.` : ''}</div>` : ''}`;
   d.querySelector('.cardshare')?.addEventListener('click', ev => { ev.stopPropagation(); shareLink(named(c), `${location.origin}/c/${c.slug}`, ev.currentTarget); });
   d.querySelector('.cardembed')?.addEventListener('click', ev => { ev.stopPropagation(); copyEmbed(named(c), `/c/${c.slug}`, ev.currentTarget); });
+  d.querySelector('.cardreplica')?.addEventListener('click', ev => { ev.stopPropagation(); setClimb(c, ev.currentTarget); });
   d.querySelector('.viewmesh').onclick = ev => { ev.stopPropagation(); guardedPress(ev, () => startClimbMesh(c.id, 'climb', climbHides())); };
   d.onclick = ev => { if (ev.target.closest('button, a, select, input, label')) return; guardedPress(ev, () => { c.id === openClimbId && openClimbEl || c.id === climbOpening?.id ? closeClimb() : openClimb(c.id); }); };
   return d;
@@ -6253,6 +6338,7 @@ function renderMeshes(filter = true){
         <a class="dlbtn" href="/meshes/${m.id}/${m.filename}?download=1${m.cleanup?.hidden ? '&cleaned=1' : ''}" download aria-label="Download this mesh" title="${m.cleanup?.hidden ? `Download this mesh, without its ${plural(m.cleanup.hidden, 'hidden stray piece')}. To get the whole mesh, remove the cleanup first.` : `Download this mesh (${esc(m.filename.split('.').pop().toUpperCase())}, ${fmtSize(m.size)})`}">${DOWNLOAD_ICON}</a>
         ${linkable ? '<button class="sm sec cardshare" aria-label="Share" title="Share a link to this exact mesh: on a phone, with its apps; elsewhere, copied for you to paste">' + SHARE_ICON + '</button>' : ''}
         ${embeddable ? '<button class="sm sec cardembed" aria-label="Embed" title="Embed: copy the code that shows this exact mesh in 3D on another site\'s page">' + EMBED_ICON + '</button>' : ''}
+        ${settable() && hasBeta(m) && !m.replaced_by ? replicaBtn() : ''}
         <button class="sm danger del owneronly">✕</button></div>`;
     const bar = sourceBar(m);
     if (bar) d.querySelector('.chips').before(bar);
@@ -6287,6 +6373,7 @@ function renderMeshes(filter = true){
     d.querySelector('.view').onclick = () => viewMesh(m.id, null, 'meshes');
     d.querySelector('.cardshare')?.addEventListener('click', ev => shareLink(meshTitle(m), location.origin + exactLink(m.id), ev.currentTarget));
     d.querySelector('.cardembed')?.addEventListener('click', ev => copyEmbed(meshTitle(m), exactLink(m.id), ev.currentTarget));
+    d.querySelector('.cardreplica')?.addEventListener('click', ev => setMenu(ev.currentTarget, m.id, meshTitle(m)));
     d.querySelector('.mthumb')?.addEventListener('click', () => viewMesh(m.id, null, 'meshes'));
     d.querySelector('.fly')?.addEventListener('click', () => flyTo(m.lat, m.lng));
     d.querySelector('.setll')?.addEventListener('click', async () => { const ll = parseLL(prompt('lat, lng')); if (!ll) return; await api('/api/meshes/'+m.id, {method:'PATCH', json:{lat:ll[0], lng:ll[1]}}); refreshMeshes(); });
@@ -9209,6 +9296,32 @@ async function saveFile(url, name){
   setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }
 // the account panel's list of what it added (GET /api/account/projects), each to download or delete
+// The account's own gyms, in its panel: each with a ✕, and any other added by its name. Kept by the server as they change.
+const GYMS_MOST = 12;     // accounts.py's
+async function showMyGyms(dlg){
+  const el = dlg.querySelector('.mygyms');
+  await loadGyms();
+  if (!el.isConnected) return;
+  let typed = '';
+  const keep = async ids => {
+    try { account = (await api('/api/account/settings', { method: 'POST', json: { gyms: ids } })).user; renderMeshes(false); }
+    catch (e) { toast('Couldn\'t save that: ' + e.message, 6000); }
+    draw();
+  };
+  const draw = () => {
+    const ids = account.gyms || [], found = typed.trim() ? gymsNamed(typed, ids).slice(0, SET_FOUND) : [];
+    el.innerHTML = `${ids.length ? `<div class="chips">${ids.map(id => { const g = gymsCache.find(x => x.id === id); return `<span class="chip">${esc(g ? g.name : 'a gym no longer shown')}<button data-drop="${esc(id)}" title="Take it off my gyms" aria-label="Take ${esc(g ? g.name : 'it')} off my gyms">✕</button></span>`; }).join('')}</div>` : ''}
+      ${ids.length >= GYMS_MOST ? `<span class="meta">${GYMS_MOST} at most.</span>` : gymsCache.length ? `<input type="text" autocomplete="off" placeholder="add a gym: search by its name" aria-label="Add a gym: search by its name" value="${esc(typed)}" style="width:100%">
+      <div class="found">${found.map(g => `<button class="sm sec" data-add="${esc(g.id)}">+ ${esc(g.name)}</button>`).join('') || (typed.trim() ? '<span class="meta">No gym of that name.</span>' : '')}</div>` : '<span class="meta">No gyms yet: a gym is made by capturing one of its walls with the phone app.</span>'}`;
+  };
+  draw();
+  el.oninput = ev => { typed = ev.target.value; const at = ev.target.selectionStart; draw(); const box = el.querySelector('input'); box.focus(); box.setSelectionRange(at, at); };
+  el.onclick = ev => {
+    const drop = ev.target.closest('[data-drop]'), add = ev.target.closest('[data-add]');
+    if (drop) keep((account.gyms || []).filter(id => id !== drop.dataset.drop));
+    else if (add) { typed = ''; keep([...(account.gyms || []), add.dataset.add]); }
+  };
+}
 async function showAdded(dlg){
   const el = dlg.querySelector('.mine'), gb = b => (b / 2 ** 20 / 1000).toFixed(1);     // as the quota is set: 4000 MB reads 4.0 GB
   let r;
@@ -9287,6 +9400,8 @@ function openAccount(){
     <label class="row" style="gap:6px;margin:0 0 10px"><input type="checkbox" class="betaanon" ${betaAnon() ? 'checked' : ''}> Show my beta to others anonymously (as anonymous-1, anonymous-2…), not under my name</label>
     <label class="row" style="gap:6px;margin:0 0 10px"><input type="checkbox" class="upanon" ${account.uploads_anon !== false ? 'checked' : ''}> Show what I upload to others as from "anonymous", not under my name (editors still see whose it is)</label>
     ${account.accepted ? '' : '<p>You haven\'t accepted the site\'s terms yet, so nothing can be added. <button class="sm sec toterms">Read them</button></p>'}
+    <p style="margin-bottom:4px"><b>My gyms</b> <span class="meta">where I climb: offered first when a climb is set in a gym (the two-holds button on a mesh's card)</span></p>
+    <div class="mygyms" style="margin:0 0 10px"><p>Loading…</p></div>
     ${appsHtml()}<p style="margin-bottom:4px"><b>What I've added</b></p><div class="mine" style="margin:0 0 10px"><p>Loading…</p></div>
     <div class="pair"></div><p class="err"></p>
     <div class="row" style="gap:8px;justify-content:flex-end;flex-wrap:wrap"><button class="sm sec pairgo">Sign in another device</button><button class="sm sec out">Sign out</button><button class="sm close">Close</button></div>`);
@@ -9297,6 +9412,7 @@ function openAccount(){
     catch (e) { ev.target.checked = !ev.target.checked; toast('Couldn\'t save that: ' + e.message, 6000); }
   };
   bindApps(dlg);
+  showMyGyms(dlg);
   showAdded(dlg);
   dlg.querySelector('.out').onclick = () => { if (confirm('Sign out of this browser? Signing in again needs a code from another of your devices, or a new invite.')) signOut(); };
   dlg.querySelector('.pairgo').onclick = async ev => {
