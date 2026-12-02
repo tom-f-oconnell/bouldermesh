@@ -10,7 +10,8 @@ shared across them: every picture of any variant adds to the same shapes (design
     Store       what's kept of them, under <data>/boards: layouts/<variant>.json (where each hold is, which shape,
                 turned how: the maker's own, so kept there and never in this repository, and sent only to the
                 owner), jobs.json (the jobs), found/<job>.json (what a job found), captures.json (gym captures
-                looked at for a board, and what editors said of them)
+                looked at for a board, and what editors said of them), holds/<project>.json (which of a confirmed
+                capture's holds is which of its board's: boardholds.identify())
     tension_layouts()  the Tension Board 2's ten layouts from Tension's two public hold tables
     queries(), rank()  what a job searches for, and which of what it finds is worth fetching first
 
@@ -324,6 +325,32 @@ class Store:
             self._save_captures(caps)
         return rec
 
+    def keep_holds(self, project: str, got: dict) -> None:
+        """What boardholds.identify() made of a confirmed capture's holds, with its project, gym, mesh and variant."""
+        (self.root / "holds").mkdir(parents=True, exist_ok=True)
+        tmp = self.root / "holds" / f"{project}.tmp"
+        tmp.write_text(json.dumps(got))
+        tmp.replace(self.root / "holds" / f"{project}.json")
+
+    def holds_of(self, project: str) -> dict | None:
+        try:
+            return json.loads((self.root / "holds" / f"{project}.json").read_text())
+        except (OSError, ValueError):
+            return None
+
+    def drop_holds(self, project: str) -> None:
+        (self.root / "holds" / f"{project}.json").unlink(missing_ok=True)
+
+    def identified(self) -> list[dict]:
+        """Every confirmed capture's identify(), as kept."""
+        out = []
+        for f in sorted((self.root / "holds").glob("*.json")) if (self.root / "holds").is_dir() else []:
+            try:
+                out.append(json.loads(f.read_text()))
+            except (OSError, ValueError):
+                continue
+        return out
+
     def forget_capture(self, project: str) -> None:
         with _lock:
             caps = self.captures()
@@ -439,10 +466,10 @@ def look(photos: list[Path], layouts: dict[str, list[dict]], most: int = LOOK_PH
     return {"tried": tried, "lined": len(fits), "variant": variant, "votes": votes, "mm": round(mm[len(mm) // 2], 1) if mm else None}
 
 
-def catalog(store: Store | None = None, private: bool = False, editor: bool = False) -> list[dict]:
+def catalog(store: Store | None = None, private: bool = False, editor: bool = False, models: dict[str, int] | None = None) -> list[dict]:
     """The boards for the page: each family with its variants. With private (the owner's), each variant says what's
     known of its layout; for everyone else only what the makers' own pages say. With editor, each says how many gym
-    captures editors have said are of it (captures)."""
+    captures editors have said are of it (captures). models: how many of each family's hold shapes have a model."""
     out = []
     confirmed: dict[str, int] = {}
     if editor and store:
@@ -457,5 +484,5 @@ def catalog(store: Store | None = None, private: bool = False, editor: bool = Fa
                        **({"captures": confirmed.get(vid, 0)} if editor else {})})
         out.append({"id": f["id"], "maker": f["maker"], "name": f["name"], "about": f["about"], "sets": f["sets"],
                     "angles": [min(f["angles"]), max(f["angles"])] if len(f["angles"]) > 2 else f["angles"],
-                    "adjustable": len(f["angles"]) > 2, "variants": vs, "models": 0})
+                    "adjustable": len(f["angles"]) > 2, "variants": vs, "models": (models or {}).get(f["id"], 0)})
     return out

@@ -3970,8 +3970,18 @@ every variant uses the same holds at other places and turns, so footage of any v
   once an editor confirms it, or says which board it is where none was found (a Kilter or a MoonBoard, whose
   layouts aren't kept). Its holds stay in its gym's library either way. On 19 photos of the gyms' 7 captures when
   built, none lined up with either layout.
-- **Not built:** fetching the likeliest videos, lining them up, and making hold models, which is what would fill
-  Indoor > Boards; nor do confirmed captures feed any models yet. The pilot below does the first two by hand, and is the evidence for how to build them. A board's
+- **A confirmed capture's holds are the board's** (`backend/boardholds.py`, the user, Dec 2: editors only for now).
+  Its holds are modelled in its gym's library as any capture's are; which of the board's each is comes from the
+  layout. Up to eight of its photos are lined up with it; each hold the mesh's cameras put in one of them is then
+  somewhere on the board, and those near a hold of the layout fit the similarity from the mesh to the board (its
+  scale checked against the mesh's own size). Every hold is then the layout's nearest to where that puts it, within
+  50 mm (the lattice's sites are 141 mm apart). Its library model is said in its shape's frame: the hold's turn
+  undone, and an R flipped to its L (as the pilot's reliefs are). A shape's model is the one best known of all its
+  holds on all confirmed captures (all round, else most seen), shown to editors on the board's card with how many
+  holds of it were seen; visitors still see no board as having models. This runs on the gyms' thread when a capture
+  is confirmed and whenever its mesh is looked over again, and is dropped when it's unsaid. Not done yet: drawing a
+  shape's model there, and fusing several holds' models of a shape into one.
+- **Not built:** fetching the likeliest videos, lining them up, and making hold models from them. The pilot below does the first two by hand, and is the evidence for how to build them. A board's
   hold models, once there are any, are shown and not offered as files (the user, Dec 1, 2026).
 
 ## Boards: the pilot (`experiments/boards`)
