@@ -18,10 +18,13 @@ import numpy as np
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "experiments" / "boards"))
+import chains  # noqa: E402
 import coverage  # noqa: E402
+import fullsize  # noqa: E402
 import layout  # noqa: E402
 import lineup  # noqa: E402
 import photos  # noqa: E402
+import video  # noqa: E402
 
 DIRS = layout.DIRS
 
@@ -131,6 +134,25 @@ with tempfile.TemporaryDirectory() as td:
     drawn = lineup.lineup(draw(board, A, wide, high), board)
     assert drawn["ok"] and lineup.flat(drawn["H"]) and lineup.flat(A) and not lineup.flat(H) and not lineup.flat(r["H"])
     assert lineup.pose(drawn["H"], wide, high)["assumed"]
+    # a frame followed in from a wider one: close to the board, a dozen holds in view, lined up from nearly where it is
+    Kc, Rc, tc, Hc = camera(wide, high, 1300.0, (150.0, 1750.0, 650.0), 0.0)
+    near = draw(board, Hc, wide, high)
+    off = np.array([[1, 0, 7.0], [0, 1, -5.0], [0, 0, 1.0]]) @ Hc          # carried over a few pixels out
+    got = lineup.close(near, board, off)
+    seen = [i for i, p in enumerate(lineup.apply(Hc, xy)) if 0 < p[0] < wide and 0 < p[1] < high]
+    assert got and 8 <= got["holds_in_view"] <= 40 and got["matched"] >= lineup.CLOSE_LEAST, got and (got["holds_in_view"], got["matched"])
+    per_mm = lineup.hold_px(Hc, wide, high) / 100
+    out_mm = float(np.median(np.linalg.norm(lineup.apply(got["H"], xy[seen]) - lineup.apply(Hc, xy[seen]), axis=1))) / per_mm
+    assert out_mm < 8, f"{out_mm:.1f} mm on the board"      # a handful of spots, each a few mm from its hold's middle
+    assert lineup.close(near, board, np.array([[1, 0, 0.9 * lineup.hold_px(Hc, wide, high) * 2], [0, 1, 0], [0, 0, 1.0]]) @ Hc) is None, "a column out"
+    assert lineup.close(blank_like := np.full_like(near, 110), board, Hc) is None
+    pc = lineup.pose(got["H"], wide, high, f=1300.0)
+    assert pc["f"] == 1300.0 and not pc["assumed"] and np.linalg.norm(np.array(pc["C"]) - (150.0, 1750.0, 650.0)) < 80, pc["C"]
+    # how the picture moved between two frames of a camera moving in: the holds carried over to within a pixel or two
+    _, _, _, Hd = camera(wide, high, 1300.0, (170.0, 1760.0, 615.0), 0.0)
+    move = chains.flow(near, draw(board, Hd, wide, high), Hc)
+    assert move is not None and np.median(np.linalg.norm(lineup.apply(move @ Hc, xy[seen]) - lineup.apply(Hd, xy[seen]), axis=1)) / per_mm < 6
+    assert chains.flow(near, blank_like, Hc) is None
     # a picture of no board
     blank = np.clip(np.random.default_rng(3).normal(120, 30, (900, 1200, 3)), 0, 255).astype(np.uint8)
     assert not lineup.lineup(blank, board)["ok"]
@@ -142,4 +164,25 @@ with tempfile.TemporaryDirectory() as td:
     hold = {"x": 0.0, "y": 1800.0, "turn": 0.0, "mirrored": False}
     seen, bins, mm = coverage.looks(frame, [hold, {**hold, "turn": 90.0}, {**hold, "mirrored": True}])
     assert seen.all() and bins.tolist() == [9, 11, 13] and abs(mm[0] - math.hypot(5000, 5000) / 1400) < 1e-6, (bins, mm)
+# where chains start: each lined-up frame beside one that wasn't, each way, as far as the next lined-up one
+fr = lambda t, ok: {"t": t, "ok": ok, "H": H.tolist()} if ok else {"t": t, "ok": False}  # noqa: E731
+rec = {"seconds": 20.0, "frames": [fr(1.0, False), fr(3.0, True), fr(5.0, True), fr(7.0, False), fr(9.0, False), fr(11.0, True), fr(13.0, False)]}
+assert [(f["t"], d, until) for f, d, until in chains.starts(rec)] == [(3.0, -1, 0.0), (5.0, 1, 11.0), (11.0, 1, 20.0), (11.0, -1, 5.0)]
+# a sampled frame is from the middle of its stretch, and records made before that was known are put right
+assert abs(video.sampled_at(4, 2.0) - (9.0 - 1 / 30)) < 1e-9 and abs(video.sampled_at(0, 1 / 6, 100.0, 1 / 30) - (100.0 + 1 / 12 - 1 / 30)) < 1e-9
+video.frame_seconds = lambda v: 1 / 30
+old = {"every": 2.0, "frames": [{"t": 0.0}, {"t": 2.0}]}
+assert [round(f["t"], 3) for f in video.timed(old, None)["frames"]] == [0.967, 2.967] and video.timed(old, None)["frames"][1]["t"] == 2.967
+
+# how wide a hold's edge is on the board: wider in a blurred picture than a sharp one, and the same at twice the size
+sharp = draw(board, H, 1600, 1200)
+wood_in = [i for i, h in enumerate(board) if h["wood"] and 200 < lineup.apply(H, [(h["x"], h["y"])])[0][0] < 1400 and 200 < lineup.apply(H, [(h["x"], h["y"])])[0][1] < 1000][:40]
+e_sharp = fullsize.edge_mm(sharp, H, board, wood_in)
+e_blur = fullsize.edge_mm(cv2.GaussianBlur(sharp, (0, 0), 3.0), H, board, wood_in)
+both = sorted(set(e_sharp) & set(e_blur))
+assert len(both) >= 10 and np.median([e_blur[i] for i in both]) > 1.5 * np.median([e_sharp[i] for i in both]), (len(both), e_sharp, e_blur)
+big = cv2.resize(cv2.GaussianBlur(sharp, (0, 0), 3.0), (3200, 2400), interpolation=cv2.INTER_CUBIC)
+e_big = fullsize.edge_mm(big, np.diag([2.0, 2.0, 1.0]) @ H, board, both)
+same = sorted(set(e_big) & set(both))
+assert len(same) >= 8 and abs(np.median([e_big[i] for i in same]) / np.median([e_blur[i] for i in same]) - 1) < 0.25, "more pixels of the same blur: no narrower"
 print("ok")

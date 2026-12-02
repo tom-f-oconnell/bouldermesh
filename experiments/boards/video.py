@@ -4,7 +4,8 @@
 
 Frames are taken `every` seconds (further apart in a long video, to at most MOST frames), each lined up from the frame
 before it where that holds (lineup.follow(): a tripod's video is the same view throughout) and from nothing otherwise
-(photos.best_fit()). Writes <out>/frames.json: {video, seconds, every, size, frames: [{t, ok, layout, size, wh, H, f, assumed,
+(photos.best_fit()). Writes <out>/frames.json: {video, seconds, every, timed (2: frames' times are sampled_at()'s; records
+made before that have each frame's time a second or so early: timed() puts those right), size, frames: [{t, ok, layout, size, wh, H, f, assumed,
 C, matched, wood_in_view, holds_in_view, mm_median, score, second, followed}]}, and a few overlays to look at.
 """
 from __future__ import annotations
@@ -33,6 +34,23 @@ def seconds(video: Path) -> float:
     return float(out or 0)
 
 
+def frame_seconds(video: Path) -> float:
+    """How long one of the video's own frames lasts."""
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=r_frame_rate", "-of", "csv=p=0", str(video)],
+                         capture_output=True, text=True, timeout=120).stdout.strip().split("/")
+    try:
+        return float(out[1]) / float(out[0]) if len(out) == 2 else 1 / float(out[0])
+    except (ValueError, ZeroDivisionError, IndexError):
+        return 1 / 30
+
+
+def sampled_at(index: int, every: float, start: float = 0.0, frame: float = 1 / 30) -> float:
+    """When the index-th frame (from 0) that ffmpeg's fps filter gives is from, taking one every `every` seconds from
+    `start`: not the start of its stretch but the last frame before its middle (found by holding sampled frames
+    against the video: 0 difference there, 30 grey levels a second either side)."""
+    return start + (index + 0.5) * every - frame
+
+
 def frames(video: Path, folder: Path, every: float) -> list[Path]:
     """The video's frames, one every `every` seconds, as JPEGs at its own size."""
     folder.mkdir(parents=True, exist_ok=True)
@@ -48,15 +66,15 @@ def _load(tables: dict[str, str]) -> None:
             _layouts[(name, size)] = layout_mod.load(Path(t), size)
 
 
-def _run(args: tuple[list[str], float, float, dict[str, str]]) -> list[dict]:
+def _run(args: tuple[list[str], int, float, float, dict[str, str]]) -> list[dict]:
     """A stretch of frames in a row, each followed from the one before where that holds."""
-    files, t0, every, tables = args
+    files, first, every, frame, tables = args
     if not _layouts:
         _load(tables)
     out, before, key = [], None, None
     for i, f in enumerate(files):
         im = cv2.imread(f)
-        row = {"t": round(t0 + i * every, 2), "file": Path(f).name, "ok": False}
+        row = {"t": round(sampled_at(first + i, every, 0.0, frame), 3), "file": Path(f).name, "ok": False}
         if im is None:
             out.append(row)
             continue
@@ -77,17 +95,30 @@ def _run(args: tuple[list[str], float, float, dict[str, str]]) -> list[dict]:
     return out
 
 
+def timed(rec: dict, video: Path) -> dict:
+    """A record with its frames' times put right, if it was made when they were taken for the start of each frame's
+    stretch (a frame's index times `every`)."""
+    if rec.get("timed") != 2:
+        frame = frame_seconds(video)
+        for i, f in enumerate(rec["frames"]):
+            f["t"] = round(sampled_at(i, rec["every"], 0.0, frame), 3)
+        rec["timed"] = 2
+    return rec
+
+
 def run(video: Path, out: Path, tables: dict[str, str], every: float = 2.0, jobs: int = 8) -> dict:
     total = seconds(video)
     every = max(every, total / MOST)
     files = [str(f) for f in frames(video, out / "frames", every)]
     n = max(1, min(jobs, len(files) // 20 or 1))
     cut = [round(i * len(files) / n) for i in range(n + 1)]
-    work = [(files[cut[i]:cut[i + 1]], cut[i] * every, every, tables) for i in range(n)]
+    frame = frame_seconds(video)
+    work = [(files[cut[i]:cut[i + 1]], cut[i], every, frame, tables) for i in range(n)]
     with multiprocessing.Pool(n) as pool:
         rows = [r for part in pool.map(_run, work) for r in part]
     first = cv2.imread(files[0]) if files else None
-    rec = {"video": video.name, "seconds": total, "every": every, "size": [first.shape[1], first.shape[0]] if first is not None else None, "frames": rows}
+    rec = {"video": video.name, "seconds": total, "every": every, "timed": 2, "size": [first.shape[1], first.shape[0]] if first is not None else None,
+           "frames": rows}
     (out / "frames.json").write_text(json.dumps(rec))
     ok = [r for r in rows if r["ok"]]
     _load(tables)

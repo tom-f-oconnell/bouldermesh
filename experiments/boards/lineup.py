@@ -51,10 +51,11 @@ def work_size(im) -> tuple[np.ndarray, float]:
     return (cv2.resize(im, (int(round(w * s)), int(round(h * s))), interpolation=cv2.INTER_AREA) if s < 1 else im), min(s, 1.0)
 
 
-def spots(im, sigma: float, dark: bool = False) -> np.ndarray:
+def spots(im, sigma: float, dark: bool = False, fine: bool = False) -> np.ndarray:
     """Spots paler and yellower than what's round them (or, with dark, darker than it), about 1.4 sigma in radius:
-    [[x, y, how much it stands out]] in the picture's own pixels (im at its working size), the strongest first."""
-    shrink = max(1, int(sigma // 5))    # big spots are looked for in a smaller copy: the same answer, much sooner
+    [[x, y, how much it stands out]] in the picture's own pixels (im at its working size), the strongest first. fine:
+    their middles to a finer copy's pixel, for holds seen close, where a pixel of the usual copy is 6 mm of board."""
+    shrink = max(1, int(sigma // (12 if fine else 5)))    # big spots are looked for in a smaller copy: the same answer, much sooner
     if shrink > 1:
         im = cv2.resize(im, (im.shape[1] // shrink, im.shape[0] // shrink), interpolation=cv2.INTER_AREA)
         sigma = sigma / shrink
@@ -224,16 +225,17 @@ def place(at: dict[tuple[int, int], int], H: np.ndarray, holds: list[dict], cent
     return best
 
 
-def fit(P: np.ndarray, match: dict[int, int], holds: list[dict], wood: bool = True) -> dict | None:
+def fit(P: np.ndarray, match: dict[int, int], holds: list[dict], wood: bool = True, least: int = 8) -> dict | None:
     """The homography from the board (mm) to the picture from matched spots, then again with every wooden hold (plastic,
     if not wood) whose spot is where that puts it. Returns {"H", "match", "mm": each matched spot's distance from its
-    hold, on the board}."""
+    hold, on the board}. least: the fewest matched holds it's made from (8, or fewer where the camera's place is
+    already nearly known: close()).""" 
     xy = np.array([[h["x"], h["y"]] for h in holds], float)
     wood = np.array([h["wood"] == wood for h in holds])
     tree = cKDTree(P)
     H = None
     for _ in range(3):
-        if len(match) < 8:
+        if len(match) < least:
             return None
         spots_i, holds_i = np.array(list(match.keys())), np.array(list(match.values()))
         H, inl = cv2.findHomography(xy[holds_i], P[spots_i], cv2.RANSAC, 6.0)
@@ -367,6 +369,65 @@ def follow(im, holds: list[dict], before: dict) -> dict | None:
     return res
 
 
+CLOSE_LEAST = 5         # holds with spots that will do for a frame followed in from a wider one (close())
+CLOSE_SHARE = 0.5       # of the holds of the kind followed that the fit puts well inside the frame, this share have spots
+
+
+def hold_px(H, wide: int, high: int) -> float:
+    """How many pixels 100 mm of the board is, at the middle of a picture lined up by H."""
+    mid = apply(np.linalg.inv(H), [(wide / 2, high / 2)])[0]
+    return float(np.linalg.norm(apply(H, [mid + (100.0, 0.0)])[0] - apply(H, [mid])[0]))
+
+
+def close(im, holds: list[dict], H0, dark: bool = False) -> dict | None:
+    """Line a frame up from nearly where it is: H0, the homography of the frame before it carried over by how the
+    picture moved between the two (chains.py). The spots looked for are the size the holds are there, however close
+    the camera has come, and a handful will do, as only how far the fit is off is in question, not which part of the
+    board this is. None if too few holds have a spot where H0 puts them, or they don't fit.
+
+    Returns:
+        As lineup()'s, without scores: {"H", "matched", "wood_in_view" (holds of the kind followed that are well inside
+        the frame), "share", "holds_in_view", "mm_median", "sigma", "dark"}.
+    """
+    small, s = work_size(im)
+    high, wide = small.shape[:2]
+    H0 = np.diag([s, s, 1.0]) @ np.asarray(H0, float)
+    px = hold_px(H0, wide, high)
+    if not np.isfinite(px) or px < 4:
+        return None
+    sigma = float(np.clip(0.45 * px / 1.4, SIGMAS[0], 120.0))      # a hold is about 90 mm across, a spot 2.8 sigma
+    P3 = spots(small, sigma, dark, fine=True)
+    if len(P3) < CLOSE_LEAST:
+        return None
+    P = P3[:, :2]
+    xy = np.array([[h["x"], h["y"]] for h in holds], float)
+    kind = np.array([h["wood"] != dark for h in holds])
+    proj = apply(H0, xy)
+    step = np.linalg.norm(apply(H0, xy + (layout_mod.PITCH_MM / 2, 0)) - proj, axis=1)
+    dist, idx = cKDTree(P).query(proj)
+    whole = (proj[:, 0] > 0.45 * px) & (proj[:, 0] < wide - 0.45 * px) & (proj[:, 1] > 0.45 * px) & (proj[:, 1] < high - 0.45 * px)
+    match: dict[int, int] = {}
+    for h in np.nonzero(kind & whole & (dist < MATCH_STEPS * step))[0]:    # a hold cut off by the frame's edge has its spot's middle elsewhere
+        if int(idx[h]) not in match or dist[h] < dist[match[int(idx[h])]]:
+            match[int(idx[h])] = int(h)
+    got = fit(P, match, holds, not dark, least=CLOSE_LEAST)
+    if not got:
+        return None
+    proj = apply(got["H"], xy)
+    edge = 0.05 * min(wide, high)
+    inside = (proj[:, 0] >= 0) & (proj[:, 0] < wide) & (proj[:, 1] >= 0) & (proj[:, 1] < high)
+    well = (proj[:, 0] >= edge) & (proj[:, 0] < wide - edge) & (proj[:, 1] >= edge) & (proj[:, 1] < high - edge)
+    res = {"ok": True, "H": np.diag([1 / s, 1 / s, 1.0]) @ got["H"], "matched": len(got["match"]), "wood_in_view": int((well & kind).sum()),
+           "holds_in_view": int(inside.sum()), "mm_median": float(np.median(got["mm"])), "sigma": sigma, "dark": dark,
+           "match": got["match"], "in_view": inside}
+    res["share"] = res["matched"] / max(1, res["wood_in_view"])
+    # how far the fit moved the holds from where they were carried to: a fit of a handful of spots can swing
+    moved = float(np.median(np.linalg.norm(proj[inside] - apply(H0, xy[inside]), axis=1) / np.maximum(step[inside], 1e-6))) if inside.any() else 9.0
+    if res["matched"] < CLOSE_LEAST or res["share"] < CLOSE_SHARE or res["mm_median"] > MM_MOST or moved > MATCH_STEPS:
+        return None
+    return res
+
+
 FLAT = 0.05         # a board seen with less perspective than this across it isn't a board but a picture of one
 BOARD_MM = 3600.0   # about a board's size, for that
 
@@ -380,9 +441,10 @@ def flat(H) -> bool:
     return float(np.hypot(H[2, 0], H[2, 1]) / abs(H[2, 2])) * BOARD_MM < FLAT
 
 
-def pose(H, wide: int, high: int) -> dict:
+def pose(H, wide: int, high: int, f: float | None = None) -> dict:
     """Where the camera stood, from a picture's homography, taking its lens to look down the picture's middle with
-    square pixels.
+    square pixels. With f, that's its focal length in pixels (a frame followed in from a wider one of the same camera:
+    a handful of holds say little of the lens), and only where it stood is worked out.
 
     Returns:
         {"f": the focal length in pixels, "assumed": whether it couldn't be told from the picture (a board seen nearly
@@ -396,7 +458,10 @@ def pose(H, wide: int, high: int) -> dict:
     u = float(a @ b) / max(float(a @ a), 1e-30)
     long_side = max(wide, high)
     assumed = not (u > 0 and 0.3 * long_side < u ** -0.5 < 6 * long_side) or float(np.hypot(*b)) < 1e-9 * float(np.hypot(*a))
-    f = 0.8 * long_side if assumed else u ** -0.5
+    if f is not None:
+        assumed = False
+    else:
+        f = 0.8 * long_side if assumed else u ** -0.5
     Ki = np.diag([1 / f, 1 / f, 1.0])
     r1, r2, t = Ki @ g1, Ki @ g2, Ki @ g3
     lam = (np.linalg.norm(r1) + np.linalg.norm(r2)) / 2

@@ -3934,8 +3934,46 @@ have to come from somewhere: the same videos at their full size (volunteers brin
 filmed in 4K), close-ups followed in from a wider frame of the same shot, one capture of each shape by anyone with a
 board (106 shapes, once, for every gym), or the maker's own models.
 
-**Not handled.** A lens's distortion (a wide lens bends the far side of the board away from the fit); close-ups with
-too few holds in view to place a lattice; what stands in front of a hold; a board seen at a grazing angle, its far
-holds run together; a board whose holds aren't pale or dark against their panel (the MoonBoard's colours, the Kilter
-Board's), which needs another way to find spots.
+**Following frames in** (`chains.py`, tried the same evening). A frame with a few dozen holds in view can't be placed
+from nothing, but it can from the frame before it. Every lined-up frame beside one that wasn't starts a chain: the
+video's own frames from there, six a second, each lined up from the last. How the picture moved between two frames
+(corners tracked across, and the homography most agree on) carries the board's place over, and the holds' spots, at the
+size the holds now are, put it right (`lineup.close()`: five will do). A frame the spots can't put right is carried
+for four frames, uncounted, before the chain ends.
+
+| | Looked at every 2 s | With frames followed in |
+|---|---|---|
+| frames lined up | 1,912 | 10,724 |
+| places a camera stood | 1,016 | 2,366 |
+| frames at 2 mm a pixel or closer | 325 | 3,098 |
+| frames at 1 mm a pixel or closer | 0 | 14 |
+| closest frame | 1.0 mm a pixel | 0.76 |
+| directions the median shape was seen from, at 1 mm a pixel or closer | 2 | 8 |
+| shapes never seen at 1 mm a pixel | 17 | 6 |
+
+- **It needed frames' true times.** A frame ffmpeg's fps filter gives isn't from the start of its stretch but from
+  just before its middle (`video.sampled_at()`), a second later than was assumed at one frame every two. Chains
+  started from the wrong moment still mostly held; started from the right one, the one video run both ways gave 28%
+  more frames (1,626 against 1,268).
+- **What it doesn't reach.** The camera in these videos rarely comes nearer than a metre, so following in finds the
+  footage's closest looks rather than close-ups: five shapes were seen at 0.5 mm a pixel, each from one direction.
+
+**The same videos at full size** (`fullsize.py`; an ask's `--full`). Volunteers bring 1080p at most, so the two
+closest videos were asked for at up to 2160p.
+
+- **One had nothing bigger.** The Wheel Rock session's best is 1080p: the file that came was the one already here.
+  Which videos have a bigger version isn't known before fetching: a video's details don't say (the volunteer script
+  keeps ten fields of them, not its sizes).
+- **The other came at 3840 x 2160** (Tension's own, 1.8 GB for 18 minutes, against 200 MB). The same 24 moments lined
+  up at both sizes: a pixel is 0.69 mm where it was 1.38, and a wooden hold's edge against the panel is 2.8 mm wide
+  on the board where it was 3.9 (`fullsize.edge_mm()`: the step in lightness over its steepest slope). So 4K is
+  1.4 times sharper there, not twice: the rest is the camera's own blur and the encoding.
+- **Together** with following in, that video's closest looks would be about 0.4 mm a pixel in pixels and under 3 mm
+  in what's resolved. Whether relief holds at that isn't tested: the other test's halves agreed at 0.2 to 0.7 mm a
+  pixel of video filmed close and sharp.
+
+**Not handled.** A lens's distortion (a wide lens bends the far side of the board away from the fit); a cut to a
+close-up, which no chain crosses; what stands in front of a hold; a board seen at a grazing angle, its far holds run
+together; a board whose holds aren't pale or dark against their panel (the MoonBoard's colours, the Kilter Board's),
+which needs another way to find spots; knowing a video's sizes before fetching it.
 

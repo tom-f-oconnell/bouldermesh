@@ -15,6 +15,8 @@ how closely each hold shape ends up seen. What it found is in [design.md](../../
 | `photos.py` | Every picture of a folder against both layouts, with the board's size told from which parts are there |
 | `video.py` | A video's frames, each followed from the one before where the camera didn't move |
 | `coverage.py` | From which of 25 directions, and how closely, each shape was seen |
+| `chains.py` | Lined-up frames followed on in time, six frames a second, into where the camera came closer |
+| `fullsize.py` | The same moments of a video at 1080p and at its full size: a pixel's size, and how sharp holds' edges are |
 | `pilot.py` | All of it over a folder of videos, with a report |
 
 ## The makers' data stays out of the repository
@@ -45,4 +47,8 @@ never from YouTube on this machine: `deploy/ask.py` (the README's "YouTube for a
     venv/bin/python experiments/boards/pilot.py /data/tom/boards/mirror-table.json /data/tom/boards/spray-table.json \
         /data/tom/boards/asks/videos /data/tom/boards/pilot --jobs 8
 
-A 30 minute video is about 900 frames and takes a few minutes on 8 cores.
+    venv/bin/python experiments/boards/chains.py <mirror> <spray> <video> /data/tom/boards/pilot/<id>   # then pilot.py again
+    python3 deploy/ask.py new "Full size" --soon --full <id>       # up to 2160p and 4 GB; get puts it in <folder>/full
+    venv/bin/python experiments/boards/fullsize.py <mirror> <spray> <1080p video> /data/tom/boards/pilot/<id> <full-size video> <out>
+
+A 30 minute video is about 900 frames and takes a few minutes on 8 cores; following its frames in, a minute more.

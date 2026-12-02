@@ -5,6 +5,7 @@ and write a report to look at.
                      [--skip file,file] [--jobs 8]
 
 A video already lined up (its <out>/<id>/frames.json is there) isn't done again, so this can be run as videos arrive.
+Where chains.py has followed its lined-up frames in (<out>/<id>/chains.json), those frames are counted too, apart.
 <folder of videos>/<id>.json, if there, is the video's details (deploy/ask.py get writes them): its title is used.
 Writes <out>/report.html, coverage.png, coverage.json and pilot.json.
 """
@@ -38,8 +39,10 @@ def closeness(frame: dict, holds: list[dict]) -> float | None:
     return float(np.median(mm[seen])) if seen.any() else None
 
 
-def row(rec: dict, layouts: dict, details: dict) -> dict:
+def row(rec: dict, layouts: dict, details: dict, chained: list[dict] | None = None) -> dict:
     lined = [f for f in rec["frames"] if f.get("ok")]
+    chained = chained or []
+    near = [c for c in (closeness(f, layouts[(f["layout"], f["size"])]) for f in chained) if c]
     ok = [f for f in lined if not lineup.flat(f["H"])]      # a real board, not the app's picture of one on screen
     close = [c for c in (closeness(f, layouts[(f["layout"], f["size"])]) for f in ok) if c]
     kinds: dict[str, int] = {}      # by layout: a frame's size is only as big as the part of the board it shows
@@ -56,6 +59,8 @@ def row(rec: dict, layouts: dict, details: dict) -> dict:
     return {"video": rec["video"], "title": details.get("title") or "", "uploader": details.get("uploader") or details.get("channel") or "",
             "seconds": rec.get("seconds"), "every": rec.get("every"), "size": rec.get("size"), "frames": len(rec["frames"]), "ok": len(ok),
             "screen": len(lined) - len(ok), "plywood": sum(1 for f in ok if f.get("dark")),
+            "chained": len(chained), "chained_closest": min(near) if near else None, "views_all": views(ok + chained),
+            "chained_close": {str(level): sum(1 for c in near if c <= level) for level in coverage.LEVELS},
             "followed": sum(1 for f in ok if f.get("followed")), "views": views(ok), "kinds": kinds, "biggest": biggest, "whys": whys,
             "mm_median": float(np.median([f["mm_median"] for f in ok])) if ok else None,
             "assumed": sum(1 for f in ok if f.get("assumed")),
@@ -74,6 +79,7 @@ def report(rows: list[dict], shapes: dict, all_shapes: list[str], path: Path, no
         lines.append("<tr>" + td(r["title"] or r["video"]) + td(r["uploader"]) + td(f"{(r['seconds'] or 0) / 60:.0f} min, {size}") + td(r["frames"])
                      + td(f"{r['ok']} ({100 * r['ok'] / max(1, r['frames']):.0f}%)" + (", by its plastic holds" if r.get("plywood", 0) > r["ok"] / 2 else ""))
                      + td(r.get("screen") or "") + td(kinds) + td(r["views"])
+                     + td(f"{r['chained']} ({r['views_all']} views in all)" + (f", closest {r['chained_closest']:.1f}" if r.get("chained_closest") else "") if r.get("chained") else "")
                      + td("" if r["mm_median"] is None else f"{r['mm_median']:.0f}")
                      + td("" if r["closest"] is None else f"{r['closest']:.1f} / {r['close_median']:.1f}")
                      + td(", ".join(f"{n} at {level}" for level, n in r["close_frames"].items() if n and float(level) <= 2) or "none") + "</tr>")
@@ -92,9 +98,11 @@ th{{font-weight:600}}p{{max-width:760px}}</style>
 <h2>The videos</h2>
 <p>{ok} of {total} frames looked at were lined up with a real board ({100 * ok / max(1, total):.0f}%), and {sum(r.get("screen", 0) for r in rows)} more
 with the makers' app's picture of the board, shown on screen beside the climbing: those line up perfectly, show no hold, and
-aren't counted. A frame is one every couple of seconds; a view is a place the camera stood, to 30 cm.</p>
+aren't counted. A frame is one every couple of seconds; a view is a place the camera stood, to 30 cm. Following those frames
+on in time, six frames a second, lined up {sum(r.get("chained", 0) for r in rows)} more.</p>
 <table><tr><th>Video</th><th>By</th><th>Length, size</th><th>Frames looked at</th><th>Lined up with a real board</th>
 <th title="Frames where what lined up was flat on the screen: the makers' app's picture of the board shown in the video, not a board. Not counted.">The app's picture</th><th>As (frames)</th><th>Views</th>
+<th title="Frames between the ones looked at, six a second, lined up by following a lined-up frame on in time (chains.py): how many, and the closest of them in mm a pixel">Followed in</th>
 <th title="How far the wooden holds' spots were from where the layout has them, on the board, at the median">Off, mm</th>
 <th title="Millimetres of board a pixel, at the middle hold in view: the closest frame, and the median frame">Closest / usual, mm a pixel</th>
 <th>Frames at 2 mm a pixel or closer</th></tr>
@@ -123,7 +131,10 @@ if __name__ == "__main__":
         rec = json.loads(done.read_text())
         details = json.loads((folder / f"{v.stem}.json").read_text()) if (folder / f"{v.stem}.json").exists() else {}
         records.append(rec)
-        rows.append(row(rec, layouts, details))
+        chained = json.loads((out / v.stem / "chains.json").read_text()) if (out / v.stem / "chains.json").exists() else None
+        if chained:
+            records.append(chained)
+        rows.append(row(rec, layouts, details, (chained or {}).get("frames")))
         r = rows[-1]
         print(f"{v.stem}: {r['ok']} of {r['frames']} frames lined up with a real board ({r['screen']} more with the app's picture), {r['views']} views, as "
               f"{r['kinds']}; closest {r['closest'] and round(r['closest'], 1)} mm a pixel", flush=True)
