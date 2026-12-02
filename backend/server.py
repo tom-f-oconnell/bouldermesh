@@ -4008,15 +4008,15 @@ def replica_worker() -> None:
 
 
 def replica_view(gid: str, pid: str) -> dict | None:
-    """A kept plan for its page; one set with the holds on the wall has them all ("on_wall": [{id, lib, p}], the
-    gym's frame), to draw the chosen ones among."""
+    """A kept plan for its page; one set with the holds on the wall has them all ("on_wall": [{id, lib, p, r_m,
+    matrix}], the gym's frame), to draw the chosen ones among."""
     got = replica_mod.kept(GYMS / gid, pid)
     gym = got and gyms_mod.get(GYMS, gid)
     if not gym:
         return None
     if got.get("mode") == "as set" and got.get("status") == "done":
         records = [r for r in (gyms_mod.record(MESHES / x) for x in gym_meshes(gym)) if r]
-        got["on_wall"] = [{"id": s["hold"], "lib": s.get("lib"), "p": s["p"], "r_m": s.get("r_m")}
+        got["on_wall"] = [{"id": s["hold"], "lib": s.get("lib"), "p": s["p"], "r_m": s.get("r_m"), "matrix": s.get("matrix")}
                           for s in gyms_mod.set_now(GYMS / gid, records) if s["section"] == got.get("section")]
     return got
 

@@ -6,9 +6,8 @@
 <title>Describe a climb's holds · BoulderMesh</title>
 <style>
   :root { --bg: #f6f5f2; --card: #fff; --fg: #222; --mute: #6b6b6b; --line: #ddd; --focus: #2a6fdb; --bad: #c62828;
-          --start: #2a6fdb; --hand: #7a4fd0; --finish: #c2409a; --foot: #6f7780; }
-  @media (prefers-color-scheme: dark) { :root { --bg: #17181a; --card: #222427; --fg: #e8e8e8; --mute: #9a9a9a; --line: #3a3c40; --focus: #6fa3ff; --bad: #ff6b6b;
-          --start: #6fa3ff; --hand: #b89cff; --finish: #ee82c8; --foot: #a3abb5; } }
+          --start: #19d23c; --hand: #2f6bff; --finish: #ff2a2a; --foot: #f53dff; }    /* the roles' colours: the site's (index.html's ROLES) */
+  @media (prefers-color-scheme: dark) { :root { --bg: #17181a; --card: #222427; --fg: #e8e8e8; --mute: #9a9a9a; --line: #3a3c40; --focus: #6fa3ff; --bad: #ff6b6b; } }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, sans-serif; }
   header, main { padding: 10px 16px; max-width: 1100px; }
@@ -22,7 +21,8 @@
   svg g, .row { cursor: pointer; }
   .row { display: block; width: 100%; text-align: left; border: 1px solid transparent; background: none; color: inherit; font: inherit; padding: 4px 8px; border-radius: 6px; }
   .row.on { border-color: var(--focus); background: var(--card); }
-  .start { color: var(--start); } .hand { color: var(--hand); } .finish { color: var(--finish); } .foot { color: var(--foot); }
+  .start { --role: var(--start); } .hand { --role: var(--hand); } .finish { --role: var(--finish); } .foot { --role: var(--foot); }
+  :is(.start, .hand, .finish, .foot)::before { content: ''; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--role); margin-right: 4px; }
   #form { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin-bottom: 10px; }
   label { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin: 5px 0; }
   input, select, button.b { font: inherit; border: 1px solid var(--line); background: var(--bg); color: var(--fg); border-radius: 6px; padding: 4px 8px; }

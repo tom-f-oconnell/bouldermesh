@@ -6,9 +6,10 @@
 <title>Climbs set in a gym · BoulderMesh</title>
 <style>
   :root { --bg: #f6f5f2; --card: #fff; --fg: #222; --mute: #6b6b6b; --line: #ddd; --focus: #2a6fdb; --wall: #e4e1da; --faint: #b9b6ae;
-          --good: #1a8a3a; --warn: #c97a00; --bad: #c62828; --start: #2a6fdb; --hand: #7a4fd0; --finish: #c2409a; --foot: #6f7780; }
+          --good: #1a8a3a; --warn: #c97a00; --bad: #c62828;
+          --start: #19d23c; --hand: #2f6bff; --finish: #ff2a2a; --foot: #f53dff; }    /* the roles' colours: the site's (index.html's ROLES) */
   :root[data-theme=dark] { --bg: #17181a; --card: #222427; --fg: #e8e8e8; --mute: #9a9a9a; --line: #3a3c40; --focus: #6fa3ff; --wall: #303236; --faint: #5a5c61;
-            --good: #5fd07f; --warn: #f0a63a; --bad: #ff6b6b; --start: #6fa3ff; --hand: #b89cff; --finish: #ee82c8; --foot: #a3abb5; }
+            --good: #5fd07f; --warn: #f0a63a; --bad: #ff6b6b; }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, sans-serif; }
   header { padding: 12px 16px 8px; border-bottom: 1px solid var(--line); }
@@ -35,7 +36,9 @@
   .walls figcaption { font-size: 12px; color: var(--mute); margin-top: 4px; }
   .sw { display: inline-block; width: 11px; height: 11px; border-radius: 50%; border: 1px solid var(--line); vertical-align: -1px; margin-right: 3px; }
   .good { color: var(--good); } .warn { color: var(--warn); } .bad { color: var(--bad); }
-  .start { color: var(--start); } .hand { color: var(--hand); } .finish { color: var(--finish); } .foot { color: var(--foot); }
+  .start { --role: var(--start); } .hand { --role: var(--hand); } .finish { --role: var(--finish); } .foot { --role: var(--foot); }
+  :is(.start, .hand, .finish, .foot)::before { content: ''; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--role); margin-right: 4px; }
+  #outlines { position: absolute; width: 0; height: 0; }
   #msg { color: var(--mute); margin-top: 10px; }
   #found { display: flex; flex-direction: column; gap: 4px; max-width: 30em; margin: 4px 0 8px; }
   #found button { display: flex; gap: 8px; align-items: baseline; text-align: left; }
@@ -53,7 +56,25 @@
   <div id="msg">Loading…</div>
   <div id="page"></div>
 </main>
+<!-- a hold's picture on a drawing, outlined in its role's colour (radius in metres: the drawings' units) -->
+<svg id="outlines" aria-hidden="true"><defs>
+  <filter id="ol-start" x="-30%" y="-30%" width="160%" height="160%"><feMorphology in="SourceAlpha" operator="dilate" radius="0.014" result="grown"/>
+    <feFlood style="flood-color: var(--start)"/><feComposite in2="grown" operator="in"/><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  <filter id="ol-hand" x="-30%" y="-30%" width="160%" height="160%"><feMorphology in="SourceAlpha" operator="dilate" radius="0.014" result="grown"/>
+    <feFlood style="flood-color: var(--hand)"/><feComposite in2="grown" operator="in"/><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  <filter id="ol-finish" x="-30%" y="-30%" width="160%" height="160%"><feMorphology in="SourceAlpha" operator="dilate" radius="0.014" result="grown"/>
+    <feFlood style="flood-color: var(--finish)"/><feComposite in2="grown" operator="in"/><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  <filter id="ol-foot" x="-30%" y="-30%" width="160%" height="160%"><feMorphology in="SourceAlpha" operator="dilate" radius="0.014" result="grown"/>
+    <feFlood style="flood-color: var(--foot)"/><feComposite in2="grown" operator="in"/><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+</defs></svg>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+            "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}
+</script>
 <script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
@@ -185,6 +206,47 @@ async function listPage() {
   if (/^[0-9a-f]{8,}$/.test(asked.get('mesh') || '')) { await lookup(asked.get('mesh'), asked.get('climb')); $('#mesh').closest('label').scrollIntoView({ block: 'start' }); }
 }
 
+// ---- holds' pictures: each library hold's model seen square on from in front of the wall, turned as it's to be set, lit
+// from the top left as the gym's page draws them
+const loader = new GLTFLoader(), models = new Map();
+const model = url => { if (!models.has(url)) models.set(url, loader.loadAsync(url).then(g => g.scene)); return models.get(url); };
+let gl = null;
+// e: a library hold; deg: its turn about the wall's normal, anticlockwise seen from in front. {url (a PNG, clear round the
+// hold), R: the metres from its middle to the picture's sides}; its model's origin is the hold's middle on the wall
+async function shape(e, deg, px) {
+  const obj = await model(e.glb);
+  gl ||= new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+  gl.setClearColor(0x000000, 0);
+  gl.setSize(px, px, false);
+  const scene = new THREE.Scene(), it = obj.clone(), sun = new THREE.DirectionalLight(0xffffff, 2.2);
+  it.rotation.z = THREE.MathUtils.degToRad(deg || 0);
+  sun.position.set(-1, 2, 2.5);
+  scene.add(it, new THREE.HemisphereLight(0xffffff, 0x777777, 1.6), sun);
+  const box = new THREE.Box3().setFromObject(it);
+  const R = Math.max(-box.min.x, box.max.x, -box.min.y, box.max.y, 0.01) * 1.05;
+  const camera = new THREE.OrthographicCamera(-R, R, R, -R, 0.001, box.max.z + 2);
+  camera.position.set(0, 0, box.max.z + 1);
+  camera.lookAt(0, 0, 0);
+  gl.render(scene, camera);
+  return { url: gl.domElement.toDataURL('image/png'), R };
+}
+// The pictures a plan's drawings use, by shapeKey(): those that couldn't be made are left out, and drawn as circles
+const shapeKey = (lib, deg) => `${lib}@${Math.round(deg || 0)}`;
+async function shapes(lib, wanted) {
+  const out = new Map();
+  for (const [key, [id, deg, px]] of wanted) {
+    if (!lib[id]?.glb || out.has(key)) continue;
+    try { out.set(key, await shape(lib[id], deg, px)); } catch { /* a circle */ }
+  }
+  return out;
+}
+// a hold set on the wall's turn on its panel, from its model's place in the section (set_now()'s matrix, column-major)
+function turnOn(panel, matrix) {
+  if (!matrix || !panel) return null;
+  const x = matrix.slice(0, 3);
+  return Math.atan2(dot(x, panel.v), dot(x, panel.u)) * 180 / Math.PI;
+}
+
 function where(plan, h, panels) {
   // a hold's panel and its place on it: free plans say; as set, the panel its place is nearest
   if (h.panel != null && h.at) return { panel: panels.find(p => p.id === h.panel), u: h.at[0], v: h.at[1] };
@@ -196,25 +258,31 @@ function where(plan, h, panels) {
   return best;
 }
 
-function drawing(plan, panel, mine, lib, others) {
+function drawing(plan, panel, mine, lib, others, pics) {
   const pts = (panel.outline || []).concat(mine.map(m => [m.u, m.v]));
   let u0 = Math.min(...pts.map(p => p[0])), u1 = Math.max(...pts.map(p => p[0])), v0 = Math.min(...pts.map(p => p[1])), v1 = Math.max(...pts.map(p => p[1]));
   const pad = 0.15; u0 -= pad; u1 += pad; v0 -= pad; v1 += pad;
   const X = u => (u - u0).toFixed(3), Y = v => (v1 - v).toFixed(3);          // up the wall is up the page
-  const faint = others.map(o => `<circle cx="${X(o.u)}" cy="${Y(o.v)}" r="${(o.r_m || 0.04).toFixed(3)}" fill="none" stroke="var(--faint)" stroke-width="0.008"/>`).join('');
+  const image = (pic, u, v, extra) => `<image href="${pic.url}" x="${X(u - pic.R)}" y="${Y(v + pic.R)}" width="${(2 * pic.R).toFixed(3)}" height="${(2 * pic.R).toFixed(3)}" ${extra}/>`;
+  const faint = others.map(o => {
+    const pic = o.turn != null && pics.get(shapeKey(o.lib, o.turn));
+    return pic ? image(pic, o.u, o.v, 'opacity="0.35"')
+      : `<circle cx="${X(o.u)}" cy="${Y(o.v)}" r="${(o.r_m || 0.04).toFixed(3)}" fill="none" stroke="var(--faint)" stroke-width="0.008"/>`;
+  }).join('');
   const marks = mine.map(m => {
     const e = lib[m.h.lib] || {}, r = Math.max(0.03, e.r_m || 0.05), t = (m.h.turn_deg || 0) * Math.PI / 180;
     const fill = (e.colours && e.colours[0] && e.colours[0].rgb) || 'var(--card)';
+    const pic = pics.get(shapeKey(m.h.lib, m.turn)), right = pic ? pic.R : r;
     return `<g><title>${esc(m.n + ': ' + (m.h.hold ? m.h.hold.text : ''))}</title>
-      <circle cx="${X(m.u)}" cy="${Y(m.v)}" r="${r.toFixed(3)}" fill="${fill}" fill-opacity="0.55" stroke="var(--${m.h.role})" stroke-width="0.014"/>
-      ${m.h.turn_deg != null ? `<line x1="${X(m.u)}" y1="${Y(m.v)}" x2="${X(m.u - r * Math.sin(t))}" y2="${Y(m.v + r * Math.cos(t))}" stroke="var(--${m.h.role})" stroke-width="0.014"/>` : ''}
-      <text x="${X(m.u + r + 0.02)}" y="${Y(m.v - 0.03)}" font-size="0.085" fill="var(--fg)">${m.n}</text></g>`;
+      ${pic ? image(pic, m.u, m.v, `filter="url(#ol-${esc(m.h.role)})"`) : `<circle cx="${X(m.u)}" cy="${Y(m.v)}" r="${r.toFixed(3)}" fill="${fill}" fill-opacity="0.55" stroke="var(--${m.h.role})" stroke-width="0.014"/>
+      ${m.h.turn_deg != null ? `<line x1="${X(m.u)}" y1="${Y(m.v)}" x2="${X(m.u - r * Math.sin(t))}" y2="${Y(m.v + r * Math.cos(t))}" stroke="var(--${m.h.role})" stroke-width="0.014"/>` : ''}`}
+      <text x="${X(m.u + right + 0.02)}" y="${Y(m.v - 0.03)}" font-size="0.085" fill="var(--fg)">${m.n}</text></g>`;
   }).join('');
   const outline = (panel.outline || []).length ? `<polygon points="${panel.outline.map(p => X(p[0]) + ',' + Y(p[1])).join(' ')}" fill="var(--wall)" stroke="var(--line)" stroke-width="0.01"/>` : '';
   const lean = panel.overhang_deg;
   const tilt = Math.abs(lean) < 2 ? 'upright' : `${Math.abs(lean).toFixed(0)}° ${lean > 0 ? 'overhanging' : 'slab'}`;
   return `<figure><svg viewBox="0 0 ${(u1 - u0).toFixed(3)} ${(v1 - v0).toFixed(3)}" role="img" aria-label="Where the holds go on this panel">${outline}${faint}${marks}</svg>
-    <figcaption>A ${esc(panel.kind || 'wall')}, ${tilt}, ${(u1 - u0 - 2 * pad).toFixed(1)} m across as drawn. Each circle is a hold's footprint, its line the way the hold's own top points${others.length ? '; the faint circles are the other holds on the wall' : ''}.</figcaption></figure>`;
+    <figcaption>A ${esc(panel.kind || 'wall')}, ${tilt}, ${(u1 - u0 - 2 * pad).toFixed(1)} m across as drawn. Each hold is drawn as its model looks from in front, turned as it's to be put, outlined in its role's colour${others.length ? '; the faint ones are the other holds on the wall' : ''}. A circle is a hold whose model couldn't be drawn, its line the way the hold's own top points.</figcaption></figure>`;
 }
 
 async function planPage() {
@@ -235,7 +303,12 @@ async function planPage() {
   const lib = Object.fromEntries(gym.library.map(e => [e.id, e]));
   const placed = plan.holds.map((h, i) => ({ h, n: i + 1, ...(h.missing ? {} : where(plan, h, sec.panels)) }));
   const used = [...new Set(placed.filter(m => m.panel).map(m => m.panel))];
-  const others = (plan.on_wall || []).filter(o => !plan.holds.some(h => h.set === o.id)).map(o => ({ ...o, ...where(plan, o, sec.panels) }));
+  const others = (plan.on_wall || []).filter(o => !plan.holds.some(h => h.set === o.id)).map(o => ({ ...o, ...where(plan, o, sec.panels) }))
+    .map(o => ({ ...o, turn: turnOn(o.panel, o.matrix) }));
+  for (const m of placed) m.turn = m.h.turn_deg ?? turnOn(m.panel, (plan.on_wall || []).find(o => o.id === m.h.set)?.matrix);     // as set: as it's set
+  say('Drawing the holds…');
+  const pics = await shapes(lib, [...placed.filter(m => m.panel && m.h.lib).map(m => [shapeKey(m.h.lib, m.turn), [m.h.lib, m.turn, 256]]),
+    ...others.filter(o => o.panel && o.lib && o.turn != null).map(o => [shapeKey(o.lib, o.turn), [o.lib, o.turn, 128]])]);
   const t = plan.totals, edges = plan.holds.map(h => h.edge_mm).filter(e => e != null).sort((a, b) => a - b);
   const notes = [];
   const sc = plan.scale || {};
@@ -271,8 +344,8 @@ async function planPage() {
       <b class="${spaceClass(t.spacing_cm)}">${t.spacing_cm} cm</b>.</p>
     ${notes.length ? `<ul>${notes.map(n => `<li>${n}</li>`).join('')}</ul>` : ''}
     <h2>Where they go</h2>
-    <div class="walls">${used.map(p => drawing(plan, p, placed.filter(m => m.panel === p), lib, others.filter(o => o.panel === p))).join('')}</div>
-    <p class="mute">Outlines: <span class="start">start</span>, <span class="hand">hand</span>, <span class="finish">finish</span>, <span class="foot">foot</span>. Turns are anticlockwise, seen from in front, from the way the hold was up when the library first saw it.</p>
+    <div class="walls">${used.map(p => drawing(plan, p, placed.filter(m => m.panel === p), lib, others.filter(o => o.panel === p), pics)).join('')}</div>
+    <p class="mute">Outlines: <span class="start">start</span>, <span class="hand">hand</span>, <span class="finish">finish</span>, <span class="foot">foot</span>, as the site's 3D view colours them. Turns are anticlockwise, seen from in front, from the way the hold was up when the library first saw it.</p>
     <h2>Hold by hold</h2>
     <div class="scroll"><table><tr><th>#</th><th>Role</th><th>The rock's hold</th><th>The gym's hold, as put</th><th>Turned</th><th>Where, along the wall</th><th>Unlike</th><th>Spacing out</th><th>Wall against rock</th><th>Next best</th></tr>${rows}</table></div>
     <p class="mute">Made ${when(plan.made)}${plan.took_s ? ` in ${plan.took_s} s` : ''}. Spacing out: how far a hold is from where the rock's is, against the holds round it.
