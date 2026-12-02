@@ -191,6 +191,12 @@ def broker_alone() -> None:
     assert row["state"] == "failed" and "601 MB" in row["error"], row
     assert not big.work(dave, "198.51.100.9").get("task") and not big.want("video", "ddddddddddd", "harvest", "p9")
     assert big.q("SELECT applied FROM wants", one=True)["applied"] == 1 and not said, "what wanted it no longer waits"
+    # one that failed as too big before the format took a smaller size that fits is asked for again; one since isn't
+    for vid, at in (("ggggggggggg", volunteers.SMALLER_SINCE - 86400), ("hhhhhhhhhhh", volunteers.SMALLER_SINCE + 60)):
+        big.q("INSERT INTO tasks(id,kind,video_id,state,created,error,finished) VALUES(?,?,?,'failed',?,?,?)", vid, "video", vid, at,
+              "larger than max-filesize", max(at, time.time() - 86400))
+    big.q("UPDATE tasks SET finished=? WHERE id='ggggggggggg'", volunteers.SMALLER_SINCE - 86400)
+    assert big.want("video", "ggggggggggg", "harvest", "p9") and not big.want("video", "hhhhhhhhhhh", "harvest", "p9")
     assert b.part(alice, t["id"], 0, 10, "mp4", b"01234") == 5 and b.received(alice, t["id"]) == 5
     try:
         b.finish(alice, t["id"], {"status": "ok", "info": {}})

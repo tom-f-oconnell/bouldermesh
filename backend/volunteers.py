@@ -89,6 +89,10 @@ FULL_MAX = 4000 * 2**20
 FULL_FITS = 3500 * 10**6    # FULL_FORMAT's own limit (yt-dlp's M is a million bytes), as would_come() reads it
 SIZES_MOST = 40             # of a video's formats kept, as scripts send at most
 FAILED_DAYS = 30            # a video that failed for good isn't asked for again for this long
+# when VIDEO_FORMAT began taking a smaller size that fits: a video that failed as "larger than max-filesize" before then
+# would come now, so that failure doesn't stop it being asked for (lte1vMXP84o, whose frames made Dreaming of the
+# Master's mesh, was kept from its remake till Dec 12 by one on Nov 12)
+SMALLER_SINCE = 1795734431
 # what YouTube says of a video that won't come however often it's asked: removed, private, members-only, or its account
 # closed. Volunteer scripts say so themselves (their FOR_GOOD, with more), but before version 7 missed "This video is
 # unavailable", which was then asked for 3 times: this catches that from any script. Not "try again later" (a refusal).
@@ -429,8 +433,9 @@ class Broker:
         with self.lock:
             task = self.q("SELECT id FROM tasks WHERE kind=? AND video_id=? AND state IN ('queued','assigned')", kind, video_id, one=True)
             if not task:
-                if self.q("SELECT 1 FROM tasks WHERE kind=? AND video_id=? AND state='failed' AND finished>?",
-                          kind, video_id, time.time() - FAILED_DAYS * 86400, one=True):
+                if self.q("SELECT 1 FROM tasks WHERE kind=? AND video_id=? AND state='failed' AND finished>? AND NOT "
+                          "(kind='video' AND error LIKE '%larger than max-filesize%' AND finished<?)",
+                          kind, video_id, time.time() - FAILED_DAYS * 86400, SMALLER_SINCE, one=True):
                     return False
                 task = {"id": secrets.token_hex(6)}
                 self.q("INSERT INTO tasks(id,kind,video_id,state,created) VALUES(?,?,?,'queued',?)", task["id"], kind, video_id, time.time())
