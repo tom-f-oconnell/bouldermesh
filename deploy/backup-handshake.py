@@ -54,6 +54,17 @@ def restore() -> int:
     asked = wanted()
     inbox = DATA / "restore-inbox"
     inbox.mkdir(parents=True, exist_ok=True)
+    writing = inbox / ".writing"    # the server takes nothing from the inbox while this is there (offload.WRITING)
+    writing.touch()
+    try:
+        n = _unpack(asked, inbox)
+    finally:
+        writing.unlink(missing_ok=True)
+    print(f"restored {n} file(s) into {inbox}")
+    return 0
+
+
+def _unpack(asked: list[str], inbox: Path) -> int:
     n = total = 0
     with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as tar:
         for m in tar:
@@ -71,8 +82,8 @@ def restore() -> int:
             out.with_suffix(out.suffix + ".part").replace(out)
             os.utime(out, (m.mtime, m.mtime))     # as it was, so that it looks unchanged since it was harvested
             n += 1
-    print(f"restored {n} file(s) into {inbox}")
-    return 0
+            (inbox / ".writing").touch()    # still going: not taken as stale
+    return n
 
 
 def report() -> int:

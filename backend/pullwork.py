@@ -799,7 +799,7 @@ class Board:
             back = HANDED_BACK.search(str(report.get("error") or "")) if status != "ok" and j.task == "reconstruct" else None
             if back:        # VGGT needed after all, and its GPU too small for it, or short of memory: for one with room
                 j.gpu_mb = j.gpu_least = max(j.gpu_mb, int(back[1]))
-                self._ended(j, "handed back", str(report.get("error"))[:500])
+                self._ended(j, "handed back", str(report.get("error"))[:1000])
                 self._requeue(j, f"remote: {j.machine_name} handed it back, as VGGT couldn't run there: waiting for a "
                                  f"machine with {j.gpu_mb / 1024:.1f} GB of GPU memory free")
                 return {"ok": True}
@@ -808,7 +808,7 @@ class Board:
                     raise ValueError("the results haven't all come: send the rest first")
                 j.state = "done"
             else:
-                j.state, j.error = "failed", str(report.get("error") or "failed on the machine")[:500]
+                j.state, j.error = "failed", str(report.get("error") or "failed on the machine")[:1000]
             self.cond.notify_all()
             self._ended(j, j.state, j.error)
             self._save(j)

@@ -10278,6 +10278,10 @@ def take_restores() -> list[str]:
 def watch_restores() -> None:
     """A thread: put back what the backup sends back as soon as it's in the inbox, rather than at the next measuring."""
     inbox = DATA / offload_mod.INBOX
+    try:
+        offload_mod.mend_parts(DATA, log_server)
+    except Exception as e:  # noqa: BLE001 - only mending is lost
+        print(f"restore: mending half-named files: {e!r}", flush=True)
     while True:
         time.sleep(RESTORE_LOOK)
         try:
@@ -20284,7 +20288,7 @@ def thumb_info(r: dict, version: str | None) -> dict | None:
         want = thumbs_mod.key(version, d, rec.get("pose"))
         if rec.get("key") != want and (rec.get("failed_key") != want or time.time() - (rec.get("failed_at") or 0) > thumbs_mod.RETRY) \
                 and not unseen(r["id"]):
-            queue_thumb(r["id"])     # one that failed, again after a while: most fail as the server's too busy
+            queue_thumb(r["id"])     # one that failed, again after a while
     return thumb_now(r["id"], r.get("texture"))
 
 

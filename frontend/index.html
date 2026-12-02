@@ -6727,7 +6727,10 @@ async function drawThumb(id){
   try { pose = thumbMode === 'auto' ? null : JSON.parse(thumbMode); } catch {}
   if (meshesById[id]) await viewMesh(id, null, 'thumb');
   const m = meshesById[id];
-  if (!m || shownMesh !== id || !current) { document.documentElement.dataset.thumb = 'failed'; return; }
+  if (!m || shownMesh !== id || !current) {     // why, for the machine's error (thumbs.mjs)
+    document.documentElement.dataset.thumbWhy = !m ? 'the mesh isn\'t in the list visitors get' : shownMesh !== id ? 'another mesh was shown' : 'its model didn\'t load';
+    document.documentElement.dataset.thumb = 'failed'; return;
+  }
   const seen = (m.boulder_climbs || []).filter(c => c.view), sole = soleClimb(m);
   pose = pose || (seen.find(c => c.id === sole?.id) || seen.sort((a, b) => (b.view.photos || 0) - (a.view.photos || 0))[0])?.view;
   if (pose) lookFrom(pose);
@@ -9730,7 +9733,7 @@ if (!thumbMode && !embedMode) {      // the areas list from this browser's last 
 // as the meshes are listed, not after the projects too
 const linked = !thumbMode && /^\/[cbm]\//.test(location.pathname), linkCard = linked ? loading('the mesh in this link') : null;
 if (linkCard) $('#loading .detail').textContent = 'Finding it…';
-if (thumbMode) { detailChoice = 'preview'; await refreshMeshes(); openFromAddress(); }
+if (thumbMode) { detailChoice = 'preview'; await refreshMeshes(true); openFromAddress(); }   // with a mesh just made, which visitors' kept list may lack for a while
 else if (embedMode) {     // its picture's button pressed: its mesh, the picture kept under the loading card until it's in view
   const card = loading('the mesh'); $('#loading .detail').textContent = 'Finding it…';
   try { await openFromAddress(); } finally { card(); }

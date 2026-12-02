@@ -664,6 +664,15 @@ def _geometric(tracker: Tracker, passes: int = 2) -> Callable[[str], None]:
     return watch
 
 
+def model_points(model: Path) -> int | None:
+    """How many points a COLMAP binary model has (points3D.bin's count), or None if that can't be read."""
+    try:
+        with open(model / "points3D.bin", "rb") as f:
+            return struct.unpack("<Q", f.read(8))[0]
+    except (OSError, struct.error):
+        return None
+
+
 def _densify(densify: list[str], work: Path, log: Log, tracker: Tracker, use_gpu: bool) -> None:
     """Run DensifyPointCloud with these arguments: OpenMVS's CUDA build where the image has one and a GPU has room, else
     (or if that fails) the CPU build."""
@@ -1967,6 +1976,9 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
             log(f"occlusion: failed ({e}); not masking people in the dense steps")
 
     if not _finished(work, "import"):
+        if model_points(dense / "sparse") == 0:     # InterfaceCOLMAP stops with std::out_of_range (map::at) on a model with none
+            raise RuntimeError(f"the mesh has only 0 face(s) (need >= {MIN_FACES}): too few points were found in the photos "
+                               "to build a surface (their placing found none)")
         log("== OpenMVS: import scene")
         tracker.update("import")
         imp = [_mvs("InterfaceCOLMAP"), "-i", str(dense), "-o", "scene.mvs", "--image-folder", str(dense / "images"), "-w", str(work)]
@@ -1992,6 +2004,9 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
         _finish(work, "dense")
 
     if not _finished(work, "mesh"):
+        if not (work / "scene_dense.ply").exists():    # densified to no points: OpenMVS writes none, and ReconstructMesh stops
+            raise RuntimeError(f"the mesh has only 0 face(s) (need >= {MIN_FACES}): too few points were found in the photos "
+                               "to build a surface (densifying found none)")
         log("== OpenMVS: reconstruct mesh")
         tracker.update("mesh")
         _run([_mvs("ReconstructMesh"), "scene_dense.mvs", "-w", str(work), *_mvs24(MVS24_MESH), *mvs_threads()], work, log,

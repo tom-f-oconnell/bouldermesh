@@ -398,6 +398,8 @@ def commands_with(write_masks, setup=None, check=None) -> tuple[list[list[str]],
                 model(work / "sparse", "0", 8)
             if cmd[1] == "image_undistorter":
                 (work / "dense" / "images").mkdir(parents=True)
+            if "DensifyPointCloud" in cmd[0]:
+                (work / "scene_dense.ply").write_bytes(b"ply")
             if "ReconstructMesh" in cmd[0]:
                 (work / "scene_dense_mesh.ply").write_bytes(b"ply")
         saved = pipeline._run, pipeline.COLMAP, pipeline._mvs, occlusion.available, occlusion.write_masks
@@ -602,6 +604,8 @@ def dense_cmds(free, fails=False, cuda_dir=True):
                 (work / "dense" / "images").mkdir(parents=True)
             if cmd[0].endswith("DensifyPointCloud") and "--cuda-device" in cmd and fails:
                 raise RuntimeError("DensifyPointCloud exited with -6")
+            if "DensifyPointCloud" in cmd[0]:
+                (work / "scene_dense.ply").write_bytes(b"ply")
             if "ReconstructMesh" in cmd[0]:
                 (work / "scene_dense_mesh.ply").write_bytes(b"ply")
         saved = pipeline._run, pipeline.COLMAP, pipeline._mvs, pipeline.gpu_free_mb, occlusion.available, pipeline._MVS_CUDA_DIR
@@ -923,12 +927,14 @@ print("texture size OK")
 
 
 # ---- an interrupted job carries on from the last step it finished
-def run_until(tmp, stop_at=None, faces=None, placed=8):
+def run_until(tmp, stop_at=None, faces=None, placed=8, points=None, dense=True):
     """reconstruct_colmap_openmvs() on the same work/, raising Stop at a tool as a restart would. Returns the tools it ran.
 
     Args:
         faces: the faces ReconstructMesh's mesh says it has; without, a file with no header.
         placed: how many photos the mapper places.
+        points: how many points the undistorted model has; without, no points3D.bin.
+        dense: whether DensifyPointCloud writes a point cloud.
     """
     images, work, tools = tmp / "images", tmp / "work", []
     images.mkdir(exist_ok=True)
@@ -949,6 +955,11 @@ def run_until(tmp, stop_at=None, faces=None, placed=8):
             (work / "aligned" / "images.bin").write_bytes(struct.pack("<Q", 0))
         if name == "image_undistorter":
             (work / "dense" / "images").mkdir(parents=True, exist_ok=True)
+            if points is not None:
+                (work / "dense" / "sparse").mkdir(parents=True, exist_ok=True)
+                (work / "dense" / "sparse" / "points3D.bin").write_bytes(struct.pack("<Q", points))
+        if name == "DensifyPointCloud" and dense:
+            (work / "scene_dense.ply").write_bytes(b"ply")
         if name == "ReconstructMesh":
             (work / "scene_dense_mesh.ply").write_bytes(b"ply" if faces is None else
                                                         f"ply\nformat ascii 1.0\nelement vertex 6\nelement face {faces}\nend_header\n".encode())
@@ -1586,4 +1597,15 @@ with tempfile.TemporaryDirectory() as td:
     assert "header says 1,056 bytes, and the file has 600" in got["short"] and "the file has 520" in got["header again"], got
     assert got["not glb"] == "not a binary glTF", got
 print("incomplete GLBs found OK")
+# ---- no points to build from: said as too few, not as OpenMVS's crash (InterfaceCOLMAP's map::at, ReconstructMesh's
+# "cannot load point-cloud file"), which machines' failures were counted as until Dec 2, 2026
+for kw, ran, why in (({"points": 0}, "image_undistorter", "placing found none"), ({"points": 5, "dense": False}, "DensifyPointCloud",
+                                                                                    "densifying found none")):
+    with tempfile.TemporaryDirectory() as td:
+        try:
+            run_until(pathlib.Path(td), **kw)
+            raise AssertionError("went on")
+        except RuntimeError as e:
+            assert "too few points" in str(e) and why in str(e), e
+print("no points OK")
 print("ALL PIPELINE TESTS PASSED")

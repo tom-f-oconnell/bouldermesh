@@ -29,6 +29,8 @@ from pathlib import Path
 from typing import Callable
 
 LIST, WANTED, MARK, INBOX = "offload.list", "offload-wanted.list", "backed-up", "restore-inbox"
+WRITING = ".writing"     # in the inbox while the handshake unpacks into it: nothing there is taken until it's gone
+WRITING_STALE = 3600.0  # seconds after which a WRITING left by a handshake that died is ignored (and removed)
 SAMPLE, MANIFEST = "offload-sample.list", "backup-manifest.txt"
 SAMPLE_BYTES = 512 * 2**20      # how much of what's offloaded the backup reads back each night, to check its SHA-1s
 PATH = re.compile(r"projects/[0-9a-f]{6,32}/(photos|masks|rejected)|cache/videos/[A-Za-z0-9_-]{11}\.[a-z0-9]{2,5}"
@@ -319,6 +321,12 @@ def take_restores(data: Path, q: Q, log: Callable[[str], None], came: Callable[[
     inbox, back, waits = data / INBOX, [], []
     if not inbox.is_dir():
         return back
+    try:    # until Dec 2, 2026, a folder was taken while still being unpacked: its file being written came as <name>.part
+        if time.time() - (inbox / WRITING).stat().st_mtime < WRITING_STALE:
+            return back
+        (inbox / WRITING).unlink(missing_ok=True)
+    except FileNotFoundError:
+        pass
     now = time.time()
     wait = lambda row, src: waits.append({"path": row["path"], "from": src, "asked": row["asked"], "back": now,  # noqa: E731
                                           "seconds": round(now - row["asked"]) if row["asked"] else None})
@@ -343,7 +351,7 @@ def take_restores(data: Path, q: Q, log: Callable[[str], None], came: Callable[[
         if src.is_dir():
             dst.mkdir(parents=True, exist_ok=True)
             for f in src.iterdir():
-                if f.is_file():
+                if f.is_file() and not f.name.endswith(".part"):
                     move_in(f, dst / f.name)
             shutil.rmtree(src, ignore_errors=True)
             times = [f.stat().st_mtime for f in dst.iterdir() if f.is_file()]
@@ -367,6 +375,39 @@ def take_restores(data: Path, q: Q, log: Callable[[str], None], came: Callable[[
             except OSError:
                 pass
     return back
+
+
+def mend_parts(data: Path, log: Callable[[str], None]) -> dict:
+    """Mend what take_restores() left before WRITING (Dec 2, 2026): a project's file moved in while the handshake was still
+    writing it, as <name>.part, its <name> never made. The handshake went on writing it where it had been moved, so one
+    as long as the backup's manifest (MANIFEST) says <name> is becomes <name>, with that time; any other, or one whose
+    <name> is there, is removed, and its folder is listed in what's returned, to be harvested or asked back again.
+
+    Returns:
+        {mended: [files], dropped: [files]}, relative to data.
+    """
+    out: dict[str, list[str]] = {"mended": [], "dropped": []}
+    parts = [f for f in data.glob("projects/*/*/*.part") if f.parent.name in ("photos", "masks", "rejected")
+             and time.time() - f.stat().st_mtime > WRITING_STALE]
+    if not parts:
+        return out
+    try:
+        held = (read_manifest((data / MANIFEST).read_text(errors="replace")) or {}).get("files") or {}
+    except OSError:
+        held = {}
+    for f in parts:
+        dst = f.with_name(f.name[:-len(".part")])
+        rel = str(dst.relative_to(data))
+        if not dst.exists() and rel in held and held[rel][0] == f.stat().st_size:
+            os.replace(f, dst)
+            os.utime(dst, (held[rel][1], held[rel][1]))
+            out["mended"].append(rel)
+        else:
+            f.unlink()
+            out["dropped"].append(rel)
+    log(f"offload: {len(out['mended'])} file(s) put back half-named from the backup mended"
+        + (f"; {len(out['dropped'])} removed, not whole or there already: {', '.join(out['dropped'][:5])}" if out["dropped"] else ""))
+    return out
 
 
 def manifest_of(root: Path, paths, sample_files=(), began: float | None = None) -> str:
