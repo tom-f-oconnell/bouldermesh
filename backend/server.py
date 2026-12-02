@@ -18704,7 +18704,9 @@ class Handler(BaseHTTPRequestHandler):
                                              not READ_ONLY and (not EDIT_TOKEN or self.is_editor()))
                 setting, setting_names = settings().get("site.sources"), settings().get("beta.names")
                 for v in (found or {}).get("videos", []):     # a video's frames, drawn on, are copies of it
-                    access = policy.source_access(setting, video_entry(v["url"]))
+                    entry = video_entry(v["url"])
+                    access = policy.source_access(setting, entry)
+                    v["uploader"] = v.get("uploader") or entry.get("uploader")     # older beta didn't record it
                     if access != "show":
                         v.pop("image", None)
                     if access == "hide":
