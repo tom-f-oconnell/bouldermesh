@@ -9,7 +9,10 @@ The cheapest offer within the admin page's limits (compute.vast.*) is rented, on
 Most of vast.ai's hosts are people's own machines: they can see what a job sends, its photos and the machine's token.
 
 What they cost comes out of a balance of its own, as EC2's does (ec2fleet.Fleet), at the hourly price vast.ai charges
-(its disk included); vast.ai's own credit is a second limit, and checking it says what's left there. One that hasn't
+(its disk included), and the host's price a GB for data: SETUP_GB in (the image and models) as it's rented, then the
+jobs' photos in and results out as the board counts them (pullwork.Board's sent_bytes, got_bytes). Hosts dearer a GB
+than compute.vast.max_gb_price aren't rented. vast.ai's own credit is a second limit, and checking it says what's
+left there. One that hasn't
 asked for work LOADING after it was rented (its host slow to download the image, or broken) is ended, and you're told,
 as when vast.ai ends one itself.
 
@@ -34,6 +37,8 @@ LOADING = 45 * 60           # seconds a new one may take to download the image a
 GONE = ("exited", "offline", "unknown")     # never running again, as vast.ai says: ended once seen GONE_FOR
 GONE_FOR = 10 * 60
 TRIES = 5                   # offers tried in turn when one is taken meanwhile
+SETUP_GB = 24               # what a new one downloads before its first job: the image (about 18 GB) and the models
+GB = 1e9                    # as vast.ai charges for data
 
 
 class Vast:
@@ -116,6 +121,12 @@ class Fleet(ec2fleet.Fleet):
         super().__init__(db_path, board, settings, lambda: {}, server_id, url, notify, log, client=lambda service: None)
         self.key, self.api = key, api
         self._gone_since: dict[str, float] = {}
+        with self.db() as con:      # the host's prices a GB, and the bytes charged at them so far
+            have = {r[1] for r in con.execute("PRAGMA table_info(ec2)")}
+            for col, kind in (("down_cost", "REAL"), ("up_cost", "REAL"), ("billed_down", "INTEGER DEFAULT 0"),
+                              ("billed_up", "INTEGER DEFAULT 0")):
+                if col not in have:
+                    con.execute(f"ALTER TABLE ec2 ADD COLUMN {col} {kind}")
 
     def vast(self) -> Vast:
         key = (self.key() or "").strip()
@@ -152,6 +163,7 @@ while true; do python3 w.py {args}; sleep 30; done"""
                 "inet_down": {"gte": s["compute.vast.min_down_mbps"]}, "disk_space": {"gte": s["compute.vast.disk_gb"]},
                 "cuda_max_good": {"gte": 12.6},      # the image's torch is built for CUDA 12.6
                 "dph_total": {"lte": s["compute.vast.max_price"]}, "rentable": {"eq": True}, "rented": {"eq": False},
+                "inet_down_cost": {"lte": s["compute.vast.max_gb_price"]}, "inet_up_cost": {"lte": s["compute.vast.max_gb_price"]},
                 "type": "ondemand", "allocated_storage": s["compute.vast.disk_gb"], "order": [["dph_total", "asc"]], "limit": limit}
 
     def fitting(self, vast: Vast) -> list[dict]:
@@ -164,7 +176,8 @@ while true; do python3 w.py {args}; sleep 30; done"""
                 if (str(o.get("gpu_name", "")).replace("_", " ").lower() in names and int(o.get("num_gpus") or 1) == 1
                         and float(o["dph_total"]) <= s["compute.vast.max_price"]
                         and float(o.get("gpu_ram") or 0) >= s["compute.vast.min_gpu_gb"] * 1024 * 0.95
-                        and float(o.get("reliability", o.get("reliability2", 1)) or 0) >= s["compute.vast.min_reliability"]):
+                        and float(o.get("reliability", o.get("reliability2", 1)) or 0) >= s["compute.vast.min_reliability"]
+                        and max(gb_prices(o)) <= s["compute.vast.max_gb_price"]):
                     ok.append(o)
             except (KeyError, TypeError, ValueError):
                 continue
@@ -187,10 +200,10 @@ while true; do python3 w.py {args}; sleep 30; done"""
                 raise ValueError(f"vast.ai has no offer now with one of {s['compute.vast.gpus']}, at most "
                                  f"${s['compute.vast.max_price']:.2f} an hour and within the other limits: try again later, "
                                  "or loosen them")
-            left = self.balance()["left"]
-            if left < float(offers[0]["dph_total"]) * ec2fleet.MIN_HOURS:
+            left, need = self.balance()["left"], float(offers[0]["dph_total"]) * ec2fleet.MIN_HOURS + SETUP_GB * gb_prices(offers[0])[0]
+            if left < need:
                 raise ValueError(f"the vast.ai balance has ${left:.2f} left, less than {ec2fleet.MIN_HOURS} h of the cheapest "
-                                 f"offer (${float(offers[0]['dph_total']):.2f} an hour): top it up first")
+                                 f"offer and its first download (${need:.2f}): top it up first")
             machine = self.board.add(f"vast.ai {offers[0]['gpu_name']}".replace("_", " "))
             said = []
             try:
@@ -209,12 +222,14 @@ while true; do python3 w.py {args}; sleep 30; done"""
                 self.board.discard(machine["id"])
                 raise ValueError(f"vast.ai wouldn't rent one: {e}") from None
             now = time.time()
-            price = float(o["dph_total"])
+            price, (down, up) = float(o["dph_total"]), gb_prices(o)
             self.q("INSERT INTO ec2(instance_id, machine_id, name, instance_type, spot, region, started, state, price, "
-                   "price_at, volume_gb, cost, costed_at, image) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)", iid, machine["id"],
-                   machine["name"], str(o["gpu_name"]).replace("_", " "), 0, str(o.get("geolocation") or "")[:60] or None, now,
-                   "loading", price, now, s["compute.vast.disk_gb"], 0.0, now, image)
-        self.log(f"vast.ai: rented {iid}, {o['gpu_name']} in {o.get('geolocation') or '?'}, as machine {machine['name']}, ${price:.3f}/h")
+                   "price_at, volume_gb, cost, costed_at, image, down_cost, up_cost) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                   iid, machine["id"], machine["name"], str(o["gpu_name"]).replace("_", " "), 0,
+                   str(o.get("geolocation") or "")[:60] or None, now, "loading", price, now, s["compute.vast.disk_gb"],
+                   SETUP_GB * down, now, image, down, up)
+        self.log(f"vast.ai: rented {iid}, {o['gpu_name']} in {o.get('geolocation') or '?'}, as machine {machine['name']}, "
+                 f"${price:.3f}/h, ${down * 1000:.2f}/TB in, ${up * 1000:.2f}/TB out")
         return self.row(iid)
 
     def test(self, instance_type: str | None = None, spot: bool | None = None) -> str:
@@ -225,7 +240,9 @@ while true; do python3 w.py {args}; sleep 30; done"""
         offers = self.fitting(vast)
         best = offers[0] if offers else None
         found = (f"the cheapest of {len(offers)} offer(s) within the limits is a {best['gpu_name']} in "
-                 f"{best.get('geolocation') or 'somewhere'} at ${float(best['dph_total']):.3f} an hour"
+                 f"{best.get('geolocation') or 'somewhere'} at ${float(best['dph_total']):.3f} an hour, and "
+                 f"${gb_prices(best)[0] * 1000:.2f}/${gb_prices(best)[1] * 1000:.2f} a TB in/out (its first "
+                 f"{SETUP_GB} GB in: ${SETUP_GB * gb_prices(best)[0]:.2f})"
                  if best else "no offer is within the limits now")
         return (f"the key works, with ${credit:.2f} of vast.ai credit; " if credit is not None else "the key works; ") + \
             f"{found}; it would run {image}, its worker reaching {url}"
@@ -236,6 +253,19 @@ while true; do python3 w.py {args}; sleep 30; done"""
 
     def rate(self, price: float | None, volume_gb: int | None) -> float:
         return price or 0.0     # vast.ai's price has its disk in it
+
+    def _accrue(self) -> None:
+        """Charge each running one for its time (ec2fleet.Fleet), and for the data its jobs moved since last charged."""
+        super()._accrue()
+        with self.lock:
+            for r in self.q("SELECT * FROM ec2 WHERE ended IS NULL"):
+                m = self.board.get(r["machine_id"]) or {}
+                down, up = int(m.get("sent_bytes") or 0), int(m.get("got_bytes") or 0)    # the host's in, and out
+                was_down, was_up = int(r["billed_down"] or 0), int(r["billed_up"] or 0)
+                if (down, up) != (was_down, was_up):
+                    extra = (max(0, down - was_down) * (r["down_cost"] or 0) + max(0, up - was_up) * (r["up_cost"] or 0)) / GB
+                    self.q("UPDATE ec2 SET cost=COALESCE(cost, 0)+?, billed_down=?, billed_up=? WHERE instance_id=?",
+                           extra, down, up, r["instance_id"])
 
     def _refresh(self, live: list[dict]) -> None:
         """Notice those vast.ai ended or that never ran, end those that never asked for work after LOADING, and give
@@ -271,3 +301,13 @@ while true; do python3 w.py {args}; sleep 30; done"""
             price = i.get("dph_total")
             self.q("UPDATE ec2 SET state=?, address=?, price=? WHERE instance_id=?", status or r["state"],
                    i.get("public_ipaddr"), float(price) if isinstance(price, (int, float)) else r["price"], iid)
+
+
+def gb_prices(offer: dict) -> tuple[float, float]:
+    """An offer's dollars a GB for data in to the host, and out (0 where it doesn't say)."""
+    def num(k):
+        try:
+            return max(0.0, float(offer.get(k) or 0))
+        except (TypeError, ValueError):
+            return 0.0
+    return num("inet_down_cost"), num("inet_up_cost")

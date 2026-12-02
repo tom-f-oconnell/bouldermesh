@@ -1524,7 +1524,9 @@ machine. *Run more on* adds up to that many machines (2 by default):
   ends once its climb is done. One that hasn't asked for work 45 minutes after it was rented is ended, as is one vast.ai
   ends, and your phone is told. Most hosts are people's own machines, which can see the photos jobs send and the
   machine's token. What they cost comes out of a balance of their own, separate from EC2's, kept the same way, at
-  vast.ai's hourly price (its disk included). *Check the key and the cheapest offer* rents nothing.
+  vast.ai's hourly price (its disk included) and the host's price for data (about 24 GB in as it starts, then each job's
+  photos in and results out); hosts charging more a TB than the limit there ($10 by default) aren't rented. *Check the
+  key and the cheapest offer* rents nothing.
 
   The first time, it makes the machine's token, asks a name (optional) and registers it; the machine then waits under
   *Machines* (shown with this choice) for *Approve*, here or from a notification on your phone (see "Approving

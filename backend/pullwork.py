@@ -224,7 +224,9 @@ class Board:
                 if col not in {r[1] for r in con.execute("PRAGMA table_info(machine_jobs)")}:
                     con.execute(f"ALTER TABLE machine_jobs ADD COLUMN {col} {kind}")
             # what nvidia-smi says of its GPU (script 20 on, with each ask), and the diagnostics asked of it and sent
-            for col, kind in (("gpu_info", "TEXT"), ("diag", "TEXT"), ("diag_at", "REAL"), ("diag_asked", "REAL")):
+            # and the bytes of jobs' photos sent to it and of results it sent, for hosts that charge by the GB (vast.ai)
+            for col, kind in (("gpu_info", "TEXT"), ("diag", "TEXT"), ("diag_at", "REAL"), ("diag_asked", "REAL"),
+                              ("sent_bytes", "INTEGER DEFAULT 0"), ("got_bytes", "INTEGER DEFAULT 0")):
                 if col not in {r[1] for r in con.execute("PRAGMA table_info(machines)")}:
                     con.execute(f"ALTER TABLE machines ADD COLUMN {col} {kind}")
             registration.migrate(con, "machines")
@@ -692,9 +694,11 @@ class Board:
         try:
             with open(j.input, "rb") as f:
                 f.seek(offset)
-                return f.read(PART_MAX)
+                data = f.read(PART_MAX)
         except FileNotFoundError:   # the climb was stopped meanwhile
             raise LookupError("that job isn't yours now: it was stopped, or given to another machine") from None
+        self.q("UPDATE machines SET sent_bytes=COALESCE(sent_bytes, 0)+? WHERE id=?", len(data), m["id"])
+        return data
 
     def report(self, m: dict, job_id: str, lines: list) -> dict:
         """Lines a job printed, which the climb's log follows; also how a machine says it's still at it."""
@@ -779,6 +783,7 @@ class Board:
                 out.write(body)
             j.touched = time.time()
         self._touch(m)
+        self.q("UPDATE machines SET got_bytes=COALESCE(got_bytes, 0)+? WHERE id=?", len(body), m["id"])
         return have + len(body)
 
     def finish(self, m: dict, job_id: str, report: dict) -> dict:

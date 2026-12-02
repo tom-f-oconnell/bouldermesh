@@ -326,7 +326,8 @@
         deployed, those in the old one are given no new climb and end once theirs is done.</div>
       <div class="note">Most vast.ai hosts are people's own machines: they can see the photos a job sends, and the
         machine's token. What they cost comes out of a balance of its own, separate from EC2's, at vast.ai's hourly price
-        (its disk included), with the same warnings and stops as EC2's. vast.ai's own credit is a second limit.</div>
+        (its disk included) and the host's price for data: about 24 GB in as it starts (the image and models), then each
+        job's photos in and results out. The same warnings and stops as EC2's. vast.ai's own credit is a second limit.</div>
       <div id="vast-balance" style="margin-top:8px"></div>
       <div class="inline" style="margin-top:6px"><input type="number" id="vast-amount" step="any" placeholder="dollars" style="width:110px">
         <button class="sec" id="vast-topup">Add to the balance</button> <small class="note">(less than 0 takes some away)</small></div>
@@ -340,6 +341,7 @@
         <div><label>Download speed, at least <small>(as vast.ai counts it)</small></label><input type="number" id="vast-down" min="0"></div>
         <div><label>Disk (GB)</label><input type="number" id="vast-disk" min="40"></div>
         <div><label>vast.ai machines at once, at most</label><input type="number" id="vast-max" min="1" max="64"></div>
+        <div><label>Data in or out, at most, dollars a TB <small>(what the host charges, on top of the hourly price)</small></label><input type="number" id="vast-tb" step="any" min="0"></div>
       </div>
       <div class="row"><button class="sec" id="vast-save">Save</button><button id="vast-start">Rent a vast.ai machine</button><button class="sec" id="vast-test">Check the key and the cheapest offer</button></div>
     </div>
@@ -807,6 +809,7 @@ function render(s){
     $('#vast-gpus').value = v['compute.vast.gpus']; $('#vast-price').value = v['compute.vast.max_price']; $('#vast-gpu-gb').value = v['compute.vast.min_gpu_gb'];
     $('#vast-ram').value = v['compute.vast.min_ram_gb']; $('#vast-rel').value = v['compute.vast.min_reliability']; $('#vast-down').value = v['compute.vast.min_down_mbps'];
     $('#vast-disk').value = v['compute.vast.disk_gb']; $('#vast-max').value = v['compute.vast.max_machines'];
+    $('#vast-tb').value = +(v['compute.vast.max_gb_price'] * 1000).toFixed(4);
   }
   $('#unsaved').textContent = editing ? 'Not saved yet' : '';
   $('#cores-of').textContent = s.cpu_count ? `(1 to ${s.cpu_count}, all by default)` : '';
@@ -1302,7 +1305,7 @@ function renderFleet(key, kind, fleet, ms){
   const machOf = id => ms.machines.find(m => m.id === id);
   const row = r => {
     const m = machOf(r.machine_id);
-    return `<tr><td>${esc(r.name)}<div class="note">${esc(r.instance_id)}, ${esc(r.instance_type)}${r.spot ? ', spot' : ''}${r.zone || r.region && key === 'vast' ? `, ${esc(r.zone || r.region)}` : ''}${r.address ? `, ${esc(r.address)}` : ''}</div></td>
+    return `<tr><td>${esc(r.name)}<div class="note">${esc(r.instance_id)}, ${esc(r.instance_type)}${r.spot ? ', spot' : ''}${r.zone || r.region && key === 'vast' ? `, ${esc(r.zone || r.region)}` : ''}${r.address ? `, ${esc(r.address)}` : ''}${r.down_cost != null ? `, $${(r.down_cost * 1000).toFixed(2)}/$${((r.up_cost || 0) * 1000).toFixed(2)} a TB in/out` : ''}</div></td>
       <td>${r.ended ? `<span class="note">${esc(r.ended_why || 'ended')}</span>` : `${esc(r.state || '')}${m ? `, <span class="${m.status === 'working' ? 'ok' : m.status === 'held back' ? 'warn' : ''}">${esc(m.status)}</span>` : ''}${
         r.stop_after_job ? '<div class="note warn">ends once its climb is done</div>' : ''}`}</td>
       <td>${r.hours.toFixed(1)} h <span class="note">(~$${r.cost.toFixed(2)}${!r.ended && r.rate !== null ? `, $${r.rate.toFixed(3)}/h` : ''})</span></td>
@@ -1336,7 +1339,8 @@ $('#save').onclick = () => save({
   'compute.aws.volume_gb': +$('#vol').value, 'compute.aws.max_machines': +$('#ec2-max').value, 'compute.aws.instance_profile': $('#profile').value, 'compute.aws.spot': $('#spot').checked,
   'compute.vast.gpus': $('#vast-gpus').value, 'compute.vast.max_price': +$('#vast-price').value, 'compute.vast.min_gpu_gb': +$('#vast-gpu-gb').value,
   'compute.vast.min_ram_gb': +$('#vast-ram').value, 'compute.vast.min_reliability': +$('#vast-rel').value, 'compute.vast.min_down_mbps': +$('#vast-down').value,
-  'compute.vast.disk_gb': +$('#vast-disk').value, 'compute.vast.max_machines': +$('#vast-max').value }, true);
+  'compute.vast.disk_gb': +$('#vast-disk').value, 'compute.vast.max_machines': +$('#vast-max').value,
+  'compute.vast.max_gb_price': +$('#vast-tb').value / 1000 }, true);
 $('#vast-save').onclick = () => $('#save').click();
 $('#vast-start').onclick = async () => {
   if (editing) { msg('Save the settings first', 6000); return; }

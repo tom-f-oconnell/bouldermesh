@@ -29,7 +29,10 @@ IMAGE = "ghcr.io/me/bouldermesh:abc-gpu"
 class FakeVast:
     def __init__(self):
         self.offers_now = [
-            {"id": 11, "gpu_name": "RTX 3090", "num_gpus": 1, "dph_total": 0.22, "gpu_ram": 24576, "reliability": 0.99, "geolocation": "Texas, US"},
+            {"id": 10, "gpu_name": "RTX 3090", "num_gpus": 1, "dph_total": 0.15, "gpu_ram": 24576, "reliability": 0.99,
+             "inet_down_cost": 0.05, "inet_up_cost": 0.05},    # cheap an hour, dear a GB
+            {"id": 11, "gpu_name": "RTX 3090", "num_gpus": 1, "dph_total": 0.22, "gpu_ram": 24576, "reliability": 0.99, "geolocation": "Texas, US",
+             "inet_down_cost": 0.004, "inet_up_cost": 0.002},
             {"id": 12, "gpu_name": "RTX_4090", "num_gpus": 1, "dph_total": 0.35, "gpu_ram": 24576, "reliability": 0.98, "geolocation": "Ontario, CA"},
             {"id": 13, "gpu_name": "RTX 3090", "num_gpus": 1, "dph_total": 0.90, "gpu_ram": 24576, "reliability": 0.99},   # dearer than allowed
             {"id": 14, "gpu_name": "RTX 3060", "num_gpus": 1, "dph_total": 0.08, "gpu_ram": 12288, "reliability": 0.99},   # too small
@@ -74,9 +77,11 @@ ec2 = ec2fleet.Fleet(TMP / "ec2.sqlite", board, lambda: s, lambda: {}, lambda: "
 # --- checking, and what it asks vast.ai for ----------------------------------------------------------------------------
 out = fleet.test()
 assert "$12.50 of vast.ai credit" in out and "RTX 3090 in Texas, US at $0.220" in out and "2 offer(s)" in out and IMAGE in out, out
+assert "$4.00/$2.00 a TB in/out" in out and "first 24 GB in: $0.10" in out, out
 q = vast.queries[-1]
 assert "RTX 3090" in q["gpu_name"]["in"] and "RTX_3090" in q["gpu_name"]["in"] and q["type"] == "ondemand"
 assert q["gpu_ram"]["gte"] == 20 * 1024 and q["dph_total"]["lte"] == 0.5 and q["order"] == [["dph_total", "asc"]]
+assert q["inet_down_cost"]["lte"] == 0.01 and q["inet_up_cost"]["lte"] == 0.01
 key[0] = ""
 try:
     fleet.test()
@@ -98,6 +103,12 @@ assert ec2.balance()["left"] == 0, "EC2's balance is its own"
 r = fleet.start()
 assert r["instance_id"] == "101" and r["instance_type"] == "RTX 3090" and r["price"] == 0.22 and r["image"] == IMAGE, r
 assert r["region"] == "Texas, US" and r["state"] == "loading"
+assert abs(r["cost"] - 24 * 0.004) < 1e-9 and r["down_cost"] == 0.004 and r["up_cost"] == 0.002, "its first download charged"
+board.q("UPDATE machines SET sent_bytes=?, got_bytes=? WHERE id=?", 3 * 10**9, 10**9, r["machine_id"])
+fleet.balance()
+assert abs(fleet.row("101")["cost"] - (24 + 3) * 0.004 - 0.002) < 1e-4, fleet.row("101")
+fleet.balance()
+assert abs(fleet.row("101")["cost"] - (24 + 3) * 0.004 - 0.002) < 1e-4, "charged once"
 m = board.get(r["machine_id"])
 assert m["name"] == "vast.ai RTX 3090" and not m["revoked"]
 body = vast.rented["101"]["body"]

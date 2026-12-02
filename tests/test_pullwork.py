@@ -339,6 +339,8 @@ got["thread"].join(30)
 assert "value" in got and got["value"][0]["files"] == ["beta.json"], (got, r.stdout, r.stderr)
 shutil.rmtree(got["value"][1])
 assert (fake / "calls").read_text() == docker_calls, "no Docker"
+hal_now = board.machine(hal["token"])
+assert hal_now["sent_bytes"] > 0 and hal_now["got_bytes"] > 0, "the bytes it was sent, and sent, counted (for vast.ai's prices)"
 assert f"in {image[0]}, script" in board.machine(hal["token"])["client"], board.machine(hal["token"])["client"]
 print("in its image OK")
 # texturing a mesh again (script 37 on): its GLB, kept reconstruction, placed photos and masks laid out for the job, the
