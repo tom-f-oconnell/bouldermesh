@@ -7077,6 +7077,9 @@ function renderBetaVids(){
   const scrolled = el.scrollTop;
   const all = vids.every(v => b.shown.has(v.tag)), some = vids.some(v => b.shown.has(v.tag)), ch = b.choose;
   const vset = Object.fromEntries(videoSets(b).map(x => [x.tag, x]));
+  // a video's row: its name (the admin page's beta.names: its uploader's, or its title), and its set's label beside it
+  // where that says something more (its title's in the row's tooltip)
+  const vidWho = v => { const w = vset[v.tag]?.label || v.label || ''; return w === v.name ? '' : w; };
   el.innerHTML = `<button class="bvhead meta" aria-expanded="${betaVidsOpen}" title="Click to ${betaVidsOpen ? 'fold the list away' : 'show the list'}">`
     + (ch ? `Hold closeups: tick the sets, then tap any hold to leave it out` : `Beta${betaVidsOpen ? ': pick a set to see it' : ''}`)
     + `<span class="fold" aria-hidden="true">${betaVidsOpen ? '▾' : '▴'}</span></button>`;
@@ -7099,9 +7102,6 @@ function renderBetaVids(){
     + (ch ? '' : (mayBeta() ? `<div class="bvdo"><button class="sm sec setnew" title="A set with no holds yet${account ? ', of your own' : ''}">New set</button></div>` : '')
       + (bare.length ? `<button class="bvhead meta barehead" aria-expanded="${!!b.bareOpen}">${plural(bare.length, 'video')} with no holds found<span class="fold" aria-hidden="true">${b.bareOpen ? '▾' : '▴'}</span></button>${b.bareOpen ? bare.map(vidRow).join('') : ''}` : '')
       + betaStatus(b));
-  // a video's row: its name (the admin page's beta.names: its uploader's, or its title), and its set's label beside it
-  // where that says something more (its title's in the row's tooltip)
-  const vidWho = v => { const w = vset[v.tag]?.label || v.label || ''; return w === v.name ? '' : w; };
   function vidRow(v){ return [v].map(v =>
     `<div class="bv${!ch && b.focus === v.tag ? ' on' : ''}${v.hidden ? ' vhidden' : ''}" data-tag="${v.tag}" title="${esc(v.title || v.url)}${v.hidden ? ' (hidden from visitors)' : ''}">
       ${v.holds?.length ? `<input type="checkbox" ${(ch ? ch.sets.has('video:' + v.tag) : b.shown.has(v.tag)) ? 'checked' : ''} aria-label="${ch ? 'Capture its holds' : 'Show its holds'}">` : ''}
