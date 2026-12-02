@@ -239,4 +239,41 @@ _V, _F = np.array([[-0.05, -0.05, 0.03], [0.05, -0.05, 0.03], [0.05, 0.05, 0.03]
 _a, _b = (replica.library_hold("x", _V, _F, 0.06, missing=m) for m in (0.0, 0.4))
 assert _a["guessed"] == 0.0 and abs(_b["guessed"] - 0.4) < 1e-9 and abs(_b["rec"]["guessed"] - 0.4) < 1e-9 and "not seen" in _b["summary"]["text"], _b["summary"]
 
+# ------------------------------------------------------------------------------------------------- on T-nuts
+# the steep wall's T-nuts every 20 cm: each hold is moved so that a bolt hole of its (one 3 cm right of the middle, for
+# one shape; the middle for those whose holes weren't found) is over one, none taking two, and the spacing barely suffers
+grid = np.array([(u, v) for u in np.arange(0.07, 4.0, 0.2) for v in np.arange(0.11, 4.0, 0.2)])
+nutty = [dict(p, tnuts=grid if p["id"] == "steep" else np.zeros((0, 2))) for p in panels]
+bolted = [dict(h, bolts=np.array([[0.03, 0.0, 0.02]]) if h["id"] == "jug" else None) for h in library]
+on = replica.plan(cl, {"panels": nutty, "library": bolted}, "free", tnuts=True)
+assert on["found"] and on["tnuts_on"] and on["totals"]["no_tnut"] == 0, on["totals"]
+assert all(h["panel"] == "steep" for h in on["holds"]) and len({tuple(h["tnut"]) for h in on["holds"]}) == len(on["holds"])
+for h in on["holds"]:
+    bolt = np.array([0.03, 0.0]) if h["lib"] == "jug" else np.zeros(2)
+    c, s_ = math.cos(math.radians(h["turn_deg"])), math.sin(math.radians(h["turn_deg"]))
+    over = np.array(h["at"]) + np.array([[c, -s_], [s_, c]]) @ bolt
+    assert np.linalg.norm(over - np.array(h["tnut"])) < 0.002, (h["lib"], over, h["tnut"])
+    assert h["moved_cm"] <= 15 and h["bolt_found"] == (h["lib"] == "jug"), h
+assert on["totals"]["spacing_cm"] < 12 and set(on["tnuts"]) == {"steep"}, on["totals"]
+# T-nuts every 5 cm: hardly moved at all
+dense = np.array([(u, v) for u in np.arange(0.0, 4.0, 0.05) for v in np.arange(0.0, 4.0, 0.05)])
+on2 = replica.plan(cl, {"panels": [dict(p, tnuts=dense) for p in panels], "library": library}, "free", tnuts=True)
+assert on2["totals"]["moved_cm"] < 4 and on2["totals"]["spacing_cm"] < 3, on2["totals"]
+# too few T-nuts: those with none near are said to have none, and left where wanted
+few = [dict(p, tnuts=np.array([[1.0, 1.0], [1.2, 1.4]]) if p["id"] == "steep" else np.zeros((0, 2))) for p in panels]
+on3 = replica.plan(cl, {"panels": few, "library": library}, "free", tnuts=True)
+assert on3["totals"]["no_tnut"] >= len(PLACED) - 2 and sum(1 for h in on3["holds"] if h["tnut"]) <= 2, on3["totals"]
+try:
+    replica.plan(cl, gym, "free", tnuts=True)
+    raise AssertionError("no T-nuts known should be an error")
+except ValueError:
+    pass
+# found holes as one across captures, and a hold's bolts from them
+holes = replica.library_holes([{"holds": [{"lib": "L", "holes": [{"p": [0.01, 0.0, 0.03], "d_mm": 9, "views": 3, "bolt": True}, {"p": [0.05, 0.0, 0.01], "d_mm": 4, "views": 2, "bolt": False}]}]},
+                               {"holds": [{"lib": "L", "holes": [{"p": [0.012, 0.002, 0.03], "d_mm": 10, "views": 2, "bolt": True}]}]}])
+assert len(holes["L"]) == 2 and holes["L"][0]["views"] == 5 and holes["L"][0]["captures"] == 2, holes
+assert replica.bolts_of(holes["L"], 0.05).shape == (1, 3)
+assert replica.bolts_of([{"p": [0.0, 0.01, 0.02], "d_mm": 5.5, "bolt": False}], 0.05) is None, "a set screw's: the middle is the better guess"
+assert replica.bolts_of([{"p": [0.2, 0.0, 0.02], "d_mm": 9, "bolt": True}], 0.05) is None, "not the hold's"
+
 print("ok")

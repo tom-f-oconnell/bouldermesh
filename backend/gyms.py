@@ -37,8 +37,9 @@ from pathlib import Path
 
 import gymwall
 import holdlib
+import tnuts as tnuts_mod
 
-VERSION = 2             # 2: a close-up's wall is a panel (gymwall.least_area()), and a hold's `phone`
+VERSION = 3             # 2: a close-up's wall is a panel (gymwall.least_area()), and a hold's `phone`; 3: T-nuts and holds' holes (tnuts.py)
 INDEX = "index.json"
 RECORD = "gymholds.json"
 RADIUS_M = 402.0        # a quarter of a mile: gym captures this near a gym are of it (the admin page's gyms.radius_m)
@@ -489,6 +490,12 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
             holdlib.paint(holds, panels, cs, Path(photos), log=log)
         except Exception as e:  # noqa: BLE001 - colours are a nicety
             notes.append(f"colouring its holds failed ({type(e).__name__}: {e})")
+    found_nuts, holes = [], {}
+    if photos is not None and cs and own:
+        try:
+            found_nuts, holes = tnuts_mod.find(panels, holds, cs, Path(photos), own=len(own), log=log)
+        except Exception as e:  # noqa: BLE001 - the setter does without
+            notes.append(f"finding T-nuts and holds' holes failed ({type(e).__name__}: {e})")
     # the capture's own holds: each the bump it's on, the nearest first
     name_of: dict[str, str] = {}
     left = [m for m in marked or [] if isinstance(m.get("p"), (list, tuple)) and len(m["p"]) == 3]
@@ -520,6 +527,8 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
             row.update(lib=took["lib"], new=took["new"], full=bool(entry.get("full")), filled=took["filled"],
                        turn_deg=pose["turn_deg"] if pose else 0.0, shift=pose["shift"] if pose else [0.0, 0.0], score=pose["score"] if pose else None,
                        matrix=holdlib.matrix(pan, h.at, pose, metres_per_unit, h.lift))
+            if holes.get(h.id):     # in the library model's own coordinates, for the setter to bolt it on by
+                row["holes"] = tnuts_mod.in_model(holes[h.id], h, pan, row["matrix"], metres_per_unit)
         else:
             row.update(lib=None, new=False, full=False, filled=False)
         rows.append(row)
@@ -535,6 +544,7 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
            "metres_per_unit": metres_per_unit, "floors": bool(floors), "panels": [p.record() for p in own], "holds": rows,
            # the panels only other captures of the wall saw, as lent to this one to cut its holds from (not its own: not put in the gym's walls again)
            "lent": [p.record() for p in lent], "wall_from_others": sum(1 for a, b in zip(own, panels) if int(b.mask.sum()) > int(a.mask.sum())),
+           "tnuts": [{**t, "panel": own[t["panel"]].id, "p": [round(float(x), 5) for x in np.asarray(t["p"]) / metres_per_unit]} for t in found_nuts],
            "unmodelled": [{"id": str(m.get("id") or f"m{k}"), "p": [round(float(x), 5) for x in m["p"]]} for k, m in enumerate(left) if k not in taken],
            "ties": ties or {}, "notes": notes, "seconds": round(time.time() - t0, 1)}
     tmp = Path(mesh_dir) / (RECORD + ".tmp")

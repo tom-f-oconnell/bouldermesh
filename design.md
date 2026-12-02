@@ -3905,7 +3905,8 @@ Measured on made-up climbs (`tests/test_replica.py`, `tests/test_replica_server.
 - *No climb set in a real gym yet.* The one real gym so far (Nov 30) is close-ups: four holds, part seen, on under
   a square metre of wall, which no climb fits on. Every plan so far is on made-up holds and walls.
 - *A rock hold beside a filled hole* is measured with the fill as if it were rock (see above).
-- *T-nuts.* A hold is put anywhere on a panel; a bolt-on goes on the nearest T-nut, some centimetres off.
+- *T-nuts* are found only where a capture's photos saw them well (see below); a wall photographed from far off has
+  none known, and a plan on T-nuts can't be had there.
 - *Where the hand is on a big hold.* A hold's middle goes where the rock's hold is, though a jug's lip may be 5 cm
   from its middle. The record keeps where each pull is held best (`at`), unused so far.
 - *Volumes*, and big holds as several holds (a rail matched with both hands).
@@ -3916,6 +3917,45 @@ Measured on made-up climbs (`tests/test_replica.py`, `tests/test_replica_server.
 - *The rock's level.* A web mesh's down is good to about 10°, and so then is every hold's lean.
 - *Climbs that share nothing with a flat wall* (through a cave, round an arete) are unrolled like any other, and say
   how far out they are.
+
+### Only some holds, and who sees a plan (2026-12-02)
+
+- **A crux, not the whole climb.** The setter offers all of a set's or video's holds, or *Choose only some…*: the
+  site's 3D view opens the mesh with that one set's holds drawn (the apps' hold-closeup choosing, `b.choose`, with
+  `replica`), each tapped to leave it out or put it back, and *Set N of M* sends the ids back to the setter's frame
+  (`chooseHolds` / `holdsChosen` messages). The plan keeps them (`holds_chosen`) and is named "… : N of its holds".
+- **Private until shared.** A plan is its asker's account's (`owner`) and editors' to see until shared from its
+  page (`/share`): before, every plan was anyone's who could see the gym. Plans from before this have no owner, so
+  are editors' alone until an editor shares them.
+
+### On T-nuts (`tnuts.py`, 2026-12-02)
+
+- **Found in a capture's photos.** A T-nut is a dark round hole about 10 mm across on a light wall, and a hold's
+  bolt and set-screw holes are dark round spots on it. Each photo's dark round spots (a difference of Gaussians,
+  edges and seams left out by the Hessian's test, as SIFT's) are followed from the camera to what they meet first:
+  a hold's piece of the mesh, or bare wall (the wall round a hold's footprint, seen past its edge, is left out). A
+  spot's size in pixels and its distance give its size in mm: 7.5 to 22 on the wall is a T-nut. Spots within 7 mm
+  of one another from several photos are one, kept if two or more found it and at least 30% of those that could
+  have. `gyms.run()` keeps them with the capture (`tnuts`, and each hold's `holes` in its library model's own
+  coordinates); `VERSION` 3 looks every gym capture over again for them.
+- **Setting on them** (the setter's *Holds on T-nuts*, on when 20 or more are known): after each candidate place
+  and its holds are chosen, each hold is moved so that a bolt hole of its (turned as it's to be put) is over a
+  T-nut of its wall, the nearest it can be to where it was wanted, no T-nut taking two (the same assignment as the
+  holds'), and its spacing is scored as that leaves it. A hold with no T-nut within 25 cm is said to have none.
+  A hold whose bolt hole wasn't found goes by its middle, and the plan says so.
+
+Measured:
+
+| | |
+|---|---|
+| A made-up wall photographed from five sides (T-nuts every 20 cm, a seam, 3 mm dirt, a hold over one T-nut) | every T-nut photos saw well found within 3 mm, 10-12 mm across; nothing else; the hold's bolt hole found in its middle |
+| The first real close-up capture (960fc1494b69, one green hold, 0.09 m² of wall, 10 photos at 1080p) | the 4 T-nuts beside the hold, each within a few mm of where the photos show one; 7 small holes on the hold, its bolt's not told from a set screw's (below) |
+| Nine holds on a wall with T-nuts every 20 cm | each bolt hole on its own T-nut to 2 mm, moved 15 cm at most, spacing out by under 12 cm; every 5 cm: moved under 4 cm |
+
+- *Not handled.* A bolted hold's hole shows mostly as its bolt head's hex socket, 4-6 mm, as narrow as a set
+  screw's hole, so the real hold's bolt hole wasn't found as one, and holds go by their middles; a ring (a dark
+  recess round a lighter head) would tell them apart. The sizes are from common hardware, not measured on many
+  real captures. T-nuts under holds aren't seen, so a wall's T-nuts are known only where it's bare.
 
 ### Asked for from a mesh's card
 

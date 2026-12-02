@@ -44,6 +44,9 @@
   #found button { display: flex; gap: 8px; align-items: baseline; text-align: left; }
   #found button span { flex: 1; min-width: 0; } #found button small { white-space: nowrap; }
   #found button:disabled { opacity: .5; cursor: not-allowed; }
+  .tag { border: 1px solid var(--line); border-radius: 999px; padding: 0 6px; font-size: 11px; color: var(--mute); white-space: nowrap; }
+  label.inline { display: inline; margin: 0; }
+  .tnut { fill: var(--mute); }
 </style>
 </head>
 <body>
@@ -122,13 +125,14 @@ const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 
 let gym;
+let onChosen = () => {};      // the holds chosen in the site's 3D view, for the climb being set
 
 async function listPage() {
   document.title = `Climbs set in ${gym.name} · BoulderMesh`;
   $('#name').textContent = `Climbs set in ${gym.name}`;
   $('#sum').textContent = `${plural(gym.holds, 'hold')} in its library, ${plural(gym.sections.reduce((n, s) => n + s.panels.length, 0), 'wall panel')}`;
   const { replicas } = await api(`/api/gyms/${gid}/replicas`);
-  const rows = replicas.map(r => `<tr><td><a href="/in/gym/${gid}/replicas/${r.id}">${esc(r.name || r.mesh)}</a></td><td>${esc(MODES[r.mode] || r.mode)}</td>
+  const rows = replicas.map(r => `<tr><td><a href="/in/gym/${gid}/replicas/${r.id}">${esc(r.name || r.mesh)}</a>${r.shared ? '' : ` <span class="tag" title="${r.mine ? 'Only you and editors see it: share it from its page' : 'Not shared: only its asker and editors see it'}">not shared</span>`}</td><td>${esc(MODES[r.mode] || r.mode)}${r.tnuts ? ', on T-nuts' : ''}</td>
     <td>${r.status === 'done' ? (r.found ? plural(r.holds_n, 'hold') + (r.totals.missing ? `, <span class="bad">${r.totals.missing} with none to stand in</span>` : '') : 'fits on no wall') : esc(r.status + (r.error ? ': ' + r.error : ''))}</td>
     <td class="n ${r.found ? unlikeClass(r.totals.unlike) : ''}">${r.found && r.totals.unlike != null ? r.totals.unlike.toFixed(2) : ''}</td>
     <td class="n ${r.found ? spaceClass(r.totals.spacing_cm) : ''}">${r.found ? r.totals.spacing_cm + ' cm' : ''}</td>
@@ -151,8 +155,9 @@ async function listPage() {
     try {
       const b = await api(`/api/meshes/${mid}/beta`);
       const sets = (b.sets || []).filter(s => (s.holds || []).length), vids = ((b.found || {}).videos || []).filter(v => (v.holds || []).some(h => !h.off) && !v.hidden);
-      const opt = x => x.tag ? `<option value="video:${esc(x.tag)}">Video: ${esc(x.name || x.label || x.title || x.tag)} (${plural(x.holds.filter(h => !h.off).length, 'hold')})</option>`
-        : `<option value="set:${esc(x.id)}">Set: ${esc(x.name || x.id)} (${plural(x.holds.length, 'hold')})</option>`;
+      const counts = {};      // each choice's holds: how many
+      const opt = x => x.tag ? (counts[`video:${x.tag}`] = x.holds.filter(h => !h.off).length, `<option value="video:${esc(x.tag)}">Video: ${esc(x.name || x.label || x.title || x.tag)} (${plural(counts[`video:${x.tag}`], 'hold')})</option>`)
+        : (counts[`set:${x.id}`] = x.holds.length, `<option value="set:${esc(x.id)}">Set: ${esc(x.name || x.id)} (${plural(x.holds.length, 'hold')})</option>`);
       if (!sets.length && !vids.length) { $('#pick').innerHTML = `<p class="warn">That mesh has ${NO_BETA}: no holds marked on it, and none found in its videos.</p>`; return; }
       const names = b.climbs || {}, ids = Object.keys(names);
       let options, first = null;
@@ -166,15 +171,43 @@ async function listPage() {
         options = groups.map(([, name, of]) => `<optgroup label="${esc(name)}">${of.map(opt).join('') || `<option disabled>${NO_BETA}</option>`}</optgroup>`).join('');
       }
       $('#pick').innerHTML = `<label>Whose holds <select id="what">${options}</select></label>
+        <p id="which"></p>
         <label>Set with <select id="mode"><option value="free">any hold of the library, anywhere on the walls</option><option value="as set">only holds where they are on the walls now</option></select></label>
-        ${sections}<p><a id="describe" target="_blank">Describe its holds by hand</a> <span class="mute">first, if you know them: matched as you say, in place of what the mesh shows.</span></p><button id="go">Set it</button> <span class="mute">It takes a minute or so; longer the first time here, as the library's holds are measured.</span>`;
+        ${sections}<p id="tnutrow"></p><p><a id="describe" target="_blank">Describe its holds by hand</a> <span class="mute">first, if you know them: matched as you say, in place of what the mesh shows.</span></p><button id="go">Set it</button> <span class="mute">It takes a minute or so; longer the first time here, as the library's holds are measured.</span>`;
       if (first) $('#what').value = first.tag ? `video:${first.tag}` : `set:${first.id}`;
+      // all of its holds, or only those chosen in the site's 3D view (a crux, say): chooseHolds there, holdsChosen back
+      let chosen = null;
+      const which = () => {
+        const n = counts[$('#what').value] || 0;
+        $('#which').innerHTML = chosen ? `Holds: <b>${chosen.length} of ${n}</b>, as chosen. <button id="choose">Choose again…</button> <button id="every">Use all</button>`
+          : `Holds: all ${n} of them. <button id="choose">Choose only some…</button> <span class="mute">a crux move or two, say: tap them in the 3D view</span>`;
+        $('#choose').onclick = () => { const [kind, id] = $('#what').value.split(/:(.*)/); tellSite({ bm: 'chooseHolds', mesh: mid, [kind]: id, chosen }); };
+        if ($('#every')) $('#every').onclick = () => { chosen = null; which(); };
+      };
+      onChosen = d => {
+        const [kind, id] = $('#what').value.split(/:(.*)/);
+        if (d.mesh !== mid || String(d[kind] ?? '') !== id || !Array.isArray(d.ids)) return;
+        chosen = d.ids.length && d.ids.length < (counts[$('#what').value] || 0) ? d.ids.map(String) : null;
+        which();
+      };
+      // free: holds put only where a bolt hole of theirs is over a T-nut found in the walls' photos, if any are known
+      const tnutRow = () => {
+        const sec = gym.sections.find(s => s.id === ($('#section') || {}).value) || gym.sections[0], k = sec?.tnuts || 0;
+        $('#tnutrow').hidden = $('#mode').value !== 'free';
+        $('#tnutrow').innerHTML = `<label class="inline"><input type="checkbox" id="tnuts"${k ? '' : ' disabled'}${k >= 20 ? ' checked' : ''}> Holds on T-nuts:</label>
+          <span class="mute">${k ? `each hold put with a bolt hole of its over one of the ${k} T-nuts found in these walls' photos, so it can be bolted on where the plan says. Untick to place holds anywhere (as if the wall were all T-nuts).`
+            : 'no T-nuts have been found in these walls\' photos yet, so holds are placed anywhere.'}</span>`;
+      };
       const point = () => { const [kind, id] = $('#what').value.split(/:(.*)/); $('#describe').href = `/describe/${mid}?${kind}=${encodeURIComponent(id)}`; };
-      $('#what').onchange = point; point();
+      $('#what').onchange = () => { chosen = null; point(); which(); };
+      $('#mode').onchange = tnutRow;
+      if ($('#section')) $('#section').onchange = tnutRow;
+      point(); which(); tnutRow();
       $('#go').onclick = async () => {
         const [kind, id] = $('#what').value.split(/:(.*)/);
         try {
-          const made = await api(`/api/gyms/${gid}/replicas`, { json: { mesh: mid, [kind]: id, mode: $('#mode').value, section: ($('#section') || {}).value } });
+          const made = await api(`/api/gyms/${gid}/replicas`, { json: { mesh: mid, [kind]: id, mode: $('#mode').value, section: ($('#section') || {}).value,
+            ...(chosen ? { holds: chosen } : {}), tnuts: $('#mode').value === 'free' && !!$('#tnuts')?.checked } });
           location.replace(`/in/gym/${gid}/replicas/${made.id}`);
         } catch (e) { say(e.message); }
       };
@@ -193,6 +226,7 @@ async function listPage() {
   };
   addEventListener('message', ev => {
     const d = ev.data;
+    if (ev.origin === location.origin && ev.source === SITE && d?.bm === 'holdsChosen') return onChosen(d);
     if (ev.origin !== location.origin || ev.source !== SITE || d?.bm !== 'found' || d.q !== $('#mesh').value.trim()) return;
     $('#found').innerHTML = d.meshes.map(m => `<button data-mesh="${esc(m.id)}" ${m.beta ? '' : `disabled title="It has ${NO_BETA}"`}><span>${esc(m.name)}${m.climbs > 1 ? ` <small>${m.climbs} climbs</small>` : ''}</span>
       <small>${m.beta ? esc(m.area) : 'no beta yet'}</small></button>`).join('')
@@ -278,11 +312,12 @@ function drawing(plan, panel, mine, lib, others, pics) {
       ${m.h.turn_deg != null ? `<line x1="${X(m.u)}" y1="${Y(m.v)}" x2="${X(m.u - r * Math.sin(t))}" y2="${Y(m.v + r * Math.cos(t))}" stroke="var(--${m.h.role})" stroke-width="0.014"/>` : ''}`}
       <text x="${X(m.u + right + 0.02)}" y="${Y(m.v - 0.03)}" font-size="0.085" fill="var(--fg)">${m.n}</text></g>`;
   }).join('');
+  const nuts = ((plan.tnuts || {})[panel.id] || []).map(t => `<circle class="tnut" cx="${X(t[0])}" cy="${Y(t[1])}" r="0.012"><title>A T-nut</title></circle>`).join('');
   const outline = (panel.outline || []).length ? `<polygon points="${panel.outline.map(p => X(p[0]) + ',' + Y(p[1])).join(' ')}" fill="var(--wall)" stroke="var(--line)" stroke-width="0.01"/>` : '';
   const lean = panel.overhang_deg;
   const tilt = Math.abs(lean) < 2 ? 'upright' : `${Math.abs(lean).toFixed(0)}° ${lean > 0 ? 'overhanging' : 'slab'}`;
-  return `<figure><svg viewBox="0 0 ${(u1 - u0).toFixed(3)} ${(v1 - v0).toFixed(3)}" role="img" aria-label="Where the holds go on this panel">${outline}${faint}${marks}</svg>
-    <figcaption>A ${esc(panel.kind || 'wall')}, ${tilt}, ${(u1 - u0 - 2 * pad).toFixed(1)} m across as drawn. Each hold is drawn as its model looks from in front, turned as it's to be put, outlined in its role's colour${others.length ? '; the faint ones are the other holds on the wall' : ''}. A circle is a hold whose model couldn't be drawn, its line the way the hold's own top points.</figcaption></figure>`;
+  return `<figure><svg viewBox="0 0 ${(u1 - u0).toFixed(3)} ${(v1 - v0).toFixed(3)}" role="img" aria-label="Where the holds go on this panel">${outline}${nuts}${faint}${marks}</svg>
+    <figcaption>A ${esc(panel.kind || 'wall')}, ${tilt}, ${(u1 - u0 - 2 * pad).toFixed(1)} m across as drawn. Each hold is drawn as its model looks from in front, turned as it's to be put, outlined in its role's colour${others.length ? '; the faint ones are the other holds on the wall' : ''}. A circle is a hold whose model couldn't be drawn, its line the way the hold's own top points.${nuts ? ' The grey dots are the T-nuts found in the wall\'s photos.' : ''}</figcaption></figure>`;
 }
 
 async function planPage() {
@@ -296,7 +331,14 @@ async function planPage() {
     say(plan.status === 'queued' ? 'Waiting its turn…' : `Working: ${plan.step || ''}…`);
     await new Promise(r => setTimeout(r, 2500));
   }
-  $('#sum').innerHTML = `Set with ${esc(MODES[plan.mode] || plan.mode)} · from <a href="/m/${esc(plan.mesh)}">the rock's mesh</a> · <a target="_top" href="/describe/${esc(plan.mesh)}?${plan.set ? 'set=' + encodeURIComponent(plan.set) : 'video=' + encodeURIComponent(plan.video)}">describe its holds</a> · <a href="/in/gym/${gid}/replicas">all set here</a>`;
+  $('#sum').innerHTML = `Set with ${esc(MODES[plan.mode] || plan.mode)}${plan.tnuts ? ', on T-nuts' : ''}${plan.holds_chosen ? ` · ${plural(plan.holds_chosen.length, 'hold')} of the climb's, as chosen` : ''} · from <a href="/m/${esc(plan.mesh)}">the rock's mesh</a> · <a target="_top" href="/describe/${esc(plan.mesh)}?${plan.set ? 'set=' + encodeURIComponent(plan.set) : 'video=' + encodeURIComponent(plan.video)}">describe its holds</a> · <a href="/in/gym/${gid}/replicas">all set here</a>`;
+  if (plan.mine || plan.shared) {
+    $('#sum').insertAdjacentHTML('beforeend', `<br>${plan.shared ? 'Shared: anyone who can see this gym sees it.' : 'Not shared: only you and editors see it.'}
+      ${plan.mine ? `<button id="share">${plan.shared ? 'Stop sharing' : 'Share it'}</button>` : ''}`);
+    if ($('#share')) $('#share').onclick = async () => {
+      try { await api(`/api/gyms/${gid}/replicas/${pid}/share`, { json: { shared: !plan.shared } }); await planPage(); } catch (e) { say(e.message); }
+    };
+  }
   if (plan.status === 'failed') return say(`It couldn't be set: ${plan.error}`);
   if (!plan.found) return say('The climb fits on none of this gym\'s walls as they\'re known: every hold has to land on a wall.');
   const sec = gym.sections.find(s => s.id === plan.section) || gym.sections[0];
@@ -320,6 +362,11 @@ async function planPage() {
     notes.push(`<b>The rock's mesh is coarse at these holds</b>: triangles ${edges[0].toFixed(0)} to ${edges[edges.length - 1].toFixed(0)} mm long. So the holds are matched by their shape at that size (a bulge, a dish, which way it faces), not by what fingers get: a crimp can't be told from a smaller one. Holds photographed close up with the app are matched finely, and so are ones <i>described</i> by hand (link above).`);
   if (t.unseen) notes.push(`<b>${plural(t.unseen, 'hold')} the rock's mesh doesn't show at all</b> (a hole in it there): placed for the spacing, with any hold. Pick by eye.`);
   if (t.guessed) notes.push(`<b class="warn">${plural(t.guessed, 'hold')} from the gym's library ${t.guessed === 1 ? 'is' : 'are'} partly a guess</b>: the gym's photos didn't show all of ${t.guessed === 1 ? 'it' : 'them'}, and the rest was filled in. How well ${t.guessed === 1 ? 'it matches' : 'they match'} isn't known, so others were preferred where they came close. Check by hand, or photograph ${t.guessed === 1 ? 'it' : 'them'} from more sides.`);
+  if (plan.tnuts_on) {
+    const guessed = plan.holds.filter(h => h.tnut && !h.bolt_found).length;
+    notes.push(`<b>Each hold is put with a bolt hole of its over a T-nut</b> found in the wall's photos, which moved them ${t.moved_cm} cm from where the climb wanted them (root mean square).${guessed ? ` ${guessed === 1 ? 'One hold\'s bolt hole wasn\'t' : `${guessed} holds' bolt holes weren't`} found in ${guessed === 1 ? 'its' : 'their'} photos, so ${guessed === 1 ? 'its' : 'their'} middle was put over the T-nut: check by eye.` : ''}`);
+    if (t.no_tnut) notes.push(`<b class="bad">${plural(t.no_tnut, 'hold')} had no T-nut near enough</b> (within 25 cm of where ${t.no_tnut === 1 ? 'it was' : 'they were'} wanted, with no other hold on it): drawn where wanted, which a bolt can't go.`);
+  }
   if (t.missing) notes.push(`<b class="bad">${plural(t.missing, 'hold')} with nothing near enough on the wall</b> to stand in: one would have to be added there.`);
   if (Math.abs(t.wall_deg) >= 8) notes.push(`<b class="${wallClass(t.wall_deg)}">The wall is ${Math.abs(t.wall_deg).toFixed(0)}° ${t.wall_deg > 0 ? 'steeper' : 'less steep'} than the rock</b> on average. The holds are matched as gravity has them (a level edge stays level), so it'll climb ${t.wall_deg > 0 ? 'harder' : 'easier'} on the body than the rock does.`);
   const first = placed.find(m => m.panel);
@@ -333,7 +380,7 @@ async function planPage() {
     const next = (h.others || []).map(o => `${esc(o.lib)} at ${o.turn_deg.toFixed(0)}° (${o.unlike.toFixed(2)})`).join(', ');
     return `<tr><td class="n">${m.n}</td><td>${role}</td><td>${rock}</td>
       <td>${sw}<a href="/in/gym/${gid}">${esc(h.lib)}</a>${h.set ? ' <small>as it\'s set</small>' : ''}<br><small>${esc(h.hold ? h.hold.text : '')}</small></td>
-      <td class="n">${h.turn_deg != null ? h.turn_deg.toFixed(0) + '°' : ''}</td><td>${step}</td>
+      <td class="n">${h.turn_deg != null ? h.turn_deg.toFixed(0) + '°' : ''}</td><td>${step}${plan.tnuts_on ? `<br><small class="${h.no_tnut ? 'bad' : ''}">${h.no_tnut ? 'no T-nut near' : `on a T-nut, ${h.moved_cm} cm from where wanted${h.bolt_found ? '' : ' (bolt hole not found: by its middle)'}`}</small>` : ''}</td>
       <td class="n ${unlikeClass(h.unlike)}">${h.unlike != null ? h.unlike.toFixed(2) : '?'}</td>
       <td class="n ${spaceClass(h.spacing_cm)}">${h.spacing_cm.toFixed(1)} cm</td>
       <td class="n ${wallClass(h.wall_deg)}">${h.wall_deg > 0 ? '+' : ''}${h.wall_deg.toFixed(0)}°</td><td><small>${next}</small></td></tr>`;

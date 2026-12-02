@@ -2021,13 +2021,37 @@ function gymSaid(ev){
     });
   } else if (d.bm === 'gyms') closeGym();
   else if (d.bm === 'changed') { gymsAsked = 0; gymKey = ''; loadGyms(); }
+  else if (d.bm === 'chooseHolds' && /^[0-9a-f]+$/.test(d.mesh || '') && meshesById[d.mesh]) chooseForReplica(d);
   else if (d.bm === 'mesh' && /^[0-9a-f]+$/.test(d.id || '')) {
     if (meshesById[d.id]) { viewMesh(d.id, undefined, 'gym'); $('#vback').hidden = false; }     // with a way back to the gym's page, kept as it was
     else location.href = '/m/' + d.id;      // one not in the lists (an older version): by its link
   }
 }
 addEventListener('message', gymSaid);
+// The setter's (replica.html's) "Choose only some…": the mesh opened with the one set or video's holds drawn (b.choose,
+// as the apps' choosing is), each tapped to leave it out or put it back, and the ids of those kept sent back to it
+// (holdsChosen; ids null: none chosen, all stay)
+async function chooseForReplica(d){
+  viewMesh(d.mesh, undefined, 'gym'); $('#vback').hidden = false;
+  if (betaState?.mid !== d.mesh) await startBeta(d.mesh);
+  const b = betaState;
+  if (b?.mid !== d.mesh) return;
+  const prefix = d.video ? d.video + '/' : '';
+  b.choose = { sets: new Set([d.set ? String(d.set) : 'video:' + d.video]), left: new Set(), replica: { mesh: d.mesh, set: d.set, video: d.video, prefix } };
+  if (Array.isArray(d.chosen)) {
+    const keep = new Set(d.chosen.map(id => prefix + id));
+    for (const h of chosenHolds(b)) if (!keep.has(h.id)) b.choose.left.add(h.id);
+  }
+  betaVidsOpen = true; drawBeta(); renderBetaVids();
+}
+function replicaChosen(b, ids){
+  const r = b.choose.replica;
+  $('#gymframe').contentWindow?.postMessage({ bm: 'holdsChosen', mesh: r.mesh, set: r.set, video: r.video, ids }, location.origin);
+  b.choose = null; drawBeta(); renderBetaVids();
+  $('#vback').onclick();
+}
 $('#vback').onclick = () => {
+  if (betaState?.choose?.replica) { betaState.choose = null; drawBeta(); renderBetaVids(); }
   if (navCur?.fromGym && history.state?.i > 0) return history.back();     // the entry the gym's page was, so Back doesn't return to the mesh
   $('#vback').hidden = true; showGyms(); $('#gymframe').contentWindow?.postMessage({ bm: 'shown' }, location.origin); };
 $('#gyms').addEventListener('click', ev => { const b = ev.target.closest('[data-gym]'); if (b) openGym(b.dataset.gym); });
@@ -7096,7 +7120,9 @@ async function startBeta(mid){
 let betaVidsOpen = true;
 function renderBetaVids(){
   // a video all of whose holds are set aside (nobody found climbing in it) is an editor's alone to see
-  const el = $('#vbetavids'), b = betaState, vids = (b?.found?.videos || []).filter(v => v.holds?.length && (editor || v.holds.some(h => !h.off))), sets = (b?.sets || []).filter(x => x.holds?.length || !b.choose && maySet(x));
+  const only = b => !b?.choose?.replica ? () => true : key => b.choose.sets.has(key);      // choosing for the setter: its one set or video
+  const el = $('#vbetavids'), b = betaState, vids = (b?.found?.videos || []).filter(v => v.holds?.length && (editor || v.holds.some(h => !h.off)) && only(b)('video:' + v.tag)),
+    sets = (b?.sets || []).filter(x => (x.holds?.length || !b.choose && maySet(x)) && only(b)(x.id));
   const bare = editor && b && !b.choose ? (b.found?.videos || []).filter(v => !v.holds?.length) : [];     // looked at, with nothing found: an editor's to see
   el.hidden = !b || b.mid !== shownMesh || !(vids.length || sets.length || b.choose || mayBeta()) || thumbMode || !!lineDraw;
   if (el.hidden) return;
@@ -7107,7 +7133,7 @@ function renderBetaVids(){
   // where that says something more (its title's in the row's tooltip)
   const vidWho = v => { const w = vset[v.tag]?.label || v.label || ''; return w === v.name ? '' : w; };
   el.innerHTML = `<button class="bvhead meta" aria-expanded="${betaVidsOpen}" title="Click to ${betaVidsOpen ? 'fold the list away' : 'show the list'}">`
-    + (ch ? `Hold closeups: tick the sets, then tap any hold to leave it out` : `Beta${betaVidsOpen ? ': pick a set to see it' : ''}`)
+    + (ch?.replica ? 'Holds to set in the gym: tap any to leave it out or put it back' : ch ? `Hold closeups: tick the sets, then tap any hold to leave it out` : `Beta${betaVidsOpen ? ': pick a set to see it' : ''}`)
     + `<span class="fold" aria-hidden="true">${betaVidsOpen ? '▾' : '▴'}</span></button>`;
   const n = k => `${k} hold${k === 1 ? '' : 's'}`, away = vids.reduce((k, v) => k + offLine(v).length, 0);
   const setRow = x => `<div class="bv set${!ch && x.id === b.sid ? ' on' : ''}" data-set="${esc(x.id)}"${!ch && x.id === b.sid ? ' title="Click again to unpick it"' : ''}>
@@ -7136,7 +7162,14 @@ function renderBetaVids(){
       ${v.holds?.length ? `<button class="sm sec vholds" aria-pressed="${b.editVid === v.tag}" title="${HOLDS_TITLE}">${b.editVid === v.tag ? 'Done' : 'Holds'}</button>` : ''}` : ''}
       ${mayBeta() && !ch && onLine(v).length ? `<button class="sm sec vcopy" title="Copy its holds to a set of beta${account ? ' of your own' : ''}, to change">Copy</button>` : ''}
       ${ch || !v.url ? '' : `<a href="${esc(v.url)}" target="_blank" rel="noopener" title="Open the video">▶</a>`}</div>${editor && !ch && b.editVid === v.tag ? holdListHtml(v) : ''}`).join(''); }
-  if (ch) {
+  if (ch?.replica) {
+    const all = chosenHolds(b), kept = all.filter(h => !ch.left.has(h.id));
+    el.innerHTML += `<div class="row"><button class="sm go"${kept.length ? '' : ' disabled'}>${kept.length ? `Set ${kept.length === all.length ? `all ${n(all.length)}` : `${kept.length} of ${n(all.length)}`}` : 'Tap holds to put them back'}</button>
+      <button class="sm sec none" title="Leave every hold out, then tap the ones to set">Leave all out</button><button class="sm sec cancel">Cancel</button></div>`;
+    el.querySelector('.go').onclick = () => replicaChosen(b, kept.length === all.length ? null : kept.map(h => h.id.slice(ch.replica.prefix.length)));
+    el.querySelector('.none').onclick = () => { for (const h of all) ch.left.add(h.id); drawBeta(); };
+    el.querySelector('.cancel').onclick = () => { b.choose = null; drawBeta(); renderBetaVids(); $('#vback').onclick(); };
+  } else if (ch) {
     const k = chosenHolds(b).filter(h => !ch.left.has(h.id)).length;
     el.innerHTML += `<button class="sm go"${k ? '' : ' disabled'}>${k ? `Capture ${n(k)}` : 'Tick a set of beta'}</button>`;
     el.querySelector('.go').onclick = () => appCapture(b.mid, { sets: [...ch.sets], left: chosenHolds(b).filter(h => ch.left.has(h.id)).map(h => h.id) });
@@ -7286,7 +7319,7 @@ const CHOOSE = APP && new URLSearchParams(location.search).has('choose');
 function chosenHolds(b){
   const ch = b.choose, out = [], seen = new Set();
   for (const x of b.sets) if (ch.sets.has(x.id)) for (const h of x.holds) if (h.id && !seen.has(h.id)) { seen.add(h.id); out.push({ ...h, kind: 'marked' }); }
-  for (const v of b.found?.videos || []) if (ch.sets.has('video:' + v.tag)) for (const h of v.holds || []) out.push({ ...h, id: `${v.tag}/${h.id}`, kind: 'found' });
+  for (const v of b.found?.videos || []) if (ch.sets.has('video:' + v.tag)) for (const h of v.holds || []) if (!ch.replica || !h.off) out.push({ ...h, id: `${v.tag}/${h.id}`, kind: 'found' });
   return out;
 }
 function appCapture(mid, focus){

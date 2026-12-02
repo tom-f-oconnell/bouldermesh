@@ -51,6 +51,8 @@ LIBRARY_MM = (60.0, 250.0)  # a library hold's is its footprint and a little, wi
 UNSEEN_M = 0.06             # a hold this far from any of the mesh is one the mesh doesn't show,
 UNSEEN_EDGE_MM = 40.0       # and so is one where its triangles are this long: a hole filled in, not rock that was seen
 HEIGHT = 0.15               # what keeping holds as far above one another counts for, against keeping them as far apart
+SNAP_M = 0.25               # on T-nuts: a hold no T-nut of its wall is this near (once its bolt hole is over it) has none to go on
+HOLE_SAME_M = 0.008         # holes found in a library hold's model by several captures this near one another are one
 GUESS_UNLIKE = 0.15         # a library hold whose model is all a mesher's guess counts as this much more unlike any hold
                             # of the rock's (about what holds of different kinds are apart), and in its share for less
 FOLDER, GRIPS = "replicas", "grips"         # in a gym's folder: plans, and its library holds' records
@@ -497,7 +499,58 @@ def _geometry(Y, Nr, t, gym: dict, P, wt):
     return np.where(ok.all(1), cost, np.inf), pi, a, b, off, space, ang
 
 
-def _free(cl: dict, gym: dict, progress=None) -> dict | None:
+def _bolts(h: dict):
+    """Where a library hold's bolt holes are on the wall, in its model's own coordinates [k, 2]: its middle if none
+    were found in its photos."""
+    np = _np()
+    b = h.get("bolts")
+    return np.asarray(b, float)[:, :2] if b is not None and len(b) else np.zeros((1, 2))
+
+
+def _snap(pi, a, b, chosen: list[dict], turns, gym: dict):
+    """Holds moved to their walls' T-nuts: each so that a bolt hole of its (turned as it's to be put) is over one, the
+    nearest it can be to where it was wanted, no T-nut taking two holds.
+
+    Args:
+        pi, a, b: each hold's panel and place on it [h]. chosen: each one's library hold. turns: each one's turn, degrees.
+
+    Returns:
+        (a, b [h] moved, how far each moved [h] metres, which T-nut [h] (its panel and index in it, (-1, -1) for a hold
+        with none within SNAP_M: left where it was)).
+    """
+    np = _np()
+    T = [(k, j, t) for k, p in enumerate(gym["panels"]) for j, t in enumerate(p.get("tnuts") if p.get("tnuts") is not None else [])]
+    n = len(pi)
+    far = SNAP_M ** 2
+    cost = np.full((n, max(1, len(T))), 4 * far)
+    where = np.zeros((n, max(1, len(T)), 2))
+    if T:
+        TK = np.array([t[0] for t in T])
+        TP = np.array([t[2] for t in T], float)
+        for i in range(n):
+            mine = np.flatnonzero(TK == pi[i])
+            if not len(mine):
+                continue
+            c, s = math.cos(math.radians(float(turns[i]))), math.sin(math.radians(float(turns[i])))
+            off = _bolts(chosen[i]) @ np.array([[c, s], [-s, c]])     # each bolt hole's place on the wall from the hold's middle
+            centre = TP[mine][:, None] - off[None]                      # [t, k, 2]: the hold's middle with that hole on that T-nut
+            d2 = ((centre - np.array([a[i], b[i]])) ** 2).sum(-1)
+            k = d2.argmin(1)
+            best = d2[np.arange(len(mine)), k]
+            ok = best <= far
+            cost[i, mine[ok]] = best[ok]
+            where[i, mine] = centre[np.arange(len(mine)), k]
+    pick = _assign(np.hstack([cost, np.full((n, n), 4 * far)]))       # a column each for "none near"
+    a2, b2 = np.array(a, float), np.array(b, float)
+    which = np.full((n, 2), -1)
+    for i, j in enumerate(pick):
+        if j < len(T) and cost[i, j] <= far:
+            a2[i], b2[i] = where[i, j]
+            which[i] = T[j][:2]
+    return a2, b2, np.hypot(a2 - a, b2 - b), which
+
+
+def _free(cl: dict, gym: dict, progress=None, tnuts: bool = False) -> dict | None:
     np = _np()
     X = np.stack([h["x"] for h in cl["holds"]])
     N = np.stack([h["n"] for h in cl["holds"]])
@@ -561,10 +614,17 @@ def _free(cl: dict, gym: dict, progress=None) -> dict | None:
                 unlike[on], turn[on] = tables[yi, int(k)][0][on], tables[yi, int(k)][1][on]
             each = wt[:, None] * (WEIGHTS["grip"] * ((unlike + unsure) / GRIP_SD) ** 2 + crowded)
             chosen = columns[_assign(each[:, columns])]
+            turned = turn[np.arange(len(X)), chosen]
+            snapped = None
+            if tnuts:       # each hold's bolt hole over a T-nut: moved from where it was wanted, and the spacing as that leaves it
+                a, b, moved, which = _snap(pi, a, b, [lib[c] for c in chosen], turned, gym)
+                space = _apart(O + a[:, None] * U + b[:, None] * Vv, D, P)
+                cost = float((wt * (WEIGHTS["spacing"] * space + WEIGHTS["wall"] * (ang / WALL_SD_DEG) ** 2 + WEIGHTS["missing"] * (which[:, 0] < 0))).sum())
+                snapped = {"moved": moved, "tnut": which}
             total = float(cost + each[np.arange(len(X)), chosen].sum())
             if best is None or total < best["score"]:
                 best = {"score": total, "yaw_deg": deg, "R": R, "t": t, "panel": pi, "u": a, "v": b, "off": off, "space": space,
-                        "wall": ang, "lib": chosen, "turn": turn[np.arange(len(X)), chosen], "unlike": unlike, "turns": turn}
+                        "wall": ang, "lib": chosen, "turn": turned, "unlike": unlike, "turns": turn, "snapped": snapped}
         if progress:
             progress(yi + 1, len(yaws))
     if best is None:
@@ -663,7 +723,7 @@ def _as_set(cl: dict, gym: dict, progress=None) -> dict | None:
     return best
 
 
-def plan(cl: dict, gym: dict, mode: str = "free", progress=None) -> dict:
+def plan(cl: dict, gym: dict, mode: str = "free", progress=None, tnuts: bool = False) -> dict:
     """Set a climb in a gym.
 
     Args:
@@ -672,6 +732,8 @@ def plan(cl: dict, gym: dict, mode: str = "free", progress=None) -> dict:
             "as set" needs it)}, all in one frame, +y up, metres.
         mode: "free" or "as set".
         progress: called with (done, of).
+        tnuts: free: each hold put with a bolt hole of its (its library hold's "bolts", found in photos; its middle if
+            none were) over one of its wall's T-nuts (its panel's "tnuts", [k, 2] u, v), none taking two holds.
 
     Returns:
         {"v", "mode", "found": False} if the climb fits nowhere (free: no wall takes every hold), else {"v", "mode",
@@ -687,16 +749,23 @@ def plan(cl: dict, gym: dict, mode: str = "free", progress=None) -> dict:
         [u, v], "turn_deg", "others": [{"lib", "turn_deg", "unlike"}] the next best; as set: "set" (which of the
         holds on the wall), or "missing": True where none can stand in}], "totals": {"unlike" (mean), "spacing_cm"
         (root mean square), "wall_deg" (mean, signed), "missing", "unseen", "guessed" (how many of the holds put are
-        ones with grip.GUESS_SAY of their model guessed)}}.
+        ones with grip.GUESS_SAY of their model guessed)}}. On T-nuts, each free hold also has "tnut" ([u, v] of the
+        one it's bolted to; None if no T-nut of its wall was near enough: "no_tnut"), "moved_cm" (how far that moved
+        it from where the climb wanted it), "bolt_found" (whether its bolt hole was found in photos, or its middle
+        taken); the totals "no_tnut" and "moved_cm" (root mean square); and the plan "tnuts": {panel id: [[u, v]]}, all
+        of the walls' used, to draw.
 
     Raises:
-        ValueError: the gym has nothing to set with.
+        ValueError: the gym has nothing to set with, or (on T-nuts) its walls have no T-nuts known.
     """
     np = _np()
     if mode not in ("free", "as set"):
         raise ValueError("mode is free or as set")
-    got = _free(cl, gym, progress) if mode == "free" else _as_set(cl, gym, progress)
-    out = {"v": VERSION, "mode": mode, "made": time.time(), "found": got is not None}
+    tnuts = tnuts and mode == "free"
+    if tnuts and not any(p.get("tnuts") is not None and len(p["tnuts"]) for p in gym["panels"]):
+        raise ValueError("no T-nuts have been found in these walls' photos yet, so holds can't be put on them: set it without")
+    got = _free(cl, gym, progress, tnuts) if mode == "free" else _as_set(cl, gym, progress)
+    out = {"v": VERSION, "mode": mode, "made": time.time(), "found": got is not None, "tnuts_on": tnuts}
     if got is None:
         return out
     R, t = got["R"], got["t"]
@@ -718,6 +787,10 @@ def plan(cl: dict, gym: dict, mode: str = "free", progress=None) -> dict:
             wall = np.stack([p["u"], p["v"], p["n"]], 1) @ _spin(turn)
             one.update(panel=p["id"], at=[round(x, 3) for x in at], turn_deg=turn, wall_deg=round(p["overhang_deg"] - h["overhang_deg"], 1),
                        p=[round(float(x), 4) for x in p["o"] + at[0] * p["u"] + at[1] * p["v"]])
+            if got.get("snapped"):
+                k, j = (int(x) for x in got["snapped"]["tnut"][i])
+                one.update(tnut=[round(float(x), 4) for x in panels[k]["tnuts"][j]] if k >= 0 else None, no_tnut=k < 0,
+                           moved_cm=round(100 * float(got["snapped"]["moved"][i]), 1), bolt_found=lib.get("bolts") is not None and len(lib["bolts"]) > 0)
         else:
             s = int(got["set"][i])
             if s < 0:
@@ -742,6 +815,11 @@ def plan(cl: dict, gym: dict, mode: str = "free", progress=None) -> dict:
                        "wall_deg": round(float(np.mean([h["wall_deg"] for h in put])), 1) if put else None,
                        "missing": len(holds) - len(put), "unseen": sum(1 for h in holds if h["unseen"]),
                        "guessed": sum(1 for h in put if h["guessed"] >= grip.GUESS_SAY)})
+    if got.get("snapped"):
+        out["totals"].update(no_tnut=sum(1 for h in holds if h.get("no_tnut")),
+                             moved_cm=round(float(np.sqrt(np.mean([h["moved_cm"] ** 2 for h in holds]))), 1))
+        used = {h["panel"] for h in holds}
+        out["tnuts"] = {p["id"]: [[round(float(x), 4) for x in t] for t in p["tnuts"]] for p in panels if p["id"] in used and p.get("tnuts") is not None}
     return out
 
 
@@ -864,19 +942,81 @@ def gym(root: Path, gid: str, meshes: Path, section: str | None = None, progress
     sec = next((s for s in sections if s["id"] == section), None) if section else max(sections, key=lambda s: sum(p.get("area_m2") or 0 for p in s["panels"]))
     if sec is None:
         raise ValueError("the gym has no such section")
-    panels = []
-    for rec in sec["panels"]:
-        p = gymwall.Panel.of(rec)
-        grid, u0, v0 = p.reach()
-        panels.append(panel(p.id, p.o, p.u, p.v, p.n, grid, u0, v0, gymwall.CELL, p.kind))
+    panels = section_panels(sec)
     records = [r for r in (gyms.record(Path(meshes) / c["mesh"]) for c in about.get("captures") or [] if c.get("mesh")) if r]
+    for p in panels:
+        p["tnuts"] = None
+    for p, found in zip(panels, section_tnuts(sec, records, panels)):
+        p["tnuts"] = found
     there = []
     for s in gyms.set_now(gym_dir, records):
         if s["section"] == sec["id"] and s.get("matrix") and s.get("lib"):
             M = np.asarray(s["matrix"], float).reshape(4, 4).T
             there.append(instance(s["hold"], s["lib"], M[:3, 3], M[:3, :3]))
+    lib = library(gym_dir, progress)
+    holes = library_holes(records)
+    for e in lib:
+        e["holes"] = holes.get(e["id"]) or []
+        e["bolts"] = bolts_of(e["holes"], e["r_m"])
     return {"id": gid, "name": about.get("name"), "section": sec["id"], "sections": sizes, "panels": panels,
-            "library": library(gym_dir, progress), "set": there}
+            "library": lib, "set": there}
+
+
+def section_panels(sec: dict) -> list[dict]:
+    """A section of a gym's walls (gymwall's) as panel()s, each reaching as far as a hold on it can be."""
+    import gymwall
+    out = []
+    for rec in sec["panels"]:
+        p = gymwall.Panel.of(rec)
+        grid, u0, v0 = p.reach()
+        out.append(panel(p.id, p.o, p.u, p.v, p.n, grid, u0, v0, gymwall.CELL, p.kind))
+    return out
+
+
+def section_tnuts(sec: dict, records: list[dict], panels: list[dict]):
+    """The T-nuts its captures found (gyms.run()'s "tnuts", tnuts.py) on each of a section's panels (section_panels()):
+    [[k, 2] u, v] in the panels' order, those several captures found as one."""
+    np = _np()
+    import gymwall
+    import tnuts
+    by_mesh = {r["mesh"]: r for r in records}
+    pts = []
+    for m in sec["meshes"]:
+        rec = by_mesh.get(m["mesh"])
+        to = {"scale": m["scale"], "rot": m["rot"], "shift": m["shift"]}
+        for t in (rec or {}).get("tnuts") or []:
+            pts.append({"p": [float(x) for x in gymwall.apply(to, t["p"])], "views": t.get("views"), "d_mm": t.get("d_mm")})
+    out = [np.zeros((0, 2)) for _ in panels]
+    pts = tnuts.merged(pts)
+    if not pts or not panels:
+        return out
+    pi, a, b, off, ok = _on_panels(np.array([t["p"] for t in pts]), panels)
+    for k in range(len(panels)):
+        mine = ok & (pi == k) & (np.abs(off) < 0.03)
+        out[k] = np.stack([a[mine], b[mine]], 1)
+    return out
+
+
+def library_holes(records: list[dict]) -> dict:
+    """The holes found in each library hold (gyms.run()'s holds' "holes", in its model's coordinates), those several
+    captures found as one: {library id: [{p, d_mm, views, bolt, ...}]}."""
+    import tnuts
+    got: dict[str, list] = {}
+    for rec in records:
+        for h in rec.get("holds") or []:
+            if h.get("lib") and h.get("holes"):
+                got.setdefault(h["lib"], []).extend(h["holes"])
+    return {k: tnuts.merged(v, HOLE_SAME_M) for k, v in got.items()}
+
+
+def bolts_of(holes: list[dict], r_m: float):
+    """A library hold's bolt holes [k, 3] (its model's coordinates), from those found: those wide enough for a bolt
+    (tnuts.BOLT_MM) and within its footprint; None if none (the setter then takes its middle). A set screw's hole
+    is no wider than a bolt head's hex socket, which is often all of a bolted hole that's dark, so a narrower hole
+    isn't taken for the bolt's: the middle is the better guess."""
+    np = _np()
+    bolts = [x for x in holes if x.get("bolt") and math.hypot(x["p"][0], x["p"][1]) <= 1.2 * max(r_m, 0.03)]
+    return np.array([x["p"] for x in bolts], float) if bolts else None
 
 
 def climb_of(mesh_dir: Path, set_id: str | None = None, video: str | None = None, progress=None,

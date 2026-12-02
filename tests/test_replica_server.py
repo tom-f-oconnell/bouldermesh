@@ -224,6 +224,39 @@ one = next(iter(describe.load(server.MESHES / NEW).values()))
 assert np.allclose(one["p"], 2 * np.array(p), atol=1e-3) and abs(one["near"] - 2 * describe.NEAR_M / 0.61) < 1e-3 and one["given"]["width"] == 60, one
 assert not any(h["given"] for h in post(D, {"set": "set1", "hold": hid, "given": None})["holds"]) and not describe.load(server.MESHES / ROCK)
 
+# ---- only some of the climb's holds (a crux), and who sees a plan ------------------------------------------------------
+some = post(f"/api/gyms/{gid}/replicas", {"mesh": ROCK, "set": "set1", "holds": ["h1", "h3"]})
+assert some["holds_chosen"] == ["h1", "h3"] and some["shared"] is False and not some["tnuts"]
+server.make_replica(server._replicas_wanted.get_nowait())
+got = get(f"/api/gyms/{gid}/replicas/{some['id']}")
+assert got["status"] == "done" and [h["id"] for h in got["holds"]] == ["h1", "h3"] and got["name"].endswith("2 of its holds"), (got["name"], got.get("error"))
+assert got["mine"], "an editor's own, with no account: an editor may share it"
+every = post(f"/api/gyms/{gid}/replicas", {"mesh": ROCK, "set": "set1", "holds": [h["id"] for h in holds]})
+assert every["holds_chosen"] is None, "all of them chosen is all of them"
+server._replicas_wanted.get_nowait()
+for bad in ({"holds": ["nope"]}, {"holds": []}, {"holds": "h1"}):
+    try:
+        post(f"/api/gyms/{gid}/replicas", {"mesh": ROCK, "set": "set1", **bad})
+        raise AssertionError(bad)
+    except urllib.error.HTTPError as e:
+        assert e.code == 400, bad
+assert post(f"/api/gyms/{gid}/replicas/{some['id']}/share", {"shared": True})["shared"] is True
+assert get(f"/api/gyms/{gid}/replicas/{some['id']}")["shared"] is True
+mine, theirs = {"id": 7, "name": "me"}, {"id": 8, "name": "them"}
+plan_of = lambda **kw: {"owner": 7, "shared": False, **kw}  # noqa: E731
+assert server.replica_seen(plan_of(), mine, False) and not server.replica_seen(plan_of(), theirs, False) and not server.replica_seen(plan_of(), None, False)
+assert server.replica_seen(plan_of(), theirs, True), "editors see all"
+assert server.replica_seen(plan_of(shared=True), None, False), "shared: anyone who may see the gym"
+assert not server.replica_seen({}, mine, False), "one from before sharing: editors' alone"
+# the green photos have no dark spots: no T-nuts, no holes; the gym's page says so, and setting on T-nuts is refused
+assert record["tnuts"] == [] and not any(h.get("holes") for h in record["holds"]), record["tnuts"]
+view = get(f"/api/gyms/{gid}")
+assert all(sec["tnuts"] == 0 and all(p["tnuts"] == [] for p in sec["panels"]) for sec in view["sections"]) and view["library"][0]["holes"] == {"found": 0, "bolts": 0}
+nuts = post(f"/api/gyms/{gid}/replicas", {"mesh": ROCK, "set": "set1", "tnuts": True})
+server.make_replica(server._replicas_wanted.get_nowait())
+nuts = get(f"/api/gyms/{gid}/replicas/{nuts['id']}")
+assert nuts["status"] == "failed" and "T-nuts" in nuts["error"], nuts
+
 # a plan a restart left unmade is made when the worker starts
 left = post(f"/api/gyms/{gid}/replicas", {"mesh": ROCK, "set": "set1", "mode": "as set"})
 server._replicas_wanted.get_nowait()

@@ -274,7 +274,8 @@ function about(h, long) {
   const times = `${plural(h.sightings.length, 'sighting')}${h.count > 1 ? `, ${h.count} at once` : ''}`;
   const fixed = h.type !== 'volume' || h.fixed == null ? '' : `<br><span class="mute">${h.fixed ? 'Part of the wall, as far as setting goes' : 'Moved by setters, like a hold'}</span>`;
   const sorted = long ? `<br><span class="mute">Sorted as ${h.typed ? `a ${TYPE_ONE[h.type].toLowerCase()} by an editor (by its shape: ${TYPE_ONE[h.type_auto].toLowerCase()}, ${esc(h.type_why)})` : `${esc(h.type_why)}`}</span>` : '';
-  return `${swatches(h)}<b>${TYPE_ONE[h.type] || 'Hold'}</b> ${cm(h.r_m * 2)} across, ${cm(h.h_m)} out${h.grip ? `<br>${esc(h.grip.replace(/^[a-z]+, (?=\d)/, ''))}` : ''}<br>${seen}${fixed}${sorted}<br><span class="mute">${times}${long && colours ? ` · ${esc(colours)}` : ''}${long ? ` · ${h.faces} triangles` : ''}</span>`
+  const holes = !long || !h.holes?.found ? '' : `<br><span class="mute">${plural(h.holes.found, 'hole')} found in its photos${h.holes.bolts ? `, ${h.holes.bolts === 1 ? 'one' : h.holes.bolts} wide enough for its bolt` : ''}</span>`;
+  return `${swatches(h)}<b>${TYPE_ONE[h.type] || 'Hold'}</b> ${cm(h.r_m * 2)} across, ${cm(h.h_m)} out${h.grip ? `<br>${esc(h.grip.replace(/^[a-z]+, (?=\d)/, ''))}` : ''}<br>${seen}${fixed}${sorted}<br><span class="mute">${times}${long && colours ? ` · ${esc(colours)}` : ''}${long ? ` · ${h.faces} triangles` : ''}</span>${holes}`
     + (long ? `<br><span class="mute" id="seenin">${[...new Set(h.sightings.map(s => s.mesh))].map(m => esc(captureNames[m] || 'a capture')).join(' · ')}</span>` : '');
 }
 function wallFigure(sec, n, names) {
@@ -286,15 +287,17 @@ function wallFigure(sec, n, names) {
     const us = p.outline.map(q => q[0]), vs = p.outline.map(q => q[1]);
     const u0 = Math.min(...us), v1 = Math.max(...vs), w = Math.max(...us) - u0, h = v1 - Math.min(...vs);
     const d = p.outline.map((q, i) => `${i ? 'L' : 'M'}${(x + q[0] - u0).toFixed(2)} ${(v1 - q[1]).toFixed(2)}`).join(' ') + 'Z';
-    const out = { d, x, w, h, p };
+    const dots = (p.tnuts || []).map(t => `<circle cx="${(x + t[0] - u0).toFixed(3)}" cy="${(v1 - t[1]).toFixed(3)}" r="0.025" fill="var(--mute)"/>`).join('');
+    const out = { d, x, w, h, p, dots };
     x += w + 0.15;
     return out;
   });
   const high = Math.max(...parts.map(q => q.h)), wide = x - 0.15;
   const said = p => p.kind === 'roof' ? 'roof' : Math.abs(p.overhang_deg) < 2 ? 'vertical' : p.overhang_deg > 0 ? `${Math.round(p.overhang_deg)}° overhanging` : `${Math.round(-p.overhang_deg)}° slab`;
   return `<figure><svg viewBox="-0.05 -0.05 ${(wide + 0.1).toFixed(2)} ${(high + 0.1).toFixed(2)}" width="${Math.round(Math.min(260, wide * 60))}" preserveAspectRatio="xMidYMax meet">
-    ${parts.map(q => `<path d="${q.d}" fill="var(--wall)" stroke="var(--mute)" stroke-width="0.02"><title>${esc(said(q.p))}, ${q.p.area_m2} m²</title></path>`).join('')}</svg>
+    ${parts.map(q => `<path d="${q.d}" fill="var(--wall)" stroke="var(--mute)" stroke-width="0.02"><title>${esc(said(q.p))}, ${q.p.area_m2} m²</title></path>${q.dots}`).join('')}</svg>
     <figcaption>Wall ${n}: ${parts.map(q => `${said(q.p)}, ${q.w.toFixed(1)} m by ${q.h.toFixed(1)} m${q.p.seen > 1 ? `, from ${q.p.seen} captures` : ''}`).join(' · ')}
+    ${sec.tnuts ? `<br>${plural(sec.tnuts, 'T-nut')} found in its photos (the dots)` : ''}
     <br>Captures: ${sec.meshes.map(m => `<a href="/m/${esc(m)}">${esc(names[m] || m)}</a>`).join(', ')}</figcaption></figure>`;
 }
 // The library's holds by type (in the server's order), and by colour within each: the colour most of a hold's sightings
@@ -363,6 +366,14 @@ async function gymPage(id) {
   const wanted = g.captures.reduce((n, c) => n + (c.wanted || 0), 0);
   $('#page').innerHTML = `
     ${g.demo ? '<p>A made-up gym, to try the setter on: no capture is of it.</p>' : ''}
+    <h2>Walls</h2>
+    ${g.sections.length ? `<div class="walls">${g.sections.map((s, i) => wallFigure(s, i + 1, names)).join('')}</div>
+      <p class="mute">Each flat panel of wall as its captures saw it, square on. Captures of one stretch of wall are one wall here where they could be tied
+      (shared photos, or one's photos placed against the other's mesh); otherwise each is a wall of its own.</p>` : '<p class="mute">None found yet.</p>'}
+    <h2>Hold library</h2>
+    <p><a href="/in/gym/${esc(id)}/replicas">Climbs set here…</a> <span class="mute">outdoor climbs set on this gym's walls from these holds</span></p>
+    <p class="mute">Sorted into types by each hold's shape (what a hand gets from it), then by colour. The sorting is automatic and rough for now${g.editor ? ': put a hold right with its type box' : ''}.</p>
+    ${libraryHtml(g)}
     <h2>Captures</h2>
     <table><tr><th>Capture</th><th>From</th><th>Holds found</th><th>New to the library</th><th>Wanted close up</th>${g.editor ? '<th title="Editors\' alone: whether a capture is of a training board, whose models its holds then go to">Board?</th>' : ''}${g.others ? '<th>Wrong gym?</th>' : ''}</tr>
     ${g.captures.map(c => `<tr><td>${c.mesh ? `<a href="/m/${esc(c.mesh)}">${esc(c.name)}</a>` : esc(c.name)}</td>
@@ -374,15 +385,7 @@ async function gymPage(id) {
     ${g.others ? `<p class="mute">A capture is put in the gym nearest where its photos' GPS fixes say it was taken, which can be the wrong one
       where two walls are close. Moving a capture takes its holds out of this gym's library and looks its mesh over again for the other's.</p>` : ''}
     ${wanted ? `<p class="mute">A hold wanted close up is one the library has only seen part of (from below, say). In the app: get that capture's mesh, then
-      <i>Capture hold closeups…</i> with the set <i>New to the gym's library</i>; or <i>Add gym holds…</i> at the wall.</p>` : ''}
-    <h2>Walls</h2>
-    ${g.sections.length ? `<div class="walls">${g.sections.map((s, i) => wallFigure(s, i + 1, names)).join('')}</div>
-      <p class="mute">Each flat panel of wall as its captures saw it, square on. Captures of one stretch of wall are one wall here where they could be tied
-      (shared photos, or one's photos placed against the other's mesh); otherwise each is a wall of its own.</p>` : '<p class="mute">None found yet.</p>'}
-    <h2>Hold library</h2>
-    <p><a href="/in/gym/${esc(id)}/replicas">Climbs set here…</a> <span class="mute">outdoor climbs set on this gym's walls from these holds</span></p>
-    <p class="mute">Sorted into types by each hold's shape (what a hand gets from it), then by colour. The sorting is automatic and rough for now${g.editor ? ': put a hold right with its type box' : ''}.</p>
-    ${libraryHtml(g)}`;
+      <i>Capture hold closeups…</i> with the set <i>New to the gym's library</i>; or <i>Add gym holds…</i> at the wall.</p>` : ''}`;
   // an editor's tools: one hold's, or all those picked
   const say = async (ids, what) => {
     if (!ids.length) return;

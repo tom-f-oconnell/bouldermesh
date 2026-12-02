@@ -3824,8 +3824,8 @@ def gym_view(gid: str, hidden: set[str] | None) -> dict | None:
     state: shown, hidden or deleted, each sighting's project, merge (gym_merge_state()) and merged (whether its model
     has any of it now), and waiting (sightings an editor hasn't said may be merged, of captures not approved as they
     come); nobody else is given the hidden or the deleted}, the most seen first), types ([[type, its heading]], in the page's order), osm
-    (the OpenStreetMap place its name is from, if it is) and its walls' sections ({id, meshes, panels: [{id, kind, overhang_deg, area_m2,
-    seen, outline, o, u, v, n}]}). Captures waiting to be approved, and holds only they have seen, are left out for whoever may not see them."""
+    (the OpenStreetMap place its name is from, if it is) and its walls' sections ({id, meshes, tnuts (how many found), panels: [{id, kind,
+    overhang_deg, area_m2, seen, outline, o, u, v, n, tnuts: [[u, v]]}]}); each hold also has holes: {found, bolts} (tnuts.py). Captures waiting to be approved, and holds only they have seen, are left out for whoever may not see them."""
     gym = gyms_mod.get(GYMS, gid)
     head = gym and gym_summary(gym, hidden)
     if not head:
@@ -3872,11 +3872,21 @@ def gym_view(gid: str, hidden: set[str] | None) -> dict | None:
                       "type": mark.get("type") or auto, "type_auto": auto, "type_why": why, "typed": bool(mark.get("type")),
                       **({"fixed": mark.get("fixed")} if (mark.get("type") or auto) == "volume" else {}),
                       **({"state": mark.get("state") or "shown"} if hidden is None else {})})
+    records = [r for r in (gyms_mod.record(MESHES / m) for m in shown) if r]
+    holes = replica_mod.library_holes(records)      # found in its photos (tnuts.py): a bolt's, or a set screw's
+    for h in holds:
+        got = holes.get(h["id"]) or []
+        h["holes"] = {"found": len(got), "bolts": len(replica_mod.bolts_of(got, h["r_m"] or 0.05) if got else [])}
     holds.sort(key=lambda h: (-len(h["sightings"]), -h["r_m"]))
     walls = gymwall.load(GYMS / gid)
-    sections = [{"id": sec["id"], "meshes": [x["mesh"] for x in sec["meshes"] if x["mesh"] in shown],
-                 "panels": [{k: pan.get(k) for k in ("id", "kind", "overhang_deg", "area_m2", "seen", "outline", "o", "u", "v", "n")} for pan in sec["panels"]]}
-                for sec in walls["sections"] if gym.get("demo") or any(x["mesh"] in shown for x in sec["meshes"])]
+    sections = []
+    for sec in walls["sections"]:
+        if not (gym.get("demo") or any(x["mesh"] in shown for x in sec["meshes"])):
+            continue
+        nuts = replica_mod.section_tnuts({**sec, "meshes": [x for x in sec["meshes"] if x["mesh"] in shown]}, records, replica_mod.section_panels(sec))
+        sections.append({"id": sec["id"], "meshes": [x["mesh"] for x in sec["meshes"] if x["mesh"] in shown], "tnuts": sum(len(t) for t in nuts),
+                         "panels": [{**{k: pan.get(k) for k in ("id", "kind", "overhang_deg", "area_m2", "seen", "outline", "o", "u", "v", "n")},
+                                     "tnuts": [[round(float(x), 3) for x in t] for t in nuts[i]]} for i, pan in enumerate(sec["panels"])]})
     # for an editor, the other gyms (nearest first, with how far), to move a capture to: a phone's fix indoors can be far enough out to put one in the wrong gym
     others = sorted(({"id": o["id"], "name": o["name"], "m": round(gyms_mod.metres(gym["lat"], gym["lng"], o["lat"], o["lng"]))}
                      for o in gyms_mod.load(GYMS) if o["id"] != gid and not o.get("demo")), key=lambda o: o["m"]) if hidden is None else None
@@ -3989,9 +3999,11 @@ def describe_hold(mid: str, body: dict, who: dict | None) -> dict:
     return described_view(mid, set_id, video)
 
 
-def want_replica(gid: str, body: dict, by: str | None) -> dict:
-    """Ask for a climb to be set in a gym: {mesh, set | video, mode: "free" | "as set", section?}. Returns the plan as
-    it's kept meanwhile ({id, status: "queued", ...}), which make_replica() fills in.
+def want_replica(gid: str, body: dict, by: str | None, owner: str | None = None) -> dict:
+    """Ask for a climb to be set in a gym: {mesh, set | video, mode: "free" | "as set", section?, holds? (the ids of
+    those of its holds to set, a crux say; all if not given), tnuts? (free: each hold put with a bolt hole of its on
+    one of the wall's T-nuts)}. Returns the plan as it's kept meanwhile ({id, status: "queued", ...}), which
+    make_replica() fills in. It's its asker's (`owner`, an account's id) alone until shared (replica_seen()).
 
     Raises:
         ValueError: no such gym or mesh, or not such an ask.
@@ -4004,8 +4016,19 @@ def want_replica(gid: str, body: dict, by: str | None) -> dict:
         raise ValueError("no such mesh")
     if bool(set_id) == bool(video) or mode not in ("free", "as set"):
         raise ValueError("give a mesh, one of its sets of beta or videos, and free or as set")
-    stub = replica_mod.keep(GYMS / gid, {"status": "queued", "asked": time.time(), "by": by, "gym": gid, "mesh": mid, "set": set_id and str(set_id),
-                                         "video": video and str(video), "mode": mode, "section": body.get("section") or None})
+    chosen = body.get("holds")
+    if chosen is not None:
+        if not isinstance(chosen, list) or not chosen or len(chosen) > 500:
+            raise ValueError("holds: the ids of at least one of the climb's holds")
+        chosen = [str(x) for x in chosen]
+        have = {h["id"] for h in replica_holds(mid, set_id, video)[0]}
+        if not set(chosen) <= have:
+            raise ValueError("the climb has no such hold")
+        if set(chosen) == have:
+            chosen = None
+    stub = replica_mod.keep(GYMS / gid, {"status": "queued", "asked": time.time(), "by": by, "owner": owner, "shared": False, "gym": gid, "mesh": mid,
+                                         "set": set_id and str(set_id), "video": video and str(video), "mode": mode, "section": body.get("section") or None,
+                                         "holds_chosen": chosen, "tnuts": bool(body.get("tnuts")) and mode == "free"})
     _replicas_wanted.put(stub)
     return stub
 
@@ -4019,13 +4042,19 @@ def make_replica(stub: dict) -> dict:
         if not size:
             raise ValueError("the mesh's size isn't known, so neither is how far apart its holds are")
         holds, name = replica_holds(mid, stub.get("set"), stub.get("video"))
+        if stub.get("holds_chosen"):
+            keep = set(stub["holds_chosen"])
+            holds = [h for h in holds if h["id"] in keep]
+            if not holds:
+                raise ValueError("none of the holds chosen are the climb's now")
+            name = f"{name or 'A climb'}: {len(holds)} of its holds"
         say(status="making", step="measuring the gym's holds")
         gym = replica_mod.gym(GYMS, gid, MESHES, stub.get("section"))
         say(status="making", step="measuring the climb's holds", name=name)
         V, F = gyms_mod.read_mesh(MESHES / mid)
         cl = replica_mod.climb(V, F, holds, size)
         say(status="making", step="setting", name=name)
-        got = replica_mod.plan(cl, gym, stub["mode"])
+        got = replica_mod.plan(cl, gym, stub["mode"], tnuts=bool(stub.get("tnuts")))
         try:
             sized = json.loads((MESHES / mid / "scale.json").read_text())
         except (OSError, ValueError):
@@ -4057,6 +4086,24 @@ def replica_worker() -> None:
             print(f"replica {stub.get('id')} failed ({type(e).__name__}: {e})", flush=True)
         _replica_now.clear()
         REPLICA_WORK.ended(ok)
+
+
+def replica_seen(r: dict, who: dict | None, editor: bool) -> bool:
+    """Whether a plan is the asker's to see: shared ones are anyone's who may see the gym; others their own account's,
+    and editors'."""
+    return bool(r.get("shared")) or editor or bool(who and who.get("id") and r.get("owner") == who["id"])
+
+
+def share_replica(gid: str, pid: str, shared: bool) -> dict:
+    """Show a plan to everyone who may see its gym, or to its own account (and editors) alone again.
+
+    Raises:
+        ValueError: no such plan.
+    """
+    got = replica_mod.kept(GYMS / gid, pid)
+    if not got:
+        raise ValueError("no such plan")
+    return replica_mod.keep(GYMS / gid, {**got, "shared": bool(shared)})
 
 
 def replica_view(gid: str, pid: str) -> dict | None:
@@ -15146,7 +15193,7 @@ USER_MAY = (("POST", r"/api/meshes/[0-9a-f]+/beta/sets"), ("PATCH", r"/api/meshe
             # whether its own upload's mesh shows its splat and its panorama (may_scene())
             ("POST", r"/api/meshes/[0-9a-f]+/scene"),
             # a climb set in a gym it may see, from a mesh it may see (the card's button: one plan at a time is made)
-            ("POST", r"/api/gyms/[0-9a-f]{8}/replicas"),
+            ("POST", r"/api/gyms/[0-9a-f]{8}/replicas"), ("POST", r"/api/gyms/[0-9a-f]{8}/replicas/[0-9a-f]{8}/share"),
             ("DELETE", r"/api/projects/[0-9a-f]+"), ("POST", r"/api/submissions/[0-9a-f]+/(approve|decline)"),
             # a large file of its own (a video, from the Upload tab) sent in parts, for the request that adds it to name
             ("POST", r"/api/uploads"), ("POST", r"/api/uploads/[0-9a-f]{12}"))
@@ -18487,10 +18534,15 @@ class Handler(BaseHTTPRequestHandler):
             if m:   # the climbs set in a gym (without their holds), or one of them
                 if self.gym_closed(m[1]) or not gym_view(m[1], gym_seen_by(self.who(), self.is_editor())):
                     return self.send_json({"error": "not found"}, 404)
+                me, editor = self.who(), self.is_editor() or self.is_owner()
+                mine = lambda r: {**r, "mine": bool(me and me.get("id") and r.get("owner") == me["id"]) or (editor and not r.get("owner"))}  # noqa: E731
                 if m[2]:
                     got = replica_view(m[1], m[2])
-                    return self.send_json(got) if got and not self.unseen(got.get("mesh") or "") else self.send_json({"error": "not found"}, 404)
-                return self.send_json({"replicas": [r for r in replica_mod.listed(GYMS / m[1]) if not self.unseen(r.get("mesh") or "")]})
+                    if got and not self.unseen(got.get("mesh") or "") and replica_seen(got, me, editor):
+                        return self.send_json(mine(got))
+                    return self.send_json({"error": "not found"}, 404)
+                return self.send_json({"replicas": [mine(r) for r in replica_mod.listed(GYMS / m[1])
+                                                    if not self.unseen(r.get("mesh") or "") and replica_seen(r, me, editor)]})
             if p == "/api/boards":     # the boards, as their makers' pages have them; what's kept of them and their jobs, the owner's alone
                 owner = self.is_owner()
                 editor = owner or self.is_editor()
@@ -19230,9 +19282,18 @@ class Handler(BaseHTTPRequestHandler):
                 if not self.is_editor() and sum(1 for w in list(_replicas_wanted.queue) if w.get("by") == me.get("name")) >= REPLICAS_WAITING:
                     return self.send_json({"error": f"{REPLICAS_WAITING} of yours are waiting to be set already: try again once one is done"}, 429)
                 try:
-                    return self.send_json(want_replica(m[1], body, me.get("name")), 201)
+                    return self.send_json(want_replica(m[1], body, me.get("name"), me.get("id")), 201)
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)
+            m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})/replicas/([0-9a-f]{8})/share", p)
+            if m:   # {shared}: a plan shown to everyone who may see its gym, or to its account and editors alone again
+                got = replica_mod.kept(GYMS / m[1], m[2])
+                editor = self.is_editor() or self.is_owner()
+                if not got or self.gym_closed(m[1]) or not replica_seen(got, me, editor):
+                    return self.send_json({"error": "not found"}, 404)
+                if not (editor or (me.get("id") and got.get("owner") == me["id"])):
+                    return self.send_json({"error": "only whoever asked for it, or an editor, may share it"}, 403)
+                return self.send_json(share_replica(m[1], m[2], bool(self.read_json().get("shared"))))
             m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})/holds", p)
             if m:   # {ids, state?, type?, fixed?, merge?: {project, ok: true, false or null}}: what an editor says of library
                 # holds, any number at once (holdtypes.mark()); a merge said is made on the gyms' thread (_gym_job())

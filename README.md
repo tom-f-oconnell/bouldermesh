@@ -996,6 +996,13 @@ the rock's is (how deep and how wide it is for fingers, and which way its surfac
   its sets of beta or one of its videos' holds (listed under the climb each is of), and how to set it. It's made in
   the background, in a minute or so. That page finds other climbs too: its box searches as the Meshes tab does, or
   takes a mesh's link. The button's boards list stays empty until a board's holds have models.
+- **Only a crux.** The setter sets all of a set's holds, or *Choose only some…*: the 3D view opens the mesh with that
+  set's holds, and a tap leaves one out or puts it back (*Leave all out* first, to tap in just a move or two).
+- **Yours until shared.** A plan is seen by whoever asked for it (and editors) until they press *Share it* on its
+  page; then anyone who can see the gym sees it.
+- **On T-nuts.** The T-nuts in a gym's walls, and the holes in its holds, are found in its captures' photos (the
+  wall's drawing on the gym's page shows them as dots). *Holds on T-nuts* (ticked when 20 or more are known) puts
+  each hold with a bolt hole of its over a T-nut, and says how far that moved it; unticked, holds go anywhere.
 - **Describing its holds** (editors): the form and each plan link to `/describe/<mesh>`, where a hold you know is put as an
   edge, jug, pocket, pinch or sloper with its measures, and matched as that in place of what the mesh shows. It's kept
   with the spot on the rock, for every set and video that uses it.
@@ -2093,7 +2100,8 @@ gets every optional check; the tests also pass without them.
     python3 tests/test_gym_server.py  # offline: gym captures looked over by the server, the set of holds to photograph close up, /api/gyms
     python3 tests/test_grip.py        # offline: what a hand gets from holds of known shape: depth, width, lean, pull; turned records; rough and coarse meshes; what a mesher bridged
     python3 tests/test_replica.py     # offline: a made-up climb set in a made-up gym, anywhere and with only the holds on the wall; over a lip; unseen, described and part-guessed holds
-    python3 tests/test_replica_server.py  # offline: a climb set in a fixture gym by the server, asked for and read as its page does; holds described by hand
+    python3 tests/test_replica_server.py  # offline: a climb set in a fixture gym by the server, asked for and read as its page does; holds described by hand; some holds; sharing
+    python3 tests/test_tnuts.py       # offline: T-nuts and a hold's bolt hole found in made-up photos of a wall
     python3 tests/test_api.py         # spins up the server on a free port, runs the whole flow incl. a harvest job
     python3 tests/test_public.py      # the editing token and read-only modes, other sites' pages refused, the page's policy and headers, what's served how
     python3 tests/test_links.py       # offline: the names in climbs' and boulders' links, clashes, renames, deleted meshes
