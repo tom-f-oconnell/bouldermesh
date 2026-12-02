@@ -16,9 +16,11 @@ out/ gets the new mesh.glb, the textures packed again and texrepack.json. Or mak
 preview, middle, keep, look, textures}; out/ gets the copies, made.json and smaller/. Or drawing its picture (thumbs.py)
 from the site: task.json {url}; out/ gets large.jpg and small.jpg. Or painting its backdrop (bowl.py): mesh/ (its GLB,
 cameras.json, and its cleanup and size if it has them), photos/ (those it placed) and masks/; out/ gets scene-bowl.webp
-and bowl.json, or bowl.json alone, saying why it has none.
+and bowl.json, or bowl.json alone, saying why it has none. Or texturing it again, keeping its shape (textureagain.py):
+mesh/ (its mesh.glb and its kept reconstruction), photos/ (those it placed) and masks/; out/ gets the new GLB, its
+textures and texture.json, how it was textured.
 
-usage: remote_job.py <job dir> [--task beta|scale|filter|splat|repack|pack|thumb|bowl] [--internet] [--gpu]
+usage: remote_job.py <job dir> [--task beta|scale|filter|splat|repack|pack|thumb|bowl|texture] [--internet] [--gpu]
 
 Prints the pipeline's log, with its progress as "@@progress <step> <fraction> <detail as JSON>" lines
 and the result as "@@result <JSON>", which the server reads back.
@@ -132,6 +134,34 @@ def bowl_task(job: Path, log) -> int:
         return 1
     made = sorted(f.name for f in out.iterdir() if f.is_file() and MADE["bowl"].fullmatch(f.name))
     print("@@result " + json.dumps({"mesh": "", "files": made, "none": record.get("none"), "seen": record.get("seen")}), flush=True)
+    return 0
+
+
+def texture_task(job: Path, log) -> int:
+    """Texture a mesh again, keeping its shape (textureagain.texture_again()), into out/: the new GLB, its textures and
+    how it was textured. On the CPU: the few people masks its photos may lack are made there too, as on the server."""
+    import textureagain
+    tracker = PrintedTracker([("texture", "Texture it again", 1)])
+    tracker.update("texture", 0.0, "starting")
+    if not textureagain.available():
+        print(f"FAILED: {textureagain.LACKED}", flush=True)
+        return 1
+    at = {"step": None, "frac": -1.0}
+
+    def progress(step: str, frac: float) -> None:      # a line for each step, and each hundredth of the whole
+        if step != at["step"] or frac - at["frac"] >= 0.01:
+            at.update(step=step, frac=frac)
+            tracker.update("texture", min(max(frac, 0.0), 1.0), step)
+    try:
+        new = textureagain.texture_again(job / "mesh", job / "photos", job / "masks" if (job / "masks").is_dir() else None,
+                                         job / "work", log, progress=progress)
+        made = textureagain.collect(new, job / "out")
+    except Exception as e:
+        print(f"FAILED: {type(e).__name__}: {e}", flush=True)
+        return 1
+    finally:
+        shutil.rmtree(job / "work", ignore_errors=True)
+    print("@@result " + json.dumps({"mesh": "", "files": made}), flush=True)
     return 0
 
 
@@ -307,7 +337,7 @@ def task(job: Path, kind: str, log) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("job", type=Path)
-    ap.add_argument("--task", choices=("beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl"))
+    ap.add_argument("--task", choices=("beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl", "texture"))
     ap.add_argument("--internet", action="store_true")
     ap.add_argument("--gpu", action="store_true")
     a = ap.parse_args()
@@ -322,6 +352,8 @@ def main() -> int:
         return repack_task(a.job, log)
     if a.task == "bowl":
         return bowl_task(a.job, log)
+    if a.task == "texture":
+        return texture_task(a.job, log)
     if a.task in ("pack", "thumb"):
         return (pack_task if a.task == "pack" else thumb_task)(a.job, log)
     if a.task:

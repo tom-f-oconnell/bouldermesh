@@ -15,10 +15,15 @@ Each step is the pipeline's own (pipeline.py), from the photos' undistortion on:
 The new GLB must have the same faces, in the same order and places, as the old one: the mesh's cleanup (its hidden
 pieces, meshclean.py) and anything else that names faces by their index stays right. Where it doesn't (an atlas split
 into several textures orders faces by texture), nothing is changed and NotSame says so.
+
+It runs where the mesh is (texture_again(), then install()), or on a machine that's sent the mesh's GLB, its kept
+reconstruction and its placed photos (remote_job.py --task texture): there collect() gathers what goes back, and
+the server checks that (checked()) before install().
 """
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from pathlib import Path
 from typing import Callable
@@ -33,6 +38,14 @@ import textmask
 Log = Callable[[str], None]
 GLB = "scene_dense_mesh_texture.glb"
 TEXTURE_FILE = "texture.json"   # in work/: how it was textured again (pipeline.texture_record()), for the mesh's record
+TEXTURES = re.compile(r"scene_dense_mesh_texture_\w+\.(?:png|jpe?g)")     # a textured mesh's images, beside its GLB
+LACKED = "COLMAP and OpenMVS aren't here"   # why a machine can't texture (available()): not the mesh's failure
+MAX_SIDE = 2 * pipeline.MAX_TEXTURE     # the largest texture taken from elsewhere: none is made over pipeline.MAX_TEXTURE
+
+
+def available() -> bool:
+    """Whether the tools texturing needs are here: the slim image machines without a GPU run has neither."""
+    return bool(pipeline.COLMAP and pipeline._mvs("InterfaceCOLMAP") and pipeline._mvs("TextureMesh"))
 
 
 class NotSame(RuntimeError):
@@ -193,15 +206,22 @@ def write_ply(path: Path, verts, faces) -> None:
         f.write(rec.tobytes())
 
 
+def _corners(glb: Path):
+    """Where each face's three corners are, as the file has them: faces in its order, nothing welded or stitched."""
+    import numpy as np
+    j, bufs = meshclean._read_glb(glb)
+    P, I, _ = meshclean._geometry(j, bufs)
+    return np.asarray(P, dtype=np.float32)[I]
+
+
 def same_faces(old: Path, new: Path, tol: float = 1e-4) -> str | None:
     """Why new's faces aren't old's, in the same order and places; None if they are."""
     import numpy as np
-    Po, Fo = faces_of(old, mend=False)       # where they are in the files, not stitched
-    Pn, Fn = faces_of(new, mend=False)
-    if len(Fo) != len(Fn):
-        return f"{len(Fn)} faces, where the mesh had {len(Fo)}"
-    off = np.abs(Po[Fo] - Pn[Fn]).max() if len(Fo) else 0.0
-    scale = float(np.abs(Po).max()) or 1.0
+    Co, Cn = _corners(old), _corners(new)
+    if len(Co) != len(Cn):
+        return f"{len(Cn)} faces, where the mesh had {len(Co)}"
+    off = np.abs(Co - Cn).max() if len(Co) else 0.0
+    scale = float(np.abs(Co).max()) or 1.0
     return None if off <= tol * scale else f"its faces aren't in the same order or places (up to {off:.3g} apart)"
 
 
@@ -291,6 +311,53 @@ def texture_again(mesh_dir: Path, photos: Path, masks: Path | None, work: Path, 
     (work / TEXTURE_FILE).write_text(json.dumps(pipeline.texture_record(dense / "images", mask_args)))
     say("check", 0.98)
     why = same_faces(old, new)
+    if why:
+        raise NotSame(f"not used: textured again, {why}")
+    return new
+
+
+def collect(new: Path, out: Path) -> list[str]:
+    """Copy a mesh textured again (texture_again()'s GLB), its textures and how it was textured (TEXTURE_FILE) into
+    out/, for a machine to send back; their names."""
+    out.mkdir(parents=True, exist_ok=True)
+    made = [new, *(f for f in sorted(new.parent.iterdir()) if f.is_file() and (TEXTURES.fullmatch(f.name) or f.name == TEXTURE_FILE))]
+    for f in made:
+        shutil.copyfile(f, out / f.name)
+    return [f.name for f in made]
+
+
+def checked(mesh_dir: Path, out: Path) -> Path:
+    """What a machine sent back of a mesh textured again there (collect()'s out/), looked at before it's put in place
+    (install()); the new GLB.
+
+    Raises:
+        RuntimeError: its GLB or record isn't there, the GLB's images aren't the textures beside it, or one isn't a
+            picture a texture could be.
+        NotSame: its faces aren't the mesh's own, in the same order and places.
+    """
+    from PIL import Image
+    new = out / GLB
+    if not new.is_file():
+        raise RuntimeError("what came back has no mesh")
+    try:
+        record = json.loads((out / TEXTURE_FILE).read_text())
+        uris = [i.get("uri") for i in meshclean._read_glb(new)[0].get("images", [])]
+    except (OSError, ValueError, AttributeError, TypeError) as e:
+        raise RuntimeError(f"what came back can't be read ({type(e).__name__}: {e})") from e
+    if not isinstance(record, dict) or not isinstance(record.get("version"), int) or len(json.dumps(record)) > 4096:
+        raise RuntimeError("what came back doesn't say how it was textured")
+    there = sorted(f.name for f in out.iterdir() if f.is_file() and TEXTURES.fullmatch(f.name))
+    if not uris or sorted(str(u) for u in uris) != there:
+        raise RuntimeError(f"what came back isn't a mesh and its textures (its images: {uris}; beside it: {there})")
+    for name in there:
+        try:
+            with Image.open(out / name) as im:
+                if im.format not in ("PNG", "JPEG") or not 1 <= im.width <= MAX_SIDE or not 1 <= im.height <= MAX_SIDE:
+                    raise ValueError(f"a {im.format} of {im.width} by {im.height}")
+                im.verify()
+        except Exception as e:  # noqa: BLE001 - whatever Pillow makes of it
+            raise RuntimeError(f"a texture that came back isn't a picture a texture could be ({name}: {e})") from e
+    why = same_faces(mesh_dir / "mesh.glb", new)
     if why:
         raise NotSame(f"not used: textured again, {why}")
     return new

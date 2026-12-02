@@ -211,7 +211,7 @@
       <button class="sec" id="ab-queue" title="Mesh each project's photos with COLMAP 3.9.1 and 4.2.1, one after the other on one machine, after everyone's own work and before meshes made again as theirs are old. Nothing is meshed for the site">Queue A/B tests of COLMAP</button></div>
     <div id="abtests" class="note"></div>
     <div class="row">
-      <button class="sec" id="tier-texture" title="Colour them again from their photos as meshes are textured now, keeping their shape and cleanup: a minute or two each">Texture again</button>
+      <button class="sec" id="tier-texture" title="Colour them again from their photos as meshes are textured now, keeping their shape and cleanup: a minute or two each, on the machines that connect here, after meshing (on this server, where it meshes too)">Texture again</button>
       <button class="sec" id="tier-pipeline" title="Make them again from the photos they have, as meshes are made now, at low priority: only when no area has anything else, after old meshes">Remake, low priority</button>
       <button class="sec" id="tier-fallback" title="Make them again, at the lowest priority: meshes made from the CPU's SIFT without GPU SIFT's being tried, or after it failed (not those where the CPU's was judged better)">Remake, lowest priority</button>
       <button class="sec" id="tier-add" title="Add the photos they weren't made from to their models, at low priority, rather than place every photo again: for meshes that kept their features (made since pipeline version 2); the others are remade with them. A gate may still call for a full solve (counted below)">Add new photos</button>
@@ -424,9 +424,10 @@
     <label class="choice"><input type="radio" name="tex" value="none"> None <small>(every mesh plain grey)</small></label>
     <div class="row"><button class="sec" id="retex">Make textures from only the photos free to copy</button><span class="note" id="retex-note"></span></div>
     <div class="row"><input type="text" id="texagain-ids" placeholder="mesh ids, e.g. c2a6a38ed672 ebdeeb2837f9" style="flex:1;min-width:200px">
-      <button class="sec" id="texagain" title="Colour these meshes again from their photos, keeping their shape and cleanup: a minute or two each, where meshing again takes ten or more. Each one's old texture is kept beside it, in texture-before/">Texture again</button>
+      <button class="sec" id="texagain" title="Colour these meshes again from their photos, keeping their shape and cleanup: a minute or two each, where meshing again takes ten or more. On the machines that connect here, ahead of any queued by the buttons for many (on this server, where it meshes too). Each one's old texture is kept beside it, in texture-before/">Texture again</button>
       <button class="sec" id="texblack" disabled title="Texture again every current mesh whose texture came out patched with black (OpenMVS 2.4.0's unpatched TextureMesh): found by looking at each one's texture, on a thread of the server's own at low priority">Texture again the black-patched</button></div>
     <div id="texblack-note" class="note"></div>
+    <div id="texagain-counts" class="note"></div>
     <div id="texagain-list" class="note"></div>
     <div class="row"><input type="text" id="repack-ids" placeholder="mesh ids, e.g. c2a6a38ed672 ebdeeb2837f9" style="flex:1;min-width:200px">
       <button class="sec" id="repack" title="Pack these meshes' textures tighter, whatever their size: the same pixels on every face, in about a quarter less of a phone's graphics memory on the biggest meshes. On machines that connect here, one core for 5-30 minutes a mesh. Each one's old textures are kept beside it, in texture-before/">Pack textures tighter</button></div>
@@ -724,13 +725,22 @@ function render(s){
   renderBackup(s.backup || {});
   renderManifest(s.manifest || {}, s.offload || {}, s.lost_blocks || []);
   timings = s.timings || null;
-  // meshes being textured again: on this server, one at a time per worker, at low priority, after the jobs queued before
-  const ta = s.texture_again || [], mins = t => t < 90 ? `${Math.round(t)} s` : `${Math.round(t / 60)} min`;
+  // meshes being textured again: on the machines that connect here, a few at a time, after meshing; or on this server
+  // where it meshes too, one at a time per worker, at low priority, after the jobs queued before
+  const ta = s.texture_again || [], tc = s.texture_again_counts || {}, mins = t => t < 90 ? `${Math.round(t)} s` : `${Math.round(t / 60)} min`;
+  const taN = (tc.queued || 0) + (tc.waiting || 0) + (tc.running || 0) + (tc.done || 0) + (tc.failed || 0);
+  $('#texagain-counts').innerHTML = !taN ? '' : `Textured again since the server started: ${tc.done || 0} of ${taN} done`
+    + (tc.running ? `, ${tc.running} ${tc.machines ? 'on machines' : 'here'} now` : '') + (tc.waiting ? `, ${tc.waiting} waiting for a machine to take ${tc.waiting === 1 ? 'it' : 'them'}` : '')
+    + (tc.queued ? `, ${tc.queued} queued` : '') + (tc.failed ? `, <span class="bad">${tc.failed} failed</span> (each one's texture-again.log says why)` : '')
+    + (tc.machines && tc.connected === false && (tc.queued || tc.waiting) ? '. <span class="warn">No machine is connected to do them.</span>' : '.')
+    + (taN > ta.length ? ` Below, ${ta.length} of them: those on now, the latest to end, and the next.` : '');
   $('#texagain-list').innerHTML = ta.length ? `<table style="margin-top:6px"><tr><th>Mesh</th><th>Status</th><th style="width:40%">Progress</th></tr>${ta.map(x => {
     const now = Date.now() / 1000, took = x.finished && x.started ? x.finished - x.started : x.started ? now - x.started : null;
-    const said = x.status === 'queued' ? `queued, low priority${x.ahead ? `: ${x.ahead} job${x.ahead === 1 ? '' : 's'} ahead of it` : ''}`
-      : x.status === 'running' ? `${esc(x.step || 'starting')}${took != null ? `, ${mins(took)}` : ''}`
-      : x.status === 'done' ? `done${took != null ? ` in ${mins(took)}` : ''}` : `failed: ${esc(x.error || '')}`;
+    const said = x.status === 'queued' ? (x.where === 'machine' ? `queued for a machine${x.low ? ', after meshing' : ''}${x.error ? ` <small>(${esc(x.error)})</small>` : ''}`
+                                          : `queued, low priority${x.ahead ? `: ${x.ahead} job${x.ahead === 1 ? '' : 's'} ahead of it` : ''}`)
+      : x.status === 'waiting for a machine' ? 'waiting for a machine to take it'
+      : x.status === 'running' ? `${x.where === 'machine' ? `on ${esc(x.machine || 'a machine')}: ` : ''}${esc(x.step || 'starting')}${took != null ? `, ${mins(took)}` : ''}`
+      : x.status === 'done' ? (x.note ? `not needed: ${esc(x.note)}` : `done${took != null ? ` in ${mins(took)}` : ''}${x.where === 'machine' && x.machine ? ` on ${esc(x.machine)}` : ''}`) : `failed: ${esc(x.error || '')}`;
     return `<tr><td>${esc(x.name || x.mid)} <small>${esc(x.mid)}</small></td><td style="color:${x.status === 'failed' ? 'var(--bad)' : x.status === 'done' ? 'var(--ok)' : 'inherit'}">${said}</td>
       <td><progress max="1" value="${x.status === 'done' ? 1 : x.frac || 0}" style="width:100%"></progress></td></tr>`; }).join('')}</table>` : '';
   renderRepack(s.repack);
@@ -1390,14 +1400,14 @@ $('#room-rejected').onclick = async () => {
 $('#backupnow').onclick = async () => { try { msg((await call('/api/admin/actions/backup-now', {})).result, 10000); refresh(); } catch (e) { msg(e.message, 8000); } };
 $('#texblack').onclick = async () => {
   const ids = state?.black_textures?.ids || [];
-  if (!ids.length || !confirm(`Texture again the ${ids.length} mesh(es) whose textures are black-patched? A minute or two each, at low priority.`)) return;
-  try { msg((await call('/api/admin/actions/texture-again', { ids: ids.join(' ') })).result, 8000); refresh(); } catch (e) { msg(e.message, 8000); }
+  if (!ids.length || !confirm(`Texture again the ${ids.length} mesh(es) whose textures are black-patched? A minute or two each, on the machines that connect here, after meshing (on this server, where it meshes too).`)) return;
+  try { msg((await call('/api/admin/actions/texture-again', { ids: ids.join(' '), low: true })).result, 8000); refresh(); } catch (e) { msg(e.message, 8000); }
 };
 $('#ab-queue').onclick = async () => { try { msg((await call('/api/admin/actions/abtest', { projects: $('#ab-ids').value })).result, 8000); refresh(); } catch (e) { msg(e.message, 8000); } };
 $('#tier-texture').onclick = async () => {
   const ids = state?.tiers?.texture_ids || [];
-  if (!ids.length || !confirm(`Texture again the ${ids.length} mesh(es) textured by older texturing? Here, one at a time at low priority: a minute or two each, ten or more for the biggest.`)) return;
-  try { msg((await call('/api/admin/actions/texture-again', { ids: ids.join(' ') })).result, 8000); refresh(); } catch (e) { msg(e.message, 8000); }
+  if (!ids.length || !confirm(`Texture again the ${ids.length} mesh(es) textured by older texturing? On the machines that connect here, two at a time, after meshing: a minute or two each (on this server, where it meshes too, one at a time). Those still waiting at a restart carry on after it.`)) return;
+  try { msg((await call('/api/admin/actions/texture-again', { ids: ids.join(' '), low: true })).result, 8000); refresh(); } catch (e) { msg(e.message, 8000); }
 };
 for (const [id, tier, n, what, add] of [['#tier-pipeline', 'pipeline', t => t.pipeline, 'made by an older pipeline, at low priority'],
                                    ['#tier-fallback', 'fallback', t => t.fallback.n, 'made from the CPU\'s SIFT without GPU SIFT\'s being tried or judged, at the lowest priority'],

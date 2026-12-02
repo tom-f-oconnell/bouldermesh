@@ -73,7 +73,7 @@ CONNECTED = 120             # seconds since a machine last asked or reported for
 APPROVAL_WAIT = 90          # seconds a machine awaiting approval waits between asks: under CONNECTED, not to count as gone
 QUIET = 15 * 60             # a job whose machine hasn't been heard from for this long is lost
 POLL = 15                   # seconds a machine with nothing to do waits before asking again
-LASTING = ("reconstruct", "abtest", "filter", "beta", "scale", "repack")    # the kinds of job kept over a restart, for what asked
+LASTING = ("reconstruct", "abtest", "filter", "beta", "scale", "repack", "texture")    # the kinds of job kept over a restart, for what asked
                                                                 # for them to take up again
 ORPHAN_AFTER = 24 * 3600   # a meshing job kept over a restart that no climb takes up again in this long goes
 AGE_FIRST = 1800            # a beta or size job queued this long goes ahead of meshing (not of filtering), so it isn't starved
@@ -116,7 +116,8 @@ RULES = {"provisional_work": False, "registrations_per_address": 5, "max_waiting
 
 TASK_NAMES = {"reconstruct": "meshing", "abtest": "meshing tests", "filter": "filtering", "beta": "beta",
               "scale": "sizes", "splat": "scenery", "repack": "packing textures",
-              "pack": "copies for viewing", "thumb": "pictures", "bowl": "backdrops"}     # each kind of job, as said to whoever reads why a machine waits
+              "pack": "copies for viewing", "thumb": "pictures", "bowl": "backdrops",
+              "texture": "texturing again"}     # each kind of job, as said to whoever reads why a machine waits
 DRAIN_TASKS = ("filter",)    # what machines still take while paused: short, and a running harvest waits on it, here otherwise
 
 
@@ -937,8 +938,8 @@ class Board:
 
     def task(self, kind: str, files: dict[str, Path], args: dict, label: str, log, tracker=None,
              version: int | None = None, take_within: float | None = None, same: dict | None = None) -> tuple[dict, Path]:
-        """Run another kind of job (remote_job.py's --task: "beta", "scale", "filter", "splat" or "repack") on a machine
-        that connects here.
+        """Run another kind of job (remote_job.py's --task: "beta", "scale", "filter", "splat", "repack" or "texture") on
+        a machine that connects here.
 
         Args:
             files: what to send, by the name it has in the job's folder there (a file, or a folder and all in it).
@@ -1111,7 +1112,7 @@ def gpu_need_mb(kind: str, photos: int) -> int:
     COLMAP not place the photos; for the others, OTHER_GPU_MB."""
     if kind == "splat":
         return SPLAT_GPU_MB
-    if kind in ("repack", "pack", "thumb", "bowl"):        # the CPU's alone
+    if kind in ("repack", "pack", "thumb", "bowl", "texture"):        # the CPU's alone
         return 0
     if kind not in ("reconstruct", "abtest"):
         return OTHER_GPU_MB

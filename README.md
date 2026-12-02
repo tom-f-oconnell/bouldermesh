@@ -347,10 +347,11 @@ features its placing kept and why. Meshes from before that are counted as versio
 beside the old meshes, those made by an older pipeline, those made from the CPU's SIFT without GPU SIFT's being tried or
 after it failed (not where the CPU's was judged better), those textured by older texturing whose reconstruction was
 kept and whose texture is one image (with several, a mesh's faces come back in another order, so it has to be made
-again), and those with photos they weren't made from. *Texture again* colours the third kind again, keeping their shape;
-the others' buttons queue them to be made again from the photos they have, at low priority (after old meshes, and the
-CPU-SIFT ones last), on an area's climb of each: a climb's mesh by rebuilding it, a boulder's by meshing its boulder
-again, a pool's by meshing its climbs together again. Where a check quicker than remaking can tell which meshes a
+again), and those with photos they weren't made from. *Texture again* colours the third kind again, keeping their shape:
+on the machines that connect here, two at a time, after meshing (on this server, one at a time, where it meshes too),
+and those still waiting at a restart carry on after it. The others' buttons queue them to be made again from the
+photos they have, at low priority (after old meshes, and the CPU-SIFT ones last), on an area's climb of each: a
+climb's mesh by rebuilding it, a boulder's by meshing its boulder again, a pool's by meshing its climbs together again. Where a check quicker than remaking can tell which meshes a
 change touches, those get a tier of their own; only where none can is `PIPELINE_VERSION` raised (a change to how
 photos are placed or meshed) or `TEXTURE_VERSION` (to texturing alone).
 
@@ -1477,7 +1478,8 @@ machine. *Run more on* adds up to that many machines (2 by default):
   machine, which needs Python 3.9, Docker you may use, and NVIDIA's container toolkit for the GPU, run the commands
   below. One without an NVIDIA GPU only filters harvests' photos and finds beta (`--tasks`, which also picks what one
   with a GPU takes), makes meshes' copies for viewing and their pictures, and on x86-64 packs big meshes' textures tighter, in a CPU image (2.9 GB, for x86-64 and
-  ARM64), needing about 4 GB of memory free; meshing on a CPU alone would take hours a climb. Filtering and beta go only to approved machines, as what filtering keeps is what's meshed, and beta is shown to all.
+  ARM64), needing about 4 GB of memory free; meshing on a CPU alone would take hours a climb, and that image has no
+  COLMAP or OpenMVS, so texturing meshes again is for machines with a GPU too (on their CPUs). Filtering and beta go only to approved machines, as what filtering keeps is what's meshed, and beta is shown to all.
 
       curl -O https://<site>/worker/bouldermesh_worker.py      # or worker/bouldermesh_worker.py in this repository
       python3 bouldermesh_worker.py --setup                    # Debian or Ubuntu: Docker and NVIDIA's toolkit, if missing
@@ -1991,6 +1993,7 @@ gets every optional check; the tests also pass without them.
     python3 tests/test_glbpack.py     # offline: packed and simplified copies for the viewer, and their cleanups (needs node or deno)
     ./venv/bin/python tests/test_texrepack.py   # offline: textures packed tighter with their pixels unchanged (needs xatlas)
     ./venv/bin/python tests/test_repack_jobs.py  # offline: which meshes are packed, on a stub machine, and put in place
+    ./venv/bin/python tests/test_texture_jobs.py # offline: meshes textured again on a stub machine: what's sent, what's back checked and put in place, waiting, restarts
     python3 tests/test_texture_sizes.py          # offline: the list's texture pixels, square or packed tighter
     python3 tests/test_kept_beta.py              # offline: a beta job kept over a restart, its videos coming at different times
     ./venv/bin/python tests/test_copies_jobs.py  # offline: copies and pictures made on machines, and here where they can't be (needs node)

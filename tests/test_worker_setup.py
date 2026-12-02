@@ -343,6 +343,11 @@ images = [(ROOT / f).read_text() for f in ("Dockerfile", "deploy/worker-cpu.Dock
 assert "repack" in worker.TASKS and all('"$(uname -m)" = x86_64' in t and "import" in t and "xatlas" in t for t in images)
 assert len({re.search(r"xatlas==([0-9.]+)", t)[1] for t in images}) == 1, "the same version in each"
 assert "this machine's image hasn't xatlas" in (ROOT / "backend" / "texrepack.py").read_text() and "texrepack.LACKED" in (ROOT / "backend" / "remote_job.py").read_text()
+# texturing a mesh again needs COLMAP and OpenMVS, which the slim image hasn't: taken with a GPU only (the full image),
+# not while memory is short for a climb, and a machine told to take it anyway says what it lacks
+assert "texture" in worker.TASKS and "texture" not in worker.CPU_TASKS and "texture" not in worker.LIGHT_TASKS
+assert worker.GPU_LEAST_MB["texture"] == 0 and "textureagain.LACKED" in (ROOT / "backend" / "remote_job.py").read_text()
+assert not re.search(r"^(COPY|RUN)\b.*(colmap|OpenMVS)", images[1], re.M | re.I), "the slim image has neither: or CPU_TASKS could take it"
 
 # --- what it takes, by its GPU's memory in all: the CPU below any job's least, and no job its GPU could never hold
 GPU = ["--gpus", "all"]
@@ -350,7 +355,7 @@ fit = worker.Worker.fit_gpu
 gpu, tasks, small, said = fit(GPU, "auto", "NVIDIA GeForce GTX 1060 3GB", 3072, ())
 assert gpu == [] and tasks == worker.CPU_TASKS and small == "NVIDIA GeForce GTX 1060 3GB (3.0 GB)" and "on the CPU" in said[0], "Gerty"
 gpu, tasks, small, said = fit(GPU, "auto", "NVIDIA GeForce RTX 2060", 6144, ())
-assert gpu == GPU and tasks == ("beta", "scale", "filter", "repack", "pack", "thumb", "bowl") and small is None, tasks
+assert gpu == GPU and tasks == ("beta", "scale", "filter", "repack", "pack", "thumb", "bowl", "texture") and small is None, tasks
 assert said == ["NVIDIA GeForce RTX 2060 (6.0 GB in all) can't hold reconstruct (7.4 GB), splat (7.8 GB), abtest (7.4 GB): not taking those"], said
 gpu, tasks, _, said = fit(GPU, "auto", "NVIDIA GeForce RTX 2070", 8192, ())
 assert gpu == GPU and tasks == worker.TASKS and said == [], "blackbox: the server fits each job to what's free"

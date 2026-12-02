@@ -118,23 +118,26 @@ from pathlib import Path
 # 34: packs a mesh's textures tighter (remote_job.py --task repack), on the CPU, with a GPU or (on x86-64) without
 # 35: makes meshes' copies for viewing and draws their pictures (--task pack, thumb), on the CPU, with a GPU or without
 # 36: paints a mesh's backdrop from its placed photos (--task bowl), on the CPU, with a GPU or without
-VERSION = 36
+# 37: textures a mesh again from its kept cameras and placed photos, keeping its shape (--task texture): on the CPU, but
+#     only on machines with a GPU, as the slim image the others run has no COLMAP or OpenMVS
+VERSION = 37
 SCRIPT_PATH = "/worker/bouldermesh_worker.py"     # where the server serves it
 AGENT = "bouldermesh-worker"
-TASKS = ("reconstruct", "beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl")    # remote_job.py's: meshing a climb, finding
+TASKS = ("reconstruct", "beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl", "texture")    # remote_job.py's: meshing a climb, finding
                                                     # its beta, finding its size, filtering a harvest's photos, fitting a
                                                     # capture's scenery, meshing photos with two COLMAPs to compare them,
                                                     # packing a mesh's textures tighter, making its copies for viewing,
-                                                    # drawing its picture, painting its backdrop
+                                                    # drawing its picture, painting its backdrop, texturing it again
 # the least GPU memory the server reckons each kind of job may need (pullwork.gpu_need_mb(task, 0)), in MB: a GPU with
 # less than that in all is never given one, so it doesn't take it; with less than any, it works on the CPU instead
-GPU_LEAST_MB = {"reconstruct": 7600, "beta": 4000, "scale": 4000, "filter": 4000, "splat": 8000, "abtest": 7600, "repack": 0, "pack": 0, "thumb": 0, "bowl": 0}
+GPU_LEAST_MB = {"reconstruct": 7600, "beta": 4000, "scale": 4000, "filter": 4000, "splat": 8000, "abtest": 7600, "repack": 0, "pack": 0, "thumb": 0, "bowl": 0,
+                "texture": 0}
 SMALL_GPU_MB = min(v for v in GPU_LEAST_MB.values() if v)
 GPU_LEAST_CAP = {"splat": 7.5}     # the oldest GPUs each kind of job runs on (CUDA compute capability): gsplat is built
                                     # for 7.5 on (the Dockerfile's TORCH_CUDA_ARCH_LIST), so not a GTX 1080's 6.1
 BOOT_GRACE = 300            # seconds after the computer starts in which a GPU's driver that doesn't answer yet is waited for
 # what a machine without a GPU takes, unless --tasks says otherwise: packing textures needs xatlas, which the ARM64 image
-# hasn't (no wheel of it for ARM64)
+# hasn't (no wheel of it for ARM64); texturing a mesh again needs COLMAP and OpenMVS, which the slim image hasn't
 CPU_TASKS = ("filter", "beta", "pack", "thumb", "bowl") + (("repack",) if platform.machine().lower() in ("x86_64", "amd64") else ())
 INPUTS = ("photos", "masks", "mesh", "videos", "more", "scenery", "cache.sqlite", "task.json", "kept")   # what a job's folder may hold
 SEND_EVERY = 5              # seconds between reports of a job's log, which also tell the server it's alive

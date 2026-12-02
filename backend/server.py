@@ -12411,7 +12411,7 @@ def mesh_inputs(mid: str, pid: str, photos: list[str]) -> dict[str, Path]:
 STABLE_INPUTS = ("photos/", "masks/", "more/")     # a job's files whose sizes say what they are (machine_identity())
 # those that come and go without its work being any different: what else is kept beside its mesh, such as what a restart
 # works out of it as the server starts (shape.json); and a beta job's videos, as one that came since is done after it
-PASSING_INPUTS = {"beta": ("mesh/", "videos/"), "scale": ("mesh/",), "repack": ("mesh/",), "filter": ()}
+PASSING_INPUTS = {"beta": ("mesh/", "videos/"), "scale": ("mesh/",), "repack": ("mesh/",), "filter": (), "texture": ()}
 
 
 def machine_identity(kind: str, files: dict[str, Path], args: dict, rules) -> dict:
@@ -12794,11 +12794,46 @@ def run_retexture(mid: str) -> None:
 _retexturing: set[str] = set()
 
 
-def run_texture_again(mid: str) -> None:
-    """Texture a mesh again keeping its shape (textureagain.py), from its kept cameras and its project's photos, and put
-    it in place of its texture; its packed copies, shrunk textures and picture follow, as its file changed. Said in
-    texture-again.log beside it."""
+def texture_again_project(mid: str) -> str:
+    """The project whose photos a mesh is textured again from.
+
+    Raises:
+        RuntimeError: it wasn't made here from a project's photos, or its texture is in several images.
+    """
     m = q("SELECT source FROM meshes WHERE id=?", mid, one=True)
+    if not m or not m["source"].startswith("project:"):
+        raise RuntimeError("only a mesh made here from a project's photos can be textured again")
+    if texture_split(mid):      # said at once, not after the hour TextureMesh can take on a mesh that size
+        raise RuntimeError("its texture is in several images, and such a mesh can't be textured again in place "
+                           "(its faces would come back in another order): it has to be made again")
+    return m["source"].split(":", 1)[1]
+
+
+def textured_again(mid: str, new: Path, record: Path, log) -> None:
+    """Put a mesh textured again (its new GLB, its textures beside it, and record: how it was textured,
+    textureagain.TEXTURE_FILE) in place of its texture; its packed copies, shrunk textures and picture follow, as its
+    file changed."""
+    mesh_dir = MESHES / mid
+    textureagain.install(mesh_dir, new, log)
+    rec = inputs_of(mid)
+    if rec is not None and record.exists():     # textured as this code textures now
+        meshinputs.save(mesh_dir, {**rec, "texture": json.loads(record.read_text())})
+        tiers_changed()
+    queue_pack(mid)
+    maybe_repack(mid)
+    try:        # checked again at once, so that it leaves the admin page's list of black-patched ones
+        got = texturecheck.check(mesh_dir)
+        if got:
+            _tex_checks[mid] = got
+            log(f"its texture's charts are {got['share']:.0%} black now")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def run_texture_again(mid: str) -> None:
+    """Texture a mesh again keeping its shape (textureagain.py), here, from its kept cameras and its project's photos,
+    and put it in place of its texture (textured_again()). Said in texture-again.log beside it. When this server meshes
+    nothing itself, machines do it instead (run_texture_remote())."""
     mesh_dir = MESHES / mid
 
     def log(line: str) -> None:
@@ -12806,34 +12841,16 @@ def run_texture_again(mid: str) -> None:
             f.write(line.rstrip() + "\n")
     work = DATA / "work" / f"texture-{mid}"
     st = _texture_again_state.setdefault(mid, {"mid": mid})
-    st.update(status="running", step="starting", frac=0.0, started=time.time(), error=None)
+    st.update(status="running", where="here", step="starting", frac=0.0, started=time.time(), error=None)
 
     def progress(step: str, frac: float) -> None:
         st.update(step=step, frac=round(min(max(frac, 0.0), 1.0), 3))
     try:
-        if not m or not m["source"].startswith("project:"):
-            raise RuntimeError("only a mesh made here from a project's photos can be textured again")
-        if texture_split(mid):      # said at once, not after the hour TextureMesh can take on a mesh that size
-            raise RuntimeError("its texture is in several images, and such a mesh can't be textured again in place "
-                               "(its faces would come back in another order): it has to be made again")
-        pid = m["source"].split(":", 1)[1]
+        pid = texture_again_project(mid)
         need_back([pid], "texturing again")
         log(f"-- {time.strftime('%Y-%m-%d %H:%M')}: texturing again")
         new = textureagain.texture_again(mesh_dir, PROJECTS / pid / "photos", PROJECTS / pid / "masks", work, log, progress=progress)
-        textureagain.install(mesh_dir, new, log)
-        rec = inputs_of(mid)
-        if rec is not None and (work / textureagain.TEXTURE_FILE).exists():     # textured as this code textures now
-            meshinputs.save(mesh_dir, {**rec, "texture": json.loads((work / textureagain.TEXTURE_FILE).read_text())})
-            tiers_changed()
-        queue_pack(mid)
-        maybe_repack(mid)
-        try:        # checked again at once, so that it leaves the admin page's list of black-patched ones
-            got = texturecheck.check(mesh_dir)
-            if got:
-                _tex_checks[mid] = got
-                log(f"its texture's charts are {got['share']:.0%} black now")
-        except Exception:  # noqa: BLE001
-            pass
+        textured_again(mid, new, work / textureagain.TEXTURE_FILE, log)
         st.update(status="done", step=None, frac=1.0)
     except PhotosAway:
         log("its photos are in the backup: asked for back; texture it again once they're here")
@@ -12844,7 +12861,194 @@ def run_texture_again(mid: str) -> None:
     finally:
         st["finished"] = time.time()
         shutil.rmtree(work, ignore_errors=True)
+        texture_asked_drop(mid)
+
+
+# ---- meshes textured again on machines that connect here (remote_job.py --task texture), when this server meshes nothing
+# itself: its own TextureMesh takes about 5 times a machine's (2 cores, 3.8 GB of memory: design.md, "How sharp a texture is")
+TEXTURE_SCRIPT = 37     # the oldest machines' script that textures a mesh again
+TEXTURE_WAIT = 1800     # seconds before trying again, when no machine could take it, or its photos are on their way back
+TEXTURE_AT_ONCE = 2     # meshes handed to machines at a time
+TEXTURE_ASKED = "texture-again.json"    # in DATA: the meshes asked for and not done yet, queued again after a restart
+_textures: "queue.PriorityQueue[tuple[int, float, str]]" = queue.PriorityQueue()   # (those asked for by name first, when, mesh)
+_texture_lock = threading.Lock()
+
+
+def texture_asked_save() -> None:
+    """Keep which meshes wait to be textured again, or are being (TEXTURE_ASKED), under _texture_lock."""
+    asked = [{"mid": mid, "low": bool(st.get("low")), "queued": st.get("queued")}
+             for mid in sorted(_texturing_again) for st in [_texture_again_state.get(mid) or {}]]
+    try:
+        tmp = DATA / (TEXTURE_ASKED + ".new")
+        tmp.write_text(json.dumps(asked))
+        tmp.replace(DATA / TEXTURE_ASKED)
+    except OSError as e:    # only a restart's memory of them is lost
+        print(f"keeping which meshes wait to be textured again: {e}", flush=True)
+
+
+def texture_asked_drop(mid: str) -> None:
+    """A mesh asked to be textured again is done with, textured or not: it may be asked for again."""
+    with _texture_lock:
         _texturing_again.discard(mid)
+        texture_asked_save()
+
+
+def queue_texture_again(mid: str, low: bool = False, queued: float | None = None, save: bool = True) -> bool:
+    """Queue a mesh to be textured again, unless it is already; whether it was. On machines that connect here when this
+    server meshes nothing itself (texture_again_worker()), else as a job of this server's own (run_texture_again()).
+
+    Args:
+        low: one of many (a tier's): after those asked for by name, and on machines after meshing.
+        queued: when it was first asked for, for one queued again after a restart.
+        save: False where the caller keeps the list of them itself, after queueing many (texture_asked_save()).
+    """
+    with _texture_lock:
+        if mid in _texturing_again:
+            return False
+        _texturing_again.add(mid)
+        name = (q("SELECT name FROM meshes WHERE id=?", mid, one=True) or {}).get("name")
+        where = "machine" if offloading() else "here"
+        _texture_again_state[mid] = {"mid": mid, "name": name, "status": "queued", "where": where, "low": low, "step": None, "frac": 0.0,
+                                     "queued": queued or time.time(), "started": None, "finished": None, "error": None}
+        if save:
+            texture_asked_save()
+    if where == "machine":
+        _textures.put((int(low), time.time(), mid))
+    else:
+        queue_job({"type": "texture-again", "mid": mid})
+    return True
+
+
+def texture_again_existing() -> int:
+    """As the server starts, before anything else is asked for (which would write over the list): queue again the meshes
+    that waited to be textured again, or were being, when it stopped, in the order they were in. One a machine was on
+    is taken up from it (pullwork.LASTING). Returns how many."""
+    try:
+        asked = json.loads((DATA / TEXTURE_ASKED).read_text())
+    except (OSError, ValueError):
+        return 0
+    n = 0
+    for a in asked if isinstance(asked, list) else []:
+        mid = a.get("mid") if isinstance(a, dict) else None
+        if isinstance(mid, str) and re.fullmatch(r"[0-9a-f]{12}", mid) and q("SELECT 1 FROM meshes WHERE id=?", mid, one=True):
+            n += queue_texture_again(mid, bool(a.get("low")), a.get("queued") if isinstance(a.get("queued"), (int, float)) else None, save=False)
+    with _texture_lock:
+        texture_asked_save()    # without those that are gone
+    return n
+
+
+def texture_again_worker() -> None:
+    """Textures meshes again on machines that connect here, TEXTURE_AT_ONCE threads of it, trying again later when none
+    can take one or its photos are on their way back from the backup. One queued for a machine while this server
+    meshed nothing itself, which it now does, becomes a job of its own."""
+    while True:
+        _, _, mid = _textures.get()
+        st = _texture_again_state.setdefault(mid, {"mid": mid, "queued": time.time()})
+        if not offloading():
+            st.update(where="here", status="queued", error=None)
+            queue_job({"type": "texture-again", "mid": mid})
+            continue
+        try:
+            again = run_texture_remote(mid)
+        except Exception as e:      # never let the thread die
+            print(f"{mid}: texturing it again: {type(e).__name__}: {e}", flush=True)
+            st.update(status="failed", error=f"{type(e).__name__}: {e}", finished=time.time())
+            again = False
+        if again:
+            threading.Timer(TEXTURE_WAIT, lambda mid=mid, low=int(bool(st.get("low"))): _textures.put((low, time.time(), mid))).start()
+        else:
+            texture_asked_drop(mid)
+            TEXTURE_WORK.ended(st.get("status") == "done")
+
+
+class _TextureProgress:
+    """A machine's progress texturing a mesh again (remote_job.py's "texture": its step, and how far of the whole), to
+    its row on the admin page."""
+
+    def __init__(self, st: dict):
+        self.st = st
+
+    def update(self, key: str, frac: float = 0.0, detail=None) -> None:
+        if key == "texture":
+            self.st.update(status="running", frac=round(min(max(frac, 0.0), 1.0), 3), started=self.st.get("started") or time.time(),
+                           step=detail if isinstance(detail, str) else self.st.get("step") or "starting")
+
+
+def texture_again_files(mid: str, pid: str) -> dict[str, Path]:
+    """What a machine needs to texture a mesh again (pullwork.Board.task()'s files): its mesh.glb, its kept
+    reconstruction, and of its project the photos that reconstruction placed, with their people masks.
+
+    Raises:
+        RuntimeError: it has no GLB or kept no reconstruction, or some of its placed photos aren't in its project.
+    """
+    mesh_dir, photos, masks = MESHES / mid, PROJECTS / pid / "photos", PROJECTS / pid / "masks"
+    if not (mesh_dir / "mesh.glb").is_file():
+        raise RuntimeError("only a mesh made as a GLB can be textured again")
+    names = reconstruction.placed(mesh_dir)
+    if names is None:
+        raise RuntimeError("its reconstruction wasn't kept, so its cameras aren't known")
+    missing = sorted(n for n in names if not (photos / n).is_file())
+    if missing or not names:
+        raise RuntimeError(f"{len(missing)} of its {len(names)} placed photos aren't in its project "
+                           f"({', '.join(missing[:3])}{'...' if len(missing) > 3 else ''})")
+    files = {"mesh/mesh.glb": mesh_dir / "mesh.glb", f"mesh/{reconstruction.FILE}": mesh_dir / reconstruction.FILE}
+    for n in names:
+        files[f"photos/{n}"] = photos / n
+        if (masks / f"{n}.png").is_file():
+            files[f"masks/{n}.png"] = masks / f"{n}.png"
+    return files
+
+
+def run_texture_remote(mid: str) -> bool:
+    """Texture a mesh again on a machine that connects here (remote_job.py --task texture), given texture_again_files(),
+    and put what comes back in place of its texture (textured_again()), once checked here: the mesh's own faces, in the
+    same order and places, and its textures real pictures (textureagain.checked()). After meshing, for one of many; as
+    the owner's own work, for one asked for by name. Said in texture-again.log beside it. Returns whether to try again
+    later: no machine could take it, or its photos are on their way back from the backup."""
+    mesh_dir, glb = MESHES / mid, MESHES / mid / "mesh.glb"
+    st = _texture_again_state.setdefault(mid, {"mid": mid, "queued": time.time()})
+
+    def log(line: str) -> None:
+        took = re.match(r"remote: (.+?)(?: \(GPU\))? took it ", line)
+        if took:
+            st.update(machine=took[1])
+        with open(mesh_dir / "texture-again.log", "a") as f:
+            f.write(line.rstrip() + "\n")
+    try:
+        pid = texture_again_project(mid)
+        if st.get("low") and q("SELECT 1 FROM meshes WHERE id=? AND replaced_by IS NOT NULL", mid, one=True):
+            log("not textured again: a newer mesh replaced it after it was queued with the others")    # a tier's are current ones
+            st.update(status="done", step=None, frac=1.0, error=None, note="a newer mesh replaced it meanwhile: left as it was", finished=time.time())
+            return False
+        need_back([pid], "texturing again")
+        files = texture_again_files(mid, pid)
+        stamp = texrepack.stamp(glb)
+        args = {"version": pipeline.TEXTURE_VERSION, "mesh": stamp}
+        st.update(status="waiting for a machine", where="machine", machine=None, step=None, frac=0.0, started=None, error=None)
+        log(f"-- {time.strftime('%Y-%m-%d %H:%M')}: texturing again, on a machine: {sum(k.startswith('photos/') for k in files)} placed photos")
+        with pullwork.priority(pullwork.PRIO_BACKFILL if st.get("low") else pullwork.PRIO_OWNER):
+            _, back = MACHINES.task("texture", files, args, f"texture again: {mid}", log, tracker=_TextureProgress(st), version=TEXTURE_SCRIPT,
+                                    same=machine_identity("texture", files, args, pipeline.TEXTURE_VERSION))
+        try:
+            if texrepack.stamp(glb) != stamp:
+                raise RuntimeError("its mesh changed while it was textured again (its textures packed tighter?), so what came back wasn't used")
+            new = textureagain.checked(mesh_dir, back / "out")
+            textured_again(mid, new, back / "out" / textureagain.TEXTURE_FILE, log)
+        finally:
+            shutil.rmtree(back, ignore_errors=True)
+        st.update(status="done", step=None, frac=1.0, error=None, finished=time.time())
+    except compute.ComputeUnavailable as e:     # no machine, or (PhotosAway) its photos are in the backup, asked for back
+        log(f"waiting: {e}")
+        st.update(status="queued", step=None, error=f"tried again later: {e}"[:300])
+        return True
+    except Exception as e:  # noqa: BLE001 - said in its log, and the mesh left as it was
+        if textureagain.LACKED in str(e):       # nothing wrong with the mesh: for a machine whose image has the tools
+            log(f"waiting for a machine that can: {e}")
+            st.update(status="queued", step=None, error="the machine that took it has no COLMAP or OpenMVS: tried again later")
+            return True
+        log(f"FAILED: {type(e).__name__}: {e}")
+        st.update(status="failed", step=None, error=f"{type(e).__name__}: {e}"[:300], finished=time.time())
+    return False
 
 
 # Which current meshes made here have black-patched textures (texturecheck.py: OpenMVS 2.4.0's unpatched sampler), for the
@@ -12894,18 +13098,28 @@ _texture_again_state: dict[str, dict] = {}
 
 
 def texture_again_state() -> list[dict]:
-    """The meshes textured again lately, newest asked first, each queued one with how many jobs are ahead of it in
-    this server's queue (where they run, one at a time per worker, at low priority)."""
+    """The meshes asked to be textured again since the server started, for the admin page: those being textured or
+    waiting for a machine first, then those that ended (the latest first), then those queued (first asked first; one on
+    this server's own queue, where they run one at a time per worker at low priority, with how many jobs are ahead of
+    it). 30 at most: texture_again_counts() says how many there are in all."""
     with jobs.mutex:
         queue = list(jobs.queue)
-    out = []
-    for st in sorted(_texture_again_state.values(), key=lambda s: -(s.get("queued") or 0)):
-        row = dict(st)
-        if st.get("status") == "queued":
-            at = next((i for i, j in enumerate(queue) if j.get("type") == "texture-again" and j.get("mid") == st["mid"]), None)
-            row["ahead"] = at
-        out.append(row)
-    return out[:30]
+    order = {"running": 0, "waiting for a machine": 1, "done": 2, "failed": 2, "queued": 3}
+    rows = sorted((dict(st) for st in list(_texture_again_state.values())),
+                  key=lambda s: (order.get(s.get("status"), 3), *((-(s.get("finished") or 0), 0) if s.get("status") in ("done", "failed")
+                                                                    else (bool(s.get("low")), s.get("queued") or 0))))
+    for row in rows[:30]:
+        if row.get("status") == "queued":
+            row["ahead"] = next((i for i, j in enumerate(queue) if j.get("type") == "texture-again" and j.get("mid") == row["mid"]), None)
+    return rows[:30]
+
+
+def texture_again_counts() -> dict:
+    """How many of the meshes asked to be textured again since the server started are queued, waiting for a machine,
+    being textured, done and failed, and whether a machine is connected to do them."""
+    n = collections.Counter(st.get("status") for st in list(_texture_again_state.values()))
+    return {"queued": n["queued"], "waiting": n["waiting for a machine"], "running": n["running"], "done": n["done"], "failed": n["failed"],
+            "machines": offloading(), "connected": MACHINES.connected() if offloading() else None}
 
 
 # ------------------------------------------------------------------ what the site shows (policy.py)
@@ -13710,7 +13924,7 @@ _draining: dict | None = None    # deploy.sh about to restart it: {since, now, u
 DRAIN_LEASE = 300   # seconds a drain lasts unless deploy.sh says so again (it does every 30 s as it waits): one it left behind ends
 GOES_ON = "it's queued again by itself, to carry on from the last step it finished"     # init_db()
 AGAIN = {"reconstruct": GOES_ON, "harvest": GOES_ON, "retry": GOES_ON, "boulder": GOES_ON, "retexture": "Make textures... on the admin page runs it",
-         "texture-again": "Texture again on the admin page runs it", "from-cameras": GOES_ON,
+         "texture-again": "it's queued again by itself", "from-cameras": GOES_ON,
          "scale": "it's queued again by itself"}     # what runs a job after a restart interrupted it
 
 
@@ -13826,7 +14040,7 @@ def _left(pid: str, progress: dict | None, keys: set[str] | None = None) -> floa
 
 
 MACHINE_TASKS = {"reconstruct": "meshing", "beta": "finding beta", "scale": "scale",     # as deploy_state() tells them
-                 "filter": "filtering photos"}
+                 "filter": "filtering photos", "texture": "texturing again"}
 KINDS = {"reconstruct": "meshing"}     # deploy_state()'s kinds of work, from task or job types: else as they are
 
 
@@ -16176,14 +16390,15 @@ ANDROID_RELEASE = "https://github.com/tom-f-oconnell/bouldermesh/releases/downlo
 
 JOB_KINDS = {"reconstruct": "meshing", "beta": "finding beta for", "scale": "finding the size of", "filter": "filtering photos of",
              "splat": "fitting the scenery of", "repack": "packing the textures of", "pack": "making the copies of", "thumb": "drawing the picture of",
-             "bowl": "painting the backdrop of"}
+             "bowl": "painting the backdrop of", "texture": "texturing again"}
 
 
 def describe_job(task: str, label: str) -> dict:
     """What a machine's job is, for its log: {what: "meshing Dino's Egg (boulder)", url: the mesh's page, where it has
-    one}, from its label (a project's id; "beta: <mesh>", "size: <mesh>", "scenery: <mesh>", "textures: <mesh>"; "filter: <name>")."""
+    one}, from its label (a project's id; "beta: <mesh>", "size: <mesh>", "scenery: <mesh>", "textures: <mesh>", "texture again: <mesh>";
+    "filter: <name>")."""
     kind, base = JOB_KINDS.get(task, task), SITE_URL.rstrip("/") if SITE_URL else ""
-    m = re.fullmatch(r"(?:beta|size|scenery|textures|copies|picture|backdrop): ([0-9a-f]{12})", label or "")
+    m = re.fullmatch(r"(?:beta|size|scenery|textures|copies|picture|backdrop|texture again): ([0-9a-f]{12})", label or "")
     if m:
         row = q("SELECT name FROM meshes WHERE id=?", m[1], one=True)
         return {"what": f"{kind} {row['name'] if row else m[1]}", "url": f"{base}/m/{m[1]}" if base and row else None}
@@ -16207,7 +16422,7 @@ def machine_work() -> dict[str, list]:
     by_name = None
     for j in jobs:
         label = j.get("project") or ""
-        m = re.fullmatch(r"(?:beta|size|scenery|textures|copies|picture|backdrop): ([0-9a-f]{12})", label)
+        m = re.fullmatch(r"(?:beta|size|scenery|textures|copies|picture|backdrop|texture again): ([0-9a-f]{12})", label)
         pid = by_mesh.get(m[1]) if m else label if re.fullmatch(r"[0-9a-f]{12}", label) else None
         if pid is None and label.startswith("filter: "):
             if by_name is None:
@@ -20458,8 +20673,15 @@ def _jobs_left(kind: str) -> dict:
     held = _scale_waiting() if kind == "scale" else 0
     frac = lambda r: ((_texture_again_state.get(r["job"].get("mid")) or {}).get("frac") if kind == "texture-again"  # noqa: E731
                       else (job_progress(r["job"]) or 0.0) / 100) or 0.0
-    return {"waiting": waiting, "held": held, "note": f"waiting: {held} for a machine" if held else None,
-            "running": [n for r in running for n in _work_named({"pid": r["job"].get("pid"), "mid": r["job"].get("mid")}, frac(r))]}
+    names = [n for r in running for n in _work_named({"pid": r["job"].get("pid"), "mid": r["job"].get("mid")}, frac(r))]
+    note = f"waiting: {held} for a machine" if held else None
+    if kind == "texture-again":     # and those machines texture, or that wait for one (texture_again_worker())
+        away = [dict(st) for mid in list(_texturing_again) for st in [_texture_again_state.get(mid) or {}] if st.get("where") == "machine"]
+        going = [st for st in away if st.get("status") == "running"]
+        waiting += len(away) - len(going)
+        names += [n for st in going for n in _work_named({"mid": st["mid"]}, st.get("frac") or 0.0)]
+        note = "on machines that connect here, after meshing" if away else None
+    return {"waiting": waiting, "held": held, "note": note, "running": names}
 
 
 def _repack_left() -> dict:
@@ -20542,6 +20764,7 @@ def job_work(kind: str) -> "background.Queue | None":
 
 for _kind in JOB_LABELS:
     job_work(_kind)
+TEXTURE_WORK = job_work("texture-again")    # its bar counts those machines texture too (_jobs_left())
 
 
 def job_work_ended(job: dict, outcome: str) -> None:
@@ -20615,7 +20838,7 @@ def admin_state() -> dict:
             "notify": NOTIFIER.state(), "pairing": pairing_state(), "feedback": feedback_mod.recent(FEEDBACK), "mesh_list": mesh_list_stats(),
             "usage": {**_usage, "cap": data_cap() or None, "full": full(), **room_left()}, "timings": timings_summary(),
             "stops": [dict(r) for r in q("SELECT at, kind, id, name, was FROM job_stops ORDER BY at DESC LIMIT 30")],
-            "texture_again": texture_again_state(), "black_textures": black_textures(), "repack": repack_progress(), "beta_again": again_state(),
+            "texture_again": texture_again_state(), "texture_again_counts": texture_again_counts(), "black_textures": black_textures(), "repack": repack_progress(), "beta_again": again_state(),
             "packing": pack_progress(), "splats": splat_counts(), "skyline": skyline_progress(), "rest_waiting": len(rest_waiting()), "youtube_research": research_status(), "untied_meshes": len(untied_meshes()), "old_meshes": old_mesh_report(), "abtests": abtests_state(), "video_holds": q("SELECT what, since, coming, notified FROM video_holds ORDER BY since"), "tiers": {k: v for k, v in mesh_tiers().items() if k != "ids"} | {"texture_ids": mesh_tiers()["ids"]["texture"], "collapsed_scan": dict(_collapsed_scan), "records": dict(_records_state)}, "boulder_shares": boulder_shares(), "cpu_count": len(os.sched_getaffinity(os.getpid())) if hasattr(os, "sched_getaffinity") else os.cpu_count(),
             "offload": offload_mod.state(DATA, q), "backup": backup_state(),
             "manifest": {**manifest_state(), "quiet": manifest_quiet(), "hours": MANIFEST_HOURS}, "lost_blocks": lost_blocks()}
@@ -21168,22 +21391,16 @@ def admin_remake_tier(body: dict) -> dict:
 
 
 def admin_texture_again(body: dict) -> dict:
-    """Queue meshes to be textured again, keeping their shape (run_texture_again()): {"ids": "<mesh ids, space or comma
-    separated>"}."""
+    """Queue meshes to be textured again, keeping their shape (queue_texture_again()): {"ids": "<mesh ids, space or
+    comma separated>", "low": whether they're many (a tier's, or the black-patched), which go after any asked for by
+    name, and on machines after meshing}."""
     ids = [i for i in re.split(r"[\s,]+", str(body.get("ids") or "")) if i]
     bad = [i for i in ids if not re.fullmatch(r"[0-9a-f]{12}", i) or not q("SELECT 1 FROM meshes WHERE id=?", i)]
     if not ids or bad:
         raise ValueError(f"no such mesh: {', '.join(bad)}" if bad else "give the ids of the meshes to texture again")
-    n = 0
-    for mid in dict.fromkeys(ids):
-        if mid not in _texturing_again:
-            _texturing_again.add(mid)
-            name = (q("SELECT name FROM meshes WHERE id=?", mid, one=True) or {}).get("name")
-            _texture_again_state[mid] = {"mid": mid, "name": name, "status": "queued", "step": None, "frac": 0.0,
-                                         "queued": time.time(), "started": None, "finished": None, "error": None}
-            queue_job({"type": "texture-again", "mid": mid})
-            n += 1
-    return {"result": f"queued {n} mesh(es) to be textured again: each one's texture-again.log says how it went"}
+    n = sum(queue_texture_again(mid, bool(body.get("low"))) for mid in dict.fromkeys(ids))
+    where = "on the machines that connect here" if offloading() else "here"
+    return {"result": f"queued {n} mesh(es) to be textured again {where}: each one's texture-again.log says how it went"}
 
 
 STAGE_PREFIXES = ("bm-beta-", "bm-filter-", "bm-scenery-", "bm-inputs-")    # jobs' staging folders in DATA/compute
@@ -21254,6 +21471,13 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     again = requeue_waiting() + resume_back()
     if again:
         print(f"{plural(again, 'job')} people asked for, still waiting when the server stopped, queued again", flush=True)
+    try:
+        again = texture_again_existing()
+    except Exception as e:  # noqa: BLE001 - never the start's failure: the admin page asks for them again
+        again = 0
+        print(f"queueing again the meshes asked to be textured again: {type(e).__name__}: {e}", flush=True)
+    if again:
+        print(f"{plural(again, 'mesh', 'meshes')} asked to be textured again, not done when the server stopped, queued again", flush=True)
     threading.Thread(target=worker, daemon=True).start()
     threading.Thread(target=contribution_pump, daemon=True).start()
     threading.Thread(target=site_health_loop, daemon=True).start()
@@ -21261,6 +21485,8 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     for i in range(REPACK_AT_ONCE):
         threading.Thread(target=repack_worker, daemon=True, name=f"repack-{i}").start()
     threading.Thread(target=repack_existing, daemon=True, name="repack-existing").start()
+    for i in range(TEXTURE_AT_ONCE):
+        threading.Thread(target=texture_again_worker, daemon=True, name=f"texture-again-{i}").start()
     for i in range(BOWL_AT_ONCE):
         threading.Thread(target=bowl_worker, daemon=True, name=f"bowl-{i}").start()
     threading.Thread(target=bowl_existing, daemon=True, name="bowl-existing").start()

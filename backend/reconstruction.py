@@ -127,6 +127,32 @@ def unpack(mesh_dir: Path, dest: Path) -> dict | None:
     return json.loads((dest / "build.json").read_text())
 
 
+def placed(mesh_dir: Path) -> list[str] | None:
+    """The names of the photos a mesh's kept reconstruction placed, in its model's order, read from its images.bin
+    without unpacking the rest; None if the mesh kept none.
+
+    Raises:
+        RuntimeError: what it kept can't be read.
+    """
+    path = mesh_dir / FILE
+    if not path.is_file():
+        return None
+    names = []
+    try:
+        with tarfile.open(path, "r:gz") as tar:
+            f = tar.extractfile("model/images.bin")
+            for _ in range(struct.unpack("<Q", f.read(8))[0]):
+                f.read(64)      # its id, rotation, translation and camera
+                name = bytearray()
+                while (c := f.read(1)) not in (b"\0", b""):
+                    name += c
+                f.seek(24 * struct.unpack("<Q", f.read(8))[0], 1)       # its features
+                names.append(name.decode())
+    except (OSError, KeyError, AttributeError, tarfile.TarError, struct.error, UnicodeDecodeError) as e:
+        raise RuntimeError(f"its kept reconstruction can't be read ({type(e).__name__}: {e})") from e
+    return names
+
+
 # ------------------------------------------------------------------------- features, kept apart (since PIPELINE_VERSION 2)
 FEATURES_FILE = "features.db.gz"    # beside the mesh: its photos' keypoints and descriptors, offloadable on their own
 FEATURES_LEFT_OUT = ("matches", "two_view_geometries")    # in the kept reconstruction's pairs.db already, or not needed

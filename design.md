@@ -642,9 +642,27 @@ the median mesh, 14 to 32% from the 5th to the 95th percentile, and the next ban
   meshes), and of the 390 measured only a capture whose lens came out with none (k of 0.00006) gains nothing, the
   rest 11% or more of the top band. So no check tells meshes apart, and `TEXTURE_VERSION` went to 3.
 - **Which can be textured again.** Of the 409 current meshes with a kept reconstruction, 298 have their texture in one
-  image and can be (Texture again runs on the server: its TextureMesh takes about 5 times a machine's, some 30 hours
-  for all of them). The other 111, the biggest, have several images, and TextureMesh orders faces by image, so their
+  image and can be. The other 111, the biggest, have several images, and TextureMesh orders faces by image, so their
   faces come back in another order (`NotSame`): the tier leaves them out, and Texture again says so at once.
+- **Where they're textured again.** On the server (2 cores, 3.8 GB of memory), TextureMesh takes about 5 times a
+  machine's: some 30 hours for the 298, against 7.3 hours of the machines' own texture steps. And 15 of them have over
+  0.9M faces, where its two tries (1.03M and 1.38M faces, Nov 16) both ended with SIGABRT. So when the server meshes
+  nothing itself, Texture again is a job for the machines that connect here (`remote_job.py --task texture`, worker
+  script 37 on; `server.run_texture_remote()`), two at a time.
+  - **What's sent:** the mesh's GLB, its kept reconstruction, and the photos that placed with their people masks
+    (`reconstruction.placed()` reads their names without unpacking the rest). The machine runs the same
+    `textureagain.texture_again()`, on its CPU, and sends back the new GLB, its texture and how it was textured.
+  - **Checked here before it's used** (`textureagain.checked()`): the GLB's images are the textures beside it, each
+    a PNG or JPEG no bigger than a texture can be, and its faces are the mesh's own in the same order and places;
+    and the mesh mustn't have changed meanwhile (its textures packed tighter, say). On the capture above that check
+    took 0.07 s, and the whole job 18 s in either image.
+  - **Order:** a mesh asked for by name goes as the owner's own work; a tier's (or the black-patched) after meshing,
+    as packing textures and backdrops do. One a newer mesh replaced while it waited is left.
+  - **Only machines with a GPU take it**, though it uses none: the slim image the others run has no COLMAP or
+    OpenMVS. One told to take it anyway says what it lacks, and the mesh waits for another.
+  - **Restarts:** the meshes asked for and not done are kept (`data/texture-again.json`) and queued again as the
+    server starts; a job a machine was on carries on there and is taken up (`pullwork.LASTING`). A mesh no machine
+    takes, or whose photos are in the backup, is tried again half an hour later.
 
 **What didn't change: OpenMVS's choice.** With a build patched to try other scores on the same mesh:
 

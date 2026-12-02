@@ -177,6 +177,10 @@ server.queue_thumb("bbbbbbbbbbbb")
 server._packing["cccccccccccc"] = 1
 server._scenery_busy.add("p")
 server.queue_job({"type": "texture-again", "mid": "aaaaaaaaaaaa"})
+assert {r["key"]: r for r in state()["rows"]}["job:texture-again"]["status"] == "waiting"
+server._texturing_again.update(("bbbbbbbbbbbb", "cccccccccccc"))      # and two for machines: one on one now, one waiting for one
+server._texture_again_state.update({"bbbbbbbbbbbb": {"mid": "bbbbbbbbbbbb", "where": "machine", "status": "running", "frac": 0.6},
+                                    "cccccccccccc": {"mid": "cccccccccccc", "where": "machine", "status": "waiting for a machine"}})
 server.queue_job({"type": "reconstruct", "pid": "p"})
 server.queue_job({"type": "newkind", "mid": "aaaaaaaaaaaa"})
 server._repack_busy.update(("aaaaaaaaaaaa", "bbbbbbbbbbbb"))
@@ -186,9 +190,12 @@ server._repack_state["aaaaaaaaaaaa"] = {"mid": "aaaaaaaaaaaa", "status": "runnin
 (M / "bbbbbbbbbbbb" / "scale.json").write_text(json.dumps({"status": server.MACHINE_WAIT}))
 got = {r["key"]: r for r in state()["rows"]}
 assert {k: v["of"] for k, v in got.items()} == {"beta": 2, "lines": 1, "skyline": 1, "thumbs": 1, "pack": 1, "scenery": 1, "repack": 2, "bowls": 3,
-                                                "job:texture-again": 1, "job:scale": 1, "job:newkind": 1}, {k: v["of"] for k, v in got.items()}
+                                                "job:texture-again": 3, "job:scale": 1, "job:newkind": 1}, {k: v["of"] for k, v in got.items()}
 assert got["repack"]["now"] == ["Mesh a"] and got["repack"]["frac"] == 0.25 and got["job:scale"]["held"] == 1, got["repack"]
-assert got["job:texture-again"]["status"] == "waiting" and got["pack"]["unit"] == "mesh", got
+assert got["job:texture-again"]["now"] == ["Mesh b"] and abs(got["job:texture-again"]["frac"] - 0.2) < 1e-9 and got["pack"]["unit"] == "mesh", got
+assert "machines" in got["job:texture-again"]["note"] and server.TEXTURE_WORK is background._queues["job:texture-again"]
+server._texturing_again.clear()
+server._texture_again_state.clear()
 assert got["bowls"]["now"] == ["Mesh b"] and got["bowls"]["label"] == "Backdrops from meshes' photos", got["bowls"]
 json.dumps(state())
 # jobs as they end: one only waiting to run again isn't counted; a kind never heard of gets a bar; those with cards don't

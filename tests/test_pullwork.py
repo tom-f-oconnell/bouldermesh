@@ -323,6 +323,35 @@ shutil.rmtree(back)
 run = [line for line in (fake / "calls").read_text().splitlines() if line.startswith("run ")][-1]
 assert "remote_job.py /job --task beta" in run, run
 assert not board.jobs and not list((TMP / "data" / "compute" / "jobs").glob("*"))
+# texturing a mesh again (script 37 on): its GLB, kept reconstruction, placed photos and masks laid out for the job, the
+# new GLB and its texture back; the CPU's alone, and kept over a restart for what asked for it to take up again
+tex = project("texture-in")
+(tex / "mesh.glb").write_bytes(b"glTF its mesh")
+(tex / "reconstruction.tar.gz").write_bytes(b"its cameras")
+files = {"mesh/mesh.glb": tex / "mesh.glb", "mesh/reconstruction.tar.gz": tex / "reconstruction.tar.gz",
+         **{f"photos/p{i}.jpg": tex / "photos" / f"p{i}.jpg" for i in range(3)}, "masks/old.jpg.png": tex / "masks" / "old.jpg.png"}
+tex_log = []
+got = in_thread(board.task, "texture", files, {"version": 3, "mesh": [13, 1]}, "texture again: 0123456789ab", tex_log.append, version=37,
+                same={"rules": 3, "fingerprint": "f1"})
+time.sleep(0.5)
+waiting = next(iter(board.jobs.values()))
+assert (waiting.task, waiting.gpu_mb, waiting.lasting, waiting.version) == ("texture", 0, True, 37), waiting
+assert "wait" in board.work(board.machine(hal["token"]), ip, {"version": 36}), "a script from before it isn't given it"
+assert "wait" in board.work(board.machine(hal["token"]), ip, {"version": 37, "tasks": ["filter", "beta", "pack", "thumb", "bowl", "repack"]}), \
+    "nor a machine without a GPU: the slim image it runs has no COLMAP or OpenMVS"
+textured = ('test "$(cat "$JOB/mesh/reconstruction.tar.gz")" = "its cameras" && test -f "$JOB/photos/p2.jpg" && test -f "$JOB/masks/old.jpg.png" '
+        '&& grep -q \'"version": 3\' "$JOB/task.json" && mkdir -p "$JOB/out" && cp "$JOB/mesh/mesh.glb" "$JOB/out/scene_dense_mesh_texture.glb" '
+        '&& echo \'@@progress texture 0.4500 "texture"\' && echo \'@@result {"mesh": "", "files": ["scene_dense_mesh_texture.glb"]}\'')
+r = subprocess.run([sys.executable, str(SCRIPT), "--server", URL, "--token", hal["token"], "--home", str(TMP / "home"), "--gpu", "none",
+                    "--tasks", ALL_TASKS + ",texture", "--once"], env={**ENV, "FAKE_JOB": textured}, capture_output=True, text=True, timeout=120)
+got["thread"].join(30)
+assert "value" in got, (got, r.stdout, r.stderr, tex_log)
+result, back = got["value"]
+assert result["files"] == ["scene_dense_mesh_texture.glb"] and (back / "out" / "scene_dense_mesh_texture.glb").read_bytes() == b"glTF its mesh"
+shutil.rmtree(back)
+run = [line for line in (fake / "calls").read_text().splitlines() if line.startswith("run ")][-1]
+assert "remote_job.py /job --task texture" in run and "texture" in pullwork.LASTING and pullwork.TASK_NAMES["texture"], run
+assert not board.jobs and not list((TMP / "data" / "compute" / "jobs").glob("*"))
 print("other jobs OK")
 
 # --- --data: jobs and the models they download somewhere other than --home, remembered -----------------------------------
@@ -809,7 +838,7 @@ said = []
 board.log = said.append
 jobs = board.jobs_since(0)
 assert jobs and any(j["outcome"] == "done" and j["machine"] == "hal" and j["taken"] and j["ended"] >= j["taken"] for j in jobs), jobs
-assert all(j["task"] in ("reconstruct", "beta", "scale") for j in jobs) and any(j["outcome"] in ("gone", "released", "failed") for j in jobs)
+assert all(j["task"] in ("reconstruct", "beta", "scale", "texture") for j in jobs) and any(j["outcome"] in ("gone", "released", "failed") for j in jobs)
 idle_box = board.add("idle-box")
 board.idle_why = lambda: "Fontainebleau is harvesting La Marie-Rose; 5 climb(s) harvested, waiting for the rest of their boulder's"
 r = board.work(board.machine(idle_box["token"]), "10.0.0.7", {"version": SCRIPT_VERSION})
