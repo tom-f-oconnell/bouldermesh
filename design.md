@@ -4016,8 +4016,8 @@ for four frames, uncounted, before the chain ends.
 closest videos were asked for at up to 2160p.
 
 - **One had nothing bigger.** The Wheel Rock session's best is 1080p: the file that came was the one already here.
-  Which videos have a bigger version isn't known before fetching: a video's details don't say (the volunteer script
-  keeps ten fields of them, not its sizes).
+  Which videos have a bigger version wasn't known before fetching then: the volunteer script kept ten fields of a
+  video's details, not its sizes (it says them since version 18, and such a video is no longer fetched).
 - **The other came at 3840 x 2160** (Tension's own, 1.8 GB for 18 minutes, against 200 MB). The same 24 moments lined
   up at both sizes: a pixel is 0.69 mm where it was 1.38, and a wooden hold's edge against the panel is 2.8 mm wide
   on the board where it was 3.9 (`fullsize.edge_mm()`: the step in lightness over its steepest slope). So 4K is
@@ -4029,5 +4029,97 @@ closest videos were asked for at up to 2160p.
 **Not handled.** A lens's distortion (a wide lens bends the far side of the board away from the fit); a cut to a
 close-up, which no chain crosses; what stands in front of a hold; a board seen at a grazing angle, its far holds run
 together; a board whose holds aren't pale or dark against their panel (the MoonBoard's colours, the Kilter Board's),
-which needs another way to find spots; knowing a video's sizes before fetching it.
+which needs another way to find spots. (A video's sizes are known before fetching it since volunteers' scripts say
+them: "Asks from the owner's tools".)
+
+## Boards: test models from the pilot's footage (`experiments/boards`)
+
+Asked the same evening (Dec 1, 2026): can a model of the test board be built from the data in hand? Two things can,
+and they are different kinds of thing.
+
+**The board square on** (`ortho.py`) needs only the line-ups. A frame laid flat on the board by its homography is a
+picture of the board with whatever stood in front of it; the median of a video's frames, cell by cell, is the board
+without the climber.
+
+- **A camera on a tripod gives the picture.** 26 pictures came of the pilot's videos (one of both layouts gives
+  two), from 3 to 40 frames each at pixels of 1.3 to 3.2 mm. The sharpest are tripod sessions: a two-minute video
+  gave 95% of a Mirror 12x12 from 8 frames, every hold where the layout says and nobody in front of it.
+- **Joined by sharpness, not closeness.** The first try took each video in the order of how small its pixels were,
+  and chose the two videos whose cameras moved: a median of views from many sides smears every hold. Each video's
+  picture is now scored by how sharp it came out (`sharpness()`), for how much of the board it saw; the sharpest gives
+  all it saw and the rest fill what's left.
+- **It's flat, and from below.** Holds are drawn as the camera saw them, their undersides showing: a picture to know
+  the board by, not its shape.
+
+**Relief needs a camera that moves** (`mvs.py`). The line-up gives a frame the board's plane and nothing off it. A
+stretch of video where the camera travels past the board is what the site meshes rock from, so it goes through the
+same tools (COLMAP, then OpenMVS's dense cloud, in the app's image), with these differences:
+
+- **Which stretches** is read from the line-ups: runs of lined-up frames of one layout, four seconds or more, in
+  which the camera's place (from the homographies) changes by 250 mm or more (`stretches()`).
+- **At the frames' own size.** The site's dense step works at a quarter of a photo's size; a hold is a few
+  centimetres of relief, so the cloud is made at full size (or half: `--level`).
+- **Every frame matched with every other**, and the mapper let start from 4 degrees: a board is nearly all one
+  plane, the widest angles are between a stretch's ends, and with each frame matched only to its neighbours in time
+  the mapper found no pair to start from.
+- **Masked**: people (the site's finder), text laid over the video (its text finder), and what doesn't move with
+  the camera (`still()`: a pixel that hardly changes through the stretch while sitting on an edge is a logo or a
+  title, as nothing in a scene the camera moves past is).
+- **Laid on the board by the line-ups.** COLMAP's model has no scale and no board. Each of its points seen in
+  lined-up frames is, by each frame's homography, somewhere on the board (exactly so only for points in the plane),
+  and the similarity taking the model's points there is fitted (`board_frame()`): the plane most points lie in, then
+  scale, turn and shift within it. Then the panel between holds, which the layout says where to find, is made flat
+  and zero (`heights()`), and what's left is each hold's height in mm, a cell a millimetre.
+
+**A shape's relief is every cut of it** (`relief.py`). A board has each shape a median of four times, turned
+different ways, and the same shapes are on both layouts and every copy. Each hold a stretch saw is cut out of its
+heights and turned to its shape's own way up, a mirror image flipped back (`to_cells()`: a hold's `turn` is clockwise
+as you face the board, and an R is its L flipped left to right before turning; checked on a real board's picture,
+where holds of one shape match better this way round than the other three). A shape's relief is the median of its
+cuts, each slid up to 8 mm onto the first.
+
+**A board is its layout with the shapes put back** (`board.py`): each hold's shape's relief turned into its place,
+over the panel, with the board's picture for colour (the shapes' own colours on the holds that have a relief, brought
+to the picture's light, since they lie on the relief as a camera's view from below doesn't). So a board is whole
+wherever its shapes are known, whichever of its own holds a camera passed, and the Spray layout's stretches fill the
+Mirror's holds. It's written as heights, a picture, a GLB (panel and holds as one surface) and a clip of it turning.
+
+**What it found.**
+
+| | |
+|---|---|
+| stretches tried | 44: all 14 of the one video here at 4K (Tension's own, a presenter walking along the board), and the two longest of each of 15 others at 1080p |
+| made a cloud | 39 |
+| lay on the board well enough to use | 8: 6 of the 4K video's, 2 of the others' |
+| holds cut out of them | 1,072 cuts of 764 holds, on 4 boards |
+| shapes with a relief | 103 of 106; 90 from two holds or more, 70 from four or more |
+| a Mirror 12x12 put together | 460 of its 498 holds with the 4K video's shapes alone (89), more with all 103 |
+
+- **A moving camera is rare, and a steady one rarer.** Sessions are filmed from a tripod, or by hand following the
+  climber: of the 30 stretches of 1080p video, 26 made a cloud and 2 lay on the board to within 15 mm with a panel
+  flat to 2 mm. The video that works is the maker's own promotion, where someone walks past the board with a gimbal.
+- **The same hold from two passes agrees**: heights correlate 0.89 and are 2.7 mm apart at the median, outlines
+  share 0.79 (345 pairs). So a pass reconstructs what's there, repeatably.
+- **Another hold of the same shape agrees less**: 0.72 and 4.7 mm on the same board, 0.70 and 5.3 mm on another
+  board (4,085 pairs). One pass sees each hold from one side, and what it gets of the far side depends on where the
+  hold was in the frame.
+- **Fused, a shape holds up.** Each shape's holds split in two with no hold in common, each half fused: the two
+  reliefs correlate 0.93 and are 2.4 mm apart, outlines sharing 0.75 (70 shapes with four holds or more). That's the
+  check that the relief is the shape's and not one pass's.
+- **Only in bulk.** What's finer than about 6 mm (each relief less itself smoothed) correlates 0.31 between the
+  halves, and 0.08 between single cuts: outline, height and the lie of the main faces are real; an edge's radius, a
+  dish or a texture isn't there.
+- **Full size adds little here.** One stretch made at the frames' full size and at half: 0.9 mm apart, correlation
+  0.97. The video's own blur decides, as the edge measure above said (1.4 times sharper at 4K, not twice).
+- **Each hold's zero is the panel round it.** A painted panel is dark and plain, and a stretch's panel is only flat
+  to 1 to 3 mm; taking each cut's height from the low quarter of what's round it brought two passes of one hold from
+  4.1 mm apart to 2.0.
+- **Where a hold is, is looser than what it is.** A stretch lies on the board to about 10 mm (the line-ups' own
+  error), so cuts are slid up to 24 mm onto each other before comparing or fusing, all slides tried at once; turning
+  is held to 3 degrees, as a rounded hold says little of its turn and a wider search fitted noise.
+
+**Not there.** Undercuts and incuts: a height over the board can't have a lip, and the lip is what a hold is for.
+The sides of a hold a camera never saw (a pass from the right leaves each hold's left a hole, filled from the cuts
+of the same shape turned other ways, if any). The kicker and its footholds as a second plane. A model in the site:
+nothing reads these files yet, and they're of the maker's layout and others' videos, so they stay on hal.
 

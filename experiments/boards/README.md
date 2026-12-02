@@ -18,6 +18,10 @@ how closely each hold shape ends up seen. What it found is in [design.md](../../
 | `chains.py` | Lined-up frames followed on in time, six frames a second, into where the camera came closer |
 | `fullsize.py` | The same moments of a video at 1080p and at its full size: a pixel's size, and how sharp holds' edges are |
 | `pilot.py` | All of it over a folder of videos, with a report |
+| `ortho.py` | A board seen square on: a video's lined-up frames laid flat and their median taken, then the videos' joined |
+| `mvs.py` | A stretch where the camera moves past a board, through COLMAP and OpenMVS in the app's image, laid on the board and read as heights |
+| `relief.py` | Each shape's relief: every hold seen cut out of those heights, turned to its shape's way up, and the cuts laid over each other; how they agree |
+| `board.py` | A board put together: each hold's shape's relief turned into its place, as heights, a picture, a GLB and a clip |
 
 ## The makers' data stays out of the repository
 
@@ -52,3 +56,19 @@ never from YouTube on this machine: `deploy/ask.py` (the README's "YouTube for a
     venv/bin/python experiments/boards/fullsize.py <mirror> <spray> <1080p video> /data/tom/boards/pilot/<id> <full-size video> <out>
 
 A 30 minute video is about 900 frames and takes a few minutes on 8 cores; following its frames in, a minute more.
+
+## Models
+
+A board's picture needs only the line-ups. Its holds' relief needs a camera that moves, and the app's image (`bouldermesh:gpu`,
+or `BOARDS_IMAGE`) with a GPU for COLMAP and OpenMVS; `DATA_DIR` says where the people and text finders keep their models.
+
+    venv/bin/python experiments/boards/ortho.py <mirror> <spray> /data/tom/boards/pilot /data/tom/boards/ortho --layout mirror
+    venv/bin/python experiments/boards/mvs.py <mirror> <spray> <video> /data/tom/boards/pilot/<id>        # the stretches worth it
+    venv/bin/python experiments/boards/mvs.py <mirror> <spray> <video> /data/tom/boards/pilot/<id> /data/tom/boards/runs/<name> \
+        --start 750.4 --seconds 17.6 --level 0
+    venv/bin/python experiments/boards/relief.py <mirror> <spray> /data/tom/boards/shapes /data/tom/boards/runs/*
+    venv/bin/python experiments/boards/board.py <mirror> mirror /data/tom/boards/shapes/shapes.npz /data/tom/boards/mirror-12x12 \
+        --picture /data/tom/boards/ortho/mirror.jpg
+
+A stretch of 50 frames at 4K takes about ten minutes, most of it COLMAP's mapper. What's made is of the makers' layout
+and of other people's videos: it stays out of the repository, and isn't offered for download.

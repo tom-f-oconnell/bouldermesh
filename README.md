@@ -2052,6 +2052,7 @@ gets every optional check; the tests also pass without them.
     python3 tests/test_devshow.py     # offline: the admin page's Dev tab, and what's put up on it
     python3 tests/test_devasks.py     # offline: asks of volunteers from the owner's tools, their statuses, and deploy/ask.py
     python3 tests/test_boards.py      # offline: a made-up board lined up with its layout from a known camera (experiments/boards)
+    python3 tests/test_board_models.py  # offline: a made-up board's heights, its holds cut out by shape, and a board put together again
     python3 tests/test_board_jobs.py  # offline: the boards listed, a layout from a hold table, a job's searches and ranking, /api/boards
     python3 tests/test_admin.py       # offline: the admin page's settings, credentials and photo permissions
     python3 tests/test_capture.py     # offline: plans and guides for the phone apps, readings in photos, size and place from them, captures merged
