@@ -1301,6 +1301,7 @@ with tempfile.TemporaryDirectory() as td:
         (td / "images" / f"yt_ab12cd34_{i:03d}.jpg.mask.png").write_bytes(b"x")
     for n in ("mp_1.jpg", "ddg_2.jpg", "vid_99ff00aa_000.jpg", "vid_99ff00aa_001.jpg", "vid_99ff00aa_002.jpg"):
         (td / "images" / n).write_bytes(b"x")       # stills, all kept; another video, thinned on its own
+    (td / "images" / occlusion.SHARES).write_text("{}")      # the masks' record, beside them: not a photo
     real = pipeline._mvs24
     said = []
     try:
