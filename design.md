@@ -1604,8 +1604,10 @@ Heights, wingspans and ape indexes are read from the title and description of ea
 its uploader's channel description, and kept with the text they came from. A number only counts as a
 height with a word saying it's a person's (tall, height, I'm, climber), unless it's in feet and
 inches, and not next to a word about the rock, as a "6 ft tall boulder" is common. Nothing says the
-person in the video is the uploader: `first_person` records whether the text said "I'm". The size of
-a mesh uses them for its climbers, as below.
+person in the video is the uploader: `first_person` records whether the text said "I'm". A channel's are left
+out of a video that names a climber of its own who isn't the channel's (by its name, or as the admin page gave it):
+on Dec 2, 2026, 9 videos took a channel's height for someone else (Ankur Singhal's for Sylvia Hartanto,
+BetaDistribution's for two climbers). The size of a mesh uses them for its climbers, as below.
 
 **When YouTube refuses.** From Nov 1 to 9, 2026, harvests on hal (one Caltech campus address) asked YouTube
 for about 1,700 videos, and 640 of those were refused with its bot check ("Sign in to confirm you're not a
@@ -2379,6 +2381,34 @@ arm read 10% long and the torso (neck to mid-hip) 21% short against the forearms
 are calibrated to 0.169 and 0.354, from 0.186 and 0.288. Single photos, of a different person in each,
 are pooled, and count for less. Standing people are rare, as their feet have to meet level ground in the
 mesh, and the ground mostly isn't reconstructed.
+
+**Each climber's factor** (`climberscale.py`). On Dec 2, 2026, 24% of the 1,645 videos sizing current meshes had a
+stated height and 9% a wingspan or ape index. A stated height helped less than expected: a video's estimate was a
+median 6.3% from the rest of its mesh's with one, 7.9% without, and climbers in 8 or more meshes were each off by an
+amount of their own, a robust sd of 7.4% between climbers without a stated height and 5.9% with. So what's
+learned is a factor per climber, not a height: proportions, filming and the pose model as much as stature.
+
+- *Who.* The climber the video or the admin page names, else its channel, as most channels are one climber's.
+- *How.* For each mesh, each climber's estimate against the median of the rest of that mesh's (other climbers',
+  standing people's, Mountain Project's...), the rest first corrected by their own climbers' factors, three
+  passes. A climber's factor is the median of those over their other meshes, shrunk by n / (n + 4), only with 5
+  or more, and only if those agree (an interquartile sd of 0.15 or less: one climber came out at 0.55-0.7 in seven
+  meshes and 1.0 in four, which is the method failing, or two people, not a factor). At most 28% either way.
+- *Never its own.* A mesh's videos never count toward the factor used on it, so a size isn't pulled toward itself.
+- *When.* After every size found, and as the server starts, from the estimates kept in each `scale.json` (each
+  video's value before kept as `raw_metres_per_unit`): no pose model or machine. Meshes with photos the apps took
+  are left, as their phone's motion sizes them. `data/climber_factors.json` has each climber's.
+
+| On Dec 2's 432 sized meshes (factors learned without the mesh they're used on) | Before | After |
+|---|---|---|
+| Videos of one rock by different climbers, median apart (279 meshes) | 13.0% | 12.1% |
+| ... more than 25% apart | 23.3% | 21.9% |
+| Pairs with a corrected climber (3,931), median apart; pairs closer after | 10.1% | 8.9%; 56% |
+| Climbers with a factor; meshes whose size changed (median, worst) | | 42; 175 (2.1%, 11%) |
+
+The gain is small because one video's own scatter (6-8%) is larger than any climber's offset. These are all
+relative: nothing yet sizes rocks with videos independently (the 13 meshes sized by the apps' motion have none),
+so a bias common to every climber isn't corrected.
 
 **Wingspan.** With both hands on holds, both are points on the mesh, with no depth to guess. The way from
 one hand through the shoulders to the other, with the shoulders 25 cm in front of the rock behind them, is

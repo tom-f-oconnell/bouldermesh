@@ -567,6 +567,31 @@ def stature(info: dict | None) -> tuple[float, float, float | None]:
     return (h or HEIGHT_CM), (h or HEIGHT_CM) + (ape if ape is not None else APE_CM), (2.0 if h else HEIGHT_SD_CM)
 
 
+def _name_words(name: str | None) -> list[str]:
+    return re.findall(r"[a-z0-9]+", (name or "").lower())
+
+
+def channel_is_climber(climber: str | None, channel: str | None, channel_climber: str | None = None) -> bool:
+    """Whether what a channel's description says of its climber's size is about a video's climber: true unless the
+    video names a climber of its own who isn't the one the admin page gave the channel, nor, where it gave none, one
+    the channel's name names ("Ankur Singhal" posting Sylvia Hartanto's ascent, or BetaDistribution two climbers')."""
+    who = _name_words(climber)
+    if not who:
+        return True
+    if channel_climber:
+        return who == _name_words(channel_climber)
+    named = _name_words(channel)
+    return all(w in named for w in who) or "".join(who) in "".join(named)
+
+
+def own_sizes(row: dict) -> dict:
+    """A videos row joined to its channel's (stature()'s info), with the channel's sizes left out where they aren't the
+    video's climber's (channel_is_climber(): the row's climber, channel_name and channel_climber)."""
+    if channel_is_climber(row.get("climber"), row.get("channel_name"), row.get("channel_climber")):
+        return row
+    return {**row, "channel_height_cm": None, "channel_wingspan_cm": None, "channel_ape_index_cm": None}
+
+
 def person_depth(anchors: dict) -> float | None:
     """How far a person is from the camera: the nearest of their hands and feet on the mesh that another is
     within DEPTH_AGREE of. One alone can be a ray past the rock's edge, meeting rock far behind."""
@@ -872,7 +897,8 @@ def summary(record: dict | None) -> dict | None:
         record = {**record, **record["previous"], "status": record.get("status"), "progress": record.get("progress"), "earlier": True}
     out = {k: record.get(k) for k in ("status", "progress", "metres_per_unit", "low", "high", "method", "height_m", "earlier", "phone")}
     kinds = [e["kind"] for e in record.get("estimates") or []]
-    out.update(videos=kinds.count("video"), photos="photos" in kinds, standing=next((e["n"] for e in record.get("estimates") or [] if e["kind"] == "standing"), 0),
+    out.update(videos=kinds.count("video"), photos="photos" in kinds,
+               climbers=sum(1 for e in record.get("estimates") or [] if e.get("climber")),     # corrected (climberscale.py) standing=next((e["n"] for e in record.get("estimates") or [] if e["kind"] == "standing"), 0),
                stated=next(({"m": e["stated_m"], "text": e["text"], "metres_per_unit": e["metres_per_unit"]}
                             for e in record.get("estimates") or [] if e["kind"] == "stated"), None),
                object=next(({"what": e["what"], "n": e["n"]} for e in record.get("estimates") or [] if e["kind"] == "object"), None))

@@ -3179,7 +3179,7 @@ function sizeHtml(m){
   if (['queued', 'running'].includes(s.status)) return `<div><b>Size:</b> finding it${s.progress ? `: ${esc(s.progress)}` : ''}…</div>`;
   if (!s.metres_per_unit || !s.height_m) return `<div><b>Size:</b> ${esc(s.status === 'done' ? 'not clear' : s.status)}.${again('Try again')}</div>`;
   const r = s.height_m / s.metres_per_unit, lo = s.low * r, hi = s.high * r, mp = s.stated;
-  const from = [s.videos ? `${s.videos} video${s.videos === 1 ? '' : 's'}` : '', s.photos ? 'photos' : '', s.standing ? `${s.standing} standing` : ''].filter(Boolean).join(', ')
+  const from = [s.videos ? `${s.videos} video${s.videos === 1 ? '' : 's'}${s.climbers ? `, <span title="Their climbers measured against other rocks they climb, and corrected by how far off they came out there">${s.climbers} by climbers known from other rocks</span>` : ''}` : '', s.photos ? 'photos' : '', s.standing ? `${s.standing} standing` : ''].filter(Boolean).join(', ')
     + (s.object ? `${s.videos || s.photos || s.standing ? '; ' : ''}${esc(s.object.what)} measured ${s.object.n} time${s.object.n === 1 ? '' : 's'}` : '');
   return `<div><b>Size:</b> ~${s.height_m.toFixed(1)} m (${Math.round(s.height_m / FT)} ft) tall${partOfRock(m) ? ", what's meshed," : ''} (${lo.toFixed(1)}–${hi.toFixed(1)} m), mostly by ${SIZE_BY[s.method] || s.method}${from ? ` (${from})` : ''}.`
     + `${mp ? ` Mountain Project: ${Math.round(mp.m / FT)} ft.` : ''}${again('Find again')}</div>`;

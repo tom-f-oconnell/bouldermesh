@@ -72,6 +72,7 @@ import locateapi  # noqa: E402
 import reconstruction  # noqa: E402
 import incremental as incremental_mod  # noqa: E402
 import scale as scale_mod  # noqa: E402
+import climberscale  # noqa: E402
 import compute  # noqa: E402
 import ec2fleet  # noqa: E402
 import vastfleet  # noqa: E402
@@ -1173,11 +1174,13 @@ def climb_row(cid: str, full=False, visitor: bool = False) -> dict | None:
                           FROM campaign_items ci JOIN campaigns c ON c.id=ci.campaign_id
                           WHERE ci.climb_id=? OR (?='mountainproject' AND ci.source_id=?) ORDER BY c.created""",
                        cid, r["source"], r["source_id"])
-        r["videos_found"] = q("""SELECT cv.url, cv.found_by, cv.frames, v.title, v.uploader, v.license, v.height_cm, v.wingspan_cm,
-                                    v.ape_index_cm, v.quotes, c.height_cm AS channel_height_cm, c.wingspan_cm AS channel_wingspan_cm,
-                                    c.ape_index_cm AS channel_ape_index_cm, c.quotes AS channel_quotes
+        r["videos_found"] = [scale_mod.own_sizes(v) for v in q("""SELECT cv.url, cv.found_by, cv.frames, v.title, v.uploader, v.license,
+                                    v.height_cm, v.wingspan_cm, v.ape_index_cm, v.quotes, c.height_cm AS channel_height_cm,
+                                    c.wingspan_cm AS channel_wingspan_cm, c.ape_index_cm AS channel_ape_index_cm, c.quotes AS channel_quotes,
+                                    v.climber, COALESCE(c.name, v.uploader) AS channel_name, cc.climber AS channel_climber
                                  FROM climb_videos cv LEFT JOIN videos v ON v.url=cv.url LEFT JOIN channels c ON c.channel_url=v.channel_url
-                                 WHERE cv.climb_id=? ORDER BY cv.found_by, cv.created""", cid)
+                                 LEFT JOIN channel_climbers cc ON cc.channel_url=v.channel_url
+                                 WHERE cv.climb_id=? ORDER BY cv.found_by, cv.created""", cid)]
     return r
 
 
@@ -6083,6 +6086,7 @@ def startup_records() -> None:
     finally:
         _records_state["state"] = "done"
         tiers_changed()
+        climbers_changed()
 
 
 def collapsed_existing_meshes() -> int:
@@ -12854,10 +12858,12 @@ def mesh_videos(mid: str) -> dict:
     record = mesh_record(MESHES / mid) or {}
     urls = {p["url"] for p in record.get("photos", []) if p.get("source") == "youtube" and p.get("url")}
     rows = q(f"""SELECT v.url, v.height_cm, v.wingspan_cm, v.ape_index_cm, c.height_cm AS channel_height_cm,
-                        c.wingspan_cm AS channel_wingspan_cm, c.ape_index_cm AS channel_ape_index_cm
-                 FROM videos v LEFT JOIN channels c ON c.channel_url=v.channel_url WHERE v.url IN ({",".join("?" * len(urls))})""",
-             *urls) if urls else []
-    return {r["url"]: r for r in rows}
+                        c.wingspan_cm AS channel_wingspan_cm, c.ape_index_cm AS channel_ape_index_cm, v.climber,
+                        COALESCE(c.name, v.uploader) AS channel_name, cc.climber AS channel_climber
+                 FROM videos v LEFT JOIN channels c ON c.channel_url=v.channel_url LEFT JOIN channel_climbers cc ON cc.channel_url=v.channel_url
+                 WHERE v.url IN ({",".join("?" * len(urls))})""", *urls) if urls else []
+    keep = ("url", "height_cm", "wingspan_cm", "ape_index_cm", "channel_height_cm", "channel_wingspan_cm", "channel_ape_index_cm")
+    return {r["url"]: {k: v for k, v in scale_mod.own_sizes(r).items() if k in keep} for r in rows}
 
 
 def run_scale(mid: str) -> None:
@@ -12891,12 +12897,88 @@ def run_scale(mid: str) -> None:
     except Exception as e:
         log(f"FAILED: {type(e).__name__}: {e}")
         scale_mod.save(mesh_dir, {**(scale_mod.load(mesh_dir) or {}), "status": f"failed: {type(e).__name__}: {e}", "progress": None})
+    if (scale_mod.load(mesh_dir) or {}).get("status") == "done":
+        climbers_changed()      # each climber measured against it too, and it by its climbers' factors
     try:
         place_from_phone(mid, log)      # photos the app took say where it is, too
     except Exception as e:
         log(f"place: putting it where its app photos say failed ({type(e).__name__}: {e})")
     if skyline_wanted(mid):     # its skyline's parallax check needed its size
         queue_skyline(mid)
+
+
+CLIMBERS_FILE = DATA / "climber_factors.json"     # correct_by_climbers()'s last: each climber's factor, for looking at
+_climbers_lock = threading.Lock()
+_climbers_again = threading.Event()
+
+
+def climber_keys() -> dict[str, str]:
+    """Who climbs in each video (climberscale.key_of()), by url: the climber it or the admin page names, else its channel."""
+    return {r["url"]: climberscale.key_of(r["climber"], r["channel_url"], r["url"])
+            for r in q("""SELECT v.url, COALESCE(v.climber, cc.climber) AS climber, v.channel_url FROM videos v
+                          LEFT JOIN channel_climbers cc ON cc.channel_url=v.channel_url""")}
+
+
+def correct_by_climbers() -> int:
+    """Learn each climber's factor (climberscale.py) from every current mesh's size, and size each again by them where
+    that changes it (scale.combine() of its estimates as kept: no machine), keeping the factors in CLIMBERS_FILE. Meshes
+    sized while being found again, or with photos the apps took (whose placing went by their size), are left as they are.
+
+    Returns:
+        How many meshes' sizes changed.
+    """
+    records = {}
+    for r in q("SELECT id FROM meshes WHERE replaced_by IS NULL AND source LIKE 'project:%'"):
+        rec = scale_mod.load(MESHES / r["id"])
+        if rec and rec.get("status") == "done" and rec.get("estimates"):
+            records[r["id"]] = rec
+    keys = climber_keys()
+    learned = climberscale.factors({mid: rec["estimates"] for mid, rec in records.items()}, keys)
+    changed = 0
+    for mid, rec in records.items():
+        if rec.get("phone"):
+            continue
+        ests = climberscale.corrected(rec["estimates"], mid, keys, learned)
+        if all(abs(a["metres_per_unit"] / b["metres_per_unit"] - 1) < 1e-3 and bool(a.get("climber")) == bool(b.get("climber"))
+               for a, b in zip(ests, rec["estimates"])):
+            continue
+        final = scale_mod.combine(ests)
+        now = scale_mod.load(MESHES / mid) or {}
+        if not final or now.get("status") != "done" or now.get("finished") != rec.get("finished"):    # found again meanwhile
+            continue
+        new = {**rec, "estimates": ests, **final}
+        if (rec.get("heights") or {}).get("around"):
+            new["height_m"] = round(rec["heights"]["around"] * final["metres_per_unit"], 2)
+        scale_mod.save(MESHES / mid, new)
+        changed += 1
+    summary = {}
+    for k, by in learned.items():
+        fs = sorted(f for f, _ in by.values())
+        summary[k] = {"meshes": len(by), "factor": round(math.exp(fs[len(fs) // 2]), 4)}
+    CLIMBERS_FILE.write_text(json.dumps({"at": time.time(), "changed": changed, "climbers": summary}, indent=1))
+    return changed
+
+
+def climbers_changed() -> None:
+    """A mesh's size was found: correct_by_climbers() in the background, once at a time (a change while it runs has it
+    run once more)."""
+    _climbers_again.set()
+    if not _climbers_lock.acquire(blocking=False):
+        return
+
+    def run() -> None:
+        try:
+            while _climbers_again.is_set():
+                _climbers_again.clear()
+                try:
+                    n = correct_by_climbers()
+                    if n:
+                        print(f"size: {n} mesh(es) sized again by their climbers' factors", flush=True)
+                except Exception as e:      # only costs that
+                    print(f"size by climbers: failed ({type(e).__name__}: {e})", flush=True)
+        finally:
+            _climbers_lock.release()
+    threading.Thread(target=run, daemon=True, name="size-climbers").start()
 
 
 # ------------------------------------------------------------------ beta and size, on machines that connect here
