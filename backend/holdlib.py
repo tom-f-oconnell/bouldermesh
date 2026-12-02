@@ -10,13 +10,21 @@ panel stands out. That height map, with which of its spots a camera really saw, 
     align()     one hold's map laid on another's: turned about the wall's normal and slid along the wall until they
                 agree where both were seen. A hold is bolted on at any turn, so every turn is tried
     Library     a gym's holds as shapes (library.json, holds/<id>.npz and .glb). find() is the entry a hold is, if
-                any; take() adds a hold as a new entry, or as one more sighting of an old one, whose model it replaces
-                if it saw more of it
+                any; take() adds a hold as a new entry, or as one more sighting of an old one. Each sighting's own piece
+                is kept (holds/<id>/<mesh>_<hold>.npz, in the entry's frame), and the entry's model is made of all
+                those it may take (remodel(): merge())
 
 A hold's own frame: the origin on the wall where its middle is (z = 0 is the wall), +Z out of the wall, +Y up the wall
 and +X to the right as it was when its model was captured, in metres; its faces are wound to face out of it. An entry is a shape; where one is set is a
 sighting: its turn (anticlockwise seen from in front) and slide from the model. Holds of one shape in two colours are
 one entry with two colours. Left- and right-handed versions of a shape are two entries, as no turn makes one the other.
+
+Merging sightings (merge()). The sighting that saw most of a hold is the base: what its cameras saw is kept, and
+each other sighting adds what it saw that's not already there (further than MERGE_M from it). The base's guesses (the
+mesher's fill over what no photo saw) stay only where no other sighting saw anything near them. Nothing is stitched:
+the pieces meet with seams of a few millimetres, which drawing and grip.py's samples don't mind. Which sightings an
+entry may take is the caller's (Library's may_merge: on the site, editors approve those of captures not approved as
+they come).
 
 What isn't handled: holds that touch (one bump: one hold); a hold on a volume too small to be a panel of its own (the
 two are one bump); what's hidden under a lip (a height map only has the top of each spot: the model's mesh has the
@@ -33,7 +41,7 @@ from pathlib import Path
 
 import gymwall
 
-VERSION = 3     # 2: the mesher's fill isn't counted as seen; 3: nor are the holes where nothing was meshed (gaps())
+VERSION = 4     # 2: the mesher's fill isn't counted as seen; 3: nor are the holes where nothing was meshed (gaps()); 4: sightings' pieces kept and merged
 FILE = "library.json"
 CELL = 0.004            # a height map's cell, metres
 H_MIN = 0.006           # a spot this far out from its panel is part of a hold: under it is the mesh's own roughness
@@ -62,7 +70,9 @@ SIZE_RATIO = 1.45       # and only holds within this of each other in size are c
 HEIGHT_RATIO = 1.7      # and this in how far they stand out (or HEIGHT_SLACK of each other)
 HEIGHT_SLACK = 0.008
 TRY_MOST = 8            # the entries nearest a hold in size that it's laid on
-BETTER_BY = 0.1         # a sighting replaces its entry's model if it saw this much more of the hold
+BETTER_BY = 0.1         # a hold is known better from its entry than from a sighting that saw this much less of it
+MERGE_M = 0.003         # a sighting's surface this near what's already in a merged model is already there (alignment is good
+                        # to a millimetre or two along the wall), or twice its meshes' roughness if that's more
 
 
 class Hold:
@@ -76,6 +86,7 @@ class Hold:
         V, F: its piece of the mesh, in its own frame. C: its vertices' colours (uint8), if its photos were read.
         r_m: the radius of a circle as big as its footprint. h_m: how far it stands out. seen: the share of its
             surface cameras saw. lab: its colour (CIELAB), if known. faces: its faces in the capture's mesh.
+        S: which of its faces cameras saw (cut()'s, not the mesher's fill over what none did); None: all.
         rough: how rough its capture's mesh is (its panel's, gymwall.Panel.rough).
         lift: how far out from its panel's plane the wall just round it is, which its heights are measured from.
         open: the share of its whole surface that isn't there: holes in its piece of the mesh (gaps()).
@@ -86,7 +97,7 @@ class Hold:
         import numpy as np
         self.id, self.panel, self.at, self.p = hid, panel, (float(at[0]), float(at[1])), np.asarray(p, float)
         self.H, self.M = np.asarray(H, np.float32), np.asarray(M, bool)
-        self.V, self.F, self.C = np.asarray(V, np.float32), np.asarray(F, np.int32), None
+        self.V, self.F, self.C, self.S = np.asarray(V, np.float32), np.asarray(F, np.int32), None, None
         foot = self.H > H_MIN
         self.area = float(foot.sum()) * CELL * CELL
         self.r_m = math.sqrt(self.area / math.pi)
@@ -350,6 +361,7 @@ def cut(V, F, panels: list[gymwall.Panel], owner, cams: list[dict] | None = None
             if float((N[faces] @ pan.n * A[faces]).sum()) < 0:      # a mesh wound inside out: a model's faces face out of the hold
                 tri = tri[:, ::-1]
             out.append(Hold("", k, at, pan.point(at[0], at[1], lift[2]), H, M, local, tri, seen, faces, pan.rough, lift[2], missing / (own_area + missing)))
+            out[-1].S = seen_face[faces]
     out.sort(key=lambda hold: -hold.area)
     for i, hold in enumerate(out):
         hold.id = f"h{i + 1}"
@@ -666,6 +678,148 @@ def matrix(pan: gymwall.Panel, at, pose: dict | None, metres_per_unit: float, li
     return [round(float(x), 6) for col in (ax, ay, az, o) for x in (*col, 1.0 if col is o else 0.0)]
 
 
+# ---- merging sightings -------------------------------------------------------------------------------------------------
+
+def _areas(V, F):
+    import numpy as np
+    return np.linalg.norm(np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]]), axis=1) / 2
+
+
+class _Near:
+    """Points kept on a grid, to ask whether others are near them: within `cell` for sure, and up to about three
+    times that (any point in the grid's next cells)."""
+
+    def __init__(self, cell: float):
+        import numpy as np
+        self.cell, self.keys = cell, np.zeros(0, np.int64)
+
+    def _key(self, P):
+        import numpy as np
+        ijk = np.floor(np.asarray(P, float) / self.cell).astype(np.int64) + (1 << 20)
+        return (ijk[:, 0] << 42) | (ijk[:, 1] << 21) | ijk[:, 2]
+
+    def add(self, P) -> None:
+        import numpy as np
+        if len(P):
+            self.keys = np.unique(np.concatenate([self.keys, self._key(P)]))
+
+    def has(self, P):
+        import numpy as np
+        k, out = self._key(P), np.zeros(len(P), bool)
+        if not len(self.keys):
+            return out
+        for di in (-1, 0, 1):
+            for dj in (-1, 0, 1):
+                for dk in (-1, 0, 1):
+                    out |= np.isin(k + ((di << 42) + (dj << 21) + dk), self.keys)
+        return out
+
+
+def _spread(V, F, spacing: float):
+    """Points over faces about `spacing` apart (their corners too), the same each time."""
+    import numpy as np
+    if not len(F):
+        return np.zeros((0, 3))
+    rng = np.random.default_rng(20261202)
+    a, b, c = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
+    n = np.minimum(np.maximum(1, np.ceil(_areas(V, F) / (spacing * spacing) * 2)), 400).astype(np.int64)
+    k = np.repeat(np.arange(len(F)), n)
+    r1, r2 = np.sqrt(rng.random(len(k))), rng.random(len(k))
+    return np.vstack([(1 - r1)[:, None] * a[k] + (r1 * (1 - r2))[:, None] * b[k] + (r1 * r2)[:, None] * c[k], a, b, c])
+
+
+def _covered(V, F, P, reach: float):
+    """Which faces have a point of P within `reach` of their middle, or within half their longest side (a fill
+    triangle spans what it guesses at, and what's seen there is anywhere under it)."""
+    import numpy as np
+    out = np.zeros(len(F), bool)
+    if not len(F) or not len(P):
+        return out
+    tri = V[F]
+    mid = tri.mean(axis=1)
+    r = np.maximum(reach, np.linalg.norm(tri - tri[:, [1, 2, 0]], axis=2).max(axis=1) / 2)
+    P = np.asarray(P, float)
+    per = max(1, int(4_000_000 // max(1, len(P))))
+    for k in range(0, len(F), per):
+        d = np.linalg.norm(mid[k:k + per, None, :] - P[None, :, :], axis=2)
+        out[k:k + per] = (d < r[k:k + per, None]).any(axis=1)
+    return out
+
+
+def merge(pieces: list[dict], rgb: str | None = None) -> dict:
+    """One model of a hold from several sightings of it, all in its entry's frame.
+
+    Args:
+        pieces: each {H, M, V, F, C (or None), S (or None: all seen), seen, open, rough}, the base (the one that saw
+            most) first.
+        rgb: the colour of a piece with none of its own, "#rrggbb".
+
+    Returns:
+        {H, M, V, F, C (None if no piece had colours), seen, open, rough, used: the pieces any of whose faces are in it}.
+        Its share seen is the base's, with what the others add counted first against the base's guesses they replace
+        and then against its holes.
+    """
+    import numpy as np
+    base = pieces[0]
+    if len(pieces) == 1:
+        return {**{k: base.get(k) for k in ("H", "M", "V", "F", "C", "seen", "open", "rough")}, "used": [0]}
+    reach = max(MERGE_M, 2 * max(float(p.get("rough") or 0) for p in pieces))
+    seen_of = [np.ones(len(p["F"]), bool) if p.get("S") is None else np.asarray(p["S"], bool) for p in pieces]
+    F0, V0 = np.asarray(base["F"]), np.asarray(base["V"], float)
+    parts = [(0, np.flatnonzero(seen_of[0]))]
+    near = _Near(reach / 1.5)
+    near.add(_spread(V0, F0[seen_of[0]], reach / 2))
+    added, others = 0.0, []
+    for k, p in enumerate(pieces[1:], 1):
+        V, F = np.asarray(p["V"], float), np.asarray(p["F"])
+        fs = np.flatnonzero(seen_of[k])
+        if not len(fs):
+            continue
+        pts = _spread(V, F[fs], reach / 2)
+        others.append(pts)
+        new = fs[~near.has(V[F[fs]].mean(axis=1))]
+        if len(new):
+            parts.append((k, new))
+            added += float(_areas(V, F[new]).sum())
+            near.add(_spread(V, F[new], reach / 2))
+    guesses = np.flatnonzero(~seen_of[0])
+    gone = _covered(V0, F0[guesses], np.vstack(others), reach) if len(guesses) and others else np.zeros(len(guesses), bool)
+    parts.insert(1, (0, guesses[~gone]))
+    A0 = _areas(V0, F0)
+    own, opened = float(A0.sum()), float(base.get("open") or 0.0)
+    missing = opened * own / (1 - opened) if opened < 1 else 0.0
+    seen_a, kept_guess, replaced = float(A0[seen_of[0]].sum()) + added, float(A0[guesses[~gone]].sum()), float(A0[guesses[gone]].sum())
+    left = max(0.0, missing - max(0.0, added - replaced))
+    total = max(seen_a + kept_guess + left, 1e-12)
+    one = [int(rgb[i:i + 2], 16) for i in (1, 3, 5)] if rgb else [150, 150, 150]
+    coloured = any(p.get("C") is not None for p in pieces)
+    Vs, Fs, Cs, off = [], [], [], 0
+    for k, faces in parts:
+        if not len(faces):
+            continue
+        p = pieces[k]
+        used, inv = np.unique(np.asarray(p["F"])[faces].ravel(), return_inverse=True)
+        Vs.append(np.asarray(p["V"], np.float32)[used])
+        Fs.append(inv.reshape(-1, 3) + off)
+        Cs.append(np.asarray(p["C"], np.uint8)[used] if p.get("C") is not None else np.tile(np.array(one, np.uint8), (len(used), 1)))
+        off += len(used)
+    # its map: the base's where it was seen, else another's that was; seen wherever any was
+    n = max(int(p["H"].shape[0]) for p in pieces) | 1
+
+    def grown(A, fill):
+        pad = (n - A.shape[0]) // 2
+        return np.pad(A, pad, constant_values=fill) if pad > 0 else A
+    H, M = grown(np.asarray(base["H"], np.float32), 0.0), grown(np.asarray(base["M"], bool), True)
+    known = M.copy()
+    for p in pieces[1:]:
+        h, m = grown(np.asarray(p["H"], np.float32), 0.0), grown(np.asarray(p["M"], bool), True)
+        take = ~known & m
+        H = np.where(take, h, H)
+        known |= m
+    return {"H": H, "M": known, "V": np.vstack(Vs), "F": np.vstack(Fs).astype(np.int32), "C": np.vstack(Cs) if coloured else None,
+            "seen": seen_a / total, "open": left / total, "rough": float(base.get("rough") or 0.0), "used": sorted({k for k, f in parts if len(f)})}
+
+
 # ---- files -----------------------------------------------------------------------------------------------------------
 
 def write_glb(path: Path, V, F, C=None, rgb: str | None = None, per_vertex: bool = True) -> None:
@@ -718,11 +872,23 @@ def load_map(gym_dir: Path, hid: str) -> dict | None:
         return None
 
 
-class Library:
-    """A gym's holds, as kept in its folder. One writer at a time (the server's gym work is one thread)."""
+def key(inst: dict) -> str:
+    """A sighting's name in its entry: its mesh's and its hold's in that mesh, as its piece's file is named."""
+    return f"{inst.get('mesh')}_{inst.get('hold')}"
 
-    def __init__(self, gym_dir: Path):
+
+class Library:
+    """A gym's holds, as kept in its folder. One writer at a time (the server's gym work is one thread).
+
+    Args:
+        may_merge: whether an entry's model may take a sighting (entry id, the sighting's instance -> bool); None:
+            any. A model made of none it may take is made of the one that saw most, so an entry always has one.
+    """
+
+    def __init__(self, gym_dir: Path, may_merge=None):
         self.dir = Path(gym_dir)
+        self.may_merge = may_merge
+        self._dirty: set[str] = set()
         try:
             rec = json.loads((self.dir / FILE).read_text())
             self.holds: list[dict] = rec["holds"] if isinstance(rec.get("holds"), list) else []
@@ -745,10 +911,21 @@ class Library:
         return self._maps[hid]
 
     def forget(self, mesh: str) -> None:
-        """Leave out a mesh's sightings (it's being looked over again, or it's gone). Its entries stay until prune(), so
-        that the same holds found again in it are the same entries."""
+        """Leave out a mesh's sightings (it's being looked over again, or it's gone), and their pieces. Its entries
+        stay until prune(), so that the same holds found again in it are the same entries; their models are made
+        again by settle() (or by take() of a sighting of them)."""
         for e in self.holds:
-            e["instances"] = [i for i in e.get("instances") or [] if i.get("mesh") != mesh]
+            gone = [i for i in e.get("instances") or [] if i.get("mesh") == mesh]
+            if gone:
+                e["instances"] = [i for i in e["instances"] if i.get("mesh") != mesh]
+                for i in gone:
+                    self._piece_path(e["id"], i).unlink(missing_ok=True)
+                self._dirty.add(e["id"])
+
+    def settle(self) -> int:
+        """Make again the models of entries whose sightings forget() changed: returns how many changed."""
+        dirty, self._dirty = self._dirty, set()
+        return sum(bool(self.remodel(e)) for e in self.holds if e["id"] in dirty and e.get("instances"))
 
     def prune(self) -> int:
         """Drop the entries nothing has seen (after forget()): returns how many went."""
@@ -758,7 +935,65 @@ class Library:
             self._maps.pop(e["id"], None)
             for ext in ("npz", "glb"):
                 (self.dir / "holds" / f"{e['id']}.{ext}").unlink(missing_ok=True)
+            pieces = self.dir / "holds" / e["id"]
+            if pieces.is_dir():
+                for f in pieces.glob("*.npz"):
+                    f.unlink(missing_ok=True)
+                pieces.rmdir()
         return len(gone)
+
+    def _piece_path(self, eid: str, inst: dict) -> Path:
+        return self.dir / "holds" / eid / f"{key(inst)}.npz"
+
+    def _keep_piece(self, eid: str, inst: dict, H, M, V, hold: Hold) -> None:
+        """A sighting's own piece, in its entry's frame, for merge()."""
+        import numpy as np
+        path = self._piece_path(eid, inst)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        arrays = {"H": np.asarray(H, np.float32), "M": np.asarray(M, bool), "V": np.asarray(V, np.float32), "F": np.asarray(hold.F, np.int32),
+                  "seen": np.float32(hold.seen), "open": np.float32(hold.open), "rough": np.float32(hold.rough)}
+        if hold.C is not None:
+            arrays["C"] = np.asarray(hold.C, np.uint8)
+        if hold.S is not None:
+            arrays["S"] = np.asarray(hold.S, bool)
+        tmp = path.with_suffix(".tmp.npz")
+        np.savez_compressed(tmp, **arrays)
+        tmp.replace(path)
+
+    def piece(self, eid: str, inst: dict) -> dict | None:
+        """A sighting's kept piece ({H, M, V, F, C, S, seen, open, rough}), or None (one taken before pieces were kept)."""
+        import numpy as np
+        try:
+            with np.load(self._piece_path(eid, inst)) as z:
+                return {k: (z[k] if k in z else None) for k in ("H", "M", "V", "F", "C", "S")} | {k: float(z[k]) for k in ("seen", "open", "rough")}
+        except (OSError, ValueError, KeyError):
+            return None
+
+    def may(self, eid: str, inst: dict) -> bool:
+        return True if self.may_merge is None else bool(self.may_merge(eid, inst))
+
+    def remodel(self, e: dict) -> bool:
+        """Make an entry's model of the sightings it may take (merge()), the one that saw most as the base; of the one
+        that saw most of all, if it may take none. Not for an entry with a sighting whose piece wasn't kept (from
+        before they were): its model stays as it is until that one's mesh is looked over again. Whether its model
+        changed."""
+        insts = e.get("instances") or []
+        got = [(i, self.piece(e["id"], i)) for i in insts]
+        if not got or any(p is None for _, p in got):
+            return False
+        use = [(i, p) for i, p in got if self.may(e["id"], i)] or [max(got, key=lambda x: x[1]["seen"])]
+        use.sort(key=lambda x: -x[1]["seen"])
+        sig = [[key(i), round(p["seen"], 4), int(len(p["F"])), round(p["open"], 4)] for i, p in use]
+        if e.get("model_of") == sig and (self.dir / "holds" / f"{e['id']}.npz").is_file():
+            return False
+        rgb = (e.get("colours") or [{}])[0].get("rgb")
+        m = merge([p for _, p in use], rgb)
+        base = use[0][0]
+        self._keep_model(e, m["H"], m["M"], m["V"], m["F"], m["C"], m["seen"], {"mesh": base.get("mesh"), "project": base.get("project"), "hold": base.get("hold")},
+                         m["rough"], m["open"])
+        e["merged"] = [key(use[k][0]) for k in m["used"]]
+        e["model_of"] = sig
+        return True
 
     def find(self, hold: Hold) -> tuple[dict, dict] | None:
         """The entry a hold is, with how its model lies on it (align()), or None. Only entries about its size are
@@ -801,47 +1036,54 @@ class Library:
         self._maps[e["id"]] = {**arrays, "cell": CELL, "C": arrays.get("C")}
 
     def take(self, hold: Hold, mesh: str, project: str | None = None, at: float | None = None, add: bool = True) -> dict | None:
-        """Put a hold in the library: as one more sighting of the entry it is (find()), or as a new entry.
-
-        A sighting that saw BETTER_BY more of the hold than its entry's model has becomes the model, turned and slid
-        into the model's own frame, so that earlier sightings' turns still hold.
+        """Put a hold in the library: as one more sighting of the entry it is (find()), or as a new entry. Its piece is
+        kept, turned and slid into the entry's own frame, and the entry's model made again (remodel()), so that
+        earlier sightings' turns still hold.
 
         Args:
             add: whether a hold that's no entry becomes one (not one seen too little to be a model).
 
         Returns:
             {lib: the entry's id, new: whether it was made now, pose: how the entry's model lies on this hold
-            ({turn_deg, shift, score, cover}; none for a new entry), better: whether this hold became its model,
-            filled: whether the model knows more of the hold than this sighting saw}; None for a hold that's no entry
-            and isn't added.
+            ({turn_deg, shift, score, cover}; none for a new entry), better: whether this hold is in the entry's
+            model now, filled: whether the model knows more of the hold than this sighting saw}; None for a hold
+            that's no entry and isn't added.
         """
         now = at or time.time()
         found = self.find(hold)
-        source = {"mesh": mesh, "project": project, "hold": hold.id}
         if found is None and not add:
             return None
         if found is None:
             e = {"id": secrets.token_hex(4), "v": VERSION, "kind": hold.kind, "colours": [], "instances": [], "count": 0, "created": now}
             self._colour(e, hold)
-            self._keep_model(e, hold.H, hold.M, hold.V, hold.F, hold.C, hold.seen, source, hold.rough, hold.open)
             self.holds.append(e)
-            pose, new, better = None, True, True
+            pose, new = None, True
+            H, M, V = hold.H, hold.M, hold.V
         else:
             e, pose = found
-            # its model's own mesh looked over again: what was made of it then is out of date, better or worse
-            again = (e.get("source") or {}).get("mesh") == mesh and not any(i.get("mesh") == mesh for i in e["instances"])
-            new, better = False, again or hold.seen > (e.get("seen") or 0.0) + BETTER_BY
+            new = False
             self._colour(e, hold)
-            if better:
-                H, M, V = turned(hold.H, hold.M, hold.V, pose, max(hold.H.shape[0], int(e.get("n") or 0)) | 1)
-                self._keep_model(e, H, M, V, hold.F, hold.C, hold.seen, source, hold.rough, hold.open)
-        e["instances"].append({"mesh": mesh, "project": project, "hold": hold.id, "at": now, "seen": round(hold.seen, 3),
-                               **({"turn_deg": pose["turn_deg"], "shift": pose["shift"], "score": pose["score"]} if pose else {"turn_deg": 0.0, "shift": [0.0, 0.0]})})
+            H, M, V = turned(hold.H, hold.M, hold.V, pose, max(hold.H.shape[0], int(e.get("n") or 0)) | 1)
+        inst = {"mesh": mesh, "project": project, "hold": hold.id, "at": now, "seen": round(hold.seen, 3),
+                **({"turn_deg": pose["turn_deg"], "shift": pose["shift"], "score": pose["score"]} if pose else {"turn_deg": 0.0, "shift": [0.0, 0.0]})}
+        e["instances"].append(inst)
+        self._keep_piece(e["id"], inst, H, M, V, hold)
+        if not self.remodel(e):
+            # as before pieces were kept: an entry with a sighting from then takes a hold whole as its model, if it saw
+            # more of it, or if it's of the mesh its model was made from (looked over again: that's out of date)
+            legacy = any(self.piece(e["id"], i) is None for i in e["instances"])
+            again = (e.get("source") or {}).get("mesh") == mesh and sum(i.get("mesh") == mesh for i in e["instances"]) == 1
+            if not (self.dir / "holds" / f"{e['id']}.npz").is_file() or (legacy and (again or hold.seen > (e.get("seen") or 0.0) + BETTER_BY)):
+                self._keep_model(e, H, M, V, hold.F, hold.C, hold.seen, {"mesh": mesh, "project": project, "hold": hold.id}, hold.rough, hold.open)
+                e["merged"] = [key(inst)]
+                e.pop("model_of", None)
         per_mesh: dict[str, int] = {}
         for i in e["instances"]:
             per_mesh[i["mesh"]] = per_mesh.get(i["mesh"], 0) + 1
         e["count"], e["updated"] = max(per_mesh.values()), now
-        return {"lib": e["id"], "new": new, "pose": pose, "better": better, "filled": not new and not better and (e.get("seen") or 0) > hold.seen + BETTER_BY}
+        self._dirty.discard(e["id"])
+        better = key(inst) in (e.get("merged") or [])
+        return {"lib": e["id"], "new": new, "pose": pose, "better": better, "filled": not new and (e.get("seen") or 0) > hold.seen + BETTER_BY}
 
     def _colour(self, e: dict, hold: Hold) -> None:
         """Count a hold's colour among its entry's: one of those it has (by name), or one more."""

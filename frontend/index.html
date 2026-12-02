@@ -6358,9 +6358,11 @@ function meshScrollRestore(){
 }
 function renderMeshes(filter = true){
   meshScrollMark();
-  const el = $('#meshes'); el.innerHTML = meshesCache.length ? '' : '<div class="status">No meshes yet.</div>';
-  const older = meshesCache.filter(m => m.replaced_by).length;
-  const all = meshesCache.filter(m => $('#m-older').checked || !m.replaced_by);
+  // a capture taken to add holds to a gym's library: its holds are on the gym's page, its mesh only kept
+  const listed = meshesCache.filter(m => !m.gym_holds);
+  const el = $('#meshes'); el.innerHTML = listed.length ? '' : '<div class="status">No meshes yet.</div>';
+  const older = listed.filter(m => m.replaced_by).length;
+  const all = listed.filter(m => $('#m-older').checked || !m.replaced_by);
   if (filter) renderMeshFilter(all);
   $('#m-sort').value = meshView.sort; $('#m-dir').textContent = meshView.desc ? '↓' : '↑';
   $('#m-nobad').checked = !!meshView.noBad; $('#m-nomine').checked = !!meshView.noMineBad; $('#m-onlybeta').checked = !!meshView.onlyBeta;
@@ -6377,9 +6379,9 @@ function renderMeshes(filter = true){
     || Object.values(meshView.ranges).some(r => r && (r[0] != null || r[1] != null)));
   $('#m-filter-note').textContent = narrowed ? `(showing ${shown.length} of ${all.length})` : '';
   // each mesh once, however many climbs link to it; a boulder's own mesh and its climbs' own are each one
-  $('#m-count').textContent = meshesCache.length ? `(${narrowed ? `${shown.length} shown of ` : ''}${meshesCache.length - older}${$('#m-older').checked && older ? `, and ${older} older` : ''})` : '';
+  $('#m-count').textContent = listed.length ? `(${narrowed ? `${shown.length} shown of ` : ''}${listed.length - older}${$('#m-older').checked && older ? `, and ${older} older` : ''})` : '';
   $('#m-older').parentNode.lastChild.textContent = ` Show older versions of rebuilt meshes (${older})`;
-  if (meshesCache.length && !shown.length) el.innerHTML = `<div class="status">${meshWords.length ? 'No mesh matches the search' + (narrowed && shown.length < all.filter(m => meshWords.every(w => meshHay(m).includes(w))).length ? ' and fits the filter.' : '.') : 'No mesh fits the filter.'}</div>`;
+  if (listed.length && !shown.length) el.innerHTML = `<div class="status">${meshWords.length ? 'No mesh matches the search' + (narrowed && shown.length < all.filter(m => meshWords.every(w => meshHay(m).includes(w))).length ? ' and fits the filter.' : '.') : 'No mesh fits the filter.'}</div>`;
   for (const m of shown) {     // the mesh in view highlighted in its place
     const d = document.createElement('div'); d.className = 'card mesh' + (m.hidden ? ' dim' : '') + (m.id === pinnedMesh ? ' pinned' : '');
     d.dataset.mesh = m.id;

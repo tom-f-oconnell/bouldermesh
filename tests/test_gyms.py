@@ -214,6 +214,41 @@ with tempfile.TemporaryDirectory() as td:
     lib.forget("m1")
     assert lib.take(whole[0], "m1")["better"] and lib.holds[0]["full"]
 
+# two captures, each missing another side of the hold (not meshed there): its model is both, merged, and knows more of it
+# than either; a sighting the library may not take (one of a capture still to be approved) is left out until it may
+def holed_at(lo: int, hi: int):
+    cut_out = cells[i0:i1, lo:hi].ravel()
+    k = np.ones(len(part["F"]), bool)
+    k[cut_out] = k[cut_out + (ny - 1) * (nx - 1)] = False
+    F = part["F"][k]
+    return holdlib.cut(part["V"] * kp, F, *gymwall.panels(part["V"] * kp, F, eyes=np.array([c["c"] for c in cp])), cp)[0]
+
+
+right, left = holed_at(89, 120), holed_at(30, 61)
+assert len(right) == 1 and len(left) == 1 and right[0].open > 0.05 and left[0].open > 0.05 and right[0].S is not None, (right[0].open, left[0].open)
+allowed = {"p1"}
+with tempfile.TemporaryDirectory() as td:
+    lib = holdlib.Library(pathlib.Path(td), may_merge=lambda eid, inst: inst["project"] in allowed)
+    first = lib.take(right[0], "m1", "p1")
+    other = lib.take(left[0], "m2", "p2")
+    e = lib.holds[0]
+    assert len(lib.holds) == 1 and other["lib"] == first["lib"] and not other["new"], other
+    assert not other["better"] and e["merged"] == ["m1_h1"] and e["seen"] == round(right[0].seen, 3), "p2's isn't taken yet"
+    assert (pathlib.Path(td) / "holds" / e["id"] / "m2_h1.npz").is_file()
+    allowed.add("p2")
+    v = e["model_v"]
+    assert lib.remodel(e) and e["model_v"] == v + 1 and sorted(e["merged"]) == ["m1_h1", "m2_h1"], e
+    assert e["seen"] > max(right[0].seen, left[0].seen) + 0.05 and e["open"] < min(right[0].open, left[0].open), (e["seen"], e["open"], right[0].seen, left[0].seen)
+    merged = holdlib.load_map(pathlib.Path(td), e["id"])
+    assert len(merged["F"]) > max(len(right[0].F), len(left[0].F)) and len(merged["F"]) < len(right[0].F) + len(left[0].F)
+    assert merged["V"][:, 0].min() < right[0].V[:, 0].min() - 0.01 or merged["V"][:, 0].max() > right[0].V[:, 0].max() + 0.01, "it reaches where the base had no mesh"
+    assert float(merged["V"][:, 2].max()) < 0.056 and float(merged["V"][:, 2].min()) > -0.01
+    assert not lib.remodel(e), "nothing changed: made again only when its sightings are"
+    lib.forget("m2")
+    assert lib.settle() == 1 and e["merged"] == ["m1_h1"] and not (pathlib.Path(td) / "holds" / e["id"] / "m2_h1.npz").exists()
+    lib.forget("m1")
+    assert lib.prune() == 1 and not (pathlib.Path(td) / "holds" / e["id"]).exists()
+
 # no floor holds unless asked for: a hold lying on the floor is one only with floors
 k1 = w1["metres_per_unit"]
 flat = wall([{"seed": 3, "at": (0.5, 0.5), "turn_deg": 20.0}], size=(1.2, 1.0), overhang_deg=-90.0, floor=False, seed=5)     # a wall laid flat: a floor

@@ -106,6 +106,19 @@ assert (apart[~np.eye(len(names), dtype=bool)] > 0.03).all(), apart.round(3).min
 assert apart[names.index("crimp6"), names.index("crimp10")] < apart[names.index("crimp6"), names.index("edge20")] < apart[names.index("crimp6"), names.index("jug")]
 
 
+# ------------------------------------------------------------- the way up of a hold with one edge or face to grab
+for name in ("edge20", "crimp10", "jug", "slope20", "incut20", "short20"):
+    V, F = library[name]
+    for deg in (0, 37, 90, -120, 180):
+        up = grip.upright(made((gs.turn(V, deg), F)))
+        assert up is not None and abs((up + deg + 180) % 360 - 180) < 8, (name, deg, up)
+    back = grip.summary(grip.turned(made((gs.turn(V, 90), F)), grip.spun(grip.upright(made((gs.turn(V, 90), F))))))
+    assert back["way"] == "down", (name, back)
+assert grip.upright(recs["rail40"]) is None and grip.upright(recs["dome"]) is None, (grip.upright(recs["rail40"]), grip.upright(recs["dome"]))
+assert grip.upright(recs["two"]) is None, "a pocket holds a pull up as well as down: no one way up"
+assert grip.upright(flat) is None
+
+
 # ------------------------------------------------- in a mesh as a boulder's, turned, on a leaning wall: nearest its own model
 STACK = np.stack([grip.vector(recs[n]) for n in names])
 

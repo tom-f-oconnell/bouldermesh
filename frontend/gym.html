@@ -69,7 +69,7 @@
   <div id="msg">Loading…</div>
   <div id="page"></div>
 </main>
-<dialog id="look"><canvas id="big"></canvas><div class="body"><div id="about"></div><p class="mute">Drag to turn it, scroll or pinch to zoom. The flat grey under it is the wall.</p><button id="close">Close</button></div></dialog>
+<dialog id="look"><canvas id="big"></canvas><div class="body"><div id="about"></div><p class="mute">Drag to turn it, scroll or pinch to zoom. The flat grey under it is the wall. A hold with one edge, or one face to grab, is shown with that at the top.</p><button id="close">Close</button></div></dialog>
 <dialog id="photo"><div class="frame"><img id="photoimg" alt=""><div class="ring" id="ring"></div>
   <button class="step prev" id="photoprev" aria-label="The photo before" title="The photo before (←)"><span>‹</span></button><button class="step next" id="photonext" aria-label="The photo after" title="The photo after (→)"><span>›</span></button></div><div class="body"><span id="photosay"></span> <button id="photoclose">Close</button></div></dialog>
 <script type="module">
@@ -126,26 +126,44 @@ async function api(url, opt = {}) {
 // ---- holds' models, drawn ------------------------------------------------------------------------------------------------
 const loader = new GLTFLoader(), models = new Map();
 const model = url => { if (!models.has(url)) models.set(url, loader.loadAsync(url).then(g => g.scene)); return models.get(url); };
-// A hold's model with the wall under it, lit from above its top left: its own frame has +Z out of the wall and +Y up it
-function stage(hold, obj) {
-  const scene = new THREE.Scene(), reach = Math.max(hold.r_m * 2.2, 0.05);
+// A hold's model, lit from above its top left: its own frame has +Z out of the wall and +Y up it. It's turned about
+// the wall's normal by its up_deg, where it has one (its one edge, or the one face a hand grabs, at the top). With
+// wall, the wall under it is drawn (the dialog's); the cards' pictures have none
+function stage(hold, obj, wall) {
+  const scene = new THREE.Scene(), it = obj.clone(), reach = Math.max(hold.r_m * 2.2, 0.05);
   scene.background = new THREE.Color(0xd9d6cf);
-  const wall = new THREE.Mesh(new THREE.PlaneGeometry(reach * 2, reach * 2), new THREE.MeshStandardMaterial({ color: 0xb9b6ae, roughness: 1 }));
-  wall.position.z = -0.0005;
-  scene.add(wall, obj.clone(), new THREE.HemisphereLight(0xffffff, 0x777777, 1.6));
+  it.rotation.z = THREE.MathUtils.degToRad(hold.up_deg || 0);
+  scene.add(it, new THREE.HemisphereLight(0xffffff, 0x777777, 1.6));
+  const box = new THREE.Box3().setFromObject(it);
+  if (wall) {
+    const plane = new THREE.Mesh(new THREE.PlaneGeometry(reach * 2, reach * 2), new THREE.MeshStandardMaterial({ color: 0xb9b6ae, roughness: 1 }));
+    plane.position.z = -0.0005;
+    scene.add(plane);
+  }
   const sun = new THREE.DirectionalLight(0xffffff, 2.2);
   sun.position.set(-1, 2, 2.5);
   scene.add(sun);
-  return { scene, reach };
+  return { scene, reach, box };
 }
-const eye = (camera, reach, h) => { camera.position.set(reach * 0.9, -reach * 1.5, reach * 1.9 + h); camera.up.set(0, 0, 1); camera.lookAt(0, 0, h / 2); };
+// square on to the wall, as a hold is seen on a vertical wall from in front of it, the whole hold in the picture
+function eye(camera, box) {
+  const mid = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
+  const half = Math.max(size.x / camera.aspect, size.y, 0.02) / 2 * 1.15;
+  const far = half / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  camera.position.set(mid.x, mid.y, box.max.z + far);
+  camera.near = far / 50; camera.far = far * 30 + size.z;
+  camera.up.set(0, 1, 0);
+  camera.lookAt(mid.x, mid.y, box.max.z / 2);
+  camera.updateProjectionMatrix();
+  return new THREE.Vector3(mid.x, mid.y, box.max.z / 2);
+}
 let small = null;      // one renderer for every card's picture
 async function picture(hold, canvas) {
   const obj = await model(hold.glb);
   small ||= new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
   small.setSize(340, 340, false);
-  const { scene, reach } = stage(hold, obj), camera = new THREE.PerspectiveCamera(32, 1, reach / 50, reach * 20);
-  eye(camera, reach, hold.h_m);
+  const { scene, box } = stage(hold, obj, false), camera = new THREE.PerspectiveCamera(32, 1, 0.001, 10);
+  eye(camera, box);
   small.render(scene, camera);
   canvas.width = canvas.height = 340;
   canvas.getContext('2d').drawImage(small.domElement, 0, 0);
@@ -156,15 +174,15 @@ async function look(hold) {
   $('#about').innerHTML = about(hold, true);
   dlg.showModal();
   seenIn(hold);
-  const obj = await model(hold.glb), { scene, reach } = stage(hold, obj);
+  const obj = await model(hold.glb), { scene, box } = stage(hold, obj, true);
   big?.stop();
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.setSize(canvas.clientWidth, canvas.clientHeight, false);
-  const camera = new THREE.PerspectiveCamera(32, canvas.clientWidth / canvas.clientHeight, reach / 50, reach * 30);
-  eye(camera, reach, hold.h_m);
+  const camera = new THREE.PerspectiveCamera(32, canvas.clientWidth / canvas.clientHeight, 0.001, 10);
+  const target = eye(camera, box);
   const controls = new OrbitControls(camera, canvas);
-  controls.target.set(0, 0, hold.h_m / 2);
+  controls.target.copy(target);
   let on = true;
   const frame = () => { if (!on) return; controls.update(); renderer.render(scene, camera); requestAnimationFrame(frame); };
   big = { stop() { on = false; controls.dispose(); renderer.dispose(); } };
@@ -205,17 +223,32 @@ function showPhoto(ph, said) {
   $('#photosay').textContent = said;
   if (!$('#photo').open) $('#photo').showModal();
 }
-// A hold's sightings with their photos, under what's said of it in its dialog: asked for when it's opened
+// A hold's sightings with their photos, under what's said of it in its dialog: asked for when it's opened. For an
+// editor, each says whether the hold's model is made of it too, and a sighting of a capture whose account's uploads
+// aren't approved as they come waits for an editor to say it may be
+const MERGE_SAY = { auto: 'in its model', approved: 'in its model (approved)', declined: 'left out of its model', waiting: 'waiting to be approved for its model' };
 async function seenIn(hold) {
   const el = $('#seenin');
   if (!el) return;
   try {
     const { sightings } = await api(`/api/gyms/${gymId}/holds/${hold.id}/photos`);
     if ($('#seenin') !== el) return;
-    el.innerHTML = sightings.map((s, i) => meshLink(s.mesh, s.name)
-      + (s.photos.length ? ` from <a href="${esc(s.photos[0].url)}" data-s="${i}" class="ph" title="Its photos that show this hold">${plural(s.photos.length, 'photo')}</a>` : ' <span class="mute">(in none of its photos)</span>')).join(' · ') || 'Seen in no capture you can see';
+    el.innerHTML = sightings.map((s, i) => `${esc(s.name || 'a capture')}`
+      + (s.photos.length ? `: <a href="${esc(s.photos[0].url)}" data-s="${i}" class="ph" title="Its photos that show this hold">${plural(s.photos.length, 'photo')}</a>` : ' <span class="mute">(in none of its photos)</span>')
+      + (s.merge ? ` <span class="tag"${s.merge === 'waiting' ? ' style="color:var(--part)"' : ''} title="${s.merged ? 'Some of what it saw is in the model' : 'Nothing of it is in the model'}">${MERGE_SAY[s.merge]}${s.merge !== 'declined' && !s.merged && s.merge !== 'waiting' ? ': nothing new from it' : ''}</span>`
+        + (s.merge === 'waiting' || s.merge === 'declined' ? ` <button data-merge="${i}" data-ok="1">Merge</button>` : '')
+        + (s.merge !== 'declined' ? ` <button data-merge="${i}" data-ok="0">Leave out</button>` : '')
+        + (s.merge === 'approved' || s.merge === 'declined' ? ` <button data-merge="${i}" data-ok="" title="As its account's uploads go: merged if they're approved as they come, else waiting">Undo</button>` : '') : '')).join('<br>') || 'Seen in no capture you can see';
     el.querySelectorAll('a.ph').forEach(a => { a.onclick = ev => { ev.preventDefault(); const s = sightings[+a.dataset.s]; showPhotos(s.photos, 0, s.name || s.mesh); }; });
-  } catch { /* the captures' links stay */ }
+    el.querySelectorAll('button[data-merge]').forEach(b => { b.onclick = async () => {
+      const s = sightings[+b.dataset.merge], ok = b.dataset.ok === '' ? null : b.dataset.ok === '1';
+      try {
+        await api(`/api/gyms/${gymId}/holds`, { json: { ids: [hold.id], merge: { project: s.project, ok } } });
+        b.parentNode.querySelectorAll('button[data-merge]').forEach(x => { x.disabled = true; });
+        b.insertAdjacentHTML('afterend', ' <span class="mute">Kept: its model is made again in a moment (reload the page to see it).</span>');
+      } catch (e) { b.insertAdjacentHTML('afterend', ` <span class="mute">${esc(e.message)}</span>`); }
+    }; });
+  } catch { /* the captures' names stay */ }
 }
 $('#look').addEventListener('close', () => { big?.stop(); big = null; });
 
@@ -230,10 +263,8 @@ function about(h, long) {
   const fixed = h.type !== 'volume' || h.fixed == null ? '' : `<br><span class="mute">${h.fixed ? 'Part of the wall, as far as setting goes' : 'Moved by setters, like a hold'}</span>`;
   const sorted = long ? `<br><span class="mute">Sorted as ${h.typed ? `a ${TYPE_ONE[h.type].toLowerCase()} by an editor (by its shape: ${TYPE_ONE[h.type_auto].toLowerCase()}, ${esc(h.type_why)})` : `${esc(h.type_why)}`}</span>` : '';
   return `${swatches(h)}<b>${TYPE_ONE[h.type] || 'Hold'}</b> ${cm(h.r_m * 2)} across, ${cm(h.h_m)} out${h.grip ? `<br>${esc(h.grip.replace(/^[a-z]+, (?=\d)/, ''))}` : ''}<br>${seen}${fixed}${sorted}<br><span class="mute">${times}${long && colours ? ` · ${esc(colours)}` : ''}${long ? ` · ${h.faces} triangles` : ''}</span>`
-    + (long ? `<br><span class="mute" id="seenin">${[...new Set(h.sightings.map(s => s.mesh))].map(m => meshLink(m, captureNames[m])).join(' · ')}</span>` : '');
+    + (long ? `<br><span class="mute" id="seenin">${[...new Set(h.sightings.map(s => s.mesh))].map(m => esc(captureNames[m] || 'a capture')).join(' · ')}</span>` : '');
 }
-// a capture's mesh, as "mesh" with its name on hovering
-const meshLink = (id, name) => `<a href="/m/${esc(id)}" title="${esc(name || id)}: open its mesh">mesh</a>`;
 function wallFigure(sec, n, names) {
   const pans = sec.panels.filter(p => p.outline?.length >= 3 && p.kind !== 'floor');      // the floor in front of it isn't the wall
   if (!pans.length) return '';
@@ -264,7 +295,8 @@ function card(h, i, editor) {
       ${h.type === 'volume' ? `<select class="setfixed" title="Whether setters treat it as part of the wall"><option value="">wall or movable?</option><option value="1"${h.fixed === true ? ' selected' : ''}>part of the wall</option><option value="0"${h.fixed === false ? ' selected' : ''}>movable</option></select>` : ''}
       <button data-do="${st === 'hidden' ? 'shown' : 'hidden'}" title="${st === 'hidden' ? 'Everyone sees it again' : 'Only editors see it'}">${st === 'hidden' ? 'Show' : 'Hide'}</button>
       <button data-do="deleted" title="Out of the library for everyone: the page, the apps, the viewer and the setter. It can be restored from Deleted, at the bottom">Delete</button>`}</div>`;
-  return `<div class="card${st === 'shown' ? '' : ' put'}" data-i="${i}"><canvas width="8" height="8"></canvas><div class="body">${about(h)}</div>${tools}</div>`;
+  const waiting = h.waiting ? ` <span class="tag" style="color:var(--part)" title="Captures whose account's uploads aren't approved as they come: open the hold to say whether its model is made of them too">${h.waiting} to approve</span>` : '';
+  return `<div class="card${st === 'shown' ? '' : ' put'}" data-i="${i}"><canvas width="8" height="8"></canvas><div class="body">${about(h)}${waiting}</div>${tools}</div>`;
 }
 let TYPES = [];
 const typeOptions = h => `<option value="auto"${h.typed ? '' : ' selected'}>${esc(TYPE_ONE[h.type_auto])} (by its shape)</option>` + TYPES.filter(([t]) => t !== 'unsorted').map(([t]) => `<option value="${t}"${h.typed && h.type === t ? ' selected' : ''}>${esc(TYPE_ONE[t])}</option>`).join('');

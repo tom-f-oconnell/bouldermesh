@@ -440,7 +440,8 @@ def untracked(check: dict | None) -> bool:
 
 def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None, metres_per_unit: float, cams: list[dict],
         photos: Path | None = None, marked: list[dict] | None = None, floors: bool = False, ties: dict[str, dict] | None = None,
-        log=None, now: float | None = None, replaces: list[str] | None = None, prior: list[gymwall.Panel] | None = None, untrusted: str | None = None) -> dict:
+        log=None, now: float | None = None, replaces: list[str] | None = None, prior: list[gymwall.Panel] | None = None, untrusted: str | None = None,
+        may_merge=None) -> dict:
     """Look a gym capture's mesh over: its panels, its holds, and which library holds they are. The library takes those
     that are new to it (seen well enough: SEEN_LEAST), and what the mesh gave it before is left out first, so a mesh
     looked over again changes nothing: its holds are the entries they were.
@@ -457,6 +458,7 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
         prior: what other captures know of its wall (prior_panels()): its holds are cut with that too (bare wall they
             saw is wall here; a panel only they saw is one here), so a hold isn't missed for the wall round it being
             hidden, in this set, under others.
+        may_merge: which sightings library models may be made of (holdlib.Library's); None: any.
 
     Returns:
         What's kept as RECORD.
@@ -501,7 +503,7 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
         name_of[hid] = str(left[k].get("id") or f"m{k}")
         taken.add(k)
         phone[hid] = told(left[k], d, panels[by_id[hid].panel].n)
-    lib = holdlib.Library(gym_dir)
+    lib = holdlib.Library(gym_dir, may_merge)
     for was in [mesh] + list(replaces or []):
         lib.forget(was)
     rows = []
@@ -521,6 +523,7 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
         else:
             row.update(lib=None, new=False, full=False, filled=False)
         rows.append(row)
+    lib.settle()        # the entries the mesh (or an older version of it) gave a sighting to before, and doesn't now
     for e in lib.holds:     # an entry's `full` may have changed since a row was written: the last word
         for row in rows:
             if row["lib"] == e["id"]:

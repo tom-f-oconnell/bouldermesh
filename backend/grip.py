@@ -611,6 +611,46 @@ def summary(rec: dict, kind: str = "hand", towards=None) -> dict:
             "guessed": round(guessed, 2), "text": text}
 
 
+UP_SECOND = 0.8         # a hold whose best pull more than UP_APART_DEG round from its best holds this share as much has no
+UP_APART_DEG = 60.0     # one edge or face to grab (a guess: no hold sorted by hand has been set against it)
+UP_FLAT = 0.75          # pulls further out of the wall or into it than this (the share of them that's along z) say nothing of up
+UP_WIDE_MM = 80.0       # and a pull counts less where less is held side by side than four fingers' width (an edge's ends hold side pulls)
+
+
+def upright(rec: dict) -> float | None:
+    """The turn about the wall's normal (degrees, anticlockwise seen from in front) that puts a hold's one edge, or
+    the one face a hand grabs, at its top: its best pull (used()'s measure, with no way of holding it preferred, and
+    less for a narrow hold: UP_WIDE_MM) made straight down. None if no pull along the wall stands out (a pinch, a hold with edges all round, or nothing to
+    hold), or if what's best is pressing into the wall or pulling out from it."""
+    np = _np()
+    D = directions()
+    w = pulls("hand", rec["out"])
+    score = beyond(rec) @ np.array([0.2, 0.35, 0.3, 0.15]) * (w / w.max()) * np.sqrt(np.clip(np.asarray(rec["width"], float) / UP_WIDE_MM, 0, 1))
+    along = np.abs(D[:, 2]) < UP_FLAT
+    if not along.any() or float(score[along].max()) <= 0:
+        return None
+    i = int(np.argmax(np.where(along, score, -1.0)))
+    if beyond(rec)[i][1] < 0.15:        # summary()'s "nothing to hold"
+        return None
+    ang = np.arctan2(D[:, 1], D[:, 0])
+    off = lambda phi: np.abs((ang - phi + math.pi) % (2 * math.pi) - math.pi)  # noqa: E731
+    phi = math.atan2(float(D[i, 1]), float(D[i, 0]))
+    second = float(score[along & (off(phi) > math.radians(UP_APART_DEG))].max()) if (along & (off(phi) > math.radians(UP_APART_DEG))).any() else 0.0
+    if second >= UP_SECOND * float(score[i]):
+        return None
+    # the directions are ~17 degrees apart: the way between those near the best that hold nearly as much
+    near = along & (off(phi) < math.radians(35)) & (score >= 0.85 * score[i])
+    phi = math.atan2(float((score[near] * np.sin(ang[near])).sum()), float((score[near] * np.cos(ang[near])).sum()))
+    return round((math.degrees(-math.pi / 2 - phi) + 180) % 360 - 180, 1)
+
+
+def spun(deg: float):
+    """The turn of a frame about its z (anticlockwise seen from in front), as turned() takes it."""
+    np = _np()
+    t = math.radians(deg)
+    return np.array([[math.cos(t), -math.sin(t), 0.0], [math.sin(t), math.cos(t), 0.0], [0.0, 0.0, 1.0]])
+
+
 # ------------------------------------------------------------------------------------------------------------ files
 KEYS = ("fit", "pinch", "at", "depth", "width", "face", "out")
 NUMBERS = ("edge_mm", "spacing", "area_mm2", "samples", "guessed")

@@ -280,6 +280,38 @@ assert 0 <= first["x"] <= 1 and 0 <= first["y"] <= 1 and 0 < first["r"] <= 0.5 a
 print("photos:", seen_in[0]["hold"], [(ph["name"], ph["x"], ph["y"], ph["r"]) for ph in seen_in[0]["photos"]])
 assert [c["by"] for c in lib_view["captures"]] == [None] * len(lib_view["captures"]), "the site's own captures are from nobody"
 
+# a library hold's model is made of every sighting it may take: the site's own and pre-approved accounts' at once, others'
+# once an editor says (no notification either way); an editor can leave any out, or put it back as its account goes
+assert all("up_deg" in h for h in lib_view["library"]) and all(s["merge"] == "auto" for h in lib_view["library"] for s in h["sightings"])
+server.q("UPDATE projects SET user_id=? WHERE id=?", "nobody-approved", "aaaa00000002", write=True)
+two = next(h for h in get(f"/api/gyms/{g['id']}")["library"] if len(h["sightings"]) == 2)
+assert two["waiting"] == 1 and {s["project"]: s["merge"] for s in two["sightings"]} == {"aaaa00000001": "auto", "aaaa00000002": "waiting"}, two
+entry = lambda: next(e for e in holdlib.Library(server.GYMS / g["id"]).holds if e["id"] == two["id"])  # noqa: E731
+server._gym_job(("merge", g["id"], two["id"]))
+assert entry()["merged"] == [f"bbbb00000001_{next(s['hold'] for s in two['sightings'] if s['mesh'] == 'bbbb00000001')}"], entry()["merged"]
+assert post(f"/api/gyms/{g['id']}/holds", {"ids": [two["id"]], "merge": {"project": "aaaa00000002", "ok": True}})["marked"] == 1
+server._gym_job(server._gyms_wanted.get())
+assert len(entry()["merged"]) == 2 and entry()["model_of"][1][0].startswith("bbbb00000002"), entry()
+said = {s["project"]: s for s in get(f"/api/gyms/{g['id']}/holds/{two['id']}/photos")["sightings"]}
+assert said["aaaa00000002"]["merge"] == "approved" and said["aaaa00000002"]["merged"] is not None, said
+assert "merge" not in server.hold_photos(g["id"], two["id"], set(), None)[0], "only editors are told"
+assert post(f"/api/gyms/{g['id']}/holds", {"ids": [two["id"]], "merge": {"project": "aaaa00000002", "ok": None}})["marked"] == 1
+server._gym_job(server._gyms_wanted.get())
+assert len(entry()["merged"]) == 1 and holdtypes.marks(server.GYMS / g["id"]) == {}
+for bad in ({"ids": [two["id"]], "merge": {"project": "x/y", "ok": True}}, {"ids": [two["id"]], "merge": {"project": "aaaa00000002", "ok": "yes"}}):
+    try:
+        post(f"/api/gyms/{g['id']}/holds", bad)
+        raise AssertionError(bad)
+    except urllib.error.HTTPError as e:
+        assert e.code == 400, e.code
+server.q("UPDATE projects SET user_id=NULL WHERE id=?", "aaaa00000002", write=True)
+server._gym_job(("merge", g["id"], two["id"]))
+assert len(entry()["merged"]) >= 1
+
+# a capture taken to add holds is left out of the Meshes tab's list (its holds are on its gym's page), but kept
+rows = {r["id"]: r for r in server.mesh_list(True, None, {})}
+assert rows["bbbb00000003"].get("gym_holds") and not rows["bbbb00000001"].get("gym_holds"), rows["bbbb00000003"]
+
 page, headers = get(f"/gym/{g['id']}", raw=True)
 assert b"<title>" in page and headers["Content-Type"].startswith("text/html") and headers["X-Frame-Options"] == "DENY"
 assert get("/gyms", raw=True)[0] == page == get("/", raw=True)[0] == get(f"/gym/{g['id']}/replicas", raw=True)[0]

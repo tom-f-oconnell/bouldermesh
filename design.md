@@ -3590,10 +3590,37 @@ tries every turn 7.5° apart on a coarse copy, then closes in on the best three 
 
 **The library** (`holdlib.Library`, `data/gyms/<gym>/`) keeps each shape once: its map, its piece of the mesh as a
 GLB in its own frame (the wall at z = 0, +Z out, +Y up as first captured, metres, vertex colours from the photos that
-saw it best), its colours, and every sighting with its turn. A sighting that saw a tenth more of the hold than the
-model has becomes the model, turned into the model's frame so that earlier sightings' turns still hold. A hold seen
-under 35% is looked for but never added. A mesh looked over again gives the same entries: its sightings are taken out
-first, and entries nothing has seen any more go.
+saw it best), its colours, and every sighting with its turn. A hold seen under 35% is looked for but never added. A
+mesh looked over again gives the same entries: its sightings are taken out first, and entries nothing has seen any
+more go.
+
+**Sightings merged into one model** (`holdlib.merge()`, Dec 2). Each sighting's own piece is kept, turned and slid
+into its entry's frame (`holds/<entry>/<mesh>_<hold>.npz`), and the entry's model is made again from them whenever
+they change:
+
+- *The base* is the sighting that saw most of the hold. What its cameras saw is kept. Each other sighting adds the
+  faces it saw that aren't within 3 mm of what's already there (or twice the meshes' roughness): alignment is good to
+  a millimetre or two along the wall, and nothing is stitched, so pieces meet with seams of a few millimetres.
+- *Guesses give way.* The base's unseen faces (the mesher's fill) are dropped where another sighting saw anything
+  within half their longest side; elsewhere they stay, as the only shape there is.
+- *How much is seen* is the base's, with what the others add counted first against the guesses they replaced, then
+  against the base's holes. Its height map is the base's where it was seen, else another's, seen where any was.
+- *Which sightings.* As uploads to outdoor meshes: those of accounts approved as they come (owner, editors,
+  moderators, uploaders; the site's own) at once, others' once an editor says so in the hold's dialog on the gym's
+  page (marks.json's `merge`, by capture). No notification either way, nor when the model is made again. A model none
+  of whose sightings may be taken is the one that saw most, so every entry has one.
+- *Before pieces were kept* (holdlib VERSION 3 and older), an entry kept only its best sighting. VERSION 4 has every
+  gym capture's mesh looked over again at startup, which keeps each piece; until all of an entry's are, it's made the
+  old way.
+- *Only on made-up holds so far*: two captures each missing a different third of one hold merge to all of it seen
+  (`tests/test_gyms.py`).
+
+**Drawn upright.** The gym's page draws each hold square on, as on a vertical wall seen from in front of it, with no
+wall drawn in the cards' pictures. A hold with one edge, or one face a hand grabs (`holdtypes.UPRIGHT`: jugs, crimps,
+edges, slopers, pockets), is turned about the wall's normal to put that at the top (`grip.upright()`: its best pull
+along the wall made straight down, unless another pull more than 60° round holds 80% as much, as a pinch's or a
+pocket's do). Its words and type are then of it turned so. Only the drawing is turned: the model and its sightings'
+turns stay in its own frame.
 
 **What a capture gets back.** Each of its holds says which library hold it is and how that lies on it, as a matrix
 from the model's coordinates to the mesh's (`gymholds.json`). Where the library knows more of a hold than the capture

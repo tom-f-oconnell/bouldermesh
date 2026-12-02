@@ -920,6 +920,8 @@ the viewer draws the library's model of it there (*Gym holds: From the library*,
 
 - **A gym's page** (`/gym/<id>`, picked from the gyms' list or their map, and shown in the page's right side): its captures, its walls (each panel's angle and size), and its library, each hold a
   small model to turn, with what a hand gets from it in words (`backend/grip.py`, measured as each mesh is looked over).
+  Each is drawn square on, as on a vertical wall seen from in front, and one with a single edge or face to grab is
+  turned to have that at the top.
   Each capture says who it's from: "anonymous" for an account that shows its uploads so (as accounts start; the
   box is in the account's panel, apart from the one for beta), though editors see the name.
 - **The library is sorted by type, then colour**: jugs, crimps, edges, pinches, slopers, pockets, chips (footholds:
@@ -931,6 +933,11 @@ the viewer draws the library's model of it there (*Gym holds: From the library*,
   from *Deleted holds* at the bottom.
 - **A hold's photos**: opening a hold lists the captures it's seen in, each with links to the photos that see it
   best, shown with a ring round the hold. A click outside the hold's view closes it, as Close and Esc do.
+- **A hold's model is all its captures merged**: each adds what the others didn't see. Captures from accounts whose
+  uploads are approved as they come are merged at once; others wait for an editor's *Merge* in the hold's dialog (a
+  card says how many wait, to editors only). An editor can also *Leave out* any capture. Nobody is notified.
+- **Captures taken only to add holds** (*Add gym holds…*) aren't in the *Meshes* tab's list: their holds are on the
+  gym's page. Their meshes are kept (for the gym's walls).
 - **Holds the library has only seen part of** are kept on the capture's mesh as a set of beta, *New to the gym's
   library*: the apps' *Capture hold closeups…* with that set photographs them from every side.
 - **Walls** of captures that can be tied (shared photos, or one's photos placed against the other's mesh) are put

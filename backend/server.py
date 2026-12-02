@@ -3414,7 +3414,8 @@ def make_gym(mid: str, force: bool = False) -> bool:
     if untrusted:
         log(f"gym: {untrusted}")
     found = gyms_mod.run(MESHES / mid, GYMS / gym["id"], gym["id"], mid, pid, size, cams, PROJECTS / pid / "photos", marked,
-                         floors=rec.get("mode") == "holds", ties=ties, log=log, replaces=before, prior=prior, untrusted=untrusted)
+                         floors=rec.get("mode") == "holds", ties=ties, log=log, replaces=before, prior=prior, untrusted=untrusted,
+                         may_merge=gym_may_merge(gym["id"]))
     records = [r for r in (gyms_mod.record(MESHES / x) for x in gym_meshes(gym)) if r]
     walls = gyms_mod.rebuild_walls(GYMS / gym["id"], records)
     section = next((sec for sec in walls["sections"] if any(x["mesh"] == mid for x in sec["meshes"])), None)
@@ -3494,13 +3495,39 @@ def gym_move(gid: str, pid: str, to: str | None) -> dict:
     return {"result": f"moved to {moved[1]['name']}" + (": its mesh is being looked over again for that gym's library" if mid else ""), "gym": {"id": moved[1]["id"], "name": moved[1]["name"]}}
 
 
+def gym_merge_state(said: dict, inst: dict, by_default: dict | None = None) -> str:
+    """Whether a library hold's model may take a sighting (holdlib.merge()): "approved" or "declined" by an editor
+    (said: the hold's marks' "merge", by project), else "auto" for a capture whose account's uploads are approved as
+    they come (accounts.PRE_APPROVED; the site's own too), else "waiting" for an editor."""
+    pid = inst.get("project") or ""
+    if isinstance(said.get(pid), bool):
+        return "approved" if said[pid] else "declined"
+    if by_default is not None and pid in by_default:
+        return by_default[pid]
+    proj = q("SELECT user_id FROM projects WHERE id=?", pid, one=True) if pid else None
+    user = ACCOUNTS.get(proj["user_id"]) if proj and proj.get("user_id") and ACCOUNTS else None
+    state = "auto" if not proj or not proj.get("user_id") or (user and user.get("role") in accounts_mod.PRE_APPROVED) else "waiting"
+    if by_default is not None:
+        by_default[pid] = state
+    return state
+
+
+def gym_may_merge(gid: str):
+    """holdlib.Library's may_merge for a gym, as its marks say now (gym_merge_state())."""
+    marks, by_default = holdtypes.marks(GYMS / gid), {}
+    return lambda eid, inst: gym_merge_state((marks.get(eid) or {}).get("merge") or {}, inst, by_default) in ("approved", "auto")
+
+
 def _gym_job(job: tuple) -> None:
-    """The gyms' thread's other work: ("forget", gym, mesh) (gym_forget()) and ("reset", gym) (gym_again())."""
+    """The gyms' thread's other work: ("forget", gym, mesh) (gym_forget()), ("reset", gym) (gym_again()) and ("merge",
+    gym, hold): a hold's model made again, as an editor said which sightings it may take (no notification: it's
+    seen on the gym's page)."""
     gdir = GYMS / job[1]
-    lib = holdlib.Library(gdir)
+    lib = holdlib.Library(gdir, gym_may_merge(job[1]))
     if job[0] == "forget":
         lib.forget(job[2])
         lib.prune()
+        lib.settle()
         lib.save()
         gym = gyms_mod.get(GYMS, job[1])
         gyms_mod.rebuild_walls(gdir, [r for r in (gyms_mod.record(MESHES / x) for x in gym_meshes(gym or {}) if x != job[2]) if r])
@@ -3509,6 +3536,11 @@ def _gym_job(job: tuple) -> None:
             e["instances"] = []
         lib.prune()
         lib.save()
+    elif job[0] == "merge":
+        e = next((x for x in lib.holds if x["id"] == job[2]), None)
+        if e and lib.remodel(e):
+            lib.save()
+            replica_mod.library(gdir)       # what a hand gets from it, for the gym's page
 
 
 def gym_worker() -> None:
@@ -3606,7 +3638,9 @@ _gym_grips: dict[str, tuple[int, dict | None]] = {}      # what a hand gets from
 def gym_grip_summary(gid: str, hid: str) -> dict | None:
     """What a hand gets from a library hold (grip.summary(): its "text" is "edge, 24 mm deep, 63 mm wide (3 fingers),
     …"), from the record the replica setter keeps of it (replica.library(): made by make_gym(), or by the first replica
-    asked for). Only read here, never measured: None for a hold with none kept yet."""
+    asked for), as its model was captured; with "up" ({deg, summary}) where it has one edge or face to grab: the turn
+    that puts that at its top (grip.upright()), and the summary of it turned so. Only read here, never measured: None
+    for a hold with none kept yet."""
     path = GYMS / gid / replica_mod.GRIPS / f"{hid}.npz"
     try:
         stamp = path.stat().st_mtime_ns
@@ -3620,6 +3654,9 @@ def gym_grip_summary(gid: str, hid: str) -> dict | None:
         got = replica_mod.grip.load(path)
         rec = got and next((r for name, r in got[0].items() if float(name) == 0.0), None)       # as its model is, not as a coarser mesh would have it
         summary = replica_mod.grip.summary(rec) if rec else None
+        up = replica_mod.grip.upright(rec) if rec else None
+        if summary is not None and up is not None:
+            summary["up"] = {"deg": up, "summary": replica_mod.grip.summary(replica_mod.grip.turned(rec, replica_mod.grip.spun(up)))}
     except Exception:  # noqa: BLE001 - a line on a page
         summary = None
     if len(_gym_grips) > 5000:
@@ -3649,7 +3686,7 @@ HOLD_PHOTOS = 4     # a hold's sighting links to this many of its capture's phot
 def hold_photos(gid: str, hid: str, hidden: set[str] | None, me: dict | None) -> list[dict] | None:
     """The photos a library hold is seen in, by each capture's mesh it was found in: [{mesh, name (the capture's), hold,
     photos: [{name, url, x, y, r (where the hold is in it and how big: shares of the photo's width and height, r of its
-    width)}]}], the photos that see it nearest and most square on first. What's in the way isn't looked for. None for no
+    width)}], and for an editor project, merge and merged (gym_view()'s)}], the photos that see it nearest and most square on first. What's in the way isn't looked for. None for no
     such hold, or one whoever asks may not see."""
     import numpy as np
     view = gym_view(gid, hidden)
@@ -3697,17 +3734,20 @@ def hold_photos(gid: str, hid: str, hidden: set[str] | None, me: dict | None) ->
                 continue
             photos.append({"name": cam["name"], "url": f"/photos/{pid}/{cam['name']}{sign}", "x": round(u / cam["w"], 4), "y": round(v / cam["h"], 4),
                            "r": round(max(0.01, min(0.5, 1.6 * cam["fx"] * r / z / cam["w"])), 4)})
-        out.append({"mesh": mid, "name": row["name"], "hold": s["hold"], "photos": photos})
+        out.append({"mesh": mid, "name": row["name"], "hold": s["hold"], "photos": photos, **{k: s[k] for k in ("project", "merge", "merged") if k in s}})
     return out
 
 
 def gym_view(gid: str, hidden: set[str] | None) -> dict | None:
     """A gym, for its page: its summary, its captures ({project, mesh, name, at, holds, new, wanted, by (who it's from:
     capture_by())}), its library's holds ({id, kind, r_m, h_m, seen, full, count, colours (the most seen first), faces,
-    glb (its model's address), sightings: [{mesh, hold, turn_deg}], grip (what a hand gets from it, in words:
-    gym_grip()), type (holdtypes.TYPES: an editor's choice, typed, else type_auto, with type_why), fixed (a volume's:
-    part of the wall for setting, if anyone said), and for an editor state: shown, hidden or deleted; nobody else is
-    given the hidden or the deleted}, the most seen first), types ([[type, its heading]], in the page's order), osm
+    glb (its model's address), up_deg (the turn about the wall's normal that puts its one edge or face to grab at its
+    top, for holdtypes.UPRIGHT types: drawn so), sightings: [{mesh, hold, turn_deg}], grip (what a hand gets from it,
+    in words: gym_grip_summary(), upright where it's drawn so), type (holdtypes.TYPES: an editor's choice, typed, else
+    type_auto, with type_why), fixed (a volume's: part of the wall for setting, if anyone said), and for an editor
+    state: shown, hidden or deleted, each sighting's project, merge (gym_merge_state()) and merged (whether its model
+    has any of it now), and waiting (sightings an editor hasn't said may be merged, of captures not approved as they
+    come); nobody else is given the hidden or the deleted}, the most seen first), types ([[type, its heading]], in the page's order), osm
     (the OpenStreetMap place its name is from, if it is) and its walls' sections ({id, meshes, panels: [{id, kind, overhang_deg, area_m2,
     seen, outline, o, u, v, n}]}). Captures waiting to be approved, and holds only they have seen, are left out for whoever may not see them."""
     gym = gyms_mod.get(GYMS, gid)
@@ -3729,19 +3769,28 @@ def gym_view(gid: str, hidden: set[str] | None) -> dict | None:
                      "holds": len(rec["holds"]) if rec else None, "new": sum(1 for h in rec["holds"] if h.get("new")) if rec else None,
                      "wanted": len(gyms_mod.wanted(rec)) if rec else None, "panels": len(rec["panels"]) if rec else None})
     shown = {c["mesh"] for c in caps if c["mesh"]}
-    holds, said = [], holdtypes.marks(GYMS / gid)
+    holds, said, by_default = [], holdtypes.marks(GYMS / gid), {}
     for e in holdlib.Library(GYMS / gid).holds:
-        sightings = [{"mesh": i["mesh"], "hold": i["hold"], "turn_deg": i.get("turn_deg")} for i in e.get("instances") or [] if i.get("mesh") in shown]
+        mark = said.get(e["id"]) or {}
+        merged = set(e.get("merged") or [])
+        sightings = [{"mesh": i["mesh"], "hold": i["hold"], "turn_deg": i.get("turn_deg"),
+                      **({"project": i.get("project"), "merge": gym_merge_state(mark.get("merge") or {}, i, by_default), "merged": holdlib.key(i) in merged}
+                         if hidden is None else {})} for i in e.get("instances") or [] if i.get("mesh") in shown]
         if not sightings and not gym.get("demo"):
             continue
-        mark = said.get(e["id"]) or {}
         if mark.get("state") and hidden is not None:      # hidden or deleted: an editor's alone to see
             continue
         summary = gym_grip_summary(gid, e["id"])
         auto, why = holdtypes.classify(e, summary)
+        up_deg = None
+        if summary and summary.get("up"):       # drawn with its edge at the top, and said of as it's drawn, if that's its type
+            auto_up, why_up = holdtypes.classify(e, summary["up"]["summary"])
+            if (mark.get("type") or auto_up) in holdtypes.UPRIGHT:
+                auto, why, summary, up_deg = auto_up, why_up, summary["up"]["summary"], summary["up"]["deg"]
         colours = sorted(e.get("colours") or [], key=lambda c: -int(c.get("n") or 0))
         holds.append({**{k: e.get(k) for k in ("id", "kind", "r_m", "h_m", "seen", "full", "count", "faces", "area_m2")}, "colours": colours,
-                      "glb": f"/gyms/{gid}/holds/{e['id']}.glb?v={int(e.get('model_v') or 1)}", "sightings": sightings,
+                      "glb": f"/gyms/{gid}/holds/{e['id']}.glb?v={int(e.get('model_v') or 1)}", "sightings": sightings, "up_deg": up_deg,
+                      **({"waiting": sum(1 for x in sightings if x["merge"] == "waiting")} if hidden is None else {}),
                       "grip": str((summary or {}).get("text") or "")[:200] or None,
                       "type": mark.get("type") or auto, "type_auto": auto, "type_why": why, "typed": bool(mark.get("type")),
                       **({"fixed": mark.get("fixed")} if (mark.get("type") or auto) == "volume" else {}),
@@ -5954,7 +6003,7 @@ _tiers: dict = {"at": 0.0, "report": None}
 # remade by the admin page's buttons at low priority, after old meshes (old_rerun 1) and YouTube's re-searches (2):
 # old_rerun's value for each, the order _claim_old() takes them in
 REMAKE_RANKS = {"pipeline": 3, "new_data": 3, "grouping": 3, "fallback": 4, "roi": 3, "collapsed": 1, "vggt": 3, "clip": 3,
-                "frames": 3}
+                "frames": 3, "alone": 3}
 ROI_URGENT_RANK = 1     # a mesh OpenMVS cut over roicrop.URGENT of goes with old meshes
 
 
@@ -8811,6 +8860,238 @@ def boulder_meshed(camp_id: str, source_id: str, end: dict, failed: bool) -> dic
     return {**end, "status": status, "note": note, **({"mesh_id": mesh} if mesh else {})}
 
 
+# ---------------------------------------------------- a boulder's photos not enough together: smaller pools, then each alone
+ALONE_VERDICTS = ("marginal", "good")    # a climb's own harvest's verdicts worth meshing it from on its own (split_short_pool())
+POOL_BUSY = ("queued", "running", "harvesting", "waiting")
+
+
+def pool_fell_short(pid: str | None) -> bool:
+    """Whether a boulder's or pool's project ended with no mesh as its photos weren't enough: judged too few viewpoints
+    (left harvested) or too few placed together (too_few_placed()). Not a machine's failure, retried as it is."""
+    p = q("SELECT status, mesh_id FROM projects WHERE id=?", pid, one=True) if pid else None
+    if not p or p["status"] == "done":
+        return False
+    return p["status"] == "harvested" or (p["status"] == "failed" and bool(too_few_placed(pid)))
+
+
+def pooled_climbs(pid: str) -> list[str]:
+    """The climbs a boulder's or pool's project pooled photos from (its climbs.json), those with a harvest."""
+    try:
+        return [c["id"] for c in json.loads((PROJECTS / pid / CLIMBS_FILE).read_text())["climbs"] if c.get("projects")]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def pooled_at(pid: str) -> float:
+    """When a boulder's or pool's project last pooled its climbs' photos (its climbs.json); 0 if it hasn't."""
+    try:
+        return float(json.loads((PROJECTS / pid / CLIMBS_FILE).read_text()).get("created") or 0)
+    except (OSError, ValueError, TypeError):
+        return 0.0
+
+
+def has_own_mesh(climb_id: str) -> bool:
+    """Whether a climb has a current mesh showing it that isn't old or hidden: its own, or a pool's of it (not another
+    climb's it was linked to as on the same boulder)."""
+    return bool(q(f"SELECT 1 FROM mesh_links l JOIN meshes m ON m.id=l.mesh_id WHERE l.climb_id=? AND m.replaced_by IS NULL "
+                  f"AND m.hidden IS NULL AND NOT {OLD_ANY} AND COALESCE(l.note,'') NOT LIKE ?", climb_id, SHARED + "%", one=True))
+
+
+def boulder_mesh_stands(leaf: str) -> bool:
+    """Whether a boulder has a current mesh of its own that isn't old or hidden (an earlier one, its latest not made)."""
+    return bool(q(f"SELECT 1 FROM meshes m WHERE boulder=? AND replaced_by IS NULL AND hidden IS NULL AND NOT {OLD_ANY}", leaf, one=True))
+
+
+def alone_worth(pid: str | None) -> bool:
+    """Whether a climb's harvest judged its photos enough to mesh it from (ALONE_VERDICTS), and isn't busy."""
+    r = q("SELECT harvest, status FROM projects WHERE id=?", pid, one=True) if pid else None
+    if not r or not r["harvest"] or r["status"] in POOL_BUSY:
+        return False
+    try:
+        return diversity_mod.judge((json.loads(r["harvest"]) or {}).get("diversity")) in ALONE_VERDICTS
+    except (ValueError, AttributeError):
+        return False
+
+
+def alone_due(pid: str, tried: float | None) -> bool:
+    """Whether a climb wasn't meshed on its own (tried: campaign_items.own_tried) since its harvest last changed."""
+    f = PROJECTS / pid / "sources.json"
+    return not tried or (f.exists() and f.stat().st_mtime > tried)
+
+
+def split_short_pool(camp_id: str, leaf: str, members: list[str], log, cluster: bool = True, rank: int = 0) -> dict:
+    """After an area's boulder's climbs' photos (members), or a pool's of them, couldn't be meshed together
+    (pool_fell_short()): those of its climbs with no current mesh showing them (has_own_mesh()) are meshed in smaller
+    pools where their photos match (with cluster: clusters(), not all of members again, nor the same ones as before), and
+    each left that its own harvest judged enough (alone_worth()) on its own, once since it was last harvested. Areas pool
+    first, so this is what they fall back on; until Dec 2, 2026, its climbs were left skipped or failed with it.
+
+    Args:
+        rank: their old_rerun, as the boulder's or pool's was (low priority for remakes).
+
+    Returns:
+        {pools, alone}: how many of each were queued.
+    """
+    out = {"pools": 0, "alone": 0}
+    if not members or boulder_mesh_stands(leaf):
+        return out
+    marks = ",".join("?" * len(members))
+    items = [i for i in q(f"SELECT source_id, climb_id, project_id, status, own_tried FROM campaign_items WHERE campaign_id=? "
+                          f"AND climb_id IN ({marks}) AND redo IS NULL AND blocked IS NULL AND status IN ('done','skipped','failed') "
+                          "ORDER BY rank", camp_id, *members)
+             if not has_own_mesh(i["climb_id"]) and climb_harvests(i["climb_id"])]
+    ids = list(dict.fromkeys(i["climb_id"] for i in items))
+    grouped: set[str] = set()
+    if cluster and len(ids) >= 2:
+        try:
+            link_climbs(ids, log)
+        except Exception as e:  # noqa: BLE001 - those it couldn't compare are each meshed on their own
+            log(f"links: comparing its climbs' photos failed ({type(e).__name__}: {e})")
+        for group in clusters(ids):
+            if len(group) < 2 or set(group) == set(members):
+                continue
+            key = pool_for(leaf, group)
+            proj = boulder_project(key)
+            if proj and proj["status"] in POOL_BUSY:
+                grouped |= set(group)
+                continue
+            if proj and set(pooled_climbs(proj["id"])) == set(group):     # pooled before, these same: on their own instead
+                continue
+            first = next(i for i in items if i["climb_id"] in group)
+            set_item(camp_id, first["source_id"], status="pending", retry=1, redo="cluster", was=first["status"], redo_started=0, pool=key,
+                     old_rerun=rank, note=f"its boulder's photos weren't enough to mesh together; its own match those of "
+                                          f"{plural(len(group) - 1, 'other climb')}: meshing them together")
+            grouped |= set(group)
+            out["pools"] += 1
+    for i in items:
+        if i["climb_id"] in grouped or not i["project_id"] or not alone_worth(i["project_id"]) or not alone_due(i["project_id"], i["own_tried"]):
+            continue
+        set_item(camp_id, i["source_id"], status="pending", retry=1, redo="alone", was=i["status"], redo_started=0, old_rerun=rank,
+                 note=f"queued to {REDO_NAMES['alone']}")
+        out["alone"] += 1
+    if out["pools"] or out["alone"]:
+        q("UPDATE campaigns SET status='running', only_retries=1, note=NULL WHERE id=? AND status='done'", camp_id, write=True)
+        log(f"its photos weren't enough to mesh together: {plural(out['pools'], 'smaller pool')} of climbs whose photos match, and "
+            f"{plural(out['alone'], 'climb')} on its own, queued")
+    return out
+
+
+def split_short_job(pid: str) -> dict:
+    """split_short_pool() for a boulder or pool meshed outside an area (mesh_boulder()), as jobs: its climbs no area lists
+    that have no current mesh showing them, in smaller pools where their photos match, then each left on its own if its
+    own harvest judged its photos enough and it hasn't been meshed from them (its harvest left harvested, or its mesh
+    old). A pool's mesh made so is linked to its climbs. Returns {pools, alone}."""
+    out = {"pools": 0, "alone": 0}
+    proj = q("SELECT boulder, status, mesh_id FROM projects WHERE id=?", pid, one=True)
+    key = (proj or {}).get("boulder")
+    if not key or is_rest(key):
+        return out
+    pool, members, log = is_pool(key), pooled_climbs(pid), (lambda s: append_log(pid, s))
+    if pool and proj["status"] == "done" and proj["mesh_id"]:
+        for c in pool_members(key):
+            link_mesh(proj["mesh_id"], c, POOLED_LINK)
+        links_from_models(proj["mesh_id"], pid)
+        return out
+    leaf = pool_leaf(key) if pool else key
+    if not pool_fell_short(pid) or not members or boulder_mesh_stands(leaf):
+        return out
+    ids = [c for c in members if not has_own_mesh(c) and climb_harvests(c)
+           and not q("SELECT 1 FROM campaign_items WHERE climb_id=?", c, one=True)]
+    grouped: set[str] = set()
+    if not pool and len(ids) >= 2:
+        try:
+            link_climbs(ids, log)
+        except Exception as e:  # noqa: BLE001
+            log(f"links: comparing its climbs' photos failed ({type(e).__name__}: {e})")
+        for group in clusters(ids):
+            if len(group) < 2 or set(group) == set(members):
+                continue
+            k = pool_for(leaf, group)
+            had = boulder_project(k)
+            if had and had["status"] in POOL_BUSY:
+                grouped |= set(group)
+                continue
+            if had and set(pooled_climbs(had["id"])) == set(group):
+                continue
+            npid = boulder_project_made(k)
+            q("UPDATE projects SET status='queued', progress=NULL WHERE id=?", npid, write=True)
+            queue_job({"type": "boulder", "pid": npid, "fetch": False, "why": "its boulder's photos weren't enough to mesh together"})
+            grouped |= set(group)
+            out["pools"] += 1
+    for c in ids:
+        if c in grouped:
+            continue
+        h = climb_harvests(c)[0]
+        r = q(f"SELECT p.status, (SELECT {OLD_ANY} FROM meshes m WHERE m.id=p.mesh_id) AS old FROM projects p WHERE p.id=?", h, one=True)
+        if not alone_worth(h) or not (r["status"] == "harvested" or (r["status"] == "done" and r["old"])):
+            continue
+        q("UPDATE projects SET status='queued' WHERE id=?", h, write=True)
+        queue_job({"type": "reconstruct", "pid": h, "internet": True})
+        out["alone"] += 1
+    if out["pools"] or out["alone"]:
+        log(f"its photos weren't enough to mesh together: {plural(out['pools'], 'smaller pool')} of climbs whose photos match, and "
+            f"{plural(out['alone'], 'climb')} on its own, queued")
+    return out
+
+
+def _run_split_redo(camp: dict, row: dict) -> None:
+    """run_redo() for a boulder whose climbs' photos couldn't be meshed together (alone_tier()), carried by one of its
+    climbs: split_short_pool() for it, low priority. The climb that carries it goes back as it was first, to be one of them."""
+    cid, sid = camp["id"], row["source_id"]
+    set_item(cid, sid, status=row["was"], redo=None, retry=0, redo_started=0, old_rerun=0, note=None)
+    proj = boulder_project(row["boulder"]) if row["boulder"] else None
+    log = (lambda s: append_log(proj["id"], s)) if proj else print
+    try:
+        got = split_short_pool(cid, row["boulder"], pooled_climbs(proj["id"]), log, rank=REMAKE_RANKS["alone"]) \
+            if proj and pool_fell_short(proj["id"]) else {"pools": 0, "alone": 0}
+    except Exception as e:  # noqa: BLE001
+        log(f"splitting its climbs: {type(e).__name__}: {e}")
+        return
+    if not got["pools"] and not got["alone"]:
+        set_item(cid, sid, note="its boulder's photos weren't enough to mesh together, and none of its climbs is to try in a "
+                                "smaller pool or on its own")
+    _split_done[row["boulder"]] = time.time()
+
+
+_split_done: dict[str, float] = {}     # boulders split_short_pool() was run for by alone_tier()'s button, since this start
+
+
+def alone_tier() -> dict:
+    """Areas' boulders whose climbs' photos couldn't be meshed together (pool_fell_short()), with no mesh of their own
+    standing, and climbs with no current mesh showing them that split_short_pool() would still try: two or more, to look
+    for smaller pools among, or one its own harvest judged enough, not meshed on its own since. Those made before areas
+    fell back so (Dec 2, 2026).
+
+    Returns:
+        {climbs (how many such), carriers: [{campaign, source, boulder}]: a free climb on each, to queue it on}.
+    """
+    out = {"climbs": 0, "carriers": []}
+    for p in q("SELECT id, boulder FROM projects WHERE kind='boulder' AND boulder IS NOT NULL AND status IN ('harvested','failed')"):
+        key = p["boulder"]
+        if is_rest(key) or is_pool(key) or not pool_fell_short(p["id"]) or boulder_mesh_stands(key) \
+                or _split_done.get(key, 0) > pooled_at(p["id"]):
+            continue
+        members = pooled_climbs(p["id"])
+        if not members:
+            continue
+        marks = ",".join("?" * len(members))
+        rows = [r for r in q(f"SELECT campaign_id, source_id, climb_id, project_id, own_tried FROM campaign_items WHERE boulder=? AND "
+                             f"climb_id IN ({marks}) AND redo IS NULL AND blocked IS NULL AND status IN ('done','skipped','failed') "
+                             "ORDER BY rank", key, *members) if not has_own_mesh(r["climb_id"])]
+        if not rows:
+            continue
+        camp = rows[0]["campaign_id"]
+        rows = [r for r in rows if r["campaign_id"] == camp]
+        left = {r["climb_id"] for r in rows if climb_harvests(r["climb_id"])}
+        tried = {pp["id"] for pp in [boulder_project(r["key"]) for r in q("SELECT key FROM pools WHERE leaf=?", key)] if pp}
+        alone = {r["climb_id"] for r in rows if r["project_id"] and alone_worth(r["project_id"]) and alone_due(r["project_id"], r["own_tried"])}
+        n = len(left) if len(left) >= 2 and not tried else len(alone & left)
+        if n:
+            out["climbs"] += n
+            out["carriers"].append({"campaign": camp, "source": rows[0]["source_id"], "boulder": key})
+    return out
+
+
 def may_wait(item: dict, pid: str | None = None) -> bool:
     """Whether an area's climb may wait for volunteers: until VOLUNTEER_WAIT after it first did, and after that for as
     long as anything is still coming for its harvest (pid; videos_moving())."""
@@ -10460,6 +10741,8 @@ REDO_NAMES = {"harvest": "harvest again", "videos": "look for new videos", "rebu
               "cluster+add": "add new photos to the model of its mesh with the climbs its photos match",
               "try-skipped": "try meshing, as the viewpoint check would let it now",
               "own": "mesh it on its own, as its boulder's mesh hardly shows it",
+              "alone": "mesh it on its own, as its boulder's photos weren't enough to mesh together",
+              "split": "mesh its boulder's climbs in smaller pools, or on their own, as its photos weren't enough together",
               "cluster": "mesh it with the climbs its photos match"}
 POOLED = " (pooled)"     # the name of a project made, before boulders had their own, from every harvest of a boulder for one of its climbs
 
@@ -10758,8 +11041,10 @@ def run_redo(camp: dict, item: dict) -> None:
             boulder_kind(row["boulder"], climb_area_url(Climb.from_dict(json.loads(data["data"]))), log if row["project_id"] else print)
     if first in ("boulder", "pool"):    # pool: queued before boulders had their own meshes
         return _run_boulder_redo(camp, row)
-    if first == "own":
+    if first in ("own", "alone"):
         return _run_own_redo(camp, row)
+    if first == "split":
+        return _run_split_redo(camp, row)
     if first == "cluster":
         return _run_cluster_redo(camp, row)
     jobctl.begin(low_priority=True)
@@ -10980,6 +11265,11 @@ def _run_cluster_redo(camp: dict, row: dict) -> None:
         end = {"status": row["was"], "note": f"{REDO_NAMES['cluster']}: {type(e).__name__}: {e}"}
     set_item(cid, sid, **end, redo=None, retry=0, redo_started=0, pool=None, old_rerun=0)
     cluster_meshed(cid, members, made)
+    if not made and pid and key and pool_fell_short(pid):     # each of them on its own, where its own photos are enough
+        try:
+            split_short_pool(cid, pool_leaf(key), members, lambda s: append_log(pid, s), cluster=False, rank=row["old_rerun"] or 0)
+        except Exception as e:  # noqa: BLE001
+            append_log(pid, f"meshing its climbs on their own: {type(e).__name__}: {e}")
 
 
 def cluster_meshed(camp_id: str, members: list[str], mid: str | None) -> int:
@@ -11084,27 +11374,37 @@ def link_after(camp_id: str, source_id: str) -> None:
 
 
 def _run_own_redo(camp: dict, row: dict) -> None:
-    """run_redo() for meshing a climb on its own after its boulder's mesh hardly placed its photos, as queued before
-    keep_rest() replaced that: from its own harvest. If that can't be done, it keeps its boulder's mesh."""
-    cid, sid, pid, pooled_mesh = camp["id"], row["source_id"], row["project_id"], row["mesh_id"]
+    """run_redo() for meshing a climb on its own, from its own harvest: after its boulder's mesh hardly placed its photos
+    ("own", as queued before keep_rest() replaced that), or after neither its boulder's photos nor any its photos match
+    could be meshed together ("alone": split_short_pool()). If that can't be done, it keeps what it had."""
+    cid, sid, pid = camp["id"], row["source_id"], row["project_id"]
+    alone = row["redo"] == "alone"
+    pooled_mesh = None if alone else row["mesh_id"]
     jobctl.begin(low_priority=True)
     try:
         set_item(cid, sid, status="running", note=None)
         resume = bool(row["redo_started"]) and (PROJECTS / pid / "work").is_dir()
         set_item(cid, sid, redo_started=1)
         append_log(pid, "-- carrying on meshing it on its own" if resume else
+                   "-- meshing it on its own: its boulder's photos, and any its photos match, couldn't be meshed together" if alone else
                    "-- meshing it on its own: its boulder's mesh hardly placed its own photos")
+        had = (q("SELECT mesh_id FROM projects WHERE id=?", pid, one=True) or {}).get("mesh_id")
         run_reconstruct(pid, internet=True, resume=resume)
         p = q("SELECT status, mesh_id FROM projects WHERE id=?", pid, one=True)
-        if p["status"] == "done" and p["mesh_id"] and p["mesh_id"] != pooled_mesh:
+        if p["status"] == "done" and p["mesh_id"] and p["mesh_id"] != (had if alone else pooled_mesh):
             shutil.rmtree(PROJECTS / pid / "work", ignore_errors=True)
-            end = {"status": "done", "mesh_id": p["mesh_id"], "note": "meshed on its own too, as its boulder's mesh hardly placed its photos"}
+            end = {"status": "done", "mesh_id": p["mesh_id"], "note": "meshed on its own, as its boulder's photos weren't enough to mesh together"
+                   if alone else "meshed on its own too, as its boulder's mesh hardly placed its photos"}
+        elif alone:
+            why = too_few_placed(pid) or f"meshing failed: {last_failure(pid)}"
+            end = {"status": "skipped" if too_few_placed(pid) else "failed", "note": f"its boulder's photos weren't enough to mesh together, "
+                                                                                     f"nor its own: {why}"}
         else:
             why = too_few_placed(pid) or f"meshing failed: {last_failure(pid)}"
             end = {"status": "done" if pooled_mesh else row["was"], "mesh_id": pooled_mesh, "note": f"on its own, {why}; its boulder's mesh stays"}
     except Cancelled:
         q("UPDATE projects SET status='stopped' WHERE id=?", pid, write=True)
-        set_item(cid, sid, status="pending", note=f"stopped partway: carries on with its {REDO_NAMES['own']} when resumed")
+        set_item(cid, sid, status="pending", note=f"stopped partway: carries on with its {REDO_NAMES[row['redo']]} when resumed")
         return
     except compute.ComputeUnavailable as e:
         q("UPDATE projects SET status='stopped' WHERE id=?", pid, write=True)
@@ -11113,8 +11413,9 @@ def _run_own_redo(camp: dict, row: dict) -> None:
     except LostData:
         raise
     except Exception as e:
-        end = {"status": "done" if pooled_mesh else row["was"], "mesh_id": pooled_mesh, "note": f"{REDO_NAMES['own']}: {type(e).__name__}: {e}"}
-    set_item(cid, sid, **end, redo=None, retry=0, redo_started=0, own_tried=time.time())
+        end = {"status": "done" if pooled_mesh else row["was"], **({} if alone else {"mesh_id": pooled_mesh}),
+               "note": f"{REDO_NAMES[row['redo']]}: {type(e).__name__}: {e}"}
+    set_item(cid, sid, **end, redo=None, retry=0, redo_started=0, own_tried=time.time(), **({"old_rerun": 0} if alone else {}))
     link_after(cid, sid)
 
 
@@ -11140,7 +11441,8 @@ def _run_boulder_redo(camp: dict, row: dict) -> None:
         raise
     except Exception as e:
         end, failed = {"status": row["was"], "note": f"{REDO_NAMES['boulder']}: {type(e).__name__}: {e}"}, True
-    if end.pop("waits", False):     # its neighbours harvested for it go on waiting for it with it
+    waits = end.pop("waits", False)
+    if waits:     # its neighbours harvested for it go on waiting for it with it
         pass
     elif row["was"] == "harvested":
         end = boulder_meshed(cid, sid, end, failed)
@@ -11150,6 +11452,13 @@ def _run_boulder_redo(camp: dict, row: dict) -> None:
         if proj and proj["status"] == "done" and proj["mesh_id"]:
             boulder_meshed(cid, sid, end, failed)
     set_item(cid, sid, **end, redo=None, retry=0, redo_started=0, **({} if end.get("status") == "harvested" else {"old_rerun": 0}))
+    if not failed and not waits and row["boulder"]:     # its photos not enough together: smaller pools, then each alone
+        proj = boulder_project(row["boulder"])
+        if proj and pool_fell_short(proj["id"]):
+            try:
+                split_short_pool(cid, row["boulder"], pooled_climbs(proj["id"]), lambda s: append_log(proj["id"], s), rank=row["old_rerun"] or 0)
+            except Exception as e:  # noqa: BLE001 - its climbs stay as they are
+                append_log(proj["id"], f"splitting its climbs: {type(e).__name__}: {e}")
     if not failed:  # which climbs' photos it placed together (what it left out is meshed apart: keep_rest())
         b = q("SELECT boulder FROM campaign_items WHERE campaign_id=? AND source_id=?", cid, sid, one=True)["boulder"]
         proj = boulder_project(b) if b else None
@@ -13924,7 +14233,11 @@ def _run_job(job: dict, low: bool) -> None:
         run_retry(job["pid"], job.get("then_boulder"))
         then_boulder(job)
     elif job["type"] == "boulder":
-        run_boulder(job["pid"], resume=job.get("resume", False), wait=job.get("wait", False))
+        run_boulder(job["pid"], resume=job.get("resume", False), wait=job.get("wait", False), fetch=job.get("fetch", True))
+        try:
+            split_short_job(job["pid"])
+        except Exception as e:  # noqa: BLE001 - its climbs stay as they are
+            append_log(job["pid"], f"splitting its climbs: {type(e).__name__}: {e}")
 
 
 def worker(w: Worker | None = None) -> None:
@@ -15702,6 +16015,8 @@ def _mesh_list(editor: bool, me: dict | None, waiting: dict[str, tuple]) -> list
         r["climbs"] = by.get(r["id"], [])
         r["rating"] = rated.get(r["id"])
         r["old"] = mesh_is_old(r)
+        if gym_holds_capture(r["source"]):
+            r["gym_holds"] = True
         cut = (_roi.get(r["id"]) or {}).get("share") if editor else None
         if cut is not None and cut > roicrop.FLAG:      # the share of its dense points OpenMVS cut, to editors
             r["cropped"] = cut
@@ -16059,21 +16374,33 @@ def unapproved_meshes() -> dict[str, str]:
     return {r["mesh_id"]: r["user_id"] for r in q("SELECT mesh_id, user_id FROM projects WHERE user_id IS NOT NULL AND COALESCE(approved, 0)<>1 AND mesh_id IS NOT NULL")}
 
 
-_fixes: dict[str, tuple[int, tuple[float, float] | None]] = {}      # where a capture was taken, by its project: its record's time, and (lat, lng)
+_fixes: dict[str, tuple[int, tuple[float, float] | None, str | None]] = {}      # by a capture's project: its record's time, where it was taken (lat, lng), its mode
 
 
-def capture_fix(pid: str) -> tuple[float, float] | None:
-    """Where a capture's record says it was taken (gyms.fix_of()), read again only when that changes."""
+def _capture_facts(pid: str) -> tuple[tuple[float, float] | None, str | None]:
     f = PROJECTS / pid / CAPTURE_FILE
     try:
         stamp = f.stat().st_mtime_ns
     except OSError:
-        return None
+        return None, None
     had = _fixes.get(pid)
     if not had or had[0] != stamp:
-        fix = gyms_mod.fix_of(_read_json(f) or {})
-        had = _fixes[pid] = (stamp, fix[:2] if fix else None)
-    return had[1]
+        rec = _read_json(f) or {}
+        fix = gyms_mod.fix_of(rec) if isinstance(rec, dict) else None
+        had = _fixes[pid] = (stamp, fix[:2] if fix else None, rec.get("mode") if isinstance(rec, dict) and isinstance(rec.get("mode"), str) else None)
+    return had[1], had[2]
+
+
+def capture_fix(pid: str) -> tuple[float, float] | None:
+    """Where a capture's record says it was taken (gyms.fix_of()), read again only when that changes."""
+    return _capture_facts(pid)[0]
+
+
+def gym_holds_capture(source: str | None) -> bool:
+    """Whether a mesh (by its source) is of a capture taken to add holds to a gym's library (the apps' Add gym
+    holds…: mode "holds"). Its holds are the library's to show; the mesh is kept (for its gym's walls, and those
+    stitched together later), but left out of the Meshes tab's list."""
+    return bool(source and source.startswith("project:") and _capture_facts(source.split(":", 1)[1])[1] == "holds")
 
 
 def withheld_projects() -> dict[str, tuple[str | None, str]]:
@@ -18737,17 +19064,29 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)
             m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})/holds", p)
-            if m:   # {ids, state?, type?, fixed?}: what an editor says of library holds, any number at once (holdtypes.mark())
+            if m:   # {ids, state?, type?, fixed?, merge?: {project, ok: true, false or null}}: what an editor says of library
+                # holds, any number at once (holdtypes.mark()); a merge said is made on the gyms' thread (_gym_job())
                 body = self.read_json()
                 ids = [str(x) for x in body.get("ids") or [] if re.fullmatch(r"[0-9a-f]{8}", str(x))]
                 have = {e["id"] for e in holdlib.Library(GYMS / m[1]).holds}
                 if self.gym_closed(m[1]) or not gyms_mod.get(GYMS, m[1]) or not ids or not set(ids) <= have:
                     return self.send_json({"error": "no such gym, or holds"}, 404)
+                merge = body.get("merge")
+                if merge is not None:
+                    pid = str((merge or {}).get("project") or "") if isinstance(merge, dict) else ""
+                    if not re.fullmatch(r"[0-9a-f]+", pid) or not (merge.get("ok") is None or isinstance(merge.get("ok"), bool)):
+                        return self.send_json({"error": "merge: {project, ok: true, false or null}"}, 400)
+                    merge = (pid, merge.get("ok"))
                 try:
                     holdtypes.mark(GYMS / m[1], ids, body.get("state"), body.get("type"), body["fixed"] if isinstance(body.get("fixed"), bool) else None,
-                                   clear_fixed="fixed" in body and body["fixed"] is None)
+                                   clear_fixed="fixed" in body and body["fixed"] is None, merge=merge)
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)
+                if merge is not None:
+                    for hid in ids:
+                        _gyms_wanted.put(("merge", m[1], hid))
+                    record_change(self.who(), "gym-holds", None, f"gym {m[1]}: " + ",".join(ids)[:200],
+                                  f"capture {merge[0]}'s sighting {'merged into' if merge[1] else 'left out of' if merge[1] is False else 'as its account goes, for'} library hold {','.join(ids)}")
                 if body.get("state"):
                     record_change(self.who(), "gym-holds", None, f"gym {m[1]}: " + ",".join(ids)[:200], f"{len(ids)} library hold{'s' if len(ids) != 1 else ''} {body['state']}")
                 return self.send_json({"marked": len(ids)})

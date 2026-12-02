@@ -11,8 +11,12 @@ editor's own choice (below) always wins.
 **Marks** (`<gym>/marks.json`, {hold: {state, type, fixed}}): what editors said of a library hold. state: "hidden"
 (only editors see it) or "deleted" (nobody's: left out of the page, the apps' pack, the viewer and the setter; kept in
 the library itself, so that the same bump found again isn't a new hold). type: one of TYPES, in place of classify()'s.
-fixed: a volume that's part of the wall as far as setting goes (True), or one setters move (False). Kept apart from
+fixed: a volume that's part of the wall as far as setting goes (True), or one setters move (False). merge: {project:
+true or false}: whether the hold's model may take what that capture saw of it (holdlib.merge()), where an editor said;
+else it may if the capture's account's uploads are approved as they come (server.py's gym_may_merge()). Kept apart from
 library.json, which only the gyms' thread writes.
+
+**Upright** (UPRIGHT): the types drawn with their one edge, or the one face a hand grabs, at the top (grip.upright()).
 """
 from __future__ import annotations
 
@@ -24,6 +28,7 @@ TYPES = ("jug", "crimp", "edge", "pinch", "sloper", "pocket", "chip", "volume", 
 PLURAL = {"jug": "Jugs", "crimp": "Crimps", "edge": "Edges", "pinch": "Pinches", "sloper": "Slopers", "pocket": "Pockets", "chip": "Chips",
           "volume": "Volumes", "unsorted": "Not sorted yet"}
 STATES = ("shown", "hidden", "deleted")
+UPRIGHT = ("jug", "crimp", "edge", "sloper", "pocket")
 FILE = "marks.json"
 SMALL_R_M = 0.03        # a chip's footprint is at most a circle of this radius (6 cm across),
 SMALL_H_M = 0.03        # and it stands out no further than this
@@ -85,9 +90,11 @@ def gone(gym_dir: Path) -> set[str]:
     return {k for k, v in marks(gym_dir).items() if v.get("state") == "deleted"}
 
 
-def mark(gym_dir: Path, ids: list[str], state: str | None = None, kind: str | None = None, fixed: bool | None = None, clear_fixed: bool = False) -> dict[str, dict]:
+def mark(gym_dir: Path, ids: list[str], state: str | None = None, kind: str | None = None, fixed: bool | None = None, clear_fixed: bool = False,
+         merge: tuple[str, bool | None] | None = None) -> dict[str, dict]:
     """Say something of holds, all at once: state (STATES; "shown" for neither hidden nor deleted), kind (a type, or
-    "auto" for classify()'s again), fixed (a volume's). Returns the marks.
+    "auto" for classify()'s again), fixed (a volume's), merge ((project, whether its sighting may be merged; None:
+    as its account's uploads are)). Returns the marks.
 
     Raises:
         ValueError: for a state or type that isn't one.
@@ -108,6 +115,10 @@ def mark(gym_dir: Path, ids: list[str], state: str | None = None, kind: str | No
                 m.pop("fixed", None)
             elif fixed is not None:
                 m["fixed"] = bool(fixed)
+            if merge is not None:
+                said = dict(m.get("merge") or {})
+                said.pop(merge[0], None) if merge[1] is None else said.update({merge[0]: bool(merge[1])})
+                m.pop("merge", None) if not said else m.update(merge=said)
             if m:
                 all_marks[hid] = m
             else:
