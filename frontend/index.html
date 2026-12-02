@@ -1222,7 +1222,11 @@ async function sendInParts(file, progress, signal){
 // stops it), as the bytes go, and without, as each request ends. With `signal` every file goes in parts, and the request
 // that makes something of them last and small: one stopped part-way would reach the server cut short, which it would take
 // as whole.
-async function sendFiles(url, files, field, { together = false, fields = {}, progress = () => {}, signal = null } = {}){
+async function sendFiles(url, files, field, opts = {}){
+  sendingFiles++;
+  try { return await sendFilesNow(url, files, field, opts); } finally { sendingFiles--; }
+}
+async function sendFilesNow(url, files, field, { together = false, fields = {}, progress = () => {}, signal = null } = {}){
   files = [...files];
   const total = files.reduce((n, f) => n + f.size, 0);
   const inParts = signal || (together && total > BATCH) ? files.filter(f => f.size) : files.filter(f => f.size > BATCH);
@@ -1419,8 +1423,8 @@ function goTab(name){
   if (['oareas', 'lists', 'areas'].includes(pane) && !phone.matches) { viewChosen++; showRight('areas', true); }     // the areas' map beside them
   return true;
 }
-document.querySelectorAll('.tabs button').forEach(b => { b.onclick = () => goTab(b.dataset.tab); });
-document.querySelectorAll('.subtabs button').forEach(b => { b.onclick = () => goTab(b.dataset.pane); });
+document.querySelectorAll('.tabs button').forEach(b => { b.onclick = () => navTab(b.dataset.tab); });
+document.querySelectorAll('.subtabs button').forEach(b => { b.onclick = () => navTab(b.dataset.pane); });
 // a project's card: under Jobs for the owner, else among its account's own, on Upload
 const goProjects = () => goTab('projects') || goTab('upload');
 const isOwner = () => editor && statusCache.owner !== false;
@@ -1515,7 +1519,7 @@ function showRight(which, keepControls = false){
 }
 $('#vmap').onclick = () => {
   viewChosen++;
-  if (besideView(rightNow()) && current) { const gyms = gymsShown(); showRight('3d'); if (gyms && shownMesh) setLink(shownMesh); return; }
+  if (besideView(rightNow()) && current) { const gyms = gymsShown(); showRight('3d'); if (shownMesh && (gyms || navMesh !== shownMesh)) setLink(shownMesh); return; }
   if ($('#map').classList.contains('on')) return showRight(current || !$('#loading').hidden ? '3d' : 'areas');
   endSway(); showRight('map');
   const m = shownMesh && meshesById[shownMesh];
@@ -1771,12 +1775,12 @@ $('#am-view').onclick = ev => { if (ev.target.dataset.v === 'list') { setFull(fa
 // in place of the map: gym.html in a frame (at /in/gym/<id>; the climbs set in it are replica.html there), which says
 // what it shows and asks for meshes by messages (gymSaid()). The page's address follows: /gyms, /gym/<id>, and what the
 // frame goes to under that; each opens the page with it shown.
-let gymsAsked = 0, gymsCache = [], gymOpen = null, gymAt = null;     // the gym picked; the address its frame last said it shows
+let gymsAsked = 0, gymsCache = [], gymOpen = null, gymAt = null, gymLeaving = null;     // the gym picked; the address its frame last said it shows
 let gmap = null, gymLayer = null, gymKey = '', gymFitted = false;
 const GYM_SHOWN = { owner: ['owner only', 'Only the site\'s owner sees it, and its captures'], editors: ['editors only', 'Only editors see it, and its captures: not on the site for visitors'],
                     all: ['', 'Everyone sees it, and it\'s on the gyms\' map'] };
 const gymsShown = () => ['gyms', 'gym'].includes(rightNow());
-const gymAddress = () => { if (!thumbMode && !embedMode) try { history.replaceState(null, '', gymOpen ? gymAt || `/gym/${gymOpen}` : '/gyms'); } catch {} };
+const gymAddress = () => navWrite(gymOpen ? gymAt || `/gym/${gymOpen}` : '/gyms');
 function gymsFound(){
   const words = $('#g-search').value.toLowerCase().split(/\s+/).filter(Boolean);
   return words.length ? gymsCache.filter(g => g.named && words.every(w => g.name.toLowerCase().includes(w))) : gymsCache;
@@ -1886,15 +1890,26 @@ function showGyms(keep = false){
 }
 // A gym's page in the right side; path: what of it (/gym/<id>/replicas…), for an address that says
 function openGym(id, path = null){
+  gymFrameTo(id, path);
+  navFront = 'gym';
+  showGyms();
+}
+// The frame to a gym's page, without showing it: by replacing the frame's page, as a frame's own steps would be
+// entries in the browser's history apart from the page's (navWrite() keeps those)
+function gymFrameTo(id, path){
   const want = '/in' + (path || `/gym/${id}`), frame = $('#gymframe');
   let has = null; try { has = frame.contentWindow.location.pathname; } catch {}
-  if (gymOpen !== id || has !== want) frame.src = want;
+  if (gymOpen !== id || has !== want) {
+    gymLeaving = has?.replace(/^\/in/, '') || null;
+    try { frame.contentWindow.location.replace(want); } catch { frame.src = want; }
+  }
+  if (gymOpen !== id) gymTitle = '';
   gymOpen = id; gymAt = path;
   document.querySelectorAll('#gyms .orow').forEach(b => b.classList.toggle('on', b.dataset.gym === id));
-  showGyms();
 }
 function closeGym(){
   gymOpen = gymAt = null;
+  if (navFront === 'gym') navFront = null;
   document.querySelectorAll('#gyms .orow.on').forEach(b => b.classList.remove('on'));
   showGyms(true);
   if (phone.matches) setFull(false);      // back to their list there
@@ -1902,14 +1917,17 @@ function closeGym(){
 // Another tab chosen while the gyms' side shows: the 3D view back (unless the areas' map is about to be), and the address the mesh's again
 function leaveGyms(toAreas){
   if (!toAreas) showRight(current || !$('#loading').hidden ? '3d' : 'areas', true);
-  if (shownMesh) setLink(shownMesh); else try { history.replaceState(null, '', '/'); } catch {}
+  if (shownMesh) setLink(shownMesh); else navWrite('/');
 }
 // What a gym's page says (gym.html, replica.html): where it is now, back to the map, a mesh to open, or the list out of date
 function gymSaid(ev){
   const d = ev.data;
   if (ev.origin !== location.origin || ev.source !== $('#gymframe').contentWindow || !d?.bm) return;
   if (d.bm === 'at' && /^\/gym\/[0-9a-f]{8}(\/replicas(\/[0-9a-f]{8})?)?$/.test(d.path || '')) {
-    gymOpen = d.path.split('/')[2]; gymAt = d.path;
+    if (d.path === gymLeaving && d.path !== gymAt) return;      // the page it's leaving, which said so late
+    gymLeaving = null;
+    if (d.path !== (gymAt || `/gym/${gymOpen}`)) navFront = 'gym';     // a link in it followed
+    gymOpen = d.path.split('/')[2]; gymAt = d.path; gymTitle = String(d.title || '');
     document.querySelectorAll('#gyms .orow').forEach(b => b.classList.toggle('on', b.dataset.gym === gymOpen));
     if (rightNow() === 'gym') gymAddress();
   } else if (d.bm === 'find') {     // the setter's search for a climb's mesh: as the Meshes tab's search finds them, the newest first
@@ -1924,12 +1942,14 @@ function gymSaid(ev){
   } else if (d.bm === 'gyms') closeGym();
   else if (d.bm === 'changed') { gymsAsked = 0; gymKey = ''; loadGyms(); }
   else if (d.bm === 'mesh' && /^[0-9a-f]+$/.test(d.id || '')) {
-    if (meshesById[d.id]) { viewMesh(d.id); $('#vback').hidden = false; }     // with a way back to the gym's page, kept as it was
+    if (meshesById[d.id]) { viewMesh(d.id, undefined, 'gym'); $('#vback').hidden = false; }     // with a way back to the gym's page, kept as it was
     else location.href = '/m/' + d.id;      // one not in the lists (an older version): by its link
   }
 }
 addEventListener('message', gymSaid);
-$('#vback').onclick = () => { $('#vback').hidden = true; showGyms(); $('#gymframe').contentWindow?.postMessage({ bm: 'shown' }, location.origin); };
+$('#vback').onclick = () => {
+  if (navCur?.fromGym && history.state?.i > 0) return history.back();     // the entry the gym's page was, so Back doesn't return to the mesh
+  $('#vback').hidden = true; showGyms(); $('#gymframe').contentWindow?.postMessage({ bm: 'shown' }, location.origin); };
 $('#gyms').addEventListener('click', ev => { const b = ev.target.closest('[data-gym]'); if (b) openGym(b.dataset.gym); });
 $('#g-search').addEventListener('input', drawGymList);
 $('#g-search-x').onclick = () => { $('#g-search').value = ''; drawGymList(); $('#g-search').focus(); };
@@ -3851,7 +3871,7 @@ async function loadMeshUrl(url, filename, label, id, local = false){
     } else throw new Error('unsupported format .' + ext);
     if (local && localMesh?.url !== url) return loaded();     // discarded or replaced while it loaded
     if (mine !== meshLoads) return;     // another asked for since, which has the view and the loading box
-    if (phone.matches && !passive()) showRight('3d');
+    if (phone.matches && !passive()) { showRight('3d'); navWrite(); }      // its entry in the history fills the screen too
     loaded();
     obj.userData.meshId = id || null;     // which mesh it is, for beta started while it loaded (betaInView())
     showObject(obj, label, !!id && meshesById[id]?.source !== 'upload');
@@ -4805,6 +4825,8 @@ function closeClimb(){
   if (climbOpening) { climbOpening = null; document.querySelectorAll(CLIMB_CARDS).forEach(x => x.classList.remove('opening')); }
   openClimbEl?.remove(); openClimbEl = null; openClimbId = null;
   document.querySelectorAll(CLIMB_CARDS).forEach(x => x.classList.remove('open'));
+  if (navFront === 'card') navFront = 'mesh';
+  navWrite();
 }
 // A climb's meshes, a current one before an older version, newest first: its own, or (shared) those an area linked it to
 // that were made for another climb on its boulder
@@ -5042,6 +5064,8 @@ async function openClimb(id, focus=true, from){
   });
   d.querySelector('.del').onclick = async () => { if (await askDanger(`Delete climb "${c.name}"?`, 'Its meshes are kept.', 'Delete climb')) { await api('/api/climbs/' + id, { method: 'DELETE' }); closeClimb(); refreshClimbs(); refreshMeshes(); } };
   placeClimb(d, id);
+  cardTitle = named(c); if (focus) navFront = 'card';
+  navWrite();
   if (focus) { d.scrollIntoView({ block: 'nearest' }); setTimeout(() => { if (d.isConnected) d.scrollIntoView({ block: 'nearest' }); }, 200); }     // again once the cards round it are laid out
   if (editor && c.boulder && c.boulder.kind == null && c.source === 'mountainproject' && !boulderReads.has(id)) {
     boulderReads.add(id);     // a climb imported on its own: whether it's on one boulder, and how many climbs are on it
@@ -6514,14 +6538,114 @@ function viewLink(id, from){
   const c = climbOn(meshesById[id], viewedClimb);
   return c?.slug && pickClimbMesh(c.id)?.id === id ? `/c/${c.slug}` : exactLink(id, from);
 }
-// in the apps' viewer, its own parameters stay on the address, for a reload
-function setLink(id, from){
+// in the apps' viewer, its own parameters stay on the address, for a reload. via: as viewMesh()'s; one opened by the
+// address, a picture's, another version of the same or one put back by Back takes no entry of its own in the history
+function setLink(id, from, via = ''){
   if (embedMode) return;      // its own address stays, to reload as the embed it is
+  navMesh = id; navFrom = from ?? null;
   let u = viewLink(id, from);
   const q = new URLSearchParams(location.search), keep = APP ? ['app', 'notex', 'choose'].filter(k => q.has(k)) : [];
   if (keep.length) u += (u.includes('?') ? '&' : '?') + keep.map(k => `${k}=${encodeURIComponent(q.get(k))}`).join('&');
-  try { history.replaceState(null, '', u); } catch {}
+  navWrite(u, { replace: ['link', 'thumb', 'newest'].includes(via), gym: via === 'gym' });
 }
+// ---- the browser's history (design.md, "Back and the browser's history"). Opening something (a mesh, a climb's card,
+// a gym or what's set in it) is an entry of its own; anything else (a tab on a computer, the search, the camera, another
+// version of the same mesh, closing something) changes the entry in view. Back puts an entry's view back (navRestore()).
+// Each entry's state: {bm, key, i, by, ...}: key, what opening anything new changes; i, how far into the page's own entries.
+// The tab trial (?trytabs=all|first|off, kept in this browser; on a phone's width only): tabs as entries too, every one
+// (all), or Android's way (first): Back from any other tab to Meshes once, then out of the site
+let navMesh = null, navFrom = null, navFront = null, navCur = null, navQuiet = false, navIgnore = 0, gymTitle = '';
+let navOnce = false;      // the next entry written takes the one in view's place (the card a link opens as the page starts)
+const TRY_TABS = (() => {
+  const q = new URLSearchParams(location.search).get('trytabs');
+  try {
+    if (q != null) { if (q === 'all' || q === 'first') localStorage.setItem('bm_trytabs', q); else localStorage.removeItem('bm_trytabs'); }
+    return localStorage.getItem('bm_trytabs') || '';
+  } catch { return ''; }
+})();
+const tabTrial = () => APP || !phone.matches ? '' : TRY_TABS;
+const navPane = () => document.querySelector('.pane.on')?.id.slice(5) || 'meshes';
+const paneLabel = pane => document.querySelector(`.subtabs button[data-pane="${pane}"], .tabs button[data-tab="${pane}"]`)?.getAttribute('aria-label')
+  || document.querySelector(`.subtabs button[data-pane="${pane}"], .tabs button[data-tab="${pane}"]`)?.textContent || '';
+let cardTitle = '';
+function navKey(){
+  const pane = navPane(), trial = tabTrial();
+  return { mesh: navMesh, card: openClimbId, gym: gymOpen ? gymAt || `/gym/${gymOpen}` : null,
+           tab: trial === 'all' ? pane : trial === 'first' && pane !== 'meshes' ? 'away' : null };
+}
+// what the tab and the history's list call the entry: what was opened last, of what's still open
+function navTitle(){
+  const m = navMesh && meshesById[navMesh];
+  const name = navFront === 'card' && openClimbId && cardTitle || navFront === 'gym' && gymOpen && gymsShown() && gymTitle || navFront === 'tab' && paneLabel(navPane())
+    || (m ? viewTitle(m, navFrom) : '') || (gymsShown() && gymOpen && gymTitle) || '';
+  return name ? `${name} · boulderme.sh` : 'boulderme.sh';
+}
+// The entry in view, as the page is now, at url (else the address as it is): a new entry where something new was
+// opened, unless replace; never in the apps' viewer, whose back button is the app's
+function navWrite(url = null, { replace = false, gym = false } = {}){
+  if (thumbMode || embedMode || navQuiet) return;
+  if (navOnce) { replace = true; navOnce = false; }
+  const key = navKey(), prev = history.state?.bm ? history.state : null;
+  const opened = prev ? Object.keys(key).filter(k => key[k] != null && key[k] !== prev.key?.[k]) : [];
+  const push = !replace && !APP && opened.length > 0;
+  const s = { bm: 1, key, i: push ? prev.i + 1 : prev?.i ?? 0, by: push ? (opened.join() === 'tab' ? 'tab' : 'item') : prev?.by ?? null,
+              tab: navPane(), right: rightNow(), full: document.body.classList.contains('full'), front: navFront,
+              from: navFrom, climb: viewedClimb, boulder: linkedBoulder, fromGym: push ? gym : !!(prev?.fromGym && key.mesh === prev.key?.mesh) };
+  s.title = navTitle();
+  try { history[push ? 'pushState' : 'replaceState'](s, '', url ?? location.pathname + location.search + location.hash); } catch { return; }
+  navCur = s;
+  document.title = s.title;
+}
+function navTab(name){
+  if (tabTrial() === 'first' && (TAB_OF[name] || name) === 'meshes' && history.state?.by === 'tab' && history.state.i > 0) return history.back();
+  if (!goTab(name)) return;
+  if (tabTrial()) navFront = 'tab';
+  navWrite();
+}
+// An entry's view put back, by Back or Forward: its tab, climb's card, gym, mesh, right side and (on a phone) whether the
+// view fills the screen. What loads later (a card, a mesh) finds its entry already says so, and changes no other
+function navRestore(s){
+  navQuiet = true;
+  try {
+    if (s.tab && s.tab !== navPane()) goTab(s.tab);
+    if (s.key.card) { if (s.key.card !== openClimbId && s.key.card !== climbOpening?.id) openClimb(s.key.card, false); }
+    else if (openClimbId || climbOpening) closeClimb();
+    if (s.key.gym) { if (s.key.gym !== (gymOpen ? gymAt || `/gym/${gymOpen}` : null)) gymFrameTo(s.key.gym.split('/')[2], s.key.gym); }
+    else if (gymOpen) { gymOpen = gymAt = null; document.querySelectorAll('#gyms .orow.on').forEach(b => b.classList.remove('on')); }
+    // one shown since stays loaded, but isn't this entry's; nor is one hidden behind the areas or a gym, loaded only if
+    // the view is asked for (then as an entry of its own)
+    if (!s.key.mesh || s.key.mesh !== navMesh && besideView(s.right)) navMesh = navFrom = null;
+    else if (s.key.mesh !== navMesh && meshesById[s.key.mesh]) {
+      linkedBoulder = s.boulder; viewMesh(s.key.mesh, s.from ?? undefined, 'back', s.climb);
+      if (s.right !== '3d' || phone.matches && !s.full) viewChosen++;     // its load leaves the view as the entry had it
+    }
+    const wasGym = rightNow() === 'gym';
+    if (s.right && s.right !== rightNow() && (s.right !== 'gym' || gymOpen) && (s.right !== '3d' || current || !$('#loading').hidden)) showRight(s.right, true);
+    if (rightNow() === 'gym' && !wasGym) $('#gymframe').contentWindow?.postMessage({ bm: 'shown' }, location.origin);
+    if (phone.matches) setFull(!!s.full);
+    $('#vback').hidden = !(s.fromGym && rightNow() === '3d');
+    navFront = s.front ?? null; navCur = s;
+    document.title = s.title || 'boulderme.sh';
+  } finally { navQuiet = false; }
+}
+// What changing the mesh in view would lose (Back included), and what leaving the page would
+function unsavedHere(){
+  if (lineDraw) return 'the line being drawn';
+  if (localMesh && !localMesh.sent) return 'the mesh file dropped here, which isn\'t uploaded';
+  return '';
+}
+let sendingFiles = 0;
+const unsavedLeaving = () => unsavedHere() || (sendingFiles ? 'the files still uploading' : '') || (betaState?.unsaved ? 'holds still being saved' : '')
+  || ($('#fb-text')?.value.trim() ? 'the comment typed under ?' : '');
+addEventListener('popstate', ev => {
+  const s = ev.state;
+  if (!s?.bm || thumbMode || embedMode) return;
+  if (navIgnore) { navIgnore--; return; }
+  const lose = s.key?.mesh !== navMesh && unsavedHere(), back = s.i - (navCur?.i ?? s.i);
+  if (lose && back && !confirm(`Going ${back < 0 ? 'back' : 'forward'} drops ${lose}. Go anyway?`)) { navIgnore = 1; history.go(-back); return; }
+  navRestore(s);
+});
+addEventListener('beforeunload', ev => { if (!thumbMode && !embedMode && unsavedLeaving()) { ev.preventDefault(); ev.returnValue = ''; } });
 function openLinked(){
   const h = new URLSearchParams(location.hash.slice(1)), id = h.get('mesh');
   if (id && meshesById[id] && id !== shownMesh) viewMesh(id, h.get('climb') || undefined, 'link');
@@ -6574,7 +6698,7 @@ async function openFromAddress(){
     if (addressGivenWay('link')) return;
     if (kind === 'm') return await openExact(key, new URLSearchParams(location.search).get('from'), r);
     if (kind === 'b') return pickBoulder(r, true);
-    if (!(await viewClimbMesh(r.id, 'link'))) { if (embedMode) return; await pageListed; return openClimb(r.id); }
+    if (!(await viewClimbMesh(r.id, 'link'))) { if (embedMode) return; await pageListed; navOnce = true; return openClimb(r.id); }
     if (r.same?.length && !embedMode) {   // others of the same name have links of their own, with something added
       viewNote(`${r.same.length === 1 ? 'Another climb is' : `${r.same.length} other climbs are`} also called ${r.name}:`);
       for (const c of r.same) {
@@ -6721,10 +6845,12 @@ function viewMesh(id, from, via = '', climb = null){
   others.hidden = !(b && nb > 1);
   if (b) { others.textContent = `Meshes (${nb})`; others.title = `${b.name} has ${nb} meshes, made apart: see them all, with the climbs each shows`; }
   showTitle(viewTitle(m, from), meshAreaText(id));
-  setLink(id, from);
+  if (via !== 'back') navFront = 'mesh';
+  setLink(id, from, via);
   const own = m.climbs.filter(c => !c.shared), on = m.boulder_climbs || [];
   const label = soleClimb(m) ? meshTitle(m) : m.name + (own.length ? ` — ${own.map(c => c.name).join(', ')}` : on.length ? ` — ${plural(on.length, 'climb')}` : '');
   const pending = loadMeshUrl(`/meshes/${id}/${m.filename}`, m.filename, label, id);
+  navWrite();     // the right side as loading it left it
   const firstClimb = climb || from || own[0]?.id || on[0]?.id || null;
   $('#vclimb').hidden = !firstClimb; $('#vclimb').dataset.climb = firstClimb || '';
   // opened for a climb only linked to it via another's ("same boulder as"): no mesh of that climb, and whose this is
@@ -8271,8 +8397,8 @@ function previewLocal(files){
   endLocal();
   localMesh = Object.assign(localItem(files, main), { before });
   // nothing of the mesh that was in view stays: its title, its link in the address, its climb and its other versions
-  viewedClimb = null;
-  try { history.replaceState(null, '', '/'); } catch {}
+  viewedClimb = null; navMesh = navFrom = null;
+  navWrite('/', { replace: true });
   closeLinkMenu();
   for (const id of ['vclimb', 'vvia', 'vnewest', 'vothers']) $('#' + id).hidden = true;
   renderLocal();
@@ -9276,7 +9402,7 @@ const termsHtml = () => `<div class="terms" tabindex="0">${esc(accountInfo.terms
 function stripInvite(){
   const u = new URL(location.href);
   u.searchParams.delete('invite');
-  history.replaceState(null, '', u.pathname + u.search + u.hash);
+  history.replaceState(history.state, '', u.pathname + u.search + u.hash);
 }
 // the header's button, and what the page shows an account; the open mesh's beta again, as some sets are its alone to see
 function showAccount(){
@@ -9499,13 +9625,13 @@ function openAccount(){
 // ---------------------------------------------------------------- boot
 const signinCode = new URLSearchParams(location.hash.slice(1)).get('signin');
 if (signinCode) {    // a phone's camera opened an account's "Sign in another device" QR: once, so off the address too
-  history.replaceState(null, '', location.pathname + location.search);
+  history.replaceState(history.state, '', location.pathname + location.search);
   try { const t = await takePairing('signin=' + signinCode); if (keepToken(t)) token = t; }
   catch (e) { toast(sentence(e.message), 8000); }
 }
 const pairCode = new URLSearchParams(location.hash.slice(1)).get('pair');
 if (pairCode) {    // the phone's camera app opened the admin page's QR: the code works once, so it's taken off the address
-  history.replaceState(null, '', location.pathname + location.search);
+  history.replaceState(history.state, '', location.pathname + location.search);
   try { const t = await takePairing('pair=' + pairCode); if (keepToken(t)) { token = t; toast('This browser can edit now: it keeps the token.', 5000); } }
   catch (e) { toast(e.message, 8000); }
 }
@@ -9548,7 +9674,7 @@ if (statusCache.editing === 'token') {
   if (token && !editor && !account) toast(accountInfo ? 'This browser is no longer signed in: its token wasn\'t accepted.' : 'The editing token kept in this browser wasn\'t accepted.', 6000);
 }
 const appAsked = location.hash === '#app';
-if (appAsked) history.replaceState(null, '', location.pathname + location.search);
+if (appAsked) history.replaceState(history.state, '', location.pathname + location.search);
 if (accountInfo) {
   showAccount();
   if (account && inviteCode) { stripInvite(); toast(`This browser is already signed in, as ${account.name}: the invite wasn't used.`, 8000); }
@@ -9576,7 +9702,17 @@ if (!editor) $('#hud').textContent = 'Pick a mesh. Drag to orbit · scroll to zo
 if (!thumbMode && !embedMode && !/^\/[cbm]\//.test(location.pathname) && !new URLSearchParams(location.hash.slice(1)).get('mesh')) showRight('areas', true);
 // a link to the gyms, or to one of them (or the climbs set in it): Indoor's Gyms, with that in the right side
 const gymLink = !thumbMode && !embedMode && !APP && location.pathname.match(/^\/gyms$|^\/gym\/([0-9a-f]{8})(?:\/replicas(?:\/[0-9a-f]{8})?)?$/);
-if (gymLink) { const path = location.pathname; goTab('gyms'); if (gymLink[1]) openGym(gymLink[1], path); else showGyms(true); }
+if (gymLink) { const path = location.pathname; navQuiet = true; goTab('gyms'); if (gymLink[1]) openGym(gymLink[1], path); else showGyms(true); navQuiet = false; }
+// the page's first entry, as it starts (a link's mesh takes it over: setLink()); the tab trial's setting off the address
+if (!thumbMode && !embedMode) {
+  const u = new URL(location.href);
+  if (u.searchParams.has('trytabs')) {
+    u.searchParams.delete('trytabs');
+    history.replaceState(history.state, '', u.pathname + u.search + u.hash);
+    toast(TRY_TABS ? `Tab trial on in this browser (${TRY_TABS === 'all' ? 'Back goes through each tab' : 'Back goes to Meshes, then off the site'}), on a phone's width. ?trytabs=off ends it.` : 'Tab trial off.', 8000);
+  }
+  navWrite(null, { replace: true });
+}
 if (!thumbMode && !embedMode) {      // the areas list from this browser's last copy at once; then the new one, alongside the rest, for it and the map
   try { const kept = JSON.parse(localStorage.getItem('bm_campaigns') || 'null'); if (Array.isArray(kept)) refreshCampaigns(kept).catch(() => {}); } catch {}
   refreshCampaigns().catch(() => {});

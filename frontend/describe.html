@@ -58,6 +58,8 @@ const said = g => `${SHAPES[g.shape]}: ` + Object.entries(g).filter(([k]) => !['
   k === 'lean_deg' ? (v ? `${Math.abs(v)}° ${v > 0 ? 'incut' : 'sloping'}` : 'square') : `${k} ${v} mm`).join(', ') + (g.turn_deg ? `, turned ${g.turn_deg}°` : '');
 const say = t => { $('#msg').textContent = t; };
 let data, chosen = null, asked = 0, timer;
+let edited = false;     // the form changed since it was last saved: leaving asks first
+addEventListener('beforeunload', ev => { if (edited) { ev.preventDefault(); ev.returnValue = ''; } });
 
 function draw() {
   $('#list').innerHTML = data.holds.map((h, i) => `<button class="row ${i === chosen ? 'on' : ''}" data-i="${i}"><b>${i + 1}</b> <span class="${esc(h.role)}">${esc(h.role)}</span> `
@@ -87,8 +89,8 @@ function form(g) {
   $('#form').hidden = false;
   $('#form').innerHTML = `<b>Hold ${chosen + 1}</b><label>Shape <select id="shape">${Object.entries(SHAPES).map(([k, t]) => `<option value="${k}" ${k === g.shape ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
     ${fields}<p id="reads" class="mute"></p><button class="b" id="save">Save</button> ${h.given ? '<button class="b" id="forget">Go by the mesh instead</button>' : ''}`;
-  $('#shape').onchange = () => form({ shape: $('#shape').value });
-  for (const el of document.querySelectorAll('#form input')) el.oninput = preview;
+  $('#shape').onchange = () => { edited = true; form({ shape: $('#shape').value }); };
+  for (const el of document.querySelectorAll('#form input')) el.oninput = () => { edited = true; preview(); };
   $('#save').onclick = () => send(read());
   if ($('#forget')) $('#forget').onclick = () => send(null);
   preview();
@@ -109,6 +111,7 @@ async function send(given) {
     ++asked; clearTimeout(timer);
     $('#save').disabled = true;
     data = await api(url, { ...ask, hold: data.holds[chosen].id, given });
+    edited = false;
     draw(); form(data.holds[chosen].given || { shape: 'ledge' });
     say(given ? `Hold ${chosen + 1} is kept as described.` : `Hold ${chosen + 1} goes by the mesh.`);
   } catch (e) { $('#save').disabled = false; say(e.message); }

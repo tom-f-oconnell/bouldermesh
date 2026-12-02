@@ -110,6 +110,8 @@ document.addEventListener('click', ev => {
   const mesh = href.match(/^\/m\/([0-9a-f]+)$/);
   if (mesh) { ev.preventDefault(); awayAt = scrollY; tellSite({ bm: 'mesh', id: mesh[1] }); }
   else if (href === '/gyms') { ev.preventDefault(); tellSite({ bm: 'gyms' }); }
+  // the frame's own pages: in place of this one, so that the site's page keeps the history's entries (navWrite() there)
+  else if (href.startsWith('/in/') && !a.target && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && ev.button === 0) { ev.preventDefault(); location.replace(href); }
 });
 let token = null;
 try { token = localStorage.getItem('bm_token'); } catch {}
@@ -295,7 +297,7 @@ async function gymPage(id) {
   gymId = id; TYPES = g.types;
   document.title = `${g.name} · Gyms · BoulderMesh`;
   $('#name').textContent = g.name;
-  tellSite({ bm: 'at', path: `/gym/${id}`, title: g.name });
+  tellSite({ bm: 'at', path: `/gym/${id}`, title: `${g.name} · Gyms` });
   $('#sum').textContent = `${plural(g.captures.length, 'capture')} · ${plural(g.holds, 'hold')} in its library, ${g.full} known all round · gym captures taken within ${Math.round(g.radius_m)} m of here are of this gym`;
   if (g.osm) $('#sum').insertAdjacentHTML('beforeend', ` · named from <a href="https://www.openstreetmap.org/${esc(g.osm)}" target="_blank" rel="noopener">OpenStreetMap</a>`);
   if (token) { $('#rename').hidden = false; $('#rename').onclick = async () => {
@@ -358,7 +360,7 @@ async function gymPage(id) {
     const to = sel.value, name = sel.selectedOptions[0].textContent;
     if (!to) return;
     if (!confirm(`Move this capture to ${to === 'new' ? 'a gym of its own' : name}? Its holds leave this gym's library.`)) { sel.value = ''; return; }
-    try { const r = await api(`/api/gyms/${id}/move`, { json: { project: sel.dataset.project, to } }); tellSite({ bm: 'changed' }); location.href = `/in/gym/${r.gym.id}`; }
+    try { const r = await api(`/api/gyms/${id}/move`, { json: { project: sel.dataset.project, to } }); tellSite({ bm: 'changed' }); location.replace(`/in/gym/${r.gym.id}`); }
     catch (e) { $('#msg').textContent = e.message; sel.value = ''; }
   }; });
   // each card's picture, as it comes into view

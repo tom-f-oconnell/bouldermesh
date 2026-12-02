@@ -3014,6 +3014,39 @@ site's own opening, with the sites showing them.
 the likeliest, puts embeds it finds that way in `sandbox="allow-scripts"`, which gives the page an opaque origin: its
 module script and API calls would need CORS, and its links couldn't open a tab. So the code is pasted as HTML for now.
 
+## Back and the browser's history (`navWrite()` in `frontend/index.html`)
+
+Built 2026-12-02 at the user's ask. Before, every change of view replaced the history's entry, so Back left the site
+from anywhere, except in the gym side, whose frame made entries of its own that Back stepped through behind whatever
+was in view. The page's title never changed after it loaded.
+
+**What's an entry.** Opening something is: a mesh (`/m`, `/c`, `/b`), a climb's card, a gym, or a page in the gym
+side (its climbs set, a plan). Anything else changes the entry in view: a tab (on a computer), the search, the camera,
+another version of the same mesh, which climb it's seen from, closing a card. What a link opens as the page starts
+takes the first entry, not one of its own. An entry's state says what's open (`key`: mesh, card, gym page, and the
+tab in the trial below), the tab, the right side, and on a phone whether the view fills the screen; Back puts those
+back (`navRestore()`). A mesh hidden behind the areas or a gym isn't loaded again until the view is asked for.
+
+**Titles.** Each entry is titled by what was opened last of what's still open (`navTitle()`), as `<name> ·
+boulderme.sh`, which is what the history's list and the tab show. The gym side's pages tell the page their titles
+in their `at` message.
+
+**The gym side.** Its frame never adds entries: its pages follow their own links with `location.replace()`, and the
+page moves the frame the same way (`gymFrameTo()`). The page makes the entries from the frame's `at` messages, and
+ignores a late one from the page the frame is leaving. The view's *← Back* to a gym's page is Back itself, where the
+mesh was opened from that page.
+
+**Not lost by Back.** Back to another mesh asks first while a line is being drawn or a dropped mesh file isn't
+uploaded; declining goes forward again. Leaving the page asks (`beforeunload`) for those, files still uploading, holds
+still saving and a comment typed but not sent; the describe page asks while its form has changes not saved.
+
+**Not in the apps' viewer.** It makes no entries, as the app's own back button closes the viewer.
+
+**Tab trial.** Whether tabs should be entries on phones is being tried: `?trytabs=all` (every tab an entry) or
+`?trytabs=first` (Android's way: Back from any other tab to Meshes once, then off the site; tapping Meshes is Back),
+kept in that browser until `?trytabs=off`, and only at a phone's width. Once decided, the trial goes: what's chosen
+stays for phones, and computers keep tabs as changes of the entry.
+
 ## Pictures of meshes (`backend/thumbs.py`)
 
 Built on 2026-11-12, for link previews (WhatsApp, iMessage, Slack want 1200 x 630) and the Meshes tab's cards. A

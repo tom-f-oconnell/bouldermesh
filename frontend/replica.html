@@ -77,6 +77,8 @@ document.addEventListener('click', ev => {
   const mesh = href.match(/^\/m\/([0-9a-f]+)$/);
   if (mesh) { ev.preventDefault(); tellSite({ bm: 'mesh', id: mesh[1] }); }
   else if (href === '/gyms') { ev.preventDefault(); tellSite({ bm: 'gyms' }); }
+  // the frame's own pages: in place of this one, so that the site's page keeps the history's entries (navWrite() there)
+  else if (href.startsWith('/in/') && !a.target && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && ev.button === 0) { ev.preventDefault(); location.replace(href); }
 });
 let token = null;
 try { token = localStorage.getItem('bm_token'); } catch {}
@@ -152,7 +154,7 @@ async function listPage() {
         const [kind, id] = $('#what').value.split(/:(.*)/);
         try {
           const made = await api(`/api/gyms/${gid}/replicas`, { json: { mesh: mid, [kind]: id, mode: $('#mode').value, section: ($('#section') || {}).value } });
-          location.href = `/in/gym/${gid}/replicas/${made.id}`;
+          location.replace(`/in/gym/${gid}/replicas/${made.id}`);
         } catch (e) { say(e.message); }
       };
     } catch (e) { $('#pick').innerHTML = `<p class="warn">${esc(e.message)}</p>`; }
@@ -221,6 +223,7 @@ async function planPage() {
     plan = await api(`/api/gyms/${gid}/replicas/${pid}`);
     $('#name').textContent = `${plan.name || 'A climb'}, set in ${gym.name}`;
     document.title = `${plan.name || 'A climb'} in ${gym.name} · BoulderMesh`;
+    if (plan.name) tellSite({ bm: 'at', path: location.pathname.replace(/^\/in/, ''), title: `${plan.name} in ${gym.name}` });
     if (plan.status === 'done' || plan.status === 'failed') break;
     say(plan.status === 'queued' ? 'Waiting its turn…' : `Working: ${plan.step || ''}…`);
     await new Promise(r => setTimeout(r, 2500));
