@@ -7,20 +7,26 @@
 Kept with the mesh rather than looked up in its project, as a project's photos can change or be
 deleted after the mesh is built. Photos in a project that the harvest didn't record are taken to be
 the user's own uploads. A video frame's licence and uploader, when the harvest hadn't recorded them,
-come from what the server has since learnt of the video (load's `videos`).
+come from what the server has since learnt of the video (load's `videos`), as does a channel's permission
+(holders.py), which covers its videos' thumbnails found by the web image search as well.
 """
 from __future__ import annotations
 
 import collections
 import hashlib
 import json
+import re
 import time
 from pathlib import Path
 from typing import Callable
 
+import policy
+
 FILE = "photo_sources.json"
 PHOTO_EXT = {".jpg", ".jpeg", ".png"}
 SOURCES = ("ddg", "youtube", "commons", "mountainproject", "openbeta", "flickr", "google")
+THUMB = re.compile(r"(?:i\d?\.ytimg\.com|img\.youtube\.com)/vi(?:_webp)?/([A-Za-z0-9_-]{11})/")
+WATCH = re.compile(r"youtube\.com/(?:watch\?(?:.*&)?v=|shorts/)([A-Za-z0-9_-]{11})")
 
 
 def _video_urls(climb: dict) -> dict[str, str]:
@@ -121,13 +127,32 @@ def load(mesh_dir: Path, videos: Callable[[str], dict | None] | None = None) -> 
     record["photos"] = [p if p.get("source") else describe(p["file"], {p["file"]: p}) for p in record["photos"]]
     if videos:
         for p in record["photos"]:
-            if p.get("source") == "youtube" and p.get("url") and (unrecorded(p.get("license")) or not p.get("credit")):
+            if p.get("source") == "youtube" and p.get("url"):
                 info = videos(p["url"]) or {}
-                if unrecorded(p.get("license")) and info.get("license"):
+                if policy.permitted(p):     # free already: a grant adds nothing
+                    info = {k: v for k, v in info.items() if k not in ("granted", "license")}
+                if (unrecorded(p.get("license")) or info.get("granted")) and info.get("license"):
                     p["license"] = info["license"]
                 if not p.get("credit") and info.get("uploader"):
                     p["credit"] = info["uploader"]
+            elif thumb := thumbnail_video(p):   # a web image search's copy of a video's thumbnail: its channel's
+                info = videos(thumb) or {}
+                p["video"] = thumb
+                if info.get("granted"):
+                    p["license"], p["credit"] = info["license"], p.get("credit") or info.get("uploader")
+            else:
+                continue
+            if info.get("granted"):
+                p["granted"] = True
     return record
+
+
+def thumbnail_video(entry: dict) -> str | None:
+    """The YouTube video a web image search's photo is the thumbnail of, as its watch address, or None."""
+    if entry.get("source") != "ddg":
+        return None
+    m = THUMB.search(entry.get("url") or "") or WATCH.search(entry.get("page") or "")
+    return f"https://www.youtube.com/watch?v={m[1]}" if m else None
 
 
 def summary(record: dict | None) -> dict | None:

@@ -100,6 +100,7 @@ import meshopts  # noqa: E402
 import offload as offload_mod  # noqa: E402
 import orientation  # noqa: E402
 import roicrop  # noqa: E402
+import holders as holders_mod  # noqa: E402
 import policy  # noqa: E402
 import provenance  # noqa: E402
 import retexture  # noqa: E402
@@ -322,6 +323,9 @@ def init_db() -> None:
         CREATE TABLE IF NOT EXISTS channels_out(key TEXT PRIMARY KEY, channel_id TEXT, channel_url TEXT, name TEXT, state TEXT,
           why TEXT, video TEXT, at REAL);
         CREATE TABLE IF NOT EXISTS asks(climber TEXT PRIMARY KEY, status TEXT, note TEXT, updated REAL, climbs TEXT);
+        -- copyright holders asked for permission to use their photos (holders.py): where each ask got to (holders.STATES),
+        -- and when permission was given, which "uploads so far" covers the uploads up to
+        CREATE TABLE IF NOT EXISTS holders(key TEXT PRIMARY KEY, name TEXT, status TEXT, note TEXT, updated REAL, granted REAL);
         """)
         con.execute(steptimes_mod.SCHEMA)   # how long each step of each run took, for estimates (steptimes.py)
         offload_mod.migrate(con)            # what's been offloaded to the backup, or marked to be, and its files (offload.py)
@@ -13244,10 +13248,35 @@ def photo_groups(pid: str, climb: str | None = None) -> list[dict]:
     return [{"source": k, "photos": by[k]} for k in sorted(by, key=lambda k: order.index(k) if k in order else len(order))]
 
 
+VIDEO_COLS = "url, license, uploader, channel_id, channel_url, upload_date"
+_grants: dict = {"by": None}    # holders.py's channels that gave permission, by key (yt:<channel id>), as grants() keeps them
+
+
+def grants() -> dict[str, dict]:
+    """The holders that gave permission, by key: {status, name, granted}."""
+    if _grants["by"] is None:
+        _grants["by"] = {r["key"]: dict(r) for r in q("SELECT key, name, status, granted FROM holders WHERE status IN (?,?)", *holders_mod.GRANTED)}
+    return _grants["by"]
+
+
+def _video_row(row) -> dict:
+    """A videos table row as provenance.load wants it: its licence the channel's permission where that covers it."""
+    info = {k: row[k] for k in ("license", "uploader", "channel_id", "channel_url", "upload_date")}
+    g = grants().get(f"yt:{row['channel_id']}") if row["channel_id"] else None
+    if g and holders_mod.grant_covers(g, row["upload_date"]):
+        info.update(license=holders_mod.grant_licence({**g, "name": g["name"] or row["uploader"]}), granted=True)
+    return info
+
+
 def video_info(url: str) -> dict | None:
-    """What the videos table knows of a video, for provenance.load: its licence and uploader; None if nothing."""
-    row = q("SELECT license, uploader FROM videos WHERE url=?", url, one=True)
-    return {"license": row["license"], "uploader": row["uploader"]} if row else None
+    """What the videos table knows of a video, for provenance.load: its licence, uploader and channel; None if nothing.
+    Found by its id where its address isn't the one kept (a thumbnail's watch address, say)."""
+    row = q(f"SELECT {VIDEO_COLS} FROM videos WHERE url=?", url, one=True)
+    vid = None if row else youtube_mod.video_id(url)
+    if vid:
+        row = next((r for r in q(f"SELECT {VIDEO_COLS} FROM videos WHERE url LIKE ? AND channel_id IS NOT NULL", f"%{vid}%")
+                    if youtube_mod.video_id(r["url"]) == vid), None)
+    return _video_row(row) if row else None
 
 
 _video_infos: dict = {"at": 0.0, "by": {}}
@@ -13259,10 +13288,14 @@ def known_video_info(url: str) -> dict | None:
     many meshes' records at once, which asked once for each of their videos (2 s of the list's 14 cold, Nov 2026)."""
     now = time.time()
     if now - _video_infos["at"] > VIDEO_INFOS_FRESH:
-        _video_infos["by"] = {r["url"]: {"license": r["license"], "uploader": r["uploader"]}
-                              for r in q("SELECT url, license, uploader FROM videos")}
-        _video_infos["at"] = now
-    return _video_infos["by"].get(url)
+        by: dict = {}
+        for r in q(f"SELECT {VIDEO_COLS} FROM videos"):
+            by[r["url"]] = info = _video_row(r)
+            vid = youtube_mod.video_id(r["url"])
+            if vid and (r["channel_id"] or vid not in by):
+                by[vid] = info
+        _video_infos["by"], _video_infos["at"] = by, now
+    return _video_infos["by"].get(url) or _video_infos["by"].get(youtube_mod.video_id(url) or "")
 
 
 def video_entry(url: str) -> dict:
@@ -20923,7 +20956,7 @@ def admin_state() -> dict:
         counts["variant"] += variant and not ok
         counts["hidden_if_permitted"] += not ok and not variant
         if not ok and m["source"].startswith("project:"):
-            found, why = retexture.usable(d, PROJECTS / m["source"].split(":", 1)[1] / "photos", video_info)
+            found, why = retexture.usable(d, PROJECTS / m["source"].split(":", 1)[1] / "photos", known_video_info)
             counts["can_retexture"] += bool(found)
             counts["need_rebuild"] += bool(why and "rebuild" in why)
     return {"users": {"list": [{**u, "used": user_used(u["id"]), "quota": user_quota(u)} for u in ACCOUNTS.users()], "invites": ACCOUNTS.invites(),
@@ -21165,7 +21198,7 @@ def admin_retexture(_: dict) -> dict:
         if photos_away(m["source"].split(":", 1)[1]):
             away += 1
             continue
-        if retexture.usable(d, PROJECTS / m["source"].split(":", 1)[1] / "photos", video_info)[0]:
+        if retexture.usable(d, PROJECTS / m["source"].split(":", 1)[1] / "photos", known_video_info)[0]:
             _retexturing.add(m["id"])
             queue_job({"type": "retexture", "mid": m["id"]})
             n += 1
@@ -21485,6 +21518,121 @@ def admin_ask_set(body: dict) -> dict:
     return {"result": f"{who}: {status}"}
 
 
+# ---- copyright holders to ask for permission (holders.py): the photos placed in the site's meshes are nearly all YouTube
+# frames under its standard licence, so a mesh's texture is clearly free to show only with every holder's permission. The
+# admin page lists them, those whose permission would free most meshes first, each with a message drafted to change and
+# send by hand (nothing is sent from here), and keeps where asking each has got to. A grant applies at once.
+HOLDERS_SHOWN = 150     # the most listed: past these, each frees next to nothing
+
+
+def holder_draft(row: dict, names: dict[str, str]) -> str:
+    """A message to a channel asking for ongoing permission to use frames of its uploads: a draft, to be changed and
+    sent by hand."""
+    site = SITE_URL or "https://boulderme.sh"
+    shown = row["mesh_ids"][:5]
+    lines = "\n".join(f"- {names.get(m) or 'a boulder'}: {site}/m/{m}" for m in shown)
+    return (f"Hi {row['name']},\n\nI run boulderme.sh, a non-commercial site that builds 3D models of boulders from videos of "
+            f"people climbing them, so that a problem can be looked at from any side.\n\nFrames of {plural(row['videos'], 'video')} "
+            f"of yours went into {plural(row['meshes'], 'model')} there{', for example:' if shown else '.'}\n\n{lines}\n\n"
+            "The shape is measured from the frames, and the colour is painted from them too, so a model shows bits of your "
+            "footage. I'd like your permission to keep doing that: to use frames and thumbnails of your uploads, now and "
+            "future ones, to build and colour these models, and to show stills from them beside the models, each credited to "
+            "you with a link to the video. The videos themselves aren't put up anywhere.\n\nIf you'd rather it covered only "
+            "the videos up to now, that's fine too, and you can take it back whenever you like. (Setting your videos' licence "
+            "to Creative Commons on YouTube would allow this as well, for everyone, but there's no need.)\n\n"
+            "No worries at all if not: I won't ask again.\n\nThanks,\nTom\n" + site)
+
+
+def live_records() -> dict[str, dict]:
+    """The provenance of each mesh shown on the site (current, not hidden, made here), by its id."""
+    out = {}
+    for m in q("SELECT id FROM meshes WHERE replaced_by IS NULL AND hidden IS NULL AND source LIKE 'project:%'"):
+        rec = mesh_record(MESHES / m["id"], copied=False)
+        if rec and rec.get("photos"):
+            out[m["id"]] = rec
+    return out
+
+
+def admin_holders(_: dict) -> dict:
+    """The copyright holders of the live meshes' photos, to ask first first (holders.rank()), with a draft for each
+    YouTube channel, and how many web search thumbnails' videos aren't known yet."""
+    records = live_records()
+    given = {r["key"]: r for r in q("SELECT * FROM holders")}
+    ranked = holders_mod.rank(records, known_video_info, policy.permitted, {k: r["status"] for k, r in given.items()})
+    names = {r["id"]: r["name"] for r in q("SELECT id, name FROM meshes WHERE replaced_by IS NULL")}
+    site = SITE_URL or "https://boulderme.sh"
+    shown, others = [], collections.defaultdict(lambda: {"photos": 0, "meshes": set()})
+    for row in ranked["holders"]:
+        if row["source"] != "youtube" or row["key"] == "yt-unknown":
+            o = others["thumbnails of YouTube videos whose channel isn't known yet" if row["key"] == "yt-unknown"
+                       else holders_mod.NOT_ASKABLE.get(row["source"], f"other ({row['source']})")]
+            o["photos"] += row["photos"]
+            o["meshes"].update(row["mesh_ids"])
+            continue
+        if len(shown) >= HOLDERS_SHOWN:
+            continue
+        g = given.get(row["key"]) or {}
+        shown.append({**{k: row[k] for k in ("key", "name", "link", "photos", "meshes", "videos", "majority", "alone", "gain", "total", "status")},
+                      "examples": [{"url": f"{site}/m/{m}", "name": names.get(m)} for m in row["mesh_ids"][:5]],
+                      "note": g.get("note"), "granted": g.get("granted"), "by_name": row["key"].startswith("yt-name:"),
+                      "draft": holder_draft(row, names)})
+    unknown = thumbnail_videos_unknown(records)
+    return {"result": f"{len(ranked['holders'])} holder(s)", "meshes": ranked["meshes"], "free": ranked["free"], "freed": ranked["freed"],
+            "holders": shown, "youtube": sum(1 for r in ranked["holders"] if r["source"] == "youtube"), "states": list(holders_mod.STATES),
+            "others": [{"why": k, "photos": v["photos"], "meshes": len(v["meshes"])} for k, v in sorted(others.items(), key=lambda kv: -kv[1]["photos"])],
+            "thumbs_unknown": len(unknown)}
+
+
+def thumbnail_videos_unknown(records: dict[str, dict]) -> set[str]:
+    """The videos whose thumbnails the web image search found, in these meshes, whose channel isn't known yet."""
+    out = set()
+    for rec in records.values():
+        for p in rec["photos"]:
+            v = provenance.thumbnail_video(p)
+            if v and not (known_video_info(v) or {}).get("channel_id"):
+                out.add(v)
+    return out
+
+
+def admin_holders_thumbs(_: dict) -> dict:
+    """Ask volunteers for the details (channel, licence) of the videos whose thumbnails the web image search found in the
+    live meshes, where they aren't known: so that each is put with its channel's frames."""
+    n = sum(bool(VOLUNTEERS.want("details", youtube_mod.video_id(v), "details", v)) for v in thumbnail_videos_unknown(live_records()))
+    return {"result": f"asked volunteers for the details of {plural(n, 'video')}; they come with the volunteers' other work"}
+
+
+def admin_holder_set(body: dict) -> dict:
+    """Keep where asking a copyright holder has got to: {"key", "name", "status" (holders.STATES), "note"}. Granted, its
+    frames and thumbnails are permitted from then on (policy.permitted()), and with the site showing only permitted
+    textures, the meshes it's in are coloured again from what's now permitted; taken back, the same."""
+    key, status = str(body.get("key") or "").strip(), body.get("status")
+    if status not in holders_mod.STATES:
+        raise ValueError(f"status must be one of {', '.join(holders_mod.STATES)}")
+    if not key.startswith(("yt:", "yt-name:")):
+        raise ValueError("only a YouTube channel can be asked from here")
+    old = q("SELECT * FROM holders WHERE key=?", key, one=True) or {}
+    was, now = old.get("status") in holders_mod.GRANTED, status in holders_mod.GRANTED
+    granted = (old.get("granted") if was and now and old.get("status") == status else time.time()) if now else None
+    q("INSERT OR REPLACE INTO holders(key, name, status, note, updated, granted) VALUES(?,?,?,?,?,?)", key,
+      str(body.get("name") or old.get("name") or "")[:200] or None, status, str(body.get("note") or "")[:500] or None, time.time(),
+      granted, write=True)
+    _grants["by"] = None
+    _video_infos["at"] = 0.0
+    _records.clear()
+    queued = 0
+    if (was or now) and settings().get("site.textures") == "permitted":
+        records = live_records()
+        for mid, rec in records.items():
+            if mid in _retexturing or not any(holders_mod.holder(p, known_video_info)["key"] == key for p in rec["photos"]):
+                continue
+            if policy.mesh_permitted(rec) or photos_away(q("SELECT source FROM meshes WHERE id=?", mid, one=True)["source"].split(":", 1)[1]):
+                continue
+            _retexturing.add(mid)
+            queue_job({"type": "retexture", "mid": mid})
+            queued += 1
+    return {"result": f"{body.get('name') or key}: {status}" + (f"; {plural(queued, 'mesh', 'meshes')} queued to be coloured again" if queued else "")}
+
+
 def admin_remake_tier(body: dict) -> dict:
     """Queue the meshes of one of mesh_tiers()'s tiers to be made again at low priority (queue_remakes()):
     {"tier": "pipeline" | "fallback" | "new_data" | "grouping" | "roi" | "collapsed" | "vggt" | "clip" | "frames", "add": true to add new photos to meshes' models rather than
@@ -21727,7 +21875,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     admin_mod.start(admin_mod.Context(settings(), admin_state, apply_settings,
                                       {"test": admin_test, "end-nodes": admin_end_nodes, "retexture": admin_retexture, "rejected-check": rejected_check, "backup-now": admin_backup_now, "texture-again": admin_texture_again, "texture-keep": admin_texture_keep, "texture-put-back": admin_texture_put_back, "repack": admin_repack, "rest": admin_rest,
                                        "remesh-untied": admin_remesh_untied, "inputs-check": admin_inputs_check,
-                                       "old-decide": admin_old_decide, "lost-decide": admin_lost_decide, "remake-tier": admin_remake_tier, "frames-check": admin_frames_check, "asks": admin_asks, "ask-set": admin_ask_set, "channels": admin_channels, "channel-set": admin_channel_set, "abtest": admin_abtest,
+                                       "old-decide": admin_old_decide, "lost-decide": admin_lost_decide, "remake-tier": admin_remake_tier, "frames-check": admin_frames_check, "asks": admin_asks, "ask-set": admin_ask_set, "channels": admin_channels, "channel-set": admin_channel_set, "holders": admin_holders, "holder-set": admin_holder_set, "holders-thumbs": admin_holders_thumbs, "abtest": admin_abtest,
                                        "volunteer-add": admin_volunteer_add, "volunteer-revoke": admin_volunteer_revoke,
                                        "volunteer-limits": admin_volunteer_limits,
                                        "volunteer-trial": admin_volunteer_trial, "volunteer-trust": admin_volunteer_trust,

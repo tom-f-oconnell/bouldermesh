@@ -561,6 +561,19 @@
       <button class="sec" id="chan-load">Show the list</button></div>
     <div id="chan-list"></div>
   </section>
+  <section id="holders">
+    <h2>Copyright holders to ask</h2>
+    <p class="note">Whose photos the site's meshes are made from, where their licence doesn't clearly allow showing a texture painted
+      from them: nearly all YouTube channels. Those whose permission would make the most meshes wholly free to show come first, each
+      taken as if those above had said yes. <i>Frees</i> is how many more meshes that would make; <i>Most of</i> counts the meshes they
+      supply half or more of the photos of, which a texture from only permitted photos would then mostly cover. Each has a message
+      drafted to copy, change and send yourself: nothing is sent from here. A grant counts at once, for that channel's frames and the
+      thumbnails of its videos found by the image search: <i>ongoing</i> for any upload of theirs, <i>uploads so far</i> for those up
+      to the day it's marked. Taking it back is marking it again.</p>
+    <div class="row"><button class="sec" id="holders-load">Show them</button>
+      <button class="sec" id="holders-thumbs" hidden>Ask volunteers whose the thumbnails are</button></div>
+    <div id="holders-list"></div>
+  </section>
   <section id="pairing">
     <h2>Editing from a phone</h2>
     <div class="note" id="pair-note"></div>
@@ -1529,6 +1542,50 @@ async function loadAsks(){
   });
 }
 $('#asks-load').onclick = loadAsks;
+// ---- copyright holders to ask: those whose permission frees most meshes first, a draft each, where asking has got to
+async function loadHolders(){
+  const box = $('#holders-list');
+  let got;
+  try { got = await call('/api/admin/actions/holders', {}); } catch (e) { return msg(e.message, 8000); }
+  const granted = got.holders.filter(h => h.status.startsWith('granted')).length;
+  $('#holders-thumbs').hidden = !got.thumbs_unknown;
+  $('#holders-thumbs').textContent = `Ask volunteers whose the ${got.thumbs_unknown} thumbnails' videos are`;
+  box.innerHTML = `<p class="note"><b>${got.free}</b> of ${got.meshes} live meshes need nobody's permission; grants so far free
+      <b>${got.freed}</b> more. ${got.youtube} YouTube channels in all; the first ${got.holders.length} are listed, ${granted} of them granted.
+      ${got.thumbs_unknown ? `${got.thumbs_unknown} thumbnails found by the image search are of videos whose channel isn't known yet: until it is, they aren't counted with it.` : ''}</p>`
+    + (got.others.length ? `<p class="note">Not to be asked from here: ${got.others.map(o => `${o.photos} photos in ${o.meshes} meshes (${esc(o.why)})`).join('; ')}.</p>` : '')
+    + got.holders.map((h, i) => `
+    <details data-holder="${i}" style="margin:6px 0"><summary>${i + 1}. <b>${h.link ? `<a href="${esc(h.link)}" target="_blank" rel="noopener">${esc(h.name)}</a>` : esc(h.name)}</b>
+      · ${h.gain ? `frees <b>${h.gain}</b> (${h.total} in all)` : 'frees none alone'} · most of ${h.majority} · in ${h.meshes} meshes · ${h.photos} frames of ${h.videos} videos
+      · <span class="${h.status === 'to ask' ? '' : 'note'}">${esc(h.status)}</span></summary>
+      <div class="note" style="margin:4px 0">${h.examples.map(e => `<a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.name || e.url)}</a>`).join(' · ')}
+        ${h.by_name ? ' · known only by the name on its frames: its videos\' details would give its channel' : ''}
+        ${h.granted ? ` · granted ${esc(new Date(h.granted * 1000).toLocaleDateString())}` : ''}</div>
+      <textarea rows="12" style="width:100%" class="holder-draft"></textarea>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:4px">
+        <button class="sec holder-copy">Copy the message</button>
+        <select class="holder-status">${got.states.map(st => `<option${st === h.status ? ' selected' : ''}>${esc(st)}</option>`).join('')}</select>
+        <input type="text" class="holder-note" placeholder="a note: where you wrote, what they said" style="flex:1;min-width:160px">
+        <button class="sec holder-save">Save</button></div></details>`).join('');
+  box.querySelectorAll('[data-holder]').forEach(d => {
+    const h = got.holders[+d.dataset.holder];
+    d.querySelector('.holder-draft').value = h.draft; d.querySelector('.holder-note').value = h.note || '';
+    d.querySelector('.holder-copy').onclick = async () => {
+      try { await navigator.clipboard.writeText(d.querySelector('.holder-draft').value); msg('Copied. Nothing was sent: paste it where you write to them.', 5000); }
+      catch { d.querySelector('.holder-draft').select(); msg('Select and copy it from the box.', 5000); }
+    };
+    d.querySelector('.holder-save').onclick = async () => {
+      try { msg((await call('/api/admin/actions/holder-set', { key: h.key, name: h.name, status: d.querySelector('.holder-status').value, note: d.querySelector('.holder-note').value })).result, 6000); loadHolders(); }
+      catch (e) { msg(e.message, 8000); }
+    };
+  });
+}
+$('#holders-load').onclick = loadHolders;
+$('#holders-thumbs').onclick = async () => {
+  if (!confirm(`${$('#holders-thumbs').textContent}? Each is a video's details (no video), counted in a volunteer's 15 videos an hour, `
+               + 'but given only when no harvest wants a video or search: a day or two for some hundreds.')) return;
+  try { msg((await call('/api/admin/actions/holders-thumbs', {})).result, 8000); } catch (e) { msg(e.message, 8000); }
+};
 // ---- channels left out: blocked by hand, or suspected by a harvest and waiting to be looked at
 async function loadChannels(){
   let got;

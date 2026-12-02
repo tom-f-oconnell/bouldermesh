@@ -62,6 +62,28 @@ Sources:
 - [YouTube Standard vs Creative Commons licence](https://vondranlegal.com/what-is-a-youtube-standard-license-vs-creative-commons-attribution-sharing-videos-legal/)
 - [University of Waterloo on downloading YouTube videos](https://uwaterloo.ca/copyright-at-waterloo/faq-0-9)
 
+## Asking holders for permission
+
+The admin page's People tab lists the copyright holders to ask first (`backend/holders.py`). A grant is kept there and
+applies at once: a channel's frames and thumbnails get the licence "permission from <channel> (<date>)", which
+`policy.permitted()` accepts. Two scopes can be recorded: *ongoing* (any upload) and *uploads so far*.
+
+An ongoing, non-exclusive permission that also covers future uploads is generally possible. Where it may not hold:
+
+- **US:** a non-exclusive licence needs no writing, but a free one can be withdrawn. Keep the message they sent.
+- **Germany:** a licence of future works not otherwise specified needs written form, and either side can end it
+  after five years (§40 UrhG).
+- **France and similar systems:** a global transfer of future works is void (CPI L131-1). That applies to transfers
+  rather than plain permission, but name what's covered: frames and thumbnails, for these models, credited.
+- **Moral rights (EU and elsewhere):** credit can't be waived for good. Credit each holder beside the model.
+
+So the drafted message asks for permission for a named use, credited, that they can withdraw. It also mentions that a
+YouTube Creative Commons licence would do the same, for everyone. That option is the same in every country, and the
+harvest already reads it.
+
+A channel can only permit what it owns. A compilation channel's clips, or footage someone else filmed, need that
+person's permission.
+
 ## Models the pipeline runs
 
 - **VGGT-1B** places photos when COLMAP's mapper can't (`backend/vggt_place.py`). Meta licenses its weights for
