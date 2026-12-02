@@ -653,6 +653,18 @@ function abNote(tests){
     `<tr><td title="${esc(t.why)}">${esc(t.project)}<br><small>${esc((t.order || []).join(' then '))}</small></td><td>${esc(t.state)}${t.failed ? `: ${esc(t.failed)}` : ''}${abBoth(t) ? `<br><a href="/m/ab-${esc(t.id)}-3.9.1+ab-${esc(t.id)}-4.2.1" target="_blank" title="The two meshes on the site's page, laid over each other and coloured by how far apart they are">Compare</a>` : ''}</td>
       <td>${run(t.runs?.['3.9.1'])}</td><td>${run(t.runs?.['4.2.1'])}</td></tr>`).join('')}</table>`;
 }
+// How far the "Smaller pools, then alone" button's latest run has got (server alone_progress()), across all its boulders
+function aloneRun(r){
+  if (!r) return '';
+  const left = r.queued + r.running, busy = left + r.waiting + r.meshing, mins = (Date.now() / 1000 - r.since) / 60;
+  const done = r.boulders ? Math.max(0, r.boulders - left) : null, pace = done >= 5 && left ? Math.round(left * mins / done) : null;
+  const fails = r.alone.failed ? `, <span class="bad">${r.alone.failed} failed</span>` : '';
+  return `<br><small><b>${busy ? 'Running' : 'Done'}</b> (since ${new Date(r.since * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}):
+    boulders ${done != null ? `${done} of ${r.boulders} done, ` : ''}${r.running} being split, ${r.queued} queued${pace != null ? ` (about ${pace} min more at this pace)` : ''};
+    ${r.meshing} meshing and ${r.waiting} waiting (smaller pools and climbs alone);
+    smaller pools: <span class="ok">${r.pools.meshed} meshed</span>, ${r.pools.short} too few photos;
+    climbs alone: <span class="ok">${r.alone.meshed} meshed</span>, ${r.alone.skipped} too few photos${fails}</small>`;
+}
 // What's out of date, by tier (server mesh_tiers()): what each button remakes or textures again, and how many
 function tiersNote(t){
   if (!t) return '';
@@ -665,7 +677,7 @@ function tiersNote(t){
     <li><b>${fb.n}</b> made from the CPU's SIFT for another reason than its being judged better${whys ? ` (${esc(whys)})` : ''}</li>
     <li><b>${t.texture}</b> textured by older texturing (before version ${t.texture_version}) that can be textured again${t.texture_unkept ? `; ${t.texture_unkept} more whose reconstruction wasn't kept need remaking first` : ''}</li>
     <li><b>${t.new_data}</b> with ${t.new_photos} photos they weren't made from</li>
-    <li><b>${t.alone ?? 0}</b> climbs with no mesh on ${t.alone_boulders ?? 0} boulders whose climbs' photos weren't enough to mesh together, to try in smaller pools where their photos match, or on their own</li>
+    <li><b>${t.alone ?? 0}</b> climbs with no mesh on ${t.alone_boulders ?? 0} boulders whose climbs' photos weren't enough to mesh together, to try in smaller pools where their photos match, or on their own${aloneRun(t.alone_run)}</li>
     <li><b>${t.grouping ?? 0}</b> of a climb meshed on its own, on a boulder with more problems and no mesh of its own (made before areas went by the boulder's page)</li>
     <li><b>${t.roi ?? 0}</b> densified while OpenMVS cropped to a region it guessed (Nov 15-24): ${t.roi_urgent ?? 0} lost over 20% of their dense points, ${t.roi_flagged ?? 0} over 10% (tagged "cropped" to editors)${t.roi_unknown ? `, ${t.roi_unknown} by how much isn't known (no job log of them)` : ''}${t.roi_replace ? `; ${t.roi_replace} more couldn't be made again from their cameras (each one's log says why), and need their photos placed again` : ''}</li>
     <li><b>${t.collapsed ?? 0}</b> placed some photos collapsed (cameras shrunk with their points to a speck), to be placed again from scratch</li>

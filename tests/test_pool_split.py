@@ -127,12 +127,17 @@ try:
     got = server.admin_remake_tier({"tier": "alone"})
     carrier = next(i for i in (item(s) for s in "1234") if i["redo"] == "split")
     assert carrier["old_rerun"] == server.REMAKE_RANKS["alone"] and "1 boulder" in got["result"], (dict(carrier), got)
+    run = server.alone_progress()
+    assert (run["boulders"], run["queued"], run["waiting"]) == (1, 1, 0), run
     server.run_redo(server.q("SELECT * FROM campaigns WHERE id='a'", one=True), {"source_id": carrier["source_id"]})
     i2 = item("2")
     assert (i2["redo"], i2["old_rerun"]) == ("alone", server.REMAKE_RANKS["alone"]), dict(i2)
+    run = server.alone_progress()
+    assert (run["queued"], run["waiting"], run["alone"]["meshed"]) == (0, 1, 0), run
     assert item(carrier["source_id"])["redo"] in (None, "alone")
     server.set_item("a", "2", redo=None, status="skipped", own_tried=time.time() + 60)
     assert server.mesh_tiers(fresh=True)["alone"] == 0
+    assert server.alone_progress()["alone"]["skipped"] == 1 and not server.alone_progress()["waiting"]
     print("the alone tier OK")
 
     # ---- outside an area: the same, as jobs

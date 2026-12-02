@@ -9089,6 +9089,40 @@ def _run_split_redo(camp: dict, row: dict) -> None:
 
 
 _split_done: dict[str, float] = {}     # boulders split_short_pool() was run for by alone_tier()'s button, since this start
+ALONE_RUN = DATA / "alone-run.json"    # the "alone" tier button's latest run: {since, boulders}, for alone_progress()
+
+
+def alone_progress() -> dict | None:
+    """How far the admin page's "alone" tier button's latest run (ALONE_RUN) has got: its boulders still to be split
+    (_run_split_redo()), the smaller pools and climbs on their own it queued still to mesh, and how those since went.
+
+    Returns:
+        None if the button was never used; else {since, boulders (queued in all; 0 if not known), queued, running (boulders), waiting,
+        meshing (smaller pools and climbs on their own), pools: {meshed, short}, alone: {meshed, skipped, failed}}.
+        Pools and climbs alone since it count an area's own fallbacks in that time too.
+    """
+    run = _read_json(ALONE_RUN)
+    if not isinstance(run, dict) or not run.get("since"):     # queued before runs were recorded: what's left of it, from now on
+        if not q("SELECT 1 FROM campaign_items WHERE redo='split' LIMIT 1", one=True):
+            return None
+        run = {"since": time.time(), "boulders": 0}
+        ALONE_RUN.write_text(json.dumps(run))
+    since, rank = run["since"], REMAKE_RANKS["alone"]
+    split = {r["status"]: r["n"] for r in q("SELECT status, COUNT(*) n FROM campaign_items WHERE redo='split' GROUP BY status")}
+    queued = {r["status"]: r["n"] for r in q("SELECT status, COUNT(*) n FROM campaign_items WHERE redo IN ('cluster','alone') AND "
+                                              "old_rerun=? GROUP BY status", rank)}
+    pools = {"meshed": 0, "short": 0}
+    for r in q("SELECT status FROM projects WHERE kind='boulder' AND created>=? AND boulder IN (SELECT key FROM pools)", since):
+        if r["status"] == "done":
+            pools["meshed"] += 1
+        elif r["status"] not in POOL_BUSY:
+            pools["short"] += 1
+    alone = {"meshed": 0, "skipped": 0, "failed": 0}
+    for r in q("SELECT status, COUNT(*) n FROM campaign_items WHERE own_tried>=? AND status IN ('done','skipped','failed') GROUP BY status",
+               since):
+        alone["meshed" if r["status"] == "done" else r["status"]] = r["n"]
+    return {"since": since, "boulders": run.get("boulders") or 0, "queued": split.get("pending", 0), "running": split.get("running", 0),
+            "waiting": queued.get("pending", 0), "meshing": queued.get("running", 0), "pools": pools, "alone": alone}
 
 
 def alone_tier() -> dict:
@@ -21354,7 +21388,7 @@ def admin_state() -> dict:
             "usage": {**_usage, "cap": data_cap() or None, "full": full(), **room_left()}, "timings": timings_summary(),
             "stops": [dict(r) for r in q("SELECT at, kind, id, name, was FROM job_stops ORDER BY at DESC LIMIT 30")],
             "texture_again": texture_again_state(), "texture_again_counts": texture_again_counts(), "texture_carried": texture_carried(), "black_textures": black_textures(), "repack": repack_progress(), "beta_again": again_state(),
-            "packing": pack_progress(), "splats": splat_counts(), "skyline": skyline_progress(), "rest_waiting": len(rest_waiting()), "youtube_research": research_status(), "untied_meshes": len(untied_meshes()), "old_meshes": old_mesh_report(), "abtests": abtests_state(), "video_holds": q("SELECT what, since, coming, notified FROM video_holds ORDER BY since"), "tiers": {k: v for k, v in mesh_tiers().items() if k != "ids"} | {"texture_ids": mesh_tiers()["ids"]["texture"], "collapsed_scan": dict(_collapsed_scan), "records": dict(_records_state)}, "boulder_shares": boulder_shares(), "cpu_count": len(os.sched_getaffinity(os.getpid())) if hasattr(os, "sched_getaffinity") else os.cpu_count(),
+            "packing": pack_progress(), "splats": splat_counts(), "skyline": skyline_progress(), "rest_waiting": len(rest_waiting()), "youtube_research": research_status(), "untied_meshes": len(untied_meshes()), "old_meshes": old_mesh_report(), "abtests": abtests_state(), "video_holds": q("SELECT what, since, coming, notified FROM video_holds ORDER BY since"), "tiers": {k: v for k, v in mesh_tiers().items() if k != "ids"} | {"texture_ids": mesh_tiers()["ids"]["texture"], "alone_run": alone_progress(), "collapsed_scan": dict(_collapsed_scan), "records": dict(_records_state)}, "boulder_shares": boulder_shares(), "cpu_count": len(os.sched_getaffinity(os.getpid())) if hasattr(os, "sched_getaffinity") else os.cpu_count(),
             "offload": offload_mod.state(DATA, q), "backup": backup_state(),
             "manifest": {**manifest_state(), "quiet": manifest_quiet(), "hours": MANIFEST_HOURS}, "lost_blocks": lost_blocks()}
 
@@ -22071,7 +22105,9 @@ def admin_remake_tier(body: dict) -> dict:
                 + (f"; {full['queued']} that kept no cameras to be made from scratch" if full and full["queued"] else "")
                 + (f" ({full['not_in_area']} of those in no area, left)" if full and full["not_in_area"] else "")}
     if tier == "alone":     # each boulder's climbs in smaller pools, or on their own, by a climb of it in its area
-        n = 0
+        run, n = alone_progress(), 0
+        if run and not any(run[k] for k in ("queued", "running", "waiting", "meshing")):
+            run = None      # the last run is over: counted afresh
         for c in mesh_tiers(fresh=True)["ids"]["alone"]:
             row = q("SELECT status FROM campaign_items WHERE campaign_id=? AND source_id=? AND redo IS NULL", c["campaign"], c["source"], one=True)
             if not row:
@@ -22079,6 +22115,7 @@ def admin_remake_tier(body: dict) -> dict:
             set_item(c["campaign"], c["source"], status="pending", retry=0, redo="split", was=row["status"], redo_started=0,
                      old_rerun=REMAKE_RANKS["alone"], note=f"queued to {REDO_NAMES['split']}, at low priority")
             n += 1
+        ALONE_RUN.write_text(json.dumps({"since": run["since"], "boulders": run["boulders"] + n} if run else {"since": time.time(), "boulders": n}))
         tiers_changed()
         return {"result": f"queued {plural(n, 'boulder')} whose climbs' photos weren't enough together, to mesh their climbs in smaller "
                           "pools where their photos match, or on their own, at low priority"}
