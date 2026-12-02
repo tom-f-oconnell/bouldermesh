@@ -4190,6 +4190,11 @@ Mirror's holds. It's written as heights, a picture, a GLB (panel and holds as on
   dish or a texture isn't there.
 - **Full size adds little here.** One stretch made at the frames' full size and at half: 0.9 mm apart, correlation
   0.97. The video's own blur decides, as the edge measure above said (1.4 times sharper at 4K, not twice).
+- **Ten more videos at 4K (or 1440p) added one pass** (Dec 2). Their three longest stretches each, 24 in all, made 23
+  clouds and 19 were laid on the board; 3 well enough to use, and 2 of those were passes already used at 1080p. With
+  the 4K copies in their place: 9 passes, 1,230 cuts, 75 shapes from four holds or more (was 70), a 12x12 with 491 of
+  498 holds (was 476). The checks didn't move (halves 0.93 and 2.4 mm). A camera that travels past the board is what's
+  scarce, not pixels.
 - **Each hold's zero is the panel round it.** A painted panel is dark and plain, and a stretch's panel is only flat
   to 1 to 3 mm; taking each cut's height from the low quarter of what's round it brought two passes of one hold from
   4.1 mm apart to 2.0.
