@@ -1981,14 +1981,7 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
                                "to build a surface (their placing found none)")
         log("== OpenMVS: import scene")
         tracker.update("import")
-        imp = [_mvs("InterfaceCOLMAP"), "-i", str(dense), "-o", "scene.mvs", "--image-folder", str(dense / "images"), "-w", str(work)]
-        try:
-            _run(imp, work, log)
-        except RuntimeError as e:
-            if not openmvs_ready_model(dense / "sparse", log):
-                raise
-            log(f"InterfaceCOLMAP failed ({e}): importing again from the model tidied for it")
-            _run(imp, work, log)
+        import_scene(dense, work, log)
         _finish(work, "import")
 
     if not _finished(work, "dense"):
@@ -2064,6 +2057,19 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
 # Fallback: DEMO relief mesh from the first photo (so the app is testable
 # without COLMAP/OpenMVS). Clearly labelled as a demo in the job log.
 # --------------------------------------------------------------------------
+def import_scene(dense: Path, work: Path, log: Log) -> None:
+    """OpenMVS's InterfaceCOLMAP on an undistorted model (dense/), into work/scene.mvs; once more from the model tidied
+    for it (openmvs_ready_model()) if it fails on something there it can't take."""
+    imp = [_mvs("InterfaceCOLMAP"), "-i", str(dense), "-o", "scene.mvs", "--image-folder", str(dense / "images"), "-w", str(work)]
+    try:
+        _run(imp, work, log)
+    except RuntimeError as e:
+        if not openmvs_ready_model(dense / "sparse", log):
+            raise
+        log(f"InterfaceCOLMAP failed ({e}): importing again from the model tidied for it")
+        _run(imp, work, log)
+
+
 def openmvs_ready_model(sparse: Path, log: Log) -> bool:
     """After OpenMVS's InterfaceCOLMAP failed on an undistorted model (dense/sparse): says what in it OpenMVS can't
     take, and tidies it if anything. InterfaceCOLMAP stops reading cameras.bin at the first camera that isn't PINHOLE

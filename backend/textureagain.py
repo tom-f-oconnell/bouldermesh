@@ -554,8 +554,7 @@ def texture_again(mesh_dir: Path, photos: Path, masks: Path | None, work: Path, 
             log(f"occlusion: failed ({type(e).__name__}: {e}); texturing without the people masks")
     mask_args = textmask.for_texturing(dense / "images", mask_args, log)
     say("import", STEPS["import"][0])
-    pipeline._run([pipeline._mvs("InterfaceCOLMAP"), "-i", str(dense), "-o", "scene.mvs", "--image-folder", str(dense / "images"),
-                   "-w", str(work)], work, log)
+    pipeline.import_scene(dense, work, log)     # tidied and tried again where it can't take a camera (613617c81fe7, Dec 2)
 
     verts, faces = faces_of(old)
     write_ply(work / "mesh.ply", verts, faces)

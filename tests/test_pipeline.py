@@ -1608,4 +1608,22 @@ for kw, ran, why in (({"points": 0}, "image_undistorter", "placing found none"),
         except RuntimeError as e:
             assert "too few points" in str(e) and why in str(e), e
 print("no points OK")
+
+# ---- import_scene(), as both meshing and texturing again use it: once more after tidying, only where tidying changed something
+for tidied, want in ((True, 2), (False, 1)):
+    runs, saved = [], (pipeline._run, pipeline.openmvs_ready_model, pipeline._mvs)
+    def fake_import(cmd, cwd, log, watch=None):
+        runs.append(cmd)
+        if len(runs) == 1:
+            raise RuntimeError("InterfaceCOLMAP crashed with SIGABRT (signal 6)")
+    pipeline._run, pipeline.openmvs_ready_model, pipeline._mvs = fake_import, (lambda sparse, log: tidied), (lambda name: name)
+    try:
+        pipeline.import_scene(pathlib.Path("/dense"), pathlib.Path("/work"), lambda s: None)
+        assert tidied
+    except RuntimeError:
+        assert not tidied
+    finally:
+        pipeline._run, pipeline.openmvs_ready_model, pipeline._mvs = saved
+    assert len(runs) == want, runs
+print("import tried again OK")
 print("ALL PIPELINE TESTS PASSED")
