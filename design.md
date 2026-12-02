@@ -2412,7 +2412,7 @@ so a bias common to every climber isn't corrected.
 
 **Wingspan.** With both hands on holds, both are points on the mesh, with no depth to guess. The way from
 one hand through the shoulders to the other, with the shoulders 25 cm in front of the rock behind them, is
-at most the climber's reach from palm to palm, 0.85 of their wingspan, and equals it with straight arms,
+at most the climber's reach from palm to palm, 0.89 of their wingspan, and equals it with straight arms,
 in any direction and around the rock, not through it. In single placed photos it came out 21% below
 limbs, scattered by 30%: a hand that only looks to be on a hold casts its ray past it. The beta search's
 contacts (a hand still for a second) say which are on holds, so it now keeps each frame's climber
@@ -2424,6 +2424,33 @@ both arms straight) put the rock at 0.59 of the size from limbs, where that mesh
 agree within 7%. One video can't say whether that's the method or that climber, so it stays a check. A
 mesh is now sized again whenever its beta finishes with skeletons, and `python3 cli.py span-check`
 compares every video's span with the limbs, so *Find beta in all* will test it once YouTube allows.
+
+By Dec 2, 2026, 873 videos had a span check, and they put rocks at a median 0.63 of their size, scattered by
+about 33%. Frame by frame (5 meshes, 2,269 frames with both hands on holds and elbows straight), the typical
+span was right: 1.66 m, against 1.50 for a 176 cm wingspan. The tail was not: a tenth were over 5 m, with
+hand-to-shoulder lengths up to 2 m or more. Those were shoulders whose ray went past the rock's edge, or
+through a gap, to rock or ground metres behind, and the 0.9 quantile, meant to find the arms' full reach, took
+them. So now:
+
+- A shoulder's ray has to meet rock within 15% of its hand's hold's distance (`SPAN_AGREE`), or the frame is
+  left out. That drops about a quarter of the frames.
+- A video's span is its median (`SPAN_Q` 0.5).
+- The shoulders between the arms are the pose model's, so they're 0.154 of the wingspan (what's left after
+  both arms), not 0.12. That made spans 4% long.
+
+| Span against the mesh's size (videos with 5 or more frames) | Before | After |
+|---|---|---|
+| The 5 meshes looked into (104 and 85 videos) | median 0.75, sd 0.39, 37% within 25% | 1.01, 0.17, 74% |
+| 8 other meshes, held out (24 and 17 videos) | 0.62, 0.57, 25% | 0.92, 0.12, 82% |
+| Against the same video's limbs, both sets | 0.58-0.69 | 0.90-0.92 |
+
+Where the rock bulges, or the climber hangs, a straight-armed reach still goes hand, shoulder, shoulder,
+hand, around the rock and not through it, so the rock's shape doesn't shorten it. Arms bent toward the camera,
+which look straight, would. Spans still come out about 9% longer than the same video's limbs say, which
+isn't explained yet: the shoulders' 25 cm off the rock is a guess, and the limbs may be what's off. It stays a
+check. Its sd per video (0.12-0.17) is about twice the limbs', but its errors are its own: no depth
+to guess, and arms and hands rather than every limb. The checks in `scale.json` are from before until a mesh
+is sized again.
 
 **Mountain Project's height.** 1,379 of 1,808 boulder pages give one ("Boulder, 15 ft (5 m)"), mostly
 round numbers: 10, 12, 15 and 20 ft account for 63%. Text gave it for only 16 more. Against the rock's

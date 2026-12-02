@@ -665,17 +665,24 @@ def people_estimates(rows: list[dict], videos: dict) -> list[dict]:
     return out
 
 
-PALM_SPAN = 2 * (0.169 + 0.146 + 0.35 * 0.146) + 0.12   # palm point to palm point, arms straight, as a share of wingspan
+HAND_SHARE = 0.108        # a hand's length, wrist to fingertip, as a share of wingspan (Winter)
+# palm point to palm point, arms straight, as a share of wingspan: the wingspan less each hand's length past its palm point
+# (beta.HAND_REACH of the forearm past the wrist). The shoulders are the pose model's, whose upper arms SEGMENTS has, so
+# between them is what's left of the wingspan after both arms (0.154); 0.12 before Dec 2 had spans 4% long.
+PALM_SPAN = 1 - 2 * (HAND_SHARE - 0.35 * 0.146)
 SHOULDER_OFF_M = 0.25     # a climber's shoulders in front of the rock behind them
 STRAIGHT_DEG = 150        # an elbow at least this open, in the frame, counts as straight
-SPAN_Q = 0.9              # of a video's spans: how far its climber's arms reach when straight
+SPAN_Q = 0.5              # of a video's spans: how far its climber's arms reach when straight (0.9 caught the misses below)
+SPAN_AGREE = 0.15         # a shoulder's ray has to meet rock this near (a share of the distance) to where its hand holds on
 
 
 def span_paths(mesh, cams: dict, sizes: dict, record: dict, frames: dict, metres_per_unit: float) -> dict[str, list[float]]:
     """How far apart a video's climber's hands are, through their shoulders, while both hands are on holds
     and both elbows look straight: hand, shoulder, shoulder, hand, each hand at its hold on the mesh and each
     shoulder SHOULDER_OFF_M in front of the rock behind it. With straight arms that's their palm-to-palm
-    reach, PALM_SPAN of their wingspan, in any direction, and around the rock rather than through it.
+    reach, PALM_SPAN of their wingspan, in any direction, and around the rock rather than through it. Frames where a
+    shoulder's ray meets rock further or nearer than SPAN_AGREE from its hand's hold are left out: a ray past the
+    rock's edge meets rock or ground behind, and made a span metres long.
 
     Args:
         cams: cameras.json entries, by photo; sizes: those photos' sizes.
@@ -713,12 +720,15 @@ def span_paths(mesh, cams: dict, sizes: dict, record: dict, frames: dict, metres
             view = views[ref]
             q = np.c_[kp[[5, 6]], np.ones(2)] @ np.asarray(H, float).reshape(3, 3).T
             shoulders = []
-            for uv in q[:, :2] / q[:, 2:]:
+            for uv, hand in zip(q[:, :2] / q[:, 2:], hands):
                 X, _ = view.hit(uv)
                 if X is None:
                     break
                 u = view.origin - X
-                shoulders.append(X + u / np.linalg.norm(u) * SHOULDER_OFF_M / metres_per_unit)
+                far, near = float(np.linalg.norm(u)), float(np.linalg.norm(hand - view.origin))
+                if abs(far - near) > SPAN_AGREE * near:     # past the rock's edge, or through a gap, to rock behind
+                    break
+                shoulders.append(X + u / far * SHOULDER_OFF_M / metres_per_unit)
             if len(shoulders) < 2:
                 continue
             paths.append(float(np.linalg.norm(hands[0] - shoulders[0]) + np.linalg.norm(shoulders[0] - shoulders[1])

@@ -257,6 +257,9 @@ assert len(paths["https://v"]) == 2, "not with an elbow bent, nor once a hand ha
 assert all(near(x, 2 * (ua + fa + beta.HAND_REACH * fa) + 0.2, 0.01) for x in paths["https://v"]), paths
 near_wall = scale.span_paths(mesh, {"a.jpg": cam}, {"a.jpg": SIZE}, record, frames, metres_per_unit=1.0)["https://v"][0]
 assert near_wall > paths["https://v"][0], "shoulders held off the rock make the way between the hands longer"
+off = {"videos": [{**record["videos"][0], "holds": [{**h, "p": list(np.asarray(h["p"]) + [0, 0, -1.5])} for h in record["videos"][0]["holds"]]}]}
+assert not scale.span_paths(mesh, {"a.jpg": cam}, {"a.jpg": SIZE}, off, frames, metres_per_unit=1000.0), \
+    "the shoulders' rays meet rock 1.5 m behind the holds: past an edge, not the rock the climber's on"
 est = scale.span_estimates({"https://v": [0.8] * 6}, {"https://v": {"height_cm": 170.0, "ape_index_cm": 10.0}})
 assert near(est[0]["metres_per_unit"], scale.PALM_SPAN * 1.8 / 0.8) and est[0]["kind"] == "span", est
 assert scale.span_estimates({"https://v": [0.8] * 2}, {}) == [], "too few frames"
