@@ -904,8 +904,9 @@ Yes in principle. This is reasoning from how the steps work, not a measurement.
   ladder of intermediate distances back to the wide shots.
 - **The rest step is what would place them.** The global mapper tends to leave weakly connected photos out, and
   close-ups without a ladder would be exactly those. The rest step then registers them one by one against the model.
-- **One limit to lift:** depth maps are computed at quarter resolution everywhere (`--resolution-level 2`); for hold
-  regions that could be raised.
+- **One limit to lift:** depth maps are computed below the photos' size everywhere (`--resolution-level 2`); for hold
+  regions that could be raised. (It is a quarter only for photos 2,560 pixels or more on their longer side: OpenMVS
+  won't shrink one under 640, so a 1080p frame is worked at half size. Checked Dec 1, `experiments/holddetail`.)
 - **A test:** a simulated capture, below.
 
 ### The simulated close-up test (atlas, Nov 15)
@@ -973,8 +974,29 @@ round, a ladder of 2 with 3 steps needed) and whatever meshes a capture:
 - **A hold meshed by the rock's own dense step is 10 photo-pixels a triangle edge** (a quarter size, then 2.5 pixels
   between points). At the 0.5 mm a pixel the plan asks of a close-up, that is 5 mm triangles: finer than now, not
   replica grade. Full size in the hold's region (`--resolution-level 0`, as `details.py` uses) gives about 1.3 mm.
+  (Measured Dec 1 on web meshes, whose frames are worked at half size: 4.3 of the best photo's pixels, 9.2 mm, over
+  507 hold regions.)
 - **Not tested:** real phone close-ups, from really nearer, with their own fine texture, blur and shallow focus; a
   phone's known lens; holds near an edge of the rock.
+
+### Holds from the web photos already in hand: tested, and no (Dec 1)
+
+Whether the holds beta marks could be meshed finer from the photos their rock already has, in place of close-ups:
+`experiments/holddetail` (its README has the numbers), on 48 hold regions of six web meshes. Each was meshed by itself
+from windows of its photos, from all of them and from two halves with no source in common, and what the halves agree
+on counted as real.
+
+- **No.** At the app's size, at the photos' full size, enlarged twice, with a video's frames fused, or from VGGT's
+  depth, the halves agree on no relief under about 5 cm (agreement 0.24 at 45 mm at best, 0.08 or less at 32 mm).
+  Finer windows give smaller triangles filled with noise.
+- **Close video does hold it.** A web mesh made of video filmed close (*Flower of Sulphur*, pixels of 0.2 to 0.7 mm on
+  three holds) agrees with itself down to 3 to 9 mm, and there the full-size step matters. So the plan above stands,
+  and how close a close-up is decides it.
+- **VGGT's depth is smooth and a centimetre out** on windows of rock (11 mm from the mesh after a scale, shift and
+  tilt a window). Its use stays placing photos.
+- **The picture is what the meshes lose.** A texel at a hold is 2.9 mm where the best photo's pixel is 1.7 mm, and the
+  texture shows its own source photo only down to 10 mm wavelengths, with stretching, speckle and seams. A patch of
+  texture a hold from its finest photo clear of people would mend that without touching the rock's shape. Not built.
 
 
 ## Stray pieces and sheets
