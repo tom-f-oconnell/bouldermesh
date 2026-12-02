@@ -49,7 +49,8 @@ def copy(names: list[str], folder: Path) -> bool:
     """Copy files of the server's video cache into a folder, carrying on with any half copied before."""
     if not names:
         return True
-    return subprocess.run(["rsync", "-t", "--partial", "--info=progress2", "-e", "ssh -o BatchMode=yes",
+    progress = ["--info=progress2"] if sys.stdout.isatty() else []      # a line's worth of it only at a terminal
+    return subprocess.run(["rsync", "-t", "--partial", *progress, "-e", "ssh -o BatchMode=yes",
                            *[f"{server()}:{VIDEOS}/{n}" for n in names], f"{folder}/"]).returncode == 0
 
 

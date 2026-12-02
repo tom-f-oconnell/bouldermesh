@@ -1,0 +1,416 @@
+"""Line a photo or a video frame of a board up with its layout: which hold is where in the picture.
+
+A Tension Board 2 is a dark panel with pale wooden holds and black plastic ones, all on one lattice (layout.py). The
+wooden ones are found as spots paler and yellower than what's round them, at the size of a hold (spots(): the panel
+looks black in one gym's photo and grey in the next, and each plastic hold's light cap is far brighter than any
+wood, so brightness alone finds the caps); the lattice they sit on is grown from four of them that make a cell
+(grow()); which cell of the board that was is found by sliding the grown pattern over the layout's pattern of wooden
+holds until they agree (place()); and the picture's homography is fitted to the holds that matched (fit()). Nothing
+is learned, and nothing is assumed of where the camera stood beyond the board's top being nearer the picture's top
+than its bottom is.
+
+    python3 lineup.py <table.json> <picture> [<overlay out.jpg>] [--size 12x12]
+"""
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+
+import cv2
+import numpy as np
+from scipy.spatial import cKDTree
+
+import layout as layout_mod
+
+WORK = 1600             # the picture is looked at with its longer side this many pixels
+SIGMAS = (5.0, 7.0, 10.0, 14.0, 20.0, 28.0, 40.0)   # sizes of spot looked for, in working pixels: about 0.7 of a hold's radius each
+SPOT_LEAST = 3.5        # a spot stands out from what's round it by this many times how much the picture varies at its size
+LATTICES = 3            # the sizes of spot whose lattices hold the most spots are held against the layout
+SHARE_LEAST = 0.5       # a picture is lined up if this share of the wooden holds the fit puts in it have a spot,
+MARGIN_LEAST = 0.2      # the fit beats every other slide and way round by this much a matched hold (place()'s scores),
+MM_MOST = 30.0          # and the spots are no further than this from their holds on the board, at the median
+GROW_TOL = 0.22         # a spot belongs to the lattice within this of a whole place on it (in steps)
+SEEDS = 40              # cells tried to grow the lattice from
+SPOTS_MOST = 900        # the strongest spots of a picture that are looked at
+ENOUGH = 0.7            # a grown lattice with this share of the spots on it isn't bettered by trying more cells
+LEAST_SPOTS = 12        # fewer spots than this say nothing
+MATCH_STEPS = 0.3       # a hold's spot is the nearest within this many lattice steps of where the fit puts the hold
+# the lattice's short vectors, in (2 * column, 2 * row): what a grown lattice's own two steps may be on the board
+SHORT = [(a, b) for a in range(-3, 4) for b in range(-3, 4) if (a + b) % 2 == 0 and 0 < a * a + b * b <= 10]
+
+
+def work_size(im) -> tuple[np.ndarray, float]:
+    h, w = im.shape[:2]
+    s = WORK / max(h, w)
+    return (cv2.resize(im, (int(round(w * s)), int(round(h * s))), interpolation=cv2.INTER_AREA) if s < 1 else im), min(s, 1.0)
+
+
+def spots(im, sigma: float) -> np.ndarray:
+    """Spots paler and yellower than what's round them, about 1.4 sigma in radius: [[x, y, how much it stands out]] in
+    the picture's own pixels (im at its working size), the strongest first."""
+    shrink = max(1, int(sigma // 5))    # big spots are looked for in a smaller copy: the same answer, much sooner
+    if shrink > 1:
+        im = cv2.resize(im, (im.shape[1] // shrink, im.shape[0] // shrink), interpolation=cv2.INTER_AREA)
+        sigma = sigma / shrink
+    lab = cv2.cvtColor(im, cv2.COLOR_BGR2LAB).astype(np.float32)
+    total = np.zeros(im.shape[:2], np.float32)
+    for ch in (lab[:, :, 0], lab[:, :, 2]):     # lightness, and yellow against blue
+        d = cv2.GaussianBlur(ch, (0, 0), sigma) - cv2.GaussianBlur(ch, (0, 0), 2 * sigma)
+        total += d / (1.4826 * float(np.median(np.abs(d - np.median(d)))) + 1e-3)
+    k = int(2 * round(1.5 * sigma) + 1)
+    peak = (total == cv2.dilate(total, np.ones((k, k), np.uint8))) & (total > SPOT_LEAST)
+    ys, xs = np.nonzero(peak)
+    out = []
+    r = int(round(1.5 * sigma))
+    for x, y in zip(xs, ys):        # the middle of what stands out round each peak, not the peak's own pixel
+        x0, y0 = max(0, x - r), max(0, y - r)
+        w = np.clip(total[y0:y + r + 1, x0:x + r + 1] - total[y, x] / 2, 0, None)
+        gy, gx = np.mgrid[y0:y0 + w.shape[0], x0:x0 + w.shape[1]]
+        out.append((float((gx * w).sum() / w.sum() + 0.5) * shrink - 0.5, float((gy * w).sum() / w.sum() + 0.5) * shrink - 0.5, float(total[y, x])))
+    out.sort(key=lambda t: -t[2])
+    return np.array(out[:SPOTS_MOST], float).reshape(-1, 3)
+
+
+def _homography(src, dst):
+    """Least squares, from lattice places to the picture; an affine map while there are few."""
+    src, dst = np.asarray(src, float), np.asarray(dst, float)
+    if len(src) < 10:
+        A = np.c_[src, np.ones(len(src))]
+        sol, *_ = np.linalg.lstsq(A, dst, rcond=None)
+        return np.array([[sol[0, 0], sol[1, 0], sol[2, 0]], [sol[0, 1], sol[1, 1], sol[2, 1]], [0, 0, 1.0]])
+    H, _ = cv2.findHomography(src, dst, 0)
+    return H
+
+
+def apply(H, pts):
+    pts = np.asarray(pts, float).reshape(-1, 2)
+    q = np.c_[pts, np.ones(len(pts))] @ np.asarray(H).T
+    return q[:, :2] / q[:, 2:3]
+
+
+def grow(P: np.ndarray, rng: np.random.Generator) -> tuple[dict[tuple[int, int], int], np.ndarray | None]:
+    """The lattice most of the spots sit on: {(u, v): the spot's index}, in steps of the lattice's own (whichever two it
+    found), and the homography from those steps to the picture. Grown outward from four spots that make a cell, a
+    neighbour at a time, the fit made again as spots join."""
+    n = len(P)
+    if n < LEAST_SPOTS:
+        return {}, None
+    tree = cKDTree(P)
+    _, near = tree.query(P, k=min(7, n))
+    best: tuple[dict, np.ndarray | None] = ({}, None)
+    for seed in rng.permutation(n)[:SEEDS]:
+        p = P[seed]
+        found = None
+        for i in range(1, near.shape[1]):
+            for j in range(i + 1, near.shape[1]):
+                a, b = P[near[seed, i]], P[near[seed, j]]
+                va, vb = a - p, b - p
+                la, lb = np.linalg.norm(va), np.linalg.norm(vb)
+                if not 0.5 < la / max(lb, 1e-9) < 2 or abs(float(va @ vb)) / max(la * lb, 1e-9) > 0.77:
+                    continue
+                dist, k = tree.query(a + b - p)
+                if dist < 0.3 * min(la, lb) and k not in (seed, near[seed, i], near[seed, j]):
+                    found = (near[seed, i], near[seed, j], k)
+                    break
+            if found:
+                break
+        if not found:
+            continue
+        at = {(0, 0): int(seed), (1, 0): int(found[0]), (0, 1): int(found[1]), (1, 1): int(found[2])}
+        H = None
+        for _ in range(80):
+            keys = list(at)
+            H = _homography(np.array(keys, float), P[[at[k] for k in keys]])
+            if H is None or abs(np.linalg.det(H)) < 1e-12:
+                break
+            uv = apply(np.linalg.inv(H), P)
+            whole = np.round(uv)
+            off = np.abs(uv - whole).max(axis=1)
+            taken, have = set(at.values()), np.array(keys)
+            new: dict[tuple[int, int], tuple[float, int]] = {}
+            for i in np.nonzero(off < GROW_TOL)[0]:
+                key = (int(whole[i, 0]), int(whole[i, 1]))
+                if int(i) in taken or key in at or np.abs(have - whole[i]).max(axis=1).min() > 2:
+                    continue
+                if key not in new or off[i] < new[key][0]:
+                    new[key] = (float(off[i]), int(i))
+            if not new:
+                break
+            at.update({k: v[1] for k, v in new.items()})
+        if H is not None and len(at) > len(best[0]):
+            best = (at, H)
+            if len(at) >= ENOUGH * n:
+                break
+    return best
+
+
+def bases() -> list[np.ndarray]:
+    """What a grown lattice's two steps may be on the board, as matrices [step of u | step of v] in (2 * column, 2 * row):
+    two short vectors of the lattice that span all of it."""
+    return [np.array([[a[0], b[0]], [a[1], b[1]]]) for a in SHORT for b in SHORT if abs(a[0] * b[1] - a[1] * b[0]) == 2]
+
+
+def place(at: dict[tuple[int, int], int], H: np.ndarray, holds: list[dict], centre, weight: np.ndarray | None = None) -> dict | None:
+    """Which hold each spot of a grown lattice is: the board's own steps the lattice's two were, and how far it's slid,
+    such that the most spots land on wooden holds and the fewest on plastic ones or bare board.
+
+    Args:
+        at, H: grow()'s lattice.
+        holds: the layout.
+        centre: the picture's middle, where the lattice's steps are measured.
+        weight: how much each spot counts, by its index (1 each if None): a faint spot may be chalk on a plastic hold.
+
+    Returns:
+        {"match": {the spot's index: the hold's}, "score": spots on wooden holds less those elsewhere, "second": the best
+        score of any other way round, "on": how many landed on wooden holds}, or None if the lattice can't be the
+        board's any way up.
+    """
+    site = layout_mod.sites(holds)
+    amin, bmin = min(a for a, _ in site), min(b for _, b in site)
+    wa, wb = max(a for a, _ in site) - amin + 1, max(b for _, b in site) - bmin + 1
+    nodes = np.array(list(at))
+    pad = int(np.abs(nodes).max() * 3 + 4)
+    W = -np.ones((wa + 2 * pad, wb + 2 * pad), np.float32)
+    index = -np.ones(W.shape, np.int32)
+    wt = np.ones(len(nodes), np.float32) if weight is None else np.asarray([weight[at[tuple(n)]] for n in nodes], np.float32)
+    for i, h in enumerate(holds):
+        a, b = int(round(2 * h["col"])) - amin + pad, int(round(2 * h["row"])) - bmin + pad
+        W[a, b] = 1 if h["wood"] else -1
+        index[a, b] = i if h["wood"] else -1
+    # the lattice's steps as the picture has them at its middle, to leave out ways round a camera couldn't see
+    mid = apply(np.linalg.inv(H), [centre])[0]
+    J = np.array([apply(H, [mid + d])[0] - apply(H, [mid])[0] for d in ((1, 0), (0, 1))]).T      # picture steps for a step of u, of v
+    best, second = None, -10**9
+    for M in bases():
+        Jb = J @ np.linalg.inv(M)                   # picture steps for a step along the board's columns, and up its rows
+        if Jb[1, 1] > -0.5 * abs(Jb[0, 1]) or np.linalg.det(Jb) > 0:    # the board's up is up the picture, seen from in front
+            continue
+        S = nodes @ M.T
+        lo = S.min(axis=0)
+        S0 = S - lo
+        span = S0.max(axis=0)
+        if span[0] >= wa + pad or span[1] >= wb + pad:
+            continue
+        ta = np.arange(0, W.shape[0] - span[0])
+        tb = np.arange(0, W.shape[1] - span[1])
+        if not len(ta) or not len(tb):
+            continue
+        score = np.zeros((len(ta), len(tb)), np.float32)
+        for (sa, sb), w in zip(S0, wt):
+            score += w * W[sa:sa + len(ta), sb:sb + len(tb)]
+        i, j = np.unravel_index(np.argmax(score), score.shape)
+        top = float(score[i, j])
+        if best is None or top > best["score"]:
+            if best is not None:
+                second = max(second, best["score"])
+            rest = score.copy()
+            rest[i, j] = -10**6
+            second = max(second, float(rest.max()))
+            cells = S0 + (ta[i], tb[j])
+            hold = index[cells[:, 0], cells[:, 1]]
+            best = {"score": top, "match": {at[tuple(node)]: int(h) for node, h in zip(nodes, hold) if h >= 0},
+                    "on": int((hold >= 0).sum()), "M": M}
+        else:
+            second = max(second, top)
+    if best:
+        best["second"] = second
+    return best
+
+
+def fit(P: np.ndarray, match: dict[int, int], holds: list[dict]) -> dict | None:
+    """The homography from the board (mm) to the picture from matched spots, then again with every wooden hold whose
+    spot is where that puts it. Returns {"H", "match", "mm": each matched spot's distance from its hold, on the board}."""
+    xy = np.array([[h["x"], h["y"]] for h in holds], float)
+    wood = np.array([h["wood"] for h in holds])
+    tree = cKDTree(P)
+    H = None
+    for _ in range(3):
+        if len(match) < 8:
+            return None
+        spots_i, holds_i = np.array(list(match.keys())), np.array(list(match.values()))
+        H, inl = cv2.findHomography(xy[holds_i], P[spots_i], cv2.RANSAC, 6.0)
+        if H is None:
+            return None
+        proj = apply(H, xy)
+        step = np.linalg.norm(apply(H, xy + (layout_mod.PITCH_MM / 2, 0)) - proj, axis=1)   # half a column, in pixels, at each hold
+        dist, idx = tree.query(proj)
+        ok = wood & (dist < MATCH_STEPS * step)
+        new: dict[int, int] = {}
+        for h in np.nonzero(ok)[0]:
+            s = int(idx[h])
+            if s not in new or dist[h] < dist[new[s]]:
+                new[s] = int(h)
+        if new == match:
+            break
+        match = new
+    spots_i, holds_i = np.array(list(match.keys())), np.array(list(match.values()))
+    back = apply(np.linalg.inv(H), P[spots_i])
+    return {"H": H, "match": match, "mm": np.linalg.norm(back - xy[holds_i], axis=1)}
+
+
+def lattices(im, seed: int = 0) -> list[dict]:
+    """The lattices a picture's spots sit on, for the sizes of spot that have the most on one (LATTICES of them, the
+    fullest first): whatever layout it's then held against. Each is {"sigma", "P" (the spots, at the working size),
+    "weight" (how much each counts: 1 for those standing out as the strongest do, less for faint ones), "at", "H"
+    (grow()'s), "scale", "shape" (the working picture's)}."""
+    small, s = work_size(im)
+    out = []
+    for sigma in SIGMAS:
+        P3 = spots(small, sigma)
+        if len(P3) < LEAST_SPOTS:
+            continue
+        at, Hg = grow(P3[:, :2], np.random.default_rng(seed))
+        strong = float(np.percentile(P3[:, 2], 75))
+        out.append({"sigma": sigma, "P": P3[:, :2], "weight": np.clip(P3[:, 2] / strong, 0, 1) ** 2, "at": at, "H": Hg, "scale": s,
+                    "shape": small.shape[:2]})
+    return sorted(out, key=lambda lat: -len(lat["at"]))[:LATTICES]
+
+
+def lineup(im, holds: list[dict], found: list[dict] | None = None, gates: bool = True) -> dict:
+    """Line a picture up with a layout.
+
+    Args:
+        im: the picture.
+        holds: the layout (layout.load()).
+        found: lattices() of the picture, if it's held against several layouts.
+        gates: whether a fit that matches too few of the layout's holds is refused (not when the layout is a bigger
+            board's than the picture may show).
+
+    Returns:
+        {"ok", "why" (when not), "H" (board mm to the picture's own pixels), "spots", "matched" (wooden holds with a spot),
+        "wood_in_view" (wooden holds the fit puts inside the picture), "share" (of those, matched), "mm_median", "mm_90"
+        (matched spots' distances from their holds, on the board), "score", "second", "sigma"}.
+    """
+    found = lattices(im) if found is None else found
+    best: dict = {"ok": False, "why": "too few bright spots to be a board's wooden holds", "spots": 0}
+    xy = np.array([[h["x"], h["y"]] for h in holds], float)
+    wood = np.array([h["wood"] for h in holds])
+    for lat in found:
+        P, s, (high, wide) = lat["P"], lat["scale"], lat["shape"]
+        fail = None
+        if len(lat["at"]) < LEAST_SPOTS:
+            fail = "the spots don't sit on one lattice"
+        else:
+            placed = place(lat["at"], lat["H"], holds, (wide / 2, high / 2), lat["weight"])
+            got = fit(P, placed["match"], holds) if placed and placed["on"] >= LEAST_SPOTS else None
+            if not got:
+                fail = "the lattice found isn't this board's"
+        if fail:
+            if not best.get("ok") and len(P) > best.get("spots", 0):
+                best = {"ok": False, "why": fail, "spots": len(P)}
+            continue
+        proj = apply(got["H"], xy)
+        inside = (proj[:, 0] >= 0) & (proj[:, 0] < wide) & (proj[:, 1] >= 0) & (proj[:, 1] < high)
+        res = {"ok": True, "H": np.diag([1 / s, 1 / s, 1.0]) @ got["H"], "spots": len(P), "matched": len(got["match"]),
+               "wood_in_view": int((inside & wood).sum()), "holds_in_view": int(inside.sum()), "mm_median": float(np.median(got["mm"])),
+               "mm_90": float(np.percentile(got["mm"], 90)), "score": placed["score"], "second": placed["second"], "sigma": lat["sigma"],
+               "match": got["match"], "P": P / s, "in_view": inside}
+        res["share"] = res["matched"] / max(1, res["wood_in_view"])
+        # of the sizes of spot tried, the one whose spots say most clearly where the board is: small spots take in chalk
+        # and the plastic holds' light caps, which land anywhere
+        if not best.get("ok") or res["score"] - res["second"] > best["score"] - best["second"]:
+            best = res
+    if not gates:
+        return best
+    if best.get("ok") and (best["share"] < SHARE_LEAST or best["matched"] < LEAST_SPOTS):
+        best = {**best, "ok": False, "why": f"only {best['matched']} of the {best['wood_in_view']} wooden holds it puts in the picture have a spot"}
+    elif best.get("ok") and (best["score"] <= 0 or best["score"] - best["second"] < MARGIN_LEAST * best["matched"]):
+        best = {**best, "ok": False, "why": "the spots fit this layout hardly better one way than another"}
+    elif best.get("ok") and best["mm_median"] > MM_MOST:
+        best = {**best, "ok": False, "why": f"its holds' spots are {best['mm_median']:.0f} mm from where the layout has them, at the median"}
+    return best
+
+
+def follow(im, holds: list[dict], before: dict) -> dict | None:
+    """Line a picture up from where the frame before it was (its lineup()): the same camera, or one that moved a little.
+    Each wooden hold's spot is looked for where the frame before had the hold. None if that doesn't hold up."""
+    small, s = work_size(im)
+    high, wide = small.shape[:2]
+    P3 = spots(small, before["sigma"])
+    if len(P3) < LEAST_SPOTS:
+        return None
+    P = P3[:, :2]
+    xy = np.array([[h["x"], h["y"]] for h in holds], float)
+    wood = np.array([h["wood"] for h in holds])
+    H0 = np.diag([s, s, 1.0]) @ before["H"]
+    proj = apply(H0, xy)
+    step = np.linalg.norm(apply(H0, xy + (layout_mod.PITCH_MM / 2, 0)) - proj, axis=1)
+    dist, idx = cKDTree(P).query(proj)
+    match: dict[int, int] = {}
+    for h in np.nonzero(wood & (dist < MATCH_STEPS * step))[0]:
+        if int(idx[h]) not in match or dist[h] < dist[match[int(idx[h])]]:
+            match[int(idx[h])] = int(h)
+    got = fit(P, match, holds)
+    if not got:
+        return None
+    proj = apply(got["H"], xy)
+    inside = (proj[:, 0] >= 0) & (proj[:, 0] < wide) & (proj[:, 1] >= 0) & (proj[:, 1] < high)
+    res = {"ok": True, "H": np.diag([1 / s, 1 / s, 1.0]) @ got["H"], "spots": len(P), "matched": len(got["match"]),
+           "wood_in_view": int((inside & wood).sum()), "holds_in_view": int(inside.sum()), "mm_median": float(np.median(got["mm"])),
+           "mm_90": float(np.percentile(got["mm"], 90)), "score": before["score"], "second": before["second"], "sigma": before["sigma"],
+           "match": got["match"], "P": P / s, "in_view": inside, "followed": True}
+    res["share"] = res["matched"] / max(1, res["wood_in_view"])
+    if res["share"] < max(SHARE_LEAST, 0.8 * before["share"]) or res["matched"] < LEAST_SPOTS or res["mm_median"] > MM_MOST:
+        return None
+    return res
+
+
+def pose(H, wide: int, high: int) -> dict:
+    """Where the camera stood, from a picture's homography, taking its lens to look down the picture's middle with
+    square pixels.
+
+    Returns:
+        {"f": the focal length in pixels, "assumed": whether it couldn't be told from the picture (a board seen nearly
+        square on says nothing of it) and a phone's main lens was taken, "C": the camera's place in the board's frame, mm
+        (x to the right and y up the board as you face it, z out of it towards you), "R": board to camera}.
+    """
+    G = np.array([[1, 0, -wide / 2], [0, 1, -high / 2], [0, 0, 1.0]]) @ np.asarray(H, float)
+    g1, g2, g3 = G[:, 0], G[:, 1], G[:, 2]
+    a = np.array([g1[0] * g2[0] + g1[1] * g2[1], g1[0] ** 2 + g1[1] ** 2 - g2[0] ** 2 - g2[1] ** 2])
+    b = np.array([-g1[2] * g2[2], g2[2] ** 2 - g1[2] ** 2])
+    u = float(a @ b) / max(float(a @ a), 1e-30)
+    long_side = max(wide, high)
+    assumed = not (u > 0 and 0.3 * long_side < u ** -0.5 < 6 * long_side) or float(np.hypot(*b)) < 1e-9 * float(np.hypot(*a))
+    f = 0.8 * long_side if assumed else u ** -0.5
+    Ki = np.diag([1 / f, 1 / f, 1.0])
+    r1, r2, t = Ki @ g1, Ki @ g2, Ki @ g3
+    lam = (np.linalg.norm(r1) + np.linalg.norm(r2)) / 2
+    if t[2] < 0:
+        lam = -lam
+    r1, r2, t = r1 / lam, r2 / lam, t / lam
+    U, _, Vt = np.linalg.svd(np.c_[r1, r2, np.cross(r1, r2)])
+    R = U @ Vt
+    return {"f": float(f), "assumed": bool(assumed), "C": (-R.T @ t).tolist(), "R": R.tolist()}
+
+
+def overlay(im, holds: list[dict], res: dict, labels: bool = False):
+    """The picture with each hold's place drawn: a ring on wooden holds (cyan where its spot was found, blue where not), a
+    magenta one on plastic holds."""
+    out = im.copy()
+    if not res.get("ok"):
+        cv2.putText(out, res.get("why", "not lined up"), (20, 50), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (255, 255, 255), 3, cv2.LINE_AA)
+        return out
+    xy = np.array([[h["x"], h["y"]] for h in holds], float)
+    proj = apply(res["H"], xy)
+    step = np.linalg.norm(apply(res["H"], xy + (layout_mod.PITCH_MM / 2, 0)) - proj, axis=1)
+    found = set(res["match"].values())
+    thick = max(1, int(round(max(im.shape[:2]) / 900)))
+    for i, h in enumerate(holds):
+        colour = ((255, 255, 0) if i in found else (255, 120, 0)) if h["wood"] else (255, 0, 255)
+        c = (int(round(proj[i, 0])), int(round(proj[i, 1])))
+        cv2.circle(out, c, max(3, int(step[i] * 0.45)), colour, thick, cv2.LINE_AA)
+        if labels:
+            cv2.putText(out, h["id"], (c[0] + 4, c[1] - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.35 * thick, colour, 1, cv2.LINE_AA)
+    return out
+
+
+if __name__ == "__main__":
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    size = next((sys.argv[i + 1] for i, a in enumerate(sys.argv) if a == "--size"), "12x12")
+    board = layout_mod.load(Path(args[0]), size)
+    picture = cv2.imread(args[1])
+    r = lineup(picture, board)
+    print({k: (round(v, 2) if isinstance(v, float) else v) for k, v in r.items() if k not in ("H", "match", "P")})
+    if len(args) > 2:
+        cv2.imwrite(args[2], overlay(picture, board, r), [cv2.IMWRITE_JPEG_QUALITY, 88])

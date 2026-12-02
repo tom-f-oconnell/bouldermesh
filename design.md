@@ -3687,3 +3687,63 @@ Measured on made-up climbs (`tests/test_replica.py`, `tests/test_replica_server.
 - *The rock's level.* A web mesh's down is good to about 10°, and so then is every hold's lean.
 - *Climbs that share nothing with a flat wall* (through a cave, round an arete) are unrolled like any other, and say
   how far out they are.
+
+## Boards: the pilot (`experiments/boards`)
+
+**What it's for.** A training board is the same in every gym: one flat surface, the same holds at the same places,
+turned the same way. So a hold's shape needn't be captured by anyone at their own board if enough photos and videos
+of other people's show it. The pilot asks whether they do, on the Tension Board 2: how much web footage can be lined
+up with the board's layout, how well, and from which directions and how closely each hold shape ends up seen.
+
+**The layout is the maker's own, and public.** Tension's installation pages carry a table of every hold: its ID,
+column and row, direction on a 16-point compass, material, and the smallest board it's on. That's all a layout is.
+
+- A 12 x 12 has 498 holds (242 wooden) of 145 IDs. Left and right versions of a hold are mirror images, so there are
+  106 shapes. A shape is on the board a median of 4 times, and only 2 shapes once.
+- Mirror and Spray are the same holds at other places and turns, and the five sizes are crops of one layout. So
+  every picture of any of the ten boards adds to the same 106 shapes (161 with the widest board's).
+- The tables stay out of the repository: `layout.py` reads them from a path. The app's database, which also has the
+  positions, isn't needed for this board, and its pictures aren't used.
+
+**Lining a picture up** (`lineup.py`) uses the wooden holds alone, and nothing learned:
+
+1. *Spots.* The panel is black and the wooden holds pale, so they're found as spots paler and yellower than what's
+   round them, at the size of a hold. Brightness alone finds each plastic hold's light cap instead, and in one gym's
+   photo the panel is black, in the next grey.
+2. *A lattice.* Every hold sits on one lattice. It's grown from four spots that make a cell, a neighbour at a time,
+   the fit made again as spots join.
+3. *Which cell.* The grown pattern is slid over the layout's pattern of wooden holds, each way round a camera could
+   see it, until the most spots land on wooden holds and the fewest on plastic ones or bare panel. The pattern isn't
+   periodic, so the right place scores far above the next (198 against -16 on a whole board).
+4. *The fit.* A homography from the matched holds, then every wooden hold whose spot is where that puts it.
+
+A picture is refused unless half the wooden holds the fit puts in it have a spot, the place beats every other by a
+margin, and the spots sit within 30 mm of their holds at the median. Which size of board it is comes from which parts
+of the biggest have spots (`photos.size_of()`), since a small board's layout fits a big board's picture too.
+
+**On web photos** (46 from four DuckDuckGo searches, Dec 1, 2026):
+
+| | |
+|---|---|
+| photos of a real Tension Board 2 lined up | 16: plain and coloured light, square on and from the side, climbers in front |
+| photos of one not lined up | about 4: a crop from the side behind a climber, and close-ups of a few holds |
+| other pictures, all refused | a MoonBoard, a Tension Board 1, gym rooms, hangboards |
+| wooden holds with a spot, of those in the picture | 93% at the median |
+| a spot's distance from where the layout has its hold | 10 mm at the median photo (7 to 12) |
+| Mirror told from Spray, and the size | right on Tension's own drawings of each, which line up as photos do |
+
+The 10 mm is mostly not the fit's error: a spot's middle is a hold's middle, which isn't its bolt, and a hold stands
+out from the panel, so it shifts with the view.
+
+**What a lined-up picture gives** (`coverage.py`). The camera's place comes from the homography (its focal length too,
+unless the board is seen square on), so each hold is seen from a known direction, in its shape's own frame once the
+hold's turn is undone. Directions are counted in 25 bins: square on, and three rings of eight further round.
+
+Sixteen photos already look at the median shape from 10 of the 25 directions, and from 6 at 2 mm a pixel or closer.
+None comes closer than 1 mm a pixel. Directions come cheaply, because a shape is on the board several times at several
+turns; closeness doesn't.
+
+**Not handled.** A lens's distortion (a wide lens bends the far side of the board away from the fit); close-ups with
+too few wooden holds in view to place a lattice; what stands in front of a hold; a board whose holds aren't pale on
+dark (the MoonBoard, the Kilter Board), which needs another way to find spots.
+
