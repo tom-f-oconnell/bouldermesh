@@ -42,6 +42,7 @@
   .card .tools button, .card .tools select, #bulk button, #bulk select { font-size: 12px; padding: 2px 6px; }
   select { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--fg); border-radius: 6px; }
   .card.picked { border-color: var(--focus); box-shadow: 0 0 0 2px var(--focus); }
+  .card.pickable { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
   .card.put canvas { opacity: .55; }
   #bulk { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; background: var(--bg); border-bottom: 1px solid var(--line); padding: 6px 0; margin: 4px 0; }
   .tag { border: 1px solid var(--line); border-radius: 999px; padding: 0 6px; font-size: 11px; color: var(--mute); }
@@ -297,17 +298,17 @@ function wallFigure(sec, n, names) {
     <br>Captures: ${sec.meshes.map(m => `<a href="/m/${esc(m)}">${esc(names[m] || m)}</a>`).join(', ')}</figcaption></figure>`;
 }
 // The library's holds by type (in the server's order), and by colour within each: the colour most of a hold's sightings
-// had. An editor's cards have a tick to pick several, and what can be said of one: its type, hidden or not, deleted
+// had. An editor's cards say what can be said of one: its type, hidden or not, deleted; and several are picked by
+// shift-click or a long press, then a tap each
 const colourOf = h => h.colours?.[0]?.name || '';
 function card(h, i, editor) {
   const st = h.state || 'shown';
-  const tools = !editor ? '' : `<div class="tools"><label title="Pick it, to say something of several at once"><input type="checkbox" class="pick"> pick</label>
-    ${st === 'deleted' ? '<button data-do="shown">Restore</button>' : `<select class="settype" title="Its type: by its shape unless an editor says">${typeOptions(h)}</select>
+  const tools = !editor ? '' : `<div class="tools">${st === 'deleted' ? '<button data-do="shown">Restore</button>' : `<select class="settype" title="Its type: by its shape unless an editor says">${typeOptions(h)}</select>
       ${h.type === 'volume' ? `<select class="setfixed" title="Whether setters treat it as part of the wall"><option value="">wall or movable?</option><option value="1"${h.fixed === true ? ' selected' : ''}>part of the wall</option><option value="0"${h.fixed === false ? ' selected' : ''}>movable</option></select>` : ''}
       <button data-do="${st === 'hidden' ? 'shown' : 'hidden'}" title="${st === 'hidden' ? 'Everyone sees it again' : 'Only editors see it'}">${st === 'hidden' ? 'Show' : 'Hide'}</button>
       <button data-do="deleted" title="Out of the library for everyone: the page, the apps, the viewer and the setter. It can be restored from Deleted, at the bottom">Delete</button>`}</div>`;
   const waiting = h.waiting ? ` <span class="tag" style="color:var(--part)" title="Captures whose account's uploads aren't approved as they come: open the hold to say whether its model is made of them too">${h.waiting} to approve</span>` : '';
-  return `<div class="card${st === 'shown' ? '' : ' put'}" data-i="${i}"><canvas width="8" height="8"></canvas><div class="body">${about(h)}${waiting}</div>${tools}</div>`;
+  return `<div class="card${st === 'shown' ? '' : ' put'}${editor ? ' pickable' : ''}" data-i="${i}"><canvas width="8" height="8"></canvas><div class="body">${about(h)}${waiting}</div>${tools}</div>`;
 }
 let TYPES = [];
 const typeOptions = h => `<option value="auto"${h.typed ? '' : ' selected'}>${esc(TYPE_ONE[h.type_auto])} (by its shape)</option>` + TYPES.filter(([t]) => t !== 'unsorted').map(([t]) => `<option value="${t}"${h.typed && h.type === t ? ' selected' : ''}>${esc(TYPE_ONE[t])}</option>`).join('');
@@ -326,7 +327,7 @@ function grouped(holds, lib, editor) {
 function libraryHtml(g) {
   const of = st => g.library.filter(h => (h.state || 'shown') === st), shown = of('shown'), hidden = of('hidden'), deleted = of('deleted');
   if (!g.library.length) return '<p class="mute">No holds yet: they come from this gym\'s captures, once meshed.</p>';
-  return `${g.editor ? `<div id="bulk"><span id="picked" class="mute">Tick <i>pick</i> on holds to hide, show, delete or sort several at once.</span>
+  return `${g.editor ? `<div id="bulk"><span id="picked" class="mute">Shift-click or long-press holds to hide, show, delete or sort several at once.</span>
       <span id="bulkdo" hidden><button data-do="hidden">Hide</button> <button data-do="shown">Show</button> <button data-do="deleted">Delete</button>
       <select id="bulktype"><option value="">Sort as…</option><option value="auto">by its shape</option>${TYPES.filter(([t]) => t !== 'unsorted').map(([t]) => `<option value="${t}">${esc(TYPE_ONE[t])}</option>`).join('')}</select>
       <button id="unpick">Pick none</button></span></div>` : ''}
@@ -390,18 +391,17 @@ async function gymPage(id) {
     catch (e) { $('#msg').textContent = e.message; }
   };
   const picked = () => [...document.querySelectorAll('.card.picked')].map(c => g.library[+c.dataset.i].id);
-  const showPicked = () => { const n = picked().length; if ($('#bulkdo')) { $('#bulkdo').hidden = !n; $('#picked').textContent = n ? `${plural(n, 'hold')} picked:` : 'Tick pick on holds to hide, show, delete or sort several at once.'; } };
+  const showPicked = () => { const n = picked().length; if ($('#bulkdo')) { $('#bulkdo').hidden = !n; $('#picked').textContent = n ? `${plural(n, 'hold')} picked (a tap picks or unpicks more):` : 'Shift-click or long-press holds to hide, show, delete or sort several at once.'; } };
   document.querySelectorAll('.card .tools').forEach(tools => {
     const c = tools.closest('.card'), h = g.library[+c.dataset.i];
     tools.onclick = ev => ev.stopPropagation();      // not the card's: that opens the hold
-    tools.querySelector('.pick').onchange = ev => { c.classList.toggle('picked', ev.target.checked); showPicked(); };
     tools.querySelectorAll('button[data-do]').forEach(b => { b.onclick = () => say([h.id], { state: b.dataset.do }); });
     const type = tools.querySelector('.settype'); if (type) type.onchange = () => say([h.id], { type: type.value });
     const fixed = tools.querySelector('.setfixed'); if (fixed) fixed.onchange = () => say([h.id], { fixed: fixed.value === '' ? null : fixed.value === '1' });
   });
   document.querySelectorAll('#bulkdo button[data-do]').forEach(b => { b.onclick = () => say(picked(), { state: b.dataset.do }); });
   if ($('#bulktype')) $('#bulktype').onchange = () => { if ($('#bulktype').value) say(picked(), { type: $('#bulktype').value }); };
-  if ($('#unpick')) $('#unpick').onclick = () => { document.querySelectorAll('.card.picked').forEach(c => { c.classList.remove('picked'); c.querySelector('.pick').checked = false; }); showPicked(); };
+  if ($('#unpick')) $('#unpick').onclick = () => { document.querySelectorAll('.card.picked').forEach(c => { c.classList.remove('picked'); }); showPicked(); };
   document.querySelectorAll('select.board').forEach(sel => { sel.onchange = async () => {
     const v = sel.value, body = v === '' ? { decision: 'clear' } : v === 'no' ? { decision: 'reject' } : { decision: 'confirm', variant: v };
     try { await api(`/api/boards/captures/${sel.dataset.project}`, { json: body }); sel.dataset.was = v; $('#msg').textContent = 'Kept.'; tellSite({ bm: 'changed' }); }
@@ -424,7 +424,29 @@ async function gymPage(id) {
     busy = false;
   };
   const seen = new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting) { seen.unobserve(e.target); todo.push(e.target); } next(); }, { rootMargin: '300px' });
-  document.querySelectorAll('.card[data-i]').forEach(c => { seen.observe(c); c.onclick = () => look(g.library[+c.dataset.i]); });
+  // while any is picked, a click (or tap) picks or unpicks a card rather than opening its hold; shift-click or a long
+  // press starts picking
+  const pick = c => { c.classList.toggle('picked'); showPicked(); };
+  let pressed = null, longDone = null;
+  document.querySelectorAll('.card[data-i]').forEach(c => {
+    seen.observe(c);
+    c.onclick = ev => {
+      if (longDone === c) { longDone = null; return; }      // the click that ends a long press
+      if (c.classList.contains('pickable') && (ev.shiftKey || document.querySelector('.card.picked'))) pick(c);
+      else look(g.library[+c.dataset.i]);
+    };
+    if (!c.classList.contains('pickable')) return;
+    c.onmousedown = ev => { if (ev.shiftKey) ev.preventDefault(); };      // no text selected by the shift-click
+    c.onpointerdown = ev => {
+      if (ev.button || ev.target.closest('.tools')) return;
+      clearTimeout(pressed?.t);
+      longDone = null;
+      pressed = { x: ev.clientX, y: ev.clientY, t: setTimeout(() => { pressed = null; longDone = c; pick(c); navigator.vibrate?.(20); }, 500) };
+    };
+    c.onpointermove = ev => { if (pressed && Math.hypot(ev.clientX - pressed.x, ev.clientY - pressed.y) > 10) { clearTimeout(pressed.t); pressed = null; } };
+    c.onpointerup = c.onpointercancel = c.onpointerleave = () => { if (pressed) { clearTimeout(pressed.t); pressed = null; } };
+    c.oncontextmenu = ev => { if (longDone === c || pressed) ev.preventDefault(); };
+  });
 }
 const m = location.pathname.match(/^\/in\/gym\/([0-9a-f]{8})$/);
 gymPage(m[1]).then(() => { $('#msg').textContent = ''; }).catch(e => { $('#msg').textContent = e.message === 'not found' ? 'No such gym.' : e.message; });
