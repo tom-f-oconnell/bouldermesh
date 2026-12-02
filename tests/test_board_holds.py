@@ -110,6 +110,56 @@ mine = [h for h in got["holds"] if h["shape"] == shape["shape"]]
 assert shape["holds"] == len(mine) and shape["captures"] == 1 and shape["best"]["gym"] == "g1"
 assert (shape["best"]["full"], shape["best"]["seen"]) == max((h["full"], h["seen"]) for h in mine), "the best known is the shape's"
 
+# ---- a MoonBoard: no layout, its holds named by its grid ("F7"), a hold set at two sites one model at both
+SITES = boards.grid("moonboard-masters-2019")
+assert len(SITES) == 198 and SITES[0]["id"] == "A1" and SITES[-1]["id"] == "K18" and len(boards.grid("moonboard-mini-2020")) == 132
+assert next(x for x in SITES if x["id"] == "F7")["y"] - next(x for x in SITES if x["id"] == "F6")["y"] == 220 and boards.grid("tb2-mirror-12x12") is None
+site = {x["id"]: x for x in SITES}
+
+
+def moon(names: list[str], tilt_deg: float = 2.0, panel_mid: str = "F") -> dict:
+    """A MoonBoard capture's record: its holds at these sites, on a panel whose grid is turned a little from its up."""
+    rng = np.random.default_rng(len(names))
+    a = math.radians(tilt_deg)
+    u2, v2 = np.array([math.cos(a), math.sin(a)]), np.array([-math.sin(a), math.cos(a)])     # the board's x and y on the panel
+    pu, pv, pn = RG[:, 0], RG[:, 1], RG[:, 2]
+    o = np.array([0.3, -0.2, 1.1])          # the panel's middle, metres in the mesh's frame
+    at0 = np.array([-0.05, -1.6])           # the grid's (0, 0) on the panel, metres
+    holds = []
+    for k, name in enumerate(names):
+        x, y = site[name]["x"] / 1000 + rng.normal(0, 0.004), site[name]["y"] / 1000 + rng.normal(0, 0.004)
+        q = at0 + x * u2 + y * v2
+        base = o + q[0] * pu + q[1] * pv
+        turn = float(rng.uniform(0, 360))
+        bx, by = math.cos(math.radians(turn)) * (u2[0] * pu + u2[1] * pv) + math.sin(math.radians(turn)) * (v2[0] * pu + v2[1] * pv), None
+        M = np.eye(4)
+        M[:3, 0] = bx / MPU
+        M[:3, 2] = pn / MPU
+        M[:3, 1] = np.cross(pn, bx) / MPU
+        M[:3, 3] = base / MPU
+        holds.append({"id": f"m{k}", "panel": "pp", "lib": "twin" if name in ("C9", "H14") else f"l{k}", "matrix": M.T.ravel().tolist(),
+                      "full": False, "seen": 0.5, "kind": "hold", "truth": name})
+    mid_u = (at0[0] + (site[panel_mid + "1"]["x"] / 1000) * u2[0])
+    grid = {"u0": mid_u - 1.2, "w": 48, "cell": 0.05}
+    return {"metres_per_unit": MPU, "holds": holds, "panels": [{"id": "pp", "kind": "wall", "o": o.tolist(), "u": pu.tolist(), "v": pv.tolist(), "n": pn.tolist(), "grid": grid}]}
+
+
+names = ["A3", "K18", "E18", "C9", "H14", "F7", "F6", "B12", "J13", "D5", "G16", "I2", "E10", "H8", "C15", "J17", "B4", "G11", "D13", "K6"]
+for case, these, by in (("whole", names, "holds"), ("no outer columns", [x for x in names if x[0] not in "AK"], "panel")):
+    r = moon(these)
+    mg = boardholds.identify_grid(r, SITES, 11, 18, boards.MOON_PITCH_MM)
+    assert mg["ok"] and mg["columns_by"] == by, (case, mg.get("why"), mg.get("columns_by"))
+    said = {h["hold"]: h["id"] for h in mg["holds"]}
+    truth = {h["id"]: h["truth"] for h in r["holds"]}
+    assert said == truth, (case, {k: (said.get(k), v) for k, v in truth.items() if said.get(k) != v})
+    assert mg["rms_mm"] < 12 and abs(mg["turn_deg"] + 2.0) < 0.6, (case, mg["rms_mm"], mg["turn_deg"])
+    for h in mg["holds"]:
+        C = np.array(h["shape_matrix"]).reshape(4, 4).T
+        assert np.linalg.norm(C[:3, 3]) < 0.015 and abs(np.linalg.det(C[:3, :3]) - 1) < 0.02, (case, h["id"], C.round(3))
+moon_pool = boardholds.pool([{**mg, "gym": "g2", "project": "p2", "mesh": "m2", "variant": "moonboard-masters-2019"}])
+assert "moonboard-masters-2019 C9" in moon_pool and moon_pool["moonboard-masters-2019 C9"]["best"]["lib"] == moon_pool["moonboard-masters-2019 H14"]["best"]["lib"]
+assert not boardholds.identify_grid(moon(["A1", "K1"] + [f"F{r}" for r in range(1, 19)] + ["F18"]), SITES, 11, 12, 200.0)["ok"], "more rows than a Mini has"
+
 # ---- the server: confirmed, identified on the gyms' thread; counted for editors alone; unsaid, dropped
 import gyms  # noqa: E402
 import server  # noqa: E402
@@ -159,4 +209,17 @@ assert top["holds"] == shape["holds"] and top["best"]["gym"]["id"] == gym["id"] 
 assert call(f"/api/boards/captures/{pid}", "POST", {"decision": "clear"}, "s3cret")[0] == 200
 server._gym_job(server._gyms_wanted.get_nowait())
 assert server.BOARDS.holds_of(pid) is None and tb2("s3cret")["models"] == 0, "unsaid: its holds are no board's"
+
+# a MoonBoard's capture, confirmed by hand: its holds named by the grid, a hold set twice one model twice
+mpid, mmid = "cccccccccccc", "dddddddddddd"
+server.q("INSERT INTO projects(id,name,created,status,mesh_id) VALUES(?,?,?,?,?)", mpid, "The Moon", 1.0, "done", mmid, write=True)
+(server.MESHES / mmid).mkdir(parents=True)
+(server.MESHES / mmid / gyms.RECORD).write_text(json.dumps(moon(names)))
+gyms.assign(server.GYMS, mpid, 47.6, -122.3)
+assert call(f"/api/boards/captures/{mpid}", "POST", {"decision": "confirm", "variant": "moonboard-masters-2019"}, "s3cret")[0] == 200
+server._gym_job(server._gyms_wanted.get_nowait())
+assert server.BOARDS.holds_of(mpid)["ok"] and next(b for b in call("/api/boards", token="s3cret")[1]["boards"] if b["id"] == "moonboard")["models"] == len(names)
+view = call("/api/boards/shapes?family=moonboard", token="s3cret")[1]
+c9 = next(x for x in view["shapes"] if x["shape"] == "C9")
+assert view["of"] == 198 and c9["label"] == "Masters 2019" and c9["twins"] == ["H14"] and len(view["shapes"]) == len(names), view["of"]
 print("ok")

@@ -3981,6 +3981,14 @@ every variant uses the same holds at other places and turns, so footage of any v
   holds of it were seen; visitors still see no board as having models. This runs on the gyms' thread when a capture
   is confirmed and whenever its mesh is looked over again, and is dropped when it's unsaid. Not done yet: drawing a
   shape's model there, and fusing several holds' models of a shape into one.
+- **A MoonBoard's holds are named by its grid** (`identify_grid()`, the user, Dec 2), as Moon's app names them: a
+  column A to K from the left and a row 1 to 18 from the bottom (12 on a Mini), "F7". No layout is needed: the grid
+  (200 mm, but 220 across the plywood joints after rows 6 and 12, as builders report; Moon's template wasn't to be
+  had) is fitted to the holds on the panel most of them are on, turned up to 4 degrees from the mesh's up; its rows
+  are fixed by the top row (every problem finishes on it) and its columns by holds in both outer ones, else by the
+  panel's middle being column F. A site is the same hold on every board of that setup, so captures pool by setup and
+  site. A hold set twice is one library model at two sites, as the gym library already makes two holds of one shape
+  in any capture (two sightings of one entry, `holdlib.Library.take()`), and the list shows the sites one model is at.
 - **Not built:** fetching the likeliest videos, lining them up, and making hold models from them. The pilot below does the first two by hand, and is the evidence for how to build them. A board's
   hold models, once there are any, are shown and not offered as files (the user, Dec 1, 2026).
 

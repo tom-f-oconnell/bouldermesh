@@ -10,7 +10,10 @@ whose origin is the hold's place on the wall). Which of the board's holds each i
                 similarity from the mesh to the board, and every hold is then the layout's hold nearest where that
                 puts it. Each one's library model is then said in its shape's own frame (`shape_matrix`): the
                 hold's turn undone, and a right-hand hold (an R) flipped to its left-hand shape
-    pool()      every identified hold of every capture, by shape: the model that's best known (known all round, else
+    identify_grid()  the same for a board whose holds are named by where they are on its grid (the MoonBoard's "F7":
+                boards.grid()), with no layout: the grid fitted to the holds on the board's panel, its rows by the
+                top one (every problem finishes there) and its columns by the outermost (else the panel's middle)
+    pool()      every identified hold of every capture, by shape (a grid's: by the site, on that setup): the model that's best known (known all round, else
                 the most seen) is the shape's, with how many holds of it were seen
 
 A shape's frame is the board's, for a hold of it at turn 0: +X to the right as you face the board, +Y up it, +Z out
@@ -155,8 +158,107 @@ def identify(rec: dict, cams: list[dict], photos: Path, layout: list[dict], most
     return {**base, "ok": True, "holds": out, "rms_mm": round(rms, 1), "scale": round(scale, 3)}
 
 
+GRID_ROTATE_DEG = 4.0   # the grid's turn on its panel is looked for this far either way (the mesh's up is a few degrees off at worst)
+GRID_MATCH_MM = 60.0    # a hold is the grid's site within this of where it's put
+
+
+def _rigid2(a, b):
+    """The turn R and shift t taking 2-D points a nearest to b (R a + t)."""
+    import numpy as np
+    ma, mb = a.mean(0), b.mean(0)
+    U, _, Vt = np.linalg.svd((b - mb).T @ (a - ma))
+    R = U @ np.diag([1.0, float(np.sign(np.linalg.det(U @ Vt)) or 1.0)]) @ Vt
+    return R, mb - R @ ma
+
+
+def identify_grid(rec: dict, sites: list[dict], columns: int, rows: int, pitch: float) -> dict:
+    """Which of a gym capture's holds is at which site of a board's grid (boards.grid()), from its holds alone.
+
+    The board is the panel most of the holds are on (gyms.RECORD's panels: v up it, u to the right). The holds' places
+    on it are held against an even grid of `pitch`, turned a few degrees each way, its offset the one most of them sit
+    nearest (a circular mean); which row is which is said by the highest holds, on the top row, and which column by the
+    outermost holds where they span the board, else by the panel's middle being the middle column. Then the grid is
+    fitted to the sites so named, and every hold on the panel is the site nearest where that puts it.
+
+    Returns:
+        as identify()'s, each hold's `id` and `shape` its site's name, its shape_matrix taking its library model to the
+        board at its site (the turn it's set at, as no layout says it), and `grid` True; and `columns_by` ("holds" or
+        "panel").
+    """
+    import numpy as np
+    mpu = float(rec.get("metres_per_unit") or 0)
+    holds = [h for h in rec.get("holds") or [] if h.get("kind") != "volume" and h.get("matrix")]
+    panels = {p["id"]: p for p in rec.get("panels") or []}
+    base = {"lined": 0, "tried": 0, "holds": [], "of": len(holds)}
+    on = [h["panel"] for h in holds if h.get("panel") in panels]
+    if not holds or mpu <= 0 or not on:
+        return {**base, "ok": False, "why": "no holds were found on its mesh's walls, or its size isn't known"}
+    pan = panels[max(set(on), key=on.count)]
+    if pan.get("kind") not in (None, "wall"):
+        return {**base, "ok": False, "why": "most of its holds aren't on a wall"}
+    o, u, v, n = (np.array(pan[k], float) for k in ("o", "u", "v", "n"))
+    mine = [h for h in holds if h.get("panel") == pan["id"]]
+    P = np.array([np.array(h["matrix"], float)[12:15] for h in mine]) * mpu
+    uv = np.c_[(P - o) @ u, (P - o) @ v] * 1000.0
+    best = None
+    for deg in np.arange(-GRID_ROTATE_DEG, GRID_ROTATE_DEG + 1e-9, 0.25):
+        a = math.radians(deg)
+        q = uv @ np.array([[math.cos(a), math.sin(a)], [-math.sin(a), math.cos(a)]])
+        ang = q / pitch * 2 * math.pi
+        off = np.array([math.atan2(np.sin(ang[:, k]).mean(), np.cos(ang[:, k]).mean()) for k in (0, 1)]) / (2 * math.pi) * pitch
+        r = q - off
+        miss = np.abs(r - np.round(r / pitch) * pitch)
+        score = float(np.median(np.hypot(miss[:, 0], miss[:, 1])))
+        if best is None or score < best[0]:
+            best = (score, deg, q, off)
+    _, deg, q, off = best
+    ci, ri = np.round((q - off) / pitch).astype(int).T
+    if ci.max() - ci.min() + 1 > columns or ri.max() - ri.min() + 1 > rows + 1:
+        return {**base, "ok": False, "why": f"its holds span {ci.max() - ci.min() + 1} columns and {ri.max() - ri.min() + 1} rows, more than the board has"}
+    if ci.max() - ci.min() + 1 == columns:
+        c0, columns_by = ci.min(), "holds"
+    else:       # the panel's middle is the board's
+        g = pan.get("grid") or {}
+        mid_u = (g.get("u0", 0.0) + g.get("w", 0) * g.get("cell", 0.0) / 2) * 1000.0
+        a = math.radians(deg)
+        mid = np.array([mid_u, 0.0]) @ np.array([[math.cos(a), math.sin(a)], [-math.sin(a), math.cos(a)]])
+        c0, columns_by = int(round((mid[0] - off[0]) / pitch)) - columns // 2, "panel"
+        c0 = min(max(c0, ci.max() - columns + 1), ci.min())
+    by = {(s["col"], s["row"]): s for s in sites}
+    xy = np.array([[s["x"], s["y"]] for s in sites], float)
+    first = {k: by.get((int(c - c0), int(r - ri.max() + rows))) for k, (c, r) in enumerate(zip(ci, ri))}
+    pairs = [(k, s) for k, s in first.items() if s]
+    if len(pairs) < PAIRS_LEAST:
+        return {**base, "ok": False, "why": f"only {len(pairs)} of its holds sit on the board's grid"}
+    R, t = _rigid2(uv[[k for k, _ in pairs]], np.array([[s["x"], s["y"]] for _, s in pairs]))
+    for _ in range(2):
+        B = uv @ R.T + t
+        matched = _nearest(B, xy, GRID_MATCH_MM)
+        if len(matched) < PAIRS_LEAST:
+            return {**base, "ok": False, "why": f"only {len(matched)} of its holds are near the grid's sites once it's fitted"}
+        R, t = _rigid2(uv[list(matched)], xy[[j for j, _ in matched.values()]])
+    B = uv @ R.T + t
+    matched = _nearest(B, xy, GRID_MATCH_MM)
+    rms = float(np.sqrt(np.mean([d ** 2 for _, d in matched.values()])))
+    bx, byy = R[0, 0] * u + R[0, 1] * v, R[1, 0] * u + R[1, 1] * v
+    to_board = np.eye(4)        # mesh metres to the board's, its origin where the grid's (0, 0) is
+    to_board[:3, :3] = np.array([bx, byy, n])
+    to_board[:3, 3] = -to_board[:3, :3] @ o + [t[0] / 1000.0, t[1] / 1000.0, 0.0]
+    out = []
+    for k, (j, d) in sorted(matched.items()):
+        h, site = mine[k], sites[j]
+        A = np.array(h["matrix"], float).reshape(4, 4).T
+        M = to_board @ np.diag([mpu, mpu, mpu, 1.0]) @ A
+        M[:3, 3] -= [site["x"] / 1000.0, site["y"] / 1000.0, 0.0]
+        out.append({"hold": h["id"], "lib": h.get("lib"), "id": site["id"], "shape": site["id"], "mirrored": False, "turn": None, "grid": True,
+                    "off_mm": round(d, 1), "shape_matrix": [round(float(x), 6) for x in M.T.ravel()], "full": bool(h.get("full")),
+                    "seen": float(h.get("seen") or 0)})
+    return {**base, "ok": True, "holds": out, "rms_mm": round(rms, 1), "scale": 1.0, "columns_by": columns_by, "turn_deg": round(float(deg), 2)}
+
+
 def pool(identified: list[dict]) -> dict[str, dict]:
-    """The board's shapes from captures' identify()s, each with its gym and project ({gym, project, mesh, holds}):
+    """The board's shapes from captures' identify()s, each with its gym and project ({gym, project, mesh, variant,
+    holds}); a grid's holds by their site on their setup ("masters-2019 F7": the same hold on every board of it):
     {shape: {holds (how many holds of it were seen, in all), captures, best: the hold whose library model is best
     known (known all round, then the most seen) with its gym and project}}."""
     out: dict[str, dict] = {}
@@ -164,7 +266,8 @@ def pool(identified: list[dict]) -> dict[str, dict]:
         for h in cap.get("holds") or []:
             if not h.get("lib"):
                 continue
-            got = out.setdefault(h["shape"], {"shape": h["shape"], "holds": 0, "captures": set(), "best": None})
+            name = f"{cap.get('variant')} {h['shape']}" if h.get("grid") else h["shape"]
+            got = out.setdefault(name, {"shape": h["shape"], "variant": cap.get("variant") if h.get("grid") else None, "holds": 0, "captures": set(), "best": None})
             got["holds"] += 1
             got["captures"].add(cap["project"])
             mine = {**h, "gym": cap["gym"], "project": cap["project"], "mesh": cap.get("mesh")}

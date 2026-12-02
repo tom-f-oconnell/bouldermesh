@@ -1863,7 +1863,7 @@ function drawBoards(){
     <div class="meta">${esc(b.about)} ${b.adjustable ? `${b.angles[0]}° to ${b.angles[1]}°` : b.angles.map(a => a + '°').join(' or ')}. Hold sets: ${esc(b.sets.join(', '))}.</div>
     <div class="chips">${b.variants.map(v => `<span class="chip${v.models ?? b.models ? '' : ' off'}" style="cursor:${v.models ?? b.models ? 'default' : 'not-allowed'}" aria-disabled="${!(v.models ?? b.models)}"${v.known || v.captures ? ` title="${[v.known ? `Its layout is known: ${v.known.holds} holds of ${v.known.shapes} shapes` : '', v.captures ? `${v.captures} gym capture${v.captures === 1 ? '' : 's'} of it` : ''].filter(Boolean).join('. ')}"` : ''}>${esc(v.name)}${v.captures ? ` · ${v.captures}` : ''}</span>`).join('')}</div>
     ${b.variants.some(v => v.known) ? `<div class="meta">Layout known (every hold's place and shape): ${esc(b.variants.filter(v => v.known).map(v => v.name).join(', '))}.</div>` : ''}
-    <div class="meta">${b.models ? `${b.models} hold shapes have models` : 'No hold models yet.'}</div>
+    <div class="meta">${b.models ? `${b.models} ${b.id === 'moonboard' ? 'holds (by their place on its grid)' : 'hold shapes'} have models` : 'No hold models yet.'}</div>
     ${editor && b.models ? `<details class="b-shapes" data-family="${esc(b.id)}"><summary class="meta">Its shapes' models, from gym captures (editors only)</summary><div class="meta">Loading…</div></details>` : ''}</div>`).join('') || (editor && boardsCache ? '<div class="status">No boards.</div>' : '');
   drawBoardCaptures();
   const pick = $('#bj-board');
@@ -1897,9 +1897,9 @@ $('#boards').addEventListener('toggle', async ev => {
   const box = d.querySelector('div');
   try {
     const got = await api(`/api/boards/shapes?family=${encodeURIComponent(d.dataset.family)}`);
-    box.innerHTML = `<div class="meta">${got.shapes.length} of its ${got.of} shapes have a model.</div>
+    box.innerHTML = `<div class="meta">${got.shapes.length} of its ${got.of} ${got.shapes.some(x => x.variant) ? 'holds, on the setups captured,' : 'shapes'} have a model.</div>
       ${got.captures.map(c => `<div class="meta">${esc(c.gym.name)}, ${esc(c.label)}: ${c.ok ? `${c.holds} of its ${c.of} holds matched to the layout (${c.lined} of ${c.tried} photos lined up, ${c.rms_mm} mm apart)` : esc(c.why || 'not matched')}.</div>`).join('')}
-      <table class="meta"><tr><th>Shape</th><th>Holds seen</th><th>Its model</th></tr>${got.shapes.map(x => `<tr><td>${esc(x.shape)}</td><td>${x.holds}${x.captures > 1 ? ` in ${x.captures} captures` : ''}</td>
+      <table class="meta"><tr><th>${got.shapes.some(x => x.variant) ? 'Hold' : 'Shape'}</th><th>Holds seen</th><th>Its model</th></tr>${got.shapes.map(x => `<tr><td>${esc(x.shape)}${x.label ? ` <span class="mute">(${esc(x.label)})</span>` : ''}${x.twins.length ? ` <span class="mute" title="One model: the same hold set at each of these">= ${esc(x.twins.join(', '))}</span>` : ''}</td><td>${x.holds}${x.captures > 1 ? ` in ${x.captures} captures` : ''}</td>
         <td>${x.best.full ? 'known all round' : `${Math.round(x.best.seen * 100)}% seen`}, ${esc(x.best.id)} at <a href="/in/gym/${esc(x.best.gym.id)}" data-gym="${esc(x.best.gym.id)}">${esc(x.best.gym.name)}</a></td></tr>`).join('')}</table>`;
   } catch (e) { box.textContent = e.message; delete d.dataset.loaded; }
 }, true);

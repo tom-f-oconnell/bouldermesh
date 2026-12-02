@@ -20822,9 +20822,9 @@ def board_identify(pid: str) -> dict | None:
     proj = q("SELECT mesh_id FROM projects WHERE id=? AND deleted_at IS NULL", pid, one=True)
     mid = proj["mesh_id"] if proj and proj["mesh_id"] and (MESHES / proj["mesh_id"]).is_dir() else None
     head = {"v": boardholds.VERSION, "project": pid, "gym": gym["id"] if gym else None, "mesh": mid, "variant": vid, "made": time.time()}
-    layout = BOARDS.layout(vid)
+    layout, sites = BOARDS.layout(vid), boards_mod.grid(vid)
     rec = gyms_mod.record(MESHES / mid) if mid else None
-    if not layout:
+    if not layout and not sites:
         got = {"ok": False, "why": "the board's layout isn't kept here, so which hold is which can't be said", "holds": []}
     elif not rec:
         got = {"ok": False, "why": "its mesh hasn't been looked over for holds yet" if mid else "it has no mesh yet", "holds": []}
@@ -20833,10 +20833,12 @@ def board_identify(pid: str) -> dict | None:
             cams = json.loads((MESHES / mid / "cameras.json").read_text())
         except (OSError, ValueError):
             cams = []
-        got = boardholds.identify(rec, cams, PROJECTS / pid / "photos", layout)
+        got = boardholds.identify(rec, cams, PROJECTS / pid / "photos", layout) if layout else \
+            boardholds.identify_grid(rec, sites, len(boards_mod.MOON_COLUMNS), max(x["row"] for x in sites), boards_mod.MOON_PITCH_MM)
     BOARDS.keep_holds(pid, {**head, **got})
     label = boards_mod.variants()[vid]["label"]
-    append_log(pid, f"board: {len(got['holds'])} of its {got.get('of', 0)} holds are the {label}'s, by its layout ({got.get('lined', 0)} photos lined up)"
+    append_log(pid, f"board: {len(got['holds'])} of its {got.get('of', 0)} holds are the {label}'s, "
+               + (f"by its layout ({got.get('lined', 0)} photos lined up)" if layout else f"named by its grid ({got.get('rms_mm')} mm off it, columns by the {got.get('columns_by')})")
                if got.get("ok") else f"board: which of its holds are the {label}'s wasn't found: {got.get('why')}")
     return got
 
@@ -20857,7 +20859,7 @@ def board_shapes(may_see: Callable[[str], bool]) -> dict[str, dict]:
     for got in BOARDS.identified():
         if got.get("ok") and got.get("variant") in vs and got.get("gym") and may_see(got["gym"]) \
                 and boards_mod.board_of(BOARDS.captures().get(got["project"])) == got["variant"]:
-            by_family.setdefault(vs[got["variant"]]["family"], []).append(got)
+            by_family.setdefault(vs[got["variant"]]["family"], []).append(got)        # with its variant: a grid's sites are its setup's
     return {fam: boardholds.pool(caps) for fam, caps in by_family.items()}
 
 
@@ -20869,12 +20871,16 @@ def board_shapes_view(fam: str, may_see: Callable[[str], bool]) -> dict:
     pooled = board_shapes(may_see).get(fam, {})
     names = {}
     shapes = []
+    sites: dict[tuple[str, str], list[str]] = {}    # each model's sites: a hold set twice on a board is one model twice
+    for got in pooled.values():
+        sites.setdefault((got["best"]["gym"], got["best"]["lib"]), []).append(got["shape"])
     for got in sorted(pooled.values(), key=lambda g: (-g["holds"], g["shape"])):
         b = got["best"]
         g = names.get(b["gym"]) or gyms_mod.get(GYMS, b["gym"]) or {"id": b["gym"], "name": b["gym"]}
         names[b["gym"]] = g
         e = next((x for x in holdlib.Library(GYMS / b["gym"]).holds if x["id"] == b["lib"]), None)
-        shapes.append({"shape": got["shape"], "holds": got["holds"], "captures": got["captures"],
+        shapes.append({"shape": got["shape"], "variant": got.get("variant"), "label": vs[got["variant"]]["name"] if got.get("variant") in vs else None,
+                       "twins": [x for x in sites[(b["gym"], b["lib"])] if x != got["shape"]], "holds": got["holds"], "captures": got["captures"],
                        "best": {"id": b["id"], "gym": {"id": g["id"], "name": g["name"]}, "project": b["project"], "mesh": b["mesh"], "lib": b["lib"],
                                 "glb": f"/gyms/{b['gym']}/holds/{b['lib']}.glb?v={int((e or {}).get('updated') or 0)}" if e else None,
                                 "shape_matrix": b["shape_matrix"], "full": b["full"], "seen": round(b["seen"], 3), "mirrored": b["mirrored"]}})
@@ -20882,6 +20888,8 @@ def board_shapes_view(fam: str, may_see: Callable[[str], bool]) -> dict:
     for vid, v in vs.items():
         if v["family"] == fam:
             of |= {h["shape"] for h in BOARDS.layout(vid) or []}
+            if boards_mod.grid(vid) and any(c.get("variant") == vid and c.get("ok") for c in BOARDS.identified()):
+                of |= {f"{vid} {x['id']}" for x in boards_mod.grid(vid)}        # a grid's sites, on the setups captured
     caps = []
     for got in BOARDS.identified():
         if got.get("variant") in vs and vs[got["variant"]]["family"] == fam and got.get("gym") and may_see(got["gym"]):

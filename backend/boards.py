@@ -38,6 +38,14 @@ PITCH_MM = 200.0        # the Tension Boards' column and row, as their installat
 DIRS = ("N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW")
 TENSION_TABLES = {"mirror": "https://tensionclimbing.com/pages/hold-details-table-mirror-layout",
                   "spray": "https://tensionclimbing.com/pages/hold-details-table-spray-layout"}
+# a MoonBoard's holds are named by where they are on its grid, as Moon's own app names them: a column letter, A to K
+# from the left as you face it, and a row, 1 to 18 from the bottom (12 on a Mini). Its holes are 200 mm apart, but
+# 220 between rows 6 and 7 and between 12 and 13, where the grid crosses from one sheet of plywood to the next (as
+# builders of it say; Moon's own template wasn't to be had)
+MOON_COLUMNS = "ABCDEFGHIJK"
+MOON_PITCH_MM = 200.0
+MOON_JOINTS = (6, 12)       # rows after which the next is MOON_JOINT_MM further
+MOON_JOINT_MM = 20.0
 LOOK_VERSION = 1        # captures looked at by an older look() are looked at again
 LOOK_PHOTOS = 6         # a capture's photos lined up with the boards, at most: spread through it
 LOOK_LEAST = 2          # it looks like a board if this many of them line up with one of its layouts,
@@ -412,6 +420,20 @@ class Store:
         (self.root / "found" / f"{job['id']}.json").write_text(json.dumps({"videos": ranked, "photos": pictures[:FOUND_MOST], "at": now}))
         return self.change(job["id"], status="found", note=None, videos=len(ranked), photos=len(pictures),
                            likely=sum(1 for r in ranked if r["score"] >= 5), finished=now)
+
+
+def grid(vid: str) -> list[dict] | None:
+    """A board's sites named by its grid, for a board whose holds are known by where they are (the MoonBoard), not by a
+    layout kept here: [{id ("F7"), col, row, x, y (mm: x from the middle column, to the right as you face it; y up
+    from the bottom row)}]; None for any other board."""
+    v = variants().get(vid)
+    if not v or v["family"] != "moonboard":
+        return None
+    rows = 12 if "mini" in vid else 18
+    mid = (len(MOON_COLUMNS) - 1) / 2
+    return [{"id": f"{c}{r}", "col": i, "row": r, "x": (i - mid) * MOON_PITCH_MM,
+             "y": (r - 1) * MOON_PITCH_MM + MOON_JOINT_MM * sum(r > j for j in MOON_JOINTS)}
+            for r in range(1, rows + 1) for i, c in enumerate(MOON_COLUMNS)]
 
 
 def board_of(rec: dict | None) -> str | None:
