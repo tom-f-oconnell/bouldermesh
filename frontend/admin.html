@@ -195,6 +195,9 @@
     <label class="choice"><input type="checkbox" id="beta-again"> Look again at videos whose beta was found before Nov 29
       <small>(when the largest person in view was followed, through a video's first 5 minutes; each keeps the beta it has until what's found now replaces it)</small></label>
     <div class="note" id="beta-again-note"></div>
+    <div class="note">What each video's beta is called, in the 3D view's list of beta, the sets copied from it, and replicas:</div>
+    <label class="choice"><input type="radio" name="betanames" value="uploader"> Its uploader's (channel's) name <small>(or an editor's name for it; its title where the uploader isn't known)</small></label>
+    <label class="choice"><input type="radio" name="betanames" value="title"> Its title <small>(its uploader beside it, as before Dec 2)</small></label>
     <label class="choice"><input type="checkbox" id="skyline-auto"> Work out which way each mesh faces from the skyline in its photos, where distant mountains show
       <small>(to about 10°, as a start for turning it by hand in Nearby; in the background, once its size is known)</small></label>
     <div class="note" id="skyline-note"></div>
@@ -919,6 +922,7 @@ function render(s){
   $('#rest-auto').checked = v['boulders.rest_auto'];
   if (document.activeElement !== $('#beta-parallel')) $('#beta-parallel').value = v['beta.parallel'];
   if (document.activeElement !== $('#beta-minutes')) $('#beta-minutes').value = v['beta.minutes'];
+  for (const r of document.querySelectorAll('input[name=betanames]')) r.checked = r.value === v['beta.names'];
   $('#beta-again').checked = v['beta.again']; $('#beta-again-note').textContent = betaAgainNote(s.beta_again);
   if (document.activeElement !== $('#placed-percent')) $('#placed-percent').value = v['boulders.placed_percent'];
   $('#placed-note').innerHTML = placedNote(s.boulder_shares || [], v['boulders.placed_percent']);
@@ -1620,6 +1624,7 @@ $('#via').onchange = () => save({ 'youtube.via': $('#via').value });
 $('#area-meshes').onchange = () => save({ 'areas.meshes': $('#area-meshes').value });
 $('#matcher').onchange = () => save({ 'relevance.matcher': $('#matcher').value });
 $('#beta-auto').onchange = () => save({ 'beta.auto': $('#beta-auto').checked });
+document.querySelectorAll('input[name=betanames]').forEach(r => r.onchange = () => save({ 'beta.names': r.value }));
 $('#beta-again').onchange = () => save({ 'beta.again': $('#beta-again').checked });
 $('#skyline-auto').onchange = () => save({ 'facing.skyline': $('#skyline-auto').checked });
 $('#lostblocks').onclick = async e => {

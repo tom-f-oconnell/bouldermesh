@@ -128,7 +128,7 @@ async function listPage() {
     try {
       const b = await api(`/api/meshes/${mid}/beta`);
       const sets = (b.sets || []).filter(s => (s.holds || []).length), vids = ((b.found || {}).videos || []).filter(v => (v.holds || []).some(h => !h.off) && !v.hidden);
-      const opt = x => x.tag ? `<option value="video:${esc(x.tag)}">Video: ${esc(x.label || x.title || x.tag)} (${plural(x.holds.filter(h => !h.off).length, 'hold')})</option>`
+      const opt = x => x.tag ? `<option value="video:${esc(x.tag)}">Video: ${esc(x.name || x.label || x.title || x.tag)} (${plural(x.holds.filter(h => !h.off).length, 'hold')})</option>`
         : `<option value="set:${esc(x.id)}">Set: ${esc(x.name || x.id)} (${plural(x.holds.length, 'hold')})</option>`;
       if (!sets.length && !vids.length) { $('#pick').innerHTML = `<p class="warn">That mesh has ${NO_BETA}: no holds marked on it, and none found in its videos.</p>`; return; }
       const names = b.climbs || {}, ids = Object.keys(names);

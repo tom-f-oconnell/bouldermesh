@@ -879,8 +879,12 @@ def gym(root: Path, gid: str, meshes: Path, section: str | None = None, progress
             "library": library(gym_dir, progress), "set": there}
 
 
-def climb_of(mesh_dir: Path, set_id: str | None = None, video: str | None = None, progress=None) -> tuple[dict, dict]:
+def climb_of(mesh_dir: Path, set_id: str | None = None, video: str | None = None, progress=None,
+             names: str = "uploader") -> tuple[dict, dict]:
     """A climb for the setter from a mesh's folder: the holds of one of its sets of beta, or of one of its videos'.
+
+    Args:
+        names: what a video's climb is called by: beta.video_name()'s.
 
     Returns:
         (climb()'s, {"mesh", "set" or "video", "name", "scale": {"metres_per_unit", "low", "high", "method"}}).
@@ -910,7 +914,7 @@ def climb_of(mesh_dir: Path, set_id: str | None = None, video: str | None = None
         if one is None:
             raise ValueError("the mesh has no such video's beta")
         holds = [{"id": h.get("id"), "p": h["p"], "role": h.get("role")} for h in one.get("holds") or [] if not h.get("off")]
-        about.update(video=video, name=one.get("label") or one.get("title"))
+        about.update(video=video, name=beta.video_name(one, names))
     if not holds:
         raise ValueError("that has no holds")
     V, F = gyms.read_mesh(mesh_dir)

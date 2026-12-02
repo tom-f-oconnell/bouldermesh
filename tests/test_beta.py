@@ -152,6 +152,16 @@ with tempfile.TemporaryDirectory() as td:
                                                 "holds": [{"p": [0, 1, 2], "role": "start", "limbs": ["lh"]}, {"p": [0, 2, 2], "role": "odd"}]}]})
     seen = beta.new_set(d, source={"video": "abcd1234"})
     assert seen["name"] == "From A send" and bare(seen["holds"]) == [{"p": [0.0, 1.0, 2.0], "role": "start"}] and seen["from"] == {"video": "https://example.org/v"}
+    beta.save(d, {"status": "done", "videos": [{"url": "https://example.org/w", "tag": "efgh5678", "title": "Flash", "uploader": "Climber",
+                                                "holds": [{"p": [0, 1, 2], "role": "start"}]}]})
+    by = [beta.new_set(d, source={"video": "efgh5678"}), beta.new_set(d, source={"video": "efgh5678"}, names="title")]
+    assert [s["name"] for s in by] == ["From Climber", "From Flash"] and all(beta.delete_set(d, s["id"]) for s in by)
+    beta.save(d, {"status": "done", "videos": [{"url": "https://example.org/v", "tag": "abcd1234", "title": "A send",
+                                                "holds": [{"p": [0, 1, 2], "role": "start", "limbs": ["lh"]}, {"p": [0, 2, 2], "role": "odd"}]}]})
+    # a video's name: by uploader (an editor's label first) or by title, each falling back to the other
+    v = {"title": "Flash", "uploader": "Climber", "label": "Alex"}
+    assert beta.video_name(v) == "Alex" and beta.video_name(v, "title") == "Flash" and beta.video_name({"title": "Flash"}) == "Flash"
+    assert beta.video_name({"uploader": "Climber"}, "title") == "Climber" and beta.video_name({}) is None
     for bad in ({"set": "nope"}, {"video": "nope"}):
         try:
             beta.new_set(d, source=bad)

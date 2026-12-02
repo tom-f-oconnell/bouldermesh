@@ -3804,7 +3804,7 @@ def replica_holds(mid: str, set_id: str | None, video: str | None) -> tuple[list
         if one is None:
             raise ValueError("the mesh has no such video's beta")
         holds = [{"id": h.get("id"), "p": h["p"], "role": h.get("role")} for h in one.get("holds") or [] if not h.get("off")]
-        name = one.get("label") or one.get("title")
+        name = beta_mod.video_name(one, settings().get("beta.names"))
     if not holds:
         raise ValueError("that has no holds")
     holds = [{**h, "id": str(h["id"] if h.get("id") is not None else beta_mod.hold_id(h["p"]))} for h in holds]
@@ -18365,13 +18365,14 @@ class Handler(BaseHTTPRequestHandler):
                 found = beta_shown(m[1], beta_mod.load(MESHES / m[1]))     # its holds as its climbs' lines leave them
                 found = beta_mod.apply_edits(found, beta_mod.load_edits(MESHES / m[1]),     # and as editors changed them
                                              not READ_ONLY and (not EDIT_TOKEN or self.is_editor()))
-                setting = settings().get("site.sources")
+                setting, setting_names = settings().get("site.sources"), settings().get("beta.names")
                 for v in (found or {}).get("videos", []):     # a video's frames, drawn on, are copies of it
                     access = policy.source_access(setting, video_entry(v["url"]))
                     if access != "show":
                         v.pop("image", None)
                     if access == "hide":
                         v.update(url=None, title="a video that isn't clearly free to copy", uploader=None)
+                    v["name"] = beta_mod.video_name(v, setting_names)     # what the lists call it
                 me = self.who()     # sets not shared are their owner's alone to see, and the site's owner's
                 sets = beta_mod.visible(beta_mod.load_sets(MESHES / m[1]), (me or {}).get("id"), bool(me) and me["role"] == "owner")
                 sets = anonymised(sets, me)
@@ -19296,7 +19297,7 @@ class Handler(BaseHTTPRequestHandler):
                     seen = beta_shown(m[1], beta_mod.load(MESHES / m[1])) if isinstance(source, dict) and source.get("video") else None
                     return self.send_json(changing_sets(me, m[1], "set of beta made", lambda: beta_mod.new_set(
                         MESHES / m[1], body.get("name"), body.get("climb"), me["name"] or body.get("author"), source,
-                        owner=me["id"], shared=body.get("shared", True) is not False, found=seen)), 201)
+                        owner=me["id"], shared=body.get("shared", True) is not False, found=seen, names=settings().get("beta.names"))), 201)
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/beta/videos/([0-9a-f]{8})", p)

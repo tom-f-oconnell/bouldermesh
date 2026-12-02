@@ -6913,10 +6913,13 @@ function renderBetaVids(){
     + (ch ? '' : (mayBeta() ? `<div class="bvdo"><button class="sm sec setnew" title="A set with no holds yet${account ? ', of your own' : ''}">New set</button></div>` : '')
       + (bare.length ? `<button class="bvhead meta barehead" aria-expanded="${!!b.bareOpen}">${plural(bare.length, 'video')} with no holds found<span class="fold" aria-hidden="true">${b.bareOpen ? '▾' : '▴'}</span></button>${b.bareOpen ? bare.map(vidRow).join('') : ''}` : '')
       + betaStatus(b));
+  // a video's row: its name (the admin page's beta.names: its uploader's, or its title), and its set's label beside it
+  // where that says something more (its title's in the row's tooltip)
+  const vidWho = v => { const w = vset[v.tag]?.label || v.label || ''; return w === v.name ? '' : w; };
   function vidRow(v){ return [v].map(v =>
     `<div class="bv${!ch && b.focus === v.tag ? ' on' : ''}${v.hidden ? ' vhidden' : ''}" data-tag="${v.tag}" title="${esc(v.title || v.url)}${v.hidden ? ' (hidden from visitors)' : ''}">
       ${v.holds?.length ? `<input type="checkbox" ${(ch ? ch.sets.has('video:' + v.tag) : b.shown.has(v.tag)) ? 'checked' : ''} aria-label="${ch ? 'Capture its holds' : 'Show its holds'}">` : ''}
-      <span class="who">${esc(vset[v.tag]?.label || v.label || '')}</span><span class="t">${esc(v.title || v.url)}</span><small${offLine(v).length ? ` title="and ${offLine(v).length} set aside"` : ''}>${v.holds?.length ? n(onLine(v).length) : ''}${v.status && v.status !== 'done' ? `${v.holds?.length ? ' · ' : ''}${esc(v.status)}` : ''}</small>${v.holds?.length ? goNote(v) : ''}
+      <span class="who">${esc(vidWho(v))}</span><span class="t">${esc(v.name || v.title || v.url)}</span><small${offLine(v).length ? ` title="and ${offLine(v).length} set aside"` : ''}>${v.holds?.length ? n(onLine(v).length) : ''}${v.status && v.status !== 'done' ? `${v.holds?.length ? ' · ' : ''}${esc(v.status)}` : ''}</small>${v.holds?.length ? goNote(v) : ''}
       ${editor && !ch ? `<button class="sm sec dbg" title="Play the video with the climber the pose model found and the holds it called drawn over it, the view following along">Debug</button>
       <button class="sm sec vrename" aria-label="Rename" title="${renameTitle(v)}">✎</button><button class="sm sec vhide" title="${hideTitle(v)}">${v.hidden ? 'Unhide' : 'Hide'}</button>
       ${v.holds?.length ? `<button class="sm sec vholds" aria-pressed="${b.editVid === v.tag}" title="${HOLDS_TITLE}">${b.editVid === v.tag ? 'Done' : 'Holds'}</button>` : ''}` : ''}
@@ -8109,7 +8112,7 @@ async function setDo(what, from){
         if (!noSignal(e)) throw e;
         const video = from?.video && (b.found?.videos || []).find(v => v.url === from.video || v.tag === from.video);
         const like = from?.set ? b.sets.find(x => x.id === from.set) : null;
-        made = localSet(like ? `${like.name} (copy)` : video ? (video.title || 'From a video') : undefined,
+        made = localSet(like ? `${like.name} (copy)` : video ? `From ${video.name || video.title || 'a video'}` : undefined,
                         (like?.holds || (video ? onLine(video) : [])).map(h => ({ p: h.p, role: h.role || 'hand', ...(h.r_m ? { r_m: h.r_m } : {}) })));
         keepLater(b, made);
       }

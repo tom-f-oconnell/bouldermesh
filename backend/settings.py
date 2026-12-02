@@ -114,6 +114,9 @@ DEFAULTS = {
     # first 300 s), behind every mesh that has none yet: those in the backup asked back as the disk has room
     # (server.beta_again_step())
     "beta.again": True,
+    # what a video's beta is called in the lists of beta, copies of it and replicas: "uploader" (an editor's name for it,
+    # else its channel's, as the climber's often is) or "title" (the video's), each falling back to the other
+    "beta.names": "uploader",
     # work out which way each mesh faces from the skyline in its photos (skyline.py), where distant mountains show;
     # elsewhere it stops at its place's horizon, in about a second
     "facing.skyline": True,
@@ -163,7 +166,8 @@ DEFAULTS = {
 CHOICES = {"compute.provider": ("none", "ssh", "aws", "pull"), "site.textures": ("all", "permitted", "none"),
            "site.sources": ("all", "link", "permitted"), "youtube.via": ("here", "volunteers_when_refused", "volunteers"),
            "volunteers.yt_dlp": ("nightly", "stable"),
-           "areas.meshes": ("boulders", "climbs"), "mesh.mapper": ("global", "incremental"), "relevance.matcher": ("brute", "flann"), "leaderboard.names": ("new", "all", "none")}
+           "areas.meshes": ("boulders", "climbs"), "mesh.mapper": ("global", "incremental"), "relevance.matcher": ("brute", "flann"), "leaderboard.names": ("new", "all", "none"),
+           "beta.names": ("uploader", "title")}
 LIMITS = {"users.quota_mb": (0, 1_000_000), "site.map_km": (0.05, 2000), "gyms.radius_m": (20, 5000), "boulders.placed_percent": (0, 100), "beta.parallel": (1, 16), "beta.minutes": (1, 600), "viewer.preview_faces": (0, 5_000_000), "viewer.splat_clear": (0, 10), "viewer.repack_faces": (0, 100_000_000), "storage.cap_gb": (0, 100000), "storage.warn_percent": (0, 50), "storage.warn_gb": (0, 100000), "storage.offload_percent": (0, 100), "storage.stopped_days": (0, 365), "compute.local_workers": (0, 4), "compute.processing_cores": (1, os.cpu_count() or 1), "compute.remote_workers": (0, 16), "compute.idle_minutes": (1, 240),
           "compute.aws.volume_gb": (30, 2000), "compute.aws.max_machines": (1, 64), "compute.vast.max_price": (0.01, 20), "compute.vast.min_gpu_gb": (8, 200),
           "compute.vast.min_ram_gb": (8, 2000), "compute.vast.min_reliability": (0, 1), "compute.vast.min_down_mbps": (0, 100000),

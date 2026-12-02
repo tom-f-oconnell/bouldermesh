@@ -1617,7 +1617,7 @@ def visible(sets: list[dict], user: str | None = None, every: bool = False) -> l
 
 
 def new_set(mesh_dir: Path, name=None, climb=None, author=None, source: dict | None = None, owner: str | None = None,
-            shared: bool = True, found: dict | None = None) -> dict:
+            shared: bool = True, found: dict | None = None, names: str = "uploader") -> dict:
     """Add a set of beta to a mesh: blank, or a copy of another of its sets ({"set": id}) or of the holds a video's
     climber was found to use ({"video": its url or tag}).
 
@@ -1625,6 +1625,7 @@ def new_set(mesh_dir: Path, name=None, climb=None, author=None, source: dict | N
         found: the mesh's beta as it's shown (its record, with the holds off their climbs' lines marked off and the
             rest's roles as the lines give them: betalines.shown()), to copy a video's holds as they're seen; else as
             they were found.
+        names: what a copy of a video's holds is named "From …" after: video_name()'s.
 
     Returns:
         The set made.
@@ -1650,7 +1651,7 @@ def new_set(mesh_dir: Path, name=None, climb=None, author=None, source: dict | N
         if video is None:
             raise ValueError("there's no such video's beta to copy")
         holds = _checked([{"p": h["p"], "role": h.get("role")} for h in video.get("holds") or [] if h.get("role") in ROLES and not h.get("off")])
-        came, like = {"video": video.get("url")}, f"From {video.get('title') or 'a video'}"
+        came, like = {"video": video.get("url")}, f"From {video_name(video, names) or 'a video'}"
     taken = {s["name"] for s in sets}
     base = _text(name, SET_NAME_MAX) or _text(like, SET_NAME_MAX) or "Beta"
     label, n = base, 1
@@ -1662,6 +1663,14 @@ def new_set(mesh_dir: Path, name=None, climb=None, author=None, source: dict | N
             "from": came, "holds": holds[:SET_HOLDS_MOST], "owner": owner, "shared": bool(shared)}
     save_sets(mesh_dir, sets + [made])
     return made
+
+
+def video_name(video: dict, names: str = "uploader") -> str | None:
+    """What a video's beta is called, by the admin page's beta.names: with names "uploader", an editor's name for it
+    (its label, the climber's) or else its uploader's; with "title", its title. Each falls back to the other; None if
+    it has none of them."""
+    order = ("title", "label", "uploader") if names == "title" else ("label", "uploader", "title")
+    return next((video[k] for k in order if video.get(k)), None)
 
 
 CAPTURE_SET_NAME = "Marked on the phone"
