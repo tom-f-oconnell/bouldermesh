@@ -551,8 +551,9 @@ def used(rec: dict, kind: str = "hand", towards=None) -> int:
     return int(np.argmax(score * (w / w.max()) * (0.75 + 0.25 * (D @ (t / np.linalg.norm(t))))))
 
 
-def summary(rec: dict, kind: str = "hand", towards=None) -> dict:
-    """A record in a climber's terms, for the pull it's best in (used()).
+def summary(rec: dict, kind: str = "hand", towards=None, pull_words: bool = True) -> dict:
+    """A record in a climber's terms, for the pull it's best in (used()). Without pull_words, its text says nothing of
+    which way it's pulled: for a gym's library hold, which is bolted on at any turn, that's the setter's to choose.
 
     Returns:
         {"pull": [x, y, z] the pull's direction (the frame's: down is -y), "way": words for it, "depth_mm", "width_mm",
@@ -600,7 +601,7 @@ def summary(rec: dict, kind: str = "hand", towards=None) -> dict:
         what = "edge"
     slope = "flat" if abs(lean) < 4 else f"{abs(lean):.0f}° {'incut' if lean > 0 else 'sloping'}"
     text = what if what == "nothing to hold" else (
-        f"{what}, {depth:.0f} mm deep, {width:.0f} mm wide ({fingers} finger{'' if fingers == 1 else 's'}), {slope}, pulled {way}")
+        f"{what}, {depth:.0f} mm deep, {width:.0f} mm wide ({fingers} finger{'' if fingers == 1 else 's'}), {slope}" + (f", pulled {way}" if pull_words else ""))
     guessed = float(rec.get("guessed") or 0.0)
     if guessed >= GUESS_MOST:
         text = "too little of it seen to say"

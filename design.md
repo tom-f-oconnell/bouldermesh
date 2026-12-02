@@ -3629,7 +3629,8 @@ they change:
 wall drawn in the cards' pictures. A hold with one edge, or one face a hand grabs (`holdtypes.UPRIGHT`: jugs, crimps,
 edges, slopers, pockets), is turned about the wall's normal to put that at the top (`grip.upright()`: its best pull
 along the wall made straight down, unless another pull more than 60° round holds 80% as much, as a pinch's or a
-pocket's do). Its words and type are then of it turned so. Only the drawing is turned: the model and its sightings'
+pocket's do). Its words and type are then of it turned so, but never which way it's pulled (`grip.summary()`'s
+`pull_words`): a library hold goes on the wall at any turn, so that's the setter's to choose. Only the drawing is turned: the model and its sightings'
 turns stay in its own frame.
 
 **What a capture gets back.** Each of its holds says which library hold it is and how that lies on it, as a matrix

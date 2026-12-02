@@ -3638,7 +3638,8 @@ _gym_grips: dict[str, tuple[int, dict | None]] = {}      # what a hand gets from
 def gym_grip_summary(gid: str, hid: str) -> dict | None:
     """What a hand gets from a library hold (grip.summary(): its "text" is "edge, 24 mm deep, 63 mm wide (3 fingers),
     …"), from the record the replica setter keeps of it (replica.library(): made by make_gym(), or by the first replica
-    asked for), as its model was captured; with "up" ({deg, summary}) where it has one edge or face to grab: the turn
+    asked for), as its model was captured, with no word of which way it's pulled (a library hold goes on at any turn);
+    with "up" ({deg, summary}) where it has one edge or face to grab: the turn
     that puts that at its top (grip.upright()), and the summary of it turned so. Only read here, never measured: None
     for a hold with none kept yet."""
     path = GYMS / gid / replica_mod.GRIPS / f"{hid}.npz"
@@ -3653,10 +3654,10 @@ def gym_grip_summary(gid: str, hid: str) -> dict | None:
     try:
         got = replica_mod.grip.load(path)
         rec = got and next((r for name, r in got[0].items() if float(name) == 0.0), None)       # as its model is, not as a coarser mesh would have it
-        summary = replica_mod.grip.summary(rec) if rec else None
+        summary = replica_mod.grip.summary(rec, pull_words=False) if rec else None
         up = replica_mod.grip.upright(rec) if rec else None
         if summary is not None and up is not None:
-            summary["up"] = {"deg": up, "summary": replica_mod.grip.summary(replica_mod.grip.turned(rec, replica_mod.grip.spun(up)))}
+            summary["up"] = {"deg": up, "summary": replica_mod.grip.summary(replica_mod.grip.turned(rec, replica_mod.grip.spun(up)), pull_words=False)}
     except Exception:  # noqa: BLE001 - a line on a page
         summary = None
     if len(_gym_grips) > 5000:
