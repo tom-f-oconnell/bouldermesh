@@ -361,6 +361,17 @@ try:
     server.q("DELETE FROM meshes WHERE id='xb'", write=True)
     server.old_by_data(log=lambda s: None)
     assert server.q("SELECT old_data FROM meshes WHERE id='xa'", one=True)["old_data"] is None
+    # a newer one hidden as a failure covers nothing: the one it covered is current again, and its climbs aren't remade by it
+    made("xd", now - 60, photos={"a.jpg": "s1", "b.jpg": "s2", "d.jpg": "s4"}, climb="x")
+    server.old_by_data(log=lambda s: None)
+    assert server.q("SELECT old_data FROM meshes WHERE id='xa'", one=True)["old_data"] == "xd"
+    server.hide_mesh("xd", "not a climb")
+    server.old_by_data(log=lambda s: None)
+    assert server.q("SELECT old_data FROM meshes WHERE id='xa'", one=True)["old_data"] is None
+    server.q("UPDATE meshes SET rules=0 WHERE id='xa'", write=True)
+    assert "x" not in server.old_climbs(fresh=True)["remade"], "a hidden mesh remakes nothing"
+    server.q("UPDATE meshes SET rules=1 WHERE id='xa'", write=True)
+    server.q("DELETE FROM meshes WHERE id='xd'", write=True)
     # a newer one made from fewer of the same photos is to decide, not old
     made("xc", now - 50, photos={"a.jpg": "s1"}, climb="x")
     got = server.old_by_data(log=lambda s: None)

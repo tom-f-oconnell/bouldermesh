@@ -5303,7 +5303,7 @@ def old_climbs(fresh: bool = False) -> dict:
     """Where the climbs of old meshes (MESH_RULES) are, as old_mesh_report() counts them: the climbs of current old
     meshes (linked to one as their own; a boulder's climbs, or a group's, for a boulder's or a group's mesh), and those
     linked only to another climb's mesh, "via" it (SHARED). Each is remade, if a current mesh made under the rules is of
-    it (linked to it, or a boulder's or a group's placing it); tried, if under the rules an area finished it (done,
+    it (linked to it, or a boulder's or a group's placing it, and not hidden as a failure); tried, if under the rules an area finished it (done,
     skipped or failed, but not done with a mesh it already had) or queued it again for its old meshes and finished
     that (queue_old()), or a project of it ran to an end; else still to be tried. Worked out at most every
     OLD_REPORT_EVERY seconds, or when old_changed().
@@ -5315,7 +5315,7 @@ def old_climbs(fresh: bool = False) -> dict:
     if not fresh and _old_state["state"] and time.time() - _old_state["at"] < OLD_REPORT_EVERY:
         return _old_state["state"]
     since = MESH_RULES_SINCE[MESH_RULES]
-    made = q("SELECT id, source, rules, boulder, old_data FROM meshes m WHERE replaced_by IS NULL AND source LIKE 'project:%'")
+    made = q("SELECT id, source, rules, boulder, old_data, hidden FROM meshes m WHERE replaced_by IS NULL AND source LIKE 'project:%'")
     old = [m for m in made if mesh_is_old(m)]
     of_old = {r["climb_id"] for r in q(f"SELECT l.climb_id FROM mesh_links l JOIN meshes m ON m.id=l.mesh_id WHERE m.replaced_by IS NULL "
                                        f"AND {OLD_MESH} AND COALESCE(l.note,'') NOT LIKE ?", SHARED + "%")}
@@ -5325,10 +5325,11 @@ def old_climbs(fresh: bool = False) -> dict:
     via = {r["climb_id"] for r in q("SELECT DISTINCT climb_id FROM mesh_links WHERE note LIKE ? AND climb_id NOT IN "
                                     "(SELECT climb_id FROM mesh_links WHERE COALESCE(note,'') NOT LIKE ?)", SHARED + "%", SHARED + "%")}
     remade = {r["climb_id"] for r in q("SELECT l.climb_id FROM mesh_links l JOIN meshes m ON m.id=l.mesh_id WHERE m.replaced_by IS NULL "
-                                       "AND m.source LIKE 'project:%' AND COALESCE(m.rules, 0)>=? AND COALESCE(l.note,'') NOT LIKE ?",
+                                       "AND m.hidden IS NULL AND m.source LIKE 'project:%' AND COALESCE(m.rules, 0)>=? "
+                                       "AND COALESCE(l.note,'') NOT LIKE ?",
                                        MESH_RULES, SHARED + "%")}
-    for m in made:      # a new boulder's or group's mesh: the climbs it places
-        if m["boulder"] and not mesh_is_old(m):
+    for m in made:      # a new boulder's or group's mesh: the climbs it places (none, hidden as a failure)
+        if m["boulder"] and not mesh_is_old(m) and not m["hidden"]:
             remade |= set(((viewpoints.load(MESHES / m["id"]) or {}).get("climbs") or {}))
     tried: dict[str, str] = {}
     for r in q("SELECT climb_id, status, note FROM campaign_items WHERE climb_id IS NOT NULL AND status IN ('done','skipped','failed','hidden') "
@@ -5540,7 +5541,8 @@ def _compare_made(a: str, b: str) -> tuple[str, str]:
 def old_by_data(log=print) -> dict:
     """Which current meshes are old by data: a newer current mesh, made under the same rules (MESH_RULES), is of every climb
     one is of (mesh_climbs()), and was made from photos it lacked (_compare_made()). Kept in meshes.old_data (the newer
-    one's id): hidden from visitors' lists, tagged for editors, never made an older version or deleted. A pair that fits
+    one's id): hidden from visitors' lists, tagged for editors, never made an older version or deleted. A mesh hidden as a
+    failure is neither: it covers nothing (until Dec 2 it did, marking the real mesh it covered old). A pair that fits
     neither kind of old (the same photos and a different result, say) is to be decided on the admin page
     (decide_old()), and what was decided stands. A mesh old by rules isn't looked at: it's old already.
 
@@ -5548,7 +5550,7 @@ def old_by_data(log=print) -> dict:
         {flagged: how many are old by data, decide: [{id, name, newer, newer_name, why}]}.
     """
     rows = [m for m in q("SELECT id, name, source, rules, boulder, created, old_data FROM meshes m WHERE replaced_by IS NULL "
-                         "AND source LIKE 'project:%' ORDER BY created") if not mesh_is_old(m)]
+                         "AND hidden IS NULL AND source LIKE 'project:%' ORDER BY created") if not mesh_is_old(m)]
     climbs = {m["id"]: mesh_climbs(m["id"], m["boulder"]) for m in rows}
     of: dict[str, list[dict]] = {}
     for m in rows:
@@ -5581,7 +5583,8 @@ def old_by_data(log=print) -> dict:
             q("UPDATE meshes SET old_data=? WHERE id=?", flags.get(m["id"]), m["id"], write=True)
             if m["old_data"] and not flags.get(m["id"]):
                 revive_steps(m["id"])   # not old by data any more: what was stopped for it goes on
-    q("UPDATE meshes SET old_data=NULL WHERE old_data IS NOT NULL AND (replaced_by IS NOT NULL OR source NOT LIKE 'project:%')", write=True)
+    q("UPDATE meshes SET old_data=NULL WHERE old_data IS NOT NULL AND (replaced_by IS NOT NULL OR hidden IS NOT NULL "
+      "OR source NOT LIKE 'project:%')", write=True)
     _old_data.update(at=time.time(), decide=decide, flagged=len(flags))
     if flags or decide:
         log(f"old by data: {len(flags)} mesh(es) a newer one under the same rules was made from more for; {len(decide)} to decide")
