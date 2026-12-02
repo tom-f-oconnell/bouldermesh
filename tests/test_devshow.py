@@ -73,6 +73,13 @@ with tempfile.TemporaryDirectory() as td:
     st, page, h = call(f"/dev/{ONE}")
     assert st == 200 and b"Splats &lt;b&gt;" in page and b"<b>" not in page and b"Be=fore" in page and b"Front" in page, page
     assert call(f"/dev/{ONE}/1-1-a-b.png")[:2] == (200, b"png")
+    # by ranges, as a browser plays a clip whose index is at its end
+    for rng, want in (("bytes=1-", (206, b"ng", "bytes 1-2/3")), ("bytes=0-0", (206, b"p", "bytes 0-0/3")),
+                      ("bytes=-2", (206, b"ng", "bytes 1-2/3")), ("bytes=1-99", (206, b"ng", "bytes 1-2/3"))):
+        st, body, h = call(f"/dev/{ONE}/1-1-a-b.png", headers={"Range": rng})
+        assert (st, body, h["Content-Range"]) == want and h["Accept-Ranges"] == "bytes", (rng, st, body)
+    assert call(f"/dev/{ONE}/1-1-a-b.png", headers={"Range": "bytes=5-"})[0] == 416
+    assert call(f"/dev/{ONE}/1-1-a-b.png", headers={"Range": "junk"})[:2] == (200, b"png")
     st, _, h = call(f"/dev/{ONE}/2-2-r.html")
     assert st == 200 and h["Content-Security-Policy"].startswith("sandbox allow-scripts;") and "allow-same-origin" not in h["Content-Security-Policy"]
     assert h["X-Content-Type-Options"] == "nosniff"

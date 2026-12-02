@@ -16,6 +16,7 @@ import hmac
 import ipaddress
 import json
 import os
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -58,9 +59,13 @@ def handler_for(ctx: Context, password: str | None):
         def log_message(self, fmt, *args):
             pass
 
-        def _send(self, code: int, body: bytes, kind: str, csp: str = CSP) -> None:
+        def _send(self, code: int, body: bytes, kind: str, csp: str = CSP, ranges: bool = False, extra: dict | None = None) -> None:
             self.send_response(code)
             self.send_header("Content-Type", kind)
+            if ranges:
+                self.send_header("Accept-Ranges", "bytes")
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Frame-Options", "DENY")
@@ -68,6 +73,23 @@ def handler_for(ctx: Context, password: str | None):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             self.wfile.write(body)
+
+        def _send_file(self, path: Path, kind: str, csp: str) -> None:
+            """A file, or the part of it a Range header asks for: a browser plays a clip whose index is at its end
+            (as ffmpeg writes MP4s) only once it has that, which without ranges is the whole file."""
+            data = path.read_bytes()
+            m = re.fullmatch(r"bytes=(\d*)-(\d*)", (self.headers.get("Range") or "").strip())
+            if not m or not (m[1] or m[2]):
+                return self._send(200, data, kind, csp, ranges=True)
+            n = len(data)
+            a, b = (int(m[1]), min(int(m[2] or n - 1), n - 1)) if m[1] else (max(0, n - int(m[2])), n - 1)
+            if a > b or a >= n:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{n}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self._send(206, data[a:b + 1], kind, csp, ranges=True, extra={"Content-Range": f"bytes {a}-{b}/{n}"})
 
         def json(self, obj, code: int = 200) -> None:
             self._send(code, json.dumps(obj).encode(), "application/json")
@@ -115,7 +137,7 @@ def handler_for(ctx: Context, password: str | None):
             if ctx.dev and parts[0] == "dev" and len(parts) == 3:
                 found = devshow.find(ctx.dev, parts[1], parts[2])
                 if found:
-                    return self._send(200, found[0].read_bytes(), found[1], devshow.FILE_CSP)
+                    return self._send_file(found[0], found[1], devshow.FILE_CSP)
             self.json({"error": "not found"}, 404)
 
         def do_POST(self):
