@@ -108,6 +108,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     color:var(--fg);font-size:13px;font-weight:600;text-decoration:none}
   #esite:hover,#efull:hover{background:var(--overlay)} #esite img{width:18px;height:18px} #efull svg{width:15px;height:15px} #efull[hidden]{display:none}
   body.embed .toast{left:10px;right:auto;bottom:50px;max-width:calc(100% - 20px)}
+  #vback{position:absolute;top:12px;left:12px;z-index:4}    /* a mesh opened from a gym's page: back to it, as it was */
   #vextra{position:absolute;right:12px;bottom:50px;z-index:3;display:flex;flex-direction:column;align-items:flex-end;gap:6px}  /* over Rate */
   #vnewest[hidden],#vothers[hidden]{display:none}
   #linkmenu .hint{font-size:11px;color:var(--mute)} #viewnote a.same{color:inherit;margin-left:6px;text-decoration:underline}
@@ -571,6 +572,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     #viewer.cutting #ratemenu,#viewer.cutting #orient{display:none!important}
     #vextra{bottom:56px} #vextra button{font-size:14px;padding:6px 12px} .mthumb{width:96px} #ratemenu .seg button{padding:7px 14px;font-size:14px} #ratecomment{font-size:16px}
     #vclimb{top:6px;right:8px} #viewer:not(.quiet) #vtitle{max-width:calc(100% - 130px)!important}
+    #vback{top:6px;left:8px;font-size:14px;padding:4px 12px} #viewer:has(#vback:not([hidden])) #vtitle{left:92px}
+    #viewer:has(#vback:not([hidden])) #vtop{top:46px}
     #vtitle:has(#vname:not(:empty)){display:block;position:absolute;top:6px;left:8px;max-width:calc(100% - 16px);font-size:12px;line-height:1.35;
       padding:2px 8px;border-radius:10px;background:var(--overlay-soft);color:var(--fg);pointer-events:none;z-index:2}
     #vname,#varea{white-space:nowrap;overflow:hidden;text-overflow:ellipsis} #varea{font-size:11px;color:var(--mute)} #varea:empty{display:none}
@@ -930,6 +933,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     </div>
     <div id="viewer" class="on">
       <div id="vtitle"><div id="vname"></div><div id="varea"></div></div>
+      <button class="sm sec" id="vback" hidden title="Back to the gym's page, as you left it">← Back</button>
       <div id="appbar"></div>
       <div id="linkmenu" hidden></div>
       <div id="vtop">
@@ -1920,10 +1924,12 @@ function gymSaid(ev){
   } else if (d.bm === 'gyms') closeGym();
   else if (d.bm === 'changed') { gymsAsked = 0; gymKey = ''; loadGyms(); }
   else if (d.bm === 'mesh' && /^[0-9a-f]+$/.test(d.id || '')) {
-    if (meshesById[d.id]) viewMesh(d.id); else location.href = '/m/' + d.id;      // one not in the lists (an older version): by its link
+    if (meshesById[d.id]) { viewMesh(d.id); $('#vback').hidden = false; }     // with a way back to the gym's page, kept as it was
+    else location.href = '/m/' + d.id;      // one not in the lists (an older version): by its link
   }
 }
 addEventListener('message', gymSaid);
+$('#vback').onclick = () => { $('#vback').hidden = true; showGyms(); $('#gymframe').contentWindow?.postMessage({ bm: 'shown' }, location.origin); };
 $('#gyms').addEventListener('click', ev => { const b = ev.target.closest('[data-gym]'); if (b) openGym(b.dataset.gym); });
 $('#g-search').addEventListener('input', drawGymList);
 $('#g-search-x').onclick = () => { $('#g-search').value = ''; drawGymList(); $('#g-search').focus(); };
@@ -6708,6 +6714,7 @@ function viewMesh(id, from, via = '', climb = null){
   if (!m || addressGivenWay(via)) return;
   viewVia = via;
   viewedClimb = climb;
+  $('#vback').hidden = true;      // shown again by gymSaid() for a mesh opened from a gym's page
   if (!linkedBoulder?.meshes.includes(id)) linkedBoulder = null;
   const b = m.boulder_link, others = $('#vothers');
   const nb = b ? b.meshes - (editor ? 0 : b.old || 0) : 0;      // a visitor's list leaves out old ones

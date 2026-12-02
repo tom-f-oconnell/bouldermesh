@@ -47,6 +47,12 @@
   .tag { border: 1px solid var(--line); border-radius: 999px; padding: 0 6px; font-size: 11px; color: var(--mute); }
   #photo { width: min(96vw, 1100px); } #photo .frame { position: relative; line-height: 0; } #photo img { width: 100%; max-height: 80vh; object-fit: contain; display: block; }
   #photo .ring { position: absolute; border: 3px solid #5cc8ff; border-radius: 50%; box-shadow: 0 0 0 1px rgba(0, 0, 0, .7), inset 0 0 0 1px rgba(0, 0, 0, .7); pointer-events: none; }
+  #photo .step { position: absolute; top: 0; bottom: 0; width: 18%; max-width: 110px; border: 0; border-radius: 0; padding: 0; background: none; color: #fff;
+    font-size: 40px; line-height: 1; text-shadow: 0 0 6px rgba(0, 0, 0, .9); opacity: 0; transition: opacity .15s; }
+  #photo .step span { display: inline-block; padding: 10px 12px; border-radius: 999px; background: rgba(0, 0, 0, .4); }
+  #photo .prev { left: 0; text-align: left; } #photo .next { right: 0; text-align: right; }
+  #photo .frame:hover .step:not([hidden]), #photo .step:focus-visible { opacity: 1; }
+  @media (hover: none) { #photo .step { opacity: .85; } }
 </style>
 <script type="importmap">
 {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
@@ -64,7 +70,8 @@
   <div id="page"></div>
 </main>
 <dialog id="look"><canvas id="big"></canvas><div class="body"><div id="about"></div><p class="mute">Drag to turn it, scroll or pinch to zoom. The flat grey under it is the wall.</p><button id="close">Close</button></div></dialog>
-<dialog id="photo"><div class="frame"><img id="photoimg" alt=""><div class="ring" id="ring"></div></div><div class="body"><span id="photosay"></span> <button id="photoclose">Close</button></div></dialog>
+<dialog id="photo"><div class="frame"><img id="photoimg" alt=""><div class="ring" id="ring"></div>
+  <button class="step prev" id="photoprev" aria-label="The photo before" title="The photo before (←)"><span>‹</span></button><button class="step next" id="photonext" aria-label="The photo after" title="The photo after (→)"><span>›</span></button></div><div class="body"><span id="photosay"></span> <button id="photoclose">Close</button></div></dialog>
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -88,11 +95,20 @@ function colours() {
   } catch {}
 }
 colours();
-addEventListener('message', ev => { if (ev.origin === location.origin && ev.data?.bm === 'theme') colours(); });
+// A mesh opened from here hides this frame, which loses where it was scrolled to: put back once it's shown again (the
+// site's Back says so, and it's sized again)
+let awayAt = null;
+const backAgain = () => { if (awayAt != null && innerHeight > 0) { const y = awayAt; awayAt = null; requestAnimationFrame(() => scrollTo(0, y)); } };
+addEventListener('resize', backAgain);
+addEventListener('message', ev => {
+  if (ev.origin !== location.origin) return;
+  if (ev.data?.bm === 'theme') colours();
+  else if (ev.data?.bm === 'shown') backAgain();
+});
 document.addEventListener('click', ev => {
   const a = ev.target.closest?.('a[href]'), href = a?.getAttribute('href') || '';
   const mesh = href.match(/^\/m\/([0-9a-f]+)$/);
-  if (mesh) { ev.preventDefault(); tellSite({ bm: 'mesh', id: mesh[1] }); }
+  if (mesh) { ev.preventDefault(); awayAt = scrollY; tellSite({ bm: 'mesh', id: mesh[1] }); }
   else if (href === '/gyms') { ev.preventDefault(); tellSite({ bm: 'gyms' }); }
 });
 let token = null;
@@ -156,7 +172,24 @@ $('#close').onclick = () => $('#look').close();
 // a dialog is left by a click outside it too (its backdrop is the dialog's own box, round what it holds)
 for (const id of ['#look', '#photo']) $(id).addEventListener('click', ev => { if (ev.target === ev.currentTarget) ev.currentTarget.close(); });
 $('#photoclose').onclick = () => $('#photo').close();
-// One of a capture's photos, with a ring where the hold is in it (x, y, r: shares of the picture's width and height)
+// A capture's photos of a hold, one at a time, each with a ring where the hold is in it (x, y, r: shares of the picture's
+// width and height); the arrows at its sides, or the arrow keys, go between them
+let gallery = null;     // {photos, at, name}
+function showPhotos(photos, at, name) {
+  gallery = { photos, at, name };
+  stepPhoto(0);
+}
+function stepPhoto(by) {
+  const g = gallery, n = g.photos.length;
+  g.at = (g.at + by + n) % n;
+  $('#photoprev').hidden = $('#photonext').hidden = n < 2;
+  showPhoto(g.photos[g.at], `${g.name} · ${n > 1 ? `photo ${g.at + 1} of ${n}` : g.photos[g.at].name}: the ring is where the hold is`);
+}
+$('#photoprev').onclick = () => stepPhoto(-1);
+$('#photonext').onclick = () => stepPhoto(1);
+$('#photo').addEventListener('keydown', ev => {
+  if (gallery?.photos.length > 1 && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) { ev.preventDefault(); stepPhoto(ev.key === 'ArrowLeft' ? -1 : 1); }
+});
 function showPhoto(ph, said) {
   const img = $('#photoimg'), ring = $('#ring');
   ring.hidden = true;
@@ -177,9 +210,9 @@ async function seenIn(hold) {
   try {
     const { sightings } = await api(`/api/gyms/${gymId}/holds/${hold.id}/photos`);
     if ($('#seenin') !== el) return;
-    el.innerHTML = 'Seen in ' + (sightings.map((s, i) => `<a href="/m/${esc(s.mesh)}">${esc(s.name || s.mesh)}</a>`
-      + (s.photos.length ? ` (${s.photos.map((ph, k) => `<a href="${esc(ph.url)}" data-s="${i}" data-k="${k}" class="ph">photo ${k + 1}</a>`).join(', ')})` : ' (in none of its photos)')).join(' · ') || 'no capture you can see');
-    el.querySelectorAll('a.ph').forEach(a => { a.onclick = ev => { ev.preventDefault(); const s = sightings[+a.dataset.s]; showPhoto(s.photos[+a.dataset.k], `${s.name || s.mesh} · ${s.photos[+a.dataset.k].name}: the ring is where the hold is`); }; });
+    el.innerHTML = sightings.map((s, i) => meshLink(s.mesh, s.name)
+      + (s.photos.length ? ` from <a href="${esc(s.photos[0].url)}" data-s="${i}" class="ph" title="Its photos that show this hold">${plural(s.photos.length, 'photo')}</a>` : ' <span class="mute">(in none of its photos)</span>')).join(' · ') || 'Seen in no capture you can see';
+    el.querySelectorAll('a.ph').forEach(a => { a.onclick = ev => { ev.preventDefault(); const s = sightings[+a.dataset.s]; showPhotos(s.photos, 0, s.name || s.mesh); }; });
   } catch { /* the captures' links stay */ }
 }
 $('#look').addEventListener('close', () => { big?.stop(); big = null; });
@@ -195,8 +228,10 @@ function about(h, long) {
   const fixed = h.type !== 'volume' || h.fixed == null ? '' : `<br><span class="mute">${h.fixed ? 'Part of the wall, as far as setting goes' : 'Moved by setters, like a hold'}</span>`;
   const sorted = long ? `<br><span class="mute">Sorted as ${h.typed ? `a ${TYPE_ONE[h.type].toLowerCase()} by an editor (by its shape: ${TYPE_ONE[h.type_auto].toLowerCase()}, ${esc(h.type_why)})` : `${esc(h.type_why)}`}</span>` : '';
   return `${swatches(h)}<b>${TYPE_ONE[h.type] || 'Hold'}</b> ${cm(h.r_m * 2)} across, ${cm(h.h_m)} out${h.grip ? `<br>${esc(h.grip.replace(/^[a-z]+, (?=\d)/, ''))}` : ''}<br>${seen}${fixed}${sorted}<br><span class="mute">${times}${long && colours ? ` · ${esc(colours)}` : ''}${long ? ` · ${h.faces} triangles` : ''}</span>`
-    + (long ? `<br><span class="mute" id="seenin">Seen in ${[...new Set(h.sightings.map(s => s.mesh))].map(m => `<a href="/m/${esc(m)}">${esc(captureNames[m] || m)}</a>`).join(', ')}</span>` : '');
+    + (long ? `<br><span class="mute" id="seenin">${[...new Set(h.sightings.map(s => s.mesh))].map(m => meshLink(m, captureNames[m])).join(' · ')}</span>` : '');
 }
+// a capture's mesh, as "mesh" with its name on hovering
+const meshLink = (id, name) => `<a href="/m/${esc(id)}" title="${esc(name || id)}: open its mesh">mesh</a>`;
 function wallFigure(sec, n, names) {
   const pans = sec.panels.filter(p => p.outline?.length >= 3 && p.kind !== 'floor');      // the floor in front of it isn't the wall
   if (!pans.length) return '';
