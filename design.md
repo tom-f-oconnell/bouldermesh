@@ -3952,7 +3952,8 @@ every variant uses the same holds at other places and turns, so footage of any v
 
 - **The list** (`FAMILIES`) is what anyone can read off the makers' pages: the Tension Board 2 (Mirror and Spray, five
   sizes), the Tension Board 1, the MoonBoard's six setups, and the Kilter Board's Original and Homewall layouts. It's
-  in the repository, and shown to everyone under Indoor > Boards.
+  in the repository, and listed under Indoor > Boards for editors alone, greyed and not to be opened, until a board
+  has hold models to show (the user, Dec 2): everyone else sees those that have, or "coming soon" while none has.
 - **A layout** (where each hold is, which shape, turned how) is the maker's own work. It's kept in the server's data
   (`boards/layouts/`), never in the repository, and only the owner is told what's kept. The Tension Board 2's ten come
   from Tension's two public hold tables, fetched the first time one of its jobs runs. No other board has one yet.

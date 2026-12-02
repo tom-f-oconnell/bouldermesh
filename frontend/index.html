@@ -147,6 +147,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   .card{border:1px solid var(--line);border-radius:8px;padding:10px;background:var(--bg);margin-bottom:8px}
   .card.active{border-color:var(--acc)}
   .chip.dim{color:var(--dim);opacity:.8}
+  .card.off{opacity:.55} .chip.off{color:var(--dim);border-style:dashed;cursor:not-allowed} .chip.off:hover{border-color:var(--line)}
   #meshes>.card.pinned{border-color:var(--acc);background:var(--src-bg)}   /* the mesh in the viewer, in its place in the list */
   .card.dim{color:var(--dim)} .card.dim .name{color:var(--dim)}     /* hidden from visitors as a failure: editors see it, greyed */
   #climbs>.card{cursor:pointer}
@@ -701,7 +702,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     <div class="pane" id="pane-boards">
       <section>
         <h2>Boards <small id="b-count"></small></h2>
-        <p class="meta" style="margin:0 0 8px">Training boards that are the same in every gym. Their hold shapes are being worked out from photos and videos of them: none has models to show yet.</p>
+        <p class="meta" id="b-about" style="margin:0 0 8px" hidden>Training boards that are the same in every gym. Their hold shapes are being worked out from photos and videos of them. Greyed: nothing to show yet (only editors see those).</p>
+        <p class="status" id="b-soon" hidden>Coming soon: training boards that are the same in every gym (the MoonBoard in its versions, the Tension Board and others), with their holds and climbs.</p>
         <div id="boards"></div>
       </section>
     </div>
@@ -1807,13 +1809,17 @@ async function loadBoards(now){
   if (paneOn('bjobs') && (boardsCache?.jobs || []).some(j => j.status === 'finding')) boardsTimer = setTimeout(() => loadBoards(true), 15000);
 }
 function drawBoards(){
-  const list = boardsCache?.boards || [], jobs = boardsCache?.jobs;
+  // A board (or variant) with nothing to show yet (no hold models) is greyed and can't be opened, and is listed for
+  // editors alone: everyone else sees the boards that have some, or the old "coming soon" while none has
+  const all = boardsCache?.boards || [], jobs = boardsCache?.jobs, list = editor ? all : all.filter(b => b.models);
   $('#b-count').textContent = list.length ? `(${list.length})` : '';
-  $('#boards').innerHTML = list.map(b => `<div class="card"><b>${esc(b.name)}</b> <span class="meta">${esc(b.maker)}</span>
+  $('#b-about').hidden = !list.length;
+  $('#b-soon').hidden = !!list.length || !boardsCache;
+  $('#boards').innerHTML = list.map(b => `<div class="card${b.models ? '' : ' off'}" aria-disabled="${!b.models}"><b>${esc(b.name)}</b> <span class="meta">${esc(b.maker)}</span>
     <div class="meta">${esc(b.about)} ${b.adjustable ? `${b.angles[0]}° to ${b.angles[1]}°` : b.angles.map(a => a + '°').join(' or ')}. Hold sets: ${esc(b.sets.join(', '))}.</div>
-    <div class="chips">${b.variants.map(v => `<span class="chip" style="cursor:default"${v.known ? ` title="Its layout is known: ${v.known.holds} holds of ${v.known.shapes} shapes"` : ''}>${esc(v.name)}</span>`).join('')}</div>
+    <div class="chips">${b.variants.map(v => `<span class="chip${v.models ?? b.models ? '' : ' off'}" style="cursor:${v.models ?? b.models ? 'default' : 'not-allowed'}" aria-disabled="${!(v.models ?? b.models)}"${v.known ? ` title="Its layout is known: ${v.known.holds} holds of ${v.known.shapes} shapes"` : ''}>${esc(v.name)}</span>`).join('')}</div>
     ${b.variants.some(v => v.known) ? `<div class="meta">Layout known (every hold's place and shape): ${esc(b.variants.filter(v => v.known).map(v => v.name).join(', '))}.</div>` : ''}
-    <div class="meta">${b.models ? `${b.models} hold shapes have models` : 'No hold models yet.'}</div></div>`).join('') || '<div class="status">No boards.</div>';
+    <div class="meta">${b.models ? `${b.models} hold shapes have models` : 'No hold models yet.'}</div></div>`).join('') || (editor && boardsCache ? '<div class="status">No boards.</div>' : '');
   const pick = $('#bj-board');
   if (pick.options.length < 2) pick.insertAdjacentHTML('beforeend', list.map(b => `<optgroup label="${esc(b.maker)}: ${esc(b.name)}"><option value="${esc(b.id)}">${esc(b.name)}: any layout and size</option>${
     b.variants.map(v => `<option value="${esc(v.id)}">${esc(b.name)}: ${esc(v.name)}</option>`).join('')}</optgroup>`).join(''));
