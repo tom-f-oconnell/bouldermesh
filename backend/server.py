@@ -19804,6 +19804,14 @@ def volunteer_delivered(task: dict, path: Path | None, info: dict) -> None:
     if task["kind"] == "search":
         youtube_mod.save_search(info["query"], info["results"], "volunteer")
         return
+    if task["kind"] == "full":      # at its full size, for an ask: beside the cache, whose copy is what climbs' work uses
+        if path:
+            FULL_VIDEOS.mkdir(parents=True, exist_ok=True)
+            for old in FULL_VIDEOS.glob(f"{task['video_id']}.*"):
+                old.unlink(missing_ok=True)
+            shutil.move(str(path), FULL_VIDEOS / f"{task['video_id']}{path.suffix.lower()}")
+            (FULL_VIDEOS / f"{task['video_id']}.json").write_text(json.dumps(youtube_mod.details({**info, "webpage_url": info["url"], "extractor": "youtube"})))
+        return
     if task["kind"] == "channel":
         urls = {r["channel_url"] for r in q("SELECT DISTINCT channel_url FROM videos WHERE channel_id=? AND channel_url IS NOT NULL",
                                               info["channel_id"])}
@@ -19928,6 +19936,7 @@ def board_jobs() -> list[dict]:
 
 
 ASKS_EVERY = 20     # seconds between looks at what the owner's tools asked of volunteers (devasks.py)
+FULL_VIDEOS = youtube_mod.VIDEO_CACHE.parent / "videos-full"    # videos asked for at their full size: <id>.<ext> and <id>.json
 
 
 def dev_ask_look(kind: str, key: str) -> dict | None:
@@ -19937,11 +19946,17 @@ def dev_ask_look(kind: str, key: str) -> dict | None:
         rec = youtube_mod.cached_search(key)
         if rec:
             return {"state": "here", "results": rec["results"], "fetched": rec.get("fetched")}
-    elif kind == "video":
-        vdir = youtube_mod.VIDEO_CACHE
+    elif kind in ("video", "full"):
+        vdir = FULL_VIDEOS if kind == "full" else youtube_mod.VIDEO_CACHE
         f = next((x for x in sorted(vdir.glob(f"{key}.*")) if x.suffix != ".json" and not x.name.endswith(".part")), None) if vdir.is_dir() else None
         if f:
-            return {"state": "here", "file": f.name, "bytes": f.stat().st_size, "details": youtube_mod.cached_details(key)}
+            details = youtube_mod.cached_details(key)
+            if kind == "full":
+                try:
+                    details = json.loads((vdir / f"{key}.json").read_text())
+                except (OSError, ValueError):
+                    pass
+            return {"state": "here", "file": f.name, "bytes": f.stat().st_size, "details": details}
     else:
         row = q("SELECT url, title, uploader, channel_id, channel_url, duration, upload_date, license, description FROM videos "
                 "WHERE url=? AND description IS NOT NULL", f"https://www.youtube.com/watch?v={key}", one=True)

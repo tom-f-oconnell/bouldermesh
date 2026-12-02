@@ -94,9 +94,9 @@ home = TMP / "home"
 ask.remote = lambda cmd, data=None, wait=0: subprocess.run(["sh", "-c", cmd], cwd=home, input=data, capture_output=True)
 
 
-def local_copy(names, folder):
+def local_copy(names, folder, where=ask.VIDEOS):
     for n in names:
-        shutil.copy2(home / ask.VIDEOS / n, folder / n)
+        shutil.copy2(home / where / n, folder / n)
     return True
 
 
@@ -156,10 +156,65 @@ assert ask.get(aid, TMP / "got") == 1
 assert (TMP / "got" / "videos" / f"{V1}.mp4").read_bytes() == b"video!" and json.loads((TMP / "got" / "videos" / f"{V1}.json").read_text())["title"] == "Board Lords"
 assert json.loads((TMP / "got" / "status.json").read_text())["id"] == aid
 copied = []
-ask.copy = lambda names, folder: copied.extend(names) or True
+ask.copy = lambda names, folder, where=ask.VIDEOS: copied.extend(names) or True
 ask.get(aid, TMP / "got")
 assert copied == [], copied
 assert ask.main(["status"]) == 0 and ask.main(["status", aid]) == 0
+
+# ---- a video at its full size: to a script a video like any other with a bigger format and size; kept beside the cache
+import volunteers  # noqa: E402
+
+got: list = []
+b = volunteers.Broker(TMP / "broker" / "v.sqlite", TMP / "broker" / "files", lambda t, path, info: got.append((t["kind"], path.read_bytes(), info["title"])),
+                      lambda *a: None, probe=lambda path: 12.0)
+vol = b.get(b.add("carol")["id"])
+assert b.want("full", V3, "dev", "a1") and b.want("video", V2, "dev", "a1")
+views = {}
+for _ in range(2):
+    t = b.work(vol, "198.51.100.1", kinds=["video", "details", "search"])["task"]
+    views[t["video_id"]] = t
+    assert t["kind"] == "video", "a script is told it's a video"
+    if t["video_id"] == V3:
+        assert t["format"] == volunteers.FULL_FORMAT and t["max_filesize"] == "4000m" and "2160" in t["format"]
+        assert b.part(vol, t["id"], 0, 6, "webm", b"video!") == 6      # one this size would be refused as a video
+        assert b.finish(vol, t["id"], {"status": "ok", "info": {"title": "Full", "duration": 12.0}}) == {"ok": True}
+    else:
+        assert t["format"] == volunteers.VIDEO_FORMAT and t["max_filesize"] == "500m"
+        try:
+            b.part(vol, t["id"], 0, volunteers.MAX_VIDEO + 1, "mp4", b"x")
+            raise AssertionError("a video over its size")
+        except ValueError:
+            pass
+assert set(views) == {V2, V3} and got == [("full", b"video!", "Full")], got
+assert b.q("SELECT count(*) AS n FROM checks", one=True)["n"] == 0, "no storyboard check of a full-size copy"
+old_only = b.get(b.add("dave")["id"])
+assert b.want("full", V1, "dev", "a1") and b.work(old_only, "198.51.100.2", kinds=["search"]).get("task") is None, "not to a script that fetches no videos"
+try:
+    big = b.work(old_only, "198.51.100.2", kinds=["video"])["task"]
+    b.part(old_only, big["id"], 0, volunteers.FULL_MAX + 1, "mp4", b"x")
+    raise AssertionError("over the full size's own limit")
+except ValueError:
+    pass
+
+full_ask = ask.send(ask.build("Full", "tests", [], [], [], time.time() + 2, full=[V3]))
+assert server.dev_asks_step() == 1
+assert server.VOLUNTEERS.q("SELECT t.kind FROM wants w JOIN tasks t ON t.id=w.task WHERE w.ref=?", full_ask) == [{"kind": "full"}]
+part = TMP / "incoming-full.webm"
+part.write_bytes(b"much bigger")
+server.volunteer_delivered({"kind": "full", "video_id": V3}, part, {**info, "url": f"https://www.youtube.com/watch?v={V3}", "title": "Three, at 2160p"})
+assert (home / ask.FULL / f"{V3}.webm").read_bytes() == b"much bigger" and not (home / ask.VIDEOS / f"{V3}.webm").exists(), "beside the cache, not in it"
+assert server.dev_asks_step() == 1
+item = ask.fetch(full_ask)[1]["items"][0]
+assert item["kind"] == "full" and item["state"] == "here" and item["file"] == f"{V3}.webm" and item["details"]["title"] == "Three, at 2160p", item
+ask.copy = lambda names, folder, where=ask.VIDEOS: [shutil.copy2(home / where / n, folder / n) for n in names] is not None
+assert ask.get(full_ask, TMP / "got-full") == 0 and (TMP / "got-full" / "full" / f"{V3}.webm").read_bytes() == b"much bigger"
+assert "1 of 1 videos at full size here" in ask.summary(*ask.fetch(full_ask)) and ask.main(["close", full_ask]) == 0
+for bad in (lambda: ask.build("t", "", [], [], [], 1.0, full=[f"{i:011d}" for i in range(7)]), lambda: ask.build("t", "", [], [], [], 1.0, full=["nope"])):
+    try:
+        bad()
+        raise AssertionError("an ask for full-size videos that should be refused")
+    except ValueError:
+        pass
 
 # an open ask's video isn't moved to the backup, however long it has sat; a closed ask's may be
 old = time.time() - (server.CACHE_DAYS + 2) * 86400

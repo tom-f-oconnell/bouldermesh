@@ -1772,8 +1772,13 @@ is throttled, and the server never asks YouTube itself. Volunteers are the only 
   them at most, for something someone is waiting on. The admin page tags such an ask.
 - **Kept while open.** A cached video of no climb may be moved to the backup after a while (`videos_done()`). One an
   open ask names isn't, until `ask.py close` or the ask is two weeks old.
-- **Not there:** part of a video (volunteers bring whole ones), a channel's or playlist's list of videos, and anything
-  above 1080p or 500 MB.
+- **At full size, a few at a time.** A video comes at 1080p and 500 MB at most, which is what meshing wants. The
+  board pilot needed to know what 4K adds, so an ask can name up to 6 videos `--full`: up to 2160p (else 1440p) and
+  4 GB. To a volunteer's script it's a video like any other: the script takes its format and size limit from the
+  server, so none needed updating (`volunteers.FULL_FORMAT`, the broker's kind "full"). They're kept beside the cache
+  (`cache/videos-full`), so that the cache's copy stays the one climbs' work uses, and nothing moves them to the
+  backup or deletes them: that's by hand, once an experiment is done with them. No storyboard check is made of one.
+- **Not there:** part of a video (volunteers bring whole ones), and a channel's or playlist's list of videos.
 
 ## Registering, and approving from a phone (`backend/registration.py`, `backend/notify.py`)
 

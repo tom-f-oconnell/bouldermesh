@@ -3,6 +3,7 @@
 
     python3 deploy/ask.py new "Title" --search "tension board 2 installation" --video D20XS_quEX0 --details Bo8Z5DHvnb0
     python3 deploy/ask.py new "Title" --soon --video D20XS_quEX0     # before harvests' videos, not after: 25 videos at most
+    python3 deploy/ask.py new "Title" --full D20XS_quEX0             # at its full size (up to 2160p, 4 GB): 6 an ask at most
     python3 deploy/ask.py status                # every ask, a line each
     python3 deploy/ask.py status <id>           # one ask: each thing it named, and how it stands
     python3 deploy/ask.py get <id> <folder>     # copy what has come: videos, their details, searches' results
@@ -30,6 +31,7 @@ from pathlib import Path
 
 ASKS = "bouldermesh/debug/asks"                 # on the server, from its home folder
 VIDEOS = "bouldermesh/data/cache/videos"        # its video cache
+FULL = "bouldermesh/data/cache/videos-full"     # and the videos asked for at their full size
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 ADDRESS = re.compile(r"(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|embed/|live/)|youtu\.be/)([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])")
 ID = re.compile(r"[0-9]{8}-[0-9]{6}-[a-z0-9-]{1,60}")
@@ -45,13 +47,14 @@ def remote(cmd: str, data: bytes | None = None, wait: float = WAIT_S) -> subproc
     return subprocess.run(["ssh", "-o", "BatchMode=yes", server(), cmd], input=data, capture_output=True, timeout=wait)
 
 
-def copy(names: list[str], folder: Path) -> bool:
-    """Copy files of the server's video cache into a folder, carrying on with any half copied before."""
+def copy(names: list[str], folder: Path, where: str = VIDEOS) -> bool:
+    """Copy files of the server's video cache (or of another folder of its, `where`) into a folder, carrying on with
+    any half copied before."""
     if not names:
         return True
     progress = ["--info=progress2"] if sys.stdout.isatty() else []      # a line's worth of it only at a terminal
     return subprocess.run(["rsync", "-t", "--partial", *progress, "-e", "ssh -o BatchMode=yes",
-                           *[f"{server()}:{VIDEOS}/{n}" for n in names], f"{folder}/"]).returncode == 0
+                           *[f"{server()}:{where}/{n}" for n in names], f"{folder}/"]).returncode == 0
 
 
 def video_id(text: str) -> str | None:
@@ -70,11 +73,15 @@ def new_id(title: str, at: float) -> str:
 SOON_MOST = 25      # as the server's (devasks.SOON_MOST): an ask of more videos isn't taken ahead of harvests
 
 
-def build(title: str, by: str, videos: list[str], details: list[str], searches: list[str], at: float, soon: bool = False) -> dict:
-    """An ask's record. Raises ValueError for a video that isn't one, an ask for nothing, or too many videos to go
-    ahead of harvests' (soon)."""
+FULL_MOST = 6       # as the server's (devasks.MOST): videos at their full size in one ask
+
+
+def build(title: str, by: str, videos: list[str], details: list[str], searches: list[str], at: float, soon: bool = False,
+          full: list[str] | None = None) -> dict:
+    """An ask's record. Raises ValueError for a video that isn't one, an ask for nothing, too many videos to go ahead of
+    harvests' (soon), or too many at their full size."""
     ids = {}
-    for name, given in (("videos", videos), ("details", details)):
+    for name, given in (("videos", videos), ("details", details), ("full", full or [])):
         ids[name] = []
         for v in given:
             vid = video_id(v)
@@ -84,11 +91,13 @@ def build(title: str, by: str, videos: list[str], details: list[str], searches: 
     words = [re.sub(r"\s+", " ", s).strip() for s in searches]
     if any(not 3 <= len(w) <= 200 for w in words):
         raise ValueError("a search is 3 to 200 characters")
-    if not (ids["videos"] or ids["details"] or words):
-        raise ValueError("nothing asked for: name a --video, --details or --search")
-    if soon and len(set(ids["videos"])) > SOON_MOST:
+    if not (ids["videos"] or ids["details"] or ids["full"] or words):
+        raise ValueError("nothing asked for: name a --video, --full, --details or --search")
+    if soon and len(set(ids["videos"])) + len(set(ids["full"])) > SOON_MOST:
         raise ValueError(f"an ask goes ahead of harvests' videos with {SOON_MOST} videos at most")
-    return {"title": title, "by": by, "at": at, "videos": list(dict.fromkeys(ids["videos"])),
+    if len(set(ids["full"])) > FULL_MOST:
+        raise ValueError(f"an ask has {FULL_MOST} videos at their full size at most: each is gigabytes of a volunteer's sending")
+    return {"title": title, "by": by, "at": at, "videos": list(dict.fromkeys(ids["videos"])), "full": list(dict.fromkeys(ids["full"])),
             "details": list(dict.fromkeys(ids["details"])), "searches": list(dict.fromkeys(words)), "soon": bool(soon)}
 
 
@@ -134,8 +143,8 @@ def summary(rec: dict | None, status: dict | None, closed: bool) -> str:
         c[0] += i["state"] == "here"
         c[1] += 1
         c[2] += i["state"] in ("failed", "refused")
-    parts = [f"{c[0]} of {c[1]} {kind}{'s' if kind == 'video' else 'es' if kind == 'search' else ''} here" + (f" ({c[2]} failed)" if c[2] else "")
-             for kind, c in n.items()]
+    names = {"video": "videos", "search": "searches", "full": "videos at full size"}
+    parts = [f"{c[0]} of {c[1]} {names.get(kind, kind)} here" + (f" ({c[2]} failed)" if c[2] else "") for kind, c in n.items()]
     who = f"{status.get('volunteers', 0)} volunteer(s) heard from in the last half hour" + (
         f", {status['resting']} of them resting" if status.get("resting") else "")
     return ", ".join(parts) + ("; ahead of harvests' videos" if status.get("soon") else "") + f"; {who}" + (
@@ -146,32 +155,40 @@ def show(id_: str, rec: dict | None, status: dict | None, closed: bool) -> None:
     print(f"{id_}: {(rec or {}).get('title', '')}\n  {summary(rec, status, closed)}")
     for i in (status or {}).get("items") or []:
         d = i.get("details") or {}
-        extra = (f"{i.get('bytes', 0) / 2**20:.0f} MB, {d.get('duration') or '?'} s, {d.get('title') or ''}" if i["kind"] == "video" and i["state"] == "here"
+        extra = (f"{i.get('bytes', 0) / 2**20:.0f} MB, {d.get('duration') or '?'} s, {d.get('title') or ''}" if i["kind"] in ("video", "full") and i["state"] == "here"
                  else f"{len(i.get('results') or [])} results" if i["kind"] == "search" and i["state"] == "here"
                  else d.get("title") or "" if i["state"] == "here" else i.get("error") or "")
         print(f"  {i['kind']:8} {i['key'][:60]:60} {i['state']:9} {extra}"[:200])
 
 
 def get(id_: str, folder: Path) -> int:
-    """Copy what has come of an ask into a folder: videos/<file>, videos/<id>.json (a video's details), and
-    status.json with everything else (searches' results, details). How many of its videos aren't here yet."""
+    """Copy what has come of an ask into a folder: videos/<file>, videos/<id>.json (a video's details), full/ the same
+    for videos at their full size, and status.json with everything else (searches' results, details). How many of
+    its videos aren't here yet."""
     rec, status, _ = fetch(id_)
     if not status:
         print(summary(rec, status, False))
         return 1
-    (folder / "videos").mkdir(parents=True, exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)
     (folder / "status.json").write_text(json.dumps(status, indent=1))
-    videos = [i for i in status["items"] if i["kind"] == "video"]
-    here = [i for i in videos if i["state"] == "here" and re.fullmatch(r"[A-Za-z0-9_-]{11}\.[a-z0-9]{2,5}", i.get("file") or "")]
-    for i in here:
-        (folder / "videos" / f"{i['key']}.json").write_text(json.dumps(i.get("details") or {}, indent=1))
-    todo = [i["file"] for i in here if not (folder / "videos" / i["file"]).exists()
-            or (folder / "videos" / i["file"]).stat().st_size != i.get("bytes")]
-    if not copy(todo, folder / "videos"):
-        print("some videos couldn't be copied: run it again to carry on", file=sys.stderr)
-        return 1
-    print(f"{len(here)} of {len(videos)} videos in {folder / 'videos'} ({len(todo)} copied now); {summary(rec, status, False)}")
-    return len(videos) - len(here)
+    missing = 0
+    for kind, sub, where in (("video", "videos", VIDEOS), ("full", "full", FULL)):
+        videos = [i for i in status["items"] if i["kind"] == kind]
+        if not videos:
+            continue
+        (folder / sub).mkdir(exist_ok=True)
+        here = [i for i in videos if i["state"] == "here" and re.fullmatch(r"[A-Za-z0-9_-]{11}\.[a-z0-9]{2,5}", i.get("file") or "")]
+        for i in here:
+            (folder / sub / f"{i['key']}.json").write_text(json.dumps(i.get("details") or {}, indent=1))
+        todo = [i["file"] for i in here if not (folder / sub / i["file"]).exists()
+                or (folder / sub / i["file"]).stat().st_size != i.get("bytes")]
+        if not copy(todo, folder / sub, where):
+            print("some videos couldn't be copied: run it again to carry on", file=sys.stderr)
+            return 1
+        print(f"{len(here)} of {len(videos)} videos in {folder / sub} ({len(todo)} copied now)")
+        missing += len(videos) - len(here)
+    print(summary(rec, status, False))
+    return missing
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -180,6 +197,7 @@ def main(argv: list[str] | None = None) -> int:
     new = sub.add_parser("new")
     new.add_argument("title")
     new.add_argument("--video", action="append", default=[], nargs="+")
+    new.add_argument("--full", action="append", default=[], nargs="+", help="videos at their full size: up to 2160p and 4 GB each")
     new.add_argument("--details", action="append", default=[], nargs="+")
     new.add_argument("--search", action="append", default=[], nargs="+")
     new.add_argument("--by", default=os.environ.get("BM_BY", ""))
@@ -196,7 +214,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "new":
         flat = lambda groups: [x for g in groups for x in g]  # noqa: E731
         try:
-            rec = build(args.title, args.by, flat(args.video), flat(args.details), flat(args.search), time.time(), args.soon)
+            rec = build(args.title, args.by, flat(args.video), flat(args.details), flat(args.search), time.time(), args.soon, flat(args.full))
         except ValueError as e:
             ap.error(str(e))
         if args.dry_run:

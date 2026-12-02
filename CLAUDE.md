@@ -27,3 +27,5 @@
   and `close <id>` when done). Never fetch from YouTube on hal or the server itself. A volunteer brings 15 videos an hour
   at most, after harvests': ask for what the experiment needs, and warn the user first if that's more than a few dozen.
   `--soon` (25 videos at most) puts an ask ahead of harvests' videos: only for something the user is waiting on.
+  `--full <id>` brings a video at up to 2160p and 4 GB (6 an ask): gigabytes of a volunteer's sending each, kept in
+  the server's `data/cache/videos-full` until deleted by hand, so say what you asked for and how big it came.

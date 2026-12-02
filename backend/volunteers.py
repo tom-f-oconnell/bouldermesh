@@ -81,6 +81,11 @@ GONE_AFTER, GONE_AFTER_OLD = 30 * 60, 26 * 3600
 # failing as "larger than max-filesize", as it did until Nov 26, 2026; one that fit before comes as it did.
 VIDEO_FORMAT = "bv*[height<=1080][filesize<?500M][filesize_approx<?500M]/b"
 VIDEO_EXT = {"mp4", "webm", "mkv", "mov", "m4v", "3gp"}
+# A video at its full size, for the owner's tools (kind "full": devasks.py): the best at up to 2160p, else 1440p, that
+# fits under FULL_MAX. Scripts are told it's a video, with this format and size in place of the usual ones: they take
+# both from the server, so none needs updating. A 20 minute video at 2160p is 2 to 3 GB.
+FULL_FORMAT = "bv*[height<=2160][filesize<?3500M][filesize_approx<?3500M]/bv*[height<=1440][filesize<?3500M][filesize_approx<?3500M]/b"
+FULL_MAX = 4000 * 2**20
 FAILED_DAYS = 30            # a video that failed for good isn't asked for again for this long
 # what YouTube says of a video that won't come however often it's asked: removed, private, members-only, or its account
 # closed. Volunteer scripts say so themselves (their FOR_GOOD, with more), but before version 7 missed "This video is
@@ -90,7 +95,8 @@ FOR_GOOD = re.compile(r"video unavailable|video is unavailable|video is no longe
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 CHANNEL_ID = re.compile(r"UC[A-Za-z0-9_-]{22}")
 WORDS = re.compile(r"[^\x00-\x1f\x7f]{3,200}")
-KEYS = {"video": VIDEO_ID, "details": VIDEO_ID, "search": WORDS, "channel": CHANNEL_ID, "storyboard": VIDEO_ID}   # what names each kind of task
+KEYS = {"video": VIDEO_ID, "details": VIDEO_ID, "search": WORDS, "channel": CHANNEL_ID, "storyboard": VIDEO_ID,
+        "full": VIDEO_ID}   # what names each kind of task
 OLD_KINDS = ("video", "details")    # what a script that doesn't say does
 SEARCH_RESULTS = 15         # results a search asks for, as the server's own (youtube.MAX_RESULTS)
 DETAILS = {"title": 500, "uploader": 200, "channel": 200, "channel_id": 100, "channel_url": 300, "uploader_url": 300,
@@ -460,7 +466,9 @@ class Broker:
         given and hasn't finished, then the oldest wanted of the kinds its script does or asks for now (videos and
         searches before details and channels), within its limits and its address's: videos' (with videos' details) and,
         apart, searches' (with channels' pages)."""
-        kinds = [k for k in (kinds or OLD_KINDS) if k in KEYS and (k != "storyboard" or v.get("trusted"))] or list(OLD_KINDS)
+        kinds = [k for k in (kinds or OLD_KINDS) if k in KEYS and k != "full" and (k != "storyboard" or v.get("trusted"))] or list(OLD_KINDS)
+        if "video" in kinds:
+            kinds.append("full")    # a script that fetches videos fetches them at full size too: it's told the format
         now = time.time()
         with self.lock:
             self.requeue_stale()
@@ -540,6 +548,9 @@ class Broker:
                 return {"id": t["id"], "kind": "storyboard", "video_id": t["video_id"], "fresh": True}
             spec = json.loads(c.get("spec") or "{}")
             return {"id": t["id"], "kind": "storyboard", "video_id": t["video_id"], "urls": [f["url"] for f in spec.get("fragments") or []]}
+        if t["kind"] == "full":     # to a script, a video like any other, only bigger
+            return {"id": t["id"], "kind": "video", "video_id": t["video_id"], "format": FULL_FORMAT,
+                    "max_filesize": f"{FULL_MAX // 2**20}m", "part": PART_MAX}
         return {"id": t["id"], "kind": t["kind"], "video_id": t["video_id"], "format": VIDEO_FORMAT,
                 "max_filesize": "500m", "part": PART_MAX}
 
@@ -568,16 +579,16 @@ class Broker:
             if t["kind"] == "storyboard":
                 if ext != "zip" or not 0 < size <= STORYBOARD_MAX:
                     raise ValueError(f"a storyboard as a zip file of up to {STORYBOARD_MAX // 2**20} MB")
-            elif t["kind"] != "video":
+            elif t["kind"] not in ("video", "full"):
                 raise ValueError("only videos and storyboards come in parts")
-            elif ext in VIDEO_EXT and size > MAX_VIDEO:
+            elif ext in VIDEO_EXT and size > (most := FULL_MAX if t["kind"] == "full" else MAX_VIDEO):
                 # for good: yt-dlp's own limit doesn't hold for some, and it would come as large from everyone (three
                 # were fetched and refused 110 times in a day, Nov 2026, each queued again as its volunteer moved on)
-                why = f"too large: {size // 2**20} MB, and at most {MAX_VIDEO // 2**20} MB is taken"
+                why = f"too large: {size // 2**20} MB, and at most {most // 2**20} MB is taken"
                 self._failed(t, why, True)
                 (self.files / f"{task_id}.part").unlink(missing_ok=True)
                 raise ValueError(why)
-            elif ext not in VIDEO_EXT or not 0 < size <= MAX_VIDEO:
+            elif ext not in VIDEO_EXT or not 0 < size:
                 raise ValueError(f"a video of up to {MAX_VIDEO // 2**20} MB, as {', '.join(sorted(VIDEO_EXT))}")
             if t["size"] is not None and (t["size"], t["ext"]) != (size, ext):
                 raise ValueError("that's another file than the one being sent")
@@ -640,7 +651,7 @@ class Broker:
             else:
                 info = clean_details(report.get("info") or {}, t["video_id"])
             path = None
-            if t["kind"] == "video":
+            if t["kind"] in ("video", "full"):
                 if not f.exists() or t["size"] is None or f.stat().st_size != t["size"]:
                     raise ValueError("the video hasn't all come: send the rest first")
                 path = f.with_name(f"{task_id}.{t['ext']}")
@@ -654,7 +665,7 @@ class Broker:
                                  f"the file is {length:.0f} s long, the video {(listed if off(listed) else info['duration']):.0f} s"
                                  + (" by another's search" if off(listed) else ""), False)
                     return {"ok": False}
-                check = self._plan_check(v, t, path, report)
+                check = self._plan_check(v, t, path, report) if t["kind"] == "video" else None
             self.q("UPDATE tasks SET state='done', finished=?, info=?, error=NULL WHERE id=?", now, json.dumps(info), task_id)
             self.q("UPDATE volunteers SET refusal_level=-1, done=done+1 WHERE id=?", v["id"])
             if health != "throttled":   # a throttled one's rest stands, though what it sent came

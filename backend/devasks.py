@@ -8,13 +8,17 @@ no token to keep or to leak.
 
 Each ask is a folder, DEBUG/asks/<id>/:
 
-    ask.json     {title, by, at, videos: [YouTube ids], details: [ids], searches: [words], soon}, written once by
+    ask.json     {title, by, at, videos: [YouTube ids], full: [ids], details: [ids], searches: [words], soon}, written once by
                  ask.py. soon: volunteers bring it before harvests' videos rather than after them (`ask.py new
                  --soon`), for an ask of at most SOON_MOST videos that someone is waiting on
     status.json  written here, whenever something changes: {id, title, by, at, updated, volunteers (how many are
                  connected), paused (why none is given work, if so), items: [{kind, key, state, ...}]}
     closed       made by `ask.py close`: nothing more is asked or said of it, and its videos are no longer kept from
                  being moved to the backup. An ask closes by itself OPEN_DAYS after it was made.
+
+`full` are videos wanted at their full size (up to 2160p and 4 GB, where a video comes at 1080p and 500 MB at most):
+a few at a time, as each is gigabytes of a volunteer's sending. They're kept beside the cache, in cache/videos-full,
+which nothing moves to the backup or deletes: they're for deleting by hand once an experiment is done with them.
 
 An item's state is "here" (a video: `file`, its name in the server's video cache, `bytes` and `details`; a search:
 `results`; details: `details`), "queued", "fetching", "failed" (with `error`) or "refused" (it failed for good lately:
@@ -36,8 +40,8 @@ ASK, STATUS, CLOSED = "ask.json", "status.json", "closed"
 ID = re.compile(r"[0-9]{8}-[0-9]{6}-[a-z0-9-]{1,60}")      # as the Dev tab's (devshow.ID): in the order they were made
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 WORDS = re.compile(r"[^\x00-\x1f\x7f]{3,200}")              # as volunteers.WORDS
-KINDS = (("videos", "video", VIDEO_ID), ("details", "details", VIDEO_ID), ("searches", "search", WORDS))
-MOST = {"video": 60, "details": 300, "search": 80}          # of each kind in one ask: a volunteer fetches 15 videos an hour
+KINDS = (("videos", "video", VIDEO_ID), ("full", "full", VIDEO_ID), ("details", "details", VIDEO_ID), ("searches", "search", WORDS))
+MOST = {"video": 60, "full": 6, "details": 300, "search": 80}   # of each kind in one ask: a volunteer fetches 15 videos an hour
 OPEN_MOST = 20          # asks looked at, the oldest first: more than this are left until some close
 OPEN_DAYS = 14          # an ask closes itself this long after it was made
 SOON_MOST = 25          # videos an ask may name and still go ahead of harvests': about an hour of two volunteers' fetching
@@ -54,7 +58,7 @@ def read(root: Path, id_: str) -> dict | None:
         for name, kind, ok in KINDS:
             keys = [k for k in dict.fromkeys(str(k).strip() for k in rec.get(name) or []) if ok.fullmatch(k)]
             items += [(kind, k) for k in keys[:MOST[kind]]]
-        soon = rec.get("soon") is True and sum(kind == "video" for kind, _ in items) <= SOON_MOST
+        soon = rec.get("soon") is True and sum(kind in ("video", "full") for kind, _ in items) <= SOON_MOST
         return {"id": id_, "title": str(rec.get("title") or id_)[:200], "by": str(rec.get("by") or "")[:100],
                 "at": float(rec.get("at") or 0), "soon": soon, "items": items} if items else None
     except (OSError, ValueError, TypeError, AttributeError):
