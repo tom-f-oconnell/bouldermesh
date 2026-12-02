@@ -30,6 +30,7 @@ from typing import Callable
 
 LIST, WANTED, MARK, INBOX = "offload.list", "offload-wanted.list", "backed-up", "restore-inbox"
 WRITING = ".writing"     # in the inbox while the handshake unpacks into it: nothing there is taken until it's gone
+SET_ASIDE = "half-restored"    # in a project: what mend_parts() couldn't tell was whole, by its folder
 WRITING_STALE = 3600.0  # seconds after which a WRITING left by a handshake that died is ignored (and removed)
 SAMPLE, MANIFEST = "offload-sample.list", "backup-manifest.txt"
 SAMPLE_BYTES = 512 * 2**20      # how much of what's offloaded the backup reads back each night, to check its SHA-1s
@@ -380,13 +381,14 @@ def take_restores(data: Path, q: Q, log: Callable[[str], None], came: Callable[[
 def mend_parts(data: Path, log: Callable[[str], None]) -> dict:
     """Mend what take_restores() left before WRITING (Dec 2, 2026): a project's file moved in while the handshake was still
     writing it, as <name>.part, its <name> never made. The handshake went on writing it where it had been moved, so one
-    as long as the backup's manifest (MANIFEST) says <name> is becomes <name>, with that time; any other, or one whose
-    <name> is there, is removed, and its folder is listed in what's returned, to be harvested or asked back again.
+    as long as the backup's manifest (MANIFEST) says <name> is becomes <name>, with that time; one whose <name> is there
+    is removed; any other is set aside in the project's SET_ASIDE/, as it is (the backup's archive/ has the photo whole:
+    the manifest lists only what's offloaded, and 9 such, all whole, were removed on Dec 2 and put back from there).
 
     Returns:
-        {mended: [files], dropped: [files]}, relative to data.
+        {mended: [files], dropped: [files], aside: [files]}, relative to data.
     """
-    out: dict[str, list[str]] = {"mended": [], "dropped": []}
+    out: dict[str, list[str]] = {"mended": [], "dropped": [], "aside": []}
     parts = [f for f in data.glob("projects/*/*/*.part") if f.parent.name in ("photos", "masks", "rejected")
              and time.time() - f.stat().st_mtime > WRITING_STALE]
     if not parts:
@@ -398,15 +400,22 @@ def mend_parts(data: Path, log: Callable[[str], None]) -> dict:
     for f in parts:
         dst = f.with_name(f.name[:-len(".part")])
         rel = str(dst.relative_to(data))
-        if not dst.exists() and rel in held and held[rel][0] == f.stat().st_size:
+        if dst.exists():
+            f.unlink()
+            out["dropped"].append(rel)
+        elif rel in held and held[rel][0] == f.stat().st_size:
             os.replace(f, dst)
             os.utime(dst, (held[rel][1], held[rel][1]))
             out["mended"].append(rel)
         else:
-            f.unlink()
-            out["dropped"].append(rel)
+            aside = f.parents[1] / SET_ASIDE / f.parent.name / f.name
+            aside.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(f, aside)
+            out["aside"].append(rel)
     log(f"offload: {len(out['mended'])} file(s) put back half-named from the backup mended"
-        + (f"; {len(out['dropped'])} removed, not whole or there already: {', '.join(out['dropped'][:5])}" if out["dropped"] else ""))
+        + (f"; {len(out['dropped'])} removed, there already" if out["dropped"] else "")
+        + (f"; {len(out['aside'])} not known whole, set aside in their project's {SET_ASIDE}/: {', '.join(out['aside'])}"
+           if out["aside"] else ""))
     return out
 
 

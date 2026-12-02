@@ -50,7 +50,7 @@ try:
     assert not (D / off.INBOX / off.WRITING).exists()
     print("stale marker OK")
 
-    # what was left half-named before: mended where the manifest says it's whole, else removed
+    # what was left half-named before: mended where the manifest says it's whole, else set aside
     (D / path / "c.jpg.part").write_bytes(b"cccc")
     (D / path / "d.jpg.part").write_bytes(b"dd")
     (D / path / "a.jpg.part").write_bytes(b"aa")
@@ -58,8 +58,9 @@ try:
         os.utime(f, (stale, stale))
     (D / off.MANIFEST).write_text(f"began 1\nf\t4\t1700000000.0\t{path}/c.jpg\nf\t9\t1700000000.0\t{path}/d.jpg\nend 2\n")
     got = off.mend_parts(D, print)
-    assert got["mended"] == [f"{path}/c.jpg"] and sorted(got["dropped"]) == [f"{path}/a.jpg", f"{path}/d.jpg"], got
+    assert (got["mended"], got["dropped"], got["aside"]) == ([f"{path}/c.jpg"], [f"{path}/a.jpg"], [f"{path}/d.jpg"]), got
     assert (D / path / "c.jpg").stat().st_mtime == 1700000000.0 and not list((D / path).glob("*.part"))
+    assert (D / "projects/abcdef123456" / off.SET_ASIDE / "photos" / "d.jpg.part").read_bytes() == b"dd", "kept, out of the way"
     assert (D / path / "a.jpg").read_bytes() == b"aaaa", "the whole one kept"
     print("mended OK")
     print("ALL RESTORE RACE TESTS PASSED")
