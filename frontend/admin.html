@@ -1016,7 +1016,7 @@ function render(s){
     + `failed: ${['video', 'search', 'details', 'channel'].reduce((t, k) => t + n('failed_' + k), 0)}. `
     + `${vs.connected} volunteer(s) connected.` + (vs.recent.length ? '<br>Lately: ' + vs.recent.map(r => `${esc(r.kind)} ${esc(r.video_id)} <span class="${r.state === 'done' ? 'ok' : 'bad'}">${esc(r.state)}</span>${r.error ? ` (${esc(r.error)})` : ''}`).join(', ') : '')
     + ((vs.asks || []).some(a => a.open) ? '<br><span title="Asked with deploy/ask.py, over SSH, for an experiment on another machine: fetched by volunteers like anything else, after harvests\' videos. Its videos stay in the cache until it\'s closed, or two weeks old.">Asked for by the owner\'s tools</span>: '
-      + vs.asks.filter(a => a.open).map(a => `${esc(a.title)}${a.by ? ` (${esc(a.by)})` : ''}, ${when(a.at)}: ${Object.entries(a.counts).map(([k, c]) => `${c[0]} of ${c[1]} ${esc(k === 'search' ? 'searches' : k === 'video' ? 'videos' : k)}`).join(', ')} here`).join('; ') : '');
+      + vs.asks.filter(a => a.open).map(a => `${esc(a.title)}${a.by ? ` (${esc(a.by)})` : ''}${a.soon ? ' <span class="tag" title="Brought before harvests\' videos, not after">soon</span>' : ''}, ${when(a.at)}: ${Object.entries(a.counts).map(([k, c]) => `${c[0]} of ${c[1]} ${esc(k === 'search' ? 'searches' : k === 'video' ? 'videos' : k)}`).join(', ')} here`).join('; ') : '');
   for (const b of ['#vol-skipped', '#vol-details']) $(b).disabled = !active;
   const keep = (id, val) => { if (document.activeElement !== $(id)) $(id).value = val; };
   $('#reg-vol').checked = v['volunteers.provisional_work']; $('#reg-mach').checked = v['machines.provisional_work'];

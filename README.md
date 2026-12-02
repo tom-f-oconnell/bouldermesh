@@ -1178,7 +1178,8 @@ send went, and how its SSH connection did, is kept where it's run: `python3 depl
 it: `python3 deploy/ask.py new "Title" --video <id or address> --search "words"` writes an ask into `debug/asks/` over
 SSH, the server asks its volunteers (after harvests' videos), and `python3 deploy/ask.py get <id> <folder>` copies what
 has come from the server's video cache. `status` lists asks and `close <id>` ends one: until then, or for two weeks, its
-videos aren't moved to the backup. The admin page's volunteers section says what's open.
+videos aren't moved to the backup. The admin page's volunteers section says what's open. With `--soon`, an ask of
+25 videos or fewer is brought before harvests' videos rather than after them.
 
 **What else the public setup does.** The container has no capabilities, can't gain privileges, and runs as uid 1000
 (`BM_USER` in `.env` changes it; `./data` must be writable by that user). Pages come with a Content-Security-Policy that

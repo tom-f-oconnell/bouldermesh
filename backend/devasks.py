@@ -8,7 +8,9 @@ no token to keep or to leak.
 
 Each ask is a folder, DEBUG/asks/<id>/:
 
-    ask.json     {title, by, at, videos: [YouTube ids], details: [ids], searches: [words]}, written once by ask.py
+    ask.json     {title, by, at, videos: [YouTube ids], details: [ids], searches: [words], soon}, written once by
+                 ask.py. soon: volunteers bring it before harvests' videos rather than after them (`ask.py new
+                 --soon`), for an ask of at most SOON_MOST videos that someone is waiting on
     status.json  written here, whenever something changes: {id, title, by, at, updated, volunteers (how many are
                  connected), paused (why none is given work, if so), items: [{kind, key, state, ...}]}
     closed       made by `ask.py close`: nothing more is asked or said of it, and its videos are no longer kept from
@@ -38,7 +40,7 @@ KINDS = (("videos", "video", VIDEO_ID), ("details", "details", VIDEO_ID), ("sear
 MOST = {"video": 60, "details": 300, "search": 80}          # of each kind in one ask: a volunteer fetches 15 videos an hour
 OPEN_MOST = 20          # asks looked at, the oldest first: more than this are left until some close
 OPEN_DAYS = 14          # an ask closes itself this long after it was made
-SETTLED = ("here", "failed", "refused")     # an item in one of these isn't asked for again
+SOON_MOST = 25          # videos an ask may name and still go ahead of harvests': about an hour of two volunteers' fetching
 
 
 def read(root: Path, id_: str) -> dict | None:
@@ -52,8 +54,9 @@ def read(root: Path, id_: str) -> dict | None:
         for name, kind, ok in KINDS:
             keys = [k for k in dict.fromkeys(str(k).strip() for k in rec.get(name) or []) if ok.fullmatch(k)]
             items += [(kind, k) for k in keys[:MOST[kind]]]
+        soon = rec.get("soon") is True and sum(kind == "video" for kind, _ in items) <= SOON_MOST
         return {"id": id_, "title": str(rec.get("title") or id_)[:200], "by": str(rec.get("by") or "")[:100],
-                "at": float(rec.get("at") or 0), "items": items} if items else None
+                "at": float(rec.get("at") or 0), "soon": soon, "items": items} if items else None
     except (OSError, ValueError, TypeError, AttributeError):
         return None
 
@@ -114,7 +117,7 @@ def step(root: Path, want: Callable[[str, str, str], bool], look: Callable[[str,
             else:
                 item.update(state=found.get("state") or "queued", error=found.get("error"))
             items.append({k: v for k, v in item.items() if v is not None})
-        rec = {"id": ask["id"], "title": ask["title"], "by": ask["by"], "at": ask["at"], **about(), "items": items}
+        rec = {"id": ask["id"], "title": ask["title"], "by": ask["by"], "at": ask["at"], "soon": ask["soon"], **about(), "items": items}
         if {k: v for k, v in before.items() if k != "updated"} != rec:
             tmp = root / ask["id"] / (STATUS + ".tmp")
             tmp.write_text(json.dumps({**rec, "updated": now}))
@@ -128,8 +131,13 @@ def held(root: Path, now: float | None = None) -> set[str]:
     return {key for ask in open_asks(root, now) for kind, key in ask["items"] if kind == "video"}
 
 
+def soon(root: Path, now: float | None = None) -> set[str]:
+    """The open asks that go ahead of harvests' videos, by id."""
+    return {ask["id"] for ask in open_asks(root, now) if ask["soon"]}
+
+
 def listing(root: Path, latest: int = 12, now: float | None = None) -> list[dict]:
-    """The asks, newest first, for the admin page: {id, title, by, at, open, counts: {kind: [here, asked for]}}."""
+    """The asks, newest first, for the admin page: {id, title, by, at, open, soon, counts: {kind: [here, asked for]}}."""
     out = []
     for d in sorted(root.iterdir(), reverse=True) if root.is_dir() else []:
         ask = read(root, d.name) if d.is_dir() else None
@@ -142,7 +150,7 @@ def listing(root: Path, latest: int = 12, now: float | None = None) -> list[dict
             c[0] += state.get((kind, key)) == "here"
             c[1] += 1
         out.append({"id": ask["id"], "title": ask["title"], "by": ask["by"], "at": ask["at"], "open": is_open(root, ask, now),
-                    "counts": counts})
+                    "soon": ask["soon"], "counts": counts})
         if len(out) >= latest:
             break
     return out

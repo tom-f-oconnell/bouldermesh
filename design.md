@@ -1668,8 +1668,11 @@ is throttled, and the server never asks YouTube itself. Volunteers are the only 
 - **What comes goes where a harvest's would**: videos into the video cache, searches among the saved ones, details
   into the videos table. So a video the site already has is here at once, and one fetched for an ask serves a climb
   later. `ask.py get` copies videos from the cache with rsync, and can be run again as more come.
-- **Behind harvests.** Asks rank with fresh beta, after every harvest's videos (`volunteer_rank()`), and are limited
-  to 60 videos an ask and 20 open asks: a volunteer brings 15 videos an hour at most.
+- **Behind harvests, unless marked soon.** Asks rank with fresh beta, after every harvest's videos
+  (`volunteer_rank()`), and are limited to 60 videos an ask and 20 open asks: a volunteer brings 15 videos an hour at
+  most. On the first evening 150 harvest videos were queued ahead of the pilot's 22, about six hours of two volunteers'
+  fetching. So an ask of 25 videos or fewer can say `--soon`, and goes before harvests' instead: an hour's delay to
+  them at most, for something someone is waiting on. The admin page tags such an ask.
 - **Kept while open.** A cached video of no climb may be moved to the backup after a while (`videos_done()`). One an
   open ask names isn't, until `ask.py close` or the ask is two weeks old.
 - **Not there:** part of a video (volunteers bring whole ones), a channel's or playlist's list of videos, and anything

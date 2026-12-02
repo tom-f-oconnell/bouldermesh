@@ -26,3 +26,4 @@
   new "Title" --video <id> --search "words"`, then `status` and `get <id> <folder>` (it goes over SSH, needs no token,
   and `close <id>` when done). Never fetch from YouTube on hal or the server itself. A volunteer brings 15 videos an hour
   at most, after harvests': ask for what the experiment needs, and warn the user first if that's more than a few dozen.
+  `--soon` (25 videos at most) puts an ask ahead of harvests' videos: only for something the user is waiting on.

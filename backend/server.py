@@ -19975,7 +19975,8 @@ def volunteer_rank(purpose: str, ref: str) -> float:
     """How soon volunteers get what's wanted for purpose and ref (volunteers.Broker's rank): regular areas' and people's
     harvests first (0), then low-priority areas' (1: low_projects()), then beta and the rest (2), as only a harvest's
     videos can go into a mesh: a boulder isn't meshed while they're coming, and beta only looks at the videos already
-    in a mesh. Beta wanted BETA_AGED goes between the two harvests (0.5), so that it isn't left out for good. Within
+    in a mesh. Beta wanted BETA_AGED goes between the two harvests (0.5), so that it isn't left out for good. An ask of
+    the owner's tools marked soon goes before them all (-1): a few videos someone is waiting on. Within
     each, harvests' go a boulder at a time (volunteer_focus()), so that one boulder's mesh isn't held up by videos shared
     out with another's."""
     if purpose == "harvest":
@@ -19983,7 +19984,14 @@ def volunteer_rank(purpose: str, ref: str) -> float:
     if purpose == "beta":
         since = beta_wanted_since(ref)
         return 0.5 if since and time.time() - since >= BETA_AGED else 2
+    if purpose == "dev":    # what the owner's tools asked for (devasks.py): with fresh beta, unless its ask says soon
+        if time.time() - _asks_soon["at"] > FOCUS_EVERY:
+            _asks_soon.update(at=time.time(), ids=devasks.soon(DEBUG / "asks"))
+        return -1 if ref in _asks_soon["ids"] else 2
     return 3 if purpose == "research" else 2
+
+
+_asks_soon: dict = {"at": 0.0, "ids": set()}
 
 
 _beta_since: dict = {"at": 0.0, "of": {}}

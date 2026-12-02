@@ -116,6 +116,22 @@ wants = server.VOLUNTEERS.q("SELECT t.kind, t.video_id, w.purpose, w.ref FROM wa
 assert [(w["kind"], w["video_id"], w["purpose"], w["ref"]) for w in wants] == [
     ("details", V3, "dev", aid), ("search", "tension board 2 mirror", "dev", aid), ("video", V1, "dev", aid), ("video", V2, "dev", aid)], wants
 assert server.volunteer_rank("dev", aid) == 2 and server.volunteer_ready("dev", aid) is None
+# an ask marked soon goes ahead of harvests' videos; one of too many videos can't be
+soon = ask.send(ask.build("Soon", "tests", [V2], [], [], time.time() + 1, soon=True))
+server._asks_soon["at"] = 0.0
+assert server.volunteer_rank("dev", soon) == -1 and server.volunteer_rank("dev", aid) == 2 and server.volunteer_rank("harvest", "nope") >= 0
+assert devasks.listing(server.DEBUG / "asks")[0]["soon"] is True and ask.main(["close", soon]) == 0
+server._asks_soon["at"] = 0.0
+assert server.volunteer_rank("dev", soon) == 2
+try:
+    ask.build("t", "", [f"{i:011d}" for i in range(26)], [], [], 1.0, soon=True)
+    raise AssertionError("26 videos, soon")
+except ValueError:
+    pass
+(server.DEBUG / "asks" / "20200101-000000-many").mkdir()
+(server.DEBUG / "asks" / "20200101-000000-many" / "ask.json").write_text(json.dumps({"title": "Many", "at": time.time(), "soon": True, "videos": [f"{i:011d}" for i in range(26)]}))
+assert devasks.read(server.DEBUG / "asks", "20200101-000000-many")["soon"] is False
+(server.DEBUG / "asks" / "20200101-000000-many" / "closed").write_text("")
 _, st, closed = ask.fetch(aid)
 assert not closed and [i["state"] for i in st["items"]] == ["queued"] * 4 and st["volunteers"] == 0 and st["paused"] is None, st
 
@@ -133,7 +149,7 @@ assert by["video", V1]["state"] == "here" and by["video", V1]["file"] == f"{V1}.
 assert by["video", V2] == {"kind": "video", "key": V2, "asked": True, "state": "failed", "error": "Private video"}, by["video", V2]
 assert by["details", V3]["details"]["title"] == "Three" and by["search", "tension board 2 mirror"]["results"][0]["id"] == V2
 assert "1 of 2 videos here (1 failed)" in ask.summary(*ask.fetch(aid)) and "1 of 1 searches here" in ask.summary(*ask.fetch(aid))
-assert server.admin_state()["volunteers"]["asks"][0]["counts"] == {"video": [1, 2], "details": [1, 1], "search": [1, 1]}
+assert next(a for a in server.admin_state()["volunteers"]["asks"] if a["id"] == aid)["counts"] == {"video": [1, 2], "details": [1, 1], "search": [1, 1]}
 
 # the tool copies what's here, once
 assert ask.get(aid, TMP / "got") == 1

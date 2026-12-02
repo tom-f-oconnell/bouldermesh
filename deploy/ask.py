@@ -2,6 +2,7 @@
 """Ask the server's volunteers for YouTube videos, their details or searches, for an experiment run on this machine.
 
     python3 deploy/ask.py new "Title" --search "tension board 2 installation" --video D20XS_quEX0 --details Bo8Z5DHvnb0
+    python3 deploy/ask.py new "Title" --soon --video D20XS_quEX0     # before harvests' videos, not after: 25 videos at most
     python3 deploy/ask.py status                # every ask, a line each
     python3 deploy/ask.py status <id>           # one ask: each thing it named, and how it stands
     python3 deploy/ask.py get <id> <folder>     # copy what has come: videos, their details, searches' results
@@ -65,8 +66,12 @@ def new_id(title: str, at: float) -> str:
     return datetime.datetime.fromtimestamp(at, datetime.timezone.utc).strftime("%Y%m%d-%H%M%S-") + slug
 
 
-def build(title: str, by: str, videos: list[str], details: list[str], searches: list[str], at: float) -> dict:
-    """An ask's record. Raises ValueError for a video that isn't one, or an ask for nothing."""
+SOON_MOST = 25      # as the server's (devasks.SOON_MOST): an ask of more videos isn't taken ahead of harvests
+
+
+def build(title: str, by: str, videos: list[str], details: list[str], searches: list[str], at: float, soon: bool = False) -> dict:
+    """An ask's record. Raises ValueError for a video that isn't one, an ask for nothing, or too many videos to go
+    ahead of harvests' (soon)."""
     ids = {}
     for name, given in (("videos", videos), ("details", details)):
         ids[name] = []
@@ -80,8 +85,10 @@ def build(title: str, by: str, videos: list[str], details: list[str], searches: 
         raise ValueError("a search is 3 to 200 characters")
     if not (ids["videos"] or ids["details"] or words):
         raise ValueError("nothing asked for: name a --video, --details or --search")
+    if soon and len(set(ids["videos"])) > SOON_MOST:
+        raise ValueError(f"an ask goes ahead of harvests' videos with {SOON_MOST} videos at most")
     return {"title": title, "by": by, "at": at, "videos": list(dict.fromkeys(ids["videos"])),
-            "details": list(dict.fromkeys(ids["details"])), "searches": list(dict.fromkeys(words))}
+            "details": list(dict.fromkeys(ids["details"])), "searches": list(dict.fromkeys(words)), "soon": bool(soon)}
 
 
 def send(rec: dict) -> str:
@@ -130,7 +137,8 @@ def summary(rec: dict | None, status: dict | None, closed: bool) -> str:
              for kind, c in n.items()]
     who = f"{status.get('volunteers', 0)} volunteer(s) heard from in the last half hour" + (
         f", {status['resting']} of them resting" if status.get("resting") else "")
-    return ", ".join(parts) + f"; {who}" + (f"; none given work: {status['paused']}" if status.get("paused") else "") + ("; closed" if closed else "")
+    return ", ".join(parts) + ("; ahead of harvests' videos" if status.get("soon") else "") + f"; {who}" + (
+        f"; none given work: {status['paused']}" if status.get("paused") else "") + ("; closed" if closed else "")
 
 
 def show(id_: str, rec: dict | None, status: dict | None, closed: bool) -> None:
@@ -174,6 +182,7 @@ def main(argv: list[str] | None = None) -> int:
     new.add_argument("--details", action="append", default=[], nargs="+")
     new.add_argument("--search", action="append", default=[], nargs="+")
     new.add_argument("--by", default=os.environ.get("BM_BY", ""))
+    new.add_argument("--soon", action="store_true", help="before harvests' videos, not after")
     new.add_argument("--dry-run", action="store_true")
     st = sub.add_parser("status")
     st.add_argument("id", nargs="?")
@@ -186,7 +195,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "new":
         flat = lambda groups: [x for g in groups for x in g]  # noqa: E731
         try:
-            rec = build(args.title, args.by, flat(args.video), flat(args.details), flat(args.search), time.time())
+            rec = build(args.title, args.by, flat(args.video), flat(args.details), flat(args.search), time.time(), args.soon)
         except ValueError as e:
             ap.error(str(e))
         if args.dry_run:
