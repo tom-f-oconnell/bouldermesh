@@ -963,7 +963,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
         </div>
       </div>
       <div id="vextra">
-        <button class="sm sec" id="vnewest" hidden title="This is an older version of this mesh, as its link was to: show the newest">Newest</button>
+        <button class="sm sec" id="vnewest" hidden>Newest</button>
         <button class="sm sec" id="vothers" hidden></button>
       </div>
       <div id="vbetavids" hidden></div>
@@ -6271,6 +6271,7 @@ async function refreshMeshes(current = false){
   listSeconds ??= performance.now() / 1000;
   await scrollStill();
   renderMeshes(); showBetaButtons();     // beta found since for the mesh in view: its button
+  if (shownMesh) showNewer();
   meshesReady = true; drawAreas();
   if (paneOn('oareas') || paneOn('lists')) renderOutdoor();
 }
@@ -6525,6 +6526,30 @@ function newestOf(id){
   for (let n = 0; m?.replaced_by && meshesById[m.replaced_by] && n < 50; n++) m = meshesById[m.replaced_by];
   return m?.id;
 }
+// The mesh to show instead of an old one, and why: its newest version (rebuilt), the newer mesh covering its climbs
+// (old_data), or, for one made under older rules, the mesh its first climb opens now; null for a current one
+function newerOf(id){
+  let m = meshesById[id], why = m?.replaced_by ? 'rebuilt' : m?.old_data ? 'data' : m?.old ? 'rules' : null;
+  for (let n = 0; n < 50; n++) {
+    const next = meshesById[m?.replaced_by || m?.old_data];
+    if (!next) break;
+    m = next;
+  }
+  if (m?.old && !m.replaced_by) {
+    const c = m.climbs.find(c => !c.shared) || m.climbs[0], pick = c && pickClimbMesh(c.id, { old: true, via: true });
+    if (pick && meshesById[pick.id]) m = meshesById[pick.id];
+  }
+  // a rebuilt one's newest version, even if old itself; else only a current mesh
+  return m && m.id !== id && !m.replaced_by && (why === 'rebuilt' || !(m.old || m.old_data)) ? { id: m.id, why } : null;
+}
+// Newest, over Rate, on an old mesh with a newer one to switch to
+function showNewer(){
+  const b = $('#vnewest'), n = shownMesh && !localMesh ? newerOf(shownMesh) : null;
+  b.hidden = !n;
+  if (n) b.title = { rebuilt: 'This is an older version of this mesh: show the newest',
+    data: `A newer mesh of its climbs, from photos this one lacked: show it (${meshTitle(meshesById[n.id])})`,
+    rules: `Made under older rules for what an area meshes: show the newer mesh of its climbs (${meshTitle(meshesById[n.id])})` }[n.why];
+}
 // whether the page's address is still opening its own mesh (via 'link') though one was opened by hand since it began
 const addressGivenWay = via => via === 'link' && addressMeshLoads !== null && meshLoads > addressMeshLoads;
 // What the page's address opens as it starts: a climb's, a boulder's or a mesh's link (or its embed's), or an old #mesh= one
@@ -6684,7 +6709,6 @@ function viewMesh(id, from, via = '', climb = null){
   viewVia = via;
   viewedClimb = climb;
   if (!linkedBoulder?.meshes.includes(id)) linkedBoulder = null;
-  $('#vnewest').hidden = !m.replaced_by;
   const b = m.boulder_link, others = $('#vothers');
   const nb = b ? b.meshes - (editor ? 0 : b.old || 0) : 0;      // a visitor's list leaves out old ones
   others.hidden = !(b && nb > 1);
@@ -6702,6 +6726,7 @@ function viewMesh(id, from, via = '', climb = null){
   if (viaOf) $('#vvia').innerHTML = `No mesh of <b>${esc(named(viaOf))}</b> yet: this is the mesh of <b>${esc(viewTitle(m))}</b>, on the same boulder, which may not show its side`;
   $('#vold').hidden = !(editor && (m.old || m.old_data));
   $('#vold').textContent = m.old ? 'old' : 'old (data)';
+  showNewer();
   $('#vold').title = m.old ? 'Made before the rules for what an area meshes last changed (which climbs make one boulder, which photos the filter keeps): to be made again under them'
     : "A newer mesh, made under the same rules from photos this one lacked, is of every climb this one is of: kept, but left out of visitors' lists of a boulder's meshes";
   return pending.then(() => { if (shownMesh === id) showFrom(m, from); markShown(); });
@@ -9569,7 +9594,7 @@ else {
   campaignLoop();
 }
 addEventListener('hashchange', () => { if (openSearchLink()) meshSearched(); else openLinked(); });
-$('#vnewest').onclick = () => { const n = newestOf(shownMesh); if (n && n !== shownMesh) viewMesh(n, null, 'newest', viewedClimb); };
+$('#vnewest').onclick = () => { const n = newerOf(shownMesh); if (n) viewMesh(n.id, null, 'newest', viewedClimb); };
 $('#vothers').onclick = ev => guardedPress(ev, async () => {
   const b = meshesById[shownMesh]?.boulder_link, el = $('#vothers');
   if (!b) return;

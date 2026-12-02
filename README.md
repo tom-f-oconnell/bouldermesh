@@ -843,7 +843,7 @@ moved, it's left where it is.
 **Links.** *Share* offers a climb's link, `/c/<its name>`, which opens its newest mesh; its boulder's, `/b/<its name>`,
 which opens the boulder's mesh, or when it has several made apart (a side its main mesh left out, a climb's own), lists
 them, each with the climbs it shows, to pick from; and the mesh's own, `/m/<id>`, which opens that one, with *Newest*
-over *Rate* once it's been rebuilt. A phone hands the link to its share sheet, to pick the app; a computer copies it.
+over *Rate* once there's a newer one: it's been rebuilt, or a newer mesh covers its climbs. A phone hands the link to its share sheet, to pick the app; a computer copies it.
 The share button on each card of a mesh or a climb does the same with that climb's or mesh's link, without
 opening it. The embed button beside it (`</>`) copies the HTML that shows that climb's newest mesh, or that exact mesh,
 in 3D on another site's page: an `<iframe>` of `/embed/c/<name>` or `/embed/m/<id>` (`/embed/b/<name>` works too). It

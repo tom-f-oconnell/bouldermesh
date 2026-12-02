@@ -2913,7 +2913,9 @@ from one of its climbs): a fragment, which the browser never sends, so the serve
 page opened the mesh itself. Those links still open, and the address then changes to the new kind.
 
 **Two kinds of link.** `/m/<mesh id>` is one exact mesh, for as long as it's stored: a rebuild keeps the old mesh,
-marked `replaced_by`, and only deleting one by hand removes it. Opening a replaced one shows *Newest* over *Rate*. A
+marked `replaced_by`, and only deleting one by hand removes it. Opening a replaced one shows *Newest* over *Rate*, as
+does an old one of either kind with a newer mesh to go to (`newerOf()`): for `old_data`, the newer mesh covering its
+climbs; for one made under older rules, the mesh its first climb opens now, if that isn't old too. A
 deleted mesh is kept in `meshes_gone`, with what replaced it, its climbs and its boulder, so its link opens what
 replaced it, else its climb's newest mesh, else its boulder's meshes, with a note saying so. `/c/<climb>` and
 `/b/<boulder>` follow what's newest: a climb's link opens what its *View* button does (its own mesh, else the boulder's
