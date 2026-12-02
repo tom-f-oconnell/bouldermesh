@@ -970,9 +970,11 @@ the rock's is (how deep and how wide it is for fingers, and which way its surfac
 
 - **Asking for one** (anyone signed in): the two-holds button on a mesh's card, under its embed button, where the mesh
   has beta. It asks which gym: your own (*My gyms*, in your account's panel), or any gym by name while you've listed
-  none. The gym's *Climbs set here* page (`/gym/<id>/replicas`) then opens with the mesh looked up: pick one of its sets
-  of beta or one of its videos' holds, and how to set it. It's made in the background, in a minute or so. The button's
-  boards list stays empty until a board's holds have models.
+  none. On a mesh of several climbs it asks which climb first; a climb with no beta is greyed, as there's nothing of
+  it to set. The gym's *Climbs set here* page (`/gym/<id>/replicas`) then opens with the mesh looked up: pick one of
+  its sets of beta or one of its videos' holds (listed under the climb each is of), and how to set it. It's made in
+  the background, in a minute or so. That page finds other climbs too: its box searches as the Meshes tab does, or
+  takes a mesh's link. The button's boards list stays empty until a board's holds have models.
 - **Describing its holds** (editors): the form and each plan link to `/describe/<mesh>`, where a hold you know is put as an
   edge, jug, pocket, pinch or sloper with its measures, and matched as that in place of what the mesh shows. It's kept
   with the spot on the rock, for every set and video that uses it.

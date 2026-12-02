@@ -37,6 +37,10 @@
   .good { color: var(--good); } .warn { color: var(--warn); } .bad { color: var(--bad); }
   .start { color: var(--start); } .hand { color: var(--hand); } .finish { color: var(--finish); } .foot { color: var(--foot); }
   #msg { color: var(--mute); margin-top: 10px; }
+  #found { display: flex; flex-direction: column; gap: 4px; max-width: 30em; margin: 4px 0 8px; }
+  #found button { display: flex; gap: 8px; align-items: baseline; text-align: left; }
+  #found button span { flex: 1; min-width: 0; } #found button small { white-space: nowrap; }
+  #found button:disabled { opacity: .5; cursor: not-allowed; }
 </style>
 </head>
 <body>
@@ -113,20 +117,35 @@ async function listPage() {
     what the rock's is and they're as far apart. How it's worked out, and what it can't tell, is in the notes with each one.</p>
     ${rows ? `<div class="scroll"><table><tr><th>Climb</th><th>Set with</th><th></th><th>Holds unlike</th><th>Spacing out by</th><th>Made</th></tr>${rows}</table></div>` : '<p class="mute">None yet.</p>'}
     <h2>Set another</h2>
-    <label>The climb's mesh: its link, or its id <input type="text" id="mesh" placeholder="https://boulderme.sh/m/…"> <button id="find">Look up</button></label>
+    <label>The climb: search as the Meshes tab does (climb, boulder, area, grade), or paste its mesh's link
+      <input type="text" id="mesh" autocomplete="off" placeholder="search, or https://boulderme.sh/m/…"></label>
+    <div id="found"></div>
     <div id="pick"></div>`;
-  $('#find').onclick = async () => {
-    const mid = (($('#mesh').value.match(/([0-9a-f]{8,})\/?$/) || [])[1] || '').trim();
-    if (!mid) { $('#pick').innerHTML = '<p class="warn">That has no mesh id in it.</p>'; return; }
+  const NO_BETA = 'no beta annotated yet, so it can\'t be replicated';
+  // a mesh picked: its beta by climb (as the 3D view's list has it), a climb with none greyed; climb: the one to start on
+  const lookup = async (mid, climb) => {
+    $('#found').innerHTML = '';
     try {
       const b = await api(`/api/meshes/${mid}/beta`);
-      const sets = (b.sets || []).filter(s => (s.holds || []).length).map(s => `<option value="set:${esc(s.id)}">Set: ${esc(s.name || s.id)} (${plural(s.holds.length, 'hold')})</option>`);
-      const vids = ((b.found || {}).videos || []).filter(v => (v.holds || []).some(h => !h.off) && !v.hidden)
-        .map(v => `<option value="video:${esc(v.tag)}">Video: ${esc(v.label || v.title || v.tag)} (${plural(v.holds.filter(h => !h.off).length, 'hold')})</option>`);
-      if (!sets.length && !vids.length) { $('#pick').innerHTML = '<p class="warn">That mesh has no beta: no holds marked on it, and none found in its videos.</p>'; return; }
-      $('#pick').innerHTML = `<label>Whose holds <select id="what">${sets.join('')}${vids.join('')}</select></label>
+      const sets = (b.sets || []).filter(s => (s.holds || []).length), vids = ((b.found || {}).videos || []).filter(v => (v.holds || []).some(h => !h.off) && !v.hidden);
+      const opt = x => x.tag ? `<option value="video:${esc(x.tag)}">Video: ${esc(x.label || x.title || x.tag)} (${plural(x.holds.filter(h => !h.off).length, 'hold')})</option>`
+        : `<option value="set:${esc(x.id)}">Set: ${esc(x.name || x.id)} (${plural(x.holds.length, 'hold')})</option>`;
+      if (!sets.length && !vids.length) { $('#pick').innerHTML = `<p class="warn">That mesh has ${NO_BETA}: no holds marked on it, and none found in its videos.</p>`; return; }
+      const names = b.climbs || {}, ids = Object.keys(names);
+      let options, first = null;
+      if (ids.length < 2) options = [...sets, ...vids].map(opt).join('');
+      else {
+        const groups = ids.map(id => [id, names[id], [...sets.filter(x => x.climb === id), ...vids.filter(v => (v.climbs || []).includes(id))]]);
+        const loose = [...sets.filter(x => !names[x.climb]), ...vids.filter(v => !(v.climbs || []).some(id => names[id]))];
+        if (loose.length) groups.push(['', 'Tied to no one climb', loose]);
+        const start = groups.find(g => g[0] === climb && g[2].length) || groups.find(g => g[2].length);
+        first = start[2][0];
+        options = groups.map(([, name, of]) => `<optgroup label="${esc(name)}">${of.map(opt).join('') || `<option disabled>${NO_BETA}</option>`}</optgroup>`).join('');
+      }
+      $('#pick').innerHTML = `<label>Whose holds <select id="what">${options}</select></label>
         <label>Set with <select id="mode"><option value="free">any hold of the library, anywhere on the walls</option><option value="as set">only holds where they are on the walls now</option></select></label>
         ${sections}<p><a id="describe" target="_blank">Describe its holds by hand</a> <span class="mute">first, if you know them: matched as you say, in place of what the mesh shows.</span></p><button id="go">Set it</button> <span class="mute">It takes a minute or so; longer the first time here, as the library's holds are measured.</span>`;
+      if (first) $('#what').value = first.tag ? `video:${first.tag}` : `set:${first.id}`;
       const point = () => { const [kind, id] = $('#what').value.split(/:(.*)/); $('#describe').href = `/describe/${mid}?${kind}=${encodeURIComponent(id)}`; };
       $('#what').onchange = point; point();
       $('#go').onclick = async () => {
@@ -138,10 +157,30 @@ async function listPage() {
       };
     } catch (e) { $('#pick').innerHTML = `<p class="warn">${esc(e.message)}</p>`; }
   };
+  // as it's typed: a mesh's link or id looked up; anything else searched for by the site's page (its Meshes tab's search)
+  const idOf = t => ((t.match(/\/m\/([0-9a-f]{8,})\/?$/) || t.match(/^([0-9a-f]{12})$/) || [])[1] || '');
+  let wait = 0;
+  $('#mesh').oninput = () => {
+    clearTimeout(wait);
+    const t = $('#mesh').value.trim(), mid = idOf(t);
+    $('#pick').innerHTML = '';
+    if (mid) return lookup(mid);
+    if (!t) { $('#found').innerHTML = ''; return; }
+    wait = setTimeout(() => tellSite({ bm: 'find', q: t }), 200);
+  };
+  addEventListener('message', ev => {
+    const d = ev.data;
+    if (ev.origin !== location.origin || ev.source !== SITE || d?.bm !== 'found' || d.q !== $('#mesh').value.trim()) return;
+    $('#found').innerHTML = d.meshes.map(m => `<button data-mesh="${esc(m.id)}" ${m.beta ? '' : `disabled title="It has ${NO_BETA}"`}><span>${esc(m.name)}${m.climbs > 1 ? ` <small>${m.climbs} climbs</small>` : ''}</span>
+      <small>${m.beta ? esc(m.area) : 'no beta yet'}</small></button>`).join('')
+      + (d.total > d.meshes.length ? `<small>and ${d.total - d.meshes.length} more: type more of its name</small>` : '')
+      + (d.meshes.some(m => !m.beta) ? `<small>Greyed ones have ${NO_BETA}.</small>` : '') || '<small>No mesh matches.</small>';
+  });
+  $('#found').onclick = ev => { const b = ev.target.closest('button[data-mesh]'); if (b) lookup(b.dataset.mesh); };
   say('');
-  // opened for a mesh (a card's button in the site's page, ?mesh=): looked up at once, and shown
-  const asked = new URLSearchParams(location.search).get('mesh') || '';
-  if (/^[0-9a-f]{8,}$/.test(asked)) { $('#mesh').value = asked; await $('#find').onclick(); $('#mesh').closest('label').scrollIntoView({ block: 'start' }); }
+  // opened for a mesh (a card's button in the site's page, ?mesh=, and ?climb= on a mesh of several): looked up at once, and shown
+  const asked = new URLSearchParams(location.search);
+  if (/^[0-9a-f]{8,}$/.test(asked.get('mesh') || '')) { await lookup(asked.get('mesh'), asked.get('climb')); $('#mesh').closest('label').scrollIntoView({ block: 'start' }); }
 }
 
 function where(plan, h, panels) {

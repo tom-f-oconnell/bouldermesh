@@ -3821,8 +3821,9 @@ Measured on made-up climbs (`tests/test_replica.py`, `tests/test_replica_server.
 
 ### Asked for from a mesh's card
 
-A mesh's card has a button for it (two overlapped holds, under the embed button; the owner's climb cards too), as
-that's where someone looking at a climb is, not on a gym's page.
+A mesh's card has a button for it (two overlapped holds, under the embed button), as that's where someone looking at
+a climb is, not on a gym's page. The owner's climb cards (Jobs > Climbs) have none: every climb with a mesh is found
+on a mesh's card.
 
 - **Who.** Editors, and any account that has accepted the terms (`USER_MAY`): before, editors alone. A plan takes a
   minute of one thread, so an account that isn't an editor may have three waiting at once (`REPLICAS_WAITING`), and
@@ -3831,6 +3832,14 @@ that's where someone looking at a climb is, not on a gym's page.
 - **Which gym.** An account lists the gyms it climbs at in its panel (`gyms` in accounts.sqlite, twelve at most,
   only gyms it may see), and the button's menu offers those, with any other behind *Another gym…*. With none listed
   (and for the owner's token, which is no account) the menu is a search of every gym by name.
+- **Which climb**, on a mesh of several: the menu asks first, from the mesh's beta as the 3D view lists it by climb
+  (a set's climb; a video's climbs, of those on the mesh). A climb with no beta is listed greyed, saying it has none
+  annotated and so can't be replicated, rather than left out, so nobody wonders where it went. Beta tied to no one
+  climb is offered last. The setter lists "Whose holds" under the same headings and starts on the climb picked. A
+  video of two of the mesh's climbs is under both.
+- **Found from the setter too.** Its box searches as the Meshes tab does (the site's page answers the frame, from
+  the same words-in-a-mesh's-names test and its own list, so the two can't drift apart), or takes a mesh's link.
+  Meshes with no beta are listed greyed, for the same reason.
 - **Then** the gym's setter opens in the gyms' side of the page with the mesh looked up
   (`/gym/<id>/replicas?mesh=<id>`), the list of meshes left as it was, to set another from.
 - **Boards.** The menu lists the boards whose hold shapes have models (`models` in `/api/boards`). None has, so it's

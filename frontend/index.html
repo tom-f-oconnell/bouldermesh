@@ -307,7 +307,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #setmenu{position:fixed;z-index:1200;display:flex;flex-direction:column;gap:6px;padding:10px;border-radius:8px;width:270px;max-width:calc(100vw - 16px);
     max-height:calc(100vh - 16px);overflow:auto;background:var(--panel);border:1px solid var(--line);box-shadow:0 4px 16px rgba(0,0,0,.3)}
   #setmenu[hidden]{display:none} #setmenu .what{font-size:12px;color:var(--mute)} #setmenu .what b{color:var(--fg)}
-  #setmenu button.gym{display:flex;gap:8px;align-items:baseline;text-align:left;width:100%} #setmenu button.gym small{color:var(--mute);white-space:nowrap}
+  #setmenu button.gym,#setmenu button.climb{display:flex;gap:8px;align-items:baseline;text-align:left;width:100%} #setmenu button small{color:var(--mute);white-space:nowrap}
+  #setmenu button.climb:disabled{opacity:.5;cursor:not-allowed}
   #setmenu .hint{font-size:11px;color:var(--mute)} #setmenu .hint a{color:var(--acc);cursor:pointer}
   #setmenu select,#setmenu input{width:100%} #setmenu .found{display:flex;flex-direction:column;gap:4px}
   body.thumb #setmenu,body.embed #setmenu{display:none!important}
@@ -1907,6 +1908,15 @@ function gymSaid(ev){
     gymOpen = d.path.split('/')[2]; gymAt = d.path;
     document.querySelectorAll('#gyms .orow').forEach(b => b.classList.toggle('on', b.dataset.gym === gymOpen));
     if (rightNow() === 'gym') gymAddress();
+  } else if (d.bm === 'find') {     // the setter's search for a climb's mesh: as the Meshes tab's search finds them, the newest first
+    const words = fold(d.q).split(/\s+/).filter(Boolean), q = d.q, to = ev.source;
+    Promise.resolve(pageListed).then(() => {
+      const found = words.length ? meshesCache.filter(m => !m.replaced_by && words.every(w => meshHay(m).includes(w))).sort((a, b) => (b.created || 0) - (a.created || 0)) : [];
+      to.postMessage({ bm: 'found', q, total: found.length, meshes: found.slice(0, 20).map(m => {
+        const n = new Set([...(m.boulder_climbs || []), ...(m.climbs || [])].map(c => c.id)).size;
+        return { id: m.id, name: meshTitle(m), climbs: n, beta: hasBeta(m), area: (m.areas || [])[0] || '' };
+      }) }, location.origin);
+    });
   } else if (d.bm === 'gyms') closeGym();
   else if (d.bm === 'changed') { gymsAsked = 0; gymKey = ''; loadGyms(); }
   else if (d.bm === 'mesh' && /^[0-9a-f]+$/.test(d.id || '')) {
@@ -2101,13 +2111,25 @@ async function copyEmbed(title, path, btn){
   btn.innerHTML = COPIED_ICON; setTimeout(() => { btn.innerHTML = EMBED_ICON; }, 1500);
 }
 // A card's replica button: its climb set in a gym, from the gym's own holds (replica.html, in the gyms' side of the page:
-// the setter opens with the mesh looked up). Its menu picks where: the account's own gyms (its account panel's My gyms),
+// the setter opens with the mesh looked up). Its menu picks which climb, on a mesh of more than one (those with no beta
+// greyed, as there's nothing of theirs to set), then where: the account's own gyms (its account panel's My gyms),
 // or any gym by name while it has none; and a board, of those whose holds have models. For whoever may ask for one
 // (server.py's USER_MAY): editors, and accounts that have accepted the terms. Not in the phone apps.
 const REPLICA_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.6 10.3C2.9 9.7 1.8 8.3 1.8 6.4c0-2.5 1.9-4.3 4.5-4.3 2.2 0 3.9 1.2 4.4 3"/><path d="M6.2 10.4c0-2.4 1.8-4 4.2-4 2.3 0 4 1.6 4 3.8 0 2.3-1.7 3.9-4.2 3.9-2.3 0-4-1.5-4-3.7z"/><circle cx="10.3" cy="10.2" r=".7" fill="currentColor"/></svg>';
 const settable = () => !APP && !thumbMode && !embedMode && (editor || !!account?.accepted);
 const replicaBtn = () => `<button class="sm sec cardreplica" aria-label="Set it in a gym" title="Set this climb in a gym: which of the gym's holds to put where on its walls, to stand in for the rock's">${REPLICA_ICON}</button>`;
 const SET_FOUND = 8;      // gyms a search in the menu lists at once
+const NO_BETA = 'no beta annotated yet, so it can\'t be replicated';
+// A mesh's climbs for setting, from its beta (/api/meshes/<id>/beta): [{id, name, n: its sets and videos with holds}]
+// in the mesh's order, then what's tied to none of them (id ''), if there's any. None on a mesh of one climb or of none known.
+function settableClimbs(b){
+  const names = b.climbs || {}, ids = Object.keys(names);
+  if (ids.length < 2) return [];
+  const sets = (b.sets || []).filter(x => (x.holds || []).length), vids = (b.found?.videos || []).filter(v => !v.hidden && (v.holds || []).some(h => !h.off));
+  const out = ids.map(id => ({ id, name: names[id], n: sets.filter(x => x.climb === id).length + vids.filter(v => (v.climbs || []).includes(id)).length }));
+  const loose = sets.filter(x => !names[x.climb]).length + vids.filter(v => !(v.climbs || []).some(id => names[id])).length;
+  return loose ? [...out, { id: '', name: 'Beta tied to no one climb', n: loose }] : out;
+}
 function gymsNamed(text, but = []){
   const words = text.toLowerCase().split(/\s+/).filter(Boolean);
   return gymsCache.filter(g => !but.includes(g.id) && (words.length ? g.named && words.every(w => g.name.toLowerCase().includes(w)) : true));
@@ -2122,11 +2144,25 @@ async function setMenu(btn, mid, title){
     menu.style.left = Math.max(8, Math.min(r.left, innerWidth - menu.offsetWidth - 8)) + 'px';
     menu.style.top = Math.max(8, Math.min(r.bottom + 4, innerHeight - menu.offsetHeight - 8)) + 'px';
   };
-  const head = `<span class="what">Set <b>${esc(title)}</b> in a gym, from its holds</span>`;
+  let head = `<span class="what">Set <b>${esc(title)}</b> in a gym, from its holds</span>`;
   menu.innerHTML = `${head}<span class="hint"><span class="minispin"></span> loading…</span>`;
   menu.hidden = false; place();
-  await Promise.all([loadGyms(), boardsCache ? null : loadBoards(true)]);
+  menu.oninput = menu.onchange = menu.onclick = null;
+  const [, , beta] = await Promise.all([loadGyms(), boardsCache ? null : loadBoards(true), api(`/api/meshes/${mid}/beta`).catch(() => null)]);
   if (menu.hidden || menu.dataset.mesh !== mid) return;
+  const climbs = beta ? settableClimbs(beta) : [];
+  let climb = null;     // the climb picked, of a mesh of several ('' for the beta tied to none): asked first
+  if (climbs.length) {
+    climb = await new Promise(done => {
+      menu.innerHTML = `<span class="what">Which climb of <b>${esc(title)}</b>?</span>${climbs.map(c => `<button class="sm sec climb" data-climb="${esc(c.id)}" ${c.n ? '' : `disabled title="It has ${NO_BETA}"`}>
+        <span class="grow">${esc(c.name)}</span><small>${c.n ? plural(c.n, 'beta') : 'no beta yet'}</small></button>`).join('')}
+        ${climbs.some(c => !c.n) ? `<span class="hint">Greyed climbs have ${NO_BETA}.</span>` : ''}`;
+      place();
+      menu.onclick = ev => { const b = ev.target.closest('button.climb'); if (b) done(b.dataset.climb); };
+    });
+    if (menu.hidden || menu.dataset.mesh !== mid) return;
+    head = `<span class="what">Set <b>${esc(climbs.find(c => c.id === climb).name)}</b> in a gym, from its holds</span>`;
+  }
   const mine = (account?.gyms || []).map(id => gymsCache.find(g => g.id === id)).filter(Boolean);
   const row = g => `<button class="sm sec gym" data-gym="${esc(g.id)}"><span class="grow">${esc(g.name)}</span><small>${plural(g.holds, 'hold')}</small></button>`;
   const boards = (boardsCache?.boards || []).filter(b => b.models);
@@ -2157,18 +2193,11 @@ async function setMenu(btn, mid, title){
     const g = ev.target.closest('button.gym');
     if (!g) return;
     closeSetMenu();
-    openGym(g.dataset.gym, `/gym/${g.dataset.gym}/replicas?mesh=${mid}`);
+    openGym(g.dataset.gym, `/gym/${g.dataset.gym}/replicas?mesh=${mid}${climb != null ? '&climb=' + encodeURIComponent(climb) : ''}`);
   };
 }
 document.addEventListener('pointerdown', ev => { if (!$('#setmenu').hidden && !ev.target.closest('#setmenu, .cardreplica')) closeSetMenu(); });
 addEventListener('keydown', ev => { if (ev.key === 'Escape' && !$('#setmenu').hidden) closeSetMenu(); });
-// A climb's card: the mesh View would show, if it has holds to set (found in its videos, or marked)
-function setClimb(c, btn){
-  const p = pickClimbMesh(c.id, climbHides()), m = p && meshesById[p.id];
-  if (!m) return toast('No mesh is linked to this climb yet.');
-  if (!hasBeta(m)) return toast('Its mesh has no beta yet: no holds found in its videos, and none marked on it. There\'s nothing to set.', 6000);
-  setMenu(btn, m.id, named(c));
-}
 function linkMenu(x, y){
   const choices = linkable ? shareChoices() : [];
   if (!choices.length) return;
@@ -4673,14 +4702,12 @@ function climbCard(c){
   d.innerHTML = `<div class="row"><span class="name grow">${esc(namedParts(c).name)} <small>${esc(gradeLeft(c))}</small>${c.kind==='area'?'<span class="tag">area</span>':''}<span class="tag src">${esc(SOURCE_TAG[c.source] || c.source)}</span>${ownN>0?`<span class="tag ok">${ownN} mesh</span>`:''}${!c.n_links && c.n_shared?`<span class="tag" title="Not meshed on its own: an area linked it to the mesh made for ${esc(c.shared_of)}, as it's on the same boulder (before areas meshed every climb). That mesh may not show this climb's side.">no mesh of its own · via ${esc(c.shared_of)}</span>`:''}${boulderN>0?'<span class="tag ok" title="Its boulder has a mesh of its own, from the photos of every climb on it">boulder mesh</span>':''}${hiddenN?`<span class="tag" style="color:var(--bad)" title="${allHidden ? 'Every mesh of it is hidden from visitors as a failure: to them it has no mesh, and it isn\'t among the meshed climbs' : `${hiddenN} of its meshes ${hiddenN === 1 ? 'is' : 'are'} hidden from visitors as failures`}">${allHidden ? 'hidden: mesh failed' : `${hiddenN} mesh${hiddenN === 1 ? '' : 'es'} hidden`}</span>`:''}${oldN?`<span class="tag" title="Made before the rules for what an area meshes last changed (which climbs make one boulder, which photos the filter keeps): to be made again under them">${oldN} old mesh${oldN === 1 ? '' : 'es'}</span>`:''}${multi?`<span class="tag" title="Its own meshes, and pools of it with others: ${c.n_links}; its boulder's: ${c.n_boulder}">${meshes} meshes</span>`:''}${c.coords_doubt?`<span class="tag bad" title="${esc(c.coords_doubt.why)}">⚠ coordinates</span>`:''}</span>
       ${linkable && c.slug ? '<button class="sm sec cardshare" aria-label="Share" title="Share a link to this climb, which opens its newest mesh: on a phone, with its apps; elsewhere, copied for you to paste">' + SHARE_ICON + '</button>' : ''}
       ${embeddable && c.slug && (c.n_links || c.n_boulder || c.n_shared) ? '<button class="sm sec cardembed" aria-label="Embed" title="Embed: copy the code that shows this climb\'s newest mesh in 3D on another site\'s page">' + EMBED_ICON + '</button>' : ''}
-      ${settable() && (c.n_links || c.n_boulder || c.n_shared) ? replicaBtn() : ''}
       <button class="sm ${shownClimbs().has(c.id) ? '' : 'sec '}viewmesh" ${c.n_links || c.n_boulder || c.n_shared ? '' : 'disabled'} title="${c.n_links ? 'Show its newest mesh' : c.n_boulder ? 'Show its boulder\'s mesh, from where its own photos were taken' : c.n_shared ? 'Show the mesh of another climb on its boulder' : 'No mesh is linked to it yet'}">View</button></div>
     <div class="meta">${esc(c.boulder_name && c.boulder_name!==c.name ? c.boulder_name + ' · ' : '')}${esc((c.area_path||[]).slice(-3).join(' › '))}</div>
     <div class="meta">📍 <b>${fmtLL(c.lat,c.lng)}</b> ${c.coord_source?`<small>(${esc(c.coord_source)})</small>`:'<small>no coordinates</small>'} · ${c.n_images} photo(s) · ${c.n_videos} video(s)</div>
     ${c.coords_doubt ? `<div class="meta bad">Coordinates look wrong: ${esc(c.coords_doubt.why)}.${c.url ? ` <a href="${esc(c.url)}" target="_blank" rel="noopener">Put them right on ${esc(SOURCE_NAME[c.source] || c.source)} ↗</a>, then paste its link above to import it again.` : ''}</div>` : ''}`;
   d.querySelector('.cardshare')?.addEventListener('click', ev => { ev.stopPropagation(); shareLink(named(c), `${location.origin}/c/${c.slug}`, ev.currentTarget); });
   d.querySelector('.cardembed')?.addEventListener('click', ev => { ev.stopPropagation(); copyEmbed(named(c), `/c/${c.slug}`, ev.currentTarget); });
-  d.querySelector('.cardreplica')?.addEventListener('click', ev => { ev.stopPropagation(); setClimb(c, ev.currentTarget); });
   d.querySelector('.viewmesh').onclick = ev => { ev.stopPropagation(); guardedPress(ev, () => startClimbMesh(c.id, 'climb', climbHides())); };
   d.onclick = ev => { if (ev.target.closest('button, a, select, input, label')) return; guardedPress(ev, () => { c.id === openClimbId && openClimbEl || c.id === climbOpening?.id ? closeClimb() : openClimb(c.id); }); };
   return d;
