@@ -88,8 +88,8 @@ DEFAULTS = {
     # it before meshing), rather than on this server; here if none takes it within 3 minutes, or it fails
     "relevance.machines": True,
     "mesh.texture_every_second": True,     # a mesh is textured from every second photo (meshopts.py's texture_every)
-    # which of COLMAP's mappers places a mesh's cameras (meshopts.py's method): "incremental", 3.9.1's, or "global",
-    # COLMAP 4.2.1's global mapper (6-14 times faster, the default Nov 15-17, but it misplaced groups of cameras in many
+    # which of COLMAP's mappers places a mesh's cameras (meshopts.py's method): "incremental" or "global", both COLMAP
+    # 4.2.1's since Nov 20 (global: 6-14 times faster, the default Nov 15-17, but it misplaced groups of cameras in many
     # meshes: experiments/mapper/global-mapper-issues.md); every other step is the same
     "mesh.mapper": "incremental",
     # find beta in each new mesh with video frames placed in it, while its videos are still in the cache; and delete

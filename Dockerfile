@@ -37,9 +37,8 @@ RUN git clone --depth 1 --branch 3.9.1 https://github.com/colmap/colmap.git /opt
       "-DCMAKE_CXX_FLAGS=-include memory -include cstdint" \
  && cmake --build /opt/colmap/build -j "$(( $(nproc) / 2 + 1 ))" -- -k 0 && cmake --install /opt/colmap/build
 
-# COLMAP 4.2.1, for its global mapper only (pipeline.py, MAPPER): on the mapper benchmark's boulders it placed the cameras
-# 6-14 times faster than 3.9.1's incremental mapper, with as many photos placed (design.md, "The global mapper").
-# Everything else (features, matching, the rest step, levelling, undistorting) stays on 3.9.1 above. Either stage has
+# COLMAP 4.2.1, for every step since PIPELINE_VERSION 2 (Nov 20: features, matching, both mappers, the rest step,
+# levelling, undistorting; pipeline.py's COLMAP). 3.9.1 above is kept only for A/B tests (pipeline.use_colmap()). Either stage has
 # experiments/mapper/patch_colmap.py, whose BENCH_BA / BENCH_GP lines in a job's log say which device and solver each
 # solve used (pipeline.py counts them, and says so loudly when the GPU was chosen and a large solve ran on the CPU).
 # Its binary and every library it loads but glibc's, libstdc++'s, libgcc's and the GPU driver's go to /opt/colmap4, run
