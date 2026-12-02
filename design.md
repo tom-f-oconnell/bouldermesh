@@ -4093,7 +4093,7 @@ Mirror's holds. It's written as heights, a picture, a GLB (panel and holds as on
 | lay on the board well enough to use | 8: 6 of the 4K video's, 2 of the others' |
 | holds cut out of them | 1,072 cuts of 764 holds, on 4 boards |
 | shapes with a relief | 103 of 106; 90 from two holds or more, 70 from four or more |
-| a Mirror 12x12 put together | 460 of its 498 holds with the 4K video's shapes alone (89), more with all 103 |
+| a Mirror (or Spray) 12x12 put together | 476 of its 498 holds, from 102 shapes (460 from the 4K video's 89 alone) |
 
 - **A moving camera is rare, and a steady one rarer.** Sessions are filmed from a tripod, or by hand following the
   climber: of the 30 stretches of 1080p video, 26 made a cloud and 2 lay on the board to within 15 mm with a panel
