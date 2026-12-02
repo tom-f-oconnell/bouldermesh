@@ -106,11 +106,37 @@ server.settings().update({"viewer.preview_faces": 40})
 assert server.pack_mesh("bbbbbbbbbbbb") and sent[-1][1] == ["mesh/mesh.glb"] and "full" in sent[-1][2]["keep"] and sent[-1][-2:] == (600, pullwork.PRIO_BACKFILL)
 assert (d / "packed" / "mesh.full.glb").stat().st_ino == ino and glbpack.made_for(glbpack.record(d / "mesh.glb"), 40)
 server.settings().update({"viewer.preview_faces": 30})
-for n, do in enumerate(("away", "fail", "cut", "other", "link", "changed")):
+for n, do in enumerate(("away", "fail", "cut", "other", "link")):
     mode["do"], mid = do, f"cccccccccc{n:02d}"
     e = mesh(mid)
     mode["glb"], before = e / "mesh.glb", len(here)
     assert server.pack_mesh(mid) and len(here) == before + 1 and read(e) == want, do
+# its GLB changed while a machine made its copies (its textures packed tighter): not made of what was sent, nor here
+# of the textures it had then, but queued again (pack_worker()); then made of it as it is
+mode["do"], mid = "changed", "cccccccccc05"
+e = mesh(mid)
+mode["glb"], before = e / "mesh.glb", len(here)
+try:
+    server.pack_mesh(mid)
+    raise AssertionError("made of a GLB that changed")
+except server.PackChanged:
+    pass
+assert len(here) == before and not glbpack.record(e / "mesh.glb")
+assert server.pack_mesh(mid) and read(e) == want, "made once it stayed as it was"
+# a texture gone (renamed by packing them tighter) while it was made here: the same
+server.offloading = lambda: False
+mid = "cccccccccc06"
+e = mesh(mid)
+tex = next(e.glob("*.png"))
+real_shrink = server.shrink_texture
+server.shrink_texture = lambda f: tex.rename(e / "gone.png") or real_shrink(f)
+try:
+    server.pack_mesh(mid)
+    raise AssertionError("made of a texture that's gone")
+except server.PackChanged:
+    pass
+server.shrink_texture = real_shrink
+server.offloading = lambda: True
 mode["do"] = "work"
 assert server.MACHINES.able and not list((tmp / "data" / "compute").glob("bm-remote-*"))
 server.MACHINES.able = lambda kind: 0

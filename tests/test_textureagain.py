@@ -110,6 +110,23 @@ with tempfile.TemporaryDirectory() as td:
             raise AssertionError("not the same faces")
         except textureagain.NotSame as e:
             assert why in str(e), e
+    # the one face left, a sliver whose corner moved past a quarter of its shortest edge but a few tol: its own
+    c = moved.copy()
+    k = next(i for i in range(40, n) if perm[i] not in (7, 11))
+    c[k] = [[0, 0, 0], [5, 0, 0], [5, 1e-4, 0]]
+    sliver = base.copy()
+    sliver[perm[k]] = c[k]
+    c[k, 2, 1] += 0.004
+    glb(d / "sliver-old.glb", sliver.reshape(-1, 3), np.arange(3 * n).reshape(n, 3))
+    glb(d / "sliver.glb", c.reshape(-1, 3), np.arange(3 * n).reshape(n, 3))
+    assert textureagain.face_order(d / "sliver-old.glb", d / "sliver.glb")[k] == perm[k]
+    c[k, 2, 1] += 0.5
+    glb(d / "sliver.glb", c.reshape(-1, 3), np.arange(3 * n).reshape(n, 3))
+    try:
+        textureagain.face_order(d / "sliver-old.glb", d / "sliver.glb")
+        raise AssertionError("too far")
+    except textureagain.NotSame as e:
+        assert "the one left is" in str(e), e
     try:
         textureagain.face_order(d / "old.glb", d / "fewer.glb")
         raise AssertionError("fewer faces")

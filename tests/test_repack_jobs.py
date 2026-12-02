@@ -124,9 +124,10 @@ assert args == {"slow": True, "mesh": stamp0}, args
 assert same["rules"] == texrepack.VERSION
 st = server._repack_state["aaaaaaaaaaaa"]
 assert st["status"] == "done" and st["frac"] == 1.0 and st["share"] < 0.5, st
-assert texrepack.images_of(big / "mesh.glb") == ["tex_0-tight.png"] and texrepack.packed(big) and packs == ["aaaaaaaaaaaa"]
+assert texrepack.images_of(big / "mesh.glb") == ["tex_0-tight.png"] and texrepack.packed(big) and not packs
 assert "packed tighter" in (big / "texrepack.log").read_text()
-server._repack_busy.discard("aaaaaaaaaaaa")
+server.repack_ended("aaaaaaaaaaaa")
+assert packs == ["aaaaaaaaaaaa"] and "aaaaaaaaaaaa" not in server._repack_busy, "its copies once it's done"
 assert server.repack_candidates(100) == ([], 1), "packed now"
 assert not server.run_repack("aaaaaaaaaaaa") and len(sent) == 1, "packed already: not sent again"
 print("packing a new mesh OK")

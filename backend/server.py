@@ -2125,6 +2125,11 @@ _pack_lock = threading.Lock()
 _packing: dict[str, int] = {}          # meshes queued, and how soon: 0 asked for by a viewer or new, 1 catching up
 _pack_failed: dict[str, list] = {}     # meshes whose packing failed, and the version of the GLB that failed
 _pack_now: dict[str, float] = {}       # the meshes being packed now, and since when
+
+
+class PackChanged(RuntimeError):
+    """A mesh's GLB or its textures changed while its copies were made (its textures packed tighter, or textured again):
+    queued again, not a failure."""
 _pack_here = threading.Lock()          # held while one is packed on this server: one at a time, whatever machines do
 COPIES_SCRIPT = 35                     # the oldest machines' script that makes copies and draws pictures
 COPIES_AT_ONCE, PICTURES_AT_ONCE = 4, 4     # meshes handed to machines at a time
@@ -2245,6 +2250,13 @@ def pack_mesh(mid: str, urgent: bool = False) -> bool:
     if mode != "hidden" and _has("PIL"):
         images = [src.parent / u for u in glbpack.image_files(src)]
         images = [f for f in images if f.is_file() and f.suffix.lower() in (".png", ".jpg", ".jpeg")]
+    began = glbpack.stamp(src)
+
+    def changed() -> bool:
+        try:
+            return glbpack.stamp(src) != began or not all(f.is_file() for f in images)
+        except OSError:
+            return True
     # sent only the textures with copies to make
     bare = [f for f in images if not list((src.parent / "smaller").glob(f"{f.stem}-[0-9]*.jpg"))]
     if (rec or {}).get("unfilled"):     # all of them again
@@ -2270,16 +2282,25 @@ def pack_mesh(mid: str, urgent: bool = False) -> bool:
             finish(away["maker"])
             return True
         except Exception as e:  # noqa: BLE001 - a file it sent isn't right, or the mesh changed
+            if changed():
+                raise PackChanged(f"{type(e).__name__}: {e}") from e
             print(f"{mid}: what a machine made of its copies wasn't used ({type(e).__name__}: {e}): here instead", flush=True)
         finally:
             shutil.rmtree(away["back"], ignore_errors=True)
     with _pack_here:
+        if changed():
+            raise PackChanged("before it was made here")
         rec = glbpack.record(src)
         if not (rec and glbpack.made_for(rec, preview_faces)):
             for f in images if (rec or {}).get("unfilled") else []:
                 for c in (src.parent / "smaller").glob(f"{f.stem}-[0-9]*.jpg"):
                     c.unlink()
-            finish()
+            try:
+                finish()
+            except Exception as e:
+                if changed():
+                    raise PackChanged(f"{type(e).__name__}: {e}") from e
+                raise
     return True
 
 
@@ -2291,13 +2312,19 @@ def pack_worker() -> None:
         with _pack_lock:
             if mid in _pack_now or _packing.pop(mid, None) is None:
                 continue     # queued again sooner, and done then
+            if soon and mid in _repack_busy:
+                continue     # its textures are to be packed tighter, which replaces them: queued again after (repack_worker())
             _pack_now[mid] = began = time.time()
         use_processing_cores()
         ok = None       # nothing to make
+        again = False
         try:
             if pack_mesh(mid, urgent=not soon):
                 _pack_took[:] = [*_pack_took[-19:], time.time() - began]
                 ok = True
+        except PackChanged as e:
+            print(f"{mid}: its mesh changed while its copies were made ({e}): queued again", flush=True)
+            again = True
         except Exception as e:  # never let the thread die
             ok = False
             print(f"{mid}: packing for viewing failed: {type(e).__name__}: {e}", flush=True)
@@ -2310,6 +2337,8 @@ def pack_worker() -> None:
                 pass
         finally:
             _pack_now.pop(mid, None)
+        if again:
+            queue_pack(mid, urgent=not soon)
         if ok is not None:
             PACK_WORK.ended(ok)
 
@@ -12026,8 +12055,15 @@ def repack_worker() -> None:
         if again:
             threading.Timer(REPACK_WAIT, lambda mid=mid: _repacks.put(mid)).start()
         else:
-            _repack_busy.discard(mid)
-            REPACK_WORK.ended(st.get("status") == "done")
+            repack_ended(mid)
+
+
+def repack_ended(mid: str) -> None:
+    """A mesh's textures packed tighter, or not: its copies queued, of its new textures or held back while it waited
+    (pack_worker())."""
+    _repack_busy.discard(mid)
+    queue_pack(mid)
+    REPACK_WORK.ended((_repack_state.get(mid) or {}).get("status") == "done")
 
 
 class _RepackProgress:
@@ -12076,7 +12112,6 @@ def run_repack(mid: str) -> bool:
             rec = texrepack.install(mesh_dir, back / "out", log)
         finally:
             shutil.rmtree(back, ignore_errors=True)
-        queue_pack(mid)
         _repack_failed.pop(mid, None)
         st.update(status="done", frac=1.0, share=rec.get("share"), finished=time.time())
     except Exception as e:  # noqa: BLE001 - said in its log, and the mesh left as it was
@@ -12808,8 +12843,8 @@ def textured_again(mid: str, new: Path, record: Path, log, order=None) -> None:
     if rec is not None and record.exists():     # textured as this code textures now
         meshinputs.save(mesh_dir, {**rec, "texture": json.loads(record.read_text())})
         tiers_changed()
+    maybe_repack(mid)   # first: its copies wait for that (pack_worker())
     queue_pack(mid)
-    maybe_repack(mid)
     try:        # checked again at once, so that it leaves the admin page's list of black-patched ones
         got = texturecheck.check(mesh_dir)
         if got:

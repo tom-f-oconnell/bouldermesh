@@ -227,6 +227,7 @@ def same_faces(old: Path, new: Path, tol: float = 1e-4) -> str | None:
     return None if off <= tol * scale else f"its faces aren't in the same order or places (up to {off:.3g} apart)"
 
 
+LAST_MOST = 10          # times face_order()'s tol, how far the last face left may be from the last old one (_last())
 MOVED_MOST = 200_000    # faces matched by nearness rather than exactly (face_order()): beyond this many, they aren't the same
 
 
@@ -264,7 +265,7 @@ def face_order(old: Path, new: Path, tol: float = 1e-4):
     cand = so[np.where(ok, start + occ, 0)]
     ok &= (Co[cand] == Cn[sn]).all(axis=(1, 2))
     order[sn[ok]] = cand[ok]
-    left_new = np.flatnonzero(order < 0)
+    left_new, far = np.flatnonzero(order < 0), None
     if len(left_new):
         if len(left_new) > MOVED_MOST:
             raise NotSame(f"not used: textured again, {len(left_new)} of its {n} faces aren't where the mesh's are")
@@ -273,9 +274,11 @@ def face_order(old: Path, new: Path, tol: float = 1e-4):
         left_old = np.flatnonzero(~taken)
         _nearest(Co, Cn, left_old, left_new, order, limit)
         _farther(Co, Cn, order)
+        far = _last(Co, Cn, order, limit)
     if (order < 0).any() or len(np.unique(order)) != n:
         bad = int((order < 0).sum())
-        raise NotSame(f"not used: textured again, {bad or 'some'} of its faces aren't the mesh's own")
+        raise NotSame(f"not used: textured again, {bad or 'some'} of its faces aren't the mesh's own"
+                      + (f": {far}" if far else ""))
     return order
 
 
@@ -304,6 +307,30 @@ def _farther(Co, Cn, order) -> None:
             left_old = left_old[left_old != j]
             if not len(left_old):
                 return
+
+
+def _last(Co, Cn, order, limit: float) -> str | None:
+    """Match the one new face _farther() left (into order) to the one old face left, where that's all that's left of
+    either: within LAST_MOST times limit, and nearer as it is than with its corners turned. For one moved further than
+    _farther() allows, as a sliver's corner moved by stitching would be (The Big Slamm: 1 of its 2.99M faces, Dec 1,
+    why not known). Otherwise how far it was, for NotSame to say."""
+    import numpy as np
+    left_new = np.flatnonzero(order < 0)
+    if len(left_new) != 1:
+        return None
+    taken = np.zeros(len(Co), bool)
+    taken[order[order >= 0]] = True
+    left_old = np.flatnonzero(~taken)
+    if len(left_old) != 1:
+        return None
+    i, j = int(left_new[0]), int(left_old[0])
+    off = float(np.abs(Co[j] - Cn[i]).max())
+    turned = min(float(np.abs(Co[j][r] - Cn[i]).max()) for r in ([1, 2, 0], [2, 0, 1]))
+    if off <= LAST_MOST * limit and off < turned:
+        order[i] = j
+        return None
+    edges = np.linalg.norm(Co[j] - Co[j][[1, 2, 0]], axis=1)
+    return f"the one left is {off:.3g} from the one old face left (edges {edges.min():.3g} to {edges.max():.3g}, tol {limit:.3g})"
 
 
 def _hashes(C):
