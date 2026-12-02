@@ -17883,7 +17883,27 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_response(self, code, message=None):
         self.code = code
+        if self.began is not None and self.command in ("POST", "PATCH", "DELETE", "PUT") and code < 400:
+            # before the answer, as well as after it (handle_one_request()): the page asks for the list as soon as it has
+            # the answer, and through Caddy on another connection that asking was often in before the request's thread
+            # got to forgetting it, so it was given the copy from before the change (a mesh hidden as a failure, Dec 2026)
+            self.forget_lists()
         super().send_response(code, message)
+
+    def forget_lists(self):
+        """A change, unless a visitor reporting: the kept lists made again, waited for by who made it (forget_mesh_list()).
+
+        Returns:
+            Who made it (list_who()), or None.
+        """
+        if REPORT_PATH.fullmatch(urlparse(self.path).path):
+            return None
+        try:
+            who = list_who(self.is_editor(), self.who())
+        except Exception:  # noqa: BLE001 - still made again, only not waited for by its maker
+            who = None
+        forget_mesh_list(who)
+        return who
 
     def handle_one_request(self):
         """One request, then: a change by anyone but a visitor reporting (client_report(), feedback, a rating) has the
@@ -17898,11 +17918,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         took, path = time.monotonic() - self.began, urlparse(self.path).path
         if self.command in ("POST", "PATCH", "DELETE", "PUT") and not REPORT_PATH.fullmatch(path):
-            try:
-                who = list_who(self.is_editor(), self.who())
-            except Exception:  # noqa: BLE001 - still made again, only not waited for by its maker
-                who = None
-            forget_mesh_list(who)
+            who = self.forget_lists()     # again, for what's done after the answer (a job queued, say)
             try:
                 if who and who[0] == "editor" and not path.startswith(("/api/account/", "/api/uploads", "/api/debug/")):
                     record_change(self.who(), "request", None, path, f"{self.command} {path}", status=self.code)

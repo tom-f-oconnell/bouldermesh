@@ -146,7 +146,33 @@ def main() -> None:
     day = server.mesh_list_note()
     assert day and day.startswith("The list of meshes: ") and "waited for it" in day, day
     assert server.mesh_list_note() is None, "the day's counts start again"
+    answer_forgets()
     print("mesh list OK")
+
+
+def answer_forgets() -> None:
+    """A change's answer is sent only once the lists are forgotten: the page asks for the list as soon as it has the
+    answer, and that asking was given the copy from before the change (a mesh hidden as a failure, Dec 2026)."""
+    h = server.Handler.__new__(server.Handler)
+    h.command, h.path, h.began, h.request_version = "POST", "/api/meshes/abc/hide", 0.0, "HTTP/1.1"
+    h.is_editor, h.who = (lambda: True), (lambda: None)
+    order = []
+    real = server.forget_mesh_list
+    server.forget_mesh_list = lambda who=None: order.append(("forget", who))
+    try:
+        h.log_request = lambda *a: None
+        h._headers_buffer = []
+        orig = server.BaseHTTPRequestHandler.send_response_only
+        server.BaseHTTPRequestHandler.send_response_only = lambda self, *a: order.append(("answer",))
+        try:
+            h.send_response(200)
+            h.command = "GET"
+            h.send_response(200)
+        finally:
+            server.BaseHTTPRequestHandler.send_response_only = orig
+    finally:
+        server.forget_mesh_list = real
+    assert [o[0] for o in order] == ["forget", "answer", "answer"], order
 
 
 if __name__ == "__main__":
