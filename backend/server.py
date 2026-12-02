@@ -15658,6 +15658,8 @@ def _mesh_list(editor: bool, me: dict | None, waiting: dict[str, tuple]) -> list
     homes = boulder_homes([r for r in rows if not r.get("replaced_by")], pooled_views)
     least, known_on = settings().get("boulders.placed_percent"), climbs_by_area()
     own = scene_own(me["id"]) if me and limited(me) else set()
+    sourced = {c["id"]: c["source"] for c in q(f"SELECT id, source FROM climbs WHERE source IN ({','.join('?' * len(SOURCE_WORDS))})",
+                                               *SOURCE_WORDS.values())}
     for r in rows:
         if editor or r["id"] in own:
             r["scene_may"] = True       # may hide its splat and panorama (may_scene())
@@ -15672,6 +15674,10 @@ def _mesh_list(editor: bool, me: dict | None, waiting: dict[str, tuple]) -> list
             r["boulder_climbs"] = [{**c, "view": (views.get("climbs") or {}).get(c["id"]),
                                     "own": (views.get("unplaced") or {}).get(c["id"], 0)} for c in on.get(r["boulder"], [])]
             r["pooled"] = pooled_summary(r["boulder"], r["boulder_climbs"], kinds, r["id"], homes, least, known_on, r["source"] or "")
+        # where its climbs came from, other than Mountain Project: the Meshes tab's search matches them (SOURCE_WORDS)
+        srcs = {sourced[c["id"]] for c in r["climbs"] + r.get("boulder_climbs", []) if c["id"] in sourced}
+        if srcs:
+            r["climb_sources"] = sorted(srcs)
         # the Mountain Project page of the lowest area a mesh of several climbs is on: a pooled mesh's, or
         # that of the climbs linked to one, when they're all on one
         leaf = (pool_leaf(r["boulder"]) if r["boulder"] else

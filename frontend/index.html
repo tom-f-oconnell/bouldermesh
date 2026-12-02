@@ -4746,11 +4746,13 @@ $('#m-share').onclick = ev => {
   const text = $('#m-search').value.trim();
   shareLink(`BoulderMesh: ${text}`, `${location.origin}/#${new URLSearchParams({ find: text })}`, ev.currentTarget);
 };
-// /#find=<words> (and /#climbs=<words>, as the Climbs tab's search made them until Dec 2026): the Meshes tab, searched
+// /#find=<words> (and /#climbs=<words>, as the Climbs tab's search made them until Dec 2026): the Meshes tab, searched.
+// The old links' meshed=1 (Hide climbs without meshes) leaves out the climbs with no mesh yet, until the search is changed
 function openSearchLink(){
   const h = new URLSearchParams(location.hash.slice(1)), text = h.get('find') ?? h.get('climbs');
   if (text == null) return false;
   $('#m-search').value = text;
+  nomeshOff = h.get('meshed') === '1';
   searchShown(); setFull(false);
   goTab('meshes');
   return true;
@@ -5912,7 +5914,10 @@ function meshGrade(m){
 }
 // what the search looks through for a mesh: its name, its climbs' names and grades, its areas, and where they are; accents aside
 const fold = t => String(t ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-const meshHay = m => (m._hay ??= fold([m.name, ...[...(m.climbs || []), ...(m.boulder_climbs || [])].flatMap(c => [c.name, c.grade]), ...(m.areas || []), ...(m.area_path || [])].join(' ')));
+// where a mesh's climbs came from, other than Mountain Project, as searches name it (SOURCE_WORDS on the server)
+const SOURCE_HAY = { climbinghistory: 'climbinghistory climbing-history.org', openbeta: 'openbeta openbeta.io', kaya: 'kaya' };
+const meshHay = m => (m._hay ??= fold([m.name, ...[...(m.climbs || []), ...(m.boulder_climbs || [])].flatMap(c => [c.name, c.grade]), ...(m.areas || []), ...(m.area_path || []),
+                                     ...(m.climb_sources || []).map(s => SOURCE_HAY[s] || s)].join(' ')));
 let meshWords = [];     // the search's words, as the list was last drawn
 function meshMetric(m, key){
   const x = m.metrics || {};
@@ -6060,7 +6065,7 @@ function meshChips(all){
 }
 // ---- the Meshes tab's search: the meshes at once, here; and from the server, the climbs that match and have no mesh
 // yet, listed under them, each opening its details (its photos, its videos and where it is)
-let nomeshSeq = 0, nomeshT, nomeshFound = [];
+let nomeshSeq = 0, nomeshT, nomeshFound = [], nomeshOff = false;
 function renderNomesh(){
   const el = $('#m-nomesh'); el.replaceChildren();
   if (!nomeshFound.length) return;
@@ -6078,7 +6083,7 @@ const NOMESH_MOST = 30;
 async function searchNomesh(){
   const text = $('#m-search').value.trim(), seq = ++nomeshSeq;
   let found = [];
-  if (text) try { found = await api(`/api/climbs?${new URLSearchParams({ q: text, unmeshed: '1', sort: 'grade', limit: NOMESH_MOST })}`); } catch { return; }
+  if (text && !nomeshOff) try { found = await api(`/api/climbs?${new URLSearchParams({ q: text, unmeshed: '1', sort: 'grade', limit: NOMESH_MOST })}`); } catch { return; }
   if (seq !== nomeshSeq) return;
   nomeshFound = found.filter(c => c.kind !== 'mesh');
   renderNomesh();
@@ -6087,8 +6092,8 @@ function meshSearched(){
   searchShown(); renderMeshes(false);
   clearTimeout(nomeshT); nomeshT = setTimeout(searchNomesh, 300);
 }
-$('#m-search').oninput = meshSearched;
-$('#m-search-x').onclick = () => { $('#m-search').value = ''; meshSearched(); $('#m-search').focus(); };
+$('#m-search').oninput = () => { nomeshOff = false; meshSearched(); };
+$('#m-search-x').onclick = () => { $('#m-search').value = ''; nomeshOff = false; meshSearched(); $('#m-search').focus(); };
 // ---- rating a mesh, from its 3D view: bad, OK or good, and a comment. Kept in this browser (bm_ratings), and sent to the
 // site each time either changes, which keeps one of each for every browser (an id made here, bm_browser)
 const RATING_NAMES = { 1: 'bad', 2: 'OK', 3: 'good' };
