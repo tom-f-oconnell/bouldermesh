@@ -20,7 +20,8 @@ on the way up. So a video's own first and last holds say little of where its cli
   4. zones()      over every go of every video of the climb: it starts where the most videos' goes begin, and finishes
                   at the furthest any got
   5. given()      a video's holds by that: a go that began at the climb's start and got to its finish is a send, and
-                  a video with one shows that go's holds alone. Start holds are only those a go began on at the
+                  a video with one shows that go's holds alone; one with none, the fewest goes that together get as
+                  far as any did (covering()). Start holds are only those a go began on at the
                   climb's start; finish holds only those at the climb's finish. Holds touched by nobody on a go are
                   off
 
@@ -55,10 +56,10 @@ WENT_M = 0.5            # a go gets at least this far along the climb, on two ha
 PLANTED_M = 0.25        # on a go the feet move at least this far along the climb, and are on the mesh in FEET_ON or more of the
 FEET_ON = 0.1           # frames they're found in (where they're found in FEET_SEEN of the go's frames: else there's no telling).
 FEET_SEEN = 0.3         # Hands that go up over feet that stay put, or that are on ground the mesh hasn't, are a spotter's
-FORWARD = 0.4           # what "how far along a climb" is measured by: its videos' hands go on along it this much more than back
+FORWARD = 0.4           # what "how far along a climb" is measured by: its videos' hands get on along it this much more than back (forward())
 ZONE_M = 0.75           # goes that begin (or get) within this of each other along the climb begin (get to) the same place
 FEET_FAR = 1.3          # reaches from its climb's line a hold only feet were on can be (reach_of()): the line is where hands went
-VERSION = 3             # raised when any of this would come out differently: every mesh's holds are told again (betalines.key())
+VERSION = 4             # raised when any of this would come out differently: every mesh's holds are told again (betalines.key())
 
 
 class Along:
@@ -358,10 +359,12 @@ def held(video: dict, seen: dict, runs: list[dict]) -> list[tuple]:
 
 
 def forward(parts: list[list[tuple]], wheres: list[list[float]]) -> float:
-    """How far a climb's videos' hands go on along it, rather than back: of all that each hand moves along it from
-    one hold to its next within a stretch, the share that's onward less the share that's back, from -1 to 1. Along
-    where a climb really goes it's near 1, a hand's next hold being nearly always further on; along a line that's
-    somewhere else, or the wrong way round, or with whoever was followed not climbing, it's near 0 or below.
+    """How far a climb's videos' hands go on along it, rather than back: of how far each hand got along it in each
+    stretch (from its first hold in the stretch to its last), the share that's onward less the share that's back, from
+    -1 to 1. Along where a climb really goes it's near 1, a hand ending a stretch further on than it began; along a
+    line that's somewhere else, or the wrong way round, or with whoever was followed not climbing, it's near 0 or
+    below. Moves gone up and down again within a stretch, as someone working a move or feeling holds does, cancel out
+    (until Dec 2, 2026 each move counted, and a climb worked a lot, as a roof often is, wasn't told).
 
     Args:
         parts: each video's held().
@@ -370,12 +373,14 @@ def forward(parts: list[list[tuple]], wheres: list[list[float]]) -> float:
     on = back = 0.0
     for video, where in zip(parts, wheres):
         for _, hands, _ in video:
+            first: dict[str, int] = {}
             last: dict[str, int] = {}
             for x in hands:
-                if x[2] in last and last[x[2]] != x[3]:
-                    d = where[x[3]] - where[last[x[2]]]
-                    on, back = on + max(d, 0.0), back + max(-d, 0.0)
+                first.setdefault(x[2], x[3])
                 last[x[2]] = x[3]
+            for limb, k in first.items():
+                d = where[last[limb]] - where[k]
+                on, back = on + max(d, 0.0), back + max(-d, 0.0)
     return (on - back) / (on + back) if on + back > 0 else 0.0
 
 
@@ -624,13 +629,35 @@ def sent(go: dict, zone: dict, per_m: float) -> bool:
     return began(go, zone, per_m) and go["reach"] >= zone["finish"] - ZONE_M * per_m
 
 
+def covering(found: list[dict], zone: dict, per_m: float) -> list[dict]:
+    """The fewest of a video's goes that together go from its climb's start as far as any of them got: one set of
+    holds for a video with no send, rather than every try's. From the go that began at the start (or else the lowest)
+    and got furthest, each next is the one that began no further on than the last had got (within ZONE_M) and got
+    furthest past it (by more than ZONE_M: else it got to the same place); where none began that low, the one that
+    began nearest, leaving a gap rather than the rest of the climb out. Of goes as far, the later: a video's later
+    tries are its better ones."""
+    near = ZONE_M * per_m
+    low = [g for g in found if began(g, zone, per_m)] or [g for g in found if g["begin"] <= min(x["begin"] for x in found) + near]
+    chosen = [max(low, key=lambda g: (g["reach"], g["t0"]))] if low else []
+    while chosen and chosen[-1]["reach"] < zone["finish"] - near:
+        at = chosen[-1]["reach"]
+        further = [g for g in found if g["reach"] > at + near]
+        if not further:
+            break
+        on = [g for g in further if g["begin"] <= at + near]
+        if not on:      # none from where the last got to: the gap's left, and the next is the one that began nearest it
+            on = [g for g in further if g["begin"] <= min(x["begin"] for x in further) + near]
+        chosen.append(max(on, key=lambda g: (g["reach"], g["t0"])))
+    return sorted(chosen, key=lambda g: g["t0"])
+
+
 def given(video: dict, found: list[dict], zone: dict | None, per_m: float, level: float = 0.0) -> tuple[list[str], set[int], list[dict]]:
     """A video's holds' roles, and which are off, by its goes and its climb's start and finish.
 
     A video with a send shows that go's holds alone: the rest of the video is tries, and whatever else was followed.
     Of several, the last is the one: a video's send comes after its tries, and an earlier go that looks like one is
     more likely made of two tries, the second carried on from where the first got to. With none it shows the holds
-    of all its goes.
+    of the fewest goes that together get as far as any did (covering()), not every try's.
     A hold is a start hold if a go shown began on it at the climb's start, a finish hold if it's a hand's furthest
     along on a go shown that got to the climb's finish, and is itself there (of holds within `level` of a hand's
     furthest, the last held); else a hand hold, or a foot hold if only feet were on it.
@@ -649,7 +676,7 @@ def given(video: dict, found: list[dict], zone: dict | None, per_m: float, level
     near = ZONE_M * per_m
     sends = [g for g in found if zone and sent(g, zone, per_m)]
     best = max(sends, key=lambda g: g["t0"], default=None)
-    shown = [best] if best else found
+    shown = [best] if best else covering(found, zone, per_m) if zone else found
     starts, finishes, handed, on = set(), set(), set(), set()
     for g in shown:
         handed |= {x[3] for x in g["hands"]}

@@ -7358,7 +7358,7 @@ function renderBetaDebug(){
       ${d.with_climber ?? d.poses.length}${d.people ? ` (of ${plural(d.people, 'person', 'people')} followed through it, ${d.climbers} climbing)` : ''}, and matched to a placed frame in ${matched}. Top row:
       <span style="color:var(--ok)">matched</span>, <span style="color:var(--warn)">climber found, not matched</span>,
       <span style="color:var(--bad)">no climber</span>. Then its goes at the climb${Array.isArray(d.attempts) ? '' : ' (none told for it)'}:
-      <span style="color:var(--time)">a send</span>, <span style="color:var(--acc)">a go whose holds show</span>, and in grey one left out for the send.
+      <span style="color:var(--time)">a send</span>, <span style="color:var(--acc)">a go whose holds show</span>, and in grey one left out (for the send, or as no further than those shown).
       Below, each limb's holds, by role, faint where set aside.${d.approximate_lens ? ' Its placed frames\' lenses were approximate.' : ''}${d.placed_frames != null ? ` ${plural(d.placed_frames, 'frame')} of it placed on the mesh.` : ''}</div>
     ${d.image ? `<img class="still" src="/meshes/${dbg.mid}/${d.image}?v=${betaState?.found?.finished || ''}${d.photo_link ? '&amp;' + esc(d.photo_link) : ''}" alt="" title="The climber's hands (white) and feet (yellow), and the holds they stayed on, drawn on this video's frame placed in the mesh">` : ''}`;
   const still = el.querySelector('.still');
@@ -7516,7 +7516,7 @@ function debugTimeline(){
   x.font = '10px system-ui, sans-serif';
   const rows = ['seen', 'goes', 'lh', 'rh', 'lf', 'rf'];
   rows.forEach((r, k) => { x.fillStyle = col('--mute'); x.fillText(r === 'seen' ? 'looked at' : r === 'goes' ? 'goes' : LIMB_NAME[r], 2, 2 + k * rowH + 9); });
-  for (const g of d.attempts || []) {     // its goes at the climb: the send, the tries shown with it, and (grey) those left out
+  for (const g of d.attempts || []) {     // its goes at the climb: the send or the tries shown, and (grey) those left out
     const a = X(g.t0 - half), wide = Math.max(2, X(g.t1 + half) - a), say = g.sent ? 'send' : { fell: 'fell', down: 'came down', lost: 'lost', end: 'to the end' }[g.ended] || '';
     x.fillStyle = col(g.sent ? '--time' : g.shown ? '--acc' : '--mute');
     x.fillRect(a, 2 + rowH, wide, rowH - 3);
@@ -8352,12 +8352,13 @@ const videoSets = b => (b?.found?.videos || []).filter(v => v.holds?.length).map
 // roles: backend/betagoes.py by its goes at the climb, backend/betalines.py by its line): shown, and hidden unless asked for
 const onLine = v => (v.holds || []).filter(h => !h.off), offLine = v => (v.holds || []).filter(h => h.off);
 // What a video's goes at its climb came to (attempts, from backend/betagoes.py; none for a video it wasn't asked of): a
-// send, whose holds alone are shown; tries only, with no start or finish holds but those a try got to; or nobody climbing
+// send, whose holds alone are shown; tries only, the fewest that together got furthest shown, with no start or finish
+// holds but those a try got to; or nobody climbing
 const goNote = v => {
   if (!Array.isArray(v.attempts)) return '';
   const k = v.attempts.length;
   if (v.attempts.some(g => g.sent)) return `<small title="A go from the climb's start to its finish was found in it: its holds are that go's alone${k > 1 ? `, of ${k} goes` : ''}"><span style="color:var(--time)">send</span></small>`;
-  if (k) return `<small title="${k === 1 ? 'One go' : `${k} goes`} at the climb found in it, none from the climb's start to its finish (it began partway, fell, or was cut or lost before the top): a start or finish hold is only one the climb's other videos agree on">no send</small>`;
+  if (k) return `<small title="${k === 1 ? 'One go' : `${k} goes`} at the climb found in it, none from the climb's start to its finish (it began partway, fell, or was cut or lost before the top): its holds are those of the fewest goes that together got as far as any, and a start or finish hold is only one the climb's other videos agree on">no send</small>`;
   return '<small title="Nobody was found climbing in it: whoever was followed stayed on the ground, or didn\'t go anywhere">no go</small>';
 };
 // a new set (blank, or from: {set} or {video}; for a climb), the chosen one renamed, shown as from says (vis: BETA_VIS),

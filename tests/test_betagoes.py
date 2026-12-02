@@ -177,13 +177,22 @@ twice = Climber("twice")
 twice.climb(1.0, [1.0, 1.2, 1.4, 1.65, 1.9, 2.15, 2.4, 2.65, 2.9, 3.15, 3.4, 3.9]).off().stand([1.0, 0.0, 0.3], 3).off(2).climb(1.0, YS)
 one = told([twice.video()], LINE)["videos"]["twice"]
 assert [(g["sent"], g["shown"]) for g in one["goes"]] == [(True, False), (True, True)], one["goes"]
-# with no send in it, the holds of all its goes show, none a finish
+# with no send in it, the holds of the go that got furthest show (a try no further isn't another set), none a finish
 fails = Climber("fails")
 fails.climb(1.0, YS[:4]).off().stand([1.0, 0.0, 0.3], 3).off(2).climb(1.0, YS[:5])
 v = fails.video()
 one = told([send, v], LINE)["videos"]["fails"]
-assert [(g["sent"], g["shown"]) for g in one["goes"]] == [(False, True), (False, True)] and not one["off"], one
+assert [(g["sent"], g["shown"]) for g in one["goes"]] == [(False, False), (False, True)], one
 assert roles(one, v)["start"] == [1.0, 1.4] and "finish" not in roles(one, v)
+# and where no go got all the way, those that together do: one from the start, one from where it got to the finish
+# (a try no further than the first between them isn't shown). Minutes apart, the last isn't carried on from the try
+parts = Climber("parts")
+parts.climb(1.0, YS[:4]).off().stand([1.0, 0.0, 0.3], 3).off(2).climb(1.0, YS[:3]).off().stand([1.0, 0.0, 0.3], 3).off(120)
+parts.climb(1.0, YS[3:])
+v = parts.video()
+one = told([send, v], LINE)["videos"]["parts"]
+assert [(g["sent"], g["shown"]) for g in one["goes"]] == [(False, True), (False, False), (False, True)], one["goes"]
+assert roles(one, v)["start"] == [1.0, 1.4] and roles(one, v)["finish"] == [3.4, 3.9], roles(one, v)
 
 # ---- a fall: the hold slapped for a moment on the way wasn't held, and the go got no further than the one before
 fall = Climber("fall")
