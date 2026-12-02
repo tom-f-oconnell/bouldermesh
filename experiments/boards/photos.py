@@ -29,7 +29,7 @@ def size_of(holds: list[dict], r: dict) -> str:
     matched = set(r["match"].values())
     there: dict[str, bool] = {}
     for crop in layout_mod.SIZES[BIGGEST]:
-        mine = [i for i, h in enumerate(holds) if h["crop"] == crop and h["wood"] and r["in_view"][i]]
+        mine = [i for i, h in enumerate(holds) if h["crop"] == crop and h["wood"] != bool(r.get("dark")) and r["in_view"][i]]
         there[crop] = len(mine) >= EXTRA_FEW and sum(i in matched for i in mine) >= EXTRA_LEAST * len(mine)
     for size in sorted(layout_mod.SIZES, key=lambda s: len(layout_mod.SIZES[s])):
         if all(crop in layout_mod.SIZES[size] for crop, yes in there.items() if yes):
@@ -42,7 +42,7 @@ def best_fit(im, layouts: dict[tuple[str, str], list[dict]]) -> tuple[tuple[str,
     from which parts of that have spots (size_of()), and lined up again with that size's own holds, so that the holds
     a smaller board hasn't got aren't asked for. Between layouts, the one whose place for the board stands furthest above
     its next best: the wrong layout's best place is no better than chance (128 against 12, on one frame)."""
-    found = lineup.lattices(im)
+    found = lineup.lattices(im) + lineup.lattices(im, dark=True)       # by its wooden holds, and by its plastic ones
     best_key, best = None, {"ok": False, "why": "no layout fits", "spots": 0}
     for name in sorted({k[0] for k in layouts}):
         big = lineup.lineup(im, layouts[(name, BIGGEST)], found, gates=False)

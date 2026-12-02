@@ -9,6 +9,10 @@ holds until they agree (place()); and the picture's homography is fitted to the 
 is learned, and nothing is assumed of where the camera stood beyond the board's top being nearer the picture's top
 than its bottom is.
 
+Many boards are built on bare plywood instead: there the wooden holds hardly show and the black plastic ones do. So
+the same is done the other way round as well (`dark`): spots darker than what's round them, held against the layout's
+pattern of plastic holds. Whichever way places the board more clearly is the picture's.
+
     python3 lineup.py <table.json> <picture> [<overlay out.jpg>] [--size 12x12]
 """
 from __future__ import annotations
@@ -47,18 +51,18 @@ def work_size(im) -> tuple[np.ndarray, float]:
     return (cv2.resize(im, (int(round(w * s)), int(round(h * s))), interpolation=cv2.INTER_AREA) if s < 1 else im), min(s, 1.0)
 
 
-def spots(im, sigma: float) -> np.ndarray:
-    """Spots paler and yellower than what's round them, about 1.4 sigma in radius: [[x, y, how much it stands out]] in
-    the picture's own pixels (im at its working size), the strongest first."""
+def spots(im, sigma: float, dark: bool = False) -> np.ndarray:
+    """Spots paler and yellower than what's round them (or, with dark, darker than it), about 1.4 sigma in radius:
+    [[x, y, how much it stands out]] in the picture's own pixels (im at its working size), the strongest first."""
     shrink = max(1, int(sigma // 5))    # big spots are looked for in a smaller copy: the same answer, much sooner
     if shrink > 1:
         im = cv2.resize(im, (im.shape[1] // shrink, im.shape[0] // shrink), interpolation=cv2.INTER_AREA)
         sigma = sigma / shrink
     lab = cv2.cvtColor(im, cv2.COLOR_BGR2LAB).astype(np.float32)
     total = np.zeros(im.shape[:2], np.float32)
-    for ch in (lab[:, :, 0], lab[:, :, 2]):     # lightness, and yellow against blue
+    for ch in ((-lab[:, :, 0],) if dark else (lab[:, :, 0], lab[:, :, 2])):     # lightness, and yellow against blue
         d = cv2.GaussianBlur(ch, (0, 0), sigma) - cv2.GaussianBlur(ch, (0, 0), 2 * sigma)
-        total += d / (1.4826 * float(np.median(np.abs(d - np.median(d)))) + 1e-3)
+        total += (2.0 if dark else 1.0) * d / (1.4826 * float(np.median(np.abs(d - np.median(d)))) + 1e-3)
     k = int(2 * round(1.5 * sigma) + 1)
     peak = (total == cv2.dilate(total, np.ones((k, k), np.uint8))) & (total > SPOT_LEAST)
     ys, xs = np.nonzero(peak)
@@ -152,9 +156,10 @@ def bases() -> list[np.ndarray]:
     return [np.array([[a[0], b[0]], [a[1], b[1]]]) for a in SHORT for b in SHORT if abs(a[0] * b[1] - a[1] * b[0]) == 2]
 
 
-def place(at: dict[tuple[int, int], int], H: np.ndarray, holds: list[dict], centre, weight: np.ndarray | None = None) -> dict | None:
+def place(at: dict[tuple[int, int], int], H: np.ndarray, holds: list[dict], centre, weight: np.ndarray | None = None,
+          wood: bool = True) -> dict | None:
     """Which hold each spot of a grown lattice is: the board's own steps the lattice's two were, and how far it's slid,
-    such that the most spots land on wooden holds and the fewest on plastic ones or bare board.
+    such that the most spots land on wooden holds (plastic ones, if not wood) and the fewest on the others or bare board.
 
     Args:
         at, H: grow()'s lattice.
@@ -177,8 +182,8 @@ def place(at: dict[tuple[int, int], int], H: np.ndarray, holds: list[dict], cent
     wt = np.ones(len(nodes), np.float32) if weight is None else np.asarray([weight[at[tuple(n)]] for n in nodes], np.float32)
     for i, h in enumerate(holds):
         a, b = int(round(2 * h["col"])) - amin + pad, int(round(2 * h["row"])) - bmin + pad
-        W[a, b] = 1 if h["wood"] else -1
-        index[a, b] = i if h["wood"] else -1
+        W[a, b] = 1 if h["wood"] == wood else -1
+        index[a, b] = i if h["wood"] == wood else -1
     # the lattice's steps as the picture has them at its middle, to leave out ways round a camera couldn't see
     mid = apply(np.linalg.inv(H), [centre])[0]
     J = np.array([apply(H, [mid + d])[0] - apply(H, [mid])[0] for d in ((1, 0), (0, 1))]).T      # picture steps for a step of u, of v
@@ -219,11 +224,12 @@ def place(at: dict[tuple[int, int], int], H: np.ndarray, holds: list[dict], cent
     return best
 
 
-def fit(P: np.ndarray, match: dict[int, int], holds: list[dict]) -> dict | None:
-    """The homography from the board (mm) to the picture from matched spots, then again with every wooden hold whose
-    spot is where that puts it. Returns {"H", "match", "mm": each matched spot's distance from its hold, on the board}."""
+def fit(P: np.ndarray, match: dict[int, int], holds: list[dict], wood: bool = True) -> dict | None:
+    """The homography from the board (mm) to the picture from matched spots, then again with every wooden hold (plastic,
+    if not wood) whose spot is where that puts it. Returns {"H", "match", "mm": each matched spot's distance from its
+    hold, on the board}."""
     xy = np.array([[h["x"], h["y"]] for h in holds], float)
-    wood = np.array([h["wood"] for h in holds])
+    wood = np.array([h["wood"] == wood for h in holds])
     tree = cKDTree(P)
     H = None
     for _ in range(3):
@@ -250,21 +256,22 @@ def fit(P: np.ndarray, match: dict[int, int], holds: list[dict]) -> dict | None:
     return {"H": H, "match": match, "mm": np.linalg.norm(back - xy[holds_i], axis=1)}
 
 
-def lattices(im, seed: int = 0) -> list[dict]:
+def lattices(im, seed: int = 0, dark: bool = False) -> list[dict]:
     """The lattices a picture's spots sit on, for the sizes of spot that have the most on one (LATTICES of them, the
-    fullest first): whatever layout it's then held against. Each is {"sigma", "P" (the spots, at the working size),
-    "weight" (how much each counts: 1 for those standing out as the strongest do, less for faint ones), "at", "H"
-    (grow()'s), "scale", "shape" (the working picture's)}."""
+    fullest first): whatever layout it's then held against. Each is {"sigma", "dark" (its spots are the dark ones: the
+    plastic holds of a board on bare plywood), "P" (the spots, at the working size), "weight" (how much each counts: 1
+    for those standing out as the strongest do, less for faint ones), "at", "H" (grow()'s), "scale", "shape" (the
+    working picture's)}."""
     small, s = work_size(im)
     out = []
     for sigma in SIGMAS:
-        P3 = spots(small, sigma)
+        P3 = spots(small, sigma, dark)
         if len(P3) < LEAST_SPOTS:
             continue
         at, Hg = grow(P3[:, :2], np.random.default_rng(seed))
         strong = float(np.percentile(P3[:, 2], 75))
-        out.append({"sigma": sigma, "P": P3[:, :2], "weight": np.clip(P3[:, 2] / strong, 0, 1) ** 2, "at": at, "H": Hg, "scale": s,
-                    "shape": small.shape[:2]})
+        out.append({"sigma": sigma, "dark": dark, "P": P3[:, :2], "weight": np.clip(P3[:, 2] / strong, 0, 1) ** 2, "at": at, "H": Hg,
+                    "scale": s, "shape": small.shape[:2]})
     return sorted(out, key=lambda lat: -len(lat["at"]))[:LATTICES]
 
 
@@ -274,27 +281,29 @@ def lineup(im, holds: list[dict], found: list[dict] | None = None, gates: bool =
     Args:
         im: the picture.
         holds: the layout (layout.load()).
-        found: lattices() of the picture, if it's held against several layouts.
+        found: lattices() of the picture, if it's held against several layouts: of its pale spots, its dark ones, or
+            both together (the clearer wins). Its pale ones if None.
         gates: whether a fit that matches too few of the layout's holds is refused (not when the layout is a bigger
             board's than the picture may show).
 
     Returns:
-        {"ok", "why" (when not), "H" (board mm to the picture's own pixels), "spots", "matched" (wooden holds with a spot),
-        "wood_in_view" (wooden holds the fit puts inside the picture), "share" (of those, matched), "mm_median", "mm_90"
-        (matched spots' distances from their holds, on the board), "score", "second", "sigma"}.
+        {"ok", "why" (when not), "H" (board mm to the picture's own pixels), "spots", "dark" (it was lined up by its
+        plastic holds, not its wooden ones), "matched" (holds of that kind with a spot), "wood_in_view" (holds of that
+        kind the fit puts inside the picture), "share" (of those, matched), "mm_median", "mm_90" (matched spots'
+        distances from their holds, on the board), "score", "second", "sigma"}.
     """
     found = lattices(im) if found is None else found
     best: dict = {"ok": False, "why": "too few bright spots to be a board's wooden holds", "spots": 0}
     xy = np.array([[h["x"], h["y"]] for h in holds], float)
-    wood = np.array([h["wood"] for h in holds])
     for lat in found:
         P, s, (high, wide) = lat["P"], lat["scale"], lat["shape"]
+        wood = np.array([h["wood"] != lat["dark"] for h in holds])      # the holds this lattice's spots are of
         fail = None
         if len(lat["at"]) < LEAST_SPOTS:
             fail = "the spots don't sit on one lattice"
         else:
-            placed = place(lat["at"], lat["H"], holds, (wide / 2, high / 2), lat["weight"])
-            got = fit(P, placed["match"], holds) if placed and placed["on"] >= LEAST_SPOTS else None
+            placed = place(lat["at"], lat["H"], holds, (wide / 2, high / 2), lat["weight"], not lat["dark"])
+            got = fit(P, placed["match"], holds, not lat["dark"]) if placed and placed["on"] >= LEAST_SPOTS else None
             if not got:
                 fail = "the lattice found isn't this board's"
         if fail:
@@ -306,7 +315,7 @@ def lineup(im, holds: list[dict], found: list[dict] | None = None, gates: bool =
         res = {"ok": True, "H": np.diag([1 / s, 1 / s, 1.0]) @ got["H"], "spots": len(P), "matched": len(got["match"]),
                "wood_in_view": int((inside & wood).sum()), "holds_in_view": int(inside.sum()), "mm_median": float(np.median(got["mm"])),
                "mm_90": float(np.percentile(got["mm"], 90)), "score": placed["score"], "second": placed["second"], "sigma": lat["sigma"],
-               "match": got["match"], "P": P / s, "in_view": inside}
+               "dark": lat["dark"], "match": got["match"], "P": P / s, "in_view": inside}
         res["share"] = res["matched"] / max(1, res["wood_in_view"])
         # of the sizes of spot tried, the one whose spots say most clearly where the board is: small spots take in chalk
         # and the plastic holds' light caps, which land anywhere
@@ -315,7 +324,7 @@ def lineup(im, holds: list[dict], found: list[dict] | None = None, gates: bool =
     if not gates:
         return best
     if best.get("ok") and (best["share"] < SHARE_LEAST or best["matched"] < LEAST_SPOTS):
-        best = {**best, "ok": False, "why": f"only {best['matched']} of the {best['wood_in_view']} wooden holds it puts in the picture have a spot"}
+        best = {**best, "ok": False, "why": f"only {best['matched']} of the {best['wood_in_view']} holds it puts in the picture have a spot"}
     elif best.get("ok") and (best["score"] <= 0 or best["score"] - best["second"] < max(MARGIN_FLOOR, MARGIN_LEAST * best["matched"])):
         best = {**best, "ok": False, "why": "the spots fit this layout hardly better one way than another"}
     elif best.get("ok") and best["mm_median"] > MM_MOST:
@@ -328,12 +337,13 @@ def follow(im, holds: list[dict], before: dict) -> dict | None:
     Each wooden hold's spot is looked for where the frame before had the hold. None if that doesn't hold up."""
     small, s = work_size(im)
     high, wide = small.shape[:2]
-    P3 = spots(small, before["sigma"])
+    dark = bool(before.get("dark"))
+    P3 = spots(small, before["sigma"], dark)
     if len(P3) < LEAST_SPOTS:
         return None
     P = P3[:, :2]
     xy = np.array([[h["x"], h["y"]] for h in holds], float)
-    wood = np.array([h["wood"] for h in holds])
+    wood = np.array([h["wood"] != dark for h in holds])
     H0 = np.diag([s, s, 1.0]) @ before["H"]
     proj = apply(H0, xy)
     step = np.linalg.norm(apply(H0, xy + (layout_mod.PITCH_MM / 2, 0)) - proj, axis=1)
@@ -342,7 +352,7 @@ def follow(im, holds: list[dict], before: dict) -> dict | None:
     for h in np.nonzero(wood & (dist < MATCH_STEPS * step))[0]:
         if int(idx[h]) not in match or dist[h] < dist[match[int(idx[h])]]:
             match[int(idx[h])] = int(h)
-    got = fit(P, match, holds)
+    got = fit(P, match, holds, not dark)
     if not got:
         return None
     proj = apply(got["H"], xy)
@@ -350,11 +360,24 @@ def follow(im, holds: list[dict], before: dict) -> dict | None:
     res = {"ok": True, "H": np.diag([1 / s, 1 / s, 1.0]) @ got["H"], "spots": len(P), "matched": len(got["match"]),
            "wood_in_view": int((inside & wood).sum()), "holds_in_view": int(inside.sum()), "mm_median": float(np.median(got["mm"])),
            "mm_90": float(np.percentile(got["mm"], 90)), "score": before["score"], "second": before["second"], "sigma": before["sigma"],
-           "match": got["match"], "P": P / s, "in_view": inside, "followed": True}
+           "dark": dark, "match": got["match"], "P": P / s, "in_view": inside, "followed": True}
     res["share"] = res["matched"] / max(1, res["wood_in_view"])
     if res["share"] < max(SHARE_LEAST, 0.8 * before["share"]) or res["matched"] < LEAST_SPOTS or res["mm_median"] > MM_MOST:
         return None
     return res
+
+
+FLAT = 0.05         # a board seen with less perspective than this across it isn't a board but a picture of one
+BOARD_MM = 3600.0   # about a board's size, for that
+
+
+def flat(H) -> bool:
+    """Whether what a homography lines up is flat on the screen: the makers' app's picture of the board, shown in a
+    video beside the climbing, or a drawing of a layout. Those line up as a board does, perfectly, and show no hold.
+    A real board is always seen with some perspective: its far side smaller than its near one (0.26 to 1.1 over its
+    width in the pilot's videos, against 0.003 at most for the app's picture)."""
+    H = np.asarray(H, float)
+    return float(np.hypot(H[2, 0], H[2, 1]) / abs(H[2, 2])) * BOARD_MM < FLAT
 
 
 def pose(H, wide: int, high: int) -> dict:
@@ -387,7 +410,7 @@ def pose(H, wide: int, high: int) -> dict:
 
 def overlay(im, holds: list[dict], res: dict, labels: bool = False):
     """The picture with each hold's place drawn: a ring on wooden holds (cyan where its spot was found, blue where not), a
-    magenta one on plastic holds."""
+    magenta one on plastic holds (the other way round where it was lined up by its plastic holds: res["dark"])."""
     out = im.copy()
     if not res.get("ok"):
         cv2.putText(out, res.get("why", "not lined up"), (20, 50), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (255, 255, 255), 3, cv2.LINE_AA)
@@ -398,7 +421,7 @@ def overlay(im, holds: list[dict], res: dict, labels: bool = False):
     found = set(res["match"].values())
     thick = max(1, int(round(max(im.shape[:2]) / 900)))
     for i, h in enumerate(holds):
-        colour = ((255, 255, 0) if i in found else (255, 120, 0)) if h["wood"] else (255, 0, 255)
+        colour = ((255, 255, 0) if i in found else (255, 120, 0)) if h["wood"] != bool(res.get("dark")) else (255, 0, 255)
         c = (int(round(proj[i, 0])), int(round(proj[i, 1])))
         cv2.circle(out, c, max(3, int(step[i] * 0.45)), colour, thick, cv2.LINE_AA)
         if labels:

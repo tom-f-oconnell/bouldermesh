@@ -68,7 +68,7 @@ def gather(records: list[dict], layouts: dict) -> dict:
     shapes: dict[str, dict] = {}
     for rec in records:
         for fr in rec["frames"]:
-            if not fr.get("ok"):
+            if not fr.get("ok") or lineup.flat(fr["H"]):      # not a board, but a picture of one on a screen
                 continue
             holds = layouts[(fr["layout"], fr["size"])]
             seen, bins, mm = looks(fr, holds)
@@ -132,7 +132,7 @@ if __name__ == "__main__":
     (out / "coverage.json").write_text(json.dumps({"bins": BINS, "rings": RINGS, "sectors": SECTORS, "shapes": shapes}, indent=0))
     picture(shapes, all_shapes, out / "coverage.png")
     frames = sum(len(r["frames"]) for r in records)
-    ok = sum(1 for r in records for f in r["frames"] if f.get("ok"))
+    ok = sum(1 for r in records for f in r["frames"] if f.get("ok") and not lineup.flat(f["H"]))
     print(f"{ok} of {frames} frames and pictures lined up, from {len(records)} videos and folders")
     print(f"the 12 x 12 has {len(all_shapes)} shapes; a row below is how many of each shape's {BINS} directions were looked from, at a closeness or closer")
     for level in LEVELS + (None,):

@@ -68,7 +68,7 @@ def _run(args: tuple[list[str], float, float, dict[str, str]]) -> list[dict]:
             row.update(ok=True, layout=key[0], size=key[1], wh=[im.shape[1], im.shape[0]], H=np.asarray(r["H"]).tolist(), f=p["f"], assumed=p["assumed"], C=p["C"],
                        matched=r["matched"], wood_in_view=r["wood_in_view"], holds_in_view=r["holds_in_view"],
                        mm_median=round(r["mm_median"], 1), score=round(float(r["score"]), 1), second=round(float(r["second"]), 1),
-                       followed=bool(r.get("followed")))
+                       followed=bool(r.get("followed")), dark=bool(r.get("dark")))
             before = r
         else:
             row["why"] = r.get("why")

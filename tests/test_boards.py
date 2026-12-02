@@ -62,14 +62,15 @@ def camera(wide: int, high: int, f: float, at, lean_deg: float):
     return K, R, t, K @ np.c_[R[:, 0], R[:, 1], t]
 
 
-def draw(holds: list[dict], H, wide: int, high: int, seed: int = 0):
+def draw(holds: list[dict], H, wide: int, high: int, seed: int = 0, plywood: bool = False):
     """The board as a picture: a black panel, pale wooden holds, plastic ones barely lighter than the panel with a
-    bright light cap each (as the real ones have), on a mid-grey room with noise."""
+    bright light cap each (as the real ones have), on a mid-grey room with noise. With plywood, the panel is bare wood
+    instead, nearly the wooden holds' colour."""
     rng = np.random.default_rng(seed)
     im = np.full((high, wide, 3), 110, np.uint8)
     xs, ys = [h["x"] for h in holds], [h["y"] for h in holds]
     panel = lineup.apply(H, [(min(xs) - 250, min(ys) - 200), (max(xs) + 250, min(ys) - 200), (max(xs) + 250, max(ys) + 200), (min(xs) - 250, max(ys) + 200)])
-    cv2.fillConvexPoly(im, panel.astype(np.int32), (22, 22, 22), cv2.LINE_AA)
+    cv2.fillConvexPoly(im, panel.astype(np.int32), (140, 180, 205) if plywood else (22, 22, 22), cv2.LINE_AA)
     for h in holds:
         c = lineup.apply(H, [(h["x"], h["y"])])[0]
         r = np.linalg.norm(lineup.apply(H, [(h["x"] + 45, h["y"])])[0] - c)
@@ -117,6 +118,19 @@ with tempfile.TemporaryDirectory() as td:
         small = layout.load(td / "a.json", "10x8")
         key, got = photos.best_fit(draw(small, H, wide, high), {(n, s): layout.load(td / f"{n}.json", s) for n in ("a", "b") for s in photos.SIZES})
         assert key == ("a", "10x8"), key
+    # the same board on bare plywood: its wooden holds hardly show, and it's lined up by its plastic ones
+    ply = draw(board, H, wide, high, plywood=True)
+    assert not lineup.lineup(ply, board)["ok"], "by its wooden holds alone"
+    key, got = photos.best_fit(ply, {(n, s): layout.load(td / f"{n}.json", s) for n in ("a", "b") for s in photos.SIZES})
+    plastic = sum(not h["wood"] for h in board)
+    off = np.linalg.norm(lineup.apply(got["H"], xy) - lineup.apply(H, xy), axis=1)
+    assert key == ("a", "12x12") and got["ok"] and got["dark"] and got["matched"] > 0.9 * plastic and np.median(off) < 3, (key, got.get("why"), got.get("matched"), plastic)
+    assert lineup.follow(ply, board, got)["dark"]
+    # the makers' app's picture of the board, as videos show beside the climbing: it lines up, and is known for flat
+    A = np.array([[0.28, 0.0, 800.0], [0.0, -0.28, 1100.0], [0.0, 0.0, 1.0]])
+    drawn = lineup.lineup(draw(board, A, wide, high), board)
+    assert drawn["ok"] and lineup.flat(drawn["H"]) and lineup.flat(A) and not lineup.flat(H) and not lineup.flat(r["H"])
+    assert lineup.pose(drawn["H"], wide, high)["assumed"]
     # a picture of no board
     blank = np.clip(np.random.default_rng(3).normal(120, 30, (900, 1200, 3)), 0, 255).astype(np.uint8)
     assert not lineup.lineup(blank, board)["ok"]

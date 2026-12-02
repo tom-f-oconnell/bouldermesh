@@ -3825,7 +3825,7 @@ column and row, direction on a 16-point compass, material, and the smallest boar
 - The tables stay out of the repository: `layout.py` reads them from a path. The app's database, which also has the
   positions, isn't needed for this board, and its pictures aren't used.
 
-**Lining a picture up** (`lineup.py`) uses the wooden holds alone, and nothing learned:
+**Lining a picture up** (`lineup.py`) uses the wooden holds, and nothing learned:
 
 1. *Spots.* The panel is black and the wooden holds pale, so they're found as spots paler and yellower than what's
    round them, at the size of a hold. Brightness alone finds each plastic hold's light cap instead, and in one gym's
@@ -3838,8 +3838,19 @@ column and row, direction on a 16-point compass, material, and the smallest boar
 4. *The fit.* A homography from the matched holds, then every wooden hold whose spot is where that puts it.
 
 A picture is refused unless half the wooden holds the fit puts in it have a spot, the place beats every other by a
-margin, and the spots sit within 30 mm of their holds at the median. Which size of board it is comes from which parts
-of the biggest have spots (`photos.size_of()`), since a small board's layout fits a big board's picture too.
+margin (12 at least: with few holds matched a wrong place scores nearly as well as the next), and the spots sit within
+30 mm of their holds at the median. Which size of board it is comes from which parts of the biggest have spots
+(`photos.size_of()`), since a small board's layout fits a big board's picture too. Mirror is told from Spray by whose
+place stands out more: 128 against 12 on one frame.
+
+- **On bare plywood it's done the other way round.** Many boards, most home ones, are built on unpainted plywood:
+  there the wooden holds hardly show and the black plastic ones do. So dark spots are tried too, against the layout's
+  pattern of plastic holds, and whichever way places the board more clearly is the picture's. Four of the pilot's
+  videos lined up nothing before this, and 39, 47, 157 and 168 frames after.
+- **The app's picture of the board isn't a board.** Videos show the makers' app beside the climbing, and its picture
+  of the layout lines up perfectly. It's flat on the screen, where a real board is always seen with its far side
+  smaller than its near one (0.26 to 1.1 across it, against 0.003 at most), so `lineup.flat()` leaves it out: 1,225
+  frames of the pilot's, 897 of them one video's.
 
 **On web photos** (46 from four DuckDuckGo searches, Dec 1, 2026):
 
@@ -3863,7 +3874,45 @@ Sixteen photos already look at the median shape from 10 of the 25 directions, an
 None comes closer than 1 mm a pixel. Directions come cheaply, because a shape is on the board several times at several
 turns; closeness doesn't.
 
+**On web video** (22 videos, 7.5 hours, fetched by volunteers on Dec 1, 2026; a frame every couple of seconds):
+
+| | |
+|---|---|
+| frames lined up with a real board | 1,912 of 12,581 (15%), in 21 of the 22 videos |
+| places a camera stood, to 30 cm | 1,016 |
+| a spot's distance from where the layout has its hold | 12 mm at the median video (9 to 15) |
+| frames at 2 mm a pixel or closer, at the middle hold in view | 325 |
+| frames at 1 mm a pixel or closer | none; the closest is 1.0, and the closest single hold 0.85 |
+
+- **How much lines up goes by how it was filmed.** A session filmed from the mat, the board dark: 58 and 92% of
+  frames. Reviews and garage boards: 12 to 45%. Board Lords, shot handheld from under a steep board with climbers on
+  it: 3 to 10%, most of its frames showing the board at a grazing angle with the far holds run together.
+- **What that footage has instead is views**: 83 places a camera stood in one episode's 92 frames, where a tripod's
+  video has a handful.
+- **Each video's boards are told apart.** Board Lords films on a Mirror and a Spray board, and its frames split
+  between the two by scores like the one above.
+
+**What all of it saw of each shape** (the videos and the 16 photos; of 25 directions, at a closeness or closer):
+
+| Closeness | Median shape | Worst shape | Shapes with 9 or more directions |
+|---|---|---|---|
+| 4 mm a pixel | 20 | 9 | 106 of 106 |
+| 2 mm a pixel | 17 | 6 | 104 |
+| 1 mm a pixel | 2 | 0 | 4 |
+| 0.5 mm a pixel | 0 | 0 | 0 |
+
+**What that says of capturing no hold by hand.** Directions are there: a shape is on a board several times at several
+turns, and hundreds of gyms film theirs. Closeness isn't: 1080p video of a board from where people stand is 1 to 4 mm
+a pixel, and nothing in 7.5 hours came closer. The same day's test on outdoor holds (`experiments/holddetail`) found
+that photos at about 2 mm a pixel hold no relief finer than about 5 cm that two halves of them agree on, and that close
+video at 0.2 to 0.7 mm a pixel does. So this footage is enough for each shape's outline, size and rough relief, and
+for knowing every hold's place and turn on every board, but not for the surfaces a hand reads. Closer looks would
+have to come from somewhere: the same videos at their full size (volunteers bring 1080p at most, and these are often
+filmed in 4K), close-ups followed in from a wider frame of the same shot, one capture of each shape by anyone with a
+board (106 shapes, once, for every gym), or the maker's own models.
+
 **Not handled.** A lens's distortion (a wide lens bends the far side of the board away from the fit); close-ups with
-too few wooden holds in view to place a lattice; what stands in front of a hold; a board whose holds aren't pale on
-dark (the MoonBoard, the Kilter Board), which needs another way to find spots.
+too few holds in view to place a lattice; what stands in front of a hold; a board seen at a grazing angle, its far
+holds run together; a board whose holds aren't pale or dark against their panel (the MoonBoard's colours, the Kilter
+Board's), which needs another way to find spots.
 
