@@ -459,6 +459,7 @@
     <div id="texblack-note" class="note"></div>
     <div id="texagain-counts" class="note"></div>
     <div id="texagain-list" class="note"></div>
+    <div id="texcarried" class="note"></div>
     <div class="row"><input type="text" id="repack-ids" placeholder="mesh ids, e.g. c2a6a38ed672 ebdeeb2837f9" style="flex:1;min-width:200px">
       <button class="sec" id="repack" title="Pack these meshes' textures tighter, whatever their size: the same pixels on every face, in about a quarter less of a phone's graphics memory on the biggest meshes. On machines that connect here, one core for 5-30 minutes a mesh. Each one's old textures are kept beside it, in texture-before/">Pack textures tighter</button></div>
     <div id="repack-list" class="note"></div>
@@ -773,6 +774,15 @@ function render(s){
       : x.status === 'done' ? (x.note ? `not needed: ${esc(x.note)}` : `done${took != null ? ` in ${mins(took)}` : ''}${x.where === 'machine' && x.machine ? ` on ${esc(x.machine)}` : ''}`) : `failed: ${esc(x.error || '')}`;
     return `<tr><td>${esc(x.name || x.mid)} <small>${esc(x.mid)}</small></td><td style="color:${x.status === 'failed' ? 'var(--bad)' : x.status === 'done' ? 'var(--ok)' : 'inherit'}">${said}</td>
       <td><progress max="1" value="${x.status === 'done' ? 1 : x.frac || 0}" style="width:100%"></progress></td></tr>`; }).join('')}</table>` : '';
+  // meshes whose hand edits were carried by nearness to a new texture (textureagain.install()): kept or put back
+  const tcr = s.texture_carried || [], site = s.pairing?.site_url;
+  $('#texcarried').innerHTML = !tcr.length ? '' : `<p style="margin-top:8px"><b>Hand edits carried to a new texture by nearness.</b> Some of these
+    meshes' faces moved as they were textured again, the shape the same, so each one's hand edits went to the nearest faces. Look at each,
+    then keep it, or put it back as it was before (its old texture and hand edits; any made since are lost).</p><table><tr><th>Mesh</th><th>Faces moved</th><th></th></tr>${tcr.map(x =>
+    `<tr><td>${site ? `<a href="${esc(site)}/m/${esc(x.mid)}" target="_blank" rel="noopener">${esc(x.name || x.mid)}</a>` : esc(x.name || x.mid)} <small>${esc(x.mid)}</small></td>
+      <td>${x.near != null ? Number(x.near).toLocaleString() : '?'}${x.moved != null ? ` <small>(by ${(x.moved * 100).toPrecision(2)}% of its size at most)</small>` : ''}</td>
+      <td><button class="sec" data-carried="texture-keep" data-mesh="${esc(x.mid)}">Keep</button>
+      <button class="sec" data-carried="texture-put-back" data-mesh="${esc(x.mid)}">Put back</button></td></tr>`).join('')}</table>`;
   renderRepack(s.repack);
   // meshes whose textures came out black-patched (texturecheck.py), for Texture again the black-patched
   const bt = s.black_textures || { ids: [], meshes: [] };
@@ -1562,6 +1572,14 @@ $('#lostblocks').onclick = async e => {
   if (d.lost === 'remesh' && !confirm('Go on without what the backup lost? Its job may then replace a current mesh with one made from less.')) return;
   b.disabled = true;
   try { msg((await call('/api/admin/actions/lost-decide', body)).result, 8000); refresh(); }
+  catch (err) { msg(err.message, 8000); b.disabled = false; }
+};
+$('#texcarried').onclick = async e => {
+  const b = e.target.closest('button[data-carried]');
+  if (!b) return;
+  if (b.dataset.carried === 'texture-put-back' && !confirm('Put this mesh back as it was before it was textured again? Hand edits made since are lost.')) return;
+  b.disabled = true;
+  try { msg((await call(`/api/admin/actions/${b.dataset.carried}`, { ids: b.dataset.mesh })).result, 8000); refresh(); }
   catch (err) { msg(err.message, 8000); b.disabled = false; }
 };
 $('#old-meshes').onclick = async e => {

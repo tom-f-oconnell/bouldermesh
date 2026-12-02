@@ -16,7 +16,11 @@ The new GLB must have the same faces in the same places as the old one. A mesh w
 order too. One whose atlas is split into several images doesn't: TextureMesh orders faces by image, and which face
 goes in which changes with the texturing. face_order() matches each new face to its old one by its corners, and the
 mesh's cleanup (meshclean.reorder(), the one thing kept by faces' numbers) is put in the new order as it's installed.
-Where the faces aren't the old ones, nothing is changed and NotSame says so.
+Where more faces moved than face_order() allows, but the shape is the same (match(): each face left within SHAPE_MOST
+of the mesh's size of one of the other's), each new face takes its nearest old face's piece: a cleanup that's all as
+cleanup found it is worked out again, and hand edits are carried so, the mesh as it was kept in CARRIED until they're
+kept (keep_carried()) or it's put back (put_back()). Where the shape isn't the same, nothing is changed and NotSame
+says so.
 
 It runs where the mesh is (texture_again(), then install()), or on a machine that's sent the mesh's GLB, its kept
 reconstruction and its placed photos (remote_job.py --task texture): there collect() gathers what goes back, and
@@ -27,8 +31,9 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import time
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable, NamedTuple
 
 import meshclean
 import occlusion
@@ -52,6 +57,19 @@ def available() -> bool:
 
 class NotSame(RuntimeError):
     """The mesh textured again doesn't have the old one's faces in the same order and places."""
+
+
+class Match(NamedTuple):
+    """Which old face each face of a mesh textured again is (match())."""
+    order: Any = None       # face_order()'s: None for the same order, else which old face each new one is
+    near: int = 0           # faces matched by nearness alone, several perhaps to one old face: 0 where each is its own
+    moved: float = 0.0      # the farthest any of those moved, as a share of the mesh's size
+
+
+SHAPE_MOST = 1e-3   # share of the mesh's size (its bounding box's longest side) a face may move, for its shape to be the same (match())
+NEAR_MOST = 0.25    # share of its faces that may be matched by nearness alone (match())
+CARRIED = "texture-carried"     # a mesh's files as they were before its hand edits were carried by nearness (install())
+CARRIED_FILES = ("mesh.glb", meshclean.JSON_FILE, meshclean.FACES_FILE, "inputs.json", "texrepack.json")
 
 
 STITCH = 0.15      # border vertices closer than this share of the median edge are one: see faces_of()
@@ -254,17 +272,7 @@ def face_order(old: Path, new: Path, tol: float = 1e-4):
     if float(np.abs(Co - Cn).max()) <= tol * (float(np.abs(Co).max()) or 1.0):
         return None
     limit = tol * (float(np.abs(Co).max()) or 1.0)
-    ho, hn = _hashes(Co), _hashes(Cn)
-    so, sn = np.argsort(ho, kind="stable"), np.argsort(hn, kind="stable")
-    hos, hns = ho[so], hn[sn]
-    # within a run of the same hash, the k-th new face to the k-th old one
-    occ = np.arange(n) - np.searchsorted(hns, hns, "left")
-    start, end = np.searchsorted(hos, hns, "left"), np.searchsorted(hos, hns, "right")
-    order = np.full(n, -1, np.int64)
-    ok = occ < end - start
-    cand = so[np.where(ok, start + occ, 0)]
-    ok &= (Co[cand] == Cn[sn]).all(axis=(1, 2))
-    order[sn[ok]] = cand[ok]
+    order = _exact(Co, Cn)
     left_new, far = np.flatnonzero(order < 0), None
     if len(left_new):
         if len(left_new) > MOVED_MOST:
@@ -283,6 +291,114 @@ def face_order(old: Path, new: Path, tol: float = 1e-4):
 
 
 FARTHER_MOST = 2000     # faces left after _nearest() that _farther() looks at, each against all the old ones left
+
+
+def _exact(Co, Cn):
+    """Which old face each new one is, where its corners are where they were to the bit; -1 for the rest. Faces in the
+    same place (a doubled face) are told apart by their order."""
+    import numpy as np
+    n = len(Co)
+    ho, hn = _hashes(Co), _hashes(Cn)
+    so, sn = np.argsort(ho, kind="stable"), np.argsort(hn, kind="stable")
+    hos, hns = ho[so], hn[sn]
+    # within a run of the same hash, the k-th new face to the k-th old one
+    occ = np.arange(n) - np.searchsorted(hns, hns, "left")
+    start, end = np.searchsorted(hos, hns, "left"), np.searchsorted(hos, hns, "right")
+    order = np.full(n, -1, np.int64)
+    ok = occ < end - start
+    cand = so[np.where(ok, start + occ, 0)]
+    ok &= (Co[cand] == Cn[sn]).all(axis=(1, 2))
+    order[sn[ok]] = cand[ok]
+    return order
+
+
+def match(old: Path, new: Path, tol: float = 1e-4) -> Match:
+    """Which old face each of new's is: face_order()'s, where it finds each; else, where the shape is the same, each new
+    face's nearest old one (_near()).
+
+    Raises:
+        NotSame: the faces aren't as many, more than NEAR_MOST of them moved, or one of either isn't within SHAPE_MOST
+            of the mesh's size of one of the other's.
+    """
+    try:
+        return Match(face_order(old, new, tol))
+    except NotSame as e:
+        first = e
+    Co, Cn = _corners(old), _corners(new)
+    if len(Co) != len(Cn) or not len(Co):
+        raise first
+    try:
+        order, near, moved = _near(Co, Cn)
+    except NotSame as e:
+        raise NotSame(f"{first}; nor by nearness: {str(e).removeprefix('not used: textured again, ')}") from e
+    return Match(order, near, moved)
+
+
+def _near(Co, Cn):
+    """Each new face's old one: where its corners are to the bit, else the nearest old face left (by its corners, in
+    whichever turn), within SHAPE_MOST of the mesh's size; and each old face left must have a new one as near, so that
+    the new mesh covers the whole of the old. (which old face each new one is, how many were matched by nearness, the
+    farthest any moved as a share of the size).
+
+    Raises:
+        NotSame: more than NEAR_MOST of the faces moved, or one of either has none of the other's near enough.
+    """
+    import numpy as np
+    n = len(Co)
+    pts = Co.reshape(-1, 3)
+    size = float((pts.max(0) - pts.min(0)).max()) or 1.0
+    shape = SHAPE_MOST * size
+    order = _exact(Co, Cn)
+    left_new = np.flatnonzero(order < 0)
+    taken = np.zeros(n, bool)
+    taken[order[order >= 0]] = True
+    left_old = np.flatnonzero(~taken)
+    if len(left_new) > NEAR_MOST * n:
+        raise NotSame(f"not used: textured again, {len(left_new)} of its {n} faces moved, more than {NEAR_MOST:.0%}")
+    worst = 0.0
+    for A, a, B, b, out, what in ((Co, left_old, Cn, left_new, order, "of its faces aren't"),
+                                  (Cn, left_new, Co, left_old, np.full(n, -1, np.int64), "of the mesh's faces have none of its")):
+        far, off = _nearest_any(A, a, B, b, shape, out)
+        if far:
+            raise NotSame(f"not used: textured again, {far} {what} within {SHAPE_MOST:g} of the mesh's size ({shape:.3g}) "
+                          f"of the other's: the shape changed ({off})")
+        worst = max(worst, off)
+    return order, int(len(left_new)), worst / size
+
+
+def _nearest_any(A, a, B, b, most: float, out):
+    """For each face b of B, the nearest face a of A (by their corners, in whichever turn, the farthest of the three),
+    into out[b] where it's within most. (how many had none so near, the farthest that had: a distance, or where some
+    had none, what the farthest of those was)."""
+    import numpy as np
+    if not len(b):
+        return 0, 0.0
+    cell = max(most, 1e-12)
+    keys = np.floor(A[a].mean(1) / cell).astype(np.int64)
+    grid: dict[tuple, list[int]] = {}
+    for i, k in zip(a.tolist(), map(tuple, keys.tolist())):
+        grid.setdefault(k, []).append(i)
+    steps = [(x, y, z) for x in (-1, 0, 1) for y in (-1, 0, 1) for z in (-1, 0, 1)]
+    turns = ([0, 1, 2], [1, 2, 0], [2, 0, 1])
+    far, worst, worst_far = 0, 0.0, 0.0
+    for i, k in zip(b.tolist(), map(tuple, np.floor(B[b].mean(1) / cell).astype(np.int64).tolist())):
+        cands = [j for d in steps for j in grid.get((k[0] + d[0], k[1] + d[1], k[2] + d[2]), ())]
+        if not cands:
+            far += 1
+            worst_far = np.inf
+            continue
+        C = A[cands]
+        off = np.min([np.abs(C[:, t] - B[i]).max(axis=(1, 2)) for t in turns], axis=0)
+        best = int(np.argmin(off))
+        if off[best] <= most:
+            out[i] = cands[best]
+            worst = max(worst, float(off[best]))
+        else:
+            far += 1
+            worst_far = max(worst_far, float(off[best]))
+    if far:
+        return far, ("some with none near at all" if worst_far == np.inf else f"the farthest {worst_far:.3g} away")
+    return 0, worst
 
 
 def _farther(Co, Cn, order) -> None:
@@ -455,7 +571,7 @@ def texture_again(mesh_dir: Path, photos: Path, masks: Path | None, work: Path, 
         raise RuntimeError("TextureMesh made no GLB")
     (work / TEXTURE_FILE).write_text(json.dumps(pipeline.texture_record(dense / "images", mask_args)))
     say("check", 0.98)
-    face_order(old, new)      # the same faces, in whatever order (the server matches them again as it takes them)
+    match(old, new)      # the same faces, in whatever order, or the same shape (the server matches them again as it takes them)
     return new
 
 
@@ -476,10 +592,10 @@ def checked(mesh_dir: Path, out: Path) -> Path:
     Raises:
         RuntimeError: its GLB or record isn't there, the GLB's images aren't the textures beside it, or one isn't a
             picture a texture could be.
-        NotSame: its faces aren't the mesh's own, in the same places (face_order()).
+        NotSame: its faces aren't the mesh's own, in the same places, nor its shape the same (match()).
 
     Returns:
-        (the new GLB, face_order()'s: None for its faces in the same order, else which old face each new one is).
+        (the new GLB, match()'s).
     """
     from PIL import Image
     new = out / GLB
@@ -503,13 +619,22 @@ def checked(mesh_dir: Path, out: Path) -> Path:
                 im.verify()
         except Exception as e:  # noqa: BLE001 - whatever Pillow makes of it
             raise RuntimeError(f"a texture that came back isn't a picture a texture could be ({name}: {e})") from e
-    return new, face_order(mesh_dir / "mesh.glb", new)
+    return new, match(mesh_dir / "mesh.glb", new)
 
 
-def install(mesh_dir: Path, new: Path, log: Log, order=None) -> None:
+def install(mesh_dir: Path, new: Path, log: Log, order=None) -> bool:
     """Put a mesh textured again (texture_again()) in place of the mesh's own: mesh.glb and its textures, the old ones
-    kept in texture-before/ (the last ones only, with the cleanup's faces as they were). With order (face_order()'s),
-    its faces came back in another order, and its cleanup is put in that order (meshclean.reorder())."""
+    kept in texture-before/ (the last ones only, with the cleanup's faces as they were). With order (match()'s, or
+    face_order()'s), its faces came back in another order, and its cleanup is put in that order (meshclean.reorder()).
+    Where some were matched only by nearness, a cleanup as cleanup found it is worked out again (meshclean.clean()),
+    and one edited by hand is carried by nearness, the mesh as it was kept in CARRIED (the first such only) to put back
+    (put_back()). Whether hand edits were carried so."""
+    m = order if isinstance(order, Match) else Match(order)
+    record = meshclean.load(mesh_dir)
+    summary = meshclean.summary(record) if record and not record.get("deleted") else None
+    carry = bool(m.near and summary and summary["edited"])
+    if carry and not (mesh_dir / CARRIED / "mesh.glb").is_file():
+        _keep(mesh_dir)
     before = mesh_dir / "texture-before"
     if before.exists():
         shutil.rmtree(before)
@@ -524,13 +649,88 @@ def install(mesh_dir: Path, new: Path, log: Log, order=None) -> None:
             shutil.copyfile(f, mesh_dir / f.name)
     tmp = mesh_dir / "mesh.glb.new"
     shutil.copyfile(new, tmp)
-    staged = meshclean.reorder_staged(mesh_dir, order) if order is not None else None    # written before the swap
+    staged = meshclean.reorder_staged(mesh_dir, m.order) if m.order is not None else None    # written before the swap
     tmp.replace(mesh_dir / "mesh.glb")
     if staged:
-        meshclean.reorder_finish(mesh_dir, staged, _primitive_faces(mesh_dir / "mesh.glb"), order)
-    (before / "info.json").write_text(json.dumps({"why": "textured again (textureagain.py)", "reordered": order is not None}))
+        meshclean.reorder_finish(mesh_dir, staged, _primitive_faces(mesh_dir / "mesh.glb"), m.order)
+    if m.near and summary and not carry:
+        meshclean.clean(mesh_dir, log, force=True)
+    (before / "info.json").write_text(json.dumps({"why": "textured again (textureagain.py)", "reordered": m.order is not None,
+                                                  "near": m.near, "moved": m.moved, "carried": carry}))
     log("textured again: the mesh's texture replaced, the old one kept in texture-before/"
-        + ("; its faces came back in another order, and its cleanup was put in that order" if order is not None else ""))
+        + ("; its faces came back in another order, and its cleanup was put in that order" if m.order is not None and not m.near else "")
+        + (f"; {m.near:,} of its faces had moved (by {m.moved:.2g} of its size at most), the shape the same: "
+           + ("its hand edits carried to the nearest faces, the mesh as it was kept in texture-carried/ to put back" if carry
+              else "its cleanup worked out again" if summary else "it had no cleanup") if m.near else ""))
+    return carry
+
+
+def _keep(mesh_dir: Path) -> None:
+    """Copy what putting a mesh back (put_back()) needs into CARRIED: its GLB, textures, cleanup (with what's kept
+    to undo or put back), inputs and textures' packing record."""
+    kept = mesh_dir / CARRIED
+    if kept.exists():
+        shutil.rmtree(kept)
+    tmp = mesh_dir / (CARRIED + ".partial")
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    tmp.mkdir()
+    for f in [*(mesh_dir / n for n in CARRIED_FILES), *mesh_dir.glob("scene_dense_mesh_texture_*")]:
+        if f.is_file():
+            shutil.copy2(f, tmp / f.name)
+    for d in (meshclean.UNDO_DIR, meshclean.HISTORY_DIR):
+        if (mesh_dir / d).is_dir():
+            shutil.copytree(mesh_dir / d, tmp / d)
+    tmp.rename(kept)
+
+
+def carried(mesh_dir: Path) -> dict | None:
+    """Whether a mesh's hand edits were carried by nearness to a new texture, not yet kept or put back: {near, moved,
+    at}, or None."""
+    kept = mesh_dir / CARRIED
+    if not (kept / "mesh.glb").is_file():
+        return None
+    try:
+        info = json.loads((mesh_dir / "texture-before" / "info.json").read_text())
+    except (OSError, ValueError):
+        info = {}
+    return {"near": info.get("near"), "moved": info.get("moved"), "at": kept.stat().st_mtime}
+
+
+def keep_carried(mesh_dir: Path) -> None:
+    """Keep a mesh's hand edits as they were carried (install()): what was kept to put back is deleted."""
+    if not carried(mesh_dir):
+        raise ValueError("it has nothing kept to put back")
+    shutil.rmtree(mesh_dir / CARRIED)
+
+
+def put_back(mesh_dir: Path, log: Log) -> None:
+    """Put a mesh whose hand edits were carried by nearness (install()) back as it was before: its GLB, textures,
+    cleanup (and what's kept to undo it or put it back), inputs and textures' packing record. Hand edits made since are
+    lost with them."""
+    kept = mesh_dir / CARRIED
+    if not carried(mesh_dir):
+        raise ValueError("it has nothing kept to put back")
+    for f in [*mesh_dir.glob("scene_dense_mesh_texture_*"), *(mesh_dir / "smaller").glob("scene_dense_mesh_texture_*")]:
+        f.unlink()
+    for n in CARRIED_FILES[1:]:
+        if (kept / n).is_file():
+            shutil.copyfile(kept / n, mesh_dir / n)
+        else:
+            (mesh_dir / n).unlink(missing_ok=True)
+    for f in kept.glob("scene_dense_mesh_texture_*"):
+        shutil.copyfile(f, mesh_dir / f.name)
+    for d in (meshclean.UNDO_DIR, meshclean.HISTORY_DIR):
+        if (mesh_dir / d).exists():
+            shutil.rmtree(mesh_dir / d)
+        if (kept / d).is_dir():
+            shutil.copytree(kept / d, mesh_dir / d)
+    (mesh_dir / meshclean.CLEANED_FILE).unlink(missing_ok=True)
+    tmp = mesh_dir / "mesh.glb.new"
+    shutil.copyfile(kept / "mesh.glb", tmp)
+    tmp.replace(mesh_dir / "mesh.glb")
+    shutil.rmtree(kept)
+    log(f"-- {time.strftime('%Y-%m-%d %H:%M')}: put back as it was before it was textured again, with its hand edits as they were")
 
 
 def _primitive_faces(glb: Path) -> list[dict]:

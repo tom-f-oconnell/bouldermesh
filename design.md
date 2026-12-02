@@ -648,8 +648,14 @@ the median mesh, 14 to 32% from the 5th to the 95th percentile, and the next ban
   - **Matching** (`textureagain.face_order()`): each face by its three corners. On Muerte por Asfixia (2.08M faces,
     three images) 2,078,399 came back where they were to the bit, and 5,900 that the stitching of cracks had moved a
     little were matched to the nearest, one of them past the old tolerance (a chain of joins moved a big face's corner
-    0.0042, against 0.0039). 3.3 s on hal. A face that isn't one of the old ones, or any left over, and nothing is
-    changed (`NotSame`).
+    0.0042, against 0.0039). 3.3 s on hal. The one face left over is matched to the one old face left, if near
+    (`_last()`: The Big Slamm, 1 of 2.99M, Dec 1, textured again after it).
+  - **By nearness** (`textureagain.match()`, Dec 2): where more moved than that allows (222k of 3.7M and 238k of
+    5.6M faces, Dec 1), each new face takes its nearest old face, by its corners, if every face of either is within
+    0.1% of the mesh's size of one of the other's (the shape the same). A cleanup as cleanup found it is then worked
+    out again; hand edits (15 of 975 meshes) are carried to the nearest faces, the mesh as it was kept in
+    `texture-carried/`, for the admin page's Keep or Put back. 17 s for 200k moved of 980k on hal. Otherwise, or more
+    than a quarter moved, nothing is changed (`NotSame`, saying how far).
   - **Reordering** (`meshclean.reorder()`): the pieces' file, the cleanups kept to undo and put back, and the record's
     primitives; the cleaned download is made again. Its 390,711 hidden faces (4 hand edits) were hidden in the same
     places after. `texture-before/` keeps the old order's pieces with the old mesh.

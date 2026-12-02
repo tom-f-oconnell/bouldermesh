@@ -12838,8 +12838,8 @@ def texture_again_project(mid: str) -> str:
 def textured_again(mid: str, new: Path, record: Path, log, order=None) -> None:
     """Put a mesh textured again (its new GLB, its textures beside it, and record: how it was textured,
     textureagain.TEXTURE_FILE) in place of its texture, its cleanup put in its faces' new order where they came back
-    in another (order: textureagain.face_order()'s); its packed copies, shrunk textures and picture follow, as its file
-    changed."""
+    in another, or carried to the nearest where they moved (order: textureagain.match()'s, textureagain.install());
+    its packed copies, shrunk textures and picture follow, as its file changed."""
     mesh_dir = MESHES / mid
     textureagain.install(mesh_dir, new, log, order)
     rec = inputs_of(mid)
@@ -12877,7 +12877,7 @@ def run_texture_again(mid: str) -> None:
         need_back([pid], "texturing again")
         log(f"-- {time.strftime('%Y-%m-%d %H:%M')}: texturing again")
         new = textureagain.texture_again(mesh_dir, PROJECTS / pid / "photos", PROJECTS / pid / "masks", work, log, progress=progress)
-        textured_again(mid, new, work / textureagain.TEXTURE_FILE, log, textureagain.face_order(mesh_dir / "mesh.glb", new))
+        textured_again(mid, new, work / textureagain.TEXTURE_FILE, log, textureagain.match(mesh_dir / "mesh.glb", new))
         st.update(status="done", step=None, frac=1.0)
     except PhotosAway:
         log("its photos are in the backup: asked for back; texture it again once they're here")
@@ -20937,7 +20937,7 @@ def admin_state() -> dict:
             "notify": NOTIFIER.state(), "pairing": pairing_state(), "feedback": feedback_mod.recent(FEEDBACK), "mesh_list": mesh_list_stats(),
             "usage": {**_usage, "cap": data_cap() or None, "full": full(), **room_left()}, "timings": timings_summary(),
             "stops": [dict(r) for r in q("SELECT at, kind, id, name, was FROM job_stops ORDER BY at DESC LIMIT 30")],
-            "texture_again": texture_again_state(), "texture_again_counts": texture_again_counts(), "black_textures": black_textures(), "repack": repack_progress(), "beta_again": again_state(),
+            "texture_again": texture_again_state(), "texture_again_counts": texture_again_counts(), "texture_carried": texture_carried(), "black_textures": black_textures(), "repack": repack_progress(), "beta_again": again_state(),
             "packing": pack_progress(), "splats": splat_counts(), "skyline": skyline_progress(), "rest_waiting": len(rest_waiting()), "youtube_research": research_status(), "untied_meshes": len(untied_meshes()), "old_meshes": old_mesh_report(), "abtests": abtests_state(), "video_holds": q("SELECT what, since, coming, notified FROM video_holds ORDER BY since"), "tiers": {k: v for k, v in mesh_tiers().items() if k != "ids"} | {"texture_ids": mesh_tiers()["ids"]["texture"], "collapsed_scan": dict(_collapsed_scan), "records": dict(_records_state)}, "boulder_shares": boulder_shares(), "cpu_count": len(os.sched_getaffinity(os.getpid())) if hasattr(os, "sched_getaffinity") else os.cpu_count(),
             "offload": offload_mod.state(DATA, q), "backup": backup_state(),
             "manifest": {**manifest_state(), "quiet": manifest_quiet(), "hours": MANIFEST_HOURS}, "lost_blocks": lost_blocks()}
@@ -21514,6 +21514,56 @@ def admin_remake_tier(body: dict) -> dict:
             + (f"; {got['not_in_area']} not in any area, left (remake each from its project's card)" if got["not_in_area"] else "")}
 
 
+def texture_carried() -> list[dict]:
+    """The meshes whose hand edits were carried by nearness to a new texture (textureagain.install()), not yet kept
+    or put back, for the admin page: [{mid, name, near, moved, at}], the latest first."""
+    rows = []
+    for m in q("SELECT id, name FROM meshes WHERE replaced_by IS NULL"):
+        got = textureagain.carried(MESHES / m["id"])
+        if got:
+            rows.append({"mid": m["id"], "name": m["name"], **got})
+    return sorted(rows, key=lambda r: -(r["at"] or 0))
+
+
+def _carried_ids(body: dict) -> list[str]:
+    ids = [i for i in re.split(r"[\s,]+", str(body.get("ids") or "")) if i]
+    bad = [i for i in ids if not re.fullmatch(r"[0-9a-f]{12}", i) or not textureagain.carried(MESHES / i)]
+    if not ids or bad:
+        raise ValueError(f"nothing kept to put back for: {', '.join(bad)}" if bad else "give the ids of the meshes")
+    return list(dict.fromkeys(ids))
+
+
+def admin_texture_keep(body: dict) -> dict:
+    """Keep meshes' hand edits as they were carried to their new texture (textureagain.keep_carried()): {"ids"}."""
+    ids = _carried_ids(body)
+    for mid in ids:
+        textureagain.keep_carried(MESHES / mid)
+    return {"result": f"kept {len(ids)} mesh(es) as they were textured again"}
+
+
+def admin_texture_put_back(body: dict) -> dict:
+    """Put meshes whose hand edits were carried to a new texture back as they were (textureagain.put_back()), their
+    copies, pictures and tiers following: {"ids"}."""
+    ids = _carried_ids(body)
+    for mid in ids:
+        mesh_dir = MESHES / mid
+
+        def log(line: str, mesh_dir=mesh_dir) -> None:
+            with open(mesh_dir / "texture-again.log", "a") as f:
+                f.write(line.rstrip() + "\n")
+        textureagain.put_back(mesh_dir, log)
+        try:
+            got = texturecheck.check(mesh_dir)
+            if got:
+                _tex_checks[mid] = got
+        except Exception:  # noqa: BLE001 - looked at again by texture_check_worker()
+            pass
+        maybe_repack(mid)
+        queue_pack(mid)
+    tiers_changed()
+    return {"result": f"put {len(ids)} mesh(es) back as they were before they were textured again"}
+
+
 def admin_texture_again(body: dict) -> dict:
     """Queue meshes to be textured again, keeping their shape (queue_texture_again()): {"ids": "<mesh ids, space or
     comma separated>", "low": whether they're many (a tier's, or the black-patched), which go after any asked for by
@@ -21675,7 +21725,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
                          "open to anyone who can reach this port; set EDIT_TOKEN, or READ_ONLY=1, before exposing it"), flush=True)
     in_docker = Path("/.dockerenv").exists()
     admin_mod.start(admin_mod.Context(settings(), admin_state, apply_settings,
-                                      {"test": admin_test, "end-nodes": admin_end_nodes, "retexture": admin_retexture, "rejected-check": rejected_check, "backup-now": admin_backup_now, "texture-again": admin_texture_again, "repack": admin_repack, "rest": admin_rest,
+                                      {"test": admin_test, "end-nodes": admin_end_nodes, "retexture": admin_retexture, "rejected-check": rejected_check, "backup-now": admin_backup_now, "texture-again": admin_texture_again, "texture-keep": admin_texture_keep, "texture-put-back": admin_texture_put_back, "repack": admin_repack, "rest": admin_rest,
                                        "remesh-untied": admin_remesh_untied, "inputs-check": admin_inputs_check,
                                        "old-decide": admin_old_decide, "lost-decide": admin_lost_decide, "remake-tier": admin_remake_tier, "frames-check": admin_frames_check, "asks": admin_asks, "ask-set": admin_ask_set, "channels": admin_channels, "channel-set": admin_channel_set, "abtest": admin_abtest,
                                        "volunteer-add": admin_volunteer_add, "volunteer-revoke": admin_volunteer_revoke,

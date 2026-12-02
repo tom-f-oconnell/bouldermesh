@@ -434,6 +434,28 @@ c = server.texture_again_counts()
 assert c == {"queued": 41, "waiting": 1, "running": 1, "done": 1, "failed": 1, "machines": True, "connected": True}, c
 json.dumps(rows)
 server._texture_again_state.clear()
+# hand edits carried by nearness (textureagain.install()): listed, then kept, or put back with copies queued after
+packs.clear()
+for mid in ("cafe00000001", "cafe00000002"):
+    d = mesh(mid, placed=())
+    textureagain._keep(d)
+    (d / "texture-before").mkdir(exist_ok=True)
+    (d / "texture-before" / "info.json").write_text(json.dumps({"near": 7, "moved": 1e-4}))
+    picture(d / TEX, 200)       # its new texture
+assert {r["mid"]: r["near"] for r in server.texture_carried()} == {"cafe00000001": 7, "cafe00000002": 7}
+try:
+    server.admin_texture_keep({"ids": "aaaaaaaaaaaa"})
+    raise AssertionError("nothing kept to put back")
+except ValueError as e:
+    assert "aaaaaaaaaaaa" in str(e), e
+assert "kept 1" in server.admin_texture_keep({"ids": "cafe00000001"})["result"]
+assert "put 1" in server.admin_texture_put_back({"ids": "cafe00000002"})["result"]
+assert not server.texture_carried() and "cafe00000002" in packs and "put back" in (server.MESHES / "cafe00000002" / "texture-again.log").read_text()
+from PIL import Image  # noqa: E402
+with Image.open(server.MESHES / "cafe00000002" / TEX) as im:
+    assert im.getpixel((0, 0))[0] == 40, "its old texture"
+with Image.open(server.MESHES / "cafe00000001" / TEX) as im:
+    assert im.getpixel((0, 0))[0] == 200, "kept as it was textured again"
 print("the admin page OK")
 
 # ---- the machine's side (remote_job.py --task texture): what it sends back, with the tools stubbed; and without them
@@ -474,7 +496,7 @@ assert json.loads(printed[-1].removeprefix("@@result ")) == {"mesh": "", "files"
 assert sorted(f.name for f in (job / "out").iterdir()) == sorted(made) and not (job / "work").exists(), "only what goes back, and its work cleared"
 steps = [p.split(" ", 3) for p in printed if p.startswith("@@progress texture ")]
 assert 20 < len(steps) < 40 and steps[0][3] == '"starting"' and steps[-1][2:] == ["0.4500", '"texture"'], (len(steps), steps[-1])
-assert textureagain.checked(server.MESHES / "ffffffffffff", job / "out") == (job / "out" / textureagain.GLB, None), "what the server takes"
+assert textureagain.checked(server.MESHES / "ffffffffffff", job / "out") == (job / "out" / textureagain.GLB, textureagain.Match()), "what the server takes"
 # as a job of its own, where the tools aren't (this computer, unless it has them): it says so, for another machine
 if not textureagain.available():
     job2 = pathlib.Path(tempfile.mkdtemp(dir=tmp))

@@ -150,6 +150,85 @@ with tempfile.TemporaryDirectory() as td:
     assert (mesh / "texture-before" / "mesh.glb").read_bytes() == (d / "old.glb").read_bytes()
     assert (mesh / "texture-before" / "scene_dense_mesh_texture_0.png").read_bytes() == b"old texture"
 
+    # more faces moved than face_order() allows (as on two meshes of 3.7M and 5.6M faces, Dec 1), the shape the same:
+    # each matched to its nearest old one; a corner moved off the surface: the shape changed
+    import meshclean
+    k = 20
+    grid = [[x, y, 0] for y in range(k + 1) for x in range(k + 1)]
+    v = lambda x, y: y * (k + 1) + x  # noqa: E731
+    F = [f for y in range(k) for x in range(k) for f in ([v(x, y), v(x + 1, y), v(x, y + 1)], [v(x + 1, y), v(x + 1, y + 1), v(x, y + 1)])]
+    n0 = len(grid)
+    P = np.array(grid + [[30, 30, 5], [31, 30, 5], [30, 31, 5], [31, 31, 5]], "f4")    # and a speck apart from it
+    F = np.array(F + [[n0, n0 + 1, n0 + 2], [n0 + 1, n0 + 3, n0 + 2]])
+    speck = np.arange(len(F)) >= len(F) - 2
+    glb(d / "sheet.glb", P, F)
+    permf = rng.permutation(len(F))
+    moved_p = P.copy()
+    low = P[:, 1] <= 3      # a fifth of its faces moved, by stitching say
+    moved_p[low] += rng.uniform(-0.005, 0.005, (int(low.sum()), 3)).astype("f4")
+    glb(d / "sheet-moved.glb", moved_p, F[permf])
+    most, textureagain.MOVED_MOST = textureagain.MOVED_MOST, 5
+    m = textureagain.match(d / "sheet.glb", d / "sheet-moved.glb")
+    assert m.near > 5 and (m.order == permf).all() and 0 < m.moved < textureagain.SHAPE_MOST, m[1:]
+    turned = F[permf].copy()
+    turned[3] = turned[3][[1, 2, 0]]
+    glb(d / "sheet-turned.glb", moved_p, turned)
+    assert (textureagain.match(d / "sheet.glb", d / "sheet-turned.glb").order == permf).all(), "a face's corners turned: the same face"
+    off = moved_p.copy()
+    off[v(5, 5), 2] += 0.5
+    glb(d / "sheet-off.glb", off, F[permf])
+    try:
+        textureagain.match(d / "sheet.glb", d / "sheet-off.glb")
+        raise AssertionError("the shape changed")
+    except textureagain.NotSame as e:
+        assert "the shape changed" in str(e), e
+    textureagain.MOVED_MOST = most
+
+    # put in place so: a cleanup as cleanup found it worked out again; one edited by hand carried to the nearest faces,
+    # the mesh as it was kept to put back, or keep
+    textureagain.MOVED_MOST = 5
+    m = textureagain.match(d / "sheet.glb", d / "sheet-moved.glb")
+    textureagain.MOVED_MOST = most
+    for hand in (False, True, "keep"):
+        mesh = d / f"carry-{hand}"
+        mesh.mkdir()
+        (mesh / "mesh.glb").write_bytes((d / "sheet.glb").read_bytes())
+        (mesh / "scene_dense_mesh_texture_0.png").write_bytes(b"old texture")
+        meshclean.clean(mesh, lambda s: None)
+        assert meshclean.load(mesh)["removed"], "the speck hidden"
+        if hand:
+            meshclean.set_removed(mesh, [])
+        was = (mesh / meshclean.JSON_FILE).read_bytes(), (mesh / meshclean.FACES_FILE).read_bytes()
+        work = d / f"carry-work-{hand}"
+        work.mkdir()
+        (work / textureagain.GLB).write_bytes((d / "sheet-moved.glb").read_bytes())
+        (work / "scene_dense_mesh_texture_0.png").write_bytes(b"new texture")
+        said = []
+        assert textureagain.install(mesh, work / textureagain.GLB, said.append, m) == bool(hand)
+        rec = meshclean.load(mesh)
+        labels = meshclean._read_labels(mesh, rec)
+        hidden = np.isin(labels, rec["removed"])
+        assert (mesh / "mesh.glb").read_bytes() == (d / "sheet-moved.glb").read_bytes() and len(labels) == len(F)
+        assert len(np.unique(labels[~speck[permf]])) == 1 and set(labels[speck[permf]]) != set(labels[~speck[permf]]), "pieces where they were"
+        if not hand:
+            assert (hidden == speck[permf]).all() and not textureagain.carried(mesh) and "worked out again" in said[-1], said
+            continue
+        assert not hidden.any() and meshclean.summary(rec)["edited"] and "carried" in said[-1], said
+        assert textureagain.carried(mesh)["near"] == m.near
+        if hand == "keep":
+            textureagain.keep_carried(mesh)
+            assert not textureagain.carried(mesh) and (mesh / "mesh.glb").read_bytes() == (d / "sheet-moved.glb").read_bytes()
+            continue
+        textureagain.put_back(mesh, said.append)
+        assert (mesh / "mesh.glb").read_bytes() == (d / "sheet.glb").read_bytes() and not textureagain.carried(mesh)
+        assert ((mesh / meshclean.JSON_FILE).read_bytes(), (mesh / meshclean.FACES_FILE).read_bytes()) == was
+        assert (mesh / "scene_dense_mesh_texture_0.png").read_bytes() == b"old texture"
+        try:
+            textureagain.put_back(mesh, said.append)
+            raise AssertionError("nothing to put back")
+        except ValueError:
+            pass
+
     # what it needs: a GLB, and its kept reconstruction
     try:
         textureagain.texture_again(d / "nothing", d, None, d / "w2", print)
