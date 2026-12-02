@@ -33,6 +33,14 @@ assert show.send("x", ["cat"], ["true"])[0] and not show.send("x", ["false"], ["
 ok, how = show.send("x", ["sleep", "5"], ["true"], wait=.3)
 assert not ok and how["hung"] and how["path"] is None and how["seconds"] < 2, how
 ONE, TWO = "20261201-120000-splats", "20261201-130000-later"
+if show.shutil.which("ffmpeg"):     # an MP4 goes up with its index first, so that it plays as it comes
+    with tempfile.TemporaryDirectory() as td:
+        clip, up = pathlib.Path(td) / "c.mp4", pathlib.Path(td) / "up.mp4"
+        show.subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=red:s=64x64:d=1", "-pix_fmt", "yuv420p", str(clip)], check=True)
+        raw = clip.read_bytes()
+        assert raw.index(b"moov") > raw.index(b"mdat"), "ffmpeg's own order"
+        assert show.faststart(clip, up) and up.read_bytes().index(b"moov") < up.read_bytes().index(b"mdat")
+        assert not show.faststart(pathlib.Path(td) / "x.png", up)
 with tempfile.TemporaryDirectory() as td:
     td = pathlib.Path(td)
     root = td / "dev"

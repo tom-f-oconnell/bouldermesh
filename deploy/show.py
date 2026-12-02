@@ -111,6 +111,16 @@ def rows_of(files: list[str], rows: list[list[str]]) -> list[tuple[str, list[str
     return ([("", files)] if files else []) + [(r[0], r[1:]) for r in rows]
 
 
+def faststart(src: Path, dst: Path) -> bool:
+    """An MP4 copied with its index moved to the front (ffmpeg, no re-encoding), so that a browser can start playing
+    it as it comes rather than once it all has. Whether it was: not for other files, nor without ffmpeg."""
+    if src.suffix.lower() not in (".mp4", ".m4v", ".mov") or not shutil.which("ffmpeg"):
+        return False
+    done = subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(src), "-map", "0", "-c", "copy", "-movflags", "+faststart",
+                           "-f", "mp4", str(dst)], capture_output=True)
+    return done.returncode == 0 and dst.is_file() and dst.stat().st_size > 0
+
+
 def build(out: Path, title: str, note: str, by: str, commit: str, rows: list[tuple[str, list[str]]], at: float) -> dict:
     """Copy the files into out, named safely and apart, with the index.
 
@@ -129,7 +139,8 @@ def build(out: Path, title: str, note: str, by: str, commit: str, rows: list[tup
                 raise ValueError(f"{path}: not a type that's shown ({', '.join(devshow.KINDS)})")
             total += src.stat().st_size
             name = f"{k}-{n}-{re.sub(r'[^A-Za-z0-9_-]+', '-', src.stem)[:60]}{src.suffix.lower()}"
-            shutil.copyfile(src, out / name)
+            if not faststart(src, out / name):
+                shutil.copyfile(src, out / name)
             got.append({"file": name, "caption": caption or src.name})
         if not got:
             raise ValueError(f"the row {label!r} has no files")
