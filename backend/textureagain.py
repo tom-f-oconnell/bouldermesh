@@ -6,7 +6,7 @@ Each step is the pipeline's own (pipeline.py), from the photos' undistortion on:
 
   1. the kept model (cameras placed and levelled, as the mesh was made from) out of reconstruction.tar.gz;
   2. COLMAP's image_undistorter on the project's photos, the people masks moved as the photos were, and the text in
-     them masked too (textmask.py);
+     them masked too (textmask.py); the undistorted photos then made again sharper (undistort.py);
   3. OpenMVS's InterfaceCOLMAP, for a scene of those cameras;
   4. the mesh's faces, read back from its GLB in the same order (its vertices welded again where TextureMesh split them
      along texture seams), as a PLY;
@@ -206,7 +206,8 @@ def same_faces(old: Path, new: Path, tol: float = 1e-4) -> str | None:
 
 
 Progress = Callable[[str, float], None]
-STEPS = {"undistort": (0.05, 0.3), "masks": (0.3, 0.35), "import": (0.35, 0.42), "texture": (0.45, 0.97)}   # each step's share
+STEPS = {"undistort": (0.05, 0.3), "masks": (0.3, 0.35), "import": (0.35, 0.4), "sharpen": (0.4, 0.45),
+         "texture": (0.45, 0.97)}   # each step's share
 
 
 def _watch(step: str, progress: Progress | None):
@@ -278,10 +279,12 @@ def texture_again(mesh_dir: Path, photos: Path, masks: Path | None, work: Path, 
     verts, faces = faces_of(old)
     write_ply(work / "mesh.ply", verts, faces)
     log(f"the mesh: {len(faces)} faces, {len(verts)} vertices")
+    args = pipeline.texture_args(work, dense / "images", mask_args, log)
+    say("sharpen", STEPS["sharpen"][0])
+    pipeline.sharper_photos(work, photos, model, dense, args, log)
     say("texture", STEPS["texture"][0])
     pipeline._run([pipeline._mvs("TextureMesh"), "scene.mvs", "-m", "mesh.ply", "-o", "scene_dense_mesh_texture.mvs",
-                   "-w", str(work), *pipeline.texture_args(work, dense / "images", mask_args, log)], work, log,
-                  _watch("texture", progress))
+                   "-w", str(work), *args], work, log, _watch("texture", progress))
     new = work / GLB
     if not new.is_file():
         raise RuntimeError("TextureMesh made no GLB")

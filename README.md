@@ -346,7 +346,8 @@ and `texture`): `PIPELINE_VERSION` and `TEXTURE_VERSION` in backend/pipeline.py,
 features its placing kept and why. Meshes from before that are counted as version 1 of each. The admin page counts,
 beside the old meshes, those made by an older pipeline, those made from the CPU's SIFT without GPU SIFT's being tried or
 after it failed (not where the CPU's was judged better), those textured by older texturing whose reconstruction was
-kept, and those with photos they weren't made from. *Texture again* colours the third kind again, keeping their shape;
+kept and whose texture is one image (with several, a mesh's faces come back in another order, so it has to be made
+again), and those with photos they weren't made from. *Texture again* colours the third kind again, keeping their shape;
 the others' buttons queue them to be made again from the photos they have, at low priority (after old meshes, and the
 CPU-SIFT ones last), on an area's climb of each: a climb's mesh by rebuilding it, a boulder's by meshing its boulder
 again, a pool's by meshing its climbs together again. Where a check quicker than remaking can tell which meshes a
@@ -733,6 +734,12 @@ offloaded first when room is needed.
 [design.md](design.md#the-global-mapper-backendpipelinepy-mapper) has the measurements, and what isn't known yet.
 [benchmarking.md](benchmarking.md) keeps what's been measured about making a mesh faster without making it worse, what
 was decided from it, and what to try next.
+
+**Sharper textures.** COLMAP's undistorter blurs each photo a little as it resamples it, and the texture is cut
+straight from those photos. So before texturing, the undistorted photos are made again from the originals with sharper
+resampling (`backend/undistort.py`), each only where COLMAP's own shows the mapping is right. `SHARP_PHOTOS=0` turns it
+off. [design.md](design.md#how-sharp-a-texture-is-backendundistortpy) has what was measured, and why OpenMVS's choice
+of photo for each face was left alone.
 
 **When COLMAP can't place the photos** (its mapper places fewer than 6), VGGT places them instead, and COLMAP refines
 that. This needs the GPU with about 7 GB of its memory free. The first time, it downloads its 4.7 GB of weights into
@@ -1999,6 +2006,7 @@ gets every optional check; the tests also pass without them.
     python3 tests/test_frames.py      # offline: a video's frames on made-up videos: repeats, one shot, an edit's shots, a linked moment, a long video
     python3 tests/test_kept.py        # offline: a mesh made again from its cameras as they were, what they made carried over
     python3 tests/test_textmask.py    # offline: text masked for texturing (the detector itself only if cached, or MODELS=1)
+    python3 tests/test_undistort.py   # offline: undistorted photos made again sharper for texturing, and left where the mapping can't be shown to fit
     python3 tests/test_orientation.py # offline: iPhone gravity readings, and comparing them with a model's down
     python3 tests/test_scale.py       # offline: sizing people, objects and the rock on scenes built with known sizes
     python3 tests/test_youtube.py     # offline: telling a climb's videos apart, climbers' sizes in text, leaving YouTube alone when it refuses

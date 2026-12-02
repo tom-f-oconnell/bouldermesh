@@ -94,6 +94,14 @@ try:
     mesh("judged", made={**current, "features": {"kept": "cpu", "why": "judged"}}, tex=tex_now)
     mesh("oldtex", made=current, tex={"version": 1})
     mesh("oldtexgone", made=current, tex={"version": 1}, kept=False)
+    mesh("oldtexsplit", made=current, tex={"version": 1})        # its texture in two images: not textured again in place
+    for n in ("scene_dense_mesh_texture_0.png", "scene_dense_mesh_texture_1-tight.png"):
+        (server.MESHES / "oldtexsplit" / n).write_bytes(b"png")
+    mesh("oldtexone", made=current, tex={"version": 1})
+    (server.MESHES / "oldtexone" / "scene_dense_mesh_texture_0.png").write_bytes(b"png")
+    (server.MESHES / "oldtexone" / "texture-before").mkdir()     # its last texture's images, kept when textured again: not counted
+    for n in ("scene_dense_mesh_texture_0.png", "scene_dense_mesh_texture_1.png"):
+        (server.MESHES / "oldtexone" / "texture-before" / n).write_bytes(b"png")
     pid = mesh("newphotos", made=current, tex=tex_now)
     (server.PROJECTS / pid / "photos" / "b.jpg").write_bytes(b"jpg")
     mesh("before", made=None, tex=None)       # from before meshes recorded what made them
@@ -111,11 +119,12 @@ try:
     (server.PROJECTS / pid / "relevance.json").write_text(json.dumps({"kept": ["a.jpg", "b.jpg"], "rejected": {"c.jpg": "card"},
                                                                       "scores": {"a.jpg": {}, "b.jpg": {"boulder": 0.9}}, "settings": now_key}))
     t = server.mesh_tiers(fresh=True)
-    assert (t["meshes"], t["rules"], t["pipeline"], t["fallback"]["n"]) == (13, 1, 2, 1), t
+    assert (t["meshes"], t["rules"], t["pipeline"], t["fallback"]["n"]) == (15, 1, 2, 1), t
     assert t["ids"]["vggt"] == ["novggt"] and t["vggt"] == 1, "VGGT needed where it couldn't run: a tier of its own"
     assert t["ids"]["clip"] == ["filtered"] and t["clip"] == 1 and t["clip_waits"] == 1, (t["ids"]["clip"], t["clip_waits"])
     assert set(t["ids"]["pipeline"]) == {"oldpipe", "before"} and t["ids"]["fallback"] == ["cpu"] and t["fallback"]["why"] == {"not-tried": 1}
-    assert set(t["ids"]["texture"]) == {"oldtex", "before"} and t["texture_unkept"] == 1, t
+    assert set(t["ids"]["texture"]) == {"oldtex", "oldtexone", "before"} and t["texture_unkept"] == 1 and t["texture_split"] == 1, t
+    assert server.texture_split("oldtexsplit") and not server.texture_split("oldtexone") and not server.texture_split("ok")
     assert t["ids"]["new_data"] == ["newphotos"] and t["new_photos"] == 1, t
     assert server.mesh_tiers()["at"] == t["at"], "kept a while"
     # what made a mesh from before then, from its files: its kept reconstruction's features, counted as version 1

@@ -185,7 +185,7 @@ def warp_masks(first: Path, cameras: list[dict], undistorted: list[dict], out: P
 
     import cv2
     import numpy as np
-    import splat
+    import undistort
     before = {c["name"]: c.get("lens") for c in cameras}
     out.mkdir(parents=True, exist_ok=True)
     record = out / SHARES
@@ -199,17 +199,10 @@ def warp_masks(first: Path, cameras: list[dict], undistorted: list[dict], out: P
         try:
             if mask is None or not new or not old or (mask.shape[1], mask.shape[0]) != (old["width"], old["height"]):
                 raise ValueError("no mask of the photo as taken, or it doesn't fit its lens")
-            K, dist, _ = splat.intrinsics(old, 1.0)
-            Kn, flat, _ = splat.intrinsics(new, 1.0)
-            if np.any(flat):
-                raise ValueError("the undistorted lens still has distortion")
+            mx, my = undistort.maps(old, new)
         except ValueError:
             left.append(name)
             continue
-        # COLMAP has a pixel's middle at .5 and OpenCV at 0: both lenses' centres move half a pixel
-        K[:2, 2] -= 0.5
-        Kn[:2, 2] -= 0.5
-        mx, my = cv2.initUndistortRectifyMap(K, dist, None, Kn, (new["width"], new["height"]), cv2.CV_32FC1)
         warped = cv2.remap(mask, mx, my, cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=255)
         warped = np.where(warped > 127, 255, 0).astype(np.uint8)
         cv2.imwrite(str(out / name_for(Path(name))), warped)

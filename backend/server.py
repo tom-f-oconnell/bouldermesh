@@ -6136,18 +6136,26 @@ def _new_photos(rec: dict, mesh_made: float) -> int | None:
     return None
 
 
+def texture_split(mid: str) -> bool:
+    """Whether a mesh's texture is in several images (the files beside it: a GLB as TextureMesh writes one with
+    several keeps most of its data in its JSON, tens of MB to read). Such a mesh can't be textured again in place:
+    TextureMesh orders faces by image, and which face goes in which changes with the texturing (textureagain.NotSame)."""
+    return len(texturecheck.textures(MESHES / mid)) > 1
+
+
 def mesh_tiers(fresh: bool = False) -> dict:
     """The current meshes areas and projects made, by what's out of date: made under older rules (MESH_RULES: remade
     as their areas run), by an older pipeline (pipeline.PIPELINE_VERSION), from the CPU's SIFT for a reason other than
     its being judged better (pipeline.fallback_tier()), textured by an older texturing (pipeline.TEXTURE_VERSION; only
-    those whose reconstruction was kept can be textured again), and with new photos they weren't made from. A mesh is
+    those whose reconstruction was kept and whose texture is one image can be textured again: texture_split()), and
+    with new photos they weren't made from. A mesh is
     counted in the first of rules, pipeline and fallback that it's in; texture, new photos, OpenMVS's cropping, VGGT
     not run where its photos needed it (pipeline.vggt_tier()) and photos its filter now rejects (filtered_from(); with
     clip_waits, how many still wait for today's CLIP to say) apart. Kept for TIERS_EVERY.
 
     Returns:
         {pipeline_version, texture_version, meshes, rules, pipeline, fallback: {n, why: {why: n}}, texture,
-        texture_unkept, new_data, new_photos, grouping, roi (possibly cropped by OpenMVS: roicrop.py), roi_urgent,
+        texture_unkept, texture_split, new_data, new_photos, grouping, roi (possibly cropped by OpenMVS: roicrop.py), roi_urgent,
         roi_flagged, roi_unknown, roi_replace (cropped, whose cameras couldn't be taken as they were: run_kept()),
         collapsed (that placed photos collapsed: collapsed_existing_meshes()), vggt, clip, clip_waits, ids: {pipeline, fallback,
         texture, new_data, grouping, roi (those cut most first), roi_replace, collapsed, vggt, clip}}.
@@ -6157,7 +6165,7 @@ def mesh_tiers(fresh: bool = False) -> dict:
     ids: dict[str, list[str]] = {"pipeline": [], "fallback": [], "texture": [], "new_data": [], "grouping": grouping_tier(),
                                  "collapsed": [], "vggt": [], "clip": [], "frames": []}
     framing = frames_tier()
-    rules, unkept, why, photos, clip_waits = 0, 0, collections.Counter(), 0, 0
+    rules, unkept, split, why, photos, clip_waits = 0, 0, 0, collections.Counter(), 0, 0
     cropped: list[tuple[str, float | None]] = []
     replace: list[str] = []     # cropped, but not to be made from their cameras as they were (run_kept())
     rows = q("SELECT id, source, rules, created FROM meshes WHERE replaced_by IS NULL AND source LIKE 'project:%' ORDER BY created")
@@ -6187,10 +6195,12 @@ def mesh_tiers(fresh: bool = False) -> dict:
         elif roi.get("affected") and roi.get("kept") != "made":
             cropped.append((m["id"], roi.get("share")))
         if (tex.get("version") or 0) < pipeline.TEXTURE_VERSION and rec.get("kind") != "rest":
-            if (MESHES / m["id"] / reconstruction.FILE).exists():
-                ids["texture"].append(m["id"])
-            else:
+            if not (MESHES / m["id"] / reconstruction.FILE).exists():
                 unkept += 1
+            elif texture_split(m["id"]):
+                split += 1
+            else:
+                ids["texture"].append(m["id"])
         try:
             n = _new_photos(rec, m["created"] or 0) if rec else None
         except Exception:  # noqa: BLE001 - only this mesh's count
@@ -6208,7 +6218,7 @@ def mesh_tiers(fresh: bool = False) -> dict:
               "frames": len(ids["frames"]), "frames_unchecked": len(framing["unchecked"]), "frames_check": dict(_frames_check),
               "pipeline_version": pipeline.PIPELINE_VERSION, "texture_version": pipeline.TEXTURE_VERSION, "meshes": len(rows), "adds": adds,
               "rules": rules, "pipeline": len(ids["pipeline"]), "fallback": {"n": len(ids["fallback"]), "why": dict(why)},
-              "texture": len(ids["texture"]), "texture_unkept": unkept, "new_data": len(ids["new_data"]), "new_photos": photos,
+              "texture": len(ids["texture"]), "texture_unkept": unkept, "texture_split": split, "new_data": len(ids["new_data"]), "new_photos": photos,
               "grouping": len(ids["grouping"]), "ids": ids, "at": time.time()}
     _tiers.update(at=time.time(), report=report)
     return report
@@ -12802,6 +12812,9 @@ def run_texture_again(mid: str) -> None:
     try:
         if not m or not m["source"].startswith("project:"):
             raise RuntimeError("only a mesh made here from a project's photos can be textured again")
+        if texture_split(mid):      # said at once, not after the hour TextureMesh can take on a mesh that size
+            raise RuntimeError("its texture is in several images, and such a mesh can't be textured again in place "
+                               "(its faces would come back in another order): it has to be made again")
         pid = m["source"].split(":", 1)[1]
         need_back([pid], "texturing again")
         log(f"-- {time.strftime('%Y-%m-%d %H:%M')}: texturing again")

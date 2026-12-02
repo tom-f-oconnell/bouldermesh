@@ -33,6 +33,7 @@ import occlusion
 import orientation
 import reconstruction
 import textmask
+import undistort
 import vggt_place
 from climbs.common import Cancelled, jobctl
 from climbs.relevance import MIN_INLIERS
@@ -66,9 +67,13 @@ AFFINE_SIFT = ["--SiftExtraction.estimate_affine_shape", "1", "--SiftExtraction.
 #   PIPELINE_VERSION 1: COLMAP 3.9.1 (GPU SIFT, the CPU's as its fallback; the incremental mapper), OpenMVS 2.4: every
 #                       mesh made before versions were recorded counts as this
 #                    2: COLMAP 4.2.1 throughout, features kept for adding photos to a mesh's model later
-#   TEXTURE_VERSION 1: people masked; 2: text laid over photos masked too (textmask.py)
+#   TEXTURE_VERSION 1: people masked; 2: text laid over photos masked too (textmask.py); 3: textured from undistorted
+#                      photos made again with Lanczos resampling, not COLMAP's bilinear (undistort.py). No check tells
+#                      meshes apart for it: every placed photo's lens has distortion (all 46,732 of the site's 939
+#                      meshes' on Dec 1), and of 390 meshes' photos measured all but one's gain 11 to 40% of their
+#                      finest detail (design.md, "How sharp a texture is")
 PIPELINE_VERSION = 2
-TEXTURE_VERSION = 2
+TEXTURE_VERSION = 3
 PIPELINE_FILE = "pipeline.json"
 MAX_TEXTURE = 4096      # larger atlases get split: an 8192 x 8192 one takes 270 MB in a browser, which can refuse it
 MIN_FACES = 1000        # a mesh with fewer isn't one: harvests' empty meshes had 0-574, real ones 3,870 and up (design.md)
@@ -240,6 +245,30 @@ def texture_args(work: Path, images: Path, mask_args: list[str], log=None) -> li
             *texture_views(work, images, log), *mvs_threads()]
 
 
+def sharper_photos(work: Path, photos: Path, model: Path, dense: Path, args: list[str], log) -> None:
+    """Before TextureMesh: the undistorted photos it will texture from (every one, or those of its --views-file, from
+    its arguments `args`) made again from the photos as taken with sharper resampling than COLMAP's
+    (undistort.sharpen()). After the dense steps, which keep COLMAP's. Never fails texturing: where they can't be made
+    again, the mesh is textured from them as they were. SHARP_PHOTOS=0 leaves them all as they were.
+
+    Args:
+        photos: the photos as taken.
+        model: the model that was undistorted into dense/.
+    """
+    (dense / undistort.RECORD).unlink(missing_ok=True)
+    if os.environ.get("SHARP_PHOTOS", "1") == "0":
+        return
+    try:
+        only = None
+        if "--views-file" in args:
+            only = set((work / args[args.index("--views-file") + 1]).read_text().splitlines()) - {""}
+        undistort.sharpen(photos, orientation.read_cameras(model), orientation.read_cameras(dense / "sparse"),
+                          dense / "images", log, only=only)
+    except Exception as e:  # noqa: BLE001 - only costs the sharper photos
+        if log:
+            log(f"texture: the undistorted photos weren't made sharper ({type(e).__name__}: {e}); textured from them as COLMAP made them")
+
+
 # Threads. COLMAP and OpenMVS start one per core they see, and in a container that's every core of the machine even
 # where Docker gives it fewer (--cpus is a CPU quota, not fewer cores): hal-2 and hal-3, at 6 of 48, ran CPU SIFT on 48
 # threads, about 0.5 GB each, and peaked at 24 GB where atlas and blackbox peaked under 8. Given as many threads as
@@ -319,10 +348,16 @@ def mvs_version() -> tuple[int, int] | None:
 
 
 def texture_record(images: Path, mask_args: list[str]) -> dict:
-    """How a mesh was textured, for its pipeline record: TEXTURE_VERSION, and whether people and text were masked (text
-    if textmask.add_to_masks() ran over these photos: its shares beside them)."""
+    """How a mesh was textured, for its pipeline record: TEXTURE_VERSION, whether people and text were masked (text
+    if textmask.add_to_masks() ran over these photos: its shares beside them), and how many of the photos it was
+    textured from were made again sharper, of those asked for (sharper_photos(); None if none was)."""
+    try:
+        sharp = json.loads((images.parent / undistort.RECORD).read_text())
+        sharp = [sharp["sharp"], sharp["of"]]
+    except (OSError, ValueError, KeyError):
+        sharp = None
     return {"version": TEXTURE_VERSION, "masked": bool(mask_args), "text": (images.parent / textmask.SHARES).exists(),
-            "max_size": MAX_TEXTURE, "every": int(meshopts.mapper().get("texture_every") or 1)}
+            "max_size": MAX_TEXTURE, "every": int(meshopts.mapper().get("texture_every") or 1), "sharp": sharp}
 
 
 def features_record(extract: dict | None, how: dict | None, fell: list[dict]) -> dict:
@@ -1977,8 +2012,10 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
             # directly in the viewer (and OpenMVS 2.3's OBJ writer segfaults); its texture images are
             # separate files referenced by relative URI, so they're copied alongside it. Faces no photo
             # saw get --empty-color, by default a bright orange that reads as part of the scene.
+            args = texture_args(work, dense / "images", mask_args, log)
+            sharper_photos(work, images, model, dense, args, log)
             _run([tex, "scene_dense.mvs", "-m", "scene_dense_mesh.ply", "-o", "scene_dense_mesh_texture.mvs",
-                  "-w", str(work), *texture_args(work, dense / "images", mask_args, log)], work, log,
+                  "-w", str(work), *args], work, log,
                  _phases(tracker, "texture", (r"Initialized views \d+ \(([\d.]+)%", 0, 0.3),
                          (r"Assigning the best view .*completed", 0.3, 0.6), (r"Generating texture atlas .*completed", 0.6, 0.95)))
             glb = work / "scene_dense_mesh_texture.glb"

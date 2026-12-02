@@ -593,6 +593,81 @@ Texture memory, as the viewer reckons it, on three of the biggest meshes (Nov 28
   mesh.glb as it is, so texturing it again makes it due again. A mesh whose textures failed isn't tried again by
   itself until its mesh.glb changes. Nothing about which photos are meshed or placed changes.
 
+## How sharp a texture is (`backend/undistort.py`)
+
+On a gym capture (mesh 943e99d0d929, Nov 30: 11 photos of 1080 x 1920) one part of a bowl hold's texture was plainly
+blurrier than the part beside it. Three things were behind it, measured on that mesh (Dec 1). "Fine detail" below is
+the contrast of detail 0.3 to 1 mm across in a straight-on view of the hold.
+
+- **Which photo a patch was cut from.** TextureMesh copies a photo's pixels into the texture at the photo's own
+  scale, with no resampling of its own, so a patch is as sharp as its photo. The blurry part came from a photo 78 cm
+  away (0.57 to 0.67 mm of surface a pixel), the crisp part from a close-up at 46 cm (0.37 to 0.40).
+- **OpenMVS's choice of photo.** OpenMVS 2.4.0 scores a photo for a face by the image's gradient summed over the
+  face's pixels, times the squared cosine of the angle between the view and the face. A face-on photo from further
+  away so beats a closer one at a slant: two close-ups saw 96% of the blurry part, slanted, and lost.
+- **COLMAP's undistortion.** Its image_undistorter resamples each photo bilinearly, which blurs a pixel that falls
+  between the photo's own, most at half a pixel. On the hold that kept 0.89 of the photos' finest detail on average,
+  under 0.76 on a tenth of the surface and 0.6 in bands. One band was the photos' middle rows, where the hold mostly
+  is: 17 rows were trimmed, so the new centre fell half a pixel between rows.
+
+**What changed: the undistortion.** Before TextureMesh, the undistorted photos it will use are made again from the
+photos as taken, through COLMAP's own mapping, with Lanczos resampling (`undistort.sharpen()`): the same size, name
+and lens, so the scene and the masks still fit. The dense steps keep COLMAP's photos, so a mesh's shape doesn't
+change and one textured again is textured as a new one is.
+
+| Fine detail (x1000) | Blurry part | Crisp part | Bowl's rough part | Whole view |
+|---|---|---|---|---|
+| As made | 70.9 | 84.9 | 84.2 | 65.3 |
+| Photos made again | 99.8 | 99.8 | 99.9 | 78.3 |
+
+- **The same photos chosen** for 94% of faces. Making the 11 photos again took 1.2 s of the 17 s texturing it again
+  takes.
+- **Checked photo by photo.** A photo is only replaced where COLMAP's own undistorted one is what the mapping gives
+  with bilinear resampling: 0.22 to 0.39 grey levels apart on average on 141 photos (this capture's, and a web
+  video's frames, each with a lens of its own), against 1.05 to 5.3 with the mapping half a pixel out; the limit is
+  1.0 (`undistort.CLOSE`). Otherwise it's left as COLMAP made it, and the mesh's record says how many were made again
+  (`texture.sharp`).
+
+**On the site's other meshes.** Four of the photos each mesh is textured from, undistorted both ways through their own
+lenses, for 390 meshes (1,487 photos, no texturing): the top band of detail (under about 4 pixels across) gains 21% in
+the median mesh, 14 to 32% from the 5th to the 95th percentile, and the next band (2 to 6 pixels) 3 to 6%.
+
+- **Web stills gain most:** Mountain Project's and search results' photos have over twice this capture's contrast
+  in that band, YouTube frames one and a half times; by it, this capture's mesh is at the 13th percentile.
+- **Two meshes of YouTube frames textured again both ways** (Nexus, 3.5M faces from 66 frames, and Muerte por
+  Asfixia, 2.1M from 49): close views gained 4, 12 and 15%, and -2, 5 and 6%, against the capture's 16 to 25%. Their
+  frames are soft (20th and 17th percentile), and at 3 times a frame's scale the eye barely tells the two apart.
+  Making the photos again took 6 s of 511 and 4 s of 167.
+- **Every mesh is touched but one:** every placed photo with a lens on record had distortion (all 46,732, of 939
+  meshes), and of the 390 measured only a capture whose lens came out with none (k of 0.00006) gains nothing, the
+  rest 11% or more of the top band. So no check tells meshes apart, and `TEXTURE_VERSION` went to 3.
+- **Which can be textured again.** Of the 409 current meshes with a kept reconstruction, 298 have their texture in one
+  image and can be (Texture again runs on the server: its TextureMesh takes about 5 times a machine's, some 30 hours
+  for all of them). The other 111, the biggest, have several images, and TextureMesh orders faces by image, so their
+  faces come back in another order (`NotSame`): the tier leaves them out, and Texture again says so at once.
+
+**What didn't change: OpenMVS's choice.** With a build patched to try other scores on the same mesh:
+
+| Score | Blurry part from the close-ups | Fine detail there |
+|---|---|---|
+| 2.4.0's (gradient x cosine squared) | 0% | 70.2 |
+| Gradient x cosine | 85% | 81.1 |
+| Gradient alone | 89% | 93.1 |
+| Visible pixels alone | 92% | 85.1 |
+
+- **Its options don't do it.** `--cost-smoothness-ratio` 0.3 and 1, `--outlier-threshold 0` and
+  `--virtual-face-images 3` (the ones OpenMVS's discussion 957 turns on) left the blurry part 72 to 95% from the far
+  photo. That thread found no cause; the cosine was in OpenMVS by then (since 2.1.0).
+- **Why it was left:** the gradient is what keeps blurred video frames out of outdoor meshes' textures, and no other
+  score was tried on one. A join also shows where a crisp patch meets a soft one, and a strip of that hold stays
+  soft whatever is chosen, as no photo saw it both close and face-on.
+- **To watch.** OpenMVS's develop branch replaced the score with the count of a face's visible pixels (a tenth of it
+  where under 90% of the face shows; commit 610562a, Oct 14, 2026) and turned its own sharpening off by default. No
+  release has it as of Dec 1 (the latest is 2.4.0). A release has it when `libs/MVS/SceneTexture.cpp` no longer has
+  `quality *= SQUARE(cosFaceCam)`; try it on this mesh and a few outdoor ones before taking it.
+- **What software can't add:** the capture app's frames are 1080 x 1920. Its full-size stills (a Settings switch, not
+  yet tried on a phone) would add more than any of the above.
+
 ## Restarting without refusing visitors
 
 Over 13 deploys on Nov 27-28, 2026, the site was down 33-93 s (median 37): the app listened only once all its start was
