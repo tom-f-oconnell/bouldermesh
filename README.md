@@ -1772,8 +1772,8 @@ hide it (from visitors, and from its climb's line), in the list over the view, w
 ring on the rock picks out its row, and tapping its row its ring. These are kept apart from what was found
 (`beta_edits.json`), so finding beta again keeps them (holds by where they are), and a rebuilt mesh takes them over. Only editors see the box to
 show holds set aside.
-Each video's beta is called by who climbs in it (where its source names them, as climbing-history.org does) or else its
-uploader's (YouTube channel's) name, or by its title: the admin page's choice, under Beta (`beta.names`), which also
+Each video's beta is called by who climbs in it (where climbing-history.org or its description, "Climber: …", names
+them) or else its uploader's (YouTube channel's current) name, or by its title: the admin page's choice, under Beta (`beta.names`), which also
 names sets copied from a video and replicas of one.
 
 **Changes** (People): who changed what, newest first. Each change to a mesh's cleanup, its facing, a set of beta, a

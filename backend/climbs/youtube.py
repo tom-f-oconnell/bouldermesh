@@ -545,6 +545,25 @@ def _around(text: str, m: re.Match, before: int = 40, after: int = 25) -> tuple[
     return text[max(0, m.start() - before):m.start()], text[m.end():m.end() + after]
 
 
+CLIMBER_SAID = re.compile(r"^[^\S\n]*[^\w\n]*(?:climbers?|athletes?)[^\S\n]*[:：][^\S\n]*(.+)$", re.I | re.M)
+
+
+def climber_said(text: str | None) -> str | None:
+    """Who climbs in a video, where its description has a line saying so ("Climber: Bailey Schmidt", as MadBoulder's
+    do): the name alone, without a handle, link, size or date after it; an Instagram handle where that's all there is.
+    None where no such line names someone (a size only: "Climber: 5'6 (-1 ape index)")."""
+    for m in CLIMBER_SAID.finditer(text or ""):
+        said = m[1].strip()
+        handle = re.search(r"instagram\.com/([A-Za-z0-9_.]+)", said)
+        said = re.sub(r"https?://\S+", " ", said)
+        said = re.split(r"\s*(?:[;|(\[/,&]|\s[-–—]|[-–—]\s|\s@)", said)[0].strip(" -–—:.\t")
+        if not said and handle:
+            said = "@" + handle[1].rstrip(".")
+        if said and len(said) <= 40 and not re.search(r"\d|\b(?:male|female|cm|kg|lbs?|ft)\b", said, re.I):
+            return said
+    return None
+
+
 def stats(text: str | None) -> dict:
     """A climber's height, wingspan and ape index, as stated in free text, in cm.
 

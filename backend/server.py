@@ -229,7 +229,7 @@ def db() -> sqlite3.Connection:
 def climbers_apart(con) -> None:
     """Set apart the climbers climbing-history.org names, which its videos' records kept as their uploaders until
     Dec 2, 2026: each such video's climber is kept as that, and its uploader is its channel's name if that's known,
-    else unknown."""
+    else unknown. Any other video's climber is the one its description names (youtube.climber_said()), if it does."""
     for (data,) in con.execute("SELECT data FROM climbs WHERE source=?", (ch_mod.SOURCE,)).fetchall():
         for m in (json.loads(data or "{}").get("videos") or []):
             who = m.get("climber") or m.get("credit")
@@ -238,6 +238,9 @@ def climbers_apart(con) -> None:
             con.execute("UPDATE videos SET climber=? WHERE url=? AND climber IS NULL", (who, m["url"]))
             con.execute("""UPDATE videos SET uploader=(SELECT c.name FROM channels c WHERE c.channel_url=videos.channel_url)
                            WHERE url=? AND uploader=?""", (m["url"], who))
+    for url, text in con.execute("SELECT url, description FROM videos WHERE climber IS NULL AND description IS NOT NULL").fetchall():
+        if who := youtube_mod.climber_said(text):
+            con.execute("UPDATE videos SET climber=? WHERE url=?", (who, url))
 
 
 def init_db() -> None:
@@ -7562,7 +7565,7 @@ def save_video(v: dict) -> dict:
       v["url"], v.get("title"), v.get("uploader"), v.get("channel_id"), v.get("channel_url"), v.get("duration"),
       v.get("upload_date"), v.get("license") if v.get("description") is not None else None, v.get("description"),
       time.time(), s["height_cm"], s["wingspan_cm"], s["ape_index_cm"], int(s["first_person"]),
-      json.dumps(s["quotes"]) if s["quotes"] else None, v.get("climber"), write=True)
+      json.dumps(s["quotes"]) if s["quotes"] else None, v.get("climber") or youtube_mod.climber_said(v.get("description")), write=True)
     return s
 
 
@@ -13586,7 +13589,10 @@ def photo_groups(pid: str, climb: str | None = None) -> list[dict]:
     return [{"source": k, "photos": by[k]} for k in sorted(by, key=lambda k: order.index(k) if k in order else len(order))]
 
 
-VIDEO_COLS = "url, license, uploader, climber, channel_id, channel_url, upload_date"
+# a video's uploader is its channel's name as last read where that's known, rather than as when the video's were (a
+# channel renamed since: Brute Climbing, now JHM Climbing)
+VIDEO_ROWS = """SELECT v.url, v.license, COALESCE(NULLIF(TRIM(c.name), ''), v.uploader) AS uploader, v.climber, v.channel_id,
+                v.channel_url, v.upload_date FROM videos v LEFT JOIN channels c ON c.channel_url=v.channel_url"""
 _grants: dict = {"by": None}    # holders.py's channels that gave permission, by key (yt:<channel id>), as grants() keeps them
 
 
@@ -13609,10 +13615,10 @@ def _video_row(row) -> dict:
 def video_info(url: str) -> dict | None:
     """What the videos table knows of a video, for provenance.load: its licence, uploader, climber and channel; None if nothing.
     Found by its id where its address isn't the one kept (a thumbnail's watch address, say)."""
-    row = q(f"SELECT {VIDEO_COLS} FROM videos WHERE url=?", url, one=True)
+    row = q(f"{VIDEO_ROWS} WHERE v.url=?", url, one=True)
     vid = None if row else youtube_mod.video_id(url)
     if vid:
-        row = next((r for r in q(f"SELECT {VIDEO_COLS} FROM videos WHERE url LIKE ? AND channel_id IS NOT NULL", f"%{vid}%")
+        row = next((r for r in q(f"{VIDEO_ROWS} WHERE v.url LIKE ? AND v.channel_id IS NOT NULL", f"%{vid}%")
                     if youtube_mod.video_id(r["url"]) == vid), None)
     return _video_row(row) if row else None
 
@@ -13627,7 +13633,7 @@ def known_video_info(url: str) -> dict | None:
     now = time.time()
     if now - _video_infos["at"] > VIDEO_INFOS_FRESH:
         by: dict = {}
-        for r in q(f"SELECT {VIDEO_COLS} FROM videos"):
+        for r in q(VIDEO_ROWS):
             by[r["url"]] = info = _video_row(r)
             vid = youtube_mod.video_id(r["url"])
             if vid and (r["channel_id"] or vid not in by):

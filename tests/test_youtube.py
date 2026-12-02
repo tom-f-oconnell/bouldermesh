@@ -274,4 +274,11 @@ try:
 finally:
     yt.SEARCHES, yt.WIDE_LOG, yt.via, yt.wide_retry = saved
 print("search without the place OK")
+# who climbs in a video, where its description says (MadBoulder's do): a name, not a handle, link, size or date after it
+said = {"Grade: V5\n🧗 Climber: Bailey Schmidt\r\n": "Bailey Schmidt", "Climber: Ka Wo (@adventures_of_a_chow) / Sep 2021": "Ka Wo",
+        "Climber: Mikey McKay; Instagram: @mckaymikey": "Mikey McKay", "Athlete: Nalle Hukkataival": "Nalle Hukkataival",
+        "Climber: https://www.instagram.com/tommydongio/": "@tommydongio", "Climber: Mykhail Tkachuk https://www.instagram.com/x/": "Mykhail Tkachuk",
+        "Climber: 5'6 (-1 ape index)": None, "Climbers: Male, 192 cm & Male, 172 cm": None, "Climbing: a fun day": None, "Climber:\nnext": None, None: None}
+assert {t: yt.climber_said(t) for t in said} == said, {t: yt.climber_said(t) for t in said}
+print("climber from a description OK")
 print("ALL YOUTUBE TESTS PASSED")

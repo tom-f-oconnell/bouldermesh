@@ -476,11 +476,15 @@ server.q("INSERT INTO channels(channel_url,name) VALUES(?,?)", "https://www.yout
 for url, who, chan in (("https://www.youtube.com/watch?v=apart000001", "Ann", "https://www.youtube.com/channel/UCapart"),
                        ("https://www.youtube.com/watch?v=apart000002", "Bo", None)):
     server.save_video({"url": url, "uploader": who, "channel_url": chan})
+server.save_video({"url": "https://www.youtube.com/watch?v=apart000003", "uploader": "MadBoulder", "description": "A send\nClimber: Cy (@cy)\n"})
+server.q("UPDATE videos SET climber=NULL WHERE url LIKE '%apart000003'", write=True)     # as before the column was kept
 with server.db() as con:
     server.climbers_apart(con)
 kept = {r["url"][-2:]: (r["uploader"], r["climber"]) for r in server.q("SELECT url, uploader, climber FROM videos WHERE url LIKE '%apart%'")}
-assert kept == {"01": ("Apart Films", "Ann"), "02": (None, "Bo")}, kept
+assert kept == {"01": ("Apart Films", "Ann"), "02": (None, "Bo"), "03": ("MadBoulder", "Cy")}, kept
 assert server.video_info("https://www.youtube.com/watch?v=apart000001")["climber"] == "Ann"
+server.q("UPDATE channels SET name='Apart Films 2' WHERE channel_url='https://www.youtube.com/channel/UCapart'", write=True)
+assert server.video_info("https://www.youtube.com/watch?v=apart000001")["uploader"] == "Apart Films 2", "its channel's name as last read"
 print("climbers apart from uploaders OK")
 
 ch.http.get_text, ch.http.get_json = real_get_text, real_get_json
