@@ -1811,7 +1811,8 @@ function drawBoards(){
   $('#b-count').textContent = list.length ? `(${list.length})` : '';
   $('#boards').innerHTML = list.map(b => `<div class="card"><b>${esc(b.name)}</b> <span class="meta">${esc(b.maker)}</span>
     <div class="meta">${esc(b.about)} ${b.adjustable ? `${b.angles[0]}° to ${b.angles[1]}°` : b.angles.map(a => a + '°').join(' or ')}. Hold sets: ${esc(b.sets.join(', '))}.</div>
-    <div class="chips">${b.variants.map(v => `<span class="chip" style="cursor:default"${v.known ? ` title="Its layout is known: ${v.known.holds} holds of ${v.known.shapes} shapes"` : ''}>${esc(v.name)}${v.known ? ' ✓' : ''}</span>`).join('')}</div>
+    <div class="chips">${b.variants.map(v => `<span class="chip" style="cursor:default"${v.known ? ` title="Its layout is known: ${v.known.holds} holds of ${v.known.shapes} shapes"` : ''}>${esc(v.name)}</span>`).join('')}</div>
+    ${b.variants.some(v => v.known) ? `<div class="meta">Layout known (every hold's place and shape): ${esc(b.variants.filter(v => v.known).map(v => v.name).join(', '))}.</div>` : ''}
     <div class="meta">${b.models ? `${b.models} hold shapes have models` : 'No hold models yet.'}</div></div>`).join('') || '<div class="status">No boards.</div>';
   const pick = $('#bj-board');
   if (pick.options.length < 2) pick.insertAdjacentHTML('beforeend', list.map(b => `<optgroup label="${esc(b.maker)}: ${esc(b.name)}"><option value="${esc(b.id)}">${esc(b.name)}: any layout and size</option>${
