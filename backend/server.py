@@ -17631,7 +17631,8 @@ def admin_origins() -> list[str]:
 
 def page_csp() -> str | None:
     """The page's Content-Security-Policy: its own inline scripts by their hashes, libraries from their CDNs, images from
-    anywhere (climbs' photos are shown from their sites), and never framed, but for a link's embed, which any site may
+    anywhere (climbs' photos are shown from their sites), YouTube's player (a video's, played beside its beta) and its
+    script, and never framed, but for a link's embed, which any site may
     frame (send_page()). The splat viewer sorts in a worker made from a blob: URL, with WebAssembly, which
     'wasm-unsafe-eval' allows (it doesn't allow eval itself). It may fetch data: and blob: URLs, as the 3D viewer loads a
     mesh's buffers embedded in it that way (OpenMVS embeds a second one when a texture is split in two). CSP=0 turns it
@@ -17647,8 +17648,8 @@ def page_csp() -> str | None:
         hashes = " ".join(f"'sha256-{base64.b64encode(hashlib.sha256(m).digest()).decode()}'"
                           for m in re.findall(rb"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", page.read_bytes(), re.S))
         _csp.update(mtime=mtime, value=(
-            f"default-src 'self'; script-src 'self' {hashes} 'wasm-unsafe-eval' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net; "
-            "worker-src 'self' blob:; "
+            f"default-src 'self'; script-src 'self' {hashes} 'wasm-unsafe-eval' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://www.youtube.com; "
+            "worker-src 'self' blob:; frame-src https://www.youtube-nocookie.com https://www.youtube.com; "
             "style-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; img-src 'self' data: blob: https:; "
             f"connect-src 'self' data: blob: {' '.join(dict.fromkeys(admin_origins()))}; "
             "font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"))

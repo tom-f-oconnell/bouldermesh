@@ -90,7 +90,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
      full screen button, and until it's pressed the mesh's picture, with a button to view it in 3D */
   body.embed{grid-template-rows:1fr} body.embed main{grid-template-columns:minmax(0,1fr)} body.embed #right{display:grid;grid-template-rows:1fr}
   body.embed header,body.embed aside,body.embed .viewbar,body.embed #vtitle,body.embed #vtop,body.embed #vcorner,body.embed #vbl,body.embed #vextra,
-  body.embed #vbetavids,body.embed #vlinedraw,body.embed #vbetadbg,body.embed #vvia,body.embed #localbar,body.embed #nearby,body.embed #hud,
+  body.embed #vbetavids,body.embed #vlinedraw,body.embed #vbetadbg,body.embed #ytpip,body.embed #vvia,body.embed #localbar,body.embed #nearby,body.embed #hud,
   body.embed #drop,body.embed #appbar,body.embed #map,body.embed #areamap,body.embed #gymmap,body.embed #gympage,body.embed #linkmenu,body.embed #srctip,body.embed #prefs,
   body.embed dialog{display:none!important}
   #embed{display:none} body.embed #embed{display:block;position:fixed;inset:0;z-index:1500;pointer-events:none} #embed>*{pointer-events:auto}
@@ -405,6 +405,24 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #vbetadbg .still{display:block;width:100%;border-radius:6px;margin-top:8px}
   #vbetadbg .away{padding:10px;border:1px dashed var(--line);border-radius:4px;line-height:1.4}
   @media (max-width:860px){ #vbetadbg{left:8px;right:8px;top:8px;width:auto;max-height:60%} }
+  /* YouTube's player (playVideo()): over the view's bottom right, above Rate; on a phone across the foot, in the beta
+     list's place (they take turns: List, and the list's Back to the video). Never smaller than YouTube's 200 px. */
+  #ytpip{position:absolute;right:12px;bottom:52px;z-index:4;width:400px;max-width:calc(100% - 24px);box-sizing:border-box;
+    background:var(--overlay);border:1px solid var(--line);border-radius:6px;padding:6px;font-size:12px} #ytpip[hidden],#ytpip.folded{display:none}
+  #ytpip.big{width:min(720px,calc(100% - 24px))}
+  #ytpip .head{display:flex;align-items:center;gap:6px;margin-bottom:5px} #ytpip .head b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #ytpip .head button{padding:0 6px;line-height:1.5} #ytpip .tolist{display:none}
+  #ytpip .frame{position:relative;aspect-ratio:16/9;min-height:200px;background:#000;border-radius:4px;overflow:hidden}
+  #ytpip iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+  #ytpip .say{color:var(--mute);margin-top:5px;line-height:1.35} #ytpip .say:empty{display:none}
+  #viewer.ytopen:not(.ytfolded) #vbetadbg{max-height:calc(100% - 360px)}
+  #vbetavids .ytback{display:block;width:100%;margin:2px 0 5px}
+  @media (max-width:860px){
+    #ytpip,#ytpip.big{left:8px;right:8px;width:auto;max-width:none;bottom:calc(var(--vbl-h,30px) + 26px);font-size:13px}
+    #ytpip .bigger{display:none} #ytpip .tolist{display:inline-block}
+    #viewer.ytopen:not(.ytfolded) #vbetavids{display:none}
+    #viewer.ytopen:not(.ytfolded) #vbetadbg{max-height:calc(100% - 340px)}
+  }
   #pieces{display:none;max-height:100%;overflow:auto;box-sizing:border-box;background:var(--overlay);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:12px;z-index:2}
   #pieces .foldrow{margin-top:8px} #pieces .row{margin-top:6px;gap:6px;flex-wrap:wrap}
   #pieces .tools{margin-left:0} #pieces .tools button{padding:4px 8px} #pieces label{display:inline-flex;gap:4px;align-items:center}
@@ -987,6 +1005,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
       <div id="betatip" hidden></div>
       <div id="vlinedraw" hidden></div>
       <div id="vbetadbg" hidden></div>
+      <div id="ytpip" hidden></div>
       <div id="vbl">
         <button class="sm sec" id="vbeta" hidden aria-pressed="false" title="Show the beta on this mesh: the holds found in its videos, and those marked by hand. Press again to hide it.">Beta</button>
         <button class="sm sec" id="vbadd" hidden aria-pressed="false" aria-label="Add beta" title="Add beta: click the rock to mark a start hold, then click a hold again for hand, finish, foot, then none. Press again to stop.">+</button>
@@ -7134,7 +7153,8 @@ function renderBetaVids(){
   const vidWho = v => { const w = vset[v.tag]?.label || v.label || ''; return w === v.name ? '' : w; };
   el.innerHTML = `<button class="bvhead meta" aria-expanded="${betaVidsOpen}" title="Click to ${betaVidsOpen ? 'fold the list away' : 'show the list'}">`
     + (ch?.replica ? 'Holds to set in the gym: tap any to leave it out or put it back' : ch ? `Hold closeups: tick the sets, then tap any hold to leave it out` : `Beta${betaVidsOpen ? ': pick a set to see it' : ''}`)
-    + `<span class="fold" aria-hidden="true">${betaVidsOpen ? '▾' : '▴'}</span></button>`;
+    + `<span class="fold" aria-hidden="true">${betaVidsOpen ? '▾' : '▴'}</span></button>`
+    + (yt?.folded ? `<button class="sm ytback">▶ Back to the video</button>` : '');
   const n = k => `${k} hold${k === 1 ? '' : 's'}`, away = vids.reduce((k, v) => k + offLine(v).length, 0);
   const setRow = x => `<div class="bv set${!ch && x.id === b.sid ? ' on' : ''}" data-set="${esc(x.id)}"${!ch && x.id === b.sid ? ' title="Click again to unpick it"' : ''}>
       ${ch ? `<input type="checkbox" ${ch.sets.has(x.id) ? 'checked' : ''} aria-label="Capture its holds">` : ''}
@@ -7161,7 +7181,7 @@ function renderBetaVids(){
       <button class="sm sec vrename" aria-label="Rename" title="${renameTitle(v)}">✎</button><button class="sm sec vhide" title="${hideTitle(v)}">${v.hidden ? 'Unhide' : 'Hide'}</button>
       ${v.holds?.length ? `<button class="sm sec vholds" aria-pressed="${b.editVid === v.tag}" title="${HOLDS_TITLE}">${b.editVid === v.tag ? 'Done' : 'Holds'}</button>` : ''}` : ''}
       ${mayBeta() && !ch && onLine(v).length ? `<button class="sm sec vcopy" title="Copy its holds to a set of beta${account ? ' of your own' : ''}, to change">Copy</button>` : ''}
-      ${ch || !v.url ? '' : `<a href="${esc(v.url)}" target="_blank" rel="noopener" title="Open the video">▶</a>`}</div>${editor && !ch && b.editVid === v.tag ? holdListHtml(v) : ''}`).join(''); }
+      ${ch || !v.url ? '' : `<a class="vplay" href="${esc(videoAt(v.url, videoStart(v)))}" target="_blank" rel="noopener" title="${ytId(v.url) ? 'Play it here, from just before its send (or its first go shown). Ctrl-click (⌘ on a Mac): open it on YouTube there' : 'Open the video'}">▶</a>`}</div>${editor && !ch && b.editVid === v.tag ? holdListHtml(v) : ''}`).join(''); }
   if (ch?.replica) {
     const all = chosenHolds(b), kept = all.filter(h => !ch.left.has(h.id));
     el.innerHTML += `<div class="row"><button class="sm go"${kept.length ? '' : ' disabled'}>${kept.length ? `Set ${kept.length === all.length ? `all ${n(all.length)}` : `${kept.length} of ${n(all.length)}`}` : 'Tap holds to put them back'}</button>
@@ -7175,6 +7195,7 @@ function renderBetaVids(){
     el.querySelector('.go').onclick = () => appCapture(b.mid, { sets: [...ch.sets], left: chosenHolds(b).filter(h => ch.left.has(h.id)).map(h => h.id) });
   }
   el.querySelector('.bvhead').onclick = () => { betaVidsOpen = !betaVidsOpen; renderBetaVids(); };
+  el.querySelector('.ytback')?.addEventListener('click', () => { ytFold(false); if (yt?.ready) yt.player.playVideo(); });
   el.querySelector('.offl input')?.addEventListener('change', ev => { b.showOff = ev.target.checked; drawBeta(); });
   // each climb's: its videos' holds, all of them or none; the other climbs' videos' hidden (and back as they were); and
   // picked (anywhere but its boxes), its beta alone, the rest faint, until picked again
@@ -7238,6 +7259,10 @@ function renderBetaVids(){
     row.querySelector('.vholds')?.addEventListener('click', () => editHolds(b, tag));
     if (row.nextElementSibling?.classList.contains('vholdlist')) wireHoldList(row.nextElementSibling, b, tag);
     row.querySelector('.dbg')?.addEventListener('click', () => openBetaDebug(tag));
+    row.querySelector('.vplay')?.addEventListener('click', ev => {
+      if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button || !ytId(v.url)) return;     // opened in a new tab, as a link is
+      ev.preventDefault(); holdCycle = null; playVideo(v, videoStart(v));
+    });
     row.onclick = ev => {
       if (ch || ev.target.closest('input, a, button') || !v.holds?.length) return;
       b.focus = b.focus === tag ? null : tag;
@@ -7331,7 +7356,7 @@ function appCapture(mid, focus){
 function stopBeta(){
   if (!betaState) return;
   if (betaState.group) betaState.group.parent?.remove(betaState.group);
-  closeBetaDebug();
+  closeBetaDebug(); ytClose();
   betaState = null; clearInterval(betaPoll);
   showBetaButtons(); renderBetaVids(); drawLines(); woke();
 }
@@ -7373,20 +7398,21 @@ function renderBetaDebug(){
   const mb = n => `${Math.max(1, Math.round(n / 2 ** 20))} MB`;
   el.hidden = false;
   el.innerHTML = `<div class="head"><b title="${esc(d.title || d.url)}">${esc(d.title || d.url || 'A video')}</b>
-      ${d.url ? `<a href="${esc(d.url)}" target="_blank" rel="noopener" title="Open the video at its source">source</a>` : ''}
+      ${ytId(d.url) ? `<button class="sm sec ytplay" title="Play it in YouTube's player at the view's bottom right (nothing drawn over it), this panel following along">YouTube ▶</button>` : ''}
+      ${d.url ? `<a class="src" href="${esc(d.url)}" target="_blank" rel="noopener" title="Open the video at its source, at the time it's at here">source</a>` : ''}
       <button class="sm sec close" title="Close (Esc)">✕</button></div>
     ${d.video ? `<div class="stage"><video controls playsinline preload="auto" src="${esc(d.video)}"></video><canvas></canvas></div>`
       : `<div class="away">${!d.away ? 'The video isn\'t here, nor in the backup.'
         : d.away.asked ? 'The video is in the backup and has been asked for back: the backup\'s next run brings it (every 5 min). Open this again then.'
         : `The video is in the backup (${mb(d.away.bytes)}), not here. <button class="sm sec fetch">Ask for it back</button>`}
-        Meanwhile the timeline still moves the view along.</div>`}
+        Meanwhile the timeline still moves the view along${ytId(d.url) ? ', and YouTube ▶ plays it from YouTube' : ''}.</div>`}
     <div class="row"><button class="sm sec prev" title="Back to the frame looked at before (,)">◀ frame</button>
       <button class="sm sec next" title="On to the next frame looked at (.)">frame ▶</button>
       ${d.video ? `<select class="rate" title="Speed">${[0.25, 0.5, 1, 2].map(r => `<option value="${r}" ${r === 1 ? 'selected' : ''}>${r}×</option>`).join('')}</select>` : ''}
       <label title="The climber the pose model found, faint where it wasn't sure, and each hand's and foot's point of contact"><input type="checkbox" class="sk" checked> climber</label>
       <label title="The holds called, where the frame looked at shows them, ringed thicker while held"><input type="checkbox" class="hl" checked> holds</label></div>
     <div class="row"><span class="say" aria-live="polite"></span></div>
-    <canvas class="tl" title="Click or drag to go to a time"></canvas>
+    <canvas class="tl" title="Click or drag to go to a time. Ctrl-click (⌘ on a Mac) or middle-click: open the video at its source at that time"></canvas>
     <div class="meta">${plural(d.posed ?? d.frames ?? 0, 'frame')} looked at${d.posed != null && d.frames > d.posed ? ` of ${d.frames} gone through (the rest dozed past, nobody being on the rock: grey in the top row)` : ''}, ${d.fps} a second over ${d.begin ? `${lookSpan(d.max_seconds)} from ${Math.round(d.begin)} s in (where its frames placed in the mesh are)` : `the first ${lookSpan(d.max_seconds)}`}: the climber found in
       ${d.with_climber ?? d.poses.length}${d.people ? ` (of ${plural(d.people, 'person', 'people')} followed through it, ${d.climbers} climbing)` : ''}, and matched to a placed frame in ${matched}. Top row:
       <span style="color:var(--ok)">matched</span>, <span style="color:var(--warn)">climber found, not matched</span>,
@@ -7397,6 +7423,12 @@ function renderBetaDebug(){
   const still = el.querySelector('.still');
   if (still) still.onerror = () => still.remove();     // not shown where the video isn't free to copy
   el.querySelector('.close').onclick = closeBetaDebug;
+  el.querySelector('.ytplay')?.addEventListener('click', () => {
+    dbg.video?.pause();
+    playVideo(betaState?.found?.videos?.find(v => v.tag === dbg.tag) || { url: d.url, title: d.title }, dbg.t);
+  });
+  const src = el.querySelector('.src');
+  for (const e of ['pointerdown', 'focus', 'mouseenter']) src?.addEventListener(e, () => { src.href = videoAt(d.url, dbg.t); });
   el.querySelector('.fetch')?.addEventListener('click', async () => {
     try {
       await api(`/api/meshes/${dbg.mid}/beta/debug/${dbg.tag}/fetch`, { method: 'POST' });
@@ -7409,16 +7441,24 @@ function renderBetaDebug(){
     video.onerror = () => { el.querySelector('.say').textContent = 'This browser couldn\'t play the video: try another (Chrome plays WebM and MP4).'; };
     el.querySelector('.rate').onchange = ev => { video.playbackRate = +ev.target.value; };
     video.currentTime = dbg.t;
+    video.addEventListener('play', () => { if (yt?.ready && ytOn(d.url)) yt.player.pauseVideo(); });     // one of the two at a time
   }
   el.querySelector('.prev').onclick = () => debugStep(-1);
   el.querySelector('.next').onclick = () => debugStep(1);
   for (const c of el.querySelectorAll('.sk, .hl')) c.onchange = () => { dbg.last = null; };
   const tl = el.querySelector('canvas.tl');
   let dragging = false;
-  const seekAt = ev => { const g = dbg.tl; if (g) debugSeek((ev.offsetX - g.L) / g.W * g.D); };
-  tl.onpointerdown = ev => { dragging = true; tl.setPointerCapture(ev.pointerId); dbg.video?.pause(); seekAt(ev); };
+  const timeAt = ev => { const g = dbg.tl; return g ? Math.min(Math.max((ev.offsetX - g.L) / g.W * g.D, 0), g.D) : null; };
+  const seekAt = (ev, player) => { const t = timeAt(ev); if (t != null) debugSeek(t, player); };
+  // Ctrl-click (⌘ on a Mac) or a middle click: the video at its source, at that time
+  const away = ev => { const t = timeAt(ev); if (t != null && d.url) openAt(d.url, t); };
+  tl.onpointerdown = ev => {
+    if (ev.button === 1 || (ev.button === 0 && (ev.ctrlKey || ev.metaKey))) { ev.preventDefault(); return away(ev); }
+    dragging = true; tl.setPointerCapture(ev.pointerId); dbg.video?.pause(); seekAt(ev, true);
+  };
   tl.onpointermove = ev => { if (dragging) seekAt(ev); };
-  tl.onpointerup = tl.onpointercancel = () => { dragging = false; };
+  tl.onpointerup = ev => { if (dragging) seekAt(ev, true); dragging = false; };
+  tl.onpointercancel = () => { dragging = false; };
   cancelAnimationFrame(dbg.loop);
   dbg.last = null; dbg.loop = requestAnimationFrame(debugTick);
 }
@@ -7427,16 +7467,21 @@ function debugLength(){
   const d = dbg.data, v = dbg.video;
   return Math.max(v && Number.isFinite(v.duration) ? v.duration : 0, (d.frames || 0) / d.fps, (d.poses.at(-1)?.t || 0) + 1, 1);
 }
-function debugSeek(t){
+// (and YouTube's player, with `player`, if it's playing this video: not on every move of a drag)
+function debugSeek(t, player = false){
   t = Math.min(Math.max(t, 0), debugLength());
   if (dbg.video?.readyState) dbg.video.currentTime = t;
+  if (player && yt?.ready && ytOn(dbg.data.url)) yt.player.seekTo(t, true);
   dbg.t = t;
 }
+// whether YouTube's player sets the time: playing this video, or showing it with no copy here to play
+const ytDrives = () => yt?.ready && ytOn(dbg.data.url) && (!dbg.video || [1, 3].includes(yt.state));
 // to the frame looked at before or after now, whether or not the climber was found in it
 function debugStep(dir){
   const d = dbg.data, n = d.frames || 0, k = dbg.t * d.fps - .5;     // frame i was looked at (i + .5) / fps in
   const at = Math.min(Math.max(0, dir > 0 ? Math.floor(k + 1e-3) + 1 : Math.ceil(k - 1e-3) - 1), Math.max(0, n - 1));
-  dbg.video?.pause(); debugSeek((at + .5) / d.fps);
+  dbg.video?.pause(); if (yt?.ready && ytOn(d.url)) yt.player.pauseVideo();
+  debugSeek((at + .5) / d.fps, true);
 }
 // the frames looked at either side of t, the nearer (if it's within half a frame and the climber was in it), and the
 // climber's keypoints between the two where both had them, a frame apart
@@ -7478,7 +7523,8 @@ function debugTrackAt(track, t){
 function debugTick(){
   if (!dbg) return;
   dbg.loop = requestAnimationFrame(debugTick);
-  if (dbg.video && dbg.video.readyState) dbg.t = dbg.video.currentTime;
+  if (ytDrives()) dbg.t = ytTime() ?? dbg.t;
+  else if (dbg.video && dbg.video.readyState) dbg.t = dbg.video.currentTime;
   const held = debugHeld(dbg.t), on = new Set(held.map(x => `${dbg.tag}/${x.hold.id}`));
   for (const r of betaState?.rings || []) if (r.userData.hold) r.userData.boost = on.has(r.userData.hold) ? 1.8 : 1;   // drawBeta() makes them anew
   const key = `${dbg.t}|${dbg.video?.clientWidth}|${$('#vbetadbg canvas.tl')?.clientWidth}|${betaState?.rings?.length}`;
@@ -7605,20 +7651,204 @@ function debugView(){
     if (p) m.position.set(p[0], p[1], p[2]);
   }
 }
-// a click on one of the video's holds in the view goes to when it was first held
-function debugHoldClick(){
-  const rings = (betaState.rings || []).filter(r => r.visible && r.userData.hold?.startsWith(dbg.tag + '/'));
-  const hit = raycaster.intersectObjects(rings, false)[0];
-  const hold = hit && dbg.holds.get(+hit.object.userData.hold.split('/')[1]);
-  if (!hold?.contacts?.length) return false;
-  dbg.video?.pause(); debugSeek(Math.min(...hold.contacts.map(c => c.t0)));
-  return true;
-}
 addEventListener('keydown', ev => {
   if (!dbg || ev.target.closest?.('input, textarea, select, [contenteditable]')) return;
   if (ev.key === ',' || ev.key === '.') { ev.preventDefault(); debugStep(ev.key === ',' ? -1 : 1); }
   else if (ev.key === 'Escape') closeBetaDebug();
 });
+addEventListener('keydown', ev => { if (ev.key === 'Escape' && yt && !dbg && !ev.target.closest?.('input, textarea, select, [contenteditable]')) ytClose(); });
+// ---- a video's beta beside the video itself: a YouTube video in YouTube's own player over the view's bottom right (on
+// a phone, across the foot of the view, in the beta list's place: List swaps back), loaded only once one is asked for.
+// A hold of a video clicked in the view plays it from just before that hold was first held on the video's send, else
+// on a go whose holds are shown, else at all; clicked again, the next time it was held, and so round (the holds of
+// several videos on one spot count as one hold). Ctrl-click (⌘ on a Mac) or a middle click opens the video at its
+// source at that time instead, as do the list's ▶ and Debug's timeline; a video that isn't on YouTube always opens
+// there. Nothing is drawn over the player, as YouTube's terms don't allow it: the holds held as it plays are drawn
+// bigger in the view instead, and Debug, open on the same video, follows it. yt: {v, id, iframe, player, ready, want,
+// state, folded, timer}
+const YT_LEAD = 1.5;      // played from this long before a hold was taken, to see the move to it
+const YT_STEP_MS = 400;     // clicks on the same hold quicker than this are one (a double click's second, say)
+const ytId = url => String(url || '').match(/(?:youtube(?:-nocookie)?\.com\/(?:watch\?(?:[^#]*&)?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([\w-]{11})/)?.[1] || null;
+const clock = s => {
+  s = Math.max(0, Math.floor(s));
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = String(s % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${x}` : `${m}:${x}`;
+};
+// a video's page at its source, at t seconds in where the source's links can say so (YouTube's and Vimeo's)
+function videoAt(url, t){
+  const id = ytId(url), s = Math.max(0, Math.floor(t || 0));
+  if (id) return `https://www.youtube.com/watch?v=${id}${s ? `&t=${s}s` : ''}`;
+  return /vimeo\.com\//.test(url || '') && s ? `${url.split('#')[0]}#t=${s}s` : url;
+}
+const openAt = (url, t) => open(videoAt(url, t), '_blank', 'noopener');
+// where a video is played from: just before its send, else its first go shown, else its first hold held
+function videoStart(v){
+  const goes = Array.isArray(v.attempts) ? v.attempts : [], go = goes.find(g => g.sent) || goes.find(g => g.shown);
+  const first = Math.min(...(v.holds || []).filter(h => !h.off).flatMap(h => (h.contacts || []).map(c => c.t0)));
+  return Math.max(0, (go ? go.t0 : Number.isFinite(first) ? first : v.begin || 0) - YT_LEAD);
+}
+// the times a video's hold was held, by any hand or foot (those overlapping as one), each with the go it was on and
+// its rank: 0 on the send, 1 on a go shown, 2 otherwise
+function holdUses(v, h){
+  const uses = [], goes = Array.isArray(v.attempts) ? v.attempts : [];
+  for (const c of [...(h.contacts || [])].sort((a, b) => a.t0 - b.t0)) {
+    const last = uses.at(-1);
+    if (last && c.t0 <= last.t1 + .5) last.t1 = Math.max(last.t1, c.t1);
+    else uses.push({ v, t0: c.t0, t1: c.t1 });
+  }
+  for (const u of uses) {
+    u.go = goes.find(g => u.t0 >= g.t0 - .5 && u.t0 <= g.t1 + .5);
+    u.rank = u.go?.sent ? 0 : u.go?.shown ? 1 : 2;
+  }
+  return uses;
+}
+// the video holds' rings under the pointer (raycaster set already), if one of them is the nearest ring: that and any
+// other video's ring on the same spot
+function videoRingsHit(only){
+  const hits = raycaster.intersectObjects((betaState.rings || []).filter(r => r.visible), false);
+  const first = hits[0]?.object;
+  if (!first?.userData.hold) return [];
+  return [...new Set(hits.map(x => x.object))].filter(r => r.userData.hold && (!only || r.userData.hold.startsWith(only + '/'))
+    && r.userData.at.distanceTo(first.userData.at) <= first.userData.size * .35);
+}
+let holdCycle = null;     // the hold clicked last: {key, uses, i, at, dbg}
+// a click on a video's hold in the view (raycaster set already): played from when it was held (in Debug, gone to), or
+// opened at its source at that time with `tab`. Whether it was on one.
+function holdClick(tab){
+  const rings = videoRingsHit(dbg?.tag);
+  if (!rings.length) return false;
+  const key = rings.map(r => r.userData.hold).sort().join(' '), now = performance.now();
+  let c = holdCycle;
+  if (c?.key === key && c.dbg === !!dbg && now - c.at < YT_STEP_MS) return true;
+  if (c?.key === key && c.dbg === !!dbg) c.i = (c.i + 1) % (c.uses.length || 1);
+  else {
+    const b = betaState, order = rings.map(r => r.userData.hold.split('/')[0]), uses = [];
+    for (const r of rings) {
+      const [tag, id] = r.userData.hold.split('/'), v = b.found?.videos?.find(x => x.tag === tag), h = v?.holds?.find(x => String(x.id) === id);
+      if (h && (v.url || dbg)) uses.push(...holdUses(v, h));
+    }
+    uses.sort((a, b) => a.rank - b.rank || order.indexOf(a.v.tag) - order.indexOf(b.v.tag) || a.t0 - b.t0);
+    c = holdCycle = { key, uses, i: 0, dbg: !!dbg };
+  }
+  c.at = now;
+  if (!c.uses.length) { toast('When this hold was held isn\'t known (it was marked by hand)', 4000); return true; }
+  const u = c.uses[c.i], say = useSay(c);
+  if (dbg) { dbg.video?.pause(); debugSeek(u.t0, true); toast(say, 4000); }
+  else if (tab) { openAt(u.v.url, u.t0 - YT_LEAD); toast(say, 4000); }
+  else playVideo(u.v, u.t0 - YT_LEAD, say);
+  return true;
+}
+function useSay(c){
+  const u = c.uses[c.i], n = c.uses.length, several = new Set(c.uses.map(x => x.v.tag)).size > 1;
+  const on = u.rank === 0 ? ', on the send' : u.go ? ', on a go' : '';
+  return `${n > 1 ? `Held ${n} times: ${c.i + 1} of ${n}` : 'Held once'}, at ${clock(u.t0)}${on}${several ? ` in ${u.v.name || u.v.title || 'a video'}` : ''}`
+    + (n > 1 ? '. Click the hold again for the next.' : '');
+}
+let yt = null, ytApi = null;
+const loadYtApi = () => ytApi ||= new Promise((ok, no) => {
+  if (window.YT?.Player) return ok(window.YT);
+  const before = window.onYouTubeIframeAPIReady;
+  window.onYouTubeIframeAPIReady = () => { before?.(); ok(window.YT); };
+  const s = document.createElement('script');
+  s.src = 'https://www.youtube.com/iframe_api';
+  s.onerror = () => { ytApi = null; no(new Error('YouTube\'s player couldn\'t be loaded')); };
+  document.head.appendChild(s);
+});
+const ytOn = url => !!yt && !!url && yt.id === ytId(url);
+const ytTime = () => { try { return yt?.ready ? yt.player.getCurrentTime() : null; } catch { return null; } };
+// a video played from t: in the player if it's on YouTube, else opened at its source
+function playVideo(v, t, say = ''){
+  const id = ytId(v.url);
+  if (!id) return openAt(v.url, t);
+  const b = betaState;
+  if (b && v.tag && v.holds?.length && !b.shown.has(v.tag)) { b.shown.add(v.tag); drawBeta(); }
+  const el = $('#ytpip');
+  if (!yt) {
+    yt = { folded: false };
+    el.innerHTML = `<div class="head"><b></b><a class="out" target="_blank" rel="noopener" title="Open it on YouTube, at the time it's at here">YouTube ↗</a>
+        <button class="sm sec bigger" title="Bigger, or smaller again">⤢</button>
+        <button class="sm sec tolist" title="Back to the list of beta (the video waits)">List</button>
+        <button class="sm sec close" aria-label="Close the video" title="Close the video">✕</button></div>
+      <div class="frame"></div><div class="say" aria-live="polite"></div>`;
+    el.querySelector('.close').onclick = ytClose;
+    el.querySelector('.bigger').onclick = () => el.classList.toggle('big');
+    el.querySelector('.tolist').onclick = () => ytFold(true);
+    const out = el.querySelector('.out'), at = () => { out.href = videoAt(yt.v.url, ytTime() ?? yt.want?.t ?? 0); };
+    for (const e of ['pointerdown', 'focus', 'mouseenter']) out.addEventListener(e, at);
+  }
+  Object.assign(yt, { v, want: { id, t } });
+  el.querySelector('.head b').textContent = v.name || v.title || 'A video';
+  el.querySelector('.head b').title = v.title || v.url;
+  el.querySelector('.out').href = videoAt(v.url, t);
+  el.querySelector('.say').textContent = say;
+  el.hidden = false; $('#viewer').classList.add('ytopen');
+  ytFold(false);
+  if (yt.ready) {
+    if (yt.id !== id) yt.player.loadVideoById({ videoId: id, startSeconds: t });
+    else { yt.player.seekTo(t, true); yt.player.playVideo(); }
+    yt.id = id;
+  } else if (!yt.iframe) {
+    yt.id = id;
+    const f = yt.iframe = document.createElement('iframe');
+    f.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen'; f.allowFullscreen = true;
+    f.title = 'The video, on YouTube';
+    f.src = `https://www.youtube-nocookie.com/embed/${id}?enablejsapi=1&autoplay=1&playsinline=1&rel=0&start=${Math.floor(t)}&origin=${encodeURIComponent(location.origin)}`;
+    el.querySelector('.frame').appendChild(f);
+    const mine = yt;
+    loadYtApi().then(YT => {
+      if (yt !== mine) return;
+      yt.player = new YT.Player(f, { events: {
+        onReady: () => {
+          if (yt !== mine) return;
+          yt.ready = true;
+          const w = yt.want;      // asked for another time or video while it loaded
+          if (w.id !== id || Math.abs(w.t - Math.floor(t)) > 1) { yt.player.loadVideoById({ videoId: w.id, startSeconds: w.t }); yt.id = w.id; }
+        },
+        onStateChange: ev => {
+          if (yt !== mine) return;
+          yt.state = ev.data;
+          if (ev.data === 1 && dbg && ytOn(dbg.data.url)) dbg.video?.pause();     // one of the two at a time
+        },
+        onError: ev => {
+          if (yt !== mine) return;
+          const why = { 100: 'It\'s been taken down, or made private.', 101: 'Its uploader doesn\'t allow it to be played on other sites.',
+                        150: 'Its uploader doesn\'t allow it to be played on other sites.' }[ev.data] || 'YouTube\'s player couldn\'t play it here.';
+          const s = el.querySelector('.say');
+          s.innerHTML = `${esc(why)} <a href="${esc(videoAt(yt.v.url, yt.want.t))}" target="_blank" rel="noopener">Open it on YouTube ↗</a>`;
+        },
+      } });
+    }).catch(e => { if (yt === mine) el.querySelector('.say').textContent = `${e.message}: YouTube ↗ opens it there.`; });
+    clearInterval(yt.timer); yt.timer = setInterval(ytFollow, 200);
+  } else yt.id = id;      // loading still: onReady goes to yt.want
+}
+// on a phone, the player and the list of beta take turns at the foot of the view
+function ytFold(on){
+  if (!yt) return;
+  yt.folded = on;
+  if (on && yt.ready) yt.player.pauseVideo();
+  $('#ytpip').classList.toggle('folded', on); $('#viewer').classList.toggle('ytfolded', on);
+  renderBetaVids();
+}
+function ytClose(){
+  if (!yt) return;
+  clearInterval(yt.timer);
+  try { yt.player?.destroy?.(); } catch {}
+  yt = null; holdCycle = null;
+  const el = $('#ytpip'); el.hidden = true; el.innerHTML = ''; el.classList.remove('folded');
+  $('#viewer').classList.remove('ytopen', 'ytfolded');
+  for (const r of betaState?.rings || []) if (r.userData.hold) r.userData.boost = 1;
+  renderBetaVids(); woke();
+}
+// while it plays: the holds of its video held then drawn bigger (Debug does that itself, open on it)
+function ytFollow(){
+  const t = ytTime(), b = betaState;
+  if (t == null || !b?.rings || b.editVid || (dbg && ytOn(dbg.data.url))) return;
+  const v = b.found?.videos?.find(x => x.tag === yt.v.tag && x.url === yt.v.url), on = new Set();
+  if (v) for (const h of v.holds || []) if ((h.contacts || []).some(c => t >= c.t0 - .25 && t < c.t1 + .25)) on.add(`${v.tag}/${h.id}`);
+  let changed = false;
+  for (const r of b.rings) if (r.userData.hold) { const k = on.has(r.userData.hold) ? 1.8 : 1; if ((r.userData.boost || 1) !== k) { r.userData.boost = k; changed = true; } }
+  if (changed) woke();
+}
 const hasBeta = m => !!(m && (editor ? m.marked || m.beta?.holds : m.beta_public?.holds));
 // how many sets of beta the view's Beta button counts: the shared sets and the videos holds were found in (the
 // mesh's own as loaded, once its beta's shown)
@@ -8447,23 +8677,24 @@ async function setDo(what, from, climb){
 }
 renderer.domElement.addEventListener('click', ev => {
   const b = betaState;
-  if (!betaInView() || ev.detail > 1 || !pressedAt || Math.hypot(ev.clientX - pressedAt[0], ev.clientY - pressedAt[1]) > 5) return;
-  if (!b.marking && !b.markers?.length && !dbg && !b.choose && !b.editVid) return;
+  if (!betaInView() || !pressedAt || Math.hypot(ev.clientX - pressedAt[0], ev.clientY - pressedAt[1]) > 5) return;
   const r = renderer.domElement.getBoundingClientRect();
   raycaster.setFromCamera(new THREE.Vector2((ev.clientX - r.left) / r.width * 2 - 1, 1 - (ev.clientY - r.top) / r.height * 2), camera);
+  // clicks in quick succession on a video's hold go round its times (holdClick() takes a double click's second as none)
+  if (ev.detail > 1) return void (!b.marking && !b.choose && !b.editVid && holdClick(ev.ctrlKey || ev.metaKey));
   if (b.choose) {
     const on = raycaster.intersectObjects(b.rings || [], false)[0]?.object.userData.choice;
     if (on) { b.choose.left.has(on) ? b.choose.left.delete(on) : b.choose.left.add(on); drawBeta(); }
     return;
   }
-  if (dbg && !b.marking && debugHoldClick()) return;
-  if (b.editVid && editor && !b.marking) {      // a tap on a ring of the video being edited picks out its row
+  if (b.editVid && editor && !b.marking && !dbg) {      // a tap on a ring of the video being edited picks out its row
     const id = editHoldAt(b, ev);
     if (id) {
       betaVidsOpen = true; pickHold(b, id);
       return document.querySelectorAll('.vholdlist .bhold.on').forEach(x => x.scrollIntoView({ block: 'nearest' }));
     }
   }
+  if (!b.marking && holdClick(ev.ctrlKey || ev.metaKey)) return;      // a video's hold: played from when it was held
   if (!b.marking && !b.markers?.length) return;
   const onMarker = raycaster.intersectObjects(b.markers || [], false)[0];
   if (!b.marking) {   // a click on a hold selects it, and its row where this set's are listed (Holds)
@@ -8483,6 +8714,14 @@ renderer.domElement.addEventListener('click', ev => {
   b.marked.push({ id: Math.random().toString(16).slice(2, 10), p: b.node.worldToLocal(hit.point.clone()).toArray().map(x => +x.toFixed(6)), role: ROLE_CYCLE[0], ...(n ? { n: n.toArray().map(x => +x.toFixed(4)) } : {}) });
   b.sel = b.marked.length - 1;
   saveMarked();
+});
+
+renderer.domElement.addEventListener('auxclick', ev => {     // a middle click on a video's hold: opened at its source then
+  const b = betaState;
+  if (ev.button !== 1 || !betaInView() || b.marking || b.choose || dbg || !pressedAt || Math.hypot(ev.clientX - pressedAt[0], ev.clientY - pressedAt[1]) > 5) return;
+  const r = renderer.domElement.getBoundingClientRect();
+  raycaster.setFromCamera(new THREE.Vector2((ev.clientX - r.left) / r.width * 2 - 1, 1 - (ev.clientY - r.top) / r.height * 2), camera);
+  if (holdClick(true)) ev.preventDefault();
 });
 
 // ---- meshes of an editor's own: shown first from the chosen files on this device, with nothing sent, under a bar that
