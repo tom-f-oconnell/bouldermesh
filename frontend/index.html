@@ -5265,6 +5265,9 @@ function projectState(p){
 const myProject = p => p.kind === 'user' && (p.user_id ? p.user_id === account?.id : isOwner());
 const projectsHere = list => isOwner() ? list : list.filter(myProject);
 const projectsUrl = () => isOwner() ? '/api/projects' : '/api/projects?mine=1';
+// the ids of this account's own projects, as last fetched: a mesh of one (an upload of its own) has Reconstruct on its card
+let myProjectIds = new Set();
+const setMyProjects = list => { myProjectIds = new Set(list.filter(myProject).map(p => p.id)); };
 // The owner's own are on Upload and, with everyone's, under Jobs: a second card there (projectTwins), made with the first
 // and filled in (its photos, its log) only while Jobs shows it
 const projectTwins = new Map();
@@ -5277,7 +5280,9 @@ async function refreshProjects(given = null){
   const going = p => ['running', 'harvesting', 'queued'].includes(p.status) || (p.work || []).length > 0;
   const rank = p => (!going(p) ? 6 : p.low_priority ? 3 : 0) + ((['running', 'harvesting'].includes(p.status) || (p.work || []).some(w => w.state === 'running')) ? 0
     : (p.status === 'queued' || (p.work || []).length) ? 1 : 2);
-  const list = (given || projectsHere(await api(projectsUrl()))).map((p, i) => {
+  const fetched = given || projectsHere(await api(projectsUrl()));
+  setMyProjects(fetched);
+  const list = fetched.map((p, i) => {
     // a job kept from before a restart isn't work under way: shown apart (workTag()), and not counted as being worked on
     p.kept = (p.work || []).filter(w => w.kept); p.work = (p.work || []).filter(w => !w.kept);
     return [p, i];
@@ -6616,6 +6621,21 @@ function renderMeshes(filter = true){
       b.title = m.hidden ? `Hidden as: ${m.hidden}. Shows it to visitors again, and its climbs this failed as meshed again`
         : 'Hides it from visitors (editors still see it) and marks its climbs hidden in their areas, with the reason: counted apart from the failed, and left by Retry failed';
       b.onclick = () => hideAsFailure(m);
+      d.querySelector('.chips').before(b);
+    }
+    const pid = m.source?.startsWith('project:') ? m.source.slice(8) : null;
+    // mesh its project again, from the mesh found by search rather than in Jobs' long list: editors any, an account its own uploads'
+    if (pid && !m.replaced_by && (editor || (account && myProjectIds.has(pid)))) {
+      const b = document.createElement('button'); b.className = 'sm sec w'; b.textContent = 'Reconstruct';
+      b.title = 'Meshes it again from its project\'s photos, as its project\'s Reconstruct under Jobs does. A rebuild that places fewer of the same photos is kept as an older version instead';
+      b.onclick = async ev => {
+        ev.stopPropagation();
+        if (!confirm(`Mesh "${meshTitle(m)}" again from its project's photos?`)) return;
+        try {
+          await api(`/api/projects/${pid}/reconstruct`, { method: 'POST' });
+          toast('Reconstruction queued: under Jobs > Projects', 6000); active = pid; poll();
+        } catch (e) { toast(e.message, 8000); }
+      };
       d.querySelector('.chips').before(b);
     }
     const tied = m.replaced_by ? [] : tiedMeshes(m);    // a capture's mesh and the one it adds to, beside each other
@@ -10187,6 +10207,8 @@ if (statusCache.editing === 'token' && !thumbMode && !embedMode) {      // accou
     if (APP && e instanceof TypeError) try { accountInfo = JSON.parse(localStorage.getItem('bm_app_account') || 'null'); } catch {}
   }
   if (accountInfo?.accounts) account = accountInfo.user || null; else accountInfo = null;
+  if (account && !editor)      // which meshes are of this account's own uploads: their cards' Reconstruct
+    api('/api/projects?mine=1').then(list => { setMyProjects(list); renderMeshes(false); }).catch(() => {});
 }
 if (statusCache.editing === 'none') $('#viewonly').style.display = '';
 document.body.classList.toggle('noupload', statusCache.editing === 'none');     // a view-only copy: nothing can be added
