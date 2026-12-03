@@ -22828,14 +22828,15 @@ def admin_holder_set(body: dict) -> dict:
 def admin_remake_tier(body: dict) -> dict:
     """Queue the meshes of one of mesh_tiers()'s tiers to be made again at low priority (queue_remakes()):
     {"tier": "pipeline" | "fallback" | "new_data" | "grouping" | "roi" | "collapsed" | "vggt" | "clip" | "frames" | "alone", "add": true to add new photos to meshes' models rather than
-    remake}."""
+    remake, "urgent": with "roi", only those OpenMVS cut over roicrop.URGENT of}."""
     tier = body.get("tier")
     if tier not in REMAKE_RANKS:
         raise ValueError(f"tier must be one of {', '.join(REMAKE_RANKS)}")
     if _records_state["state"] != "done":
         raise ValueError("the server is still working out what's out of date, as it does when it starts: try again in a few minutes")
     if tier == "roi":   # only their dense steps on, from their cameras as they were; from scratch those that kept none
-        ids = mesh_tiers(fresh=True)["ids"]["roi"]
+        t = mesh_tiers(fresh=True)
+        ids = t["ids"]["roi"][:t["roi_urgent"]] if body.get("urgent") else t["ids"]["roi"]     # those cut most come first
         kept = queue_kept(ids, "OpenMVS cropped it to a region it guessed")
         full = queue_remakes([m for m in ids if not (MESHES / m / reconstruction.FILE).is_file()
                               and not offload_mod.away(q, f"meshes/{m}/{reconstruction.FILE}")], tier) if kept["unkept"] else None

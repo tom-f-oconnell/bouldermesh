@@ -170,6 +170,12 @@ try:
         assert "still working out what's out of date" in str(e)
     server.startup_records()
     assert server._records_state["state"] == "done"
+    bare = meshinputs.load(server.MESHES / "bare")
+    meshinputs.save(server.MESHES / "bare", {**bare, "roi": {**bare["roi"], "share": 0.1}})     # under roicrop.URGENT
+    said = server.admin_remake_tier({"tier": "roi", "urgent": True})["result"]
+    assert said.startswith("queued 1 to be made again from their cameras") and "from scratch" not in said, said
+    assert server.take_job(True)["mid"] == "worse" and not server.take_job(True), "only the one cut over URGENT"
+    server.q("UPDATE projects SET status='done' WHERE mesh_id='worse'", write=True)
     said = server.admin_remake_tier({"tier": "roi"})["result"]
     assert said.startswith("queued 1 to be made again from their cameras") and "1 that kept no cameras to be made from scratch" in said, said
     assert server.take_job(True)["mid"] == "worse"

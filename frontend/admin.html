@@ -227,6 +227,7 @@
       <button class="sec" id="tier-frames" title="Harvest again and rebuild, at low priority, the climbs with a video cut together from several shots, or over 15 minutes long: such a video's frames now go to the views it has rather than its minutes (a video of one shot is framed as before, so its meshes aren't touched). Their boulders, and the climbs their photos match, are meshed again with them.">Remake by shots</button>
       <button class="sec" id="frames-check" title="Look at each video framed the old way, from small copies of its keyframes, for what choosing by shots would add: a couple of seconds for most videos, up to a minute for some, one at a time at low priority. A video whose shots would get 2 frames or more that they didn&#39;t puts its meshes in the tier; cuts alone (a title card, a close-up insert) don&#39;t. Videos offloaded to the backup are left.">Look for cuts</button>
       <button class="sec" id="tier-roi" title="Make again the meshes OpenMVS cropped to a region it guessed (Nov 15-24), from their cameras as they were: only the dense, mesh and texture steps, their beta, size and climbs' places carried over. The most cut first, at low priority, once no one's own job and no area's climb waits; from scratch those that kept no cameras">Remake the cropped</button>
+      <button class="sec" id="tier-roi-urgent" title="As Remake the cropped, but only those OpenMVS cut over 20% of their dense points from">Remake the badly cropped</button>
     </div>
     <div class="note">A boulder's mesh tries the photos it leaves out again against itself. Of what's still left, each set
       COLMAP places together (6 photos or more) is a scene to mesh apart, as another side or rock, if it's tied to the
@@ -1525,7 +1526,7 @@ $('#tier-texture').onclick = async () => {
   if (!ids.length || !confirm(`Texture again the ${ids.length} mesh(es) textured by older texturing? On the machines that connect here, two at a time, after meshing: a minute or two each (on this server, where it meshes too, one at a time). Those still waiting at a restart carry on after it.`)) return;
   try { msg((await call('/api/admin/actions/texture-again', { ids: ids.join(' '), low: true })).result, 8000); refresh(); } catch (e) { msg(e.message, 8000); }
 };
-for (const [id, tier, n, what, add] of [['#tier-pipeline', 'pipeline', t => t.pipeline, 'made by an older pipeline, at low priority'],
+for (const [id, tier, n, what, add, urgent] of [['#tier-pipeline', 'pipeline', t => t.pipeline, 'made by an older pipeline, at low priority'],
                                    ['#tier-fallback', 'fallback', t => t.fallback.n, 'made from the CPU\'s SIFT without GPU SIFT\'s being tried or judged, at the lowest priority'],
                                    ['#tier-new', 'new_data', t => t.new_data, 'with photos they weren\'t made from, at low priority'],
                                    ['#tier-add', 'new_data', t => t.new_data, 'with photos they weren\'t made from, adding those to their models where they can be, at low priority', true],
@@ -1535,10 +1536,11 @@ for (const [id, tier, n, what, add] of [['#tier-pipeline', 'pipeline', t => t.pi
                                    ['#tier-clip', 'clip', t => t.clip, 'made from photos their filter now rejects, at low priority'],
                                    ['#tier-vggt', 'vggt', t => t.vggt, 'whose photos needed VGGT where it couldn\'t run, at low priority'],
                                    ['#tier-frames', 'frames', t => t.frames, 'with a video cut from several shots, or a long one, harvesting their climbs again first, at low priority'],
-                                   ['#tier-roi', 'roi', t => t.roi, 'OpenMVS cropped to a region it guessed, from their cameras as they were (the dense steps on), those cut most first']])
+                                   ['#tier-roi', 'roi', t => t.roi, 'OpenMVS cropped to a region it guessed, from their cameras as they were (the dense steps on), those cut most first'],
+                                   ['#tier-roi-urgent', 'roi', t => t.roi_urgent, 'OpenMVS cut over 20% of their dense points from, from their cameras as they were (the dense steps on)', false, true]])
   $(id).onclick = async () => {
     if (!state?.tiers || !confirm(tier === 'alone' ? `Go through the ${n(state.tiers)} boulder(s) whose climbs' photos weren't enough to mesh together: their climbs with no mesh in smaller pools where their photos match, else on their own where their own photos are enough? Each takes as long as meshing does, but only when nothing else is waiting.` : `Make again the ${n(state.tiers)} mesh(es) ${what}? Each takes as long as meshing does (an add, or from its cameras as they were, less), but only when nothing else is waiting.`)) return;
-    try { msg((await call('/api/admin/actions/remake-tier', { tier, add: !!add })).result, 10000); refresh(); } catch (e) { msg(e.message, 8000); }
+    try { msg((await call('/api/admin/actions/remake-tier', { tier, add: !!add, urgent: !!urgent })).result, 10000); refresh(); } catch (e) { msg(e.message, 8000); }
   };
 // ---- footage to ask for: climbers with Instagram-only footage, a draft each, and where asking has got to
 async function loadAsks(){
