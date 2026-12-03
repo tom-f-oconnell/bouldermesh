@@ -17760,14 +17760,14 @@ def admin_user_invite(body: dict) -> dict:
         made = ACCOUNTS.invite(body.get("role") or "user", body.get("areas"), body.get("note"))
     except accounts_mod.Refused as e:
         raise ValueError(str(e))
-    return {**admin_state(), "invite": {**made, "url": f"{SITE_URL.rstrip('/')}/?invite={made['code']}" if SITE_URL else None}}
+    return {**people_state(), "invite": {**made, "url": f"{SITE_URL.rstrip('/')}/?invite={made['code']}" if SITE_URL else None}}
 
 
 def admin_user_rescind(body: dict) -> dict:
     """Take back an open invite, by its id ({id}, as the admin page lists them): its link no longer makes an account."""
     if not ACCOUNTS.rescind(str(body.get("id") or "")):
         raise ValueError("there's no such open invite: used, run out, or taken back already")
-    return admin_state()
+    return people_state()
 
 
 def admin_user_signin(body: dict) -> dict:
@@ -17782,7 +17782,7 @@ def admin_user_signin(body: dict) -> dict:
         raise ValueError("that account is closed: reopen it first")
     made = ACCOUNTS.pair_code(uid)
     link = f"{SITE_URL.rstrip('/')}/#signin={made['code']}" if SITE_URL else None
-    return {**admin_state(), "signin": {**made, "name": user["name"], "link": link, "qr": notify_mod.qr_svg(link) if link else None}}
+    return {**people_state(), "signin": {**made, "name": user["name"], "link": link, "qr": notify_mod.qr_svg(link) if link else None}}
 
 
 def user_added(uid: str) -> list[str]:
@@ -17809,7 +17809,7 @@ def admin_user_delete(body: dict) -> dict:
     if added:
         raise ValueError(f"it added {' and '.join(added)}, which would be left with no owner: close it, or rename it to free its name")
     ACCOUNTS.delete(uid)
-    return admin_state()
+    return people_state()
 
 
 def admin_user_change(body: dict) -> dict:
@@ -17821,7 +17821,7 @@ def admin_user_change(body: dict) -> dict:
             ACCOUNTS.sign_out(str(body.get("id")))
     except accounts_mod.Refused as e:
         raise ValueError(str(e))
-    return admin_state()
+    return people_state()
 
 
 MACHINES = pullwork.Board(DATA / "compute" / "machines.sqlite", DATA / "compute" / "jobs", lambda: compute_settings()["compute.image"],
@@ -22458,9 +22458,22 @@ def admin_beta_stop(_: dict) -> dict:
     return {"result": f"stopped finding beta; {n} unqueued"}
 
 
+def people_state() -> dict:
+    """The admin page's People: the accounts, open invites and what they added, with the site's address. All that the
+    account actions answer with: the rest of admin_state() takes seconds (a minute and a half once, Dec 3)."""
+    return {"users": {"list": [{**u, "used": user_used(u["id"]), "quota": user_quota(u)} for u in ACCOUNTS.users()],
+                      "invites": ACCOUNTS.invites(), "on": bool(EDIT_TOKEN) and not READ_ONLY, "added": submissions(OWNER)},
+            "site_url": SITE_URL}
+
+
 def admin_state() -> dict:
     """What the admin page shows: settings, which credentials are set, the workers, and how many meshes
     each texture setting would affect."""
+    with settings().snapshot():     # each mesh's texture_mode() asks settings: a third of the time, read each once
+        return _admin_state()
+
+
+def _admin_state() -> dict:
     counts = dict.fromkeys(("meshes", "all_permitted", "variant", "hidden_if_permitted", "can_retexture", "need_rebuild"), 0)
     for m in q("SELECT id, source FROM meshes WHERE replaced_by IS NULL"):
         d, upload = MESHES / m["id"], m["source"] == "upload"
@@ -22473,8 +22486,7 @@ def admin_state() -> dict:
             found, why = retexture.usable(d, PROJECTS / m["source"].split(":", 1)[1] / "photos", known_video_info)
             counts["can_retexture"] += bool(found)
             counts["need_rebuild"] += bool(why and "rebuild" in why)
-    return {"users": {"list": [{**u, "used": user_used(u["id"]), "quota": user_quota(u)} for u in ACCOUNTS.users()], "invites": ACCOUNTS.invites(),
-                      "on": bool(EDIT_TOKEN) and not READ_ONLY, "added": submissions(OWNER)}, "area_reviews": area_reviews(),
+    return {"users": people_state()["users"], "area_reviews": area_reviews(),
             "area_index": AREA_INDEX.exists(),
             "settings": settings().all(), "secrets": settings().secrets_status(), "compute": compute_state(),
             "policy": counts, "retexture_queued": len(_retexturing), "site_port": int(os.environ.get("PORT", "8470")),
