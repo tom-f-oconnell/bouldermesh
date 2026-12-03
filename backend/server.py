@@ -12853,12 +12853,12 @@ def own_scenery(mid: str) -> list[str] | None:
             or (pdir / "scenery" / SCENERY_DONE).exists() or (d / splat_mod.FILE).exists() or (d / splat_mod.RECORD).exists()):
         return None
     files = (_read_json(pdir / "sources.json") or {}).get("files") or []
-    own = {f["file"] for f in files if f.get("source") == "upload" and not f.get("pooled_from") and (pdir / "photos" / f["file"]).is_file()}
+    others = {f.get("file") for f in files if f.get("source") != "upload" or f.get("pooled_from")}     # its photos uploaded as photos aren't listed
     try:
         placed = [c["name"] for c in json.loads((d / orientation.CAMERAS_FILE).read_text()) if c.get("lens")]
     except (OSError, ValueError, TypeError, KeyError):
         return None
-    names = [n for n in placed if n in own]
+    names = [n for n in placed if n not in others and (pdir / "photos" / n).is_file()]
     return names if len(names) >= 10 else None
 
 

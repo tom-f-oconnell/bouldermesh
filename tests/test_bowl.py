@@ -387,8 +387,8 @@ assert bowl.FILE in server.KEPT_CARRIED and bowl.RECORD in server.KEPT_CARRIED
 import splat  # noqa: E402
 u = mesh_of("aaaaaaaaaaab", "pu")
 photos = sorted(f.name for f in (server.PROJECTS / "pu" / "photos").glob("yt_*.jpg"))
-(server.PROJECTS / "pu" / "sources.json").write_text(json.dumps({"files": [{"file": n, "source": "upload"} for n in photos[:12]] +
-                                                                  [{"file": n, "source": "mountainproject"} for n in photos[12:]]}))
+(server.PROJECTS / "pu" / "sources.json").write_text(json.dumps({"files": [{"file": n, "source": "upload"} for n in photos[:6]] +
+                                                                  [{"file": n, "source": "mountainproject"} for n in photos[12:]]}))     # 6-11 uploaded as photos: unlisted
 q("INSERT INTO projects(id,name,created,kind,status) VALUES(?,?,?,?,?)", "pu", "Mine", 1.0, "user", "done", write=True)
 assert server.own_scenery("aaaaaaaaaaab") == photos[:12] and server.own_scenery("aaaaaaaaaaaa") is None, "a harvest's: not"
 q("UPDATE projects SET mesh_id=? WHERE id=?", "aaaaaaaaaaab", "pu", write=True)
@@ -415,7 +415,7 @@ server.mesh_files_fields(row)
 assert row["splat"], "shown, as a walk's is"
 for f in (splat.FILE, splat.RECORD):
     (u / f).unlink()
-(server.PROJECTS / "pu" / "sources.json").write_text(json.dumps({"files": [{"file": n, "source": "upload"} for n in photos[:9]]}))
+(server.PROJECTS / "pu" / "sources.json").write_text(json.dumps({"files": [{"file": n, "source": "harvest"} for n in photos[9:]]}))
 assert server.own_scenery("aaaaaaaaaaab") is None and server.run_scenery("pu") is False and len(splats) == 1, "too few: none"
 (server.PROJECTS / "pu" / "sources.json").write_text(json.dumps({"files": [{"file": n, "source": "upload"} for n in photos]}))
 (server.PROJECTS / "pu" / "capture.json").write_text(json.dumps({"mode": "holds"}))
