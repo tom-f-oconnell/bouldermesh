@@ -206,7 +206,7 @@ fun CaptureScreen(a: MainActivity, what: Screen.Capture, go: (Screen) -> Unit) {
         }
         return
     }
-    val controller = remember { ArController(a, a.store, a.sensors, plan, guide, if (what.reopen != null) what.name else what.name + (what.locateOnly?.let { " (line-up test: $it only)" } ?: " (capture)"), what.set, what.reopen, locators(a, plan).filter { what.locateOnly == null || it.first == what.locateOnly }, what.gym, what.holds, locateTest = what.locateOnly != null) { ui = it } }
+    val controller = remember { ArController(a, a.store, a.sensors, plan, guide, if (what.reopen != null) what.name else what.name + (what.locateOnly?.let { " (line-up test: $it only)" } ?: " (capture)"), what.set, what.reopen, locators(a, plan).filter { what.locateOnly == null || it.first == what.locateOnly }, what.gym, what.holds, what.sweep, locateTest = what.locateOnly != null) { ui = it } }
     val view = remember {
         GLSurfaceView(a).apply {
             preserveEGLContextOnPause = true
@@ -264,7 +264,7 @@ fun CaptureScreen(a: MainActivity, what: Screen.Capture, go: (Screen) -> Unit) {
                 }
                 if (ui.phase == Phase.CAPTURE && ui.total > 0) {
                     LinearProgressIndicator(progress = { ui.done.toFloat() / ui.total }, modifier = Modifier.fillMaxWidth())
-                    Text(listOfNotNull("${ui.done}/${ui.total} ${if (ui.guided) "parts" else ui.gym?.takeIf { ui.holdsOnly }?.counted() ?: "sides and spots"}", if (ui.holds > 0 && ui.guided) "${ui.holdsDone}/${ui.holds} holds" else null,
+                    Text(listOfNotNull("${ui.done}/${ui.total} ${if (ui.guided || ui.sweep) "parts" else ui.gym?.takeIf { ui.holdsOnly }?.counted() ?: "sides and spots"}", if (ui.holds > 0 && ui.guided) "${ui.holdsDone}/${ui.holds} holds" else null,
                         "${ui.kept} photos", if (ui.rejected > 0) "${ui.rejected} not kept" else null).joinToString(" · "), color = Color.White, style = MaterialTheme.typography.bodySmall)
                 }
                 if (ui.phase == Phase.SCENERY) {
@@ -330,7 +330,9 @@ fun CaptureScreen(a: MainActivity, what: Screen.Capture, go: (Screen) -> Unit) {
                                 Text("Found by: ${g.finder}") }
                         }
                         if (ui.gym?.all != true) FilledTonalButton(onClick = { controller.toggleMarking() }) { Text(if (ui.marking) "Tap the hold…" else "Mark a hold") }      // holds for the library: Add a hold is that
-                        if (ui.holdsOnly) {     // nothing to walk round: the side of a hold being asked for can be left out
+                        if (ui.sweep) {         // a part of the wall, framed: one out of reach can be passed over
+                            if (ui.canSkip && plan == null) FilledTonalButton(onClick = { controller.skip() }) { Text("Skip this") }
+                        } else if (ui.holdsOnly) {     // nothing to walk round: the side of a hold being asked for can be left out
                             if (ui.side.isNotEmpty()) FilledTonalButton(onClick = { controller.blockSide() }) { Text("Can't get it from ${ui.side}") }
                         } else {
                             if (plan == null || ui.ring > 0) FilledTonalButton(onClick = { controller.blockSide() }) { Text("Can't reach that side") }

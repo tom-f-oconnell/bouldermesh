@@ -27,6 +27,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -141,6 +142,7 @@ fun HomeScreen(a: MainActivity, go: (Screen) -> Unit) {
     val sending by Uploader.state.collectAsState()
     var naming by remember { mutableStateOf(false) }
     var gym by remember { mutableStateOf(false) }      // what's being named is a gym climb
+    var sweep by remember { mutableStateOf<String?>(null) }     // and how: by a tapped hold's colour (null), or with no tapping (Sweep)
     var removing by remember { mutableStateOf<String?>(null) }
     var wanted by remember { mutableStateOf<Screen.Capture?>(null) }
     var refused by remember { mutableStateOf(false) }
@@ -161,7 +163,7 @@ fun HomeScreen(a: MainActivity, go: (Screen) -> Unit) {
     }
     // how its kind of capture goes, first, unless that was said not to be shown again
     val guide: (Screen.Capture) -> Unit = { c ->
-        if (CaptureGuide.kind(c.mesh, c.set, c.gym, c.holds).key in CaptureGuide.hidden(a.store.guidesHidden)) begin(c) else guiding = c
+        if (CaptureGuide.kind(c.mesh, c.set, c.gym, c.holds, c.sweep).key in CaptureGuide.hidden(a.store.guidesHidden)) begin(c) else guiding = c
     }
     // the first outdoor capture, while the compass hasn't been calibrated: whether to do that first
     val start: (Screen.Capture) -> Unit = { c ->
@@ -317,9 +319,9 @@ fun HomeScreen(a: MainActivity, go: (Screen) -> Unit) {
     val chosen by ChosenCapture.next.collectAsState()
     LaunchedEffect(chosen) { if (chosen != null) ChosenCapture.take()?.let { start(it) } }
     guiding?.let { c ->
-        GuideDialog(CaptureGuide.kind(c.mesh, c.set, c.gym, c.holds), "Start", starting = true, dismiss = { guiding = null }) { hide ->
+        GuideDialog(CaptureGuide.kind(c.mesh, c.set, c.gym, c.holds, c.sweep), "Start", starting = true, dismiss = { guiding = null }) { hide ->
             guiding = null
-            if (hide) a.store.guidesHidden = CaptureGuide.hide(a.store.guidesHidden, CaptureGuide.kind(c.mesh, c.set, c.gym, c.holds))
+            if (hide) a.store.guidesHidden = CaptureGuide.hide(a.store.guidesHidden, CaptureGuide.kind(c.mesh, c.set, c.gym, c.holds, c.sweep))
             begin(c)
         }
     }
@@ -331,14 +333,25 @@ fun HomeScreen(a: MainActivity, go: (Screen) -> Unit) {
 
     if (naming) {
         var name by remember { mutableStateOf("") }
-        AlertDialog(onDismissRequest = { naming = false }, title = { KeepDialogInTopHalf(); Text(if (gym) "Which climb?" else "What is it?") },
+        val wall = gym && sweep == sh.boulderme.core.Sweep.WALL
+        AlertDialog(onDismissRequest = { naming = false }, title = { KeepDialogInTopHalf(); Text(if (wall) "Which wall?" else if (gym) "Which climb?" else "What is it?") },
             text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (gym) Text("You'll tap one of its holds: the others of that colour are found in the photos and asked for close up. " +
-                    "It goes by colour alone, so other climbs' holds of the same colour nearby are found too: leave those out as they come.",
-                    style = MaterialTheme.typography.bodySmall)
-                OutlinedTextField(name, { name = it.take(60) }, label = { Text(if (gym) "The gym and climb, e.g. \"Yellow V3, the cave\"" else "The rock's or climb's name") }, singleLine = true)
+                // how: a tapped hold's colour finds the rest, or nothing tapped (the climb, or a section of wall, framed in the picture)
+                if (gym) for ((k, said) in sh.boulderme.core.Sweep.KINDS) Row(verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().clickable { sweep = k }) {
+                    RadioButton(selected = sweep == k, onClick = { sweep = k }); Text(said, style = MaterialTheme.typography.bodyMedium)
+                }
+                if (gym) Text(when (sweep) {
+                    null -> "You'll tap one of its holds: the others of that colour are found in the photos and asked for close up. " +
+                        "It goes by colour alone, so other climbs' holds of the same colour nearby are found too: leave those out as they come."
+                    sh.boulderme.core.Sweep.CLIMB -> "Nothing is tapped: frame the whole climb in the picture and hold still, then walk along it as asked. " +
+                        "All the holds in that part of the wall are photographed, and found on the server."
+                    else -> "Nothing is tapped: frame the part of the wall you want (a board, a panel) and hold still, then walk along it as asked. " +
+                        "All the holds on it are photographed, and found on the server."
+                }, style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(name, { name = it.take(60) }, label = { Text(if (wall) "The gym and wall, e.g. \"the board, 40°\"" else if (gym) "The gym and climb, e.g. \"Yellow V3, the cave\"" else "The rock's or climb's name") }, singleLine = true)
             } },
-            confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = { naming = false; start(Screen.Capture(null, name.trim(), gym = gym)) }) { Text("Start") } },
+            confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = { naming = false; start(Screen.Capture(null, name.trim(), gym = gym, sweep = sweep.takeIf { gym })) }) { Text("Start") } },
             dismissButton = { TextButton(onClick = { naming = false }) { Text("Cancel") } })
     }
     removing?.let { id ->

@@ -17,17 +17,19 @@ object CaptureGuide {
         OUTDOOR_ADD("outdoor_add", "Adding to a mesh"),
         CLOSEUPS("closeups", "Hold closeups"),
         GYM_NEW("gym_new", "A gym capture"),
-        GYM_HOLDS("gym_holds2", "Adding gym holds");       // 2: how it goes changed (only tapped holds, sides by name), so it's shown again
+        GYM_HOLDS("gym_holds2", "Adding gym holds"),
+        GYM_SWEEP("gym_sweep", "A gym capture with no tapping");       // 2: how it goes changed (only tapped holds, sides by name), so it's shown again
 
         val adding: Boolean get() = this == OUTDOOR_ADD || this == CLOSEUPS
     }
 
     /**
      * The kind of a capture: of a gym climb (with no mesh), of holds for the gym's library (`holds`), adding to a mesh,
-     * or for one of its sets of beta (`set`).
+     * or for one of its sets of beta (`set`); `sweep`, a gym capture with no tapping (Sweep).
      */
-    fun kind(mesh: String?, set: String?, gym: Boolean, holds: Boolean = false): Kind = when {
+    fun kind(mesh: String?, set: String?, gym: Boolean, holds: Boolean = false, sweep: String? = null): Kind = when {
         mesh == null && holds -> Kind.GYM_HOLDS
+        mesh == null && sweep != null -> Kind.GYM_SWEEP
         mesh == null && gym -> Kind.GYM_NEW
         mesh == null -> Kind.OUTDOOR_NEW
         set != null -> Kind.CLOSEUPS
@@ -74,6 +76,20 @@ object CaptureGuide {
         "New holds only: (where the gym has a library) leaves the holds it already knows all round, and asks for the " +
         "rest, ringed in magenta, from every side."
 
+    private val FRAME = "2. Frame it, and hold still" to
+        "Step back until the whole climb, or the section of wall you want, fills the picture. Rings appear on the wall " +
+        "where the phone has found it, one for each part to be photographed. Hold still for a moment and that's what's " +
+        "captured. Nothing is tapped: the holds are found on the server, in the mesh."
+
+    private val SWEEP_PHOTOS = "3. Walk along it" to
+        "Each part is asked for from three directions, about a metre off: the words and arrows at the top say where to " +
+        "point, and photos take themselves. Parts too high to reach are asked for from below, with the phone held up. " +
+        "A ring turns green once its part is done; Skip this passes over a part you can't get to."
+
+    private val SWEEP_FINISH = "4. Finish and upload" to
+        "Finish keeps the photos on the phone, to upload then or later. Once meshed on the server, the holds it finds " +
+        "join the gym's library: the gym is the one within a quarter of a mile of where you are, or a new one."
+
     private val HOLDS_TAP = "1. Tap a hold" to
         "There's no turn on the spot: a hold's model is the same whichever way it's bolted on, so which way is down " +
         "doesn't matter here. Point the phone at a hold and tap right on it, from where you see all of it: a step or " +
@@ -112,6 +128,7 @@ object CaptureGuide {
         Kind.CLOSEUPS -> listOf(TURN, LINE_UP, CLOSE, FINISH)
         Kind.GYM_NEW -> listOf(TURN, HOLD, GYM_PHOTOS, FINISH)
         Kind.GYM_HOLDS -> listOf(HOLDS_TAP, HOLDS_PHOTOS, HOLDS_FINISH)
+        Kind.GYM_SWEEP -> listOf(TURN, FRAME, SWEEP_PHOTOS, SWEEP_FINISH)
     }
 
     /** A dialog's title for a kind of capture. */

@@ -220,6 +220,7 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
                         reopen: String? = null,     // the id of a capture finished earlier, to carry on (Reopen)
                         gym: Boolean = false,       // a gym climb: its holds found by their colour (CaptureFlow's gym)
                         holds: Boolean = false,     // holds for the gym's library: every colour, from every side, with no turn on the spot
+                        sweep: String? = null,      // a gym capture with no tapping (CaptureFlow's sweep): gym is then true too, for the gym's settings
                         private val done: (String?) -> Unit) : UIViewController(nibName = null, bundle = null) {
     private val plan = mesh?.let { app.store.plan(it) }?.let { p -> focus?.let { sh.boulderme.core.BetaDrafts.focused(p, it) } ?: p }
     private val guide: GuideMesh? = if (plan != null && mesh != null) app.store.guide(mesh) else null
@@ -229,8 +230,8 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
     private val core = CaptureSession(plan.takeIf { guide != null }, guide, id, IosStore.APP, machine(), NSDate().timeIntervalSince1970)
     private val flow = CaptureFlow(core.apply { licence = LICENCE; credit = this@CaptureController.app.store.credit.ifBlank { null }
         steadiness = Steadiness.of(this@CaptureController.app.store.steadiness) }, set, app.store.anonFirst,
-        app.store.levelLimit, app.store.levelTilts, gym = gym && mesh == null,
-        panorama = !(gym && mesh == null) || app.store.gymPanorama, sceneryOn = !(gym && mesh == null) || app.store.gymScenery, holds = holds && mesh == null).apply { onSettings = { limit, tilts -> this@CaptureController.app.store.levelLimit = limit; this@CaptureController.app.store.levelTilts = tilts } }
+        app.store.levelLimit, app.store.levelTilts, gym = gym && mesh == null && sweep == null,
+        panorama = !(gym && mesh == null) || app.store.gymPanorama, sceneryOn = !(gym && mesh == null) || app.store.gymScenery, holds = holds && mesh == null, sweep = sweep).apply { onSettings = { limit, tilts -> this@CaptureController.app.store.levelLimit = limit; this@CaptureController.app.store.levelTilts = tilts } }
     private val gymOn = flow.isGym
     private val holdFinder: HoldFinder? = if (gymOn) HoldFinder.load() else null      // B, where the app has the model
     init { flow.gymModel = holdFinder != null }
@@ -872,7 +873,7 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
         if (capturing) {
             bar.progress = now.done.toFloat() / now.total
             counts.text = listOfNotNull(now.gym?.line(), now.gym?.libraryLine(),
-                "${now.done}/${now.total} ${if (now.guided) "parts" else now.gym?.takeIf { now.holdsOnly }?.counted() ?: "sides and spots"}", if (now.holds > 0 && now.guided) "${now.holdsDone}/${now.holds} holds" else null,
+                "${now.done}/${now.total} ${if (now.guided || now.sweep) "parts" else now.gym?.takeIf { now.holdsOnly }?.counted() ?: "sides and spots"}", if (now.holds > 0 && now.guided) "${now.holdsDone}/${now.holds} holds" else null,
                 "${now.kept} photos", if (now.rejected > 0) "${now.rejected} not kept" else null).joinToString(" · ")
         }
         // a direction to face again, or an agreement asked for that's no better than the phone's own, in the warning's colour
@@ -941,11 +942,13 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
                 buttons.addArrangedSubview(if (now.guided) makeRow(makeButton("Skip this", enabled = now.canSkip) { flow.skip() }, makeButton("Doing: ${now.reach}") { flow.toggleWide() },
                         *(if (now.canCard || now.card) arrayOf(makeButton(if (now.card) "No card" else "Card photo") { flow.toggleCard() }) else emptyArray()))
                     // holds for the library: Add a hold is Mark a hold; and there's nothing to walk round, only a side of a hold to leave out
+                    // a part of the wall, framed: one out of reach can be passed over; nothing to walk round
+                    else if (now.sweep) makeRow(makeButton("Skip this", enabled = now.canSkip) { flow.skip() }, makeButton(if (now.marking) "Tap the hold…" else "Mark a hold") { flow.toggleMarking() })
                     else if (now.holdsOnly) makeRow(makeButton(if (now.side.isEmpty()) "Can't get that side" else "Can't get it from ${now.side}", enabled = now.side.isNotEmpty()) { flow.blockSide() })
                     else makeRow(*listOfNotNull(if (now.gym?.all == true) null else makeButton(if (now.marking) "Tap the hold…" else "Mark a hold") { flow.toggleMarking() },
                         makeButton("Can't reach that side") { flow.blockSide() }).toTypedArray()))
                 val ring = makeButton(if (now.ring > 1) "Another ring (on ${now.ring})" else "Another ring") { flow.newRing() }
-                if (!now.holdsOnly) buttons.addArrangedSubview(if (!now.guided) makeRow(ring)
+                if (!now.holdsOnly && !now.sweep) buttons.addArrangedSubview(if (!now.guided) makeRow(ring)
                     else makeRow(*listOfNotNull(makeButton(if (now.marking) "Tap the hold…" else "Mark a hold") { flow.toggleMarking() }, ring,
                         if (now.ring > 0) makeButton("Can't reach that side") { flow.blockSide() } else null).toTypedArray()))
                 if (flow.sceneryOn) buttons.addArrangedSubview(makeRow(makeButton(if (now.scenery > 0) "Scenery (more)" else "Scenery") { flow.startScenery()?.let { flow.say(it) } }))

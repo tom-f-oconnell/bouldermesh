@@ -129,10 +129,10 @@ last before) and `k_src: "derived"` (its lens was worked out from the tracking c
 
 **The record** (`capture.json`, kept whole in the project):
 
-    v, id, app, device, started, ended     v is 10 (1: no plan, level or down_agree_deg; one `ar.s` whatever happened; 2: no detail, licence or credit; 4: no marked; 5: `level`, not `levels`;
+    v, id, app, device, started, ended     v is 11 (1: no plan, level or down_agree_deg; one `ar.s` whatever happened; 2: no detail, licence or credit; 4: no marked; 5: `level`, not `levels`;
                                            8: no mode "holds", gym.all, gym.library, nor a gym hold's lab and lib;
                                            9: no gym.others, nor what the capture got of each gym hold; and a capture of
-                                           holds sent every hold it found, kept or not)
+                                           holds sent every hold it found, kept or not; 10: no gym.sweep or gym.cells)
     plan                  {key, made, guide}: the plan the capture went by, and its guide's sha1
     mesh, climbs          the mesh it adds to (none: a rock with no mesh), and the climbs it was kept to, if any
     mode                  "plan" (guided by a mesh), "orbit" (a rock or a gym climb with none) or "holds" (v 9: holds for a
@@ -191,7 +191,12 @@ last before) and `k_src: "derived"` (its lens was worked out from the tracking c
                           Can't get it from…), views (photos that had it in view), front (which way the phone took it to
                           face, a unit vector in the tracking's world, which its sides were told by), front_from ("wall":
                           the tracked points round it; "view": its first close photo) and gsd_mm (its finest view). The
-                          server holds these against the mesh (gymholds.json's holds' `phone`)
+                          server holds these against the mesh (gymholds.json's holds' `phone`).
+                          v 11: sweep: "climb" or "wall" for a gym capture with no tapping (mode "orbit"; name "any", no
+                          holds, nothing marked): a climb or a section of wall framed in the picture, each part of it
+                          (cells CELL_M apart) photographed from a few directions; cells: {n, done, cell_m, normal}, how
+                          many parts, how many were done, how far apart, and which way the wall faced. The server finds
+                          its holds in the mesh as in any gym capture's
     checked               [id] (v 8): holds of marked the app found by itself (a gym climb's, not tapped), each looked over
                           and kept by the uploader on the phone, while capturing or before sending. Those left out are gone from marked and
                           gym's holds; a capture with found holds not in checked isn't sent

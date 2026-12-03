@@ -102,7 +102,7 @@ data class SceneryShot(val name: String, val kind: String, val t: Double, val ar
 /** A whole capture, as sent to the server beside its photos (POST /api/projects/<id>/capture). */
 @Serializable
 data class CaptureRecord(
-    val v: Int = 10,                        // 2: plan, level, down_agree_deg; `ar.s` changes when tracking was lost and came back; accel_bias gone
+    val v: Int = 11,                        // 2: plan, level, down_agree_deg; `ar.s` changes when tracking was lost and came back; accel_bias gone
                                             // 3: detail, licence, credit; a photo's ref, still, ar.span
                                             // 4: scenery
                                             // 5: marked
@@ -110,6 +110,7 @@ data class CaptureRecord(
                                             // 7: gym
                                             // 8: checked
                                             // 9: mode "holds"; gym.all, gym.library; a gym hold's lab and lib
+                                            // 11: gym.sweep, gym.cells (a gym capture with no tapping)
                                             // 10: a gym hold's sides, sides_of, sides_out, views, front, front_from, gsd_mm; gym.others; a capture of holds sends only those tapped or kept
     val id: String,
     val app: String,
@@ -157,7 +158,11 @@ data class CaptureRecord(
                                    val holds: List<RecordGymHold>, @SerialName("colour_blobs") val colourBlobs: Int, @SerialName("model_blobs") val modelBlobs: Int,
                                    val all: Int? = null,                // 1: holds of every colour (a capture to add holds: mode "holds"); name is then "any"
                                    val others: Int? = null,             // 1: of every colour, with the others in the photos found too (else only those tapped)
-                                   val library: RecordLibrary? = null)  // the gym's library the phone had, if it had one
+                                   val library: RecordLibrary? = null,  // the gym's library the phone had, if it had one
+                                   val sweep: String? = null,           // v 11: a capture with no tapping: "climb" or "wall" (Sweep); name is then "any", no holds
+                                   val cells: RecordCells? = null)      // and what it framed
+/** A gym capture with no tapping's section of wall: how many cells it was cut into, how many were photographed from enough directions, how far apart, which way it faced. */
+@Serializable data class RecordCells(val n: Int, val done: Int, @SerialName("cell_m") val cellM: Double, val normal: List<Double>? = null)
 /** A hold found: where, how far round, in how many photos; `picked` if tapped; its colour (CIELAB) and the library's hold it was taken to be (v 9). */
 @Serializable data class RecordGymHold(val id: String, val p: List<Double>, @SerialName("r_m") val rM: Double, val photos: Int, val picked: Int? = null,
                                        val lab: List<Double>? = null, val lib: String? = null,

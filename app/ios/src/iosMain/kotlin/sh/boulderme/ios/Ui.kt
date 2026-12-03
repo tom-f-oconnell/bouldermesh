@@ -109,6 +109,14 @@ fun UIViewController.guide(title: String, message: String, then: (hide: Boolean)
     presentViewController(alert, animated = true, completion = null)
 }
 
+/** Asks which of several: `then` with the one picked's place in `options`. */
+fun UIViewController.choose(title: String, message: String?, options: List<String>, then: (Int) -> Unit) {
+    val alert = UIAlertController.alertControllerWithTitle(title, message, UIAlertControllerStyleAlert)
+    options.forEachIndexed { i, o -> alert.addAction(UIAlertAction.actionWithTitle(o, UIAlertActionStyleDefault) { _ -> then(i) }) }
+    alert.addAction(UIAlertAction.actionWithTitle("Cancel", UIAlertActionStyleCancel, null))
+    presentViewController(alert, animated = true, completion = null)
+}
+
 /** Asks for a line of text. */
 fun UIViewController.ask(title: String, placeholder: String, ok: String, then: (String) -> Unit) {
     val alert = UIAlertController.alertControllerWithTitle(title, null, UIAlertControllerStyleAlert)

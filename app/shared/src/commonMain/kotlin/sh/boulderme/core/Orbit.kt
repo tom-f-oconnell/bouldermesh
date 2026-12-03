@@ -19,7 +19,8 @@ import kotlin.math.tan
  * meshed.
  */
 class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Double> = emptyList(),
-            val spotsOnly: Boolean = false) {       // only its spots are asked for: no sides to walk round (a capture of holds for a gym's library)
+            val spotsOnly: Boolean = false,         // only its spots are asked for: no sides to walk round (a capture of holds for a gym's library)
+            val sweep: Boolean = false) {           // its spots are a framed wall's cells (Sweep), each wanted from a few directions: nothing else
     class Sector { var shots = 0; var blocked = false }
     /** One time round. `y`: the height it's at, once its first photo is in. */
     class Ring(val n: Int, sectors: Int) {
@@ -36,6 +37,8 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
         var skipped = false
         var needGsdM = SPOT_GSD_M
         var rM = 0.08
+        /** How many directions it's wanted from, with no sides wanted. */
+        var wantDirs = SPOT_VIEWS
         /**
          * The sides it's wanted from close up, for a model of it all round (Coverage.SIDE_*: straight on, and its left,
          * right, above and below, SIDES_DEG round, where a phone can get to); empty: any SPOT_VIEWS directions will do.
@@ -108,7 +111,7 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
             return u * kotlin.math.cos(r) + w * kotlin.math.sin(r)
         }
 
-        fun done() = skipped || if (sides.isEmpty()) dirs.size >= SPOT_VIEWS && (bestGsdM ?: 1.0) <= needGsdM else had.containsAll(sides)
+        fun done() = skipped || if (sides.isEmpty()) dirs.size >= wantDirs && (bestGsdM ?: 1.0) <= needGsdM else had.containsAll(sides)
 
         /** Which side of it a view from `towards` (a unit vector, from it to the phone) is of; null while which way it faces isn't known. */
         fun sideOf(towards: Vec3): Int? {
@@ -243,6 +246,7 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
     /** Whether a photo from here adds anything: a spot's view, or the rock from somewhere new. */
     fun useful(pose: CameraPose): Boolean {
         if (spots.any { spotGain(pose, it) }) return true
+        if (sweep) return false
         if (spotsOnly) return spots.any { passing(pose, it) }
         if (!looksAtRock(pose) || ring[sectorOf(pose.centre)].blocked) return false     // a side marked out of reach: nothing asked of it
         val r = active ?: return false
@@ -257,7 +261,7 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
         val helped = ArrayList<String>()
         val r = active
         if (spotsOnly) for (s in spots) if (passing(pose, s)) { s.views.add(pose.centre - s.p); if (s.id !in helped) helped.add(s.id) }
-        if (!spotsOnly && r != null && looksAtRock(pose) && inRing(pose, r)) {
+        if (!spotsOnly && !sweep && r != null && looksAtRock(pose) && inRing(pose, r)) {
             val k = sectorOf(pose.centre)
             if (r.y == null) r.y = pose.centre.y
             if (r.n == 1) { ring[k].shots++; helped.add("sector$k") } else { r.shots[k]++; helped.add("ring${r.n}_sector$k") }
@@ -283,6 +287,7 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
     }
 
     fun progress(): Progress {
+        if (sweep) return Progress(spots.size, spots.count { it.done() && !it.skipped }, spots.count { it.skipped }, 0, 0)
         if (spotsOnly) {        // each hold's sides (one, for a hold asked for from wherever), and those it has
             val wanted = spots.sumOf { if (it.skipped) 0 else maxOf(1, it.sides.size) }
             val got = spots.sumOf { s -> if (s.skipped) 0 else if (s.sides.isEmpty()) (if (s.done()) 1 else 0) else s.had.count { it in s.sides } }
@@ -375,6 +380,11 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
                 return Hint(Hint.Kind.ANGLE, "Good. Step ${Coverage.metres(dm * tan(VIEW_DEG * 1.3 * kotlin.math.PI / 180))} to one side for another angle on it", s.id)
             return Hint(Hint.Kind.SHOOT, "Hold still", s.id)
         }
+        if (sweep) {
+            val next = spots.filter { !it.done() }.minByOrNull { pose.centre.distance(it.p) }
+                ?: return Hint(Hint.Kind.DONE, "Done: every part of it photographed from ${spots.firstOrNull()?.wantDirs ?: SPOT_VIEWS} directions. Finish, or carry on for more")
+            return pointAt(pose, next, uprightDeg, what, spots.count { !it.done() }, "part")
+        }
         if (spotsOnly) {
             val next = spots.filter { !it.done() }.minByOrNull { pose.centre.distance(it.p) }
                 ?: return Hint(Hint.Kind.DONE, if (spots.isEmpty()) "Tap a hold" else "Done: every side asked for of ${if (spots.size == 1) "the hold" else "each hold"}. Add a hold, or Finish")
@@ -427,13 +437,14 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
     }
 
     /** Which way to turn the phone to have a spot in its picture. */
-    private fun pointAt(pose: CameraPose, next: Spot, uprightDeg: Int, what: (Spot) -> String, left: Int): Hint {
+    private fun pointAt(pose: CameraPose, next: Spot, uprightDeg: Int, what: (Spot) -> String, left: Int, unit: String = "hold"): Hint {
         val c = pose.rot.conj().rotate(next.p - pose.centre)
         val (sx, sy) = Coverage.toScreen(c.x, c.y, uprightDeg)
         val n = hypot(sx, sy).let { if (it > 1e-9) it else 1.0 }
         val word = if (c.z < 0 && hypot(c.x, c.y) < -c.z) "round" else if (abs(sx) >= abs(sy)) (if (sx > 0) "right" else "left") else (if (sy > 0) "down" else "up")
-        return Hint(Hint.Kind.TURN, if (word == "round") "Turn round, to ${what(next)} ($left still to photograph close up)"
-            else "Point the camera $word, at ${what(next)} ($left still to photograph close up)", next.id, turnX = sx / n, turnY = -sy / n)
+        val still = if (unit == "hold") "$left still to photograph close up" else "$left part${if (left == 1) "" else "s"} still to photograph"
+        return Hint(Hint.Kind.TURN, if (word == "round") "Turn round, to ${what(next)} ($still)"
+            else "Point the camera $word, at ${what(next)} ($still)", next.id, turnX = sx / n, turnY = -sy / n)
     }
 
     companion object {

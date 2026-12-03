@@ -87,6 +87,13 @@ not asked for close up until checked. *Check them* lists each with where it came
 photos) and a piece of the photo it's clearest in, ringed, to keep or reject; *Keep all* and *Reject all* do so at once.
 Any still unchecked at the end are asked about on *Check its holds* before uploading, and Upload stays off until then.
 
+*Gym capture…* also offers two ways with no tapping: *all holds of a climb*, or *a section of wall* (a board, a
+panel). After the turn on the spot, step back until the climb or the section fills the picture: rings appear on the
+wall where the phone has found it, one for each part (40 cm apart). Hold still and that's what's captured. Each part is
+then asked for from three directions about a metre off (parts out of reach from below, with the phone held up); *Skip
+this* passes over one. Nothing is found on the phone: the server finds the holds in the mesh, and they join the gym's
+library as any gym capture's do. A climb's holds aren't told from the others around it yet.
+
 Holds for a gym's library: *Add gym holds…*, then tap a hold. There's no turn on the spot, no compass and no scenery:
 a hold's model is the same however it's bolted on, so only the hold matters. The holds may be on a wall, or laid out
 on a floor or a table.

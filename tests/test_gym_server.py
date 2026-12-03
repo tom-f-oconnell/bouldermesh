@@ -117,7 +117,7 @@ assert g3["id"] != g["id"]
 assert server.make_gym("bbbb00000003") is True
 rec3 = gyms.record(server.MESHES / "bbbb00000003")
 sent = json.loads((ROOT / "app" / "shared" / "src" / "jvmTest" / "resources" / "app" / "capture.json").read_text())      # a record as the apps write one
-assert server.gym_capture(sent) and sent["v"] == 10 and {"all", "others", "library"} <= set(sent["gym"]) and {"lab", "lib", "sides", "sides_of", "sides_out", "views", "front", "front_from", "gsd_mm"} <= set(sent["gym"]["holds"][0]), sent["gym"]
+assert server.gym_capture(sent) and sent["v"] == 11 and {"sweep", "cells"} <= set(sent["gym"]) and {"all", "others", "library"} <= set(sent["gym"]) and {"lab", "lib", "sides", "sides_of", "sides_out", "views", "front", "front_from", "gsd_mm"} <= set(sent["gym"]["holds"][0]), sent["gym"]
 assert rec3["floors"] and len(rec3["holds"]) == 1 and rec3["holds"][0]["full"] and [p["kind"] for p in rec3["panels"]] == ["floor"], rec3["panels"]
 assert beta.capture_set_name({"mode": "holds"}) == beta.HOLDS_SET_NAME and beta.capture_set_name({"gym": {"name": "yellow"}}) == "Yellow climb (gym)"
 
@@ -413,6 +413,16 @@ assert gyms.fix_of(rec1)[2] == "photos" and server.project_gym("aaaa00000001")["
 server.delete_project("aaaa00000003")
 assert gyms.of_project(server.GYMS, "aaaa00000003") is None
 httpd.shutdown()
+# a gym capture with no tapping (the apps' Sweep): a section of wall framed, nothing marked; its holds are found in the mesh
+w12 = wall([{"seed": s, "at": at, "turn_deg": 25.0 * s} for s, at in zip((5, 6, 7), ((0.5, 0.5), (1.2, 0.6), (0.8, 1.2)))], size=(1.8, 1.6), seed=12, noise_m=0.0015)
+capture("aaaa00000012", "bbbb00000012", w12, front(w12), {"mode": "orbit", "marked": [], "gym": {"name": "any", "rgb": "", "tolerance": 0.0, "finder": "none", "tapped": [],
+        "holds": [], "colour_blobs": 0, "model_blobs": 0, "sweep": "wall", "cells": {"n": 20, "done": 20, "cell_m": 0.4}}}, at=north(5000), created=12.0)
+g12 = server.project_gym("aaaa00000012")
+assert g12 and server.make_gym("bbbb00000012") is True
+rec12 = gyms.record(server.MESHES / "bbbb00000012")
+assert len(rec12["holds"]) == 3 and not any(h.get("marked") for h in rec12["holds"]), rec12["holds"]
+assert len(holdlib.Library(server.GYMS / g12["id"]).holds) == 3
+assert not [s for s in beta.load_sets(server.MESHES / "bbbb00000012") if s.get("name") == beta.capture_set_name({"gym": {"name": "any"}})], "nothing marked: no set of it"
 # where the holds being captured are in each photo, by the phone's tracking (w first in its turns): beside the people masks, for the mesher
 p9 = server.PROJECTS / "aaaa00000009"
 (p9 / "photos").mkdir(parents=True)

@@ -83,6 +83,7 @@ class ArController(
     private val locators: List<Pair<String, Locator>> = emptyList(),   // what places frames against the mesh, by name ("phone", "server")
     gym: Boolean = false,           // a gym climb: its holds found by their colour (CaptureFlow's gym)
     holds: Boolean = false,         // holds for the gym's library: every colour, from every side, with no turn on the spot (CaptureFlow's holds)
+    sweep: String? = null,          // a gym capture with no tapping (CaptureFlow's sweep): gym is then true too, for the gym's settings
     locateTest: Boolean = false,    // the owner's test of lining up by itself: no turn on the spot, no taps asked for
     private val onUi: (CaptureUi) -> Unit,
 ) : GLSurfaceView.Renderer {
@@ -91,8 +92,8 @@ class ArController(
     init { plan?.let { store.keepPlan(id, it) } }
     private val guide = guide.takeIf { plan != null }
     private val core = CaptureSession(plan, this.guide, id, BuildInfo.APP, "${Build.MANUFACTURER} ${Build.MODEL}", System.currentTimeMillis() / 1000.0)
-    private val flow = CaptureFlow(core.apply { licence = LICENCE; credit = store.credit.ifBlank { null }; steadiness = Steadiness.of(store.steadiness) }, set, store.anonFirst, store.levelLimit, store.levelTilts, gym = gym && plan == null,
-        panorama = !(gym && plan == null) || store.gymPanorama, sceneryOn = !(gym && plan == null) || store.gymScenery, holds = holds && plan == null)
+    private val flow = CaptureFlow(core.apply { licence = LICENCE; credit = store.credit.ifBlank { null }; steadiness = Steadiness.of(store.steadiness) }, set, store.anonFirst, store.levelLimit, store.levelTilts, gym = gym && plan == null && sweep == null,
+        panorama = !(gym && plan == null) || store.gymPanorama, sceneryOn = !(gym && plan == null) || store.gymScenery, holds = holds && plan == null, sweep = sweep)
         .apply { onSettings = { limit, tilts -> store.levelLimit = limit; store.levelTilts = tilts } }
     init {
         if (reopen != null) flow.reopen(Reopen.record(File(dir, "capture.json").readText()) ?: error("the record of $reopen can't be read"),

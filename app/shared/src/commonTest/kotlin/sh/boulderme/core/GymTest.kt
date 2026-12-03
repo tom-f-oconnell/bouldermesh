@@ -367,7 +367,7 @@ class GymTest {
         assertEquals(holds.size, flow.session.orbit!!.spots.count { it.gym })
         // sent as a capture of holds: no turn on the spot in it, each hold with its colour and what it was taken to be
         val record = flow.session.record(99.0)
-        assertTrue(record.mode == "holds" && record.v == 10 && record.levels.isEmpty() && record.shots.all { it.blob.downSrc != "turn" }, record.mode)
+        assertTrue(record.mode == "holds" && record.v == 11 && record.levels.isEmpty() && record.shots.all { it.blob.downSrc != "turn" }, record.mode)
         val g = assertNotNull(record.gym)
         assertTrue(g.all == 1 && g.name == "yellow" && g.library == RecordLibrary("0a1b2c3d", 2, 1, null) && g.holds.size == holds.size, "$g")
         assertTrue(g.holds.count { it.lib == "aa11bb22" } == yellows.size && g.holds.all { it.lab != null })

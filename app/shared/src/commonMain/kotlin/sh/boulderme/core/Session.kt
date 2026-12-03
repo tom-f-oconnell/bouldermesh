@@ -173,6 +173,23 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
     /** Starts capturing a rock with no mesh: its middle, in the world. */
     fun startOrbit(centre: Vec3) { orbit = Orbit(centre, spotsOnly = gym?.all == true) }     // holds for a gym's library: only the holds, no walking round
 
+    /** A gym capture with no tapping (Sweep.CLIMB or Sweep.WALL), once its section is framed; null for any other. */
+    var sweep: String? = null
+        private set
+
+    /**
+     * Starts a gym capture with no tapping: the framed section's cells, each wanted from Sweep.VIEWS directions, as
+     * finely as a phone can get them from a floor `floorY` (the tracking's height) below.
+     */
+    fun startSweep(kind: String, section: Sweep.Section, floorY: Double, fx: Double) {
+        sweep = kind
+        orbit = Orbit(section.centre, sweep = true).also { o ->
+            section.cells.forEachIndexed { i, p ->
+                o.addSpot(p, "c$i").apply { rM = Sweep.CELL_M * 0.35; wantDirs = Sweep.VIEWS; needGsdM = Sweep.gsdFor(p, floorY, fx); front = section.normal; frontFrom = "wall" }
+            }
+        }
+    }
+
     /**
      * Makes the orbit's spots the gym climb's holds as now found and kept (Gym.Hold.ok): new ones added, those no longer
      * found or kept taken away, and each where it's now found, asking as finely as a phone can photograph it from the ground.
@@ -342,14 +359,15 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
         }
         if (orb != null) {
             // how far off what's photographed is: the rock's middle; of a capture of holds, the nearest hold
-            val far = (if (orb.spotsOnly) orb.spots.minOfOrNull { f.pose.centre.distance(it.p) } else null) ?: f.pose.centre.distance(orb.centre)
+            val far = (if (orb.spotsOnly || orb.sweep) orb.spots.minOfOrNull { f.pose.centre.distance(it.p) } else null) ?: f.pose.centre.distance(orb.centre)
             val smear = Quality.smear(f.gyroRadS, speed, f.exposureS, f.pose.lens.fx, far); val blur = smear.px
             val steadyS = steadyFor(smear, f.t)
             val steady = steadyNow(smear, steadyS)
             val useful = orb.useful(f.pose)
             val doomed = lightRefused(f.pose)
             val g = gym
-            val raw = orb.hint(f.pose, f.uprightDeg, { s -> if (s.gym && g != null) g.called(g.holds.firstOrNull { it.id == s.id }) else "the spot you marked" }, { s -> s.gym && g?.high(s.p) == true })
+            val raw = orb.hint(f.pose, f.uprightDeg, { s -> if (s.gym && g != null) g.called(g.holds.firstOrNull { it.id == s.id }) else if (orb.sweep) Sweep.called(sweep) else "the spot you marked" },
+                { s -> s.gym && g?.high(s.p) == true })
             current = raw.targetId?.takeIf { orb.spot(it) != null }
             val hint = shootHint(raw, useful, steady, doomed)
             return FrameOut(hint, auto && steady && useful && !doomed && f.t - lastShotT >= MIN_GAP_S, orb.progress(), blur, steadyS = steadyS, steady = steady,
@@ -557,7 +575,7 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
         fun ring(h: Gym.Hold?): Int? = if (g == null) null else if (g.all) h?.rgb ?: g.colour?.rgb else g.colour?.rgb
         val news = g != null && g.newOnly && g.library != null
         orbit?.spots?.forEach { s ->
-            out.add(Marker(s.id, s.p, if (s.gym) s.rM else 0.08, if (s.skipped) Coverage.LEVEL_SKIPPED else if (s.done()) Coverage.LEVEL_DONE else if (s.dirs.isNotEmpty()) Coverage.LEVEL_PART else Coverage.LEVEL_TODO,
+            out.add(Marker(s.id, s.p, if (s.gym || sweep != null) s.rM else 0.08, if (s.skipped) Coverage.LEVEL_SKIPPED else if (s.done()) Coverage.LEVEL_DONE else if (s.dirs.isNotEmpty()) Coverage.LEVEL_PART else Coverage.LEVEL_TODO,
                 "hold", s.id == current, rgb = if (!s.gym) null else if (news) Gym.NEW_RGB else ring(g?.holds?.firstOrNull { it.id == s.id })))
         }
         // a gym climb's holds found but not checked yet: grey, as what doesn't count yet
@@ -589,7 +607,9 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
             marked = marked.map { h -> RecordMarked(h.id, spellName(h.spell), h.world.toList(), h.mesh?.toList()) } +
                 (gym?.let { g -> g.sent.map { RecordMarked(it.id, spellName(g.spell), it.p.toList()) } } ?: emptyList()),
             // each hold with what the capture got of it: the sides wanted and had, which way it was taken to face and by what
-            gym = gym?.record()?.let { g -> g.copy(holds = g.holds.map { h -> orbit?.spot(h.id)?.let { sp ->
+            gym = if (sweep != null) RecordGym(Gym.ANY, "", 0.0, "none", emptyList(), emptyList(), 0, 0, sweep = sweep,
+                cells = orbit?.spots?.let { cs -> RecordCells(cs.size, cs.count { it.done() }, Sweep.CELL_M, cs.firstOrNull()?.front?.toList()) })
+            else gym?.record()?.let { g -> g.copy(holds = g.holds.map { h -> orbit?.spot(h.id)?.let { sp ->
                 h.copy(sides = sp.had.sorted().map { Coverage.SIDE_NAMES[it] }, sidesOf = sp.sides.sorted().map { Coverage.SIDE_NAMES[it] },
                     sidesOut = sp.dropped.sorted().map { Coverage.SIDE_NAMES[it] }.takeIf { it.isNotEmpty() }, views = sp.views.size.takeIf { orbit?.spotsOnly == true } ?: sp.dirs.size,
                     front = sp.front?.toList(), frontFrom = sp.frontFrom, gsdMm = sp.bestGsdM?.let { it * 1000 }) } ?: h }) },

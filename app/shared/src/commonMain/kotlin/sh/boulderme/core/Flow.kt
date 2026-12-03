@@ -25,6 +25,7 @@ data class CaptureUi(
     val target: String = "",        // how the hold being photographed in detail stands
     val side: String = "",          // holds for a gym's library: the side of a hold being asked for ("its left"), which Can't get it from… leaves out
     val holdsOnly: Boolean = false, // and that it is one: only holds tapped, nothing to walk round (no rings, no sides of a rock)
+    val sweep: Boolean = false,     // a gym capture with no tapping: its parts are what's counted, with nothing to walk round
     val askMore: Int = 0,           // everything asked for is done, and this many holds others marked privately are left: photograph them too?
     val canCard: Boolean = false,   // a photo with a bank card beside that hold can be asked for; card: the next photo is it
     val card: Boolean = false,
@@ -215,10 +216,18 @@ class FlowOut(val ui: CaptureUi, val guide: Similarity?, val solid: Boolean, val
  * @param holds holds for a gym's library, with no mesh: every hold found (whatever its colour) is photographed from every
  *   side, which is all a model of it needs. There's no turn on the spot, as which way is down says nothing of a hold
  *   that's bolted on at any turn; no panorama or scenery; and the compass isn't asked about.
+ * @param sweep a gym capture with no tapping (Sweep.CLIMB, Sweep.WALL), with no mesh: after the turn on the spot, the
+ *   climb or section of wall framed in the picture, held still, is what's photographed (Sweep), each part of it from a
+ *   few directions; nothing is found on the phone.
  */
 class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFromStart: Boolean = false,
                   levelLimit: Double = LEVEL_SPREAD_MOST, ownTilts: List<Double> = emptyList(), gym: Boolean = false,
-                  private val panorama: Boolean = true, sceneryOn: Boolean = true, holds: Boolean = false) {
+                  private val panorama: Boolean = true, sceneryOn: Boolean = true, holds: Boolean = false, sweep: String? = null) {
+    /** A gym capture with no tapping: what of the wall it's of (Sweep.CLIMB, Sweep.WALL); null for any other. */
+    val sweep: String? = sweep?.takeIf { session.plan == null }
+    private var framed: Sweep.Section? = null      // the section the picture frames now, while it's being framed
+    private var framedT = -1e9
+    private var stillSince: Double? = null
     /** Whether the walk round for the scenery can be started. */
     val sceneryOn: Boolean = sceneryOn && !(holds && session.plan == null)
     /** Degrees the turn on the spot's directions must agree within, for it to be believed (looser(), stricter()). */
@@ -853,6 +862,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
                 }
             }
             Phase.CENTRE -> {
+                if (sweep != null) return       // framed, not tapped
                 val world = hit()
                 if (world == null) note = "The phone hasn't made out the rock there yet: move a little and tap again."
                 else if (gym != null) {
@@ -904,6 +914,39 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
             else -> {}
         }
     }
+
+    /**
+     * A gym capture with no tapping, before it starts: what the picture frames now is drawn, cell by cell, and once
+     * the phone has held still on it for Sweep.STEADY_S, it's what's photographed.
+     */
+    private fun framing(pose: CameraPose, gyroRadS: Double, t: Double, base: CaptureUi): FlowOut {
+        val what = if (sweep == Sweep.CLIMB) "the whole climb" else "the section of wall"
+        if (t - framedT >= FRAME_EVERY_S) { framedT = t; framed = Sweep.section(pose, cloud.values) }
+        val f = framed
+        val still = gyroRadS <= Sweep.STEADY_RAD_S
+        stillSince = if (!still) null else stillSince ?: t
+        val text = when {
+            f == null -> "Step back until $what fills the picture, and move the phone slowly from side to side: the phone is finding the wall"
+            f.tooBig -> "That's more wall than one capture takes (${metres(f.widthM)} by ${metres(f.heightM)}): step closer, so that less of it fills the picture"
+            else -> "${what.replaceFirstChar { it.uppercase() }}, ${metres(f.widthM)} across and ${metres(f.heightM)} up, as ringed: hold still to start. " +
+                "To take another part, point the phone there and move it slowly till the rings are on it"
+        }
+        if (f != null && !f.tooBig && stillSince?.let { t - it >= Sweep.STEADY_S } == true) {
+            session.startSweep(sweep!!, f, pose.centre.y - Sweep.PHONE_Y_M, pose.lens.fx)
+            event("sweep", "kind" to sweep, "cells" to f.cells.size, "width_m" to f.widthM, "height_m" to f.heightM, "on_plane" to f.onPlane, "normal" to f.normal.toList())
+            trace("sweep", "kind" to sweep, "cells" to f.cells.size)
+            phase = Phase.CAPTURE; levelsDirty = true; framed = null
+            note = "Each part of it is asked for from ${Sweep.VIEWS} directions, about a metre off: walk along it, and photos take themselves. " +
+                "Parts too high to reach are asked for from below, as close as a phone held up can get."
+            ui = base.copy(text = text, turnX = 0.0, turnY = 0.0)
+            return FlowOut(ui, null, false, 0f, null, emptyList(), false)
+        }
+        ui = base.copy(text = text, turnX = 0.0, turnY = 0.0)
+        val rings = if (f == null) emptyList() else f.cells.mapIndexed { i, p -> Marker("f$i", p, Sweep.CELL_M * 0.35, if (f.tooBig) Coverage.LEVEL_OUT else Coverage.LEVEL_TODO, "hold", false) }
+        return FlowOut(ui, null, false, 0f, null, rings, false)
+    }
+
+    private fun metres(m: Double): String = if (m < 10) "${kotlin.math.round(m * 10) / 10} m" else "${kotlin.math.round(m).toInt()} m"
 
     // ---- tightening the fit ------------------------------------------------------------------------------------------
     /** A point the phone's tracking has found in the world: kept, one to each 5 cm, for tightening the fit against. */
@@ -1075,7 +1118,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         val base = ui.copy(phase = phase, kept = session.shotCount, scenery = session.sceneryCount, rejected = rejected, note = note, sensors = sensorNote, auto = session.auto, steadiness = session.steadiness, wide = wide, marking = marking,
             reach = when (reach) { 1 -> "whole rock"; 2 -> "its climbs"; else -> "only the holds of $setName" }, card = cardNext, target = "", canCard = false, askMore = 0,
             pairs = session.taps.size, tracking = tracking, level = null, tieLeft = tieLeft, unplaced = session.unplacedScenery(firstSpell),
-            downNote = downNote, turnAgain = turnAgainAsked, gym = gymUi(), locate = locateUi())
+            downNote = downNote, turnAgain = turnAgainAsked, gym = gymUi(), locate = locateUi(), sweep = sweep != null)
         if (!tracking) {
             ui = base.copy(text = "Hold on: the phone is finding where it is. Move it slowly, looking at the rock.", turnX = 0.0, turnY = 0.0)
             return FlowOut(ui, null, false, 0f, null, emptyList(), false)
@@ -1171,7 +1214,9 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
                 ui = base.copy(text = h.text, turnX = h.turnX, turnY = h.turnY, total = w.total, done = w.done, canSkip = false, target = "", canCard = false)
                 return FlowOut(ui, session.fit, false, 0.3f, null, emptyList(), false, grab = grab)
             }
-            Phase.CENTRE -> {
+            Phase.CENTRE -> if (sweep != null) {
+                return framing(pose, gyroRadS, t, base)
+            } else {
                 ui = base.copy(text = if (gym?.all == true) "Tap a hold to add to the gym's library, from wherever you see it whole. Then walk up to it: it's asked for from each side in turn"
                     else if (gym != null) "Tap a hold of the climb you're capturing: its colour picks out the rest of its holds" else "Tap the middle of the rock")
                 return FlowOut(ui, null, false, 0f, null, emptyList(), false)
@@ -1346,6 +1391,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         const val CELL_M = 0.05             // tracked points are kept one to each of these
         const val PLACE_EVERY_S = 1.0       // how often a capture of holds puts its tapped holds by the tracked points
         const val CLOUD_MOST = 20000
+        const val FRAME_EVERY_S = 0.4       // how often what the picture frames is worked out again, in a gym capture with no tapping
         const val REFINE_POINTS = 2000
         const val REFINE_LEAST = 150
         const val REFINE_EVERY_S = 3.0

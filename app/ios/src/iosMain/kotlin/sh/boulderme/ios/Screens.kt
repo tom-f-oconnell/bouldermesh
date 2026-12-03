@@ -106,18 +106,18 @@ class Home(private val app: App) : Form("boulderme.sh") {
      * do that first (`compass`); then says how its kind goes (`guide`), unless that was said not to be shown again.
      */
     fun capture(mesh: String?, name: String, set: String? = null, guide: Boolean = true, gym: Boolean = false, compass: Boolean = true,
-                focus: sh.boulderme.core.Focus? = null, holds: Boolean = false) {
+                focus: sh.boulderme.core.Focus? = null, holds: Boolean = false, sweep: String? = null) {
         if (compass && !gym && !app.store.compassAsked && app.store.magNote.isEmpty()) {
             app.store.compassAsked = true
             return screen.confirm(CaptureGuide.COMPASS_TITLE, CaptureGuide.COMPASS_TEXT, "Calibrate first", "Not now", then = { push(Calibrate(app)) },
-                otherwise = { capture(mesh, name, set, guide, gym, compass = false, focus = focus, holds = holds) })
+                otherwise = { capture(mesh, name, set, guide, gym, compass = false, focus = focus, holds = holds, sweep = sweep) })
         }
-        val kind = CaptureGuide.kind(mesh, set, gym, holds)
+        val kind = CaptureGuide.kind(mesh, set, gym, holds, sweep)
         if (guide && kind.key !in CaptureGuide.hidden(app.store.guidesHidden)) return screen.guide(CaptureGuide.title(kind), CaptureGuide.text(kind)) { hide ->
             if (hide) app.store.guidesHidden = CaptureGuide.hide(app.store.guidesHidden, kind)
-            capture(mesh, name, set, false, gym, compass = false, focus = focus, holds = holds)
+            capture(mesh, name, set, false, gym, compass = false, focus = focus, holds = holds, sweep = sweep)
         }
-        val c = CaptureController(app, mesh, name, set, focus, gym = gym, holds = holds) { id -> if (id != null) push(Done(app, id)) }
+        val c = CaptureController(app, mesh, name, set, focus, gym = gym, holds = holds, sweep = sweep) { id -> if (id != null) push(Done(app, id)) }
         c.modalPresentationStyle = UIModalPresentationFullScreen
         screen.presentViewController(c, animated = true, completion = null)
     }
@@ -202,8 +202,16 @@ class Home(private val app: App) : Form("boulderme.sh") {
 
         section("From scratch")
         button("Outdoor capture…") { screen.ask("What is it?", "The rock's or climb's name", "Start") { capture(null, it.take(60)) } }
-        // a gym climb: one of its holds tapped, the rest of its colour found in the photos
-        button("Gym capture…") { screen.ask("Which climb?", "The gym and climb, e.g. \"Yellow V3, the cave\"", "Start") { capture(null, it.take(60), gym = true) } }
+        // a gym climb: one of its holds tapped, the rest of its colour found in the photos; or with no tapping, a climb or a
+        // section of wall framed in the picture (Sweep)
+        button("Gym capture…") {
+            screen.choose("Gym capture", "Tap a hold, and its colour finds the climb's others; or tap nothing: frame the climb, or a section of wall " +
+                "(a board, a panel), and all the holds on it are photographed, to be found on the server.", sh.boulderme.core.Sweep.KINDS.map { it.second }) { i ->
+                val sweep = sh.boulderme.core.Sweep.KINDS[i].first
+                if (sweep == sh.boulderme.core.Sweep.WALL) screen.ask("Which wall?", "The gym and wall, e.g. \"the board, 40°\"", "Start") { capture(null, it.take(60), gym = true, sweep = sweep) }
+                else screen.ask("Which climb?", "The gym and climb, e.g. \"Yellow V3, the cave\"", "Start") { capture(null, it.take(60), gym = true, sweep = sweep) }
+            }
+        }
         // holds for the gym's library, not a climb: nothing to name, and no turn on the spot
         button("Add gym holds…") {
             val day = platform.Foundation.NSDateFormatter().apply { dateFormat = "d MMM HH:mm"; locale = platform.Foundation.NSLocale("en_US_POSIX") }.stringFromDate(platform.Foundation.NSDate())
