@@ -37,6 +37,8 @@ GO_FILE = "body-{key}.json"
 SAM_NAME = "sam-3d-body"        # its weights' folder under the models cache, as the server hands them to machines
 SAM_FILES = ("model.ckpt", "model_config.yaml", "assets/mhr_model.pt", "LICENSE")
 SAM_CODE = os.environ.get("SAM3D_CODE", "/opt/sam-3d-body")    # its code (github.com/facebookresearch/sam-3d-body), in the image
+# DINOv3's code, which SAM 3D Body builds its backbone from (torch.hub, from GitHub's main otherwise, fetched each job)
+DINOV3_CODE = os.environ.get("DINOV3_CODE", "/opt/dinov3")
 SAM_AGREE = .08     # SAM's keypoints within this share of the climber's size in the frame of beta's, at the median
 SAM_GPU_MB = 7000   # what SAM 3D Body (its DINOv3-H+ backbone) needs free on a GPU
 
@@ -228,8 +230,19 @@ class Sam:
     def __init__(self, weights_dir: Path, device: str = "cuda"):
         if SAM_CODE not in sys.path:
             sys.path.insert(0, SAM_CODE)
+        import torch
         from sam_3d_body import SAM3DBodyEstimator, load_sam_3d_body
-        model, cfg = load_sam_3d_body(str(weights_dir / "model.ckpt"), device=device, mhr_path=str(weights_dir / "assets" / "mhr_model.pt"))
+        hub_load = torch.hub.load
+
+        def local(repo, model, *args, **kwargs):     # DINOv3 from the image's copy, at the commit pinned there
+            if repo == "facebookresearch/dinov3" and Path(DINOV3_CODE, "hubconf.py").is_file():
+                repo, kwargs["source"] = DINOV3_CODE, "local"
+            return hub_load(repo, model, *args, **kwargs)
+        torch.hub.load = local
+        try:
+            model, cfg = load_sam_3d_body(str(weights_dir / "model.ckpt"), device=device, mhr_path=str(weights_dir / "assets" / "mhr_model.pt"))
+        finally:
+            torch.hub.load = hub_load
         self.est = SAM3DBodyEstimator(sam_3d_body_model=model, model_cfg=cfg)
 
     def frame(self, rgb, pose: dict, focal: float | None) -> dict | None:
