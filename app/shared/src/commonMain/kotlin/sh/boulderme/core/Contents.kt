@@ -143,8 +143,8 @@ data class UploadGym(val id: String = "", val name: String = "", val ask: Boolea
     companion object {
         const val QUESTION = "Is this a public climbing gym? If it is, everyone sees it on the site: its place on the gyms' map, its walls and its holds. " +
             "If not (a wall at home, say), only you and the site's editors do."
-        const val YES = "Yes, a public gym"
-        const val NO = "No, keep it to me"
+        const val PUBLIC_ANSWER = "Yes, a public gym"
+        const val PRIVATE_ANSWER = "No, keep it to me"
     }
 }
 

@@ -307,7 +307,7 @@ class UploadForm(private val app: App, private val id: String) : Form("What's in
             text(gym.said(), small = true)
             if (gym.ask && u.project != null) {
                 text(UploadGym.QUESTION, WAIT)
-                for ((label, public) in listOf(UploadGym.YES to true, UploadGym.NO to false)) {
+                for ((label, public) in listOf(UploadGym.PUBLIC_ANSWER to true, UploadGym.PRIVATE_ANSWER to false)) {
                     button(label, Look.PLAIN, !choosing) {
                         choosing = true; areaError = null; rebuild()
                         app.api.answerGym(u.project!!, public) { why ->

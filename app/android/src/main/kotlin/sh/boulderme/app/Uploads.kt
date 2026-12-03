@@ -232,7 +232,7 @@ private fun GymQuestion(a: MainActivity, project: String, gym: UploadGym) {
     Text(gym.said(), style = MaterialTheme.typography.bodySmall)
     if (!gym.ask) return
     Text(UploadGym.QUESTION, color = WAIT)
-    for ((label, public) in listOf(UploadGym.YES to true, UploadGym.NO to false)) {
+    for ((label, public) in listOf(UploadGym.PUBLIC_ANSWER to true, UploadGym.PRIVATE_ANSWER to false)) {
         OutlinedButton(enabled = !busy, onClick = {
             busy = true
             scope.launch {
