@@ -275,6 +275,20 @@ try:
     finally:
         server.youtube_mod.cached = real
 
+    # ---- a mesh of no climb (as an upload of one's own): its videos told as one climb with no name, for their
+    # holds, but no line or zones kept of it
+    server.q("INSERT INTO meshes(id,name,filename,source,created) VALUES('dd44','Own Upload','mesh.ply','project:p4',?)", now, write=True)
+    d4 = server.MESHES / "dd44"
+    d4.mkdir()
+    wall(d4)
+    beta_mod.save(d4, {"status": "done", "videos": [video("yt/n1", 2.0, hands(2.0))]})
+    assert server.lines_of("dd44", beta_mod.load(d4)) == {betalines.NAMELESS: ["yt/n1"]}
+    assert server.make_lines("dd44") and not server.make_lines("dd44")
+    nameless = server.mesh_lines("dd44")
+    assert (nameless["lines"], nameless["of"], nameless["climbs"], nameless["pending"]) == ([], [], 0, False), nameless
+    kept = betalines.load(d4)
+    assert "goes" in kept["holds"]["yt/n1"] and not kept["lines"] and not kept["zones"], kept
+
     # ---- what's kept from a version of the rules since changed is made again
     betalines.VERSION += 1
     assert server.mesh_lines("bb22")["pending"] and server.make_lines("bb22") and not server.mesh_lines("bb22")["pending"]

@@ -4366,7 +4366,9 @@ _lines_tracks: dict[str, tuple[float, str]] = {}    # betalines.tracks() of each
 
 def lines_of(mid: str, record: dict) -> dict[str, list[str]]:
     """Which of the videos of a mesh's beta are of each climb the mesh is of (climb_videos), for its climbs' lines:
-    {climb id: [url]}. A mesh of one climb's videos are all of it. Those an editor hid are none's, nor are those
+    {climb id: [url]}. A mesh of one climb's videos are all of it; a mesh of none's, as one climb with no name
+    (betalines.NAMELESS), so that what they held that wasn't climbing (someone watching, followed in place of the
+    climber) is told as for a climb's, though no line is kept of it. Those an editor hid are none's, nor are those
     uploaded by an account whose beta shows to itself alone (uploaded_beta()), as lines show to everyone."""
     climbs = list(climb_names(mid))
     hidden = {tag for tag, e in beta_mod.load_edits(MESHES / mid).items() if e.get("hidden")}     # an editor's: not its beta
@@ -4374,6 +4376,8 @@ def lines_of(mid: str, record: dict) -> dict[str, list[str]]:
     urls = [v["url"] for v in record.get("videos") or [] if v.get("url") and v.get("tag") not in hidden and v["url"] in shown]
     if len(climbs) == 1:
         return {climbs[0]: urls}
+    if not climbs and urls:
+        return {betalines.NAMELESS: urls}
     of: dict[str, list[str]] = {cid: [] for cid in climbs}
     if climbs and urls:
         here = set(urls)
@@ -4482,13 +4486,14 @@ def mesh_lines(mid: str, editor: bool = True) -> dict:
     d = MESHES / mid
     record, drawn = _beta_record(d), betalines.load_drawn(d)
     of = lines_of(mid, record)
+    climbs = sum(1 for cid in of if cid != betalines.NAMELESS)
     rows = {r["id"]: r for r in q(f"SELECT id, name, grade FROM climbs WHERE id IN ({','.join('?' * len(of)) or 'NULL'})", *of)}
     hidden = hidden_lines(mid)
     every = [{"climb": cid, "name": rows[cid]["name"], "grade": rows[cid]["grade"],
               "drawn": (drawn.get(cid) or {}).get("p") if editor or cid not in hidden else None,
               **({"hidden": True} if editor and cid in hidden else {})} for cid in of if cid in rows]
     if not record.get("videos") and not drawn:
-        return {"lines": [], "of": every, "climbs": len(of), "pending": False, "astray_fails": betalines.ASTRAY}
+        return {"lines": [], "of": every, "climbs": climbs, "pending": False, "astray_fails": betalines.ASTRAY}
     had = betalines.load(d) or {}
     pending = record.get("status") != "running" and had.get("key") != _lines_key(mid, record, of)
     if pending:
@@ -4497,7 +4502,7 @@ def mesh_lines(mid: str, editor: bool = True) -> dict:
     shown = {cid: {**one, "hidden": True} if cid in hidden else one for cid, one in kept.items()
              if editor or cid not in hidden and (one.get("drawn") or (one.get("astray") or 0) < betalines.ASTRAY)}
     return {"lines": [{"climb": cid, "name": rows[cid]["name"], "grade": rows[cid]["grade"], **shown[cid]} for cid in of if cid in shown and cid in rows],
-            "of": every, "climbs": len(of), "pending": pending, "astray_fails": betalines.ASTRAY}
+            "of": every, "climbs": climbs, "pending": pending, "astray_fails": betalines.ASTRAY}
 
 
 def draw_line(mid: str, climb: str, points, by: str | None) -> dict:

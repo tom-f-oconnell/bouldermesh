@@ -60,6 +60,7 @@ import json
 from pathlib import Path
 
 FILE = "lines.json"
+NAMELESS = ""           # the climb a mesh of no climb's videos are told as: their holds are, but no line or zones are kept
 DRAWN_FILE = "lines_drawn.json"
 DRAWN_MOST = 200        # points a line drawn by hand may have
 VERSION = 7             # raised when lines, or what they say of holds, would come out differently, so that they're made again
@@ -1161,7 +1162,8 @@ def make(mesh_dir: Path, of: dict[str, list[str]], record: dict | None = None, m
     beta has tracks; if it can't be, it has no lines.
 
     Args:
-        of: each climb's videos' urls, by its id: every climb on the mesh.
+        of: each climb's videos' urls, by its id: every climb on the mesh. A mesh of no climb may have its videos as
+            one climb, NAMELESS: their holds are told by their goes, but no line or zones of it are kept.
         record: its beta.json, if it's been read already.
         metres_per_unit: its scale, if it's known (reach()).
 
@@ -1239,6 +1241,8 @@ def make(mesh_dir: Path, of: dict[str, list[str]], record: dict | None = None, m
                     role = "hand" if role in ("start", "finish") else role
                     if h["id"] not in one["off"] and role != h.get("role"):
                         one["roles"][str(h["id"])] = role
+    out.pop(NAMELESS, None)
+    zones.pop(NAMELESS, None)
     kept = {"key": made_from, "lines": out, "holds": changes, "zones": zones}
     tmp = mesh_dir / (FILE + ".tmp")
     tmp.write_text(json.dumps(kept))
