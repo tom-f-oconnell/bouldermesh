@@ -2682,6 +2682,19 @@ def plan_key(mid: str, scale=None) -> str:
     return captureplan.key(stamp, 0, metres_per_unit(mid) if scale is None else scale)
 
 
+def newest_version(mid: str) -> dict | None:
+    """A mesh's newest version: what rebuilt it, and so on, as {id, name}; the mesh itself if nothing has, or None if
+    there's no such mesh."""
+    now, seen = q("SELECT id, name, replaced_by FROM meshes WHERE id=?", mid, one=True), {mid}
+    while now and now["replaced_by"] and now["replaced_by"] not in seen:
+        seen.add(now["replaced_by"])
+        nxt = q("SELECT id, name, replaced_by FROM meshes WHERE id=?", now["replaced_by"], one=True)
+        if not nxt:
+            break
+        now = nxt
+    return {"id": now["id"], "name": now["name"]} if now else None
+
+
 def capture_fresh(ids: list[str], me: dict | None) -> dict[str, dict]:
     """For the phone apps: whether each mesh they keep is as the server has it now, by id. {key} (its plan's key now:
     another than the phone's plan has means its holds, beta, mesh or size changed), {newer, newer_name} (it was rebuilt:
@@ -2694,10 +2707,7 @@ def capture_fresh(ids: list[str], me: dict | None) -> dict[str, dict]:
         if not row or not visible(mid):
             out[mid] = {"gone": True}
             continue
-        now, seen = row, {mid}
-        while now and now["replaced_by"] and now["replaced_by"] not in seen:      # an older version's newest
-            seen.add(now["replaced_by"])
-            now = q("SELECT id, name, replaced_by FROM meshes WHERE id=?", now["replaced_by"], one=True)
+        now = newest_version(mid)
         if now and now["id"] != mid and visible(now["id"]) and (MESHES / now["id"] / "cameras.json").exists():
             out[mid] = {"newer": now["id"], "newer_name": now["name"]}
         elif (MESHES / mid).is_dir():
@@ -18805,12 +18815,13 @@ def page_head(title: str, text: str, path: str | None, found: bool = True, mid: 
                       *([] if found else ['<meta name="robots" content="noindex">'])])
 
 
-def link_page(kind: str, key: str, embed: bool = False) -> tuple[int, str, str | None, dict]:
+def link_page(kind: str, key: str, embed: bool = False, newest: bool = False) -> tuple[int, str, str | None, dict]:
     """What the page at /c/, /b/ or /m/<key> says of itself (page_head()): (status, its head, the address to redirect
     to, for an alias or a name spelt otherwise, and what it's of, for its embed (embed_overlay()): {title, where, path:
     its link, mid: the mesh it opens, play: whether it has one to open, as a deleted mesh's link may though it has no
     successor (index.html's openExact())}, or {} for none). An embed's (/embed/<kind>/<key>) head has the same
-    preview, but no address of its own, and asks not to be indexed: the link's own page is the one to find."""
+    preview, but no address of its own, and asks not to be indexed: the link's own page is the one to find. newest: a
+    mesh's link that opens its newest version (/m/<id>?newest), whichever version it names."""
     def page(title: str, text: str, path: str, mid: str | None, where: str = "") -> tuple[int, str, None, dict]:
         return 200, page_head(title, text, None if embed else path, not embed, mid), None, \
             {"title": title, "where": where, "path": path, "mid": mid, "play": bool(mid) or kind == "m"}
@@ -18818,6 +18829,9 @@ def link_page(kind: str, key: str, embed: bool = False) -> tuple[int, str, str |
         return (404, page_head("No such mesh", SITE_TEXT, None, False), None, {}) if embed else \
             (200, page_head("Two meshes compared", SITE_TEXT, None, False), None, {})
     if kind == "m":
+        path = f"/m/{key}" + ("?newest" if newest else "")
+        if newest and re.fullmatch(r"[0-9a-f]+", key):
+            key = (newest_version(key) or {}).get("id") or key
         m = q("SELECT name FROM meshes WHERE id=?", key, one=True) if re.fullmatch(r"[0-9a-f]+", key) else None
         if m and key in withheld_meshes():      # a page's head is anyone's to read: nothing of it there
             return 200, page_head("A mesh", SITE_TEXT, None, False), None, {}
@@ -18828,7 +18842,8 @@ def link_page(kind: str, key: str, embed: bool = False) -> tuple[int, str, str |
             "SELECT c.name, c.grade FROM mesh_links l JOIN climbs c ON c.id=l.climb_id WHERE l.mesh_id=? AND COALESCE(l.note,'') "
             "NOT LIKE ? ORDER BY c.name", key, SHARED + "%")] if m else []
         title = ", ".join(own[:3]) + (f" +{len(own) - 3}" if len(own) > 3 else "") if own else (m or g)["name"] or "A mesh"
-        return page(title, f"{title} in 3D, a mesh made from photos and videos of climbing it.", f"/m/{key}", key if m else g["successor"])
+        return page(title, f"{title} in 3D, a mesh made from photos and videos of climbing it.", path,
+                    key if m else newest and g["successor"] and (newest_version(g["successor"]) or {}).get("id") or g["successor"])
     slug = links_mod.slugify(key)
     found = find_link(kind, slug)
     if not found:
@@ -19789,7 +19804,7 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/(embed/)?([cbm])/([^/]+)/?", p)
             if m:   # a climb's, a boulder's or a mesh's link: the page, which opens it; or its embed, for another site's
                 # page to show in a frame: the view alone (embed_overlay())
-                status, head, moved, about = link_page(m[2], unquote(m[3]), embed=bool(m[1]))
+                status, head, moved, about = link_page(m[2], unquote(m[3]), embed=bool(m[1]), newest="newest" in parse_qs(u.query, keep_blank_values=True))
                 if moved:
                     self.send_response(301)
                     self.send_header("Location", ("/embed" if m[1] else "") + moved + (f"?{u.query}" if u.query else ""))
@@ -19810,6 +19825,10 @@ class Handler(BaseHTTPRequestHandler):
                     g = gone_mesh(key)
                     if g:
                         return self.send_json({"id": key, "gone": g})
+                    if "newest" in parse_qs(u.query, keep_blank_values=True):      # /m/<id>?newest: its newest version that this visitor may see
+                        now, kept_back = newest_version(key), withheld_meshes()
+                        if now and now["id"] != key and may_see(kept_back.get(now["id"]), me):
+                            key = now["id"]
                     own = [r["climb_id"] for r in q("SELECT climb_id FROM mesh_links WHERE mesh_id=?", key)]
                     rows = list_rows(lkey, [key], own) or None     # one newer than the kept copy: the page waits for the list
                     if rows is None and not q("SELECT 1 FROM meshes WHERE id=?", key, one=True):

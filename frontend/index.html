@@ -2284,8 +2284,9 @@ for (const t of ['pointerup', 'pointercancel']) renderer.domElement.addEventList
   fingers = Math.max(0, fingers - 1);
   clearTimeout(press?.timer);
 });
-// What Share offers for the mesh in view: its climb's link and its boulder's, which open their newest mesh, and its own,
-// which opens this one; one with nothing to follow is shown greyed, with why
+// What Share offers for the mesh in view: its climb's link and its boulder's, which open their newest mesh, its own
+// newest version's (/m/<id>?newest, for one with no climb), and its own, which opens this one; one with nothing to
+// follow is shown greyed, with why
 function shareChoices(){
   const m = meshesById[shownMesh];
   if (!m) return [];
@@ -2296,6 +2297,8 @@ function shareChoices(){
     c?.slug ? { label: `${named(c)}: its newest mesh`, url: `${at}/c/${c.slug}`, title: named(c) }
       : { label: 'A climb\'s newest mesh', off: 'This mesh isn\'t shown for one climb: pick one under "Seen from", or open it from a climb' },
     ...(b ? [{ label: b.meshes > 1 ? `${b.name}: its ${b.meshes} meshes, to pick from` : `${b.name}: its newest mesh`, url: `${at}/b/${b.slug}`, title: b.name }] : []),
+    // one made from a project's photos is made again as photos are added, or the way of making it changes
+    ...(m.source?.startsWith('project:') ? [{ label: 'This mesh, as its newest version', url: `${at}/m/${newestOf(m.id) || m.id}?newest`, title: viewTitle(m, from) }] : []),
     { label: 'This exact mesh', url: at + exactLink(m.id, from), title: viewTitle(m, from) },
   ];
 }
@@ -7060,7 +7063,10 @@ function exactLink(id, from){
   const c = (meshesById[id]?.boulder_climbs || []).find(x => x.id === from);
   return `/m/${id}` + (c?.slug ? `?from=${c.slug}` : '');
 }
+// the mesh a /m/<id>?newest address opened (its newest version): the address keeps ?newest while it's in view
+let newestLink = null;
 function viewLink(id, from){
+  if (id === newestLink) return `/m/${id}?newest`;
   if (linkedBoulder?.meshes.includes(id)) return `/b/${linkedBoulder.slug}`;
   const c = climbOn(meshesById[id], viewedClimb);
   return c?.slug && pickClimbMesh(c.id)?.id === id ? `/c/${c.slug}` : exactLink(id, from);
@@ -7242,10 +7248,12 @@ async function openFromAddress(){
     if (kind === 'm' && thumbMode) return await drawThumb(key);
     if (kind === 'm' && key.includes('+')) { await meshesOnce(); return await openPair(key.split('+')); }
     // the lookup comes with the rows of the meshes it opens (takeRows()): opened without waiting for the whole list
-    const r = await api(`/api/links/${kind}/${encodeURIComponent(decodeURIComponent(key))}`);
+    const q = new URLSearchParams(location.search), newest = kind === 'm' && q.has('newest');
+    const r = await api(`/api/links/${kind}/${encodeURIComponent(decodeURIComponent(key))}${newest ? '?newest' : ''}`);
     takeRows(r.rows);
     if (addressGivenWay('link')) return;
-    if (kind === 'm') return await openExact(key, new URLSearchParams(location.search).get('from'), r);
+    if (newest) newestLink = r.id;      // the server's newest version of it that's ours to see
+    if (kind === 'm') return await openExact(newest ? r.id : key, q.get('from'), r);
     if (kind === 'b') return pickBoulder(r, true);
     if (!(await viewClimbMesh(r.id, 'link'))) { if (embedMode) return; await pageListed; navOnce = true; return openClimb(r.id); }
     if (r.same?.length && !embedMode) {   // others of the same name have links of their own, with something added
@@ -7329,7 +7337,11 @@ async function openExact(id, fromSlug, r = null){
   if (!g) return toast('That mesh isn\'t here any more.', 8000);
   await meshesOnce();      // what took its place: its successor, or its climbs' newest
   const was = `The mesh this link was to${g.name ? ` (${g.name})` : ''} has been deleted`, next = newestOf(g.successor);
-  if (next) { await viewMesh(next, null, 'link'); return viewNote(was + ': this is the one that replaced it.'); }
+  if (next) {
+    if (newestLink === id) newestLink = next;
+    await viewMesh(next, null, 'link');
+    return newestLink === next ? null : viewNote(was + ': this is the one that replaced it.');
+  }
   for (const c of g.climbs) {
     const p = pickClimbMesh(c);
     if (p) { await viewMesh(p.id, p.from, 'link', c); return viewNote(was + ': this is its climb\'s newest mesh.'); }

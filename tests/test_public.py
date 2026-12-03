@@ -733,6 +733,16 @@ def links_site(tmp: Path) -> None:
         st, _, e = req(B, "POST", f"/api/meshes/{mids[0]}/thumb", {"pose": None})
         assert st == 501 and "can't be drawn" in e["error"], (st, e)
 
+        # a mesh's link to its newest version (/m/<id>?newest): what rebuilt it, and so on; without ?newest, the one named
+        with sqlite3.connect(tmp / "data" / "bouldermesh.sqlite") as con:
+            con.execute("UPDATE meshes SET replaced_by=? WHERE id=?", (mids[0], mids[1]))
+        assert req(B, "GET", f"/api/links/m/{mids[1]}?newest")[2]["id"] == mids[0]
+        assert req(B, "GET", f"/api/links/m/{mids[1]}")[2]["id"] == mids[1] and req(B, "GET", f"/api/links/m/{mids[0]}?newest")[2]["id"] == mids[0]
+        page = req(B, "GET", f"/m/{mids[1]}?newest")[2]
+        assert f'content="https://rocks.example/m/{mids[1]}?newest"'.encode() in page and b"<title>The Mandala Direct" in page, page[:2000]
+        with sqlite3.connect(tmp / "data" / "bouldermesh.sqlite") as con:
+            con.execute("UPDATE meshes SET replaced_by=NULL WHERE id=?", (mids[1],))
+
         # a deleted mesh: what its link opens instead
         assert req(B, "DELETE", f"/api/meshes/{mids[2]}")[0] == 200
         g = req(B, "GET", f"/api/links/m/{mids[2]}")[2]["gone"]
