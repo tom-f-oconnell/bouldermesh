@@ -20,7 +20,8 @@ class Tracker:
             the others, on a thread of its own: it neither ends the steps before it nor is ended by those after, but
             by end(). Weights are rough relative durations, used only for the overall percentage.
         save: called with the JSON snapshot when something changes, at most every 0.5 s
-            except when a step starts or ends.
+            except when a step starts or ends; a change held back by that is saved once the 0.5 s is up (so the last
+            of a burst isn't lost, as a texture step's 60% was behind its 30% on Dec 3, 2026, for 40 min).
         where: where steps that start are run, for the UI (at()): "server", "machine" (one that takes work from the
             server), "waiting" (for a machine to take it), "volunteers", or "server+volunteers" (the server, with what
             volunteers fetch for it). None to leave it unsaid.
@@ -32,6 +33,7 @@ class Tracker:
         self.where = where
         self._save = save
         self._last = 0.0
+        self._late: threading.Timer | None = None     # saving what was held back by the 0.5 s
         self._lock = threading.RLock()     # steps alongside others report from their own threads
 
     def _step(self, key: str) -> dict | None:
@@ -47,10 +49,11 @@ class Tracker:
             if s is None:
                 return
             changed = s["state"] != "running"
+            now = time.time()
             if changed:
-                now = time.time()
                 s.setdefault("started", now)
                 s["run_from"] = now
+                s["frac_at"] = now
             if changed and "where" not in s and self.where:
                 s["where"] = self.where
             for other in [] if s["parallel"] else self.steps:
@@ -59,12 +62,28 @@ class Tracker:
                 if other["state"] in ("pending", "running") and not other["parallel"]:
                     self._end(other, "done")
             s["state"] = "running"
+            if min(float(frac), 1.0) > s["frac"]:
+                s["frac_at"] = now      # when it last moved on: its pace (steptimes.step_left())
             s["frac"] = max(s["frac"], min(float(frac), 1.0))
             if detail is not None:
                 s["detail"] = detail
             if count is not None:
                 s["count"] = list(count)
             self._flush(changed)
+
+    def times(self, key: str, started: float | None, frac_at: float | None) -> None:
+        """When a step began and last moved on where it runs (a machine's, "@@times"), for a tracker that began following
+        it later: as after a restart here, which took a step up hours in as if it had just begun."""
+        with self._lock:
+            s = self._step(key)
+            if s is None or s["state"] != "running":
+                return
+            if started and started < s.get("started", started + 1):
+                s["started"] = started
+            if started and "run_from" in s and not s.get("runs") and started < s["run_from"]:
+                s["run_from"] = started
+            if frac_at and frac_at > s.get("frac_at", 0):
+                s["frac_at"] = frac_at
 
     def end(self, key: str, state: str = "done", detail: str | None = None) -> None:
         """End a step, as one alongside the others is ended when its thread is done."""
@@ -147,11 +166,25 @@ class Tracker:
                            **({"count": s["count"]} if "count" in s else {}),
                            **({"started": round(s["started"], 1)} if "started" in s else {}),
                            **({"run_started": round(s["run_from"], 1)} if s.get("runs") and "run_from" in s else {}),
+                           **({"frac_at": round(s["frac_at"], 1)} if s["state"] == "running" and "frac_at" in s else {}),
                            **({"seconds": round(sum(s["runs"]), 1)} if s.get("runs") else {}),
                            **({"runs": [round(r, 1) for r in s["runs"]]} if len(s.get("runs") or []) > 1 else {})}
                           for s in self.steps]}
 
     def _flush(self, force: bool) -> None:
-        if self._save and (force or time.time() - self._last >= 0.5):
+        if not self._save:
+            return
+        wait = 0.5 - (time.time() - self._last)
+        if force or wait <= 0:
+            self._last = time.time()
+            self._save(json.dumps(self.snapshot()))
+        elif self._late is None:
+            self._late = threading.Timer(wait, self._flush_late)
+            self._late.daemon = True
+            self._late.start()
+
+    def _flush_late(self) -> None:
+        with self._lock:
+            self._late = None
             self._last = time.time()
             self._save(json.dumps(self.snapshot()))

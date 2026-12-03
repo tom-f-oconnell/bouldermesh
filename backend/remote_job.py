@@ -46,6 +46,9 @@ class PrintedTracker(Tracker):
     def update(self, key: str, frac: float = 0.0, detail: str | None = None) -> None:
         super().update(key, frac, detail)
         print(f"@@progress {key} {frac:.4f} {json.dumps(detail) if detail is not None else ''}".rstrip(), flush=True)
+        s = self._step(key)
+        if s is not None and s["state"] == "running":     # when it began and last moved on here, for a server restarted since
+            print(f"@@times {key} {s.get('started', 0):.1f} {s.get('frac_at', 0):.1f}", flush=True)
 
 
 # what each task makes in its mesh's folder, which goes back

@@ -163,6 +163,11 @@ def follow(line: str, tracker, log: Log) -> dict | None:
             _, key, frac, detail = (line.split(" ", 3) + [""])[:4]
             tracker.update(key, float(frac), json.loads(detail) if detail else None)
             return None
+        if line.startswith("@@times "):      # when the step began and last moved on, on the machine
+            _, key, started, frac_at = line.split(" ", 3)
+            if hasattr(tracker, "times"):
+                tracker.times(key, float(started) or None, float(frac_at) or None)
+            return None
         if line.startswith("@@result "):
             result = json.loads(line[len("@@result "):])
             if isinstance(result, dict) and (isinstance(result.get("mesh"), str) or result.get("abtest")):

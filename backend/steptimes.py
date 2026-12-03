@@ -57,14 +57,25 @@ def estimate(runs: list[dict], step: str, units: int | None, kind: str | None = 
 
 def step_left(s: dict, now: float | None = None) -> tuple[float | None, float]:
     """A step's seconds left, and how long it's been going: at its own pace once that's clear (5% done, a minute in),
-    else its "typical" (estimate()) less the time gone, and None when there's no telling (as the page's stepLeft())."""
+    else its "typical" (estimate()) less the time gone, and None when there's no telling (as the page's stepLeft()).
+
+    Its pace is as of when its fraction last moved on (frac_at), and counts down from there: a step whose tool says
+    nothing for a long stretch (TextureMesh's texture atlas) had a time left that grew the longer it said nothing, as
+    if each minute of it were no progress. Once that's run out, its typical time is what's left, if it's more."""
     if s.get("state") not in ("running", "pending"):
         return 0.0, 0.0
+    now = now or time.time()
     begun = s.get("run_started") or s.get("started")     # a step running again: since this run began
-    going = (now or time.time()) - begun if s.get("state") == "running" and begun else 0.0
-    if going >= 60 and s.get("frac", 0) >= 0.05:
-        return going * (1 - s["frac"]) / s["frac"], going
+    going = now - begun if s.get("state") == "running" and begun else 0.0
     t = s.get("typical")
+    if going >= 60 and s.get("frac", 0) >= 0.05:
+        at = min(max(s.get("frac_at") or now, begun), now)
+        left = (at - begun) * (1 - s["frac"]) / s["frac"] - (now - at)
+        if at - begun >= 30 and left > 0:
+            return left, going
+        if at - begun < 30:     # it moved on only in its first moments: its pace to now, as before
+            return going * (1 - s["frac"]) / s["frac"], going
+        return (t - going if t is not None and t > going else None), going    # later than its pace said
     return (t - going if t is not None and t > going else None), going
 
 

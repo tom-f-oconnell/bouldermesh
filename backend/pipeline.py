@@ -2205,8 +2205,10 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
             sharper_photos(work, images, model, dense, args, log)
             _run([tex, "scene_dense.mvs", "-m", "scene_dense_mesh.ply", "-o", "scene_dense_mesh_texture.mvs",
                   "-w", str(work), *args], work, log,
-                 _phases(tracker, "texture", (r"Initialized views \d+ \(([\d.]+)%", 0, 0.3),
-                         (r"Assigning the best view .*completed", 0.3, 0.6), (r"Generating texture atlas .*completed", 0.6, 0.95)))
+                 # by their time: on Dec 3, 2026 (185 views, 4 M faces) the views took 1 min, choosing each face's view
+                 # 16, the atlas over 30, saying nothing while it ran (on 78 views: 15.6 and 7.9 min)
+                 _phases(tracker, "texture", (r"Initialized views \d+ \(([\d.]+)%", 0, 0.05),
+                         (r"Assigning the best view .*completed", 0.05, 0.6), (r"Generating texture atlas .*completed", 0.6, 0.97)))
             glb = work / "scene_dense_mesh_texture.glb"
             if glb.exists():
                 bad = glb_problem(glb)

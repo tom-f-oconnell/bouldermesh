@@ -152,6 +152,40 @@ try:
     rows = timings.summarize([{**rec, "faces": 100, "placed": 10}, {**rec, "faces": 300, "placed": 20}])
     assert rows[0]["faces"] == 200 and rows[0]["placed"] == 15, rows
     print("sizes OK")
+
+    # a step's time left counts down from when it last moved on, rather than growing while its tool says nothing
+    now = 10_000.0
+    tex = {"state": "running", "started": now - 17 * 60, "frac": 0.6, "frac_at": now - 60}
+    left, going = step_left(tex, now)
+    assert going == 17 * 60 and abs(left - (16 * 60 * 0.4 / 0.6 - 60)) < 1e-6, left
+    later, _ = step_left(tex, now + 300)
+    assert abs(later - (left - 300)) < 1e-6, "counting down"
+    assert step_left(tex, now + 3600)[0] is None, "later than its pace said, and no usual time"
+    assert step_left({**tex, "typical": 2 * 3600}, now + 3600)[0] == 2 * 3600 - (17 * 60 + 3600), "then its usual time"
+    steady = {"state": "running", "started": now - 600, "frac": 0.5, "frac_at": now - 5}
+    assert abs(step_left(steady, now)[0] - (595 - 5)) < 1e-6
+    assert step_left({"state": "running", "started": now - 600, "frac": 0.5}, now)[0] == 600, "an old snapshot: its pace to now"
+    # a change held back by the 0.5 s between saves is saved once that's up, not lost; and a machine's step times taken up
+    saved = []
+    t3 = progress.Tracker([("texture", "Texture", 1)], save=saved.append)
+    t3.update("texture", 0.3)
+    t3.update("texture", 0.6)
+    assert json.loads(saved[-1])["steps"][0]["frac"] == 0.3
+    time.sleep(0.8)
+    assert json.loads(saved[-1])["steps"][0]["frac"] == 0.6, "the last of a burst saved"
+    t3.times("texture", 1000.0, 1500.0)
+    st = t3.snapshot()["steps"][0]
+    assert st["started"] == 1000.0 and st["frac_at"] > 1500.0, st
+    t4 = progress.Tracker([("texture", "Texture", 1)])
+    t4.update("texture", 0.3)
+    t4.times("texture", 1000.0, time.time() + 5)
+    assert t4.snapshot()["steps"][0]["frac_at"] > time.time(), "a later frac_at from the machine kept"
+    import compute  # noqa: E402
+    t5 = progress.Tracker([("texture", "Texture", 1)])
+    for line in ("@@progress texture 0.6000", "@@times texture 1234.5 1300.0"):
+        assert compute.follow(line, t5, lambda m: (_ for _ in ()).throw(AssertionError(m))) is None
+    assert t5.snapshot()["steps"][0]["started"] == 1234.5
+    print("time left OK")
     print("ALL TIMINGS TESTS PASSED")
 finally:
     shutil.rmtree(tmp, ignore_errors=True)

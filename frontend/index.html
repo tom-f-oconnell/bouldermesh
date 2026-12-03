@@ -1342,7 +1342,16 @@ function stepLeft(s, now = Date.now() / 1000){
   if (s.state !== 'running' && s.state !== 'pending') return { left: 0 };
   const begun = s.run_started || s.started;     // a step running again: since this run began
   const going = s.state === 'running' && begun ? now - begun : 0;
-  if (going >= 60 && s.frac >= 0.05) return { left: going * (1 - s.frac) / s.frac, going };
+  // its pace as of when it last moved on (frac_at), counting down from there: one whose tool says nothing for a while
+  // (TextureMesh's atlas) had a time left that grew the longer it said nothing. Once that's run out, its usual time
+  if (going >= 60 && s.frac >= 0.05) {
+    const at = Math.min(Math.max(s.frac_at || now, begun), now);
+    if (at - begun < 30) return { left: going * (1 - s.frac) / s.frac, going };
+    const left = (at - begun) * (1 - s.frac) / s.frac - (now - at);
+    if (left > 0) return { left, going };
+    if (s.typical == null || s.typical <= going) return { left: null, going, usual: s.typical, late: true };
+    return { left: s.typical - going, going, usual: s.typical };
+  }
   if (s.typical == null) return { left: null, going };
   return s.typical > going ? { left: s.typical - going, going, usual: s.typical } : { left: null, going, usual: s.typical, over: true };
 }
@@ -1350,7 +1359,8 @@ function stepLeft(s, now = Date.now() / 1000){
 function stepTiming(s){
   if (!s.started) return '';
   const t = stepLeft(s);
-  return ` · going ${fmtDur(t.going)}` + (t.over ? `, usually ${fmtDur(t.usual)}` : t.left == null ? ', no estimate yet'
+  return ` · going ${fmtDur(t.going)}` + (t.late ? `, longer than its pace so far said${t.usual ? ` (usually ${fmtDur(t.usual)})` : ''}`
+    : t.over ? `, usually ${fmtDur(t.usual)}` : t.left == null ? ', no estimate yet'
     : `, ~${fmtDur(t.left)} left` + (t.usual ? ` (usually ${fmtDur(t.usual)})` : ''));
 }
 // the whole job's: going since its first step started, and its steps' time left, a step alongside the others (YouTube's)
@@ -1421,7 +1431,7 @@ function stepDone(s){
 }
 function stepTimeBar(s){
   const t = stepLeft(s);
-  const fill = t.left != null ? t.going / Math.max(1, t.going + t.left) : t.over ? 1 : 0;
+  const fill = t.left != null ? t.going / Math.max(1, t.going + t.left) : t.over || t.late ? 1 : 0;
   return { bar: countBar(fill, 'time'), said: stepTiming(s).replace(/^ · /, '') };
 }
 // a job's two bars: its steps done (x/y steps), and its time, with its time left beside it (busy: while it runs)
