@@ -13556,6 +13556,11 @@ def _photo_sig(ref: str, until: int) -> str:
     return hmac.new(photo_key(), f"photos/{ref}/{until}".encode(), hashlib.sha256).hexdigest()[:32]
 
 
+def mesh_copyright(mid: str) -> str:
+    """Whose a downloaded mesh is, for its GLB's asset.copyright, with where it came from."""
+    return f"{glbpack.COPYRIGHT} This mesh: {SITE_URL}/m/{mid}" if SITE_URL else glbpack.COPYRIGHT
+
+
 def photo_link_ok(ref: str, qs: dict) -> bool:
     try:
         until = int((qs.get("e") or [""])[0])
@@ -18599,6 +18604,29 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             self.close_connection = True    # the client went away
 
+    def send_marked_glb(self, path: Path, copyright: str) -> None:
+        """Send a GLB to save, with whose it is and where it's from in its asset (glbpack.marked()), not cached."""
+        try:
+            head, rest_at = glbpack.marked(path, copyright)
+        except (OSError, ValueError):
+            return self.send_file(path, download=True, cache="private, no-store")
+        size = len(head) + path.stat().st_size - rest_at
+        self.send_response(200)
+        self.send_header("Content-Type", "model/gltf-binary")
+        self.send_header("Content-Length", str(size))
+        self.send_header("Cache-Control", "private, no-store")
+        self.send_header("Content-Disposition", f'attachment; filename="{path.name}"')
+        self.end_headers()
+        if self.head_only:
+            return
+        try:
+            self.wfile.write(head)
+            with open(path, "rb") as f:
+                f.seek(rest_at)
+                shutil.copyfileobj(f, self.wfile)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            self.close_connection = True
+
     def send_ranged(self, path: Path, ctype: str, cache: str = "private, no-store") -> None:
         """Send a file, or the one range of it asked for (Range: bytes=a-b, a-, -n), as a <video> asks to seek."""
         size = path.stat().st_size
@@ -19679,6 +19707,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "it has no picture yet"}, 404)
                 cache = f"public, max-age={TEXTURE_CACHE}" if qs.get("v", [""])[0] in ("", now["v"]) else "no-cache"
                 return self.send_file(MESHES / m[1] / thumbs_mod.DIR / (thumbs_mod.SMALL_FILE if m[2] else thumbs_mod.LARGE), cache=cache)
+            m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/download", p)
+            if m:   # a link to download a mesh's file by, good for an hour: for editors and accounts that accepted the terms
+                user = self.who()
+                if not (self.is_editor() or (user and user["accepted"])):
+                    return self.send_json({"error": "downloading meshes is for those signed in"}, 403)
+                row = q("SELECT filename FROM meshes WHERE id=?", m[1], one=True)
+                if not row:
+                    return self.send_json({"error": "not found"}, 404)
+                cleaned = "&cleaned=1" if qs.get("cleaned") else ""
+                return self.send_json({"url": f"/meshes/{m[1]}/{row['filename']}?download=1{cleaned}&{photo_link(f'download/{m[1]}', 1)}"})
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/thumb", p)
             if m:   # its picture, and whether one's being drawn or failed, for Share's Use this view
                 row = q("SELECT source, filename FROM meshes WHERE id=?", m[1], one=True)
@@ -19735,6 +19773,9 @@ class Handler(BaseHTTPRequestHandler):
                     if not _has("PIL"):
                         return self.send_json({"error": "shrinking textures needs Pillow"}, 501)
                     f = shrunk_texture(f, side)
+                download = "download" in qs or "cleaned" in qs
+                if download and not photo_link_ok(f"download/{mid}", qs):     # only from download_link(): accounts' and editors'
+                    return self.send_json({"error": "downloading meshes is for those signed in: the link may have run out"}, 403)
                 lod = (qs.get("lod") or [""])[0]
                 if lod and lod not in glbpack.LODS:
                     return self.send_json({"error": f"lod: one of {', '.join(glbpack.LODS)}"}, 400)
@@ -19756,7 +19797,9 @@ class Handler(BaseHTTPRequestHandler):
                     if data is None:
                         return self.send_json({"error": "this mesh isn't packed yet"}, 404)
                     return self.send_bytes(data, cache=cache)
-                return self.send_file(f, download="download" in qs, cache=private if private else None if "download" in qs else cache)
+                if download and f.suffix.lower() == ".glb" and not lod:
+                    return self.send_marked_glb(f, mesh_copyright(mid))
+                return self.send_file(f, download=download, cache="private, no-store" if download else private or cache)
             if p == "/api/campaigns":   # kept, as the Areas tab asks every 5 s while areas run (kept_campaigns())
                 return self.send_bytes(kept_campaigns(list_who(self.is_editor(), self.who())), "application/json", "no-cache")
             # ---- climbs

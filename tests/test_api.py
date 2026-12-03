@@ -417,9 +417,18 @@ def run(B: str, tmp: Path) -> None:
         assert (c["pieces"], c["hidden"], c["hidden_faces"], c["faces"], c["edited"]) == (2, 1, 2, 402, False), c
         with urllib.request.urlopen(f"{B}/meshes/{mid}/cleanup_faces.bin") as r:
             assert len(r.read()) == 2 * 402
-        with urllib.request.urlopen(f"{B}/meshes/{mid}/my-rock.glb?download=1&cleaned=1") as r:
+        assert status_of(f"{B}/meshes/{mid}/my-rock.glb?download=1&cleaned=1") == 403, "only by a link from /download"
+        link = req(B, "GET", f"/api/meshes/{mid}/download?cleaned=1")[1]["url"]
+        with urllib.request.urlopen(B + link) as r:
             cleaned = r.read()
-            assert "mesh.cleaned.glb" in r.headers["Content-Disposition"] and len(cleaned) < len(glb), r.headers
+            assert "mesh.cleaned.glb" in r.headers["Content-Disposition"] and r.headers["Cache-Control"] == "private, no-store", r.headers
+        assert struct.unpack("<I", cleaned[8:12])[0] == len(cleaned), "its length, as its header says, with the copyright added"
+        asset = json.loads(cleaned[20:20 + struct.unpack("<I", cleaned[12:16])[0]])["asset"]
+        assert asset["copyright"].startswith(glbpack.COPYRIGHT), asset
+        assert len(cleaned) - len(json.dumps(asset)) < len(glb), "the hidden piece left out"
+        with urllib.request.urlopen(B + req(B, "GET", f"/api/meshes/{mid}/download")[1]["url"]) as r:
+            whole = r.read()
+        assert whole[-1000:] == glb[-1000:] and len(whole) > len(glb), "the mesh's binary as it is, after the new JSON"
         with urllib.request.urlopen(f"{B}/meshes/{mid}/my-rock.glb") as r:
             assert r.read() == glb, "the mesh's own file doesn't change"
         if glbpack.available():     # its packed copy, which the list says it has once it's made
@@ -478,7 +487,6 @@ def run(B: str, tmp: Path) -> None:
         assert cache_of(f"{B}/meshes/{mid}/cleanup_faces.bin?v={v1}") == "public, max-age=31536000, immutable"
         assert cache_of(f"{B}/meshes/{mid}/my-rock.glb") == "public, max-age=3600", "without it, an hour"
         assert cache_of(f"{B}/meshes/{mid}/my-rock.glb?v=0123456789ab") == "no-cache", "another version's: not kept"
-        assert cache_of(f"{B}/meshes/{mid}/my-rock.glb?download=1&v={v1}") == "public, max-age=3600"
         st, _ = req(B, "PATCH", f"/api/meshes/{mid}/cleanup", {"removed": []})
         assert version() == v1, "which pieces are hidden comes from the API: its files stay as they were"
         st, _ = req(B, "DELETE", f"/api/meshes/{mid}/cleanup")
@@ -530,8 +538,8 @@ def run(B: str, tmp: Path) -> None:
         assert st == 400 and "at least one" in bad["error"], bad
         st, rec = req(B, "PATCH", f"/api/meshes/{mid}/cleanup", {"removed": []})
         assert st == 200 and rec["removed"] == [], rec
-        with urllib.request.urlopen(f"{B}/meshes/{mid}/my-rock.glb?cleaned=1") as r:
-            assert r.read() == glb, "nothing hidden: the original"
+        with urllib.request.urlopen(B + req(B, "GET", f"/api/meshes/{mid}/download?cleaned=1")[1]["url"]) as r:
+            assert r.read() == whole, "nothing hidden: the original, marked"
         st, _ = req(B, "DELETE", f"/api/meshes/{mid}/cleanup")
         st, rec = req(B, "GET", f"/api/meshes/{mid}/cleanup")
         assert st == 200 and rec["deleted"], rec

@@ -330,6 +330,13 @@ def with_token(tmp: Path) -> None:
              "ref": "www.reddit.com", "new": True, "app": None, "editor": None}, opened[0]
         assert opened[1]["bot"] is True and "lat" not in opened[1] and "198.51.100" not in json.dumps(opened), opened
 
+        # downloading a mesh: a link from /download, for editors and accounts, not visitors (the user, Dec 3)
+        assert req(B, "GET", f"/api/meshes/{mid}/download")[0] == 403, "a visitor"
+        link = req(B, "GET", f"/api/meshes/{mid}/download", headers=AUTH)[2]["url"]
+        assert req(B, "GET", link.split("&e=")[0])[0] == 403, "not without its signature"
+        got = req(B, "GET", link)
+        assert got[0] == 200 and "attachment" in got[1]["Content-Disposition"] and got[1]["Cache-Control"] == "private, no-store", got[1]
+
         # visitors' list of meshes is made once and kept a while; a change is in it once it's made again, in the
         # background (the older copy given meanwhile), but in the list of the editor who made it at once
         mine = lambda: [m["id"] for m in req(B, "GET", "/api/meshes")[2]]  # noqa: E731

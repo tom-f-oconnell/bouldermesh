@@ -34,6 +34,9 @@ MIDDLE_FACES = 500_000      # 20 MB of a phone's graphics memory, against 124 MB
 # squeezing no face (2 and 3: many were; none: one by one, so they parted), and on one grid where their own would be coarse;
 # those of one are as they were before any of that (none and 3; by 2 they came out worse)
 SIMPLIFIED = 4
+# in every GLB the site gives out: its copies for viewing (glbpack.mjs, which has its own copy of it) and downloads (marked())
+COPYRIGHT = ("BoulderMesh (https://boulderme.sh) and the photographers whose photos it was made from. Not licensed for "
+             "copying or redistribution without permission.")
 SCRIPT = Path(__file__).with_name("glbpack.mjs")
 LACKED = "this machine's image hasn't node, which makes copies for viewing"
 TRIES = 3                   # at packing a mesh, should Node crash (_run())
@@ -169,6 +172,22 @@ def _header(src: Path) -> dict:
         if magic != 0x46546C67 or kind != 0x4E4F534A:
             raise ValueError("not a GLB file")
         return json.loads(f.read(n))
+
+
+def marked(src: Path, copyright: str) -> tuple[bytes, int]:
+    """A GLB's start with copyright in its asset (as glbpack.mjs's copies have COPYRIGHT): its header and JSON chunk, made
+    again; and where in src the rest (its binary chunk) starts, to be sent after them as it is."""
+    with open(src, "rb") as f:
+        magic, version, _, n, kind = struct.unpack("<IIIII", f.read(20))
+        if magic != 0x46546C67 or kind != 0x4E4F534A:
+            raise ValueError("not a GLB file")
+        j = json.loads(f.read(n))
+    j["asset"] = {**j.get("asset", {}), "copyright": copyright}
+    text = json.dumps(j, separators=(",", ":")).encode()
+    text += b" " * (-len(text) % 4)
+    rest_at = 20 + n
+    total = 12 + 8 + len(text) + src.stat().st_size - rest_at
+    return struct.pack("<IIIII", magic, version, total, len(text), kind) + text, rest_at
 
 
 def image_files(src: Path) -> list[str]:

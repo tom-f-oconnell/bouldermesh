@@ -30,6 +30,8 @@ const GRID_SHARE = 1 / 8;        // of the median edge: a mesh of several primit
 const PREVIEW_ERROR = 0.01;      // the most a preview may differ from the source, as a share of its size
 const MIDDLE_ERROR = 0.002;      // and the middle copy, which is looked at as closely as every face
 const GLB = 0x46546c67, JSON_CHUNK = 0x4e4f534a, BIN_CHUNK = 0x004e4942;
+// whose a copy is, in its asset (glbpack.py's COPYRIGHT, the same words)
+const COPYRIGHT = 'BoulderMesh (https://boulderme.sh) and the photographers whose photos it was made from. Not licensed for copying or redistribution without permission.';
 const TYPES = { 5126: Float32Array, 5125: Uint32Array, 5123: Uint16Array, 5121: Uint8Array };
 const WIDTH = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4 };
 const UNSUPPORTED = ['KHR_draco_mesh_compression', 'EXT_meshopt_compression', 'KHR_meshopt_compression', 'KHR_mesh_quantization',
@@ -349,7 +351,7 @@ function pack(src, make, lod) {
   out.buffers = [{ byteLength: packed.length }, { byteLength: w.plain, extensions: { EXT_meshopt_compression: { fallback: true } } }];
   out.extensionsUsed = [...new Set([...(json.extensionsUsed || []), 'EXT_meshopt_compression'])];
   out.extensionsRequired = [...new Set([...(json.extensionsRequired || []), 'EXT_meshopt_compression'])];
-  out.asset = { ...json.asset, extras: { ...(json.asset?.extras || {}), bouldermesh: { lod, faces: total } } };
+  out.asset = { ...json.asset, copyright: COPYRIGHT, extras: { ...(json.asset?.extras || {}), bouldermesh: { lod, faces: total } } };
   let text = Buffer.from(JSON.stringify(out));
   text = Buffer.concat([text, Buffer.alloc(-text.length % 4 & 3, 0x20)]);
   const head = Buffer.alloc(12);

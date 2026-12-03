@@ -344,6 +344,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   /* a mesh card's download: a link, drawn as the small buttons above it are, its icon a little taller than their words */
   .dlbtn{display:flex;align-items:center;justify-content:center;height:25.4px;border:1px solid var(--line);border-radius:6px;color:var(--fg)}
   .dlbtn:hover{border-color:var(--acc)} .dlbtn svg{width:17px;height:17px}
+  body.readonly:not(.account) .dlbtn{display:none}    /* downloads are for editors and accounts (server.py's /download) */
   button.copy{background:transparent;color:var(--mute);border:0;padding:0 3px;vertical-align:-2px;line-height:1} button.copy:hover{color:var(--fg)}
   button.copy svg{width:14px;height:14px;display:block}
   .crows{display:grid;grid-template-columns:auto 1fr auto auto;gap:3px 8px;font-size:12px;margin-top:6px;align-items:baseline}
@@ -6865,7 +6866,7 @@ function renderMeshes(filter = true){
       <div class="row" style="flex-direction:column;align-items:stretch;gap:4px">
         <button class="sm view">View</button>
         ${m.lat!=null?'<button class="sm sec fly">Map</button>':'<button class="sm sec setll">Set coords</button>'}
-        <a class="dlbtn" href="/meshes/${m.id}/${m.filename}?download=1${m.cleanup?.hidden ? '&cleaned=1' : ''}" download aria-label="Download this mesh" title="${m.cleanup?.hidden ? `Download this mesh, without its ${plural(m.cleanup.hidden, 'hidden stray piece')}. To get the whole mesh, remove the cleanup first.` : `Download this mesh (${esc(m.filename.split('.').pop().toUpperCase())}, ${fmtSize(m.size)})`}">${DOWNLOAD_ICON}</a>
+        <a class="dlbtn" href="#" data-dl="${m.id}"${m.cleanup?.hidden ? ' data-cleaned="1"' : ''} aria-label="Download this mesh" title="${m.cleanup?.hidden ? `Download this mesh, without its ${plural(m.cleanup.hidden, 'hidden stray piece')}. To get the whole mesh, remove the cleanup first.` : `Download this mesh (${esc(m.filename.split('.').pop().toUpperCase())}, ${fmtSize(m.size)})`}">${DOWNLOAD_ICON}</a>
         ${linkable ? '<button class="sm sec cardshare" aria-label="Share" title="Share a link to this exact mesh: on a phone, with its apps; elsewhere, copied for you to paste">' + SHARE_ICON + '</button>' : ''}
         ${embeddable ? '<button class="sm sec cardembed" aria-label="Embed" title="Embed: copy the code that shows this exact mesh in 3D on another site\'s page">' + EMBED_ICON + '</button>' : ''}
         ${settable() && hasBeta(m) && !m.replaced_by ? replicaBtn() : ''}
@@ -10442,6 +10443,17 @@ function stripInvite(){
   history.replaceState(history.state, '', u.pathname + u.search + u.hash);
 }
 // the header's button, and what the page shows an account; the open mesh's beta again, as some sets are its alone to see
+// a mesh card's download: a link good for an hour, asked for with this browser's token, as a plain link can't send it
+document.addEventListener('click', async ev => {
+  const a = ev.target.closest?.('.dlbtn[data-dl]');
+  if (!a) return;
+  ev.preventDefault();
+  try {
+    const { url } = await api(`/api/meshes/${a.dataset.dl}/download${a.dataset.cleaned ? '?cleaned=1' : ''}`);
+    const go = document.createElement('a');
+    go.href = url; go.download = ''; document.body.append(go); go.click(); go.remove();
+  } catch (e) { toast(sentence(e.message), 6000); }
+});
 function showAccount(){
   const b = $('#me');
   document.body.classList.toggle('account', !!account?.accepted);
