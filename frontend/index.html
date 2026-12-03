@@ -110,7 +110,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   body.embed .toast{left:10px;right:auto;bottom:50px;max-width:calc(100% - 20px)}
   #vback{position:absolute;top:12px;left:12px;z-index:4}    /* a mesh opened from a gym's page: back to it, as it was */
   #vextra{position:absolute;right:12px;bottom:50px;z-index:3;display:flex;flex-direction:column;align-items:flex-end;gap:6px}  /* over Rate */
-  #vnewest[hidden],#vothers[hidden]{display:none}
+  #vnewest[hidden],#vcurrent[hidden],#vothers[hidden]{display:none}
   #linkmenu .hint{font-size:11px;color:var(--mute)} #viewnote a.same{color:inherit;margin-left:6px;text-decoration:underline}
   #code:hover,#volunteer:hover,#hdonate:hover{border-color:var(--acc)} #hdonate[hidden]{display:none}
   main{display:grid;grid-template-columns:400px 1fr;min-height:0}
@@ -1000,6 +1000,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
       </div>
       <div id="vextra">
         <button class="sm sec" id="vnewest" hidden>Newest</button>
+        <button class="sm sec" id="vcurrent" hidden title="Makes this the mesh its climbs link to again, instead of the rebuild that replaced it">Use this version</button>
         <button class="sm sec" id="vothers" hidden></button>
       </div>
       <div id="vbetavids" hidden></div>
@@ -6874,6 +6875,8 @@ function newerOf(id){
 function showNewer(){
   const b = $('#vnewest'), n = shownMesh && !localMesh ? newerOf(shownMesh) : null;
   b.hidden = !n;
+  // an editor can go back to it from here too, as from its card's "Use this version"
+  $('#vcurrent').hidden = !(editor && shownMesh && !localMesh && meshesById[shownMesh]?.replaced_by);
   if (n) b.title = { rebuilt: 'This is an older version of this mesh: show the newest',
     data: `A newer mesh of its climbs, from photos this one lacked: show it (${meshTitle(meshesById[n.id])})`,
     rules: `Made under older rules for what an area meshes: show the newer mesh of its climbs (${meshTitle(meshesById[n.id])})` }[n.why];
@@ -8931,7 +8934,7 @@ function previewLocal(files){
   viewedClimb = null; navMesh = navFrom = null;
   navWrite('/', { replace: true });
   closeLinkMenu();
-  for (const id of ['vclimb', 'vvia', 'vnewest', 'vothers']) $('#' + id).hidden = true;
+  for (const id of ['vclimb', 'vvia', 'vnewest', 'vcurrent', 'vothers']) $('#' + id).hidden = true;
   renderLocal();
   return showLocal(localMesh);
 }
@@ -9211,7 +9214,7 @@ async function openPair(keys){
   endLocal();
   viewedClimb = null;
   closeLinkMenu();
-  for (const id of ['vclimb', 'vvia', 'vnewest', 'vothers']) $('#' + id).hidden = true;
+  for (const id of ['vclimb', 'vvia', 'vnewest', 'vcurrent', 'vothers']) $('#' + id).hidden = true;
   const [a, b] = items;
   localMesh = a;
   renderLocal();
@@ -10273,6 +10276,15 @@ else {
 }
 addEventListener('hashchange', () => { if (openSearchLink()) meshSearched(); else openLinked(); });
 $('#vnewest').onclick = () => { const n = newerOf(shownMesh); if (n) viewMesh(n.id, null, 'newest', viewedClimb); };
+$('#vcurrent').onclick = async () => {
+  const id = shownMesh;
+  try {
+    await api(`/api/meshes/${id}/make-current`, { method: 'POST' });
+    toast('This version is the current one again', 5000);
+    await refreshMeshes(); refreshClimbs();
+    if (shownMesh === id) showNewer();
+  } catch (e) { toast(e.message, 8000); }
+};
 $('#vothers').onclick = ev => guardedPress(ev, async () => {
   const b = meshesById[shownMesh]?.boulder_link, el = $('#vothers');
   if (!b) return;
