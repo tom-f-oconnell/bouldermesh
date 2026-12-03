@@ -138,6 +138,15 @@ try:
     server.set_item("a", "2", redo=None, status="skipped", own_tried=time.time() + 60)
     assert server.mesh_tiers(fresh=True)["alone"] == 0
     assert server.alone_progress()["alone"]["skipped"] == 1 and not server.alone_progress()["waiting"]
+    # its mark kept over a restart: not counted again once there's nothing left to try
+    # c1 with no mesh again, and no smaller pool tried: c1, c2 and c4 left, to look for smaller pools among
+    server.q("DELETE FROM meshes WHERE id='mh1'", write=True)
+    server.q("DELETE FROM pools", write=True)
+    assert server.mesh_tiers(fresh=True)["alone"] == 0, "split since it was pooled"
+    server._split_done.clear()
+    assert server.mesh_tiers(fresh=True)["alone"] == 3, server.alone_tier()
+    server._split_done.update(server._load_split_done())
+    assert server.mesh_tiers(fresh=True)["alone"] == 0, "its mark read back"
     print("the alone tier OK")
 
     # ---- outside an area: the same, as jobs

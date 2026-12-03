@@ -9253,10 +9253,29 @@ def _run_split_redo(camp: dict, row: dict) -> None:
     if not got["pools"] and not got["alone"]:
         set_item(cid, sid, note="its boulder's photos weren't enough to mesh together, and none of its climbs is to try in a "
                                 "smaller pool or on its own")
-    _split_done[row["boulder"]] = time.time()
+    split_done(row["boulder"])
 
 
-_split_done: dict[str, float] = {}     # boulders split_short_pool() was run for by alone_tier()'s button, since this start
+SPLIT_DONE = DATA / "split-done.json"    # boulders split_short_pool() was run for by alone_tier()'s button: {key: when}
+
+
+def _load_split_done() -> dict[str, float]:
+    try:
+        return {k: float(v) for k, v in json.loads(SPLIT_DONE.read_text()).items()}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def split_done(key: str) -> None:
+    """Keep that alone_tier()'s button split this boulder, over restarts: one with nothing to try (no smaller pools
+    among its climbs' photos, none enough on its own) was counted in the tier again after each one until Dec 2, 2026."""
+    _split_done[key] = time.time()
+    tmp = SPLIT_DONE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(_split_done))
+    os.replace(tmp, SPLIT_DONE)
+
+
+_split_done: dict[str, float] = _load_split_done()
 ALONE_RUN = DATA / "alone-run.json"    # the "alone" tier button's latest run: {since, boulders}, for alone_progress()
 
 
