@@ -1179,6 +1179,8 @@ every 30 s), as when it dies or loses its connection. While it waits, it says wh
 (`cli.py deploy-check --brief`), stamped with hal's time, and `n` restarts now, `c` or Ctrl-C cancels. `./deploy.sh
 --now` and `--after` choose without asking; without a terminal it waits, for at most `WAIT_MINUTES` (90). The server
 answers these only from itself (`GET /api/deploy`, `POST /api/deploy/drain`), through `docker compose exec`.
+`./deploy.sh --restart` restarts the server as it runs now, deploying nothing (no build, no `git pull` there), the
+same way: asking, waiting or not; `--restart --after` waits without asking.
 
 - Visitors see a pause of a few seconds, not an error: Caddy stays up and holds requests (up to 60 s) until the new
   version answers, which it does before the rest of its start ([design.md](design.md), "Restarting without refusing

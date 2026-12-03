@@ -10,6 +10,8 @@
 #                            what it's made from)
 #     ./deploy.sh --now      restarts at once, whatever's in progress
 #     ./deploy.sh --after    waits for what's in progress to finish (taking no new work meanwhile), then restarts
+#     ./deploy.sh --restart  restarts the server as it is, deploying nothing (no build, nor git pull there): as the
+#                            above otherwise, and with --now or --after after it as there (--restart --after)
 #
 # While it waits, it says what for every 30 s, in this machine's time, and restarts by itself once nothing's left. At a
 # terminal, n restarts now instead, c (or Ctrl-C) cancels, and it waits for as long as it takes. Without one to ask at,
@@ -21,12 +23,13 @@ set -euo pipefail
 {
 cd "$(dirname "$0")"
 
-mode=ask
+mode=ask restart=''
+if [ "${1:-}" = --restart ]; then restart=1; shift; fi
 case "${1:-}" in
     --now) mode=now ;;
     --after) mode=after ;;
     "") ;;
-    *) echo "usage: $0 [--now | --after]" >&2; exit 2 ;;
+    *) echo "usage: $0 [--restart] [--now | --after]" >&2; exit 2 ;;
 esac
 [ "$mode" = ask ] && [ ! -t 0 ] && mode=after
 on_server() { ssh bouldermesh "cd bouldermesh && $1"; }
@@ -54,7 +57,7 @@ PY
 }
 cancel() {
     cli deploy-drain --off >/dev/null || true
-    echo "not restarted: the new image is pulled, and runs at the next restart"
+    if [ -n "$restart" ]; then echo "not restarted"; else echo "not restarted: the new image is pulled, and runs at the next restart"; fi
     exit "${1:-0}"
 }
 
@@ -77,16 +80,20 @@ fi
 # nothing to do if the server already runs this commit (its /api/status version): said, rather than a whole build
 want=$(git rev-parse --short HEAD)
 live=$(on_server "curl -s http://127.0.0.1:\${PORT:-8470}/api/status" 2>/dev/null | python3 -c 'import json, sys; print(json.load(sys.stdin).get("version") or "")' 2>/dev/null || true)
-if [ -n "$live" ] && [ "$live" = "$want" ]; then
-    echo "the server already runs $want, the commit checked out here: nothing to deploy"
+if [ -n "$restart" ]; then
+    [ -n "$live" ] || { echo "the server isn't answering: nothing to restart gracefully (see its log, or sudo systemctl restart bouldermesh there)" >&2; exit 1; }
+    echo "restarting the server as it is ($live), deploying nothing"
+    want=$live
+elif [ -n "$live" ] && [ "$live" = "$want" ]; then
+    echo "the server already runs $want, the commit checked out here: nothing to deploy (--restart restarts it anyway)"
     exit 0
+else
+    [ -z "$live" ] || echo "the server runs $live; deploying $want"
+    # the images first: the server pulls its own, which changes nothing until the restart
+    # (set -e doesn't stop at a failure partway through a && list, hence the || exit)
+    export DEPLOY_SH=1      # so that they leave out what they'd tell you to do next by hand, which this does
+    deploy/build.sh && deploy/ship.sh bouldermesh bouldermesh:public || exit 1
 fi
-[ -z "$live" ] || echo "the server runs $live; deploying $want"
-
-# the images first: the server pulls its own, which changes nothing until the restart
-# (set -e doesn't stop at a failure partway through a && list, hence the || exit)
-export DEPLOY_SH=1      # so that they leave out what they'd tell you to do next by hand, which this does
-deploy/build.sh && deploy/ship.sh bouldermesh bouldermesh:public || exit 1
 
 # what a restart would cost now: exit 3 if it would lose work in progress (a server too old to say: 1 or 2)
 # (and after a line "@@legend", what a restart does to each kind of work listed: shown below the question while it's asked)
@@ -168,7 +175,7 @@ elif [ "$check" -ne 0 ]; then
     fi
 fi
 
-on_server 'git pull --ff-only && mkdir -p debug' || exit 1     # debug/: docker-compose.public.yml's
+[ -n "$restart" ] || on_server 'git pull --ff-only && mkdir -p debug' || exit 1     # debug/: docker-compose.public.yml's
 caddy_id() { on_server 'docker compose ps -q caddy; docker inspect -f "{{.State.StartedAt}}" $(docker compose ps -q caddy)' 2>/dev/null || true; }
 # the unit as it is in the repository is installed first. The whole stack is restarted (Caddy too, so the site is down
 # meanwhile) only when the unit there is from before it could replace the app alone
@@ -196,7 +203,10 @@ for _ in $(seq 150); do
     sleep 2
 done
 [ -n "${up:-}" ] || echo "${ask}it answers, but hasn't finished starting after 5 min: see its log${plain}"
-if [ "$live" = "$want" ]; then
+if [ -n "$restart" ] && [ "$live" = "$want" ]; then
+    echo "restarted: the server runs $want"
+    exit
+elif [ "$live" = "$want" ]; then
     echo "deployed: the server runs $want"
     # the image it ran before is no container's now: gone, for room (the 75 GB disk). Rolling back means pulling it again
     on_server 'docker image prune -af' | tail -1 | grep -v '^Total reclaimed space: 0B$' || true
