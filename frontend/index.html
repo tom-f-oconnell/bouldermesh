@@ -6492,9 +6492,10 @@ const listGot = (n, total, done) => setListPhase(done ? 'Reading the list of mes
   : `The list of meshes: ${mb(n)}${total ? ` of ${mb(total)}` : ''} MB`);
 // meshes a link's lookup came with (the server's kept list's rows of what it opens): in meshesById at once, so that
 // the link's mesh opens without waiting for the whole list, which replaces them when it comes
+// the link's own mesh is taken even once the list has come: the server gives an older copy of the list while it makes it
+// again (a mesh made minutes before said "That mesh isn't here any more" on a phone, Dec 2026), and a lookup's rows are fresh
 function takeRows(rows){
-  if (meshesGot) return;
-  for (const m of rows || []) meshesById[m.id] = m;
+  for (const m of rows || []) if (!meshesGot || !meshesById[m.id]) meshesById[m.id] = m;
 }
 // every mesh: the list, or before it's come, those a link's lookup brought (takeRows())
 const listedMeshes = () => meshesCache.length || meshesGot ? meshesCache : Object.values(meshesById);
@@ -6526,7 +6527,11 @@ async function refreshMeshes(current = false){
   hideSourceTip();
   setListPhase('Waiting for the server\'s list of meshes…');
   const f = meshesFetch = api(current ? '/api/meshes?current=1' : '/api/meshes', { got: listGot })
-    .then(list => { meshesCache = list; meshesById = Object.fromEntries(list.map(m => [m.id, m])); meshesGot = true; });
+    .then(list => {
+      const had = meshesById;
+      meshesCache = list; meshesById = Object.fromEntries(list.map(m => [m.id, m])); meshesGot = true;
+      if (shownMesh && !meshesById[shownMesh] && had[shownMesh]) meshesById[shownMesh] = had[shownMesh];   // in view, newer than the copy given
+    });
   try { await f; } finally { if (meshesFetch === f) meshesFetch = null; }
   listSeconds ??= performance.now() / 1000;
   await scrollStill();
