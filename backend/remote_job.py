@@ -43,12 +43,12 @@ from progress import Tracker  # noqa: E402
 class PrintedTracker(Tracker):
     """A tracker that prints its progress for the server to follow."""
 
-    def update(self, key: str, frac: float = 0.0, detail: str | None = None) -> None:
-        super().update(key, frac, detail)
+    def update(self, key: str, frac: float = 0.0, detail: str | None = None, upto: float | None = None) -> None:
+        super().update(key, frac, detail, upto=upto)
         print(f"@@progress {key} {frac:.4f} {json.dumps(detail) if detail is not None else ''}".rstrip(), flush=True)
         s = self._step(key)
         if s is not None and s["state"] == "running":     # when it began and last moved on here, for a server restarted since
-            print(f"@@times {key} {s.get('started', 0):.1f} {s.get('frac_at', 0):.1f}", flush=True)
+            print(f"@@times {key} {s.get('started', 0):.1f} {s.get('frac_at', 0):.1f} {s.get('upto', 0):.4f}", flush=True)
 
 
 # what each task makes in its mesh's folder, which goes back

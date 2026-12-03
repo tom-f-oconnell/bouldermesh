@@ -1425,9 +1425,24 @@ const COUNTED = /(?:(photo|video|block|frame|climb)s? )?(\d+) of (\d+)(?: (photo
 function stepDone(s){
   const c = s.state === 'done' ? null : stepCount(s);
   const detail = esc(s.detail || '').replace(new RegExp(COUNTED, 'g'), (_, one, x, y, many) => `${x}/${y}${many || one ? ' ' + (many || one + 's') : ''}`);
+  const guess = c ? null : stepGuess(s);
   const said = c && s.count ? `${c.x}/${c.y} ${c.what}` + (detail ? ' · ' + detail : '') : c ? detail
-    : `${(100 * s.frac).toFixed(0)}%` + (detail ? ' · ' + detail : '');
-  return { fill: c && c.y ? c.x / c.y : s.frac, said };
+    : (guess != null ? `<span title="Its tool says nothing till this part ends (at ${(100 * s.upto).toFixed(0)}%): from its pace so far">~${(100 * guess).toFixed(0)}%</span>`
+       : `${(100 * s.frac).toFixed(0)}%`) + (detail ? ' · ' + detail : '');
+  return { fill: c && c.y ? c.x / c.y : guess ?? s.frac, said };
+}
+// Where a running step probably is between its tool's reports, when its next is to say upto (a phase that prints
+// nothing till it ends, as TextureMesh's atlas): moved on from its last at its pace so far (else its usual time), to
+// 80% of the way by when that pace says the next comes, then ever more slowly, never reaching it. null if there's
+// nothing to go on
+function stepGuess(s, now = Date.now() / 1000){
+  if (s.state !== 'running' || !(s.upto > s.frac) || !s.frac_at) return null;
+  const begun = s.run_started || s.started, at = Math.min(s.frac_at, now);
+  const pace = s.frac >= 0.05 && at - begun >= 30 ? (at - begun) / s.frac : s.typical ? s.typical : null;     // seconds a whole step
+  if (!pace) return null;
+  const x = (now - at) / (pace * (s.upto - s.frac));
+  const g = x <= 0.8 ? x : 0.8 + 0.2 * (1 - Math.exp(-(x - 0.8) / 0.2));
+  return s.frac + (s.upto - s.frac) * Math.max(0, g);
 }
 function stepTimeBar(s){
   const t = stepLeft(s);

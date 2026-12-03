@@ -39,10 +39,13 @@ class Tracker:
     def _step(self, key: str) -> dict | None:
         return next((s for s in self.steps if s["key"] == key), None)
 
-    def update(self, key: str, frac: float = 0.0, detail: str | None = None, count: tuple[int, int, str] | None = None) -> None:
+    def update(self, key: str, frac: float = 0.0, detail: str | None = None, count: tuple[int, int, str] | None = None,
+               upto: float | None = None) -> None:
         """Report progress on a step, which also ends any step before it. Where the steps that
         don't run a tool get stopped: raises Cancelled if the job has been. count: (done, of, what), as "2/17
-        climbs", for the UI to show what's done rather than frac, where the detail doesn't say "x of y"."""
+        climbs", for the UI to show what's done rather than frac, where the detail doesn't say "x of y". upto: the
+        fraction its next report will say, where it says nothing in between (a tool's phase that prints nothing till it
+        ends), for the page to move its bar towards at its pace meanwhile (stepDone())."""
         jobctl.check()
         with self._lock:
             s = self._step(key)
@@ -65,13 +68,17 @@ class Tracker:
             if min(float(frac), 1.0) > s["frac"]:
                 s["frac_at"] = now      # when it last moved on: its pace (steptimes.step_left())
             s["frac"] = max(s["frac"], min(float(frac), 1.0))
+            if upto is not None and upto > s["frac"]:
+                s["upto"] = min(float(upto), 1.0)
+            else:
+                s.pop("upto", None)
             if detail is not None:
                 s["detail"] = detail
             if count is not None:
                 s["count"] = list(count)
             self._flush(changed)
 
-    def times(self, key: str, started: float | None, frac_at: float | None) -> None:
+    def times(self, key: str, started: float | None, frac_at: float | None, upto: float | None = None) -> None:
         """When a step began and last moved on where it runs (a machine's, "@@times"), for a tracker that began following
         it later: as after a restart here, which took a step up hours in as if it had just begun."""
         with self._lock:
@@ -84,6 +91,9 @@ class Tracker:
                 s["run_from"] = started
             if frac_at and frac_at > s.get("frac_at", 0):
                 s["frac_at"] = frac_at
+            if upto and upto > s["frac"]:
+                s["upto"] = min(upto, 1.0)
+            self._flush(False)
 
     def end(self, key: str, state: str = "done", detail: str | None = None) -> None:
         """End a step, as one alongside the others is ended when its thread is done."""
@@ -167,6 +177,7 @@ class Tracker:
                            **({"started": round(s["started"], 1)} if "started" in s else {}),
                            **({"run_started": round(s["run_from"], 1)} if s.get("runs") and "run_from" in s else {}),
                            **({"frac_at": round(s["frac_at"], 1)} if s["state"] == "running" and "frac_at" in s else {}),
+                           **({"upto": round(s["upto"], 4)} if s["state"] == "running" and "upto" in s else {}),
                            **({"seconds": round(sum(s["runs"]), 1)} if s.get("runs") else {}),
                            **({"runs": [round(r, 1) for r in s["runs"]]} if len(s.get("runs") or []) > 1 else {})}
                           for s in self.steps]}

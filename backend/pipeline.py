@@ -605,17 +605,19 @@ def _phases(tracker: Tracker, key: str, *phases: tuple[str, float, float]) -> Ca
     """A log watcher: each phase is (regex, fraction of the step at its start, and at its end).
 
     The regex's groups give progress within the phase: "12 (37.5%" style with one group
-    (a percentage), "[3/72]" style with two (a count), or none for a phase that just ended.
+    (a percentage), "[3/72]" style with two (a count), or none for a phase that just ended. Each report says where the
+    next will be (the phase's end, or once it's ended the next phase's), for the page's bar to move on meanwhile.
     """
     compiled = [(re.compile(rx), lo, hi) for rx, lo, hi in phases]
 
     def watch(line: str) -> None:
-        for rx, lo, hi in compiled:
+        for i, (rx, lo, hi) in enumerate(compiled):
             m = rx.search(line)
             if m:
                 g = m.groups()
                 within = int(g[0]) / max(1, int(g[1])) if len(g) == 2 else float(g[0]) / 100 if g else 1.0
-                tracker.update(key, lo + (hi - lo) * within)
+                upto = hi if within < 1 else compiled[i + 1][2] if i + 1 < len(compiled) else None
+                tracker.update(key, lo + (hi - lo) * within, upto=upto)
                 return
     return watch
 

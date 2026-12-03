@@ -185,6 +185,26 @@ try:
     for line in ("@@progress texture 0.6000", "@@times texture 1234.5 1300.0"):
         assert compute.follow(line, t5, lambda m: (_ for _ in ()).throw(AssertionError(m))) is None
     assert t5.snapshot()["steps"][0]["started"] == 1234.5
+    # where its next report will be, for the page's bar between a tool's silent milestones
+    import pipeline  # noqa: E402
+    t6 = progress.Tracker([("texture", "Texture", 1)])
+    watch = pipeline._phases(t6, "texture", (r"Initialized views \d+ \(([\d.]+)%", 0, 0.05),
+                             (r"Assigning the best view .*completed", 0.05, 0.6), (r"Generating texture atlas .*completed", 0.6, 0.97))
+    watch("Initialized views 10 (50.00%, 26s, ETA 18s)...")
+    st = t6.snapshot()["steps"][0]
+    assert st["frac"] == 0.025 and st["upto"] == 0.05, st
+    watch("Initialized views 185 (100%, 56s667ms)")
+    assert t6.snapshot()["steps"][0]["upto"] == 0.6, "views done: the next report is the faces' views'"
+    watch("15:40:23 [ScnTextr] Assigning the best view to each face completed: 4058811 faces, 283400 patches (17m656ms)")
+    st = t6.snapshot()["steps"][0]
+    assert st["frac"] == 0.6 and st["upto"] == 0.97, st
+    watch("08:52:33 [ScnTextr] Generating texture atlas and image completed: 88995 patches")
+    assert "upto" not in t6.snapshot()["steps"][0], "the last phase ended: nothing to come"
+    t7 = progress.Tracker([("texture", "Texture", 1)])
+    for line in ("@@progress texture 0.6000", "@@times texture 1234.5 1300.0 0.9700"):
+        compute.follow(line, t7, print)
+    assert t7.snapshot()["steps"][0]["upto"] == 0.97
+    compute.follow("@@times texture 1234.5 1300.0", t7, print)       # an older machine's
     print("time left OK")
     print("ALL TIMINGS TESTS PASSED")
 finally:

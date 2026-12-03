@@ -164,9 +164,9 @@ def follow(line: str, tracker, log: Log) -> dict | None:
             tracker.update(key, float(frac), json.loads(detail) if detail else None)
             return None
         if line.startswith("@@times "):      # when the step began and last moved on, on the machine
-            _, key, started, frac_at = line.split(" ", 3)
+            _, key, started, frac_at, *upto = line.split(" ")
             if hasattr(tracker, "times"):
-                tracker.times(key, float(started) or None, float(frac_at) or None)
+                tracker.times(key, float(started) or None, float(frac_at) or None, float(upto[0]) if upto else None)
             return None
         if line.startswith("@@result "):
             result = json.loads(line[len("@@result "):])
