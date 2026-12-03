@@ -248,6 +248,12 @@ def add(kept_mesh: Path, unpacked: Path, images: Path, masks: Path | None, work:
     if None in args:        # masks then, none now: without
         i = args.index(None)
         del args[i - 1:i + 1]
+    if "--ImageReader.single_camera" in args:     # the model's one camera can't take photos of another size or lens
+        import lenses
+        i = args.index("--ImageReader.single_camera") + 1
+        if args[i] == "1" and not lenses.one_camera([images / n for n in photos])[0]:
+            args[i] = "0"
+            log("the new photos aren't all of the model's one camera: a camera each")
     device = "1" if extract.get("device") == "gpu" else "0"
     names = work / "new-photos.txt"
     names.write_text("\n".join(new) + "\n")

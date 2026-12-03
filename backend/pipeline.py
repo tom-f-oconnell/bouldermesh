@@ -27,6 +27,7 @@ from typing import Callable
 import diagnostics
 import gputurn
 import incremental
+import lenses
 import meshopts
 import neighbours
 import occlusion
@@ -1782,16 +1783,18 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
         """Features, matching, the mapper and the rest step, each where not finished: the largest model and how many it places."""
         cmd = [COLMAP, "feature_extractor", "--database_path", str(db), "--image_path", str(images),
                "--ImageReader.camera_model", "SIMPLE_RADIAL"]
+        one, lens_why = True, ""
         if internet:
             cmd += ["--ImageReader.single_camera", "0", "--FeatureExtraction.max_image_size", "2400"]
         else:
-            cmd += ["--ImageReader.single_camera", "1"]
+            one, lens_why = lenses.one_camera([p for p in images.iterdir() if p.suffix.lower() in (".jpg", ".jpeg", ".png")])
+            cmd += ["--ImageReader.single_camera", "1" if one else "0"]
         if masks:
             cmd += ["--ImageReader.mask_path", str(masks)]
         threads, why = extract_threads()
         cmd += ["--FeatureExtraction.num_threads", str(threads)]
         if not _finished(work, "features"):
-            log(f"== COLMAP: feature extraction ({'internet-collection' if internet else 'single-camera'} settings; {why})")
+            log(f"== COLMAP: feature extraction ({'internet-collection' if internet else 'single-camera' if one else 'own photos, ' + lens_why} settings; {why})")
             tracker.update("features", 0, f"0 of {n_images} photos")
             watch = _phases(tracker, "features", (r"Processed file \[(\d+)/(\d+)\]", 0, 1))
             device = None
