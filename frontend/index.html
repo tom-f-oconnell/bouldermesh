@@ -5425,6 +5425,9 @@ function projectCard(p, into, twin, n){
         ${p.adding?.was ? `<button class="sec sm viewwas" title="The version of ${esc(p.adding.climb)}'s mesh made with these photos, kept as an older version, with the beta marked on it">View it with these</button>` : ''}
         ${p.adding?.in && isOwner() ? `<button class="sec sm takeout owneronly" title="Takes these photos out of ${esc(p.adding.climb)}'s own, and puts its mesh back to the version before them, with that version's beta, size and scenery; or, if it's been meshed again since for other reasons, meshes it again without them">Take out of its climb</button>` : ''}
         ${p.climb_id?`<button class="sec sm climb">Climb</button>`:''}
+        ${(p.kind === 'user' || p.user_id) && (editor || myProject(p)) ? `<button class="sec sm photovis" title="${p.photos_public
+          ? 'Anyone may see its photos now. Keep them to whoever uploaded them and the site\'s editors again (its mesh stays as it is)'
+          : 'Its photos are seen only by whoever uploaded them and the site\'s editors, even where its mesh is anyone\'s. Let anyone see them'}">${p.photos_public ? 'Hide photos' : 'Show photos to all'}</button>` : ''}
         <span class="grow"></span><button class="danger sm del" title="Delete project">✕</button>
       </div>
       <div class="prog"></div>
@@ -5495,6 +5498,16 @@ function projectCard(p, into, twin, n){
       } catch (e) { toast(e.message, 10000); }
     });
     d.querySelector('.climb')?.addEventListener('click', () => openClimb(p.climb_id));
+    d.querySelector('.photovis')?.addEventListener('click', async ev => {
+      const b = ev.currentTarget, show = !p.photos_public;
+      if (show && !confirm(`Let anyone see the photos of "${p.name}"? Its videos stay as each is set.`)) return;
+      b.disabled = true;
+      try {
+        await api(`/api/projects/${p.id}/photos-public`, { method: 'POST', json: { public: show } });
+        toast(show ? 'Anyone may see its photos now' : 'Its photos are seen only by whoever uploaded them and editors now', 5000);
+        refreshProjects();
+      } catch (e) { b.disabled = false; toast(e.message, 8000); }
+    });
     d.querySelector('.del').onclick = async () => {
       if (!await projectSure(p, 'delete')) return;
       try { await api(`/api/projects/${p.id}`, {method:'DELETE'}); }

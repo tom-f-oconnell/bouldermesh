@@ -169,17 +169,20 @@ for pid, mid in NAMES:
         (server.MESHES / mid / f).write_bytes(b"{}")
     (server.MESHES / mid / "cameras.json").write_text("[]")
     (server.PROJECTS / pid / "photos" / "notes.txt").write_text("SECRET")
+# an upload's photos are its account's and editors' alone, even where its mesh is anyone's (Dec 3, 2026), until shown
+PHOTOS = {"nobody": set(), "other": set()}
 links = {}
 for who, (headers, may) in MAY.items():
+    sees = PHOTOS.get(who, may)
     for (pid, mid), name in NAMES.items():
         for path in (f"/photos/{pid}/cap_1.jpg", f"/photos/{pid}/rejected/card_cap_2.jpg"):
             st, h, body = raw(path, headers)
-            assert (st == 200) == (name in may), (who, name, path, st)
+            assert (st == 200) == (name in sees), (who, name, path, st)
             assert b"SECRET" not in body and (st != 200 or not Image.open(io.BytesIO(body)).getexif().get_ifd(0x8825)), (who, name)
-            assert st != 200 or ("no-store" in h["Cache-Control"]) == (name not in SHOWN), (who, name, h["Cache-Control"])
+            assert st != 200 or "no-store" in h["Cache-Control"], (who, name, h["Cache-Control"])
         st, h, body = raw(f"/photos/{pid}/cap_1.jpg?thumb", headers)
-        assert (st == 200) == (name in may) and b"SECRET" not in body, (who, name, "thumb")
-        assert st != 200 or ("no-store" in h["Cache-Control"]) == (name not in SHOWN), (who, name, "thumb")
+        assert (st == 200) == (name in sees) and b"SECRET" not in body, (who, name, "thumb")
+        assert st != 200 or "no-store" in h["Cache-Control"], (who, name, "thumb")
         assert st != 200 or Image.open(io.BytesIO(body)).size == (213, 320), (who, name, "small, and the right way up")
         for f in FILES:
             st, h, _ = raw(f"/meshes/{mid}/{f}", headers)
@@ -190,9 +193,39 @@ for who, (headers, may) in MAY.items():
             assert name in may or raw(f"/api/meshes/{mid}/{what}", headers)[0] == 404, (who, name, what)
         if name in may:
             links[name] = req(f"/api/projects/{pid}", headers)[1]["photo_link"]
-            assert bool(links[name]) == (name not in SHOWN) == bool(req(f"/api/projects/{pid}/photo-groups", headers)[1]["photo_link"]), (who, name)
+            groups = req(f"/api/projects/{pid}/photo-groups", headers)[1]
+            assert bool(links[name]) == (name in sees) == bool(groups["photo_link"]) == bool(groups["groups"]), (who, name)
         if name != "courtyard" and name != "sink":
-            assert (raw(f"/added/{pid}", headers)[0] == 200) == (name in may), (who, name, "added")
+            assert (raw(f"/added/{pid}", headers)[0] == 200) == (name in sees), (who, name, "added")
+# shown by its card's button: by its account or an editor, not by anyone else
+show = f"/api/projects/{rock[0]}/photos-public"
+for uid in (sam, other):
+    server.ACCOUNTS.accept(uid, server.accounts_mod.TERMS_VERSION)
+assert req(show, OTHER, {"public": True})[0] == 403 and req(show, NOBODY, {"public": True})[0] in (401, 403)
+assert req(show, SAM, {"public": "yes"})[0] == 400 and req(f"/api/projects/{rock[0]}", NOBODY)[1]["photos_public"] is False
+assert req(show, SAM, {"public": True})[1] == {"photos_public": True}
+st, h, _ = raw(f"/photos/{rock[0]}/cap_1.jpg")
+assert st == 200 and "no-store" not in h["Cache-Control"] and req(f"/api/projects/{rock[0]}/photo-groups", NOBODY)[1]["groups"]
+assert raw(f"/photos/{desk[0]}/cap_1.jpg")[0] == 404, "only the one shown"
+assert req(f"/api/projects/{rock[0]}", NOBODY)[1]["photos_public"] is True
+assert req(show, EDITOR, {"public": False})[0] == 200 and raw(f"/photos/{rock[0]}/cap_1.jpg")[0] == 404
+assert req(show, SAM, {"public": True})[0] == 200
+# what an upload added to a climb's photos follows that upload's choice
+hv = "00000000ff01"
+(server.PROJECTS / hv / "photos").mkdir(parents=True)
+(server.PROJECTS / hv / "photos" / "up_1.jpg").write_bytes(buf.getvalue())
+(server.PROJECTS / hv / "photos" / "ddg_9.jpg").write_bytes(buf.getvalue())
+(server.PROJECTS / hv / "sources.json").write_text(json.dumps({"files": [{"file": "up_1.jpg", "source": "upload", "added_by": of_climb[0]},
+                                                                       {"file": "ddg_9.jpg", "source": "ddg", "license": "cc-by"}]}))
+server.q("INSERT INTO projects(id,name,created,kind,status) VALUES(?,?,?,?,?)", hv, "a climb's", 99, "harvest", "done", write=True)
+assert raw(f"/photos/{hv}/up_1.jpg")[0] == 404 and raw(f"/photos/{hv}/ddg_9.jpg")[0] == 200
+assert [x["file"] for g in req(f"/api/projects/{hv}/photo-groups", NOBODY)[1]["groups"] for x in g["photos"]] == ["ddg_9.jpg"]
+assert req(f"/api/projects/{hv}", NOBODY)[1]["photo_link"] is None
+link = req(f"/api/projects/{hv}", EDITOR)[1]["photo_link"]
+assert link and raw(f"/photos/{hv}/up_1.jpg?{link}")[0] == 200 and len(req(f"/api/projects/{hv}/photo-groups", EDITOR)[1]["groups"]) == 2
+assert req(f"/api/projects/{of_climb[0]}/photos-public", SAM, {"public": True})[0] == 200 and raw(f"/photos/{hv}/up_1.jpg")[0] == 200
+assert req(f"/api/projects/{desk[0]}/photos-public", SAM, {"public": True})[0] == 200 and raw(f"/photos/{desk[0]}/cap_1.jpg")[0] == 404, \
+    "one kept from visitors whole (no area) keeps its photos back too"
 pid = desk[0]
 assert raw(f"/photos/{pid}/cap_1.jpg?{links['desk']}")[0] == 200 == raw(f"/photos/{pid}/rejected/card_cap_2.jpg?thumb=1&{links['desk']}")[0]
 assert raw(f"/photos/{sink[0]}/cap_1.jpg?{links['desk']}")[0] == 404, "a link is for one upload"

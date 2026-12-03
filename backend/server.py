@@ -368,7 +368,9 @@ def init_db() -> None:
                      ("boulder", "TEXT"), ("job_at", "REAL"),
                      # what an account added (accounts.py): whose; approved: 0 not yet, 1 yes, -1 declined (NULL: the site's
                      # own); and when its account deleted it, which only marks it (user_delete_project())
-                     ("user_id", "TEXT"), ("approved", "INTEGER"), ("approved_by", "TEXT"), ("approved_at", "REAL"), ("deleted_at", "REAL")):
+                     ("user_id", "TEXT"), ("approved", "INTEGER"), ("approved_by", "TEXT"), ("approved_at", "REAL"), ("deleted_at", "REAL"),
+                     # an upload's photos shown to anyone (its project card's button), rather than to its account and editors
+                     ("photos_public", "INTEGER")):
             if c not in cols:
                 con.execute(f"ALTER TABLE projects ADD COLUMN {c} {t}")
         cols = {r[1] for r in con.execute("PRAGMA table_info(meshes)")}
@@ -3910,7 +3912,9 @@ def hold_photos(gid: str, hid: str, hidden: set[str] | None, me: dict | None) ->
                 continue
             scored.append((far / square, cam, u, v, x[2]))
         kept = photos_kept(pid)
-        sign = "?" + photo_link(pid) if kept and may_see(kept, me) else ""
+        if kept and not may_see(kept, me):      # an upload's photos kept from who asks: the hold without them
+            scored = []
+        sign = "?" + photo_link(pid) if kept else ""
         photos = []
         for _, cam, u, v, z in sorted(scored, key=lambda t: t[0]):
             if len(photos) >= HOLD_PHOTOS:
@@ -13535,10 +13539,50 @@ def photo_link_ok(ref: str, qs: dict) -> bool:
 
 
 def photos_kept(pid: str) -> tuple[str | None, str] | None:
-    """Who a project's photos are kept to (withheld_projects()'s), or None: worked out only for uploads, as a page of
-    photos asks for each."""
+    """Who a project's photos are kept to, or None: an upload's are its account's and editors' (the user, Dec 3, 2026:
+    even where its mesh is anyone's) until its card's button shows them (photos_public), and those of an upload kept
+    from visitors whole (withheld_projects()) stay as that has them. Worked out only for uploads, as a page of photos
+    asks for each."""
+    row = q("SELECT kind, user_id, photos_public FROM projects WHERE id=?", pid, one=True)
+    if not row or not (row["kind"] == "user" or row["user_id"]):
+        return None
+    return withheld_projects().get(pid) or (None if row["photos_public"] else (row["user_id"], "editors"))
+
+
+def photo_kept(pid: str, name: str) -> tuple[str | None, str] | None:
+    """Who one of a project's photos is kept to: its project's (photos_kept()), or for one an upload added to a climb's
+    (addition_merge(): its entry's added_by), that upload's."""
+    kept = photos_kept(pid)
+    if kept:
+        return kept
+    by = photo_entry(pid, name).get("added_by")
+    return photos_kept(by) if by and by != pid and re.fullmatch(r"[0-9a-f]+", str(by)) else None
+
+
+def added_kept(pid: str) -> bool:
+    """Whether any of a project's photos were added from an upload whose photos are kept (photo_kept())."""
+    if not (PROJECTS / pid / "sources.json").exists():
+        return False
+    photo_entry(pid, "")        # fills _sources_cache
+    ups = {e.get("added_by") for e in _sources_cache[pid][1].values() if isinstance(e, dict) and e.get("added_by")}
+    return any(photos_kept(u) for u in ups if u != pid)
+
+
+def photos_link_for(pid: str, me: dict | None) -> str | None:
+    """The signed photo_link() of a project's photos for someone who may see those kept of them, else None: an
+    upload's for its account and editors, and a climb's with uploads added to it for editors."""
+    kept = photos_kept(pid)
+    if kept:
+        return photo_link(pid) if may_see(kept, me) else None
+    return photo_link(pid) if me is not None and accounts_mod.is_editor(me) and added_kept(pid) else None
+
+
+def set_photos_public(pid: str, public: bool) -> None:
+    """Show an upload's photos to anyone, or keep them to its account and editors again."""
     row = q("SELECT kind, user_id FROM projects WHERE id=?", pid, one=True)
-    return withheld_projects().get(pid) if row and (row["kind"] == "user" or row["user_id"]) else None
+    if not row or not (row["kind"] == "user" or row["user_id"]):
+        raise ValueError("only an upload's photos can be shown or kept back")
+    q("UPDATE projects SET photos_public=? WHERE id=?", 1 if public else None, pid, write=True)
 
 
 # what of a mesh's folder anyone with its id may fetch though it's kept from visitors: the mesh itself. The rest lists its
@@ -14181,10 +14225,11 @@ def photo_thumb(pid: str, folder: str, name: str, px: int = THUMB_PX) -> Path | 
     return dst
 
 
-def photo_groups(pid: str, climb: str | None = None) -> list[dict]:
+def photo_groups(pid: str, climb: str | None = None, me: dict | None = None) -> list[dict]:
     """A project's photos by where they came from, in the page's order of sources (as SOURCE_INFO), each with what
     the site may show of it ({file, show, page, small: shown only as a SMALL_PX copy, site.small_thumbs}). With climb, a boulder's pooled photos of only that climb's
-    harvests ("own": the boulder's own search), as boulder_panel() counts them."""
+    harvests ("own": the boulder's own search), as boulder_panel() counts them. me: who asks (None: a visitor); an
+    upload's photos kept from them (photo_kept()) are left out."""
     photos = PROJECTS / pid / "photos"
     names = sorted(f.name for f in photos.iterdir() if f.suffix.lower() in PHOTO_EXT) if photos.is_dir() else []
     if climb:
@@ -14196,8 +14241,12 @@ def photo_groups(pid: str, climb: str | None = None) -> list[dict]:
         names = [n for n in names if (whose.get(files[n]) if files.get(n) else None) == (None if climb == "own" else climb)]
     setting, small = settings().get("site.sources"), settings().get("site.small_thumbs")
     by: dict[str, list[dict]] = {}
+    if (kept := photos_kept(pid)) and not may_see(kept, me):     # an upload's, kept from who asks
+        names = []
     for n in names:
         e = photo_entry(pid, n)
+        if e.get("added_by") and not may_see(photo_kept(pid, n), me):    # an upload's added to a climb's, kept
+            continue
         show = policy.source_access(setting, e)
         by.setdefault(e.get("source") or "other", []).append({"file": n, "show": show, "page": e.get("page") or e.get("url"),
                                                                  "small": show != "show" and small})
@@ -15667,7 +15716,7 @@ ACCOUNTS = accounts_mod.Accounts(DATA / "accounts.sqlite")
 USER_MAY = (("POST", r"/api/meshes/[0-9a-f]+/beta/sets"), ("PATCH", r"/api/meshes/[0-9a-f]+/beta/sets/[0-9a-z]+"),
             ("DELETE", r"/api/meshes/[0-9a-f]+/beta/sets/[0-9a-z]+"),
             # what it adds: a project of its own (photos, videos, an app's capture), meshed when its turn comes
-            ("POST", r"/api/projects"), ("POST", r"/api/projects/[0-9a-f]+/(photos|capture|capture/points|capture/log|capture/crash|reconstruct|scenery|scenery/done|area|gym|clips)"),
+            ("POST", r"/api/projects"), ("POST", r"/api/projects/[0-9a-f]+/(photos|capture|capture/points|capture/log|capture/crash|reconstruct|scenery|scenery/done|area|gym|clips|photos-public)"),
             # whether its own upload's mesh shows its splat and its panorama (may_scene())
             ("POST", r"/api/meshes/[0-9a-f]+/scene"),
             # a climb set in a gym it may see, from a mesh it may see (the card's button: one plan at a time is made)
@@ -19209,7 +19258,7 @@ class Handler(BaseHTTPRequestHandler):
             # ---- projects
             if p == "/api/projects":
                 every, areas = q("SELECT id,name,created,status,mesh_id,demo,kind,climb_id,boulder,user_id,approved,deleted_at,adding,"
-                                "harvest IS NOT NULL AS has_harvest, back_wait IS NOT NULL AS back_wait FROM projects ORDER BY created DESC"), project_areas()
+                                "harvest IS NOT NULL AS has_harvest, back_wait IS NOT NULL AS back_wait, photos_public FROM projects ORDER BY created DESC"), project_areas()
                 me = self.who()     # what an account added and nobody approved is its own and the owner's to see; what it deleted, the owner's
                 rows = [r for r in every if not r["user_id"] or (r["approved"] == 1 and not r["deleted_at"]) or
                         (me and (accounts_mod.is_editor(me) or (r["user_id"] == me["id"] and not r["deleted_at"])))]
@@ -19269,7 +19318,8 @@ class Handler(BaseHTTPRequestHandler):
                 proj["harvest"] = json.loads(proj["harvest"]) if proj.get("harvest") else None
                 proj["known_object"] = known_object(m[1])
                 proj["area"] = area_view(proj.get("area"))
-                proj["photo_link"] = photo_link(m[1]) if photos_kept(m[1]) else None
+                proj["photo_link"] = photos_link_for(m[1], self.who())
+                proj["photos_public"] = bool(proj.get("photos_public"))
                 rejected = PROJECTS / m[1] / "rejected"
                 try:
                     clipped = "boulder" in json.loads((PROJECTS / m[1] / "relevance.json").read_text()).get("methods", [])
@@ -19297,8 +19347,8 @@ class Handler(BaseHTTPRequestHandler):
             if m:
                 if not (PROJECTS / m[1]).is_dir():
                     return self.send_json({"error": "not found"}, 404)
-                return self.send_json({"groups": photo_groups(m[1], (qs.get("climb") or [None])[0]),
-                                       "photo_link": photo_link(m[1]) if photos_kept(m[1]) else None})
+                return self.send_json({"groups": photo_groups(m[1], (qs.get("climb") or [None])[0], self.who()),
+                                       "photo_link": photos_link_for(m[1], self.who())})
             m = re.fullmatch(r"/added/([0-9a-f]+)", p)
             if m:   # what an account added, for the owner's phone (added_page())
                 kept = photos_kept(m[1])
@@ -19307,12 +19357,12 @@ class Handler(BaseHTTPRequestHandler):
                     else self.send_json({"error": "not found"}, 404)
             m = re.fullmatch(r"/photos/([0-9a-f]+)/(rejected/)?([A-Za-z0-9._-]+)", p)
             if m:   # rejected photos are named <reason>_<name>; ?thumb: a small copy (photo_thumb())
-                kept = photos_kept(m[1])        # an upload kept from visitors: by a signed link, or asked for by who may see it
+                name = m[3].split("_", 1)[1] if m[2] and "_" in m[3] else m[3]
+                kept = photo_kept(m[1], name)   # an upload's, kept from visitors: by a signed link, or asked for by who may see it
                 if kept and not photo_link_ok(m[1], qs) and not may_see(kept, self.who()):
                     return self.send_json({"error": "not found"}, 404)
                 private = "private, no-store" if kept else None
                 thumb = "thumb" in parse_qs(u.query, keep_blank_values=True)
-                name = m[3].split("_", 1)[1] if m[2] and "_" in m[3] else m[3]
                 shown = policy.source_access(settings().get("site.sources"), photo_entry(m[1], name)) == "show"
                 if not shown and not (thumb and settings().get("site.small_thumbs")):
                     return self.send_json({"error": "not shown: it isn't clearly free to copy"}, 403)
@@ -19878,6 +19928,17 @@ class Handler(BaseHTTPRequestHandler):
                         f.write(part)
                 return self.send_json({"received": have + len(part), "size": state["size"]})
 
+            m = re.fullmatch(r"/api/projects/([0-9a-f]+)/photos-public", p)
+            if m:   # {public}: whether anyone may see an upload's photos, kept to its account and editors until they say
+                body = self.read_json()
+                if not isinstance(body.get("public"), bool):
+                    return self.send_json({"error": "public: true or false"}, 400)
+                try:
+                    set_photos_public(m[1], body["public"])
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 400)
+                append_log(m[1], "photos: anyone may see them" if body["public"] else "photos: seen only by its uploader and editors")
+                return self.send_json({"photos_public": body["public"]})
             m = re.fullmatch(r"/api/projects/([0-9a-f]+)/clips", p)
             if m:   # {name, public}: whether anyone may play a video it uploaded, which only its uploader may until they say
                 body = self.read_json()

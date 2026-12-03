@@ -59,7 +59,8 @@ with tempfile.TemporaryDirectory() as tmp:
         data["images"] = [{"url": f"{B}/photos/{host}/{f}", "kind": "image", "page": None, "title": f, "credit": None, "license": "test",
                            "width": None, "height": None, "source": "test"} for _, f, _ in photos]
         con.execute("UPDATE climbs SET data=? WHERE id=?", (json.dumps(data), cid))
-        con.execute("UPDATE projects SET area=? WHERE id=?", (json.dumps({"name": "Somewhere"}), host))    # in an area: its photos are anyone's
+        # in an area, and its photos shown (its card's button): its photos are anyone's
+        con.execute("UPDATE projects SET area=?, photos_public=1 WHERE id=?", (json.dumps({"name": "Somewhere"}), host))
         con.commit()
         con.close()
         st, _, hv = req(B, "POST", f"/api/climbs/{cid}/harvest", {"sources": ["climb"], "reconstruct": True}, AUTH)
