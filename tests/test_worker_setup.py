@@ -423,4 +423,42 @@ print("a job's input OK")
 
 # --- elsewhere: --setup says what to install by hand
 assert worker.os_release() is not None
+
+# --- a download cut short partway (a link too slow for a whole part, Dec 3, 2026): what came is kept, and the rest
+# fetched from there, rather than the script stopping and taking the same job again for ever
+import http.server
+import threading
+DATA = bytes(range(256)) * 400      # 102400 bytes, sent at most 30000 at a time, each answer saying it's all of the rest
+asked: list[int] = []
+
+
+class CutShort(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        offset = int(self.path.split("offset=")[1])
+        asked.append(offset)
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(DATA) - offset))
+        self.end_headers()
+        self.wfile.write(DATA[offset:offset + 30000])
+        self.close_connection = True
+
+    def log_message(self, *a):
+        pass
+
+
+httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), CutShort)
+threading.Thread(target=httpd.serve_forever, daemon=True).start()
+try:
+    with tempfile.TemporaryDirectory() as tmp:
+        w = object.__new__(worker.Worker)
+        w.server, w.doing = worker.Server(f"http://127.0.0.1:{httpd.server_port}", "t"), {}
+        real_log, worker.log = worker.log, lambda *a: None
+        try:
+            w.fetch("/worker/api/jobs/x", len(DATA), pathlib.Path(tmp) / "input.tar")
+        finally:
+            worker.log = real_log
+        assert (pathlib.Path(tmp) / "input.tar").read_bytes() == DATA and asked == [0, 30000, 60000, 90000], asked
+finally:
+    httpd.shutdown()
+print("a download cut short OK")
 print("ALL WORKER SETUP TESTS PASSED")

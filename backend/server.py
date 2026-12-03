@@ -13403,7 +13403,9 @@ def run_body(mid: str) -> bool:
     every = bool((body_mod.load(mesh_dir) or {}).get("every"))
     try:
         with pullwork.priority(PRIO_BODY_EVERY if every else pullwork.PRIO_BACKFILL):     # after meshing and beta
-            _, back = MACHINES.task("body", files, {"goes": goes, "videos": names}, f"bodies: {mid}", log, version=BODY_SCRIPT)
+            args = {"goes": goes, "videos": names}
+            _, back = MACHINES.task("body", files, args, f"bodies: {mid}", log, version=BODY_SCRIPT,
+                                    same=machine_identity("body", files, args, body_mod.VERSION))
     except compute.ComputeUnavailable as e:
         log(f"waiting for a machine: {e}")
         return True
@@ -13419,11 +13421,16 @@ def run_body(mid: str) -> bool:
 
 def body_existing() -> None:
     """At startup: queue the current meshes whose bodies aren't all made (a climb's one go each, or every go where that
-    was asked for), newest first."""
+    was asked for), newest first; first those a machine was on as it stopped, for them to be taken up from it
+    (pullwork.LASTING)."""
     time.sleep(240)
     if body_ready():
         print(f"bodies: none made: {body_ready()}", flush=True)
         return
+    for j in MACHINES.running():
+        mid = j["label"].removeprefix("bodies: ")
+        if j["task"] == "body" and not j["owner"] and re.fullmatch(r"[0-9a-f]{12}", mid):
+            queue_body(mid, soon=True)
     for m in q("SELECT id FROM meshes WHERE replaced_by IS NULL AND source LIKE 'project:%' ORDER BY created DESC"):
         if (MESHES / m["id"] / betalines.FILE).is_file():
             try:
@@ -13674,7 +13681,8 @@ def mesh_inputs(mid: str, pid: str, photos: list[str]) -> dict[str, Path]:
 STABLE_INPUTS = ("photos/", "masks/", "more/")     # a job's files whose sizes say what they are (machine_identity())
 # those that come and go without its work being any different: what else is kept beside its mesh, such as what a restart
 # works out of it as the server starts (shape.json); and a beta job's videos, as one that came since is done after it
-PASSING_INPUTS = {"beta": ("mesh/", "videos/"), "scale": ("mesh/",), "repack": ("mesh/",), "filter": (), "texture": ()}
+PASSING_INPUTS = {"beta": ("mesh/", "videos/"), "scale": ("mesh/",), "repack": ("mesh/",), "filter": (), "texture": (),
+                  "body": ("mesh/",)}
 
 
 def machine_identity(kind: str, files: dict[str, Path], args: dict, rules) -> dict:

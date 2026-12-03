@@ -1169,10 +1169,11 @@ the ssh agent, asking for its passphrase then rather than after the build (and w
 in tmux: a closed connection ends it. hal's worker needs no restart: `deploy/bouldermesh-worker.service` runs a downloaded
 copy of the script, which updates itself from the server, and every job runs in the server's own image. Only if the
 unit runs this repository's copy (which never updates itself) is it restarted, with sudo. When a restart would lose work in
-progress, it lists it with about how long each has left (`!` for what it would lose: a filtering, beta or size job on a
-machine, which starts over; a job asked for; beta or size found here; harvests, volunteers' uploads, and jobs no machine
-has taken yet only pause, and meshing on a machine carries on through the restart, for its climb to take up after,
-unless the new version changes `MESH_RULES` or what the climb is meshed from) and asks: restart **now**, or **after** what's in progress finishes, the server taking no new work meanwhile, or
+progress, it lists it with about how long each has left (`!` for what it would lose: a machine's copies, pictures,
+backdrop or scenery job, which starts over; a job asked for; beta or size found here; harvests, volunteers' uploads, and
+jobs no machine has taken yet only pause, and meshing, filtering, beta, size, repacking, texturing again and bodies on a
+machine carry on through the restart, to be taken up after, unless the new version changes `MESH_RULES` or what the job
+was asked) and asks: restart **now**, or **after** what's in progress finishes, the server taking no new work meanwhile, or
 cancel (the new image is pulled, and runs at the next restart). Meanwhile machines still take a running harvest's
 filtering, only no new meshing, and the drain ends by itself if `deploy.sh` stops renewing it for 5 minutes (it does
 every 30 s), as when it dies or loses its connection. While it waits, it says what for every 30 s

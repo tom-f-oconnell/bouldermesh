@@ -65,6 +65,7 @@ ever sends: the server can't name a command for it to run. --no-diagnostics turn
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import queue
@@ -126,7 +127,9 @@ from pathlib import Path
 # 40: takes the climber's body through goes (--task body), on machines with a GPU, fetching the model it needs (SAM 3D
 #     Body's weights, 2.8 GB) from the server the first time, into the models cache
 # 41: fits a splat of what's round an upload's own mesh from its own photos (--task splat, given splat.own_task())
-VERSION = 41
+# 42: a download cut short partway keeps what came and carries on from there, rather than stopping the script (which
+#     restarted and took the same job again, for ever, on a link too slow for a part to come whole)
+VERSION = 42
 SCRIPT_PATH = "/worker/bouldermesh_worker.py"     # where the server serves it
 AGENT = "bouldermesh-worker"
 TASKS = ("reconstruct", "beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl", "texture", "body")    # remote_job.py's: meshing a climb, finding
@@ -1173,6 +1176,12 @@ class Server:
                 with urllib.request.urlopen(req, timeout=300) as r:
                     out = r.read()
                     return out if raw else json.loads(out or b"{}")
+            except http.client.IncompleteRead as e:     # cut short: what came, for a caller that carries on from it
+                if raw and e.partial:
+                    return e.partial
+                if not again(f"cut short after {len(e.partial or b'')} bytes"):
+                    raise ConnectionError(f"the server's answer was cut short: {e!r}") from None
+                attempt += 1
             except urllib.error.HTTPError as e:
                 try:
                     e.answer = json.loads(e.read() or b"{}")
@@ -1184,8 +1193,8 @@ class Server:
                     attempt += 1
                     continue
                 raise
-            except (urllib.error.URLError, OSError) as e:
-                if not again(str(e)):
+            except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+                if not again(str(e) or repr(e)):
                     raise
                 attempt += 1
 
@@ -1485,7 +1494,8 @@ class Worker:
         except Gone as e:
             log(f"job {jid} is no longer wanted ({e}): leaving it")
             self.outcome = "gone"
-        except (KeyboardInterrupt, NotHere, OSError):     # this machine's trouble, not the job's: someone else's to do
+        except (KeyboardInterrupt, NotHere, OSError, http.client.HTTPException):     # this machine's trouble (or its
+            # link's), not the job's: someone else's to do
             self.outcome = "given back"
             try:
                 self.server.call(f"{api}/done", {"status": "released"}, tries=1)
@@ -1815,8 +1825,8 @@ class Worker:
                     if e.code == 426:
                         raise turned_away(self.server.url, e, Path(self.args.home).expanduser() if updates else None) from None
                     log(f"the server said: {(getattr(e, 'answer', None) or {}).get('error') or e}")
-                except (NotHere, OSError) as e:
-                    log(f"couldn't do it here ({e}): gave it back; asking again in 5 min")
+                except (NotHere, OSError, http.client.HTTPException) as e:
+                    log(f"couldn't do it here ({e or repr(e)}): gave it back; asking again in 5 min")
                     if not self.args.once:
                         time.sleep(300)
                 finally:

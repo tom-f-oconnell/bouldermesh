@@ -1227,4 +1227,16 @@ with tarfile.open(cams.input) as tar:
 assert cams.version == 29
 board._drop(cams)
 print("kept cameras sent OK")
+# --- a big answer (a part of a job's input) goes a little at a time: the socket's timeout is for each write whole, and
+# 64 MB at once timed out on a link to hal's machines at 260 kB/s (Dec 3, 2026)
+writes: list[int] = []
+h = object.__new__(pullwork.handler_for(None, lambda line: None))
+h.request_version, h.requestline, h.command, h.path, h._headers_buffer = "HTTP/1.1", "GET / HTTP/1.1", "GET", "/", []
+h.client_address = ("127.0.0.1", 1)
+h.wfile = type("W", (), {"write": lambda self, b: writes.append(len(b))})()
+h.send(200, b"x" * (5 * pullwork.WRITE_STEP + 7), "application/octet-stream")
+assert max(writes) <= pullwork.WRITE_STEP and sum(writes) > 5 * pullwork.WRITE_STEP + 7, writes
+assert "body" in pullwork.LASTING, "a body job is kept over a restart, for its mesh to take up again"
+print("big answers in steps OK")
+
 print("ALL MACHINES TESTS PASSED")

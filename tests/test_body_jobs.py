@@ -52,11 +52,12 @@ for n in body.SAM_FILES:
     (server.MODELS / body.SAM_NAME / n).write_bytes(b"x")
 assert server.body_ready() is None
 
-sent, mode = [], {"fail": set()}
+sent, mode, sames = [], {"fail": set()}, []
 
 
 def task(kind, files, args, label, log, tracker=None, version=None, take_within=None, same=None):
     sent.append((kind, sorted(files), args, getattr(pullwork._prio, "value", None), version))
+    sames.append(same)
     back = pathlib.Path(tempfile.mkdtemp(dir=tmp))
     out = back / "out"
     out.mkdir()
@@ -82,6 +83,7 @@ server._bodies.get_nowait()
 assert server.run_body(MID) is False
 kind, files, args, prio, version = sent[-1]
 assert kind == "body" and prio == pullwork.PRIO_BACKFILL and version == server.BODY_SCRIPT
+assert sames[-1]["rules"] == body.VERSION and sames[-1]["fingerprint"], "kept over a restart, for it to be taken up after"
 assert "mesh/mesh.glb" in files and any(f.startswith("videos/") for f in files) and not any("photos/" in f for f in files)
 rec = body.load(d)
 assert [g["t0"] for g in rec["goes"].values()] == [1.25] and not rec["failed"]

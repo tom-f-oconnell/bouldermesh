@@ -69,12 +69,13 @@ import vggt_place
 from volunteers import OffsetError, _client_ip, script_fetch
 
 PART_MAX = 64 * 2**20       # the largest part of a file either way, under Cloudflare's 100 MB a request
+WRITE_STEP = 2**20         # bytes written to a machine at a time, each within the handler's timeout
 MAX_OUTPUT = 4 * 2**30      # what a job may send back: a mesh, its textures, cameras and masks
 CONNECTED = 120             # seconds since a machine last asked or reported for it to count as there
 APPROVAL_WAIT = 90          # seconds a machine awaiting approval waits between asks: under CONNECTED, not to count as gone
 QUIET = 15 * 60             # a job whose machine hasn't been heard from for this long is lost
 POLL = 15                   # seconds a machine with nothing to do waits before asking again
-LASTING = ("reconstruct", "abtest", "filter", "beta", "scale", "repack", "texture")    # the kinds of job kept over a restart, for what asked
+LASTING = ("reconstruct", "abtest", "filter", "beta", "scale", "repack", "texture", "body")    # the kinds of job kept over a restart, for what asked
                                                                 # for them to take up again
 ORPHAN_AFTER = 24 * 3600   # a meshing job kept over a restart that no climb takes up again in this long goes
 AGE_FIRST = 1800            # a beta or size job queued this long goes ahead of meshing (not of filtering), so it isn't starved
@@ -1245,7 +1246,11 @@ def handler_for(board: Board, log: Callable[[str], None]):
             for k, v in (headers or {}).items():
                 self.send_header(k, v)
             self.end_headers()
-            self.wfile.write(body)
+            # a little at a time: the socket's timeout is for each write whole, and a part of a job's input (PART_MAX)
+            # written at once timed out on a link slower than PART_MAX in that time (Dec 3, 2026: 260 kB/s to hal's)
+            view = memoryview(body)
+            for at in range(0, len(body), WRITE_STEP):
+                self.wfile.write(view[at:at + WRITE_STEP])
 
         def json(self, obj, code: int = 200) -> None:
             self.send(code, json.dumps(obj).encode())
