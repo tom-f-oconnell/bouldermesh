@@ -420,12 +420,16 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #ytpip .head button{padding:0 6px;line-height:1.5} #ytpip .tolist{display:none}
   #ytpip .frame{position:relative;width:100%;aspect-ratio:16/9;min-height:200px;background:#000;border-radius:4px;overflow:hidden}
   #ytpip iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+  #ytpip .frame.file{max-height:min(50vh,420px)} #ytpip .frame video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:none} #ytpip .frame video.on{display:block}
+  #ytpip .clips{display:flex;gap:4px;overflow-x:auto;margin-bottom:5px} #ytpip .clips[hidden]{display:none}
+  #ytpip .clips button{flex:none;max-width:12em;padding:0 6px;line-height:1.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #ytpip .clips button[aria-pressed=true]{border-color:var(--acc);color:var(--acc)}
   #ytpip .say{color:var(--mute);margin-top:5px;line-height:1.35} #ytpip .say:empty{display:none}
   #viewer.ytopen:not(.ytfolded) #vbetadbg{max-height:calc(100% - 360px)}
-  #vbetavids .ytback{display:block;width:100%;margin:2px 0 5px}
+  #vbetavids .ytback{display:block;width:100%;margin:2px 0 5px} #vbetavids .bv .gplay{flex:none;padding:0 5px;font-size:11px;line-height:1.5}
   @media (max-width:860px){
     #ytpip,#ytpip.big{left:8px;right:8px;width:auto;max-width:none;bottom:calc(var(--vbl-h,30px) + 26px);font-size:13px}
-    #ytpip .bigger{display:none} #ytpip .tolist{display:inline-block}
+    #ytpip .bigger{display:none} #ytpip .tolist{display:inline-block} #ytpip .frame.file{max-height:36vh}
     #viewer.ytopen:not(.ytfolded) #vbetavids{display:none}
     #viewer.ytopen:not(.ytfolded) #vbetadbg{max-height:calc(100% - 340px)}
   }
@@ -7564,7 +7568,8 @@ function renderBetaVids(){
       <input type="checkbox" ${ms.every(m => b.shown.has(m.tag)) ? 'checked' : ''} aria-label="Show their holds">
       <span class="who">${esc(vidWho(v))}</span><span class="t">${esc(v.name || v.title || v.url)}</span><small>${n(k)} · ${ms.length} videos</small>
       ${mg ? '' : `<button class="sm sec vopen" aria-expanded="${open}" title="${open ? 'Fold its videos away' : 'Show its videos one by one'}">${open ? '▾' : '▸'}</button>`}
-      ${!mg && mayMerge(v.tag) ? `<button class="sm sec vsplit" title="Show its videos one by one in the list again, keeping their names">Split</button>` : ''}</div>`
+      ${!mg && mayMerge(v.tag) ? `<button class="sm sec vsplit" title="Show its videos one by one in the list again, keeping their names">Split</button>` : ''}
+      ${!mg && !ch && ms.some(playsHere) ? `<button class="sm sec gplay" title="Play them here one after another, from just before the send (or the first's first go shown)">▶</button>` : ''}</div>`
       + (open ? ms.map(m => vidRow(m, true)).join('') : '');
   }
   function vidRow(v, member){ return [v].map(v =>
@@ -7575,7 +7580,7 @@ function renderBetaVids(){
       <button class="sm sec vrename" aria-label="Rename" title="${renameTitle(v)}">✎</button><button class="sm sec vhide" title="${hideTitle(v)}">${v.hidden ? 'Unhide' : 'Hide'}</button>
       ${v.holds?.length ? `<button class="sm sec vholds" aria-pressed="${b.editVid === v.tag}" title="${HOLDS_TITLE}">${b.editVid === v.tag ? 'Done' : 'Holds'}</button>` : ''}` : ''}
       ${mayBeta() && !ch && onLine(v).length ? `<button class="sm sec vcopy" title="Copy its holds to a set of beta${account ? ' of your own' : ''}, to change">Copy</button>` : ''}
-      ${!ch && v.play ? `<a class="vplay" href="${esc(v.play)}" target="_blank" rel="noopener" title="Play the video${v.video_public ? '' : ': only its uploader and the site\'s editors can'}">▶</a>` : ''}${ch || !v.url || uploadedVideo(v.url) ? '' : `<a class="vplay" href="${esc(videoAt(v.url, videoStart(v)))}" target="_blank" rel="noopener" title="${ytId(v.url) ? 'Play it here, from just before its send (or its first go shown). Ctrl-click (⌘ on a Mac): open it on YouTube there' : 'Open the video'}">▶</a>`}</div>${editor && !ch && b.editVid === v.tag ? holdListHtml(v) : ''}`).join(''); }
+      ${!ch && v.play ? `<a class="vplay" href="${esc(v.play)}" target="_blank" rel="noopener" title="Play it here, from just before its send (or its first go shown)${v.video_public ? '' : ' (only its uploader and the site\'s editors can)'}. Ctrl-click (⌘ on a Mac): open it in a tab of its own">▶</a>` : ''}${ch || !v.url || uploadedVideo(v.url) ? '' : `<a class="vplay" href="${esc(videoAt(v.url, videoStart(v)))}" target="_blank" rel="noopener" title="${ytId(v.url) ? 'Play it here, from just before its send (or its first go shown). Ctrl-click (⌘ on a Mac): open it on YouTube there' : 'Open the video'}">▶</a>`}</div>${editor && !ch && b.editVid === v.tag ? holdListHtml(v) : ''}`).join(''); }
   if (ch?.replica) {
     const all = chosenHolds(b), kept = all.filter(h => !ch.left.has(h.id));
     el.innerHTML += `<div class="row"><button class="sm go"${kept.length ? '' : ' disabled'}>${kept.length ? `Set ${kept.length === all.length ? `all ${n(all.length)}` : `${kept.length} of ${n(all.length)}`}` : 'Tap holds to put them back'}</button>
@@ -7655,6 +7660,7 @@ function renderBetaVids(){
       renderBetaVids();
     });
     row.querySelector('.vsplit')?.addEventListener('click', () => splitVideos(b, tag));
+    row.querySelector('.gplay')?.addEventListener('click', () => playGroup(b, tag));
     row.onclick = ev => {
       if (ch || ev.target.closest('input, a, button')) return;
       b.focus = b.focus === tag ? null : tag;
@@ -7678,7 +7684,7 @@ function renderBetaVids(){
     if (row.nextElementSibling?.classList.contains('vholdlist')) wireHoldList(row.nextElementSibling, b, tag);
     row.querySelector('.dbg')?.addEventListener('click', () => openBetaDebug(tag));
     row.querySelector('.vplay')?.addEventListener('click', ev => {
-      if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button || !ytId(v.url)) return;     // opened in a new tab, as a link is
+      if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button || !ytId(v.url) && !fileLink(v)) return;     // opened in a new tab, as a link is
       ev.preventDefault(); holdCycle = null; playVideo(v, videoStart(v));
     });
     row.onclick = ev => {
@@ -8123,10 +8129,11 @@ addEventListener('keydown', ev => { if (ev.key === 'Escape' && yt && !dbg && !ev
 // A hold of a video clicked in the view plays it from just before that hold was first held on the video's send, else
 // on a go whose holds are shown, else at all; clicked again, the next time it was held, and so round (the holds of
 // several videos on one spot count as one hold). Ctrl-click (⌘ on a Mac) or a middle click opens the video at its
-// source at that time instead, as do the list's ▶ and Debug's timeline; a video that isn't on YouTube always opens
-// there. Nothing is drawn over the player, as YouTube's terms don't allow it: the holds held as it plays are drawn
+// source at that time instead, as do the list's ▶ and Debug's timeline. A video uploaded here plays in the same place
+// from the site's own copy (playFile()), where its viewer may play it; any other video always opens at its source.
+// Nothing is drawn over the player, as YouTube's terms don't allow it: the holds held as it plays are drawn
 // bigger in the view instead, and Debug, open on the same video, follows it. yt: {v, id, iframe, player, ready, want,
-// state, folded, timer}
+// state, folded, timer, file, clips, row}
 const YT_LEAD = 1.5;      // played from this long before a hold was taken, to see the move to it
 const YT_STEP_MS = 400;     // clicks on the same hold quicker than this are one (a double click's second, say)
 const ytId = url => String(url || '').match(/(?:youtube(?:-nocookie)?\.com\/(?:watch\?(?:[^#]*&)?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([\w-]{11})/)?.[1] || null;
@@ -8221,7 +8228,7 @@ function holdClick(tab, ev){
   if (!c.uses.length) { toast('When this hold was held isn\'t known (it was marked by hand)', 4000); return true; }
   const u = c.uses[c.i], say = useSay(c);
   if (dbg) { dbg.video?.pause(); debugSeek(u.t0, true); toast(say, 4000); }
-  else if (tab) { openAt(u.v.url, u.t0 - YT_LEAD); toast(say, 4000); }
+  else if (tab) { open(vidAt(u.v, u.t0 - YT_LEAD), '_blank', 'noopener'); toast(say, 4000); }
   else playVideo(u.v, u.t0 - YT_LEAD, say);
   return true;
 }
@@ -8241,35 +8248,48 @@ const loadYtApi = () => ytApi ||= new Promise((ok, no) => {
   s.onerror = () => { ytApi = null; no(new Error('YouTube\'s player couldn\'t be loaded')); };
   document.head.appendChild(s);
 });
-const ytOn = url => !!yt && !!url && yt.id === ytId(url);
+const ytOn = url => !!yt && !!url && (yt.file ? yt.v?.url === url : yt.id === ytId(url));
 const ytTime = () => { try { return yt?.ready ? yt.player.getCurrentTime() : null; } catch { return null; } };
-// a video played from t: in the player if it's on YouTube, else opened at its source
+// a video uploaded here that its viewer may play (its signed link: uploaded_beta()), played in the same player beside
+// the view, from the site's own copy, as a video on YouTube is from YouTube's
+const fileLink = v => !ytId(v?.url) && v?.play ? v.play : null;
+// a video's page at t: its source's (videoAt()), or the site's own copy's, by a media fragment
+const vidAt = (v, t) => fileLink(v) ? `${v.play}#t=${Math.max(0, Math.floor(t || 0))}` : videoAt(v.url, t);
+// a video played from t: in the player if it's on YouTube or uploaded here, else opened at its source
 function playVideo(v, t, say = ''){
-  const id = ytId(v.url);
-  if (!id) return openAt(v.url, t);
+  const id = ytId(v.url), file = fileLink(v);
+  if (!id && !file) return uploadedVideo(v.url) ? toast('Its uploader hasn\'t made this video public', 5000) : openAt(v.url, t);
   const b = betaState, el = $('#ytpip');
+  if (yt && yt.file !== !!file) ytDropPlayer();      // the other kind of player in its place
   if (!yt) {
     yt = { folded: false, focusBefore: b?.focus ?? null };
-    el.innerHTML = `<div class="head"><b></b><a class="out" target="_blank" rel="noopener" title="Open it on YouTube, at the time it's at here">YouTube ↗</a>
+    el.innerHTML = `<div class="head"><b></b><a class="out" target="_blank" rel="noopener"></a>
         <button class="sm sec bigger" title="Bigger, or smaller again">⤢</button>
         <button class="sm sec tolist" title="Back to the list of beta (the video waits)">List</button>
         <button class="sm sec close" aria-label="Close the video" title="Close the video">✕</button></div>
-      <div class="frame"></div><div class="say" aria-live="polite"></div>`;
+      <div class="clips" hidden></div><div class="frame"></div><div class="say" aria-live="polite"></div>`;
     el.querySelector('.close').onclick = ytClose;
     el.querySelector('.bigger').onclick = () => el.classList.toggle('big');
     el.querySelector('.tolist').onclick = () => ytFold(true);
-    const out = el.querySelector('.out'), at = () => { out.href = videoAt(yt.v.url, ytTime() ?? yt.want?.t ?? 0); };
+    const out = el.querySelector('.out'), at = () => { out.href = vidAt(yt.v, ytTime() ?? yt.want?.t ?? 0); };
     for (const e of ['pointerdown', 'focus', 'mouseenter']) out.addEventListener(e, at);
   }
+  yt.file = !!file;
   Object.assign(yt, { v, want: { id, t } });
   el.querySelector('.head b').textContent = v.name || v.title || 'A video';
   el.querySelector('.head b').title = v.title || v.url;
-  el.querySelector('.out').href = videoAt(v.url, t);
+  const out = el.querySelector('.out');
+  out.textContent = file ? 'Open ↗' : 'YouTube ↗';
+  out.title = file ? 'Open it in a tab of its own, at the time it\'s at here' : 'Open it on YouTube, at the time it\'s at here';
+  out.href = vidAt(v, t);
   el.querySelector('.say').textContent = say;
   el.hidden = false; $('#viewer').classList.add('ytopen');
-  // its holds picked out, in place of the set or video picked before (back as it was once the player's closed)
-  if (b && v.tag && v.holds?.length) { b.shown.add(v.tag); b.focus = v.tag; }
+  // its holds picked out (all its merged group's), in place of the set or video picked before (back as it was once the
+  // player's closed)
+  const group = mergedWith(b, v);
+  if (b && v.tag && group.some(x => x.holds?.length)) { for (const x of group) b.shown.add(x.tag); b.focus = yt.focused = group.length > 1 ? headTag(b, v) : v.tag; }
   ytFold(false);
+  if (file) return playFile(v, t);
   if (yt.ready) {
     if (yt.id !== id) yt.player.loadVideoById({ videoId: id, startSeconds: t });
     else { yt.player.seekTo(t, true); yt.player.playVideo(); }
@@ -8295,6 +8315,7 @@ function playVideo(v, t, say = ''){
           if (yt !== mine) return;
           yt.state = ev.data;
           if (ev.data === 1 && dbg && ytOn(dbg.data.url)) dbg.video?.pause();     // one of the two at a time
+          if (ev.data === 0) ytNext();
         },
         onError: ev => {
           if (yt !== mine) return;
@@ -8307,6 +8328,101 @@ function playVideo(v, t, say = ''){
     }).catch(e => { if (yt === mine) el.querySelector('.say').textContent = `${e.message}: YouTube ↗ opens it there.`; });
     clearInterval(yt.timer); yt.timer = setInterval(ytFollow, 200);
   } else yt.id = id;      // loading still: onReady goes to yt.want
+}
+// the player put away for one of the other kind (YouTube's, or the site's own), keeping the box beside the view
+function ytDropPlayer(){
+  const was = yt, el = $('#ytpip'), clips = el.querySelector('.clips');
+  clearInterval(was.timer);
+  try { was.player?.destroy?.(); } catch {}
+  yt = { folded: was.folded, focusBefore: was.focusBefore, focused: was.focused };
+  el.querySelector('.frame').innerHTML = ''; el.querySelector('.frame').className = 'frame'; el.querySelector('.frame').style.aspectRatio = '';
+  clips.hidden = true; clips.innerHTML = '';
+}
+// Videos uploaded here, in the player beside the view: a <video> each, for the one played and the others its beta may
+// be split across (fileRow()), those loaded ahead so a click on one of their holds, or on the row of them over the
+// player, switches at once. yt.player stands in for YouTube's, so the view follows along and Debug takes turns with it
+// as with YouTube's. yt.clips: {tag: {v, el}}; yt.row: the videos the row offers.
+const FILE_AHEAD = 6;     // of the row's videos, as many as this are loaded ahead; the rest only as far as their length
+function playFile(v, t){
+  const b = betaState, frame = $('#ytpip .frame');
+  frame.classList.add('file');
+  if (!yt.clips) {
+    const me = yt, cur = () => me.clips.get(me.v.tag)?.el;
+    me.clips = new Map(); me.ready = true; me.state = -1;
+    me.player = { getCurrentTime: () => cur()?.currentTime ?? null, pauseVideo: () => cur()?.pause(),
+      playVideo: () => cur()?.play().catch(() => {}), seekTo: s => { const e = cur(); if (e) seekFile(e, s); },
+      destroy: () => { for (const c of me.clips.values()) { c.el.pause(); c.el.removeAttribute('src'); c.el.load(); } } };
+    clearInterval(me.timer); me.timer = setInterval(ytFollow, 200);
+  }
+  yt.row = yt.row?.some(x => x.tag === v.tag) ? yt.row : fileRow(b, v);
+  yt.row.forEach((x, i) => { if (!yt.clips.has(x.tag)) yt.clips.set(x.tag, { v: x, el: fileEl(x, i < FILE_AHEAD ? 'auto' : 'metadata') }); });
+  if (!yt.clips.has(v.tag)) yt.clips.set(v.tag, { v, el: fileEl(v, 'auto') });
+  for (const [tag, c] of yt.clips) { c.el.classList.toggle('on', tag === v.tag); if (tag !== v.tag) c.el.pause(); }
+  const c = yt.clips.get(v.tag);
+  c.v = v; yt.state = -1;
+  fitFrame(c.el); seekFile(c.el, t); c.el.play().catch(() => {});
+  renderClips();
+}
+// the videos the player's row offers beside v, in the list's order: those uploaded here and playable of its merged
+// group, or of a climb it's of (a climb's beta split across clips), or of no climb as it is
+function fileRow(b, v){
+  const head = x => x.into || x.tag, cs = new Set(v.climbs || []);
+  const row = (b?.found?.videos || []).filter(x => fileLink(x) && (x.tag === v.tag || head(x) === head(v)
+    || (x.climbs || []).some(c => cs.has(c)) || !cs.size && !x.climbs?.length));
+  if (!row.some(x => x.tag === v.tag)) row.unshift(v);
+  const mine = new Set(mergedWith(b, v).map(x => x.tag));
+  return [...row.filter(x => mine.has(x.tag)), ...row.filter(x => !mine.has(x.tag))];
+}
+// Videos merged in the list (one climber's clips) play as one: their row's ▶ plays them from the first (from just before
+// its send, if one of them has it there, else the first's), each next one from its start once one ends
+const headTag = (b, v) => v.into && b?.found?.videos?.some(x => x.tag === v.into) ? v.into : v.tag;
+const mergedWith = (b, v) => { const h = headTag(b, v), all = b?.found?.videos || []; return all.some(x => x.into === h) ? all.filter(x => headTag(b, x) === h) : [v]; };
+const playsHere = v => !!(ytId(v.url) || fileLink(v));
+function playGroup(b, head){
+  const ms = mergedWith(b, b.found.videos.find(x => x.tag === head) || { tag: head }).filter(playsHere);
+  const v = ms.find(x => x.attempts?.some?.(g => g.sent)) || ms[0];
+  if (v) { holdCycle = null; playVideo(v, videoStart(v)); }
+}
+function ytNext(){
+  const b = betaState;
+  if (!yt || yt.folded || b?.mid !== shownMesh) return;
+  const ms = mergedWith(b, yt.v).filter(playsHere), next = ms[ms.findIndex(x => x.tag === yt.v.tag) + 1];
+  if (next) { holdCycle = null; playVideo(next, next.begin || 0, `Next of the ${ms.length} merged: ${ms.indexOf(next) + 1} of ${ms.length}`); }
+}
+const seekFile = (e, t) => {
+  t = Math.max(0, t || 0);
+  if (e.readyState) e.currentTime = t;
+  else e.addEventListener('loadedmetadata', () => { e.currentTime = t; }, { once: true });
+};
+// the player's box shaped as the video playing is (a phone's upright one, say), as tall as the CSS lets it be
+const fitFrame = e => { if (e.videoWidth) $('#ytpip .frame').style.aspectRatio = `${e.videoWidth} / ${e.videoHeight}`; };
+function fileEl(x, preload){
+  const me = yt, e = document.createElement('video'), on = () => yt === me && me.v.tag === x.tag;
+  Object.assign(e, { preload, controls: true, playsInline: true, src: x.play });
+  e.addEventListener('playing', () => { if (!on()) return; me.state = 1; if (dbg && ytOn(dbg.data.url)) dbg.video?.pause(); });     // one of the two at a time
+  e.addEventListener('waiting', () => { if (on()) me.state = 3; });
+  e.addEventListener('pause', () => { if (on()) me.state = 2; });
+  e.addEventListener('ended', () => { if (on()) { me.state = 0; ytNext(); } });
+  e.addEventListener('loadedmetadata', () => { if (on()) fitFrame(e); });
+  e.addEventListener('error', () => {
+    if (on()) $('#ytpip .say').innerHTML = `It couldn't be played here: its link may have run out (show the beta again), or this browser
+      doesn't play its format. <a href="${esc(x.play)}" target="_blank" rel="noopener">Open it ↗</a>`;
+  });
+  $('#ytpip .frame').appendChild(e);
+  return e;
+}
+// the row of the videos over the player, numbered (named too where their names differ): one clicked plays from where
+// it was left, or from just before its send
+function renderClips(){
+  const el = $('#ytpip .clips'), row = yt.row || [], nm = x => x.name || x.title || 'A video', named = new Set(row.map(nm)).size > 1;
+  el.hidden = row.length < 2;
+  el.innerHTML = row.map((x, i) => `<button class="sm sec" data-tag="${esc(x.tag)}" aria-pressed="${x.tag === yt.v.tag}" title="${esc(x.title || nm(x))}">${i + 1}${named ? ` · ${esc(nm(x))}` : ''}</button>`).join('');
+  el.querySelectorAll('button').forEach(btn => btn.onclick = () => {
+    const c = yt?.clips?.get(btn.dataset.tag);
+    if (!c || c.v.tag === yt.v.tag) return;
+    holdCycle = null;
+    playVideo(c.v, c.el.played.length ? c.el.currentTime : videoStart(c.v));
+  });
 }
 // on a phone, the player and the list of beta take turns at the foot of the view
 function ytFold(on){
@@ -8322,7 +8438,7 @@ function ytClose(){
   try { yt.player?.destroy?.(); } catch {}
   const b = betaState, was = yt;
   yt = null; holdCycle = null;
-  if (b && b.focus === was.v?.tag) b.focus = was.focusBefore;
+  if (b && b.focus === (was.focused ?? was.v?.tag)) b.focus = was.focusBefore;
   const el = $('#ytpip'); el.hidden = true; el.innerHTML = ''; el.classList.remove('folded');
   $('#viewer').classList.remove('ytopen', 'ytfolded');
   for (const r of b?.rings || []) if (r.userData.hold) r.userData.boost = 1;
