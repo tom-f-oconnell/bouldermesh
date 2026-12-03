@@ -2060,7 +2060,7 @@ gets every optional check; the tests also pass without them.
     python3 tests/test_forget_videos.py # offline: deleting kept videos by hand, on the server and the backup
     python3 tests/test_archive_restore.py # offline: videos volunteers are asked for, sent back from the backup's archive instead
     python3 tests/test_restore_race.py # offline: what the backup sends back isn't taken mid-unpack; half-named photos mended
-    python3 tests/test_tiers.py       # offline: what made each mesh, what's out of date by tier, remaking a tier
+    ./venv/bin/python tests/test_tiers.py # offline: what made each mesh, what's out of date by tier, remaking a tier (needs OpenCV)
     python3 tests/test_pool_split.py  # offline: a boulder's photos not enough together: smaller pools, then each alone
     python3 tests/test_frames.py      # offline: a video's frames on made-up videos: repeats, one shot, an edit's shots, a linked moment, a long video
     python3 tests/test_kept.py        # offline: a mesh made again from its cameras as they were, what they made carried over

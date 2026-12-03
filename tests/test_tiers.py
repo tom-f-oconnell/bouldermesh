@@ -3,9 +3,10 @@
 meshes made by an older pipeline, from the CPU's SIFT without GPU SIFT's being tried or judged, textured by older
 texturing, with photos they weren't made from, and densified while OpenMVS cropped to a region it guessed (roicrop.py);
 each mesh's pipeline record (pipeline.write_record()) and the record
-of meshes from before it (server.pipeline_backfill()). Offline.
+of meshes from before it (server.pipeline_backfill()). Offline; needs OpenCV, which shots are told apart by (the
+venv's: the system Python's has none).
 
-    python3 tests/test_tiers.py
+    ./venv/bin/python tests/test_tiers.py
 """
 from __future__ import annotations
 
@@ -27,6 +28,11 @@ import meshinputs  # noqa: E402
 import pipeline  # noqa: E402
 import reconstruction  # noqa: E402
 import server  # noqa: E402
+
+try:
+    import cv2  # noqa: E402,F401
+except ImportError:
+    sys.exit("needs OpenCV, which shots are told apart by (harvest._Features): run it with ./venv/bin/python")
 
 try:
     # ---- which features a placing kept, and why; which of those the lowest tier takes
