@@ -311,7 +311,8 @@ def fit_views(data: list[dict], centres, points, centre, radius: float, box, log
             lo, hi = (torch.tensor(b, dtype=torch.float32, device=dev) for b in box)
             keep &= ~((means >= lo) & (means <= hi)).all(dim=1)
         cams = torch.tensor(np.asarray(centres), dtype=torch.float32, device=dev)
-        keep &= torch.cdist(means, cams).min(dim=1).values > 0.1 * radius
+        keep &= torch.cat([torch.cdist(means[i:i + 200_000], cams).min(dim=1).values      # in parts: 3M blobs by 1,658 cameras was 18 GB
+                           for i in range(0, len(means), 200_000)]) > 0.1 * radius
         far = torch.linalg.norm(means - torch.tensor(centre, dtype=torch.float32, device=dev), dim=1) > 2 * radius
         keep &= far | (scales.max(dim=1).values < 0.3 * radius)
         weight = opacity * scales.prod(dim=1).pow(1 / 3)        # the most visible first, for the cap
