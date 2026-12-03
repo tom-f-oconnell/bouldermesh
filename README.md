@@ -274,7 +274,8 @@ again.
 - *Keep the mesh before when a rebuild places fewer of the same photos, or has under half its faces*: COLMAP can place
   fewer photos of the same set from one run to the next. When a rebuild had every photo the mesh before placed and
   places fewer, or has under half the faces the mesh before has (one OpenMVS cropped, say), the mesh before stays the
-  current one, and the new one is kept as an older version of it. Neither holds back a mesh made under newer rules.
+  current one, and the new one is kept as an older version of it. Neither holds back a mesh made under newer rules. Rebuilds
+  outside areas (Reconstruct, Retry, uploads) always do this; a version kept aside is made current from its mesh's Versions.
 - *When COLMAP places under 75% of the photos, try 0 more seeds, keeping the best*: within one meshing, COLMAP's placing
   of the photos can be tried again with another random seed (a minute or so for most, much more for big boulders) while
   the model it keeps places under that share of them, and the model placing most is used. 0 in either turns it off, as

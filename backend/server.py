@@ -7320,7 +7320,7 @@ def mark_holds(pid: str, log) -> None:
 
 
 def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = None, resume: bool = False,
-                    keep_better: bool = False, add_to: str | None = None, from_kept: str | None = None) -> str | None:
+                    keep_better: bool = True, add_to: str | None = None, from_kept: str | None = None) -> str | None:
     """Make a project's mesh.
 
     Args:
@@ -7329,7 +7329,9 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
             reconstruction and features (asked back from the backup first, if offloaded); else every photo is placed.
         keep_better: if this places fewer photos than the project's mesh before, from photos that included every one
             that mesh placed (fewer_placed()), or has under half its faces (fewer_faces()), that one stays the current
-            one, and this is kept as an older version of it. Never where the mesh before is old.
+            one, and this is kept as an older version of it (its mesh's Versions make it current). Never where the mesh
+            before is old. On for every rebuild unless an area turns it off: on Dec 3, 2026 a remake of Johnny can't
+            lead that placed 7 of 78 photos (the GPU had left out the rest) took over from one that placed 43.
         from_kept: a mesh whose cameras are taken as they were (kept_cameras(), pipeline._use_kept()): only the dense,
             mesh and texture steps run, and what's made from its cameras is carried over (carry_kept()), its beta and
             size among them. Raises KeptUnusable where it can't be.
@@ -8236,7 +8238,7 @@ def then_boulder(job: dict) -> None:
                f"its boulder wasn't meshed: {said.get('error')}")
 
 
-def run_boulder(pid: str, resume: bool = False, fetch: bool = True, keep_better: bool = False, add_to: str | None = None,
+def run_boulder(pid: str, resume: bool = False, fetch: bool = True, keep_better: bool = True, add_to: str | None = None,
                 wait: bool = False) -> None:
     """Mesh a whole boulder from every photo its climbs' harvests found, in a project and mesh of its own, which
     take nothing from any climb's own; then work out where on it each climb is seen from (viewpoints.py), by the

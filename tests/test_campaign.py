@@ -2583,14 +2583,14 @@ current = lambda: server.q("SELECT mesh_id FROM projects WHERE id=?", kept, one=
 placing[:] = "abcd"
 m1 = server.run_reconstruct(kept)
 placing[:] = "ab"
-m2 = server.run_reconstruct(kept, keep_better=True)
+m2 = server.run_reconstruct(kept)      # kept aside by default
 assert current() == m1 and server.q("SELECT replaced_by FROM meshes WHERE id=?", m2, one=True)["replaced_by"] == m1, "the one before stays"
 assert "fewer than the 4 mesh" in server.read_log(kept) and not server.q("SELECT replaced_by FROM meshes WHERE id=?", m1, one=True)["replaced_by"]
 (server.PROJECTS / kept / "photos" / "d.jpg").unlink()      # not the same photos: one the mesh before placed is gone
 m3 = server.run_reconstruct(kept, keep_better=True)
 assert current() == m3 and server.q("SELECT replaced_by FROM meshes WHERE id=?", m1, one=True)["replaced_by"] == m3
 placing[:] = "a"
-m4 = server.run_reconstruct(kept)
+m4 = server.run_reconstruct(kept, keep_better=False)
 assert current() == m4, "without keep_better, the newest is current"
 faces_made = {"n": 1000}
 
