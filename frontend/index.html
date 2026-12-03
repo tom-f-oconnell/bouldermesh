@@ -3214,12 +3214,12 @@ function renderOrientation(m){
   if (!m || !current) { el.style.display = 'none'; return; }
   const o = m.orientation;
   el.style.display = 'block';
-  if (!o) { el.innerHTML = '<div>' + esc(m.source === 'upload' ? 'Down: unknown (uploads aren\'t levelled).' : 'Down: unknown.') + '</div>' + sizeHtml(m) + madeHtml(m); foldOrient(el); bindSize(el, m); return; }
+  if (!o) { el.innerHTML = '<div>' + esc(m.source === 'upload' ? 'Down: unknown (uploads aren\'t levelled).' : 'Down: unknown.') + '</div>' + sizeHtml(m) + madeHtml(m) + uploadersHtml(m); foldOrient(el); bindSize(el, m); return; }
   const p = o.iphone, hasBoth = !!p.down, used = o.method === 'iphone', agree = o.estimate.photos_agree_deg;
   const key = c => hasBoth ? `<span class="key" style="background:#${c.toString(16).padStart(6, '0')}"></span>` : '';
   el.innerHTML = `<div>${key(COLOR_ESTIMATE)}<b>Framing down estimate:</b> ${used ? `not used, ${p.off_estimate_deg}° from phone gravity` : 'used'}${agree != null ? `; photos' bottom edges a median ${agree}° off` : ''}.</div>
     <div>${key(COLOR_PHONE)}<b>Phone gravity:</b> ${iphoneLine(o)}${p.status === 'no_cameras' && p.kept_with_readings ? '<button class="sm sec rebuild" title="Builds a new mesh and keeps this one. The reading only counts if the new run places that photo, and the new mesh can come out worse.">Rebuild to try it</button>' : ''}</div>` + sizeHtml(m);
-  el.insertAdjacentHTML('beforeend', madeHtml(m));
+  el.insertAdjacentHTML('beforeend', madeHtml(m) + uploadersHtml(m));
   foldOrient(el);
   bindSize(el, m);
   el.querySelector('.rebuild')?.addEventListener('click', async ev => {
@@ -3234,6 +3234,15 @@ function renderOrientation(m){
   for (const [v, color] of [[o.estimate.down, COLOR_ESTIMATE], [p.down, COLOR_PHONE]])
     downArrows.add(new THREE.ArrowHelper(new THREE.Vector3(...v).normalize(), top, length, color, length * .12, length * .05));
   scene.add(downArrows);
+}
+// who uploaded its photos, the biggest few and the rest behind a fold (anonymous accounts as one)
+function uploadersHtml(m){
+  const s = m.sources, by = s?.sources?.find(x => x.source === 'upload')?.by;
+  if (!by?.length) return '';
+  const one = b => `${esc(uploaderName(b))} (${pct(b.photos, s.total)})`;
+  const rest = by.slice(UPLOADERS_SHOWN);
+  return `<div><b>Uploaded by:</b> ${by.slice(0, UPLOADERS_SHOWN).map(one).join(', ')}${rest.length ? ', and' : '.'}${rest.length
+    ? `<details class="uploaders"><summary>${plural(rest.length, 'other')}</summary>${rest.map(one).join(', ')}.</details>` : ''}</div>`;
 }
 // how long it took to make, and where (timings.json)
 function madeHtml(m){
@@ -6367,13 +6376,20 @@ const SOURCE_INFO = {
     license: 'Chosen by each photographer. The harvest only asks for Creative Commons and public-domain photos, which includes non-commercial (NC) and no-adaptations (ND) ones.' },
   google: { name: 'Google images', color: '#9085e9', varies: 'Varies photo to photo, and is almost never stated.',
     license: 'Like DuckDuckGo\'s: images from anywhere on the web, on terms that are rarely stated.' },
-  upload: { name: 'Your own photos', color: '#e66767', license: 'Yours to use, unless someone else took them.' },
+  upload: { name: 'Uploads', color: '#e66767', license: 'Theirs who uploaded them to use, unless someone else took them.' },
   other: { name: 'Other', color: '#7d8597', license: 'Not recorded.' },
 };
 const ORDER = Object.keys(SOURCE_INFO);
 const pct = (n, total) => { const p = 100 * n / total; return p < 1 ? '<1%' : Math.round(p) + '%'; };
 const sourceParts = s => [...s.sources].map(x => ({ ...x, info: SOURCE_INFO[x.source] || SOURCE_INFO.other }))
   .sort((a, b) => ORDER.indexOf(a.source in SOURCE_INFO ? a.source : 'other') - ORDER.indexOf(b.source in SOURCE_INFO ? b.source : 'other'));
+// who uploaded a mesh's photos (its sources' upload "by", named_uploads()): every anonymous account one "anonymous"
+const uploaderName = (b, short) => b.owner ? "the site's owner" : b.name == null ? 'anonymous' : b.name + (b.anon ? (short ? ' (anon)' : ' (anonymous to others)') : '');
+const UPLOADERS_SHOWN = 3;
+function uploadersText(by, total, short){
+  const top = by.slice(0, UPLOADERS_SHOWN), rest = by.slice(UPLOADERS_SHOWN), more = rest.reduce((a, b) => a + b.photos, 0);
+  return top.map(b => `${uploaderName(b, short)} ${pct(b.photos, total)}`).concat(rest.length ? [`${plural(rest.length, 'other')} ${pct(more, total)}`] : []).join(', ');
+}
 const mk = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 let tipFor = null, tipPinned = false;
 function showSourceTip(m, anchor){
@@ -6387,6 +6403,7 @@ function showSourceTip(m, anchor){
     const body = mk('div');
     const count = x.videos ? `${x.photos} frame${x.photos === 1 ? '' : 's'} from ${x.videos} video${x.videos === 1 ? '' : 's'}` : `${x.photos} photo${x.photos === 1 ? '' : 's'}`;
     body.append(mk('b', null, pct(x.photos, s.total)), document.createTextNode(` ${x.info.name} · ${count}`));
+    if (x.by?.length) body.append(mk('div', 'lic', 'By ' + x.by.map(b => `${uploaderName(b)}: ${plural(b.photos, 'photo')}`).join(', ') + '.'));
     body.append(mk('div', 'lic', x.info.license));
     if (x.info.varies) body.append(mk('div', 'lic', x.info.varies + (x.info.perPhoto ? ' ' + Object.entries(x.licenses).map(([l, n]) => `${/^frame from linked beta video|^not recorded/.test(l) ? 'not recorded (harvested earlier)' : l} ×${n}`).join(', ') + '.' : '')));
     row.append(key, body); tip.append(row);
@@ -6406,14 +6423,15 @@ function sourceBar(m){
   if (!s?.total) return null;
   const parts = sourceParts(s);
   const wrap = mk('div', 'srcs'); wrap.tabIndex = 0;
-  wrap.setAttribute('aria-label', 'Photos by source: ' + parts.map(x => `${x.info.name} ${pct(x.photos, s.total)}`).join(', ') + '. Hover, focus or tap for their licences.');
+  const label = x => x.by?.length ? `${x.info.name}: ${uploadersText(x.by, s.total, true)}` : `${x.info.name} ${pct(x.photos, s.total)}`;
+  wrap.setAttribute('aria-label', 'Photos by source: ' + parts.map(label).join('; ') + '. Hover, focus or tap for their licences.');
   const bar = mk('div', 'srcbar'), legend = mk('div', 'srclegend');
   for (const x of parts) {
     const seg = mk('i'); seg.dataset.src = x.source; seg.style.background = x.info.color; seg.style.flex = `${x.photos} 1 0`;
     bar.append(seg);
     const item = mk('span'); item.dataset.src = x.source;
     const key = mk('b'); key.style.background = x.info.color;
-    item.append(key, document.createTextNode(`${x.info.name} ${pct(x.photos, s.total)}`)); legend.append(item);
+    item.append(key, document.createTextNode(label(x))); legend.append(item);
   }
   wrap.append(bar, legend);
   wrap.addEventListener('pointerenter', ev => { if (ev.pointerType === 'mouse' && !tipPinned) showSourceTip(m, wrap); });

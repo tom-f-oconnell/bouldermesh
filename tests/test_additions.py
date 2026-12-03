@@ -132,6 +132,24 @@ with tempfile.TemporaryDirectory() as tmp:
         assert [r["id"] for r in mine(BO)] == [bp] and [r["id"] for r in mine()] == [pid], "each account's own"
         print("an uploader's, without approval OK")
 
+        # --- whose the mesh's uploaded photos are: named to editors; to others, anonymous until an account says otherwise
+        def ups_by(headers):
+            mid = mine(BO)[0]["adding"]["mesh"]
+            for m in req(B, "GET", "/api/meshes", headers=headers)[2]:
+                for x in (m.get("sources") or {}).get("sources") or [] if m["id"] == mid else []:
+                    if x["source"] == "upload":
+                        return x.get("by")
+            return None
+
+        by = soon(lambda: ups_by(AUTH), "the mesh listed with its uploads", 60)
+        assert by and {b["name"] for b in by} <= {"Ana", "Bo"} and all(b.get("anon") for b in by), by
+        assert all("uids" not in x for m in req(B, "GET", "/api/meshes", headers=AUTH)[2] for x in (m.get("sources") or {}).get("sources") or [])
+        assert [b["name"] for b in ups_by(BO)] == [None], "anonymous, as one, to an account that isn't an editor"
+        assert req(B, "POST", "/api/account/settings", {"uploads_anon": False}, BO)[0] == 200
+        named = lambda: [b for b in ups_by(BO) or [] if b["name"] == "Bo" and not b.get("anon")]      # noqa: E731
+        assert soon(named, "Bo's photos under his name, to others", 60)
+        print("uploaders named as each wants OK")
+
         # --- taken out again, in one go. Bo's, the last in: the mesh before it is current again at once, with nothing made
         current = lambda: [m["id"] for m in req(B, "GET", "/api/meshes?current=1", headers=AUTH)[2] if m["source"] == f"project:{hp}" and not m["replaced_by"]]  # noqa: E731
         with_bo, with_later = mine(BO)[0]["adding"]["mesh"], mine()[0]["adding"]["mesh"]

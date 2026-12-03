@@ -7790,6 +7790,52 @@ def _mesh_stamp(mid: str) -> tuple:
         return ()
 
 
+def upload_uids(record: dict, source: str | None) -> list[list]:
+    """Whose a mesh's uploaded photos are: [[account id, or None for the site's owner's, photos], ...], most first. A
+    photo added to a climb's names its upload (added_by), a pooled one the project it came from, any other is the mesh's
+    own project's."""
+    own = source.split(":", 1)[1] if (source or "").startswith("project:") else None
+    count = collections.Counter(p.get("added_by") or p.get("pooled_from") or own
+                                for p in record["photos"] if p.get("source") == "upload")
+    pids = [pid for pid in count if pid]
+    owners = {x["id"]: x["user_id"] for x in q(f"SELECT id, user_id FROM projects WHERE id IN ({','.join('?' * len(pids))})", *pids)} if pids else {}
+    by: collections.Counter = collections.Counter()
+    for pid, n in count.items():
+        by[owners.get(pid)] += n
+    return [[uid, n] for uid, n in by.most_common()]
+
+
+def named_uploads(sources: dict | None, editor: bool, users: dict) -> dict | None:
+    """A mesh's sources (provenance.summary()) for who asks: its uploads' account ids (upload_uids()) as their names,
+    "by": [{name, photos, anon (editors only: shown to others as anonymous), owner (the site's own)}], most first. Accounts
+    whose uploads are anonymous (uploads_anon, until they say otherwise) are one {name: None} to all but editors, as
+    capture_by() has them. users: accounts already looked up, by id, filled in."""
+    if not sources or not any("uids" in x for x in sources["sources"]):
+        return sources
+    out = []
+    for x in sources["sources"]:
+        if "uids" in x:
+            by, anon = [], 0
+            for uid, n in x["uids"]:
+                if uid is None:
+                    by.append({"name": None, "owner": True, "photos": n})
+                    continue
+                if uid not in users:
+                    users[uid] = ACCOUNTS.get(uid) if ACCOUNTS else None
+                user = users[uid]
+                hidden = not user or user.get("uploads_anon") is not False
+                if hidden and not (editor and user):
+                    anon += n
+                else:
+                    by.append({"name": user["name"], "photos": n, **({"anon": True} if hidden else {})})
+            if anon:
+                by.append({"name": None, "photos": anon})
+            x = {k: v for k, v in x.items() if k != "uids"}
+            x["by"] = sorted(by, key=lambda b: -b["photos"])
+        out.append(x)
+    return {**sources, "sources": out}
+
+
 def mesh_files_fields(r: dict) -> None:
     """Fill a mesh's row (from the meshes table) with what's read from its files: MESH_ROW_FIELDS, kept (_mesh_rows)."""
     st = settings()
@@ -7803,7 +7849,10 @@ def mesh_files_fields(r: dict) -> None:
     try:    # one mesh's unreadable file shouldn't empty the whole list
         r["cleanup"] = meshclean.summary(meshclean.load(served_dir(r["id"], r["texture"])))
         r["orientation"] = orientation.load(MESHES / r["id"])
-        r["sources"] = provenance.summary(mesh_record(MESHES / r["id"], copied=False))
+        record = mesh_record(MESHES / r["id"], copied=False)
+        r["sources"] = provenance.summary(record)
+        if up := next((x for x in (r["sources"] or {}).get("sources") or [] if x["source"] == "upload"), None):
+            up["uids"] = upload_uids(record, r["source"])      # named for who asks by named_uploads()
         record = beta_mod.load(MESHES / r["id"])
         r["beta"] = beta_mod.summary(record)
         sets = beta_mod.load_sets(MESHES / r["id"])
@@ -17274,6 +17323,7 @@ def _mesh_list(editor: bool, me: dict | None, waiting: dict[str, tuple]) -> list
     homes = boulder_homes([r for r in rows if not r.get("replaced_by")], pooled_views)
     least, known_on = settings().get("boulders.placed_percent"), climbs_by_area()
     own = scene_own(me["id"]) if me and limited(me) else set()
+    users: dict = {}    # accounts looked up for named_uploads()
     sourced = {c["id"]: c["source"] for c in q(f"SELECT id, source FROM climbs WHERE source IN ({','.join('?' * len(SOURCE_WORDS))})",
                                                *SOURCE_WORDS.values())}
     for r in rows:
@@ -17302,6 +17352,7 @@ def _mesh_list(editor: bool, me: dict | None, waiting: dict[str, tuple]) -> list
                 next(iter(leaves[r["id"]])) if sum(not c["shared"] for c in r["climbs"]) > 1 and len(leaves[r["id"]]) == 1 else None)
         r["boulder_url"] = leaf_url(leaf, urls) if leaf else None
         mesh_files_fields(r)
+        r["sources"] = named_uploads(r.get("sources"), editor, users)
         r["areas"], r["area_path"] = areas(r)
         if off := [a for a in r["areas"] if a in spread]:
             r["off_map"] = off      # areas of it not drawn on the areas map
@@ -19367,6 +19418,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"user": accounts_mod.public(ACCOUNTS.accept(user["id"], body.get("version")))})
             if p == "/api/account/settings":    # its own choices: {beta_vis}, how its new sets of beta show; {uploads_anon}, whether others see its uploads as anonymous; {gyms}, those it climbs at
                 changes = {k: bool(body[k]) for k in ("beta_anon", "uploads_anon") if k in body}
+                if "uploads_anon" in changes and changes["uploads_anon"] != (user.get("uploads_anon") is not False):
+                    forget_mesh_list()      # its name on meshes' photos (named_uploads())
                 if "beta_vis" in body:
                     changes["beta_vis"] = body["beta_vis"]
                     if body["beta_vis"] in accounts_mod.BETA_VIS and (body["beta_vis"] == "anon") != bool(user.get("beta_anon")):
