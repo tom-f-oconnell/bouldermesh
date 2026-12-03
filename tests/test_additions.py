@@ -116,10 +116,18 @@ with tempfile.TemporaryDirectory() as tmp:
         BO = account("Bo", "uploader")
         bp = req(B, "POST", "/api/projects", {"name": "Bo's", "climb_id": cid, "into_climb": True}, BO)[2]["id"]
         assert req(B, "POST", f"/api/projects/{bp}/photos", headers=BO, files=[("photos", "bo.jpg", views[12])])[0] == 200
+        # a frame of a video it uploaded (as frames_from_video() records them): still of that video, when in it, in the climb's
+        assert req(B, "POST", f"/api/projects/{bp}/photos", headers=BO, files=[("photos", "vid_ab12cd34_000.jpg", views[13])])[0] == 200
+        frame = {"file": "vid_ab12cd34_000.jpg", "source": "upload", "url": f"upload:{bp}/lead.mov", "t": 4.5, "title": "lead.mov"}
+        (tmp / "data" / "projects" / bp / "sources.json").write_text(json.dumps({"files": [frame]}))
         st, _, sent = req(B, "POST", f"/api/projects/{bp}/reconstruct", headers=BO)
         assert st == 202 and sent["queued"] and not sent.get("held"), sent
         soon(lambda: mine(BO)[0]["adding"]["mesh"], "an uploader's photos in the climb's mesh, with nobody's approval")
         assert f"up{bp[:8]}_bo.jpg" in ups()
+        joined = {f["file"]: f for f in json.loads((hdir / "sources.json").read_text())["files"] if f.get("added_by") == bp}
+        assert {k: joined[f"vid_up{bp[:8]}_ab12cd34_000.jpg"].get(k) for k in ("url", "t", "title", "credit")} == {
+            "url": frame["url"], "t": 4.5, "title": "lead.mov", "credit": "Bo"}, joined
+        assert "url" not in joined[f"up{bp[:8]}_bo.jpg"], "a photo has no video"
         assert [r["id"] for r in mine(BO)] == [bp] and [r["id"] for r in mine()] == [pid], "each account's own"
         print("an uploader's, without approval OK")
 
@@ -140,7 +148,7 @@ with tempfile.TemporaryDirectory() as tmp:
         for mid in (with_bo, with_later):
             (tmp / "data" / "meshes" / mid / "cameras.json").write_text(json.dumps(cams))
         st, _, out = req(B, "POST", f"/api/projects/{bp}/take-out", headers=AUTH)
-        assert st == 200 and (out["reverted"], out["remeshing"], out["photos"]) == ([with_later], False, 1) and len(out["beta"]) == 1, out
+        assert st == 200 and (out["reverted"], out["remeshing"], out["photos"]) == ([with_later], False, 2) and len(out["beta"]) == 1, out
         has = lambda mid, tok: "Bo's way" in json.dumps(req(B, "GET", f"/api/meshes/{mid}/beta", headers=tok)[2])  # noqa: E731
         assert has(with_bo, BO), "still on the version with them, which whoever added them still opens"
         assert "brought from the version with them: 1 set of beta" in out["beta"][0], out

@@ -748,7 +748,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
       <section id="up-add">
         <h2>Add photos or videos</h2>
         <p class="meta" style="margin:0 0 8px">Your own, of one boulder: a few dozen photos from all round it, or a slow video. With a climb picked, they're added to that climb's photos and its mesh is made again with them. Under a name alone, they're made into a mesh of their own.</p>
-        <p class="meta" style="margin:0 0 8px">To choose many photos on a phone, slide a finger across them in the picker, rather than tapping each. A .zip of photos or videos is taken too.</p>
+        <p class="meta" style="margin:0 0 8px">To choose many photos on a phone, slide a finger across them in the picker, rather than tapping each. A .zip of photos or videos is taken too, and HEIC photos. Videos of someone climbing it are also looked through for their beta: where their hands and feet went.</p>
         <div id="up-climb-box">
           <input type="text" id="up-climb" autocomplete="off" placeholder="the climb they're of: search by name (optional)" aria-label="The climb they're of" style="width:100%">
           <div id="up-climb-found"></div>
@@ -1129,7 +1129,7 @@ const isDraftOnly = s => !!s && String(s.id).startsWith('local-');
 // the changes api() sends from a browser that isn't an editor's: an account's own, its sets of beta, and what it adds on
 // the Upload tab (a project of its own: made, its photos and videos sent, in parts if large, its mesh asked for, its area
 // chosen, or deleted), as the server's USER_MAY has them
-const accountMay = url => /^\/api\/account\//.test(url) || (!!account && /^\/api\/(meshes\/[0-9a-f]+\/beta\/sets(\/|$)|projects(\/[0-9a-f]+(\/(photos|reconstruct|area))?)?$|uploads(\/[0-9a-f]+)?(\?|$))/.test(url));
+const accountMay = url => /^\/api\/account\//.test(url) || (!!account && /^\/api\/(meshes\/[0-9a-f]+\/beta\/sets(\/|$)|projects(\/[0-9a-f]+(\/(photos|reconstruct|area|clips))?)?$|uploads(\/[0-9a-f]+)?(\?|$))/.test(url));
 // the server's renderer drawing a mesh's picture (backend/thumbs.py), at /m/<id>?thumb=auto or ?thumb=<a camera, as
 // JSON>: the view alone, its whole size, with no controls, notes or reports, from its preview copy without a splat
 const thumbMode = new URLSearchParams(location.search).get('thumb'), thumbFit = !!new URLSearchParams(location.search).get('fit');
@@ -2141,7 +2141,8 @@ $('#up-files').onchange = async ev => {
     const res = await sendFiles(`/api/projects/${made.id}/photos`, files, 'photos', { progress: (n, t) => { note.textContent = `Uploading ${plural(files.length, 'file')}: ${mb(n)} of ${mb(t)} MB…`; } });
     const saved = res.flatMap(r => r.saved || []), videos = res.flatMap(r => r.videos || []);
     const left = res.flatMap(r => r.left_out || []);
-    const got = `Saved ${plural(saved.length, 'photo')}${videos.length ? ` and ${plural(videos.length, 'video')}` : ''}${left.length ? ` (${plural(left.length, 'other file')} in the .zip left out: only JPEG and PNG photos and videos are taken)` : ''}`;
+    const heic = res.flatMap(r => r.heic || []);
+    const got = `Saved ${plural(saved.length + heic.length, 'photo')}${videos.length ? ` and ${plural(videos.length, 'video')}` : ''}${left.length ? ` (${plural(left.length, 'other file')} in the .zip left out: only photos and videos are taken)` : ''}`;
     if (made.into_climb) {      // a climb's: sent at once, to join its own photos (once approved, unless this account's are as they come)
       const r = await api(`/api/projects/${made.id}/reconstruct`, { method: 'POST' });
       note.textContent = `${got}. ${r.held ? `They're added to ${named(climb)}, and its mesh made again, once they're approved.` : `They're being added to ${named(climb)}, and its mesh made again: the card below says how far that is.`}`;
@@ -5311,7 +5312,7 @@ async function refreshProjects(){
       </div>
       <div class="prog"></div>
       <div class="harvest-info"></div><div class="known"></div>
-      <div class="vwait meta"></div><div class="photoset kept"><div class="head"></div><div class="thumbs"></div></div>
+      <div class="vwait meta"></div><div class="clips meta"></div><div class="photoset kept"><div class="head"></div><div class="thumbs"></div></div>
       <div class="filtered"></div><pre class="log" style="display:none"></pre>`;
     d.querySelector('button.sec').onclick = () => d.querySelector('input[type=file]').click();
     d.querySelector('input[type=file]').onchange = async ev => {
@@ -5321,9 +5322,9 @@ async function refreshProjects(){
         const res = await sendFiles(`/api/projects/${p.id}/photos`, files, 'photos',
                                     { progress: (n, t) => toast(`Uploading ${files.length} file(s): ${mb(n)} of ${mb(t)} MB…`, 60000) });
         const saved = res.flatMap(r => r.saved || []), videos = res.flatMap(r => r.videos || []);
-        const left = res.flatMap(r => r.left_out || []);
-        toast(`Saved ${saved.length} photo(s)` + (videos.length ? `, and ${videos.length} video(s) to be turned into photos` : '')
-              + (left.length ? `; ${left.length} other file(s) in the .zip left out (only JPEG and PNG photos and videos are taken)` : ''), 6000);
+        const left = res.flatMap(r => r.left_out || []), heic = res.flatMap(r => r.heic || []);
+        toast(`Saved ${saved.length + heic.length} photo(s)` + (videos.length ? `, and ${videos.length} video(s) to be turned into photos` : '')
+              + (left.length ? `; ${left.length} other file(s) in the .zip left out (only photos and videos are taken)` : ''), 6000);
         loadDetail(p.id, d);
       }
       catch(e){ toast('Upload failed: ' + e.message, 8000); }
@@ -5530,8 +5531,22 @@ async function loadDetail(id, card, sig = null){
     fl.querySelectorAll('.why .all').forEach(b => b.onclick = ev => { ev.stopPropagation(); putBack(id, card, [...b.parentNode.nextElementSibling.querySelectorAll('.tile:not(.back)')], b); });
   }
   const waiting = p.videos_waiting || [];
-  card.querySelector('.vwait').textContent = waiting.length ? `Turning ${waiting.length} video(s) into photos: ${waiting.join(', ')}. Their frames appear here as each is done.` : '';
+  card.querySelector('.vwait').textContent = waiting.length ? `Turning ${plural(waiting.length, 'file')} into photos: ${waiting.join(', ')}. ${waiting.every(n => /\.hei[cf]$/i.test(n)) ? 'They appear' : 'Their frames appear'} here as each is done.` : '';
   clearTimeout(card._vwait);
+  // its videos, kept for finding the beta in them: each played only by whoever uploaded it, until they let anyone
+  const clips = p.clips || [], cl = card.querySelector('.clips');
+  const clipsKey = JSON.stringify(clips.map(c => [c.name, c.public]));
+  if (cl.dataset.key !== clipsKey) {
+    cl.dataset.key = clipsKey;
+    cl.innerHTML = clips.length ? `<b>Videos</b>, kept to find the beta in them (where hands and feet go), which shows as your account's beta does: ${clips.map(c =>
+      `<label class="row" title="Off: only you (and the site's editors) can play it. Either way, its frames are among the photos the mesh is made from"><input type="checkbox" data-clip="${esc(c.name)}" ${c.public ? 'checked' : ''}> ${esc(c.name)} <small>(${mb(c.bytes)} MB): anyone may play it</small></label>`).join('')}` : '';
+    cl.querySelectorAll('input[data-clip]').forEach(box => box.onchange = async () => {
+      box.disabled = true;
+      try { await api(`/api/projects/${id}/clips`, { method: 'POST', json: { name: box.dataset.clip, public: box.checked } }); toast(box.checked ? 'Anyone may play it now' : 'Only you may play it now', 3000); }
+      catch (e) { box.checked = !box.checked; toast(e.message, 6000); }
+      box.disabled = false;
+    });
+  }
   if (waiting.length) card._vwait = setTimeout(() => card.isConnected && loadDetail(id, card), 15000);
   const kept = card.querySelector('.photoset.kept'), th = kept.querySelector('.thumbs'), photoNames = p.photos.join();
   if (th.dataset.names !== photoNames || !p.photos.length) {
@@ -7185,7 +7200,7 @@ function renderBetaVids(){
       <button class="sm sec vrename" aria-label="Rename" title="${renameTitle(v)}">✎</button><button class="sm sec vhide" title="${hideTitle(v)}">${v.hidden ? 'Unhide' : 'Hide'}</button>
       ${v.holds?.length ? `<button class="sm sec vholds" aria-pressed="${b.editVid === v.tag}" title="${HOLDS_TITLE}">${b.editVid === v.tag ? 'Done' : 'Holds'}</button>` : ''}` : ''}
       ${mayBeta() && !ch && onLine(v).length ? `<button class="sm sec vcopy" title="Copy its holds to a set of beta${account ? ' of your own' : ''}, to change">Copy</button>` : ''}
-      ${ch || !v.url ? '' : `<a class="vplay" href="${esc(videoAt(v.url, videoStart(v)))}" target="_blank" rel="noopener" title="${ytId(v.url) ? 'Play it here, from just before its send (or its first go shown). Ctrl-click (⌘ on a Mac): open it on YouTube there' : 'Open the video'}">▶</a>`}</div>${editor && !ch && b.editVid === v.tag ? holdListHtml(v) : ''}`).join(''); }
+      ${!ch && v.play ? `<a class="vplay" href="${esc(v.play)}" target="_blank" rel="noopener" title="Play the video${v.video_public ? '' : ': only its uploader and the site\'s editors can'}">▶</a>` : ''}${ch || !v.url || uploadedVideo(v.url) ? '' : `<a class="vplay" href="${esc(videoAt(v.url, videoStart(v)))}" target="_blank" rel="noopener" title="${ytId(v.url) ? 'Play it here, from just before its send (or its first go shown). Ctrl-click (⌘ on a Mac): open it on YouTube there' : 'Open the video'}">▶</a>`}</div>${editor && !ch && b.editVid === v.tag ? holdListHtml(v) : ''}`).join(''); }
   if (ch?.replica) {
     const all = chosenHolds(b), kept = all.filter(h => !ch.left.has(h.id));
     el.innerHTML += `<div class="row"><button class="sm go"${kept.length ? '' : ' disabled'}>${kept.length ? `Set ${kept.length === all.length ? `all ${n(all.length)}` : `${kept.length} of ${n(all.length)}`}` : 'Tap holds to put them back'}</button>
@@ -7403,7 +7418,7 @@ function renderBetaDebug(){
   el.hidden = false;
   el.innerHTML = `<div class="head"><b title="${esc(d.title || d.url)}">${esc(d.title || d.url || 'A video')}</b>
       ${ytId(d.url) ? `<button class="sm sec ytplay" title="Play it in YouTube's player at the view's bottom right (nothing drawn over it), this panel following along">YouTube ▶</button>` : ''}
-      ${d.url ? `<a class="src" href="${esc(d.url)}" target="_blank" rel="noopener" title="Open the video at its source, at the time it's at here">source</a>` : ''}
+      ${d.url && !uploadedVideo(d.url) ? `<a class="src" href="${esc(d.url)}" target="_blank" rel="noopener" title="Open the video at its source, at the time it's at here">source</a>` : ''}
       <button class="sm sec close" title="Close (Esc)">✕</button></div>
     ${d.video ? `<div class="stage"><video controls playsinline preload="auto" src="${esc(d.video)}"></video><canvas></canvas></div>`
       : `<div class="away">${!d.away ? 'The video isn\'t here, nor in the backup.'
@@ -7455,7 +7470,7 @@ function renderBetaDebug(){
   const timeAt = ev => { const g = dbg.tl; return g ? Math.min(Math.max((ev.offsetX - g.L) / g.W * g.D, 0), g.D) : null; };
   const seekAt = (ev, player) => { const t = timeAt(ev); if (t != null) debugSeek(t, player); };
   // Ctrl-click (⌘ on a Mac) or a middle click: the video at its source, at that time
-  const away = ev => { const t = timeAt(ev); if (t != null && d.url) openAt(d.url, t); };
+  const away = ev => { const t = timeAt(ev); if (t != null && d.url && !uploadedVideo(d.url)) openAt(d.url, t); };
   tl.onpointerdown = ev => {
     if (ev.button === 1 || (ev.button === 0 && (ev.ctrlKey || ev.metaKey))) { ev.preventDefault(); return away(ev); }
     dragging = true; tl.setPointerCapture(ev.pointerId); dbg.video?.pause(); seekAt(ev, true);
@@ -7685,6 +7700,7 @@ function videoAt(url, t){
   return /vimeo\.com\//.test(url || '') && s ? `${url.split('#')[0]}#t=${s}s` : url;
 }
 const openAt = (url, t) => open(videoAt(url, t), '_blank', 'noopener');
+const uploadedVideo = url => /^upload:/.test(url || '');     // uploaded to a project: kept here, with no page of its own
 // where a video is played from: just before its send, else its first go shown, else its first hold held
 function videoStart(v){
   const goes = Array.isArray(v.attempts) ? v.attempts : [], go = goes.find(g => g.sent) || goes.find(g => g.shown);

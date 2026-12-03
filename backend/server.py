@@ -141,10 +141,12 @@ FRONTEND = ROOT / "frontend"
 DATA = Path(os.environ.get("DATA_DIR", ROOT / "data")).resolve()
 PROJECTS = DATA / "projects"
 MESHES = DATA / "meshes"
+youtube_mod.PROJECTS_DIR = PROJECTS     # where uploaded videos are kept (clips/), for finding beta in them
 USE_GPU = os.environ.get("USE_GPU", "1") != "0"   # used if it's there and has room
 MAX_UPLOAD = int(os.environ.get("MAX_UPLOAD_MB", "512")) * 1024 * 1024
 PHOTO_EXT = {".jpg", ".jpeg", ".png"}
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"}   # uploaded to a project, turned into photos
+HEIC_EXT = {".heic", ".heif"}   # uploaded to a project, turned into JPEGs as videos are, by frames_worker
 VIDEO_FRAMES = 200      # frames kept from each such video: its sharpest, spread over its length
 # Files sent in parts, kept here until the request that uses them: Cloudflare's free plan refuses any request over 100 MB
 UPLOADS = DATA / "uploads"
@@ -788,13 +790,14 @@ ZIP_MEMBERS = 3000      # files at most in one uploaded .zip
 
 def unzip_upload(source: bytes | Path, photos: Path, videos: Path, room: int | None) -> tuple[list[str], list[str], list[str]]:
     """The photos and videos in an uploaded .zip, put among a project's: each under its own name without its folders
-    (made unique if one is there already). Anything else in it is left out, as are macOS's "._" files beside them.
+    (made unique if one is there already), HEIC photos with the videos, to be turned into JPEGs. Anything else in it is
+    left out, as are macOS's "._" files beside them.
 
     Args:
         room: bytes it may unpack to at most, besides MAX_UPLOAD (an account's room left), or None for no more limit.
 
     Returns:
-        (photos saved, videos saved, names left out).
+        (photos saved, videos and HEIC photos saved, names left out).
 
     Raises:
         ValueError: it isn't a zip, or holds more than it may unpack.
@@ -806,13 +809,13 @@ def unzip_upload(source: bytes | Path, photos: Path, videos: Path, room: int | N
                        and not Path(i.filename).name.startswith("._")]
             if len(members) > ZIP_MEMBERS:
                 raise ValueError(f"a .zip may hold {ZIP_MEMBERS} files at most")
-            wanted = [i for i in members if Path(i.filename).suffix.lower() in PHOTO_EXT | VIDEO_EXT]
+            wanted = [i for i in members if Path(i.filename).suffix.lower() in PHOTO_EXT | VIDEO_EXT | HEIC_EXT]
             total, cap = sum(i.file_size for i in wanted), min(MAX_UPLOAD, room) if room is not None else MAX_UPLOAD
             if total > cap:
                 raise ValueError(f"the .zip unpacks to {total // 2**20} MB, more than the {cap // 2**20} MB it may")
             saved, vids = [], []
             for i in wanted:
-                video = Path(i.filename).suffix.lower() in VIDEO_EXT
+                video = Path(i.filename).suffix.lower() in VIDEO_EXT | HEIC_EXT
                 folder = videos if video else photos
                 folder.mkdir(parents=True, exist_ok=True)
                 name = safe_name(i.filename)
@@ -4269,10 +4272,12 @@ _lines_tracks: dict[str, tuple[float, str]] = {}    # betalines.tracks() of each
 
 def lines_of(mid: str, record: dict) -> dict[str, list[str]]:
     """Which of the videos of a mesh's beta are of each climb the mesh is of (climb_videos), for its climbs' lines:
-    {climb id: [url]}. A mesh of one climb's videos are all of it. Those an editor hid are none's."""
+    {climb id: [url]}. A mesh of one climb's videos are all of it. Those an editor hid are none's, nor are those
+    uploaded by an account whose beta shows to itself alone (uploaded_beta()), as lines show to everyone."""
     climbs = list(climb_names(mid))
     hidden = {tag for tag, e in beta_mod.load_edits(MESHES / mid).items() if e.get("hidden")}     # an editor's: not its beta
-    urls = [v["url"] for v in record.get("videos") or [] if v.get("url") and v.get("tag") not in hidden]
+    shown = {v["url"] for v in (uploaded_beta({"videos": [dict(v) for v in record.get("videos") or []]}, mid, None, False) or {}).get("videos") or []}
+    urls = [v["url"] for v in record.get("videos") or [] if v.get("url") and v.get("tag") not in hidden and v["url"] in shown]
     if len(climbs) == 1:
         return {climbs[0]: urls}
     of: dict[str, list[str]] = {cid: [] for cid in climbs}
@@ -4362,6 +4367,7 @@ def beta_public(mid: str, record: dict | None, sets: list[dict]) -> dict:
     not set aside by their lines, nor left out or hidden by an editor; its shared sets'), and how many betas they're
     from (videos and shared sets with any). Not asking for lines to be made: as found, until they are."""
     shown = beta_mod.apply_edits(beta_shown(mid, record, want=False), beta_mod.load_edits(MESHES / mid)) or {}
+    shown = uploaded_beta(shown, mid, None, False) or {}
     vids = [sum(1 for h in v.get("holds") or [] if not h.get("off")) for v in shown.get("videos") or []]
     own = [len(one.get("holds") or []) for one in beta_mod.visible(sets)]
     return {"holds": sum(vids) + sum(own), "betas": sum(1 for k in vids + own if k)}
@@ -12376,8 +12382,8 @@ def videos_size() -> int:
 
 def frames_worker() -> None:
     """Turns videos uploaded to projects into photos, one at a time, oldest first, on a thread of its own at the lowest
-    CPU priority, like finding beta. A video is deleted once it's done, or has failed; one a restart cut short is
-    done again."""
+    CPU priority, like finding beta. A video is kept in its project's clips/ once it's done, for finding beta in, or
+    deleted if it failed; one a restart cut short is done again."""
     os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), BETA_NICE)
     use_control(_frames_control)
     while True:
@@ -12397,22 +12403,79 @@ def frames_worker() -> None:
                 ok = False
                 append_log(pid, f"video {video.name}: no photos from it: {e}")
             finally:
-                video.unlink(missing_ok=True)
+                video.unlink(missing_ok=True)   # kept already, if it was done (frames_from_video())
             FRAMES_WORK.ended(ok)
 
 
+# HEIF stores a photo upright; a phone's JPEG keeps its pixels as the sensor saw them, with an EXIF orientation to show
+# them by, which its gravity reading is in the axes of (orientation.py). This turns the upright pixels back.
+_UNTURN = {3: "ROTATE_180", 6: "ROTATE_90", 8: "ROTATE_270", 2: "FLIP_LEFT_RIGHT", 4: "FLIP_TOP_BOTTOM", 5: "TRANSPOSE", 7: "TRANSVERSE"}
+
+
+def heic_to_jpeg(src: Path, dest: Path) -> None:
+    """A HEIC/HEIF photo as a JPEG, as the phone would have made it: its EXIF (the maker's note and its gravity
+    reading too) and colour profile kept, its pixels as stored with their orientation tag (_UNTURN)."""
+    from PIL import Image
+    import pillow_heif
+    pillow_heif.register_heif_opener()
+    with Image.open(src) as im:
+        way = im.info.get("original_orientation") or 1
+        exif = Image.Exif()
+        if im.info.get("exif"):
+            exif.load(im.info["exif"])
+        pic = im.convert("RGB")
+        if way in _UNTURN:
+            pic = pic.transpose(getattr(Image.Transpose, _UNTURN[way]))
+            exif[orientation.ORIENTATION] = way
+        tmp = dest.with_name(dest.name + ".part")
+        pic.save(tmp, "JPEG", quality=95, exif=exif.tobytes(), **({"icc_profile": im.info["icc_profile"]} if im.info.get("icc_profile") else {}))
+        tmp.replace(dest)
+
+
 def frames_from_video(pid: str, video: Path) -> None:
-    """A video's VIDEO_FRAMES sharpest frames, spread over its length, as the project's photos vid_<tag>_NNN.jpg."""
-    tag = hashlib.sha1(video.name.encode()).hexdigest()[:8]
+    """A video's VIDEO_FRAMES sharpest frames, spread over its length, as the project's photos vid_<tag>_NNN.jpg, the video
+    then kept in its clips/ and each frame's time in it in its sources.json, so that its beta can be found as a
+    YouTube video's is (provenance.py, beta.videos()); or a HEIC photo, as a JPEG of the same name."""
+    if video.suffix.lower() in HEIC_EXT:
+        photos = PROJECTS / pid / "photos"
+        photos.mkdir(exist_ok=True)
+        name, n = f"{video.stem}.jpg", 1
+        while (photos / name).exists():
+            n += 1
+            name = f"{video.stem}_{n}.jpg"
+        heic_to_jpeg(video, photos / name)
+        append_log(pid, f"{video.name}: turned into {name}")
+        return
+    clips = PROJECTS / pid / "clips"
+    name, n = video.name, 1
+    while (clips / name).exists():     # one of the same name sent before: kept beside it, its frames named apart
+        n += 1
+        name = f"{video.stem}_{n}{video.suffix}"
+    tag = hashlib.sha1(name.encode()).hexdigest()[:8]     # the name it's sent under, for one sent once
     work = PROJECTS / pid / f"_frames_{tag}"
     append_log(pid, f"video {video.name}: choosing its sharpest frames")
     try:
-        frames = harvest_mod.extract_frames(video, work, VIDEO_FRAMES, lambda line: append_log(pid, line))
+        stats: dict = {}
+        frames = harvest_mod.extract_frames(video, work, VIDEO_FRAMES, lambda line: append_log(pid, line), stats=stats)
         photos = PROJECTS / pid / "photos"
         photos.mkdir(exist_ok=True)
+        clips.mkdir(exist_ok=True)
+        url, times = youtube_mod.upload_url(pid, name), stats.get("times") or {}
+        owner = q("SELECT user_id FROM projects WHERE id=?", pid, one=True)
+        licence = accounts_mod.LICENCE if owner and owner["user_id"] else "the owner's own photo"
+        entries = []
         for j, f in enumerate(frames):
-            shutil.move(str(f), photos / f"vid_{tag}_{j:03d}.jpg")
-        append_log(pid, f"video {video.name}: {len(frames)} frame(s) added to the photos")
+            to = f"vid_{tag}_{j:03d}.jpg"
+            shutil.move(str(f), photos / to)
+            t = times.get(f.name)
+            entries.append({"file": to, "source": "upload", "license": licence, "url": url, "title": video.name,
+                            **({"t": round(float(t), 2)} if t is not None else {})})
+        sources = _read_json(PROJECTS / pid / "sources.json") or {}
+        made = {e["file"] for e in entries}
+        sources["files"] = [f for f in sources.get("files") or [] if f.get("file") not in made] + entries
+        (PROJECTS / pid / "sources.json").write_text(json.dumps(sources))
+        shutil.move(str(video), clips / name)       # kept: its beta is found from it
+        append_log(pid, f"video {video.name}: {len(frames)} frame(s) added to the photos; the video kept for finding its beta")
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -13237,7 +13300,7 @@ def remote_beta(mid: str, pid: str, log) -> None:
         files = mesh_inputs(mid, pid, sorted({n for v in found.values() for n in v["frames"]}))
         for url in todo:
             src = youtube_mod.cached(url)
-            dst = stage / f"{youtube_mod.video_id(url) or src.stem}{src.suffix}"
+            dst = stage / f"{youtube_mod.cache_key(url) or src.stem}{src.suffix}"
             try:
                 if beta_mod.begin_at((found[url].get("times") or {}).values(), seconds, beta_mod.video_seconds(src)) > 0:
                     raise ValueError("looked at from further in: sent whole")
@@ -13338,6 +13401,56 @@ def video_link(mid: str, tag: str) -> str:
     """A link to a beta video of a mesh's, signed, for VIDEO_LINK_HOURS."""
     until = int(time.time() + VIDEO_LINK_HOURS * 3600)
     return f"/api/meshes/{mid}/beta/video/{tag}?e={until}&s={_video_sig(mid, tag, until)}"
+
+
+CLIPS_FILE = "clips.json"     # a project's uploaded videos' choices: {name: {public}}, each private until its uploader says
+
+
+def project_clips(pid: str) -> list[dict]:
+    """A project's uploaded videos kept for finding beta in (frames_from_video()): [{name, bytes, public}]."""
+    d = PROJECTS / pid / "clips"
+    said = _read_json(PROJECTS / pid / CLIPS_FILE) or {}
+    return [{"name": f.name, "bytes": f.stat().st_size, "public": bool((said.get(f.name) or {}).get("public"))}
+            for f in sorted(d.iterdir()) if f.is_file()] if d.is_dir() else []
+
+
+def set_clip_public(pid: str, name: str, public: bool) -> None:
+    if not (PROJECTS / pid / "clips" / name).is_file() or "/" in name:
+        raise ValueError(f"no video {name} kept")
+    said = _read_json(PROJECTS / pid / CLIPS_FILE) or {}
+    said[name] = {**(said.get(name) or {}), "public": public}
+    tmp = PROJECTS / pid / (CLIPS_FILE + ".part")
+    tmp.write_text(json.dumps(said))
+    tmp.replace(PROJECTS / pid / CLIPS_FILE)
+
+
+def uploaded_beta(found: dict | None, mid: str, me: dict | None, editor: bool) -> dict | None:
+    """A mesh's beta as whoever asks sees it, as for its videos uploaded to a project (youtube.UPLOAD_URL): their beta as
+    its uploader's account's beta_vis says (under its name, anonymously, or to it alone and the site's editors), as its
+    own sets of beta are; and a link to play the video only where its uploader made it public (project_clips()), or to
+    the uploader and editors. Changed in place."""
+    if not found or not found.get("videos"):
+        return found
+    keep = []
+    for v in found["videos"]:
+        up = youtube_mod.UPLOAD_URL.fullmatch(v.get("url") or "")
+        if not up:
+            keep.append(v)
+            continue
+        owner = q("SELECT user_id FROM projects WHERE id=?", up[1], one=True)
+        user = ACCOUNTS.get(owner["user_id"]) if owner and owner["user_id"] and ACCOUNTS else None
+        mine = editor or bool(user and me and me.get("id") == user["id"])
+        vis = (user or {}).get("beta_vis") or "named"
+        if vis == "private" and not mine:
+            continue
+        v["uploader"] = "anonymous" if vis == "anon" and user else (user or {}).get("name") or v.get("uploader")
+        v["vis"] = vis if user else "named"
+        public = next((c["public"] for c in project_clips(up[1]) if c["name"] == up[2]), False)
+        v["play"] = video_link(mid, v["tag"]) if (public or mine) and v.get("tag") else None
+        v["video_public"] = public
+        keep.append(v)
+    found["videos"] = keep
+    return found
 
 
 def video_link_ok(mid: str, tag: str, until: str, sig: str) -> bool:
@@ -13999,7 +14112,9 @@ def known_video_info(url: str) -> dict | None:
 
 
 def video_entry(url: str) -> dict:
-    """A video as a photo's record, for policy.permitted and source_access."""
+    """A video as a photo's record, for policy.permitted and source_access: one uploaded to a project is its uploader's."""
+    if youtube_mod.UPLOAD_URL.fullmatch(url or ""):
+        return {"source": "upload", "license": accounts_mod.LICENCE}
     return {"source": "youtube", **(video_info(url) or {"license": None})}
 
 
@@ -15403,7 +15518,7 @@ ACCOUNTS = accounts_mod.Accounts(DATA / "accounts.sqlite")
 USER_MAY = (("POST", r"/api/meshes/[0-9a-f]+/beta/sets"), ("PATCH", r"/api/meshes/[0-9a-f]+/beta/sets/[0-9a-z]+"),
             ("DELETE", r"/api/meshes/[0-9a-f]+/beta/sets/[0-9a-z]+"),
             # what it adds: a project of its own (photos, videos, an app's capture), meshed when its turn comes
-            ("POST", r"/api/projects"), ("POST", r"/api/projects/[0-9a-f]+/(photos|capture|capture/points|capture/log|capture/crash|reconstruct|scenery|scenery/done|area|gym)"),
+            ("POST", r"/api/projects"), ("POST", r"/api/projects/[0-9a-f]+/(photos|capture|capture/points|capture/log|capture/crash|reconstruct|scenery|scenery/done|area|gym|clips)"),
             # whether its own upload's mesh shows its splat and its panorama (may_scene())
             ("POST", r"/api/meshes/[0-9a-f]+/scene"),
             # a climb set in a gym it may see, from a mesh it may see (the card's button: one plan at a time is made)
@@ -15847,7 +15962,10 @@ def addition_merge(proj: dict, state: dict, climb: dict, who: str | None) -> boo
     try:
         mine = _read_json(PROJECTS / hp / "sources.json") or {}
         files = [f for f in mine.get("files") or [] if f.get("file") not in set(joined)]
-        files += [{"file": to, "source": "upload", "license": licence, "credit": who, "added_by": pid} for to in joined]
+        # a video's frames keep which video and when in it, for its beta (frames_from_video())
+        frames = {taken[f["file"]]: {k: f[k] for k in ("url", "t", "title") if k in f}
+                  for f in (_read_json(PROJECTS / pid / "sources.json") or {}).get("files") or [] if f.get("file") in taken}
+        files += [{"file": to, "source": "upload", "license": licence, "credit": who, "added_by": pid, **frames.get(to, {})} for to in joined]
         (PROJECTS / hp / "sources.json").write_text(json.dumps({**mine, "files": files}))
     except Exception as e:  # noqa: BLE001 - they're still its photos, named as uploads
         append_log(pid, f"recording where its photos came from failed ({type(e).__name__}: {e})")
@@ -18454,7 +18572,7 @@ class Handler(BaseHTTPRequestHandler):
         import zipfile
         files: list[tuple[Path, str]] = []
         pdir = PROJECTS / proj["id"]
-        for part in ("photos", "videos", "scenery"):
+        for part in ("photos", "videos", "clips", "scenery"):
             if (pdir / part).is_dir():
                 files += [(f, f"{part}/{f.name}") for f in sorted((pdir / part).iterdir()) if f.is_file() and f.stat().st_nlink == 1]
         files += [(pdir / n, n) for n in (CAPTURE_FILE, CAPTURE_POINTS_FILE, CAPTURE_LOG_FILE, "sources.json") if (pdir / n).is_file()]
@@ -18975,6 +19093,7 @@ class Handler(BaseHTTPRequestHandler):
                 proj["photos"] = sorted(f.name for f in photos.iterdir() if f.suffix.lower() in PHOTO_EXT) if photos.exists() else []
                 videos = PROJECTS / m[1] / "videos"
                 proj["videos_waiting"] = sorted(f.name for f in videos.iterdir() if f.is_file()) if videos.exists() else []
+                proj["clips"] = project_clips(m[1])
                 proj["log"] = read_log(m[1], proj.get("log") or "")
                 proj["failure"] = (last_failure(m[1]) if proj["status"] == "failed" else
                                    last_failure(m[1], "INTERRUPTED: ") if proj["status"] == "interrupted" else None)
@@ -19133,6 +19252,7 @@ class Handler(BaseHTTPRequestHandler):
                         v.update(url=None, title="a video that isn't clearly free to copy", uploader=None, climber=None)
                     v["name"] = beta_mod.video_name(v, setting_names)     # what the lists call it
                 me = self.who()     # sets not shared are their owner's alone to see, and the site's owner's
+                found = uploaded_beta(found, m[1], me, not READ_ONLY and (not EDIT_TOKEN or self.is_editor()))
                 sets = beta_mod.visible(beta_mod.load_sets(MESHES / m[1]), (me or {}).get("id"), bool(me) and me["role"] == "owner")
                 sets = anonymised(sets, me)
                 climbs = climb_names(m[1])
@@ -19269,6 +19389,8 @@ class Handler(BaseHTTPRequestHandler):
                     v = next((v for v in (beta_mod.load(MESHES / mid) or {}).get("videos", []) if v.get("image") == name), None)
                     if not v or policy.source_access(settings().get("site.sources"), video_entry(v["url"])) != "show":
                         return self.send_json({"error": "not shown: it isn't clearly free to copy"}, 403)
+                    if not uploaded_beta({"videos": [dict(v)]}, mid, self.who(), not READ_ONLY and (not EDIT_TOKEN or self.is_editor()))["videos"]:
+                        return self.send_json({"error": "not found"}, 404)     # an uploader's beta shown to them alone
                     return self.send_file(MESHES / mid / name, cache=private)
                 mode = texture_mode(mid)
                 scene = name in (splat_mod.FILE, splat_mod.SMALL_FILE, splat_mod.PANO_FILE)
@@ -19588,6 +19710,17 @@ class Handler(BaseHTTPRequestHandler):
                         f.write(part)
                 return self.send_json({"received": have + len(part), "size": state["size"]})
 
+            m = re.fullmatch(r"/api/projects/([0-9a-f]+)/clips", p)
+            if m:   # {name, public}: whether anyone may play a video it uploaded, which only its uploader may until they say
+                body = self.read_json()
+                if not isinstance(body.get("public"), bool):
+                    return self.send_json({"error": "public: true or false"}, 400)
+                try:
+                    set_clip_public(m[1], str(body.get("name") or ""), body["public"])
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 404)
+                append_log(m[1], f"video {body.get('name')}: {'anyone may play it' if body['public'] else 'played only by its uploader'}")
+                return self.send_json({"clips": project_clips(m[1])})
             m = re.fullmatch(r"/api/projects/([0-9a-f]+)/photos", p)
             if m:
                 pid = m[1]
@@ -19617,21 +19750,24 @@ class Handler(BaseHTTPRequestHandler):
                     elif ext in PHOTO_EXT:
                         put_file(data, PROJECTS / pid / "photos" / fname)
                         saved.append(fname)
-                    elif ext in VIDEO_EXT:      # turned into photos by frames_worker
+                    elif ext in VIDEO_EXT | HEIC_EXT:      # turned into photos by frames_worker
                         (PROJECTS / pid / "videos").mkdir(exist_ok=True)
                         put_file(data, PROJECTS / pid / "videos" / fname)
                         videos.append(fname)
                     else:
                         drop_file(data)
-                if videos:
-                    append_log(pid, f"videos uploaded, to be turned into photos: {', '.join(videos)}")
+                heic = [n for n in videos if Path(n).suffix.lower() in HEIC_EXT]
+                videos = [n for n in videos if n not in heic]
+                if videos or heic:
+                    append_log(pid, f"{'videos' if videos else 'HEIC photos'}{' and HEIC photos' if videos and heic else ''} uploaded, "
+                                    f"to be turned into photos: {', '.join(videos + heic)}")
                     _frames_wake.set()
                 if saved:   # what took them, by their own account, unless an app of ours says (its record comes after its photos)
                     try:
                         note_device(pid, photos=[PROJECTS / pid / "photos" / n for n in saved])
                     except Exception as e:
                         print(f"{pid}: reading what took its photos failed ({type(e).__name__}: {e})", flush=True)
-                return self.send_json({"saved": saved, "videos": videos, **({"left_out": left_out} if left_out else {})})
+                return self.send_json({"saved": saved, "videos": videos, **({"heic": heic} if heic else {}), **({"left_out": left_out} if left_out else {})})
 
             m = re.fullmatch(r"/api/projects/([0-9a-f]+)/capture", p)
             if m:   # what the phone app that took its photos says of taking them: kept beside them, whole

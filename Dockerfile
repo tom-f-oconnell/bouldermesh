@@ -297,6 +297,9 @@ RUN if ls /tmp/gsplat/*.whl > /dev/null 2>&1; then \
  && rm -rf /tmp/gsplat
 # segno: QR codes on the admin page, of the topic a phone subscribes to for notifications (notify.py)
 RUN pip install --no-cache-dir --break-system-packages segno
+# pillow-heif: HEIC photos uploaded (an iPhone's own files, in a .zip) turned into JPEGs (server.py heic_to_jpeg()); 0.22, with
+# no dependencies, as later ones want a newer Pillow than Ubuntu's, which would then be used by everything
+RUN pip install --no-cache-dir --break-system-packages --no-deps pillow-heif==0.22.0 && python3 -c "import pillow_heif; print('pillow-heif', pillow_heif.__version__, pillow_heif.libheif_info()['decoders'])"
 # xatlas: packing meshes' textures tighter (texrepack.py, remote_job.py --task repack), checked here on x86-64; it has no
 # wheel for ARM64, whose machines don't take that (the worker script's CPU_TASKS)
 RUN if [ "$(uname -m)" = x86_64 ]; then \

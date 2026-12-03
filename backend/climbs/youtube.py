@@ -150,9 +150,30 @@ def call(cmd: list[str], video: bool = True, **kw) -> str:
         _gate.release()
 
 
+# Videos uploaded to a project are "upload:<project>/<name>", kept in its clips/ (PROJECTS_DIR, set by the server), and
+# on a machine sent among the cache's videos under cache_key()
+UPLOAD_URL = re.compile(r"upload:([0-9a-f]{12})/([^/]+)")
+PROJECTS_DIR: Path | None = None
+
+
+def upload_url(pid: str, name: str) -> str:
+    return f"upload:{pid}/{name}"
+
+
+def cache_key(url: str) -> str | None:
+    """What a video's file is named by in the cache: its YouTube id, or for an uploaded one, a hash of its URL."""
+    if UPLOAD_URL.fullmatch(url or ""):
+        return "up_" + hashlib.sha1(url.encode()).hexdigest()[:16]
+    return url if VIDEO_ID.fullmatch(url or "") else video_id(url or "")
+
+
 def cached(url: str) -> Path | None:
-    """The video at url (or with that YouTube id), if it's in the cache; marked as just used."""
-    vid = url if VIDEO_ID.fullmatch(url or "") else video_id(url or "")
+    """The video at url (or with that YouTube id), if it's in the cache, or an uploaded one, if it's kept; marked as
+    just used."""
+    up = UPLOAD_URL.fullmatch(url or "")
+    if up and PROJECTS_DIR is not None and (PROJECTS_DIR / up[1] / "clips" / up[2]).is_file():
+        return PROJECTS_DIR / up[1] / "clips" / up[2]
+    vid = cache_key(url)
     if not vid or not VIDEO_CACHE.is_dir():
         return None
     for f in VIDEO_CACHE.glob(f"{vid}.*"):

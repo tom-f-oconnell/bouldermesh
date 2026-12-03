@@ -270,8 +270,37 @@ with tempfile.TemporaryDirectory() as td:
     assert unmatched["holds"] == [] and unmatched["ref"] is None, "matched no placed frame"
     assert lensless["holds"] == [] and lensless["ref"] == "b.jpg", "a placed frame without its lens's size kept"
 
-# --- YouTube refusing partway: it waits, and then does only the videos it hadn't ---------------------------------
+# --- which of a mesh's videos have frames placed in it: YouTube's, and those uploaded to a project ------------------
 from climbs import youtube  # noqa: E402
+with tempfile.TemporaryDirectory() as td:
+    d = pathlib.Path(td)
+    up = youtube.upload_url("0123456789ab", "lead.mov")
+    (d / "photo_sources.json").write_text(json.dumps({"photos": [
+        {"file": "vid_aa_000.jpg", "source": "upload", "url": up, "t": 3.5, "title": "lead.mov"},
+        {"file": "vid_aa_001.jpg", "source": "upload", "url": up, "t": 9.0, "title": "lead.mov"},
+        {"file": "yt_bb_000.jpg", "source": "youtube", "url": "https://www.youtube.com/watch?v=bbbbbbbbbbb"},
+        {"file": "IMG_1.jpg", "source": "upload"}, {"file": "vid_cc_000.jpg", "source": "upload", "url": up}]}))
+    (d / "cameras.json").write_text(json.dumps([{"name": n} for n in ("vid_aa_000.jpg", "vid_aa_001.jpg", "yt_bb_000.jpg", "IMG_1.jpg")]))
+    got = beta.videos(d)
+    assert set(got) == {up, "https://www.youtube.com/watch?v=bbbbbbbbbbb"}, got
+    assert got[up]["times"] == {"vid_aa_000.jpg": 3.5, "vid_aa_001.jpg": 9.0} and got[up]["title"] == "lead.mov", got[up]
+    # kept in its project's clips/; on a machine, among the videos sent, by its cache key
+    real = (youtube.PROJECTS_DIR, youtube.VIDEO_CACHE)
+    try:
+        youtube.PROJECTS_DIR, youtube.VIDEO_CACHE = d / "projects", d / "cache"
+        assert youtube.cached(up) is None
+        (d / "projects" / "0123456789ab" / "clips").mkdir(parents=True)
+        (d / "projects" / "0123456789ab" / "clips" / "lead.mov").write_bytes(b"v")
+        assert youtube.cached(up) == d / "projects" / "0123456789ab" / "clips" / "lead.mov"
+        youtube.PROJECTS_DIR = None
+        (d / "cache").mkdir()
+        (d / "cache" / f"{youtube.cache_key(up)}.mov").write_bytes(b"v")
+        assert youtube.cached(up).name.startswith("up_") and youtube.video_id(up) is None, "never asked of volunteers"
+        assert youtube.cache_key("https://www.youtube.com/watch?v=bbbbbbbbbbb") == "bbbbbbbbbbb"
+    finally:
+        youtube.PROJECTS_DIR, youtube.VIDEO_CACHE = real
+
+# --- YouTube refusing partway: it waits, and then does only the videos it hadn't ---------------------------------
 with tempfile.TemporaryDirectory() as td:
     d = pathlib.Path(td)
     urls = [f"https://www.youtube.com/watch?v=v{i}" for i in range(3)]
@@ -343,6 +372,12 @@ with tempfile.TemporaryDirectory() as td:
         here |= set(urls)
         rec = beta.find(d, d, lambda s: None)
         assert done == [urls[2], urls[0], urls[1]] and rec["status"] == "done", "the one done isn't done again"
+        # an uploaded video that's no longer kept (its project deleted) isn't waited for: it failed
+        up = youtube.upload_url("0123456789ab", "gone.mp4")
+        found = {up: {"tag": "t9", "title": "gone.mp4", "uploader": None, "frames": {"vid_t9_000.jpg": {}}}}
+        (d / beta.FILE).unlink()
+        rec = beta.find(d, d, lambda s: None)
+        assert rec["status"] == "done" and rec["videos"][0]["status"] == "failed: the uploaded video is no longer kept", rec
     finally:
         youtube.cached, youtube.via = real
 # --- where a video is looked at from: its start, unless its placed frames are past the first five minutes ----------

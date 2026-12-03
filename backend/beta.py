@@ -1201,7 +1201,7 @@ def frames_seen(mesh_dir: Path, tag: str) -> dict | None:
 # ------------------------------------------------------------------ a mesh
 def videos(mesh_dir: Path) -> dict[str, dict]:
     """A mesh's videos with frames placed in it: {url: {tag, title, uploader, climber, frames: {name: camera}, times: {name:
-    seconds into the video, or None}}}."""
+    seconds into the video, or None}}}. YouTube's, and those uploaded to a project (youtube.UPLOAD_URL)."""
     import provenance
     record = provenance.load(mesh_dir)
     cams = mesh_dir / "cameras.json"
@@ -1210,7 +1210,7 @@ def videos(mesh_dir: Path) -> dict[str, dict]:
     placed = {c["name"]: c for c in json.loads(cams.read_text())}
     out = {}
     for p in record["photos"]:
-        if p.get("source") == "youtube" and p.get("url") and p["file"] in placed:
+        if p.get("url") and p["file"] in placed and (p.get("source") == "youtube" or str(p["url"]).startswith("upload:")):
             v = out.setdefault(p["url"], {"tag": hashlib.sha1(p["url"].encode()).hexdigest()[:8], "title": p.get("title"),
                                            "uploader": p.get("credit"), "climber": p.get("climber"), "frames": {}, "times": {}})
             v["frames"][p["file"]] = placed[p["file"]]
@@ -1335,10 +1335,21 @@ def find(mesh_dir: Path, photos: Path, log: Log, report: Callable[[str, dict], N
     for url, v in sorted(found.items(), key=lambda uv: youtube.cached(uv[0]) is None):     # those here first
         if url in {k["url"] for k in kept} and url not in again:
             continue
+        entry = {"url": url, "tag": v["tag"], "title": v["title"], "uploader": v["uploader"], "climber": v.get("climber"), "placed": len(v["frames"])}
+        if youtube.UPLOAD_URL.fullmatch(url) and youtube.cached(url) is None:     # uploaded, and its project's gone since
+            if url in again:    # it keeps the beta it has
+                again.discard(url)
+                next(x for x in record["videos"] if x["url"] == url)["again_failed"] = "the uploaded video is no longer kept"
+                record["again"] = sorted(again)
+                if not again:
+                    record.pop("again")
+            else:
+                record["videos"].append({**entry, "status": "failed: the uploaded video is no longer kept"})
+            save(mesh_dir, record)
+            continue
         if (not fetchable or url in again) and youtube.cached(url) is None:    # one looked at again comes from the backup, never YouTube
             missing.append(url)
             continue
-        entry = {"url": url, "tag": v["tag"], "title": v["title"], "uploader": v["uploader"], "climber": v.get("climber"), "placed": len(v["frames"])}
 
         def progress(s, frame=None):
             done = len(record["videos"]) - len(again)
