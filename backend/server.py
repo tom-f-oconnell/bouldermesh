@@ -3571,6 +3571,18 @@ def make_gym(mid: str, force: bool = False) -> bool:
     return True
 
 
+def board_gyms(may_see: Callable[[str], bool]) -> dict[str, list[str]]:
+    """The gyms each board has been captured in (confirmed, with a mesh looked over), of those one may see, the most
+    captures first: {family: [gym id]}, for a climb to be set on it there."""
+    vs, n = boards_mod.variants(), {}
+    for rec in BOARDS.captures().values():
+        vid = boards_mod.board_of(rec)
+        if vid in vs and rec.get("gym") and may_see(rec["gym"]):
+            n.setdefault(vs[vid]["family"], {}).setdefault(rec["gym"], 0)
+            n[vs[vid]["family"]][rec["gym"]] += 1
+    return {fam: sorted(g, key=lambda x: -g[x]) for fam, g in n.items()}
+
+
 def capture_board(pid: str) -> dict | None:
     """The training board a gym capture is, once an editor has said so ({id: its family, name}), for its holds on it to
     go in the gym's library of that board's (gyms.run()'s `board`); None for one that isn't, or isn't said to be."""
@@ -4178,7 +4190,8 @@ def describe_hold(mid: str, body: dict, who: dict | None) -> dict:
 
 
 def want_replica(gid: str, body: dict, by: str | None, owner: str | None = None) -> dict:
-    """Ask for a climb to be set in a gym: {mesh, set | video, mode: "free" | "as set", section?, holds? (the ids of
+    """Ask for a climb to be set in a gym: {mesh, set | video, mode: "free" | "as set" | "board" (with board, a
+    family: on that board's holds, as they are on it in this gym: replica.board_gym()), section?, holds? (the ids of
     those of its holds to set, a crux say; all if not given), tnuts? (free: each hold put with a bolt hole of its on
     one of the wall's T-nuts)}. Returns the plan as it's kept meanwhile ({id, status: "queued", ...}), which
     make_replica() fills in. It's its asker's (`owner`, an account's id) alone until shared (replica_seen()).
@@ -4188,12 +4201,15 @@ def want_replica(gid: str, body: dict, by: str | None, owner: str | None = None)
     """
     mid, set_id, video = str(body.get("mesh") or ""), body.get("set") or None, body.get("video") or None
     mode = body.get("mode") or "free"
+    board = str(body.get("board") or "") or None
     if not gyms_mod.get(GYMS, gid):
         raise ValueError("no such gym")
+    if mode == "board" and not (board and boards_mod.family(board) and gid in board_gyms(lambda g: True).get(board, [])):
+        raise ValueError("this gym has no such board captured")
     if not re.fullmatch(r"[0-9a-f]+", mid) or not (MESHES / mid).is_dir():
         raise ValueError("no such mesh")
-    if bool(set_id) == bool(video) or mode not in ("free", "as set"):
-        raise ValueError("give a mesh, one of its sets of beta or videos, and free or as set")
+    if bool(set_id) == bool(video) or mode not in ("free", "as set", "board"):
+        raise ValueError("give a mesh, one of its sets of beta or videos, and free, as set or board")
     chosen = body.get("holds")
     if chosen is not None:
         if not isinstance(chosen, list) or not chosen or len(chosen) > 500:
@@ -4206,7 +4222,7 @@ def want_replica(gid: str, body: dict, by: str | None, owner: str | None = None)
             chosen = None
     stub = replica_mod.keep(GYMS / gid, {"status": "queued", "asked": time.time(), "by": by, "owner": owner, "shared": False, "gym": gid, "mesh": mid,
                                          "set": set_id and str(set_id), "video": video and str(video), "mode": mode, "section": body.get("section") or None,
-                                         "holds_chosen": chosen, "tnuts": bool(body.get("tnuts")) and mode == "free"})
+                                         "holds_chosen": chosen, "tnuts": bool(body.get("tnuts")) and mode == "free", **({"board": board} if mode == "board" else {})})
     _replicas_wanted.put(stub)
     return stub
 
@@ -4226,13 +4242,14 @@ def make_replica(stub: dict) -> dict:
             if not holds:
                 raise ValueError("none of the holds chosen are the climb's now")
             name = f"{name or 'A climb'}: {len(holds)} of its holds"
-        say(status="making", step="measuring the gym's holds")
-        gym = replica_mod.gym(GYMS, gid, MESHES, stub.get("section"))
+        say(status="making", step="measuring the board's holds" if stub["mode"] == "board" else "measuring the gym's holds")
+        gym = replica_mod.board_gym(GYMS, gid, MESHES, stub["board"], BOARD_LIBS) if stub["mode"] == "board" else replica_mod.gym(GYMS, gid, MESHES, stub.get("section"))
         say(status="making", step="measuring the climb's holds", name=name)
         V, F = gyms_mod.read_mesh(MESHES / mid)
         cl = replica_mod.climb(V, F, holds, size)
         say(status="making", step="setting", name=name)
-        got = replica_mod.plan(cl, gym, stub["mode"], tnuts=bool(stub.get("tnuts")))
+        got = replica_mod.plan(cl, gym, "as set" if stub["mode"] == "board" else stub["mode"], tnuts=bool(stub.get("tnuts")))
+        got["mode"] = stub["mode"]      # a board's is set as its holds are, on it alone
         try:
             sized = json.loads((MESHES / mid / "scale.json").read_text())
         except (OSError, ValueError):
@@ -4291,10 +4308,15 @@ def replica_view(gid: str, pid: str) -> dict | None:
     gym = got and gyms_mod.get(GYMS, gid)
     if not gym:
         return None
-    if got.get("mode") == "as set" and got.get("status") == "done":
+    if got.get("mode") in ("as set", "board") and got.get("status") == "done":
         records = [r for r in (gyms_mod.record(MESHES / x) for x in gym_meshes(gym)) if r]
-        got["on_wall"] = [{"id": s["hold"], "lib": s.get("lib"), "p": s["p"], "r_m": s.get("r_m"), "matrix": s.get("matrix")}
-                          for s in gyms_mod.set_now(GYMS / gid, records) if s["section"] == got.get("section")]
+        fam = got.get("board") if got["mode"] == "board" else None
+        got["on_wall"] = [{"id": s["hold"], "lib": s.get("board_lib") if fam else s.get("lib"), "p": s["p"], "r_m": s.get("r_m"), "matrix": s.get("matrix")}
+                          for s in gyms_mod.set_now(GYMS / gid, records) if s["section"] == got.get("section") and (s.get("board") == fam if fam else not s.get("board"))]
+    if got.get("board"):        # its holds' models are its board library's: for the page to draw them by
+        lib = holdlib.Library(gyms_mod.board_dir(BOARD_LIBS, got["board"]))
+        got["board_library"] = [{"id": e["id"], "r_m": e.get("r_m"), "colours": e.get("colours"), "full": e.get("full"),
+                                 "glb": f"/boards/{got['board']}/holds/{e['id']}.glb?v={int(e.get('model_v') or 1)}"} for e in lib.holds]
     return got
 
 
@@ -19021,7 +19043,9 @@ class Handler(BaseHTTPRequestHandler):
                 owner = self.is_owner()
                 editor = owner or self.is_editor()
                 models = {fam: len(shapes) for fam, shapes in board_shapes(lambda g: not self.gym_closed(g)).items()} if editor else None
-                return self.send_json({"boards": boards_mod.catalog(BOARDS, owner, editor, models), **({"jobs": board_jobs()} if owner else {})})
+                where = board_gyms(lambda g: not self.gym_closed(g)) if editor else {}
+                return self.send_json({"boards": [{**b, **({"gyms": where.get(b["id"], [])} if editor else {})} for b in boards_mod.catalog(BOARDS, owner, editor, models)],
+                                       **({"jobs": board_jobs()} if owner else {})})
             if p == "/api/boards/shapes":     # editors': a family's hold shapes with models from confirmed gym captures (?family=), and how its captures went
                 if not (self.is_owner() or self.is_editor()):
                     return self.send_json({"error": "only editors see this"}, 403)

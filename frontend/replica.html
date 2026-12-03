@@ -116,7 +116,8 @@ async function api(url, opt = {}) {
 const [, , , gid, , pid] = location.pathname.split('/');
 const say = t => { $('#msg').textContent = t || ''; };
 const when = t => t ? new Date(t * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
-const MODES = { free: 'any hold, anywhere', 'as set': 'only holds where they are now' };
+const MODES = { free: 'any hold, anywhere', 'as set': 'only holds where they are now', board: 'a board\'s holds, where they are on it' };
+const asked = new URLSearchParams(location.search), boardAsked = /^[a-z0-9-]+$/.test(asked.get('board') || '') ? asked.get('board') : null;
 // how unlike two holds are (0 the same): about 0.03 is the same hold measured twice, 0.05 a size apart
 const unlikeClass = u => u == null ? 'mute' : u < 0.06 ? 'good' : u < 0.12 ? 'warn' : 'bad';
 const spaceClass = c => c < 3 ? 'good' : c < 8 ? 'warn' : 'bad';
@@ -137,6 +138,9 @@ async function listPage() {
     <td class="n ${r.found ? unlikeClass(r.totals.unlike) : ''}">${r.found && r.totals.unlike != null ? r.totals.unlike.toFixed(2) : ''}</td>
     <td class="n ${r.found ? spaceClass(r.totals.spacing_cm) : ''}">${r.found ? r.totals.spacing_cm + ' cm' : ''}</td>
     <td class="n mute">${when(r.made || r.asked)}</td></tr>`).join('');
+  // a board's (?board=, from the site's "or on a board…"): set on its holds as they are, in this gym
+  const boardName = boardAsked ? ((await api('/api/boards').catch(() => null))?.boards || []).find(b => b.id === boardAsked)?.name || boardAsked.toUpperCase() : '';
+  if (boardAsked) $('#name').textContent = `Set a climb on the ${boardName} at ${gym.name}`;
   const sections = gym.sections.length > 1 ? `<label>Which walls <select id="section">${gym.sections.map((s, i) =>
     `<option value="${s.id}">${plural(s.panels.length, 'panel')}, ${s.panels.reduce((a, p) => a + (p.area_m2 || 0), 0).toFixed(0)} m² (${plural(s.meshes.length, 'capture')})</option>`).join('')}</select></label>` : '';
   $('#page').innerHTML = `
@@ -172,8 +176,9 @@ async function listPage() {
       }
       $('#pick').innerHTML = `<label>Whose holds <select id="what">${options}</select></label>
         <p id="which"></p>
-        <label>Set with <select id="mode"><option value="free">any hold of the library, anywhere on the walls</option><option value="as set">only holds where they are on the walls now</option></select></label>
-        ${sections}<p id="tnutrow"></p><p><a id="describe" target="_blank">Describe its holds by hand</a> <span class="mute">first, if you know them: matched as you say, in place of what the mesh shows.</span></p><button id="go">Set it</button> <span class="mute">It takes a minute or so; longer the first time here, as the library's holds are measured.</span>`;
+        <label>Set with <select id="mode">${boardAsked ? `<option value="board">the ${esc(boardName)}'s holds, where they are on it</option>`
+          : '<option value="free">any hold of the library, anywhere on the walls</option><option value="as set">only holds where they are on the walls now</option>'}</select></label>
+        ${boardAsked ? '' : sections}<p id="tnutrow"></p><p><a id="describe" target="_blank">Describe its holds by hand</a> <span class="mute">first, if you know them: matched as you say, in place of what the mesh shows.</span></p><button id="go">Set it</button> <span class="mute">It takes a minute or so; longer the first time here, as the library's holds are measured.</span>`;
       if (first) $('#what').value = first.tag ? `video:${first.tag}` : `set:${first.id}`;
       // all of its holds, or only those chosen in the site's 3D view (a crux, say): chooseHolds there, holdsChosen back
       let chosen = null;
@@ -206,7 +211,7 @@ async function listPage() {
       $('#go').onclick = async () => {
         const [kind, id] = $('#what').value.split(/:(.*)/);
         try {
-          const made = await api(`/api/gyms/${gid}/replicas`, { json: { mesh: mid, [kind]: id, mode: $('#mode').value, section: ($('#section') || {}).value,
+          const made = await api(`/api/gyms/${gid}/replicas`, { json: { mesh: mid, [kind]: id, mode: $('#mode').value, section: ($('#section') || {}).value, ...(boardAsked ? { board: boardAsked } : {}),
             ...(chosen ? { holds: chosen } : {}), tnuts: $('#mode').value === 'free' && !!$('#tnuts')?.checked } });
           location.replace(`/in/gym/${gid}/replicas/${made.id}`);
         } catch (e) { say(e.message); }
@@ -236,7 +241,6 @@ async function listPage() {
   $('#found').onclick = ev => { const b = ev.target.closest('button[data-mesh]'); if (b) lookup(b.dataset.mesh); };
   say('');
   // opened for a mesh (a card's button in the site's page, ?mesh=, and ?climb= on a mesh of several): looked up at once, and shown
-  const asked = new URLSearchParams(location.search);
   if (/^[0-9a-f]{8,}$/.test(asked.get('mesh') || '')) { await lookup(asked.get('mesh'), asked.get('climb')); $('#mesh').closest('label').scrollIntoView({ block: 'start' }); }
 }
 
@@ -342,7 +346,7 @@ async function planPage() {
   if (plan.status === 'failed') return say(`It couldn't be set: ${plan.error}`);
   if (!plan.found) return say('The climb fits on none of this gym\'s walls as they\'re known: every hold has to land on a wall.');
   const sec = gym.sections.find(s => s.id === plan.section) || gym.sections[0];
-  const lib = Object.fromEntries(gym.library.map(e => [e.id, e]));
+  const lib = Object.fromEntries([...gym.library, ...(plan.board_library || [])].map(e => [e.id, e]));
   const placed = plan.holds.map((h, i) => ({ h, n: i + 1, ...(h.missing ? {} : where(plan, h, sec.panels)) }));
   const used = [...new Set(placed.filter(m => m.panel).map(m => m.panel))];
   const others = (plan.on_wall || []).filter(o => !plan.holds.some(h => h.set === o.id)).map(o => ({ ...o, ...where(plan, o, sec.panels) }))

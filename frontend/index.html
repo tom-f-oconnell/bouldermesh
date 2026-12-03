@@ -2327,7 +2327,7 @@ async function setMenu(btn, mid, title){
   }
   const mine = (account?.gyms || []).map(id => gymsCache.find(g => g.id === id)).filter(Boolean);
   const row = g => `<button class="sm sec gym" data-gym="${esc(g.id)}"><span class="grow">${esc(g.name)}</span><small>${plural(g.holds, 'hold')}</small></button>`;
-  const boards = (boardsCache?.boards || []).filter(b => b.models);
+  const boards = (boardsCache?.boards || []).filter(b => b.models && (b.gyms || []).length);
   let all = !mine.length;     // any gym, by name: while it has none of its own, or asked for
   const draw = () => {
     const found = all ? gymsNamed(menu.querySelector('input')?.value || '', mine.map(g => g.id)) : [];
@@ -2348,7 +2348,13 @@ async function setMenu(btn, mid, title){
     const at = ev.target.selectionStart; draw();
     const box = menu.querySelector('input'); box.focus(); box.setSelectionRange(at, at);
   };
-  menu.onchange = ev => { if (ev.target.matches('select.board') && ev.target.value) { closeSetMenu(); goTab('boards'); } };
+  // on a board: its holds as they are, in a gym it's been captured in (one's own first, else where it's been captured most)
+  menu.onchange = ev => {
+    if (!ev.target.matches('select.board') || !ev.target.value) return;
+    const b = boards.find(x => x.id === ev.target.value), at = b.gyms.find(g => (account?.gyms || []).includes(g)) || b.gyms[0];
+    closeSetMenu();
+    openGym(at, `/gym/${at}/replicas?mesh=${mid}&board=${encodeURIComponent(b.id)}${climb != null ? '&climb=' + encodeURIComponent(climb) : ''}`);
+  };
   menu.onclick = ev => {
     if (ev.target.closest('.other')) { all = true; draw(); return menu.querySelector('input')?.focus(); }
     if (ev.target.closest('.tomine')) { closeSetMenu(); return openAccount(); }

@@ -962,6 +962,42 @@ def gym(root: Path, gid: str, meshes: Path, section: str | None = None, progress
             "library": lib, "set": there}
 
 
+def board_gym(root: Path, gid: str, meshes: Path, family: str, boards_dir: Path, progress=None) -> dict:
+    """A training board in a gym, for the setter: its holds where they are on it, as "as set" sets with, each its board
+    library's (gyms.run()'s `board`). The section is the one of the gym's walls most of the board's holds are on.
+
+    Returns:
+        plan()'s gym, as gym() has it, with "board" (the family).
+
+    Raises:
+        ValueError: no such gym, or none of its walls has that board's holds known on it.
+    """
+    np = _np()
+    import gyms
+    import gymwall
+    about = gyms.get(root, gid)
+    if about is None:
+        raise ValueError("no such gym")
+    gym_dir = gyms.folder(root, gid)
+    records = [r for r in (gyms.record(Path(meshes) / c["mesh"]) for c in about.get("captures") or [] if c.get("mesh")) if r]
+    on = [s for s in gyms.set_now(gym_dir, records) if s.get("board") == family and s.get("board_lib") and s.get("matrix")]
+    if not on:
+        raise ValueError("none of this gym's captures has that board's holds on it yet")
+    sections = gymwall.load(gym_dir)["sections"]
+    counts = {}
+    for s in on:
+        counts[s["section"]] = counts.get(s["section"], 0) + 1
+    sec = next(x for x in sections if x["id"] == max(counts, key=counts.get))
+    there = []
+    for s in on:
+        if s["section"] == sec["id"]:
+            M = np.asarray(s["matrix"], float).reshape(4, 4).T
+            there.append(instance(s["hold"], s["board_lib"], M[:3, 3], M[:3, :3]))
+    sizes = [{"id": x["id"], "area_m2": round(sum(p.get("area_m2") or 0 for p in x["panels"]), 2), "panels": len(x["panels"])} for x in sections]
+    return {"id": gid, "name": about.get("name"), "section": sec["id"], "sections": sizes, "panels": section_panels(sec),
+            "library": library(gyms.board_dir(boards_dir, family), progress), "set": there, "board": family}
+
+
 def section_panels(sec: dict) -> list[dict]:
     """A section of a gym's walls (gymwall's) as panel()s, each reaching as far as a hold on it can be."""
     import gymwall

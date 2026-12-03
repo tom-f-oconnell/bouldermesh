@@ -712,7 +712,8 @@ def rebuild_walls(gym_dir: Path, records: list[dict]) -> dict:
 def set_now(gym_dir: Path, records: list[dict]) -> list[dict]:
     """What's set on a gym's walls now, as far as its captures say: the holds of the latest capture of each section, in
     the section's frame (metres): [{section, mesh, hold, lib, panel (the mesh's own panel), p, turn_deg, r_m, h_m,
-    matrix (the library model's coordinates to the section's)}]."""
+    matrix (the library model's coordinates to the section's), and for a board's hold, board (its family) and
+    board_lib (its board library's entry, whose model the matrix is of; lib is then None)}]."""
     import numpy as np
     walls = gymwall.load(gym_dir)
     by_mesh = {r["mesh"]: r for r in records}
@@ -726,12 +727,13 @@ def set_now(gym_dir: Path, records: list[dict]) -> list[dict]:
         to = {"scale": last["scale"], "rot": last["rot"], "shift": last["shift"]}
         R = np.asarray(to["rot"], float)
         for h in rec.get("holds") or []:
-            m = None
-            if h.get("matrix"):
-                M = np.asarray(h["matrix"], float).reshape(4, 4).T
+            m, b = None, h.get("board") or {}
+            if h.get("matrix") or b.get("matrix"):
+                M = np.asarray(h.get("matrix") or b["matrix"], float).reshape(4, 4).T
                 T = np.eye(4)
                 T[:3, :3], T[:3, 3] = to["scale"] * R, np.asarray(to["shift"], float)
                 m = [round(float(x), 6) for x in (T @ M).T.ravel()]
             out.append({"section": s["id"], "mesh": rec["mesh"], "hold": h["id"], "lib": h.get("lib"), "panel": h["panel"],
-                        "p": [round(float(x), 4) for x in gymwall.apply(to, h["p"])], "turn_deg": h.get("turn_deg"), "r_m": h["r_m"], "h_m": h["h_m"], "matrix": m})
+                        "p": [round(float(x), 4) for x in gymwall.apply(to, h["p"])], "turn_deg": h.get("turn_deg", b.get("turn_deg")), "r_m": h["r_m"], "h_m": h["h_m"], "matrix": m,
+                        **({"board": b["family"], "board_lib": b.get("lib")} if b else {})})
     return out

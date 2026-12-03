@@ -268,4 +268,27 @@ for _ in range(240):
     time.sleep(0.5)
 assert get(f"/api/gyms/{gid}/replicas/{left['id']}")["status"] == "done"
 
+# ---- the same wall said to be a board: its holds are its board library's, and a climb is set on them as they are ---------
+try:
+    server.want_replica(gid, {"mesh": ROCK, "set": "set1", "mode": "board", "board": "tb1"}, None)
+    raise AssertionError("no TB1 here yet")
+except ValueError as e:
+    assert "no such board" in str(e)
+server.BOARDS.decide(pid, "confirm", "tb1-full", by="ed", gym=gid)
+assert server.make_gym(mid, force=True) is True
+assert all(h["board"]["lib"] for h in server.gyms_mod.record(server.MESHES / mid)["holds"]) and server.board_gyms(lambda g: True) == {"tb1": [gid]}
+bg = replica.board_gym(server.GYMS, gid, server.MESHES, "tb1", server.BOARD_LIBS)
+assert len(bg["set"]) == 8 and {s["lib"] for s in bg["set"]} == {h["id"] for h in bg["library"]} and bg["board"] == "tb1"
+assert next(b for b in get("/api/boards")["boards"] if b["id"] == "tb1")["gyms"] == [gid], "where it can be set (editors: here, with no token, anyone)"
+on = post(f"/api/gyms/{gid}/replicas", {"mesh": ROCK, "set": "set1", "mode": "board", "board": "tb1"})
+for _ in range(240):
+    if get(f"/api/gyms/{gid}/replicas/{on['id']}")["status"] in ("done", "failed"):
+        break
+    time.sleep(0.5)
+on = get(f"/api/gyms/{gid}/replicas/{on['id']}")
+assert on["status"] == "done" and on["found"] and on["mode"] == "board" and on["board"] == "tb1", {k: v for k, v in on.items() if k != "holds"}
+assert [h.get("set") for h in on["holds"]] == want and on["totals"]["missing"] == 0, [h.get("set") for h in on["holds"]]
+assert len(on["on_wall"]) == 8 and {o["lib"] for o in on["on_wall"]} <= {e["id"] for e in on["board_library"]}
+assert all(e["glb"].startswith("/boards/tb1/holds/") for e in on["board_library"])
+
 print("ok")
