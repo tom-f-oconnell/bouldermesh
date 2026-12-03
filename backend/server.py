@@ -4462,7 +4462,10 @@ def beta_public(mid: str, record: dict | None, sets: list[dict]) -> dict:
     from (videos and shared sets with any). Not asking for lines to be made: as found, until they are."""
     shown = beta_mod.apply_edits(beta_shown(mid, record, want=False), beta_mod.load_edits(MESHES / mid)) or {}
     shown = uploaded_beta(shown, mid, None, False) or {}
-    vids = [sum(1 for h in v.get("holds") or [] if not h.get("off")) for v in shown.get("videos") or []]
+    vids = collections.Counter()     # videos merged as one (beta.merge_videos()) are one beta
+    for v in shown.get("videos") or []:
+        vids[v.get("into") or v.get("tag")] += sum(1 for h in v.get("holds") or [] if not h.get("off"))
+    vids = list(vids.values())
     own = [len(one.get("holds") or []) for one in beta_mod.visible(sets)]
     return {"holds": sum(vids) + sum(own), "betas": sum(1 for k in vids + own if k)}
 
@@ -13650,6 +13653,7 @@ def uploaded_beta(found: dict | None, mid: str, me: dict | None, editor: bool) -
         public = next((c["public"] for c in project_clips(up[1]) if c["name"] == up[2]), False)
         v["play"] = video_link(mid, v["tag"]) if (public or mine) and v.get("tag") else None
         v["video_public"] = public
+        v["own"] = bool(user and me and me.get("id") == user["id"])     # its uploader's to merge with its others
         keep.append(v)
     found["videos"] = keep
     return found
@@ -15736,6 +15740,8 @@ ACCOUNTS = accounts_mod.Accounts(DATA / "accounts.sqlite")
 # routes (/api/account/...) check for themselves.
 USER_MAY = (("POST", r"/api/meshes/[0-9a-f]+/beta/sets"), ("PATCH", r"/api/meshes/[0-9a-f]+/beta/sets/[0-9a-z]+"),
             ("DELETE", r"/api/meshes/[0-9a-f]+/beta/sets/[0-9a-z]+"),
+            # its own uploaded videos' beta shown as one in the lists (own_videos())
+            ("POST", r"/api/meshes/[0-9a-f]+/beta/merge"),
             # what it adds: a project of its own (photos, videos, an app's capture), meshed when its turn comes
             ("POST", r"/api/projects"), ("POST", r"/api/projects/[0-9a-f]+/(photos|capture|capture/points|capture/log|capture/crash|reconstruct|scenery|scenery/done|area|gym|clips|photos-public)"),
             # whether its own upload's mesh shows its splat and its panorama (may_scene())
@@ -17406,9 +17412,14 @@ def changing_scene(who: dict | None, mid: str, what: str, hidden: dict) -> dict:
     return after
 
 
-def changing_video(who: dict | None, mid: str, tag: str, what: str, fn):
-    """Change a video's beta as found by fn() (beta.edit_video()), noting who did and its edits before, to put back."""
-    before = beta_mod.load_edits(MESHES / mid).get(tag)
+_UNREAD = object()
+
+
+def changing_video(who: dict | None, mid: str, tag: str, what: str, fn, before=_UNREAD):
+    """Change a video's beta as found by fn() (beta.edit_video()), noting who did and its edits before (before: as
+    they were, where fn() has changed them already), to put back."""
+    if before is _UNREAD:
+        before = beta_mod.load_edits(MESHES / mid).get(tag)
     out = fn()
     after = beta_mod.load_edits(MESHES / mid).get(tag)
     strip = lambda e: {k: v for k, v in (e or {}).items() if k not in ("by", "at")}    # noqa: E731
@@ -17417,6 +17428,31 @@ def changing_video(who: dict | None, mid: str, tag: str, what: str, fn):
         record_change(who, "beta-video", mid, tag, f"{what}: {(before or {}).get('name') or v.get('uploader') or v.get('title') or tag}",
                       before={"edit": before}, after={"edit": after})
     return out
+
+
+def changing_videos(who: dict | None, mid: str, what: str, fn):
+    """Change several videos' beta as found at once by fn() (beta.merge_videos(), split_videos()): each noted as
+    changing_video() notes one, to put back one by one."""
+    before = beta_mod.load_edits(MESHES / mid)
+    out = fn()
+    for tag in out:
+        changing_video(who, mid, tag, what, lambda: None, before.get(tag))
+    return out
+
+
+def own_videos(mid: str, tags: list[str], me: dict | None) -> bool:
+    """Whether every one of these videos of a mesh's beta, and any merged with them, is one this account uploaded."""
+    if not me or not me.get("id"):
+        return False
+    edits = beta_mod.load_edits(MESHES / mid)
+    every = {m for t in tags for m in beta_mod.merged_with(edits, t)}
+    vids = {v.get("tag"): v for v in (beta_mod.load(MESHES / mid) or {}).get("videos") or []}
+    for t in every:
+        up = youtube_mod.UPLOAD_URL.fullmatch((vids.get(t) or {}).get("url") or "")
+        owner = q("SELECT user_id FROM projects WHERE id=?", up[1], one=True) if up else None
+        if not owner or owner["user_id"] != me["id"]:
+            return False
+    return True
 
 
 def put_set_back(mid: str, sid: str, one: dict | None) -> None:
@@ -20552,6 +20588,26 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)
                 return self.send_json({"tag": m[2], "edit": entry})
+            m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/beta/merge", p)
+            if m:   # {tags, name?}: videos shown as one in the lists of beta (beta.merge_videos()); {split: tag}: one by one again.
+                # An editor's any; an account's, its own uploads' alone
+                if not (MESHES / m[1]).is_dir() or self.unseen(m[1]):
+                    return self.send_json({"error": "not found"}, 404)
+                body, who = self.read_json(), self.who() or OWNER
+                tags = [str(t) for t in body.get("tags") or [] if re.fullmatch(r"[0-9a-f]{8}", str(t))]
+                split = str(body.get("split") or "")
+                if not tags and not re.fullmatch(r"[0-9a-f]{8}", split):
+                    return self.send_json({"error": "tags: the videos to merge, or split: one of those merged"}, 400)
+                if not self.is_editor() and not own_videos(m[1], tags or [split], who):
+                    return self.send_json({"error": "only videos you uploaded are yours to merge: an editor may merge others"}, 403)
+                try:
+                    if split:
+                        got = changing_videos(who, m[1], "videos merged shown one by one again", lambda: beta_mod.split_videos(MESHES / m[1], split, who_name(who)))
+                    else:
+                        got = changing_videos(who, m[1], "videos merged", lambda: beta_mod.merge_videos(MESHES / m[1], tags, body.get("name"), who_name(who)))
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 400)
+                return self.send_json({"edits": got})
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/holds", p)
             if m:   # the holds of its first set of beta (what "marked by hand" were): {holds: [{p, role}]}, replacing those there
                 if not (MESHES / m[1]).is_dir():

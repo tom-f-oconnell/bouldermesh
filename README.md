@@ -2075,6 +2075,7 @@ gets every optional check; the tests also pass without them.
     python3 tests/test_beta.py        # offline: cameras, rays, contacts and roles for beta; waiting out YouTube and carrying on
     python3 tests/test_betalines.py   # offline: climbs' lines from their videos' tracks: what's left out, laying them on a mesh, the holds off them
     python3 tests/test_betagoes.py    # offline: goes at a climb: who was climbing, sends, falls, cuts, spotters; a climb's start and finish
+    python3 tests/test_beta_merge.py  # offline: videos merged as one in the lists of beta, split again, put back; an account's own alone
     python3 tests/test_climb_lines.py # offline: lines as the server keeps them: made when asked for, and again when what they're from changes; beta as shown
     python3 tests/test_provenance.py  # offline: where each mesh's photos came from
     python3 tests/test_compute.py     # offline: running reconstructions on other machines, through stand-ins for ssh and AWS

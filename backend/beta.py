@@ -1417,7 +1417,7 @@ EDIT_NAME_MAX = 60
 
 
 def load_edits(mesh_dir: Path) -> dict[str, dict]:
-    """Editors' changes to a mesh's beta from videos: {video tag: {name?, hidden?, holds?: {key: {role} | {drop} |
+    """Editors' changes to a mesh's beta from videos: {video tag: {name?, hidden?, merged? | into? (merge_videos()), holds?: {key: {role} | {drop} |
     {keep}, with p, where the hold is, and near, how far from there one counts as it}}}. A hold is told by where it is
     (edited_holds()), as its id is only its place in the list, which finding beta again changes."""
     try:
@@ -1434,10 +1434,67 @@ def put_edit(mesh_dir: Path, tag: str, entry: dict | None) -> dict | None:
         edits[tag] = entry
     else:
         edits.pop(tag, None)
+    _put_edits(mesh_dir, edits)
+    return edits.get(tag)
+
+
+def merged_with(edits: dict[str, dict], tag: str) -> list[str]:
+    """The videos merged with one (merge_videos()), itself first if it's the one they're under; [tag] if none."""
+    head = (edits.get(tag) or {}).get("into") or tag
+    return [head] + [t for t in (edits.get(head) or {}).get("merged") or [] if t != head]
+
+
+def _put_edits(mesh_dir: Path, edits: dict[str, dict]) -> None:
     tmp = mesh_dir / (EDITS_FILE + ".partial")
     tmp.write_text(json.dumps(edits))
     tmp.replace(mesh_dir / EDITS_FILE)
-    return edits.get(tag)
+
+
+def merge_videos(mesh_dir: Path, tags: list[str], name: str | None = None, by: str | None = None) -> dict[str, dict | None]:
+    """Show several videos as one in the lists of beta (one climber's clips, say): the first of them in the mesh's beta
+    is the one the rest are under (its edits entry's merged), each of the rest's entry saying which (into). Any already
+    merged with one of them come too. name: given to them all, as a rename would (none: each keeps its own). Returns
+    the edits entries changed, {tag: entry}.
+
+    Raises:
+        ValueError: a tag not in the mesh's beta, or fewer than two videos.
+    """
+    order = [v.get("tag") for v in (load(mesh_dir) or {}).get("videos") or []]
+    edits = load_edits(mesh_dir)
+    if any(t not in order for t in tags):
+        raise ValueError("there's no such video in this mesh's beta")
+    every = {m for t in tags for m in merged_with(edits, t) if m in order}
+    if len(every) < 2:
+        raise ValueError("pick two videos or more to merge")
+    every = sorted(every, key=order.index)
+    name = " ".join(str(name or "").split())[:EDIT_NAME_MAX] or None
+    out = {}
+    for t in every:
+        entry = {k: v for k, v in (edits.get(t) or {}).items() if k not in ("into", "merged")}
+        if name:
+            entry["name"] = name
+        entry.update({"merged": every[1:]} if t == every[0] else {"into": every[0]}, by=by, at=time.time())
+        edits[t] = out[t] = entry
+    _put_edits(mesh_dir, edits)
+    return out
+
+
+def split_videos(mesh_dir: Path, tag: str, by: str | None = None) -> dict[str, dict | None]:
+    """Show videos merged (merge_videos()) one by one again, each keeping the name it has: those merged with tag.
+    Returns the edits entries changed, {tag: entry or None}."""
+    edits = load_edits(mesh_dir)
+    out = {}
+    for t in merged_with(edits, tag):
+        entry = {k: v for k, v in (edits.get(t) or {}).items() if k not in ("into", "merged")}
+        keep = {k: v for k, v in entry.items() if k not in ("by", "at") and v}
+        if keep:
+            edits[t] = out[t] = {**keep, "by": by, "at": time.time()}
+        else:
+            edits.pop(t, None)
+            out[t] = None
+    if len(out) > 1:
+        _put_edits(mesh_dir, edits)
+    return out if len(out) > 1 else {}
 
 
 def edited_holds(holds: list[dict], changes: dict[str, dict]) -> dict[str, str]:
@@ -1468,7 +1525,7 @@ def moved_edits(edits: dict[str, dict], move=None, scale: float = 1.0) -> dict[s
         holds = {k: {**c, "p": move(c["p"]), "near": c.get("near", 0) * scale} for k, c in (e.get("holds") or {}).items() if c.get("p")} if move else {}
         if holds:
             one["holds"] = holds
-        if one.get("name") or one.get("hidden") or holds:
+        if one.get("name") or one.get("hidden") or one.get("merged") or one.get("into") or holds:
             out[tag] = one
     return out
 
@@ -1523,8 +1580,10 @@ def edit_video(mesh_dir: Path, tag: str, changes: dict, by: str | None = None, n
 
 def apply_edits(record: dict | None, edits: dict[str, dict], editor: bool = False) -> dict | None:
     """A mesh's beta with editors' changes (load_edits()) made to it, in place: a video renamed (label; its name as
-    found kept as found_label), hidden (left out, or for an editor marked hidden), and its holds' roles changed
-    (found_role kept), left out (for an editor, marked dropped and off) or kept though set aside (off no more)."""
+    found kept as found_label), hidden (left out, or for an editor marked hidden), its holds' roles changed
+    (found_role kept), left out (for an editor, marked dropped and off) or kept though set aside (off no more); and
+    videos merged (merge_videos()) marked so where both are left: merged, the tags under one, and into, the one a
+    video is under."""
     if not record or not edits:
         return record
     kept = []
@@ -1554,6 +1613,15 @@ def apply_edits(record: dict | None, edits: dict[str, dict], editor: bool = Fals
                 out.append(h)
             v["holds"] = out
     record["videos"] = kept
+    here = {v.get("tag") for v in kept}
+    for v in kept:      # merged (merge_videos()): under the one they're merged into, where it's shown too
+        e = edits.get(v.get("tag")) or {}
+        if e.get("into") in here and v.get("tag") in ((edits.get(e["into"]) or {}).get("merged") or []):
+            v["into"] = e["into"]
+        elif e.get("merged"):
+            merged = [t for t in e["merged"] if t in here and (edits.get(t) or {}).get("into") == v.get("tag")]
+            if merged:
+                v["merged"] = merged
     return record
 SET_NAME_MAX, SET_AUTHOR_MAX, SETS_MOST, SET_HOLDS_MOST = 60, 40, 60, 100
 SETS_PER_USER = 10          # sets of beta one account may have on a mesh

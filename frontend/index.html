@@ -379,6 +379,10 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     border-radius:6px;padding:8px;font-size:12px} #vlinedraw[hidden]{display:none} #vlinedraw select{width:100%;margin:4px 0} #vlinedraw .row{gap:4px;flex-wrap:wrap;margin-top:6px}
   #vbetavids .bv{display:flex;align-items:center;gap:6px;padding:3px 4px;border-radius:4px;cursor:pointer}
   #vbetavids .bv:hover{background:var(--line)} #vbetavids .bv.on{background:var(--src-bg);outline:1px solid var(--acc)}
+  #vbetavids .bvtop{display:flex;align-items:baseline;gap:6px} #vbetavids:has(.mdo) .bvtop{position:sticky;top:-6px;z-index:1;background:var(--bg);padding:6px 0 2px;margin-top:-6px} #vbetavids .bvtop .bvhead{flex:1;min-width:0}
+  #vbetavids .bvtop > .sm{flex:none;padding:0 6px;font-size:11px;line-height:1.5}
+  #vbetavids .bv.member{margin-left:18px} #vbetavids .bv :is(.vopen,.vsplit){flex:none;padding:0 5px;font-size:11px;line-height:1.5}
+  #vbetavids .bv.msel{background:var(--src-bg);outline:1px dashed var(--acc)} #vbetavids .bv.mno{opacity:.45;cursor:default}
   #vbetavids .bvhead{display:flex;align-items:baseline;width:100%;margin:0 0 3px;padding:0;border:0;background:none;font:inherit;text-align:left;cursor:pointer}
   #vbetavids .bvhead[aria-expanded=false]{margin-bottom:0} #vbetavids .bvhead .fold{font-size:10px;margin-left:auto;padding-left:8px;opacity:.8}
   #vbetavids .bv.all{border-bottom:1px solid var(--line);border-radius:4px 4px 0 0;margin-bottom:2px}
@@ -7521,10 +7525,19 @@ function renderBetaVids(){
   // a video's row: its name (the admin page's beta.names: its uploader's, or its title), and its set's label beside it
   // where that says something more (its title's in the row's tooltip)
   const vidWho = v => { const w = vset[v.tag]?.label || v.label || ''; return w === v.name ? '' : w; };
-  el.innerHTML = `<button class="bvhead meta" aria-expanded="${betaVidsOpen}" title="Click to ${betaVidsOpen ? 'fold the list away' : 'show the list'}">`
-    + (ch?.replica ? 'Holds to set in the gym: tap any to leave it out or put it back' : ch ? `Hold closeups: tick the sets, then tap any hold to leave it out` : `Beta${betaVidsOpen ? ': pick a set to see it' : ''}`)
+  // videos merged (as one climber's clips): one row, under the first of them, its others in it (opened by its ▸)
+  const here = new Set(vids.map(v => v.tag)), headOf = v => !ch && v.into && here.has(v.into) ? v.into : v.tag, members = {};
+  for (const v of vids) (members[headOf(v)] ||= []).push(v);
+  const mayMerge = tag => editor || (members[tag] || []).every(v => v.own), mg = !ch && betaVidsOpen ? b.merge : null;
+  if (mg) for (const t of mg.sel) if (!members[t]) mg.sel.delete(t);
+  const picked = mg ? [...mg.sel].reduce((k, t) => k + members[t].length, 0) : 0;
+  const mClass = tag => mg ? (mg.sel.has(tag) ? ' msel' : mayMerge(tag) ? '' : ' mno') : '';
+  el.innerHTML = `<div class="bvtop"><button class="bvhead meta" aria-expanded="${betaVidsOpen}" title="Click to ${betaVidsOpen ? 'fold the list away' : 'show the list'}">`
+    + (mg ? 'Merge: click videos to pick them (Ctrl-click: one more or less; Shift-click: all from the last picked)' : ch?.replica ? 'Holds to set in the gym: tap any to leave it out or put it back' : ch ? `Hold closeups: tick the sets, then tap any hold to leave it out` : `Beta${betaVidsOpen ? ': pick a set to see it' : ''}`)
     + `<span class="fold" aria-hidden="true">${betaVidsOpen ? '▾' : '▴'}</span></button>`
-    + (yt?.folded ? `<button class="sm ytback">▶ Back to the video</button>` : '');
+    + (mg ? `<button class="sm mdo"${picked > 1 ? '' : ' disabled'} title="Show them as one in the list, under one name">Merge${picked > 1 ? ` ${picked}` : ''}</button><button class="sm sec mcancel">Cancel</button>`
+      : !ch && betaVidsOpen && Object.keys(members).length > 1 && Object.keys(members).some(mayMerge) ? `<button class="sm sec mstart" title="Pick videos to show as one, under one name (one climber's clips, say)">Merge</button>` : '')
+    + '</div>' + (yt?.folded ? `<button class="sm ytback">▶ Back to the video</button>` : '');
   const n = k => `${k} hold${k === 1 ? '' : 's'}`, away = vids.reduce((k, v) => k + offLine(v).length, 0);
   const setRow = x => `<div class="bv set${!ch && x.id === b.sid ? ' on' : ''}" data-set="${esc(x.id)}"${!ch && x.id === b.sid ? ' title="Click again to unpick it"' : ''}>
       ${ch ? `<input type="checkbox" ${ch.sets.has(x.id) ? 'checked' : ''} aria-label="Capture its holds">` : ''}
@@ -7540,11 +7553,20 @@ function renderBetaVids(){
           <input type="checkbox" class="showall" ${gv.every(v => b.shown.has(v.tag)) ? 'checked' : ''} aria-label="Show all of its videos' holds"><span class="t">Show all</span>
           <input type="checkbox" class="hiderest" ${hidesRest(gi) ? 'checked' : ''} aria-label="Hide the other climbs' videos' holds"><small>Hide rest</small>${lineButtons(groupId(gi))}</div>` : '')
       + gs.map(setRow).join('')
-      + (gs.length && gv.length ? '<hr class="bsep">' : '') + gv.map(vidRow).join('')).join('')
+      + (gs.length && gv.length ? '<hr class="bsep">' : '') + gv.filter(v => headOf(v) === v.tag).map(v => members[v.tag]?.length > 1 ? groupRow(v) : vidRow(v)).join('')).join('')
     + (ch ? '' : (bare.length ? `<button class="bvhead meta barehead" aria-expanded="${!!b.bareOpen}">${plural(bare.length, 'video')} with no holds found<span class="fold" aria-hidden="true">${b.bareOpen ? '▾' : '▴'}</span></button>${b.bareOpen ? bare.map(vidRow).join('') : ''}` : '')
       + betaStatus(b));
-  function vidRow(v){ return [v].map(v =>
-    `<div class="bv${!ch && b.focus === v.tag ? ' on' : ''}${v.hidden ? ' vhidden' : ''}" data-tag="${v.tag}" title="${esc(v.title || v.url)}${v.hidden ? ' (hidden from visitors)' : ''}">
+  function groupRow(v){
+    const ms = members[v.tag], open = !mg && b.openGroups?.has(v.tag), k = ms.reduce((k, m) => k + onLine(m).length, 0);
+    return `<div class="bv vgroup${!ch && b.focus === v.tag ? ' on' : ''}${mClass(v.tag)}" data-tag="${v.tag}" data-group="1" title="${ms.length} videos merged: ${esc(ms.map(m => m.title || m.url).join('; '))}">
+      <input type="checkbox" ${ms.every(m => b.shown.has(m.tag)) ? 'checked' : ''} aria-label="Show their holds">
+      <span class="who">${esc(vidWho(v))}</span><span class="t">${esc(v.name || v.title || v.url)}</span><small>${n(k)} · ${ms.length} videos</small>
+      ${mg ? '' : `<button class="sm sec vopen" aria-expanded="${open}" title="${open ? 'Fold its videos away' : 'Show its videos one by one'}">${open ? '▾' : '▸'}</button>`}
+      ${!mg && mayMerge(v.tag) ? `<button class="sm sec vsplit" title="Show its videos one by one in the list again, keeping their names">Split</button>` : ''}</div>`
+      + (open ? ms.map(m => vidRow(m, true)).join('') : '');
+  }
+  function vidRow(v, member){ return [v].map(v =>
+    `<div class="bv${member ? ' member' : ''}${!ch && b.focus === v.tag && !(member && v.tag === headOf(v)) ? ' on' : ''}${v.hidden ? ' vhidden' : ''}${member ? '' : mClass(v.tag)}" data-tag="${v.tag}" title="${esc(v.title || v.url)}${v.hidden ? ' (hidden from visitors)' : ''}">
       ${v.holds?.length ? `<input type="checkbox" ${(ch ? ch.sets.has('video:' + v.tag) : b.shown.has(v.tag)) ? 'checked' : ''} aria-label="${ch ? 'Capture its holds' : 'Show its holds'}">` : ''}
       <span class="who">${esc(vidWho(v))}</span><span class="t">${esc(v.name || v.title || v.url)}</span><small${offLine(v).length ? ` title="and ${offLine(v).length} set aside"` : ''}>${v.holds?.length ? n(onLine(v).length) : ''}${v.status && v.status !== 'done' ? `${v.holds?.length ? ' · ' : ''}${esc(v.status)}` : ''}</small>${v.holds?.length ? goNote(v) : ''}
       ${editor && !ch ? `<button class="sm sec dbg" title="Play the video with the climber the pose model found and the holds it called drawn over it, the view following along">Debug</button>
@@ -7614,7 +7636,30 @@ function renderBetaVids(){
       drawBeta(); renderBetaVids();
     };
   });
-  el.querySelectorAll('.bv[data-tag]').forEach(row => {
+  el.querySelector('.mstart')?.addEventListener('click', () => { b.merge = { sel: new Set(), anchor: null }; renderBetaVids(); });
+  el.querySelector('.mcancel')?.addEventListener('click', () => { b.merge = null; renderBetaVids(); });
+  el.querySelector('.mdo')?.addEventListener('click', () => mergeVideos(b, [...mg.sel].flatMap(t => members[t].map(v => v.tag)), [...mg.sel].map(t => members[t][0])));
+  el.querySelectorAll('.bv[data-group]').forEach(row => {
+    const tag = row.dataset.tag, ms = members[tag].map(v => v.tag);
+    row.querySelector('input').addEventListener('change', ev => {
+      for (const t of ms) ev.target.checked ? b.shown.add(t) : b.shown.delete(t);
+      if (!ev.target.checked && ms.includes(b.focus)) b.focus = null;
+      drawBeta();
+    });
+    row.querySelector('.vopen')?.addEventListener('click', () => {
+      b.openGroups ||= new Set();
+      b.openGroups.has(tag) ? b.openGroups.delete(tag) : b.openGroups.add(tag);
+      renderBetaVids();
+    });
+    row.querySelector('.vsplit')?.addEventListener('click', () => splitVideos(b, tag));
+    row.onclick = ev => {
+      if (ch || ev.target.closest('input, a, button')) return;
+      b.focus = b.focus === tag ? null : tag;
+      if (b.focus) for (const t of ms) b.shown.add(t);
+      drawBeta(); renderBetaVids();
+    };
+  });
+  el.querySelectorAll('.bv[data-tag]:not([data-group])').forEach(row => {
     const tag = row.dataset.tag;
     row.querySelector('input')?.addEventListener('change', ev => {
       if (ch) { ev.target.checked ? ch.sets.add('video:' + tag) : ch.sets.delete('video:' + tag); drawBeta(); return renderBetaVids(); }
@@ -7640,6 +7685,45 @@ function renderBetaVids(){
       drawBeta();
     };
   });
+}
+// Merging videos in the list (renderBetaVids()'s Merge): while picking, a click on a row picks it as a file browser's
+// would (alone; Ctrl or ⌘: one more or less; Shift: all from the last picked; a tap on a touch screen: one more or less),
+// and does nothing else it would, nor do clicks on the list's other rows and boxes
+$('#vbetavids').addEventListener('click', ev => {
+  const b = betaState;
+  if (!b?.merge || ev.target.closest('.bvtop')) return;
+  ev.preventDefault(); ev.stopPropagation();
+  const row = ev.target.closest('.bv[data-tag]');
+  if (!row || row.classList.contains('mno')) return;
+  const rows = [...new Set([...document.querySelectorAll('#vbetavids .bv[data-tag]:not(.mno)')].map(r => r.dataset.tag))];
+  const m = b.merge, tag = row.dataset.tag, add = ev.ctrlKey || ev.metaKey;
+  if (ev.shiftKey && m.anchor && rows.includes(m.anchor)) {
+    const [i, j] = [rows.indexOf(m.anchor), rows.indexOf(tag)].sort((x, y) => x - y);
+    if (!add) m.sel = new Set();
+    for (const t of rows.slice(i, j + 1)) m.sel.add(t);
+  } else {
+    if (add || ev.pointerType === 'touch') m.sel.has(tag) ? m.sel.delete(tag) : m.sel.add(tag);
+    else m.sel = new Set([tag]);
+    m.anchor = tag;
+  }
+  renderBetaVids();
+}, true);
+async function mergeVideos(b, tags, firsts){
+  const names = [...new Set(firsts.map(v => v.label || v.name || ''))].filter(Boolean);
+  const name = prompt('Their name in the lists of beta, as one (the climber\'s, say); empty to keep each one\'s own:', names.length === 1 ? names[0] : '');
+  if (name === null) return;
+  try {
+    await api(`/api/meshes/${b.mid}/beta/merge`, { method: 'POST', json: { tags, name } });
+    b.merge = null;
+    if (betaState?.mid === b.mid) await loadBeta();
+  } catch (e) { toast(e.message, 6000); }
+}
+async function splitVideos(b, tag){
+  try {
+    await api(`/api/meshes/${b.mid}/beta/merge`, { method: 'POST', json: { split: tag } });
+    b.openGroups?.delete(tag);
+    if (betaState?.mid === b.mid) await loadBeta();
+  } catch (e) { toast(e.message, 6000); }
 }
 // An editor's changes to a video's beta as found, from the list over the view
 const renameTitle = v => `The name it has in the lists of beta, as the climber's${v.found_label !== undefined ? '; empty for the one found' : ''}`;
@@ -8079,7 +8163,7 @@ function holdUses(v, h){
 // change the video being looked at.
 function videoRingsHit(only, ev){
   const want = only || betaState.focus;
-  const near = want && ev ? nearRing((betaState.rings || []).filter(r => r.visible && r.userData.hold?.startsWith(want + '/')), ev) : null;
+  const near = want && ev ? nearRing((betaState.rings || []).filter(r => r.visible && (r.userData.hold?.startsWith(want + '/') || r.userData.into === want)), ev) : null;
   if (near) return [near];
   const hits = raycaster.intersectObjects((betaState.rings || []).filter(r => r.visible), false);
   const first = hits[0]?.object;
@@ -8434,8 +8518,8 @@ function drawBeta(){
     // nor those off its climb's line (offLine()), unless asked for: then faint
     for (const h of v.holds || []) if (!(h.off && !betaState.showOff && betaState.editVid !== v.tag) && !onHiddenFace(h.p, node)) {
       const picked = betaState.editVid === v.tag && betaState.editSel === String(h.id);
-      const o = ring(h.p, h.role, 'found', !picked && (h.off || outside || (!!betaState.focus && betaState.focus !== v.tag)));
-      Object.assign(o.userData, { hold: `${v.tag}/${h.id}`, ...(picked ? { boost: 2 } : {}) });
+      const o = ring(h.p, h.role, 'found', !picked && (h.off || outside || (!!betaState.focus && betaState.focus !== v.tag && betaState.focus !== v.into)));
+      Object.assign(o.userData, { hold: `${v.tag}/${h.id}`, into: v.into, ...(picked ? { boost: 2 } : {}) });
     }
   }
   // how far round a hold reaches, as three circles about it (lines: nothing that goes through the meshes sees them),
