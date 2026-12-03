@@ -288,21 +288,6 @@ RUN pip install --no-cache-dir --break-system-packages einops safetensors huggin
  && pip install --no-cache-dir --break-system-packages --no-deps \
       https://github.com/facebookresearch/vggt/archive/a288dd0f14786c93483e45524328726ab7b1b4ce.zip \
  && python3 -c "import vggt.models.vggt"
-# SAM 3D Body (Meta, SAM License: its LICENSE is kept beside its code) at the commit the mannequin experiment used, for
-# the climber's body through goes (backend/body.py, SAM3D_CODE): its code here, its weights (2.8 GB) handed to approved
-# machines by the server (pullwork.JOB_MODELS), not in this public image. Its dependencies as the experiment had them
-# (but torch, the image's); it imports without detectron2, pyrender or MoGe, as it's given the box and the camera.
-# DINOv3's code too, which it builds its backbone from (torch.hub would fetch GitHub's main each job): at the commit the
-# experiment had, in /opt/dinov3 (body.py's DINOV3_CODE), with termcolor, which it imports.
-RUN pip install --no-cache-dir --break-system-packages pytorch-lightning==2.6.6 roma==1.8.0 timm==1.0.31 yacs==0.1.8 \
-      omegaconf==2.3.1 hydra-core==1.3.8 braceexpand==0.1.7 termcolor==3.3.0 \
- && python3 -c "import io, tarfile, urllib.request; tarfile.open(fileobj=io.BytesIO(urllib.request.urlopen('https://github.com/facebookresearch/dinov3/archive/6876159a11b4df116f30f667f8c9888617df0751.tar.gz').read())).extractall('/opt')" \
- && mv /opt/dinov3-6876159a11b4df116f30f667f8c9888617df0751 /opt/dinov3 \
- && python3 -c "import torch; torch.hub.load('/opt/dinov3', 'dinov3_vits16', source='local', pretrained=False)" \
- && python3 -c "import io, tarfile, urllib.request; tarfile.open(fileobj=io.BytesIO(urllib.request.urlopen('https://github.com/facebookresearch/sam-3d-body/archive/b5c765a0d89d789985e186d396315e7590887b94.tar.gz').read())).extractall('/opt')" \
- && mv /opt/sam-3d-body-b5c765a0d89d789985e186d396315e7590887b94 /opt/sam-3d-body \
- && test -f /opt/sam-3d-body/LICENSE \
- && python3 -c "import sys; sys.path.insert(0, '/opt/sam-3d-body'); from sam_3d_body import SAM3DBodyEstimator, load_sam_3d_body; import scipy.optimize, scipy.spatial, scipy.spatial.transform"
 # gsplat (built above against this torch), on machines with a GPU only; it checks it has its compiled CUDA code
 COPY --from=gsplat /wheels /tmp/gsplat
 RUN if ls /tmp/gsplat/*.whl > /dev/null 2>&1; then \
@@ -359,6 +344,24 @@ COPY --from=build /usr/local/lib/signal_note.so /usr/local/lib/signal_note.so
 ENV OPENMVS_BIN=/usr/local/bin/OpenMVS OPENMVS_CUDA_BIN=/usr/local/bin/OpenMVS-cuda
 # COLMAP's binary needs a display for some commands; run headless via Qt offscreen
 ENV QT_QPA_PLATFORM=offscreen
+# Dependencies added since go here, last before the code, each in a layer of its own: a change above rebuilds every
+# layer after it, twice a deploy (the server's image and the machines'), and machines pull the whole of what changed
+# (Dec 3, 2026: three builds in a day rebuilt most of the image, torch's download too, for SAM 3D Body's few MB).
+# SAM 3D Body (Meta, SAM License: its LICENSE is kept beside its code) at the commit the mannequin experiment used, for
+# the climber's body through goes (backend/body.py, SAM3D_CODE): its code here, its weights (2.8 GB) handed to approved
+# machines by the server (pullwork.JOB_MODELS), not in this public image. Its dependencies as the experiment had them
+# (but torch, the image's); it imports without detectron2, pyrender or MoGe, as it's given the box and the camera.
+# DINOv3's code too, which it builds its backbone from (torch.hub would fetch GitHub's main each job): at the commit the
+# experiment had, in /opt/dinov3 (body.py's DINOV3_CODE), with termcolor, which it imports.
+RUN pip install --no-cache-dir --break-system-packages pytorch-lightning==2.6.6 roma==1.8.0 timm==1.0.31 yacs==0.1.8 \
+      omegaconf==2.3.1 hydra-core==1.3.8 braceexpand==0.1.7 termcolor==3.3.0 \
+ && python3 -c "import io, tarfile, urllib.request; tarfile.open(fileobj=io.BytesIO(urllib.request.urlopen('https://github.com/facebookresearch/dinov3/archive/6876159a11b4df116f30f667f8c9888617df0751.tar.gz').read())).extractall('/opt')" \
+ && mv /opt/dinov3-6876159a11b4df116f30f667f8c9888617df0751 /opt/dinov3 \
+ && python3 -c "import torch; torch.hub.load('/opt/dinov3', 'dinov3_vits16', source='local', pretrained=False)" \
+ && python3 -c "import io, tarfile, urllib.request; tarfile.open(fileobj=io.BytesIO(urllib.request.urlopen('https://github.com/facebookresearch/sam-3d-body/archive/b5c765a0d89d789985e186d396315e7590887b94.tar.gz').read())).extractall('/opt')" \
+ && mv /opt/sam-3d-body-b5c765a0d89d789985e186d396315e7590887b94 /opt/sam-3d-body \
+ && test -f /opt/sam-3d-body/LICENSE \
+ && python3 -c "import sys; sys.path.insert(0, '/opt/sam-3d-body'); from sam_3d_body import SAM3DBodyEstimator, load_sam_3d_body; import scipy.optimize, scipy.spatial, scipy.spatial.transform"
 
 WORKDIR /app
 COPY backend ./backend
