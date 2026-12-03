@@ -107,6 +107,12 @@
     <div id="beta-now"><div class="note">Looking…</div></div>
     <div class="row"><button class="sec" id="beta-all" hidden title="Queues every mesh with frames of videos whose beta hasn't been found, alongside meshing and at the lowest priority: a few minutes a video."></button>
       <button class="danger" id="beta-stop" hidden>Stop finding beta</button></div>
+    <h3>Climbers' bodies</h3>
+    <div class="note">A see-through mannequin acting out a go on the rock as its video plays in the viewer (SAM 3D Body on the
+      climber, on machines with a GPU). One go of each climb is made by itself, a send where there is one; the bar for it is
+      under Work in the background.</div>
+    <div class="row"><button class="sec" id="body-every" title="Queues the bodies of every shown go of every mesh, not only a climb's one, after all other work on the machines (meshing, beta, a climb's one go): about 3 s a frame on a GPU, 2 frames a second of video. Meshes keep making every go's from then on, as their lines change.">Bodies for every shown go</button>
+      <span class="note" id="body-why"></span></div>
   </section>
   <section id="times">
     <h2>How long meshes take</h2>
@@ -1992,7 +1998,13 @@ function renderBetaNow(s){
   $('#beta-all').hidden = !c.todo || !s.available;
   $('#beta-all').textContent = `Find beta in ${c.todo === 1 ? 'the mesh' : `all ${c.todo} meshes`} not done`;
   $('#beta-stop').hidden = !s.runs.length && !s.queued;
+  $('#body-every').disabled = !!s.body_ready;
+  $('#body-why').textContent = s.body_ready ? `None can be made: ${s.body_ready}.` : '';
 }
+$('#body-every').onclick = async () => {
+  if (!await askDanger('Bodies for every shown go?', 'Every shown go of every mesh, not only a climb\'s one: some 200,000 frames at about 3 s each on a GPU, after all other work on the machines. They go on being made as climbs\' lines change.', 'Queue them')) return;
+  try { msg((await call('/api/admin/actions/body-every', {})).result, 8000); loadBackground(); } catch (e) { msg(e.message, 8000); }
+};
 function renderBackground(s){
   const span = t => t < 90 ? `${Math.max(1, Math.round(t))} s` : t < 5400 ? `${Math.round(t / 60)} min` : t < 172800 ? `${(t / 3600).toFixed(1)} h` : `${Math.round(t / 86400)} days`;
   const many = (n, unit) => `${n.toLocaleString()} ${unit}${n === 1 ? '' : unit === 'mesh' ? 'es' : 's'}`;

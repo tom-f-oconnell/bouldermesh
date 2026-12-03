@@ -700,6 +700,11 @@ fun SettingsScreen(a: MainActivity, go: (Screen) -> Unit) {
             withLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline)))) { append(name) }
             append(" by $by ($licence)")
         }, style = MaterialTheme.typography.bodySmall)
+        Text(sh.boulderme.core.Credits.MODELS_NOTE, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        for ((name, by, licence, url) in sh.boulderme.core.Credits.MODELS) Text(buildAnnotatedString {
+            withLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline)))) { append(name) }
+            append(" by $by ($licence)")
+        }, style = MaterialTheme.typography.bodySmall)
     }
     guide?.let { k -> GuideDialog(k, "OK", starting = false, dismiss = { guide = null }) { guide = null } }
 }

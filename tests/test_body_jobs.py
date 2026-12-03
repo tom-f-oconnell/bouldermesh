@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Climbers' bodies as the server has them made (server.py's body queue, body.py): which goes it asks a machine for, at
+what priority, what it takes back of what comes, what it keeps as its climbs' lines move, and what the viewer is given.
+The machine is a stand-in that writes what remote_job.py --task body would; no GPU, video or SAM 3D Body. Offline.
+
+    python3 tests/test_body_jobs.py
+"""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "backend"))
+tmp = pathlib.Path(tempfile.mkdtemp(prefix="bouldermesh-body-"))
+os.environ["DATA_DIR"] = str(tmp / "data")
+
+import body  # noqa: E402
+import pullwork  # noqa: E402
+import server  # noqa: E402
+
+server.init_db()
+q = server.q
+MID, PID = "bbbbbbbbbbbb", "p1"
+A, B = "https://www.youtube.com/watch?v=aaaaaaaaaaa", "https://www.youtube.com/watch?v=bbbbbbbbbbb"
+d = server.MESHES / MID
+d.mkdir(parents=True)
+(server.PROJECTS / PID / "photos").mkdir(parents=True)
+q("INSERT INTO meshes(id,name,filename,source,created,rules) VALUES(?,?,?,?,?,?)", MID, "Mesh", "mesh.glb", f"project:{PID}", 1.0,
+  server.MESH_RULES, write=True)
+(d / "mesh.glb").write_bytes(b"glb")
+(d / "scale.json").write_text(json.dumps({"status": "done", "metres_per_unit": 0.5}))
+(d / "beta.json").write_text(json.dumps({"status": "done", "videos": [{"url": A, "status": "done", "holds": []}, {"url": B, "status": "done", "holds": []}]}))
+
+
+def lines(goes_a, goes_b):
+    (d / "lines.json").write_text(json.dumps({"key": "k", "lines": {}, "zones": {}, "holds": {A: {"goes": goes_a}, B: {"goes": goes_b}}}))
+
+
+lines([{"t0": 1.25, "t1": 9.25, "sent": True, "shown": True, "reach": 4}, {"t0": 20.25, "t1": 30.25, "sent": False, "shown": True, "reach": 2}],
+      [{"t0": 2.25, "t1": 5.25, "sent": False, "shown": True, "reach": 1}])
+video = tmp / "v.mp4"
+video.write_bytes(b"video")
+server.youtube_mod.cached = lambda url: video if url in (A, B) else None
+server.offloading = lambda: True
+assert server.body_ready() and "weights" in server.body_ready() and not server.queue_body(MID), "no weights: none queued"
+for n in body.SAM_FILES:
+    (server.MODELS / body.SAM_NAME / n).parent.mkdir(parents=True, exist_ok=True)
+    (server.MODELS / body.SAM_NAME / n).write_bytes(b"x")
+assert server.body_ready() is None
+
+sent, mode = [], {"fail": set()}
+
+
+def task(kind, files, args, label, log, tracker=None, version=None, take_within=None, same=None):
+    sent.append((kind, sorted(files), args, getattr(pullwork._prio, "value", None), version))
+    back = pathlib.Path(tempfile.mkdtemp(dir=tmp))
+    out = back / "out"
+    out.mkdir()
+    made, failed = {}, {}
+    for go in args["goes"]:
+        assert args["videos"][go["url"]] and go["mpu"] == 0.5 and len(go["stature"]) == 2
+        if go["t0"] in mode["fail"]:
+            failed[go["key"]] = "ValueError: no"
+            continue
+        rec = {"version": body.VERSION, "url": go["url"], "t0": go["t0"], "t1": go["t1"], "sent": go["sent"], "climb": go["climb"], "mpu": 0.5,
+               "frames": [{"t": go["t0"], "X": {}, "hands": {}, "contact": [], "foot": {}}], "key": go["key"]}
+        (out / body.GO_FILE.format(key=go["key"])).write_text(json.dumps(rec))
+        made[go["key"]] = {k: rec[k] for k in ("url", "t0", "t1", "sent", "climb")} | {"frames": 1}
+    (out / body.FILE).write_text(json.dumps({"version": body.VERSION, "goes": made, "failed": failed}))
+    return {}, back
+
+
+server.MACHINES.task = task
+# a climb's one go (a mesh of no climb: its videos one nameless climb's): A's send
+assert [(g["url"], g["t0"]) for g in server.body_wanted(MID)] == [(A, 1.25)]
+assert server.queue_body(MID) and not server.queue_body(MID), "queued once"
+server._bodies.get_nowait()
+assert server.run_body(MID) is False
+kind, files, args, prio, version = sent[-1]
+assert kind == "body" and prio == pullwork.PRIO_BACKFILL and version == server.BODY_SCRIPT
+assert "mesh/mesh.glb" in files and any(f.startswith("videos/") for f in files) and not any("photos/" in f for f in files)
+rec = body.load(d)
+assert [g["t0"] for g in rec["goes"].values()] == [1.25] and not rec["failed"]
+assert server.body_wanted(MID) == [], "made: not asked for again"
+k1 = next(iter(rec["goes"]))
+assert (d / body.GO_FILE.format(key=k1)).is_file()
+print("a climb's one go made OK")
+
+# what the viewer's given: the goes, then one's frames
+shown = server.body_shown(MID, False)
+assert [g["key"] for g in shown["goes"]] == [k1] and shown["goes"][0]["url"] == A
+print("shown OK")
+
+# every go asked for (the admin page's button): the rest, after all other work; one failing is said, not asked again
+server._body_busy.discard(MID)
+mode["fail"] = {2.25}
+r = server.admin_body_every({})
+assert "2 goes" in r["result"], r
+server._bodies.get_nowait()
+assert server.run_body(MID) is False and sent[-1][3] == server.PRIO_BODY_EVERY
+rec = body.load(d)
+assert sorted(g["t0"] for g in rec["goes"].values()) == [1.25, 20.25] and rec["every"] is True and len(rec["failed"]) == 1
+assert server.body_wanted(MID) == []
+print("every go OK")
+
+# the climb's lines moved its go (beta found again): the old body's let go, its file deleted, and the new one wanted
+lines([{"t0": 1.75, "t1": 9.25, "sent": True, "shown": True, "reach": 4}], [])
+server.body_tidy(MID)
+assert body.load(d)["goes"] == {} and not list(d.glob("body-*.json"))
+assert [g["t0"] for g in server.body_wanted(MID)] == [1.75]
+print("lines moved OK")
+
+# what came back that isn't as body.py makes it now is refused
+back = tmp / "bad"
+(back).mkdir()
+(back / body.FILE).write_text(json.dumps({"version": body.VERSION - 1, "goes": {}}))
+try:
+    server.take_body(back, MID, [])
+    raise AssertionError("took an old version's")
+except RuntimeError:
+    pass
+print("ALL BODY JOB TESTS PASSED")

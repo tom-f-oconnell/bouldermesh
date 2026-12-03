@@ -2953,6 +2953,52 @@ point with the rest. Lined up by the cameras both place, the surfaces are 3 to 5
 red hold's photos); which is nearer the truth isn't known. The second boulder's mesh is no bigger for its four photos. Ten of
 the red hold's were placed only once its photos weren't masked as people; a filter dropped for a whole capture wasn't needed.
 
+## Climbers' bodies (`backend/body.py`)
+
+A see-through mannequin acting out a go on the rock, from beta's own 2D keypoints (RTMPose, two frames a second) with
+SAM 3D Body (Meta, SAM License) on the same frames as a guide to what one camera can't say. Worked out in the mannequin
+experiment (Dec 2-3, 2026, ten tries on the Dev tab, on Swing Dance's Sierra Blair and roof videos).
+
+- **Each frame's own camera.** Rock pixels of the frame, not the climber's, through its homography into the placed photo
+  it matched, cast onto the mesh; PnP from those, with the focal length that reprojects best (within 1-2 px). Rays cast
+  from it, rather than through the homography, keep what's off the rock's plane (a heel hook round an arete) right.
+- **The solve.** Each keypoint's depth along its ray, by least squares: bones at the lengths of a climber of the video's
+  stature (scale.SEGMENTS's shares), scaled to the climber's size measured in the video (bones whose ends are on the rock
+  while on holds); hands and feet beta has on holds on the rock; nothing inside it (points along every limb, the shoes,
+  torso and head); hips and neck within 45 cm of it (1.1 m over a top); a body's joint limits (spine twist, hips, knees,
+  feet, shoulders, head); limbs not through each other (60% of their radii may squash); a hidden keypoint behind what
+  hides it; and little movement from the frame before. Past a limit, it's solved again from other starts (flat, the upper
+  body further off, SAM's body, and a forearm bent backwards mirrored about its elbow) and the best kept.
+- **SAM 3D Body**, given the box round the climber and the frame's focal length, only where its keypoints agree with
+  RTMPose's (8% of the climber's size, at the median): its depths of each joint from the hips, its toes against its heel
+  (which way a foot points), and which way each elbow bends (its olecranon and cubital fossa). Elbows bent backwards went
+  from 34 of 155 to 16 of 136 (roof) and 23 of 140 to 12 of 134 (Sierra Blair).
+- **Toes in the air.** A foot on a hold whose toe or heel point scores under 0.5 and whose ray passes more than 6 cm from
+  the rock within 40 cm of the foot's other points is left free: tracker errors (toes on the calf) and points past a lip.
+- **Hands.** SAM's hand carried by the turn taking SAM's forearm and elbow's inside onto the solved ones, which keeps
+  SAM's wrist angles (put on as the camera saw it, 54 of 190 hands bent past a wrist's limits; this way, 2). A hand on a
+  hold is then turned about the wrist and its fingers curled so the four fingertips touch the rock: off it by 0.7 cm at
+  the median, from 4.6.
+- **Feet.** Toe, heel (down), heel hook (heel on, ankle above the knee), toe hook (toes on, the top of the foot to the
+  rock), flat; both toe hooks are a double toe hook, or a bat hang with no hand on.
+
+Tried and dropped: MediaPipe's 3D pose (it found the upside-down climber in 36 of 96 frames); SAM's 2D keypoints in
+place of RTMPose's where they differ (each right about half the time); RTMPose-x (384x288) in place of beta's RTMPose-m,
+alone or picked per limb by agreement with SAM (no clear gain: it fixed a wrist and some upside-down legs and broke a
+hidden leg; Dec 3). What's still wrong is mostly limbs no 2D tracker sees.
+
+**Which goes.** A climb's one go (a send, else the one that got furthest), made by itself at backfill priority after
+its lines; every shown go only when asked (the admin page), after everything else. A go is keyed by its video, times,
+the mesh's metres a unit and VERSION, so beta found again (its goes' times moving) or a new size makes it again, and
+lines that stop showing a go let its body go. The GPU part (frames, cameras, SAM) runs for all of a job's goes in one
+turn of the GPU, then the solves (about 8 CPU-seconds a frame) four at a time on the CPU.
+
+**SAM 3D Body's weights** are gated by Meta on Hugging Face (they screen who gets them, for trade controls), and the
+licence allows passing them on with a copy of it. So they aren't in the public image: the server hands them, with the
+licence, to approved machines only (pullwork.JOB_MODELS, the worker script's fetch_models()). Its code is in the image
+at the commit the experiment used. It's CUDA-only (it calls .cuda() itself), so bodies are made only on machines with a
+GPU.
+
 ## Threads and memory (`pipeline.cpu_budget()`, `extract_threads()`)
 
 COLMAP and OpenMVS start a thread for each core they see, and in a container that's every core of the machine, even

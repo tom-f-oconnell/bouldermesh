@@ -18,9 +18,11 @@ from the site: task.json {url}; out/ gets large.jpg and small.jpg. Or painting i
 cameras.json, and its cleanup and size if it has them), photos/ (those it placed) and masks/; out/ gets scene-bowl.webp
 and bowl.json, or bowl.json alone, saying why it has none. Or texturing it again, keeping its shape (textureagain.py):
 mesh/ (its mesh.glb and its kept reconstruction), photos/ (those it placed) and masks/; out/ gets the new GLB, its
-textures and texture.json, how it was textured.
+textures and texture.json, how it was textured. Or the climber's body through goes on its climbs (body.py): mesh/ (its
+files), videos/ (the goes' videos) and task.json's {goes, videos (each url's file)}, with SAM 3D Body's weights in the
+models cache (the worker script fetches them from the server); out/ gets body.json and a body-<key>.json for each go.
 
-usage: remote_job.py <job dir> [--task beta|scale|filter|splat|repack|pack|thumb|bowl|texture] [--internet] [--gpu]
+usage: remote_job.py <job dir> [--task beta|scale|filter|splat|repack|pack|thumb|bowl|texture|body] [--internet] [--gpu]
 
 Prints the pipeline's log, with its progress as "@@progress <step> <fraction> <detail as JSON>" lines
 and the result as "@@result <JSON>", which the server reads back.
@@ -201,6 +203,28 @@ def repack_task(job: Path, log) -> int:
     return 0
 
 
+def body_task(job: Path, log) -> int:
+    """The climber's body through each go task.json names (body.py), into out/."""
+    import body
+    from climbs.common import CACHE_DIR
+    args = json.loads((job / "task.json").read_text())
+    weights = CACHE_DIR.parent / "models" / body.SAM_NAME
+    missing = [n for n in body.SAM_FILES if not (weights / n).is_file()]
+    if missing:
+        print(f"FAILED: SAM 3D Body's weights aren't in the models cache ({', '.join(missing)}): the worker script fetches them", flush=True)
+        return 1
+    videos = {u: job / "videos" / Path(n).name for u, n in (args.get("videos") or {}).items()}
+    tracker = PrintedTracker([("body", "The climber's body", 1)])
+    try:
+        record = body.make(job / "mesh", videos, args.get("goes") or [], job / "out", weights, log,
+                           report=lambda frac: tracker.update("body", frac))
+    except Exception as e:
+        print(f"FAILED: {type(e).__name__}: {e}", flush=True)
+        return 1
+    print("@@result " + json.dumps({"made": len(record["goes"]), "failed": len(record["failed"])}), flush=True)
+    return 0
+
+
 def _names(names) -> list[str]:
     """Plain file names only."""
     if any(not isinstance(n, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._ -]*", n) for n in names):
@@ -340,7 +364,7 @@ def task(job: Path, kind: str, log) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("job", type=Path)
-    ap.add_argument("--task", choices=("beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl", "texture"))
+    ap.add_argument("--task", choices=("beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl", "texture", "body"))
     ap.add_argument("--internet", action="store_true")
     ap.add_argument("--gpu", action="store_true")
     a = ap.parse_args()
@@ -357,6 +381,8 @@ def main() -> int:
         return bowl_task(a.job, log)
     if a.task == "texture":
         return texture_task(a.job, log)
+    if a.task == "body":
+        return body_task(a.job, log)
     if a.task in ("pack", "thumb"):
         return (pack_task if a.task == "pack" else thumb_task)(a.job, log)
     if a.task:

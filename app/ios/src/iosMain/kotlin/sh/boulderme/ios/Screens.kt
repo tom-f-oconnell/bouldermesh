@@ -491,6 +491,8 @@ class Settings(private val app: App) : Form("Settings") {
         section("Credits")
         text(sh.boulderme.core.HoldModel.CREDITS_NOTE, UIColor.secondaryLabelColor, small = true)
         for ((name, by, licence, url) in sh.boulderme.core.HoldModel.CREDITS) add(linkText("", name, url, " by $by ($licence)", 13.0))
+        text(sh.boulderme.core.Credits.MODELS_NOTE, UIColor.secondaryLabelColor, small = true)
+        for ((name, by, licence, url) in sh.boulderme.core.Credits.MODELS) add(linkText("", name, url, " by $by ($licence)", 13.0))
     }
 }
 

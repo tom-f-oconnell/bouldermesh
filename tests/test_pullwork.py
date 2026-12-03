@@ -1195,6 +1195,26 @@ assert told == [(m["id"], fault), (m["id"], None)], told
 board.gpu_fault = lambda m, fault: None
 print("a GPU not answering told once OK")
 
+# a model a kind of job needs (SAM 3D Body's weights, for bodies): told of with the job, handed out in parts to approved
+# machines only, and nothing outside its folder
+models = TMP / "models"
+(models / "sam-3d-body" / "assets").mkdir(parents=True)
+(models / "sam-3d-body" / "model.ckpt").write_bytes(b"w" * 1000)
+(models / "sam-3d-body" / "assets" / "mhr_model.pt").write_bytes(b"m" * 10)
+(models / "secret.txt").write_text("not a model")
+board.models = models
+assert board.model_files("sam-3d-body") == [["assets/mhr_model.pt", 10], ["model.ckpt", 1000]]
+assert board.model_part(m, "sam-3d-body", "model.ckpt", 990) == b"w" * 10
+for name, rel in (("sam-3d-body", "../secret.txt"), ("sam-3d-body", "nothing"), ("other", "model.ckpt")):
+    try:
+        board.model_part(m, name, rel, 0)
+        raise AssertionError(f"handed out {name}/{rel}")
+    except LookupError:
+        pass
+assert not pullwork.registration.provisional(m)
+board.models = None
+print("models handed to machines OK")
+
 # a mesh made again from its cameras as they were: its kept reconstruction goes as kept/, and task.json says to take them
 k = TMP / "kept-cameras"
 (k / "photos").mkdir(parents=True)

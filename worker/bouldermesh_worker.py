@@ -123,18 +123,21 @@ from pathlib import Path
 #     only on machines with a GPU, as the slim image the others run has no COLMAP or OpenMVS
 # 39: holds back, saying why, while its GPU doesn't answer (as after a driver update before a restart), and tells the
 #     server, which tells the site's owner; no longer says others keep its GPU busy when it has no samples to go by
-VERSION = 39
+# 40: takes the climber's body through goes (--task body), on machines with a GPU, fetching the model it needs (SAM 3D
+#     Body's weights, 2.8 GB) from the server the first time, into the models cache
+VERSION = 40
 SCRIPT_PATH = "/worker/bouldermesh_worker.py"     # where the server serves it
 AGENT = "bouldermesh-worker"
-TASKS = ("reconstruct", "beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl", "texture")    # remote_job.py's: meshing a climb, finding
+TASKS = ("reconstruct", "beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl", "texture", "body")    # remote_job.py's: meshing a climb, finding
                                                     # its beta, finding its size, filtering a harvest's photos, fitting a
                                                     # capture's scenery, meshing photos with two COLMAPs to compare them,
                                                     # packing a mesh's textures tighter, making its copies for viewing,
-                                                    # drawing its picture, painting its backdrop, texturing it again
+                                                    # drawing its picture, painting its backdrop, texturing it again,
+                                                    # the climber's body through goes
 # the least GPU memory the server reckons each kind of job may need (pullwork.gpu_need_mb(task, 0)), in MB: a GPU with
 # less than that in all is never given one, so it doesn't take it; with less than any, it works on the CPU instead
 GPU_LEAST_MB = {"reconstruct": 7600, "beta": 4000, "scale": 4000, "filter": 4000, "splat": 8000, "abtest": 7600, "repack": 0, "pack": 0, "thumb": 0, "bowl": 0,
-                "texture": 0}
+                "texture": 0, "body": 7000}
 SMALL_GPU_MB = min(v for v in GPU_LEAST_MB.values() if v)
 GPU_LEAST_CAP = {"splat": 7.5}     # the oldest GPUs each kind of job runs on (CUDA compute capability): gsplat is built
                                     # for 7.5 on (the Dockerfile's TORCH_CUDA_ARCH_LIST), so not a GTX 1080's 6.1
@@ -151,10 +154,13 @@ AWAY_CODES = (502, 503, 504, 520, 521, 522, 523, 524)   # the server, or the way
 GPU_LOCK = "gpu.lock"       # under --data: jobs' GPU steps take turns by it (backend/gputurn.py), however many workers run
 APP = os.environ.get("BOULDERMESH_APP", "/app")    # where the image keeps BoulderMesh, for --in-image (a test's own)
 JOB_ID = re.compile(r"[0-9a-f]{12}")
+MODEL_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")     # a model the server hands out (a job's "models"), and its files'
+MODEL_FILE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}(/[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}){0,3}")
 GB = 2**30                  # as df -h counts them
 CLIMB_GB = 3.0              # a climb's job folder at its biggest: its photos, COLMAP's and OpenMVS's work, its results
 CLIMBS_AHEAD = 2            # room for this many climbs before taking one
-MODELS_GB = 5.5             # the models jobs download the first time they need them (VGGT's weights are 4.7 GB of it)
+MODELS_GB = 8.3             # the models jobs download the first time they need them (VGGT's weights are 4.7 GB of it, SAM
+                            # 3D Body's 2.8, from the server)
 IMAGE_TIMES = 4             # an image takes about this many times its download (compressed layers, kept, and unpacked)
 IMAGE_GUESS_GB = 18         # what to allow for an image whose size the registry won't say (the GPU build's is about 16)
 IMAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,254}")
@@ -1432,6 +1438,8 @@ class Worker:
             self.fetch(api, int(job["size"]), work / "input.tar")
             extract(work / "input.tar", work / "job")
             (work / "input.tar").unlink()
+            if job.get("models"):
+                self.fetch_models(api, job["models"])
             if not self.in_image and not have_image(image):
                 self.doing = {"what": f"pulling {image} for job {jid}", "since": time.time()}
                 code, last = self.stream(api, ["docker", "pull", "-q", image], f"remote: pulling {image}")
@@ -1513,6 +1521,33 @@ class Worker:
         if self.container:
             subprocess.run(["docker", "rm", "-f", self.container], capture_output=True)
             self.container = None
+
+    def fetch_models(self, api: str, models: dict) -> None:
+        """The model files a job needs that the server hands out ({name: [[file, bytes]]}), into the models cache, once:
+        each in parts, carrying on from what's here after a dropped connection, and kept where it's all here."""
+        for name, files in models.items():
+            if not MODEL_NAME.fullmatch(str(name)) or not isinstance(files, list):
+                raise RuntimeError(f"the server sent a model this script can't take: {name}")
+            for rel, size in files:
+                if not MODEL_FILE.fullmatch(str(rel)) or not isinstance(size, int) or size < 0:
+                    raise RuntimeError(f"the server sent a model file this script can't take: {name}/{rel}")
+                dest = self.home / "data" / "cache" / "models" / name / rel
+                if dest.is_file() and dest.stat().st_size == size:
+                    continue
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                part = dest.with_name(dest.name + ".part")
+                if part.is_file() and part.stat().st_size > size:
+                    part.unlink()
+                log(f"fetching {name}'s {rel} from the server ({size / 1e9:.2f} GB), once: it's kept in the models cache")
+                self.doing = {"what": f"fetching {name}'s {rel}", "since": time.time()}
+                with open(part, "ab") as f:
+                    while f.tell() < size:
+                        self.doing.update(done=f.tell(), of=size)
+                        got = self.server.call(f"/worker/api/models/{name}/{rel}?offset={f.tell()}", raw=True, patience=AWAY_MAX)
+                        if not got:
+                            raise RuntimeError(f"the server sent less of {name}/{rel} than it said")
+                        f.write(got)
+                os.replace(part, dest)
 
     def fetch(self, api: str, size: int, dest: Path) -> None:
         """The job's photos and masks, in parts, carrying on from what's here after a dropped connection."""

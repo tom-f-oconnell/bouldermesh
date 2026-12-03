@@ -2536,7 +2536,7 @@ for (const ev of ['pointerdown', 'pointermove', 'wheel']) renderer.domElement.ad
 renderer.setAnimationLoop(now => {
   if (!vEl.classList.contains('on') || document.hidden || !viewSeen) return;    // nothing to draw while it can't be seen
   applySway(now);
-  if (controls.update() || sway || splat?.viewer) lastMove = now;     // moving, easing, swaying, or a splat to sort
+  if (controls.update() || sway || splat?.viewer || bodyTick()) lastMove = now;     // moving, easing, swaying, a splat to sort, or a body acting
   if (now - lastMove > STILL_MS && now - lastDraw < STILL_EVERY_MS) return;
   lastDraw = now;
   liftRings(); placeLineLabels();
@@ -8265,12 +8265,18 @@ function playVideo(v, t, say = ''){
   if (!yt) {
     yt = { folded: false, focusBefore: b?.focus ?? null };
     el.innerHTML = `<div class="head"><b></b><a class="out" target="_blank" rel="noopener"></a>
+        <button class="sm sec bodybtn" hidden title="The climber's body on the rock as the video plays: a see-through mannequin of this go, worked out from the video">Body</button>
         <button class="sm sec bigger" title="Bigger, or smaller again">⤢</button>
         <button class="sm sec tolist" title="Back to the list of beta (the video waits)">List</button>
         <button class="sm sec close" aria-label="Close the video" title="Close the video">✕</button></div>
       <div class="clips" hidden></div><div class="frame"></div><div class="say" aria-live="polite"></div>`;
     el.querySelector('.close').onclick = ytClose;
     el.querySelector('.bigger').onclick = () => el.classList.toggle('big');
+    el.querySelector('.bodybtn').onclick = () => {
+      bodyState.on = !bodyState.on;
+      try { localStorage.setItem('bodyOff', bodyState.on ? '0' : '1'); } catch {}
+      bodyTick(); woke();
+    };
     el.querySelector('.tolist').onclick = () => ytFold(true);
     const out = el.querySelector('.out'), at = () => { out.href = vidAt(yt.v, ytTime() ?? yt.want?.t ?? 0); };
     for (const e of ['pointerdown', 'focus', 'mouseenter']) out.addEventListener(e, at);
@@ -8461,6 +8467,113 @@ function ytFollow(){
   let changed = false;
   for (const r of b.rings) if (r.userData.hold) { const k = on.has(r.userData.hold) ? 1.8 : 1; if ((r.userData.boost || 1) !== k) { r.userData.boost = k; changed = true; } }
   if (changed) woke();
+}
+// The climber's body (body.py): a see-through mannequin acting out a go on the rock while that go's video plays beside
+// the view, where the mesh has one made of it. Its frames are two a second, moved between smoothly, from a moment before
+// the go to a moment after. Left arm and leg blue, right ones purple; climbing shoes. The player's Body button hides it
+// (remembered in this browser).
+const BODY_MARGIN = 1;      // seconds before and after a go it still shows
+const bodyState = { mid: null, goes: null, asked: false, data: new Map(), group: null, parts: null, on: true, shown: null };
+try { bodyState.on = localStorage.getItem('bodyOff') !== '1'; } catch {}
+const BODY_MATS = (() => {
+  const m = (color, opacity = .8) => new THREE.MeshStandardMaterial({ color, roughness: .8, transparent: opacity < 1, opacity, depthWrite: opacity >= 1 });
+  return { skin: m(0x8fa3c4, .72), l: m(0x5b8fd6), r: m(0xa66bc4), shoe: m(0xf2c21b, 1), sole: m(0x1b1b1b, 1) };
+})();
+const BODY_GEO = { cyl: new THREE.CylinderGeometry(1, 1, 1, 12, 1, true), ball: new THREE.SphereGeometry(1, 14, 10) };
+// a capsule of three parts sharing two geometries, set from a to b with radius r each frame
+function bodySeg(g, mat){
+  const c = new THREE.Mesh(BODY_GEO.cyl, mat), e1 = new THREE.Mesh(BODY_GEO.ball, mat), e2 = new THREE.Mesh(BODY_GEO.ball, mat);
+  for (const o of [c, e1, e2]) o.userData.beta = true;     // drawn over the mesh: not part of it, nor picked
+  g.add(c, e1, e2);
+  const d = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+  return { set(a, b, r){
+    const on = !!(a && b);
+    c.visible = e1.visible = e2.visible = on;
+    if (!on) return;
+    d.subVectors(b, a); const len = d.length();
+    c.position.copy(a).addScaledVector(d, .5); c.scale.set(r, Math.max(len, 1e-6), r);
+    c.quaternion.setFromUnitVectors(up, len > 1e-9 ? d.clone().divideScalar(len) : up);
+    e1.position.copy(a); e2.position.copy(b); e1.scale.setScalar(r); e2.scale.setScalar(r);
+  } };
+}
+const BODY_LIMBS = [[5, 7, .045], [7, 9, .038], [6, 8, .045], [8, 10, .038], [11, 13, .065], [13, 15, .048], [12, 14, .065], [14, 16, .048]];
+const BODY_TRUNK = [[5, 6, .055], [11, 12, .07], [18, 19, .11], [5, 11, .07], [6, 12, .07]];
+function bodyBuild(){
+  const g = new THREE.Group(), M = BODY_MATS;
+  g.userData.beta = true;     // not taken for the mesh (meshNode())
+  const parts = { limbs: BODY_LIMBS.map(([a]) => bodySeg(g, a % 2 ? M.l : M.r)), trunk: BODY_TRUNK.map(() => bodySeg(g, M.skin)),
+    neck: bodySeg(g, M.skin), head: new THREE.Mesh(BODY_GEO.ball, M.skin),
+    fingers: { lh: [...Array(20)].map(() => bodySeg(g, M.l)), rh: [...Array(20)].map(() => bodySeg(g, M.r)) },
+    stub: { lh: bodySeg(g, M.l), rh: bodySeg(g, M.r) },
+    shoes: [0, 1].map(() => ({ upper: bodySeg(g, M.shoe), sole: bodySeg(g, M.sole) })) };
+  parts.head.userData.beta = true; g.add(parts.head);
+  return { g, parts };
+}
+// a frame of a go at time t: the two frames about it mixed, joints and hands; null outside it
+function bodyAt(go, t){
+  const fs = go.frames;
+  if (!fs.length || t < go.t0 - BODY_MARGIN || t > go.t1 + BODY_MARGIN) return null;
+  let i = fs.findIndex(f => f.t > t);
+  if (i === 0) return fs[0];
+  if (i < 0) return fs[fs.length - 1];
+  const a = fs[i - 1], b = fs[i];
+  if (b.t - a.t > 1.01) return t - a.t < b.t - t ? a : b;     // frames missing between: the nearer
+  const k = (t - a.t) / (b.t - a.t), mix = (p, q) => p.map((v, j) => v + k * (q[j] - v));
+  const X = {};
+  for (const j in a.X) X[j] = b.X[j] ? mix(a.X[j], b.X[j]) : a.X[j];
+  const hands = {};
+  for (const h of ['lh', 'rh']) if (a.hands?.[h]) hands[h] = b.hands?.[h] ? a.hands[h].map((p, j) => mix(p, b.hands[h][j])) : a.hands[h];
+  return { X, hands };
+}
+function bodyPose(fr, mpu){
+  const { parts } = bodyState, U = r => r / mpu, V = (x) => x && new THREE.Vector3(...x), p = j => V(fr.X[j]);
+  BODY_LIMBS.forEach(([a, b, r], i) => parts.limbs[i].set(p(a), p(b), U(r)));
+  BODY_TRUNK.forEach(([a, b, r], i) => parts.trunk[i].set(p(a), p(b), U(r)));
+  const head = p(17).clone().lerp(p(18), .45);
+  parts.neck.set(p(18), head, U(.05)); parts.head.position.copy(head); parts.head.scale.setScalar(U(.1));
+  for (const [h, w, e] of [['lh', 9, 7], ['rh', 10, 8]]) {
+    const F = fr.hands?.[h]?.map(V), segs = parts.fingers[h];
+    for (let k = 0; k < 5; k++) {
+      const chain = F ? [F[20], F[4 * k + 3], F[4 * k + 2], F[4 * k + 1], F[4 * k]] : null;
+      for (let j = 0; j < 4; j++) segs[4 * k + j].set(chain?.[j], chain?.[j + 1], U(j ? .008 : .012));
+    }
+    const d = new THREE.Vector3().subVectors(p(w), p(e)).normalize();     // no hand from SAM: a stub on the wrist
+    parts.stub[h].set(F ? null : p(w), F ? null : p(w).clone().addScaledVector(d, U(.08)), U(.03));
+  }
+  [[15, 20, 22, 24], [16, 21, 23, 25]].forEach(([an, toe, small, heel], i) => {     // a shoe: heel to toes, a sole under it
+    const tip = p(toe).lerp(p(small), .35), h = p(heel), down = h.clone().sub(p(an)).normalize().multiplyScalar(U(.018));
+    parts.shoes[i].upper.set(h, tip, U(.035)); parts.shoes[i].sole.set(h.clone().add(down), tip.clone().add(down), U(.022));
+  });
+}
+// Called as the view draws: the body put where the video playing beside it is, if it's of a go with one. Whether it's
+// acting (playing), so that the view keeps drawing every frame.
+function bodyTick(){
+  const b = betaState, mid = shownMesh, btn = $('#ytpip .bodybtn');
+  if (bodyState.mid !== mid) {     // another mesh: its own bodies, asked for once it's shown with a video playing
+    bodyState.group?.removeFromParent();
+    Object.assign(bodyState, { mid, goes: null, asked: false, data: new Map(), group: null, parts: null, shown: null });
+  }
+  const t = yt && b?.mid === mid ? ytTime() : null;
+  if (t != null && !bodyState.asked && mid) {
+    bodyState.asked = true;
+    api(`/api/meshes/${mid}/body`).then(r => { if (bodyState.mid === mid) bodyState.goes = r.goes || []; }).catch(() => {});
+  }
+  const go = t == null ? null : (bodyState.goes || []).find(g => g.url === yt.v?.url && t >= g.t0 - BODY_MARGIN && t <= g.t1 + BODY_MARGIN);
+  if (btn) { btn.hidden = !go; btn.setAttribute('aria-pressed', String(bodyState.on)); }
+  let data = go && bodyState.data.get(go.key);
+  if (go && data === undefined) {
+    bodyState.data.set(go.key, null);
+    api(`/api/meshes/${mid}/body/${go.key}`).then(r => { if (bodyState.mid === mid) { bodyState.data.set(go.key, r); woke(); } })
+      .catch(() => bodyState.data.delete(go.key));
+  }
+  const fr = data && bodyState.on && !b.editVid ? bodyAt(data, t) : null;
+  if (!fr) { if (bodyState.group) bodyState.group.visible = false; return false; }
+  const node = meshNode();
+  if (!bodyState.group) { const made = bodyBuild(); bodyState.group = made.g; bodyState.parts = made.parts; }
+  if (bodyState.group.parent !== node) node.add(bodyState.group);
+  bodyState.group.visible = true;
+  bodyPose(fr, data.mpu);
+  return yt.state === 1;
 }
 const hasBeta = m => !!(m && (editor ? m.marked || m.beta?.holds : m.beta_public?.holds));
 // how many sets of beta the view's Beta button counts: the shared sets and the videos holds were found in (the

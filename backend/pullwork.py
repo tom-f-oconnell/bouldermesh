@@ -118,7 +118,10 @@ RULES = {"provisional_work": False, "registrations_per_address": 5, "max_waiting
 TASK_NAMES = {"reconstruct": "meshing", "abtest": "meshing tests", "filter": "filtering", "beta": "beta",
               "scale": "sizes", "splat": "scenery", "repack": "packing textures",
               "pack": "copies for viewing", "thumb": "pictures", "bowl": "backdrops",
-              "texture": "texturing again"}     # each kind of job, as said to whoever reads why a machine waits
+              "texture": "texturing again", "body": "climbers' bodies"}     # each kind of job, as said to whoever reads why a machine waits
+JOB_MODELS = {"body": ("sam-3d-body",)}     # the models (folders of the models dir) each kind of job is handed, once a machine
+                                            # (worker script 40 on): SAM 3D Body's weights, which only approved machines get
+BODY_GPU_MB = 7000     # SAM 3D Body's (body.SAM_GPU_MB)
 DRAIN_TASKS = ("filter",)    # what machines still take while paused: short, and a running harvest waits on it, here otherwise
 
 
@@ -179,6 +182,7 @@ class Board:
             as it's busy or held back (presence.py).
         gpu_fault: called with (a machine's row, what nvidia-smi says) once when its worker says its GPU stopped answering,
             and with None once it answers again.
+        models: the folder of the models handed to machines for their jobs (JOB_MODELS), a folder each.
     """
 
     def __init__(self, db_path: Path, files: Path, image: Callable[[], str], jobctl, rules: Callable[[], dict] = lambda: RULES,
@@ -187,13 +191,14 @@ class Board:
                  downloaded: Callable[[dict], None] = lambda info: None,
                  idle_why: Callable[[], str | None] = lambda: None, cpu_image: Callable[[str], str] = lambda image: image,
                  describe: Callable[[str, str], dict] = lambda task, label: {},
-                 gpu_fault: Callable[[dict, str | None], None] = lambda m, fault: None):
+                 gpu_fault: Callable[[dict, str | None], None] = lambda m, fault: None, models: Path | None = None):
         self.db_path, self.files, self.image, self.jobctl = db_path, files, image, jobctl
         self.cpu_image = cpu_image      # the image to run a job in on a machine without a GPU, for the one it was made with
         self.refingerprint: Callable[[Job], str | None] = lambda job: None     # a kept job's fingerprint, from the files it was sent
         self.describe = describe        # a job's {what, url} for its machine's log: what it does, of which project or mesh
         self.rules, self.registered, self.came_went, self.idle_why = rules, registered, came_went, idle_why
         self.downloaded = downloaded
+        self.models = models        # the models handed to machines for their jobs (JOB_MODELS): a folder each
         self.gpu_fault = gpu_fault      # told once when a machine's GPU stops answering (what nvidia-smi says), and None once it does again
         self._faults: dict[str, str] = {}   # each machine's GPU fault last told, by id
         self._said: dict[str, tuple[str, float]] = {}   # each machine's reason for its state last logged, and when
@@ -687,14 +692,40 @@ class Board:
                 said = {k: str(v)[:300] for k, v in (self.describe(mine.task, mine.label) or {}).items() if k in ("what", "url") and v}
             except Exception:  # noqa: BLE001 - only the log's words are lost
                 said = {}
+            models = {name: self.model_files(name) for name in JOB_MODELS.get(mine.task, ())}
             return {"job": {"id": mine.id, "image": mine.image if client.get("gpu") else self.cpu_image(mine.image),
-                            "internet": mine.internet, "size": mine.size, "part": PART_MAX, "task": mine.task, **said}}
+                            "internet": mine.internet, "size": mine.size, "part": PART_MAX, "task": mine.task, **said,
+                            **({"models": models} if models else {})}}
 
     def _mine(self, m: dict, job_id: str) -> Job:
         j = self.jobs.get(job_id)
         if not j or j.machine != m["id"] or j.state != "running":
             raise LookupError("that job isn't yours now: it was stopped, or given to another machine")
         return j
+
+    def model_files(self, name: str) -> list[list]:
+        """A model's files (JOB_MODELS) as a machine is told of them: [[path in its folder, bytes]], sorted."""
+        d = (self.models / name) if self.models else None
+        if not d or not d.is_dir():
+            return []
+        return sorted([str(f.relative_to(d)), f.stat().st_size] for f in d.rglob("*") if f.is_file() and not f.name.startswith("."))
+
+    def model_part(self, m: dict, name: str, rel: str, offset: int) -> bytes:
+        """A part of a model's file, from offset, for an approved machine whose kinds of job need it."""
+        if registration.provisional(m):
+            raise LookupError("models are for approved machines")
+        if name not in {n for names in JOB_MODELS.values() for n in names} or rel not in {f for f, _ in self.model_files(name)}:
+            raise LookupError("no such model file")
+        path = self.models / name / rel
+        size = path.stat().st_size
+        if not 0 <= offset <= size:
+            raise ValueError(f"offset {offset} is outside the {size} bytes")
+        self._touch(m)
+        with open(path, "rb") as f:
+            f.seek(offset)
+            data = f.read(PART_MAX)
+        self.q("UPDATE machines SET sent_bytes=COALESCE(sent_bytes, 0)+? WHERE id=?", len(data), m["id"])
+        return data
 
     def input(self, m: dict, job_id: str, offset: int) -> bytes:
         """A part of a job's photos and masks (a tar), from offset."""
@@ -1149,6 +1180,8 @@ def gpu_need_mb(kind: str, photos: int) -> int:
         return SPLAT_GPU_MB
     if kind in ("repack", "pack", "thumb", "bowl", "texture"):        # the CPU's alone
         return 0
+    if kind == "body":
+        return BODY_GPU_MB
     if kind not in ("reconstruct", "abtest"):
         return OTHER_GPU_MB
     return vggt_place.need_mb(photos)
@@ -1261,6 +1294,13 @@ def handler_for(board: Board, log: Callable[[str], None]):
                     log(f"machines: telling of a download failed: {type(e).__name__}: {e}")
                 return self.send(200, SCRIPT.read_bytes(), "text/x-python; charset=utf-8",
                                  {"Content-Disposition": 'attachment; filename="bouldermesh_worker.py"'})
+            got = re.fullmatch(r"/worker/api/models/([a-z0-9][a-z0-9-]{0,63})/([A-Za-z0-9_./-]{1,600})", u.path)
+            if got:     # a model a job needs (JOB_MODELS), a part at a time
+                who = self.who()
+                if who:
+                    self.handle_errors(lambda: self.send(200, board.model_part(who, got[1], got[2], int((qs.get("offset") or ["0"])[0] or 0)),
+                                                         "application/octet-stream"))
+                return
             m = re.fullmatch(r"/worker/api/jobs/([0-9a-f]{12})/(input|output)", u.path)
             if not m:
                 return self.json({"error": "not found"}, 404)

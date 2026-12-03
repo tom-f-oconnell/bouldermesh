@@ -680,6 +680,25 @@ A line from videos is one video's track, joined over breaks of up to 10 s where 
 way, moved to the middle of the others, and carried on at its top to the last holds two of its videos'
 hands reach.
 
+### Climbers' bodies
+
+While a video plays beside the view, a see-through mannequin acts out the go on the rock, where one was made of it:
+left arm and leg blue, right ones purple, climbing shoes on, and fingers on the holds the hands are on. The player's
+*Body* button hides it, and this browser remembers. It shows from a second before the go to a second after.
+
+A climb's one go is made by itself, a send where it has one, else the go that got furthest. The admin page's
+*Bodies for every shown go* (Status, under Finding beta) asks for all the others too, after every other job on the
+machines. A body is made again when its go's times or the mesh's size change, and let go when its climb's lines no
+longer show the go.
+
+They're made on machines with a GPU of 7 GB or more (worker script 40 on), with SAM 3D Body (Meta's, under the SAM
+License). Its weights (2.8 GB) are kept on the server, in `data/cache/models/sam-3d-body/` with its `LICENSE` (not backed up), and handed out
+only to approved machines, which keep them in their models cache. Without them there, none are made, and the admin page
+says so. To put them there, from Hugging Face's `facebook/sam-3d-body-dinov3`, gated (ask for access, then `hf auth
+login`): `model.ckpt`, `model_config.yaml`, `assets/mhr_model.pt` and `LICENSE`. Each mesh keeps `body.json` (which
+goes, and any that failed), a `body-<key>.json` for each go, and `body.log`. How it's worked out is in
+[design.md](design.md#climbers-bodies-backendbodypy).
+
 ## How big a boulder is
 
 Photogrammetry alone can't tell a boulder from a pebble. Once a mesh is reconstructed, it's sized from
@@ -1853,6 +1872,7 @@ Security, then WAF, then *Rate limiting rules* (or *Security rules*, then a rate
     backend/beta.py                the holds climbers use, from their hands and feet in videos
     backend/betalines.py           a line for each climb on a mesh, along where its videos' climbers' hands went
     backend/betagoes.py            each video's goes at its climb, and the climb's start and finish from all of them
+    backend/body.py                the climber's body through goes on a mesh's climbs (SAM 3D Body and a solve on the rock)
     backend/scale.py               how big a mesh is, from the people in its photos and Mountain Project's height
     backend/admin.py               the admin page's server; frontend/admin.html is the page
     backend/ground.py              the ground by a capture's mesh, from the points its phone tracked
@@ -1941,6 +1961,8 @@ accepted. `GET /api/status` says which (`editing`: open, token or none, and `edi
     GET  /api/labels                                    editors: every current mesh, its label and shape measures, for /label
     GET|POST /api/meshes/{id}/beta                      the holds found in its videos (off: beyond a reach of its climb's line; found_role: its role before the line gave it another), and those marked; POST finds them
     GET  /api/meshes/{id}/lines                         its climbs' lines: {lines: [{climb, name, grade, p, n, at, videos, agree, astray, drawn}], of: every climb it's of, climbs, pending}
+    GET  /api/meshes/{id}/body                          the climbers' bodies it has: {goes: [{key, url, t0, t1, sent, climb, frames}]}
+    GET  /api/meshes/{id}/body/{key}                    one go's: {url, t0, t1, mpu, size, frames: [{t, X: {joint: [x, y, z]}, hands, contact, foot}]}
     POST|DELETE /api/meshes/{id}/lines/{climb} {points: [[x, y, z]]}   a climb's line drawn by hand, from its start to its top; or gone
     POST /api/meshes/{id}/holds {holds: [{p, role}]}    the holds marked by hand, roles start, hand, finish or foot
     GET /api/account                                    who this token is, the terms as they stand, the limits
@@ -2050,6 +2072,8 @@ gets every optional check; the tests also pass without them.
     python3 tests/test_kept_beta.py              # offline: a beta job kept over a restart, its videos coming at different times
     ./venv/bin/python tests/test_copies_jobs.py  # offline: copies and pictures made on machines, and here where they can't be (needs node)
     ./venv/bin/python tests/test_bowl.py         # offline: a mesh's backdrop from its photos on a made-up scene, as a machine's job and as the server hands it out
+    ./venv/bin/python tests/test_body.py         # offline: which goes get climbers' bodies, what makes one again, feet on holds, wrists' limits
+    ./venv/bin/python tests/test_body_jobs.py    # offline: bodies as the server has machines make them, keeps them as lines move, and shows them
     python3 tests/test_pack_versions.py          # offline: a mesh packed again keeps its picture, unless the copy that shows changed
     python3 tests/test_background.py             # offline: the Status tab's bars, and that every thread has one or a reason not to
     python3 tests/test_worker_setup.py # offline: the worker's --setup, Docker check and offer to start by itself, on machines described
@@ -2133,3 +2157,15 @@ gets every optional check; the tests also pass without them.
     Cloudripper: 10 of its 91 frames are placed on Drifter's mesh, which by the ties would be 10 of 13). They also go by
     the climbs with 6 or more photos left out, and those made before 2671afe didn't try the photos the mapper left out
     against the finished model. Meshing the boulder again fixes all of that.
+
+## Credits
+
+- The apps find a gym climb's holds with a model trained on these datasets, from Roboflow Universe:
+  [Bouldering Holds](https://universe.roboflow.com/pwals/bouldering-holds-9wavr) by pwals (CC BY 4.0),
+  [Climbing Holds and Volumes](https://universe.roboflow.com/blackcreed-xpgxh/climbing-holds-and-volumes) by
+  blackcreed (CC BY 4.0) and [Climbing Holds](https://universe.roboflow.com/johns-workspace-rfgwn/climbing-holds-hsnzv)
+  by johns-workspace (Public Domain). CC BY 4.0: [creativecommons.org/licenses/by/4.0](https://creativecommons.org/licenses/by/4.0).
+- A climber's body acting out a go is worked out with [SAM 3D Body](https://github.com/facebookresearch/sam-3d-body) by
+  Meta (SAM License).
+
+The apps list these at the bottom of Settings (`app/shared/.../HoldModel.kt`'s `CREDITS` and `Credits.kt`).
