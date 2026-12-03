@@ -21322,7 +21322,8 @@ def board_identify(pid: str) -> dict | None:
     layout, sites = BOARDS.layout(vid), boards_mod.grid(vid)
     rec = gyms_mod.record(MESHES / mid) if mid else None
     if not layout and not sites:
-        got = {"ok": False, "why": "the board's layout isn't kept here, so which hold is which can't be said", "holds": []}
+        got = {"ok": False, "unnamed": True, "why": "its holds aren't named by place (no layout or grid of it kept here); "
+               "its board library pools each shape's sightings into one model", "holds": []}
     elif not rec:
         got = {"ok": False, "why": "its mesh hasn't been looked over for holds yet" if mid else "it has no mesh yet", "holds": []}
     else:
@@ -21336,7 +21337,7 @@ def board_identify(pid: str) -> dict | None:
     label = boards_mod.variants()[vid]["label"]
     append_log(pid, f"board: {len(got['holds'])} of its {got.get('of', 0)} holds are the {label}'s, "
                + (f"by its layout ({got.get('lined', 0)} photos lined up)" if layout else f"named by its grid ({got.get('rms_mm')} mm off it, columns by the {got.get('columns_by')})")
-               if got.get("ok") else f"board: which of its holds are the {label}'s wasn't found: {got.get('why')}")
+               if got.get("ok") else f"board: {got.get('why')}" if got.get("unnamed") else f"board: which of its holds are the {label}'s wasn't found: {got.get('why')}")
     return got
 
 
@@ -21349,15 +21350,36 @@ def want_board_holds(pid: str) -> None:
 
 
 def board_shapes(may_see: Callable[[str], bool]) -> dict[str, dict]:
-    """Each family's hold shapes with a model from confirmed gym captures of it (boardholds.pool()), of the gyms
-    someone may see: {family: {shape: ...}}."""
+    """Each family's hold shapes with a model from confirmed gym captures of it, of the gyms someone may see:
+    {family: {shape: ...}}. Those named by place on the board (boardholds.pool(), where its layout or grid is known),
+    and the rest of its gyms' board libraries' models unnamed (shape None), the library having pooled each shape's
+    sightings into one."""
     vs = boards_mod.variants()
     by_family: dict[str, list[dict]] = {}
     for got in BOARDS.identified():
         if got.get("ok") and got.get("variant") in vs and got.get("gym") and may_see(got["gym"]) \
                 and boards_mod.board_of(BOARDS.captures().get(got["project"])) == got["variant"]:
             by_family.setdefault(vs[got["variant"]]["family"], []).append(got)        # with its variant: a grid's sites are its setup's
-    return {fam: boardholds.pool(caps) for fam, caps in by_family.items()}
+    out = {fam: boardholds.pool(caps) for fam, caps in by_family.items()}
+    # and every other model in the gyms' board libraries: a board's holds named by place or not, the library already
+    # pools the same shape seen many times (on the board, or on several captures of it) into one model
+    named = {(g["best"]["gym"], g["best"]["lib"]) for shapes in out.values() for g in shapes.values()}
+    for gdir in sorted(GYMS.iterdir()) if GYMS.is_dir() else []:
+        if not (gdir / "boards").is_dir() or not may_see(gdir.name):
+            continue
+        for bdir in gyms_mod.board_libraries(gdir):
+            if not boards_mod.family(bdir.name):
+                continue
+            for e in holdlib.Library(bdir).holds:
+                inst = e.get("instances") or []
+                if not inst or (gdir.name, e["id"]) in named:
+                    continue
+                best = max(inst, key=lambda i: i.get("seen") or 0.0)
+                out.setdefault(bdir.name, {})[f"{gdir.name} {e['id']}"] = {
+                    "shape": None, "variant": None, "holds": len(inst), "captures": len({i.get("project") for i in inst}),
+                    "best": {"id": None, "gym": gdir.name, "project": best.get("project"), "mesh": best.get("mesh"), "lib": e["id"], "shape_matrix": None,
+                             "full": bool(e.get("full")), "seen": float(e.get("seen") or best.get("seen") or 0.0), "mirrored": False}}
+    return out
 
 
 def board_shapes_view(fam: str, may_see: Callable[[str], bool]) -> dict:
@@ -21371,7 +21393,7 @@ def board_shapes_view(fam: str, may_see: Callable[[str], bool]) -> dict:
     sites: dict[tuple[str, str], list[str]] = {}    # each model's sites: a hold set twice on a board is one model twice
     for got in pooled.values():
         sites.setdefault((got["best"]["gym"], got["best"]["lib"]), []).append(got["shape"])
-    for got in sorted(pooled.values(), key=lambda g: (-g["holds"], g["shape"])):
+    for got in sorted(pooled.values(), key=lambda g: (-g["holds"], g["shape"] or "~")):
         b = got["best"]
         g = names.get(b["gym"]) or gyms_mod.get(GYMS, b["gym"]) or {"id": b["gym"], "name": b["gym"]}
         names[b["gym"]] = g

@@ -433,6 +433,11 @@ assert holdlib.Library(server.GYMS / g12["id"]).holds == [] and len(holdlib.Libr
 assert "3 of them on the Tension Board 1" in log_of("aaaa00000012") and gyms.wanted(rec12) == [], "a board's holds aren't asked for for the gym's library"
 shown = server.mesh_gym("bbbb00000012")["holds"]
 assert all(h["board"] == "tb1" and h["lib"] for h in shown) and all(h["glb"] is None or f"/boards/tb1/holds/{h['lib']}.glb" in h["glb"] for h in shown)
+unnamed = server.board_shapes(lambda g: True).get("tb1") or {}
+assert len(unnamed) == 3 and all(x["shape"] is None and x["best"]["gym"] == g12["id"] for x in unnamed.values()), "no layout: its library's models, unnamed"
+assert not server.board_shapes(lambda g: False), "of gyms someone may see"
+view = server.board_shapes_view("tb1", lambda g: True)
+assert len(view["shapes"]) == 3 and all(f"/boards/tb1/holds/{x['best']['lib']}.glb" in (x["best"]["glb"] or "") for x in view["shapes"]), view["shapes"][0]
 server.BOARDS.decide("aaaa00000012", "clear")
 assert server.capture_board("aaaa00000012") is None and server.make_gym("bbbb00000012", force=True) is True
 assert len(holdlib.Library(server.GYMS / g12["id"]).holds) == 3 and holdlib.Library(gyms.board_dir(server.GYMS / g12["id"], "tb1")).holds == []
