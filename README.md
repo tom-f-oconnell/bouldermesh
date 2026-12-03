@@ -789,11 +789,11 @@ OpenMVS's 11-photo sample set takes 3-4 minutes, and a 100-photo harvest about a
 A large mesh shows within seconds, as a simplified copy (about 150,000 faces, which the admin page changes, or turns off
 with 0) with its texture at 2048 pixels; then its
 texture as sharp as the device can use (4096 on phones and tablets, up to 8192 elsewhere) and all its faces come in the
-background, and *Loading detail…* in the view's bar says how far that's got. A phone or tablet gets a mesh of 2 million
+background, and *Detail… N%* at the view's top right says how far that's got. A phone or tablet gets a mesh of 2 million
 faces or more (the hardest climbs' mostly) as a copy of about a million in place of all of them, with all of them on
-the bar's *More detail* button; editing its stray pieces loads all of them first. ⚙ *Detail* chooses:
+the *More detail* button at the view's top right (marked ⚠: it may be too much for the device); editing its stray pieces loads all of them first. ⚙ *Detail* chooses:
 *Auto* (the default) fetches the rest at once unless the connection is slow (data saving on, or the preview came too
-slowly for the rest to take under 30 s), when the bar offers *Full detail (N MB)* instead; *Full* always fetches it, and
+slowly for the rest to take under 30 s), when the view's top right offers *Full detail · N MB* instead; *Full* always fetches it, and
 *Preview* only on that button. The server makes these copies itself for every GLB mesh, new or old (`backend/glbpack.py`,
 design.md, "Loading meshes quickly"), and a mesh's own files stay as they were, for downloads. The admin page shows how
 many it has made, which it's making, and about how long the rest will take.
@@ -866,9 +866,9 @@ in view is blue. *Random* opens any mesh; it's blue until one is in view.
 On a phone, the page shows either the controls or the view. The controls' header holds *Viewer* (grey until a mesh is
 opened, then with the climb in view named under it), *Random*, ⚙ (the same settings), *Volunteer*, and *Edit…* or
 *Editing*. The view's bar holds ← back to the controls, *Random*, *Nearby*, *Map* (which swaps the mesh for the map,
-and then reads *3D*), and *Share* and ⚙ at its right end; ⓘ is at the foot of the view, right of *Rate*. While a mesh loads, its progress shows over whichever is on screen,
+and then reads *3D*), and *Share* and ⚙ at its right end, back and those two staying in sight when the bar is too wide and scrolls; ⓘ is at the foot of the view, right of *Rate*. While a mesh loads, its progress shows over whichever is on screen,
 and the view takes over once it's ready. Over the mesh it shows the climb's name, small, at the top, with the areas it
-was made for under it, and ⓘ's notes when they're shown. A long press on the view opens *Share*'s menu too.
+was made for under it, and ⓘ's notes when they're shown.
 
 The map opens around the mesh in view, its narrower side 1 km across (the admin page's *The map opens around a boulder
 this many km across*), with the point of its climb open as if clicked: the climb whose *View* opened it, or the one a

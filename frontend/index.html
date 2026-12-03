@@ -279,7 +279,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   /* on one line however narrow the viewer: buttons keep their labels whole, and the "Seen from" list and the mesh's name
      give way (cut short) before anything wraps */
   .viewbar button{white-space:nowrap;flex:none} .viewbar select{min-width:8em;flex:0 1 auto}
-  .viewbar .status{margin-left:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .viewbar .status{margin-left:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} #vend{display:contents}
   #viewer,#map,#areamap,#gymmap,#gympage{position:relative;min-height:0;display:none}
   #viewer.on,#map.on,#areamap.on,#gymmap.on,#gympage.on{display:block}
   /* Indoor's gyms: their map, and the gym picked (its walls, hold library and the climbs set in it), in a frame */
@@ -602,9 +602,12 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     #toctl{padding:3px 10px;border:1px solid transparent} #toctl .arrow{font-size:17px;line-height:0;vertical-align:-1px}
     #viewing{display:none!important}
     /* back, Random, Nearby and Map at the left (then what shows only now and then), and share and settings at the right */
-    #vnearby{order:1} #vmap{order:2} #vfrom,#detail{order:3} #vshare{order:4;margin-left:auto}
+    #vnearby{order:1} #vmap{order:2} #vfrom{order:3}
+    /* back at the left and share and settings at the right stay in sight, whatever's between them scrolling under them */
+    #toctl{position:sticky;left:0;z-index:1;box-shadow:-10px 0 0 var(--panel),6px 0 0 var(--panel)}
+    #vend{order:4;margin-left:auto;display:flex;gap:6px;position:sticky;right:0;z-index:1;background:var(--panel);box-shadow:-6px 0 0 var(--panel),10px 0 0 var(--panel)}
     #nearby.turning .list,#nearby.turning .note{display:none}     /* turning one: only that, so the view shows */
-    #nearby.turning{top:auto;bottom:12px;max-height:45%} #vfrom{flex:0 1 auto;min-width:0} #vprefs{order:5}
+    #nearby.turning{top:auto;bottom:12px;max-height:45%} #vfrom{flex:0 1 auto;min-width:0}
     #code,#admin,#hdonate{display:none!important}
     #prefs .seg button{padding:6px 10px;font-size:13px}
     /* the notes, when shown: how it's framed and scaled under its name, a passing note over that, its stray pieces at the
@@ -988,10 +991,9 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
       <!-- put away for now: its code stays -->
       <button class="sec sm" id="vsway" hidden disabled title="Rocks the view a few degrees either way from where it is now, to show off that it's 3D. Dragging or scrolling stops it.">Sway</button>
       <select id="vfrom" style="display:none;width:auto" title="A boulder's own mesh is made from the photos of every climb on it: this looks at it from where one climb's own photos (its page's and its videos') were taken"></select>
-      <button class="sec sm" id="detail" hidden></button>
       <span class="status" id="viewing"></span>
-      <button class="sec sm" id="vshare" disabled aria-label="Share" title="Share a link to this mesh: on a phone, with its apps; elsewhere, copied for you to paste"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="3.5" r="1.9"/><circle cx="4" cy="8" r="1.9"/><circle cx="12" cy="12.5" r="1.9"/><path d="M5.7 7.1l4.6-2.6M5.7 8.9l4.6 2.6"/></svg></button>
-      <button class="sm sec prefsbtn" id="vprefs" title="Settings: the mesh's look, its background, detail and colours" aria-label="Settings" aria-expanded="false"><span class="gear" aria-hidden="true">⚙︎</span></button>
+      <span id="vend"><button class="sec sm" id="vshare" disabled aria-label="Share" title="Share a link to this mesh: on a phone, with its apps; elsewhere, copied for you to paste"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="3.5" r="1.9"/><circle cx="4" cy="8" r="1.9"/><circle cx="12" cy="12.5" r="1.9"/><path d="M5.7 7.1l4.6-2.6M5.7 8.9l4.6 2.6"/></svg></button>
+      <button class="sm sec prefsbtn" id="vprefs" title="Settings: the mesh's look, its background, detail and colours" aria-label="Settings" aria-expanded="false"><span class="gear" aria-hidden="true">⚙︎</span></button></span>
     </div>
     <div id="viewer" class="on">
       <div id="vtitle"><div id="vname"></div><div id="varea"></div></div>
@@ -1001,6 +1003,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
       <div id="vtop">
         <div id="vtopr">
           <button class="sm sec" id="vclimb" hidden title="The climb this mesh is of, with its photos and details">Open climb</button>
+          <button class="sec sm" id="detail" hidden></button>
           <div id="pieces"></div>
         </div>
         <div id="vnotes">
@@ -2265,25 +2268,6 @@ renderer.domElement.addEventListener('wheel', ev => {
   const hit = surfaceUnder(ev);
   if (hit) controls.target.copy(camera.position).addScaledVector(camera.getWorldDirection(new THREE.Vector3()), hit.distance);
 }, { capture: true, passive: true });   // capture: before OrbitControls handles the same event
-// A long press on the view (a phone has no address bar in sight): a link to the mesh, to copy or share
-let press = null, fingers = 0;     // a finger held still, and how many are down
-renderer.domElement.addEventListener('pointerdown', ev => {
-  if (ev.pointerType !== 'touch') return;
-  fingers++;
-  clearTimeout(press?.timer);
-  press = null;
-  if (fingers !== 1 || !shownMesh) return;
-  const { clientX: x, clientY: y } = ev;
-  press = { x, y, timer: setTimeout(() => linkMenu(x, y), 600) };
-});
-renderer.domElement.addEventListener('pointermove', ev => {
-  if (press && ev.pointerType === 'touch' && Math.hypot(ev.clientX - press.x, ev.clientY - press.y) > 10) clearTimeout(press.timer);
-});
-for (const t of ['pointerup', 'pointercancel']) renderer.domElement.addEventListener(t, ev => {
-  if (ev.pointerType !== 'touch') return;
-  fingers = Math.max(0, fingers - 1);
-  clearTimeout(press?.timer);
-});
 // What Share offers for the mesh in view: its climb's link and its boulder's, which open their newest mesh, its own
 // newest version's (/m/<id>?newest, for one with no climb), and its own, which opens this one; one with nothing to
 // follow is shown greyed, with why
@@ -2302,7 +2286,11 @@ function shareChoices(){
     { label: 'This exact mesh', url: at + exactLink(m.id, from), title: viewTitle(m, from) },
   ];
 }
-// Share's menu (and a long press's on the view): each link, to the phone's share sheet, or copied elsewhere; if the
+// how many fingers are down on the view (cutting draws with one only)
+let fingers = 0;
+renderer.domElement.addEventListener('pointerdown', ev => { if (ev.pointerType === 'touch') fingers++; });
+for (const t of ['pointerup', 'pointercancel']) renderer.domElement.addEventListener(t, ev => { if (ev.pointerType === 'touch') fingers = Math.max(0, fingers - 1); });
+// Share's menu: each link, to the phone's share sheet, or copied elsewhere; if the
 // clipboard refuses (plain HTTP), the link is selected to copy by hand
 // (the Android app's WebView has no navigator.share: its page is given BoulderMeshApp.share() for the phone's sheet instead)
 const appShare = window.BoulderMeshApp?.share ? (title, url) => window.BoulderMeshApp.share(title || '', url) : null;
@@ -4255,9 +4243,10 @@ function linkRate(d){
   if (bytes > 1e5) return bytes / Math.max(.05, (Math.max(...came.map(e => e.responseEnd)) - Math.min(...came.map(e => e.requestStart || e.startTime))) / 1000);
   return d.firstBytes / Math.max((performance.now() - d.began) / 1000, .05);
 }
-function showDetail(text, onclick){
+// The button for more of a mesh's detail, at the view's top right (in the apps' bar there): short words, the rest in its title
+function showDetail(text, onclick, title = ''){
   const el = $('#detail');
-  el.hidden = !text; el.textContent = text || ''; el.onclick = onclick || null;
+  el.hidden = !text; el.textContent = text || ''; el.onclick = onclick || null; el.title = title;
   el.classList.toggle('busy', !onclick);
 }
 function stopDetail(){ detailLoad?.abort.abort(); detailLoad = null; showDetail(''); }
@@ -4291,7 +4280,7 @@ function moreDetail(d){
   const bytes = steps.reduce((n, s) => n + s.bytes, 0), rate = linkRate(d);
   if (detailChoice === 'full' || (detailChoice === 'auto' && !slowLink() && bytes / rate < DETAIL_SECONDS)) return fetchDetail(d);
   reportDetail(d, 'button');
-  showDetail(`Full detail (${mb(bytes)} MB)`, () => fetchDetail(d));
+  showDetail(`Full detail · ${mb(bytes)} MB`, () => fetchDetail(d), `Load this mesh's full detail (${mb(bytes)} MB more)`);
 }
 // Every face, for editing: the texture still to come, if any, and every face in place of the copy shown
 function allFaces(d){
@@ -4306,7 +4295,8 @@ function offerOver(d){
   reportDetail(d, d.asked ? 'asked' : d.over?.length ? 'over' : 'all');
   if (!d.over?.length) return showDetail('');
   const bytes = d.over.reduce((n, s) => n + s.bytes, 0);
-  showDetail(`More detail (${mb(bytes)} MB), may be too much for this device`, () => { d.asked = true; d.steps = d.over; d.over = []; fetchDetail(d); });
+  showDetail(`More detail · ${mb(bytes)} MB ⚠`, () => { d.asked = true; d.steps = d.over; d.over = []; fetchDetail(d); },
+    `Load more of this mesh's detail (${mb(bytes)} MB more): it may be too much for this device's graphics memory`);
 }
 // This device, roughly, as its browser says: its graphics as named, system and browser (by kind), memory (GB: Chrome's
 // word, at most 8), cores, screen (its CSS pixels, and pixels to one) and the biggest texture its graphics take
@@ -4342,7 +4332,7 @@ async function fetchDetail(d){
   const done = () => { d.fetching = false; setTimeout(() => { try { if (JSON.parse(localStorage.getItem(DETAIL_TRY) || 'null')?.t === mark.t) localStorage.removeItem(DETAIL_TRY); } catch {} }, 20000); };
   const total = Math.max(1, d.steps.reduce((n, s) => n + s.bytes, 0));
   let before = 0;
-  const progress = n => { if (detailLoad === d) showDetail(`Loading detail… ${Math.min(99, Math.round(100 * (before + n) / total))}%`); };
+  const progress = n => { if (detailLoad === d) showDetail(`Detail… ${Math.min(99, Math.round(100 * (before + n) / total))}%`, null, 'Loading more of its detail'); };
   for (const step of d.steps) {
     progress(0);
     try {
