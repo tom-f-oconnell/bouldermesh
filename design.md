@@ -2437,19 +2437,22 @@ them. So now:
 - A video's span is its median (`SPAN_Q` 0.5).
 - The shoulders between the arms are the pose model's, so they're 0.154 of the wingspan (what's left after
   both arms), not 0.12. That made spans 4% long.
+- Both shoulders are put where the frame shows them, at one depth: the hands' less 25 cm. Each put where its own
+  ray met the rock, they came out 0.32 m apart against 0.27 expected (19% long), as two points' errors add to the
+  short way between them; at one depth, 0.266. That was most of what was left (fingers curled on holds can't
+  be: the span is from palm points, not fingertips, and curling would shorten it).
 
 | Span against the mesh's size (videos with 5 or more frames) | Before | After |
 |---|---|---|
-| The 5 meshes looked into (104 and 85 videos) | median 0.75, sd 0.39, 37% within 25% | 1.01, 0.17, 74% |
-| 8 other meshes, held out (24 and 17 videos) | 0.62, 0.57, 25% | 0.92, 0.12, 82% |
-| Against the same video's limbs, both sets | 0.58-0.69 | 0.90-0.92 |
+| The 5 meshes looked into (104 and 85 videos) | median 0.75, sd 0.39, 37% within 25% | 1.02, 0.12, 86% |
+| 8 other meshes, held out (24 and 17 videos) | 0.62, 0.57, 25% | 0.96, 0.09, 100% |
+| Against the same video's limbs: looked into, held out | 0.69, 0.58 | 0.95 (sd 0.09), 0.98 (0.15) |
 
 Where the rock bulges, or the climber hangs, a straight-armed reach still goes hand, shoulder, shoulder,
 hand, around the rock and not through it, so the rock's shape doesn't shorten it. Arms bent toward the camera,
-which look straight, would. Spans still come out about 9% longer than the same video's limbs say, which
-isn't explained yet: the shoulders' 25 cm off the rock is a guess, and the limbs may be what's off. It stays a
-check. Its sd per video (0.12-0.17) is about twice the limbs', but its errors are its own: no depth
-to guess, and arms and hands rather than every limb. The checks in `scale.json` are from before until a mesh
+which look straight, would: the arms come out 6% short of their share (0.61 m against 0.64), while the span
+as a whole is within 2-5% of the limbs'. It stays a check for now, though its sd per video (0.09-0.15) is near
+the limbs', and its errors are its own: no depth to guess, and arms and hands rather than every limb. The checks in `scale.json` are from before until a mesh
 is sized again.
 
 **Mountain Project's height.** 1,379 of 1,808 boulder pages give one ("Boulder, 15 ft (5 m)"), mostly

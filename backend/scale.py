@@ -678,11 +678,13 @@ SPAN_AGREE = 0.15         # a shoulder's ray has to meet rock this near (a share
 
 def span_paths(mesh, cams: dict, sizes: dict, record: dict, frames: dict, metres_per_unit: float) -> dict[str, list[float]]:
     """How far apart a video's climber's hands are, through their shoulders, while both hands are on holds
-    and both elbows look straight: hand, shoulder, shoulder, hand, each hand at its hold on the mesh and each
-    shoulder SHOULDER_OFF_M in front of the rock behind it. With straight arms that's their palm-to-palm
-    reach, PALM_SPAN of their wingspan, in any direction, and around the rock rather than through it. Frames where a
-    shoulder's ray meets rock further or nearer than SPAN_AGREE from its hand's hold are left out: a ray past the
-    rock's edge meets rock or ground behind, and made a span metres long.
+    and both elbows look straight: hand, shoulder, shoulder, hand, each hand at its hold on the mesh and the
+    shoulders SHOULDER_OFF_M in front of the hands, where the frame shows them, both at that one depth from the camera.
+    With straight arms that's their palm-to-palm reach, PALM_SPAN of their wingspan, in any direction, and around the
+    rock rather than through it. Frames where a shoulder's ray meets rock further or nearer than SPAN_AGREE from its
+    hand's hold are left out: a ray past the rock's edge meets rock or ground behind, and made a span metres long.
+    (Each shoulder put where its own ray met the rock made the shoulders 19% too far apart, the two points' errors
+    adding to the short way between them.)
 
     Args:
         cams: cameras.json entries, by photo; sizes: those photos' sizes.
@@ -693,6 +695,7 @@ def span_paths(mesh, cams: dict, sizes: dict, record: dict, frames: dict, metres
         {video url: [path in units, per frame]}.
     """
     import numpy as np
+    import beta
     out, views = {}, {}
     for v in record.get("videos") or []:
         on = {"lh": [], "rh": []}
@@ -719,18 +722,22 @@ def span_paths(mesh, cams: dict, sizes: dict, record: dict, frames: dict, metres
                 views[ref] = mesh.view(cams[ref], sizes[ref])
             view = views[ref]
             q = np.c_[kp[[5, 6]], np.ones(2)] @ np.asarray(H, float).reshape(3, 3).T
-            shoulders = []
-            for uv, hand in zip(q[:, :2] / q[:, 2:], hands):
+            uvs, ok = q[:, :2] / q[:, 2:], True
+            for uv, hand in zip(uvs, hands):
                 X, _ = view.hit(uv)
-                if X is None:
+                near = float(np.linalg.norm(hand - view.origin))
+                if X is None or abs(float(np.linalg.norm(X - view.origin)) - near) > SPAN_AGREE * near:    # past the rock's edge
+                    ok = False
                     break
-                u = view.origin - X
-                far, near = float(np.linalg.norm(u)), float(np.linalg.norm(hand - view.origin))
-                if abs(far - near) > SPAN_AGREE * near:     # past the rock's edge, or through a gap, to rock behind
-                    break
-                shoulders.append(X + u / far * SHOULDER_OFF_M / metres_per_unit)
-            if len(shoulders) < 2:
+            if not ok:
                 continue
+            cam = cams[ref]
+            R, t = beta._rotation(cam["q"]), np.asarray(cam["t"], float)
+            z = (beta.depth(cam, hands[0]) + beta.depth(cam, hands[1])) / 2 - SHOULDER_OFF_M / metres_per_unit
+            shoulders = []
+            for uv in uvs:
+                x, y = beta.normalized(cam, sizes[ref], uv)
+                shoulders.append(R.T @ (np.array([x * z, y * z, z]) - t))
             paths.append(float(np.linalg.norm(hands[0] - shoulders[0]) + np.linalg.norm(shoulders[0] - shoulders[1])
                                + np.linalg.norm(shoulders[1] - hands[1])))
         if paths:
