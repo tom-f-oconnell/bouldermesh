@@ -420,6 +420,8 @@
     <label class="choice"><input type="checkbox" id="ntfy-downloads"> and when someone downloads the worker or volunteer script, roughly from
       where <small>(the city Cloudflare's visitor location headers give, with a map; at most one notification in 10 minutes, and one a day for an
       address; every download is kept in data/script-downloads.jsonl)</small></label>
+    <label class="choice"><input type="checkbox" id="ntfy-sprees"> and when one address fetches more than 20 meshes' files in an hour, as a
+      scraper would, roughly from where <small>(counting only those Cloudflare's cache didn't answer; once a day for an address)</small></label>
     <label class="choice"><input type="checkbox" id="ntfy-feedback"> and when a visitor leaves a comment or bug report <small>(its start, as plain
       text; at most one notification a minute)</small></label>
     <label class="choice"><input type="checkbox" id="ntfy-health"> and each morning, how the site went for visitors the day before <small>(meshes
@@ -430,6 +432,14 @@
     <div id="ntfy-body" class="note"></div>
   </section>
   <section>
+    <h2>Addresses</h2>
+    <div class="note">Those ignored (never told of again for fetching many meshes) or blocked (refused everything here, and at Cloudflare too
+      with its token under Credentials): from a notification's buttons, or here.</div>
+    <div id="addr-list"></div>
+    <div class="row"><input type="text" id="addr-ip" placeholder="an address, as 203.0.113.9" style="max-width:260px">
+      <button class="sec" id="addr-block">Block</button><button class="sec" id="addr-ignore">Ignore</button></div>
+  </section>
+  <section>
     <h2>Credentials</h2>
     <div class="note" id="cred-note"></div>
     <div class="grid">
@@ -437,6 +447,10 @@
       <div><label>AWS secret access key <span data-status="aws.secret_access_key"></span></label><input type="password" data-secret="aws.secret_access_key" autocomplete="off"></div>
     </div>
     <div class="note">For AWS EC2 instances. Without them, AWS's usual places are used (~/.aws, or an instance role); the instances get an SSH key of their own.</div>
+    <label>Cloudflare API token <span data-status="cloudflare.api_token"></span></label><input type="password" data-secret="cloudflare.api_token" autocomplete="off">
+    <div class="note">For blocking an address at Cloudflare too (Addresses, under Notifications), as most mesh files come from its cache: a token
+      made at <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener">dash.cloudflare.com/profile/api-tokens</a>
+      with <i>Zone, Firewall Services, Edit</i> and <i>Zone, Zone, Read</i>, for the site's zone only.</div>
     <label>vast.ai API key <span data-status="vast.api_key"></span></label><input type="password" data-secret="vast.api_key" autocomplete="off">
     <div class="note">For vast.ai machines: made at <a href="https://cloud.vast.ai/manage-keys/" target="_blank" rel="noopener">cloud.vast.ai/manage-keys</a>.</div>
     <label>SSH private key <span data-status="ssh.private_key"></span></label><textarea data-secret="ssh.private_key" autocomplete="off"></textarea>
@@ -1121,7 +1135,7 @@ function render(s){
   $('#lb-names').value = v['leaderboard.names'];
   const nt = s.notify;
   $('#ntfy-on').checked = v['notify.enabled']; keep('#ntfy-server', v['notify.server']);
-  $('#ntfy-restarts').checked = v['notify.restarts']; $('#ntfy-downloads').checked = v['notify.downloads'];
+  $('#ntfy-restarts').checked = v['notify.restarts']; $('#ntfy-downloads').checked = v['notify.downloads']; $('#ntfy-sprees').checked = v['notify.mesh_sprees'];
   $('#ntfy-feedback').checked = v['notify.feedback']; $('#ntfy-health').checked = v['notify.site_health']; keep('#donate-url', v['site.donate_url']); keep('#testflight-url', v['apps.testflight_url']);
   // what visitors typed: only ever put in the page escaped, as text
   const fb = s.feedback;
@@ -1145,6 +1159,7 @@ function render(s){
     + (nt.last_error ? `<div class="bad">${esc(nt.last_error)}</div>` : '') + (nt.waiting_summary ? `<div>${nt.waiting_summary} registration(s) waiting for the next summary.</div>` : '');
   renderPairing(s.pairing);
   renderPeople(s.users, s.pairing?.site_url);
+  renderAddresses(s.addresses);
   renderGpsAreas(s);
   renderBadges(s);
   keep('#users-quota', v['users.quota_mb']);
@@ -1776,6 +1791,7 @@ $('#lb-names').onchange = () => save({ 'leaderboard.names': $('#lb-names').value
 $('#ntfy-on').onchange = () => save({ 'notify.enabled': $('#ntfy-on').checked });
 $('#ntfy-restarts').onchange = () => save({ 'notify.restarts': $('#ntfy-restarts').checked });
 $('#ntfy-downloads').onchange = () => save({ 'notify.downloads': $('#ntfy-downloads').checked });
+$('#ntfy-sprees').onchange = () => save({ 'notify.mesh_sprees': $('#ntfy-sprees').checked });
 $('#ntfy-feedback').onchange = () => save({ 'notify.feedback': $('#ntfy-feedback').checked });
 $('#ntfy-health').onchange = () => save({ 'notify.site_health': $('#ntfy-health').checked });
 $('#donate-url').onchange = () => save({ 'site.donate_url': $('#donate-url').value });
@@ -1792,6 +1808,17 @@ let pairMade = 0;    // when the QR showing was made (the server's clock), if on
 // People: the accounts, the invites not yet used, and one account's role, areas and quota being changed
 let peopleEditing = null, peopleDrawnFor = null;     // the account being changed: the table isn't redrawn meanwhile
 const renderPeopleOnly = r => renderPeople(r.users, r.site_url);    // the account actions answer with only People's part
+function renderAddresses(list){
+  $('#addr-list').innerHTML = (list || []).length ? `<table><tr><th>Address</th><th></th><th>Since</th><th>Why</th><th></th></tr>${list.map(a => `<tr>
+    <td><code>${esc(a.ip)}</code></td><td class="${a.mark === 'block' ? 'bad' : ''}">${a.mark === 'block' ? 'blocked' + (a.at_cloudflare ? ', at Cloudflare too' : ' here only') : 'ignored'}${
+      a.cf_error ? `<div class="note warn">Cloudflare: ${esc(a.cf_error)}</div>` : ''}</td><td>${new Date(a.at * 1000).toLocaleString()}</td><td>${esc(a.why || '')}</td>
+    <td><button class="sec sm" data-addr-forget="${esc(a.ip)}">${a.mark === 'block' ? 'Unblock' : 'Tell me again'}</button></td></tr>`).join('')}</table>`
+    : '<div class="note">None.</div>';
+}
+const addrCall = async body => { try { const r = await call('/api/admin/actions/address', body); renderAddresses(r.addresses); msg(r.result, 6000); } catch (e) { msg(e.message, 8000); } };
+$('#addr-list').addEventListener('click', ev => { const ip = ev.target.dataset.addrForget; if (ip) addrCall({ ip, forget: true }); });
+$('#addr-block').onclick = () => addrCall({ ip: $('#addr-ip').value.trim(), mark: 'block' });
+$('#addr-ignore').onclick = () => addrCall({ ip: $('#addr-ip').value.trim(), mark: 'ignore' });
 function renderPeople(u, site){
   $('#people').hidden = !(u && u.on);
   if (!u || !u.on) return;

@@ -28,6 +28,7 @@ import hashlib
 import hmac
 import inspect
 import io
+import ipaddress
 import itertools
 import json
 import math
@@ -57,6 +58,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 PROCESS_BEGAN = time.time()     # before the imports below, which take a while
 sys.path.insert(0, str(Path(__file__).parent))
+import addresses as addresses_mod  # noqa: E402
 import admin as admin_mod  # noqa: E402
 import boardholds  # noqa: E402
 import boards as boards_mod  # noqa: E402
@@ -15946,6 +15948,94 @@ def leaderboard() -> dict:
 DOWNLOADS = notify_mod.Paced(lambda title, text, actions: threading.Thread(
     target=NOTIFIER.send, args=(title, text, actions, 2, ["inbox_tray"]), daemon=True).start(), DOWNLOAD_GAP)
 
+MESH_SPREE = (20, 3600)     # more than this many meshes' GLBs fetched by one address in this many seconds: told of, as a scraper
+SPREE_AGAIN = 86400         # an address told of isn't again within this many
+_spree_lock = threading.Lock()
+_mesh_seen: dict[str, dict[str, float]] = {}    # address -> {mesh id: when its GLB was last fetched}
+_spree_told: dict[str, float] = {}
+_spree_swept = [0.0]
+
+
+def mesh_fetched(ip: str, mid: str, headers, now: float | None = None) -> int | None:
+    """A mesh's GLB sent to an address: counted, and your phone told (notify.mesh_sprees) when one address has fetched
+    more than MESH_SPREE's meshes within its window, roughly where it is with a map (notify.visitor_place()), once a
+    SPREE_AGAIN. Only what reached this server is counted: Cloudflare answers most from its cache. How many it has
+    fetched, when that's told of."""
+    try:
+        if not ip or not ipaddress.ip_address(ip).is_global:     # this server's own (thumbnails), or a LAN's
+            return None
+    except ValueError:
+        return None
+    if addresses().is_ignored(ip):
+        return None
+    most, window = MESH_SPREE
+    now = time.time() if now is None else now
+    with _spree_lock:
+        if now - _spree_swept[0] > window:      # addresses gone quiet, forgotten
+            _spree_swept[0] = now
+            for a in [a for a, seen in _mesh_seen.items() if now - max(seen.values()) > window]:
+                del _mesh_seen[a]
+        seen = _mesh_seen.setdefault(ip, {})
+        seen[mid] = now
+        if len(seen) <= most:
+            return None
+        for k in [k for k, t in seen.items() if now - t > window]:
+            del seen[k]
+        n = len(seen)
+        if n <= most or now - _spree_told.get(ip, 0) < SPREE_AGAIN:
+            return None
+        _spree_told[ip] = now
+    where, ua = notify_mod.visitor_place(headers or {}), (headers or {}).get("User-Agent") or ""
+    place = where["place"] or "somewhere Cloudflare didn't say"
+    signed_in = accounts_at(ip, now)
+    print(f"mesh spree: {ip} fetched {n} meshes in {window // 60} min, from {place} ({notify_mod.browser_of(ua)})"
+          + (f", signed in as {', '.join(signed_in)}" if signed_in else ""), flush=True)
+    if settings().get("notify.mesh_sprees"):
+        text = (f"{n} meshes' files in the last hour, of those Cloudflare's cache didn't answer (so maybe more), from {place}, "
+                f"with {notify_mod.browser_of(ua)}, address {ip}. "
+                + (f"Signed in from there lately: {', '.join(signed_in)}." if signed_in else "No account signed in from there lately."))
+        conf = NOTIFIER.conf()
+        actions = [{"action": "http", "label": label, "url": f"{conf['server']}/{conf['reply_topic']}", "method": "POST",
+                    "body": NOTIFIER.signed(verb, "address", ip), "clear": True}
+                   for verb, label in (("ignore", "Ignore"), ("block", "Block"))] if conf["reply_topic"] else []
+        if where["map"]:
+            actions.append({"action": "view", "label": "Map", "url": where["map"]})
+        threading.Thread(target=NOTIFIER.send, args=("One address fetching many meshes", text, actions or None, 3, ["eyes"]),
+                         daemon=True).start()
+    return n
+
+
+ACCOUNT_IPS_KEPT = 86400    # seconds an account's address is remembered for (accounts_at())
+_account_ips: dict[str, dict[str, float]] = {}     # address -> {who: when last seen there}, in memory only
+
+
+def account_seen(ip: str, who: str, now: float | None = None) -> None:
+    """A request from an account (its name) or the editing token, from an address: kept for accounts_at()."""
+    if ip and who:
+        _account_ips.setdefault(ip, {})[who] = time.time() if now is None else now
+
+
+def accounts_at(ip: str, now: float | None = None) -> list[str]:
+    """Who sent requests signed in from an address within ACCOUNT_IPS_KEPT, most recent first. Old addresses forgotten."""
+    now = time.time() if now is None else now
+    for a in [a for a, seen in list(_account_ips.items()) if now - max(seen.values(), default=0) > ACCOUNT_IPS_KEPT]:
+        _account_ips.pop(a, None)
+    seen = _account_ips.get(ip) or {}
+    return [w for w, t in sorted(seen.items(), key=lambda x: -x[1]) if now - t <= ACCOUNT_IPS_KEPT]
+
+
+_addresses: list = []
+
+
+def addresses() -> addresses_mod.Marks:
+    """The addresses ignored or blocked (addresses.py), made once the database is."""
+    if not _addresses:
+        with db() as con:
+            addresses_mod.init(con)
+        _addresses.append(addresses_mod.Marks(q, lambda: settings().secret("cloudflare.api_token"),
+                                              lambda: urlparse(SITE_URL).hostname if SITE_URL else None))
+    return _addresses[0]
+
 
 def came_went(kind: str):
     """What tells your phone a machine (a worker) or a volunteer (a downloader) joined or left (presence.py), in the
@@ -17998,6 +18088,13 @@ def admin_user_invite(body: dict) -> dict:
     return {**people_state(), "invite": {**made, "url": f"{SITE_URL.rstrip('/')}/?invite={made['code']}" if SITE_URL else None}}
 
 
+def admin_address(body: dict) -> dict:
+    """Mark an address ({ip, mark: "ignore" or "block"}) or take its mark away ({ip, forget: true}): addresses.py."""
+    did = addresses().forget(str(body.get("ip") or "")) if body.get("forget") else \
+        addresses().mark(str(body.get("ip") or ""), str(body.get("mark") or ""), str(body.get("why") or "from the admin page"))
+    return {"result": did, "addresses": addresses().listing()}
+
+
 def admin_user_rescind(body: dict) -> dict:
     """Take back an open invite, by its id ({id}, as the admin page lists them): its link no longer makes an account."""
     if not ACCOUNTS.rescind(str(body.get("id") or "")):
@@ -18957,10 +19054,16 @@ class Handler(BaseHTTPRequestHandler):
         its token), or nobody. A view-only site has no accounts."""
         if READ_ONLY:
             return None
-        if not EDIT_TOKEN or self.has_edit_token():
+        if not EDIT_TOKEN:
+            return OWNER
+        if self.has_edit_token():
+            account_seen(self.address_string(), "the editing token")
             return OWNER
         got = self.headers.get("Authorization", "")
-        return ACCOUNTS.user_for(got[7:]) if got.startswith("Bearer ") else None
+        user = ACCOUNTS.user_for(got[7:]) if got.startswith("Bearer ") else None
+        if user:
+            account_seen(self.address_string(), f"account {user['name']}")
+        return user
 
     def user_may(self) -> bool:
         """Whether this change is one an account's token may make (USER_MAY), sent by an account that has accepted the terms."""
@@ -19314,6 +19417,17 @@ class Handler(BaseHTTPRequestHandler):
     def parse_request(self):
         self.began, self.code = time.monotonic(), None     # from the request line read, not from waiting for it
         if not super().parse_request():
+            return False
+        if addresses().is_blocked(self.address_string()):     # blocked from a notification or the admin page (addresses.py)
+            self.close_connection = True
+            body = b'{"error": "this address is blocked"}'
+            self.send_response(403)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "private, no-store")      # never kept by Cloudflare for others
+            self.end_headers()
+            self.wfile.write(body)
+            self.began = None
             return False
         if not _started.is_set() and (self.command not in ("GET", "HEAD") or urlparse(self.path).path in START_HELD):
             if not _started.wait(START_HOLD):
@@ -20027,6 +20141,8 @@ class Handler(BaseHTTPRequestHandler):
                     if data is None:
                         return self.send_json({"error": "this mesh isn't packed yet"}, 404)
                     return self.send_bytes(data, cache=cache)
+                if f.suffix.lower() == ".glb" and not download and f.is_file():
+                    mesh_fetched(self.address_string(), mid, self.headers)
                 if download and f.suffix.lower() == ".glb" and not lod:
                     return self.send_marked_glb(f, mesh_copyright(mid))
                 return self.send_file(f, download=download, cache="private, no-store" if download else private or cache)
@@ -22311,6 +22427,10 @@ def notify_act(verb: str, kind: str, rid: str) -> str:
     decided is left to the admin page."""
     if verb == "ping":
         return "the button reached the server"
+    if kind == "address":
+        if verb not in ("ignore", "block"):
+            return f"nothing to do for {verb}"
+        return addresses().mark(rid, verb, "from a notification of many meshes fetched")
     if kind == "project":
         proj = q("SELECT * FROM projects WHERE id=?", rid, one=True)
         if not proj or not proj.get("user_id"):
@@ -22835,7 +22955,7 @@ def _admin_state() -> dict:
             "stops": [dict(r) for r in q("SELECT at, kind, id, name, was FROM job_stops ORDER BY at DESC LIMIT 30")],
             "texture_again": texture_again_state(), "texture_again_counts": texture_again_counts(), "texture_carried": texture_carried(), "black_textures": black_textures(), "repack": repack_progress(), "beta_again": again_state(),
             "packing": pack_progress(), "splats": splat_counts(), "skyline": skyline_progress(), "rest_waiting": len(rest_waiting()), "youtube_research": research_status(), "untied_meshes": len(untied_meshes()), "old_meshes": old_mesh_report(), "abtests": abtests_state(), "video_holds": q("SELECT what, since, coming, notified FROM video_holds ORDER BY since"), "tiers": {k: v for k, v in mesh_tiers().items() if k != "ids"} | {"texture_ids": mesh_tiers()["ids"]["texture"], "alone_run": alone_progress(), "collapsed_scan": dict(_collapsed_scan), "records": dict(_records_state)}, "boulder_shares": SLOW["boulder_shares"].get(), "cpu_count": len(os.sched_getaffinity(os.getpid())) if hasattr(os, "sched_getaffinity") else os.cpu_count(),
-            "offload": offload_mod.state(DATA, q), "backup": backup_state(),
+            "offload": offload_mod.state(DATA, q), "backup": backup_state(), "addresses": addresses().listing(),
             "manifest": {**manifest_state(), "quiet": manifest_quiet(), "hours": MANIFEST_HOURS}, "lost_blocks": lost_blocks()}
 
 
@@ -23799,7 +23919,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
                                        "volunteer-trial": admin_volunteer_trial, "volunteer-trust": admin_volunteer_trust,
                                        "volunteers-skipped": admin_volunteers_skipped, "volunteers-details": admin_volunteers_details,
                                        "page-views": admin_page_views, "background": admin_background, "beta": admin_beta, "beta-all": admin_beta_all, "beta-stop": admin_beta_stop, "body-every": admin_body_every,
-                                       "volunteers-cancel": admin_volunteers_cancel, "youtube-research": admin_youtube_research, "user-invite": admin_user_invite, "user-rescind": admin_user_rescind, "user-change": admin_user_change,
+                                       "volunteers-cancel": admin_volunteers_cancel, "youtube-research": admin_youtube_research, "user-invite": admin_user_invite, "address": admin_address, "user-rescind": admin_user_rescind, "user-change": admin_user_change,
                                        "user-signin": admin_user_signin, "user-delete": admin_user_delete, "submission": admin_submission, "area": admin_area, "machine-add": admin_machine_add, "machine-show": admin_machine_show,
                                        "machine-revoke": admin_machine_revoke, "ec2-start": admin_ec2_start, "ec2-stop": admin_ec2_stop, "ec2-test": admin_ec2_test, "ec2-topup": admin_ec2_topup,
                                        "vast-start": admin_vast_start, "vast-stop": admin_vast_stop, "vast-test": admin_vast_test, "vast-topup": admin_vast_topup, "clear-rejected": admin_clear_rejected,
@@ -23832,6 +23952,7 @@ def main() -> None:
     init_db()
     with db() as con:
         links_mod.init(con)
+    addresses()
     background.load(DATA / "background.json")     # the batches of background work a restart cut into
     threading.Thread(target=startup_links, daemon=True, name="links").start()
     threading.Thread(target=lambda: [part.get() for part in SLOW.values()], daemon=True, name="admin-counts").start()

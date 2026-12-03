@@ -157,6 +157,7 @@ DEFAULTS = {
     "notify.reply_topic": "",
     "notify.restarts": True,        # when the server is back up after a restart
     "notify.downloads": True,       # when someone downloads the worker or volunteer script, roughly from where
+    "notify.mesh_sprees": True,     # when one address fetches many meshes' files in an hour (mesh_fetched()), from where
     "notify.feedback": True,        # when a visitor leaves a comment or bug report on the "?" tab (feedback.py)
     "notify.site_health": True,     # each morning: how the site went for visitors the day before (sitehealth.py)
     # whose names the public leaderboard shows (leaderboard()): those who registered since the scripts said it would
@@ -191,7 +192,7 @@ if DONATE_URL.fullmatch(os.environ.get("DONATE_URL", "").strip()):
     DEFAULTS["site.donate_url"] = os.environ["DONATE_URL"].strip()
 elif os.environ.get("DONATE_URL", "").strip():
     print("DONATE_URL ignored: an https:// address", flush=True)
-SECRETS = ("aws.access_key_id", "aws.secret_access_key", "ssh.private_key", "vast.api_key")
+SECRETS = ("aws.access_key_id", "aws.secret_access_key", "ssh.private_key", "vast.api_key", "cloudflare.api_token")
 SECRETS_FILE = "secrets.json"
 _lock = threading.Lock()
 

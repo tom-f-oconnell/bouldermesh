@@ -207,6 +207,18 @@ def with_token(tmp: Path) -> None:
         assert codes == [202] * 20 + [429], codes
         assert req(B, "POST", "/api/client-errors", report, headers={"X-Real-IP": "198.51.100.9"})[0] == 202, "others still can"
 
+        # an address blocked from the admin page: refused everything here, others not; unblocked, answered again
+        A = f"http://127.0.0.1:{srv.admin_port}"
+        st, _, r = req(A, "POST", "/api/admin/actions/address", {"ip": "8.8.8.8", "mark": "block"})
+        assert st == 200 and "blocked here only" in r["result"] and r["addresses"][0]["ip"] == "8.8.8.8", r
+        st, h, e = req(B, "GET", "/api/status", headers={"X-Real-IP": "8.8.8.8"})
+        assert st == 403 and h["Cache-Control"] == "private, no-store", (st, h)
+        assert req(B, "GET", "/api/status", headers={"X-Real-IP": "8.8.4.4"})[0] == 200
+        assert req(A, "GET", "/api/admin/state")[2]["addresses"][0]["mark"] == "block"
+        assert req(A, "POST", "/api/admin/actions/address", {"ip": "8.8.8.8", "forget": True})[0] == 200
+        assert req(B, "GET", "/api/status", headers={"X-Real-IP": "8.8.8.8"})[0] == 200
+        assert req(A, "POST", "/api/admin/actions/address", {"ip": "nope", "mark": "block"})[0] == 400
+
         # the editing token to a phone: the admin page's QR has a code for it, not the token, which works once and is replaced
         A = f"http://127.0.0.1:{srv.admin_port}"
         st, _, pr = req(A, "GET", "/api/admin/state")

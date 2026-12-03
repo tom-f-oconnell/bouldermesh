@@ -89,7 +89,7 @@ with tempfile.TemporaryDirectory() as td:
     assert stat.S_IMODE(path.stat().st_mode) == 0o600, oct(path.stat().st_mode)
     assert b"shhh-very-secret" not in path.read_bytes() and b"AKIASAVED" not in path.read_bytes(), "saved in the clear"
     assert s.secret("aws.secret_access_key") == "shhh-very-secret" and s.secret("aws.access_key_id") == "AKIASAVED", "saved wins over the environment"
-    assert st["credentials"] == {"aws.access_key_id": "saved", "aws.secret_access_key": "saved", "ssh.private_key": None, "vast.api_key": None}
+    assert st["credentials"] == {"aws.access_key_id": "saved", "aws.secret_access_key": "saved", "ssh.private_key": None, "vast.api_key": None, "cloudflare.api_token": None}
     assert "shhh" not in json.dumps(s.secrets_status())
     s.set_secrets({"aws.secret_access_key": ""})
     assert s.secret("aws.secret_access_key") is None, "an empty value removes one"
