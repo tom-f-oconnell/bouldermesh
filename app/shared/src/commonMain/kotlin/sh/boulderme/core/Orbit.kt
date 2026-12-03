@@ -118,7 +118,7 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
             return u * kotlin.math.cos(r) + w * kotlin.math.sin(r)
         }
 
-        fun done() = skipped || if (sides.isEmpty()) dirs.size >= wantDirs && (bestGsdM ?: 1.0) <= needGsdM else had.containsAll(sides)
+        fun done() = skipped || if (sides.isEmpty()) dirs.size >= wantDirs && (bestGsdM ?: 1.0) <= needGsdM * NEAR_ENOUGH else had.containsAll(sides)
 
         /** Which side of it a view from `towards` (a unit vector, from it to the phone) is of; null while which way it faces isn't known. */
         fun sideOf(towards: Vec3): Int? {
@@ -151,6 +151,8 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
     val rings = ArrayList<Ring>()
     val spots = ArrayList<Spot>()
     private var last: CameraPose? = null
+    /** A sweep's part being asked for: kept while it's in the picture and not done, so the hint doesn't hop between parts. */
+    private var focus: String? = null
 
     fun sectorOf(p: Vec3): Int {
         val a = (atan2(p.x - centre.x, p.z - centre.z) + 2 * kotlin.math.PI) % (2 * kotlin.math.PI)
@@ -248,7 +250,7 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
         val towards = (pose.centre - s.p).unit()
         if (spotsOnly && s.sides.isNotEmpty()) return closeView(pose, s) && s.closeWorth(towards) && s.sideOf(towards).let { it == null || (it in s.sides && it !in s.had && joins(s, towards)) || bridges(s, towards) }
         if (s.sides.isNotEmpty()) return s.sideOf(towards).let { it == null || (it in s.sides && it !in s.had) }
-        return s.dirs.none { angleDeg(it, towards) < VIEW_DEG } || (s.bestGsdM ?: 1.0) > s.needGsdM && gsd <= s.needGsdM
+        return s.dirs.none { angleDeg(it, towards) < VIEW_DEG } || (s.bestGsdM ?: 1.0) > s.needGsdM * NEAR_ENOUGH && gsd <= s.needGsdM * NEAR_ENOUGH
     }
 
     /** Whether a photo from here adds anything: a spot's view, or the rock from somewhere new. */
@@ -347,12 +349,15 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
      *   out of reach from the ground.
      */
     fun hint(pose: CameraPose, uprightDeg: Int = 0, what: (Spot) -> String = { "the spot you marked" }, high: (Spot) -> Boolean = { false }): Hint {
-        spots.filter { !it.done() && seesSpot(pose, it) != null }.minByOrNull { pose.centre.distance(it.p) }?.let { s ->
+        val seen = spots.filter { !it.done() && seesSpot(pose, it) != null }
+        ((if (sweep) seen.firstOrNull { it.id == focus } else null) ?: seen.minByOrNull { pose.centre.distance(it.p) })?.let { s ->
+            if (sweep) focus = s.id
             val dm = pose.centre.distance(s.p)
             val gsd = dm / pose.lens.fx
             // a hold wanted from its sides: nearer only when a photo from here wouldn't count for one (it counts from
-            // GOOD_ENOUGH times as far as is finest: asking for the last few centimetres only had people creeping in)
-            val near = if (s.sides.isNotEmpty()) s.needGsdM * Coverage.GOOD_ENOUGH else s.needGsdM
+            // GOOD_ENOUGH times as far as is finest: asking for the last few centimetres only had people creeping in);
+            // anything else, nearer only by more than NEAR_ENOUGH allows
+            val near = if (s.sides.isNotEmpty()) s.needGsdM * Coverage.GOOD_ENOUGH else s.needGsdM * NEAR_ENOUGH
             if (gsd > near) {
                 val move = dm - near * pose.lens.fx
                 if (high(s) && pose.centre.y < s.p.y - 0.5) return Hint(Hint.Kind.CLOSER, "Hold the phone up as high as you can, below ${what(s)}", s.id, turnY = 1.0, moveM = move)
@@ -389,7 +394,7 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
             return Hint(Hint.Kind.SHOOT, "Hold still", s.id)
         }
         if (sweep) {
-            val next = spots.filter { !it.done() }.minByOrNull { pose.centre.distance(it.p) }
+            val next = spots.filter { !it.done() }.let { l -> l.firstOrNull { it.id == focus } ?: l.minByOrNull { pose.centre.distance(it.p) } }
                 ?: return Hint(Hint.Kind.DONE, "Done: every part of it photographed from ${spots.firstOrNull()?.wantDirs ?: SPOT_VIEWS} directions. Finish, or carry on for more")
             return pointAt(pose, next, uprightDeg, what, spots.count { !it.done() }, "part")
         }
@@ -467,6 +472,7 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
         const val STEP = 0.10               // of how far off the rock is: moved this far since the last photo, another is worth it
         const val TURN_DEG = 8.0            // or turned this far
         const val SPOT_VIEWS = 4
+        const val NEAR_ENOUGH = 1.06        // a spot seen this much coarser than wanted counts: a few centimetres nearer isn't worth asking for
         const val SPOT_GSD_M = 0.0005       // a marked spot is seen finely enough at half a millimetre a pixel
         const val VIEW_DEG = 15.0
         const val RING_BAND_M = 0.5         // a photo this near a ring's height is of that ring

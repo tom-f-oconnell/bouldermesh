@@ -1284,7 +1284,7 @@ def _finish(work: Path, step: str) -> None:
 
 
 def _level_from_readings(model: Path, images: Path, work: Path, log: Log) -> dict | None:
-    """Check a levelled model against the iPhone gravity readings of its placed photos, and if there
+    """Check a levelled model against the phone gravity readings of its placed photos, and if there
     are any it can believe, level it from them instead. Only costs that if it fails.
 
     Returns:
@@ -1308,7 +1308,7 @@ def _level_from_readings(model: Path, images: Path, work: Path, log: Log) -> dic
                 f"were framed is {estimate['off_colmap_deg']} degrees from COLMAP's, which takes every photo as stored")
         if phone["status"] == "used":
             turn(phone["down"], "iphone")
-            log(f"down: from the iPhone gravity readings of {len(phone['readings'])} placed photo(s); "
+            log(f"down: from the phone gravity readings of {len(phone['readings'])} placed photo(s); "
                 f"the estimate from how photos were framed was {phone['off_estimate_deg']} degrees away")
         elif estimate.get("turned") and estimate["off_colmap_deg"] > 0.1:
             turn(estimate["down"], "photos")

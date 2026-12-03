@@ -82,6 +82,23 @@ class SweepTest {
         assertTrue(Plan.json.encodeToString(CaptureRecord.serializer(), rec).contains("\"sweep\":\"wall\""))
     }
 
+    @Test fun aPartIsKeptTillDoneAndCentimetresArentAskedFor() {
+        val o = Orbit(Vec3(0.0, 1.5, 0.0), sweep = true)
+        for (i in 0 until 6) o.spots.add(Orbit.Spot("c$i", Vec3(-1.0 + 0.4 * i, 1.5, 0.0)).also { it.rM = 0.14; it.wantDirs = Sweep.VIEWS; it.needGsdM = Sweep.GSD_M })
+        val fine = Sweep.GSD_M * phone.fx      // as far off as each part is wanted
+        val first = o.hint(TestWorld.look(Vec3(-0.15, 1.5, fine), Vec3(-0.2, 1.5, 0.0), phone))
+        assertEquals("c2", first.targetId)
+        // moving across to where another part is nearer, the one being asked for stays while it's in the picture
+        val across = o.hint(TestWorld.look(Vec3(0.05, 1.5, fine), Vec3(0.0, 1.5, 0.0), phone))
+        assertEquals("c2", across.targetId, across.text)
+        // 3 cm further than wanted: no "Move 5 cm closer"
+        val nearly = o.hint(TestWorld.look(Vec3(-0.2, 1.5, fine + 0.03), Vec3(-0.2, 1.5, 0.0), phone))
+        assertTrue(nearly.kind != Hint.Kind.CLOSER, nearly.text)
+        for (deg in listOf(-20.0, 0.0, 20.0)) o.add(TestWorld.look(Vec3(-0.2, 1.5, 0.0) + Vec3(sin(deg * PI / 180), 0.0, cos(deg * PI / 180)) * (fine + 0.03), Vec3(-0.2, 1.5, 0.0), phone))
+        assertTrue(o.spots[2].done(), "counted from there")
+        assertTrue(o.hint(TestWorld.look(Vec3(0.05, 1.5, fine), Vec3(0.0, 1.5, 0.0), phone)).targetId != "c2", "done: on to another")
+    }
+
     @Test fun aTapDoesNothingInOne() {
         val flow = CaptureFlow(CaptureSession(null, null, "s2", "test", "a phone", 0.0), sweep = Sweep.CLIMB)
         flow.skipLevel()
