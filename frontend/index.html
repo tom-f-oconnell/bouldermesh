@@ -509,6 +509,15 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   .steps .bar.done i{background:var(--ok)} .steps .bar.failed i{background:var(--bad)}
   .steps .detail{grid-column:2;margin-top:-2px}
   .photoset{margin-top:10px}
+  .thumbs .more{height:44px;align-self:center}
+  .pviewer{position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.92);display:flex;align-items:center;justify-content:center;touch-action:pan-y}
+  .pviewer>img{max-width:100%;max-height:calc(100% - 48px);object-fit:contain;user-select:none}
+  .pvbar{position:absolute;top:0;left:0;right:0;display:flex;align-items:center;gap:10px;padding:8px 12px;color:#ddd;font-size:13px;background:rgba(0,0,0,.5)}
+  .pvbar .pvn{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .pvbar a{color:#9cd}
+  .pvgo{position:absolute;top:50%;transform:translateY(-50%);background:rgba(0,0,0,.4);color:#fff;border:0;font-size:36px;width:48px;height:72px;border-radius:6px;cursor:pointer}
+  .pvprev{left:6px} .pvnext{right:6px}
+  @media (hover:none){.pvgo{opacity:.5}}
   .photoset>summary,.photoset>.head{font-size:12px;cursor:pointer}
   .photoset>.head{cursor:default}
   .photoset .why{display:flex;align-items:center;gap:8px;color:var(--mute);font-size:12px;margin:10px 0 4px}
@@ -5571,6 +5580,63 @@ function photoThumb(id, name, access){
   if (show === 'show') return `<a href="/photos/${id}/${esc(name)}${by}" target="_blank" rel="noopener"><img src="/photos/${id}/${esc(name)}?thumb=1${access?.link ? '&amp;' + esc(access.link) : ''}" title="${esc(name)}: opens full size" loading="lazy"></a>`;
   return show === 'link' && access.page ? `<a class="chip" href="${esc(access.page)}" target="_blank" rel="noopener" title="${esc(name)}: not shown here, as it isn't clearly free to copy">${esc(name.split('_')[0])} ↗</a>` : '';
 }
+// a project's kept photos: the first PHOTOS_SHOWN, and a button for PHOTOS_MORE more at a time (kept over the card's
+// redrawing as it's followed); each opens in photoViewer(), going through all of them, not only those drawn
+const PHOTOS_SHOWN = 30, PHOTOS_MORE = 60;
+function keptThumbs(id, th, p, n, card){
+  const access = x => ({ ...p.access?.[x], link: p.photo_link });
+  const left = p.photos.length - n;
+  th.innerHTML = p.photos.slice(0, n).map(x => photoThumb(id, x, access(x))).join('') +
+    (left > 0 ? `<button class="sm sec more">Show ${Math.min(left, PHOTOS_MORE)} more <small>(${left} not shown)</small></button>` : '');
+  th.querySelector('.more')?.addEventListener('click', () => { card._photosShown = n + PHOTOS_MORE; keptThumbs(id, th, p, n + PHOTOS_MORE, card); });
+  const shown = p.photos.filter(x => (access(x).show || 'show') === 'show');
+  th.querySelectorAll('a[href^="/photos/"]').forEach(a => a.addEventListener('click', ev => {
+    if (ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;     // a new tab, as before
+    ev.preventDefault();
+    const name = decodeURIComponent(a.pathname.split('/').pop());
+    photoViewer(shown.map(x => ({ name: x, url: `/photos/${id}/${encodeURIComponent(x)}${access(x).link ? '?' + access(x).link : ''}` })), Math.max(0, shown.indexOf(name)));
+  }));
+}
+// photos full size over the page, one at a time: arrows, keys (← → Esc) or a swipe go through them
+function photoViewer(items, at){
+  if (!items.length) return;
+  const v = document.createElement('div');
+  v.className = 'pviewer';
+  v.innerHTML = `<img alt=""><div class="pvbar"><span class="pvn"></span><a class="pvopen" target="_blank" rel="noopener">Open ↗</a><button class="sm sec pvx" title="Close (Esc)">✕</button></div>
+    <button class="pvgo pvprev" title="Previous (←)">‹</button><button class="pvgo pvnext" title="Next (→)">›</button>`;
+  const img = v.querySelector('img'), keep = [];
+  const show = i => {
+    at = (i + items.length) % items.length;
+    img.src = items[at].url;
+    v.querySelector('.pvn').textContent = `${at + 1} / ${items.length} · ${items[at].name}`;
+    v.querySelector('.pvopen').href = items[at].url;
+    keep.length = 0;
+    for (const d of [1, -1]) if (items.length > 1) { const pre = new Image(); pre.src = items[(at + d + items.length) % items.length].url; keep.push(pre); }
+  };
+  const close = () => { v.remove(); document.removeEventListener('keydown', key); };
+  const key = ev => {
+    if (ev.key === 'Escape') close();
+    else if (ev.key === 'ArrowRight') show(at + 1);
+    else if (ev.key === 'ArrowLeft') show(at - 1);
+    else return;
+    ev.preventDefault();
+  };
+  v.querySelector('.pvprev').onclick = () => show(at - 1);
+  v.querySelector('.pvnext').onclick = () => show(at + 1);
+  v.querySelector('.pvx').onclick = close;
+  v.addEventListener('click', ev => { if (ev.target === v) close(); });
+  let x0 = null, y0 = 0;
+  v.addEventListener('touchstart', ev => { if (ev.touches.length === 1) { x0 = ev.touches[0].clientX; y0 = ev.touches[0].clientY; } else x0 = null; }, { passive: true });
+  v.addEventListener('touchend', ev => {
+    if (x0 === null) return;
+    const dx = ev.changedTouches[0].clientX - x0, dy = ev.changedTouches[0].clientY - y0;
+    x0 = null;
+    if (Math.abs(dx) > 40 && Math.abs(dx) > 1.5 * Math.abs(dy)) show(at + (dx < 0 ? 1 : -1));
+  });
+  document.addEventListener('keydown', key);
+  document.body.appendChild(v);
+  show(at);
+}
 // a photo the filter left out: large enough to judge, opening full size, with a button to put it back
 function filteredTile(id, x, access){
   const by = access?.link ? '?' + esc(access.link) : '';
@@ -5639,8 +5705,8 @@ async function loadDetail(id, card, sig = null){
   const kept = card.querySelector('.photoset.kept'), th = kept.querySelector('.thumbs'), photoNames = p.photos.join();
   if (th.dataset.names !== photoNames || !p.photos.length) {
     th.dataset.names = photoNames;
-    kept.querySelector('.head').innerHTML = p.photos.length ? `<b>Kept for the mesh (${p.photos.length})</b>${p.photos.length > 30 ? ': the first 30' : ''}` : '';
-    th.innerHTML = p.photos.slice(0, 30).map(x => photoThumb(id, x, { ...p.access?.[x], link: p.photo_link })).join('') + (p.photos.length>30 ? `<span class="status">+${p.photos.length-30}</span>` : '');
+    kept.querySelector('.head').innerHTML = p.photos.length ? `<b>Kept for the mesh (${p.photos.length})</b>${p.photos.length > PHOTOS_SHOWN ? ': open one to go through them all' : ''}` : '';
+    keptThumbs(id, th, p, card._photosShown || PHOTOS_SHOWN, card);
     if (!p.photos.length) th.innerHTML = `<span class="status">${p.kind==='harvest'||p.kind==='boulder'?'No photos harvested yet.':'No photos yet — add 20–80 overlapping shots around the object, or a video walking around it.'}</span>`;
   }
   const kn = card.querySelector('.known'), known = JSON.stringify(p.known_object);
