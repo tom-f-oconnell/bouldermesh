@@ -1881,7 +1881,7 @@ function drawBoards(){
   $('#b-count').textContent = list.length ? `(${list.length})` : '';
   $('#b-about').hidden = !list.length;
   $('#b-soon').hidden = !!list.length || !boardsCache;
-  $('#boards').innerHTML = list.map(b => `<div class="card${b.models ? '' : ' off'}" aria-disabled="${!b.models}"><b>${esc(b.name)}</b> <span class="meta">${esc(b.maker)}</span>
+  $('#boards').innerHTML = list.map(b => `<div class="card${b.models ? '' : ' off'}" aria-disabled="${!b.models}"${editor && b.models ? ' style="cursor:pointer"' : ''}><b>${esc(b.name)}</b> <span class="meta">${esc(b.maker)}</span>
     <div class="meta">${esc(b.about)} ${b.adjustable ? `${b.angles[0]}° to ${b.angles[1]}°` : b.angles.map(a => a + '°').join(' or ')}. Hold sets: ${esc(b.sets.join(', '))}.</div>
     <div class="chips">${b.variants.map(v => `<span class="chip${v.models ?? b.models ? '' : ' off'}" style="cursor:${v.models ?? b.models ? 'default' : 'not-allowed'}" aria-disabled="${!(v.models ?? b.models)}"${v.known || v.captures ? ` title="${[v.known ? `Its layout is known: ${v.known.holds} holds of ${v.known.shapes} shapes` : '', v.captures ? `${v.captures} gym capture${v.captures === 1 ? '' : 's'} of it` : ''].filter(Boolean).join('. ')}"` : ''}>${esc(v.name)}${v.captures ? ` · ${v.captures}` : ''}</span>`).join('')}</div>
     ${b.variants.some(v => v.known) ? `<div class="meta">Layout known (every hold's place and shape): ${esc(b.variants.filter(v => v.known).map(v => v.name).join(', '))}.</div>` : ''}
@@ -1919,7 +1919,8 @@ $('#boards').addEventListener('toggle', async ev => {
   const box = d.querySelector('div');
   try {
     const got = await api(`/api/boards/shapes?family=${encodeURIComponent(d.dataset.family)}`);
-    box.innerHTML = `<div class="meta">${got.of ? `${got.shapes.length} of its ${got.of} ${got.shapes.some(x => x.variant) ? 'holds, on the setups captured,' : 'shapes'} have a model.` : `${got.shapes.length} shape${got.shapes.length === 1 ? ' has' : 's have'} a model: each the same hold however many times it was seen.`}</div>
+    box.innerHTML = `${(got.meshes || []).length ? `<div class="meta">See it: ${got.meshes.map(x => `<a href="/m/${esc(x.mesh)}" data-mesh="${esc(x.mesh)}">${esc(x.name)}</a> <span class="mute">(${esc(x.gym.name)}, ${esc(x.label)})</span>`).join(', ')}</div>` : ''}
+      <div class="meta">${got.of ? `${got.shapes.length} of its ${got.of} ${got.shapes.some(x => x.variant) ? 'holds, on the setups captured,' : 'shapes'} have a model.` : `${got.shapes.length} shape${got.shapes.length === 1 ? ' has' : 's have'} a model: each the same hold however many times it was seen.`}</div>
       ${got.captures.map(c => `<div class="meta">${esc(c.gym.name)}, ${esc(c.label)}: ${c.ok ? `${c.holds} of its ${c.of} holds matched to the layout (${c.lined} of ${c.tried} photos lined up, ${c.rms_mm} mm apart)` : esc(c.why || 'not matched')}.</div>`).join('')}
       <table class="meta"><tr><th>${got.shapes.some(x => x.variant) ? 'Hold' : 'Shape'}</th><th>Holds seen</th><th>Its model</th></tr>${got.shapes.map(x => `<tr><td>${x.shape ? esc(x.shape) : '<span class="mute">not named</span>'}${x.label ? ` <span class="mute">(${esc(x.label)})</span>` : ''}${x.twins.length ? ` <span class="mute" title="One model: the same hold set at each of these">= ${esc(x.twins.join(', '))}</span>` : ''}</td><td>${x.holds}${x.captures > 1 ? ` in ${x.captures} captures` : ''}</td>
         <td>${x.best.full ? 'known all round' : `${Math.round(x.best.seen * 100)}% seen`}, ${x.best.id ? `${esc(x.best.id)} ` : ''}at <a href="/in/gym/${esc(x.best.gym.id)}" data-gym="${esc(x.best.gym.id)}">${esc(x.best.gym.name)}</a></td></tr>`).join('')}</table>`;
@@ -1927,7 +1928,12 @@ $('#boards').addEventListener('toggle', async ev => {
 }, true);
 $('#boards').addEventListener('click', ev => {
   const g = ev.target.closest('a[data-gym]');
-  if (g) { ev.preventDefault(); goTab('gyms'); openGym(g.dataset.gym); }
+  if (g) { ev.preventDefault(); goTab('gyms'); openGym(g.dataset.gym); return; }
+  const m = ev.target.closest('a[data-mesh]');
+  if (m) { ev.preventDefault(); if (meshesById[m.dataset.mesh]) viewMesh(m.dataset.mesh); else location.href = '/m/' + m.dataset.mesh; return; }
+  // a board with models: anywhere on its card opens (or closes) what's known of it
+  const card = ev.target.closest('.card'), d = card?.querySelector('details.b-shapes');
+  if (d && !ev.target.closest('details, a, button, select, input')) d.open = !d.open;
 });
 $('#b-caps').addEventListener('click', ev => {
   const g = ev.target.closest('[data-gym]');

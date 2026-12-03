@@ -21385,7 +21385,8 @@ def board_shapes(may_see: Callable[[str], bool]) -> dict[str, dict]:
 def board_shapes_view(fam: str, may_see: Callable[[str], bool]) -> dict:
     """A family's shapes for Indoor > Boards (editors'): {shapes: [{shape, holds, captures, best: {id (the layout's
     hold it was), gym: {id, name}, project, mesh, lib, glb, shape_matrix, full, seen}}], of (shapes in its kept
-    layouts), captures: [{project, gym, variant, label, ok, why, holds, of, lined, tried, rms_mm}]}."""
+    layouts), captures: [{project, gym, variant, label, ok, why, holds, of, lined, tried, rms_mm}], meshes: [{mesh, name,
+    gym, label}]: its confirmed captures' meshes, to look at it by}."""
     vs = boards_mod.variants()
     pooled = board_shapes(may_see).get(fam, {})
     names = {}
@@ -21417,7 +21418,11 @@ def board_shapes_view(fam: str, may_see: Callable[[str], bool]) -> dict:
             caps.append({"project": got["project"], "gym": {"id": g["id"], "name": g["name"]}, "variant": got["variant"], "label": vs[got["variant"]]["label"],
                          "ok": bool(got.get("ok")), "why": got.get("why"), "holds": len(got.get("holds") or []), "of": got.get("of"),
                          "lined": got.get("lined"), "tried": got.get("tried"), "rms_mm": got.get("rms_mm")})
-    return {"shapes": shapes, "of": len(of), "captures": caps}
+    meshes = []     # where it's been captured, to look at: its confirmed captures' meshes, newest first
+    for c in board_captures(may_see):
+        if c["state"] == "confirmed" and c["mesh"] and c["variant"] in vs and vs[c["variant"]]["family"] == fam:
+            meshes.append({"mesh": c["mesh"], "name": c["name"], "gym": c["gym"], "label": c["label"]})
+    return {"shapes": shapes, "of": len(of), "captures": caps, "meshes": meshes}
 
 
 def want_board_look(pid: str) -> None:
