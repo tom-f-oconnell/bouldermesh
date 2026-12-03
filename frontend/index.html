@@ -1448,7 +1448,7 @@ function goTab(name){
   document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === btn));
   document.querySelectorAll('.subtabs').forEach(x => { x.hidden = x !== subs; });
   document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.id === 'pane-' + pane));
-  if (pane === 'projects' || pane === 'upload') { if (pane === 'upload') showUpload(); if (editor || account) { if (polling) projectDetails(); poll(); } }     // followed while it shows (poll() draws them)
+  if (pane === 'projects' || pane === 'upload') { if (pane === 'upload') showUpload(); if (editor || account) { if (polling) { projectDetails(); pollWake?.(); } poll(); } }     // followed while it shows (poll() draws them)
   if (pane === 'areas') campaignLoop();      // every 5 s while it shows
   if (pane === 'oareas' || pane === 'lists') renderOutdoor();
   if (pane === 'boards' || pane === 'bjobs') loadBoards(true);
@@ -5268,21 +5268,20 @@ const projectsUrl = () => isOwner() ? '/api/projects' : '/api/projects?mine=1';
 // and filled in (its photos, its log) only while Jobs shows it
 const projectTwins = new Map();
 const cardsOf = id => [projectCards.get(id), projectTwins.get(id)].filter(Boolean);
-async function refreshProjects(){
+// list: the projects as just fetched (poll() has them), else fetched here
+async function refreshProjects(given = null){
   // three bands, as the Areas tab's: what's going on (running, harvesting, queued, or a machine at work for it); then what's
   // going on at low priority (a low-priority area's, or remaking an old mesh); then the rest (meshed, stopped, failed...),
   // whatever its priority. Within each, worked on first, then waiting, then in order
   const going = p => ['running', 'harvesting', 'queued'].includes(p.status) || (p.work || []).length > 0;
   const rank = p => (!going(p) ? 6 : p.low_priority ? 3 : 0) + ((['running', 'harvesting'].includes(p.status) || (p.work || []).some(w => w.state === 'running')) ? 0
     : (p.status === 'queued' || (p.work || []).length) ? 1 : 2);
-  const list = projectsHere(await api(projectsUrl())).map((p, i) => {
+  const list = (given || projectsHere(await api(projectsUrl()))).map((p, i) => {
     // a job kept from before a restart isn't work under way: shown apart (workTag()), and not counted as being worked on
     p.kept = (p.work || []).filter(w => w.kept); p.work = (p.work || []).filter(w => !w.kept);
     return [p, i];
   }).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(x => x[0]);
   const el = $('#projects'), mine = $('#my-projects');
-  el.innerHTML = isOwner() && list.length ? '' : '<div class="status">No projects yet.</div>';
-  mine.innerHTML = list.some(myProject) ? '' : '<div class="status">Nothing yet: what you add here, or capture with the phone app, is listed here.</div>';
   projectCards.clear(); projectTwins.clear();
   const cut = list.filter(p => p.status === 'interrupted').length;
   $('#p-interrupted').innerHTML = cut ? `<div class="row" style="margin-bottom:8px"><span class="grow status">${cut} interrupted by a server restart</span>
@@ -5292,8 +5291,65 @@ async function refreshProjects(){
     catch (e) { toast(e.message); }
   });
   // each project's card where it goes: one's own on Upload, and for the owner every one under Jobs (its own a second time)
-  const placed = list.flatMap(p => [...(myProject(p) ? [[p, mine, false]] : []), ...(isOwner() ? [[p, el, myProject(p)]] : [])]);
-  for (const [p, into, twin] of placed) {
+  syncProjectCards(mine, list.filter(myProject).map(p => [p, false]), 'Nothing yet: what you add here, or capture with the phone app, is listed here.');
+  syncProjectCards(el, isOwner() ? list.map(p => [p, myProject(p)]) : [], 'No projects yet.');
+}
+// Cards drawn at first in each list, and more each time its end is scrolled to: drawing all of them (over 3,000, Dec
+// 2026) made the Projects tab slow to show and to scroll
+const PROJECT_PAGE = 50;
+const projectsDrawn = new Map();     // a list's element id: how many of its cards are drawn
+// A list's cards as `items` ([project, twin?]) has them: those unchanged since they were drawn kept as they are (with
+// their details), changed ones drawn again in place, and the card in view kept where it is on the screen, so that the
+// list's updates don't move what's being looked at
+function syncProjectCards(into, items, empty){
+  into._items = items; into._empty = empty;
+  const scroller = into.closest('.pane'), top = scroller?.getBoundingClientRect().top ?? 0;
+  const anchor = [...into.children].find(c => c._pid && c.getBoundingClientRect().bottom > top);
+  const anchorAt = anchor?.getBoundingClientRect().top;
+  const at = items.findIndex(([p]) => p.id === active);
+  const limit = Math.max(projectsDrawn.get(into.id) || PROJECT_PAGE, at + 1);
+  const old = new Map();
+  for (const c of [...into.children]) { if (c._pid) old.set(c._pid, c); else c.remove(); }
+  const look = `${editor}|${isOwner()}|${account?.id || ''}`;      // what the cards' buttons depend on beside the project
+  let prev = null;
+  items.slice(0, limit).forEach(([p, twin], n) => {
+    const json = look + JSON.stringify(p);
+    let d = old.get(p.id), made = false;
+    old.delete(p.id);
+    if (!d || d._json !== json) {
+      const fresh = projectCard(p, into, twin, n);
+      fresh._pid = p.id; fresh._json = json;
+      if (d) d.replaceWith(fresh);
+      d = fresh; made = true; d._made = Date.now();
+    }
+    d.classList.toggle('active', p.id === active);
+    (twin ? projectTwins : projectCards).set(p.id, d);
+    const next = prev ? prev.nextSibling : into.firstChild;
+    if (next !== d) into.insertBefore(d, next);
+    prev = d;
+    if (made && d._first && d.offsetParent) loadDetail(p.id, d, d._sig);
+  });
+  for (const d of old.values()) d.remove();
+  if (!items.length) into.insertAdjacentHTML('beforeend', `<div class="status">${esc(empty)}</div>`);
+  if (items.length > limit) {
+    const more = document.createElement('button');
+    more.className = 'sec sm more-projects';
+    more.textContent = `Show ${Math.min(PROJECT_PAGE, items.length - limit)} more of ${items.length - limit}`;
+    const grow = () => { projectsDrawn.set(into.id, limit + PROJECT_PAGE); syncProjectCards(into, into._items, into._empty); };
+    more.onclick = grow;
+    into.appendChild(more);
+    if (scroller && 'IntersectionObserver' in window) {     // drawn as its end comes into sight, as well as by the button
+      const seen = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting) && more.isConnected) { seen.disconnect(); grow(); } },
+                                            { root: scroller, rootMargin: '400px' });
+      seen.observe(more);
+    }
+  }
+  const now = anchor && [...into.children].find(c => c._pid === anchor._pid);    // drawn again, if it changed
+  if (now && scroller) scroller.scrollTop += now.getBoundingClientRect().top - anchorAt;
+}
+// one project's card, its details loaded later (loadDetail()); n: its place in its list
+function projectCard(p, into, twin, n){
+  {
     const d = document.createElement('div'); d.className = 'card' + (p.id===active ? ' active' : '');
     const busy = BUSY.includes(p.status);
     d.innerHTML = `<div class="row"><b class="grow">${esc(p.name)}${p.kind==='harvest'?'<span class="tag climb">harvest</span>':p.kind==='boulder'?'<span class="tag climb" title="Every photo its climbs\' harvests found, together">boulder</span>':''}</b><span class="statcol"><span class="status ${projectState(p).cls}" title="${esc(projectState(p).tip)}">${esc(projectState(p).label)}${p.demo?' (demo)':''}</span>${offloadedTag(p.away_bytes, 'its photos were', 'Retry')}</span>${[...(p.work || []), ...(p.kept || [])].map(workTag).join('')}${p.low_priority ? `<span class="tag low" title="${LOW_TIP}">low priority</span>` : ''}</div>
@@ -5392,13 +5448,11 @@ async function refreshProjects(){
     });
     d.querySelector('.area-pick')?.addEventListener('click', ev => ev.stopPropagation());
     d.onclick = ev => { if (ev.target.tagName !== 'BUTTON') { active = p.id; loadDetail(p.id, d); } };
-    into.appendChild(d);
-    (twin ? projectTwins : projectCards).set(p.id, d);
     // the rest load when clicked: an area can make hundreds. Only while its pane shows (it opening loads them:
     // projectDetails()), and one not busy only when it's changed since its last (detailKept)
-    d._first = into.children.length <= 15 || busy || p.id === active;
+    d._first = n < 15 || busy || p.id === active;
     d._sig = busy ? null : JSON.stringify(p);
-    if (d._first && d.offsetParent) loadDetail(p.id, d, d._sig);
+    return d;
   }
 }
 const inSight = el => { const r = el?.getBoundingClientRect(); return !!r && r.bottom > 0 && r.top < innerHeight && r.width > 0; };
@@ -5590,11 +5644,11 @@ async function loadDetail(id, card, sig = null){
   if (!p.adding) { const st = card.querySelector('.status'); st.textContent = p.status + (p.demo?' (demo)':''); st.className = 'status ' + p.status; }     // photos for a climb keep the list's words for how adding them stands
 }
 let polling = false;
+let pollWake = null;        // ends poll()'s wait between lookings, for a Projects tab just opened to be drawn at once
 let pollMeshes = null;      // the projects' meshes when the lists were last fetched for them
 document.addEventListener('visibilitychange', () => { if (!document.hidden) campaignLoop(); });     // back from another tab
 async function poll(){
   if (polling) return; polling = true;
-  let shown = null;
   try {
     while (true) {
       const list = projectsHere(await api(projectsUrl()));
@@ -5603,11 +5657,10 @@ async function poll(){
       // always busy, kept every page fetching its projects (over 300 KB) every 2.5 s; the areas' own loop notices new meshes
       const followed = !document.hidden && (paneOn('projects') || paneOn('upload') || list.some(p => p.id === active && BUSY.includes(p.status)));
       if (busy && !followed) break;
-      const now = list.map(p => [p.id, p.status, p.mesh_id, p.adding?.state].join()).join(';');
-      if (now !== shown || !list.every(p => projectCards.has(p.id))) await refreshProjects();
-      else await Promise.all(list.filter(p => BUSY.includes(p.status)).flatMap(p => cardsOf(p.id).filter(inSight).map(d => loadDetail(p.id, d))));     // a busy one's progress: those in sight
+      await refreshProjects(list);     // only the cards that changed are drawn again
+      // a busy one's progress: those in sight, unless just drawn (and so loaded)
+      await Promise.all(list.filter(p => BUSY.includes(p.status)).flatMap(p => cardsOf(p.id).filter(d => inSight(d) && Date.now() - (d._made || 0) > 1500).map(d => loadDetail(p.id, d))));
       if (projectsShown()) projectDetails();      // any not loaded yet, as the tab opened while the list was coming
-      shown = now;
       // a new mesh, whatever else is still going (a queue that never empties kept them from the lists till a reload);
       // only then, as the lists are big to fetch and draw again
       const made = list.map(p => p.mesh_id || '').join();
@@ -5620,7 +5673,8 @@ async function poll(){
         }
       }
       if (!busy) break;
-      await new Promise(r => setTimeout(r, working ? 2500 : 15000));
+      await new Promise(r => { pollWake = r; setTimeout(r, working ? 2500 : 15000); });
+      pollWake = null;
     }
   } catch (e) {   // e.g. the server restarting: the area loop or the next action starts this again
     console.warn('polling stopped:', e.message);

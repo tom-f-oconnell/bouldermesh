@@ -692,15 +692,21 @@ def job_through(con, r) -> bool:
 
 
 BOULDERS_SQL = re.compile(r"\bboulders\b", re.I)    # a write to the boulders table: boulder_kinds() reads it again
+# a write project_areas() may read differently after: its kept copy is worked out again
+AREAS_SQL = re.compile(r"\b(campaign_items|campaigns|pools)\b|\b(INSERT\s+(OR\s+\w+\s+)?INTO|DELETE\s+FROM)\s+(projects|meshes)\b|"
+                       r"\bUPDATE\s+projects\s+SET\b.*\b(boulder|area|kind)\s*=", re.I | re.S)
+_areas_gen = 0
 
 
 def q(sql: str, *args, one=False, write=False):
-    global _kinds_gen
+    global _kinds_gen, _areas_gen
     with _db_lock, db() as con:
         cur = con.execute(sql, args)
         if write:
             if BOULDERS_SQL.search(sql):
                 _kinds_gen += 1
+            if AREAS_SQL.search(sql):
+                _areas_gen += 1
             return cur.lastrowid
         rows = [dict(r) for r in cur.fetchall()]
         return (rows[0] if rows else None) if one else rows
@@ -4845,7 +4851,7 @@ def low_projects(fresh: bool = False) -> frozenset[str]:
     if fresh or time.time() - _low["at"] > LOW_EVERY:
         low = {r["id"] for r in q("SELECT id FROM campaigns WHERE low_priority=1")}
         _low.update(at=time.time(), projects=frozenset(
-            pid for pid, areas in (project_areas() if low else {}).items() if any(a.get("id") in low for a in areas)))
+            pid for pid, areas in (project_areas(fresh) if low else {}).items() if any(a.get("id") in low for a in areas)))
     return _low["projects"]
 
 
@@ -4890,7 +4896,7 @@ def set_area_low(cid: str, low: bool) -> dict | None:
         return None
     q("UPDATE campaigns SET low_priority=? WHERE id=?", int(low), cid, write=True)
     prio = pullwork.PRIO_BACKFILL if low else pullwork.PRIO_OWNER
-    mine = [pid for pid, areas in project_areas().items() if any(a.get("id") == cid for a in areas)]
+    mine = [pid for pid, areas in project_areas(fresh=True).items() if any(a.get("id") == cid for a in areas)]
     names = {r["id"]: r for r in q(f"SELECT id, name, next_at FROM projects WHERE id IN ({','.join('?' * len(mine))})", *mine)} if mine else {}
     moved = 0
     for pid, r in names.items():
@@ -10867,7 +10873,30 @@ def _area_items(where: str = "1", *args) -> list[dict]:
              f"WHERE {where} ORDER BY c.created, ci.rank", *args)
 
 
-def project_areas() -> dict[str, list[dict]]:
+PROJECT_AREAS_EVERY = 20.0  # seconds project_areas() is kept at most, for writes q() doesn't see (AREAS_SQL)
+_project_areas: dict = {"at": 0.0, "gen": -1, "by": {}}
+_project_areas_lock = threading.Lock()
+
+
+def project_areas(fresh: bool = False) -> dict[str, list[dict]]:
+    """project_areas_now(), kept until a write it may read differently after (AREAS_SQL), a change through the site
+    (forget_mesh_list()) or PROJECT_AREAS_EVERY seconds, and worked out by one caller at a time, the rest waiting for
+    it: it took a second or more, and every page with the Projects tab open asked for it every 2.5 s, each request
+    working it out again (Dec 2026: the list took 4-40 s)."""
+    def kept():
+        return not fresh and _project_areas["gen"] == _areas_gen and time.time() - _project_areas["at"] < PROJECT_AREAS_EVERY
+    if kept():
+        return _project_areas["by"]
+    with _project_areas_lock:
+        if kept():
+            return _project_areas["by"]
+        began, gen = time.time(), _areas_gen
+        by = project_areas_now()
+        _project_areas.update(at=began, gen=gen, by=by)
+        return by
+
+
+def project_areas_now() -> dict[str, list[dict]]:
     """The areas each project was made for, for the Projects tab: {project id: [{id and name (the area's), kind ("climb"
     for a climb's own harvest; "boulder", "group" or "rest" for the project of a boulder's mesh, of a group of climbs'
     whose photos match, or of what a boulder's mesh left out), and for a climb, its name ("climb"), its status on the
@@ -16621,6 +16650,7 @@ def forget_mesh_list(who=None) -> None:
     copy given meanwhile), but who made the change (list_who()) waits for a copy begun since, so that it shows to them
     at once. Others see it once that's made."""
     global _mesh_list_stale
+    _project_areas["at"] = 0.0      # and the projects' areas, worked out again at their next asking
     with _mesh_list_lock:
         now = _mesh_list_stale = time.time()
         if who is not None:
@@ -17354,9 +17384,19 @@ def steps_left() -> dict[str, list[str]]:
     of 5 videos", "size"). Old meshes (mesh_old()) aren't listed, as neither is found in them: until Nov 26, 2026, those
     under older rules were, as beta to come that never came (The Tramway's 9 from Nov 9), and those old by data (whose
     old_data, the newer mesh's id, was read as a number) till later that day. Kept STEPS_LEFT_EVERY seconds."""
-    now = time.time()
-    if now - _steps_left["at"] < STEPS_LEFT_EVERY:
+    if time.time() - _steps_left["at"] < STEPS_LEFT_EVERY:
         return _steps_left["by"]
+    with _steps_left_lock:      # one caller works it out, the others waiting for it (it reads every mesh's records)
+        if time.time() - _steps_left["at"] < STEPS_LEFT_EVERY:
+            return _steps_left["by"]
+        return _steps_left_now()
+
+
+_steps_left_lock = threading.Lock()
+
+
+def _steps_left_now() -> dict[str, list[str]]:
+    now = time.time()
     by: dict[str, list[str]] = {}
     for r in q("SELECT p.id AS pid, m.id AS mid FROM projects p JOIN meshes m ON m.id = p.mesh_id WHERE m.replaced_by IS NULL "
                f"AND NOT {OLD_MESH} AND m.old_data IS NULL"):
