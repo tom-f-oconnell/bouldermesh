@@ -908,6 +908,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
       <section>
         <h2>Projects (photos → mesh)</h2>
         <p class="meta" style="margin:0 0 8px">Everyone's: the areas', other people's, and your own (which are on the Upload tab too).</p>
+        <div class="row" style="margin:0 0 8px"><input id="p-search" class="grow" type="search" autocomplete="off"
+          placeholder="search: name, climb, area, status, id" aria-label="Search the projects"><span id="p-count" class="meta"></span></div>
         <div id="p-interrupted"></div>
         <div id="projects"></div>
       </section>
@@ -5305,8 +5307,21 @@ async function refreshProjects(given = null){
   });
   // each project's card where it goes: one's own on Upload, and for the owner every one under Jobs (its own a second time)
   syncProjectCards(mine, list.filter(myProject).map(p => [p, false]), 'Nothing yet: what you add here, or capture with the phone app, is listed here.');
-  syncProjectCards(el, isOwner() ? list.map(p => [p, myProject(p)]) : [], 'No projects yet.');
+  projectsListed = isOwner() ? list : [];
+  drawJobsProjects();
 }
+// Jobs > Projects, narrowed to those matching every word of its search (in their names, climbs, areas, states, ids
+// and meshes' ids), in the list's order
+let projectsListed = [];
+const projectHay = p => [p.name, p.id, p.mesh_id, p.kind, p.status, PROJECT_NAMES[p.status], projectState(p).label, p.adding?.climb,
+  ...(p.areas || []).flatMap(a => [a.name, a.climb])].filter(Boolean).join(' ').toLowerCase();
+function drawJobsProjects(){
+  const words = $('#p-search').value.toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = words.length ? projectsListed.filter(p => { const hay = projectHay(p); return words.every(w => hay.includes(w)); }) : projectsListed;
+  $('#p-count').textContent = words.length ? `${shown.length} of ${projectsListed.length}` : '';
+  syncProjectCards($('#projects'), shown.map(p => [p, myProject(p)]), words.length ? 'No project matches the search.' : 'No projects yet.');
+}
+$('#p-search').addEventListener('input', () => { projectsDrawn.delete('projects'); $('#projects').closest('.pane').scrollTop = 0; drawJobsProjects(); });
 // Cards drawn at first in each list, and more each time its end is scrolled to: drawing all of them (over 3,000, Dec
 // 2026) made the Projects tab slow to show and to scroll
 const PROJECT_PAGE = 50;
