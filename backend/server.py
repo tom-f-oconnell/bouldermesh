@@ -3883,7 +3883,8 @@ def gym_view(gid: str, hidden: set[str] | None, capture: bool = False) -> dict |
     holes = replica_mod.library_holes(records)      # found in its photos (tnuts.py): a bolt's, or a set screw's
     for h in holds:
         got = holes.get(h["id"]) or []
-        h["holes"] = {"found": len(got), "bolts": len(replica_mod.bolts_of(got, h["r_m"] or 0.05) if got else [])}
+        bolts = replica_mod.bolts_of(got, h["r_m"] or 0.05) if got else None
+        h["holes"] = {"found": len(got), "bolts": 0 if bolts is None else len(bolts)}
     holds.sort(key=lambda h: (-len(h["sightings"]), -h["r_m"]))
     walls = gymwall.load(GYMS / gid)
     sections = []

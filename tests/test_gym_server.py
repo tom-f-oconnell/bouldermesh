@@ -207,6 +207,15 @@ assert len(view["sections"]) == 2 and all(any(p["kind"] == "wall" for p in s["pa
 assert server.gym_view(g["id"], {"aaaa00000001", "aaaa00000002", "aaaa00000006"}) is None, "nothing of it for someone who may see none of its captures"
 part = server.gym_view(g["id"], {"aaaa00000002"})
 assert len(part["captures"]) == 2 and len(part["library"]) == 5, "a capture waiting to be approved, and the hold only it has seen, aren't shown"
+real = server.replica_mod.library_holes
+server.replica_mod.library_holes = lambda records: {view["library"][0]["id"]: [{"p": [0.0, 0.01, 0.02], "d_mm": 5.5, "bolt": False}],
+                                                    view["library"][1]["id"]: [{"p": [0.0, 0.0, 0.02], "d_mm": 9, "bolt": True}]}
+try:
+    told = {h["id"]: h["holes"] for h in server.gym_view(g["id"], None)["library"]}
+    assert told[view["library"][0]["id"]] == {"found": 1, "bolts": 0}, "a set screw's hole alone: no bolt"
+    assert told[view["library"][1]["id"]] == {"found": 1, "bolts": 1}
+finally:
+    server.replica_mod.library_holes = real
 mg = server.mesh_gym("bbbb00000002")
 assert mg["gym"]["id"] == g["id"] and len(mg["holds"]) == 4 and all(h["glb"] and len(h["matrix"]) == 16 for h in mg["holds"]) and server.mesh_gym("bbbb0000ffff") is None
 
