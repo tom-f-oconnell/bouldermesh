@@ -1768,10 +1768,11 @@ function drawAreas(){
   for (const p of pts) {
     const look = editor ? areaState(p.st) : null, colour = look ? look[1] : '#5cc8ff';
     const said = [esc(p.a), plural2(p.n, 'mesh'), ...(editor && look ? [esc(p.note || look[2].split(':')[0])] : [])].join(' · ');
-    L.circleMarker([p.lat, p.lng], { radius: Math.min(22, 7 + 2.5 * Math.sqrt(p.n)), color: colour, weight: 2, fillOpacity: p.n ? .6 : .25 })
+    const m = L.circleMarker([p.lat, p.lng], { radius: Math.min(22, 7 + 2.5 * Math.sqrt(p.n)), color: colour, weight: 2, fillOpacity: p.n ? .6 : .25 })
       .bindTooltip(said, { permanent: true, direction: 'right', offset: [10, 0], className: 'arealabel' })
       .on('click', () => p.n ? listArea(p.a) : (goTab('areas'), setFull(false)))
       .addTo(areaLayer);
+    if (p.n && m.getElement()) m.getElement().dataset.href = `/#area=${encodeURIComponent(p.a)}`;    // a new tab of it (openAreaLink())
   }
   if (!areaFitted && pts.length) {      // the whole world's map, centred on where the areas are, as near as fits them all
     areaFitted = ready;
@@ -2049,6 +2050,7 @@ function drawGyms(){
     const said = [g.named ? esc(g.name) : 'A gym with no name yet', plural(g.captures, 'capture'), plural(g.holds, 'hold'), ...(kept ? [GYM_SHOWN[g.shown][0]] : [])].join(' · ');
     const m = L.circleMarker([g.lat, g.lng], { radius: 9, color: kept ? '#8a8f98' : '#5cc8ff', weight: 2, fillOpacity: kept ? .3 : .6, ...(kept ? { dashArray: '4 3' } : {}) })
       .on('click', () => openGym(g.id)).addTo(gymLayer);
+    if (m.getElement()) m.getElement().dataset.href = `/gym/${g.id}`;
     if (g.named) m.bindTooltip(esc(g.name), { permanent: true, direction: 'right', offset: [10, 0], className: 'arealabel' });
     else m.bindTooltip(said, { direction: 'right', offset: [10, 0], className: 'arealabel' });
     m.getElement()?.setAttribute('aria-label', said);
@@ -2230,6 +2232,14 @@ $('#up-files').onchange = async ev => {
 $('#pname').addEventListener('keydown', e => { if (e.key === 'Enter') $('#up-go').click(); });
 
 // An area's meshes, in the Meshes tab: as if only its box under Areas were ticked
+// #area=<name> (a new tab of an area's point on the map, from a Ctrl-click): its meshes listed, as the point's click does
+function openAreaLink(){
+  const a = new URLSearchParams(location.hash.slice(1)).get('area');
+  if (a == null) return false;
+  history.replaceState(history.state, '', location.pathname + location.search);
+  listArea(a);
+  return true;
+}
 function listArea(a){
   meshView.hidden = [...new Set(meshesCache.flatMap(meshAreas))].filter(x => x !== a);
   saveMeshView();
@@ -11167,11 +11177,11 @@ else {
   const opened = linked ? openFromAddress() : null;
   if (linkCard) opened.finally(linkCard);       // gone once its mesh's own loading takes over, or if nothing loads
   await pageListed;
-  if (!linked) openFromAddress();
+  if (!linked && !openAreaLink()) openFromAddress();
   if (editor || account?.accepted) { await refreshProjects().catch(e => console.warn('no projects:', e.message)); poll(); }     // nobody else has any to show; poll() gets them where they're shown
   campaignLoop();
 }
-addEventListener('hashchange', () => { if (openSearchLink()) meshSearched(); else openLinked(); });
+addEventListener('hashchange', () => { if (openSearchLink()) meshSearched(); else if (!openAreaLink()) openLinked(); });
 $('#vnewest').onclick = () => { const n = newerOf(shownMesh); if (n) viewMesh(n.id, null, 'newest', viewedClimb); };
 $('#vcurrent').onclick = async () => {
   const id = shownMesh;
