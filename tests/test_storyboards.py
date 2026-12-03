@@ -118,6 +118,27 @@ def comparing() -> None:
     fitted = storyboards.compare(storyboards.video_frames(d, spec), storyboards.tiles(boxed, spec), spec["interval"])
     print("letterboxed:", fitted)
     assert fitted["verdict"] == "match", fitted
+    # a portrait video as YouTube's smallest storyboards (L0, 48x27) show it: its middle 3:4, 20x27, between bars
+    # (cWeXyhwNlL8, Dec 3: 0 of 100 tiles matched stretched or letterboxed)
+    middle = TMP / "middle.mp4"
+    l0 = {**spec, "width": 48, "height": 27, "rows": 10, "columns": 10, "interval": 0.6,
+          "fragments": [{"url": spec["fragments"][0]["url"], "duration": 60}]}
+    for src, want in (("testsrc2", "match"), ("mandelbrot", "mismatch")):
+        p = TMP / f"portrait-{src}.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"{src}=size=360x640:rate=25", "-t", "60",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", str(p)], check=True)
+        if src == "testsrc2":
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(p), "-vf", "crop=360:480", "-c:v", "libx264", str(middle)], check=True)
+            im = Image.open(io.BytesIO(board_images(middle, 0.6, cols=10, rows=10, w=20, h=27)[0]))
+            sheet = Image.new("RGB", (480, 270))
+            for i in range(100):
+                sheet.paste(im.crop((i % 10 * 20, i // 10 * 27, i % 10 * 20 + 20, i // 10 * 27 + 27)), (i % 10 * 48 + 14, i // 10 * 27))
+            buf = io.BytesIO()
+            sheet.save(buf, "JPEG")
+            pillared = [buf.getvalue()]
+        got = storyboards.compare(storyboards.video_frames(p, l0), storyboards.tiles(pillared, l0), l0["interval"])
+        print(f"portrait's middle ({src}):", got)
+        assert got["verdict"] == want and (want == "mismatch" or got["median"] > 0.9), got   # stretched alone: 0.77
 
 
 def quick_cuts() -> None:

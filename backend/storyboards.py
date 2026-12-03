@@ -154,14 +154,46 @@ def _norm(a: np.ndarray) -> np.ndarray:
     return a / (np.linalg.norm(a, axis=(-2, -1), keepdims=True) + 1e-6)
 
 
+def _extent(a: np.ndarray, least: float) -> tuple[slice, slice]:
+    """The rows and columns of an image (h, w) over least: what's inside black bars."""
+    rows, cols = np.flatnonzero(a.max(axis=1) > least), np.flatnonzero(a.max(axis=0) > least)
+    if not len(rows) or not len(cols):
+        return slice(0, a.shape[0]), slice(0, a.shape[1])
+    return slice(rows[0], rows[-1] + 1), slice(cols[0], cols[-1] + 1)
+
+
+def cropped(frames: dict, board: list[tuple[float, np.ndarray]]) -> tuple[np.ndarray, tuple[slice, slice]] | None:
+    """The frames as a storyboard boxed to a shape other than the video's shows them: its middle cut to the box's shape,
+    at the box's size, and the box (rows, columns) in the tiles, to compare only what's inside it (the bars alone would
+    match any video boxed so). YouTube's smallest storyboard (L0, 48x27) shows a portrait video's middle 3:4 between
+    black bars (Dec 3: cWeXyhwNlL8, 0 of 100 tiles matched, 100 so). None when the tiles aren't boxed so, or no frames."""
+    if not len(frames["stretched"]) or not board:
+        return None
+    h, w = frames["stretched"].shape[1:]
+    tile = np.median([t for _, t in board], axis=0)
+    by, bx = _extent(tile - tile.min(), 8 * FLAT)     # bars' edges ring up to ~15 grey levels above them in JPEG/WebP
+    fitted = frames["fitted"].astype(np.int16)
+    vy, vx = _extent(np.abs(fitted - fitted[:, :1, :1]).max(axis=0), 2)    # ffmpeg's pad: one grey, exactly
+    bh, bw, vh, vw = by.stop - by.start, bx.stop - bx.start, vy.stop - vy.start, vx.stop - vx.start
+    if (bh, bw) == (h, w) or min(bh, bw, vh, vw) < 8 or abs(np.log(bw * vh / (bh * vw))) < 0.1:
+        return None
+    from PIL import Image
+    keep = bw / bh / (vw / vh)      # the video's middle that's in the box: its width's share (<1) or its height's (>1)
+    cw, ch = (w * keep, h) if keep < 1 else (w, h / keep)
+    box = ((w - cw) / 2, (h - ch) / 2, (w + cw) / 2, (h + ch) / 2)
+    return np.stack([np.asarray(Image.fromarray(f).resize((bw, bh), Image.Resampling.BOX, box=box), np.uint8)
+                     for f in frames["stretched"]]), (by, bx)
+
+
 def compare(frames: dict, board: list[tuple[float, np.ndarray]], interval: float) -> dict:
     """How well a storyboard's tiles match a video's frames: each tile against the frames within its interval and a
-    half (and at least 2 s) of its time, stretched or letterboxed, the best correlation. {"verdict": "match",
-    "mismatch" or "unclear", "tiles": compared (not flat), "matched", "share", "median": the median best correlation}."""
+    half (and at least 2 s) of its time, stretched, letterboxed or cropped as the tiles' bars say (cropped()), the
+    best correlation. {"verdict": "match", "mismatch" or "unclear", "tiles": compared (not flat), "matched", "share", "median": the median best correlation}."""
     rate = frames["rate"]
     near = max(1.5 * interval, 2.0)
-    both = [frames["stretched"], frames["fitted"]]
-    n = len(both[0])
+    whole = (slice(None), slice(None))
+    both = [(frames["stretched"], whole), (frames["fitted"], whole)] + ([c] if (c := cropped(frames, board)) else [])
+    n = len(both[0][0])
     best = []
     for t, tile in board:
         if tile.std() < FLAT or not n:
@@ -170,8 +202,7 @@ def compare(frames: dict, board: list[tuple[float, np.ndarray]], interval: float
         if lo >= hi:
             best.append(-1.0)       # past the video's end: it's shorter than the storyboard says
             continue
-        tn = _norm(tile)
-        best.append(float(max((_norm(f[lo:hi]) * tn).sum(axis=(-2, -1)).max() for f in both)))
+        best.append(float(max((_norm(f[lo:hi]) * _norm(tile[box])).sum(axis=(-2, -1)).max() for f, box in both)))
     matched = sum(b >= MATCH for b in best)
     share = matched / len(best) if best else 0.0
     verdict = ("unclear" if len(best) < LEAST_TILES else "match" if share >= MATCHED else
