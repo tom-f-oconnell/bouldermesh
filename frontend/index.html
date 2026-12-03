@@ -10613,7 +10613,6 @@ function openEdit(){    // Sign in: an account's code from a signed-in device, a
     catch (e) { say.textContent = sentence(e.message); }
   };
   dlg.querySelector('.takecode')?.addEventListener('click', take);
-  if (signin === true && dlg.querySelector('details')) { dlg.querySelector('details').open = true; setTimeout(() => dlg.querySelector('.code')?.focus(), 50); }
   dlg.querySelector('.code')?.addEventListener('keydown', ev => { if (ev.key === 'Enter') take(); });
   const use = () => { const t = dlg.querySelector('.tok').value.trim(); if (t && keepToken(t)) location.reload(); };
   dlg.querySelector('.use').onclick = use;
