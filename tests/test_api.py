@@ -459,10 +459,15 @@ def run(B: str, tmp: Path) -> None:
             assert 50 <= len(preview) < 402 and set(preview.tolist()) <= {0, 1}, len(preview)
             assert status_of(f"{B}/meshes/{mid}/my-rock.glb?lod=preview&v={again['v']}") == 200
             admin_set({"viewer.preview_faces": 0})
+            set_at = time.time()
             packed_again(lambda now: now["preview"] is None)
             assert status_of(f"{B}/meshes/{mid}/my-rock.glb?lod=preview") == 404, "no previews at all"
-            with urllib.request.urlopen(ADMIN + "/api/admin/state") as r:
-                progress = json.load(r)["packing"]
+            for _ in range(200):        # counted in the background, again soon after a settings change or a pack
+                with urllib.request.urlopen(ADMIN + "/api/admin/state") as r:
+                    progress = json.load(r)["packing"]
+                if progress["preview_faces"] == 0 and progress["counted_at"] > set_at and progress["done"] == progress["total"]:
+                    break
+                time.sleep(0.3)
             assert progress["available"] and progress["total"] == progress["done"] >= 1 and progress["preview_faces"] == 0, progress
             assert progress["left"] == 0 and progress["eta_seconds"] is None, progress
             print("packed copies OK")

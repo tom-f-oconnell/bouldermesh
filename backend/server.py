@@ -118,6 +118,7 @@ import pullwork  # noqa: E402
 import ground as ground_mod  # noqa: E402
 import splat as splat_mod  # noqa: E402
 import bowl as bowl_mod  # noqa: E402
+import body as body_mod  # noqa: E402
 import timings as timings_mod  # noqa: E402
 import steptimes as steptimes_mod  # noqa: E402
 import viewpoints  # noqa: E402
@@ -2431,12 +2432,12 @@ def pack_worker() -> None:
             queue_pack(mid, urgent=not soon)
         if ok is not None:
             PACK_WORK.ended(ok)
+            SLOW["packing"].stale()
 
 
-def pack_progress() -> dict:
-    """How far packing meshes for the viewer has got, for the admin page: of every GLB mesh, how many are packed as the
-    admin page asks now, which is being packed, and roughly how long the rest will take. Those that aren't are queued,
-    as the meshes list does."""
+def pack_count() -> dict:
+    """Of every GLB mesh, how many are packed as the admin page asks now: {total, done, todo: [mesh id]}. Those that
+    aren't are queued, as the meshes list does. A file or two read for each mesh: counted in the background (SLOW)."""
     want, total, done, todo = settings().get("viewer.preview_faces"), 0, 0, []
     for m in q("SELECT id, source, filename FROM meshes ORDER BY created DESC"):
         if not m["filename"].lower().endswith(".glb"):
@@ -2452,13 +2453,22 @@ def pack_progress() -> dict:
             todo.append(m["id"])
     for mid in todo:
         queue_pack(mid)
+    return {"total": total, "done": done, "todo": todo}
+
+
+def pack_progress() -> dict:
+    """How far packing meshes for the viewer has got, for the admin page: of every GLB mesh, how many are packed as the
+    admin page asks now (as last counted), which is being packed, and roughly how long the rest will take."""
+    want, count = settings().get("viewer.preview_faces"), SLOW["packing"].get()
+    total, done, todo = count["total"], count["done"], [m for m in count["todo"] if m not in _pack_failed]
     now = next(({"mid": k, "since": v} for k, v in list(_pack_now.items())), {})
     name = now and (q("SELECT name FROM meshes WHERE id=?", now["mid"], one=True) or {}).get("name")
     going = time.time() - now["since"] if now else 0
     each = sorted(_pack_took)[len(_pack_took) // 2] if _pack_took else None     # the median of the last 20
     return {"available": glbpack.available(), "total": total, "done": done, "left": len(todo), "failed": len(_pack_failed),
             "now": {"name": name, "seconds": round(going)} if now else None,
-            "eta_seconds": round(max(each, each * len(todo) - going)) if each and todo else None, "preview_faces": want}
+            "eta_seconds": round(max(each, each * len(todo) - going)) if each and todo else None, "preview_faces": want,
+            "counted_at": SLOW["packing"].at}
 
 
 # ------------------------------------------------------------------ which way meshes face, and those nearby (heading.py)
@@ -4423,6 +4433,11 @@ def make_lines(mid: str) -> bool:
     if (betalines.load(d) or {}).get("key") == betalines.key(betalines.tracks(record), of, betalines.shown_stamp(d), scale, betalines.drawn_stamp(d)):
         return False
     betalines.make(d, of, record, scale)
+    try:    # its goes' bodies: those made of goes it no longer shows let go, and the new ones queued
+        body_tidy(mid)
+        queue_body(mid)
+    except Exception as e:  # noqa: BLE001 - the lines are made either way
+        print(f"{mid}: its bodies after its lines: {type(e).__name__}: {e}", flush=True)
     return True
 
 
@@ -13190,6 +13205,220 @@ def run_bowl(mid: str) -> bool:
     return False
 
 
+# ---- the climber's body through goes on a mesh's climbs: a see-through mannequin acting out the beta (body.py) ----------
+BODY_SCRIPT = 40        # the oldest machines' script that makes them (remote_job.py --task body, and fetching its model)
+BODY_WAIT = 1800        # seconds before trying again, when no machine could take it
+BODY_AT_ONCE = 2        # meshes handed to machines at a time
+PRIO_BODY_EVERY = pullwork.PRIO_BACKFILL + .5    # every go's (the admin page's button): after every other job, a climb's one go too
+MODELS = DATA / "models"    # the models handed to machines for their jobs (pullwork.JOB_MODELS): SAM 3D Body's weights
+_bodies: "queue.PriorityQueue[tuple[int, float, str]]" = queue.PriorityQueue()
+_body_busy: set[str] = set()
+_body_now: dict[str, float] = {}
+_body_failed: set[str] = set()      # those whose making failed: not tried again by themselves until the server restarts
+
+
+def body_ready() -> str | None:
+    """Why no bodies can be made, or None: SAM 3D Body's weights aren't here to hand to machines, or nothing connects
+    here to make them (this server has no GPU, and the weights aren't for it)."""
+    if any(not (MODELS / body_mod.SAM_NAME / n).is_file() for n in body_mod.SAM_FILES):
+        return f"SAM 3D Body's weights aren't in {MODELS / body_mod.SAM_NAME}"
+    if not offloading():
+        return "they're made only on machines that connect here"
+    return None
+
+
+def body_goes(mid: str, every: bool | None = None) -> tuple[list[dict], bool]:
+    """The goes a mesh's bodies are of (body.goes_wanted()), each with its key, the mesh's scale and its climber's stature
+    if their video says; and whether every shown go is wanted (asked for once, kept in its record), else a climb's one."""
+    d = MESHES / mid
+    record = body_mod.load(d) or {}
+    every = bool(record.get("every")) if every is None else every
+    mpu = metres_per_unit(mid)
+    beta = beta_mod.load(d) or {}
+    if not mpu or beta.get("status") == "running" or mesh_old(mid):
+        return [], every
+    goes = body_mod.goes_wanted(betalines.load(d), lines_of(mid, beta), every)
+    sizes = mesh_videos(mid) if goes else {}
+    for go in goes:
+        h, span, _ = scale_mod.stature(sizes.get(go["url"]))
+        go.update(key=body_mod.key(go, mpu), mpu=mpu, stature=[h, span])
+    return goes, every
+
+
+def body_wanted(mid: str, every: bool | None = None) -> list[dict]:
+    """The goes of a mesh whose bodies are to be made: those body_goes() gives that it hasn't made or failed to make, and
+    whose videos are here."""
+    if mid in _body_failed:
+        return []
+    record = body_mod.load(MESHES / mid) or {}
+    have = set(record.get("goes") or {}) | set(record.get("failed") or {})
+    return [g for g in body_goes(mid, every)[0] if g["key"] not in have and youtube_mod.cached(g["url"])]
+
+
+def queue_body(mid: str, every: bool = False, soon: bool = False) -> bool:
+    """Queue a mesh's bodies to be made, if any are wanted (body_wanted()) and it isn't queued; whether it was. every:
+    of every shown go from now on, not a climb's one; soon: a new mesh's, before those catching up."""
+    if body_ready() or mid in _body_busy:
+        return False
+    if every and not (body_mod.load(MESHES / mid) or {}).get("every"):
+        body_mod.write_json(MESHES / mid / body_mod.FILE, {**(body_mod.load(MESHES / mid) or {"version": body_mod.VERSION, "goes": {}}), "every": True})
+    if not body_wanted(mid):
+        return False
+    _body_busy.add(mid)
+    _bodies.put((0 if soon else 1, time.time(), mid))
+    return True
+
+
+def take_body(out: Path, mid: str, goes: list[dict]) -> dict:
+    """Put what a machine made of a mesh's bodies (remote_job.py --task body's out/) beside it: each go's file, and the
+    mesh's record (body.FILE) with them added to those it has, of the goes it still wants. Returns the record.
+
+    Raises:
+        RuntimeError: it isn't what body.py makes now.
+    """
+    back = body_mod.load(out)
+    if not back or back.get("version") != body_mod.VERSION:
+        raise RuntimeError("what came back isn't bodies as body.py makes them now")
+    asked = {g["key"]: g for g in goes}
+    d = MESHES / mid
+    record = body_mod.load(d) or {"version": body_mod.VERSION, "goes": {}}
+    record.setdefault("goes", {})
+    for k, info in (back.get("goes") or {}).items():
+        go = body_mod.load_go(out, k) if k in asked else None
+        if not go or go.get("version") != body_mod.VERSION or go.get("url") != asked[k]["url"] or not isinstance(go.get("frames"), list):
+            continue
+        os.replace(out / body_mod.GO_FILE.format(key=k), d / body_mod.GO_FILE.format(key=k))
+        record["goes"][k] = {**info, "made": time.time()}
+    record["failed"] = {**(record.get("failed") or {}), **{k: str(v)[:300] for k, v in (back.get("failed") or {}).items() if k in asked}}
+    body_tidy(mid, record)
+    return record
+
+
+def body_tidy(mid: str, record: dict | None = None) -> None:
+    """Keep only the goes a mesh still wants (its lines may have moved them) in its record, and their files beside it;
+    and save the record."""
+    d = MESHES / mid
+    record = record or body_mod.load(d)
+    if not record:
+        return
+    keys = {g["key"] for g in body_goes(mid, record.get("every"))[0]}
+    if not keys and not (d / betalines.FILE).is_file():
+        return      # no lines to go by (yet): nothing's taken away
+    record["goes"] = {k: v for k, v in (record.get("goes") or {}).items() if k in keys}
+    record["failed"] = {k: v for k, v in (record.get("failed") or {}).items() if k in keys}
+    for f in d.glob(body_mod.GO_FILE.format(key="*")):
+        if f.name[len("body-"):-len(".json")] not in record["goes"]:
+            f.unlink(missing_ok=True)
+    body_mod.write_json(d / body_mod.FILE, {**record, "version": body_mod.VERSION})
+
+
+def run_body(mid: str) -> bool:
+    """Make a mesh's bodies (body.py) on a machine that connects here (remote_job.py --task body): given the mesh's own
+    files, the goes' videos from the cache, and which goes. Said in body.log beside it. Returns whether to try again
+    later (no machine could take it)."""
+    goes = body_wanted(mid)
+    m = q("SELECT source FROM meshes WHERE id=?", mid, one=True)
+    if not goes or not m or not (m["source"] or "").startswith("project:"):
+        return False
+    pid, mesh_dir = m["source"].split(":", 1)[1], MESHES / mid
+
+    def log(line: str) -> None:
+        with open(mesh_dir / "body.log", "a") as f:
+            f.write(line.rstrip() + "\n")
+    log(f"-- {time.strftime('%Y-%m-%d %H:%M')}: the climber's body through {plural(len(goes), 'go')}")
+    files = mesh_inputs(mid, pid, [])
+    names = {}
+    for url in dict.fromkeys(g["url"] for g in goes):
+        src = youtube_mod.cached(url)
+        if src:
+            names[url] = f"{youtube_mod.cache_key(url) or src.stem}{src.suffix}"
+            files[f"videos/{names[url]}"] = src
+    goes = [g for g in goes if g["url"] in names]
+    every = bool((body_mod.load(mesh_dir) or {}).get("every"))
+    try:
+        with pullwork.priority(PRIO_BODY_EVERY if every else pullwork.PRIO_BACKFILL):     # after meshing and beta
+            _, back = MACHINES.task("body", files, {"goes": goes, "videos": names}, f"bodies: {mid}", log, version=BODY_SCRIPT)
+    except compute.ComputeUnavailable as e:
+        log(f"waiting for a machine: {e}")
+        return True
+    try:
+        record = take_body(back / "out", mid, goes)
+    finally:
+        shutil.rmtree(back, ignore_errors=True)
+    made = sum(1 for g in goes if g["key"] in record["goes"])
+    log(f"made {made} of {len(goes)}" + (f"; failed: {', '.join(record['failed'][g['key']] for g in goes if g['key'] in record['failed'])}"
+                                         if made < len(goes) else ""))
+    return False
+
+
+def body_existing() -> None:
+    """At startup: queue the current meshes whose bodies aren't all made (a climb's one go each, or every go where that
+    was asked for), newest first."""
+    time.sleep(240)
+    if body_ready():
+        print(f"bodies: none made: {body_ready()}", flush=True)
+        return
+    for m in q("SELECT id FROM meshes WHERE replaced_by IS NULL AND source LIKE 'project:%' ORDER BY created DESC"):
+        if (MESHES / m["id"] / betalines.FILE).is_file():
+            try:
+                queue_body(m["id"])
+            except Exception as e:  # noqa: BLE001
+                print(f"{m['id']}: queueing its bodies: {type(e).__name__}: {e}", flush=True)
+        time.sleep(0.02)
+
+
+def body_worker() -> None:
+    """Makes meshes' bodies, BODY_AT_ONCE threads of it, on machines that connect here, trying again later when none
+    can take one."""
+    os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), BETA_NICE)
+    while True:
+        _, _, mid = _bodies.get()
+        _body_now[mid] = time.time()
+        ok = again = False
+        try:
+            again = run_body(mid)
+            ok = True
+        except Exception as e:      # never let the thread die
+            _body_failed.add(mid)
+            print(f"{mid}: making its bodies: {type(e).__name__}: {e}", flush=True)
+        _body_now.pop(mid, None)
+        if again:
+            threading.Timer(BODY_WAIT, lambda mid=mid: _bodies.put((1, time.time(), mid))).start()
+        else:
+            _body_busy.discard(mid)
+            BODY_WORK.ended(ok)
+            if ok and body_wanted(mid):     # more came meanwhile (its lines moved, or every go was asked for)
+                queue_body(mid)
+
+
+def admin_body_every(_: dict) -> dict:
+    """Queue the bodies of every shown go of every mesh with climbs' lines, after all other work (PRIO_BODY_EVERY)."""
+    why = body_ready()
+    if why:
+        return {"result": f"no bodies can be made: {why}"}
+    n = goes = 0
+    for m in q("SELECT id FROM meshes WHERE replaced_by IS NULL AND source LIKE 'project:%'"):
+        if (MESHES / m["id"] / betalines.FILE).is_file():
+            was = m["id"] in _body_busy
+            if queue_body(m["id"], every=True) or was:
+                n += 1
+                goes += len(body_wanted(m["id"]))
+    return {"result": f"queued {plural(goes, 'go')} on {plural(n, 'mesh', 'meshes')}, after all other work on the machines: "
+                      "each mesh's body.log says how it went"}
+
+
+def body_shown(mid: str, editor: bool) -> dict:
+    """A mesh's bodies, for the viewer: {goes: [{key, url, t0, t1, sent, climb, frames}]}, those of videos it may show
+    (not hidden by the site's sources setting)."""
+    record = body_mod.load(MESHES / mid) or {}
+    setting = settings().get("site.sources")
+    out = []
+    for k, g in (record.get("goes") or {}).items():
+        if editor or policy.source_access(setting, video_entry(g["url"])) != "hide":
+            out.append({"key": k, **{f: g.get(f) for f in ("url", "t0", "t1", "sent", "climb", "frames")}})
+    return {"goes": sorted(out, key=lambda g: (g["url"], g["t0"]))}
+
+
 def scene_free(mid: str) -> bool:
     """Whether a mesh's scene (its splat and panorama) is made only from photos taken with an app of ours (fitted from
     a capture's scenery), and so shown whatever the site's texture setting."""
@@ -17828,7 +18057,7 @@ MACHINES = pullwork.Board(DATA / "compute" / "machines.sqlite", DATA / "compute"
                           jobctl, machine_rules, lambda m: NOTIFIER.registered("machine", m, f" ({m['client'] or 'a worker script'})"),
                           came_went=came_went("machine"), idle_why=lambda: machines_idle_why(), downloaded=script_downloaded("worker"),
                           cpu_image=lambda image: cpu_image_for(image), describe=lambda task, label: describe_job(task, label),
-                          gpu_fault=lambda m, fault: machine_gpu_fault(m, fault))
+                          gpu_fault=lambda m, fault: machine_gpu_fault(m, fault), models=MODELS)
 MACHINES.refingerprint = kept_fingerprint
 FLEET = ec2fleet.Fleet(DATA / "compute" / "ec2.sqlite", MACHINES, lambda: compute_settings(),
                        lambda: {k: settings().secret(k) for k in ("aws.access_key_id", "aws.secret_access_key")},
@@ -19532,6 +19761,15 @@ class Handler(BaseHTTPRequestHandler):
                 if not src:
                     return self.send_json({"error": "not here now"}, 404)
                 return self.send_ranged(src, VIDEO_TYPES.get(src.suffix.lower(), "application/octet-stream"))
+            m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/body(?:/([0-9a-f]{12}))?", p)
+            if m:   # the climber's body through goes on its climbs (body.py): which goes, or one go's frames
+                if not (MESHES / m[1]).is_dir():
+                    return self.send_json({"error": "not found"}, 404)
+                shown = body_shown(m[1], not READ_ONLY and (not EDIT_TOKEN or self.is_editor()))
+                if not m[2]:
+                    return self.send_json(shown)
+                go = body_mod.load_go(MESHES / m[1], m[2]) if any(g["key"] == m[2] for g in shown["goes"]) else None
+                return self.send_json(go) if go else self.send_json({"error": "not found"}, 404)
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/lines", p)
             if m:   # where each of its climbs goes, from its videos' climbers (betalines.py)
                 if not (MESHES / m[1]).is_dir():
@@ -22171,6 +22409,8 @@ def admin_volunteers_cancel(_: dict) -> dict:
 
 def apply_settings() -> None:
     """What changing the admin page's settings changes at once."""
+    for part in SLOW.values():      # what they count may hang on the settings (site.textures, viewer.preview_faces)
+        part.stale()
     youtube_mod.via = settings().get("youtube.via")
     youtube_mod.wide_retry = bool(settings().get("youtube.wide_retry"))
     channels_applied()
@@ -22374,6 +22614,12 @@ def _bowl_left() -> dict:
             "note": "made on machines that connect here" if (waiting or going) and offloading() else None}
 
 
+def _body_left() -> dict:
+    going = list(_body_now)
+    return {"waiting": max(0, len(_body_busy) - len(going)), "running": [r for mid in going for r in _work_named({"mid": mid})],
+            "note": body_ready()}
+
+
 def _research_left() -> dict:
     return {"waiting": len(research_stale()) if settings().get("youtube.research") else 0,
             "note": "one at a time, only while no running area has a climb waiting or under way"}
@@ -22390,6 +22636,7 @@ SKYLINE_WORK = background.queue("skyline", "Which way meshes face, from skylines
 SCENERY_WORK = background.queue("scenery", "Captures' scenery, on machines", _scenery_left, "capture")
 SPLAT_WORK = background.queue("splats", "Splats", lambda: {"waiting": _splats.qsize(), "running": _work_named(_splat_now)})
 BOWL_WORK = background.queue("bowls", "Backdrops from meshes' photos", _bowl_left)
+BODY_WORK = background.queue("bodies", "Climbers' bodies through their goes, on machines", _body_left)
 FRAMES_WORK = background.queue("frames", "Photos from uploaded videos", lambda: {"waiting": sum(f.is_file() for f in PROJECTS.glob("*/videos/*"))}, "video")
 RESEARCH_WORK = background.queue("research", "YouTube searched again for areas' climbs", _research_left, "climb")
 # jobs' kinds: those whose project's card shows how far they've got have no bar here, and any other kind gets one by itself
@@ -22473,7 +22720,9 @@ def admin_state() -> dict:
         return _admin_state()
 
 
-def _admin_state() -> dict:
+def policy_counts() -> dict:
+    """How many current meshes each texture setting would affect, and how many could be textured again from photos
+    free to copy: for the admin page, counted in the background (SLOW), as each mesh's record and photos are read."""
     counts = dict.fromkeys(("meshes", "all_permitted", "variant", "hidden_if_permitted", "can_retexture", "need_rebuild"), 0)
     for m in q("SELECT id, source FROM meshes WHERE replaced_by IS NULL"):
         d, upload = MESHES / m["id"], m["source"] == "upload"
@@ -22486,10 +22735,54 @@ def _admin_state() -> dict:
             found, why = retexture.usable(d, PROJECTS / m["source"].split(":", 1)[1] / "photos", known_video_info)
             counts["can_retexture"] += bool(found)
             counts["need_rebuild"] += bool(why and "rebuild" in why)
+    return counts
+
+
+class Slow:
+    """A part of the admin page that reads a file or more for every mesh, too slow for each of its polls (10 s apart;
+    together 3-5 s of each on boulderme.sh, Dec 3): counted at most every `every` seconds, in the background, while the
+    page gets the last count. The first is waited for. stale(): counted again soon, as something it counts changed."""
+
+    def __init__(self, fn, every: float = 300, soonest: float = 20):
+        self.fn, self.every, self.soonest = fn, every, soonest
+        self.value, self.at, self._stale = None, 0.0, False
+        self._lock, self._going = threading.Lock(), False
+
+    def _count(self) -> None:
+        try:
+            with settings().snapshot():
+                value = self.fn()
+            self.value, self.at = value, time.time()
+        except Exception as e:  # never let the thread die; the last count stays
+            print(f"admin page: counting {self.fn.__name__} failed: {type(e).__name__}: {e}", flush=True)
+        finally:
+            self._going = False
+
+    def get(self):
+        if self.value is None:
+            with self._lock:        # the first: waited for, once for all asking
+                if self.value is None:
+                    self._going = True
+                    self._count()
+            return self.value
+        age = time.time() - self.at
+        if (age > self.every or (self._stale and age > self.soonest)) and not self._going:
+            self._going, self._stale = True, False
+            threading.Thread(target=self._count, daemon=True, name=f"count-{self.fn.__name__}").start()
+        return self.value
+
+    def stale(self) -> None:
+        self._stale = True
+
+
+SLOW = {"packing": Slow(pack_count), "policy": Slow(policy_counts), "boulder_shares": Slow(boulder_shares)}
+
+
+def _admin_state() -> dict:
     return {"users": people_state()["users"], "area_reviews": area_reviews(),
             "area_index": AREA_INDEX.exists(),
             "settings": settings().all(), "secrets": settings().secrets_status(), "compute": compute_state(),
-            "policy": counts, "retexture_queued": len(_retexturing), "site_port": int(os.environ.get("PORT", "8470")),
+            "policy": SLOW["policy"].get(), "counted_at": SLOW["policy"].at, "retexture_queued": len(_retexturing), "site_port": int(os.environ.get("PORT", "8470")),
             "proxy_ranges": RANGES.state() if RANGES else None, "version": VERSION,
             "worker_image": compute_settings()["compute.image"], "own_image": OWN_IMAGE, "machines_image": MACHINES_IMAGE,
             "volunteers": {**VOLUNTEERS.state(), "served": bool(VOLUNTEER_PORT), "url": VOLUNTEER_URL, "asks": devasks.listing(DEBUG / "asks")},
@@ -22497,7 +22790,7 @@ def _admin_state() -> dict:
             "usage": {**_usage, "cap": data_cap() or None, "full": full(), **room_left()}, "timings": timings_summary(),
             "stops": [dict(r) for r in q("SELECT at, kind, id, name, was FROM job_stops ORDER BY at DESC LIMIT 30")],
             "texture_again": texture_again_state(), "texture_again_counts": texture_again_counts(), "texture_carried": texture_carried(), "black_textures": black_textures(), "repack": repack_progress(), "beta_again": again_state(),
-            "packing": pack_progress(), "splats": splat_counts(), "skyline": skyline_progress(), "rest_waiting": len(rest_waiting()), "youtube_research": research_status(), "untied_meshes": len(untied_meshes()), "old_meshes": old_mesh_report(), "abtests": abtests_state(), "video_holds": q("SELECT what, since, coming, notified FROM video_holds ORDER BY since"), "tiers": {k: v for k, v in mesh_tiers().items() if k != "ids"} | {"texture_ids": mesh_tiers()["ids"]["texture"], "alone_run": alone_progress(), "collapsed_scan": dict(_collapsed_scan), "records": dict(_records_state)}, "boulder_shares": boulder_shares(), "cpu_count": len(os.sched_getaffinity(os.getpid())) if hasattr(os, "sched_getaffinity") else os.cpu_count(),
+            "packing": pack_progress(), "splats": splat_counts(), "skyline": skyline_progress(), "rest_waiting": len(rest_waiting()), "youtube_research": research_status(), "untied_meshes": len(untied_meshes()), "old_meshes": old_mesh_report(), "abtests": abtests_state(), "video_holds": q("SELECT what, since, coming, notified FROM video_holds ORDER BY since"), "tiers": {k: v for k, v in mesh_tiers().items() if k != "ids"} | {"texture_ids": mesh_tiers()["ids"]["texture"], "alone_run": alone_progress(), "collapsed_scan": dict(_collapsed_scan), "records": dict(_records_state)}, "boulder_shares": SLOW["boulder_shares"].get(), "cpu_count": len(os.sched_getaffinity(os.getpid())) if hasattr(os, "sched_getaffinity") else os.cpu_count(),
             "offload": offload_mod.state(DATA, q), "backup": backup_state(),
             "manifest": {**manifest_state(), "quiet": manifest_quiet(), "hours": MANIFEST_HOURS}, "lost_blocks": lost_blocks()}
 
@@ -23390,6 +23683,9 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     for i in range(BOWL_AT_ONCE):
         threading.Thread(target=bowl_worker, daemon=True, name=f"bowl-{i}").start()
     threading.Thread(target=bowl_existing, daemon=True, name="bowl-existing").start()
+    for i in range(BODY_AT_ONCE):
+        threading.Thread(target=body_worker, daemon=True, name=f"body-{i}").start()
+    threading.Thread(target=body_existing, daemon=True, name="body-existing").start()
     threading.Thread(target=ground_existing, daemon=True, name="ground-existing").start()
     threading.Thread(target=reap_machines, daemon=True).start()
     threading.Thread(target=clean_existing_meshes, daemon=True).start()
@@ -23458,7 +23754,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
                                        "volunteer-limits": admin_volunteer_limits,
                                        "volunteer-trial": admin_volunteer_trial, "volunteer-trust": admin_volunteer_trust,
                                        "volunteers-skipped": admin_volunteers_skipped, "volunteers-details": admin_volunteers_details,
-                                       "page-views": admin_page_views, "background": admin_background, "beta": admin_beta, "beta-all": admin_beta_all, "beta-stop": admin_beta_stop,
+                                       "page-views": admin_page_views, "background": admin_background, "beta": admin_beta, "beta-all": admin_beta_all, "beta-stop": admin_beta_stop, "body-every": admin_body_every,
                                        "volunteers-cancel": admin_volunteers_cancel, "youtube-research": admin_youtube_research, "user-invite": admin_user_invite, "user-rescind": admin_user_rescind, "user-change": admin_user_change,
                                        "user-signin": admin_user_signin, "user-delete": admin_user_delete, "submission": admin_submission, "area": admin_area, "machine-add": admin_machine_add, "machine-show": admin_machine_show,
                                        "machine-revoke": admin_machine_revoke, "ec2-start": admin_ec2_start, "ec2-stop": admin_ec2_stop, "ec2-test": admin_ec2_test, "ec2-topup": admin_ec2_topup,
@@ -23494,6 +23790,7 @@ def main() -> None:
         links_mod.init(con)
     background.load(DATA / "background.json")     # the batches of background work a restart cut into
     threading.Thread(target=startup_links, daemon=True, name="links").start()
+    threading.Thread(target=lambda: [part.get() for part in SLOW.values()], daemon=True, name="admin-counts").start()
     # the list of meshes, the last start's given while it's made again (or made now, with none saved), before anyone asks
     load_mesh_lists()
     threading.Thread(target=visitors_mesh_list, daemon=True, name="mesh-list").start()

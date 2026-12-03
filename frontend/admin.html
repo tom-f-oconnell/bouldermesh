@@ -847,7 +847,7 @@ function render(s){
   for (const r of document.querySelectorAll('input[name=src]')) r.checked = r.value === v['site.sources'];
   $('#small-thumbs').checked = v['site.small_thumbs']; $('#via-links').checked = v['site.via_links']; $('#osm-names').checked = v['gyms.osm_names'];
   const c = s.policy;
-  $('#tex-counts').textContent = `${c.meshes} meshes: ${c.all_permitted} only from photos free to copy, ${c.variant} with a texture made from those, ${c.hidden_if_permitted} that would be plain grey`;
+  $('#tex-counts').textContent = `${c.meshes} meshes: ${c.all_permitted} only from photos free to copy, ${c.variant} with a texture made from those, ${c.hidden_if_permitted} that would be plain grey${countedAgo(s.counted_at)}`;
   $('#retex-note').textContent = `${c.can_retexture} can be, ${c.need_rebuild} need rebuilding first` + (s.retexture_queued ? `; ${s.retexture_queued} queued` : '');
   if (!editing) {
     document.body.className = 'p-' + v['compute.provider'];
@@ -1173,11 +1173,13 @@ function splatsNote(n){
   return `${meshes(other)} with a splat made without a walk` + (other ? ` (${n.turn} from a capture's turn on the spot and rock photos, ${n.photos} from a mesh's photos alone)` : '')
     + `; ${meshes(n.walk)} with one made with a walk.`;
 }
+// how long ago the server last counted a part it counts in the background (Slow, in server.py): said once it's a minute
+const countedAgo = at => { const s = at ? Date.now() / 1000 - at : 0; return s < 60 ? '' : ` (counted ${s < 5400 ? Math.round(s / 60) + ' min' : (s / 3600).toFixed(1) + ' h'} ago)`; };
 function packNote(p){
   if (!p) return '';
   if (!p.available) return 'This server has neither node nor deno to make them with, so meshes open as they are.';
   const left = p.total - p.done, mins = s => s < 90 ? `${Math.max(1, Math.round(s))} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`;
-  let text = left ? `Copies made for ${p.done} of ${p.total} meshes` : `Copies made for all ${p.total} meshes.`;
+  let text = (left ? `Copies made for ${p.done} of ${p.total} meshes` : `Copies made for all ${p.total} meshes`) + countedAgo(p.counted_at) + (left ? '' : '.');
   if (left) text += p.now ? `; making ${p.now.name ? p.now.name + "'s" : 'one'} now (${mins(p.now.seconds)} so far)` : '';
   if (left && p.eta_seconds) text += `; about ${mins(p.eta_seconds)} to go`;
   if (left) text += '. Until each is made, it opens as before.';
