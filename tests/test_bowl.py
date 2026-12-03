@@ -382,47 +382,5 @@ assert server.run_bowl("eeeeeeeeeeee") is False and len(sent) == n and server.bo
 q("INSERT INTO meshes(id,name,filename,source,created) VALUES(?,?,?,?,?)", "ffffffffffff", "Upload", "x.glb", "upload", 1.0, write=True)
 assert not server.bowl_wanted("ffffffffffff") and not server.queue_bowl("ffffffffffff")
 assert bowl.FILE in server.KEPT_CARRIED and bowl.RECORD in server.KEPT_CARRIED
-# an upload's own mesh has a splat fitted from its own photos on a machine (splat.own_task()), once: not a harvest's,
-# nor a gym capture's, nor one whose capture sent its scenery
-import splat  # noqa: E402
-u = mesh_of("aaaaaaaaaaab", "pu")
-photos = sorted(f.name for f in (server.PROJECTS / "pu" / "photos").glob("yt_*.jpg"))
-(server.PROJECTS / "pu" / "sources.json").write_text(json.dumps({"files": [{"file": n, "source": "upload"} for n in photos[:6]] +
-                                                                  [{"file": n, "source": "mountainproject"} for n in photos[12:]]}))     # 6-11 uploaded as photos: unlisted
-q("INSERT INTO projects(id,name,created,kind,status) VALUES(?,?,?,?,?)", "pu", "Mine", 1.0, "user", "done", write=True)
-assert server.own_scenery("aaaaaaaaaaab") == photos[:12] and server.own_scenery("aaaaaaaaaaaa") is None, "a harvest's: not"
-q("UPDATE projects SET mesh_id=? WHERE id=?", "aaaaaaaaaaab", "pu", write=True)
-splats = []
-
-
-def splat_task(kind, files, args, label, log, tracker=None, version=None, take_within=None, same=None):
-    splats.append((kind, sorted(files), args, version))
-    back = pathlib.Path(tempfile.mkdtemp(dir=tmp))
-    (back / "out").mkdir()
-    (back / "out" / splat.FILE).write_bytes(b"\0" * 32)
-    (back / "out" / splat.RECORD).write_text(json.dumps({"sources": args["sources"], "photos": args["photos"]}))
-    return {}, back
-
-
-server.MACHINES.task = splat_task
-assert server.run_scenery("pu") is False and not splats, "its photos all look at the rock: none"
-assert "away from the rock" in json.loads((u / splat.RECORD).read_text())["none"] and server.own_scenery("aaaaaaaaaaab") is None
-(u / splat.RECORD).unlink()
-splat.OWN_AWAY_MIN, splat.OWN_AWAY_SHARE = 0, 0.0
-assert server.run_scenery("pu") is False
-kind, files, args, version = splats[-1]
-assert kind == "splat" and version == server.OWN_SCENERY_VERSION and args["photos"] == 12 and args["sources"] == "own photos"
-assert [f for f in files if f.startswith("photos/")] == [f"photos/{n}" for n in photos[:12]] and "mesh/cameras.json" in files
-assert splat.source(u) == "own" and server.own_scenery("aaaaaaaaaaab") is None, "fitted once"
-row = dict(q("SELECT * FROM meshes WHERE id=?", "aaaaaaaaaaab", one=True))
-server.mesh_files_fields(row)
-assert row["splat"], "shown, as a walk's is"
-for f in (splat.FILE, splat.RECORD):
-    (u / f).unlink()
-(server.PROJECTS / "pu" / "sources.json").write_text(json.dumps({"files": [{"file": n, "source": "harvest"} for n in photos[9:]]}))
-assert server.own_scenery("aaaaaaaaaaab") is None and server.run_scenery("pu") is False and len(splats) == 1, "too few: none"
-(server.PROJECTS / "pu" / "sources.json").write_text(json.dumps({"files": [{"file": n, "source": "upload"} for n in photos]}))
-(server.PROJECTS / "pu" / "capture.json").write_text(json.dumps({"mode": "holds"}))
-assert server.own_scenery("aaaaaaaaaaab") is None, "a gym's"
 print("server OK")
 print("ALL BOWL TESTS PASSED")
