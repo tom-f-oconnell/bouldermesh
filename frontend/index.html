@@ -1056,7 +1056,9 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
 <div id="srctip" role="tooltip"></div>
 <span id="prefs">
   <span class="plabel wire">Mesh</span>
-  <span class="seg wire" id="wiremode" title="The mesh's surface, or only the edges of its triangles, to see how it's built"><button data-wire="0" class="on">Surface</button><button data-wire="1">Wireframe</button></span>
+  <span class="seg wire" id="wiremode" title="The mesh's surface; its shape alone, coloured by depth (yellow nearest or highest, purple furthest or lowest, with a line every tenth of the way), to see its form; or only the edges of its triangles, to see how it's built"><button data-view="surface" class="on">Surface</button><button data-view="depth">Depth</button><button data-view="wire">Wireframe</button></span>
+  <span class="plabel wire depthonly" hidden>Depth from</span>
+  <span class="seg wire depthonly" id="depthby" hidden title="View: how far each part is from where you look from, so the colours change as the view turns. Height: how high each part is, which stays put as the view turns."><button data-depthby="view" class="on">View</button><button data-depthby="height">Height</button></span>
   <span class="plabel">Background</span>
   <span class="seg" id="bgmode" title="Behind a mesh: the plain page colour, or a scene: a sky over ground the colour of the rock's foot, and around a reconstructed mesh, where its photos show it, what's really there"><button data-bg="solid">Solid</button><button data-bg="scene" class="on">Scene</button></span>
   <span class="plabel">Splats</span>
@@ -2534,6 +2536,7 @@ renderer.setAnimationLoop(now => {
   if (near !== camera.near) { camera.near = near; camera.updateProjectionMatrix(); }
   syncBacks();
   updateXray();
+  updateDepth();
   pickRatio(now);
   renderer.render(scene, camera);
   noteFrame(now, now - lastMove <= STILL_MS);
@@ -2623,6 +2626,7 @@ function applySeeThrough(){
     Object.assign(m, { stencilWrite: seeThroughOn, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp });
     m.needsUpdate = true;
   }
+  if (viewMode === 'depth') applyWire();     // the depth copies follow their surfaces' sides
   seePerson();
   showXrayButtons();
   woke();
@@ -3559,23 +3563,107 @@ document.querySelectorAll('#gymmode button').forEach(b => b.onclick = () => {
   gymLib = b.dataset.gymlib === '1'; try { localStorage.setItem('bm_gymholds', gymLib ? '1' : '0'); } catch {}
   showGymHolds();
 });
-// The wireframe: only the edges of the mesh's triangles, in the accent colour, in place of its surface
-let wire = false; try { wire = localStorage.getItem('bm_wire') === '1'; } catch {}
+// How the mesh is drawn: its surface; its shape alone, lit, coloured by depth from the view (or by height); or the
+// wireframe: only the edges of its triangles, in the accent colour, in place of its surface
+const VIEW_MODES = ['surface', 'depth', 'wire'];
+let viewMode = 'surface'; try { viewMode = localStorage.getItem('bm_view') || (localStorage.getItem('bm_wire') === '1' ? 'wire' : 'surface'); } catch {}
+if (!VIEW_MODES.includes(viewMode)) viewMode = 'surface';
+let depthBy = 'view'; try { depthBy = localStorage.getItem('bm_depthby') === 'height' ? 'height' : 'view'; } catch {}
 // ?notex: a copy of the mesh kept on a phone without its textures (the apps' offline viewer): its shape alone, as a wireframe
 const NO_TEXTURES = new URLSearchParams(location.search).has('notex');
-if (NO_TEXTURES) wire = true;
+if (NO_TEXTURES) viewMode = 'wire';
+let wire = viewMode === 'wire';
 const wireMaterial = new THREE.MeshBasicMaterial({ wireframe: true, transparent: true, opacity: .6 });
+// Depth: 0 at the far end of the range (or the bottom), 1 at the near end (or the top), over the main part of the mesh
+// (mainBox(): stray fragments past it take the end's colour), viridis (a polynomial fit), with a faint line every tenth
+const depthUniforms = { depthLo: { value: 0 }, depthHi: { value: 1 }, depthByHeight: { value: 0 } };
+const depthPatch = plain => sh => {
+  Object.assign(sh.uniforms, depthUniforms);
+  sh.vertexShader = 'varying float vDepthView; varying float vDepthUp;\n' + sh.vertexShader.replace('#include <project_vertex>',
+    '#include <project_vertex>\n  vDepthView = -mvPosition.z; vDepthUp = (modelMatrix * vec4(transformed, 1.0)).y;');
+  sh.fragmentShader = `varying float vDepthView; varying float vDepthUp; uniform float depthLo; uniform float depthHi; uniform float depthByHeight;
+vec3 viridis(float t){
+  const vec3 c0 = vec3(.2777273272, .0054073445, .3340998053), c1 = vec3(.1050930431, 1.4046135299, 1.3845901626);
+  const vec3 c2 = vec3(-.3308618287, .2148475595, .0950951630), c3 = vec3(-4.6342304990, -5.7991009734, -19.3324409563);
+  const vec3 c4 = vec3(6.2282699363, 14.1799333668, 56.6905526007), c5 = vec3(4.7763849977, -13.7451453777, -65.3530326334);
+  const vec3 c6 = vec3(-5.4354558559, 4.6458526122, 26.3124352496);
+  return c0 + t * (c1 + t * (c2 + t * (c3 + t * (c4 + t * (c5 + t * c6)))));
+}
+` + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+  if (${plain ? 'gl_FrontFacing' : 'true'}) {
+    float d = depthByHeight > 0.5 ? vDepthUp : vDepthView;
+    float t = clamp((d - depthLo) / max(depthHi - depthLo, 1e-6), 0.0, 1.0);
+    if (depthByHeight < 0.5) t = 1.0 - t;
+    float band = t * 10.0, line = abs(fract(band - 0.5) - 0.5) / max(fwidth(band), 1e-4);
+    diffuseColor.rgb = pow(viridis(t), vec3(2.2)) * mix(0.7, 1.0, clamp(line, 0.0, 1.0));
+  }`);
+};
+// Each model mesh's own copy, as each has its own sides and stencil (see applySeeThrough()), and plain backs or not
+function depthViewMaterial(o){
+  const surface = o.userData.surface || o.material, plain = !seeThroughOn && backs.some(b => b.of === o);
+  let m = o.userData.depthMat;
+  if (!m || m.userData.plain !== plain) {
+    m?.dispose();
+    m = o.userData.depthMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    m.userData.plain = plain;
+    seeThrough(m, plain, depthPatch(plain), 'depth');
+  }
+  for (const k of ['side', 'stencilWrite', 'stencilRef', 'stencilFunc', 'stencilZPass']) m[k] = surface[k];
+  return m;
+}
+// The range of depths: of a few thousand of the mesh's points, those in its main part's box (mainBox()), kept in the
+// mesh's own frame, as seen from the view (or their heights)
+const depthPoint = new THREE.Vector3(), depthToMesh = new THREE.Matrix4();
+function depthPoints(){
+  const box = mainBox(current), pts = [];
+  depthToMesh.copy(current.matrixWorld).invert();
+  let total = 0;
+  current.traverse(o => { if (o.userData.model) total += o.geometry.attributes.position.count; });
+  const step = Math.max(1, Math.floor(total / 4000));
+  current.traverse(o => {
+    if (!o.userData.model) return;
+    const pos = o.geometry.attributes.position;
+    for (let k = 0; k < pos.count; k += step) {
+      depthPoint.fromBufferAttribute(pos, k).applyMatrix4(o.matrixWorld);
+      if (box.containsPoint(depthPoint)) pts.push(...depthPoint.applyMatrix4(depthToMesh).toArray());
+    }
+  });
+  return new Float32Array(pts);
+}
+function updateDepth(){
+  if (viewMode !== 'depth' || !current) return;
+  const pts = current.userData.depthPoints ||= depthPoints();
+  camera.updateMatrixWorld();
+  depthToMesh.multiplyMatrices(camera.matrixWorldInverse, current.matrixWorld);
+  let lo = Infinity, hi = -Infinity;
+  for (let k = 0; k < pts.length; k += 3) {
+    depthPoint.set(pts[k], pts[k + 1], pts[k + 2]).applyMatrix4(depthBy === 'height' ? current.matrixWorld : depthToMesh);
+    const d = depthBy === 'height' ? depthPoint.y : -depthPoint.z;
+    lo = Math.min(lo, d); hi = Math.max(hi, d);
+  }
+  if (!(hi > lo)) return;
+  if (depthBy === 'view') lo = Math.max(lo, camera.near);
+  depthUniforms.depthLo.value = lo; depthUniforms.depthHi.value = hi; depthUniforms.depthByHeight.value = depthBy === 'height' ? 1 : 0;
+}
 function applyWire(){
+  wire = viewMode === 'wire';
   wireMaterial.color.set(getComputedStyle(document.documentElement).getPropertyValue('--acc').trim());
   current?.traverse(o => {
     if (!o.userData.model) return;
-    if (wire && o.material !== wireMaterial) { o.userData.surface = o.material; o.material = wireMaterial; }
-    else if (!wire && o.userData.surface) { o.material = o.userData.surface; delete o.userData.surface; }
+    const want = wire ? wireMaterial : viewMode === 'depth' ? depthViewMaterial(o) : null;
+    if (want) { if (!o.userData.surface) o.userData.surface = o.material; o.material = want; }
+    else if (o.userData.surface) { o.material = o.userData.surface; delete o.userData.surface; }
   });
-  document.querySelectorAll('#wiremode button').forEach(b => b.classList.toggle('on', (b.dataset.wire === '1') === wire));
+  document.querySelectorAll('#wiremode button').forEach(b => b.classList.toggle('on', b.dataset.view === viewMode));
+  document.querySelectorAll('#depthby button').forEach(b => b.classList.toggle('on', b.dataset.depthby === depthBy));
+  document.querySelectorAll('#prefs .depthonly').forEach(e => e.hidden = viewMode !== 'depth');
+  woke();
 }
 document.querySelectorAll('#wiremode button').forEach(b => b.onclick = () => {
-  wire = b.dataset.wire === '1'; try { localStorage.setItem('bm_wire', wire ? '1' : '0'); } catch {} applyWire();
+  viewMode = b.dataset.view; try { localStorage.setItem('bm_view', viewMode); } catch {} applyWire();
+});
+document.querySelectorAll('#depthby button').forEach(b => b.onclick = () => {
+  depthBy = b.dataset.depthby; try { localStorage.setItem('bm_depthby', depthBy); } catch {} applyWire();
 });
 // The background: the theme's plain colour, or a scene: a sky over ground the colour of the rock's foot, with a soft
 // shadow under the rock, and where a mesh has one, the splat of what its photos show around it (backend/splat.py),

@@ -808,8 +808,9 @@ other meshes between it and you see-through around it, as the mesh's own walls a
 If a browser can't load a mesh's texture, the viewer tries it smaller, then says why on the view. Grey
 on a mesh means no photo shows that side, including the backs of surfaces.
 
-The settings, under ⚙ at the right of the view's bar, hold the mesh as *Surface* or *Wireframe*, what's behind it,
-how much detail to load, walls in the way, the person for scale, and colours. ⓘ beside it shows the notes over the view
+The settings, under ⚙ at the right of the view's bar, hold the mesh as *Surface*, *Depth* (its shape
+alone, coloured from yellow for nearest to purple for furthest, or by *Height*, a line every tenth of the way) or
+*Wireframe*, what's behind it, how much detail to load, walls in the way, the person for scale, and colours. ⓘ beside it shows the notes over the view
 (texture problems, stray-piece cleanup, how it was levelled and sized, and on a computer how to move round it), which are
 hidden each time the page opens; a dot on it means a note came while they were. Its *Info* box and *Stray pieces* fold
 away by their headings; *Stray pieces* starts folded, with its buttons still there. With them, a mesh whose size is clear has a person
