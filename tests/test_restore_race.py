@@ -63,6 +63,21 @@ try:
     assert (D / "projects/abcdef123456" / off.SET_ASIDE / "photos" / "d.jpg.part").read_bytes() == b"dd", "kept, out of the way"
     assert (D / path / "a.jpg").read_bytes() == b"aaaa", "the whole one kept"
     print("mended OK")
+
+    # what the backup sent that nothing wants any more: removed after a day where the manifest or this server has it
+    v = D / off.INBOX / "cache/videos"
+    v.mkdir(parents=True)
+    for n in ("held.mp4", "here.mp4", "unique.mp4", "new.mp4"):
+        (v / n).write_bytes(b"v")
+    (D / "cache/videos").mkdir(parents=True)
+    (D / "cache/videos/here.mp4").write_bytes(b"v")
+    (D / off.MANIFEST).write_text("began 1\nf\t1\t1700000000.0\tcache/videos/held.mp4\nf\t1\t1700000000.0\tcache/videos/new.mp4\nend 2\n")
+    assert off.take_restores(D, server.q, print) == [] and len(list(v.iterdir())) == 4, "not before a day"
+    off.UNWANTED_AFTER = -1.0
+    (v / "new.mp4").unlink()
+    assert sorted(off.drop_unwanted(D, D / off.INBOX, print)) == ["cache/videos/held.mp4", "cache/videos/here.mp4"]
+    assert [f.name for f in v.iterdir()] == ["unique.mp4"], "one held nowhere else stays"
+    print("unwanted OK")
     print("ALL RESTORE RACE TESTS PASSED")
 finally:
     shutil.rmtree(tmp, ignore_errors=True)

@@ -32,6 +32,7 @@ LIST, WANTED, MARK, INBOX = "offload.list", "offload-wanted.list", "backed-up", 
 WRITING = ".writing"     # in the inbox while the handshake unpacks into it: nothing there is taken until it's gone
 SET_ASIDE = "half-restored"    # in a project: what mend_parts() couldn't tell was whole, by its folder
 WRITING_STALE = 3600.0  # seconds after which a WRITING left by a handshake that died is ignored (and removed)
+UNWANTED_AFTER = 86400.0  # seconds what the backup sent waits in the inbox, unwanted, before it's removed (drop_unwanted())
 SAMPLE, MANIFEST = "offload-sample.list", "backup-manifest.txt"
 SAMPLE_BYTES = 512 * 2**20      # how much of what's offloaded the backup reads back each night, to check its SHA-1s
 PATH = re.compile(r"projects/[0-9a-f]{6,32}/(photos|masks|rejected)|cache/videos/[A-Za-z0-9_-]{11}\.[a-z0-9]{2,5}"
@@ -369,13 +370,41 @@ def take_restores(data: Path, q: Q, log: Callable[[str], None], came: Callable[[
         _record(data, waits)
         longest = max((w["seconds"] or 0 for w in waits), default=0)
         log(f"offload: {len(back)} put back from the backup, the longest asked for {longest / 60:.0f} min before")
-    for leftover in sorted(inbox.rglob("*"), reverse=True):     # anything not wanted, or emptied folders
+    drop_unwanted(data, inbox, log)
+    for leftover in sorted(inbox.rglob("*"), reverse=True):     # emptied folders
         if leftover.is_dir():
             try:
                 leftover.rmdir()
             except OSError:
                 pass
     return back
+
+
+def drop_unwanted(data: Path, inbox: Path, log: Callable[[str], None]) -> list[str]:
+    """Remove what the backup sent that nothing wants any more (its want dropped while it was on the way, as when a
+    harvest fetched it again), once it's been in the inbox UNWANTED_AFTER: only where it's here already or the backup's
+    manifest holds it, so nothing is lost. Until Dec 3, 2026 these stayed for good: 198 videos, 5.6 GB, on boulderme.sh.
+
+    Returns:
+        Those removed, relative to the inbox.
+    """
+    old = [f for f in inbox.rglob("*") if f.is_file() and f.name != WRITING
+           and time.time() - f.stat().st_ctime > UNWANTED_AFTER]
+    if not old:
+        return []
+    try:
+        held = (read_manifest((data / MANIFEST).read_text(errors="replace")) or {}).get("files") or {}
+    except OSError:
+        held = {}
+    gone = []
+    for f in old:
+        rel = f.relative_to(inbox).as_posix()
+        if rel in held or (data / rel).is_file():
+            f.unlink(missing_ok=True)
+            gone.append(rel)
+    if gone:
+        log(f"offload: {len(gone)} sent back but no longer wanted removed from the inbox (the backup or this server has each)")
+    return gone
 
 
 def mend_parts(data: Path, log: Callable[[str], None]) -> dict:
