@@ -277,6 +277,11 @@ except ValueError as e:
 server.BOARDS.decide(pid, "confirm", "tb1-full", by="ed", gym=gid)
 assert server.make_gym(mid, force=True) is True
 assert all(h["board"]["lib"] for h in server.gyms_mod.record(server.MESHES / mid)["holds"]) and server.board_gyms(lambda g: True) == {"tb1": [gid]}
+blib = server.gyms_mod.board_dir(server.BOARD_LIBS, "tb1")
+assert len(list((blib / replica.GRIPS).glob("*.npz"))) == len(server.holdlib.Library(blib).holds), "its holds measured as the capture was looked over"
+# each called by its place on the board, as identifying it would (the made-up holds aren't on a TB1's grid: said here)
+server.BOARDS.keep_holds(pid, {"v": 2, "ok": True, "project": pid, "gym": gid, "mesh": mid, "variant": "tb1-full",
+                               "holds": [{"hold": h["id"], "id": f"F{i + 1}"} for i, h in enumerate(record["holds"])]})
 bg = replica.board_gym(server.GYMS, gid, server.MESHES, "tb1", server.BOARD_LIBS)
 assert len(bg["set"]) == 8 and {s["lib"] for s in bg["set"]} == {h["id"] for h in bg["library"]} and bg["board"] == "tb1"
 assert next(b for b in get("/api/boards")["boards"] if b["id"] == "tb1")["gyms"] == [gid], "where it can be set (editors: here, with no token, anyone)"
@@ -290,5 +295,7 @@ assert on["status"] == "done" and on["found"] and on["mode"] == "board" and on["
 assert [h.get("set") for h in on["holds"]] == want and on["totals"]["missing"] == 0, [h.get("set") for h in on["holds"]]
 assert len(on["on_wall"]) == 8 and {o["lib"] for o in on["on_wall"]} <= {e["id"] for e in on["board_library"]}
 assert all(e["glb"].startswith("/boards/tb1/holds/") for e in on["board_library"])
+called = {h["id"]: f"F{i + 1}" for i, h in enumerate(record["holds"])}
+assert [h.get("site") for h in on["holds"]] == [called[x] for x in want] and all(o["site"] == called[o["id"]] for o in on["on_wall"])
 
 print("ok")

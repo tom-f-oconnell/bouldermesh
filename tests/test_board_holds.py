@@ -166,6 +166,29 @@ kg = boardholds.identify_grid(moon(kname, -1.5, "I", {x["id"]: x for x in KILTER
 assert kg["ok"] and sorted(h["id"] for h in kg["holds"]) == sorted(kname) and kg["columns_by"] == "holds", kg.get("why")
 assert all(h["id"] == t for h, t in ((h, next(x["truth"] for x in moon(kname, -1.5, "I", {x["id"]: x for x in KILTER})["holds"] if x["id"] == h["hold"])) for h in kg["holds"]))
 assert not boardholds.identify_grid(moon(["A1", "K1"] + [f"F{r}" for r in range(1, 19)] + ["F18"]), SITES, 11, 12, 200.0)["ok"], "more rows than a Mini has"
+# a Tension Board 1 seen only up to its 12th row: which row is which said by where its kickboard meets it, not by its
+# top holds; and a few holds round it on the same wall (another of the gym's walls) left out
+TB1 = boards.grid("tb1-full")
+assert len(TB1) == 198 and boards.has_kickboard("tb1-full") and not boards.has_kickboard("tb1-short")
+assert [x["id"] for x in boards.grid("tb1-short-narrow")][:2] == ["B.5 1", "C.5 1"] and len(boards.grid("tb1-short")) == 165
+tname = ["A1", "K1", "F1", "C2", "H3", "E4", "J5", "B6", "G7", "D8", "I9", "F10", "A11", "K12", "E12", "C10", "H8", "J2", "B3", "G5"]
+tsite = {x["id"]: x for x in TB1}
+tr = moon(tname, 1.0, "F", tsite)
+a0 = np.array([-0.05, -1.6])        # moon()'s grid (0, 0) on its panel
+pp = tr["panels"][0]
+pu, pv, pn = (np.array(pp[k]) for k in ("u", "v", "n"))
+kn = math.cos(math.radians(35)) * pn - math.sin(math.radians(35)) * pv
+tr["panels"].append({"id": "kb", "kind": "wall", "o": pp["o"], "u": pp["u"], "v": pp["v"], "n": (kn / np.linalg.norm(kn)).tolist(),
+                     "outline": [[a0[0] - 1.1, a0[1] - 0.45], [a0[0] + 1.1, a0[1] - 0.45], [a0[0] + 1.1, a0[1] - 0.03], [a0[0] - 1.1, a0[1] - 0.03]]})
+for k, (x, y) in enumerate(((2.4, 0.5), (2.5, 1.1))):     # two holds of the gym's own, off to the right on the same wall
+    M = np.array(tr["holds"][0]["matrix"]).reshape(4, 4).T
+    M[:3, 3] = (np.array(pp["o"]) + (a0[0] + x) * pu + (a0[1] + y) * pv) / MPU
+    tr["holds"].append({**tr["holds"][0], "id": f"stray{k}", "matrix": M.T.ravel().tolist(), "truth": None})
+tg = boardholds.identify_grid(tr, TB1, 11, 18, boards.grid_pitch("tb1-full"), kick=True)
+said, truth = {h["hold"]: h["id"] for h in tg["holds"]}, {h["id"]: h["truth"] for h in tr["holds"] if h["truth"]}
+assert tg["ok"] and tg["rows_by"] == "kickboard" and said == truth, (tg.get("why"), {k: (said.get(k), v) for k, v in truth.items() if said.get(k) != v})
+by_top = boardholds.identify_grid(tr, TB1, 11, 18, boards.grid_pitch("tb1-full"))
+assert by_top["rows_by"] == "top" and {h["id"] for h in by_top["holds"]} >= {"A7", "K18"}, "without it, its top holds would be the 18th row"
 
 # ---- the server: confirmed, identified on the gyms' thread; counted for editors alone; unsaid, dropped
 import gyms  # noqa: E402

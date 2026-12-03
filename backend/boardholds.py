@@ -25,7 +25,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-VERSION = 1             # captures identified by an older identify() are identified again
+VERSION = 2             # captures identified by an older identify() are identified again (2: the TB1 by its grid)
 PHOTOS_MOST = 8         # photos lined up with the layout, at most: the ones that show most of the holds, spread out
 SEEN_LEAST = 5          # a photo is tried only if the mesh's cameras put this many of the holds in it
 MATCH_MM = 50.0         # a hold is the layout's hold within this of where it's put (the lattice's sites are 141 mm apart)
@@ -167,6 +167,7 @@ def identify(rec: dict, cams: list[dict], photos: Path, layout: list[dict], most
 
 GRID_ROTATE_DEG = 4.0   # the grid's turn on its panel is looked for this far either way (the mesh's up is a few degrees off at worst)
 GRID_MATCH_MM = 60.0    # a hold is the grid's site within this of where it's put
+GRID_STRAY = 0.1        # of the holds on its wall, at most this share may be round the board, not on it (TB1 at The Post: 5 of 145)
 
 
 def _rigid2(a, b):
@@ -178,19 +179,41 @@ def _rigid2(a, b):
     return R, mb - R @ ma
 
 
-def identify_grid(rec: dict, sites: list[dict], columns: int, rows: int, pitch: float) -> dict:
+def _kickboard(rec: dict, pan: dict, B, R, t, o, u, v, n) -> float | None:
+    """Where a board's kickboard meets it, in the board's frame (mm up from its bottom row's sites, as the grid's fit
+    puts them): the top of a wall panel out of the board's plane, below its holds and across from under them (gyms.board_panels()'s
+    rule), else None."""
+    import numpy as np
+    import gyms
+    lo, (x0, x1) = float(B[:, 1].min()), (float(B[:, 0].min()), float(B[:, 0].max()))
+    best = None
+    for p in rec.get("panels") or []:
+        if p["id"] == pan["id"] or p.get("kind") not in (None, "wall") or not p.get("outline") or not p.get("n") \
+                or math.degrees(math.acos(min(1.0, abs(float(np.dot(p["n"], n)))))) <= gyms.BOARD_DEG:
+            continue
+        pts = np.array([np.array(p["o"]) + a * np.array(p["u"]) + b * np.array(p["v"]) for a, b in p["outline"]])
+        q = np.c_[(pts - o) @ u, (pts - o) @ v] * 1000.0 @ R.T + t
+        top, (b0, b1) = float(q[:, 1].max()), (float(q[:, 0].min()), float(q[:, 0].max()))
+        if abs(top - lo) <= gyms.KICK_M * 1000.0 and min(x1, b1) - max(x0, b0) >= 0.5 * (b1 - b0) and (best is None or top > best):
+            best = top
+    return best
+
+
+def identify_grid(rec: dict, sites: list[dict], columns: int, rows: int, pitch: float, kick: bool = False) -> dict:
     """Which of a gym capture's holds is at which site of a board's grid (boards.grid()), from its holds alone.
 
     The board is the panel most of the holds are on (gyms.RECORD's panels: v up it, u to the right). The holds' places
     on it are held against an even grid of `pitch`, turned a few degrees each way, its offset the one most of them sit
-    nearest (a circular mean); which row is which is said by the highest holds, on the top row, and which column by the
-    outermost holds where they span the board, else by the panel's middle being the middle column. Then the grid is
+    nearest (a circular mean), and holds round it on the same wall left out where they'd span more than the board does;
+    which row is which is said by its kickboard where it has one (`kick`: its bottom row is where the kickboard meets
+    it), else by the highest holds, on the top row; and which column by the outermost holds where they span the board,
+    else by the panel's middle being the middle column. Then the grid is
     fitted to the sites so named, and every hold on the panel is the site nearest where that puts it.
 
     Returns:
         as identify()'s, each hold's `id` and `shape` its site's name, its shape_matrix taking its library model to the
         board at its site (the turn it's set at, as no layout says it), and `grid` True; and `columns_by` ("holds" or
-        "panel").
+        "panel"), and `rows_by` ("kickboard" or "top").
     """
     import numpy as np
     mpu = float(rec.get("metres_per_unit") or 0)
@@ -204,8 +227,13 @@ def identify_grid(rec: dict, sites: list[dict], columns: int, rows: int, pitch: 
     if pan.get("kind") not in (None, "wall"):
         return {**base, "ok": False, "why": "most of its holds aren't on a wall"}
     o, u, v, n = (np.array(pan[k], float) for k in ("o", "u", "v", "n"))
-    mine = [h for h in holds if h.get("panel") == pan["id"]]
-    P = np.array([np.array(h["matrix"], float)[12:15] for h in mine]) * mpu
+    # and the holds on any panel in its plane: a board is often found as two panels, side by side
+    import gyms
+    same = {k for k, p in panels.items() if p.get("n") and math.degrees(math.acos(min(1.0, abs(float(np.dot(p["n"], n)))))) <= gyms.BOARD_DEG}
+    P = np.array([np.array(h["matrix"], float)[12:15] for h in holds]) * mpu
+    near = np.abs((P - o) @ n) <= gyms.BOARD_OFF_M
+    mine = [h for h, k in zip(holds, near) if h.get("panel") == pan["id"] or (k and h.get("panel") in same)]
+    P = P[[k for k, h in enumerate(holds) if h.get("panel") == pan["id"] or (near[k] and h.get("panel") in same)]]
     uv = np.c_[(P - o) @ u, (P - o) @ v] * 1000.0
     best = None
     for deg in np.arange(-GRID_ROTATE_DEG, GRID_ROTATE_DEG + 1e-9, 0.25):
@@ -221,7 +249,13 @@ def identify_grid(rec: dict, sites: list[dict], columns: int, rows: int, pitch: 
     _, deg, q, off = best
     ci, ri = np.round((q - off) / pitch).astype(int).T
     if ci.max() - ci.min() + 1 > columns or ri.max() - ri.min() + 1 > rows + 1:
-        return {**base, "ok": False, "why": f"its holds span {ci.max() - ci.min() + 1} columns and {ri.max() - ri.min() + 1} rows, more than the board has"}
+        # more than the board's span: what's found round it on the same wall left out, the board being where most are
+        c_lo = max(range(ci.min(), max(ci.min(), ci.max() - columns + 1) + 1), key=lambda c: int(((ci >= c) & (ci < c + columns)).sum()))
+        r_lo = max(range(ri.min(), max(ri.min(), ri.max() - rows + 1) + 1), key=lambda c: int(((ri >= c) & (ri < c + rows)).sum()))
+        inside = (ci >= c_lo) & (ci < c_lo + columns) & (ri >= r_lo) & (ri < r_lo + rows)
+        if inside.sum() < max(PAIRS_LEAST, (1 - GRID_STRAY) * len(ci)):
+            return {**base, "ok": False, "why": f"its holds span {ci.max() - ci.min() + 1} columns and {ri.max() - ri.min() + 1} rows, more than the board has"}
+        mine, uv, q, ci, ri = [h for h, k in zip(mine, inside) if k], uv[inside], q[inside], ci[inside], ri[inside]
     if ci.max() - ci.min() + 1 == columns:
         c0, columns_by = ci.min(), "holds"
     else:       # the panel's middle is the board's
@@ -233,19 +267,26 @@ def identify_grid(rec: dict, sites: list[dict], columns: int, rows: int, pitch: 
         c0 = min(max(c0, ci.max() - columns + 1), ci.min())
     by = {(s["col"], s["row"]): s for s in sites}
     xy = np.array([[s["x"], s["y"]] for s in sites], float)
-    first = {k: by.get((int(c - c0), int(r - ri.max() + rows))) for k, (c, r) in enumerate(zip(ci, ri))}
-    pairs = [(k, s) for k, s in first.items() if s]
-    if len(pairs) < PAIRS_LEAST:
-        return {**base, "ok": False, "why": f"only {len(pairs)} of its holds sit on the board's grid"}
-    R, t = _rigid2(uv[[k for k, _ in pairs]], np.array([[s["x"], s["y"]] for _, s in pairs]))
+    down = 0        # rows the top hold is below the top row: said by the kickboard, where there is one
     for _ in range(2):
+        first = {k: by.get((int(c - c0), int(r - ri.max() + rows - down))) for k, (c, r) in enumerate(zip(ci, ri))}
+        pairs = [(k, s) for k, s in first.items() if s]
+        if len(pairs) < PAIRS_LEAST:
+            return {**base, "ok": False, "why": f"only {len(pairs)} of its holds sit on the board's grid"}
+        R, t = _rigid2(uv[[k for k, _ in pairs]], np.array([[s["x"], s["y"]] for _, s in pairs]))
+        for _ in range(2):
+            B = uv @ R.T + t
+            matched = _nearest(B, xy, GRID_MATCH_MM)
+            if len(matched) < PAIRS_LEAST:
+                return {**base, "ok": False, "why": f"only {len(matched)} of its holds are near the grid's sites once it's fitted"}
+            R, t = _rigid2(uv[list(matched)], xy[[j for j, _ in matched.values()]])
         B = uv @ R.T + t
         matched = _nearest(B, xy, GRID_MATCH_MM)
-        if len(matched) < PAIRS_LEAST:
-            return {**base, "ok": False, "why": f"only {len(matched)} of its holds are near the grid's sites once it's fitted"}
-        R, t = _rigid2(uv[list(matched)], xy[[j for j, _ in matched.values()]])
-    B = uv @ R.T + t
-    matched = _nearest(B, xy, GRID_MATCH_MM)
+        fold = _kickboard(rec, pan, B, R, t, o, u, v, n) if kick else None
+        if fold is None or round(fold / pitch) == 0 or down:
+            break
+        down += int(round(fold / pitch))       # the bottom row is the one at the kickboard's top
+    rows_by = "kickboard" if kick and fold is not None else "top"
     rms = float(np.sqrt(np.mean([d ** 2 for _, d in matched.values()])))
     bx, byy = R[0, 0] * u + R[0, 1] * v, R[1, 0] * u + R[1, 1] * v
     to_board = np.eye(4)        # mesh metres to the board's, its origin where the grid's (0, 0) is
@@ -260,7 +301,7 @@ def identify_grid(rec: dict, sites: list[dict], columns: int, rows: int, pitch: 
         out.append({"hold": h["id"], "lib": h.get("lib"), "id": site["id"], "shape": site["id"], "mirrored": False, "turn": None, "grid": True,
                     "off_mm": round(d, 1), "shape_matrix": [round(float(x), 6) for x in M.T.ravel()], "full": bool(h.get("full")),
                     "seen": float(h.get("seen") or 0)})
-    return {**base, "ok": True, "holds": out, "rms_mm": round(rms, 1), "scale": 1.0, "columns_by": columns_by, "turn_deg": round(float(deg), 2)}
+    return {**base, "ok": True, "holds": out, "rms_mm": round(rms, 1), "scale": 1.0, "columns_by": columns_by, "rows_by": rows_by, "turn_deg": round(float(deg), 2)}
 
 
 def pool(identified: list[dict]) -> dict[str, dict]:

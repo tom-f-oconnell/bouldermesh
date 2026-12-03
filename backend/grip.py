@@ -22,6 +22,7 @@ Directions are in a frame of the patch's own: x to the right (facing the surface
 from __future__ import annotations
 
 import math
+import threading
 from pathlib import Path
 
 VERSION = 2
@@ -666,7 +667,7 @@ def save(path: Path, recs: dict, **more) -> None:
         for k in KEYS:
             out[f"{name}/{k}"] = rec[k]
         out[f"{name}/numbers"] = np.array([float(rec.get(k, 0)) for k in NUMBERS])
-    tmp = Path(str(path) + ".partial.npz")
+    tmp = Path(f"{path}.{threading.get_ident()}.partial.npz")      # two threads may measure one library at once
     np.savez_compressed(tmp, **out, **more)
     tmp.replace(path)
 

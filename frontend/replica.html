@@ -314,7 +314,7 @@ function drawing(plan, panel, mine, lib, others, pics) {
     return `<g><title>${esc(m.n + ': ' + (m.h.hold ? m.h.hold.text : ''))}</title>
       ${pic ? image(pic, m.u, m.v, `filter="url(#ol-${esc(m.h.role)})"`) : `<circle cx="${X(m.u)}" cy="${Y(m.v)}" r="${r.toFixed(3)}" fill="${fill}" fill-opacity="0.55" stroke="var(--${m.h.role})" stroke-width="0.014"/>
       ${m.h.turn_deg != null ? `<line x1="${X(m.u)}" y1="${Y(m.v)}" x2="${X(m.u - r * Math.sin(t))}" y2="${Y(m.v + r * Math.cos(t))}" stroke="var(--${m.h.role})" stroke-width="0.014"/>` : ''}`}
-      <text x="${X(m.u + right + 0.02)}" y="${Y(m.v - 0.03)}" font-size="0.085" fill="var(--fg)">${m.n}</text></g>`;
+      <text x="${X(m.u + right + 0.02)}" y="${Y(m.v - 0.03)}" font-size="0.085" fill="var(--fg)">${m.n}${m.h.site ? ' ' + esc(m.h.site) : ''}</text></g>`;
   }).join('');
   const nuts = ((plan.tnuts || {})[panel.id] || []).map(t => `<circle class="tnut" cx="${X(t[0])}" cy="${Y(t[1])}" r="0.012"><title>A T-nut</title></circle>`).join('');
   const outline = (panel.outline || []).length ? `<polygon points="${panel.outline.map(p => X(p[0]) + ',' + Y(p[1])).join(' ')}" fill="var(--wall)" stroke="var(--line)" stroke-width="0.01"/>` : '';
@@ -381,9 +381,10 @@ async function planPage() {
     const e = lib[h.lib] || {}, sw = e.colours && e.colours[0] ? `<span class="sw" style="background:${esc(e.colours[0].rgb)}"></span>${esc(e.colours[0].name || '')} ` : '';
     const prev = placed.slice(0, i).reverse().find(o => o.panel === m.panel);
     const step = prev ? `${Math.round(100 * Math.abs(m.u - prev.u))} cm ${m.u >= prev.u ? 'right' : 'left'}, ${Math.round(100 * Math.abs(m.v - prev.v))} cm ${m.v >= prev.v ? 'up' : 'down'} from ${prev.n}` : m === first ? (plan.mode === 'free' ? 'the first: put it where the climb should start, and the rest from it' : 'where it is: see the drawing') : 'on another panel';
+    const which = plan.mode === 'board' ? (h.site ? `<b>${esc(h.site)}</b>` : '<span class="mute">not named</span>') : `${sw}<a href="/in/gym/${gid}">${esc(h.lib)}</a>${h.set ? ' <small>as it\'s set</small>' : ''}`;
     const next = (h.others || []).map(o => `${esc(o.lib)} at ${o.turn_deg.toFixed(0)}° (${o.unlike.toFixed(2)})`).join(', ');
     return `<tr><td class="n">${m.n}</td><td>${role}</td><td>${rock}</td>
-      <td>${sw}<a href="/in/gym/${gid}">${esc(h.lib)}</a>${h.set ? ' <small>as it\'s set</small>' : ''}<br><small>${esc(h.hold ? h.hold.text : '')}</small></td>
+      <td>${which}<br><small>${esc(h.hold ? h.hold.text : '')}</small></td>
       <td class="n">${h.turn_deg != null ? h.turn_deg.toFixed(0) + '°' : ''}</td><td>${step}${plan.tnuts_on ? `<br><small class="${h.no_tnut ? 'bad' : ''}">${h.no_tnut ? 'no T-nut near' : `on a T-nut, ${h.moved_cm} cm from where wanted${h.bolt_found ? '' : ' (bolt hole not found: by its middle)'}`}</small>` : ''}</td>
       <td class="n ${unlikeClass(h.unlike)}">${h.unlike != null ? h.unlike.toFixed(2) : '?'}</td>
       <td class="n ${spaceClass(h.spacing_cm)}">${h.spacing_cm.toFixed(1)} cm</td>
@@ -398,7 +399,7 @@ async function planPage() {
     <div class="walls">${used.map(p => drawing(plan, p, placed.filter(m => m.panel === p), lib, others.filter(o => o.panel === p), pics)).join('')}</div>
     <p class="mute">Outlines: <span class="start">start</span>, <span class="hand">hand</span>, <span class="finish">finish</span>, <span class="foot">foot</span>, as the site's 3D view colours them. Turns are anticlockwise, seen from in front, from the way the hold was up when the library first saw it.</p>
     <h2>Hold by hold</h2>
-    <div class="scroll"><table><tr><th>#</th><th>Role</th><th>The rock's hold</th><th>The gym's hold, as put</th><th>Turned</th><th>Where, along the wall</th><th>Unlike</th><th>Spacing out</th><th>Wall against rock</th><th>Next best</th></tr>${rows}</table></div>
+    <div class="scroll"><table><tr><th>#</th><th>Role</th><th>The rock's hold</th><th>${plan.mode === 'board' ? 'The board\'s hold' : 'The gym\'s hold, as put'}</th><th>Turned</th><th>Where, along the wall</th><th>Unlike</th><th>Spacing out</th><th>Wall against rock</th><th>Next best</th></tr>${rows}</table></div>
     <p class="mute">Made ${when(plan.made)}${plan.took_s ? ` in ${plan.took_s} s` : ''}. Spacing out: how far a hold is from where the rock's is, against the holds round it.
       Wall against rock: how much steeper (+) the gym's wall is there.</p>`;
   say('');

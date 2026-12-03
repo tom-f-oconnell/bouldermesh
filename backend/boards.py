@@ -55,6 +55,12 @@ MOON_JOINT_MM = 20.0
 # app, but which columns of a bigger board a smaller one's are isn't known here, so a name is of its size's grid
 KILTER_PITCH_MM = 200.0
 KILTER_GRIDS = {"7x10": (11, 15), "8x12": (12, 18), "12x12": (18, 18), "12x14": (18, 21), "16x12": (24, 18)}
+# a Tension Board 1's holds are named by place as well, as Tension's app names them: a column, A to K from the left, and a
+# row, 1 to 18 from the bottom of its board (KB1 and KB2 are its kickboard's, below; not named here). Its holes are 8
+# inches apart both ways (the two TB1 captures at The Post fit a square grid of 199 to 203 mm, Dec 3); a Short is
+# rows 1 to 15, and a Short and narrow columns B.5 to I.5, half a column over from the others
+TB1_PITCH_MM = 203.2
+TB1_ROWS = {"full": 18, "half-kickboard": 18, "no-kickboard": 18, "short": 15, "short-narrow": 15}
 LOOK_VERSION = 1        # captures looked at by an older look() are looked at again
 LOOK_PHOTOS = 6         # a capture's photos lined up with the boards, at most: spread through it
 LOOK_LEAST = 2          # it looks like a board if this many of them line up with one of its layouts,
@@ -433,7 +439,7 @@ class Store:
 
 def grid(vid: str) -> list[dict] | None:
     """A board's sites named by its grid, for a board whose holds are known by where they are (the MoonBoard, the
-    Kilter Board Original), not by a layout kept here: [{id ("F7"), col, row, x, y (mm: x from the middle column, to
+    Kilter Board Original, the Tension Board 1), not by a layout kept here: [{id ("F7"), col, row, x, y (mm: x from the middle column, to
     the right as you face it; y up from the bottom row)}]; None for any other board."""
     v = variants().get(vid)
     if not v:
@@ -443,15 +449,24 @@ def grid(vid: str) -> list[dict] | None:
     elif v["family"] == "kilter-original" and vid.rsplit("-", 1)[1] in KILTER_GRIDS:
         cols, rows = KILTER_GRIDS[vid.rsplit("-", 1)[1]]
         letters, pitch, joints = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[:cols], KILTER_PITCH_MM, ()
+    elif v["family"] == "tb1":
+        end = vid[len("tb1-"):]
+        letters = [f"{c}.5" for c in "BCDEFGHI"] if end == "short-narrow" else list(MOON_COLUMNS)
+        rows, pitch, joints = TB1_ROWS[end], TB1_PITCH_MM, ()
     else:
         return None
     mid = (len(letters) - 1) / 2
-    return [{"id": f"{c}{r}", "col": i, "row": r, "x": (i - mid) * pitch, "y": (r - 1) * pitch + MOON_JOINT_MM * sum(r > j for j in joints)}
+    return [{"id": f"{c}{r}" if len(c) == 1 else f"{c} {r}", "col": i, "row": r, "x": (i - mid) * pitch, "y": (r - 1) * pitch + MOON_JOINT_MM * sum(r > j for j in joints)}
             for r in range(1, rows + 1) for i, c in enumerate(letters)]
 
 
+def has_kickboard(vid: str) -> bool:
+    """Whether a board's grid starts at a kickboard: its bottom row is where the kickboard meets it (boardholds.identify_grid())."""
+    return vid in ("tb1-full", "tb1-half-kickboard")
+
+
 def grid_pitch(vid: str) -> float:
-    return KILTER_PITCH_MM if vid.startswith("kilter-") else MOON_PITCH_MM
+    return KILTER_PITCH_MM if vid.startswith("kilter-") else TB1_PITCH_MM if vid.startswith("tb1-") else MOON_PITCH_MM
 
 
 def board_of(rec: dict | None) -> str | None:

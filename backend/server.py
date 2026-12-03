@@ -3565,6 +3565,8 @@ def make_gym(mid: str, force: bool = False) -> bool:
         replica_mod.library(GYMS / gym["id"])       # gyms' thread: for the gym's page, and so that a replica needn't wait for it
     except Exception as e:  # noqa: BLE001 - a line on a page: the library itself is done
         log(f"gym: measuring what a hand gets from its library's holds failed ({type(e).__name__}: {e})")
+    for fam in sorted({h["board"]["family"] for h in (gyms_mod.record(MESHES / mid) or {}).get("holds") or [] if h.get("board")}):
+        measure_board(fam, log)
     if waiting and mid not in _gyms_again:      # its gym's other meshes' packs were being made: once more, for the ties
         _gyms_again.add(mid)
         timer = threading.Timer(GYM_AGAIN_S, lambda: (gyms_mod.record(MESHES / mid) or {}).get("ties") == found.get("ties") and _gym_again(mid))
@@ -4254,6 +4256,11 @@ def make_replica(stub: dict) -> dict:
         say(status="making", step="setting", name=name)
         got = replica_mod.plan(cl, gym, "as set" if stub["mode"] == "board" else stub["mode"], tnuts=bool(stub.get("tnuts")))
         got["mode"] = stub["mode"]      # a board's is set as its holds are, on it alone
+        if stub["mode"] == "board":     # and each hold called by its place on the board, where that's known
+            names = board_sites(gid)
+            for h in got.get("holds") or []:
+                if h.get("set") and names.get((gym["mesh"], h["set"])):
+                    h["site"] = names[(gym["mesh"], h["set"])]
         try:
             sized = json.loads((MESHES / mid / "scale.json").read_text())
         except (OSError, ValueError):
@@ -4315,7 +4322,9 @@ def replica_view(gid: str, pid: str) -> dict | None:
     if got.get("mode") in ("as set", "board") and got.get("status") == "done":
         records = [r for r in (gyms_mod.record(MESHES / x) for x in gym_meshes(gym)) if r]
         fam = got.get("board") if got["mode"] == "board" else None
-        got["on_wall"] = [{"id": s["hold"], "lib": s.get("board_lib") if fam else s.get("lib"), "p": s["p"], "r_m": s.get("r_m"), "matrix": s.get("matrix")}
+        names = board_sites(gid) if fam else {}
+        got["on_wall"] = [{"id": s["hold"], "lib": s.get("board_lib") if fam else s.get("lib"), "p": s["p"], "r_m": s.get("r_m"), "matrix": s.get("matrix"),
+                           **({"site": names[(s["mesh"], s["hold"])]} if (s["mesh"], s["hold"]) in names else {})}
                           for s in gyms_mod.set_now(GYMS / gid, records) if s["section"] == got.get("section") and (s.get("board") == fam if fam else not s.get("board"))]
     if got.get("board"):        # its holds' models are its board library's: for the page to draw them by
         lib = holdlib.Library(gyms_mod.board_dir(BOARD_LIBS, got["board"]))
@@ -21467,6 +21476,24 @@ def board_said(pid: str) -> dict:
             "state": rec.get("state"), "variant": rec.get("variant")}
 
 
+def board_sites(gid: str) -> dict[tuple[str, str], str]:
+    """What a gym's board captures' holds are called on their board, where its grid or layout said (board_identify()):
+    {(mesh, hold): "F7"}."""
+    return {(got["mesh"], h["hold"]): h["id"] for got in BOARDS.identified() if got.get("ok") and got.get("gym") == gid and got.get("mesh")
+            for h in got.get("holds") or []}
+
+
+def measure_board(family: str, log=None) -> None:
+    """A board library's holds measured for the hand (replica.library(): each once a model, as a gym's are after its
+    captures), on the gyms' thread, so that a climb set on the board needn't wait for it."""
+    try:
+        replica_mod.library(gyms_mod.board_dir(BOARD_LIBS, family))
+    except Exception as e:  # noqa: BLE001 - its plans measure what's left
+        print(f"measuring the {family} library's holds failed ({type(e).__name__}: {e})", flush=True)
+        if log:
+            log(f"board: measuring what a hand gets from its library's holds failed ({type(e).__name__}: {e})")
+
+
 def board_identify(pid: str) -> dict | None:
     """Which of a confirmed board capture's holds is which of its board's (boardholds.identify(), on the gyms'
     thread), kept for its shapes' models; dropped for a capture no longer said to be a board. None if there's nothing
@@ -21492,8 +21519,10 @@ def board_identify(pid: str) -> dict | None:
         except (OSError, ValueError):
             cams = []
         got = boardholds.identify(rec, cams, PROJECTS / pid / "photos", layout) if layout else \
-            boardholds.identify_grid(rec, sites, max(x["col"] for x in sites) + 1, max(x["row"] for x in sites), boards_mod.grid_pitch(vid))
+            boardholds.identify_grid(rec, sites, max(x["col"] for x in sites) + 1, max(x["row"] for x in sites), boards_mod.grid_pitch(vid),
+                                     kick=boards_mod.has_kickboard(vid))
     BOARDS.keep_holds(pid, {**head, **got})
+    measure_board(boards_mod.variants()[vid]["family"], lambda line: append_log(pid, line))
     label = boards_mod.variants()[vid]["label"]
     append_log(pid, f"board: {len(got['holds'])} of its {got.get('of', 0)} holds are the {label}'s, "
                + (f"by its layout ({got.get('lined', 0)} photos lined up)" if layout else f"named by its grid ({got.get('rms_mm')} mm off it, columns by the {got.get('columns_by')})")

@@ -967,7 +967,7 @@ def board_gym(root: Path, gid: str, meshes: Path, family: str, boards_dir: Path,
     library's (gyms.run()'s `board`). The section is the one of the gym's walls most of the board's holds are on.
 
     Returns:
-        plan()'s gym, as gym() has it, with "board" (the family).
+        plan()'s gym, as gym() has it, with "board" (the family) and "mesh" (the capture its holds are from).
 
     Raises:
         ValueError: no such gym, or none of its walls has that board's holds known on it.
@@ -988,14 +988,15 @@ def board_gym(root: Path, gid: str, meshes: Path, family: str, boards_dir: Path,
     for s in on:
         counts[s["section"]] = counts.get(s["section"], 0) + 1
     sec = next(x for x in sections if x["id"] == max(counts, key=counts.get))
-    there = []
+    there, mesh = [], None
     for s in on:
         if s["section"] == sec["id"]:
+            mesh = s["mesh"]
             M = np.asarray(s["matrix"], float).reshape(4, 4).T
             there.append(instance(s["hold"], s["board_lib"], M[:3, 3], M[:3, :3]))
     sizes = [{"id": x["id"], "area_m2": round(sum(p.get("area_m2") or 0 for p in x["panels"]), 2), "panels": len(x["panels"])} for x in sections]
     return {"id": gid, "name": about.get("name"), "section": sec["id"], "sections": sizes, "panels": section_panels(sec),
-            "library": library(gyms.board_dir(boards_dir, family), progress), "set": there, "board": family}
+            "library": library(gyms.board_dir(boards_dir, family), progress), "set": there, "board": family, "mesh": mesh}
 
 
 def section_panels(sec: dict) -> list[dict]:
