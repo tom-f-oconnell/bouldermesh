@@ -1865,6 +1865,7 @@ function drawBoardCaptures(){
       : `<div class="row"><select class="grow" aria-label="Which board">${boardOptions(c.looked?.variant)}</select>
         <button class="sm" data-do="confirm">Confirm</button><button class="sm sec" data-do="reject">Not a board</button></div>`}</div>`).join('')
     || '<div class="status">None yet: gym captures are looked at for a board once meshed.</div>';
+  if (editor) $('#b-caps').insertAdjacentHTML('beforeend', '<div class="meta">A capture not listed here (none was found to look like a board): say which board it is in the <b>Board?</b> column of its gym\'s captures, on the gym\'s page.</div>');
 }
 async function sayBoardCapture(project, decision, variant){
   try {
