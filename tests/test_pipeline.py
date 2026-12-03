@@ -1642,4 +1642,31 @@ for gives, want_device, want_runs in (((78,), "gpu", []), ((7, 78), "gpu", ["1"]
     assert fell == (["feature_extractor"] if want_device == "gpu+cpu" else []), fell
 assert pipeline._extract_left_out([], pathlib.Path("/db"), 78, "cpu", pathlib.Path("/work"), lambda s: None) == "cpu"
 print("photos left out on the GPU OK")
+
+# ---- CPU SIFT killed for memory: again with half the threads, as long as it's for memory
+import diagnostics
+for fails, oom, want in ((0, True, ["16"]), (2, True, ["16", "8", "4"]), (1, False, None), (9, True, None)):
+    runs = []
+    def killed(cmd, cwd, log, watch=None, fails=fails, oom=oom):
+        runs.append(cmd[cmd.index("--FeatureExtraction.num_threads") + 1])
+        if len(runs) <= fails:
+            raise diagnostics.ToolFailed("colmap4", -9, None, 1 if oom else 0)
+    saved = pipeline._run
+    pipeline._run = killed
+    try:
+        pipeline._extract_on_cpu(["colmap", "feature_extractor", "--FeatureExtraction.num_threads", "16"], 16, pathlib.Path("/w"), lambda s: None)
+        assert want is not None and runs == want, (fails, oom, runs)
+    except diagnostics.ToolFailed:
+        assert want is None, (fails, oom, runs)
+    finally:
+        pipeline._run = saved
+# a thread's memory for 24 MP photos, as Johnny can't lead's took (1.5 GB each)
+with tempfile.TemporaryDirectory() as td:
+    from PIL import Image
+    Image.new("RGB", (5712, 4284)).save(pathlib.Path(td) / "big.jpg")
+    Image.new("RGB", (2000, 1500)).save(pathlib.Path(td) / "small.jpg")
+    gb = pipeline.extract_gb_each(sorted(pathlib.Path(td).iterdir()))
+    assert 1.3 < gb < 1.6, gb
+    assert abs(pipeline.extract_gb_each([pathlib.Path(td) / "small.jpg"]) - (pipeline.EXTRACT_GB_PER_THREAD + 3e6 * 16 / 1e9)) < 1e-9
+print("CPU SIFT's memory OK")
 print("ALL PIPELINE TESTS PASSED")

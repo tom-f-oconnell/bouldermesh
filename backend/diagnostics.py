@@ -65,6 +65,7 @@ class ToolFailed(RuntimeError):
     def __init__(self, tool: str, code: int, sender: str | None = None, oom_kills: int = 0, detail: str = ""):
         self.tool = Path(tool).name
         self.code = code
+        self.oom = code == -9 and not sender and oom_kills > 0     # killed for memory: worth trying again with less
         super().__init__(f"{self.tool} {describe_exit(code, sender, oom_kills)}" + (f": {detail}" if detail else ""))
 
 

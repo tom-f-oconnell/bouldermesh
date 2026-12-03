@@ -317,14 +317,34 @@ def memory_free_gb() -> float | None:
     return free
 
 
-def extract_threads() -> tuple[int, str]:
-    """Feature extraction's threads (cpu_budget(), fewer where the memory free can't take that many at
-    EXTRACT_GB_PER_THREAD), and why, for the log."""
+def extract_threads(gb_each: float = EXTRACT_GB_PER_THREAD) -> tuple[int, str]:
+    """Feature extraction's threads (cpu_budget(), fewer where the memory free can't take that many at gb_each, a
+    thread's memory: EXTRACT_GB_PER_THREAD, or extract_gb_each()'s for own photos), and why, for the log."""
     n, free = cpu_budget(), memory_free_gb()
-    fits = max(1, int((free - EXTRACT_RESERVE_GB) / EXTRACT_GB_PER_THREAD)) if free is not None else n
+    fits = max(1, int((free - EXTRACT_RESERVE_GB) / gb_each)) if free is not None else n
     if fits < n:
-        return fits, f"{fits} threads, as {free:.0f} GB of memory is free (about {EXTRACT_GB_PER_THREAD:g} GB each), of {n} cores"
+        return fits, f"{fits} threads, as {free:.0f} GB of memory is free (about {gb_each:.1f} GB each), of {n} cores"
     return n, f"{n} threads, one a core it's given"
+
+
+OWN_MAX_IMAGE_SIZE = 3200       # COLMAP's own --FeatureExtraction.max_image_size, which own photos are extracted at
+DECODED_BYTES_A_PIXEL = 16      # a photo as read, before it's made smaller for SIFT
+
+
+def extract_gb_each(photos: list[Path]) -> float:
+    """CPU SIFT's memory a thread for own photos: EXTRACT_GB_PER_THREAD's, made for 2400 px, scaled to the size SIFT
+    is given (the longest side, at most OWN_MAX_IMAGE_SIZE), and the largest photo as read. Johnny can't lead's 24 MP
+    iPhone photos took 1.5 GB a thread (Dec 2026: 16 threads, 23.8 GB, killed on disco's 30 GB); this gives 1.46."""
+    from PIL import Image
+    side, pixels = 2400, 0
+    for f in photos:
+        try:
+            with Image.open(f) as im:
+                w, h = im.size
+        except Exception:
+            continue
+        side, pixels = max(side, min(max(w, h), OWN_MAX_IMAGE_SIZE)), max(pixels, w * h)
+    return EXTRACT_GB_PER_THREAD * (side / 2400) ** 2 + pixels * DECODED_BYTES_A_PIXEL / 1e9
 
 
 def mvs_threads() -> list[str]:
@@ -1397,7 +1417,8 @@ def extracted(db: Path) -> int | None:
             con.close()
     except sqlite3.Error:
         return None
-def _extract_left_out(cmd: list[str], db: Path, n_images: int, device: str, work: Path, log: Log) -> str:
+def _extract_left_out(cmd: list[str], db: Path, n_images: int, device: str, work: Path, log: Log,
+                      gb_each: float = EXTRACT_GB_PER_THREAD) -> str:
     """After feature extraction on the GPU: the photos it left out, tried again on the GPU and then done on the CPU.
 
     COLMAP 4.2.1's GPU SIFT carries on past a GPU that ran out of memory or whose context broke, leaving photos out
@@ -1427,10 +1448,34 @@ def _extract_left_out(cmd: list[str], db: Path, n_images: int, device: str, work
     left = short()
     if left <= 0:
         return device
-    log(f"feature_extractor: {left} photo(s) still left out on the GPU: done on the CPU")
+    threads, why = extract_threads(gb_each)     # for the memory free now, which the CPU's SIFT needs far more of
+    if "--FeatureExtraction.num_threads" in cmd:
+        cmd = list(cmd)
+        cmd[cmd.index("--FeatureExtraction.num_threads") + 1] = str(threads)
+    log(f"feature_extractor: {left} photo(s) still left out on the GPU: done on the CPU ({why})")
     _fell_back(work, "feature_extractor", f"GPU SIFT left out {left} of {n_images} photos: done on the CPU", log)
-    _run(cmd + ["--FeatureExtraction.use_gpu", "0"], work, log)
+    _extract_on_cpu(cmd, threads, work, log)
     return "gpu+cpu"
+
+
+EXTRACT_OOM_TRIES = 3       # times CPU SIFT killed for memory is tried again, with half the threads each time
+
+
+def _extract_on_cpu(cmd: list[str], threads: int, work: Path, log: Log) -> None:
+    """Feature extraction on the CPU, tried again with half the threads where the machine's out-of-memory killer ends
+    it: the memory it was given room for at its start can go to another job on the machine meanwhile (disco, Dec 2026:
+    16 threads on 24 MP photos killed with 0.8 of 30 GB left). Each try does only the photos still without features."""
+    cmd = list(cmd)
+    for left in range(EXTRACT_OOM_TRIES, -1, -1):
+        try:
+            return _run(cmd + ["--FeatureExtraction.use_gpu", "0"], work, log)
+        except diagnostics.ToolFailed as e:
+            if not getattr(e, "oom", False) or threads <= 1 or not left:
+                raise
+            threads = max(1, threads // 2)
+            if "--FeatureExtraction.num_threads" in cmd:
+                cmd[cmd.index("--FeatureExtraction.num_threads") + 1] = str(threads)
+            log(f"feature_extractor: killed for memory: trying again with {threads} thread(s)")
 
 
 PLAIN_SIFT_FILE = "plain-sift.json"
@@ -1827,7 +1872,8 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
             cmd += ["--ImageReader.single_camera", "1" if one else "0"]
         if masks:
             cmd += ["--ImageReader.mask_path", str(masks)]
-        threads, why = extract_threads()
+        gb_each = EXTRACT_GB_PER_THREAD if internet else extract_gb_each([p for p in images.iterdir() if p.is_file()])
+        threads, why = extract_threads(gb_each)
         cmd += ["--FeatureExtraction.num_threads", str(threads)]
         if not _finished(work, "features"):
             log(f"== COLMAP: feature extraction ({'internet-collection' if internet else 'single-camera' if one else 'own photos, ' + lens_why} settings; {why})")
@@ -1866,7 +1912,7 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
                 # COLMAP has no GPU version of the affine shape and domain-size pooling of the internet settings
                 cmd += AFFINE_SIFT if internet else []
                 device = _gpu_or_cpu(cmd, "--FeatureExtraction.use_gpu", use_gpu and not internet, work, log, watch)
-                device = _extract_left_out(cmd, db, n_images, device, work, log)
+                device = _extract_left_out(cmd, db, n_images, device, work, log, gb_each)
             (work / EXTRACT_FILE).write_text(json.dumps({"args": reconstruction.extract_args(cmd), "device": device,
                                                           **({"plain_sift": "rejected"} if rejected.exists() else {})}))
             _finish(work, "features")
