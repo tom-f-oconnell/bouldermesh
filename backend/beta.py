@@ -1417,7 +1417,7 @@ EDIT_NAME_MAX = 60
 
 
 def load_edits(mesh_dir: Path) -> dict[str, dict]:
-    """Editors' changes to a mesh's beta from videos: {video tag: {name?, hidden?, merged? | into? (merge_videos()), holds?: {key: {role} | {drop} |
+    """Editors' changes to a mesh's beta from videos: {video tag: {name?, hidden?, merged? | into? (merge_videos()), undo? (undo_merge()), holds?: {key: {role} | {drop} |
     {keep}, with p, where the hold is, and near, how far from there one counts as it}}}. A hold is told by where it is
     (edited_holds()), as its id is only its place in the list, which finding beta again changes."""
     try:
@@ -1470,31 +1470,75 @@ def merge_videos(mesh_dir: Path, tags: list[str], name: str | None = None, by: s
     name = " ".join(str(name or "").split())[:EDIT_NAME_MAX] or None
     out = {}
     for t in every:
-        entry = {k: v for k, v in (edits.get(t) or {}).items() if k not in ("into", "merged")}
+        entry = {k: v for k, v in (edits.get(t) or {}).items() if k not in MERGE_KEYS}
         if name:
             entry["name"] = name
         entry.update({"merged": every[1:]} if t == every[0] else {"into": every[0]}, by=by, at=time.time())
-        edits[t] = out[t] = entry
+        edits[t] = out[t] = _undoable(entry, edits.get(t), every)
     _put_edits(mesh_dir, edits)
     return out
 
 
 def split_videos(mesh_dir: Path, tag: str, by: str | None = None) -> dict[str, dict | None]:
     """Show videos merged (merge_videos()) one by one again, each keeping the name it has: those merged with tag.
-    Returns the edits entries changed, {tag: entry or None}."""
+    Returns the edits entries changed, {tag: entry}: each kept, if only for undo_merge()."""
     edits = load_edits(mesh_dir)
+    every = merged_with(edits, tag)
+    if len(every) < 2:
+        return {}
     out = {}
-    for t in merged_with(edits, tag):
-        entry = {k: v for k, v in (edits.get(t) or {}).items() if k not in ("into", "merged")}
-        keep = {k: v for k, v in entry.items() if k not in ("by", "at") and v}
-        if keep:
-            edits[t] = out[t] = {**keep, "by": by, "at": time.time()}
+    for t in every:
+        entry = {k: v for k, v in (edits.get(t) or {}).items() if k not in MERGE_KEYS and k not in ("by", "at") and v}
+        edits[t] = out[t] = _undoable({**entry, "by": by, "at": time.time()}, edits.get(t), every)
+    _put_edits(mesh_dir, edits)
+    return out
+
+
+MERGE_KEYS = ("into", "merged", "undo")
+UNDO_MOST = 10
+
+
+def _undoable(entry: dict, before: dict | None, tags: list[str]) -> dict:
+    """entry, as a merge or split of tags makes it from before, with what undo_merge() needs to make it so again."""
+    was = {k: v for k, v in (before or {}).items() if k in MERGE_KEYS + ("name",)}
+    deep, depth = was, 1
+    while deep.get("undo"):         # those before it, to take back in turn: the last UNDO_MOST
+        if depth >= UNDO_MOST:
+            deep.pop("undo")
+            break
+        deep["undo"] = {**deep["undo"], "was": dict(deep["undo"]["was"])}
+        deep, depth = deep["undo"]["was"], depth + 1
+    return {**entry, "undo": {"tags": tags, "was": was, "name": entry.get("name")}}
+
+
+def undo_merge(mesh_dir: Path, tag: str, by: str | None = None) -> dict[str, dict | None]:
+    """Take back the last merge or split (merge_videos(), split_videos()) of the videos tag was in: each as merged, and
+    named, as before it, keeping its other edits since (a name given since, too). Returns the edits entries changed,
+    {tag: entry or None}.
+
+    Raises:
+        ValueError: none to take back, or one of those videos merged or split again since.
+    """
+    edits = load_edits(mesh_dir)
+    tags = ((edits.get(tag) or {}).get("undo") or {}).get("tags") or []
+    if not tags or any(((edits.get(t) or {}).get("undo") or {}).get("tags") != tags for t in tags):
+        raise ValueError("there's no merge or split of these videos to take back: merged or split again since?")
+    out = {}
+    for t in tags:
+        e = edits[t]
+        entry = {k: v for k, v in e.items() if k not in MERGE_KEYS + ("by", "at")}
+        if e.get("name") == e["undo"].get("name"):
+            entry.pop("name", None)
+            entry.update({k: v for k, v in e["undo"]["was"].items() if k == "name"})
+        entry.update({k: v for k, v in e["undo"]["was"].items() if k != "name"})
+        entry = {k: v for k, v in entry.items() if v}
+        if entry:
+            edits[t] = out[t] = {**entry, "by": by, "at": time.time()}
         else:
             edits.pop(t, None)
             out[t] = None
-    if len(out) > 1:
-        _put_edits(mesh_dir, edits)
-    return out if len(out) > 1 else {}
+    _put_edits(mesh_dir, edits)
+    return out
 
 
 def edited_holds(holds: list[dict], changes: dict[str, dict]) -> dict[str, str]:

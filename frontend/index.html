@@ -382,6 +382,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #vbetavids .bvtop{display:flex;align-items:baseline;gap:6px} #vbetavids:has(.mdo) .bvtop{position:sticky;top:-6px;z-index:1;background:var(--bg);padding:6px 0 2px;margin-top:-6px} #vbetavids .bvtop .bvhead{flex:1;min-width:0}
   #vbetavids .bvtop > .sm{flex:none;padding:0 6px;font-size:11px;line-height:1.5}
   #vbetavids .bv.member{margin-left:18px} #vbetavids .bv :is(.vopen,.vsplit){flex:none;padding:0 5px;font-size:11px;line-height:1.5}
+  #vbetavids .bvundo{display:flex;align-items:baseline;gap:6px;margin:2px 0 4px} #vbetavids .bvundo .sm{padding:0 6px;font-size:11px;line-height:1.5}
   #vbetavids .bv.msel{background:var(--src-bg);outline:1px dashed var(--acc)} #vbetavids .bv.mno{opacity:.45;cursor:default}
   #vbetavids .bvhead{display:flex;align-items:baseline;width:100%;margin:0 0 3px;padding:0;border:0;background:none;font:inherit;text-align:left;cursor:pointer}
   #vbetavids .bvhead[aria-expanded=false]{margin-bottom:0} #vbetavids .bvhead .fold{font-size:10px;margin-left:auto;padding-left:8px;opacity:.8}
@@ -7537,7 +7538,8 @@ function renderBetaVids(){
     + `<span class="fold" aria-hidden="true">${betaVidsOpen ? '▾' : '▴'}</span></button>`
     + (mg ? `<button class="sm mdo"${picked > 1 ? '' : ' disabled'} title="Show them as one in the list, under one name">Merge${picked > 1 ? ` ${picked}` : ''}</button><button class="sm sec mcancel">Cancel</button>`
       : !ch && betaVidsOpen && Object.keys(members).length > 1 && Object.keys(members).some(mayMerge) ? `<button class="sm sec mstart" title="Pick videos to show as one, under one name (one climber's clips, say)">Merge</button>` : '')
-    + '</div>' + (yt?.folded ? `<button class="sm ytback">▶ Back to the video</button>` : '');
+    + '</div>' + (!mg && !ch && betaVidsOpen && b.mergeUndo ? `<div class="bvundo meta">${esc(b.mergeUndo.what)} <button class="sm sec mundo" title="Put them back as they were, merged and named">Undo</button></div>` : '')
+    + (yt?.folded ? `<button class="sm ytback">▶ Back to the video</button>` : '');
   const n = k => `${k} hold${k === 1 ? '' : 's'}`, away = vids.reduce((k, v) => k + offLine(v).length, 0);
   const setRow = x => `<div class="bv set${!ch && x.id === b.sid ? ' on' : ''}" data-set="${esc(x.id)}"${!ch && x.id === b.sid ? ' title="Click again to unpick it"' : ''}>
       ${ch ? `<input type="checkbox" ${ch.sets.has(x.id) ? 'checked' : ''} aria-label="Capture its holds">` : ''}
@@ -7638,6 +7640,7 @@ function renderBetaVids(){
   });
   el.querySelector('.mstart')?.addEventListener('click', () => { b.merge = { sel: new Set(), anchor: null }; renderBetaVids(); });
   el.querySelector('.mcancel')?.addEventListener('click', () => { b.merge = null; renderBetaVids(); });
+  el.querySelector('.mundo')?.addEventListener('click', () => mergeAction(b, { undo: b.mergeUndo.tag }));
   el.querySelector('.mdo')?.addEventListener('click', () => mergeVideos(b, [...mg.sel].flatMap(t => members[t].map(v => v.tag)), [...mg.sel].map(t => members[t][0])));
   el.querySelectorAll('.bv[data-group]').forEach(row => {
     const tag = row.dataset.tag, ms = members[tag].map(v => v.tag);
@@ -7712,18 +7715,22 @@ async function mergeVideos(b, tags, firsts){
   const names = [...new Set(firsts.map(v => v.label || v.name || ''))].filter(Boolean);
   const name = prompt('Their name in the lists of beta, as one (the climber\'s, say); empty to keep each one\'s own:', names.length === 1 ? names[0] : '');
   if (name === null) return;
-  try {
-    await api(`/api/meshes/${b.mid}/beta/merge`, { method: 'POST', json: { tags, name } });
-    b.merge = null;
-    if (betaState?.mid === b.mid) await loadBeta();
-  } catch (e) { toast(e.message, 6000); }
+  if (await mergeAction(b, { tags, name })) b.merge = null;
 }
-async function splitVideos(b, tag){
+function splitVideos(b, tag){ b.openGroups?.delete(tag); return mergeAction(b, { split: tag }); }
+// A merge, split or undo of one (beta.undo_merge()) sent; for two minutes after a merge or split, the list offers Undo
+async function mergeAction(b, json){
   try {
-    await api(`/api/meshes/${b.mid}/beta/merge`, { method: 'POST', json: { split: tag } });
-    b.openGroups?.delete(tag);
+    const r = await api(`/api/meshes/${b.mid}/beta/merge`, { method: 'POST', json });
+    const tags = Object.keys(r.edits || {}), k = tags.length;
+    clearTimeout(b.mergeUndo?.timer);
+    b.mergeUndo = json.undo ? null : k ? { tag: tags[0], what: json.split ? `Split ${k} videos.` : `Merged ${k} videos.` } : null;
+    if (json.undo && k) toast(`Put ${k} videos back as they were.`);
+    if (b.mergeUndo) b.mergeUndo.timer = setTimeout(() => { b.mergeUndo = null; if (betaState === b) renderBetaVids(); }, 120000);
     if (betaState?.mid === b.mid) await loadBeta();
-  } catch (e) { toast(e.message, 6000); }
+    renderBetaVids();
+    return true;
+  } catch (e) { toast(e.message, 6000); return false; }
 }
 // An editor's changes to a video's beta as found, from the list over the view
 const renameTitle = v => `The name it has in the lists of beta, as the climber's${v.found_label !== undefined ? '; empty for the one found' : ''}`;

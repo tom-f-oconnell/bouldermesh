@@ -20589,19 +20589,24 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": str(e)}, 400)
                 return self.send_json({"tag": m[2], "edit": entry})
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/beta/merge", p)
-            if m:   # {tags, name?}: videos shown as one in the lists of beta (beta.merge_videos()); {split: tag}: one by one again.
-                # An editor's any; an account's, its own uploads' alone
+            if m:   # {tags, name?}: videos shown as one in the lists of beta (beta.merge_videos()); {split: tag}: one by one again;
+                # {undo: tag}: the last merge or split of those with it taken back (beta.undo_merge()). An editor's any; an
+                # account's, its own uploads' alone
                 if not (MESHES / m[1]).is_dir() or self.unseen(m[1]):
                     return self.send_json({"error": "not found"}, 404)
                 body, who = self.read_json(), self.who() or OWNER
                 tags = [str(t) for t in body.get("tags") or [] if re.fullmatch(r"[0-9a-f]{8}", str(t))]
-                split = str(body.get("split") or "")
-                if not tags and not re.fullmatch(r"[0-9a-f]{8}", split):
-                    return self.send_json({"error": "tags: the videos to merge, or split: one of those merged"}, 400)
+                split, undo = str(body.get("split") or ""), str(body.get("undo") or "")
+                if not tags and not re.fullmatch(r"[0-9a-f]{8}", split) and not re.fullmatch(r"[0-9a-f]{8}", undo):
+                    return self.send_json({"error": "tags: the videos to merge, split: one of those merged, or undo: one of those last merged or split"}, 400)
+                if undo:
+                    tags = ((beta_mod.load_edits(MESHES / m[1]).get(undo) or {}).get("undo") or {}).get("tags") or [undo]
                 if not self.is_editor() and not own_videos(m[1], tags or [split], who):
                     return self.send_json({"error": "only videos you uploaded are yours to merge: an editor may merge others"}, 403)
                 try:
-                    if split:
+                    if undo:
+                        got = changing_videos(who, m[1], "videos' merge taken back", lambda: beta_mod.undo_merge(MESHES / m[1], undo, who_name(who)))
+                    elif split:
                         got = changing_videos(who, m[1], "videos merged shown one by one again", lambda: beta_mod.split_videos(MESHES / m[1], split, who_name(who)))
                     else:
                         got = changing_videos(who, m[1], "videos merged", lambda: beta_mod.merge_videos(MESHES / m[1], tags, body.get("name"), who_name(who)))
