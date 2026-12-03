@@ -85,7 +85,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   /* the picture's renderer (thumbMode): the view alone, its whole size */
   body.thumb{grid-template-rows:1fr} body.thumb main{grid-template-columns:minmax(0,1fr)} body.thumb #right{display:grid;grid-template-rows:1fr}
   body.thumb header,body.thumb aside,body.thumb .viewbar,body.thumb #vtitle,body.thumb #vcorner,body.thumb #vbeta,body.thumb #vextra,body.thumb #hud,
-  body.thumb #viewnote,body.thumb #pieces,body.thumb #orient,body.thumb #nearby,body.thumb #map,body.thumb .toast,body.thumb #loading,
+  body.thumb #viewnote,body.thumb #sceneload,body.thumb #pieces,body.thumb #orient,body.thumb #nearby,body.thumb #map,body.thumb .toast,body.thumb #loading,
   body.thumb #linkmenu,body.thumb #srctip,body.thumb #prefs,body.thumb #tip,body.thumb #areamap,body.thumb #gymmap,body.thumb #gympage,body.thumb dialog{display:none!important}
   /* a link's embed (/embed/<c|b|m>/<key>, for another site's page to show in a frame): the view alone, under what the
      server puts over it (embed_overlay()): its title and the site's button, each opening it here in a new tab, the
@@ -454,6 +454,10 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #nearby .turn input[type=range]{flex:1;min-width:120px}
   #nearby .note{color:var(--mute);margin-top:8px;line-height:1.4}
   #pieces .list{max-height:260px;overflow:auto;margin-top:6px;display:grid;grid-template-columns:1fr auto;gap:3px 8px;align-items:center}
+  /* the splat of what's round the rock, still coming after the mesh and its backdrop are shown */
+  #sceneload{display:flex;align-items:center;gap:7px;flex:none;width:max-content;background:var(--overlay);border:1px solid var(--line);border-radius:6px;padding:4px 9px;font-size:12px;color:var(--mute)}
+  #sceneload[hidden]{display:none!important}
+  #sceneload .spin{width:11px;height:11px;flex:none;border-radius:50%;border:2px solid var(--line);border-top-color:var(--acc);animation:spin .8s linear infinite}
   #orient{display:none;position:absolute;left:12px;bottom:12px;max-width:430px;background:var(--overlay);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:12px;line-height:1.45;z-index:2}
   @media (min-width:861px){
     /* a passing note above the box, so that its heading can be reached */
@@ -1009,6 +1013,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
         <div id="vnotes">
           <div id="viewnote"></div>
           <div id="orient"></div>
+          <div id="sceneload" hidden role="status"><span class="spin" aria-hidden="true"></span><span class="txt"></span></div>
         </div>
       </div>
       <div id="nearby" hidden></div>
@@ -3897,23 +3902,33 @@ function splatBehind(m, id){
   return mat;
 }
 let splat = null;     // {id, viewer}: the splat drawn behind the mesh now
+// "Loading scenery", with how much has come, while a splat loads; nothing once it's shown, or won't be
+function sceneLoad(text){
+  const n = $('#sceneload');
+  n.hidden = !text;
+  if (text) n.querySelector('.txt').textContent = text;
+}
 async function loadSplat(){
   const id = shownMesh, want = splatOn && bgMode === 'scene' && !!id && !!meshesById[id]?.splat && !thumbMode;
-  if (splat && (!want || splat.id !== id)) { if (splat.viewer) { scene.remove(splat.viewer); splat.viewer.dispose?.(); } splat = null; }
+  if (splat && (!want || splat.id !== id)) { if (splat.viewer) { scene.remove(splat.viewer); splat.viewer.dispose?.(); } splat = null; sceneLoad(''); }
   if (!want || splat) return;
   const mine = splat = { id, viewer: null };
+  sceneLoad('Loading scenery…');
+  const said = text => { if (splat === mine) sceneLoad(text); };
   try {
     const GS = await import('https://cdn.jsdelivr.net/npm/@mkkellogg/gaussian-splats-3d@0.4.7/build/gaussian-splats-3d.module.js');
     if (splat !== mine) return;
     const viewer = new GS.DropInViewer({ sharedMemoryForWorkers: false, gpuAcceleratedSort: false, sphericalHarmonicsDegree: 0 });
     viewer.matrixAutoUpdate = viewer.visible = false;      // until it's made to draw behind the mesh
     mine.viewer = viewer; scene.add(viewer);
-    await viewer.addSplatScene(`/meshes/${id}/${smallScene ? 'scene-small' : 'scene'}.splat${meshesById[id]?.v ? `?v=${meshesById[id].v}` : ''}`, { showLoadingUI: false, format: GS.SceneFormat.Splat, splatAlphaRemovalThreshold: 5 });
+    await viewer.addSplatScene(`/meshes/${id}/${smallScene ? 'scene-small' : 'scene'}.splat${meshesById[id]?.v ? `?v=${meshesById[id].v}` : ''}`, { showLoadingUI: false, format: GS.SceneFormat.Splat, splatAlphaRemovalThreshold: 5,
+      onProgress: (pct, label, status) => said(status === GS.LoaderStatus?.Downloading && pct > 0 && pct < 100 ? `Loading scenery… ${Math.round(pct)}%` : status === GS.LoaderStatus?.Processing ? 'Preparing scenery…' : 'Loading scenery…') });
     if (splat !== mine) return;
     mine.mat = splatBehind(viewer.splatMesh || viewer.viewer?.splatMesh, id);
     viewer.visible = true;
+    sceneLoad('');
   } catch (e) {
-    if (splat === mine) { if (mine.viewer) scene.remove(mine.viewer); splat = null; }
+    if (splat === mine) { if (mine.viewer) scene.remove(mine.viewer); splat = null; sceneLoad(''); }
     viewNote(`Showing the plain scene: what's around this rock wouldn't load (${e.message || e}).`);
   }
 }
