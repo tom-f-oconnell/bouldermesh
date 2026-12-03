@@ -412,7 +412,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #ytpip.big{width:min(720px,calc(100% - 24px))}
   #ytpip .head{display:flex;align-items:center;gap:6px;margin-bottom:5px} #ytpip .head b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   #ytpip .head button{padding:0 6px;line-height:1.5} #ytpip .tolist{display:none}
-  #ytpip .frame{position:relative;aspect-ratio:16/9;min-height:200px;background:#000;border-radius:4px;overflow:hidden}
+  #ytpip .frame{position:relative;width:100%;aspect-ratio:16/9;min-height:200px;background:#000;border-radius:4px;overflow:hidden}
   #ytpip iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
   #ytpip .say{color:var(--mute);margin-top:5px;line-height:1.35} #ytpip .say:empty{display:none}
   #viewer.ytopen:not(.ytfolded) #vbetadbg{max-height:calc(100% - 360px)}
@@ -3019,7 +3019,7 @@ async function redoCleanup(){
   await refreshMeshes(); viewMesh(id);
 }
 let pressedAt = null;
-renderer.domElement.addEventListener('pointerdown', ev => { pressedAt = [ev.clientX, ev.clientY]; }, { capture: true });
+renderer.domElement.addEventListener('pointerdown', ev => { pressedAt = [ev.clientX, ev.clientY, ev.pointerType]; }, { capture: true });
 renderer.domElement.addEventListener('click', ev => {
   if (!pieces?.editing || pieces.busy || ev.detail > 1 || !pressedAt || Math.hypot(ev.clientX - pressedAt[0], ev.clientY - pressedAt[1]) > 5) return;   // not the end of a drag
   const hit = surfaceUnder(ev, true), part = hit?.object.userData.part;
@@ -7703,19 +7703,44 @@ function holdUses(v, h){
   return uses;
 }
 // the video holds' rings under the pointer (raycaster set already), if one of them is the nearest ring: that and any
-// other video's ring on the same spot
-function videoRingsHit(only){
+// other video's ring on the same spot. With a video picked out (playing beside the view, or picked in the list), one
+// of its rings near the click is taken first, alone, though another video's is nearer: so a tap a little off doesn't
+// change the video being looked at.
+function videoRingsHit(only, ev){
+  const want = only || betaState.focus;
+  const near = want && ev ? nearRing((betaState.rings || []).filter(r => r.visible && r.userData.hold?.startsWith(want + '/')), ev) : null;
+  if (near) return [near];
   const hits = raycaster.intersectObjects((betaState.rings || []).filter(r => r.visible), false);
   const first = hits[0]?.object;
   if (!first?.userData.hold) return [];
   return [...new Set(hits.map(x => x.object))].filter(r => r.userData.hold && (!only || r.userData.hold.startsWith(only + '/'))
     && r.userData.at.distanceTo(first.userData.at) <= first.userData.size * .35);
 }
+// Of `rings`, the one whose middle is nearest the click on screen within RING_REACH of its edge (a finger's is
+// wider), leaving out those well behind the rock clicked on (round the back of the boulder)
+const RING_REACH = { mouse: 12, touch: 36 };
+function nearRing(rings, ev){
+  if (!rings.length) return null;
+  const r = renderer.domElement.getBoundingClientRect(), x = ev.clientX - r.left, y = ev.clientY - r.top;
+  const reach = RING_REACH[pressedAt?.[2] === 'mouse' ? 'mouse' : 'touch'], px = r.height / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
+  const rock = surfaceUnder(ev)?.distance ?? Infinity, w = new THREE.Vector3(), s = new THREE.Vector3();
+  let best = null, bd = Infinity;
+  for (const ring of rings) {
+    ring.getWorldPosition(w); ring.getWorldScale(s);
+    const d = w.distanceTo(camera.position), rad = s.x / 2 * px / d;
+    if (d > rock + 3 * s.x) continue;
+    w.project(camera);
+    if (w.z > 1) continue;
+    const off = Math.hypot((w.x + 1) / 2 * r.width - x, (1 - w.y) / 2 * r.height - y);
+    if (off <= rad + reach && off < bd) { bd = off; best = ring; }
+  }
+  return best;
+}
 let holdCycle = null;     // the hold clicked last: {key, uses, i, at, dbg}
 // a click on a video's hold in the view (raycaster set already): played from when it was held (in Debug, gone to), or
 // opened at its source at that time with `tab`. Whether it was on one.
-function holdClick(tab){
-  const rings = videoRingsHit(dbg?.tag);
+function holdClick(tab, ev){
+  const rings = videoRingsHit(dbg?.tag, ev);
   if (!rings.length) return false;
   const key = rings.map(r => r.userData.hold).sort().join(' '), now = performance.now();
   let c = holdCycle;
@@ -7760,11 +7785,9 @@ const ytTime = () => { try { return yt?.ready ? yt.player.getCurrentTime() : nul
 function playVideo(v, t, say = ''){
   const id = ytId(v.url);
   if (!id) return openAt(v.url, t);
-  const b = betaState;
-  if (b && v.tag && v.holds?.length && !b.shown.has(v.tag)) { b.shown.add(v.tag); drawBeta(); }
-  const el = $('#ytpip');
+  const b = betaState, el = $('#ytpip');
   if (!yt) {
-    yt = { folded: false };
+    yt = { folded: false, focusBefore: b?.focus ?? null };
     el.innerHTML = `<div class="head"><b></b><a class="out" target="_blank" rel="noopener" title="Open it on YouTube, at the time it's at here">YouTube ↗</a>
         <button class="sm sec bigger" title="Bigger, or smaller again">⤢</button>
         <button class="sm sec tolist" title="Back to the list of beta (the video waits)">List</button>
@@ -7782,6 +7805,8 @@ function playVideo(v, t, say = ''){
   el.querySelector('.out').href = videoAt(v.url, t);
   el.querySelector('.say').textContent = say;
   el.hidden = false; $('#viewer').classList.add('ytopen');
+  // its holds picked out, in place of the set or video picked before (back as it was once the player's closed)
+  if (b && v.tag && v.holds?.length) { b.shown.add(v.tag); b.focus = v.tag; }
   ytFold(false);
   if (yt.ready) {
     if (yt.id !== id) yt.player.loadVideoById({ videoId: id, startSeconds: t });
@@ -7827,18 +7852,27 @@ function ytFold(on){
   yt.folded = on;
   if (on && yt.ready) yt.player.pauseVideo();
   $('#ytpip').classList.toggle('folded', on); $('#viewer').classList.toggle('ytfolded', on);
-  renderBetaVids();
+  if (betaInView()) drawBeta(); else renderBetaVids();
 }
 function ytClose(){
   if (!yt) return;
   clearInterval(yt.timer);
   try { yt.player?.destroy?.(); } catch {}
+  const b = betaState, was = yt;
   yt = null; holdCycle = null;
+  if (b && b.focus === was.v?.tag) b.focus = was.focusBefore;
   const el = $('#ytpip'); el.hidden = true; el.innerHTML = ''; el.classList.remove('folded');
   $('#viewer').classList.remove('ytopen', 'ytfolded');
-  for (const r of betaState?.rings || []) if (r.userData.hold) r.userData.boost = 1;
-  renderBetaVids(); woke();
+  for (const r of b?.rings || []) if (r.userData.hold) r.userData.boost = 1;
+  if (betaInView()) drawBeta(); else renderBetaVids();
+  woke();
 }
+// While a video plays beside the view (not folded away on a phone), the climbs it's of: the other climbs' lines and
+// holds are left out meanwhile, and no line's name is shown (drawBeta(), drawLines()). null otherwise.
+const ytClimbs = () => yt && !yt.folded && betaState?.mid === shownMesh && betaState.found?.videos?.some(v => v.tag === yt.v?.tag) ? yt.v.climbs || [] : null;
+// whether something of the climbs `ids` is of another climb than the video playing beside the view (neither tied to
+// none)
+const ofOtherClimb = ids => { const c = ytClimbs(); return !!c?.length && !!ids.length && !ids.some(id => c.includes(id)); };
 // while it plays: the holds of its video held then drawn bigger (Debug does that itself, open on it)
 function ytFollow(){
   const t = ytTime(), b = betaState;
@@ -8018,11 +8052,12 @@ function drawBeta(){
     return liftRings(), renderBetaVids(), drawLines();
   }
   // the climb picked out, in the list (renderBetaVids()) or by its line's name (drawLines()): other climbs' holds faint
-  const cf = betaState.climbFocus ?? (lineState?.mid === betaState.mid ? lineState.pick : null) ?? null;
+  // (while a video plays beside the view, the other climbs' holds are left out instead: ofOtherClimb())
+  const cf = ytClimbs() ? null : betaState.climbFocus ?? (lineState?.mid === betaState.mid ? lineState.pick : null) ?? null;
   const notOf = ids => cf != null && !(cf === '' ? !ids.some(id => betaState.climbs?.[id]) : ids.includes(cf));
   // each video's holds; where its climber went is its climb's line (drawLines()), not a line for each hand and foot
   for (const v of betaState.found?.videos || []) {
-    if (!betaState.shown.has(v.tag)) continue;
+    if (!betaState.shown.has(v.tag) || ofOtherClimb(v.climbs || [])) continue;
     // not on faces hidden; faint while another video's are picked out (renderBetaVids())
     const outside = notOf(v.climbs || []);
     // nor those off its climb's line (offLine()), unless asked for: then faint
@@ -8035,11 +8070,14 @@ function drawBeta(){
   // how far round a hold reaches, as three circles about it (lines: nothing that goes through the meshes sees them),
   // where the mesh's size is known: the selected hold's, and those given a size
   const mpu = meshesById[betaState.mid]?.scale?.metres_per_unit, set = betaState.sets.find(x => x.id === betaState.sid);
-  const setOut = !betaState.marking && !!set && notOf(set.climb ? [set.climb] : []);     // a set tied to another climb
+  // faint: a set tied to another climb, or any while a video's holds are picked out; left out: one of another climb
+  // than the video playing beside the view
+  const idle = !betaState.marking && !betaState.editSet, setOut = idle && !!set && (notOf(set.climb ? [set.climb] : []) || !!betaState.focus);
+  const setGone = idle && !!set && ofOtherClimb(set.climb ? [set.climb] : []);
   betaState.markers = betaState.marked.map((h, i) => {
     const sprite = ring(h.p, h.role, 'marked', setOut), on = i === betaState.sel;
     sprite.userData.marked = i;
-    if (onHiddenFace(h.p, node)) { sprite.visible = false; return sprite; }     // hidden with the faces it's on
+    if (setGone || onHiddenFace(h.p, node)) { sprite.visible = false; return sprite; }     // hidden with the faces it's on
     if (on) sprite.userData.size *= 1.4;
     if (mpu > 0 && (on || h.r_m)) {
       const reach = new THREE.LineSegments(REACH, new THREE.LineBasicMaterial({ color: ROLES[h.role].color, transparent: true, opacity: setOut ? .15 : on ? .95 : .45 }));
@@ -8208,12 +8246,14 @@ function drawLines(){
   const mpu = meshesById[st.mid]?.scale?.metres_per_unit;
   const width = Math.min(unit * LINE_WIDTH, Math.max(unit * LINE_WIDTH_MIN, mpu > 0 ? LINE_WIDTH_M / mpu : size.y / scale * LINE_WIDTH));
   const cf = betaState?.mid === st.mid ? betaState.climbFocus : null, only = cf != null ? cf : st.pick;
+  const playing = betaState?.mid === st.mid ? ytClimbs() : null;     // a video beside the view: its climb's line alone, unnamed
   for (const line of st.lines) {
-    if (line.p.length < 2) continue;
-    const faint = only != null ? only !== line.climb : !!line.hidden;     // one hidden from visitors: an editor's alone to see
+    if (line.p.length < 2 || playing && ofOtherClimb([line.climb])) continue;
+    const faint = playing ? false : only != null ? only !== line.climb : !!line.hidden;     // one hidden from visitors: an editor's alone to see
     const doubt = lineDoubt(line, st.fails);
     const ribbon = new THREE.Mesh(lineRibbon(line, width, unit * LINE_RAISE), lineMaterial(faint, doubt || LINE_COLOR));
     ribbon.renderOrder = 2; ribbon.userData.beta = true; g.add(ribbon);
+    if (playing) continue;
     const label = lineLabel(named(line) + (doubt ? ` · ${Math.round(line.astray * 100)}% of holds off it` : '') + (line.hidden ? ' · hidden' : ''), faint);
     Object.assign(label.userData, { climb: line.climb, at: new THREE.Vector3(...line.p[line.at]), normal: new THREE.Vector3(...line.n[line.at]) });
     label.position.copy(label.userData.at); label.renderOrder = 5; g.add(label); st.labels.push(label);
@@ -8681,7 +8721,7 @@ renderer.domElement.addEventListener('click', ev => {
   const r = renderer.domElement.getBoundingClientRect();
   raycaster.setFromCamera(new THREE.Vector2((ev.clientX - r.left) / r.width * 2 - 1, 1 - (ev.clientY - r.top) / r.height * 2), camera);
   // clicks in quick succession on a video's hold go round its times (holdClick() takes a double click's second as none)
-  if (ev.detail > 1) return void (!b.marking && !b.choose && !b.editVid && holdClick(ev.ctrlKey || ev.metaKey));
+  if (ev.detail > 1) return void (!b.marking && !b.choose && !b.editVid && holdClick(ev.ctrlKey || ev.metaKey, ev));
   if (b.choose) {
     const on = raycaster.intersectObjects(b.rings || [], false)[0]?.object.userData.choice;
     if (on) { b.choose.left.has(on) ? b.choose.left.delete(on) : b.choose.left.add(on); drawBeta(); }
@@ -8694,7 +8734,7 @@ renderer.domElement.addEventListener('click', ev => {
       return document.querySelectorAll('.vholdlist .bhold.on').forEach(x => x.scrollIntoView({ block: 'nearest' }));
     }
   }
-  if (!b.marking && holdClick(ev.ctrlKey || ev.metaKey)) return;      // a video's hold: played from when it was held
+  if (!b.marking && holdClick(ev.ctrlKey || ev.metaKey, ev)) return;      // a video's hold: played from when it was held
   if (!b.marking && !b.markers?.length) return;
   const onMarker = raycaster.intersectObjects(b.markers || [], false)[0];
   if (!b.marking) {   // a click on a hold selects it, and its row where this set's are listed (Holds)
@@ -8721,7 +8761,7 @@ renderer.domElement.addEventListener('auxclick', ev => {     // a middle click o
   if (ev.button !== 1 || !betaInView() || b.marking || b.choose || dbg || !pressedAt || Math.hypot(ev.clientX - pressedAt[0], ev.clientY - pressedAt[1]) > 5) return;
   const r = renderer.domElement.getBoundingClientRect();
   raycaster.setFromCamera(new THREE.Vector2((ev.clientX - r.left) / r.width * 2 - 1, 1 - (ev.clientY - r.top) / r.height * 2), camera);
-  if (holdClick(true)) ev.preventDefault();
+  if (holdClick(true, ev)) ev.preventDefault();
 });
 
 // ---- meshes of an editor's own: shown first from the chosen files on this device, with nothing sent, under a bar that
