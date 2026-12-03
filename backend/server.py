@@ -3539,7 +3539,7 @@ def make_gym(mid: str, force: bool = False) -> bool:
         log(f"gym: {untrusted}")
     found = gyms_mod.run(MESHES / mid, GYMS / gym["id"], gym["id"], mid, pid, size, cams, PROJECTS / pid / "photos", marked,
                          floors=rec.get("mode") == "holds", ties=ties, log=log, replaces=before, prior=prior, untrusted=untrusted,
-                         may_merge=gym_may_merge(gym["id"]))
+                         may_merge=gym_may_merge(gym["id"]), board=capture_board(pid))
     records = [r for r in (gyms_mod.record(MESHES / x) for x in gym_meshes(gym)) if r]
     walls = gyms_mod.rebuild_walls(GYMS / gym["id"], records)
     section = next((sec for sec in walls["sections"] if any(x["mesh"] == mid for x in sec["meshes"])), None)
@@ -3565,6 +3565,14 @@ def make_gym(mid: str, force: bool = False) -> bool:
         timer.daemon = True
         timer.start()
     return True
+
+
+def capture_board(pid: str) -> dict | None:
+    """The training board a gym capture is, once an editor has said so ({id: its family, name}), for its holds on it to
+    go in the gym's library of that board's (gyms.run()'s `board`); None for one that isn't, or isn't said to be."""
+    vid = boards_mod.board_of(BOARDS.captures().get(pid))
+    fam = boards_mod.family(boards_mod.variants()[vid]["family"]) if vid in boards_mod.variants() else None
+    return {"id": fam["id"], "name": fam["name"]} if fam else None
 
 
 def _gym_again(mid: str) -> None:
@@ -3655,17 +3663,19 @@ def _gym_job(job: tuple) -> None:
     gdir = GYMS / job[1]
     lib = holdlib.Library(gdir, gym_may_merge(job[1]))
     if job[0] == "forget":
-        lib.forget(job[2])
-        lib.prune()
-        lib.settle()
-        lib.save()
+        for x in [lib] + [holdlib.Library(d, gym_may_merge(job[1])) for d in gyms_mod.board_libraries(gdir)]:
+            x.forget(job[2])
+            x.prune()
+            x.settle()
+            x.save()
         gym = gyms_mod.get(GYMS, job[1])
         gyms_mod.rebuild_walls(gdir, [r for r in (gyms_mod.record(MESHES / x) for x in gym_meshes(gym or {}) if x != job[2]) if r])
     elif job[0] == "reset":
-        for e in lib.holds:
-            e["instances"] = []
-        lib.prune()
-        lib.save()
+        for x in [lib] + [holdlib.Library(d) for d in gyms_mod.board_libraries(gdir)]:
+            for e in x.holds:
+                e["instances"] = []
+            x.prune()
+            x.save()
     elif job[0] == "merge":
         e = next((x for x in lib.holds if x["id"] == job[2]), None)
         if e and lib.remodel(e):
@@ -4023,7 +4033,8 @@ def gym_plan_sides(mid: str, targets: list[dict]) -> list[dict]:
 
 def mesh_gym(mid: str) -> dict | None:
     """What a gym capture's mesh was found to hold (gyms.run()'s record), for the viewer: {gym: {id, name}, holds: [{id,
-    p, r_m, h_m, seen, colour, lib, new, full, filled, matrix, glb, marked}], panels: [{id, kind, overhang_deg, area_m2}]};
+    p, r_m, h_m, seen, colour, lib, new, full, filled, matrix, glb, marked, board (a board's hold: its family, and
+    lib and glb its board library's)}], panels: [{id, kind, overhang_deg, area_m2}]};
     None for a mesh that isn't one, or hasn't been looked over."""
     rec = gyms_mod.record(MESHES / mid)
     gym = rec and gyms_mod.get(GYMS, rec.get("gym") or "")
@@ -4031,9 +4042,23 @@ def mesh_gym(mid: str) -> dict | None:
         return None
     gone = holdtypes.gone(GYMS / gym["id"])       # those editors deleted from the library: no model of them is drawn
     versions = {e["id"]: int(e.get("model_v") or 1) for e in holdlib.Library(GYMS / gym["id"]).holds if e["id"] not in gone}
+    boards: dict[str, dict] = {}        # a board's holds are its board library's (gyms.run()'s `board`)
+    for h in rec["holds"]:
+        fam = (h.get("board") or {}).get("family")
+        if fam and fam not in boards:
+            boards[fam] = {e["id"]: int(e.get("model_v") or 1) for e in holdlib.Library(gyms_mod.board_dir(GYMS / gym["id"], fam)).holds}
+
+    def shown(h: dict) -> dict:
+        b = h.get("board")
+        if b:
+            v = boards.get(b["family"], {})
+            return {**{k: h.get(k) for k in ("id", "p", "r_m", "h_m", "seen", "colour", "marked", "kind")},
+                    **{k: b.get(k) for k in ("lib", "new", "full", "filled", "matrix")}, "board": b["family"],
+                    "glb": f"/gyms/{gym['id']}/boards/{b['family']}/holds/{b['lib']}.glb?v={v[b['lib']]}" if b.get("lib") in v else None}
+        return {**{k: h.get(k) for k in ("id", "p", "r_m", "h_m", "seen", "colour", "lib", "new", "full", "filled", "matrix", "marked", "kind")},
+                "glb": f"/gyms/{gym['id']}/holds/{h['lib']}.glb?v={versions[h['lib']]}" if h.get("lib") in versions else None}
     return {"gym": {"id": gym["id"], "name": gym["name"]},
-            "holds": [{**{k: h.get(k) for k in ("id", "p", "r_m", "h_m", "seen", "colour", "lib", "new", "full", "filled", "matrix", "marked", "kind")},
-                       "glb": f"/gyms/{gym['id']}/holds/{h['lib']}.glb?v={versions[h['lib']]}" if h.get("lib") in versions else None} for h in rec["holds"]],
+            "holds": [shown(h) for h in rec["holds"]],
             "panels": [{k: pan.get(k) for k in ("id", "kind", "overhang_deg", "area_m2")} for pan in rec["panels"]], "notes": rec.get("notes") or []}
 
 
@@ -18977,9 +19002,9 @@ class Handler(BaseHTTPRequestHandler):
                 shown = {h["id"] for h in view["library"] if h.get("state") != "deleted"}
                 pack = holdlib.Library(GYMS / m[1]).pack()
                 return self.send_json({**pack, "gym": m[1], "name": view["name"], "holds": [h for h in pack["holds"] if h["id"] in shown]})
-            m = re.fullmatch(r"/gyms/([0-9a-f]{8})/holds/([0-9a-f]{8})\.glb", p)
-            if m:   # a library hold's model: named by its version (?v=), so kept a year
-                return self.send_file(GYMS / m[1] / "holds" / f"{m[2]}.glb", cache=ASSET_CACHE if qs.get("v") else None)
+            m = re.fullmatch(r"/gyms/([0-9a-f]{8})(?:/boards/([a-z0-9-]+))?/holds/([0-9a-f]{8})\.glb", p)
+            if m and (not m[2] or boards_mod.family(m[2])):   # a library hold's model (of a board's library: boards/<family>): named by its version (?v=), so kept a year
+                return self.send_file((gyms_mod.board_dir(GYMS / m[1], m[2]) if m[2] else GYMS / m[1]) / "holds" / f"{m[3]}.glb", cache=ASSET_CACHE if qs.get("v") else None)
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/gym", p)
             if m:   # what a gym capture's mesh holds: its holds, and the library's model of each
                 if self.unseen(m[1]):
@@ -20130,6 +20155,9 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)
                 want_board_holds(m[1])
+                proj = q("SELECT mesh_id FROM projects WHERE id=?", m[1], one=True)
+                if proj and proj["mesh_id"] and gyms_mod.record(MESHES / proj["mesh_id"]):
+                    _gym_again(proj["mesh_id"])     # its board's holds to its board's library, or back to the gym's (and which are which again)
                 record_change(who, "board-capture", None, m[1], f"gym capture {m[1]}: " + (f"a {boards_mod.variants()[rec['variant']]['label']}"
                               if rec["state"] == "confirmed" else "not a board" if rec["state"] == "rejected" else "board or not, unsaid"))
                 return self.send_json({"capture": next((c for c in board_captures(lambda g: True, gym["id"]) if c["project"] == m[1]), None)})
@@ -21347,11 +21375,12 @@ def board_shapes_view(fam: str, may_see: Callable[[str], bool]) -> dict:
         b = got["best"]
         g = names.get(b["gym"]) or gyms_mod.get(GYMS, b["gym"]) or {"id": b["gym"], "name": b["gym"]}
         names[b["gym"]] = g
-        e = next((x for x in holdlib.Library(GYMS / b["gym"]).holds if x["id"] == b["lib"]), None)
+        fam_dir = gyms_mod.board_dir(GYMS / b["gym"], fam)
+        e = next((x for x in holdlib.Library(fam_dir).holds if x["id"] == b["lib"]), None)
         shapes.append({"shape": got["shape"], "variant": got.get("variant"), "label": vs[got["variant"]]["name"] if got.get("variant") in vs else None,
                        "twins": [x for x in sites[(b["gym"], b["lib"])] if x != got["shape"]], "holds": got["holds"], "captures": got["captures"],
                        "best": {"id": b["id"], "gym": {"id": g["id"], "name": g["name"]}, "project": b["project"], "mesh": b["mesh"], "lib": b["lib"],
-                                "glb": f"/gyms/{b['gym']}/holds/{b['lib']}.glb?v={int((e or {}).get('updated') or 0)}" if e else None,
+                                "glb": f"/gyms/{b['gym']}/boards/{fam}/holds/{b['lib']}.glb?v={int((e or {}).get('updated') or 0)}" if e else None,
                                 "shape_matrix": b["shape_matrix"], "full": b["full"], "seen": round(b["seen"], 3), "mirrored": b["mirrored"]}})
     of = set()
     for vid, v in vs.items():

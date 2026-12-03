@@ -4130,10 +4130,18 @@ every variant uses the same holds at other places and turns, so footage of any v
   seconds a photo); two of them, and a third of those tried, fitting one layout says it looks like that board, at the
   biggest size any of them saw. That only lists it, for editors (Indoor > Boards, its gym's page): it's a board's
   once an editor confirms it, or says which board it is where none was found (a Kilter or a MoonBoard, whose
-  layouts aren't kept). Its holds stay in its gym's library either way. On 19 photos of the gyms' 7 captures when
+  layouts aren't kept). On 19 photos of the gyms' 7 captures when
   built, none lined up with either layout.
+- **A board's holds have libraries of their own** (the user, Dec 2: "keep board holds in board libraries, not gym
+  hold libraries"; board holds aren't set elsewhere in a gym). Once a capture is confirmed, it's looked over again and
+  its holds on the board go in the gym's library of that board's holds (`gyms/<gym>/boards/<family>/`), not the
+  gym's; unsaid, they go back. The board is the wall panel most holds are on, panels in its plane (within 5° and
+  6 cm: a board is often found as two) and a kickboard (a wall panel whose top is within 35 cm of its bottom, below
+  its width); the walls round it and the floor stay the gym's. On the TB1 capture at The Post (b228fae0a4a0) that's
+  its 40° panel, the coplanar one above it and the vertical kickboard strip, not the floor. A library per gym and
+  board keeps who may see it the gym's; the shapes are pooled across gyms as before.
 - **A confirmed capture's holds are the board's** (`backend/boardholds.py`, the user, Dec 2: editors only for now).
-  Its holds are modelled in its gym's library as any capture's are; which of the board's each is comes from the
+  Its holds are modelled in its gym's library of the board's holds; which of the board's each is comes from the
   layout. Up to eight of its photos are lined up with it; each hold the mesh's cameras put in one of them is then
   somewhere on the board, and those near a hold of the layout fit the similarity from the mesh to the board (its
   scale checked against the mesh's own size). Every hold is then the layout's nearest to where that puts it, within

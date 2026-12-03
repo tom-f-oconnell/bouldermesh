@@ -5,8 +5,9 @@ climb's, or to add holds) within RADIUS_M of a gym already known is of that gym,
 a new one there (assign()). A phone's fix indoors is tens of metres off at worst, well inside that; a capture's is the
 middle one of its photos' own (fix_of()), and an editor can move a capture put in the wrong gym (move()).
 
-Each gym has a folder, <data>/gyms/<gym>/, with its hold library (holdlib.py: library.json, holds/) and its walls
-(gymwall.py: walls.json); index.json beside the folders lists the gyms: [{id, name, lat, lng, created, captures:
+Each gym has a folder, <data>/gyms/<gym>/, with its hold library (holdlib.py: library.json, holds/), its walls
+(gymwall.py: walls.json) and a library for each training board in it (boards/<family>/, as the gym's library: a board's
+holds are set nowhere else in a gym, so its captures' holds on the board are kept there, not in the gym's); index.json beside the folders lists the gyms: [{id, name, lat, lng, created, captures:
 [{project, mesh, lat, lng, at}], seen (who may see it: seen_by()), demo (a made-up one, with no captures: demogym.py)}].
 
 run() looks a capture's mesh over once it's made: its wall's panels, the holds on them, each hold's colour from its
@@ -19,7 +20,10 @@ photos, and which library hold each is, adding those that are new. What it found
                round), turn_deg, shift, score (how its library model lies on it: holdlib.align()), matrix (the library
                model's coordinates to the mesh's, 16 numbers, column by column), filled (the library's model knows
                more of it than this capture saw), marked (the capture's own name for it, if its phone found it), phone
-               (what the phone made of it, held against the bump: told())}]
+               (what the phone made of it, held against the bump: told()), board (for one on a board, in a capture
+               said to be of one: {family, lib, new, full, filled, turn_deg, shift, score, matrix, holes}, of its
+               board's library, and lib null: a board's holds are used nowhere else in a gym, so they're kept out of
+               its library)}]
     unmodelled [{id, p}]: holds the phone marked where the mesh has no bump
     ties       {mesh: {scale, rot, shift}}: other meshes of the gym this one is tied to (theirs to its coordinates)
     lent       [panel]: panels only other captures of its wall saw, which its holds were cut from too (a hold's `panel`
@@ -51,6 +55,9 @@ FIX_WORST_M = 50.0      # a photo's own fix that says it's good to this counts t
 FIX_LEAST = 3           # which this many of them say, before the record's own `place` is asked
 SEEN = ("owner", "editors", "all")      # who may see a gym and its captures: the site's owner alone, editors too, or anyone
 REFIX_M = 100.0         # a capture put in a gym by a fix this far from what its record now says is put again
+BOARD_DEG = 5.0         # a panel within this of a board's main panel's angle,
+BOARD_OFF_M = 0.06      # and this near its plane, is more of the board (a board found as two panels)
+KICK_M = 0.35           # a wall panel whose top is within this of the board's bottom, below its width, is its kickboard
 
 _lock = threading.RLock()
 
@@ -439,10 +446,55 @@ def untracked(check: dict | None) -> bool:
     return len(phone.get("off") or {}) > OFF_SHARE * (phone.get("photos") or 0)
 
 
+def board_dir(gym_dir: Path, family: str) -> Path:
+    """Where a gym's library of a training board's holds is."""
+    return Path(gym_dir) / "boards" / family
+
+
+def board_libraries(gym_dir: Path) -> list[Path]:
+    """A gym's boards' libraries' folders, those there are."""
+    d = Path(gym_dir) / "boards"
+    return sorted(x for x in d.iterdir() if x.is_dir()) if d.is_dir() else []
+
+
+def board_panels(panels: list, holds: list) -> set[int]:
+    """Which of a capture's panels are the board, in a capture said to be of one: the wall panel most holds are on, any
+    lying in its plane (BOARD_DEG, BOARD_OFF_M), and a kickboard: a wall panel just below its bottom (KICK_M), across
+    from below its width. The rest (the gym's walls round it, the floor) are the gym's."""
+    import numpy as np
+    walls = [i for i, p in enumerate(panels) if p.kind == "wall"]
+    counts = {i: sum(1 for h in holds if h.panel == i) for i in walls}
+    if not walls or not max(counts.values()):
+        return set()
+    main = panels[max(walls, key=lambda i: counts[i])]
+    out = {i for i in walls if math.degrees(math.acos(min(1.0, abs(float(panels[i].n @ main.n))))) <= BOARD_DEG
+           and abs(float(main.n @ (panels[i].o - main.o))) <= BOARD_OFF_M}
+
+    def cells(p):
+        ii, jj = np.nonzero(p.mask)
+        return p.o + (p.u0 + (jj[:, None] + 0.5) * gymwall.CELL) * p.u + (p.v0 + (ii[:, None] + 0.5) * gymwall.CELL) * p.v
+
+    on = np.concatenate([cells(panels[i]) for i in out]) if out else np.zeros((0, 3))
+    if not len(on):
+        return out
+    up, across = main.up, main.u
+    bottom, (a0, a1) = float((on @ up).min()), (float((on @ across).min()), float((on @ across).max()))
+    for i in walls:
+        if i in out:
+            continue
+        c = cells(panels[i])
+        if not len(c):
+            continue
+        top, (b0, b1) = float((c @ up).max()), (float((c @ across).min()), float((c @ across).max()))
+        if abs(top - bottom) <= KICK_M and min(a1, b1) - max(a0, b0) >= 0.5 * (b1 - b0):
+            out.add(i)
+    return out
+
+
 def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None, metres_per_unit: float, cams: list[dict],
         photos: Path | None = None, marked: list[dict] | None = None, floors: bool = False, ties: dict[str, dict] | None = None,
         log=None, now: float | None = None, replaces: list[str] | None = None, prior: list[gymwall.Panel] | None = None, untrusted: str | None = None,
-        may_merge=None) -> dict:
+        may_merge=None, board: dict | None = None) -> dict:
     """Look a gym capture's mesh over: its panels, its holds, and which library holds they are. The library takes those
     that are new to it (seen well enough: SEEN_LEAST), and what the mesh gave it before is left out first, so a mesh
     looked over again changes nothing: its holds are the entries they were.
@@ -460,6 +512,9 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
             saw is wall here; a panel only they saw is one here), so a hold isn't missed for the wall round it being
             hidden, in this set, under others.
         may_merge: which sightings library models may be made of (holdlib.Library's); None: any.
+        board: the training board it's said to be of ({id: its family, name}): its holds on the board (board_panels())
+            go in the gym's library of that board's holds (board_dir()), not the gym's. Whatever it's said to be, what it
+            gave any library before is left out first, so one no longer said to be a board gives its holds back.
 
     Returns:
         What's kept as RECORD.
@@ -511,8 +566,13 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
         taken.add(k)
         phone[hid] = told(left[k], d, panels[by_id[hid].panel].n)
     lib = holdlib.Library(gym_dir, may_merge)
+    blibs = {d.name: holdlib.Library(d, may_merge) for d in board_libraries(gym_dir)}
+    if board and board["id"] not in blibs:
+        blibs[board["id"]] = holdlib.Library(board_dir(gym_dir, board["id"]), may_merge)
     for was in [mesh] + list(replaces or []):
-        lib.forget(was)
+        for x in [lib, *blibs.values()]:
+            x.forget(was)
+    on_board = board_panels(panels, holds) if board and holds else set()
     rows = []
     for h in sorted(holds, key=lambda h: -h.seen):      # the best seen first: of two of one shape, it's the model
         pan = panels[h.panel]
@@ -520,25 +580,31 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
                "p": [round(float(x), 5) for x in (h.p + pan.n * h.h_m / 2) / metres_per_unit], "r_m": round(h.r_m, 4), "h_m": round(h.h_m, 4),
                "seen": round(h.seen, 3), "open": round(h.open, 3), "kind": h.kind, "marked": name_of.get(h.id), **({"phone": phone[h.id]} if h.id in phone else {}),
                "colour": {"lab": h.lab, "rgb": holdlib.lab_to_hex(h.lab), "name": holdlib.colour_name(h.lab)} if h.lab else None}
-        took = lib.take(h, mesh, project, now, add=h.seen >= SEEN_LEAST)
+        into = blibs[board["id"]] if h.panel in on_board else lib
+        took = into.take(h, mesh, project, now, add=h.seen >= SEEN_LEAST)
+        got: dict = {"lib": None, "new": False, "full": False, "filled": False}
         if took:
-            entry = next(e for e in lib.holds if e["id"] == took["lib"])
+            entry = next(e for e in into.holds if e["id"] == took["lib"])
             pose = took["pose"]
-            row.update(lib=took["lib"], new=took["new"], full=bool(entry.get("full")), filled=took["filled"],
-                       turn_deg=pose["turn_deg"] if pose else 0.0, shift=pose["shift"] if pose else [0.0, 0.0], score=pose["score"] if pose else None,
-                       matrix=holdlib.matrix(pan, h.at, pose, metres_per_unit, h.lift))
+            got = {"lib": took["lib"], "new": took["new"], "full": bool(entry.get("full")), "filled": took["filled"],
+                   "turn_deg": pose["turn_deg"] if pose else 0.0, "shift": pose["shift"] if pose else [0.0, 0.0], "score": pose["score"] if pose else None,
+                   "matrix": holdlib.matrix(pan, h.at, pose, metres_per_unit, h.lift)}
             if holes.get(h.id):     # in the library model's own coordinates, for the setter to bolt it on by
-                row["holes"] = tnuts_mod.in_model(holes[h.id], h, pan, row["matrix"], metres_per_unit)
+                got["holes"] = tnuts_mod.in_model(holes[h.id], h, pan, got["matrix"], metres_per_unit)
+        if h.panel in on_board:
+            row.update(lib=None, new=False, full=False, filled=False, board={"family": board["id"], **got})
         else:
-            row.update(lib=None, new=False, full=False, filled=False)
+            row.update(got)
         rows.append(row)
-    lib.settle()        # the entries the mesh (or an older version of it) gave a sighting to before, and doesn't now
-    for e in lib.holds:     # an entry's `full` may have changed since a row was written: the last word
-        for row in rows:
-            if row["lib"] == e["id"]:
-                row["full"] = bool(e.get("full"))
-    lib.prune()
-    lib.save()
+    for fam, x in [(None, lib), *blibs.items()]:
+        x.settle()      # the entries the mesh (or an older version of it) gave a sighting to before, and doesn't now
+        for e in x.holds:       # an entry's `full` may have changed since a row was written: the last word
+            for row in rows:
+                at = row if fam is None else row.get("board") if (row.get("board") or {}).get("family") == fam else None
+                if at and at["lib"] == e["id"]:
+                    at["full"] = bool(e.get("full"))
+        x.prune()
+        x.save()
     rows.sort(key=lambda r: int(r["id"][1:]))
     rec = {"v": VERSION, "holdlib": holdlib.VERSION, "gym": gym, "mesh": mesh, "project": project, "made": now or time.time(),
            "metres_per_unit": metres_per_unit, "floors": bool(floors), "panels": [p.record() for p in own], "holds": rows,
@@ -550,12 +616,18 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
     tmp = Path(mesh_dir) / (RECORD + ".tmp")
     tmp.write_text(json.dumps(rec))
     tmp.replace(Path(mesh_dir) / RECORD)
-    known = sum(1 for r in rows if r["lib"] and not r["new"])
+    gyms = [r for r in rows if not r.get("board")]
+    known = sum(1 for r in gyms if r["lib"] and not r["new"])
     say(f"gym: {len(own)} panel(s) of wall" + (f" ({', '.join(f'{p.overhang_deg:+.0f}°' for p in own if p.kind == 'wall')} past vertical)" if own else "")
         + (f", with {rec['wall_from_others']} of them known further from other captures and {len(lent)} only from those" if prior and (lent or rec["wall_from_others"]) else "")
-        + f", {len(rows)} hold(s) on them: {known} the library knew, {sum(1 for r in rows if r['new'])} new to it, "
-        f"{sum(1 for r in rows if not r['lib'])} seen too little to tell; {sum(1 for r in rows if r['filled'])} known better from the library than from this capture"
+        + f", {len(gyms)} hold(s) on them: {known} the library knew, {sum(1 for r in gyms if r['new'])} new to it, "
+        f"{sum(1 for r in gyms if not r['lib'])} seen too little to tell; {sum(1 for r in gyms if r['filled'])} known better from the library than from this capture"
         + (f"; {len(rec['unmodelled'])} of the {len(left)} the phone marked have no bump in the mesh" if rec["unmodelled"] else ""))
+    on = [r["board"] for r in rows if r.get("board")]
+    if board:
+        say(f"gym: {len(on)} of them on the {board.get('name') or board['id']} (its panel(s) {', '.join(own[i].id if i < len(own) else 'lent' for i in sorted(on_board)) or 'not found'}), "
+            f"kept in the gym's library of its holds, not the gym's: {sum(1 for b in on if b['lib'] and not b['new'])} it knew, "
+            f"{sum(1 for b in on if b['new'])} new to it, {sum(1 for b in on if not b['lib'])} seen too little to tell")
     for r in rows:      # how well the phone had each hold it photographed from its sides: the capture's own check of itself
         ph = r.get("phone") or {}
         if ph.get("sides_of"):
@@ -591,8 +663,9 @@ def told(mark: dict, off_m: float, normal) -> dict:
 
 def wanted(rec: dict) -> list[dict]:
     """The holds of a looked-over mesh that the library doesn't know all round: those to photograph close up from every
-    side. Each {id, p (the mesh's coordinates), r_m, lib}."""
-    return [{"id": r["id"], "p": r["p"], "r_m": r["r_m"], "lib": r["lib"]} for r in rec.get("holds") or [] if not r.get("full") and r.get("kind") != "volume"]
+    side (not a board's: those are its board library's). Each {id, p (the mesh's coordinates), r_m, lib}."""
+    return [{"id": r["id"], "p": r["p"], "r_m": r["r_m"], "lib": r["lib"]} for r in rec.get("holds") or []
+            if not r.get("full") and r.get("kind") != "volume" and not r.get("board")]
 
 
 def walls_of(records: list[dict]) -> dict:

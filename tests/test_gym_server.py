@@ -423,6 +423,33 @@ rec12 = gyms.record(server.MESHES / "bbbb00000012")
 assert len(rec12["holds"]) == 3 and not any(h.get("marked") for h in rec12["holds"]), rec12["holds"]
 assert len(holdlib.Library(server.GYMS / g12["id"]).holds) == 3
 assert not [s for s in beta.load_sets(server.MESHES / "bbbb00000012") if s.get("name") == beta.capture_set_name({"gym": {"name": "any"}})], "nothing marked: no set of it"
+# said to be a board: its holds on the board leave the gym's library for the gym's library of that board's holds; unsaid, back
+server.BOARDS.decide("aaaa00000012", "confirm", "tb1-full", by="ed")
+assert server.capture_board("aaaa00000012") == {"id": "tb1", "name": "Tension Board 1"}
+assert server.make_gym("bbbb00000012", force=True) is True
+rec12 = gyms.record(server.MESHES / "bbbb00000012")
+assert all(h["lib"] is None and h["board"]["family"] == "tb1" and h["board"]["lib"] for h in rec12["holds"]), rec12["holds"][0]
+assert holdlib.Library(server.GYMS / g12["id"]).holds == [] and len(holdlib.Library(gyms.board_dir(server.GYMS / g12["id"], "tb1")).holds) == 3
+assert "3 of them on the Tension Board 1" in log_of("aaaa00000012") and gyms.wanted(rec12) == [], "a board's holds aren't asked for for the gym's library"
+shown = server.mesh_gym("bbbb00000012")["holds"]
+assert all(h["board"] == "tb1" and h["lib"] for h in shown) and all(h["glb"] is None or f"/boards/tb1/holds/{h['lib']}.glb" in h["glb"] for h in shown)
+server.BOARDS.decide("aaaa00000012", "clear")
+assert server.capture_board("aaaa00000012") is None and server.make_gym("bbbb00000012", force=True) is True
+assert len(holdlib.Library(server.GYMS / g12["id"]).holds) == 3 and holdlib.Library(gyms.board_dir(server.GYMS / g12["id"], "tb1")).holds == []
+# which panels are the board: the one most holds are on, one in its plane, and a kickboard below it; not a wall beside it or the floor
+import gymwall  # noqa: E402
+lean = math.radians(40.0)
+nb = np.array([0.0, -math.sin(lean), math.cos(lean)])
+ub, vb = np.array([1.0, 0.0, 0.0]), np.cross(nb, np.array([1.0, 0.0, 0.0]))
+full = np.ones((20, 50), bool)
+pan = [gymwall.Panel(np.array([0.0, 1.5, 0.0]), nb, full, -1.25, -0.5, 2.5, u=ub, v=vb),                                        # the board, 2.5 m by 1 m
+       gymwall.Panel(np.array([0.0, 1.5, 0.0]) + vb * 1.3 + nb * 0.02, nb, full, -1.25, -0.5, 2.5, u=ub, v=vb),                    # more of it, above
+       gymwall.Panel(np.array([0.0, 1.5, 0.0]) - 0.5 * vb - np.array([0.0, 0.25, 0.0]), np.array([0.0, 0.0, 1.0]), np.ones((8, 50), bool), -1.25, -0.2, 1.0),  # its kickboard
+       gymwall.Panel(np.array([2.5, 1.5, 0.0]), np.array([-1.0, 0.0, 0.0]), full, -1.25, -0.5, 2.5),                              # a wall beside it
+       gymwall.Panel(np.array([0.0, 0.0, 1.5]), np.array([0.0, 1.0, 0.0]), full, -1.25, -0.5, 2.5)]                               # the floor
+fake = lambda i: type("H", (), {"panel": i})()  # noqa: E731
+assert gyms.board_panels(pan, [fake(0)] * 5 + [fake(1)] * 2 + [fake(3)] * 3 + [fake(4)]) == {0, 1, 2}
+assert gyms.board_panels(pan, [fake(4)]) == set() and gyms.board_panels(pan, []) == set()
 # where the holds being captured are in each photo, by the phone's tracking (w first in its turns): beside the people masks, for the mesher
 p9 = server.PROJECTS / "aaaa00000009"
 (p9 / "photos").mkdir(parents=True)

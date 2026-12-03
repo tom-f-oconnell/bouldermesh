@@ -2,7 +2,8 @@
 each shape's best model among them (pool()).
 
 A gym capture an editor has said is of a board (boards.Store.decide()) has had its holds cut out and put in its gym's
-library as any capture's are (gyms.run(), holdlib.py): each with what takes its library model to the mesh (`matrix`,
+library of that board's holds (gyms.run(), holdlib.py; not the gym's own library, as a board's holds are set nowhere
+else in a gym): each with what takes its library model to the mesh (`matrix`,
 whose origin is the hold's place on the wall). Which of the board's holds each is comes from the board's layout:
 
     identify()  a few of the capture's photos lined up with the layout (boardlineup.lineup()) give, for each hold the
@@ -31,6 +32,12 @@ MATCH_MM = 50.0         # a hold is the layout's hold within this of where it's 
 FIRST_MM = 70.0         # and within this from the photos alone, before the fit
 PAIRS_LEAST = 6         # holds that have to agree with the layout for the fit to be made
 SCALE_OFF = 0.25        # the fit's scale may differ from the mesh's own (metres_per_unit) by this share, at most
+
+
+def board_rows(rec: dict) -> list[dict]:
+    """A looked-over mesh's holds (gyms.RECORD's), each on the board as its board's library has it: a capture said to
+    be of a board keeps its board's holds out of the gym's library (gyms.run()'s `board`)."""
+    return [{**h, **{k: v for k, v in h["board"].items() if k != "family"}} if h.get("board") else h for h in rec.get("holds") or []]
 
 
 def _similarity(src, dst):
@@ -81,7 +88,7 @@ def identify(rec: dict, cams: list[dict], photos: Path, layout: list[dict], most
     import boardlineup
     import holdlib
     mpu = float(rec.get("metres_per_unit") or 0)
-    holds = [h for h in rec.get("holds") or [] if h.get("kind") != "volume" and h.get("p") and h.get("matrix")]
+    holds = [h for h in board_rows(rec) if h.get("kind") != "volume" and h.get("p") and h.get("matrix")]
     if not holds or mpu <= 0:
         return {"ok": False, "why": "no holds were found on its mesh, or its size isn't known", "lined": 0, "tried": 0, "holds": [], "of": len(holds)}
     # where each is on the wall, in metres in the mesh's frame: its library model's origin (`p` is halfway up it)
@@ -187,7 +194,7 @@ def identify_grid(rec: dict, sites: list[dict], columns: int, rows: int, pitch: 
     """
     import numpy as np
     mpu = float(rec.get("metres_per_unit") or 0)
-    holds = [h for h in rec.get("holds") or [] if h.get("kind") != "volume" and h.get("matrix")]
+    holds = [h for h in board_rows(rec) if h.get("kind") != "volume" and h.get("matrix")]
     panels = {p["id"]: p for p in rec.get("panels") or []}
     base = {"lined": 0, "tried": 0, "holds": [], "of": len(holds)}
     on = [h["panel"] for h in holds if h.get("panel") in panels]

@@ -213,8 +213,22 @@ code, view = call("/api/boards/shapes?family=tb2", token="s3cret")
 assert code == 200 and len(view["shapes"]) == len(pooled) and view["of"] == len({h["shape"] for h in layout}) and view["captures"][0]["ok"]
 top = view["shapes"][0]
 assert top["holds"] == shape["holds"] and top["best"]["gym"]["id"] == gym["id"] and top["best"]["glb"] is None and len(top["best"]["shape_matrix"]) == 16
+
+
+def drain() -> None:
+    """The gyms' thread's work asked for, done here: a mesh to look over again (none here is a capture's, so nothing
+    comes of it), or another job."""
+    while not server._gyms_wanted.empty():
+        j = server._gyms_wanted.get_nowait()
+        if isinstance(j, tuple):
+            server._gym_job(j)
+        else:
+            server._gyms_queued.discard(j)
+            assert server.make_gym(j) is False
+
+
 assert call(f"/api/boards/captures/{pid}", "POST", {"decision": "clear"}, "s3cret")[0] == 200
-server._gym_job(server._gyms_wanted.get_nowait())
+drain()
 assert server.BOARDS.holds_of(pid) is None and tb2("s3cret")["models"] == 0, "unsaid: its holds are no board's"
 
 # a MoonBoard's capture, confirmed by hand: its holds named by the grid, a hold set twice one model twice
@@ -224,7 +238,7 @@ server.q("INSERT INTO projects(id,name,created,status,mesh_id) VALUES(?,?,?,?,?)
 (server.MESHES / mmid / gyms.RECORD).write_text(json.dumps(moon(names)))
 gyms.assign(server.GYMS, mpid, 47.6, -122.3)
 assert call(f"/api/boards/captures/{mpid}", "POST", {"decision": "confirm", "variant": "moonboard-masters-2019"}, "s3cret")[0] == 200
-server._gym_job(server._gyms_wanted.get_nowait())
+drain()
 assert server.BOARDS.holds_of(mpid)["ok"] and next(b for b in call("/api/boards", token="s3cret")[1]["boards"] if b["id"] == "moonboard")["models"] == len(names)
 view = call("/api/boards/shapes?family=moonboard", token="s3cret")[1]
 c9 = next(x for x in view["shapes"] if x["shape"] == "C9")

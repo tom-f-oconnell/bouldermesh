@@ -22,7 +22,9 @@ built into the site yet: experiments/boards does the first two by hand (design.m
 A board in a gym is captured with the apps as any wall is. Each gym capture's photos are lined up with the boards whose
 layouts are kept (look(): a few of its photos, boardlineup.best_fit()), and one that fits is listed for editors as
 looking like that board; it's a board's only once an editor says so (Store.decide(), which can also say which board a
-capture is that wasn't found), whoever took it. Its holds stay in its gym's library either way.
+capture is that wasn't found), whoever took it. Once it's confirmed, its holds on the board leave its gym's library for
+the gym's library of that board's holds (gyms.board_dir()): a board's holds are set nowhere else in a gym, so they'd
+only be wrongly matched there. Its other holds (the walls round it) stay the gym's.
 """
 from __future__ import annotations
 
