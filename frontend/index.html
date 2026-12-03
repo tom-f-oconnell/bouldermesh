@@ -457,6 +457,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   /* the splat of what's round the rock, still coming after the mesh and its backdrop are shown */
   #sceneload{display:flex;align-items:center;gap:7px;flex:none;width:max-content;background:var(--overlay);border:1px solid var(--line);border-radius:6px;padding:4px 9px;font-size:12px;color:var(--mute)}
   #sceneload[hidden]{display:none!important}
+  #splattune{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;font-size:12px} #splattune[hidden]{display:none!important}
+  #splattune input[type=number]{width:52px}
   #sceneload .spin{width:11px;height:11px;flex:none;border-radius:50%;border:2px solid var(--line);border-top-color:var(--acc);animation:spin .8s linear infinite}
   #orient{display:none;position:absolute;left:12px;bottom:12px;max-width:430px;background:var(--overlay);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:12px;line-height:1.45;z-index:2}
   @media (min-width:861px){
@@ -1092,6 +1094,13 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   <span class="seg" id="splatmode" title="With the Scene background, around a rock captured with its surroundings: what's near it, as its photos show it, over the blurred backdrop and behind the rock. Hide: the backdrop alone."><button data-splat="1" class="on">Show</button><button data-splat="0">Hide</button></span>
   <span class="plabel sceneall" hidden>This mesh, for everyone</span>
   <span class="sceneall" id="sceneall" hidden></span>
+  <span class="plabel splattune" hidden>Splat fading (yours)</span>
+  <span class="splattune" id="splattune" hidden title="For trying how a splat fades into the backdrop: kept in this browser only, for you alone. Sizes are in times the rock's own radius, or the backdrop wall's">
+    <label>Clear round rock <input type="number" data-k="clear" step="0.1" min="0" max="10"></label>
+    <label>Wall fade from <input type="number" data-k="wallA" step="0.05" min="0" max="20"> to <input type="number" data-k="wallB" step="0.05" min="0" max="20"></label>
+    <label><input type="checkbox" data-k="near"> Fade nearer than rock</label>
+    <label><input type="checkbox" data-k="far"> Fade far views, from <input type="number" data-k="farA" step="0.5" min="0" max="100"> to <input type="number" data-k="farB" step="0.5" min="0" max="100"></label>
+    <button class="sm sec" id="splattunereset">Reset</button></span>
   <span class="plabel">Detail</span>
   <span class="seg" id="detailmode" title="How much of each mesh to load. Auto: a simplified copy at once, then all of it, with its texture as sharp as this device can use, unless the connection looks too slow for that, when a button offers it. Full: all of it, always. Preview: the simplified copy only, with the button for the rest."><button data-detail="auto" class="on">Auto</button><button data-detail="full">Full</button><button data-detail="preview">Preview</button></span>
   <span class="plabel">Walls in the way</span>
@@ -3887,7 +3896,38 @@ let splatOn = true; try { splatOn = localStorage.getItem('bm_splat') !== '0'; } 
 // so do those nearer the view than the rock, which would be smears beside it, and all of them as the view goes
 // much further off than a capture's photos are, from where a splat is shards. And a clear space is kept round the rock
 // (the admin page's viewer.splat_clear, in times the rock's own radius). All in the mesh's own frame.
-const splatClear = () => statusCache?.splat_clear ?? 1.2;
+const SPLAT_TUNE = { wallA: 0.45, wallB: 1.0, near: true, far: true, farA: 3, farB: 6 };   // as it fades for everyone
+let splatTune = {}; try { splatTune = JSON.parse(localStorage.getItem('bm_splattune') || '{}') || {}; } catch {}   // the owner's own trial
+const tune = k => isOwner() && splatTune[k] !== undefined ? splatTune[k] : SPLAT_TUNE[k];
+const splatClear = () => isOwner() && splatTune.clear !== undefined ? splatTune.clear : statusCache?.splat_clear ?? 1.2;
+function applySplatTune(){
+  const u = splat?.mat?.uniforms;
+  if (!u?.wallA) return;
+  u.wallA.value = tune('wallA'); u.wallB.value = Math.max(tune('wallB'), tune('wallA') + 1e-3);
+  u.nearOn.value = tune('near') ? 1 : 0;
+  u.farA.value = tune('far') ? tune('farA') : 1e9; u.farB.value = tune('far') ? Math.max(tune('farB'), tune('farA') + 1e-3) : 2e9;
+}
+function showSplatTune(){
+  const on = !!current && !thumbMode && isOwner();      // not before a mesh is shown, which is also before statusCache is declared
+  document.querySelectorAll('#prefs .splattune').forEach(e => { e.hidden = !on; });
+  if (!on) return;
+  $('#splattune').querySelectorAll('input').forEach(i => {
+    const v = i.dataset.k === 'clear' ? splatClear() : tune(i.dataset.k);
+    if (i.type === 'checkbox') i.checked = !!v; else if (document.activeElement !== i) i.value = v;
+  });
+}
+$('#splattune').addEventListener('input', ev => {
+  const i = ev.target, k = i.dataset.k;
+  if (!k) return;
+  if (i.type === 'checkbox') splatTune[k] = i.checked;
+  else if (i.value !== '' && isFinite(+i.value)) splatTune[k] = +i.value;
+  try { localStorage.setItem('bm_splattune', JSON.stringify(splatTune)); } catch {}
+  applySplatTune(); woke();
+});
+$('#splattunereset').addEventListener('click', () => {
+  splatTune = {}; try { localStorage.removeItem('bm_splattune'); } catch {}
+  applySplatTune(); showSplatTune(); woke();
+});
 const SPLAT_AT = 'vColor = uintToRGBAVec(sampledCenterColor.r);';     // in GaussianSplats3D's vertex shader (0.4.7, as imported)
 function splatBehind(m, id){
   const mat = m?.material, b = meshesById[id]?.bowl;
@@ -3896,14 +3936,16 @@ function splatBehind(m, id){
   const mid = box.getCenter(new THREE.Vector3()).applyMatrix4(inv);
   const half = box.getSize(new THREE.Vector3()).length() / 2 * inv.getMaxScaleOnAxis();
   Object.assign(mat.uniforms, { clear: { value: splatClear() }, rockMid: { value: mid }, rockHalf: { value: half }, wall: { value: b ? b.radius : half * 3 },
-    wallMid: { value: b ? new THREE.Vector2(...b.centre) : new THREE.Vector2(mid.x, mid.z) } });
-  mat.vertexShader = mat.vertexShader.replace('void main', 'uniform float clear; uniform vec3 rockMid; uniform float rockHalf; uniform float wall; uniform vec2 wallMid;\nvoid main')
+    wallMid: { value: b ? new THREE.Vector2(...b.centre) : new THREE.Vector2(mid.x, mid.z) },
+    wallA: { value: SPLAT_TUNE.wallA }, wallB: { value: SPLAT_TUNE.wallB }, nearOn: { value: 1 }, farA: { value: SPLAT_TUNE.farA }, farB: { value: SPLAT_TUNE.farB } });
+  mat.vertexShader = mat.vertexShader.replace('void main', 'uniform float clear; uniform vec3 rockMid; uniform float rockHalf; uniform float wall; uniform vec2 wallMid;\n'
+    + 'uniform float wallA; uniform float wallB; uniform float nearOn; uniform float farA; uniform float farB;\nvoid main')
     .replace(SPLAT_AT, SPLAT_AT + `
       { float out_ = length(splatCenter.xz - wallMid) / wall;
         float rockZ = -(modelViewMatrix * vec4(rockMid, 1.0)).z, unit = length(modelViewMatrix[0].xyz);
-        vColor.a *= (1.0 - smoothstep(0.45, 1.0, out_)) * smoothstep(rockZ - rockHalf * unit, rockZ, -viewCenter.z);
+        vColor.a *= (1.0 - smoothstep(wallA, wallB, out_)) * mix(1.0, smoothstep(rockZ - rockHalf * unit, rockZ, -viewCenter.z), nearOn);
         float off_ = length((modelViewMatrix * vec4(rockMid, 1.0)).xyz) / (rockHalf * unit);
-        vColor.a *= 1.0 - smoothstep(3.0, 6.0, off_);
+        vColor.a *= 1.0 - smoothstep(farA, farB, off_);
         if (clear > 0.0) vColor.a *= smoothstep(clear * 0.8, clear * 1.2, length(splatCenter.xz - rockMid.xz) / rockHalf);
         if (vColor.a < 0.01) { gl_Position = vec4(0.0, 0.0, 2.0, 1.0); return; } }`);
   Object.assign(mat, { transparent: false, depthTest: false, depthWrite: false, blending: THREE.CustomBlending,
@@ -3932,9 +3974,11 @@ async function loadSplat(){
     viewer.matrixAutoUpdate = viewer.visible = false;      // until it's made to draw behind the mesh
     mine.viewer = viewer; scene.add(viewer);
     await viewer.addSplatScene(`/meshes/${id}/${smallScene ? 'scene-small' : 'scene'}.splat${meshesById[id]?.v ? `?v=${meshesById[id].v}` : ''}`, { showLoadingUI: false, format: GS.SceneFormat.Splat, splatAlphaRemovalThreshold: 5,
-      onProgress: (pct, label, status) => said(status === GS.LoaderStatus?.Downloading && pct > 0 && pct < 100 ? `Loading scenery… ${Math.round(pct)}%` : status === GS.LoaderStatus?.Processing ? 'Preparing scenery…' : 'Loading scenery…') });
+      // its loader's statuses, which it doesn't export: 0 downloading, 1 processing
+      onProgress: (pct, label, status) => said(status === 0 && pct > 0 && pct < 100 ? `Loading scenery… ${Math.round(pct)}%` : status === 1 ? 'Preparing scenery…' : 'Loading scenery…') });
     if (splat !== mine) return;
     mine.mat = splatBehind(viewer.splatMesh || viewer.viewer?.splatMesh, id);
+    applySplatTune();
     viewer.visible = true;
     sceneLoad('');
   } catch (e) {
@@ -3947,6 +3991,7 @@ const SCENE_PARTS = { splat: 'Splat', panorama: 'Panorama' };
 function showSceneAll(){
   const row = current && shownMesh ? meshesById[shownMesh] : null, has = row?.scene_may && !thumbMode ? Object.keys(SCENE_PARTS).filter(k => row.scene_has?.[k]) : [];
   document.querySelectorAll('#prefs .sceneall').forEach(e => { e.hidden = !has.length; });
+  showSplatTune();
   const html = has.map(k => `<label title="Whether anyone sees it on this mesh, whatever their own settings"><input type="checkbox" data-part="${k}" ${row.scene_hidden?.[k] ? '' : 'checked'}> ${SCENE_PARTS[k]}</label>`).join(' ');
   if ($('#sceneall').dataset.html !== html) { $('#sceneall').innerHTML = html; $('#sceneall').dataset.html = html; }
 }
