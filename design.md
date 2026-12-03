@@ -3351,7 +3351,7 @@ those photos' terms, which is why the wording says "from it alone". The apps are
 
 **Beta.** A set made with an account's token is its own (`owner`), under its name; ten sets a mesh for each account
 and a hundred holds a set (which also keeps anyone from writing with them). A set is shared unless its owner says
-not; one not shared is seen by its owner and the site's owner only, but its holds still go into the capture plan as
+not; one not shared is seen by its owner, those it shares everything with, and the site's owner only, but its holds still go into the capture plan as
 spots with no name, role or set (`anon`), so that whoever adds to a mesh photographs every hold that may matter.
 
 **To come back to.**
@@ -3373,6 +3373,20 @@ machines take jobs by whose they are (`pullwork.PRIO_*`). An account can downloa
 Deleting one only marks it: its room is the account's again at once, but the files stay until room is short, and where
 a mesh was already made the owner's phone is told and nothing goes without the owner (the admin page's People: keep
 for the site, or remove for good).
+
+**Profiles and sharing (Dec 2026).** There is no separate username: the account's name is unique (case aside) and is
+what others search by (`/api/users?q=`, accounts only, two characters at least, ten found). A profile is that name, a
+height and wingspan (anyone's to see, the user's choice) and an icon, cut square to 256 px with nothing of the file
+kept. Two ways to let others in, both view only:
+- Sharing everything (`shares`): the other account sees all the sharer's uploads kept from visitors, their photos and
+  videos, their beta, and beta sets marked "Only me and people I share with".
+- Showing one upload (`grants`): its mesh, photos and videos, and their beta, but not hand-made private sets.
+
+Both widen `may_see()`, through `sees_project()`: kept-back values carry their project for that (`(account, who else,
+project)`). An uploaded video can name the account that climbs in it (`clips.json`'s `climber`), with a choice to show
+it the upload. Its name labels the video's beta (anonymous where its own beta is), and its height and wingspan size the
+mesh (`mesh_videos()`), which is sized again when the climber or their height changes. The climber sees it at once and
+can take their name off it. An uploaded video's frames are one climber's for sizing, as a YouTube video's are.
 
 **In the apps.** The terms are shown first and nothing works until they're accepted (kept on the phone, so it works
 with no signal, and sent with the next upload). A phone signs in by pasting an invite link, a code from "Sign in

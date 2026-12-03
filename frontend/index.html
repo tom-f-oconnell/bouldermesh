@@ -65,6 +65,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #acctdlg::backdrop{background:rgba(0,0,0,.5)}
   #acctdlg p{font-size:13px;margin:0 0 10px} #acctdlg label{display:block;font-size:13px;margin:0 0 10px}
   #acctdlg input{display:block;width:100%;box-sizing:border-box;margin-top:4px;background:var(--bg);border:1px solid var(--line);color:var(--fg);padding:7px 9px;border-radius:6px;font:inherit}
+  #acctdlg label.row{display:flex;align-items:center;flex-wrap:nowrap} #acctdlg input[type=checkbox]{display:inline;width:auto;margin:0} #acctdlg input[hidden]{display:none}
+  #acctdlg .profile input[type=number]{display:inline-block;width:5.5em;margin:0} #acctdlg .upick input{width:16em;margin-top:6px} #acctdlg .profile label{margin:0}
   #acctdlg .terms{white-space:pre-line;font-size:12px;color:var(--mute);border:1px solid var(--line);border-radius:6px;padding:8px 10px;margin:0 0 10px;max-height:40vh;overflow:auto}
   #acctdlg .pairqr svg{display:block;zoom:1.5}     /* segno draws it 124 px across, with no viewBox to scale it by */
   #acctdlg .paircode{font:600 20px ui-monospace,Menlo,Consolas,monospace;letter-spacing:1px;user-select:all;overflow-wrap:anywhere}
@@ -556,6 +558,12 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #srctip .lic{color:var(--mute)}
   .swatch{display:inline-block;width:11px;height:11px;border-radius:50%;border:1px solid var(--swatch-line)}
   .bv.vhidden .t,.bv.vhidden .who{opacity:.5;text-decoration:line-through}
+  .uicon{display:inline-flex;align-items:center;justify-content:center;border-radius:50%;object-fit:cover;color:#fff;font-weight:600;vertical-align:middle;flex:none;line-height:1}
+  .uicbtn{background:none;border:0;padding:0;margin:0 4px 0 0;cursor:pointer;flex:none;min-height:0}
+  .uchip{display:inline-flex;align-items:center;gap:5px;padding:2px 4px 2px 2px;margin:0 6px 4px 0;border:1px solid var(--line, #8884);border-radius:14px;font-size:13px}
+  .uchip button.x{padding:0 5px;min-height:0}
+  .upick{display:inline-block} .upick .ufound{display:flex;flex-direction:column;align-items:flex-start;gap:2px;margin-top:3px}
+  .upick .ufound button{display:flex;align-items:center;gap:6px;text-align:left}
   .bholds{max-height:230px;overflow:auto;margin-top:6px}
   .bhold{gap:6px;padding:2px 4px;border-radius:5px;font-size:12px;cursor:pointer} .bhold.on{outline:1px solid var(--acc);outline-offset:-1px}
   .bhold select{width:auto;padding:2px 4px;font-size:12px}
@@ -4980,7 +4988,7 @@ const SOURCE_TAG = { climbinghistory: 'climbing-history.org' };     // what a ca
 // a mesh of no climb, among the climbs
 function looseCard(m){
   const d = document.createElement('div'); d.className = 'card' + (m.hidden ? ' dim' : ''); d.dataset.id = m.id;
-  d.innerHTML = `<div class="row"><span class="name grow">${esc(m.name)} <span class="tag" title="A mesh no climb is linked to">mesh only</span>${m.hidden ? '<span class="tag" style="color:var(--bad)">hidden: mesh failed</span>' : ''}${m.awaits_approval ? '<span class="tag">waiting to be approved</span>' : ''}${m.kept_to ? `<span class="tag" title="Kept from visitors: an upload in no climbing area, or of a place the site's owner keeps to themselves">${m.kept_to === 'owner' ? 'only the owner sees it' : 'only editors see it'}</span>` : ''}</span>
+  d.innerHTML = `<div class="row"><span class="name grow">${esc(m.name)} <span class="tag" title="A mesh no climb is linked to">mesh only</span>${m.hidden ? '<span class="tag" style="color:var(--bad)">hidden: mesh failed</span>' : ''}${m.awaits_approval ? '<span class="tag">waiting to be approved</span>' : ''}${m.shared_by ? `<span class="tag" title="Kept from visitors: ${esc(m.shared_by)} shared it with you">shared by ${esc(m.shared_by)}</span>` : m.kept_to ? `<span class="tag" title="Kept from visitors: an upload in no climbing area, or of a place the site's owner keeps to themselves">${m.kept_to === 'owner' ? 'only the owner sees it' : 'only editors see it'}</span>` : ''}</span>
       ${linkable ? '<button class="sm sec cardshare" aria-label="Share" title="Share a link to this exact mesh: on a phone, with its apps; elsewhere, copied for you to paste">' + SHARE_ICON + '</button>' : ''}
       ${embeddable ? '<button class="sm sec cardembed" aria-label="Embed" title="Embed: copy the code that shows this exact mesh in 3D on another site\'s page">' + EMBED_ICON + '</button>' : ''}
       <button class="sm ${shownMesh === m.id ? '' : 'sec '}viewmesh">View</button></div>
@@ -5566,7 +5574,7 @@ function projectCard(p, into, twin, n){
       </div>
       <div class="prog"></div>
       <div class="harvest-info"></div><div class="known"></div>
-      <div class="vwait meta"></div><div class="clips meta"></div><div class="photoset kept"><div class="head"></div><div class="thumbs"></div></div>
+      <div class="vwait meta"></div><div class="clips meta"></div><div class="grants meta"></div><div class="photoset kept"><div class="head"></div><div class="thumbs"></div></div>
       <div class="filtered"></div><pre class="log" style="display:none"></pre>`;
     d.querySelector('button.sec').onclick = () => d.querySelector('input[type=file]').click();
     d.querySelector('input[type=file]').onchange = async ev => {
@@ -5853,18 +5861,54 @@ async function loadDetail(id, card, sig = null){
   card.querySelector('.vwait').textContent = waiting.length ? `Turning ${plural(waiting.length, 'file')} into photos: ${waiting.join(', ')}. ${waiting.every(n => /\.hei[cf]$/i.test(n)) ? 'They appear' : 'Their frames appear'} here as each is done.` : '';
   clearTimeout(card._vwait);
   // its videos, kept for finding the beta in them: each played only by whoever uploaded it, until they let anyone
-  const clips = p.clips || [], cl = card.querySelector('.clips');
-  const clipsKey = JSON.stringify(clips.map(c => [c.name, c.public]));
+  const clips = p.clips || [], cl = card.querySelector('.clips'), mine = editor || myProject(p);
+  const clipsKey = JSON.stringify([mine, clips.map(c => [c.name, c.public, c.climber?.id, c.climber?.icon])]);
   if (cl.dataset.key !== clipsKey) {
     cl.dataset.key = clipsKey;
     cl.innerHTML = clips.length ? `<b>Videos</b>, kept to find the beta in them (where hands and feet go), which shows as your account's beta does: ${clips.map(c =>
-      `<label class="row" title="Off: only you (and the site's editors) can play it. Either way, its frames are among the photos the mesh is made from"><input type="checkbox" data-clip="${esc(c.name)}" ${c.public ? 'checked' : ''}> ${esc(c.name)} <small>(${mb(c.bytes)} MB): anyone may play it</small></label>`).join('')}` : '';
+      `<div style="margin:2px 0 6px">${mine ? `<label class="row" title="Off: only you, those you share with or showed it to, and the site's editors can play it. Either way, its frames are among the photos the mesh is made from"><input type="checkbox" data-clip="${esc(c.name)}" ${c.public ? 'checked' : ''}> ${esc(c.name)} <small>(${mb(c.bytes)} MB): anyone may play it</small></label>` : esc(c.name)}
+       <div class="clipwho row" data-clip="${esc(c.name)}" style="gap:6px;flex-wrap:wrap">${c.climber ? `Climber: ${userChip(c.climber, mine ? 'Not them: take their name off this video' : null)}`
+         : mine ? `<button class="sm sec addclimber" title="Say who climbs in it, by their account's name: its beta is labelled with it, and their height and wingspan size the mesh">Add climber</button>` : ''}</div></div>`).join('')}` : '';
+    cl.querySelectorAll('.clipwho').forEach(row => {
+      const name = row.dataset.clip, set = async (climber, view) => {
+        try { await api(`/api/projects/${id}/clips`, { method: 'POST', json: { name, climber, ...(view == null ? {} : { view }) } }); loadDetail(id, card); }
+        catch (e) { toast(e.message, 6000); }
+      };
+      row.querySelector('.uchip button.x')?.addEventListener('click', ev => { ev.stopPropagation(); set(null); });
+      bindUserChips(row);
+      row.querySelector('.addclimber')?.addEventListener('click', ev => {
+        ev.stopPropagation();
+        row.innerHTML = '';
+        row.append(userPicker('Their name…', u => {
+          row.innerHTML = `${userChip(u)}<label class="row" style="gap:4px" title="Its mesh, photos and videos, and their beta, as you see them: you can stop it under Shown to"><input type="checkbox" class="letsee" checked> Let them see this upload</label>
+            <button class="sm addit">Add</button><button class="sm sec cancel">Cancel</button>`;
+          bindUserChips(row);
+          row.querySelector('.addit').onclick = e => { e.stopPropagation(); set(u.id, row.querySelector('.letsee').checked); };
+          row.querySelector('.cancel').onclick = e => { e.stopPropagation(); cl.dataset.key = ''; loadDetail(id, card); };
+        }));
+        row.querySelector('input')?.focus();
+      });
+    });
     cl.querySelectorAll('input[data-clip]').forEach(box => box.onchange = async () => {
       box.disabled = true;
       try { await api(`/api/projects/${id}/clips`, { method: 'POST', json: { name: box.dataset.clip, public: box.checked } }); toast(box.checked ? 'Anyone may play it now' : 'Only you may play it now', 3000); }
       catch (e) { box.checked = !box.checked; toast(e.message, 6000); }
       box.disabled = false;
     });
+  }
+  // whom its account showed it to (its mesh, photos and videos), beyond those it shares everything with
+  const gr = card.querySelector('.grants'), grantsKey = JSON.stringify((p.grants || []).map(u => [u.id, u.icon]));
+  if (gr && p.grants && gr.dataset.key !== grantsKey) {
+    gr.dataset.key = grantsKey;
+    gr.innerHTML = `<b>Shown to</b> <span title="Who else may see this upload: its mesh, photos and videos, and their beta. Those you share everything with (your account's Sharing) see it too">(besides you and the site's editors)</span>:
+      <div class="row" style="gap:4px;flex-wrap:wrap;margin-top:3px">${p.grants.map(u => userChip(u, 'Stop showing it to them')).join('') || '<span>no one else</span>'}</div>`;
+    const grant = async (user, on) => {
+      try { await api(`/api/projects/${id}/grants`, { method: 'POST', json: { user, grant: on } }); loadDetail(id, card); }
+      catch (e) { toast(e.message, 6000); }
+    };
+    gr.querySelectorAll('.uchip').forEach(c => c.querySelector('button.x')?.addEventListener('click', ev => { ev.stopPropagation(); grant(c.dataset.uid, false); }));
+    bindUserChips(gr);
+    gr.append(userPicker('Show it to someone…', u => grant(u.id, true)));
   }
   if (waiting.length) card._vwait = setTimeout(() => { const c = cl.closest('.card'); if (c?.isConnected) loadDetail(id, c); }, 15000);
   const kept = card.querySelector('.photoset.kept'), th = kept.querySelector('.thumbs'), photoNames = p.photos.join();
@@ -6860,7 +6904,7 @@ function renderMeshes(filter = true){
       + (!editor && sole ? `<span class="chip" data-climb="${sole.id}" title="This climb's photos, videos and where it is">climb details</span>` : '')
       + m.climbs.filter(c => editor || (c !== sole && !pooledIds.has(c.id))).map(c=>`<span class="chip${c.shared ? ' shared' : ''}" data-climb="${c.id}" ${c.shared ? 'title="Linked by an area as on the same boulder as the climb this was made for: it may not show this climb\'s side"' : ''}>${esc(named(c, true))}${c.shared ? ' <small>same boulder</small>' : ''} <span class="unlink" data-unlink="${c.id}" title="unlink">✕</span></span>`).join('');
     const n = new Set([...pooledIds, ...m.climbs.map(c => c.id)]).size;
-    d.innerHTML = `${m.thumb ? `<img class="mthumb" loading="lazy" alt="" src="/meshes/${m.id}/thumb.small.jpg?v=${m.thumb.v}" title="View it">` : ''}<div class="grow"><span class="name">${meshNameHtml(m)}</span>${m.demo?'<span class="tag">demo</span>':''}${m.replaced_by?'<span class="tag">older version</span>':''}${m.hidden ? `<span class="tag" style="color:var(--bad)" title="Hidden from visitors as a failure: ${esc(m.hidden)}">hidden: failed</span>` : ''}${m.awaits_approval ? '<span class="tag" title="Made from what an account added, which hasn\'t been approved yet: only that account and the site\'s owner see it">waiting to be approved</span>' : ''}${m.kept_to ? `<span class="tag" title="Kept from visitors: an upload in no climbing area, or of a place the site's owner keeps to themselves">${m.kept_to === 'owner' ? 'only the owner sees it' : 'only editors see it'}</span>` : ''}${editor && m.old ? '<span class="tag" title="Made before the rules for what an area meshes last changed (which climbs make one boulder, which photos the filter keeps): to be made again under them">old</span>' : ''}${editor && m.old_data && !m.old ? `<span class="tag" title="A newer mesh, made under the same rules from photos this one lacked, is of every climb this one is of: kept, but left out of visitors' lists of a boulder's meshes">old (data)</span>` : ''}${croppedTag(m)}${pooledTags(m)}${ratingTags(m)}${m.texture === 'hidden' ? '<span class="tag" title="Hidden on the admin page, as not all its photos are clearly free to copy">texture hidden</span>' : m.texture === 'permitted' ? '<span class="tag" title="Made from only its photos that are clearly free to copy">open-photo texture</span>' : ''}<br><small>${esc(m.filename)} · ${fmtSize(m.size)} · ${m.source==='upload'?'uploaded':'reconstructed'} ${fmtWhen(m.created)} · 📍 ${fmtLL(m.lat,m.lng)}${m.cleanup?.hidden ? ` · ${m.cleanup.hidden} stray piece${m.cleanup.hidden === 1 ? '' : 's'} hidden` : ''}${m.orientation ? ` · ${downSummary(m.orientation)}` : ''}</small>
+    d.innerHTML = `${m.thumb ? `<img class="mthumb" loading="lazy" alt="" src="/meshes/${m.id}/thumb.small.jpg?v=${m.thumb.v}" title="View it">` : ''}<div class="grow"><span class="name">${meshNameHtml(m)}</span>${m.demo?'<span class="tag">demo</span>':''}${m.replaced_by?'<span class="tag">older version</span>':''}${m.hidden ? `<span class="tag" style="color:var(--bad)" title="Hidden from visitors as a failure: ${esc(m.hidden)}">hidden: failed</span>` : ''}${m.awaits_approval ? '<span class="tag" title="Made from what an account added, which hasn\'t been approved yet: only that account and the site\'s owner see it">waiting to be approved</span>' : ''}${m.shared_by ? `<span class="tag" title="Kept from visitors: ${esc(m.shared_by)} shared it with you">shared by ${esc(m.shared_by)}</span>` : m.kept_to ? `<span class="tag" title="Kept from visitors: an upload in no climbing area, or of a place the site's owner keeps to themselves">${m.kept_to === 'owner' ? 'only the owner sees it' : 'only editors see it'}</span>` : ''}${editor && m.old ? '<span class="tag" title="Made before the rules for what an area meshes last changed (which climbs make one boulder, which photos the filter keeps): to be made again under them">old</span>' : ''}${editor && m.old_data && !m.old ? `<span class="tag" title="A newer mesh, made under the same rules from photos this one lacked, is of every climb this one is of: kept, but left out of visitors' lists of a boulder's meshes">old (data)</span>` : ''}${croppedTag(m)}${pooledTags(m)}${ratingTags(m)}${m.texture === 'hidden' ? '<span class="tag" title="Hidden on the admin page, as not all its photos are clearly free to copy">texture hidden</span>' : m.texture === 'permitted' ? '<span class="tag" title="Made from only its photos that are clearly free to copy">open-photo texture</span>' : ''}<br><small>${esc(m.filename)} · ${fmtSize(m.size)} · ${m.source==='upload'?'uploaded':'reconstructed'} ${fmtWhen(m.created)} · 📍 ${fmtLL(m.lat,m.lng)}${m.cleanup?.hidden ? ` · ${m.cleanup.hidden} stray piece${m.cleanup.hidden === 1 ? '' : 's'} hidden` : ''}${m.orientation ? ` · ${downSummary(m.orientation)}` : ''}</small>
         <div class="chips">${several ? `<details class="mclimbs"${climbListsOpen.has(m.id) ? ' open' : ''}><summary>${plural(n, 'climb')}</summary><div class="chips">${chips}</div></details>` : chips}
           ${editor ? '<select class="linksel" style="width:auto;padding:1px 6px;font-size:11px"><option value="">+ link climb…</option></select>' : ''}</div></div>
       <div class="row" style="flex-direction:column;align-items:stretch;gap:4px">
@@ -7567,7 +7611,7 @@ function renderBetaVids(){
     const ms = members[v.tag], open = !mg && b.openGroups?.has(v.tag), k = ms.reduce((k, m) => k + onLine(m).length, 0);
     return `<div class="bv vgroup${!ch && b.focus === v.tag ? ' on' : ''}${mClass(v.tag)}" data-tag="${v.tag}" data-group="1" title="${ms.length} videos merged: ${esc(ms.map(m => m.title || m.url).join('; '))}">
       <input type="checkbox" ${ms.every(m => b.shown.has(m.tag)) ? 'checked' : ''} aria-label="Show their holds">
-      <span class="who">${esc(vidWho(v))}</span><span class="t">${esc(v.name || v.title || v.url)}</span><small>${n(k)} · ${ms.length} videos</small>
+      ${v.climber_profile ? `<button class="uicbtn" data-uid="${esc(v.climber_profile.id)}" title="${esc(profileSay(v.climber_profile))}">${iconHtml(remember(v.climber_profile), 20)}</button>` : ''}<span class="who">${esc(vidWho(v))}</span><span class="t">${esc(v.name || v.title || v.url)}</span><small>${n(k)} · ${ms.length} videos</small>
       ${mg ? '' : `<button class="sm sec vopen" aria-expanded="${open}" title="${open ? 'Fold its videos away' : 'Show its videos one by one'}">${open ? '▾' : '▸'}</button>`}
       ${!mg && mayMerge(v.tag) ? `<button class="sm sec vsplit" title="Show its videos one by one in the list again, keeping their names">Split</button>` : ''}
       ${!mg && !ch && ms.some(playsHere) ? `<button class="sm sec gplay" title="Play them here one after another, from just before the send (or the first's first go shown)">▶</button>` : ''}</div>`
@@ -7576,7 +7620,7 @@ function renderBetaVids(){
   function vidRow(v, member){ return [v].map(v =>
     `<div class="bv${member ? ' member' : ''}${!ch && b.focus === v.tag && !(member && v.tag === headOf(v)) ? ' on' : ''}${v.hidden ? ' vhidden' : ''}${member ? '' : mClass(v.tag)}" data-tag="${v.tag}" title="${esc(v.title || v.url)}${v.hidden ? ' (hidden from visitors)' : ''}">
       ${v.holds?.length ? `<input type="checkbox" ${(ch ? ch.sets.has('video:' + v.tag) : b.shown.has(v.tag)) ? 'checked' : ''} aria-label="${ch ? 'Capture its holds' : 'Show its holds'}">` : ''}
-      <span class="who">${esc(vidWho(v))}</span><span class="t">${esc(v.name || v.title || v.url)}</span><small${offLine(v).length ? ` title="and ${offLine(v).length} set aside"` : ''}>${v.holds?.length ? n(onLine(v).length) : ''}${v.status && v.status !== 'done' ? `${v.holds?.length ? ' · ' : ''}${esc(v.status)}` : ''}</small>${v.holds?.length ? goNote(v) : ''}
+      ${v.climber_profile ? `<button class="uicbtn" data-uid="${esc(v.climber_profile.id)}" title="${esc(profileSay(v.climber_profile))}">${iconHtml(remember(v.climber_profile), 20)}</button>` : ''}<span class="who">${esc(vidWho(v))}</span><span class="t">${esc(v.name || v.title || v.url)}</span><small${offLine(v).length ? ` title="and ${offLine(v).length} set aside"` : ''}>${v.holds?.length ? n(onLine(v).length) : ''}${v.status && v.status !== 'done' ? `${v.holds?.length ? ' · ' : ''}${esc(v.status)}` : ''}</small>${v.holds?.length ? goNote(v) : ''}
       ${editor && !ch ? `<button class="sm sec dbg" title="Play the video with the climber the pose model found and the holds it called drawn over it, the view following along">Debug</button>
       <button class="sm sec vrename" aria-label="Rename" title="${renameTitle(v)}">✎</button><button class="sm sec vhide" title="${hideTitle(v)}">${v.hidden ? 'Unhide' : 'Hide'}</button>
       ${v.holds?.length ? `<button class="sm sec vholds" aria-pressed="${b.editVid === v.tag}" title="${HOLDS_TITLE}">${b.editVid === v.tag ? 'Done' : 'Holds'}</button>` : ''}` : ''}
@@ -7635,6 +7679,7 @@ function renderBetaVids(){
   el.querySelector('.barehead')?.addEventListener('click', () => { b.bareOpen = !b.bareOpen; renderBetaVids(); });
   el.querySelector('.bstatus .find')?.addEventListener('click', () => findBeta(b.mid));
   wireSetActions(el, b);
+  bindUserChips(el);
   el.querySelectorAll('.bv[data-set]').forEach(row => {
     const id = row.dataset.set;
     row.onclick = ev => {
@@ -9292,7 +9337,7 @@ function saveMarked(){
 }
 // How a set of beta shows (the server's accounts.BETA_VIS): each set as it says, a new one as its account's beta_vis
 // says (under its name until it's changed), the account told so by betaTip() the first time it adds beta
-const BETA_VIS = [['named', 'Under my name'], ['anon', 'Anonymously'], ['private', 'Only to me']];
+const BETA_VIS = [['named', 'Under my name'], ['anon', 'Anonymously'], ['private', 'Only me and people I share with']];
 const visSay = v => (BETA_VIS.find(x => x[0] === v) || BETA_VIS[0])[1].toLowerCase();
 const betaVis = () => account?.beta_vis || 'named';
 const setVis = s => s.shared === false ? 'private' : s.anon ? 'anon' : 'named';
@@ -10573,7 +10618,7 @@ function showAccount(){
   showBetaButtons();
   b.style.display = account ? '' : 'none';
   if (!account) return;
-  b.textContent = account.name; b.onclick = openAccount;
+  b.innerHTML = `${account.icon ? iconHtml(account, 18) + ' ' : ''}${esc(account.name)}`; b.onclick = openAccount;
   $('#edit').style.display = 'none';
   if (betaState) loadBeta().catch(() => {});
 }
@@ -10749,11 +10794,136 @@ function appsHtml(){
     <p style="margin:0 0 10px;font-size:13px">On a computer: open this site on the phone and sign in there (<i>Sign in another device</i>, in your
     account), or send the phone these links.</p>`;
 }
+// ---------------------------------------------------------------- profiles and sharing
+// An account's icon (GET /api/users/<id>/icon), or its initials on a colour of its own (blues to purples: red, green,
+// orange and yellow say how things went elsewhere)
+const ICON_HUES = [200, 215, 230, 245, 260, 275, 290, 185];
+const initials = name => (name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('');
+const hueOf = id => ICON_HUES[[...(id || '')].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % ICON_HUES.length];
+function iconHtml(u, px = 22){
+  if (u?.icon) return `<img class="uicon" src="/api/users/${esc(u.id)}/icon?v=${encodeURIComponent(u.icon)}" width="${px}" height="${px}" alt="">`;
+  return `<span class="uicon" style="width:${px}px;height:${px}px;font-size:${Math.round(px * 0.42)}px;background:hsl(${hueOf(u?.id)},30%,45%)" aria-hidden="true">${esc(initials(u?.name))}</span>`;
+}
+const profiles = new Map();     // those shown, by id: for openProfile() from a chip or an icon
+const remember = u => { if (u?.id) profiles.set(u.id, u); return u; };
+function sizeSay(u){
+  const h = u.height_cm, s = u.wingspan_cm;
+  return h && s ? `${Math.round(h)} cm tall, ${Math.round(s)} cm wingspan (ape index ${s - h >= 0 ? '+' : '−'}${Math.round(Math.abs(s - h))})`
+    : h ? `${Math.round(h)} cm tall` : s ? `${Math.round(s)} cm wingspan` : '';
+}
+const profileSay = u => sizeSay(u) ? `${u.name}: ${sizeSay(u)}` : u.name;
+// a person as a chip: icon and name (opening their profile), and with x a button to take them off, titled so
+function userChip(u, x){
+  remember(u);
+  return `<span class="uchip" data-uid="${esc(u.id)}"><button class="uicbtn" data-uid="${esc(u.id)}" title="${esc(profileSay(u))}">${iconHtml(u, 22)}</button>${esc(u.name)}${x ? `<button class="sm sec x" title="${esc(x)}" aria-label="${esc(x)}">✕</button>` : ''}</span>`;
+}
+function bindUserChips(el){
+  el.querySelectorAll('.uicbtn').forEach(b => b.onclick = ev => { ev.stopPropagation(); ev.preventDefault(); openProfile(b.dataset.uid); });
+}
+async function openProfile(uid){
+  let u = profiles.get(uid);
+  try { u = remember((await api('/api/users/' + encodeURIComponent(uid))).user); } catch (e) { if (!u) return toast(e.message, 5000); }
+  let d = $('#profiledlg');
+  if (!d) { d = document.createElement('dialog'); d.id = 'profiledlg'; document.body.append(d); }
+  d.innerHTML = `<div class="row" style="gap:14px;align-items:center">${iconHtml(u, 96)}<div><p style="margin:0 0 4px"><b>${esc(u.name)}</b></p>
+    <p class="meta" style="margin:0">${esc(sizeSay(u) || 'No height or wingspan given.')}</p></div></div>
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="sm close">Close</button></div>`;
+  d.querySelector('.close').onclick = () => d.close();
+  d.showModal();
+}
+// a box to find accounts by name in (GET /api/users), calling pick with the one chosen
+function userPicker(placeholder, pick){
+  const box = document.createElement('div');
+  box.className = 'upick';
+  box.innerHTML = `<input type="search" placeholder="${esc(placeholder)}" autocomplete="off" style="width:14em"><div class="ufound"></div>`;
+  const input = box.querySelector('input'), found = box.querySelector('.ufound');
+  let timer, asked = 0;
+  input.onclick = ev => ev.stopPropagation();
+  input.oninput = () => {
+    clearTimeout(timer);
+    const text = input.value.trim();
+    if (text.length < 2) { found.innerHTML = ''; return; }
+    timer = setTimeout(async () => {
+      const n = ++asked;
+      let users;
+      try { users = (await api('/api/users?q=' + encodeURIComponent(text))).users; } catch (e) { found.textContent = e.message; return; }
+      if (n !== asked) return;
+      found.innerHTML = users.length ? users.map(u => `<button class="sm sec" data-uid="${esc(u.id)}">${iconHtml(remember(u), 20)} ${esc(u.name)}</button>`).join('')
+        : '<span class="meta">No one of that name has an account.</span>';
+      found.querySelectorAll('button').forEach(b => b.onclick = ev => { ev.stopPropagation(); pick(profiles.get(b.dataset.uid)); });
+    }, 250);
+  };
+  return box;
+}
+// the account's picture (sent at most 512 px across its shorter side, cut square on the server), height and wingspan
+function bindProfile(dlg){
+  const file = dlg.querySelector('.iconfile');
+  const setIcon = async data => {
+    try { account = (await api('/api/account/icon', { method: 'POST', json: { data } })).user; showAccount(); openAccount(); }
+    catch (e) { toast('Couldn\'t keep that picture: ' + e.message, 6000); }
+  };
+  dlg.querySelector('.seticon').onclick = () => file.click();
+  dlg.querySelector('.noicon')?.addEventListener('click', () => setIcon(null));
+  file.onchange = async () => {
+    const f = file.files[0];
+    if (!f) return;
+    let data;
+    try {
+      const bmp = await createImageBitmap(f), k = Math.min(1, 512 / Math.min(bmp.width, bmp.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+      c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+      data = c.toDataURL('image/jpeg', 0.9);
+    } catch { return toast('This browser can\'t read that picture: try a JPEG or PNG', 6000); }
+    await setIcon(data);
+  };
+  for (const [cls, key] of [['.hcm', 'height_cm'], ['.scm', 'wingspan_cm']]) {
+    const box = dlg.querySelector(cls);
+    box.onchange = async () => {
+      const v = box.value.trim() === '' ? null : Number(box.value);
+      try { account = (await api('/api/account/profile', { method: 'POST', json: { [key]: v } })).user; toast('Saved', 1500); }
+      catch (e) { box.value = account[key] ?? ''; toast(e.message, 6000); }
+    };
+  }
+}
+// whom the account shares everything with, who shares with it, uploads shown to it, and videos it's said to climb in
+async function showSharing(dlg, got = null){
+  const el = dlg.querySelector('.sharing');
+  if (!el) return;
+  try { got ||= await api('/api/account/sharing'); } catch (e) { el.innerHTML = `<p>${esc(e.message)}</p>`; return; }
+  const meshLink = m => m ? `<a href="/m/${esc(m)}">view</a>` : 'not meshed yet';
+  el.innerHTML = `<p style="margin:0 0 4px">Everything I add (uploads kept from visitors, their photos and videos, and beta set to show only to me and people I share with) is shared with:</p>
+    <div class="row sharedwith" style="gap:4px;flex-wrap:wrap">${got.shares.map(u => userChip(u, 'Stop sharing with them')).join('') || '<span class="meta">no one yet</span>'}</div>
+    ${got.shared_with_me.length ? `<p style="margin:8px 0 4px">Sharing everything with me: ${got.shared_with_me.map(u => userChip(u)).join('')}</p>` : ''}
+    ${got.shown.length ? `<p style="margin:8px 0 4px">Uploads shown to me:</p><ul style="margin:0">${got.shown.map(s => `<li>${esc(s.name)}${s.by ? ` by ${esc(s.by)}` : ''}: ${meshLink(s.mesh)}</li>`).join('')}</ul>` : ''}
+    ${got.tagged.length ? `<p style="margin:8px 0 4px">Videos I'm said to climb in:</p><ul style="margin:0">${got.tagged.map((t, i) => `<li>${esc(t.name)} in ${esc(t.project_name || 'an upload')}${t.by ? ` by ${esc(t.by)}` : ''}${t.mesh ? ` (${meshLink(t.mesh)})` : ''}
+      <button class="sm sec untag" data-i="${i}" title="Take your name off this video">Not me</button></li>`).join('')}</ul>` : ''}`;
+  bindUserChips(el);
+  const change = async (path, json) => {
+    try { showSharing(dlg, await api(path, { method: 'POST', json })); }
+    catch (e) { toast(e.message, 6000); }
+  };
+  el.querySelectorAll('.sharedwith .uchip').forEach(c => c.querySelector('button.x')?.addEventListener('click', () => {
+    const u = profiles.get(c.dataset.uid);
+    if (confirm(`Stop sharing everything you add with ${u?.name || 'them'}? Uploads you showed them one by one stay shown.`)) change('/api/account/shares', { user: c.dataset.uid, share: false });
+  }));
+  el.querySelectorAll('.untag').forEach(b => b.onclick = () => change('/api/account/untag', { project: got.tagged[b.dataset.i].project, name: got.tagged[b.dataset.i].name }));
+  el.querySelector('.sharedwith').after(userPicker('Share with someone…', u => {
+    if (confirm(`Share everything you add with ${u.name}? They'll see your uploads kept from visitors, their photos and videos, and beta you set to show only to you and people you share with. You can stop at any time.`))
+      change('/api/account/shares', { user: u.id, share: true });
+  }));
+}
 function openAccount(){
   const role = account.role === 'user' ? '' : ` (${account.role === 'owner' ? "the site's owner" : account.role === 'editor' ? 'an editor' : esc(account.role)})`;
   const dlg = acctDlg(`<p>Signed in as <b>${esc(account.name)}</b>${role}: what you add is credited to this name.</p>
+    <div class="profile row" style="gap:12px;align-items:flex-start;margin:0 0 10px"><span class="myicon">${iconHtml(account, 64)}</span>
+      <div><div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:6px"><button class="sm sec seticon">${account.icon ? 'Change picture' : 'Add a picture'}</button>${account.icon ? '<button class="sm sec noicon">Remove it</button>' : ''}<input type="file" accept="image/*" class="iconfile" hidden></div>
+        <div class="row" style="gap:10px;flex-wrap:wrap"><label class="row" style="gap:4px">Height <input type="number" class="hcm" min="100" max="230" step="1" style="width:5em" value="${account.height_cm ?? ''}"> cm</label>
+        <label class="row" style="gap:4px">Wingspan <input type="number" class="scm" min="100" max="250" step="1" style="width:5em" value="${account.wingspan_cm ?? ''}"> cm</label></div>
+        <small class="meta">Anyone can see these. They size the meshes of videos you're said to climb in.</small></div></div>
+    <p style="margin-bottom:4px"><b>Sharing</b></p><div class="sharing" style="margin:0 0 10px"><p>Loading…</p></div>
     <label class="row" style="gap:6px;margin:0 0 10px" title="Each set can be changed on its own, under it in the list of beta over the view">New beta I add shows
-      <select class="betavis">${BETA_VIS.map(([v, say]) => `<option value="${v}" ${betaVis() === v ? 'selected' : ''}>${v === 'anon' ? 'Anonymously (as anonymous-1, anonymous-2…)' : v === 'private' ? 'Only to me (its holds still guide captures, unnamed)' : say}</option>`).join('')}</select></label>
+      <select class="betavis">${BETA_VIS.map(([v, say]) => `<option value="${v}" ${betaVis() === v ? 'selected' : ''}>${v === 'anon' ? 'Anonymously (as anonymous-1, anonymous-2…)' : v === 'private' ? 'Only me and people I share with (its holds still guide captures, unnamed)' : say}</option>`).join('')}</select></label>
     <label class="row" style="gap:6px;margin:0 0 10px"><input type="checkbox" class="upanon" ${account.uploads_anon !== false ? 'checked' : ''}> Show what I upload to others as from "anonymous", not under my name (editors still see whose it is)</label>
     ${account.accepted ? '' : '<p>You haven\'t accepted the site\'s terms yet, so nothing can be added. <button class="sm sec toterms">Read them</button></p>'}
     <p style="margin-bottom:4px"><b>My gyms</b> <span class="meta">where I climb: offered first when a climb is set in a gym (the two-holds button on a mesh's card)</span></p>
@@ -10768,6 +10938,8 @@ function openAccount(){
     catch (e) { ev.target.checked = !ev.target.checked; toast('Couldn\'t save that: ' + e.message, 6000); }
   };
   bindApps(dlg);
+  bindProfile(dlg);
+  showSharing(dlg);
   showMyGyms(dlg);
   showAdded(dlg);
   dlg.querySelector('.out').onclick = () => { if (confirm('Sign out of this browser? Signing in again needs a code from another of your devices, or a new invite.')) signOut(); };

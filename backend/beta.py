@@ -1734,9 +1734,11 @@ def _text(value, most: int) -> str | None:
     return text or None
 
 
-def visible(sets: list[dict], user: str | None = None, every: bool = False) -> list[dict]:
-    """The sets someone may see: those shared, their own, or (the site's owner) every one."""
-    return [s for s in sets if every or s.get("shared", True) or (user is not None and s.get("owner") == user)]
+def visible(sets: list[dict], user: str | None = None, every: bool = False, friends=()) -> list[dict]:
+    """The sets someone may see: those shared, their own, those of accounts that share everything with them (friends:
+    accounts.sees()), or (the site's owner) every one."""
+    return [s for s in sets if every or s.get("shared", True) or (user is not None and s.get("owner") == user) or
+            (s.get("owner") is not None and s.get("owner") in friends)]
 
 
 def vis_of(one: dict, anon: bool = False) -> str:

@@ -144,6 +144,7 @@ FRONTEND = ROOT / "frontend"
 DATA = Path(os.environ.get("DATA_DIR", ROOT / "data")).resolve()
 PROJECTS = DATA / "projects"
 MESHES = DATA / "meshes"
+ICONS = DATA / "icons"      # accounts' icons, <account>.jpg (set_icon())
 youtube_mod.PROJECTS_DIR = PROJECTS     # where uploaded videos are kept (clips/), for finding beta in them
 USE_GPU = os.environ.get("USE_GPU", "1") != "0"   # used if it's there and has room
 MAX_UPLOAD = int(os.environ.get("MAX_UPLOAD_MB", "512")) * 1024 * 1024
@@ -11209,6 +11210,8 @@ def delete_project(pid: str) -> tuple[dict, int]:
     q("DELETE FROM projects WHERE id=?", pid, write=True)
     q("DELETE FROM offloads WHERE path LIKE ?", f"projects/{pid}/%", write=True)     # nothing there to bring back
     shutil.rmtree(PROJECTS / pid, ignore_errors=True)
+    if ACCOUNTS:
+        ACCOUNTS.forget_project(pid)       # whom it was shown to
     try:
         gyms_mod.drop(GYMS, pid)        # a gym capture: no longer one of its gym's (its holds stay in the library while a mesh of it does)
     except OSError:
@@ -13460,7 +13463,14 @@ def mesh_videos(mid: str) -> dict:
                  FROM videos v LEFT JOIN channels c ON c.channel_url=v.channel_url LEFT JOIN channel_climbers cc ON cc.channel_url=v.channel_url
                  WHERE v.url IN ({",".join("?" * len(urls))})""", *urls) if urls else []
     keep = ("url", "height_cm", "wingspan_cm", "ape_index_cm", "channel_height_cm", "channel_wingspan_cm", "channel_ape_index_cm")
-    return {r["url"]: {k: v for k, v in scale_mod.own_sizes(r).items() if k in keep} for r in rows}
+    out = {r["url"]: {k: v for k, v in scale_mod.own_sizes(r).items() if k in keep} for r in rows}
+    ups = {m[1] for p in record.get("photos", []) if p.get("url") and (m := youtube_mod.UPLOAD_URL.fullmatch(p["url"]))}
+    for pid in sorted(ups):     # uploaded videos: as the account said to climb in each gives its own (set_clip_climber())
+        for name, u in clip_climbers(pid).items():
+            if u.get("height_cm"):
+                out[youtube_mod.upload_url(pid, name)] = {"url": youtube_mod.upload_url(pid, name), "height_cm": u["height_cm"],
+                                                          "wingspan_cm": u.get("wingspan_cm"), "ape_index_cm": None}
+    return out
 
 
 def run_scale(mid: str) -> None:
@@ -13800,7 +13810,7 @@ def photos_kept(pid: str) -> tuple[str | None, str] | None:
     row = q("SELECT kind, user_id, photos_public FROM projects WHERE id=?", pid, one=True)
     if not row or not (row["kind"] == "user" or row["user_id"]):
         return None
-    return withheld_projects().get(pid) or (None if row["photos_public"] else (row["user_id"], "editors"))
+    return withheld_projects().get(pid) or (None if row["photos_public"] else (row["user_id"], "editors", pid))
 
 
 def photo_kept(pid: str, name: str) -> tuple[str | None, str] | None:
@@ -13850,25 +13860,106 @@ def video_link(mid: str, tag: str) -> str:
     return f"/api/meshes/{mid}/beta/video/{tag}?e={until}&s={_video_sig(mid, tag, until)}"
 
 
-CLIPS_FILE = "clips.json"     # a project's uploaded videos' choices: {name: {public}}, each private until its uploader says
+CLIPS_FILE = "clips.json"     # a project's uploaded videos' choices: {name: {public, climber}}, each private until its uploader says
 
 
 def project_clips(pid: str) -> list[dict]:
-    """A project's uploaded videos kept for finding beta in (frames_from_video()): [{name, bytes, public}]."""
+    """A project's uploaded videos kept for finding beta in (frames_from_video()): [{name, bytes, public, climber}],
+    climber the account its uploader said climbs in it (set_clip_climber()), or None."""
     d = PROJECTS / pid / "clips"
     said = _read_json(PROJECTS / pid / CLIPS_FILE) or {}
-    return [{"name": f.name, "bytes": f.stat().st_size, "public": bool((said.get(f.name) or {}).get("public"))}
+    return [{"name": f.name, "bytes": f.stat().st_size, "public": bool((said.get(f.name) or {}).get("public")),
+             "climber": (said.get(f.name) or {}).get("climber")}
             for f in sorted(d.iterdir()) if f.is_file()] if d.is_dir() else []
 
 
-def set_clip_public(pid: str, name: str, public: bool) -> None:
+def _clip_said(pid: str, name: str, **fields) -> None:
     if not (PROJECTS / pid / "clips" / name).is_file() or "/" in name:
         raise ValueError(f"no video {name} kept")
     said = _read_json(PROJECTS / pid / CLIPS_FILE) or {}
-    said[name] = {**(said.get(name) or {}), "public": public}
+    said[name] = {**(said.get(name) or {}), **fields}
     tmp = PROJECTS / pid / (CLIPS_FILE + ".part")
     tmp.write_text(json.dumps(said))
     tmp.replace(PROJECTS / pid / CLIPS_FILE)
+
+
+def set_clip_public(pid: str, name: str, public: bool) -> None:
+    _clip_said(pid, name, public=public)
+
+
+def set_clip_climber(pid: str, name: str, uid: str | None) -> bool:
+    """Say which account climbs in an uploaded video (None: no one said): its name labels the video's beta, and its
+    height and wingspan size the mesh (mesh_videos()). Its meshes are sized again where those are known and changed.
+    Returns whether they were."""
+    was = next((c["climber"] for c in project_clips(pid) if c["name"] == name), None)
+    _clip_said(pid, name, climber=uid)
+    if was == uid:
+        return False
+    sizes = {u: (ACCOUNTS.get(u) or {}).get("height_cm") for u in (was, uid) if u} if ACCOUNTS else {}
+    return bool(any(sizes.values()) and resize_project(pid))
+
+
+def resize_project(pid: str) -> bool:
+    """Size an upload's current mesh again (queue_scale()), as what its climbers' sizes are has changed."""
+    row = q("SELECT mesh_id FROM projects WHERE id=?", pid, one=True)
+    return bool(row and row["mesh_id"] and (MESHES / row["mesh_id"]).is_dir() and queue_scale(row["mesh_id"]))
+
+
+def clip_climbers(pid: str) -> dict[str, dict]:
+    """The accounts said to climb in an upload's videos: {video name: the account}."""
+    if not ACCOUNTS:
+        return {}
+    return {c["name"]: u for c in project_clips(pid) if c.get("climber") and (u := ACCOUNTS.get(c["climber"])) and not u["disabled"]}
+
+
+ICON_PX = 256
+ICON_BYTES = 4 * 1024 * 1024    # as sent, base64 aside
+
+
+def set_icon(uid: str, data: str | None) -> float | None:
+    """Keep an account's icon from a data: URL of an image (None: take it away), as a square JPEG ICON_PX across, cut
+    from the middle and stood the right way up, with nothing else of the file kept (where it was taken). Returns its
+    version (when it was set) for its link, or None. Raises ValueError for what isn't an image."""
+    from PIL import Image, ImageOps
+    f = ICONS / f"{uid}.jpg"
+    if data is None:
+        f.unlink(missing_ok=True)
+        return None
+    m = re.fullmatch(r"data:image/[a-z+.-]+;base64,([A-Za-z0-9+/=\s]+)", str(data))
+    if not m or len(m[1]) > ICON_BYTES * 4 // 3 + 4:
+        raise ValueError(f"send a picture (a data: URL) of {ICON_BYTES // 2**20} MB at most")
+    try:
+        img = Image.open(io.BytesIO(base64.b64decode(m[1])))
+        img = ImageOps.exif_transpose(img).convert("RGB")
+    except Exception:
+        raise ValueError("that isn't a picture that can be read")
+    img = ImageOps.fit(img, (ICON_PX, ICON_PX), Image.LANCZOS)
+    ICONS.mkdir(parents=True, exist_ok=True)
+    tmp = f.with_suffix(".part")
+    img.save(tmp, "JPEG", quality=88)
+    tmp.replace(f)
+    return round(time.time(), 3)
+
+
+def sharing_of(me: dict) -> dict:
+    """An account's sharing, for its own page: whom it shares everything with, who shares with it, the uploads it was
+    shown (with their meshes), and the videos it's said to climb in."""
+    by, granted = ACCOUNTS.sees(me["id"])
+    shown = [r for r in q(f"SELECT id, name, user_id, mesh_id FROM projects WHERE deleted_at IS NULL AND id IN ({','.join('?' * len(granted))}) ORDER BY created DESC", *granted)] if granted else []
+    return {"shares": ACCOUNTS.profiles(ACCOUNTS.shares_of(me["id"])), "shared_with_me": ACCOUNTS.profiles(ACCOUNTS.shared_with(me["id"])),
+            "shown": [{"project": r["id"], "name": r["name"], "mesh": r["mesh_id"], "by": (ACCOUNTS.get(r["user_id"]) or {}).get("name")} for r in shown],
+            "tagged": tagged_in(me["id"])}
+
+
+def tagged_in(uid: str) -> list[dict]:
+    """The uploaded videos an account is said to climb in: [{project, name, mesh, by}], for its own page to untag."""
+    out = []
+    for r in q("SELECT id, user_id, mesh_id, name FROM projects WHERE user_id IS NOT NULL AND deleted_at IS NULL ORDER BY created DESC"):
+        for c in project_clips(r["id"]):
+            if c.get("climber") == uid:
+                out.append({"project": r["id"], "project_name": r["name"], "name": c["name"], "mesh": r["mesh_id"],
+                            "by": (ACCOUNTS.get(r["user_id"]) or {}).get("name") if ACCOUNTS else None})
+    return out
 
 
 def uploaded_beta(found: dict | None, mid: str, me: dict | None, editor: bool) -> dict | None:
@@ -13886,13 +13977,22 @@ def uploaded_beta(found: dict | None, mid: str, me: dict | None, editor: bool) -
             continue
         owner = q("SELECT user_id FROM projects WHERE id=?", up[1], one=True)
         user = ACCOUNTS.get(owner["user_id"]) if owner and owner["user_id"] and ACCOUNTS else None
-        mine = editor or bool(user and me and me.get("id") == user["id"])
+        # those it shares with, or showed this upload to, see its videos and their beta as it does (sees_project())
+        mine = editor or bool(user and me and me.get("id") == user["id"]) or (user is not None and sees_project(user["id"], up[1], me))
         vis = (user or {}).get("beta_vis") or "named"
         if vis == "private" and not mine:
             continue
         v["uploader"] = "anonymous" if vis == "anon" and user else (user or {}).get("name") or v.get("uploader")
         v["vis"] = vis if user else "named"
-        public = next((c["public"] for c in project_clips(up[1]) if c["name"] == up[2]), False)
+        clip = next((c for c in project_clips(up[1]) if c["name"] == up[2]), {})
+        public = bool(clip.get("public"))
+        climber = ACCOUNTS.get(clip["climber"]) if clip.get("climber") and ACCOUNTS else None
+        if climber and not climber["disabled"]:    # the account said to climb in it: by name, unless its beta shows as anonymous
+            shown = mine or climber.get("beta_vis") != "anon" or bool(me and me.get("id") == climber["id"])
+            v["climber"] = climber["name"] if shown else "anonymous"
+            v["climber_profile"] = accounts_mod.profile(climber) if shown else None
+            if not v.get("label"):
+                v["name"] = v["climber"]
         v["play"] = video_link(mid, v["tag"]) if (public or mine) and v.get("tag") else None
         v["video_public"] = public
         v["own"] = bool(user and me and me.get("id") == user["id"])     # its uploader's to merge with its others
@@ -16073,7 +16173,7 @@ USER_MAY = (("POST", r"/api/meshes/[0-9a-f]+/beta/sets"), ("PATCH", r"/api/meshe
             # its own uploaded videos' beta shown as one in the lists (own_videos())
             ("POST", r"/api/meshes/[0-9a-f]+/beta/merge"),
             # what it adds: a project of its own (photos, videos, an app's capture), meshed when its turn comes
-            ("POST", r"/api/projects"), ("POST", r"/api/projects/[0-9a-f]+/(photos|capture|capture/points|capture/log|capture/crash|reconstruct|scenery|scenery/done|area|gym|clips|photos-public)"),
+            ("POST", r"/api/projects"), ("POST", r"/api/projects/[0-9a-f]+/(photos|capture|capture/points|capture/log|capture/crash|reconstruct|scenery|scenery/done|area|gym|clips|photos-public|grants)"),
             # whether its own upload's mesh shows its splat and its panorama (may_scene())
             ("POST", r"/api/meshes/[0-9a-f]+/scene"),
             # a climb set in a gym it may see, from a mesh it may see (the card's button: one plan at a time is made)
@@ -17060,6 +17160,8 @@ def _mesh_list(editor: bool, me: dict | None, waiting: dict[str, tuple]) -> list
                 r["awaits_approval"] = True
             elif r["id"] in waiting:
                 r["kept_to"] = waiting[r["id"]][1]      # who it's kept to, for its tag
+                if me and me.get("id") and not editor and waiting[r["id"]][0] not in (None, me["id"]):
+                    r["shared_by"] = (ACCOUNTS.get(waiting[r["id"]][0]) or {}).get("name") if ACCOUNTS else None     # sees_project()
     links = q("SELECT l.mesh_id, l.note, c.id, c.name, c.grade, c.url, c.area_path FROM mesh_links l JOIN climbs c ON c.id=l.climb_id")
     by, leaves = {}, {}
     for l in links:     # shared: an area linked it as on the same boulder as the climb the mesh was made for
@@ -17414,7 +17516,7 @@ def shape_existing_meshes() -> None:
 def mesh_list_key(editor: bool, me: dict | None, waiting: dict[str, tuple]):
     """Which kept /api/meshes someone gets: their own, (editor, account), as an editor, or an account with meshes
     kept back (withheld_meshes()) sees theirs alone; anyone else visitors' (None)."""
-    if editor or (me and (accounts_mod.is_editor(me) or me["id"] in {w[0] for w in waiting.values()})):
+    if editor or (me and (accounts_mod.is_editor(me) or me["id"] in {w[0] for w in waiting.values()} or any(ACCOUNTS.sees(me["id"]) if ACCOUNTS else ()))):
         return (editor, (me or {}).get("id"))
     return None
 
@@ -17444,9 +17546,10 @@ def visitors_mesh_list() -> bytes:
     return kept_mesh_list(False, None, {})
 
 
-def unapproved_meshes() -> dict[str, str]:
-    """Meshes made from what accounts added that isn't approved: {mesh: the account}. Shown to that account and to whoever may approve."""
-    return {r["mesh_id"]: r["user_id"] for r in q("SELECT mesh_id, user_id FROM projects WHERE user_id IS NOT NULL AND COALESCE(approved, 0)<>1 AND mesh_id IS NOT NULL")}
+def unapproved_meshes() -> dict[str, tuple[str, str]]:
+    """Meshes made from what accounts added that isn't approved: {mesh: (the account, its project)}. Shown to that
+    account and to whoever may approve."""
+    return {r["mesh_id"]: (r["user_id"], r["id"]) for r in q("SELECT id, mesh_id, user_id FROM projects WHERE user_id IS NOT NULL AND COALESCE(approved, 0)<>1 AND mesh_id IS NOT NULL")}
 
 
 _fixes: dict[str, tuple[int, tuple[float, float] | None, str | None]] = {}      # by a capture's project: its record's time, where it was taken (lat, lng), its mode
@@ -17478,8 +17581,9 @@ def gym_holds_capture(source: str | None) -> bool:
     return bool(source and source.startswith("project:") and _capture_facts(source.split(":", 1)[1])[1] == "holds")
 
 
-def withheld_projects() -> dict[str, tuple[str | None, str]]:
-    """Uploads kept from the site's visitors: {project: (its account, who else may see it: "owner" or "editors")}.
+def withheld_projects() -> dict[str, tuple[str | None, str, str]]:
+    """Uploads kept from the site's visitors: {project: (its account, who else may see it: "owner" or "editors", the
+    project)}.
 
     One taken within the gyms' radius of a gym the owner keeps to themselves (gyms.seen_by(): a wall at home), or of that
     gym, is the owner's alone. Otherwise one awaiting approval, or in no climbing area (no climb, boulder or area of its
@@ -17489,7 +17593,7 @@ def withheld_projects() -> dict[str, tuple[str | None, str]]:
     of_gym = {c["project"]: g for g in all_gyms for c in g.get("captures") or []}
     private = [g for g in all_gyms if gyms_mod.seen_by(g) == "owner" and not g.get("demo")]
     radius = float(settings().get("gyms.radius_m") or gyms_mod.RADIUS_M)
-    out: dict[str, tuple[str | None, str]] = {}
+    out: dict[str, tuple[str | None, str, str]] = {}
     placed: dict[str, bool] = {}
     rows = q("SELECT id, user_id, approved, climb_id, boulder, area, mesh_id FROM projects WHERE kind='user' OR user_id IS NOT NULL ORDER BY created")
     if not rows:
@@ -17507,17 +17611,17 @@ def withheld_projects() -> dict[str, tuple[str | None, str]]:
         fix = capture_fix(r["id"]) if private else None
         if (gym and gyms_mod.seen_by(gym) == "owner") or (out.get(base) or ("", ""))[1] == "owner" or \
                 (fix and any(gyms_mod.metres(*fix, g["lat"], g["lng"]) <= radius for g in private)):
-            out[r["id"]] = (r["user_id"], "owner")
+            out[r["id"]] = (r["user_id"], "owner", r["id"])
         elif (r["user_id"] and r["approved"] != 1) or not (placed[r["id"]] or (gym and gyms_mod.seen_by(gym) == "all")):
-            out[r["id"]] = (r["user_id"], "editors")
+            out[r["id"]] = (r["user_id"], "editors", r["id"])
     return out
 
 
-def withheld_meshes() -> dict[str, tuple[str | None, str]]:
+def withheld_meshes() -> dict[str, tuple[str | None, str, str]]:
     """The meshes, older versions too, of uploads kept from visitors (withheld_projects()), and those awaiting approval
-    (unapproved_meshes()): {mesh: (its account, who else may see it)}, for may_see()."""
+    (unapproved_meshes()): {mesh: (its account, who else may see it, its project)}, for may_see()."""
     projects = withheld_projects()
-    out = {mid: (uid, "editors") for mid, uid in unapproved_meshes().items()}
+    out = {mid: (uid, "editors", pid) for mid, (uid, pid) in unapproved_meshes().items()}
     if projects:
         marks = ",".join("?" * len(projects))
         for r in q(f"SELECT id, source FROM meshes WHERE source IN ({marks})", *[f"project:{p}" for p in projects]):
@@ -17527,13 +17631,26 @@ def withheld_meshes() -> dict[str, tuple[str | None, str]]:
     return out
 
 
-def may_see(kept: tuple[str | None, str] | None, me: dict | None) -> bool:
-    """Whether someone may see what's kept back (a value of withheld_meshes() or withheld_projects()), or isn't (None)."""
+def may_see(kept: tuple | None, me: dict | None) -> bool:
+    """Whether someone may see what's kept back (a value of withheld_meshes() or withheld_projects()), or isn't (None):
+    its account, the site's owner, editors where it's theirs to, and accounts its account shares everything with or
+    showed this project to (sees_project())."""
     if kept is None:
         return True
     if me is None:
         return False
-    return bool(me["id"] and me["id"] == kept[0]) or me["role"] == "owner" or (kept[1] == "editors" and accounts_mod.is_editor(me))
+    if bool(me["id"] and me["id"] == kept[0]) or me["role"] == "owner" or (kept[1] == "editors" and accounts_mod.is_editor(me)):
+        return True
+    return sees_project(kept[0], kept[2] if len(kept) > 2 else None, me)
+
+
+def sees_project(owner: str | None, pid: str | None, me: dict | None) -> bool:
+    """Whether another account than its own may see an upload as its account does (accounts.sees()): one whose account
+    shares everything with it, or that was shown this one."""
+    if not me or not me.get("id") or not ACCOUNTS:
+        return False
+    by, projects = ACCOUNTS.sees(me["id"])
+    return bool(owner and owner in by) or bool(pid and pid in projects)
 
 
 SITE_HEALTH_HOUR = 16      # UTC: the day's summary is sent then, 8 in the morning in California (9 in summer)
@@ -18141,6 +18258,7 @@ def admin_user_delete(body: dict) -> dict:
     if added:
         raise ValueError(f"it added {' and '.join(added)}, which would be left with no owner: close it, or rename it to free its name")
     ACCOUNTS.delete(uid)
+    (ICONS / f"{uid}.jpg").unlink(missing_ok=True)
     return people_state()
 
 
@@ -19176,6 +19294,33 @@ class Handler(BaseHTTPRequestHandler):
                                           lambda: beta_mod.update_set(MESHES / mid, one["id"], beta_mod.vis_fields(vis)))
                             changed += 1
                 return self.send_json({"changed": changed, "sets": own_beta(ACCOUNTS.get(user["id"]))})
+            if p == "/api/account/profile":     # {height_cm, wingspan_cm}: either, or null to take it away; anyone may see them
+                changes = {k: body[k] for k in ("height_cm", "wingspan_cm") if k in body}
+                before = {k: user.get(k) for k in changes}
+                user = ACCOUNTS.change(user["id"], changes)
+                if any(user.get(k) != v for k, v in before.items()):    # meshes of videos it's said to climb in: sized again
+                    for pid in sorted({t["project"] for t in tagged_in(user["id"])}):
+                        resize_project(pid)
+                return self.send_json({"user": accounts_mod.public(user)})
+            if p == "/api/account/icon":    # {data}: a picture as a data: URL, or null to take it away
+                try:
+                    version = set_icon(user["id"], body.get("data"))
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 400)
+                return self.send_json({"user": accounts_mod.public(ACCOUNTS.change(user["id"], {"icon": version}))})
+            if p == "/api/account/shares":  # {user, share}: share everything it adds with another account, or stop
+                if not isinstance(body.get("share"), bool):
+                    return self.send_json({"error": "share: true or false"}, 400)
+                ACCOUNTS.share(user["id"], str(body.get("user") or ""), body["share"])
+                forget_mesh_list()
+                return self.send_json(sharing_of(user))
+            if p == "/api/account/untag":   # {project, name}: it doesn't climb in that video, or doesn't want to be said to
+                pid, name = str(body.get("project") or ""), str(body.get("name") or "")
+                if not re.fullmatch(r"[0-9a-f]+", pid) or next((c["climber"] for c in project_clips(pid) if c["name"] == name), None) != user["id"]:
+                    return self.send_json({"error": "you aren't said to climb in that video"}, 404)
+                set_clip_climber(pid, name, None)
+                append_log(pid, f"video {name}: {user['name']} took their name off it")
+                return self.send_json(sharing_of(user))
             if p == "/api/account/pair":     # with a link to it, and that as a QR: for the phone app's Scan, or a phone's camera
                 made = ACCOUNTS.pair_code(user["id"])
                 link = f"{SITE_URL or 'http://' + self.headers.get('Host', '127.0.0.1')}/#signin={made['code']}"
@@ -19768,7 +19913,12 @@ class Handler(BaseHTTPRequestHandler):
                 proj["photos"] = sorted(f.name for f in photos.iterdir() if f.suffix.lower() in PHOTO_EXT) if photos.exists() else []
                 videos = PROJECTS / m[1] / "videos"
                 proj["videos_waiting"] = sorted(f.name for f in videos.iterdir() if f.is_file()) if videos.exists() else []
-                proj["clips"] = project_clips(m[1])
+                me = self.who()
+                theirs = bool(me) and (me["role"] == "owner" or accounts_mod.is_editor(me) or (proj["user_id"] is not None and me.get("id") == proj["user_id"]))
+                climbers = clip_climbers(m[1])
+                proj["clips"] = [{**c, "climber": accounts_mod.profile(climbers[c["name"]]) if c["name"] in climbers else None} for c in project_clips(m[1])]
+                if theirs and proj["user_id"] and ACCOUNTS:     # whom its account showed it to (POST .../grants), for it to change
+                    proj["grants"] = ACCOUNTS.profiles(ACCOUNTS.grants_of(m[1]))
                 proj["log"] = read_log(m[1], proj.get("log") or "")
                 proj["failure"] = (last_failure(m[1]) if proj["status"] == "failed" else
                                    last_failure(m[1], "INTERRUPTED: ") if proj["status"] == "interrupted" else None)
@@ -19938,7 +20088,8 @@ class Handler(BaseHTTPRequestHandler):
                     v["name"] = beta_mod.video_name(v, setting_names)     # what the lists call it
                 me = self.who()     # sets not shared are their owner's alone to see, and the site's owner's
                 found = uploaded_beta(found, m[1], me, not READ_ONLY and (not EDIT_TOKEN or self.is_editor()))
-                sets = beta_mod.visible(beta_mod.load_sets(MESHES / m[1]), (me or {}).get("id"), bool(me) and me["role"] == "owner")
+                sets = beta_mod.visible(beta_mod.load_sets(MESHES / m[1]), (me or {}).get("id"), bool(me) and me["role"] == "owner",
+                                        ACCOUNTS.sees((me or {}).get("id"))[0] if ACCOUNTS else ())
                 sets = anonymised(sets, me)
                 climbs = climb_names(m[1])
                 for v in (found or {}).get("videos", []):     # the climbs each video is of, of those on the mesh, for the lists' headings
@@ -19950,6 +20101,27 @@ class Handler(BaseHTTPRequestHandler):
                 if not me or me["id"] is None:
                     return self.send_json({"error": "that needs an account's own token"}, 401)
                 return self.send_json({"sets": own_beta(me)})
+            if p == "/api/users":     # accounts by name (?q=, two characters at least), for an account to share with or say climbs in a video
+                me = self.who()
+                if not me or me["id"] is None or not ACCOUNTS:
+                    return self.send_json({"error": "that needs an account's own token"}, 401)
+                return self.send_json({"users": ACCOUNTS.search((qs.get("q") or [""])[0], exclude=me["id"])})
+            m = re.fullmatch(r"/api/users/([0-9a-f]+)(/icon)?", p)
+            if m:   # an account's profile, or its icon: anyone's to see
+                user = ACCOUNTS.get(m[1]) if ACCOUNTS else None
+                if not user or user["disabled"] or (m[2] and not user.get("icon")):
+                    return self.send_json({"error": "not found"}, 404)
+                if m[2]:
+                    f = ICONS / f"{m[1]}.jpg"
+                    if not f.is_file():
+                        return self.send_json({"error": "not found"}, 404)
+                    return self.send_file(f, cache="public, max-age=31536000, immutable" if qs.get("v") else "no-cache")
+                return self.send_json({"user": accounts_mod.profile(user)})
+            if p == "/api/account/sharing":     # whom it shares everything with, who shares with it, what it was shown, and the videos it's said to climb in
+                me = self.who()
+                if not me or me["id"] is None or not ACCOUNTS:
+                    return self.send_json({"error": "that needs an account's own token"}, 401)
+                return self.send_json(sharing_of(me))
             if p == "/api/account/projects":    # what this account added, and what it holds against its quota
                 me = self.who()
                 if not me or me["id"] is None:
@@ -20426,16 +20598,53 @@ class Handler(BaseHTTPRequestHandler):
                 append_log(m[1], "photos: anyone may see them" if body["public"] else "photos: seen only by its uploader and editors")
                 return self.send_json({"photos_public": body["public"]})
             m = re.fullmatch(r"/api/projects/([0-9a-f]+)/clips", p)
-            if m:   # {name, public}: whether anyone may play a video it uploaded, which only its uploader may until they say
+            if m:   # {name, public}: whether anyone may play a video it uploaded, which only its uploader may until they say;
+                # {name, climber, view}: the account that climbs in it (null: no one said), and whether it may see this upload
                 body = self.read_json()
-                if not isinstance(body.get("public"), bool):
-                    return self.send_json({"error": "public: true or false"}, 400)
+                name = str(body.get("name") or "")
+                if "climber" in body:
+                    uid = body["climber"]
+                    climber = ACCOUNTS.get(str(uid)) if uid is not None and ACCOUNTS else None
+                    if uid is not None and (not climber or climber["disabled"]):
+                        return self.send_json({"error": "there's no such account"}, 400)
+                    try:
+                        set_clip_climber(m[1], name, uid)
+                    except ValueError as e:
+                        return self.send_json({"error": str(e)}, 404)
+                    if climber and body.get("view") is not None and climber["id"] != (q("SELECT user_id FROM projects WHERE id=?", m[1], one=True) or {}).get("user_id"):
+                        try:
+                            ACCOUNTS.grant(m[1], climber["id"], (self.who() or {}).get("id"), bool(body["view"]))
+                        except accounts_mod.Refused as e:
+                            return self.send_json({"error": str(e)}, 400)
+                        forget_mesh_list()
+                    append_log(m[1], f"video {name}: climbed by {climber['name'] if climber else 'no one said'}")
+                elif isinstance(body.get("public"), bool):
+                    try:
+                        set_clip_public(m[1], name, body["public"])
+                    except ValueError as e:
+                        return self.send_json({"error": str(e)}, 404)
+                    append_log(m[1], f"video {name}: {'anyone may play it' if body['public'] else 'played only by its uploader'}")
+                else:
+                    return self.send_json({"error": "public: true or false; or climber: an account, or null"}, 400)
+                climbers = clip_climbers(m[1])
+                return self.send_json({"clips": [{**c, "climber": accounts_mod.profile(climbers[c["name"]]) if c["name"] in climbers else None} for c in project_clips(m[1])],
+                                       "grants": ACCOUNTS.profiles(ACCOUNTS.grants_of(m[1])) if ACCOUNTS else []})
+            m = re.fullmatch(r"/api/projects/([0-9a-f]+)/grants", p)
+            if m:   # {user, grant}: let another account see this upload (its mesh, photos, videos and their beta), or stop
+                body = self.read_json()
+                proj = q("SELECT user_id FROM projects WHERE id=?", m[1], one=True)
+                if not proj or not proj["user_id"] or not ACCOUNTS:
+                    return self.send_json({"error": "only an account's upload is shown to others this way"}, 404)
+                if not isinstance(body.get("grant"), bool):
+                    return self.send_json({"error": "grant: true or false"}, 400)
+                if body["grant"] and str(body.get("user")) == proj["user_id"]:
+                    return self.send_json({"error": "that's whose upload it is"}, 400)
                 try:
-                    set_clip_public(m[1], str(body.get("name") or ""), body["public"])
-                except ValueError as e:
-                    return self.send_json({"error": str(e)}, 404)
-                append_log(m[1], f"video {body.get('name')}: {'anyone may play it' if body['public'] else 'played only by its uploader'}")
-                return self.send_json({"clips": project_clips(m[1])})
+                    ACCOUNTS.grant(m[1], str(body.get("user") or ""), (self.who() or {}).get("id"), body["grant"])
+                except accounts_mod.Refused as e:
+                    return self.send_json({"error": str(e)}, 400)
+                forget_mesh_list()
+                return self.send_json({"grants": ACCOUNTS.profiles(ACCOUNTS.grants_of(m[1]))})
             m = re.fullmatch(r"/api/projects/([0-9a-f]+)/photos", p)
             if m:
                 pid = m[1]

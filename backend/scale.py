@@ -514,7 +514,7 @@ def measure(mesh, cams: dict, poses: dict, sources: dict, beta_poses: dict | Non
             continue
         check()
         s = sources.get(name, {})
-        group = s["url"] if s.get("source") == "youtube" and s.get("url") else f"photo:{name}"
+        group = s["url"] if s.get("source") in ("youtube", "upload") and s.get("url") else f"photo:{name}"     # a video's frames: one climber
         for rank, p in enumerate(_by_size(ph["people"])):
             m = measure_person(view(name, ph["size"]), p["kp"], p["sc"])
             if m:

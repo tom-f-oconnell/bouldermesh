@@ -19,6 +19,11 @@ for each: once it's approved, or at once for those approved as they come.
 The terms are accepted once, before anything is sent (TERMS, TERMS_VERSION): an account that hasn't accepted the
 current version is refused uploads, and the apps don't go past their first screen without it.
 
+A profile is an account's name, its height and wingspan (anyone's to see, and used to size meshes from videos it climbs
+in) and its icon. An account may share everything it adds with others it picks by name (`shares`): they see its uploads
+kept from visitors, their photos and videos, and its beta set to show to it alone. It may also let others see one
+project of its own (`grants`): that upload's mesh, photos and videos, and their beta.
+
 Kept in its own database (data/accounts.sqlite), as machines' and volunteers' are.
 """
 from __future__ import annotations
@@ -37,9 +42,14 @@ PRE_APPROVED = ("owner", "editor", "moderator", "uploader")     # roles whose up
 RANK = {"owner": 0, "editor": 1, "moderator": 1, "user": 2, "uploader": 2, "george": 2}      # whose work goes first: the owner's, moderators', then users'
 NAME_MAX = 40
 GYMS_MOST = 12      # gyms an account may list as its own
-BETA_VIS = ("named", "anon", "private")      # how a set of beta shows: to everyone under its owner's name, to everyone anonymously, to its owner alone
+BETA_VIS = ("named", "anon", "private")      # how a set of beta shows: to everyone under its owner's name, to everyone anonymously, to its owner and those it shares with (shares)
 INVITE_DAYS = 14
 PAIR_SECONDS = 600
+HEIGHT_CM = (100, 230)      # an account's height and wingspan as it may give them, cm
+SPAN_CM = (100, 250)
+SEARCH_MOST = 10            # names found by one search
+SHARES_MOST = 200           # accounts one may share everything with
+GRANTS_MOST = 50            # accounts one upload may be shown to
 TOKENS_MOST = 8             # devices an account may have signed in at once: the oldest goes when another joins
 LICENCE = "CC-BY-4.0"
 TERMS_VERSION = 1
@@ -84,6 +94,10 @@ class Accounts:
                 CREATE TABLE IF NOT EXISTS invites(hash TEXT PRIMARY KEY, role TEXT, areas TEXT, note TEXT, created REAL,
                     expires REAL, used_by TEXT, used_at REAL);
                 CREATE TABLE IF NOT EXISTS pairings(hash TEXT PRIMARY KEY, user_id TEXT, expires REAL);
+                -- owner shares everything it adds with with_id
+                CREATE TABLE IF NOT EXISTS shares(owner TEXT, with_id TEXT, created REAL, PRIMARY KEY(owner, with_id));
+                -- user_id may see one project (an upload) of another's, as its account (or an editor, by) said
+                CREATE TABLE IF NOT EXISTS grants(project TEXT, user_id TEXT, by TEXT, created REAL, PRIMARY KEY(project, user_id));
             """)
             have = {r[1] for r in con.execute("PRAGMA table_info(users)")}
             if "mesh_next" not in have:
@@ -96,6 +110,10 @@ class Accounts:
                 con.execute("ALTER TABLE users ADD COLUMN beta_vis TEXT")
             if "gyms" not in have:     # the gyms it climbs at (ids, as JSON), offered first where a gym is to be picked
                 con.execute("ALTER TABLE users ADD COLUMN gyms TEXT")
+            for col in ("height_cm", "wingspan_cm", "icon"):     # its profile: cm, and when its icon was last set (null: none)
+                if col not in have:
+                    con.execute(f"ALTER TABLE users ADD COLUMN {col} REAL")
+        self._seen: dict[str, tuple[frozenset, frozenset]] = {}     # sees()'s, by account, until shares or grants change
 
     def _con(self):
         con = sqlite3.connect(self.path, timeout=30)
@@ -226,6 +244,14 @@ class Accounts:
             self._q("UPDATE users SET disabled=? WHERE id=?", int(bool(changes["disabled"])), uid)
             if changes["disabled"]:
                 self.sign_out(uid)
+        for key, (low, high) in (("height_cm", HEIGHT_CM), ("wingspan_cm", SPAN_CM)):
+            if key in changes:
+                cm = changes[key]
+                if cm is not None and (isinstance(cm, bool) or not isinstance(cm, (int, float)) or not low <= cm <= high):
+                    raise Refused(f"{'height' if key == 'height_cm' else 'wingspan'} is in cm, from {low} to {high}, or nothing")
+                self._q(f"UPDATE users SET {key}=? WHERE id=?", None if cm is None else round(float(cm), 1), uid)
+        if "icon" in changes:
+            self._q("UPDATE users SET icon=? WHERE id=?", changes["icon"], uid)
         if "name" in changes:
             name = clean_name(changes["name"])
             if self._q("SELECT 1 FROM users WHERE lower(name)=lower(?) AND id<>?", name, uid):
@@ -240,9 +266,11 @@ class Accounts:
         if user is None:
             raise Refused("there's no such account")
         with self.lock, self._con() as con:
-            for table in ("tokens", "pairings"):
+            for table in ("tokens", "pairings", "grants"):
                 con.execute(f"DELETE FROM {table} WHERE user_id=?", (uid,))
+            con.execute("DELETE FROM shares WHERE owner=? OR with_id=?", (uid, uid))
             con.execute("DELETE FROM users WHERE id=?", (uid,))
+            self._seen.clear()
         return user
 
     def accept(self, uid: str, version, now: float | None = None) -> dict:
@@ -289,6 +317,77 @@ class Accounts:
         return {"token": token, "user": self.get(row["user_id"])}
 
 
+    # ---- profiles, and sharing -------------------------------------------------------------------------------------------
+    def search(self, text, exclude: str | None = None) -> list[dict]:
+        """Accounts whose name has text in it (two characters at least), those starting with it first: profile()s."""
+        text = " ".join(str(text or "").split()).lower()
+        if len(text) < 2:
+            return []
+        like = "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        rows = self._q("SELECT * FROM users WHERE disabled=0 AND lower(name) LIKE ? ESCAPE '\\' AND id<>? "
+                       "ORDER BY instr(lower(name), ?) <> 1, lower(name) LIMIT ?", like, exclude or "", text, SEARCH_MOST)
+        return [profile(self._user(r)) for r in rows]
+
+    def profiles(self, uids) -> list[dict]:
+        """profile()s of these accounts, in their order, leaving out any not here (or closed)."""
+        users = [self.get(u) for u in dict.fromkeys(uids)]
+        return [profile(u) for u in users if u and not u["disabled"]]
+
+    def share(self, owner: str, with_id: str, on: bool = True, now: float | None = None) -> None:
+        """Share everything owner adds with another account, or stop."""
+        if on:
+            other = self.get(with_id)
+            if other is None or other["disabled"] or with_id == owner:
+                raise Refused("there's no such account to share with")
+            if len(self.shares_of(owner)) >= SHARES_MOST and with_id not in self.shares_of(owner):
+                raise Refused(f"{SHARES_MOST} people at most")
+            self._q("INSERT OR IGNORE INTO shares(owner, with_id, created) VALUES(?,?,?)", owner, with_id, time.time() if now is None else now)
+        else:
+            self._q("DELETE FROM shares WHERE owner=? AND with_id=?", owner, with_id)
+        self._seen.clear()
+
+    def shares_of(self, owner: str) -> list[str]:
+        """Those an account shares everything with, as it added them."""
+        return [r["with_id"] for r in self._q("SELECT with_id FROM shares WHERE owner=? ORDER BY created", owner)]
+
+    def shared_with(self, uid: str) -> list[str]:
+        """Those who share everything with an account."""
+        return [r["owner"] for r in self._q("SELECT owner FROM shares WHERE with_id=? ORDER BY created", uid)]
+
+    def grant(self, project: str, uid: str, by: str | None, on: bool = True, now: float | None = None) -> None:
+        """Let an account see one project (an upload), or stop."""
+        if on:
+            other = self.get(uid)
+            if other is None or other["disabled"]:
+                raise Refused("there's no such account")
+            if len(self.grants_of(project)) >= GRANTS_MOST and uid not in self.grants_of(project):
+                raise Refused(f"{GRANTS_MOST} people at most")
+            self._q("INSERT OR IGNORE INTO grants(project, user_id, by, created) VALUES(?,?,?,?)", project, uid, by, time.time() if now is None else now)
+        else:
+            self._q("DELETE FROM grants WHERE project=? AND user_id=?", project, uid)
+        self._seen.clear()
+
+    def grants_of(self, project: str) -> list[str]:
+        """Those a project is shown to, beyond whoever else sees it."""
+        return [r["user_id"] for r in self._q("SELECT user_id FROM grants WHERE project=? ORDER BY created", project)]
+
+    def forget_project(self, project: str) -> None:
+        """A project that's gone: whom it was shown to."""
+        self._q("DELETE FROM grants WHERE project=?", project)
+        self._seen.clear()
+
+    def sees(self, uid: str | None) -> tuple[frozenset, frozenset]:
+        """What others let an account see: (the accounts that share everything with it, the projects shown to it). Kept
+        until a share or grant changes, as it's asked for each mesh of a list."""
+        if not uid:
+            return frozenset(), frozenset()
+        got = self._seen.get(uid)
+        if got is None:
+            got = self._seen[uid] = (frozenset(self.shared_with(uid)),
+                                     frozenset(r["project"] for r in self._q("SELECT project FROM grants WHERE user_id=?", uid)))
+        return got
+
+
 def may_moderate(user: dict | None, area: str | None) -> bool:
     """Whether an account may approve what's added to an area: an editor any, a moderator those it's given ("*": all)."""
     if not user or user.get("disabled"):
@@ -305,4 +404,10 @@ def is_editor(user: dict | None) -> bool:
 
 def public(user: dict) -> dict:
     """An account as it's told about itself."""
-    return {k: user.get(k) for k in ("id", "name", "role", "areas", "accepted", "quota_mb", "created", "beta_anon", "beta_vis", "beta_told", "uploads_anon", "gyms")}
+    return {k: user.get(k) for k in ("id", "name", "role", "areas", "accepted", "quota_mb", "created", "beta_anon", "beta_vis", "beta_told", "uploads_anon", "gyms",
+                                     "height_cm", "wingspan_cm", "icon")}
+
+
+def profile(user: dict) -> dict:
+    """An account as anyone may see it: its name, height, wingspan and icon (when it was set, for its link)."""
+    return {k: user.get(k) for k in ("id", "name", "height_cm", "wingspan_cm", "icon")}
