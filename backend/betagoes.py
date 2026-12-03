@@ -59,7 +59,17 @@ FEET_SEEN = 0.3         # Hands that go up over feet that stay put, or that are 
 FORWARD = 0.4           # what "how far along a climb" is measured by: its videos' hands get on along it this much more than back (forward())
 ZONE_M = 0.75           # goes that begin (or get) within this of each other along the climb begin (get to) the same place
 FEET_FAR = 1.3          # reaches from its climb's line a hold only feet were on can be (reach_of()): the line is where hands went
-VERSION = 4             # raised when any of this would come out differently: every mesh's holds are told again (betalines.key())
+SEEN = 0.5              # a hand's or foot's keypoints this sure are in view: less, and it may be hidden, its place guessed
+STEADY_SECONDS = 1.0    # a hand or foot on a hold this long, then out of view, is taken as still on it (carried()),
+CARRY_SECONDS = 10.0    # for this long at most, and into the next stretch only if it began within CUT_SECONDS (a cut)
+CUT_SECONDS = 2.0
+FEET_AROUND = 4.0       # a hand's contact within this many seconds of which feet were found in FEET_FOUND of the frames,
+FEET_FOUND = 0.5        # and on the rock in none, was by someone standing on the ground (standing())
+FLANK_SECONDS = 5.0     # a stretch with no foot on the rock, this far from any that has one, is a lone shot (lone())
+AGREE_M = 0.25          # a hold within this of another video's is borne out by it (agreed(), stitches())
+BRIEF_SECONDS = 1.0     # a hand still for less than this on a hold (two frames) needs another video to bear it out,
+AGREE_LEAST = 5         # where the others held this many holds or more between them (agreed())
+VERSION = 5             # raised when any of this would come out differently: every mesh's holds are told again (betalines.key())
 
 
 class Along:
@@ -180,14 +190,15 @@ def followed(video: dict, poses: list[dict] | None, cams: dict[str, dict], per_m
         per_m: the mesh's units a metre.
 
     Returns:
-        {t, ok, bad, c, centre, px, tall, foot, limbs: {limb: n x 3}}, arrays over the frames a person was found in,
+        {t, ok, bad, c, centre, px, tall, foot, found, limbs: {limb: n x 3}}, arrays over the frames a person was found in,
         in time order: ok where they could be a climber at the rock (they met the mesh, and aren't bad), bad where
         they're a close-up (CLOSE; at_rock() adds those too tall or short to be at the rock), c their centre on the
         mesh (the middle of their hands and feet on it where the centre wasn't found and two of those were; nan with
         neither; centre is it without that), px their height in the frame and tall in metres at the rock (tall_m();
         nan unknown), foot whether a foot of theirs was found in the frame (limbs has where each hand and foot met
         the mesh, nan where it didn't: a foot found that isn't on the mesh is on the ground in front of it, or in the
-        air).
+        air; found has, by limb, whether it was surely in view: its keypoints SEEN or more sure, or with no pose kept
+        for the frame, on the mesh).
     """
     import numpy as np
     import beta
@@ -198,7 +209,7 @@ def followed(video: dict, poses: list[dict] | None, cams: dict[str, dict], per_m
     n = len(times)
     out = {"t": np.array(times, float), "ok": np.zeros(n, bool), "bad": np.zeros(n, bool), "c": np.full((n, 3), np.nan),
            "px": np.full(n, np.nan), "tall": np.full(n, np.nan), "limbs": {limb: np.full((n, 3), np.nan) for limb in beta.LIMBS},
-           "foot": np.zeros(n, bool)}
+           "foot": np.zeros(n, bool), "found": {limb: np.zeros(n, bool) for limb in beta.LIMBS}}
     feet = [limb for limb, (kind, _, _) in beta.LIMBS.items() if kind == "foot"]
     for i, t in enumerate(times):
         if t in C:
@@ -211,6 +222,8 @@ def followed(video: dict, poses: list[dict] | None, cams: dict[str, dict], per_m
             continue
         kp, sc = np.asarray(p["kp"], float), np.asarray(p["sc"], float)
         out["foot"][i] = any(q is not None for limb, q in beta.limb_points(kp, sc).items() if limb in feet)
+        for limb, (kind, a, b) in beta.LIMBS.items():     # surely in view: a hidden one's keypoints are guessed, less surely
+            out["found"][limb][i] = (min(sc[a], sc[b]) if kind == "hand" else max(sc[a], sc[b])) >= SEEN
         px = body_px(kp, sc)
         if px is None:
             continue
@@ -229,6 +242,9 @@ def followed(video: dict, poses: list[dict] | None, cams: dict[str, dict], per_m
     # and feet that are, if two or more
     every = np.stack(list(out["limbs"].values()))
     there = ~np.isnan(every[:, :, 0])
+    posed = np.array([t in by_t for t in times], bool)
+    for k, limb in enumerate(out["limbs"]):       # with no pose kept for a frame, on the mesh is found
+        out["found"][limb] |= there[k] & ~posed
     out["centre"] = out["c"].copy()
     lost = np.isnan(out["c"][:, 0]) & (there.sum(axis=0) >= 2)
     out["c"][lost] = (np.where(there[:, :, None], every, 0.0).sum(axis=0) / np.maximum(there.sum(axis=0), 1)[:, None])[lost]
@@ -330,12 +346,86 @@ def reach_of(hold: dict, far: float) -> float:
     return far * (1.0 if any(_hand(c["limb"]) for c in hold.get("contacts") or []) else FEET_FAR)
 
 
-def held(video: dict, seen: dict, runs: list[dict]) -> list[tuple]:
+def feet_on_rock(seen: dict, ground=None) -> "np.ndarray":
+    """Whether, in each frame, a foot was on the rock: found on the mesh, and not on the ground there (ground(), if
+    the mesh's ground is known)."""
+    import numpy as np
+    import beta
+    out = np.zeros(len(seen["t"]), bool)
+    for limb, (kind, _, _) in beta.LIMBS.items():
+        if kind != "foot":
+            continue
+        P = seen["limbs"][limb]
+        on = ~np.isnan(P[:, 0])
+        if ground is not None and on.any():
+            on[on] = ~np.asarray(ground(P[on]), bool)
+        out |= on
+    return out
+
+
+def carried(video: dict, seen: dict, runs: list[dict], per_m: float) -> list[tuple]:
+    """Hands and feet taken as still on their holds while out of view: hidden behind an arete or the climber's body,
+    or not yet found after a cut to another angle. A limb that was on a hold for STEADY_SECONDS or more, and then
+    isn't surely in view (followed()'s found: its keypoints guessed), is on it in each frame after where the climber
+    is followed at the rock within an arm of the hold, for up to CARRY_SECONDS: until the limb is in view again
+    (anywhere: it's moved, if not to the same hold), the climber is somewhere else, they fell, or the stretch ended
+    other than in a cut (the next began more than CUT_SECONDS later).
+
+    Args:
+        video: its beta.json entry; seen, runs: followed() and stretches() of it.
+
+    Returns:
+        [(t0, t1, limb, hold's index)]: the times each was carried, a piece for each stretch it was carried into.
+    """
+    import numpy as np
+    t, ok, centre = seen["t"], seen["ok"], seen["c"]
+    arm = ARM_M * per_m
+    which = np.full(len(t), -1)
+    for r, run in enumerate(runs):
+        which[run["frames"]] = r
+    by_limb: dict[str, list] = {}
+    for k, h in enumerate(video.get("holds") or []):
+        for x in h["contacts"]:
+            by_limb.setdefault(x["limb"], []).append((x["t0"], x["t1"], k))
+    out = []
+    for limb, cs in by_limb.items():
+        cs.sort()
+        found = seen["found"][limb]
+        for c in cs:
+            if c[1] - c[0] < STEADY_SECONDS - 1e-6:
+                continue
+            p = np.asarray(video["holds"][c[2]]["p"], float)
+            start = int(np.searchsorted(t, c[1] + 1e-6))
+            last = int(np.searchsorted(t, c[1] - 1e-6, side="right")) - 1     # the contact's last frame
+            if last < 0:
+                continue
+            pieces: dict[int, list] = {}
+            for i in range(start, len(t)):
+                if t[i] > c[1] + CARRY_SECONDS or found[i]:
+                    break
+                if not ok[i]:
+                    continue
+                if np.linalg.norm(centre[i] - p) > arm:
+                    break
+                if which[i] != which[last] and (which[last] < 0 or runs[which[last]]["ended"] == "fell"
+                                                or t[i] - runs[which[last]]["t1"] > CUT_SECONDS):
+                    break
+                pieces.setdefault(int(which[i]), []).append(float(t[i]))
+            for r, ts in pieces.items():
+                begin = c[1] if r == which[last] else ts[0]
+                if ts[-1] > begin:
+                    out.append((begin, ts[-1], limb, c[2]))
+    return out
+
+
+def held(video: dict, seen: dict, runs: list[dict], extra: list[tuple] = (), keep=None) -> list[tuple]:
     """What was held in each of a video's stretches.
 
     Args:
         video: its beta.json entry, for its holds ([{p, contacts: [{limb, t0, t1}]}]).
         seen, runs: followed() and stretches() of it.
+        extra: more contacts, as (t0, t1, limb, hold's index): those carried().
+        keep: if given, whether a contact (t0, t1, limb, hold's index) of a stretch counts: those that don't are left out.
 
     Returns:
         [(stretch, hands, feet)], for the stretches with any: each hand's and foot's contacts in it, in time order, as
@@ -343,18 +433,119 @@ def held(video: dict, seen: dict, runs: list[dict]) -> list[tuple]:
         anyone's if more than half of it was by someone who isn't a climber at the rock (seen's bad).
     """
     t, bad = seen["t"], seen["bad"]
+    every = [(x["t0"], x["t1"], x["limb"], k) for k, h in enumerate(video.get("holds") or []) for x in h["contacts"]] + list(extra)
     out = []
     for run in runs:
         mine = []
-        for k, h in enumerate(video.get("holds") or []):
-            for x in h["contacts"]:
-                if not run["t0"] - 1.0 <= (x["t0"] + x["t1"]) / 2 <= run["t1"] + 1.0:
-                    continue
-                during = (t >= x["t0"] - 1e-6) & (t <= x["t1"] + 1e-6)
-                if bad[during].sum() * 2 <= during.sum():
-                    mine.append((x["t0"], x["t1"], x["limb"], k))
+        for x in every:
+            if not run["t0"] - 1.0 <= (x[0] + x[1]) / 2 <= run["t1"] + 1.0:
+                continue
+            during = (t >= x[0] - 1e-6) & (t <= x[1] + 1e-6)
+            if bad[during].sum() * 2 <= during.sum() and (keep is None or keep(run, x)):
+                mine.append(x)
         if mine:
             out.append((run, sorted(x for x in mine if _hand(x[2])), sorted(x for x in mine if not _hand(x[2]))))
+    return out
+
+
+def screened(video: dict, seen: dict, runs: list[dict], extra: list[tuple], rock_feet, grounded, per_m: float) -> list[tuple]:
+    """held(), without the contacts that aren't climbing: a hand or foot on a hold on the ground (grounded); a hand on
+    a hold while its person stood on the ground (standing()); and a hand in a lone shot (lone()).
+
+    Args:
+        video, seen, runs: as held() takes them; extra: carried().
+        rock_feet: feet_on_rock() of each frame, with the feet carried() on holds too.
+        grounded: for each of the video's holds, whether it's on the ground.
+    """
+    import numpy as np
+    footed = [bool(rock_feet[run["frames"]].any()) for run in runs]
+    alone = lone(runs, footed)
+    keep_hand = {}
+
+    def keep(run, x):
+        if grounded[x[3]]:
+            return False
+        if not _hand(x[2]):
+            return True
+        if standing(seen, rock_feet, run, x[0], x[1]):
+            return False
+        return not alone[id(run)] or keep_hand.get(x[3], False)
+    if any(alone.values()):      # a lone shot's hand holds count where climbing gets there from both sides
+        climbing = held(video, seen, [r for r in runs if not alone[id(r)]], extra,
+                        lambda run, x: not grounded[x[3]] and (not _hand(x[2]) or not standing(seen, rock_feet, run, x[0], x[1])))
+        P = [np.asarray(video["holds"][x[3]]["p"], float) for _, hs, _ in climbing for x in hs]
+        for k, h in enumerate(video.get("holds") or []):
+            keep_hand[k] = stitches(np.asarray(h["p"], float), P, per_m)
+    return held(video, seen, runs, extra, keep)
+
+
+def standing(seen: dict, rock_feet, run: dict, t0: float, t1: float) -> bool:
+    """Whether a hand's contact from t0 to t1 was by someone standing on the ground: in the stretch's frames within
+    FEET_AROUND seconds of it, their feet were found in FEET_FOUND of them or more, and on the rock in none."""
+    import numpy as np
+    t = seen["t"]
+    i = np.asarray(run["frames"])
+    i = i[(t[i] >= t0 - FEET_AROUND) & (t[i] <= t1 + FEET_AROUND)]
+    if not len(i) or rock_feet[i].any():
+        return False
+    feet = seen["foot"][i] | np.any([seen["found"][limb][i] for limb in seen["found"] if not _hand(limb)], axis=0)
+    return bool(feet.sum() >= FEET_FOUND * len(i))
+
+
+def lone(runs: list[dict], footed: list[bool]) -> dict[int, bool]:
+    """Which stretches are lone shots, by id(): with no foot on the rock in any of their frames (a close-up of a hand on
+    a hold), in a video that does show feet on the rock elsewhere, and with no stretch that does within FLANK_SECONDS
+    either side. A video that never shows feet on the rock has no telling."""
+    if not any(footed):
+        return {id(r): False for r in runs}
+    out = {}
+    for r, run in zip(runs, footed):
+        if run:
+            out[id(r)] = False
+            continue
+        out[id(r)] = not any(f and o["t0"] - FLANK_SECONDS <= r["t1"] and r["t0"] <= o["t1"] + FLANK_SECONDS for o, f in zip(runs, footed))
+    return out
+
+
+def stitches(p, P: list, per_m: float) -> bool:
+    """Whether a hold held only in lone shots is needed to join up climbing's hand holds P: none of those is within
+    AGREE_M of it (else it's one of them), and some are within an arm of it both below and above."""
+    import numpy as np
+    if not P:
+        return False
+    Q = np.asarray(P, float)
+    d = np.linalg.norm(Q - p, axis=1)
+    if d.min() <= AGREE_M * per_m:
+        return False
+    near = Q[d <= ARM_M * per_m]
+    return bool((near[:, 1] < p[1]).any() and (near[:, 1] > p[1]).any())
+
+
+def agreed(videos: list[dict], parts: dict[str, list], per_m: float) -> dict[str, list]:
+    """parts without hand contacts shorter than BRIEF_SECONDS on holds no hand held longer in the video, where the
+    climb's other videos say nothing there was held: none of their hands held a hold within AGREE_M of it for BRIEF_SECONDS
+    or more, while together they held AGREE_LEAST such holds or more (else there's no telling). A brush past a hold,
+    or a hand stopped a moment on the way, is as still for two frames as a hand on a hold."""
+    import numpy as np
+    sure = {}
+    for v in videos:
+        sure[v["url"]] = [np.asarray(v["holds"][x[3]]["p"], float) for _, hs, _ in parts[v["url"]] for x in hs if x[1] - x[0] >= BRIEF_SECONDS - 1e-6]
+    out = {}
+    for v in videos:
+        u = v["url"]
+        others = [p for w in videos if w["url"] != u for p in sure[w["url"]]]
+        if len(others) < AGREE_LEAST:
+            out[u] = parts[u]
+            continue
+        Q = np.asarray(others, float)
+        longest: dict[int, float] = {}
+        for _, hs, _ in parts[u]:
+            for x in hs:
+                longest[x[3]] = max(longest.get(x[3], 0.0), x[1] - x[0])
+        brief = {k for k, d in longest.items() if d < BRIEF_SECONDS - 1e-6
+                 and np.linalg.norm(Q - np.asarray(v["holds"][k]["p"], float), axis=1).min() > AGREE_M * per_m}
+        kept = [(run, [x for x in hs if x[3] not in brief], fs) for run, hs, fs in parts[u]]
+        out[u] = [one for one in kept if one[1] or one[2]]
     return out
 
 
@@ -554,14 +745,37 @@ def way(go: dict, places: list, forward: bool = True) -> list[list[float]]:
     return out
 
 
-def prepare(videos: list[dict], poses: dict[str, list], cams: dict[str, dict], per_m: float) -> dict:
+def prepare(videos: list[dict], poses: dict[str, list], cams: dict[str, dict], per_m: float, ground=None) -> dict:
     """What climb() first works out of a climb's videos, which doesn't depend on what's measured along: who was
     followed in each and whether they could be a climber at the rock (followed(), at_rock()), and what was held in
-    each stretch (held()). {seen, parts}, by url: for climb() and stretch_ways() to share, and to be made once where a
-    climb is told twice (betalines.make())."""
+    each stretch that was climbing (screened(), with hands and feet out of view carried() on their holds, and brief
+    touches the other videos don't bear out left out: agreed()). {seen, parts, raw, every}, by url: for climb() and
+    stretch_ways() to share, and to be made once where a climb is told twice (betalines.make()); raw is the holds
+    held in its stretches before any was left out, and every those held climbing at any time, in a stretch or not
+    (for a video whose goes can't be told: its holds are those).
+
+    Args:
+        ground: whether each of some points (n x 3) is on the ground, if the mesh's ground is known (betalines.Ground).
+    """
+    import numpy as np
     seen = {v["url"]: followed(v, poses.get(v["url"]), cams, per_m) for v in videos}
     at_rock(list(seen.values()))
-    return {"seen": seen, "parts": {v["url"]: held(v, seen[v["url"]], stretches(seen[v["url"]], per_m)) for v in videos}}
+    parts, raw, every = {}, {}, {}
+    for v in videos:
+        one = seen[v["url"]]
+        runs = stretches(one, per_m)
+        raw[v["url"]] = {x[3] for _, hs, fs in held(v, one, runs) for x in hs + fs}
+        extra = carried(v, one, runs, per_m)
+        rock = feet_on_rock(one, ground)
+        for t0, t1, limb, _ in extra:
+            if not _hand(limb):
+                rock |= (one["t"] >= t0 - 1e-6) & (one["t"] <= t1 + 1e-6)
+        holds = v.get("holds") or []
+        grounded = np.asarray(ground(np.asarray([h["p"] for h in holds], float)), bool) if ground is not None and holds else np.zeros(len(holds), bool)
+        parts[v["url"]] = screened(v, one, runs, extra, rock, grounded, per_m)
+        whole = [{"t0": float("-inf"), "t1": float("inf"), "ended": "end", "frames": list(range(len(one["t"])))}]
+        every[v["url"]] = {x[3] for _, hs, fs in screened(v, one, whole, extra, rock, grounded, per_m) for x in hs + fs}
+    return {"seen": seen, "parts": agreed(videos, parts, per_m), "raw": raw, "every": every}
 
 
 def stretch_ways(videos: list[dict], prepared: dict, per_m: float) -> dict[str, list]:

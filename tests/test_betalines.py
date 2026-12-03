@@ -407,4 +407,42 @@ with tempfile.TemporaryDirectory() as td:
     assert [len(p) for p in bl.on_rock([climb], surface)] == [22] and bl.on_rock([[], climb[:1]], surface) == []
     (d / "cleanup.json").write_text(json.dumps({"deleted": True}))
     assert bl.shown_faces(d, len(F2)) is None, "a cleanup deleted hides nothing"
+# ---- the ground: a sloping floor with a wall standing on it. Points on the floor are on it, those up the wall aren't,
+# however low the wall's top or far it is; a mesh whose lowest part is a roof's underside has no ground
+
+
+def sheet(corner, a, b, n=41):
+    """A grid of triangles from corner along a and b, facing a x b."""
+    u, w = np.meshgrid(np.linspace(0, 1, n), np.linspace(0, 1, n), indexing="ij")
+    V = np.asarray(corner, float) + u.ravel()[:, None] * np.asarray(a, float) + w.ravel()[:, None] * np.asarray(b, float)
+    k = np.arange(n * n).reshape(n, n)
+    F = np.concatenate([np.stack([k[:-1, :-1].ravel(), k[1:, :-1].ravel(), k[1:, 1:].ravel()], axis=1),
+                        np.stack([k[:-1, :-1].ravel(), k[1:, 1:].ravel(), k[:-1, 1:].ravel()], axis=1)])
+    return V, F
+
+
+def joined(*parts):
+    Vs, Fs, at = [], [], 0
+    for V, F in parts:
+        Vs.append(V)
+        Fs.append(F + at)
+        at += len(V)
+    return np.vstack(Vs), np.vstack(Fs)
+
+
+floor = sheet([0, 0, 0], [0, 0.4, 6], [6, 0.6, 0])      # rising 0.1 m a metre each way, facing up
+wall = sheet([2, 0, 0], [0, 3, 0], [0, 0, 6])           # standing on it at x = 2
+V, F = joined(floor, wall)
+assert np.cross(V[F[0, 1]] - V[F[0, 0]], V[F[0, 2]] - V[F[0, 0]])[1] > 0, "the floor faces up"
+ground = bl.Ground(V, F, 1.0)
+assert ground.seen
+on = ground(np.array([[4.0, 0.4 + 0.07 * 4 + 0.05, 3.0], [1.0, 0.1 + 0.3 + 0.1, 5.0], [2.0, 2.0, 3.0], [2.0, 1.0, 1.0]]))
+assert on.tolist() == [True, True, False, False], (on, ground.height(np.array([[4.0, 0.73, 3.0]])))
+assert abs(ground.height(np.array([[5.0, 2.0, 5.0]]))[0] - (2.0 - 0.5 - 5 / 15)) < 0.1, "how high, over the slope"
+roof = sheet([0, 1, 0], [6, 0, 0], [0, 0, 6])            # facing down, nothing under it
+R, RF = roof
+assert np.cross(R[RF[0, 1]] - R[RF[0, 0]], R[RF[0, 2]] - R[RF[0, 0]])[1] < 0
+V2, F2 = joined(roof, sheet([0, 1, 0], [0, 2, 0], [0, 0, 6]))
+under = bl.Ground(V2, F2, 1.0)
+assert not under.seen and not under(np.array([[3.0, 1.0, 3.0]])).any(), "a roof isn't ground"
 print("ALL BETALINES TESTS PASSED")

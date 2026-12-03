@@ -87,6 +87,12 @@ REACH_BOUNDS = (0.08, 0.5)      # and the least and most it is, as shares of the
 ASTRAY = 1 / 3          # a line this share of whose own videos' holds are beyond a reach of it says nothing of holds
 PARTWAY = 1 / 3         # a video that first shows its climber further than this along the line has no start holds
 OFF = 0.4               # of a reach: a hands' run is cut where it's further than this from the mesh (on_surface())
+GROUND_CELL_M = 0.5     # metres: the squares across a mesh whose lowest points its ground is fitted to (Ground)
+GROUND_LOW = 0.2        # each square's height is this quantile of its vertices' (Ground)
+GROUND_SEEN = 0.5       # a mesh has ground if this share of the squares it's fitted to face up
+GROUND_M = 0.3          # a point within this many metres above the ground, where the mesh faces up, is on it
+FLAT_M = 0.15           # the mesh within this many metres of a point says how flat it is there,
+FLAT = 0.7              # flat being within this (a cosine) of facing up
 LEVEL = 0.06            # holds within this share of a reach of a hand's furthest along the line are as far: the last held is its finish
 
 
@@ -439,7 +445,7 @@ def on_surface(run, surface: "Surface | None", off: float, size: float) -> list:
 
 
 def hand_runs(videos: list[dict], of: dict[str, list[str]], size: float, per_m: float, poses: dict[str, list], cams: dict[str, dict],
-              prepared: dict, surface: "Surface | None" = None, off: float = 0.0) -> dict[str, list]:
+              prepared: dict, surface: "Surface | None" = None, off: float = 0.0, ground: "Ground | None" = None) -> dict[str, list]:
     """Each video's runs where its hands went on the rock, stretch by stretch (betagoes.stretch_ways()): {url: [run]},
     in place of runs() of where its climber's middle was cast (lines()). Under a roof that's the ground below, and
     between goes it's wherever they walked; hands are on the climb.
@@ -450,6 +456,7 @@ def hand_runs(videos: list[dict], of: dict[str, list[str]], size: float, per_m: 
         prepared: betagoes.prepare() of each climb's own videos, by climb id: filled with those made here, for
             by_goes() to use.
         surface, off: the mesh's surface, and how far from it a run can be (on_surface()), if it's to be kept to it.
+        ground: the mesh's ground, if it's known (betagoes.prepare()).
     """
     import betagoes
     climbs_of: dict[str, set] = {}
@@ -460,13 +467,13 @@ def hand_runs(videos: list[dict], of: dict[str, list[str]], size: float, per_m: 
     for cid, urls in of.items():
         mine = [v for v in videos if v.get("url") in set(urls) and len(climbs_of[v["url"]]) == 1 and v.get("holds")]
         if mine:
-            prepared[cid] = betagoes.prepare(mine, poses, cams, per_m)
+            prepared[cid] = betagoes.prepare(mine, poses, cams, per_m, ground)
             for u, ways in betagoes.stretch_ways(mine, prepared[cid], per_m).items():
                 out[u] = [piece for w in ways for run in [hand_run(w, size)] if run is not None for piece in on_surface(run, surface, off, size)]
     for v in videos:     # those of two climbs or more: each by itself
         u = v.get("url")
         if u in climbs_of and u not in out and v.get("holds"):
-            ways = betagoes.stretch_ways([v], betagoes.prepare([v], poses, cams, per_m), per_m)[u]
+            ways = betagoes.stretch_ways([v], betagoes.prepare([v], poses, cams, per_m, ground), per_m)[u]
             out[u] = [piece for w in ways for run in [hand_run(w, size)] if run is not None for piece in on_surface(run, surface, off, size)]
     return out
 
@@ -681,9 +688,10 @@ def by_goes(videos: list[dict], of: dict[str, list[str]], laid: dict[str, dict],
 
     Returns:
         ({url: {off: [hold id], roles: {hold id (as text): role}, goes}}, {climb id: {start, finish, videos, by,
-        forward}}, [url]): every video told by its goes is in the first, with only the roles that aren't the one
-        found, and its goes as betagoes.given() keeps them; a climb's start and finish are in metres along what
-        they're measured by ("line" or "height"); last, the videos of climbs there's no telling for.
+        forward}}, {url: [hold id]}): every video told by its goes is in the first, with only the roles that aren't the
+        one found, and its goes as betagoes.given() keeps them; a climb's start and finish are in metres along what
+        they're measured by ("line" or "height"); last, the videos of climbs there's no telling for, each with the
+        holds that weren't held climbing (betagoes.prepare()'s parts and every), which are off.
     """
     import betagoes
     per_m = far / REACH_M
@@ -691,7 +699,7 @@ def by_goes(videos: list[dict], of: dict[str, list[str]], laid: dict[str, dict],
     for cid, urls in of.items():
         for u in urls:
             climbs_of.setdefault(u, set()).add(cid)
-    out, zones, untold = {}, {}, []
+    out, zones, untold = {}, {}, {}
     for cid, urls in of.items():
         mine = [v for v in videos if v.get("url") in set(urls) and len(climbs_of[v["url"]]) == 1 and v.get("holds")]
         if not mine:
@@ -702,7 +710,13 @@ def by_goes(videos: list[dict], of: dict[str, list[str]], laid: dict[str, dict],
             line = one["p"]
         told = betagoes.climb(mine, poses, cams, per_m, line, far, LEVEL * far, (prepared or {}).get(cid))
         if told is None:
-            untold += [v["url"] for v in mine]
+            ready = (prepared or {}).get(cid) or {}
+            for v in mine:      # a hold held in its stretches, but not climbing (betagoes.screened(), agreed()), is off
+                parts, raw = (ready.get("parts") or {}).get(v["url"]), (ready.get("raw") or {}).get(v["url"]) or set()
+                every = (ready.get("every") or {}).get(v["url"])
+                on = {x[3] for _, hs, fs in parts or [] for x in hs + fs}
+                untold[v["url"]] = [h["id"] for k, h in enumerate(v["holds"]) if (k in raw and k not in on) or (every is not None and k not in every)] \
+                    if parts is not None else []
             continue
         if told["zone"]:
             zones[cid] = {**told["zone"], "by": told["by"], "forward": told["forward"]}
@@ -890,6 +904,99 @@ class Surface:
         for i in np.flatnonzero(np.linalg.norm(normals, axis=1) == 0):
             normals[i] = normals[known[np.argmin(np.abs(known - i))]] if known.size else (0.0, 1.0, 0.0)
         return out, normals
+
+
+NEIGHBOURS = [(i, j, k) for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1, 0, 1)]
+
+
+class Ground:
+    """Where a mesh's ground is, and whether points are on it: a plane fitted to the low parts of the mesh in each
+    GROUND_CELL_M square across (each square's GROUND_LOW quantile of height, so that a thin fringe hanging under the
+    ground doesn't count; squares well above the plane are rock, the top of a boulder or a roof with the ground under
+    it unseen, and are left out as it's fitted again), and in each square that is the ground, that height. A point is
+    on the ground if it's within GROUND_M above it and the mesh there faces up (flat()). Where under GROUND_SEEN of the
+    squares it was fitted to face up, the mesh has no ground (a roof's underside, with the ground under it unseen, is
+    its lowest part), and nothing is on it."""
+
+    def __init__(self, V, F, per_m: float):
+        """V, F: the mesh's vertices (+Y up) and faces; per_m: its units a metre."""
+        import numpy as np
+        V = np.asarray(V, float)
+        self.V, self.per_m = V, per_m
+        self.cell = GROUND_CELL_M * per_m
+        self.lo = V[:, [0, 2]].min(axis=0)
+        ij = np.floor((V[:, [0, 2]] - self.lo) / self.cell).astype(np.int64)
+        self.dims = ij.max(axis=0) + 1
+        key = ij[:, 0] * self.dims[1] + ij[:, 1]
+        order = np.lexsort((V[:, 1], key))
+        k = key[order]
+        starts = np.flatnonzero(np.r_[True, k[1:] != k[:-1]])
+        counts = np.diff(np.r_[starts, len(k)])
+        low = order[starts + (GROUND_LOW * (counts - 1)).astype(np.int64)]
+        X, Y, Z = V[low, 0], V[low, 1], V[low, 2]
+        use = Y <= np.median(Y)
+        A = np.c_[X, Z, np.ones_like(X)]
+        self.plane = np.array([0.0, 0.0, float(np.percentile(V[:, 1], 2))])
+        for _ in range(8):
+            if use.sum() < 3:
+                break
+            self.plane = np.linalg.lstsq(A[use], Y[use], rcond=None)[0]
+            use = Y - A @ self.plane <= GROUND_M * per_m
+        self.floor = {int(c): float(y) for c, y, u in zip(k[starts], Y, use) if u}
+        F = np.asarray(F)
+        fn = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+        self.N = np.zeros_like(V)
+        for c in range(3):
+            np.add.at(self.N, F[:, c], fn)
+        g = np.floor((V - V.min(axis=0)) / (FLAT_M * per_m)).astype(np.int64)     # vertices by cube FLAT_M across, for flat()
+        self._g0, self._gdims = V.min(axis=0), g.max(axis=0) + 1
+        gk = (g[:, 0] * self._gdims[1] + g[:, 1]) * self._gdims[2] + g[:, 2]
+        self._order = np.argsort(gk, kind="stable")
+        self._key = gk[self._order]
+        cells = np.zeros((int(self.dims[0] * self.dims[1]), 3))     # each square's normal, of the mesh at its height
+        floor = np.full(len(cells), -np.inf)
+        floor[list(self.floor)] = list(self.floor.values())
+        low = np.abs(V[:, 1] - floor[key]) <= GROUND_M * per_m
+        np.add.at(cells, key[low], self.N[low])
+        up = [cells[c][1] / max(float(np.linalg.norm(cells[c])), 1e-12) >= FLAT for c in self.floor]
+        self.seen = bool(up) and float(np.mean(up)) >= GROUND_SEEN      # else what it was fitted to isn't ground
+
+    def height(self, P):
+        """How high each of the points P is above the ground under it, in metres."""
+        import numpy as np
+        P = np.asarray(P, float).reshape(-1, 3)
+        ij = np.floor((P[:, [0, 2]] - self.lo) / self.cell).astype(np.int64)
+        key = ij[:, 0] * self.dims[1] + ij[:, 1]
+        inside = ((ij >= 0) & (ij < self.dims)).all(axis=1)
+        under = np.c_[P[:, 0], P[:, 2], np.ones(len(P))] @ self.plane
+        floor = np.array([self.floor.get(int(c), u) if i else u for c, u, i in zip(key, under, inside)])
+        return (P[:, 1] - floor) / self.per_m
+
+    def flat(self, p) -> bool:
+        """Whether the mesh within FLAT_M of p, its faces' normals together (the bigger counting more), faces up within
+        FLAT: not the underside of a roof, which with the ground under it unseen can be the lowest of a mesh."""
+        import numpy as np
+        p = np.asarray(p, float)
+        c = np.floor((p - self._g0) / (FLAT_M * self.per_m)).astype(np.int64) + NEIGHBOURS
+        c = c[((c >= 0) & (c < self._gdims)).all(axis=1)]
+        key = (c[:, 0] * self._gdims[1] + c[:, 1]) * self._gdims[2] + c[:, 2]
+        a, b = np.searchsorted(self._key, key, "left"), np.searchsorted(self._key, key, "right")
+        some = np.concatenate([self._order[x:y] for x, y in zip(a, b)] or [np.zeros(0, np.int64)])
+        some = some[np.linalg.norm(self.V[some] - p, axis=1) <= FLAT_M * self.per_m]
+        n = self.N[some].sum(axis=0)
+        length = float(np.linalg.norm(n))
+        return length > 0 and float(n[1]) / length >= FLAT
+
+    def __call__(self, P):
+        """For each of the points P, whether it's on the ground."""
+        import numpy as np
+        P = np.asarray(P, float).reshape(-1, 3)
+        if not self.seen:
+            return np.zeros(len(P), bool)
+        out = self.height(P) < GROUND_M
+        for i in np.flatnonzero(out):
+            out[i] = self.flat(P[i])
+        return out
 
 
 def label_at(P, others: list) -> int:
@@ -1087,8 +1194,9 @@ def make(mesh_dir: Path, of: dict[str, list[str]], record: dict | None = None, m
             videos = [v for v in told if v.get("url") in wanted and v.get("holds")]
         # first along where hands went in each stretch they were on the rock, whatever the order: for telling goes by
         prepared: dict[str, dict] = {}
+        ground = Ground(V, F if shown is None else F[shown], far / REACH_M)
         found = {cid: one for cid, one in lines(videos, of, size, far, hand_runs(videos, of, size, far / REACH_M, poses, cams, prepared,
-                                                                               surface, OFF * far)).items() if cid not in drawn}
+                                                                               surface, OFF * far, ground)).items() if cid not in drawn}
         by_url = {v.get("url"): v for v in told}
         for one in found.values():      # each carried on to its videos' last holds
             one["points"] = to_the_top(one["points"], [by_url[u] for u in one["near"] if u in by_url], far, STEP * size)
@@ -1122,9 +1230,10 @@ def make(mesh_dir: Path, of: dict[str, list[str]], record: dict | None = None, m
             out[cid]["astray"] = round(share, 3)
         went, zones, untold = by_goes(told, of, by, far, poses, cams, prepared=prepared)
         changes.update(went)     # a video of one climb is told by its goes, not by the line alone
-        for v in record.get("videos") or []:      # and where its goes can't be told, it has no start or finish holds
-            if v.get("url") in untold:
+        for v in record.get("videos") or []:      # and where its goes can't be told, it has no start or finish holds, and
+            if v.get("url") in untold:              # only those held climbing (betagoes.prepare()) show
                 one = changes.setdefault(v["url"], {"off": [], "roles": {}})
+                one["off"] = sorted(set(one["off"]) | set(untold[v["url"]]))
                 for h in v.get("holds") or []:
                     role = one["roles"].pop(str(h["id"]), h.get("role"))
                     role = "hand" if role in ("start", "finish") else role

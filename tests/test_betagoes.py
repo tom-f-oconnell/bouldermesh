@@ -297,4 +297,64 @@ assert abs(bg.body_px(kp, sc) - 295) < 3 and bg.body_px(kp, np.zeros(26)) is Non
 close = [{"t": 0.25 + 0.5 * k, "kp": (kp * 4).tolist(), "sc": sc.tolist(), "ref": None, "H": None} for k in range(4)]
 seen = bg.followed({"centre": [[[0.25 + 0.5 * k, 0, 0, 0] for k in range(4)]], "tracks": {}}, close, {}, PER_M)
 assert seen["bad"].all() and not seen["ok"].any(), "over the frame's 720 tall"
+# ---- what isn't climbing: a hand or foot hidden for a moment is still on its hold; holds on the ground, a hand held
+# while standing on the ground, a lone shot of a hand, and a brief touch no other video bears out don't count
+hid = Climber("hid")
+hid.climb(1.0, YS[:3])
+hid.at["lh"] = None             # the left hand (on YS[2]) behind an arete while the right goes on
+hid.open.pop("lh", None)
+hid.take("rh", [1.1, YS[3], 0], 3)
+v = hid.video()
+seen = bg.followed(v, None, {}, PER_M)
+runs = bg.stretches(seen, PER_M)
+on = next(k for k, h in enumerate(v["holds"]) if abs(h["p"][1] - YS[2]) < 1e-6)
+kept = bg.carried(v, seen, runs, PER_M)
+assert any(x[2] == "lh" and x[3] == on and x[1] - x[0] >= 2.0 for x in kept), kept
+cutaway = Climber("cutaway").climb(1.0, YS[:3]).off(30)
+cutaway.at["lh"] = None
+cutaway.climb(4.0, YS[:2])
+v = cutaway.video()
+seen = bg.followed(v, None, {}, PER_M)
+assert not bg.carried(v, seen, bg.stretches(seen, PER_M), PER_M), "not over a long gap, nor somewhere else"
+
+ground = lambda P: np.asarray(P, float).reshape(-1, 3)[:, 1] < -0.5     # noqa: E731
+climber = Climber("climber").climb(1.0, YS)
+climber.at.update(lf=[0.9, -1.0, 0.0], rf=[1.1, -1.0, 0.0])          # then standing on the ground, a hand on a hold
+climber.off(10).at.update(lf=[0.9, -1.0, 0.0], rf=[1.1, -1.0, 0.0])
+climber.take("lh", [2.5, 0.8, 0], 4)
+climber.take("rh", [2.6, -0.9, 0], 2)                                 # and one on the ground
+v = climber.video()
+ready = bg.prepare([v], {}, {}, PER_M, ground)
+used = {x[3] for _, hs, fs in ready["parts"]["climber"] for x in hs + fs}
+stood = next(k for k, h in enumerate(v["holds"]) if h["p"][0] == 2.5)
+low = next(k for k, h in enumerate(v["holds"]) if h["p"][0] == 2.6)
+assert stood not in used and low not in used and stood in ready["raw"]["climber"], (used, ready["raw"])
+assert stood not in ready["every"]["climber"] and low not in ready["every"]["climber"]
+assert all(k in used for k, h in enumerate(v["holds"]) if h["p"][0] in (0.9, 1.1) and h["p"][1] > 0.5), "the climb's are all kept"
+seen = bg.followed(v, None, {}, PER_M)
+rock = bg.feet_on_rock(seen, ground)
+assert rock[:10].all() and not rock[-4:].any()
+
+# a lone shot: a hand on a hold, no feet, a minute from any climbing in the video; one that joins up the climbing's
+# holds from both sides counts
+lone = Climber("lone").climb(1.0, YS)
+lone.off(60).take("rh", [3.0, 2.0, 0], 3)
+lone.off(60).take("rh", [1.3, 2.15, 0], 3)
+v = lone.video()
+used = {x[3] for _, hs, fs in bg.prepare([v], {}, {}, PER_M)["parts"]["lone"] for x in hs + fs}
+alone = next(k for k, h in enumerate(v["holds"]) if h["p"][0] == 3.0)
+between = next(k for k, h in enumerate(v["holds"]) if h["p"][0] == 1.3)
+assert alone not in used and between in used, used
+assert told([v], LINE)["videos"]["lone"]["goes"], "the climb is still told"
+nofeet_ready = bg.prepare([nofeet], {}, {}, PER_M)
+assert len({x[3] for _, hs, _ in nofeet_ready["parts"]["nofeet"] for x in hs}) == len(YS), "feet never on the rock: no telling"
+
+# a brief touch: kept where another video held there, else not, where the others held enough to tell
+brush = Climber("brush").climb(1.0, YS[:3]).take("rh", [1.6, 1.7, 0], 1.0).take("rh", [1.0, YS[1] + 0.02, 0], 1.0).climb(1.0, YS[3:])
+v = brush.video()
+ready = bg.prepare([send, v], {}, {}, PER_M)
+used = {x[3] for _, hs, _ in ready["parts"]["brush"] for x in hs}
+brushed = next(k for k, h in enumerate(v["holds"]) if h["p"][0] == 1.6)
+assert brushed not in used and next(k for k, h in enumerate(v["holds"]) if abs(h["p"][1] - YS[1]) < 0.05) in used, used
+assert brushed in {x[3] for _, hs, _ in bg.prepare([v], {}, {}, PER_M)["parts"]["brush"] for x in hs}, "alone, no telling"
 print("ALL BETAGOES TESTS PASSED")

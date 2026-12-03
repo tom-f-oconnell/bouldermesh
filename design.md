@@ -2350,6 +2350,65 @@ followed further up a slab leaves the rest without (High Plains Drifter: 4 video
 each other, and the one followed furthest has the finish holds). The middle of those near the top was tried,
 and called a go that stopped a metre short a send where two videos were all there were.
 
+**"No send", or not followed to the top** (Dec 2). On Dec 2, 720 videos on the server had goes but no send. In 569
+of them the furthest go ended with the climber lost, not in a fall or coming back down: whether it reached the
+top can't be told. Every Alphane video was one of these. Its finish (9.8 m along) is from the one go that tops
+out; the other five videos lose the climber 1.5 to 2.2 m short, at the lip. The beta list now says "not followed
+to the top" for these and keeps "no send" for videos whose furthest go fell or came down.
+
+**What isn't climbing** (`betagoes.screened()`, `agreed()`, `carried()`; `betalines.Ground`; Dec 2). The Big
+Slamm's one video is followed in only 18 short stretches. That's too few to tell its goes, and before this
+change a video with no goes showed every hold anything paused on. Its holds included hands on the snowy ground
+and brushes. Now:
+
+- *Ground* (`Ground`): a plane is fitted to each 0.5 m square's low points (each square's 20% quantile), and
+  squares above it are refitted out. A hold within 0.3 m of the ground, where the mesh faces up, is on it.
+  Where under half the squares fitted face up, the mesh has no ground. 24 of the 56 test meshes have none:
+  under a roof the lowest part is the roof's underside. That case first took a whole roof for ground.
+- *Standing* (`standing()`): a hand on a hold, where the feet are found in half the frames within 4 s of it
+  and on the rock in none, is someone standing on the ground or a pad. Feet on the ground don't count as on
+  the rock.
+- *Lone shots* (`lone()`): a stretch with no foot on the rock, more than 5 s from one that has one, in a
+  video that shows feet on the rock somewhere. Its hands count only where they join up the climbing's holds,
+  within an arm of them both below and above (`stitches()`).
+- *Brief touches* (`agreed()`): a hand still for under 1 s (two frames) on a hold no hand held longer. It
+  counts only if another video of the climb held a hold within 0.25 m. If the others held fewer than 5 holds
+  between them, there's no telling, and it counts.
+- *Out of view* (`carried()`): a hand or foot on a hold for 1 s or more, then not surely in view (keypoints
+  under 0.5 sure: the pose model guesses a hidden wrist), stays on that hold for up to 10 s. That holds while
+  the climber is at the rock within an arm of it and the limb isn't in view, including across a cut (the next
+  stretch starting within 2 s). Its feet count as on the rock for the rules above.
+
+A video whose goes can't be told now shows only the holds it held climbing.
+
+**Measured** on 56 single-climb meshes (40 with the most videos, 15 with one, and The Big Slamm and Alphane;
+231 videos). A hand hold counts as borne out if another video's hand held a hold within 0.25 m for 1 s or more.
+By chance that's about 10%: the same holds moved 0.6 m in any direction.
+
+| | hand holds shown | borne out |
+|---|---|---|
+| before | 2,687 | 56% |
+| after | 2,379 | 62% |
+| taken away | 423 | 25% |
+| added (goes told differently) | 115 | 59% |
+
+So roughly a quarter of what's taken away was a real hold, about 110 against 310 that weren't. Videos with a
+send went from 87 to 93. Each rule alone took away holds this often borne out:
+
+| rule | holds taken away | borne out |
+|---|---|---|
+| ground | 77 | 14% |
+| standing | 134 | 25% |
+| lone shots | 82 | 31% |
+| brief touches | 350 | 22% |
+| out of view | 35 | 40% |
+
+Brief touches can't simply all go: one-off touches of 0.5 s are borne out 41% of the time, against 75% for
+holds gripped over 2 s. Standing first used 2 s either side, and took 38 start holds, mostly sit starts with
+the feet on the pad. At 4 s that's 27. The Big Slamm's video now shows 16 of its 38 holds, with no hands on
+the ground. Alphane still has no send: every video loses the climber before the top.
+
+
 ## How big a boulder is (`backend/scale.py`)
 
 COLMAP's meshes have no scale of their own. On Nov 8 every placed photo of the 187 meshes with kept
