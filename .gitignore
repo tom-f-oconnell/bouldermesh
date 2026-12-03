@@ -6,3 +6,4 @@ venv/
 
 # outputs of experiments
 experiments/*/out/
+.claude/settings.local.json
