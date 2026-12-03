@@ -48,6 +48,10 @@ MAX_SIDE = 1000         # photos are fitted at most this many pixels across
 OWN_MOST = 300          # an upload's photos fitted at most (own_task()), thinned evenly through their names: atlas's 12 GB
                         # 3060 ran out of memory at 1,469 (Dec 3, 2026)
 OWN_STEPS = 7000        # as fitted in experiments/scenery's held-out test
+AWAY_DEG = 45.0         # an upload's photos are fitted only if enough of them look at least this far from the rock: at
+OWN_AWAY_SHARE = 0.25   # least this share, and OWN_AWAY_MIN. Johnny can't lead's 285 had 7, and its splat showed only
+OWN_AWAY_MIN = 20       # smears round the rock in the viewer (Dec 3, 2026): photos of the rock alone see too little of
+                        # what's round it
 SHELL = 5.0             # far points start on a sphere this many times the scene's radius out
 
 
@@ -441,18 +445,27 @@ def capture_task(mesh_dir: Path, project_dir: Path) -> dict:
 
 def own_task(mesh_dir: Path, names: list[str]) -> dict:
     """What a machine needs to fit a splat to an upload's own photos that its mesh placed (fit_capture(), as a capture's
-    scenery is): each photo named, as the mesh placed it, at most OWN_MOST of them. Its own photos, unlike the web's, are
-    of one visit and one light: such a splat drew held-out photos better than the backdrop alone did in 91% of them, 20 to
-    30 degrees round the rock from those it was fitted to (Johnny can't lead, experiments/scenery/README.md).
+    scenery is): each photo named, as the mesh placed it, at most OWN_MOST of them; if enough look away from the rock
+    (AWAY_DEG). Johnny can't lead's, all of the rock, drew held-out photos better than the backdrop alone in 91% of them
+    (experiments/scenery/README.md), but in the viewer, where the mesh covers the rock and what's near it is cleared, its
+    splat was smears in a couple of patches.
 
     Raises:
-        ValueError: too few of its photos were placed.
+        ValueError: too few of its photos were placed, or too few of them look away from the rock (off_rock()).
     """
     import numpy as np
     by_name = {c["name"]: c for c in json.loads((mesh_dir / "cameras.json").read_text()) if c.get("lens")}
     names = sorted(n for n in dict.fromkeys(names) if n in by_name)
     if len(names) < 10:
         raise ValueError(f"only {len(names)} of its own photos were placed")
+    box = rock_box(mesh_dir)
+    if box is None:
+        raise ValueError("where its rock is can't be read from its mesh")
+    middle = (np.asarray(box[0], float) + np.asarray(box[1], float)) / 2
+    away = sum(off_rock(by_name[n], middle) >= AWAY_DEG for n in names)
+    if away < max(OWN_AWAY_MIN, OWN_AWAY_SHARE * len(names)):
+        raise ValueError(f"only {away} of its {len(names)} own photos look {AWAY_DEG:g} degrees or more away from the rock: "
+                         "too little of what's round it is seen for a splat")
     if len(names) > OWN_MOST:
         names = [names[round(i * (len(names) - 1) / (OWN_MOST - 1))] for i in range(OWN_MOST)]
     views = []
@@ -463,9 +476,16 @@ def own_task(mesh_dir: Path, names: list[str]) -> dict:
         vm[:3, :3], vm[:3, 3] = np.asarray(rotation(cam["q"])), cam["t"]
         views.append({"name": n, "folder": "photos", "kind": "photo", "refine": False, "K": K.tolist(), "dist": dist.tolist(),
                       "size": [cam["lens"]["width"], cam["lens"]["height"]], "viewmat": vm.tolist()})
-    box = rock_box(mesh_dir)
-    return {"views": views, "points": [], "box": [list(map(float, b)) for b in box] if box else None, "sources": "own photos",
-            "steps": OWN_STEPS, "photos": len(names)}
+    return {"views": views, "points": [], "box": [list(map(float, b)) for b in box], "sources": "own photos",
+            "steps": OWN_STEPS, "photos": len(names), "away": int(away)}
+
+
+def off_rock(cam: dict, middle) -> float:
+    """How far (degrees) a placed camera (cameras.json's) looks from the rock's middle."""
+    import numpy as np
+    R = np.asarray(rotation(cam["q"]))
+    to = np.asarray(middle, float) + R.T @ np.asarray(cam["t"], float)
+    return float(np.degrees(np.arccos(np.clip(R[2] @ to / (np.linalg.norm(to) + 1e-12), -1, 1))))
 
 
 def task_views(job: Path, task: dict, max_side: int = MAX_SIDE) -> list[dict]:

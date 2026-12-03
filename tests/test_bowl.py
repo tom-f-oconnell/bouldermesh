@@ -405,6 +405,10 @@ def splat_task(kind, files, args, label, log, tracker=None, version=None, take_w
 
 
 server.MACHINES.task = splat_task
+assert server.run_scenery("pu") is False and not splats, "its photos all look at the rock: none"
+assert "away from the rock" in json.loads((u / splat.RECORD).read_text())["none"] and server.own_scenery("aaaaaaaaaaab") is None
+(u / splat.RECORD).unlink()
+splat.OWN_AWAY_MIN, splat.OWN_AWAY_SHARE = 0, 0.0
 assert server.run_scenery("pu") is False
 kind, files, args, version = splats[-1]
 assert kind == "splat" and version == server.OWN_SCENERY_VERSION and args["photos"] == 12 and args["sources"] == "own photos"

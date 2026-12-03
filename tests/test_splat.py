@@ -77,18 +77,35 @@ with tempfile.TemporaryDirectory() as td:
     (src / splat.RECORD).write_text(json.dumps({"sources": "own photos", "photos": 40}))
     assert splat.source(src) == "own", "an upload's own photos"
 
-    # an upload's own photos, as its mesh placed them, thinned evenly to OWN_MOST; too few aren't fitted
+    # an upload's own photos, as its mesh placed them, thinned evenly to OWN_MOST; too few, or too few looking away from
+    # the rock, aren't fitted. The identity camera looks down +z: at t (0, 0, 2) it's at z -2 looking at the rock round
+    # the origin, at t (0, 0, -2) at z 2 looking away
     lens = {"model": 2, "width": 1280, "height": 720, "params": [1000, 640, 360, -0.1]}
     own = td / "own"
     own.mkdir()
-    (own / "cameras.json").write_text(json.dumps([{"name": f"vid_a_{i:03d}.jpg", "q": [1, 0, 0, 0], "t": [i * .01, 0, 2], "lens": lens}
-                                                  for i in range(splat.OWN_MOST + 50)] + [{"name": "web.jpg", "q": [1, 0, 0, 0], "t": [0, 0, 2], "lens": lens}]))
-    names = [f"vid_a_{i:03d}.jpg" for i in range(splat.OWN_MOST + 50)] + ["unplaced.jpg"]
+    g = np.linspace(-0.5, 0.5, 11)
+    write_glb(own / "mesh.glb", np.array([[x, y, 0] for x in g for y in g], float), np.array([0, 1, 11]))
+    n_own = splat.OWN_MOST + 50
+
+    def own_cams(away: int) -> None:
+        (own / "cameras.json").write_text(json.dumps(
+            [{"name": f"vid_a_{i:03d}.jpg", "q": [1, 0, 0, 0], "t": [i * .001, 0, -2 if i % 4 == 0 and i // 4 < away else 2], "lens": lens} for i in range(n_own)]
+            + [{"name": "web.jpg", "q": [1, 0, 0, 0], "t": [0, 0, 2], "lens": lens}]))
+    names = [f"vid_a_{i:03d}.jpg" for i in range(n_own)] + ["unplaced.jpg"]
+    assert splat.off_rock({"q": [1, 0, 0, 0], "t": [0, 0, 2]}, [0, 0, 0]) < 1 and splat.off_rock({"q": [1, 0, 0, 0], "t": [0, 0, -2]}, [0, 0, 0]) > 179
+    own_cams(away=n_own // 4 - 5)
+    try:
+        splat.own_task(own, names)
+        raise AssertionError("too few look away")
+    except ValueError as e:
+        assert "away from the rock" in str(e), e
+    own_cams(away=n_own // 4 + 1)
     task = splat.own_task(own, names)
     vs = task["views"]
     assert len(vs) == task["photos"] == splat.OWN_MOST and task["sources"] == "own photos" and task["steps"] == splat.OWN_STEPS
-    assert vs[0]["name"] == "vid_a_000.jpg" and vs[-1]["name"] == f"vid_a_{splat.OWN_MOST + 49:03d}.jpg" and not any(v["refine"] for v in vs)
-    assert vs[5]["folder"] == "photos" and np.allclose(vs[5]["viewmat"][0][3], int(vs[5]["name"][6:9]) * .01) and vs[5]["dist"][0] == -0.1
+    assert task["away"] == n_own // 4 + 1 and task["box"]
+    assert vs[0]["name"] == "vid_a_000.jpg" and vs[-1]["name"] == f"vid_a_{n_own - 1:03d}.jpg" and not any(v["refine"] for v in vs)
+    assert vs[5]["folder"] == "photos" and np.allclose(vs[5]["viewmat"][0][3], int(vs[5]["name"][6:9]) * .001) and vs[5]["dist"][0] == -0.1
     assert "web.jpg" not in {v["name"] for v in vs}, "only those named"
     try:
         splat.own_task(own, names[:9])
