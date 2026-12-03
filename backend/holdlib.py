@@ -1095,7 +1095,7 @@ class Library:
         for e in self.holds:
             if e.get("kind") != hold.kind and not (0.8 * VOLUME_R < hold.r_m < 1.25 * VOLUME_R):
                 continue
-            big, small = max(e["r_m"], hold.r_m), max(min(e["r_m"], hold.r_m), 1e-6)
+            big, small = max(e["r_m"], hold.r_m, 1e-6), max(min(e["r_m"], hold.r_m), 1e-6)     # an entry with no footprint left is r_m 0
             tall, low = max(e["h_m"], hold.h_m), min(e["h_m"], hold.h_m)
             if big / small > SIZE_RATIO or (tall / max(low, 1e-6) > HEIGHT_RATIO and tall - low > HEIGHT_SLACK):
                 continue
@@ -1140,8 +1140,10 @@ class Library:
             {lib: the entry's id, new: whether it was made now, pose: how the entry's model lies on this hold
             ({turn_deg, shift, score, cover}; none for a new entry), better: whether this hold is in the entry's
             model now, filled: whether the model knows more of the hold than this sighting saw}; None for a hold
-            that's no entry and isn't added.
+            that's no entry and isn't added, or one with no footprint (r_m 0: nothing to match or model).
         """
+        if not hold.r_m > 0:
+            return None
         now = at or time.time()
         found = self.find(hold)
         if found is None and not add:
