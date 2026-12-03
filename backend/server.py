@@ -7246,6 +7246,7 @@ def kept_cameras(mid: str, pdir: Path, remote: bool, log) -> Path:
     if gone:
         raise KeptUnusable(f"mesh {mid} placed {plural(len(gone), 'photo')} collapsed (cameras and points shrunk to a speck: "
                            f"{', '.join(gone[:3])}{'...' if len(gone) > 3 else ''}), so its cameras would only carry that over")
+    kept_photos_here(mid, pdir)
     if not remote:
         return d
     kept = pdir / "kept"
@@ -7253,6 +7254,48 @@ def kept_cameras(mid: str, pdir: Path, remote: bool, log) -> Path:
     kept.mkdir()
     shutil.copyfile(d / reconstruction.FILE, kept / reconstruction.FILE)
     return kept
+
+
+KEPT_ASK_WAIT = 12 * 3600   # how long the photos a mesh's cameras are of are waited for from the backup's archive
+
+
+def kept_photos_here(mid: str, pdir: Path) -> None:
+    """For kept_cameras(): that every photo the mesh's cameras are of is in its project's photos/, as pipeline._use_kept()
+    needs. Those today's filter rejects (moved out by clip_sweep() after it was made) can't be taken: it's to be made
+    from what the filter keeps instead. Those gone otherwise (until Dec 2, 2026, a restore from the backup could lose
+    files it was unpacking: 341 photos of 7 meshes) are asked back from the backup's archive, and waited for, once.
+    Photos offloaded with their folder are left to the meshing's own asking back (need_back()).
+
+    Raises:
+        KeptUnusable: some are rejected, or didn't come back from the backup.
+        PhotosAway: some were asked back from the backup's archive.
+    """
+    if photos_away(pdir.name):
+        return
+    try:
+        names = reconstruction.placed(MESHES / mid) or []
+    except RuntimeError as e:
+        raise KeptUnusable(f"mesh {mid}'s {e}") from e
+    gone = [n for n in names if not (pdir / "photos" / n).is_file()]
+    if not gone:
+        return
+    some = lambda ns: f"{', '.join(ns[:3])}{'...' if len(ns) > 3 else ''}"  # noqa: E731
+    rejected = set((_read_json(pdir / "relevance.json") or {}).get("rejected") or {})
+    out = [n for n in gone if n in rejected]
+    if out:
+        raise KeptUnusable(f"{plural(len(out), 'photo')} of the {len(names)} its cameras are of today's filter rejects ({some(out)}): "
+                           "it's to be made again from what the filter keeps (the tier of meshes made from photos it now rejects)")
+    paths = [f"projects/{pdir.name}/photos/{n}" for n in gone]
+    roi = (meshinputs.load(MESHES / mid) or {}).get("roi")
+    asked = (roi.get("asked_back") if isinstance(roi, dict) else None) or offload_mod.waited_since(q, paths)
+    if asked and time.time() - asked > KEPT_ASK_WAIT:
+        raise KeptUnusable(f"{plural(len(gone), 'photo')} of the {len(names)} its cameras are of aren't here, nor came back from the "
+                           f"backup's archive ({some(gone)})")
+    offload_mod.want_archived(DATA, q, paths)
+    if not asked:
+        roi_note(mid, asked_back=time.time())
+    raise PhotosAway(f"{plural(len(gone), 'photo')} of the {len(names)} its cameras are of aren't here ({some(gone)}): asked back "
+                     "from the backup's archive", paths)
 
 
 # what a mesh made from another's cameras as they were (pipeline._use_kept()) takes over from it (carry_kept()): its

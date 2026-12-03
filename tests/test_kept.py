@@ -140,6 +140,33 @@ try:
     assert t["roi_replace"] == 1
     print("meshes whose cameras can't be taken left for placing again OK")
 
+    # a photo its cameras are of that today's filter rejects (clip_sweep() moved it out): not taken, said why
+    pid = mesh("clipped")
+    (server.PROJECTS / pid / "photos" / "b.jpg").unlink()
+    (server.PROJECTS / pid / "relevance.json").write_text(json.dumps({"kept": ["a.jpg"], "rejected": {"b.jpg": "notboulder"}}))
+    assert server.queue_kept(["clipped"], "x")["queued"] == 1
+    server.run_job(server.take_job(True))
+    roi = meshinputs.load(server.MESHES / "clipped")["roi"]
+    assert roi["kept"] == "unusable" and "today's filter rejects (b.jpg)" in roi["why"], roi
+    assert server.q("SELECT status FROM projects WHERE id=?", pid, one=True)["status"] == "done"
+    # one gone otherwise (lost in a restore): asked back from the backup's archive and waited for, once
+    pid = mesh("lost")
+    (server.PROJECTS / pid / "photos" / "b.jpg").unlink()
+    assert server.queue_kept(["lost"], "x")["queued"] == 1
+    server.run_job(server.take_job(True))
+    assert server.q("SELECT path FROM archive_wants", one=True)["path"] == f"projects/{pid}/photos/b.jpg"
+    assert meshinputs.load(server.MESHES / "lost")["roi"].get("asked_back") and "kept" not in meshinputs.load(server.MESHES / "lost")["roi"]
+    again = server.take_job(True)
+    assert again and again["mid"] == "lost", again
+    assert server.q("SELECT status FROM projects WHERE id=?", pid, one=True)["status"] == "queued"
+    server.current_worker().wait_until = 0
+    server.roi_note("lost", asked_back=time.time() - server.KEPT_ASK_WAIT - 1)     # the backup didn't send it
+    server.run_job(again)
+    roi = meshinputs.load(server.MESHES / "lost")["roi"]
+    assert roi["kept"] == "unusable" and "nor came back from the backup's archive" in roi["why"], roi
+    server.q("DELETE FROM archive_wants", write=True)
+    print("photos its cameras are of that are gone: rejected ones left, lost ones asked back OK")
+
     # no machine to be had: it waits in the queue, to carry on
     pid = mesh("wait")
 
