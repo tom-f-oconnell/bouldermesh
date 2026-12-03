@@ -45,7 +45,10 @@ TOP = 1.75              # how high the viewer's wall goes before it's closed ove
 MIN_PHOTOS = 5          # with fewer photos that saw anything round the rock, or with less than MIN_SEEN of what's
 MIN_SEEN = 0.06         # looked at round a rock (BAND_DEG of latitude) seen, there's no picture
 BAND_DEG = (-50.0, 25.0)
-MAX_PHOTOS = 160        # more than this are thinned, evenly through their names (a video's frames in time order)
+MAX_PHOTOS = 320        # more than this are thinned, evenly through their names (a video's frames in time order): about
+                        # 3.5 MB of memory each. Raised from OLD_MAX on Dec 3, 2026: Johnny can't lead's 285 saw 36% round
+                        # the rock rather than 29% (experiments/scenery/README.md)
+OLD_MAX = 160           # what bowls made before "most" was kept were thinned to
 MAX_POINTS = 400_000    # of the mesh's vertices, for what it hides from each photo
 DEPTH_W = 256           # the width of each photo's picture of how far off the mesh is
 EDGES = (0.05, 0.06, 0.08)      # a photo's left and right, top, and bottom left out, as shares of its size
@@ -251,6 +254,13 @@ def outdated(record: dict) -> bool:
     found that there couldn't be one, for too little seen, as no more is seen now; but every picture has gaps, which
     version 1 filled otherwise."""
     return not (record.get("version") == 1 and record.get("none"))
+
+
+def thinned_more(record: dict) -> bool:
+    """Whether a bowl was made from fewer of its photos than MAX_PHOTOS would let it be now: one of more photos than it
+    was thinned to (its "most", OLD_MAX before that was kept). Those of fewer come out the same."""
+    most = record.get("most", OLD_MAX)
+    return most < MAX_PHOTOS and (record.get("photos") or 0) > most
 
 
 def keep(mesh_dir: Path, record: dict) -> None:
@@ -521,7 +531,7 @@ def make(mesh_dir: Path, photos: Path, masks: Path | None = None, out_dir: Path 
     record = {"version": VERSION, "made": time.time(), "seconds": round(time.time() - t0, 1),
               "width": got["rgb"].shape[1], "height": got["rgb"].shape[0], "blur_deg": BLUR_DEG, "top": TOP,
               **{k: bowl[k] for k in ("centre", "ground", "radius", "eye")},
-              "photos": len(cams), "used": got["used"], "left_out": got["left_out"], "seen": got["share"], "pads": got["pads"]}
+              "photos": len(cams), "most": MAX_PHOTOS, "used": got["used"], "left_out": got["left_out"], "seen": got["share"], "pads": got["pads"]}
     _write(out_dir, record)
     return record
 

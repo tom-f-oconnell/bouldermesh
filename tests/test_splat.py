@@ -74,6 +74,28 @@ with tempfile.TemporaryDirectory() as td:
         (src / splat.RECORD).write_text(json.dumps(rec))
         assert splat.source(src) == want, rec
 
+    (src / splat.RECORD).write_text(json.dumps({"sources": "own photos", "photos": 40}))
+    assert splat.source(src) == "own", "an upload's own photos"
+
+    # an upload's own photos, as its mesh placed them, thinned evenly to OWN_MOST; too few aren't fitted
+    lens = {"model": 2, "width": 1280, "height": 720, "params": [1000, 640, 360, -0.1]}
+    own = td / "own"
+    own.mkdir()
+    (own / "cameras.json").write_text(json.dumps([{"name": f"vid_a_{i:03d}.jpg", "q": [1, 0, 0, 0], "t": [i * .01, 0, 2], "lens": lens}
+                                                  for i in range(splat.OWN_MOST + 50)] + [{"name": "web.jpg", "q": [1, 0, 0, 0], "t": [0, 0, 2], "lens": lens}]))
+    names = [f"vid_a_{i:03d}.jpg" for i in range(splat.OWN_MOST + 50)] + ["unplaced.jpg"]
+    task = splat.own_task(own, names)
+    vs = task["views"]
+    assert len(vs) == task["photos"] == splat.OWN_MOST and task["sources"] == "own photos" and task["steps"] == splat.OWN_STEPS
+    assert vs[0]["name"] == "vid_a_000.jpg" and vs[-1]["name"] == f"vid_a_{splat.OWN_MOST + 49:03d}.jpg" and not any(v["refine"] for v in vs)
+    assert vs[5]["folder"] == "photos" and np.allclose(vs[5]["viewmat"][0][3], int(vs[5]["name"][6:9]) * .01) and vs[5]["dist"][0] == -0.1
+    assert "web.jpg" not in {v["name"] for v in vs}, "only those named"
+    try:
+        splat.own_task(own, names[:9])
+        raise AssertionError("too few")
+    except ValueError:
+        pass
+
     # the .splat rows: 32 bytes, as GaussianSplats3D reads them (rotation bytes w, x, y, z)
     means = np.array([[1, 2, 3], [-1, 0, .5]], np.float32)
     scales = np.array([[.1, .2, .3], [1, 1, 1]], np.float32)

@@ -45,6 +45,9 @@ MIN_VIEWS = 3           # a blob fewer photos saw is a guess
 MIN_OPACITY = 0.02
 MAX_SPLATS = 400_000    # about 13 MB
 MAX_SIDE = 1000         # photos are fitted at most this many pixels across
+OWN_MOST = 300          # an upload's photos fitted at most (own_task()), thinned evenly through their names: atlas's 12 GB
+                        # 3060 ran out of memory at 1,469 (Dec 3, 2026)
+OWN_STEPS = 7000        # as fitted in experiments/scenery's held-out test
 SHELL = 5.0             # far points start on a sphere this many times the scene's radius out
 
 
@@ -69,8 +72,8 @@ def unavailable() -> str | None:
 
 def source(mesh_dir: Path) -> str | None:
     """What a mesh's splat was fitted from: "walk" (frames of a capture's scenery walk, perhaps with others), "turn" (a
-    capture's turn on the spot and photos of the rock, with no walk) or "photos" (the mesh's photos alone, or nothing
-    says). None without a splat. A walk's frames are known by their names (app/FORMAT.md)."""
+    capture's turn on the spot and photos of the rock, with no walk), "own" (an upload's own photos that its mesh placed:
+    own_task()) or "photos" (the mesh's photos alone, as fit() does, or nothing says). None without a splat. A walk's frames are known by their names (app/FORMAT.md)."""
     if not (mesh_dir / FILE).exists():
         return None
     try:
@@ -78,7 +81,16 @@ def source(mesh_dir: Path) -> str | None:
         names = list(rec.get("nudges") or {}) if rec.get("sources") == "capture" else []
     except (OSError, ValueError, AttributeError):
         names = []
-    return "walk" if any(n.startswith("scn_") for n in names) else "turn" if names else "photos"
+    if names and any(n.startswith("scn_") for n in names):
+        return "walk"
+    return "turn" if names else "own" if _sources(mesh_dir) == "own photos" else "photos"
+
+
+def _sources(mesh_dir: Path) -> str | None:
+    try:
+        return json.loads((mesh_dir / RECORD).read_text()).get("sources")
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 def rotation(q) -> "list[list[float]]":
@@ -426,6 +438,35 @@ def capture_task(mesh_dir: Path, project_dir: Path) -> dict:
             "frames": len(scenery), "placed": sum(1 for v in views if v["kind"] != "photo")}
 
 
+def own_task(mesh_dir: Path, names: list[str]) -> dict:
+    """What a machine needs to fit a splat to an upload's own photos that its mesh placed (fit_capture(), as a capture's
+    scenery is): each photo named, as the mesh placed it, at most OWN_MOST of them. Its own photos, unlike the web's, are
+    of one visit and one light: such a splat drew held-out photos better than the backdrop alone did in 91% of them, 20 to
+    30 degrees round the rock from those it was fitted to (Johnny can't lead, experiments/scenery/README.md).
+
+    Raises:
+        ValueError: too few of its photos were placed.
+    """
+    import numpy as np
+    by_name = {c["name"]: c for c in json.loads((mesh_dir / "cameras.json").read_text()) if c.get("lens")}
+    names = sorted(n for n in dict.fromkeys(names) if n in by_name)
+    if len(names) < 10:
+        raise ValueError(f"only {len(names)} of its own photos were placed")
+    if len(names) > OWN_MOST:
+        names = [names[round(i * (len(names) - 1) / (OWN_MOST - 1))] for i in range(OWN_MOST)]
+    views = []
+    for n in names:
+        cam = by_name[n]
+        K, dist, _ = intrinsics(cam["lens"], 1.0)
+        vm = np.eye(4)
+        vm[:3, :3], vm[:3, 3] = np.asarray(rotation(cam["q"])), cam["t"]
+        views.append({"name": n, "folder": "photos", "kind": "photo", "refine": False, "K": K.tolist(), "dist": dist.tolist(),
+                      "size": [cam["lens"]["width"], cam["lens"]["height"]], "viewmat": vm.tolist()})
+    box = rock_box(mesh_dir)
+    return {"views": views, "points": [], "box": [list(map(float, b)) for b in box] if box else None, "sources": "own photos",
+            "steps": OWN_STEPS, "photos": len(names)}
+
+
 def task_views(job: Path, task: dict, max_side: int = MAX_SIDE) -> list[dict]:
     """capture_task()'s views, read from a job's folders and shrunk to fit: as views() gives them."""
     import cv2
@@ -459,6 +500,7 @@ def task_views(job: Path, task: dict, max_side: int = MAX_SIDE) -> list[dict]:
 def fit_capture(job: Path, out_dir: Path, log: Log = print, steps: int = 15000, max_side: int = MAX_SIDE) -> dict:
     """Fit a capture's scenery as capture_task() set it out in job/task.json, with the job's scenery/ and photos/, into
     out_dir: the splat (FILE and SMALL_FILE), its RECORD, and the panorama of the turn's frames (PANO_FILE) if it had some.
+    An upload's own photos alone (own_task()) are fitted the same way, with the task's own steps.
 
     Raises:
         RuntimeError: it can't be done here, or there are too few views.
@@ -468,6 +510,7 @@ def fit_capture(job: Path, out_dir: Path, log: Log = print, steps: int = 15000, 
         raise RuntimeError(f"can't fit a splat: {why}")
     import numpy as np
     task = json.loads((job / "task.json").read_text())
+    steps = int(task.get("steps") or steps)
     data = task_views(job, task, max_side)
     centres = np.array([-v["viewmat"][:3, :3].T @ v["viewmat"][:3, 3] for v in data])
     mesh_dir = job / "mesh"
@@ -477,7 +520,7 @@ def fit_capture(job: Path, out_dir: Path, log: Log = print, steps: int = 15000, 
         points = np.concatenate([points, tracked[np.random.default_rng(1).permutation(len(tracked))[:40_000]]])
     box = tuple(np.asarray(b, float) for b in task["box"]) if task.get("box") else rock_box(mesh_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    extra = {"sources": "capture", "ties": task.get("ties"), "frames": task.get("frames")}
+    extra = {"sources": task.get("sources") or "capture", "ties": task.get("ties"), "frames": task.get("frames")}
     pano = [v for v in data if v["kind"] == "pano"]
     if pano:
         try:

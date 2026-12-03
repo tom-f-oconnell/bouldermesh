@@ -125,7 +125,8 @@ from pathlib import Path
 #     server, which tells the site's owner; no longer says others keep its GPU busy when it has no samples to go by
 # 40: takes the climber's body through goes (--task body), on machines with a GPU, fetching the model it needs (SAM 3D
 #     Body's weights, 2.8 GB) from the server the first time, into the models cache
-VERSION = 40
+# 41: fits a splat of what's round an upload's own mesh from its own photos (--task splat, given splat.own_task())
+VERSION = 41
 SCRIPT_PATH = "/worker/bouldermesh_worker.py"     # where the server serves it
 AGENT = "bouldermesh-worker"
 TASKS = ("reconstruct", "beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl", "texture", "body")    # remote_job.py's: meshing a climb, finding

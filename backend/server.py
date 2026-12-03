@@ -2090,7 +2090,7 @@ def take_over(mid: str, pid: str, log, demo: bool = False, carried: bool = False
     find_ground(mid, pid)
     queue_splat(mid)
     queue_bowl(mid, soon=True)
-    if (PROJECTS / pid / "scenery" / SCENERY_DONE).exists():     # a capture's scenery, all sent before its mesh was made
+    if (PROJECTS / pid / "scenery" / SCENERY_DONE).exists() or own_scenery(mid):     # a capture's scenery, all sent before its mesh was made
         queue_scenery(pid)
     if settings().get("beta.auto") and beta_mod.videos(MESHES / mid) and not (carried and (MESHES / mid / "beta.json").exists()):
         queue_beta(mid)     # while its videos are still in the cache
@@ -7644,7 +7644,7 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
             find_ground(mid, pid)
             queue_splat(mid)
             queue_bowl(mid, soon=True)
-            if (pdir / "scenery" / SCENERY_DONE).exists():     # a capture's scenery, all sent before its mesh was made
+            if (pdir / "scenery" / SCENERY_DONE).exists() or own_scenery(mid):     # a capture's scenery, all sent before its mesh was made
                 queue_scenery(pid)
             if settings().get("beta.auto") and beta_mod.videos(MESHES / mid) and not (carried and (MESHES / mid / "beta.json").exists()):
                 queue_beta(mid)     # while its videos are still in the cache
@@ -7877,7 +7877,7 @@ def mesh_files_fields(r: dict) -> None:
         print(f"error: mesh {r['id']}'s model check: {type(e).__name__}: {e}", flush=True)
     scene = r.get("texture") == "full" or scene_free(r["id"])
     came = splat_mod.source(MESHES / r["id"])
-    r["splat"] = bool(scene and (came == "walk" or came and st.get("viewer.splats_no_walk")))
+    r["splat"] = bool(scene and (came in ("walk", "own") or came and st.get("viewer.splats_no_walk")))
     r["pano"] = scene and (MESHES / r["id"] / splat_mod.PANO_FILE).exists()
     r["bowl"] = bowl_shown(r["id"]) if r.get("texture") == "full" else None
     r["scene_has"] = {"splat": r["splat"], "panorama": bool(r["pano"] or r["bowl"])}      # whether there's any, hidden or not
@@ -12769,7 +12769,7 @@ def ground_existing() -> None:
 
 def splat_counts() -> dict:
     """How many meshes (but for deleted ones) have a splat, by what it was fitted from (splat.source()), for the admin page."""
-    out = {"walk": 0, "turn": 0, "photos": 0}
+    out = {"walk": 0, "turn": 0, "own": 0, "photos": 0}
     ids = {r["id"] for r in q("SELECT id FROM meshes")}
     for f in MESHES.glob(f"*/{splat_mod.FILE}"):
         if f.parent.name in ids:
@@ -12814,6 +12814,7 @@ def splat_worker() -> None:
 # ---- a capture's scenery: frames walked round the rock, fitted as a splat behind its mesh (splat.py) ------------------
 SCENERY_DONE = "DONE"           # in a project's scenery/: its app has sent every frame
 SCENERY_VERSION = 27            # the oldest machines' script that fits it (remote_job.py --task splat): 18 to 26 refused its frames
+OWN_SCENERY_VERSION = 41        # and that fits an upload's own photos (splat.own_task()): older ones took them for a capture's
 SCENERY_WAIT = 1800             # seconds before trying again, when no machine with a GPU could take it
 _sceneries: "queue.Queue[str]" = queue.Queue()
 _scenery_busy: set[str] = set()
@@ -12835,6 +12836,39 @@ def scenery_done(pid: str) -> tuple[dict, int]:
     if ready:
         queue_scenery(pid)
     return {"frames": len(frames), "queued": bool(ready)}, 200
+
+
+def own_scenery(mid: str) -> list[str] | None:
+    """The photos an upload's own mesh placed that are its uploader's own, to fit a splat of what's round it to
+    (splat.own_task()), if it's to have one: a current mesh made from an account's upload (not a gym capture's, nor one
+    whose capture sent its scenery, which is fitted from that), with no splat yet nor a note of why it has none, and
+    enough of its own photos here. None otherwise."""
+    m = q("SELECT source, replaced_by FROM meshes WHERE id=?", mid, one=True)
+    if not m or m["replaced_by"] or not (m["source"] or "").startswith("project:"):
+        return None
+    pid = m["source"].split(":", 1)[1]
+    proj = q("SELECT kind, deleted_at FROM projects WHERE id=?", pid, one=True)
+    d, pdir = MESHES / mid, PROJECTS / pid
+    if (not proj or proj["kind"] != "user" or proj["deleted_at"] or gym_capture(_read_json(pdir / CAPTURE_FILE))
+            or (pdir / "scenery" / SCENERY_DONE).exists() or (d / splat_mod.FILE).exists() or (d / splat_mod.RECORD).exists()):
+        return None
+    files = (_read_json(pdir / "sources.json") or {}).get("files") or []
+    own = {f["file"] for f in files if f.get("source") == "upload" and not f.get("pooled_from") and (pdir / "photos" / f["file"]).is_file()}
+    try:
+        placed = [c["name"] for c in json.loads((d / orientation.CAMERAS_FILE).read_text()) if c.get("lens")]
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    names = [n for n in placed if n in own]
+    return names if len(names) >= 10 else None
+
+
+def own_scenery_existing() -> None:
+    """At startup: queue the splats of what's round uploads' own meshes that have none (own_scenery())."""
+    time.sleep(240)
+    for m in q("SELECT m.id, p.id AS pid FROM meshes m JOIN projects p ON m.source = 'project:' || p.id "
+               "WHERE m.replaced_by IS NULL AND p.kind = 'user' AND p.deleted_at IS NULL ORDER BY m.created DESC"):
+        if own_scenery(m["id"]):
+            queue_scenery(m["pid"])
 
 
 def queue_scenery(pid: str) -> None:
@@ -12872,14 +12906,25 @@ def run_scenery(pid: str) -> bool:
     if not mid or not (MESHES / mid / "cameras.json").exists():
         return False
     log = lambda s: append_log(pid, "the scenery: " + s)  # noqa: E731
+    own = None if (PROJECTS / pid / "scenery" / SCENERY_DONE).exists() else own_scenery(mid)
     try:
-        task = splat_mod.capture_task(MESHES / mid, PROJECTS / pid)
+        if own is not None:
+            task = splat_mod.own_task(MESHES / mid, own)
+        elif (PROJECTS / pid / "scenery" / SCENERY_DONE).exists():
+            task = splat_mod.capture_task(MESHES / mid, PROJECTS / pid)
+        else:
+            return False
     except ValueError as e:
         log(f"not fitted: {e}")
+        if own is not None:     # not tried again: an upload's photos don't change
+            (MESHES / mid / splat_mod.RECORD).write_text(json.dumps({"none": str(e), "sources": "own photos", "created": time.time()}))
         return False
-    ties = "; ".join(f"{s} {t['status']}" + (f" by {t['shared']} photos, {t['rms']:.3g} off" if t["status"] == "tied" else f" ({t['why']})")
-                     for s, t in task["ties"].items())
-    log(f"{task['placed']} of its {task['frames']} frames placed by its spells of tracking ({ties})")
+    if own is not None:
+        log(f"from {task['photos']} of the {len(own)} of its own photos its mesh placed")
+    else:
+        ties = "; ".join(f"{s} {t['status']}" + (f" by {t['shared']} photos, {t['rms']:.3g} off" if t["status"] == "tied" else f" ({t['why']})")
+                         for s, t in task["ties"].items())
+        log(f"{task['placed']} of its {task['frames']} frames placed by its spells of tracking ({ties})")
     files = mesh_inputs(mid, pid, [v["name"] for v in task["views"] if v["folder"] == "photos"])
     for v in task["views"]:
         if v["folder"] == "scenery":
@@ -12890,7 +12935,7 @@ def run_scenery(pid: str) -> bool:
         prio = max(contribution_prio(proj), pullwork.PRIO_BACKFILL)      # after meshing: it's a backdrop
         try:
             with pullwork.priority(prio):
-                _, back = MACHINES.task("splat", {**files}, task, f"scenery: {mid}", log, version=SCENERY_VERSION)
+                _, back = MACHINES.task("splat", {**files}, task, f"scenery: {mid}", log, version=SCENERY_VERSION if own is None else OWN_SCENERY_VERSION)
         except compute.ComputeUnavailable as e:
             log(f"waiting for a machine with a GPU: {e}")
             return True
@@ -13132,7 +13177,8 @@ def bowl_photos(mid: str) -> tuple[str, list[str], int] | None:
 def bowl_wanted(mid: str) -> bool:
     """Whether a mesh's backdrop is to be made: it has none as bowl.py makes them now, nor a note of why it has none,
     and most of the photos it placed are here rather than in the backup (which isn't asked for them, for a backdrop)."""
-    if mid in _bowl_failed or (bowl_mod.load(MESHES / mid) or {}).get("version") == bowl_mod.VERSION:
+    record = bowl_mod.load(MESHES / mid) or {}
+    if mid in _bowl_failed or (record.get("version") == bowl_mod.VERSION and not bowl_mod.thinned_more(record)):
         return False
     got = bowl_photos(mid)
     return bool(got) and len(got[1]) >= max(bowl_mod.MIN_PHOTOS, got[2] / 2)
@@ -13202,7 +13248,7 @@ def take_bowl(out: Path, mid: str) -> dict:
     """
     from PIL import Image
     record = bowl_mod.load(out)
-    if not record or record.get("version") != bowl_mod.VERSION:
+    if not record or record.get("version") != bowl_mod.VERSION or bowl_mod.thinned_more(record):
         raise RuntimeError("what came back isn't a backdrop as bowl.py makes them now")
     if record.get("none"):
         return bowl_mod.none(MESHES / mid, str(record["none"])[:300])
@@ -24219,6 +24265,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     for i in range(BOWL_AT_ONCE):
         threading.Thread(target=bowl_worker, daemon=True, name=f"bowl-{i}").start()
     threading.Thread(target=bowl_existing, daemon=True, name="bowl-existing").start()
+    threading.Thread(target=own_scenery_existing, daemon=True, name="own-scenery-existing").start()
     for i in range(BODY_AT_ONCE):
         threading.Thread(target=body_worker, daemon=True, name=f"body-{i}").start()
     threading.Thread(target=body_existing, daemon=True, name="body-existing").start()

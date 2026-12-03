@@ -1192,7 +1192,7 @@ function splatsNote(n){
   if (!n) return '';
   const meshes = k => `${k} mesh${k === 1 ? '' : 'es'}`, other = n.turn + n.photos;
   return `${meshes(other)} with a splat made without a walk` + (other ? ` (${n.turn} from a capture's turn on the spot and rock photos, ${n.photos} from a mesh's photos alone)` : '')
-    + `; ${meshes(n.walk)} with one made with a walk.`;
+    + `; ${meshes(n.walk)} with one made with a walk; ${meshes(n.own || 0)} with one from an upload's own photos (shown, as a walk's are).`;
 }
 // how long ago the server last counted a part it counts in the background (Slow, in server.py): said once it's a minute
 const countedAgo = at => { const s = at ? Date.now() / 1000 - at : 0; return s < 60 ? '' : ` (counted ${s < 5400 ? Math.round(s / 60) + ' min' : (s / 3600).toFixed(1) + ' h'} ago)`; };
