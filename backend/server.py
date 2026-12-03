@@ -15636,10 +15636,13 @@ def submit_reconstruct(pid: str) -> dict:
     internet = proj["kind"] in ("harvest", "boulder")
     if proj.get("approved") == 1:
         q("UPDATE projects SET status='queued', progress=NULL WHERE id=?", pid, write=True)
-        queue_job({"type": "reconstruct", "pid": pid, "internet": internet})
         if (ACCOUNTS.get(proj["user_id"]) or {}).get("mesh_next"):
+            # mesh_next() starts it on a worker of its own: not queued here too, where a worker could take it up first,
+            # before mesh_next() looks, and the two each send it to a machine (Johnny can't lead, Dec 2026: meshed
+            # twice at once, on disco and atlas, the second mesh replacing the first 87 min later)
             append_log(pid, "meshed next, as its account is set to be")
             return {"queued": True, "next": mesh_next(pid)["result"]}
+        queue_job({"type": "reconstruct", "pid": pid, "internet": internet})
         return {"queued": True}
     q("UPDATE projects SET status=?, progress=NULL, job=?, job_at=? WHERE id=?", HELD, json.dumps({"type": "reconstruct", "pid": pid, "internet": internet}),
       time.time(), pid, write=True)

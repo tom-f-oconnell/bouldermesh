@@ -498,6 +498,13 @@ with tempfile.TemporaryDirectory() as tmp:
         req(B, "POST", f"/api/projects/{again['id']}/photos", headers=UP, files=[photo(i) for i in range(3)])
         st, _, r = req(B, "POST", f"/api/projects/{again['id']}/reconstruct", {}, UP)
         assert st == 202 and r["queued"] and "next" in r, r
+        # meshed once: not also queued here, where another worker could take it up as well
+        for _ in range(240):
+            if req(B, "GET", f"/api/projects/{again['id']}", headers=AUTH)[2]["status"] not in ("queued", "running"):
+                break
+            time.sleep(0.5)
+        made_from = [m for m in req(B, "GET", "/api/meshes", headers=AUTH)[2] if m["source"] == f"project:{again['id']}"]
+        assert len(made_from) <= 1, made_from
         ana_next = req(B, "POST", "/api/projects", {"name": "Ana's next"}, ANA)[2]["id"]
         req(B, "POST", f"/api/projects/{ana_next}/photos", headers=ANA, files=[photo(i) for i in range(3)])
         admin("user-change", {"id": ana["id"], "mesh_next": True, "quota_mb": 100})
