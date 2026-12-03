@@ -1626,4 +1626,20 @@ for tidied, want in ((True, 2), (False, 1)):
         pipeline._run, pipeline.openmvs_ready_model, pipeline._mvs = saved
     assert len(runs) == want, runs
 print("import tried again OK")
+
+# ---- photos GPU SIFT left out without failing (Johnny can't lead, Dec 2026: 71 of 78): again on the GPU, then on the CPU
+for gives, want_device, want_runs in (((78,), "gpu", []), ((7, 78), "gpu", ["1"]), ((7, 20, 30), "gpu+cpu", ["1", "1", "0"])):
+    runs, counts, fell = [], list(gives), []
+    saved = pipeline._run, pipeline.extracted, pipeline._fell_back
+    pipeline._run = lambda cmd, cwd, log, watch=None: runs.append(cmd[-1])
+    pipeline.extracted = lambda db: counts.pop(0) if len(counts) > 1 else counts[0]
+    pipeline._fell_back = lambda work, step, why, log, **more: fell.append(step)
+    try:
+        got = pipeline._extract_left_out(["colmap", "feature_extractor"], pathlib.Path("/db"), 78, "gpu", pathlib.Path("/work"), lambda s: None)
+    finally:
+        pipeline._run, pipeline.extracted, pipeline._fell_back = saved
+    assert (got, runs) == (want_device, want_runs), (gives, got, runs)
+    assert fell == (["feature_extractor"] if want_device == "gpu+cpu" else []), fell
+assert pipeline._extract_left_out([], pathlib.Path("/db"), 78, "cpu", pathlib.Path("/work"), lambda s: None) == "cpu"
+print("photos left out on the GPU OK")
 print("ALL PIPELINE TESTS PASSED")

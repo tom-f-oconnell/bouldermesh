@@ -1397,6 +1397,42 @@ def extracted(db: Path) -> int | None:
             con.close()
     except sqlite3.Error:
         return None
+def _extract_left_out(cmd: list[str], db: Path, n_images: int, device: str, work: Path, log: Log) -> str:
+    """After feature extraction on the GPU: the photos it left out, tried again on the GPU and then done on the CPU.
+
+    COLMAP 4.2.1's GPU SIFT carries on past a GPU that ran out of memory or whose context broke, leaving photos out
+    without failing: Johnny can't lead (Dec 2026, on disco's GTX 1080) had features of 7 of its 78 photos, and only those
+    7 were placed. A new run does only the photos the database lacks.
+
+    Returns:
+        What extraction ran on: device as given, or "gpu+cpu" if the CPU did some.
+    """
+    if not device.startswith("gpu"):
+        return device
+
+    def short() -> int:
+        got = extracted(db)
+        return 0 if got is None else n_images - got
+    for again in range(GPU_SIFT_RETRIES):
+        left = short()
+        if left <= 0:
+            return device
+        log(f"feature_extractor: {left} photo(s) left out on the GPU: trying them again ({again + 1} of {GPU_SIFT_RETRIES})")
+        try:
+            with gputurn.turn("feature_extractor", log):
+                _run(cmd + ["--FeatureExtraction.use_gpu", "1"], work, log)
+        except RuntimeError as e:
+            log(f"feature_extractor: GPU run failed ({e})")
+            break
+    left = short()
+    if left <= 0:
+        return device
+    log(f"feature_extractor: {left} photo(s) still left out on the GPU: done on the CPU")
+    _fell_back(work, "feature_extractor", f"GPU SIFT left out {left} of {n_images} photos: done on the CPU", log)
+    _run(cmd + ["--FeatureExtraction.use_gpu", "0"], work, log)
+    return "gpu+cpu"
+
+
 PLAIN_SIFT_FILE = "plain-sift.json"
 PLAIN_SIFT_ASIDE = "plain-sift"
 # what placing the photos leaves in work/, set aside to place them again, and the steps that made it
@@ -1830,6 +1866,7 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
                 # COLMAP has no GPU version of the affine shape and domain-size pooling of the internet settings
                 cmd += AFFINE_SIFT if internet else []
                 device = _gpu_or_cpu(cmd, "--FeatureExtraction.use_gpu", use_gpu and not internet, work, log, watch)
+                device = _extract_left_out(cmd, db, n_images, device, work, log)
             (work / EXTRACT_FILE).write_text(json.dumps({"args": reconstruction.extract_args(cmd), "device": device,
                                                           **({"plain_sift": "rejected"} if rejected.exists() else {})}))
             _finish(work, "features")

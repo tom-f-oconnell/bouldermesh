@@ -258,6 +258,11 @@ def add(kept_mesh: Path, unpacked: Path, images: Path, masks: Path | None, work:
     names = work / "new-photos.txt"
     names.write_text("\n".join(new) + "\n")
     run([colmap, "feature_extractor", *args, "--image_list_path", str(names), "--FeatureExtraction.use_gpu", device])
+    if device == "1" and (missing := sorted(set(new) - set(db_images(db)))):
+        # GPU SIFT carries on past a GPU out of memory, leaving photos out (pipeline._extract_left_out()): on the CPU
+        log(f"{len(missing)} new photo(s) left out on the GPU: their features found on the CPU")
+        names.write_text("\n".join(missing) + "\n")
+        run([colmap, "feature_extractor", *args, "--image_list_path", str(names), "--FeatureExtraction.use_gpu", "0"])
     seconds["features"] = round(time.time() - t0, 1)
 
     # the new photos matched with every photo
