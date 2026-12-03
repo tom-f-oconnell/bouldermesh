@@ -186,7 +186,15 @@ if on_server 'systemctl show -p ExecReload --value bouldermesh | grep -q no-deps
     on_server 'for i in $(seq 20); do docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile 2>/tmp/caddy-reload && exit 0; sleep 1; done; tail -3 /tmp/caddy-reload; exit 1' ||
         echo "${ask}Caddy couldn't take up deploy/Caddyfile, and goes on with the one it had${plain}"
     caddy=$(caddy_id)
-    on_server 'sudo deploy/install-systemd.sh > /dev/null && sudo systemctl reload bouldermesh' || exit 1
+    if [ -n "$restart" ]; then
+        # the unit's reload replaces the app's container only if its image changed, which it hasn't: replaced by hand
+        app_started() { on_server 'docker inspect -f "{{.State.StartedAt}}" $(docker compose ps -q bouldermesh)' 2>/dev/null || true; }
+        before=$(app_started)
+        on_server 'docker compose up -d --no-build --no-deps --force-recreate bouldermesh' || exit 1
+        [ "$(app_started)" != "$before" ] || { echo "${ask}the app's container wasn't replaced: not restarted${plain}" >&2; exit 1; }
+    else
+        on_server 'sudo deploy/install-systemd.sh > /dev/null && sudo systemctl reload bouldermesh' || exit 1
+    fi
     [ "$(caddy_id)" = "$caddy" ] || echo "${ask}Caddy restarted with the app, which it shouldn't have: requests were refused meanwhile${plain}"
 else
     echo "the systemd unit is from before it could replace the app alone: installing the new one, and restarting Caddy too this once"
