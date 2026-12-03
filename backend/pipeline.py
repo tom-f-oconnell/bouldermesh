@@ -26,6 +26,7 @@ from typing import Callable
 
 import diagnostics
 import gputurn
+import siftmem
 import incremental
 import lenses
 import meshopts
@@ -1458,17 +1459,28 @@ def _extract_left_out(cmd: list[str], db: Path, n_images: int, device: str, work
     return "gpu+cpu"
 
 
+def _sift_room(images: Path, log: Log) -> bool:
+    """Whether the GPU has the memory free its SIFT needs for own photos of this size (siftmem.py): where it hasn't,
+    COLMAP leaves most of them out and they're found on the CPU anyway, so they go there at once. Machines are given
+    such jobs only with the room (pullwork.py), so this is for one whose GPU others took meanwhile, or this server's."""
+    need, free = siftmem.need_mb([p for p in images.iterdir() if p.is_file()], False), gpu_free_mb()
+    if need and free is not None and free < need:
+        log(f"feature_extractor: GPU SIFT needs about {need} MB for photos this size, and {free} MB is free: on the CPU")
+        return False
+    return True
+
+
 EXTRACT_OOM_TRIES = 3       # times CPU SIFT killed for memory is tried again, with half the threads each time
 
 
-def _extract_on_cpu(cmd: list[str], threads: int, work: Path, log: Log) -> None:
+def _extract_on_cpu(cmd: list[str], threads: int, work: Path, log: Log, watch: Callable[[str], None] | None = None) -> None:
     """Feature extraction on the CPU, tried again with half the threads where the machine's out-of-memory killer ends
     it: the memory it was given room for at its start can go to another job on the machine meanwhile (disco, Dec 2026:
     16 threads on 24 MP photos killed with 0.8 of 30 GB left). Each try does only the photos still without features."""
     cmd = list(cmd)
     for left in range(EXTRACT_OOM_TRIES, -1, -1):
         try:
-            return _run(cmd + ["--FeatureExtraction.use_gpu", "0"], work, log)
+            return _run(cmd + ["--FeatureExtraction.use_gpu", "0"], work, log, watch)
         except diagnostics.ToolFailed as e:
             if not getattr(e, "oom", False) or threads <= 1 or not left:
                 raise
@@ -1911,8 +1923,12 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
             if device is None:
                 # COLMAP has no GPU version of the affine shape and domain-size pooling of the internet settings
                 cmd += AFFINE_SIFT if internet else []
-                device = _gpu_or_cpu(cmd, "--FeatureExtraction.use_gpu", use_gpu and not internet, work, log, watch)
-                device = _extract_left_out(cmd, db, n_images, device, work, log, gb_each)
+                if not internet and use_gpu and not _sift_room(images, log):
+                    _extract_on_cpu(cmd, threads, work, log, watch)
+                    device = "cpu"
+                else:
+                    device = _gpu_or_cpu(cmd, "--FeatureExtraction.use_gpu", use_gpu and not internet, work, log, watch)
+                    device = _extract_left_out(cmd, db, n_images, device, work, log, gb_each)
             (work / EXTRACT_FILE).write_text(json.dumps({"args": reconstruction.extract_args(cmd), "device": device,
                                                           **({"plain_sift": "rejected"} if rejected.exists() else {})}))
             _finish(work, "features")

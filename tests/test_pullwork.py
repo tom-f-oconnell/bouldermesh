@@ -674,6 +674,20 @@ r = board.work(mb(), "10.0.0.9", {**asks, "gpu_free_mb": 12000})
 assert r["job"]["id"] == big.id and board.current(box["id"]) == {**board.current(box["id"]), "state": "working", "why": "big"}
 del board.jobs[big.id]
 big.input.unlink()
+# own photos of 24 MP: GPU SIFT needs about 8.6 GB for them (siftmem.py), so an 8 GB card isn't given them (on disco
+# it left 64 of 78 out, Dec 2026); a big one with the room is
+from PIL import Image
+phone = TMP / "phone"
+(phone / "photos").mkdir(parents=True)
+Image.new("RGB", (5712, 4284)).save(phone / "photos" / "IMG_1.jpg")
+own = board._new_job("reconstruct", {"photos": phone / "photos"}, {"internet": False}, "phone", image[0])
+assert own.gpu_least == own.gpu_mb >= 8600 and own.gpu_least == pullwork.siftmem.need_mb([phone / "photos" / "IMG_1.jpg"], False), own
+r = board.work(mb(), "10.0.0.9", {**asks, "gpu_free_mb": 8037, "gpu_total_mb": 8192})
+assert "job" not in r and own.state == "queued", r
+r = board.work(mb(), "10.0.0.9", {**asks, "gpu_free_mb": 12000, "gpu_total_mb": 24576})
+assert r["job"]["id"] == own.id, r
+del board.jobs[own.id]
+own.input.unlink()
 # whose work goes first: a job made later for the owner is taken before one waiting that an account added and nobody
 # approved; approving that one moves it ahead of a mesh being made again because it's old
 with pullwork.priority(pullwork.PRIO_UNAPPROVED):

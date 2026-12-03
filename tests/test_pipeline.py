@@ -1669,4 +1669,21 @@ with tempfile.TemporaryDirectory() as td:
     assert 1.3 < gb < 1.6, gb
     assert abs(pipeline.extract_gb_each([pathlib.Path(td) / "small.jpg"]) - (pipeline.EXTRACT_GB_PER_THREAD + 3e6 * 16 / 1e9)) < 1e-9
 print("CPU SIFT's memory OK")
+
+# ---- own photos too big for the GPU free: their features found on the CPU at once, not left out by GPU SIFT
+import siftmem
+with tempfile.TemporaryDirectory() as td:
+    from PIL import Image
+    Image.new("RGB", (5712, 4284)).save(pathlib.Path(td) / "a.jpg")
+    assert 8500 < siftmem.need_mb([pathlib.Path(td) / "a.jpg"], False) < 9000, "8,240 MiB measured, and room"
+    assert 5000 < siftmem.need_mb([pathlib.Path(td) / "a.jpg"], True) < 5500, "4,834 MiB measured at 2,400 px"
+    said, saved = [], pipeline.gpu_free_mb
+    for free, want in ((8037, False), (13000, True), (None, True)):
+        pipeline.gpu_free_mb = lambda free=free: free
+        try:
+            assert pipeline._sift_room(pathlib.Path(td), said.append) == want, free
+        finally:
+            pipeline.gpu_free_mb = saved
+    assert len(said) == 1 and "8037 MB is free: on the CPU" in said[0], said
+print("GPU SIFT's room OK")
 print("ALL PIPELINE TESTS PASSED")

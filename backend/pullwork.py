@@ -62,6 +62,7 @@ from urllib.parse import parse_qs, urlparse
 import compute
 import dbconn
 import meshopts
+import siftmem
 import presence
 import registration
 import vggt_place
@@ -1065,10 +1066,13 @@ class Board:
                 info.size, info.mtime = len(data), time.time()
                 tar.addfile(info, io.BytesIO(data))
         # a reconstruction sent task.json only goes to scripts that take one (version 2)
-        photos = sum(1 for _ in files["photos"].iterdir()) if "photos" in files and files["photos"].is_dir() else 0
+        listed = list(files["photos"].iterdir()) if "photos" in files and files["photos"].is_dir() else []
+        photos = len(listed)
+        # GPU SIFT's need for these photos' size: a GPU without it leaves most of them out (siftmem.py)
+        sift = siftmem.need_mb(listed, bool(args.get("internet"))) if kind == "reconstruct" and not args.get("kept_cameras") else 0
         job = Job(id=jid, label=label, input=path, size=path.stat().st_size, internet=bool(args.get("internet")), image=image,
-                  task=kind, version=max(2 if told else 1, version or 1), gpu_mb=gpu_need_mb(kind, photos),
-                  gpu_least=MESH_GPU_MB if kind == "reconstruct" else 0,
+                  task=kind, version=max(2 if told else 1, version or 1), gpu_mb=max(gpu_need_mb(kind, photos), sift),
+                  gpu_least=max(MESH_GPU_MB, sift) if kind == "reconstruct" else 0,
                   same=dict(same) if same and kind in LASTING else None, prio=getattr(_prio, "value", PRIO_OWNER))
         with self.cond:
             self.jobs[jid] = job
