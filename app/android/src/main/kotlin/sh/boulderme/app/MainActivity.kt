@@ -45,6 +45,8 @@ sealed interface Screen {
     /** getFirst: download the first mesh listed, with its textures, without being asked anything (for trying it in an emulator). */
     data class Browse(val getFirst: Boolean = false) : Screen
     data object Settings : Screen
+    /** The account's profile and sharing (ProfileScreen). */
+    data object Profile : Screen
     /** The owner's look at how holds are found in a photo (HoldLabScreen): one of a capture's, or one taken now. */
     data object HoldLab : Screen
     /** The same, drawn live over the camera (HoldLiveScreen). */
@@ -76,6 +78,7 @@ fun backOf(s: Screen): Screen = when (s) {
     is Screen.Holds -> Screen.Done(s.id)
     is Screen.Viewer -> s.back
     Screen.HoldLab -> Screen.Settings
+    Screen.Profile -> Screen.Settings
     Screen.HoldLive -> Screen.HoldLab
     else -> Screen.Home
 }
@@ -127,6 +130,7 @@ class MainActivity : ComponentActivity() {
                                 Screen.Home -> HomeScreen(this@MainActivity, go)
                                 is Screen.Browse -> BrowseScreen(this@MainActivity, s.getFirst, go)
                                 Screen.Settings -> SettingsScreen(this@MainActivity, go)
+                                Screen.Profile -> ProfileScreen(this@MainActivity, go)
                                 Screen.HoldLab -> HoldLabScreen(this@MainActivity, go)
                                 Screen.SignIn -> SignInScreen(this@MainActivity, go)
                                 Screen.Calibrate -> CalibrateScreen(this@MainActivity, go)
@@ -180,6 +184,7 @@ class MainActivity : ComponentActivity() {
         screen = when (intent.getStringExtra("screen")) {
             "browse" -> Screen.Browse(intent.getBooleanExtra("get", false))
             "settings" -> Screen.Settings
+            "profile" -> Screen.Profile
             "signin" -> Screen.SignIn
             "calibrate" -> Screen.Calibrate
             "capture" -> {

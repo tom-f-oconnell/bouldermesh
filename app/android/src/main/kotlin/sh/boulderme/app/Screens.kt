@@ -659,6 +659,9 @@ fun SettingsScreen(a: MainActivity, go: (Screen) -> Unit) {
         OutlinedTextField(token, { token = it; a.store.token = it }, label = { Text("Token (set by signing in)") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
         if (token.isNotEmpty()) {
+            Section("Profile and sharing")
+            Text("Your picture, height and wingspan, and whom you share what you add with.")
+            OutlinedButton(onClick = { go(Screen.Profile) }) { Text("Profile and sharing") }
             Section("Your account elsewhere")
             Text("To sign in to your account on a computer or another phone, without a new invite:")
             OutlinedButton(onClick = {

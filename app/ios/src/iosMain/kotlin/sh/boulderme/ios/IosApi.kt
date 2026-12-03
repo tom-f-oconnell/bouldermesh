@@ -219,6 +219,47 @@ class IosApi(private val store: IosStore) {
         }
     }
 
+    // ---- the account's profile and sharing (ProfileForm) -------------------------------------------------------------
+    private fun <T> read(bytes: ByteArray?, why: String?, s: kotlinx.serialization.KSerializer<T>, done: (T?, String?) -> Unit) {
+        val got = bytes?.let { runCatching { json.decodeFromString(s, it.decodeToString()) }.getOrNull() }
+        if (got != null) done(got, null) else done(null, why ?: "the server's answer couldn't be read")
+    }
+
+    private fun <T> send(path: String, body: String, s: kotlinx.serialization.KSerializer<T>, done: (T?, String?) -> Unit) =
+        call(path, "POST", body.encodeToByteArray().toData(), "application/json") { bytes, why -> read(bytes, why, s, done) }
+
+    /** The account's own profile: null with no reason for the site's own token, which is no account's. */
+    fun me(done: (sh.boulderme.core.Profile?, String?) -> Unit) = call("/api/account") { bytes, why ->
+        read(bytes, why, sh.boulderme.core.AccountWrap.serializer()) { w, whyNot -> done(w?.user, whyNot) }
+    }
+
+    fun sharing(done: (sh.boulderme.core.Sharing?, String?) -> Unit) = call("/api/account/sharing") { bytes, why -> read(bytes, why, sh.boulderme.core.Sharing.serializer(), done) }
+
+    /** Accounts by name; none for a search too short to send. */
+    fun findUsers(text: String, done: (List<sh.boulderme.core.Profile>?, String?) -> Unit) {
+        val path = sh.boulderme.core.Profiles.searchPath(text) ?: return done(emptyList(), null)
+        call(path) { bytes, why -> read(bytes, why, sh.boulderme.core.FoundUsers.serializer()) { f, whyNot -> done(f?.users, whyNot) } }
+    }
+
+    fun setSizes(heightCm: Double?, wingspanCm: Double?, done: (sh.boulderme.core.Profile?, String?) -> Unit) =
+        send("/api/account/profile", sh.boulderme.core.Profiles.profileBody(heightCm, wingspanCm), sh.boulderme.core.AccountWrap.serializer()) { w, why -> done(w?.user, why) }
+
+    /** The account's picture, a JPEG as base64 (cut square on the server), or null to take it away. */
+    fun setIcon(jpegBase64: String?, done: (sh.boulderme.core.Profile?, String?) -> Unit) =
+        send("/api/account/icon", sh.boulderme.core.Profiles.iconBody(jpegBase64), sh.boulderme.core.AccountWrap.serializer()) { w, why -> done(w?.user, why) }
+
+    fun share(user: String, on: Boolean, done: (sh.boulderme.core.Sharing?, String?) -> Unit) =
+        send("/api/account/shares", sh.boulderme.core.Profiles.shareBody(user, on), sh.boulderme.core.Sharing.serializer(), done)
+
+    fun untag(t: sh.boulderme.core.TaggedVideo, done: (sh.boulderme.core.Sharing?, String?) -> Unit) =
+        send("/api/account/untag", sh.boulderme.core.Profiles.untagBody(t), sh.boulderme.core.Sharing.serializer(), done)
+
+    /** An account's picture, as JPEG bytes; null for one with none, or that couldn't be got. */
+    fun icon(p: sh.boulderme.core.Profile, done: (ByteArray?) -> Unit) {
+        val path = sh.boulderme.core.Profiles.iconPath(p) ?: return done(null)
+        fetch(path, timeout = 20.0) { bytes, _, _ -> done(bytes) }
+    }
+
     /** Whether each of these meshes kept on the phone is as the server has it now, or was rebuilt or is gone. */
     fun fresh(meshes: Collection<String>, done: (Map<String, sh.boulderme.core.MeshFresh>?, String?) -> Unit) = call("/api/capture/fresh?ids=" + meshes.joinToString(",")) { bytes, why ->
         val got = bytes?.let { runCatching { json.decodeFromString(MapSerializer(String.serializer(), sh.boulderme.core.MeshFresh.serializer()), it.decodeToString()) }.getOrNull() }

@@ -9,6 +9,12 @@ import kotlinx.serialization.builtins.serializer
 import sh.boulderme.core.HALF_ROLE
 import sh.boulderme.core.MeshRow
 import sh.boulderme.core.UploadStatus
+import sh.boulderme.core.AccountWrap
+import sh.boulderme.core.FoundUsers
+import sh.boulderme.core.Profile
+import sh.boulderme.core.Profiles
+import sh.boulderme.core.Sharing
+import sh.boulderme.core.TaggedVideo
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -226,6 +232,30 @@ class Api(internal val store: Store) {
         read(c)
     }
     fun reconstruct(project: String) { postJson("/api/projects/$project/reconstruct", "{}") }
+
+    // ---- the account's profile and sharing (ProfileScreen) -----------------------------------------------------------
+    /** The account's own profile; null for the site's own token, which is no account's. */
+    fun me(): Profile? = json.decodeFromString(AccountWrap.serializer(), read(open("/api/account")).decodeToString()).user
+
+    fun sharing(): Sharing = json.decodeFromString(Sharing.serializer(), read(open("/api/account/sharing")).decodeToString())
+
+    /** Accounts by name; none for a search too short to send. */
+    fun findUsers(text: String): List<Profile> =
+        Profiles.searchPath(text)?.let { json.decodeFromString(FoundUsers.serializer(), read(open(it)).decodeToString()).users } ?: emptyList()
+
+    private fun user(obj: JsonObject): Profile = json.decodeFromJsonElement(Profile.serializer(), obj["user"] ?: throw IOException("the server's answer couldn't be read"))
+
+    fun setSizes(heightCm: Double?, wingspanCm: Double?): Profile = user(postJson("/api/account/profile", Profiles.profileBody(heightCm, wingspanCm)))
+
+    /** The account's picture, a JPEG as base64 (cut square on the server), or null to take it away. */
+    fun setIcon(jpegBase64: String?): Profile = user(postJson("/api/account/icon", Profiles.iconBody(jpegBase64)))
+
+    fun share(user: String, on: Boolean): Sharing = json.decodeFromJsonElement(Sharing.serializer(), postJson("/api/account/shares", Profiles.shareBody(user, on)))
+
+    fun untag(t: TaggedVideo): Sharing = json.decodeFromJsonElement(Sharing.serializer(), postJson("/api/account/untag", Profiles.untagBody(t)))
+
+    /** An account's picture, as JPEG bytes; null for one with none. */
+    fun icon(p: Profile): ByteArray? = Profiles.iconPath(p)?.let { read(open(it).apply { connectTimeout = 8_000; readTimeout = 20_000 }) }
 }
 
 object BuildInfo {

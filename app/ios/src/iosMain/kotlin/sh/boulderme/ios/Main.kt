@@ -33,7 +33,7 @@ class App {
  * The app's first screen, in its navigation: what the Swift side shows in its window.
  *
  * For trying it in a simulator with nobody to press anything, arguments at launch open a screen straight away
- * (app/ci/screens-ios.sh): `-screen browse|settings|calibrate|capture|viewer|upload|photo`, with `-get YES` to download
+ * (app/ci/screens-ios.sh): `-screen browse|settings|profile|calibrate|capture|viewer|upload|photo`, with `-get YES` to download
  * the first mesh listed, `-mesh <id>` for the mesh to capture (the first downloaded if not given; `none` for a rock with
  * no mesh), `-capture <id>` for the capture upload and photo show (the newest if not given; viewer: the first mesh
  * downloaded), and
@@ -51,6 +51,7 @@ fun rootViewController(): UIViewController {
     when (args.stringForKey("screen")) {
         "browse" -> nav.pushViewController(Browse(app, getFirst = args.boolForKey("get")).screen, animated = false)
         "settings" -> nav.pushViewController(Settings(app).screen, animated = false)
+        "profile" -> nav.pushViewController(ProfileForm(app).screen, animated = false)
         "calibrate" -> nav.pushViewController(Calibrate(app).screen, animated = false)
         "viewer" -> app.store.downloaded().firstOrNull()?.let { nav.pushViewController(ViewerController(app, it.mesh, it.name), animated = false) }
         "upload", "photo" -> (args.stringForKey("capture") ?: app.store.captureIds().firstOrNull())?.let { id ->

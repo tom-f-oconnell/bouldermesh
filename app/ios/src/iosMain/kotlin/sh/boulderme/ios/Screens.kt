@@ -473,6 +473,11 @@ class Settings(private val app: App) : Form("Settings") {
             }
         }
         said?.let { text(it.first, if (it.second) GOOD else BAD) }
+        if (app.store.token.isNotEmpty()) {
+            section("Profile and sharing")
+            text("Your picture, height and wingspan, and whom you share what you add with.")
+            button("Profile and sharing") { push(ProfileForm(app)) }
+        }
         section("Gym captures")
         button(if (app.store.gymPanorama) "Photos during the turn on the spot: on" else "Photos during the turn on the spot: off", Look.PLAIN) {
             app.store.gymPanorama = !app.store.gymPanorama; rebuild()

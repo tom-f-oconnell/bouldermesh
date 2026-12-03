@@ -39,6 +39,7 @@ TERMS=0 shot terms
 shot home
 SIGNIN_ASKED=NO shot signin
 shot settings -screen settings
+shot profile -screen profile
 shot calibrate -screen calibrate
 WAIT=15 shot browse -screen browse -get YES
 shot home-with-mesh

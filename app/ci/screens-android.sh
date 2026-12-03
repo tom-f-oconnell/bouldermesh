@@ -59,6 +59,11 @@ if [ "$ONLY" != capture ] && [ -n "${PAIR_CODE:-}" ]; then
         echo "::error::the app didn't sign in from bouldermesh://pair, or didn't credit its photos to $PAIR_NAME"; echo "$prefs" | sed 's/name="token">[^<]*</name="token">…</'; fail=1
     fi
     if [ -z "$(adb shell pidof $ID)" ]; then echo "::error::the Android app died signing in from a link"; adb logcat -d -b crash | tail -80; fail=1; fi
+    # signed in to an account: its profile and sharing
+    adb shell am start -S -W -n $ID/.MainActivity --es server "$PAIR_SERVER" --es screen profile > /dev/null
+    sleep 8
+    adb exec-out screencap -p > "$OUT/$PREFIX-profile.png"
+    if [ -z "$(adb shell pidof $ID)" ]; then echo "::error::the Android app died showing profile"; adb logcat -d -b crash | tail -80; fail=1; fi
     adb shell pm clear $ID > /dev/null     # its token is the other server's: the next run starts clean
 fi
 adb shell dumpsys media.camera 2>/dev/null | grep -iE "Number of camera devices|Device [0-9]+ is|Facing|camera provider" | head -12 > "$OUT/$PREFIX-cameras.txt"

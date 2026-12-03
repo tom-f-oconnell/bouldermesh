@@ -146,6 +146,10 @@ paste an invite link, a code from *Sign in another device* on the site, or the l
 phone*. The app's own *Sign in another device* (in *Settings*) gives a code for signing in on a computer: there, *Edit…*,
 *Sign in with a code*.
 
+Signed in, *Settings*' *Profile and sharing* has your picture, height and wingspan, and whom you share everything you add
+with, as the site's account panel does: who shares with you, uploads shown to you (*View*), and videos you're said to
+climb in (*Not me*).
+
 **A phone with the lower part of its screen broken:** give its account the role *george* (admin page, *People*; or
 invite as one). Signed in with it, both apps draw everything, dialogs too, in the top 60% of the screen (`HALF_SHARE`
 in Terms.kt), from the next start (or at once when signing in). The phone's own keyboard still comes up at the bottom.
