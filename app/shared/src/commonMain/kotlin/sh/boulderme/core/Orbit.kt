@@ -73,6 +73,13 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
             return got
         }
 
+        /**
+         * Whether a close view from `towards` is one worth taking yet: until it has one from straight on (where that's
+         * wanted), only such a one is, as every other side's photos count only once they join up with it.
+         */
+        fun closeWorth(towards: Vec3): Boolean =
+            Coverage.SIDE_FRONT !in sides || front == null || linked().isNotEmpty() || sideOf(towards) == Coverage.SIDE_FRONT
+
         /** Its close views that count for a side: those of it that join up. */
         fun counted(side: Int): List<Vec3> = linked().map { close[it] }.filter { sideOf(it) == side }
 
@@ -209,6 +216,7 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
         val gsd = seesSpot(pose, s) ?: return false
         if (gsd > s.needGsdM * PASS_FAR) return false
         val from = pose.centre - s.p
+        if (s.sides.isNotEmpty() && gsd <= s.needGsdM * Coverage.GOOD_ENOUGH && !s.closeWorth(from.unit())) return false     // close, but from a side before straight on
         return s.views.none { angleDeg(it, from) < PASS_DEG && from.norm / it.norm in 1 / PASS_STEP..PASS_STEP }
     }
 
@@ -238,7 +246,7 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
         val gsd = seesSpot(pose, s) ?: return false
         if (gsd > s.needGsdM * Coverage.GOOD_ENOUGH) return false
         val towards = (pose.centre - s.p).unit()
-        if (spotsOnly && s.sides.isNotEmpty()) return closeView(pose, s) && s.sideOf(towards).let { it == null || (it in s.sides && it !in s.had && joins(s, towards)) || bridges(s, towards) }
+        if (spotsOnly && s.sides.isNotEmpty()) return closeView(pose, s) && s.closeWorth(towards) && s.sideOf(towards).let { it == null || (it in s.sides && it !in s.had && joins(s, towards)) || bridges(s, towards) }
         if (s.sides.isNotEmpty()) return s.sideOf(towards).let { it == null || (it in s.sides && it !in s.had) }
         return s.dirs.none { angleDeg(it, towards) < VIEW_DEG } || (s.bestGsdM ?: 1.0) > s.needGsdM && gsd <= s.needGsdM
     }
@@ -417,7 +425,9 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
             val at = pose.project(s.p)
             if (at != null && at.u >= 0 && at.v >= 0 && at.u <= pose.lens.w && at.v <= pose.lens.h) return Hint(Hint.Kind.SHOOT, "Hold still", s.id, side = now)
         }
-        val (side, view) = s.sides.filter { it !in s.had }.map { it to s.nextView(it) }.maxByOrNull { (k, v) -> (v dot towards) - 1e-6 * k }
+        // the side still wanted nearest where the phone is; straight on first, until there's a photo from there
+        val (side, view) = s.sides.filter { it !in s.had }.let { l -> if (Coverage.SIDE_FRONT in l && !s.closeWorth(towards)) listOf(Coverage.SIDE_FRONT) else l }
+            .map { it to s.nextView(it) }.maxByOrNull { (k, v) -> (v dot towards) - 1e-6 * k }
             ?: return Hint(Hint.Kind.SHOOT, "Hold still", s.id)
         val move = angleDeg(view, towards)
         if (move < APART_DEG / 2) {
@@ -429,11 +439,16 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
         val to = pose.rot.conj().rotate(s.p + view * dm - pose.centre)
         val (sx, sy) = Coverage.toScreen(to.x, to.y, uprightDeg)
         val n = hypot(sx, sy).let { if (it > 1e-9) it else 1.0 }
-        val far = Coverage.metres(dm * kotlin.math.sin(minOf(move, 90.0) * kotlin.math.PI / 180))
         val k = s.counted(side).size
         val which = if (side == Coverage.SIDE_FRONT) "straight on" else "from ${Coverage.SIDE_WORDS[side]}" + (if (k in 1 until s.needs(side)) " (${k + 1} of ${s.needs(side)})" else "")
-        val how = if (abs(sx) >= abs(sy)) (if (sx > 0) "to the right" else "to the left") else (if (sy > 0) "down" else "up")
-        return Hint(Hint.Kind.ANGLE, "Now ${what(s)} $which: move the phone $far $how, and keep it pointed at the hold", s.id, turnX = sx / n, turnY = -sy / n, side = side)
+        // across and up or down the screen, as the arrow has it: both said where the lesser is worth a step of its own
+        val across = "${Coverage.metres(abs(sx))} ${if (sx > 0) "to the right" else "to the left"}"; val upDown = "${Coverage.metres(abs(sy))} ${if (sy > 0) "down" else "up"}"
+        val how = when {
+            minOf(abs(sx), abs(sy)) >= BOTH_LEAST_M && minOf(abs(sx), abs(sy)) >= BOTH_SHARE * maxOf(abs(sx), abs(sy)) -> if (abs(sx) >= abs(sy)) "$across and $upDown" else "$upDown and $across"
+            abs(sx) >= abs(sy) -> across
+            else -> upDown
+        }
+        return Hint(Hint.Kind.ANGLE, "Now ${what(s)} $which: move the phone $how, and keep it pointed at the hold", s.id, turnX = sx / n, turnY = -sy / n, side = side)
     }
 
     /** Which way to turn the phone to have a spot in its picture. */
@@ -467,6 +482,8 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
         // real capture's photos from below were 29 to 83 degrees from the others, and the mesher used none of them
         const val SIDE_PHOTOS = 3
         const val APART_DEG = 8.0
+        const val BOTH_LEAST_M = 0.1        // a move's lesser part (across the screen, or up or down it) is said too from this far
+        const val BOTH_SHARE = 0.3          // and this share of the greater
         const val LINK_DEG = 25.0
         const val STEP_VIEW_DEG = 16.0      // how far round the next is asked for
         const val SIDE_SLACK = 5.0

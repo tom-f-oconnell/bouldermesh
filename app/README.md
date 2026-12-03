@@ -103,8 +103,9 @@ on a floor or a table.
   where the tap's line meets the points the phone tracks, as you walk up to it.
 - **Photos take themselves on the way in and round it**, wherever the hold is seen from somewhere new. Those are what
   join the close ones together when it's meshed.
-- **Within arm's length it's asked for from each side**: straight on, its left, its right, above and below, about
-  40° round each way, whichever still wanted is nearest where the phone is. The mesh comes from these photos alone, so
+- **Within arm's length it's asked for from each side**: straight on first (no close photo from a side is taken
+  before it, as those join up only through it), then its left, its right, above and below, about 40° round each way,
+  whichever still wanted is nearest where the phone is. Where a move is both across and up or down, the words say both. The mesh comes from these photos alone, so
   a side takes three that overlap, each a step on from the last, with most of the hold in the picture: about 13 photos
   in all. The line under the hint lists the sides it has and those still wanted, with how many photos of each. *Can't get it from…* leaves out the side being asked for (another hold or a wall in the
   way); *Skip this* leaves the hold.

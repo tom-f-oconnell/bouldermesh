@@ -99,8 +99,8 @@ object CaptureGuide {
     private val HOLDS_PHOTOS = "2. Photograph each hold from its sides" to
         "Walk up to the hold. Photos take themselves on the way in and as you move round it: those are what join the " +
         "close ones together when it's meshed, so there's no need to hurry past them.\n" +
-        "Within arm's length it's asked for from each side in turn: straight on, its left, its right, above and below " +
-        "(about 40 degrees round each way), whichever is nearest where the phone is. The line under the hint says " +
+        "Within arm's length it's asked for from each side in turn: straight on first, then its left, its right, above " +
+        "and below (about 40 degrees round each way), whichever is nearest where the phone is. The line under the hint says " +
         "which sides it has and which are still wanted, and the arrow which way to move the phone.\n" +
         "Can't get it from… leaves out the side being asked for, where another hold or a wall is in the way. Skip this " +
         "leaves the hold as it is. With several holds, the nearest unfinished one in the picture is the one asked for.\n" +

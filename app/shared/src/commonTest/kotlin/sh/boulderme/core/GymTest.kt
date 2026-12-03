@@ -434,20 +434,25 @@ class GymTest {
         assertTrue(!o.useful(nearer), "another from the same place adds nothing")
         assertTrue(o.useful(TestWorld.look(Vec3(0.0, 1.5, 0.9), s.p, phone)), "from half as far again nearer, it does")
         assertTrue(o.useful(TestWorld.look(Vec3(0.4, 1.5, 1.35), s.p, phone)), "and from 16 degrees round")
-        // from 55 cm (inside one and a half times what's finest), it isn't asked to be nearer: a photo there counts
+        // from 55 cm on its right, before any photo from straight on: none is taken (it couldn't join up with anything
+        // yet), and straight on is asked for, saying both ways to move where both are worth a step
         val close = TestWorld.look(s.sideSpot(Coverage.SIDE_RIGHT, 0.55), s.p, phone)
-        assertEquals(Hint.Kind.SHOOT, o.hint(close).kind)
-        o.add(close)
-        assertTrue(s.had.isEmpty() && s.close.size == 1, "one photo from a side, 40 degrees from any other, is no side of it: ${s.had}")
-        // the side asked for next is the one nearest where the phone is: from its right, straight on rather than its left
         val next = o.hint(close)
-        assertTrue(next.side == Coverage.SIDE_FRONT && "straight on" in next.text, "$next")
+        assertTrue(!o.useful(close) && next.kind == Hint.Kind.ANGLE && next.side == Coverage.SIDE_FRONT && "straight on" in next.text && "to the left" in next.text, "$next")
+        val high = TestWorld.look(s.p + (s.sideSpot(Coverage.SIDE_RIGHT, 1.0) - s.p + Vec3(0.0, 0.45, 0.0)).unit() * 0.5, s.p, phone)
+        assertTrue(o.hint(high).text.let { "to the left and" in it && "down" in it }, o.hint(high).text)
+        // straight on, from 55 cm (inside one and a half times what's finest), it isn't asked to be nearer: a photo there counts
+        val straight = TestWorld.look(s.sideSpot(Coverage.SIDE_FRONT, 0.55), s.p, phone)
+        assertEquals(Hint.Kind.SHOOT, o.hint(straight).kind)
+        o.add(straight)
+        assertTrue(s.had == setOf(Coverage.SIDE_FRONT) && s.close.size == 1, "${s.had}")
+        assertTrue(o.useful(close), "then a side's photo joins up with it, and is taken")
         // a big hold is looked at while any of it is in the picture, not only its middle
         val beside = TestWorld.look(s.sideSpot(Coverage.SIDE_FRONT, 0.4), s.p + Vec3(0.2, 0.0, 0.0), phone)
         assertTrue(beside.project(s.p)!!.u < 0 && o.hint(beside).targetId == "g1", "${beside.project(s.p)}")
         // a side that can't be had is dropped, and then isn't counted; the last one can't be
         assertTrue(o.dropSide("g1", Coverage.SIDE_BELOW) && !o.dropSide("g1", Coverage.SIDE_BELOW) && s.sides.size == 4)
-        assertEquals(Progress(4, 0, 0, 1, 0), o.progress())
+        assertEquals(Progress(4, 1, 0, 1, 0), o.progress())
         // followed from there, its hints end with every side had, each photo it asks for one that counts
         var shots = 1; var at = close
         while (!s.done() && shots < 20) {
