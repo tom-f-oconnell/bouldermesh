@@ -4134,12 +4134,20 @@ every variant uses the same holds at other places and turns, so footage of any v
   built, none lined up with either layout.
 - **A board's holds have libraries of their own** (the user, Dec 2: "keep board holds in board libraries, not gym
   hold libraries"; board holds aren't set elsewhere in a gym). Once a capture is confirmed, it's looked over again and
-  its holds on the board go in the gym's library of that board's holds (`gyms/<gym>/boards/<family>/`), not the
-  gym's; unsaid, they go back. The board is the wall panel most holds are on, panels in its plane (within 5° and
+  its holds on the board go in that board's library (`boards/libraries/<family>/`, shared by every gym, the user,
+  Dec 3: the same board's holds are the same everywhere), not the gym's; unsaid, they go back. A gym's board's sightings
+  are shown only where its gym may be. The board is the wall panel most holds are on, panels in its plane (within 5° and
   6 cm: a board is often found as two) and a kickboard (a wall panel whose top is within 35 cm of its bottom, below
   its width); the walls round it and the floor stay the gym's. On the TB1 capture at The Post (b228fae0a4a0) that's
-  its 40° panel, the coplanar one above it and the vertical kickboard strip, not the floor. A library per gym and
-  board keeps who may see it the gym's; the shapes are pooled across gyms as before.
+  its 40° panel, the coplanar one above it and the vertical kickboard strip, not the floor.
+- **Holds needn't be named** (the user, Dec 3: the lettering is easy to find; the library's own pooling of a shape
+  seen many times into one model is enough). A board's models are its library's, named by place only where a layout
+  or grid is kept.
+- **A board is found by its holds** (the user, Dec 3: no marking by hand once a board has a library). A capture not
+  said to be a board or not is that board if, of 40 of its best-seen holds on what would be the board, 12 and 30%
+  are in the board's library (the TB1 wall capture: 16 of 40 against the library its other capture made; another
+  gym's wall 1 of 10); it's then confirmed as the variant
+  its gym's (else any gym's) captures of it were, and an editor can still change that.
 - **A confirmed capture's holds are the board's** (`backend/boardholds.py`, the user, Dec 2: editors only for now).
   Its holds are modelled in its gym's library of the board's holds; which of the board's each is comes from the
   layout. Up to eight of its photos are lined up with it; each hold the mesh's cameras put in one of them is then

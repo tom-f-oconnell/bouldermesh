@@ -5,9 +5,10 @@ climb's, or to add holds) within RADIUS_M of a gym already known is of that gym,
 a new one there (assign()). A phone's fix indoors is tens of metres off at worst, well inside that; a capture's is the
 middle one of its photos' own (fix_of()), and an editor can move a capture put in the wrong gym (move()).
 
-Each gym has a folder, <data>/gyms/<gym>/, with its hold library (holdlib.py: library.json, holds/), its walls
-(gymwall.py: walls.json) and a library for each training board in it (boards/<family>/, as the gym's library: a board's
-holds are set nowhere else in a gym, so its captures' holds on the board are kept there, not in the gym's); index.json beside the folders lists the gyms: [{id, name, lat, lng, created, captures:
+Each gym has a folder, <data>/gyms/<gym>/, with its hold library (holdlib.py: library.json, holds/) and its walls
+(gymwall.py: walls.json). A training board's holds aren't in its gym's library: they're set nowhere else in a gym,
+and every gym's board of a kind has the same ones, so each board has one library, shared by every gym (board_dir(),
+<data>/boards/libraries/<family>/). index.json beside the folders lists the gyms: [{id, name, lat, lng, created, captures:
 [{project, mesh, lat, lng, at}], seen (who may see it: seen_by()), demo (a made-up one, with no captures: demogym.py)}].
 
 run() looks a capture's mesh over once it's made: its wall's panels, the holds on them, each hold's colour from its
@@ -22,8 +23,8 @@ photos, and which library hold each is, adding those that are new. What it found
                more of it than this capture saw), marked (the capture's own name for it, if its phone found it), phone
                (what the phone made of it, held against the bump: told()), board (for one on a board, in a capture
                said to be of one: {family, lib, new, full, filled, turn_deg, shift, score, matrix, holes}, of its
-               board's library, and lib null: a board's holds are used nowhere else in a gym, so they're kept out of
-               its library)}]
+               board's library (shared by every gym), and lib null: a board's holds are used nowhere else in a gym, so
+               they're kept out of its library)}]
     unmodelled [{id, p}]: holds the phone marked where the mesh has no bump
     ties       {mesh: {scale, rot, shift}}: other meshes of the gym this one is tied to (theirs to its coordinates)
     lent       [panel]: panels only other captures of its wall saw, which its holds were cut from too (a hold's `panel`
@@ -58,6 +59,10 @@ REFIX_M = 100.0         # a capture put in a gym by a fix this far from what its
 BOARD_DEG = 5.0         # a panel within this of a board's main panel's angle,
 BOARD_OFF_M = 0.06      # and this near its plane, is more of the board (a board found as two panels)
 KICK_M = 0.35           # a wall panel whose top is within this of the board's bottom, below its width, is its kickboard
+BOARD_SAMPLE = 40       # a capture not said to be a board is one of its gym's boards if, of this many of its holds on what
+BOARD_MATCH = 12        # would be the board (the best seen), this many are in that board's library,
+BOARD_SHARE = 0.3       # and this share of them (a board's holds are set nowhere else in its gym). The TB1 wall capture: 16 of 40 in
+                        # the board library its other capture made (that saw part of it); another gym's wall: 1 of 10
 
 _lock = threading.RLock()
 
@@ -446,15 +451,15 @@ def untracked(check: dict | None) -> bool:
     return len(phone.get("off") or {}) > OFF_SHARE * (phone.get("photos") or 0)
 
 
-def board_dir(gym_dir: Path, family: str) -> Path:
-    """Where a gym's library of a training board's holds is."""
-    return Path(gym_dir) / "boards" / family
+def board_dir(root: Path, family: str) -> Path:
+    """Where a training board's library of holds is, under the boards' libraries' folder (shared by every gym: a
+    board's holds are the same in each)."""
+    return Path(root) / family
 
 
-def board_libraries(gym_dir: Path) -> list[Path]:
-    """A gym's boards' libraries' folders, those there are."""
-    d = Path(gym_dir) / "boards"
-    return sorted(x for x in d.iterdir() if x.is_dir()) if d.is_dir() else []
+def board_libraries(root: Path | None) -> list[Path]:
+    """The boards' libraries' folders, those there are."""
+    return sorted(x for x in Path(root).iterdir() if x.is_dir()) if root and Path(root).is_dir() else []
 
 
 def board_panels(panels: list, holds: list) -> set[int]:
@@ -494,7 +499,7 @@ def board_panels(panels: list, holds: list) -> set[int]:
 def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None, metres_per_unit: float, cams: list[dict],
         photos: Path | None = None, marked: list[dict] | None = None, floors: bool = False, ties: dict[str, dict] | None = None,
         log=None, now: float | None = None, replaces: list[str] | None = None, prior: list[gymwall.Panel] | None = None, untrusted: str | None = None,
-        may_merge=None, board: dict | None = None) -> dict:
+        may_merge=None, board: dict | None = None, boards: list[dict] | None = None, boards_dir: Path | None = None) -> dict:
     """Look a gym capture's mesh over: its panels, its holds, and which library holds they are. The library takes those
     that are new to it (seen well enough: SEEN_LEAST), and what the mesh gave it before is left out first, so a mesh
     looked over again changes nothing: its holds are the entries they were.
@@ -513,8 +518,11 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
             hidden, in this set, under others.
         may_merge: which sightings library models may be made of (holdlib.Library's); None: any.
         board: the training board it's said to be of ({id: its family, name}): its holds on the board (board_panels())
-            go in the gym's library of that board's holds (board_dir()), not the gym's. Whatever it's said to be, what it
+            go in that board's library (board_dir() in boards_dir, shared by every gym), not the gym's. Whatever it's said to be, what it
             gave any library before is left out first, so one no longer said to be a board gives its holds back.
+        boards: with no board said, the gym's boards it may be ({id, name, ...}): it's the first whose library has most
+            of its holds on what would be the board (BOARD_SAMPLE, BOARD_MATCH, BOARD_SHARE), and it's then that board's
+            as if said, kept as the record's `board_found` ({id, name, matched, of}, with what else `boards` gave).
 
     Returns:
         What's kept as RECORD.
@@ -566,12 +574,26 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
         taken.add(k)
         phone[hid] = told(left[k], d, panels[by_id[hid].panel].n)
     lib = holdlib.Library(gym_dir, may_merge)
-    blibs = {d.name: holdlib.Library(d, may_merge) for d in board_libraries(gym_dir)}
+    blibs = {d.name: holdlib.Library(d) for d in board_libraries(boards_dir)}       # an editor's word on a gym's sightings is the gym's library's
     if board and board["id"] not in blibs:
-        blibs[board["id"]] = holdlib.Library(board_dir(gym_dir, board["id"]), may_merge)
+        blibs[board["id"]] = holdlib.Library(board_dir(boards_dir, board["id"]))
     for was in [mesh] + list(replaces or []):
         for x in [lib, *blibs.values()]:
             x.forget(was)
+    found_board = None
+    if not board and boards and holds:
+        maybe = board_panels(panels, holds)
+        sample = sorted((h for h in holds if h.panel in maybe and h.r_m > 0), key=lambda h: -h.seen)[:BOARD_SAMPLE]
+        for b in boards:
+            blib = blibs.get(b["id"])
+            if not blib or not sample:
+                continue
+            n = sum(1 for h in sample if blib.find(h, seen_only=True))
+            say(f"gym: {n} of {len(sample)} of its holds on what would be a board are in the {b.get('name') or b['id']}'s library")
+            if n >= BOARD_MATCH and n >= BOARD_SHARE * len(sample):
+                board = b
+                found_board = {**b, "matched": n, "of": len(sample)}
+                break
     on_board = board_panels(panels, holds) if board and holds else set()
     rows = []
     for h in sorted(holds, key=lambda h: -h.seen):      # the best seen first: of two of one shape, it's the model
@@ -612,7 +634,7 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
            "lent": [p.record() for p in lent], "wall_from_others": sum(1 for a, b in zip(own, panels) if int(b.mask.sum()) > int(a.mask.sum())),
            "tnuts": [{**t, "panel": own[t["panel"]].id, "p": [round(float(x), 5) for x in np.asarray(t["p"]) / metres_per_unit]} for t in found_nuts],
            "unmodelled": [{"id": str(m.get("id") or f"m{k}"), "p": [round(float(x), 5) for x in m["p"]]} for k, m in enumerate(left) if k not in taken],
-           "ties": ties or {}, "notes": notes, "seconds": round(time.time() - t0, 1)}
+           "ties": ties or {}, "notes": notes, "seconds": round(time.time() - t0, 1), **({"board_found": found_board} if found_board else {})}
     tmp = Path(mesh_dir) / (RECORD + ".tmp")
     tmp.write_text(json.dumps(rec))
     tmp.replace(Path(mesh_dir) / RECORD)
@@ -626,7 +648,7 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
     on = [r["board"] for r in rows if r.get("board")]
     if board:
         say(f"gym: {len(on)} of them on the {board.get('name') or board['id']} (its panel(s) {', '.join(own[i].id if i < len(own) else 'lent' for i in sorted(on_board)) or 'not found'}), "
-            f"kept in the gym's library of its holds, not the gym's: {sum(1 for b in on if b['lib'] and not b['new'])} it knew, "
+            f"kept in its library (every gym's), not the gym's: {sum(1 for b in on if b['lib'] and not b['new'])} it knew, "
             f"{sum(1 for b in on if b['new'])} new to it, {sum(1 for b in on if not b['lib'])} seen too little to tell")
     for r in rows:      # how well the phone had each hold it photographed from its sides: the capture's own check of itself
         ph = r.get("phone") or {}

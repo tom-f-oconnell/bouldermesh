@@ -1088,11 +1088,14 @@ class Library:
         use.sort(key=lambda x: -x[1]["seen"])
         return use
 
-    def find(self, hold: Hold) -> tuple[dict, dict] | None:
+    def find(self, hold: Hold, seen_only: bool = False) -> tuple[dict, dict] | None:
         """The entry a hold is, with how its model lies on it (align()), or None. Only entries about its size are
-        tried, the nearest in size first."""
+        tried, the nearest in size first; with seen_only, only those some mesh still has a sighting of (not one left
+        empty by forget(), that a mesh looked over again would otherwise find itself in)."""
         near = []
         for e in self.holds:
+            if seen_only and not e.get("instances"):
+                continue
             if e.get("kind") != hold.kind and not (0.8 * VOLUME_R < hold.r_m < 1.25 * VOLUME_R):
                 continue
             big, small = max(e["r_m"], hold.r_m, 1e-6), max(min(e["r_m"], hold.r_m), 1e-6)     # an entry with no footprint left is r_m 0
