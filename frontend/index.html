@@ -5362,8 +5362,12 @@ function syncProjectCards(into, items, empty){
     if (!d || d._json !== json) {
       const fresh = projectCard(p, into, twin, n);
       fresh._pid = p.id; fresh._json = json;
-      if (d) d.replaceWith(fresh);
-      d = fresh; made = true; d._made = Date.now();
+      if (d) {
+        keepDetails(d, fresh);
+        d.replaceWith(fresh);
+      }
+      made = !d?._loaded;     // one with its details kept has them still: poll() brings a busy one's up to date
+      d = fresh; d._made = Date.now();
     }
     d.classList.toggle('active', p.id === active);
     (twin ? projectTwins : projectCards).set(p.id, d);
@@ -5389,6 +5393,20 @@ function syncProjectCards(into, items, empty){
   }
   const now = anchor && [...into.children].find(c => c._pid === anchor._pid);    // drawn again, if it changed
   if (now && scroller) scroller.scrollTop += now.getBoundingClientRect().top - anchorAt;
+}
+// A card drawn again as its project changed (its status, its machines' minutes) takes the old one's details (progress,
+// photos, videos, log) as they are, rather than empty until fetched again: so it doesn't blink, nor shrink and grow back
+// under what's being looked at, which moved the list each time a busy project above changed (Dec 3, 2026)
+const DETAIL_PARTS = ['.prog', '.harvest-info', '.known', '.vwait', '.clips', '.photoset.kept', '.filtered', '.log'];
+function keepDetails(old, fresh){
+  if (!old._loaded) return;
+  for (const sel of DETAIL_PARTS) {
+    const was = old.querySelector(':scope > ' + sel), now = fresh.querySelector(':scope > ' + sel);
+    if (!was || !now) continue;
+    const mark = document.createComment('');      // swapped, so a fetch for the old card on its way finds parts to fill
+    now.replaceWith(mark); was.replaceWith(now); mark.replaceWith(was);
+  }
+  for (const k of ['_loaded', '_photosShown', '_vwait']) if (old[k] !== undefined) fresh[k] = old[k];
 }
 // one project's card, its details loaded later (loadDetail()); n: its place in its list
 function projectCard(p, into, twin, n){
@@ -5588,7 +5606,7 @@ function keptThumbs(id, th, p, n, card){
   const left = p.photos.length - n;
   th.innerHTML = p.photos.slice(0, n).map(x => photoThumb(id, x, access(x))).join('') +
     (left > 0 ? `<button class="sm sec more">Show ${Math.min(left, PHOTOS_MORE)} more <small>(${left} not shown)</small></button>` : '');
-  th.querySelector('.more')?.addEventListener('click', () => { card._photosShown = n + PHOTOS_MORE; keptThumbs(id, th, p, n + PHOTOS_MORE, card); });
+  th.querySelector('.more')?.addEventListener('click', () => { const c = th.closest('.card') || card; c._photosShown = n + PHOTOS_MORE; keptThumbs(id, th, p, n + PHOTOS_MORE, c); });
   const shown = p.photos.filter(x => (access(x).show || 'show') === 'show');
   th.querySelectorAll('a[href^="/photos/"]').forEach(a => a.addEventListener('click', ev => {
     if (ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;     // a new tab, as before
@@ -5681,8 +5699,8 @@ async function loadDetail(id, card, sig = null){
         return `<div class="why"><span>${esc(why[0].toUpperCase() + why.slice(1))} (${group.length})</span>${group.length > 1 ? '<button class="sm sec all">Put all back</button>' : ''}</div>
           <div class="tiles">${group.map(x => filteredTile(id, x, { ...p.access?.[x.file.split('_').slice(1).join('_')], link: p.photo_link })).join('')}</div>`;
       }).join('')}</details>` : '';
-    fl.querySelectorAll('.tile .back').forEach(b => b.onclick = ev => { ev.stopPropagation(); putBack(id, card, [b.closest('.tile')]); });
-    fl.querySelectorAll('.why .all').forEach(b => b.onclick = ev => { ev.stopPropagation(); putBack(id, card, [...b.parentNode.nextElementSibling.querySelectorAll('.tile:not(.back)')], b); });
+    fl.querySelectorAll('.tile .back').forEach(b => b.onclick = ev => { ev.stopPropagation(); putBack(id, b.closest('.card'), [b.closest('.tile')]); });
+    fl.querySelectorAll('.why .all').forEach(b => b.onclick = ev => { ev.stopPropagation(); putBack(id, b.closest('.card'), [...b.parentNode.nextElementSibling.querySelectorAll('.tile:not(.back)')], b); });
   }
   const waiting = p.videos_waiting || [];
   card.querySelector('.vwait').textContent = waiting.length ? `Turning ${plural(waiting.length, 'file')} into photos: ${waiting.join(', ')}. ${waiting.every(n => /\.hei[cf]$/i.test(n)) ? 'They appear' : 'Their frames appear'} here as each is done.` : '';
@@ -5701,7 +5719,7 @@ async function loadDetail(id, card, sig = null){
       box.disabled = false;
     });
   }
-  if (waiting.length) card._vwait = setTimeout(() => card.isConnected && loadDetail(id, card), 15000);
+  if (waiting.length) card._vwait = setTimeout(() => { const c = cl.closest('.card'); if (c?.isConnected) loadDetail(id, c); }, 15000);
   const kept = card.querySelector('.photoset.kept'), th = kept.querySelector('.thumbs'), photoNames = p.photos.join();
   if (th.dataset.names !== photoNames || !p.photos.length) {
     th.dataset.names = photoNames;
@@ -5722,14 +5740,14 @@ async function loadDetail(id, card, sig = null){
       let body = v === '' ? {} : { kind: v };
       if (v === 'other') {
         const h = prompt('How tall is it, in cm, lid included?', k.height_cm || '');
-        if (!h) { kn.dataset.v = ''; return loadDetail(id, card); }
+        if (!h) { kn.dataset.v = ''; return loadDetail(id, kn.closest('.card')); }
         body = { what: 'a bottle', height_cm: Number(h) };
       }
       try {
         const r = await api(`/api/projects/${id}/known-object`, { method: 'POST', json: body });
         toast(r.sizing ? 'Saved: finding its mesh\'s size again' : 'Saved: its mesh\'s size will go by it', 5000);
       } catch (e) { toast(e.message, 6000); }
-      loadDetail(id, card);
+      loadDetail(id, kn.closest('.card'));
     };
   } else if (p.kind !== 'user') kn.innerHTML = '';
   const hi = card.querySelector('.harvest-info');
