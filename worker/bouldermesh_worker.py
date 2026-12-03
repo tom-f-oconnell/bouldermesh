@@ -30,7 +30,8 @@ Nor does one whose GPU has less memory in all than any job needs (3.9 GB); one w
 the rest.
 
 It takes no climbs while others keep the GPU busy (over 50% as a median over 3 minutes, until it's quiet again for 5;
---busy-gpu-util), or while less than 24 GB of memory is free (--need-ram-gb; 4 GB for filtering and beta alone), and only those whose GPU memory fits in
+--busy-gpu-util), while its GPU doesn't answer (nvidia-smi failing, as after a driver update before a restart), or
+while less than 24 GB of memory is free (--need-ram-gb; 4 GB for filtering and beta alone), and only those whose GPU memory fits in
 what's free; it tells the server why, which keeps a record of how often each machine works, waits or is held back. A
 climb it has started, it finishes. Its CPU use is held down by --nice and --cpus.
 
@@ -120,7 +121,9 @@ from pathlib import Path
 # 36: paints a mesh's backdrop from its placed photos (--task bowl), on the CPU, with a GPU or without
 # 37: textures a mesh again from its kept cameras and placed photos, keeping its shape (--task texture): on the CPU, but
 #     only on machines with a GPU, as the slim image the others run has no COLMAP or OpenMVS
-VERSION = 38
+# 39: holds back, saying why, while its GPU doesn't answer (as after a driver update before a restart), and tells the
+#     server, which tells the site's owner; no longer says others keep its GPU busy when it has no samples to go by
+VERSION = 39
 SCRIPT_PATH = "/worker/bouldermesh_worker.py"     # where the server serves it
 AGENT = "bouldermesh-worker"
 TASKS = ("reconstruct", "beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl", "texture")    # remote_job.py's: meshing a climb, finding
@@ -167,6 +170,7 @@ LIGHT_RAM_GB = 4            # and without meshing: filtering's CLIP model and it
 LIGHT_TASKS = ("filter", "beta", "scale", "repack", "pack", "thumb", "bowl")   # what it still takes while memory is short for a climb (memory_short())
 LIGHT_GB = 2.0              # room for a job's folder and CLIP's weights, without meshing
 # seconds between GPU samples, over which others' use makes it hold back, and over which it must be quiet again to stop
+FAULT_AFTER = 3         # nvidia-smi failing this many times running (GPU_EVERY apart) means the GPU doesn't answer
 GPU_EVERY, BUSY_WINDOW, QUIET_WINDOW = (float(x) for x in os.environ.get("BOULDERMESH_GPU_WINDOWS", "5,180,300").split(","))
 SHARE_EVERY = 15            # seconds between looks at which of the GPU's processes are a job's, for its share of the GPU's use
 
@@ -254,6 +258,8 @@ class GpuWatch:
         self.name = self.gpu_name()
         self.lock = threading.Lock()
         self.job: dict | None = None    # the job running: {container, id (its full id, once known), busy (s), last}
+        self.fault: str | None = None   # what nvidia-smi says, once it has failed FAULT_AFTER times running; None while it answers
+        self.failed = 0
         first = first or self.sample()      # before asking for work, which says what's free
         if first:
             self.samples.append((time.time(), *first, False))
@@ -353,6 +359,11 @@ class GpuWatch:
         while True:
             time.sleep(GPU_EVERY)
             s = self.sample()
+            self.failed = 0 if s else self.failed + 1
+            if s:
+                self.fault = None
+            elif self.failed >= FAULT_AFTER and not self.fault:
+                self.fault = self.fault_text()
             if s:
                 if not self.running and self.siblings():
                     self.ours_until = max(self.ours_until, time.time() + 2 * GPU_EVERY)
@@ -362,6 +373,14 @@ class GpuWatch:
                         self._job_share(s[0])
                 except (OSError, subprocess.SubprocessError):
                     pass
+
+    @staticmethod
+    def fault_text() -> str:
+        """What nvidia-smi says when it can't read the GPU: its first line (as "Failed to initialize NVML: Driver/library
+        version mismatch"), or that it said nothing."""
+        r = quiet(["nvidia-smi", "-L"])
+        said = [line.strip() for line in ((r.stdout or "") + (r.stderr or "")).splitlines() if line.strip()] if r else []
+        return said[0][:200] if said else "nvidia-smi gave no answer"
 
     @staticmethod
     def siblings() -> bool:
@@ -549,6 +568,16 @@ def since_boot() -> float:
         return float(Path("/proc/uptime").read_text().split()[0])
     except (OSError, ValueError, IndexError):
         return float("inf")
+
+
+def gpu_fault_why(fault: str) -> str:
+    """Why a machine whose GPU stopped answering is held back, from what nvidia-smi says, with what fixes it where
+    that's known."""
+    why = f"its GPU doesn't answer (nvidia-smi: {fault})"
+    if "mismatch" in fault.lower():
+        why += ("; the NVIDIA driver was updated while the old one is still loaded: restart the computer (or reload the "
+                "nvidia kernel modules)")
+    return why
 
 
 def driver_answers(sleep=time.sleep) -> bool:
@@ -1294,12 +1323,16 @@ class Worker:
         free = mem_available_gb()
         if need and free is not None and free < need and not self.memory_short():
             return f"{free:.0f} GB of memory free, and {'a climb' if self.meshes else 'a job'} may need {need:g} GB"
+        if self.watch and self.watch.fault:
+            return gpu_fault_why(self.watch.fault)
         limit = self.args.busy_gpu_util if self.args.busy_gpu_util is not None else BUSY_GPU_UTIL
         if self.watch and limit:
             window = QUIET_WINDOW if self.gpu_busy else BUSY_WINDOW
             recent = self.watch.others(window)
             if len(recent) >= 3:
                 self.gpu_busy = statistics.median(recent) > limit
+            elif not recent:    # nothing to go by (its own job's samples, or none read): not still held for an old verdict
+                self.gpu_busy = False
             if self.gpu_busy:
                 span = f"{window / 60:.0f} min" if window >= 60 else f"{window:.0f} s"
                 return (f"others keep its GPU busy ({statistics.median(recent):.0f}% over the last {span}, over {limit:g}%)"
@@ -1703,7 +1736,8 @@ class Worker:
             held, self.short = self.held_back(), self.memory_short()
             asking = {**client, "updates": updates, "held": held,     # a GPU whose memory it can't read isn't measured: --gpu all, cdi
                       **({"short": self.short[0], "short_tasks": self.short[1]} if self.short and not held else {}),
-                      **({"gpu_free_mb": self.watch.free_mb(), "gpu_total_mb": self.watch.total_mb()} if self.watch else {})}
+                      **({"gpu_free_mb": self.watch.free_mb(), "gpu_total_mb": self.watch.total_mb()} if self.watch else {}),
+                      **({"gpu_fault": self.watch.fault} if self.watch and self.watch.fault else {})}
             self.doing = {"what": "asking for work", "since": time.time()}
             try:
                 r = self.server.call("/worker/api/work", asking)

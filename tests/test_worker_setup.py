@@ -335,6 +335,10 @@ assert worker.GpuWatch.sample("35, 1200, 8192\n12, 100, 24576\n") == (35.0, 1200
 assert worker.GpuWatch.sample("[N/A], 1200, 8192\n") == (None, 1200.0, 8192.0), "its memory is what matters"
 assert worker.GpuWatch.sample("WARNING: infoROM is corrupted at gpu 0000:01:00.0\n35, 1200, 8192\n") == (35.0, 1200.0, 8192.0)
 assert worker.GpuWatch.sample("") is None and worker.GpuWatch.sample("[N/A], [N/A], [N/A]\n") is None
+# a GPU that stopped answering: held back with what nvidia-smi says, and the fix for a driver updated before a restart
+why = worker.gpu_fault_why("Failed to initialize NVML: Driver/library version mismatch")
+assert "version mismatch" in why and "restart the computer" in why, why
+assert "restart" not in worker.gpu_fault_why("nvidia-smi gave no answer")
 print("reading the GPU OK")
 
 # both the images jobs run in have what packs textures, as machines with a GPU and those without take that: the slim one

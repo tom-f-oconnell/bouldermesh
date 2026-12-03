@@ -15719,6 +15719,18 @@ def came_went(kind: str):
     return tell
 
 
+def machine_gpu_fault(m: dict, fault: str | None) -> None:
+    """Tells your phone a worker's GPU stopped answering (what its nvidia-smi says, and the fix where it's known: a
+    driver updated before a restart), or answers again, in the background. Its worker takes no job meanwhile."""
+    name = m.get("name") or f"#{m['id']}"
+    if fault:
+        fix = " The NVIDIA driver was updated while the old one is still loaded: restart that computer." if "mismatch" in fault.lower() else ""
+        title, text = f"Worker {name}: GPU not answering", f"nvidia-smi says: {fault}. It takes no jobs until it answers.{fix}"
+    else:
+        title, text = f"Worker {name}: GPU answering again", "It takes jobs again."
+    threading.Thread(target=NOTIFIER.send, args=(title, text), kwargs={"priority": 4 if fault else 2}, daemon=True).start()
+
+
 ACCOUNTS = accounts_mod.Accounts(DATA / "accounts.sqlite")
 # what an account's token may change (a method and a path): anything else needs the site's owner. The account's own
 # routes (/api/account/...) check for themselves.
@@ -17767,7 +17779,8 @@ def admin_user_change(body: dict) -> dict:
 MACHINES = pullwork.Board(DATA / "compute" / "machines.sqlite", DATA / "compute" / "jobs", lambda: compute_settings()["compute.image"],
                           jobctl, machine_rules, lambda m: NOTIFIER.registered("machine", m, f" ({m['client'] or 'a worker script'})"),
                           came_went=came_went("machine"), idle_why=lambda: machines_idle_why(), downloaded=script_downloaded("worker"),
-                          cpu_image=lambda image: cpu_image_for(image), describe=lambda task, label: describe_job(task, label))
+                          cpu_image=lambda image: cpu_image_for(image), describe=lambda task, label: describe_job(task, label),
+                          gpu_fault=lambda m, fault: machine_gpu_fault(m, fault))
 MACHINES.refingerprint = kept_fingerprint
 FLEET = ec2fleet.Fleet(DATA / "compute" / "ec2.sqlite", MACHINES, lambda: compute_settings(),
                        lambda: {k: settings().secret(k) for k in ("aws.access_key_id", "aws.secret_access_key")},

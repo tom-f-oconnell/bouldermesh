@@ -1183,6 +1183,18 @@ assert board.q("SELECT count(*) n FROM machine_states WHERE machine_id=? AND end
 board._drop(job)
 print("a machine heard from about its job OK")
 
+# a machine whose GPU stopped answering (a driver updated before a restart, hal Dec 3): told once, and once it's back
+told, board.gpu_fault = [], lambda m, fault: told.append((m["id"], fault))
+fault = "Failed to initialize NVML: Driver/library version mismatch"
+for _ in range(2):
+    assert board.work(m, ip, {"client": "test", "held": "its GPU doesn't answer", "gpu_fault": fault}).get("held")
+assert told == [(m["id"], fault)], told
+board.work(m, ip, {"client": "test", "held": "others keep its GPU busy"})
+board.work(m, ip, {"client": "test", "held": "others keep its GPU busy"})
+assert told == [(m["id"], fault), (m["id"], None)], told
+board.gpu_fault = lambda m, fault: None
+print("a GPU not answering told once OK")
+
 # a mesh made again from its cameras as they were: its kept reconstruction goes as kept/, and task.json says to take them
 k = TMP / "kept-cameras"
 (k / "photos").mkdir(parents=True)

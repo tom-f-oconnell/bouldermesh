@@ -177,6 +177,8 @@ class Board:
         log: for each machine's state as it changes.
         came_went: called with (a machine's row, "here" or "gone", why) when it starts being heard from or stops, not
             as it's busy or held back (presence.py).
+        gpu_fault: called with (a machine's row, what nvidia-smi says) once when its worker says its GPU stopped answering,
+            and with None once it answers again.
     """
 
     def __init__(self, db_path: Path, files: Path, image: Callable[[], str], jobctl, rules: Callable[[], dict] = lambda: RULES,
@@ -184,13 +186,16 @@ class Board:
                  came_went: Callable[[dict, str, str], None] = lambda m, state, why: None,
                  downloaded: Callable[[dict], None] = lambda info: None,
                  idle_why: Callable[[], str | None] = lambda: None, cpu_image: Callable[[str], str] = lambda image: image,
-                 describe: Callable[[str, str], dict] = lambda task, label: {}):
+                 describe: Callable[[str, str], dict] = lambda task, label: {},
+                 gpu_fault: Callable[[dict, str | None], None] = lambda m, fault: None):
         self.db_path, self.files, self.image, self.jobctl = db_path, files, image, jobctl
         self.cpu_image = cpu_image      # the image to run a job in on a machine without a GPU, for the one it was made with
         self.refingerprint: Callable[[Job], str | None] = lambda job: None     # a kept job's fingerprint, from the files it was sent
         self.describe = describe        # a job's {what, url} for its machine's log: what it does, of which project or mesh
         self.rules, self.registered, self.came_went, self.idle_why = rules, registered, came_went, idle_why
         self.downloaded = downloaded
+        self.gpu_fault = gpu_fault      # told once when a machine's GPU stops answering (what nvidia-smi says), and None once it does again
+        self._faults: dict[str, str] = {}   # each machine's GPU fault last told, by id
         self._said: dict[str, tuple[str, float]] = {}   # each machine's reason for its state last logged, and when
         self.paused: str | None = None      # why no new job is given out (the server about to restart), but DRAIN_TASKS; those running go on
         self.parked: dict[str, str] = {}    # machines given no new job, by id, with why (an EC2 machine to end once its job is done)
@@ -592,11 +597,18 @@ class Board:
             self._state(m, "awaiting approval")
             return {"wait": APPROVAL_WAIT, "why": "waiting for approval by whoever runs this site: only approved machines filter photos, "
                                         "find beta or find sizes", "provisional": True}
+        fault = str(client.get("gpu_fault") or "")[:200] or None     # worker script 39 on
+        if fault != self._faults.get(m["id"]) and (fault or m["id"] in self._faults):
+            if fault:
+                self._faults[m["id"]] = fault
+            else:
+                self._faults.pop(m["id"], None)
+            self.gpu_fault(m, fault)
         parked = self.parked.get(m["id"])
         if parked and not self.busy(m["id"]):
             self._state(m, "held back", parked)
             return {"wait": POLL, "why": f"held back: {parked}", "held": True}
-        held = str(client.get("held") or "")[:200]
+        held = str(client.get("held") or "")[:400]
         if held:    # its owner's work, or memory short: as its script says
             self._state(m, "held back", held)
             return {"wait": POLL, "why": f"held back: {held}", "held": True}
