@@ -24,6 +24,10 @@ FILE = "orientation.json"
 CAMERAS_FILE = "cameras.json"
 PHOTO_EXT = {".jpg", ".jpeg"}
 MAX_DISAGREEMENT = 45.0  # degrees from the estimate past which a reading is more likely wrong than the estimate
+AGREE_LEAST, AGREE_DEG = 5, 10.0  # placed photos whose readings all agree this well are believed over any estimate
+# down in a photo's stored pixels, by its EXIF orientation, if it was taken the way up it's shown: COLMAP uses the pixels
+# as stored, and its levelling takes every photo's down to be along its columns
+UPRIGHT_DOWN = {3: (0.0, -1.0, 0.0), 6: (1.0, 0.0, 0.0), 8: (-1.0, 0.0, 0.0)}
 EXIF_IFD, MAKER_NOTE, ORIENTATION = 0x8769, 0x927C, 0x0112
 
 
@@ -78,6 +82,15 @@ def down_in_image(v: list[float], tag: int | None) -> list[float] | None:
             return [x, y, z]
         x, y = -y, x
     return None
+
+
+def exif_orientation(path: Path) -> int | None:
+    from PIL import Image
+    try:
+        with Image.open(path) as im:
+            return im.getexif().get(ORIENTATION)
+    except Exception:
+        return None
 
 
 def reading(path: Path) -> dict | None:
@@ -184,14 +197,28 @@ def _rotate(q, v):
 def check(model: Path, images: Path) -> dict:
     """Compare a levelled model's down, which is -Y, with the readings of its placed photos.
 
+    COLMAP levels a model by taking each photo's down to be along its stored pixels' columns. Photos whose EXIF says
+    they're shown turned (a phone's own files, as a browser uploads them) are down along their rows instead, so the
+    estimate here takes each photo's down from its orientation tag: where any is turned, it isn't COLMAP's -Y.
+
     Returns:
-        The report for orientation.json, before any change to the model. If "iphone" has status
-        "used", level_quaternion(report["iphone"]["down"]) is the correction to apply.
+        The report for orientation.json, before any change to the model. If "iphone" has status "used",
+        level_quaternion(report["iphone"]["down"]) is the correction to apply; else, if report["estimate"]["turned"],
+        level_quaternion(report["estimate"]["down"]) is.
     """
     import numpy as np
     cameras = read_cameras(model)
+    turned = 0
+    edges = []
+    for c in cameras:
+        tag = exif_orientation(images / c["name"]) if images.is_dir() else None
+        turned += tag in UPRIGHT_DOWN
+        edges.append(_matrix(c["q"]).T @ np.asarray(UPRIGHT_DOWN.get(tag, (0.0, 1.0, 0.0))))
+    edges = np.array(edges) if edges else np.zeros((0, 3))
     down = np.array([0.0, -1.0, 0.0])
-    edges = np.array([_matrix(c["q"]).T @ [0, 1, 0] for c in cameras]) if cameras else np.zeros((0, 3))
+    if turned:
+        down = np.median(edges, axis=0) if len(edges) >= 3 else edges.mean(axis=0)
+        down = down / np.linalg.norm(down)
     agree = float(np.median(np.degrees(np.arccos(np.clip(edges @ down, -1, 1))))) if len(edges) else None
     placed = {c["name"] for c in cameras}
     readings, kept = [], 0
@@ -207,7 +234,8 @@ def check(model: Path, images: Path) -> dict:
             d = _matrix(c["q"]).T @ np.asarray(r["down"])
             readings.append({"photo": p.name, "pitch_deg": round(r["pitch"], 1), "down": d, "src": r.get("src"), "exp": r.get("exp"), "s": r.get("s")})
     report = {"created": time.time(), "method": "photos", "placed": len(cameras), "cameras_kept": True,
-              "estimate": {"down": [0.0, -1.0, 0.0], "photos_agree_deg": None if agree is None else round(agree, 1)},
+              "estimate": {"down": [float(x) for x in down], "photos_agree_deg": None if agree is None else round(agree, 1),
+                           "turned": turned, "off_colmap_deg": round(_angle(down, [0.0, -1.0, 0.0]), 1)},
               "iphone": {"status": "no_readings", "kept_with_readings": kept, "placed_with_readings": len(readings)}}
     if not readings:
         return report
@@ -221,11 +249,13 @@ def check(model: Path, images: Path) -> dict:
         mean = np.median(ds, axis=0) if len(ds) >= 3 else ds.mean(axis=0)
     mean = mean / np.linalg.norm(mean)
     off = _angle(mean, down)
+    spread = max(_angle(d, mean) for d in ds)
     report["iphone"].update({
         "down": [float(x) for x in mean], "off_estimate_deg": round(off, 1),
-        "readings_agree_deg": round(max(_angle(d, mean) for d in ds), 1),
+        "readings_agree_deg": round(spread, 1),
         "readings": [{"photo": r["photo"], "pitch_deg": r["pitch_deg"], "off_estimate_deg": round(_angle(r["down"], down), 1)} for r in readings]})
-    report["iphone"]["status"] = "used" if off <= MAX_DISAGREEMENT else "rejected"
+    agreed = len(ds) >= AGREE_LEAST and spread <= AGREE_DEG
+    report["iphone"]["status"] = "used" if off <= MAX_DISAGREEMENT or agreed else "rejected"
     return report
 
 
@@ -255,11 +285,16 @@ def _by_turns(readings: list[dict]):
     return total / np.linalg.norm(total), used
 
 
-def after_levelling(report: dict, q) -> dict:
-    """The report once the model has been turned by q, so that both directions are in the mesh's coordinates."""
-    report["method"] = "iphone"
+def after_levelling(report: dict, q, method: str = "iphone") -> dict:
+    """The report once the model has been turned by q, so that both directions are in the mesh's coordinates.
+
+    Args:
+        method: what it was levelled by: "iphone" (the readings) or "photos" (the estimate).
+    """
+    report["method"] = method
     report["estimate"]["down"] = [float(x) for x in _rotate(q, report["estimate"]["down"])]
-    report["iphone"]["down"] = [float(x) for x in _rotate(q, report["iphone"]["down"])]
+    if "down" in report["iphone"]:
+        report["iphone"]["down"] = [float(x) for x in _rotate(q, report["iphone"]["down"])]
     return report
 
 

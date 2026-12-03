@@ -147,16 +147,17 @@ with tempfile.TemporaryDirectory() as td:
     assert np.allclose(o._rotate(o.level_quaternion([0, 1, 0]), [0, 1, 0]), [0, -1, 0], atol=1e-9), "upside down: still gets there"
 
     # a reading too far from the estimate isn't believed
-    far = rotation_about_x(70) @ np.array([0.0, -1.0, 0.0])
-    photo(images / "ddg_a.jpg", reading_for(cam, far), 6)
-    photo(images / "ddg_b.jpg", reading_for(cam, far), 6)
+    far = rotation_about_x(60) @ np.array([0.0, -1.0, 0.0])
+    photo(images / "ddg_a.jpg", reading_for(cam, far), 1)
+    photo(images / "ddg_b.jpg", reading_for(cam, far), 1)
     r = o.check(model, images)
-    assert r["iphone"]["status"] == "rejected" and abs(r["iphone"]["off_estimate_deg"] - 70) < 0.5, r["iphone"]
+    assert r["iphone"]["status"] == "rejected" and abs(r["iphone"]["off_estimate_deg"] - 60) < 0.5, r["iphone"]
+    assert r["estimate"]["turned"] == 0 and r["estimate"]["off_colmap_deg"] == 0.0, r["estimate"]
 
     # one bad reading among three is outvoted by the median
     photo(images / "ddg_a.jpg", reading_for(cam, true_down), 1)
     photo(images / "ddg_b.jpg", reading_for(cam, true_down), 1)
-    photo(images / "ddg_none.jpg", reading_for(cam, far), 6)
+    photo(images / "ddg_none.jpg", reading_for(cam, far), 1)
     r = o.check(model, images)
     assert r["iphone"]["status"] == "used" and abs(r["iphone"]["off_estimate_deg"] - 12) < 1 and r["iphone"]["readings_agree_deg"] > 40, r["iphone"]
 
@@ -186,6 +187,40 @@ with tempfile.TemporaryDirectory() as td:
     photo(images / "ddg_a.jpg", reading_for(cam, true_down), 1)
     photo(images / "ddg_b.jpg", reading_for(cam, true_down), 1)
     photo(images / "ddg_none.jpg", reading_for(cam, far), 6)
+
+    # photos stored turned, as a phone keeps them (EXIF 6: taken upright, stored on their side): COLMAP's estimate
+    # takes their columns as down, a quarter turn out. The estimate here takes each photo's down from its tag, and so
+    # agrees with their readings (Johnny can't lead, Dec 2026: 34 of 43 placed photos so, its readings 89 degrees off)
+    turned = d / "turned"
+    (turned / "aligned").mkdir(parents=True)
+    (turned / "photos").mkdir()
+    sideways = np.array([1.0, 0.0, 0.0])    # down along the stored pixels' rows
+    names = [f"IMG_{i}.jpeg" for i in range(6)]
+    images_bin(turned / "aligned" / "images.bin", {n: q_cam for n in names})
+    for n in names[:4]:
+        photo(turned / "photos" / n, reading_for(cam, sideways), 6, size=(160, 120))
+    for n in names[4:]:
+        photo(turned / "photos" / n, None, 6, size=(160, 120))
+    r = o.check(turned / "aligned", turned / "photos")
+    e, p = r["estimate"], r["iphone"]
+    assert e["turned"] == 6 and abs(e["off_colmap_deg"] - 90) < 0.5 and np.allclose(e["down"], sideways, atol=1e-6), e
+    assert p["status"] == "used" and p["off_estimate_deg"] < 0.5, p
+    # with no readings, the estimate alone levels it, by the same tags
+    for n in names[:4]:
+        photo(turned / "photos" / n, None, 6, size=(160, 120))
+    r = o.check(turned / "aligned", turned / "photos")
+    assert r["iphone"]["status"] == "no_readings" and np.allclose(r["estimate"]["down"], sideways, atol=1e-6), r
+    r = o.after_levelling(r, o.level_quaternion(r["estimate"]["down"]), "photos")
+    assert r["method"] == "photos" and np.allclose(r["estimate"]["down"], [0, -1, 0], atol=1e-9), r
+
+    # many readings that agree closely are believed however far the estimate is
+    for n in names:
+        photo(turned / "photos" / n, reading_for(cam, far), 1, size=(160, 120))
+    r = o.check(turned / "aligned", turned / "photos")
+    assert r["iphone"]["status"] == "used" and abs(r["iphone"]["off_estimate_deg"] - 60) < 0.5, r["iphone"]
+    for n in names[o.AGREE_LEAST - 1:]:
+        photo(turned / "photos" / n, None, 1, size=(160, 120))
+    assert o.check(turned / "aligned", turned / "photos")["iphone"]["status"] == "rejected", "too few to outweigh it"
 
     # old meshes: cameras gone, so all that can be said is what their photos hold
     r = o.no_cameras(images)

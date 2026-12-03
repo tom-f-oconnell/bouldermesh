@@ -748,13 +748,14 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
       <section id="up-add">
         <h2>Add photos or videos</h2>
         <p class="meta" style="margin:0 0 8px">Your own, of one boulder: a few dozen photos from all round it, or a slow video. With a climb picked, they're added to that climb's photos and its mesh is made again with them. Under a name alone, they're made into a mesh of their own.</p>
+        <p class="meta" style="margin:0 0 8px">To choose many photos on a phone, slide a finger across them in the picker, rather than tapping each. A .zip of photos or videos is taken too.</p>
         <div id="up-climb-box">
           <input type="text" id="up-climb" autocomplete="off" placeholder="the climb they're of: search by name (optional)" aria-label="The climb they're of" style="width:100%">
           <div id="up-climb-found"></div>
         </div>
         <div id="up-climb-picked" class="row" hidden style="margin-bottom:6px"><span class="grow"></span><button class="sm sec" type="button" title="Choose another climb, or none">✕</button></div>
         <input type="text" id="pname" placeholder="a name for them (e.g. Big Columbia Boulder, west face)" aria-label="A name for them" style="width:100%;margin-top:6px">
-        <div class="row" style="margin-top:8px"><span class="upfile"><button id="up-go" type="button">Choose photos or videos…</button><input type="file" id="up-files" multiple accept="image/jpeg,image/png,video/*" hidden></span>
+        <div class="row" style="margin-top:8px"><span class="upfile"><button id="up-go" type="button">Choose photos or videos…</button><input type="file" id="up-files" multiple accept="image/jpeg,image/png,video/*,.zip,application/zip" hidden></span>
           <span class="meta grow" id="up-note" role="status"></span></div>
       </section>
       <section id="up-mesh">
@@ -2139,7 +2140,8 @@ $('#up-files').onchange = async ev => {
     active = made.id;
     const res = await sendFiles(`/api/projects/${made.id}/photos`, files, 'photos', { progress: (n, t) => { note.textContent = `Uploading ${plural(files.length, 'file')}: ${mb(n)} of ${mb(t)} MB…`; } });
     const saved = res.flatMap(r => r.saved || []), videos = res.flatMap(r => r.videos || []);
-    const got = `Saved ${plural(saved.length, 'photo')}${videos.length ? ` and ${plural(videos.length, 'video')}` : ''}`;
+    const left = res.flatMap(r => r.left_out || []);
+    const got = `Saved ${plural(saved.length, 'photo')}${videos.length ? ` and ${plural(videos.length, 'video')}` : ''}${left.length ? ` (${plural(left.length, 'other file')} in the .zip left out: only JPEG and PNG photos and videos are taken)` : ''}`;
     if (made.into_climb) {      // a climb's: sent at once, to join its own photos (once approved, unless this account's are as they come)
       const r = await api(`/api/projects/${made.id}/reconstruct`, { method: 'POST' });
       note.textContent = `${got}. ${r.held ? `They're added to ${named(climb)}, and its mesh made again, once they're approved.` : `They're being added to ${named(climb)}, and its mesh made again: the card below says how far that is.`}`;
@@ -5296,7 +5298,7 @@ async function refreshProjects(){
     d.innerHTML = `<div class="row"><b class="grow">${esc(p.name)}${p.kind==='harvest'?'<span class="tag climb">harvest</span>':p.kind==='boulder'?'<span class="tag climb" title="Every photo its climbs\' harvests found, together">boulder</span>':''}</b><span class="statcol"><span class="status ${projectState(p).cls}" title="${esc(projectState(p).tip)}">${esc(projectState(p).label)}${p.demo?' (demo)':''}</span>${offloadedTag(p.away_bytes, 'its photos were', 'Retry')}</span>${[...(p.work || []), ...(p.kept || [])].map(workTag).join('')}${p.low_priority ? `<span class="tag low" title="${LOW_TIP}">low priority</span>` : ''}</div>
       ${projectAreasHtml(p)}
       <div class="row" style="margin-top:8px">
-        <label class="file"><button class="sec sm" type="button">Add photos or videos</button><input type="file" multiple accept="image/jpeg,image/png,video/*"></label>
+        <label class="file"><button class="sec sm" type="button">Add photos or videos</button><input type="file" multiple accept="image/jpeg,image/png,video/*,.zip,application/zip"></label>
         ${editor && ['held', 'queued', 'running', 'stopped', 'failed', 'interrupted'].includes(p.status) ? `<button class="next sm sec" title="Mesh it next, on the machines: ahead of everything else waiting for one, without stopping what's running">Mesh next</button>` : ''}
         ${RETRYABLE.includes(p.status) ? `<button class="retry sm" title="Tries again from the last step it finished, rather than from the start${(p.areas || []).some(a => a.kind === 'climb') ? '. In its area it goes next, resumed if it was paused; a stopped area runs only what\'s asked for again, and stops' : ''}">Retry</button>` : ''}
         ${busy || p.back_wait ? '<button class="stop sm sec" title="Stops its job now, or takes it out of the queue; Retry carries on from the last step it finished. An area\'s climb in progress is paused on its area\'s card instead">Stop</button>' : ''}
@@ -5319,7 +5321,9 @@ async function refreshProjects(){
         const res = await sendFiles(`/api/projects/${p.id}/photos`, files, 'photos',
                                     { progress: (n, t) => toast(`Uploading ${files.length} file(s): ${mb(n)} of ${mb(t)} MB…`, 60000) });
         const saved = res.flatMap(r => r.saved || []), videos = res.flatMap(r => r.videos || []);
-        toast(`Saved ${saved.length} photo(s)` + (videos.length ? `, and ${videos.length} video(s) to be turned into photos` : ''), 6000);
+        const left = res.flatMap(r => r.left_out || []);
+        toast(`Saved ${saved.length} photo(s)` + (videos.length ? `, and ${videos.length} video(s) to be turned into photos` : '')
+              + (left.length ? `; ${left.length} other file(s) in the .zip left out (only JPEG and PNG photos and videos are taken)` : ''), 6000);
         loadDetail(p.id, d);
       }
       catch(e){ toast('Upload failed: ' + e.message, 8000); }

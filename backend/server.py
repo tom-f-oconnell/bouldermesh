@@ -783,6 +783,53 @@ def drop_file(source: bytes | Path) -> None:
         source.unlink(missing_ok=True)
 
 
+ZIP_MEMBERS = 3000      # files at most in one uploaded .zip
+
+
+def unzip_upload(source: bytes | Path, photos: Path, videos: Path, room: int | None) -> tuple[list[str], list[str], list[str]]:
+    """The photos and videos in an uploaded .zip, put among a project's: each under its own name without its folders
+    (made unique if one is there already). Anything else in it is left out, as are macOS's "._" files beside them.
+
+    Args:
+        room: bytes it may unpack to at most, besides MAX_UPLOAD (an account's room left), or None for no more limit.
+
+    Returns:
+        (photos saved, videos saved, names left out).
+
+    Raises:
+        ValueError: it isn't a zip, or holds more than it may unpack.
+    """
+    import zipfile
+    try:
+        with zipfile.ZipFile(source if isinstance(source, Path) else io.BytesIO(source)) as z:
+            members = [i for i in z.infolist() if not i.is_dir() and not i.filename.startswith("__MACOSX/")
+                       and not Path(i.filename).name.startswith("._")]
+            if len(members) > ZIP_MEMBERS:
+                raise ValueError(f"a .zip may hold {ZIP_MEMBERS} files at most")
+            wanted = [i for i in members if Path(i.filename).suffix.lower() in PHOTO_EXT | VIDEO_EXT]
+            total, cap = sum(i.file_size for i in wanted), min(MAX_UPLOAD, room) if room is not None else MAX_UPLOAD
+            if total > cap:
+                raise ValueError(f"the .zip unpacks to {total // 2**20} MB, more than the {cap // 2**20} MB it may")
+            saved, vids = [], []
+            for i in wanted:
+                video = Path(i.filename).suffix.lower() in VIDEO_EXT
+                folder = videos if video else photos
+                folder.mkdir(parents=True, exist_ok=True)
+                name = safe_name(i.filename)
+                stem, ext, n = Path(name).stem, Path(name).suffix, 1
+                while (folder / name).exists():
+                    n += 1
+                    name = f"{stem}_{n}{ext}"
+                with z.open(i) as src, open(folder / name, "wb") as dst:
+                    shutil.copyfileobj(src, dst, 1 << 20)
+                (vids if video else saved).append(name)
+            return saved, vids, [Path(i.filename).name for i in members if i not in wanted]
+    except zipfile.BadZipFile as e:
+        raise ValueError(f"not a .zip that can be read ({e})") from None
+    finally:
+        drop_file(source)
+
+
 # ----------------------------------------------------------------- climbs helpers
 FAR_KM = 5.0    # a route's own GPS this far from its area's is a mistake on its page: Swing Dance's was 135 km off
 
@@ -19552,10 +19599,22 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send_json({"error": f"that's more than the {max(0, room) // 2**20} MB you have left: export and delete something "
                                                         "you added, or wait for it to be approved", "left": max(0, room)}, 413)
                 _, files = self.read_files()
-                saved, videos = [], []
+                saved, videos, left_out = [], [], []
                 for fname, data in files:
                     ext = Path(fname).suffix.lower()
-                    if ext in PHOTO_EXT:
+                    if ext == ".zip":     # its photos and videos, as if sent one by one
+                        try:
+                            got = unzip_upload(data, PROJECTS / pid / "photos", PROJECTS / pid / "videos",
+                                               user_quota(me) - user_used(me["id"]) if limited(me) else None)
+                        except ValueError as e:
+                            return self.send_json({"error": f"{fname}: {e}", "saved": saved, "videos": videos}, 400)
+                        saved += got[0]
+                        videos += got[1]
+                        left_out += got[2]
+                        if got[0] or got[1]:
+                            append_log(pid, f"{fname}: {len(got[0])} photo(s) and {len(got[1])} video(s) taken from it"
+                                            + (f"; {len(got[2])} other file(s) left out" if got[2] else ""))
+                    elif ext in PHOTO_EXT:
                         put_file(data, PROJECTS / pid / "photos" / fname)
                         saved.append(fname)
                     elif ext in VIDEO_EXT:      # turned into photos by frames_worker
@@ -19572,7 +19631,7 @@ class Handler(BaseHTTPRequestHandler):
                         note_device(pid, photos=[PROJECTS / pid / "photos" / n for n in saved])
                     except Exception as e:
                         print(f"{pid}: reading what took its photos failed ({type(e).__name__}: {e})", flush=True)
-                return self.send_json({"saved": saved, "videos": videos})
+                return self.send_json({"saved": saved, "videos": videos, **({"left_out": left_out} if left_out else {})})
 
             m = re.fullmatch(r"/api/projects/([0-9a-f]+)/capture", p)
             if m:   # what the phone app that took its photos says of taking them: kept beside them, whole

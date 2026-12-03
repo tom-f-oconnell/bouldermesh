@@ -1293,16 +1293,26 @@ def _level_from_readings(model: Path, images: Path, work: Path, log: Log) -> dic
         return None
     try:
         report = orientation.check(model, images)
-        phone = report["iphone"]
-        if phone["status"] == "used":
-            q = orientation.level_quaternion(phone["down"])
+        phone, estimate = report["iphone"], report["estimate"]
+
+        def turn(down, method: str) -> None:
+            q = orientation.level_quaternion(down)
             transform = work / "gravity.txt"
             transform.write_text("1 " + " ".join(f"{x:.12f}" for x in q) + " 0 0 0\n")
             _run([COLMAP, "model_transformer", "--input_path", str(model), "--output_path", str(model),
                   "--transform_path", str(transform)], work, log)
-            orientation.after_levelling(report, q)
+            orientation.after_levelling(report, q, method)
+        if estimate.get("turned"):
+            log(f"down: {estimate['turned']} placed photo(s) are stored turned (EXIF), so the estimate from how photos "
+                f"were framed is {estimate['off_colmap_deg']} degrees from COLMAP's, which takes every photo as stored")
+        if phone["status"] == "used":
+            turn(phone["down"], "iphone")
             log(f"down: from the iPhone gravity readings of {len(phone['readings'])} placed photo(s); "
                 f"the estimate from how photos were framed was {phone['off_estimate_deg']} degrees away")
+        elif estimate.get("turned") and estimate["off_colmap_deg"] > 0.1:
+            turn(estimate["down"], "photos")
+            log("down: estimated from how photos were framed, each the way up its EXIF says"
+                + (f"; the iPhone readings are {phone['off_estimate_deg']} degrees away, too far to believe" if phone["status"] == "rejected" else ""))
         elif phone["status"] == "rejected":
             log(f"down: estimated from how photos were framed; the iPhone readings are {phone['off_estimate_deg']} degrees away, too far to believe")
         else:
