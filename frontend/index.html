@@ -1028,6 +1028,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
         <div id="vold" hidden title="Made before the rules for what an area meshes last changed (which climbs make one boulder, which photos the filter keeps): to be made again under them">old</div>
       </div>
       <div id="vcorner">
+      <button class="sm sec" id="vprior" hidden title="Compare this version with the one before it, side by side and as their differences">Compare with prior</button>
       <div id="rate" hidden>
         <div id="ratemenu" hidden>
           <span class="seg" id="rateseg" title="How good this mesh is. Click your choice again to take it back."><button data-r="1">Bad</button><button data-r="2">OK</button><button data-r="3">Good</button></span>
@@ -5317,7 +5318,7 @@ const projectsHere = list => isOwner() ? list : list.filter(myProject);
 const projectsUrl = () => isOwner() ? '/api/projects' : '/api/projects?mine=1';
 // the ids of this account's own projects, as last fetched: a mesh of one (an upload of its own) has Reconstruct on its card
 let myProjectIds = new Set();
-const setMyProjects = list => { myProjectIds = new Set(list.filter(myProject).map(p => p.id)); ownMeshClass(); };
+const setMyProjects = list => { myProjectIds = new Set(list.filter(myProject).map(p => p.id)); ownMeshClass(); if (shownMesh) showPrior(); };
 // Whether this browser may edit a mesh's stray pieces, facing and climbs' lines: an editor any, an account its own
 // upload's mesh made of it alone (server.py's scene_own(), which checks again: not a capture's added to another's, nor a
 // boulder's)
@@ -7057,8 +7058,28 @@ function newerOf(id){
   // a rebuilt one's newest version, even if old itself; else only a current mesh
   return m && m.id !== id && !m.replaced_by && (why === 'rebuilt' || !(m.old || m.old_data)) ? { id: m.id, why } : null;
 }
+// The version made before a mesh from the same photos (a rebuild's), if the list has it
+function priorOf(id){
+  const m = meshesById[id];
+  if (!m?.source?.startsWith('project:')) return null;
+  return meshesCache.filter(x => x.id !== id && x.source === m.source && (x.created || 0) < (m.created || 0) && /\.glb$/i.test(x.filename || ''))
+    .sort((a, b) => (b.created || 0) - (a.created || 0))[0] || null;
+}
+// Compare with prior, by Rate, for whoever may edit the mesh in view (mayEditMesh()) where it has an earlier version
+function showPrior(){
+  const b = $('#vprior'), p = shownMesh && !localMesh && !thumbMode && /\.glb$/i.test(meshesById[shownMesh]?.filename || '') && mayEditMesh(shownMesh) ? priorOf(shownMesh) : null;
+  b.hidden = !p;
+  if (p) b.dataset.pair = `${p.id}+${shownMesh}`;
+}
+$('#vprior').onclick = ev => {
+  const pair = ev.currentTarget.dataset.pair;
+  if (!pair) return;
+  history.pushState(null, '', `/m/${pair}`);
+  openPair(pair.split('+'));
+};
 // Newest, over Rate, on an old mesh with a newer one to switch to
 function showNewer(){
+  showPrior();
   const b = $('#vnewest'), n = shownMesh && !localMesh ? newerOf(shownMesh) : null;
   b.hidden = !n;
   // an editor can go back to it from here too, as from its card's "Use this version"
@@ -9120,7 +9141,7 @@ function previewLocal(files){
   viewedClimb = null; navMesh = navFrom = null;
   navWrite('/', { replace: true });
   closeLinkMenu();
-  for (const id of ['vclimb', 'vvia', 'vnewest', 'vcurrent', 'vothers']) $('#' + id).hidden = true;
+  for (const id of ['vclimb', 'vvia', 'vnewest', 'vcurrent', 'vothers', 'vprior']) $('#' + id).hidden = true;
   renderLocal();
   return showLocal(localMesh);
 }
@@ -9402,7 +9423,7 @@ async function openPair(keys){
   endLocal();
   viewedClimb = null;
   closeLinkMenu();
-  for (const id of ['vclimb', 'vvia', 'vnewest', 'vcurrent', 'vothers']) $('#' + id).hidden = true;
+  for (const id of ['vclimb', 'vvia', 'vnewest', 'vcurrent', 'vothers', 'vprior']) $('#' + id).hidden = true;
   const [a, b] = items;
   localMesh = a;
   renderLocal();
