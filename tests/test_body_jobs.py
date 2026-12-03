@@ -12,6 +12,8 @@ import os
 import pathlib
 import sys
 import tempfile
+import threading
+import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
@@ -115,6 +117,33 @@ server.body_tidy(MID)
 assert body.load(d)["goes"] == {} and not list(d.glob("body-*.json"))
 assert [g["t0"] for g in server.body_wanted(MID)] == [1.75]
 print("lines moved OK")
+
+# opened: to the front of the queue, ahead of new meshes', once; its place further back is skipped after
+server._body_busy.clear()
+while not server._bodies.empty():
+    server._bodies.get_nowait()
+assert server.queue_body(MID)       # further back, as catching up
+server._bodies.put((0, 0.0, "ffffffffffff"))     # a new mesh's
+server._body_busy.add("ffffffffffff")
+server.body_bump(MID)
+server.body_bump(MID)
+assert server._bodies.qsize() == 3 and server._bodies.queue[0][2] == MID and server._bodies.queue[0][0] == -1, server._bodies.queue
+ran = []
+real_run, real_wanted = server.run_body, server.body_wanted
+server.run_body = lambda mid: ran.append(mid) or False
+server.body_wanted = lambda mid, every=None: []     # made: nothing more wanted
+done = threading.Event()
+real_ended = server.BODY_WORK.ended
+server.BODY_WORK.ended = lambda ok: (len(ran) == 2 and done.set())
+threading.Thread(target=server.body_worker, daemon=True).start()
+assert done.wait(10) and ran == [MID, "ffffffffffff"], ran
+deadline = time.time() + 5
+while not server._bodies.empty() and time.time() < deadline:
+    time.sleep(0.05)
+time.sleep(0.2)
+assert ran == [MID, "ffffffffffff"] and MID not in server._body_bumped, ran
+server.run_body, server.body_wanted, server.BODY_WORK.ended = real_run, real_wanted, real_ended
+print("opened first OK")
 
 # what came back that isn't as body.py makes it now is refused
 back = tmp / "bad"

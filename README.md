@@ -686,7 +686,8 @@ While a video plays beside the view, a see-through mannequin acts out the go on 
 left arm and leg blue, right ones purple, climbing shoes on, and fingers on the holds the hands are on. The player's
 *Body* button hides it, and this browser remembers. It shows from a second before the go to a second after.
 
-A climb's one go is made by itself, a send where it has one, else the go that got furthest. The admin page's
+A climb's one go is made by itself, a send where it has one, else the go that got furthest: new meshes' first, and
+before them, a mesh someone opens whose bodies are still to be made. The admin page's
 *Bodies for every shown go* (Status, under Finding beta) asks for all the others too, after every other job on the
 machines. A body is made again when its go's times or the mesh's size change, and let go when its climb's lines no
 longer show the go.

@@ -13281,6 +13281,7 @@ _bodies: "queue.PriorityQueue[tuple[int, float, str]]" = queue.PriorityQueue()
 _body_busy: set[str] = set()
 _body_now: dict[str, float] = {}
 _body_failed: set[str] = set()      # those whose making failed: not tried again by themselves until the server restarts
+_body_bumped: set[str] = set()      # those someone opened, put at the front of the queue (body_bump())
 
 
 def body_ready() -> str | None:
@@ -13333,6 +13334,20 @@ def queue_body(mid: str, every: bool = False, soon: bool = False) -> bool:
     _body_busy.add(mid)
     _bodies.put((0 if soon else 1, time.time(), mid))
     return True
+
+
+def body_bump(mid: str) -> None:
+    """Someone opened a mesh: its bodies, if any are still to be made, go to the front of the queue, ahead of new
+    meshes' (once: a mesh already at the front, or being made, stays as it is). A mesh already queued further back gets
+    a second place in the queue, at the front; body_worker() skips whichever of them comes second."""
+    if mid in _body_bumped or mid in _body_now or mid in _body_failed or body_ready():
+        return
+    if mid not in _body_busy:
+        if not body_wanted(mid):
+            return
+        _body_busy.add(mid)
+    _body_bumped.add(mid)
+    _bodies.put((-1, time.time(), mid))
 
 
 def take_body(out: Path, mid: str, goes: list[dict]) -> dict:
@@ -13446,6 +13461,8 @@ def body_worker() -> None:
     os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), BETA_NICE)
     while True:
         _, _, mid = _bodies.get()
+        if mid in _body_now or mid not in _body_busy:   # its second place in the queue (body_bump()): made already
+            continue
         _body_now[mid] = time.time()
         ok = again = False
         try:
@@ -13456,9 +13473,10 @@ def body_worker() -> None:
             print(f"{mid}: making its bodies: {type(e).__name__}: {e}", flush=True)
         _body_now.pop(mid, None)
         if again:
-            threading.Timer(BODY_WAIT, lambda mid=mid: _bodies.put((1, time.time(), mid))).start()
+            threading.Timer(BODY_WAIT, lambda mid=mid: _bodies.put((-1 if mid in _body_bumped else 1, time.time(), mid))).start()
         else:
             _body_busy.discard(mid)
+            _body_bumped.discard(mid)
             BODY_WORK.ended(ok)
             if ok and body_wanted(mid):     # more came meanwhile (its lines moved, or every go was asked for)
                 queue_body(mid)
@@ -20240,6 +20258,8 @@ class Handler(BaseHTTPRequestHandler):
             if m:   # where each of its climbs goes, from its videos' climbers (betalines.py)
                 if not (MESHES / m[1]).is_dir():
                     return self.send_json({"error": "not found"}, 404)
+                if m[1] not in _body_bumped:    # opened: its bodies first (not waited for)
+                    threading.Thread(target=body_bump, args=(m[1],), daemon=True).start()
                 return self.send_json(mesh_lines(m[1], not READ_ONLY and (not EDIT_TOKEN or self.is_editor())))
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/beta", p)
             if m:   # what each video's climber did, and the holds marked by hand
