@@ -138,13 +138,13 @@ data class UploadArea(val name: String? = null, val auto: Boolean = false, val a
  */
 @Serializable
 data class UploadGym(val id: String = "", val name: String = "", val ask: Boolean = false, val public: Boolean = false) {
-    fun said(): String = "A capture of $name" + if (ask) "" else if (public) ", which everyone sees" else ", which only its uploaders and the site's editors see"
+    fun said(): String = "A capture of $name" + if (ask) "" else if (public) ", which everyone sees" else ", which only its uploaders and BoulderMesh's editors see"
 
     companion object {
-        const val QUESTION = "Is this a public climbing gym? If it is, everyone sees it on the site: its place on the gyms' map, its walls and its holds. " +
-            "If not (a wall at home, say), only you and the site's editors do."
-        const val PUBLIC_ANSWER = "Yes, a public gym"
-        const val PRIVATE_ANSWER = "No, keep it to me"
+        const val QUESTION = "Who should see this gym on the site? Public: everyone sees its place on the gyms' map, its walls and its holds. " +
+            "Private (a wall at home, say): only you and BoulderMesh's editors, who check uploads."
+        const val PUBLIC_ANSWER = "Public: anyone can see it"
+        const val PRIVATE_ANSWER = "Private: me and BoulderMesh editors"
     }
 }
 

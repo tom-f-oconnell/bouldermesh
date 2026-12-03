@@ -60,7 +60,7 @@ class ContentsTest {
         assertEquals(true, got["ab"]?.gym?.ask)
         assertEquals("A capture of Gym 0a1b2c3d", got["ab"]?.gym?.said())
         assertEquals("A capture of The Arch, which everyone sees", got["cd"]?.gym?.said())
-        assertEquals("A capture of The Arch, which only its uploaders and the site's editors see", got["cd"]?.gym?.copy(public = false)?.said())
+        assertEquals("A capture of The Arch, which only its uploaders and BoulderMesh's editors see", got["cd"]?.gym?.copy(public = false)?.said())
         assertEquals(null, got["ef"]?.gym)
     }
 
