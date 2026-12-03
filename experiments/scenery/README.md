@@ -55,9 +55,42 @@ Fitted with them too, the splat drew the same held-out photos no better: better 
 every 8th's 16, the median unchanged. The new frames are from where the placed ones already were, so they add no new
 sides, which is what the splat lacks.
 
+## Whole videos chained in by time, on an uploader's own (`pans.py`, Dec 3)
+
+Johnny can't lead (52bb12db4c0b): Rye's 11 phone videos (13 min), 207 frames placed by the mesh. Frames at 2 a second
+from the whole of each video (1,373), placed against the kept model, each matched only with its video's frames within
+6 s, so a pan could be followed frame to frame. All 1,373 were placed (2 h of registering on atlas's 3060; matching on
+the CPU needed over 32 GB). None looks further off the rock than the placed ones did:
+
+| Off the rock | Placed before | New |
+|---|---|---|
+| 0-15 deg | 164 | 877 |
+| 15-30 deg | 82 | 435 |
+| 30-45 deg | 32 | 61 |
+| 45-90 deg | 7 | 0 |
+
+The videos are all of the wall and the climber: chaining works, but there was nowhere new to chain to.
+
+Backdrop seen (`pans_bowl.py`): 28.6% as made now (thinned to 160 photos), 35.9% from all 285 placed, 37.1% with the
+new frames too.
+
+Held out (`pans_near.py`, `pans_run.sh`, `heldout.py --extra`), mean error 0-255:
+
+| Held out | Fitted from | Backdrop | Splat over it | Splat better in |
+|---|---|---|---|---|
+| 60 deg wedge (64 scored, 23 deg from used) | 285 placed | 47.8 | 43.7 | 91% |
+| | + 1,373 frames | 52.1 | 44.8 | 72% |
+| Every 8th (14 scored) | 285 placed | 35.8 | 22.3 | 71% |
+| | + 1,373 frames | 37.2 | 23.9 | 93% |
+
+The new frames don't make the splat better (one run each). Unlike the web photos above, a splat of an uploader's own
+photos beat the backdrop on 91% of photos in the held-out wedge. The backdrop "+ frames" is worse because its 160 are
+then mostly video frames.
+
 ## To run
 
     python3 experiments/scenery/census.py <video> <frames dir> <out.json>
     # in the machines' image (gsplat, COLMAP, pycolmap), with the repo mounted:
     python3 experiments/scenery/heldout.py <mesh dir> <photos> <masks> <work dir> [--mode every|wedge] [--extra <dense cameras.json>]
     python3 experiments/scenery/dense.py <mesh dir> <project dir> <video> <work dir>
+    python3 experiments/scenery/pans.py <mesh dir> <project dir> <work dir> [--fps 2] [--gpu]   # then pans_run.sh
