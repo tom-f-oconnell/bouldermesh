@@ -2031,6 +2031,7 @@ gets every optional check; the tests also pass without them.
     python3 tests/test_additions.py   # offline: photos an account adds to a climb: held, approved, added, meshed with the climb's
     python3 tests/test_meshmetrics.py # offline: the Meshes tab's numbers: distinct viewpoints, coverage round the rock
     python3 tests/test_pipeline.py    # offline: reconstruction steps with COLMAP/OpenMVS stubbed, progress parsing
+    ./venv/bin/python tests/test_near_points.py # offline: points sitting on a camera dropped before OpenMVS densifies
     python3 tests/test_reconstruction.py  # offline: what a mesh keeps of its reconstruction: the model, verified pairs, no features
     python3 tests/test_vggt_place.py  # offline: which photos VGGT places, its cameras as a COLMAP model, the rounds after
     python3 tests/test_gputurn.py     # offline: jobs' GPU steps taking turns, between processes

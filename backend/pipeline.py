@@ -695,6 +695,72 @@ def model_points(model: Path) -> int | None:
         return None
 
 
+NEAR_POINT = 0.01     # a point closer to a camera that sees it than this share of that camera's median depth is dropped
+
+
+def drop_near_points(model: Path, log: Log) -> int:
+    """Drop from a COLMAP binary model the points that sit almost on a camera that sees them, or behind it (closer than
+    NEAR_POINT of that camera's median depth). Such a point (a bad triangulation) makes DensifyPointCloud take the
+    camera as seeing it hundreds of times larger than a neighbour does (Scene::SelectNeighborViews()'s footprint
+    ratio), which it keeps where few neighbours are left and scales that neighbour's image up by: OpenCV then asks for
+    tens of gigabytes to terabytes, and the job ends in SIGABRT ("Failed to allocate", 4e9af1321725 on Dec 3, 2026: one
+    point at 8e-8 of a camera, scale 315; 30 such of its 57,705). Placing is unchanged: the cameras, and the other points.
+    Returns how many were dropped (0, and the model untouched, if none or it can't be read)."""
+    try:
+        import numpy as np
+    except ImportError:
+        return 0
+    try:
+        images, raw = {}, []
+        with open(model / "images.bin", "rb") as f:
+            for _ in range(struct.unpack("<Q", f.read(8))[0]):
+                head = f.read(64)
+                iid, qw, qx, qy, qz, tx, ty, tz = struct.unpack("<I7d", head[:60])
+                name = bytearray()
+                while (c := f.read(1)) not in (b"\0", b""):
+                    name += c
+                n = struct.unpack("<Q", f.read(8))[0]
+                obs = np.frombuffer(f.read(24 * n), dtype=[("x", "<f8"), ("y", "<f8"), ("p", "<i8")]).copy()
+                # the third row of its rotation, and its translation's z: a point's depth in it is row . X + tz
+                images[iid] = (np.array([2 * (qx * qz - qw * qy), 2 * (qy * qz + qw * qx), 1 - 2 * (qx * qx + qy * qy)]), tz)
+                raw.append((head, bytes(name), obs))
+        points = []
+        with open(model / "points3D.bin", "rb") as f:
+            for _ in range(struct.unpack("<Q", f.read(8))[0]):
+                head = f.read(43)
+                n = struct.unpack("<Q", f.read(8))[0]
+                track = f.read(8 * n)
+                points.append((struct.unpack("<Q", head[:8])[0], np.array(struct.unpack("<3d", head[8:32])), head, n, track))
+    except (OSError, struct.error, ValueError) as e:
+        log(f"points near cameras: the model couldn't be read ({type(e).__name__}: {e}); left as it is")
+        return 0
+    seen = [(pid, X, sorted(set(np.frombuffer(track, "<u4").reshape(-1, 2)[:, 0].tolist()))) for pid, X, _, _, track in points]
+    depths: dict[int, list[float]] = {i: [] for i in images}
+    for _, X, views in seen:
+        for i in views:
+            if i in images:
+                depths[i].append(float(images[i][0] @ X + images[i][1]))
+    median = {i: float(np.median(d)) for i, d in depths.items() if d}
+    near = {pid for pid, X, views in seen
+            if any(i in median and float(images[i][0] @ X + images[i][1]) < NEAR_POINT * median[i] for i in views)}
+    if not near:
+        return 0
+    with open(model / "points3D.bin", "wb") as f:
+        kept = [p for p in points if p[0] not in near]
+        f.write(struct.pack("<Q", len(kept)))
+        for _, _, head, n, track in kept:
+            f.write(head + struct.pack("<Q", n) + track)
+    gone = np.array(sorted(near), dtype="<i8")
+    with open(model / "images.bin", "wb") as f:
+        f.write(struct.pack("<Q", len(raw)))
+        for head, name, obs in raw:
+            obs["p"][np.isin(obs["p"], gone)] = -1
+            f.write(head + name + b"\0" + struct.pack("<Q", len(obs)) + obs.tobytes())
+    log(f"points near cameras: {len(near)} of {len(points)} dropped, each closer to a camera that sees it than "
+        f"{NEAR_POINT:g} of that camera's median depth (or behind it), which OpenMVS would take as a view hundreds of times nearer")
+    return len(near)
+
+
 def _densify(densify: list[str], work: Path, log: Log, tracker: Tracker, use_gpu: bool) -> None:
     """Run DensifyPointCloud with these arguments: OpenMVS's CUDA build where the image has one and a GPU has room, else
     (or if that fails) the CPU build."""
@@ -2093,6 +2159,7 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
                                "to build a surface (their placing found none)")
         log("== OpenMVS: import scene")
         tracker.update("import")
+        drop_near_points(dense / "sparse", log)
         import_scene(dense, work, log)
         _finish(work, "import")
 
