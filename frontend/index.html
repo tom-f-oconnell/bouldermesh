@@ -1177,7 +1177,7 @@ const embedMode = /^\/embed\/[cbm]\//.test(location.pathname);
 // what it would do
 function viewOnlyNote(){
   return statusCache.editing === 'token'
-    ? 'Changing anything here needs this site\'s editing token: press "Edit…" at the top of the page, enter it, and try again.'
+    ? 'Changing anything here needs this site\'s editing token: press "Sign in" at the top of the page, enter it under Admin, and try again.'
     : 'This copy of the site is view-only: nothing can be changed from a browser.';
 }
 // a confirmation for what replaces or removes data: a dialog whose red button goes on (resolves true); Esc, Cancel
@@ -2161,7 +2161,7 @@ function showUpload(){
     api('/api/account/projects').then(r => { if (r.quota != null) $('#up-quota').textContent = `· ${(r.used / 2 ** 20 / 1000).toFixed(1)} of ${(r.quota / 2 ** 20 / 1000).toFixed(1)} GB used`; }).catch(() => {});
   }
 }
-$('#up-signin-go').onclick = ev => { ev.preventDefault(); account ? openAccount() : openEdit(true); };
+$('#up-signin-go').onclick = ev => { ev.preventDefault(); account ? openAccount() : openEdit(); };
 $('#up-ask').onclick = ev => {
   ev.preventDefault(); goTab('help');
   const c = document.querySelector('input[name=fbkind][value=comment]'); if (c) c.checked = true;
@@ -10544,7 +10544,7 @@ async function openAdmin(){
   dlg.showModal();
 }
 
-// Edit…: the editing token typed in, or given for the code in the admin page's QR (POST /api/pair), which the Scan
+// Sign in, under Admin: the editing token typed in, or given for the code in the admin page's QR (POST /api/pair), which the Scan
 // button reads with the camera, or which the phone's camera app opens the site with (#pair=<code>)
 function keepToken(t){
   try { localStorage.setItem('bm_token', t); return true; }
@@ -10592,18 +10592,20 @@ async function scanPairing(dlg){
   }
   stopCamera();
 }
-function openEdit(signin = false){    // on a phone, Scan has the focus, rather than the token, which would bring up the keyboard; signin: its "Sign in with a code" open
-  const dlg = $('#editdlg');
-  dlg.innerHTML = `<p>While it's in its first stage of development, this site is read-only, and only its developer can change things. Later, anyone will be able to add their own photos and videos.</p>
+function openEdit(){    // Sign in: an account's code from a signed-in device, and under Admin (folded, unless there are no accounts) the editing token or the admin page's QR
+  const dlg = $('#editdlg'), accounts = !!accountInfo?.accounts;
+  const admin = `<p>While it's in its first stage of development, this site is read-only, and only its developer can change things. Later, anyone will be able to add their own photos and videos.</p>
     <p>Changing things here needs this site's editing token, which this browser then keeps.</p>
-    <div class="row" style="gap:8px;margin:0 0 14px"><input type="password" class="tok" placeholder="Editing token" autocomplete="off" aria-label="Editing token"${phone.matches ? '' : ' autofocus'}><button class="sm use">Use it</button></div>
-    <p>Or, on the admin page on your computer, press <i>Show a QR for a phone</i>, and scan it: <button class="sm sec scan"${phone.matches ? ' autofocus' : ''}>Scan</button></p>
-    <p class="scanmsg"></p><video playsinline muted hidden></video>
-    ${accountInfo?.accounts ? `<details><summary>Sign in with a code</summary>
-      <p>To sign in to your account here: on a device where you're signed in, press your name at the top of the page (in the phone app: <i>Settings</i>), then <i>Sign in another device</i>, and enter the code it shows.</p>
-      <div class="row" style="gap:8px;margin:0 0 10px"><input type="text" class="code" placeholder="Code" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Code from a signed-in device"><button class="sm takecode">Sign in</button></div>
-      <p class="err codemsg"></p></details>` : ''}
-    <div class="row" style="justify-content:flex-end"><button class="sm sec close">Cancel</button></div>`;
+    <div class="row" style="gap:8px;margin:0 0 14px"><input type="password" class="tok" placeholder="Editing token" autocomplete="off" aria-label="Editing token"${phone.matches || accounts ? '' : ' autofocus'}><button class="sm use">Use it</button></div>
+    <p>Or, on the admin page on your computer, press <i>Show a QR for a phone</i>, and scan it: <button class="sm sec scan"${phone.matches && !accounts ? ' autofocus' : ''}>Scan</button></p>
+    <p class="scanmsg"></p><video playsinline muted hidden></video>`;
+  dlg.innerHTML = accounts ? `<p>To sign in to your account here: on a device where you're signed in, press your name at the top of the page (in the phone app: <i>Settings</i>), then <i>Sign in another device</i>, and enter the code it shows.</p>
+      <div class="row" style="gap:8px;margin:0 0 10px"><input type="text" class="code" placeholder="Code" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Code from a signed-in device"${phone.matches ? '' : ' autofocus'}><button class="sm takecode">Sign in</button></div>
+      <p class="err codemsg"></p>
+      <p>No account yet? Accounts are by invitation for now: ask the site's owner for an invite.</p>
+      <details class="adminpart"><summary>Admin</summary>${admin}</details>
+      <div class="row" style="justify-content:flex-end"><button class="sm sec close">Cancel</button></div>`
+    : `${admin}<div class="row" style="justify-content:flex-end"><button class="sm sec close">Cancel</button></div>`;
   const take = async () => {
     const code = dlg.querySelector('.code').value.trim(), say = dlg.querySelector('.codemsg');
     if (!code) return;
@@ -10967,7 +10969,7 @@ function openAccount(){
     ${account.accepted ? '' : '<p>You haven\'t accepted the site\'s terms yet, so nothing can be added. <button class="sm sec toterms">Read them</button></p>'}
     <p style="margin-bottom:4px"><b>My gyms</b> <span class="meta">where I climb: offered first when a climb is set in a gym (the two-holds button on a mesh's card)</span></p>
     <div class="mygyms" style="margin:0 0 10px"><p>Loading…</p></div>
-    ${appsHtml()}<p style="margin-bottom:4px"><b>What I've added</b></p><div class="mine" style="margin:0 0 10px"><p>Loading…</p></div>
+    ${appsHtml()}<details style="margin:0 0 10px"><summary><b>What I've added</b></summary><div class="mine" style="margin:4px 0 0"><p>Loading…</p></div></details>
     <div class="pair"></div><p class="err"></p>
     <div class="row" style="gap:8px;justify-content:flex-end;flex-wrap:wrap"><button class="sm sec pairgo">Sign in another device</button><button class="sm sec out">Sign out</button><button class="sm close">Close</button></div>`);
   dlg.querySelector('.toterms')?.addEventListener('click', openTerms);
@@ -10987,7 +10989,7 @@ function openAccount(){
     try {
       const r = await api('/api/account/pair', { method: 'POST', json: {} });
       dlg.querySelector('.pair').innerHTML = `<p>On the other device: in the phone app, <i>Settings</i>, <i>Scan</i> this QR, or scan it with
-        the phone's camera to sign in its browser; or enter the code, in the app's <i>Settings</i> or on this site under <i>Edit…</i>, <i>Sign in with a code</i>.</p>
+        the phone's camera to sign in its browser; or enter the code, in the app's <i>Settings</i> or on this site under <i>Sign in</i>.</p>
         ${r.qr ? `<div class="pairqr" style="max-width:200px;margin:6px 0">${r.qr}</div>` : ''}<p class="paircode">${esc(r.code)}</p><p>It works once, and lasts 10 minutes (until ${hhmm(r.expires)}).</p>`;
       ev.target.textContent = 'A new code';
     }
@@ -11033,10 +11035,10 @@ if (statusCache.editing === 'none') $('#viewonly').style.display = '';
 document.body.classList.toggle('noupload', statusCache.editing === 'none');     // a view-only copy: nothing can be added
 showUpload();
 if (statusCache.editing === 'token') {
-  const b = $('#edit');      // Edit… without a token; with one accepted, only Forget edit token says so
-  b.style.display = editor || account ? 'none' : '';
-  b.textContent = 'Edit…';
-  b.title = 'This copy of the site is view-only. Enter its editing token to change things from here.';
+  const b = $('#edit');      // Sign in, without an account (beside Forget edit token, with the token)
+  b.style.display = account ? 'none' : '';     // shown with the editing token too: signing in to an account takes its place
+  b.textContent = 'Sign in';
+  b.title = accountInfo?.accounts ? 'Sign in to your account, with a code from a device where you\'re signed in' : 'This copy of the site is view-only. Enter its editing token to change things from here.';
   b.onclick = () => openEdit();
   if (editor) {
     const f = $('#forget');

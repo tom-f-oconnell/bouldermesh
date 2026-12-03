@@ -270,7 +270,7 @@ ARG TORCH_VERSION
 # rtmlib (the pose model finding climbers' hands and feet) is installed without its declared dependencies, which
 # would replace Ubuntu's numpy and OpenCV with pip's; it works with Ubuntu's, and onnxruntime's are listed after
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3 python3-pil python3-numpy python3-opencv python3-pip ffmpeg colmap libcudart12 \
+    python3 python3-pil python3-numpy python3-scipy python3-opencv python3-pip ffmpeg colmap libcudart12 \
     openssh-client python3-boto3 python3-cryptography \
     libboost-iostreams1.83.0 libboost-program-options1.83.0 libboost-serialization1.83.0 \
     libopencv-core4.6 libopencv-imgproc4.6 libopencv-imgcodecs4.6 libopencv-calib3d4.6 libopencv-features2d4.6 \
@@ -297,7 +297,7 @@ RUN pip install --no-cache-dir --break-system-packages pytorch-lightning==2.6.6 
  && python3 -c "import io, tarfile, urllib.request; tarfile.open(fileobj=io.BytesIO(urllib.request.urlopen('https://github.com/facebookresearch/sam-3d-body/archive/b5c765a0d89d789985e186d396315e7590887b94.tar.gz').read())).extractall('/opt')" \
  && mv /opt/sam-3d-body-b5c765a0d89d789985e186d396315e7590887b94 /opt/sam-3d-body \
  && test -f /opt/sam-3d-body/LICENSE \
- && python3 -c "import sys; sys.path.insert(0, '/opt/sam-3d-body'); from sam_3d_body import SAM3DBodyEstimator, load_sam_3d_body"
+ && python3 -c "import sys; sys.path.insert(0, '/opt/sam-3d-body'); from sam_3d_body import SAM3DBodyEstimator, load_sam_3d_body; import scipy.optimize, scipy.spatial, scipy.spatial.transform"
 # gsplat (built above against this torch), on machines with a GPU only; it checks it has its compiled CUDA code
 COPY --from=gsplat /wheels /tmp/gsplat
 RUN if ls /tmp/gsplat/*.whl > /dev/null 2>&1; then \
