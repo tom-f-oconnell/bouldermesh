@@ -6899,17 +6899,17 @@ function renderMeshes(filter = true){
     const d = document.createElement('div'); d.className = 'card mesh' + (m.hidden ? ' dim' : '') + (m.id === pinnedMesh ? ' pinned' : '');
     d.dataset.mesh = m.id;
     if (meshCardHeights.has(m.id)) d.style.containIntrinsicSize = `auto ${meshCardHeights.get(m.id)}px`;
-    const sole = soleClimb(m), several = ['groups', 'boulders'].includes(meshKind(m));
+    const sole = soleClimb(m), several = ['groups', 'boulders'].includes(meshKind(m)), own = !editor && mayEditMesh(m.id);
     // its climbs: a boulder's or a pool's, each opening it from where its own photos were taken, and those linked to it
     // (a pool's again only where they can be unlinked here)
     const pooledIds = new Set((m.boulder_climbs || []).map(c => c.id));
     const chips = (m.boulder_climbs || []).map(c => `<span class="chip" data-from="${c.id}" title="${c.view ? `Look at it from where ${esc(c.name)}'s own photos were taken (${plural(c.view.photos, 'photo')})` : `None of ${esc(c.name)}'s own photos were placed in it: opens the climb`}">${c.view ? '👁 ' : ''}${esc(named(c, true))}</span>`).join('')
       + (!editor && sole ? `<span class="chip" data-climb="${sole.id}" title="This climb's photos, videos and where it is">climb details</span>` : '')
-      + m.climbs.filter(c => editor || (c !== sole && !pooledIds.has(c.id))).map(c=>`<span class="chip${c.shared ? ' shared' : ''}" data-climb="${c.id}" ${c.shared ? 'title="Linked by an area as on the same boulder as the climb this was made for: it may not show this climb\'s side"' : ''}>${esc(named(c, true))}${c.shared ? ' <small>same boulder</small>' : ''} <span class="unlink" data-unlink="${c.id}" title="unlink">✕</span></span>`).join('');
+      + m.climbs.filter(c => editor || own || (c !== sole && !pooledIds.has(c.id))).map(c=>`<span class="chip${c.shared ? ' shared' : ''}" data-climb="${c.id}" ${c.shared ? 'title="Linked by an area as on the same boulder as the climb this was made for: it may not show this climb\'s side"' : ''}>${esc(named(c, true))}${c.shared ? ' <small>same boulder</small>' : ''} <span class="${own ? 'ownunlink' : 'unlink'}" data-unlink="${c.id}" title="unlink">✕</span></span>`).join('');
     const n = new Set([...pooledIds, ...m.climbs.map(c => c.id)]).size;
     d.innerHTML = `${m.thumb ? `<img class="mthumb" loading="lazy" alt="" src="/meshes/${m.id}/thumb.small.jpg?v=${m.thumb.v}" title="View it">` : ''}<div class="grow"><span class="name">${meshNameHtml(m)}</span>${m.demo?'<span class="tag">demo</span>':''}${m.replaced_by?'<span class="tag">older version</span>':''}${m.hidden ? `<span class="tag" style="color:var(--bad)" title="Hidden from visitors as a failure: ${esc(m.hidden)}">hidden: failed</span>` : ''}${m.awaits_approval ? '<span class="tag" title="Made from what an account added, which hasn\'t been approved yet: only that account and the site\'s owner see it">waiting to be approved</span>' : ''}${m.shared_by ? `<span class="tag" title="Kept from visitors: ${esc(m.shared_by)} shared it with you">shared by ${esc(m.shared_by)}</span>` : m.kept_to ? `<span class="tag" title="Kept from visitors: an upload in no climbing area, or of a place the site's owner keeps to themselves">${m.kept_to === 'owner' ? 'only the owner sees it' : 'only editors see it'}</span>` : ''}${editor && m.old ? '<span class="tag" title="Made before the rules for what an area meshes last changed (which climbs make one boulder, which photos the filter keeps): to be made again under them">old</span>' : ''}${editor && m.old_data && !m.old ? `<span class="tag" title="A newer mesh, made under the same rules from photos this one lacked, is of every climb this one is of: kept, but left out of visitors' lists of a boulder's meshes">old (data)</span>` : ''}${croppedTag(m)}${pooledTags(m)}${ratingTags(m)}${m.texture === 'hidden' ? '<span class="tag" title="Hidden on the admin page, as not all its photos are clearly free to copy">texture hidden</span>' : m.texture === 'permitted' ? '<span class="tag" title="Made from only its photos that are clearly free to copy">open-photo texture</span>' : ''}<br><small>${esc(m.filename)} · ${fmtSize(m.size)} · ${m.source==='upload'?'uploaded':'reconstructed'} ${fmtWhen(m.created)} · 📍 ${fmtLL(m.lat,m.lng)}${m.cleanup?.hidden ? ` · ${m.cleanup.hidden} stray piece${m.cleanup.hidden === 1 ? '' : 's'} hidden` : ''}${m.orientation ? ` · ${downSummary(m.orientation)}` : ''}</small>
         <div class="chips">${several ? `<details class="mclimbs"${climbListsOpen.has(m.id) ? ' open' : ''}><summary>${plural(n, 'climb')}</summary><div class="chips">${chips}</div></details>` : chips}
-          ${editor ? '<select class="linksel" style="width:auto;padding:1px 6px;font-size:11px"><option value="">+ link climb…</option></select>' : ''}</div></div>
+          ${editor || own ? `<select class="${own ? 'ownlink' : 'linksel'}" style="width:auto;padding:1px 6px;font-size:11px" title="Which climb this is a mesh of: one here, or any climb's Mountain Project page (added here if it isn't yet, and the upload put in its area)"><option value="">+ link climb…</option><option value="url">a Mountain Project link…</option></select>` : ''}</div></div>
       <div class="row" style="flex-direction:column;align-items:stretch;gap:4px">
         <button class="sm view">View</button>
         ${m.lat!=null?'<button class="sm sec fly">Map</button>':'<button class="sm sec setll">Set coords</button>'}
@@ -6978,17 +6978,36 @@ function renderMeshes(filter = true){
       c?.view ? viewMesh(m.id, c.id, 'meshes') : openClimb(ch.dataset.from, true, m.id);
     });
     d.querySelectorAll('[data-unlink]').forEach(x => x.onclick = async ev => { ev.stopPropagation(); if (!ask('Take this climb off this mesh? Linking it again puts it back.')) return; await api(`/api/meshes/${m.id}/links/${x.dataset.unlink}`, {method:'DELETE'}); refreshMeshes(); refreshClimbs(); });
-    const link = d.querySelector('.linksel');
+    const link = d.querySelector('.linksel, .ownlink');
     if (link) {     // its climbs listed only once it's opened: hundreds of options on every card made each sort take seconds
-      const fill = () => { if (link.options.length > 1) return; link.insertAdjacentHTML('beforeend', climbsPick.map(c => `<option value="${c.id}">${esc(named(c, true))}</option>`).join('')); };
+      const fill = () => { if (link.options.length > 2) return; link.insertAdjacentHTML('beforeend', climbsPick.map(c => `<option value="${c.id}">${esc(named(c, true))}</option>`).join('')); };
       link.addEventListener('pointerdown', fill);
       link.addEventListener('focus', fill);
-      link.onchange = async ev => { if (!ev.target.value) return; await api(`/api/meshes/${m.id}/links`, {method:'POST', json:{climb_id: ev.target.value}}); toast('Linked'); refreshMeshes(); refreshClimbs(); };
+      link.onchange = async ev => {
+        const v = ev.target.value;
+        ev.target.value = '';
+        if (v === 'url') return linkByUrl(m);
+        if (!v) return;
+        await api(`/api/meshes/${m.id}/links`, {method:'POST', json:{climb_id: v}}); toast('Linked'); refreshMeshes(); refreshClimbs();
+      };
     }
     el.appendChild(d);
   }
   if (openClimbEl && openClimbId && !climbHome?.jobs) placeClimb(openClimbEl, openClimbId);     // the list was made again around it
   meshScrollRestore();
+}
+// Link a mesh to a climb by its Mountain Project page (a climb not here yet is read and added, which can take a minute,
+// as Mountain Project asks), its upload put in that climb's area
+async function linkByUrl(m){
+  const url = prompt('The climb\'s Mountain Project link (https://www.mountainproject.com/route/…):', '')?.trim();
+  if (!url) return;
+  toast('Reading its page on Mountain Project: up to a minute or so…', 60000);
+  try {
+    const r = await api(`/api/meshes/${m.id}/links`, {method:'POST', json:{url}});
+    if (r.pending) toast('Its page is still being read: the mesh is linked once it is (look again in a few minutes).', 10000);
+    else toast(`Linked to ${named(r.climb)}` + (r.area?.name ? `, and put in ${r.area.name}` : ''), 6000);
+  } catch (e) { return toast(e.message, 10000); }
+  refreshMeshes(); refreshClimbs(); refreshProjects().catch(() => {});
 }
 // via: how it was asked for, for the server's record of what's viewed (reportView())
 // The climb a phone names over the view, as it shows nothing else there: the one a boulder's mesh is seen from, or the

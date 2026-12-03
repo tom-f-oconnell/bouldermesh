@@ -386,9 +386,11 @@ with tempfile.TemporaryDirectory() as tmp:
         assert hide(own, BO)[0] in (403, 404) and hide(own, None)[0] == 401
         assert hide(joined, ANA)[0] == 403 and hide(pooled, ANA)[0] == 403 and hide(joined, AUTH)[0] == 200
         assert hide(own, ANA, {"rock": True})[0] == 400 and hide(own, ANA, {"splat": 1})[0] == 400 and hide(own, ANA, {})[0] == 400
-        # its stray pieces, facing and climbs' lines: edited by Ana as an editor may, on hers alone (Dec 3, 2026)
+        # its stray pieces, facing, climbs' lines and climbs: edited by Ana as an editor may, on hers alone (Dec 3, 2026)
         edits = (("PATCH", "heading", {"deg": 90}), ("POST", "cleanup", {}), ("POST", "cleanup/undo", {}), ("PATCH", "cleanup", {"removed": []}),
-                 ("DELETE", "cleanup", None), ("POST", f"lines/{'c' * 12}", {"hidden": True}), ("DELETE", f"lines/{'c' * 12}", None))
+                 ("DELETE", "cleanup", None), ("POST", f"lines/{'c' * 12}", {"hidden": True}), ("DELETE", f"lines/{'c' * 12}", None),
+                 # and which climbs it's of (Dec 3, 2026: a Mountain Project route's link, read and added if it's not here)
+                 ("POST", "links", {"climb_id": "c" * 12}), ("DELETE", f"links/{'c' * 12}", None))
         for method, what, body in edits:
             assert req(B, method, f"/api/meshes/{own}/{what}", body, ANA)[0] not in (401, 403), (method, what)
             for other in (joined, pooled):

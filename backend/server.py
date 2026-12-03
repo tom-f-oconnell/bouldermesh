@@ -16194,10 +16194,13 @@ USER_MAY = (("POST", r"/api/meshes/[0-9a-f]+/beta/sets"), ("PATCH", r"/api/meshe
             # its own upload's mesh edited as an editor may (OWN_MESH_EDITS)
             *(("POST", r"/api/meshes/[0-9a-f]+/cleanup(/edit|/undo)?"), ("PATCH", r"/api/meshes/[0-9a-f]+/cleanup"),
               ("DELETE", r"/api/meshes/[0-9a-f]+/cleanup"), ("PATCH", r"/api/meshes/[0-9a-f]+/heading"),
-              ("POST", r"/api/meshes/[0-9a-f]+/lines/[0-9a-f]+"), ("DELETE", r"/api/meshes/[0-9a-f]+/lines/[0-9a-f]+")))
+              ("POST", r"/api/meshes/[0-9a-f]+/lines/[0-9a-f]+"), ("DELETE", r"/api/meshes/[0-9a-f]+/lines/[0-9a-f]+"),
+              # and which climbs it's of (a Mountain Project route's link: link_by_url())
+              ("POST", r"/api/meshes/[0-9a-f]+/links"), ("DELETE", r"/api/meshes/[0-9a-f]+/links/[0-9a-f]+")))
 # what an account may change of a mesh only where it's its own upload's alone (scene_own(), as its splat and panorama, the
-# user's Dec 3, 2026): its stray pieces, its facing, and its climbs' lines
-OWN_MESH_EDITS = re.compile(r"/api/meshes/([0-9a-f]+)/(cleanup(/edit|/undo)?|heading|lines/[0-9a-f]+)")
+# user's Dec 3, 2026): its stray pieces, its facing, its climbs' lines, and which climbs it's of (OWN_LINKS)
+OWN_MESH_EDITS = re.compile(r"/api/meshes/([0-9a-f]+)/(cleanup(/edit|/undo)?|heading|lines/[0-9a-f]+|links(/[0-9a-f]+)?)")
+OWN_LINKS = re.compile(r"/api/meshes/([0-9a-f]+)/links(/[0-9a-f]+)?")   # an editor may change these only of its own upload's
 # what an editor may not change, of what the editing token may: the owner's alone (is_owner()). Deleting a project is
 # checked where it's done, as an editor may delete its own.
 OWNER_ONLY = (("DELETE", r"/api/meshes/[0-9a-f]+"), ("DELETE", r"/api/climbs/[0-9a-f]+"), ("DELETE", r"/api/campaigns/[0-9a-f]+"),
@@ -17075,6 +17078,84 @@ def review_area(pid: str) -> dict:
 def area_settled(rec: dict | None) -> bool:
     """Whether an upload's area counts for who may approve it: a person chose it, or the owner looked it over."""
     return bool(rec and rec.get("name") and (not rec.get("auto") or rec.get("reviewed")))
+
+
+def area_from_climb(mid: str, cid: str, who: dict | None) -> dict | None:
+    """An upload's area, once its mesh is linked to a climb: the climb's area, a level above its lowest (its boulder or
+    wall), as match_area() puts an upload in the area that holds its boulders. Over the area its GPS found, and over a
+    choice: the climb says where it is (a sport climb, say, by a bouldering area). Returns the project's area record, or
+    None where the mesh isn't an upload's or the climb has no area."""
+    m = q("SELECT source FROM meshes WHERE id=?", mid, one=True)
+    pid = (m or {}).get("source") or ""
+    if not pid.startswith("project:"):
+        return None
+    pid = pid.removeprefix("project:")
+    proj = q("SELECT kind, area FROM projects WHERE id=?", pid, one=True)
+    c = q("SELECT name, area_path, data FROM climbs WHERE id=?", cid, one=True)
+    path = [str(a) for a in json.loads((c or {}).get("area_path") or "[]")]
+    if not proj or proj["kind"] != "user" or not path:
+        return None
+    urls = list((json.loads(c["data"] or "{}").get("area_urls") or []))
+    ids = [(re.search(r"mountainproject\.com/area/(\d+)", u or "") or [None, None])[1] for u in urls] if len(urls) == len(path) else [None] * len(path)
+    i = max(0, len(path) - 2)
+    ch = area_choice({"mp_id": ids[i], "name": path[i], "path": path[:i + 1], "mp_up": [x for x in ids[:i] if x]})
+    rec = json.loads(proj["area"]) if proj["area"] else {}
+    rec.update(ch, auto=False, chosen_at=time.time(), chosen_by=(who or {}).get("name") or "the owner", from_climb=cid,
+               why=f"the area of {c['name']}, the climb its mesh was linked to",
+               choices=[ch] + [x for x in rec.get("choices") or [] if (x.get("mp_id"), x.get("name")) != (ch["mp_id"], ch["name"])])
+    q("UPDATE projects SET area=?, area_campaign=? WHERE id=?", json.dumps(rec), ch.get("campaign"), pid, write=True)
+    append_log(pid, f"area: {ch.get('campaign_name') or ch['name']}, {c['name']}'s, as its mesh was linked to it")
+    return rec
+
+
+LINK_WAIT = 75.0    # seconds a request to link a mesh to a climb by its page waits for that page (Cloudflare gives up at 100)
+
+
+def link_by_url(mid: str, url: str, who: dict | None) -> tuple[dict, int]:
+    """Link a mesh to the climb a page is of (a Mountain Project route's, say), read and added here if it isn't yet,
+    and put its upload in that climb's area (area_from_climb()). Mountain Project asks for a minute between pages, so
+    one that isn't read in LINK_WAIT is linked once it is, the answer saying so (202)."""
+    url = url.strip()
+    if url and "://" not in url:
+        url = "https://" + url
+    if not url or climbs_mod.adapter_for_url(url) is None:
+        return {"error": "that isn't a climb's page: give a Mountain Project route's link"}, 400
+    if is_area_url(url):
+        return {"error": "that's an area's page: give one climb's (a Mountain Project route's link)"}, 400
+    if not q("SELECT 1 FROM meshes WHERE id=?", mid, one=True):
+        return {"error": "no such mesh"}, 404
+    rid = climbs_mod.mountainproject.ROUTE_RE.search(url) if "mountainproject.com" in url else None
+    known = q("SELECT id, data FROM climbs WHERE source='mountainproject' AND source_id=?", rid[1], one=True) if rid else None
+    if known and (json.loads(known["data"] or "{}").get("raw") or {}).get("stub"):
+        known = None    # only an area's table's line of it: its own page has its area and where it is
+    done: dict = {}
+
+    def run() -> None:
+        try:
+            cid = known["id"] if known else None
+            if not cid:
+                recs = [c for c in climbs_mod.fetch_climb_url(url, include_children=False) if c.kind != "area"]
+                if not recs:
+                    done["error"] = "no climb was found on that page"
+                    return
+                cid = upsert_climb(recs[0])
+            link_mesh(mid, cid, None)
+            rec = area_from_climb(mid, cid, who)
+            name = (q("SELECT name FROM climbs WHERE id=?", cid, one=True) or {}).get("name")
+            record_change(who, "link", mid, cid, f"linked to {name} ({url})")
+            done.update(climb=climb_row(cid), area=area_view(json.dumps(rec)) if rec else None)
+        except Exception as e:  # noqa: BLE001 - said to whoever asked, or in the log if they've stopped waiting
+            done["error"] = f"its page couldn't be read: {type(e).__name__}: {e}"
+            print(f"error: linking mesh {mid} to {url}: {done['error']}", flush=True)
+
+    t = threading.Thread(target=run, daemon=True, name=f"link-{mid}")
+    t.start()
+    t.join(LINK_WAIT)
+    if t.is_alive():
+        return {"pending": True, "error": None}, 202
+    if done.get("error"):
+        return {"error": done["error"]}, 502 if "couldn't be read" in done["error"] else 400
+    return {"linked": True, **done}, 201
 
 
 def area_view(raw: str | None) -> dict | None:
@@ -19360,7 +19441,7 @@ class Handler(BaseHTTPRequestHandler):
                 why = "accept the site's terms first (your account's page)"
             else:
                 why, code, headers = "editing this site needs its token", 401, {"WWW-Authenticate": 'Bearer realm="BoulderMesh"'}
-        elif EDIT_TOKEN and not self.is_owner() and self.owner_only() and self.is_editor():
+        elif EDIT_TOKEN and not self.is_owner() and self.owner_only() and self.is_editor() and not self.own_links():
             why = "only the site's owner may do that, not an editor"
         elif self.cross_site():
             why = "refused: sent from another site's page"
@@ -19423,6 +19504,13 @@ class Handler(BaseHTTPRequestHandler):
         m = OWN_MESH_EDITS.fullmatch(p)
         me = self.who() or OWNER
         return not m or not limited(me) or m[1] in scene_own(me["id"], m[1])
+
+    def own_links(self) -> bool:
+        """Whether this request changes which climbs a mesh is of (OWN_LINKS) that's of the sender's own upload alone
+        (scene_own()): an editor's, which OWNER_ONLY would otherwise refuse."""
+        m = OWN_LINKS.fullmatch(urlparse(self.path).path)
+        me = self.who()
+        return bool(m and me and me.get("id") and m[1] in scene_own(me["id"], m[1]))
 
     def own_set(self, mid: str, sid: str) -> bool:
         """Whether whoever asks may change a set of beta: the site's owner any, an editor any shared, an account its own."""
@@ -20965,9 +21053,12 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/links", p)
             if m:
                 body = self.read_json()
+                if body.get("url"):     # a climb's page (a Mountain Project route's), read here if it isn't yet
+                    return self.send_json(*link_by_url(m[1], str(body["url"]), self.who()))
                 if not q("SELECT 1 FROM climbs WHERE id=?", body.get("climb_id"), one=True):
                     return self.send_json({"error": "unknown climb"}, 404)
                 link_mesh(m[1], body["climb_id"], body.get("note"))
+                area_from_climb(m[1], body["climb_id"], self.who())
                 return self.send_json({"linked": True}, 201)
 
             m = re.fullmatch(r"/api/climbs/([0-9a-f]+)/boulder/read", p)

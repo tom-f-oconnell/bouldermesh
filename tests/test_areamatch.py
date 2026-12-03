@@ -256,3 +256,35 @@ d = project("adds", LAT, LNG)
 (server.PROJECTS / d / server.CAPTURE_FILE).write_text(json.dumps({"mesh": "m1", "shots": []}))
 assert server.match_area(d) is None
 print("server OK")
+
+# A mesh linked to a climb by its Mountain Project page (server.link_by_url()): the page read once (here, made up), the
+# climb added and linked, and its upload put in the climb's area, a level above its wall, over the area its GPS found;
+# a climb already here isn't read again
+from climbs.common import Climb  # noqa: E402
+
+mid = server.new_id()
+server.q("INSERT INTO meshes(id,name,filename,source,created) VALUES(?,?,?,?,?)", mid, "in the park", "mesh.glb", f"project:{a}", 1.0, write=True)
+reads = []
+ROUTE = "https://www.mountainproject.com/route/105895926/johnny-cant-lead"
+
+
+def read_route(url, include_children=True, **_):
+    reads.append(url)
+    return [Climb(source="mountainproject", source_id="105895926", url=url, name="Johnny Can't Lead", kind="route", grade="5.11a",
+                  area_path=["California", "Malibu Creek State Park", "Ghetto Wall"],
+                  area_urls=[f"https://www.mountainproject.com/area/{i}/x" for i in ("1", "105870845", "105870856")])]
+
+
+server.climbs_mod.fetch_climb_url = read_route
+for bad in ("https://example.com/route/1", "https://www.mountainproject.com/area/105870845/malibu-creek-state-park"):
+    assert server.link_by_url(mid, bad, None)[1] == 400, bad
+got, status = server.link_by_url(mid, ROUTE.removeprefix("https://"), {"name": "someone"})
+assert status == 201 and got["climb"]["name"] == "Johnny Can't Lead" and got["area"]["name"] == "Malibu Creek State Park", got
+rec = json.loads(server.q("SELECT area FROM projects WHERE id=?", a, one=True)["area"])
+assert not rec["auto"] and rec["mp_id"] == "105870845" and rec["path"] == ["California", "Malibu Creek State Park"] and rec["chosen_by"] == "someone", rec
+assert [c["name"] for c in rec["choices"]][:2] == ["Malibu Creek State Park", "Hidden Bouldering"] and rec["position"], rec
+assert server.match_area(a, again=True, fetch_page=page)["name"] == "Malibu Creek State Park", "the climb's area stays"
+cid = got["climb"]["id"]
+assert server.q("SELECT 1 FROM mesh_links WHERE mesh_id=? AND climb_id=?", mid, cid, one=True)
+assert server.link_by_url(mid, ROUTE, None)[1] == 201 and reads == [ROUTE], "a climb already here isn't read again"
+print("linked by a climb's page OK")
