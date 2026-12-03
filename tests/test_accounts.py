@@ -386,6 +386,20 @@ with tempfile.TemporaryDirectory() as tmp:
         assert hide(own, BO)[0] in (403, 404) and hide(own, None)[0] == 401
         assert hide(joined, ANA)[0] == 403 and hide(pooled, ANA)[0] == 403 and hide(joined, AUTH)[0] == 200
         assert hide(own, ANA, {"rock": True})[0] == 400 and hide(own, ANA, {"splat": 1})[0] == 400 and hide(own, ANA, {})[0] == 400
+        # its stray pieces, facing and climbs' lines: edited by Ana as an editor may, on hers alone (Dec 3, 2026)
+        edits = (("PATCH", "heading", {"deg": 90}), ("POST", "cleanup", {}), ("POST", "cleanup/undo", {}), ("PATCH", "cleanup", {"removed": []}),
+                 ("DELETE", "cleanup", None), ("POST", f"lines/{'c' * 12}", {"hidden": True}), ("DELETE", f"lines/{'c' * 12}", None))
+        for method, what, body in edits:
+            assert req(B, method, f"/api/meshes/{own}/{what}", body, ANA)[0] not in (401, 403), (method, what)
+            for other in (joined, pooled):
+                assert req(B, method, f"/api/meshes/{other}/{what}", body, ANA)[0] == 403, (method, what, other)
+            assert req(B, method, f"/api/meshes/{own}/{what}", body, BO)[0] == 403 and req(B, method, f"/api/meshes/{own}/{what}", body, None)[0] == 401
+        assert req(B, "PATCH", f"/api/meshes/{own}", {"name": "x"}, ANA)[0] in (401, 403), "not its name: that's an editor's still"
+        assert req(B, "GET", f"/api/meshes/{own}/heading", headers=ANA)[0] == 200
+        # comparing two of its own uploads' meshes: its, as an editor's; not another's
+        for key in (own, joined):
+            assert req(B, "GET", f"/api/compare/{key}", headers=ANA)[0] not in (401, 403), key
+            assert req(B, "GET", f"/api/compare/{key}", headers=BO)[0] == 403 and req(B, "GET", f"/api/compare/{key}")[0] == 403
         (tmp / "data" / "meshes" / own / "scene.splat").write_bytes(b"x" * 32)
         st, _, e = req(B, "GET", f"/meshes/{own}/scene.splat", headers=AUTH)
         assert st == 403 and "hidden for this mesh" in e["error"], (st, e)

@@ -15744,7 +15744,14 @@ USER_MAY = (("POST", r"/api/meshes/[0-9a-f]+/beta/sets"), ("PATCH", r"/api/meshe
             ("POST", r"/api/gyms/[0-9a-f]{8}/replicas"), ("POST", r"/api/gyms/[0-9a-f]{8}/replicas/[0-9a-f]{8}/share"),
             ("DELETE", r"/api/projects/[0-9a-f]+"), ("POST", r"/api/submissions/[0-9a-f]+/(approve|decline)"),
             # a large file of its own (a video, from the Upload tab) sent in parts, for the request that adds it to name
-            ("POST", r"/api/uploads"), ("POST", r"/api/uploads/[0-9a-f]{12}"))
+            ("POST", r"/api/uploads"), ("POST", r"/api/uploads/[0-9a-f]{12}"),
+            # its own upload's mesh edited as an editor may (OWN_MESH_EDITS)
+            *(("POST", r"/api/meshes/[0-9a-f]+/cleanup(/edit|/undo)?"), ("PATCH", r"/api/meshes/[0-9a-f]+/cleanup"),
+              ("DELETE", r"/api/meshes/[0-9a-f]+/cleanup"), ("PATCH", r"/api/meshes/[0-9a-f]+/heading"),
+              ("POST", r"/api/meshes/[0-9a-f]+/lines/[0-9a-f]+"), ("DELETE", r"/api/meshes/[0-9a-f]+/lines/[0-9a-f]+")))
+# what an account may change of a mesh only where it's its own upload's alone (scene_own(), as its splat and panorama, the
+# user's Dec 3, 2026): its stray pieces, its facing, and its climbs' lines
+OWN_MESH_EDITS = re.compile(r"/api/meshes/([0-9a-f]+)/(cleanup(/edit|/undo)?|heading|lines/[0-9a-f]+)")
 # what an editor may not change, of what the editing token may: the owner's alone (is_owner()). Deleting a project is
 # checked where it's done, as an editor may delete its own.
 OWNER_ONLY = (("DELETE", r"/api/meshes/[0-9a-f]+"), ("DELETE", r"/api/climbs/[0-9a-f]+"), ("DELETE", r"/api/campaigns/[0-9a-f]+"),
@@ -18839,6 +18846,22 @@ class Handler(BaseHTTPRequestHandler):
         proj = q("SELECT user_id, deleted_at FROM projects WHERE id=?", m[1], one=True)
         return proj is None or (proj["user_id"] == me["id"] and proj["deleted_at"] is None)
 
+    def compares_own(self, key: str) -> bool:
+        """Whether an account (not an editor) may compare this mesh with another: one made from an upload of its own, any
+        version of it (the user, Dec 3, 2026: a comparison link of two of its own works for it)."""
+        me = self.who()
+        if me is None or not me.get("accepted") or not re.fullmatch(r"[0-9a-f]+", key):
+            return False
+        return bool(q("SELECT 1 FROM meshes m JOIN projects p ON m.source = 'project:' || p.id WHERE m.id=? AND p.user_id=? "
+                      "AND p.deleted_at IS NULL", key, me["id"], one=True))
+
+    def own_mesh(self, p: str) -> bool:
+        """Whether whoever asks may edit the mesh a path names (OWN_MESH_EDITS): an editor any, an account its own
+        upload's alone (scene_own()). True for paths that edit none."""
+        m = OWN_MESH_EDITS.fullmatch(p)
+        me = self.who() or OWNER
+        return not m or not limited(me) or m[1] in scene_own(me["id"], m[1])
+
     def own_set(self, mid: str, sid: str) -> bool:
         """Whether whoever asks may change a set of beta: the site's owner any, an editor any shared, an account its own."""
         me = self.who() or OWNER
@@ -19193,8 +19216,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(info) if info else self.send_json({"error": "no such A/B test"}, 404)
             m = re.fullmatch(r"/api/compare/([^/]+?)(\.glb)?", p)
             if m:   # a mesh, or an A/B test's run, simplified for the page comparing two: made first if need be
-                if READ_ONLY or (EDIT_TOKEN and not self.is_editor()):
-                    return self.send_json({"error": "only editors compare meshes"}, 403)
+                if READ_ONLY or (EDIT_TOKEN and not self.is_editor() and not self.compares_own(m[1])):
+                    return self.send_json({"error": "only editors compare meshes, and an account its own uploads'"}, 403)
                 got = compare_shape(m[1])
                 if got["state"] == "missing":
                     return self.send_json({"error": "no such mesh here"}, 404)
@@ -19824,6 +19847,8 @@ class Handler(BaseHTTPRequestHandler):
         me = self.who() or OWNER
         if not self.own_project(p):
             return self.send_json({"error": "that isn't yours to change"}, 403)
+        if not self.own_mesh(p):
+            return self.send_json({"error": "that mesh isn't of your own upload alone: an editor may"}, 403)
         try:
             # ---- projects
             if p == "/api/projects":
@@ -20624,6 +20649,8 @@ class Handler(BaseHTTPRequestHandler):
         p = urlparse(self.path).path
         if self.refused():
             return
+        if not self.own_mesh(p):
+            return self.send_json({"error": "that mesh isn't of your own upload alone: an editor may"}, 403)
         try:
             body = self.read_json()
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/beta/sets/([0-9a-z]+)", p)
@@ -20691,6 +20718,8 @@ class Handler(BaseHTTPRequestHandler):
         p = urlparse(self.path).path
         if self.refused():
             return
+        if not self.own_mesh(p):
+            return self.send_json({"error": "that mesh isn't of your own upload alone: an editor may"}, 403)
         m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/lines/([0-9a-f]+)", p)
         if m:   # a climb's hand-drawn line gone: its videos' line is its line again
             if not (MESHES / m[1]).is_dir():

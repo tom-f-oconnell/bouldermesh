@@ -172,10 +172,10 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   body.readonly .w,body.readonly .del,body.readonly .editll,body.readonly .details,body.readonly .linksel,body.readonly .unlink,body.readonly .harvest,
   body.readonly .rec,body.readonly .retry,body.readonly #p-interrupted,body.readonly button.back,body.readonly button.all,body.readonly label.file,
   body.readonly .stopnow,body.readonly .stoplater,body.readonly .resume,body.readonly .retryfailed,body.readonly .checknew,body.readonly .refilter,body.readonly .rebuildchanged,
-  body.readonly .rebuildall,body.readonly .boulders,body.readonly .meshboulder,body.readonly .setll,body.readonly #pieces .edit,body.readonly #pieces .redo,body.readonly .rebuild,
+  body.readonly .rebuildall,body.readonly .boulders,body.readonly .meshboulder,body.readonly .setll,body.readonly:not(.ownmesh) #pieces .edit,body.readonly:not(.ownmesh) #pieces .redo,body.readonly .rebuild,
   body.readonly .findsize,body.readonly button.find,body.readonly:not(.account) button.mark,body.readonly:not(.account) #vbadd,
-  body.readonly .tryskipped,body.readonly .editopt,body.readonly .pause,body.readonly .unpause,body.readonly #pieces .undo,
-  body.readonly #nearby [data-save],body.readonly #nearby [data-unedit],
+  body.readonly .tryskipped,body.readonly .editopt,body.readonly .pause,body.readonly .unpause,body.readonly:not(.ownmesh) #pieces .undo,
+  body.readonly:not(.ownmesh) #nearby [data-save],body.readonly:not(.ownmesh) #nearby [data-unedit],
   body.readonly .tabs button[data-tab=jobs],body.notowner .tabs button[data-tab=jobs],body.noupload .tabs button[data-tab=upload],
   body.readonly .projs,body.readonly .campacts{display:none!important}
   /* what an editor may not do: the site's owner's alone (OWNER_ONLY in server.py): deleting, areas' jobs, harvesting and meshing
@@ -2743,7 +2743,7 @@ async function attachPieces(gltf, id, lod = null, v = null, got = null){
     });
     pieces = { id, record, parts, editing: false, lod, total: all.length };
     applyPieces();
-    if (!editor) slimPieces();
+    if (!mayEditMesh(id)) slimPieces();
     return '';
   } catch (e) { pieces = null; return `Showing the whole mesh, as its list of stray pieces wouldn't load: ${e.message}`; }
 }
@@ -3989,6 +3989,7 @@ async function loadMeshUrl(url, filename, label, id, local = false){
   stopDetail();
   clearNearby();
   shownMesh = id || null;
+  ownMeshClass();
   $('#vshare').disabled = !shownMesh || !linkable;
   showRate(true); showBetaButtons();
   if (CHOOSE && id && betaState?.mid !== id) startBeta(id).then(() => {
@@ -4628,8 +4629,8 @@ function renderNearby(){
     return `<div class="turn"><div>Turning <b>${esc(name)}</b>: ${facingText(saved)}${saved?.detail && saved.source !== 'edited' ? ` (${esc(saved.detail)})` : ''}.</div>
       <div class="row"><button class="sm sec" data-turn="-15">⟲ 15°</button><input type="range" id="nb-turn" min="0" max="359" step="1" value="${Math.round(((h % 360) + 360) % 360)}" aria-label="Facing, degrees">
       <button class="sm sec" data-turn="15">15° ⟳</button><span id="nb-deg">${Math.round(((h % 360) + 360) % 360)}°</span></div>
-      <div class="row"><button class="sm" data-save ${editor ? '' : 'disabled title="Only an editor can save it"'}>Save facing</button><button class="sm sec" data-undo>Undo</button><button class="sm sec" data-done>Done</button>
-      ${saved?.source === 'edited' ? `<button class="sm sec" data-unedit ${editor ? '' : 'disabled'}>Back to worked out</button>` : ''}</div></div>`;
+      <div class="row"><button class="sm" data-save ${mayEditMesh(picked) ? '' : `disabled title="${editor || !account ? 'Only an editor can save it' : 'Only an editor can save it: it isn\'t of your own upload'}"`}>Save facing</button><button class="sm sec" data-undo>Undo</button><button class="sm sec" data-done>Done</button>
+      ${saved?.source === 'edited' ? `<button class="sm sec" data-unedit ${mayEditMesh(picked) ? '' : 'disabled'}>Back to worked out</button>` : ''}</div></div>`;
   })() : '';
   el.classList.toggle('turning', !!turning);
   el.innerHTML = `<div class="head"><b>Nearby</b><button class="sm sec" data-close aria-label="Close">✕</button></div>
@@ -5316,7 +5317,17 @@ const projectsHere = list => isOwner() ? list : list.filter(myProject);
 const projectsUrl = () => isOwner() ? '/api/projects' : '/api/projects?mine=1';
 // the ids of this account's own projects, as last fetched: a mesh of one (an upload of its own) has Reconstruct on its card
 let myProjectIds = new Set();
-const setMyProjects = list => { myProjectIds = new Set(list.filter(myProject).map(p => p.id)); };
+const setMyProjects = list => { myProjectIds = new Set(list.filter(myProject).map(p => p.id)); ownMeshClass(); };
+// Whether this browser may edit a mesh's stray pieces, facing and climbs' lines: an editor any, an account its own
+// upload's mesh made of it alone (server.py's scene_own(), which checks again: not a capture's added to another's, nor a
+// boulder's)
+function mayEditMesh(id){
+  if (editor) return true;
+  const m = id && meshesById[id], pid = m?.source?.startsWith('project:') ? m.source.slice(8) : null;
+  return !!(account?.accepted && pid && myProjectIds.has(pid) && !m.adds_to && !m.boulder);
+}
+// the page's class for the mesh shown being one this account may edit, which shows the editors' buttons for it
+function ownMeshClass(){ document.body.classList.toggle('ownmesh', !editor && !!shownMesh && mayEditMesh(shownMesh)); }
 // The owner's own are on Upload and, with everyone's, under Jobs: a second card there (projectTwins), made with the first
 // and filled in (its photos, its log) only while Jobs shows it
 const projectTwins = new Map();
@@ -8476,7 +8487,7 @@ function showLinesButton(){
       + (editor ? " A red line is in doubt: a third or more of its videos' holds are beyond a reach of it, and visitors don't see it. Towards orange, it's nearly so." : '')
     : "Show each climb's line: where the climbers in its videos went";
   const d = $('#vldraw');
-  d.hidden = !(editor && st?.of?.length && st.mid === shownMesh) || !!thumbMode;
+  d.hidden = !(mayEditMesh(st?.mid) && st?.of?.length && st.mid === shownMesh) || !!thumbMode;
   d.setAttribute('aria-pressed', String(!!lineDraw));
 }
 function clearLines(){
@@ -8605,7 +8616,7 @@ const hasLine = climb => !!lineState && (lineState.lines.some(l => l.climb === c
 const lineHidden = climb => !!lineState?.of.find(c => c.climb === climb)?.hidden;
 const hideLineTitle = climb => lineHidden(climb) ? 'Show its line to visitors again' : 'Hide its line from visitors: its holds and videos stay';
 function lineButtons(climb){
-  if (!editor || lineState?.mid !== betaState?.mid || !lineState?.of.some(c => c.climb === climb)) return '';
+  if (!mayEditMesh(lineState?.mid) || lineState?.mid !== betaState?.mid || !lineState?.of.some(c => c.climb === climb)) return '';
   return `<span class="grow"></span><button class="sm sec ldraw" title="${hasLine(climb) ? 'Draw its line again by hand' : 'Draw its line by hand'}">✎ line</button>`
     + (hasLine(climb) ? `<button class="sm sec lhide" title="${hideLineTitle(climb)}">${lineHidden(climb) ? 'Show' : 'Hide'} line</button>` : '');
 }
@@ -8662,7 +8673,7 @@ function renderLineDraw(){
 $('#vldraw').onclick = () => lineDraw ? stopLineDraw() : openLineDraw();
 function openLineDraw(which){
   const st = lineState;
-  if (!editor || !st?.of?.length || st.mid !== shownMesh || !current) return;
+  if (!mayEditMesh(st?.mid) || !st?.of?.length || st.mid !== shownMesh || !current) return;
   if (betaState?.marking) setMarking(false);
   const climb = st.of.find(c => c.climb === which)?.climb || (st.pick && st.of.some(c => c.climb === st.pick) ? st.pick : null) || (viewedClimb && st.of.some(c => c.climb === viewedClimb) ? viewedClimb : null)
     || (st.of.find(c => !c.drawn && !st.lines.some(l => l.climb === c.climb)) || st.of[0]).climb;      // the one picked out; else the first with no line
@@ -9369,7 +9380,9 @@ async function compareShape(s, say){
 }
 const kFaces = n => n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1000)}k`;
 async function openPair(keys){
-  if (!editor) return toast('Only editors can compare two meshes', 8000);
+  const ownPair = () => keys.every(k => { const m = meshesById[k]; return m?.source?.startsWith('project:') && myProjectIds.has(m.source.slice(8)); });
+  if (!editor && account?.accepted && !myProjectIds.size) try { setMyProjects(await api('/api/projects?mine=1')); } catch {}
+  if (!editor && !(account?.accepted && ownPair())) return toast('Only editors can compare two meshes, and an account two of its own uploads\'', 8000);
   if (keys.length !== 2 || keys[0] === keys[1]) return toast('A comparison link names two different meshes: /m/<one>+<other>', 8000);
   const items = [];
   try {
