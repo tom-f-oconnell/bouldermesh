@@ -640,6 +640,14 @@ def links_site(tmp: Path) -> None:
         assert out.startswith(b"HTTP/1.0 301") and b"Location: /c/the-mandala\r\n" in out, out[:300]
         st, _, page = req(B, "GET", "/c/nobody-at-all")
         assert st == 404 and b'name="robots" content="noindex"' in page, st
+        # a climb's id (the page's new tab of its details): on to its link, the query kept
+        with sqlite3.connect(tmp / "data" / "bouldermesh.sqlite") as con:
+            con.execute("INSERT INTO climbs(id,source,source_id,url,name,kind,grade,boulder_name,area_path,data,created) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?)", ("abcdef012345", "test", "c9", None, "Lone Arete", "boulder", "V1",
+                                                          "Lone Boulder", '["Nevada", "Lone Boulder"]', "{}", 9))
+        out = raw_request(port, f"GET /c/abcdef012345?details HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode())
+        assert out.startswith(b"HTTP/1.0 301") and b"Location: /c/lone-arete?details\r\n" in out, out[:300]
+        assert req(B, "GET", "/c/fedcba543210")[0] == 404, "an id that's no climb's"
         st, _, page = req(B, "GET", "/b/mandala-boulder")
         assert st == 200 and b"Mandala Boulder in 3D \xc2\xb7 Buttermilks, Bishop \xc2\xb7 2 meshes." in page, page[:1500]
         assert req(B, "GET", f"/m/{mids[1]}")[0] == 200 and req(B, "GET", "/m/0123456789ab")[0] == 404

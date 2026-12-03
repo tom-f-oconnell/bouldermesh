@@ -19022,6 +19022,10 @@ def link_page(kind: str, key: str, embed: bool = False, newest: bool = False) ->
         title = ", ".join(own[:3]) + (f" +{len(own) - 3}" if len(own) > 3 else "") if own else (m or g)["name"] or "A mesh"
         return page(title, f"{title} in 3D, a mesh made from photos and videos of climbing it.", path,
                     key if m else newest and g["successor"] and (newest_version(g["successor"]) or {}).get("id") or g["successor"])
+    if kind == "c" and re.fullmatch(r"[0-9a-f]{12}", key) and q("SELECT 1 FROM climbs WHERE id=?", key, one=True):
+        name = climb_slugs([key]).get(key)      # a climb's id (a new tab of its details, from the page): its link
+        return (301, "", f"/c/{name}", {}) if name else \
+            (404, page_head("This climb has no link yet", SITE_TEXT, None, False), None, {})
     slug = links_mod.slugify(key)
     found = find_link(kind, slug)
     if not found:

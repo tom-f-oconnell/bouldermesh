@@ -2378,7 +2378,7 @@ async function setMenu(btn, mid, title){
     head = `<span class="what">Set <b>${esc(climbs.find(c => c.id === climb).name)}</b> in a gym, from its holds</span>`;
   }
   const mine = (account?.gyms || []).map(id => gymsCache.find(g => g.id === id)).filter(Boolean);
-  const row = g => `<button class="sm sec gym" data-gym="${esc(g.id)}"><span class="grow">${esc(g.name)}</span><small>${plural(g.holds, 'hold')}</small></button>`;
+  const row = g => `<button class="sm sec gym" data-gym="${esc(g.id)}" data-href="/gym/${esc(g.id)}/replicas?mesh=${mid}${climb != null ? '&amp;climb=' + encodeURIComponent(climb) : ''}"><span class="grow">${esc(g.name)}</span><small>${plural(g.holds, 'hold')}</small></button>`;
   const boards = (boardsCache?.boards || []).filter(b => b.models && (b.gyms || []).length);
   let all = !mine.length;     // any gym, by name: while it has none of its own, or asked for
   const draw = () => {
@@ -4743,7 +4743,7 @@ function renderNearby(){
     const n = it.n, same = n.distance_m < .5;
     return `<input type="checkbox" data-show="${n.id}" ${it.wrap?.visible === false || it.state !== 'shown' ? '' : 'checked'} ${it.wrap && it.state === 'shown' ? '' : 'disabled'} aria-label="Show ${esc(n.name)}">
       <span class="name${nb.picked === n.id ? ' picked' : ''}" title="${esc(n.name)}">${esc(n.name)}</span>
-      <span class="row">${it.state === 'overlaps' ? `<button class="sm sec" data-anyway="${n.id}" title="Show it where it would overlap, to turn it or compare">Show anyway</button>` : `<button class="sm sec" data-pick="${n.id}" ${it.wrap ? '' : 'disabled'}>Turn</button>`}<button class="sm sec" data-open="${n.id}">Open</button></span>
+      <span class="row">${it.state === 'overlaps' ? `<button class="sm sec" data-anyway="${n.id}" title="Show it where it would overlap, to turn it or compare">Show anyway</button>` : `<button class="sm sec" data-pick="${n.id}" ${it.wrap ? '' : 'disabled'}>Turn</button>`}<button class="sm sec" data-open="${n.id}" data-href="/m/${n.id}">Open</button></span>
       <small>${same ? 'at the same point (shared coordinates)' : `${Math.round(n.distance_m)} m away`} · ${it.state === 'shown' ? facingText(it.saved) : it.state === 'failed' ? `failed to load: ${esc(it.error || '')}` : it.state === 'overlaps' ? `<span class="warn">not shown: it would overlap ${it.overlap.other === nb.id ? 'this mesh' : 'another shown'}${it.overlap.why === 'same point' ? ' (at the same point)' : ''}, probably the same rock</span>` : it.state}${n.metres_per_unit ? '' : ' · size guessed'}</small>`;
   }).join('');
   const picked = nb?.picked, it = picked && picked !== nb.id ? nearbyItem(picked) : null, isSelf = picked && picked === nb?.id;
@@ -5008,10 +5008,11 @@ function looseCard(m){
   d.innerHTML = `<div class="row"><span class="name grow">${esc(m.name)} <span class="tag" title="A mesh no climb is linked to">mesh only</span>${m.hidden ? '<span class="tag" style="color:var(--bad)">hidden: mesh failed</span>' : ''}${m.awaits_approval ? '<span class="tag">waiting to be approved</span>' : ''}${m.shared_by ? `<span class="tag" title="Kept from visitors: ${esc(m.shared_by)} shared it with you">shared by ${esc(m.shared_by)}</span>` : m.kept_to ? `<span class="tag" title="Kept from visitors: an upload in no climbing area, or of a place the site's owner keeps to themselves">${m.kept_to === 'owner' ? 'only the owner sees it' : 'only editors see it'}</span>` : ''}</span>
       ${linkable ? '<button class="sm sec cardshare" aria-label="Share" title="Share a link to this exact mesh: on a phone, with its apps; elsewhere, copied for you to paste">' + SHARE_ICON + '</button>' : ''}
       ${embeddable ? '<button class="sm sec cardembed" aria-label="Embed" title="Embed: copy the code that shows this exact mesh in 3D on another site\'s page">' + EMBED_ICON + '</button>' : ''}
-      <button class="sm ${shownMesh === m.id ? '' : 'sec '}viewmesh">View</button></div>
+      <button class="sm ${shownMesh === m.id ? '' : 'sec '}viewmesh" data-href="/m/${m.id}">View</button></div>
     ${m.lat != null ? `<div class="meta">📍 <b>${fmtLL(m.lat, m.lng)}</b></div>` : ''}`;
   d.querySelector('.cardshare')?.addEventListener('click', ev => shareLink(m.name, location.origin + exactLink(m.id), ev.currentTarget));
   d.querySelector('.cardembed')?.addEventListener('click', ev => copyEmbed(m.name, exactLink(m.id), ev.currentTarget));
+  d.dataset.href = `/m/${m.id}`;
   const open = ev => viewMeshPressed(ev, m.id, null, 'climb');
   d.onclick = ev => { if (ev.target.closest('.viewmesh') || !ev.target.closest('button, a')) open(ev); };
   return d;
@@ -5028,12 +5029,13 @@ function climbCard(c){
   d.innerHTML = `<div class="row"><span class="name grow">${esc(namedParts(c).name)} <small>${esc(gradeLeft(c))}</small>${c.kind==='area'?'<span class="tag">area</span>':''}<span class="tag src">${esc(SOURCE_TAG[c.source] || c.source)}</span>${ownN>0?`<span class="tag ok">${ownN} mesh</span>`:''}${!c.n_links && c.n_shared?`<span class="tag" title="Not meshed on its own: an area linked it to the mesh made for ${esc(c.shared_of)}, as it's on the same boulder (before areas meshed every climb). That mesh may not show this climb's side.">no mesh of its own · via ${esc(c.shared_of)}</span>`:''}${boulderN>0?'<span class="tag ok" title="Its boulder has a mesh of its own, from the photos of every climb on it">boulder mesh</span>':''}${hiddenN?`<span class="tag" style="color:var(--bad)" title="${allHidden ? 'Every mesh of it is hidden from visitors as a failure: to them it has no mesh, and it isn\'t among the meshed climbs' : `${hiddenN} of its meshes ${hiddenN === 1 ? 'is' : 'are'} hidden from visitors as failures`}">${allHidden ? 'hidden: mesh failed' : `${hiddenN} mesh${hiddenN === 1 ? '' : 'es'} hidden`}</span>`:''}${oldN?`<span class="tag" title="Made before the rules for what an area meshes last changed (which climbs make one boulder, which photos the filter keeps): to be made again under them">${oldN} old mesh${oldN === 1 ? '' : 'es'}</span>`:''}${multi?`<span class="tag" title="Its own meshes, and pools of it with others: ${c.n_links}; its boulder's: ${c.n_boulder}">${meshes} meshes</span>`:''}${c.coords_doubt?`<span class="tag bad" title="${esc(c.coords_doubt.why)}">⚠ coordinates</span>`:''}</span>
       ${linkable && c.slug ? '<button class="sm sec cardshare" aria-label="Share" title="Share a link to this climb, which opens its newest mesh: on a phone, with its apps; elsewhere, copied for you to paste">' + SHARE_ICON + '</button>' : ''}
       ${embeddable && c.slug && (c.n_links || c.n_boulder || c.n_shared) ? '<button class="sm sec cardembed" aria-label="Embed" title="Embed: copy the code that shows this climb\'s newest mesh in 3D on another site\'s page">' + EMBED_ICON + '</button>' : ''}
-      <button class="sm ${shownClimbs().has(c.id) ? '' : 'sec '}viewmesh" ${c.n_links || c.n_boulder || c.n_shared ? '' : 'disabled'} title="${c.n_links ? 'Show its newest mesh' : c.n_boulder ? 'Show its boulder\'s mesh, from where its own photos were taken' : c.n_shared ? 'Show the mesh of another climb on its boulder' : 'No mesh is linked to it yet'}">View</button></div>
+      <button class="sm ${shownClimbs().has(c.id) ? '' : 'sec '}viewmesh" ${c.n_links || c.n_boulder || c.n_shared ? '' : 'disabled'} title="${c.n_links ? 'Show its newest mesh' : c.n_boulder ? 'Show its boulder\'s mesh, from where its own photos were taken' : c.n_shared ? 'Show the mesh of another climb on its boulder' : 'No mesh is linked to it yet'}" data-href="${climbHref(c, true)}">View</button></div>
     <div class="meta">${esc(c.boulder_name && c.boulder_name!==c.name ? c.boulder_name + ' · ' : '')}${esc((c.area_path||[]).slice(-3).join(' › '))}</div>
     <div class="meta">📍 <b>${fmtLL(c.lat,c.lng)}</b> ${c.coord_source?`<small>(${esc(c.coord_source)})</small>`:'<small>no coordinates</small>'} · ${c.n_images} photo(s) · ${c.n_videos} video(s)</div>
     ${c.coords_doubt ? `<div class="meta bad">Coordinates look wrong: ${esc(c.coords_doubt.why)}.${c.url ? ` <a href="${esc(c.url)}" target="_blank" rel="noopener">Put them right on ${esc(SOURCE_NAME[c.source] || c.source)} ↗</a>, then paste its link above to import it again.` : ''}</div>` : ''}`;
   d.querySelector('.cardshare')?.addEventListener('click', ev => { ev.stopPropagation(); shareLink(named(c), `${location.origin}/c/${c.slug}`, ev.currentTarget); });
   d.querySelector('.cardembed')?.addEventListener('click', ev => { ev.stopPropagation(); copyEmbed(named(c), `/c/${c.slug}`, ev.currentTarget); });
+  d.dataset.href = climbHref(c);
   d.querySelector('.viewmesh').onclick = ev => { ev.stopPropagation(); guardedPress(ev, () => startClimbMesh(c.id, 'climb', climbHides())); };
   d.onclick = ev => { if (ev.target.closest('button, a, select, input, label')) return; guardedPress(ev, () => { c.id === openClimbId && openClimbEl || c.id === climbOpening?.id ? closeClimb() : openClimb(c.id); }); };
   return d;
@@ -5580,10 +5582,10 @@ function projectCard(p, into, twin, n){
         ${RETRYABLE.includes(p.status) ? `<button class="retry sm" title="Tries again from the last step it finished, rather than from the start${(p.areas || []).some(a => a.kind === 'climb') ? '. In its area it goes next, resumed if it was paused; a stopped area runs only what\'s asked for again, and stops' : ''}">Retry</button>` : ''}
         ${busy || p.back_wait ? '<button class="stop sm sec" title="Stops its job now, or takes it out of the queue; Retry carries on from the last step it finished. An area\'s climb in progress is paused on its area\'s card instead">Stop</button>' : ''}
         <button class="rec sm ${recLook(p).sec ? 'sec' : ''}" title="${esc(recLook(p).tip)}" ${busy || (p.adding && ['adding', 'held'].includes(p.status)) ? 'disabled' : ''}>${p.adding ? (p.status === 'new' ? 'Send to its climb' : 'Send again') : 'Reconstruct'}</button>
-        ${p.mesh_id || p.adding?.mesh ? '<button class="sec sm view">View mesh</button>' : ''}
-        ${p.adding?.was ? `<button class="sec sm viewwas" title="The version of ${esc(p.adding.climb)}'s mesh made with these photos, kept as an older version, with the beta marked on it">View it with these</button>` : ''}
+        ${p.mesh_id || p.adding?.mesh ? `<button class="sec sm view" data-href="/m/${p.mesh_id || p.adding?.mesh}">View mesh</button>` : ''}
+        ${p.adding?.was ? `<button class="sec sm viewwas" data-href="/m/${p.adding.was}" title="The version of ${esc(p.adding.climb)}'s mesh made with these photos, kept as an older version, with the beta marked on it">View it with these</button>` : ''}
         ${p.adding?.in && isOwner() ? `<button class="sec sm takeout owneronly" title="Takes these photos out of ${esc(p.adding.climb)}'s own, and puts its mesh back to the version before them, with that version's beta, size and scenery; or, if it's been meshed again since for other reasons, meshes it again without them">Take out of its climb</button>` : ''}
-        ${p.climb_id?`<button class="sec sm climb">Climb</button>`:''}
+        ${p.climb_id?`<button class="sec sm climb" data-href="${climbHref(p.climb_id)}">Climb</button>`:''}
         ${(p.kind === 'user' || p.user_id) && (editor || myProject(p)) ? `<button class="sec sm photovis" title="${p.photos_public
           ? 'Anyone may see its photos now. Keep them to whoever uploaded them and the site\'s editors again (its mesh stays as it is)'
           : 'Its photos are seen only by whoever uploaded them and the site\'s editors, even where its mesh is anyone\'s. Let anyone see them'}">${p.photos_public ? 'Hide photos' : 'Show photos to all'}</button>` : ''}
@@ -6635,6 +6637,7 @@ function renderNomesh(){
     const d = document.createElement('div'); d.className = 'card'; d.dataset.id = c.id;
     d.innerHTML = `<div class="row"><span class="name grow">${esc(namedParts(c).name)} <small>${esc(gradeLeft(c))}</small></span></div>
       <div class="meta">${esc(c.boulder_name && c.boulder_name !== c.name ? c.boulder_name + ' · ' : '')}${esc((c.area_path || []).slice(-3).join(' › '))}</div>`;
+    d.dataset.href = climbHref(c);
     d.onclick = ev => guardedPress(ev, () => { c.id === openClimbId && openClimbEl || c.id === climbOpening?.id ? closeClimb() : openClimb(c.id, true, null); });
     el.append(d);
   }
@@ -6810,6 +6813,41 @@ function meshesOnce(){
   listCardSeq = loadSeq; setListPhase(listPhase);
   return meshesListed();
 }
+// ---- Ctrl-click (⌘ on a Mac) or a middle click: what a press opens, in a new tab, where it has an address of its own,
+// as a link's would. newTabHref() is the address of the nearest thing pressed that does something; null for one that
+// does something here only (Share, Delete, a tab, the 3D view's own clicks), which then does it as it would anyway
+const NEW_TAB_PRESSABLE = 'a, button, select, input, textarea, label, summary, canvas, [data-href], [data-mesh], [data-bmesh], [data-climb], [data-twin], [data-gym], [data-from], [data-unlink], [data-dl]';
+// a climb's details, with its mesh if it has one: by its link's name, or by its id, which the server sends on to that
+function climbHref(c, mesh = false){ return (c?.id || c) && `/c/${encodeURIComponent(c.slug || c.id || c)}${mesh ? '' : '?details'}`; }
+function newTabHref(target){
+  const el = target.closest?.(NEW_TAB_PRESSABLE);
+  if (!el || el.disabled) return null;
+  if (el.dataset.href) return el.dataset.href;
+  switch (el.id) {
+    case 'vclimb': return climbHref((lineState?.mid === shownMesh && lineState.pick) || viewedClimb || el.dataset.climb);
+    case 'vnewest': { const n = shownMesh && newerOf(shownMesh); return n ? `/m/${n.id}` : null; }
+    case 'vprior': return el.dataset.pair ? `/m/${el.dataset.pair}` : null;
+    case 'vothers': { const b = meshesById[shownMesh]?.boulder_link; return b ? `/b/${b.slug}` : null; }
+  }
+  if (el.closest('#setmenu')) return null;      // choosing a climb or gym to set it in: only data-href's go anywhere
+  const d = el.dataset;
+  if (d.from && el.closest('.card[data-mesh]')) return exactLink(el.closest('.card[data-mesh]').dataset.mesh, d.from);
+  if (d.mesh || d.bmesh) return `/m/${d.mesh || d.bmesh}`;
+  if (d.climb || d.twin) return climbHref(d.climb || d.twin);
+  if (d.gym) return `/gym/${d.gym}`;
+  return null;
+}
+function openNewTab(ev){
+  if (APP || embedMode || thumbMode) return;
+  const href = newTabHref(ev.target);
+  if (!href) return;
+  ev.stopPropagation(); ev.preventDefault();     // nothing done here as well, nor a link's own address opened
+  window.open(href, '_blank', 'noopener');    // a press with Ctrl or the middle button: a tab behind this one, in Chrome
+}
+document.addEventListener('click', ev => { if (ev.button === 0 && (ev.ctrlKey || ev.metaKey)) openNewTab(ev); }, true);
+document.addEventListener('auxclick', ev => { if (ev.button === 1) openNewTab(ev); }, true);
+// a middle press on one: no scrolling by moving the mouse, as it starts on a page without a link under it
+document.addEventListener('mousedown', ev => { if (ev.button === 1 && !APP && !embedMode && newTabHref(ev.target)) ev.preventDefault(); }, true);
 // a mesh by its id, from a press: fetching the list first if it hasn't the mesh yet (one made since it came)
 function viewMeshPressed(ev, id, from = null, via = '', climb = null){
   return guardedPress(ev, async () => {
@@ -6934,7 +6972,7 @@ function renderMeshes(filter = true){
         <div class="chips">${several ? `<details class="mclimbs"${climbListsOpen.has(m.id) ? ' open' : ''}><summary>${plural(n, 'climb')}</summary><div class="chips">${chips}</div></details>` : chips}
           ${editor || own ? `<select class="${own ? 'ownlink' : 'linksel'}" style="width:auto;padding:1px 6px;font-size:11px" title="Which climb this is a mesh of: one here, or any climb's Mountain Project page (added here if it isn't yet, and the upload put in its area)"><option value="">+ link climb…</option><option value="url">a Mountain Project link…</option></select>` : ''}</div></div>
       <div class="row" style="flex-direction:column;align-items:stretch;gap:4px">
-        <button class="sm view">View</button>
+        <button class="sm view" data-href="/m/${m.id}">View</button>
         ${m.lat!=null?'<button class="sm sec fly">Map</button>':'<button class="sm sec setll">Set coords</button>'}
         <a class="dlbtn" href="#" data-dl="${m.id}"${m.cleanup?.hidden ? ' data-cleaned="1"' : ''} aria-label="Download this mesh" title="${m.cleanup?.hidden ? `Download this mesh, without its ${plural(m.cleanup.hidden, 'hidden stray piece')}. To get the whole mesh, remove the cleanup first.` : `Download this mesh (${esc(m.filename.split('.').pop().toUpperCase())}, ${fmtSize(m.size)})`}">${DOWNLOAD_ICON}</a>
         ${linkable ? '<button class="sm sec cardshare" aria-label="Share" title="Share a link to this exact mesh: on a phone, with its apps; elsewhere, copied for you to paste">' + SHARE_ICON + '</button>' : ''}
@@ -7298,6 +7336,8 @@ async function openFromAddress(){
     if (kind === 'm') return await openExact(newest ? r.id : key, q.get('from'), r);
     if (kind === 'b') return pickBoulder(r, true);
     if (!(await viewClimbMesh(r.id, 'link'))) { if (embedMode) return; await pageListed; navOnce = true; return openClimb(r.id); }
+    // ?details (a new tab of its card, from a Ctrl-click): its card as well, where the address's kept
+    if (q.has('details') && !embedMode) { await pageListed; navOnce = true; openClimb(r.id); }
     if (r.same?.length && !embedMode) {   // others of the same name have links of their own, with something added
       viewNote(`${r.same.length === 1 ? 'Another climb is' : `${r.same.length} other climbs are`} also called ${r.name}:`);
       for (const c of r.same) {
@@ -7407,7 +7447,7 @@ async function pickBoulder(r, fromLink = false){
     ${items.map(x => {
       const m = meshesById[x.id], t = m.metrics || {};
       const facts = [x.home.length > 1 ? plural(x.home.length, 'climb') : '', t.placed ? `${t.placed} photos placed` : t.photos_in ? `${t.photos_in} photos in (how many placed wasn't kept)` : '', x.faces ? `${fmtCount(x.faces)} faces` : ''].filter(Boolean).join(' · ');
-      return `<button class="bitem${x.id === shownMesh ? ' on' : ''}" data-id="${x.id}">${m.thumb ? `<img alt="" src="/meshes/${m.id}/thumb.small.jpg?v=${m.thumb.v}">` : ''}<span class="bkind">${what[meshKind(m)] || 'A mesh'}${croppedTag(m)}${m.old ? ' <span class="tag" title="Made before the rules for what an area meshes last changed (which climbs make one boulder, which photos the filter keeps): to be made again under them">old</span>' : m.old_data ? ` <span class="tag" title="A newer mesh, made under the same rules from photos this one lacked, is of every climb this one is of: kept, but left out of visitors' lists of a boulder's meshes">old (data)</span>` : ''}${facts ? ` <small>· ${esc(facts)}</small>` : ''}</span>
+      return `<button class="bitem${x.id === shownMesh ? ' on' : ''}" data-id="${x.id}" data-href="/m/${x.id}">${m.thumb ? `<img alt="" src="/meshes/${m.id}/thumb.small.jpg?v=${m.thumb.v}">` : ''}<span class="bkind">${what[meshKind(m)] || 'A mesh'}${croppedTag(m)}${m.old ? ' <span class="tag" title="Made before the rules for what an area meshes last changed (which climbs make one boulder, which photos the filter keeps): to be made again under them">old</span>' : m.old_data ? ` <span class="tag" title="A newer mesh, made under the same rules from photos this one lacked, is of every climb this one is of: kept, but left out of visitors' lists of a boulder's meshes">old (data)</span>` : ''}${facts ? ` <small>· ${esc(facts)}</small>` : ''}</span>
         <span class="bclimbs">${[...x.home.map(id => `<b>${esc(names[id] || '')}</b>`), ...x.others.map(id => `<span class="mute">${esc(names[id] || '')}</span>`)].join(', ') || '<span class="mute">none of its climbs placed</span>'}</span></button>`;
     }).join('')}
     ${r.missing.length ? `<p class="note">In no mesh yet: ${r.missing.map(c => esc(names[c.id] || '') + (c.why ? ` <small>(${esc(c.why)})</small>` : '')).join(', ')}</p>` : ''}
@@ -11094,7 +11134,7 @@ if (!editor) $('#hud').textContent = 'Pick a mesh. Drag to orbit · scroll to zo
 if (!thumbMode && !embedMode && !/^\/[cbm]\//.test(location.pathname) && !new URLSearchParams(location.hash.slice(1)).get('mesh')) showRight('areas', true);
 // a link to the gyms, or to one of them (or the climbs set in it): Indoor's Gyms, with that in the right side
 const gymLink = !thumbMode && !embedMode && !APP && location.pathname.match(/^\/gyms$|^\/gym\/([0-9a-f]{8})(?:\/replicas(?:\/[0-9a-f]{8})?)?$/);
-if (gymLink) { const path = location.pathname; navQuiet = true; goTab('gyms'); if (gymLink[1]) openGym(gymLink[1], path); else showGyms(true); navQuiet = false; }
+if (gymLink) { const path = location.pathname + location.search; navQuiet = true; goTab('gyms'); if (gymLink[1]) openGym(gymLink[1], path); else showGyms(true); navQuiet = false; }
 // the page's first entry, as it starts (a link's mesh takes it over: setLink()); the tab trial's setting off the address
 if (!thumbMode && !embedMode) {
   const u = new URL(location.href);
