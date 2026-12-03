@@ -8661,7 +8661,10 @@ const goNote = v => {
   if (!Array.isArray(v.attempts)) return '';
   const k = v.attempts.length;
   if (v.attempts.some(g => g.sent)) return `<small title="A go from the climb's start to its finish was found in it: its holds are that go's alone${k > 1 ? `, of ${k} goes` : ''}"><span style="color:var(--time)">send</span></small>`;
-  if (k) return `<small title="${k === 1 ? 'One go' : `${k} goes`} at the climb found in it, none from the climb's start to its finish (it began partway, fell, or was cut or lost before the top): its holds are those of the fewest goes that together got as far as any, and a start or finish hold is only one the climb's other videos agree on">no send</small>`;
+  // a furthest go that ended with the climber lost (a cut, out of view) or the video's end says nothing of whether they sent
+  const top = v.attempts.reduce((a, g) => (!a || g.reach > a.reach ? g : a), null);
+  const lost = top && (top.ended === 'lost' || top.ended === 'end');
+  if (k) return `<small title="${k === 1 ? 'One go' : `${k} goes`} at the climb found in it, none followed from the climb's start to its finish (${lost ? `the furthest, ${top.reach} m along it, ${top.ended === 'end' ? 'went on to the end of what was looked at' : 'was lost to a cut or out of view'}: whether it went on to the top can't be told` : 'it began partway, fell, or came back down'}): its holds are those of the fewest goes that together got as far as any, and a start or finish hold is only one the climb's other videos agree on">${lost ? 'not followed to the top' : 'no send'}</small>`;
   return '<small title="Nobody was found climbing in it: whoever was followed stayed on the ground, or didn\'t go anywhere">no go</small>';
 };
 // a new set (blank, or from: {set} or {video}; for a climb), the chosen one renamed, shown as from says (vis: BETA_VIS),
