@@ -111,7 +111,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #esite:hover,#efull:hover{background:var(--overlay)} #esite img{width:18px;height:18px} #efull svg{width:15px;height:15px} #efull[hidden]{display:none}
   body.embed .toast{left:10px;right:auto;bottom:50px;max-width:calc(100% - 20px)}
   #vback{position:absolute;top:12px;left:12px;z-index:4}    /* a mesh opened from a gym's page: back to it, as it was */
-  #vextra{position:absolute;right:12px;bottom:50px;z-index:3;display:flex;flex-direction:column;align-items:flex-end;gap:6px}  /* over Rate */
+  #vextra{position:absolute;right:12px;bottom:calc(var(--vcorner-h,22px) + 18px);z-index:3;display:flex;flex-direction:column;align-items:flex-end;gap:6px}  /* over Rate */
   #vnewest[hidden],#vcurrent[hidden],#vothers[hidden]{display:none}
   #linkmenu .hint{font-size:11px;color:var(--mute)} #viewnote a.same{color:inherit;margin-left:6px;text-decoration:underline}
   #code:hover,#volunteer:hover,#hdonate:hover{border-color:var(--acc)} #hdonate[hidden]{display:none}
@@ -358,10 +358,11 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #viewer{--vbeta-h:22px} #vbl{position:absolute;left:12px;bottom:12px;z-index:3;display:flex;align-items:center;gap:6px 10px;
     flex-wrap:wrap-reverse;max-width:calc(100% - 32px - var(--vcorner-w,0px))}    /* a row up when the corner's buttons leave too little room */
   /* the view's bottom row of buttons (Beta, Rate, the notes' and report buttons) all one height */
-  #vbeta,#vbadd,#vlines,#vldraw,#ratebtn,#vcorner>button{height:var(--vbeta-h);box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;padding-top:0;padding-bottom:0}
+  #vbeta,#vbadd,#vlines,#vldraw,#ratebtn,#vcorner>button,#vprior{height:var(--vbeta-h);box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;padding-top:0;padding-bottom:0}
   #vbeta[hidden],#vbadd[hidden],#vlines[hidden],#vldraw[hidden],#vcorner>button[hidden]{display:none}
   #vbeta[aria-pressed=true],#vbadd[aria-pressed=true],#vlines[aria-pressed=true],#vldraw[aria-pressed=true]{background:var(--acc);color:var(--acc-fg);border-color:var(--acc)}
-  #vbadd{min-width:var(--vbeta-h);padding-left:6px;padding-right:6px;font-weight:600;margin-left:-6px}
+  #vbadd{min-width:var(--vbeta-h);padding-left:6px;padding-right:6px;font-weight:600}
+  #vbl .bpair{display:inline-flex;align-items:center;gap:4px} #vbl .bpair:not(:has(>:not([hidden]))){display:none}     /* a button and its +, never a row apart */
   #vbeta.none{opacity:.75;cursor:default}
   /* what the holds' colours mean, on a row of its own above the buttons, while holds are added or edited */
   #vlegend{order:1;flex:0 0 100%;box-sizing:border-box;display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;padding:5px 8px;font-size:12px;
@@ -384,7 +385,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #vbetavids .bv:hover{background:var(--line)} #vbetavids .bv.on{background:var(--src-bg);outline:1px solid var(--acc)}
   #vbetavids .bvtop{display:flex;align-items:baseline;gap:6px} #vbetavids:has(.mdo) .bvtop{position:sticky;top:-6px;z-index:1;background:var(--bg);padding:6px 0 2px;margin-top:-6px} #vbetavids .bvtop .bvhead{flex:1;min-width:0}
   #vbetavids .bvtop > .sm{flex:none;padding:0 6px;font-size:11px;line-height:1.5}
-  #vbetavids .bv.member{margin-left:18px} #vbetavids .bv :is(.vopen,.vsplit){flex:none;padding:0 5px;font-size:11px;line-height:1.5}
+  #vbetavids .bv.member{margin-left:18px} #vbetavids .bv .vopen{padding:0;border:0;background:none;color:inherit;font:inherit;text-decoration:underline;text-underline-offset:2px;cursor:pointer}
+  #vbetavids .bv .vsplit{flex:none;padding:0 5px;font-size:11px;line-height:1.5}
   #vbetavids .bvundo{display:flex;align-items:baseline;gap:6px;margin:2px 0 4px} #vbetavids .bvundo .sm{padding:0 6px;font-size:11px;line-height:1.5}
   #vbetavids .bv.msel{background:var(--src-bg);outline:1px dashed var(--acc)} #vbetavids .bv.mno{opacity:.45;cursor:default}
   #vbetavids .bvhead{display:flex;align-items:baseline;width:100%;margin:0 0 3px;padding:0;border:0;background:none;font:inherit;text-align:left;cursor:pointer}
@@ -437,6 +439,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     #viewer.ytopen:not(.ytfolded) #vbetadbg{max-height:calc(100% - 340px)}
   }
   #pieces{display:none;max-height:100%;overflow:auto;box-sizing:border-box;background:var(--overlay);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:12px;z-index:2}
+  #pieces.closed{background:none;border:0;padding:0;overflow:visible}     /* not being edited: its Edit button alone */
   #pieces .foldrow{margin-top:8px} #pieces .foldrow .vfold{margin-top:6px} #pieces .row{margin-top:6px;gap:6px;flex-wrap:wrap}
   #pieces .tools{margin-left:0} #pieces .tools button{padding:4px 8px} #pieces label{display:inline-flex;gap:4px;align-items:center}
   #stroke{position:absolute;pointer-events:none;z-index:1;overflow:visible}
@@ -499,8 +502,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #vcorner{position:absolute;right:12px;bottom:12px;z-index:3;display:flex;align-items:flex-end;gap:6px}   /* Rate, then the notes' button */
   /* over the scene's ground, which can be as dark as their text: a halo of the page's background round the text and icons,
      keeping their see-through bodies */
-  #vcorner>#rate>#ratebtn,#vcorner>button{text-shadow:0 0 1px var(--bg),0 0 1px var(--bg),0 0 2px var(--bg),0 0 3px var(--bg)}
-  #vcorner>button svg{filter:drop-shadow(0 0 1px var(--bg)) drop-shadow(0 0 1px var(--bg)) drop-shadow(0 0 2px var(--bg))}
+  #vcorner>#rate>#ratebtn,#vcorner>button,#vbl button:not([aria-pressed=true]),#vextra>button,#vtopr>button,#pieces.closed>button{text-shadow:0 0 1px var(--bg),0 0 1px var(--bg),0 0 2px var(--bg),0 0 3px var(--bg)}
+  #vcorner>button svg,#vtopr>button svg{filter:drop-shadow(0 0 1px var(--bg)) drop-shadow(0 0 1px var(--bg)) drop-shadow(0 0 2px var(--bg))}
   #rate{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
   #rate[hidden],#ratemenu[hidden]{display:none}
   #detail[hidden]{display:none} #detail.busy{pointer-events:none;opacity:.8}
@@ -630,7 +633,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     #ratemenu{position:absolute;right:0;bottom:calc(100% + 6px);width:calc(100vw - 24px - 2px);max-width:360px;box-sizing:border-box}
     /* editing its stray pieces: the rating box and the framing notes stay out of the way, so the panel and the mesh show */
     #viewer.cutting #ratemenu,#viewer.cutting #orient{display:none!important}
-    #vextra{bottom:56px} #vextra button{font-size:14px;padding:6px 12px} .mthumb{width:96px} #ratemenu .seg button{padding:7px 14px;font-size:14px} #ratecomment{font-size:16px}
+    #vextra button{font-size:14px;padding:6px 12px} .mthumb{width:96px} #ratemenu .seg button{padding:7px 14px;font-size:14px} #ratecomment{font-size:16px}
     #vclimb{top:6px;right:8px} #viewer:not(.quiet) #vtitle{max-width:calc(100% - 130px)!important}
     #vback{top:6px;left:8px;font-size:14px;padding:4px 12px} #viewer:has(#vback:not([hidden])) #vtitle{left:92px}
     #viewer:has(#vback:not([hidden])) #vtop{top:46px}
@@ -1042,6 +1045,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
         <button class="sm sec" id="vnewest" hidden>Newest</button>
         <button class="sm sec" id="vcurrent" hidden title="Makes this the mesh its climbs link to again, instead of the rebuild that replaced it">Use this version</button>
         <button class="sm sec" id="vothers" hidden></button>
+        <button class="sm sec" id="vprior" hidden title="Compare this version with the one before it, side by side and as their differences">Compare with prior</button>
       </div>
       <div id="vbetavids" hidden></div>
       <div id="betatip" hidden></div>
@@ -1049,15 +1053,14 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
       <div id="vbetadbg" hidden></div>
       <div id="ytpip" hidden></div>
       <div id="vbl">
-        <button class="sm sec" id="vbeta" hidden aria-pressed="false" title="Show the beta on this mesh: the holds found in its videos, and those marked by hand. Press again to hide it.">Beta</button>
-        <button class="sm sec" id="vbadd" hidden aria-pressed="false" aria-label="Add beta" title="Add beta: click the rock to mark a start hold, then click a hold again for hand, finish, foot, then none. Press again to stop.">+</button>
-        <button class="sm sec" id="vlines" hidden aria-pressed="true">Lines</button>
-        <button class="sm sec" id="vldraw" hidden aria-pressed="false" aria-label="Draw a climb's line" title="Draw a climb's line by hand, or draw one again: click the rock from its start to its top">✎</button>
+        <span class="bpair"><button class="sm sec" id="vbeta" hidden aria-pressed="false" title="Show the beta on this mesh: the holds found in its videos, and those marked by hand. Press again to hide it.">Beta</button>
+        <button class="sm sec" id="vbadd" hidden aria-pressed="false" aria-label="Add beta" title="Add beta: click the rock to mark a start hold, then click a hold again for hand, finish, foot, then none. Press again to stop.">+</button></span>
+        <span class="bpair"><button class="sm sec" id="vlines" hidden aria-pressed="true">Lines</button>
+        <button class="sm sec" id="vldraw" hidden aria-pressed="false" aria-label="Draw a climb's line" title="Draw a climb's line by hand, or draw one again: click the rock from its start to its top">✎</button></span>
         <div id="vlegend" hidden role="note" aria-label="What the holds' colours mean"></div>
         <div id="vold" hidden title="Made before the rules for what an area meshes last changed (which climbs make one boulder, which photos the filter keeps): to be made again under them">old</div>
       </div>
       <div id="vcorner">
-      <button class="sm sec" id="vprior" hidden title="Compare this version with the one before it, side by side and as their differences">Compare with prior</button>
       <div id="rate" hidden>
         <div id="ratemenu" hidden>
           <span class="seg" id="rateseg" title="How good this mesh is. Click your choice again to take it back."><button data-r="1">Bad</button><button data-r="2">OK</button><button data-r="3">Good</button></span>
@@ -2517,12 +2520,13 @@ new ResizeObserver(resize).observe(vEl); resize();
 // above them), and what opens over the left's buttons above all their rows
 function bottomRow(){
   const right = $('#vcorner').getBoundingClientRect().right;
-  const lefts = [$('#ratebtn'), ...$('#vcorner').children].filter(e => e.offsetParent && e.tagName === 'BUTTON').map(e => e.getBoundingClientRect().left);
+  const lefts = [$('#ratebtn'), ...$('#vcorner').children, ...$('#vextra').children].filter(e => e.offsetParent && e.tagName === 'BUTTON').map(e => e.getBoundingClientRect().left);
   vEl.style.setProperty('--vcorner-w', (lefts.length ? right - Math.min(...lefts) : 0) + 'px');
   vEl.style.setProperty('--vbl-h', $('#vbl').offsetHeight + 'px');
+  vEl.style.setProperty('--vcorner-h', $('#vcorner').offsetHeight + 'px');
 }
 const bottomWatch = new ResizeObserver(bottomRow);
-for (const e of [$('#vcorner'), $('#ratebtn'), $('#vbl')]) bottomWatch.observe(e);
+for (const e of [$('#vcorner'), $('#ratebtn'), $('#vbl'), $('#vextra')]) bottomWatch.observe(e);
 // ---- swaying the view a few degrees around where it is, as if dragging it gently back and forth
 const SWAY = { sideways: 5 * Math.PI / 180, upDown: 2.5 * Math.PI / 180, seconds: 8, easeIn: 1.5, easeOut: .8 };
 let sway = null;    // {from: where the view was, started, stopping}
@@ -2840,8 +2844,9 @@ let piecesOpen = null;      // the mesh whose stray pieces are listed: folded aw
 function renderPieces(){
   const el = $('#pieces');
   $('#viewer').classList.toggle('cutting', !!pieces?.editing && !pieces.deleted);
-  if (!pieces || (!pieces.deleted && pieces.record.pieces.length < 2)) { el.style.display = 'none'; return; }
+  if (!pieces || (!pieces.deleted && pieces.record.pieces.length < 2) || (!pieces.editing && !pieces.deleted && !mayEditMesh(pieces.id))) { el.style.display = 'none'; return; }
   el.style.display = 'block';
+  el.classList.toggle('closed', !pieces.editing && !pieces.deleted);
   syncTool();
   const open = piecesOpen === pieces.id, head = foldHead('List of pieces', open);
   const bindFold = () => { el.querySelector('.vfold').onclick = () => { piecesOpen = open ? null : pieces.id; renderPieces(); }; };
@@ -2854,12 +2859,11 @@ function renderPieces(){
   const r = pieces.record, hide = new Set(r.removed), hiddenFaces = r.pieces.filter(p => hide.has(p.id)).reduce((t, p) => t + p.faces, 0);
   const pct = 100 * hiddenFaces / r.faces, what = r.removed.length ? `${r.removed.length} stray piece${r.removed.length === 1 ? '' : 's'} hidden, ${pct < 0.1 ? 'under 0.1' : pct.toFixed(1)}% of faces.` : 'No pieces hidden.';
   if (!pieces.editing) {
-    el.innerHTML = `${what}<div class="row"><button class="sm sec edit">Edit</button><button class="sm sec del" title="Show the whole mesh again. Its files were never changed.">Remove cleanup</button></div>`;
+    el.innerHTML = `<button class="sm sec edit" title="Edit its stray pieces: ${what}">Edit</button>`;
     el.querySelector('.edit').onclick = () => {     // the view stays as it is: See everything frames it all
       if (pieces.slim) return viewMesh(pieces.id);     // opened as a visitor: again, with what editing needs (slimPieces())
       pieces.editing = true; applyPieces(); renderPieces();
     };
-    el.querySelector('.del').onclick = deleteCleanup;
     return;
   }
   const tools = Object.entries(TOOLS).map(([k, t]) => `<button data-tool="${k}" class="${editTool === k ? 'on' : ''}" title="${esc(t.help)}">${t.label}</button>`).join('');
@@ -2867,13 +2871,14 @@ function renderPieces(){
   el.innerHTML = `${pieces.busy ? '<b>Working on it…</b>' : esc(TOOLS[editTool].help)}
     <div class="row"><span class="seg tools">${tools}</span>${editTool === 'hide' ? `<label title="Also hide the faces behind the nearest surface, inside the line"><input type="checkbox" class="behind" ${hideBehind ? 'checked' : ''}> and what's behind</label>` : ''}</div>
     ${needsAll ? '<div class="row"><small>This needs every face, and only a simplified copy is loaded.</small><button class="sm sec all">Load all faces</button></div>' : ''}
-    <div class="row"><button class="sm done">Done</button><button class="sm sec undo" ${r.undo && !pieces.busy ? '' : 'disabled'} title="Take back the last change">Undo</button><button class="sm sec fit">See everything</button><button class="sm sec redo">Back to automatic</button></div>
+    <div class="row"><button class="sm done">Done</button><button class="sm sec undo" ${r.undo && !pieces.busy ? '' : 'disabled'} title="Take back the last change">Undo</button><button class="sm sec fit">See everything</button><button class="sm sec redo">Back to automatic</button><button class="sm sec del" title="Show the whole mesh again. Its files were never changed.">Remove cleanup</button></div>
     <div class="foldrow">${what}${head}</div>${!open ? '' : `<div class="list">${r.pieces.slice(0, 200).map(p => `<span>${hide.has(p.id) ? '<s>' : ''}${pieceLabel(p)}${hide.has(p.id) ? '</s>' : ''}</span><button class="sm sec" data-piece="${p.id}">${hide.has(p.id) ? 'Show' : 'Hide'}</button>`).join('')}</div>`}`;
   bindFold();
   el.querySelector('.done').onclick = () => { pieces.editing = false; applyPieces(); renderPieces(); refreshMeshes(); };
   el.querySelector('.undo').onclick = undoCleanup;
   el.querySelector('.fit').onclick = fitEverything;
   el.querySelector('.redo').onclick = redoCleanup;
+  el.querySelector('.del').onclick = deleteCleanup;
   el.querySelector('.all')?.addEventListener('click', () => { if (detailLoad?.id === pieces.id && detailLoad.steps) allFaces(detailLoad); else toast('Open the mesh again with Detail set to Full', 6000); });
   el.querySelector('.behind')?.addEventListener('change', ev => { hideBehind = ev.target.checked; });
   el.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => { editTool = b.dataset.tool; renderPieces(); });
@@ -4365,7 +4370,7 @@ function offerOver(d){
   reportDetail(d, d.asked ? 'asked' : d.over?.length ? 'over' : 'all');
   if (!d.over?.length) return showDetail('');
   const bytes = d.over.reduce((n, s) => n + s.bytes, 0);
-  showDetail(`More detail · ${mb(bytes)} MB ⚠`, () => { d.asked = true; d.steps = d.over; d.over = []; fetchDetail(d); },
+  showDetail(`↑ detail · ${mb(bytes)} MB ⚠`, () => { d.asked = true; d.steps = d.over; d.over = []; fetchDetail(d); },
     `Load more of this mesh's detail (${mb(bytes)} MB more): it may be too much for this device's graphics memory`);
 }
 // This device, roughly, as its browser says: its graphics as named, system and browser (by kind), memory (GB: Chrome's
@@ -7724,7 +7729,7 @@ function renderBetaVids(){
   // a video's row: its name (the admin page's beta.names: its uploader's, or its title), and its set's label beside it
   // where that says something more (its title's in the row's tooltip)
   const vidWho = v => { const w = vset[v.tag]?.label || v.label || ''; return w === v.name ? '' : w; };
-  // videos merged (as one climber's clips): one row, under the first of them, its others in it (opened by its ▸)
+  // videos merged (as one climber's clips): one row, under the first of them, its others in it (opened by its count of videos)
   const here = new Set(vids.map(v => v.tag)), headOf = v => !ch && v.into && here.has(v.into) ? v.into : v.tag, members = {};
   for (const v of vids) (members[headOf(v)] ||= []).push(v);
   const mayMerge = tag => editor || (members[tag] || []).every(v => v.own), mg = !ch && betaVidsOpen ? b.merge : null;
@@ -7760,8 +7765,7 @@ function renderBetaVids(){
     const ms = members[v.tag], open = !mg && b.openGroups?.has(v.tag), k = ms.reduce((k, m) => k + onLine(m).length, 0);
     return `<div class="bv vgroup${!ch && b.focus === v.tag ? ' on' : ''}${mClass(v.tag)}" data-tag="${v.tag}" data-group="1" title="${ms.length} videos merged: ${esc(ms.map(m => m.title || m.url).join('; '))}">
       <input type="checkbox" ${ms.every(m => b.shown.has(m.tag)) ? 'checked' : ''} aria-label="Show their holds">
-      ${v.climber_profile ? `<button class="uicbtn" data-uid="${esc(v.climber_profile.id)}" title="${esc(profileSay(v.climber_profile))}">${iconHtml(remember(v.climber_profile), 20)}</button>` : ''}<span class="who">${esc(vidWho(v))}</span><span class="t">${esc(v.name || v.title || v.url)}</span><small>${n(k)} · ${ms.length} videos</small>
-      ${mg ? '' : `<button class="sm sec vopen" aria-expanded="${open}" title="${open ? 'Fold its videos away' : 'Show its videos one by one'}">${open ? '▾' : '▸'}</button>`}
+      ${v.climber_profile ? `<button class="uicbtn" data-uid="${esc(v.climber_profile.id)}" title="${esc(profileSay(v.climber_profile))}">${iconHtml(remember(v.climber_profile), 20)}</button>` : ''}<span class="who">${esc(vidWho(v))}</span><span class="t">${esc(v.name || v.title || v.url)}</span><small>${n(k)} · ${mg ? `${ms.length} videos` : `<button class="vopen" aria-expanded="${open}" title="${open ? 'Fold its videos away' : 'Show its videos one by one'}">${ms.length} videos</button>`}</small>
       ${!mg && mayMerge(v.tag) ? `<button class="sm sec vsplit" title="Show its videos one by one in the list again, keeping their names">Split</button>` : ''}
       ${!mg && !ch && ms.some(playsHere) ? `<button class="sm sec gplay" title="Play them here one after another, from just before the send (or the first's first go shown)">▶</button>` : ''}</div>`
       + (open ? ms.map(m => vidRow(m, true)).join('') : '');
@@ -7842,7 +7846,7 @@ function renderBetaVids(){
   el.querySelector('.mcancel')?.addEventListener('click', () => { b.merge = null; renderBetaVids(); });
   el.querySelector('.mundo')?.addEventListener('click', () => mergeAction(b, { undo: b.mergeUndo.tag }));
   el.querySelector('.mdo')?.addEventListener('click', () => mergeVideos(b, [...mg.sel].flatMap(t => members[t].map(v => v.tag)), [...mg.sel].map(t => members[t][0])));
-  el.querySelectorAll('.bv[data-group]').forEach(row => {
+  el.querySelectorAll('.bv.vgroup').forEach(row => {
     const tag = row.dataset.tag, ms = members[tag].map(v => v.tag);
     row.querySelector('input').addEventListener('change', ev => {
       for (const t of ms) ev.target.checked ? b.shown.add(t) : b.shown.delete(t);
