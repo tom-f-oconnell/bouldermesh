@@ -428,9 +428,13 @@ seen_boulder = []
 def reporting(c_, project_dir, log, sources, relevance_filter=True, tracker=None, **k):
     """Its harvest's progress moves the boulder's own, so that it's never taken as stuck (stall_check())."""
     if tracker and c_.name == "Alpha2":
-        time.sleep(0.6)     # trackers save at most every 0.5 s
         tracker.update("filter", 0.5, "matching: 1 of 2")
-        seen_boulder.append(json.loads(server.q("SELECT progress FROM projects WHERE kind='boulder'", one=True)["progress"]))
+        # trackers save at most every 0.5 s, and what that held back once it's up (Tracker._flush()): looked for till then
+        for _ in range(30):
+            seen_boulder.append(json.loads(server.q("SELECT progress FROM projects WHERE kind='boulder'", one=True)["progress"]))
+            if "matching: 1 of 2" in json.dumps(seen_boulder[-1]):
+                break
+            time.sleep(0.05)
     return fake_harvest(c_, project_dir, log, sources, relevance_filter, tracker, **k)
 
 
