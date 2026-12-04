@@ -407,7 +407,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     color:inherit;text-align:left;background:color-mix(in srgb,var(--acc) 22%,transparent);cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   #vbetavids .bv .uname:hover{background:color-mix(in srgb,var(--acc) 38%,transparent)}
   #vbetavids .bv .uname.t + *{margin-left:auto}
-  #vbetavids .bv .hasbody{flex:none;display:inline-flex;color:var(--dim);margin-left:-2px}
+  #vbetavids .bv .hasbody{flex:none;display:inline-flex;width:13px;color:var(--dim);margin-left:-2px}
   #vbetavids .bv :is(.dbg,.vrename,.vhide,.vholds,.vcopy),#vbetavids .bvdo button,#vbetavids .bstatus .find{flex:none;padding:0 5px;font-size:11px;line-height:1.5}
   #vbetavids .bvdo{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;padding:2px 4px 4px 22px} #vbetavids .bvdo label{display:inline-flex;align-items:center;gap:4px}
   #vbetavids .bvdo select{font-size:11px;padding:0 2px;height:auto;width:auto}
@@ -7878,6 +7878,8 @@ function renderBetaVids(){
   // the videos with a go the Body button shows the climber's body for (bodyFor(), drawn again once they've come)
   const bodied = new Set(b?.mid === shownMesh ? (bodyFor(b.mid) || []).map(g => g.url) : []);
   const BODY_ICON = `<span class="hasbody" title="It has the climber's body: play it, and the player's Body button shows them on the rock" aria-label="Has the climber's body"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><circle cx="8" cy="3" r="2" fill="currentColor"/><path d="M8 5.6v4.6M8 7l-3.4 1.8M8 7l3.4-1.6M8 10.2l-2.6 4.3M8 10.2l2.6 4.3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" fill="none"/></svg></span>`;
+  // its place kept empty in the rows without it, so the buttons before it line up whichever rows have it
+  const bodySlot = has => ch || !bodied.size ? '' : has ? BODY_ICON : '<span class="hasbody" aria-hidden="true"></span>';
   // videos merged (as one climber's clips): one row, under the first of them, its others in it (opened by its count of videos)
   const here = new Set(vids.map(v => v.tag)), headOf = v => !ch && v.into && here.has(v.into) ? v.into : v.tag, members = {};
   for (const v of vids) (members[headOf(v)] ||= []).push(v);
@@ -7915,7 +7917,7 @@ function renderBetaVids(){
       <input type="checkbox" ${ms.every(m => b.shown.has(m.tag)) ? 'checked' : ''} aria-label="Show their holds">
       ${vidName(v)}<small>${n(k)} · ${mg ? `${ms.length} videos` : `<button class="vopen" aria-expanded="${open}" title="${open ? 'Fold its videos away' : 'Show its videos one by one'}">${ms.length} videos</button>`}</small>
       ${!mg && mayMerge(v.tag) ? `<button class="sm sec vsplit" title="Show its videos one by one in the list again, keeping their names">Split</button>` : ''}
-      ${!mg && !ch && ms.some(playsHere) ? `<button class="sm sec gplay" title="Play them here one after another, from just before the send (or the first's first go shown)">▶</button>` : ''}${!ch && ms.some(m => bodied.has(m.url)) ? BODY_ICON : ''}</div>`
+      ${!mg && !ch && ms.some(playsHere) ? `<button class="sm sec gplay" title="Play them here one after another, from just before the send (or the first's first go shown)">▶</button>` : ''}${bodySlot(ms.some(m => bodied.has(m.url)))}</div>`
       + (open ? ms.map(m => vidRow(m, true)).join('') : '');
   }
   function vidRow(v, member){ return [v].map(v =>
@@ -7926,7 +7928,7 @@ function renderBetaVids(){
       <button class="sm sec vrename" aria-label="Rename" title="${renameTitle(v)}">✎</button><button class="sm sec vhide" title="${hideTitle(v)}">${v.hidden ? 'Unhide' : 'Hide'}</button>
       ${v.holds?.length ? `<button class="sm sec vholds" aria-pressed="${b.editVid === v.tag}" title="${HOLDS_TITLE}">${b.editVid === v.tag ? 'Done' : 'Holds'}</button>` : ''}` : ''}
       ${mayBeta() && !ch && onLine(v).length ? `<button class="sm sec vcopy" title="Copy its holds to a set of beta${account ? ' of your own' : ''}, to change">Copy</button>` : ''}
-      ${!ch && v.play ? `<a class="vplay" href="${esc(v.play)}" target="_blank" rel="noopener" title="Play it here, from just before its send (or its first go shown)${v.video_public ? '' : ' (only its uploader and the site\'s editors can)'}. Ctrl-click (⌘ on a Mac): open it in a tab of its own">▶</a>` : ''}${ch || !v.url || uploadedVideo(v.url) ? '' : `<a class="vplay" href="${esc(videoAt(v.url, videoStart(v)))}" target="_blank" rel="noopener" title="${ytId(v.url) ? 'Play it here, from just before its send (or its first go shown). Ctrl-click (⌘ on a Mac): open it on YouTube there' : 'Open the video'}">▶</a>`}${!ch && bodied.has(v.url) ? BODY_ICON : ''}</div>${editor && !ch && b.editVid === v.tag ? holdListHtml(v) : ''}`).join(''); }
+      ${!ch && v.play ? `<a class="vplay" href="${esc(v.play)}" target="_blank" rel="noopener" title="Play it here, from just before its send (or its first go shown)${v.video_public ? '' : ' (only its uploader and the site\'s editors can)'}. Ctrl-click (⌘ on a Mac): open it in a tab of its own">▶</a>` : ''}${ch || !v.url || uploadedVideo(v.url) ? '' : `<a class="vplay" href="${esc(videoAt(v.url, videoStart(v)))}" target="_blank" rel="noopener" title="${ytId(v.url) ? 'Play it here, from just before its send (or its first go shown). Ctrl-click (⌘ on a Mac): open it on YouTube there' : 'Open the video'}">▶</a>`}${bodySlot(bodied.has(v.url))}</div>${editor && !ch && b.editVid === v.tag ? holdListHtml(v) : ''}`).join(''); }
   if (ch?.replica) {
     const all = chosenHolds(b), kept = all.filter(h => !ch.left.has(h.id));
     el.innerHTML += `<div class="row"><button class="sm go"${kept.length ? '' : ' disabled'}>${kept.length ? `Set ${kept.length === all.length ? `all ${n(all.length)}` : `${kept.length} of ${n(all.length)}`}` : 'Tap holds to put them back'}</button>
