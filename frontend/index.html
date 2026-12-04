@@ -2678,8 +2678,21 @@ renderer.setAnimationLoop(now => {
 
 // Where most of a model is. Reconstructions can have a few stray fragments far from the rock, which
 // would shrink it to a speck if the view were fitted around everything.
+// Kept for each object while its meshes, their faces and where they are stay the same: drawing beta and climbs' lines asks
+// for it again and again, and each working out sorts 600k numbers.
+const mainBoxes = new WeakMap();
 function mainBox(obj){
   obj.updateMatrixWorld(true);
+  const key = [];
+  obj.traverse(o => { if (o.isMesh && !o.userData.hiddenPieces && !o.userData.beta)
+    key.push(o.geometry.uuid, o.geometry.attributes.position?.version, o.geometry.index?.version, ...o.matrixWorld.elements); });
+  const k = key.join(), kept = mainBoxes.get(obj);
+  if (kept?.k === k) return kept.box.clone();
+  const box = mainBoxOf(obj);
+  mainBoxes.set(obj, { k, box: box.clone() });
+  return box;
+}
+function mainBoxOf(obj){
   const axes = [[], [], []], v = new THREE.Vector3();
   obj.traverse(o => {
     if (!o.isMesh || o.userData.hiddenPieces || o.userData.beta) return;
@@ -2689,8 +2702,8 @@ function mainBox(obj){
     }
   });
   if (axes[0].length < 100) return new THREE.Box3().setFromObject(obj);
-  const at = f => new THREE.Vector3(...axes.map(a => a[Math.floor(f * (a.length - 1))]));
-  axes.forEach(a => a.sort((x, y) => x - y));
+  const sorted = axes.map(a => Float64Array.from(a).sort());     // a typed array sorts numbers natively: 20x faster
+  const at = f => new THREE.Vector3(...sorted.map(a => a[Math.floor(f * (a.length - 1))]));
   const lo = at(.05), hi = at(.95), pad = hi.clone().sub(lo).multiplyScalar(.08);
   return new THREE.Box3(lo.sub(pad), hi.add(pad));
 }
@@ -2880,7 +2893,7 @@ async function attachPieces(gltf, id, lod = null, v = null, got = null){
       if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();   // while all of it is there, for a grey material
       parts.push({ mesh: o, faces: o.geometry.index.array, labels: slice.labels, start: slice.start });
     });
-    pieces = { id, record, parts, editing: false, lod, total: all.length };
+    pieces = { id, record, parts, editing: false, lod, total: all.length };     // onHidden: onHiddenFace()'s answers
     applyPieces();
     if (!mayEditMesh(id)) slimPieces();
     return '';
@@ -2929,8 +2942,9 @@ function applyPieces(){
     part.hidden.geometry.setIndex(new THREE.BufferAttribute(hidden, 1));
     part.hidden.userData.faceList = hiddenFaces;
     part.hidden.visible = pieces.editing;
-    part.middles = null;     // onHiddenFace()'s, in the order drawn
+    part.grid = null;     // onHiddenFace()'s, in the order drawn
   }
+  pieces.onHidden = null;
   if (betaState?.group) drawBeta();     // holds on faces hidden now go with them, and those shown again come back
   refreshLines();     // its climbs' lines are laid on what shows
 }
@@ -8297,7 +8311,7 @@ function appCapture(mid, focus){
 }
 function stopBeta(){
   if (!betaState) return;
-  if (betaState.group) betaState.group.parent?.remove(betaState.group);
+  dropBetaGroup();
   closeBetaDebug(); ytClose();
   betaState = null; clearInterval(betaPoll);
   showBetaButtons(); renderBetaVids(); drawLines(); woke();
@@ -9386,41 +9400,90 @@ const REACH = (() => {      // a sphere of radius 1 as three circles, one about 
   return new THREE.BufferGeometry().setFromPoints(pts);
 })();
 // Whether a hold (a point in the node's coordinates, as beta.json has it) is on a face the cleanup hides: the face
-// nearest it, by its middle, of those drawn and those hidden. Each part's face middles are worked out once, in that
-// order (applyPieces() forgets them), so the faces drawn and hidden are all it needs.
+// nearest it, by its middle, of those drawn and those hidden. Each part's face middles, and a grid of them for finding
+// the nearest, are worked out once, in that order, and each hold's answer kept (applyPieces() forgets them all): one
+// look through every face for each hold took 11 s for Turtle Shell's 898 holds on 1.8M faces (Dec 2026).
 function onHiddenFace(p, node){
   if (!pieces?.parts || !pieces.record?.removed?.length) return false;
+  const said = (pieces.onHidden ||= new Map()), key = p.join();
+  if (said.has(key)) return said.get(key);
   const world = node.localToWorld(new THREE.Vector3().fromArray(p));
   let best = Infinity, hidden = false;
   for (const part of pieces.parts) {
-    const pos = part.mesh.geometry.attributes.position, shown = part.mesh.geometry.index.array, gone = part.hidden.geometry.index.array;
-    const split = shown.length / 3, n = split + gone.length / 3;
-    if (!part.middles) {
-      part.middles = new Float32Array(n * 3);
-      const at = (v, k) => k === 0 ? pos.getX(v) : k === 1 ? pos.getY(v) : pos.getZ(v);     // packed copies are quantized
-      for (let f = 0; f < n; f++) {
-        const F = f < split ? shown : gone, o = 3 * (f < split ? f : f - split);
-        for (let k = 0; k < 3; k++) part.middles[3 * f + k] = (at(F[o], k) + at(F[o + 1], k) + at(F[o + 2], k)) / 3;
-      }
-    }
-    const q = part.mesh.worldToLocal(world.clone()), M = part.middles;
-    for (let f = 0; f < n; f++) {
-      const dx = M[3 * f] - q.x, dy = M[3 * f + 1] - q.y, dz = M[3 * f + 2] - q.z, d = dx * dx + dy * dy + dz * dz;
-      if (d < best) { best = d; hidden = f >= split; }
-    }
+    const grid = part.grid ||= faceGrid(part), q = part.mesh.worldToLocal(world.clone());
+    const got = grid.nearest(q.x, q.y, q.z, best);
+    if (got.d < best) { best = got.d; hidden = got.f >= grid.split; }
   }
+  said.set(key, hidden);
   return hidden;
+}
+// A part's faces' middles (those drawn, then those hidden) in a grid of cells about 8 middles each, and nearest(x, y,
+// z, within), the face whose middle is nearest a point (in the part's own coordinates) and its squared distance, if
+// nearer than within's square root
+function faceGrid(part){
+  const pos = part.mesh.geometry.attributes.position, shown = part.mesh.geometry.index.array, gone = part.hidden.geometry.index.array;
+  const split = shown.length / 3, n = split + gone.length / 3, M = new Float32Array(n * 3);
+  let P = pos.array;
+  if (pos.normalized || pos.isInterleavedBufferAttribute || pos.itemSize !== 3) {     // packed copies are quantized
+    P = new Float32Array(pos.count * 3);
+    for (let v = 0; v < pos.count; v++) { P[3 * v] = pos.getX(v); P[3 * v + 1] = pos.getY(v); P[3 * v + 2] = pos.getZ(v); }
+  }
+  for (let f = 0; f < n; f++) {
+    const F = f < split ? shown : gone, o = 3 * (f < split ? f : f - split), a = 3 * F[o], b = 3 * F[o + 1], c = 3 * F[o + 2];
+    M[3 * f] = (P[a] + P[b] + P[c]) / 3; M[3 * f + 1] = (P[a + 1] + P[b + 1] + P[c + 1]) / 3; M[3 * f + 2] = (P[a + 2] + P[b + 2] + P[c + 2]) / 3;
+  }
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < 3 * n; i++) { const k = i % 3, m = M[i]; if (m < lo[k]) lo[k] = m; if (m > hi[k]) hi[k] = m; }
+  const span = hi.map((h, k) => Math.max(h - lo[k], 1e-9));
+  // a mesh is a surface: cells about 8 faces wide on it (from the faces' mean area, of up to 50k of them), up to 4M in all
+  let area = 0, m = 0;
+  for (let f = 0, step = Math.max(1, Math.floor(n / 50000)); f < n; f += step, m++) {
+    const F = f < split ? shown : gone, o = 3 * (f < split ? f : f - split), a = 3 * F[o], b = 3 * F[o + 1], c = 3 * F[o + 2];
+    const ux = P[b] - P[a], uy = P[b + 1] - P[a + 1], uz = P[b + 2] - P[a + 2], wx = P[c] - P[a], wy = P[c + 1] - P[a + 1], wz = P[c + 2] - P[a + 2];
+    area += Math.hypot(uy * wz - uz * wy, uz * wx - ux * wz, ux * wy - uy * wx) / 2;
+  }
+  const cell = Math.max(Math.sqrt(8 * area / Math.max(1, m)), Math.cbrt(span[0] * span[1] * span[2] / 4e6), Math.max(...span) / 1024);
+  const dim = span.map(s => Math.max(1, Math.ceil(s / cell)));
+  const cellOf = (x, k) => Math.min(dim[k] - 1, Math.max(0, Math.floor((x - lo[k]) / cell)));
+  const idx = (i, j, l) => (l * dim[1] + j) * dim[0] + i, starts = new Uint32Array(dim[0] * dim[1] * dim[2] + 1), cells = new Uint32Array(n);
+  for (let f = 0; f < n; f++) starts[(cells[f] = idx(cellOf(M[3 * f], 0), cellOf(M[3 * f + 1], 1), cellOf(M[3 * f + 2], 2))) + 1]++;
+  for (let c = 1; c < starts.length; c++) starts[c] += starts[c - 1];
+  const order = new Uint32Array(n), fill = starts.slice(0, -1);
+  for (let f = 0; f < n; f++) order[fill[cells[f]]++] = f;
+  const nearest = (x, y, z, within = Infinity) => {
+    const ci = cellOf(x, 0), cj = cellOf(y, 1), cl = cellOf(z, 2);
+    let d = within, best = -1;
+    const look = c => {
+      for (let a = starts[c]; a < starts[c + 1]; a++) {
+        const f = order[a], dx = M[3 * f] - x, dy = M[3 * f + 1] - y, dz = M[3 * f + 2] - z, e = dx * dx + dy * dy + dz * dz;
+        if (e < d) { d = e; best = f; }
+      }
+    };
+    for (let r = 0, most = Math.max(...dim); r <= most; r++) {     // shells of cells further and further out
+      if (r > 0 && (r - 1) * (r - 1) * cell * cell > d) break;     // all from here on are further than what's found
+      for (let l = Math.max(0, cl - r); l <= Math.min(dim[2] - 1, cl + r); l++)
+        for (let j = Math.max(0, cj - r); j <= Math.min(dim[1] - 1, cj + r); j++)
+          if (Math.abs(l - cl) === r || Math.abs(j - cj) === r)
+            for (let i = Math.max(0, ci - r); i <= Math.min(dim[0] - 1, ci + r); i++) look(idx(i, j, l));
+          else {     // inside the shell's faces above and below: only its ends along i
+            if (ci - r >= 0) look(idx(ci - r, j, l));
+            if (r > 0 && ci + r < dim[0]) look(idx(ci + r, j, l));
+          }
+    }
+    return { f: best, d };
+  };
+  return { split, nearest };
 }
 function drawBeta(){
   if (!betaInView()) return;
-  if (betaState.group) betaState.group.parent?.remove(betaState.group);
+  dropBetaGroup();
   const node = meshNode(), g = new THREE.Group();
   // the boulder's size as the view frames it (not stray pieces), in the units of the node the holds are in
   const unit = Math.max(...mainBox(current).getSize(new THREE.Vector3()).toArray()) / node.getWorldScale(new THREE.Vector3()).x;
   const ring = (p, role, kind, dim = false) => {
     const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: RING[kind], color: ROLES[role].color, transparent: true, depthWrite: false,
       opacity: dim ? .25 : 1 }));
-    sprite.userData = { beta: true, at: new THREE.Vector3().fromArray(p), size: unit * HOLD_SIZE[kind], lift: unit * RING_LIFT };
+    sprite.userData = { beta: true, kind, at: new THREE.Vector3().fromArray(p), size: unit * HOLD_SIZE[kind], lift: unit * RING_LIFT };
     sprite.renderOrder = kind === 'marked' ? 4 : 3;
     g.add(sprite); return sprite;
   };
@@ -9429,6 +9492,7 @@ function drawBeta(){
     for (const h of chosenHolds(betaState)) if (!onHiddenFace(h.p, node)) ring(h.p, h.role || 'hand', h.kind, left.has(h.id)).userData.choice = h.id;
     node.add(g);
     Object.assign(betaState, { group: g, node, rings: g.children.filter(o => o.isSprite), markers: [] });
+    batchRings(betaState);
     return liftRings(), renderBetaVids(), drawLines();
   }
   // the climb picked out, in the list (renderBetaVids()) or by its line's name (drawLines()): other climbs' holds faint
@@ -9469,6 +9533,7 @@ function drawBeta(){
   });
   node.add(g);
   Object.assign(betaState, { group: g, node, rings: g.children.filter(o => o.isSprite) });
+  batchRings(betaState);
   ytGoHolds(); liftRings(); renderBetaVids(); drawLines();
 }
 const eye = new THREE.Vector3();
@@ -9479,7 +9544,64 @@ function liftRings(){
     const { at, size } = r.userData, d = eye.distanceTo(at), lift = Math.min(r.userData.lift, d / 2);
     r.position.copy(eye).sub(at).setLength(lift).add(at);
     r.scale.setScalar(size * (r.userData.boost || 1) * (d - lift) / d);     // nearer by `lift`, so smaller by as much: the same on screen
+    r.userData.far = d;
   }
+  fillRings(betaState);
+}
+// ---- the rings drawn: each of hundreds of holds a sprite of its own was a draw call of its own, every frame, and
+// kept a laptop busy while beta showed (Dec 2026). So the sprites stay, unseen, for what's asked of them (picking,
+// their colour, opacity, size and whether they show), and each kind's are drawn at once, by an InstancedMesh of quads
+// turned to face the camera, as sprites are, from what liftRings() leaves the sprites at, furthest first.
+const RING_QUAD = new THREE.PlaneGeometry(1, 1);
+const ringMaterials = {};
+function ringMaterial(kind){
+  if (ringMaterials[kind]) return ringMaterials[kind];
+  const m = new THREE.MeshBasicMaterial({ map: RING[kind], transparent: true, depthWrite: false });
+  m.onBeforeCompile = sh => {
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float ringOpacity;\nvarying float vRingOpacity;')
+      .replace('#include <project_vertex>', `vRingOpacity = ringOpacity;
+        vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+        mat4 ringWorld = modelMatrix * instanceMatrix;
+        mvPosition.xy += position.xy * vec2(length(ringWorld[0].xyz), length(ringWorld[1].xyz));
+        gl_Position = projectionMatrix * mvPosition;`);
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vRingOpacity;')
+      .replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.a *= vRingOpacity;');
+  };
+  return ringMaterials[kind] = m;
+}
+function batchRings(b){
+  b.batches = [];
+  for (const kind of ['found', 'marked']) {
+    const rings = b.rings.filter(r => r.userData.kind === kind);
+    if (!rings.length) continue;
+    const geo = RING_QUAD.clone();
+    geo.setAttribute('ringOpacity', new THREE.InstancedBufferAttribute(new Float32Array(rings.length), 1));
+    const mesh = new THREE.InstancedMesh(geo, ringMaterial(kind), rings.length);
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    mesh.setColorAt(0, new THREE.Color());
+    mesh.renderOrder = rings[0].renderOrder; mesh.frustumCulled = false; mesh.userData.beta = true; mesh.count = 0;
+    for (const r of rings) r.material.visible = false;
+    b.group.add(mesh); b.batches.push({ mesh, rings });
+  }
+}
+const ringMatrix = new THREE.Matrix4(), ringTurn = new THREE.Quaternion();
+function fillRings(b){
+  for (const { mesh, rings } of b.batches || []) {
+    const shown = rings.filter(r => r.visible).sort((p, q) => q.userData.far - p.userData.far), op = mesh.geometry.attributes.ringOpacity;
+    shown.forEach((r, i) => {
+      mesh.setMatrixAt(i, ringMatrix.compose(r.position, ringTurn, r.scale));
+      mesh.setColorAt(i, r.material.color); op.array[i] = r.material.opacity;
+    });
+    mesh.count = shown.length;
+    mesh.instanceMatrix.needsUpdate = mesh.instanceColor.needsUpdate = op.needsUpdate = true;
+  }
+}
+function dropBetaGroup(){
+  const g = betaState?.group;
+  if (!g) return;
+  g.parent?.remove(g);
+  for (const { mesh } of betaState.batches || []) { mesh.geometry.dispose(); mesh.dispose(); }
+  betaState.batches = [];
 }
 // ---- climbs' lines: where each climb on the mesh goes, as the climbers in its videos went (backend/betalines.py),
 // drawn flat on the rock with the climb's name beside it, as a guidebook's topo has them. They show with the mesh, of
