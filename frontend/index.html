@@ -440,7 +440,6 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #ytpip .frame{position:relative;width:100%;aspect-ratio:16/9;min-height:200px;background:#000;border-radius:4px;overflow:hidden}
   #ytpip iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
   #ytpip .frame.file{max-height:min(50vh,420px)} #ytpip .frame video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:none} #ytpip .frame video.on{display:block}
-  #ytpip .gonly{color:var(--mute);font-size:11px;margin:-2px 0 4px} #ytpip .gonly[hidden]{display:none}
   #ytpip .say{color:var(--mute);margin-top:5px;line-height:1.35} #ytpip .say:empty{display:none}
   #viewer.ytopen:not(.ytfolded) #vbetadbg{max-height:calc(100% - 360px)}
   #vbetavids .ytback{display:block;width:100%;margin:2px 0 5px} #vbetavids .bv .gplay{flex:none;padding:0 5px;font-size:11px;line-height:1.5}
@@ -8714,15 +8713,16 @@ function playVideo(v, t, say = ''){
         <button class="sm sec bigger" title="Bigger, or smaller again">⤢</button>
         <button class="sm sec tolist" title="Back to the list of beta (the video waits)">List</button>
         <button class="sm sec close" aria-label="Close the video" title="Close the video">✕</button></div>
-      <div class="gonly" hidden title="While it plays, the view shows the holds of the go it's at alone: those held at that moment as usual, the go's others faint"></div><div class="frame"></div><div class="say" aria-live="polite"></div>`;
+      <div class="frame"></div><div class="say" aria-live="polite"></div>`;
     el.querySelector('.close').onclick = ytClose;
     el.querySelector('.bigger').onclick = () => el.classList.toggle('big');
     el.querySelector('.bodybtn').onclick = () => {
-      bodyState.on = !bodyState.on;
+      const jumped = bodyJump();
+      bodyState.on = jumped || !bodyState.on;
       try { localStorage.setItem('bodyOff', bodyState.on ? '0' : '1'); } catch {}
       bodyTick(); woke();
     };
-    el.querySelector('.followbtn').onclick = () => { bodyFollow(!bodyState.follow); woke(); };
+    el.querySelector('.followbtn').onclick = () => { bodyFollow(bodyJump() || !bodyState.follow); woke(); };
     el.querySelector('.tolist').onclick = () => ytFold(true);
     const out = el.querySelector('.out'), at = () => { out.href = vidAt(yt.v, ytTime() ?? yt.want?.t ?? 0); };
     for (const e of ['pointerdown', 'focus', 'mouseenter']) out.addEventListener(e, at);
@@ -8915,11 +8915,13 @@ const ytClimbs = () => yt && !yt.folded && betaState?.mid === shownMesh && betaS
 // whether something of the climbs `ids` is of another climb than the video playing beside the view (neither tied to
 // none)
 const ofOtherClimb = ids => { const c = ytClimbs(); return !!c?.length && !!ids.length && !ids.some(id => c.includes(id)); };
-// While a video plays beside the view (ytClimbs()), its holds alone show, and of them only those of the go it's at: the
-// go playing, else the nearest (the whole video where no goes were told of it). Those held at that moment are drawn
-// as holds are; the go's others faint, as holds not picked out are elsewhere. Not while its holds are being edited,
-// nor while Debug is open on it (debugTick() picks them out itself). The video playing, or null.
+// While a video plays beside the view (ytClimbs()), its row's holds alone show (all its merged group's: one climber's
+// clips), those of other rows and sets hidden. Of them, those held at that moment are drawn as holds are; the others of
+// the go it's at (the go playing, else the nearest; the whole video where no goes were told of it) less faint; the
+// rest (its other goes, the group's other videos) faint, as holds not picked out are elsewhere. Not while its holds are
+// being edited, nor while Debug is open on it (debugTick() picks them out itself). The video playing, or null.
 const YT_HELD = .25;      // a contact counts from this long (s) before it to this long after
+const YT_GO_OPACITY = .55, YT_REST_OPACITY = .25;
 const ytAligned = () => ytClimbs() && !betaState.editVid && !(dbg && ytOn(dbg.data.url)) ? yt.v : null;
 function ytGo(v, t){
   const goes = Array.isArray(v.attempts) ? v.attempts : [];
@@ -8928,20 +8930,19 @@ function ytGo(v, t){
   return goes.reduce((a, g) => (!a || off(g) < off(a) ? g : a), null);
 }
 function ytGoHolds(){
-  const b = betaState, pv = ytAligned(), say = $('#ytpip .gonly');
-  if (!pv || !b?.rings) { if (say) say.hidden = true; return false; }
+  const b = betaState, pv = ytAligned();
+  if (!pv || !b?.rings) return false;
   const v = b.found?.videos?.find(x => x.tag === pv.tag && x.url === pv.url), t = ytTime() ?? yt.want?.t ?? null;
   const go = v && ytGo(v, t), mine = `${v?.tag}/`;
-  if (say) { say.hidden = !v; say.textContent = go ? 'only holds from this go' : 'only holds from this video'; }
-  const byId = new Map((v?.holds || []).map(h => [`${v.tag}/${h.id}`, h]));
+  const byId = new Map(mergedWith(b, pv).flatMap(x => (x.holds || []).map(h => [`${x.tag}/${h.id}`, h])));
   let changed = false;
   for (const r of b.rings) {
     const key = r.userData.hold;
     if (!key) continue;
-    const h = key.startsWith(mine) ? byId.get(key) : null, cs = h?.contacts || [];
-    const shown = !!h && (!go || cs.some(c => c.t1 >= go.t0 - .5 && c.t0 <= go.t1 + .5));
-    const held = shown && t != null && cs.some(c => t >= c.t0 - YT_HELD && t < c.t1 + YT_HELD);
-    const opacity = held && !h.off ? 1 : .25;
+    const h = byId.get(key), cs = key.startsWith(mine) ? h?.contacts || [] : [];
+    const inGo = cs.length > 0 && (!go || cs.some(c => c.t1 >= go.t0 - .5 && c.t0 <= go.t1 + .5));
+    const held = inGo && t != null && cs.some(c => t >= c.t0 - YT_HELD && t < c.t1 + YT_HELD);
+    const shown = !!h, opacity = h?.off ? YT_REST_OPACITY : held ? 1 : inGo ? YT_GO_OPACITY : YT_REST_OPACITY;
     if (r.visible !== shown || r.material.opacity !== opacity || (r.userData.boost || 1) !== 1) {
       r.visible = shown; r.material.opacity = opacity; r.userData.boost = 1; changed = true;
     }
@@ -9174,13 +9175,33 @@ function bodyFor(mid){
   }
   return bodyState.goes;
 }
+// The goes with a body of the videos played as one with v (its merged group's, in order; v alone if none), each with
+// the video it's of
+function bodyGoesOf(b, v){
+  const goes = bodyState.goes || [];
+  if (!v || !goes.length) return [];
+  return mergedWith(b, v).filter(playsHere).flatMap(x => goes.filter(g => g.url === x.url).sort((p, q) => p.t0 - q.t0).map(g => ({ g, v: x })));
+}
+// The player's Body or Follow pressed while what plays is of no go with a body: it goes to the start of one that has
+// one (this video's next, else its first; else the first of its group's), and says whether it went
+function bodyJump(){
+  const b = betaState, t = ytTime();
+  if (!yt || b?.mid !== shownMesh) return false;
+  if (t != null && (bodyState.goes || []).some(g => g.url === yt.v?.url && t >= g.t0 - BODY_MARGIN && t <= g.t1 + BODY_MARGIN)) return false;
+  const all = bodyGoesOf(b, yt.v), here = all.filter(x => x.v.tag === yt.v.tag);
+  const to = here.find(x => t != null && x.g.t0 > t) || here[0] || all[0];
+  if (!to) return false;
+  holdCycle = null; playVideo(to.v, to.g.t0);
+  return true;
+}
 function bodyTick(){
   const b = betaState, mid = shownMesh, btn = $('#ytpip .bodybtn');
   bodyMesh(mid);
   const t = yt && b?.mid === mid ? ytTime() : null;
   if (t != null) bodyFor(mid);
   const go = t == null ? null : (bodyState.goes || []).find(g => g.url === yt.v?.url && t >= g.t0 - BODY_MARGIN && t <= g.t1 + BODY_MARGIN);
-  if (btn) { btn.hidden = !go; btn.setAttribute('aria-pressed', String(bodyState.on)); }
+  const any = !!yt && b?.mid === mid && bodyGoesOf(b, yt.v).length > 0;
+  if (btn) { btn.hidden = !go && !any; btn.setAttribute('aria-pressed', String(bodyState.on)); }
   let data = go && bodyState.data.get(go.key);
   if (go && data === undefined) {
     bodyState.data.set(go.key, null);
@@ -9189,7 +9210,7 @@ function bodyTick(){
   }
   const at = data && !b.editVid ? bodyAt(data, t) : null, fr = bodyState.on ? at : null;
   const fb = $('#ytpip .followbtn');
-  if (fb) { fb.hidden = !go || !data?.frames?.some(f => f.cam); fb.setAttribute('aria-pressed', String(bodyState.follow)); }
+  if (fb) { fb.hidden = go ? !data?.frames?.some(f => f.cam) : !any; fb.setAttribute('aria-pressed', String(bodyState.follow)); }
   if (at?.cam && bodyState.follow && !yt.folded) bodyLook(at.cam, at.X, data.mpu);
   if (!fr) { if (bodyState.group) bodyState.group.visible = false; return !!at?.cam && bodyState.follow && yt.state === 1; }
   const node = meshNode();
@@ -9374,7 +9395,7 @@ function drawBeta(){
   // each video's holds; where its climber went is its climb's line (drawLines()), not a line for each hand and foot
   const playing = ytAligned();
   for (const v of betaState.found?.videos || []) {
-    if (playing ? v.tag !== playing.tag : !betaState.shown.has(v.tag) || ofOtherClimb(v.climbs || [])) continue;
+    if (playing ? headTag(betaState, v) !== headTag(betaState, playing) : !betaState.shown.has(v.tag) || ofOtherClimb(v.climbs || [])) continue;
     // not on faces hidden; faint while another video's are picked out (renderBetaVids())
     const outside = notOf(v.climbs || []);
     // nor those off its climb's line (offLine()), unless asked for: then faint
