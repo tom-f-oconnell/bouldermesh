@@ -8196,7 +8196,7 @@ function renderBetaDebug(){
       ${ytId(d.url) ? `<button class="sm sec ytplay" title="Play it in YouTube's player at the view's bottom right (nothing drawn over it), this panel following along">YouTube ▶</button>` : ''}
       ${d.url && !uploadedVideo(d.url) ? `<a class="src" href="${esc(d.url)}" target="_blank" rel="noopener" title="Open the video at its source, at the time it's at here">source</a>` : ''}
       <button class="sm sec close" title="Close (Esc)">✕</button></div>
-    ${d.video ? `<div class="stage"><video controls playsinline preload="auto" src="${esc(d.video)}"></video><canvas></canvas></div>`
+    ${d.video ? `<div class="stage"><video controls playsinline muted preload="auto" src="${esc(d.video)}"></video><canvas></canvas></div>`
       : `<div class="away">${!d.away ? 'The video isn\'t here, nor in the backup.'
         : d.away.asked ? 'The video is in the backup and has been asked for back: the backup\'s next run brings it (every 5 min). Open this again then.'
         : `The video is in the backup (${mb(d.away.bytes)}), not here. <button class="sm sec fetch">Ask for it back</button>`}
@@ -8567,6 +8567,8 @@ function useSay(c){
     + (n > 1 ? '. Click the hold again for the next.' : '');
 }
 let yt = null, ytApi = null;
+// whether the videos beside the view play with sound: off until it's turned on in one, then on for the others this visit
+let videoSound = false;
 const loadYtApi = () => ytApi ||= new Promise((ok, no) => {
   if (window.YT?.Player) return ok(window.YT);
   const before = window.onYouTubeIframeAPIReady;
@@ -8636,7 +8638,7 @@ function playVideo(v, t, say = ''){
     const f = yt.iframe = document.createElement('iframe');
     f.allow = 'autoplay; encrypted-media; picture-in-picture; fullscreen'; f.allowFullscreen = true;
     f.title = 'The video, on YouTube';
-    f.src = `https://www.youtube-nocookie.com/embed/${id}?enablejsapi=1&autoplay=1&playsinline=1&rel=0&start=${Math.floor(t)}&origin=${encodeURIComponent(location.origin)}`;
+    f.src = `https://www.youtube-nocookie.com/embed/${id}?enablejsapi=1&autoplay=1&playsinline=1&rel=0&mute=${videoSound ? 0 : 1}&start=${Math.floor(t)}&origin=${encodeURIComponent(location.origin)}`;
     el.querySelector('.frame').appendChild(f);
     const mine = yt;
     loadYtApi().then(YT => {
@@ -8645,6 +8647,7 @@ function playVideo(v, t, say = ''){
         onReady: () => {
           if (yt !== mine) return;
           yt.ready = true;
+          if (!videoSound) yt.player.mute();
           const w = yt.want;      // asked for another time or video while it loaded
           if (w.id !== id || Math.abs(w.t - Math.floor(t)) > 1) { yt.player.loadVideoById({ videoId: w.id, startSeconds: w.t }); yt.id = w.id; }
         },
@@ -8703,6 +8706,7 @@ function playFile(v, t){
   for (const [tag, c] of yt.clips) { c.el.classList.toggle('on', tag === v.tag); if (tag !== v.tag) c.el.pause(); }
   const c = yt.clips.get(v.tag);
   c.v = v; yt.state = -1;
+  c.el.muted = !videoSound;
   fitFrame(c.el); seekFile(c.el, t); c.el.play().catch(() => {});
 }
 // the videos loaded beside v, in the list's order: those uploaded here and playable of its merged
@@ -8742,7 +8746,8 @@ const seekFile = (e, t) => {
 const fitFrame = e => { if (e.videoWidth) $('#ytpip .frame').style.aspectRatio = `${e.videoWidth} / ${e.videoHeight}`; };
 function fileEl(x, preload){
   const me = yt, e = document.createElement('video'), on = () => yt === me && me.v.tag === x.tag;
-  Object.assign(e, { preload, controls: true, playsInline: true, src: x.play });
+  Object.assign(e, { preload, controls: true, playsInline: true, muted: !videoSound, src: x.play });
+  e.addEventListener('volumechange', () => { if (on()) videoSound = !e.muted && e.volume > 0; });
   e.addEventListener('playing', () => { if (!on()) return; me.state = 1; if (dbg && ytOn(dbg.data.url)) dbg.video?.pause(); });     // one of the two at a time
   e.addEventListener('waiting', () => { if (on()) me.state = 3; });
   e.addEventListener('pause', () => { if (on()) me.state = 2; });
@@ -8785,6 +8790,7 @@ const ytClimbs = () => yt && !yt.folded && betaState?.mid === shownMesh && betaS
 const ofOtherClimb = ids => { const c = ytClimbs(); return !!c?.length && !!ids.length && !ids.some(id => c.includes(id)); };
 // while it plays: the holds of its video held then drawn bigger (Debug does that itself, open on it)
 function ytFollow(){
+  if (!yt?.file && yt?.ready && yt.player?.isMuted) videoSound = !yt.player.isMuted();
   const t = ytTime(), b = betaState;
   if (t == null || !b?.rings || b.editVid || (dbg && ytOn(dbg.data.url))) return;
   const v = b.found?.videos?.find(x => x.tag === yt.v.tag && x.url === yt.v.url), on = new Set();
