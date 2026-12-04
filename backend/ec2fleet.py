@@ -1,7 +1,9 @@
 """EC2 machines that connect here for work, started and ended by hand from the admin page.
 
-With machines that connect here (compute.provider "pull"), the admin page can also start an EC2 GPU instance. It runs
-the worker script with a token of its own, so it works like any other machine there, alongside the rest. Nothing
+With machines that connect here (compute.provider "pull"), the admin page can also start an EC2 instance: a GPU one by
+default, or one without (as a big-memory r6i for texture tests), which takes only the jobs machines without a GPU take.
+It runs the worker script with a token of its own, so it works like any other machine there, alongside the rest, or it
+can be kept for some kinds of job only from the start (pullwork.Board.reserve()). Nothing
 starts or ends one by itself. It runs until it's ended from the admin page, either at once (its climb goes back to
 wait for another machine) or once its climb is done (it's given no new one meanwhile).
 
@@ -177,8 +179,9 @@ systemctl enable --now bouldermesh-worker
             raise ValueError(f"{itype!r} isn't an EC2 instance type, such as g4dn.2xlarge")
         return itype, bool(s["compute.aws.spot"] if spot is None else spot)
 
-    def start(self, instance_type: str | None = None, spot: bool | None = None) -> dict:
-        """Start an instance, with a machine (and token) of its own, if the balance has an hour of it left: its row."""
+    def start(self, instance_type: str | None = None, spot: bool | None = None, reserve: list[str] | None = None) -> dict:
+        """Start an instance, with a machine (and token) of its own, if the balance has an hour of it left: its row.
+        With reserve, its machine is kept for those kinds of job only (pullwork.Board.reserve()), from the start."""
         itype, spot = self._choice(instance_type, spot)
         url = self._url()
         region = self.settings()["compute.aws.region"]
@@ -202,6 +205,8 @@ systemctl enable --now bouldermesh-worker
                 raise ValueError(f"the EC2 balance has ${left:.2f} left, less than {MIN_HOURS} h of a {itype}"
                                  f"{' spot' if spot else ''} instance (about ${rate:.2f} an hour): top it up first")
             machine = self.board.add(f"EC2 {itype}")
+            if reserve is not None:
+                self.board.reserve(machine["id"], reserve)
             tried = []
             try:
                 args = self.launch_args(ec2, itype, spot, self.user_data(url, machine["token"]), machine)
@@ -468,10 +473,34 @@ def refusal(e: Exception, itype: str, spot: bool, tried: list[str]) -> str:
         return (f"AWS has no spare {kind} instance right now (tried {', '.join(tried)}). That's AWS running out of "
                 f"them, not your quota: try again later, another type, or {'on-demand' if spot else 'spot'}")
     if any(q in str(e) for q in QUOTA):
+        family = quota_family(itype)
+        full = "Standard (A, C, D, H, I, M, R, T, Z)" if family == "Standard" else family
+        name = (f"All {full} Spot Instance Requests" if spot else
+                f"Running On-Demand {family} instances" if family != "Standard" else
+                "Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances")
         return (f"your AWS account's quota won't fit a {kind} instance, with any already running counted: raise "
-                f"\"All G and VT {'Spot Instance Requests' if spot else 'instances'}\" (in vCPUs) in Service Quotas, or end "
-                f"one first. AWS said: {e}")
+                f"\"{name}\" (in vCPUs) in Service Quotas, or end one first. AWS said: {e}")
     return f"EC2 wouldn't start a {kind}: {e}"
+
+
+def quota_family(itype: str) -> str:
+    """The family of AWS's vCPU quotas an instance type counts against, as Service Quotas names it."""
+    head = itype.split(".")[0].lower()
+    if head.startswith(("g", "vt")):
+        return "G and VT"
+    if head.startswith(("p",)):
+        return "P"
+    if head.startswith(("inf",)):
+        return "Inf"
+    if head.startswith(("trn",)):
+        return "Trn"
+    if head.startswith(("dl",)):
+        return "DL"
+    if head.startswith(("f",)):
+        return "F"
+    if head.startswith(("x",)):
+        return "X"
+    return "Standard"
 
 
 def rate_of(price: float | None, volume_gb: int | None) -> float:

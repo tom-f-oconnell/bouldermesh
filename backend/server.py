@@ -40,6 +40,7 @@ import resource
 import secrets
 import shutil
 import signal
+import shlex
 import sqlite3
 import statistics
 import tarfile
@@ -15894,6 +15895,8 @@ def deploy_state() -> dict:
         lasting = bool(j.get("lasting")) and j["task"] in pullwork.LASTING
         if lasting and j["task"] == "abtest":
             lost = "carries on on its machine, and the A/B tests take it up after, unless the new version changes AB_VERSION"
+        elif lasting and j["task"] == "texturetest":
+            lost = "carries on on its machine, and the texture tests take it up after, unless the new version changes TEXTEST_SCRIPT"
         elif lasting and j["task"] != "reconstruct":
             lost = "carries on on its machine, and is taken up when its step comes round after, unless the new version changes what it's asked"
         elif lasting:
@@ -18455,7 +18458,7 @@ ANDROID_RELEASE = "https://github.com/tom-f-oconnell/bouldermesh/releases/downlo
 
 JOB_KINDS = {"reconstruct": "meshing", "beta": "finding beta for", "scale": "finding the size of", "filter": "filtering photos of",
              "splat": "fitting the scenery of", "repack": "packing the textures of", "pack": "making the copies of", "thumb": "drawing the picture of",
-             "bowl": "painting the backdrop of", "texture": "texturing again"}
+             "bowl": "painting the backdrop of", "texture": "texturing again", "texturetest": "timing TextureMesh for"}
 
 
 def describe_job(task: str, label: str) -> dict:
@@ -18471,7 +18474,7 @@ def describe_job(task: str, label: str) -> dict:
         row = q("SELECT name, mesh_id FROM projects WHERE id=?", label, one=True)
         name = row["name"] if row else label
         return {"what": f"{kind} {name}", "url": f"{base}/m/{row['mesh_id']}" if base and row and row["mesh_id"] else None}
-    return {"what": f"{kind} {re.sub(r'^filter: ', '', label or '')}".strip()}
+    return {"what": f"{kind} {re.sub(r'^(?:filter|texture test): ', '', label or '')}".strip()}
 
 
 def machine_work() -> dict[str, list]:
@@ -23746,7 +23749,7 @@ def _admin_state() -> dict:
             "usage": {**_usage, "cap": data_cap() or None, "full": full(), **room_left()}, "timings": timings_summary(),
             "stops": [dict(r) for r in q("SELECT at, kind, id, name, was FROM job_stops ORDER BY at DESC LIMIT 30")],
             "texture_again": texture_again_state(), "texture_again_counts": texture_again_counts(), "texture_carried": texture_carried(), "black_textures": black_textures(), "repack": repack_progress(), "beta_again": again_state(),
-            "packing": pack_progress(), "splats": splat_counts(), "skyline": skyline_progress(), "rest_waiting": len(rest_waiting()), "youtube_research": research_status(), "untied_meshes": len(untied_meshes()), "old_meshes": old_mesh_report(), "abtests": abtests_state(), "video_holds": q("SELECT what, since, coming, notified FROM video_holds ORDER BY since"), "tiers": {k: v for k, v in mesh_tiers().items() if k != "ids"} | {"texture_ids": mesh_tiers()["ids"]["texture"], "alone_run": alone_progress(), "collapsed_scan": dict(_collapsed_scan), "records": dict(_records_state)}, "boulder_shares": SLOW["boulder_shares"].get(), "cpu_count": len(os.sched_getaffinity(os.getpid())) if hasattr(os, "sched_getaffinity") else os.cpu_count(),
+            "packing": pack_progress(), "splats": splat_counts(), "skyline": skyline_progress(), "rest_waiting": len(rest_waiting()), "youtube_research": research_status(), "untied_meshes": len(untied_meshes()), "old_meshes": old_mesh_report(), "abtests": abtests_state(), "texture_tests": texture_tests_state(), "video_holds": q("SELECT what, since, coming, notified FROM video_holds ORDER BY since"), "tiers": {k: v for k, v in mesh_tiers().items() if k != "ids"} | {"texture_ids": mesh_tiers()["ids"]["texture"], "alone_run": alone_progress(), "collapsed_scan": dict(_collapsed_scan), "records": dict(_records_state)}, "boulder_shares": SLOW["boulder_shares"].get(), "cpu_count": len(os.sched_getaffinity(os.getpid())) if hasattr(os, "sched_getaffinity") else os.cpu_count(),
             "offload": offload_mod.state(DATA, q), "backup": backup_state(), "addresses": addresses().listing(),
             "manifest": {**manifest_state(), "quiet": manifest_quiet(), "hours": MANIFEST_HOURS}, "lost_blocks": lost_blocks()}
 
@@ -23768,9 +23771,11 @@ def ec2_pull() -> None:
 
 def admin_ec2_start(body: dict) -> dict:
     ec2_pull()
-    r = FLEET.start(body.get("instance_type"))
-    return {"result": f"started {r['name']} ({r['instance_id']}{', spot' if r['spot'] else ''}): it joins the machines once "
-                      "it's up, in a few minutes, and its first climb waits for the image to download"}
+    reserve = body.get("reserve")
+    r = FLEET.start(body.get("instance_type"), reserve=list(reserve) if isinstance(reserve, list) else None)
+    kept = f", kept for {' and '.join(pullwork.TASK_NAMES.get(t, t) for t in reserve)} only" if isinstance(reserve, list) else ""
+    return {"result": f"started {r['name']} ({r['instance_id']}{', spot' if r['spot'] else ''}{kept}): it joins the machines once "
+                      "it's up, in a few minutes, and its first job waits for the image to download"}
 
 
 def admin_ec2_stop(body: dict) -> dict:
@@ -24075,6 +24080,185 @@ def abtest_info(test: str) -> dict | None:
     row = q("SELECT name FROM projects WHERE id=?", got.get("project"), one=True) if got.get("project") else None
     return got | {"name": row["name"] if row else got.get("project"),
                   "made": sorted(v.name for v in (d / "out").iterdir() if (v / "mesh.glb").is_file()) if (d / "out").is_dir() else []}
+
+
+# ------------------------------------------------------------------ texture tests (remote_job.py --task texturetest)
+# TextureMesh timed on a fixed mesh and its photos, on one machine chosen for it (as an EC2 machine started and kept for
+# tests), with the image's build or one sent with the test: to compare builds, arguments and thread counts on the same
+# inputs, and to see where a big mesh's texturing spends its time, without remaking anything for the site.
+TEXTESTS = DATA / "texturetests"    # sets/<set>/: an OpenMVS scene, its mesh, the photos the scene names (by paths
+                                    # relative to it) and set.json {scene, mesh, args, note, ...}; builds/<build>/:
+                                    # bin/TextureMesh and its lib/, and build.json {note}; runs/<stamp>-<set>/:
+                                    # request.json, job.log, out/ (texture.log, stages.json) and once ended summary.json
+TEXTEST_SCRIPT = 44                 # the oldest machines' script that does one
+TEXTEST_TAKE_WITHIN = 3 * 3600      # seconds its machine has to take it: time for an EC2 machine to start and pull the image
+TEXTEST_STAGES = re.compile(r"\[ScnTextr\]|\[Mesh +\]|Scene loaded|OpenMVS x64|\(100%|completed|listed|optimized|solved|merging|Threads changed")
+_textest_runs: dict[str, threading.Thread] = {}
+_textest_lock = threading.Lock()
+_textest_sizes: dict[str, tuple[float, int]] = {}     # each set's bytes in all, by its folder's mtime
+
+
+def _textest_set(name: str) -> tuple[Path, dict]:
+    d = TEXTESTS / "sets" / name
+    if not re.fullmatch(r"\w[\w.-]*", name) or not (d / "set.json").is_file():
+        raise ValueError(f"no texture test set {name!r}")
+    spec = _read_json(d / "set.json") or {}
+    if not (d / str(spec.get("scene") or "")).is_file() or not (d / str(spec.get("mesh") or "")).is_file():
+        raise ValueError(f"texture test set {name} lacks its scene or mesh (set.json's scene and mesh)")
+    return d, spec
+
+
+def texture_test_sets() -> list[dict]:
+    """The test sets there are, with their size, for the admin page."""
+    out = []
+    for d in sorted((TEXTESTS / "sets").iterdir()) if (TEXTESTS / "sets").is_dir() else []:
+        spec = _read_json(d / "set.json")
+        if not spec:
+            continue
+        mtime = d.stat().st_mtime
+        had = _textest_sizes.get(d.name)
+        if not had or had[0] != mtime:
+            had = _textest_sizes[d.name] = (mtime, sum(f.stat().st_size for f in d.rglob("*") if f.is_file()))
+        out.append({"name": d.name, "bytes": had[1], **{k: spec.get(k) for k in ("note", "faces", "patches", "views", "peak_gb")}})
+    return out
+
+
+def texture_test_builds() -> list[dict]:
+    """The TextureMesh builds there are to send with a test, besides the image's."""
+    out = []
+    for d in sorted((TEXTESTS / "builds").iterdir()) if (TEXTESTS / "builds").is_dir() else []:
+        if (d / "bin" / "TextureMesh").is_file():
+            out.append({"name": d.name, "note": (_read_json(d / "build.json") or {}).get("note")})
+    return out
+
+
+def queue_texture_test(body: dict) -> Path:
+    """A texture test, started at once on its own thread: {"set", "machine" (its id), "build" (none: the image's),
+    "threads" (none: every core it has), "args" (more of TextureMesh's arguments, after the set's), "keep" (the textured
+    GLB back too), "end_after" (end the EC2 or vast.ai machine it ran on once it's done)}."""
+    if _executor is not MACHINES:
+        raise ValueError("texture tests run on machines that connect here (Run more on: machines that connect here)")
+    name = str(body.get("set") or "")
+    _textest_set(name)
+    mid = str(body.get("machine") or "")
+    m = MACHINES.q("SELECT id, name FROM machines WHERE id=? AND revoked IS NULL", mid, one=True)
+    if not m:
+        raise ValueError("pick a machine for it to run on")
+    build = str(body.get("build") or "")
+    if build and not any(b["name"] == build for b in texture_test_builds()):
+        raise ValueError(f"no TextureMesh build {build!r}")
+    threads = int(body.get("threads") or 0) or None
+    if threads is not None and not 1 <= threads <= 1024:
+        raise ValueError("threads: 1 to 1024, or none for every core it has")
+    try:
+        extra = shlex.split(str(body.get("args") or ""))
+    except ValueError as e:
+        raise ValueError(f"its arguments: {e}") from None
+    stamp, n = time.strftime('%Y%m%d-%H%M%S'), 1
+    while True:     # two in one second: one -2
+        d = TEXTESTS / "runs" / f"{stamp}-{name}{f'-{n}' if n > 1 else ''}"
+        try:
+            d.mkdir(parents=True)
+            break
+        except FileExistsError:
+            n += 1
+    (d / "request.json").write_text(json.dumps({"set": name, "machine": m["id"], "machine_name": m["name"], "build": build or None,
+                                                "threads": threads, "args": extra, "keep": bool(body.get("keep")),
+                                                "end_after": bool(body.get("end_after")), "queued": time.time()}, indent=1))
+    _start_texture_test(d)
+    return d
+
+
+def _start_texture_test(d: Path) -> None:
+    with _textest_lock:
+        if d.name in _textest_runs and _textest_runs[d.name].is_alive():
+            return
+        t = _textest_runs[d.name] = threading.Thread(target=run_texture_test, args=(d,), daemon=True, name=f"texture-test-{d.name}")
+    t.start()
+
+
+def resume_texture_tests() -> None:
+    """After a restart: take up the tests that hadn't ended (each machine's job is kept over it: pullwork.LASTING)."""
+    for d in sorted((TEXTESTS / "runs").iterdir()) if (TEXTESTS / "runs").is_dir() else []:
+        if (d / "request.json").exists() and not (d / "summary.json").exists():
+            _start_texture_test(d)
+
+
+def run_texture_test(d: Path) -> None:
+    """Hand a texture test to its machine and keep what it sends back; then end its machine, if asked to."""
+    req = json.loads((d / "request.json").read_text())
+
+    def log(line: str) -> None:
+        with open(d / "job.log", "a") as f:
+            f.write(f"{time.strftime('%H:%M:%S')} {line.rstrip()}\n")
+    summary: dict = {}
+    try:
+        sd, spec = _textest_set(req["set"])
+        files = {"scene": sd}
+        if req.get("build"):
+            files["openmvs"] = TEXTESTS / "builds" / req["build"]
+        args = {"scene": spec["scene"], "mesh": spec["mesh"], "args": [*(spec.get("args") or []), *req["args"]],
+                "threads": req.get("threads"), "keep": req.get("keep")}
+        with pullwork.priority(pullwork.PRIO_TEST):
+            result, back = MACHINES.task("texturetest", files, args, f"texture test: {d.name}", log, version=TEXTEST_SCRIPT,
+                                         take_within=TEXTEST_TAKE_WITHIN, same={"rules": TEXTEST_SCRIPT, "fingerprint": d.name},
+                                         on=req["machine"], cpu_image=OWN_IMAGE)
+        try:
+            shutil.rmtree(d / "out", ignore_errors=True)
+            shutil.move(str(back / "out"), str(d / "out"))
+        finally:
+            shutil.rmtree(back, ignore_errors=True)
+        stages = _read_json(d / "out" / "stages.json") or []
+        summary = {**{k: result.get(k) for k in ("seconds", "code", "threads", "peak_gb", "cpu_seconds", "build", "version")},
+                   "stages": [s for s in stages if TEXTEST_STAGES.search(s[1])][:200]}
+        if result.get("code"):
+            summary["failed"] = f"TextureMesh ended with {result['code']}"
+        log("done" if not summary.get("failed") else f"FAILED: {summary['failed']}")
+    except Exception as e:  # noqa: BLE001 - kept as failed
+        log(f"FAILED: {type(e).__name__}: {e}")
+        summary = {"failed": f"{type(e).__name__}: {e}"}
+    finally:
+        (d / "summary.json").write_text(json.dumps({**summary, "ended": time.time()}, indent=1))
+        if req.get("end_after"):
+            try:
+                log(end_fleet_machine(req["machine"]))
+            except Exception as e:  # noqa: BLE001 - told in its log, and the machine shows on the admin page still
+                log(f"couldn't end its machine: {type(e).__name__}: {e}")
+
+
+def end_fleet_machine(mid: str) -> str:
+    """End the EC2 or vast.ai machine that's this machine (its id), at once."""
+    for fleet in (FLEET, VAST):
+        rows = fleet.q("SELECT instance_id FROM ec2 WHERE machine_id=? AND ended IS NULL", mid)
+        if rows:
+            return fleet.stop(rows[0]["instance_id"])
+    return "its machine isn't one started here (EC2 or vast.ai), so it was left running"
+
+
+def texture_tests_state() -> dict:
+    """The test sets, builds and latest runs (newest first) for the admin page."""
+    running = {j["project"]: j for j in MACHINES.state()["jobs"]} if isinstance(_executor, pullwork.Board) else {}
+    runs = []
+    for d in sorted((TEXTESTS / "runs").iterdir(), reverse=True)[:20] if (TEXTESTS / "runs").is_dir() else []:
+        req, summ = _read_json(d / "request.json") or {}, _read_json(d / "summary.json")
+        job = running.get(f"texture test: {d.name}")
+        state = ("failed" if summ.get("failed") else "done") if summ else (job["state"] if job else "starting")
+        runs.append({"id": d.name, **{k: req.get(k) for k in ("set", "machine_name", "build", "threads", "args", "keep", "end_after", "queued")},
+                     "state": state, "minutes": job["minutes"] if job and not summ else None, **(summ or {})})
+    return {"sets": texture_test_sets(), "builds": texture_test_builds(), "runs": runs}
+
+
+def admin_texture_test(body: dict) -> dict:
+    d = queue_texture_test(body)
+    return {"result": f"texture test {d.name} queued, for its machine only: it runs as soon as that machine asks for work"}
+
+
+def admin_machine_reserve(body: dict) -> dict:
+    """Keep a machine for some kinds of job only: {"id", "tasks": [kinds]}, or tasks null for any."""
+    tasks = body.get("tasks")
+    m = MACHINES.reserve(str(body.get("id") or ""), list(tasks) if isinstance(tasks, list) else None)
+    names = " and ".join(pullwork.TASK_NAMES.get(t, t) for t in (tasks or []))
+    return {"result": f"{m['name']} is kept for {names or 'nothing'} only" if isinstance(tasks, list) else f"{m['name']} takes any work again"}
 
 
 COMPARE_FACES = 500_000     # about how many faces each of two meshes compared has (compare_shape())
@@ -24662,6 +24846,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     threading.Thread(target=holds_worker, daemon=True, name="video-holds").start()
     _ab_wake.set()      # at once: an A/B test kept over the restart is taken up again (pullwork.LASTING)
     threading.Thread(target=abtest_worker, daemon=True, name="abtests").start()
+    threading.Thread(target=resume_texture_tests, daemon=True, name="texture-tests").start()
     threading.Thread(target=rest_existing_meshes, daemon=True).start()
     threading.Thread(target=timings_existing_meshes, daemon=True).start()
     threading.Thread(target=shape_existing_meshes, daemon=True).start()
@@ -24707,7 +24892,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     admin_mod.start(admin_mod.Context(settings(), admin_state, apply_settings,
                                       {"test": admin_test, "end-nodes": admin_end_nodes, "retexture": admin_retexture, "rejected-check": rejected_check, "backup-now": admin_backup_now, "texture-again": admin_texture_again, "texture-keep": admin_texture_keep, "texture-put-back": admin_texture_put_back, "repack": admin_repack, "rest": admin_rest,
                                        "remesh-untied": admin_remesh_untied, "inputs-check": admin_inputs_check,
-                                       "old-decide": admin_old_decide, "lost-decide": admin_lost_decide, "remake-tier": admin_remake_tier, "frames-check": admin_frames_check, "asks": admin_asks, "ask-set": admin_ask_set, "channels": admin_channels, "channel-set": admin_channel_set, "channel-climbers": admin_channel_climbers, "channel-climber-set": admin_channel_climber_set, "holders": admin_holders, "holder-set": admin_holder_set, "holders-thumbs": admin_holders_thumbs, "abtest": admin_abtest,
+                                       "old-decide": admin_old_decide, "lost-decide": admin_lost_decide, "remake-tier": admin_remake_tier, "frames-check": admin_frames_check, "asks": admin_asks, "ask-set": admin_ask_set, "channels": admin_channels, "channel-set": admin_channel_set, "channel-climbers": admin_channel_climbers, "channel-climber-set": admin_channel_climber_set, "holders": admin_holders, "holder-set": admin_holder_set, "holders-thumbs": admin_holders_thumbs, "abtest": admin_abtest, "texture-test": admin_texture_test, "machine-reserve": admin_machine_reserve,
                                        "volunteer-add": admin_volunteer_add, "volunteer-revoke": admin_volunteer_revoke,
                                        "volunteer-limits": admin_volunteer_limits,
                                        "volunteer-trial": admin_volunteer_trial, "volunteer-trust": admin_volunteer_trust,

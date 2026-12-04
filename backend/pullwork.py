@@ -77,7 +77,7 @@ CONNECTED = 120             # seconds since a machine last asked or reported for
 APPROVAL_WAIT = 90          # seconds a machine awaiting approval waits between asks: under CONNECTED, not to count as gone
 QUIET = 15 * 60             # a job whose machine hasn't been heard from for this long is lost
 POLL = 15                   # seconds a machine with nothing to do waits before asking again
-LASTING = ("reconstruct", "abtest", "filter", "beta", "scale", "repack", "texture", "body")    # the kinds of job kept over a restart, for what asked
+LASTING = ("reconstruct", "abtest", "filter", "beta", "scale", "repack", "texture", "body", "texturetest")    # the kinds of job kept over a restart, for what asked
                                                                 # for them to take up again
 ORPHAN_AFTER = 24 * 3600   # a meshing job kept over a restart that no climb takes up again in this long goes
 AGE_FIRST = 1800            # a beta or size job queued this long goes ahead of meshing (not of filtering), so it isn't starved
@@ -122,7 +122,7 @@ RULES = {"provisional_work": False, "registrations_per_address": 5, "max_waiting
 TASK_NAMES = {"reconstruct": "meshing", "abtest": "meshing tests", "filter": "filtering", "beta": "beta",
               "scale": "sizes", "splat": "scenery", "repack": "packing textures",
               "pack": "copies for viewing", "thumb": "pictures", "bowl": "backdrops",
-              "texture": "texturing again", "body": "climbers' bodies"}     # each kind of job, as said to whoever reads why a machine waits
+              "texture": "texturing again", "body": "climbers' bodies", "texturetest": "texture tests"}     # each kind of job, as said to whoever reads why a machine waits
 JOB_MODELS = {"body": ("sam-3d-body",)}     # the models (folders of the models dir) each kind of job is handed, once a machine
                                             # (worker script 40 on): SAM 3D Body's weights, which only approved machines get
 BODY_GPU_MB = 7000     # SAM 3D Body's (body.SAM_GPU_MB)
@@ -182,6 +182,8 @@ class Job:
                                     # a lasting job's, replayed to whoever takes it up after a restart (its machine sends
                                     # nothing of the steps it finished before then)
     steps_saved: float = 0.0
+    on: str | None = None           # the machine (id) it must go to, as a test is (texture tests): None, any
+    cpu_image: str | None = None    # the image it runs in on a machine without a GPU, where not cpu_image()'s choice
 
     @property
     def lasting(self) -> bool:
@@ -264,10 +266,11 @@ class Board:
             # and the bytes of jobs' photos sent to it and of results it sent, for hosts that charge by the GB (vast.ai)
             # and the most memory it's said it had free lately, and when (script 43 on: most_memory()), and how fast its
             # link to here has been, bytes a second each way, as it measures its jobs' transfers (script 43 on), and the
-            # GPU fault last told of (kept so that a restart doesn't tell it again)
+            # GPU fault last told of (kept so that a restart doesn't tell it again), and the only kinds of job it's kept for
+            # (reserve(): a JSON list; NULL, any)
             for col, kind in (("gpu_info", "TEXT"), ("diag", "TEXT"), ("diag_at", "REAL"), ("diag_asked", "REAL"),
                               ("sent_bytes", "INTEGER DEFAULT 0"), ("got_bytes", "INTEGER DEFAULT 0"), ("mem_gb", "REAL"), ("mem_at", "REAL"),
-                              ("up_bps", "REAL"), ("down_bps", "REAL"), ("gpu_fault", "TEXT")):
+                              ("up_bps", "REAL"), ("down_bps", "REAL"), ("gpu_fault", "TEXT"), ("reserve", "TEXT")):
                 if col not in {r[1] for r in con.execute("PRAGMA table_info(machines)")}:
                     con.execute(f"ALTER TABLE machines ADD COLUMN {col} {kind}")
             registration.migrate(con, "machines")
@@ -284,7 +287,7 @@ class Board:
         spec = {"input": str(j.input), "size": j.size, "internet": j.internet, "image": j.image, "state": j.state,
                 "machine": j.machine, "machine_name": j.machine_name, "taken": j.taken, "out_size": j.out_size, "error": j.error,
                 "version": j.version, "gpu_mb": j.gpu_mb, "gpu_least": j.gpu_least, "same": j.same, "result_line": j.result_line, "prio": j.prio,
-                "orphaned": j.orphaned, "mem_gb": j.mem_gb, "steps": j.steps}
+                "orphaned": j.orphaned, "mem_gb": j.mem_gb, "steps": j.steps, "on": j.on, "cpu_image": j.cpu_image}
         j.steps_saved = time.time()
         self.q("UPDATE machine_jobs SET live=1, spec=? WHERE id=?", json.dumps(spec), j.id)
 
@@ -313,7 +316,8 @@ class Board:
                         machine_name=s.get("machine_name"), taken=s.get("taken"), touched=now, out_size=s.get("out_size"),
                         error=s.get("error"), task=r["task"], version=int(s.get("version") or 1), gpu_mb=int(s.get("gpu_mb") or 0),
                         gpu_least=int(s.get("gpu_least") or 0), owner=0, same=s.get("same"), result_line=s.get("result_line"), orphaned=s.get("orphaned") or now, prio=int(s.get("prio") or 0),
-                        mem_gb=float(s.get("mem_gb") or 0), steps=dict(s.get("steps") or {}))
+                        mem_gb=float(s.get("mem_gb") or 0), steps=dict(s.get("steps") or {}), on=s.get("on"),
+                        cpu_image=s.get("cpu_image"))
             except (TypeError, ValueError, KeyError):
                 self.q("UPDATE machine_jobs SET live=0, outcome=COALESCE(outcome, 'gone'), ended=COALESCE(ended, ?) WHERE id=?", now, r["id"])
                 continue
@@ -443,6 +447,20 @@ class Board:
                 self.q(f"DELETE FROM {table} WHERE {column}=?", mid)
         else:
             self.revoke(mid)
+
+    def reserve(self, mid: str, tasks: list[str] | None) -> dict:
+        """Keep a machine for these kinds of job only (TASK_NAMES' keys), as for tests on a machine started for them, or
+        with None for any again. A job it's on goes on. Returns its row."""
+        if tasks is not None:
+            tasks = sorted({str(t) for t in tasks})
+            unknown = [t for t in tasks if t not in TASK_NAMES]
+            if unknown:
+                raise ValueError(f"no such kind of job: {', '.join(unknown)}")
+        m = self.q("SELECT * FROM machines WHERE id=? AND revoked IS NULL", mid, one=True)
+        if not m:
+            raise ValueError("no such machine")
+        self.q("UPDATE machines SET reserve=? WHERE id=?", json.dumps(tasks) if tasks is not None else None, mid)
+        return {**m, "reserve": json.dumps(tasks) if tasks is not None else None}
 
     def revoke(self, mid: str, status: str | None = None) -> None:
         """Its token stops working at once, and what it was doing goes to another machine; what it made and is held
@@ -640,6 +658,8 @@ class Board:
         tasks = {str(t) for t in tasks} if isinstance(tasks, list) else None
         with self.cond:     # a provisional machine takes only meshing, if anything
             self.takes[m["id"]] = ({"reconstruct"} & (tasks or {"reconstruct"})) if waiting else tasks
+            if not waiting and reserved(m) is not None:     # kept for some kinds only: not counted for the others (able())
+                self.takes[m["id"]] = reserved(m) & (tasks if tasks is not None else reserved(m))
         if waiting and tasks is not None and "reconstruct" not in tasks:   # only meshing waits for approval, held
             self._state(m, "awaiting approval")
             return {"wait": APPROVAL_WAIT, "why": "waiting for approval by whoever runs this site: only approved machines filter photos, "
@@ -684,7 +704,9 @@ class Board:
             else:
                 version = int(_number(client.get("version")) or 1)
                 in_image = client.get("in_image")     # a machine that's itself a container of one image (vast.ai's)
+                kept_for = reserved(m)
                 could = [j for j in self.jobs.values() if j.state == "queued" and j.version <= version and j.owner != 0
+                         and (not j.on or j.on == m["id"]) and (kept_for is None or j.task in kept_for)
                          and (not in_image or j.image == in_image)
                          and (not waiting or j.task == "reconstruct") and (tasks is None or j.task in tasks)
                          and (short is None or j.task in short)
@@ -721,6 +743,8 @@ class Board:
                         why = self.idle_why()
                     except Exception as e:      # only the reason is lost
                         why = f"(couldn't say why: {type(e).__name__})"
+                    if kept_for is not None:
+                        why = f"kept for {' and '.join(TASK_NAMES.get(t, t) for t in sorted(kept_for)) or 'nothing'}" + (f"; {why}" if why else "")
                     if short is not None:
                         why = f"taking only {', '.join(sorted(short))} for now ({str(client.get('short') or '')[:150]})" + (f"; {why}" if why else "")
                     self._state(m, "idle", why)
@@ -742,7 +766,7 @@ class Board:
             except Exception:  # noqa: BLE001 - only the log's words are lost
                 said = {}
             models = {name: self.model_files(name) for name in JOB_MODELS.get(mine.task, ())}
-            return {"job": {"id": mine.id, "image": mine.image if client.get("gpu") else self.cpu_image(mine.image),
+            return {"job": {"id": mine.id, "image": mine.image if client.get("gpu") else mine.cpu_image or self.cpu_image(mine.image),
                             "internet": mine.internet, "size": mine.size, "part": PART_MAX, "task": mine.task, **said,
                             **({"models": models} if models else {})}}
 
@@ -1086,7 +1110,8 @@ class Board:
         return held["result"], tar
 
     def task(self, kind: str, files: dict[str, Path], args: dict, label: str, log, tracker=None,
-             version: int | None = None, take_within: float | None = None, same: dict | None = None) -> tuple[dict, Path]:
+             version: int | None = None, take_within: float | None = None, same: dict | None = None,
+             on: str | None = None, cpu_image: str | None = None) -> tuple[dict, Path]:
         """Run another kind of job (remote_job.py's --task: "beta", "scale", "filter", "splat", "repack" or "texture") on
         a machine that connects here.
 
@@ -1098,6 +1123,9 @@ class Board:
             take_within: seconds a machine has to take it, else it's given up (ComputeUnavailable), as when one
                 that could do it here instead is better than waiting.
             same: as reconstruct()'s, for a job kept over a restart and taken up again after it (LASTING's kinds).
+            on: the id of the only machine that may take it (a test's), else any.
+            cpu_image: the image it runs in on a machine without a GPU, if not cpu_image()'s choice (which for the
+                machines' image is the slim one, without COLMAP or OpenMVS).
 
         Returns:
             What the job said it made, and a new folder holding its out/, which is the caller's to delete.
@@ -1107,7 +1135,8 @@ class Board:
                 it within take_within.
         """
         self.files.mkdir(parents=True, exist_ok=True)
-        result, back, job = self._run(kind, files, args, label, self.files, log, tracker, version, take_within, same)
+        result, back, job = self._run(kind, files, args, label, self.files, log, tracker, version, take_within, same,
+                                      on=on, cpu_image=cpu_image)
         try:
             safe_extract(job.output, back, ("out",))
         except BaseException:
@@ -1118,7 +1147,8 @@ class Board:
         return result, back
 
     def _run(self, kind: str, files: dict[str, Path], args: dict, label: str, near: Path, log, tracker,
-             version: int | None = None, take_within: float | None = None, same: dict | None = None) -> tuple[dict, Path, "Job"]:
+             version: int | None = None, take_within: float | None = None, same: dict | None = None,
+             on: str | None = None, cpu_image: str | None = None) -> tuple[dict, Path, "Job"]:
         """Hand a job to a machine and follow it until it's done: its result, a new folder in near for its results,
         and the job, whose output (a tar) is the caller's to unpack and delete. With same (reconstruct()'s), one kept
         from before a restart is taken up instead, if made under the same."""
@@ -1135,7 +1165,8 @@ class Board:
             image = self.image()
             if not image:
                 raise compute.ComputeUnavailable("set the Docker image the machines run on the admin page")
-            job = self._new_job(kind, files, args, label, image, version, same, mem_need(near) if kind == "reconstruct" else 0.0)
+            job = self._new_job(kind, files, args, label, image, version, same, mem_need(near) if kind == "reconstruct" else 0.0,
+                                on=on, cpu_image=cpu_image)
             log(f"remote: {job.size / 1e6:.0f} MB ready for the machines that connect here, job {job.id}"
                 + (f", for one with {job.mem_gb:.0f} GB of memory free, as it was killed for memory before" if job.mem_gb else ""))
         result, last, said, said_at = None, "", None, 0.0
@@ -1202,7 +1233,7 @@ class Board:
         log(f"remote: its next try goes to a machine with {need:.0f} GB of memory free ({job.machine_name} had {job.machine_mem:.0f} GB)")
 
     def _new_job(self, kind: str, files: dict[str, Path], args: dict, label: str, image: str, version: int | None = None,
-                 same: dict | None = None, mem_gb: float = 0.0) -> Job:
+                 same: dict | None = None, mem_gb: float = 0.0, on: str | None = None, cpu_image: str | None = None) -> Job:
         jid = secrets.token_hex(6)
         self.files.mkdir(parents=True, exist_ok=True)
         path = self.files / f"{jid}.in.tar"
@@ -1223,7 +1254,8 @@ class Board:
         job = Job(id=jid, label=label, input=path, size=path.stat().st_size, internet=bool(args.get("internet")), image=image,
                   task=kind, version=max(2 if told else 1, version or 1), gpu_mb=max(gpu_need_mb(kind, photos), sift),
                   gpu_least=max(MESH_GPU_MB, sift) if kind == "reconstruct" else 0,
-                  same=dict(same) if same and kind in LASTING else None, prio=getattr(_prio, "value", PRIO_OWNER), mem_gb=mem_gb)
+                  same=dict(same) if same and kind in LASTING else None, prio=getattr(_prio, "value", PRIO_OWNER), mem_gb=mem_gb,
+                  on=on, cpu_image=cpu_image)
         with self.cond:
             self.jobs[jid] = job
         self.q("INSERT OR REPLACE INTO machine_jobs(id, task, label, created) VALUES(?,?,?,?)", jid, kind, label, job.created)
@@ -1263,6 +1295,8 @@ class Board:
                              "token_kept": bool(m["token"]), "gpu_info": _json(m.get("gpu_info")),
                              "diag_at": m.get("diag_at"), "diag_asked": m.get("diag_asked"),
                              "client": m["client"], "gpu": bool(m["gpu"]), "cpus": m["cpus"], "done": m["done"], "failed": m["failed"],
+                             "reserve": sorted(reserved(m)) if reserved(m) is not None else None,
+                             "mem_gb": m.get("mem_gb") if (m.get("mem_at") or 0) > now - MEM_WINDOW else None,
                              "job": doing, "provisional": waiting, "held": held.get(m["id"], 0), "created": m["created"],
                              "now": self.current(m["id"]), "day": self.shares(m["id"], now - 86400),
                              "week": self.shares(m["id"], now - 7 * 86400)})
@@ -1285,7 +1319,7 @@ def gpu_need_mb(kind: str, photos: int) -> int:
     COLMAP not place the photos; for the others, OTHER_GPU_MB."""
     if kind == "splat":
         return SPLAT_GPU_MB
-    if kind in ("repack", "pack", "thumb", "bowl", "texture"):        # the CPU's alone
+    if kind in ("repack", "pack", "thumb", "bowl", "texture", "texturetest"):        # the CPU's alone
         return 0
     if kind == "body":
         return BODY_GPU_MB
@@ -1309,6 +1343,12 @@ def _json(text: str | None):
         return json.loads(text) if text else None
     except ValueError:
         return None
+
+
+def reserved(m: dict) -> set[str] | None:
+    """The only kinds of job a machine (its row) is kept for (Board.reserve()), or None for any."""
+    got = _json(m.get("reserve"))
+    return {str(t) for t in got} if isinstance(got, list) else None
 
 
 def _number(v) -> float | None:

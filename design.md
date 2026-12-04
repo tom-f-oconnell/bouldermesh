@@ -726,6 +726,26 @@ for a big job to take more of a quiet machine, or less of a busy one.
 Upstream's develop branch (not in a release as of Dec 4) replaced packing with halfmesh's skyline and footprint packers
 and made the view labelling's messages faster, but kept both quadratic loops above.
 
+## Texture tests and machines kept for them
+
+TextureMesh can be timed on a fixed input without remaking anything: a *test set* (an OpenMVS scene, its mesh, the
+photos it names and `set.json` with the arguments the mesh was textured with) in the server's
+`data/texturetests/sets/`, put there by hand, and optionally a TextureMesh *build* (`bin/` and `lib/`) in
+`data/texturetests/builds/` to send instead of the image's. The admin page's Texture tests box runs one on the machine
+picked (`remote_job.py --task texturetest`, worker script 44 on). Back come its whole log, each stage's end in seconds,
+its peak memory and, if asked, the textured GLB.
+
+- **One machine, picked:** a test job names its machine (`pullwork.Job.on`), so a multi-hour test never lands on a
+  volunteer's machine or on hal by chance.
+- **Machines kept for some work:** any machine can be kept for some kinds of job only (`Board.reserve()`, the select in
+  the machines list, or *Keep it for* when starting an EC2 machine). It's offered nothing else, and isn't counted as
+  able to do anything else.
+- **Machines without a GPU:** the slim worker image has no OpenMVS, so a test runs in the server's own image
+  (`OWN_IMAGE`, which has OpenMVS's CPU build) there (`Job.cpu_image`). That makes a big-memory EC2 instance without a GPU
+  (r6i.4xlarge, 128 GB) usable for the biggest meshes. The Crack V4 peaked at 61 GB.
+- **Restarts:** a running test carries on over a server restart (`pullwork.LASTING`) and is taken up again by its run.
+  *End its machine once done* ends the EC2 or vast.ai machine after it, failed or not.
+
 ## Restarting without refusing visitors
 
 Over 13 deploys on Nov 27-28, 2026, the site was down 33-93 s (median 37): the app listened only once all its start was

@@ -301,10 +301,29 @@
       </div>
       <div id="mach-new"></div>
     </div>
+    <div id="textests">
+      <h3>Texture tests</h3>
+      <div class="note">TextureMesh timed on a test set (a mesh, its scene and photos, put in the server's
+        data/texturetests/sets/ by hand) on the one machine picked, with the image's build or one from
+        data/texturetests/builds/. Nothing is made for the site. Each stage's end is timed, and its peak memory kept. A machine
+        kept for texture tests (below, or started for them) takes nothing else. Machines without a GPU run it in this
+        server's own image.</div>
+      <div class="grid">
+        <div><label>Set</label><select id="tt-set"></select></div>
+        <div><label>Machine</label><select id="tt-machine"></select></div>
+        <div><label>TextureMesh</label><select id="tt-build"></select></div>
+        <div><label>Threads <small>(empty: every core it has)</small></label><input type="number" id="tt-threads" min="1" max="1024"></div>
+        <div><label>More arguments <small>(after the set's own)</small></label><input type="text" id="tt-args" placeholder="--patch-packing-heuristic 100"></div>
+        <div><label class="choice" style="margin-top:22px"><input type="checkbox" id="tt-keep"> Bring back the textured GLB too</label>
+          <label class="choice"><input type="checkbox" id="tt-end"> End its EC2 or vast.ai machine once done</label></div>
+      </div>
+      <div class="row"><button id="tt-run">Run texture test</button></div>
+      <div id="tt-runs"></div>
+    </div>
     <div id="ec2">
       <h3>EC2 machines that connect here</h3>
-      <div class="note">Each runs the worker script on an EC2 GPU instance with a token of its own, so it works like the
-        machines above, alongside them. It runs until you end it here: nothing starts or ends one by itself, though AWS can
+      <div class="note">Each runs the worker script on an EC2 instance (GPU or not) with a token of its own, so it works like the
+        machines above, alongside them, or only on what it's kept for. One without a GPU takes only what the CPU does. It runs until you end it here: nothing starts or ends one by itself, though AWS can
         take back a spot instance (you're told). It uses the AWS settings above (region, spot, disk, AMI, subnet, security
         group) and the AWS credentials on this page, and needs this server's address for machines (WORKER_URL, else VOLUNTEER_URL or SITE_HOST). Its first climb waits for the image to
         download (about 18 GB).</div>
@@ -324,7 +343,13 @@
           <option value="g4dn.xlarge">g4dn.xlarge: T4 GPU (16 GB), 4 vCPU, 16 GB RAM (needs a quota of 4)</option>
           <option value="g4dn.2xlarge">g4dn.2xlarge: T4 GPU (16 GB), 8 vCPU, 32 GB RAM (needs 8)</option>
           <option value="g6.xlarge">g6.xlarge: L4 GPU (24 GB), 4 vCPU, 16 GB RAM (needs 4)</option>
+          <option value="r6i.4xlarge">r6i.4xlarge: no GPU, 16 vCPU, 128 GB RAM, for texture tests (needs a Standard quota of 16)</option>
+          <option value="r6i.8xlarge">r6i.8xlarge: no GPU, 32 vCPU, 256 GB RAM (needs 32)</option>
         </select></div></div>
+        <div><label>Keep it for <small>(it takes nothing else; changeable in the machines' list)</small></label><select id="ec2-reserve">
+          <option value="">Any work it can do</option>
+          <option value="texturetest">Texture tests only</option>
+        </select></div>
         <div class="row" style="margin-top:22px"><button id="ec2-start">Start an EC2 machine</button><button class="sec" id="ec2-test">Check it could start one</button></div>
       </div>
     </div>
@@ -667,6 +692,31 @@ function addsNote(a){
     ${(a.resolves || []).length ? `<details><summary>The latest re-solves, with what each gate measured</summary><ul>${a.resolves.map(r =>
       `<li>${esc(r.mesh)} (to ${esc(r.to)}): ${esc(r.gate)} <small>${esc(JSON.stringify(r.measured))}</small></li>`).join('')}</ul></details>` : ''}`;
 }
+// what a machine can be kept for (server admin_machine_reserve()): its only kinds of job
+const TASK_LABELS = { texturetest: 'texture tests' };
+const reserveSelect = m => `<div><select data-mreserve="${esc(m.id)}" title="Keep it for some work only: it takes nothing else">${
+  [['', 'Takes any work'], ['texturetest', 'Kept for texture tests']].map(([v, t]) =>
+    `<option value="${v}"${(m.reserve || []).join(',') === v ? ' selected' : ''}>${t}</option>`).join('')}${
+  m.reserve && !['', 'texturetest'].includes(m.reserve.join(',')) ? `<option selected>kept for ${esc(m.reserve.join(', '))}</option>` : ''}</select></div>`;
+// texture tests (server texture_tests_state()): the sets, builds and latest runs
+const mins = sec => sec == null ? '?' : sec < 90 ? `${Math.round(sec)} s` : sec < 5400 ? `${Math.round(sec / 60)} min` : `${(sec / 3600).toFixed(1)} h`;
+function renderTextureTests(t, ms){
+  t = t || { sets: [], builds: [], runs: [] };
+  const keep = (sel, opts) => { const was = sel.value; sel.innerHTML = opts; if ([...sel.options].some(o => o.value === was)) sel.value = was; };
+  keep($('#tt-set'), t.sets.length ? t.sets.map(x => `<option value="${esc(x.name)}">${esc(x.name)} (${(x.bytes / 1e9).toFixed(1)} GB${
+    x.faces ? `, ${(x.faces / 1e6).toFixed(1)}M faces` : ''}${x.peak_gb ? `, needs ~${x.peak_gb} GB` : ''})</option>`).join('') : '<option value="">No sets yet</option>');
+  const live = ms.machines.filter(m => !['revoked', 'denied'].includes(m.status) && !m.provisional);
+  keep($('#tt-machine'), '<option value="">Pick one…</option>' + live.map(m => `<option value="${esc(m.id)}">${esc(m.name)}${
+    m.reserve?.includes('texturetest') ? ' (kept for these)' : ''}${m.mem_gb ? `, ~${Math.round(m.mem_gb)} GB free` : ''}, ${esc(m.status)}</option>`).join(''));
+  keep($('#tt-build'), '<option value="">The image\'s</option>' + t.builds.map(b => `<option value="${esc(b.name)}" title="${esc(b.note || '')}">${esc(b.name)}</option>`).join(''));
+  const stage = s => `<tr><td style="text-align:right">${mins(s[0])}</td><td><small>${esc(s[1].replace(/^\d\d:\d\d:\d\d /, ''))}</small></td></tr>`;
+  $('#tt-runs').innerHTML = !t.runs.length ? '' : `<table><tr><th>Run</th><th>Machine</th><th>TextureMesh</th><th>State</th><th>Took</th></tr>${t.runs.map(r =>
+    `<tr><td>${esc(r.set)}<div class="note">${esc(r.id)}${r.args?.length ? `; ${esc(r.args.join(' '))}` : ''}</div></td>
+      <td>${esc(r.machine_name || '')}<div class="note">${r.threads ? `${r.threads} threads` : 'every core'}${r.end_after ? ', ended after' : ''}</div></td>
+      <td>${esc(r.build || "image's")}${r.version ? `<div class="note">${esc(r.version.replace(/^.*OpenMVS/, 'OpenMVS'))}</div>` : ''}</td>
+      <td class="${r.state === 'done' ? 'ok' : r.state === 'failed' ? 'bad' : ''}">${esc(r.state)}${r.minutes != null ? ` (${r.minutes} min)` : ''}${r.failed ? `<div class="note">${esc(r.failed)}</div>` : ''}</td>
+      <td>${r.seconds != null ? `${mins(r.seconds)}${r.peak_gb ? `, up to ${r.peak_gb} GB` : ''}` : ''}${r.stages?.length ? `<details><summary class="note">Stages</summary><table>${r.stages.map(stage).join('')}</table></details>` : ''}</td></tr>`).join('')}</table>`;
+}
 // A/B tests of COLMAP 3.9.1 against 4.2.1 (server abtests_state()): each run's time, photos placed, faces and check
 const abBoth = t => ['3.9.1', '4.2.1'].every(v => t.runs?.[v] && !t.runs[v].failed);    // both made a mesh, which the site's page can compare
 function abNote(tests){
@@ -915,13 +965,14 @@ function render(s){
     m.diag_at ? ` <button data-mdiagshow="${esc(m.id)}">Show (${esc(ago(m.diag_at))} ago)</button>` : ''}${
     m.diag_asked && (!m.diag_at || m.diag_at < m.diag_asked) ? `<div class="note">asked ${esc(ago(m.diag_asked))} ago</div>` : ''}`;
   $('#mach-list').innerHTML = shownMach.length ? `<table><tr><th>Machine</th><th>Now</th><th>Last 24 h <small>(7 days)</small></th><th>Last seen</th><th>Address</th><th>Done / failed</th><th></th></tr>${
-    shownMach.map(m => `<tr class="mach" data-mshow="${esc(m.id)}" title="Shows the command to run on it again"><td>${esc(m.name)}${m.provisional ? '<span class="tag">waiting for approval</span>' : ''}${m.client ? `<div class="note">${esc(m.client)}${m.gpu ? ', GPU' : ''}${m.cpus ? `, ${m.cpus} cores` : ''}</div>` : ''}${gpuLine(m.gpu_info)}${m.held ? `<div class="note warn">${m.held} mesh(es) made, waiting for its approval</div>` : ''}</td>
+    shownMach.map(m => `<tr class="mach" data-mshow="${esc(m.id)}" title="Shows the command to run on it again"><td>${esc(m.name)}${m.provisional ? '<span class="tag">waiting for approval</span>' : ''}${m.client ? `<div class="note">${esc(m.client)}${m.gpu ? ', GPU' : ''}${m.cpus ? `, ${m.cpus} cores` : ''}</div>` : ''}${gpuLine(m.gpu_info)}${m.mem_gb ? `<div class="note">up to ${Math.round(m.mem_gb)} GB of memory free lately</div>` : ''}${
+      m.reserve ? `<div><span class="tag">kept for ${esc(m.reserve.map(t => TASK_LABELS[t] || t).join(' and ') || 'nothing')}</span></div>` : ''}${m.held ? `<div class="note warn">${m.held} mesh(es) made, waiting for its approval</div>` : ''}</td>
       <td class="${m.status === 'working' ? 'ok' : m.status === 'revoked' || m.status === 'denied' ? 'bad' : m.status === 'awaiting approval' || m.status === 'held back' ? 'warn' : ''}">${esc(m.status)}${m.job ? ` (${esc(m.job.project)}, ${m.job.minutes} min)` : ''}${
         m.now && ['held back', 'idle', 'offline'].includes(m.now.state) ? `<div class="note">${esc(m.now.state)} for ${ago(m.now.start)}${m.now.why ? `: ${esc(m.now.why)}` : ''}</div>` : ''}</td>
       <td>${shares(m.day)}<div class="note">${shares(m.week).replace(/ <small.*/, '')}</div></td>
       <td>${seen(m.last_seen)}</td><td>${esc(m.address || '')}</td><td>${m.done} / ${m.failed}</td><td>${m.status === 'revoked' || m.status === 'denied' ? '' : m.provisional
         ? `<button data-mapprove="${esc(m.id)}">Approve</button> <button class="danger" data-mdeny="${esc(m.id)}">Deny</button>`
-        : `${diagButtons(m)} <button class="danger" data-mrevoke="${esc(m.id)}">Revoke</button>`}</td></tr>`).join('')}</table>`
+        : `${diagButtons(m)} <button class="danger" data-mrevoke="${esc(m.id)}">Revoke</button>${reserveSelect(m)}`}</td></tr>`).join('')}</table>`
     : `<div class="note">${ms.machines.length ? 'No machines but revoked or turned-down ones.' : 'No machines yet.'}</div>`;
   $('#mach-list').innerHTML += goneLine('mach', ms.machines.filter(m => gone(m.status)), 'machine');
   const waiting = ms.jobs.filter(j => j.state === 'queued');
@@ -930,6 +981,8 @@ function render(s){
   $('#vast').style.display = v['compute.provider'] === 'pull' || (s.compute.vast || { machines: [] }).machines.some(r => !r.ended) ? '' : 'none';
   $('#ec2-type').placeholder = v['compute.aws.instance_type'];
   renderFleet('ec2', 'EC2', s.compute.ec2, ms);
+  $('#textests').style.display = v['compute.provider'] === 'pull' || (s.texture_tests?.runs || []).length ? '' : 'none';
+  renderTextureTests(s.texture_tests, ms);
   renderFleet('vast', 'vast.ai', s.compute.vast, ms);
   if ((ms.changes || []).length) $('#mach-list').innerHTML += `<details${machChangesOpen ? ' open' : ''} id="mach-changes"><summary class="note">Latest changes</summary><table>${
     ms.changes.map(c => `<tr><td>${new Date(c.start * 1000).toLocaleString()}</td><td>${esc(c.name || c.machine)}</td><td>${esc(c.state)}${c.why ? `: ${esc(c.why)}` : ''}</td></tr>`).join('')}</table></details>`;
@@ -1412,7 +1465,8 @@ async function save(changes, compute){
   try { const s = await call('/api/admin/settings', changes); if (compute) editing = false; render(s); msg('Saved'); }
   catch (e) { msg(e.message, 8000); refresh(); }
 }
-$('#compute').addEventListener('input', ev => { if (['mach-name', 'ec2-type', 'ec2-amount', 'vast-amount'].includes(ev.target.id) || ev.target.dataset.for === 'ec2-type') return; editing = true; $('#unsaved').textContent = 'Not saved yet'; });
+$('#compute').addEventListener('input', ev => { if (['mach-name', 'ec2-type', 'ec2-amount', 'vast-amount', 'ec2-reserve'].includes(ev.target.id) || ev.target.id.startsWith('tt-')
+    || ev.target.dataset.for === 'ec2-type' || ev.target.dataset.mreserve) return; editing = true; $('#unsaved').textContent = 'Not saved yet'; });
 document.querySelectorAll('input[name=tex]').forEach(r => r.onchange = () => save({ 'site.textures': r.value }));
 document.querySelectorAll('input[name=src]').forEach(r => r.onchange = () => save({ 'site.sources': r.value }));
 $('#small-thumbs').onchange = () => save({ 'site.small_thumbs': $('#small-thumbs').checked });
@@ -1461,7 +1515,8 @@ $('#ec2-start').onclick = async () => {
   const type = $('#ec2-type').value.trim() || $('#ec2-type').placeholder;
   if (!confirm(`Start an EC2 ${type}${$('#spot').checked ? ' spot' : ''} instance? It costs money until you end it here.`)) return;
   msg('Starting…', 60000);
-  try { msg((await call('/api/admin/actions/ec2-start', { instance_type: $('#ec2-type').value.trim() })).result, 12000); refresh(); } catch (e) { msg(e.message, 12000); }
+  const reserve = $('#ec2-reserve').value ? [$('#ec2-reserve').value] : null;
+  try { msg((await call('/api/admin/actions/ec2-start', { instance_type: $('#ec2-type').value.trim(), reserve })).result, 12000); refresh(); } catch (e) { msg(e.message, 12000); }
 };
 $('#ec2-topup').onclick = async () => {
   const amount = +$('#ec2-amount').value;
@@ -1508,9 +1563,21 @@ function showDiagnostics(d) {
     ['job_tail', 'journal', 'log'].filter(k => r[k]).map(k => `<details><summary>${{ log: 'Its last lines', journal: 'Its service\'s journal', job_tail: 'The job\'s last lines' }[k]}</summary><pre style="white-space:pre-wrap;max-height:24em;overflow:auto">${
       esc(Array.isArray(r[k]) ? r[k].join('\n') : r[k])}</pre></details>`).join('')}</details>`;
 }
+$('#mach-list').addEventListener('change', async ev => {
+  const id = ev.target.dataset.mreserve;
+  if (!id) return;
+  const tasks = ev.target.value ? ev.target.value.split(',') : null;
+  try { msg((await call('/api/admin/actions/machine-reserve', { id, tasks })).result, 8000); refresh(); } catch (e) { msg(e.message, 8000); refresh(); }
+});
+$('#tt-run').onclick = async () => {
+  const body = { set: $('#tt-set').value, machine: $('#tt-machine').value, build: $('#tt-build').value, threads: +$('#tt-threads').value || null,
+    args: $('#tt-args').value, keep: $('#tt-keep').checked, end_after: $('#tt-end').checked };
+  if (body.end_after && !confirm('End its machine once the test is done, whatever else it was doing?')) return;
+  try { msg((await call('/api/admin/actions/texture-test', body)).result, 10000); refresh(); } catch (e) { msg(e.message, 10000); }
+};
 $('#mach-list').addEventListener('click', async ev => {
   const row = ev.target.closest('tr[data-mshow]');
-  if (row && ev.target.tagName !== 'BUTTON') {
+  if (row && !['BUTTON', 'SELECT', 'OPTION'].includes(ev.target.tagName)) {
     try { showMachine(await call('/api/admin/actions/machine-show', { id: row.dataset.mshow })); } catch (e) { msg(e.message, 8000); }
     return;
   }

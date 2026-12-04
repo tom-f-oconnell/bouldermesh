@@ -133,30 +133,35 @@ from pathlib import Path
 #     only to one with more; one it hands back for a machine with more memory, it sends what it had done with
 #     (checkpoint.py), for that one to carry on from; it notes how fast its link to the server is, telling the server,
 #     and its reconstructions, which weigh that against making again what they've done
-VERSION = 43
+# 44: times TextureMesh on a test's inputs (--task texturetest: scene/, and openmvs/ for a build of its own), on the
+#     CPU, on machines with a GPU or (on x86-64, in the server's own image, which has OpenMVS) without
+VERSION = 44
 SCRIPT_PATH = "/worker/bouldermesh_worker.py"     # where the server serves it
 LINK_FILE = "link.json"     # in its settings folder, and given each job: {up, down}, bytes a second to and from the server
 RATE_LEAST = 16 * 2**20     # bytes a transfer must be for its rate to count (note_rate())
 AGENT = "bouldermesh-worker"
-TASKS = ("reconstruct", "beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl", "texture", "body")    # remote_job.py's: meshing a climb, finding
+TASKS = ("reconstruct", "beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl", "texture", "body",
+         "texturetest")                             # remote_job.py's: meshing a climb, finding
                                                     # its beta, finding its size, filtering a harvest's photos, fitting a
                                                     # capture's scenery, meshing photos with two COLMAPs to compare them,
                                                     # packing a mesh's textures tighter, making its copies for viewing,
                                                     # drawing its picture, painting its backdrop, texturing it again,
-                                                    # the climber's body through goes
+                                                    # the climber's body through goes, timing TextureMesh for a test
 # the least GPU memory the server reckons each kind of job may need (pullwork.gpu_need_mb(task, 0)), in MB: a GPU with
 # less than that in all is never given one, so it doesn't take it; with less than any, it works on the CPU instead
 GPU_LEAST_MB = {"reconstruct": 7600, "beta": 4000, "scale": 4000, "filter": 4000, "splat": 8000, "abtest": 7600, "repack": 0, "pack": 0, "thumb": 0, "bowl": 0,
-                "texture": 0, "body": 7000}
+                "texture": 0, "body": 7000, "texturetest": 0}
 SMALL_GPU_MB = min(v for v in GPU_LEAST_MB.values() if v)
 GPU_LEAST_CAP = {"splat": 7.5}     # the oldest GPUs each kind of job runs on (CUDA compute capability): gsplat is built
                                     # for 7.5 on (the Dockerfile's TORCH_CUDA_ARCH_LIST), so not a GTX 1080's 6.1
 BOOT_GRACE = 300            # seconds after the computer starts in which a GPU's driver that doesn't answer yet is waited for
 # what a machine without a GPU takes, unless --tasks says otherwise: packing textures needs xatlas, which the ARM64 image
-# hasn't (no wheel of it for ARM64); texturing a mesh again needs COLMAP and OpenMVS, which the slim image hasn't
-CPU_TASKS = ("filter", "beta", "pack", "thumb", "bowl") + (("repack",) if platform.machine().lower() in ("x86_64", "amd64") else ())
+# hasn't (no wheel of it for ARM64); texturing a mesh again needs COLMAP and OpenMVS, which the slim image hasn't. A
+# texture test runs in the server's own image (x86-64 only), which has OpenMVS, and goes only to the machine it names
+CPU_TASKS = ("filter", "beta", "pack", "thumb", "bowl") + (("repack", "texturetest") if platform.machine().lower() in ("x86_64", "amd64") else ())
 INPUTS = ("photos", "masks", "mesh", "videos", "more", "scenery", "cache.sqlite", "task.json", "kept",   # what a job's folder may hold
-          "checkpoint.tar")     # (what a machine that handed it back had done: 43 on)
+          "checkpoint.tar",     # (what a machine that handed it back had done: 43 on)
+          "scene", "openmvs")   # (a texture test's inputs, and a TextureMesh build to time: 44 on)
 SEND_EVERY = 5              # seconds between reports of a job's log, which also tell the server it's alive
 AWAY_MAX = 3600             # seconds a job carries on with the server out of reach (as it restarts) before it's given up
 AWAY_EVERY = 60             # the most seconds between tries to reach it again meanwhile

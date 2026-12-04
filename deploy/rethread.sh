@@ -17,10 +17,12 @@ case $cores in
     ''|*[!0-9]*) echo "cores must be a whole number" >&2; exit 2 ;;
 esac
 job=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/job"}}{{.Source}}{{end}}{{end}}' "$container")
-if [ -z "$job" ] || [ ! -d "$job/work" ]; then
+if [ -z "$job" ] || { [ ! -d "$job/work" ] && [ ! -d "$job/scene" ]; }; then
     echo "no job folder mounted at /job in $container" >&2
     exit 1
 fi
 docker update --cpus "$cores" "$container" > /dev/null
-printf '%s\n' "$cores" > "$job/work/threads"
+for d in "$job/work" "$job/scene"; do     # a mesh's job textures in work/, a texture test in scene/
+    if [ -d "$d" ]; then printf '%s\n' "$cores" > "$d/threads"; fi
+done
 echo "$container: $cores cores; TextureMesh follows within seconds of its next stretch"

@@ -21,8 +21,11 @@ mesh/ (its mesh.glb and its kept reconstruction), photos/ (those it placed) and 
 textures and texture.json, how it was textured. Or the climber's body through goes on its climbs (body.py): mesh/ (its
 files), videos/ (the goes' videos) and task.json's {goes, videos (each url's file)}, with SAM 3D Body's weights in the
 models cache (the worker script fetches them from the server); out/ gets body.json and a body-<key>.json for each go.
+Or timing TextureMesh for a test (texturetest_task()): scene/ (an OpenMVS scene, its mesh and the photos it names) and
+task.json; out/ gets its whole log and the time each of its stages ended.
 
-usage: remote_job.py <job dir> [--task beta|scale|filter|splat|repack|pack|thumb|bowl|texture|body] [--internet] [--gpu]
+usage: remote_job.py <job dir> [--task beta|scale|filter|splat|repack|pack|thumb|bowl|texture|body|texturetest]
+       [--internet] [--gpu]
 
 Prints the pipeline's log, with its progress as "@@progress <step> <fraction> <detail as JSON>" lines
 and the result as "@@result <JSON>", which the server reads back.
@@ -331,6 +334,94 @@ def diversity_task(job: Path, kept: list[str], progress, log) -> None:
         (job / "out" / "diversity.json").write_text(json.dumps({"opencv": cv2.__version__, "report": report}))
 
 
+TEST_SAY_EVERY = 60     # seconds between a texture test's progress lines sent to the server (all go in its texture.log)
+_PROGRESS = re.compile(r"\(\s*([\d.]+)%")
+
+
+def texturetest_task(job: Path, log) -> int:
+    """Time TextureMesh on a test's inputs (the server's texture tests), as a mesh is textured but with nothing kept for
+    the site. scene/ holds the OpenMVS scene, its mesh and the photos the scene names (by paths relative to it);
+    openmvs/, if sent, a build of TextureMesh to time in place of the image's (bin/TextureMesh and its lib/).
+
+    task.json: {"scene", "mesh": their names in scene/, "args": TextureMesh's arguments after -w (as the mesh was
+    textured with), "threads": its --max-threads (none: every core here), "keep": whether the textured GLB and its
+    textures come back too}.
+
+    out/ gets texture.log (all it printed, each line after the seconds since it started), stages.json ([seconds, line]
+    for each line that isn't a stage's progress short of its end) and, with keep, the GLB and textures. Only the stages'
+    lines and a progress line a minute go to the server as it runs.
+    """
+    import os
+    import subprocess
+    import time
+    import diagnostics
+    args = json.loads((job / "task.json").read_text())
+    scene_dir, out = job / "scene", job / "out"
+    out.mkdir(exist_ok=True)
+    built = job / "openmvs" / "bin" / "TextureMesh"
+    tool = str(built) if built.exists() else pipeline._mvs("TextureMesh")
+    if not tool:
+        print("FAILED: no TextureMesh here (the slim image has none: a test runs in the server's own image)", flush=True)
+        return 1
+    env = dict(os.environ)
+    if built.exists():
+        built.chmod(0o755)
+        env["LD_LIBRARY_PATH"] = ":".join(p for p in (str(job / "openmvs" / "lib"), env.get("LD_LIBRARY_PATH")) if p)
+    threads = int(args.get("threads") or 0) or len(os.sched_getaffinity(0))
+    given = [str(a) for a in args.get("args") or []]
+    for flag in ("--max-threads", "--verbosity", "-w", "-o"):     # set here
+        while flag in given:
+            i = given.index(flag)
+            del given[i:i + 2]
+    cmd = [tool, args["scene"], "-m", args["mesh"], "-o", "textured.mvs", "-w", str(scene_dir), *given,
+           "--max-threads", str(threads), "--verbosity", "3"]
+    tracker = PrintedTracker([("texture", "Time TextureMesh", 1)])
+    tracker.update("texture", 0.0, "starting")
+    watch = pipeline._phases(tracker, "texture", *pipeline.TEXTURE_PHASES)
+    log("$ " + " ".join(cmd))
+    t0, said, stages = time.time(), 0.0, []
+    proc = subprocess.Popen(cmd, cwd=scene_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    running = diagnostics.ToolWatch(proc.pid)
+    try:
+        with open(out / "texture.log", "w") as full:
+            for line in proc.stdout:
+                line = line.rstrip()
+                if not line:
+                    continue
+                at = time.time() - t0
+                full.write(f"{at:9.1f} {line}\n")
+                m = _PROGRESS.search(line)
+                if m and float(m[1]) < 100:      # a stage's progress, short of its end
+                    watch(line)
+                    if at - said >= TEST_SAY_EVERY:
+                        said = at
+                        log(line)
+                    continue
+                stages.append([round(at, 1), line])
+                watch(line)
+                log(line)
+        code = proc.wait()
+    finally:
+        running.stop()
+    seconds = time.time() - t0
+    log(running.summary())
+    (out / "stages.json").write_text(json.dumps(stages, indent=0))
+    made = ["texture.log", "stages.json"]
+    if code == 0 and args.get("keep"):
+        for f in sorted(scene_dir.iterdir()):
+            if f.is_file() and f.name.startswith("textured") and f.suffix.lower() in (".glb", ".png", ".jpg", ".jpeg"):
+                shutil.move(str(f), out / f.name)
+                made.append(f.name)
+    version = next((ln for _, ln in stages if "OpenMVS" in ln and " v" in ln), None)
+    result = {"mesh": "", "files": made, "seconds": round(seconds, 1), "code": code, "threads": threads,
+              "peak_gb": round(running.peak / diagnostics.GB, 2), "cpu_seconds": round(running.cpu),
+              "build": "sent" if built.exists() else "image", "version": version}
+    if code != 0:       # what it printed comes back all the same, with what it got to
+        log(f"TextureMesh ended with {code}")
+    print("@@result " + json.dumps(result), flush=True)
+    return 0
+
+
 def task(job: Path, kind: str, log) -> int:
     """Find a mesh's beta or size, as the server would, and put what that made in out/."""
     from climbs import youtube
@@ -365,7 +456,8 @@ def task(job: Path, kind: str, log) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("job", type=Path)
-    ap.add_argument("--task", choices=("beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl", "texture", "body"))
+    ap.add_argument("--task", choices=("beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl", "texture", "body",
+                                       "texturetest"))
     ap.add_argument("--internet", action="store_true")
     ap.add_argument("--gpu", action="store_true")
     a = ap.parse_args()
@@ -384,6 +476,8 @@ def main() -> int:
         return texture_task(a.job, log)
     if a.task == "body":
         return body_task(a.job, log)
+    if a.task == "texturetest":
+        return texturetest_task(a.job, log)
     if a.task in ("pack", "thumb"):
         return (pack_task if a.task == "pack" else thumb_task)(a.job, log)
     if a.task:

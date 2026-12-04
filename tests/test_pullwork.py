@@ -841,6 +841,39 @@ board._note_oom(pm, ran_out, said.append)
 assert pullwork.mem_need(pm) == 0.0, "none has more than it had"
 print("a climb killed for memory goes to a machine with more OK")
 
+# --- a machine kept for some kinds of job only, and a test for one machine alone, in the image it names for the CPU ------
+tester = board.add("EC2 r6i.4xlarge")
+other = board.add("other-box")
+mt, mo = (lambda: board.machine(tester["token"])), (lambda: board.machine(other["token"]))  # noqa: E731
+board.reserve(tester["id"], ["texturetest"])
+try:
+    board.reserve(tester["id"], ["nonsense"])
+    raise AssertionError("only kinds of job there are")
+except ValueError:
+    pass
+cpu_asks = {"version": SCRIPT_VERSION, "gpu": False, "tasks": ["filter", "beta", "texturetest"], "memory_gb": 120}
+climb = board._new_job("beta", {"photos": pj / "photos"}, {}, "some beta", image[0])
+got = board.work(mt(), "10.0.0.7", cpu_asks)
+assert "job" not in got and "kept for texture tests" in got["why"], got
+assert board.takes[tester["id"]] == {"texturetest"}, "counted for its kind alone (able())"
+test = board._new_job("texturetest", {"scene": pj / "photos"}, {"scene": "s.mvs"}, "texture test: t1", image[0],
+                      on=tester["id"], cpu_image="ghcr.io/me/bouldermesh:abc123-server")
+got = board.work(mo(), "10.0.0.6", cpu_asks)
+assert got["job"]["id"] == climb.id, "not the test, which is for its machine alone"
+got = board.work(mt(), "10.0.0.7", cpu_asks)
+assert got["job"]["id"] == test.id and got["job"]["image"] == "ghcr.io/me/bouldermesh:abc123-server", got
+mine = [m for m in board.state()["machines"] if m["id"] == tester["id"]][0]
+assert mine["reserve"] == ["texturetest"] and mine["mem_gb"] == 120, mine
+board._drop(test)
+board._drop(climb)
+board.reserve(tester["id"], None)
+climb = board._new_job("beta", {"photos": pj / "photos"}, {}, "some beta", image[0])
+assert board.work(mt(), "10.0.0.7", cpu_asks)["job"]["id"] == climb.id, "any work again"
+board._drop(climb)
+board.revoke(tester["id"])
+board.revoke(other["id"])
+print("machines kept for tests, and tests for one machine OK")
+
 # --- a GPU's details as nvidia-smi has them, sent as the script starts (script 20 on), and diagnostics when asked ----------
 card = board.add("card-box")
 mc = lambda: board.machine(card["token"])     # noqa: E731
@@ -938,7 +971,7 @@ said = []
 board.log = said.append
 jobs = board.jobs_since(0)
 assert jobs and any(j["outcome"] == "done" and j["machine"] == "hal" and j["taken"] and j["ended"] >= j["taken"] for j in jobs), jobs
-assert all(j["task"] in ("reconstruct", "beta", "scale", "texture") for j in jobs) and any(j["outcome"] in ("gone", "released", "failed") for j in jobs)
+assert all(j["task"] in ("reconstruct", "beta", "scale", "texture", "texturetest") for j in jobs) and any(j["outcome"] in ("gone", "released", "failed") for j in jobs)
 idle_box = board.add("idle-box")
 board.idle_why = lambda: "Fontainebleau is harvesting La Marie-Rose; 5 climb(s) harvested, waiting for the rest of their boulder's"
 r = board.work(board.machine(idle_box["token"]), "10.0.0.7", {"version": SCRIPT_VERSION})
