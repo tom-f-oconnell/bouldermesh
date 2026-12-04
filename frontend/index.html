@@ -8811,9 +8811,10 @@ const bodyState = { mid: null, goes: null, asked: false, data: new Map(), group:
 try { bodyState.on = localStorage.getItem('bodyOff') !== '1'; } catch {}
 const BODY_MATS = (() => {
   const m = (color, opacity = .8) => new THREE.MeshStandardMaterial({ color, roughness: .8, transparent: opacity < 1, opacity, depthWrite: opacity >= 1 });
-  return { skin: m(0x8fa3c4, .72), l: m(0x5b8fd6), r: m(0xa66bc4), shoe: m(0xf2c21b, 1), sole: m(0x1b1b1b, 1) };
+  return { skin: m(0x8fa3c4, .72), l: m(0x5b8fd6), r: m(0xa66bc4), shoe: m(0xf5c400, 1), sole: m(0x1b1b1b, 1), strap: m(0x2c2c2c, 1) };
 })();
-const BODY_GEO = { cyl: new THREE.CylinderGeometry(1, 1, 1, 12, 1, true), ball: new THREE.SphereGeometry(1, 14, 10) };
+const BODY_GEO = { cyl: new THREE.CylinderGeometry(1, 1, 1, 12, 1, true), ball: new THREE.SphereGeometry(1, 14, 10),
+                   egg: new THREE.SphereGeometry(1, 20, 14) };
 // a capsule of three parts sharing two geometries, set from a to b with radius r each frame
 function bodySeg(g, mat){
   const c = new THREE.Mesh(BODY_GEO.cyl, mat), e1 = new THREE.Mesh(BODY_GEO.ball, mat), e2 = new THREE.Mesh(BODY_GEO.ball, mat);
@@ -8830,8 +8831,40 @@ function bodySeg(g, mat){
     e1.position.copy(a); e2.position.copy(b); e1.scale.setScalar(r); e2.scale.setScalar(r);
   } };
 }
+// A climbing shoe after La Sportiva's Solution: a downturned yellow upper, black sole, toe rand and rubber over the
+// toes, a black heel cup with its pull tab, one strap round the instep. Each part: its geometry and material; where it
+// is, along the shoe (of its length, from the heel) and up from the heel's point (m); its size along (of the length), up
+// and across (m); its tilt down at the front.
+const BODY_SHOE = [
+  ['egg', 'shoe', .48, .035, .56, .05, .045, -.12],      // the upper
+  ['egg', 'sole', .5, -.004, .57, .018, .047, -.12],      // the sole, under it
+  ['egg', 'sole', .86, .018, .2, .03, .048, -.3],         // the toe rand, turned down
+  ['egg', 'sole', .78, .05, .17, .022, .04, -.45],        // the rubber over the toes
+  ['egg', 'sole', .05, .04, .13, .045, .043, 0],          // the heel cup
+  ['egg', 'sole', .02, .095, .06, .03, .012, .3],         // the heel's pull tab
+  ['egg', 'strap', .44, .036, .07, .053, .048, -.12],     // the strap, round the upper
+];
+function bodyShoe(g){
+  const s = new THREE.Group();
+  s.userData.beta = true; g.add(s);
+  const parts = BODY_SHOE.map(([geo, mat]) => { const m = new THREE.Mesh(BODY_GEO[geo], BODY_MATS[mat]); m.userData.beta = true; s.add(m); return m; });
+  const fwd = new THREE.Vector3(), top = new THREE.Vector3(), side = new THREE.Vector3(), basis = new THREE.Matrix4();
+  return { set(ankle, tip, heel, mpu){
+    s.visible = !!(ankle && tip && heel);
+    if (!s.visible) return;
+    fwd.subVectors(tip, heel); const L = fwd.length(); fwd.normalize();
+    top.subVectors(ankle, heel).addScaledVector(fwd, -top.dot(fwd)).normalize();
+    side.crossVectors(fwd, top).normalize();
+    s.position.copy(heel); s.quaternion.setFromRotationMatrix(basis.makeBasis(fwd, top, side));
+    BODY_SHOE.forEach(([, , x, y, sx, sy, sz, tilt], i) => {
+      parts[i].position.set(x * L, y / mpu, 0); parts[i].scale.set(sx * L, sy / mpu, sz / mpu); parts[i].rotation.z = tilt;
+    });
+  } };
+}
 const BODY_LIMBS = [[5, 7, .045], [7, 9, .038], [6, 8, .045], [8, 10, .038], [11, 13, .065], [13, 15, .048], [12, 14, .065], [14, 16, .048]];
-const BODY_TRUNK = [[5, 6, .055], [11, 12, .07], [18, 19, .11], [5, 11, .07], [6, 12, .07]];
+// the trunk's parts; the third (neck to hips) begins that far (m) below the neck, so that its round end isn't a second
+// head above the shoulders
+const BODY_TRUNK = [[5, 6, .055], [11, 12, .07], [18, 19, .11, .1], [5, 11, .07], [6, 12, .07]];
 function bodyBuild(){
   const g = new THREE.Group(), M = BODY_MATS;
   g.userData.beta = true;     // not taken for the mesh (meshNode())
@@ -8839,7 +8872,7 @@ function bodyBuild(){
     neck: bodySeg(g, M.skin), head: new THREE.Mesh(BODY_GEO.ball, M.skin),
     fingers: { lh: [...Array(20)].map(() => bodySeg(g, M.l)), rh: [...Array(20)].map(() => bodySeg(g, M.r)) },
     stub: { lh: bodySeg(g, M.l), rh: bodySeg(g, M.r) },
-    shoes: [0, 1].map(() => ({ upper: bodySeg(g, M.shoe), sole: bodySeg(g, M.sole) })) };
+    shoes: [0, 1].map(() => bodyShoe(g)) };
   parts.head.userData.beta = true; g.add(parts.head);
   return { g, parts };
 }
@@ -8949,7 +8982,10 @@ renderer.domElement.addEventListener('dblclick', () => { if (bodyState.follow &&
 function bodyPose(fr, mpu){
   const { parts } = bodyState, U = r => r / mpu, V = (x) => x && new THREE.Vector3(...x), p = j => V(fr.X[j]);
   BODY_LIMBS.forEach(([a, b, r], i) => parts.limbs[i].set(p(a), p(b), U(r)));
-  BODY_TRUNK.forEach(([a, b, r], i) => parts.trunk[i].set(p(a), p(b), U(r)));
+  BODY_TRUNK.forEach(([a, b, r, below = 0], i) => {
+    const A = p(a), B = p(b), len = A && B ? A.distanceTo(B) : 0;
+    parts.trunk[i].set(len ? A.lerp(B, Math.min(U(below) / len, .4)) : A, B, U(r));
+  });
   const head = p(17).clone().lerp(p(18), .45);
   parts.neck.set(p(18), head, U(.05)); parts.head.position.copy(head); parts.head.scale.setScalar(U(.1));
   for (const [h, w, e] of [['lh', 9, 7], ['rh', 10, 8]]) {
@@ -8961,10 +8997,8 @@ function bodyPose(fr, mpu){
     const d = new THREE.Vector3().subVectors(p(w), p(e)).normalize();     // no hand from SAM: a stub on the wrist
     parts.stub[h].set(F ? null : p(w), F ? null : p(w).clone().addScaledVector(d, U(.08)), U(.03));
   }
-  [[15, 20, 22, 24], [16, 21, 23, 25]].forEach(([an, toe, small, heel], i) => {     // a shoe: heel to toes, a sole under it
-    const tip = p(toe).lerp(p(small), .35), h = p(heel), down = h.clone().sub(p(an)).normalize().multiplyScalar(U(.018));
-    parts.shoes[i].upper.set(h, tip, U(.035)); parts.shoes[i].sole.set(h.clone().add(down), tip.clone().add(down), U(.022));
-  });
+  [[15, 20, 22, 24], [16, 21, 23, 25]].forEach(([an, toe, small, heel], i) =>
+    parts.shoes[i].set(p(an), p(toe) && p(small) ? p(toe).lerp(p(small), .35) : null, p(heel), mpu));
 }
 // Called as the view draws: the body put where the video playing beside it is, if it's of a go with one. Whether it's
 // acting (playing), so that the view keeps drawing every frame.
