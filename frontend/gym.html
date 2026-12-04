@@ -55,6 +55,10 @@
   #photo .prev { left: 0; text-align: left; } #photo .next { right: 0; text-align: right; }
   #photo .frame:hover .step:not([hidden]), #photo .step:focus-visible { opacity: 1; }
   @media (hover: none) { #photo .step { opacity: .85; } }
+  .maybe { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
+  .maybe figure { margin: 0; width: 120px; font-size: 11px; }
+  .maybe img { display: block; width: 120px; height: 120px; object-fit: contain; background: #fff; border: 1px solid var(--line); border-radius: 6px; }
+  .maybe button { font-size: 11px; padding: 1px 6px; margin-top: 2px; }
 </style>
 <script type="importmap">
 {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
@@ -197,9 +201,10 @@ async function picture(hold, canvas) {
 let big = null;
 async function look(hold) {
   const dlg = $('#look'), canvas = $('#big');
-  $('#about').innerHTML = about(hold, true);
+  $('#about').innerHTML = about(hold, true) + (isEditor ? whoMade(hold) : '');
   dlg.showModal();
   seenIn(hold);
+  if (isEditor) whoMadeTools(hold);
   const obj = await model(hold.glb), { scene, box } = stage(hold, obj, true);
   big?.stop();
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -280,7 +285,36 @@ $('#look').addEventListener('close', () => { big?.stop(); big = null; });
 
 // ---- the page ----------------------------------------------------------------------------------------------------------------
 const swatches = h => (h.colours || []).map(c => `<span class="sw" style="background:${esc(c.rgb)}" title="${esc(c.name)}"></span>`).join('');
-let captureNames = {}, gymId = null;
+let captureNames = {}, gymId = null, isEditor = false;
+// An editor's say of which maker's hold a library hold is: what the makers' catalogue guesses it may be (their shops'
+// pictures, editors' alone), or a maker and name typed. Said of the hold's shape, so of the same hold in other gyms too
+function whoMade(h) {
+  const nm = h.shape?.name;
+  const guesses = (h.maybe || []).map((m, i) => `<figure><a href="${esc(m.url)}" target="_blank" rel="noopener" title="Its shop's page">${m.image ? `<img src="/holdmakers/images/${esc(m.image)}" alt="" loading="lazy">` : ''}</a>
+      <b>${esc(m.maker || '')}</b> ${esc(m.name || '')}${m.pieces > 1 ? ` <span class="mute">(a set of ${m.pieces})</span>` : ''}<br><button data-guess="${i}">This is it</button></figure>`).join('');
+  return `<div id="whomade"><h3>Whose hold <small class="mute">(editors')</small></h3>
+    ${nm ? `<span class="mute">${nm.here ? 'Said of this hold' : 'Said of the same shape in another gym'}.</span>${nm.here ? ' <button data-undo>Take back</button>' : ''}<br>` : ''}
+    ${guesses ? `<span class="mute">Might be one of these (guessed from its photos against the makers' shops' pictures; rough, and untried on real gym holds):</span><div class="maybe">${guesses}</div>`
+      : '<span class="mute">No guesses yet from the makers\' catalogue.</span><br>'}
+    <input id="wm-maker" placeholder="Maker" size="14"> <input id="wm-name" placeholder="Hold or set" size="18"> <button data-typed>Say so</button> <span id="wm-said" class="mute"></span></div>`;
+}
+function whoMadeTools(h) {
+  const el = $('#whomade');
+  if (!el) return;
+  const say = async maker => {
+    try {
+      await api(`/api/gyms/${gymId}/holds`, { json: { ids: [h.id], maker } });
+      $('#wm-said').textContent = 'Kept (reload the page to see it on every hold of its shape).';
+    } catch (e) { $('#wm-said').textContent = e.message; }
+  };
+  el.querySelectorAll('button[data-guess]').forEach(b => { b.onclick = () => say({ product: h.maybe[+b.dataset.guess].id }); });
+  const undo = el.querySelector('button[data-undo]');
+  if (undo) undo.onclick = () => say(null);
+  el.querySelector('button[data-typed]').onclick = () => {
+    const maker = $('#wm-maker').value.trim(), name = $('#wm-name').value.trim();
+    if (maker || name) say({ maker, name });
+  };
+}
 const TYPE_ONE = { jug: 'Jug', crimp: 'Crimp', edge: 'Edge', pinch: 'Pinch', sloper: 'Sloper', pocket: 'Pocket', chip: 'Chip', volume: 'Volume', unsorted: 'Hold' };
 function about(h, long) {
   const colours = (h.colours || []).map(c => c.name).join(', ');
@@ -289,7 +323,10 @@ function about(h, long) {
   const fixed = h.type !== 'volume' || h.fixed == null ? '' : `<br><span class="mute">${h.fixed ? 'Part of the wall, as far as setting goes' : 'Moved by setters, like a hold'}</span>`;
   const sorted = long ? `<br><span class="mute">Sorted as ${h.typed ? `a ${TYPE_ONE[h.type].toLowerCase()} by an editor (by its shape: ${TYPE_ONE[h.type_auto].toLowerCase()}, ${esc(h.type_why)})` : `${esc(h.type_why)}`}</span>` : '';
   const holes = !long || !h.holes?.found ? '' : `<br><span class="mute">${plural(h.holes.found, 'hole')} found in its photos${h.holes.bolts ? `, ${h.holes.bolts === 1 ? 'one' : h.holes.bolts} its bolt's` : ''}</span>`;
-  return `${swatches(h)}<b>${TYPE_ONE[h.type] || 'Hold'}</b> ${cm(h.r_m * 2)} across, ${cm(h.h_m)} out${h.grip ? `<br>${esc(h.grip.replace(/^[a-z]+, (?=\d)/, ''))}` : ''}<br>${seen}${fixed}${sorted}<br><span class="mute">${times}${long && colours ? ` · ${esc(colours)}` : ''}${long ? ` · ${h.faces} triangles` : ''}</span>${holes}`
+  const sh = h.shape || {}, nm = sh.name;
+  const maker = nm ? `<br>${nm.url ? `<a href="${esc(nm.url)}" target="_blank" rel="noopener">` : ''}${esc([nm.maker, nm.name].filter(Boolean).join(': '))}${nm.url ? '</a>' : ''}` : '';
+  const elsewhere = long && sh.gyms ? `<br><span class="mute">The same shape is in ${plural(sh.gyms, 'other gym')}</span>` : '';
+  return `${swatches(h)}<b>${TYPE_ONE[h.type] || 'Hold'}</b>${maker && !long ? ` <span class="mute">${esc(nm.maker || nm.name)}</span>` : ''} ${cm(h.r_m * 2)} across${long ? maker : ''}${elsewhere}, ${cm(h.h_m)} out${h.grip ? `<br>${esc(h.grip.replace(/^[a-z]+, (?=\d)/, ''))}` : ''}<br>${seen}${fixed}${sorted}<br><span class="mute">${times}${long && colours ? ` · ${esc(colours)}` : ''}${long ? ` · ${h.faces} triangles` : ''}</span>${holes}`
     + (long ? `<br><span class="mute" id="seenin">${[...new Set(h.sightings.map(s => s.mesh))].map(m => esc(captureNames[m] || 'a capture')).join(' · ')}</span>` : '');
 }
 function wallFigure(sec, n, names) {
@@ -357,7 +394,7 @@ async function gymPage(id) {
   const g = await api(`/api/gyms/${id}`);
   // an editor says which captures are of a training board (boards.py): the boards to choose from
   const boardList = g.editor ? ((await api('/api/boards').catch(() => null))?.boards || []) : [];
-  gymId = id; TYPES = g.types;
+  gymId = id; TYPES = g.types; isEditor = !!g.editor;
   document.title = `${g.name} · Gyms · BoulderMesh`;
   $('#name').textContent = g.name;
   tellSite({ bm: 'at', path: `/gym/${id}`, title: `${g.name} · Gyms` });

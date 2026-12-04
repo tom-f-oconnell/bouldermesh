@@ -1,0 +1,499 @@
+"""Hold makers' catalogue: each hold or set a maker sells, with its pictures, to tell which a gym's library hold is.
+
+No maker publishes 3D models of its holds, so the catalogue is what their shops show: a product's name, maker, how many
+holds it is, its weight, and its studio photos (a hold, or a set laid out, on white). Kept in <data>/holdmakers/
+(catalog.json, images/, pieces.npz): the makers' own pictures and words, for editors only, never on public pages.
+
+    crawl()     a shop's products (SOURCES), a pause between requests to it; products fetched within REFETCH_DAYS
+                aren't fetched again. Three kinds of shop: Shopify's (its public products.json: a page lists 250 with
+                their pictures and weights), Holdsmarket's PrestaShop (a Czech shop selling some 30 makers' holds, one
+                product a hold or a set: its pages' own record of the product), and others' plain pages (schema.org's
+                Product, or og: tags, or a picture's address by pattern). Metolius's and Element's shops answer scripts
+                with a browser check, Atomik's lists its holds only by script: none of the three is fetched
+    pieces()    each product photo cut into its holds (what isn't the studio's white, in blobs), each embedded by
+                DINOv2 (model()) in grey (a shape comes in many colours), kept in pieces.npz
+    crops()     a library hold's pictures: its photos' rings (server.py's hold_photos()), cut square round it, what's
+                outside the ring made white like a studio's, in grey
+    match()     the products a library hold may be: each crop against every product's pieces (cosine), a product's
+                score the mean over the crops of its best piece's. A product far lighter than the hold's model weighs
+                as polyurethane, or a single hold far heavier (WEIGHT_TIMES), is left out. Guesses for an editor to confirm:
+                how well it tells real gym holds apart is untested
+
+Nothing here is a hold's name until an editor says so (holdshapes.py keeps what they said, shared by a shape's holds
+in every gym).
+"""
+from __future__ import annotations
+
+import hashlib
+import html
+import json
+import re
+import time
+import urllib.request
+from pathlib import Path
+
+VERSION = 1
+FILE = "catalog.json"
+PIECES = "pieces.npz"
+AGENT = "BoulderMesh-hold-catalogue/1 (+https://boulderme.sh)"
+PAUSE_S = 2.0           # between two requests to a shop's own server
+CDN_PAUSE_S = 0.3       # and to a picture on a content network's (Shopify's, BigCommerce's)
+CDNS = ("cdn.shopify.com", "cdn11.bigcommerce.com")
+REFETCH_DAYS = 60       # a product fetched this recently isn't fetched again
+IMAGES_MOST = 3         # pictures kept of a product
+IMAGE_SIZE = "medium_default"   # Holdsmarket's 370 x 423 pictures
+IMAGE_WIDTH = 400       # Shopify's, asked for at this width
+HOLDS = re.compile(r"hold|volume|macro|jib|grip|foot|crimp|jug|sloper|pinch|edge|pocket|dual.?tex|set\b", re.I)
+NOT_HOLDS = re.compile(r"shoe|hardware|screw|bolt|t-?nut|brush|chalk|book|shirt|tee\b|hoodie|hat\b|beanie|gift|guide|apparel|sticker|bag\b|"
+                       r"tape|hangboard|hang board|wall kit|auto.?belay|mat\b|pad\b|crash|rope|harness|sock|mug|poster|wrench|drill|bit\b|"
+                       r"plywood|panel|board kit|led|light|mount|bracket|frame|insurance|shipping|warranty", re.I)
+# The shops (the user's list, Dec 3, 2026, and what they found and makers' own that let scripts read them). kind:
+# shopify ({base}: every product the shop has, holds by their type, title and tags), prestashop (Holdsmarket's listing
+# pages), pages ({start: listing pages, link: a product page's address (a pattern), follow: product pages' own links
+# to others found too, sitemap: a list of addresses in XML, image: a pattern for its pictures where it has no
+# schema.org or og: ones (the first it matches is the product's own), maker: whose holds they are, where the page doesn't say)
+SOURCES = {
+    "holdsmarket": {"kind": "prestashop", "name": "Holdsmarket", "list": "https://www.holdsmarket.com/en/70-by-brand?page={page}",
+                    "link": r'href="(https://www\.holdsmarket\.com/en/(?:holds|volumes|[a-z-]+)/(\d+)-[^"#]+?\.html)'},
+    "soill": {"kind": "shopify", "name": "So iLL", "base": "https://soillholds.com"},
+    "kilter": {"kind": "shopify", "name": "Kilter Grips", "base": "https://kiltergrips.com"},
+    "tension": {"kind": "shopify", "name": "Tension Climbing", "base": "https://tensionclimbing.com"},
+    "egrips": {"kind": "shopify", "name": "e-Grips", "base": "https://e-grips.com"},
+    "decoy": {"kind": "shopify", "name": "Decoy", "base": "https://decoy-holds.com"},
+    "expression": {"kind": "shopify", "name": "Expression", "base": "https://www.expression-holds.com"},
+    "escape": {"kind": "shopify", "name": "Escape Climbing", "base": "https://escapeclimbing.com"},     # Power Company's and Working Class's
+    "candyshop": {"kind": "shopify", "name": "Candy Shop", "base": "https://candyshopclimbing.com"},    # Rock Candy's and Entre-Prises'
+    "climbingholds": {"kind": "shopify", "name": "Climbing-holds.com", "base": "https://www.climbing-holds.com"},
+    "flathold": {"kind": "pages", "name": "Flathold", "maker": "Flathold", "start": ["https://www.flathold.com/catalog-europe/"],
+                 "link": r"https://www\.flathold\.com/holds/[a-z0-9-]+/", "follow": True,
+                 "image": r"https://www\.flathold\.com/wp-content/uploads/[^\"' ]+?-1024x\d+\.(?:jpe?g|webp|png)"},
+    "rockcity": {"kind": "pages", "name": "Rockcity", "maker": "Rockcity", "start": ["https://www.rockcityclimbingholds.com/catalog/"],
+                 "link": r"https://www\.rockcityclimbingholds\.com/catalog/[a-z0-9-]+/"},
+    "nicros": {"kind": "pages", "name": "Nicros", "maker": "Nicros", "sitemap": "https://shop.nicros.com/xmlsitemap.php?type=products&page=1",
+               "link": r"https://shop\.nicros\.com/[a-z0-9-]+/"},
+}
+WHITE = 225             # a studio photo's background is greyer than this nowhere
+PIECE_AREA = 0.004      # a blob of a product photo is a hold if it's at least this share of the photo,
+PIECE_OF_BIGGEST = 0.06  # and this share of its biggest blob (dust, shadows and text are smaller)
+PIECES_MOST = 12        # blobs kept of a photo, the biggest first
+CROPS_MOST = 6          # a library hold's crops matched, its best photos'
+CROP_SIDE = 224
+DENSITY_G_M3 = 1.1e6    # polyurethane, about
+WEIGHT_TIMES = 3.0      # a single-hold product weighing more than this many times what the hold's model would, or less
+                        # than a third of it, isn't it (hollow backs and the height map's solid undercuts both put it out)
+TOP = 6                 # products kept as what a hold may be
+# DINOv2's small ViT (timm's copy, 88 MB from Hugging Face) at its own 518 px: on a product's other photo (studio to
+# studio, 383 products of Kilter, So iLL and Tension; 200 of Holdsmarket's) the right product was first 33% / 60% of
+# the time and in the top six 58% / 81%; CLIP ViT-B-32 (the image's, for the off-topic filter) 27% / 40% and 48% / 54%;
+# DINOv2 at 224 px between the two. 0.7 s a picture on a CPU.
+MODEL, MODEL_SIDE = "vit_small_patch14_dinov2.lvd142m", 518
+
+
+def folder(data: Path) -> Path:
+    return Path(data) / "holdmakers"
+
+
+def load(root: Path) -> dict:
+    """catalog.json: {v, fetched: {source: time}, products: {id: {id, source, url, maker, name, category, pieces (holds
+    it is, if said), weight_g, grip, size, images: [file], fetched}}}."""
+    try:
+        rec = json.loads((Path(root) / FILE).read_text())
+        if isinstance(rec.get("products"), dict):
+            return rec
+    except (OSError, ValueError, AttributeError):
+        pass
+    return {"v": VERSION, "fetched": {}, "products": {}}
+
+
+def save(root: Path, rec: dict) -> None:
+    Path(root).mkdir(parents=True, exist_ok=True)
+    tmp = Path(root) / (FILE + ".tmp")
+    tmp.write_text(json.dumps(rec))
+    tmp.replace(Path(root) / FILE)
+
+
+def _get(url: str, timeout: float = 30.0) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": AGENT, "Accept-Language": "en"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def _num(s: str | None) -> float | None:
+    m = re.search(r"\d+(?:[.,]\d+)?", s.replace(",", ".")) if s else None
+    return float(m.group()) if m else None
+
+
+WORDS = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "twelve": 12, "fifteen": 15, "twenty": 20}
+
+
+def holds_in(text: str) -> int | None:
+    """How many holds a product is, as its words say ("Holds: 2", "set of 5", "10 holds", "8 pcs"), or None."""
+    t = html.unescape(re.sub(r"<[^>]+>", " ", text or "")).lower()
+    for pat in (r"(?:number of holds|holds|pieces|pcs)\s*:\s*(\d+)", r"set of (\d+|[a-z]+)\b", r"\b(\d+|[a-z]+)[ -](?:holds?|pieces?|pcs?|grips?)\b"):
+        for m in re.finditer(pat, t):
+            n = int(m.group(1)) if m.group(1).isdigit() else WORDS.get(m.group(1), 1 if m.group(1) in ("one", "single") else None)
+            if n and 0 < n <= 100:
+                return n
+    return None
+
+
+def parse_product(page: str) -> dict | None:
+    """A Holdsmarket product page's own record of it (PrestaShop's data-product), as the catalogue keeps it, with
+    `image_urls`; None if the page has none."""
+    m = re.search(r'data-product="([^"]+)"', page)
+    if not m:
+        return None
+    try:
+        d = json.loads(html.unescape(m.group(1)))
+    except ValueError:
+        return None
+    feats = {str(f.get("name", "")).rstrip(":").strip().lower(): str(f.get("value", "")).strip() for f in d.get("features") or [] if isinstance(f, dict)}
+    pieces = _num(feats.get("number of holds"))
+    urls = []
+    for im in d.get("images") or []:
+        by = (im or {}).get("bySize") or {}
+        got = by.get(IMAGE_SIZE) or by.get("home_default") or next(iter(by.values()), None)
+        if got and got.get("url"):
+            urls.append(got["url"])
+    return {"name": html.unescape(str(d.get("name") or "")).strip(), "maker": html.unescape(str(d.get("manufacturer_name") or "")).strip() or None,
+            "category": str(d.get("category") or "") or None, "pieces": int(pieces) if pieces else None, "weight_g": _num(feats.get("weight [g]")),
+            "grip": feats.get("grip"), "size": feats.get("size"), "image_urls": urls}
+
+
+def parse_page(page: str, src: dict) -> dict | None:
+    """Any shop's product page: schema.org's Product if it has one, else its og: tags, else its <title> and the source's
+    picture pattern. None if no name or no picture is found."""
+    name, maker, urls = None, src.get("maker"), []
+    for block in re.findall(r'<script[^>]+application/ld\+json[^>]*>(.*?)</script>', page, re.S):
+        try:
+            d = json.loads(block)
+        except ValueError:
+            continue
+        for x in d if isinstance(d, list) else d.get("@graph") or [d]:
+            if isinstance(x, dict) and x.get("@type") == "Product":
+                name = name or x.get("name")
+                brand = x.get("brand")
+                maker = (brand.get("name") if isinstance(brand, dict) else brand) or maker
+                im = x.get("image")
+                urls += [i if isinstance(i, str) else (i or {}).get("url") for i in (im if isinstance(im, list) else [im]) if i]
+    meta = lambda k: re.findall(r'<meta[^>]+property="og:' + k + r'"[^>]+content="([^"]+)"', page)   # noqa: E731
+    name = name or next(iter(meta("title")), None) or next(iter(re.findall(r"<title>(.*?)</title>", page, re.S)), None) \
+        or next(iter(re.findall(r"<h1[^>]*>(.*?)</h1>", page, re.S)), None)
+    urls += meta("image")
+    if src.get("image"):
+        urls += re.findall(src["image"], page)
+    urls = list(dict.fromkeys(html.unescape(u) for u in urls if u))
+    stem = lambda u: re.sub(r"[_-]\d+(?:-\d+x\d+)?\.[a-z]+(?:\?.*)?$", "", u)    # noqa: E731
+    spin = [u for u in urls if stem(u) == stem(urls[0])] if urls else []
+    if len(spin) > IMAGES_MOST:     # a turntable's photos (Flathold's): a few from all round it
+        urls = [spin[round(k * len(spin) / IMAGES_MOST)] for k in range(IMAGES_MOST)]
+    name = html.unescape(re.sub(r"<[^>]+>|\s+", " ", name or "")).strip()
+    if not name or not urls:
+        return None
+    text = re.sub(r"<script.*?</script>|<style.*?</style>", " ", page, flags=re.S)
+    w = re.search(r"weight\s*(?:\[g\])?\s*:?\s*([\d.,]+)\s*(kg|g|lbs?|oz)\b", re.sub(r"<[^>]+>", " ", text), re.I)
+    grams = None
+    if w:
+        v = _num(w.group(1))
+        grams = v * {"kg": 1000, "g": 1, "lb": 453.6, "lbs": 453.6, "oz": 28.35}[w.group(2).lower()] if v else None
+    return {"name": name, "maker": maker, "category": None, "pieces": holds_in(text), "weight_g": round(grams) if grams else None, "image_urls": urls}
+
+
+def shopify_products(d: dict, src: dict) -> list[dict]:
+    """The holds among a page of a Shopify shop's products.json, as the catalogue keeps them, each with its `url`,
+    `pid` and `image_urls`."""
+    out = []
+    for p in d.get("products") or []:
+        what = " ".join([str(p.get("product_type") or ""), str(p.get("title") or ""), " ".join(p.get("tags") or [] if isinstance(p.get("tags"), list) else [str(p.get("tags") or "")])])
+        kind = f"{p.get('product_type') or ''} {p.get('title') or ''}"
+        if not HOLDS.search(what) or NOT_HOLDS.search(kind) or not p.get("images"):
+            continue
+        grams = [v.get("grams") for v in p.get("variants") or [] if v.get("grams")]
+        urls = [im["src"] + ("&" if "?" in im["src"] else "?") + f"width={IMAGE_WIDTH}" for im in p["images"] if im.get("src")]
+        vendor = str(p.get("vendor") or "").strip()
+        out.append({"pid": str(p["id"]), "url": f"{src['base']}/products/{p.get('handle')}", "name": html.unescape(str(p.get("title") or "")).strip(),
+                    "maker": vendor if vendor and not re.search(r"ships|multi|brand", vendor, re.I) else src["name"],
+                    "category": p.get("product_type") or None, "pieces": holds_in(f"{p.get('title') or ''} {p.get('body_html') or ''}"),
+                    "weight_g": min(grams) if grams else None, "image_urls": urls})
+    return out
+
+
+def _pause(url: str, pause: float) -> None:
+    time.sleep(CDN_PAUSE_S * pause / PAUSE_S if any(c in url for c in CDNS) else pause)
+
+
+def crawl(root: Path, source: str = "holdsmarket", log=print, pages_most: int | None = None, pause: float = PAUSE_S, now: float | None = None,
+          get=_get) -> dict:
+    """Fetch a shop's products into the catalogue (see the module's doc): what it lists, then each product not fetched
+    in REFETCH_DAYS, with its pictures. Saved as it goes. Returns {listed, fetched, failed}."""
+    src, root = SOURCES[source], Path(root)
+    rec = load(root)
+    (root / "images").mkdir(parents=True, exist_ok=True)
+    now = now or time.time()
+    listed: dict[str, str] = {}           # id: its page (prestashop, pages)
+    known: dict[str, dict] = {}           # id: what the listing said already (shopify)
+
+    def page_text(url: str) -> str | None:
+        try:
+            text = get(url).decode("utf-8", "replace")
+        except OSError as e:
+            log(f"hold makers: {src['name']}: {url}: {e}")
+            return None
+        _pause(url, pause)
+        return text
+    if src["kind"] == "shopify":
+        page = 1
+        while pages_most is None or page <= pages_most:
+            text = page_text(f"{src['base']}/products.json?limit=250&page={page}")
+            try:
+                got = json.loads(text) if text else {}
+            except ValueError:
+                got = {}
+            if not got.get("products"):
+                break
+            for p in shopify_products(got, src):
+                known[f"{source}-{p.pop('pid')}"] = p
+            page += 1
+    elif src["kind"] == "prestashop":
+        page = 1
+        while pages_most is None or page <= pages_most:
+            text = page_text(src["list"].format(page=page))
+            new = {f"{source}-{pid}": url for url, pid in re.findall(src["link"], text or "") if f"{source}-{pid}" not in listed}
+            if not new:
+                break
+            listed.update(new)
+            page += 1
+    else:
+        starts = list(src.get("start") or [])
+        if src.get("sitemap"):
+            starts += [html.unescape(u) for u in re.findall(r"<loc>([^<]+)</loc>", page_text(src["sitemap"]) or "")]
+        for url in starts if not src.get("sitemap") else []:
+            for u in re.findall(src["link"], page_text(url) or ""):
+                listed.setdefault(f"{source}-{hashlib.sha1(u.encode()).hexdigest()[:10]}", u)
+        for u in starts if src.get("sitemap") else []:
+            if re.fullmatch(src["link"], u):
+                listed.setdefault(f"{source}-{hashlib.sha1(u.encode()).hexdigest()[:10]}", u)
+    log(f"hold makers: {src['name']} lists {len(listed) + len(known)} products")
+    fetched = failed = 0
+    todo = sorted(set(listed) | set(known))
+    k = 0
+    while k < len(todo):
+        pid = todo[k]
+        k += 1
+        url = listed.get(pid) or known[pid]["url"]
+        old = rec["products"].get(pid)
+        if old and now - float(old.get("fetched") or 0) < REFETCH_DAYS * 86400 and all((root / "images" / f).is_file() for f in old.get("images") or []):
+            continue
+        try:
+            if pid in known:
+                got = dict(known[pid])
+                got.pop("url")
+            else:
+                text = page_text(url)
+                if text is None:
+                    failed += 1
+                    continue
+                got = parse_product(text) if src["kind"] == "prestashop" else parse_page(text, src)
+                if src.get("follow"):
+                    for u in re.findall(src["link"], text):
+                        q = f"{source}-{hashlib.sha1(u.encode()).hexdigest()[:10]}"
+                        if q not in listed:
+                            listed[q] = u
+                            todo.append(q)
+                if not got:
+                    failed += 1
+                    continue
+            files = []
+            for i, u in enumerate(got.pop("image_urls")[:IMAGES_MOST]):
+                f = f"{pid}_{i}.jpg"
+                if not (root / "images" / f).is_file():
+                    (root / "images" / f).write_bytes(get(u))
+                    _pause(u, pause)
+                files.append(f)
+            rec["products"][pid] = {"id": pid, "source": source, "url": url, **got, "images": files, "fetched": now}
+            fetched += 1
+        except OSError as e:
+            failed += 1
+            log(f"hold makers: {url}: {e}")
+        if fetched and fetched % 50 == 0:
+            save(root, rec)
+            log(f"hold makers: {src['name']}: {fetched} products fetched, {k} of {len(todo)} looked at")
+    rec["fetched"][source] = now
+    save(root, rec)
+    return {"listed": len(todo), "fetched": fetched, "failed": failed}
+
+
+# ---------------------------------------------------------------------------------------------------- pictures
+
+def blobs(rgb) -> list[tuple[int, int, int, int]]:
+    """The holds in a studio photo: boxes (x0, y0, x1, y1) of what isn't its white background, the biggest first."""
+    import cv2
+    import numpy as np
+    a = cv2.erode(np.asarray(rgb.convert("L")), np.ones((3, 3), np.uint8))      # specks of grey in the white go
+    n, _, stats, _ = cv2.connectedComponentsWithStats((a < WHITE).astype(np.uint8), connectivity=4)
+    boxes = sorted(((int(s[4]), (int(s[0]), int(s[1]), int(s[0] + s[2]), int(s[1] + s[3]))) for s in stats[1:]), key=lambda b: -b[0])
+    if not boxes:
+        return []
+    h, w = a.shape
+    least = max(PIECE_AREA * h * w, PIECE_OF_BIGGEST * boxes[0][0])
+    return [b for area, b in boxes if area >= least][:PIECES_MOST]
+
+
+def _square(im, box, pad: float = 0.08):
+    """A box of a picture, made square about its middle with a margin, as a grey CROP_SIDE square."""
+    from PIL import Image
+    x0, y0, x1, y1 = box
+    side = max(x1 - x0, y1 - y0) * (1 + 2 * pad)
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    out = Image.new("L", (int(side) + 1, int(side) + 1), 255)
+    g = im.convert("L")
+    out.paste(g.crop((int(cx - side / 2), int(cy - side / 2), int(cx + side / 2), int(cy + side / 2))), (0, 0))
+    return out.resize((CROP_SIDE, CROP_SIDE)).convert("RGB")
+
+
+def model(cache: Path, log=print):
+    """The image model pictures are embedded by, as _embed() takes it: (model, its transform, None, device). Its
+    weights are kept in `cache` (a Hugging Face cache folder)."""
+    import timm
+    import torch
+    from huggingface_hub import hf_hub_download
+    log(f"hold makers: loading {MODEL} (an 88 MB download the first time, kept in {cache})")
+    path = hf_hub_download(f"timm/{MODEL}", "model.safetensors", cache_dir=str(cache))
+    net = timm.create_model(MODEL, pretrained=True, num_classes=0, pretrained_cfg_overlay={"file": path}).eval()
+    cfg = timm.data.resolve_data_config({"input_size": (3, MODEL_SIDE, MODEL_SIDE), "crop_pct": 1.0}, model=net)
+
+    class Images:
+        def encode_image(self, x):
+            return net(x)
+    torch.set_num_threads(max(1, min(4, torch.get_num_threads())))
+    return Images(), timm.data.create_transform(**cfg), None, "cpu"
+
+
+def _embed(images, net) -> "np.ndarray":
+    import numpy as np
+    import torch
+    enc, prep, _, device = net
+    out = []
+    with torch.no_grad():
+        for k in range(0, len(images), 32):
+            batch = torch.stack([prep(im) for im in images[k:k + 32]]).to(device)
+            f = enc.encode_image(batch).float()
+            out.append((f / f.norm(dim=-1, keepdim=True)).cpu().numpy())
+    return np.concatenate(out) if out else np.zeros((0, 512), np.float32)
+
+
+def pieces(root: Path, net, log=print) -> int:
+    """Embed every catalogue photo's pieces not embedded yet (pieces.npz: E [n, d], product [n], image [n]). Returns how
+    many products have pieces."""
+    import numpy as np
+    from PIL import Image
+    root = Path(root)
+    rec = load(root)
+    old = _load_pieces(root)
+    if old and old.get("model") != MODEL:
+        old = None      # embedded by another model: all again
+    done = set(old["image"].tolist()) if old else set()
+    E, prod, img = ([old["E"]], list(old["product"]), list(old["image"])) if old else ([], [], [])
+    crops, cp, ci = [], [], []
+    for p in rec["products"].values():
+        for f in p.get("images") or []:
+            if f in done:
+                continue
+            try:
+                im = Image.open(root / "images" / f)
+                im.load()
+            except OSError:
+                continue
+            for box in blobs(im.convert("RGB")):
+                crops.append(_square(im, box))
+                cp.append(p["id"])
+                ci.append(f)
+            if not any(x == f for x in ci):
+                cp.append(p["id"])
+                ci.append(f)
+                crops.append(_square(im, (0, 0, im.width, im.height), 0))     # no blob: the whole photo
+    if crops:
+        log(f"hold makers: embedding {len(crops)} pieces of {len(set(ci))} photos")
+        E.append(_embed(crops, net))
+        prod += cp
+        img += ci
+    if E:
+        tmp = root / "pieces.tmp.npz"
+        np.savez(tmp, E=np.concatenate(E).astype(np.float32), product=np.array(prod), image=np.array(img), model=np.array(MODEL))
+        tmp.replace(root / PIECES)
+    return len(set(prod))
+
+
+def stale(root: Path) -> bool:
+    """Whether pieces() has work to do: a catalogue photo not embedded yet, or all embedded by another model."""
+    P = _load_pieces(root)
+    if P is None or P.get("model") != MODEL:
+        return bool(load(root)["products"])
+    done = set(P["image"].tolist())
+    return any(f not in done for p in load(root)["products"].values() for f in p.get("images") or [])
+
+
+def _load_pieces(root: Path) -> dict | None:
+    import numpy as np
+    try:
+        with np.load(Path(root) / PIECES) as z:
+            return {"E": z["E"], "product": z["product"], "image": z["image"], "model": str(z["model"]) if "model" in z else None}
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def crops(photos: list[tuple[Path, float, float, float]]):
+    """A library hold's pictures from its photos: [(path, x, y, r)] as hold_photos() gives them (shares of the photo;
+    r of its width, the ring round the hold), each cut square round the ring, outside it white, in grey."""
+    import numpy as np
+    from PIL import Image, ImageOps
+    out = []
+    for path, x, y, r in photos[:CROPS_MOST]:
+        try:
+            im = ImageOps.exif_transpose(Image.open(path))
+        except OSError:
+            continue
+        w, h = im.size
+        cx, cy, rad = x * w, y * h, max(4.0, r * w)
+        sq = _square(im, (cx - rad, cy - rad, cx + rad, cy + rad), 0).convert("L")
+        yy, xx = np.mgrid[:CROP_SIDE, :CROP_SIDE]
+        a = np.asarray(sq).copy()
+        a[(xx - CROP_SIDE / 2) ** 2 + (yy - CROP_SIDE / 2) ** 2 > (CROP_SIDE / 2) ** 2] = 255
+        out.append(Image.fromarray(a).convert("RGB"))
+    return out
+
+
+def match(root: Path, net, pictures, volume_m3: float | None = None, catalogue: dict | None = None, pieces_rec: dict | None = None) -> list[dict]:
+    """The products a library hold may be, best first: [{product, score}] (TOP of them), from its pictures (crops()).
+    [] with no pictures or no catalogue."""
+    import numpy as np
+    P = pieces_rec or _load_pieces(root)
+    if not pictures or P is None or not len(P["E"]):
+        return []
+    rec = catalogue or load(root)
+    Q = _embed(pictures, net)
+    S = Q @ P["E"].T                      # [crops, pieces]
+    best: dict[str, np.ndarray] = {}
+    for j, pid in enumerate(P["product"].tolist()):
+        best[pid] = np.maximum(best[pid], S[:, j]) if pid in best else S[:, j].copy()
+    out = []
+    for pid, s in best.items():
+        p = rec["products"].get(pid)
+        if not p:
+            continue
+        if volume_m3 and p.get("weight_g"):
+            ratio = float(p["weight_g"]) / (volume_m3 * DENSITY_G_M3)
+            if ratio < 1 / WEIGHT_TIMES or (p.get("pieces") == 1 and ratio > WEIGHT_TIMES):
+                continue        # lighter than the hold, even a set of it; or one hold, far heavier
+        out.append({"product": pid, "score": round(float(s.mean()), 4)})
+    out.sort(key=lambda x: -x["score"])
+    return out[:TOP]
+
+
+def about(rec: dict, pid: str) -> dict | None:
+    """A product as a page shows it: {id, maker, name, url, pieces, weight_g, image (its first picture's file)}."""
+    p = rec["products"].get(pid)
+    if not p:
+        return None
+    return {"id": pid, "maker": p.get("maker"), "name": p.get("name"), "url": p.get("url"), "pieces": p.get("pieces"), "weight_g": p.get("weight_g"),
+            "image": (p.get("images") or [None])[0]}

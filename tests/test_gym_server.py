@@ -309,16 +309,25 @@ server.q("UPDATE projects SET user_id=? WHERE id=?", "nobody-approved", "aaaa000
 two = next(h for h in get(f"/api/gyms/{g['id']}")["library"] if len(h["sightings"]) == 2)
 assert two["waiting"] == 1 and {s["project"]: s["merge"] for s in two["sightings"]} == {"aaaa00000001": "auto", "aaaa00000002": "waiting"}, two
 entry = lambda: next(e for e in holdlib.Library(server.GYMS / g["id"]).holds if e["id"] == two["id"])  # noqa: E731
+
+
+def run_next() -> None:
+    """The gyms' thread's next job, but its joining of shapes across gyms (asked for after any model is made again)."""
+    while (job := server._gyms_wanted.get()) == ("shapes",):
+        server._shapes_due.clear()
+    server._gym_job(job)
+
+
 server._gym_job(("merge", g["id"], two["id"]))
 assert entry()["merged"] == [f"bbbb00000001_{next(s['hold'] for s in two['sightings'] if s['mesh'] == 'bbbb00000001')}"], entry()["merged"]
 assert post(f"/api/gyms/{g['id']}/holds", {"ids": [two["id"]], "merge": {"project": "aaaa00000002", "ok": True}})["marked"] == 1
-server._gym_job(server._gyms_wanted.get())
+run_next()
 assert len(entry()["merged"]) == 2 and entry()["model_of"][1][0].startswith("bbbb00000002"), entry()
 said = {s["project"]: s for s in get(f"/api/gyms/{g['id']}/holds/{two['id']}/photos")["sightings"]}
 assert said["aaaa00000002"]["merge"] == "approved" and said["aaaa00000002"]["merged"] is not None, said
 assert "merge" not in server.hold_photos(g["id"], two["id"], set(), None)[0], "only editors are told"
 assert post(f"/api/gyms/{g['id']}/holds", {"ids": [two["id"]], "merge": {"project": "aaaa00000002", "ok": None}})["marked"] == 1
-server._gym_job(server._gyms_wanted.get())
+run_next()
 assert len(entry()["merged"]) == 1 and holdtypes.marks(server.GYMS / g["id"]) == {}
 for bad in ({"ids": [two["id"]], "merge": {"project": "x/y", "ok": True}}, {"ids": [two["id"]], "merge": {"project": "aaaa00000002", "ok": "yes"}}):
     try:
@@ -329,6 +338,46 @@ for bad in ({"ids": [two["id"]], "merge": {"project": "x/y", "ok": True}}, {"ids
 server.q("UPDATE projects SET user_id=NULL WHERE id=?", "aaaa00000002", write=True)
 server._gym_job(("merge", g["id"], two["id"]))
 assert len(entry()["merged"]) >= 1
+
+# ---- whose hold: what an editor says (of its shape, in every gym); the makers' catalogue's guesses, editors' alone ----------
+import holdmakers  # noqa: E402
+import holdshapes  # noqa: E402
+server.gym_shapes()     # no catalogue yet: shapes only (one gym's holds: none in another)
+x = get(f"/api/gyms/{g['id']}")["library"][0]
+assert x["shape"] == {"gyms": 0, "name": None} and x["maybe"] == [], x
+holdmakers.save(server.HOLDMAKERS, {"v": 1, "fetched": {}, "products": {"t-1": {"id": "t-1", "maker": "Flathold", "name": "Ravage 030.01", "url": "https://shop.example/r",
+                                                                                 "pieces": 2, "images": ["t-1_0.jpg"]}}})
+(server.HOLDMAKERS / "images").mkdir(parents=True, exist_ok=True)
+Image.new("RGB", (8, 8), "white").save(server.HOLDMAKERS / "images" / "t-1_0.jpg")
+holdshapes.set_maybe(server.GYMS, {holdshapes.member(g["id"], x["id"]): {"model_v": 1, "catalogue": 1.0, "top": [{"product": "t-1", "score": 0.71}, {"product": "gone", "score": 0.5}]}})
+x = next(h for h in get(f"/api/gyms/{g['id']}")["library"] if h["id"] == x["id"])
+assert x["maybe"] == [{"id": "t-1", "maker": "Flathold", "name": "Ravage 030.01", "url": "https://shop.example/r", "pieces": 2, "weight_g": None, "image": "t-1_0.jpg", "score": 0.71}], x["maybe"]
+assert "maybe" not in server.gym_view(g["id"], set())["library"][0], "only editors are told the guesses"
+assert post(f"/api/gyms/{g['id']}/holds", {"ids": [x["id"]], "maker": {"product": "t-1"}})["marked"] == 1
+x = next(h for h in get(f"/api/gyms/{g['id']}")["library"] if h["id"] == x["id"])
+assert x["shape"]["name"] == {"maker": "Flathold", "name": "Ravage 030.01", "url": "https://shop.example/r", "here": True, "product": "t-1"}, x["shape"]
+anyone = next(h for h in server.gym_view(g["id"], set())["library"] if h["id"] == x["id"])
+assert anyone["shape"]["name"] == {"maker": "Flathold", "name": "Ravage 030.01", "url": "https://shop.example/r", "here": True}, "what it is, everyone's"
+assert post(f"/api/gyms/{g['id']}/holds", {"ids": [x["id"]], "maker": {"maker": " Kilter ", "name": ""}})["marked"] == 1
+assert next(h for h in get(f"/api/gyms/{g['id']}")["library"] if h["id"] == x["id"])["shape"]["name"]["maker"] == "Kilter"
+assert post(f"/api/gyms/{g['id']}/holds", {"ids": [x["id"]], "maker": None})["marked"] == 1
+assert next(h for h in get(f"/api/gyms/{g['id']}")["library"] if h["id"] == x["id"])["shape"]["name"] is None
+for bad, code in (({"maker": "Kilter"}, 400), ({"maker": {"maker": "", "name": " "}}, 400), ({"maker": {"product": "nope"}}, 404)):
+    try:
+        post(f"/api/gyms/{g['id']}/holds", {"ids": [x["id"]], **bad})
+        raise AssertionError(bad)
+    except urllib.error.HTTPError as e:
+        assert e.code == code, (bad, e.code)
+body, headers = get("/holdmakers/images/t-1_0.jpg", raw=True)
+assert body[:2] == b"\xff\xd8" and headers["Cache-Control"].startswith("private"), headers
+server.EDIT_TOKEN = "s3cret"       # the makers' pictures are theirs: editors' alone
+try:
+    get("/holdmakers/images/t-1_0.jpg")
+    raise AssertionError("shown to anyone")
+except urllib.error.HTTPError as e:
+    assert e.code == 404, e.code
+finally:
+    server.EDIT_TOKEN = None
 
 # a capture taken to add holds is left out of the Meshes tab's list (its holds are on its gym's page), but kept
 rows = {r["id"]: r for r in server.mesh_list(True, None, {})}

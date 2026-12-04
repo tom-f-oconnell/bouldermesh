@@ -3949,6 +3949,30 @@ models, the setter); hidden means only editors see it, and the setter leaves it 
 **The photos a hold is seen in** (`hold_photos()`) are worked out when a hold is opened: its place in each capture's
 mesh projected into that capture's cameras, the nearest and most square on first. Nothing checks what's in the way.
 
+### Whose hold it is: shapes across gyms, and a makers' catalogue (2026-12-03)
+
+**Shapes across gyms** (`holdshapes.py`). Gyms buy the same holds from the same makers, so the same shape is in many
+libraries. Each library hold is laid on the other gyms' holds about its size with `holdlib.align()`, the same test a
+library finds a hold again by, and holds that agree are one shape (joined transitively). Pairs tried are kept with
+both models' versions, so only holds whose models were made again are tried again. A name an editor gives is kept on
+that hold and read by every hold of its shape: regrouping never loses it.
+
+**No maker publishes 3D models**, so the catalogue (`holdmakers.py`) is their shops' pictures, names, hold counts and
+weights. It reads Shopify's public `products.json` (So iLL, Kilter Grips, Tension, e-Grips, Decoy, Expression, Escape
+for Power Company and Working Class, Candy Shop for Rock Candy and Entre-Prises), Holdsmarket's product pages (a
+Czech shop that sells some 30 European makers' holds one by one), and Flathold's, Rockcity's and Nicros's own pages.
+Metolius's and Element's shops show scripts a browser check, and Atomik's lists its holds only by script: they're
+left out. Requests to a shop's own server are 2 s apart and named as this site's; a shop is fetched again a month on.
+
+**Matching is by pictures**: each product photo is cut into its holds (blobs on the studio's white), each hold's
+photos are cut round its ring, outside the ring made white, and both are compared in grey (a shape comes in many
+colours) by DINOv2's small model (timm's, 88 MB, 518 px). On a product's other photo, studio to studio, it put the
+right product first 33% of the time among 383 products of Kilter, So iLL and Tension, and in its top six 58%; 60% and
+81% among 200 of Holdsmarket's. CLIP ViT-B-32 (already in the image) managed 27/48% and 40/54%. Weight rules out the
+impossible: a product lighter than the hold's model would weigh in polyurethane, or a single hold three times
+heavier. Gym photos are nothing like studio shots, so the guesses are for an editor to confirm, never taken as a
+name. How often the right product is among them for a real gym hold is untested: none has a known maker yet.
+
 ## Replicas of outdoor climbs on a gym's walls (`backend/replica.py`, `grip.py`)
 
 **What it's for.** Given a climb on a boulder's mesh (the holds of a set of beta, or those a video's climber used) and

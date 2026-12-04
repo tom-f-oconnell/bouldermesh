@@ -92,6 +92,8 @@ import gyms as gyms_mod  # noqa: E402
 import gymwall  # noqa: E402
 import holdlib  # noqa: E402
 import holdtypes  # noqa: E402
+import holdmakers as holdmakers_mod  # noqa: E402
+import holdshapes  # noqa: E402
 import gymnames  # noqa: E402
 import describe as describe_mod  # noqa: E402
 import replica as replica_mod  # noqa: E402
@@ -3384,10 +3386,12 @@ def place_from_phone(mid: str, log=None) -> dict | None:
 # its wall's panels, the holds on them, and which of the gym's library each is (holdlib.py), on a thread of its own at
 # the lowest CPU priority, one mesh at a time: the library has one writer.
 GYMS = DATA / "gyms"
+HOLDMAKERS = holdmakers_mod.folder(DATA)     # makers' catalogue of holds (holdmakers.py): editors' alone to see
 GYM_TIES_MOST = 3       # other meshes of its gym a capture's photos are placed against, to tie their walls (the newest)
 GYM_AGAIN_S = 600       # a mesh whose gym's other meshes' locate packs were still being made is looked over again this much later
 _gyms_wanted: "queue.Queue[str | tuple]" = queue.Queue()     # meshes to look over; and gym_worker()'s other jobs
 _gyms_queued: set[str] = set()
+_shapes_due = threading.Event()      # holds' shapes across gyms to be joined again, and their makers guessed (gym_shapes())
 _gyms_again: set[str] = set()       # those looked over again once already, for the packs
 _gym_now: dict = {}
 _gyms_lock = threading.Lock()
@@ -3720,6 +3724,13 @@ def _gym_job(job: tuple) -> None:
     if job[0] == "board-holds":
         board_identify(job[1])
         return
+    if job[0] == "shapes":
+        if not _gyms_wanted.empty():       # after what's waiting: it's all done again then
+            _gyms_wanted.put(job)
+            return
+        _shapes_due.clear()
+        gym_shapes()
+        return
     gdir = GYMS / job[1]
     lib = holdlib.Library(gdir, gym_may_merge(job[1]))
     if job[0] == "forget":
@@ -3748,6 +3759,7 @@ def _gym_job(job: tuple) -> None:
         if e and lib.remodel(e):
             lib.save()
             replica_mod.library(gdir)       # what a hand gets from it, for the gym's page
+            want_shapes()
 
 
 def gym_worker() -> None:
@@ -3775,6 +3787,8 @@ def gym_worker() -> None:
         _gym_now.clear()
         if ok is not None:
             GYM_WORK.ended(ok)
+        if ok:
+            want_shapes()
 
 
 def gym_refix(pid: str, mid: str | None = None) -> bool:
@@ -3895,13 +3909,13 @@ def capture_by(uid: str | None, editor: bool) -> dict | None:
 HOLD_PHOTOS = 4     # a hold's sighting links to this many of its capture's photos at most: those that see it nearest and squarest
 
 
-def hold_photos(gid: str, hid: str, hidden: set[str] | None, me: dict | None) -> list[dict] | None:
+def hold_photos(gid: str, hid: str, hidden: set[str] | None, me: dict | None, view: dict | None = None) -> list[dict] | None:
     """The photos a library hold is seen in, by each capture's mesh it was found in: [{mesh, name (the capture's), hold,
     photos: [{name, url, x, y, r (where the hold is in it and how big: shares of the photo's width and height, r of its
     width)}], and for an editor project, merge and merged (gym_view()'s)}], the photos that see it nearest and most square on first. What's in the way isn't looked for. None for no
-    such hold, or one whoever asks may not see."""
+    such hold, or one whoever asks may not see. view: gym_view()'s, if it's at hand."""
     import numpy as np
-    view = gym_view(gid, hidden)
+    view = view or gym_view(gid, hidden)
     hold = view and next((h for h in view["library"] if h["id"] == hid), None)
     if not hold:
         return None
@@ -4020,6 +4034,7 @@ def gym_view(gid: str, hidden: set[str] | None, capture: bool = False) -> dict |
         got = holes.get(h["id"]) or []
         bolts = replica_mod.bolts_of(got, h["r_m"] or 0.05) if got else None
         h["holes"] = {"found": len(got), "bolts": 0 if bolts is None else len(bolts)}
+    gym_hold_makers(gid, holds, hidden is None)
     holds.sort(key=lambda h: (-len(h["sightings"]), -h["r_m"]))
     walls = gymwall.load(GYMS / gid)
     sections = []
@@ -4037,6 +4052,111 @@ def gym_view(gid: str, hidden: set[str] | None, capture: bool = False) -> dict |
     return {**head, "captures": caps, "library": holds, "sections": sections, "radius_m": float(settings().get("gyms.radius_m") or gyms_mod.RADIUS_M),
             "types": [[t, holdtypes.PLURAL[t]] for t in holdtypes.TYPES], "editor": hidden is None, **({"osm": osm["osm"]} if osm else {}),
             **({"others": others} if others is not None else {})}
+
+
+def gym_hold_makers(gid: str, holds: list[dict], editor: bool) -> None:
+    """Each of a gym's library holds (gym_view()'s) with its shape across gyms and what it's called (holdshapes.py):
+    shape: {gyms (how many other gyms, of those whoever asks may see, have a hold of its shape), name ({maker, name,
+    url (the shop's page), here (said of this hold, not of another of its shape)}, if an editor said)}; and for an
+    editor, maybe: holdmakers.match()'s guesses, [{id, maker, name, url, pieces, weight_g, image, score}]."""
+    shapes = holdshapes.load(GYMS)
+    seeable = {g["id"] for g in gyms_mod.load(GYMS) if not g.get("demo") and (editor or gyms_mod.seen_by(g) == "all")}
+    cat = None
+    for h in holds:
+        mem = holdshapes.member(gid, h["id"])
+        others = {x.split(":")[0] for x in holdshapes.shape_of(shapes, mem)[1:]} & seeable - {gid}
+        named = holdshapes.name_of(shapes, mem)
+        guesses = (shapes["maybe"].get(mem) or {}).get("top") or [] if editor else []
+        if (named and named.get("product")) or guesses:
+            cat = cat or holdmakers_mod.load(HOLDMAKERS)
+        name = None
+        if named:
+            prod = holdmakers_mod.about(cat, named["product"]) if named.get("product") else None
+            name = {"maker": named.get("maker") or (prod or {}).get("maker"), "name": named.get("name") or (prod or {}).get("name"),
+                    "url": (prod or {}).get("url"), "here": bool(named.get("here")), **({"product": named["product"]} if editor and named.get("product") else {})}
+        h["shape"] = {"gyms": len(others), "name": name}
+        if editor:
+            h["maybe"] = [{**a, "score": g["score"]} for g in guesses if (a := holdmakers_mod.about(cat, g["product"]))]
+
+
+def gym_shapes() -> None:
+    """On the gyms' thread: library holds joined into shapes across gyms (holdshapes.group()), and for each hold whose
+    model changed since, or that the catalogue changed since, what makers' products it may be (holdmakers.match())."""
+    deleted = {g["id"]: holdtypes.gone(GYMS / g["id"]) for g in gyms_mod.load(GYMS) if not g.get("demo")}
+    rec = holdshapes.group(GYMS, gyms_mod.load(GYMS), deleted, log=lambda s: print(s, flush=True))
+    try:
+        stamp = (HOLDMAKERS / holdmakers_mod.PIECES).stat().st_mtime
+    except OSError:
+        return      # no catalogue yet
+    catalogue, clip, got = None, None, {}
+    for g in gyms_mod.load(GYMS):
+        if g.get("demo"):
+            continue
+        todo = [e for e in holdlib.Library(GYMS / g["id"]).holds if e.get("instances") and e["id"] not in deleted.get(g["id"], set())
+                and ((rec["maybe"].get(holdshapes.member(g["id"], e["id"])) or {}).get("model_v"), (rec["maybe"].get(holdshapes.member(g["id"], e["id"])) or {}).get("catalogue"))
+                != (int(e.get("model_v") or 0), stamp)]
+        if not todo:
+            continue
+        view = gym_view(g["id"], None)
+        if not view:
+            continue
+        if clip is None:
+            clip = holdmakers_net()
+            catalogue = (holdmakers_mod.load(HOLDMAKERS), holdmakers_mod._load_pieces(HOLDMAKERS))
+        for e in todo:
+            pics = []
+            for s in hold_photos(g["id"], e["id"], None, OWNER, view) or []:
+                pid = s.get("project")
+                pics += [(PROJECTS / pid / "photos" / ph["name"], ph["x"], ph["y"], ph["r"]) for ph in s["photos"]] if pid else []
+            pics.sort(key=lambda t: -t[3])       # the nearest first: the hold biggest in them
+            top = holdmakers_mod.match(HOLDMAKERS, clip, holdmakers_mod.crops(pics), e.get("volume_m3"), *catalogue)
+            got[holdshapes.member(g["id"], e["id"])] = {"model_v": int(e.get("model_v") or 0), "catalogue": stamp, "top": top}
+    if got:
+        holdshapes.set_maybe(GYMS, got)
+        print(f"hold makers: {len(got)} gym holds matched against the makers' catalogue", flush=True)
+
+
+def holdmakers_worker() -> None:
+    """Fetches the makers' catalogue of holds (holdmakers.crawl()), each shop when it was last fetched over half
+    holdmakers.REFETCH_DAYS ago, embeds its pictures not embedded yet (or all, for a new model), and has the gyms'
+    holds matched against it again; looks once a day."""
+    os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), BETA_NICE)
+    while True:
+        try:
+            if settings().get("gyms.maker_catalogue"):
+                fetched = holdmakers_mod.load(HOLDMAKERS)["fetched"]
+                due = [k for k in holdmakers_mod.SOURCES if time.time() - float(fetched.get(k) or 0) > holdmakers_mod.REFETCH_DAYS * 86400 / 2]
+                for k in background.each("Hold makers' catalogue: shops fetched", due, "shop"):
+                    try:
+                        got = holdmakers_mod.crawl(HOLDMAKERS, k, log=lambda s: print(s, flush=True))
+                        print(f"hold makers: {holdmakers_mod.SOURCES[k]['name']} fetched: {got}", flush=True)
+                    except Exception as e:  # noqa: BLE001 - the next shop's still fetched
+                        print(f"hold makers: {k} failed ({type(e).__name__}: {e})", flush=True)
+                if due or holdmakers_mod.stale(HOLDMAKERS):
+                    holdmakers_mod.pieces(HOLDMAKERS, holdmakers_net(), log=lambda s: print(s, flush=True))
+                    want_shapes()
+        except Exception as e:  # noqa: BLE001 - the thread goes on
+            print(f"hold makers: failed ({type(e).__name__}: {e})", flush=True)
+        time.sleep(86400)
+
+
+_holdmakers_net, _holdmakers_net_lock = None, threading.Lock()
+
+
+def holdmakers_net():
+    """The image model the makers' catalogue is matched by (holdmakers.model()), loaded once."""
+    global _holdmakers_net
+    with _holdmakers_net_lock:
+        if _holdmakers_net is None:
+            _holdmakers_net = holdmakers_mod.model(DATA / "cache" / "models", log=lambda s: print(s, flush=True))
+        return _holdmakers_net
+
+
+def want_shapes() -> None:
+    """Have gym_shapes() run on the gyms' thread once it has nothing else to do (once however often it's asked for)."""
+    if not _shapes_due.is_set():
+        _shapes_due.set()
+        _gyms_wanted.put(("shapes",))
 
 
 def gym_capture_links(gid: str, meshes: set[str]) -> dict[tuple[str, str], dict]:
@@ -19946,6 +20066,11 @@ class Handler(BaseHTTPRequestHandler):
                 shown = {h["id"] for h in view["library"] if h.get("state") != "deleted"}
                 pack = holdlib.Library(GYMS / m[1]).pack()
                 return self.send_json({**pack, "gym": m[1], "name": view["name"], "holds": [h for h in pack["holds"] if h["id"] in shown]})
+            m = re.fullmatch(r"/holdmakers/images/([a-z0-9]+-[0-9a-f]+_\d+\.jpg)", p)
+            if m:   # a picture of the makers' catalogue: theirs, so editors' alone (as a gym's page tells them apart)
+                if gym_seen_by(self.who(), self.is_editor()) is not None:
+                    return self.send_json({"error": "not found"}, 404)
+                return self.send_file(HOLDMAKERS / "images" / m[1], cache="private, max-age=86400")      # not Cloudflare's to keep
             m = re.fullmatch(r"/gyms/([0-9a-f]{8})/holds/([0-9a-f]{8})\.glb", p)
             if m:   # a library hold's model: named by its version (?v=), so kept a year
                 return self.send_file(GYMS / m[1] / "holds" / f"{m[2]}.glb", cache=ASSET_CACHE if qs.get("v") else None)
@@ -20712,12 +20837,35 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(share_replica(m[1], m[2], bool(self.read_json().get("shared"))))
             m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})/holds", p)
             if m:   # {ids, state?, type?, fixed?, merge?: {project, ok: true, false or null}}: what an editor says of library
-                # holds, any number at once (holdtypes.mark()); a merge said is made on the gyms' thread (_gym_job())
+                # holds, any number at once (holdtypes.mark()); a merge said is made on the gyms' thread (_gym_job()).
+                # maker: {product} (a catalogue's, holdmakers.py) or {maker, name}, or null: what the holds are, said of
+                # every hold of their shapes in every gym (holdshapes.set_name())
                 body = self.read_json()
                 ids = [str(x) for x in body.get("ids") or [] if re.fullmatch(r"[0-9a-f]{8}", str(x))]
                 have = {e["id"] for e in holdlib.Library(GYMS / m[1]).holds}
                 if self.gym_closed(m[1]) or not gyms_mod.get(GYMS, m[1]) or not ids or not set(ids) <= have:
                     return self.send_json({"error": "no such gym, or holds"}, 404)
+                if "maker" in body:
+                    said = body["maker"]
+                    if said is not None:
+                        if not isinstance(said, dict):
+                            return self.send_json({"error": "maker: {product} or {maker, name}, or null"}, 400)
+                        prod = str(said.get("product") or "")
+                        if prod:
+                            got = holdmakers_mod.about(holdmakers_mod.load(HOLDMAKERS), prod)
+                            if not got:
+                                return self.send_json({"error": "no such product"}, 404)
+                            said = {"product": prod}
+                        else:
+                            said = {"maker": str(said.get("maker") or "").strip()[:80] or None, "name": str(said.get("name") or "").strip()[:120] or None}
+                            if not said["maker"] and not said["name"]:
+                                return self.send_json({"error": "maker: a maker or a name"}, 400)
+                    who = (self.who() or {}).get("id")
+                    for hid in ids:
+                        holdshapes.set_name(GYMS, holdshapes.member(m[1], hid), said, who)
+                    record_change(self.who(), "gym-holds", None, f"gym {m[1]}: " + ",".join(ids)[:200], f"said to be {json.dumps(said)[:200]}" if said else "maker taken back")
+                    if not any(k in body for k in ("state", "type", "fixed", "merge")):
+                        return self.send_json({"marked": len(ids)})
                 merge = body.get("merge")
                 if merge is not None:
                     pid = str((merge or {}).get("project") or "") if isinstance(merge, dict) else ""
@@ -24275,6 +24423,8 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     threading.Thread(target=lines_existing_meshes, daemon=True, name="beta-lines-backfill").start()
     threading.Thread(target=gym_worker, daemon=True, name="gyms").start()
     threading.Thread(target=gym_names_worker, daemon=True, name="gym-names").start()
+    threading.Thread(target=holdmakers_worker, daemon=True, name="hold-makers").start()
+    want_shapes()
     threading.Thread(target=gyms_existing, daemon=True, name="gyms-existing").start()
     threading.Thread(target=replica_worker, daemon=True, name="replicas").start()
     threading.Thread(target=skyline_worker, daemon=True).start()

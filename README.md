@@ -989,6 +989,11 @@ the viewer draws the library's model of it there (*Gym holds: From the library*,
   admin page's box turns it off), looked up in the background within 150 m of where its captures were taken, and
   said on its page to be from there. A name given by hand replaces it. A gym kept to the owner is never looked up,
   and the servers asked are told only a box of about 10 km that the gym is in.
+- **Whose hold it is**: holds of one shape in different gyms are matched up (by their models, as a gym's library
+  finds a hold again), so a hold's page says how many other gyms have it. An editor says which maker's hold it is,
+  from the guesses in its dialog or typed, and that's said of the same hold in every gym. The guesses come from a
+  catalogue of makers' holds fetched from their shops in the background (`backend/holdmakers.py`; the admin page's box
+  turns it off): their pictures are compared with the hold's photos. The catalogue's pictures are for editors only.
 - **A made-up gym** to try the setter on, which only the owner sees: `python3 backend/demogym.py <data folder>`.
 
 Uploads in no climbing area (no climb, boulder or area of theirs, nor of the mesh they add to) are kept to editors and
