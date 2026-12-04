@@ -237,6 +237,42 @@ assert "job: FALLBACK: plain_sift: placed again" in r.stdout, "a step's fallback
 assert board.state()["machines"][0]["failed"] == 1
 print("a failing job OK")
 
+# --- a job handed back for a machine with more memory, with what it had done: queued again for one with that much, its
+# input carrying what was done, which the next machine's run unpacks as its work/ (checkpoint.py) ----------------------
+import checkpoint  # noqa: E402
+p = project("handback")
+logged = []
+got = in_thread(board.reconstruct, p / "photos", p / "work", TMP / "out-hb", logged.append)
+done = TMP / "hb-done"
+(done / "work" / "finished").mkdir(parents=True)
+(done / "work" / "finished" / "level").touch()
+(done / "work" / "database.db").write_bytes(b"placed")
+ck = TMP / "hb-checkpoint.tar"
+checkpoint.make(done / "work", TMP / "hb-out", print)
+shutil.move(str(TMP / "hb-out" / checkpoint.FILE), ck)
+handing = (f'mkdir -p "$JOB/out" && cp {ck} "$JOB/out/{checkpoint.FILE}" && '
+           "echo 'FAILED: ReconstructMesh was killed: handed back for a machine with more memory (needs_mem_gb=4)'; exit 1")
+r = worker(hal["token"], "--once", env={**ENV, "FAKE_JOB": handing})
+assert "sending what it had done" in r.stdout, r.stdout + r.stderr
+for _ in range(50):
+    if any("handed it back, as it ran out of memory" in line for line in logged):
+        break
+    time.sleep(0.1)
+assert any("waiting for a machine with 4 GB of memory free, to carry on from what it had done" in line for line in logged), logged
+(job,) = board.jobs.values()
+assert job.state == "queued" and job.mem_gb == 4, job
+with tarfile.open(job.input) as tar:
+    names = tar.getnames()
+assert checkpoint.FILE in names and "photos/p0.jpg" in names, names
+low = {"version": SCRIPT_VERSION, "client": "test", "memory_gb": 2, "tasks": ALL_TASKS.split(",")}
+assert "job" not in board.work(board.machine(hal["token"]), "127.0.0.1", low), "too little memory for it"
+assert "job" not in board.work(board.machine(hal["token"]), "127.0.0.1", {k: v for k, v in low.items() if k != "memory_gb"}), "unsaid: none"
+r = worker(hal["token"], "--once", env=ENV)     # the real remote_job.py: the demo mesh, from what was done
+got["thread"].join(60)
+assert "value" in got, (got, r.stdout, r.stderr, logged)
+assert any("carrying on from what another machine had done" in line for line in logged), logged
+print("handed back with what it had done OK")
+
 # --- a climb stopped here stops the job there -----------------------------------------------------------------------------
 p = project("stopped")
 logged = []
@@ -791,8 +827,12 @@ assert pullwork.mem_need(pm) == 42.0 and "42 GB of memory free (lean-box had 28 
 again = board._new_job("reconstruct", {"photos": pm / "photos"}, {}, "big capture", image[0], mem_gb=pullwork.mem_need(pm))
 got = board.work(ml(), "10.0.0.9", {**want, "memory_gb": 28})
 assert "job" not in got, got
-got = board.work(mr(), "10.0.0.8", {**want, "memory_gb": 150})
+got = board.work(mr(), "10.0.0.8", {**want, "memory_gb": 150, "link": {"up": 12e6, "down": 40e6}})
 assert got["job"]["id"] == again.id, got
+assert "took it after 0 s (its link here lately: 40.0 MB/s down, 12.0 MB/s up)" in again.lines[-1], again.lines
+row = board.q("SELECT up_bps, down_bps, mem_gb FROM machines WHERE id=?", roomy["id"], one=True)
+assert row == {"up_bps": 12e6, "down_bps": 40e6, "mem_gb": 150}, row
+assert board.most_memory() >= 150, "(the scripts run here say what this machine has)"
 board._drop(again)
 # no machine with more: left to any, as before
 (pm / pullwork.MEM_FILE).unlink()

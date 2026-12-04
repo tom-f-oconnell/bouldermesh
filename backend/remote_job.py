@@ -37,6 +37,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import checkpoint  # noqa: E402
 import meshopts  # noqa: E402
 import pipeline  # noqa: E402
 from progress import Tracker  # noqa: E402
@@ -390,12 +391,27 @@ def main() -> int:
     try:
         pipeline.HAND_BACK = a.gpu     # this GPU too small for VGGT, when it's needed: for a bigger one (pullwork.py)
         given = json.loads((a.job / "task.json").read_text()) if (a.job / "task.json").exists() else {}
+        # for a tool killed for memory: whether a machine with more has been about (pipeline.bigger_elsewhere())
+        pipeline.MOST_MEMORY_GB = given.get("most_memory_gb") if isinstance(given.get("most_memory_gb"), (int, float)) else None
+        pipeline.MEMORY_HERE_GB = pipeline.memory_free_gb()
+        checkpoint.restore(a.job, a.job / "work", log)     # what a machine that handed it back had done
         with meshopts.using(given.get("mapper")):    # an area's settings for the mapper, if it sent any
             kept = a.job / "kept"       # a mesh's kept reconstruction (and features): its model, to add photos to,
             cameras = kept.is_dir() and bool(given.get("kept_cameras"))     # or whose cameras are taken as they were
-            mesh, demo = pipeline.reconstruct(a.job / "photos", a.job / "work", a.job / "out", log, a.gpu, internet=a.internet,
-                                              tracker=PrintedTracker(pipeline.steps()),
-                                              add_to=kept if kept.is_dir() and not cameras else None, kept=kept if cameras else None)
+            try:
+                mesh, demo = pipeline.reconstruct(a.job / "photos", a.job / "work", a.job / "out", log, a.gpu, internet=a.internet,
+                                                  tracker=PrintedTracker(pipeline.steps()),
+                                                  add_to=kept if kept.is_dir() and not cameras else None, kept=kept if cameras else None)
+            except Exception as e:  # killed for memory: for a machine with more, with what's done, where one's been about
+                need = e.need_gb if isinstance(e, pipeline.NeedsMoreMemory) else pipeline.bigger_elsewhere(e)
+                if not need:
+                    raise
+                try:    # how fast this machine's link to the server has been, as its script measured (script 43 on)
+                    link = json.loads((a.job / "link.json").read_text())
+                except (OSError, ValueError):
+                    link = None
+                checkpoint.make(a.job / "work", a.job / "out", log, link)
+                raise (e if isinstance(e, pipeline.NeedsMoreMemory) else pipeline.NeedsMoreMemory(str(e), need)) from e
     except Exception as e:
         print(f"FAILED: {e}", flush=True)
         return 1

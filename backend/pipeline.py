@@ -105,6 +105,7 @@ UNTIED = 15             # a camera the global mapper leaves seeing fewer of its 
 # It peaked at about 430 MiB on 31de (82 photos, the app's own run) and 580 MiB on Drifter (234, the benchmark's).
 GLOBAL_GPU_MIN_FREE_MB = 1000
 SOLVE = re.compile(r"BENCH_(BA|GP) images=(\d+)\b.*?device=(\w+)")     # each solve, as the image's patched COLMAP 4 logs it
+DENSE_TIME_FILE = "dense-time.json"   # in work/: how long densifying took ({seconds}), its run's last part if interrupted
 MAPPER_FILE = "mapper.json"     # in work/, then beside the mesh: which mapper placed its cameras, and why (_global_mapper())
 # OpenMVS binaries are usually installed under /usr/local/bin/OpenMVS
 _MVS_DIRS = [os.environ.get("OPENMVS_BIN", ""), "/usr/local/bin/OpenMVS", "/usr/local/bin", "/usr/bin"]
@@ -531,6 +532,7 @@ def _run(cmd: list[str], cwd: Path, log: Log, watch: Callable[[str], None] | Non
     log(running.summary())
     if code != 0:
         failure = diagnostics.ToolFailed(cmd[0], code, sender, running.oom_kills)
+        failure.peak_gb = running.peak / diagnostics.GB     # what it had come to, where it was killed for memory
         log(f"{failure}")
         for line in running.report(code, cwd):
             log(line)
@@ -1558,26 +1560,61 @@ def _extract_on_cpu(cmd: list[str], threads: int, work: Path, log: Log, watch: C
             log(f"feature_extractor: killed for memory: trying again with {threads} thread(s)")
 
 
+MOST_MEMORY_GB: float | None = None     # the most memory free any machine has had lately (pullwork.most_memory()),
+                                        # as the server said in task.json; None where it didn't (set by remote_job.py)
+MEMORY_HERE_GB: float | None = None     # this machine's memory free as its job began (remote_job.py)
+BIGGEST_SHARE = 0.9     # of MOST_MEMORY_GB free here, to count as the machine with the most
+MEM_MORE = 1.5          # times what a tool came to, or what was free here, that a machine handed one killed for memory needs
+
+
+class NeedsMoreMemory(RuntimeError):
+    """A tool was killed for memory, and a machine with more has been about lately: the job is handed back for one with
+    need_gb free, with what it had done (remote_job.py's checkpoint), rather than made coarser or failed here."""
+
+    def __init__(self, why: str, need_gb: float):
+        super().__init__(f"{why}: handed back for a machine with more memory (needs_mem_gb={need_gb:.0f})")
+        self.need_gb = need_gb
+
+
+def bigger_elsewhere(e: Exception) -> float | None:
+    """For a tool killed for memory (diagnostics.ToolFailed.oom): the memory free a machine with more would need, where
+    one has had more lately (MOST_MEMORY_GB) and what the tool had come to doesn't say it'd run out there too; else None,
+    as where it isn't known what others have."""
+    if not getattr(e, "oom", False) or not MOST_MEMORY_GB or MEMORY_HERE_GB is None:
+        return None
+    peak = getattr(e, "peak_gb", 0.0) or 0.0
+    if MEMORY_HERE_GB >= MOST_MEMORY_GB * BIGGEST_SHARE or peak >= MOST_MEMORY_GB:
+        return None
+    return min(MOST_MEMORY_GB, max(MEMORY_HERE_GB, peak) * MEM_MORE)
+
+
 MESH_OOM_TRIES = 2      # times ReconstructMesh killed for memory is tried again, its points twice as far apart each time
 
 
 def _reconstruct_mesh(cmd: list[str], work: Path, log: Log, watch: Callable[[str], None] | None = None) -> None:
-    """ReconstructMesh, tried again with --min-point-distance doubled where the machine's out-of-memory killer ends it:
-    its memory goes with the dense points it keeps, about a quarter as many each time on a rock's surface (disco, Dec 3,
-    2026: a capture of 907 photos, 62M dense points kept as 18M, killed at 26 of 30 GB as it weighted their cells).
-    Only those that would fail otherwise are made coarser, on a machine with less memory."""
+    """ReconstructMesh, where the machine's out-of-memory killer ends it: handed back for a machine with more memory
+    (NeedsMoreMemory) where one has been about lately; or, on the machine with the most, or where what it came to says
+    that one would run out too, tried again with --min-point-distance doubled. Its memory goes with the dense points it
+    keeps, about a quarter as many each time on a rock's surface (disco, Dec 3, 2026: a capture of 907 photos, 62M dense
+    points kept as 18M, killed at 26 of 30 GB as it weighted their cells). Where what others have isn't known (the
+    server's own runs), it fails as before, rather than made coarser."""
     cmd = list(cmd)
     for left in range(MESH_OOM_TRIES, -1, -1):
         try:
             return _run(cmd, work, log, watch)
         except diagnostics.ToolFailed as e:
-            if not getattr(e, "oom", False) or not left:
+            if not getattr(e, "oom", False) or not left or not MOST_MEMORY_GB or MEMORY_HERE_GB is None:
                 raise
+            need = bigger_elsewhere(e)
+            if need:
+                raise NeedsMoreMemory(str(e), need) from e
             if "--min-point-distance" not in cmd:     # OpenMVS's own, 1.5, where it isn't given
                 cmd += ["--min-point-distance", "1.5"]
             at = cmd.index("--min-point-distance") + 1
             cmd[at] = f"{float(cmd[at]) * 2:g}"
-            log(f"ReconstructMesh: killed for memory: trying again keeping dense points at least {cmd[at]} px apart")
+            log(f"ReconstructMesh: killed for memory, and no machine has had more than {MOST_MEMORY_GB:.0f} GB free lately "
+                f"({MEMORY_HERE_GB:.0f} GB here, {getattr(e, 'peak_gb', 0) or 0:.0f} GB used): trying again keeping dense "
+                f"points at least {cmd[at]} px apart")
 
 
 PLAIN_SIFT_FILE = "plain-sift.json"
@@ -2194,9 +2231,11 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
                    *(["--mask-path", str(dense / "images")] if mask_args else []), *_mvs24(MVS24_DENSIFY)]
         if (work / neighbours.FILE).exists():   # an interrupted run's, whose depth maps these go with
             densify += ["--view-neighbors-file", str(work / neighbours.FILE)]
+        began = time.time()
         _densify(densify, work, log, tracker, use_gpu)
         if (images.parent / "masks" / occlusion.HOLDS).exists() and not (work / neighbours.FILE).exists():
             _densify_lone(densify, dense, work, log, tracker, use_gpu)
+        (work / DENSE_TIME_FILE).write_text(json.dumps({"seconds": round(time.time() - began)}))   # checkpoint.py weighs it
         _finish(work, "dense")
 
     if not _finished(work, "mesh"):

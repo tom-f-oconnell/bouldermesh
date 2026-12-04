@@ -59,6 +59,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import parse_qs, urlparse
 
+import checkpoint
 import compute
 import dbconn
 import meshopts
@@ -70,7 +71,8 @@ from volunteers import OffsetError, _client_ip, script_fetch
 
 PART_MAX = 64 * 2**20       # the largest part of a file either way, under Cloudflare's 100 MB a request
 WRITE_STEP = 2**20         # bytes written to a machine at a time, each within the handler's timeout
-MAX_OUTPUT = 4 * 2**30      # what a job may send back: a mesh, its textures, cameras and masks
+MAX_OUTPUT = 7 * 2**30      # what a job may send back: a mesh, its textures, cameras and masks; or what it had done
+                            # where it's handed back (checkpoint.MAX)
 CONNECTED = 120             # seconds since a machine last asked or reported for it to count as there
 APPROVAL_WAIT = 90          # seconds a machine awaiting approval waits between asks: under CONNECTED, not to count as gone
 QUIET = 15 * 60             # a job whose machine hasn't been heard from for this long is lost
@@ -132,6 +134,8 @@ class NotTaken(compute.ComputeUnavailable):
 
 MEM_FILE = "machine-memory.json"   # in a project: the memory a machine needs free to mesh it ({"gb"}), once one ran out
 MEM_MORE = 1.5          # times the memory free on the machine that ran out, that the next must have
+CHECKPOINT_VERSION = 43     # the oldest script that takes what another machine had done in a job's input
+MEM_WINDOW = 2 * 86400  # how long ago a machine's memory free counts towards the most any has (most_memory())
 OOM_SAID = "out-of-memory killer"   # in a tool's failure (diagnostics.describe_exit()): killed for memory
 
 
@@ -227,7 +231,6 @@ class Board:
         self.jobs: dict[str, Job] = {}
         self.cond = threading.Condition(threading.RLock())
         self.seen: dict[str, float] = {}
-        self.mem: dict[str, float] = {}     # the memory each machine said it had free when it last asked for work, GB
         self.takes: dict[str, set[str] | None] = {}     # what each machine last said it takes (None: all), for able()
         db_path.parent.mkdir(parents=True, exist_ok=True)
         with self.db() as con:
@@ -254,8 +257,11 @@ class Board:
                     con.execute(f"ALTER TABLE machine_jobs ADD COLUMN {col} {kind}")
             # what nvidia-smi says of its GPU (script 20 on, with each ask), and the diagnostics asked of it and sent
             # and the bytes of jobs' photos sent to it and of results it sent, for hosts that charge by the GB (vast.ai)
+            # and the most memory it's said it had free lately, and when (script 43 on: most_memory()), and how fast its
+            # link to here has been, bytes a second each way, as it measures its jobs' transfers (script 43 on)
             for col, kind in (("gpu_info", "TEXT"), ("diag", "TEXT"), ("diag_at", "REAL"), ("diag_asked", "REAL"),
-                              ("sent_bytes", "INTEGER DEFAULT 0"), ("got_bytes", "INTEGER DEFAULT 0")):
+                              ("sent_bytes", "INTEGER DEFAULT 0"), ("got_bytes", "INTEGER DEFAULT 0"), ("mem_gb", "REAL"), ("mem_at", "REAL"),
+                              ("up_bps", "REAL"), ("down_bps", "REAL")):
                 if col not in {r[1] for r in con.execute("PRAGMA table_info(machines)")}:
                     con.execute(f"ALTER TABLE machines ADD COLUMN {col} {kind}")
             registration.migrate(con, "machines")
@@ -574,8 +580,6 @@ class Board:
         now = time.time()
         with self.cond:
             self.seen[m["id"]] = now
-            if _number((client or {}).get("memory_gb")) is not None:
-                self.mem[m["id"]] = _number(client["memory_gb"])
         active = None if (client or {}).get("check") else now
         if client is not None:
             info = client.get("gpu_info")
@@ -584,6 +588,14 @@ class Board:
                    "gpu_name=COALESCE(?, gpu_name), gpu_info=COALESCE(?, gpu_info) WHERE id=?", now, active, ip,
                    str(client.get("client") or "")[:120], int(bool(client.get("gpu"))), _number(client.get("cpus")),
                    str(client["gpu_name"])[:80] if client.get("gpu_name") else None, info, m["id"])
+            link = client.get("link") if isinstance(client.get("link"), dict) else {}
+            up, down = _number(link.get("up")), _number(link.get("down"))
+            if up or down:
+                self.q("UPDATE machines SET up_bps=COALESCE(?, up_bps), down_bps=COALESCE(?, down_bps) WHERE id=?", up, down, m["id"])
+            mem = _number(client.get("memory_gb"))
+            if mem is not None:     # the most it's had free over MEM_WINDOW, as near as asks tell (most_memory())
+                self.q("UPDATE machines SET mem_gb=?, mem_at=? WHERE id=? AND (mem_gb IS NULL OR mem_gb<=? OR mem_at<?)",
+                       mem, now, m["id"], mem, now - MEM_WINDOW)
         else:
             self.q("UPDATE machines SET last_seen=?, active_at=? WHERE id=?", now, now, m["id"])
             # about a job it's running: working, if it was taken for offline (it asks nothing until the job ends, as after
@@ -705,7 +717,10 @@ class Board:
                 gpu = " (GPU)" if client.get("gpu") else ""
                 mine.state, mine.machine, mine.machine_name, mine.taken = "running", m["id"], m["name"], now
                 mine.machine_mem = _number(client.get("memory_gb"))
-                mine.lines.append(f"remote: {m['name']}{gpu} took it after {now - mine.created:.0f} s")
+                link = client.get("link") if isinstance(client.get("link"), dict) else {}
+                rates = [f"{_number(link.get(k)) / 1e6:.1f} MB/s {k}" for k in ("down", "up") if _number(link.get(k))]
+                mine.lines.append(f"remote: {m['name']}{gpu} took it after {now - mine.created:.0f} s"
+                                  + (f" (its link here lately: {', '.join(rates)})" if rates else ""))
                 self._save(mine)
             mine.touched = now
             self.cond.notify_all()
@@ -857,6 +872,9 @@ class Board:
         """How a job ended: {"status": "ok"} once its results have all come, "failed" with "error" (its last line),
         or "released" when the machine stopped before finishing, for another machine to take it."""
         status = report.get("status")
+        more = HANDED_BACK_MEM.search(str(report.get("error") or "")) if status not in ("ok", "released") else None
+        if more:
+            return self._handed_back_mem(m, job_id, float(more[1]), str(report.get("error")))
         with self.cond:
             j = self._mine(m, job_id)
             if status == "released":
@@ -933,6 +951,29 @@ class Board:
                                                                                    for k, v in mins.items() if v > 0)
                      + (f"; jobs {jobs}" if ended else "; no jobs"))
 
+    def _handed_back_mem(self, m: dict, job_id: str, need: float, error: str) -> dict:
+        """A reconstruction its machine handed back for one with need GB of memory free, as a tool was killed for memory
+        there (pipeline.NeedsMoreMemory): queued again for such a machine, with what it had done (checkpoint.py), if
+        that came whole, added to its input for that machine to carry on from."""
+        with self.cond:
+            j = self._mine(m, job_id)
+            whole = j.out_size is not None and j.output.exists() and j.output.stat().st_size == j.out_size
+        size = None
+        if whole:       # (not under the lock: a few GB copied, while the job is still this machine's, which no one else takes)
+            try:
+                size = checkpoint.attach(j.output, j.input)
+            except (OSError, tarfile.TarError) as e:
+                j.lines.append(f"remote: what {m['name']} had done couldn't be kept ({type(e).__name__}: {e}): the next machine starts again")
+        with self.cond:
+            j = self._mine(m, job_id)
+            if size:    # only for a script that takes it in a job's input
+                j.size, j.version = size, max(j.version, CHECKPOINT_VERSION)
+            j.mem_gb = max(j.mem_gb, need)
+            self._ended(j, "handed back", error[:1000])
+            self._requeue(j, f"remote: {j.machine_name} handed it back, as it ran out of memory: waiting for a machine with "
+                             f"{j.mem_gb:.0f} GB of memory free" + (", to carry on from what it had done" if size else ", to start again"))
+        return {"ok": True}
+
     def _requeue(self, j: Job, note: str) -> None:
         j.state, j.machine, j.machine_name, j.taken, j.out_size, j.result_line = "queued", None, None, None, None, None
         j.output.unlink(missing_ok=True)
@@ -980,6 +1021,9 @@ class Board:
             return mesh, bool(result.get("demo"))
         mapper = meshopts.given()     # an area's settings for COLMAP's mapper, sent as task.json
         args = {"internet": internet, **({"mapper": mapper} if mapper else {}), **({"kept_cameras": True} if "kept" in files and kept else {})}
+        most = self.most_memory()
+        if most:    # for its machine to tell whether it's the biggest, before it makes the mesh coarser to fit (pipeline.py)
+            args["most_memory_gb"] = round(most, 1)
         result, back, job = self._run("reconstruct", files, args, project.name, project, log, tracker,
                                       version=29 if "kept" in files else None, same=same)
         m = self.get(job.machine or "")
@@ -1120,12 +1164,18 @@ class Board:
             self._settle(job)
             job.input.unlink(missing_ok=True)
 
+    def most_memory(self, but: str | None = None) -> float | None:
+        """The most memory free, in GB, that any machine (but this one) has said it had over MEM_WINDOW, or None if none
+        has said (scripts before 43)."""
+        r = self.q("SELECT MAX(mem_gb) AS gb FROM machines WHERE mem_at>? AND revoked IS NULL AND id!=?",
+                   time.time() - MEM_WINDOW, but or "", one=True)
+        return r["gb"] if r else None
+
     def _note_oom(self, near: Path, job: Job, log) -> None:
         """A reconstruction killed for memory: its project's next goes only to a machine with MEM_MORE times the memory
         its machine had free, or the most any machine heard from lately has, if none has that much (MEM_FILE)."""
         now = time.time()
-        with self.cond:
-            most = max((gb for mid, gb in self.mem.items() if self.seen.get(mid, 0) > now - CONNECTED and mid != job.machine), default=0.0)
+        most = self.most_memory(but=job.machine) or 0.0
         need = max(mem_need(near), min(job.machine_mem * MEM_MORE, most))
         if need <= job.machine_mem:
             return      # no machine has more: as before, on any
@@ -1231,7 +1281,8 @@ def gpu_need_on(j: Job, total: float | None) -> int:
     return j.gpu_least if j.gpu_least and total is not None and total < j.gpu_mb else j.gpu_mb
 
 
-HANDED_BACK = re.compile(r"needs_gpu_mb=(\d+)")     # in a reconstruction's error: handed back for a GPU this big
+HANDED_BACK = re.compile(r"needs_gpu_mb=(\d+)")
+HANDED_BACK_MEM = re.compile(r"needs_mem_gb=(\d+)")     # ... for a machine with this much memory free (pipeline.NeedsMoreMemory)     # in a reconstruction's error: handed back for a GPU this big
 
 
 def _json(text: str | None):

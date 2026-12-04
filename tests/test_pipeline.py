@@ -1660,30 +1660,43 @@ for fails, oom, want in ((0, True, ["16"]), (2, True, ["16", "8", "4"]), (1, Fal
         assert want is None, (fails, oom, runs)
     finally:
         pipeline._run = saved
-# ReconstructMesh killed for memory: again with its points twice as far apart, as long as it's for memory
-for fails, oom, want in ((0, True, ["2.5"]), (2, True, ["2.5", "5", "10"]), (1, False, None), (3, True, None)):
+# ReconstructMesh killed for memory: on the machine with the most lately (or where what it came to says that one would
+# run out too), again with its points twice as far apart; on a smaller one, handed back for a bigger one; where what
+# others have isn't known, failed as before
+def mesh_runs(fails, oom=True, here=120.0, most=128.0, peak=20.0, cmd=("ReconstructMesh", "scene_dense.mvs", "--min-point-distance", "2.5")):
     runs = []
-    def killed(cmd, cwd, log, watch=None, fails=fails, oom=oom):
-        runs.append(cmd[cmd.index("--min-point-distance") + 1])
+    def killed(cmd, cwd, log, watch=None):
+        runs.append(list(cmd))
         if len(runs) <= fails:
-            raise diagnostics.ToolFailed("ReconstructMesh", -9, None, 1 if oom else 0)
-    saved = pipeline._run
-    pipeline._run = killed
+            e = diagnostics.ToolFailed("ReconstructMesh", -9, None, 1 if oom else 0)
+            e.peak_gb = peak
+            raise e
+    saved = (pipeline._run, pipeline.MOST_MEMORY_GB, pipeline.MEMORY_HERE_GB)
+    pipeline._run, pipeline.MOST_MEMORY_GB, pipeline.MEMORY_HERE_GB = killed, most, here
     try:
-        pipeline._reconstruct_mesh(["ReconstructMesh", "scene_dense.mvs", "--min-point-distance", "2.5"], pathlib.Path("/w"), lambda s: None)
-        assert want is not None and runs == want, (fails, oom, runs)
+        pipeline._reconstruct_mesh(list(cmd), pathlib.Path("/w"), lambda s: None)
+        return "made", runs
+    except pipeline.NeedsMoreMemory as e:
+        return f"handed back {e.need_gb:.0f}", runs
     except diagnostics.ToolFailed:
-        assert want is None, (fails, oom, runs)
+        return "failed", runs
     finally:
-        pipeline._run = saved
-runs, saved = [], pipeline._run
-pipeline._run = lambda cmd, cwd, log, watch=None: runs.append(list(cmd)) or (len(runs) == 1 and (_ for _ in ()).throw(
-    diagnostics.ToolFailed("ReconstructMesh", -9, None, 1)))
-try:    # OpenMVS 2.3, given none: its own 1.5, doubled
-    pipeline._reconstruct_mesh(["ReconstructMesh", "scene_dense.mvs"], pathlib.Path("/w"), lambda s: None)
-finally:
-    pipeline._run = saved
-assert runs == [["ReconstructMesh", "scene_dense.mvs"], ["ReconstructMesh", "scene_dense.mvs", "--min-point-distance", "3"]], runs
+        pipeline._run, pipeline.MOST_MEMORY_GB, pipeline.MEMORY_HERE_GB = saved
+dist = lambda runs: [r[r.index("--min-point-distance") + 1] for r in runs]  # noqa: E731
+got, runs = mesh_runs(0)
+assert got == "made" and dist(runs) == ["2.5"], (got, runs)
+got, runs = mesh_runs(2)
+assert got == "made" and dist(runs) == ["2.5", "5", "10"], "the biggest: coarser"
+assert mesh_runs(3)[0] == "failed" and mesh_runs(1, oom=False)[0] == "failed"
+got, runs = mesh_runs(1, here=28.0, peak=26.0)
+assert got == "handed back 42" and len(runs) == 1, ("a smaller one: handed back, not coarser", got, runs)
+assert mesh_runs(1, here=28.0, peak=26.0, most=90.0)[0] == "handed back 42"
+got, runs = mesh_runs(1, here=28.0, peak=130.0)
+assert got == "made" and dist(runs) == ["2.5", "5"], "it'd run out on the biggest too: coarser here"
+assert mesh_runs(1, most=None)[0] == "failed" and mesh_runs(1, here=None)[0] == "failed", "unknown: as before"
+got, runs = mesh_runs(1, cmd=("ReconstructMesh", "scene_dense.mvs"))     # OpenMVS 2.3, given none: its own 1.5, doubled
+assert got == "made" and runs[1][-2:] == ["--min-point-distance", "3"], runs
+assert pipeline.bigger_elsewhere(diagnostics.ToolFailed("DensifyPointCloud", -9, None, 0)) is None, "not for memory"
 print("ReconstructMesh's memory OK")
 # a thread's memory for 24 MP photos, as Johnny can't lead's took (1.5 GB each)
 with tempfile.TemporaryDirectory() as td:

@@ -130,9 +130,13 @@ from pathlib import Path
 # 42: a download cut short partway keeps what came and carries on from there, rather than stopping the script (which
 #     restarted and took the same job again, for ever, on a link too slow for a part to come whole)
 # 43: says the memory it has free as it asks for work, so that a climb killed for memory on another machine is given
-#     only to one with more
+#     only to one with more; one it hands back for a machine with more memory, it sends what it had done with
+#     (checkpoint.py), for that one to carry on from; it notes how fast its link to the server is, telling the server,
+#     and its reconstructions, which weigh that against making again what they've done
 VERSION = 43
 SCRIPT_PATH = "/worker/bouldermesh_worker.py"     # where the server serves it
+LINK_FILE = "link.json"     # in its settings folder, and given each job: {up, down}, bytes a second to and from the server
+RATE_LEAST = 16 * 2**20     # bytes a transfer must be for its rate to count (note_rate())
 AGENT = "bouldermesh-worker"
 TASKS = ("reconstruct", "beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl", "texture", "body")    # remote_job.py's: meshing a climb, finding
                                                     # its beta, finding its size, filtering a harvest's photos, fitting a
@@ -151,7 +155,8 @@ BOOT_GRACE = 300            # seconds after the computer starts in which a GPU's
 # what a machine without a GPU takes, unless --tasks says otherwise: packing textures needs xatlas, which the ARM64 image
 # hasn't (no wheel of it for ARM64); texturing a mesh again needs COLMAP and OpenMVS, which the slim image hasn't
 CPU_TASKS = ("filter", "beta", "pack", "thumb", "bowl") + (("repack",) if platform.machine().lower() in ("x86_64", "amd64") else ())
-INPUTS = ("photos", "masks", "mesh", "videos", "more", "scenery", "cache.sqlite", "task.json", "kept")   # what a job's folder may hold
+INPUTS = ("photos", "masks", "mesh", "videos", "more", "scenery", "cache.sqlite", "task.json", "kept",   # what a job's folder may hold
+          "checkpoint.tar")     # (what a machine that handed it back had done: 43 on)
 SEND_EVERY = 5              # seconds between reports of a job's log, which also tell the server it's alive
 AWAY_MAX = 3600             # seconds a job carries on with the server out of reach (as it restarts) before it's given up
 AWAY_EVERY = 60             # the most seconds between tries to reach it again meanwhile
@@ -1257,6 +1262,7 @@ class Worker:
         self.args = args
         self.home = Path(args.data or args.home).expanduser().resolve()    # jobs/, and data/: the models jobs download
         self.settings = Path(args.home).expanduser().resolve()              # config.json, and pulled.json
+        self.link = self.load_link()    # how fast its link to the server has been (note_rate())
         self.server = Server(args.server, args.token)
         self.in_image = getattr(args, "in_image", None)
         # --in-image: the GPU's docker arguments go unused, but say whether jobs get it
@@ -1450,6 +1456,8 @@ class Worker:
             self.fetch(api, int(job["size"]), work / "input.tar")
             extract(work / "input.tar", work / "job")
             (work / "input.tar").unlink()
+            if self.link:   # for a reconstruction handed back to weigh sending what it's done (checkpoint.py)
+                (work / "job" / LINK_FILE).write_text(json.dumps(self.link))
             if job.get("models"):
                 self.fetch_models(api, job["models"])
             if not self.in_image and not have_image(image):
@@ -1479,6 +1487,13 @@ class Worker:
             if code and task == "abtest" and self.result_seen:     # its summary written: what failed after is no loss
                 log(f"job {jid} exited with {code} after its result: sending what it made")
                 code = 0
+            kept = work / "job" / "out" / "checkpoint.tar"
+            if code and task == "reconstruct" and "needs_mem_gb=" in (last or "") and kept.is_file():
+                try:    # handed back for a machine with more memory: what it had done, for that one to carry on from
+                    log(f"job {jid} ran out of memory here: sending what it had done, for a machine with more to carry on from")
+                    self.send(api, kept)
+                except urllib.error.HTTPError as e:     # (a server before 43's limit, say): it starts again there
+                    log(f"couldn't send what it had done ({e}): the next machine starts again")
             if code:
                 self.server.call(f"{api}/done", {"status": "failed", "error": last or f"the job exited with {code}", **used},
                                  patience=AWAY_MAX)
@@ -1562,16 +1577,39 @@ class Worker:
                         f.write(got)
                 os.replace(part, dest)
 
+    def load_link(self) -> dict:
+        try:
+            got = json.loads((self.settings / LINK_FILE).read_text())
+            return {k: float(got[k]) for k in ("up", "down") if isinstance(got.get(k), (int, float)) and got[k] > 0}
+        except (OSError, ValueError, AttributeError):
+            return {}
+
+    def note_rate(self, way: str, nbytes: int, seconds: float) -> None:
+        """How fast a transfer of the job's files went ("up" to the server, "down" from it), in bytes a second: kept, a
+        running mean of the last few, in LINK_FILE, told the server as it asks for work, and given each reconstruction
+        (job/LINK_FILE) to weigh sending what it's done against making it again (checkpoint.py). Only transfers of
+        RATE_LEAST or more count, as small ones are mostly waiting."""
+        if nbytes < RATE_LEAST or seconds <= 0:
+            return
+        rate = nbytes / seconds
+        self.link[way] = rate if way not in self.link else 0.5 * self.link[way] + 0.5 * rate
+        try:
+            (self.settings / LINK_FILE).write_text(json.dumps(self.link))
+        except OSError:
+            pass
+
     def fetch(self, api: str, size: int, dest: Path) -> None:
         """The job's photos and masks, in parts, carrying on from what's here after a dropped connection."""
         log(f"fetching {size / 1e6:.0f} MB of photos")
         with open(dest, "ab") as f:
+            start, had = time.time(), f.tell()
             while f.tell() < size:
                 self.doing.update(done=f.tell(), of=size)
                 part = self.server.call(f"{api}/input?offset={f.tell()}", raw=True, patience=AWAY_MAX)
                 if not part:
                     raise RuntimeError("the server sent less than it said")
                 f.write(part)
+            self.note_rate("down", f.tell() - had, time.time() - start)
 
     def send(self, api: str, path: Path) -> None:
         """The results in parts, carrying on from what the server has after a dropped connection."""
@@ -1579,6 +1617,7 @@ class Worker:
         log(f"sending {size / 1e6:.0f} MB of results")
         self.doing = {"what": "sending the results", "since": time.time()}
         sent = self.server.call(f"{api}/output", patience=AWAY_MAX).get("received", 0)
+        start, had = time.time(), sent
         with open(path, "rb") as f:
             while sent < size:
                 self.doing.update(done=sent, of=size)
@@ -1589,6 +1628,7 @@ class Worker:
                     if e.code != 409 or "received" not in e.answer:
                         raise
                     sent = e.answer["received"]
+        self.note_rate("up", sent - had, time.time() - start)
 
     def stream(self, api: str, cmd: list[str], first: str, env: dict | None = None) -> tuple[int, str]:
         """Run a command, sending what it prints to the server every few seconds (and saying it's alive even when it
@@ -1786,7 +1826,8 @@ class Worker:
                       **({"short": self.short[0], "short_tasks": self.short[1]} if self.short and not held else {}),
                       **({"gpu_free_mb": self.watch.free_mb(), "gpu_total_mb": self.watch.total_mb()} if self.watch else {}),
                       **({"gpu_fault": self.watch.fault} if self.watch and self.watch.fault else {}),
-                      "memory_gb": mem_available_gb()}    # a climb killed for memory elsewhere goes to one with more
+                      "memory_gb": mem_available_gb(),    # a climb killed for memory elsewhere goes to one with more
+                      **({"link": self.link} if self.link else {})}     # how fast it sends and fetches, bytes a second
             self.doing = {"what": "asking for work", "since": time.time()}
             try:
                 r = self.server.call("/worker/api/work", asking)
@@ -1971,7 +2012,8 @@ def docker_storage() -> list[Path]:
 
 def extract(tar_path: Path, dest: Path) -> None:
     """Unpack what the job needs (photos, masks, a mesh, videos, a capture's scenery, its task.json, a mesh's kept
-    reconstruction and features to add photos to): only files and folders, under INPUTS."""
+    reconstruction and features to add photos to, what another machine had done of it): only files and folders, under
+    INPUTS."""
     with tarfile.open(tar_path) as tar:
         members = tar.getmembers()
         for t in members:
