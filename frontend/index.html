@@ -403,9 +403,9 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #vbetavids .bv[data-tag] .who{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   /* a climber's name linked to their profile: a pill, its words where a plain name's would be (the padding taken from the
      gap before it, and the rest of the row's place kept by the next item's margin) */
-  #vbetavids .bv .uname{flex:0 1 auto;min-width:0;min-height:0;margin:0 0 0 -4px;padding:0 4px;border:0;border-radius:999px;font:inherit;line-height:inherit;
+  :is(#vbetavids .bv,#ytpip .head b) .uname{flex:0 1 auto;min-width:0;min-height:0;margin:0 0 0 -4px;padding:0 4px;border:0;border-radius:999px;font:inherit;line-height:inherit;
     color:inherit;text-align:left;background:color-mix(in srgb,var(--acc) 22%,transparent);cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  #vbetavids .bv .uname:hover{background:color-mix(in srgb,var(--acc) 38%,transparent)}
+  :is(#vbetavids .bv,#ytpip .head b) .uname:hover{background:color-mix(in srgb,var(--acc) 38%,transparent)}
   #vbetavids .bv .uname.t + *{margin-left:auto}
   #vbetavids .bv .hasbody{flex:none;display:inline-flex;width:13px;color:var(--dim);margin-left:-2px}
   #vbetavids .bv :is(.dbg,.vrename,.vhide,.vholds,.vcopy),#vbetavids .bvdo button,#vbetavids .bstatus .find{flex:none;padding:0 5px;font-size:11px;line-height:1.5}
@@ -436,7 +436,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #ytpip.big{width:min(720px,calc(100% - 24px))}
   #ytpip .head{display:flex;align-items:center;gap:6px;margin-bottom:5px} #ytpip .head b{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   #ytpip .head .stat{flex:none;margin-right:auto;color:var(--mute);font-size:11px;white-space:nowrap}
-  #ytpip .head button{padding:0 6px;line-height:1.5} #ytpip .tolist{display:none}
+  #ytpip .head button{padding:0 6px;line-height:1.5} #ytpip .head b .uname{margin:0 4px 0 0;padding:0 5px;font-weight:inherit}
+  #ytpip .followbtn[aria-pressed=true]{background:var(--acc);color:var(--acc-fg);border-color:var(--acc)} #ytpip .tolist{display:none}
   #ytpip .frame{position:relative;width:100%;aspect-ratio:16/9;min-height:200px;background:#000;border-radius:4px;overflow:hidden}
   #ytpip iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
   #ytpip .frame.file{max-height:min(50vh,420px)} #ytpip .frame video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:none} #ytpip .frame video.on{display:block}
@@ -8788,8 +8789,15 @@ function ytHead(){
   const el = $('#ytpip'), v = yt?.v;
   if (!v || el.hidden && !el.innerHTML) return;
   const b = el.querySelector('.head b'), stat = el.querySelector('.head .stat');
-  b.textContent = v.name || v.title || 'A video'; b.title = v.title || v.url;
-  const u = v.climber_profile, st = v.stature || {};
+  // its climber's name, where they've a profile here, as a pill opening it (as in the list of beta)
+  const u = v.climber_profile, st = v.stature || {}, name = v.name || v.title || 'A video';
+  b.title = v.title || v.url;
+  if (!u) b.textContent = name;
+  else {
+    const pill = text => `<button class="uname" data-uid="${esc(remember(u).id)}" title="${esc(profileSay(u))}: click for their profile">${esc(text)}</button>`;
+    b.innerHTML = name === v.climber ? pill(name) : `${pill(v.climber || u.name)}${esc(name)}`;
+    bindUserChips(b);
+  }
   const h = u?.height_cm || st.height_cm, est = !u?.height_cm && st.est;
   const ape = u?.height_cm && u?.wingspan_cm ? u.wingspan_cm - u.height_cm : st.ape_cm;
   const from = u?.height_cm ? 'their profile here' : est ? `how big they are against the rocks they climb (${plural(st.meshes, 'mesh', 'meshes')}, give or take ${fmtLen(st.pm / 100)})`
