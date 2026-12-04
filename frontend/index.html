@@ -446,6 +446,11 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #pieces{display:none;max-height:100%;overflow:auto;box-sizing:border-box;background:var(--overlay);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:12px;z-index:2}
   #pieces.closed{background:none;border:0;padding:0;overflow:visible}     /* not being edited: its Edit button alone */
   #pieces .foldrow{margin-top:8px} #pieces .foldrow .vfold{margin-top:6px} #pieces .row{margin-top:6px;gap:6px;flex-wrap:wrap}
+  /* Done where Edit was, the same size (each holds the other's word, unseen), so a second click there closes it; the
+     words and buttons wrap to the width of the tools' row rather than widening the box */
+  #pieces .pbtn{display:inline-grid} #pieces .pbtn>span{grid-area:1/1} #pieces .pbtn>span+span{visibility:hidden}
+  #pieces .done{border:1px solid var(--acc)} #pieces .phead{display:flex;align-items:flex-start;gap:8px}
+  #pieces .phead .done{flex:none;margin:-8px -10px 0 0} #pieces .narrow{contain:inline-size} #pieces .phead .narrow{flex:1;min-width:12em}
   #pieces .tools{margin-left:0} #pieces .tools button{padding:4px 8px} #pieces label{display:inline-flex;gap:4px;align-items:center}
   #stroke{position:absolute;pointer-events:none;z-index:1;overflow:visible}
   #stroke polyline,#stroke polygon{fill:none;stroke:var(--acc);stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round}
@@ -2866,7 +2871,7 @@ function renderPieces(){
   const r = pieces.record, hide = new Set(r.removed), hiddenFaces = r.pieces.filter(p => hide.has(p.id)).reduce((t, p) => t + p.faces, 0);
   const pct = 100 * hiddenFaces / r.faces, what = r.removed.length ? `${r.removed.length} stray piece${r.removed.length === 1 ? '' : 's'} hidden, ${pct < 0.1 ? 'under 0.1' : pct.toFixed(1)}% of faces.` : 'No pieces hidden.';
   if (!pieces.editing) {
-    el.innerHTML = `<button class="sm sec edit" title="Edit its stray pieces: ${what}">Edit</button>`;
+    el.innerHTML = `<button class="sm sec edit pbtn" title="Edit its stray pieces: ${what}"><span>Edit</span><span aria-hidden="true">Done</span></button>`;
     el.querySelector('.edit').onclick = () => {     // the view stays as it is: See everything frames it all
       if (pieces.slim) return viewMesh(pieces.id);     // opened as a visitor: again, with what editing needs (slimPieces())
       pieces.editing = true; applyPieces(); renderPieces();
@@ -2875,11 +2880,11 @@ function renderPieces(){
   }
   const tools = Object.entries(TOOLS).map(([k, t]) => `<button data-tool="${k}" class="${editTool === k ? 'on' : ''}" title="${esc(t.help)}">${t.label}</button>`).join('');
   const needsAll = editTool !== 'move' && simplifiedCopy(pieces.lod);
-  el.innerHTML = `${pieces.busy ? '<b>Working on it…</b>' : esc(TOOLS[editTool].help)}
-    <div class="row"><span class="seg tools">${tools}</span>${editTool === 'hide' ? `<label title="Also hide the faces behind the nearest surface, inside the line"><input type="checkbox" class="behind" ${hideBehind ? 'checked' : ''}> and what's behind</label>` : ''}</div>
-    ${needsAll ? '<div class="row"><small>This needs every face, and only a simplified copy is loaded.</small><button class="sm sec all">Load all faces</button></div>' : ''}
-    <div class="row"><button class="sm done">Done</button><button class="sm sec undo" ${r.undo && !pieces.busy ? '' : 'disabled'} title="Take back the last change">Undo</button><button class="sm sec fit">See everything</button><button class="sm sec redo">Back to automatic</button><button class="sm sec del" title="Show the whole mesh again. Its files were never changed.">Remove cleanup</button></div>
-    <div class="foldrow">${what}${head}</div>${!open ? '' : `<div class="list">${r.pieces.slice(0, 200).map(p => `<span>${hide.has(p.id) ? '<s>' : ''}${pieceLabel(p)}${hide.has(p.id) ? '</s>' : ''}</span><button class="sm sec" data-piece="${p.id}">${hide.has(p.id) ? 'Show' : 'Hide'}</button>`).join('')}</div>`}`;
+  el.innerHTML = `<div class="phead"><div class="narrow">${pieces.busy ? '<b>Working on it…</b>' : esc(TOOLS[editTool].help)}</div><button class="sm done pbtn"><span>Done</span><span aria-hidden="true">Edit</span></button></div>
+    <div class="row"><span class="seg tools">${tools}</span></div>${editTool === 'hide' ? `<div class="row narrow"><label title="Also hide the faces behind the nearest surface, inside the line"><input type="checkbox" class="behind" ${hideBehind ? 'checked' : ''}> and what's behind</label></div>` : ''}
+    ${needsAll ? '<div class="row narrow"><small>This needs every face, and only a simplified copy is loaded.</small><button class="sm sec all">Load all faces</button></div>' : ''}
+    <div class="row narrow"><button class="sm sec undo" ${r.undo && !pieces.busy ? '' : 'disabled'} title="Take back the last change">Undo</button><button class="sm sec fit">See everything</button><button class="sm sec redo">Back to automatic</button><button class="sm sec del" title="Show the whole mesh again. Its files were never changed.">Remove cleanup</button></div>
+    <div class="foldrow narrow">${what}${head}</div>${!open ? '' : `<div class="list">${r.pieces.slice(0, 200).map(p => `<span>${hide.has(p.id) ? '<s>' : ''}${pieceLabel(p)}${hide.has(p.id) ? '</s>' : ''}</span><button class="sm sec" data-piece="${p.id}">${hide.has(p.id) ? 'Show' : 'Hide'}</button>`).join('')}</div>`}`;
   bindFold();
   el.querySelector('.done').onclick = () => { pieces.editing = false; applyPieces(); renderPieces(); refreshMeshes(); };
   el.querySelector('.undo').onclick = undoCleanup;
