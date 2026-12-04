@@ -82,7 +82,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { fmtLen, fmtArea, unitsIn } from '/static/units.js?v=1';
+import { fmtLen, fmtArea, unitsIn, holdMm } from '/static/units.js?v=2';
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -327,7 +327,7 @@ function about(h, long) {
   const sh = h.shape || {}, nm = sh.name;
   const maker = nm ? `<br>${nm.url ? `<a href="${esc(nm.url)}" target="_blank" rel="noopener">` : ''}${esc([nm.maker, nm.name].filter(Boolean).join(': '))}${nm.url ? '</a>' : ''}` : '';
   const elsewhere = long && sh.gyms ? `<br><span class="mute">The same shape is in ${plural(sh.gyms, 'other gym')}</span>` : '';
-  return `${swatches(h)}<b>${TYPE_ONE[h.type] || 'Hold'}</b>${maker && !long ? ` <span class="mute">${esc(nm.maker || nm.name)}</span>` : ''} ${cm(h.r_m * 2)} across${long ? maker : ''}${elsewhere}, ${cm(h.h_m)} out${h.grip ? `<br>${esc(unitsIn(h.grip.replace(/^[a-z]+, (?=\d)/, '')))}` : ''}<br>${seen}${fixed}${sorted}<br><span class="mute">${times}${long && colours ? ` · ${esc(colours)}` : ''}${long ? ` · ${h.faces} triangles` : ''}</span>${holes}`
+  return `${swatches(h)}<b>${TYPE_ONE[h.type] || 'Hold'}</b>${maker && !long ? ` <span class="mute">${esc(nm.maker || nm.name)}</span>` : ''} ${cm(h.r_m * 2)} across${long ? maker : ''}${elsewhere}, ${holdMm(h.h_m)} out${h.grip ? `<br>${esc(unitsIn(h.grip.replace(/^[a-z]+, (?=\d)/, '')))}` : ''}<br>${seen}${fixed}${sorted}<br><span class="mute">${times}${long && colours ? ` · ${esc(colours)}` : ''}${long ? ` · ${h.faces} triangles` : ''}</span>${holes}`
     + (long ? `<br><span class="mute" id="seenin">${[...new Set(h.sightings.map(s => s.mesh))].map(m => esc(captureNames[m] || 'a capture')).join(' · ')}</span>` : '');
 }
 function wallFigure(sec, n, names) {

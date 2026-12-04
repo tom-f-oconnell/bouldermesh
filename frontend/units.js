@@ -41,5 +41,8 @@ export function fmtApe(cm){
 }
 // an area (square metres): 12 m², or 129 ft²
 export const fmtArea = m2 => imperial() ? `${Math.round(m2 * 10.7639).toLocaleString('en')} ft²` : `${Math.round(m2).toLocaleString('en')} m²`;
-// what the server wrote with lengths in it ("edge, 24 mm deep"), in the chosen units
-export const unitsIn = text => imperial() ? String(text ?? '').replace(/(\d+(?:\.\d+)?) ?(mm|cm|m)\b/g, (_, n, u) => fmtLen(n * { mm: .001, cm: .01, m: 1 }[u], 1)) : text;
+// what the server wrote with lengths in it, in the chosen units; but a hold's size in mm stays in mm ("edge, 24 mm
+// deep"), as climbers everywhere give an edge's depth (holdMm())
+export const unitsIn = text => imperial() ? String(text ?? '').replace(/(\d+(?:\.\d+)?) ?(cm|m)\b/g, (_, n, u) => fmtLen(n * { cm: .01, m: 1 }[u], 1)) : text;
+// a hold's depth (metres), always in mm whatever the units: climbers' own convention, in the US too
+export const holdMm = m => `${Math.round(m * 1000)} mm`;
