@@ -1255,9 +1255,14 @@ fault = "Failed to initialize NVML: Driver/library version mismatch"
 for _ in range(2):
     assert board.work(m, ip, {"client": "test", "held": "its GPU doesn't answer", "gpu_fault": fault}).get("held")
 assert told == [(m["id"], fault)], told
+# nor again after the server restarts (Dec 4: three restarts in an hour told disco's and atlas's each time)
+again = pullwork.Board(board.db_path, board.files, lambda: image[0], ctl, gpu_fault=lambda m, fault: told.append((m["id"], fault)))
+again.work(m, ip, {"client": "test", "held": "its GPU doesn't answer", "gpu_fault": fault})
+assert told == [(m["id"], fault)], told
 board.work(m, ip, {"client": "test", "held": "others keep its GPU busy"})
 board.work(m, ip, {"client": "test", "held": "others keep its GPU busy"})
 assert told == [(m["id"], fault), (m["id"], None)], told
+assert not pullwork.Board(board.db_path, board.files, lambda: image[0], ctl)._faults
 board.gpu_fault = lambda m, fault: None
 print("a GPU not answering told once OK")
 

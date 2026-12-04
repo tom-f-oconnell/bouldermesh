@@ -68,6 +68,24 @@ assert body.wrist_past(100, -40, 80, False) == {"flex": 20.0, "side": 15.0, "tur
 assert body.wrist_past(0, 0, -80, True)["turn"] == 0.0, "a right hand's natural turn is the left's mirrored"
 assert body.wrist_past(0, 0, 80, True)["turn"] == 65.0 and body.wrist_past(0, 0, -80, False)["turn"] == 65.0
 print("wrists OK")
+
+# a go's cameras: one focal length for the go, though a frame's own best is another (its camera then moved along its
+# axis with the zoom), and a frame posed wrong alone left out
+R0 = np.eye(3)      # looking along +z
+def fit(f, score, eye):
+    return [f, score, body._quat(R0), list(-R0 @ np.asarray(eye, float)), 1.5]
+vcams = {}
+for i in range(9):
+    t, dz = .25 + .5 * i, (1.0 if i in (2, 5) else 0.0)     # frames 2 and 5 best at the longer focal length, further back
+    fits = [fit(900, 1.1, [0, 0, .1]), fit(1000, 1.0 + .2 * dz, [3.0 if i == 7 else 0, 0, 0]),     # frame 7's wrong alone
+            fit(1100, 1.0 if dz else 1.3, [0, 0, -.5])]
+    best = min(fits, key=lambda x: x[1])
+    vcams[str(round(t, 2))] = {"q": best[2], "t": best[3], "lens": {"width": 1280, "height": 720, "params": [best[0], 640, 360]}, "err_px": 1.5, "fits": fits}
+views = body.go_cameras(vcams)
+assert len(views) == 9 and all(v["eye"] == [0, 0, 0] for v in views.values()), views
+assert all(abs(v["fov"] - np.degrees(2 * np.arctan(360 / 1000))) < .01 and v["dir"] == [0, 0, 1] for v in views.values())
+assert body.go_cameras({}) == {}
+print("go cameras OK")
 # the batched forms the solve uses: segments' gaps against sampling them, and least squares with the Jacobian worked
 # out for all steps at once against scipy's own (2-point, steps turned back at bounds)
 rng = np.random.default_rng(3)

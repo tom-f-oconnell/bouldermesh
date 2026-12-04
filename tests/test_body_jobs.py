@@ -92,6 +92,11 @@ assert [g["t0"] for g in rec["goes"].values()] == [1.25] and not rec["failed"]
 assert server.body_wanted(MID) == [], "made: not asked for again"
 k1 = next(iter(rec["goes"]))
 assert (d / body.GO_FILE.format(key=k1)).is_file()
+older = {**rec, "goes": {k1: {kk: v for kk, v in rec["goes"][k1].items() if kk != "version"}}}     # made before versions were kept
+body.write_json(d / body.FILE, older)
+assert [g["t0"] for g in server.body_wanted(MID)] == [1.25], "made under an older body.py: made again"
+assert [g["key"] for g in server.body_shown(MID, False)["goes"]] == [k1], "and still shown meanwhile"
+body.write_json(d / body.FILE, rec)
 print("a climb's one go made OK")
 
 # what the viewer's given: the goes, then one's frames

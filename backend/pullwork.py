@@ -221,7 +221,7 @@ class Board:
         self.downloaded = downloaded
         self.models = models        # the models handed to machines for their jobs (JOB_MODELS): a folder each
         self.gpu_fault = gpu_fault      # told once when a machine's GPU stops answering (what nvidia-smi says), and None once it does again
-        self._faults: dict[str, str] = {}   # each machine's GPU fault last told, by id
+        self._faults: dict[str, str] = {}   # each machine's GPU fault last told, by id (kept in machines.gpu_fault)
         self._said: dict[str, tuple[str, float]] = {}   # each machine's reason for its state last logged, and when
         self.paused: str | None = None      # why no new job is given out (the server about to restart), but DRAIN_TASKS; those running go on
         self.parked: dict[str, str] = {}    # machines given no new job, by id, with why (an EC2 machine to end once its job is done)
@@ -258,14 +258,16 @@ class Board:
             # what nvidia-smi says of its GPU (script 20 on, with each ask), and the diagnostics asked of it and sent
             # and the bytes of jobs' photos sent to it and of results it sent, for hosts that charge by the GB (vast.ai)
             # and the most memory it's said it had free lately, and when (script 43 on: most_memory()), and how fast its
-            # link to here has been, bytes a second each way, as it measures its jobs' transfers (script 43 on)
+            # link to here has been, bytes a second each way, as it measures its jobs' transfers (script 43 on), and the
+            # GPU fault last told of (kept so that a restart doesn't tell it again)
             for col, kind in (("gpu_info", "TEXT"), ("diag", "TEXT"), ("diag_at", "REAL"), ("diag_asked", "REAL"),
                               ("sent_bytes", "INTEGER DEFAULT 0"), ("got_bytes", "INTEGER DEFAULT 0"), ("mem_gb", "REAL"), ("mem_at", "REAL"),
-                              ("up_bps", "REAL"), ("down_bps", "REAL")):
+                              ("up_bps", "REAL"), ("down_bps", "REAL"), ("gpu_fault", "TEXT")):
                 if col not in {r[1] for r in con.execute("PRAGMA table_info(machines)")}:
                     con.execute(f"ALTER TABLE machines ADD COLUMN {col} {kind}")
             registration.migrate(con, "machines")
             presence.migrate(con, "machines", GONE_AFTER)
+            self._faults = {r[0]: r[1] for r in con.execute("SELECT id, gpu_fault FROM machines WHERE gpu_fault IS NOT NULL")}
         os.chmod(db_path, 0o600)
         self._reload()
 
@@ -641,6 +643,8 @@ class Board:
                 self._faults[m["id"]] = fault
             else:
                 self._faults.pop(m["id"], None)
+            with self.db() as con:
+                con.execute("UPDATE machines SET gpu_fault=? WHERE id=?", (fault, m["id"]))
             self.gpu_fault(m, fault)
         parked = self.parked.get(m["id"])
         if parked and not self.busy(m["id"]):

@@ -16,7 +16,8 @@ way each elbow bends, and the fingers. Each frame:
   curled so that four fingertips touch the rock, within a wrist's limits (wrist_past());
 - each foot on a hold: toe, heel, toe hook, heel hook or flat (feet()).
 
-What's made of a mesh is FILE (its index: which goes, by key()) beside it and one GO_FILE per go. The go chosen of a
+What's made of a mesh is FILE (its index: which goes, by key()) beside it and one GO_FILE per go, each frame with the
+video's camera then (go_cameras()), for the viewer to look as the video does. The go chosen of a
 climb is one (goes_wanted()): a send if any, else the go that got furthest; with every=True, every shown go. Worked out
 in the mannequin experiment (Dec 2-3, 2026): see design.md.
 """
@@ -31,7 +32,7 @@ import tempfile
 import time
 from pathlib import Path
 
-VERSION = 1
+VERSION = 2       # 2: each frame's camera (go_cameras())
 FILE = "body.json"
 GO_FILE = "body-{key}.json"
 SAM_NAME = "sam-3d-body"        # its weights' folder under the models cache, as the server hands them to machines
@@ -179,7 +180,8 @@ def _quat(R) -> list[float]:
 def video_camera(rock: Rock, cam: dict, pose: dict, size: tuple[int, int]) -> dict | None:
     """A frame's own camera (cameras.json's form: q, t, lens; with err_px and inliers), from rock pixels of it (not the
     climber's) taken through its homography into the placed photo it matched (cam) and cast onto the mesh there; the
-    focal length is whichever of a range reprojects them best. None where too few hit the rock."""
+    focal length is whichever of a range reprojects them best. None where too few hit the rock. fits: the pose at each
+    focal length of the range that had one, [f, score (lower better), q, t, err_px], for go_cameras() to keep to one."""
     import cv2
     import numpy as np
     W, H = size
@@ -207,7 +209,7 @@ def video_camera(rock: Rock, cam: dict, pose: dict, size: tuple[int, int]) -> di
     if len(obj) < 20:
         return None
     obj, img = np.asarray(obj, np.float64), np.asarray(img, np.float64)
-    best = None
+    best, fits = None, []
     for f in np.geomspace(.5, 2.5, 13) * max(W, H):
         K = np.array([[f, 0, W / 2], [0, f, H / 2], [0, 0, 1]])
         ok, rv, tv, inl = cv2.solvePnPRansac(obj, img, K, None, reprojectionError=6, iterationsCount=300)
@@ -216,6 +218,7 @@ def video_camera(rock: Rock, cam: dict, pose: dict, size: tuple[int, int]) -> di
         proj, _ = cv2.projectPoints(obj[inl[:, 0]], rv, tv, K, None)
         err = float(np.median(np.linalg.norm(proj[:, 0] - img[inl[:, 0]], axis=1)))
         score = err / np.sqrt(len(inl) / len(obj))
+        fits.append([float(f), float(score), _quat(cv2.Rodrigues(rv)[0]), [float(x) for x in tv.ravel()], round(err, 1)])
         if best is None or score < best[0]:
             best = (score, f, rv, tv, len(inl), err)
     if not best:
@@ -223,7 +226,46 @@ def video_camera(rock: Rock, cam: dict, pose: dict, size: tuple[int, int]) -> di
     _, f, rv, tv, n, err = best
     R, _ = cv2.Rodrigues(rv)
     return {"q": _quat(R), "t": [float(x) for x in tv.ravel()], "lens": {"model": 0, "width": W, "height": H, "params": [float(f), W / 2, H / 2]},
-            "err_px": round(err, 1), "inliers": int(n)}
+            "err_px": round(err, 1), "inliers": int(n), "fits": fits}
+
+
+CAM_SMOOTH = 1.0    # seconds each side of a frame whose cameras' median go_cameras() gives it (single frames' wrong poses left out)
+
+
+def go_cameras(vcams: dict) -> dict:
+    """Each frame's camera as the viewer looks from it (the video's view of the go), by str(round(t, 2)): {eye, dir,
+    fov (vertical, degrees), aspect}, in the mesh's units. One focal length for the go, the one that fits its frames
+    best together (each frame's own best often differs by a step of the range, which moves its camera along its axis
+    with the zoom: the view would lunge back and forth); a frame's own best where the go's fits it much worse (a
+    zoom). Each the median of those within CAM_SMOOTH of it."""
+    import numpy as np
+    import beta
+    if not vcams:
+        return {}
+    keys = sorted(vcams, key=float)
+    best = {k: min(c.get("fits") or [[c["lens"]["params"][0], 1.0, c["q"], c["t"], c["err_px"]]], key=lambda x: x[1]) for k, c in vcams.items()}
+    focals = sorted({round(x[0], 3) for c in vcams.values() for x in c.get("fits") or []})
+
+    def at(c, f):
+        return next((x for x in c.get("fits") or [] if round(x[0], 3) == f), None)
+    # each focal length's worth for the go: its fit's score against each frame's best (a frame it has none of: 3 times)
+    f_go = min(focals, key=lambda f: sum((x[1] / max(best[k][1], 1e-9)) if (x := at(vcams[k], f)) else 3 for k in keys)) if focals else None
+    poses = {}
+    for k in keys:
+        c, b = vcams[k], best[k]
+        x = at(c, f_go) if f_go is not None else None
+        x = x if x and x[4] <= max(2 * b[4], b[4] + 1) else b
+        R = np.asarray(beta._rotation(x[2]))
+        poses[k] = (-R.T @ np.asarray(x[3]), R.T @ np.array([0.0, 0, 1]), x[0], c["lens"]["width"], c["lens"]["height"])
+    out, rd = {}, lambda p: [round(float(v), 4) for v in p]
+    for k in keys:
+        near = [poses[j] for j in keys if abs(float(j) - float(k)) <= CAM_SMOOTH + 1e-6]
+        eye = np.median([p[0] for p in near], axis=0)
+        d = np.median([p[1] for p in near], axis=0)
+        d /= max(np.linalg.norm(d), 1e-9)
+        f, W, H = float(np.median([p[2] for p in near])), poses[k][3], poses[k][4]
+        out[k] = {"eye": rd(eye), "dir": rd(d), "fov": round(float(np.degrees(2 * np.arctan(H / 2 / f))), 2), "aspect": round(W / H, 4)}
+    return out
 
 
 # ---------------------------------------------------------------------------------------------- SAM 3D Body
@@ -1045,6 +1087,7 @@ def finish(rock: Rock, mesh_dir: Path, go: dict, seen: dict, log=print) -> dict:
     solved = solve(rock, seen["cams"], seen["frames"], vcams, sams, seen["contacts"], mpu, stature, log, seen.get("sizing"))
     m, out = 1 / mpu, []
     rd = lambda p: [round(float(c), 4) for c in p]  # noqa: E731
+    views = go_cameras(vcams)
     for fr in solved["frames"]:
         if fr["X"] is None:
             continue
@@ -1053,7 +1096,7 @@ def finish(rock: Rock, mesh_dir: Path, go: dict, seen: dict, log=print) -> dict:
         hs = hands(rock, fr, sams.get(k), np.asarray(beta._rotation(vc["q"])) if vc else fr["view_R"], m, solved["size"])
         out.append({"t": round(fr["t"], 2), "X": {str(i): rd(p) for i, p in fr["X"].items()},
                     "hands": {h: [rd(p) for p in G] for h, G in hs.items()}, "contact": fr["contact"],
-                    "foot": feet(rock, fr["X"], fr["contact"], m)})
+                    "foot": feet(rock, fr["X"], fr["contact"], m)} | ({"cam": views[k]} if k in views else {}))
     log(f"body: {go['url']} {go['t0']:.2f}-{go['t1']:.2f} s: {len(out)} of {len(seen['frames'])} frames, "
         f"{len(vcams)} with their own camera, {sum(1 for s in sams.values() if s.get('prior'))} with SAM's body; "
         f"the climber {solved['size']:.2f} of {stature[0]:.0f} cm")
