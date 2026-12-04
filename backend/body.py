@@ -150,17 +150,25 @@ class Rock:
             np.add.at(N, self.mesh.F[:, k], fn)
         self.N = N / np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-12)
         self.V = self.mesh.V
-        self.tree = cKDTree(self.V)
+        # its cells left as split (not shrunk to the points in them, nor split at medians): a nearest-vertex search from a
+        # point a metre off a dense mesh is then ~10 times as quick, and from 3 m ~50 times (Johnny can't lead, 3.4M
+        # vertices, Dec 4, 2026: the defaults made a body's fit of a frame a minute or two)
+        self.tree = cKDTree(self.V, balanced_tree=False, compact_nodes=False)
         self.workers = min(SDF_WORKERS, cores.cpu_budget())
+
+    def nearest(self, P):
+        """The index of the vertex nearest each point of P."""
+        return self.tree.query(P, workers=self.workers if len(P) >= 1000 else 1)[1]     # the solve's many guesses at once
 
     def sdf(self, P):
         import numpy as np
         P = np.atleast_2d(np.asarray(P, float))
-        _, i = self.tree.query(P, workers=self.workers if len(P) >= 1000 else 1)    # the solve's many guesses at once
+        i = self.nearest(P)
         return np.einsum("ij,ij->i", P - self.V[i], self.N[i])
 
     def normal(self, p):
-        return self.N[self.tree.query(p)[1]]
+        import numpy as np
+        return self.N[self.nearest(np.atleast_2d(np.asarray(p, float)))[0]]
 
 
 def _unit(v):
@@ -692,7 +700,7 @@ def solve(rock: Rock, cams: dict, frames: list[dict], vcams: dict, sams: dict, c
                     if i in d and f["sc"][i] < HIDDEN_BELOW:
                         foot_at = float(np.median([s[j] for j in pts if j != i and j in d and s[j]] or [around]))
                         along = O + np.linspace(foot_at - .4 * m, foot_at + .4 * m, 80)[:, None] * d[i]
-                        if rock.tree.query(along)[0].min() > FOOT_MISS * m:
+                        if np.linalg.norm(along - rock.V[rock.nearest(along)], axis=1).min() > FOOT_MISS * m:
                             del d[i]
                             dropped.append(i)
         sc_f, kp_f = np.asarray(f["sc"], float), np.asarray(f["kp"], float)
@@ -713,6 +721,7 @@ def solve(rock: Rock, cams: dict, frames: list[dict], vcams: dict, sams: dict, c
         far = float(np.median(hits)) if hits else 10 * m
         lo = np.full(len(obs), .3 * m)
         hi = np.array([(s[i] - .01 * m) if s[i] else far + 1 * m for i in obs])     # no further than the rock behind
+        hi = np.maximum(hi, lo + .01 * m)    # (the rock nearer than lo along a ray: a camera at it; least squares wants lo < hi)
         t_init = np.array([(prev[i] - O) @ d[i] for i in obs]) if prev is not None else np.array([(s[i] or far) - .25 * m for i in obs])
         t_init = np.clip(t_init, lo + 1e-6, hi - 1e-6)
         P0 = {i: (prev[i] if prev is not None else None) for i in free}

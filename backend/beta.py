@@ -308,6 +308,8 @@ class Mesh:
 
 
 LEVEL_GROWTH = 4    # View: each size of triangle's cells this many times as wide as the last's
+CELL_QUANTILE = 0.5     # View: its finest cells as wide as this share of the triangles are, or narrower (0.98 left a third of
+                        # a million in them for every ray of a video frame on Johnny can't lead, Dec 4, 2026)
 
 
 class View:
@@ -331,7 +333,7 @@ class View:
         seen = (x + rad >= min(xs)) & (x - rad <= max(xs)) & (y + rad >= min(ys)) & (y - rad <= max(ys))
         front, x, y, rad = front[seen], x[seen], y[seen], rad[seen]
         finite = rad[np.isfinite(rad)]
-        self.CELL = max(float(np.quantile(finite, 0.98)), 1e-4) if finite.size else 1.0
+        self.CELL = max(float(np.quantile(finite, CELL_QUANTILE)), 1e-4) if finite.size else 1.0
         # filed by size: in cells as wide as the most of them, and the bigger in cells LEVEL_GROWTH times as wide again,
         # and again, each in cells at least its own width (a ray meets one only where its centre is in a cell next to
         # the ray's); only those so near that they're unbounded are tried by every ray
