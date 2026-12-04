@@ -4950,15 +4950,17 @@ def resume_back() -> int:
 
 def requeue_waiting() -> int:
     """As the server starts: the jobs people asked for that a restart found still queued (init_db() leaves their
-    projects queued), queued again in the order they were. Returns how many."""
+    projects queued), queued again in the order they were; one said to be meshed next (mesh_next()) started again on a
+    worker of its own, as it was. Returns how many."""
     with jobs.mutex:
         there = {j.get("pid") for j in jobs.queue}
     n = 0
-    for r in q("SELECT id, job FROM projects WHERE status='queued' AND job IS NOT NULL ORDER BY COALESCE(job_at, created)"):
+    for r in q("SELECT id, name, job, next_at FROM projects WHERE status='queued' AND job IS NOT NULL ORDER BY COALESCE(job_at, created)"):
         if r["id"] in there:
             continue
         try:
-            jobs.put(json.loads(r["job"]))
+            job = json.loads(r["job"])
+            run_alone(job, r["name"]) if r["next_at"] else jobs.put(job)
             n += 1
         except ValueError:
             q("UPDATE projects SET status='interrupted' WHERE id=?", r["id"], write=True)
@@ -16496,16 +16498,25 @@ def mesh_next(pid: str) -> dict:
             jobs.queue.remove(j)
     if proj["status"] in ("held", "stopped", "interrupted") and proj.get("job"):
         job = {**json.loads(proj["job"]), "resume": proj["status"] != "held"}
-    elif proj["status"] == "failed":
+    elif proj["status"] == "queued" and proj.get("job"):
+        job = json.loads(proj["job"])
+    elif proj["status"] in ("failed", "interrupted"):
         job = {"type": "retry", "pid": pid}
     elif proj["status"] in ("queued", "new", "done"):
         job = {"type": "reconstruct", "pid": pid, "internet": proj["kind"] in ("harvest", "boulder")}
     else:
         return {"result": f"it's {proj['status']}: nothing to mesh now"}
-    q("UPDATE projects SET status='queued', progress=NULL WHERE id=?", pid, write=True)
+    # its job recorded as queue_job() records it, so a restart carries on with it (init_db(), requeue_waiting()): without
+    # it, Dec 3, 2026, a capture meshing on disco was left interrupted, its machine's job kept but never taken up again
+    q("UPDATE projects SET status='queued', progress=NULL, job=?, job_at=? WHERE id=?", json.dumps(job), time.time(), pid, write=True)
+    run_alone(job, proj["name"])
+    return {"result": "started now, on a worker of its own, ahead of everything else waiting for a machine"}
 
+
+def run_alone(job: dict, name: str) -> None:
+    """Run a job someone asked for to be meshed next on a worker of its own, in a thread of its own."""
     def go() -> None:
-        w = Worker(f"next: {proj['name'][:40]}", remote=True)
+        w = Worker(f"next: {(name or job['pid'])[:40]}", remote=True)
         _here.worker = w
         use_control(w.control)
         with _workers_lock:
@@ -16517,8 +16528,7 @@ def mesh_next(pid: str) -> dict:
             with _workers_lock:
                 if w in _workers:
                     _workers.remove(w)
-    threading.Thread(target=go, daemon=True, name=f"next-{pid}").start()
-    return {"result": "started now, on a worker of its own, ahead of everything else waiting for a machine"}
+    threading.Thread(target=go, daemon=True, name=f"next-{job['pid']}").start()
 
 
 def link_contribution(pid: str) -> None:

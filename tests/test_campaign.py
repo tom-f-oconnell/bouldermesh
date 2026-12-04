@@ -4679,6 +4679,25 @@ try:
     assert row["status"] == "queued" and row["approved"] == 1 and row["next_at"], dict(row)
     assert server.contribution_prio(row) == server.PRIO_NEXT < server.pullwork.PRIO_OWNER
     assert not any(w.name.startswith("next:") for w in server._workers), "its worker gone once done"
+    # its job recorded with it, so that a restart starts it again on a worker of its own (Dec 3, 2026: one meshing on
+    # disco was left interrupted with no job, its machine's job kept but never taken up)
+    assert json.loads(server.q("SELECT job FROM projects WHERE id='nx0000000001'", one=True)["job"]) == ran[0][0]
+    ran.clear()
+    assert server.requeue_waiting() == 1
+    for _ in range(50):
+        if ran: break
+        time.sleep(0.05)
+    assert ran and ran[0][0]["pid"] == "nx0000000001" and ran[0][1].startswith("next:"), ran
+    with server.jobs.mutex:
+        assert not any(j.get("pid") == "nx0000000001" for j in server.jobs.queue), "not in the shared queue too"
+    # one interrupted with no job recorded (as those were before) carries on as Retry would
+    server.q("UPDATE projects SET status='interrupted', job=NULL WHERE id='nx0000000001'", write=True)
+    ran.clear()
+    assert "started now" in server.mesh_next("nx0000000001")["result"]
+    for _ in range(50):
+        if ran: break
+        time.sleep(0.05)
+    assert ran and ran[0][0] == {"type": "retry", "pid": "nx0000000001"}, ran
     try:
         server.mesh_next("nothing00000")
         raise AssertionError("no such project")
