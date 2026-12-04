@@ -123,6 +123,23 @@ assert body.load(d)["goes"] == {} and not list(d.glob("body-*.json"))
 assert [g["t0"] for g in server.body_wanted(MID)] == [1.75]
 print("lines moved OK")
 
+# an older body (body.py's VERSION raised since): kept and shown until the go's made again, then let go
+go = server.body_goes(MID)[0][0]
+old = body.key(go, 0.5, body.VERSION - 1)
+body.write_json(d / body.FILE, {**body.load(d), "goes": {old: {"url": A, "t0": 1.75, "t1": 9.25, "version": body.VERSION - 1}}})
+(d / body.GO_FILE.format(key=old)).write_text("{}")
+server.body_tidy(MID)
+assert list(body.load(d)["goes"]) == [old] and (d / body.GO_FILE.format(key=old)).is_file()
+assert [g["key"] for g in server.body_shown(MID, False)["goes"]] == [old]
+assert [g["key"] for g in server.body_wanted(MID)] == [go["key"]]
+body.write_json(d / body.FILE, {**body.load(d), "goes": {**body.load(d)["goes"], go["key"]: {"url": A, "t0": 1.75, "t1": 9.25, "version": body.VERSION}}})
+(d / body.GO_FILE.format(key=go["key"])).write_text("{}")
+server.body_tidy(MID)
+assert list(body.load(d)["goes"]) == [go["key"]] and not (d / body.GO_FILE.format(key=old)).is_file()
+body.write_json(d / body.FILE, {**body.load(d), "goes": {}})
+(d / body.GO_FILE.format(key=go["key"])).unlink()
+print("older body kept until made again OK")
+
 # opened: to the front of the queue, ahead of new meshes', once; its place further back is skipped after
 server._body_busy.clear()
 while not server._bodies.empty():

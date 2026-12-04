@@ -13591,15 +13591,20 @@ def take_body(out: Path, mid: str, goes: list[dict]) -> dict:
 
 def body_tidy(mid: str, record: dict | None = None) -> None:
     """Keep only the goes a mesh still wants (its lines may have moved them) in its record, and their files beside it;
-    and save the record."""
+    and save the record. A wanted go's older body (body.stand_ins(): an earlier VERSION's, or from before its clips)
+    is kept until the go's made again."""
     d = MESHES / mid
     record = record or body_mod.load(d)
     if not record:
         return
-    keys = {g["key"] for g in body_goes(mid, record.get("every"))[0]}
+    goes = body_goes(mid, record.get("every"))[0]
+    keys = {g["key"] for g in goes}
     if not keys and not (d / betalines.FILE).is_file():
         return      # no lines to go by (yet): nothing's taken away
-    record["goes"] = {k: v for k, v in (record.get("goes") or {}).items() if k in keys}
+    made = record.get("goes") or {}
+    mpu = metres_per_unit(mid)
+    keys |= {k for g in goes if g["key"] not in made for k in body_mod.stand_ins(g, mpu)}    # older bodies, until it's made again
+    record["goes"] = {k: v for k, v in made.items() if k in keys}
     record["failed"] = {k: v for k, v in (record.get("failed") or {}).items() if k in keys}
     for f in d.glob(body_mod.GO_FILE.format(key="*")):
         if f.name[len("body-"):-len(".json")] not in record["goes"]:

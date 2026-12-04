@@ -84,13 +84,20 @@ FOOT_ON, FOOT_CLEAR = .07, .03      # metres: a foot's end on the rock within FO
 SDF_WORKERS = 4     # threads for the rock's distance from many points at once, at most (fewer where fewer cores)
 
 
-def key(go: dict, mpu: float | None) -> str:
+def key(go: dict, mpu: float | None, version: int = VERSION) -> str:
     """What a go's body is made of: its video and times, the mesh's scale, the full-size clips of it it has ([t0, t1,
     name]), and VERSION. One whose key changed (its times moved, as when beta is found again; clips came) is made
     again."""
     clips = [[round(c[0], 2), round(c[1], 2)] for c in go.get("clips") or []]
-    return hashlib.sha1(json.dumps([go["url"], round(go["t0"], 2), round(go["t1"], 2), round(mpu or 0, 6), VERSION]
+    return hashlib.sha1(json.dumps([go["url"], round(go["t0"], 2), round(go["t1"], 2), round(mpu or 0, 6), version]
                                    + ([clips] if clips else [])).encode()).hexdigest()[:12]
+
+
+def stand_ins(go: dict, mpu: float | None) -> set[str]:
+    """The keys an older body of the same go (same video, times and scale) may have: made under an earlier VERSION, or
+    before its full-size clips came. Kept, and shown, until the go's body is made again."""
+    bare = {k: v for k, v in go.items() if k != "clips"}
+    return {key(g, mpu, v) for v in range(1, VERSION + 1) for g in (go, bare)} - {key(go, mpu)}
 
 
 GRAB_BEFORE, GRAB_AFTER = 1.0, 1.5     # seconds about a hand's taking a hold looked at closely, at the video's full size
