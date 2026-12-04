@@ -3955,7 +3955,10 @@ mesh projected into that capture's cameras, the nearest and most square on first
 libraries. Each library hold is laid on the other gyms' holds about its size with `holdlib.align()`, the same test a
 library finds a hold again by, and holds that agree are one shape (joined transitively). Pairs tried are kept with
 both models' versions, so only holds whose models were made again are tried again. A name an editor gives is kept on
-that hold and read by every hold of its shape: regrouping never loses it.
+that hold and read by every hold of its shape: regrouping never loses it. Only holds with `holdshapes.SEEN_LEAST`
+(60%, a guess) of their model seen are matched across gyms: a half-seen model agrees with too much. It runs on the
+gyms' thread at its low priority, after whatever else is waiting, and stops (keeping what it tried) as soon as more
+work arrives, to carry on behind it.
 
 **No maker publishes 3D models**, so the catalogue (`holdmakers.py`) is their shops' pictures, names, hold counts and
 weights. It reads Shopify's public `products.json` (So iLL, Kilter Grips, Tension, e-Grips, Decoy, Expression, Escape

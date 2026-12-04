@@ -29,6 +29,9 @@ import holdlib
 
 VERSION = 1
 FILE = "shapes.json"
+SEEN_LEAST = 0.6        # a library hold is matched with other gyms' once this share of it is known (its model's `seen`):
+                        # half-seen models agree with too much, and miss what they'd match once seen. A guess: the first
+                        # real holds (Nov 30) were 50-65% seen from one capture
 _lock = threading.RLock()
 
 
@@ -65,7 +68,7 @@ def _near(a: dict, b: dict) -> float | None:
     return math.log(big / small) + 0.5 * math.log(max(tall, 1e-6) / max(low, 1e-6))
 
 
-def group(root: Path, gyms: list[dict], skip: dict[str, set[str]] | None = None, log=None) -> dict:
+def group(root: Path, gyms: list[dict], skip: dict[str, set[str]] | None = None, log=None, stop=None) -> dict:
     """Join the gyms' library holds into shapes across gyms (see the module's doc), trying only pairs not tried since
     either's model was last made. Each hold is tried against the holdlib.TRY_MOST nearest in size in all the other gyms
     (so the work grows with the holds, not with the gyms squared; a shape among many of about its size can be missed).
@@ -73,6 +76,8 @@ def group(root: Path, gyms: list[dict], skip: dict[str, set[str]] | None = None,
     Args:
         gyms: the gyms (gyms.load()): demo ones are left out.
         skip: {gym: holds} left out (editors deleted them).
+        stop: called between pairs; once it says True, what's been tried is kept and the rest left for the next call
+            (the record's `partial` says so): for work that's waiting with a higher claim on the thread.
 
     Returns:
         the record, saved.
@@ -83,13 +88,17 @@ def group(root: Path, gyms: list[dict], skip: dict[str, set[str]] | None = None,
         if g.get("demo"):
             continue
         lib = holdlib.Library(root / g["id"])
-        libs[g["id"]] = (lib, [e for e in lib.holds if e.get("instances") and e.get("r_m") and e["id"] not in (skip or {}).get(g["id"], set())])
+        libs[g["id"]] = (lib, [e for e in lib.holds if e.get("instances") and e.get("r_m") and float(e.get("seen") or 0) >= SEEN_LEAST
+                               and e["id"] not in (skip or {}).get(g["id"], set())])
     with _lock:
         rec = load(root)
     pairs, tried = rec["pairs"], 0
     keep: dict[str, dict] = {}
     every = [(gid, e) for gid in sorted(libs) for e in libs[gid][1]]
+    partial = False
     for ga, a in every:
+        if partial:
+            break
         near = sorted(((d, gb, b) for gb, b in every if gb != ga and (d := _near(a, b)) is not None), key=lambda x: x[0])[:holdlib.TRY_MOST]
         for _, gb, b in near:
             (g1, e1), (g2, e2) = sorted(((ga, a), (gb, b)), key=lambda x: member(x[0], x[1]["id"]))
@@ -104,10 +113,15 @@ def group(root: Path, gyms: list[dict], skip: dict[str, set[str]] | None = None,
             m1, m2 = libs[g1][0].map(e1["id"]), libs[g2][0].map(e2["id"])
             if m1 is None or m2 is None:
                 continue
+            if stop and stop():
+                partial = True
+                break
             pose = holdlib.align((m1["H"], m1["M"]), (m2["H"], m2["M"]), holdlib.SCORE_MOST / 2, (e1.get("rough_m") or 0.0, e2.get("rough_m") or 0.0))
             same = bool(pose and pose["score"] <= holdlib.SCORE_MOST and pose["iou"] >= holdlib.IOU_LEAST)
             keep[k] = {"v": v, "same": same, "score": pose["score"] if pose else None}
             tried += 1
+    if partial:             # what wasn't reached yet stays as it was
+        keep = {**{k: p for k, p in pairs.items() if k not in keep}, **keep}
     # union-find over the pairs that agree
     up: dict[str, str] = {}
 
@@ -128,6 +142,7 @@ def group(root: Path, gyms: list[dict], skip: dict[str, set[str]] | None = None,
     with _lock:
         rec = load(root)        # names and guesses may have been said meanwhile
         rec["pairs"], rec["shapes"] = keep, sorted(sorted(s) for s in shapes.values() if len(s) > 1)
+        rec["partial"] = partial
         save(root, rec)
     if log and tried:
         log(f"hold shapes: {tried} pairs of holds in different gyms tried, {len(rec['shapes'])} shapes in more than one gym")

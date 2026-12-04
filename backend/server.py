@@ -4081,9 +4081,15 @@ def gym_hold_makers(gid: str, holds: list[dict], editor: bool) -> None:
 
 def gym_shapes() -> None:
     """On the gyms' thread: library holds joined into shapes across gyms (holdshapes.group()), and for each hold whose
-    model changed since, or that the catalogue changed since, what makers' products it may be (holdmakers.match())."""
+    model changed since, or that the catalogue changed since, what makers' products it may be (holdmakers.match()).
+    Only holds known well enough are matched across gyms (holdshapes.SEEN_LEAST). The thread's other work comes first:
+    once some is waiting, what's done is kept and the rest is asked for again, behind it."""
+    waiting = lambda: not _gyms_wanted.empty()     # noqa: E731
     deleted = {g["id"]: holdtypes.gone(GYMS / g["id"]) for g in gyms_mod.load(GYMS) if not g.get("demo")}
-    rec = holdshapes.group(GYMS, gyms_mod.load(GYMS), deleted, log=lambda s: print(s, flush=True))
+    rec = holdshapes.group(GYMS, gyms_mod.load(GYMS), deleted, log=lambda s: print(s, flush=True), stop=waiting)
+    if rec.get("partial"):
+        want_shapes()
+        return
     try:
         stamp = (HOLDMAKERS / holdmakers_mod.PIECES).stat().st_mtime
     except OSError:
@@ -4104,6 +4110,8 @@ def gym_shapes() -> None:
             clip = holdmakers_net()
             catalogue = (holdmakers_mod.load(HOLDMAKERS), holdmakers_mod._load_pieces(HOLDMAKERS))
         for e in todo:
+            if waiting():
+                break
             pics = []
             for s in hold_photos(g["id"], e["id"], None, OWNER, view) or []:
                 pid = s.get("project")
@@ -4111,6 +4119,9 @@ def gym_shapes() -> None:
             pics.sort(key=lambda t: -t[3])       # the nearest first: the hold biggest in them
             top = holdmakers_mod.match(HOLDMAKERS, clip, holdmakers_mod.crops(pics), e.get("volume_m3"), *catalogue)
             got[holdshapes.member(g["id"], e["id"])] = {"model_v": int(e.get("model_v") or 0), "catalogue": stamp, "top": top}
+        if waiting():
+            want_shapes()
+            break
     if got:
         holdshapes.set_maybe(GYMS, got)
         print(f"hold makers: {len(got)} gym holds matched against the makers' catalogue", flush=True)

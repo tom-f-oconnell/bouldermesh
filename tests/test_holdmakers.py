@@ -167,6 +167,23 @@ tried = len(rec["pairs"])
 said.clear()
 again = holdshapes.group(tmp / "gyms", gyms_list, log=said.append)
 assert again["shapes"] == rec["shapes"] and len(again["pairs"]) == tried and not said, "nothing tried again while no model changed"
+# work waiting first: what's tried is kept, the rest left for the next call
+(tmp / "gyms" / holdshapes.FILE).unlink()
+calls = []
+part = holdshapes.group(tmp / "gyms", gyms_list, stop=lambda: calls.append(1) or len(calls) > 2)
+assert part["partial"] and len(part["pairs"]) == 2 < tried, len(part["pairs"])
+said.clear()
+assert holdshapes.group(tmp / "gyms", gyms_list, log=said.append)["shapes"] == rec["shapes"] and f"{tried - 2} pairs" in said[0], said
+# a hold known too little isn't matched across gyms until more of it is seen
+lib = holdlib.Library(tmp / "gyms" / "cccccccc")
+for e in lib.holds:
+    e["seen"] = holdshapes.SEEN_LEAST - 0.1
+lib.save()
+assert sorted(sorted(truth[m] for m in s) for s in holdshapes.group(tmp / "gyms", gyms_list)["shapes"]) == [[2, 2], [3, 3]]
+for e in lib.holds:
+    e["seen"] = holdshapes.SEEN_LEAST
+lib.save()
+assert sorted(len(s) for s in holdshapes.group(tmp / "gyms", gyms_list)["shapes"]) == [2, 3]
 # an editor's deleted hold is left out
 three = next(s for s in rec["shapes"] if len(s) == 3)
 gone = three[0].split(":")
