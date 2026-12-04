@@ -401,6 +401,13 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #vbetavids .bv .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap} #vbetavids .bv small{color:var(--mute);white-space:nowrap}
   #vbetavids:has(.vrename){max-width:min(540px,calc(100% - 24px))}     /* room for the editors' buttons */
   #vbetavids .bv[data-tag] .who{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  /* a climber's name linked to their profile: a pill, its words where a plain name's would be (the padding taken from the
+     gap before it, and the rest of the row's place kept by the next item's margin) */
+  #vbetavids .bv .uname{flex:0 1 auto;min-width:0;min-height:0;margin:0 0 0 -4px;padding:0 4px;border:0;border-radius:999px;font:inherit;line-height:inherit;
+    color:inherit;text-align:left;background:color-mix(in srgb,var(--acc) 22%,transparent);cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #vbetavids .bv .uname:hover{background:color-mix(in srgb,var(--acc) 38%,transparent)}
+  #vbetavids .bv .uname.t + *{margin-left:auto}
+  #vbetavids .bv .hasbody{flex:none;display:inline-flex;color:var(--dim);margin-left:-2px}
   #vbetavids .bv :is(.dbg,.vrename,.vhide,.vholds,.vcopy),#vbetavids .bvdo button,#vbetavids .bstatus .find{flex:none;padding:0 5px;font-size:11px;line-height:1.5}
   #vbetavids .bvdo{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;padding:2px 4px 4px 22px} #vbetavids .bvdo label{display:inline-flex;align-items:center;gap:4px}
   #vbetavids .bvdo select{font-size:11px;padding:0 2px;height:auto;width:auto}
@@ -7860,6 +7867,17 @@ function renderBetaVids(){
   // a video's row: its name (the admin page's beta.names: its uploader's, or its title), and its set's label beside it
   // where that says something more (its title's in the row's tooltip)
   const vidWho = v => { const w = vset[v.tag]?.label || v.label || ''; return w === v.name ? '' : w; };
+  // its climber's name, where they've a profile here, as a pill opening it: in place of the row's name when that's theirs
+  const nameBtn = (u, text, cls) => `<button class="${cls} uname" data-uid="${esc(remember(u).id)}" title="${esc(profileSay(u))}: click for their profile">${esc(text)}</button>`;
+  const vidName = v => {
+    const u = v.climber_profile, name = v.name || v.title || v.url;
+    if (!u) return `<span class="who">${esc(vidWho(v))}</span><span class="t">${esc(name)}</span>`;
+    return name === v.climber ? `<span class="who">${esc(vidWho(v))}</span>${nameBtn(u, name, 't')}`
+      : `${nameBtn(u, v.climber || u.name, 'who')}<span class="t">${esc(name)}</span>`;
+  };
+  // the videos with a go the Body button shows the climber's body for (bodyFor(), drawn again once they've come)
+  const bodied = new Set(b?.mid === shownMesh ? (bodyFor(b.mid) || []).map(g => g.url) : []);
+  const BODY_ICON = `<span class="hasbody" title="It has the climber's body: play it, and the player's Body button shows them on the rock" aria-label="Has the climber's body"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><circle cx="8" cy="3" r="2" fill="currentColor"/><path d="M8 5.6v4.6M8 7l-3.4 1.8M8 7l3.4-1.6M8 10.2l-2.6 4.3M8 10.2l2.6 4.3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" fill="none"/></svg></span>`;
   // videos merged (as one climber's clips): one row, under the first of them, its others in it (opened by its count of videos)
   const here = new Set(vids.map(v => v.tag)), headOf = v => !ch && v.into && here.has(v.into) ? v.into : v.tag, members = {};
   for (const v of vids) (members[headOf(v)] ||= []).push(v);
@@ -7895,20 +7913,20 @@ function renderBetaVids(){
     const ms = members[v.tag], open = !mg && b.openGroups?.has(v.tag), k = ms.reduce((k, m) => k + onLine(m).length, 0);
     return `<div class="bv vgroup${!ch && b.focus === v.tag ? ' on' : ''}${mClass(v.tag)}" data-tag="${v.tag}" data-group="1" title="${ms.length} videos merged: ${esc(ms.map(m => m.title || m.url).join('; '))}">
       <input type="checkbox" ${ms.every(m => b.shown.has(m.tag)) ? 'checked' : ''} aria-label="Show their holds">
-      ${v.climber_profile ? `<button class="uicbtn" data-uid="${esc(v.climber_profile.id)}" title="${esc(profileSay(v.climber_profile))}">${iconHtml(remember(v.climber_profile), 20)}</button>` : ''}<span class="who">${esc(vidWho(v))}</span><span class="t">${esc(v.name || v.title || v.url)}</span><small>${n(k)} · ${mg ? `${ms.length} videos` : `<button class="vopen" aria-expanded="${open}" title="${open ? 'Fold its videos away' : 'Show its videos one by one'}">${ms.length} videos</button>`}</small>
+      ${vidName(v)}<small>${n(k)} · ${mg ? `${ms.length} videos` : `<button class="vopen" aria-expanded="${open}" title="${open ? 'Fold its videos away' : 'Show its videos one by one'}">${ms.length} videos</button>`}</small>
       ${!mg && mayMerge(v.tag) ? `<button class="sm sec vsplit" title="Show its videos one by one in the list again, keeping their names">Split</button>` : ''}
-      ${!mg && !ch && ms.some(playsHere) ? `<button class="sm sec gplay" title="Play them here one after another, from just before the send (or the first's first go shown)">▶</button>` : ''}</div>`
+      ${!mg && !ch && ms.some(playsHere) ? `<button class="sm sec gplay" title="Play them here one after another, from just before the send (or the first's first go shown)">▶</button>` : ''}${!ch && ms.some(m => bodied.has(m.url)) ? BODY_ICON : ''}</div>`
       + (open ? ms.map(m => vidRow(m, true)).join('') : '');
   }
   function vidRow(v, member){ return [v].map(v =>
     `<div class="bv${member ? ' member' : ''}${!ch && b.focus === v.tag && !(member && v.tag === headOf(v)) ? ' on' : ''}${v.hidden ? ' vhidden' : ''}${member ? '' : mClass(v.tag)}" data-tag="${v.tag}" title="${esc(v.title || v.url)}${v.hidden ? ' (hidden from visitors)' : ''}">
       ${v.holds?.length ? `<input type="checkbox" ${(ch ? ch.sets.has('video:' + v.tag) : b.shown.has(v.tag)) ? 'checked' : ''} aria-label="${ch ? 'Capture its holds' : 'Show its holds'}">` : ''}
-      ${v.climber_profile ? `<button class="uicbtn" data-uid="${esc(v.climber_profile.id)}" title="${esc(profileSay(v.climber_profile))}">${iconHtml(remember(v.climber_profile), 20)}</button>` : ''}<span class="who">${esc(vidWho(v))}</span><span class="t">${esc(v.name || v.title || v.url)}</span><small${offLine(v).length ? ` title="and ${offLine(v).length} set aside"` : ''}>${v.holds?.length ? n(onLine(v).length) : ''}${v.status && v.status !== 'done' ? `${v.holds?.length ? ' · ' : ''}${esc(v.status)}` : ''}</small>${v.holds?.length ? goNote(v) : ''}
+      ${vidName(v)}<small${offLine(v).length ? ` title="and ${offLine(v).length} set aside"` : ''}>${v.holds?.length ? n(onLine(v).length) : ''}${v.status && v.status !== 'done' ? `${v.holds?.length ? ' · ' : ''}${esc(v.status)}` : ''}</small>${v.holds?.length ? goNote(v) : ''}
       ${editor && !ch ? `<button class="sm sec dbg" title="Play the video with the climber the pose model found and the holds it called drawn over it, the view following along">Debug</button>
       <button class="sm sec vrename" aria-label="Rename" title="${renameTitle(v)}">✎</button><button class="sm sec vhide" title="${hideTitle(v)}">${v.hidden ? 'Unhide' : 'Hide'}</button>
       ${v.holds?.length ? `<button class="sm sec vholds" aria-pressed="${b.editVid === v.tag}" title="${HOLDS_TITLE}">${b.editVid === v.tag ? 'Done' : 'Holds'}</button>` : ''}` : ''}
       ${mayBeta() && !ch && onLine(v).length ? `<button class="sm sec vcopy" title="Copy its holds to a set of beta${account ? ' of your own' : ''}, to change">Copy</button>` : ''}
-      ${!ch && v.play ? `<a class="vplay" href="${esc(v.play)}" target="_blank" rel="noopener" title="Play it here, from just before its send (or its first go shown)${v.video_public ? '' : ' (only its uploader and the site\'s editors can)'}. Ctrl-click (⌘ on a Mac): open it in a tab of its own">▶</a>` : ''}${ch || !v.url || uploadedVideo(v.url) ? '' : `<a class="vplay" href="${esc(videoAt(v.url, videoStart(v)))}" target="_blank" rel="noopener" title="${ytId(v.url) ? 'Play it here, from just before its send (or its first go shown). Ctrl-click (⌘ on a Mac): open it on YouTube there' : 'Open the video'}">▶</a>`}</div>${editor && !ch && b.editVid === v.tag ? holdListHtml(v) : ''}`).join(''); }
+      ${!ch && v.play ? `<a class="vplay" href="${esc(v.play)}" target="_blank" rel="noopener" title="Play it here, from just before its send (or its first go shown)${v.video_public ? '' : ' (only its uploader and the site\'s editors can)'}. Ctrl-click (⌘ on a Mac): open it in a tab of its own">▶</a>` : ''}${ch || !v.url || uploadedVideo(v.url) ? '' : `<a class="vplay" href="${esc(videoAt(v.url, videoStart(v)))}" target="_blank" rel="noopener" title="${ytId(v.url) ? 'Play it here, from just before its send (or its first go shown). Ctrl-click (⌘ on a Mac): open it on YouTube there' : 'Open the video'}">▶</a>`}${!ch && bodied.has(v.url) ? BODY_ICON : ''}</div>${editor && !ch && b.editVid === v.tag ? holdListHtml(v) : ''}`).join(''); }
   if (ch?.replica) {
     const all = chosenHolds(b), kept = all.filter(h => !ch.left.has(h.id));
     el.innerHTML += `<div class="row"><button class="sm go"${kept.length ? '' : ' disabled'}>${kept.length ? `Set ${kept.length === all.length ? `all ${n(all.length)}` : `${kept.length} of ${n(all.length)}`}` : 'Tap holds to put them back'}</button>
@@ -9031,18 +9049,27 @@ function bodyPose(fr, mpu){
 }
 // Called as the view draws: the body put where the video playing beside it is, if it's of a go with one. Whether it's
 // acting (playing), so that the view keeps drawing every frame.
-function bodyTick(){
-  const b = betaState, mid = shownMesh, btn = $('#ytpip .bodybtn');
-  if (bodyState.mid !== mid) {     // another mesh: its own bodies, asked for once it's shown with a video playing
+function bodyMesh(mid){
+  if (bodyState.mid !== mid) {     // another mesh: its own bodies, asked for once it's shown with a video playing or its beta listed
     bodyState.group?.removeFromParent();
     bodyCamFree();
     Object.assign(bodyState, { mid, goes: null, asked: false, data: new Map(), group: null, parts: null, shown: null });
   }
-  const t = yt && b?.mid === mid ? ytTime() : null;
-  if (t != null && !bodyState.asked && mid) {
+}
+// A mesh's goes with a body (null until they've come; the beta list's drawn again then)
+function bodyFor(mid){
+  bodyMesh(mid);
+  if (!bodyState.asked && mid) {
     bodyState.asked = true;
-    api(`/api/meshes/${mid}/body`).then(r => { if (bodyState.mid === mid) bodyState.goes = r.goes || []; }).catch(() => {});
+    api(`/api/meshes/${mid}/body`).then(r => { if (bodyState.mid === mid) { bodyState.goes = r.goes || []; if (bodyState.goes.length) renderBetaVids(); } }).catch(() => {});
   }
+  return bodyState.goes;
+}
+function bodyTick(){
+  const b = betaState, mid = shownMesh, btn = $('#ytpip .bodybtn');
+  bodyMesh(mid);
+  const t = yt && b?.mid === mid ? ytTime() : null;
+  if (t != null) bodyFor(mid);
   const go = t == null ? null : (bodyState.goes || []).find(g => g.url === yt.v?.url && t >= g.t0 - BODY_MARGIN && t <= g.t1 + BODY_MARGIN);
   if (btn) { btn.hidden = !go; btn.setAttribute('aria-pressed', String(bodyState.on)); }
   let data = go && bodyState.data.get(go.key);
@@ -11263,7 +11290,7 @@ function userChip(u, x){
   return `<span class="uchip" data-uid="${esc(u.id)}"><button class="uicbtn" data-uid="${esc(u.id)}" title="${esc(profileSay(u))}">${iconHtml(u, 22)}</button>${esc(u.name)}${x ? `<button class="sm sec x" title="${esc(x)}" aria-label="${esc(x)}">✕</button>` : ''}</span>`;
 }
 function bindUserChips(el){
-  el.querySelectorAll('.uicbtn').forEach(b => b.onclick = ev => { ev.stopPropagation(); ev.preventDefault(); openProfile(b.dataset.uid); });
+  el.querySelectorAll('.uicbtn,.uname').forEach(b => b.onclick = ev => { ev.stopPropagation(); ev.preventDefault(); openProfile(b.dataset.uid); });
 }
 async function openProfile(uid){
   let u = profiles.get(uid);
