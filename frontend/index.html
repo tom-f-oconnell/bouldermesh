@@ -418,7 +418,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   @media (max-width:860px){ #vbetadbg{left:8px;right:8px;top:8px;width:auto;max-height:60%} }
   /* YouTube's player (playVideo()): over the view's bottom right, above Rate; on a phone across the foot, in the beta
      list's place (they take turns: List, and the list's Back to the video). Never smaller than YouTube's 200 px. */
-  #ytpip{position:absolute;right:12px;bottom:52px;z-index:4;width:400px;max-width:calc(100% - 24px);box-sizing:border-box;
+  #ytpip{position:absolute;right:12px;bottom:max(52px,calc(var(--vcorner-h,22px) + 24px + var(--vextra-h,0px)));    /* over Compare with prior and Newest */
+    z-index:4;width:400px;max-width:calc(100% - 24px);box-sizing:border-box;
     background:var(--overlay);border:1px solid var(--line);border-radius:6px;padding:6px;font-size:12px} #ytpip[hidden],#ytpip.folded{display:none}
   #ytpip.big{width:min(720px,calc(100% - 24px))}
   #ytpip .head{display:flex;align-items:center;gap:6px;margin-bottom:5px} #ytpip .head b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -436,6 +437,10 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     #ytpip,#ytpip.big{left:8px;right:8px;width:auto;max-width:none;bottom:calc(var(--vbl-h,30px) + 26px);font-size:13px}
     #ytpip .bigger{display:none} #ytpip .tolist{display:inline-block} #ytpip .frame.file{max-height:36vh}
     #viewer.ytopen:not(.ytfolded) #vbetavids{display:none}
+    /* on a phone, while a video plays beside the view, it alone at the foot: the bottom row's buttons and the stray
+       pieces' Edit come back once it's closed or folded away (List) */
+    #viewer.ytopen:not(.ytfolded) :is(#vbl,#vcorner,#vextra,#pieces.closed){display:none!important}
+    #viewer.ytopen:not(.ytfolded) #ytpip{bottom:8px}
     #viewer.ytopen:not(.ytfolded) #vbetadbg{max-height:calc(100% - 340px)}
   }
   #pieces{display:none;max-height:100%;overflow:auto;box-sizing:border-box;background:var(--overlay);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:12px;z-index:2}
@@ -2524,6 +2529,7 @@ function bottomRow(){
   vEl.style.setProperty('--vcorner-w', (lefts.length ? right - Math.min(...lefts) : 0) + 'px');
   vEl.style.setProperty('--vbl-h', $('#vbl').offsetHeight + 'px');
   vEl.style.setProperty('--vcorner-h', $('#vcorner').offsetHeight + 'px');
+  vEl.style.setProperty('--vextra-h', $('#vextra').offsetHeight + 'px');
 }
 const bottomWatch = new ResizeObserver(bottomRow);
 for (const e of [$('#vcorner'), $('#ratebtn'), $('#vbl'), $('#vextra')]) bottomWatch.observe(e);
