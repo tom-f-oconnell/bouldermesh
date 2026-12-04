@@ -307,6 +307,9 @@ class Mesh:
         return View(self, cam, size)
 
 
+LEVEL_GROWTH = 4    # View: each size of triangle's cells this many times as wide as the last's
+
+
 class View:
     """A mesh as one placed photo's camera sees it: each triangle's bounding sphere projected into the
     photo once, and filed by where it lands, so that a ray through a pixel is only tested against the
@@ -329,26 +332,43 @@ class View:
         front, x, y, rad = front[seen], x[seen], y[seen], rad[seen]
         finite = rad[np.isfinite(rad)]
         self.CELL = max(float(np.quantile(finite, 0.98)), 1e-4) if finite.size else 1.0
-        small = rad <= self.CELL
-        self.big = front[~small]
-        ids = self._cell(x[small], y[small])
-        order = np.argsort(ids)
-        self.ids, self.tri = ids[order], front[small][order]
+        # filed by size: in cells as wide as the most of them, and the bigger in cells LEVEL_GROWTH times as wide again,
+        # and again, each in cells at least its own width (a ray meets one only where its centre is in a cell next to
+        # the ray's); only those so near that they're unbounded are tried by every ray
+        self.big = front[~np.isfinite(rad)]
+        self.levels = []      # (cell width, ids sorted, triangles in that order)
+        cell, left = self.CELL, np.isfinite(rad)
+        while left.any():
+            here = left & (rad <= cell)
+            ids = self._cell(x[here], y[here], cell)
+            order = np.argsort(ids)
+            self.levels.append((cell, ids[order], front[here][order]))
+            left &= ~here
+            cell *= LEVEL_GROWTH
         self.origin = -R.T @ t
         self.R = R
 
-    def _cell(self, x, y):
+    def _cell(self, x, y, cell=None):
         import numpy as np
-        return np.floor(np.asarray(x) / self.CELL).astype(np.int64) * 1_000_003 + np.floor(np.asarray(y) / self.CELL).astype(np.int64)
+        cell = cell or self.CELL
+        return np.floor(np.asarray(x) / cell).astype(np.int64) * 1_000_003 + np.floor(np.asarray(y) / cell).astype(np.int64)
+
+    def near(self, x, y):
+        """The triangles a ray through x, y (as normalized() gives) may meet."""
+        import numpy as np
+        out = [self.big]
+        for cell, ids, tri in self.levels:
+            keys = [self._cell(x + dx * cell, y + dy * cell, cell) for dx in (-1, 0, 1) for dy in (-1, 0, 1)]
+            lo, hi = np.searchsorted(ids, keys, "left"), np.searchsorted(ids, keys, "right")
+            out += [tri[a:b] for a, b in zip(lo, hi) if b > a]
+        return np.concatenate(out)
 
     def hit(self, uv, normal: bool = False):
         """Where the ray through pixel uv meets the mesh, and its depth along the camera's axis, or (None, None);
         with normal, also the unit normal of the triangle it meets, or None."""
         import numpy as np
         x, y = normalized(self.cam, self.size, uv)
-        keys = [self._cell(x + dx * self.CELL, y + dy * self.CELL) for dx in (-1, 0, 1) for dy in (-1, 0, 1)]
-        lo, hi = np.searchsorted(self.ids, keys, "left"), np.searchsorted(self.ids, keys, "right")
-        near = np.concatenate([self.big, *(self.tri[a:b] for a, b in zip(lo, hi))])
+        near = self.near(x, y)
         if not near.size:
             return (None, None, None) if normal else (None, None)
         d = self.R.T @ np.array([x, y, 1.0])

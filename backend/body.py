@@ -77,7 +77,7 @@ TIP_R, BONE_R = .008, .009      # metres: a fingertip's pad to its bone; a finge
 TURN_W, CURL_W, WRIST_W = .6, .3, .1    # a hand's turn and a finger's curl, per radian; past a wrist's limits, per degree
 WRIST = {"flex": (-70, 80), "side": (-25, 25), "turn": (-15, 170)}      # degrees
 FOOT_ON, FOOT_CLEAR = .07, .03      # metres: a foot's end on the rock within FOOT_ON; clear of it by FOOT_CLEAR more
-SDF_WORKERS = 4     # threads for the rock's distance from many points at once
+SDF_WORKERS = 4     # threads for the rock's distance from many points at once, at most (fewer where fewer cores)
 
 
 def key(go: dict, mpu: float | None) -> str:
@@ -141,6 +141,7 @@ class Rock:
         import numpy as np
         from scipy.spatial import cKDTree
         import beta
+        import cores
         self.mesh = beta.Mesh(*beta.geometry(mesh_dir))
         N = np.zeros_like(self.mesh.V)
         fn = np.cross(self.mesh.e1, self.mesh.e2)
@@ -149,11 +150,12 @@ class Rock:
         self.N = N / np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-12)
         self.V = self.mesh.V
         self.tree = cKDTree(self.V)
+        self.workers = min(SDF_WORKERS, cores.cpu_budget())
 
     def sdf(self, P):
         import numpy as np
         P = np.atleast_2d(np.asarray(P, float))
-        _, i = self.tree.query(P, workers=SDF_WORKERS if len(P) >= 1000 else 1)    # the solve's many guesses at once
+        _, i = self.tree.query(P, workers=self.workers if len(P) >= 1000 else 1)    # the solve's many guesses at once
         return np.einsum("ij,ij->i", P - self.V[i], self.N[i])
 
     def normal(self, p):
@@ -894,10 +896,24 @@ def _camera_forked(cam: dict, pose: dict, size: tuple[int, int]) -> dict | None:
     return video_camera(_FORKED["rock"], cam, pose, size)
 
 
-def observe(rock: Rock, sam: "Sam | None", mesh_dir: Path, video: Path, go: dict, tmp: Path, progress=None, pool=None) -> dict:
+def observe(rock: Rock, sam: "Sam | None", mesh_dir: Path, video: Path, go: dict, tmp: Path, progress=None, pool=None,
+            stream=None) -> dict:
     """What a go's frames show, for solve(): beta's poses of it, each frame's own camera (video_camera()) and SAM's body
     (Sam.frame()), by str(round(t, 2)). The part on the GPU. pool: processes forked with _FORKED's rock, to find the
-    frames' cameras in while SAM looks at them, rather than each before its SAM."""
+    frames' cameras in while SAM looks at them, rather than each before its SAM. stream: a queue to put it on as it's
+    found, for a solve to follow SAM frame by frame (_Arriving): ("start", what's known first), ("cams", every frame's
+    camera) once all are, ("sam", key, SAM's body or None) each frame, then ("end",). In two parts, which make() calls
+    apart: _prepare() before SAM is loaded, then _look()."""
+    try:
+        return _look(rock, sam, _prepare(rock, mesh_dir, video, go, tmp, pool, stream), progress, stream)
+    finally:
+        if stream is not None:
+            stream.put(("end",))
+
+
+def _prepare(rock: Rock, mesh_dir: Path, video: Path, go: dict, tmp: Path, pool, stream) -> dict:
+    """observe()'s first part, which needs no GPU: the go's frames cut from the video into tmp, their cameras asked
+    of the pool."""
     import cv2
     import numpy as np
     import beta
@@ -910,8 +926,11 @@ def observe(rock: Rock, sam: "Sam | None", mesh_dir: Path, video: Path, go: dict
     if not frames:
         raise ValueError("beta has no poses of the climber in it")
     cams = {c["name"]: c for c in json.loads((mesh_dir / "cameras.json").read_text())}
-    vcams, sams, n = {}, {}, 0
     begin = max(0.0, float(np.floor(go["t0"] * beta.FPS)) / beta.FPS)     # on beta's grid of frames: (i + 0.5) / FPS
+    seen = {"frames": frames, "cams": cams, "contacts": contacts_of(v), "sizing": poses}
+    if stream is not None:
+        stream.put(("start", seen))
+    tmp.mkdir(parents=True, exist_ok=True)
     todo, size = [], None     # each frame: its file, beta's pose of it, and its camera (to come, from the pool)
     for t, path in beta.frames_from(video, tmp, begin, go["t1"] - begin + 1 / beta.FPS):
         f = min(frames, key=lambda x: abs(x["t"] - t))
@@ -922,6 +941,16 @@ def observe(rock: Rock, sam: "Sam | None", mesh_dir: Path, video: Path, go: dict
             img = cv2.imread(str(path))
             size = (img.shape[1], img.shape[0]) if img is not None else None
         todo.append((path, f, pool.apply_async(_camera_forked, (cams[f["ref"]], f, size)) if pool and size else None))
+    return {"seen": seen, "todo": todo, "tmp": tmp}
+
+
+def _look(rock: Rock, sam: "Sam | None", ready: dict, progress, stream) -> dict:
+    """observe()'s second part: SAM through the frames _prepare() cut (deleting them), each frame's camera had."""
+    import cv2
+    seen, todo = ready["seen"], ready["todo"]
+    frames, cams = seen["frames"], seen["cams"]
+    vcams, sams, n = {}, {}, 0
+    told = stream is None
     for path, f, vc in todo:
         img = cv2.imread(str(path))
         path.unlink(missing_ok=True)
@@ -931,16 +960,69 @@ def observe(rock: Rock, sam: "Sam | None", mesh_dir: Path, video: Path, go: dict
         vc = vc.get() if vc else video_camera(rock, cams[f["ref"]], f, (img.shape[1], img.shape[0]))
         if vc:
             vcams[k] = vc
-        if sam:
-            got = sam.frame(cv2.cvtColor(img, cv2.COLOR_BGR2RGB), f, vc["lens"]["params"][0] if vc else None)
-            if got:
-                sams[k] = got
+        if not told and all(x[2] is not None and x[2].ready() for x in todo):     # the solve sizes the climber from them first
+            stream.put(("cams", _all_cameras(todo, vcams)))
+            told = True
+        got = sam.frame(cv2.cvtColor(img, cv2.COLOR_BGR2RGB), f, vc["lens"]["params"][0] if vc else None) if sam else None
+        if got:
+            sams[k] = got
+        if stream is not None:
+            stream.put(("sam", k, got))
         n += 1
         if progress:
             progress(n / len(frames))
-    for d in tmp.glob("cut*"):
+    for d in ready["tmp"].glob("cut*"):
         shutil.rmtree(d, ignore_errors=True)
-    return {"frames": frames, "cams": cams, "vcams": vcams, "sams": sams, "contacts": contacts_of(v), "sizing": poses}
+    if not told:
+        stream.put(("cams", vcams))
+    return {**seen, "vcams": vcams, "sams": sams}
+
+
+def _all_cameras(todo: list, have: dict) -> dict:
+    """Every frame's own camera, those still to be had from observe()'s pool (all ready) too."""
+    out = dict(have)
+    for _, f, vc in todo:
+        k = str(round(f["t"], 2))
+        if k not in out and vc is not None and vc.successful() and vc.get():
+            out[k] = vc.get()
+    return out
+
+
+class _Arriving:
+    """SAM's bodies of a go's frames as observe() puts them on its stream, for solve() to follow it frame by frame: a
+    frame's (get()) waits until it, or a later frame's, or the end, has come."""
+
+    def __init__(self, q):
+        self.q, self.got, self.at, self.ended, self.start, self.cams = q, {}, -1.0, False, None, None
+
+    def _next(self) -> None:
+        msg = self.q.get()
+        if msg[0] == "start":
+            self.start = msg[1]
+        elif msg[0] == "cams":
+            self.cams = msg[1]
+        elif msg[0] == "sam":
+            self.at = float(msg[1])
+            if msg[2]:
+                self.got[msg[1]] = msg[2]
+        else:
+            self.ended = True
+
+    def until(self, what: str):
+        """The start's or the cameras' message, once come; None if the stream ended without it."""
+        while getattr(self, what) is None and not self.ended:
+            self._next()
+        return getattr(self, what)
+
+    def get(self, k: str, default=None):
+        while k not in self.got and not self.ended and float(k) > self.at:
+            self._next()
+        return self.got.get(k, default)
+
+    def values(self):
+        while not self.ended:
+            self._next()
+        return self.got.values()
 
 
 def finish(rock: Rock, mesh_dir: Path, go: dict, seen: dict, log=print) -> dict:
@@ -982,69 +1064,88 @@ def finish(rock: Rock, mesh_dir: Path, go: dict, seen: dict, log=print) -> dict:
 _FORKED: dict = {}      # what solving processes share with the one that forked them: the rock, the mesh's folder, the log
 
 
-def _finish_forked(go: dict, seen: dict) -> tuple[dict, list[str]]:
+def _finish_streamed(go: dict, q) -> tuple[dict, list[str]]:
+    """finish() of a go as observe() streams it (q), in a process forked with _FORKED's: what it made, and its log."""
+    stream = _Arriving(q)
+    seen = stream.until("start")
+    vcams = stream.until("cams")
+    if seen is None or vcams is None:
+        stream.values()
+        raise ValueError("its frames weren't looked at")
     lines: list[str] = []
-    return finish(_FORKED["rock"], _FORKED["mesh_dir"], go, seen, lines.append), lines
+    return finish(_FORKED["rock"], _FORKED["mesh_dir"], go, {**seen, "vcams": vcams, "sams": stream}, lines.append), lines
 
 
 def make(mesh_dir: Path, videos: dict[str, Path], goes: list[dict], out: Path, weights: Path | None, log=print, report=None,
          device: str | None = None, procs: int | None = None) -> dict:
     """Bodies of goes (goes_wanted()'s, each with its key) into out/: a GO_FILE each, and FILE, what was made and what
-    failed. First every frame of them on the GPU, in one turn of it (observe()), then the solves on the CPU, procs at
-    once (finish()). videos: each go's video file, by url. weights: SAM 3D Body's (SAM_FILES); without them the bodies
-    have no SAM to guide them (as a test's)."""
-    import concurrent.futures
+    failed. Every frame of them on the GPU, in one turn of it (observe()), and the solves on the CPU, procs at once
+    (finish()), each following its go's frames as SAM gets through them. videos: each go's video file, by url. weights:
+    SAM 3D Body's (SAM_FILES); without them the bodies have no SAM to guide them (as a test's)."""
     import multiprocessing
+    import cores
     out.mkdir(parents=True, exist_ok=True)
     rock = Rock(mesh_dir)
-    made, failed, seen = {}, {}, {}
+    made, failed = {}, {}
     say = lambda go, e: (log(f"body: {go['url']} {go['t0']:.2f}-{go['t1']:.2f} s FAILED: {type(e).__name__}: {e}"),  # noqa: E731
                          failed.__setitem__(go["key"], f"{type(e).__name__}: {e}"[:300]))
     tmp = Path(tempfile.mkdtemp(prefix="body-"))
+    _FORKED.update(rock=rock, mesh_dir=mesh_dir)
+    ctx = multiprocessing.get_context("fork")
+    procs = max(1, min(len(goes), procs or min(4, cores.cpu_budget())))
     try:
-        def observe_all(sam, pool):
-            for n, go in enumerate(goes):
+        # all forked now, before SAM starts CUDA here, which a forked process mustn't inherit
+        with ctx.Pool(max(1, min(8, cores.cpu_budget() - 1))) as cams, ctx.Manager() as manager, ctx.Pool(procs) as solves:
+            running, prepared = [], {}
+            for go in goes:     # each go's frames cut, and their cameras begun, while SAM loads (or waits for the GPU)
+                q = manager.Queue()
+                running.append((go, solves.apply_async(_finish_streamed, (go, q))))
                 try:
                     if not videos.get(go["url"]):
                         raise ValueError("its video wasn't sent")
-                    seen[go["key"]] = observe(rock, sam, mesh_dir, videos[go["url"]], go, tmp,
-                                              lambda f, n=n: report and report(.5 * (n + f) / len(goes)), pool)
+                    prepared[go["key"]] = (q, _prepare(rock, mesh_dir, videos[go["url"]], go, tmp / go["key"], cams, q))
                 except Exception as e:  # noqa: BLE001 - said, and the other goes still made
-                    if "CUDA" in str(e) or type(e).__name__ == "OutOfMemoryError":
-                        raise       # this machine's GPU, not the go: the job fails, and isn't kept as the go's failing
                     say(go, e)
-        _FORKED.update(rock=rock, mesh_dir=mesh_dir)
-        # forked now, before SAM starts CUDA here, which a forked process mustn't inherit
-        with multiprocessing.get_context("fork").Pool(max(1, min(8, (os.cpu_count() or 2) - 1))) as pool:
+                    q.put(("end",))
+
+            def look_all(sam):
+                for n, go in enumerate(goes):
+                    if go["key"] not in prepared:
+                        continue
+                    q, ready = prepared[go["key"]]
+                    try:
+                        _look(rock, sam, ready, lambda f, n=n: report and report(.5 * (n + f) / len(goes)), q)
+                    except Exception as e:  # noqa: BLE001 - said, and the other goes still made
+                        if "CUDA" in str(e) or type(e).__name__ == "OutOfMemoryError":
+                            raise       # this machine's GPU, not the go: the job fails, and isn't kept as the go's failing
+                        say(go, e)
+                    finally:
+                        q.put(("end",))
             if weights:
                 import gputurn
                 import torch
                 with gputurn.turn("SAM 3D Body", log):
                     sam = Sam(weights, device or ("cuda" if torch.cuda.is_available() else "cpu"))
-                    observe_all(sam, pool)
+                    look_all(sam)
                     del sam
             else:
-                observe_all(None, pool)
+                look_all(None)
+            for done, (go, res) in enumerate(running, 1):
+                try:
+                    got, lines = res.get()
+                    if go["key"] in failed:
+                        continue
+                    for line in lines:
+                        log(line)
+                    write_json(out / GO_FILE.format(key=go["key"]), {**got, "key": go["key"]})
+                    made[go["key"]] = {k: got[k] for k in ("url", "t0", "t1", "sent", "climb")} | {"frames": len(got["frames"])}
+                except Exception as e:  # noqa: BLE001
+                    if go["key"] not in failed:
+                        say(go, e)
+                if report:
+                    report(.5 + .5 * done / len(running))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    todo = [go for go in goes if go["key"] in seen]
-    procs = max(1, min(len(todo), procs or min(4, os.cpu_count() or 1)))
-    done = 0
-    with concurrent.futures.ProcessPoolExecutor(procs, mp_context=multiprocessing.get_context("fork")) as pool:
-        running = {pool.submit(_finish_forked, go, seen[go["key"]]): go for go in todo}
-        for fut in concurrent.futures.as_completed(running):
-            go = running[fut]
-            try:
-                got, lines = fut.result()
-                for line in lines:
-                    log(line)
-                write_json(out / GO_FILE.format(key=go["key"]), {**got, "key": go["key"]})
-                made[go["key"]] = {k: got[k] for k in ("url", "t0", "t1", "sent", "climb")} | {"frames": len(got["frames"])}
-            except Exception as e:  # noqa: BLE001
-                say(go, e)
-            done += 1
-            if report:
-                report(.5 + .5 * done / len(todo))
     record = {"version": VERSION, "goes": made, "failed": failed, "made": time.time()}
     write_json(out / FILE, record)
     return record
