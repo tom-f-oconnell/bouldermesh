@@ -512,6 +512,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #rate{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
   #rate[hidden],#ratemenu[hidden]{display:none}
   #detail[hidden]{display:none} #detail.busy{pointer-events:none;opacity:.8}
+  #detail svg.up{width:.85em;height:1em;vertical-align:-.12em}
   #ratemenu{display:flex;flex-direction:column;gap:6px;width:min(300px,calc(100vw - 48px));padding:8px;border-radius:8px;
     background:var(--overlay);border:1px solid var(--line);box-shadow:0 4px 16px rgba(0,0,0,.3);font-size:12px}
   #ratemenu .seg{margin-left:0;align-self:flex-start} #ratemenu .seg button{padding:4px 12px}
@@ -4325,9 +4326,12 @@ function linkRate(d){
   return d.firstBytes / Math.max((performance.now() - d.began) / 1000, .05);
 }
 // The button for more of a mesh's detail, at the view's top right (in the apps' bar there): short words, the rest in its title
+const UP_ARROW = '<svg class="up" viewBox="0 0 12 14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 12.5V2M1.8 6.2 6 2l4.2 4.2"/></svg>';
 function showDetail(text, onclick, title = ''){
   const el = $('#detail');
   el.hidden = !text; el.textContent = text || ''; el.onclick = onclick || null; el.title = title;
+  // the font's ↑ is a hairline: a bolder one drawn in its place
+  if (text?.startsWith('↑')) { el.textContent = text.slice(1); el.insertAdjacentHTML('afterbegin', UP_ARROW); }
   el.classList.toggle('busy', !onclick);
 }
 function stopDetail(){ detailLoad?.abort.abort(); detailLoad = null; showDetail(''); }
@@ -8575,11 +8579,13 @@ function playFile(v, t){
   renderClips();
 }
 // the videos the player's row offers beside v, in the list's order: those uploaded here and playable of its merged
-// group, or of a climb it's of (a climb's beta split across clips), or of no climb as it is
+// group, or the same climber's of a climb it's of (a climb's beta split across clips), or of no climb as it is
 function fileRow(b, v){
+  // whose: its climber's account, else the name it's listed under, so one climber's clips aren't offered beside another's
   const head = x => x.into || x.tag, cs = new Set(v.climbs || []);
+  const who = x => x.climber_profile?.id || x.label || [x.climber, x.name].find(n => n && n !== 'anonymous') || null;
   const row = (b?.found?.videos || []).filter(x => fileLink(x) && (x.tag === v.tag || head(x) === head(v)
-    || (x.climbs || []).some(c => cs.has(c)) || !cs.size && !x.climbs?.length));
+    || who(x) && who(x) === who(v) && ((x.climbs || []).some(c => cs.has(c)) || !cs.size && !x.climbs?.length)));
   if (!row.some(x => x.tag === v.tag)) row.unshift(v);
   const mine = new Set(mergedWith(b, v).map(x => x.tag));
   return [...row.filter(x => mine.has(x.tag)), ...row.filter(x => !mine.has(x.tag))];
