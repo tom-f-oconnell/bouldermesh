@@ -40,7 +40,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #prefs .gymoff{display:none!important}
   .prefsbtn[aria-expanded=true]{background:var(--line)}
   /* icons in buttons as tall as the words in their neighbours: the line keeps the height of a small button's text */
-  .prefsbtn .gear{font-size:15px;line-height:0;vertical-align:-1px} #vinfo svg,#vshare svg,#vreport svg,.cardshare svg,.cardembed svg,.cardreplica svg{width:14px;height:14px;vertical-align:-3px}
+  .prefsbtn .gear{font-size:15px;line-height:0;vertical-align:-1px} #vinfo svg,#vshare svg,#vreport svg,#vldraw svg,#pieces .edit svg,.cardshare svg,.cardembed svg,.cardreplica svg{width:14px;height:14px;vertical-align:-3px}
   #vinfo[aria-pressed=true]{background:var(--line)} #vinfo{position:relative}
   #vinfo.dot::after{content:'';position:absolute;top:2px;right:2px;width:6px;height:6px;border-radius:50%;background:var(--warn)}
   .seg button{background:transparent;color:var(--mute);border:0;border-radius:0;padding:3px 8px;font-size:12px} .seg button.on{color:var(--fg);background:var(--line)}
@@ -305,7 +305,11 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   /* top right: Open climb, then its stray pieces under it; on a phone the notes follow them down the view */
   #vtop{display:contents} #vtopr{position:absolute;top:12px;right:12px;z-index:3;display:flex;flex-direction:column;align-items:flex-end;gap:6px;
     max-width:340px;max-height:calc(100% - 60px);pointer-events:none} #vtopr>*{pointer-events:auto}
+  /* its name (and area) at the top left, over the view: on a computer too, though the bar above says it as well */
   #vtitle{display:none} #viewing .area{opacity:.8}
+  #vtitle:has(#vname:not(:empty)){display:block;position:absolute;top:12px;left:12px;max-width:calc(100% - 48px - var(--vtopr-w,0px));font-size:12px;line-height:1.35;
+    box-sizing:border-box;padding:2px 8px;border-radius:10px;background:var(--overlay-soft);color:var(--fg);pointer-events:none;z-index:2}
+  #vname,#varea{white-space:nowrap;overflow:hidden;text-overflow:ellipsis} #varea{font-size:11px;color:var(--mute)} #varea:empty{display:none}
   #linkmenu{position:absolute;z-index:4;display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:8px;
     background:var(--overlay);border:1px solid var(--line);box-shadow:0 4px 16px rgba(0,0,0,.3);max-width:calc(100% - 16px)}
   /* a card's replica button's menu: the gym (or board) to set its climb in */
@@ -359,7 +363,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     flex-wrap:wrap-reverse;max-width:calc(100% - 32px - var(--vcorner-w,0px))}    /* a row up when the corner's buttons leave too little room */
   /* the view's bottom row of buttons (Beta, Rate, the notes' and report buttons) all one height */
   #vbeta,#vbadd,#vlines,#vldraw,#ratebtn,#vcorner>button,#vprior{height:var(--vbeta-h);box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;padding-top:0;padding-bottom:0}
-  #vbeta[hidden],#vbadd[hidden],#vlines[hidden],#vldraw[hidden],#vcorner>button[hidden]{display:none}
+  #vbeta[hidden],#vbadd[hidden],#vlines[hidden],#vldraw[hidden],#vcorner>button[hidden],#vprior[hidden]{display:none}
   #vbeta[aria-pressed=true],#vbadd[aria-pressed=true],#vlines[aria-pressed=true],#vldraw[aria-pressed=true]{background:var(--acc);color:var(--acc-fg);border-color:var(--acc)}
   #vbadd{min-width:var(--vbeta-h);padding-left:6px;padding-right:6px;font-weight:600}
   #vbl .bpair{display:inline-flex;align-items:center;gap:4px} #vbl .bpair:not(:has(>:not([hidden]))){display:none}     /* a button and its +, never a row apart */
@@ -400,7 +404,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #vbetavids .bv :is(.dbg,.vrename,.vhide,.vholds,.vcopy),#vbetavids .bvdo button,#vbetavids .bstatus .find{flex:none;padding:0 5px;font-size:11px;line-height:1.5}
   #vbetavids .bvdo{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;padding:2px 4px 4px 22px} #vbetavids .bvdo label{display:inline-flex;align-items:center;gap:4px}
   #vbetavids .bvdo select{font-size:11px;padding:0 2px;height:auto;width:auto}
-  #vbetavids .ofset .bvdo{padding-left:4px} #vbetavids .bstatus{border-top:1px solid var(--line);margin-top:6px;padding:5px 4px 2px} #vbetavids .bvhead.barehead{margin:6px 4px 2px;width:calc(100% - 4px)}
+  #vbetavids .ofset .bvdo{padding-left:4px} #vbetavids .bstatus{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:flex-end;gap:4px 8px;border-top:1px solid var(--line);margin-top:6px;padding:5px 4px 2px}
+  #vbetavids .bstatus .bsay{flex:1 1 12em;min-width:0} #vbetavids .bstatus .offl{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;cursor:pointer} #vbetavids .bvhead.barehead{margin:6px 4px 2px;width:calc(100% - 4px)}
   #vbetavids :is(.vholds,.setholds)[aria-pressed=true]{background:var(--acc);color:var(--bg)}
   #vbetavids:has(.vholdlist){max-height:60%} #vbetavids .vholdlist{max-height:none;margin:2px 0 6px 22px}
   @media (max-width:560px){ #vbetavids .bv:has(.vrename){flex-wrap:wrap} #vbetavids .bv:has(.vrename)::after{content:'';flex-basis:100%;order:1}
@@ -427,9 +432,6 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #ytpip .frame{position:relative;width:100%;aspect-ratio:16/9;min-height:200px;background:#000;border-radius:4px;overflow:hidden}
   #ytpip iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
   #ytpip .frame.file{max-height:min(50vh,420px)} #ytpip .frame video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:none} #ytpip .frame video.on{display:block}
-  #ytpip .clips{display:flex;gap:4px;overflow-x:auto;margin-bottom:5px} #ytpip .clips[hidden]{display:none}
-  #ytpip .clips button{flex:none;max-width:12em;padding:0 6px;line-height:1.5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  #ytpip .clips button[aria-pressed=true]{border-color:var(--acc);color:var(--acc)}
   #ytpip .say{color:var(--mute);margin-top:5px;line-height:1.35} #ytpip .say:empty{display:none}
   #viewer.ytopen:not(.ytfolded) #vbetadbg{max-height:calc(100% - 360px)}
   #vbetavids .ytback{display:block;width:100%;margin:2px 0 5px} #vbetavids .bv .gplay{flex:none;padding:0 5px;font-size:11px;line-height:1.5}
@@ -438,19 +440,18 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     #ytpip .bigger{display:none} #ytpip .tolist{display:inline-block} #ytpip .frame.file{max-height:36vh}
     #viewer.ytopen:not(.ytfolded) #vbetavids{display:none}
     /* on a phone, while a video plays beside the view, it alone at the foot: the bottom row's buttons and the stray
-       pieces' Edit come back once it's closed or folded away (List) */
+       pieces' pencil come back once it's closed or folded away (List) */
     #viewer.ytopen:not(.ytfolded) :is(#vbl,#vcorner,#vextra,#pieces.closed){display:none!important}
     #viewer.ytopen:not(.ytfolded) #ytpip{bottom:8px}
     #viewer.ytopen:not(.ytfolded) #vbetadbg{max-height:calc(100% - 340px)}
   }
   #pieces{display:none;max-height:100%;overflow:auto;box-sizing:border-box;background:var(--overlay);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:12px;z-index:2}
-  #pieces.closed{background:none;border:0;padding:0;overflow:visible}     /* not being edited: its Edit button alone */
+  #pieces.closed{background:none;border:0;padding:0;overflow:visible}     /* not being edited: its pencil alone */
   #pieces .foldrow{margin-top:8px} #pieces .foldrow .vfold{margin-top:6px} #pieces .row{margin-top:6px;gap:6px;flex-wrap:wrap}
-  /* Done where Edit was, the same size (each holds the other's word, unseen), so a second click there closes it; the
-     words and buttons wrap to the width of the tools' row rather than widening the box */
-  #pieces .pbtn{display:inline-grid} #pieces .pbtn>span{grid-area:1/1} #pieces .pbtn>span+span{visibility:hidden}
+  /* Done at the top right, about where its pencil was; the words and buttons wrap to the width of the tools' row rather
+     than widening the box */
   #pieces .done{border:1px solid var(--acc)} #pieces .phead{display:flex;align-items:flex-start;gap:8px}
-  #pieces .phead .done{flex:none;margin:-8px -10px 0 0} #pieces .narrow{contain:inline-size} #pieces .phead .narrow{flex:1;min-width:12em}
+  #pieces .phead .done{flex:none} #pieces .narrow{contain:inline-size} #pieces .phead .narrow{flex:1;min-width:12em}
   #pieces .tools{margin-left:0} #pieces .tools button{padding:4px 8px} #pieces label{display:inline-flex;gap:4px;align-items:center}
   #stroke{position:absolute;pointer-events:none;z-index:1;overflow:visible}
   #stroke polyline,#stroke polygon{fill:none;stroke:var(--acc);stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round}
@@ -508,6 +509,11 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #cmplegend select{width:auto;padding:1px 4px;font-size:12px} #cmplegend .cap{color:var(--mute)} #cmplegend .stats{font-variant-numeric:tabular-nums}
   #cmpsay{flex:1 1 100%;min-width:0;font-size:12px} #cmpsay.warn{color:var(--warn)} #cmpsay:empty{display:none}
   #viewer.local #hud,#viewer.local #vvia{display:none}
+  @media (min-width:861px){
+    /* what's at the top left and middle moved down under the name (--vtitle-h, fitTitle()) */
+    #viewer:has(#vback:not([hidden])) #vtitle{left:92px;max-width:calc(100% - 128px - var(--vtopr-w,0px))}
+    #hud,#vvia,#localbar{top:calc(12px + var(--vtitle-h,0px))} #viewnote{top:calc(40px + var(--vtitle-h,0px))} #vnotes{top:calc(60px + var(--vtitle-h,0px))}
+  }
   @media (max-width:860px){ #localbar,#localbar.two{top:44px;left:8px;right:8px;transform:none;width:auto;max-width:none;max-height:60%;overflow:auto} }
   #vcorner{position:absolute;right:12px;bottom:12px;z-index:3;display:flex;align-items:flex-end;gap:6px}   /* Rate, then the notes' button */
   /* over the scene's ground, which can be as dark as their text: a halo of the page's background round the text and icons,
@@ -651,9 +657,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     #vclimb{top:6px;right:8px} #vtitle{max-width:calc(100% - 24px - var(--vtopr-w,0px))!important}
     #vback{top:6px;left:8px;font-size:14px;padding:4px 12px} #viewer:has(#vback:not([hidden])) #vtitle{left:92px;max-width:calc(100% - 108px - var(--vtopr-w,0px))!important}
     #viewer:has(#vback:not([hidden])) #vtop{top:46px}
-    #vtitle:has(#vname:not(:empty)){display:block;position:absolute;top:6px;left:8px;max-width:calc(100% - 16px);font-size:12px;line-height:1.35;
-      padding:2px 8px;border-radius:10px;background:var(--overlay-soft);color:var(--fg);pointer-events:none;z-index:2}
-    #vname,#varea{white-space:nowrap;overflow:hidden;text-overflow:ellipsis} #varea{font-size:11px;color:var(--mute)} #varea:empty{display:none}
+    #vtitle:has(#vname:not(:empty)){top:6px;left:8px}
     .viewbar{overflow-x:auto} .viewbar button{white-space:nowrap} .viewbar .status{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   }
   /* the phone apps' viewer: the mesh's view alone, with no lists, header or view's bar, and no way to other meshes; the
@@ -668,7 +672,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   html.app #ratebtn,html.app #vbeta,html.app #vbadd,html.app #vlines{font-size:14px;height:34px;padding:0 12px;box-sizing:border-box} html.app #viewer{--vbeta-h:34px}
   html.app #vcorner #vinfo,html.app #vcorner #vreport,html.app #appbar>button:not([hidden]){height:34px;min-width:39px;padding:0 10px;box-sizing:border-box;
     display:inline-flex;align-items:center;justify-content:center}
-  html.app #vinfo svg,html.app #vreport svg,html.app #vshare svg{width:16px;height:16px;vertical-align:0}
+  html.app #vinfo svg,html.app #vreport svg,html.app #vshare svg,html.app #vldraw svg{width:16px;height:16px;vertical-align:0}
   html.app #vprefs .gear{font-size:19px;line-height:1;vertical-align:0} html.app #detail{font-size:14px}
 </style>
 </head>
@@ -1070,7 +1074,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
         <span class="bpair"><button class="sm sec" id="vbeta" hidden aria-pressed="false" title="Show the beta on this mesh: the holds found in its videos, and those marked by hand. Press again to hide it.">Beta</button>
         <button class="sm sec" id="vbadd" hidden aria-pressed="false" aria-label="Add beta" title="Add beta: click the rock to mark a start hold, then click a hold again for hand, finish, foot, then none. Press again to stop.">+</button></span>
         <span class="bpair"><button class="sm sec" id="vlines" hidden aria-pressed="true">Lines</button>
-        <button class="sm sec" id="vldraw" hidden aria-pressed="false" aria-label="Draw a climb's line" title="Draw a climb's line by hand, or draw one again: click the rock from its start to its top">✎</button></span>
+        <button class="sm sec" id="vldraw" hidden aria-pressed="false" aria-label="Draw a climb's line" title="Draw a climb's line by hand, or draw one again: click the rock from its start to its top"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.4 1.2l2.4 2.4-6.6 6.6-3.1.7.7-3.1zM10 2.6l2.4 2.4"/><path d="M1.5 14c1.5-1.7 2.9-1.7 4.3 0s2.9 1.7 4.3 0 2.9-1.7 4.3 0" stroke-width="1.3"/></svg></button></span>
         <div id="vlegend" hidden role="note" aria-label="What the holds' colours mean"></div>
         <div id="vold" hidden title="Made before the rules for what an area meshes last changed (which climbs make one boulder, which photos the filter keeps): to be made again under them">old</div>
       </div>
@@ -1558,6 +1562,7 @@ const isOwner = () => editor && statusCache.owner !== false;
 // The viewer's Report a problem button, beside its notes' button: the form, as a bug report about the mesh in view
 // (fbMesh, which the form shows and can drop). Its icon is one of REPORT_ICONS, drawn as the bar's others are: to swap
 // it, change REPORT_ICON's name.
+const PENCIL_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.6 1.9l2.5 2.5-8.3 8.3-3.4.8.8-3.4zM10.1 3.4l2.5 2.5"/></svg>';
 const svg16 = inner => `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
 const REPORT_ICONS = {
   bug: svg16('<ellipse cx="8" cy="9.3" rx="3.4" ry="4.4"/><path d="M5.4 6.5a2.6 2.6 0 0 1 5.2 0M6 3.4 4.8 1.8M10 3.4l1.2-1.6M4.6 9.3H1.6M14.4 9.3h-3M4.9 6.9 2.4 5.4M11.1 6.9l2.5-1.5M5.1 11.9l-2.5 1.7M10.9 11.9l2.5 1.7M8 6.6v7.1"/>'),
@@ -2854,11 +2859,13 @@ function applyPieces(){
 function pieceLabel(p){ return `${p.faces.toLocaleString()} faces · ${p.size.map(x => x < 10 ? x.toFixed(1) : x.toFixed(0)).join(' × ')}${p.id === 0 ? ' · main' : ''}`; }
 const foldHead = (label, open) => `<button class="vfold" aria-expanded="${open}" title="Click to ${open ? 'fold this away' : 'show more'}">${label}<span aria-hidden="true">${open ? '▾' : '▸'}</span></button>`;
 // how wide the top right's buttons and stray-pieces box are, those shown, for the name beside them to keep clear of
+// and how tall the name is, for what's under it to keep clear of
 function fitTitle(){
-  const w = Math.max(0, ...[...$('#vtopr').children].map(e => e.offsetWidth));
+  const w = Math.max(0, ...[...$('#vtopr').children].map(e => e.offsetWidth)), h = $('#vtitle').offsetHeight;
   $('#viewer').style.setProperty('--vtopr-w', w + 'px');
+  $('#viewer').style.setProperty('--vtitle-h', (h ? h + 6 : 0) + 'px');
 }
-{ const ro = new ResizeObserver(fitTitle); for (const e of $('#vtopr').children) ro.observe(e); }
+{ const ro = new ResizeObserver(fitTitle); for (const e of [...$('#vtopr').children, $('#vtitle')]) ro.observe(e); }
 let piecesOpen = null;      // the mesh whose stray pieces are listed: folded away on each mesh until asked for, its buttons always there
 function renderPieces(){
   const el = $('#pieces');
@@ -2878,7 +2885,7 @@ function renderPieces(){
   const r = pieces.record, hide = new Set(r.removed), hiddenFaces = r.pieces.filter(p => hide.has(p.id)).reduce((t, p) => t + p.faces, 0);
   const pct = 100 * hiddenFaces / r.faces, what = r.removed.length ? `${r.removed.length} stray piece${r.removed.length === 1 ? '' : 's'} hidden, ${pct < 0.1 ? 'under 0.1' : pct.toFixed(1)}% of faces.` : 'No pieces hidden.';
   if (!pieces.editing) {
-    el.innerHTML = `<button class="sm sec edit pbtn" title="Edit its stray pieces: ${what}"><span>Edit</span><span aria-hidden="true">Done</span></button>`;
+    el.innerHTML = `<button class="sm sec edit" aria-label="Edit its stray pieces" title="Edit its stray pieces: ${what}">${PENCIL_ICON}</button>`;
     el.querySelector('.edit').onclick = () => {     // the view stays as it is: See everything frames it all
       if (pieces.slim) return viewMesh(pieces.id);     // opened as a visitor: again, with what editing needs (slimPieces())
       pieces.editing = true; applyPieces(); renderPieces();
@@ -2887,7 +2894,7 @@ function renderPieces(){
   }
   const tools = Object.entries(TOOLS).map(([k, t]) => `<button data-tool="${k}" class="${editTool === k ? 'on' : ''}" title="${esc(t.help)}">${t.label}</button>`).join('');
   const needsAll = editTool !== 'move' && simplifiedCopy(pieces.lod);
-  el.innerHTML = `<div class="phead"><div class="narrow">${pieces.busy ? '<b>Working on it…</b>' : esc(TOOLS[editTool].help)}</div><button class="sm done pbtn"><span>Done</span><span aria-hidden="true">Edit</span></button></div>
+  el.innerHTML = `<div class="phead"><div class="narrow">${pieces.busy ? '<b>Working on it…</b>' : esc(TOOLS[editTool].help)}</div><button class="sm done">Done</button></div>
     <div class="row"><span class="seg tools">${tools}</span></div>${editTool === 'hide' ? `<div class="row narrow"><label title="Also hide the faces behind the nearest surface, inside the line"><input type="checkbox" class="behind" ${hideBehind ? 'checked' : ''}> and what's behind</label></div>` : ''}
     ${needsAll ? '<div class="row narrow"><small>This needs every face, and only a simplified copy is loaded.</small><button class="sm sec all">Load all faces</button></div>' : ''}
     <div class="row narrow"><button class="sm sec undo" ${r.undo && !pieces.busy ? '' : 'disabled'} title="Take back the last change">Undo</button><button class="sm sec fit">See everything</button><button class="sm sec redo">Back to automatic</button><button class="sm sec del" title="Show the whole mesh again. Its files were never changed.">Remove cleanup</button></div>
@@ -7861,7 +7868,6 @@ function renderBetaVids(){
   const groupId = gi => groups[gi][3];
   const hidesRest = gi => { const mine = new Set(groups[gi][2].map(v => v.tag)); return vids.some(v => !mine.has(v.tag)) && vids.every(v => mine.has(v.tag) === b.shown.has(v.tag)); };
   if (betaVidsOpen) el.innerHTML += (vids.length > 1 && !ch ? `<label class="bv all"><input type="checkbox" ${all ? 'checked' : ''}><span class="t">Show all from videos</span></label>` : '')
-    + (away && !ch && editor ? `<label class="bv offl" title="Holds that aren't on a go at the climb: touched by someone who wasn't climbing it (a spotter, someone watching, the climber on the ground), on another try in a video that has a send, only slapped before a fall, or found over a reach (about 1.75 m) from the climb's line. Hidden unless ticked, then faint."><input type="checkbox" ${b.showOff ? 'checked' : ''}><span class="t">Show ${away} set aside</span></label>` : '')
     + groups.map(([climb, gs, gv], gi) => (climb !== null ? `<div class="bvclimb">${esc(climb)}</div>` : '')
       + (climb !== null && gv.length && !ch ? `<div class="bv all climball${b.climbFocus === groupId(gi) ? ' on' : ''}" data-group="${gi}" title="Pick to see this climb's beta alone (the rest faint); again to undo">
           <input type="checkbox" class="showall" ${gv.every(v => b.shown.has(v.tag)) ? 'checked' : ''} aria-label="Show all of its videos' holds"><span class="t">Show all</span>
@@ -7869,7 +7875,7 @@ function renderBetaVids(){
       + gs.map(setRow).join('')
       + (gs.length && gv.length ? '<hr class="bsep">' : '') + gv.filter(v => headOf(v) === v.tag).map(v => members[v.tag]?.length > 1 ? groupRow(v) : vidRow(v)).join('')).join('')
     + (ch ? '' : (bare.length ? `<button class="bvhead meta barehead" aria-expanded="${!!b.bareOpen}">${plural(bare.length, 'video')} with no holds found<span class="fold" aria-hidden="true">${b.bareOpen ? '▾' : '▴'}</span></button>${b.bareOpen ? bare.map(vidRow).join('') : ''}` : '')
-      + betaStatus(b));
+      + betaStatus(b, away && editor ? `<label class="offl" title="Holds that aren't on a go at the climb: touched by someone who wasn't climbing it (a spotter, someone watching, the climber on the ground), on another try in a video that has a send, only slapped before a fall, or found over a reach (about 1.75 m) from the climb's line. Hidden unless ticked, then faint."><input type="checkbox" ${b.showOff ? 'checked' : ''}>Show ${away} set aside</label>` : ''));
   function groupRow(v){
     const ms = members[v.tag], open = !mg && b.openGroups?.has(v.tag), k = ms.reduce((k, m) => k + onLine(m).length, 0);
     return `<div class="bv vgroup${!ch && b.focus === v.tag ? ' on' : ''}${mClass(v.tag)}" data-tag="${v.tag}" data-group="1" title="${ms.length} videos merged: ${esc(ms.map(m => m.title || m.url).join('; '))}">
@@ -8568,6 +8574,7 @@ function playVideo(v, t, say = ''){
   const id = ytId(v.url), file = fileLink(v);
   if (!id && !file) return uploadedVideo(v.url) ? toast('Its uploader hasn\'t made this video public', 5000) : openAt(v.url, t);
   const b = betaState, el = $('#ytpip');
+  if (el.hidden || yt?.folded) clearForVideo();
   if (yt && yt.file !== !!file) ytDropPlayer();      // the other kind of player in its place
   if (!yt) {
     yt = { folded: false, focusBefore: b?.focus ?? null };
@@ -8576,7 +8583,7 @@ function playVideo(v, t, say = ''){
         <button class="sm sec bigger" title="Bigger, or smaller again">⤢</button>
         <button class="sm sec tolist" title="Back to the list of beta (the video waits)">List</button>
         <button class="sm sec close" aria-label="Close the video" title="Close the video">✕</button></div>
-      <div class="clips" hidden></div><div class="frame"></div><div class="say" aria-live="polite"></div>`;
+      <div class="frame"></div><div class="say" aria-live="polite"></div>`;
     el.querySelector('.close').onclick = ytClose;
     el.querySelector('.bigger').onclick = () => el.classList.toggle('big');
     el.querySelector('.bodybtn').onclick = () => {
@@ -8593,8 +8600,8 @@ function playVideo(v, t, say = ''){
   el.querySelector('.head b').textContent = v.name || v.title || 'A video';
   el.querySelector('.head b').title = v.title || v.url;
   const out = el.querySelector('.out');
-  out.textContent = file ? 'Open ↗' : 'YouTube ↗';
-  out.title = file ? 'Open it in a tab of its own, at the time it\'s at here' : 'Open it on YouTube, at the time it\'s at here';
+  out.hidden = !!file;     // the site's own copy: its player's controls are enough
+  out.textContent = 'YouTube ↗'; out.title = 'Open it on YouTube, at the time it\'s at here';
   out.href = vidAt(v, t);
   el.querySelector('.say').textContent = say;
   el.hidden = false; $('#viewer').classList.add('ytopen');
@@ -8643,20 +8650,26 @@ function playVideo(v, t, say = ''){
     clearInterval(yt.timer); yt.timer = setInterval(ytFollow, 200);
   } else yt.id = id;      // loading still: onReady goes to yt.want
 }
+// the player coming into view: the boxes over the view put away, as their buttons would (the notes, the rating box,
+// editing its stray pieces, drawing a line)
+function clearForVideo(){
+  if (!quiet) $('#vinfo').click();
+  if (rateOpen) setRateOpen(false);
+  $('#pieces .done')?.click();
+  stopLineDraw();
+}
 // the player put away for one of the other kind (YouTube's, or the site's own), keeping the box beside the view
 function ytDropPlayer(){
-  const was = yt, el = $('#ytpip'), clips = el.querySelector('.clips');
+  const was = yt, el = $('#ytpip');
   clearInterval(was.timer);
   try { was.player?.destroy?.(); } catch {}
   yt = { folded: was.folded, focusBefore: was.focusBefore, focused: was.focused };
   el.querySelector('.frame').innerHTML = ''; el.querySelector('.frame').className = 'frame'; el.querySelector('.frame').style.aspectRatio = '';
-  clips.hidden = true; clips.innerHTML = '';
 }
 // Videos uploaded here, in the player beside the view: a <video> each, for the one played and the others its beta may
-// be split across (fileRow()), those loaded ahead so a click on one of their holds, or on the row of them over the
-// player, switches at once. yt.player stands in for YouTube's, so the view follows along and Debug takes turns with it
-// as with YouTube's. yt.clips: {tag: {v, el}}; yt.row: the videos the row offers.
-const FILE_AHEAD = 6;     // of the row's videos, as many as this are loaded ahead; the rest only as far as their length
+// be split across (fileRow()), those loaded ahead so a click on one of their holds switches at once. yt.player stands
+// in for YouTube's, so the view follows along and Debug takes turns with it as with YouTube's. yt.clips: {tag: {v, el}}; yt.row: the videos loaded beside it.
+const FILE_AHEAD = 6;     // of those videos, as many as this are loaded ahead; the rest only as far as their length
 function playFile(v, t){
   const b = betaState, frame = $('#ytpip .frame');
   frame.classList.add('file');
@@ -8675,9 +8688,8 @@ function playFile(v, t){
   const c = yt.clips.get(v.tag);
   c.v = v; yt.state = -1;
   fitFrame(c.el); seekFile(c.el, t); c.el.play().catch(() => {});
-  renderClips();
 }
-// the videos the player's row offers beside v, in the list's order: those uploaded here and playable of its merged
+// the videos loaded beside v, in the list's order: those uploaded here and playable of its merged
 // group, or the same climber's of a climb it's of (a climb's beta split across clips), or of no climb as it is
 function fileRow(b, v){
   // whose: its climber's account, else the name it's listed under, so one climber's clips aren't offered beside another's
@@ -8726,19 +8738,6 @@ function fileEl(x, preload){
   });
   $('#ytpip .frame').appendChild(e);
   return e;
-}
-// the row of the videos over the player, numbered (named too where their names differ): one clicked plays from where
-// it was left, or from just before its send
-function renderClips(){
-  const el = $('#ytpip .clips'), row = yt.row || [], nm = x => x.name || x.title || 'A video', named = new Set(row.map(nm)).size > 1;
-  el.hidden = row.length < 2;
-  el.innerHTML = row.map((x, i) => `<button class="sm sec" data-tag="${esc(x.tag)}" aria-pressed="${x.tag === yt.v.tag}" title="${esc(x.title || nm(x))}">${i + 1}${named ? ` · ${esc(nm(x))}` : ''}</button>`).join('');
-  el.querySelectorAll('button').forEach(btn => btn.onclick = () => {
-    const c = yt?.clips?.get(btn.dataset.tag);
-    if (!c || c.v.tag === yt.v.tag) return;
-    holdCycle = null;
-    playVideo(c.v, c.el.played.length ? c.el.currentTime : videoStart(c.v));
-  });
 }
 // on a phone, the player and the list of beta take turns at the foot of the view
 function ytFold(on){
@@ -9476,14 +9475,14 @@ function wireSetActions(el, b){
     row.querySelector('.unmark').onclick = () => { b.marked.splice(i, 1); b.sel = null; saveMarked(); };
   });
 }
-// How finding the mesh's beta stands, at the foot of the list: to editors, and to anyone while it's being found; with
-// Find for the site's owner (hidden from others: button.find)
-function betaStatus(b){
+// How finding the mesh's beta stands, at the foot of the list: to editors, and to anyone while it's being found; at its
+// right, more (the editors' Show set aside), then Find for the site's owner (hidden from others: button.find)
+function betaStatus(b, more = ''){
   const m = meshesById[b.mid], f = b.found, busy = ['queued', 'running'].includes(f?.status), n = videoCount(m || {});
   if (!m || !(editor || busy)) return '';
   const canFind = m.source.startsWith('project:') && m.cameras_kept && n && b.available && !busy;
-  return `<div class="bstatus meta">${f?.status === 'running' ? `finding its beta${f.at?.where === 'machine' ? ' on a machine' : f.at || !f.progress ? '' : ': ' + esc(f.progress)}${betaBarHtml(f.at)}` : betaLine(m)}
-    ${canFind ? `<button class="sm sec find">${f?.status === 'done' ? 'Find again' : 'Find beta'}</button>` : ''}
+  return `<div class="bstatus meta"><div class="bsay">${f?.status === 'running' ? `finding its beta${f.at?.where === 'machine' ? ' on a machine' : f.at || !f.progress ? '' : ': ' + esc(f.progress)}${betaBarHtml(f.at)}` : betaLine(m)}</div>
+    ${more}${canFind ? `<button class="sm sec find">${f?.status === 'done' ? 'Find again' : 'Find beta'}</button>` : ''}
     ${editor && n && !b.available && !b.offline ? '<small>(finding it needs rtmlib and onnxruntime, which the Docker image has)</small>' : ''}</div>`;
 }
 function setMarking(on){
