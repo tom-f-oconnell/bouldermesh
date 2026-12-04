@@ -543,8 +543,10 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   .steps .detail{grid-column:2;margin-top:-2px}
   .photoset{margin-top:10px}
   .thumbs .more{height:44px;align-self:center}
-  .pviewer{position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.92);display:flex;align-items:center;justify-content:center;touch-action:pan-y}
-  .pviewer>img{max-width:100%;max-height:calc(100% - 48px);object-fit:contain;user-select:none}
+  .pviewer{position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.92);display:flex;align-items:center;justify-content:center;touch-action:none;overflow:hidden}
+  .pviewer>img{max-width:100%;max-height:calc(100% - 48px);object-fit:contain;user-select:none;-webkit-user-drag:none;transform-origin:0 0;cursor:zoom-in}
+  .pviewer.zoomed>img{cursor:grab} .pviewer.zoomed.drag>img{cursor:grabbing}
+  .pvbar .pvz{white-space:nowrap}
   .pvbar{position:absolute;top:0;left:0;right:0;display:flex;align-items:center;gap:10px;padding:8px 12px;color:#ddd;font-size:13px;background:rgba(0,0,0,.5)}
   .pvbar .pvn{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .pvbar a{color:#9cd}
@@ -5867,43 +5869,131 @@ function keptThumbs(id, th, p, n, card){
     photoViewer(shown.map(x => ({ name: x, url: `/photos/${id}/${encodeURIComponent(x)}${access(x).link ? '?' + access(x).link : ''}` })), Math.max(0, shown.indexOf(name)));
   }));
 }
-// photos full size over the page, one at a time: arrows, keys (← → Esc) or a swipe go through them
+// photos full size over the page, one at a time: arrows, keys (← → Esc) or a swipe go through them. A click (or double
+// tap) zooms in where it lands, to the photo's own pixels at least, and out again; the wheel, a pinch or + - 0 zoom too,
+// and a zoomed photo is dragged about. Browser zoom can't do it, as the photo is fitted to the window at any zoom.
 function photoViewer(items, at){
   if (!items.length) return;
   const v = document.createElement('div');
   v.className = 'pviewer';
-  v.innerHTML = `<img alt=""><div class="pvbar"><span class="pvn"></span><a class="pvopen" target="_blank" rel="noopener">Open ↗</a><button class="sm sec pvx" title="Close (Esc)">✕</button></div>
+  v.innerHTML = `<img alt="" draggable="false"><div class="pvbar"><span class="pvn"></span><span class="pvz"></span><a class="pvopen" target="_blank" rel="noopener">Open ↗</a><button class="sm sec pvx" title="Close (Esc)">✕</button></div>
     <button class="pvgo pvprev" title="Previous (←)">‹</button><button class="pvgo pvnext" title="Next (→)">›</button>`;
   const img = v.querySelector('img'), keep = [];
+  let s = 1, tx = 0, ty = 0;
+  const maxZoom = () => Math.max(8, 4 * (img.naturalWidth || 1) / (img.offsetWidth || 1));
+  const draw = () => {
+    if (s <= 1.001) { s = 1; tx = ty = 0; }
+    else {      // keep the photo over the middle: no dragging it off the screen
+      const w = img.offsetWidth * s, h = img.offsetHeight * s, W = v.clientWidth, H = v.clientHeight, x0 = img.offsetLeft, y0 = img.offsetTop;
+      tx = w <= W ? W / 2 - x0 - w / 2 : Math.min(-x0, Math.max(W - x0 - w, tx));
+      ty = h <= H ? H / 2 - y0 - h / 2 : Math.min(-y0, Math.max(H - y0 - h, ty));
+    }
+    img.style.transform = s === 1 ? '' : `translate(${tx}px,${ty}px) scale(${s})`;
+    v.classList.toggle('zoomed', s > 1);
+    const px = img.naturalWidth ? Math.round(100 * s * img.offsetWidth / img.naturalWidth) : 0;
+    v.querySelector('.pvz').textContent = s > 1 && px ? `${px}% of full size` : '';
+    v.querySelector('.pvz').title = 'Esc or 0 for the whole photo again';
+  };
+  // to scale s2, keeping the point (cx, cy) on the screen still
+  const zoomAt = (s2, cx, cy) => {
+    s2 = Math.min(maxZoom(), Math.max(1, s2));
+    const r = img.getBoundingClientRect();
+    tx += (cx - r.left) * (1 - s2 / s); ty += (cy - r.top) * (1 - s2 / s);
+    s = s2; draw();
+  };
+  const middle = () => { const r = v.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+  const toggleAt = (cx, cy) => {
+    if (s > 1) { s = 1; return draw(); }
+    const own = (img.naturalWidth || 0) / (img.offsetWidth || 1);     // its own pixels, or 2.5 times for a small one
+    zoomAt(own > 1.5 ? own : 2.5, cx, cy);
+  };
   const show = i => {
     at = (i + items.length) % items.length;
+    s = 1; draw();
     img.src = items[at].url;
     v.querySelector('.pvn').textContent = `${at + 1} / ${items.length} · ${items[at].name}`;
     v.querySelector('.pvopen').href = items[at].url;
     keep.length = 0;
     for (const d of [1, -1]) if (items.length > 1) { const pre = new Image(); pre.src = items[(at + d + items.length) % items.length].url; keep.push(pre); }
   };
-  const close = () => { v.remove(); document.removeEventListener('keydown', key); };
+  const onResize = () => draw();
+  const close = () => { v.remove(); document.removeEventListener('keydown', key); window.removeEventListener('resize', onResize); };
   const key = ev => {
-    if (ev.key === 'Escape') close();
+    if (ev.key === 'Escape') { if (s > 1) { s = 1; draw(); } else close(); }
     else if (ev.key === 'ArrowRight') show(at + 1);
     else if (ev.key === 'ArrowLeft') show(at - 1);
+    else if (ev.key === '+' || ev.key === '=') zoomAt(s * 1.5, ...middle());
+    else if (ev.key === '-') zoomAt(s / 1.5, ...middle());
+    else if (ev.key === '0') { s = 1; draw(); }
     else return;
     ev.preventDefault();
   };
   v.querySelector('.pvprev').onclick = () => show(at - 1);
   v.querySelector('.pvnext').onclick = () => show(at + 1);
   v.querySelector('.pvx').onclick = close;
-  v.addEventListener('click', ev => { if (ev.target === v) close(); });
-  let x0 = null, y0 = 0;
-  v.addEventListener('touchstart', ev => { if (ev.touches.length === 1) { x0 = ev.touches[0].clientX; y0 = ev.touches[0].clientY; } else x0 = null; }, { passive: true });
-  v.addEventListener('touchend', ev => {
-    if (x0 === null) return;
-    const dx = ev.changedTouches[0].clientX - x0, dy = ev.changedTouches[0].clientY - y0;
-    x0 = null;
-    if (Math.abs(dx) > 40 && Math.abs(dx) > 1.5 * Math.abs(dy)) show(at + (dx < 0 ? 1 : -1));
+  // the wheel (a trackpad's pinch comes as one with ctrl held) zooms where the pointer is
+  v.addEventListener('wheel', ev => {
+    if (ev.target.closest('.pvbar')) return;
+    ev.preventDefault();
+    const dy = ev.deltaMode === 1 ? ev.deltaY * 16 : ev.deltaY;
+    zoomAt(s * Math.exp(-dy * (ev.ctrlKey ? 0.01 : 0.002)), ev.clientX, ev.clientY);
+  }, { passive: false });
+  // pointers: one drags a zoomed photo about (or, not zoomed, a swipe goes to the next); two pinch; a click or double
+  // tap on the photo zooms; a click beside it closes
+  const pts = new Map();
+  let start = null, moved = false, pinch = null, lastTap = 0;
+  v.addEventListener('pointerdown', ev => {
+    if (ev.target.closest('.pvbar,.pvgo') || (ev.pointerType === 'mouse' && ev.button !== 0)) return;
+    pts.set(ev.pointerId, [ev.clientX, ev.clientY]);
+    v.setPointerCapture(ev.pointerId);
+    if (pts.size === 1) { start = { x: ev.clientX, y: ev.clientY, tx, ty, onImg: ev.target === img }; moved = false; }
+    else if (pts.size === 2) {
+      const [a, b] = [...pts.values()];
+      pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, s }; moved = true;
+    }
   });
+  v.addEventListener('pointermove', ev => {
+    if (!pts.has(ev.pointerId)) return;
+    const prev = pts.get(ev.pointerId);
+    pts.set(ev.pointerId, [ev.clientX, ev.clientY]);
+    if (pinch && pts.size === 2) {
+      const [a, b] = [...pts.values()];
+      const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
+      tx += (ev.clientX - prev[0]) / 2; ty += (ev.clientY - prev[1]) / 2;      // the pinch's middle moving drags it too
+      zoomAt(pinch.s * Math.hypot(a[0] - b[0], a[1] - b[1]) / pinch.d, mx, my);
+      return;
+    }
+    if (!start) return;
+    const dx = ev.clientX - start.x, dy = ev.clientY - start.y;
+    if (Math.hypot(dx, dy) > 6) moved = true;
+    if (s > 1 && moved) { v.classList.add('drag'); tx = start.tx + dx; ty = start.ty + dy; draw(); }
+  });
+  const up = ev => {
+    if (!pts.has(ev.pointerId)) return;
+    pts.delete(ev.pointerId);
+    v.classList.remove('drag');
+    if (pinch) { if (!pts.size) { pinch = null; start = null; } return; }
+    if (!start || ev.type === 'pointercancel') { start = null; return; }
+    const dx = ev.clientX - start.x, dy = ev.clientY - start.y, onImg = start.onImg;
+    start = null;
+    if (moved) {
+      if (s === 1 && Math.abs(dx) > 40 && Math.abs(dx) > 1.5 * Math.abs(dy)) show(at + (dx < 0 ? 1 : -1));
+      return;
+    }
+    if (ev.pointerType === 'touch') {      // a touch: a double tap zooms, so a single one on the photo does nothing
+      const now = Date.now();
+      if (now - lastTap < 350) { lastTap = 0; toggleAt(ev.clientX, ev.clientY); }
+      else { lastTap = now; if (!onImg && s === 1) close(); }
+      return;
+    }
+    if (onImg) toggleAt(ev.clientX, ev.clientY);
+    else if (s > 1) { s = 1; draw(); }
+    else close();
+  };
+  v.addEventListener('pointerup', up);
+  v.addEventListener('pointercancel', up);
   document.addEventListener('keydown', key);
+  window.addEventListener('resize', onResize);
   document.body.appendChild(v);
   show(at);
 }
