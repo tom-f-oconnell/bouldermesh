@@ -437,7 +437,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #ytpip .head{display:flex;align-items:center;gap:6px;margin-bottom:5px} #ytpip .head b{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   #ytpip .head .stat{flex:none;margin-right:auto;color:var(--mute);font-size:11px;white-space:nowrap}
   #ytpip .head button{padding:0 6px;line-height:1.5} #ytpip .head b .uname{margin:0 4px 0 0;padding:0 5px;font-weight:inherit}
-  #ytpip .followbtn[aria-pressed=true]{background:var(--acc);color:var(--acc-fg);border-color:var(--acc)} #ytpip .tolist{display:none}
+  #ytpip :is(.bodybtn,.followbtn)[aria-pressed=true]{background:var(--acc);color:var(--acc-fg);border-color:var(--acc)} #ytpip .tolist{display:none}
   #ytpip .frame{position:relative;width:100%;aspect-ratio:16/9;min-height:200px;background:#000;border-radius:4px;overflow:hidden}
   #ytpip iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
   #ytpip .frame.file{max-height:min(50vh,420px)} #ytpip .frame video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:none} #ytpip .frame video.on{display:block}
@@ -8717,13 +8717,15 @@ function playVideo(v, t, say = ''){
       <div class="frame"></div><div class="say" aria-live="polite"></div>`;
     el.querySelector('.close').onclick = ytClose;
     el.querySelector('.bigger').onclick = () => el.classList.toggle('big');
+    // on: off again; off: on, at a go with a body if this isn't at one (bodyJump()). The state's kept across the
+    // videos played, those with no body between included
     el.querySelector('.bodybtn').onclick = () => {
-      const jumped = bodyJump();
-      bodyState.on = jumped || !bodyState.on;
+      bodyState.on = !bodyState.on;
+      if (bodyState.on) bodyJump();
       try { localStorage.setItem('bodyOff', bodyState.on ? '0' : '1'); } catch {}
       bodyTick(); woke();
     };
-    el.querySelector('.followbtn').onclick = () => { bodyFollow(bodyJump() || !bodyState.follow); woke(); };
+    el.querySelector('.followbtn').onclick = () => { bodyFollow(!bodyState.follow); if (bodyState.follow) bodyJump(); woke(); };
     el.querySelector('.tolist').onclick = () => ytFold(true);
     const out = el.querySelector('.out'), at = () => { out.href = vidAt(yt.v, ytTime() ?? yt.want?.t ?? 0); };
     for (const e of ['pointerdown', 'focus', 'mouseenter']) out.addEventListener(e, at);
@@ -9190,7 +9192,7 @@ function bodyGoesOf(b, v){
   if (!v || !goes.length) return [];
   return mergedWith(b, v).filter(playsHere).flatMap(x => goes.filter(g => g.url === x.url).sort((p, q) => p.t0 - q.t0).map(g => ({ g, v: x })));
 }
-// The player's Body or Follow pressed while what plays is of no go with a body: it goes to the start of one that has
+// The player's Body or Follow turned on while what plays is of no go with a body: it goes to the start of one that has
 // one (this video's next, else its first; else the first of its group's), and says whether it went
 function bodyJump(){
   const b = betaState, t = ytTime();
