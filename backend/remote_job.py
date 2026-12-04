@@ -221,7 +221,7 @@ def body_task(job: Path, log) -> int:
     except Exception as e:
         print(f"FAILED: {type(e).__name__}: {e}", flush=True)
         return 1
-    print("@@result " + json.dumps({"made": len(record["goes"]), "failed": len(record["failed"])}), flush=True)
+    print("@@result " + json.dumps({"mesh": "", "made": len(record["goes"]), "failed": len(record["failed"])}), flush=True)
     return 0
 
 

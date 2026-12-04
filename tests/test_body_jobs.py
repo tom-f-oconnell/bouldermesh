@@ -154,4 +154,12 @@ try:
     raise AssertionError("took an old version's")
 except RuntimeError:
     pass
+# a body job's result line, as machines' images up to acd4a7c's print it (no "mesh"), is its result, not a failure's
+import compute
+said = []
+assert compute.follow('@@result {"made": 1, "failed": 0}', None, said.append) == {"made": 1, "failed": 0}, said
+assert compute.follow('@@result {"mesh": "", "made": 1, "failed": 0}', None, said.append)["made"] == 1
+assert compute.follow('@@result {"other": 1}', None, said.append) is None and said == ['@@result {"other": 1}']
+print("result line OK")
+
 print("ALL BODY JOB TESTS PASSED")
