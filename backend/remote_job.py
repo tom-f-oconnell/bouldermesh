@@ -218,7 +218,7 @@ def body_task(job: Path, log) -> int:
     tracker = PrintedTracker([("body", "The climber's body", 1)])
     try:
         record = body.make(job / "mesh", videos, args.get("goes") or [], job / "out", weights, log,
-                           report=lambda frac: tracker.update("body", frac))
+                           report=lambda frac: tracker.update("body", frac), clips=job / "clips")
     except Exception as e:
         print(f"FAILED: {type(e).__name__}: {e}", flush=True)
         return 1

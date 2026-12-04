@@ -85,9 +85,21 @@ SDF_WORKERS = 4     # threads for the rock's distance from many points at once, 
 
 
 def key(go: dict, mpu: float | None) -> str:
-    """What a go's body is made of: its video and times, the mesh's scale, and VERSION. One whose key changed (its
-    times moved, as when beta is found again) is made again."""
-    return hashlib.sha1(json.dumps([go["url"], round(go["t0"], 2), round(go["t1"], 2), round(mpu or 0, 6), VERSION]).encode()).hexdigest()[:12]
+    """What a go's body is made of: its video and times, the mesh's scale, the full-size clips of it it has ([t0, t1,
+    name]), and VERSION. One whose key changed (its times moved, as when beta is found again; clips came) is made
+    again."""
+    clips = [[round(c[0], 2), round(c[1], 2)] for c in go.get("clips") or []]
+    return hashlib.sha1(json.dumps([go["url"], round(go["t0"], 2), round(go["t1"], 2), round(mpu or 0, 6), VERSION]
+                                   + ([clips] if clips else [])).encode()).hexdigest()[:12]
+
+
+GRAB_BEFORE, GRAB_AFTER = 1.0, 1.5     # seconds about a hand's taking a hold looked at closely, at the video's full size
+
+
+def grab_windows(go: dict, grips_: list[dict]) -> list[list[float]]:
+    """The times about each hand's taking a hold in a go (its grips()), to have full-size clips of: [[t0, t1]]."""
+    return [[max(go["t0"], g["t0"] - GRAB_BEFORE), min(go["t1"], g["t0"] + GRAB_AFTER)] for g in grips_
+            if g.get("limb") in _HANDS and g["t0"] + GRAB_AFTER > go["t0"] and g["t0"] - GRAB_BEFORE < go["t1"]]
 
 
 def goes_wanted(lines: dict | None, of: dict[str, list[str]], every: bool = False) -> list[dict]:
@@ -301,11 +313,12 @@ class Sam:
             torch.hub.load = hub_load
         self.est = SAM3DBodyEstimator(sam_3d_body_model=model, model_cfg=cfg)
 
-    def frame(self, rgb, pose: dict, focal: float | None) -> dict | None:
+    def frame(self, rgb, pose: dict, focal: float | None, hands: bool = False) -> dict | None:
         """SAM's body in a frame (rgb, as beta looked at it), given beta's keypoints there (pose: kp, sc) for the box round
         the climber and how well it agrees, and the frame's focal length: {prior: {halpe id: [x, y, z less the hips']},
         only where it agrees; hands: {lh, rh: 21 points}; arm: {l, r: shoulder, elbow, wrist, olecranon, fossa}; gap},
-        all in the camera's frame, metres. None where it found no body."""
+        all in the camera's frame, metres. None where it found no body. hands: with its hand decoder too, on crops of
+        the hands (for a full-size frame, where they're big enough to see)."""
         import numpy as np
         import torch
         kp, sc = np.asarray(pose["kp"], float), np.asarray(pose["sc"], float)
@@ -321,7 +334,7 @@ class Sam:
             K = torch.tensor([[[focal, 0, w / 2], [0, focal, h / 2], [0, 0, 1]]], dtype=torch.float32)
         # its body decoder alone: the full one's hand decoder changed none of what's kept here (Dec 3, 2026: 24 frames
         # within the 0.1 mm they're rounded to) and took 3.5 times as long
-        res = self.est.process_one_image(rgb, bboxes=box, cam_int=K, inference_type="body")
+        res = self.est.process_one_image(rgb, bboxes=box, cam_int=K, inference_type="full" if hands else "body")
         if not res:
             return None
         r = res[0]
@@ -948,7 +961,7 @@ def grips(rock: Rock, frames: list[dict], contacts: dict, poses: dict, mpu: floa
     many of its frames had any touching}; a hand's also thumb ("pinch": the thumb on the rock facing the fingers across
     it, in PINCH_SHARE of the frames or more; "no"; "unknown": its hand under HAND_PX_SURE pixels long in the video,
     where SAM's thumb is its guess) and px (that length); a foot's also how (feet()'s commonest for it). poses: beta's
-    frames by t, for how big a hand is in them."""
+    frames by t, for how big a hand is in them (times a frame's big: its hands seen in a full-size clip that much bigger)."""
     import numpy as np
     m, out = 1 / mpu, []
     tips, thumb = [f[0] for f in FINGERS], 0
@@ -976,7 +989,8 @@ def grips(rock: Rock, frames: list[dict], contacts: dict, poses: dict, mpu: floa
                     pose = poses.get(round(fr["t"], 2))
                     e, w = (7, 9) if limb == "lh" else (8, 10)
                     if pose and min(pose["sc"][e], pose["sc"][w]) >= KP_MIN:
-                        px.append(HAND_OF_FOREARM * float(np.linalg.norm(np.subtract(pose["kp"][w], pose["kp"][e]))))
+                        forearm = float(np.linalg.norm(np.subtract(pose["kp"][w], pose["kp"][e])))
+                        px.append(HAND_OF_FOREARM * (fr.get("big") or 1.0) * forearm)
                 else:
                     X = {int(k): np.asarray(v) for k, v in fr["X"].items()} if isinstance(next(iter(fr["X"])), str) else fr["X"]
                     pts = np.array([X[i] for i in _FEET[limb][:3]])
@@ -1060,12 +1074,95 @@ def _prepare(rock: Rock, mesh_dir: Path, video: Path, go: dict, tmp: Path, pool,
             img = cv2.imread(str(path))
             size = (img.shape[1], img.shape[0]) if img is not None else None
         todo.append((path, f, pool.apply_async(_camera_forked, (cams[f["ref"]], f, size)) if pool and size else None))
-    return {"seen": seen, "todo": todo, "tmp": tmp}
+    big = {}
+    if go.get("_clips") and size:
+        try:
+            big = _big_frames(video, go, [f for _, f, _ in todo], seen["contacts"], size, tmp)
+        except Exception as e:  # noqa: BLE001 - the go is made from the video as it is
+            print(f"body: {go['url']}: its full-size clips not used: {type(e).__name__}: {e}", flush=True)
+    return {"seen": seen, "todo": todo, "tmp": tmp, "big": big}
+
+
+def _frames_at(video: Path, times, width: int = 64):
+    """Small grey frames of video at each time (seconds), for matching one video against another; None where none."""
+    import cv2
+    import numpy as np
+    cap, out = cv2.VideoCapture(str(video)), []
+    try:
+        for t in times:
+            cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, t) * 1000)
+            ok, img = cap.read()
+            if not ok:
+                out.append(None)
+                continue
+            g = cv2.cvtColor(cv2.resize(img, (width, max(1, round(width * img.shape[0] / img.shape[1])))), cv2.COLOR_BGR2GRAY)
+            g = g.astype(np.float32)
+            out.append((g - g.mean()) / (g.std() + 1e-6))
+    finally:
+        cap.release()
+    return out
+
+
+CLIP_EARLY = 6.0    # seconds a full-size clip may start before the time it was asked from (at a keyframe)
+
+
+def clip_start(clip: Path, video: Path, t0: float) -> float | None:
+    """Where in video a full-size clip of it asked from t0 begins, seconds: where its first seconds look most like the
+    video's, from CLIP_EARLY before t0 to t0 + 1 (a cut at a keyframe begins before it; how far isn't kept). None if
+    nowhere looks alike."""
+    import numpy as np
+    ts = np.arange(0.0, 2.01, .25)
+    mine = _frames_at(clip, ts)
+    if sum(x is not None for x in mine) < 4:
+        return None
+    grid = np.arange(t0 - CLIP_EARLY, t0 + 1.0 + 2.01, .05)
+    theirs = dict(zip(np.round(grid, 2), _frames_at(video, grid)))
+    best, at = None, None
+    for o in np.arange(t0 - CLIP_EARLY, t0 + 1.0 + 1e-6, .05):
+        d = [float(np.mean(np.abs(a - theirs.get(round(o + t, 2))))) for a, t in zip(mine, ts)
+             if a is not None and theirs.get(round(o + t, 2)) is not None and theirs[round(o + t, 2)].shape == a.shape]
+        if len(d) >= 4 and (best is None or np.mean(d) < best):
+            best, at = float(np.mean(d)), float(o)
+    return at if best is not None and best < CLIP_MATCH else None
+
+
+CLIP_MATCH = .5     # clip_start(): a clip's frames this far from the video's on average (each normalised) are of it
+
+
+def _big_frames(video: Path, go: dict, frames: list[dict], contacts: dict, size: tuple[int, int], tmp: Path) -> dict:
+    """The go's frames about a hand's taking a hold (grab_windows()) that its full-size clips (go's _clips: [(t0, t1,
+    path)]) have, cut from them: {str(round(t, 2)): (path, scale)}, scale their width over the video's."""
+    import cv2
+    grabs = [[a - GRAB_BEFORE, a + GRAB_AFTER] for limb in _HANDS for a, *_ in contacts.get(limb, ())]
+    out = {}
+    for c0, c1, path in go["_clips"]:
+        want = [f for f in frames if c0 <= f["t"] <= c1 and any(a <= f["t"] <= b for a, b in grabs)]
+        if not want or not Path(path).is_file():
+            continue
+        start = clip_start(Path(path), video, c0)
+        if start is None:
+            continue
+        cap = cv2.VideoCapture(str(path))
+        try:
+            for f in want:
+                cap.set(cv2.CAP_PROP_POS_MSEC, (f["t"] - start) * 1000)
+                ok, img = cap.read()
+                if not ok or img.shape[1] <= size[0] * 1.2:
+                    continue
+                k = str(round(f["t"], 2))
+                dest = tmp / f"big-{k}.png"
+                cv2.imwrite(str(dest), img)
+                out[k] = (dest, img.shape[1] / size[0])
+        finally:
+            cap.release()
+    return out
 
 
 def _look(rock: Rock, sam: "Sam | None", ready: dict, progress, stream) -> dict:
-    """observe()'s second part: SAM through the frames _prepare() cut (deleting them), each frame's camera had."""
+    """observe()'s second part: SAM through the frames _prepare() cut (deleting them), each frame's camera had; where a
+    full-size clip has a frame, SAM's hands (and arms, to carry them) from that."""
     import cv2
+    import numpy as np
     seen, todo = ready["seen"], ready["todo"]
     frames, cams = seen["frames"], seen["cams"]
     vcams, sams, n = {}, {}, 0
@@ -1083,6 +1180,14 @@ def _look(rock: Rock, sam: "Sam | None", ready: dict, progress, stream) -> dict:
             stream.put(("cams", _all_cameras(todo, vcams)))
             told = True
         got = sam.frame(cv2.cvtColor(img, cv2.COLOR_BGR2RGB), f, vc["lens"]["params"][0] if vc else None) if sam else None
+        big = (ready.get("big") or {}).get(k)
+        if got and big and sam:     # its hands from the full-size frame, where they're big enough to see
+            hi, s = cv2.imread(str(big[0])), big[1]
+            Path(big[0]).unlink(missing_ok=True)
+            more = sam.frame(cv2.cvtColor(hi, cv2.COLOR_BGR2RGB), {**f, "kp": (np.asarray(f["kp"], float) * s).tolist()},
+                             vc["lens"]["params"][0] * s if vc else None, hands=True) if hi is not None else None
+            if more:
+                got = {**got, "hands": more["hands"], "arm": more["arm"], "big": round(s, 3)}
         if got:
             sams[k] = got
         if stream is not None:
@@ -1173,7 +1278,8 @@ def finish(rock: Rock, mesh_dir: Path, go: dict, seen: dict, log=print) -> dict:
         hs = hands(rock, fr, sams.get(k), np.asarray(beta._rotation(vc["q"])) if vc else fr["view_R"], m, solved["size"])
         out.append({"t": round(fr["t"], 2), "X": {str(i): rd(p) for i, p in fr["X"].items()},
                     "hands": {h: [rd(p) for p in G] for h, G in hs.items()}, "contact": fr["contact"],
-                    "foot": feet(rock, fr["X"], fr["contact"], m)} | ({"cam": views[k]} if k in views else {}))
+                    "foot": feet(rock, fr["X"], fr["contact"], m)} | ({"cam": views[k]} if k in views else {})
+                   | ({"big": sams[k]["big"]} if (sams.get(k) or {}).get("big") else {}))
     held = grips(rock, out, seen["contacts"], {round(f["t"], 2): f for f in seen["frames"]}, mpu)
     log(f"body: {go['url']} {go['t0']:.2f}-{go['t1']:.2f} s: {len(out)} of {len(seen['frames'])} frames, "
         f"{len(vcams)} with their own camera, {sum(1 for s in sams.values() if s.get('prior'))} with SAM's body; "
@@ -1199,15 +1305,17 @@ def _finish_streamed(go: dict, q) -> tuple[dict, list[str]]:
 
 
 def make(mesh_dir: Path, videos: dict[str, Path], goes: list[dict], out: Path, weights: Path | None, log=print, report=None,
-         device: str | None = None, procs: int | None = None) -> dict:
+         device: str | None = None, procs: int | None = None, clips: Path | None = None) -> dict:
     """Bodies of goes (goes_wanted()'s, each with its key) into out/: a GO_FILE each, and FILE, what was made and what
     failed. Every frame of them on the GPU, in one turn of it (observe()), and the solves on the CPU, procs at once
     (finish()), each following its go's frames as SAM gets through them. videos: each go's video file, by url. weights:
-    SAM 3D Body's (SAM_FILES); without them the bodies have no SAM to guide them (as a test's)."""
+    SAM 3D Body's (SAM_FILES); without them the bodies have no SAM to guide them (as a test's). clips: where a go's
+    full-size clips (its clips: [t0, t1, name]) are, for its hands about each hold's taking."""
     import multiprocessing
     import cores
     out.mkdir(parents=True, exist_ok=True)
     rock = Rock(mesh_dir)
+    goes = [{**g, "_clips": [(c0, c1, clips / name) for c0, c1, name in g.get("clips") or []]} if clips else g for g in goes]
     made, failed = {}, {}
     say = lambda go, e: (log(f"body: {go['url']} {go['t0']:.2f}-{go['t1']:.2f} s FAILED: {type(e).__name__}: {e}"),  # noqa: E731
                          failed.__setitem__(go["key"], f"{type(e).__name__}: {e}"[:300]))

@@ -13508,6 +13508,10 @@ def body_goes(mid: str, every: bool | None = None) -> tuple[list[dict], bool]:
     sizes = mesh_videos(mid) if goes else {}
     for go in goes:
         h, span, _ = scale_mod.stature(sizes.get(go["url"]))
+        vid = youtube_mod.video_id(go["url"]) or ""
+        clips = [[round(a, 2), round(b, 2), f"{vid}/{p.name}"] for a, b, p in full_clips(vid) if a < go["t1"] and b > go["t0"]]
+        if clips:
+            go["clips"] = clips
         go.update(key=body_mod.key(go, mpu), mpu=mpu, stature=[h, span])
     return goes, every
 
@@ -13572,6 +13576,16 @@ def take_body(out: Path, mid: str, goes: list[dict]) -> dict:
         record["goes"][k] = {**info, "made": time.time(), "version": body_mod.VERSION, "url": go["url"], "grips": go.get("grips") or []}
     record["failed"] = {**(record.get("failed") or {}), **{k: str(v)[:300] for k, v in (back.get("failed") or {}).items() if k in asked}}
     body_tidy(mid, record)
+    for k, g in asked.items():      # full-size clips of each hand's taking a hold, for its hands to be seen closely
+        made = record["goes"].get(k)
+        vid = youtube_mod.video_id(g["url"])
+        if made and vid and not g.get("clips"):
+            windows = body_mod.grab_windows(g, made.get("grips") or [])
+            if windows:
+                try:
+                    want_full_windows(vid, windows, "body", mid)
+                except Exception as e:  # noqa: BLE001 - the body is made either way
+                    print(f"{mid}: full-size clips of {vid}: {type(e).__name__}: {e}", flush=True)
     return record
 
 
@@ -13615,6 +13629,11 @@ def run_body(mid: str) -> bool:
             names[url] = f"{youtube_mod.cache_key(url) or src.stem}{src.suffix}"
             files[f"videos/{names[url]}"] = src
     goes = [g for g in goes if g["url"] in names]
+    for g in goes:      # their full-size clips, about each hold's taking
+        here = {f"{youtube_mod.video_id(g['url'])}/{p.name}": p for _, _, p in full_clips(youtube_mod.video_id(g["url"]) or "")}
+        for _, _, name in g.get("clips") or []:
+            if name in here:
+                files[f"clips/{name}"] = here[name]
     every = bool((body_mod.load(mesh_dir) or {}).get("every"))
     try:
         with pullwork.priority(PRIO_BODY_EVERY if every else pullwork.PRIO_BACKFILL):     # after meshing and beta
@@ -22545,8 +22564,9 @@ def volunteer_delivered(task: dict, path: Path | None, info: dict) -> None:
 
 
 def volunteer_ready(purpose: str, ref: str) -> bool | None:
-    """Everything a harvest or a mesh's beta wanted of volunteers has come or failed: carry on with it. False if not now
-    (the harvest still running), which the broker keeps to give again once the climb waits (wait_for_volunteers())."""
+    """Everything a harvest, a mesh's beta or its bodies wanted of volunteers has come or failed: carry on with it.
+    False if not now (the harvest still running), which the broker keeps to give again once the climb waits
+    (wait_for_volunteers())."""
     if purpose == "harvest":
         return reharvest_with_videos(ref)
     if purpose == "beta":
@@ -22554,6 +22574,8 @@ def volunteer_ready(purpose: str, ref: str) -> bool | None:
     if purpose == "research":   # research_worker() comes back to it, and finds the search saved
         q("UPDATE climbs SET yt_tried=NULL WHERE id=(SELECT climb_id FROM projects WHERE id=?)", ref, write=True)
         _research_wake.set()
+    if purpose == "body" and re.fullmatch(r"[0-9a-f]{12}", ref or ""):    # full-size clips of its hands: made again with them
+        queue_body(ref)
     return None
 
 

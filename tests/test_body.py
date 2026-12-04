@@ -4,6 +4,7 @@ be made again, what each foot on a hold is doing, and a wrist's limits. Offline.
 from __future__ import annotations
 
 import pathlib
+import tempfile
 import sys
 
 import numpy as np
@@ -97,6 +98,33 @@ small = {**pose, "kp": [[0.0, 0.0]] * 7 + [[0.0, 0.0], [0.0, 0.0], [20.0, 0.0]] 
 assert body.grips(Fin(), frs, {"lh": [(1.0, 2.0, None, 7)]}, {t: small for t in (1.0, 1.5, 2.0)}, 1.0)[0]["thumb"] == "unknown", \
     "a hand 14 px long: SAM's thumb is its guess"
 print("grips OK")
+
+# --- full-size clips: where one begins in the video (it's cut from the keyframe before it), and grab windows ---------
+import cv2  # noqa: E402
+with tempfile.TemporaryDirectory() as td:
+    td = pathlib.Path(td)
+
+    def look(i, w, h):
+        rng = np.random.default_rng(i)
+        small = (rng.random((9, 16)) * 255).astype(np.uint8)
+        return cv2.cvtColor(cv2.resize(small, (w, h), interpolation=cv2.INTER_NEAREST), cv2.COLOR_GRAY2BGR)
+
+    def write(path, frames, w, h):
+        out = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (w, h))
+        for i in frames:
+            out.write(look(i, w, h))
+        out.release()
+
+    write(td / "video.avi", range(100), 160, 90)          # 10 s at 10 a second
+    write(td / "clip.avi", range(27, 70), 640, 360)       # asked from 3.5 s, cut from 2.7 s
+    at = body.clip_start(td / "clip.avi", td / "video.avi", 3.5)
+    assert at is not None and abs(at - 2.7) < .06, at
+    write(td / "other.avi", range(500, 540), 640, 360)
+    assert body.clip_start(td / "other.avi", td / "video.avi", 3.5) is None, "another video's frames aren't it"
+go = {"t0": 2.0, "t1": 20.0}
+assert body.grab_windows(go, [{"limb": "lh", "t0": 5.0}, {"limb": "lf", "t0": 6.0}, {"limb": "rh", "t0": 2.5}, {"limb": "rh", "t0": 30.0}]) == \
+    [[4.0, 6.5], [2.0, 4.0]], "hands only, within the go"
+print("full-size clips OK")
 print("feet OK")
 
 assert body.wrist_past(0, 0, None, False) == {"flex": 0.0, "side": 0.0, "turn": 0.0}
