@@ -67,7 +67,10 @@ DET_EVERY = 5           # frames between person detections; the tracker follows 
 HAND_REACH = 0.35       # a hand's point on a hold: this far past the wrist, as a share of the forearm
 STILL = 0.03            # a hand or foot moving less than this share of the rock's size between frames is still
 HOLD_SECONDS = 1.0      # still for this long, it's on a hold
-HOLD_RADIUS = 0.04      # contacts closer than this share of the rock's size are the same hold
+HOLD_RADIUS = 0.04      # contacts closer than this share of the rock's size are the same hold,
+HOLD_RADIUS_M = 0.15    # or than this many metres where the mesh's size is known, if less (4% was 51 cm on Johnny
+                        # can't lead, 38 cm and 28 cm on others: holds a forearm apart were one, Dec 4, 2026)
+HOLDS_VERSION = 2       # how a video's holds are grouped from its contacts: those grouped otherwise are again (regroup())
 GROUND = 0.04           # feet this close to the lowest part of the mesh are on the ground
 GO_GAP = 15.0           # seconds with no hand or foot on a hold that part one go on the rock from the next
 DROP = 0.5              # a go's climb ends where its climber's centre comes down this share of how far it rose
@@ -580,6 +583,53 @@ def settle_goes(mesh_dir: Path) -> int:
         n += 1
     if n:
         save(mesh_dir, record)
+    return n
+
+
+def hold_radius(size: float, metres_per_unit: float | None) -> float:
+    """How near contacts are one hold, in the mesh's units: HOLD_RADIUS of the rock's size, or HOLD_RADIUS_M if less."""
+    r = HOLD_RADIUS * size
+    return min(r, HOLD_RADIUS_M / metres_per_unit) if metres_per_unit else r
+
+
+def regroup(mesh_dir: Path, metres_per_unit: float | None) -> int:
+    """Each video's holds grouped again from the contacts of its limbs' tracks (contacts(), holds(), settled()), where
+    they were grouped under another HOLDS_VERSION or radius (hold_radius()): nothing is looked at again. Returns how
+    many videos were changed."""
+    import numpy as np
+    record = load(mesh_dir)
+    if not record or record.get("status") == "running":
+        return 0
+    todo = [v for v in record.get("videos") or [] if v.get("tracks") and v.get("centre") is not None]
+    if not todo:
+        return 0
+    V, _ = geometry(mesh_dir)
+    size, ground = rock_size(V), float(np.percentile(V[:, 1], 2))
+    radius = hold_radius(size, metres_per_unit)
+    grouped = [HOLDS_VERSION, round(radius, 6)]
+    todo = [v for v in todo if v.get("grouped") != grouped and not any(_flat(tr) for tr in v["tracks"].values())]
+    if not todo:
+        return 0
+    min_frames = max(2, int(round(HOLD_SECONDS * FPS)))
+    made = {}
+    for v in todo:
+        found = {}
+        for limb, pieces_ in v["tracks"].items():
+            track = []
+            for piece in pieces_:
+                track += [(q[0], q[1:4]) for q in piece] + [(piece[-1][0], None)]
+            found[limb] = contacts(track, STILL * size, min_frames)
+        made[v["url"]] = settled(holds(found, radius, ground, GROUND * size), v["centre"])
+    now = load(mesh_dir)    # as it is now: a search may have started meanwhile
+    if not now or now.get("status") == "running":
+        return 0
+    n = 0
+    for v in now.get("videos") or []:
+        if v.get("url") in made and v.get("grouped") != grouped:
+            v["holds"], v["grouped"] = made[v["url"]], grouped
+            n += 1
+    if n:
+        save(mesh_dir, now)
     return n
 
 

@@ -4580,6 +4580,10 @@ def make_lines(mid: str) -> bool:
     d = MESHES / mid
     if d.is_dir():
         beta_mod.settle_goes(d)     # beta found before by_goes(), or by a machine whose beta.py is older
+        try:
+            beta_mod.regroup(d, metres_per_unit(mid))     # holds grouped by metres, now its size is known
+        except (OSError, ValueError, KeyError) as e:
+            print(f"{mid}: its holds grouped again: {type(e).__name__}: {e}", flush=True)
     record = beta_mod.load(d) or {}
     if not d.is_dir() or record.get("status") == "running" or not (record or betalines.load_drawn(d)):
         return False
@@ -4623,9 +4627,33 @@ def beta_shown(mid: str, record: dict | None, want: bool = True) -> dict | None:
         return record
     kept = betalines.load(MESHES / mid)
     if kept and kept.get("key") == _lines_key(mid, record, lines_of(mid, record)):
-        return betalines.shown(record, kept)
+        return held_by_bodies(mid, betalines.shown(record, kept))
     if want and record.get("status") != "running":
         want_lines(mid)
+    return held_by_bodies(mid, record)
+
+
+def held_by_bodies(mid: str, record: dict) -> dict:
+    """A mesh's beta (in place) with how its bodies held each hold (body.grips(), from its bodies' index): each hold
+    held in a go with a body gets grip: {at: where on the rock (the median of its grips'), n: how many grips, thumb:
+    {pinch, no, unknown: how many} for hands, how: {toe, heel, ...: how many} for feet}."""
+    import numpy as np
+    goes = ((body_mod.load(MESHES / mid) or {}).get("goes") or {}).values()
+    by = {}
+    for g in goes:
+        for one in g.get("grips") or []:
+            by.setdefault((g.get("url"), one.get("hold")), []).append(one)
+    if not by:
+        return record
+    for v in record.get("videos") or []:
+        for h in v.get("holds") or []:
+            got = by.get((v.get("url"), h.get("id")))
+            if not got:
+                continue
+            at = [x["at"] for x in got if x.get("at")]
+            h["grip"] = {"at": [round(float(c), 5) for c in np.median(at, axis=0)] if at else None, "n": len(got),
+                         **({"thumb": dict(collections.Counter(x["thumb"] for x in got if x.get("thumb")))} if any("thumb" in x for x in got) else {}),
+                         **({"how": dict(collections.Counter(x["how"] for x in got if x.get("how")))} if any(x.get("how") for x in got) else {})}
     return record
 
 
@@ -13536,7 +13564,7 @@ def take_body(out: Path, mid: str, goes: list[dict]) -> dict:
         if not go or go.get("version") != body_mod.VERSION or go.get("url") != asked[k]["url"] or not isinstance(go.get("frames"), list):
             continue
         os.replace(out / body_mod.GO_FILE.format(key=k), d / body_mod.GO_FILE.format(key=k))
-        record["goes"][k] = {**info, "made": time.time(), "version": body_mod.VERSION}
+        record["goes"][k] = {**info, "made": time.time(), "version": body_mod.VERSION, "url": go["url"], "grips": go.get("grips") or []}
     record["failed"] = {**(record.get("failed") or {}), **{k: str(v)[:300] for k, v in (back.get("failed") or {}).items() if k in asked}}
     body_tidy(mid, record)
     return record

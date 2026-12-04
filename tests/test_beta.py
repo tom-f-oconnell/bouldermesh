@@ -525,4 +525,23 @@ if cv2 is not None:
         finally:
             beta.video_of, beta.video_seconds, beta.frames_from, beta.Matcher = real
     print("a long video gone through OK")
+
+# --- holds grouped again by metres (regroup()), from the tracks kept, once the mesh's size is known -----------------
+with tempfile.TemporaryDirectory() as td:
+    d = pathlib.Path(td)
+    pipeline.write_ply(d / "mesh.ply", [(-5, -5, 0), (5, -5, 0), (-5, 5, 0), (5, 5, 0)], [(9, 9, 9)] * 4, [(0, 1, 2), (1, 3, 2)])
+    # the right hand still at x=1 for 2 s, then at x=1.3 (0.3 units on): a rock 10 units wide makes them one hold at 4%
+    track = [[t / 2, 1.0, 2.0, 0.0] for t in range(4)] + [[t / 2, 1.3, 2.0, 0.0] for t in range(6, 10)]
+    centre = [[t / 2, 0.0, float(t) / 4, 0.0] for t in range(10)]
+    v = {"url": "yt/a", "tracks": {"rh": [track[:4], track[4:]], "lh": [], "lf": [], "rf": []}, "centre": [centre]}
+    beta.save(d, {"status": "done", "videos": [v]})
+    size = beta.rock_size(beta.geometry(d)[0])
+    assert beta.HOLD_RADIUS * size > .3, size
+    assert beta.regroup(d, None) == 1 and len(beta.load(d)["videos"][0]["holds"]) == 1, "no scale: one hold, at 4% of the rock"
+    assert beta.regroup(d, None) == 0, "already grouped so"
+    assert beta.regroup(d, 1.0) == 1, "a metre a unit: 15 cm apart at most"
+    hs = beta.load(d)["videos"][0]["holds"]
+    assert len(hs) == 2 and sorted(round(h["p"][0], 2) for h in hs) == [1.0, 1.3], hs
+    assert beta.load(d)["videos"][0]["grouped"] == [beta.HOLDS_VERSION, 0.15]
+print("holds grouped again by metres OK")
 print("ALL BETA TESTS PASSED")

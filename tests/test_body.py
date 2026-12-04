@@ -61,6 +61,42 @@ X = {20: np.array([.2, .01, 0]), 22: np.array([.2, .01, .05]), 24: np.array([0, 
 assert body.feet(rock, X, ["lf", "rf"], m) == {"lf": "toe hook", "rf": "toe hook", "both": "bat hang"}
 assert body.feet(rock, X, ["lf", "rf", "lh"], m)["both"] == "double toe hook"
 assert body.feet(rock, X, ["lh"], m) == {}, "a foot not on a hold isn't said"
+
+
+# --- grips(): where each hold was held, whether a thumb pinched it, how a foot was on -----------------------------
+class Fin:
+    """A fin of rock 4 cm thick across x = 0 (a pinch's two sides)."""
+
+    def sdf(self, P):
+        return np.abs(np.atleast_2d(np.asarray(P, float))[:, 0]) - .02
+
+    def normal(self, p):
+        return np.array([np.sign(p[0]) or 1.0, 0.0, 0.0])
+
+
+def hand_on(thumb_x):
+    G = np.zeros((21, 3))
+    G[:, 0] = .2
+    for n, tip in enumerate((4, 8, 12, 16)):
+        G[tip] = [.02 + body.TIP_R, .01 * n, 0.0]
+    G[0] = [thumb_x, 0.0, 0.0]
+    return G.tolist()
+
+
+Xf = {str(i): [.3, 0.0, 0.0] for i in body.JOINTS}
+kp = [[0.0, 0.0]] * 26
+kp[7], kp[9] = [0.0, 0.0], [100.0, 0.0]
+pose = {"kp": kp, "sc": [1.0] * 26}
+frs = [{"t": t, "X": Xf, "contact": ["lh"], "hands": {"lh": hand_on(-.02 - body.TIP_R)}, "foot": {}} for t in (1.0, 1.5, 2.0)]
+got = body.grips(Fin(), frs, {"lh": [(1.0, 2.0, [0, 0, 0], 7)], "rh": []}, {t: pose for t in (1.0, 1.5, 2.0)}, 1.0)
+assert len(got) == 1 and got[0]["hold"] == 7 and got[0]["touched"] == 3 and got[0]["thumb"] == "pinch", got
+assert abs(got[0]["at"][0] - (.02 + body.TIP_R)) < 1e-6 and got[0]["px"] == 70, got
+frs = [{**fr, "hands": {"lh": hand_on(.3)}} for fr in frs]
+assert body.grips(Fin(), frs, {"lh": [(1.0, 2.0, None, 7)]}, {t: pose for t in (1.0, 1.5, 2.0)}, 1.0)[0]["thumb"] == "no"
+small = {**pose, "kp": [[0.0, 0.0]] * 7 + [[0.0, 0.0], [0.0, 0.0], [20.0, 0.0]] + [[0.0, 0.0]] * 16}
+assert body.grips(Fin(), frs, {"lh": [(1.0, 2.0, None, 7)]}, {t: small for t in (1.0, 1.5, 2.0)}, 1.0)[0]["thumb"] == "unknown", \
+    "a hand 14 px long: SAM's thumb is its guess"
+print("grips OK")
 print("feet OK")
 
 assert body.wrist_past(0, 0, None, False) == {"flex": 0.0, "side": 0.0, "turn": 0.0}

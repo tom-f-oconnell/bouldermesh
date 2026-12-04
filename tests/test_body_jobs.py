@@ -167,4 +167,14 @@ assert compute.follow('@@result {"mesh": "", "made": 1, "failed": 0}', None, sai
 assert compute.follow('@@result {"other": 1}', None, said.append) is None and said == ['@@result {"other": 1}']
 print("result line OK")
 
+# a hold's grips, from the bodies' index, on the beta it's shown with
+body.write_json(d / body.FILE, {"version": body.VERSION, "goes": {"k1": {"url": A, "grips": [
+    {"limb": "lh", "hold": 3, "at": [1, 2, 3], "thumb": "pinch"}, {"limb": "rh", "hold": 3, "at": [3, 2, 1], "thumb": "unknown"},
+    {"limb": "lf", "hold": 4, "at": None, "how": "toe"}]}}})
+rec = server.held_by_bodies(MID, {"videos": [{"url": A, "holds": [{"id": 3, "p": [0, 0, 0]}, {"id": 4}, {"id": 5}]}, {"url": B, "holds": [{"id": 3}]}]})
+h3, h4, h5 = rec["videos"][0]["holds"]
+assert h3["grip"] == {"at": [2.0, 2.0, 2.0], "n": 2, "thumb": {"pinch": 1, "unknown": 1}}, h3
+assert h4["grip"] == {"at": None, "n": 1, "how": {"toe": 1}} and "grip" not in h5 and "grip" not in rec["videos"][1]["holds"][0]
+print("grips on holds OK")
+
 print("ALL BODY JOB TESTS PASSED")

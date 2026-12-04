@@ -32,7 +32,7 @@ import tempfile
 import time
 from pathlib import Path
 
-VERSION = 2       # 2: each frame's camera (go_cameras())
+VERSION = 3       # 2: each frame's camera (go_cameras()); 3: held limbs on the rock (HOLD_W), grips()
 FILE = "body.json"
 GO_FILE = "body-{key}.json"
 SAM_NAME = "sam-3d-body"        # its weights' folder under the models cache, as the server hands them to machines
@@ -48,6 +48,8 @@ KP_MIN = 0.3            # a keypoint scored this or more is seen
 HIDDEN_BELOW = 0.5      # one scored under this (a knee half hidden) is behind what's seen well near it
 HIDDEN_MIN = 0.05       # under this it isn't a keypoint at all
 PRIOR_W = 1.5           # how much SAM's depths count, per joint
+HOLD_W = 20             # how much a hand or foot on a hold being on the rock counts; BONE_W, a bone its length. 4 and 3 left
+BONE_W = 6              # a tenth of held limbs 10 cm or more off the rock over 10 goes; 20 and 6, 1.1 cm (Dec 4, 2026)
 FOOT_W = 4              # how much its toes' depth against the heel's counts: which way a foot points
 FOOT_MISS = .06         # metres: a foot point's ray passing no nearer the rock than this misses it
 ELBOW_BACK = .17        # how far (sine) a forearm may bend past straight, away from the elbow's inside
@@ -74,6 +76,7 @@ SAM_ARMS = {"l": [5, 7, 62, 63, 65], "r": [6, 8, 41, 64, 66]}     # shoulder, el
 TO_MHR = {0: 0, 5: 5, 6: 6, 7: 7, 8: 8, 9: 62, 10: 41, 11: 9, 12: 10, 13: 11, 14: 12, 15: 13, 16: 14,
           20: 15, 22: 16, 24: 17, 21: 18, 23: 19, 25: 20, 18: 69}    # Halpe26 keypoint: MHR70's
 FINGERS = [(4, 5, 6, 7), (8, 9, 10, 11), (12, 13, 14, 15), (16, 17, 18, 19)]     # index..pinky: tip, 1st, 2nd, 3rd joint
+HAND_OF_FOREARM = .7     # a hand's length, of its forearm's
 TIP_R, BONE_R = .008, .009      # metres: a fingertip's pad to its bone; a finger's thickness, half
 TURN_W, CURL_W, WRIST_W = .6, .3, .1    # a hand's turn and a finger's curl, per radian; past a wrist's limits, per degree
 WRIST = {"flex": (-70, 80), "side": (-25, 25), "turn": (-15, 170)}      # degrees
@@ -465,7 +468,9 @@ class _Fit:
         self.TA, self.TB = np.array([a for a, b, t in _TORSO]), np.array([b for a, b, t in _TORSO])
         self.TT = np.array([t for a, b, t in _TORSO])
         self.FT = np.linspace(0, 1, 6)
-        self.prior_i = [i for i in JOINTS if prior and str(i) in prior]
+        # SAM's depths for all but the hands and feet on holds, which the rock places: SAM's pulled them off it
+        held = {i for l, i in _HANDS.items() if contact[l]} | {i for l, pts in _FEET.items() if contact[l] for i in pts}
+        self.prior_i = [i for i in JOINTS if prior and str(i) in prior and i not in held]
         self.prior_v = np.array([prior[str(i)][2] * k for i in self.prior_i]) if prior else np.zeros(0)
         self.prior_f = [(toe, heel) for toe, heel in ((20, 24), (21, 25)) if prior and str(toe) in prior and str(heel) in prior]
         self.prior_fv = np.array([(prior[str(t)][2] - prior[str(h)][2]) * k for t, h in self.prior_f]) if prior else np.zeros(0)
@@ -558,7 +563,7 @@ class _Fit:
         import numpy as np
         m, mx, n = self.m, np.maximum, len(X)
         P = self.points(X)
-        r = [3 * (np.linalg.norm(P[:, self.BA] - P[:, self.BB], axis=-1) - self.BL) / m]
+        r = [BONE_W * (np.linalg.norm(P[:, self.BA] - P[:, self.BB], axis=-1) - self.BL) / m]
         tip = .65 * P[:, [20, 21]] + .35 * P[:, [22, 23]]
         heel = P[:, [24, 25]]
         samples = np.concatenate([
@@ -570,9 +575,9 @@ class _Fit:
         ask = np.concatenate([P[:, self.hand], *feet, samples, P[:, [11, 12, 18, 19]]], axis=1)
         sd = self.rock.sdf(ask.reshape(-1, 3)).reshape(n, -1)
         nh, nf, ns = len(self.hand), 3 * len(self.foot), len(samples[0])
-        r.append(4 * (sd[:, :nh] / m - .04))     # on a hold: the wrist a palm off the rock's nearest surface
+        r.append(HOLD_W * (sd[:, :nh] / m - .04))     # on a hold: the wrist a palm off the rock's nearest surface
         if nf:      # a shoe's heel or toes a sole off it
-            r.append(4 * (sd[:, nh:nh + nf].reshape(n, -1, 3).min(axis=2) / m - .015))
+            r.append(HOLD_W * (sd[:, nh:nh + nf].reshape(n, -1, 3).min(axis=2) / m - .015))
         r.append(10 * mx(0, self.radii * m - sd[:, nh + nf:nh + nf + ns]) / m)      # nothing inside the rock
         r.append(2 * mx(0, sd[:, nh + nf + ns:] / m - self.near_m))
         r.append(self.posture(P))
@@ -619,7 +624,7 @@ def solve(rock: Rock, cams: dict, frames: list[dict], vcams: dict, sams: dict, c
     h_cm, span_cm = stature
     m = 1 / mpu      # a metre, in mesh units
     B = {k: L * m for k, L in bones(h_cm, span_cm).items()}
-    on = lambda l, t: any(a - .3 <= t <= b + .3 for a, b in contacts.get(l, ()))  # noqa: E731
+    on = lambda l, t: any(a - .3 <= t <= b + .3 for a, b, *_ in contacts.get(l, ()))  # noqa: E731
     views, seen_rays = {}, {}
 
     def rays(f):
@@ -930,16 +935,79 @@ def feet(rock: Rock, X: dict, contact: list[str], m: float) -> dict:
     return out
 
 
+TOUCH_M = .015          # a fingertip's pad, a thumb's or a shoe's point this near the rock touches it
+PINCH_FACING = -.3      # a thumb on the rock whose surface faces the fingers' surfaces this much (cosine, or less) pinches
+PINCH_SHARE = .4        # of a grip's frames with fingers on, this many pinching: it's a pinch
+HAND_PX_SURE = 40       # a hand this many pixels long in the frame or more: SAM's thumb is seen, not its guess
+
+
+def grips(rock: Rock, frames: list[dict], contacts: dict, poses: dict, mpu: float) -> list[dict]:
+    """How each hold was held in a go, from its body's frames (finish()'s, with hands and feet): each contact of
+    contacts_of() that has frames, {limb, hold (beta's id), t0, t1, frames, at: where on the rock it was held (the
+    median over its frames of the middle of the fingertips, or the shoe's points, that touch the rock), touched: how
+    many of its frames had any touching}; a hand's also thumb ("pinch": the thumb on the rock facing the fingers across
+    it, in PINCH_SHARE of the frames or more; "no"; "unknown": its hand under HAND_PX_SURE pixels long in the video,
+    where SAM's thumb is its guess) and px (that length); a foot's also how (feet()'s commonest for it). poses: beta's
+    frames by t, for how big a hand is in them."""
+    import numpy as np
+    m, out = 1 / mpu, []
+    tips, thumb = [f[0] for f in FINGERS], 0
+    for limb, spans in contacts.items():
+        for a, b, *rest in spans:
+            p, hid = (rest + [None, None])[:2]
+            frs = [fr for fr in frames if a - .3 <= fr["t"] <= b + .3 and limb in fr["contact"]]
+            if not frs:
+                continue
+            at, pinch, fingers, px = [], 0, 0, []
+            for fr in frs:
+                if limb in _HANDS:
+                    G = (fr.get("hands") or {}).get(limb)
+                    if G is None:
+                        continue
+                    G = np.asarray(G)
+                    sd = rock.sdf(G[tips + [thumb]]) / m - TIP_R
+                    on = sd[:4] < TOUCH_M
+                    if on.any():
+                        fingers += 1
+                        at.append(G[tips][on].mean(0))
+                        if sd[4] < TOUCH_M:
+                            nf = _unit(np.mean([rock.normal(q) for q in G[tips][on]], axis=0))
+                            pinch += float(rock.normal(G[thumb]) @ nf) <= PINCH_FACING
+                    pose = poses.get(round(fr["t"], 2))
+                    e, w = (7, 9) if limb == "lh" else (8, 10)
+                    if pose and min(pose["sc"][e], pose["sc"][w]) >= KP_MIN:
+                        px.append(HAND_OF_FOREARM * float(np.linalg.norm(np.subtract(pose["kp"][w], pose["kp"][e]))))
+                else:
+                    X = {int(k): np.asarray(v) for k, v in fr["X"].items()} if isinstance(next(iter(fr["X"])), str) else fr["X"]
+                    pts = np.array([X[i] for i in _FEET[limb][:3]])
+                    on = rock.sdf(pts) / m < TOUCH_M
+                    if on.any():
+                        at.append(pts[on].mean(0))
+            one = {"limb": limb, "hold": hid, "t0": round(a, 2), "t1": round(b, 2), "frames": len(frs), "touched": len(at),
+                   "at": [round(float(c), 4) for c in np.median(at, axis=0)] if at else None}
+            if limb in _HANDS:
+                size = float(np.median(px)) if px else None
+                one["px"] = round(size) if size else None
+                one["thumb"] = ("unknown" if not size or size < HAND_PX_SURE or not fingers
+                                else "pinch" if pinch >= PINCH_SHARE * fingers else "no")
+            else:
+                hows = [(fr.get("foot") or {}).get(limb) for fr in frs]
+                hows = [h for h in hows if h and h != "?"]
+                one["how"] = max(set(hows), key=hows.count) if hows else None
+            out.append(one)
+    return out
+
 # ---------------------------------------------------------------------------------------------- a go
 def contacts_of(video: dict) -> dict:
-    """Each limb's times on holds in a video of beta.json: {lh, rh, lf, rf: [(t0, t1)]}."""
+    """Each limb's times on holds in a video of beta.json, with the hold's place and id: {lh, rh, lf, rf: [(t0, t1, p,
+    id)]}."""
     out: dict = {l: [] for l in ("lh", "rh", "lf", "rf")}
     for h in video.get("holds") or []:
         if h.get("off"):
             continue
         for c in h.get("contacts") or []:
             if c.get("limb") in out:
-                out[c["limb"]].append((float(c["t0"]), float(c["t1"])))
+                out[c["limb"]].append((float(c["t0"]), float(c["t1"]), h.get("p"), h.get("id")))
     return out
 
 
@@ -1106,11 +1174,13 @@ def finish(rock: Rock, mesh_dir: Path, go: dict, seen: dict, log=print) -> dict:
         out.append({"t": round(fr["t"], 2), "X": {str(i): rd(p) for i, p in fr["X"].items()},
                     "hands": {h: [rd(p) for p in G] for h, G in hs.items()}, "contact": fr["contact"],
                     "foot": feet(rock, fr["X"], fr["contact"], m)} | ({"cam": views[k]} if k in views else {}))
+    held = grips(rock, out, seen["contacts"], {round(f["t"], 2): f for f in seen["frames"]}, mpu)
     log(f"body: {go['url']} {go['t0']:.2f}-{go['t1']:.2f} s: {len(out)} of {len(seen['frames'])} frames, "
         f"{len(vcams)} with their own camera, {sum(1 for s in sams.values() if s.get('prior'))} with SAM's body; "
         f"the climber {solved['size']:.2f} of {stature[0]:.0f} cm")
     return {"version": VERSION, "url": go["url"], "t0": go["t0"], "t1": go["t1"], "sent": go.get("sent", False), "climb": go.get("climb"),
-            "mpu": mpu, "size": round(solved["size"], 3), "height_cm": stature[0], "span_cm": stature[1], "fps": beta.FPS, "frames": out}
+            "mpu": mpu, "size": round(solved["size"], 3), "height_cm": stature[0], "span_cm": stature[1], "fps": beta.FPS, "frames": out,
+            "grips": held}
 
 
 _FORKED: dict = {}      # what solving processes share with the one that forked them: the rock, the mesh's folder, the log
