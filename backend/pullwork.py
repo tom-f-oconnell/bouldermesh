@@ -130,6 +130,19 @@ class NotTaken(compute.ComputeUnavailable):
     """No machine took a job within its take_within (Board.task()), though some are there."""
 
 
+MEM_FILE = "machine-memory.json"   # in a project: the memory a machine needs free to mesh it ({"gb"}), once one ran out
+MEM_MORE = 1.5          # times the memory free on the machine that ran out, that the next must have
+OOM_SAID = "out-of-memory killer"   # in a tool's failure (diagnostics.describe_exit()): killed for memory
+
+
+def mem_need(project: Path) -> float:
+    """The memory a machine must have free to mesh this project (MEM_FILE), in GB; 0 for any."""
+    try:
+        return float(json.loads((project / MEM_FILE).read_text())["gb"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0.0
+
+
 @dataclass
 class Job:
     id: str
@@ -157,6 +170,9 @@ class Job:
     result_line: str | None = None  # the "@@result" line its machine sent, kept for whoever takes it up after a restart
     prio: int = 0                   # whose work it is (PRIO_*): lower goes first, among jobs of its kind
     orphaned: float | None = None   # when it was reloaded after a restart, until a climb takes it up
+    mem_gb: float = 0.0             # the memory a machine must have free to take it: more than one it was killed for
+                                    # memory on had (MEM_FILE); 0: any
+    machine_mem: float | None = None    # the memory its machine said it had free as it took it
 
     @property
     def lasting(self) -> bool:
@@ -211,6 +227,7 @@ class Board:
         self.jobs: dict[str, Job] = {}
         self.cond = threading.Condition(threading.RLock())
         self.seen: dict[str, float] = {}
+        self.mem: dict[str, float] = {}     # the memory each machine said it had free when it last asked for work, GB
         self.takes: dict[str, set[str] | None] = {}     # what each machine last said it takes (None: all), for able()
         db_path.parent.mkdir(parents=True, exist_ok=True)
         with self.db() as con:
@@ -254,7 +271,7 @@ class Board:
         spec = {"input": str(j.input), "size": j.size, "internet": j.internet, "image": j.image, "state": j.state,
                 "machine": j.machine, "machine_name": j.machine_name, "taken": j.taken, "out_size": j.out_size, "error": j.error,
                 "version": j.version, "gpu_mb": j.gpu_mb, "gpu_least": j.gpu_least, "same": j.same, "result_line": j.result_line, "prio": j.prio,
-                "orphaned": j.orphaned}
+                "orphaned": j.orphaned, "mem_gb": j.mem_gb}
         self.q("UPDATE machine_jobs SET live=1, spec=? WHERE id=?", json.dumps(spec), j.id)
 
     def reprioritise(self, label: str, prio: int) -> int:
@@ -281,7 +298,8 @@ class Board:
                         image=s["image"], created=r["created"] or now, state=s["state"], machine=s.get("machine"),
                         machine_name=s.get("machine_name"), taken=s.get("taken"), touched=now, out_size=s.get("out_size"),
                         error=s.get("error"), task=r["task"], version=int(s.get("version") or 1), gpu_mb=int(s.get("gpu_mb") or 0),
-                        gpu_least=int(s.get("gpu_least") or 0), owner=0, same=s.get("same"), result_line=s.get("result_line"), orphaned=s.get("orphaned") or now, prio=int(s.get("prio") or 0))
+                        gpu_least=int(s.get("gpu_least") or 0), owner=0, same=s.get("same"), result_line=s.get("result_line"), orphaned=s.get("orphaned") or now, prio=int(s.get("prio") or 0),
+                        mem_gb=float(s.get("mem_gb") or 0))
             except (TypeError, ValueError, KeyError):
                 self.q("UPDATE machine_jobs SET live=0, outcome=COALESCE(outcome, 'gone'), ended=COALESCE(ended, ?) WHERE id=?", now, r["id"])
                 continue
@@ -556,6 +574,8 @@ class Board:
         now = time.time()
         with self.cond:
             self.seen[m["id"]] = now
+            if _number((client or {}).get("memory_gb")) is not None:
+                self.mem[m["id"]] = _number(client["memory_gb"])
         active = None if (client or {}).get("check") else now
         if client is not None:
             info = client.get("gpu_info")
@@ -645,6 +665,7 @@ class Board:
                          and (not in_image or j.image == in_image)
                          and (not waiting or j.task == "reconstruct") and (tasks is None or j.task in tasks)
                          and (short is None or j.task in short)
+                         and (not j.mem_gb or (_number(client.get("memory_gb")) or 0) >= j.mem_gb)
                          and (not self.paused or j.task in DRAIN_TASKS)]     # paused: only short jobs, as a harvest's filtering
                 if self.paused and not could:
                     self._state(m, "idle", self.paused)
@@ -683,6 +704,7 @@ class Board:
                     return {"wait": POLL, **({"why": f"nothing for it: {why}"} if why else {})}
                 gpu = " (GPU)" if client.get("gpu") else ""
                 mine.state, mine.machine, mine.machine_name, mine.taken = "running", m["id"], m["name"], now
+                mine.machine_mem = _number(client.get("memory_gb"))
                 mine.lines.append(f"remote: {m['name']}{gpu} took it after {now - mine.created:.0f} s")
                 self._save(mine)
             mine.touched = now
@@ -1050,8 +1072,9 @@ class Board:
             image = self.image()
             if not image:
                 raise compute.ComputeUnavailable("set the Docker image the machines run on the admin page")
-            job = self._new_job(kind, files, args, label, image, version, same)
-            log(f"remote: {job.size / 1e6:.0f} MB ready for the machines that connect here, job {job.id}")
+            job = self._new_job(kind, files, args, label, image, version, same, mem_need(near) if kind == "reconstruct" else 0.0)
+            log(f"remote: {job.size / 1e6:.0f} MB ready for the machines that connect here, job {job.id}"
+                + (f", for one with {job.mem_gb:.0f} GB of memory free, as it was killed for memory before" if job.mem_gb else ""))
         result, last, said, said_at = None, "", None, 0.0
         try:
             while True:
@@ -1077,6 +1100,8 @@ class Board:
                 if state == "running" and time.time() - touched > QUIET:
                     raise compute.ComputeUnavailable(f"lost {job.machine_name}: not heard from in {QUIET // 60} minutes")
                 if state == "failed":
+                    if kind == "reconstruct" and OOM_SAID in (job.error or last) and job.machine_mem:
+                        self._note_oom(near, job, log)
                     raise compute.job_failed(job.error or last)
                 if state == "done":
                     break
@@ -1095,8 +1120,20 @@ class Board:
             self._settle(job)
             job.input.unlink(missing_ok=True)
 
+    def _note_oom(self, near: Path, job: Job, log) -> None:
+        """A reconstruction killed for memory: its project's next goes only to a machine with MEM_MORE times the memory
+        its machine had free, or the most any machine heard from lately has, if none has that much (MEM_FILE)."""
+        now = time.time()
+        with self.cond:
+            most = max((gb for mid, gb in self.mem.items() if self.seen.get(mid, 0) > now - CONNECTED and mid != job.machine), default=0.0)
+        need = max(mem_need(near), min(job.machine_mem * MEM_MORE, most))
+        if need <= job.machine_mem:
+            return      # no machine has more: as before, on any
+        (near / MEM_FILE).write_text(json.dumps({"gb": round(need, 1), "killed_on": job.machine_name, "had": job.machine_mem, "at": now}))
+        log(f"remote: its next try goes to a machine with {need:.0f} GB of memory free ({job.machine_name} had {job.machine_mem:.0f} GB)")
+
     def _new_job(self, kind: str, files: dict[str, Path], args: dict, label: str, image: str, version: int | None = None,
-                 same: dict | None = None) -> Job:
+                 same: dict | None = None, mem_gb: float = 0.0) -> Job:
         jid = secrets.token_hex(6)
         self.files.mkdir(parents=True, exist_ok=True)
         path = self.files / f"{jid}.in.tar"
@@ -1117,7 +1154,7 @@ class Board:
         job = Job(id=jid, label=label, input=path, size=path.stat().st_size, internet=bool(args.get("internet")), image=image,
                   task=kind, version=max(2 if told else 1, version or 1), gpu_mb=max(gpu_need_mb(kind, photos), sift),
                   gpu_least=max(MESH_GPU_MB, sift) if kind == "reconstruct" else 0,
-                  same=dict(same) if same and kind in LASTING else None, prio=getattr(_prio, "value", PRIO_OWNER))
+                  same=dict(same) if same and kind in LASTING else None, prio=getattr(_prio, "value", PRIO_OWNER), mem_gb=mem_gb)
         with self.cond:
             self.jobs[jid] = job
         self.q("INSERT OR REPLACE INTO machine_jobs(id, task, label, created) VALUES(?,?,?,?)", jid, kind, label, job.created)

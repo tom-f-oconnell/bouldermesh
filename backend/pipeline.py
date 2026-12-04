@@ -1558,6 +1558,28 @@ def _extract_on_cpu(cmd: list[str], threads: int, work: Path, log: Log, watch: C
             log(f"feature_extractor: killed for memory: trying again with {threads} thread(s)")
 
 
+MESH_OOM_TRIES = 2      # times ReconstructMesh killed for memory is tried again, its points twice as far apart each time
+
+
+def _reconstruct_mesh(cmd: list[str], work: Path, log: Log, watch: Callable[[str], None] | None = None) -> None:
+    """ReconstructMesh, tried again with --min-point-distance doubled where the machine's out-of-memory killer ends it:
+    its memory goes with the dense points it keeps, about a quarter as many each time on a rock's surface (disco, Dec 3,
+    2026: a capture of 907 photos, 62M dense points kept as 18M, killed at 26 of 30 GB as it weighted their cells).
+    Only those that would fail otherwise are made coarser, on a machine with less memory."""
+    cmd = list(cmd)
+    for left in range(MESH_OOM_TRIES, -1, -1):
+        try:
+            return _run(cmd, work, log, watch)
+        except diagnostics.ToolFailed as e:
+            if not getattr(e, "oom", False) or not left:
+                raise
+            if "--min-point-distance" not in cmd:     # OpenMVS's own, 1.5, where it isn't given
+                cmd += ["--min-point-distance", "1.5"]
+            at = cmd.index("--min-point-distance") + 1
+            cmd[at] = f"{float(cmd[at]) * 2:g}"
+            log(f"ReconstructMesh: killed for memory: trying again keeping dense points at least {cmd[at]} px apart")
+
+
 PLAIN_SIFT_FILE = "plain-sift.json"
 PLAIN_SIFT_ASIDE = "plain-sift"
 # what placing the photos leaves in work/, set aside to place them again, and the steps that made it
@@ -2183,8 +2205,8 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
                                "to build a surface (densifying found none)")
         log("== OpenMVS: reconstruct mesh")
         tracker.update("mesh")
-        _run([_mvs("ReconstructMesh"), "scene_dense.mvs", "-w", str(work), *_mvs24(MVS24_MESH), *mvs_threads()], work, log,
-             _phases(tracker, "mesh", (r"Points inserted \d+ \(([\d.]+)%", 0, 0.5), (r"Points weighted \d+ \(([\d.]+)%", 0.5, 0.9)))
+        _reconstruct_mesh([_mvs("ReconstructMesh"), "scene_dense.mvs", "-w", str(work), *_mvs24(MVS24_MESH), *mvs_threads()], work, log,
+                          _phases(tracker, "mesh", (r"Points inserted \d+ \(([\d.]+)%", 0, 0.5), (r"Points weighted \d+ \(([\d.]+)%", 0.5, 0.9)))
         _finish(work, "mesh")
     mesh = work / "scene_dense_mesh.ply"
     # OpenMVS 2.4 writes no file at all for a mesh it cleaned down to nothing (a few photos placed, a few points)

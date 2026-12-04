@@ -775,6 +775,32 @@ assert got["job"]["id"] == climb.id, got
 board._drop(climb)
 print("light jobs while memory is short for a climb OK")
 
+# --- a climb killed for memory on one machine: its next try only for a machine with more memory free (Dec 3, 2026: a
+# capture's ReconstructMesh on disco, 30 GB) ------------------------------------------------------------------------
+roomy = board.add("roomy-box")
+mr = lambda: board.machine(roomy["token"])  # noqa: E731
+pm = project("big-capture")
+ran_out = board._new_job("reconstruct", {"photos": pm / "photos"}, {}, "big capture", image[0])
+want = {k: v for k, v in asks.items() if k not in ("short", "short_tasks")}
+board.work(mr(), "10.0.0.8", {**want, "memory_gb": 150})    # heard from: the most memory free lately
+board._drop(ran_out)
+said = []
+ran_out.machine, ran_out.machine_name, ran_out.machine_mem = lean["id"], "lean-box", 28.0
+board._note_oom(pm, ran_out, said.append)
+assert pullwork.mem_need(pm) == 42.0 and "42 GB of memory free (lean-box had 28 GB)" in said[0], (pullwork.mem_need(pm), said)
+again = board._new_job("reconstruct", {"photos": pm / "photos"}, {}, "big capture", image[0], mem_gb=pullwork.mem_need(pm))
+got = board.work(ml(), "10.0.0.9", {**want, "memory_gb": 28})
+assert "job" not in got, got
+got = board.work(mr(), "10.0.0.8", {**want, "memory_gb": 150})
+assert got["job"]["id"] == again.id, got
+board._drop(again)
+# no machine with more: left to any, as before
+(pm / pullwork.MEM_FILE).unlink()
+ran_out.machine_mem = 200.0
+board._note_oom(pm, ran_out, said.append)
+assert pullwork.mem_need(pm) == 0.0, "none has more than it had"
+print("a climb killed for memory goes to a machine with more OK")
+
 # --- a GPU's details as nvidia-smi has them, sent as the script starts (script 20 on), and diagnostics when asked ----------
 card = board.add("card-box")
 mc = lambda: board.machine(card["token"])     # noqa: E731

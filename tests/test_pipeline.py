@@ -1660,6 +1660,31 @@ for fails, oom, want in ((0, True, ["16"]), (2, True, ["16", "8", "4"]), (1, Fal
         assert want is None, (fails, oom, runs)
     finally:
         pipeline._run = saved
+# ReconstructMesh killed for memory: again with its points twice as far apart, as long as it's for memory
+for fails, oom, want in ((0, True, ["2.5"]), (2, True, ["2.5", "5", "10"]), (1, False, None), (3, True, None)):
+    runs = []
+    def killed(cmd, cwd, log, watch=None, fails=fails, oom=oom):
+        runs.append(cmd[cmd.index("--min-point-distance") + 1])
+        if len(runs) <= fails:
+            raise diagnostics.ToolFailed("ReconstructMesh", -9, None, 1 if oom else 0)
+    saved = pipeline._run
+    pipeline._run = killed
+    try:
+        pipeline._reconstruct_mesh(["ReconstructMesh", "scene_dense.mvs", "--min-point-distance", "2.5"], pathlib.Path("/w"), lambda s: None)
+        assert want is not None and runs == want, (fails, oom, runs)
+    except diagnostics.ToolFailed:
+        assert want is None, (fails, oom, runs)
+    finally:
+        pipeline._run = saved
+runs, saved = [], pipeline._run
+pipeline._run = lambda cmd, cwd, log, watch=None: runs.append(list(cmd)) or (len(runs) == 1 and (_ for _ in ()).throw(
+    diagnostics.ToolFailed("ReconstructMesh", -9, None, 1)))
+try:    # OpenMVS 2.3, given none: its own 1.5, doubled
+    pipeline._reconstruct_mesh(["ReconstructMesh", "scene_dense.mvs"], pathlib.Path("/w"), lambda s: None)
+finally:
+    pipeline._run = saved
+assert runs == [["ReconstructMesh", "scene_dense.mvs"], ["ReconstructMesh", "scene_dense.mvs", "--min-point-distance", "3"]], runs
+print("ReconstructMesh's memory OK")
 # a thread's memory for 24 MP photos, as Johnny can't lead's took (1.5 GB each)
 with tempfile.TemporaryDirectory() as td:
     from PIL import Image

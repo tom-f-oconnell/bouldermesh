@@ -129,7 +129,9 @@ from pathlib import Path
 # 41: fits a splat of what's round an upload's own mesh from its own photos (--task splat, given splat.own_task())
 # 42: a download cut short partway keeps what came and carries on from there, rather than stopping the script (which
 #     restarted and took the same job again, for ever, on a link too slow for a part to come whole)
-VERSION = 42
+# 43: says the memory it has free as it asks for work, so that a climb killed for memory on another machine is given
+#     only to one with more
+VERSION = 43
 SCRIPT_PATH = "/worker/bouldermesh_worker.py"     # where the server serves it
 AGENT = "bouldermesh-worker"
 TASKS = ("reconstruct", "beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl", "texture", "body")    # remote_job.py's: meshing a climb, finding
@@ -1783,7 +1785,8 @@ class Worker:
             asking = {**client, "updates": updates, "held": held,     # a GPU whose memory it can't read isn't measured: --gpu all, cdi
                       **({"short": self.short[0], "short_tasks": self.short[1]} if self.short and not held else {}),
                       **({"gpu_free_mb": self.watch.free_mb(), "gpu_total_mb": self.watch.total_mb()} if self.watch else {}),
-                      **({"gpu_fault": self.watch.fault} if self.watch and self.watch.fault else {})}
+                      **({"gpu_fault": self.watch.fault} if self.watch and self.watch.fault else {}),
+                      "memory_gb": mem_available_gb()}    # a climb killed for memory elsewhere goes to one with more
             self.doing = {"what": "asking for work", "since": time.time()}
             try:
                 r = self.server.call("/worker/api/work", asking)
