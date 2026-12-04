@@ -24228,12 +24228,12 @@ def run_texture_test(d: Path) -> None:
 
 
 def end_fleet_machine(mid: str) -> str:
-    """End the EC2 or vast.ai machine that's this machine (its id), at once."""
+    """End the EC2 or vast.ai machine that's this machine (its id), or that replaced it, at once."""
     for fleet in (FLEET, VAST):
-        rows = fleet.q("SELECT instance_id FROM ec2 WHERE machine_id=? AND ended IS NULL", mid)
-        if rows:
-            return fleet.stop(rows[0]["instance_id"])
-    return "its machine isn't one started here (EC2 or vast.ai), so it was left running"
+        r = fleet.live_in_slot(mid)    # itself, or the spot instance started again in its place
+        if r:
+            return fleet.stop(r["instance_id"])
+    return "its machine isn't one started here (EC2 or vast.ai) and running, so nothing was ended"
 
 
 def texture_tests_state() -> dict:

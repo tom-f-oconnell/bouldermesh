@@ -316,4 +316,82 @@ except ValueError as e:
     assert "no spare g4dn.2xlarge spot" in str(e) and "not your quota" in str(e) and "us-east-1b" in str(e), e
 assert len(board.q("SELECT * FROM machines")) == n, "none left behind"
 print("out of stock OK")
+
+# --- a spot instance AWS ended, started again while there's work for it: its own job first, kept for the same work ------
+ec2.out_of = set()
+for x in fleet.q("SELECT * FROM ec2 WHERE ended IS NULL"):
+    fleet.stop(x["instance_id"])
+fleet.top_up(100)
+scene = TMP / "scene"
+scene.mkdir()
+(scene / "s.mvs").write_text("mvs")
+a = fleet.start("r6i.4xlarge", spot=True, reserve=["texturetest"])
+assert a["slot"] == a["instance_id"] and json.loads(a["reserve"]) == ["texturetest"]
+assert pullwork.reserved(board.get(a["machine_id"])) == {"texturetest"}, "its machine kept for tests from the start"
+test = board._new_job("texturetest", {"scene": scene}, {}, "texture test: t1", "img", on=a["machine_id"])
+test.state, test.machine = "running", a["machine_id"]
+told.clear()
+
+
+def aws_ends(iid):
+    ec2.instances[iid]["State"] = {"Name": "terminated"}
+    ec2.instances[iid]["StateReason"] = {"Message": "Server.SpotInstanceTermination: Spot instance termination"}
+
+
+aws_ends(a["instance_id"])
+fleet.sweep()
+a = fleet.row(a["instance_id"])
+assert a["ended"] and a["replaced_by"], a
+b = fleet.row(a["replaced_by"])
+assert b["slot"] == a["instance_id"] and b["instance_type"] == "r6i.4xlarge" and b["spot"] and not b["ended"], b
+assert test.state == "queued" and test.on == b["machine_id"], "its test waits for the one started in its place"
+assert pullwork.reserved(board.get(b["machine_id"])) == {"texturetest"}, "kept for the same work"
+assert "another like it is started" in told[0][1] and "started again" in told[-1][0], told
+assert fleet.live_in_slot(a["machine_id"])["instance_id"] == b["instance_id"], "a test's machine, found through its slot"
+fleet.sweep()
+assert len(fleet.q("SELECT * FROM ec2 WHERE ended IS NULL")) == 1, "one for one, never more"
+# no work waiting: not started again
+board._drop(test)
+aws_ends(b["instance_id"])
+fleet.sweep()
+assert not fleet.row(b["instance_id"])["replaced_by"] and not fleet.q("SELECT * FROM ec2 WHERE ended IS NULL")
+# work for any machine counts once queued REPLACE_SETTLED, and only of what it's kept for
+beta = board._new_job("beta", {"scene": scene}, {}, "beta: x", "img")
+other = board._new_job("texturetest", {"scene": scene}, {}, "texture test: t2", "img")
+fleet.sweep()
+assert not fleet.row(b["instance_id"])["replaced_by"], "just queued: the machines here may take it at once"
+for j in (beta, other):
+    j.queued_at = time.time() - ec2fleet.REPLACE_SETTLED - 1
+board._drop(other)
+fleet.sweep()
+assert not fleet.row(b["instance_id"])["replaced_by"], "beta isn't what it's kept for"
+other = board._new_job("texturetest", {"scene": scene}, {}, "texture test: t3", "img")
+other.queued_at = time.time() - ec2fleet.REPLACE_SETTLED - 1
+fleet.sweep()
+c = fleet.row(fleet.row(b["instance_id"])["replaced_by"])
+assert c["slot"] == a["instance_id"] and fleet.slot_machines(c) == {a["machine_id"], b["machine_id"], c["machine_id"]}
+# AWS out of them: tried again every REPLACE_EVERY, told once; and not with the balance spent
+board._drop(beta)
+aws_ends(c["instance_id"])
+ec2.out_of = {None, "us-east-1a", "us-east-1b"}
+told.clear()
+fleet.sweep()
+fleet.sweep()
+c = fleet.row(c["instance_id"])
+assert not c["replaced_by"] and c["replace_tries"] == 1 and len([t for t in told if "not started again" in t[0]]) == 1, (c, told)
+ec2.out_of = set()
+fleet.q("UPDATE ec2 SET replace_at=? WHERE instance_id=?", time.time() - ec2fleet.REPLACE_EVERY - 1, c["instance_id"])
+fleet.top_up(-fleet.balance()["left"])
+fleet.sweep()
+assert not fleet.row(c["instance_id"])["replaced_by"], "the balance spent: not until a top-up"
+fleet.top_up(20)
+fleet.sweep()
+assert fleet.row(c["instance_id"])["replaced_by"], "after a top-up"
+# ended by hand: its slot ends with it
+d = fleet.row(fleet.row(c["instance_id"])["replaced_by"])
+fleet.stop(d["instance_id"])
+fleet.sweep()
+assert not fleet.row(d["instance_id"])["replaced_by"] and not fleet.q("SELECT * FROM ec2 WHERE ended IS NULL"), "not started again"
+board._drop(other)
+print("spot instances started again OK")
 print("ALL EC2 FLEET TESTS PASSED")

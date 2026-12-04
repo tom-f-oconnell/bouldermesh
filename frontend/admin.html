@@ -323,8 +323,11 @@
     <div id="ec2">
       <h3>EC2 machines that connect here</h3>
       <div class="note">Each runs the worker script on an EC2 instance (GPU or not) with a token of its own, so it works like the
-        machines above, alongside them, or only on what it's kept for. One without a GPU takes only what the CPU does. It runs until you end it here: nothing starts or ends one by itself, though AWS can
-        take back a spot instance (you're told). It uses the AWS settings above (region, spot, disk, AMI, subnet, security
+        machines above, alongside them, or only on what it's kept for. One without a GPU takes only what the CPU does. A spot
+        instance AWS takes back is started again (the same type, kept for the same work) while there's work waiting it could
+        take, its own job first, for up to 6 hours: never more at once than you started, fewer while there's less work, and
+        not once the balance is spent until a top-up. Otherwise it runs until you end it here (you're told when AWS ends one,
+        and when one is started again). It uses the AWS settings above (region, spot, disk, AMI, subnet, security
         group) and the AWS credentials on this page, and needs this server's address for machines (WORKER_URL, else VOLUNTEER_URL or SITE_HOST). Its first climb waits for the image to
         download (about 18 GB).</div>
       <div class="note">What they cost comes out of a balance you top up here: estimated each minute from each one's price
@@ -344,6 +347,10 @@
           <option value="g4dn.2xlarge">g4dn.2xlarge: T4 GPU (16 GB), 8 vCPU, 32 GB RAM (needs 8)</option>
           <option value="g6.xlarge">g6.xlarge: L4 GPU (24 GB), 4 vCPU, 16 GB RAM (needs 4)</option>
           <option value="r6i.4xlarge">r6i.4xlarge: no GPU, 16 vCPU, 128 GB RAM, for texture tests (needs a Standard quota of 16)</option>
+          <option value="r6a.4xlarge">r6a.4xlarge: no GPU (AMD), 16 vCPU, 128 GB RAM (needs 16)</option>
+          <option value="r7i.4xlarge">r7i.4xlarge: no GPU, 16 vCPU, 128 GB RAM (needs 16)</option>
+          <option value="r7a.4xlarge">r7a.4xlarge: no GPU (AMD), 16 vCPU, 128 GB RAM (needs 16)</option>
+          <option value="r5.4xlarge">r5.4xlarge: no GPU, older, 16 vCPU, 128 GB RAM (needs 16)</option>
           <option value="r6i.8xlarge">r6i.8xlarge: no GPU, 32 vCPU, 256 GB RAM (needs 32)</option>
         </select></div></div>
         <div><label>Keep it for <small>(it takes nothing else; changeable in the machines' list)</small></label><select id="ec2-reserve">
@@ -1450,7 +1457,8 @@ function renderFleet(key, kind, fleet, ms){
   const row = r => {
     const m = machOf(r.machine_id);
     return `<tr><td>${esc(r.name)}<div class="note">${esc(r.instance_id)}, ${esc(r.instance_type)}${r.spot ? ', spot' : ''}${r.zone || r.region && key === 'vast' ? `, ${esc(r.zone || r.region)}` : ''}${r.address ? `, ${esc(r.address)}` : ''}${r.down_cost != null ? `, $${(r.down_cost * 1000).toFixed(2)}/$${((r.up_cost || 0) * 1000).toFixed(2)} a TB in/out` : ''}</div></td>
-      <td>${r.ended ? `<span class="note">${esc(r.ended_why || 'ended')}</span>` : `${esc(r.state || '')}${m ? `, <span class="${m.status === 'working' ? 'ok' : m.status === 'held back' ? 'warn' : ''}">${esc(m.status)}</span>` : ''}${
+      <td>${r.ended ? `<span class="note">${esc(r.ended_why || 'ended')}${r.replaced_by ? `; started again as ${esc(r.replaced_by)}` : ''}</span>` : `${
+        r.slot && r.slot !== r.instance_id ? `<div class="note">started again in place of one AWS ended (${esc(r.slot)}'s)</div>` : ''}${esc(r.state || '')}${m ? `, <span class="${m.status === 'working' ? 'ok' : m.status === 'held back' ? 'warn' : ''}">${esc(m.status)}</span>` : ''}${
         r.stop_after_job ? '<div class="note warn">ends once its climb is done</div>' : ''}`}</td>
       <td>${r.hours.toFixed(1)} h <span class="note">(~$${r.cost.toFixed(2)}${!r.ended && r.rate !== null ? `, $${r.rate.toFixed(3)}/h` : ''})</span></td>
       <td>${r.ended ? '' : `${r.stop_after_job ? '' : `<button data-after="${esc(r.instance_id)}" title="It's given no new climb, and ends once the one it has is done (at once, if it has none)">End after its climb</button> `}<button class="danger" data-now="${esc(r.instance_id)}">End now</button>`}</td></tr>`;

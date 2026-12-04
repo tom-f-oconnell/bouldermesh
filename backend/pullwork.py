@@ -127,6 +127,8 @@ JOB_MODELS = {"body": ("sam-3d-body",)}     # the models (folders of the models 
                                             # (worker script 40 on): SAM 3D Body's weights, which only approved machines get
 BODY_GPU_MB = 7000     # SAM 3D Body's (body.SAM_GPU_MB)
 DRAIN_TASKS = ("filter",)    # what machines still take while paused: short, and a running harvest waits on it, here otherwise
+# what a machine without a GPU takes by default, on x86-64 (the worker script's CPU_TASKS)
+CPU_TASKS = ("filter", "beta", "pack", "thumb", "bowl", "repack", "texturetest")
 
 
 class NotTaken(compute.ComputeUnavailable):
@@ -183,6 +185,7 @@ class Job:
                                     # nothing of the steps it finished before then)
     steps_saved: float = 0.0
     on: str | None = None           # the machine (id) it must go to, as a test is (texture tests): None, any
+    queued_at: float = 0.0          # when it was last queued (made, or given back by a machine lost or revoked): 0, created
     cpu_image: str | None = None    # the image it runs in on a machine without a GPU, where not cpu_image()'s choice
 
     @property
@@ -287,7 +290,8 @@ class Board:
         spec = {"input": str(j.input), "size": j.size, "internet": j.internet, "image": j.image, "state": j.state,
                 "machine": j.machine, "machine_name": j.machine_name, "taken": j.taken, "out_size": j.out_size, "error": j.error,
                 "version": j.version, "gpu_mb": j.gpu_mb, "gpu_least": j.gpu_least, "same": j.same, "result_line": j.result_line, "prio": j.prio,
-                "orphaned": j.orphaned, "mem_gb": j.mem_gb, "steps": j.steps, "on": j.on, "cpu_image": j.cpu_image}
+                "orphaned": j.orphaned, "mem_gb": j.mem_gb, "steps": j.steps, "on": j.on, "cpu_image": j.cpu_image,
+                "queued_at": j.queued_at}
         j.steps_saved = time.time()
         self.q("UPDATE machine_jobs SET live=1, spec=? WHERE id=?", json.dumps(spec), j.id)
 
@@ -317,7 +321,7 @@ class Board:
                         error=s.get("error"), task=r["task"], version=int(s.get("version") or 1), gpu_mb=int(s.get("gpu_mb") or 0),
                         gpu_least=int(s.get("gpu_least") or 0), owner=0, same=s.get("same"), result_line=s.get("result_line"), orphaned=s.get("orphaned") or now, prio=int(s.get("prio") or 0),
                         mem_gb=float(s.get("mem_gb") or 0), steps=dict(s.get("steps") or {}), on=s.get("on"),
-                        cpu_image=s.get("cpu_image"))
+                        cpu_image=s.get("cpu_image"), queued_at=float(s.get("queued_at") or 0))
             except (TypeError, ValueError, KeyError):
                 self.q("UPDATE machine_jobs SET live=0, outcome=COALESCE(outcome, 'gone'), ended=COALESCE(ended, ?) WHERE id=?", now, r["id"])
                 continue
@@ -567,6 +571,30 @@ class Board:
         if not states or any(not c or c["state"] != "held back" for _, c in states):
             return None
         return "; ".join(f"{m.get('name')} is held back ({c['why']})" for m, c in states)
+
+    def waiting_for(self, gpu: bool, reserve: set[str] | None, machines: set[str], settled: float = 0.0) -> int:
+        """How many queued jobs a new machine could take: one with a GPU or not, kept for reserve's kinds (None: any),
+        that is these machines again (a spot instance AWS took back, started again: the jobs named for them count).
+        Jobs for any machine count once queued settled seconds, so that one the machines here take at once doesn't."""
+        now = time.time()
+        with self.cond:
+            return sum(1 for j in self.jobs.values() if j.state == "queued" and j.owner != 0
+                       and (j.on in machines if j.on else now - (j.queued_at or j.created) >= settled)
+                       and (reserve is None or j.task in reserve) and (gpu or j.task in CPU_TASKS)
+                       and (not self.paused or j.task in DRAIN_TASKS))
+
+    def repin(self, old: set[str], new: str) -> int:
+        """Jobs waiting for one of these machines (Job.on) wait for this one instead: a spot instance's replacement."""
+        n = 0
+        with self.cond:
+            for j in self.jobs.values():
+                if j.on in old and j.state == "queued":
+                    j.on = new
+                    j.lines.append(f"remote: now for machine {new}, which took over from the one it was for")
+                    self._save(j)
+                    n += 1
+            self.cond.notify_all()
+        return n
 
     def busy(self, mid: str) -> bool:
         """Whether a machine has a job running."""
@@ -1018,6 +1046,7 @@ class Board:
 
     def _requeue(self, j: Job, note: str) -> None:
         j.state, j.machine, j.machine_name, j.taken, j.out_size, j.result_line = "queued", None, None, None, None, None
+        j.queued_at = time.time()
         j.steps = {}
         j.output.unlink(missing_ok=True)
         j.lines.append(note)
@@ -1189,7 +1218,7 @@ class Board:
                     said = why
                 if state == "queued" and not self.connected() and time.time() > until:     # (a job kept over a restart may be taken up at once)
                     raise compute.ComputeUnavailable(f"no machine has asked this server for work in the last {CONNECTED // 60} minutes")
-                if state == "queued" and take_within is not None and time.time() - job.created > take_within:
+                if state == "queued" and take_within is not None and time.time() - (job.queued_at or job.created) > take_within:
                     raise NotTaken(f"no machine took it within {take_within / 60:.0f} min")
                 if state == "running" and time.time() - touched > QUIET:
                     raise compute.ComputeUnavailable(f"lost {job.machine_name}: not heard from in {QUIET // 60} minutes")

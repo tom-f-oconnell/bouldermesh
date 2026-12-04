@@ -8,7 +8,10 @@ starts or ends one by itself. It runs until it's ended from the admin page, eith
 wait for another machine) or once its climb is done (it's given no new one meanwhile).
 
 AWS can still end one itself, as when it takes back a spot instance. That's noticed within a minute: its token is
-revoked, and you're told.
+revoked, and you're told. A spot instance AWS ended is started again (the same type, kept for the same work) while there's
+work waiting that it could take: its own job, given back as it ended, or others queued a while. Each one started by hand
+holds a slot that its replacements fill, so there are never more than were started by hand at once, and fewer while
+there's less work. Not once the balance is spent (until a top-up), nor REPLACE_WITHIN after AWS ended it.
 
 What they cost is taken from a balance you top up on the admin page, estimated here each minute from each instance's
 price (on-demand from AWS's price list; spot from its zone's price, looked up hourly), its disk and its public address.
@@ -47,6 +50,10 @@ SPOT_EVERY = 3600           # seconds between looking up a spot instance's price
 MIN_HOURS = 1               # a new instance needs this many hours of itself left in the balance
 WARN = 0.2                  # you're told when this share of the balance after the last top-up is left
 OVERRUN = 2.0               # dollars below none at which the machines end at once, climbs or not
+REPLACE_WITHIN = 6 * 3600   # seconds after AWS ended a spot instance that it may still be started again, for work waiting
+REPLACE_EVERY = 300         # seconds between tries at starting one again (AWS out of them, say)
+REPLACE_SETTLED = 120       # seconds a job for any machine waits before it counts as work for one started again (the
+                            # machines here may take it at once)
 
 
 class Fleet:
@@ -84,7 +91,11 @@ class Fleet:
                              address TEXT, stop_after_job REAL, ended REAL, ended_why TEXT)""")
             have = {r[1] for r in con.execute("PRAGMA table_info(ec2)")}
             for col, kind in (("volume_gb", "INTEGER"), ("price_at", "REAL"), ("cost", "REAL DEFAULT 0"), ("costed_at", "REAL"),
-                              ("stop_why", "TEXT"), ("image", "TEXT")):
+                              ("stop_why", "TEXT"), ("image", "TEXT"),
+                              # the slot it fills (the instance started by hand whose replacement it is, or its own id),
+                              # the work it's kept for, and the one that replaced it, and tries at that
+                              ("slot", "TEXT"), ("reserve", "TEXT"), ("replaced_by", "TEXT"), ("replace_at", "REAL"),
+                              ("replace_tries", "INTEGER DEFAULT 0")):
                 if col not in have:
                     con.execute(f"ALTER TABLE ec2 ADD COLUMN {col} {kind}")
             con.execute("CREATE TABLE IF NOT EXISTS topups(at REAL, amount REAL)")
@@ -179,9 +190,11 @@ systemctl enable --now bouldermesh-worker
             raise ValueError(f"{itype!r} isn't an EC2 instance type, such as g4dn.2xlarge")
         return itype, bool(s["compute.aws.spot"] if spot is None else spot)
 
-    def start(self, instance_type: str | None = None, spot: bool | None = None, reserve: list[str] | None = None) -> dict:
+    def start(self, instance_type: str | None = None, spot: bool | None = None, reserve: list[str] | None = None,
+              slot: str | None = None) -> dict:
         """Start an instance, with a machine (and token) of its own, if the balance has an hour of it left: its row.
-        With reserve, its machine is kept for those kinds of job only (pullwork.Board.reserve()), from the start."""
+        With reserve, its machine is kept for those kinds of job only (pullwork.Board.reserve()), from the start. slot:
+        that of the spot instance it replaces (_replace()); none for one started by hand, which is a slot of its own."""
         itype, spot = self._choice(instance_type, spot)
         url = self._url()
         region = self.settings()["compute.aws.region"]
@@ -226,8 +239,9 @@ systemctl enable --now bouldermesh-worker
                 raise ValueError(refusal(e, itype, spot, tried)) from None
             now = time.time()
             self.q("INSERT INTO ec2(instance_id, machine_id, name, instance_type, spot, region, started, state, price, "
-                   "price_at, volume_gb, cost, costed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", iid, machine["id"],
-                   machine["name"], itype, int(spot), region, now, "pending", price, None if spot else now, volume, 0.0, now)
+                   "price_at, volume_gb, cost, costed_at, slot, reserve) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", iid, machine["id"],
+                   machine["name"], itype, int(spot), region, now, "pending", price, None if spot else now, volume, 0.0, now,
+                   slot or iid, json.dumps(sorted(reserve)) if reserve is not None else None)
         self.log(f"ec2: started {iid}, {itype}{' (spot)' if spot else ''}, as machine {machine['name']}, ~${rate:.3f}/h")
         return self.row(iid)
 
@@ -296,8 +310,12 @@ systemctl enable --now bouldermesh-worker
 
     def _sweep(self) -> None:
         live = self.q("SELECT * FROM ec2 WHERE ended IS NULL")
-        if not live:
-            return
+        if live:
+            self._tend(live)
+        if self.REPLACES:
+            self._replace()
+
+    def _tend(self, live: list[dict]) -> None:
         self._enforce(live)
         live = self.q("SELECT * FROM ec2 WHERE ended IS NULL")
         for r in live:
@@ -327,7 +345,8 @@ systemctl enable --now bouldermesh-worker
                 self._end(r, f"ended by AWS ({reason})", terminate=state in ("stopping", "stopped"))
                 self.notify(f"EC2 machine {r['name']} ended", f"AWS ended {r['instance_id']} ({r['instance_type']}"
                             f"{', spot' if r['spot'] else ''}) after {(now - r['started']) / 3600:.1f} h: {reason}. "
-                            "Its climb, if any, waits for another machine.")
+                            "Its job, if any, waits for another machine"
+                            + ("; another like it is started while there's work for it." if r["spot"] and self.REPLACES else "."))
                 continue
             zone = (i.get("Placement") or {}).get("AvailabilityZone")
             price, price_at = r["price"], r["price_at"]
@@ -337,6 +356,70 @@ systemctl enable --now bouldermesh-worker
                     price, price_at = found_price, now
             self.q("UPDATE ec2 SET state=?, address=?, zone=?, price=?, price_at=? WHERE instance_id=?", state,
                    i.get("PublicIpAddress"), zone, price, price_at, r["instance_id"])
+
+    # -- spot instances AWS took back, started again ------------------------------------------------------------------
+    REPLACES = True     # (vast.ai's don't)
+
+    def _replace(self) -> None:
+        """Start again, one each, the spot instances AWS ended in the last REPLACE_WITHIN, not yet replaced, while there's
+        work waiting that one like it could take, beyond what its fleet's idle machines like it will. Not with the
+        balance spent: they wait for a top-up."""
+        now = time.time()
+        gone = self.q("SELECT * FROM ec2 WHERE spot=1 AND ended>? AND ended_why LIKE 'ended by AWS%' AND replaced_by IS NULL "
+                      "ORDER BY ended", now - REPLACE_WITHIN)
+        if not gone or self.balance()["left"] <= 0:
+            return
+        live = self.q("SELECT * FROM ec2 WHERE ended IS NULL")
+        for r in gone:
+            if r["replace_at"] and now - r["replace_at"] < REPLACE_EVERY:
+                continue
+            gpu, reserve = has_gpu(r["instance_type"]), self._kept(r)
+            mids = self.slot_machines(r)
+            idle = sum(1 for x in live if has_gpu(x["instance_type"]) == gpu and self._kept(x) == reserve
+                       and not x["stop_after_job"] and not self.board.busy(x["machine_id"]))
+            if self.board.waiting_for(gpu, reserve, mids, REPLACE_SETTLED) <= idle:
+                continue
+            try:
+                new = self.start(r["instance_type"], True, sorted(reserve) if reserve is not None else None, slot=r["slot"] or r["instance_id"])
+            except Exception as e:      # tried again in REPLACE_EVERY, until REPLACE_WITHIN
+                tries = (r["replace_tries"] or 0) + 1
+                self.q("UPDATE ec2 SET replace_at=?, replace_tries=? WHERE instance_id=?", now, tries, r["instance_id"])
+                self.log(f"{self.KIND.lower()}: couldn't start {r['name']} again: {e}")
+                if tries == 1:
+                    self.notify(f"EC2 machine {r['name']} not started again yet", f"Starting another {r['instance_type']} spot "
+                                f"instance in place of the one AWS ended failed: {e}. Tried again every {REPLACE_EVERY // 60} min "
+                                f"for {REPLACE_WITHIN // 3600} h after it ended, while there's work for it.")
+                continue
+            self.q("UPDATE ec2 SET replaced_by=?, replace_at=? WHERE instance_id=?", new["instance_id"], now, r["instance_id"])
+            moved = self.board.repin(mids, new["machine_id"])
+            live.append(new)
+            self.log(f"{self.KIND.lower()}: started {new['name']} ({new['instance_id']}) in place of {r['name']}, which AWS "
+                     f"ended" + (f"; its {moved} job(s) wait for it" if moved else ""))
+            self.notify(f"EC2 machine started again", f"{new['name']} ({new['instance_id']}, {r['instance_type']} spot) started "
+                        f"in place of {r['name']}, which AWS ended, as there's work waiting for it.")
+
+    def _kept(self, r: dict) -> set[str] | None:
+        """What an instance's machine is kept for (pullwork.reserved(), as changed on the admin page since, and kept once
+        it's revoked), else as it was started; None for any work."""
+        m = self.board.q("SELECT reserve FROM machines WHERE id=?", r["machine_id"], one=True)
+        if m is not None:
+            return pullwork_reserved(m)
+        got = json.loads(r["reserve"]) if r.get("reserve") else None
+        return set(got) if isinstance(got, list) else None
+
+    def slot_machines(self, r: dict) -> set[str]:
+        """The machines (ids) that have filled an instance's slot: the one started by hand and its replacements."""
+        slot = r["slot"] or r["instance_id"]
+        return {x["machine_id"] for x in self.q("SELECT machine_id FROM ec2 WHERE slot=? OR instance_id=?", slot, slot)} | {r["machine_id"]}
+
+    def live_in_slot(self, machine_id: str) -> dict | None:
+        """The instance running now in the slot this machine filled (itself, or what replaced it), if one is."""
+        r = self.q("SELECT * FROM ec2 WHERE machine_id=?", machine_id)
+        if not r:
+            return None
+        slot = r[0]["slot"] or r[0]["instance_id"]
+        live = self.q("SELECT * FROM ec2 WHERE (slot=? OR instance_id=?) AND ended IS NULL ORDER BY started DESC", slot, slot)
+        return live[0] if live else None
 
     # -- what they cost -----------------------------------------------------------------------------------------------
     def _spot_price(self, ec2, itype: str, zone: str | None = None) -> float | None:
@@ -481,6 +564,20 @@ def refusal(e: Exception, itype: str, spot: bool, tried: list[str]) -> str:
         return (f"your AWS account's quota won't fit a {kind} instance, with any already running counted: raise "
                 f"\"{name}\" (in vCPUs) in Service Quotas, or end one first. AWS said: {e}")
     return f"EC2 wouldn't start a {kind}: {e}"
+
+
+def has_gpu(itype: str) -> bool:
+    """Whether an instance type has a GPU (its quota family is G and VT, or P)."""
+    return quota_family(itype) in ("G and VT", "P")
+
+
+def pullwork_reserved(m: dict) -> set[str] | None:
+    """pullwork.reserved(), without importing pullwork here (which imports compute, as this does)."""
+    try:
+        got = json.loads(m["reserve"]) if m.get("reserve") else None
+    except ValueError:
+        return None
+    return {str(t) for t in got} if isinstance(got, list) else None
 
 
 def quota_family(itype: str) -> str:
