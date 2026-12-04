@@ -4138,11 +4138,21 @@ def holdmakers_worker() -> None:
                 fetched = holdmakers_mod.load(HOLDMAKERS)["fetched"]
                 due = [k for k in holdmakers_mod.SOURCES if time.time() - float(fetched.get(k) or 0) > holdmakers_mod.REFETCH_DAYS * 86400 / 2]
                 for k in background.each("Hold makers' catalogue: shops fetched", due, "shop"):
+                    name = holdmakers_mod.SOURCES[k]["name"]
+                    was = (holdmakers_mod.health(HOLDMAKERS).get(k) or {}).get("note")
                     try:
                         got = holdmakers_mod.crawl(HOLDMAKERS, k, log=lambda s: print(s, flush=True))
-                        print(f"hold makers: {holdmakers_mod.SOURCES[k]['name']} fetched: {got}", flush=True)
+                        print(f"hold makers: {name} fetched: {got}", flush=True)
                     except Exception as e:  # noqa: BLE001 - the next shop's still fetched
                         print(f"hold makers: {k} failed ({type(e).__name__}: {e})", flush=True)
+                        continue
+                    if got.get("note"):     # a shop refusing us, or hiding its products: the owner's to know
+                        NOTIFIER.send(f"Hold makers: {name} {'stopped us' if got['stopped'] else 'refused some requests' if got['refused'] else 'lists fewer holds'}",
+                                      got["note"] + " (the admin page's Settings, under the catalogue's box, has every shop's last fetch)",
+                                      priority=3 if got["stopped"] else 2, tags=["warning"])
+                    elif was:
+                        NOTIFIER.send(f"Hold makers: {name} answers again", f"{name}'s holds were fetched with nothing refused ({got['fetched']} new or changed)",
+                                      priority=2, tags=["white_check_mark"])
                 if due or holdmakers_mod.stale(HOLDMAKERS):
                     holdmakers_mod.pieces(HOLDMAKERS, holdmakers_net(), log=lambda s: print(s, flush=True))
                     want_shapes()
@@ -13446,12 +13456,12 @@ def body_goes(mid: str, every: bool | None = None) -> tuple[list[dict], bool]:
 
 
 def body_wanted(mid: str, every: bool | None = None) -> list[dict]:
-    """The goes of a mesh whose bodies are to be made: those body_goes() gives that it hasn't made or failed to make, and
-    whose videos are here."""
+    """The goes of a mesh whose bodies are to be made: those body_goes() gives that it hasn't made (under body.py's
+    VERSION: an older one's is kept, and shown, until it's made again) or failed to make, and whose videos are here."""
     if mid in _body_failed:
         return []
     record = body_mod.load(MESHES / mid) or {}
-    have = set(record.get("goes") or {}) | set(record.get("failed") or {})
+    have = {k for k, g in (record.get("goes") or {}).items() if g.get("version", 1) == body_mod.VERSION} | set(record.get("failed") or {})
     return [g for g in body_goes(mid, every)[0] if g["key"] not in have and youtube_mod.cached(g["url"])]
 
 
@@ -13502,7 +13512,7 @@ def take_body(out: Path, mid: str, goes: list[dict]) -> dict:
         if not go or go.get("version") != body_mod.VERSION or go.get("url") != asked[k]["url"] or not isinstance(go.get("frames"), list):
             continue
         os.replace(out / body_mod.GO_FILE.format(key=k), d / body_mod.GO_FILE.format(key=k))
-        record["goes"][k] = {**info, "made": time.time()}
+        record["goes"][k] = {**info, "made": time.time(), "version": body_mod.VERSION}
     record["failed"] = {**(record.get("failed") or {}), **{k: str(v)[:300] for k, v in (back.get("failed") or {}).items() if k in asked}}
     body_tidy(mid, record)
     return record
@@ -13562,8 +13572,10 @@ def run_body(mid: str) -> bool:
     finally:
         shutil.rmtree(back, ignore_errors=True)
     made = sum(1 for g in goes if g["key"] in record["goes"])
-    log(f"made {made} of {len(goes)}" + (f"; failed: {', '.join(record['failed'][g['key']] for g in goes if g['key'] in record['failed'])}"
-                                         if made < len(goes) else ""))
+    failed = [record["failed"][g["key"]] for g in goes if g["key"] in record["failed"]]
+    gone = len(goes) - made - len(failed)      # body_tidy() let go of them: the mesh's size or lines changed meanwhile
+    log(f"made {made} of {len(goes)}" + (f"; failed: {', '.join(failed)}" if failed else "")
+        + (f"; {gone} no longer wanted (the mesh's size or lines changed while they were made)" if gone > 0 else ""))
     return False
 
 
@@ -23524,7 +23536,7 @@ def _admin_state() -> dict:
             "proxy_ranges": RANGES.state() if RANGES else None, "version": VERSION,
             "worker_image": compute_settings()["compute.image"], "own_image": OWN_IMAGE, "machines_image": MACHINES_IMAGE,
             "volunteers": {**VOLUNTEERS.state(), "served": bool(VOLUNTEER_PORT), "url": VOLUNTEER_URL, "asks": devasks.listing(DEBUG / "asks")},
-            "notify": NOTIFIER.state(), "pairing": pairing_state(), "feedback": feedback_mod.recent(FEEDBACK), "mesh_list": mesh_list_stats(),
+            "notify": NOTIFIER.state(), "pairing": pairing_state(), "hold_makers": holdmakers_mod.health(HOLDMAKERS), "feedback": feedback_mod.recent(FEEDBACK), "mesh_list": mesh_list_stats(),
             "usage": {**_usage, "cap": data_cap() or None, "full": full(), **room_left()}, "timings": timings_summary(),
             "stops": [dict(r) for r in q("SELECT at, kind, id, name, was FROM job_stops ORDER BY at DESC LIMIT 30")],
             "texture_again": texture_again_state(), "texture_again_counts": texture_again_counts(), "texture_carried": texture_carried(), "black_textures": black_textures(), "repack": repack_progress(), "beta_again": again_state(),

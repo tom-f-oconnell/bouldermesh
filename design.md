@@ -3967,6 +3967,12 @@ Czech shop that sells some 30 European makers' holds one by one), and Flathold's
 Metolius's and Element's shops show scripts a browser check, and Atomik's lists its holds only by script: they're
 left out. Requests to a shop's own server are 2 s apart and named as this site's; a shop is fetched again a month on.
 
+**A shop that refuses us is noticed** (`holdmakers.health()`, `health.json`): a 401, 403, 429 (waited out once, a
+minute), 451 or 503, or a page that's a browser check (its title, or Cloudflare's challenge script), counts as a
+refusal. Five in a row end that shop's fetch, and it's asked again in a week rather than a month. A refusal, a stop,
+or a shop listing under half its products of last time sends the owner a notification, and another once it answers
+again; the admin page lists every shop's last fetch under the catalogue's box, what's wrong in orange.
+
 **Matching is by pictures**: each product photo is cut into its holds (blobs on the studio's white), each hold's
 photos are cut round its ring, outside the ring made white, and both are compared in grey (a shape comes in many
 colours) by DINOv2's small model (timm's, 88 MB, 518 px). On a product's other photo, studio to studio, it put the

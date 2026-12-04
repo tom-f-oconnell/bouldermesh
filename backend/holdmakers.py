@@ -34,6 +34,7 @@ from pathlib import Path
 
 VERSION = 1
 FILE = "catalog.json"
+HEALTH = "health.json"  # how each shop's last fetch went (health())
 PIECES = "pieces.npz"
 AGENT = "BoulderMesh-hold-catalogue/1 (+https://boulderme.sh)"
 PAUSE_S = 2.0           # between two requests to a shop's own server
@@ -82,6 +83,13 @@ DENSITY_G_M3 = 1.1e6    # polyurethane, about
 WEIGHT_TIMES = 3.0      # a single-hold product weighing more than this many times what the hold's model would, or less
                         # than a third of it, isn't it (hollow backs and the height map's solid undercuts both put it out)
 TOP = 6                 # products kept as what a hold may be
+REFUSED_CODES = (401, 403, 429, 451, 503)
+CHALLENGE = re.compile(r"<title>[^<]*(?:verifying|just a moment|attention required|access denied|are you a robot|captcha|security check)"
+                       r"|/cdn-cgi/challenge-platform/|cf-chl-", re.I)       # a browser check's page: its title, or Cloudflare's script
+REFUSED_STOP = 5        # refusals in a row that end a shop's fetch (it's asked again in RETRY_REFUSED_DAYS)
+RETRY_REFUSED_DAYS = 7
+RETRY_429_S = 60        # a "too many requests" is waited out this long, once, before it counts as a refusal
+SHRANK = 0.5            # a shop listing fewer than this share of last time's products is said to
 # DINOv2's small ViT (timm's copy, 88 MB from Hugging Face) at its own 518 px: on a product's other photo (studio to
 # studio, 383 products of Kilter, So iLL and Tension; 200 of Holdsmarket's) the right product was first 33% / 60% of
 # the time and in the top six 58% / 81%; CLIP ViT-B-32 (the image's, for the off-topic filter) 27% / 40% and 48% / 54%;
@@ -110,6 +118,44 @@ def save(root: Path, rec: dict) -> None:
     tmp = Path(root) / (FILE + ".tmp")
     tmp.write_text(json.dumps(rec))
     tmp.replace(Path(root) / FILE)
+
+
+class Refused(OSError):
+    """A shop said no: an HTTP status of REFUSED_CODES, or a page that's a browser check (CHALLENGE)."""
+
+    def __init__(self, url: str, why: str):
+        super().__init__(f"refused ({why}): {url}")
+        self.why = why
+
+
+def _fetch(get, url: str, page: bool, wait=time.sleep) -> bytes:
+    """get(url), with refusals raised as Refused: a 429 waited out once (RETRY_429_S); a page (not a picture) that's a
+    browser check rather than the shop's."""
+    import urllib.error
+    for attempt in (0, 1):
+        try:
+            body = get(url)
+        except urllib.error.HTTPError as e:
+            if e.code == 429 and attempt == 0:
+                wait(RETRY_429_S)
+                continue
+            if e.code in REFUSED_CODES:
+                raise Refused(url, f"HTTP {e.code}") from e
+            raise
+        if page and CHALLENGE.search(body[:30_000].decode("utf-8", "replace")) and b"data-product=" not in body and b'"products"' not in body[:200]:
+            raise Refused(url, "a browser check")
+        return body
+    raise Refused(url, "HTTP 429")
+
+
+def health(root: Path) -> dict:
+    """How each shop's last fetch went: {source: {name, at, listed, fetched, failed, refused, why ({reason: count}),
+    stopped (ended by refusals), note (what's wrong, if anything), ok_at (the last fetch with nothing wrong)}}."""
+    try:
+        got = json.loads((Path(root) / HEALTH).read_text())
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def _get(url: str, timeout: float = 30.0) -> bytes:
@@ -223,9 +269,14 @@ def _pause(url: str, pause: float) -> None:
 
 
 def crawl(root: Path, source: str = "holdsmarket", log=print, pages_most: int | None = None, pause: float = PAUSE_S, now: float | None = None,
-          get=_get) -> dict:
+          get=_get, wait=time.sleep) -> dict:
     """Fetch a shop's products into the catalogue (see the module's doc): what it lists, then each product not fetched
-    in REFETCH_DAYS, with its pictures. Saved as it goes. Returns {listed, fetched, failed}."""
+    in REFETCH_DAYS, with its pictures. Saved as it goes. A shop that refuses REFUSED_STOP requests in a row (Refused)
+    isn't asked anything more this time, and is asked again in RETRY_REFUSED_DAYS.
+
+    Returns:
+        its health() record: {listed, fetched, failed, refused, why, stopped, note, ...}.
+    """
     src, root = SOURCES[source], Path(root)
     rec = load(root)
     (root / "images").mkdir(parents=True, exist_ok=True)
@@ -233,12 +284,32 @@ def crawl(root: Path, source: str = "holdsmarket", log=print, pages_most: int | 
     listed: dict[str, str] = {}           # id: its page (prestashop, pages)
     known: dict[str, dict] = {}           # id: what the listing said already (shopify)
 
+    refused, in_row, why = 0, 0, {}
+
+    def no(e: Refused) -> None:
+        nonlocal refused, in_row
+        refused += 1
+        in_row += 1
+        why[e.why] = why.get(e.why, 0) + 1
+        log(f"hold makers: {src['name']}: {e}")
+
+    def stopped() -> bool:
+        return in_row >= REFUSED_STOP
+
     def page_text(url: str) -> str | None:
+        nonlocal in_row
+        if stopped():
+            return None
         try:
-            text = get(url).decode("utf-8", "replace")
+            text = _fetch(get, url, True, wait).decode("utf-8", "replace")
+        except Refused as e:
+            no(e)
+            _pause(url, pause)
+            return None
         except OSError as e:
             log(f"hold makers: {src['name']}: {url}: {e}")
             return None
+        in_row = 0
         _pause(url, pause)
         return text
     if src["kind"] == "shopify":
@@ -277,7 +348,7 @@ def crawl(root: Path, source: str = "holdsmarket", log=print, pages_most: int | 
     fetched = failed = 0
     todo = sorted(set(listed) | set(known))
     k = 0
-    while k < len(todo):
+    while k < len(todo) and not stopped():
         pid = todo[k]
         k += 1
         url = listed.get(pid) or known[pid]["url"]
@@ -307,20 +378,41 @@ def crawl(root: Path, source: str = "holdsmarket", log=print, pages_most: int | 
             for i, u in enumerate(got.pop("image_urls")[:IMAGES_MOST]):
                 f = f"{pid}_{i}.jpg"
                 if not (root / "images" / f).is_file():
-                    (root / "images" / f).write_bytes(get(u))
+                    (root / "images" / f).write_bytes(_fetch(get, u, False, wait))
+                    in_row = 0
                     _pause(u, pause)
                 files.append(f)
             rec["products"][pid] = {"id": pid, "source": source, "url": url, **got, "images": files, "fetched": now}
             fetched += 1
+        except Refused as e:
+            failed += 1
+            no(e)
         except OSError as e:
             failed += 1
             log(f"hold makers: {url}: {e}")
         if fetched and fetched % 50 == 0:
             save(root, rec)
             log(f"hold makers: {src['name']}: {fetched} products fetched, {k} of {len(todo)} looked at")
-    rec["fetched"][source] = now
+    was = health(root).get(source) or {}
+    out = {"name": src["name"], "at": now, "listed": len(todo), "fetched": fetched, "failed": failed, "refused": refused, "why": why,
+           "stopped": stopped(), "ok_at": was.get("ok_at")}
+    reasons = ", ".join(f"{n} x {w}" for w, n in why.items())
+    if out["stopped"]:
+        out["note"] = f"{src['name']} refused us {REFUSED_STOP} times in a row ({reasons}): stopped, to be asked again in {RETRY_REFUSED_DAYS} days"
+    elif refused:
+        out["note"] = f"{src['name']} refused {refused} request(s) ({reasons})"
+    elif was.get("listed") and len(todo) < SHRANK * was["listed"]:
+        out["note"] = f"{src['name']} lists only {len(todo)} products, {was['listed']} last time: its pages may have changed, or it's hiding them from us"
+    else:
+        out["ok_at"] = now
+    # a shop that stopped us is asked again sooner than a month on, to see if it's still so
+    rec["fetched"][source] = now - (REFETCH_DAYS / 2 - RETRY_REFUSED_DAYS) * 86400 if out["stopped"] else now
     save(root, rec)
-    return {"listed": len(todo), "fetched": fetched, "failed": failed}
+    all_health = {**health(root), source: out}
+    tmp = root / (HEALTH + ".tmp")
+    tmp.write_text(json.dumps(all_health))
+    tmp.replace(root / HEALTH)
+    return out
 
 
 # ---------------------------------------------------------------------------------------------------- pictures

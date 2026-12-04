@@ -85,11 +85,68 @@ cat = tmp / "holdmakers"
 was = holdmakers.SOURCES.get("test")
 holdmakers.SOURCES["test"] = {"kind": "shopify", "name": "Test", "base": "https://decoy.example"}
 got = holdmakers.crawl(cat, "test", log=lambda s: None, pause=0, get=fake_get, now=1000.0)
-assert got == {"listed": 2, "fetched": 2, "failed": 0}, got
+assert {k: got[k] for k in ("listed", "fetched", "failed", "refused", "stopped")} == {"listed": 2, "fetched": 2, "failed": 0, "refused": 0, "stopped": False}, got
 rec = holdmakers.load(cat)
 assert sorted(rec["products"]) == ["test-1", "test-4"] and rec["products"]["test-1"]["images"] == ["test-1_0.jpg"] and (cat / "images" / "test-4_0.jpg").is_file()
 asked.clear()
 assert holdmakers.crawl(cat, "test", log=lambda s: None, pause=0, get=fake_get, now=2000.0)["fetched"] == 0 and all("products.json" in u for u in asked)
+
+h = holdmakers.health(cat)["test"]
+assert h["listed"] == 2 and h["refused"] == 0 and not h["stopped"] and "note" not in h and h["ok_at"] == 2000.0, h
+
+# ---- a shop that refuses us: said so (health(), for the admin page and a notification), and left alone a while -----------
+import urllib.error  # noqa: E402
+
+
+def refusing(code: int | None = None, challenge: bool = False, after: int = 0):
+    n = [0]
+
+    def get(url: str) -> bytes:
+        n[0] += 1
+        if "products.json" in url and url.endswith("page=1") and n[0] <= after + 1:
+            return json.dumps(listing).encode()
+        if "products.json" in url and not url.endswith("page=1"):
+            return json.dumps({"products": []}).encode()
+        if challenge:
+            return b"<html><head><title>Verifying your connection...</title></head></html>"
+        raise urllib.error.HTTPError(url, code, "no", {}, None)
+    return get
+
+
+waits: list[float] = []
+for f in (cat / "images").glob("test-*"):
+    f.unlink()
+got = holdmakers.crawl(cat, "test", log=lambda s: None, pause=0, get=refusing(403), now=3000.0, wait=waits.append)
+assert got["refused"] == 2 and got["why"] == {"HTTP 403": 2} and not got["stopped"] and "refused 2 request(s) (2 x HTTP 403)" in got["note"], got
+assert holdmakers.health(cat)["test"]["ok_at"] == 2000.0 and not waits, "the last fetch with nothing wrong is kept"
+got = holdmakers.crawl(cat, "test", log=lambda s: None, pause=0, get=refusing(429), now=4000.0, wait=waits.append)
+assert got["why"] == {"HTTP 429": 2} and waits == [holdmakers.RETRY_429_S] * 2, (got, waits)
+# a listing that's a browser check, five times over: stopped, asked again in a week not a month
+cat2 = tmp / "holdmakers2"
+holdmakers.SOURCES["test2"] = {"kind": "pages", "name": "Test2", "maker": "T", "start": [f"https://t.example/{i}" for i in range(9)], "link": r"https://t\.example/p/\d+"}
+asked.clear()
+
+
+def challenged(url: str) -> bytes:
+    asked.append(url)
+    return b'<html><head><title>Just a moment...</title><script src="/cdn-cgi/challenge-platform/x.js"></script></head></html>'
+
+
+got = holdmakers.crawl(cat2, "test2", log=lambda s: None, pause=0, get=challenged, now=10_000.0)
+assert got["stopped"] and got["refused"] == 5 and len(asked) == 5 and "refused us 5 times in a row (5 x a browser check)" in got["note"], (got, asked)
+assert holdmakers.load(cat2)["fetched"]["test2"] == 10_000.0 - (holdmakers.REFETCH_DAYS / 2 - holdmakers.RETRY_REFUSED_DAYS) * 86400
+# a shop listing far fewer than last time is said to (it may be hiding them)
+holdmakers.SOURCES["test2"]["start"] = ["https://t.example/list"]
+pages = {"https://t.example/list": "".join(f'<a href="https://t.example/p/{i}">' for i in range(10)).encode()}
+pages.update({f"https://t.example/p/{i}": f'<title>Hold {i}</title><meta property="og:image" content="https://t.example/i{i}.jpg">'.encode() for i in range(10)})
+pages.update({f"https://t.example/i{i}.jpg": picture([(185, 210, 90)]) for i in range(10)})
+assert "note" not in holdmakers.crawl(cat2, "test2", log=lambda s: None, pause=0, get=pages.__getitem__, now=11_000.0)
+pages["https://t.example/list"] = b'<a href="https://t.example/p/1">'
+got = holdmakers.crawl(cat2, "test2", log=lambda s: None, pause=0, get=pages.__getitem__, now=12_000.0)
+assert "lists only 1 products, 10 last time" in got["note"] and not got["refused"], got
+holdmakers.SOURCES.pop("test2")
+got = holdmakers.crawl(cat, "test", log=lambda s: None, pause=0, get=fake_get, now=5000.0)
+assert "note" not in got and got["ok_at"] == 5000.0 and got["fetched"] == 2, got
 
 # a studio photo's holds, one blob each; specks left out
 im = Image.open(cat / "images" / "test-4_0.jpg")

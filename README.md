@@ -994,6 +994,8 @@ the viewer draws the library's model of it there (*Gym holds: From the library*,
   from the guesses in its dialog or typed, and that's said of the same hold in every gym. The guesses come from a
   catalogue of makers' holds fetched from their shops in the background (`backend/holdmakers.py`; the admin page's box
   turns it off): their pictures are compared with the hold's photos. The catalogue's pictures are for editors only.
+  A shop that starts refusing it (or lists far fewer holds) is notified to the owner, and every shop's last fetch is
+  listed under that box.
 - **A made-up gym** to try the setter on, which only the owner sees: `python3 backend/demogym.py <data folder>`.
 
 Uploads in no climbing area (no climb, boulder or area of theirs, nor of the mesh they add to) are kept to editors and

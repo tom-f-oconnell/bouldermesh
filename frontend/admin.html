@@ -496,6 +496,7 @@
     <label class="choice"><input type="checkbox" id="small-thumbs"> With either of those, still show the rest as small copies <small>(at most 160 px, linking to where each came from, as image search engines do)</small></label>
     <label class="choice"><input type="checkbox" id="osm-names"> A gym nobody has named is called what OpenStreetMap calls the climbing gym there <small>(looked up in the background, from a public Overpass server told only a box of about 10 km the gym is in; never a gym kept to the owner)</small></label>
     <label class="choice"><input type="checkbox" id="maker-catalogue"> Hold makers' catalogue: their shops' holds fetched in the background, to guess which maker's hold each gym hold is <small>(a shop a month, slowly; the first fetch takes some hours; kept for editors only)</small></label>
+    <div id="maker-health" class="small" style="margin:2px 0 8px 26px"></div>
     <div class="grid" style="margin-top:14px"><div><label>The map opens around a boulder this many km across <small>(its narrower side)</small></label><input type="number" id="map-km" min="0.05" step="0.25"></div>
       <div><label>Gym captures taken within this many metres of a gym are of that gym <small>(402: a quarter of a mile; the main site's /gyms lists them)</small></label><input type="number" id="gym-radius" min="20" max="5000" step="10"></div>
       <div><label>A mesh opens first as a simplified copy of about this many faces <small>(0: none)</small></label><input type="number" id="preview-faces" min="0" max="5000000" step="10000">
@@ -867,6 +868,7 @@ function render(s){
   for (const r of document.querySelectorAll('input[name=tex]')) r.checked = r.value === v['site.textures'];
   for (const r of document.querySelectorAll('input[name=src]')) r.checked = r.value === v['site.sources'];
   $('#small-thumbs').checked = v['site.small_thumbs']; $('#via-links').checked = v['site.via_links']; $('#osm-names').checked = v['gyms.osm_names']; $('#maker-catalogue').checked = v['gyms.maker_catalogue'];
+  renderMakerHealth(s.hold_makers || {});
   const c = s.policy;
   $('#tex-counts').textContent = `${c.meshes} meshes: ${c.all_permitted} only from photos free to copy, ${c.variant} with a texture made from those, ${c.hidden_if_permitted} that would be plain grey${countedAgo(s.counted_at)}`;
   $('#retex-note').textContent = `${c.can_retexture} can be, ${c.need_rebuild} need rebuilding first` + (s.retexture_queued ? `; ${s.retexture_queued} queued` : '');
@@ -1276,6 +1278,16 @@ function showTab(name){
   if (name === 'status') setTimeout(loadBackground, 0);
   if (name === 'dev') setTimeout(loadDev, 0);
   if (name === 'site' && newestFb != null) { try { localStorage.setItem('admin.fbSeen', newestFb); } catch (e) {} renderBadges(state); }
+}
+// each shop of the hold makers' catalogue: how its last fetch went (a refusal or a shrunk list in orange: the owner is
+// sent a notification of those too)
+function renderMakerHealth(h) {
+  const rows = Object.values(h).sort((a, b) => a.name.localeCompare(b.name));
+  $('#maker-health').innerHTML = !rows.length ? '<small>No shop fetched yet.</small>' : rows.map(r => {
+    const when = new Date(r.at * 1000).toLocaleString();
+    const what = `${r.fetched} new or changed of ${r.listed} listed${r.failed ? `, ${r.failed} failed` : ''}`;
+    return `<small>${esc(r.name)}: ${when}, ${what}${r.note ? ` <span style="color:orange">${esc(r.note)}</span>` : ''}</small>`;
+  }).join('<br>');
 }
 // ---- the Dev tab: what agents put up to look at; which have been opened is kept in this browser
 let devList = [];
