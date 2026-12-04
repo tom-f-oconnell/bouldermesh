@@ -23772,7 +23772,8 @@ def ec2_pull() -> None:
 def admin_ec2_start(body: dict) -> dict:
     ec2_pull()
     reserve = body.get("reserve")
-    r = FLEET.start(body.get("instance_type"), reserve=list(reserve) if isinstance(reserve, list) else None)
+    spot = body.get("spot") if isinstance(body.get("spot"), bool) else None     # none: the AWS settings' Spot instances
+    r = FLEET.start(body.get("instance_type"), spot, reserve=list(reserve) if isinstance(reserve, list) else None)
     kept = f", kept for {' and '.join(pullwork.TASK_NAMES.get(t, t) for t in reserve)} only" if isinstance(reserve, list) else ""
     return {"result": f"started {r['name']} ({r['instance_id']}{', spot' if r['spot'] else ''}{kept}): it joins the machines once "
                       "it's up, in a few minutes, and its first job waits for the image to download"}
@@ -23792,7 +23793,7 @@ def admin_ec2_topup(body: dict) -> dict:
 
 def admin_ec2_test(body: dict) -> dict:
     ec2_pull()
-    return {"result": FLEET.test(body.get("instance_type"))}
+    return {"result": FLEET.test(body.get("instance_type"), body.get("spot") if isinstance(body.get("spot"), bool) else None)}
 
 
 def admin_vast_start(_: dict) -> dict:

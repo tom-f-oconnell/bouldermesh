@@ -350,6 +350,7 @@
           <option value="">Any work it can do</option>
           <option value="texturetest">Texture tests only</option>
         </select></div>
+        <div><label class="choice" style="margin-top:22px"><input type="checkbox" id="ec2-spot"> Spot <small>(cheaper; AWS can take it back)</small></label></div>
         <div class="row" style="margin-top:22px"><button id="ec2-start">Start an EC2 machine</button><button class="sec" id="ec2-test">Check it could start one</button></div>
       </div>
     </div>
@@ -980,6 +981,7 @@ function render(s){
   $('#ec2').style.display = v['compute.provider'] === 'pull' || (s.compute.ec2 || { machines: [] }).machines.some(r => !r.ended) ? '' : 'none';
   $('#vast').style.display = v['compute.provider'] === 'pull' || (s.compute.vast || { machines: [] }).machines.some(r => !r.ended) ? '' : 'none';
   $('#ec2-type').placeholder = v['compute.aws.instance_type'];
+  if (!$('#ec2-spot').dataset.touched) $('#ec2-spot').checked = !!v['compute.aws.spot'];
   renderFleet('ec2', 'EC2', s.compute.ec2, ms);
   $('#textests').style.display = v['compute.provider'] === 'pull' || (s.texture_tests?.runs || []).length ? '' : 'none';
   renderTextureTests(s.texture_tests, ms);
@@ -1465,8 +1467,8 @@ async function save(changes, compute){
   try { const s = await call('/api/admin/settings', changes); if (compute) editing = false; render(s); msg('Saved'); }
   catch (e) { msg(e.message, 8000); refresh(); }
 }
-$('#compute').addEventListener('input', ev => { if (['mach-name', 'ec2-type', 'ec2-amount', 'vast-amount', 'ec2-reserve'].includes(ev.target.id) || ev.target.id.startsWith('tt-')
-    || ev.target.dataset.for === 'ec2-type' || ev.target.dataset.mreserve) return; editing = true; $('#unsaved').textContent = 'Not saved yet'; });
+$('#compute').addEventListener('input', ev => { if (['mach-name', 'ec2-type', 'ec2-amount', 'vast-amount', 'ec2-reserve', 'ec2-spot'].includes(ev.target.id) || ev.target.id.startsWith('tt-')
+    || ev.target.dataset.for === 'ec2-type' || ev.target.dataset.mreserve) { if (ev.target.id === 'ec2-spot') ev.target.dataset.touched = '1'; return; } editing = true; $('#unsaved').textContent = 'Not saved yet'; });
 document.querySelectorAll('input[name=tex]').forEach(r => r.onchange = () => save({ 'site.textures': r.value }));
 document.querySelectorAll('input[name=src]').forEach(r => r.onchange = () => save({ 'site.sources': r.value }));
 $('#small-thumbs').onchange = () => save({ 'site.small_thumbs': $('#small-thumbs').checked });
@@ -1513,10 +1515,10 @@ $('#savecreds').onclick = async () => {
 };
 $('#ec2-start').onclick = async () => {
   const type = $('#ec2-type').value.trim() || $('#ec2-type').placeholder;
-  if (!confirm(`Start an EC2 ${type}${$('#spot').checked ? ' spot' : ''} instance? It costs money until you end it here.`)) return;
+  if (!confirm(`Start an EC2 ${type}${$('#ec2-spot').checked ? ' spot' : ''} instance? It costs money until you end it here.`)) return;
   msg('Starting…', 60000);
   const reserve = $('#ec2-reserve').value ? [$('#ec2-reserve').value] : null;
-  try { msg((await call('/api/admin/actions/ec2-start', { instance_type: $('#ec2-type').value.trim(), reserve })).result, 12000); refresh(); } catch (e) { msg(e.message, 12000); }
+  try { msg((await call('/api/admin/actions/ec2-start', { instance_type: $('#ec2-type').value.trim(), reserve, spot: $('#ec2-spot').checked })).result, 12000); refresh(); } catch (e) { msg(e.message, 12000); }
 };
 $('#ec2-topup').onclick = async () => {
   const amount = +$('#ec2-amount').value;
@@ -1530,7 +1532,7 @@ document.querySelectorAll('.itype-pick').forEach(sel => sel.addEventListener('ch
   box.value = sel.value; sel.value = '';
   box.dispatchEvent(new Event('input', { bubbles: true }));
 }));
-$('#ec2-test').onclick = async () => { msg('Checking…', 60000); try { msg((await call('/api/admin/actions/ec2-test', { instance_type: $('#ec2-type').value.trim() })).result, 12000); } catch (e) { msg(e.message, 12000); } };
+$('#ec2-test').onclick = async () => { msg('Checking…', 60000); try { msg((await call('/api/admin/actions/ec2-test', { instance_type: $('#ec2-type').value.trim(), spot: $('#ec2-spot').checked })).result, 12000); } catch (e) { msg(e.message, 12000); } };
 $('#ec2-list').addEventListener('click', async ev => {
   const d = ev.target.dataset, id = d.after || d.now;
   if (!id) return;
