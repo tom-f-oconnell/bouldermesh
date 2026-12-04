@@ -77,6 +77,7 @@ TIP_R, BONE_R = .008, .009      # metres: a fingertip's pad to its bone; a finge
 TURN_W, CURL_W, WRIST_W = .6, .3, .1    # a hand's turn and a finger's curl, per radian; past a wrist's limits, per degree
 WRIST = {"flex": (-70, 80), "side": (-25, 25), "turn": (-15, 170)}      # degrees
 FOOT_ON, FOOT_CLEAR = .07, .03      # metres: a foot's end on the rock within FOOT_ON; clear of it by FOOT_CLEAR more
+SDF_WORKERS = 4     # threads for the rock's distance from many points at once
 
 
 def key(go: dict, mpu: float | None) -> str:
@@ -152,7 +153,7 @@ class Rock:
     def sdf(self, P):
         import numpy as np
         P = np.atleast_2d(np.asarray(P, float))
-        _, i = self.tree.query(P)
+        _, i = self.tree.query(P, workers=SDF_WORKERS if len(P) >= 1000 else 1)    # the solve's many guesses at once
         return np.einsum("ij,ij->i", P - self.V[i], self.N[i])
 
     def normal(self, p):
@@ -263,7 +264,9 @@ class Sam:
         K = None
         if focal:
             K = torch.tensor([[[focal, 0, w / 2], [0, focal, h / 2], [0, 0, 1]]], dtype=torch.float32)
-        res = self.est.process_one_image(rgb, bboxes=box, cam_int=K)
+        # its body decoder alone: the full one's hand decoder changed none of what's kept here (Dec 3, 2026: 24 frames
+        # within the 0.1 mm they're rounded to) and took 3.5 times as long
+        res = self.est.process_one_image(rgb, bboxes=box, cam_int=K, inference_type="body")
         if not res:
             return None
         r = res[0]
@@ -298,22 +301,6 @@ def bones(h_cm: float, span_cm: float) -> dict:
     return B
 
 
-def seg_gap(p, q, a, b) -> float:
-    """The least distance between the segments p-q and a-b."""
-    import numpy as np
-    d1, d2, r = q - p, b - a, p - a
-    A, E, F = d1 @ d1, d2 @ d2, d2 @ r
-    C, Bb = d1 @ r, d1 @ d2
-    den = A * E - Bb * Bb
-    s = np.clip((Bb * F - C * E) / den, 0, 1) if den > 1e-12 else 0.0
-    t = (Bb * s + F) / E if E > 1e-12 else 0.0
-    if t < 0:
-        t, s = 0.0, np.clip(-C / A, 0, 1) if A > 1e-12 else 0.0
-    elif t > 1:
-        t, s = 1.0, np.clip((Bb - C) / A, 0, 1) if A > 1e-12 else 0.0
-    return float(np.linalg.norm((p + s * d1) - (a + t * d2)))
-
-
 def _carry(u, v):
     """The least turn taking direction u onto v."""
     import numpy as np
@@ -334,6 +321,231 @@ def _inside(sh, el, a):
     return _unit(d - (d @ u) * u)
 
 
+def _units(v):
+    """_unit() of each vector along the last axis."""
+    import numpy as np
+    return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-12)
+
+
+def _dots(a, b):
+    import numpy as np
+    return np.einsum("...i,...i->...", a, b)
+
+
+def _degs(a, b):
+    import numpy as np
+    return np.degrees(np.arccos(np.clip(_dots(_units(a), _units(b)), -1, 1)))
+
+
+def seg_gaps(p, q, a, b):
+    """The least distance between the segments p-q and a-b, of each along the leading axes."""
+    import numpy as np
+    d1, d2, r = q - p, b - a, p - a
+    A, E, F = _dots(d1, d1), _dots(d2, d2), _dots(d2, r)
+    C, Bb = _dots(d1, r), _dots(d1, d2)
+    den = A * E - Bb * Bb
+    with np.errstate(divide="ignore", invalid="ignore"):
+        s = np.where(den > 1e-12, np.clip((Bb * F - C * E) / den, 0, 1), 0.0)
+        t = np.where(E > 1e-12, (Bb * s + F) / E, 0.0)
+        s = np.where(t < 0, np.where(A > 1e-12, np.clip(-C / A, 0, 1), 0.0),
+                     np.where(t > 1, np.where(A > 1e-12, np.clip((Bb - C) / A, 0, 1), 0.0), s))
+    t = np.clip(t, 0, 1)
+    return np.linalg.norm((p + s[..., None] * d1) - (a + t[..., None] * d2), axis=-1)
+
+
+_LIMB_A = [a for (a, b) in LIMB_OF for _ in range(9)]
+_LIMB_B = [b for (a, b) in LIMB_OF for _ in range(9)]
+_TORSO = [(a, b, t) for t in (.2, .5, .8) for a, b in ((5, 11), (6, 12), (18, 19))]
+_JOINTS_BIG, _JOINTS_SMALL = [13, 14, 7, 8, 11, 12, 5, 6], [9, 10, 15, 16, 20, 21, 22, 23, 24, 25]
+_HANDS, _FEET = {"lh": 9, "rh": 10}, {"lf": (20, 22, 24, 15), "rf": (21, 23, 25, 16)}
+_POOL: dict = {}
+
+
+def _pool():
+    """Threads for a frame's other starts, made once in each process (solve() runs in forked ones, which a parent's
+    threads aren't in)."""
+    import concurrent.futures
+    if os.getpid() not in _POOL:
+        _POOL.clear()
+        _POOL[os.getpid()] = concurrent.futures.ThreadPoolExecutor(3)
+    return _POOL[os.getpid()]
+
+
+def _least_squares(F, x0, lb, ub, **kw):
+    """scipy's least_squares of the residuals F gives for many guesses at once (F: (k, n) -> (k, terms)), with their
+    Jacobian by forward differences as scipy works them out (2-point: its steps, and their turning back at bounds),
+    in one call of F for all the steps rather than one each."""
+    import numpy as np
+    from scipy.optimize import least_squares
+    step = np.finfo(float).eps ** .5
+    lb, ub = np.broadcast_to(np.asarray(lb, float), np.shape(x0)), np.broadcast_to(np.asarray(ub, float), np.shape(x0))
+
+    def jac(x):
+        h = step * np.where(x >= 0, 1.0, -1.0) * np.maximum(1.0, np.abs(x))
+        lower, upper = x - lb, ub - x
+        fits = np.abs(h) <= np.maximum(lower, upper)
+        h = np.where(((x + h < lb) | (x + h > ub)) & fits, -h, h)
+        h = np.where(~fits, np.where(upper >= lower, upper, -lower), h)
+        X = x + np.diag(h)
+        f = F(np.vstack([x[None], X]))
+        return ((f[1:] - f[0]) / (np.diag(X) - x)[:, None]).T
+    return least_squares(lambda x: F(x[None])[0], x0, jac=jac, bounds=(lb, ub), **kw)
+
+
+class _Fit:
+    """One frame's least squares in solve(): its residuals for many guesses at once (each row of X, a guess: the
+    depths along the seen joints' rays, then the unseen joints' points), and their Jacobian by forward differences
+    as scipy works them out (2-point, its steps and their turning back at bounds), in one call of those for all the
+    steps rather than one each."""
+
+    def __init__(self, rock, O, d, obs, free, B, m, k, contact, near_m, prior, fwd, arm, feet_up, behind, w_t, prev):
+        import numpy as np
+        self.rock, self.O, self.m, self.near_m, self.fwd, self.feet_up, self.w_t = rock, O, m, near_m, fwd, feet_up, w_t
+        self.obs, self.free = np.array(obs, int), np.array(free, int)
+        self.D = np.array([d[i] for i in obs]).reshape(len(obs), 3)
+        self.BA, self.BB = np.array([a for a, b in B], int), np.array([b for a, b in B], int)
+        self.BL = np.array(list(B.values()), float)
+        self.hand = [i for l, i in _HANDS.items() if contact[l]]
+        self.foot = [list(pts[:3]) for l, pts in _FEET.items() if contact[l]]
+        self.radii = np.array([RADIUS[p] for p in LIMB_OF.values() for _ in range(9)] + [.012] * 12 + [RADIUS["torso"] * .8] * 9
+                              + [RADIUS["head"]] + [.05] * 8 + [.01] * 10)
+        self.LA, self.LB, self.LT = np.array(_LIMB_A), np.array(_LIMB_B), np.array(np.linspace(.08, .92, 9).tolist() * len(LIMB_OF))
+        self.TA, self.TB = np.array([a for a, b, t in _TORSO]), np.array([b for a, b, t in _TORSO])
+        self.TT = np.array([t for a, b, t in _TORSO])
+        self.FT = np.linspace(0, 1, 6)
+        self.prior_i = [i for i in JOINTS if prior and str(i) in prior]
+        self.prior_v = np.array([prior[str(i)][2] * k for i in self.prior_i]) if prior else np.zeros(0)
+        self.prior_f = [(toe, heel) for toe, heel in ((20, 24), (21, 25)) if prior and str(toe) in prior and str(heel) in prior]
+        self.prior_fv = np.array([(prior[str(t)][2] - prior[str(h)][2]) * k for t, h in self.prior_f]) if prior else np.zeros(0)
+        self.AA, self.AB = np.array([a for ((a, b), _), _ in APART]), np.array([b for ((a, b), _), _ in APART])
+        self.AC, self.AE = np.array([c for _, ((c, e), _) in APART]), np.array([e for _, ((c, e), _) in APART])
+        self.AR = np.array([SQUASH * (RADIUS[pa] + RADIUS[pc]) for (_, pa), (_, pc) in APART])
+        self.behind = [(i, list(js)) for i, js in behind.items()]
+        self.prev = np.array([prev.get(i, np.zeros(3)) for i in range(26)]) if prev is not None else None
+        self.arm = None
+        if arm:     # _inside()'s parts that are SAM's alone: its upper arm's way, and the elbow's inside square to it
+            self.arm = {}
+            for sd, a in arm.items():
+                su = _unit(a[1] - a[0])
+                dd = a[4] - a[3]
+                self.arm[sd] = (su, dd - (dd @ su) * su)
+
+    def points(self, X):
+        """Each guess's joints, (len(X), 26, 3) by Halpe26's numbers (the eyes and ears zero)."""
+        import numpy as np
+        P = np.zeros((len(X), 26, 3))
+        no = len(self.obs)
+        P[:, self.obs] = self.O + self.D * X[:, :no, None]
+        if len(self.free):
+            P[:, self.free] = X[:, no:].reshape(len(X), len(self.free), 3)
+        return P
+
+    def inside(self, P, sd, sh, el):
+        """_inside() for each guess."""
+        import numpy as np
+        su, d0 = self.arm[sd]
+        u = _units(P[:, el] - P[:, sh])
+        w, c = np.cross(su, u), u @ su
+        wd = np.cross(w, d0)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            turned = d0 + wd + np.cross(w, wd) / (1 + c)[:, None]
+        turned = np.where((c < -.999)[:, None], -d0, turned)
+        return _units(turned - _dots(turned, u)[:, None] * u)
+
+    def posture(self, P):
+        """solve()'s posture terms for each guess, (len(P), 20): soft limits a body keeps to, each a penalty past its
+        limit (always a term: least squares wants as many each time): the spine's twist, the head's tilt and facing;
+        hips not folded shut, a thigh not far behind the body, the knee facing no further than about 110 deg from
+        forward; knees bent forwards; a foot's line within 70 deg of its knee's facing, never behind the body, between
+        toes up and pointed; no elbow behind the back nor bent backwards; and unless the feet are above the hips, the
+        head above the hips."""
+        import numpy as np
+        m, mx = self.m, np.maximum
+        L = _units(P[:, 11] - P[:, 12])
+        sp = P[:, 18] - P[:, 19]
+        U = _units(sp - _dots(sp, L)[:, None] * L)
+        F = _units(np.cross(L, U))
+        sw = P[:, 5] - P[:, 6]
+        Ls = sw - _dots(sw, U)[:, None] * U
+        Fs = _units(np.cross(_units(Ls), U))
+        out = [3 * mx(0.0, _degs(Ls, L - _dots(L, U)[:, None] * U) - SPINE_TWIST) / SPINE_TWIST]
+        for hip, knee, ankle, heel, toe, small in ((11, 13, 15, 24, 20, 22), (12, 14, 16, 25, 21, 23)):
+            th, sh = P[:, knee] - P[:, hip], P[:, ankle] - P[:, knee]
+            out.append(3 * mx(0.0, 35 - _degs(U, th)) / 35)
+            out.append(3 * mx(0.0, -_dots(_units(th), F) - .57))
+            line = P[:, ankle] - P[:, hip]
+            mid = P[:, hip] + (_dots(th, line) / mx(_dots(line, line), 1e-9))[:, None] * line
+            kf = P[:, knee] - mid
+            bent = np.linalg.norm(kf, axis=-1) > .03 * m
+            out.append(np.where(bent, 3 * mx(0.0, -_dots(_units(kf), F) - .35), 3 * mx(0.0, -_dots(kf, F) / m - .03)))
+            foot = (.65 * P[:, toe] + .35 * P[:, small]) - P[:, heel]
+            ush = _units(sh)
+            across = foot - _dots(foot, ush)[:, None] * ush
+            out.append(np.where(bent, 3 * mx(0.0, _degs(across, kf) - 70) / 70, 0.0))
+            out.append(4 * mx(0.0, -_dots(_units(foot), F) - .3))
+            flex = _degs(-sh, foot)
+            out.append(3 * (mx(0.0, 55 - flex) + mx(0.0, flex - 155)) / 55)
+        for sh_, el in ((5, 7), (6, 8)):
+            out.append(3 * mx(0.0, -_dots(_units(P[:, el] - P[:, sh_]), Fs) - .57))
+        for sd, (sh_, el, wr) in (("l", (5, 7, 9)), ("r", (6, 8, 10))):
+            out.append(6 * mx(0.0, -_dots(_units(P[:, wr] - P[:, el]), self.inside(P, sd, sh_, el)) - ELBOW_BACK)
+                       if self.arm else np.zeros(len(P)))
+        out.append(2 * mx(0.0, _degs(U, P[:, 17] - P[:, 18]) - 70) / 70)
+        fc = P[:, 0] - P[:, 18]
+        face = fc - _dots(fc, U)[:, None] * U
+        out.append(np.where(np.linalg.norm(face, axis=-1) > .02 * m, 2 * mx(0.0, _degs(face, Fs) - 100) / 100, 0.0))
+        out.append(2 * mx(0.0, (P[:, 19, 1] - P[:, 18, 1]) / m) if not self.feet_up else np.zeros(len(P)))
+        return np.stack(out, axis=1)
+
+    def gaps(self, P):
+        """How far each pair of APART's limbs is, (len(P), len(APART))."""
+        return seg_gaps(P[:, self.AA], P[:, self.AB], P[:, self.AC], P[:, self.AE])
+
+    def residuals(self, X):
+        """solve()'s residuals of each guess, (len(X), terms)."""
+        import numpy as np
+        m, mx, n = self.m, np.maximum, len(X)
+        P = self.points(X)
+        r = [3 * (np.linalg.norm(P[:, self.BA] - P[:, self.BB], axis=-1) - self.BL) / m]
+        tip = .65 * P[:, [20, 21]] + .35 * P[:, [22, 23]]
+        heel = P[:, [24, 25]]
+        samples = np.concatenate([
+            P[:, self.LA] + self.LT[:, None] * (P[:, self.LB] - P[:, self.LA]),      # along each limb
+            (heel[:, :, None] + self.FT[:, None] * (tip - heel)[:, :, None]).reshape(n, 12, 3),     # the shoes
+            P[:, self.TA] + self.TT[:, None] * (P[:, self.TB] - P[:, self.TA]),      # the torso
+            (P[:, 17] * .5 + P[:, 18] * .5)[:, None], P[:, _JOINTS_BIG], P[:, _JOINTS_SMALL]], axis=1)
+        feet = [P[:, pts] for pts in self.foot]
+        ask = np.concatenate([P[:, self.hand], *feet, samples, P[:, [11, 12, 18, 19]]], axis=1)
+        sd = self.rock.sdf(ask.reshape(-1, 3)).reshape(n, -1)
+        nh, nf, ns = len(self.hand), 3 * len(self.foot), len(samples[0])
+        r.append(4 * (sd[:, :nh] / m - .04))     # on a hold: the wrist a palm off the rock's nearest surface
+        if nf:      # a shoe's heel or toes a sole off it
+            r.append(4 * (sd[:, nh:nh + nf].reshape(n, -1, 3).min(axis=2) / m - .015))
+        r.append(10 * mx(0, self.radii * m - sd[:, nh + nf:nh + nf + ns]) / m)      # nothing inside the rock
+        r.append(2 * mx(0, sd[:, nh + nf + ns:] / m - self.near_m))
+        r.append(self.posture(P))
+        if self.prior_i:      # SAM's depths: how much nearer or further than the hips each joint is, along the camera's axis
+            r.append(PRIOR_W * (_dots(P[:, self.prior_i] - P[:, 19:20], self.fwd) / m - self.prior_v))
+        if self.prior_f:
+            r.append(FOOT_W * (_dots(P[:, [t for t, h in self.prior_f]] - P[:, [h for t, h in self.prior_f]], self.fwd) / m - self.prior_fv))
+        r.append(20 * mx(0.0, self.AR * m - self.gaps(P)) / m)
+        for i, js in self.behind:
+            near = np.min(np.linalg.norm(P[:, js] - self.O, axis=-1), axis=1)
+            r.append((3 * mx(0.0, near + .05 * m - np.linalg.norm(P[:, i] - self.O, axis=-1)) / m)[:, None])
+        if self.w_t:
+            r.append((self.w_t * (P[:, JOINTS] - self.prev[JOINTS]) / m).reshape(n, -1))
+        return np.concatenate([z.reshape(n, -1) for z in r], axis=1)
+
+    def solve(self, x0, lb, ub):
+        return _least_squares(self.residuals, x0, lb, ub, x_scale=self.m, max_nfev=200)
+
+    def bent(self, x):
+        """How far past a body's limits the guess x is: its posture's terms squared, and its limbs through each other."""
+        import numpy as np
+        P = self.points(x[None])
+        return float(np.sum(np.square(self.posture(P)))) + float(np.sum(np.maximum(0.0, self.AR * self.m - self.gaps(P)[0]) / self.m))
+
+
 def solve(rock: Rock, cams: dict, frames: list[dict], vcams: dict, sams: dict, contacts: dict, mpu: float,
           stature: tuple[float, float], log=print, sizing: list[dict] | None = None) -> dict:
     """The body's joints in the mesh's frame, frame by frame (each keypoint's depth along its ray, see the module).
@@ -349,16 +561,25 @@ def solve(rock: Rock, cams: dict, frames: list[dict], vcams: dict, sams: dict, c
         {size: the climber's size in the video against the stature's, frames: [{t, X: {joint: [x, y, z]}, contact,
         dropped}]}, X None where too little was seen.
     """
+    from types import SimpleNamespace
     import numpy as np
-    from scipy.optimize import least_squares
     import beta
     h_cm, span_cm = stature
     m = 1 / mpu      # a metre, in mesh units
     B = {k: L * m for k, L in bones(h_cm, span_cm).items()}
     on = lambda l, t: any(a - .3 <= t <= b + .3 for a, b in contacts.get(l, ()))  # noqa: E731
-    views = {}
+    views, seen_rays = {}, {}
 
     def rays(f):
+        """Each seen joint's ray from the frame's camera, and how far along it the rock is; with the camera's origin
+        and turn. Kept for the frame (sizing and the solve both ask), without the view, which is big."""
+        key = (f["t"], f.get("ref"))
+        if key not in seen_rays:
+            got = rays_of(f)
+            seen_rays[key] = (SimpleNamespace(origin=got[0].origin, R=got[0].R), *got[1:]) if got else None
+        return seen_rays[key]
+
+    def rays_of(f):
         own = vcams.get(str(round(f["t"], 2)))
         if own:     # from the frame's own camera: no homography, which moves what's off the rock's plane
             cam, Hm, k = own, np.eye(3), f"t{f['t']}"
@@ -408,7 +629,7 @@ def solve(rock: Rock, cams: dict, frames: list[dict], vcams: dict, sams: dict, c
              20: (15, 22, 24), 21: (16, 23, 25), 22: (15, 20, 24), 23: (16, 21, 25), 24: (15, 20, 22), 25: (16, 21, 23)}
     FOOT = {15, 16, 20, 21, 22, 23, 24, 25}      # feet overlap each other (crossed, or both hooked): not each other's cover
     ROOT = {13: 11, 15: 11, 20: 11, 22: 11, 24: 11, 14: 12, 16: 12, 21: 12, 23: 12, 25: 12, 7: 5, 9: 5, 8: 6, 10: 6}
-    hands, feet = {"lh": 9, "rh": 10}, {"lf": (20, 22, 24, 15), "rf": (21, 23, 25, 16)}
+    feet = _FEET
     prev, prev_t, result = None, None, []
     for f in frames:
         got = rays(f) if f.get("ref") in cams and f.get("H") else None
@@ -476,105 +697,11 @@ def solve(rock: Rock, cams: dict, frames: list[dict], vcams: dict, sams: dict, c
                 P[i] = x[len(obs) + 3 * n: len(obs) + 3 * n + 3]
             return P
 
-        def deg(a, b):
-            return float(np.degrees(np.arccos(np.clip(_unit(a) @ _unit(b), -1, 1))))
-
-        def posture(P):
-            """Soft limits a body keeps to, each a penalty past its limit (always a term: least squares wants as many each
-            time): the spine's twist, the head's tilt and facing; hips not folded shut, a thigh not far behind the body,
-            the knee facing no further than about 110 deg from forward; knees bent forwards; a foot's line within 70 deg
-            of its knee's facing, never behind the body, between toes up and pointed; no elbow behind the back nor bent
-            backwards; and unless the feet are above the hips, the head above the hips."""
-            L = _unit(P[11] - P[12])
-            U = _unit((P[18] - P[19]) - ((P[18] - P[19]) @ L) * L)
-            F = _unit(np.cross(L, U))
-            Ls = (P[5] - P[6]) - ((P[5] - P[6]) @ U) * U
-            Fs = _unit(np.cross(_unit(Ls), U))
-            out = [3 * max(0.0, deg(Ls, L - (L @ U) * U) - SPINE_TWIST) / SPINE_TWIST]
-            for hip, knee, ankle, heel, toe, small in ((11, 13, 15, 24, 20, 22), (12, 14, 16, 25, 21, 23)):
-                th, sh = P[knee] - P[hip], P[ankle] - P[knee]
-                out.append(3 * max(0.0, 35 - deg(U, th)) / 35)
-                out.append(3 * max(0.0, -(_unit(th) @ F) - .57))
-                line = P[ankle] - P[hip]
-                mid = P[hip] + (th @ line) / max(line @ line, 1e-9) * line
-                kf = P[knee] - mid
-                bent = np.linalg.norm(kf) > .03 * m
-                out.append(3 * max(0.0, -(kf @ F) / m - .03) if not bent else 3 * max(0.0, -(_unit(kf) @ F) - .35))
-                foot = (.65 * P[toe] + .35 * P[small]) - P[heel]
-                across = foot - (foot @ _unit(sh)) * _unit(sh)
-                out.append(3 * max(0.0, deg(across, kf) - 70) / 70 if bent else 0.0)
-                out.append(4 * max(0.0, -(_unit(foot) @ F) - .3))
-                flex = deg(-sh, foot)
-                out.append(3 * (max(0.0, 55 - flex) + max(0.0, flex - 155)) / 55)
-            for sh_, el in ((5, 7), (6, 8)):
-                out.append(3 * max(0.0, -(_unit(P[el] - P[sh_]) @ Fs) - .57))
-            for sd, (sh_, el, wr) in (("l", (5, 7, 9)), ("r", (6, 8, 10))):
-                out.append(6 * max(0.0, -(_unit(P[wr] - P[el]) @ _inside(P[sh_], P[el], arm[sd])) - ELBOW_BACK) if arm else 0.0)
-            hd = P[17] - P[18]
-            out.append(2 * max(0.0, deg(U, hd) - 70) / 70)
-            face = (P[0] - P[18]) - ((P[0] - P[18]) @ U) * U
-            out.append(2 * max(0.0, deg(face, Fs) - 100) / 100 if np.linalg.norm(face) > .02 * m else 0.0)
-            out.append(2 * max(0.0, (P[19][1] - P[18][1]) / m) if not feet_up else 0.0)
-            return out
-
-        def crossed(P):
-            return sum(max(0.0, SQUASH * (RADIUS[pa] + RADIUS[pc]) * m - seg_gap(P[a], P[b], P[c], P[e])) / m
-                       for ((a, b), pa), ((c, e), pc) in APART)
-
-        def residuals(x):
-            P = points(x)
-            r = [3 * (np.linalg.norm(P[a] - P[b]) - L) / m for (a, b), L in B.items()]
-            for l, i in hands.items():      # on a hold: the wrist a palm off the rock's nearest surface
-                if contact[l]:
-                    r.append(4 * (rock.sdf(P[i])[0] / m - .04))
-            for l, pts in feet.items():     # a shoe's heel or toes a sole off it
-                if contact[l]:
-                    r.append(4 * (float(np.min(rock.sdf(np.array([P[i] for i in pts[:3]])))) / m - .015))
-            samples, radii = [], []      # nothing inside the rock: points along each limb, the shoes, the torso, the head
-            for (a, b), part in LIMB_OF.items():
-                for t in np.linspace(.08, .92, 9):
-                    samples.append(P[a] + t * (P[b] - P[a]))
-                    radii.append(RADIUS[part])
-            for heel, toe, small in ((24, 20, 22), (25, 21, 23)):
-                tip = .65 * P[toe] + .35 * P[small]
-                for t in np.linspace(0, 1, 6):
-                    samples.append(P[heel] + t * (tip - P[heel]))
-                    radii.append(.012)
-            for t in (.2, .5, .8):
-                for a, b in ((5, 11), (6, 12), (18, 19)):
-                    samples.append(P[a] + t * (P[b] - P[a]))
-                    radii.append(RADIUS["torso"] * .8)
-            samples.append(P[17] * .5 + P[18] * .5)
-            radii.append(RADIUS["head"])
-            for i in (13, 14, 7, 8, 11, 12, 5, 6):
-                samples.append(P[i])
-                radii.append(.05)
-            for i in (9, 10, 15, 16, 20, 21, 22, 23, 24, 25):
-                samples.append(P[i])
-                radii.append(.01)
-            r.extend(10 * np.maximum(0, np.array(radii) * m - rock.sdf(np.array(samples))) / m)
-            near = rock.sdf(np.array([P[i] for i in (11, 12, 18, 19)]))
-            r.extend(2 * np.maximum(0, near / m - near_m))
-            r.extend(posture(P))
-            if prior:      # SAM's depths: how much nearer or further than the hips each joint is, along the camera's axis
-                for i in JOINTS:
-                    if str(i) in prior:
-                        r.append(PRIOR_W * ((P[i] - P[19]) @ fwd / m - prior[str(i)][2] * k))
-                for toe, heel in ((20, 24), (21, 25)):
-                    if str(toe) in prior and str(heel) in prior:
-                        r.append(FOOT_W * ((P[toe] - P[heel]) @ fwd / m - (prior[str(toe)][2] - prior[str(heel)][2]) * k))
-            for ((a, b), pa), ((c, e), pc) in APART:
-                r.append(20 * max(0.0, SQUASH * (RADIUS[pa] + RADIUS[pc]) * m - seg_gap(P[a], P[b], P[c], P[e])) / m)
-            for i, js in behind.items():
-                r.append(3 * max(0.0, min(np.linalg.norm(P[j] - O) for j in js) + .05 * m - np.linalg.norm(P[i] - O)) / m)
-            if w_t:
-                r.extend((w_t * (P[i] - prev[i]) / m).tolist() for i in JOINTS)
-            return np.concatenate([np.atleast_1d(np.asarray(z, float)).ravel() for z in r])
-
+        fit = _Fit(rock, O, d, obs, free, B, m, k, contact, near_m, prior, fwd, arm, feet_up, behind, w_t, prev)
         lb = np.concatenate([lo, np.full(3 * len(free), -np.inf)])
         ub = np.concatenate([hi, np.full(3 * len(free), np.inf)])
-        sol = least_squares(residuals, x0, bounds=(lb, ub), x_scale=m, max_nfev=200)
-        bent = float(np.sum(np.square(posture(points(sol.x))))) + crossed(points(sol.x))
+        sol = fit.solve(x0, lb, ub)
+        bent = fit.bent(sol.x)
         if bent > .02 or prev is None:
             # past a body's limits from the frame before: also from flat (the hips' depth), with the upper body further off
             # (over a top), from SAM's body, and with each forearm bent backwards mirrored in depth about its elbow
@@ -583,9 +710,8 @@ def solve(rock: Rock, cams: dict, frames: list[dict], vcams: dict, sams: dict, c
             starts = [np.array([hip_t + (lift if i in upper else 0) for i in obs]) for lift in (0.0, .35 * m)]
             if prior:
                 starts.append(np.array([hip_t + prior[str(i)][2] * k * m / max(d[i] @ fwd, .3) if str(i) in prior else hip_t for i in obs]))
-            for t2 in starts:
-                other = least_squares(residuals, np.concatenate([np.clip(t2, lo + 1e-6, hi - 1e-6), x0[len(obs):]]), bounds=(lb, ub),
-                                      x_scale=m, max_nfev=200)
+            # each start on its own, at once (threads: the work is numpy's and the k-d tree's, which let go of the GIL)
+            for other in _pool().map(lambda t2: fit.solve(np.concatenate([np.clip(t2, lo + 1e-6, hi - 1e-6), x0[len(obs):]]), lb, ub), starts):
                 if other.cost < sol.cost:
                     sol = other
             Ps, flip = points(sol.x), sol.x[:len(obs)].copy()
@@ -593,8 +719,7 @@ def solve(rock: Rock, cams: dict, frames: list[dict], vcams: dict, sams: dict, c
                 if arm and el in obs and wr in obs and -(_unit(Ps[wr] - Ps[el]) @ _inside(Ps[sh_], Ps[el], arm[sd])) > ELBOW_BACK:
                     flip[obs.index(wr)] = 2 * flip[obs.index(el)] - flip[obs.index(wr)]
             if not np.array_equal(flip, sol.x[:len(obs)]):
-                other = least_squares(residuals, np.concatenate([np.clip(flip, lo + 1e-6, hi - 1e-6), sol.x[len(obs):]]), bounds=(lb, ub),
-                                      x_scale=m, max_nfev=200)
+                other = fit.solve(np.concatenate([np.clip(flip, lo + 1e-6, hi - 1e-6), sol.x[len(obs):]]), lb, ub)
                 if other.cost < sol.cost:
                     sol = other
         P = points(sol.x)
@@ -605,36 +730,6 @@ def solve(rock: Rock, cams: dict, frames: list[dict], vcams: dict, sams: dict, c
 
 
 # ---------------------------------------------------------------------------------------------- hands and feet
-def palm_normal(F):
-    """Out of the palm: square to the knuckles' line and the hand's, on the side the fingers curl toward."""
-    import numpy as np
-    W = F[20]
-    n = _unit(np.cross(F[7] - W, F[19] - W))
-    curl = np.mean([(F[t] - F[k]) @ n for t, k in ((4, 7), (8, 11), (12, 15), (16, 19))])
-    return n if curl >= 0 else -n
-
-
-def wrist_angles(F, elbow, shoulder):
-    """flex (+ toward the palm), side (in the palm's plane) and turn (the palm about the forearm from the elbow's inside,
-    + the way the forearm pronates; None for a straight arm) of the hand F at its wrist F[20], degrees."""
-    import numpy as np
-    W = F[20]
-    a = _unit(W - elbow)
-    pn = palm_normal(F)
-    pn = _unit(pn - (pn @ a) * a)
-    lat = np.cross(a, pn)
-    h = _unit(F[15] - W)
-    flex = float(np.degrees(np.arctan2(h @ pn, h @ a)))
-    side = float(np.degrees(np.arctan2(h @ lat, h @ a)))
-    up = shoulder - elbow
-    up = up - (up @ a) * a
-    turn = None
-    if np.degrees(np.arccos(np.clip(_unit(elbow - shoulder) @ a, -1, 1))) > 20:
-        fo = _unit(up)
-        turn = float(np.degrees(np.arctan2(np.cross(fo, pn) @ a, fo @ pn)))
-    return flex, side, turn
-
-
 def wrist_past(flex, side, turn, right: bool) -> dict:
     """How far past each of a wrist's limits (WRIST), degrees (0 within); the turn's sign made the same for both hands,
     as SAM 3D Body's own arms have it (its left hands turn about +80, its right about -80)."""
@@ -667,6 +762,54 @@ def _hand_pose(F, x):
     return W + (G - W) @ Rotation.from_rotvec(x[:3]).as_matrix().T
 
 
+def _palm_normals(F):
+    """Out of the palm of each hand F[k]: square to the knuckles' line and the hand's, on the side the fingers curl
+    toward."""
+    import numpy as np
+    W = F[:, 20]
+    n = _units(np.cross(F[:, 7] - W, F[:, 19] - W))
+    curl = np.mean([_dots(F[:, t] - F[:, k], n) for t, k in ((4, 7), (8, 11), (12, 15), (16, 19))], axis=0)
+    return np.where((curl >= 0)[:, None], n, -n)
+
+
+def _wrists_past(F, elbow, shoulder, right: bool):
+    """wrist_past() of each hand F[k] on one arm (elbow, shoulder), (k, 3): of its flex (+ toward the palm), side (in
+    the palm's plane) and turn (the palm about the forearm from the elbow's inside, + the way the forearm pronates; none
+    for a straight arm) at its wrist F[k, 20], degrees."""
+    import numpy as np
+    W = F[:, 20]
+    a = _units(W - elbow)
+    pn = _palm_normals(F)
+    pn = _units(pn - _dots(pn, a)[:, None] * a)
+    lat = np.cross(a, pn)
+    h = _units(F[:, 15] - W)
+    flex = np.degrees(np.arctan2(_dots(h, pn), _dots(h, a)))
+    side = np.degrees(np.arctan2(_dots(h, lat), _dots(h, a)))
+    up = shoulder - elbow
+    up = up - _dots(up, a)[:, None] * a
+    fo = _units(up)
+    turn = np.degrees(np.arctan2(_dots(np.cross(fo, pn), a), _dots(fo, pn)))
+    turn = -turn if right else turn
+    bent = np.degrees(np.arccos(np.clip(_dots(_unit(elbow - shoulder), a), -1, 1))) > 20     # else no turn to tell
+    past = lambda v, k: np.maximum(0.0, np.maximum(WRIST[k][0] - v, v - WRIST[k][1]))  # noqa: E731
+    return np.stack([past(flex, "flex"), past(side, "side"), np.where(bent, past(turn, "turn"), 0.0)], axis=1)
+
+
+def _hand_poses(F, X):
+    """_hand_pose() of the hand F for each x of X, (len(X), 21, 3)."""
+    import numpy as np
+    from scipy.spatial.transform import Rotation
+    W = F[20]
+    palm = _unit(np.cross(F[FINGERS[0][3]] - W, F[FINGERS[3][3]] - W))
+    palm = palm * (np.sign(np.mean([(F[f[0]] - F[f[3]]) @ palm for f in FINGERS])) or 1)
+    G = np.repeat(F[None], len(X), axis=0)
+    for n, f in enumerate(FINGERS):
+        base = F[f[3]]
+        R = Rotation.from_rotvec(_unit(np.cross(F[f[2]] - base, palm))[None] * X[:, 3 + n, None]).as_matrix()
+        G[:, list(f[:3])] = base + np.einsum("kij,pj->kpi", R, F[list(f[:3])] - base)
+    return W + np.einsum("kpj,kij->kpi", G - W, Rotation.from_rotvec(X[:, :3]).as_matrix())
+
+
 def hands(rock: Rock, fr: dict, sam: dict | None, cam_R, m: float, size: float) -> dict:
     """Each hand's 21 points in the mesh's frame: SAM's hand carried by the turn that takes SAM's forearm and its elbow's
     inside onto the solved forearm and its inside (the shoulder's side where the arm is bent, else SAM's inside carried
@@ -674,7 +817,6 @@ def hands(rock: Rock, fr: dict, sam: dict | None, cam_R, m: float, size: float) 
     curled so that the four fingertips touch the rock with nothing inside it, within the wrist's limits. {} without
     SAM's arms there."""
     import numpy as np
-    from scipy.optimize import least_squares
     if not sam or not sam.get("arm") or not sam.get("hands"):
         return {}
     X = fr["X"]
@@ -692,13 +834,13 @@ def hands(rock: Rock, fr: dict, sam: dict | None, cam_R, m: float, size: float) 
             tips = [f[0] for f in FINGERS]
 
             def residuals(x, G=G, hand=hand, sh=X[s], el=X[e]):
-                H = _hand_pose(G, x)
-                return np.concatenate([8 * (rock.sdf(H[tips]) / m - TIP_R), 20 * np.maximum(0, BONE_R - rock.sdf(H[:20]) / m),
-                                       TURN_W * x[:3], CURL_W * x[3:],
-                                       WRIST_W * np.array(list(wrist_past(*wrist_angles(H, el, sh), hand == "rh").values()))])
+                H = _hand_poses(G, x)
+                sd = rock.sdf(np.concatenate([H[:, tips], H[:, :20]], axis=1).reshape(-1, 3)).reshape(len(x), -1)
+                return np.concatenate([8 * (sd[:, :len(tips)] / m - TIP_R), 20 * np.maximum(0, BONE_R - sd[:, len(tips):] / m),
+                                       TURN_W * x[:, :3], CURL_W * x[:, 3:], WRIST_W * _wrists_past(H, el, sh, hand == "rh")], axis=1)
             best = None
             for start in ([0.0] * 7, [0, 0, 0, .6, .6, .6, .6]):
-                sol = least_squares(residuals, np.asarray(start, float), bounds=([-np.pi] * 3 + [-.5] * 4, [np.pi] * 3 + [2.2] * 4))
+                sol = _least_squares(residuals, np.asarray(start, float), [-np.pi] * 3 + [-.5] * 4, [np.pi] * 3 + [2.2] * 4)
                 if best is None or sol.cost < best.cost:
                     best = sol
             G = _hand_pose(G, best.x)
@@ -748,9 +890,14 @@ def contacts_of(video: dict) -> dict:
     return out
 
 
-def observe(rock: Rock, sam: "Sam | None", mesh_dir: Path, video: Path, go: dict, tmp: Path, progress=None) -> dict:
+def _camera_forked(cam: dict, pose: dict, size: tuple[int, int]) -> dict | None:
+    return video_camera(_FORKED["rock"], cam, pose, size)
+
+
+def observe(rock: Rock, sam: "Sam | None", mesh_dir: Path, video: Path, go: dict, tmp: Path, progress=None, pool=None) -> dict:
     """What a go's frames show, for solve(): beta's poses of it, each frame's own camera (video_camera()) and SAM's body
-    (Sam.frame()), by str(round(t, 2)). The part on the GPU."""
+    (Sam.frame()), by str(round(t, 2)). The part on the GPU. pool: processes forked with _FORKED's rock, to find the
+    frames' cameras in while SAM looks at them, rather than each before its SAM."""
     import cv2
     import numpy as np
     import beta
@@ -765,14 +912,23 @@ def observe(rock: Rock, sam: "Sam | None", mesh_dir: Path, video: Path, go: dict
     cams = {c["name"]: c for c in json.loads((mesh_dir / "cameras.json").read_text())}
     vcams, sams, n = {}, {}, 0
     begin = max(0.0, float(np.floor(go["t0"] * beta.FPS)) / beta.FPS)     # on beta's grid of frames: (i + 0.5) / FPS
+    todo, size = [], None     # each frame: its file, beta's pose of it, and its camera (to come, from the pool)
     for t, path in beta.frames_from(video, tmp, begin, go["t1"] - begin + 1 / beta.FPS):
         f = min(frames, key=lambda x: abs(x["t"] - t))
+        if abs(f["t"] - t) > .5 / beta.FPS or f.get("ref") not in cams or not f.get("H"):
+            path.unlink(missing_ok=True)
+            continue
+        if size is None:
+            img = cv2.imread(str(path))
+            size = (img.shape[1], img.shape[0]) if img is not None else None
+        todo.append((path, f, pool.apply_async(_camera_forked, (cams[f["ref"]], f, size)) if pool and size else None))
+    for path, f, vc in todo:
         img = cv2.imread(str(path))
         path.unlink(missing_ok=True)
-        if abs(f["t"] - t) > .5 / beta.FPS or img is None or f.get("ref") not in cams or not f.get("H"):
+        if img is None:
             continue
         k = str(round(f["t"], 2))
-        vc = video_camera(rock, cams[f["ref"]], f, (img.shape[1], img.shape[0]))
+        vc = vc.get() if vc else video_camera(rock, cams[f["ref"]], f, (img.shape[1], img.shape[0]))
         if vc:
             vcams[k] = vc
         if sam:
@@ -846,30 +1002,32 @@ def make(mesh_dir: Path, videos: dict[str, Path], goes: list[dict], out: Path, w
                          failed.__setitem__(go["key"], f"{type(e).__name__}: {e}"[:300]))
     tmp = Path(tempfile.mkdtemp(prefix="body-"))
     try:
-        def observe_all(sam):
+        def observe_all(sam, pool):
             for n, go in enumerate(goes):
                 try:
                     if not videos.get(go["url"]):
                         raise ValueError("its video wasn't sent")
                     seen[go["key"]] = observe(rock, sam, mesh_dir, videos[go["url"]], go, tmp,
-                                              lambda f, n=n: report and report(.5 * (n + f) / len(goes)))
+                                              lambda f, n=n: report and report(.5 * (n + f) / len(goes)), pool)
                 except Exception as e:  # noqa: BLE001 - said, and the other goes still made
                     if "CUDA" in str(e) or type(e).__name__ == "OutOfMemoryError":
                         raise       # this machine's GPU, not the go: the job fails, and isn't kept as the go's failing
                     say(go, e)
-        if weights:
-            import gputurn
-            import torch
-            with gputurn.turn("SAM 3D Body", log):
-                sam = Sam(weights, device or ("cuda" if torch.cuda.is_available() else "cpu"))
-                observe_all(sam)
-                del sam
-        else:
-            observe_all(None)
+        _FORKED.update(rock=rock, mesh_dir=mesh_dir)
+        # forked now, before SAM starts CUDA here, which a forked process mustn't inherit
+        with multiprocessing.get_context("fork").Pool(max(1, min(8, (os.cpu_count() or 2) - 1))) as pool:
+            if weights:
+                import gputurn
+                import torch
+                with gputurn.turn("SAM 3D Body", log):
+                    sam = Sam(weights, device or ("cuda" if torch.cuda.is_available() else "cpu"))
+                    observe_all(sam, pool)
+                    del sam
+            else:
+                observe_all(None, pool)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     todo = [go for go in goes if go["key"] in seen]
-    _FORKED.update(rock=rock, mesh_dir=mesh_dir)
     procs = max(1, min(len(todo), procs or min(4, os.cpu_count() or 1)))
     done = 0
     with concurrent.futures.ProcessPoolExecutor(procs, mp_context=multiprocessing.get_context("fork")) as pool:

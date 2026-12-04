@@ -68,4 +68,24 @@ assert body.wrist_past(100, -40, 80, False) == {"flex": 20.0, "side": 15.0, "tur
 assert body.wrist_past(0, 0, -80, True)["turn"] == 0.0, "a right hand's natural turn is the left's mirrored"
 assert body.wrist_past(0, 0, 80, True)["turn"] == 65.0 and body.wrist_past(0, 0, -80, False)["turn"] == 65.0
 print("wrists OK")
+# the batched forms the solve uses: segments' gaps against sampling them, and least squares with the Jacobian worked
+# out for all steps at once against scipy's own (2-point, steps turned back at bounds)
+rng = np.random.default_rng(3)
+p, q, a, b = (rng.normal(0, 1, (200, 3)) for _ in range(4))
+q[:20] = p[:20]     # some a point
+ts = np.linspace(0, 1, 401)
+for k in range(200):
+    on1, on2 = p[k] + ts[:, None] * (q[k] - p[k]), a[k] + ts[:, None] * (b[k] - a[k])
+    brute = np.linalg.norm(on1[:, None] - on2[None], axis=-1).min()
+    assert -1e-9 <= brute - body.seg_gaps(p[k], q[k], a[k], b[k]) < 1e-2, k
+from scipy.optimize import least_squares  # noqa: E402
+target = np.array([.3, -2.0, 5.0])
+F = lambda X: np.concatenate([np.sin(X) - target, .1 * X ** 2, np.abs(X[:, :1] - X[:, 1:2])], axis=1)  # noqa: E731
+lb, ub = np.array([-1, -3, 0.0]), np.array([1, 3, 1.0])
+for x0 in ([0, 0, .5], [1, -3, 1], [.9, 2.9, .999999999]):    # the last two at and by bounds
+    ours = body._least_squares(F, np.array(x0, float), lb, ub)
+    theirs = least_squares(lambda x: F(x[None])[0], np.array(x0, float), bounds=(lb, ub))
+    assert np.allclose(ours.x, theirs.x, atol=1e-7) and ours.nfev == theirs.nfev, (x0, ours.x, theirs.x)
+print("batched solve parts OK")
+
 print("ALL BODY TESTS PASSED")
