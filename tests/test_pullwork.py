@@ -1146,7 +1146,8 @@ ab = board._new_job("abtest", {"photos": p2 / "photos"}, {}, "A/B test: kept", i
 ab.owner = -1       # an A/B test is kept over a restart too (pullwork.LASTING)
 flt = board._new_job("filter", {"photos": p2 / "photos"}, {}, "filter: kept", image[0], same={"rules": [1, 1], "fingerprint": "f"})
 flt.owner = -1      # and filtering, beta and size jobs made with what they're taken up by
-job_sh = ('echo before; while [ ! -e "$FLAG" ]; do sleep 0.2; done; echo during the outage; mkdir -p "$JOB/out"; '
+job_sh = ('echo "@@progress features 1.0000"; echo "@@times features 100.0 160.0 1.0000"; echo "@@progress mapper 0.5000"; '
+          'echo before; while [ ! -e "$FLAG" ]; do sleep 0.2; done; echo during the outage; mkdir -p "$JOB/out"; '
           'echo ply > "$JOB/out/mesh.ply"; echo \'@@result {"mesh": "mesh.ply", "demo": false}\'')
 proc = subprocess.Popen([sys.executable, str(SCRIPT), "--server", URL, "--token", hal["token"], "--home", str(TMP / "home"), "--gpu", "none",
                          "--tasks", "reconstruct", "--image-prefix", "ghcr.io/me/", "--once"], env={**ENV, "FAKE_JOB": job_sh, "FLAG": str(flag)},
@@ -1181,7 +1182,12 @@ assert proc.returncode == 0 and f"job {kept_id} done" in out, out
 assert "the job carries on, and its log is kept" in out and "reached" in out and "again after" in out, out
 assert board.jobs[kept_id].state == "done" and board.jobs[kept_id].output.exists(), "what came while nothing waited, kept"
 logged = []
-mesh, demo = board.reconstruct(p / "photos", p / "work", TMP / "out-restart2", logged.append, same=SAME)
+from progress import Tracker
+tracker = Tracker([("features", "Find features", 1), ("mapper", "Place cameras", 1), ("mesh", "Build mesh", 1)])
+mesh, demo = board.reconstruct(p / "photos", p / "work", TMP / "out-restart2", logged.append, tracker=tracker, same=SAME)
+# the steps it finished before the restart, which its machine doesn't send again, are shown done after it
+steps = {st["key"]: st for st in tracker.snapshot()["steps"]}
+assert steps["features"]["frac"] == 1 and steps["features"].get("started") == 100 and steps["mapper"]["frac"] >= 0.5, steps
 assert mesh.read_text() == "ply\n" and demo is False, mesh
 assert any(f"taking up job {kept_id}" in line for line in logged) and "during the outage" in logged, logged
 assert kept_id not in board.jobs and not list(p.glob("bm-remote-*"))

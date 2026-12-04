@@ -111,6 +111,7 @@ class priority:
         _prio.value = self.was
 SEND_EVERY = 5              # seconds between a running job's reports, which are also how it's known to be alive
 MAX_LINES = 5000            # lines in one report
+STEPS_SAVE = 60             # s between keeping a lasting job's steps (Job.steps) while none starts
 CLIENT_VERSION = 1          # the oldest script that speaks to this
 SCRIPT = Path(__file__).resolve().parents[1] / "worker" / "bouldermesh_worker.py"
 TOP = ("out", "masks")      # what a job's results may hold
@@ -177,6 +178,10 @@ class Job:
     mem_gb: float = 0.0             # the memory a machine must have free to take it: more than one it was killed for
                                     # memory on had (MEM_FILE); 0: any
     machine_mem: float | None = None    # the memory its machine said it had free as it took it
+    steps: dict[str, str] = field(default_factory=dict)  # each step's latest "@@progress"/"@@times" line, by both words:
+                                    # a lasting job's, replayed to whoever takes it up after a restart (its machine sends
+                                    # nothing of the steps it finished before then)
+    steps_saved: float = 0.0
 
     @property
     def lasting(self) -> bool:
@@ -279,7 +284,8 @@ class Board:
         spec = {"input": str(j.input), "size": j.size, "internet": j.internet, "image": j.image, "state": j.state,
                 "machine": j.machine, "machine_name": j.machine_name, "taken": j.taken, "out_size": j.out_size, "error": j.error,
                 "version": j.version, "gpu_mb": j.gpu_mb, "gpu_least": j.gpu_least, "same": j.same, "result_line": j.result_line, "prio": j.prio,
-                "orphaned": j.orphaned, "mem_gb": j.mem_gb}
+                "orphaned": j.orphaned, "mem_gb": j.mem_gb, "steps": j.steps}
+        j.steps_saved = time.time()
         self.q("UPDATE machine_jobs SET live=1, spec=? WHERE id=?", json.dumps(spec), j.id)
 
     def reprioritise(self, label: str, prio: int) -> int:
@@ -307,7 +313,7 @@ class Board:
                         machine_name=s.get("machine_name"), taken=s.get("taken"), touched=now, out_size=s.get("out_size"),
                         error=s.get("error"), task=r["task"], version=int(s.get("version") or 1), gpu_mb=int(s.get("gpu_mb") or 0),
                         gpu_least=int(s.get("gpu_least") or 0), owner=0, same=s.get("same"), result_line=s.get("result_line"), orphaned=s.get("orphaned") or now, prio=int(s.get("prio") or 0),
-                        mem_gb=float(s.get("mem_gb") or 0))
+                        mem_gb=float(s.get("mem_gb") or 0), steps=dict(s.get("steps") or {}))
             except (TypeError, ValueError, KeyError):
                 self.q("UPDATE machine_jobs SET live=0, outcome=COALESCE(outcome, 'gone'), ended=COALESCE(ended, ?) WHERE id=?", now, r["id"])
                 continue
@@ -361,6 +367,7 @@ class Board:
                     mine.image = self.image() or mine.image     # it hasn't started: in this build's image
                 mine.lines[:0] = [f"remote: taking up job {mine.id} from before the restart ({mine.state}"
                                   + (f" on {mine.machine_name}" if mine.state == "running" else "") + ")"] \
+                    + [line for line in mine.steps.values() if line not in mine.lines] \
                     + ([mine.result_line] if mine.result_line and mine.result_line not in mine.lines else [])
         for j in old:
             if j is not mine:
@@ -667,7 +674,7 @@ class Board:
             mine = next((j for j in self.jobs.values() if j.machine == m["id"] and j.state == "running"), None)
             if mine:
                 mine.lines.append(f"remote: {m['name']} started the job again")
-                mine.out_size = None
+                mine.out_size, mine.steps = None, {}
                 mine.output.unlink(missing_ok=True)
                 self._save(mine)
             elif unknown:
@@ -720,7 +727,7 @@ class Board:
                     return {"wait": POLL, **({"why": f"nothing for it: {why}"} if why else {})}
                 gpu = " (GPU)" if client.get("gpu") else ""
                 mine.state, mine.machine, mine.machine_name, mine.taken = "running", m["id"], m["name"], now
-                mine.machine_mem = _number(client.get("memory_gb"))
+                mine.machine_mem, mine.steps = _number(client.get("memory_gb")), {}
                 link = client.get("link") if isinstance(client.get("link"), dict) else {}
                 rates = [f"{_number(link.get(k)) / 1e6:.1f} MB/s {k}" for k in ("down", "up") if _number(link.get(k))]
                 mine.lines.append(f"remote: {m['name']}{gpu} took it after {now - mine.created:.0f} s"
@@ -799,6 +806,13 @@ class Board:
             got = next((line for line in reversed(new) if line.startswith("@@result ")), None)
             if got and j.lasting:   # for whoever takes it up, should the server restart before it's collected
                 j.result_line = got
+            fresh = False
+            for line in new:
+                if line.startswith(("@@progress ", "@@times ")):
+                    key = " ".join(line.split(" ", 2)[:2])
+                    fresh |= key not in j.steps
+                    j.steps[key] = line
+            if j.lasting and (got or fresh or (j.steps and time.time() - j.steps_saved > STEPS_SAVE)):
                 self._save(j)
         self._touch(m)
         return {"ok": True}
@@ -980,6 +994,7 @@ class Board:
 
     def _requeue(self, j: Job, note: str) -> None:
         j.state, j.machine, j.machine_name, j.taken, j.out_size, j.result_line = "queued", None, None, None, None, None
+        j.steps = {}
         j.output.unlink(missing_ok=True)
         j.lines.append(note)
         self._save(j)
