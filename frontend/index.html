@@ -7663,6 +7663,7 @@ function viewMesh(id, from, via = '', climb = null){
   const m = meshesById[id];
   if (!m || addressGivenWay(via)) return;
   viewVia = via;
+  const climbWas = viewedClimb;
   viewedClimb = climb;
   $('#vback').hidden = true;      // shown again by gymSaid() for a mesh opened from a gym's page
   if (!linkedBoulder?.meshes.includes(id)) linkedBoulder = null;
@@ -7675,7 +7676,9 @@ function viewMesh(id, from, via = '', climb = null){
   setLink(id, from, via);
   const own = m.climbs.filter(c => !c.shared), on = m.boulder_climbs || [];
   const label = soleClimb(m) ? meshTitle(m) : m.name + (own.length ? ` — ${own.map(c => c.name).join(', ')}` : on.length ? ` — ${plural(on.length, 'climb')}` : '');
-  const pending = loadMeshUrl(`/meshes/${id}/${m.filename}`, m.filename, label, id);
+  // the mesh in the viewer already: shown as it is, not loaded again
+  const pending = id === shownMesh && current?.userData.meshId === id && !loadingView && !localMesh && !nearby && !cmp && !thumbMode
+    ? reshowMesh(id, climb !== climbWas) : loadMeshUrl(`/meshes/${id}/${m.filename}`, m.filename, label, id);
   navWrite();     // the right side as loading it left it
   const firstClimb = climb || from || own[0]?.id || on[0]?.id || null;
   $('#vclimb').hidden = !firstClimb; $('#vclimb').dataset.climb = firstClimb || '';
@@ -7689,6 +7692,13 @@ function viewMesh(id, from, via = '', climb = null){
   $('#vold').title = m.old ? 'Made before the rules for what an area meshes last changed (which climbs make one boulder, which photos the filter keeps): to be made again under them'
     : "A newer mesh, made under the same rules from photos this one lacked, is of every climb this one is of: kept, but left out of visitors' lists of a boulder's meshes";
   return pending.then(() => { if (shownMesh === id) showFrom(m, from); markShown(); });
+}
+// viewMesh() of the mesh in the viewer: the view brought to the front, and its climbs' lines picked again for another climb
+function reshowMesh(id, climbChanged){
+  viewVia = '';
+  showRight('3d');
+  if (climbChanged) startLines(id);
+  return Promise.resolve(true);
 }
 // Where each climb on a boulder's own mesh is seen from: a point and where it looks, in the mesh's own coordinates
 // (viewpoints.py), as beta's holds are, so they're placed through the node the mesh is in
