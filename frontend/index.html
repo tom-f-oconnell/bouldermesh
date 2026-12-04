@@ -412,7 +412,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #vbetavids .bvdo{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;padding:2px 4px 4px 22px} #vbetavids .bvdo label{display:inline-flex;align-items:center;gap:4px}
   #vbetavids .bvdo select{font-size:11px;padding:0 2px;height:auto;width:auto}
   #vbetavids .ofset .bvdo{padding-left:4px} #vbetavids .bstatus{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:flex-end;gap:4px 8px;border-top:1px solid var(--line);margin-top:6px;padding:5px 4px 2px}
-  #vbetavids .bstatus .bsay{flex:1 1 12em;min-width:0} #vbetavids .bstatus .offl{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;cursor:pointer} #vbetavids .bvhead.barehead{margin:6px 4px 2px;width:calc(100% - 4px)}
+  #vbetavids .bstatus .bsay{flex:1 1 auto;min-width:0}     /* beside what follows it where both fit */ #vbetavids .bstatus .offl{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;cursor:pointer} #vbetavids .bvhead.barehead{margin:6px 4px 2px;width:calc(100% - 4px)}
   #vbetavids :is(.vholds,.setholds)[aria-pressed=true]{background:var(--acc);color:var(--bg)}
   #vbetavids:has(.vholdlist){max-height:60%} #vbetavids .vholdlist{max-height:none;margin:2px 0 6px 22px}
   @media (max-width:560px){ #vbetavids .bv:has(.vrename){flex-wrap:wrap} #vbetavids .bv:has(.vrename)::after{content:'';flex-basis:100%;order:1}
@@ -7756,7 +7756,7 @@ function videoCount(m){ return m.sources?.sources?.find(x => x.source === 'youtu
 const hhmm = t => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 // what of its beta anyone may see (the server's beta_public): the holds a visitor is shown, from how many betas (its
 // videos and shared sets with any), leaving out what editors hid or left out and what's set aside
-const holdsFrom = m => { const p = m.beta_public || { holds: 0, betas: 0 }; return `${plural(p.holds, 'hold')} from ${plural(p.betas, 'beta')}`; };
+const holdsFrom = m => { const p = m.beta_public || { holds: 0, betas: 0 }; return `${plural(p.holds, 'hold')}, ${plural(p.betas, 'beta')}`; };
 function betaLine(m){
   const b = m.beta, n = videoCount(m);
   // what's found so far, while more is to come (the videos here are done first): then why it waits, in yellow
