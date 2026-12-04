@@ -21678,7 +21678,7 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/beta/videos/([0-9a-f]{8})", p)
-            if m:   # an editor's change to a video's beta as found: {name}, {hidden}, or {hold: {id, role | drop | keep | reset}}
+            if m:   # an editor's change to a video's beta as found: {name}, {hidden}, or {hold: {id, role? type? to? drop? keep? | reset}}
                 if not (MESHES / m[1]).is_dir():
                     return self.send_json({"error": "not found"}, 404)
                 body, who = self.read_json(), self.who() or OWNER

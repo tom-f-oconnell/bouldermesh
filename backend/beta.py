@@ -30,7 +30,8 @@ found; what the site shows is told again from every video of the climb together 
   beta_<tag>.jpg the video's placed frame most matched, with the tracks and holds drawn on it
   holds.json     holds marked by hand in the viewer: [{p: [x, y, z], role}]
   beta_edits.json editors' changes to what was found, by video (apply_edits()): its name in lists, hidden, and its
-                 holds' roles, left out, or kept though set aside; kept apart so that finding beta again keeps them
+                 holds' roles, types and places, left out, or kept though set aside; kept apart so that finding beta
+                 again keeps them
   beta_poses.json per video, each frame's climber: {t, kp, sc, ref, H}, all their keypoints and scores,
                  the placed frame it matched and the homography into it, which scale.py measures them by
 
@@ -49,6 +50,8 @@ import shutil
 import time
 from pathlib import Path
 from typing import Callable
+
+import holdtypes
 
 Log = Callable[[str], None]
 FILE, HOLDS_FILE, POSES_FILE = "beta.json", "holds.json", "beta_poses.json"
@@ -1638,7 +1641,8 @@ def moved_edits(edits: dict[str, dict], move=None, scale: float = 1.0) -> dict[s
     out = {}
     for tag, e in edits.items():
         one = {k: v for k, v in e.items() if k != "holds"}
-        holds = {k: {**c, "p": move(c["p"]), "near": c.get("near", 0) * scale} for k, c in (e.get("holds") or {}).items() if c.get("p")} if move else {}
+        holds = {k: {**c, "p": move(c["p"]), "near": c.get("near", 0) * scale, **({"to": move(c["to"])} if c.get("to") else {})}
+                 for k, c in (e.get("holds") or {}).items() if c.get("p")} if move else {}
         if holds:
             one["holds"] = holds
         if one.get("name") or one.get("hidden") or one.get("merged") or one.get("into") or holds:
@@ -1651,10 +1655,25 @@ HOLD_NEAR_M = 0.15
 
 
 def edit_video(mesh_dir: Path, tag: str, changes: dict, by: str | None = None, near: float | None = None) -> dict | None:
-    """Change a video's beta as an editor: {name: its name in lists (null: as found), hidden: bool, hold: {id, role} |
-    {id, drop: true} (left out) | {id, keep: true} (shown though set aside) | {id, reset: true} (as found)}. Returns its
-    edits entry. near: how far from where a hold is, in the mesh's units, one found later counts as it (by default, by
-    HOLD_NEAR).
+    """Change a video's beta as an editor: {name: its name in lists (null: as found), hidden: bool, hold: {id, ...}}.
+
+    A hold's change is any of role (ROLES), type (holdtypes.TYPES; null: as found), to ([x, y, z] in the mesh's units:
+    the hold is where an editor clicked on the rock), drop: true (left out) or keep: true (shown though set aside); or
+    reset: true (as found). Each merges into what editors said of the hold before: keep, role, type and to go
+    together, while drop takes the hold's keep away and any of the rest its drop. Editors' types are the ground truth
+    automatic hold sorting is to be measured against.
+
+    Args:
+        mesh_dir: the mesh's folder.
+        tag: the video's tag.
+        changes: as above.
+        by: who made the change.
+        near: how far from where a hold is, in the mesh's units, one found later counts as it (by default, by
+            HOLD_NEAR).
+
+    Returns:
+        The video's edits entry, holds keyed by hold_id() of where each was found ({role, type, to, drop, keep, p:
+        where found, near}), or None where nothing is changed any more.
 
     Raises:
         ValueError: no such video, or not such a change.
@@ -1676,17 +1695,21 @@ def edit_video(mesh_dir: Path, tag: str, changes: dict, by: str | None = None, n
         hold = next((h for h in all_holds if str(h.get("id")) == hid), None)
         if hold is None:
             raise ValueError("there's no such hold in that video's beta")
+        change = _hold_change(one)
         if near is None:
             at = [h["p"] for v in record["videos"] for h in v.get("holds") or []]
             near = HOLD_NEAR * max(max(p[k] for p in at) - min(p[k] for p in at) for k in range(3))
-        change = ({} if one.get("reset") else {"drop": True} if one.get("drop") else {"keep": True} if one.get("keep")
-                  else {"role": one["role"]} if one.get("role") in ROLES else None)
+        was = holds.pop(edited_holds(all_holds, holds).get(hid), None) or {}
         if change is not None:
-            holds.pop(edited_holds(all_holds, holds).get(hid), None)
-            if change:
-                holds[hold_id(hold["p"])] = {**change, "p": hold["p"], "near": near}
-        else:
-            raise ValueError("a hold's change: role (" + ", ".join(ROLES) + "), drop, keep or reset")
+            c = {k: v for k, v in was.items() if k not in ("p", "near")}
+            if change.get("drop"):
+                c.pop("keep", None)
+            elif change:
+                c.pop("drop", None)
+            c.update(change)
+            c = {k: v for k, v in c.items() if v is not None and v is not False}
+            if c:
+                holds[hold_id(hold["p"])] = {**c, "p": hold["p"], "near": near}
     entry["holds"] = holds
     entry = {k: v for k, v in entry.items() if v} or None
     if entry:
@@ -1694,10 +1717,44 @@ def edit_video(mesh_dir: Path, tag: str, changes: dict, by: str | None = None, n
     return put_edit(mesh_dir, tag, entry)
 
 
+def _hold_change(one: dict) -> dict | None:
+    """What a change to a hold (edit_video()'s) sets: None for reset, else its fields (a None: taken away).
+
+    Raises:
+        ValueError: not such a change.
+    """
+    if one.get("reset"):
+        return None
+    change = {}
+    if one.get("drop"):
+        change["drop"] = True
+    elif one.get("keep"):
+        change["keep"] = True
+    if "role" in one:
+        if one["role"] not in ROLES:
+            raise ValueError("a hold's role: " + ", ".join(ROLES))
+        change["role"] = one["role"]
+    if "type" in one:
+        if one["type"] is not None and one["type"] not in holdtypes.TYPES:
+            raise ValueError("a hold's type: " + ", ".join(holdtypes.TYPES) + ", or null")
+        change["type"] = one["type"]
+    if "to" in one:
+        to = one["to"]
+        if not (isinstance(to, list) and len(to) == 3 and all(isinstance(x, (int, float)) and not isinstance(x, bool)
+                                                               and math.isfinite(x) for x in to)):
+            raise ValueError("where a hold is moved to: [x, y, z]")
+        change["to"] = [float(x) for x in to]
+    if not change:
+        raise ValueError("a hold's change: role (" + ", ".join(ROLES) + "), type, to, drop, keep or reset")
+    return change
+
+
 def apply_edits(record: dict | None, edits: dict[str, dict], editor: bool = False) -> dict | None:
     """A mesh's beta with editors' changes (load_edits()) made to it, in place: a video renamed (label; its name as
-    found kept as found_label), hidden (left out, or for an editor marked hidden), its holds' roles changed
-    (found_role kept), left out (for an editor, marked dropped and off) or kept though set aside (off no more); and
+    found kept as found_label), hidden (left out, or for an editor marked hidden), its holds left out (for an editor,
+    marked dropped and off: before all else) or else kept though set aside (off no more), their roles changed
+    (found_role kept, edited), their types said (type; found_type kept where one was, type_edited) and moved (p; where
+    found kept as found_p, moved); and
     videos merged (merge_videos()) marked so where both are left: merged, the tags under one, and into, the one a
     video is under."""
     if not record or not edits:
@@ -1721,11 +1778,19 @@ def apply_edits(record: dict | None, edits: dict[str, dict], editor: bool = Fals
                     if not editor:
                         continue
                     h.update(dropped=True, off=True)
-                elif c and c.get("keep"):
-                    h.update(off=False, kept=True)
-                elif c and c.get("role"):
-                    h.setdefault("found_role", h.get("role"))
-                    h["role"], h["edited"] = c["role"], True
+                elif c:
+                    if c.get("keep"):
+                        h.update(off=False, kept=True)
+                    if c.get("role"):
+                        h.setdefault("found_role", h.get("role"))
+                        h["role"], h["edited"] = c["role"], True
+                    if c.get("type"):
+                        if h.get("type"):
+                            h.setdefault("found_type", h["type"])
+                        h["type"], h["type_edited"] = c["type"], True
+                    if c.get("to"):
+                        h.setdefault("found_p", h["p"])
+                        h["p"], h["moved"] = list(c["to"]), True
                 out.append(h)
             v["holds"] = out
     record["videos"] = kept
