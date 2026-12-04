@@ -523,7 +523,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #rate{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
   #rate[hidden],#ratemenu[hidden]{display:none}
   #detail[hidden]{display:none} #detail.busy{pointer-events:none;opacity:.8}
-  #detail svg.up{width:.85em;height:1em;vertical-align:-.12em}
+  #detail svg.up{width:.85em;height:1em;vertical-align:-.12em} #vtopr>#detail svg.up{filter:drop-shadow(0 0 .6px var(--bg))}     /* its thick strokes need less halo than the icons' */
   #ratemenu{display:flex;flex-direction:column;gap:6px;width:min(300px,calc(100vw - 48px));padding:8px;border-radius:8px;
     background:var(--overlay);border:1px solid var(--line);box-shadow:0 4px 16px rgba(0,0,0,.3);font-size:12px}
   #ratemenu .seg{margin-left:0;align-self:flex-start} #ratemenu .seg button{padding:4px 12px}
@@ -2514,7 +2514,10 @@ function resize(){
   const w=vEl.clientWidth, h=vEl.clientHeight;
   if (!w||!h || drawn === `${w}x${h}x${devicePixelRatio}`) return;
   drawn = `${w}x${h}x${devicePixelRatio}`;
-  drawRatio = devicePixelRatio; renderer.setPixelRatio(drawRatio); renderer.setSize(w,h,false); camera.aspect=w/h; camera.updateProjectionMatrix();
+  drawRatio = devicePixelRatio; renderer.setPixelRatio(drawRatio); renderer.setSize(w,h,false); camera.aspect=w/h;
+  const v = camera.view;    // a followed video's view (bodyLook()), its middle kept where it was in the view
+  if (v?.enabled) camera.setViewOffset(w, h, v.offsetX * w / v.fullWidth, v.offsetY * h / v.fullHeight, w, h);
+  camera.updateProjectionMatrix();
 }
 // While the view moves on a machine that can't keep up (frames slower than SLOW_MS apart, on average), it's drawn at half
 // the screen's pixels, and at full again once it's been still for SETTLE_MS: the usual trade of busy 3D viewers, which keeps
@@ -2581,7 +2584,8 @@ for (const ev of ['pointerdown', 'pointermove', 'wheel']) renderer.domElement.ad
 renderer.setAnimationLoop(now => {
   if (!vEl.classList.contains('on') || document.hidden || !viewSeen) return;    // nothing to draw while it can't be seen
   applySway(now);
-  if (controls.update() || sway || splat?.viewer || bodyTick()) lastMove = now;     // moving, easing, swaying, a splat to sort, or a body acting
+  const moved = controls.update(), acting = bodyTick();
+  if (moved || sway || splat?.viewer || acting) lastMove = now;     // moving, easing, swaying, a splat to sort, or a body acting
   if (now - lastMove > STILL_MS && now - lastDraw < STILL_EVERY_MS) return;
   lastDraw = now;
   liftRings(); placeLineLabels();
@@ -8580,6 +8584,7 @@ function playVideo(v, t, say = ''){
     yt = { folded: false, focusBefore: b?.focus ?? null };
     el.innerHTML = `<div class="head"><b></b><a class="out" target="_blank" rel="noopener"></a>
         <button class="sm sec bodybtn" hidden title="The climber's body on the rock as the video plays: a see-through mannequin of this go, worked out from the video">Body</button>
+        <button class="sm sec followbtn" hidden title="The view seen from where the video was filmed, following it as it plays, fitted into the part of the view nothing covers. Moving the view yourself stops it; press again to follow again.">Follow</button>
         <button class="sm sec bigger" title="Bigger, or smaller again">⤢</button>
         <button class="sm sec tolist" title="Back to the list of beta (the video waits)">List</button>
         <button class="sm sec close" aria-label="Close the video" title="Close the video">✕</button></div>
@@ -8591,6 +8596,7 @@ function playVideo(v, t, say = ''){
       try { localStorage.setItem('bodyOff', bodyState.on ? '0' : '1'); } catch {}
       bodyTick(); woke();
     };
+    el.querySelector('.followbtn').onclick = () => { bodyFollow(!bodyState.follow); woke(); };
     el.querySelector('.tolist').onclick = () => ytFold(true);
     const out = el.querySelector('.out'), at = () => { out.href = vidAt(yt.v, ytTime() ?? yt.want?.t ?? 0); };
     for (const e of ['pointerdown', 'focus', 'mouseenter']) out.addEventListener(e, at);
@@ -8753,6 +8759,7 @@ function ytClose(){
   try { yt.player?.destroy?.(); } catch {}
   const b = betaState, was = yt;
   yt = null; holdCycle = null;
+  bodyCamFree(); bodyState.follow = true;
   if (b && b.focus === (was.focused ?? was.v?.tag)) b.focus = was.focusBefore;
   const el = $('#ytpip'); el.hidden = true; el.innerHTML = ''; el.classList.remove('folded');
   $('#viewer').classList.remove('ytopen', 'ytfolded');
@@ -8779,9 +8786,12 @@ function ytFollow(){
 // The climber's body (body.py): a see-through mannequin acting out a go on the rock while that go's video plays beside
 // the view, where the mesh has one made of it. Its frames are two a second, moved between smoothly, from a moment before
 // the go to a moment after. Left arm and leg blue, right ones purple; climbing shoes. The player's Body button hides it
-// (remembered in this browser).
+// (remembered in this browser). The view follows the video's camera (each frame's, go_cameras()) while the go plays,
+// fitted into the biggest part of the view that nothing over it covers (freeRect()), until the view's moved by hand
+// or the player's Follow button's pressed; the view's own lens comes back when the video's closed (bodyCamFree()).
 const BODY_MARGIN = 1;      // seconds before and after a go it still shows
-const bodyState = { mid: null, goes: null, asked: false, data: new Map(), group: null, parts: null, on: true, shown: null };
+const bodyState = { mid: null, goes: null, asked: false, data: new Map(), group: null, parts: null, on: true, shown: null,
+                    follow: true, lens: null };     // lens: the view's own fov, while the video's is in its place
 try { bodyState.on = localStorage.getItem('bodyOff') !== '1'; } catch {}
 const BODY_MATS = (() => {
   const m = (color, opacity = .8) => new THREE.MeshStandardMaterial({ color, roughness: .8, transparent: opacity < 1, opacity, depthWrite: opacity >= 1 });
@@ -8831,8 +8841,95 @@ function bodyAt(go, t){
   for (const j in a.X) X[j] = b.X[j] ? mix(a.X[j], b.X[j]) : a.X[j];
   const hands = {};
   for (const h of ['lh', 'rh']) if (a.hands?.[h]) hands[h] = b.hands?.[h] ? a.hands[h].map((p, j) => mix(p, b.hands[h][j])) : a.hands[h];
-  return { X, hands };
+  const cam = a.cam && b.cam ? { eye: mix(a.cam.eye, b.cam.eye), dir: mix(a.cam.dir, b.cam.dir), fov: a.cam.fov + k * (b.cam.fov - a.cam.fov), aspect: a.cam.aspect }
+    : a.cam || b.cam;
+  return { X, hands, cam };
 }
+// The biggest rectangle of the view (in its canvas's pixels) that nothing over it covers: its buttons, notes, the list
+// of beta, the player. Scored by how big a picture of the given width:height it holds. Kept for FREE_MS.
+const FREE_MS = 500;
+let freeKept = null;
+function freeRect(aspect){
+  const now = performance.now(), cv = renderer.domElement.getBoundingClientRect();
+  if (freeKept && now - freeKept.at < FREE_MS && freeKept.aspect === aspect && freeKept.W === cv.width && freeKept.H === cv.height) return freeKept.r;
+  const boxes = [];
+  const opaque = (e, cs) => /^(BUTTON|SELECT|INPUT|TEXTAREA|A|LABEL|VIDEO|IFRAME|IMG|SVG|CANVAS)$/i.test(e.tagName)
+    || !/rgba\(.*,\s*0\)|transparent/.test(cs.backgroundColor) || parseFloat(cs.borderTopWidth) > 0 && cs.borderTopStyle !== 'none'
+    || [...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim());
+  (function walk(el){
+    for (const e of el.children) {
+      if (e === renderer.domElement) continue;
+      const cs = getComputedStyle(e);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || +cs.opacity === 0) continue;
+      const r = e.getBoundingClientRect();
+      if (r.width && r.height && opaque(e, cs)) { boxes.push(r); continue; }    // what's in it is covered with it
+      walk(e);
+    }
+  })(vEl);
+  // the canvas cut at every box's edges into cells, each free or covered; then every run of rows, its free runs of cells
+  const xs = new Set([0, cv.width]), ys = new Set([0, cv.height]), cl = (v, hi) => Math.min(hi, Math.max(0, v));
+  const bs = boxes.map(r => [cl(r.left - cv.left, cv.width), cl(r.top - cv.top, cv.height), cl(r.right - cv.left, cv.width), cl(r.bottom - cv.top, cv.height)])
+    .filter(([a, b, c, d]) => c > a && d > b);
+  for (const [a, b, c, d] of bs) { xs.add(a); xs.add(c); ys.add(b); ys.add(d); }
+  const X = [...xs].sort((a, b) => a - b), Y = [...ys].sort((a, b) => a - b);
+  const covered = Y.slice(1).map((_, j) => X.slice(1).map((_, i) => bs.some(([a, b, c, d]) => a < X[i + 1] && c > X[i] && b < Y[j + 1] && d > Y[j])));
+  const worth = (w, h) => Math.min(w, h * aspect) * Math.min(h, w / aspect);
+  let best = { x: 0, y: 0, w: cv.width, h: cv.height }, most = -1;
+  for (let j0 = 0; j0 < Y.length - 1; j0++) {
+    const shut = new Array(X.length - 1).fill(false);
+    for (let j1 = j0; j1 < Y.length - 1; j1++) {
+      const h = Y[j1 + 1] - Y[j0];
+      for (let i = 0; i < shut.length; i++) shut[i] ||= covered[j1][i];
+      for (let i = 0; i < shut.length; i++) {
+        if (shut[i] || i && !shut[i - 1]) continue;     // each free run from its start
+        let k = i;
+        while (k + 1 < shut.length && !shut[k + 1]) k++;
+        const w = X[k + 1] - X[i], v = worth(w, h);
+        if (v > most) { most = v; best = { x: X[i], y: Y[j0], w, h }; }
+      }
+    }
+  }
+  freeKept = { at: now, aspect, W: cv.width, H: cv.height, r: best };
+  return best;
+}
+// the view looking from the video's camera cam (bodyAt()'s), at the climber's hips (X), its picture fitted into
+// freeRect(): the lens widened to the whole view about that rectangle's middle
+function bodyLook(cam, X, mpu){
+  const node = meshNode(), W = vEl.clientWidth, H = vEl.clientHeight;
+  if (!W || !H) return;
+  const r = freeRect(cam.aspect), T = Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2);
+  const px = Math.min(r.h / (2 * T), r.w / (2 * T * cam.aspect));     // pixels per unit of the lens's tangent
+  bodyState.lens ??= camera.fov;
+  camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(H / 2 / px));
+  camera.setViewOffset(W, H, W / 2 - (r.x + r.w / 2), H / 2 - (r.y + r.h / 2), W, H);
+  camera.updateProjectionMatrix();
+  const eye = new THREE.Vector3(...cam.eye), dir = new THREE.Vector3(...cam.dir).normalize();
+  const hips = X[11] && X[12] ? new THREE.Vector3(...X[11]).add(new THREE.Vector3(...X[12])).multiplyScalar(.5) : null;
+  const far = Math.max(hips ? hips.clone().sub(eye).dot(dir) : 0, .5 / mpu);
+  current?.updateMatrixWorld(true);
+  camera.position.copy(node.localToWorld(eye.clone()));
+  controls.target.copy(node.localToWorld(eye.addScaledVector(dir, far)));
+  bodyState.placing = true; controls.update(); bodyState.placing = false;
+}
+// following the video's camera, or not (the view left where it is, the video's lens kept until it's closed)
+function bodyFollow(on){
+  bodyState.follow = on;
+  if (on) { endSway(); controls.enableDamping = false; controls.update(); controls.enableDamping = true; }   // a drag's drift ends here
+  $('#ytpip .followbtn')?.setAttribute('aria-pressed', String(on));
+}
+// the view's own lens back, as it was before it followed a video
+function bodyCamFree(){
+  if (bodyState.lens == null) return;
+  camera.fov = bodyState.lens; bodyState.lens = null;
+  camera.clearViewOffset(); camera.updateProjectionMatrix();
+  woke();
+}
+// the view moved by hand while it follows (a drag, a scroll; not a click, as on a hold): it stops following
+let handOn = false;
+controls.addEventListener('start', () => { handOn = true; });
+controls.addEventListener('end', () => { handOn = false; });
+controls.addEventListener('change', () => { if (handOn && !bodyState.placing && bodyState.follow && bodyState.lens != null) bodyFollow(false); });
+renderer.domElement.addEventListener('dblclick', () => { if (bodyState.follow && bodyState.lens != null) bodyFollow(false); });
 function bodyPose(fr, mpu){
   const { parts } = bodyState, U = r => r / mpu, V = (x) => x && new THREE.Vector3(...x), p = j => V(fr.X[j]);
   BODY_LIMBS.forEach(([a, b, r], i) => parts.limbs[i].set(p(a), p(b), U(r)));
@@ -8859,6 +8956,7 @@ function bodyTick(){
   const b = betaState, mid = shownMesh, btn = $('#ytpip .bodybtn');
   if (bodyState.mid !== mid) {     // another mesh: its own bodies, asked for once it's shown with a video playing
     bodyState.group?.removeFromParent();
+    bodyCamFree();
     Object.assign(bodyState, { mid, goes: null, asked: false, data: new Map(), group: null, parts: null, shown: null });
   }
   const t = yt && b?.mid === mid ? ytTime() : null;
@@ -8874,8 +8972,11 @@ function bodyTick(){
     api(`/api/meshes/${mid}/body/${go.key}`).then(r => { if (bodyState.mid === mid) { bodyState.data.set(go.key, r); woke(); } })
       .catch(() => bodyState.data.delete(go.key));
   }
-  const fr = data && bodyState.on && !b.editVid ? bodyAt(data, t) : null;
-  if (!fr) { if (bodyState.group) bodyState.group.visible = false; return false; }
+  const at = data && !b.editVid ? bodyAt(data, t) : null, fr = bodyState.on ? at : null;
+  const fb = $('#ytpip .followbtn');
+  if (fb) { fb.hidden = !go || !data?.frames?.some(f => f.cam); fb.setAttribute('aria-pressed', String(bodyState.follow)); }
+  if (at?.cam && bodyState.follow && !yt.folded) bodyLook(at.cam, at.X, data.mpu);
+  if (!fr) { if (bodyState.group) bodyState.group.visible = false; return !!at?.cam && bodyState.follow && yt.state === 1; }
   const node = meshNode();
   if (!bodyState.group) { const made = bodyBuild(); bodyState.group = made.g; bodyState.parts = made.parts; }
   if (bodyState.group.parent !== node) node.add(bodyState.group);
