@@ -14,6 +14,7 @@ import gzip
 import io
 import json
 import os
+import re
 import socket
 import sqlite3
 import struct
@@ -208,6 +209,8 @@ def run(B: str, tmp: Path) -> None:
     print("status:", {k: s[k] for k in ("real_pipeline", "opencv", "pillow", "ytdlp")})
     assert s["env"]["HARVEST_DDG"] is True and "ddg" in s["harvest_sources"], s
     assert s["gpu"] in (True, False) and s["gpu_why"], s
+    page = urllib.request.urlopen(B + "/", timeout=10).read().decode()     # the owner's Reload checks its build against this
+    assert req(B, "GET", "/api/page-build")[1]["build"] == re.search(r"/static/app\.([0-9a-f]{16})\.js", page)[1]
 
     # --- manual climb (kaya link) ------------------------------------------------------------
     st, c = req(B, "POST", "/api/climbs/manual", {"name": "Test Problem", "grade": "V5", "boulder_name": "Test Boulder",

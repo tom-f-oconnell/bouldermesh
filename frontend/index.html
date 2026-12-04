@@ -72,6 +72,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #acctdlg .paircode{font:600 20px ui-monospace,Menlo,Consolas,monospace;letter-spacing:1px;user-select:all;overflow-wrap:anywhere}
   #acctdlg .added{border-top:1px solid var(--line);padding:6px 0;font-size:13px;gap:6px;flex-wrap:wrap} #acctdlg .added small{color:var(--mute)}
   #me{max-width:12em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #outdated{background:#ffd84d;color:#2a2200;border-color:#e0b800}
+  #outdated[hidden]{display:none}
   #bpick{background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:8px;width:min(520px,calc(100vw - 32px));box-sizing:border-box;padding:16px;max-height:calc(100vh - 48px)}
   #bpick::backdrop{background:rgba(0,0,0,.5)} #bpick p{font-size:13px;margin:0 0 10px} #bpick a{color:var(--acc)} #bpick .note{color:var(--mute)}
   #bpick .bitem{display:grid;grid-template-columns:auto 1fr;grid-auto-flow:dense;align-items:center;gap:3px 10px;width:100%;text-align:left;margin:0 0 8px;padding:9px 11px;
@@ -698,6 +700,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   <span id="viewonly" class="pill" style="display:none" title="This copy of the site can't be changed from a browser">view-only</span>
   <button class="sm sec" id="edit" style="display:none"></button>
   <button class="sm sec" id="me" style="display:none" title="Your account: sign in another device, or sign out"></button>
+  <button class="sm" id="outdated" hidden title="The server has a newer version of this page: reload to get it">⟳ Reload</button>
   <button class="sm sec phone prefsbtn" id="prefsbtn" title="Settings: the mesh's look, its background, detail and colours" aria-label="Settings" aria-expanded="false"><span class="gear" aria-hidden="true">⚙︎</span></button>
   <span id="hspace"></span>
   <span id="hbreak"></span>
@@ -11618,6 +11621,19 @@ if (statusCache.via_links === false) $('#c-no-via').closest('label').hidden = tr
 editor = !!statusCache.editor && !embedMode;      // the site may have editing open to all (no token): never in a frame
 document.body.classList.toggle('readonly', !editor);
 document.body.classList.toggle('notowner', editor && statusCache.owner === false);
+// the owner's own tabs only: a yellow Reload beside their name once the server has a newer page than this one (a deploy)
+if (isOwner() && PAGE_BUILD && !APP && !embedMode && !thumbMode) {
+  const checkBuild = async () => {
+    if (document.hidden || !$('#outdated').hidden) return;
+    try {
+      const { build } = await (await fetch('/api/page-build', { cache: 'no-store' })).json();
+      if (build && build !== PAGE_BUILD) $('#outdated').hidden = false;
+    } catch {}     // the server restarting: asked again next time
+  };
+  $('#outdated').onclick = () => location.reload();
+  setInterval(checkBuild, 60000);
+  document.addEventListener('visibilitychange', checkBuild);
+}
 const inviteCode = new URLSearchParams(location.search).get('invite');
 if (statusCache.editing === 'token' && !thumbMode && !embedMode) {      // accounts are only on a site with an editing token
   try {

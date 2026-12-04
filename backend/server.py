@@ -20222,6 +20222,9 @@ class Handler(BaseHTTPRequestHandler):
                 if FRONTEND.resolve() not in f.parents:
                     return self.send_json({"error": "forbidden"}, 403)
                 return self.send_file(f)
+            if p == "/api/page-build":      # the page's build now (its script's hash), for open pages to see they're old
+                js = next((n for n in page_parts()["assets"] if n.endswith(".js")), "")
+                return self.send_json({"build": js[4:-3] or None})
             if p == "/api/status":
                 env = {k: bool(os.environ.get(k)) for k in ("GOOGLE_CSE_KEY", "GOOGLE_CSE_CX", "FLICKR_KEY")}
                 env["HARVEST_DDG"] = harvest_mod.ddg_enabled()
