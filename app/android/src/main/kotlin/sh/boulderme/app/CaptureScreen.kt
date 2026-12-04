@@ -49,6 +49,7 @@ import sh.boulderme.core.BetaDrafts
 import sh.boulderme.core.Focus
 import sh.boulderme.core.CaptureUi
 import sh.boulderme.core.GymUi
+import sh.boulderme.core.LapMap
 import sh.boulderme.core.LevelUi
 import sh.boulderme.core.LocateUi
 import sh.boulderme.core.Phase
@@ -262,7 +263,12 @@ fun CaptureScreen(a: MainActivity, what: Screen.Capture, go: (Screen) -> Unit) {
                         FilledTonalButton(onClick = { controller.gymCheck(emptyList(), null) }) { Text("Reject all") }
                     }
                 }
-                if (ui.phase == Phase.CAPTURE && ui.total > 0) {
+                if (ui.phase == Phase.CAPTURE && ui.map != null) Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    LapMapView(ui.map!!)
+                    Text(listOfNotNull("${ui.stops} stop${if (ui.stops == 1) "" else "s"}", "${ui.kept} photos", if (ui.rejected > 0) "${ui.rejected} not kept" else null).joinToString(" · "),
+                        color = Color.White, style = MaterialTheme.typography.bodySmall)
+                }
+                else if (ui.phase == Phase.CAPTURE && ui.total > 0) {
                     LinearProgressIndicator(progress = { ui.done.toFloat() / ui.total }, modifier = Modifier.fillMaxWidth())
                     Text(listOfNotNull("${ui.done}/${ui.total} ${if (ui.guided || ui.sweep) "parts" else ui.gym?.takeIf { ui.holdsOnly }?.counted() ?: "sides and spots"}", if (ui.holds > 0 && ui.guided) "${ui.holdsDone}/${ui.holds} holds" else null,
                         "${ui.kept} photos", if (ui.rejected > 0) "${ui.rejected} not kept" else null).joinToString(" · "), color = Color.White, style = MaterialTheme.typography.bodySmall)
@@ -308,7 +314,6 @@ fun CaptureScreen(a: MainActivity, what: Screen.Capture, go: (Screen) -> Unit) {
                         }
                         Button(onClick = { controller.shutter() }) { Text(if (ui.waiting) "Hold still…" else "Take") }
                         FilledTonalButton(onClick = { controller.setAuto(!ui.auto) }) { Text(if (ui.auto) "Auto: on" else "Auto: off") }
-                        FilledTonalButton(onClick = { controller.setSteadiness(ui.steadiness.next()) }) { Text("Steady: ${ui.steadiness.key}") }
                         if (plan != null) {
                             if (ui.canSkip) FilledTonalButton(onClick = { controller.skip() }) { Text("Skip this") }
                             FilledTonalButton(onClick = { controller.toggleWide() }) { Text("Doing: ${ui.reach}") }
@@ -329,16 +334,15 @@ fun CaptureScreen(a: MainActivity, what: Screen.Capture, go: (Screen) -> Unit) {
                             if (g.finders.size > 1 && (!g.all || g.others)) FilledTonalButton(onClick = { controller.gymFinder(g.finders[(g.finders.indexOf(g.finder) + 1) % g.finders.size]) }) {
                                 Text("Found by: ${g.finder}") }
                         }
-                        if (ui.gym?.all != true) FilledTonalButton(onClick = { controller.toggleMarking() }) { Text(if (ui.marking) "Tap the hold…" else "Mark a hold") }      // holds for the library: Add a hold is that
                         if (ui.sweep) {         // a part of the wall, framed: one out of reach can be passed over
                             if (ui.canSkip && plan == null) FilledTonalButton(onClick = { controller.skip() }) { Text("Skip this") }
                         } else if (ui.holdsOnly) {     // nothing to walk round: the side of a hold being asked for can be left out
                             if (ui.side.isNotEmpty()) FilledTonalButton(onClick = { controller.blockSide() }) { Text("Can't get it from ${ui.side}") }
-                        } else {
-                            if (plan == null || ui.ring > 0) FilledTonalButton(onClick = { controller.blockSide() }) { Text("Can't reach that side") }
-                            FilledTonalButton(onClick = { controller.newRing() }) { Text(if (ui.ring > 1) "Another ring (on ${ui.ring})" else "Another ring") }
                         }
                         if (controller.sceneryOn) FilledTonalButton(onClick = { controller.startScenery() }) { Text(if (ui.scenery > 0) "Scenery (${ui.scenery})" else "Scenery") }
+                        // away from Take, as it was easily pressed by mistake there; and once pressed and tapped, easily undone
+                        if (ui.gym?.all != true) FilledTonalButton(onClick = { controller.toggleMarking() }) { Text(if (ui.marking) "Tap the hold…" else "Mark a hold") }      // holds for the library: Add a hold is that
+                        if (ui.canUnmark) FilledTonalButton(onClick = { controller.unmark() }) { Text("Undo mark") }
                         Button(onClick = { leaving = true }, colors = ButtonDefaults.buttonColors(containerColor = GOOD)) { Text("Finish") }
                     }
                     Phase.SCENERY -> {
@@ -368,11 +372,27 @@ fun CaptureScreen(a: MainActivity, what: Screen.Capture, go: (Screen) -> Unit) {
 
     if (leaving) AlertDialog(onDismissRequest = { leaving = false },
         title = { KeepDialogInTopHalf(); Text(if (ui.kept > 0) "Finish this capture?" else "Leave?") },
-        text = { Text((if (ui.kept > 0) "${ui.kept} photos kept" + (if (ui.total > 0 && ui.done < ui.total) ", with ${ui.total - ui.done} of ${ui.total} still to do. What's there is still worth sending." else ".") else "No photos have been kept.") + ui.unplacedSaid()) },
+        text = { Text((if (ui.kept > 0) "${ui.kept} photos kept" + (if (ui.lapLeft.isNotEmpty()) ". ${ui.lapLeft}: what's there is still worth sending." else if (ui.map == null && ui.total > 0 && ui.done < ui.total) ", with ${ui.total - ui.done} of ${ui.total} still to do. What's there is still worth sending." else ".") else "No photos have been kept.") + ui.unplacedSaid()) },
         confirmButton = { TextButton(onClick = {
             leaving = false
             if (what.locateOnly != null) { controller.finish(); a.store.keepLineupTest(controller.id); go(Screen.Settings) }     // a test of lining up: kept apart, to upload for debugging
             else if (ui.kept > 0) { controller.finish(); go(Screen.Done(controller.id)) } else { controller.left(); a.store.deleteCapture(controller.id); go(Screen.Home) }
         }) { Text(if (ui.kept > 0) "Finish" else "Leave") } },
         dismissButton = { TextButton(onClick = { leaving = false }) { Text("Carry on") } })
+}
+
+/** A lap's map (LapMap), from above and turned with the phone: its stops, the phone and which way it faces, and the gaps round the rock in orange. */
+@Composable
+private fun LapMapView(map: LapMap) = Canvas(Modifier.size(96.dp).background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(8.dp))) {
+    val d = map.drawn(size.width.toDouble(), size.height.toDouble())
+    fun o(a: LapMap.At) = Offset(a.x.toFloat(), a.y.toFloat())
+    val dp = density
+    d.centre?.let { c ->
+        if (d.ringR > 0) drawCircle(Color.White.copy(alpha = 0.25f), d.ringR.toFloat(), o(c), style = Stroke(1.5f * dp))
+        drawCircle(Color.White.copy(alpha = 0.5f), 3f * dp, o(c))
+    }
+    for (g in d.gaps) drawPath(Path().apply { moveTo(g[0].x.toFloat(), g[0].y.toFloat()); for (p in g.drop(1)) lineTo(p.x.toFloat(), p.y.toFloat()) }, WARN, style = Stroke(3f * dp))
+    for ((at, r) in d.stops) drawCircle(Color(0xFF7FD4FF), (r * dp).toFloat(), o(at))
+    drawLine(Color.White, o(d.phone), o(d.tip), 2f * dp)
+    drawCircle(Color.White, 4f * dp, o(d.phone))
 }

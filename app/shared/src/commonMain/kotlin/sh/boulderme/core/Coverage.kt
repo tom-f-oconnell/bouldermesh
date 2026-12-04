@@ -64,6 +64,8 @@ class Coverage(val plan: Plan, val guide: GuideMesh?, var metresPerUnit: Double 
 
     /** A target the plan didn't have: a hold marked on the phone. */
     fun add(t: Target): State = State(t).also { all.add(it); byId[t.id] = it }
+    /** A hold marked on the phone taken back (CaptureSession.unmark()). */
+    fun remove(id: String) { byId.remove(id)?.let { all.remove(it) } }
     var scope = Scope()
     var refFx = 3000.0      // a phone's main camera at 12 megapixels, until a photo says
 

@@ -43,6 +43,7 @@ data class ShotIn(
     val modelBlobs: List<Blob>? = null,
     val arPoints: Int? = null,          // the points the tracking was following as it was taken, and those it had found in what it shows
     val arCells: Int? = null,
+    val depthM: Double? = null,         // how far off what it shows is: the middle depth of the tracked points in it, where there are some
     val speedMS: Double? = null,        // how fast the phone was moving as it was taken (CaptureSession.speedNow then), where the app can
                                         // say: without it, its speed as it's judged, which is a moment later
 )
@@ -79,7 +80,9 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
     /** The spell of the phone's tracking (1 the first) the latest turn on the spot was in: its down holds in that world alone. */
     var levelSpell = 0
         private set
+    private val levelSpells = HashSet<Int>()        // and those it was carried into, over a blink of the tracking (carryLevel())
     private val levels = ArrayList<Pair<Int, RecordLevel>>()        // this visit's turns, each with its spell
+    private val carried = HashMap<Int, Int>()       // spells a turn's down was carried into, each with the one it was found in
     private var earlierLevels: List<RecordLevel> = emptyList()      // and those of the capture carried on, as it recorded them
     var calibration: RecordCalibration? = null
     var place: GpsAverager.Result? = null
@@ -171,6 +174,8 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
     }
 
     /** Starts capturing a rock with no mesh: its middle, in the world. */
+    /** A rock with no mesh, outdoors: a lap of stops round it (Lap), with no middle to tap. */
+    fun startLap() { orbit = Orbit(Vec3.ZERO, lap = Lap()) }
     fun startOrbit(centre: Vec3) { orbit = Orbit(centre, spotsOnly = gym?.all == true) }     // holds for a gym's library: only the holds, no walking round
 
     /** A gym capture with no tapping (Sweep.CLIMB or Sweep.WALL), once its section is framed; null for any other. */
@@ -218,20 +223,6 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
         }
     }
 
-    /**
-     * Starts another ring all round the rock, from another height. With a mesh, the first: round its middle, kept away
-     * from the height most photos so far were taken from. Returns its number, or null with a mesh not yet lined up.
-     */
-    fun newRing(): Int? {
-        if (orbit == null) {
-            val g = guide ?: return null; val f = fit ?: return null
-            val (lo, hi) = g.bounds()
-            val ys = shots.filter { it.kept }.mapNotNull { it.blob.ar?.p?.getOrNull(1) }.sorted()
-            val usual = if (ys.isNotEmpty()) ys[ys.size / 2] else lastPose?.centre?.y ?: return null
-            orbit = Orbit(f.apply((lo + hi) * 0.5), others = listOf(usual))
-        }
-        return orbit!!.newRing().n
-    }
 
     /**
      * A hold tapped on the rock (`world`, in spell `spell` of the phone's tracking): to photograph close up from all round,
@@ -251,6 +242,15 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
         else return null
         marked.add(Marked(id, world, spell, inMesh))
         return id
+    }
+
+    /** Takes back the hold last marked, if it's `id`: as if it never was. Whether it was. */
+    fun unmark(id: String): Boolean {
+        val m = marked.lastOrNull()?.takeIf { it.id == id } ?: return false
+        marked.removeAt(marked.size - 1)
+        if (m.mesh != null) coverage?.remove(id) else orbit?.removeSpot(id.substringBefore('.'))
+        if (current == id) current = null
+        return true
     }
 
     /** A hold marked on the phone, as a target at `m` in the mesh: facing as the mesh does there, else `away` (towards the phone). */
@@ -299,17 +299,28 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
      * to agree within `limitDeg`: photos and frames of that spell take it from now on, those of others the tracking's own.
      */
     fun setLevel(found: Level, spell: Int, limitDeg: Double? = null) {
-        level = found; levelSpell = spell
+        level = found; levelSpell = spell; levelSpells.clear(); levelSpells.add(spell)
         levels.add(spell to RecordLevel(found.down.toList(), found.tiltDeg, found.offset.toList(), found.offsetDeg, found.spreadDeg, found.sectors, found.samples,
             null, found.expectedDeg, found.axisTiltDeg, found.gravity, found.forceMean, limitDeg))
     }
 
     /** The turn on the spot's down, if there was one and spell `spell` is the one it was found in; else null. */
-    private fun levelFor(spell: Int): Level? = level?.takeIf { spell == levelSpell }
+    private fun levelFor(spell: Int): Level? = level?.takeIf { spell in levelSpells }
+
+    /**
+     * The tracking blinked (lost its place for under a second) and spell `spell` starts after `from`: its places may have
+     * jumped (The Crack V4's moved 47 cm over a 0.07 s loss), but which way is up in its world doesn't, so a turn's down
+     * found in `from` holds in it too. Recorded as a level of its own, from_s saying where it came from.
+     */
+    fun carryLevel(spell: Int, from: Int) {
+        if (level == null || from !in levelSpells) return
+        levelSpells.add(spell)
+        levels.firstOrNull { it.first == levelSpell }?.let { (_, l) -> levels.add(spell to l); carried[spell] = from }
+    }
 
     /** The photos kept since the latest turn on the spot with its down: those the mesh is levelled by (0 with no turn). */
     fun keptWithTurn(): Int = if (level == null) 0 else
-        shots.count { it.kept && it.blob.ref == null && it.blob.downSrc == "turn" && spellNumber(it.blob.ar?.s) == levelSpell }
+        shots.count { it.kept && it.blob.ref == null && it.blob.downSrc == "turn" && spellNumber(it.blob.ar?.s) in levelSpells }
 
     /** The photos kept in spell `n` of the phone's tracking (1 the first), but for those of a card: what ties that spell's scenery to the mesh. */
     fun keptInSpell(n: Int): Int = shots.count { it.kept && it.blob.ref == null && it.blob.ar != null && spellNumber(it.blob.ar.s) == n }
@@ -359,7 +370,8 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
         }
         if (orb != null) {
             // how far off what's photographed is: the rock's middle; of a capture of holds, the nearest hold
-            val far = (if (orb.spotsOnly || orb.sweep) orb.spots.minOfOrNull { f.pose.centre.distance(it.p) } else null) ?: f.pose.centre.distance(orb.centre)
+            val far = (if (orb.spotsOnly || orb.sweep) orb.spots.minOfOrNull { f.pose.centre.distance(it.p) } else null)
+                ?: (if (orb.lap != null) LAP_FAR_M else null) ?: f.pose.centre.distance(orb.centre)
             val smear = Quality.smear(f.gyroRadS, speed, f.exposureS, f.pose.lens.fx, far); val blur = smear.px
             val steadyS = steadyFor(smear, f.t)
             val steady = steadyNow(smear, steadyS)
@@ -388,11 +400,11 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
         val at = h.text.indexOf("old still").takeIf { it >= 1 } ?: return h
         val lead = h.text.substring(0, at - 1); val why = h.text.substring(at + "old still".length).removePrefix(":").trim()
         val say = when {
-            !worth -> return h.copy(kind = Hint.Kind.ANGLE, text = lead + (if (lead.isEmpty()) "G" else "g") + "ot this view: step along a little, or point at another part")
+            !worth -> return h.copy(kind = Hint.Kind.ANGLE, text = lead + (if (lead.isEmpty()) "G" else "g") + "ot this view: point at another part, or step along")
             doomed -> "$refusedWhy from here: turn or move a little" + (if (refusedWhy == "too bright") " (less sky or sunlit ground in the middle of the picture)" else "") + ", or press Take to try again"
             !auto -> if (!steady) "hold still and press Take" else "press Take"
-            !steady -> "hold still: the photo takes itself once the phone is steady"
-            else -> "taking the photo…"
+            !steady -> "hold still"
+            else -> "taking it…"
         }
         return h.copy(text = lead + (if (lead.isEmpty()) say.replaceFirstChar { it.uppercase() } else say) + if (why.isEmpty()) "" else " ($why)")
     }
@@ -449,6 +461,7 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
         val inMesh = if (cov != null && fitNow != null) s.pose.into(fitNow) else null
         val ring = ringOn()
         val far = when {
+            orb?.lap != null -> s.depthM ?: LAP_FAR_M
             ring && orb != null -> s.pose.centre.distance(orb.centre)
             inMesh != null && cov != null -> current?.let { cov.state(it) }?.let { if (it.target.isView) VIEW_FAR_M else inMesh.centre.distance(it.target.point) * cov.metresPerUnit }
             orb != null -> s.pose.centre.distance(orb.centre)
@@ -473,14 +486,17 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
                 if (close != null && inMesh.centre.distance(t.target.point) * cov.metresPerUnit < close * 1.15) cov.backOff()
             }
         // whether meshing is likely to match it with the photos near it: a warning, never a reason not to keep it
-        val matching = s.features?.let { f -> Matching(f.size, neighbours(s.pose).map { (n, p, g) -> n to Features.links(f, s.pose, g, p) }) }
+        val lap = orb?.lap?.takeIf { cov == null }
+        val joinFrom = if (verdict.ok && !s.card) lap?.joinFrom(s.pose) else null
+        val matching = s.features?.let { f -> Matching(f.size, (if (joinFrom != null) lastStop(s.pose, joinFrom) else neighbours(s.pose)).map { (n, p, g) -> n to Features.links(f, s.pose, g, p) }) }
         val warn = ArrayList<String>()
         if (matching != null && matching.features < FEW_CORNERS) warn.add("little texture here for meshing to match (${matching.features} corners)")
         else if (matching?.best != null && matching.best!! < FEW_LINKS) warn.add("few matches with the photos near it (best ${matching.best}): meshing may not join it up")
         if (s.arPoints != null && s.arPoints < FEW_AR_POINTS) warn.add("the phone's tracking sees few points here (${s.arPoints})")
         if (verdict.ok && !s.card && s.features != null) { matched.addLast(Triple(name, s.pose, s.features)); if (matched.size > MATCHED_MOST) matched.removeFirst() }
         val helped = if (!verdict.ok || s.card) emptyList() else
-            (if (inMesh != null && cov != null) cov.addShot(inMesh) else emptyList()) + (if (orb != null && (ring || cov == null)) orb.add(s.pose) else emptyList())
+            (if (inMesh != null && cov != null) cov.addShot(inMesh) else emptyList()) + (if (orb != null && (ring || cov == null)) orb.add(s.pose, s.depthM) else emptyList())
+        if (joinFrom != null && matching != null && matching.links.isNotEmpty()) lap?.joined((matching.best ?: 0) >= FEW_LINKS)
         // down three ways: the tracking's own; the tracking's with what a turn on the spot found (the one used, if there was
         // a turn in this photo's spell of tracking: another spell's world has a down of its own); and this photo's
         // accelerometer alone, less what the last turn found the phone adds (that's the phone's, whatever the world),
@@ -523,6 +539,11 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
      * The kept photos to match one taken from `pose` against: looking within NEAR_DEG of the same way, nearest first
      * (a degree counted as a centimetre), the last one kept always among them if it looked that way too.
      */
+    /** A lap's last stop's kept photos (those taken within Lap.STOP_M of `at`) to match one from `pose` against: JOIN_WITH, looking most its way. */
+    private fun lastStop(pose: CameraPose, at: Vec3): List<Triple<String, CameraPose, Features>> =
+        matched.filter { kotlin.math.hypot(it.second.centre.x - at.x, it.second.centre.z - at.z) <= Lap.STOP_M }
+            .sortedBy { angleDeg(it.second.forward, pose.forward) }.take(JOIN_WITH)
+
     private fun neighbours(pose: CameraPose): List<Triple<String, CameraPose, Features>> {
         val near = matched.filter { angleDeg(it.second.forward, pose.forward) < NEAR_DEG }
         val ranked = near.sortedBy { it.second.centre.distance(pose.centre) * 100 + angleDeg(it.second.forward, pose.forward) }.take(NEIGHBOURS)
@@ -597,7 +618,7 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
             fit = earlier?.fit ?: fit?.let { RecordFit(it.scale, it.rot.toList(), it.shift.toList(), it.tiltDeg, taps.size, refined?.matched, refined?.rmsM) },
             place = listOfNotNull(place?.let { RecordPlace(it.lat, it.lng, it.alt, it.accM, it.n, it.seconds) }, earlier?.place).minByOrNull { it.accM },
             calibration = calibration ?: earlier?.calibration,
-            levels = earlierLevels + levels.map { (n, l) -> l.copy(s = spellName(n)) },
+            levels = earlierLevels + levels.map { (n, l) -> l.copy(s = spellName(n), fromS = carried[n]?.let(::spellName)) },
             downAgreeDeg = shots.filter { it.kept }.mapNotNull { r -> r.blob.down?.let { d -> r.blob.downAcc?.let { a -> angleDeg(Vec3.of(d), Vec3.of(a)) } } }
                 .sorted().let { if (it.isEmpty()) null else it[it.size / 2] },
             skipped = cov?.states?.filter { it.skipped != null }?.associate { it.target.id to it.skipped!! } ?: emptyMap(),
@@ -637,6 +658,8 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
         const val FEW_AR_POINTS = 10
         const val NEAR_DEG = 75.0
         const val NEIGHBOURS = 5
+        const val JOIN_WITH = 3         // a lap's stop's first photos are matched against this many of the last stop's
+        const val LAP_FAR_M = 2.0       // how far off the rock is taken to be in a lap, for judging blur, where nothing says
         const val MATCHED_MOST = 300
         const val HARSH_CLIP = 0.01     // this share of a picture blown out and as much black: lit and shaded rock together
         const val REFUSED_M = 0.10      // Auto takes no photo again from where one wasn't kept for its light, until the phone has

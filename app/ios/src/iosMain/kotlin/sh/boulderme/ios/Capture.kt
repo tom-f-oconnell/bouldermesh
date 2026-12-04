@@ -47,6 +47,10 @@ import platform.CoreFoundation.kCFStringEncodingUTF8
 import platform.CoreGraphics.CGAffineTransformMakeRotation
 import platform.CoreGraphics.CGImageRelease
 import platform.CoreGraphics.CGPointMake
+import platform.CoreGraphics.CGRectMake
+import platform.QuartzCore.CAShapeLayer
+import platform.UIKit.UIBezierPath
+import sh.boulderme.core.LapMap
 import platform.CoreImage.CIContext
 import platform.CoreImage.CIImage
 import platform.CoreImage.createCGImage
@@ -306,6 +310,10 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
     private val bar = UIProgressView(progressViewStyle = UIProgressViewStyle.UIProgressViewStyleDefault)
     private val arrow = makeLabel("➤", UIColor.whiteColor, bold = true, size = 72.0)
     private val flash = UIView()        // over the picture as a photo is taken
+    // a lap's map (LapMap): from above, turned with the phone, its stops, the phone and the gaps round the rock
+    private val lapMap = UIView()
+    private val mapBox = UIView()
+    private val mapRing = CAShapeLayer(); private val mapGaps = CAShapeLayer(); private val mapStops = CAShapeLayer(); private val mapPhone = CAShapeLayer()
     private val buttons = UIStackView()
     private var buttonsFor = ""
     private var ui = CaptureUi()
@@ -330,7 +338,20 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
         val top = UIStackView()
         top.axis = UILayoutConstraintAxisVertical
         top.spacing = 4.0
-        for (v in listOf(hint, note, bar, counts, readings)) top.addArrangedSubview(v)
+        lapMap.backgroundColor = UIColor.blackColor.colorWithAlphaComponent(0.35)
+        lapMap.layer.cornerRadius = 8.0
+        lapMap.translatesAutoresizingMaskIntoConstraints = false
+        mapRing.strokeColor = UIColor.whiteColor.colorWithAlphaComponent(0.4).CGColor; mapRing.fillColor = UIColor.whiteColor.colorWithAlphaComponent(0.5).CGColor; mapRing.lineWidth = 1.5
+        mapGaps.strokeColor = WARN.CGColor; mapGaps.fillColor = null; mapGaps.lineWidth = 3.0
+        mapStops.fillColor = UIColor(red = 0.5, green = 0.83, blue = 1.0, alpha = 1.0).CGColor
+        mapPhone.fillColor = UIColor.whiteColor.CGColor; mapPhone.strokeColor = UIColor.whiteColor.CGColor; mapPhone.lineWidth = 2.0
+        for (l in listOf(mapRing, mapGaps, mapStops, mapPhone)) lapMap.layer.addSublayer(l)
+        mapBox.addSubview(lapMap)
+        NSLayoutConstraint.activateConstraints(listOf(lapMap.widthAnchor.constraintEqualToConstant(MAP_PT), lapMap.heightAnchor.constraintEqualToConstant(MAP_PT),
+            lapMap.leadingAnchor.constraintEqualToAnchor(mapBox.leadingAnchor), lapMap.topAnchor.constraintEqualToAnchor(mapBox.topAnchor),
+            mapBox.heightAnchor.constraintEqualToConstant(MAP_PT)))
+        mapBox.hidden = true
+        for (v in listOf(hint, note, bar, mapBox, counts, readings)) top.addArrangedSubview(v)
         buttons.axis = UILayoutConstraintAxisVertical
         buttons.spacing = 6.0
         flash.backgroundColor = UIColor.whiteColor.colorWithAlphaComponent(0.45)
@@ -870,7 +891,13 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
                 (0 until 12).joinToString("") { i -> if (i == 4) "|" else if (i < k) "■" else "□" } }
             counts.text = listOfNotNull("${now.done} of ${now.total} directions faced", meter?.let { "$it  ${l.steadyText()}" }, l?.agreeText(), l?.limitText()).joinToString("\n")
         }
-        if (capturing) {
+        mapBox.hidden = !(capturing && now.map != null)
+        if (capturing && now.map != null) {
+            drawMap(now.map!!)
+            bar.progress = now.done.toFloat() / maxOf(1, now.total)
+            counts.text = listOfNotNull("${now.stops} stop${if (now.stops == 1) "" else "s"}", "${now.kept} photos", if (now.rejected > 0) "${now.rejected} not kept" else null).joinToString(" · ")
+        }
+        else if (capturing) {
             bar.progress = now.done.toFloat() / now.total
             counts.text = listOfNotNull(now.gym?.line(), now.gym?.libraryLine(),
                 "${now.done}/${now.total} ${if (now.guided || now.sweep) "parts" else now.gym?.takeIf { now.holdsOnly }?.counted() ?: "sides and spots"}", if (now.holds > 0 && now.guided) "${now.holdsDone}/${now.holds} holds" else null,
@@ -885,8 +912,26 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
         arrow.hidden = !turn
         flash.hidden = !now.flash
         if (turn) arrow.transform = CGAffineTransformMakeRotation(atan2(-now.turnY, now.turnX))     // the screen's y runs down
-        val want = "${now.phase}/${now.auto}/${now.steadiness}/${now.canSkip}/${now.reach}/${now.canCard}/${now.card}/${now.askMore}/${now.scenery > 0}/${now.marking}/${now.guided}/${now.pairs > 0}/${now.kept > 0}/${now.waiting}/${now.ring}/${now.downNote.isNotEmpty()}/${now.turnAgain}/${now.level?.canLooser}/${now.level?.canStricter}/${now.gym?.copy(holds = 0, done = 0, known = 0)}"
+        val want = "${now.phase}/${now.auto}/${now.steadiness}/${now.canSkip}/${now.reach}/${now.canCard}/${now.card}/${now.askMore}/${now.scenery > 0}/${now.marking}/${now.guided}/${now.pairs > 0}/${now.kept > 0}/${now.waiting}/${now.ring}/${now.canUnmark}/${now.downNote.isNotEmpty()}/${now.turnAgain}/${now.level?.canLooser}/${now.level?.canStricter}/${now.gym?.copy(holds = 0, done = 0, known = 0)}"
         if (want != buttonsFor) { buttonsFor = want; offer(now) }
+    }
+
+    /** Draws a lap's map (LapMap.drawn()) into its layers. */
+    private fun drawMap(map: LapMap) {
+        val d = map.drawn(MAP_PT, MAP_PT)
+        fun dot(path: UIBezierPath, at: LapMap.At, r: Double) = path.appendPath(UIBezierPath.bezierPathWithOvalInRect(CGRectMake(at.x - r, at.y - r, 2 * r, 2 * r)))
+        val ring = UIBezierPath()
+        d.centre?.let { c -> if (d.ringR > 0) ring.appendPath(UIBezierPath.bezierPathWithOvalInRect(CGRectMake(c.x - d.ringR, c.y - d.ringR, 2 * d.ringR, 2 * d.ringR))); dot(ring, c, 3.0) }
+        mapRing.path = ring.CGPath
+        val gaps = UIBezierPath()
+        for (g in d.gaps) { gaps.moveToPoint(CGPointMake(g[0].x, g[0].y)); for (q in g.drop(1)) gaps.addLineToPoint(CGPointMake(q.x, q.y)) }
+        mapGaps.path = gaps.CGPath
+        val stops = UIBezierPath()
+        for ((at, r) in d.stops) dot(stops, at, r)
+        mapStops.path = stops.CGPath
+        val phone = UIBezierPath()
+        dot(phone, d.phone, 4.0); phone.moveToPoint(CGPointMake(d.phone.x, d.phone.y)); phone.addLineToPoint(CGPointMake(d.tip.x, d.tip.y))
+        mapPhone.path = phone.CGPath
     }
 
     /** The gym climb's holds found and not yet checked, over the camera, to keep or reject. */
@@ -921,7 +966,6 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
             Phase.CAPTURE -> {
                 if (now.askMore > 0) buttons.addArrangedSubview(makeRow(makeButton("Photograph ${if (now.askMore == 1) "it" else "them"} too", Look.FILLED) { flow.more(true) }, makeButton("No") { flow.more(false) }))
                 buttons.addArrangedSubview(makeRow(makeButton(if (now.waiting) "Hold still…" else "Take", Look.FILLED) { flow.shutter() }, makeButton(if (now.auto) "Auto: on" else "Auto: off") { flow.setAuto(!now.auto) }, leave))
-                buttons.addArrangedSubview(makeRow(makeButton("Steady: ${now.steadiness.key}") { val to = now.steadiness.next(); flow.setSteadiness(to); app.store.steadiness = to.key }))
                 now.gym?.takeIf { it.unchecked > 0 }?.let { g ->
                     buttons.addArrangedSubview(makeLabel(g.uncheckedLine(), WARN, size = 13.0))
                     buttons.addArrangedSubview(makeRow(makeButton("Check them", Look.FILLED) { checkHolds() },
@@ -939,19 +983,18 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
                         if (g.finders.size > 1 && (!g.all || g.others)) makeButton("Found by: ${g.finder}") { flow.gymFinder(g.finders[(g.finders.indexOf(g.finder) + 1) % g.finders.size]) } else null)
                     if (row.isNotEmpty()) buttons.addArrangedSubview(makeRow(*row.toTypedArray()))
                 }
-                buttons.addArrangedSubview(if (now.guided) makeRow(makeButton("Skip this", enabled = now.canSkip) { flow.skip() }, makeButton("Doing: ${now.reach}") { flow.toggleWide() },
+                (if (now.guided) makeRow(makeButton("Skip this", enabled = now.canSkip) { flow.skip() }, makeButton("Doing: ${now.reach}") { flow.toggleWide() },
                         *(if (now.canCard || now.card) arrayOf(makeButton(if (now.card) "No card" else "Card photo") { flow.toggleCard() }) else emptyArray()))
                     // holds for the library: Add a hold is Mark a hold; and there's nothing to walk round, only a side of a hold to leave out
                     // a part of the wall, framed: one out of reach can be passed over; nothing to walk round
                     else if (now.sweep) makeRow(makeButton("Skip this", enabled = now.canSkip) { flow.skip() }, makeButton(if (now.marking) "Tap the hold…" else "Mark a hold") { flow.toggleMarking() })
                     else if (now.holdsOnly) makeRow(makeButton(if (now.side.isEmpty()) "Can't get that side" else "Can't get it from ${now.side}", enabled = now.side.isNotEmpty()) { flow.blockSide() })
-                    else makeRow(*listOfNotNull(if (now.gym?.all == true) null else makeButton(if (now.marking) "Tap the hold…" else "Mark a hold") { flow.toggleMarking() },
-                        makeButton("Can't reach that side") { flow.blockSide() }).toTypedArray()))
-                val ring = makeButton(if (now.ring > 1) "Another ring (on ${now.ring})" else "Another ring") { flow.newRing() }
-                if (!now.holdsOnly && !now.sweep) buttons.addArrangedSubview(if (!now.guided) makeRow(ring)
-                    else makeRow(*listOfNotNull(makeButton(if (now.marking) "Tap the hold…" else "Mark a hold") { flow.toggleMarking() }, ring,
-                        if (now.ring > 0) makeButton("Can't reach that side") { flow.blockSide() } else null).toTypedArray()))
-                if (flow.sceneryOn) buttons.addArrangedSubview(makeRow(makeButton(if (now.scenery > 0) "Scenery (more)" else "Scenery") { flow.startScenery()?.let { flow.say(it) } }))
+                    else null)?.let { buttons.addArrangedSubview(it) }
+                // Mark a hold away from Take, as it was easily pressed by mistake there; and once pressed and tapped, easily undone
+                listOfNotNull(
+                    if (flow.sceneryOn) makeButton(if (now.scenery > 0) "Scenery (more)" else "Scenery") { flow.startScenery()?.let { flow.say(it) } } else null,
+                    if (now.gym?.all == true || now.sweep) null else makeButton(if (now.marking) "Tap the hold…" else "Mark a hold") { flow.toggleMarking() },
+                    if (now.canUnmark) makeButton("Undo mark") { flow.unmark() } else null).takeIf { it.isNotEmpty() }?.let { buttons.addArrangedSubview(makeRow(*it.toTypedArray())) }
             }
             Phase.SCENERY -> buttons.addArrangedSubview(makeRow(makeButton("Back to the rock", Look.FILLED) { flow.endScenery() }, leave))
             else -> buttons.addArrangedSubview(makeRow(leave))
@@ -971,8 +1014,9 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
             }
         }
         if (kept == 0) go()
-        else confirm("Finish this capture?", "$kept photos kept" + (if (ui.total > 0 && ui.done < ui.total) ", with ${ui.total - ui.done} of ${ui.total} still to do. What's there is still worth sending." else ".") + ui.unplacedSaid(),
+        else confirm("Finish this capture?", "$kept photos kept" + (if (ui.lapLeft.isNotEmpty()) ". ${ui.lapLeft}: what's there is still worth sending." else if (ui.map == null && ui.total > 0 && ui.done < ui.total) ", with ${ui.total - ui.done} of ${ui.total} still to do. What's there is still worth sending." else ".") + ui.unplacedSaid(),
             "Finish", "Carry on") { go() }
     }
 }
+private const val MAP_PT = 96.0         // a lap's map, points a side
 private const val SCENERY_QUALITY = 0.85      // JPEG quality of the scenery's frames: a backdrop, not the rock

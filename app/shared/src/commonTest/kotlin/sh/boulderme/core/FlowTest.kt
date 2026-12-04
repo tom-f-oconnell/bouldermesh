@@ -221,11 +221,11 @@ class FlowTest {
         assertTrue(flow.shot(shot(close, t + 0.3)).kept)
         out = flow.frame(close, true, 0.0, 0.004, t + 0.4, 90)
         assertTrue(out.shoot && out.ui.kept == 1 && out.levels != null, "the button's photo, now the first is back; and the mesh coloured afresh")
-        assertTrue(out.ui.flash && out.ui.note == "Photo 1 taken by itself (Auto) and kept", "a photo taken by itself is seen to be: ${out.ui.note}")
-        assertTrue("GPS: no fix" in out.ui.sensors && "compass" !in out.ui.sensors, "kept, but the phone had no fix: ${out.ui.sensors}")
+        assertTrue(out.ui.flash && out.ui.note == "", "a photo taken by itself is seen to be, by the flash and the count: ${out.ui.note}")
+        assertTrue(out.ui.sensors.isEmpty() && "GPS: no fix" in flow.session.record(99.0).shots.first().notes, "kept, though the phone had no fix: in the record, not on the screen")
         assertFalse(flow.shot(shot(close, t + 0.5, ImageStats(0.05, 8.0, 0.0, 0.0, 120.0))).kept)
         val ui = flow.frame(close, true, 0.0, 0.004, t + 2.0, 90).ui
-        assertTrue(ui.kept == 1 && ui.rejected == 1 && ui.note.startsWith("Not kept") && "soft" in ui.note, ui.note)
+        assertTrue(ui.kept == 1 && ui.rejected == 1 && ui.note.startsWith("Not kept") && "blurred" in ui.note, ui.note)
         flow.shutter()
         assertTrue(flow.frame(close, true, 0.0, 0.004, t + 3.0, 90).shoot)
         flow.noShot("The camera gave no picture.")
@@ -294,7 +294,7 @@ class FlowTest {
             if (flow.phase != Phase.LEVEL) break
         }
         val level = assertNotNull(flow.session.level)
-        assertTrue(flow.phase == Phase.CENTRE && angleDeg(level.down, down) < 0.05, "$level")
+        assertTrue(flow.phase == Phase.CAPTURE && angleDeg(level.down, down) < 0.05, "$level")
     }
 
     @Test fun howSteadyTheTurnIs() {
@@ -326,7 +326,7 @@ class FlowTest {
         }
         var t = 0.0
         var out = flow.frame(at(0.0).first, true, 0.0, 0.004, t, 90)
-        assertTrue(out.ui.phase == Phase.LEVEL && "turn slowly" in out.ui.text && out.ui.total == 12 && out.ui.done == 0 && !out.shoot)
+        assertTrue(out.ui.phase == Phase.LEVEL && "urn slowly" in out.ui.text && out.ui.total == 12 && out.ui.done == 0 && !out.shoot)
         for (i in 0 until 180) {
             val (pose, accel) = at(i * TestWorld.rad)
             t += 0.05; out = flow.frame(pose, true, 0.3, 0.004, t, 90, accel)
@@ -337,14 +337,14 @@ class FlowTest {
             t += 0.05; out = flow.frame(pose, true, 0.3, 0.004, t, 90, accel)
         }
         val level = assertNotNull(flow.session.level)
-        assertTrue(flow.phase == Phase.CENTRE && angleDeg(level.down, down) < 0.05 && TestWorld.near(level.tiltDeg, 1.0, 0.05), "$level")
+        assertTrue(flow.phase == Phase.CAPTURE && angleDeg(level.down, down) < 0.05 && TestWorld.near(level.tiltDeg, 1.0, 0.05), "$level")
         assertTrue("Down found" in flow.frame(at(0.0).first, true, 0.0, 0.004, t + 1, 90).ui.note)
         // photos then carry down as the turn found it, with the tracking's own beside it; and the record says how it went
         val mid = Vec3(0.0, 1.0, 3.0)
         val pose = TestWorld.look(Vec3(0.0, 1.5, 0.0), mid)
-        flow.tap(pose.centre, pose.forward) { mid }
+        flow.setAuto(false)
+        for (k in 1..9) flow.frame(pose, true, 0.0, 0.004, t + 1 + 0.1 * k, 90)      // walked over to it: still now
         flow.shutter()
-        flow.frame(pose, true, 0.0, 0.004, t + 1.5, 90)
         assertTrue(flow.frame(pose, true, 0.0, 0.004, t + 2, 90).shoot)
         val accel = Axes.forceInImage(pose.rot.conj().rotate(-down * Sensors.G)) + Vec3(0.2, 0.0, 0.1)
         val shot = flow.shot(ShotIn(pose, SensorSample(accel, Vec3.ZERO, t = t + 2), sharp, 0.004, 80.0, 1.3, true, "a", t + 2, 1.7e9))
@@ -363,6 +363,38 @@ class FlowTest {
         // the log says everything the fit found
         val line = flow.logText().lines().first { "\"e\":\"level\"" in it }
         assertTrue(listOf("gravity", "force_mean", "axis_tilt_deg", "expected_deg", "offset", "sector_wobbles", "limit_deg").all { "\"$it\"" in line }, line)
+    }
+
+    @Test fun aBlinkKeepsTheTurnsDown() {
+        val flow = CaptureFlow(CaptureSession(null, null, "f9", "test", "a phone", 0.0))
+        val down = Quat.axisAngle(Vec3(0.0, 0.0, 1.0), 1.0 * TestWorld.rad).rotate(Vec3(0.0, -1.0, 0.0))
+        var t = 0.0
+        for (i in 0 until 400) {
+            val yaw = i * TestWorld.rad
+            val pose = TestWorld.look(Vec3.ZERO, Vec3(kotlin.math.sin(yaw), 0.1, kotlin.math.cos(yaw)))
+            t += 0.05; flow.frame(pose, true, 0.3, 0.004, t, 90, Axes.forceInImage(pose.rot.conj().rotate(-down * Sensors.G)) + Vec3(0.2, 0.0, 0.1))
+            if (flow.phase != Phase.LEVEL) break
+        }
+        assertEquals(Phase.CAPTURE, flow.phase)
+        flow.setAuto(false)
+        val pose = TestWorld.look(Vec3(0.0, 1.5, 0.0), Vec3(0.0, 1.0, 3.0))
+        fun take(): ShotRecord {
+            for (k in 1..4) { t += 0.1; flow.frame(pose, true, 0.0, 0.004, t, 90) }
+            flow.shutter()
+            assertTrue((0 until 3).any { t += 0.5; flow.frame(pose, true, 0.0, 0.004, t, 90).shoot }, "held still, the photo is taken")
+            val accel = Axes.forceInImage(pose.rot.conj().rotate(-down * Sensors.G)) + Vec3(0.2, 0.0, 0.1)
+            return flow.shot(ShotIn(pose, SensorSample(accel, Vec3.ZERO, t = t), sharp, 0.004, 80.0, 1.3, true, "a", t, 1.7e9)).record
+        }
+        assertEquals("turn", take().blob.downSrc)
+        // a blink: a spell of its own for places, which may have jumped, but the turn's down holds, and nothing's said
+        flow.frame(pose, false, 0.0, 0.004, t + 0.05, 90); t += 0.1
+        val ui = flow.frame(pose, true, 0.0, 0.004, t, 90).ui
+        assertTrue(ui.downNote.isEmpty() && !ui.turnAgain, ui.downNote)
+        val after = take()
+        assertTrue(after.blob.ar!!.s == "a.2" && after.blob.downSrc == "turn", "${after.blob}")
+        val levels = flow.session.record(99.0).levels
+        assertTrue(levels.size == 2 && levels[1].s == "a.2" && levels[1].fromS == "a" && levels[1].down == levels[0].down, "$levels")
+        assertEquals(2, flow.session.keptWithTurn())
     }
 
     @Test fun downHoldsInItsOwnSpellOfTracking() {
@@ -396,13 +428,14 @@ class FlowTest {
             }
         }
         turnRound()
-        assertEquals(Phase.CENTRE, flow.phase)
+        assertEquals(Phase.CAPTURE, flow.phase)
         val rock = Vec3(0.0, 1.0, 3.0)
         val pose = TestWorld.look(Vec3(0.0, 1.5, 0.0), rock)
-        flow.tap(pose.centre, pose.forward) { rock }
+        flow.setAuto(false)     // only the photos asked for
         fun take(): ShotRecord {
             flow.shutter()
-            assertTrue((0 until 3).any { t += 0.5; flow.frame(pose, true, 0.0, 0.004, t, 90).shoot }, "held still, the photo is taken")
+            var seen: CaptureUi? = null
+            assertTrue((0 until 3).any { t += 0.5; flow.frame(pose, true, 0.0, 0.004, t, 90).also { seen = it.ui }.shoot }, "held still, the photo is taken: $seen")
             val accel = Axes.forceInImage(pose.rot.conj().rotate(-down * Sensors.G)) + Vec3(0.2, 0.0, 0.1)
             return flow.shot(ShotIn(pose, SensorSample(accel, Vec3.ZERO, t = t), sharp, 0.004, 80.0, 1.3, true, "a", t, 1.7e9)).record
         }
@@ -511,48 +544,55 @@ class FlowTest {
             return flow.shot(shot(pose, assertNotNull(at, "held still, the photo is taken")))
         }
         assertEquals("a", take(2.0).record.blob.ar!!.s)
-        // a blink of lost tracking keeps the same spell; two seconds of it starts another
+        // a blink of lost tracking starts another spell too, as places may jump in it, but without the note a longer loss
+        // gives (no turn to lose here); two seconds of it starts another
         flow.frame(pose, false, 0.0, 0.004, 3.0, 90); flow.frame(pose, true, 0.0, 0.004, 3.3, 90)
-        assertEquals("a", take(4.0).record.blob.ar!!.s)
+        assertTrue("\"blink\":true" in flow.logText())
+        assertEquals("a.2", take(4.0).record.blob.ar!!.s)
         flow.frame(pose, false, 0.0, 0.004, 5.0, 90); flow.frame(pose, false, 0.0, 0.004, 6.5, 90); flow.frame(pose, true, 0.0, 0.004, 7.0, 90)
-        assertEquals("a.2", take(8.0).record.blob.ar!!.s)
-        flow.addPoint(-4.0, 0.5, 0.25)
+        assertEquals("a.3", take(8.0).record.blob.ar!!.s)
+        flow.addPoint(40.0, 0.5, 0.25)
+        assertEquals(2, flow.pointCount, "far off: not kept")
+        flow.addPoint(4.0, 0.5, 0.25)
         // the points go with the record, each with the spell that found it
         val bytes = flow.points()
         assertTrue(bytes.size == 8 + 3 * 14 && bytes.decodeToString(0, 4) == "BMP1" && bytes[4].toInt() == 3)
         fun float(at: Int) = Float.fromBits((bytes[at].toInt() and 0xff) or ((bytes[at + 1].toInt() and 0xff) shl 8) or ((bytes[at + 2].toInt() and 0xff) shl 16) or ((bytes[at + 3].toInt() and 0xff) shl 24))
         val last = 8 + 2 * 14
-        assertTrue(float(last) == -4.0f && float(last + 4) == 0.5f && float(last + 8) == 0.25f && bytes[last + 12].toInt() == 2 && bytes[8 + 12].toInt() == 1)
+        assertTrue(float(last) == 4.0f && float(last + 4) == 0.5f && float(last + 8) == 0.25f && bytes[last + 12].toInt() == 3 && bytes[8 + 12].toInt() == 1)
         assertNull(flow.refineDue(100.0), "and the fit isn't tightened against points from before, whose world may not be this one")
         // the record names the plan it went by
         val record = flow.session.record(99.0)
         assertTrue(record.v == 11 && record.plan == RecordPlan("abc123def456", 1.7e9, "0123abcd") && "\"plan\":{\"key\":\"abc123def456\"" in record.json(), record.json().take(300))
-        assertEquals(listOf("a", "a", "a.2"), record.shots.map { it.blob.ar!!.s })
+        assertEquals(listOf("a", "a.2", "a.3"), record.shots.map { it.blob.ar!!.s })
     }
 
     @Test fun aRockWithNoMesh() {
+        // a lap of stops: started as soon as down is found, with nothing to tap
         val flow = CaptureFlow(CaptureSession(null, null, "f2", "test", "a phone", 0.0))
         flow.skipLevel()
-        assertEquals(Phase.CENTRE, flow.phase)
+        assertEquals(Phase.CAPTURE, flow.phase)
         val mid = Vec3(0.0, 1.0, 0.0)
         val pose = TestWorld.look(Vec3(0.0, 1.5, 4.0), mid)
-        assertTrue("middle" in flow.frame(pose, true, 0.0, 0.004, 0.0, 90).ui.text)
-        flow.tap(pose.centre, pose.forward) { null }
-        assertEquals(Phase.CENTRE, flow.phase)
-        flow.tap(pose.centre, pose.forward) { mid }
-        assertEquals(Phase.CAPTURE, flow.phase)
         flow.frame(pose, true, 0.0, 0.004, 0.6, 90)
         var out = flow.frame(pose, true, 0.0, 0.004, 1.0, 90)
-        assertTrue(!out.ui.guided && out.ui.total == 12 && out.guide == null && !out.ui.canSkip, "${out.ui}")
-        assertTrue(out.shoot && flow.shot(shot(pose, 1.1)).kept, "looking at it, still: the first photo takes itself")
+        assertTrue(!out.ui.guided && out.ui.map != null && out.guide == null && !out.ui.canSkip, "${out.ui}")
+        assertTrue(out.shoot && flow.shot(shot(pose, 1.1)).kept, "the first photo takes itself")
+        out = flow.frame(pose, true, 0.0, 0.004, 1.5, 90)
+        assertTrue(out.ui.stops == 1 && out.ui.note == "" && !out.shoot && out.ui.map!!.stops.size == 1, "kept, said by the count and the flash alone: ${out.ui}")
         flow.tap(pose.centre, pose.forward) { Vec3(0.3, 1.2, 0.5) }
-        assertEquals(12, flow.frame(pose, true, 0.0, 0.004, 1.5, 90).ui.total, "a tap marks nothing unless asked to")
+        assertEquals(0, flow.frame(pose, true, 0.0, 0.004, 1.6, 90).markers.size, "a tap marks nothing unless asked to")
         flow.toggleMarking()
         flow.tap(pose.centre, pose.forward) { Vec3(0.3, 1.2, 0.5) }
         out = flow.frame(pose, true, 0.0, 0.004, 2.0, 90)
-        assertTrue(!flow.marking && out.markers.size == 1 && out.ui.total == 13, "a hold marked: ${out.ui}")
-        flow.blockSide()
-        assertEquals(12, flow.frame(pose, true, 0.0, 0.004, 3.0, 90).ui.total, "a side out of reach isn't asked for")
-        assertEquals(1, flow.session.record(9.0).shots.size)
+        assertTrue(!flow.marking && out.markers.size == 1 && out.ui.canUnmark, "a hold marked, and Undo mark offered: ${out.ui}")
+        assertTrue("4.0 m closer" !in out.ui.text && "closer" !in out.ui.text, "a mark out of reach doesn't take the hint over: ${out.ui.text}")
+        flow.unmark()
+        out = flow.frame(pose, true, 0.0, 0.004, 2.5, 90)
+        assertTrue(out.markers.isEmpty() && !out.ui.canUnmark && flow.session.record(9.0).marked.isEmpty(), "taken back, as if never marked")
+        flow.toggleMarking()
+        flow.tap(pose.centre, pose.forward) { Vec3(0.3, 1.2, 0.5) }
+        assertTrue(!flow.frame(pose, true, 0.0, 0.004, 2.0 + CaptureFlow.UNDO_MARK_S + 1, 90).ui.canUnmark, "Undo mark only for a while")
+        assertEquals(1, flow.session.record(99.0).shots.size)
     }
 }

@@ -37,7 +37,7 @@ phone yet**: see [What's been checked](#whats-been-checked).
    stop for a photo at each halving of the distance. The app takes a photo by itself when you're holding still somewhere useful, and says so
    when one came out blurred or badly lit. *Skip this* leaves what can't be reached (too high, the back). *Take* takes
    one whatever is in view, as soon as you hold still (*Hold still…* while it waits, up to 8 s).
-   *Steady:* says how still that is: *relaxed* as it starts (for now), for a mesh as good in shape as strict's and a
+   *Steady* (in *Settings*, for every kind of capture) says how still that is: *relaxed* as it starts (for now), for a mesh as good in shape as strict's and a
    little softer to look at, and what suits a pole, hanging off the wall or a gym's soft mats; *strict* for the
    sharpest photos; *off* takes at once.
 5. **Finish**, then *Upload* once you have signal. The server meshes your photos together with the mesh's own.
@@ -72,8 +72,13 @@ The app asks nothing of the server by itself with no connection, and never check
 comes up or a button is pressed (and, on Android, a look for a newer build at most every 10 minutes it's opened).
 A mesh being got shows a bar of how much of it has come.
 
-A rock with no mesh: *Outdoor capture…* (under *From scratch*), tap its middle, and walk round as much of it as you can; *Can't reach that
-side* for the rest, and *Mark a hold* for anything that needs close-ups.
+A rock with no mesh: *Outdoor capture…* (under *From scratch*), then one lap of stops round it. At each stop, feet
+planted 2-3 m out, fan the phone across the rock and up and down, some high and some low (about ten photos, closeups
+of what you can reach among them); then a step along, about a metre, and on round to two stops past where you began.
+The map by the photo count shows your stops from above, turned the way you face, with gaps round the rock in orange.
+The words at the top nudge you where joining up is in doubt: a big step (*one on the way*), only closeups (*one from a
+step back*), a stop that may not join the last. *Mark a hold*, then a tap, adds a hold of yours to the mesh's beta;
+*Undo mark* takes it back for half a minute after.
 
 A gym climb: *Gym capture…*, then tap one of its holds. The others of its colour are found in each photo as
 you take them, ringed in that colour, and asked for close up (from the ground: one too high asks only for what a phone
@@ -132,9 +137,7 @@ on a floor or a table.
 the holds you marked are on the mesh as a set of beta of yours, *Marked on the phone* (each a hand hold: change the
 roles in the site's list of beta over the view), and on the mesh you were adding to as well.
 
-*Another ring* (with or without a mesh) asks for the rock all round again from another height: hold the phone at least
-0.9 m higher or lower than before (crouched, or up on a pole), and keep it near that height all the way round; the
-mesh's own targets come back after it. For a phone out of sight, *Settings* has two sounds, both off at first: a bell
+For a phone out of sight, *Settings* has two sounds, both off at first: a bell
 when a photo is kept, and a tick over and over while a photo from where the phone is would add nothing. With Auto on,
 move until the ticking stops, hold still, and wait for the bell.
 

@@ -36,28 +36,12 @@ class SessionTest {
         assertTrue("up" in up.text && up.turnY > 0.9, up.text)
     }
 
-    @Test fun orbitBlocksTheSideAskedFor() {
-        val o = Orbit(Vec3.ZERO)
-        val pose = TestWorld.look(Vec3(0.0, 1.0, 3.0), Vec3(0.0, 1.0, 0.0))
-        repeat(Orbit.SECTOR_SHOTS) { o.add(pose) }
-        val was = o.hint(pose)
-        assertEquals(Hint.Kind.FACE, was.kind)
-        // a wall that way: it sends you round the other way at once, not on to the next side beyond the wall
-        val then = assertNotNull(o.blockNext(pose))
-        assertEquals(1, o.ring.count { it.blocked })
-        assertTrue(then.toDouble() == -was.turnX && o.hint(pose).turnX == -was.turnX, o.hint(pose).text)
-        // and one the other way: what's left beyond both can't be walked to
-        assertEquals(0, o.blockNext(pose))
-        assertEquals(Hint.Kind.DONE, o.hint(pose).kind, "every other side is out of reach")
-        assertNull(o.blockNext(pose))
-    }
-
     @Test fun shootHintsSayWhatHappens() {
         val s = CaptureSession(null, null, "t9", "test", "phone", 0.0)
         val mid = Vec3(0.0, 1.0, 0.0)
         s.startOrbit(mid)
         val pose = TestWorld.look(Vec3(0.0, 1.0, 3.0), mid)
-        assertTrue("takes itself" in s.frame(FrameIn(pose, 0.0, 0.004, true, 0.0)).hint.text)
+        assertEquals("Hold still", s.frame(FrameIn(pose, 0.0, 0.004, true, 0.0)).hint.text)
         val out = s.frame(FrameIn(pose, 0.0, 0.004, true, 1.0))
         assertTrue(out.shoot && "Taking" in out.hint.text, out.hint.text)
         take(s, pose, 1.0)
@@ -68,45 +52,6 @@ class SessionTest {
         val aside = TestWorld.look(Vec3(0.6, 1.0, 2.9), mid)
         s.frame(FrameIn(aside, 0.0, 0.004, true, 4.0))
         assertTrue("press Take" in s.frame(FrameIn(aside, 0.0, 0.004, true, 5.0)).hint.text)
-    }
-
-    @Test fun ringsFromOtherHeights() {
-        val mid = Vec3(0.0, 1.0, 0.0)
-        val o = Orbit(mid)
-        fun at(k: Int, y: Double): CameraPose { val a = (k + 0.5) * 2 * kotlin.math.PI / o.sectors; return TestWorld.look(Vec3(3 * sin(a), y, 3 * cos(a)), mid) }
-        // one ring, at whatever height: then it's done
-        for (k in 0 until o.sectors) repeat(Orbit.SECTOR_SHOTS) { o.add(at(k, 1.5 + 0.1 * (k % 3))) }
-        assertTrue(o.progress().finished && "All round done" in o.hint(at(0, 1.5)).text)
-        // another: nothing from the first one's height counts, nor is worth taking, until the phone is well away from it
-        assertEquals(2, o.newRing().n)
-        assertTrue(!o.progress().finished && o.progress().total == 2 * o.sectors)
-        assertTrue(!o.useful(at(0, 1.8)) && o.add(at(0, 1.8)).isEmpty() && o.hint(at(0, 1.8)).kind == Hint.Kind.GO, o.hint(at(0, 1.8)).text)
-        assertTrue(o.useful(at(0, 3.5)), "up on a pole")
-        assertEquals(listOf("ring2_sector0"), o.add(at(0, 3.5)))
-        // its height is now set: lower than that is pointed back up, and counts for nothing
-        val low = o.hint(at(1, 2.6))
-        assertTrue(low.kind == Hint.Kind.GO && "raise" in low.text && low.turnY > 0, low.text)
-        assertTrue(o.add(at(1, 2.6)).isEmpty())
-        for (k in 0 until o.sectors) repeat(Orbit.SECTOR_SHOTS) { o.add(at(k, 3.5 + 0.2 * (k % 2))) }
-        assertTrue(o.progress().finished && "Ring 2 done" in o.hint(at(0, 3.5)).text)
-        assertTrue(o.ring.all { it.shots == Orbit.SECTOR_SHOTS }, "the first ring's photos are its own")
-    }
-
-    @Test fun aRingRoundAMeshedRock() {
-        val s = session()
-        val far = TestWorld.look(truth.apply(Vec3(0.0, 1.5, 6.0)), truth.apply(Vec3(0.0, 1.0, 0.0)))
-        s.frame(FrameIn(far, 0.0, 0.004, true, 0.0))
-        take(s, far, 0.1)
-        assertEquals(1, s.newRing())
-        assertEquals(1, s.ringNow)
-        // the ring goes first, kept away from where photos were taken from so far; the mesh's targets after it
-        val same = s.frame(FrameIn(far, 0.0, 0.004, true, 1.0))
-        assertTrue(same.hint.kind == Hint.Kind.GO && "higher or lower" in same.hint.text && same.redundant, same.hint.text)
-        val pole = TestWorld.look(truth.apply(Vec3(0.0, 1.5, 6.0)) + Vec3(0.0, 2.0, 0.0), truth.apply(Vec3(0.0, 1.0, 0.0)))
-        val up = (0..10).map { s.frame(FrameIn(pole, 0.0, 0.004, true, 2.0 + 0.1 * it)) }
-        assertTrue(up.any { it.shoot } && up.none { it.redundant }, up.last().hint.text)
-        assertTrue(take(s, pole, 3.1).helped.any { it.startsWith("sector") })
-        assertTrue(s.frame(FrameIn(pole, 0.0, 0.004, true, 3.5)).redundant, "nothing more from just there")
     }
 
     @Test fun holdsMarkedOnThePhone() {
@@ -341,7 +286,7 @@ class SessionTest {
         s.steadiness = Steadiness.RELAXED
         assertTrue(!s.frame(FrameIn(pose, 0.125, 0.008, true, 1.6)).steady)
         val relaxed = s.frame(FrameIn(pose, 0.08, 0.008, true, 1.7))
-        assertTrue(relaxed.steady && relaxed.shoot && "aking the photo" in relaxed.hint.text, relaxed.hint.text)
+        assertTrue(relaxed.steady && relaxed.shoot && "aking it" in relaxed.hint.text, relaxed.hint.text)
         // nor while it turns faster than 0.09 rad/s, though a short shutter makes little smear of it: 0.2 rad/s
         // through 1/1000 s is 0.6 pixels, and bends the picture as it's read out
         assertTrue(!s.frame(FrameIn(pose, 0.2, 0.001, true, 1.75)).steady)

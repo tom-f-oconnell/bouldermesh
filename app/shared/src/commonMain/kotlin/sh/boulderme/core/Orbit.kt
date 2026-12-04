@@ -14,13 +14,19 @@ import kotlin.math.tan
  * more than one. `others`: heights photos have already been taken from round it (a capture guided by a mesh, whose
  * rings come after), which a new ring has to keep away from as from an earlier ring. All in the world the phone tracks.
  *
+ * With a `lap`, photos go by its stops instead of sectors and rings, and only a marked spot within LAP_SPOT_M is asked
+ * for by the hint (its ring on the screen says where any other is).
+ *
  * With `spotsOnly`, there's no walking round anything: each spot is a hold, wanted from its sides, and a photo is also
  * worth taking whenever it sees one from somewhere new (PASS_*), which is what joins the close ones up when they're
  * meshed.
  */
-class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Double> = emptyList(),
+class Orbit(private val start: Vec3, val sectors: Int = 12, private val others: List<Double> = emptyList(),
             val spotsOnly: Boolean = false,         // only its spots are asked for: no sides to walk round (a capture of holds for a gym's library)
-            val sweep: Boolean = false) {           // its spots are a framed wall's cells (Sweep), each wanted from a few directions: nothing else
+            val sweep: Boolean = false,             // its spots are a framed wall's cells (Sweep), each wanted from a few directions: nothing else
+            val lap: Lap? = null) {                 // a rock with no mesh, outdoors: a lap of stops round it (Lap), not rings, and no middle tapped
+    /** The rock's middle: as tapped, or with a lap, where its photos look. */
+    val centre: Vec3 get() = lap?.centre() ?: start
     class Sector { var shots = 0; var blocked = false }
     /** One time round. `y`: the height it's at, once its first photo is in. */
     class Ring(val n: Int, sectors: Int) {
@@ -159,13 +165,11 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
         return floor(a / (2 * kotlin.math.PI / sectors)).toInt().coerceIn(0, sectors - 1)
     }
 
-    init { if (others.isEmpty()) rings.add(Ring(1, sectors)) }
+    init { if (others.isEmpty() && lap == null) rings.add(Ring(1, sectors)) }
     val active: Ring? get() = rings.lastOrNull()
     private fun shotsAt(r: Ring, k: Int) = if (r.n == 1) ring[k].shots else r.shots[k]
     private val heights: Boolean get() = rings.size + others.size > 1        // only then does a photo's height say which ring it's of
 
-    /** Starts another ring round the rock, from another height. Returns it. */
-    fun newRing(): Ring = Ring((active?.n ?: 0) + 1, sectors).also { rings.add(it) }
     fun ringDone(r: Ring): Boolean = (0 until sectors).all { ring[it].blocked || shotsAt(r, it) >= SECTOR_SHOTS }
 
     /** How far the phone is above (+) or below the height of ring `r` (0 with no height yet), and whether a photo from there counts for it. */
@@ -258,6 +262,7 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
         if (spots.any { spotGain(pose, it) }) return true
         if (sweep) return false
         if (spotsOnly) return spots.any { passing(pose, it) }
+        lap?.let { return it.useful(pose) }
         if (!looksAtRock(pose) || ring[sectorOf(pose.centre)].blocked) return false     // a side marked out of reach: nothing asked of it
         val r = active ?: return false
         if (!inRing(pose, r)) return false
@@ -267,11 +272,13 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
         return pose.centre.distance(was.centre) >= STEP * off || angleDeg(pose.forward, was.forward) >= TURN_DEG
     }
 
-    fun add(pose: CameraPose): List<String> {
+    /** Counts a photo kept. `depthM`: how far off what it shows is, if known (for a lap's stop). Returns what it helped with. */
+    fun add(pose: CameraPose, depthM: Double? = null): List<String> {
         val helped = ArrayList<String>()
         val r = active
         if (spotsOnly) for (s in spots) if (passing(pose, s)) { s.views.add(pose.centre - s.p); if (s.id !in helped) helped.add(s.id) }
-        if (!spotsOnly && !sweep && r != null && looksAtRock(pose) && inRing(pose, r)) {
+        lap?.let { it.add(pose, depthM); helped.add("stop${it.stopCount}") }
+        if (!spotsOnly && !sweep && lap == null && r != null && looksAtRock(pose) && inRing(pose, r)) {
             val k = sectorOf(pose.centre)
             if (r.y == null) r.y = pose.centre.y
             if (r.n == 1) { ring[k].shots++; helped.add("sector$k") } else { r.shots[k]++; helped.add("ring${r.n}_sector$k") }
@@ -303,13 +310,13 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
             val got = spots.sumOf { s -> if (s.skipped) 0 else if (s.sides.isEmpty()) (if (s.done()) 1 else 0) else s.had.count { it in s.sides } }
             return Progress(wanted + spots.count { it.skipped }, got, spots.count { it.skipped }, spots.size, spots.count { it.done() && !it.skipped })
         }
+        lap?.let { l -> return Progress(Lap.SECTORS + spots.size, l.covered().count { it } + spots.count { it.done() && !it.skipped },
+            spots.count { it.skipped }, spots.size, spots.count { it.done() && !it.skipped }) }
         val open = ring.count { !it.blocked } * rings.size
         val sides = rings.sumOf { r -> (0 until sectors).count { !ring[it].blocked && shotsAt(r, it) >= SECTOR_SHOTS } }
         return Progress(open + spots.size, sides + spots.count { it.done() && !it.skipped },
             spots.count { it.skipped }, spots.size, spots.count { it.done() && !it.skipped })
     }
-
-    private fun todo(r: Ring, s: Int) = !ring[s].blocked && shotsAt(r, s) < SECTOR_SHOTS
 
     /**
      * The nearest side still to do from sector `here`, walking round without crossing a side out of reach: which way
@@ -327,29 +334,13 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
     }
 
     /**
-     * Marks the side hint() is sending you round to as out of reach: a wall, so the hint sends you round the other way
-     * at once. Sides left only beyond walls both ways can't be walked to, and are marked too. Returns which way round
-     * the next side to do now is (-1 left, 1 right; 0 if none is left), or null if there was nothing to mark.
-     */
-    fun blockNext(pose: CameraPose): Int? {
-        val here = sectorOf(pose.centre)
-        val (sign, steps) = next(here)
-        if (steps == sectors) return null
-        block(((here + sign * steps) % sectors + sectors) % sectors)
-        val (then, thenSteps) = next(here)
-        if (thenSteps < sectors) return then
-        active?.let { r -> for (s in 0 until sectors) if (s != here && todo(r, s)) block(s) }
-        return 0
-    }
-
-    /**
      * @param uprightDeg how far clockwise the picture is turned to be shown upright (Coverage.hint()): which way to
      *   turn to a spot out of the picture is said as the screen has it.
      * @param what what a spot is called: "the spot you marked", or a gym climb's "yellow hold"; `high` whether one is
      *   out of reach from the ground.
      */
     fun hint(pose: CameraPose, uprightDeg: Int = 0, what: (Spot) -> String = { "the spot you marked" }, high: (Spot) -> Boolean = { false }): Hint {
-        val seen = spots.filter { !it.done() && seesSpot(pose, it) != null }
+        val seen = spots.filter { !it.done() && seesSpot(pose, it) != null && (lap == null || pose.centre.distance(it.p) <= LAP_SPOT_M) }
         ((if (sweep) seen.firstOrNull { it.id == focus } else null) ?: seen.minByOrNull { pose.centre.distance(it.p) })?.let { s ->
             if (sweep) focus = s.id
             val dm = pose.centre.distance(s.p)
@@ -403,6 +394,7 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
                 ?: return Hint(Hint.Kind.DONE, if (spots.isEmpty()) "Tap a hold" else "Done: every side asked for of ${if (spots.size == 1) "the hold" else "each hold"}. Add a hold, or Finish")
             return pointAt(pose, next, uprightDeg, what, spots.count { !it.done() })
         }
+        lap?.let { return it.hint(pose) }
         if (!looksAtRock(pose)) return Hint(Hint.Kind.TURN, "Point the camera at the rock")
         val r = active ?: return Hint(Hint.Kind.DONE, "All round done")
         fun say(t: String) = if (heights) "Ring ${r.n}: $t" else t.replaceFirstChar { it.uppercase() }
@@ -417,9 +409,9 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
         if (bestSteps == sectors) {
             val next = spots.filter { !it.done() }.minByOrNull { pose.centre.distance(it.p) }
             if (next != null) return pointAt(pose, next, uprightDeg, what, spots.count { !it.done() })
-            return Hint(Hint.Kind.DONE, if (heights) "Ring ${r.n} done, all round. Finish, or another ring from another height" else "All round done. Finish, another ring from another height, or mark holds for close-ups")
+            return Hint(Hint.Kind.DONE, if (heights) "Ring ${r.n} done, all round. Finish, or another ring from another height" else "All round done. Finish, or mark holds for close-ups")
         }
-        return Hint(Hint.Kind.FACE, say("step round to your ${if (best < 0) "left" else "right"}, or mark that side as out of reach"), turnX = best.toDouble())
+        return Hint(Hint.Kind.FACE, say("step round to your ${if (best < 0) "left" else "right"}"), turnX = best.toDouble())
     }
 
     /** What to do next for a hold wanted from overlapping views, near enough to it: take one here, or which way to move the phone. */
@@ -469,6 +461,7 @@ class Orbit(val centre: Vec3, val sectors: Int = 12, private val others: List<Do
 
     companion object {
         const val SECTOR_SHOTS = 2          // photos from a sector for it to count
+        const val LAP_SPOT_M = 1.5          // a lap's marked spot is asked for in words only from within this (arm's reach, a step)
         const val STEP = 0.10               // of how far off the rock is: moved this far since the last photo, another is worth it
         const val TURN_DEG = 8.0            // or turned this far
         const val SPOT_VIEWS = 4

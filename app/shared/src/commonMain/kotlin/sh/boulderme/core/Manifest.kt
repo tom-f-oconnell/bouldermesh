@@ -195,7 +195,8 @@ data class RecordFit(val scale: Double, val rot: List<Double>, val shift: List<D
                                      @SerialName("spread_deg") val spreadDeg: Double, val sectors: Int, val samples: Int, val s: String? = null,
                                      @SerialName("expected_deg") val expectedDeg: Double? = null, @SerialName("axis_tilt_deg") val axisTiltDeg: Double? = null,
                                      val gravity: Double? = null, @SerialName("force_mean") val forceMean: Double? = null,
-                                     @SerialName("limit_deg") val limitDeg: Double? = null)
+                                     @SerialName("limit_deg") val limitDeg: Double? = null,
+                                     @SerialName("from_s") val fromS: String? = null)     // carried over a blink of the tracking from that spell's turn
 @Serializable data class RecordCalibration(@SerialName("mag_offset") val magOffset: List<Double>? = null,
                                            @SerialName("mag_field_ut") val magFieldUt: Double? = null, @SerialName("mag_rms_ut") val magRmsUt: Double? = null)
 @Serializable data class RecordProgress(val total: Int, val done: Int, val skipped: Int, val holds: Int, @SerialName("holds_done") val holdsDone: Int)

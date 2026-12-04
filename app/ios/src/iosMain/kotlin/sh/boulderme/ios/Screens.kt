@@ -17,6 +17,7 @@ import platform.Foundation.NSURL
 import platform.UIKit.UIApplication
 import sh.boulderme.core.TERMS_VERSION
 import sh.boulderme.core.CaptureGuide
+import sh.boulderme.core.Steadiness
 import sh.boulderme.core.GpsAverager
 import platform.Foundation.NSAttributedString
 import platform.Foundation.NSMutableAttributedString
@@ -432,6 +433,9 @@ class Settings(private val app: App) : Form("Settings") {
         text("Photos you send are published under Creative Commons Attribution 4.0 (CC BY 4.0): the site and anyone else may use them, crediting this name.")
         section(CaptureGuide.TITLE)
         for (k in CaptureGuide.Kind.entries) button(k.title) { screen.tell(CaptureGuide.title(k), CaptureGuide.text(k)) }
+        section("Photos")
+        button("Steady: ${Steadiness.of(app.store.steadiness).key}", Look.PLAIN) { app.store.steadiness = Steadiness.of(app.store.steadiness).next().key; rebuild() }
+        text(CaptureGuide.STEADY)
         section("Sounds while capturing")
         button(if (app.store.dingKept) "A bell when a photo is kept: on" else "A bell when a photo is kept: off", Look.PLAIN) { app.store.dingKept = !app.store.dingKept; rebuild() }
         button(if (app.store.tickSame) "Ticking while there's nothing new to photograph from where the phone is: on" else "Ticking while there's nothing new to photograph from where the phone is: off", Look.PLAIN) {

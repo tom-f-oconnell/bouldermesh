@@ -365,9 +365,9 @@ class ArController(
     fun dismissDownNote() = synchronized(lock) { flow.dismissDownNote() }
     fun shutter() = synchronized(lock) { flow.shutter() }
     fun setAuto(on: Boolean) = synchronized(lock) { flow.setAuto(on) }
-    fun setSteadiness(to: Steadiness) = synchronized(lock) { flow.setSteadiness(to); store.steadiness = to.key }
     fun skip() = synchronized(lock) { flow.skip() }
     fun toggleMarking() = synchronized(lock) { flow.toggleMarking() }
+    fun unmark() = synchronized(lock) { flow.unmark() }
     fun gymTap(mode: String) = synchronized(lock) { flow.gymTap(mode) }
     fun gymWider() = synchronized(lock) { flow.gymWider() }
     fun gymNarrower() = synchronized(lock) { flow.gymNarrower() }
@@ -388,7 +388,6 @@ class ArController(
     fun restartAlign() = synchronized(lock) { flow.restartAlign() }
     fun addSpot() = synchronized(lock) { flow.addSpot() }
     fun blockSide() = synchronized(lock) { flow.blockSide() }
-    fun newRing() = synchronized(lock) { flow.newRing() }
 
     /** Writes the capture's record and what's to upload beside its photos: after each photo kept, so that one cut short isn't lost. */
     private fun save(last: Boolean = false): Int = synchronized(lock) {

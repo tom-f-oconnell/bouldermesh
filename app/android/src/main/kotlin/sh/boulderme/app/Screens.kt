@@ -55,6 +55,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import sh.boulderme.core.HoldReview
 import sh.boulderme.core.CaptureGuide
+import sh.boulderme.core.Steadiness
 import sh.boulderme.core.GpsAverager
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
@@ -540,6 +541,7 @@ fun SettingsScreen(a: MainActivity, go: (Screen) -> Unit) {
     var anonFirst by remember { mutableStateOf(a.store.anonFirst) }
     var dingKept by remember { mutableStateOf(a.store.dingKept) }
     var fullPhotos by remember { mutableStateOf(a.store.fullPhotos) }
+    var steady by remember { mutableStateOf(Steadiness.of(a.store.steadiness)) }
     var fullFailed by remember { mutableStateOf(a.store.fullPhotosFailed) }
     var tickSame by remember { mutableStateOf(a.store.tickSame) }
     var gymPanorama by remember { mutableStateOf(a.store.gymPanorama) }
@@ -592,6 +594,8 @@ fun SettingsScreen(a: MainActivity, go: (Screen) -> Unit) {
             "Off, a photo is a frame the camera gives while it tracks the phone (1920 x 1080). On, it's a still at the camera's full size, with its shutter kept short " +
             "and its white balance held from the first photo on; a photo then takes a moment longer. New, and not yet proven on many phones: a capture that can't have them goes back to frames by itself and says so.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        TextButton(onClick = { steady = steady.next(); a.store.steadiness = steady.key }) { Text("Steady: ${steady.key}") }
+        Text(CaptureGuide.STEADY, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Section("Sounds while capturing")
         TextButton(onClick = { dingKept = !dingKept; a.store.dingKept = dingKept }) { Text(if (dingKept) "A bell when a photo is kept: on" else "A bell when a photo is kept: off") }
         TextButton(onClick = { tickSame = !tickSame; a.store.tickSame = tickSame }) {

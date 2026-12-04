@@ -112,8 +112,9 @@ EXIF UserComment, `BMSH1:` followed by JSON in plain ASCII:
     gps                   {lat, lng, alt, acc, age}: the last fix, how far off it says it may be (m) and how old (s)
     ar                    {s, p, q, track}: the spell of tracking; the camera's place (m) and turn (w, x, y, z; image axes to
                           world) in its frame, +Y up; "normal" or "limited". s is the app's name for the capture's tracking,
-                          with ".2", ".3"… after each time tracking was lost for over a second and came back: its world
-                          may then be somewhere else, so places are only comparable within one s, and even there are a
+                          with ".2", ".3"… after each time tracking was lost for over a second and came back, and (from
+                          Dec 3, 2026's apps, while taking photos of a rock outdoors) after any blink of it at all, as places
+                          jumped 47 cm over one of 0.07 s in The Crack V4's: its world may then be somewhere else, so places are only comparable within one s, and even there are a
                           strong hint rather than exact (tracking drifts by about a hundredth of the way walked). A
                           capture carried on after it was finished (shared Reopen.kt) goes on under the same s, its
                           later visit the next spell; its record keeps its first `started` and fit, and every visit's turns
@@ -145,13 +146,15 @@ last before) and `k_src: "derived"` (its lens was worked out from the tracking c
                           Until v 10's apps this was every fix since the app was opened, wherever the phone had been
                           since (0.9 to 1.2 km out on the first gym captures): the server goes by the photos' own fixes
     levels                [{s, down, tilt_deg, offset, offset_deg, spread_deg, sectors, samples, expected_deg, axis_tilt_deg,
-                          gravity, force_mean, limit_deg}]: each turn on the spot that found down, in the world of its
+                          gravity, force_mean, limit_deg, from_s}]: each turn on the spot that found down, in the world of its
                           spell of tracking s (as a photo's ar.s) and only there: which way is down there; how far the
                           tracking's own was off; what the phone adds to its accelerometer (m/s2, in the axes of the picture
                           as the sensor reads it: before any photo's `turn`) and how many degrees that's worth; how far the
                           directions faced disagreed; how far off down likely is from that and from how far the axis turned
                           about leaned (axis_tilt_deg); gravity's strength found and the accelerometer's mean reading; and
-                          the agreement asked for. Empty if every turn was skipped. Before v 6, `level`: one such, without s
+                          the agreement asked for. A blink of the tracking starts a spell whose down is the last one's (which
+                          way is up doesn't jump with places): the same again, s the new spell and from_s the turn's own.
+                          Empty if every turn was skipped. Before v 6, `level`: one such, without s
                           (the first spell) or what follows samples
     down_agree_deg        how far each kept photo's down was from its own accelerometer's, in the middle
     calibration           {mag_offset, mag_field_ut, mag_rms_ut}
@@ -165,7 +168,8 @@ last before) and `k_src: "derived"` (its lens was worked out from the tracking c
                           photo's blob says the same (lic, by). The server keeps both with the mesh's record of its photos
     progress              {total, done, skipped, holds, holds_done}
     shots                 [{name, blob, kept, why, notes, helped}]: every photo taken, kept or not, with its readings
-                          (helped: the targets it counted for; round a rock, `sector<k>` of the first ring, `ring<n>_sector<k>` of others)
+                          (helped: the targets it counted for; round a rock with no mesh, `stop<n>`, the lap's stop it's of (before Dec 3,
+                          2026's apps, `sector<k>` of the first ring, `ring<n>_sector<k>` of others))
     marked                [{id, s, p, m}]: holds marked on the phone (Mark a hold): where tapped, in the world of the
                           tracking's spell s (as a photo's ar.s; null with no photo taken), and with a mesh to go by, where
                           the phone's fit put it in that mesh's coordinates (m). Once the capture is meshed, the server puts
@@ -202,7 +206,8 @@ last before) and `k_src: "derived"` (its lens was worked out from the tracking c
                           gym's holds; a capture with found holds not in checked isn't sent
 
 **The points** (`points.bin`, kept in the project as `capture-points.bin`): what the phone's tracking found of the world,
-one to each 5 cm, 20,000 at most to a spell. Noisy to a centimetre or so, except from a lidar.
+one to each 5 cm, within 8 m of the phone across the ground (from Dec 3, 2026's apps: before, scenery up to 100 m off
+could fill it before the first photo), 40,000 at most to a spell (20,000 before). Noisy to a centimetre or so, except from a lidar.
 
     "BMP1", uint32 how many
     float32 x, y, z, uint16 spell      for each: where, in the tracking's world (metres, +Y up), and which spell of
@@ -238,9 +243,9 @@ photos the turn set right, and whether a turn again was offered), `turn_again`, 
 sides wanted and had, close and linked (its close photos, and how many join up with one from straight on), views, and for the photo that changed it photo_side, photo_from_m and photo_off_front_deg; a tapped hold
 put again by the tracked points shows as a line with a new p), `drop_side` (Can't get it from…), `gym_others` (Find others),
 `imu_clock` (how far the motion sensors' clock is from the camera's, found by matching the gyroscope to the tracking: the
-first few tries and each change), `tap_model`, `tap_rock`, `refine`, `fit_confirmed`, `spell` (with the turn's spell and its photos), `reopen` (a capture carried on: the lines after it are
+first few tries and each change), `tap_model`, `tap_rock`, `refine`, `fit_confirmed`, `spell` (with the turn's spell and its photos; `blink` true for a blink's), `unmark` (a hold just marked taken back), `reopen` (a capture carried on: the lines after it are
 the later visit's, their t from its own first frame), `ring` (another ring
-round the rock asked for: its number), `shoot`,
+round the rock asked for, before Dec 3, 2026's apps: its number), `shoot`,
 `shot` (both, and `shutter_lapsed`, with the smear the phone's motion was taken to give, blur_px, in its two parts and
 what they're from: turn_px from gyro_rad_s, move_px from speed_m_s across what's far_m off. `shoot`'s is the motion as
 the photo was asked for, with the `steadiness` then (strict, relaxed or off); `shot`'s as the picture was taken, which

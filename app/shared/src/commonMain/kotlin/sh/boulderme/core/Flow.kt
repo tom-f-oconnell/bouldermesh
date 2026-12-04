@@ -40,6 +40,10 @@ data class CaptureUi(
     val turnAgain: Boolean = false, // and the turn should be done again: offer it (CaptureFlow.turnAgain())
     val gym: GymUi? = null,         // a gym climb's colour, once picked
     val locate: LocateUi? = null,   // the owner's: how lining up by itself is going, while the mesh is being lined up
+    val map: LapMap? = null,        // a lap round a rock with no mesh: its stops, drawn from above
+    val stops: Int = 0,             // and how many it has
+    val lapLeft: String = "",       // what's left of it, for Finish to say ("" if it's round)
+    val canUnmark: Boolean = false, // a hold was just marked: Undo mark takes it back
 )
 
 /**
@@ -242,7 +246,10 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
     private var turnAgainAsked = false
     private val plan = session.plan
     private val guide = session.guide
-    private val afterLevel = if (plan != null && guide != null) Phase.GHOST else Phase.CENTRE
+    /** A rock with no mesh, outdoors: a lap of stops round it (Lap), started as soon as down is found, with nothing to tap. */
+    val lapped: Boolean = session.plan == null && !gym && !holds && sweep == null
+    private val afterLevel = if (plan != null && guide != null) Phase.GHOST else if (lapped) Phase.CAPTURE else Phase.CENTRE
+    init { if (lapped) session.startLap() }
     var phase = if (holds && session.plan == null) afterLevel else Phase.LEVEL      // holds for the library: no turn on the spot
         private set
     private var turn = LevelTurn()
@@ -415,7 +422,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
     fun startScenery(): String? {
         if (!sceneryOn) return if (isHolds) "A capture of holds has no scenery." else "Scenery is off for gym captures: Settings can turn it on."
         if (phase != Phase.CAPTURE) return "Start taking photos first."
-        tieLeft.takeIf { it > 0 }?.let { return "First $it more photo${if (it == 1) "" else "s"} of the rock, from round it: this visit's scenery is placed on the mesh by them." }
+        tieLeft.takeIf { it > 0 }?.let { return "$it more photo${if (it == 1) "" else "s"} of the rock first: they place this visit's scenery" }
         val w = walk ?: run {
             val fit = session.fit; val g = guide; val orb = session.orbit
             when {
@@ -534,6 +541,17 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
     fun speedNow(): Double = session.speedNow
     fun skip() { event("skip", "target" to session.currentTarget); session.skipCurrent("skipped on the phone"); levelsDirty = true }
     fun toggleMarking() { marking = !marking; gymTap = null; event("marking", "on" to marking) }
+    private var lastMark: String? = null        // the hold last marked, and when: Undo mark takes it back for UNDO_MARK_S
+    private var lastMarkT = 0.0
+    private var nowT = 0.0
+    /** Takes back the hold just marked (one tapped by mistake is easily marked: the button is beside Take). */
+    fun unmark() {
+        val id = lastMark ?: return
+        lastMark = null
+        val done = session.unmark(id)
+        event("unmark", "id" to id, "done" to done)
+        if (done) { levelsDirty = true; note = "Mark taken back" }
+    }
 
     /** The next tap adds a hold of the gym climb's colour ("add"), or leaves out a hold found that isn't of it ("drop"); pressed again, neither. */
     fun gymTap(mode: String) { gymTap = if (gymTap == mode) null else mode; marking = false; event("gym_tap", "mode" to gymTap) }
@@ -791,31 +809,14 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
     }
     fun addSpot() { if (phase == Phase.CONFIRM) { event("align_add_spot"); phase = Phase.GHOST; ghost = null; note = "" } }
 
-    /** With no mesh: the side the hint is sending you round to can't be reached. */
-    /** Starts another ring round the rock, from another height. */
-    fun newRing() {
-        val n = session.newRing()
-        event("ring", "n" to n)
-        note = if (n == null) "Line the mesh up with the rock first" else "Ring $n: all round again, from at least ${Coverage.metres(Orbit.RING_APART_M)} higher or lower than before"
-        levelsDirty = true
-    }
+    /** Holds for the library: the side of the hold now asked for can't be had. */
     fun blockSide() {
-        if (session.orbit?.spotsOnly == true) {     // holds for the library: the side of the hold now asked for can't be had
-            val side = askedSide
-            val dropped = session.dropSide(side)
-            event("drop_side", "target" to session.currentTarget, "side" to side?.let { Coverage.SIDE_NAMES[it] }, "dropped" to (dropped != null))
-            note = if (dropped != null) "Left out: this hold from $dropped" else "Nothing to leave out: no side of a hold is being asked for now (or it's the only one left: Skip this leaves the hold)"
-            levelsDirty = true; logHolds()
-            return
-        }
-        val way = lastPose?.let { session.orbit?.blockNext(it) }
-        event("block_side", "then" to way)
-        note = when (way) {
-            null -> "Nothing to mark: no side is being asked for now"
-            0 -> "Marked out of reach. Every side you can walk to is done"
-            else -> "Marked out of reach: go back round the other way, to your ${if (way < 0) "left" else "right"}"
-        }
-        levelsDirty = true
+        if (session.orbit?.spotsOnly != true) return
+        val side = askedSide
+        val dropped = session.dropSide(side)
+        event("drop_side", "target" to session.currentTarget, "side" to side?.let { Coverage.SIDE_NAMES[it] }, "dropped" to (dropped != null))
+        note = if (dropped != null) "Left out: this hold from $dropped" else "Nothing to leave out: no side of a hold is being asked for now (or it's the only one left: Skip this leaves the hold)"
+        levelsDirty = true; logHolds()
     }
 
     /** Something went wrong the person should know of (a photo that couldn't be saved). */
@@ -908,7 +909,8 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
                     val id = session.markHold(world, block)
                     event("mark", "id" to id)
                     marking = false; levelsDirty = true
-                    note = if (id == null) "" else "Marked: it's asked for close up, and once the capture is meshed it's a hold of yours there, in a set of beta"
+                    if (id != null) { lastMark = id; lastMarkT = nowT }
+                    note = if (id == null) "" else "Marked a hold: once meshed, it's in a set of beta of yours. Undo mark takes it back"
                 }
             }
             else -> {}
@@ -956,6 +958,9 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
 
     fun addPoint(x: Double, y: Double, z: Double) {
         if (cloud.size >= CLOUD_MOST) return
+        // only what's near the phone: The Crack V4's filled up in its first 70 s, during the turn on the spot, with
+        // scenery up to 100 m off, and had nothing of the rock its photos were of
+        lastPose?.let { at -> if (kotlin.math.hypot(x - at.centre.x, z - at.centre.z) > CLOUD_FAR_M) return }
         val key = ((round(x / CELL_M).toLong() and 0x1fffff) shl 42) or ((round(y / CELL_M).toLong() and 0x1fffff) shl 21) or (round(z / CELL_M).toLong() and 0x1fffff)
         if (!cloud.containsKey(key)) cloud[key] = Vec3(x, y, z)
     }
@@ -1105,20 +1110,32 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
 
     private fun frameAt(pose: CameraPose, tracking: Boolean, gyroRadS: Double, exposureS: Double, t: Double, uprightDeg: Int,
                         accel: Vec3?, sensorOrientation: Int, stillLens: Lens?): FlowOut {
-        lastPose = pose
+        lastPose = pose; nowT = t
         // tracking that was lost for more than a moment may have come back with its world somewhere else: photos and points
         // from then on are another spell's, tied to the earlier ones by what they show rather than by where the phone says it was
         if (!tracking) { if (tracked && lostAt == null) lostAt = t } else {
             if (lostAt?.let { t - it >= LOST_S } == true) {
                 past += cloud.values.map { it to block }; cloud.clear(); block++
+                session.orbit?.lap?.newSpell()
                 newSpell(t - lostAt!!)
+            } else if (lostAt != null && (phase == Phase.CAPTURE || phase == Phase.SCENERY) && gym == null && sweep == null) {
+                // a blink: its world kept, but places in it may have jumped (The Crack V4's by 47 cm, over 0.07 s), so a new
+                // spell for them, whose down is the last one's: which way is up doesn't jump. Not in a gym, whose holds
+                // are found in one spell's world, nor during the turn on the spot, which a new spell would start again
+                past += cloud.values.map { it to block }; cloud.clear(); block++
+                session.carryLevel(block, block - 1)
+                session.orbit?.lap?.newSpell()
+                event("spell", "n" to block, "lost_s" to t - lostAt!!, "blink" to true)
+                trace("spell", "n" to block, "blink" to true)
             }
             lostAt = null; tracked = true
         }
         val base = ui.copy(phase = phase, kept = session.shotCount, scenery = session.sceneryCount, rejected = rejected, note = note, sensors = sensorNote, auto = session.auto, steadiness = session.steadiness, wide = wide, marking = marking,
             reach = when (reach) { 1 -> "whole rock"; 2 -> "its climbs"; else -> "only the holds of $setName" }, card = cardNext, target = "", canCard = false, askMore = 0,
             pairs = session.taps.size, tracking = tracking, level = null, tieLeft = tieLeft, unplaced = session.unplacedScenery(firstSpell),
-            downNote = downNote, turnAgain = turnAgainAsked, gym = gymUi(), locate = locateUi(), sweep = sweep != null)
+            downNote = downNote, turnAgain = turnAgainAsked, gym = gymUi(), locate = locateUi(), sweep = sweep != null,
+            canUnmark = lastMark != null && t - lastMarkT < UNDO_MARK_S,
+            map = session.orbit?.lap?.map(pose), stops = session.orbit?.lap?.stopCount ?: 0, lapLeft = session.orbit?.lap?.unfinished() ?: "")
         if (!tracking) {
             ui = base.copy(text = "Hold on: the phone is finding where it is. Move it slowly, looking at the rock.", turnX = 0.0, turnY = 0.0)
             return FlowOut(ui, null, false, 0f, null, emptyList(), false)
@@ -1174,9 +1191,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
                     LevelUi(turn.states().toList(), turn.facing, turn.wobbleNow, turn.wobbleTurn, LevelTurn.WOBBLE_OK, agree, levelLimit, gyroRadS > LevelTurn.MAX_TURNING,
                         own, from, LEVEL_LIMITS.firstOrNull { it > levelLimit }?.let { helps(it) } ?: false, levelLimit > LEVEL_LIMITS.first(), helps(levelLimit)) } else null
                 ui = base.copy(phase = phase, note = note, turnX = 0.0, turnY = 0.0, total = turn.sectors, done = if (phase == Phase.LEVEL) turn.filled else turn.sectors,
-                    level = lvl, text = "To find which way is down: turn slowly all the way round on the spot, the phone held as for a photo. " +
-                        "It needn't be upright, only steady and at the same angle to you all the way round" +
-                        if (panorama) "" else ". The camera only follows where the phone points: no photos are kept during the turn")
+                    level = lvl, text = "Turn slowly all the way round on the spot, the phone steady and held as for a photo")
                 // and a frame for each step of the turn, for a panorama of what's far off
                 val grab = if (panorama && !grabbing && pano.wanted(pose, sceneryBlurPx(gyroRadS, exposureS, pose.lens.fx) <= STEADY_SCENERY_PX)) "pano" else null
                 if (grab != null) grabbing = true
@@ -1218,7 +1233,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
                 return framing(pose, gyroRadS, t, base)
             } else {
                 ui = base.copy(text = if (gym?.all == true) "Tap a hold to add to the gym's library, from wherever you see it whole. Then walk up to it: it's asked for from each side in turn"
-                    else if (gym != null) "Tap a hold of the climb you're capturing: its colour picks out the rest of its holds" else "Tap the middle of the rock")
+                    else if (gym != null) "Tap a hold of the climb you're capturing: its colour picks out the rest of its holds" else "Tap the middle of the rock")     // a capture of a mesh with no guide
                 return FlowOut(ui, null, false, 0f, null, emptyList(), false)
             }
             Phase.CAPTURE -> {
@@ -1248,7 +1263,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
                 val shoot = (if (cardNext) pressed else out.shoot || pressed) && !inFlight
                 if (shoot) { inFlight = true; autoShot = !pressed; shotAt = t; wantShot = false; cardShot = cardNext; shootAt = trace?.now() ?: -1.0
                     trace("shoot", "auto" to out.shoot, "pressed" to pressed, "card" to cardNext, "blur_px" to out.blurPx, "steady_s" to out.steadyS, "target" to target); event("shoot", "auto" to out.shoot, "still" to out.still, "card" to cardNext, "blur_px" to out.blurPx, "steady_s" to out.steadyS, "steadiness" to session.steadiness.key, *(out.smear?.fields() ?: emptyArray())) }
-                else if (wantShot && !steady) ui = ui.copy(text = "Hold still: the photo is taken as soon as the phone is steady")
+                else if (wantShot && !steady) ui = ui.copy(text = "Hold still")
                 ui = ui.copy(waiting = wantShot, note = note, ring = session.ringNow, flash = t - shotAt < FLASH_S)
                 // ticks while a photo from here would add nothing, quiet for a moment round each photo, so its ding is heard alone
                 val tick = out.redundant && !shoot && !inFlight && t - lastTick >= TICK_S && t - lastShotT >= TICK_S
@@ -1264,9 +1279,11 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         inFlight = false
         lastShotT = s.t
         // the points found of what it shows, all told, one to each 5 cm: how much of it the tracking could make out
-        val cells = cloud.values.count { p -> s.pose.project(p)?.let { it.depth in 0.1..12.0 && it.u in 0.0..s.pose.lens.w.toDouble() && it.v in 0.0..s.pose.lens.h.toDouble() } == true }
+        val depths = cloud.values.mapNotNull { p -> s.pose.project(p)?.takeIf { it.depth in 0.1..12.0 && it.u in 0.0..s.pose.lens.w.toDouble() && it.v in 0.0..s.pose.lens.h.toDouble() }?.depth }
+        val cells = depths.size
+        val depthM = if (depths.size >= DEPTH_FROM) depths.sorted()[depths.size / 2] else null
         val judged = kotlin.time.TimeSource.Monotonic.markNow()
-        val out = session.shot(s.copy(arSession = spell(s.arSession), card = s.card || cardShot, arPoints = s.arPoints ?: trackedNow, arCells = cells))
+        val out = session.shot(s.copy(arSession = spell(s.arSession), card = s.card || cardShot, arPoints = s.arPoints ?: trackedNow, arCells = cells, depthM = depthM))
         event("shot", "name" to out.record.name, "kept" to out.kept, "why" to out.why.joinToString("; ").ifEmpty { null }, "helped" to out.helped.size,
             "notes" to out.record.notes.joinToString("; ").ifEmpty { null }, "sharp" to s.stats?.sharp, "exposure_s" to s.exposureS, "iso" to s.iso, "focus_m" to s.focusM,
             "corners" to out.record.blob.feat?.n, "tried" to out.record.blob.feat?.tried, "best_links" to out.record.blob.feat?.best, "ar_pts" to out.record.blob.feat?.arPts,
@@ -1294,14 +1311,22 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         cardShot = false
         logHolds(s.pose)
         // a gym capture doesn't ask for the compass to be calibrated: its facing hardly matters indoors (Calibrate still can)
-        sensorNote = out.record.notes.filter { gym == null || it != Sensors.CALIBRATE_NOTE }.joinToString(" · ")
-        val how = if (autoShot) "taken by itself (Auto)" else "taken"
+        // only what can be done something about there: calibrating the compass, outdoors. The rest (gravity, the compass
+        // otherwise, down's agreement, GPS, light, matching, tracked points) is in the record and the log, for the server
+        sensorNote = out.record.notes.filter { gym == null && it == Sensors.CALIBRATE_NOTE }.joinToString(" · ")
+        // the flash and the count say a photo was kept; one not kept says why in a word (the log has it all)
         if (out.kept) {
-            note = "Photo ${session.shotCount} $how and kept"; levelsDirty = true
-            if (newHolds > 0 && gym != null) note += ". ${holdsSaid(gym.unchecked.size)} found to check (grey rings): " +
+            note = ""; levelsDirty = true
+            if (newHolds > 0 && gym != null) note = "${holdsSaid(gym.unchecked.size)} found to check (grey rings): " +
                 "only those you keep are asked for close up"
         }
-        else { rejected++; note = "Not kept, the photo $how: ${out.why.joinToString("; ")}." }
+        else { rejected++; note = "Not kept: " + (out.why.firstOrNull()?.let { w -> when {
+            "moving" in w || "turning" in w || "soft" in w -> "blurred"
+            "bright" in w -> "too bright"
+            "dark" in w -> "too dark"
+            "lost track" in w -> "the phone lost track"
+            else -> w.substringBefore(":")
+        } } ?: "") }
         return out
     }
 
@@ -1390,12 +1415,16 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         const val ZOOM_MOST = 25.0
         const val CELL_M = 0.05             // tracked points are kept one to each of these
         const val PLACE_EVERY_S = 1.0       // how often a capture of holds puts its tapped holds by the tracked points
-        const val CLOUD_MOST = 20000
+        const val CLOUD_MOST = 40000
+        const val CLOUD_FAR_M = 8.0         // tracked points further than this from the phone (across the ground) aren't kept
         const val FRAME_EVERY_S = 0.4       // how often what the picture frames is worked out again, in a gym capture with no tapping
         const val REFINE_POINTS = 2000
         const val REFINE_LEAST = 150
         const val REFINE_EVERY_S = 3.0
-        const val LOST_S = 1.0              // tracking lost for longer than this starts a new spell: shorter is a blink, with its world kept
+        const val UNDO_MARK_S = 30.0        // Undo mark is offered this long after marking a hold
+        const val DEPTH_FROM = 20           // tracked points in a photo for their middle depth to say how far off what it shows is
+        const val LOST_S = 1.0              // tracking lost for longer than this starts a new spell; shorter is a blink, also a new
+                                            // spell while photos are taken outdoors, with the down found carried over (carryLevel())
         const val FLASH_S = 0.25            // how long the screen flashes as a photo is taken
         const val TICK_S = 0.8              // how often the tick sounds, while a photo from where the phone is would add nothing
         const val WAIT_S = 8.0              // how long a press of Take waits for the phone to hold still

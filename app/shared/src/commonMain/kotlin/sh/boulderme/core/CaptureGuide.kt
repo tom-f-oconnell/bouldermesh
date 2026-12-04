@@ -7,13 +7,16 @@ package sh.boulderme.core
  */
 object CaptureGuide {
     const val TITLE = "How a capture goes"
+    /** What Settings' Steady says, in both apps: how still the phone has to be for a photo, in every kind of capture. */
+    const val STEADY = "How still the phone has to be for a photo, in every kind of capture: relaxed to begin with, strict for " +
+        "the sharpest photos where holding still is easy, off for at once."
 
     /**
      * A kind of capture, each with its own steps and its own "Don't show again" (`key`). A gym climb's holds are always
      * asked for close up; a mesh got from the server is added to as an outdoor one, gym or not, as the app can't tell.
      */
     enum class Kind(val key: String, val title: String) {
-        OUTDOOR_NEW("outdoor_new", "An outdoor capture"),
+        OUTDOOR_NEW("outdoor_new2", "An outdoor capture"),       // 2: a lap of stops, not rings and sides (Dec 3), so it's shown again
         OUTDOOR_ADD("outdoor_add", "Adding to a mesh"),
         CLOSEUPS("closeups", "Hold closeups"),
         GYM_NEW("gym_new", "A gym capture"),
@@ -37,11 +40,9 @@ object CaptureGuide {
     }
 
     private val TURN = "1. Turn on the spot" to
-        "First the app finds which way is down. Hold the phone as for a photo and turn slowly all the way round " +
-        "where you stand, pausing as you face each way. It needn't be upright, only steady and at the same angle " +
-        "to you all the way round: elbows in helps.\n" +
-        "A direction read unsteadily is shown to be faced again. If it won't finish, Looser asks less of it. " +
-        "Skip trusts the phone's own down instead, which is less exact."
+        "First the app finds which way is down: hold the phone as for a photo and turn slowly all the way round where " +
+        "you stand, pausing as you face each way (elbows in helps). If it won't finish, Looser asks less of it; Skip " +
+        "trusts the phone's own down, less exactly."
 
     private val LINE_UP = "2. Line up the mesh" to
         "A small model of the mesh appears. Tap a spot on it that you can find on the real rock, then tap that " +
@@ -50,7 +51,14 @@ object CaptureGuide {
         "Bring it here (back as it first was) help too.\n" +
         "Then check that the coloured mesh sits on the rock, and press It fits: start (or Add a spot)."
 
-    private val MIDDLE = "2. Tap the middle" to "Tap the middle of the rock on the screen."
+    private val LAP = "2. One lap of stops" to
+        "If there's room, start a few steps back with two or three photos of the whole rock. Then stop about 2-3 m " +
+        "from it, feet planted, and fan the phone across the rock and up and down, some held high and some low: about " +
+        "ten photos. Take closeups of what you can reach from the same stop, with one on the way in.\n" +
+        "Then a step along, about a metre, and the same again: all the way round, and two stops past where you began. " +
+        "Take smaller steps at corners and in tight spots. The map shows your stops, and its gaps what's left.\n" +
+        "With Auto on, photos take themselves whenever the phone points somewhere new; Take takes one yourself. " +
+        "Mark a hold, then a tap on it, adds a hold of yours to the mesh's beta (Undo mark takes it back)."
 
     private val HOLD = "2. Tap one of the climb's holds" to
         "Tap right on a hold of the climb you're capturing. Its colour picks out the climb's other holds in each photo " +
@@ -58,10 +66,10 @@ object CaptureGuide {
 
     private val PHOTOS = "3. Take photos" to
         "The words and arrows at the top say where to stand and where to point. With Auto on, each photo is " +
-        "taken by itself once the phone is steady and the view adds something; Take takes one yourself. Steady: says " +
-        "how steady: relaxed to begin with, strict for the sharpest photos where holding still is easy, off for at once.\n" +
-        "Skip this passes over a part you can't get to, and Can't reach that side over a whole side. Doing: " +
-        "switches what counts: the whole rock, or only its climbs. Mark a hold asks for close photos of a hold you tap."
+        "taken by itself once the phone is steady and the view adds something; Take takes one yourself (how steady " +
+        "is in Settings).\n" +
+        "Skip this passes over a part you can't get to. Doing: switches what counts: the whole rock, or only its " +
+        "climbs. Mark a hold asks for close photos of a hold you tap (Undo mark takes it back)."
 
     private val CLOSE = "3. Photograph the holds close up" to
         "The words and arrows at the top lead you to each of the set's holds in turn, asking for it from close, all " +
@@ -116,14 +124,15 @@ object CaptureGuide {
     private val SCENERY = "Scenery (if you like)" to
         "Scenery has you walk round the rock filming its surroundings. Back to the rock returns to the photos."
 
-    private val FINISH = "4. Finish and upload" to
+    private val FINISH = finish(4)
+    private fun finish(n: Int) = "$n. Finish and upload" to
         "Finish keeps the photos on the phone, to upload then or later from the home screen (Settings can " +
         "keep uploads to Wi-Fi). The mesh is made on the server: Check if meshed says when it's ready, and " +
         "Get meshes… gets it to view."
 
     /** The steps of a kind of capture. */
     fun steps(kind: Kind): List<Pair<String, String>> = when (kind) {
-        Kind.OUTDOOR_NEW -> listOf(TURN, MIDDLE, PHOTOS, SCENERY, FINISH)
+        Kind.OUTDOOR_NEW -> listOf(TURN, LAP, SCENERY, finish(3))
         Kind.OUTDOOR_ADD -> listOf(TURN, LINE_UP, PHOTOS, SCENERY, FINISH)
         Kind.CLOSEUPS -> listOf(TURN, LINE_UP, CLOSE, FINISH)
         Kind.GYM_NEW -> listOf(TURN, HOLD, GYM_PHOTOS, FINISH)
