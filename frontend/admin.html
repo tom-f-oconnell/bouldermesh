@@ -538,7 +538,8 @@
     <div id="people-signin"></div>
     <div class="inline" style="margin-top:8px">An account may hold at most <input type="number" id="users-quota" min="0" step="100" style="width:100px"> MB of what it
       added <small class="note">(approved things don't count; an account's own quota, in the table, goes before this)</small></div>
-    <div id="added-list"></div>
+    <div id="added-waiting"></div>
+    <details id="added-all"><summary id="added-all-sum">Everything added by people</summary><div id="added-list"></div></details>
     <div class="grid">
       <div><label>Invite as</label><select id="inv-role"><option value="user">a user</option><option value="moderator">a moderator</option><option value="uploader">an uploader (a user, pre-approved)</option><option value="editor">an editor</option><option value="owner">an owner (an editor who may also delete)</option><option value="george">george (a user; the apps use only the screen's top half)</option></select></div>
       <div><label>A note, for you <small>(who it's for)</small></label><input type="text" id="inv-note" maxlength="200"></div>
@@ -1846,11 +1847,17 @@ function renderPeople(u, site){
   const state = x => (x.deleted_at ? `<span class="warn">deleted by its owner</span> ${when(x.deleted_at)}; was ` : '')
     + (x.approved === 1 ? (x.approved_by === 'pre-approved' ? 'pre-approved' : `approved by ${esc(x.approved_by || 'the owner')}`) : x.approved === -1 ? `<span class="bad">declined</span> by ${esc(x.approved_by || 'the owner')}` : '<span class="warn">waiting to be approved</span>')
     + `<div class="note">${esc(made(x))}${x.adds_to ? ` · adds to mesh ${esc(x.adds_to)}` : ''}</div>`;
-  $('#added-list').innerHTML = added.length ? `<table><tr><th>Added by people</th><th>By</th><th>When</th><th>State</th><th>Photos</th><th>Size</th><th></th></tr>${
-    added.map(x => `<tr><td>${site ? `<a href="${esc(site.replace(/\/$/, ''))}/added/${esc(x.id)}" target="_blank" rel="noopener" title="Its photos, on the site">${esc(x.name)}</a>` : esc(x.name)}${x.device ? `<div class="note">${esc(x.device)}</div>` : ''}</td><td>${esc(x.user || '(no account)')}</td><td>${when(x.created)}</td><td>${state(x)}</td><td>${x.photos}</td><td>${size(x.bytes)}</td>
+  // those waiting to be approved in a list of their own, always open; everything (them too) in one closed until opened,
+  // which stays as it was left when the page redraws
+  const table = (rows, head) => `<table><tr><th>${head}</th><th>By</th><th>When</th><th>State</th><th>Photos</th><th>Size</th><th></th></tr>${
+    rows.map(x => `<tr><td>${site ? `<a href="${esc(site.replace(/\/$/, ''))}/added/${esc(x.id)}" target="_blank" rel="noopener" title="Its photos, on the site">${esc(x.name)}</a>` : esc(x.name)}${x.device ? `<div class="note">${esc(x.device)}</div>` : ''}</td><td>${esc(x.user || '(no account)')}</td><td>${when(x.created)}</td><td>${state(x)}</td><td>${x.photos}</td><td>${size(x.bytes)}</td>
       <td>${x.deleted_at ? `<button class="sec" data-sub="keep" data-id="${esc(x.id)}" title="Undo its owner's delete: it becomes the site's, approved">Keep for the site</button> <button class="danger" data-sub="remove" data-id="${esc(x.id)}" data-name="${esc(x.name)}">Remove for good</button>`
-        : !x.approved ? `<button data-sub="approve" data-id="${esc(x.id)}">Approve</button> <button class="sec" data-sub="decline" data-id="${esc(x.id)}">Decline</button>` : ''}</td></tr>`).join('')}</table>`
-    : '<div class="note">Nothing added by people yet.</div>';
+        : !x.approved ? `<button data-sub="approve" data-id="${esc(x.id)}">Approve</button> <button class="sec" data-sub="decline" data-id="${esc(x.id)}">Decline</button>` : ''}</td></tr>`).join('')}</table>`;
+  const waiting = added.filter(x => !x.approved && !x.deleted_at);
+  $('#added-waiting').innerHTML = waiting.length ? table(waiting, 'Waiting to be approved') : '<div class="note">Nothing added by people waits to be approved.</div>';
+  $('#added-all').hidden = !added.length;
+  $('#added-all-sum').textContent = `Everything added by people (${added.length})`;
+  $('#added-list').innerHTML = added.length ? table(added, 'Added by people') : '';
   if (!peopleEditing || peopleDrawnFor !== peopleEditing) {
     peopleDrawnFor = peopleEditing;
     $('#people-list').innerHTML = u.list.length ? `<table><tr><th>Name</th><th>Role</th><th>Areas</th><th>Quota (MB)</th><th title="What it added that isn't approved, of what it may hold">Used</th><th title="What it adds is meshed next, as Mesh next does: once it's approved, or at once for those pre-approved">Mesh next</th><th>Accepted the terms</th><th>Devices</th><th>Last seen</th><th>Closed</th><th></th></tr>${
@@ -1924,13 +1931,15 @@ $('#gps-areas-match').onclick = async () => {
   try { const r = await call('/api/admin/actions/area', { do: 'match-all' }); render(r); msg(r.result, 6000); }
   catch (e) { msg(e.message, 8000); }
 };
-$('#added-list').addEventListener('click', async ev => {
+const onAdded = async ev => {
   const d = ev.target.dataset;
   if (!d.sub) return;
   if (d.sub === 'remove' && !await askDanger(`Remove "${d.name}" for good?`, 'Everything in it is deleted from this server. It can\'t be put back.', 'Remove for good')) return;
   try { render(await call('/api/admin/actions/submission', { id: d.id, do: d.sub })); msg({ approve: 'Approved', decline: 'Declined', keep: 'Kept for the site', remove: 'Removed' }[d.sub]); }
   catch (e) { msg(e.message, 8000); }
-});
+};
+$('#added-list').addEventListener('click', onAdded);
+$('#added-waiting').addEventListener('click', onAdded);
 $('#people-list').addEventListener('change', async ev => {     // Mesh next: saved as it's ticked
   const id = ev.target.dataset.pnext;
   if (!id) return;
