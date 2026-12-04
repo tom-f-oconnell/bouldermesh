@@ -72,8 +72,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #acctdlg .paircode{font:600 20px ui-monospace,Menlo,Consolas,monospace;letter-spacing:1px;user-select:all;overflow-wrap:anywhere}
   #acctdlg .added{border-top:1px solid var(--line);padding:6px 0;font-size:13px;gap:6px;flex-wrap:wrap} #acctdlg .added small{color:var(--mute)}
   #me{max-width:12em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  #outdated{background:#ffd84d;color:#2a2200;border-color:#e0b800}
-  #outdated[hidden]{display:none}
+  #outdated,#vstale{background:#ffd84d;color:#2a2200;border-color:#e0b800}
+  #outdated[hidden],#vstale[hidden]{display:none}
   #bpick{background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:8px;width:min(520px,calc(100vw - 32px));box-sizing:border-box;padding:16px;max-height:calc(100vh - 48px)}
   #bpick::backdrop{background:rgba(0,0,0,.5)} #bpick p{font-size:13px;margin:0 0 10px} #bpick a{color:var(--acc)} #bpick .note{color:var(--mute)}
   #bpick .bitem{display:grid;grid-template-columns:auto 1fr;grid-auto-flow:dense;align-items:center;gap:3px 10px;width:100%;text-align:left;margin:0 0 8px;padding:9px 11px;
@@ -1031,6 +1031,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
       <button class="sm sec" id="vrandom" title="Another mesh, picked at random"><span class="long">Random mesh</span><span class="short">Random</span></button>
       <button class="sec sm" id="vnearby" disabled title="Shows the meshes near this one around it, placed by their coordinates, at their real size and facing as best known" aria-expanded="false">Nearby</button>
       <button class="sec sm" id="vmap">Map</button>
+      <button class="sm" id="vstale" hidden>⟳ Reload</button>
       <!-- put away for now: its code stays -->
       <button class="sec sm" id="vsway" hidden disabled title="Rocks the view a few degrees either way from where it is now, to show off that it's 3D. Dragging or scrolling stops it.">Sway</button>
       <select id="vfrom" style="display:none;width:auto" title="A boulder's own mesh is made from the photos of every climb on it: this looks at it from where one climb's own photos (its page's and its videos') were taken"></select>
@@ -4258,6 +4259,7 @@ async function loadGltfWithTexture(url, base, label, first = 0){
   return { gltf, note };
 }
 let shownMesh = null;    // the id of the mesh in the viewer, if it's one of ours
+let loadedV = {};     // the mesh last loaded into the viewer: its id, its files' version then, and whether it was replaced then
 // An editor's mesh files, shown from this device before any of it is uploaded (previewLocal() below):
 // {files, main, urls: each file's name in lower case to its object URL, url: main's, size, before: {id, climb} of the
 // mesh shown before it, abort: an AbortController while it uploads, sent: all of it has gone, and only the answer is awaited,
@@ -7781,8 +7783,9 @@ function viewMesh(id, from, via = '', climb = null){
   const own = m.climbs.filter(c => !c.shared), on = m.boulder_climbs || [];
   const label = soleClimb(m) ? meshTitle(m) : m.name + (own.length ? ` — ${own.map(c => c.name).join(', ')}` : on.length ? ` — ${plural(on.length, 'climb')}` : '');
   // the mesh in the viewer already: shown as it is, not loaded again
-  const pending = id === shownMesh && current?.userData.meshId === id && !loadingView && !localMesh && !nearby && !cmp && !thumbMode
-    ? reshowMesh(id, climb !== climbWas) : loadMeshUrl(`/meshes/${id}/${m.filename}`, m.filename, label, id);
+  const same = id === shownMesh && current?.userData.meshId === id && !loadingView && !localMesh && !nearby && !cmp && !thumbMode;
+  if (!same) { loadedV = { id, v: m.v || null, replaced: !!m.replaced_by }; $('#vstale').hidden = true; }
+  const pending = same ? reshowMesh(id, climb !== climbWas) : loadMeshUrl(`/meshes/${id}/${m.filename}`, m.filename, label, id);
   navWrite();     // the right side as loading it left it
   const firstClimb = climb || from || own[0]?.id || on[0]?.id || null;
   $('#vclimb').hidden = !firstClimb; $('#vclimb').dataset.climb = firstClimb || '';
@@ -7914,7 +7917,8 @@ async function loadBeta(){
   catch (e) { if (!noSignal(e)) throw e; r = { found: st.found, available: false, sets: st.loaded || [], offline: true }; }     // the app's copy kept with none
   if (betaState !== st) return;     // hidden, or another mesh's started, while it came
   const fresh = !betaState.found || (r.found?.videos || []).length !== (betaState.found?.videos || []).length;
-  Object.assign(betaState, { found: r.found, available: r.available, offline: !!r.offline, ...(r.climbs ? { climbs: r.climbs } : {}) });
+  Object.assign(betaState, { found: r.found, available: r.available, offline: !!r.offline, ...(r.climbs ? { climbs: r.climbs } : {}),
+    ...(r.fresh ? { fresh: r.fresh } : {}) });
   if (!betaState.unsaved && !betaState.syncing) {     // not over holds on their way to the server
     betaState.loaded = r.sets || [];
     betaState.sets = withDrafts(betaState, betaState.loaded);
@@ -11631,8 +11635,25 @@ if (isOwner() && PAGE_BUILD && !APP && !embedMode && !thumbMode) {
     } catch {}     // the server restarting: asked again next time
   };
   $('#outdated').onclick = () => location.reload();
-  setInterval(checkBuild, 60000);
-  document.addEventListener('visibilitychange', checkBuild);
+  // and the viewer's own: a yellow Reload beside Map once the mesh in view, or its beta, changed on the server since
+  const checkView = async () => {
+    const id = shownMesh, b = $('#vstale');
+    if (document.hidden || !id || localMesh || !b.hidden || loadedV.id !== id) return;
+    try {
+      const r = await api(`/api/meshes/${id}/fresh`);
+      if (shownMesh !== id || loadedV.id !== id) return;
+      const why = [r.replaced_by && !loadedV.replaced && 'a newer version of this mesh was made',
+        !r.replaced_by && loadedV.v && r.v && r.v !== loadedV.v && "this mesh's files changed",
+        betaState?.mid === id && betaState.fresh && r.beta !== betaState.fresh && 'its beta changed'].filter(Boolean);
+      if (!why.length) return;
+      b.title = `Since this was opened, ${why.join(', and ')}: reload to see it${r.replaced_by && !loadedV.replaced ? ' (opens the newest version)' : ''}`;
+      b.onclick = () => r.replaced_by && !loadedV.replaced ? location.assign(`/m/${id}?newest`) : location.reload();
+      b.hidden = false;
+    } catch {}
+  };
+  const checkAll = () => { checkBuild(); checkView(); };
+  setInterval(checkAll, 60000);
+  document.addEventListener('visibilitychange', checkAll);
 }
 const inviteCode = new URLSearchParams(location.search).get('invite');
 if (statusCache.editing === 'token' && !thumbMode && !embedMode) {      // accounts are only on a site with an editing token

@@ -5000,6 +5000,30 @@ def mesh_versions(mid: str, mode: str, filename: str) -> tuple[str, str]:
     return v, token(rec["pictured"]) if rec and "pictured" in rec else v
 
 
+BETA_FILES = (beta_mod.FILE, beta_mod.HOLDS_FILE, beta_mod.POSES_FILE, beta_mod.SETS_FILE, beta_mod.EDITS_FILE, body_mod.FILE)
+
+
+def mesh_freshness(mid: str) -> dict | None:
+    """For the owner's viewer to see what it shows is out of date: the mesh's files' version (mesh_version(), as its
+    row's "v"), the newer mesh replacing it, and a token for its beta, which changes with any of its files (BETA_FILES,
+    and each go's body). None if there's no such mesh."""
+    row = q("SELECT id, source, filename, replaced_by FROM meshes WHERE id=?", mid, one=True)
+    if not row:
+        return None
+    try:
+        v = mesh_version(mid, texture_mode(mid, row["source"]), row["filename"])
+    except Exception:
+        v = None
+    d, parts = MESHES / mid, []
+    for f in sorted([*(MESHES / mid / n for n in BETA_FILES), *d.glob(body_mod.GO_FILE.format(key="*"))]):
+        try:
+            st = f.stat()
+            parts.append(f"{f.name}:{st.st_size}.{st.st_mtime_ns}")
+        except OSError:
+            pass
+    return {"v": v, "replaced_by": row["replaced_by"], "beta": hashlib.sha1("|".join(parts).encode()).hexdigest()[:12]}
+
+
 def mesh_version(mid: str, mode: str, filename: str) -> str:
     """mesh_versions()' first: what its files' addresses carry."""
     return mesh_versions(mid, mode, filename)[0]
@@ -20465,6 +20489,12 @@ class Handler(BaseHTTPRequestHandler):
                 if m[1] not in _body_bumped:    # opened: its bodies first (not waited for)
                     threading.Thread(target=body_bump, args=(m[1],), daemon=True).start()
                 return self.send_json(mesh_lines(m[1], not READ_ONLY and (not EDIT_TOKEN or self.is_editor())))
+            m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/fresh", p)
+            if m:   # the owner's viewer: whether what it shows of a mesh is out of date (mesh_freshness())
+                if not self.is_owner():
+                    return self.send_json({"error": "the site's owner only"}, 403)
+                got = mesh_freshness(m[1])
+                return self.send_json(got) if got else self.send_json({"error": "not found"}, 404)
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/beta", p)
             if m:   # what each video's climber did, and the holds marked by hand
                 if not (MESHES / m[1]).is_dir():
@@ -20495,7 +20525,8 @@ class Handler(BaseHTTPRequestHandler):
                         v["stature"] = sizes[v["url"]]
                     v["climbs"] = [r["climb_id"] for r in q("SELECT climb_id FROM climb_videos WHERE url=?", v.get("url")) if r["climb_id"] in climbs] if v.get("url") else []
                 return self.send_json({"found": found, "marked": {"holds": sets[0]["holds"], "updated": sets[0].get("updated")} if sets else {"holds": []},
-                                       "sets": sets, "climbs": climbs, "available": beta_mod.available()})
+                                       "sets": sets, "climbs": climbs, "available": beta_mod.available(),
+                                       "fresh": (mesh_freshness(m[1]) or {}).get("beta") if self.is_owner() else None})
             if p == "/api/account/beta":    # this account's sets of beta, on every mesh, and how each shows
                 me = self.who()
                 if not me or me["id"] is None:
