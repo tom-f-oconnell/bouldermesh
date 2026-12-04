@@ -4520,3 +4520,36 @@ The sides of a hold a camera never saw (a pass from the right leaves each hold's
 of the same shape turned other ways, if any). The kicker and its footholds as a second plane. A model in the site:
 nothing reads these files yet, and they're of the maker's layout and others' videos, so they stay on hal.
 
+
+## Matching a phone capture's photos near each other (`backend/nearpairs.py`)
+
+Matching every pair of a capture's photos grows with the square of their number. For The Crack V4's 907 photos (Dec 3,
+2026) it was 410,871 pairs and 70 minutes on hal's 3090, and only 9% of the pairs had any matches that held up. The
+phone's tracking already says where each photo was taken and which way it looked, so a capture is matched only in the
+pairs that tracking says can share anything, plus enough to tie together what it can't vouch for.
+
+**Tested by placing The Crack from each choice's matches** (taken out of the every-pair database, so matching itself
+was the same), with the pipeline's mapper (experiments: `/data/tom/bm-nearmatch-1203`):
+
+| Pairs matched | Share | Placed | Mean error | Cameras vs every pair (median / p90 of spread) |
+|---|---|---|---|---|
+| Every pair (stopped at 2 h, still placing) | 100% | 876 | 0.78 px | n/a |
+| 40 nearest by place and direction | 8% | 907 | 0.74 px | 0.16% / 0.26% |
+| By stop, 2 photos a stop with every stop's | 17% | 906 | 0.77 px | 0.13% / 0.22% |
+| By stop, 3 a stop | 24% | 907 | 0.78 px | 0.15% / 0.24% |
+
+**What's matched** is the union of the cheap kinds, so no one of them has to be right alone:
+- each photo's 40 nearest in its spell of tracking (a metre apart as much as 30° turned), and the next 5 it took;
+- the stops (photos taken one after another within 0.6 m), 2 of each looking as differently as can be, with every
+  other stop's 2, across spells too: places aren't comparable across a loss of tracking, and before the Dec 3 apps a
+  blink could move them 47 cm within one;
+- a photo the phone didn't place (web photos, another camera's, those taken with tracking limited) with every photo.
+
+That was 35,548 pairs (8.7%) for The Crack, matched in 5.7 minutes on a shared 3090 instead of 70. Photos ending up with
+fewer than 5 pairs of 50 inliers are counted; where over 5% of them are, those are matched with every photo again. Some
+are weak whatever is matched (17 of The Crack's with every pair; 26 with these). Captures with fewer than 60 placed
+photos, and internet collections, match every pair as before. The choice and its counts are in the mesh's
+`mapper.json`, under `pairs`.
+
+MESH_RULES wasn't raised (the user, Dec 4): meshes made before matched every pair, which finds at least as much, so
+there's nothing to remake.

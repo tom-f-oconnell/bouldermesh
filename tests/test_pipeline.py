@@ -35,6 +35,9 @@ w("I20261030 07:48:14.438452   107 feature_matching.cc:231] Matching block [2/2,
 assert frac("matching") == 0.5, frac("matching")
 w("I20261120 21:15:16.901552   266 pairing.cc:214] Processing block [2/2, 2/2]")     # COLMAP 4.2.1's
 assert frac("matching") == 0.75, frac("matching")
+w = pipeline._matching(t)
+w("I20261204 15:28:44.044898   209 pairing.cc:430] Processing block [3/30]")      # matches_importer's (nearpairs.py)
+assert detail("matching") == "block 3 of 30", detail("matching")      # (the bar never goes back)
 
 w = pipeline._mapper(t, 72)
 w("Registering image #47 (18)")

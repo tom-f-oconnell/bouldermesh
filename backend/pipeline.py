@@ -107,6 +107,7 @@ UNTIED = 15             # a camera the global mapper leaves seeing fewer of its 
 GLOBAL_GPU_MIN_FREE_MB = 1000
 SOLVE = re.compile(r"BENCH_(BA|GP) images=(\d+)\b.*?device=(\w+)")     # each solve, as the image's patched COLMAP 4 logs it
 DENSE_TIME_FILE = "dense-time.json"   # in work/: how long densifying took ({seconds}), its run's last part if interrupted
+NEAR_FILE = "nearpairs.json"    # in work/: how a phone capture's pairs to match were chosen (_match_near()), into MAPPER_FILE
 MAPPER_FILE = "mapper.json"     # in work/, then beside the mesh: which mapper placed its cameras, and why (_global_mapper())
 # OpenMVS binaries are usually installed under /usr/local/bin/OpenMVS
 _MVS_DIRS = [os.environ.get("OPENMVS_BIN", ""), "/usr/local/bin/OpenMVS", "/usr/local/bin", "/usr/bin"]
@@ -605,12 +606,13 @@ def _phases(tracker: Tracker, key: str, *phases: tuple[str, float, float]) -> Ca
 
 
 def _matching(tracker: Tracker) -> Callable[[str], None]:
-    rx = re.compile(r"(?:Matching|Processing) block \[(\d+)/(\d+), (\d+)/(\d+)\]")     # 3.9.1's, 4.2.1's
+    # 3.9.1's, 4.2.1's; matches_importer's, a list of pairs, without the second
+    rx = re.compile(r"(?:Matching|Processing) block \[(\d+)/(\d+)(?:, (\d+)/(\d+))?\]")
 
     def watch(line: str) -> None:
         m = rx.search(line)
         if m:
-            a, b, c, d = (int(x) for x in m.groups())
+            a, b, c, d = (int(x or 1) for x in m.groups())
             tracker.update("matching", ((a - 1) * d + c - 1) / max(1, b * d), f"block {(a - 1) * d + c} of {b * d}")
     return watch
 
@@ -1694,6 +1696,53 @@ def _judge_placing(model: Path, db: Path) -> dict:
             "placed": len(cams), "keep": len(cams) - len(out), "out": out}
 
 
+def _match_near(db: Path, images: Path, work: Path, log: Log, tracker: Tracker, use_gpu: bool) -> bool:
+    """A phone capture's photos matched only in the pairs nearpairs.py chooses, and its weakly tied photos with every
+    photo where too many are. Returns False, having matched nothing, where it can't choose (too few photos the phone
+    placed): every pair is matched then."""
+    import nearpairs
+    import phonedata
+    import sqlite3
+    if not db.exists():
+        return False
+    con = sqlite3.connect(db)
+    try:
+        names = sorted(n for (n,) in con.execute("SELECT name FROM images"))
+    except sqlite3.Error:
+        return False
+    finally:
+        con.close()
+    chosen = nearpairs.choose(names, phonedata.blobs(images, names))
+    if chosen is None:
+        return False
+    pairs, how = chosen
+    log(f"matching {how['pairs']} of the {how['of']} pairs, as the phone placed {how['placed']} of the photos "
+        f"({how['spells']} spell(s) of tracking, {how['stops']} stops; {how['unplaced']} not placed, matched with every photo)")
+    t0 = time.time()
+
+    def run(chosen: list[tuple[str, str]], name: str) -> None:
+        listed = work / name
+        listed.write_text("".join(f"{a} {b}\n" for a, b in chosen))
+        cmd = [COLMAP, "matches_importer", "--database_path", str(db), "--match_list_path", str(listed),
+               "--match_type", "pairs"]
+        _gpu_or_cpu(cmd, "--FeatureMatching.use_gpu", use_gpu, work, log, _matching(tracker), GPU_MATCH_ARGS)
+
+    run(pairs, "near-pairs.txt")
+    weakest, n = nearpairs.weak(db)
+    how.update(weak=len(weakest), seconds=round(time.time() - t0, 1))
+    if len(weakest) > nearpairs.WEAK_SHARE * n:
+        more = nearpairs.again(names, pairs, weakest)
+        log(f"{len(weakest)} of {n} photos have fewer than {nearpairs.WEAK_PAIRS} well matched pairs: matching them with "
+            f"every photo ({len(more)} pairs more)")
+        run(more, "near-pairs-again.txt")
+        weakest, _ = nearpairs.weak(db)
+        how.update(again=len(more), weak_after=len(weakest), seconds=round(time.time() - t0, 1))
+    else:
+        log(f"{len(weakest)} of {n} photos have fewer than {nearpairs.WEAK_PAIRS} well matched pairs: none matched again")
+    (work / NEAR_FILE).write_text(json.dumps(how))
+    return True
+
+
 def _place_by_phone(db: Path, images: Path, sparse: Path, work: Path, log: Log, tracker: Tracker, model: Path | None,
                     registered: int) -> tuple[Path | None, int]:
     """A capture whose photos the mapper left some of out, or placed some of where the phone's tracking doesn't have
@@ -2044,11 +2093,12 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
         if not _finished(work, "matching"):
             log("== COLMAP: matching")
             tracker.update("matching")
-            # smaller blocks than the default 50 only make for finer progress: all pairs get matched either way
-            cmd = [COLMAP, "exhaustive_matcher", "--database_path", str(db), "--ExhaustiveMatching.block_size", "20"]
-            if internet:
-                cmd += ["--FeatureMatching.guided_matching", "1"]
-            _gpu_or_cpu(cmd, "--FeatureMatching.use_gpu", use_gpu, work, log, _matching(tracker), GPU_MATCH_ARGS)
+            if internet or not _match_near(db, images, work, log, tracker, use_gpu):
+                # smaller blocks than the default 50 only make for finer progress: all pairs get matched either way
+                cmd = [COLMAP, "exhaustive_matcher", "--database_path", str(db), "--ExhaustiveMatching.block_size", "20"]
+                if internet:
+                    cmd += ["--FeatureMatching.guided_matching", "1"]
+                _gpu_or_cpu(cmd, "--FeatureMatching.use_gpu", use_gpu, work, log, _matching(tracker), GPU_MATCH_ARGS)
             _finish(work, "matching")
 
         if not _finished(work, "mapper"):
@@ -2063,6 +2113,8 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
                 how = _incremental_mapper(db, images, sparse, work, log, tracker, n_images, min_registered, internet, why)
             if rejected.exists():
                 how["plain_sift_rejected"] = json.loads(rejected.read_text())
+            if (work / NEAR_FILE).exists():
+                how["pairs"] = json.loads((work / NEAR_FILE).read_text())
             (work / MAPPER_FILE).write_text(json.dumps(how, indent=1))
         model, registered = _largest_model(sparse)
         if model is not None and min_registered <= registered < n_images and not _finished(work, "rest"):
