@@ -645,8 +645,9 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     /* editing its stray pieces: the rating box and the framing notes stay out of the way, so the panel and the mesh show */
     #viewer.cutting #ratemenu,#viewer.cutting #orient{display:none!important}
     #vextra button{font-size:14px;padding:6px 12px} .mthumb{width:96px} #ratemenu .seg button{padding:7px 14px;font-size:14px} #ratecomment{font-size:16px}
-    #vclimb{top:6px;right:8px} #viewer:not(.quiet) #vtitle{max-width:calc(100% - 130px)!important}
-    #vback{top:6px;left:8px;font-size:14px;padding:4px 12px} #viewer:has(#vback:not([hidden])) #vtitle{left:92px}
+    /* the name kept clear of the buttons and box at the top right, however wide they are (--vtopr-w, fitTitle()) */
+    #vclimb{top:6px;right:8px} #vtitle{max-width:calc(100% - 24px - var(--vtopr-w,0px))!important}
+    #vback{top:6px;left:8px;font-size:14px;padding:4px 12px} #viewer:has(#vback:not([hidden])) #vtitle{left:92px;max-width:calc(100% - 108px - var(--vtopr-w,0px))!important}
     #viewer:has(#vback:not([hidden])) #vtop{top:46px}
     #vtitle:has(#vname:not(:empty)){display:block;position:absolute;top:6px;left:8px;max-width:calc(100% - 16px);font-size:12px;line-height:1.35;
       padding:2px 8px;border-radius:10px;background:var(--overlay-soft);color:var(--fg);pointer-events:none;z-index:2}
@@ -2852,6 +2853,12 @@ function applyPieces(){
 }
 function pieceLabel(p){ return `${p.faces.toLocaleString()} faces · ${p.size.map(x => x < 10 ? x.toFixed(1) : x.toFixed(0)).join(' × ')}${p.id === 0 ? ' · main' : ''}`; }
 const foldHead = (label, open) => `<button class="vfold" aria-expanded="${open}" title="Click to ${open ? 'fold this away' : 'show more'}">${label}<span aria-hidden="true">${open ? '▾' : '▸'}</span></button>`;
+// how wide the top right's buttons and stray-pieces box are, those shown, for the name beside them to keep clear of
+function fitTitle(){
+  const w = Math.max(0, ...[...$('#vtopr').children].map(e => e.offsetWidth));
+  $('#viewer').style.setProperty('--vtopr-w', w + 'px');
+}
+{ const ro = new ResizeObserver(fitTitle); for (const e of $('#vtopr').children) ro.observe(e); }
 let piecesOpen = null;      // the mesh whose stray pieces are listed: folded away on each mesh until asked for, its buttons always there
 function renderPieces(){
   const el = $('#pieces');
