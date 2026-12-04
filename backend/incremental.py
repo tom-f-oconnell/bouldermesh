@@ -216,6 +216,7 @@ def add(kept_mesh: Path, unpacked: Path, images: Path, masks: Path | None, work:
         kept_mesh: the folder of the mesh added to (its kept features, check.json and ADD_FILE).
         unpacked: its kept reconstruction, taken out (reconstruction.unpack()).
         run: runs a COLMAP command, raising if it fails.
+        threads: the cores it may use (0 for all it sees): pycolmap's threads, and at most feature extraction's.
 
     Returns:
         What it did, for ADD_FILE: {kind: "add" | "none", added, placed, left, decision, seconds, ...}.
@@ -254,6 +255,9 @@ def add(kept_mesh: Path, unpacked: Path, images: Path, masks: Path | None, work:
         if args[i] == "1" and not lenses.one_camera([images / n for n in photos])[0]:
             args[i] = "0"
             log("the new photos aren't all of the model's one camera: a camera each")
+    if threads and "--FeatureExtraction.num_threads" in args:     # the kept count is the machine's that made the model
+        i = args.index("--FeatureExtraction.num_threads") + 1
+        args[i] = str(min(int(args[i]), threads))
     device = "1" if extract.get("device") == "gpu" else "0"
     names = work / "new-photos.txt"
     names.write_text("\n".join(new) + "\n")

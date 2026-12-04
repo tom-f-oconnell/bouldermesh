@@ -29,6 +29,7 @@ RECORD = "sharp.json"   # beside the photos' folder: {"sharp": how many were mad
 # and a web video's frames, each with a lens of its own: JPEG's rounding); a mapping half a pixel out gave 1.05 to
 # 5.3 on the same ones
 CLOSE = 1.0
+BYTES_A_PIXEL = 20      # a thread's memory, by the undistorted photo's pixels: both photos as read, the maps, the new one
 CHECK_SIDE = 400        # the check looks at about this many pixels along the photo's shorter side
 
 
@@ -78,13 +79,12 @@ def sharpen(photos: Path, cameras: list[dict], undistorted: list[dict], out: Pat
     """
     import cv2
     import numpy as np
+    import cores
     before = {c["name"]: c.get("lens") for c in cameras}
     todo = [c for c in undistorted if only is None or c["name"] in only]
-    sharp, left = 0, {}
-    tmp = out.parent / "sharp-being-written"
-    for i, c in enumerate(todo):
-        if progress:
-            progress(i / max(1, len(todo)), f"{i} of {len(todo)} photos")
+
+    def one(c: dict) -> str | None:
+        """Make one photo again: None if it is sharper now, else why it was left."""
         name, new, old = c["name"], c.get("lens"), before.get(c["name"])
         # as COLMAP read it: in the stored pixels, not turned by its EXIF Orientation as OpenCV would by default
         src, und = (cv2.imread(str(f), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION) if f.is_file() else None
@@ -97,8 +97,7 @@ def sharpen(photos: Path, cameras: list[dict], undistorted: list[dict], out: Pat
                 raise ValueError("a photo doesn't fit its lens")
             mx, my = maps(old, new)
         except ValueError as e:
-            left[str(e)] = left.get(str(e), 0) + 1
-            continue
+            return str(e)
         # the check, on every s-th pixel: what's there now is COLMAP's own (bilinear) or this function's (Lanczos)
         s = max(1, min(und.shape[:2]) // CHECK_SIDE)
         sx, sy = np.ascontiguousarray(mx[::s, ::s]), np.ascontiguousarray(my[::s, ::s])
@@ -106,17 +105,26 @@ def sharpen(photos: Path, cameras: list[dict], undistorted: list[dict], out: Pat
         off = [float(np.abs(cv2.remap(src, sx, sy, how, borderMode=cv2.BORDER_REPLICATE).astype(np.int16) - there).mean())
                for how in (cv2.INTER_LINEAR, cv2.INTER_LANCZOS4)]
         if min(off) > CLOSE:
-            why = "COLMAP's undistorted photo isn't the mapping's"
-            left[why] = left.get(why, 0) + 1
-            continue
+            return "COLMAP's undistorted photo isn't the mapping's"
         if off[1] >= off[0]:        # COLMAP's, or as good as: made again
             new_photo = cv2.remap(src, mx, my, cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REPLICATE)
-            f = tmp.with_suffix(Path(name).suffix)
+            f = out.parent / f"sharp-being-written-{name.replace('/', '_')}"
             jpeg = f.suffix.lower() in (".jpg", ".jpeg")
             if not cv2.imwrite(str(f), new_photo, [cv2.IMWRITE_JPEG_QUALITY, 100] if jpeg else []):   # as COLMAP writes its own
                 raise OSError(f"{name} couldn't be written")
             os.replace(f, out / name)
-        sharp += 1
+        return None
+
+    pixels = max((c["lens"]["width"] * c["lens"]["height"] for c in todo if c.get("lens")), default=0)
+    threads = cores.photo_threads(pixels * BYTES_A_PIXEL / 1e9)
+    sharp, left = 0, {}
+    for i, why in enumerate(cores.each(one, todo, threads)):
+        if progress:
+            progress(i / max(1, len(todo)), f"{i} of {len(todo)} photos")
+        if why is None:
+            sharp += 1
+        else:
+            left[why] = left.get(why, 0) + 1
     got = {"sharp": sharp, "of": len(todo), "left": left}
     (out.parent / RECORD).write_text(json.dumps(got))
     log(f"texture: {sharp} of {len(todo)} undistorted photos made again with sharper resampling" +

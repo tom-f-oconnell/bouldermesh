@@ -27,6 +27,7 @@ PIXEL = 0.3         # a pixel's probability of text to count as text, as PaddleO
 BOX = 0.6           # the least mean probability over a piece for it to be text (PaddleOCR's 0.5, a little stricter)
 LEAST = 8           # the least height, in the detector's pixels, of a piece that is text and not a speck in the rock
 GROW = 0.6          # each piece grown by this share of its height on every side (PaddleOCR's unclip, and a margin)
+GB_A_THREAD = 0.3       # memory a thread takes for a photo (24 MP: it as read, its masks)
 SHARES = "text.json"    # the share of each photo that is text, beside the masks
 
 _lock = threading.Lock()
@@ -66,14 +67,19 @@ def models_dir() -> Path:
     return Path(os.environ.get("DATA_DIR") or Path(__file__).resolve().parent.parent / "data") / "cache" / "models"
 
 
+def _threads() -> int:
+    """The detector's threads for each photo: up to 4 of the cores this process is given, or TEXT_THREADS."""
+    import cores
+    return int(os.environ.get("TEXT_THREADS") or max(1, min(cores.cpu_budget(), 4)))
+
+
 def _load(models: Path | None = None):
     global _session
     with _lock:
         if _session is None:
             import onnxruntime as ort
             opts = ort.SessionOptions()
-            cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
-            opts.intra_op_num_threads, opts.inter_op_num_threads = int(os.environ.get("TEXT_THREADS") or max(1, min(cores, 4))), 1
+            opts.intra_op_num_threads, opts.inter_op_num_threads = _threads(), 1
             _session = ort.InferenceSession(str(model_path(models or models_dir())), opts, providers=["CPUExecutionProvider"])
         return _session
 
@@ -129,20 +135,28 @@ def add_to_masks(images: Path, name_for: Callable[[Path], str], log: Log, models
     import numpy as np
     photos = sorted(p for p in images.iterdir() if p.suffix.lower() in (".jpg", ".jpeg", ".png")
                     and not p.name.endswith(".mask.png"))
-    shares, masked = {}, 0
-    for p in photos:
+    import cores
+
+    def one(p: Path) -> float | None:
+        """Mask the text in one photo: the share of it that is text, or None if it can't be read."""
         t = text_mask(p, models)
         if t is None:
-            continue
-        shares[p.name] = float(t.mean())
-        if not t.any():
-            continue
-        f = images / name_for(p)
-        old = cv2.imread(str(f), cv2.IMREAD_GRAYSCALE) if f.exists() else None
-        if old is None or old.shape != t.shape:
-            old = np.full(t.shape, 255, np.uint8)
-        cv2.imwrite(str(f), np.where(t, 0, old).astype(np.uint8))
-        masked += 1
+            return None
+        if t.any():
+            f = images / name_for(p)
+            old = cv2.imread(str(f), cv2.IMREAD_GRAYSCALE) if f.exists() else None
+            if old is None or old.shape != t.shape:
+                old = np.full(t.shape, 255, np.uint8)
+            cv2.imwrite(str(f), np.where(t, 0, old).astype(np.uint8))
+        return float(t.mean())
+
+    _load(models)       # before the threads, which share it: each photo on _threads() of the cores, photos side by side on the rest
+    threads = min(cores.photo_threads(GB_A_THREAD), max(1, cores.cpu_budget() // _threads()))
+    shares, masked = {}, 0
+    for p, share in zip(photos, cores.each(one, photos, threads)):
+        if share is not None:
+            shares[p.name] = share
+            masked += share > 0
     (images.parent / SHARES).write_text(json.dumps(shares))
     log(f"text: found in {masked} of {len(photos)} photos, masked for texturing")
     return shares

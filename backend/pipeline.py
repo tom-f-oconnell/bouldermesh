@@ -38,6 +38,7 @@ import textmask
 import undistort
 import vggt_place
 from climbs.common import Cancelled, jobctl
+from cores import cpu_budget, memory_free_gb
 from climbs.relevance import MIN_INLIERS
 from diagnostics import gpu_free_mb
 from progress import Tracker
@@ -282,43 +283,6 @@ EXTRACT_GB_PER_THREAD = 0.6     # CPU SIFT's memory a thread (2400 px, affine sh
 EXTRACT_RESERVE_GB = 2.0        # memory left aside for the rest of the job and the machine
 
 
-def cpu_budget() -> int:
-    """The cores this process may use: those it may run on, or fewer where a CPU quota (cgroup cpu.max, which Docker's
-    --cpus sets; cgroup v1's cfs_quota_us) allows fewer, rounded up."""
-    n = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
-    quota = None
-    try:
-        q, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()[:2]
-        quota = None if q == "max" else int(q) / int(period)
-    except (OSError, ValueError):
-        try:
-            q, period = (int(Path(f"/sys/fs/cgroup/cpu/cpu.cfs_{k}_us").read_text()) for k in ("quota", "period"))
-            quota = q / period if q > 0 else None
-        except (OSError, ValueError):
-            pass
-    return max(1, min(n, math.ceil(quota)) if quota else n)
-
-
-def memory_free_gb() -> float | None:
-    """Memory free for this process: MemAvailable, or less where a memory limit (cgroup memory.max) leaves less of it
-    unused (its anonymous memory counted, not the page cache, which gives way); None if neither says."""
-    free = None
-    try:
-        with open("/proc/meminfo") as f:
-            free = next((int(line.split()[1]) / 2**20 for line in f if line.startswith("MemAvailable:")), None)
-    except (OSError, ValueError):
-        pass
-    try:
-        limit = Path("/sys/fs/cgroup/memory.max").read_text().strip()
-        if limit != "max":
-            stat = dict(line.split() for line in Path("/sys/fs/cgroup/memory.stat").read_text().splitlines() if line.count(" ") == 1)
-            left = (int(limit) - int(stat.get("anon", 0))) / 2**30
-            free = left if free is None else min(free, left)
-    except (OSError, ValueError):
-        pass
-    return free
-
-
 def extract_threads(gb_each: float = EXTRACT_GB_PER_THREAD) -> tuple[int, str]:
     """Feature extraction's threads (cpu_budget(), fewer where the memory free can't take that many at gb_each, a
     thread's memory: EXTRACT_GB_PER_THREAD, or extract_gb_each()'s for own photos), and why, for the log."""
@@ -347,6 +311,20 @@ def extract_gb_each(photos: list[Path]) -> float:
             continue
         side, pixels = max(side, min(max(w, h), OWN_MAX_IMAGE_SIZE)), max(pixels, w * h)
     return EXTRACT_GB_PER_THREAD * (side / 2400) ** 2 + pixels * DECODED_BYTES_A_PIXEL / 1e9
+
+
+# Each COLMAP step's option for its threads, which it otherwise starts one a core it sees (all the machine's, in a
+# container held to fewer by a CPU quota): given cpu_budget() by _run(). Feature extraction's are its own (extract_threads()).
+COLMAP_THREADS = {"exhaustive_matcher": "--FeatureMatching.num_threads", "matches_importer": "--FeatureMatching.num_threads",
+                  "mapper": "--Mapper.num_threads", "image_registrator": "--Mapper.num_threads",
+                  "point_triangulator": "--Mapper.num_threads", "global_mapper": "--GlobalMapper.num_threads",
+                  "image_undistorter": "--num_threads"}
+
+
+def colmap_threads(cmd: list[str]) -> list[str]:
+    """A COLMAP command with its threads held to cpu_budget(), where it has an option for them not already given."""
+    opt = COLMAP_THREADS.get(cmd[1]) if len(cmd) > 1 and cmd[0] in (COLMAP, COLMAP4) else None
+    return [*cmd, opt, str(cpu_budget())] if opt and opt not in cmd else cmd
 
 
 def mvs_threads() -> list[str]:
@@ -512,6 +490,8 @@ def use_colmap(version: str):
 def _run(cmd: list[str], cwd: Path, log: Log, watch: Callable[[str], None] | None = None) -> None:
     if _as_391 and cmd and cmd[0] == COLMAP:
         cmd = [OPTIONS_391.get(a, a) for a in cmd]
+    else:
+        cmd = colmap_threads(cmd)
     log("$ " + " ".join(cmd))
     proc = jobctl.popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
     assert proc.stdout
@@ -994,7 +974,8 @@ def _add_photos(add_to: Path, images: Path, masks: Path | None, work: Path, log:
         if reconstruction.unpack(add_to, unpacked) is None:
             raise incremental.Unavailable("it kept no reconstruction")
         gpu = use_gpu and gpu_choice(True)[0]
-        record = incremental.add(add_to, unpacked, images, masks, work, log, COLMAP, lambda cmd: _run(cmd, work, log), gpu)
+        record = incremental.add(add_to, unpacked, images, masks, work, log, COLMAP, lambda cmd: _run(cmd, work, log), gpu,
+                                  cpu_budget())
         if record.get("kind") != "add":
             log(f"nothing added ({record.get('why')}): placing every photo")
             record = None

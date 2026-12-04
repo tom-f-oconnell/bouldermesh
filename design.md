@@ -2999,7 +2999,7 @@ licence, to approved machines only (pullwork.JOB_MODELS, the worker script's fet
 at the commit the experiment used. It's CUDA-only (it calls .cuda() itself), so bodies are made only on machines with a
 GPU.
 
-## Threads and memory (`pipeline.cpu_budget()`, `extract_threads()`)
+## Threads and memory (`cores.cpu_budget()`, `extract_threads()`)
 
 COLMAP and OpenMVS start a thread for each core they see, and in a container that's every core of the machine, even
 where Docker gives it fewer (`--cpus` is a CPU quota). On hal-2 and hal-3 (6 of 48 cores) CPU SIFT ran 48 threads of
@@ -3010,6 +3010,21 @@ Dance's photos under a 6-core quota (CPU SIFT, 2400 px, affine shapes, Nov 24): 
 took 76 s at 3.3 GB, with the same 480,184 features. A photo's SIFT and an OpenMVS depth map are each one photo's,
 so the threads change nothing of what's made. The script's need fell to 12 GB (the rest of a climb stayed under it in
 all but 3 of 489), and a machine short of that for a climb takes filtering, beta and size jobs meanwhile.
+
+Until Dec 3 that held only for feature extraction and OpenMVS: matching, the mappers, the rest step, the undistorter
+and adding photos to a kept model still started a thread a core of the machine. In the two weeks to Dec 3, the
+mapper took 5.5 s a photo on hal-2 and 8.1 on hal-3 (48 threads under a 6-core quota) against 3.2 on atlas and 1.6
+on disco. Now `pipeline._run()` gives each COLMAP step that has a thread option `cpu_budget()` (`COLMAP_THREADS`), and
+pycolmap's adding gets the same.
+
+The steps that work through photos in Python did one photo at a time: finding people, moving their masks to the
+undistorted photos, the sharper undistorted photos, and the text masks. Most of their time is reading and writing
+images, which OpenCV and PIL do without holding Python's lock, so they now do several photos side by side
+(`cores.each()`), on as many threads as the cores given, at most 8, and no more than the memory free can take.
+Finding people also hands the GPU 8 photos of one size at a time, and holds torch's own threads on the CPU to the
+cores given (it started one a core of the machine). What is made is the same, file for file. On 40 of a capture's
+12 MP photos, on 8 of hal's cores while it was busy (Dec 3): finding people 87 s to 33 on the CPU and 84 to 28 on the
+shared GPU, moving masks 8.9 to 4.1, text masks 15.8 to 10.7, and the sharper photos' check 14.0 to 2.7.
 
 ## Mesh files cut short (`pipeline.glb_problem()`)
 

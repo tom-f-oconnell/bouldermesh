@@ -479,15 +479,20 @@ else:
         for i in range(3):
             (images / f"{i}.jpg").write_bytes(b"x")
 
-        def fake_mask(path, log, grow=0.02):
+        def fake_read(path, log):
             looked.append(path.name)
+            return np.zeros((3, 4, 4)), (4, 4)
+
+        def fake_found(xs, log):
             m = np.zeros((4, 4), bool)
             m[:2, :1] = True     # an eighth of it
-            return m
-        saved, occlusion.person_mask = occlusion.person_mask, fake_mask
+            return [m] * len(xs)
+        saved = occlusion._load, occlusion._read, occlusion._found, occlusion._full
+        occlusion._load, occlusion._read, occlusion._found = (lambda log: None), fake_read, fake_found
+        occlusion._full = lambda found, size, grow=0.02: found
         try:
             shares = occlusion.write_masks(images, out, lambda f: f"{f.name}.png", print)
-            assert looked == ["0.jpg", "1.jpg", "2.jpg"] and shares == {f"{i}.jpg": 0.125 for i in range(3)}, (looked, shares)
+            assert sorted(looked) == ["0.jpg", "1.jpg", "2.jpg"] and shares == {f"{i}.jpg": 0.125 for i in range(3)}, (looked, shares)
             assert json.loads((out / occlusion.SHARES).read_text()) == shares
             looked.clear()
             assert occlusion.write_masks(images, out, lambda f: f"{f.name}.png", print) == shares and looked == [], looked
@@ -495,7 +500,7 @@ else:
             os.utime(images / "1.jpg", (future, future))     # changed since its mask was made
             (images / "3.jpg").write_bytes(b"x")
             occlusion.write_masks(images, out, lambda f: f"{f.name}.png", print)
-            assert looked == ["1.jpg", "3.jpg"], looked
+            assert sorted(looked) == ["1.jpg", "3.jpg"], looked
             # nothing near a hold being captured is a person, elsewhere in the photo still is; and its mask is made again
             looked.clear()
             (out / occlusion.HOLDS).write_text(json.dumps({"2.jpg": [[0, 0, 1]]}))
@@ -505,8 +510,21 @@ else:
             (out / occlusion.HOLDS).write_text(json.dumps({"2.jpg": [[3, 3, 1]]}))
             os.utime(out / occlusion.HOLDS, (future + 5, future + 5))
             assert occlusion.write_masks(images, out, lambda f: f"{f.name}.png", print)["2.jpg"] == 0.125
+            # on a GPU, photos of one size go through the model together, GPU_BATCH at most
+            batches, many = [], pathlib.Path(td) / "many"
+            many.mkdir()
+            for i in range(11):
+                (many / f"{i:02}.jpg").write_bytes(b"x")
+            occlusion._read = lambda path, log: (np.zeros((3, 4, 6 if path.name == "09.jpg" else 4)), (4, 4))
+            occlusion._found = lambda xs, log: batches.append(len(xs)) or fake_found(xs, log)
+            was, occlusion._where = occlusion._where, "cuda"
+            try:
+                assert len(occlusion.write_masks(many, pathlib.Path(td) / "many-masks", lambda f: f"{f.name}.png", print)) == 11
+            finally:
+                occlusion._where = was
+            assert batches == [8, 1, 1, 1], batches
         finally:
-            occlusion.person_mask = saved
+            occlusion._load, occlusion._read, occlusion._found, occlusion._full = saved
 
         # the masks of undistorted photos, moved from the first ones as the undistorter moved the photos
         import cv2
@@ -1556,6 +1574,27 @@ with tempfile.TemporaryDirectory() as td:
     finally:
         pipeline._run, pipeline.COLMAP, pipeline._upright, pipeline.occlusion.available = saved
 print("made again from kept cameras OK")
+# ---- photos done side by side come back in their order, with no more than twice the threads started ahead
+import threading
+import cores
+started, most_ahead, handed = [], [0], []
+
+
+def slow(i):
+    started.append(i)
+    most_ahead[0] = max(most_ahead[0], len(started) - len(handed))
+    time.sleep(0.01 * (5 - i % 5))
+    return i * i, threading.get_ident()
+
+
+got = []
+for r, ident in cores.each(slow, range(20), 3):
+    handed.append(r)
+    got.append(r)
+assert got == [i * i for i in range(20)] and most_ahead[0] <= 7, (got, most_ahead)
+assert [r for r, _ in cores.each(slow, range(4), 1)] == [0, 1, 4, 9]
+assert cores.photo_threads(0.001, most=3) <= 3 and cores.photo_threads(1e6) == 1, "the memory free bounds it"
+print("photos side by side OK")
 # ---- threads: one a core the container is given, and for feature extraction, no more than the memory free can take
 saved = pipeline.cpu_budget, pipeline.memory_free_gb
 try:
@@ -1569,6 +1608,13 @@ try:
     pipeline.memory_free_gb = lambda: None
     assert pipeline.extract_threads()[0] == 32, "memory not known: the cores"
     assert "--max-threads" in pipeline.texture_args(pathlib.Path("/nonexistent"), pathlib.Path("/nonexistent"), [])
+    pipeline.cpu_budget = lambda: 6
+    for step, opt in pipeline.COLMAP_THREADS.items():
+        assert pipeline.colmap_threads([pipeline.COLMAP, step, "--x", "1"]) == [pipeline.COLMAP, step, "--x", "1", opt, "6"], step
+    given = [pipeline.COLMAP, "mapper", "--Mapper.num_threads", "2"]
+    assert pipeline.colmap_threads(given) == given, "a count already given is kept"
+    assert pipeline.colmap_threads([pipeline.COLMAP, "model_converter"]) == [pipeline.COLMAP, "model_converter"]
+    assert pipeline.colmap_threads(["DensifyPointCloud", "mapper"]) == ["DensifyPointCloud", "mapper"], "COLMAP's only"
 finally:
     pipeline.cpu_budget, pipeline.memory_free_gb = saved
 assert pipeline.OPTIONS_391["--FeatureExtraction.num_threads"] == "--SiftExtraction.num_threads", "3.9.1's spelling, for A/B tests"

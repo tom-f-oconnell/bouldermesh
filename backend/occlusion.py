@@ -10,8 +10,12 @@ from __future__ import annotations
 
 import importlib.util
 import os
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
+
+import cores
 
 Log = Callable[[str], None]
 Progress = Callable[..., None]   # progress(fraction, detail)
@@ -19,6 +23,9 @@ PHOTO_EXT = {".jpg", ".jpeg", ".png"}
 HOLDS = "holds.json"     # beside the masks: the part of each photo that's a hold being captured and the wall round it (phonedata.hold_discs())
 SHARES = "people.json"   # the share of each photo that is people, next to its masks
 GPU_MIN_FREE_MB = 1500   # free GPU memory it wants before using one: the model's own peak is a few hundred MB
+GPU_BATCH = 8           # photos of one size the model takes at once on a GPU
+WARP_BYTES_A_PIXEL = 12  # warp_masks()'s memory a thread, by the undistorted photo's pixels: its mask, the maps, the new one
+GB_A_THREAD = 0.4       # memory a thread reading a photo or writing its mask takes, at most (24 MP photos)
 _model = None
 _where = None            # "cuda" or "cpu": where the model is, once loaded
 _gpu_wanted = True       # False while write_masks() was told to keep off the GPU
@@ -57,7 +64,17 @@ def _load(log: Log):
         weights = DeepLabV3_MobileNet_V3_Large_Weights.COCO_WITH_VOC_LABELS_V1
         _model = (deeplabv3_mobilenet_v3_large(weights=weights).eval().to(_where), weights.transforms(),
                   weights.meta["categories"].index("person"))
+        if _where == "cpu":
+            _cpu_threads()
     return _model
+
+
+def _cpu_threads() -> None:
+    """torch's threads held to the cores this process is given: it starts one a core of the machine otherwise, all 48
+    in a container given 6."""
+    import torch
+    import cores
+    torch.set_num_threads(cores.cpu_budget())
 
 
 def release() -> None:
@@ -69,6 +86,46 @@ def release() -> None:
         torch.cuda.empty_cache()
 
 
+def _read(path: Path, log: Log):
+    """A photo as the model takes it (a tensor, made smaller), and its size."""
+    from PIL import Image
+    _, prep, _ = _load(log)
+    with Image.open(path) as im:
+        im = im.convert("RGB")
+        return prep(im), im.size
+
+
+def _found(xs: list, log: Log) -> list:
+    """Where the model finds people in each of xs (_read()'s tensors, all of one shape): bool arrays the size of the
+    tensors."""
+    global _model, _where
+    import torch
+    model, prep, person = _load(log)
+    x = torch.stack(xs)
+    try:
+        with torch.no_grad():
+            return list(model(x.to(_where))["out"].argmax(1).cpu().numpy() == person)
+    except RuntimeError as e:      # the GPU ran out of memory, or was lost: these photos and the rest on the CPU
+        if _where != "cuda":
+            raise
+        log(f"occlusion: the GPU failed ({str(e).splitlines()[0][:200]}): carrying on with the CPU")
+        model = model.to("cpu")
+        _model, _where = (model, prep, person), "cpu"
+        torch.cuda.empty_cache()
+        _cpu_threads()
+        with torch.no_grad():
+            return list(model(x)["out"].argmax(1).numpy() == person)
+
+
+def _full(found, size: tuple[int, int], grow: float = 0.02):
+    """_found()'s mask of a photo made the photo's size, and grown by `grow` of its longer side, as the model's edges
+    run right along people's silhouettes."""
+    import cv2
+    mask = cv2.resize(found.astype("uint8"), size, interpolation=cv2.INTER_NEAREST)
+    k = max(3, int(grow * max(size)) | 1)
+    return cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))).astype(bool)
+
+
 def person_mask(path: Path, log: Log, grow: float = 0.02):
     """Where the people are in a photo: a bool array the size of the image.
 
@@ -76,30 +133,8 @@ def person_mask(path: Path, log: Log, grow: float = 0.02):
         grow: dilate by this share of the image's longer side, as the model's edges run right
             along people's silhouettes.
     """
-    global _model, _where
-    import cv2
-    import numpy as np
-    import torch
-    from PIL import Image
-    model, prep, person = _load(log)
-    with Image.open(path) as im:
-        im = im.convert("RGB")
-    x = prep(im).unsqueeze(0)
-    try:
-        with torch.no_grad():
-            found = model(x.to(_where))["out"][0].argmax(0).cpu().numpy() == person
-    except RuntimeError as e:      # the GPU ran out of memory, or was lost: this photo and the rest on the CPU
-        if _where != "cuda":
-            raise
-        log(f"occlusion: the GPU failed ({str(e).splitlines()[0][:200]}): carrying on with the CPU")
-        model = model.to("cpu")
-        _model, _where = (model, prep, person), "cpu"
-        torch.cuda.empty_cache()
-        with torch.no_grad():
-            found = model(x)["out"][0].argmax(0).numpy() == person
-    mask = cv2.resize(found.astype(np.uint8), im.size, interpolation=cv2.INTER_NEAREST)
-    k = max(3, int(grow * max(im.size)) | 1)
-    return cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))).astype(bool)
+    x, size = _read(path, log)
+    return _full(_found([x], log)[0], size, grow)
 
 
 def without_holds(mask, discs: list):
@@ -149,16 +184,49 @@ def write_masks(images: Path, out: Path, name_for: Callable[[Path], str], log: L
                                      and p.name in shares)]
     if len(todo) < len(photos):
         log(f"occlusion: {len(photos) - len(todo)} of {len(photos)} photos already have a mask")
-    for i, p in enumerate(todo):
-        if progress:
-            progress(i / max(1, len(todo)), f"{i} of {len(todo)} photos")
-        mask = person_mask(p, log)
+    if todo:
+        _load(log)      # before the threads that read photos for it
+    threads = cores.photo_threads(GB_A_THREAD)
+
+    def save(p: Path, found, size: tuple[int, int]) -> float:
+        mask = _full(found, size)
         if p.name in discs:
             mask = without_holds(mask, discs[p.name])
-        shares[p.name] = float(mask.mean())
         cv2.imwrite(str(out / name_for(p)), np.where(mask, 0, 255).astype(np.uint8))
-        if i % 20 == 19:   # so an interrupted run keeps what it did
-            record.write_text(json.dumps(shares))
+        return float(mask.mean())
+
+    saving: deque = deque()
+    done = [0]
+
+    def collect(keep: int) -> None:
+        """Take in the masks written, until at most `keep` are still being written."""
+        while len(saving) > keep:
+            p, job = saving.popleft()
+            shares[p.name] = job.result()
+            done[0] += 1
+            if progress:
+                progress(done[0] / max(1, len(todo)), f"{done[0]} of {len(todo)} photos")
+            if done[0] % 20 == 0:   # so an interrupted run keeps what it did
+                record.write_text(json.dumps(shares))
+
+    def run(batch: list) -> None:
+        for (p, (_, size)), found in zip(batch, _found([x for _, (x, _) in batch], log)):
+            saving.append((p, pool.submit(save, p, found, size)))
+        collect(2 * threads)
+
+    # photos read ahead on threads and masks written on others, while the model takes a batch of photos of one size at
+    # a time on a GPU, or one on the CPU (whose own threads it uses)
+    batch: list = []
+    with ThreadPoolExecutor(threads) as pool:
+        for p, x in zip(todo, cores.each(lambda p: _read(p, log), todo, threads)):
+            most = GPU_BATCH if _where == "cuda" else 1
+            if batch and (len(batch) >= most or x[0].shape != batch[0][1][0].shape):
+                run(batch)
+                batch = []
+            batch.append((p, x))
+        if batch:
+            run(batch)
+        collect(0)
     record.write_text(json.dumps(shares))
     if todo:
         release()
@@ -190,10 +258,9 @@ def warp_masks(first: Path, cameras: list[dict], undistorted: list[dict], out: P
     out.mkdir(parents=True, exist_ok=True)
     record = out / SHARES
     shares = json.loads(record.read_text()) if record.exists() else {}
-    left = []
-    for i, c in enumerate(undistorted):
-        if progress:
-            progress(i / max(1, len(undistorted)), f"{i} of {len(undistorted)} photos")
+
+    def one(c: dict) -> float | None:
+        """Warp one photo's mask: the share of it that is people, or None where it can't be."""
         name, new, old = c["name"], c.get("lens"), before.get(c["name"])
         mask = cv2.imread(str(first / f"{name}.png"), cv2.IMREAD_GRAYSCALE | cv2.IMREAD_IGNORE_ORIENTATION)
         try:
@@ -201,11 +268,20 @@ def warp_masks(first: Path, cameras: list[dict], undistorted: list[dict], out: P
                 raise ValueError("no mask of the photo as taken, or it doesn't fit its lens")
             mx, my = undistort.maps(old, new)
         except ValueError:
-            left.append(name)
-            continue
+            return None
         warped = cv2.remap(mask, mx, my, cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT, borderValue=255)
         warped = np.where(warped > 127, 255, 0).astype(np.uint8)
         cv2.imwrite(str(out / name_for(Path(name))), warped)
-        shares[name] = float((warped == 0).mean())
+        return float((warped == 0).mean())
+
+    pixels = max((c["lens"]["width"] * c["lens"]["height"] for c in undistorted if c.get("lens")), default=0)
+    left = []
+    for i, (c, share) in enumerate(zip(undistorted, cores.each(one, undistorted, cores.photo_threads(pixels * WARP_BYTES_A_PIXEL / 1e9)))):
+        if progress:
+            progress((i + 1) / max(1, len(undistorted)), f"{i + 1} of {len(undistorted)} photos")
+        if share is None:
+            left.append(c["name"])
+        else:
+            shares[c["name"]] = share
     record.write_text(json.dumps(shares))
     return left
