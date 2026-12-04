@@ -877,11 +877,11 @@ def tools_python():
             ran.clear()
             versions.clear()
             on_path.clear()
-            on_path.update(path or {})
+            on_path.update({"ffmpeg": "/usr/bin/ffmpeg", **(path or {})})     # ffmpeg there: imageio-ffmpeg isn't installed
             bv.sys.executable = "/usr/bin/python-here"
             versions["/usr/bin/python-here"] = here
             for name, exe in (path or {}).items():
-                versions[exe] = (3, int(name.split(".")[1])) if "python" in name else (0, 0)
+                versions[exe] = (3, int(name.split(".")[1])) if "python" in name and exe else (0, 0)
             args = type("Args", (), {"home": str(TMP / home), "yt_dlp": None, "server": "https://x.example", "token": "t",
                                      "per_hour": 1, "per_day": 1})()
             v = bv.Volunteer(args)
@@ -916,6 +916,8 @@ def tools_python():
         v.tools()
         assert "--pre" not in ran[1] and "--force-reinstall" in ran[1] and v.state["installed_channel"] == "stable", ran
         ran.clear()
+        _, cmds = tools("t1b", (3, 12), {"ffmpeg": None})
+        assert len(cmds) == 5 and cmds[4].endswith("imageio-ffmpeg"), "ffmpeg for clips (script 19), where the computer has none"
         _, cmds = tools("t2", (3, 8), {"python3.13": "/opt/py/python3.13"})
         assert cmds[0].startswith("python3.13 -m venv"), cmds
         _, cmds = tools("t3", (3, 8))

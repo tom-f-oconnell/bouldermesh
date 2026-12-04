@@ -1256,6 +1256,8 @@ videos aren't moved to the backup. The admin page's volunteers section says what
 full size (up to 2160p and 4 GB, where the usual is 1080p and 500 MB), 6 an ask at most: those are kept in the server's
 `data/cache/videos-full`, for deleting by hand. One is fetched only if YouTube has it bigger than the cache's copy
 (`status` says "no bigger" otherwise), and `--sizes <id>` asks only which sizes a video has: their heights and bytes.
+`--full <id> --window 61-64` (repeatable) asks for only those seconds at full size, as clips kept 30 days unused
+(volunteers.md, "Full-size clips").
 
 **What else the public setup does.** The container has no capabilities, can't gain privileges, and runs as uid 1000
 (`BM_USER` in `.env` changes it; `./data` must be writable by that user). Pages come with a Content-Security-Policy that

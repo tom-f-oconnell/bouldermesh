@@ -13,7 +13,8 @@ The script asks the site for a YouTube video of a climb, fetches it, sends it to
 also searches YouTube for a climb's videos, and reads a climber's channel description, sending back what they say. It
 does one thing at a time: at most 15 videos an hour, spread over it (about 4 minutes apart), and 200 a day; and apart
 from those, at most 30 searches or channels an hour and 200 a day, never less than 8 to 15 seconds after the last thing
-it asked YouTube for. The site only ever sends a video's or
+it asked YouTube for. Sometimes it asks for only a few seconds of a video at its full size (up to 2160p), to look
+closely at climbers' hands: yt-dlp then reads only those parts of the video, which counts as one of the 15 videos. The site only ever sends a video's or
 a channel's YouTube id, or a search's words, and the script makes the youtube.com address itself, so it can't be pointed
 at anything else.
 
@@ -37,7 +38,8 @@ The script explains this again the first time it runs, and asks you to agree.
   - Windows: install it from [python.org](https://www.python.org/downloads/), and tick *Add python.exe to PATH*.
   - Debian or Ubuntu: Python is there, but its `venv` module may not be: `sudo apt install python3-venv`.
 - About 150 MB of space, for yt-dlp and Deno (the JavaScript runtime yt-dlp needs for YouTube), which the script
-  installs in a folder of its own. Nothing else on your computer is changed.
+  installs in a folder of its own, and about 80 MB more for ffmpeg (imageio-ffmpeg) where your computer has none, for
+  the few seconds of videos above. Nothing else on your computer is changed.
 
 ### Setting it up and running it
 
@@ -355,3 +357,18 @@ rather than being meshed once without and again with it: once the search's resul
 which may ask for the videos they found, and once those have come, it's harvested again and meshed. A climb that has
 waited `VOLUNTEER_WAIT_HOURS` (24) is meshed with what has come, and what comes later rebuilds it, as before. An area
 with only waiting climbs left stays running, and says how many wait.
+
+### Full-size clips
+
+Work that looks closely at a few moments of a video (climbers' hands on holds) asks for just those windows at full
+size, rather than the whole video (up to 4 GB): `want_full_windows(video_id, windows, purpose, ref)` in server.py.
+
+- **What's asked:** only windows not already here or coming, joined where under 3 s apart, at most 120 s of a video
+  in all; windows covering over 60% of it become the one span covering them (`backend/fullclips.py`'s `plan()`).
+- **Who fetches:** scripts from version 19 with ffmpeg (they list "clips" among their kinds). Older ones would fetch
+  the whole video, so they're never given clips. With no such volunteer about, nothing is asked.
+- **Order and limits:** after harvests' videos (by purpose, as beta), and each counts as one of a volunteer's videos.
+- **How:** one yt-dlp run with a `--download-sections` per window, sent as one zip of `<t0>-<t1>.<ext>` clips.
+- **Where:** `data/cache/videos-full/<id>/<t0>-<t1>.<ext>`, with `details.json`. `full_clips(video_id)` lists them.
+  Clips unused for 30 days are deleted (`fullclips.tidy()`); whole `--full` videos still aren't.
+- **By hand:** `python3 deploy/ask.py new "Title" --full <id> --window 61-64 --window 1:30-1:35`.

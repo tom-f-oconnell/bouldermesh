@@ -36,6 +36,7 @@ from urllib.parse import parse_qs, urlparse
 
 import background
 import dbconn
+import fullclips
 import presence
 import registration
 import storyboards
@@ -88,6 +89,13 @@ FULL_FORMAT = "bv*[height<=2160][filesize<?3500M][filesize_approx<?3500M]/bv*[he
 FULL_MAX = 4000 * 2**20
 FULL_FITS = 3500 * 10**6    # FULL_FORMAT's own limit (yt-dlp's M is a million bytes), as would_come() reads it
 SIZES_MOST = 40             # of a video's formats kept, as scripts send at most
+# Clips (kind "clips", fullclips.py): windows of a video at its full size, from scripts of CLIPS_VERSION on, which list
+# "clips" among the kinds they do only where they have ffmpeg (yt-dlp's --download-sections needs it). Older ones would
+# fetch the whole video, so they're never given one. Sent as one zip file of the clips, CLIPS_MAX at most.
+CLIPS_VERSION = 19
+CLIPS_FORMAT = "bv*[height<=2160]/bv*/b"
+CLIPS_MAX = 1500 * 2**20
+CLIPS_SEEN = 2 * 86400      # a volunteer whose script asked for clips this lately counts as one that can (can_clip())
 FAILED_DAYS = 30            # a video that failed for good isn't asked for again for this long
 # when VIDEO_FORMAT began taking a smaller size that fits: a video that failed as "larger than max-filesize" before then
 # would come now, so that failure doesn't stop it being asked for (lte1vMXP84o, whose frames made Dreaming of the
@@ -102,7 +110,7 @@ VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 CHANNEL_ID = re.compile(r"UC[A-Za-z0-9_-]{22}")
 WORDS = re.compile(r"[^\x00-\x1f\x7f]{3,200}")
 KEYS = {"video": VIDEO_ID, "details": VIDEO_ID, "search": WORDS, "channel": CHANNEL_ID, "storyboard": VIDEO_ID,
-        "full": VIDEO_ID, "sizes": VIDEO_ID}   # what names each kind of task
+        "full": VIDEO_ID, "sizes": VIDEO_ID, "clips": VIDEO_ID}   # what names each kind of task
 OLD_KINDS = ("video", "details")    # what a script that doesn't say does
 SEARCH_RESULTS = 15         # results a search asks for, as the server's own (youtube.MAX_RESULTS)
 DETAILS = {"title": 500, "uploader": 200, "channel": 200, "channel_id": 100, "channel_url": 300, "uploader_url": 300,
@@ -291,9 +299,14 @@ class Broker:
                 con.execute("UPDATE volunteers SET trusted=1 WHERE revoked IS NULL AND COALESCE(status,'approved')!='provisional' "
                             "AND done>=100")
             presence.migrate(con, "volunteers", GONE_AFTER_OLD)
-            if "restoring" not in {r[1] for r in con.execute("PRAGMA table_info(tasks)")}:
+            task_cols = {r[1] for r in con.execute("PRAGMA table_info(tasks)")}
+            if "restoring" not in task_cols:
                 # when a queued video was asked of the backup instead (restoring()): not given out meanwhile
                 con.execute("ALTER TABLE tasks ADD COLUMN restoring REAL")
+            if "windows" not in task_cols:  # a clips task's windows, [[t0, t1], ...] in seconds
+                con.execute("ALTER TABLE tasks ADD COLUMN windows TEXT")
+            if "clips_at" not in have:      # when its script last asked for clips among its kinds (can_clip())
+                con.execute("ALTER TABLE volunteers ADD COLUMN clips_at REAL")
         self._unprepared = self._found_unprepared()
 
     def db(self) -> sqlite3.Connection:
@@ -428,7 +441,7 @@ class Broker:
         details again, from a script that says them) by its id, a search ("search") by its words, or a channel's name
         and description ("channel") by its id, for purpose and ref (as ready() is called with). Whether it's coming:
         false for one that failed for good lately. (The tasks table keeps the id or words as video_id.)"""
-        if kind not in KEYS or not KEYS[kind].fullmatch(video_id or ""):
+        if kind not in KEYS or kind == "clips" or not KEYS[kind].fullmatch(video_id or ""):
             return False
         with self.lock:
             task = self.q("SELECT id FROM tasks WHERE kind=? AND video_id=? AND state IN ('queued','assigned')", kind, video_id, one=True)
@@ -442,10 +455,50 @@ class Broker:
             self.q("INSERT OR IGNORE INTO wants(task,purpose,ref,created) VALUES(?,?,?,?)", task["id"], purpose, ref, time.time())
         return True
 
+    def can_clip(self) -> bool:
+        """Whether a volunteer who could fetch clips is about: one whose script asked for them within CLIPS_SEEN (from
+        CLIPS_VERSION, with ffmpeg), not turned away, and approved unless provisional ones get work."""
+        provisional = "" if {**RULES, **self.rules()}["provisional_work"] else "AND COALESCE(status,'approved')!='provisional' "
+        return bool(self.q(f"SELECT 1 FROM volunteers WHERE revoked IS NULL {provisional}AND clips_at>? LIMIT 1",
+                           time.time() - CLIPS_SEEN))
+
+    def clip_windows(self, video_id: str) -> list[tuple[float, float]]:
+        """The windows of a video still coming as clips: queued or being fetched."""
+        out = []
+        for t in self.q("SELECT windows FROM tasks WHERE kind='clips' AND video_id=? AND state IN ('queued','assigned')", video_id):
+            try:
+                out += fullclips.clean(json.loads(t["windows"] or "[]"))
+            except ValueError:
+                pass
+        return fullclips.merge(out, 0)
+
+    def want_clips(self, video_id: str, windows, purpose: str, ref: str) -> bool:
+        """Ask volunteers for windows of a video at its full size ("clips"), for purpose and ref: added to its clips task
+        still queued, else a new one. Which windows is the caller's to choose (fullclips.plan()). Whether they're coming:
+        false for no windows, an id that isn't one, or a video whose clips failed lately, or that failed for good."""
+        windows = fullclips.merge(windows)
+        if not windows or not VIDEO_ID.fullmatch(video_id or ""):
+            return False
+        with self.lock:
+            for t in self.q("SELECT kind, error FROM tasks WHERE kind IN ('clips','full','video') AND video_id=? AND state='failed' "
+                            "AND finished>?", video_id, time.time() - FAILED_DAYS * 86400):
+                if t["kind"] == "clips" or FOR_GOOD.search(t["error"] or ""):
+                    return False
+            task = self.q("SELECT id, windows FROM tasks WHERE kind='clips' AND video_id=? AND state='queued'", video_id, one=True)
+            if task:
+                merged = fullclips.merge(fullclips.clean(json.loads(task["windows"] or "[]")) + windows)
+                self.q("UPDATE tasks SET windows=? WHERE id=?", json.dumps([list(w) for w in merged]), task["id"])
+            else:
+                task = {"id": secrets.token_hex(6)}
+                self.q("INSERT INTO tasks(id,kind,video_id,state,created,windows) VALUES(?,'clips',?,'queued',?,?)",
+                       task["id"], video_id, time.time(), json.dumps([list(w) for w in windows]))
+            self.q("INSERT OR IGNORE INTO wants(task,purpose,ref,created) VALUES(?,?,?,?)", task["id"], purpose, ref, time.time())
+        return True
+
     def sizes(self, video_id: str) -> list[dict] | None:
         """The sizes YouTube has a video at (clean_sizes()), as the latest volunteer to say them did: scripts from
         version 18 do, with each video, its details, and when asked for them alone. None if none has."""
-        for t in self.q("SELECT info FROM tasks WHERE kind IN ('sizes','video','full','details') AND video_id=? AND state='done' "
+        for t in self.q("SELECT info FROM tasks WHERE kind IN ('sizes','video','full','details','clips') AND video_id=? AND state='done' "
                         "AND info LIKE '%\"sizes\": [{%' ORDER BY finished DESC LIMIT 3", video_id):
             try:
                 found = clean_sizes(json.loads(t["info"]).get("sizes"))
@@ -519,7 +572,9 @@ class Broker:
         given and hasn't finished, then the oldest wanted of the kinds its script does or asks for now (videos and
         searches before details and channels), within its limits and its address's: videos' (with videos' details) and,
         apart, searches' (with channels' pages)."""
-        kinds = [k for k in (kinds or OLD_KINDS) if k in KEYS and k != "full" and (k != "storyboard" or v.get("trusted"))] or list(OLD_KINDS)
+        clips = (script_version(client) or 0) >= CLIPS_VERSION   # older scripts would fetch a clip's whole video
+        kinds = [k for k in (kinds or OLD_KINDS) if k in KEYS and k != "full" and (k != "storyboard" or v.get("trusted"))
+                 and (k != "clips" or clips)] or list(OLD_KINDS)
         if "video" in kinds:
             kinds.append("full")    # a script that fetches videos fetches them at full size too: it's told the format
         now = time.time()
@@ -527,6 +582,8 @@ class Broker:
             self.requeue_stale()
             self.q("UPDATE volunteers SET last_seen=?, active_at=?, last_ip=?, client=?, asked_per_hour=?, asked_per_day=? WHERE id=?",
                    now, now, ip, client[:80], _own(per_hour, 10**6), _own(per_day, 10**6), v["id"])
+            if "clips" in kinds:
+                self.q("UPDATE volunteers SET clips_at=? WHERE id=?", now, v["id"])
             why = self.paused()
             if why:     # what it has stays its own, to send when it can
                 return {"wait": PAUSE_WAIT, "why": why}
@@ -604,6 +661,9 @@ class Broker:
         if t["kind"] == "full":     # to a script, a video like any other, only bigger
             return {"id": t["id"], "kind": "video", "video_id": t["video_id"], "format": FULL_FORMAT,
                     "max_filesize": f"{FULL_MAX // 2**20}m", "part": PART_MAX}
+        if t["kind"] == "clips":
+            return {"id": t["id"], "kind": "clips", "video_id": t["video_id"], "format": CLIPS_FORMAT, "part": PART_MAX,
+                    "max_bytes": CLIPS_MAX, "windows": [list(w) for w in fullclips.clean(json.loads(t.get("windows") or "[]"))]}
         return {"id": t["id"], "kind": t["kind"], "video_id": t["video_id"], "format": VIDEO_FORMAT,
                 "max_filesize": "500m", "part": PART_MAX}
 
@@ -632,6 +692,9 @@ class Broker:
             if t["kind"] == "storyboard":
                 if ext != "zip" or not 0 < size <= STORYBOARD_MAX:
                     raise ValueError(f"a storyboard as a zip file of up to {STORYBOARD_MAX // 2**20} MB")
+            elif t["kind"] == "clips":
+                if ext != "zip" or not 0 < size <= CLIPS_MAX:
+                    raise ValueError(f"clips as a zip file of up to {CLIPS_MAX // 2**20} MB")
             elif t["kind"] not in ("video", "full"):
                 raise ValueError("only videos and storyboards come in parts")
             elif ext in VIDEO_EXT and size > (most := FULL_MAX if t["kind"] == "full" else MAX_VIDEO):
@@ -725,6 +788,13 @@ class Broker:
                                  + (" by another's search" if off(listed) else ""), False)
                     return {"ok": False}
                 check = self._plan_check(v, t, path, report) if t["kind"] == "video" else None
+            elif t["kind"] == "clips":
+                if not f.exists() or t["size"] is None or f.stat().st_size != t["size"]:
+                    raise ValueError("the clips haven't all come: send the rest first")
+                path, why = self._unpack_clips(v, t, f, info)
+                if why:
+                    self._failed(t, why, False)
+                    return {"ok": False}
             self.q("UPDATE tasks SET state='done', finished=?, info=?, error=NULL WHERE id=?", now, json.dumps(info), task_id)
             self.q("UPDATE volunteers SET refusal_level=-1, done=done+1 WHERE id=?", v["id"])
             if health != "throttled":   # a throttled one's rest stands, though what it sent came
@@ -740,10 +810,60 @@ class Broker:
         try:
             self.delivered({**t, "state": "done"}, path, info)
         finally:
-            if path:
+            if path and path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            elif path:
                 path.unlink(missing_ok=True)
             self._settle(task_id)
         return {"ok": True}
+
+    def _unpack_clips(self, v: dict, t: dict, f: Path, info: dict) -> tuple[Path | None, str | None]:
+        """A clips task's zip file, unpacked into a folder beside it, each clip checked: named <t0>-<t1>.<ext> for a
+        window asked (fullclips.NAME), and as long as that window (to the end of the video, and as much as a keyframe
+        more). Sets info["clips"] to [[t0, t1, file name]]. Returns (the folder, None), or (None, why it won't do), the
+        folder then gone; the zip file is deleted either way."""
+        out = f.with_name(t["id"])
+        shutil.rmtree(out, ignore_errors=True)
+        try:
+            asked = fullclips.merge(fullclips.clean(json.loads(t.get("windows") or "[]")))
+            listed = self.listed_duration(t["video_id"], v["id"])
+            length = info.get("duration") or listed
+            if listed and info.get("duration") and abs(listed - info["duration"]) > max(5, 0.1 * listed):
+                return None, f"the video is {info['duration']:.0f} s long, by another's search {listed:.0f} s"
+            try:
+                with zipfile.ZipFile(f) as z:
+                    entries = [e for e in z.infolist() if not e.is_dir()]
+                    if sum(e.file_size for e in entries) > CLIPS_MAX:
+                        return None, "the clips unpack to more than is taken"
+                    out.mkdir()
+                    got = []
+                    for e in entries:
+                        m = fullclips.NAME.fullmatch(e.filename)
+                        if not m or m[3] not in VIDEO_EXT:
+                            return None, f"not a clip: {e.filename[:80]}"
+                        t0, t1 = float(m[1]), float(m[2])
+                        if not any(a - 0.01 <= t0 < t1 <= b + 0.01 for a, b in asked):
+                            return None, f"a clip of {m[1]}-{m[2]} s, which wasn't asked for"
+                        dest = out / e.filename
+                        with z.open(e) as src, open(dest, "wb") as dst:
+                            shutil.copyfileobj(src, dst)
+                        got.append((t0, t1, dest))
+            except (zipfile.BadZipFile, OSError) as e:
+                return None, f"the clips' zip file is broken: {e}"
+            if not got:
+                return None, "no clips came"
+            for t0, t1, p in got:
+                d = (min(t1, length) if length else t1) - t0
+                n = self.probe(p)
+                if n is None or n < d - max(1.0, 0.1 * d) or n > d + 15:
+                    return None, f"the clip of {fullclips.num(t0)}-{fullclips.num(t1)} s is " + \
+                        ("not a video" if n is None else f"{n:.1f} s long, not {d:.1f} s")
+            info["clips"] = [[t0, t1, p.name] for t0, t1, p in sorted(got)]
+            return out, None
+        finally:
+            f.unlink(missing_ok=True)
+            if "clips" not in info:
+                shutil.rmtree(out, ignore_errors=True)
 
     def _health(self, v: dict, status: str, report: dict, kind: str | None = None) -> str | None:
         """Record how YouTube treats a volunteer, from what its script reported with a task (its "health": {"signs":
@@ -1145,6 +1265,12 @@ def script_limits(v: dict) -> dict:
     asked = (v.get("asked_per_hour"), v.get("asked_per_day"))
     return {"script_per_hour": asked[0], "script_per_day": asked[1],
             "script_chose": bool(found) and any(a is not None and a < most for a, most in zip(asked, (hour, day)))}
+
+
+def script_version(client: str) -> int | None:
+    """A volunteer script's version, from the client string it sends ("script 19, yt-dlp ..."), or None."""
+    found = re.search(r"script (\d+)", client or "")
+    return int(found[1]) if found else None
 
 
 def _own(given, most: int) -> int | None:

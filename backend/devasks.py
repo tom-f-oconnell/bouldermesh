@@ -8,8 +8,8 @@ no token to keep or to leak.
 
 Each ask is a folder, DEBUG/asks/<id>/:
 
-    ask.json     {title, by, at, videos: [YouTube ids], full: [ids], details: [ids], sizes: [ids], searches: [words],
-                 soon}, written once by ask.py. soon: volunteers bring it before harvests' videos rather than after them (`ask.py new
+    ask.json     {title, by, at, videos: [YouTube ids], full: [ids], clips: {id: [[t0, t1], ...]}, details: [ids],
+                 sizes: [ids], searches: [words], soon}, written once by ask.py. soon: volunteers bring it before harvests' videos rather than after them (`ask.py new
                  --soon`), for an ask of at most SOON_MOST videos that someone is waiting on
     status.json  written here, whenever something changes: {id, title, by, at, updated, volunteers (how many are
                  connected), paused (why none is given work, if so), items: [{kind, key, state, ...}]}
@@ -23,6 +23,11 @@ is only fetched where it would come bigger than the cache's copy. That takes kno
 at, which volunteers' scripts say from version 18 (with each video and its details): where none has said, they're
 asked first ("sizing"), and a video with nothing bigger is left at that ("no bigger"), costing nobody anything.
 `sizes` asks for just that of a video: each size's height and bytes, to choose by before asking for any.
+
+`clips` are windows of videos at their full size (`ask.py new --full <id> --window a-b`): seconds of each rather than
+the whole video (fullclips.py), kept in cache/videos-full/<id>/<t0>-<t1>.<ext> and deleted once unused for
+fullclips.CLIP_DAYS. Each is an item "<id>:<t0>-<t1>,..." (CLIPS_KEY), "here" once what came overlaps its windows
+(with `files`). Only volunteers whose scripts fetch clips (version 19, with ffmpeg) are asked: with none, it's "refused".
 
 An item's state is "here" (a video: `file`, its name in the server's video cache, `bytes` and `details`; a search:
 `results`; details: `details`; sizes: `sizes`, and `have`, how tall the cache's copy is), "queued", "fetching",
@@ -44,10 +49,12 @@ from typing import Callable
 ASK, STATUS, CLOSED = "ask.json", "status.json", "closed"
 ID = re.compile(r"[0-9]{8}-[0-9]{6}-[a-z0-9-]{1,60}")      # as the Dev tab's (devshow.ID): in the order they were made
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+SPAN = r"\d+(?:\.\d+)?-\d+(?:\.\d+)?"
+CLIPS_KEY = re.compile(rf"[A-Za-z0-9_-]{{11}}:{SPAN}(?:,{SPAN}){{0,39}}")     # a video's id and its windows
 WORDS = re.compile(r"[^\x00-\x1f\x7f]{3,200}")              # as volunteers.WORDS
 KINDS = (("videos", "video", VIDEO_ID), ("full", "full", VIDEO_ID), ("details", "details", VIDEO_ID), ("sizes", "sizes", VIDEO_ID),
          ("searches", "search", WORDS))
-MOST = {"video": 60, "full": 6, "details": 300, "sizes": 300, "search": 80}   # of each kind in one ask: a volunteer fetches 15 videos an hour
+MOST = {"video": 60, "full": 6, "clips": 30, "details": 300, "sizes": 300, "search": 80}   # of each kind in one ask: a volunteer fetches 15 videos an hour
 OPEN_MOST = 20          # asks looked at, the oldest first: more than this are left until some close
 OPEN_DAYS = 14          # an ask closes itself this long after it was made
 SOON_MOST = 25          # videos an ask may name and still go ahead of harvests': about an hour of two volunteers' fetching
@@ -64,11 +71,26 @@ def read(root: Path, id_: str) -> dict | None:
         for name, kind, ok in KINDS:
             keys = [k for k in dict.fromkeys(str(k).strip() for k in rec.get(name) or []) if ok.fullmatch(k)]
             items += [(kind, k) for k in keys[:MOST[kind]]]
-        soon = rec.get("soon") is True and sum(kind in ("video", "full") for kind, _ in items) <= SOON_MOST
+        clips = rec.get("clips") if isinstance(rec.get("clips"), dict) else {}
+        keys = [k for k in (clips_item(vid, w) for vid, w in clips.items()) if k]
+        items += [("clips", k) for k in keys[:MOST["clips"]]]
+        soon = rec.get("soon") is True and sum(kind in ("video", "full", "clips") for kind, _ in items) <= SOON_MOST
         return {"id": id_, "title": str(rec.get("title") or id_)[:200], "by": str(rec.get("by") or "")[:100],
                 "at": float(rec.get("at") or 0), "soon": soon, "items": items} if items else None
     except (OSError, ValueError, TypeError, AttributeError):
         return None
+
+
+def clips_item(video_id: str, windows) -> str | None:
+    """An ask's clips item for a video and its windows ([[t0, t1], ...]): "<id>:<t0>-<t1>,...", or None if it isn't one."""
+    def num(t: float) -> str:
+        return f"{t:.3f}".rstrip("0").rstrip(".")
+    try:
+        spans = ",".join(f"{num(float(w[0]))}-{num(float(w[1]))}" for w in windows if 0 <= float(w[0]) < float(w[1]))
+    except (TypeError, ValueError, IndexError):
+        return None
+    key = f"{video_id}:{spans}"
+    return key if CLIPS_KEY.fullmatch(key) else None
 
 
 def is_open(root: Path, ask: dict, now: float | None = None) -> bool:
@@ -131,7 +153,8 @@ def step(root: Path, want: Callable[[str, str, str], bool], look: Callable[[str,
             elif not item["asked"]:     # asked once: one that failed since isn't asked for over and over
                 coming = want(kind, key, ask["id"])
                 item.update(asked=True, state="queued" if coming else "refused",
-                            error=None if coming else "failed for good not long ago: not asked for again yet")
+                            error=None if coming else "no volunteer's script fetches clips now (19 or newer, with ffmpeg), or "
+                            "they failed lately: ask again later" if kind == "clips" else "failed for good not long ago: not asked for again yet")
             else:
                 item.update(state=found.get("state") or "queued", error=found.get("error"))
             items.append({k: v for k, v in item.items() if v is not None})

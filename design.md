@@ -1856,7 +1856,14 @@ is throttled, and the server never asks YouTube itself. Volunteers are the only 
   that say them), and is fetched only if what would come (`volunteers.would_come()`, which reads the sizes as the
   format does) is taller than the cache's copy. One with nothing bigger is left as "no bigger". `ask.py new --sizes`
   asks for the sizes alone, to choose by before any gigabyte moves.
-- **Not there:** part of a video (volunteers bring whole ones), and a channel's or playlist's list of videos.
+- **Part of a video, at full size** (Dec 4): looking at hands on holds needs full resolution, but only a few seconds
+  around each moment. Kind "clips" (`backend/fullclips.py`) carries windows; scripts from 19 with ffmpeg run yt-dlp
+  once with a `--download-sections` per window and send one zip. ffmpeg reads only the byte ranges it needs, plus
+  what it reads ahead: locally (tests/test_fullclips.py), 2 s of a 2-minute 90 MB file took 5.6 MB, and 9.5 s in two
+  windows 17 MB (19%), each window about 2-4 MB more than its clip. Older scripts would ignore the windows and
+  fetch everything, so they're never given one (by the version in their client string, and by "clips" in their kinds).
+  Clips are tidied after 30 days unused, unlike whole full-size videos, as later jobs ask for them automatically.
+- **Not there:** a channel's or playlist's list of videos.
 
 ## Registering, and approving from a phone (`backend/registration.py`, `backend/notify.py`)
 

@@ -64,6 +64,7 @@ import boardholds  # noqa: E402
 import boards as boards_mod  # noqa: E402
 import devasks  # noqa: E402
 import devshow  # noqa: E402
+import fullclips  # noqa: E402
 import areamatch  # noqa: E402
 import photostrip  # noqa: E402
 import accounts as accounts_mod  # noqa: E402
@@ -10696,6 +10697,10 @@ def offload_step() -> dict:
     only), and mark more to go, down to that % (what's on the data's own disk first, up to OWN_DISK_ROOM; then videos,
     down to VIDEO_CACHE_GB). Videos are never dropped otherwise (youtube.TRIM). Returns what it did."""
     did = {"back": take_restores()}
+    try:
+        did["clips"] = fullclips.tidy(FULL_VIDEOS)     # full-size clips nobody has used for fullclips.CLIP_DAYS
+    except Exception as e:  # noqa: BLE001 - tried again next time
+        print(f"tidying full-size clips failed: {e!r}", flush=True)
     try:
         did["ahead"] = want_ahead()
     except Exception as e:  # noqa: BLE001 - only asking early is lost: each job still asks as its turn comes
@@ -22519,6 +22524,11 @@ def volunteer_delivered(task: dict, path: Path | None, info: dict) -> None:
             shutil.move(str(path), FULL_VIDEOS / f"{task['video_id']}{path.suffix.lower()}")
             (FULL_VIDEOS / f"{task['video_id']}.json").write_text(json.dumps(youtube_mod.details({**info, "webpage_url": info["url"], "extractor": "youtube"})))
         return
+    if task["kind"] == "clips":     # windows of it at its full size: FULL_VIDEOS/<id>/<t0>-<t1>.<ext> (fullclips.py)
+        if path:
+            fullclips.store(FULL_VIDEOS, task["video_id"], [(t0, t1, path / name) for t0, t1, name in info.get("clips") or []],
+                            youtube_mod.details({**info, "webpage_url": info["url"], "extractor": "youtube"}))
+        return
     if task["kind"] == "channel":
         urls = {r["channel_url"] for r in q("SELECT DISTINCT channel_url FROM videos WHERE channel_id=? AND channel_url IS NOT NULL",
                                               info["channel_id"])}
@@ -22848,13 +22858,72 @@ def board_captures(may_see: Callable[[str], bool], gym: str | None = None) -> li
 
 ASKS_EVERY = 20     # seconds between looks at what the owner's tools asked of volunteers (devasks.py)
 FULL_VIDEOS = youtube_mod.VIDEO_CACHE.parent / "videos-full"    # videos asked for at their full size: <id>.<ext> and <id>.json
+# and windows of them (fullclips.py): <id>/<t0>-<t1>.<ext> and <id>/details.json
+
+
+def full_clips(video_id: str) -> list[tuple[float, float, Path]]:
+    """A video's full-size clips here, (t0, t1, path) in time order, each counted as used now (so that tidying keeps
+    it: fullclips.tidy()). A clip may start a little before its t0, at the keyframe before it."""
+    return fullclips.clips(FULL_VIDEOS, video_id, used=True) if youtube_mod.VIDEO_ID.fullmatch(video_id or "") else []
+
+
+def video_duration(video_id: str) -> float | None:
+    """A YouTube video's length in seconds, as its cached details, the videos table or a volunteer's search say."""
+    for d in (youtube_mod.cached_details(video_id),
+              q("SELECT duration FROM videos WHERE url=?", f"https://www.youtube.com/watch?v={video_id}", one=True)):
+        try:
+            if d and d.get("duration"):
+                return float(d["duration"])
+        except (TypeError, ValueError):
+            pass
+    return VOLUNTEERS.listed_duration(video_id, "")
+
+
+def want_full_windows(video_id: str, windows, purpose: str, ref: str) -> bool:
+    """Ask volunteers for windows of a video at its full size ([[t0, t1], ...] seconds), for purpose and ref (as
+    VOLUNTEERS.want()): only what isn't here or coming, joined where near, at most fullclips.CAP seconds of the video
+    in all (here, coming and asked), and the span covering them all where they'd cover most of it (fullclips.plan()).
+    They go after harvests' videos, by purpose (volunteer_rank()), and count against volunteers' videos an hour.
+    Whether what was wanted is here or coming (as much of it as the cap allows): False if nothing could be asked, as
+    when no volunteer's script fetches clips (from volunteers.CLIPS_VERSION, with ffmpeg)."""
+    if not youtube_mod.VIDEO_ID.fullmatch(video_id or ""):
+        return False
+    have = [(t0, t1) for t0, t1, _ in fullclips.clips(FULL_VIDEOS, video_id)] + VOLUNTEERS.clip_windows(video_id)
+    todo = fullclips.plan(windows, have, video_duration(video_id))
+    if not todo:
+        return bool(fullclips.clean(windows))
+    if settings().get("youtube.via") == "here" or not VOLUNTEERS.can_clip():
+        return False
+    return VOLUNTEERS.want_clips(video_id, todo, purpose, ref)
+
+
+def clips_key(key: str) -> tuple[str, list[tuple[float, float]]]:
+    """An ask's clips item (devasks.CLIPS_KEY: "<id>:<t0>-<t1>,..."): the video's id and its windows."""
+    vid, _, spans = key.partition(":")
+    return vid, fullclips.clean([s.split("-", 1) for s in spans.split(",") if "-" in s])
 
 
 def dev_ask_look(kind: str, key: str) -> dict | None:
     """What there is of something an ask named (devasks.step()'s look): a video in the cache, a search saved, a video's
     details or sizes known, each "here"; else how its latest task with volunteers stands, or None if it has none. A
     video wanted at its full size that isn't here is "unsized" until a volunteer has said which sizes YouTube has it
-    at (with how the task asking that stands), and "no bigger" if it would come no taller than the cache's copy."""
+    at (with how the task asking that stands), and "no bigger" if it would come no taller than the cache's copy.
+    Clips (windows of a video at its full size) are here once none of the video's are still coming and some of those
+    here overlap the windows asked ("files": [{t0, t1, file, bytes}]), as much as fullclips.CAP allowed."""
+    if kind == "clips":
+        vid, windows = clips_key(key)
+        if not windows:
+            return None
+        coming = VOLUNTEERS.clip_windows(vid)
+        here = [c for c in fullclips.clips(FULL_VIDEOS, vid) if any(c[0] < b and a < c[1] for a, b in windows)]
+        if here and not coming:
+            return {"state": "here", "files": [{"t0": t0, "t1": t1, "file": p.name, "bytes": p.stat().st_size} for t0, t1, p in here]}
+        t = VOLUNTEERS.q("SELECT state, error FROM tasks WHERE kind='clips' AND video_id=? ORDER BY created DESC LIMIT 1", vid, one=True)
+        if not t:
+            return None
+        if t["state"] == "done":
+            return {"state": "failed", "error": "came, but none of them is here now (deleted since, or not covering these windows)"}
+        return {"state": {"assigned": "fetching", "queued": "queued", "failed": "failed"}.get(t["state"], "queued"), "error": t["error"]}
     if kind == "search":
         rec = youtube_mod.cached_search(key)
         if rec:
@@ -22928,7 +22997,9 @@ def dev_asks_step() -> int:
         now = time.time()
         heard = VOLUNTEERS.q("SELECT refused_until FROM volunteers WHERE revoked IS NULL AND last_seen>?", now - 1800)
         return {"volunteers": len(heard), "resting": sum((v["refused_until"] or 0) > now for v in heard), "paused": full()}
-    return devasks.step(DEBUG / "asks", lambda kind, key, ask: VOLUNTEERS.want(kind, key, "dev", ask), dev_ask_look, about)
+    def want(kind: str, key: str, ask: str) -> bool:
+        return want_full_windows(*clips_key(key), "dev", ask) if kind == "clips" else VOLUNTEERS.want(kind, key, "dev", ask)
+    return devasks.step(DEBUG / "asks", want, dev_ask_look, about)
 
 
 def dev_asks_worker() -> None:

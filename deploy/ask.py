@@ -4,6 +4,7 @@
     python3 deploy/ask.py new "Title" --search "tension board 2 installation" --video D20XS_quEX0 --details Bo8Z5DHvnb0
     python3 deploy/ask.py new "Title" --soon --video D20XS_quEX0     # before harvests' videos, not after: 25 videos at most
     python3 deploy/ask.py new "Title" --full D20XS_quEX0             # at its full size (up to 2160p, 4 GB): 6 an ask at most
+    python3 deploy/ask.py new "Title" --full D20XS_quEX0 --window 61-64 --window 1:30-1:35   # only those seconds of it
     python3 deploy/ask.py new "Title" --sizes D20XS_quEX0            # which sizes YouTube has it at: nothing is fetched
     python3 deploy/ask.py status                # every ask, a line each
     python3 deploy/ask.py status <id>           # one ask: each thing it named, and how it stands
@@ -18,7 +19,9 @@ server can ask, and there's no token to keep. A volunteer fetches 15 videos an h
 experiment needs, not for everything a search found.
 
 A video asked for at its full size is fetched only if it would come bigger than the cache's copy: its sizes are asked
-first where no volunteer has said them, and `status` then says "no bigger" of one with nothing more to give.
+first where no volunteer has said them, and `status` then says "no bigger" of one with nothing more to give. With
+--window (seconds, or m:ss), only those windows of each --full video are fetched, as clips (backend/fullclips.py: 120 s
+of a video at most, from volunteers' scripts of version 19 with ffmpeg); `get` copies them into <folder>/clips/<id>/.
 """
 from __future__ import annotations
 
@@ -78,12 +81,37 @@ SOON_MOST = 25      # as the server's (devasks.SOON_MOST): an ask of more videos
 
 
 FULL_MOST = 6       # as the server's (devasks.MOST): videos at their full size in one ask
+CLIPS_MOST = 30     # and videos' clips
+WINDOWS_MOST = 40   # windows of one video (fullclips.MOST_WINDOWS)
+
+
+def seconds(text: str) -> float:
+    """A time as seconds, or m:ss, or h:mm:ss. Raises ValueError."""
+    total = 0.0
+    for part in text.strip().split(":"):
+        total = total * 60 + float(part)
+    if not 0 <= total < 10**6:
+        raise ValueError(text)
+    return total
+
+
+def window(text: str) -> list[float]:
+    """A window "a-b" (each as seconds() reads it) as [a, b]. Raises ValueError."""
+    a, sep, b = text.partition("-")
+    try:
+        t0, t1 = seconds(a), seconds(b)
+    except ValueError:
+        t0 = t1 = -1
+    if not sep or not 0 <= t0 < t1:
+        raise ValueError(f"not a window (a-b, in seconds or m:ss, a before b): {text}")
+    return [t0, t1]
 
 
 def build(title: str, by: str, videos: list[str], details: list[str], searches: list[str], at: float, soon: bool = False,
-          full: list[str] | None = None, sizes: list[str] | None = None) -> dict:
+          full: list[str] | None = None, sizes: list[str] | None = None, windows: list[str] | None = None) -> dict:
     """An ask's record. Raises ValueError for a video that isn't one, an ask for nothing, too many videos to go ahead of
-    harvests' (soon), or too many at their full size."""
+    harvests' (soon), or too many at their full size. With windows ("a-b" each), the full-size videos are asked for
+    only in those windows (as clips), each video the same ones."""
     ids = {}
     for name, given in (("videos", videos), ("details", details), ("full", full or []), ("sizes", sizes or [])):
         ids[name] = []
@@ -95,13 +123,24 @@ def build(title: str, by: str, videos: list[str], details: list[str], searches: 
     words = [re.sub(r"\s+", " ", s).strip() for s in searches]
     if any(not 3 <= len(w) <= 200 for w in words):
         raise ValueError("a search is 3 to 200 characters")
-    if not (ids["videos"] or ids["details"] or ids["full"] or ids["sizes"] or words):
+    if not (ids["videos"] or ids["details"] or ids["full"] or ids["sizes"] or words or windows):
         raise ValueError("nothing asked for: name a --video, --full, --details, --sizes or --search")
-    if soon and len(set(ids["videos"])) + len(set(ids["full"])) > SOON_MOST:
+    spans = [window(w) for w in windows or []]
+    if len(spans) > WINDOWS_MOST:
+        raise ValueError(f"{WINDOWS_MOST} windows a video at most")
+    if spans and not ids["full"]:
+        raise ValueError("--window is of the --full videos: name one")
+    clips = {vid: spans for vid in dict.fromkeys(ids["full"])} if spans else {}
+    if spans:
+        if len(clips) > CLIPS_MOST:
+            raise ValueError(f"an ask has windows of {CLIPS_MOST} videos at most")
+        ids["full"] = []
+    if soon and len(set(ids["videos"])) + len(set(ids["full"])) + len(clips) > SOON_MOST:
         raise ValueError(f"an ask goes ahead of harvests' videos with {SOON_MOST} videos at most")
     if len(set(ids["full"])) > FULL_MOST:
         raise ValueError(f"an ask has {FULL_MOST} videos at their full size at most: each is gigabytes of a volunteer's sending")
     return {"title": title, "by": by, "at": at, "videos": list(dict.fromkeys(ids["videos"])), "full": list(dict.fromkeys(ids["full"])),
+            **({"clips": clips} if clips else {}),
             "details": list(dict.fromkeys(ids["details"])), "sizes": list(dict.fromkeys(ids["sizes"])),
             "searches": list(dict.fromkeys(words)), "soon": bool(soon)}
 
@@ -149,7 +188,8 @@ def summary(rec: dict | None, status: dict | None, closed: bool) -> str:
         c[1] += 1
         c[2] += i["state"] in ("failed", "refused")
         c[3] += i["state"] == "no bigger"
-    names = {"video": "videos", "search": "searches", "full": "videos at full size", "sizes": "videos' sizes"}
+    names = {"video": "videos", "search": "searches", "full": "videos at full size", "sizes": "videos' sizes",
+             "clips": "videos' full-size clips"}
     parts = [f"{c[0]} of {c[1]} {names.get(kind, kind)} here" + (f" ({c[2]} failed)" if c[2] else "")
              + (f" ({c[3]} with nothing bigger)" if c[3] else "") for kind, c in n.items()]
     who = f"{status.get('volunteers', 0)} volunteer(s) heard from in the last half hour" + (
@@ -176,6 +216,8 @@ def show(id_: str, rec: dict | None, status: dict | None, closed: bool) -> None:
                  if i["kind"] in ("video", "full") and i["state"] == "here"
                  else f"YouTube's tallest is {i.get('tallest')}p, the cache's copy {i.get('have')}p" if i["state"] == "no bigger"
                  else sizes_line(i.get("sizes"), i.get("have")) if i["kind"] == "sizes" and i["state"] == "here"
+                 else f"{len(i.get('files') or [])} clip(s), {sum(c.get('bytes') or 0 for c in i.get('files') or []) / 2**20:.0f} MB"
+                 if i["kind"] == "clips" and i["state"] == "here"
                  else f"{len(i.get('results') or [])} results" if i["kind"] == "search" and i["state"] == "here"
                  else d.get("title") or "" if i["state"] == "here" else i.get("error") or "")
         print(f"  {i['kind']:8} {i['key'][:60]:60} {i['state']:9} {extra}"[:200])
@@ -207,6 +249,18 @@ def get(id_: str, folder: Path) -> int:
             return 1
         print(f"{len(here)} of {len(videos)} videos in {folder / sub} ({len(todo)} copied now)")
         missing += len(videos) - len(here)
+    for i in [i for i in status["items"] if i["kind"] == "clips"]:
+        vid = i["key"].split(":")[0]
+        if i["state"] != "here" or not VIDEO_ID.fullmatch(vid):
+            missing += 1
+            continue
+        names = [c["file"] for c in i.get("files") or [] if re.fullmatch(r"[0-9.]+-[0-9.]+\.[a-z0-9]{2,5}", c.get("file") or "")]
+        (folder / "clips" / vid).mkdir(parents=True, exist_ok=True)
+        todo = [n for n in names if not (folder / "clips" / vid / n).exists()]
+        if not copy(todo, folder / "clips" / vid, f"{FULL}/{vid}"):
+            print("some clips couldn't be copied: run it again to carry on", file=sys.stderr)
+            return 1
+        print(f"{len(names)} clip(s) of {vid} in {folder / 'clips' / vid} ({len(todo)} copied now)")
     print(summary(rec, status, False))
     return missing
 
@@ -218,6 +272,8 @@ def main(argv: list[str] | None = None) -> int:
     new.add_argument("title")
     new.add_argument("--video", action="append", default=[], nargs="+")
     new.add_argument("--full", action="append", default=[], nargs="+", help="videos at their full size: up to 2160p and 4 GB each")
+    new.add_argument("--window", action="append", default=[], help="only this window (a-b, in seconds or m:ss) of the --full "
+                     "videos, as clips: repeat for more")
     new.add_argument("--details", action="append", default=[], nargs="+")
     new.add_argument("--sizes", action="append", default=[], nargs="+", help="which sizes YouTube has these videos at: nothing is fetched")
     new.add_argument("--search", action="append", default=[], nargs="+")
@@ -236,7 +292,7 @@ def main(argv: list[str] | None = None) -> int:
         flat = lambda groups: [x for g in groups for x in g]  # noqa: E731
         try:
             rec = build(args.title, args.by, flat(args.video), flat(args.details), flat(args.search), time.time(), args.soon, flat(args.full),
-                        flat(args.sizes))
+                        flat(args.sizes), args.window)
         except ValueError as e:
             ap.error(str(e))
         if args.dry_run:

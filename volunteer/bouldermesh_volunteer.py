@@ -68,7 +68,9 @@ from pathlib import Path
 # 17: 16's storyboards without a dict union (|), which stopped it on Python 3.8 as it sent a video
 # 18: says which sizes YouTube has a video at (their heights and bytes), with each video and its details and when the
 #     server asks for them alone ("sizes"), so that a video is only asked for bigger where a bigger one exists
-VERSION = 18
+# 19: fetches only a few windows of a video at its full size ("clips": yt-dlp's --download-sections, which needs
+#     ffmpeg: installed here as imageio-ffmpeg where the computer has none), sent as one zip file
+VERSION = 19
 SCRIPT_PATH = "/volunteer/bouldermesh_volunteer.py"     # where the server serves it
 AGENT = "bouldermesh-volunteer"
 POT_PLUGIN = "bgutil-ytdlp-pot-provider"    # PO tokens' yt-dlp plugin, which scripts 13 and 14 installed: removed
@@ -77,11 +79,15 @@ TRIAL_KEYS = {"player_client": re.compile(r"-?[a-z_]{2,20}(,-?[a-z_]{2,20}){0,5}
 TRIAL_NAME = re.compile(r"[A-Za-z0-9_.-]{1,40}")
 TOOLS_PYTHON = (3, 11)      # the oldest Python today's yt-dlp runs on (and Deno's package wants 3.10)
 FETCHED_PYTHON = "3.12"     # what uv fetches for them when this computer has none as new
-KINDS = ["video", "details", "search", "channel", "storyboard", "sizes"]   # what this version does
+KINDS = ["video", "details", "search", "channel", "storyboard", "sizes", "clips"]   # what this version does (clips: with ffmpeg)
 # Videos and their details go through YouTube's player, where its bot check is (it refused hal after hours at 20-30 an
 # hour, fetched in bursts): spread over each hour, an hour's share apart (3600 / per hour seconds) times a random number
 # in SPREAD. Searches and channels' pages never met it there, so they have their own allowance, PAGES_*.
-CLASS = {"video": "video", "details": "video", "sizes": "video", "search": "page", "channel": "page", "storyboard": "page"}
+CLASS = {"video": "video", "details": "video", "sizes": "video", "clips": "video", "search": "page", "channel": "page",
+         "storyboard": "page"}
+CLIPS_GAP = 3.0             # windows nearer than this (seconds) fetched as one, as the server's (fullclips.GAP)
+CLIPS_MOST, CLIPS_SECONDS = 40, 900     # windows in a task at most, and their seconds in all
+CLIP_FILE = re.compile(r"clip\.(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)\.([a-z0-9]{2,5})")
 GAP = (8.0, 15.0)           # seconds between one request to YouTube and the next, of any kind, at random in this range
 SPREAD = (0.9, 1.25)
 PER_HOUR, PER_DAY = 15, 200  # videos (and videos' details): the most, whatever the server allows
@@ -188,6 +194,58 @@ def signs(err: str, failed: bool) -> list[dict]:
         if kind and (kind, what) not in seen and len(out) < 6:
             seen.add((kind, what))
             out.append({"kind": kind, "what": what})
+    return out
+
+
+def clip_time(t: float) -> str:
+    """Seconds as a clip's name and yt-dlp's --download-sections have them: to the millisecond, no trailing zeros."""
+    return ("%.3f" % t).rstrip("0").rstrip(".")
+
+
+def clip_windows(given) -> list | None:
+    """The windows a clips task asks for ([[t0, t1], ...] seconds), in time order, those overlapping or nearer than
+    CLIPS_GAP joined; [] if they aren't windows, too many, or too long in all."""
+    out = []
+    try:
+        spans = sorted((float(a), float(b)) for a, b in given)
+    except (TypeError, ValueError):
+        return []
+    for a, b in spans:
+        if not 0 <= a < b < 10**6:
+            return []
+        if out and a <= out[-1][1] + CLIPS_GAP:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    if not out or len(out) > CLIPS_MOST or sum(b - a for a, b in out) > CLIPS_SECONDS:
+        return []
+    return out
+
+
+def clip_args(fmt: str, windows: list, ffmpeg: str) -> list:
+    """yt-dlp's options (all but the address) for clips of a video: each window a --download-sections, which ffmpeg
+    fetches alone, reading only the parts of the file it needs, into clip.<start>-<end>.<ext>; and the video's details
+    into video.info.json."""
+    sections = [x for a, b in windows for x in ("--download-sections", "*%s-%s" % (clip_time(a), clip_time(b)))]
+    return ["--no-progress", "--no-playlist", "-f", fmt, *sections, "--ffmpeg-location", ffmpeg, "--write-info-json",
+            "-o", "clip.%(section_start)s-%(section_end)s.%(ext)s", "-o", "infojson:video"]
+
+
+def clip_files(work: Path, windows=None) -> list:
+    """The clips yt-dlp made in a folder (clip.<start>-<end>.<ext>): their paths; with windows, [((t0, t1), path)] for
+    each window that has one, by its start."""
+    found = []
+    for f in work.iterdir():
+        m = CLIP_FILE.fullmatch(f.name)
+        if m and f.is_file():
+            found.append((float(m[1]), f))
+    if windows is None:
+        return [f for _, f in found]
+    out = []
+    for a, b in windows:
+        f = next((f for s, f in found if abs(s - a) < 0.5), None)
+        if f:
+            out.append(((a, b), f))
     return out
 
 
@@ -465,6 +523,9 @@ class Volunteer:
             ytdlp = [*(["--pre"] if channel == "nightly" else []), *(["--force-reinstall"] if switched and channel == "stable" else [])]
             subprocess.run([*pip, *ytdlp, "yt-dlp[default]"], check=True)
             subprocess.run([*pip, "deno"], check=True)
+            if not shutil.which("ffmpeg"):  # for clips only: without it, this computer isn't given any
+                if subprocess.run([*pip, "imageio-ffmpeg"]).returncode:
+                    log("couldn't install ffmpeg (imageio-ffmpeg): carrying on without fetching clips of videos")
             self.state["installed_channel"] = channel
             self.remove_pot(python)
         except (subprocess.CalledProcessError, OSError) as e:
@@ -475,6 +536,21 @@ class Volunteer:
             log(f"couldn't update yt-dlp and Deno ({why(e)}): carrying on with those there are, and trying again tomorrow")
         self.state["updated"], self.state["updated_by"] = time.time(), VERSION
         self.save()
+
+    def find_ffmpeg(self) -> str | None:
+        """ffmpeg for clips (yt-dlp's --download-sections): this computer's, else imageio-ffmpeg's in the venv (tools()
+        installs it), else None, and this script then doesn't ask for clips."""
+        found = shutil.which("ffmpeg")
+        bindir = Path(self.ytdlp).parent
+        python = bindir / ("python.exe" if os.name == "nt" else "python")
+        if not found and not self.args.yt_dlp and python.exists():
+            r = subprocess.run([str(python), "-c", "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"],
+                               capture_output=True, text=True, timeout=120)
+            found = r.stdout.strip() if r.returncode == 0 and r.stdout.strip() and Path(r.stdout.strip()).exists() else None
+        if found != getattr(self, "ffmpeg", None):
+            log(f"fetching clips of videos with {found}" if found else "no ffmpeg: not fetching clips of videos")
+        self.ffmpeg = found
+        return found
 
     def remove_pot(self, python: Path) -> None:
         """What scripts 13 and 14 installed for PO tokens, removed: their yt-dlp plugin (which yt-dlp would otherwise
@@ -658,7 +734,9 @@ class Volunteer:
                              f"reading the description of https://www.youtube.com/channel/{cid}")
         if kind == "storyboard":
             return self.storyboard(task)
-        if not VIDEO_ID.fullmatch(vid) or kind not in ("video", "details", "sizes"):
+        windows = clip_windows(task.get("windows")) if kind == "clips" else None
+        if not VIDEO_ID.fullmatch(vid) or kind not in ("video", "details", "sizes", "clips") or windows == [] or \
+                (kind == "clips" and not (isinstance(task.get("format"), str) and getattr(self, "ffmpeg", None))):
             raise RuntimeError(f"the server asked for something this script doesn't do: {task}")
         url = f"https://www.youtube.com/watch?v={vid}"
         work = self.home / "work"
@@ -667,15 +745,19 @@ class Volunteer:
         done = f"/volunteer/api/tasks/{task['id']}/done"
         try:
             self.wait_turn("video")
-            log(f"fetching {'the video' if kind == 'video' else 'the sizes of' if kind == 'sizes' else 'the details of'} {url}")
+            log(f"fetching {len(windows)} clip(s) of {sum(b - a for a, b in windows):.0f} s in all, at full size, of {url}" if windows else
+                f"fetching {'the video' if kind == 'video' else 'the sizes of' if kind == 'sizes' else 'the details of'} {url}")
             self.fetched_now("video")
             began = time.time()
-            if kind != "video":
+            if windows:
+                r = self.run_ytdlp([*clip_args(task["format"], windows, self.ffmpeg), url], work, trial=True)
+            elif kind != "video":
                 r = self.run_ytdlp(["-J", "--skip-download", "--no-playlist", url], work, trial=True)
             else:
                 r = self.run_ytdlp(["--no-progress", "--no-playlist", "-f", task["format"], "--max-filesize", task["max_filesize"],
                                     "--write-info-json", "-o", "video.%(ext)s", url], work, trial=True)
-            failed = bool(r.returncode or (kind == "video" and not self.video_file(work)))
+            failed = bool(r.returncode or (kind == "video" and not self.video_file(work))
+                          or (windows and not ((work / "video.info.json").exists() and clip_files(work))))
             err, found = (r.stderr or "").strip(), signs(r.stderr, failed)
             if failed:
                 if REFUSAL.search(err):
@@ -683,7 +765,8 @@ class Volunteer:
                     self.server.call(done, {"status": "refused", "error": refusal_report(err), "health": self.health(found)})
                     log(f"YouTube refused: resting {hours} h")
                     return
-                why = last_error(err) or ("larger than max-filesize" if r.returncode == 0 else f"yt-dlp exited with {r.returncode}")
+                why = last_error(err) or ("no clips came" if windows and r.returncode == 0 else "larger than max-filesize"
+                                          if r.returncode == 0 else f"yt-dlp exited with {r.returncode}")
                 self.server.call(done, {"status": "failed", "error": why[-300:], "permanent": bool(FOR_GOOD.search(why) or FOR_GOOD.search(err)),
                                         "health": self.health(found)})
                 log(f"couldn't fetch it: {why}")
@@ -692,7 +775,22 @@ class Volunteer:
             self.state["refusal_level"] = -1
             self.save()
             kbps, came = None, None
-            if kind != "video":
+            if windows:
+                info = json.loads((work / "video.info.json").read_text())
+                came = [info.get("width"), info.get("height")]
+                bundle = work / "clips.zip"
+                with zipfile.ZipFile(bundle, "w", zipfile.ZIP_STORED) as z:     # videos don't compress
+                    for (a, b), f in clip_files(work, windows):
+                        z.write(f, f"{clip_time(a)}-{clip_time(b)}{f.suffix.lower()}")
+                most = int(task.get("max_bytes") or 0)
+                if most and bundle.stat().st_size > most:
+                    why = f"the clips are too large: {bundle.stat().st_size // 2**20} MB, and the server takes {most // 2**20} MB"
+                    self.server.call(done, {"status": "failed", "error": why, "permanent": True, "health": self.health(found)})
+                    log(f"couldn't send them: {why}")
+                    return
+                log(f"fetched {bundle.stat().st_size / 1e6:.1f} MB of clips in {time.time() - began:.0f} s")
+                self.send(task, bundle)
+            elif kind != "video":
                 info = json.loads(r.stdout)
             else:
                 info = json.loads((work / "video.info.json").read_text())
@@ -856,6 +954,7 @@ class Volunteer:
 
     def run(self) -> None:
         self.tools()
+        self.find_ffmpeg()
         version = self.ytdlp_version = self.run_ytdlp(["--version"], self.home).stdout.strip()
         blocked = update_blocked(self.server.url)
         log(f"volunteering for {self.server.url} with yt-dlp {version}: at most {self.per_hour} videos an hour, {self.per_day} a day, "
@@ -864,7 +963,7 @@ class Volunteer:
         updates = not blocked and not self.args.once
         while True:
             ready = {cls: self.ready_in(cls) for cls in set(CLASS.values())}
-            kinds = [k for k in KINDS if ready[CLASS[k]][0] <= 0]   # asking only for what may be fetched now
+            kinds = [k for k in KINDS if ready[CLASS[k]][0] <= 0 and (k != "clips" or getattr(self, "ffmpeg", None))]   # what may be fetched now
             if not kinds:
                 wait, why = min(ready.values(), key=lambda w: w[0])
                 if why and why != getattr(self, "idle_why", None):
@@ -899,6 +998,7 @@ class Volunteer:
                 self.state["channel"] = r["yt_dlp"]     # between one fetch and the next
                 self.save()
                 self.tools()
+                self.find_ffmpeg()
                 version = self.ytdlp_version = self.run_ytdlp(["--version"], self.home).stdout.strip()
             self.take_trial(r.get("trial"))
             if r.get("newer") and r["newer"] != getattr(self, "newer", None):
@@ -932,6 +1032,7 @@ class Volunteer:
             self.nap(wait)
             if time.time() - self.state.get("updated", 0) > 86400:
                 self.tools()
+                self.find_ffmpeg()
                 version = self.ytdlp_version = self.run_ytdlp(["--version"], self.home).stdout.strip()
 
 
