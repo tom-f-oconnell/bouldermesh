@@ -8921,7 +8921,7 @@ const ofOtherClimb = ids => { const c = ytClimbs(); return !!c?.length && !!ids.
 // rest (its other goes, the group's other videos) faint, as holds not picked out are elsewhere. Not while its holds are
 // being edited, nor while Debug is open on it (debugTick() picks them out itself). The video playing, or null.
 const YT_HELD = .25;      // a contact counts from this long (s) before it to this long after
-const YT_GO_OPACITY = .55, YT_REST_OPACITY = .25;
+const YT_GO_OPACITY = .7, YT_REST_OPACITY = .25;
 const ytAligned = () => ytClimbs() && !betaState.editVid && !(dbg && ytOn(dbg.data.url)) ? yt.v : null;
 function ytGo(v, t){
   const goes = Array.isArray(v.attempts) ? v.attempts : [];
