@@ -26,7 +26,7 @@ class App {
     val meshUpdates = MeshUpdates(store, api)
     val autoGets = AutoGets(store, api, statuses, meshUpdates)
 
-    init { Net.onWifi }     // starts watching the network, so that it's known before it's asked
+    init { store.applyUnits(); Net.onWifi }     // the units lengths are said in; and starts watching the network, so that it's known before it's asked
 }
 
 /**

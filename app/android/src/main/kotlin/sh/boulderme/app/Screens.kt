@@ -56,6 +56,7 @@ import java.io.File
 import sh.boulderme.core.HoldReview
 import sh.boulderme.core.CaptureGuide
 import sh.boulderme.core.Steadiness
+import sh.boulderme.core.Units
 import sh.boulderme.core.GpsAverager
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
@@ -129,8 +130,7 @@ private const val VIEW_HINT = "To view its mesh, get it from Get meshes… above
 private fun summary(p: Plan): String {
     val holds = p.targets.count { it.isHold }
     val todo = p.targets.count { it.prio >= 2 && !it.isHold }
-    val size = "%.1f".format(p.frame.height * p.frame.metresPerUnit)
-    return "$holds holds and $todo parts on its climbs to photograph · about $size m high" + if (p.frame.scaleGuessed) " (a guess)" else ""
+    return "$holds holds and $todo parts on its climbs to photograph · about ${Units.metres(p.frame.height * p.frame.metresPerUnit)} high" + if (p.frame.scaleGuessed) " (a guess)" else ""
 }
 
 // --------------------------------------------------------------------------------------------------------------- home
@@ -437,7 +437,7 @@ fun BrowseScreen(a: MainActivity, getFirst: Boolean, go: (Screen) -> Unit) {
         if (rows == null && error == null) Text("Listing them…")
         if (rows != null) {
             val near = shown.filter { (metres(it) ?: 1e9) <= 2000 && it.id !in have }
-            if (near.size > 1 && search.isBlank()) OutlinedButton(onClick = { asking = near.take(40) }) { Text("Get the ${minOf(near.size, 40)} within 2 km") }
+            if (near.size > 1 && search.isBlank()) OutlinedButton(onClick = { asking = near.take(40) }) { Text("Get the ${minOf(near.size, 40)} within ${if (Units.imperial) "about a mile" else "2 km"}") }
             Text(if (search.isNotBlank()) "Newest first." else if (here == null) "No GPS fix yet: listed by name." else "Nearest first.", style = MaterialTheme.typography.bodySmall)
         }
         if (a.store.downloadWifiOnly) Text(if (waiting != null) "Waiting for Wi-Fi: meshes are got only over Wi-Fi (Settings)." else "Meshes are got only over Wi-Fi (Settings).",
@@ -448,7 +448,7 @@ fun BrowseScreen(a: MainActivity, getFirst: Boolean, go: (Screen) -> Unit) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(r.name.ifEmpty { r.id })
-                        val far = metres(r)?.let { if (it < 950) "${(it / 10).toInt() * 10} m" else "%.1f km".format(it / 1000) }
+                        val far = metres(r)?.let { Units.distance(it) }
                         Text(listOfNotNull(far, if (r.holds > 0) "${r.holds} holds marked" else null, r.climbs.take(3).joinToString(", ").ifEmpty { null }).joinToString(" · "),
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -542,6 +542,7 @@ fun SettingsScreen(a: MainActivity, go: (Screen) -> Unit) {
     var dingKept by remember { mutableStateOf(a.store.dingKept) }
     var fullPhotos by remember { mutableStateOf(a.store.fullPhotos) }
     var steady by remember { mutableStateOf(Steadiness.of(a.store.steadiness)) }
+    var units by remember { mutableStateOf(Units.Choice.of(a.store.units)) }
     var fullFailed by remember { mutableStateOf(a.store.fullPhotosFailed) }
     var tickSame by remember { mutableStateOf(a.store.tickSame) }
     var gymPanorama by remember { mutableStateOf(a.store.gymPanorama) }
@@ -579,6 +580,15 @@ fun SettingsScreen(a: MainActivity, go: (Screen) -> Unit) {
             update.checked != null -> Text("This is the newest build.", color = GOOD)
         }
         if (newer == null) OutlinedButton(enabled = !update.looking, onClick = { Updates.look() }) { Text("Check for updates") }
+        Section("Units")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (c in Units.Choice.entries) {
+                val pick = { units = c; a.store.units = c.key }
+                if (c == units) Button(onClick = pick) { Text(c.label) } else OutlinedButton(onClick = pick) { Text(c.label) }
+            }
+        }
+        Text("Lengths in feet and inches, or in metres and centimetres. Local: as this phone's region has them (${if (a.store.phoneImperial()) "feet and inches" else "metres"} here). " +
+            "The site's pages opened here go by it too.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Section(CaptureGuide.TITLE)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (k in CaptureGuide.Kind.entries.take(2)) OutlinedButton(onClick = { guide = k }) { Text(k.title) }

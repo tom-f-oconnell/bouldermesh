@@ -154,7 +154,7 @@ object Locate {
         val off = pairs.maxOf { (m, w) -> fit.apply(m.centre).distance(w.centre) }
         val why = when {
             spread > MAX_TURN_SPREAD_DEG -> "the frames disagree on the turn by ${spread.toInt()}°"
-            off > MAX_CENTRE_OFF_M -> "a frame lands ${(off * 100).toInt()} cm from where the phone was"
+            off > MAX_CENTRE_OFF_M -> "a frame lands ${Units.small(off)} from where the phone was"
             else -> ""
         }
         return Result(if (why.isEmpty()) fit else null, pairs.size, spread, off, from, why)

@@ -58,6 +58,7 @@ import sh.boulderme.core.SentCapture
 import sh.boulderme.core.UploadArea
 import sh.boulderme.core.UploadGym
 import sh.boulderme.core.UploadStatus
+import sh.boulderme.core.Units
 import java.io.File
 
 /** Waiting: yellow, as nothing else is. */
@@ -316,7 +317,7 @@ fun ViewerScreen(a: MainActivity, s: Screen.Viewer, go: (Screen) -> Unit) {
                 }, "BoulderMeshApp")
                 // the page keeps its token in the site's own storage: put this phone's there, then open the mesh, in the
                 // site's viewer alone (app)
-                val page = "$server/m/${s.mesh}?app=android" + (if (copy != null && !copy.textures) "&notex=1" else "") + if (s.choose) "&choose=1" else ""
+                val page = "$server/m/${s.mesh}?app=android" + Units.param() + (if (copy != null && !copy.textures) "&notex=1" else "") + if (s.choose) "&choose=1" else ""
                 val keep = if (a.store.token.isEmpty()) "localStorage.removeItem('bm_token')" else "localStorage.setItem('bm_token',${JsonPrimitive(a.store.token)})"
                 loadDataWithBaseURL("$server/", "<!doctype html><script>try{$keep}catch(e){};${sh.boulderme.core.ViewerTips.script(a.store.tipsAgain)};location.replace(${JsonPrimitive(page)})</script>", "text/html", "utf-8", null)
             }

@@ -150,7 +150,7 @@ class Lap {
         if (near.size >= CLOSE_SHOTS && near.count { it < CLOSE_DEPTH_M } >= CLOSE_SHOTS && near.none { it >= near.min() * BACK_RATIO })
             return Hint(Hint.Kind.GO, "One from a step back")
         if (weakJoin) return Hint(Hint.Kind.GO, "This spot may not join the last: one from between them")
-        if (s.photos.size >= STOP_ENOUGH) return Hint(Hint.Kind.GO, if (closed(pose.centre)) "Back where you began. Finish?" else "Got this spot. Step along about a metre")
+        if (s.photos.size >= STOP_ENOUGH) return Hint(Hint.Kind.GO, if (closed(pose.centre)) "Back where you began. Finish?" else "Got this spot. Step along about ${Units.aMetre()}")
         return Hint(Hint.Kind.ANGLE, "More of the rock from here: across it, high and low")
     }
 

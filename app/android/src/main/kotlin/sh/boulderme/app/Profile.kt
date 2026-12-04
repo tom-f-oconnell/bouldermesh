@@ -52,6 +52,7 @@ import kotlinx.coroutines.withContext
 import sh.boulderme.core.Profile
 import sh.boulderme.core.Profiles
 import sh.boulderme.core.Sharing
+import sh.boulderme.core.Units
 import java.io.ByteArrayOutputStream
 
 /** Accounts' pictures got while the app is open, by their path (versioned: one changed is another path). */
@@ -121,7 +122,7 @@ fun ProfileScreen(a: MainActivity, go: (Screen) -> Unit) {
     var asking by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }      // a question, and what Yes does
     var shown by remember { mutableStateOf<Profile?>(null) }                          // a profile opened
     val scope = rememberCoroutineScope()
-    fun cmText(v: Double?) = v?.let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() } ?: ""
+    fun cmText(v: Double?) = Units.heightText(v)
     fun load() = scope.launch {
         failed = null
         try {
@@ -168,13 +169,13 @@ fun ProfileScreen(a: MainActivity, go: (Screen) -> Unit) {
         }
         picSaid?.let { Text(it, color = if (it == "Sending…") MaterialTheme.colorScheme.onSurfaceVariant else BAD) }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(height, { height = it; sizesSaid = null }, label = { Text("Height, cm") }, singleLine = true, modifier = Modifier.weight(1f),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
-            OutlinedTextField(span, { span = it; sizesSaid = null }, label = { Text("Wingspan, cm") }, singleLine = true, modifier = Modifier.weight(1f),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+            OutlinedTextField(height, { height = it; sizesSaid = null }, label = { Text(Profiles.label("Height")) }, placeholder = { if (Units.imperial) Text("5'9\"") }, singleLine = true, modifier = Modifier.weight(1f),
+                keyboardOptions = KeyboardOptions(keyboardType = if (Units.imperial) KeyboardType.Text else KeyboardType.Decimal))
+            OutlinedTextField(span, { span = it; sizesSaid = null }, label = { Text(Profiles.label("Wingspan")) }, placeholder = { if (Units.imperial) Text("5'11\"") }, singleLine = true, modifier = Modifier.weight(1f),
+                keyboardOptions = KeyboardOptions(keyboardType = if (Units.imperial) KeyboardType.Text else KeyboardType.Decimal))
         }
-        val (h, hWhy) = Profiles.cm(height, Profiles.HEIGHT_CM, "Height")
-        val (s, sWhy) = Profiles.cm(span, Profiles.SPAN_CM, "Wingspan")
+        val (h, hWhy) = Profiles.cm(height, p.heightCm, Profiles.HEIGHT_CM, "Height")
+        val (s, sWhy) = Profiles.cm(span, p.wingspanCm, Profiles.SPAN_CM, "Wingspan")
         val why = hWhy ?: sWhy
         Button(enabled = why == null && (h != p.heightCm || s != p.wingspanCm), onClick = {
             scope.launch {

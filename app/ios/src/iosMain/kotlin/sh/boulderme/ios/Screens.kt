@@ -12,6 +12,7 @@ import platform.UIKit.UITextField
 import platform.UIKit.secondaryLabelColor
 import sh.boulderme.core.KeepProgress
 import sh.boulderme.core.TERMS
+import sh.boulderme.core.Units
 import sh.boulderme.core.SignInHelp
 import platform.Foundation.NSURL
 import platform.UIKit.UIApplication
@@ -45,8 +46,7 @@ import sh.boulderme.core.UploadStatus
 private fun summary(p: Plan): String {
     val holds = p.targets.count { it.isHold }
     val todo = p.targets.count { it.prio >= 2 && !it.isHold }
-    val high = ((p.frame.height * p.frame.metresPerUnit) * 10).toInt() / 10.0
-    return "$holds holds and $todo parts on its climbs to photograph · about $high m high" + if (p.frame.scaleGuessed) " (a guess)" else ""
+    return "$holds holds and $todo parts on its climbs to photograph · about ${Units.metres(p.frame.height * p.frame.metresPerUnit)} high" + if (p.frame.scaleGuessed) " (a guess)" else ""
 }
 
 /** A line of text with a link in it: `lead`, then `link`, which opens `url` when tapped, then `tail`. */
@@ -393,10 +393,10 @@ class Browse(private val app: App, private var getFirst: Boolean = false) : Form
         if (app.store.downloadWifiOnly) text(if (waiting != null) "Waiting for Wi-Fi: meshes are got only over Wi-Fi (Settings)." else "Meshes are got only over Wi-Fi (Settings).",
             if (waiting != null) WAIT else UIColor.secondaryLabelColor, small = true)
         val near = match.filter { (metres(it) ?: 1e9) <= 2000 && it.id !in have && it.id !in busy }
-        if (near.size > 1 && search.isBlank()) button("Get the ${minOf(near.size, 40)} within 2 km") { ask(near.take(40)) }
+        if (near.size > 1 && search.isBlank()) button("Get the ${minOf(near.size, 40)} within ${if (Units.imperial) "about a mile" else "2 km"}") { ask(near.take(40)) }
         text(if (search.isNotBlank()) "Newest first." else if (app.sensors.fix == null) "No GPS fix yet: listed by name." else "Nearest first.", small = true)
         for (r in match.take(shown)) {
-            val far = metres(r)?.let { if (it < 950) "${(it / 10).toInt() * 10} m" else "${(it / 100).toInt() / 10.0} km" }
+            val far = metres(r)?.let { Units.distance(it) }
             text(r.name.ifEmpty { r.id }, bold = true)
             text(listOfNotNull(far, if (r.holds > 0) "${r.holds} holds marked" else null, r.climbs.take(3).joinToString(", ").ifEmpty { null }).joinToString(" · "), UIColor.secondaryLabelColor, small = true)
             val kept = app.store.offline.index(r.id)
@@ -431,6 +431,11 @@ class Settings(private val app: App) : Form("Settings") {
         field("Server", app.store.server) { app.store.server = it.ifBlank { IosStore.DEFAULT_SERVER } }
         field("Credit my photos to", app.store.credit) { app.store.credit = it.take(80) }
         text("Photos you send are published under Creative Commons Attribution 4.0 (CC BY 4.0): the site and anyone else may use them, crediting this name.")
+        section("Units")
+        val units = Units.Choice.of(app.store.units)
+        row(*Units.Choice.entries.map { c -> makeButton(c.label, if (c == units) Look.FILLED else Look.TINTED) { app.store.units = c.key; rebuild() } }.toTypedArray())
+        text("Lengths in feet and inches, or in metres and centimetres. Local: as this phone's region has them (${if (app.store.phoneImperial()) "feet and inches" else "metres"} here). " +
+            "The site's pages opened here go by it too.")
         section(CaptureGuide.TITLE)
         for (k in CaptureGuide.Kind.entries) button(k.title) { screen.tell(CaptureGuide.title(k), CaptureGuide.text(k)) }
         section("Photos")
@@ -553,7 +558,7 @@ class Calibrate(private val app: App) : Form("Calibrate") {
         val place = app.sensors.place.result()
         text(if (app.sensors.locationRefused) "Location isn't allowed for this app: allow it in Settings for photos to say where they were taken, and for a compass from true north."
             else if (place == null) "No fix yet. Under open sky it takes up to a minute."
-            else "${place.n} fixes here so far, good to about ${(place.accM * 10).toInt() / 10.0} m together. Nothing to do: a capture averages the fixes from where it's taken, and each photo carries its own.")
+            else "${place.n} fixes here so far, good to about ${Units.metres(place.accM)} together. Nothing to do: a capture averages the fixes from where it's taken, and each photo carries its own.")
 
         section("Which way is down")
         text("Nothing to do here: each capture starts by asking for one slow turn on the spot, which finds it to a fraction of a degree whatever this phone's sensors are off by.")

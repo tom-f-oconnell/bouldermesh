@@ -101,7 +101,7 @@ object CaptureContents {
     fun readings(shot: ShotRecord?): List<String> {
         val b = shot?.blob ?: return emptyList()
         val out = ArrayList<String>()
-        b.gps?.let { out.add("Where: ${round(it.lat, 6)}, ${round(it.lng, 6)}, to about ${round(it.acc, 1)} m") }
+        b.gps?.let { out.add("Where: ${round(it.lat, 6)}, ${round(it.lng, 6)}, to about ${Units.metres(it.acc)}") }
         b.heading?.let { out.add("Facing ${it.toInt()}° from north") }
         b.down?.let { out.add("Which way was down: known" + (b.downSrc?.let { s -> mapOf("turn" to " from the turn on the spot", "ar" to " from the tracking", "accel" to " from the accelerometer")[s] ?: "" } ?: "")) }
         b.q?.let { out.add("Sharpness: blurred by ${round(it.blurPx, 1)} pixels" + if (it.ok) "" else " (too much)") }

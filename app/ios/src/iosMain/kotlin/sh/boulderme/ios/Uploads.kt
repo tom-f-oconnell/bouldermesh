@@ -6,6 +6,7 @@ import kotlinx.cinterop.readValue
 import kotlinx.cinterop.useContents
 import kotlinx.serialization.json.JsonPrimitive
 import sh.boulderme.core.Offline
+import sh.boulderme.core.Units
 import platform.CoreGraphics.CGRectZero
 import platform.CoreGraphics.CGSizeMake
 import platform.Foundation.NSError
@@ -475,7 +476,7 @@ class ViewerController(private val app: App, private val mesh: String, private v
         note.hidden = kept == null
         column.addArrangedSubview(web)
         // the site's viewer alone (app)
-        val address = (if (kept != null) own + "m/$mesh?app=ios" + (if (kept.textures) "" else "&notex=1") else "$server/m/$mesh?app=ios") + if (choose) "&choose=1" else ""
+        val address = (if (kept != null) own + "m/$mesh?app=ios" + (if (kept.textures) "" else "&notex=1") else "$server/m/$mesh?app=ios") + Units.param() + if (choose) "&choose=1" else ""
         NSURL.URLWithString(address)?.let { web.loadRequest(NSURLRequest.requestWithURL(it)) }
     }
 }

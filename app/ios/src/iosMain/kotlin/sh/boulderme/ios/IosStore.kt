@@ -4,6 +4,8 @@ import platform.Foundation.NSDate
 import platform.Foundation.timeIntervalSince1970
 import kotlinx.serialization.json.Json
 import platform.Foundation.NSUserDefaults
+import platform.Foundation.NSLocale
+import platform.Foundation.currentLocale
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -54,6 +56,16 @@ class IosStore {
     var steadiness: String  // how still the phone has to be for a photo (core Steadiness' key), as the capture screen was left
         get() = prefs.stringForKey(STEADINESS) ?: sh.boulderme.core.Steadiness.DEFAULT.key
         set(v) = prefs.setObject(v, forKey = STEADINESS)
+    var units: String       // lengths in the phone's own units, or imperial or metric (core Units.Choice's key)
+        get() = prefs.stringForKey("units") ?: sh.boulderme.core.Units.Choice.LOCAL.key
+        set(v) { prefs.setObject(v, forKey = "units"); applyUnits() }
+    /** Units.imperial as the choice and the phone's own units say. */
+    fun applyUnits() {
+        sh.boulderme.core.Units.imperial = sh.boulderme.core.Units.resolve(sh.boulderme.core.Units.Choice.of(units), phoneImperial())
+    }
+    fun phoneImperial(): Boolean =
+        (NSLocale.currentLocale.objectForKey(platform.Foundation.NSLocaleUsesMetricSystem) as? Boolean)?.not()
+            ?: sh.boulderme.core.Units.countryImperial(NSLocale.currentLocale.objectForKey(platform.Foundation.NSLocaleCountryCode) as? String)
     var tickSame: Boolean   // a tick over and over while a photo from where the phone is would add nothing
         get() = prefs.boolForKey("tick_same")
         set(v) = prefs.setBool(v, forKey = "tick_same")

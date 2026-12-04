@@ -51,11 +51,11 @@ object CaptureGuide {
         "Bring it here (back as it first was) help too.\n" +
         "Then check that the coloured mesh sits on the rock, and press It fits: start (or Add a spot)."
 
-    private val LAP = "2. One lap of stops" to
-        "If there's room, start a few steps back with two or three photos of the whole rock. Then stop about 2-3 m " +
+    private val LAP get() = "2. One lap of stops" to
+        "If there's room, start a few steps back with two or three photos of the whole rock. Then stop about ${if (Units.imperial) "6-10 ft" else "2-3 m"} " +
         "from it, feet planted, and fan the phone across the rock and up and down, some held high and some low: about " +
         "ten photos. Take closeups of what you can reach from the same stop, with one on the way in.\n" +
-        "Then a step along, about a metre, and the same again: all the way round, and two stops past where you began. " +
+        "Then a step along, about ${Units.aMetre()}, and the same again: all the way round, and two stops past where you began. " +
         "Take smaller steps at corners and in tight spots. The map shows your stops, and its gaps what's left.\n" +
         "With Auto on, photos take themselves whenever the phone points somewhere new; Take takes one yourself. " +
         "Mark a hold, then a tap on it, adds a hold of yours to the mesh's beta (Undo mark takes it back)."
@@ -89,14 +89,14 @@ object CaptureGuide {
         "where the phone has found it, one for each part to be photographed. Hold still for a moment and that's what's " +
         "captured. Nothing is tapped: the holds are found on the server, in the mesh."
 
-    private val SWEEP_PHOTOS = "3. Walk along it" to
-        "Each part is asked for from three directions, about a metre off: the words and arrows at the top say where to " +
+    private val SWEEP_PHOTOS get() = "3. Walk along it" to
+        "Each part is asked for from three directions, about ${Units.aMetre()} off: the words and arrows at the top say where to " +
         "point, and photos take themselves. Parts too high to reach are asked for from below, with the phone held up. " +
         "A ring turns green once its part is done; Skip this passes over a part you can't get to."
 
-    private val SWEEP_FINISH = "4. Finish and upload" to
+    private val SWEEP_FINISH get() = "4. Finish and upload" to
         "Finish keeps the photos on the phone, to upload then or later. Once meshed on the server, the holds it finds " +
-        "join the gym's library: the gym is the one within a quarter of a mile of where you are, or a new one."
+        "join the gym's library: the gym is the one within ${if (Units.imperial) "a quarter of a mile" else "400 m"} of where you are, or a new one."
 
     private val HOLDS_TAP = "1. Tap a hold" to
         "There's no turn on the spot: a hold's model is the same whichever way it's bolted on, so which way is down " +
@@ -117,9 +117,9 @@ object CaptureGuide {
         "New holds only leaves the holds the gym's library already knows all round, and rings the rest in magenta. The " +
         "phone only goes by colour and size, so it leans towards calling a hold new."
 
-    private val HOLDS_FINISH = "3. Finish and upload" to
+    private val HOLDS_FINISH get() = "3. Finish and upload" to
         "Finish keeps the photos on the phone, to upload then or later. Once meshed on the server, each hold joins the " +
-        "gym's library: the gym is the one within a quarter of a mile of where you are, or a new one."
+        "gym's library: the gym is the one within ${if (Units.imperial) "a quarter of a mile" else "400 m"} of where you are, or a new one."
 
     private val SCENERY = "Scenery (if you like)" to
         "Scenery has you walk round the rock filming its surroundings. Back to the rock returns to the photos."

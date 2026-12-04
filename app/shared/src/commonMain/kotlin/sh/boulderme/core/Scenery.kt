@@ -92,7 +92,7 @@ class SceneryWalk(val centre: Vec3, rockM: Double) {
             moveM = spot.distance(pose.centre))
     }
 
-    private fun metres(m: Double) = if (m >= 10) "${m.toInt()} m" else "${kotlin.math.round(m * 2) / 2} m"
+    private fun metres(m: Double) = Units.metres(if (m >= 10) m else kotlin.math.round(m * 2) / 2)
 
     companion object {
         const val SECTORS = 16

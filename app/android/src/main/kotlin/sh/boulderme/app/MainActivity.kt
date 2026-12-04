@@ -96,7 +96,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        store = Store(this); api = Api(store); sensors = PhoneSensors(this)
+        store = Store(this); store.applyUnits(); api = Api(store); sensors = PhoneSensors(this)
         Crashes.watch(store.crashes)
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) tryOut()
         if (store.token.isEmpty() && !store.signInAsked && screen == Screen.Home) screen = Screen.SignIn

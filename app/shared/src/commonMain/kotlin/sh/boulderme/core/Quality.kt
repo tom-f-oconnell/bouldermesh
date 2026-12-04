@@ -204,7 +204,7 @@ object Sensors {
         if (s.magAccuracy != null && s.magAccuracy < 2) { heading = false; notes.add(CALIBRATE_NOTE) }
         if (s.headingAccDeg != null && s.headingAccDeg > 25) { heading = false; notes.add("compass: unsure by ${s.headingAccDeg.toInt()}°") }
         val gps = s.gps?.let { it.accM <= GPS_OK_M && now - it.t <= GPS_FRESH_S } ?: false
-        if (s.gps == null) notes.add("GPS: no fix") else if (!gps) notes.add(if (s.gps.accM > GPS_OK_M) "GPS: only good to ${s.gps.accM.toInt()} m" else "GPS: fix is ${(now - s.gps.t).toInt()} s old")
+        if (s.gps == null) notes.add("GPS: no fix") else if (!gps) notes.add(if (s.gps.accM > GPS_OK_M) "GPS: only good to ${Units.metres(s.gps.accM)}" else "GPS: fix is ${(now - s.gps.t).toInt()} s old")
         return SensorGrades(still, heading, gps, notes)
     }
 }

@@ -55,6 +55,16 @@ class Store(context: Context) {
     var steadiness: String  // how still the phone has to be for a photo (core Steadiness' key), as the capture screen was left
         get() = prefs.getString(STEADINESS, null) ?: sh.boulderme.core.Steadiness.DEFAULT.key
         set(v) = prefs.edit().putString(STEADINESS, v).apply()
+    var units: String       // lengths in the phone's own units, or imperial or metric (core Units.Choice's key)
+        get() = prefs.getString("units", null) ?: sh.boulderme.core.Units.Choice.LOCAL.key
+        set(v) { prefs.edit().putString("units", v).apply(); applyUnits() }
+    /** Units.imperial as the choice and the phone's own units say. */
+    fun applyUnits() {
+        sh.boulderme.core.Units.imperial = sh.boulderme.core.Units.resolve(sh.boulderme.core.Units.Choice.of(units), phoneImperial())
+    }
+    fun phoneImperial(): Boolean =
+        if (android.os.Build.VERSION.SDK_INT >= 28) android.icu.util.LocaleData.getMeasurementSystem(android.icu.util.ULocale.getDefault()) == android.icu.util.LocaleData.MeasurementSystem.US
+        else sh.boulderme.core.Units.countryImperial(java.util.Locale.getDefault().country)
     var fullPhotos: Boolean // photos are full-size stills asked of the camera itself (StillCamera), not the frames ARCore tracks with
         get() = prefs.getBoolean("full_photos", false)
         set(v) = prefs.edit().putBoolean("full_photos", v).apply()

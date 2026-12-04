@@ -218,7 +218,7 @@ class Coverage(val plan: Plan, val guide: GuideMesh?, var metresPerUnit: Double 
 
     /** How a hold wanted in detail stands, in a line. */
     fun status(s: State): String {
-        val fine = bestGsdM(s)?.let { "${kotlin.math.round(it * 1e5) / 100} mm a pixel" } ?: "no close photo yet"
+        val fine = bestGsdM(s)?.let { "${Units.small(it)} a pixel" } ?: "no close photo yet"
         val sides = sidesWanted(s)
         return "$fine · ${min(goodViews(s), needViews(s))} of ${needViews(s)} angles" + (if (sides.isNotEmpty()) " · ${s.sides.count { it in sides }} of ${sides.size} sides" else "") +
             tiesWanted(s).let { if (it.isEmpty()) "" else " · ${it.count { k -> k in s.rungs }} of ${it.count()} from further off" }
@@ -582,6 +582,6 @@ class Coverage(val plan: Plan, val guide: GuideMesh?, var metresPerUnit: Double 
             else -> x to y
         }
 
-        internal fun metres(m: Double): String = if (m < 0.95) "${max(5, ((m * 100).roundToInt() / 5) * 5)} cm" else "${(m * 10).roundToInt() / 10.0} m"
+        internal fun metres(m: Double): String = Units.step(m)
     }
 }

@@ -938,7 +938,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
             event("sweep", "kind" to sweep, "cells" to f.cells.size, "width_m" to f.widthM, "height_m" to f.heightM, "on_plane" to f.onPlane, "normal" to f.normal.toList())
             trace("sweep", "kind" to sweep, "cells" to f.cells.size)
             phase = Phase.CAPTURE; levelsDirty = true; framed = null
-            note = "Each part of it is asked for from ${Sweep.VIEWS} directions, about a metre off: walk along it, and photos take themselves. " +
+            note = "Each part of it is asked for from ${Sweep.VIEWS} directions, about ${Units.aMetre()} off: walk along it, and photos take themselves. " +
                 "Parts too high to reach are asked for from below, as close as a phone held up can get."
             ui = base.copy(text = text, turnX = 0.0, turnY = 0.0)
             return FlowOut(ui, null, false, 0f, null, emptyList(), false)
@@ -948,7 +948,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         return FlowOut(ui, null, false, 0f, null, rings, false)
     }
 
-    private fun metres(m: Double): String = if (m < 10) "${kotlin.math.round(m * 10) / 10} m" else "${kotlin.math.round(m).toInt()} m"
+    private fun metres(m: Double): String = Units.metres(m)
 
     // ---- tightening the fit ------------------------------------------------------------------------------------------
     /** A point the phone's tracking has found in the world: kept, one to each 5 cm, for tightening the fit against. */
@@ -1043,7 +1043,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         event("refine", "points" to work.points.size, "found" to (found != null), "taken" to (r != null), "matched" to found?.matched, "rms_m" to found?.rmsM,
             "moved_m" to found?.fit?.apply(Vec3.ZERO)?.distance(work.start.apply(Vec3.ZERO)))
         r ?: return
-        if (phase == Phase.CONFIRM) note = "Fitted to ${r.matched} points the phone tracks, ${(r.rmsM * 1000).toInt() / 10.0} cm off."
+        if (phase == Phase.CONFIRM) note = "Fitted to ${r.matched} points the phone tracks, ${Units.small(r.rmsM)} off."
         levelsDirty = true
     }
 

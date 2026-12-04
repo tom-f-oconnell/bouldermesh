@@ -18,6 +18,7 @@ import platform.UIKit.UIImagePickerControllerOriginalImage
 import platform.UIKit.UIImagePickerControllerSourceType
 import platform.UIKit.UIImageView
 import platform.UIKit.UIKeyboardTypeDecimalPad
+import platform.UIKit.UIKeyboardTypeNumbersAndPunctuation
 import platform.UIKit.UILabel
 import platform.UIKit.UINavigationControllerDelegateProtocol
 import platform.UIKit.UIView
@@ -27,6 +28,7 @@ import platform.darwin.NSObject
 import sh.boulderme.core.Profile
 import sh.boulderme.core.Profiles
 import sh.boulderme.core.Sharing
+import sh.boulderme.core.Units
 
 /** Accounts' pictures got while the app is open, by their path (versioned: one changed is another path). */
 private val icons = mutableMapOf<String, UIImage>()
@@ -99,7 +101,7 @@ class ProfileForm(private val app: App) : Form("Profile and sharing") {
     private var said: Pair<String, Boolean>? = null
     private var picker: PicturePicked? = null
 
-    private fun cmText(v: Double?) = v?.let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() } ?: ""
+    private fun cmText(v: Double?) = Units.heightText(v)
 
     override fun appear() {
         if (asked) return
@@ -170,13 +172,14 @@ class ProfileForm(private val app: App) : Form("Profile and sharing") {
             *(if (p.icon != null) arrayOf(makeButton("Remove it", Look.PLAIN) {
                 app.api.setIcon(null) { got, why -> if (got != null) me = got; said = why?.let { it to false }; rebuild() }
             }) else emptyArray()))
-        text("Height, cm", small = true)
-        field("Height in cm", height) { height = it }.keyboardType = UIKeyboardTypeDecimalPad
-        text("Wingspan, cm", small = true)
-        field("Wingspan in cm", span) { span = it }.keyboardType = UIKeyboardTypeDecimalPad
+        val pad = if (Units.imperial) UIKeyboardTypeNumbersAndPunctuation else UIKeyboardTypeDecimalPad
+        text(Profiles.label("Height"), small = true)
+        field(if (Units.imperial) "Height, as 5'9\"" else "Height in cm", height) { height = it }.keyboardType = pad
+        text(Profiles.label("Wingspan"), small = true)
+        field(if (Units.imperial) "Wingspan, as 5'11\"" else "Wingspan in cm", span) { span = it }.keyboardType = pad
         button("Save", Look.FILLED) {
-            val (h, hWhy) = Profiles.cm(height, Profiles.HEIGHT_CM, "Height")
-            val (s, sWhy) = Profiles.cm(span, Profiles.SPAN_CM, "Wingspan")
+            val (h, hWhy) = Profiles.cm(height, p.heightCm, Profiles.HEIGHT_CM, "Height")
+            val (s, sWhy) = Profiles.cm(span, p.wingspanCm, Profiles.SPAN_CM, "Wingspan")
             val why = hWhy ?: sWhy
             if (why != null) { said = why to false; rebuild(); return@button }
             app.api.setSizes(h, s) { got, whyNot -> if (got != null) me = got; said = if (whyNot != null) whyNot to false else "Saved." to true; rebuild() }

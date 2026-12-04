@@ -54,8 +54,20 @@ object Profiles {
     fun taggedSaid(t: TaggedVideo) = "${t.name} in ${t.projectName ?: "an upload"}" + (t.by?.let { " by $it" } ?: "")
     fun shownSaid(s: ShownUpload) = s.name.ifEmpty { "An upload" } + (s.by?.let { " by $it" } ?: "")
 
-    /** Height and wingspan in words ("172 cm tall, 178 cm wingspan (ape index +6)"), or "" for neither. */
-    fun sizeSaid(p: Profile): String {
+    /**
+     * Height and wingspan in words ("172 cm tall, 178 cm wingspan (ape index +6)"; 5'8" tall, 5'10" wingspan (ape index
+     * +2 in)), or "" for neither.
+     */
+    fun sizeSaid(p: Profile, imperial: Boolean = Units.imperial): String {
+        if (imperial) {
+            val h = p.heightCm?.let { Units.height(it, true) }; val s = p.wingspanCm?.let { Units.height(it, true) }
+            return when {
+                h != null && s != null -> "$h tall, $s wingspan (ape index ${Units.diff(p.wingspanCm!! - p.heightCm!!, true)})"
+                h != null -> "$h tall"
+                s != null -> "$s wingspan"
+                else -> ""
+            }
+        }
         val h = p.heightCm?.let { kotlin.math.round(it).toInt() }
         val s = p.wingspanCm?.let { kotlin.math.round(it).toInt() }
         return when {
@@ -95,16 +107,25 @@ object Profiles {
     fun iconPath(p: Profile): String? = p.icon?.let { "/api/users/${p.id}/icon?v=${kotlin.math.round(it * 1000).toLong()}" }
 
     /**
-     * A height or wingspan as typed: null for nothing (taking it away), the number if it's in range, else why not. The
-     * first is whether it's to be sent.
+     * A height or wingspan as typed (in cm, or feet and inches: Units.parseHeight()): null for nothing (taking it away),
+     * the cm if it's in range, else why not. The first is whether it's to be sent.
      */
-    fun cm(text: String, range: IntRange, what: String): Pair<Double?, String?> {
-        val t = text.trim().replace(',', '.')
-        if (t.isEmpty()) return null to null
-        val v = t.toDoubleOrNull() ?: return null to "$what is a number of cm"
-        if (v < range.first || v > range.last) return null to "$what is from ${range.first} to ${range.last} cm"
+    fun cm(text: String, range: IntRange, what: String, imperial: Boolean = Units.imperial): Pair<Double?, String?> {
+        if (text.isBlank()) return null to null
+        val v = Units.parseHeight(text, imperial)
+            ?: return null to if (imperial) "$what is in feet and inches, as 5'9\"" else "$what is a number of cm"
+        if (v < range.first || v > range.last)
+            return null to if (imperial) "$what is from ${Units.height(range.first.toDouble(), true)} to ${Units.height(range.last.toDouble(), true)}"
+                else "$what is from ${range.first} to ${range.last} cm"
         return v to null
     }
+
+    /** cm() of a field that began as `was` (Units.heightText()): the same where it's as it began, not rounded through feet and inches. */
+    fun cm(text: String, was: Double?, range: IntRange, what: String, imperial: Boolean = Units.imperial): Pair<Double?, String?> =
+        if (was != null && text.trim() == Units.heightText(was, imperial)) was to null else cm(text, range, what, imperial)
+
+    /** A height or wingspan field's label: "Height, cm", or Height, ft and in. */
+    fun label(what: String, imperial: Boolean = Units.imperial) = "$what, ${if (imperial) "ft and in" else "cm"}"
 
     /** POST /api/account/profile's body: both, either null to take it away. */
     fun profileBody(heightCm: Double?, wingspanCm: Double?): String =
