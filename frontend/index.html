@@ -434,7 +434,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     z-index:4;width:400px;max-width:calc(100% - 24px);box-sizing:border-box;
     background:var(--overlay);border:1px solid var(--line);border-radius:6px;padding:6px;font-size:12px} #ytpip[hidden],#ytpip.folded{display:none}
   #ytpip.big{width:min(720px,calc(100% - 24px))}
-  #ytpip .head{display:flex;align-items:center;gap:6px;margin-bottom:5px} #ytpip .head b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #ytpip .head{display:flex;align-items:center;gap:6px;margin-bottom:5px} #ytpip .head b{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #ytpip .head .stat{flex:none;margin-right:auto;color:var(--mute);font-size:11px;white-space:nowrap}
   #ytpip .head button{padding:0 6px;line-height:1.5} #ytpip .tolist{display:none}
   #ytpip .frame{position:relative;width:100%;aspect-ratio:16/9;min-height:200px;background:#000;border-radius:4px;overflow:hidden}
   #ytpip iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
@@ -479,6 +480,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   /* the splat of what's round the rock, still coming after the mesh and its backdrop are shown */
   #sceneload{display:flex;align-items:center;gap:7px;flex:none;width:max-content;background:var(--overlay);border:1px solid var(--line);border-radius:6px;padding:4px 9px;font-size:12px;color:var(--mute)}
   #sceneload[hidden]{display:none!important}
+  /* the owner's splat fading trial: at the bottom middle, or above the bottom row where that leaves it too little room
+     (placeSplatTune) */
   #splattune{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;font-size:12px} #splattune[hidden]{display:none!important}
   #splattune input[type=number]{width:52px}
   #sceneload .spin{width:11px;height:11px;flex:none;border-radius:50%;border:2px solid var(--line);border-top-color:var(--acc);animation:spin .8s linear infinite}
@@ -1133,9 +1136,11 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   <span class="plabel">Walls in the way</span>
   <span class="seg" id="xraymode" title="See-through: the grey backs of a rock (the side of its surface no photo saw, as on the outside of an arch whose inside was photographed) show the rock behind them through them, as the person for scale does; and once you double-click a spot to look at, whatever comes between you and it is see-through around it. Opaque: every surface solid."><button data-xray="1" class="on">See-through</button><button data-xray="0">Opaque</button></span>
   <span class="plabel">Person for scale</span>
-  <span class="seg" id="personmode" title="A person of average height (1.75 m, 5 ft 9 in) beside the rock, as big as they'd be there, for meshes whose size was found. With notes: while the notes over the view are shown (ⓘ). Always: whether they are or not."><button data-person="0" class="on">With notes</button><button data-person="1">Always</button></span>
+  <span class="seg" id="personmode" data-title="A person of average height (%h) beside the rock, as big as they'd be there, for meshes whose size was found. With notes: while the notes over the view are shown (ⓘ). Always: whether they are or not."><button data-person="0" class="on">With notes</button><button data-person="1">Always</button></span>
   <span class="plabel gymonly gymoff">Gym holds</span>
   <span class="seg gymonly gymoff" id="gymmode" title="On a gym capture's mesh. From the library: a hold this capture saw only part of (from below, say) is drawn as its gym's library knows it, from a capture that saw it all round: the same hold, found again by its shape. As captured: only what this capture's photos gave."><button data-gymlib="1" class="on">From the library</button><button data-gymlib="0">As captured</button></span>
+  <span class="plabel notapp">Units</span>
+  <span class="seg notapp" id="unitsmode" data-title="Lengths: as where you are has them (%l, by this device's time zone), or always imperial (feet and inches) or metric"><button data-units="local" class="on">Local</button><button data-units="imperial">Imperial</button><button data-units="metric">Metric</button></span>
   <span class="plabel notapp">Colours</span>
   <span class="seg notapp" id="theme" title="Colours: the browser's setting, or light or dark here"><button data-theme="system" class="on">System</button><button data-theme="light">Light</button><button data-theme="dark">Dark</button></span>
 </span>
@@ -1264,6 +1269,57 @@ function ask(msg, may = editor){
   if (!may) { alert(viewOnlyNote()); return false; }
   return confirm(msg);
 }
+// ---- units: lengths as where the visitor is has them, or as the settings chose (bm_units): imperial in the US (and
+// Liberia and Myanmar), metric elsewhere. Where is told by the device's time zone, which needs no asking, else by its
+// language's region. The apps say which (?units=), as their own settings chose.
+const IMPERIAL_TZ = /^(America\/(New_York|Chicago|Denver|Los_Angeles|Phoenix|Anchorage|Juneau|Sitka|Metlakatla|Yakutat|Nome|Adak|Boise|Detroit|Menominee|Indiana\/.+|Kentucky\/.+|North_Dakota\/.+)|Pacific\/Honolulu|US\/.+|Africa\/Monrovia|Asia\/(Yangon|Rangoon))$/;
+function localImperial(){
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (tz && tz !== 'UTC' && tz !== 'Etc/UTC') return IMPERIAL_TZ.test(tz);
+  } catch {}
+  const region = (navigator.languages?.[0] || navigator.language || '').split(/[-_]/)[1]?.toUpperCase();
+  return ['US', 'LR', 'MM'].includes(region);
+}
+const APP_UNITS = APP ? new URLSearchParams(location.search).get('units') : null;
+let unitsChoice = 'local'; try { unitsChoice = localStorage.getItem('bm_units') || 'local'; } catch {}
+const imperial = () => APP_UNITS ? APP_UNITS === 'imperial' : unitsChoice === 'local' ? localImperial() : unitsChoice === 'imperial';
+const FT = 0.3048, INCH = 0.0254;
+// a length (metres) in the chosen units: a distance in km or miles past a kilometre or 1,000 ft, under a metre
+// or a foot in cm or inches. dp: decimals for metres or feet.
+function fmtLen(m, dp = 0){
+  if (m == null || !isFinite(m)) return '';
+  const a = Math.abs(m), r = (x, d) => (+x.toFixed(d)).toLocaleString('en');
+  if (imperial()) {
+    const ft = m / FT;
+    return a >= 1000 * FT ? `${r(m / 1609.344, a >= 16093 ? 0 : 1)} mi` : a >= FT ? `${r(ft, dp)} ft` : `${r(m / INCH, a < .01 ? 2 : a < .1 ? 1 : 0)} in`;
+  }
+  return a >= 1000 ? `${r(m / 1000, 1)} km` : a >= 1 ? `${r(m, dp)} m` : a >= .01 ? `${r(m * 100, a < .1 ? 1 : 0)} cm` : `${r(m * 1000, 1)} mm`;
+}
+// a person's height (cm): 175 cm, or 5′9″
+function fmtHeight(cm){
+  if (!imperial()) return `${Math.round(cm)} cm`;
+  const i = Math.round(cm / 2.54);
+  return `${Math.floor(i / 12)}′${i % 12}″`;
+}
+// how much longer a wingspan is than its height (cm): +5 cm, or +2″
+function fmtApe(cm){
+  const v = imperial() ? Math.round(cm / 2.54) : Math.round(cm);
+  return `${v > 0 ? '+' : v < 0 ? '−' : '±'}${Math.abs(v)}${imperial() ? '″' : ' cm'}`;
+}
+// a height typed in, in the chosen units (5'9", 5 9, 69 in or 69; or cm), as cm: null for nothing, NaN for what isn't one
+function parseHeight(text){
+  const t = String(text ?? '').trim();
+  if (!t) return null;
+  if (!imperial()) return Number(t.replace(/\s*cm$/i, ''));
+  const m = t.match(/^(\d+(?:\.\d+)?)\s*(?:'|′|ft|feet)?\s*(?:(\d+(?:\.\d+)?)\s*(?:"|″|in|inches)?)?$/i);
+  if (!m) return NaN;
+  const a = +m[1], b = m[2] != null ? +m[2] : null;
+  const inches = b != null ? a * 12 + b : /'|′|ft|feet/i.test(t) || a < 9 ? a * 12 : a;
+  return Math.round(inches * 2.54 * 10) / 10;
+}
+// a height (cm) as it's shown to be typed again
+const heightField = cm => cm == null ? '' : imperial() ? fmtHeight(cm).replace('′', "'").replace('″', '"') : String(Math.round(cm));
 if (!embedMode) try { token = localStorage.getItem('bm_token'); } catch {}
 const api = async (url, opt={}) => {
   if (opt.json) { opt.body = JSON.stringify(opt.json); opt.headers = {'Content-Type':'application/json'}; delete opt.json; }
@@ -2025,7 +2081,7 @@ $('#boards').addEventListener('toggle', async ev => {
     const got = await api(`/api/boards/shapes?family=${encodeURIComponent(d.dataset.family)}`);
     box.innerHTML = `${(got.meshes || []).length ? `<div class="meta">See it: ${got.meshes.map(x => `<a href="/m/${esc(x.mesh)}" data-mesh="${esc(x.mesh)}">${esc(x.name)}</a> <span class="mute">(${esc(x.gym.name)}, ${esc(x.label)})</span>`).join(', ')}</div>` : ''}
       <div class="meta">${got.of ? `${got.shapes.length} of its ${got.of} ${got.shapes.some(x => x.variant) ? 'holds, on the setups captured,' : 'shapes'} have a model.` : `${got.shapes.length} shape${got.shapes.length === 1 ? ' has' : 's have'} a model: each the same hold however many times it was seen.`}</div>
-      ${got.captures.map(c => `<div class="meta">${esc(c.gym.name)}, ${esc(c.label)}: ${c.ok ? `${c.holds} of its ${c.of} holds matched to the layout (${c.lined} of ${c.tried} photos lined up, ${c.rms_mm} mm apart)` : esc(c.why || 'not matched')}.</div>`).join('')}
+      ${got.captures.map(c => `<div class="meta">${esc(c.gym.name)}, ${esc(c.label)}: ${c.ok ? `${c.holds} of its ${c.of} holds matched to the layout (${c.lined} of ${c.tried} photos lined up, ${fmtLen(c.rms_mm / 1000)} apart)` : esc(c.why || 'not matched')}.</div>`).join('')}
       <table class="meta"><tr><th>${got.shapes.some(x => x.variant) ? 'Hold' : 'Shape'}</th><th>Holds seen</th><th>Its model</th></tr>${got.shapes.map(x => `<tr><td>${x.shape ? esc(x.shape) : '<span class="mute">not named</span>'}${x.label ? ` <span class="mute">(${esc(x.label)})</span>` : ''}${x.twins.length ? ` <span class="mute" title="One model: the same hold set at each of these">= ${esc(x.twins.join(', '))}</span>` : ''}</td><td>${x.holds}${x.captures > 1 ? ` in ${x.captures} captures` : ''}</td>
         <td>${x.best.full ? 'known all round' : `${Math.round(x.best.seen * 100)}% seen`}, ${x.best.id ? `${esc(x.best.id)} ` : ''}at <a href="/in/gym/${esc(x.best.gym.id)}" data-gym="${esc(x.best.gym.id)}">${esc(x.best.gym.name)}</a></td></tr>`).join('')}</table>`;
   } catch (e) { box.textContent = e.message; delete d.dataset.loaded; }
@@ -3318,7 +3374,6 @@ function madeHtml(m){
   if (t.harvest_seconds) parts.push(`${min(t.harvest_seconds)} harvest before`);
   return `<div>${parts.join('; ')}${t.from_log ? ' (from its log)' : ''}.</div>`;
 }
-const FT = 0.3048;
 const SIZE_BY = { video: 'climbers\' limbs in videos', photos: 'climbers\' limbs in photos', standing: 'people standing near it', stated: 'Mountain Project\'s height', object: 'the object of known size', phone: 'the phone\'s motion tracking' };
 // Whether a capture's mesh stops well above the ground by it: it's a piece of the rock, and its height isn't the rock's
 const partOfRock = m => m.ground?.gap_m >= .3;
@@ -3331,8 +3386,9 @@ function sizeHtml(m){
   const r = s.height_m / s.metres_per_unit, lo = s.low * r, hi = s.high * r, mp = s.stated;
   const from = [s.videos ? `${s.videos} video${s.videos === 1 ? '' : 's'}${s.climbers ? `, <span title="Their climbers measured against other rocks they climb, and corrected by how far off they came out there">${s.climbers} by climbers known from other rocks</span>` : ''}` : '', s.photos ? 'photos' : '', s.standing ? `${s.standing} standing` : ''].filter(Boolean).join(', ')
     + (s.object ? `${s.videos || s.photos || s.standing ? '; ' : ''}${esc(s.object.what)} measured ${s.object.n} time${s.object.n === 1 ? '' : 's'}` : '');
-  return `<div><b>Size:</b> ~${s.height_m.toFixed(1)} m (${Math.round(s.height_m / FT)} ft) tall${partOfRock(m) ? ", what's meshed," : ''} (${lo.toFixed(1)}–${hi.toFixed(1)} m), mostly by ${SIZE_BY[s.method] || s.method}${from ? ` (${from})` : ''}.`
-    + `${mp ? ` Mountain Project: ${Math.round(mp.m / FT)} ft.` : ''}${again('Find again')}</div>`;
+  const dp = imperial() ? 0 : 1;
+  return `<div><b>Size:</b> ~${fmtLen(s.height_m, dp)} tall${partOfRock(m) ? ", what's meshed," : ''} (${fmtLen(lo, dp)}–${fmtLen(hi, dp)}), mostly by ${SIZE_BY[s.method] || s.method}${from ? ` (${from})` : ''}.`
+    + `${mp ? ` Mountain Project: ${fmtLen(mp.m, dp)}.` : ''}${again('Find again')}</div>`;
 }
 function bindSize(el, m){
   if (['queued', 'running'].includes(m.scale?.status)) watchSize(m.id);
@@ -3452,10 +3508,10 @@ function seePerson(){
 // Their height, written over their head
 function personLabel(){
   const c = document.createElement('canvas'); c.width = 512; c.height = 96;
-  const g = c.getContext('2d'), inches = Math.round(PERSON_M / FT * 12);
+  const g = c.getContext('2d');
   g.font = '600 56px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
   g.lineWidth = 12; g.lineJoin = 'round'; g.strokeStyle = 'rgba(0,0,0,.7)'; g.fillStyle = '#fff';
-  const text = `${PERSON_M} m (${Math.floor(inches / 12)}′${inches % 12}″)`;
+  const text = fmtHeight(PERSON_M * 100);
   g.strokeText(text, 256, 48); g.fillText(text, 256, 48);
   const map = new THREE.CanvasTexture(c); map.colorSpace = THREE.SRGBColorSpace;
   const label = new THREE.Sprite(new THREE.SpriteMaterial({ map, transparent: true, depthWrite: false, fog: false }));
@@ -3593,7 +3649,7 @@ function showPerson(){
   // a size with no height of the rock to it isn't clear (sizeHtml())
   const size = current && shownMesh && current.userData.meshId === shownMesh ? meshesById[shownMesh]?.scale : null, mpu = size?.height_m ? size.metres_per_unit : null;
   const want = !!mpu && !thumbMode && !cmp && (personAlways || !quiet);
-  if (person && (!want || person.obj !== current || person.mpu !== mpu || person.beta !== personBeta)) {
+  if (person && (!want || person.obj !== current || person.mpu !== mpu || person.beta !== personBeta || person.imperial !== imperial())) {
     scene.remove(person.group);
     person.group.traverse(o => { if (o.material && !personShape.materials.includes(o.material)) { if (o.isSprite) o.material.map.dispose(); o.material.dispose(); } });
     person = null;
@@ -3609,7 +3665,7 @@ function showPerson(){
   group.position.copy(spot ? spot.at : personSpot(current, h));
   group.rotation.y = spot ? Math.atan2(-spot.out.x, -spot.out.z) : Math.atan2(2.2, 2.6);     // facing the rock, or frameMain()'s view
   scene.add(group);
-  person = { group, obj: current, mpu, beta: personBeta };
+  person = { group, obj: current, mpu, beta: personBeta, imperial: imperial() };
   seePerson();
   fitPerson();
 }
@@ -4075,6 +4131,23 @@ document.querySelectorAll('#theme button').forEach(b => b.onclick = () => {
   themeChoice = b.dataset.theme;
   try { themeChoice === 'system' ? localStorage.removeItem('bm_theme') : localStorage.setItem('bm_theme', themeChoice); } catch {}
   applyTheme();
+});
+// Units chosen: what's drawn with lengths in it drawn again
+function applyUnits(){
+  document.querySelectorAll('#unitsmode button').forEach(b => b.classList.toggle('on', b.dataset.units === unitsChoice));
+  $('#unitsmode').title = $('#unitsmode').dataset.title.replace('%l', localImperial() ? 'imperial' : 'metric');
+  $('#personmode').title = $('#personmode').dataset.title.replace('%h', fmtHeight(PERSON_M * 100));
+}
+applyUnits();
+document.querySelectorAll('#unitsmode button').forEach(b => b.onclick = () => {
+  unitsChoice = b.dataset.units;
+  try { unitsChoice === 'local' ? localStorage.removeItem('bm_units') : localStorage.setItem('bm_units', unitsChoice); } catch {}
+  applyUnits();
+  showPerson();
+  if (!$('#nearby').hidden) renderNearby();
+  if (betaState) renderBetaVids();
+  if (yt) ytHead();
+  if (shownMesh && meshesById[shownMesh]) renderOrientation(meshesById[shownMesh]);
 });
 // The settings open from a button (the view's, and on a phone the header's too), as a panel over the page
 const prefs = $('#prefs');
@@ -4843,7 +4916,7 @@ function renderNearby(){
     return `<input type="checkbox" data-show="${n.id}" ${it.wrap?.visible === false || it.state !== 'shown' ? '' : 'checked'} ${it.wrap && it.state === 'shown' ? '' : 'disabled'} aria-label="Show ${esc(n.name)}">
       <span class="name${nb.picked === n.id ? ' picked' : ''}" title="${esc(n.name)}">${esc(n.name)}</span>
       <span class="row">${it.state === 'overlaps' ? `<button class="sm sec" data-anyway="${n.id}" title="Show it where it would overlap, to turn it or compare">Show anyway</button>` : `<button class="sm sec" data-pick="${n.id}" ${it.wrap ? '' : 'disabled'}>Turn</button>`}<button class="sm sec" data-open="${n.id}" data-href="/m/${n.id}">Open</button></span>
-      <small>${same ? 'at the same point (shared coordinates)' : `${Math.round(n.distance_m)} m away`} · ${it.state === 'shown' ? facingText(it.saved) : it.state === 'failed' ? `failed to load: ${esc(it.error || '')}` : it.state === 'overlaps' ? `<span class="warn">not shown: it would overlap ${it.overlap.other === nb.id ? 'this mesh' : 'another shown'}${it.overlap.why === 'same point' ? ' (at the same point)' : ''}, probably the same rock</span>` : it.state}${n.metres_per_unit ? '' : ' · size guessed'}</small>`;
+      <small>${same ? 'at the same point (shared coordinates)' : `${fmtLen(n.distance_m)} away`} · ${it.state === 'shown' ? facingText(it.saved) : it.state === 'failed' ? `failed to load: ${esc(it.error || '')}` : it.state === 'overlaps' ? `<span class="warn">not shown: it would overlap ${it.overlap.other === nb.id ? 'this mesh' : 'another shown'}${it.overlap.why === 'same point' ? ' (at the same point)' : ''}, probably the same rock</span>` : it.state}${n.metres_per_unit ? '' : ' · size guessed'}</small>`;
   }).join('');
   const picked = nb?.picked, it = picked && picked !== nb.id ? nearbyItem(picked) : null, isSelf = picked && picked === nb?.id;
   const turning = nb?.self && (it || isSelf) ? (() => {
@@ -4856,16 +4929,16 @@ function renderNearby(){
   })() : '';
   el.classList.toggle('turning', !!turning);
   el.innerHTML = `<div class="head"><b>Nearby</b><button class="sm sec" data-close aria-label="Close">✕</button></div>
-    <div class="row"><label for="nb-radius">Within</label><input type="number" id="nb-radius" min="5" max="1000" step="5" value="${nb?.radius || nearbyRadius}"> m
+    <div class="row"><label for="nb-radius">Within</label><input type="number" id="nb-radius" ${imperial() ? `min="15" max="3300" step="10" value="${Math.round((nb?.radius || nearbyRadius) / FT)}"> ft` : `min="5" max="1000" step="5" value="${nb?.radius || nearbyRadius}"> m`}
       <button class="sm" data-go>${nb ? 'Again' : 'Show'}</button>${nb ? '<button class="sm sec" data-all>See all</button><button class="sm sec" data-hide>Hide</button>' : ''}</div>
     ${nb?.error ? `<div class="note">Couldn't find them: ${esc(nb.error)}</div>` : ''}
-    ${nb?.self ? `<div class="note">${nb.items.length ? `${nb.items.length} within ${nb.radius} m${nb.more ? `, and ${nb.more} more not shown` : ''}.` : `No other meshes within ${nb.radius} m.`}
+    ${nb?.self ? `<div class="note">${nb.items.length ? `${nb.items.length} within ${fmtLen(nb.radius)}${nb.more ? `, and ${nb.more} more not shown` : ''}.` : `No other meshes within ${fmtLen(nb.radius)}.`}
       This one is ${facingText(nb.self.saved)}${nb.self.guessed ? ', its size guessed' : ''}. <button class="sm sec" data-pick="${nb.id}">Turn it</button></div>` : nb?.loading ? '<div class="note">Looking…</div>' : ''}
     ${nb?.self ? `<div class="row" style="margin-top:6px"><label><input type="checkbox" id="nb-terrain" ${nb.useTerrain ? 'checked' : ''}> Ground</label>
-      <small class="note" style="margin:0">${nb.terrain?.obj ? `${esc(nb.terrain.name)}, ${Math.round(nb.terrain.dx * 10) / 10} m apart; lines every ${nb.terrain.step} m` : nb.terrain ? esc(nb.terrain.why || '') : 'fetching…'}</small></div>` : ''}
+      <small class="note" style="margin:0">${nb.terrain?.obj ? `${esc(nb.terrain.name)}, ${fmtLen(nb.terrain.dx, 1)} apart; lines every ${fmtLen(nb.terrain.step, 1)}` : nb.terrain ? esc(nb.terrain.why || '') : 'fetching…'}</small></div>` : ''}
     ${list ? `<div class="list">${list}</div>` : ''}
     ${turning}
-    <div class="note">Placed by Mountain Project's coordinates, which are often 5–20 m off, at real size where it was found, upright, ${nb?.terrain?.obj && nb.useTerrain ? 'each on the ground at its point (bare earth: lidar has the rocks taken out, or not)' : 'on one level'}. The red arrow points north${nb?.self && !nb.self.saved ? ', as far as this mesh knows, which is not at all yet' : ''}, faint where the ground hides it. Double-click a mesh, even behind a hill, to see it through what's in front.</div>`;
+    <div class="note">Placed by Mountain Project's coordinates, which are often ${imperial() ? '15–65 ft' : '5–20 m'} off, at real size where it was found, upright, ${nb?.terrain?.obj && nb.useTerrain ? 'each on the ground at its point (bare earth: lidar has the rocks taken out, or not)' : 'on one level'}. The red arrow points north${nb?.self && !nb.self.saved ? ', as far as this mesh knows, which is not at all yet' : ''}, faint where the ground hides it. Double-click a mesh, even behind a hill, to see it through what's in front.</div>`;
 }
 function setTurn(deg){
   const nb = nearby, it = nb && nearbyItem(nb.picked);
@@ -4902,8 +4975,8 @@ $('#nearby').addEventListener('click', ev => {
   if (!b) return;
   if (b.dataset.close !== undefined) { $('#nearby').hidden = true; $('#vnearby').setAttribute('aria-expanded', 'false'); }
   else if (b.dataset.go !== undefined) {
-    const r = +$('#nb-radius').value;
-    if (!(r >= 5 && r <= 1000)) return toast('A radius from 5 to 1000 m', 3000);
+    const r = Math.round(+$('#nb-radius').value * (imperial() ? FT : 1));
+    if (!(r >= 5 && r <= 1000)) return toast(`A radius from ${fmtLen(5)} to ${imperial() ? '3,300 ft' : '1,000 m'}`, 3000);
     showNearby(r); $('#vnearby').textContent = 'Nearby ✓';
   }
   else if (b.dataset.hide !== undefined) clearNearby();
@@ -5194,16 +5267,6 @@ for (const [id, key] of [['#c-no-old', 'bm_no_old'], ['#c-no-via', 'bm_no_via']]
 const climbHides = () => ({ old: $('#c-no-old').checked, via: $('#c-no-via').checked || statusCache.via_links === false });
 $('#m-older').onchange = refreshMeshes;
 
-// what a video or its uploader's channel says about the climber: "178 cm (5'10"), ape index +5 cm"
-const feetInches = cm => { const i = Math.round(cm / 2.54); return `${Math.floor(i / 12)}'${i % 12}"`; };
-function climberSize(v){
-  const pick = k => v[k] ?? v['channel_' + k];
-  const h = pick('height_cm'), w = pick('wingspan_cm'), a = pick('ape_index_cm');
-  if (h == null && w == null && a == null) return '';
-  const parts = [h != null && `${Math.round(h)} cm (${feetInches(h)}) tall`, w != null && `wingspan ${Math.round(w)} cm`,
-                 a != null && `ape index ${a > 0 ? '+' : ''}${Math.round(a)} cm`].filter(Boolean);
-  return `${parts.join(', ')} (${v.uploader || 'uploader'}${v.height_cm == null && v.ape_index_cm == null && v.wingspan_cm == null ? ', from their channel' : ''})`;
-}
 let openClimbId = null, openClimbEl = null;
 // Where a climb's details go. {jobs}: in the owner's list of climbs (Jobs), under its card, or at the top when the list
 // doesn't show it. Otherwise in the Meshes tab: under the climb's own row if it has no mesh, else under the card of the
@@ -5242,7 +5305,7 @@ const tiedMeshes = m => { const root = tieRoot(m).id; return listedMeshes().filt
 function captureLine(m){
   const t = m.tie, of = meshesById[m.adds_to], device = m.orientation?.capture?.device;
   const parts = [`From a capture with the app${device ? ` on ${device}` : ''}, adding to ${of ? meshTitle(of) : 'a mesh since deleted'}`];
-  if (t?.status === 'tied') parts.push(`tied to it by ${plural(t.shared, 'shared camera')}${t.rms_m != null ? `, to ${t.rms_m} m` : ''}; that mesh's up is ${t.tilt_deg}° from this one's`);
+  if (t?.status === 'tied') parts.push(`tied to it by ${plural(t.shared, 'shared camera')}${t.rms_m != null ? `, to ${fmtLen(t.rms_m, 2)}` : ''}; that mesh's up is ${t.tilt_deg}° from this one's`);
   else if (t) parts.push(`not tied to it: ${t.why}`);
   return parts.join(' · ');
 }
@@ -6131,14 +6194,14 @@ async function loadDetail(id, card, sig = null){
     kn.innerHTML = `<div class="row meta" style="margin-top:6px;gap:6px;flex-wrap:wrap"><span title="Stand it upright at the foot of the rock, on ground that the photos also show, in several of them: finding the mesh's size then measures it, and goes by it most.">Something of known size in these photos:</span>
       <select class="w">${['<option value="">nothing</option>', ...Object.entries(opts).map(([key, what]) => `<option value="${key}" ${k.kind === key ? 'selected' : ''}>${esc(what)}</option>`),
         `<option value="other" ${k.height_cm ? 'selected' : ''}>another bottle…</option>`].join('')}</select>
-      ${k.height_cm ? `<small>${esc(k.what || 'a bottle')}, ${k.height_cm} cm tall</small>` : ''}</div>`;
+      ${k.height_cm ? `<small>${esc(k.what || 'a bottle')}, ${fmtLen(k.height_cm / 100)} tall</small>` : ''}</div>`;
     kn.querySelector('select').onchange = async ev => {
       const v = ev.target.value;
       let body = v === '' ? {} : { kind: v };
       if (v === 'other') {
-        const h = prompt('How tall is it, in cm, lid included?', k.height_cm || '');
+        const inches = imperial(), h = prompt(`How tall is it, in ${inches ? 'inches' : 'cm'}, lid included?`, k.height_cm ? +(inches ? k.height_cm / 2.54 : k.height_cm).toFixed(1) : '');
         if (!h) { kn.dataset.v = ''; return loadDetail(id, kn.closest('.card')); }
-        body = { what: 'a bottle', height_cm: Number(h) };
+        body = { what: 'a bottle', height_cm: Math.round(parseFloat(h) * (inches ? 2.54 : 1) * 10) / 10 };
       }
       try {
         const r = await api(`/api/projects/${id}/known-object`, { method: 'POST', json: body });
@@ -7910,7 +7973,7 @@ function renderBetaVids(){
       + gs.map(setRow).join('')
       + (gs.length && gv.length ? '<hr class="bsep">' : '') + gv.filter(v => headOf(v) === v.tag).map(v => members[v.tag]?.length > 1 ? groupRow(v) : vidRow(v)).join('')).join('')
     + (ch ? '' : (bare.length ? `<button class="bvhead meta barehead" aria-expanded="${!!b.bareOpen}">${plural(bare.length, 'video')} with no holds found<span class="fold" aria-hidden="true">${b.bareOpen ? '▾' : '▴'}</span></button>${b.bareOpen ? bare.map(vidRow).join('') : ''}` : '')
-      + betaStatus(b, away && editor ? `<label class="offl" title="Holds that aren't on a go at the climb: touched by someone who wasn't climbing it (a spotter, someone watching, the climber on the ground), on another try in a video that has a send, only slapped before a fall, or found over a reach (about 1.75 m) from the climb's line. Hidden unless ticked, then faint."><input type="checkbox" ${b.showOff ? 'checked' : ''}>Show ${away} set aside</label>` : ''));
+      + betaStatus(b, away && editor ? `<label class="offl" title="Holds that aren't on a go at the climb: touched by someone who wasn't climbing it (a spotter, someone watching, the climber on the ground), on another try in a video that has a send, only slapped before a fall, or found over a reach (about ${fmtLen(1.75, imperial() ? 0 : 2)}) from the climb's line. Hidden unless ticked, then faint."><input type="checkbox" ${b.showOff ? 'checked' : ''}>Show ${away} set aside</label>` : ''));
   function groupRow(v){
     const ms = members[v.tag], open = !mg && b.openGroups?.has(v.tag), k = ms.reduce((k, m) => k + onLine(m).length, 0);
     return `<div class="bv vgroup${!ch && b.focus === v.tag ? ' on' : ''}${mClass(v.tag)}" data-tag="${v.tag}" data-group="1" title="${ms.length} videos merged: ${esc(ms.map(m => m.title || m.url).join('; '))}">
@@ -8615,7 +8678,7 @@ function playVideo(v, t, say = ''){
   if (yt && yt.file !== !!file) ytDropPlayer();      // the other kind of player in its place
   if (!yt) {
     yt = { folded: false, focusBefore: b?.focus ?? null };
-    el.innerHTML = `<div class="head"><b></b><a class="out" target="_blank" rel="noopener"></a>
+    el.innerHTML = `<div class="head"><b></b><span class="stat"></span><a class="out" target="_blank" rel="noopener"></a>
         <button class="sm sec bodybtn" hidden title="The climber's body on the rock as the video plays: a see-through mannequin of this go, worked out from the video">Body</button>
         <button class="sm sec followbtn" hidden title="The view seen from where the video was filmed, following it as it plays, fitted into the part of the view nothing covers. Moving the view yourself stops it; press again to follow again.">Follow</button>
         <button class="sm sec bigger" title="Bigger, or smaller again">⤢</button>
@@ -8636,8 +8699,7 @@ function playVideo(v, t, say = ''){
   }
   yt.file = !!file;
   Object.assign(yt, { v, want: { id, t } });
-  el.querySelector('.head b').textContent = v.name || v.title || 'A video';
-  el.querySelector('.head b').title = v.title || v.url;
+  ytHead();
   const out = el.querySelector('.out');
   out.hidden = !!file;     // the site's own copy: its player's controls are enough
   out.textContent = 'YouTube ↗'; out.title = 'Open it on YouTube, at the time it\'s at here';
@@ -8689,6 +8751,21 @@ function playVideo(v, t, say = ''){
     }).catch(e => { if (yt === mine) el.querySelector('.say').textContent = `${e.message}: YouTube ↗ opens it there.`; });
     clearInterval(yt.timer); yt.timer = setInterval(ytFollow, 200);
   } else yt.id = id;      // loading still: onReady goes to yt.want
+}
+// The player's head: the video's name, and its climber's height and ape index beside it, as their profile here says,
+// else as the video or its channel states them, else (~) as the rocks they climb say (server.py's video_statures())
+function ytHead(){
+  const el = $('#ytpip'), v = yt?.v;
+  if (!v || el.hidden && !el.innerHTML) return;
+  const b = el.querySelector('.head b'), stat = el.querySelector('.head .stat');
+  b.textContent = v.name || v.title || 'A video'; b.title = v.title || v.url;
+  const u = v.climber_profile, st = v.stature || {};
+  const h = u?.height_cm || st.height_cm, est = !u?.height_cm && st.est;
+  const ape = u?.height_cm && u?.wingspan_cm ? u.wingspan_cm - u.height_cm : st.ape_cm;
+  const from = u?.height_cm ? 'their profile here' : est ? `how big they are against the rocks they climb (${plural(st.meshes, 'mesh', 'meshes')}, give or take ${fmtLen(st.pm / 100)})`
+    : 'the video or its uploader\'s channel';
+  stat.textContent = h ? `${est ? '~' : ''}${fmtHeight(h)}${ape != null ? ` (${fmtApe(ape)})` : ''}` : ape != null ? `ape index ${fmtApe(ape)}` : '';
+  stat.title = stat.textContent ? `The climber's height${ape != null ? ' and ape index (wingspan less height)' : ''}, from ${from}${est && ape != null ? '; the ape index as the video or its channel says' : ''}` : '';
 }
 // the player coming into view: the boxes over the view put away, as their buttons would (the notes, the rating box,
 // editing its stray pieces, drawing a line)
@@ -9648,7 +9725,7 @@ renderer.domElement.addEventListener('click', ev => {     // a name picks its li
 // pressed, its holds. Another's can only be copied.
 const holdSizes = h => {
   const r = h.r_m ?? HOLD_R_M, odd = !HOLD_R.some(([, v]) => v === r);
-  return [...HOLD_R, ...(odd ? [[`${+(r * 100).toFixed(1)} cm`, r]] : [])].map(([name, v]) => `<option value="${v}" ${v === r ? 'selected' : ''}>${name}</option>`).join('');
+  return [...HOLD_R, ...(odd ? [[fmtLen(r), r]] : [])].map(([name, v]) => `<option value="${v}" ${v === r ? 'selected' : ''}>${name}</option>`).join('');
 };
 function setActions(b, s){
   const dup = mineSet(s) ? '' : `<button class="sm sec setdup" title="A copy of this set${account ? ', of your own' : ''}, to change (one set each a climb)">Duplicate</button>`;
@@ -9874,7 +9951,7 @@ const goNote = v => {
   // a furthest go that ended with the climber lost (a cut, out of view) or the video's end says nothing of whether they sent
   const top = v.attempts.reduce((a, g) => (!a || g.reach > a.reach ? g : a), null);
   const lost = top && (top.ended === 'lost' || top.ended === 'end');
-  if (k) return `<small title="${k === 1 ? 'One go' : `${k} goes`} at the climb found in it, none followed from the climb's start to its finish (${lost ? `the furthest, ${top.reach} m along it, ${top.ended === 'end' ? 'went on to the end of what was looked at' : 'was lost to a cut or out of view'}: whether it went on to the top can't be told` : 'it began partway, fell, or came back down'}): its holds are those of the fewest goes that together got as far as any, and a start or finish hold is only one the climb's other videos agree on">${lost ? 'not followed to the top' : 'no send'}</small>`;
+  if (k) return `<small title="${k === 1 ? 'One go' : `${k} goes`} at the climb found in it, none followed from the climb's start to its finish (${lost ? `the furthest, ${fmtLen(top.reach, 1)} along it, ${top.ended === 'end' ? 'went on to the end of what was looked at' : 'was lost to a cut or out of view'}: whether it went on to the top can't be told` : 'it began partway, fell, or came back down'}): its holds are those of the fewest goes that together got as far as any, and a start or finish hold is only one the climb's other videos agree on">${lost ? 'not followed to the top' : 'no send'}</small>`;
   return '<small title="Nobody was found climbing in it: whoever was followed stayed on the ground, or didn\'t go anywhere">no go</small>';
 };
 // a new set (blank, or from: {set} or {video}; for a climb), the chosen one renamed, shown as from says (vis: BETA_VIS),
@@ -11282,8 +11359,8 @@ const profiles = new Map();     // those shown, by id: for openProfile() from a 
 const remember = u => { if (u?.id) profiles.set(u.id, u); return u; };
 function sizeSay(u){
   const h = u.height_cm, s = u.wingspan_cm;
-  return h && s ? `${Math.round(h)} cm tall, ${Math.round(s)} cm wingspan (ape index ${s - h >= 0 ? '+' : '−'}${Math.round(Math.abs(s - h))})`
-    : h ? `${Math.round(h)} cm tall` : s ? `${Math.round(s)} cm wingspan` : '';
+  return h && s ? `${fmtHeight(h)} tall, ${fmtHeight(s)} wingspan (ape index ${fmtApe(s - h)})`
+    : h ? `${fmtHeight(h)} tall` : s ? `${fmtHeight(s)} wingspan` : '';
 }
 const profileSay = u => sizeSay(u) ? `${u.name}: ${sizeSay(u)}` : u.name;
 // a person as a chip: icon and name (opening their profile), and with x a button to take them off, titled so
@@ -11354,9 +11431,10 @@ function bindProfile(dlg){
   for (const [cls, key] of [['.hcm', 'height_cm'], ['.scm', 'wingspan_cm']]) {
     const box = dlg.querySelector(cls);
     box.onchange = async () => {
-      const v = box.value.trim() === '' ? null : Number(box.value);
+      const v = parseHeight(box.value);
+      if (Number.isNaN(v)) { box.value = heightField(account[key]); return toast(imperial() ? 'Feet and inches, as 5\'9"' : 'A number of cm', 5000); }
       try { account = (await api('/api/account/profile', { method: 'POST', json: { [key]: v } })).user; toast('Saved', 1500); }
-      catch (e) { box.value = account[key] ?? ''; toast(e.message, 6000); }
+      catch (e) { box.value = heightField(account[key]); toast(e.message, 6000); }
     };
   }
 }
@@ -11392,8 +11470,9 @@ function openAccount(){
   const dlg = acctDlg(`<p>Signed in as <b>${esc(account.name)}</b>${role}: what you add is credited to this name.</p>
     <div class="profile row" style="gap:12px;align-items:flex-start;margin:0 0 10px"><span class="myicon">${iconHtml(account, 64)}</span>
       <div><div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:6px"><button class="sm sec seticon">${account.icon ? 'Change picture' : 'Add a picture'}</button>${account.icon ? '<button class="sm sec noicon">Remove it</button>' : ''}<input type="file" accept="image/*" class="iconfile" hidden></div>
-        <div class="row" style="gap:10px;flex-wrap:wrap"><label class="row" style="gap:4px">Height <input type="number" class="hcm" min="100" max="230" step="1" style="width:5em" value="${account.height_cm ?? ''}"> cm</label>
-        <label class="row" style="gap:4px">Wingspan <input type="number" class="scm" min="100" max="250" step="1" style="width:5em" value="${account.wingspan_cm ?? ''}"> cm</label></div>
+        <div class="row" style="gap:10px;flex-wrap:wrap">${[['Height', 'hcm', 'height_cm', 230], ['Wingspan', 'scm', 'wingspan_cm', 250]].map(([say, cls, key, most]) => imperial()
+          ? `<label class="row" style="gap:4px">${say} <input type="text" class="${cls}" inputmode="text" placeholder="5'9&quot;" style="width:5em" value="${esc(heightField(account[key]))}"> ft/in</label>`
+          : `<label class="row" style="gap:4px">${say} <input type="number" class="${cls}" min="100" max="${most}" step="1" style="width:5em" value="${account[key] ?? ''}"> cm</label>`).join('\n        ')}</div>
         <small class="meta">Anyone can see these. They size the meshes of videos you're said to climb in.</small></div></div>
     <p style="margin-bottom:4px"><b>Sharing</b></p><div class="sharing" style="margin:0 0 10px"><p>Loading…</p></div>
     <label class="row" style="gap:6px;margin:0 0 10px" title="Each set can be changed on its own, under it in the list of beta over the view">New beta I add shows

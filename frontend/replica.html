@@ -77,6 +77,7 @@
 <script type="module">
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { fmtLen, fmtArea, unitsIn } from '/static/units.js?v=1';
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -136,13 +137,13 @@ async function listPage() {
   const rows = replicas.map(r => `<tr><td><a href="/in/gym/${gid}/replicas/${r.id}">${esc(r.name || r.mesh)}</a>${r.shared ? '' : ` <span class="tag" title="${r.mine ? 'Only you and editors see it: share it from its page' : 'Not shared: only its asker and editors see it'}">not shared</span>`}</td><td>${esc(MODES[r.mode] || r.mode)}${r.tnuts ? ', on T-nuts' : ''}</td>
     <td>${r.status === 'done' ? (r.found ? plural(r.holds_n, 'hold') + (r.totals.missing ? `, <span class="bad">${r.totals.missing} with none to stand in</span>` : '') : 'fits on no wall') : esc(r.status + (r.error ? ': ' + r.error : ''))}</td>
     <td class="n ${r.found ? unlikeClass(r.totals.unlike) : ''}">${r.found && r.totals.unlike != null ? r.totals.unlike.toFixed(2) : ''}</td>
-    <td class="n ${r.found ? spaceClass(r.totals.spacing_cm) : ''}">${r.found ? r.totals.spacing_cm + ' cm' : ''}</td>
+    <td class="n ${r.found ? spaceClass(r.totals.spacing_cm) : ''}">${r.found ? fmtLen(r.totals.spacing_cm / 100) : ''}</td>
     <td class="n mute">${when(r.made || r.asked)}</td></tr>`).join('');
   // a board's (?board=, from the site's "or on a board…"): set on its holds as they are, in this gym
   const boardName = boardAsked ? ((await api('/api/boards').catch(() => null))?.boards || []).find(b => b.id === boardAsked)?.name || boardAsked.toUpperCase() : '';
   if (boardAsked) $('#name').textContent = `Set a climb on the ${boardName} at ${gym.name}`;
   const sections = gym.sections.length > 1 ? `<label>Which walls <select id="section">${gym.sections.map((s, i) =>
-    `<option value="${s.id}">${plural(s.panels.length, 'panel')}, ${s.panels.reduce((a, p) => a + (p.area_m2 || 0), 0).toFixed(0)} m² (${plural(s.meshes.length, 'capture')})</option>`).join('')}</select></label>` : '';
+    `<option value="${s.id}">${plural(s.panels.length, 'panel')}, ${fmtArea(s.panels.reduce((a, p) => a + (p.area_m2 || 0), 0))} (${plural(s.meshes.length, 'capture')})</option>`).join('')}</select></label>` : '';
   $('#page').innerHTML = `
     <p>A climb from a boulder's mesh, set here: which of this gym's holds to put where, turned how, so that each is to a hand
     what the rock's is and they're as far apart. How it's worked out, and what it can't tell, is in the notes with each one.</p>
@@ -311,7 +312,7 @@ function drawing(plan, panel, mine, lib, others, pics) {
     const e = lib[m.h.lib] || {}, r = Math.max(0.03, e.r_m || 0.05), t = (m.h.turn_deg || 0) * Math.PI / 180;
     const fill = (e.colours && e.colours[0] && e.colours[0].rgb) || 'var(--card)';
     const pic = pics.get(shapeKey(m.h.lib, m.turn)), right = pic ? pic.R : r;
-    return `<g><title>${esc(m.n + ': ' + (m.h.hold ? m.h.hold.text : ''))}</title>
+    return `<g><title>${esc(m.n + ': ' + (m.h.hold ? unitsIn(m.h.hold.text) : ''))}</title>
       ${pic ? image(pic, m.u, m.v, `filter="url(#ol-${esc(m.h.role)})"`) : `<circle cx="${X(m.u)}" cy="${Y(m.v)}" r="${r.toFixed(3)}" fill="${fill}" fill-opacity="0.55" stroke="var(--${m.h.role})" stroke-width="0.014"/>
       ${m.h.turn_deg != null ? `<line x1="${X(m.u)}" y1="${Y(m.v)}" x2="${X(m.u - r * Math.sin(t))}" y2="${Y(m.v + r * Math.cos(t))}" stroke="var(--${m.h.role})" stroke-width="0.014"/>` : ''}`}
       <text x="${X(m.u + right + 0.02)}" y="${Y(m.v - 0.03)}" font-size="0.085" fill="var(--fg)">${m.n}${m.h.site ? ' ' + esc(m.h.site) : ''}</text></g>`;
@@ -321,7 +322,7 @@ function drawing(plan, panel, mine, lib, others, pics) {
   const lean = panel.overhang_deg;
   const tilt = Math.abs(lean) < 2 ? 'upright' : `${Math.abs(lean).toFixed(0)}° ${lean > 0 ? 'overhanging' : 'slab'}`;
   return `<figure><svg viewBox="0 0 ${(u1 - u0).toFixed(3)} ${(v1 - v0).toFixed(3)}" role="img" aria-label="Where the holds go on this panel">${outline}${nuts}${faint}${marks}</svg>
-    <figcaption>A ${esc(panel.kind || 'wall')}, ${tilt}, ${(u1 - u0 - 2 * pad).toFixed(1)} m across as drawn. Each hold is drawn as its model looks from in front, turned as it's to be put, outlined in its role's colour${others.length ? '; the faint ones are the other holds on the wall' : ''}. A circle is a hold whose model couldn't be drawn, its line the way the hold's own top points.${nuts ? ' The grey dots are the T-nuts found in the wall\'s photos.' : ''}</figcaption></figure>`;
+    <figcaption>A ${esc(panel.kind || 'wall')}, ${tilt}, ${fmtLen(u1 - u0 - 2 * pad, 1)} across as drawn. Each hold is drawn as its model looks from in front, turned as it's to be put, outlined in its role's colour${others.length ? '; the faint ones are the other holds on the wall' : ''}. A circle is a hold whose model couldn't be drawn, its line the way the hold's own top points.${nuts ? ' The grey dots are the T-nuts found in the wall\'s photos.' : ''}</figcaption></figure>`;
 }
 
 async function planPage() {
@@ -360,40 +361,40 @@ async function planPage() {
   const sc = plan.scale || {};
   if (sc.low && sc.high && sc.metres_per_unit) {
     const pct = Math.round(100 * Math.max(sc.high / sc.metres_per_unit - 1, 1 - sc.low / sc.metres_per_unit));
-    notes.push(`<b>The rock's size is known to about ${pct}%.</b> Every distance here is that sure and no surer: two holds 1.5 m apart may be ${Math.round(1.5 * pct)} cm nearer or further.`);
+    notes.push(`<b>The rock's size is known to about ${pct}%.</b> Every distance here is that sure and no surer: two holds ${fmtLen(1.5, 1)} apart may be ${fmtLen(1.5 * pct / 100)} nearer or further.`);
   }
   if (edges.length && edges[Math.floor(edges.length / 2)] > 3.5)
-    notes.push(`<b>The rock's mesh is coarse at these holds</b>: triangles ${edges[0].toFixed(0)} to ${edges[edges.length - 1].toFixed(0)} mm long. So the holds are matched by their shape at that size (a bulge, a dish, which way it faces), not by what fingers get: a crimp can't be told from a smaller one. Holds photographed close up with the app are matched finely, and so are ones <i>described</i> by hand (link above).`);
+    notes.push(`<b>The rock's mesh is coarse at these holds</b>: triangles ${fmtLen(edges[0] / 1000)} to ${fmtLen(edges[edges.length - 1] / 1000)} long. So the holds are matched by their shape at that size (a bulge, a dish, which way it faces), not by what fingers get: a crimp can't be told from a smaller one. Holds photographed close up with the app are matched finely, and so are ones <i>described</i> by hand (link above).`);
   if (t.unseen) notes.push(`<b>${plural(t.unseen, 'hold')} the rock's mesh doesn't show at all</b> (a hole in it there): placed for the spacing, with any hold. Pick by eye.`);
   if (t.guessed) notes.push(`<b class="warn">${plural(t.guessed, 'hold')} from the gym's library ${t.guessed === 1 ? 'is' : 'are'} partly a guess</b>: the gym's photos didn't show all of ${t.guessed === 1 ? 'it' : 'them'}, and the rest was filled in. How well ${t.guessed === 1 ? 'it matches' : 'they match'} isn't known, so others were preferred where they came close. Check by hand, or photograph ${t.guessed === 1 ? 'it' : 'them'} from more sides.`);
   if (plan.tnuts_on) {
     const guessed = plan.holds.filter(h => h.tnut && !h.bolt_found).length;
-    notes.push(`<b>Each hold is put with a bolt hole of its over a T-nut</b> found in the wall's photos, which moved them ${t.moved_cm} cm from where the climb wanted them (root mean square).${guessed ? ` ${guessed === 1 ? 'One hold\'s bolt hole wasn\'t' : `${guessed} holds' bolt holes weren't`} found in ${guessed === 1 ? 'its' : 'their'} photos, so ${guessed === 1 ? 'its' : 'their'} middle was put over the T-nut: check by eye.` : ''}`);
-    if (t.no_tnut) notes.push(`<b class="bad">${plural(t.no_tnut, 'hold')} had no T-nut near enough</b> (within 25 cm of where ${t.no_tnut === 1 ? 'it was' : 'they were'} wanted, with no other hold on it): drawn where wanted, which a bolt can't go.`);
+    notes.push(`<b>Each hold is put with a bolt hole of its over a T-nut</b> found in the wall's photos, which moved them ${fmtLen(t.moved_cm / 100)} from where the climb wanted them (root mean square).${guessed ? ` ${guessed === 1 ? 'One hold\'s bolt hole wasn\'t' : `${guessed} holds' bolt holes weren't`} found in ${guessed === 1 ? 'its' : 'their'} photos, so ${guessed === 1 ? 'its' : 'their'} middle was put over the T-nut: check by eye.` : ''}`);
+    if (t.no_tnut) notes.push(`<b class="bad">${plural(t.no_tnut, 'hold')} had no T-nut near enough</b> (within ${fmtLen(.25)} of where ${t.no_tnut === 1 ? 'it was' : 'they were'} wanted, with no other hold on it): drawn where wanted, which a bolt can't go.`);
   }
   if (t.missing) notes.push(`<b class="bad">${plural(t.missing, 'hold')} with nothing near enough on the wall</b> to stand in: one would have to be added there.`);
   if (Math.abs(t.wall_deg) >= 8) notes.push(`<b class="${wallClass(t.wall_deg)}">The wall is ${Math.abs(t.wall_deg).toFixed(0)}° ${t.wall_deg > 0 ? 'steeper' : 'less steep'} than the rock</b> on average. The holds are matched as gravity has them (a level edge stays level), so it'll climb ${t.wall_deg > 0 ? 'harder' : 'easier'} on the body than the rock does.`);
   const first = placed.find(m => m.panel);
   const rows = placed.map((m, i) => {
     const h = m.h, role = `<span class="${h.role}">${esc(h.role)}</span>`;
-    const rock = h.unseen ? '<span class="mute">not in the mesh</span>' : esc(h.rock ? h.rock.text : '') + (h.given ? ' <small>(as described)</small>' : '');
+    const rock = h.unseen ? '<span class="mute">not in the mesh</span>' : esc(h.rock ? unitsIn(h.rock.text) : '') + (h.given ? ' <small>(as described)</small>' : '');
     if (h.missing) return `<tr><td class="n">${m.n}</td><td>${role}</td><td>${rock}</td><td colspan="7" class="bad">nothing near enough on the wall</td></tr>`;
     const e = lib[h.lib] || {}, sw = e.colours && e.colours[0] ? `<span class="sw" style="background:${esc(e.colours[0].rgb)}"></span>${esc(e.colours[0].name || '')} ` : '';
     const prev = placed.slice(0, i).reverse().find(o => o.panel === m.panel);
-    const step = prev ? `${Math.round(100 * Math.abs(m.u - prev.u))} cm ${m.u >= prev.u ? 'right' : 'left'}, ${Math.round(100 * Math.abs(m.v - prev.v))} cm ${m.v >= prev.v ? 'up' : 'down'} from ${prev.n}` : m === first ? (plan.mode === 'free' ? 'the first: put it where the climb should start, and the rest from it' : 'where it is: see the drawing') : 'on another panel';
+    const step = prev ? `${fmtLen(Math.abs(m.u - prev.u))} ${m.u >= prev.u ? 'right' : 'left'}, ${fmtLen(Math.abs(m.v - prev.v))} ${m.v >= prev.v ? 'up' : 'down'} from ${prev.n}` : m === first ? (plan.mode === 'free' ? 'the first: put it where the climb should start, and the rest from it' : 'where it is: see the drawing') : 'on another panel';
     const which = plan.mode === 'board' ? (h.site ? `<b>${esc(h.site)}</b>` : '<span class="mute">not named</span>') : `${sw}<a href="/in/gym/${gid}">${esc(h.lib)}</a>${h.set ? ' <small>as it\'s set</small>' : ''}`;
     const next = (h.others || []).map(o => `${esc(o.lib)} at ${o.turn_deg.toFixed(0)}° (${o.unlike.toFixed(2)})`).join(', ');
     return `<tr><td class="n">${m.n}</td><td>${role}</td><td>${rock}</td>
-      <td>${which}<br><small>${esc(h.hold ? h.hold.text : '')}</small></td>
-      <td class="n">${h.turn_deg != null ? h.turn_deg.toFixed(0) + '°' : ''}</td><td>${step}${plan.tnuts_on ? `<br><small class="${h.no_tnut ? 'bad' : ''}">${h.no_tnut ? 'no T-nut near' : `on a T-nut, ${h.moved_cm} cm from where wanted${h.bolt_found ? '' : ' (bolt hole not found: by its middle)'}`}</small>` : ''}</td>
+      <td>${which}<br><small>${esc(h.hold ? unitsIn(h.hold.text) : '')}</small></td>
+      <td class="n">${h.turn_deg != null ? h.turn_deg.toFixed(0) + '°' : ''}</td><td>${step}${plan.tnuts_on ? `<br><small class="${h.no_tnut ? 'bad' : ''}">${h.no_tnut ? 'no T-nut near' : `on a T-nut, ${fmtLen(h.moved_cm / 100)} from where wanted${h.bolt_found ? '' : ' (bolt hole not found: by its middle)'}`}</small>` : ''}</td>
       <td class="n ${unlikeClass(h.unlike)}">${h.unlike != null ? h.unlike.toFixed(2) : '?'}</td>
-      <td class="n ${spaceClass(h.spacing_cm)}">${h.spacing_cm.toFixed(1)} cm</td>
+      <td class="n ${spaceClass(h.spacing_cm)}">${fmtLen(h.spacing_cm / 100)}</td>
       <td class="n ${wallClass(h.wall_deg)}">${h.wall_deg > 0 ? '+' : ''}${h.wall_deg.toFixed(0)}°</td><td><small>${next}</small></td></tr>`;
   }).join('');
   $('#page').innerHTML = `
     <p>${plural(plan.holds.length, 'hold')}. Holds unlike by <b class="${unlikeClass(t.unlike)}">${t.unlike != null ? t.unlike.toFixed(2) : '?'}</b> on average
       (0 is the same hold; 0.03 is one hold measured twice; 0.05 is a size apart, a 20 mm edge for a 30), spacing out by
-      <b class="${spaceClass(t.spacing_cm)}">${t.spacing_cm} cm</b>.</p>
+      <b class="${spaceClass(t.spacing_cm)}">${fmtLen(t.spacing_cm / 100)}</b>.</p>
     ${notes.length ? `<ul>${notes.map(n => `<li>${n}</li>`).join('')}</ul>` : ''}
     <h2>Where they go</h2>
     <div class="walls">${used.map(p => drawing(plan, p, placed.filter(m => m.panel === p), lib, others.filter(o => o.panel === p), pics)).join('')}</div>

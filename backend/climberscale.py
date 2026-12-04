@@ -134,3 +134,51 @@ def corrected(ests: list[dict], mid: str, keys: dict[str, str], learned: dict[st
                      climber={"key": k, "factor": round(math.exp(f), 4), "meshes": n})
         out.append(e)
     return out
+
+
+# How sure a climber's height from the rocks is (measured Dec 4 on the live meshes' climbers whose height their videos
+# state): one mesh's is off by a log sd of about 0.087, two's 0.055, three or four's 0.042, five or more's 0.033, so
+# sqrt(HEIGHT_FLOOR^2 + HEIGHT_ONE^2 / n). With fewer than HEIGHT_MESHES it says less than a guess of the usual height
+# does (scale.HEIGHT_CM, sd scale.HEIGHT_SD_CM), and isn't given; with more it's drawn toward that by how sure each is.
+HEIGHT_ONE, HEIGHT_FLOOR, HEIGHT_MESHES = 0.08, 0.03, 3
+
+
+def heights(meshes: dict[str, list[dict]], keys: dict[str, str], learned: dict[str, dict[str, tuple[float, int]]] | None = None) -> dict[str, dict]:
+    """Each climber's height as the rocks they climb say: in each mesh, the height their video took them to be (stated or
+    usual) times how far its estimate sits from the mesh's others' (those corrected by their own climbers' factors,
+    learned), the median over a mesh's videos, then over meshes, drawn toward the usual height (see HEIGHT_ONE). A mesh
+    whose others are too few says nothing; one further off than MOST is a mix-up of who's who.
+
+    Returns:
+        {climber: {"cm": height, "meshes": how many said, "pm": its sd, cm}}, for those in HEIGHT_MESHES or more.
+    """
+    import scale
+    learned = learned or {}
+    by: dict[str, dict[str, list[float]]] = {}
+    for mid, ests in meshes.items():
+        logs = []
+        for e in ests:
+            if e.get("kind") not in REF_KINDS or not e.get("metres_per_unit"):
+                continue
+            k = keys.get(e["group"]) if e["kind"] == "video" else None
+            logs.append((k, math.log(raw(e)) - (learned.get(k, {}).get(mid, (0.0, 0))[0] if k else 0.0)))
+        for e in ests:
+            k = keys.get(e.get("group")) if e.get("kind") == "video" and e.get("metres_per_unit") and e.get("height_cm") else None
+            others = [v for kk, v in logs if kk != k] if k else []
+            if len(others) < MIN_OTHERS:
+                continue
+            r = math.log(raw(e)) - statistics.median(others)
+            if abs(r) <= MOST:
+                by.setdefault(k, {}).setdefault(mid, []).append(math.log(e["height_cm"]) - r)
+    out = {}
+    prior, prior_sd = math.log(scale.HEIGHT_CM), scale.HEIGHT_SD_CM / scale.HEIGHT_CM
+    for k, ms in by.items():
+        n = len(ms)
+        if n < HEIGHT_MESHES:
+            continue
+        sd = math.hypot(HEIGHT_FLOOR, HEIGHT_ONE / math.sqrt(n))
+        w = prior_sd ** 2 / (prior_sd ** 2 + sd ** 2)
+        mid_log = statistics.median([statistics.median(v) for v in ms.values()])
+        cm = math.exp(prior + w * (mid_log - prior))
+        out[k] = {"cm": round(cm, 1), "meshes": n, "pm": round(cm * math.sqrt(w) * sd, 1)}
+    return out

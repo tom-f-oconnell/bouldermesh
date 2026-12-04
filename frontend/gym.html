@@ -82,11 +82,12 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { fmtLen, fmtArea, unitsIn } from '/static/units.js?v=1';
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
-const cm = m => m >= 0.095 ? `${Math.round(m * 100)} cm` : `${(m * 100).toFixed(1)} cm`;
+const cm = m => fmtLen(m);
 // This page is shown in the site's own page, in its right side (a frame, at /in/…): opened on its own, it goes there. It
 // takes the page's colours, and tells it what to do through say(): {bm: 'at', path, title} (what's shown, for the
 // address), 'gyms' (back to the gyms' map), 'mesh' (id: open it in the 3D view), 'changed' (the gyms' list is out of date)
@@ -326,7 +327,7 @@ function about(h, long) {
   const sh = h.shape || {}, nm = sh.name;
   const maker = nm ? `<br>${nm.url ? `<a href="${esc(nm.url)}" target="_blank" rel="noopener">` : ''}${esc([nm.maker, nm.name].filter(Boolean).join(': '))}${nm.url ? '</a>' : ''}` : '';
   const elsewhere = long && sh.gyms ? `<br><span class="mute">The same shape is in ${plural(sh.gyms, 'other gym')}</span>` : '';
-  return `${swatches(h)}<b>${TYPE_ONE[h.type] || 'Hold'}</b>${maker && !long ? ` <span class="mute">${esc(nm.maker || nm.name)}</span>` : ''} ${cm(h.r_m * 2)} across${long ? maker : ''}${elsewhere}, ${cm(h.h_m)} out${h.grip ? `<br>${esc(h.grip.replace(/^[a-z]+, (?=\d)/, ''))}` : ''}<br>${seen}${fixed}${sorted}<br><span class="mute">${times}${long && colours ? ` · ${esc(colours)}` : ''}${long ? ` · ${h.faces} triangles` : ''}</span>${holes}`
+  return `${swatches(h)}<b>${TYPE_ONE[h.type] || 'Hold'}</b>${maker && !long ? ` <span class="mute">${esc(nm.maker || nm.name)}</span>` : ''} ${cm(h.r_m * 2)} across${long ? maker : ''}${elsewhere}, ${cm(h.h_m)} out${h.grip ? `<br>${esc(unitsIn(h.grip.replace(/^[a-z]+, (?=\d)/, '')))}` : ''}<br>${seen}${fixed}${sorted}<br><span class="mute">${times}${long && colours ? ` · ${esc(colours)}` : ''}${long ? ` · ${h.faces} triangles` : ''}</span>${holes}`
     + (long ? `<br><span class="mute" id="seenin">${[...new Set(h.sightings.map(s => s.mesh))].map(m => esc(captureNames[m] || 'a capture')).join(' · ')}</span>` : '');
 }
 function wallFigure(sec, n, names) {
@@ -346,8 +347,8 @@ function wallFigure(sec, n, names) {
   const high = Math.max(...parts.map(q => q.h)), wide = x - 0.15;
   const said = p => p.kind === 'roof' ? 'roof' : Math.abs(p.overhang_deg) < 2 ? 'vertical' : p.overhang_deg > 0 ? `${Math.round(p.overhang_deg)}° overhanging` : `${Math.round(-p.overhang_deg)}° slab`;
   return `<figure><svg viewBox="-0.05 -0.05 ${(wide + 0.1).toFixed(2)} ${(high + 0.1).toFixed(2)}" width="${Math.round(Math.min(260, wide * 60))}" preserveAspectRatio="xMidYMax meet">
-    ${parts.map(q => `<path d="${q.d}" fill="var(--wall)" stroke="var(--mute)" stroke-width="0.02"><title>${esc(said(q.p))}, ${q.p.area_m2} m²</title></path>${q.dots}`).join('')}</svg>
-    <figcaption>Wall ${n}: ${parts.map(q => `${said(q.p)}, ${q.w.toFixed(1)} m by ${q.h.toFixed(1)} m${q.p.seen > 1 ? `, from ${q.p.seen} captures` : ''}`).join(' · ')}
+    ${parts.map(q => `<path d="${q.d}" fill="var(--wall)" stroke="var(--mute)" stroke-width="0.02"><title>${esc(said(q.p))}, ${fmtArea(q.p.area_m2)}</title></path>${q.dots}`).join('')}</svg>
+    <figcaption>Wall ${n}: ${parts.map(q => `${said(q.p)}, ${fmtLen(q.w, 1)} by ${fmtLen(q.h, 1)}${q.p.seen > 1 ? `, from ${q.p.seen} captures` : ''}`).join(' · ')}
     ${sec.tnuts ? `<br>${plural(sec.tnuts, 'T-nut')} found in its photos (the dots)` : ''}
     <br>Captures: ${sec.meshes.map(m => `<a href="/m/${esc(m)}">${esc(names[m] || m)}</a>`).join(', ')}</figcaption></figure>`;
 }
@@ -398,7 +399,7 @@ async function gymPage(id) {
   document.title = `${g.name} · Gyms · BoulderMesh`;
   $('#name').textContent = g.name;
   tellSite({ bm: 'at', path: `/gym/${id}`, title: `${g.name} · Gyms` });
-  $('#sum').textContent = `${plural(g.captures.length, 'capture')} · ${plural(g.holds, 'hold')} in its library, ${g.full} known all round · gym captures taken within ${Math.round(g.radius_m)} m of here are of this gym`;
+  $('#sum').textContent = `${plural(g.captures.length, 'capture')} · ${plural(g.holds, 'hold')} in its library, ${g.full} known all round · gym captures taken within ${fmtLen(g.radius_m)} of here are of this gym`;
   if (g.osm) $('#sum').insertAdjacentHTML('beforeend', ` · named from <a href="https://www.openstreetmap.org/${esc(g.osm)}" target="_blank" rel="noopener">OpenStreetMap</a>`);
   if (token) { $('#rename').hidden = false; $('#rename').onclick = async () => {
     const name = prompt('What is this gym called?', g.name);
@@ -432,7 +433,7 @@ async function gymPage(id) {
       <td>${c.holds ?? `<span class="mute">${c.mesh ? 'not looked over yet' : 'not meshed yet'}</span>`}</td><td>${c.new ?? ''}</td><td>${c.wanted ? `<span class="part">${c.wanted}</span>` : c.wanted ?? ''}</td>
       ${g.editor ? `<td>${boardCell(c, boardList)}</td>` : ''}
       ${g.others ? `<td><select class="move" data-project="${esc(c.project)}"><option value="">Move to…</option>
-        ${g.others.map(o => `<option value="${esc(o.id)}">${esc(o.name)} (${o.m} m away)</option>`).join('')}<option value="new">A gym of its own</option></select></td>` : ''}</tr>`).join('')}</table>
+        ${g.others.map(o => `<option value="${esc(o.id)}">${esc(o.name)} (${fmtLen(o.m)} away)</option>`).join('')}<option value="new">A gym of its own</option></select></td>` : ''}</tr>`).join('')}</table>
     ${g.others ? `<p class="mute">A capture is put in the gym nearest where its photos' GPS fixes say it was taken, which can be the wrong one
       where two walls are close. Moving a capture takes its holds out of this gym's library and looks its mesh over again for the other's.</p>` : ''}
     ${wanted ? `<p class="mute">A hold wanted close up is one the library has only seen part of (from below, say). In the app: get that capture's mesh, then

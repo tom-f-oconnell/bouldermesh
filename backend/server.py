@@ -13792,8 +13792,51 @@ def correct_by_climbers() -> int:
     for k, by in learned.items():
         fs = sorted(f for f, _ in by.values())
         summary[k] = {"meshes": len(by), "factor": round(math.exp(fs[len(fs) // 2]), 4)}
-    CLIMBERS_FILE.write_text(json.dumps({"at": time.time(), "changed": changed, "climbers": summary}, indent=1))
+    heights = climberscale.heights({mid: rec["estimates"] for mid, rec in records.items()}, keys, learned)
+    CLIMBERS_FILE.write_text(json.dumps({"at": time.time(), "changed": changed, "climbers": summary, "heights": heights}, indent=1))
     return changed
+
+
+_climber_heights: tuple[float, dict] = (0.0, {})    # CLIMBERS_FILE's heights, as of its time
+
+
+def video_statures(urls: list[str]) -> dict[str, dict]:
+    """What's known of each video's climber's size, by url, for the player beside the view: their height and ape index
+    (cm) as the video or its uploader's channel states them, else their height as the rocks they climb say
+    (climberscale.heights(), with est, meshes and pm). Videos with neither are left out."""
+    global _climber_heights
+    try:
+        stamp = CLIMBERS_FILE.stat().st_mtime
+        if stamp != _climber_heights[0]:
+            _climber_heights = (stamp, json.loads(CLIMBERS_FILE.read_text()).get("heights") or {})
+    except (OSError, ValueError):
+        pass
+    urls = [u for u in dict.fromkeys(urls) if u]
+    if not urls:
+        return {}
+    rows = q(f"""SELECT v.url, v.height_cm, v.wingspan_cm, v.ape_index_cm, c.height_cm AS channel_height_cm,
+                        c.wingspan_cm AS channel_wingspan_cm, c.ape_index_cm AS channel_ape_index_cm, COALESCE(v.climber, cc.climber) AS climber,
+                        v.channel_url, COALESCE(c.name, v.uploader) AS channel_name, cc.climber AS channel_climber
+                 FROM videos v LEFT JOIN channels c ON c.channel_url=v.channel_url LEFT JOIN channel_climbers cc ON cc.channel_url=v.channel_url
+                 WHERE v.url IN ({",".join("?" * len(urls))})""", *urls)
+    out = {}
+    for r in rows:
+        r = dict(r)
+        own = scale_mod.own_sizes(r)
+        h = own.get("height_cm") or own.get("channel_height_cm")
+        span = own.get("wingspan_cm") or own.get("channel_wingspan_cm")
+        ape = own.get("ape_index_cm") if own.get("ape_index_cm") is not None else own.get("channel_ape_index_cm")
+        if ape is None and h and span:
+            ape = span - h
+        if h:
+            out[r["url"]] = {"height_cm": h, "ape_cm": ape}
+            continue
+        got = _climber_heights[1].get(climberscale.key_of(r["climber"], r["channel_url"], r["url"]))
+        if got:
+            out[r["url"]] = {"height_cm": got["cm"], "ape_cm": ape, "est": True, "meshes": got["meshes"], "pm": got["pm"]}
+        elif ape is not None:
+            out[r["url"]] = {"height_cm": None, "ape_cm": ape}
+    return out
 
 
 def climbers_changed() -> None:
@@ -20443,7 +20486,10 @@ class Handler(BaseHTTPRequestHandler):
                                         ACCOUNTS.sees((me or {}).get("id"))[0] if ACCOUNTS else ())
                 sets = anonymised(sets, me)
                 climbs = climb_names(m[1])
+                sizes = video_statures([v.get("url") for v in (found or {}).get("videos", [])])
                 for v in (found or {}).get("videos", []):     # the climbs each video is of, of those on the mesh, for the lists' headings
+                    if v.get("url") in sizes:
+                        v["stature"] = sizes[v["url"]]
                     v["climbs"] = [r["climb_id"] for r in q("SELECT climb_id FROM climb_videos WHERE url=?", v.get("url")) if r["climb_id"] in climbs] if v.get("url") else []
                 return self.send_json({"found": found, "marked": {"holds": sets[0]["holds"], "updated": sets[0].get("updated")} if sets else {"holds": []},
                                        "sets": sets, "climbs": climbs, "available": beta_mod.available()})

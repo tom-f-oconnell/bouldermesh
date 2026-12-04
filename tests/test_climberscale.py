@@ -74,3 +74,13 @@ assert "climber:d" not in cs.factors(meshes, keys)
 few = {m: e for m, e in list(meshes.items())[:cs.MIN_MESHES]}
 assert not cs.factors(few, keys), "a climber in MIN_MESHES meshes has only MIN_MESHES - 1 others for each"
 print("ok")
+
+# ------------------------------------------------------------------ heights
+# A, taken to be 174 cm, reads 12% high: shorter than that, as their bones stretch over more of the rock
+tall = {mid: [{**e, "height_cm": 174.0} if e["kind"] == "video" else e for e in ests] for mid, ests in meshes.items()}
+hs = cs.heights(tall, keys, learned)
+assert 174 * math.exp(-0.12) < hs["climber:a"]["cm"] < 174 * math.exp(-0.12 * 0.5), hs["climber:a"]    # drawn toward 174 by how sure it is
+assert abs(hs["climber:b"]["cm"] - 174) < 3 and hs["climber:b"]["meshes"] == 12 and 0 < hs["climber:b"]["pm"] < 8, hs["climber:b"]
+few = {mid: ests for mid, ests in list(tall.items())[:cs.HEIGHT_MESHES - 1]}
+assert cs.heights(few, keys) == {}, "too few meshes say less than a guess"
+assert cs.heights(meshes, keys) == {}, "estimates that don't say whom they took the climber to be say nothing"
