@@ -482,8 +482,10 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #sceneload[hidden]{display:none!important}
   /* the owner's splat fading trial: at the bottom middle, or above the bottom row where that leaves it too little room
      (placeSplatTune) */
-  #splattune{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;font-size:12px} #splattune[hidden]{display:none!important}
-  #splattune input[type=number]{width:52px}
+  #splattune{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);z-index:3;width:max-content;max-width:min(560px,calc(100% - 24px));box-sizing:border-box;
+    display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;font-size:12px;background:var(--overlay);border:1px solid var(--line);border-radius:6px;padding:5px 8px}
+  #splattune[hidden]{display:none!important} #splattune.folded{padding:0;border:0;background:none} #splattune.folded .body{display:none}
+  #splattune .body{display:contents} #splattune input[type=number]{width:62px}
   #sceneload .spin{width:11px;height:11px;flex:none;border-radius:50%;border:2px solid var(--line);border-top-color:var(--acc);animation:spin .8s linear infinite}
   #orient{display:none;position:absolute;left:12px;bottom:12px;max-width:430px;background:var(--overlay);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:12px;line-height:1.45;z-index:2}
   @media (min-width:861px){
@@ -1089,6 +1091,15 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
         <div id="vlegend" hidden role="note" aria-label="What the holds' colours mean"></div>
         <div id="vold" hidden title="Made before the rules for what an area meshes last changed (which climbs make one boulder, which photos the filter keeps): to be made again under them">old</div>
       </div>
+      <div id="splattune" hidden title="For trying how a splat fades into the backdrop: kept in this browser only, for you alone. Sizes are in times the rock's own radius, or the backdrop wall's">
+        <button class="sm sec" id="splattunefold" aria-expanded="true">Splat fading (yours) ▾</button>
+        <span class="body">
+          <label>Clear round rock <input type="number" data-k="clear" step="0.1" min="0" max="10"></label>
+          <label>Wall fade from <input type="number" data-k="wallA" step="0.05" min="0" max="20"> to <input type="number" data-k="wallB" step="0.05" min="0" max="20"></label>
+          <label><input type="checkbox" data-k="near"> Fade nearer than rock</label>
+          <label><input type="checkbox" data-k="far"> Fade far views, from <input type="number" data-k="farA" step="0.5" min="0" max="100"> to <input type="number" data-k="farB" step="0.5" min="0" max="100"></label>
+          <button class="sm sec" id="splattunereset">Reset</button></span>
+      </div>
       <div id="vcorner">
       <div id="rate" hidden>
         <div id="ratemenu" hidden>
@@ -1124,13 +1135,6 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   <span class="seg" id="splatmode" title="With the Scene background, around a rock captured with its surroundings: what's near it, as its photos show it, over the blurred backdrop and behind the rock. Hide: the backdrop alone."><button data-splat="1" class="on">Show</button><button data-splat="0">Hide</button></span>
   <span class="plabel sceneall" hidden>This mesh, for everyone</span>
   <span class="sceneall" id="sceneall" hidden></span>
-  <span class="plabel splattune" hidden>Splat fading (yours)</span>
-  <span class="splattune" id="splattune" hidden title="For trying how a splat fades into the backdrop: kept in this browser only, for you alone. Sizes are in times the rock's own radius, or the backdrop wall's">
-    <label>Clear round rock <input type="number" data-k="clear" step="0.1" min="0" max="10"></label>
-    <label>Wall fade from <input type="number" data-k="wallA" step="0.05" min="0" max="20"> to <input type="number" data-k="wallB" step="0.05" min="0" max="20"></label>
-    <label><input type="checkbox" data-k="near"> Fade nearer than rock</label>
-    <label><input type="checkbox" data-k="far"> Fade far views, from <input type="number" data-k="farA" step="0.5" min="0" max="100"> to <input type="number" data-k="farB" step="0.5" min="0" max="100"></label>
-    <button class="sm sec" id="splattunereset">Reset</button></span>
   <span class="plabel">Detail</span>
   <span class="seg" id="detailmode" title="How much of each mesh to load. Auto: a simplified copy at once, then all of it, with its texture as sharp as this device can use, unless the connection looks too slow for that, when a button offers it. Full: all of it, always. Preview: the simplified copy only, with the button for the rest."><button data-detail="auto" class="on">Auto</button><button data-detail="full">Full</button><button data-detail="preview">Preview</button></span>
   <span class="plabel">Walls in the way</span>
@@ -2609,6 +2613,7 @@ function bottomRow(){
   vEl.style.setProperty('--vbl-h', $('#vbl').offsetHeight + 'px');
   vEl.style.setProperty('--vcorner-h', $('#vcorner').offsetHeight + 'px');
   vEl.style.setProperty('--vextra-h', $('#vextra').offsetHeight + 'px');
+  placeSplatTune();
 }
 const bottomWatch = new ResizeObserver(bottomRow);
 for (const e of [$('#vcorner'), $('#ratebtn'), $('#vbl'), $('#vextra')]) bottomWatch.observe(e);
@@ -4006,8 +4011,9 @@ function applySplatTune(){
 }
 function showSplatTune(){
   const on = !!current && !thumbMode && isOwner();      // not before a mesh is shown, which is also before statusCache is declared
-  document.querySelectorAll('#prefs .splattune').forEach(e => { e.hidden = !on; });
+  $('#splattune').hidden = !on;
   if (!on) return;
+  placeSplatTune();
   $('#splattune').querySelectorAll('input').forEach(i => {
     const v = i.dataset.k === 'clear' ? splatClear() : tune(i.dataset.k);
     if (i.type === 'checkbox') i.checked = !!v; else if (document.activeElement !== i) i.value = v;
@@ -4021,6 +4027,30 @@ $('#splattune').addEventListener('input', ev => {
   try { localStorage.setItem('bm_splattune', JSON.stringify(splatTune)); } catch {}
   applySplatTune(); woke();
 });
+// in the middle of the bottom row where it fits between its two ends, else over the row, across the middle
+function placeSplatTune(){
+  const t = $('#splattune');
+  if (t.hidden) return;
+  const v = vEl.getBoundingClientRect();
+  const ends = [...$('#vbl').children].filter(e => e.offsetParent).map(e => e.getBoundingClientRect().right);
+  const from = Math.max(12, ...ends.map(r => r - v.left)) + 12, to = v.width - (parseFloat(vEl.style.getPropertyValue('--vcorner-w')) || 0) - 24;
+  t.style.bottom = '12px'; t.style.left = (from + to) / 2 + 'px';
+  if (t.offsetWidth > to - from) { t.style.left = ''; t.style.bottom = `calc(max(var(--vbl-h,22px), var(--vcorner-h,22px)) + 24px)`; }
+}
+let splatTuneFolded = false; try { splatTuneFolded = localStorage.getItem('bm_splattune_fold') === '1'; } catch {}
+function foldSplatTune(){
+  $('#splattune').classList.toggle('folded', splatTuneFolded);
+  $('#splattunefold').setAttribute('aria-expanded', !splatTuneFolded);
+  $('#splattunefold').textContent = `Splat fading (yours) ${splatTuneFolded ? '▸' : '▾'}`;
+  placeSplatTune();
+}
+foldSplatTune();
+$('#splattunefold').addEventListener('click', () => {
+  splatTuneFolded = !splatTuneFolded;
+  try { localStorage.setItem('bm_splattune_fold', splatTuneFolded ? '1' : ''); } catch {}
+  foldSplatTune();
+});
+new ResizeObserver(placeSplatTune).observe($('#splattune'));
 $('#splattunereset').addEventListener('click', () => {
   splatTune = {}; try { localStorage.removeItem('bm_splattune'); } catch {}
   applySplatTune(); showSplatTune(); woke();
