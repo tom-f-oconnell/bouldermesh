@@ -157,8 +157,18 @@ class ArController(
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     // full-size stills (StillCamera): as Settings has it, unless it failed here before; a capture carried on, as its photos are
-    private var fullWanted = reopen?.let { Reopen.record(runCatching { File(dir, "capture.json").readText() }.getOrNull())?.shots?.firstOrNull { it.kept }?.blob?.k }
-        ?.let { maxOf(it.w, it.h) > FRAME_MOST } ?: (store.fullPhotos && store.fullPhotosFailed.isEmpty())
+    private val reopenedFull = reopen?.let { Reopen.record(runCatching { File(dir, "capture.json").readText() }.getOrNull())?.shots?.firstOrNull { it.kept }?.blob?.k }
+        ?.let { maxOf(it.w, it.h) > FRAME_MOST }
+    private var fullWanted = reopenedFull ?: (store.fullPhotos && store.fullPhotosFailed.isEmpty())
+    // why stills were or weren't tried, for the camera's line in the log: "on", "off" (Settings), "blocked" (they failed
+    // in an earlier capture: full_blocked says why), or "reopened" (as the capture's photos so far are)
+    private val fullSaid = when {
+        reopenedFull != null -> "reopened"
+        !store.fullPhotos -> "off"
+        store.fullPhotosFailed.isNotEmpty() -> "blocked"
+        else -> "on"
+    }
+    private val fullBlocked = store.fullPhotosFailed.takeIf { fullSaid == "blocked" }
     @Volatile private var stills: StillCamera? = null
     @Volatile private var stillsOn = false      // photos are its stills, not ARCore's frames
     @Volatile private var startDue = false      // its camera is to be opened, once there's a texture for its picture
@@ -225,7 +235,7 @@ class ArController(
                         "image" to "${cfg.imageSize.width}x${cfg.imageSize.height}", "texture" to "${cfg.textureSize.width}x${cfg.textureSize.height}",
                         "fps" to "${cfg.fpsRange.lower}-${cfg.fpsRange.upper}", "depth_sensor" to cfg.depthSensorUsage.name,
                         "depth" to s.isDepthModeSupported(Config.DepthMode.AUTOMATIC), "configs" to s.getSupportedCameraConfigs(CameraConfigFilter(s)).size,
-                        "still" to stills?.size?.let { "${it.width}x${it.height}" })
+                        "still" to stills?.size?.let { "${it.width}x${it.height}" }, "full_photos" to fullSaid, "full_blocked" to fullBlocked)
                     flow.trace("camera", "image" to "${cfg.imageSize.width}x${cfg.imageSize.height}", "fps" to "${cfg.fpsRange.lower}-${cfg.fpsRange.upper}")
                 }
                 sensorOrientation = runCatching {

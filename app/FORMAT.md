@@ -227,7 +227,8 @@ the server fits them once the capture's mesh is made (backend/splat.py) and puts
 **How it went** (`capture-log.jsonl`, sent last, to `POST /api/projects/<id>/capture/log`; kept in the project as
 `capture-log.jsonl`): JSON lines, each {t: seconds since the capture's first frame, e: what, ...}, written as the
 capture runs (app/shared EventLog.kt), a line for each change and not each frame: `start`, `camera` (how the app set
-its camera up), `phase`, `tracking`, `says` and `hint` (when what's asked for changes; with the `side` of a hold it asks for and how far off the hold is, from_m), `frames` (every 5 s: fps, the
+its camera up; Android: full_photos, whether full-size stills were tried: "on", "off" in Settings, "blocked" by an
+earlier capture's failure, with full_blocked its reason, or "reopened", as the capture's photos so far are), `phase`, `tracking`, `says` and `hint` (when what's asked for changes; with the `side` of a hold it asks for and how far off the hold is, from_m), `frames` (every 5 s: fps, the
 longest gap, untracked frames), `level` (each whole turn on the spot: whether taken, and everything its fit found, as
 the record's levels have it, with why one was rejected: "few", "singular" or "not_gravity"), `level_redo` (a direction
 of the turn cleared to face again, with the fit so far), `level_limit` (Looser or Stricter), `level_limit_refused` (Looser past the phone's own down), `level_skipped` (with the
