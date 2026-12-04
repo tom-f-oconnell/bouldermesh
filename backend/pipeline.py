@@ -115,6 +115,35 @@ _MVS_DIRS = [os.environ.get("OPENMVS_BIN", ""), "/usr/local/bin/OpenMVS", "/usr/
 # tools load the NVIDIA driver's library, so they don't start without a GPU: every other step uses the CPU build.
 _MVS_CUDA_DIR = os.environ.get("OPENMVS_CUDA_BIN", "/usr/local/bin/OpenMVS-cuda")
 GPU_MVS_MIN_FREE_MB = 2000  # its depth maps took 0.4-0.8 GB at resolution level 2 (experiments/mapper, 33-234 photos)
+# The image's TextureMesh (patches/openmvs-texture.patch) reads its number of threads again, while it runs, from this file
+# in its working folder (work/), where there is one: deploy/rethread.sh writes it, beside raising the container's quota.
+THREADS_FILE = "threads"
+os.environ.setdefault("OPENMVS_THREADS_FILE", THREADS_FILE)
+# TextureMesh's progress, from the lines of the image's patched build at verbosity 3 (texture_args()): each its regex
+# (with a percentage, or none for a stage that just ended) and the share of texturing done at its start and end. Shares
+# are rough: on The Crack V4 (907 views, 25.7M faces, 1.18M patches, Dec 4, 2026) listing views took 15 min, choosing
+# each face's view 83 min more, and the atlas over 7 hours, most of it in two parts this build made faster or measures.
+# Packing's placements get quicker as fewer patches are left to try, so its count is weighted (_packed()).
+TEXTURE_PHASES = [
+    (r"Initialized views \d+ \(([\d.]+)%", 0, 0.05),
+    (r"Checked faces for outlier views \d+ \(([\d.]+)%", 0.05, 0.08),
+    (r"view labeling optimized", 0.08, 0.3),
+    (r"Assigning the best view .*completed", 0.3, 0.32),
+    (r"Projected patches \d+ \(([\d.]+)%", 0.32, 0.34),
+    (r"Listed seam edges \d+ \(([\d.]+)%", 0.34, 0.36),
+    (r"global seam leveling: colors solved", 0.36, 0.45),
+    (r"Leveled patches globally \d+ \(([\d.]+)%", 0.45, 0.5),
+    (r"Leveled patch borders \d+ \(([\d.]+)%", 0.5, 0.62),
+    (r"Merged overlapping patches \d+ \(([\d.]+)%", 0.62, 0.66),
+    (r"Packed patches \d+ \(([\d.]+)%", 0.66, 0.92, "packed"),
+    (r"Copied patches \d+ \(([\d.]+)%", 0.92, 0.95),
+    (r"Generating texture atlas .*completed", 0.95, 0.97),
+]
+
+
+def _packed(done: float) -> float:
+    """The share of packing's work done, from the share of patches placed: each placement tries every patch left."""
+    return 1 - (1 - done) ** 2
 
 
 def _mvs(name: str) -> str | None:
@@ -247,7 +276,7 @@ def texture_args(work: Path, images: Path, mask_args: list[str], log=None) -> li
     """TextureMesh's arguments after its input, output and work folder, as every mesh is textured (here and by
     textureagain.py)."""
     return ["--export-type", "glb", "--empty-color", str(0x808080), "--max-texture-size", str(MAX_TEXTURE), *mask_args,
-            *texture_views(work, images, log), *mvs_threads()]
+            *texture_views(work, images, log), *mvs_threads(), "--verbosity", "3"]   # 3: each stage's progress
 
 
 def sharper_photos(work: Path, photos: Path, model: Path, dense: Path, args: list[str], log) -> None:
@@ -584,21 +613,23 @@ def steps() -> list[tuple[str, str, float]]:
     return out + ([("texture", "Texture mesh", 6)] if _mvs("TextureMesh") else [])
 
 
-def _phases(tracker: Tracker, key: str, *phases: tuple[str, float, float]) -> Callable[[str], None]:
-    """A log watcher: each phase is (regex, fraction of the step at its start, and at its end).
+def _phases(tracker: Tracker, key: str, *phases: tuple) -> Callable[[str], None]:
+    """A log watcher: each phase is (regex, fraction of the step at its start, and at its end), and optionally "packed"
+    for a count to weigh by _packed().
 
     The regex's groups give progress within the phase: "12 (37.5%" style with one group
     (a percentage), "[3/72]" style with two (a count), or none for a phase that just ended. Each report says where the
     next will be (the phase's end, or once it's ended the next phase's), for the page's bar to move on meanwhile.
     """
-    compiled = [(re.compile(rx), lo, hi) for rx, lo, hi in phases]
+    compiled = [(re.compile(rx), lo, hi, weigh) for rx, lo, hi, *weigh in phases]
 
     def watch(line: str) -> None:
-        for i, (rx, lo, hi) in enumerate(compiled):
+        for i, (rx, lo, hi, weigh) in enumerate(compiled):
             m = rx.search(line)
             if m:
                 g = m.groups()
                 within = int(g[0]) / max(1, int(g[1])) if len(g) == 2 else float(g[0]) / 100 if g else 1.0
+                within = _packed(within) if weigh == ["packed"] else within
                 upto = hi if within < 1 else compiled[i + 1][2] if i + 1 < len(compiled) else None
                 tracker.update(key, lo + (hi - lo) * within, upto=upto)
                 return
@@ -2301,10 +2332,7 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
             sharper_photos(work, images, model, dense, args, log)
             _run([tex, "scene_dense.mvs", "-m", "scene_dense_mesh.ply", "-o", "scene_dense_mesh_texture.mvs",
                   "-w", str(work), *args], work, log,
-                 # by their time: on Dec 3, 2026 (185 views, 4 M faces) the views took 1 min, choosing each face's view
-                 # 16, the atlas over 30, saying nothing while it ran (on 78 views: 15.6 and 7.9 min)
-                 _phases(tracker, "texture", (r"Initialized views \d+ \(([\d.]+)%", 0, 0.05),
-                         (r"Assigning the best view .*completed", 0.05, 0.6), (r"Generating texture atlas .*completed", 0.6, 0.97)))
+                 _phases(tracker, "texture", *TEXTURE_PHASES))
             glb = work / "scene_dense_mesh_texture.glb"
             if glb.exists():
                 bad = glb_problem(glb)

@@ -71,6 +71,18 @@ assert frac("mesh") == 0.25, frac("mesh")
 w = pipeline._phases(t, "texture", (r"Assigning the best view .*completed", 0.3, 0.6))
 w("18:47:25 [App     ] Assigning the best view to each face completed: 139254 faces (8s500ms)")
 assert frac("texture") == 0.6, frac("texture")
+# the image's patched TextureMesh at verbosity 3: a count for each long stage, packing's weighed by the work left
+tt = Tracker([("texture", "Texture", 1)])
+ft = lambda: tt.snapshot()["steps"][0]["frac"]
+w = pipeline._phases(tt, "texture", *pipeline.TEXTURE_PHASES)
+w("\tview labeling optimized (1h2m)")
+assert ft() == 0.3, ft()
+w("Leveled patch borders 300 (30.00%, 1m, ETA 2m)...")
+assert abs(ft() - (0.5 + 0.12 * 0.3)) < 1e-9, ft()
+w("Packed patches 500000 (50.00%, 1h, ETA 1h)...")
+assert abs(ft() - (0.66 + 0.26 * 0.75)) < 1e-9, ft()
+assert ["--verbosity", "3"] == pipeline.texture_args(pathlib.Path("/nonexistent"), pathlib.Path("/nonexistent"), [])[-2:]
+assert os.environ.get("OPENMVS_THREADS_FILE") == pipeline.THREADS_FILE
 print("progress parsing OK")
 
 

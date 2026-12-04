@@ -703,6 +703,29 @@ the median mesh, 14 to 32% from the 5th to the 95th percentile, and the next ban
 - **What software can't add:** the capture app's frames are 1080 x 1920. Its full-size stills (a Settings switch, not
   yet tried on a phone) would add more than any of the above.
 
+## TextureMesh's own patch (`patches/openmvs-texture.patch`)
+
+The Crack V4 (Dec 4, 2026: 907 photos, 25.7M faces, 1.18M patches) spent over 7 hours in TextureMesh's atlas stage,
+printing nothing. Two parts of it took time growing with the square of the patches, and neither is fixed upstream:
+
+- **Local seam levelling** went through every seam vertex for every patch. Each patch now goes through only its own
+  seam vertices, in the same order, so its result is the same.
+- **Merging overlapping patches** compared every patch with every other on one thread. It now compares a compact
+  array of the patches' views, the same merges in the same order.
+- **Checked the same:** single-threaded (so the views' order is fixed), a 2% copy of The Crack (513k faces, 18.6k
+  patches) came out byte for byte the same from both builds, local seam levelling taking 2.5 min instead of 5. On
+  6 threads it was 29 s against 47 s; the old way grows with the square of the patches, the new one with the patches.
+- **Packing** (MaxRects) still tries every patch left for each placement. Faster packers are to be benchmarked
+  (`experiments/texture-packing/plan.md`).
+
+The patch also makes every long stage print its progress at verbosity 3 (pipeline.TEXTURE_PHASES reads them), and reads
+the thread count again every 2 s from the work folder's `threads` file, between parallel stretches (long loops run in
+blocks of patches for this). `deploy/rethread.sh <container> <cores>` writes it and changes the container's CPU quota,
+for a big job to take more of a quiet machine, or less of a busy one.
+
+Upstream's develop branch (not in a release as of Dec 4) replaced packing with halfmesh's skyline and footprint packers
+and made the view labelling's messages faster, but kept both quadratic loops above.
+
 ## Restarting without refusing visitors
 
 Over 13 deploys on Nov 27-28, 2026, the site was down 33-93 s (median 37): the app listened only once all its start was

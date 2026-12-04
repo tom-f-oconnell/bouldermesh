@@ -502,13 +502,12 @@ def _watch(step: str, progress: Progress | None):
         m = re.search(r"Undistorting image \[(\d+)/(\d+)\]", line)
         if m:
             return progress(step, lo + (hi - lo) * int(m[1]) / max(int(m[2]), 1))
-        m = re.search(r"Initialized views \d+ \(([\d.]+)%", line)
-        if m:
-            return progress(step, lo + (hi - lo) * 0.4 * float(m[1]) / 100)
-        if "Assigning the best view" in line:
-            return progress(step, lo + (hi - lo) * 0.6)
-        if "Generating texture atlas" in line:
-            return progress(step, lo + (hi - lo) * 0.95)
+        for rx, a, b, *weigh in pipeline.TEXTURE_PHASES:
+            m = re.search(rx, line)
+            if m:
+                within = float(m[1]) / 100 if m.groups() else 1.0
+                within = pipeline._packed(within) if weigh == ["packed"] else within
+                return progress(step, lo + (hi - lo) * (a + (b - a) * within))
     return on
 
 

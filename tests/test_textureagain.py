@@ -248,5 +248,7 @@ w("unrelated line")
 t = textureagain._watch("texture", lambda step, f: seen.append((step, round(f, 3))))
 t("Initialized views 18 (100.00%, 463ms)")
 t("08:51:37 [ScnTextr] Generating texture atlas and image completed: 312 patches")
-assert seen == [("undistort", 0.175), ("texture", 0.658), ("texture", 0.944)], seen
+t("Leveled patch borders 500 (50.00%, 1h, ETA 1h)...")    # the image's patched TextureMesh's stages, at verbosity 3
+t("Packed patches 500 (50.00%, 1h, ETA 1h)...")             # placements quicken as fewer patches are left: weighed
+assert seen == [("undistort", 0.175), ("texture", 0.476), ("texture", 0.954), ("texture", 0.741), ("texture", 0.895)], seen
 print("ALL TEXTURE AGAIN TESTS PASSED")

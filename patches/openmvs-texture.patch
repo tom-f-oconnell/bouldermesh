@@ -1,0 +1,510 @@
+diff --git a/libs/MVS/RectsBinPack.cpp b/libs/MVS/RectsBinPack.cpp
+index 3a3fef6..0339643 100644
+--- a/libs/MVS/RectsBinPack.cpp
++++ b/libs/MVS/RectsBinPack.cpp
+@@ -31,6 +31,7 @@
+ 
+ #include "Common.h"
+ #include "RectsBinPack.h"
++#include "TextureThreads.h"
+ 
+ using namespace MVS;
+ 
+@@ -92,6 +93,7 @@ MaxRectsBinPack::RectWIdxArr MaxRectsBinPack::Insert(RectWIdxArr& unplacedRects,
+ {
+ 	RectWIdxArr placedRects;
+ 	while (!unplacedRects.IsEmpty()) {
++		TextureThreads::Check();
+ 		int bestScore1 = std::numeric_limits<int>::max();
+ 		int bestScore2 = std::numeric_limits<int>::max();
+ 		IDX bestRectIndex = NO_IDX;
+@@ -149,6 +151,8 @@ MaxRectsBinPack::RectWIdxArr MaxRectsBinPack::Insert(RectWIdxArr& unplacedRects,
+ 
+ 		placedRects.Insert(RectWIdx{bestNode, unplacedRects[bestRectIndex].patchIdx});
+ 		unplacedRects.RemoveAt(bestRectIndex);
++		if (progress)
++			++*progress;
+ 	}
+ 	return placedRects;
+ }
+diff --git a/libs/MVS/RectsBinPack.h b/libs/MVS/RectsBinPack.h
+index 08ed77c..6c94fb4 100644
+--- a/libs/MVS/RectsBinPack.h
++++ b/libs/MVS/RectsBinPack.h
+@@ -72,6 +72,9 @@ public:
+ 	/// Instantiates a bin of size (0,0). Call Init to create a new bin.
+ 	MaxRectsBinPack();
+ 
++	/// If set, counted up by one for each rectangle placed by Insert(RectWIdxArr&, ...).
++	SEACAVE::Util::Progress* progress = NULL;
++
+ 	/// Instantiates a bin of the given size.
+ 	MaxRectsBinPack(int width, int height);
+ 
+diff --git a/libs/MVS/SceneTexture.cpp b/libs/MVS/SceneTexture.cpp
+index ac0a483..3246fe4 100644
+--- a/libs/MVS/SceneTexture.cpp
++++ b/libs/MVS/SceneTexture.cpp
+@@ -32,6 +32,7 @@
+ #include "Common.h"
+ #include "Scene.h"
+ #include "RectsBinPack.h"
++#include "TextureThreads.h"
+ // connected components
+ #include <boost/graph/adjacency_list.hpp>
+ #include <boost/graph/connected_components.hpp>
+@@ -66,6 +67,7 @@ using namespace MVS;
+ 
+ // inference algorithm
+ #if TEXOPT_INFERENCE == TEXOPT_INFERENCE_LBP
++#define LBP_ITERATION_HOOK() MVS::TextureThreads::Check()
+ #include "../Math/LBP.h"
+ namespace MVS {
+ constexpr LBPInference::EnergyType LBPMaxEnergy(1);
+@@ -442,8 +444,13 @@ bool MeshTexture::ListCameraFaces(FaceDataViewArr& facesDatas, float fOutlierThr
+ 	DepthMap depthMap;
+ 	#ifdef TEXOPT_USE_OPENMP
+ 	bool bAbort(false);
++	// a block of views at a time, so that the threads file is read between them
++	const int_t nViewsBlock(256);
++	for (int_t idxBlock=0; idxBlock<(int_t)views.size() && !bAbort; idxBlock+=nViewsBlock) {
++	TextureThreads::Check();
++	const int_t idxBlockEnd(MINF((int_t)views.size(), idxBlock+nViewsBlock));
+ 	#pragma omp parallel for private(imageGradMag, mGrad, faceMap, depthMap)
+-	for (int_t idx=0; idx<(int_t)views.size(); ++idx) {
++	for (int_t idx=idxBlock; idx<idxBlockEnd; ++idx) {
+ 		#pragma omp flush (bAbort)
+ 		if (bAbort) {
+ 			++progress;
+@@ -598,6 +605,7 @@ bool MeshTexture::ListCameraFaces(FaceDataViewArr& facesDatas, float fOutlierThr
+ 		++progress;
+ 	}
+ 	#ifdef TEXOPT_USE_OPENMP
++	}
+ 	if (bAbort)
+ 		return false;
+ 	#endif
+@@ -607,8 +615,12 @@ bool MeshTexture::ListCameraFaces(FaceDataViewArr& facesDatas, float fOutlierThr
+ 	if (fOutlierThreshold > 0) {
+ 		// try to detect outlier views for each face
+ 		// (views for which the face is occluded by a dynamic object in the scene, ex. pedestrians)
+-		for (FaceDataArr& faceDatas: facesDatas)
++		Util::Progress progressOutliers(_T("Checked faces for outlier views"), facesDatas.size(), 5000);
++		for (FaceDataArr& faceDatas: facesDatas) {
+ 			FaceOutlierDetection(faceDatas, fOutlierThreshold);
++			++progressOutliers;
++		}
++		progressOutliers.close();
+ 	}
+ 	#endif
+ 	return true;
+@@ -987,6 +999,7 @@ bool MeshTexture::FaceOutlierDetection(FaceDataArr& faceDatas, float thOutlier)
+ 
+ bool MeshTexture::FaceViewSelection(unsigned minCommonCameras, float fOutlierThreshold, float fRatioDataSmoothness, int nIgnoreMaskLabel, const IIndexArr& views)
+ {
++	TD_TIMER_STARTD();
+ 	// extract array of triangles incident to each vertex
+ 	ListVertexFaces();
+ 
+@@ -999,6 +1012,7 @@ bool MeshTexture::FaceViewSelection(unsigned minCommonCameras, float fOutlierThr
+ 		FaceDataViewArr facesDatas;
+ 		if (!ListCameraFaces(facesDatas, fOutlierThreshold, nIgnoreMaskLabel, views))
+ 			return false;
++		DEBUG_EXTRA("\tface-view data listed (%s)", TD_TIMER_GET_FMT().c_str());
+ 
+ 		// create faces graph
+ 		typedef boost::adjacency_list<boost::vecS, boost::vecS, boost::undirectedS> Graph;
+@@ -1117,7 +1131,9 @@ bool MeshTexture::FaceViewSelection(unsigned minCommonCameras, float fOutlierThr
+ 
+ 				// assign the optimal view (label) to each face
+ 				// (label 0 is reserved as undefined)
++				DEBUG_EXTRA("\tlabeling the views: %u nodes (%s)", (unsigned)inference.GetNumNodes(), TD_TIMER_GET_FMT().c_str());
+ 				inference.Optimize();
++				DEBUG_EXTRA("\tview labeling optimized (%s)", TD_TIMER_GET_FMT().c_str());
+ 
+ 				// extract resulting labeling
+ 				LabelArr virtualLabels(virtualFaces.size());
+@@ -1214,7 +1230,9 @@ bool MeshTexture::FaceViewSelection(unsigned minCommonCameras, float fOutlierThr
+ 
+ 				// assign the optimal view (label) to each face
+ 				// (label 0 is reserved as undefined)
++				DEBUG_EXTRA("\tlabeling the views: %u nodes (%s)", (unsigned)inference.GetNumNodes(), TD_TIMER_GET_FMT().c_str());
+ 				inference.Optimize();
++				DEBUG_EXTRA("\tview labeling optimized (%s)", TD_TIMER_GET_FMT().c_str());
+ 
+ 				// extract resulting labeling
+ 				labels.Memset(0xFF);
+@@ -1308,7 +1326,9 @@ void MeshTexture::CreateSeamVertices()
+ 	uint32_t vs0[2], vs1[2];
+ 	std::unordered_map<VIndex, uint32_t> mapVertexSeam;
+ 	const unsigned numPatches(texturePatches.size()-1);
++	Util::Progress progress(_T("Listed seam edges"), seamEdges.size(), 5000);
+ 	for (const PairIdx& edge: seamEdges) {
++		++progress;
+ 		// store edge for the later seam optimization
+ 		ASSERT(edge.i < edge.j);
+ 		const uint32_t idxPatch0(mapIdxPatch[components[edge.i]]);
+@@ -1356,11 +1376,13 @@ void MeshTexture::CreateSeamVertices()
+ 			patch11.proj = faceTexcoords[edge.j*3+vs1[1]]+offset1;
+ 		}
+ 	}
++	progress.close();
+ 	seamEdges.Release();
+ }
+ 
+ void MeshTexture::GlobalSeamLeveling()
+ {
++	TD_TIMER_STARTD();
+ 	ASSERT(!seamVertices.empty());
+ 	const unsigned numPatches(texturePatches.size()-1);
+ 
+@@ -1439,6 +1461,7 @@ void MeshTexture::GlobalSeamLeveling()
+ 	SparseMat Gamma(rowsGamma, rowsX);
+ 	Gamma.setFromTriplets(rows.Begin(), rows.End());
+ 	rows.Empty();
++	DEBUG_ULTIMATE("\tglobal seam leveling: regularization built: %d unknowns, %d rows (%s)", rowsX, rowsGamma, TD_TIMER_GET_FMT().c_str());
+ 
+ 	// fill the matrix A and the coefficients for the Vector b of the linear equation system
+ 	IndexArr indices;
+@@ -1487,6 +1510,7 @@ void MeshTexture::GlobalSeamLeveling()
+ 	A.setFromTriplets(rows.Begin(), rows.End());
+ 	rows.Release();
+ 
++	DEBUG_ULTIMATE("\tglobal seam leveling: seam constraints built: %d rows (%s)", rowsA, TD_TIMER_GET_FMT().c_str());
+ 	SparseMat Lhs(A.transpose() * A + Gamma.transpose() * Gamma);
+ 	// CG uses only the lower triangle, so prune the rest and compress matrix
+ 	Lhs.prune([](const int& row, const int& col, const float&) -> bool {
+@@ -1515,17 +1539,14 @@ void MeshTexture::GlobalSeamLeveling()
+ 			// subtract mean since the system is under-constrained and
+ 			// we need the solution with minimal adjustments
+ 			Eigen::Map< Eigen::VectorXf, Eigen::Unaligned, Eigen::Stride<0,3> >(colorAdjustments.data()+channel, rowsX) = x.array() - x.mean();
+-			DEBUG_LEVEL(3, "\tcolor channel %d: %d iterations, %g residual", channel, solver.iterations(), solver.error());
++			DEBUG_ULTIMATE("\tglobal seam leveling: color channel %d: %d iterations, %g residual", channel, (int)solver.iterations(), (double)solver.error());
+ 		}
+ 	}
++	DEBUG_ULTIMATE("\tglobal seam leveling: colors solved (%s)", TD_TIMER_GET_FMT().c_str());
+ 
+ 	// adjust texture patches using the correction colors
+-	#ifdef TEXOPT_USE_OPENMP
+-	#pragma omp parallel for schedule(dynamic)
+-	for (int i=0; i<(int)numPatches; ++i) {
+-	#else
+-	for (unsigned i=0; i<numPatches; ++i) {
+-	#endif
++	Util::Progress progress(_T("Leveled patches globally"), numPatches, 5000);
++	TextureThreads::ParallelFor(numPatches, [&](int64_t i) {
+ 		const uint32_t idxPatch((uint32_t)i);
+ 		TexturePatch& texturePatch = texturePatches[idxPatch];
+ 		ColorMap imageAdj(texturePatch.rect.size());
+@@ -1567,7 +1588,9 @@ void MeshTexture::GlobalSeamLeveling()
+ 					v[p] = (uint8_t)CLAMP(ROUND2INT(acol[p]), 0, 255);
+ 			}
+ 		}
+-	}
++		++progress;
++	});
++	progress.close();
+ }
+ 
+ // set to one in order to dilate also on the diagonal of the border
+@@ -1860,13 +1883,34 @@ void MeshTexture::LocalSeamLeveling()
+ 	ASSERT(!seamVertices.empty());
+ 	const unsigned numPatches(texturePatches.size()-1);
+ 
++	// the seam vertices shared with other patches of each patch, in the order of seamVertices:
++	// each patch below goes through only its own, rather than through every seam vertex
++	// (which took time growing with the number of patches times the number of seam vertices)
++	std::vector<uint32_t> firstSeamVertex(numPatches+1, 0);
++	for (const SeamVertex& seamVertex: seamVertices) {
++		if (seamVertex.patches.size() < 2)
++			continue;
++		for (const SeamVertex::Patch& patch: seamVertex.patches)
++			if (patch.idxPatch < numPatches)
++				++firstSeamVertex[patch.idxPatch+1];
++	}
++	for (unsigned i=0; i<numPatches; ++i)
++		firstSeamVertex[i+1] += firstSeamVertex[i];
++	std::vector<uint32_t> patchSeamVertices(firstSeamVertex[numPatches]); {
++		std::vector<uint32_t> next(firstSeamVertex.begin(), firstSeamVertex.end()-1);
++		FOREACH(idxSeamVertex, seamVertices) {
++			const SeamVertex& seamVertex = seamVertices[idxSeamVertex];
++			if (seamVertex.patches.size() < 2)
++				continue;
++			for (const SeamVertex::Patch& patch: seamVertex.patches)
++				if (patch.idxPatch < numPatches)
++					patchSeamVertices[next[patch.idxPatch]++] = (uint32_t)idxSeamVertex;
++		}
++	}
++
+ 	// adjust texture patches locally, so that the border continues smoothly inside the patch
+-	#ifdef TEXOPT_USE_OPENMP
+-	#pragma omp parallel for schedule(dynamic)
+-	for (int i=0; i<(int)numPatches; ++i) {
+-	#else
+-	for (unsigned i=0; i<numPatches; ++i) {
+-	#endif
++	Util::Progress progress(_T("Leveled patch borders"), numPatches, 5000);
++	TextureThreads::ParallelFor(numPatches, [&](int64_t i) {
+ 		const uint32_t idxPatch((uint32_t)i);
+ 		const TexturePatch& texturePatch = texturePatches[idxPatch];
+ 		// extract image
+@@ -1892,12 +1936,10 @@ void MeshTexture::LocalSeamLeveling()
+ 		// render the patch border meeting neighbor patches
+ 		const Sampler sampler;
+ 		const TexCoord offset(texturePatch.rect.tl());
+-		for (const SeamVertex& seamVertex0: seamVertices) {
+-			if (seamVertex0.patches.size() < 2)
+-				continue;
++		for (uint32_t k=firstSeamVertex[idxPatch]; k<firstSeamVertex[idxPatch+1]; ++k) {
++			const SeamVertex& seamVertex0 = seamVertices[patchSeamVertices[k]];
+ 			const uint32_t idxVertPatch0(seamVertex0.patches.Find(idxPatch));
+-			if (idxVertPatch0 == SeamVertex::Patches::NO_INDEX)
+-				continue;
++			ASSERT(idxVertPatch0 != SeamVertex::Patches::NO_INDEX);
+ 			const SeamVertex::Patch& patch0 = seamVertex0.patches[idxVertPatch0];
+ 			const TexCoord p0(patch0.proj-offset);
+ 			// for each edge of this vertex belonging to this patch...
+@@ -1985,7 +2027,9 @@ void MeshTexture::LocalSeamLeveling()
+ 					v[p] = (uint8_t)CLAMP(ROUND2INT(a[p]*255.f), 0, 255);
+ 			}
+ 		}
+-	}
++		++progress;
++	});
++	progress.close();
+ }
+ 
+ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLeveling, unsigned nTextureSizeMultiple, unsigned nRectPackingHeuristic, Pixel8U colEmpty, float fSharpnessWeight, int maxTextureSize)
+@@ -1994,15 +2038,10 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
+ 	const int border(2);
+ 	faceTexcoords.resize(faces.size()*3);
+ 	faceTexindices.resize(faces.size());
+-	#ifdef TEXOPT_USE_OPENMP
+ 	const unsigned numPatches(texturePatches.size()-1);
+-	#pragma omp parallel for schedule(dynamic)
+-	for (int_t idx=0; idx<(int_t)numPatches; ++idx) {
++	Util::Progress progressProject(_T("Projected patches"), numPatches, 5000);
++	TextureThreads::ParallelFor(numPatches, [&](int64_t idx) {
+ 		TexturePatch& texturePatch = texturePatches[(uint32_t)idx];
+-	#else
+-	for (TexturePatch *pTexturePatch=texturePatches.Begin(), *pTexturePatchEnd=texturePatches.End()-1; pTexturePatch<pTexturePatchEnd; ++pTexturePatch) {
+-		TexturePatch& texturePatch = *pTexturePatch;
+-	#endif
+ 		const Image& imageData = images[texturePatch.label];
+ 		AABB2f aabb(true);
+ 		for (const FIndex idxFace: texturePatch.faces) {
+@@ -2029,7 +2068,9 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
+ 			for (int v=0; v<3; ++v)
+ 				texcoords[v] -= offset;
+ 		}
+-	}
++		++progressProject;
++	});
++	progressProject.close();
+ 	{
+ 		// init last patch to point to a small uniform color patch
+ 		TexturePatch& texturePatch = texturePatches.back();
+@@ -2063,14 +2104,27 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
+ 	}
+ 
+ 	// merge texture patches with overlapping rectangles
++	// (as before, but looking for patches of the same view in an array of only the views' labels, kept in step
++	// with texturePatches, rather than through texturePatches themselves: the same merges in the same order)
++	TD_TIMER_STARTD();
++	CLISTDEF0IDX(uint32_t,unsigned) patchLabels(texturePatches.size());
++	FOREACH(i, texturePatches)
++		patchLabels[i] = texturePatches[i].label;
++	Util::Progress progressMerge(_T("Merged overlapping patches"), texturePatches.size()-1, 5000);
+ 	for (unsigned i=0; i<texturePatches.size()-1; ++i) {
++		progressMerge.display(i);
+ 		TexturePatch& texturePatchBig = texturePatches[i];
+ 		for (unsigned j=1; j<texturePatches.size(); ++j) {
+-			if (i == j)
+-				continue;
++			// texturePatchBig is the patch now at i, which changes when one before it is removed
++			const uint32_t labelBig(patchLabels[i]);
++			const uint32_t* const pLabels(patchLabels.Begin());
++			const unsigned n(patchLabels.size());
++			while (j < n && (pLabels[j] != labelBig || j == i))
++				++j;
++			if (j == n)
++				break;
+ 			TexturePatch& texturePatchSmall = texturePatches[j];
+-			if (texturePatchBig.label != texturePatchSmall.label)
+-				continue;
++			ASSERT(texturePatchBig.label == texturePatchSmall.label);
+ 			if (!RectsBinPack::IsContainedIn(texturePatchSmall.rect, texturePatchBig.rect))
+ 				continue;
+ 			// translate texture coordinates
+@@ -2083,9 +2137,12 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
+ 			// join faces lists
+ 			texturePatchBig.faces.JoinRemove(texturePatchSmall.faces);
+ 			// remove the small patch
+-			texturePatches.RemoveAtMove(j--);
++			texturePatches.RemoveAtMove(j);
++			patchLabels.RemoveAtMove(j--);
+ 		}
+ 	}
++	progressMerge.close();
++	DEBUG_ULTIMATE("\tmerging overlapping patches completed: %u patches (%s)", texturePatches.size(), TD_TIMER_GET_FMT().c_str());
+ 
+ 	// create texture
+ 	{
+@@ -2106,6 +2163,9 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
+ 			const unsigned typeSplit((nRectPackingHeuristic-typeRectsBinPack*100)/10);
+ 			const unsigned typeHeuristic(nRectPackingHeuristic%10);
+ 			int textureSize = 0;
++			// the patches placed in textures kept, of all to place
++			Util::Progress progressPack(_T("Packed patches"), unplacedRects.size(), 5000);
++			size_t numPlaced(0);
+ 			while (!unplacedRects.empty()) {
+ 				TD_TIMER_STARTD();
+ 				if (textureSize == 0) {
+@@ -2118,6 +2178,7 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
+ 				switch (typeRectsBinPack) {
+ 				case 0: {
+ 					MaxRectsBinPack pack(textureSize, textureSize);
++					pack.progress = &progressPack;
+ 					newPlacedRects = pack.Insert(unplacedRects, (MaxRectsBinPack::FreeRectChoiceHeuristic)typeHeuristic);
+ 					break; }
+ 				case 1: {
+@@ -2135,6 +2196,7 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
+ 
+ 				if (textureSize == maxTextureSize || unplacedRects.empty()) {
+ 					// create texture image
++					numPlaced += newPlacedRects.size();
+ 					placedRects.emplace_back(std::move(newPlacedRects));
+ 					texturesDiffuse.emplace_back(textureSize, textureSize).setTo(cv::Scalar(colEmpty.b, colEmpty.g, colEmpty.r));
+ 					textureSize = 0;
+@@ -2145,19 +2207,20 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
+ 						textureSize = MAXF(textureSize, maxTextureSize);
+ 					unplacedRects.JoinRemove(newPlacedRects);
+ 				}
++				progressPack.display(numPlaced);
+ 			}
++			progressPack.close();
+ 		}
+ 
+-		#ifdef TEXOPT_USE_OPENMP
+-		#pragma omp parallel for schedule(dynamic)
+-		for (int_t i=0; i<(int_t)placedRects.size(); ++i) {
+-			for (int_t j=0; j<(int_t)placedRects[(TexIndex)i].size(); ++j) {
+-				const TexIndex idxTexture((TexIndex)i);
+-				const uint32_t idxPlacedPatch((uint32_t)j);
+-		#else
+-		FOREACH(idxTexture, placedRects) {
+-			FOREACH(idxPlacedPatch, placedRects[idxTexture]) {
+-		#endif
++		// every placed patch of every texture, as one run of indices
++		std::vector<size_t> firstPlaced(placedRects.size()+1, 0);
++		FOREACH(i, placedRects)
++			firstPlaced[i+1] = firstPlaced[i] + placedRects[i].size();
++		Util::Progress progressCopy(_T("Copied patches"), firstPlaced.back(), 5000);
++		TextureThreads::ParallelFor((int64_t)firstPlaced.back(), [&](int64_t k) {
++			{
++				const TexIndex idxTexture((TexIndex)(std::upper_bound(firstPlaced.begin(), firstPlaced.end(), (size_t)k)-firstPlaced.begin()-1));
++				const uint32_t idxPlacedPatch((uint32_t)(k-firstPlaced[idxTexture]));
+ 				const TexturePatch& texturePatch = texturePatches[placedRects[idxTexture][idxPlacedPatch].patchIdx];
+ 				const RectsBinPack::Rect& rect = placedRects[idxTexture][idxPlacedPatch].rect;
+ 				// copy patch image
+@@ -2188,7 +2251,9 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
+ 					}
+ 				}
+ 			}
+-		}
++			++progressCopy;
++		});
++		progressCopy.close();
+ 		if (texturesDiffuse.size() == 1)
+ 			faceTexindices.Release();
+ 		// apply some sharpening
+diff --git a/libs/MVS/TextureThreads.h b/libs/MVS/TextureThreads.h
+new file mode 100644
+index 0000000..cf33981
+--- /dev/null
++++ b/libs/MVS/TextureThreads.h
+@@ -0,0 +1,70 @@
++/*
++* TextureThreads.h
++*
++* Lets a long TextureMesh run change how many threads it uses while it runs: if the environment variable
++* OPENMVS_THREADS_FILE names a file, the number in it (when there is one, from 1 to 1024) becomes OpenMP's thread
++* count. The file is read at most every 2 seconds, and only between parallel regions, by the thread that starts them;
++* long loops are run in blocks (ParallelFor) so that a change takes effect within one block.
++*/
++
++#ifndef _MVS_TEXTURETHREADS_H_
++#define _MVS_TEXTURETHREADS_H_
++
++#include <algorithm>
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#ifdef _USE_OPENMP
++#include <omp.h>
++#endif
++
++namespace MVS {
++namespace TextureThreads {
++
++// read the threads file, if it is time to, and use the number of threads it gives
++inline void Check() {
++	#ifdef _USE_OPENMP
++	static const char* const path(std::getenv("OPENMVS_THREADS_FILE"));
++	if (path == NULL || *path == '\0' || omp_in_parallel())
++		return;
++	typedef std::chrono::steady_clock Clock;
++	static Clock::time_point next;
++	const Clock::time_point now(Clock::now());
++	if (now < next)
++		return;
++	next = now + std::chrono::seconds(2);
++	FILE* const f(std::fopen(path, "r"));
++	if (f == NULL)
++		return;
++	int n(0);
++	const bool ok(std::fscanf(f, "%d", &n) == 1);
++	std::fclose(f);
++	if (!ok || n < 1 || n > 1024)
++		return;
++	const int had(omp_get_max_threads());
++	if (n != had) {
++		omp_set_num_threads(n);
++		LOG(_T("Threads changed: %d -> %d"), had, n);
++	}
++	#endif
++}
++
++// run body(i) for every i in [0, n), in parallel with dynamic scheduling, a block of indices at a time,
++// checking the threads file between blocks
++template <typename Body>
++inline void ParallelFor(int64_t n, const Body& body, int64_t block=1024) {
++	for (int64_t begin=0; begin<n; begin+=block) {
++		Check();
++		const int64_t end(std::min(n, begin+block));
++		#ifdef _USE_OPENMP
++		#pragma omp parallel for schedule(dynamic)
++		#endif
++		for (int64_t i=begin; i<end; ++i)
++			body(i);
++	}
++}
++
++} // namespace TextureThreads
++} // namespace MVS
++
++#endif // _MVS_TEXTURETHREADS_H_
+diff --git a/libs/Math/LBP.h b/libs/Math/LBP.h
+index 884bc0e..1643727 100644
+--- a/libs/Math/LBP.h
++++ b/libs/Math/LBP.h
+@@ -198,6 +198,9 @@ public:
+ 		while (true) {
+ 			TD_TIMER_STARTD();
+ 			const EnergyType last_energy(energy);
++			#ifdef LBP_ITERATION_HOOK
++			LBP_ITERATION_HOOK();
++			#endif
+ 			Optimize(1);
+ 			energy = ComputeEnergy();
+ 			diff = last_energy - energy;
