@@ -1,0 +1,42 @@
+# OpenMVS develop vs the image's v2.4.0
+
+The image builds OpenMVS v2.4.0 (Dockerfile's `mvs24` stage), with patches: a sampling fix upstream made after 2.4.0,
+and `patches/openmvs-texture.patch` (progress, live thread count, quicker seam levelling and merging). Upstream's
+develop (here 8dad1e7, Dec 2026) has ~300 commits since. Among them are LBP view labelling in O(labels) (#1314), the
+halfmesh patch packer, Interface v8 and smoothness coupling in the GPU PatchMatch (#1333). Before switching to it, and
+before sending our texture fixes upstream against it, check that it makes meshes no worse and no slower.
+
+## Building it
+
+`Dockerfile` here builds develop the way upstream's CI does, with vcpkg (pinned to CI's commit), statically. develop
+needs libraries Ubuntu 24.04 doesn't have (halfmesh, PoseLib, TinyEXIF, TinyNPY, nanoflann's newer API). It makes a
+CPU build (`/opt/mvs-OFF`) and a CUDA build (`/opt/mvs-ON`), as the image's stage does. The first build takes about 1-2
+h on 8 cores (vcpkg compiles OpenCV, Ceres, CGAL's dependencies, Boost); later ones are cached.
+
+    docker build -t bm-mvs-develop:8dad1e7 experiments/openmvs-develop
+
+Patches put in `patches/` here are applied before building (e.g. ours, once ported: the fork's branches).
+
+## What to compare
+
+For each test project, run from the same undistorted COLMAP model (pipeline's `dense/`, so COLMAP plays no part):
+
+| Step | Tool | Measure |
+|---|---|---|
+| Depth maps + fusion | DensifyPointCloud (CUDA) | time, points, GPU memory |
+| Mesh | ReconstructMesh | time, faces |
+| Texture | TextureMesh (CPU) | time per stage (`-v 3`), patches, textures |
+
+Then compare the meshes' shapes (the site's compare page, two GLBs laid over each other and coloured by distance)
+and their textures (renders from fixed views, on the admin page's Dev tab).
+
+- **Projects:** the A/B set (server `AB_DEFAULT`: Drifter's 240 photos, Caveman, Double Orifice and two more) for
+  ordinary meshes; The Crack V4 (texture test set `the-crack-v4`) for the largest.
+- **TextureMesh alone** can be compared with the texture tests on the admin page, with develop's TextureMesh and its
+  libraries copied out of this image into the server's `data/texturetests/builds/develop/`.
+- **Densify and meshing** need a GPU and the projects' dense/ folders: on hal, one project at a time.
+
+## If develop is switched to
+
+Meshes made from then on would differ in their depth maps and so their shape (#1333). That alone doesn't call for
+raising `MESH_RULES`: older meshes stay as they are unless the comparison finds develop's clearly better.

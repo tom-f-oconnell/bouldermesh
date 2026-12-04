@@ -24112,7 +24112,7 @@ def texture_test_sets() -> list[dict]:
     """The test sets there are, with their size, for the admin page."""
     out = []
     for d in sorted((TEXTESTS / "sets").iterdir()) if (TEXTESTS / "sets").is_dir() else []:
-        spec = _read_json(d / "set.json")
+        spec = _read_json(d / "set.json") if not d.name.startswith(".") else None    # (one being copied in)
         if not spec:
             continue
         mtime = d.stat().st_mtime
