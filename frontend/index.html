@@ -5257,6 +5257,10 @@ async function regionSide(st, r, side){
 // all its children have come; the preview shows until the root has. Leaves' textures are the mesh's own, grouped by
 // place (the regions above), shared between leaves, each fetched at the size its nearest leaf on the screen needs.
 const TILE_PX = 1.5, TILE_SETTLE_MS = 250, TILE_AT_ONCE = 6, TILE_AWAY = 0.03, TILE_KEEP = 0.85;
+// Cloudflare blocks an address asking for more than 30 GLBs from /meshes/ in 10 s (the site's rate limit, Dec 3): tiles
+// are asked for at most TILE_RATE of them in that time, leaving the rest for others; one refused (429) or not come is
+// asked for again after TILE_RETRY_S, twice as long each time, TILE_TRIES times in all
+const TILE_RATE = 24, TILE_RATE_S = 10, TILE_RETRY_S = 10, TILE_TRIES = 5;
 const TILE_DIRS = (() => { const out = []; for (const x of [-1, 0, 1]) for (const y of [-1, 0, 1]) for (const z of [-1, 0, 1]) if (x || y || z) out.push(new THREE.Vector3(x, y, z).normalize()); return out; })();
 let tiling = null;      // {d, rec, nodes: Map, maps: Map uri → {tex, side, busy}, shown: Set, ...}: the mesh in view's
 const TILE_LEAF_TEX = 60;   // graphics bytes a leaf's face is taken to need of its textures, before they're known
@@ -5281,13 +5285,13 @@ function stopTiles(){
   const st = tiling;
   if (!st) return;
   tiling = null;
-  clearTimeout(st.timer);
+  clearTimeout(st.timer); clearTimeout(st.paced); clearTimeout(st.retry);
   sendTiles(st, 'end');
   try { if (JSON.parse(localStorage.getItem(DETAIL_TRY) || 'null')?.tiles) localStorage.removeItem(DETAIL_TRY); } catch {}
   tileHud(null);
   for (const n of st.nodes.values()) dropTile(n);
   for (const m of st.maps.values()) m.tex?.dispose();
-  current?.traverse(o => { if (o.userData.model && !o.userData.tile && o.userData.byTiles) { o.visible = true; delete o.userData.byTiles; } });
+  current?.traverse(o => { if (o.userData.model && !o.userData.tile && o.userData.byTiles) { o.visible = true; delete o.userData.byTiles; } });     // (tile: true on a tile's, whatever its id)
   woke();
 }
 function dropTile(n){
@@ -5401,12 +5405,23 @@ async function chooseTiles(){
   leafTextures(st, cut);
   // within the room: what's held, what's coming, and this
   const room = tileRoom() * TILE_MARGIN;
+  const now = performance.now();
+  st.asked = (st.asked || []).filter(t => now - t < TILE_RATE_S * 1000);
   for (const n of todo) {
     if (st.loading >= TILE_AT_ONCE) break;
+    if (n.retryAt > now) continue;
+    if (st.asked.length >= TILE_RATE) {     // the rest when the oldest asking leaves the window
+      clearTimeout(st.paced);
+      st.paced = setTimeout(() => { if (tiling === st) chooseTiles(); }, st.asked[0] + TILE_RATE_S * 1000 - now + 50);
+      break;
+    }
     const c = tileCost(st, n);
     if (st.loading && tileHeld(st) + st.incoming + c > room) break;
+    st.asked.push(now);
     loadTile(st, n, c);
   }
+  const later = todo.filter(n => n.retryAt > now).map(n => n.retryAt);
+  if (later.length) { clearTimeout(st.retry); st.retry = setTimeout(() => { if (tiling === st) chooseTiles(); }, Math.min(...later) - now + 50); }
   tileTally(st);
 }
 // Which tiles show: each of the cut's that has come, or, for a part whose tiles haven't all, the nearest tile above
@@ -5469,7 +5484,7 @@ async function loadTile(st, n, cost = 0){
         if (kept.length < idx.length) o.geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(kept), 1));
       }
       start += faces;
-      o.userData.model = true; o.userData.tile = n.id; o.userData.uvShare = n.texture ? 1 : uvShare(o.geometry);
+      o.userData.model = true; o.userData.tile = true; o.userData.tileId = n.id; o.userData.uvShare = n.texture ? 1 : uvShare(o.geometry);
       const base = o.material.map;     // the loader's stand-in image, with the glTF's sampler
       if (n.texture) {
         const blob = await fetchBlob(`${st.d.base}tiles/${uri}${v}`, () => {}, st.d.abort.signal);
@@ -5501,7 +5516,12 @@ async function loadTile(st, n, cost = 0){
     if (st.stats.ms.length > 200) st.stats.ms.shift();
     console.debug(`tiles: t${n.id} (${n.faces} faces${n.texture ? ', own texture' : ''}) ${mb(buf.byteLength)} MB in ${Math.round(ms)} ms; holding ${mb(tileHeld(st))} of ${mb(tileRoom())} MB`);
   } catch (e) {
-    if (e.name !== 'AbortError' && tiling === st) { reportError('mesh-tiles', e, { mesh: st.d.id, tile: n.id, held_mb: Math.round(tileHeld(st) / 1e6) }); n.state = 'failed'; st.stats.failed++; }
+    if (e.name !== 'AbortError' && tiling === st) {
+      n.tries = (n.tries || 0) + 1; st.stats.failed++;
+      if (n.tries < TILE_TRIES) { n.state = 'none'; n.retryAt = performance.now() + TILE_RETRY_S * 1000 * 2 ** (n.tries - 1); }
+      else n.state = 'failed';
+      if (n.tries === 1 || n.state === 'failed') reportError('mesh-tiles', e, { mesh: st.d.id, tile: n.id, tries: n.tries, held_mb: Math.round(tileHeld(st) / 1e6) });
+    }
     else n.state = 'none';
   } finally {
     st.loading--; st.incoming -= cost;
