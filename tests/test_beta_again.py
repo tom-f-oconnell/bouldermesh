@@ -212,6 +212,23 @@ assert server.beta_again_step() == {"asked": 0, "queued": 0} and beta.load(d2)["
 server.settings().update({"beta.again": True})
 server._again["at"] = 0.0
 assert server.beta_again_step() == {"asked": 0, "queued": 1} and beta.load(d2)["again"] == [A]
+# beta.again_behind: videos found before points behind people were left out are marked, and only those it changes
+# (their climber's hand met the rock far behind them for a hold's length) are looked at again; off, as they were
+beta.save(d2, {"status": "done", "videos": [new(E)]})
+behind_ = {"t": 0, "kp": [[0, 0]] * 26, "sc": [0] * 26, "ref": "f.jpg", "H": [1, 0, 0, 0, 1, 0, 0, 0, 1]}
+for i, (x, y) in {5: (0, 0), 6: (38, 0), 11: (0, 50), 12: (28, 50), 17: (0, -30), 18: (22, -30)}.items():     # 100 px a metre
+    behind_["kp"][i], behind_["sc"][i] = [x, y], 1.0
+(d2 / "cameras.json").write_text(json.dumps([{"name": "f.jpg", "q": [1, 0, 0, 0], "t": [0, 0, 0],
+                                              "lens": {"model": 0, "width": 1000, "height": 1000, "params": [1000, 500, 500]}}]))
+(d2 / beta.POSES_FILE).write_text(json.dumps({E: [{**behind_, "t": 0.5 * k} for k in range(40)]}))
+v = {**new(E), "tracks": {"lh": [[[0.5 * k, 0, 0, 10.0 if k < 30 else 30.0] for k in range(40)]]}}
+beta.save(d2, {"status": "done", "videos": [v]})
+assert server.again_scan() == 0 and "behind" not in beta.load(d2)["videos"][0], "off: as it was"
+server.settings().update({"beta.again_behind": True})
+server._again["at"] = 0.0
+server.beta_again_step()
+assert beta.load(d2)["videos"][0]["behind"] == beta.AGAIN and server._again["total"] == 1, "turned on: marked, and to be looked at again"
+server.settings().update({"beta.again_behind": False})
 # the admin page's counts: each climb once, by the best of its current meshes; a mesh not looked through yet is to do
 rows = [{"source": "project:p", "cameras_kept": True, "sources": {"sources": [{"source": "youtube", "videos": 2}]}, "beta": {"status": st} if st else None,
          "climbs": [{"id": c} for c in cs], **more} for st, cs, more in (

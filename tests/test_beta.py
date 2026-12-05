@@ -441,6 +441,63 @@ assert [one["who"] for one in picked] == [small[0], small[0], small[0], big[0], 
 assert beta.footed(up) and not beta.footed([{**f, "feet": False} for f in up]) and not beta.footed(up[:3])
 print("who the climber is OK")
 
+# behind: points on the mesh much further than someone's bones say they are (a belayer's hands' rays meeting the wall
+# behind them) left out, against the video's own nearest and the mesh's known size; and who was off the rock
+def bones(px_per_m):
+    k, s = np.zeros((26, 2)), np.zeros(26)
+    for i, (x, y) in {5: (0, 0), 6: (.38, 0), 11: (0, .5), 12: (.28, .5), 17: (0, -.3), 18: (.22, -.3)}.items():
+        k[i], s[i] = (x * px_per_m, y * px_per_m), 1.0
+    return k, s
+
+assert abs(beta.bone_scale(*bones(100)) - 100) < 1e-6 and beta.bone_scale(np.zeros((26, 2)), np.zeros(26)) is None
+seen = lambda who, q, **pts: {"who": who, "points": {"lh": [0, 0, 0], "rh": [0, 0, 0], "lf": None, "rf": None, **pts}, "far": {"lh": q, "rh": q}}  # noqa: E731
+frames_ = [[seen(0, 1.0 + 0.01 * k), seen(1, 2.8)] for k in range(20)]
+assert beta.behind(frames_) == {1}, "the belayer, every point of theirs behind them"
+assert all(f[0]["points"]["lh"] is not None and f[1]["points"]["lh"] is None for f in frames_), "the climber's kept, theirs left out"
+few = [[seen(1, 2.8)] for _ in range(4)]
+assert beta.behind(few) == set() and few[0][0]["points"]["lh"] is not None, "too few points to tell by the video alone"
+assert beta.behind(few, metres_per_unit=1.0) == set() and few[0][0]["points"]["lh"] is None, "but the mesh's size says (too few frames to be away)"
+picked = beta.chosen([[{"who": 0, "size": 1}, {"who": 1, "size": 9}]] * 3, {}, away={1})
+assert [one["who"] for one in picked] == [0, 0, 0], "nobody climbed: the largest, but never someone off the rock"
+# heights: of two climbers, the one higher on the rock (a belayer's hands on the wall behind them climb further than
+# a lead climber's pieces do); and nobody there's no telling of who's lower than every climber
+standing = lambda t, y: on(t, [0, y + 1, 0], [0.5, y + 1, 0], [0, y, 0], [0.5, y, 0])  # noqa: E731
+hs = beta.heights({0: [standing(0, 0.0)] * 4, 1: [standing(0, 5.0)] * 4, 2: [on(0, [0, 3, 0], [0, 3.5, 0])]})
+assert hs == {0: 0.0, 1: 5.0, 2: 3.25}, hs
+two = [[{"who": 0, "size": 9}, {"who": 1, "size": 1}]] * 2
+assert [one["who"] for one in beta.chosen(two, {0: 5.0, 1: 2.0}, {0, 1}, height={0: 0.0, 1: 5.0})] == [1, 1], "the higher, though it went less far"
+assert [one["who"] for one in beta.chosen(two, {0: 5.0, 1: 2.0}, {0, 1})] == [0, 0], "with no heights, as before"
+low = [[{"who": 2, "size": 9}]] * 2
+assert beta.chosen(low, {1: 2.0, 2: 0.0}, {1}, height={1: 5.0, 2: -1.0}) == [None, None], "below the climbers: not them"
+assert [one["who"] for one in beta.chosen(two, {}, height={0: 0.0, 1: 5.0})] == [1, 1], "nobody climbed: the highest, though smaller"
+assert [one["who"] for one in beta.chosen(low, {1: 2.0, 2: 0.0}, {1}, height={1: 5.0, 2: 6.0})] == [2, 2], "level with them: perhaps"
+
+# behind_points / mark_behind: from what's kept of beta found before (the chosen climber's frames and tracks), with no
+# ray cast; a video whose climber had points behind them is looked at again, the rest marked as if looked at now
+bcam = {"name": "f.jpg", "q": [1, 0, 0, 0], "t": [0, 0, 0], "lens": {"model": 0, "width": 1000, "height": 1000, "params": [1000, 500, 500]}}
+bkp, bsc = bones(100)       # 100 px a metre in a 1000 px lens: 10 m away
+bpose = lambda t: {"t": t, "kp": bkp.tolist(), "sc": bsc.tolist(), "ref": "f.jpg", "H": [1, 0, 0, 0, 1, 0, 0, 0, 1]}  # noqa: E731
+btrack = lambda zs: {"lh": [[[0.5 * k, 0, 0, z] for k, z in enumerate(zs)]]}  # noqa: E731
+on_rock, belayer = [10.0] * 40, [10.0] * 30 + [30.0] * 10
+assert beta.behind_points([bpose(0.5 * k) for k in range(40)], btrack(on_rock), {"f.jpg": bcam}) == 0
+assert beta.behind_points([bpose(0.5 * k) for k in range(40)], btrack(belayer), {"f.jpg": bcam}) == 10, "ten frames in a row"
+assert beta.behind_points([bpose(0.5 * k) for k in range(40)], btrack([10.0, 30.0] * 20), {"f.jpg": bcam}) == 1, "none two in a row: no hold"
+assert beta.behind_points([bpose(0.5 * k) for k in range(10)], btrack([30.0] * 10), {"f.jpg": bcam}, 1.0) == 10, "all behind: by the mesh's size"
+with tempfile.TemporaryDirectory() as td:
+    d = pathlib.Path(td)
+    (d / "cameras.json").write_text(json.dumps([bcam]))
+    (d / beta.POSES_FILE).write_text(json.dumps({u: [bpose(0.5 * k) for k in range(40)] for u in "abc"}))
+    vids = [{"url": "a", "status": "done", "who": beta.WHO_VERSION, "tracks": btrack(on_rock)},
+            {"url": "b", "status": "done", "who": beta.WHO_VERSION, "tracks": btrack(belayer)},
+            {"url": "c", "status": "done", "who": 1, "tracks": btrack(on_rock)},
+            {"url": "d", "status": "done", "who": beta.WHO_VERSION, "tracks": btrack(on_rock)}]
+    rec = {"videos": vids}
+    assert not any(beta.old_look(v) for v in vids if v["who"] == beta.WHO_VERSION), "until they're marked, as they were"
+    assert beta.mark_behind(d, rec) == 2 and [beta.old_look(v) for v in vids] == [False, True, True, True], \
+        "the one it wouldn't change marked done; the belayer's and one with no frames kept looked at again, as is one looked at the old way"
+    assert [v.get("behind") for v in vids] == [beta.BEHIND_VERSION, beta.AGAIN, None, beta.AGAIN] and beta.mark_behind(d, rec) == 0
+print("behind OK")
+
 # join_holds: one hold in several videos joined, at most one of each video's, all within the radius of each other;
 # where bodies held it counts by its grips
 vids = [{"url": "a", "holds": [{"id": 0, "p": [0, 0, 0]}, {"id": 1, "p": [0.12, 0, 0]}]},

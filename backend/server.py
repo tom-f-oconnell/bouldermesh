@@ -13438,13 +13438,23 @@ def again_scan() -> int:
     """Every current mesh with videos whose beta was found as videos were looked at before, in the order they're
     looked at again (_again): those with bodies first (their bodies wait for it), then those that stand to gain most
     (again_tier()), newest first among those. A mesh
-    stopped while its videos were being looked at again is one of them. Returns how many videos."""
+    stopped while its videos were being looked at again is one of them. With beta.again_behind, videos found before
+    points behind people were left out are first marked (beta.mark_behind()): those it changes are among them. Returns
+    how many videos."""
     found, videos = [], {}
+    _again["behind"] = bool(settings().get("beta.again_behind"))
     for m in q("SELECT id, created FROM meshes WHERE replaced_by IS NULL ORDER BY created DESC"):
         d = MESHES / m["id"]
         rec = beta_mod.load(d)
         if not rec or not (rec.get("status") == "done" or (rec.get("status") == "stopped" and rec.get("again"))) or mesh_old(m["id"]):
             continue
+        if settings().get("beta.again_behind"):     # those found before points behind people were left out, marked
+            was = copy.deepcopy(rec)
+            beta_mod.mark_behind(d, rec)
+            if rec != was:
+                with _beta_lock:
+                    if m["id"] not in _beta_now and beta_mod.load(d) == was:
+                        beta_mod.save(d, rec)
         old = [v for v in rec.get("videos") or [] if beta_mod.old_look(v)]
         if not old:
             continue

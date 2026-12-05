@@ -90,6 +90,10 @@ SURE_FRAMES = 10        # for anyone whose feet are found in this many frames: f
 WHO_VERSION = 2         # how videos are looked at: a video's entry keeps it (who), so those found the old way are looked at
                         # again (old_look()); 2 (Dec 4, 2026): those with feet found first (chosen()), hands close up
                         # (touches, closeups), and holds joined across videos as bodies hold them
+BEHIND_VERSION = 1      # a video's entry keeps it (behind) once looked at with behind() (Dec 5, 2026), or once its
+                        # climber as chosen before is found to have had no points behind them (mark_behind()); the
+                        # others are marked AGAIN there, and looked at again (old_look())
+AGAIN = "again"
 MIN_INLIERS = 25        # feature matches a frame needs with a placed frame to be placed by it
 POSE = {"det": "https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/yolox_m_8xb8-300e_humanart-c2c7a14a.zip",
         "det_input_size": (640, 640),
@@ -126,6 +130,22 @@ SPIKE = 0.1             # a centre point this share of the rock's size from the 
 SPIKE_SECONDS = 1.0
 GAP_SECONDS = 1.0       # a centre track breaks where no point is this long, or where it jumps SPIKE of the rock's size,
 LEAST_RUN = 3           # and pieces of it with fewer points than this are dropped, as glitches (a cut, a bad match)
+# Someone in front of the rock (a belayer, people watching from the ground) has their hands and feet's rays meet the
+# rock behind them, metres further than they are: Johnny can't lead's belayer's hands on the cave's back wall, picked
+# as the climber for 27 s of a lead (Dec 5, 2026). How far someone is, their bones' lengths in the frame say (BONES:
+# Halpe26 keypoint pairs and their usual length in metres; the second-longest of them for its length, as bones seen
+# end-on are shorter). A point on the mesh is behind its hand or foot where it's further than that by BEHIND times,
+# against the video's own nearest points (BEHIND_AT, its percentile of them all: the climber's on the rock were 1.0-1.4
+# of it, people on the ground's 2.4-3.1), or by BEHIND_M times against the mesh's known size (climbers' 1.0-1.5, the
+# middle 90% of 2,239 videos' medians)
+BONES = (((5, 6), .38), ((11, 12), .28), ((5, 7), .30), ((6, 8), .30), ((7, 9), .26), ((8, 10), .26), ((11, 13), .43),
+         ((12, 14), .43), ((13, 15), .42), ((14, 16), .42), ((17, 18), .22))
+BEHIND, BEHIND_AT, BEHIND_M = 2.0, 15, 2.0
+BEHIND_LEAST = 30       # points on the mesh a video needs for its own nearest to be told
+AWAY = 0.5              # someone with this share of their points behind them (SURE_FRAMES of them or more) was off the rock
+LEAST_FEET = 4          # a person's feet's points heights() goes by, at least
+BEHIND_SOME = 2         # a video whose climber as chosen before had a hand or foot's points behind them this many
+                        # frames in a row (as long as a hold takes) is looked at again
 
 
 def available() -> bool:
@@ -770,6 +790,35 @@ def limb_points(kp, sc) -> dict:
     return {k: (None if v is None else (float(v[0]), float(v[1]))) for k, v in out.items()}
 
 
+def bone_scale(kp, sc) -> float | None:
+    """How many pixels a metre is at someone's distance in the frame, from their bones (BONES), or None if fewer than
+    three are found."""
+    import numpy as np
+    got = sorted((float(np.linalg.norm(np.asarray(kp[a], float) - np.asarray(kp[b], float))) / m
+                  for (a, b), m in BONES if sc[a] >= KP_MIN and sc[b] >= KP_MIN), reverse=True)
+    return got[1] if len(got) >= 3 else None
+
+
+def behind(frames: list[list[dict]], metres_per_unit: float | None = None) -> set:
+    """Leave out the points on the mesh behind people's hands and feet (BEHIND), in place: each person's far ({limb:
+    how far its point is, over how far their bones say they are, in the mesh's units a metre}) against the video's
+    own nearest, and its known size. Returns who was off the rock (AWAY of their points behind them)."""
+    import numpy as np
+    qs = [q for here in frames for one in here for q in (one.get("far") or {}).values()]
+    ref = float(np.percentile(qs, BEHIND_AT)) if len(qs) >= BEHIND_LEAST else None
+    count: dict[int, list[int]] = {}
+    for here in frames:
+        for one in here:
+            for limb, q in (one.get("far") or {}).items():
+                off = bool(ref and q > BEHIND * ref or metres_per_unit and q * metres_per_unit > BEHIND_M)
+                if off:
+                    one["points"][limb] = None
+                c = count.setdefault(one.get("who"), [0, 0])
+                c[0] += off
+                c[1] += 1
+    return {who for who, (off, n) in count.items() if n >= SURE_FRAMES and off >= AWAY * n}
+
+
 def centre_point(kp, sc) -> tuple[float, float] | None:
     """Where a climber's body is in a frame (CENTRE), from one person's keypoints, or None."""
     import numpy as np
@@ -988,7 +1037,21 @@ def footed(seen: list[dict]) -> bool:
                                                          for limb, (kind, _, _) in LIMBS.items() if kind == "foot")) >= SURE_FRAMES
 
 
-def chosen(frames: list[list[dict]], score: dict[int, float], footed_: set | None = None) -> list[dict | None]:
+def heights(by_who: dict[int, list[dict]]) -> dict[int, float]:
+    """How high each person was on the mesh (+Y up), by who: the median height of their feet's points, or of all their
+    points where their feet's are too few (LEAST_FEET)."""
+    import numpy as np
+    out = {}
+    for who, seen in by_who.items():
+        feet = [f["points"][limb][1] for f in seen for limb, (kind, _, _) in LIMBS.items() if kind == "foot" and f["points"].get(limb) is not None]
+        every = feet if len(feet) >= LEAST_FEET else [p[1] for f in seen for p in f["points"].values() if p is not None]
+        if every:
+            out[who] = float(np.median(every))
+    return out
+
+
+def chosen(frames: list[list[dict]], score: dict[int, float], footed_: set | None = None, away: set = frozenset(),
+           height: dict[int, float] | None = None) -> list[dict | None]:
     """Each frame's climber, of the people in it: the one who climbed furthest while followed (climbing(), by who),
     those whose feet were found on the mesh (footed_, by who: footed()) before those never seen so. A spotter's hands
     go up under the climber over feet out of shot, and they're followed throughout, while the climber high up is
@@ -996,14 +1059,27 @@ def chosen(frames: list[list[dict]], score: dict[int, float], footed_: set | Non
     With none of them a climber: if the video has one, someone there's no telling of (the climber, perhaps, followed
     too briefly to tell: the one chosen the frame before, else the largest), but nobody who wasn't climbing; if it
     has none at all, the one chosen in the frame before if they're still there, else the largest (as every frame's
-    was chosen before people were followed), there being nothing better to go by."""
+    was chosen before people were followed), there being nothing better to go by. Nobody off the rock (away, by who:
+    behind()) is ever chosen. Of climbers (both footed, or neither), whoever was higher on the rock (height, by who:
+    heights()) is chosen before whoever climbed further: a belayer at a lead's foot, their hands' points on the wall just
+    behind them going up and down with the rope, climbed further than the lead climber did as each of the pieces they
+    were followed in (TS_Climb_-_1 on Johnny can't lead, Dec 5, 2026: 169 frames of 375). Of those there's no telling
+    of, too, the highest is chosen (a lead climber high up, not someone at its foot), and nobody lower than most
+    climbers were (sitting on a boulder below, while the climber's lost)."""
     has = any(far > 0 for far in score.values())
+    import statistics
+    up = [(height or {})[who] for who, far in score.items() if far > 0 and who in (height or {})]
+    lowest = statistics.median(up) if up else -math.inf     # (scramblers on the boulders below count as climbers too)
     out, was = [], None
     for found in frames:
-        best = max(found, key=lambda one: (score.get(one["who"], 0.0) > 0 and one["who"] in (footed_ or ()), score.get(one["who"], 0.0)), default=None)
+        found = [one for one in found if one["who"] not in away]
+        best = max(found, key=lambda one: (score.get(one["who"], 0.0) > 0 and one["who"] in (footed_ or ()),
+                                           (height or {}).get(one["who"], -math.inf) if score.get(one["who"], 0.0) > 0 else -math.inf,
+                                           score.get(one["who"], 0.0)), default=None)
         if best is not None and score.get(best["who"], 0.0) <= 0:
-            among = [one for one in found if score.get(one["who"], 0.0) == 0] if has else found
-            best = next((one for one in among if one["who"] == was), among[0] if among else None)
+            among = [one for one in found if score.get(one["who"], 0.0) == 0 and (height or {}).get(one["who"], math.inf) >= lowest] if has else found
+            best = max(enumerate(among), key=lambda io: ((height or {}).get(io[1]["who"], -math.inf), io[1]["who"] == was, -io[0]),
+                       default=(None, None))[1]
         was = best["who"] if best is not None else was
         out.append(best)
     return out
@@ -1282,7 +1358,7 @@ def dozes(t: float, on_rock: float | None) -> bool:
 
 def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, tracker, tmp: Path, log: Log,
                   progress: Callable[..., None] = lambda s, frame=None: None, begin: float = 0.0, seconds: float | None = None,
-                  hands=None) -> dict:
+                  hands=None, metres_per_unit: float | None = None) -> dict:
     """The holds a video's climber used on a mesh.
 
     The video is looked through from begin for up to `seconds`. Its first LEAST_SECONDS are looked at frame by frame,
@@ -1297,6 +1373,7 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
         seconds: how much of it to look through at most (MAX_SECONDS if not given).
         placed: the video's frames placed in the mesh: their cameras.json entries, by file name.
         hands: the hand model (_hand_model()), for hands close up on the rock (touches); None: none looked for.
+        metres_per_unit: the mesh's size, if it's known (behind()).
         photos: where those frames are.
         progress: told how far it is, as text, and with frame: (frames done, of how many).
 
@@ -1371,11 +1448,17 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
                     views[name] = mesh.view(placed[name], sizes[name])
             for one in here:
                 on = limb_points(one["kp"], one["sc"])
-                one.update(t=t, ref=name, H=H, points={limb: None for limb in LIMBS},
+                one.update(t=t, ref=name, H=H, points={limb: None for limb in LIMBS}, far={},
                            feet=any(on[limb] is not None for limb, (kind, _, _) in LIMBS.items() if kind == "foot"))
+                px = bone_scale(one["kp"], one["sc"]) if name is not None else None
+                if px:      # pixels a metre at their distance, in the placed frame
+                    px *= float(np.sqrt(abs(np.linalg.det(np.asarray(H, float)[:2, :2]))))
                 for limb, uv in on.items() if name is not None else ():
                     if uv is not None:
-                        one["points"][limb] = views[name].hit(cv2.perspectiveTransform(np.float32([[uv]]), H)[0][0])[0]
+                        X, z = views[name].hit(cv2.perspectiveTransform(np.float32([[uv]]), H)[0][0])
+                        one["points"][limb] = X
+                        if X is not None and px:
+                            one["far"][limb] = float(z) * px / lens(placed[name], sizes[name])[0]
         return here
 
     for i, (t, path) in enumerate(frames_from(video, tmp, begin, seconds)):
@@ -1419,12 +1502,15 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
     min_frames = max(2, int(round(HOLD_SECONDS * FPS)))
     # who the climber is: of everyone followed through it, whoever's hands went furthest over feet that left the ground
     follow(everyone)
+    away = behind(everyone, metres_per_unit)
+    if away:
+        log(f"beta: {url}: {len(away)} of those followed were off the rock, in front of it (their hands and feet's points behind them)")
     by_who: dict[int, list[dict]] = {}
     for here in everyone:
         for one in here:
             by_who.setdefault(one["who"], []).append(one)
-    score = {who: climbing(seen, mesh.size, min_frames) for who, seen in by_who.items()}
-    picked = chosen(everyone, score, {who for who, seen in by_who.items() if footed(seen)})
+    score = {who: -1.0 if who in away else climbing(seen, mesh.size, min_frames) for who, seen in by_who.items()}
+    picked = chosen(everyone, score, {who for who, seen in by_who.items() if footed(seen)}, away, heights(by_who))
     tracks = {limb: [] for limb in LIMBS}
     poses, seen = [], 0
     for t, one in zip(times, picked):
@@ -1455,7 +1541,7 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
             "reference": reference, "holds": result,
             "tracks": {limb: in_pieces([[round(t, 2), *(round(float(x), 5) for x in p)] for t, p in tr if p is not None], mesh.size)
                        for limb, tr in tracks.items()},
-            "centre": centre, "goes": GOES_VERSION, "who": WHO_VERSION, "people": len(by_who), "climbers": len(climbers), "poses": poses,
+            "centre": centre, "goes": GOES_VERSION, "who": WHO_VERSION, "behind": BEHIND_VERSION, "people": len(by_who), "climbers": len(climbers), "poses": poses,
             **({"touches": touches, "closeups": closeups(close_at, touches, looked), "touched": TOUCH_VERSION} if hands is not None else {})}
 
 
@@ -1634,8 +1720,67 @@ def old_look(v: dict) -> bool:
     """Whether a video's beta was found as videos were looked at before (not WHO_VERSION: 1, the climber chosen without
     their feet or hands close up; none, the largest person followed through its first 300 s), so that looking at it
     again may find otherwise; not one whose video couldn't be looked at again
-    (again_failed), which stays as it is."""
-    return v.get("status") in ("done", "no holds found") and v.get("who") != WHO_VERSION and not v.get("again_failed")
+    (again_failed), which stays as it is. Or one found before behind() whose climber had points behind them, as
+    mark_behind() marks them."""
+    return v.get("status") in ("done", "no holds found") and (v.get("who") != WHO_VERSION or v.get("behind") == AGAIN) \
+        and not v.get("again_failed")
+
+
+def behind_points(frames: list[dict], tracks: dict, cams: dict[str, dict], metres_per_unit: float | None = None) -> int:
+    """Of a video's climber's points on the mesh, as found before behind() was, the most frames in a row of one hand
+    or foot it would leave out (as long as a hold takes, and it changes the holds): from beta_poses.json's frames ({t,
+    kp, sc, ref, H}), the video's tracks (beta.json's, by limb, in pieces of [t, x, y, z]) and the placed frames'
+    cameras (cameras.json's, by name). With no ray cast, so that it's quick: each point's depth is from where it is."""
+    import numpy as np
+    at = {(limb, round(float(p[0]), 2)): p[1:] for limb, pieces in (tracks or {}).items() for piece in pieces for p in piece}
+    qs = []
+    for f in frames or []:
+        cam, H = cams.get(f.get("ref")), f.get("H")
+        L = (cam or {}).get("lens")
+        px = bone_scale(f["kp"], f["sc"]) if cam and H and L and L.get("width") else None
+        if not px:
+            continue
+        px *= float(np.sqrt(abs(np.linalg.det(np.asarray(H, float).reshape(3, 3)[:2, :2]))))
+        fx = lens(cam, (L["width"], L["height"]))[0]
+        for limb in LIMBS:
+            X = at.get((limb, round(float(f["t"]), 2)))
+            if X is not None:
+                qs.append((limb, float(f["t"]), depth(cam, X) * px / fx))
+    ref = float(np.percentile([q for *_, q in qs], BEHIND_AT)) if len(qs) >= BEHIND_LEAST else None
+    most, run = 0, {}
+    for limb, t, q in sorted(qs, key=lambda x: x[1]):
+        if ref and q > BEHIND * ref or metres_per_unit and q * metres_per_unit > BEHIND_M:
+            was, n = run.get(limb, (None, 0))
+            run[limb] = (t, n + 1 if was is not None and t - was <= 1.01 / FPS else 1)
+            most = max(most, run[limb][1])
+        else:
+            run.pop(limb, None)
+    return most
+
+
+def mark_behind(mesh_dir: Path, record: dict) -> int:
+    """Mark each of a mesh's videos found before behind() was, in the record given (not saved): those whose holds it
+    would change (behind_points() BEHIND_SOME or more, or whose frames weren't kept, so there's no telling) AGAIN, to be
+    looked at again (old_look()), and the rest as if looked at with it. Returns how many were marked AGAIN."""
+    todo = [v for v in record.get("videos") or [] if v.get("status") in ("done", "no holds found") and v.get("who") == WHO_VERSION
+            and not v.get("behind")]
+    if not todo:
+        return 0
+    try:
+        poses = json.loads((mesh_dir / POSES_FILE).read_text())
+        cams = {c["name"]: c for c in json.loads((mesh_dir / "cameras.json").read_text())}
+    except (OSError, ValueError):
+        return 0
+    try:
+        mpu = json.loads((mesh_dir / "scale.json").read_text()).get("metres_per_unit")
+    except (OSError, ValueError):
+        mpu = None
+    n = 0
+    for v in todo:
+        frames = poses.get(v["url"])
+        v["behind"] = BEHIND_VERSION if frames and behind_points(frames, v.get("tracks"), cams, mpu) < BEHIND_SOME else AGAIN
+        n += v["behind"] == AGAIN
+    return n
 
 
 def find(mesh_dir: Path, photos: Path, log: Log, report: Callable[[str, dict], None] | None = None, seconds: float | None = None) -> dict:
@@ -1672,6 +1817,10 @@ def find(mesh_dir: Path, photos: Path, log: Log, report: Callable[[str, dict], N
         return record
     save(mesh_dir, record)
     mesh = Mesh.load(mesh_dir)
+    try:
+        mpu = json.loads((mesh_dir / "scale.json").read_text()).get("metres_per_unit")
+    except (OSError, ValueError):
+        mpu = None
     tracker = _pose_model(log)
     try:
         hands = _hand_model(log)
@@ -1716,7 +1865,7 @@ def find(mesh_dir: Path, photos: Path, log: Log, report: Callable[[str, dict], N
             here = youtube.cached(url)     # how long it is says where one too long to look through is looked at from
             entry["begin"] = begin_at((v.get("times") or {}).values(), seconds or MAX_SECONDS, video_seconds(here) if here else None)
             result = analyse_video(url, v["frames"], photos, mesh, tracker, mesh_dir / "beta_tmp", log, progress, begin=entry["begin"],
-                                   seconds=seconds, hands=hands)
+                                   seconds=seconds, hands=hands, metres_per_unit=mpu)
             poses[url] = result.pop("poses")
             (mesh_dir / POSES_FILE).write_text(json.dumps(poses))
             entry.update(result, status="done" if result["holds"] else "no holds found")

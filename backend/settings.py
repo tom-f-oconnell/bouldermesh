@@ -120,6 +120,10 @@ DEFAULTS = {
     # first 300 s), behind every mesh that has none yet: those in the backup asked back as the disk has room
     # (server.beta_again_step())
     "beta.again": True,
+    # and with it, those found before Dec 5, 2026 whose climber's hands or feet met the rock behind them, metres from
+    # where they were (people in front of the rock taken for the climber: beta.behind()), for as long as a hold takes:
+    # 771 videos of 280 meshes then, ~270k frames (beta.mark_behind())
+    "beta.again_behind": False,
     # what a video's beta is called in the lists of beta, copies of it and replicas: "uploader" (an editor's name for it,
     # else its channel's, as the climber's often is) or "title" (the video's), each falling back to the other
     "beta.names": "uploader",
