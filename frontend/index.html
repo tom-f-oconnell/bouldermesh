@@ -8747,7 +8747,7 @@ async function openFromAddress(){
     if (!(await viewClimbMesh(r.id, 'link'))) { if (embedMode) return; await pageListed; navOnce = true; return openClimb(r.id); }
     // ?details (a new tab of its card, from a Ctrl-click): its card as well, where the address's kept
     if (q.has('details') && !embedMode) { await pageListed; navOnce = true; openClimb(r.id); }
-    if (q.get('beta') && !embedMode) await openBetaLink(q.get('beta'));
+    if (q.get('beta') && !embedMode) await openBetaLink(q.get('beta'), r.id);
     if (r.same?.length && !embedMode) {   // others of the same name have links of their own, with something added
       viewNote(`${r.same.length === 1 ? 'Another climb is' : `${r.same.length} other climbs are`} also called ${r.name}:`);
       for (const c of r.same) {
@@ -10163,25 +10163,42 @@ const mergedWith = (b, v) => { const h = headTag(b, v), all = b?.found?.videos |
 const playsHere = v => !!(ytId(v.url) || fileLink(v));
 // A link to a row of beta (its videos vs, under the head tag): its climb's (the first of its climbs this mesh is of; for
 // a video tied to none, the mesh's, where it's of one), which opens that climb's newest mesh, else this mesh's own;
-// ?beta= plays it there (openBetaLink()). A video's tag is of its address alone, the same on every mesh it's beta for.
+// ?beta= plays it there (openBetaLink()). That's the row's name, lowercased with dashes (?beta=george), where no other
+// row of the climb's here goes by it; else its tag, which is of the video's address alone, the same on every mesh it's
+// beta for (a name can be changed, or taken by another row on a newer mesh).
+const betaSlug = s => String(s || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+const betaNames = v => [v.name, v.label, v.climber, v.climber_profile?.name].map(betaSlug).filter(Boolean);
+// the rows (their head videos) of the climb cid (all of them for none) going by the name key
+function betaNamed(b, key, cid){
+  const k = betaSlug(key);
+  return k ? (b.found?.videos || []).filter(v => v.holds?.length && headTag(b, v) === v.tag && betaNames(v).includes(k)
+    && (!cid || !v.climbs?.length || v.climbs.includes(cid))) : [];
+}
 function betaLink(b, tag, vs){
   const m = meshesById[b.mid], all = [...(m?.climbs || []), ...(m?.boulder_climbs || [])];
   let ids = [...new Set(vs.flatMap(v => v.climbs || []))];
   if (!ids.length) ids = Object.keys(b.climbs || {}).length === 1 ? Object.keys(b.climbs) : m && soleClimb(m) ? [soleClimb(m).id] : [];
   const c = ids.map(id => all.find(x => x.id === id && x.slug)).find(Boolean);
   const u = new URL(c?.slug ? `/c/${c.slug}` : exactLink(b.mid), location.origin);
-  u.searchParams.set('beta', tag);
+  const head = b.found?.videos?.find(x => x.tag === tag), name = betaSlug(head?.name);
+  const sole = name && !/^[0-9a-f]{8}$/.test(name) && betaNamed(b, name, c?.id).length === 1;
+  u.searchParams.set('beta', sole ? name : tag);
   return u.href;
 }
-// A beta link's video (?beta=<tag>), once its mesh is in view: its beta opened, and it played beside the view as its row's
-// ▶ plays it (its merged videos' send first), the climber's body shown and the view following
-async function openBetaLink(tag){
+// A beta link's video (?beta=<tag or name>, betaLink()), once its mesh is in view: its beta opened, and it played beside
+// the view as its row's ▶ plays it (its merged videos' send first), the climber's body shown and the view following.
+// A name is of the climb's rows (cid: the link's climb), any of their names (its climber's too); where several have it,
+// one that plays here first.
+async function openBetaLink(key, cid){
   const mid = shownMesh;
-  if (!mid || !/^[0-9a-f]{8}$/.test(tag)) return;
+  if (!mid || !key) return;
   if (betaState?.mid !== mid) await startBeta(mid);
-  const b = betaState, v = b?.mid === mid && b.found?.videos?.find(x => x.tag === tag);
+  const b = betaState;
+  if (b?.mid !== mid) return;
+  const named = betaNamed(b, key, cid), v = b.found?.videos?.find(x => x.tag === key) || named.find(x => mergedWith(b, x).some(playsHere)) || named[0];
   if (shownMesh !== mid) return;
-  if (!v) return toast('That video isn\'t beta for this mesh (yet): its beta may still be being found', 8000);
+  if (!v) return toast(/^[0-9a-f]{8}$/.test(key) ? 'That video isn\'t beta for this mesh (yet): its beta may still be being found'
+    : `No beta on this mesh goes by "${key}" (yet): its beta may still be being found`, 8000);
   if (!mergedWith(b, v).some(playsHere)) return toast(uploadedVideo(v.url) ? 'Its uploader hasn\'t made that video public' : 'That video can\'t be played here', 8000);
   for (const x of mergedWith(b, v)) b.shown.add(x.tag);
   b.focus = headTag(b, v);
