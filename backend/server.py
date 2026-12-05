@@ -17202,17 +17202,25 @@ DOWNLOADS = notify_mod.Paced(lambda title, text, actions: threading.Thread(
 
 MESH_SPREE = (20, 3600)     # more than this many meshes' GLBs fetched by one address in this many seconds: told of, as a scraper
 SPREE_AGAIN = 86400         # an address told of isn't again within this many
+MACHINE_IP_KEPT = 86400     # a machine's last address counts as ours (machine_address()) for this many seconds after it's heard from
 _spree_lock = threading.Lock()
 _mesh_seen: dict[str, dict[str, float]] = {}    # address -> {mesh id: when its GLB was last fetched}
 _spree_told: dict[str, float] = {}
 _spree_swept = [0.0]
 
 
+def machine_address(ip: str, now: float | None = None) -> bool:
+    """Whether a machine of ours asked for work from this address lately: its thumbnails (headless Chrome on the site's
+    pages) fetch many meshes, and aren't a scraper."""
+    now = time.time() if now is None else now
+    return bool(MACHINES.q("SELECT 1 FROM machines WHERE last_ip=? AND last_seen>? AND revoked IS NULL LIMIT 1", ip, now - MACHINE_IP_KEPT, one=True))
+
+
 def mesh_fetched(ip: str, mid: str, headers, now: float | None = None) -> int | None:
     """A mesh's GLB sent to an address: counted, and your phone told (notify.mesh_sprees) when one address has fetched
     more than MESH_SPREE's meshes within its window, roughly where it is with a map (notify.visitor_place()), once a
     SPREE_AGAIN. Only what reached this server is counted: Cloudflare answers most from its cache. How many it has
-    fetched, when that's told of."""
+    fetched, when that's told of. A machine's address (machine_address()) is never told of."""
     try:
         if not ip or not ipaddress.ip_address(ip).is_global:     # this server's own (thumbnails), or a LAN's
             return None
@@ -17237,6 +17245,8 @@ def mesh_fetched(ip: str, mid: str, headers, now: float | None = None) -> int | 
         if n <= most or now - _spree_told.get(ip, 0) < SPREE_AGAIN:
             return None
         _spree_told[ip] = now
+    if machine_address(ip, now):
+        return None
     where, ua = notify_mod.visitor_place(headers or {}), (headers or {}).get("User-Agent") or ""
     place = where["place"] or "somewhere Cloudflare didn't say"
     signed_in = accounts_at(ip, now)

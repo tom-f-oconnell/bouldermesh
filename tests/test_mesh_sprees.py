@@ -49,6 +49,15 @@ try:
         server.mesh_fetched("9.9.9.9", f"{i:012x}", {}, now=t0)
     assert len(sent) == 2, "the setting off: logged, not told"
     server.settings().update({"notify.mesh_sprees": True})
+    # a machine of ours (its thumbnails, rendered on the site's pages): not told of, unless it was last heard from long ago
+    mid = server.MACHINES.add("worker")["id"]
+    server.MACHINES.q("UPDATE machines SET last_ip=?, last_seen=? WHERE id=?", "18.191.255.103", t0 - 600, mid)
+    assert all(server.mesh_fetched("18.191.255.103", f"{i:012x}", {}, now=t0) is None for i in range(most + 5)) and len(sent) == 2
+    server.MACHINES.q("UPDATE machines SET last_seen=? WHERE id=?", t0 - 2 * server.MACHINE_IP_KEPT, mid)
+    server._spree_told.clear(); server._mesh_seen.clear()
+    for i in range(most + 1):
+        server.mesh_fetched("18.191.255.103", f"{i:012x}", {}, now=t0)
+    assert len(sent) == 3, "a machine not heard from in days: told"
     print("sprees told OK")
 
     # who was signed in from there lately, named; ignore and block from the notification's buttons (notify_act())
