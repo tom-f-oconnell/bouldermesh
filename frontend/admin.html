@@ -18,8 +18,8 @@
   body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
   header{padding:12px 18px;border-bottom:1px solid var(--line);background:var(--panel);display:flex;gap:12px;align-items:center}
   header h1{font-size:16px;margin:0}
-  header h1 a{color:inherit;text-decoration:none}
-  header h1 a:hover{text-decoration:underline}
+  header h1 a.home{color:inherit;text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:5px;text-decoration-color:var(--acc)}
+  header h1 a.home:hover{color:var(--acc)}
   main{max-width:860px;margin:0 auto;padding:16px}
   section{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px;margin-bottom:14px}
   h2{font-size:12px;text-transform:uppercase;letter-spacing:.8px;color:var(--mute);margin:0 0 10px}
@@ -92,7 +92,7 @@
 </style>
 </head>
 <body>
-<header><h1><a href="/" title="The main site">boulderme.sh</a> admin</h1><span class="note" id="where"></span></header>
+<header><h1><a class="home" id="home" href="https://boulderme.sh" title="BoulderMesh's meshes">boulderme.sh</a> admin</h1><span class="note" id="where"></span></header>
 <nav id="tabs" role="tablist"><button type="button" role="tab" id="tabbtn-status" data-tab="status">Status<span class="badge" hidden></span></button><button type="button" role="tab" id="tabbtn-meshing" data-tab="meshing">Meshing<span class="badge" hidden></span></button><button type="button" role="tab" id="tabbtn-machines" data-tab="machines">Machines<span class="badge" hidden></span></button><button type="button" role="tab" id="tabbtn-site" data-tab="site">Site<span class="badge" hidden></span></button><button type="button" role="tab" id="tabbtn-people" data-tab="people">People<span class="badge" hidden></span></button><button type="button" role="tab" id="tabbtn-dev" data-tab="dev">Dev<span class="badge" hidden></span></button></nav>
 <main>
   <div id="backupbanner" hidden></div>
@@ -1246,6 +1246,7 @@ function render(s){
            <figure>${nt.qr_link}<figcaption><b>iPhone</b> (or a browser): opens the topic's page; in the ntfy app, subscribe to the topic named at the end of its address</figcaption></figure></div>` : '')
       : 'Make new topics first: two long random names, one for notifications and one for the buttons\' replies.')
     + (nt.last_error ? `<div class="bad">${esc(nt.last_error)}</div>` : '') + (nt.waiting_summary ? `<div>${nt.waiting_summary} registration(s) waiting for the next summary.</div>` : '');
+  if (s.pairing?.site_url) $('#home').href = s.pairing.site_url;
   renderMarks(s.marks, s.pairing?.site_url);
   renderPairing(s.pairing);
   renderPeople(s.users, s.pairing?.site_url);
