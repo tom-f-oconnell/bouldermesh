@@ -191,6 +191,7 @@ assert server.mesh_uploads([{"source": "upload", "added_by": "p1"}, {"source": "
                            {"videos": [{"url": "upload:p3/IMG_1.mov"}, {"url": "upload:p3/IMG_2.mov"}, {"url": "https://youtu.be/x"}]},
                            "project:harvest1") == ["p1", "p2", "p3"]
 assert server.mesh_uploads([{"source": "upload"}], None, "project:own") == ["own"]
+assert req(f"/api/projects/{desk[0]}", EDITOR)[1]["account"]["id"] == sam and "account" not in req(f"/api/projects/{desk[0]}", ALEX)[1]
 
 # ---- who climbs in a video: its name on the beta, their size for the mesh's, and whether they may see it -----------------
 clips = f"/api/projects/{desk[0]}/clips"

@@ -2635,25 +2635,36 @@ function showsOf(m){
   const pids = (m.uploads || []).filter(pid => editor || (account?.accepted && myProjectIds.has(pid)));
   return pids.length ? pids : null;
 }
-// Shown to for several uploads at once (a mesh's people button where it has more than one): whom any of them is shown to,
-// and adding or taking someone off does so for all of them (refused for one whose account it is, or not in the group)
-function fillShownToAll(gr, list, reload){
-  const users = new Map(), groups = new Map(), offer = new Map();
-  for (const {p} of list){
+// Shown to for several uploads at once (an editor's people button on a mesh with more than one): a box for each, and
+// whom those ticked are shown to, any of them; adding or taking off someone or a group does so for each ticked (refused
+// for one whose account it is, or not in the group). picked: the ticked uploads' ids, kept over reloads
+function fillShownToAll(gr, list, reload, picked){
+  const on = list.filter(x => picked.has(x.pid)), users = new Map(), groups = new Map(), offer = new Map();
+  for (const {p} of on){
     p.grants.forEach(u => users.set(u.id, u));
     (p.group_grants || []).forEach(g => groups.set(g.id, g));
     (p.group_shares || []).forEach(g => offer.set(g.id, g));
   }
   groups.forEach((g, id) => offer.delete(id));
-  gr.innerHTML = `<b>Shown to</b> <span title="Who else may see what these uploads added: their photos and videos, and their beta. Those their accounts share everything with see them too">(besides their accounts and the site's editors)</span>:
-    <div class="row" style="gap:4px;flex-wrap:wrap;margin-top:3px">${[...users.values()].map(u => userChip(u, 'Stop showing them to them')).join('')}${
-      [...groups.values()].map(g => `<span class="uchip gchip" data-gid="${esc(g.id)}" style="padding-left:8px">Group ${esc(g.name)}<button class="sm sec x" title="Stop showing them to the group" aria-label="Stop showing them to the group">✕</button></span>`).join('')
+  const what = p => [p.photos?.length && plural(p.photos.length, 'photo'), p.clips?.length && plural(p.clips.length, 'video')].filter(Boolean).join(', ');
+  gr.innerHTML = `<div style="display:flex;flex-direction:column;gap:2px;margin-bottom:6px">${list.map(({pid, p}) =>
+      `<label style="display:flex;gap:6px;align-items:baseline"><input type="checkbox" data-pid="${esc(pid)}"${picked.has(pid) ? ' checked' : ''}>
+        <span><b>${esc(p.account?.name || 'an account')}</b>: ${esc(p.name || pid)}${what(p) ? ` <small>(${what(p)})</small>` : ''}</span></label>`).join('')}</div>
+    ${on.length ? `<b>Shown to</b> <span title="Who else may see what the ticked uploads added: their photos and videos, and their beta. Those their accounts share everything with see them too">(besides their accounts and the site's editors)</span>:
+    <div class="row" style="gap:4px;flex-wrap:wrap;margin-top:3px">${[...users.values()].map(u => userChip(u, 'Stop showing the ticked uploads to them')).join('')}${
+      [...groups.values()].map(g => `<span class="uchip gchip" data-gid="${esc(g.id)}" style="padding-left:8px">Group ${esc(g.name)}<button class="sm sec x" title="Stop showing the ticked uploads to the group" aria-label="Stop showing them to the group">✕</button></span>`).join('')
       || (users.size ? '' : '<span>no one else</span>')}</div>
-    ${[...offer.values()].map(g => `<button class="sm sec gshow" data-gid="${esc(g.id)}" style="margin-top:4px">Show them to ${esc(g.name)}</button>`).join(' ')}`;
+    ${[...offer.values()].map(g => `<button class="sm sec gshow" data-gid="${esc(g.id)}" style="margin-top:4px">Show them to ${esc(g.name)}</button>`).join(' ')}`
+    : '<span class="hint">Tick the uploads to change whom they\'re shown to.</span>'}`;
+  gr.querySelectorAll('input[data-pid]').forEach(b => b.addEventListener('change', () => {
+    b.checked ? picked.add(b.dataset.pid) : picked.delete(b.dataset.pid);
+    fillShownToAll(gr, list, reload, picked);
+  }));
+  if (!on.length) return;
   const grant = async json => {
     const errs = [];
-    for (const {pid} of list) try { await api(`/api/projects/${pid}/grants`, { method: 'POST', json }); } catch (e) { errs.push(e.message); }
-    if (errs.length === list.length) toast(errs[0], 6000);
+    for (const {pid} of on) try { await api(`/api/projects/${pid}/grants`, { method: 'POST', json }); } catch (e) { errs.push(e.message); }
+    if (errs.length === on.length) toast(errs[0], 6000);
     reload();
   };
   gr.querySelectorAll('.gchip button.x').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); grant({ group: b.closest('.gchip').dataset.gid, grant: false }); }));
@@ -2664,6 +2675,7 @@ function fillShownToAll(gr, list, reload){
 }
 async function showMenu(btn, m){
   const menu = $('#showmenu'), pids = showsOf(m) || [], own = m.source?.startsWith('project:') ? m.source.slice(8) : null;
+  const picked = new Set(pids);      // with several (an editor's), those ticked: all at first
   if (!menu.hidden && menu.dataset.mesh === m.id) return closeShowMenu();
   menu.dataset.mesh = m.id;
   const place = () => {     // under the button, kept on the screen
@@ -2681,7 +2693,7 @@ async function showMenu(btn, m){
     if (menu.hidden || menu.dataset.mesh !== m.id) return;
     menu.innerHTML = `${head}<div class="grants meta"></div>`;
     if (list.length === 1) fillShownTo(menu.querySelector('.grants'), list[0].pid, list[0].p, load);
-    else fillShownToAll(menu.querySelector('.grants'), list, load);
+    else fillShownToAll(menu.querySelector('.grants'), list, load, picked);
     place();
   };
   menu.innerHTML = `${head}<span class="hint"><span class="minispin"></span> loading…</span>`;

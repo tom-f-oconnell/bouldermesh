@@ -8991,7 +8991,7 @@ def mesh_files_fields(r: dict) -> None:
         r["sources"] = provenance.summary(record)
         if up := next((x for x in (r["sources"] or {}).get("sources") or [] if x["source"] == "upload"), None):
             up["uids"] = upload_uids(record, r["source"])      # named for who asks by named_uploads()
-        photos = record["photos"]
+        photos = record.get("photos") or []
         record = beta_mod.load(MESHES / r["id"])
         r["uploads"] = mesh_uploads(photos, record, r["source"])
         r["beta"] = beta_mod.summary(record)
@@ -21990,6 +21990,7 @@ class Handler(BaseHTTPRequestHandler):
                     proj["grants"] = ACCOUNTS.profiles(ACCOUNTS.grants_of(m[1]))
                     proj["shares"] = ACCOUNTS.shares_of(proj["user_id"])   # who sees it already, its account sharing everything
                     proj["group_grants"], proj["group_shares"] = group_grants(m[1], proj["user_id"])
+                    proj["account"] = (ACCOUNTS.profiles([proj["user_id"]]) or [None])[0]     # whose, for a mesh's people button
                 proj["log"] = read_log(m[1], proj.get("log") or "")
                 proj["failure"] = (last_failure(m[1]) if proj["status"] == "failed" else
                                    last_failure(m[1], "INTERRUPTED: ") if proj["status"] == "interrupted" else None)
