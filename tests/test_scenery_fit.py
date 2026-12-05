@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A capture's scenery fitted for one of its meshes other than the one its project shows, asked for on the admin page
-(server.admin_scenery_fit()): ahead of the scenery queue, and at PRIO_NEXT on the machines. Offline: the fit and the
-machines are stubbed."""
+(server.admin_scenery_fit()): ahead of the scenery queue, and at PRIO_NEXT on the machines, kept over a restart; and
+every fit a job its machine is taken up from after one. Offline: the fit and the machines are stubbed."""
 import contextlib
 import json
 import os
@@ -45,6 +45,12 @@ assert OTHER in got["result"], got
 first = server._sceneries.get()
 assert first[0] == 0 and first[2] == PID, ("ahead of the queue", first)
 assert server._sceneries.get()[2] == "p0000000000b"
+server._scenery_busy.clear()
+
+# a restart: the fit asked for is queued again first, for the mesh asked for, as soon
+assert server.sceneries_left() == 1
+first = server._sceneries.get()
+assert first[0] == 0 and first[2] == PID and server.scenery_asked(PID) == (OTHER, server.PRIO_NEXT), first
 
 # fitted for the mesh asked for, not the one its project shows, at PRIO_NEXT
 asked = {}
@@ -61,16 +67,24 @@ def priority(p):
 server.pullwork.priority = priority
 back = tmp / "back"
 back.mkdir()
-server.MACHINES.task = lambda kind, files, args, label, log, **kw: (asked.setdefault("label", label), (None, back))[1]
+server.MACHINES.task = lambda kind, files, args, label, log, **kw: (asked.setdefault("label", label), asked.setdefault("same", kw.get("same")), (None, back))[2]
 server.take_made = lambda back, mid, kind: (asked.setdefault("into", mid), ["scene.splat"])[1]
 assert server.run_scenery(PID) is False
+same = asked.pop("same")
+assert same["rules"] == server.SCENERY_VERSION and same["fingerprint"] and "splat" in server.pullwork.LASTING, same
 assert asked == {"mesh": OTHER, "prio": server.PRIO_NEXT, "label": f"scenery: {OTHER}", "into": OTHER}, asked
 tried = json.loads((server.PROJECTS / PID / "scenery" / server.SCENERY_TRIED).read_text())
 assert tried["mesh"] == OTHER, tried
 assert f"for mesh {OTHER}, asked for" in (server.PROJECTS / PID / "job.log").read_text()
 
-# once done, the next is for the mesh its project shows again, at its own priority
-server._scenery_for.pop(PID, None)
+# once done (the worker's thread), it's forgotten: the next is for the mesh its project shows again, at its own priority
+server._sceneries.put((0, 0, PID))
+server.threading.Thread(target=server.scenery_worker, daemon=True).start()
+for _ in range(100):
+    if PID not in server._scenery_busy:
+        break
+    server.time.sleep(0.05)
+assert server.scenery_asked(PID) is None and not (server.PROJECTS / PID / "scenery" / server.SCENERY_ASKED).exists()
 asked.clear()
 server.run_scenery(PID)
 assert asked["mesh"] == SHOWN and asked["prio"] != server.PRIO_NEXT, asked

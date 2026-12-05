@@ -13396,12 +13396,12 @@ def splat_worker() -> None:
 # ---- a capture's scenery: frames walked round the rock, fitted as a splat behind its mesh (splat.py) ------------------
 SCENERY_DONE = "DONE"           # in a project's scenery/: its app has sent every frame
 SCENERY_TRIED = "TRIED"         # and once it's been fitted, or found unfit, for a mesh: which (sceneries_left())
+SCENERY_ASKED = "ASKED"         # a fit asked for on the admin page, for which mesh and how soon, until it's done (kept over a restart)
 SCENERY_VERSION = 27            # the oldest machines' script that fits it (remote_job.py --task splat): 18 to 26 refused its frames
 SCENERY_WAIT = 1800             # seconds before trying again, when no machine with a GPU could take it
 _sceneries: "queue.PriorityQueue[tuple[int, int, str]]" = queue.PriorityQueue()     # (0 if asked for at once, else 1, order, pid)
 _scenery_order = itertools.count()
 _scenery_busy: set[str] = set()
-_scenery_for: dict[str, tuple[str, float]] = {}     # a capture's fit asked for on the admin page: for which of its meshes, how soon
 _scenery_now: dict = {}     # {pid} while one is fitted, or waits for a machine
 
 
@@ -13424,10 +13424,17 @@ def scenery_done(pid: str) -> tuple[dict, int]:
 
 def sceneries_left() -> int:
     """At the start: captures whose scenery has all come and whose mesh is made, with none fitted or found unfit for
-    that mesh (the queue isn't kept over a restart, and a fit that failed may go now), queued again. How many."""
+    that mesh (the queue isn't kept over a restart, and a fit that failed may go now), queued again, and those asked
+    for on the admin page (SCENERY_ASKED) first, as they were. A machine still on one when the server stopped is
+    taken up from (pullwork.LASTING). How many."""
     n = 0
     for done in PROJECTS.glob(f"*/scenery/{SCENERY_DONE}"):
         pid = done.parent.parent.name
+        asked = scenery_asked(pid)
+        if asked:
+            queue_scenery(pid, *asked)
+            n += 1
+            continue
         proj = q("SELECT status, mesh_id FROM projects WHERE id=?", pid, one=True)
         mid = proj and proj["status"] == "done" and proj["mesh_id"]
         if not mid or not (MESHES / mid / "cameras.json").exists() or (MESHES / mid / splat_mod.RECORD).exists():
@@ -13446,7 +13453,7 @@ def queue_scenery(pid: str, mid: str | None = None, prio: float | None = None) -
     """Queue a capture's scenery: for its project's mesh, or one of its other meshes (mid), ahead of the queue and at
     pullwork priority prio on the machines if that's given (admin_scenery_fit())."""
     if mid:
-        _scenery_for[pid] = (mid, prio)
+        (PROJECTS / pid / "scenery" / SCENERY_ASKED).write_text(json.dumps({"mesh": mid, "prio": prio, "at": time.time()}))
     if pid not in _scenery_busy or prio is not None:
         _scenery_busy.add(pid)
         _sceneries.put((0 if prio is not None else 1, next(_scenery_order), pid))
@@ -13471,8 +13478,19 @@ def scenery_worker() -> None:
             threading.Timer(SCENERY_WAIT if rank else 60, lambda pid=pid, rank=rank: _sceneries.put((rank, next(_scenery_order), pid))).start()
         else:
             _scenery_busy.discard(pid)
-            _scenery_for.pop(pid, None)
+            (PROJECTS / pid / "scenery" / SCENERY_ASKED).unlink(missing_ok=True)
             SCENERY_WORK.ended(ok)
+
+
+def scenery_asked(pid: str) -> tuple[str, float | None] | None:
+    """A capture's fit asked for on the admin page and not done yet (SCENERY_ASKED): (the mesh, its priority), or None."""
+    try:
+        a = json.loads((PROJECTS / pid / "scenery" / SCENERY_ASKED).read_text())
+        mid = a["mesh"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    ok = isinstance(mid, str) and re.fullmatch(r"[0-9a-f]{12}", mid) and (MESHES / mid / "cameras.json").exists()
+    return (mid, a.get("prio") if isinstance(a.get("prio"), (int, float)) else None) if ok else None
 
 
 def run_scenery(pid: str) -> bool:
@@ -13480,7 +13498,7 @@ def run_scenery(pid: str) -> bool:
     machine). Returns whether to try again later (no machine could take it)."""
     import remote_job
     proj = q("SELECT * FROM projects WHERE id=?", pid, one=True)
-    mid, asked = _scenery_for.get(pid) or (proj and proj.get("mesh_id"), None)
+    mid, asked = scenery_asked(pid) or (proj and proj.get("mesh_id"), None)
     if not proj or not mid or not (MESHES / mid / "cameras.json").exists():
         return False
     log = lambda s: append_log(pid, "the scenery: " + s + (f" (for mesh {mid}, asked for)" if asked is not None else ""))  # noqa: E731
@@ -13504,7 +13522,8 @@ def run_scenery(pid: str) -> bool:
         prio = asked if asked is not None else max(contribution_prio(proj), pullwork.PRIO_BACKFILL)     # after meshing: it's a backdrop
         try:
             with pullwork.priority(prio):
-                _, back = MACHINES.task("splat", {**files}, task, f"scenery: {mid}", log, version=SCENERY_VERSION)
+                _, back = MACHINES.task("splat", {**files}, task, f"scenery: {mid}", log, version=SCENERY_VERSION,
+                                        same=machine_identity("splat", files, task, SCENERY_VERSION))
         except compute.ComputeUnavailable as e:
             log(f"waiting for a machine with a GPU: {e}")
             return True
@@ -14507,7 +14526,7 @@ def mesh_inputs(mid: str, pid: str, photos: list[str]) -> dict[str, Path]:
 STABLE_INPUTS = ("photos/", "masks/", "more/")     # a job's files whose sizes say what they are (machine_identity())
 # those that come and go without its work being any different: what else is kept beside its mesh, such as what a restart
 # works out of it as the server starts (shape.json); and a beta job's videos, as one that came since is done after it
-PASSING_INPUTS = {"beta": ("mesh/", "videos/"), "scale": ("mesh/",), "repack": ("mesh/",), "filter": (), "texture": (),
+PASSING_INPUTS = {"splat": ("mesh/",), "beta": ("mesh/", "videos/"), "scale": ("mesh/",), "repack": ("mesh/",), "filter": (), "texture": (),
                   "body": ("mesh/",)}
 
 

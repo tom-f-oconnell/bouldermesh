@@ -78,7 +78,7 @@ APPROVAL_WAIT = 90          # seconds a machine awaiting approval waits between 
 QUIET = 15 * 60             # a job whose machine hasn't been heard from for this long is lost
 POLL = 15                   # seconds a machine with nothing to do waits before asking again
 LASTING = ("reconstruct", "abtest", "filter", "beta", "scale", "repack", "texture", "body", "texturetest",    # the kinds of job kept over a
-           "makers", "pack", "bowl")    # restart, for what asked: those a deploy otherwise waits for or loses (Dec 4, 2026)
+           "makers", "pack", "bowl", "splat")    # restart, for what asked: those a deploy otherwise waits for or loses (Dec 4, 2026)
                                                                 # for them to take up again
 ORPHAN_AFTER = 24 * 3600   # a meshing job kept over a restart that no climb takes up again in this long goes
 AGE_FIRST = 1800            # a beta or size job queued this long goes ahead of meshing (not of filtering), so it isn't starved
