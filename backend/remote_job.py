@@ -322,7 +322,7 @@ def copybake_lacked() -> str:
 
 def clean_task(job: Path, log) -> int:
     """Find a mesh's stray pieces (meshclean.clean()), or change its cleanup by a hand edit (meshclean.edit(), task.json's
-    op, the faces chosen in mesh/edit.bin), into out/: cleanup.json and cleanup_faces.bin."""
+    op, the faces chosen in mesh/edit.bin, and a cut's sides after them), into out/: cleanup.json and cleanup_faces.bin."""
     import numpy as np
 
     import meshclean
@@ -340,9 +340,11 @@ def clean_task(job: Path, log) -> int:
             record = meshclean.load(mesh)
             if not record:
                 raise ValueError("no cleanup was sent to edit")
-            bits = np.frombuffer((mesh / "edit.bin").read_bytes(), np.uint8)
-            faces = np.unpackbits(bits, bitorder="little")[:record["faces"]].astype(bool)
-            _, made = meshclean.edit(mesh, op, faces)
+            bits, size = np.frombuffer((mesh / "edit.bin").read_bytes(), np.uint8), (record["faces"] + 7) // 8
+            got = [np.unpackbits(bits[k * size:(k + 1) * size], bitorder="little")[:record["faces"]].astype(bool)
+                   for k in range(min(3, len(bits) // size))]
+            side = got[1].astype(np.int8) - got[2] if len(got) == 3 else None   # a cut's sides, after its faces
+            _, made = meshclean.edit(mesh, op, got[0], side)
     except Exception as e:
         print(f"FAILED: {type(e).__name__}: {e}", flush=True)
         return 1

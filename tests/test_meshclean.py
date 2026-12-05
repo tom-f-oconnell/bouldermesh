@@ -338,6 +338,34 @@ with tempfile.TemporaryDirectory() as td:
     assert {int(labels[face(i, j, k)]) for i in range(40) for j in range(12, 40) for k in (0, 1)} == {0}, "above it"
     print("cut across textures OK")
 
+# --- a slanting cut, with the side of its line each face near it was on: the edge follows the line, without teeth,
+# where without the sides the faces around it go with
+# whichever side is biggest at their corners
+with tempfile.TemporaryDirectory() as td:
+    d = pathlib.Path(td)
+    glb(d / "mesh.glb", [grid(40, 40)])
+    meshclean.clean(d, lambda s: None)
+    ij = np.array([(i, j, k) for i in range(40) for j in range(40) for k in (0, 1)], float)
+    off = lambda x, y: x - 10 - 0.5 * y  # noqa: E731     how far right of the line x = 10 + y / 2
+    corners = np.stack([off(ij[:, 0] + dx, ij[:, 1] + dy) for dx, dy in ((0, 0), (1, 0), (0, 1), (1, 1))], 1)
+    corners = np.where(ij[:, 2:] == 0, corners[:, [0, 1, 2]], corners[:, [1, 3, 2]])
+    middle = corners.mean(1)
+    crossed = (corners.min(1) < 0) & (corners.max(1) > 0)
+    side = np.where(np.abs(middle) < 4, np.sign(middle), 0).astype(np.int8)
+    wrong = {}
+    for name, given in (("without", None), ("with", side)):
+        rec, made = meshclean.edit(d, "cut", crossed, given)
+        assert made == 1, name
+        labels = np.frombuffer((d / meshclean.FACES_FILE).read_bytes(), "<u2")
+        right = int(np.bincount(labels[middle > 3]).argmax())
+        wrong[name] = int(((labels == right) != (middle > 0)).sum())
+        meshclean.undo(d)
+    assert wrong["with"] == 0 and wrong["without"] >= 20, wrong
+    tooth = np.array([[0, 1, 2], [1, 3, 2], [0, 5, 1], [2, 6, 0]])
+    assert meshclean._smooth(tooth, np.array([0, 1, 0, 0]), np.array([0]), 7)[0] == 0, "one edge's face in another part: stays"
+    assert meshclean._smooth(tooth, np.array([0, 1, 1, 1]), np.array([0]), 7)[0] == 1, "a face with two of its edges' faces in another part goes with them"
+    print("slanting cut OK")
+
 # --- what it can't work on
 with tempfile.TemporaryDirectory() as td:
     d = pathlib.Path(td)

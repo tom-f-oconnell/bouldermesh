@@ -13,7 +13,7 @@ made on request.
                       changes gives it (keep()), for the owner to put back (restore()); never pruned
   mesh.cleaned.glb    made when a cleaned download is asked for
 
-Pieces can also be made by hand, in the viewer: a cut splits the pieces it crosses where it crosses them, and a
+Pieces can also be made by hand, in the viewer: a cut splits the pieces it crosses along its line, and a
 chosen area of faces becomes a piece of its own, hidden or shown.
 
 design.md has the measurements behind the rule.
@@ -344,7 +344,7 @@ def set_removed(mesh_dir: Path, removed: list[int]) -> dict:
     return record
 
 
-def _cut(F, labels, crossed, n: int):
+def _cut(F, labels, crossed, n: int, side=None):
     """Split the pieces a cut crosses where it crosses them.
 
     Within each piece the cut touches, faces are joined by the corners they share, except those the cut crosses and
@@ -352,8 +352,14 @@ def _cut(F, labels, crossed, n: int):
     ring around the crossed faces is needed because the viewer chooses them on its packed copy (glbpack.py), which rounds
     each primitive's positions on its own: a corner on the border of two textures can be in two places a hair apart
     there, with the line between them, and the faces either side of it, left uncut, would be joined through it here,
-    where it's one corner. Each cut face then goes with the biggest part any of its corners is in. A piece's biggest
-    part keeps its id; other parts of MIN_CUT_PIECE faces or more become new pieces, and smaller ones stay with it.
+    where it's one corner. Each face of the ring and the crossed ones then goes with a part on the side of the line its
+    middle was on, when the viewer said (side), through the faces next to it of that side if none of its corners is in
+    one; otherwise (and for older viewers) with the biggest part any of its corners is in. A piece's biggest part keeps
+    its id; other parts of MIN_CUT_PIECE faces or more become new pieces, and smaller ones stay with it. Those faces are
+    then smoothed (_smooth()), so the edge left has no teeth of single faces.
+
+    Args:
+        side: for each face, +1 or -1 for which side of the line its middle was on in the viewer, or 0 if not said.
 
     Returns:
         (labels, [(new piece, the piece it came from), ...]).
@@ -372,21 +378,86 @@ def _cut(F, labels, crossed, n: int):
     roots = _components(node[keep], nodes)
     root = roots[node[:, 0]]
     size = np.bincount(root[keep], minlength=nodes)
-    corners = roots[node[~keep]]
-    root[~keep] = corners[np.arange(len(corners)), np.argmax(size[corners], axis=1)]
+    band = np.flatnonzero(~keep)
+    corners = roots[node[band]]
+    biggest = corners[np.arange(len(band)), np.argmax(size[corners], axis=1)]
+    if side is not None and len(band):
+        s = np.asarray(side, np.int8)[T]
+        leaning = np.sign(np.bincount(root[keep], weights=s[keep], minlength=nodes))   # each part's side, by its faces near the line
+        bs = s[band]
+        score = np.where((leaning[corners] == bs[:, None]) & (bs[:, None] != 0), size[corners], 0)
+        got = score.max(axis=1) > 0
+        chosen = np.where(got, corners[np.arange(len(band)), np.argmax(score, axis=1)], -1)
+        for _ in range(64):     # on to faces of the same side next to those that have a part
+            best = np.full((2, nodes), -1)
+            done = np.flatnonzero(got & (bs != 0))
+            key = size[chosen[done]] * nodes + chosen[done]
+            for k in range(3):
+                np.maximum.at(best, ((bs[done] > 0).astype(int), node[band[done], k]), key)
+            todo = np.flatnonzero(~got & (bs != 0))
+            if not len(todo):
+                break
+            found = best[(bs[todo] > 0).astype(int)[:, None], node[band[todo]]].max(axis=1)
+            took = found >= 0
+            if not took.any():
+                break
+            chosen[todo[took]] = found[took] % nodes
+            got[todo[took]] = True
+        biggest = np.where(got, chosen, biggest)
+    root[band] = biggest
     parts, part, faces = np.unique(old * nodes + root, return_inverse=True, return_counts=True)
     part = part.ravel()
     piece = parts // nodes
     order = np.lexsort((-faces, piece))
-    biggest = np.ones(len(order), bool)
-    biggest[1:] = piece[order][1:] != piece[order][:-1]
-    rest = order[~biggest]
+    first = np.ones(len(order), bool)
+    first[1:] = piece[order][1:] != piece[order][:-1]
+    rest = order[~first]
     new = rest[faces[rest] >= MIN_CUT_PIECE]
     to = piece.copy()
     to[new] = n + np.arange(len(new))
     labels = labels.copy()
-    labels[T] = to[part]
+    labels[T] = _smooth(node, to[part], band, nodes)
     return labels, [(n + k, int(piece[i])) for k, i in enumerate(new)]
+
+
+def _smooth(node, part, band, nodes: int, rounds: int = 20):
+    """Each of the band's faces put in the part two or more of the faces across its edges are in, when it isn't, for a
+    few rounds: the teeth and single faces along a cut's edge go to the side around them.
+
+    Args:
+        node: each face's corners. part: each face's part. band: the faces that may change.
+
+    Returns:
+        the parts, changed.
+    """
+    import numpy as np
+    part = part.copy()
+    if not len(band):
+        return part
+    on = np.zeros(nodes, bool)
+    on[node[band].ravel()] = True
+    sub = np.flatnonzero(on[node].any(axis=1))     # only the faces at the band's corners can be across its edges
+    edges = np.sort(np.stack([node[sub][:, [0, 1]], node[sub][:, [1, 2]], node[sub][:, [2, 0]]], axis=1), axis=2)
+    key = (edges[..., 0] * nodes + edges[..., 1]).ravel()
+    o = np.argsort(key, kind="stable")
+    same = key[o][1:] == key[o][:-1]
+    a, b = o[:-1][same], o[1:][same]
+    across = np.full(len(key), -1)
+    across[a], across[b] = sub[b // 3], sub[a // 3]
+    across = across.reshape(-1, 3)[np.searchsorted(sub, band)]
+    first = np.full(len(part), len(part))
+    for _ in range(rounds):
+        r = np.where(across >= 0, part[across], -1)
+        r0, r1, r2 = r[:, 0], r[:, 1], r[:, 2]
+        most = np.where((r0 == r1) | (r0 == r2), r0, np.where(r1 == r2, r1, -1))
+        flip = (most >= 0) & (most != part[band])
+        if not flip.any():
+            break
+        first[band[flip]] = band[flip]      # of two faces next to each other that would change, only the first does
+        flip &= (np.where(across >= 0, first[across], len(part)) >= band[:, None]).all(axis=1)
+        first[band] = len(part)
+        part[band[flip]] = most[flip]
+    return part
 
 
 def _carve(labels, chosen, n: int, hidden: set[int], hide: bool):
@@ -415,12 +486,13 @@ def _carve(labels, chosen, n: int, hidden: set[int], hide: bool):
     return labels, len(partly), (hidden | changed) if hide else (hidden - changed)
 
 
-def edit(mesh_dir: Path, op: str, faces) -> tuple[dict, int]:
+def edit(mesh_dir: Path, op: str, faces, side=None) -> tuple[dict, int]:
     """Change a cleanup by hand, with faces chosen in the viewer.
 
     Args:
         op: "cut" (faces: those a cut crosses), "hide" or "show" (faces: an area to hide or show).
         faces: a bool for each of the mesh's faces, in the order of its GLB's primitives.
+        side: for a cut, which side of its line each face near it was on (+1, -1, or 0 if not said), to cut along it.
 
     Returns:
         (the cleanup, how many pieces were made). Nothing changes if nothing would, as when a cut doesn't go right
@@ -440,7 +512,9 @@ def edit(mesh_dir: Path, op: str, faces) -> tuple[dict, int]:
     j, bufs = _read_glb(mesh_file(mesh_dir))
     P, I, _ = _geometry(j, bufs)
     if op == "cut":
-        labels, made = _cut(_welded(P, I), labels, faces, n) if faces.any() else (labels, [])
+        if side is not None and len(side) != len(faces):
+            raise ValueError("the sides given don't match this mesh")
+        labels, made = _cut(_welded(P, I), labels, faces, n, side) if faces.any() else (labels, [])
         hidden |= {new for new, came_from in made if came_from in hidden}
         made = len(made)
     else:

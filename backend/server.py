@@ -2268,9 +2268,10 @@ def _clean_unpend(d: Path) -> None:
         (d / name).unlink(missing_ok=True)
 
 
-def clean_edit_far(who: dict | None, mid: str, d: Path, op: str, faces) -> dict:
+def clean_edit_far(who: dict | None, mid: str, d: Path, op: str, faces, side=None) -> dict:
     """A hand edit of a cleanup too big to change here, kept to be applied on a machine (run_clean()): its answer,
-    with pending. One at a time.
+    with pending. One at a time. A cut's sides (cut_sides()) are kept after its faces' bits, as a bit for each face on
+    the left and then one for each on the right.
 
     Raises:
         ValueError: one is already waiting, or op isn't one.
@@ -2282,7 +2283,8 @@ def clean_edit_far(who: dict | None, mid: str, d: Path, op: str, faces) -> dict:
         raise ValueError("a change to its stray pieces is still being worked out on a machine: wait for it")
     if not np.asarray(faces).any():
         return cleanup_answer(mid, meshclean.load(d), made=0)
-    (d / CLEAN_PENDING_BITS).write_bytes(np.packbits(np.asarray(faces, bool), bitorder="little").tobytes())
+    bits = [np.asarray(faces, bool)] + ([np.asarray(side) > 0, np.asarray(side) < 0] if side is not None else [])
+    (d / CLEAN_PENDING_BITS).write_bytes(b"".join(np.packbits(b, bitorder="little").tobytes() for b in bits))
     (d / CLEAN_PENDING).write_text(json.dumps({"op": op, "who": who["id"] if who else None, "base": meshclean.record_stamp(d), "at": time.time()}))
     queue_clean(mid, d)
     return cleanup_answer(mid, meshclean.load(d), made=0)
@@ -2297,12 +2299,23 @@ def cleanup_answer(mid: str, record: dict, **extra) -> dict:
     return {**record, "undo": meshclean.undo_steps(served_dir(mid)), "v": v, **({"pending": pending["op"]} if pending else {}), **extra}
 
 
-def chosen_faces(mid: str, body: dict, record: dict):
+def cut_sides(mid: str, body: dict, record: dict):
+    """For a cut, which side of its line each face near it was on in the viewer (+1 "left", -1 "right", 0 neither), as
+    an int8 for each of the mesh's own faces; None if the viewer didn't say (an older page)."""
+    import numpy as np
+    if body.get("op") != "cut" or not body.get("left") or not body.get("right"):
+        return None
+    side = chosen_faces(mid, body, record, "left").astype(np.int8)
+    side[chosen_faces(mid, body, record, "right")] = -1
+    return side
+
+
+def chosen_faces(mid: str, body: dict, record: dict, key: str = "faces"):
     """The faces chosen in the viewer for a change to a mesh's cleanup, as a bool for each of the mesh's own faces.
 
-    The viewer sends a bit for each face of the copy it has ("count" of them, gzipped, in base64), and with "lod" the
-    copy packed for viewing that it's from (glbpack.py), whose faces are in another order. Only the full one has
-    every face: a preview's are fewer and simplified.
+    The viewer sends a bit for each face of the copy it has ("count" of them, gzipped, in base64, in body[key]), and
+    with "lod" the copy packed for viewing that it's from (glbpack.py), whose faces are in another order. Only the full
+    one has every face: a preview's are fewer and simplified.
     """
     import zlib
 
@@ -2312,12 +2325,12 @@ def chosen_faces(mid: str, body: dict, record: dict):
         raise ValueError("count: how many faces the viewer's copy has")
     try:
         unzip = zlib.decompressobj(wbits=31)
-        bits = unzip.decompress(base64.b64decode(body.get("faces") or "", validate=True), (count + 7) // 8)
+        bits = unzip.decompress(base64.b64decode(body.get(key) or "", validate=True), (count + 7) // 8)
     except (ValueError, zlib.error) as e:
-        raise ValueError("faces: a gzipped bit for each face, in base64") from e
+        raise ValueError(f"{key}: a gzipped bit for each face, in base64") from e
     chosen = np.unpackbits(np.frombuffer(bits, np.uint8), bitorder="little")[:count].astype(bool)
     if len(chosen) != count:
-        raise ValueError("faces: fewer than count")
+        raise ValueError(f"{key}: fewer than count")
     lod = body.get("lod")
     if not lod:
         return chosen
@@ -22635,11 +22648,11 @@ class Handler(BaseHTTPRequestHandler):
                         body, record = self.read_json(), meshclean.load(d)
                         if not record or record.get("deleted"):
                             raise ValueError("this mesh has no cleanup to edit")
-                        faces = chosen_faces(m[1], body, record)
+                        faces, side = chosen_faces(m[1], body, record), cut_sides(m[1], body, record)
                         if clean_far(d):    # too big to read here: on a machine, which the viewer waits for
-                            return self.send_json(clean_edit_far(self.who(), m[1], d, str(body.get("op")), faces), 202)
+                            return self.send_json(clean_edit_far(self.who(), m[1], d, str(body.get("op")), faces, side), 202)
                         record, made = changing_cleanup(self.who(), m[1], d, f"cleanup: {body.get('op')} by hand",
-                                                        lambda: meshclean.edit(d, body.get("op"), faces))
+                                                        lambda: meshclean.edit(d, body.get("op"), faces, side))
                     return self.send_json(cleanup_answer(m[1], record, made=made))
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)

@@ -129,6 +129,22 @@ assert meshclean.undo_steps(d) == undo + 1, "undone as any edit"
 assert "pending" not in server.cleanup_answer(MID, rec)
 print("a hand edit on a machine OK")
 
+# ---- a cut with the sides of its line, its bits after the faces': applied on the machine with them
+labels = np.frombuffer((d / meshclean.FACES_FILE).read_bytes(), "<u2")
+across = np.zeros(len(labels), bool)
+across[np.flatnonzero(labels == 0)[::50]] = True
+side = np.where(np.arange(len(labels)) % 2, 1, -1).astype(np.int8)
+server.clean_edit_far(None, MID, d, "cut", across, side)
+assert (d / server.CLEAN_PENDING_BITS).stat().st_size == 3 * ((len(labels) + 7) // 8), "faces, then left, then right"
+seen = []
+real_edit = meshclean.edit
+meshclean.edit = lambda *a: seen.append(a[3]) or real_edit(*a)
+assert server.run_clean(MID) is False
+meshclean.edit = real_edit
+assert len(seen) == 1 and np.array_equal(seen[0], side), "the machine had the sides"
+assert server.clean_pending(d) is None
+print("a cut's sides on a machine OK")
+
 # ---- the cleanup changed while it waited: dropped, said in its log, the cleanup as it was
 server.clean_edit_far(None, MID, d, "show", area)
 meshclean.set_removed(d, [1])

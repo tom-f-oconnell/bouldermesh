@@ -564,6 +564,16 @@ def run(B: str, tmp: Path) -> None:
         st, rec = req(B, "POST", f"/api/meshes/{mid}/cleanup/edit", {"op": "cut", "faces": bits(cut), "count": 402})
         assert st == 200 and rec["made"] == 1 and [p["faces"] for p in rec["pieces"]] == [300, 2, 100] and rec["undo"] == steps + 1, rec
         assert rec["v"] == version(), "its version, for its files' new addresses"
+        # with the side of its line the faces near it were on: the column it crossed goes with its side, not the bigger
+        left = np.zeros(402, bool)
+        left[:(6 * 10) * 2] = True
+        assert req(B, "POST", f"/api/meshes/{mid}/cleanup/undo", {})[0] == 200
+        st, rec = req(B, "POST", f"/api/meshes/{mid}/cleanup/edit", {"op": "cut", "faces": bits(cut), "count": 402,
+                                                                    "left": bits(left), "right": bits(~left & (np.arange(402) < 400))})
+        assert st == 200 and [p["faces"] for p in rec["pieces"]] == [280, 2, 120], rec["pieces"]
+        assert req(B, "POST", f"/api/meshes/{mid}/cleanup/undo", {})[0] == 200
+        st, rec = req(B, "POST", f"/api/meshes/{mid}/cleanup/edit", {"op": "cut", "faces": bits(cut), "count": 402})
+        assert st == 200 and [p["faces"] for p in rec["pieces"]] == [300, 2, 100] and rec["undo"] == steps + 1, rec
         if glbpack.available():   # chosen in the order of the packed copy's faces: the piece just cut off, hidden
             for _ in range(100):
                 if next(m for m in req(B, "GET", "/api/meshes")[1] if m["id"] == mid)["pack"]:

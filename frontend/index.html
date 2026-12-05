@@ -3134,7 +3134,8 @@ async function finishStroke(s){
     const chosen = chooseFaces(op, s.points);
     if (!chosen.count) throw new Error(op === 'cut' ? 'That line didn\'t cross the mesh' : op === 'hide' ? 'No shown faces there' : 'No hidden faces there');
     const rec = await api(`/api/meshes/${pieces.id}/cleanup/edit`, { method: 'POST',
-      json: { op, lod: pieces.lod, count: pieces.total, faces: await gzipBase64(chosen.bits) } });
+      json: { op, lod: pieces.lod, count: pieces.total, faces: await gzipBase64(chosen.bits),
+        ...(chosen.left ? { left: await gzipBase64(chosen.left), right: await gzipBase64(chosen.right) } : {}) } });
     pieces.busy = false;
     if (rec.pending) { waitPending(pieces.id); return toast('This mesh is too big to change on the server: a machine is working it out, which takes a few minutes. It shows here once done.', 8000); }
     await useRecord(rec);
@@ -3152,12 +3153,14 @@ async function gzipBase64(bytes){
   return btoa(s);
 }
 // The faces a stroke chooses, as a bit each among all of the copy's: for a cut, every face its line crosses on the screen,
-// at any depth; for an area, every face whose middle is inside it, hidden ones to show or shown ones to hide, and when
-// hiding, only those of the nearest surface there unless what's behind is wanted too
+// at any depth, and which side of the line those near it are on; for an area, every face whose middle is inside it,
+// hidden ones to show or shown ones to hide, and when hiding, only those of the nearest surface there unless what's
+// behind is wanted too
 function chooseFaces(op, points){
   const r = renderer.domElement.getBoundingClientRect(), W = Math.round(r.width), H = Math.round(r.height);
   camera.updateMatrixWorld(); current.updateMatrixWorld(true);
   const hide = new Set(pieces.record.removed), bits = new Uint8Array(Math.ceil(pieces.total / 8));
+  const left = op === 'cut' ? new Uint8Array(bits.length) : null, right = op === 'cut' ? new Uint8Array(bits.length) : null;
   const lines = op === 'cut' ? strokeGrid(points) : null, inside = op === 'cut' ? null : areaMask(points, W, H);
   const depth = op === 'hide' && !hideBehind ? depthImage(W, H) : null, m = new THREE.Matrix4();
   let count = 0;
@@ -3176,8 +3179,11 @@ function chooseFaces(op, points){
       const a = F[3 * f], b = F[3 * f + 1], c = F[3 * f + 2];
       if (Z[a] <= near || Z[b] <= near || Z[c] <= near) continue;
       let take;
-      if (lines) take = crossed(lines, X[a], Y[a], X[b], Y[b], X[c], Y[c]);
-      else {
+      if (lines) {
+        take = crossed(lines, X[a], Y[a], X[b], Y[b], X[c], Y[c]);
+        const s = sideOf(lines, X[a], Y[a], X[b], Y[b], X[c], Y[c]), g = part.start + f;
+        if (s) (s > 0 ? left : right)[g >> 3] |= 1 << (g & 7);
+      } else {
         if (hide.has(part.labels[f]) !== (op === 'show')) continue;
         const px = Math.floor((X[a] + X[b] + X[c]) / 3), py = Math.floor((Y[a] + Y[b] + Y[c]) / 3);
         take = px >= 0 && py >= 0 && px < W && py < H && inside[py * W + px] === 1
@@ -3186,7 +3192,7 @@ function chooseFaces(op, points){
       if (take) { const g = part.start + f; bits[g >> 3] |= 1 << (g & 7); count++; }
     }
   }
-  return { bits, count };
+  return { bits, count, left, right };
 }
 function areaMask(points, W, H){
   const cv = document.createElement('canvas');
@@ -3210,7 +3216,16 @@ function strokeGrid(points){
         cells.has(key) ? cells.get(key).push(k) : cells.set(key, [k]);
       }
   }
-  return { cells, segs };
+  // how many cells away the nearest of the stroke's is, from each cell over the view (up to 8), to pass over faces far from it quickly
+  const gw = Math.ceil(renderer.domElement.clientWidth / CELL) + 1, gh = Math.ceil(renderer.domElement.clientHeight / CELL) + 1;
+  const away = new Uint8Array(gw * gh).fill(255);
+  for (const key of cells.keys()) {
+    const cx = Math.floor(key / 65536), cy = key - cx * 65536;
+    for (let x = Math.max(0, cx - 8); x <= Math.min(gw - 1, cx + 8); x++)
+      for (let y = Math.max(0, cy - 8); y <= Math.min(gh - 1, cy + 8); y++)
+        away[y * gw + x] = Math.min(away[y * gw + x], Math.max(Math.abs(x - cx), Math.abs(y - cy)));
+  }
+  return { cells, segs, away, gw, gh };
 }
 const orient = (ax, ay, bx, by, cx, cy) => (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
 const segsCross = (px, py, qx, qy, ax, ay, bx, by) => (orient(px, py, qx, qy, ax, ay) > 0) !== (orient(px, py, qx, qy, bx, by) > 0)
@@ -3232,6 +3247,33 @@ function crossed({ cells, segs }, ax, ay, bx, by, cx, cy){
           || segsCross(px, py, qx, qy, bx, by, cx, cy) || segsCross(px, py, qx, qy, cx, cy, ax, ay)) return true;
       }
   return false;
+}
+// Which side of a cut's line a face's middle is on, for faces near it (within a few of the face's own size, up to
+// 200 pixels): 1 left, -1 right, 0 too far to say. The server gives the faces around the line to the side they're on
+// (meshclean._cut), so that the edge follows it. At a bend, the side of the two segments meeting there that the turn
+// makes the near one
+function sideOf({ cells, segs, away, gw, gh }, ax, ay, bx, by, cx, cy){
+  const mx = (ax + bx + cx) / 3, my = (ay + by + cy) / 3, gx0 = Math.floor(mx / CELL), gy0 = Math.floor(my / CELL);
+  if (!(gx0 >= 0 && gy0 >= 0 && gx0 < gw && gy0 < gh) || away[gy0 * gw + gx0] > 7) return 0;
+  const x0 = Math.min(ax, bx, cx), x1 = Math.max(ax, bx, cx), y0 = Math.min(ay, by, cy), y1 = Math.max(ay, by, cy);
+  const reach = Math.min(200, 8 + 3 * Math.max(x1 - x0, y1 - y0));
+  if ((away[gy0 * gw + gx0] - 1) * CELL > reach) return 0;
+  let best = Infinity, k = -1, end = 0;
+  for (let gx = Math.floor((mx - reach) / CELL); gx <= Math.floor((mx + reach) / CELL); gx++)
+    for (let gy = Math.floor((my - reach) / CELL); gy <= Math.floor((my + reach) / CELL); gy++)
+      for (const i of cells.get(gx * 65536 + gy) || []) {
+        const [px, py, qx, qy] = segs[i], dx = qx - px, dy = qy - py, L = dx * dx + dy * dy;
+        const t = L ? Math.max(0, Math.min(1, ((mx - px) * dx + (my - py) * dy) / L)) : 0;
+        const d = Math.hypot(px + t * dx - mx, py + t * dy - my);
+        if (d < best) { best = d; k = i; end = t === 0 ? -1 : t === 1 ? 1 : 0; }
+      }
+  if (k < 0 || best > reach) return 0;
+  const side = i => { const [px, py, qx, qy] = segs[i]; return orient(px, py, qx, qy, mx, my) < 0 ? 1 : -1; };   // y down: < 0 is left
+  const j = k + end;
+  if (!end || j < 0 || j >= segs.length) return side(k);
+  const [i0, i1] = end < 0 ? [j, k] : [k, j], [px, py] = segs[i0], [vx, vy, qx, qy] = segs[i1];
+  const leftTurn = orient(px, py, vx, vy, qx, qy) < 0, s0 = side(i0), s1 = side(i1);
+  return leftTurn ? (s0 > 0 && s1 > 0 ? 1 : -1) : (s0 < 0 && s1 < 0 ? -1 : 1);
 }
 // How far the nearest shown surface is at each pixel of the view (Infinity: none), drawn again off the screen with
 // each fragment's distance in its colour, 24 bits of it, up to range. Of the stray pieces being edited, unless given
