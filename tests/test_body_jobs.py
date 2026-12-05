@@ -207,6 +207,11 @@ assert server.want_closeups(MID, {"videos": [{"url": "https://www.youtube.com/wa
                                              {"url": "https://www.youtube.com/watch?v=37bK8iEmizE"}]}) == 1
 assert asked == [("0pnI_r3BosM", [[8.0, 13.0]], "closeups", MID)], asked
 server.want_full_windows = real_want
+assert server.fullclips.kept(server.FULL_VIDEOS, "0pnI_r3BosM") == [(8.0, 13.0)], "kept for holds' detail"
+was = (d / "beta.json").read_bytes()
+(d / "beta.json").write_text(json.dumps({"videos": [{"url": "https://www.youtube.com/watch?v=37bK8iEmizE", "closeups": [{"t0": 2.0, "t1": 5.0}]}]}))
+assert server.keep_closeups_existing() >= 1 and server.fullclips.kept(server.FULL_VIDEOS, "37bK8iEmizE") == [(2.0, 5.0)]
+(d / "beta.json").write_bytes(was)
 print("close-ups asked for OK")
 
 # bodies wait for beta being found again: running, queued to look again, or still to queue for it

@@ -5012,6 +5012,24 @@ def make_lines(mid: str) -> bool:
     return True
 
 
+def keep_closeups_existing() -> int:
+    """At the start, in the background: every mesh's videos' close-ups kept from tidying (fullclips.keep()), those
+    asked for before close-ups were kept as they're asked. How many videos'."""
+    n = 0
+    for f in MESHES.glob(f"*/{beta_mod.FILE}"):
+        try:
+            for v in json.loads(f.read_text()).get("videos") or []:
+                vid = youtube_mod.video_id(v.get("url") or "")
+                windows = [[c["t0"], c["t1"]] for c in v.get("closeups") or []]
+                if vid and windows:
+                    fullclips.keep(FULL_VIDEOS, vid, windows)
+                    n += 1
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    print(f"close-ups kept for holds' detail: {n} videos", flush=True)
+    return n
+
+
 def want_closeups(mid: str, record: dict) -> int:
     """Ask volunteers for a mesh's videos' close-ups of holds being touched (beta.closeups()) at their full size, for
     the holds' detail: what isn't here or coming already (want_full_windows()). Returns how many videos were asked."""
@@ -25925,6 +25943,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     for i in range(TEXTURE_AT_ONCE):
         threading.Thread(target=texture_again_worker, daemon=True, name=f"texture-again-{i}").start()
     cleans_left()
+    threading.Thread(target=keep_closeups_existing, daemon=True, name="keep-closeups").start()
     threading.Thread(target=clean_worker, daemon=True, name="clean").start()
     for i in range(BOWL_AT_ONCE):
         threading.Thread(target=bowl_worker, daemon=True, name=f"bowl-{i}").start()
