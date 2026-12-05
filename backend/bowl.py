@@ -115,7 +115,7 @@ def mesh_points(mesh_dir: Path, most: int = MAX_POINTS, seed: int = 0):
         raise Unusable("it has no mesh to read")
     try:
         V, F, _ = meshclean._geometry(*meshclean._read_glb(path))
-    except ValueError as e:
+    except (ValueError, MemoryError) as e:
         raise Unusable(f"its mesh can't be read ({e})") from e
     V = np.asarray(V, np.float64)
     rec = meshclean.load(mesh_dir)

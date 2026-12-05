@@ -2389,6 +2389,7 @@ def pack_mesh(mid: str, urgent: bool = False) -> bool:
     with _pack_here:
         if changed():
             raise PackChanged("before it was made here")
+        meshclean.check_room(src)    # the simplifier holds it all too
         rec = glbpack.record(src)
         if not (rec and glbpack.made_for(rec, preview_faces)):
             for f in images if (rec or {}).get("unfilled") else []:
@@ -23466,6 +23467,37 @@ def notify_act(verb: str, kind: str, rid: str) -> str:
 
 NOTIFIER = notify_mod.Notifier(lambda: settings().all(), DATA / "notify.key", DATA / "notify.state", notify_act,
                                lambda line: print(line, flush=True))
+TOO_BIG_TOLD = DATA / "too-big.json"     # {GLB path: its size and time} each told of once by too_big_here()
+_too_big_lock = threading.Lock()
+
+
+def too_big_here(path: Path, why: str) -> None:
+    """meshclean.on_too_big: a mesh too big for this server's memory was left unread, by whatever step wanted it, rather than
+    have the server killed for running out (and again at every start). Logged each time; the admin's phone is told once a
+    mesh file, as the steps that read it (its cleanup, ground, backdrop...) are then left undone for it."""
+    print(f"too big to read here: {path} ({why}); the step that wanted it is left undone", flush=True)
+    st = path.stat()
+    key, mark = str(path), [st.st_size, int(st.st_mtime)]
+    with _too_big_lock:
+        try:
+            told = json.loads(TOO_BIG_TOLD.read_text())
+        except (FileNotFoundError, json.JSONDecodeError):
+            told = {}
+        if told.get(key) == mark:
+            return
+        told[key] = mark
+        TOO_BIG_TOLD.write_text(json.dumps(told))
+    try:
+        mid = path.resolve().relative_to(MESHES.resolve()).parts[0]
+        which = f"{SITE_URL}/m/{mid}" if SITE_URL else f"Mesh {mid}"
+    except ValueError:
+        which = str(path)
+    NOTIFIER.send("A mesh too big for the server's memory",
+                  f"{which}: {why}. Steps that read the whole mesh here (cleanup, ground, backdrop, ...) are skipped "
+                  f"for it, so the server isn't killed for running out of memory.", priority=3, tags=["warning"])
+
+
+meshclean.on_too_big = too_big_here
 
 
 def want_skipped() -> dict:

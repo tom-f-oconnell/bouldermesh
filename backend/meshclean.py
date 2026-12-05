@@ -41,6 +41,7 @@ HISTORY_DIR = "cleanup.history"
 MIN_SHARE = 0.01     # hide pieces with fewer faces than this share of the main piece's
 MAX_SPARSER = 5.0    # hide pieces with this many times fewer faces per area than the main piece
 MIN_CUT_PIECE = 100  # faces: smaller bits a cut leaves of a piece stay part of it, rather than becoming pieces of their own
+on_too_big: Callable[[Path, str], None] | None = None     # told of each GLB refused by check_room(): the path, and why
 BYTES_PER_FACE = 300  # what finding a mesh's pieces needs at its peak, measured, besides the GLB read whole
 _DTYPES = {5126: "<f4", 5125: "<u4", 5123: "<u2", 5121: "u1"}
 _COMPONENTS = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
@@ -59,7 +60,12 @@ def mesh_file(mesh_dir: Path) -> Path | None:
 
 
 def _read_glb(path: Path) -> tuple[dict, list[bytes]]:
-    """A GLB's JSON and its buffers: the BIN chunk, or for split textures also embedded data URIs."""
+    """A GLB's JSON and its buffers: the BIN chunk, or for split textures also embedded data URIs.
+
+    Raises:
+        MemoryError: it's too big to read and work on with the memory free here (check_room()), checked before reading it.
+    """
+    check_room(Path(path))
     with open(path, "rb") as f:
         magic, _, _ = struct.unpack("<III", f.read(12))
         if magic != 0x46546C67:
@@ -116,6 +122,17 @@ def too_big(path: Path) -> str | None:
     if need > 0.8 * free:
         return f"{faces / 1e6:.1f}M faces would need ~{need / 2**30:.1f} GB, and {free / 2**30:.1f} GB is free"
     return None
+
+
+def check_room(path: Path) -> None:
+    """Raise MemoryError, telling on_too_big first, if a GLB is too big to read and work on here (too_big())."""
+    if why := too_big(path):
+        if on_too_big:
+            try:
+                on_too_big(path, why)
+            except Exception:  # noqa: BLE001 - only the telling is lost
+                pass
+        raise MemoryError(f"{path.name} is too big to read here: {why}")
 
 
 def _accessor(j: dict, bufs: list[bytes], i: int):
@@ -274,7 +291,7 @@ def clean(mesh_dir: Path, log: Log = print, force: bool = False) -> dict | None:
         The cleanup, or None if there's no GLB here to work on, as with an untextured PLY.
 
     Raises:
-        MemoryError: the mesh is too big for the memory free here (too_big()), checked before reading it.
+        MemoryError: the mesh is too big for the memory free here (check_room()), checked before reading it.
     """
     if not force:
         existing = load(mesh_dir)
@@ -283,8 +300,6 @@ def clean(mesh_dir: Path, log: Log = print, force: bool = False) -> dict | None:
     path = mesh_file(mesh_dir)
     if not path:
         return None
-    if why := too_big(path):
-        raise MemoryError(f"too big to clean here: {why}")
     pieces, labels, counts = analyse(path)
     if load(mesh_dir) is not None:
         _remember(mesh_dir)

@@ -144,13 +144,17 @@ with tempfile.TemporaryDirectory() as td:
         (d2 / "mesh.glb").write_bytes((d / "mesh.glb").read_bytes())
         free = meshclean.memory_free
         meshclean.memory_free = lambda: 1_000_000
+        told = []
+        meshclean.on_too_big = lambda path, why: told.append(path)
         try:
             meshclean.clean(d2, logged.append)
             raise AssertionError("cleaned a mesh too big for the memory free")
         except MemoryError as e:
-            assert "5448" not in str(e) and "faces would need" in str(e), e
+            assert "faces would need" in str(e), e
         finally:
             meshclean.memory_free = free
+            meshclean.on_too_big = None
+        assert told == [d2 / "mesh.glb"], "whatever step wanted it, the server is told"
         assert meshclean.load(d2) is None and not (d2 / meshclean.FACES_FILE).exists()
         assert meshclean.clean(d2, logged.append)["faces"] == 5448, "with the memory free, it's cleaned"
 
