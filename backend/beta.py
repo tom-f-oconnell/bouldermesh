@@ -861,8 +861,18 @@ def climbing(seen: list[dict], size: float, min_frames: int) -> float:
     return went if went >= WENT * size else 0.0
 
 
-def chosen(frames: list[list[dict]], score: dict[int, float]) -> list[dict | None]:
-    """Each frame's climber, of the people in it: the one who climbed furthest while followed (climbing(), by who).
+def footed(seen: list[dict]) -> bool:
+    """Whether someone's feet were found on the mesh, in SURE_FRAMES of their frames or more: someone seen to stand on
+    the rock, unlike a spotter below whose feet are out of shot (seen: as climbing()'s)."""
+    return sum(1 for f in seen if f.get("feet") and any(f["points"].get(limb) is not None
+                                                         for limb, (kind, _, _) in LIMBS.items() if kind == "foot")) >= SURE_FRAMES
+
+
+def chosen(frames: list[list[dict]], score: dict[int, float], footed_: set | None = None) -> list[dict | None]:
+    """Each frame's climber, of the people in it: the one who climbed furthest while followed (climbing(), by who),
+    those whose feet were found on the mesh (footed_, by who: footed()) before those never seen so. A spotter's hands
+    go up under the climber over feet out of shot, and they're followed throughout, while the climber high up is
+    lost and found again as someone new, each of whom climbed less far (FynFMqt5fzA: the spotter for 20 s).
     With none of them a climber: if the video has one, someone there's no telling of (the climber, perhaps, followed
     too briefly to tell: the one chosen the frame before, else the largest), but nobody who wasn't climbing; if it
     has none at all, the one chosen in the frame before if they're still there, else the largest (as every frame's
@@ -870,7 +880,7 @@ def chosen(frames: list[list[dict]], score: dict[int, float]) -> list[dict | Non
     has = any(far > 0 for far in score.values())
     out, was = [], None
     for found in frames:
-        best = max(found, key=lambda one: score.get(one["who"], 0.0), default=None)
+        best = max(found, key=lambda one: (score.get(one["who"], 0.0) > 0 and one["who"] in (footed_ or ()), score.get(one["who"], 0.0)), default=None)
         if best is not None and score.get(best["who"], 0.0) <= 0:
             among = [one for one in found if score.get(one["who"], 0.0) == 0] if has else found
             best = next((one for one in among if one["who"] == was), among[0] if among else None)
@@ -1157,7 +1167,7 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
         for one in here:
             by_who.setdefault(one["who"], []).append(one)
     score = {who: climbing(seen, mesh.size, min_frames) for who, seen in by_who.items()}
-    picked = chosen(everyone, score)
+    picked = chosen(everyone, score, {who for who, seen in by_who.items() if footed(seen)})
     tracks = {limb: [] for limb in LIMBS}
     poses, seen = [], 0
     for t, one in zip(times, picked):

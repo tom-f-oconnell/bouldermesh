@@ -13507,6 +13507,7 @@ def body_goes(mid: str, every: bool | None = None) -> tuple[list[dict], bool]:
         return [], every
     goes = body_mod.goes_wanted(betalines.load(d), lines_of(mid, beta), every)
     sizes = mesh_videos(mid) if goes else {}
+    scale = scale_mod.load(d) if goes else None
     for go in goes:
         h, span, _ = scale_mod.stature(sizes.get(go["url"]))
         vid = youtube_mod.video_id(go["url"]) or ""
@@ -13514,17 +13515,36 @@ def body_goes(mid: str, every: bool | None = None) -> tuple[list[dict], bool]:
         if clips:
             go["clips"] = clips
         go.update(key=body_mod.key(go, mpu), mpu=mpu, stature=[h, span])
+        size = body_mod.go_size(scale, go)
+        if size:
+            go["size"] = size
     return goes, every
+
+
+def body_size(mid: str, key: str, made: dict) -> float | None:
+    """The climber's size a mesh's made body of a go was made with (its index entry's, else its file's)."""
+    if made.get("size"):
+        return made["size"]
+    try:
+        return json.loads((MESHES / mid / body_mod.GO_FILE.format(key=key)).read_text()).get("size")
+    except (OSError, ValueError):
+        return None
 
 
 def body_wanted(mid: str, every: bool | None = None) -> list[dict]:
     """The goes of a mesh whose bodies are to be made: those body_goes() gives that it hasn't made (under body.py's
-    VERSION: an older one's is kept, and shown, until it's made again) or failed to make, and whose videos are here."""
+    VERSION: an older one's is kept, and shown, until it's made again) or failed to make, and whose videos are here;
+    and those made with a climber's size off by more than body.SIZE_AGAIN from the scale step's (body.go_size()),
+    made again in place."""
     if mid in _body_failed:
         return []
     record = body_mod.load(MESHES / mid) or {}
-    have = {k for k, g in (record.get("goes") or {}).items() if g.get("version", 1) == body_mod.VERSION} | set(record.get("failed") or {})
-    return [g for g in body_goes(mid, every)[0] if g["key"] not in have and youtube_mod.cached(g["url"])]
+    made = {k: g for k, g in (record.get("goes") or {}).items() if g.get("version", 1) == body_mod.VERSION}
+    have = set(made) | set(record.get("failed") or {})
+    goes = body_goes(mid, every)[0]
+    off = {g["key"] for g in goes if g["key"] in made and g.get("size")
+           and abs((body_size(mid, g["key"], made[g["key"]]) or g["size"]) / min(max(g["size"], body_mod.SIZE_MIN), body_mod.SIZE_MAX) - 1) > body_mod.SIZE_AGAIN}
+    return [g for g in goes if (g["key"] not in have or g["key"] in off) and youtube_mod.cached(g["url"])]
 
 
 def queue_body(mid: str, every: bool = False, soon: bool = False) -> bool:
@@ -13574,7 +13594,8 @@ def take_body(out: Path, mid: str, goes: list[dict]) -> dict:
         if not go or go.get("version") != body_mod.VERSION or go.get("url") != asked[k]["url"] or not isinstance(go.get("frames"), list):
             continue
         os.replace(out / body_mod.GO_FILE.format(key=k), d / body_mod.GO_FILE.format(key=k))
-        record["goes"][k] = {**info, "made": time.time(), "version": body_mod.VERSION, "url": go["url"], "grips": go.get("grips") or []}
+        record["goes"][k] = {**info, "made": time.time(), "version": body_mod.VERSION, "url": go["url"], "grips": go.get("grips") or [],
+                             "size": go.get("size")}
     record["failed"] = {**(record.get("failed") or {}), **{k: str(v)[:300] for k, v in (back.get("failed") or {}).items() if k in asked}}
     body_tidy(mid, record)
     for k, g in asked.items():      # full-size clips of each hand's taking a hold, for its hands to be seen closely

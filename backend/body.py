@@ -100,6 +100,27 @@ def stand_ins(go: dict, mpu: float | None) -> set[str]:
     return {key(g, mpu, v) for v in range(1, VERSION + 1) for g in (go, bare)} - {key(go, mpu)}
 
 
+SIZE_AGAIN = .03    # a go's body is made again where the climber's size it was made with is off by more than this
+SIZE_MIN, SIZE_MAX = .6, 1.5    # a climber's size in a video against their stature's, at most this far either way
+
+
+def go_size(scale: dict | None, go: dict) -> float | None:
+    """A go's climber's size in its video against its stature's (solve()'s size), as the mesh's scale step measured
+    them (scale.json's estimate for the video, of many frames, with each bone's direction to the camera allowed for);
+    None where it has none. solve()'s own measure, of bones against the rock behind them, comes out short where limbs
+    point off the rock: 0.78 against the scale step's 0.93 on a steep roof (ngN8jSn0HF4), while within 10% elsewhere.
+
+    Args:
+        scale: the mesh's scale.json.
+        go: with url, mpu and stature ([height, wingspan] cm).
+    """
+    e = next((e for e in (scale or {}).get("estimates") or [] if e.get("group") == go["url"]), None)
+    per = e and (e.get("raw_metres_per_unit") or e.get("metres_per_unit"))
+    if not per or not go.get("mpu"):
+        return None
+    return round(go["mpu"] / per * (e.get("height_cm") or go["stature"][0]) / go["stature"][0], 3)
+
+
 GRAB_BEFORE, GRAB_AFTER = 1.0, 1.5     # seconds about a hand's taking a hold looked at closely, at the video's full size
 
 
@@ -262,16 +283,11 @@ def video_camera(rock: Rock, cam: dict, pose: dict, size: tuple[int, int]) -> di
 CAM_SMOOTH = 1.0    # seconds each side of a frame whose cameras' median go_cameras() gives it (single frames' wrong poses left out)
 
 
-def go_cameras(vcams: dict) -> dict:
-    """Each frame's camera as the viewer looks from it (the video's view of the go), by str(round(t, 2)): {eye, dir,
-    fov (vertical, degrees), aspect}, in the mesh's units. One focal length for the go, the one that fits its frames
-    best together (each frame's own best often differs by a step of the range, which moves its camera along its axis
-    with the zoom: the view would lunge back and forth); a frame's own best where the go's fits it much worse (a
-    zoom). Each the median of those within CAM_SMOOTH of it."""
-    import numpy as np
-    import beta
-    if not vcams:
-        return {}
+def _go_fits(vcams: dict) -> dict:
+    """Each frame's fit ([f, score, q, t, err_px], video_camera()'s fits) at one focal length for the go, the one that
+    fits its frames best together; a frame's own best where the go's fits it much worse (a zoom). Each frame's own
+    best often differs by a step of the range, which moves its camera along its axis with the zoom: by metres a frame,
+    a wide lens's flipping between two (ngN8jSn0HF4, from a tripod: its bones' lengths off by 28%)."""
     keys = sorted(vcams, key=float)
     best = {k: min(c.get("fits") or [[c["lens"]["params"][0], 1.0, c["q"], c["t"], c["err_px"]]], key=lambda x: x[1]) for k, c in vcams.items()}
     focals = sorted({round(x[0], 3) for c in vcams.values() for x in c.get("fits") or []})
@@ -280,11 +296,37 @@ def go_cameras(vcams: dict) -> dict:
         return next((x for x in c.get("fits") or [] if round(x[0], 3) == f), None)
     # each focal length's worth for the go: its fit's score against each frame's best (a frame it has none of: 3 times)
     f_go = min(focals, key=lambda f: sum((x[1] / max(best[k][1], 1e-9)) if (x := at(vcams[k], f)) else 3 for k in keys)) if focals else None
-    poses = {}
+    out = {}
     for k in keys:
-        c, b = vcams[k], best[k]
-        x = at(c, f_go) if f_go is not None else None
-        x = x if x and x[4] <= max(2 * b[4], b[4] + 1) else b
+        b = best[k]
+        x = at(vcams[k], f_go) if f_go is not None else None
+        out[k] = x if x and x[4] <= max(2 * b[4], b[4] + 1) else b
+    return out
+
+
+def steady(vcams: dict) -> dict:
+    """Each frame's own camera (video_camera()'s) at the go's focal length (_go_fits()), for the solve to see the
+    climber through cameras that agree with each other."""
+    out = {}
+    for k, x in _go_fits(vcams).items():
+        c = vcams[k]
+        W, H = c["lens"]["width"], c["lens"]["height"]
+        out[k] = {**c, "q": x[2], "t": x[3], "err_px": x[4], "lens": {**c["lens"], "params": [x[0], W / 2, H / 2]}}
+    return out
+
+
+def go_cameras(vcams: dict) -> dict:
+    """Each frame's camera as the viewer looks from it (the video's view of the go), by str(round(t, 2)): {eye, dir,
+    fov (vertical, degrees), aspect}, in the mesh's units: at one focal length for the go (_go_fits()), each the median
+    of those within CAM_SMOOTH of it."""
+    import numpy as np
+    import beta
+    if not vcams:
+        return {}
+    keys = sorted(vcams, key=float)
+    poses = {}
+    for k, x in _go_fits(vcams).items():
+        c = vcams[k]
         R = np.asarray(beta._rotation(x[2]))
         poses[k] = (-R.T @ np.asarray(x[3]), R.T @ np.array([0.0, 0, 1]), x[0], c["lens"]["width"], c["lens"]["height"])
     out, rd = {}, lambda p: [round(float(v), 4) for v in p]
@@ -624,7 +666,7 @@ class _Fit:
 
 
 def solve(rock: Rock, cams: dict, frames: list[dict], vcams: dict, sams: dict, contacts: dict, mpu: float,
-          stature: tuple[float, float], log=print, sizing: list[dict] | None = None) -> dict:
+          stature: tuple[float, float], log=print, sizing: list[dict] | None = None, size: float | None = None) -> dict:
     """The body's joints in the mesh's frame, frame by frame (each keypoint's depth along its ray, see the module).
 
     Args:
@@ -633,6 +675,8 @@ def solve(rock: Rock, cams: dict, frames: list[dict], vcams: dict, sams: dict, c
         contacts: each limb's (lh, rh, lf, rf) times on holds, [(t0, t1)].
         stature: the climber's height and wingspan, cm.
         sizing: the frames to measure the climber's size in the video from (all the video's), if not the go's.
+        size: the climber's size in the video against the stature's, where known better than from those (the mesh's
+            scale step's measure of them: go_size()).
 
     Returns:
         {size: the climber's size in the video against the stature's, frames: [{t, X: {joint: [x, y, z]}, contact,
@@ -688,7 +732,7 @@ def solve(rock: Rock, cams: dict, frames: list[dict], vcams: dict, sams: dict, c
     # the climber's size in the video: each long bone with both ends on the rock behind them, while a hand or foot is on
     # a hold, against the bone's usual length
     ratios = []
-    for f in sizing or frames:
+    for f in () if size else sizing or frames:
         if not any(on(l, f["t"]) for l in contacts):
             continue
         got = rays(f)
@@ -699,8 +743,8 @@ def solve(rock: Rock, cams: dict, frames: list[dict], vcams: dict, sams: dict, c
         for (a, b) in LIMB_OF:
             if conf[a] and conf[b] and a in d and b in d and s[a] and s[b] and abs(s[a] - s[b]) < .25 * m:
                 ratios.append(np.linalg.norm(d[a] * s[a] - d[b] * s[b]) / B[(a, b)])
-    k = float(np.median(ratios)) if len(ratios) >= 10 else 1.0
-    k = float(np.clip(k, .6, 1.5))
+    k = size if size else float(np.median(ratios)) if len(ratios) >= 10 else 1.0
+    k = float(np.clip(k, SIZE_MIN, SIZE_MAX))
     B = {kk: L * k for kk, L in B.items()}
     CHAIN = {13: (11, 15), 14: (12, 16), 15: (13, 20, 22, 24), 16: (14, 21, 23, 25), 7: (5, 9), 8: (6, 10), 9: (7,), 10: (8,),
              20: (15, 22, 24), 21: (16, 23, 25), 22: (15, 20, 24), 23: (16, 21, 25), 24: (15, 20, 22), 25: (16, 21, 23)}
@@ -1256,6 +1300,31 @@ class _Arriving:
         return self.got.values()
 
 
+NOT_CLIMBING_M = .9     # someone beta followed whose hips the solve puts this far off the rock (the median of their
+CLIMBING_M = .6         # frames), in a go where someone else's are within CLIMBING_M of it, isn't the climber: beta
+                        # followed a spotter below for 20 s of one (FynFMqt5fzA, the climber in shot all along; Dec 4, 2026)
+
+
+def not_climbing(rock: Rock, solved: dict, frames: list[dict], mpu: float) -> set:
+    """Who of the people beta followed through a go (its frames' who) isn't its climber, by how far off the rock the
+    solve puts their hips (NOT_CLIMBING_M, CLIMBING_M)."""
+    import numpy as np
+    who = {round(f["t"], 2): f.get("who") for f in frames}
+    hips: dict = {}
+    for fr in solved["frames"]:
+        if fr["X"] is not None:
+            hips.setdefault(who.get(round(fr["t"], 2)), []).append(float(rock.sdf(fr["X"][19])[0]) * mpu)
+    off = {w: float(np.median(h)) for w, h in hips.items() if w is not None}
+    if not any(d <= CLIMBING_M for d in off.values()):
+        return set()
+    return {w for w, d in off.items() if d > NOT_CLIMBING_M}
+
+
+def plural_frames(frames: list[dict], whos: set) -> str:
+    n = sum(1 for f in frames if f.get("who") in whos)
+    return f"{n} frame{'' if n == 1 else 's'}"
+
+
 def finish(rock: Rock, mesh_dir: Path, go: dict, seen: dict, log=print) -> dict:
     """A go's body (its GO_FILE's record), from what observe() found: the solve, its hands and its feet. The part on the
     CPU. go is goes_wanted()'s, with mpu (the mesh's metres a unit) and stature ([height, wingspan] cm) if its video
@@ -1272,8 +1341,13 @@ def finish(rock: Rock, mesh_dir: Path, go: dict, seen: dict, log=print) -> dict:
         import scale
         h, span, _ = scale.stature(None)
         stature = (h, span)
-    vcams, sams = seen["vcams"], seen["sams"]
-    solved = solve(rock, seen["cams"], seen["frames"], vcams, sams, seen["contacts"], mpu, stature, log, seen.get("sizing"))
+    vcams, sams = steady(seen["vcams"]), seen["sams"]
+    solved = solve(rock, seen["cams"], seen["frames"], vcams, sams, seen["contacts"], mpu, stature, log, seen.get("sizing"), go.get("size"))
+    others = not_climbing(rock, solved, seen["frames"], mpu)
+    if others:      # beta followed someone else for a while (a spotter): made again without them
+        log(f"body: {go['url']}: {plural_frames(seen['frames'], others)} of someone other than the climber left out")
+        solved = solve(rock, seen["cams"], [f for f in seen["frames"] if f.get("who") not in others], vcams, sams, seen["contacts"],
+                       mpu, stature, log, [f for f in seen.get("sizing") or [] if f.get("who") not in others] or None, go.get("size"))
     m, out = 1 / mpu, []
     rd = lambda p: [round(float(c), 4) for c in p]  # noqa: E731
     views = go_cameras(vcams)

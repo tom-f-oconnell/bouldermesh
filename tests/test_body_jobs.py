@@ -140,6 +140,25 @@ body.write_json(d / body.FILE, {**body.load(d), "goes": {}})
 (d / body.GO_FILE.format(key=go["key"])).unlink()
 print("older body kept until made again OK")
 
+# the scale step measured the climber (body.go_size()): goes carry it; a body made with a size off by more than
+# SIZE_AGAIN made again in place, one near it not
+scale_file = d / "scale.json"
+plain = scale_file.read_text()
+scale_file.write_text(json.dumps({"status": "done", "metres_per_unit": 0.5, "estimates": [{"group": A, "metres_per_unit": 0.6, "height_cm": 174.0, "n": 50}]}))
+go = server.body_goes(MID)[0][0]
+assert abs(go["size"] - 0.5 / 0.6 * 174 / go["stature"][0]) < 1e-3, go
+assert body.go_size({"estimates": [{"group": "elsewhere", "metres_per_unit": 0.6}]}, go) is None
+for size, again in ((go["size"] * 1.01, False), (go["size"] * 1.2, True)):
+    body.write_json(d / body.FILE, {**body.load(d), "goes": {go["key"]: {"url": A, "t0": 1.75, "t1": 9.25, "version": body.VERSION, "size": size}}})
+    assert bool(server.body_wanted(MID)) == again, size
+(d / body.GO_FILE.format(key=go["key"])).write_text(json.dumps({"size": go["size"] * 0.8}))     # made before sizes were kept
+body.write_json(d / body.FILE, {**body.load(d), "goes": {go["key"]: {"url": A, "t0": 1.75, "t1": 9.25, "version": body.VERSION}}})
+assert [g["key"] for g in server.body_wanted(MID)] == [go["key"]], "its file's size"
+scale_file.write_text(plain)
+body.write_json(d / body.FILE, {**body.load(d), "goes": {}})
+(d / body.GO_FILE.format(key=go["key"])).unlink()
+print("climber's size from the scale step OK")
+
 # opened: to the front of the queue, ahead of new meshes', once; its place further back is skipped after
 server._body_busy.clear()
 while not server._bodies.empty():

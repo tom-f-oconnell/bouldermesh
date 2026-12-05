@@ -125,6 +125,16 @@ go = {"t0": 2.0, "t1": 20.0}
 assert body.grab_windows(go, [{"limb": "lh", "t0": 5.0}, {"limb": "lf", "t0": 6.0}, {"limb": "rh", "t0": 2.5}, {"limb": "rh", "t0": 30.0}]) == \
     [[4.0, 6.5], [2.0, 4.0]], "hands only, within the go"
 print("full-size clips OK")
+
+# someone beta followed for a while whose hips are far off the rock while others' are near it: not the climber
+hips_at = lambda y: {19: up(y)}  # noqa: E731
+frs = [{"t": t, "who": w} for t, w in ((1.0, 1), (2.0, 1), (3.0, 2), (4.0, 2), (5.0, 3))]
+solved = {"frames": [{"t": 1.0, "X": hips_at(.3)}, {"t": 2.0, "X": hips_at(.4)}, {"t": 3.0, "X": hips_at(1.3)}, {"t": 4.0, "X": hips_at(1.2)},
+                     {"t": 5.0, "X": None}]}
+assert body.not_climbing(rock, solved, frs, 1.0) == {2}
+far = {"frames": [{**f, "X": hips_at(1.2)} for f in solved["frames"]]}
+assert body.not_climbing(rock, far, frs, 1.0) == set(), "nobody near the rock: no telling who's off it"
+print("not the climber OK")
 print("feet OK")
 
 assert body.wrist_past(0, 0, None, False) == {"flex": 0.0, "side": 0.0, "turn": 0.0}

@@ -436,6 +436,9 @@ assert [one and one["who"] for one in picked] == [small[0], small[0], small[0], 
 assert [one["who"] for one in beta.chosen(seq[:5], {big[0]: -1.0, small[0]: -1.0})] == [big[0]] * 5, "nobody climbing in the whole video: as before"
 assert [one["who"] for one in beta.chosen(seq[:5], {})] == [big[0]] * 5, "nobody climbed: the largest, as before"
 assert beta.chosen([[], seq[0]], {}) [0] is None
+picked = beta.chosen(seq[:5], {big[0]: 2.5, small[0]: 1.7}, {small[0]})
+assert [one["who"] for one in picked] == [small[0], small[0], small[0], big[0], small[0]], "seen standing on the rock first: not the spotter below"
+assert beta.footed(up) and not beta.footed([{**f, "feet": False} for f in up]) and not beta.footed(up[:3])
 print("who the climber is OK")
 
 # --- a long video gone through: 15 minutes, with a try in its first 20 s, the rock in view with nobody on it to 200 s,
