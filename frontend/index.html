@@ -3052,15 +3052,22 @@ function renderPieces(){
   const el = $('#pieces');
   syncBusy();
   $('#viewer').classList.toggle('cutting', !!pieces?.editing && !pieces.deleted);
-  if (!pieces || (!pieces.deleted && pieces.record.pieces.length < 2 && !editor) || (!pieces.editing && !pieces.deleted && !mayEditMesh(pieces.id))) { el.style.display = 'none'; return; }
+  if (!pieces || (!pieces.deleted && pieces.record.pieces.length < 2 && !editor) || (!pieces.editing && !pieces.open && !mayEditMesh(pieces.id))) { el.style.display = 'none'; return; }
   el.style.display = 'block';
-  el.classList.toggle('closed', !pieces.editing && !pieces.deleted);
+  el.classList.toggle('closed', !pieces.editing && !pieces.open);
   syncTool();
   const open = piecesOpen === pieces.id, head = foldHead('List of pieces', open);
   const bindFold = () => { el.querySelector('.vfold').onclick = () => { piecesOpen = open ? null : pieces.id; renderPieces(); }; };
+  if (pieces.deleted && !pieces.open) {     // no stray pieces to edit: its pencil opens the rest (pieces.open, not editing)
+    const what = pieces.never ? 'Showing the whole mesh' : 'Cleanup removed: showing the whole mesh';
+    el.innerHTML = `<button class="sm sec edit" aria-label="Edit it" title="Edit it: ${what}.${editor ? ' Hide its stray pieces, or choose where it opens and its picture.' : ''}">${PENCIL_ICON}</button>`;
+    el.querySelector('.edit').onclick = () => { pieces.open = true; renderPieces(); };
+    return;
+  }
   if (pieces.deleted) {
-    el.innerHTML = `${pieces.never ? 'Showing the whole mesh.' : 'Cleanup removed: showing the whole mesh.'}<div class="row"><button class="sm sec redo">${pieces.never ? 'Hide stray pieces' : 'Clean up again'}</button>${pieces.undo ? '<button class="sm sec undo" title="Bring back the cleanup as it was">Undo</button>' : ''}</div>${thumbHtml(meshesById[pieces.id])}`;
+    el.innerHTML = `<div class="phead"><div class="narrow">${pieces.never ? 'Showing the whole mesh.' : 'Cleanup removed: showing the whole mesh.'}</div><button class="sm done">Done</button></div><div class="row"><button class="sm sec redo">${pieces.never ? 'Hide stray pieces' : 'Clean up again'}</button>${pieces.undo ? '<button class="sm sec undo" title="Bring back the cleanup as it was">Undo</button>' : ''}</div>${thumbHtml(meshesById[pieces.id])}`;
     el.querySelector('.redo').onclick = redoCleanup;
+    el.querySelector('.done').onclick = () => { pieces.open = false; renderPieces(); };
     bindThumb(el);
     el.querySelector('.undo')?.addEventListener('click', undoCleanup);
     return;
@@ -3208,7 +3215,7 @@ function deleteCleanup(){
   return editStep('Removing the cleanup…', async () => {
     const rec = await cleanupApi(`/api/meshes/${pieces.id}/cleanup`, { method: 'DELETE' });
     pieces.record.removed = []; pieces.editing = false; applyPieces();
-    pieces = { id: pieces.id, deleted: true, undo: rec.undo }; frameMain(); renderPieces(); refreshMeshes();
+    pieces = { id: pieces.id, deleted: true, undo: rec.undo, open: true }; frameMain(); renderPieces(); refreshMeshes();     // still open, for Undo
   });
 }
 // The cleanup as the server now has it, after a change that may have changed each face's piece: those fetched again,
