@@ -477,6 +477,11 @@ own files) showed in 28 s, where its own files would take almost 4 minutes, and 
   are too much for finds its own. The first view is fitted too: its textures come at 2048, or at 1024, 512 or 256 if
   that's what fits with the preview's faces; a mesh whose smallest textures don't fit is shown grey, its textures on
   the note's button. A page that goes while the first view loads lowers the budget as one that goes during detail does.
+- **Baked copies.** A copy with a texture of its own (the list's `pack.baked`, per copy: glbpack's bake, for meshes whose
+  own textures' seams stop simplifying) can't take the next copy's shapes primitive by primitive, as the shapes' and
+  textures' parts differ. The viewer swaps it whole instead (`swapModel()`): the next copy comes with its own textures, at
+  the most of them that fits the budget (the full mesh's grouped textures at 256, then sharpened by view, `pack.regions`
+  saying there are any before they're loaded).
 - **Which devices get what.** Each view reports what its detail came to (every face, the middle copy or only the
   preview, and why no more: more on the button as too much, a slow link's button, the view or page lost as more came),
   with its budget and the device as its browser says: the graphics as named (an iPhone says only "Apple GPU", so its

@@ -2818,25 +2818,27 @@ function xrayed(point){
   const off = Math.hypot((p.x - f.x) * r.width / 2, (p.y - f.y) * r.height / 2), depth = -point.clone().applyMatrix4(camera.matrixWorldInverse).z;
   return off < .8 * XRAY.radius * Math.min(r.width, r.height) && depth < xrayUniforms.xrayNear.value - xrayUniforms.xrayFade.value / 2;
 }
+// A mesh of the model shown, made ready: its material lit if it has no texture, its sides, the see-through setting's
+// stencil, and its plain backs if it's one of ours
+function prepModel(o, plainBacks){
+  o.userData.model = true;      // the mesh itself, as opposed to what's drawn over it later
+  const hasColor = !!o.geometry.attributes.color;
+  // PLY/STL arrive with three's default MeshBasicMaterial; OpenMVS GLBs are also basic (unlit) but textured
+  if (!o.material?.map && (!o.material || o.material.type === 'MeshBasicMaterial' || hasColor))
+    o.material = new THREE.MeshStandardMaterial({ vertexColors: hasColor, color: hasColor ? 0xffffff : 0xb8c4d6, side: THREE.DoubleSide, roughness: .8 });
+  else o.material.side = THREE.DoubleSide;
+  const ours = plainBacks && !!(o.material.map || hasColor);
+  seeThrough(o.material, ours);
+  if (ours) addBacks(o);
+  else Object.assign(o.material, { stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp });   // for the person in front of it
+  if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();
+}
 function showObject(obj, label, plainBacks = false){
   if (current) scene.remove(current);
   clearBacks();
   xrayPicked = false;
-  obj.traverse(o => {
-    if (o.isMesh && !o.userData.hiddenPieces) {
-      o.userData.model = true;      // the mesh itself, as opposed to what's drawn over it later
-      const hasColor = !!o.geometry.attributes.color;
-      // PLY/STL arrive with three's default MeshBasicMaterial; OpenMVS GLBs are also basic (unlit) but textured
-      if (!o.material?.map && (!o.material || o.material.type === 'MeshBasicMaterial' || hasColor))
-        o.material = new THREE.MeshStandardMaterial({ vertexColors: hasColor, color: hasColor ? 0xffffff : 0xb8c4d6, side: THREE.DoubleSide, roughness: .8 });
-      else o.material.side = THREE.DoubleSide;
-      const ours = plainBacks && !!(o.material.map || hasColor);
-      seeThrough(o.material, ours);
-      if (ours) addBacks(o);
-      else Object.assign(o.material, { stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp });   // for the person in front of it
-      if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();
-    }
-  });
+  obj.userData.plainBacks = plainBacks;
+  obj.traverse(o => { if (o.isMesh && !o.userData.hiddenPieces) prepModel(o, plainBacks); });
   applySeeThrough();
   const box = mainBox(obj);
   const size = box.getSize(new THREE.Vector3()), c = box.getCenter(new THREE.Vector3());
@@ -4375,8 +4377,8 @@ async function loadMeshUrl(url, filename, label, id, local = false){
       let first = pk?.texture ? (texturesAnyway === id ? FIRST_SIDES.at(-1) : firstSide(pk)) : 0;
       const grey = !!pk?.texture && !first;
       // a page that goes while it loads (iOS drops one short of memory) has this device's budget lowered next time
-      const mark = { gpu: pk ? (pk.faces?.[lod] || 0) * GPU_FACE_BYTES + texGpu(pk.texture, first) : 0, t: Date.now(), mesh: id, lod, side: first };
-      const greyNeeds = grey ? mark.gpu + texGpu(pk.texture, FIRST_SIDES.at(-1)) : 0;
+      const mark = { gpu: pk ? (pk.faces?.[lod] || 0) * GPU_FACE_BYTES + texGpu(texOf(pk, lod), first) : 0, t: Date.now(), mesh: id, lod, side: first };
+      const greyNeeds = grey ? mark.gpu + texGpu(texOf(pk, lod), FIRST_SIDES.at(-1)) : 0;
       if (pk && !grey) try { localStorage.setItem(DETAIL_TRY, JSON.stringify(mark)); } catch {}
       setTimeout(() => { try { if (JSON.parse(localStorage.getItem(DETAIL_TRY) || 'null')?.t === mark.t) localStorage.removeItem(DETAIL_TRY); } catch {} }, 20000);
       try {
@@ -4396,7 +4398,7 @@ async function loadMeshUrl(url, filename, label, id, local = false){
         note = [`Showing it grey: even its smallest textures need more graphics memory than this device seems to have room for (about ${mb(greyNeeds)} MB).`, note].filter(Boolean).join(' ');
         greyRetry = () => { texturesAnyway = id; again(); };
       }
-      else if (pk) detail = { id, pk, v, gltf, base, url, lod, first, began, firstBytes: pk[lod] + (first && texAt(pk.texture.bytes, first)) };
+      else if (pk) detail = { id, pk, v, gltf, base, url, lod, first, began, firstBytes: pk[lod] + (first && texAt(texOf(pk, lod).bytes, first)) };
     }
     else if (ext === 'obj') {
       const manager = localManager(), loader = new OBJLoader(manager);
@@ -4473,9 +4475,12 @@ function texAt(by, side){
 // one so big that it goes grey (its textures on a button) rather than drop the page, and load it again, over and over
 const FIRST_SIDES = [2048, 1024, 512, 256];
 function firstSide(pk){
-  const budget = gpuBudget(), faces = (pk.faces?.preview ?? pk.faces?.full ?? 0) * GPU_FACE_BYTES;
-  return FIRST_SIDES.find(s => faces + texGpu(pk.texture, s) <= budget) || 0;
+  const lod = pk.preview ? 'preview' : 'full', budget = gpuBudget(), faces = (pk.faces?.[lod] ?? 0) * GPU_FACE_BYTES;
+  return FIRST_SIDES.find(s => faces + texGpu(texOf(pk, lod), s) <= budget) || 0;
 }
+// The textures a copy of a mesh (lod) shows: its own baked one (glbpack.py, for a copy that couldn't be simplified as far
+// as wanted with the mesh's own textures' seams, drawn again onto one texture of its own), or the mesh's
+const texOf = (pk, lod) => pk.baked?.[lod] || pk.texture;
 let texturesAnyway = null;      // a mesh whose textures were asked for over the budget, on the note's button
 // What this device is taken to have room for: the most for its kind, or less, if it has dropped a view since (lowerBudget())
 function gpuBudget(){
@@ -4525,28 +4530,49 @@ function showDetail(text, onclick, title = ''){
 function stopDetail(){ detailLoad?.abort.abort(); detailLoad = null; regions = null; showDetail(''); }
 function moreDetail(d){
   // what fits this device's budget of graphics memory (gpuBudget()) comes as before; the rest (over) only on a button
-  const steps = [], over = [], grouped = groupedTextures(d.gltf), t = grouped ? null : d.pk.texture, faces = d.pk.faces || {}, budget = gpuBudget();
+  const steps = [], over = [], faces = d.pk.faces || {}, budget = gpuBudget(), baked = d.pk.baked || {};
+  // a copy with a baked texture of its own (texOf()) is swapped whole for another copy, textures and all (a "swap" step)
+  const shownBaked = !!baked[d.lod], regionsN = d.pk.regions || groupedTextures(d.gltf), grouped = shownBaked ? 0 : groupedTextures(d.gltf);
+  const t = regionsN ? null : d.pk.texture;
   if (grouped) d.first = REGION_FIRST;      // and sharper as they come into view (startRegions())
-  const cost = (side, lod) => (grouped ? REGION_FIRST_GPU * grouped : texGpu(t, side)) + (faces[lod] || 0) * GPU_FACE_BYTES;
+  const texCost = (side, lod) => baked[lod] ? texGpu(baked[lod], side) : regionsN ? REGION_FIRST_GPU * regionsN : texGpu(t, side);
+  const cost = (side, lod) => texCost(side, lod) + (faces[lod] || 0) * GPU_FACE_BYTES;
   let side = d.first;
   d.view = Math.random().toString(36).slice(2, 10);
   d.side = d.first;
   d.gpu = cost(side, d.lod);
-  if (t && d.first) {
-    const want = Math.min(deviceSide(), DETAIL_SIDES.find(s => s >= t.side) || 8192);
+  // the most a copy's textures can be wanted at on this device (as for the full mesh's: one size up from its own)
+  const topSide = lod => baked[lod] ? Math.min(deviceSide(), baked[lod].side) : regionsN ? REGION_FIRST
+    : Math.min(deviceSide(), DETAIL_SIDES.find(s => s >= t.side) || 8192);
+  const texBytesAt = (lod, s) => baked[lod] ? texAt(baked[lod].bytes, s) : regionsN ? 0 : texAt(t.bytes, s);
+  const shown = shownBaked ? baked[d.lod] : t;
+  if (shown && d.first) {
+    const want = topSide(d.lod);
     let fit = want;
     while (fit > d.first && cost(fit, d.lod) > budget) fit /= 2;
-    if (fit > d.first) { steps.push({ kind: 'texture', side: fit, bytes: t.bytes[fit] || 0, gpu: cost(fit, d.lod) }); side = fit; }
-    if (want > fit) over.push({ kind: 'texture', side: want, bytes: t.bytes[want] || 0, gpu: cost(want, d.lod) });
+    if (fit > d.first) { steps.push({ kind: 'texture', side: fit, bytes: texBytesAt(d.lod, fit), gpu: cost(fit, d.lod) }); side = fit; }
+    if (want > fit && !shownBaked) over.push({ kind: 'texture', side: want, bytes: texBytesAt(d.lod, want), gpu: cost(want, d.lod) });
   }
   if (d.lod === 'preview') {
     // a phone gets a big mesh's middle copy (glbpack.py) in place of every face, as does a device that hasn't room for
     // every face; every face is offered on the button then
-    const shape = (lod, at = side) => ({ kind: 'shape', lod, bytes: d.pk[lod], gpu: cost(at, lod) });
+    const swaps = lod => shownBaked || !!baked[lod];
+    // a copy in place of the one shown, within room: its shape alone, or swapped whole at the most of its textures that fits
+    const shape = (lod, room = budget, at = side) => {
+      if (!swaps(lod)) return cost(at, lod) <= room ? { kind: 'shape', lod, bytes: d.pk[lod], gpu: cost(at, lod) } : null;
+      let fit = topSide(lod);
+      while (fit > REGION_FIRST && cost(fit, lod) > room) fit /= 2;
+      return cost(fit, lod) <= room ? { kind: 'shape', lod, swap: true, side: fit, bytes: d.pk[lod] + texBytesAt(lod, fit), gpu: cost(fit, lod) } : null;
+    };
     const mine = smallDevice() && d.pk.middle ? 'middle' : 'full';
-    if (cost(side, mine) <= budget) steps.push(shape(mine));
-    else if (d.pk.middle && mine === 'full' && cost(side, 'middle') <= budget) steps.push(shape('middle'));
-    if (!steps.some(s => s.lod === 'full')) over.push(shape('full', over[0]?.side || side));
+    const got = shape(mine) || (d.pk.middle && mine === 'full' ? shape('middle') : null);
+    if (got) steps.push(got);
+    if (!steps.some(s => s.lod === 'full')) {
+      const full = shape('full', Infinity, over.find(o => o.kind === 'texture')?.side || side);
+      // the full mesh's own textures, sharper, after it's swapped in for a baked copy
+      if (full.swap && !regionsN && topSide('full') > full.side) over.push(full, { kind: 'texture', side: topSide('full'), bytes: texBytesAt('full', topSide('full')), gpu: cost(topSide('full'), 'full') });
+      else over.push(full);
+    }
   }
   Object.assign(d, { steps, over, abort: new AbortController() });
   detailLoad = d;
@@ -4560,7 +4586,8 @@ function moreDetail(d){
 // Every face, for editing: the texture still to come, if any, and every face in place of the copy shown
 function allFaces(d){
   const full = { kind: 'shape', lod: 'full', bytes: d.pk.full, gpu: (d.gpu || 0) + ((d.pk.faces?.full || 0) - (d.pk.faces?.[d.lod] || 0)) * GPU_FACE_BYTES };
-  d.steps = [...d.steps.filter(s => s.kind === 'texture' && !s.done), full];
+  if (d.pk.baked?.[d.lod]) Object.assign(full, { swap: true, side: d.pk.regions ? REGION_FIRST : Math.min(deviceSide(), 2048) });   // its own textures with it
+  d.steps = [...d.steps.filter(s => s.kind === 'texture' && !s.done && !full.swap), full];
   d.over = (d.over || []).filter(s => s.kind !== 'shape');
   fetchDetail(d);
 }
@@ -4625,7 +4652,7 @@ async function fetchDetail(d){
     if (detailLoad !== d) return done();
     before += step.bytes;
     d.gpu = step.gpu ?? d.gpu;
-    if (step.kind === 'texture') d.side = step.side;
+    if (step.kind === 'texture' || step.swap) d.side = step.side;
   }
   done();
   offerOver(d);
@@ -4836,6 +4863,7 @@ async function regionSide(st, r, side){
 async function moreShape(d, step, progress){
   const lod = step.lod || 'full', cleanup = pieces?.id === d.id && pieces.parts ? fetchPieces(d.id, lod, d.v) : null;
   const buf = await (await fetchBlob(`${d.url}?lod=${lod}${d.v ? `&v=${d.v}` : ''}`, progress, d.abort.signal)).arrayBuffer();
+  if (step.swap) return swapModel(d, step, lod, await gltfLoader(step.side).parseAsync(buf, d.base), await cleanup);
   const full = await gltfLoader(0, true).parseAsync(buf, d.base), shapes = new Map(), got = await cleanup;
   full.scene.traverse(o => { const at = o.isMesh && full.parser.associations.get(o); if (at) shapes.set(`${at.meshes}/${at.primitives}`, o.geometry); });
   const taken = new Set();
@@ -4863,6 +4891,40 @@ async function moreShape(d, step, progress){
     if (!taken.has(o.geometry)) o.geometry.dispose();
     for (const m of [o.material].flat()) { m?.map?.dispose(); m?.dispose(); }
   });
+}
+// A copy of the mesh in place of the one shown, textures and all, where a baked copy is one of them (texOf()): the
+// shapes' primitives don't match then, as a baked copy has one texture of its own
+async function swapModel(d, step, lod, gltf, got){
+  const drop = gltf => gltf.scene.traverse(o => { if (o.isMesh) { o.geometry.dispose(); for (const m of [o.material].flat()) { m?.map?.dispose(); m?.dispose(); } } });
+  if (detailLoad !== d || !current) return drop(gltf);
+  if (texturesLost(gltf)) { drop(gltf); throw new Error(`its textures wouldn't load at ${step.side} pixels`); }
+  const editing = pieces?.id === d.id && pieces.editing, old = [];
+  regions = null;     // the shown copy's; the new one's start below, if it has them
+  current.traverse(o => { if (o.userData.model || o.userData.hiddenPieces) old.push(o); });
+  for (const o of old) {
+    o.parent.remove(o);
+    o.geometry.dispose();
+    for (const m of [o.userData.surface || o.material].flat()) { m?.map?.image?.close?.(); m?.map?.dispose(); m?.dispose(); }
+  }
+  clearBacks();
+  const plainBacks = !!current.userData.plainBacks;
+  for (const child of [...gltf.scene.children]) {
+    child.traverse(o => { if (o.isMesh) prepModel(o, plainBacks); });
+    current.add(child);
+  }
+  applySeeThrough();
+  applyWire();
+  forgetLoad(gltf);
+  d.gltf = gltf;
+  d.lod = lod;
+  if (pieces?.id === d.id && pieces.parts) {
+    const note = await attachPieces(gltf, d.id, lod, d.v, got);
+    if (note) viewNote(note);
+    if (editing && pieces?.parts) { pieces.editing = true; applyPieces(); }
+    renderPieces();
+  }
+  if (!d.pk.baked?.[lod] && groupedTextures(gltf)) startRegions(d);
+  woke();
 }
 document.querySelectorAll('#detailmode button').forEach(b => b.onclick = () => {
   detailChoice = b.dataset.detail;
