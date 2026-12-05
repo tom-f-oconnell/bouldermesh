@@ -3753,7 +3753,8 @@ function madeHtml(m){
   if (t.harvest_seconds) parts.push(`${min(t.harvest_seconds)} harvest before`);
   return `<div>${parts.join('; ')}${t.from_log ? ' (from its log)' : ''}.</div>`;
 }
-const SIZE_BY = { video: 'climbers\' limbs in videos', photos: 'climbers\' limbs in photos', standing: 'people standing near it', stated: 'Mountain Project\'s height', object: 'the object of known size', phone: 'the phone\'s motion tracking' };
+// what its size came from (scale.summary()'s by: the estimate it landed on)
+const SIZE_BY = { video: "a video's climber", photos: 'climbers in photos', standing: 'standing people', stated: 'MP', object: 'an object of known size', phone: "the phone's tracking" };
 // Whether a capture's mesh stops well above the ground by it: it's a piece of the rock, and its height isn't the rock's
 const partOfRock = m => m.ground?.gap_m >= .3;
 function sizeHtml(m){
@@ -3763,11 +3764,13 @@ function sizeHtml(m){
   if (['queued', 'running'].includes(s.status)) return `<div><b>Size:</b> finding it${s.progress ? `: ${esc(s.progress)}` : ''}…</div>`;
   if (!s.metres_per_unit || !s.height_m) return `<div><b>Size:</b> ${esc(s.status === 'done' ? 'not clear' : s.status)}.${again('Try again')}</div>`;
   const r = s.height_m / s.metres_per_unit, lo = s.low * r, hi = s.high * r, mp = s.stated;
-  const from = [s.videos ? `${s.videos} video${s.videos === 1 ? '' : 's'}${s.climbers ? `, <span title="Climbers whose height or wingspan their video or channel states, or who were measured against other rocks they climb and corrected by how far off they came out there">${s.climbers} by known climbers</span>` : ''}` : '', s.photos ? 'photos' : '', s.standing ? `${s.standing} standing` : ''].filter(Boolean).join(', ')
-    + (s.object ? `${s.videos || s.photos || s.standing ? '; ' : ''}${esc(s.object.what)} measured ${s.object.n} time${s.object.n === 1 ? '' : 's'}` : '');
   const dp = imperial() ? 0 : 1;
-  return `<div><b>Size:</b> ~${fmtLen(s.height_m, dp)} tall${partOfRock(m) ? ", what's meshed," : ''} (${fmtLen(lo, dp)}–${fmtLen(hi, dp)}), mostly by ${SIZE_BY[s.method] || s.method}${from ? ` (${from})` : ''}.`
-    + `${mp ? ` <span title="Mountain Project's height for it">MP</span>: ${fmtLen(mp.m, dp)}.` : ''}${again('Find again')}</div>`;
+  // what it came from, and what else was weighed with it
+  const among = [s.videos ? `${s.videos} video${s.videos === 1 ? '' : 's'}${s.climbers ? ` (<span title="Climbers whose height or wingspan their video or channel states, or who were measured against other rocks they climb and corrected by how far off they came out there">${s.climbers} known climber${s.climbers === 1 ? '' : 's'}</span>)` : ''}` : '',
+    s.photos ? 'photos' : '', s.standing ? `${s.standing} standing` : '', s.object ? `${esc(s.object.what)} ×${s.object.n}` : '',
+    mp ? `<span title="Mountain Project's height for it">MP</span> ${fmtLen(mp.m, dp)}` : ''].filter(Boolean).join(', ');
+  return `<div><b>Size:</b> ~${fmtLen(s.height_m, dp)} tall${partOfRock(m) ? ", what's meshed," : ''} (${fmtLen(lo, dp)}–${fmtLen(hi, dp)}), by ${SIZE_BY[s.by || s.method] || s.by || s.method}${among ? `, among ${among}` : ''}.`
+    + `${again('Find again')}</div>`;
 }
 function bindSize(el, m){
   if (['queued', 'running'].includes(m.scale?.status)) watchSize(m.id);

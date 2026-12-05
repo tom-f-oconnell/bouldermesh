@@ -24,6 +24,7 @@ design.md has how far these agree.
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 from pathlib import Path
@@ -920,6 +921,11 @@ def summary(record: dict | None) -> dict | None:
         record = {**record, **record["previous"], "status": record.get("status"), "progress": record.get("progress"), "earlier": True}
     out = {k: record.get(k) for k in ("status", "progress", "metres_per_unit", "low", "high", "method", "height_m", "earlier", "phone")}
     kinds = [e["kind"] for e in record.get("estimates") or []]
+    # the kind of the estimate the weighted median landed on (combine()): where its size comes from, which the kind
+    # weighing most (method) needn't be, when that kind's estimates are spread either side of it
+    near = min(record.get("estimates") or [], default=None, key=lambda e: abs(math.log(e["metres_per_unit"] / record["metres_per_unit"]))) \
+        if record.get("metres_per_unit") else None
+    out["by"] = near["kind"] if near else out.get("method")
     out.update(videos=kinds.count("video"), photos="photos" in kinds,
                # videos whose climber is known: their height or wingspan stated, or their factor learned (climberscale.py)
                climbers=sum(1 for e in record.get("estimates") or [] if e["kind"] == "video" and (e.get("climber") or e.get("stated") or e.get("span_stated"))),
