@@ -1,0 +1,70 @@
+From 2f61d8dba28fefb5bd4d86fff3d91112b851c554 Mon Sep 17 00:00:00 2001
+From: Tom O'Connell <toconnel@caltech.edu>
+Date: Fri, 4 Dec 2026 14:23:17 -0800
+Subject: [PATCH 2/4] texture: local seam leveling visits only each patch's own
+ seam vertices
+
+LocalSeamLeveling() scanned every seam vertex for every patch, so its time grew with
+the number of patches times the number of seam vertices: on a 25.7M-face mesh with
+1.18M patches it ran for many hours. Each patch's seam vertices are now listed once,
+in the same order, so the result is unchanged (byte-identical textures on a 513k-face
+test, single-threaded) and the step's time grows with the patches.
+---
+ libs/MVS/SceneTexture.cpp | 33 ++++++++++++++++++++++++++++-----
+ 1 file changed, 28 insertions(+), 5 deletions(-)
+
+diff --git a/libs/MVS/SceneTexture.cpp b/libs/MVS/SceneTexture.cpp
+index 915be8e..9f9621c 100644
+--- a/libs/MVS/SceneTexture.cpp
++++ b/libs/MVS/SceneTexture.cpp
+@@ -1989,6 +1989,31 @@ void MeshTexture::LocalSeamLeveling()
+ 	ASSERT(!seamVertices.empty());
+ 	const unsigned numPatches(texturePatches.size()-1);
+ 
++	// list the seam vertices of each patch (those shared with at least one other patch), in the order of
++	// seamVertices, so that each patch below visits only its own seam vertices instead of scanning all of them
++	// (which made this step take time proportional to the number of patches times the number of seam vertices)
++	std::vector<uint32_t> firstSeamVertex(numPatches+1, 0);
++	for (const SeamVertex& seamVertex: seamVertices) {
++		if (seamVertex.patches.size() < 2)
++			continue;
++		for (const SeamVertex::Patch& patch: seamVertex.patches)
++			if (patch.idxPatch < numPatches)
++				++firstSeamVertex[patch.idxPatch+1];
++	}
++	for (unsigned i=0; i<numPatches; ++i)
++		firstSeamVertex[i+1] += firstSeamVertex[i];
++	std::vector<uint32_t> patchSeamVertices(firstSeamVertex[numPatches]); {
++		std::vector<uint32_t> next(firstSeamVertex.begin(), firstSeamVertex.end()-1);
++		FOREACH(idxSeamVertex, seamVertices) {
++			const SeamVertex& seamVertex = seamVertices[idxSeamVertex];
++			if (seamVertex.patches.size() < 2)
++				continue;
++			for (const SeamVertex::Patch& patch: seamVertex.patches)
++				if (patch.idxPatch < numPatches)
++					patchSeamVertices[next[patch.idxPatch]++] = (uint32_t)idxSeamVertex;
++		}
++	}
++
+ 	// adjust texture patches locally, so that the border continues smoothly inside the patch
+ 	Util::Progress progress(_T("Leveled patch borders"), numPatches);
+ 	#ifdef TEXOPT_USE_OPENMP
+@@ -2022,12 +2047,10 @@ void MeshTexture::LocalSeamLeveling()
+ 		// render the patch border meeting neighbor patches
+ 		const Sampler sampler;
+ 		const TexCoord offset(texturePatch.rect.tl());
+-		for (const SeamVertex& seamVertex0: seamVertices) {
+-			if (seamVertex0.patches.size() < 2)
+-				continue;
++		for (uint32_t k=firstSeamVertex[idxPatch]; k<firstSeamVertex[idxPatch+1]; ++k) {
++			const SeamVertex& seamVertex0 = seamVertices[patchSeamVertices[k]];
+ 			const uint32_t idxVertPatch0(seamVertex0.patches.Find(idxPatch));
+-			if (idxVertPatch0 == SeamVertex::Patches::NO_INDEX)
+-				continue;
++			ASSERT(idxVertPatch0 != SeamVertex::Patches::NO_INDEX);
+ 			const SeamVertex::Patch& patch0 = seamVertex0.patches[idxVertPatch0];
+ 			const TexCoord p0(patch0.proj - offset);
+ 			// for each edge of this vertex belonging to this patch...
+-- 
+2.53.0
+

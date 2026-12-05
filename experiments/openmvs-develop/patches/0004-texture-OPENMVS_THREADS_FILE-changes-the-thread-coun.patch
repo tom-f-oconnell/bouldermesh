@@ -1,0 +1,197 @@
+From e273a7840423bef3bd6e7e8b4d20a6b289049b6f Mon Sep 17 00:00:00 2001
+From: Tom O'Connell <toconnel@caltech.edu>
+Date: Fri, 4 Dec 2026 23:07:35 -0800
+Subject: [PATCH 4/4] texture: OPENMVS_THREADS_FILE changes the thread count of
+ a running TextureMesh between blocks of work
+
+---
+ libs/MVS/SceneTexture.cpp | 28 ++++++++++++++--
+ libs/MVS/TextureThreads.h | 70 +++++++++++++++++++++++++++++++++++++++
+ libs/Math/LBP.h           |  3 ++
+ 3 files changed, 98 insertions(+), 3 deletions(-)
+ create mode 100644 libs/MVS/TextureThreads.h
+
+diff --git a/libs/MVS/SceneTexture.cpp b/libs/MVS/SceneTexture.cpp
+index 9e54a7a..77dfc26 100644
+--- a/libs/MVS/SceneTexture.cpp
++++ b/libs/MVS/SceneTexture.cpp
+@@ -33,6 +33,7 @@
+ #include "Scene.h"
+ #include <halfmesh/RectPacking.h>
+ #include <halfmesh/Util/Raster.h>
++#include "TextureThreads.h"
+ // connected components
+ #include <boost/graph/adjacency_list.hpp>
+ #include <boost/graph/connected_components.hpp>
+@@ -126,6 +127,7 @@ using namespace MVS;
+ 
+ // inference algorithm
+ #if TEXOPT_INFERENCE == TEXOPT_INFERENCE_LBP
++#define LBP_ITERATION_HOOK() MVS::TextureThreads::Check()
+ #include "../Math/LBP.h"
+ namespace MVS {
+ constexpr LBPInference::EnergyType LBPMaxEnergy(1);
+@@ -576,8 +578,13 @@ bool MeshTexture::ListCameraFaces(FaceDataViewArr& facesDatas, float fOutlierThr
+ 	DepthMap depthMap;
+ 	#ifdef TEXOPT_USE_OPENMP
+ 	bool bAbort(false);
++	// a block of views at a time, so that the threads file is read between them
++	const int_t nViewsBlock(256);
++	for (int_t idxBlock=0; idxBlock<(int_t)views.size() && !bAbort; idxBlock+=nViewsBlock) {
++	TextureThreads::Check();
++	const int_t idxBlockEnd(MINF((int_t)views.size(), idxBlock+nViewsBlock));
+ 	#pragma omp parallel for private(faceMap, depthMap)
+-	for (int_t idx=0; idx<(int_t)views.size(); ++idx) {
++	for (int_t idx=idxBlock; idx<idxBlockEnd; ++idx) {
+ 		#pragma omp flush (bAbort)
+ 		if (bAbort) {
+ 			++progress;
+@@ -703,6 +710,7 @@ bool MeshTexture::ListCameraFaces(FaceDataViewArr& facesDatas, float fOutlierThr
+ 		++progress;
+ 	}
+ 	#ifdef TEXOPT_USE_OPENMP
++	}
+ 	if (bAbort)
+ 		return false;
+ 	#endif
+@@ -1648,8 +1656,12 @@ void MeshTexture::GlobalSeamLeveling()
+ 	// adjust texture patches using the correction colors
+ 	Util::Progress progress(_T("Leveled patches globally"), numPatches);
+ 	#ifdef TEXOPT_USE_OPENMP
++	// a block of patches at a time, so that the threads file is read between them
++	for (int iBlock=0; iBlock<(int)numPatches; iBlock+=1024) {
++	TextureThreads::Check();
++	const int iBlockEnd(MINF((int)numPatches, iBlock+1024));
+ 	#pragma omp parallel for schedule(dynamic)
+-	for (int i=0; i<(int)numPatches; ++i) {
++	for (int i=iBlock; i<iBlockEnd; ++i) {
+ 	#else
+ 	for (unsigned i=0; i<numPatches; ++i) {
+ 	#endif
+@@ -1696,6 +1708,9 @@ void MeshTexture::GlobalSeamLeveling()
+ 		}
+ 		++progress;
+ 	}
++	#ifdef TEXOPT_USE_OPENMP
++	}
++	#endif
+ 	progress.close();
+ }
+ 
+@@ -2017,8 +2032,12 @@ void MeshTexture::LocalSeamLeveling()
+ 	// adjust texture patches locally, so that the border continues smoothly inside the patch
+ 	Util::Progress progress(_T("Leveled patch borders"), numPatches);
+ 	#ifdef TEXOPT_USE_OPENMP
++	// a block of patches at a time, so that the threads file is read between them
++	for (int iBlock=0; iBlock<(int)numPatches; iBlock+=1024) {
++	TextureThreads::Check();
++	const int iBlockEnd(MINF((int)numPatches, iBlock+1024));
+ 	#pragma omp parallel for schedule(dynamic)
+-	for (int i=0; i<(int)numPatches; ++i) {
++	for (int i=iBlock; i<iBlockEnd; ++i) {
+ 	#else
+ 	for (unsigned i=0; i<numPatches; ++i) {
+ 	#endif
+@@ -2130,6 +2149,9 @@ void MeshTexture::LocalSeamLeveling()
+ 		}
+ 		++progress;
+ 	}
++	#ifdef TEXOPT_USE_OPENMP
++	}
++	#endif
+ 	progress.close();
+ }
+ 
+diff --git a/libs/MVS/TextureThreads.h b/libs/MVS/TextureThreads.h
+new file mode 100644
+index 0000000..cf33981
+--- /dev/null
++++ b/libs/MVS/TextureThreads.h
+@@ -0,0 +1,70 @@
++/*
++* TextureThreads.h
++*
++* Lets a long TextureMesh run change how many threads it uses while it runs: if the environment variable
++* OPENMVS_THREADS_FILE names a file, the number in it (when there is one, from 1 to 1024) becomes OpenMP's thread
++* count. The file is read at most every 2 seconds, and only between parallel regions, by the thread that starts them;
++* long loops are run in blocks (ParallelFor) so that a change takes effect within one block.
++*/
++
++#ifndef _MVS_TEXTURETHREADS_H_
++#define _MVS_TEXTURETHREADS_H_
++
++#include <algorithm>
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#ifdef _USE_OPENMP
++#include <omp.h>
++#endif
++
++namespace MVS {
++namespace TextureThreads {
++
++// read the threads file, if it is time to, and use the number of threads it gives
++inline void Check() {
++	#ifdef _USE_OPENMP
++	static const char* const path(std::getenv("OPENMVS_THREADS_FILE"));
++	if (path == NULL || *path == '\0' || omp_in_parallel())
++		return;
++	typedef std::chrono::steady_clock Clock;
++	static Clock::time_point next;
++	const Clock::time_point now(Clock::now());
++	if (now < next)
++		return;
++	next = now + std::chrono::seconds(2);
++	FILE* const f(std::fopen(path, "r"));
++	if (f == NULL)
++		return;
++	int n(0);
++	const bool ok(std::fscanf(f, "%d", &n) == 1);
++	std::fclose(f);
++	if (!ok || n < 1 || n > 1024)
++		return;
++	const int had(omp_get_max_threads());
++	if (n != had) {
++		omp_set_num_threads(n);
++		LOG(_T("Threads changed: %d -> %d"), had, n);
++	}
++	#endif
++}
++
++// run body(i) for every i in [0, n), in parallel with dynamic scheduling, a block of indices at a time,
++// checking the threads file between blocks
++template <typename Body>
++inline void ParallelFor(int64_t n, const Body& body, int64_t block=1024) {
++	for (int64_t begin=0; begin<n; begin+=block) {
++		Check();
++		const int64_t end(std::min(n, begin+block));
++		#ifdef _USE_OPENMP
++		#pragma omp parallel for schedule(dynamic)
++		#endif
++		for (int64_t i=begin; i<end; ++i)
++			body(i);
++	}
++}
++
++} // namespace TextureThreads
++} // namespace MVS
++
++#endif // _MVS_TEXTURETHREADS_H_
+diff --git a/libs/Math/LBP.h b/libs/Math/LBP.h
+index 61df968..8af56d0 100644
+--- a/libs/Math/LBP.h
++++ b/libs/Math/LBP.h
+@@ -151,6 +151,9 @@ public:
+ 			newMsgs.assign(numMsgs, EnergyType(0));
+ 		}
+ 		for (unsigned i = 0; i < num_iterations; ++i) {
++			#ifdef LBP_ITERATION_HOOK
++			LBP_ITERATION_HOOK(); // called between iterations, outside any parallel region
++			#endif
+ 			#ifdef LBP_USE_OPENMP
+ 			#pragma omp parallel for
+ 			#endif
+-- 
+2.53.0
+

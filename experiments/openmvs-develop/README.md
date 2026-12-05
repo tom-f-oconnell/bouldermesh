@@ -55,3 +55,23 @@ Develop's densify and meshing were quicker on every project. Its TextureMesh was
 our speedups) and failed on cf58 only because it lacks our `--patch-packing-heuristic 300`: the patch must be ported
 first. Renders of each from the same views are on the Dev tab ("OpenMVS develop vs ours: same photos, same views"):
 develop's meshes have raggeder edges and more holes on some.
+
+## Our patches on develop (patches/, applied by the Dockerfile)
+
+Ported from `patches/openmvs-texture.patch` (v2.4.0) on Dec 4, as commits on 8dad1e7 (branch `bouldermesh-develop` in
+~/src/openMVS):
+
+1. progress of the long atlas stages at verbosity 3;
+2. local seam levelling visits only each patch's own seam vertices (8.1 s to 1.3 s on a 740k-face scene);
+3. overlapping patches merged view by view, from each view's patches sorted by their left edge;
+4. `OPENMVS_THREADS_FILE`: a running TextureMesh's thread count, read between blocks of work.
+
+Not ported: the LBP labelling's O(views) messages (upstream since 610562a) and the one-pass packing
+(`--patch-packing-heuristic 300`): develop packs patches' masks in spatial groups instead, and has no such option, so
+the pipeline mustn't pass it to develop. On the 740k-face scene the ported build's textures match unpatched develop's
+(median colour difference 0.5 of 255) and it took 36 s against 39 s.
+
+Rebuilding after changing them needn't take hours: run the built image (bm-mvs-develop:8dad1e7), copy the changed
+sources into /opt/openMVS, `cmake --build` and `cmake --install` each of build-OFF and build-ON, and `docker commit` it
+(as bm-mvs-develop:8dad1e7-bm, which `bundle.sh <dir> 8dad1e7-bm` takes).
+

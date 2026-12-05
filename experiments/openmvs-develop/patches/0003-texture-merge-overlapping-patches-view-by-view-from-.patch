@@ -1,0 +1,123 @@
+From 94693eac63328eafd96c9d7ecff504d8c8f0e699 Mon Sep 17 00:00:00 2001
+From: Tom O'Connell <toconnel@caltech.edu>
+Date: Fri, 4 Dec 2026 23:06:52 -0800
+Subject: [PATCH 3/4] texture: merge overlapping patches view by view, from
+ each view's patches sorted by their left edge
+
+---
+ libs/MVS/SceneTexture.cpp | 94 ++++++++++++++++++++++++++++++---------
+ 1 file changed, 72 insertions(+), 22 deletions(-)
+
+diff --git a/libs/MVS/SceneTexture.cpp b/libs/MVS/SceneTexture.cpp
+index 9f9621c..9e54a7a 100644
+--- a/libs/MVS/SceneTexture.cpp
++++ b/libs/MVS/SceneTexture.cpp
+@@ -2339,33 +2339,83 @@ bool MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
+ 		}
+ 	}
+ 
+-	// merge texture patches with overlapping rectangles
+-	Util::Progress progressMerge(_T("Merged overlapping patches"), texturePatches.size()-1);
+-	for (unsigned i=0; i<texturePatches.size()-1; ++i) {
+-		progressMerge.display(i);
+-		TexturePatch& texturePatchBig = texturePatches[i];
+-		for (unsigned j=1; j<texturePatches.size(); ++j) {
+-			if (i == j)
+-				continue;
+-			TexturePatch& texturePatchSmall = texturePatches[j];
+-			if (texturePatchBig.label != texturePatchSmall.label)
+-				continue;
+-			if (!IsContainedIn(texturePatchSmall.rect, texturePatchBig.rect))
++	// merge texture patches with overlapping rectangles: each patch whose rectangle is inside another's of the same view
++	// joins that one (with what it has joined), as before; but each is compared only with those of its own view whose
++	// rectangles start inside its own, found from the view's patches sorted by their left edge, rather than with every
++	// other patch (1.2M patches: 12-31 minutes, then about a second). The last patch, of faces no view sees, stays last.
++	{
++	const unsigned numPatches(texturePatches.size()-1);
++	std::vector<uint32_t> order(numPatches);
++	for (uint32_t i=0; i<numPatches; ++i)
++		order[i] = i;
++	std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
++		const TexturePatch& pa = texturePatches[a];
++		const TexturePatch& pb = texturePatches[b];
++		if (pa.label != pb.label)
++			return pa.label < pb.label;
++		if (pa.rect.x != pb.rect.x)
++			return pa.rect.x < pb.rect.x;
++		return a < b;
++	});
++	std::vector<uint8_t> joined(numPatches, 0);
++	Util::Progress progressMerge(_T("Merged overlapping patches"), numPatches);
++	for (unsigned start=0; start<numPatches; ) {
++		const Label label(texturePatches[order[start]].label);
++		unsigned end(start);
++		while (end < numPatches && texturePatches[order[end]].label == label)
++			++end;
++		for (unsigned a=start; a<end; ++a) {
++			progressMerge.display(a);
++			const uint32_t i(order[a]);
++			if (joined[i])
+ 				continue;
+-			// translate texture coordinates
+-			const TexCoord offset(texturePatchSmall.rect.tl()-texturePatchBig.rect.tl());
+-			for (const FIndex idxFace: texturePatchSmall.faces) {
+-				TexCoord* texcoords = faceTexcoords.data()+idxFace*3;
+-				for (int v=0; v<3; ++v)
+-					texcoords[v] += offset;
++			TexturePatch& texturePatchBig = texturePatches[i];
++			const int left(texturePatchBig.rect.x), right(texturePatchBig.rect.x+texturePatchBig.rect.width);
++			// the first of this view's patches starting at or right of this one's left edge
++			unsigned b = (unsigned)(std::lower_bound(order.begin()+start, order.begin()+end, left, [&](uint32_t k, int x) {
++				return texturePatches[k].rect.x < x; }) - order.begin());
++			for (; b<end && texturePatches[order[b]].rect.x <= right; ++b) {
++				const uint32_t j(order[b]);
++				if (j == i || joined[j])
++					continue;
++				TexturePatch& texturePatchSmall = texturePatches[j];
++				if (!IsContainedIn(texturePatchSmall.rect, texturePatchBig.rect))
++					continue;
++				// translate texture coordinates
++				const TexCoord offset(texturePatchSmall.rect.tl()-texturePatchBig.rect.tl());
++				for (const FIndex idxFace: texturePatchSmall.faces) {
++					TexCoord* texcoords = faceTexcoords.data()+idxFace*3;
++					for (int v=0; v<3; ++v)
++						texcoords[v] += offset;
++				}
++				// join faces lists
++				texturePatchBig.faces.JoinRemove(texturePatchSmall.faces);
++				joined[j] = 1;
+ 			}
+-			// join faces lists
+-			texturePatchBig.faces.JoinRemove(texturePatchSmall.faces);
+-			// remove the small patch
+-			texturePatches.RemoveAtMove(j--);
+ 		}
++		start = end;
+ 	}
+ 	progressMerge.close();
++	// the patches joined to others removed, the rest in the order they were in, and the last after them
++	const auto moveTo = [&](uint32_t dst, uint32_t src) {
++		TexturePatch& d = texturePatches[dst];
++		TexturePatch& s = texturePatches[src];
++		d.label = s.label;
++		d.rect = s.rect;
++		d.faces.Swap(s.faces);
++	};
++	uint32_t kept(0);
++	for (uint32_t i=0; i<numPatches; ++i) {
++		if (joined[i])
++			continue;
++		if (kept != i)
++			moveTo(kept, i);
++		++kept;
++	}
++	if (kept != numPatches)
++		moveTo(kept, numPatches);
++	texturePatches.RemoveLast(texturePatches.size()-(kept+1));
++	}
+ 
+ 	// create texture
+ 	{
+-- 
+2.53.0
+
