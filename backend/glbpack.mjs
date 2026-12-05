@@ -39,9 +39,29 @@ const UNSUPPORTED = ['KHR_draco_mesh_compression', 'EXT_meshopt_compression', 'K
 
 function readGlb(buf) {
   if (buf.readUInt32LE(0) !== GLB || buf.readUInt32LE(16) !== JSON_CHUNK) throw new Error('not a GLB file');
-  const n = buf.readUInt32LE(12), json = JSON.parse(buf.toString('utf8', 20, 20 + n)), at = 20 + n;
+  const n = buf.readUInt32LE(12), at = 20 + n, { text, inline } = withoutBuffers(buf.subarray(20, at));
+  const json = JSON.parse(text);
   const bin = at + 8 <= buf.length && buf.readUInt32LE(at + 4) === BIN_CHUNK ? buf.subarray(at + 8, at + 8 + buf.readUInt32LE(at)) : null;
-  return { json, bin };
+  return { json, bin, inline };
+}
+
+// A GLB's JSON as text, with the buffers in data URIs (as OpenMVS writes those of each texture but the first) taken out
+// and decoded each on its own, in inline by the INLINE uri that takes its place: all together they can be longer than a
+// string can be (512 MB), as a capture's 25.7M faces were in 866 MB of JSON
+const INLINE = 'bm-inline:';
+function withoutBuffers(chunk) {
+  const parts = [], inline = [], start = Buffer.from('"data:application/');
+  let from = 0;
+  for (let i = chunk.indexOf(start); i >= 0; i = chunk.indexOf(start, from)) {
+    const end = chunk.indexOf(0x22, i + 1), comma = chunk.indexOf(0x2c, i);
+    if (end < 0) throw new Error('a data URI in the GLB\'s JSON doesn\'t end');
+    if (comma < 0 || comma > end || chunk.toString('latin1', comma - 7, comma) !== ';base64') { from = end + 1; continue; }
+    parts.push(chunk.subarray(from, i), Buffer.from(`"${INLINE}${inline.length}"`));
+    inline.push(Buffer.from(chunk.toString('latin1', comma + 1, end), 'base64'));
+    from = end + 1;
+  }
+  parts.push(chunk.subarray(from));
+  return { text: Buffer.concat(parts).toString('utf8'), inline };
 }
 
 // A buffer: the BIN chunk, or one in a data URI, as OpenMVS writes the second when it splits a texture in two
@@ -50,6 +70,7 @@ function buffer(src, b) {
   if (src.buffers[b]) return src.buffers[b];
   const uri = src.json.buffers[b].uri;
   if (uri === undefined && b === 0 && src.bin) return src.buffers[b] = src.bin;
+  if (uri?.startsWith(INLINE)) return src.buffers[b] = src.inline[+uri.slice(INLINE.length)];
   const data = /^data:[^,]*;base64,(.*)$/s.exec(uri || '');
   if (!data) throw new Error('only geometry inside the GLB is supported');
   return src.buffers[b] = Buffer.from(data[1], 'base64');
