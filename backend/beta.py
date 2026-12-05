@@ -105,7 +105,15 @@ CLOSE_HAND = 0.12       # a hand this share of a frame's width across, or more, 
 CLOSE_HAND_MOST = 0.6   # and less than this: the detector boxes whole frames of bare rock close up as hands
 TIPS = (4, 8, 12, 16, 20)   # the hand model's fingertips, thumb first
 TIPS_LEAST = 3          # fingertips met on the mesh for a hand close up to be placed
-TOUCH_VERSION = 1       # how hands close up are found (close_hands(), touch_point()): a video's entry keeps it (touched)
+TOUCH_VERSION = 2       # how hands close up are found (close_hands(), touch_point()): a video's entry keeps it (touched);
+                        # 2: and the close-ups' clearest frames and hands (closeups())
+CLOSE_GAP = 2.0         # seconds without a hand close up that part one close-up shot from the next
+CLOSE_PAD = 2.0         # seconds either side of a close-up shot looked through for its clearest frames
+CLEAR_MOST = 4          # a close-up's clearest frames kept, at most (closeups()),
+CLEAR_APART = 0.75      # this many seconds apart at least,
+SAME_VIEW = 0.6         # whose small grey copies correlate this well with one of the shot's, at least
+HAND_GROW = 0.35        # a hand's mask: its keypoints' hull made this share larger about its middle (the hull runs along
+                        # the bones, inside the skin)
 # Halpe26 keypoints: wrists 9, 10; elbows 7, 8; ankles 15, 16; big toes 20, 21
 LIMBS = {"lh": ("hand", 9, 7), "rh": ("hand", 10, 8), "lf": ("foot", 15, 20), "rf": ("foot", 16, 21)}
 KP_MIN = 0.3            # keypoint scores below this aren't used
@@ -1140,17 +1148,90 @@ def _hand_model(log: Log):
                 backend="onnxruntime", device="cpu")
 
 
-def close_hands(model, im, people_boxes=()) -> list[tuple]:
-    """The hands close up in a frame (CLOSE_HAND, CLOSE_HAND_MOST): each one's fingertips (TIPS) as [(x, y) or None],
-    those the hand model is sure enough of (KP_MIN), where it's sure of the wrist too. Not one in a person's box
-    (people_boxes: of those all in view, as someone talking with their hands together in front of the boulder)."""
+def close_hands(model, im, people_boxes=(), boxes=None) -> list[dict]:
+    """The hands close up in a frame (CLOSE_HAND, CLOSE_HAND_MOST), where the hand model is sure of the wrist: each
+    {tips: its fingertips (TIPS) as [(x, y) or None], those it's sure enough of (KP_MIN); hull: its keypoints' convex
+    hull [[x, y]]}. Not one in a person's box (people_boxes: of those all in view, as someone talking with their hands
+    together in front of the boulder). boxes: the hand detector's of the frame, if already found."""
+    import cv2
+    import numpy as np
     W = im.shape[1]
-    boxes = [b for b in model.det_model(im) if CLOSE_HAND * W <= b[2] - b[0] < CLOSE_HAND_MOST * W
+    boxes = [b for b in (model.det_model(im) if boxes is None else boxes) if CLOSE_HAND * W <= b[2] - b[0] < CLOSE_HAND_MOST * W
              and not any(p[0] <= (b[0] + b[2]) / 2 <= p[2] and p[1] <= (b[1] + b[3]) / 2 <= p[3] for p in people_boxes)]
     if not boxes:
         return []
     kps, scs = model.pose_model(im, bboxes=boxes)
-    return [[(float(kp[i][0]), float(kp[i][1])) if sc[i] >= KP_MIN else None for i in TIPS] for kp, sc in zip(kps, scs) if sc[0] >= KP_MIN]
+    return [{"tips": [(float(kp[i][0]), float(kp[i][1])) if sc[i] >= KP_MIN else None for i in TIPS],
+             "hull": [[round(float(x), 1), round(float(y), 1)] for x, y in cv2.convexHull(np.float32(kp))[:, 0]]}
+            for kp, sc in zip(kps, scs) if sc[0] >= KP_MIN]
+
+
+def hand_mask(hulls: list, size: tuple[int, int], scale: float = 1.0, grow: float = HAND_GROW):
+    """Where hands are in a frame (close_hands()' hulls, in a frame scale times smaller), as a bool array of size
+    (width, height): each hull made grow larger about its middle. For a frame's mask with the people
+    masker's (occlusion.person_mask()), which missed a chalked fist and took half a frame of bare rock round a hand for
+    a person in Big Slamm's close-ups (0pnI_r3BosM, Dec 4, 2026)."""
+    import cv2
+    import numpy as np
+    W, H = size
+    out = np.zeros((H, W), np.uint8)
+    for hull in hulls:
+        P = np.asarray(hull, float) * scale
+        if len(P) < 3:
+            continue
+        c = P.mean(axis=0)
+        P = c + (P - c) * (1 + grow)
+        cv2.fillPoly(out, [np.round(P).astype(np.int32)], 1)
+    return out.astype(bool)
+
+
+def closeups(close: dict[float, list], touches: list[dict], looked: dict[float, tuple]) -> list[dict]:
+    """A video's close-up shots of a hold being touched: runs of frames with a hand close up (close: their hulls, by
+    frame time; CLOSE_GAP apart at most) in which a touch began. Each {t0, t1: the shot, CLOSE_PAD either side, for
+    its frames at full size; clear: up to CLEAR_MOST of its frames that show the most of the rock sharpest (no person
+    all in view, the least hand, CLEAR_APART seconds apart at least), of the same view as the shot's (SAME_VIEW: not
+    another shot across a cut); hands: {time: hulls} of its frames with a hand close up, for their masks
+    (hand_mask())}. A close-up's camera often follows the hand all through (Big Slamm's), so the hold is seen whole
+    only by several frames together, each with its hand masked.
+
+    Args:
+        looked: every frame looked at, by time: (its sharpness, whether a person all in view was in it, the share of
+            it that's hands close up, a small grey copy of it for telling views apart (view_thumb())).
+    """
+    import numpy as np
+    shots: list[list[float]] = []
+    for t in sorted(close):
+        if shots and t - shots[-1][-1] <= CLOSE_GAP:
+            shots[-1].append(t)
+        else:
+            shots.append([t])
+    out = []
+    for ts in shots:
+        if not any(ts[0] - .01 <= c["t0"] <= ts[-1] + .01 for c in touches):
+            continue
+        t0, t1 = max(0.0, ts[0] - CLOSE_PAD), ts[-1] + CLOSE_PAD
+        ref = [looked[t][3] for t in ts if t in looked and looked[t][3] is not None]
+
+        def same(t):
+            th = looked[t][3]
+            return th is not None and bool(ref) and max(float(np.corrcoef(th.ravel(), r.ravel())[0, 1]) for r in ref) >= SAME_VIEW
+        cand = sorted((t for t, (_, busy, _, _) in looked.items() if t0 <= t <= t1 and not busy and same(t)),
+                      key=lambda t: -looked[t][0] * (1 - looked[t][2]))
+        clear: list[float] = []
+        for t in cand:
+            if len(clear) < CLEAR_MOST and all(abs(t - c) >= CLEAR_APART for c in clear):
+                clear.append(t)
+        out.append({"t0": round(t0, 2), "t1": round(t1, 2), "clear": sorted(round(t, 2) for t in clear),
+                    "hands": {str(round(t, 2)): close[t] for t in ts}})
+    return out
+
+
+def view_thumb(gray):
+    """A frame's small grey copy, as closeups() tells one view from another by."""
+    import cv2
+    import numpy as np
+    small = cv2.resize(gray, (32, 18), interpolation=cv2.INTER_AREA).astype(np.float32)
+    return small - small.mean()
 
 
 def touch_point(tips: list, H, view) -> list | None:
@@ -1205,7 +1286,8 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
         it and climbers how many of them climbed (climbing()), who WHO_VERSION, poses the climber in each frame
         they're found in: {t, kp, sc, ref, H, who}, ref and H None where it matched no placed frame, who the person
         they are of those followed (follow()); touches where a hand close up stayed on the rock ([{t0, t1, p}],
-        contacts()), whoever's it was, and touched TOUCH_VERSION (without hands: neither).
+        contacts()), whoever's it was, closeups the shots of them (closeups()), and touched TOUCH_VERSION (without
+        hands: none of those).
     """
     import cv2
     import numpy as np
@@ -1226,6 +1308,8 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
     dozed: list[list[float]] = []
     every = max(1, int(round(DOZE_SECONDS * FPS)))
     touching: dict[float, list] = {}    # where a hand close up met the rock, by frame time
+    close_at: dict[float, list] = {}    # the hulls of the hands close up, by frame time
+    looked: dict[float, tuple] = {}     # each frame looked at, for closeups()
 
     def look(t: float, path: Path) -> list[dict]:
         """A frame's people, each with where their hands and feet met the mesh."""
@@ -1235,13 +1319,20 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
         kps, scs = tracker(im)
         here = people(kps, scs) if len(kps) else []
         whole = [one["box"] for one in here if (betagoes.body_px(one["kp"], one["sc"]) or float("inf")) <= betagoes.CLOSE * im.shape[0]]
-        close = close_hands(hands, im, whole) if hands is not None else []
+        boxes = hands.det_model(im) if hands is not None else []
+        close = close_hands(hands, im, whole, boxes) if hands is not None else []
+        if hands is not None:
+            gray = cv2.cvtColor(im, cv2.COLOR_BGR2GRAY)
+            share = float(hand_mask([c["hull"] for c in close], (im.shape[1], im.shape[0])).mean()) if close else 0.0
+            looked[t] = (float(cv2.Laplacian(cv2.resize(gray, (640, round(640 * im.shape[0] / im.shape[1]))), cv2.CV_64F).var()),
+                         bool(whole), share, view_thumb(gray))
         if close:       # a hand showing a hold: what it touches is placed, whoever's it is, and it's looked at closely
+            close_at[t] = [c["hull"] for c in close]
             name, H = matcher.match(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY))
             if name is not None:
                 if name not in views:
                     views[name] = mesh.view(placed[name], sizes[name])
-                at = [p for p in (touch_point(tips, H, views[name]) for tips in close) if p is not None]
+                at = [p for p in (touch_point(c["tips"], H, views[name]) for c in close) if p is not None]
                 if at:
                     touching[t] = at[0]
                     on_rock = t if on_rock is None else max(on_rock, t)
@@ -1341,7 +1432,7 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
             "tracks": {limb: in_pieces([[round(t, 2), *(round(float(x), 5) for x in p)] for t, p in tr if p is not None], mesh.size)
                        for limb, tr in tracks.items()},
             "centre": centre, "goes": GOES_VERSION, "who": WHO_VERSION, "people": len(by_who), "climbers": len(climbers), "poses": poses,
-            **({"touches": touches, "touched": TOUCH_VERSION} if hands is not None else {})}
+            **({"touches": touches, "closeups": closeups(close_at, touches, looked), "touched": TOUCH_VERSION} if hands is not None else {})}
 
 
 def annotate(photo: Path, cam: dict, result: dict, out: Path) -> None:

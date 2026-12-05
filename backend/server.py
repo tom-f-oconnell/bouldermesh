@@ -4610,12 +4610,28 @@ def make_lines(mid: str) -> bool:
     if (betalines.load(d) or {}).get("key") == betalines.key(betalines.tracks(record), of, betalines.shown_stamp(d), scale, betalines.drawn_stamp(d)):
         return False
     betalines.make(d, of, record, scale)
+    want_closeups(mid, record)
     try:    # its goes' bodies: those made of goes it no longer shows let go, and the new ones queued
         body_tidy(mid)
         queue_body(mid)
     except Exception as e:  # noqa: BLE001 - the lines are made either way
         print(f"{mid}: its bodies after its lines: {type(e).__name__}: {e}", flush=True)
     return True
+
+
+def want_closeups(mid: str, record: dict) -> int:
+    """Ask volunteers for a mesh's videos' close-ups of holds being touched (beta.closeups()) at their full size, for
+    the holds' detail: what isn't here or coming already (want_full_windows()). Returns how many videos were asked."""
+    n = 0
+    for v in record.get("videos") or []:
+        vid = youtube_mod.video_id(v.get("url") or "")
+        windows = [[c["t0"], c["t1"]] for c in v.get("closeups") or []]
+        if vid and windows:
+            try:
+                n += bool(want_full_windows(vid, windows, "closeups", mid))
+            except Exception as e:  # noqa: BLE001 - asked again when its lines are next made
+                print(f"{mid}: full-size close-ups of {vid}: {type(e).__name__}: {e}", flush=True)
+    return n
 
 
 def lines_worker() -> None:

@@ -159,6 +159,16 @@ body.write_json(d / body.FILE, {**body.load(d), "goes": {}})
 (d / body.GO_FILE.format(key=go["key"])).unlink()
 print("climber's size from the scale step OK")
 
+# close-ups of holds being touched asked for at their full size, video by video
+asked = []
+real_want = server.want_full_windows
+server.want_full_windows = lambda vid, windows, purpose, ref: asked.append((vid, windows, purpose, ref)) or True
+assert server.want_closeups(MID, {"videos": [{"url": "https://www.youtube.com/watch?v=0pnI_r3BosM", "closeups": [{"t0": 8.0, "t1": 13.0}]},
+                                             {"url": "https://www.youtube.com/watch?v=37bK8iEmizE"}]}) == 1
+assert asked == [("0pnI_r3BosM", [[8.0, 13.0]], "closeups", MID)], asked
+server.want_full_windows = real_want
+print("close-ups asked for OK")
+
 # opened: to the front of the queue, ahead of new meshes', once; its place further back is skipped after
 server._body_busy.clear()
 while not server._bodies.empty():

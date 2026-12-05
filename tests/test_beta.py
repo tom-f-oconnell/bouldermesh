@@ -481,10 +481,26 @@ class FlatView:
 
 
 close = beta.close_hands(FakeHands(), np.zeros((720, 1280, 3), np.uint8))
-assert len(close) == 1 and close[0][-1] is None and close[0][0] == (120.0, 110.0), "only the hand close up, only its sure fingertips"
-at = beta.touch_point(close[0], np.eye(3), FlatView())
+assert len(close) == 1 and close[0]["tips"][-1] is None and close[0]["tips"][0] == (120.0, 110.0), "only the hand close up, only its sure fingertips"
+assert len(close[0]["hull"]) >= 3
+assert beta.close_hands(FakeHands(), np.zeros((720, 1280, 3), np.uint8), [(90, 90, 400, 400)]) == [], "a hand of someone all in view"
+at = beta.touch_point(close[0]["tips"], np.eye(3), FlatView())
 assert at is not None and abs(at[0] - 1.4) < 1e-6 and abs(at[1] - 1.0) < 1e-6, at
 assert beta.touch_point([None, None, (120, 110), (140, 100), (180, 105)], np.eye(3), FlatView()) is None, "too few fingertips on the rock"
+m = beta.hand_mask([[[100, 100], [200, 100], [200, 200], [100, 200]]], (640, 360), scale=2.0)
+assert m.shape == (360, 640) and m[300, 300] and m[190, 190] and not m[50, 50] and not m[300, 450], "doubled, and a quarter larger"
+# close-ups: a shot of hands close up in which a touch began, its clearest bare frames about it
+close_at = {t: [[[0, 0], [1, 0], [1, 1]]] for t in (10.0, 10.5, 11.0, 30.0)}
+rng = np.random.default_rng(1)
+view, other = rng.normal(size=(18, 32)), rng.normal(size=(18, 32))
+looked = {t: (s, busy, share, v) for t, s, busy, share, v in (
+    (8.5, 9.0, False, 0.0, view), (9.0, 1.0, False, 0.0, view), (9.25, 9.0, False, 0.0, view),
+    (10.0, 50.0, False, 0.5, view), (10.5, 40.0, False, 0.1, view), (11.0, 40.0, False, 0.1, view),
+    (12.0, 99.0, False, 0.0, other), (12.5, 7.0, True, 0.0, view), (14.0, 99.0, False, 0.0, view), (30.0, 3.0, False, 0.0, view))}
+got = beta.closeups(close_at, [{"t0": 10.5, "t1": 11.0, "p": [0, 0, 0]}], looked)
+assert len(got) == 1 and got[0]["t0"] == 8.0 and got[0]["t1"] == 13.0, got
+assert got[0]["clear"] == [8.5, 9.25, 10.5] and sorted(got[0]["hands"]) == ["10.0", "10.5", "11.0"], \
+    "sharpest for the rock it shows, apart in time; not another view (12.0), anyone in view (12.5) or past the shot (14.0)"
 print("hands close up OK")
 
 # --- a long video gone through: 15 minutes, with a try in its first 20 s, the rock in view with nobody on it to 200 s,
