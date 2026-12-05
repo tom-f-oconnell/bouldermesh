@@ -137,6 +137,9 @@ taller = next(e for e in scale.people_estimates(rows, {"https://v": {"height_cm"
 assert near(taller["metres_per_unit"] / video["metres_per_unit"], 190 / 174, 0.01), "a taller climber: a bigger rock"
 unknown = next(e for e in scale.people_estimates(rows, {}) if e["kind"] == "video")
 assert not unknown["stated"] and unknown["sd"] > video["sd"], "an unknown height counts for less"
+assert video["span_stated"] and not unknown["span_stated"], "an ape index stated: their wingspan is known"
+assert scale.summary({"status": "done", "estimates": [video, unknown, {**unknown, "climber": {"key": "k"}}]})["climbers"] == 2, \
+    "climbers known: by what their video says, or by the factor learned from other rocks"
 assert scale.people_estimates(rows[:2], {}) == [], "too few measurements"
 one = {**rows[0], "anchors": {"lh": 5.0}}
 assert scale.people_estimates([one] * 5, {}) == [], "one hand on the mesh alone doesn't say how far away they are"

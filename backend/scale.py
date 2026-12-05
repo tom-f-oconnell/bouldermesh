@@ -567,6 +567,12 @@ def stature(info: dict | None) -> tuple[float, float, float | None]:
     return (h or HEIGHT_CM), (h or HEIGHT_CM) + (ape if ape is not None else APE_CM), (2.0 if h else HEIGHT_SD_CM)
 
 
+def span_known(info: dict | None) -> bool:
+    """Whether a climber's wingspan (or ape index) is known from what their video or channel says (stature()'s info)."""
+    info = info or {}
+    return any(info.get(k) is not None for k in ("wingspan_cm", "channel_wingspan_cm", "ape_index_cm", "channel_ape_index_cm"))
+
+
 def _name_words(name: str | None) -> list[str]:
     return re.findall(r"[a-z0-9]+", (name or "").lower())
 
@@ -651,7 +657,7 @@ def people_estimates(rows: list[dict], videos: dict) -> list[dict]:
         kind = "photos" if g == "photos" else "video"
         sd = float(np.sqrt((sd_cm / h) ** 2 + _mad(logs) ** 2 / len(logs) + METHOD_SD[kind] ** 2))
         out.append({"kind": kind, "group": g, "metres_per_unit": float(np.exp(np.median(logs))), "sd": round(sd, 4),
-                    "n": kept, "height_cm": h, "stated": sd_cm < HEIGHT_SD_CM,
+                    "n": kept, "height_cm": h, "stated": sd_cm < HEIGHT_SD_CM, "span_stated": g != "photos" and span_known(videos.get(g)),
                     "segments": {k: round(v, 6) for k, v in per.items()}})
     if standing:
         each = []
@@ -915,7 +921,9 @@ def summary(record: dict | None) -> dict | None:
     out = {k: record.get(k) for k in ("status", "progress", "metres_per_unit", "low", "high", "method", "height_m", "earlier", "phone")}
     kinds = [e["kind"] for e in record.get("estimates") or []]
     out.update(videos=kinds.count("video"), photos="photos" in kinds,
-               climbers=sum(1 for e in record.get("estimates") or [] if e.get("climber")),     # corrected (climberscale.py) standing=next((e["n"] for e in record.get("estimates") or [] if e["kind"] == "standing"), 0),
+               # videos whose climber is known: their height or wingspan stated, or their factor learned (climberscale.py)
+               climbers=sum(1 for e in record.get("estimates") or [] if e["kind"] == "video" and (e.get("climber") or e.get("stated") or e.get("span_stated"))),
+               standing=next((e["n"] for e in record.get("estimates") or [] if e["kind"] == "standing"), 0),
                stated=next(({"m": e["stated_m"], "text": e["text"], "metres_per_unit": e["metres_per_unit"]}
                             for e in record.get("estimates") or [] if e["kind"] == "stated"), None),
                object=next(({"what": e["what"], "n": e["n"]} for e in record.get("estimates") or [] if e["kind"] == "object"), None))
