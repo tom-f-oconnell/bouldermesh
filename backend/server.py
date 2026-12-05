@@ -15421,6 +15421,10 @@ def uploaded_beta(found: dict | None, mid: str, me: dict | None, editor: bool) -
                 v["name"] = v["climber"]
         v["play"] = video_link(mid, v["tag"]) if (public or mine) and v.get("tag") else None
         v["stream"] = stream_link(mid, v) if v["play"] else None
+        crop = stream_link(mid, v, cropped=True) if v["stream"] else None
+        if crop:    # cropped around the climber (videocrop.py): its link, and the crop's window through it for Follow
+            plan = (videostream.record(stream_dir(v["url"], cropped=True)) or {}).get("crop") or {}
+            v["stream_crop"], v["crop"] = crop, {"f": plan.get("f"), "keys": plan.get("keys")}
         v["video_public"] = public
         v["own"] = bool(user and me and me.get("id") == user["id"])     # its uploader's to merge with its others
         keep.append(v)
@@ -15555,10 +15559,6 @@ def remote_scale(mid: str, pid: str, climbs: list[dict], log) -> None:
                             same=machine_identity("scale", files, args, 0))
     try:
         log(f"scale: back from the machine: {', '.join(take_made(back, mid, 'scale')) or 'nothing'}")
-        crop = stream_link(mid, v, cropped=True) if v["stream"] else None
-        if crop:    # cropped around the climber (videocrop.py): its link, and the crop's window through it for Follow
-            plan = (videostream.record(stream_dir(v["url"], cropped=True)) or {}).get("crop") or {}
-            v["stream_crop"], v["crop"] = crop, {"f": plan.get("f"), "keys": plan.get("keys")}
     finally:
         shutil.rmtree(back, ignore_errors=True)
 
