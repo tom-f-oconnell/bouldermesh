@@ -4095,6 +4095,8 @@ def gym_shapes() -> None:
     if rec.get("partial"):
         want_shapes()
         return
+    if offloading():    # the image model is too much for this server beside the site (OOM, Dec 4 18:41): match_gym_holds()
+        return
     try:
         stamp = (HOLDMAKERS / holdmakers_mod.PIECES).stat().st_mtime
     except OSError:
