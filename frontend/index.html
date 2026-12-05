@@ -1109,7 +1109,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
           <label>Wall fade from <input type="number" data-k="wallA" step="0.05" min="0" max="20"> to <input type="number" data-k="wallB" step="0.05" min="0" max="20"></label>
           <label><input type="checkbox" data-k="near"> Fade nearer than rock</label>
           <label><input type="checkbox" data-k="far"> Fade far views, from <input type="number" data-k="farA" step="0.5" min="0" max="100"> to <input type="number" data-k="farB" step="0.5" min="0" max="100"></label>
-          <label title="The splat alone, whole: no mesh, backdrop or anything else drawn, and none of it faded or cleared"><input type="checkbox" data-k="only"> Splat only</label>
+          <label title="The splat alone, faded as set here: no mesh, backdrop or anything else drawn"><input type="checkbox" data-k="only"> Splat only</label>
           <button class="sm sec" id="splattunereset">Reset</button></span>
       </div>
       <div id="vcorner">
@@ -4041,16 +4041,15 @@ let splatOn = true; try { splatOn = localStorage.getItem('bm_splat') !== '0'; } 
 const SPLAT_TUNE = { wallA: 0.45, wallB: 1.0, near: true, far: true, farA: 3, farB: 6 };   // as it fades for everyone
 let splatTune = {}; try { splatTune = JSON.parse(localStorage.getItem('bm_splattune') || '{}') || {}; } catch {}   // the owner's own trial
 const tune = k => isOwner() && splatTune[k] !== undefined ? splatTune[k] : SPLAT_TUNE[k];
-// the owner's "Splat only": the splat drawn alone and whole, to see all of what it holds
+// the owner's "Splat only": the splat drawn alone, faded as set, to see what the fading does
 const splatOnly = () => isOwner() && !!splatTune.only && !!splat?.mat;
-const splatClear = () => splatOnly() ? 0 : isOwner() && splatTune.clear !== undefined ? splatTune.clear : statusCache?.splat_clear ?? 1.2;
+const splatClear = () => isOwner() && splatTune.clear !== undefined ? splatTune.clear : statusCache?.splat_clear ?? 1.2;
 function applySplatTune(){
   const u = splat?.mat?.uniforms;
   if (!u?.wallA) return;
-  const only = splatOnly();
-  u.wallA.value = only ? 1e9 : tune('wallA'); u.wallB.value = only ? 2e9 : Math.max(tune('wallB'), tune('wallA') + 1e-3);
-  u.nearOn.value = !only && tune('near') ? 1 : 0;
-  u.farA.value = !only && tune('far') ? tune('farA') : 1e9; u.farB.value = !only && tune('far') ? Math.max(tune('farB'), tune('farA') + 1e-3) : 2e9;
+  u.wallA.value = tune('wallA'); u.wallB.value = Math.max(tune('wallB'), tune('wallA') + 1e-3);
+  u.nearOn.value = tune('near') ? 1 : 0;
+  u.farA.value = tune('far') ? tune('farA') : 1e9; u.farB.value = tune('far') ? Math.max(tune('farB'), tune('farA') + 1e-3) : 2e9;
 }
 function showSplatTune(){
   const on = !!current && !thumbMode && isOwner();      // not before a mesh is shown, which is also before statusCache is declared
@@ -4058,7 +4057,7 @@ function showSplatTune(){
   if (!on) return;
   placeSplatTune();
   $('#splattune').querySelectorAll('input').forEach(i => {
-    const v = i.dataset.k === 'clear' ? (splatTune.clear ?? statusCache?.splat_clear ?? 1.2) : tune(i.dataset.k);
+    const v = i.dataset.k === 'clear' ? splatClear() : tune(i.dataset.k);
     if (i.type === 'checkbox') i.checked = !!v; else if (document.activeElement !== i) i.value = v;
   });
 }
