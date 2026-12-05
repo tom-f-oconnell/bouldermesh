@@ -1,3 +1,16 @@
+diff --git a/apps/TextureMesh/TextureMesh.cpp b/apps/TextureMesh/TextureMesh.cpp
+index 5d5b52f..85e534e 100644
+--- a/apps/TextureMesh/TextureMesh.cpp
++++ b/apps/TextureMesh/TextureMesh.cpp
+@@ -130,7 +130,7 @@ bool Application::Initialize(size_t argc, LPCTSTR* argv)
+ 		("global-seam-leveling", boost::program_options::value(&OPT::bGlobalSeamLeveling)->default_value(true), "generate uniform texture patches using global seam leveling")
+ 		("local-seam-leveling", boost::program_options::value(&OPT::bLocalSeamLeveling)->default_value(true), "generate uniform texture patch borders using local seam leveling")
+ 		("texture-size-multiple", boost::program_options::value(&OPT::nTextureSizeMultiple)->default_value(0), "texture size should be a multiple of this value (0 - power of two)")
+-		("patch-packing-heuristic", boost::program_options::value(&OPT::nRectPackingHeuristic)->default_value(3), "specify the heuristic used when deciding where to place a new patch (0 - best fit, 3 - good speed, 100 - best speed)")
++		("patch-packing-heuristic", boost::program_options::value(&OPT::nRectPackingHeuristic)->default_value(3), "specify the heuristic used when deciding where to place a new patch (0 - best fit, 3 - good speed, 100 - best speed, 300 - one pass, tallest first: linear in the patches)")
+ 		("empty-color", boost::program_options::value(&OPT::nColEmpty)->default_value(0x00FF7F27), "color used for faces not covered by any image")
+ 		("sharpness-weight", boost::program_options::value(&OPT::fSharpnessWeight)->default_value(0.5f), "amount of sharpness to be applied on the texture (0 - disabled)")
+ 		("orthographic-image-resolution", boost::program_options::value(&OPT::nOrthoMapResolution)->default_value(0), "orthographic image resolution to be generated from the textured mesh - the mesh is expected to be already geo-referenced or at least properly oriented (0 - disabled)")
 diff --git a/libs/MVS/RectsBinPack.cpp b/libs/MVS/RectsBinPack.cpp
 index 3a3fef6..0339643 100644
 --- a/libs/MVS/RectsBinPack.cpp
@@ -42,7 +55,7 @@ index 08ed77c..6c94fb4 100644
  	MaxRectsBinPack(int width, int height);
  
 diff --git a/libs/MVS/SceneTexture.cpp b/libs/MVS/SceneTexture.cpp
-index ac0a483..30342d7 100644
+index ac0a483..940f05d 100644
 --- a/libs/MVS/SceneTexture.cpp
 +++ b/libs/MVS/SceneTexture.cpp
 @@ -32,6 +32,7 @@
@@ -386,7 +399,43 @@ index ac0a483..30342d7 100644
  					newPlacedRects = pack.Insert(unplacedRects, (MaxRectsBinPack::FreeRectChoiceHeuristic)typeHeuristic);
  					break; }
  				case 1: {
-@@ -2135,6 +2196,7 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
+@@ -2128,6 +2189,35 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
+ 					GuillotineBinPack pack(textureSize, textureSize);
+ 					newPlacedRects = pack.Insert(unplacedRects, false, (GuillotineBinPack::FreeRectChoiceHeuristic)typeHeuristic, (GuillotineBinPack::GuillotineSplitHeuristic)typeSplit);
+ 					break; }
++				case 3: {
++					// one pass, tallest first, each patch at its bottom-left place on the skyline: linear in the
++					// patches a texture (the others score every unplaced patch for each one placed); a texture is
++					// taken as full after ONEPASS_MISSES patches in a row don't fit
++					constexpr size_t ONEPASS_MISSES(4096);
++					std::stable_sort(unplacedRects.begin(), unplacedRects.end(), [](const RectsBinPack::RectWIdx& a, const RectsBinPack::RectWIdx& b) {
++						const int ha(MAXF(a.rect.width, a.rect.height)), hb(MAXF(b.rect.width, b.rect.height));
++						return ha != hb ? ha > hb : MINF(a.rect.width, a.rect.height) > MINF(b.rect.width, b.rect.height);
++					});
++					SkylineBinPack pack(textureSize, textureSize, false);
++					RectsBinPack::RectWIdxArr remaining;
++					remaining.reserve(unplacedRects.size());
++					size_t misses(0);
++					for (const RectsBinPack::RectWIdx& r: unplacedRects) {
++						if (misses < ONEPASS_MISSES) {
++							const RectsBinPack::Rect node(pack.Insert(r.rect.width, r.rect.height, SkylineBinPack::LevelBottomLeft));
++							if (node.height > 0) {
++								newPlacedRects.emplace_back(RectsBinPack::RectWIdx{node, r.patchIdx});
++								misses = 0;
++								if ((newPlacedRects.size() & 1023) == 0)
++									progressPack.display(numPlaced+newPlacedRects.size());
++								continue;
++							}
++							++misses;
++						}
++						remaining.emplace_back(r);
++					}
++					unplacedRects.Swap(remaining);
++					break; }
+ 				default:
+ 					ABORT("error: unknown RectsBinPack type");
+ 				}
+@@ -2135,6 +2225,7 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
  
  				if (textureSize == maxTextureSize || unplacedRects.empty()) {
  					// create texture image
@@ -394,7 +443,7 @@ index ac0a483..30342d7 100644
  					placedRects.emplace_back(std::move(newPlacedRects));
  					texturesDiffuse.emplace_back(textureSize, textureSize).setTo(cv::Scalar(colEmpty.b, colEmpty.g, colEmpty.r));
  					textureSize = 0;
-@@ -2145,19 +2207,20 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
+@@ -2145,19 +2236,20 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
  						textureSize = MAXF(textureSize, maxTextureSize);
  					unplacedRects.JoinRemove(newPlacedRects);
  				}
@@ -425,7 +474,7 @@ index ac0a483..30342d7 100644
  				const TexturePatch& texturePatch = texturePatches[placedRects[idxTexture][idxPlacedPatch].patchIdx];
  				const RectsBinPack::Rect& rect = placedRects[idxTexture][idxPlacedPatch].rect;
  				// copy patch image
-@@ -2188,7 +2251,9 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
+@@ -2188,7 +2280,9 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
  					}
  				}
  			}

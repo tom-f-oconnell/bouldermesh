@@ -225,6 +225,8 @@ RUN curl -fsSL https://github.com/CGAL/cgal/releases/download/v6.0.1/CGAL-6.0.1.
 # The Crack V4's 1.18M patches) and the overlapping patches' merge quicker, both with the same results; and the view
 # labelling's belief propagation in O(views) a message for the Potts smoothness, as upstream's develop (610562a, #1314):
 # identical views chosen, its solve 3x quicker on a 740k-face scene and more with more views a face (43 min on The Crack).
+# And a packing in one pass (--patch-packing-heuristic 300, pipeline.FAST_PACK_FACES): linear in the patches, where
+# 2.4.0's packers, its "best speed" skyline (100) too, score every unplaced patch for each one placed.
 RUN git clone --depth 1 https://github.com/cdcseacave/VCG.git /opt/vcglib \
  && git clone --depth 1 --branch v2.4.0 https://github.com/cdcseacave/openMVS.git /opt/openMVS \
  && sed -i 's/return Sampler::Sample< INTERTYPE, INTERTYPE, TImage<TYPE>, SAMPLER,/return Sampler::Sample< TYPE, INTERTYPE, TImage<TYPE>, SAMPLER,/' \
@@ -233,7 +235,8 @@ RUN git clone --depth 1 https://github.com/cdcseacave/VCG.git /opt/vcglib \
 COPY patches/openmvs-texture.patch /opt/openmvs-texture.patch
 RUN git -C /opt/openMVS apply /opt/openmvs-texture.patch \
  && grep -q 'TextureThreads::ParallelFor' /opt/openMVS/libs/MVS/SceneTexture.cpp \
- && grep -q 'SetSmoothCostPotts' /opt/openMVS/libs/MVS/SceneTexture.cpp
+ && grep -q 'SetSmoothCostPotts' /opt/openMVS/libs/MVS/SceneTexture.cpp \
+ && grep -q 'ONEPASS_MISSES' /opt/openMVS/libs/MVS/SceneTexture.cpp
 # the CPU build, then the CUDA one (for every NVIDIA generation, as COLMAP's is), each into its own folder
 RUN for cuda in OFF ON; do \
       cmake -S /opt/openMVS -B /opt/openMVS/build-$cuda -G Ninja -DCMAKE_BUILD_TYPE=Release -DVCG_ROOT=/opt/vcglib \

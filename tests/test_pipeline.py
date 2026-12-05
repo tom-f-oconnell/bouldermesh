@@ -82,6 +82,10 @@ assert abs(ft() - (0.5 + 0.12 * 0.3)) < 1e-9, ft()
 w("Packed patches 500000 (50.00%, 1h, ETA 1h)...")
 assert abs(ft() - (0.66 + 0.26 * 0.75)) < 1e-9, ft()
 assert ["--verbosity", "3"] == pipeline.texture_args(pathlib.Path("/nonexistent"), pathlib.Path("/nonexistent"), [])[-2:]
+_none = pathlib.Path("/nonexistent")
+assert "--patch-packing-heuristic" not in pipeline.texture_args(_none, _none, [], faces=pipeline.FAST_PACK_FACES - 1)
+_big = pipeline.texture_args(_none, _none, [], faces=pipeline.FAST_PACK_FACES)
+assert _big[_big.index("--patch-packing-heuristic") + 1] == "300", "big meshes: the quickest packing, repacked by xatlas after"
 assert os.environ.get("OPENMVS_THREADS_FILE") == pipeline.THREADS_FILE
 print("progress parsing OK")
 

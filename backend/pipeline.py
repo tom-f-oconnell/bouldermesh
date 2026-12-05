@@ -79,6 +79,12 @@ PIPELINE_VERSION = 2
 TEXTURE_VERSION = 3
 PIPELINE_FILE = "pipeline.json"
 MAX_TEXTURE = 4096      # larger atlases get split: an 8192 x 8192 one takes 270 MB in a browser, which can refuse it
+# meshes of at least this many faces are packed in one pass (the image's patched TextureMesh's --patch-packing-heuristic
+# 300: tallest first, each patch at its bottom-left place on a skyline) rather than by its default (MaxRects, 3, which
+# scores every unplaced patch for each one placed: over 2 h for The Crack V4's 970k patches; 24k took 9 s, one pass
+# 82 ms, every patch the same pixels): their patches are placed again by xatlas afterwards anyway (texrepack.py, for
+# meshes of settings' viewer.repack_faces, 2M by default)
+FAST_PACK_FACES = 2_000_000
 MIN_FACES = 1000        # a mesh with fewer isn't one: harvests' empty meshes had 0-574, real ones 3,870 and up (design.md)
 MIN_REGISTERED = 6      # photos COLMAP must place together for a mesh to be made from them
 COLMAP4 = os.environ.get("COLMAP4_BIN") or shutil.which("colmap4")
@@ -272,11 +278,12 @@ def glb_problem(path: Path) -> str | None:
     return None
 
 
-def texture_args(work: Path, images: Path, mask_args: list[str], log=None) -> list[str]:
+def texture_args(work: Path, images: Path, mask_args: list[str], log=None, faces: int | None = None) -> list[str]:
     """TextureMesh's arguments after its input, output and work folder, as every mesh is textured (here and by
-    textureagain.py)."""
+    textureagain.py); with faces, the mesh's, its quickest packing if it has FAST_PACK_FACES or more."""
+    fast = ["--patch-packing-heuristic", "300"] if faces and faces >= FAST_PACK_FACES else []
     return ["--export-type", "glb", "--empty-color", str(0x808080), "--max-texture-size", str(MAX_TEXTURE), *mask_args,
-            *texture_views(work, images, log), *mvs_threads(), "--verbosity", "3"]   # 3: each stage's progress
+            *texture_views(work, images, log), *fast, *mvs_threads(), "--verbosity", "3"]   # 3: each stage's progress
 
 
 def sharper_photos(work: Path, photos: Path, model: Path, dense: Path, args: list[str], log) -> None:
@@ -2328,7 +2335,7 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
             # directly in the viewer (and OpenMVS 2.3's OBJ writer segfaults); its texture images are
             # separate files referenced by relative URI, so they're copied alongside it. Faces no photo
             # saw get --empty-color, by default a bright orange that reads as part of the scene.
-            args = texture_args(work, dense / "images", mask_args, log)
+            args = texture_args(work, dense / "images", mask_args, log, faces)
             sharper_photos(work, images, model, dense, args, log)
             _run([tex, "scene_dense.mvs", "-m", "scene_dense_mesh.ply", "-o", "scene_dense_mesh_texture.mvs",
                   "-w", str(work), *args], work, log,

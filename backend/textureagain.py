@@ -558,7 +558,7 @@ def texture_again(mesh_dir: Path, photos: Path, masks: Path | None, work: Path, 
     verts, faces = faces_of(old)
     write_ply(work / "mesh.ply", verts, faces)
     log(f"the mesh: {len(faces)} faces, {len(verts)} vertices")
-    args = pipeline.texture_args(work, dense / "images", mask_args, log)
+    args = pipeline.texture_args(work, dense / "images", mask_args, log, len(faces))
     say("sharpen", STEPS["sharpen"][0])
     pipeline.sharper_photos(work, photos, model, dense, args, log)
     say("texture", STEPS["texture"][0])
