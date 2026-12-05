@@ -138,14 +138,28 @@ assert body.load(d)["goes"] == had and len(list(d.glob("body-*.json"))) == 2
 print("kept while beta's found again OK")
 
 # the climb's lines moved its go (beta found again): the body of the go it overlaps is kept and shown until the new
-# one's made; the other's let go, its file deleted; and the new one wanted
+# one's made; the other's set aside (not shown, its file kept: shown again if a go wants it); the new one wanted
 server.body_tidy(MID)
-assert [g["t0"] for g in body.load(d)["goes"].values()] == [1.25] and [f.name for f in d.glob("body-*.json")] == [body.GO_FILE.format(key=k1)]
+rec = body.load(d)
+k2 = next(k for k, g in had.items() if g["t0"] == 20.25)
+assert [g["t0"] for g in rec["goes"].values()] == [1.25] and list(rec["retired"]) == [k2] and len(list(d.glob("body-*.json"))) == 2
 assert [g["t0"] for g in server.body_wanted(MID)] == [1.75]
 assert [g["key"] for g in server.body_shown(MID, False)["goes"]] == [k1]
-lines([{"t0": 30.0, "t1": 40.0, "sent": True, "shown": True, "reach": 4}], [])
+assert "set aside" in (d / "body.log").read_text()
+lines([{"t0": 50.0, "t1": 60.0, "sent": True, "shown": True, "reach": 4}], [])
 server.body_tidy(MID)
-assert body.load(d)["goes"] == {} and not list(d.glob("body-*.json")), "overlapping no go: let go"
+rec = body.load(d)
+assert rec["goes"] == {} and sorted(rec["retired"]) == sorted([k1, k2]) and len(list(d.glob("body-*.json"))) == 2, "overlapping no go: set aside"
+lines([{"t0": 15.0, "t1": 25.0, "sent": True, "shown": True, "reach": 4}], [])
+server.body_tidy(MID)
+assert list(body.load(d)["goes"]) == [k2] and list(body.load(d)["retired"]) == [k1], "wanted again: shown again"
+rec = body.load(d)
+rec["retired"][k1]["retired"] -= (server.BODY_RETIRED_DAYS + 1) * 86400
+body.write_json(d / body.FILE, rec)
+server.body_tidy(MID)
+assert body.load(d)["retired"] == {} and [f.name for f in d.glob("body-*.json")] == [body.GO_FILE.format(key=k2)], "long unwanted: deleted"
+body.write_json(d / body.FILE, {**body.load(d), "goes": {}})
+(d / body.GO_FILE.format(key=k2)).unlink()
 lines([{"t0": 1.75, "t1": 9.25, "sent": True, "shown": True, "reach": 4}], [])
 print("lines moved OK")
 

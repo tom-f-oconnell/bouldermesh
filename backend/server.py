@@ -13631,6 +13631,7 @@ def run_bowl(mid: str) -> bool:
 # ---- the climber's body through goes on a mesh's climbs: a see-through mannequin acting out the beta (body.py) ----------
 BODY_SCRIPT = 46        # the oldest machines' script that makes them (remote_job.py --task body, its model; 46: its clips/)
 BODY_WAIT = 1800        # seconds before trying again, when no machine could take it
+BODY_RETIRED_DAYS = 30  # a body no go wants is kept this long (body_tidy()), unless made again before
 BODY_AT_ONCE = 8        # meshes handed to machines at a time (2 kept most GPUs idle of bodies overnight, Dec 3-4, 2026)
 PRIO_BODY_EVERY = pullwork.PRIO_BACKFILL + .5    # every go's (the admin page's button): after every other job, a climb's one go too
 MODELS = DATA / "cache" / "models"    # the models handed to machines for their jobs (pullwork.JOB_MODELS): SAM 3D Body's weights,
@@ -13779,34 +13780,56 @@ def take_body(out: Path, mid: str, goes: list[dict]) -> dict:
 
 
 def body_tidy(mid: str, record: dict | None = None) -> None:
-    """Keep only the goes a mesh still wants (its lines may have moved them) in its record, and their files beside it;
-    and save the record. A wanted go's older body (body.stand_ins(): an earlier VERSION's, or from before its clips;
-    else one of the same video whose times overlap it, from before the beta was found again) is kept until the go's
-    made again. While the mesh's beta is still to be found again, nothing is let go of."""
+    """Keep only the goes a mesh still wants (its lines may have moved them) in its record's goes, and save the record.
+    A wanted go's older body (body.stand_ins(): an earlier VERSION's, or from before its clips; else one of the same
+    video whose times overlap it) is kept, and shown, until the go's made again. One no go wants is set aside
+    (record's retired), not deleted: shown again if a go comes to want it, and deleted only once a body of this VERSION
+    of a go it overlaps is made, or after BODY_RETIRED_DAYS. Twice on Dec 4, 2026 a wrong idea here of which goes were
+    wanted deleted bodies outright (a VERSION raised, then beta being found again), and no backup had them. While the
+    mesh's beta is still to be found again, nothing is set aside."""
     d = MESHES / mid
     record = record or body_mod.load(d)
     if not record:
         return
     mpu = metres_per_unit(mid)
     if not mpu or beta_coming(mid, beta_mod.load(d) or {}) or mesh_old(mid):
-        # which goes are wanted can't be told now (body_goes() gives none): nothing's let go of. Until Dec 4, 2026 every
-        # body of a mesh whose beta was being found again was deleted here, as its new lines were made
+        # which goes are wanted can't be told now (body_goes() gives none): nothing's set aside
         body_mod.write_json(d / body_mod.FILE, {**record, "version": body_mod.VERSION})
         return
     goes = body_goes(mid, record.get("every"))[0]
     keys = {g["key"] for g in goes}
     if not keys and not (d / betalines.FILE).is_file():
         return      # no lines to go by (yet): nothing's taken away
-    made = record.get("goes") or {}
+    made, retired = record.get("goes") or {}, record.get("retired") or {}
+    every = {**retired, **made}
+    overlaps = lambda v, g: v.get("url") == g["url"] and (v.get("t0") or 0) < g["t1"] and (v.get("t1") or 0) > g["t0"]  # noqa: E731
     for g in goes:      # older bodies, until it's made again: of the same go, else of one in the same video it overlaps
         if g["key"] in made:
             continue
-        same = body_mod.stand_ins(g, mpu) & set(made)
-        keys |= same or {k for k, v in made.items() if v.get("url") == g["url"] and (v.get("t0") or 0) < g["t1"] and (v.get("t1") or 0) > g["t0"]}
-    record["goes"] = {k: v for k, v in made.items() if k in keys}
+        same = body_mod.stand_ins(g, mpu) & set(every)
+        keys |= same or {k for k, v in every.items() if overlaps(v, g)}
+    now = time.time()
+    current = [v for k, v in made.items() if k in keys and v.get("version") == body_mod.VERSION]
+    record["goes"] = {k: v for k, v in every.items() if k in keys}
+    record["retired"] = {}
+    for k, v in every.items():
+        if k in keys:
+            continue
+        since = (retired.get(k) or {}).get("retired") or now
+        if now - since > BODY_RETIRED_DAYS * 86400 or (v.get("version") != body_mod.VERSION and any(
+                overlaps(v, {"url": c["url"], "t0": c.get("t0") or 0, "t1": c.get("t1") or 0}) for c in current)):
+            continue        # made again, or long unwanted: deleted
+        record["retired"][k] = {**v, "retired": since}
+    record["goes"] = {k: {f: x for f, x in v.items() if f != "retired"} for k, v in record["goes"].items()}
+    set_aside = set(record["retired"]) - set(retired)
+    if set_aside:
+        with open(d / "body.log", "a") as f:
+            f.write(f"-- {time.strftime('%Y-%m-%d %H:%M')}: {plural(len(set_aside), 'body', 'bodies')} set aside, no go wants "
+                    f"{'them' if len(set_aside) > 1 else 'it'} now: {', '.join(sorted(set_aside))}\n")
     record["failed"] = {k: v for k, v in (record.get("failed") or {}).items() if k in keys}
     for f in d.glob(body_mod.GO_FILE.format(key="*")):
-        if f.name[len("body-"):-len(".json")] not in record["goes"]:
+        k = f.name[len("body-"):-len(".json")]
+        if k not in record["goes"] and k not in record["retired"]:
             f.unlink(missing_ok=True)
     body_mod.write_json(d / body_mod.FILE, {**record, "version": body_mod.VERSION})
 
