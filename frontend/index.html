@@ -851,7 +851,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
       </section>
       <section id="up-mine">
         <h2>Your uploads <small class="meta" id="up-quota" style="text-transform:none;font-weight:normal;letter-spacing:0"></small></h2>
-        <div id="my-projects"></div>
+        <div id="my-projects"><div class="status">Loading…</div></div>
       </section>
     </div>
 
@@ -992,7 +992,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
         <div class="row" style="margin:0 0 8px"><input id="p-search" class="grow" type="search" autocomplete="off"
           placeholder="search: name, climb, area, status, id" aria-label="Search the projects"><span id="p-count" class="meta"></span></div>
         <div id="p-interrupted"></div>
-        <div id="projects"></div>
+        <div id="projects"><div class="status">Loading the projects…</div></div>
       </section>
     </div>
 
@@ -5683,7 +5683,12 @@ async function refreshProjects(given = null){
   const going = p => ['running', 'harvesting', 'queued'].includes(p.status) || (p.work || []).length > 0;
   const rank = p => (!going(p) ? 6 : p.low_priority ? 3 : 0) + ((['running', 'harvesting'].includes(p.status) || (p.work || []).some(w => w.state === 'running')) ? 0
     : (p.status === 'queued' || (p.work || []).length) ? 1 : 2);
-  const fetched = given || projectsHere(await api(projectsUrl()));
+  let fetched = given;
+  if (!fetched) {
+    try { fetched = projectsHere(await api(projectsUrl())); }
+    catch (e) { if (!projectsGot) { projectsFailed = e.message; projectsNotYet(); } throw e; }
+  }
+  projectsGot = true; projectsFailed = null;
   setMyProjects(fetched);
   const list = fetched.map((p, i) => {
     // a job kept from before a restart isn't work under way: shown apart (workTag()), and not counted as being worked on
@@ -5707,13 +5712,23 @@ async function refreshProjects(given = null){
 // Jobs > Projects, narrowed to those matching every word of its search (in their names, climbs, areas, states, ids
 // and meshes' ids), in the list's order
 let projectsListed = [];
+// whether the list has come since the page was opened, and why the last try failed: till it comes, the lists say they're
+// loading (or why not), not that there are none (a restart's first list can take a while)
+let projectsGot = false, projectsFailed = null;
 const projectHay = p => [p.name, p.id, p.mesh_id, p.kind, p.status, PROJECT_NAMES[p.status], projectState(p).label, p.adding?.climb,
   ...(p.areas || []).flatMap(a => [a.name, a.climb])].filter(Boolean).join(' ').toLowerCase();
 function drawJobsProjects(){
   const words = $('#p-search').value.toLowerCase().split(/\s+/).filter(Boolean);
   const shown = words.length ? projectsListed.filter(p => { const hay = projectHay(p); return words.every(w => hay.includes(w)); }) : projectsListed;
   $('#p-count').textContent = words.length ? `${shown.length} of ${projectsListed.length}` : '';
-  syncProjectCards($('#projects'), shown.map(p => [p, myProject(p)]), words.length ? 'No project matches the search.' : 'No projects yet.');
+  syncProjectCards($('#projects'), shown.map(p => [p, myProject(p)]), !projectsGot ? projectsWaiting() : words.length ? 'No project matches the search.' : 'No projects yet.');
+}
+const projectsWaiting = () => projectsFailed ? `Couldn't load the projects (${projectsFailed}): trying again…` : 'Loading the projects…';
+// the lists' words while they wait for the list, or after it failed
+function projectsNotYet(){
+  if (projectsGot) return;
+  drawJobsProjects();
+  $('#my-projects').innerHTML = `<div class="status">${esc(projectsFailed ? projectsWaiting() : 'Loading…')}</div>`;
 }
 $('#p-search').addEventListener('input', () => { projectsDrawn.delete('projects'); $('#projects').closest('.pane').scrollTop = 0; drawJobsProjects(); });
 // Cards drawn at first in each list, and more each time its end is scrolled to: drawing all of them (over 3,000, Dec
@@ -6316,6 +6331,10 @@ async function poll(){
     }
   } catch (e) {   // e.g. the server restarting: the area loop or the next action starts this again
     console.warn('polling stopped:', e.message);
+    if (!projectsGot) {     // never listed yet: said so, and tried again while the list is in sight
+      projectsFailed = e.message; projectsNotYet();
+      setTimeout(() => { if (projectsShown()) poll(); }, 5000);
+    }
   } finally {
     polling = false;
   }

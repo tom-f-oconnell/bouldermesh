@@ -18051,6 +18051,68 @@ def gym_holds_capture(source: str | None) -> bool:
     return bool(source and source.startswith("project:") and _capture_facts(source.split(":", 1)[1])[1] == "holds")
 
 
+PROJECTS_LISTED = ("SELECT id,name,created,status,mesh_id,demo,kind,climb_id,boulder,user_id,approved,deleted_at,adding,"
+                   "harvest IS NOT NULL AS has_harvest, back_wait IS NOT NULL AS back_wait, photos_public FROM projects ORDER BY created DESC")
+_projects_warm = threading.Event()      # set once warm_projects() is done, or if it isn't run
+_projects_warm.set()
+PROJECTS_WARM_WAIT = 300     # seconds a request for the list waits for warm_projects() before working the list out itself
+
+
+def projects_listed(rows: list[dict], every: list[dict], warming: bool = False) -> list[dict]:
+    """These projects (rows of PROJECTS_LISTED, in place) as GET /api/projects lists them: each with its areas, what
+    machines do for it, its steps left, and (meshed) what has changed of its photos since its mesh (since_mesh()).
+
+    Args:
+        every: every project, as PROJECTS_LISTED reads them (for the pooled meshes' climbs' harvests).
+        warming: for warm_projects(), which the rest wait for.
+    """
+    if not warming and not _projects_warm.is_set():     # what it works out is kept: waiting for the start's reading costs no more than reading it twice
+        _projects_warm.wait(PROJECTS_WARM_WAIT)
+    areas, work, left, low = project_areas(), machine_work(), steps_left(), low_projects()
+    gone = {x["path"]: x["bytes"] or 0 for x in q("SELECT path, bytes FROM offloads WHERE done IS NOT NULL AND "
+                                                "approved IS NULL AND lost IS NULL AND path LIKE 'projects/%'")}
+    lost = {x["path"] for x in q("SELECT path FROM offloads WHERE lost IS NOT NULL AND approved IS NULL AND path LIKE 'projects/%'")}
+    pooled = [r["boulder"] for r in rows if r["kind"] == "boulder" and r["status"] == "done" and r["mesh_id"] and r["boulder"]]
+    harvests = harvest_keys(pooled, every) if pooled else None
+    for r in rows:
+        del r["has_harvest"]
+        if r["adding"]:     # photos for a climb: how adding them stands, in place of a mesh of its own
+            r["adding"] = addition_view(r)
+        else:
+            del r["adding"]
+        if r["id"] in areas:
+            r["areas"] = areas[r["id"]]
+            # remaking an old mesh (queue_old()), or a low-priority area's (set_area_low()): after everything else
+            r["low_priority"] = any(a.get("old_rerun") for a in r["areas"]) or r["id"] in low
+        if r["id"] in work:
+            r["work"] = work[r["id"]]
+        if r["id"] in left:
+            r["left"] = left[r["id"]]
+        if r["status"] == "done" and r["mesh_id"]:     # for Reconstruct: whether it has anything new to mesh
+            here = f"projects/{r['id']}/photos"
+            r["since_mesh"] = since_mesh(r, "lost" if here in lost else "away" if here in gone else "", harvests)
+        if r["status"] in ("stopped", "failed", "interrupted", "harvested", "waiting"):
+            away = gone.get(f"projects/{r['id']}/photos", 0) + gone.get(f"projects/{r['id']}/masks", 0)
+            if away:    # its data was offloaded: resuming brings it back first
+                r["away_bytes"] = away
+    return rows
+
+
+def warm_projects() -> None:
+    """Work out the projects' list once as a start begins, for what it keeps (since_mesh()'s, steps_left()'s): kept in
+    memory only, so the first look at the Projects tab after a restart waited while every meshed project's photos
+    were read for it."""
+    began = time.time()
+    try:
+        every = q(PROJECTS_LISTED)
+        projects_listed([dict(r) for r in every], every, warming=True)
+        print(f"the projects' list worked out in {time.time() - began:.0f} s", flush=True)
+    except Exception as e:  # noqa: BLE001 - the first request works it out instead
+        print(f"error: working out the projects' list failed ({type(e).__name__}: {e})", flush=True)
+    finally:
+        _projects_warm.set()
+
+
 def withheld_projects() -> dict[str, tuple[str | None, str, str]]:
     """Uploads kept from the site's visitors: {project: (its account, who else may see it: "owner" or "editors", the
     project)}.
@@ -20360,8 +20422,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(deploy_state())
             # ---- projects
             if p == "/api/projects":
-                every, areas = q("SELECT id,name,created,status,mesh_id,demo,kind,climb_id,boulder,user_id,approved,deleted_at,adding,"
-                                "harvest IS NOT NULL AS has_harvest, back_wait IS NOT NULL AS back_wait, photos_public FROM projects ORDER BY created DESC"), project_areas()
+                every = q(PROJECTS_LISTED)
                 me = self.who()     # what an account added and nobody approved is its own and the owner's to see; what it deleted, the owner's
                 rows = [r for r in every if not r["user_id"] or (r["approved"] == 1 and not r["deleted_at"]) or
                         (me and (accounts_mod.is_editor(me) or (r["user_id"] == me["id"] and not r["deleted_at"])))]
@@ -20369,34 +20430,7 @@ class Handler(BaseHTTPRequestHandler):
                     rows = [r for r in rows if me and me["id"] is not None and r["user_id"] == me["id"]]
                 kept_back = withheld_projects()     # uploads of no climbing area, or the owner's alone
                 rows = [r for r in rows if may_see(kept_back.get(r["id"]), me)]
-                work, left, low = machine_work(), steps_left(), low_projects()
-                gone = {x["path"]: x["bytes"] or 0 for x in q("SELECT path, bytes FROM offloads WHERE done IS NOT NULL AND "
-                                                            "approved IS NULL AND lost IS NULL AND path LIKE 'projects/%'")}
-                lost = {x["path"] for x in q("SELECT path FROM offloads WHERE lost IS NOT NULL AND approved IS NULL AND path LIKE 'projects/%'")}
-                pooled = [r["boulder"] for r in rows if r["kind"] == "boulder" and r["status"] == "done" and r["mesh_id"] and r["boulder"]]
-                harvests = harvest_keys(pooled, every) if pooled else None
-                for r in rows:
-                    del r["has_harvest"]
-                    if r["adding"]:     # photos for a climb: how adding them stands, in place of a mesh of its own
-                        r["adding"] = addition_view(r)
-                    else:
-                        del r["adding"]
-                    if r["id"] in areas:
-                        r["areas"] = areas[r["id"]]
-                        # remaking an old mesh (queue_old()), or a low-priority area's (set_area_low()): after everything else
-                        r["low_priority"] = any(a.get("old_rerun") for a in r["areas"]) or r["id"] in low
-                    if r["id"] in work:
-                        r["work"] = work[r["id"]]
-                    if r["id"] in left:
-                        r["left"] = left[r["id"]]
-                    if r["status"] == "done" and r["mesh_id"]:     # for Reconstruct: whether it has anything new to mesh
-                        here = f"projects/{r['id']}/photos"
-                        r["since_mesh"] = since_mesh(r, "lost" if here in lost else "away" if here in gone else "", harvests)
-                    if r["status"] in ("stopped", "failed", "interrupted", "harvested", "waiting"):
-                        away = gone.get(f"projects/{r['id']}/photos", 0) + gone.get(f"projects/{r['id']}/masks", 0)
-                        if away:    # its data was offloaded: resuming brings it back first
-                            r["away_bytes"] = away
-                return self.send_json(rows)
+                return self.send_json(projects_listed(rows, every))
             m = re.match(r"/api/projects/([0-9a-f]+)(?:/|$)", p)
             if m and not may_see(withheld_projects().get(m[1]), self.who()):
                 return self.send_json({"error": "not found"}, 404)
@@ -24973,6 +25007,8 @@ def main() -> None:
     # the list of meshes, the last start's given while it's made again (or made now, with none saved), before anyone asks
     load_mesh_lists()
     threading.Thread(target=visitors_mesh_list, daemon=True, name="mesh-list").start()
+    _projects_warm.clear()     # the projects' list too, read once for the Projects tab, rather than by each of its first requests
+    threading.Thread(target=warm_projects, daemon=True, name="projects-list").start()
     host, port = os.environ.get("HOST", "0.0.0.0"), int(os.environ.get("PORT", "8470"))
     server = Site((host, port), Handler)
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=stop_when_idle, args=(server,), daemon=True).start())
