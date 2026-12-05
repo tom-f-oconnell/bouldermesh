@@ -293,6 +293,11 @@ from the next best photo that sees it.
   little as other photos cover them. About 0.3-0.6 s a photo on a CPU.
 - **Existing meshes:** "Texture again" (`textureagain.py`) masks text too, so meshes with a kept reconstruction
   are fixed without being made again. Older ones without one get it only when remade.
+- **Meshes left untextured.** Where TextureMesh failed as a mesh was made (mostly killed for memory: The Crack V4
+  takes 47-49 GB for 25.7M faces, more than atlas's 46), the mesh kept is TextureMesh's own input, mesh.ply. Texture
+  again takes that as it is, checks only that the GLB back has as many faces (it has no cleanup to carry), moves the
+  PLY to texture-before/, names the mesh's file mesh.glb and works out its cleanup as a new mesh's. On machines, every
+  texture-again job asks for 2 GB + 2 GB per million faces free, so a big one waits for a machine that can hold it.
 - **Mending the mesh it textures.** Texture again rebuilds the mesh TextureMesh colours from its GLB, welding the
   copies of each vertex OpenMVS split along texture seams. Those copies can be a hair apart (on Spots of Time up to
   about a tenth of an edge), so welding only exact matches left cracks (11,700 vertices unjoined on Spots of Time,

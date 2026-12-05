@@ -234,7 +234,7 @@ with tempfile.TemporaryDirectory() as td:
         textureagain.texture_again(d / "nothing", d, None, d / "w2", print)
         raise AssertionError("no mesh.glb")
     except RuntimeError as e:
-        assert "GLB" in str(e)
+        assert "no mesh file" in str(e)
     try:
         textureagain.texture_again(mesh, d, None, d / "w3", print)
         raise AssertionError("no reconstruction kept")

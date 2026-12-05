@@ -123,9 +123,9 @@ sent: list[dict] = []
 machine = {"mode": "work"}
 
 
-def task(kind, files, args, label, log, tracker=None, version=None, take_within=None, same=None):
+def task(kind, files, args, label, log, tracker=None, version=None, take_within=None, same=None, mem_gb=0.0):
     """A machine that connects here, as a stub: what textureagain.collect() would send back of the mesh it was sent."""
-    sent.append({"kind": kind, "files": sorted(files), "args": args, "label": label, "version": version, "same": same,
+    sent.append({"kind": kind, "files": sorted(files), "args": args, "label": label, "version": version, "same": same, "mem_gb": mem_gb,
                  "prio": getattr(pullwork._prio, "value", pullwork.PRIO_OWNER)})
     if machine["mode"] == "away":
         raise compute.ComputeUnavailable("no machine has asked this server for work in the last 3 minutes")
@@ -185,7 +185,46 @@ assert Image.open(d / TEX).getpixel((0, 0)) == (200, 200, 200) and Image.open(d 
 assert meshinputs.load(d)["texture"] == {"version": pipeline.TEXTURE_VERSION, "masked": True, "sharp": [2, 2]} and packs == ["aaaaaaaaaaaa"]
 log = (d / "texture-again.log").read_text()
 assert "on a machine: 2 placed photos" in log and "hal-2 (GPU) took it" in log and "kept in texture-before/" in log, log
+assert s["mem_gb"] == textureagain.mem_gb(2) == textureagain.GB_BASE and textureagain.mem_gb(25_664_896) > 50
 print("textured again on a machine OK")
+
+# ---- one whose texturing failed when it was made: only its untextured mesh.ply, sent as it is, and textured for the
+# first time; the mesh's file named anew, the PLY kept in texture-before/, a cleanup worked out as for a new mesh
+d = mesh("baaaaaaaaaa1")
+(d / "mesh.glb").unlink()
+(d / TEX).unlink()
+textureagain.write_ply(d / "mesh.ply", SQUARE, [[0, 1, 2], [1, 3, 2]])
+ply = (d / "mesh.ply").read_bytes()
+q("UPDATE meshes SET filename='mesh.ply' WHERE id='baaaaaaaaaa1'", write=True)
+assert textureagain.source(d) == d / "mesh.ply" and textureagain.faces_count(d / "mesh.ply") == 2
+cleaned = []
+server.clean_mesh = lambda mid, log: cleaned.append(mid)
+server.queue_texture_again("baaaaaaaaaa1")
+server._textures.get_nowait()
+assert server.run_texture_remote("baaaaaaaaaa1") is False, server._texture_again_state["baaaaaaaaaa1"]
+s = sent[-1]
+assert "mesh/mesh.ply" in s["files"] and "mesh/mesh.glb" not in s["files"], s["files"]
+assert server._texture_again_state["baaaaaaaaaa1"]["status"] == "done", server._texture_again_state["baaaaaaaaaa1"]
+assert (d / "mesh.glb").is_file() and not (d / "mesh.ply").exists() and (d / "texture-before" / "mesh.ply").read_bytes() == ply
+assert q("SELECT filename FROM meshes WHERE id='baaaaaaaaaa1'", one=True)["filename"] == "mesh.glb" and cleaned == ["baaaaaaaaaa1"]
+assert json.loads((d / "texture-before" / "info.json").read_text())["untextured"] is True
+assert "had no texture, and has one now" in (d / "texture-again.log").read_text()
+assert packs[-1] == "baaaaaaaaaa1"
+del packs[1:]
+# one that came back with other faces than its PLY's is refused
+d = mesh("baaaaaaaaaa2")
+(d / "mesh.glb").unlink()
+textureagain.write_ply(d / "mesh.ply", SQUARE, [[0, 1, 2]])
+q("UPDATE meshes SET filename='mesh.ply' WHERE id='baaaaaaaaaa2'", write=True)
+server.queue_texture_again("baaaaaaaaaa2")
+server._textures.get_nowait()
+assert server.run_texture_remote("baaaaaaaaaa2") is False
+st = server._texture_again_state["baaaaaaaaaa2"]
+assert st["status"] == "failed" and "untextured mesh had 1" in st["error"] and (d / "mesh.ply").is_file() and not (d / "mesh.glb").exists(), st
+server.texture_asked_drop("baaaaaaaaaa1")
+server.texture_asked_drop("baaaaaaaaaa2")
+assert packs == ["aaaaaaaaaaaa"]
+print("an untextured mesh textured OK")
 
 # ---- what comes back that isn't the mesh textured again: refused, the mesh left as it was
 for mode, why in (("moved", "aren't the mesh's own"), ("notpicture", "isn't a picture"), ("extra", "isn't a mesh and its textures"),

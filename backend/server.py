@@ -15155,6 +15155,10 @@ def textured_again(mid: str, new: Path, record: Path, log, order=None) -> None:
     its packed copies, shrunk textures and picture follow, as its file changed."""
     mesh_dir = MESHES / mid
     textureagain.install(mesh_dir, new, log, order)
+    if q("SELECT 1 FROM meshes WHERE id=? AND filename=?", mid, textureagain.UNTEXTURED, one=True):     # its first texture
+        q("UPDATE meshes SET filename='mesh.glb' WHERE id=?", mid, write=True)
+        meshes_changed()
+        clean_mesh(mid, log)    # as a new mesh's (its own memory check says if it's too big here)
     rec = inputs_of(mid)
     if rec is not None and record.exists():     # textured as this code textures now
         meshinputs.save(mesh_dir, {**rec, "texture": json.loads(record.read_text())})
@@ -15190,7 +15194,7 @@ def run_texture_again(mid: str) -> None:
         need_back([pid], "texturing again")
         log(f"-- {time.strftime('%Y-%m-%d %H:%M')}: texturing again")
         new = textureagain.texture_again(mesh_dir, PROJECTS / pid / "photos", PROJECTS / pid / "masks", work, log, progress=progress)
-        textured_again(mid, new, work / textureagain.TEXTURE_FILE, log, textureagain.match(mesh_dir / "mesh.glb", new))
+        textured_again(mid, new, work / textureagain.TEXTURE_FILE, log, textureagain.shape_match(mesh_dir, new))
         st.update(status="done", step=None, frac=1.0)
     except PhotosAway:
         log("its photos are in the backup: asked for back; texture it again once they're here")
@@ -15315,15 +15319,17 @@ class _TextureProgress:
 
 
 def texture_again_files(mid: str, pid: str) -> dict[str, Path]:
-    """What a machine needs to texture a mesh again (pullwork.Board.task()'s files): its mesh.glb, its kept
-    reconstruction, and of its project the photos that reconstruction placed, with their people masks.
+    """What a machine needs to texture a mesh again (pullwork.Board.task()'s files): its mesh.glb (or the untextured
+    mesh.ply of one whose texturing failed: textureagain.source()), its kept reconstruction, and of its project the
+    photos that reconstruction placed, with their people masks.
 
     Raises:
-        RuntimeError: it has no GLB or kept no reconstruction, or some of its placed photos aren't in its project.
+        RuntimeError: it has no mesh file or kept no reconstruction, or some of its placed photos aren't in its project.
     """
     mesh_dir, photos, masks = MESHES / mid, PROJECTS / pid / "photos", PROJECTS / pid / "masks"
-    if not (mesh_dir / "mesh.glb").is_file():
-        raise RuntimeError("only a mesh made as a GLB can be textured again")
+    src = textureagain.source(mesh_dir)
+    if src is None:
+        raise RuntimeError("it has no mesh file (mesh.glb, or the untextured mesh.ply) to texture")
     names = reconstruction.placed(mesh_dir)
     if names is None:
         raise RuntimeError("its reconstruction wasn't kept, so its cameras aren't known")
@@ -15331,7 +15337,7 @@ def texture_again_files(mid: str, pid: str) -> dict[str, Path]:
     if missing or not names:
         raise RuntimeError(f"{len(missing)} of its {len(names)} placed photos aren't in its project "
                            f"({', '.join(missing[:3])}{'...' if len(missing) > 3 else ''})")
-    files = {"mesh/mesh.glb": mesh_dir / "mesh.glb", f"mesh/{reconstruction.FILE}": mesh_dir / reconstruction.FILE}
+    files = {f"mesh/{src.name}": src, f"mesh/{reconstruction.FILE}": mesh_dir / reconstruction.FILE}
     if (mesh_dir / limbmask.FILE).is_file():    # its people's bodies, masked too
         files[f"mesh/{limbmask.FILE}"] = mesh_dir / limbmask.FILE
     for n in names:
@@ -15347,7 +15353,7 @@ def run_texture_remote(mid: str) -> bool:
     same order and places, and its textures real pictures (textureagain.checked()). After meshing, for one of many; as
     the owner's own work, for one asked for by name. Said in texture-again.log beside it. Returns whether to try again
     later: no machine could take it, or its photos are on their way back from the backup."""
-    mesh_dir, glb = MESHES / mid, MESHES / mid / "mesh.glb"
+    mesh_dir = MESHES / mid
     st = _texture_again_state.setdefault(mid, {"mid": mid, "queued": time.time()})
 
     def log(line: str) -> None:
@@ -15364,13 +15370,15 @@ def run_texture_remote(mid: str) -> bool:
             return False
         need_back([pid], "texturing again")
         files = texture_again_files(mid, pid)
+        glb = textureagain.source(mesh_dir)
         stamp = texrepack.stamp(glb)
+        need = textureagain.mem_gb(textureagain.faces_count(glb))
         args = {"version": pipeline.TEXTURE_VERSION, "mesh": stamp}
         st.update(status="waiting for a machine", where="machine", machine=None, step=None, frac=0.0, started=None, error=None)
         log(f"-- {time.strftime('%Y-%m-%d %H:%M')}: texturing again, on a machine: {sum(k.startswith('photos/') for k in files)} placed photos")
         with pullwork.priority(pullwork.PRIO_BACKFILL if st.get("low") else pullwork.PRIO_OWNER):
             _, back = MACHINES.task("texture", files, args, f"texture again: {mid}", log, tracker=_TextureProgress(st), version=TEXTURE_SCRIPT,
-                                    same=machine_identity("texture", files, args, pipeline.TEXTURE_VERSION))
+                                    same=machine_identity("texture", files, args, pipeline.TEXTURE_VERSION), mem_gb=need)
         try:
             if texrepack.stamp(glb) != stamp:
                 raise RuntimeError("its mesh changed while it was textured again (its textures packed tighter?), so what came back wasn't used")

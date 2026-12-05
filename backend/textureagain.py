@@ -74,6 +74,35 @@ CARRIED = "texture-carried"     # a mesh's files as they were before its hand ed
 CARRIED_FILES = ("mesh.glb", meshclean.JSON_FILE, meshclean.FACES_FILE, "inputs.json", "texrepack.json")
 
 
+UNTEXTURED = "mesh.ply"     # a mesh whose texturing failed when it was made (pipeline's "keeping untextured mesh"): TextureMesh's own input
+GB_PER_MFACE = 2.0      # memory TextureMesh takes for each million faces (The Crack V4: 47-49 GB for 25.7M, Dec 4), and
+GB_BASE = 2.0           # this much besides (mem_gb())
+
+
+def source(mesh_dir: Path) -> Path | None:
+    """The mesh file a mesh is textured again from: its mesh.glb, or where its texturing failed when it was made, the
+    untextured PLY it kept (UNTEXTURED); None if it has neither."""
+    for name in ("mesh.glb", UNTEXTURED):
+        if (mesh_dir / name).is_file():
+            return mesh_dir / name
+    return None
+
+
+def faces_count(path: Path) -> int:
+    """How many faces a mesh file (a GLB, or a PLY) has, from its header."""
+    if path.suffix.lower() == ".ply":
+        n = pipeline.ply_faces(path)
+        if n is None:
+            raise ValueError(f"{path.name}'s header can't be read")
+        return n
+    return meshclean.faces_in(path)
+
+
+def mem_gb(faces: int) -> float:
+    """The memory a machine must have free to texture a mesh of this many faces (pullwork's mem_gb)."""
+    return round(GB_BASE + GB_PER_MFACE * faces / 1e6, 1)
+
+
 STITCH = 0.15      # border vertices closer than this share of the median edge are one: see faces_of()
 
 
@@ -542,8 +571,27 @@ def texture_again(mesh_dir: Path, photos: Path, masks: Path | None, work: Path, 
     (work / TEXTURE_FILE).write_text(json.dumps(pipeline.texture_record(dense / "images", p.mask_args, p.limbs if p.mask_args else None)))
     if progress:
         progress("check", 0.98)
-    match(mesh_dir / "mesh.glb", new)      # the same faces, in whatever order, or the same shape (the server matches them again as it takes them)
+    shape_match(mesh_dir, new)     # the same faces, in whatever order, or the same shape (the server matches them again as it takes them)
     return new
+
+
+UNTEXTURED_OFF = 0.01   # share of an untextured mesh's faces its first texture may have more or fewer of (shape_match())
+
+
+def shape_match(mesh_dir: Path, new: Path) -> Match:
+    """match() of a mesh textured again against its own mesh.glb; for one that had only its untextured PLY (source()),
+    which has no cleanup or hand edits to carry, only that it has as many faces, within UNTEXTURED_OFF.
+
+    Raises:
+        NotSame: as match(), or for a PLY, it hasn't as many faces.
+    """
+    old = source(mesh_dir)
+    if old is None or old.suffix.lower() == ".glb":
+        return match(mesh_dir / "mesh.glb", new)
+    had, got = faces_count(old), meshclean.faces_in(new)
+    if not had or abs(got - had) > UNTEXTURED_OFF * had:
+        raise NotSame(f"not used: textured, it has {got} faces, where the untextured mesh had {had}")
+    return Match()
 
 
 def prepare(mesh_dir: Path, photos: Path, masks: Path | None, work: Path, log: Log, use_gpu: bool = False,
@@ -553,9 +601,9 @@ def prepare(mesh_dir: Path, photos: Path, masks: Path | None, work: Path, log: L
     texture_again() does."""
     say = progress or (lambda step, frac: None)
     say("cameras", 0.0)
-    old = mesh_dir / "mesh.glb"
-    if not old.is_file():
-        raise RuntimeError("only a mesh made as a GLB can be textured again")
+    old = source(mesh_dir)
+    if old is None:
+        raise RuntimeError("it has no mesh file (mesh.glb, or the untextured mesh.ply) to texture")
     if work.exists():
         shutil.rmtree(work)
     work.mkdir(parents=True)
@@ -596,10 +644,16 @@ def prepare(mesh_dir: Path, photos: Path, masks: Path | None, work: Path, log: L
     say("import", STEPS["import"][0])
     pipeline.import_scene(dense, work, log)     # tidied and tried again where it can't take a camera (613617c81fe7, Dec 2)
 
-    verts, faces = faces_of(old)
-    write_ply(work / "mesh.ply", verts, faces)
-    log(f"the mesh: {len(faces)} faces, {len(verts)} vertices")
-    args = pipeline.texture_args(work, dense / "images", mask_args, log, len(faces))
+    if old.suffix.lower() == ".ply":    # TextureMesh's own input when it was made, as it was
+        shutil.copyfile(old, work / "mesh.ply")
+        n = faces_count(old)
+        log(f"the mesh: {n} faces, untextured until now")
+    else:
+        verts, faces = faces_of(old)
+        write_ply(work / "mesh.ply", verts, faces)
+        n = len(faces)
+        log(f"the mesh: {n} faces, {len(verts)} vertices")
+    args = pipeline.texture_args(work, dense / "images", mask_args, log, n)
     say("sharpen", STEPS["sharpen"][0])
     pipeline.sharper_photos(work, photos, model, dense, args, log)
     return Prepared("scene.mvs", "mesh.ply", args, mask_args, limbs)
@@ -649,12 +703,13 @@ def checked(mesh_dir: Path, out: Path) -> Path:
                 im.verify()
         except Exception as e:  # noqa: BLE001 - whatever Pillow makes of it
             raise RuntimeError(f"a texture that came back isn't a picture a texture could be ({name}: {e})") from e
-    return new, match(mesh_dir / "mesh.glb", new)
+    return new, shape_match(mesh_dir, new)
 
 
 def install(mesh_dir: Path, new: Path, log: Log, order=None) -> bool:
     """Put a mesh textured again (texture_again()) in place of the mesh's own: mesh.glb and its textures, the old ones
-    kept in texture-before/ (the last ones only, with the cleanup's faces as they were). With order (match()'s, or
+    kept in texture-before/ (the last ones only, with the cleanup's faces as they were; for a mesh that had only its
+    untextured PLY, that PLY, moved there: the caller names the mesh's file anew). With order (match()'s, or
     face_order()'s), its faces came back in another order, and its cleanup is put in that order (meshclean.reorder()).
     Where some were matched only by nearness, a cleanup as cleanup found it is worked out again (meshclean.clean()),
     and one edited by hand is carried by nearness, the mesh as it was kept in CARRIED (the first such only) to put back
@@ -669,9 +724,12 @@ def install(mesh_dir: Path, new: Path, log: Log, order=None) -> bool:
     if before.exists():
         shutil.rmtree(before)
     before.mkdir()
+    untextured = mesh_dir / UNTEXTURED if not (mesh_dir / "mesh.glb").is_file() else None
     for f in [mesh_dir / "mesh.glb", mesh_dir / meshclean.FACES_FILE, *mesh_dir.glob("scene_dense_mesh_texture_*")]:
         if f.is_file():
             shutil.copy2(f, before / f.name)
+    if untextured and untextured.is_file():     # moved, not copied: it can be most of a GB
+        untextured.replace(before / untextured.name)
     for f in [*mesh_dir.glob("scene_dense_mesh_texture_*"), *(mesh_dir / "smaller").glob("scene_dense_mesh_texture_*")]:
         f.unlink()      # the shrunk copies too (shrink_texture() makes only those missing)
     for f in new.parent.glob("scene_dense_mesh_texture_*"):
@@ -686,8 +744,9 @@ def install(mesh_dir: Path, new: Path, log: Log, order=None) -> bool:
     if m.near and summary and not carry:
         meshclean.clean(mesh_dir, log, force=True)
     (before / "info.json").write_text(json.dumps({"why": "textured again (textureagain.py)", "reordered": m.order is not None,
-                                                  "near": m.near, "moved": m.moved, "carried": carry}))
-    log("textured again: the mesh's texture replaced, the old one kept in texture-before/"
+                                                  "near": m.near, "moved": m.moved, "carried": carry, "untextured": bool(untextured)}))
+    log(("textured: the mesh had no texture, and has one now; its untextured mesh.ply kept in texture-before/" if untextured else
+         "textured again: the mesh's texture replaced, the old one kept in texture-before/")
         + ("; its faces came back in another order, and its cleanup was put in that order" if m.order is not None and not m.near else "")
         + (f"; {m.near:,} of its faces had moved (by {m.moved:.2g} of its size at most), the shape the same: "
            + ("its hand edits carried to the nearest faces, the mesh as it was kept in texture-carried/ to put back" if carry
