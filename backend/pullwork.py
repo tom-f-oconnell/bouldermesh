@@ -132,8 +132,9 @@ BODY_GPU_MB = 7000     # SAM 3D Body's (body.SAM_GPU_MB)
 DRAIN_TASKS = ("filter",)    # what machines still take while paused: short, and a running harvest waits on it, here otherwise
 # what a machine without a GPU takes by default, on x86-64 (the worker script's CPU_TASKS)
 CPU_TASKS = ("filter", "beta", "pack", "thumb", "bowl", "repack", "texturetest", "makers", "bake")
-# what gives way to any other work a machine could take: dropped by it (its next report refused) and queued again, once
-# that's waited YIELD_AFTER seconds. Slow, and wanted by no one waiting: baked viewing copies (copybake.py)
+# what gives way to more urgent work (of a lower prio) a machine could take: dropped by it (its next report refused) and
+# queued again, once that's waited YIELD_AFTER seconds. Slow, and wanted by no one waiting: baked viewing copies
+# (copybake.py), queued last of all, but first once someone opens the mesh (server.mesh_opened())
 YIELDING = ("bake",)
 YIELD_AFTER = 30
 
@@ -814,13 +815,13 @@ class Board:
                 and (not self.paused or j.task in DRAIN_TASKS))     # paused: only short jobs, as a harvest's filtering
 
     def _give_way(self, j: Job) -> bool:
-        """Whether a YIELDING job is to give way to another its machine could take (as it last asked for work), which
-        has waited YIELD_AFTER seconds: queued again, if so."""
+        """Whether a YIELDING job is to give way to another more urgent (of a lower prio) its machine could take (as it
+        last asked for work), which has waited YIELD_AFTER seconds: queued again, if so."""
         a = self.asked.get(j.machine or "")
         if j.task not in YIELDING or not a:
             return False
         now = time.time()
-        other = next((o for o in self.jobs.values() if o.task not in YIELDING and now - (o.queued_at or o.created) >= YIELD_AFTER
+        other = next((o for o in self.jobs.values() if o.task not in YIELDING and o.prio < j.prio and now - (o.queued_at or o.created) >= YIELD_AFTER
                       and self._could(o, a) and (a["free"] is None or gpu_need_on(o, a["total"]) <= a["free"])), None)
         if not other:
             return False

@@ -1371,6 +1371,14 @@ except LookupError as e:
     assert "gave way" in str(e), e
 assert bake.state == "queued" and bake.machine is None and any("left it for beta" in line for line in bake.lines), bake
 assert board.work(m, ip, asks)["job"]["id"] == beta.id, "the work it gave way to, before it"
+board.report(m, beta.id, ["beta"])
+board._drop(beta)
+beta = board._new_job("beta", {"mesh/mesh.glb": y / "mesh.glb"}, {}, "beta: y2", image[0])     # (PRIO_OWNER: this thread's default)
+beta.prio = pullwork.PRIO_BACKFILL
+assert board.reprioritise("baked copies: y", pullwork.PRIO_OWNER) == 1
+other_machine_job = board.work(m, ip, asks)["job"]
+assert other_machine_job["id"] == bake.id, "someone opened its mesh: first"
+board.report(m, bake.id, ["baking, ahead of backfill"]), "and it gives way to nothing less urgent"
 pullwork.YIELD_AFTER = pullwork_after
 for j in (bake, other, beta):
     board._drop(j)

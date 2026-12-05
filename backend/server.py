@@ -13961,7 +13961,7 @@ def looking(mid: str) -> bool:
 
 
 def mesh_opened(mid: str, editor: bool = False) -> None:
-    """Someone opened a mesh: what's still to be made of its beta and bodies goes first. Its videos to look at again
+    """Someone opened a mesh: what's still to be made of its beta, bodies and baked copies goes first. Its videos to look at again
     are queued now, ahead of every mesh (asked of the backup at once if they're there), and its machine jobs waiting
     are put first (PRIO_OWNER); then its bodies, as body_bump() does, of every shown go if an editor opened it."""
     _looked[mid] = time.time()
@@ -13984,6 +13984,7 @@ def mesh_opened(mid: str, editor: bool = False) -> None:
         if offloading():
             MACHINES.reprioritise(f"beta: {mid}", pullwork.PRIO_OWNER)
             MACHINES.reprioritise(f"bodies: {mid}", pullwork.PRIO_OWNER)
+            MACHINES.reprioritise(f"baked copies: {mid}", pullwork.PRIO_OWNER)     # gives way to nothing then
         if editor and mid not in _looked_editor:
             _looked_editor.add(mid)
             if not (body_mod.load(MESHES / mid) or {}).get("every") and body_goes(mid, True)[0]:
