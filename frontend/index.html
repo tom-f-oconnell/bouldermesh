@@ -9115,7 +9115,8 @@ const ofOtherClimb = ids => { const c = ytClimbs(); return !!c?.length && !!ids.
 // While a video plays beside the view (ytClimbs()), its row's holds alone show (all its merged group's: one climber's
 // clips), those of other rows and sets hidden. Of them, those held at that moment are drawn as holds are; the others of
 // the go it's at (the go playing, else the nearest; the whole video where no goes were told of it) less faint; the
-// rest (its other goes, the group's other videos) faint, as holds not picked out are elsewhere. Not while its holds are
+// rest (its other goes, the group's other videos) faint, as holds not picked out are elsewhere. One held is coloured by
+// the limbs on it then: a hand hold with only a foot on it as a foot hold, so that no more than two of each show. Not while its holds are
 // being edited, nor while Debug is open on it (debugTick() picks them out itself). The video playing, or null.
 const YT_HELD = .25;      // a contact counts from this long (s) before it to this long after
 const YT_GO_OPACITY = .6, YT_REST_OPACITY = .25;
@@ -9138,10 +9139,14 @@ function ytGoHolds(){
     if (!key) continue;
     const h = byId.get(key), cs = key.startsWith(mine) ? h?.contacts || [] : [];
     const inGo = cs.length > 0 && (!go || cs.some(c => c.t1 >= go.t0 - .5 && c.t0 <= go.t1 + .5));
-    const held = inGo && t != null && cs.some(c => t >= c.t0 - YT_HELD && t < c.t1 + YT_HELD);
+    const on = inGo && t != null ? cs.filter(c => t >= c.t0 - YT_HELD && t < c.t1 + YT_HELD) : [], held = on.length > 0;
     const shown = !!h, opacity = h?.off ? YT_REST_OPACITY : held ? 1 : inGo ? YT_GO_OPACITY : YT_REST_OPACITY;
-    if (r.visible !== shown || r.material.opacity !== opacity || (r.userData.boost || 1) !== 1) {
+    // held, coloured by what's on it now: a hand hold a foot is on (a high step, a match) as a foot, not a third hand
+    const base = r.userData.role, feet = held && on.every(c => c.limb?.[1] === 'f'), hands = held && on.every(c => c.limb?.[1] === 'h');
+    const color = ROLES[feet && base === 'hand' ? 'foot' : hands && base === 'foot' ? 'hand' : base]?.color;
+    if (r.visible !== shown || r.material.opacity !== opacity || (r.userData.boost || 1) !== 1 || color && r.userData.shade !== color) {
       r.visible = shown; r.material.opacity = opacity; r.userData.boost = 1; changed = true;
+      if (color) { r.material.color.set(color); r.userData.shade = color; }
     }
   }
   return changed;
@@ -9623,7 +9628,7 @@ function drawBeta(){
   const ring = (p, role, kind, dim = false) => {
     const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: RING[kind], color: ROLES[role].color, transparent: true, depthWrite: false,
       opacity: dim ? .25 : 1 }));
-    sprite.userData = { beta: true, kind, at: new THREE.Vector3().fromArray(p), size: unit * HOLD_SIZE[kind], lift: unit * RING_LIFT };
+    sprite.userData = { beta: true, kind, role, at: new THREE.Vector3().fromArray(p), size: unit * HOLD_SIZE[kind], lift: unit * RING_LIFT };
     sprite.renderOrder = kind === 'marked' ? 4 : 3;
     g.add(sprite); return sprite;
   };
