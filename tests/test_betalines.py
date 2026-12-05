@@ -216,6 +216,9 @@ assert len(bl.to_the_top(short_line, tops(3.1, 2.2), 1.0, 0.1)) == len(short_lin
 assert bl.to_the_top(short_line, tops(3.1), 1.0, 0.1)[-1][1] > 3.0, "its only video's"
 assert len(bl.to_the_top(short_line, tops(3.8, 3.9), 1.0, 0.1)) == len(short_line), "over a reach past its end"
 assert len(bl.to_the_top(short_line, [], 1.0, 0.1)) == len(short_line)
+# and on, step by step, where the hands go on up: a highball's top half, filmed in clips of its own
+clip = lambda x: {"holds": [{"p": [x, y, 0], "contacts": [held("lh", 1, 2)]} for y in (3.2, 4.0, 4.8, 5.6)]}  # noqa: E731
+assert abs(bl.to_the_top(short_line, [clip(1.0), clip(1.1)], 1.0, 0.1)[-1][1] - 5.6) < 1e-9, "up its clips' holds, a reach at a time"
 # a reach: in metres where the scale is known, within bounds of the rock's size; else a share of it
 assert bl.reach(4.0) == bl.REACH * 4.0 and abs(bl.reach(4.0, 1.0) - bl.REACH_M) < 1e-9 and abs(bl.reach(4.0, 2.5) - bl.REACH_M / 2.5) < 1e-9
 assert bl.reach(4.0, 0.1) == bl.REACH_BOUNDS[1] * 4.0 and bl.reach(4.0, 50.0) == bl.REACH_BOUNDS[0] * 4.0 and bl.reach(4.0, 0) == bl.reach(4.0)

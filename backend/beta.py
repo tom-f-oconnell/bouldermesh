@@ -692,7 +692,7 @@ def join_holds(videos: list[dict], radius: float) -> int:
     items = []      # (video, hold, place, weight)
     for k, v in enumerate(videos):
         for h in v.get("holds") or []:
-            if h.get("off") or h.get("p") is None:
+            if (h.get("off") and not h.get("try")) or h.get("p") is None:
                 continue
             g = h.get("grip") or {}
             at = g.get("at")

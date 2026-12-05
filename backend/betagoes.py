@@ -69,7 +69,7 @@ FLANK_SECONDS = 5.0     # a stretch with no foot on the rock, this far from any 
 AGREE_M = 0.25          # a hold within this of another video's is borne out by it (agreed(), stitches())
 BRIEF_SECONDS = 1.0     # a hand still for less than this on a hold (two frames) needs another video to bear it out,
 AGREE_LEAST = 5         # where the others held this many holds or more between them (agreed())
-VERSION = 5             # raised when any of this would come out differently: every mesh's holds are told again (betalines.key())
+VERSION = 6             # raised when any of this would come out differently: every mesh's holds are told again (betalines.key())
 
 
 class Along:
@@ -668,10 +668,12 @@ def goes(parts: list[tuple], where: list[float], places: list, per_m: float, nea
             made.append(on)     # the go this stretch carries on, last
             on["at"] = {}       # where its hands are now isn't known
         carried = on is not None
+        here: list[tuple] = []      # the goes this stretch's hands were on, and from when
         for x in hands:
             go = made[-1] if made else None
             if go is None or not (carried or go["ended"] is None):
                 begin(x)
+                here.append((x[0], made[-1]))
                 carried = True      # the rest of this stretch is the go just begun, until its hands come back down
                 continue
             at = {**go["at"], x[2]: x[4]}
@@ -679,12 +681,20 @@ def goes(parts: list[tuple], where: list[float], places: list, per_m: float, nea
             if body < go["got"] - back:
                 go["ended"] = "down"
                 begin(x)
+                here.append((x[0], made[-1]))
                 continue
+            if not here or here[-1][1] is not go:
+                here.append((x[0], go))
             go["hands"].append(x)
             go["at"], go["got"], go["top"], go["ended"] = at, max(go["got"], body), max(go["top"], x[4]), None
         go = made[-1]
         go["ended"], go["t1"] = run["ended"], run["t1"]
-        go["feet"] += [f for f in feet if f[0] >= go["hands"][0][0] - 1.0]
+        # each foot to the go its hands were on when it stepped on (until Dec 4, 2026 all of a stretch's feet went to
+        # its last go: a go that came back down kept none, and its footholds were set aside)
+        for f in feet:
+            on_go = next((g for t, g in reversed(here) if f[0] >= t - 1.0), None)
+            if on_go is not None:
+                on_go["feet"].append(f)
     out = []
     for go in sorted(made, key=lambda g: g["hands"][0][0]):
         fell = go["t1"] if go["ended"] == "fell" else None
@@ -865,7 +875,7 @@ def covering(found: list[dict], zone: dict, per_m: float) -> list[dict]:
     return sorted(chosen, key=lambda g: g["t0"])
 
 
-def given(video: dict, found: list[dict], zone: dict | None, per_m: float, level: float = 0.0) -> tuple[list[str], set[int], list[dict]]:
+def given(video: dict, found: list[dict], zone: dict | None, per_m: float, level: float = 0.0) -> tuple[list[str], set[int], list[dict], set[int]]:
     """A video's holds' roles, and which are off, by its goes and its climb's start and finish.
 
     A video with a send shows that go's holds alone: the rest of the video is tries, and whatever else was followed.
@@ -884,7 +894,8 @@ def given(video: dict, found: list[dict], zone: dict | None, per_m: float, level
 
     Returns:
         (a role for each hold, in order; the indices of those off; its goes as kept: {t0, t1, ended, sent, shown,
-        begin, reach} with begin and reach in metres along the climb).
+        begin, reach} with begin and reach in metres along the climb; of those off, the indices of the holds held on
+        its other goes, the tries: real holds of the climb, not the send's or furthest go's).
     """
     holds = video.get("holds") or []
     near = ZONE_M * per_m
@@ -908,7 +919,8 @@ def given(video: dict, found: list[dict], zone: dict | None, per_m: float, level
     roles = ["start" if k in starts else "finish" if k in finishes else "hand" if k in handed else "foot" for k in range(len(holds))]
     kept = [{"t0": round(g["t0"], 2), "t1": round(g["t1"], 2), "ended": g["ended"], "sent": any(g is x for x in sends), "shown": any(g is x for x in shown),
              "begin": round(g["begin"] / per_m, 2), "reach": round(g["reach"] / per_m, 2)} for g in found]
-    return roles, set(range(len(holds))) - on, kept
+    tried = {x[3] for g in found if not any(g is x for x in shown) for x in g["hands"] + g["feet"]} - on
+    return roles, set(range(len(holds))) - on, kept, tried
 
 
 # ------------------------------------------------------------------ a climb's videos together
@@ -955,8 +967,9 @@ def climb(videos: list[dict], poses: dict[str, list], cams: dict[str, dict], per
         zone = zones(found, per_m)
         out = {}
         for v in videos:
-            roles, off, told = given(v, found[v["url"]], zone, per_m, level)
-            out[v["url"]] = {"roles": roles, "off": sorted(off), "goes": told, "ways": [way(g, places[v["url"]]) for g in found[v["url"]]]}
+            roles, off, told, tried = given(v, found[v["url"]], zone, per_m, level)
+            out[v["url"]] = {"roles": roles, "off": sorted(off), "tries": sorted(tried), "goes": told,
+                             "ways": [way(g, places[v["url"]]) for g in found[v["url"]]]}
         return {"zone": zone and {"start": round(zone["start"] / per_m, 2), "finish": round(zone["finish"] / per_m, 2), "videos": zone["videos"]},
                 "by": name, "forward": round(went, 2), "videos": out}
     return None

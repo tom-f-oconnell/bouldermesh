@@ -18,7 +18,8 @@ make():
      in any video has no line; one whose goes can't be told keeps the first
   4. each of the line's points is moved to the middle of where the videos near it went, so that no one video's wobble
      shows, and the line is smoothed along its length; runs are kept to the rock (on_surface())
-  5. it's carried on to the last holds its videos' hands reach past its end (to_the_top())
+  5. it's carried on to the last holds its videos' hands reach past its end, and on while they go further, a clip of
+     the top half of a highball included (to_the_top())
   6. it's laid on the mesh, on what of it shows: each point moved onto the surface nearest it, with the surface's
      normal there, which the viewer draws it flat against
   7. goes are told again, along the line as it now is: that's what's kept
@@ -43,7 +44,7 @@ A line can also be drawn by hand, in the viewer, as points clicked on the rock f
 laid on the mesh between its points like the rest, and it speaks for all its climb's videos' holds.
 
 lines.json  {key, lines: {climb id: {p: [[x, y, z]], n: [[x, y, z]], at, videos, agree, astray}}, holds: {video url:
-            {off: [hold id], roles: {hold id: role}, goes: [...]}}, zones: {climb id: {start, finish, videos}}}: p the line's points on the mesh (in its coordinates, as
+            {off: [hold id], tries: [hold id], roles: {hold id: role}, goes: [...]}}, zones: {climb id: {start, finish, videos}}}: p the line's points on the mesh (in its coordinates, as
             beta.json's), n the surface's unit normal at each, at the index of the point its name goes by (the one
             furthest from the mesh's other lines), videos how many of the climb's videos had a run, agree how many of
             those the line keeps near (itself included), astray the share of those videos' holds beyond a reach of
@@ -63,7 +64,7 @@ FILE = "lines.json"
 NAMELESS = ""           # the climb a mesh of no climb's videos are told as: their holds are, but no line or zones are kept
 DRAWN_FILE = "lines_drawn.json"
 DRAWN_MOST = 200        # points a line drawn by hand may have
-VERSION = 7             # raised when lines, or what they say of holds, would come out differently, so that they're made again
+VERSION = 8             # raised when lines, or what they say of holds, would come out differently, so that they're made again
 STEP = 0.02             # between a line's points, as a share of the rock's size (as every length here)
 SMOOTH_SECONDS = 1.0    # a track is smoothed over about this long either side
 CHAIN_SECONDS = 4.0     # pieces of a track this close in time,
@@ -94,6 +95,7 @@ GROUND_SEEN = 0.5       # a mesh has ground if this share of the squares it's fi
 GROUND_M = 0.3          # a point within this many metres above the ground, where the mesh faces up, is on it
 FLAT_M = 0.15           # the mesh within this many metres of a point says how flat it is there,
 FLAT = 0.7              # flat being within this (a cosine) of facing up
+TOP_STEPS = 8           # times a line is carried on to where its videos' hands go past its end, at most (to_the_top())
 LEVEL = 0.06            # holds within this share of a reach of a hand's furthest along the line are as far: the last held is its finish
 
 
@@ -206,20 +208,27 @@ def top_holds(P, videos: list[dict], far: float) -> list:
 def to_the_top(P, videos: list[dict], far: float, step: float):
     """A line carried on to where its videos' hands go past its end. A line is where the climber's middle went, which
     stops an arm's length short of the last holds, and sooner where the camera loses them at the top. Carried on to
-    the middle of top_holds(), where two of its videos have some (or its only one does).
+    the middle of top_holds(), where two of its videos have some (or its only one does), and on again from there
+    while they go further (TOP_STEPS at most): a highball filmed in parts, whose top is in clips of its own that
+    begin where the others leave off (Johnny can't lead's, Dec 4, 2026, whose line stopped at 5.5 m of 9.5).
+
+    Args:
+        videos: the climb's videos (not only those the line keeps near: a clip of its top half is near none of it).
 
     Returns:
         The line, with points on to there (`step` apart) if it's carried on.
     """
     import numpy as np
-    tops = top_holds(P, videos, far)
-    if len(tops) < min(2, len(videos)) or not tops:
-        return P
-    end = np.mean(tops, axis=0)
-    n = int(np.linalg.norm(end - P[-1]) / step)
-    if n < 1:
-        return P
-    return np.vstack([P, [P[-1] + (end - P[-1]) * k / n for k in range(1, n + 1)]])
+    for _ in range(TOP_STEPS):
+        tops = top_holds(P, videos, far)
+        if len(tops) < min(2, len(videos)) or not tops:
+            return P
+        end = np.mean(tops, axis=0)
+        n = int(np.linalg.norm(end - P[-1]) / step)
+        if n < 1:
+            return P
+        P = np.vstack([P, [P[-1] + (end - P[-1]) * k / n for k in range(1, n + 1)]])
+    return P
 
 
 def runs(centre: list, size: float) -> list:
@@ -688,7 +697,7 @@ def by_goes(videos: list[dict], of: dict[str, list[str]], laid: dict[str, dict],
         prepared: betagoes.prepare() of each climb's videos, by climb id, where it's been made (hand_runs()).
 
     Returns:
-        ({url: {off: [hold id], roles: {hold id (as text): role}, goes}}, {climb id: {start, finish, videos, by,
+        ({url: {off: [hold id], tries: [hold id], roles: {hold id (as text): role}, goes}}, {climb id: {start, finish, videos, by,
         forward}}, {url: [hold id]}): every video told by its goes is in the first, with only the roles that aren't the
         one found, and its goes as betagoes.given() keeps them; a climb's start and finish are in metres along what
         they're measured by ("line" or "height"); last, the videos of climbs there's no telling for, each with the
@@ -726,7 +735,9 @@ def by_goes(videos: list[dict], of: dict[str, list[str]], laid: dict[str, dict],
             off = set(t["off"])
             if ways is not None:
                 ways[v["url"]] = [(g["sent"], w) for g, w in zip(t["goes"], t["ways"])]
+            tried = set(t.get("tries") or [])
             out[v["url"]] = {"off": [h["id"] for k, h in enumerate(v["holds"]) if k in off],
+                             "tries": [h["id"] for k, h in enumerate(v["holds"]) if k in off and k in tried],
                              "roles": {str(h["id"]): t["roles"][k] for k, h in enumerate(v["holds"]) if k not in off and t["roles"][k] != h.get("role")},
                              "goes": t["goes"]}
     return out, zones, untold
@@ -734,7 +745,7 @@ def by_goes(videos: list[dict], of: dict[str, list[str]], laid: dict[str, dict],
 
 def shown(record: dict | None, kept: dict | None) -> dict | None:
     """A mesh's beta as it's shown: its record (changed in place, and returned) with each hold its lines and goes leave
-    out marked off, and each they give another role given it (its own kept as found_role). A video told by its goes
+    out marked off (and try, for one held on a go that isn't the one shown: a real hold of the climb, shown faint), and each they give another role given it (its own kept as found_role). A video told by its goes
     (by_goes()) has them too (attempts: beta.json's own "goes" is the version its roles were found by), and only the
     holds they leave out are off, whatever was marked off as found.
 
@@ -747,15 +758,18 @@ def shown(record: dict | None, kept: dict | None) -> dict | None:
         one = changes.get(v.get("url"))
         if not one:
             continue
-        off, given, went = set(one.get("off") or []), one.get("roles") or {}, "goes" in one
+        off, given, went, tried = set(one.get("off") or []), one.get("roles") or {}, "goes" in one, set(one.get("tries") or [])
         if went:
             v["attempts"] = one["goes"]
         for h in v.get("holds") or []:
             if went:
                 h.pop("off", None)
                 h.pop("stray", None)
+                h.pop("try", None)
             if h.get("id") in off:
                 h["off"] = True
+                if h["id"] in tried:
+                    h["try"] = True
             elif str(h.get("id")) in given:
                 h["found_role"], h["role"] = h.get("role"), given[str(h["id"])]
     return record
@@ -1200,8 +1214,8 @@ def make(mesh_dir: Path, of: dict[str, list[str]], record: dict | None = None, m
         found = {cid: one for cid, one in lines(videos, of, size, far, hand_runs(videos, of, size, far / REACH_M, poses, cams, prepared,
                                                                                surface, OFF * far, ground)).items() if cid not in drawn}
         by_url = {v.get("url"): v for v in told}
-        for one in found.values():      # each carried on to its videos' last holds
-            one["points"] = to_the_top(one["points"], [by_url[u] for u in one["near"] if u in by_url], far, STEP * size)
+        for cid, one in found.items():      # each carried on to its videos' last holds
+            one["points"] = to_the_top(one["points"], [by_url[u] for u in of.get(cid) or [] if u in by_url], far, STEP * size)
         for cid, one in drawn.items():      # as drawn, which speaks for every video of its climb
             found[cid] = {"points": _resampled(np.asarray(one["p"], float), STEP * size), "videos": 0, "agree": 0, "near": [], "drawn": True}
         # then, for a climb whose videos' goes can be told by that (or by how high holds are), along where their
@@ -1215,7 +1229,7 @@ def make(mesh_dir: Path, of: dict[str, list[str]], record: dict | None = None, m
             if one is None:
                 found.pop(cid, None)
                 continue
-            one["points"] = to_the_top(one["points"], [by_url[u] for u in one["near"] if u in by_url], far, STEP * size)
+            one["points"] = to_the_top(one["points"], [by_url[u] for u in of.get(cid) or [] if u in by_url], far, STEP * size)
             found[cid] = one
         if found:
             every = np.vstack([one["points"] for one in found.values()])

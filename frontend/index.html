@@ -8054,7 +8054,7 @@ function renderBetaVids(){
       + gs.map(setRow).join('')
       + (gs.length && gv.length ? '<hr class="bsep">' : '') + gv.filter(v => headOf(v) === v.tag).map(v => members[v.tag]?.length > 1 ? groupRow(v) : vidRow(v)).join('')).join('')
     + (ch ? '' : (bare.length ? `<button class="bvhead meta barehead" aria-expanded="${!!b.bareOpen}">${plural(bare.length, 'video')} with no holds found<span class="fold" aria-hidden="true">${b.bareOpen ? '▾' : '▴'}</span></button>${b.bareOpen ? bare.map(vidRow).join('') : ''}` : '')
-      + betaStatus(b, away && editor ? `<label class="offl" title="Holds that aren't on a go at the climb: touched by someone who wasn't climbing it (a spotter, someone watching, the climber on the ground), on another try in a video that has a send, only slapped before a fall, or found over a reach (about ${fmtLen(1.75, imperial() ? 0 : 2)}) from the climb's line. Hidden unless ticked, then faint."><input type="checkbox" ${b.showOff ? 'checked' : ''}>Show ${away} set aside</label>` : ''));
+      + betaStatus(b, away && editor ? `<label class="offl" title="Holds that aren't on a go at the climb: touched by someone who wasn't climbing it (a spotter, someone watching, the climber on the ground), only slapped before a fall, or found over a reach (about ${fmtLen(1.75, imperial() ? 0 : 2)}) from the climb's line. Hidden unless ticked, then faint. Holds of other tries than the go shown are always shown faint."><input type="checkbox" ${b.showOff ? 'checked' : ''}>Show ${away} set aside</label>` : ''));
   function groupRow(v){
     const ms = members[v.tag], open = !mg && b.openGroups?.has(v.tag), k = ms.reduce((k, m) => k + onLine(m).length, 0);
     const hid = ms.every(m => m.hidden), editing = b.editVid === v.tag && !!b.editGroup;
@@ -8310,7 +8310,7 @@ const holdListHtml = (v, head) => {
   const b = betaState, first = !b?.editTags || editedVideos(b)[0]?.tag === v.tag;
   return `<div class="bholds vholdlist" data-vid="${v.tag}">${first ? `<div class="row hlhead"><button class="sm sec hlabel" aria-pressed="${!!b?.labeling}" title="Go hold by hold: each one's type (or leaving it out, or keeping it) goes on to the next">${b?.labeling ? 'Stop labelling' : 'Label holds'}</button>
   <small class="hlkeys">${b?.moving ? 'Click the rock where the hold is · Esc: cancel' : HOLD_KEYS}</small></div>` : ''}${head ? `<div class="meta">${esc(head)}</div>` : ''}${(v.holds || []).map((h, i) => { const id = `${v.tag}/${h.id}`, on = b?.editSel === id; return `<div class="row bhold${on ? ' on' : ''}" data-hold="${h.id}"${holdTitle(h) ? ` title="${esc(holdTitle(h))}"` : ''}>
-  <span class="swatch" style="background:${ROLES[h.role]?.color || '#888'}"></span><span class="grow">${i + 1}${h.moved ? ' <span title="Moved by an editor">✎</span>' : ''}${h.dropped ? ' · <small class="bad">left out</small>' : h.off ? ' · <small>set aside</small>' : ''}${h.kept ? ' · <small>kept</small>' : ''}${h.edited ? ` · <small>was ${esc(ROLES[h.found_role]?.name || h.found_role || '?')}</small>` : ''}</span>
+  <span class="swatch" style="background:${ROLES[h.role]?.color || '#888'}"></span><span class="grow">${i + 1}${h.moved ? ' <span title="Moved by an editor">✎</span>' : ''}${h.dropped ? ' · <small class="bad">left out</small>' : h.off ? (h.try ? ' · <small>another try</small>' : ' · <small>set aside</small>') : ''}${h.kept ? ' · <small>kept</small>' : ''}${h.edited ? ` · <small>was ${esc(ROLES[h.found_role]?.name || h.found_role || '?')}</small>` : ''}</span>
   <select class="hrole" title="What it's for (keys 1-4)"${h.dropped ? ' disabled' : ''}>${ROLE_CYCLE.map(r => `<option value="${r}" ${r === h.role ? 'selected' : ''}>${ROLES[r].name}</option>`).join('')}</select>
   <select class="htype" title="What sort of hold it is"><option value="">Type?</option>${Object.entries(HOLD_TYPES).map(([t, [name]]) => `<option value="${t}" ${t === h.type ? 'selected' : ''}>${name}</option>`).join('')}</select>
   ${h.dropped ? '' : h.off && !h.kept ? '<button class="sm sec hkeep" title="Show it, though it was set aside (K)">Keep</button>' : '<button class="sm sec hdrop" title="Leave it out of this video\'s beta (X)">✕</button>'}
@@ -9140,7 +9140,7 @@ function ytGoHolds(){
     const h = byId.get(key), cs = key.startsWith(mine) ? h?.contacts || [] : [];
     const inGo = cs.length > 0 && (!go || cs.some(c => c.t1 >= go.t0 - .5 && c.t0 <= go.t1 + .5));
     const on = inGo && t != null ? cs.filter(c => t >= c.t0 - YT_HELD && t < c.t1 + YT_HELD) : [], held = on.length > 0;
-    const shown = !!h, opacity = h?.off ? YT_REST_OPACITY : held ? 1 : inGo ? YT_GO_OPACITY : YT_REST_OPACITY;
+    const shown = !!h, opacity = h?.off && !(h.try && held) ? YT_REST_OPACITY : held ? 1 : inGo ? YT_GO_OPACITY : YT_REST_OPACITY;
     // held, coloured by what's on it now: a hand hold a foot is on (a high step, a match) as a foot, not a third hand
     const base = r.userData.role, feet = held && on.every(c => c.limb?.[1] === 'f'), hands = held && on.every(c => c.limb?.[1] === 'h');
     const color = ROLES[feet && base === 'hand' ? 'foot' : hands && base === 'foot' ? 'hand' : base]?.color;
@@ -9652,7 +9652,7 @@ function drawBeta(){
     const outside = notOf(v.climbs || []);
     // nor those off its climb's line (offLine()), unless asked for: then faint
     const editing = !!betaState.editTags?.includes(v.tag);
-    for (const h of v.holds || []) if (!(h.off && !betaState.showOff && !editing) && !onHiddenFace(holdAt(h), node)) {
+    for (const h of v.holds || []) if (!(h.off && !h.try && !betaState.showOff && !editing) && !onHiddenFace(holdAt(h), node)) {
       const picked = editing && betaState.editSel === `${v.tag}/${h.id}`;
       const o = ring(holdAt(h), h.role, 'found', !picked && (h.off || outside || (!!betaState.focus && betaState.focus !== v.tag && betaState.focus !== v.into)));
       Object.assign(o.userData, { hold: `${v.tag}/${h.id}`, into: v.into, ...(picked ? { boost: 2 } : {}) });

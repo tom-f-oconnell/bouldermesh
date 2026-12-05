@@ -172,6 +172,7 @@ one = told([v], LINE)["videos"]["tries"]
 assert [(g["sent"], g["shown"], g["ended"]) for g in one["goes"]] == [(False, False, "down"), (True, True, "end")], one["goes"]
 stray = next(k for k, h in enumerate(v["holds"]) if h["p"][0] == 1.9)
 assert stray in one["off"] and roles(one, v)["start"] == [1.0, 1.4] and roles(one, v)["finish"] == [3.4, 3.9], roles(one, v)
+assert stray in one["tries"] and set(one["tries"]) <= set(one["off"]), "a try's hold: off the send, but a real hold"
 # of two sends in one video the last is the one shown, though the first has more holds: a send comes after the tries
 twice = Climber("twice")
 twice.climb(1.0, [1.0, 1.2, 1.4, 1.65, 1.9, 2.15, 2.4, 2.65, 2.9, 3.15, 3.4, 3.9]).off().stand([1.0, 0.0, 0.3], 3).off(2).climb(1.0, YS)
