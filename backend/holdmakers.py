@@ -95,6 +95,9 @@ SHRANK = 0.5            # a shop listing fewer than this share of last time's pr
 # the time and in the top six 58% / 81%; CLIP ViT-B-32 (the image's, for the off-topic filter) 27% / 40% and 48% / 54%;
 # DINOv2 at 224 px between the two. 0.7 s a picture on a CPU.
 MODEL, MODEL_SIDE = "vit_small_patch14_dinov2.lvd142m", 518
+BATCH = 4               # pictures through the model at once
+CHUNK = 64              # crops held at once while embedding the catalogue
+SAVE_EVERY = 1000       # crops embedded between saves of pieces.npz
 
 
 def folder(data: Path) -> Path:
@@ -462,21 +465,24 @@ def model(cache: Path, log=print):
 
 
 def _embed(images, net) -> "np.ndarray":
+    """Images embedded, BATCH at a time: at 518 px a ViT's attention is ~45 MB a picture a layer, so a batch of 32
+    took 1.4 GB at once (with all the catalogue's crops held as well, the server's 4 GB ran out, Dec 4)."""
     import numpy as np
     import torch
     enc, prep, _, device = net
     out = []
-    with torch.no_grad():
-        for k in range(0, len(images), 32):
-            batch = torch.stack([prep(im) for im in images[k:k + 32]]).to(device)
+    with torch.inference_mode():
+        for k in range(0, len(images), BATCH):
+            batch = torch.stack([prep(im) for im in images[k:k + BATCH]]).to(device)
             f = enc.encode_image(batch).float()
             out.append((f / f.norm(dim=-1, keepdim=True)).cpu().numpy())
     return np.concatenate(out) if out else np.zeros((0, 512), np.float32)
 
 
 def pieces(root: Path, net, log=print) -> int:
-    """Embed every catalogue photo's pieces not embedded yet (pieces.npz: E [n, d], product [n], image [n]). Returns how
-    many products have pieces."""
+    """Embed every catalogue photo's pieces not embedded yet (pieces.npz: E [n, d], product [n], image [n]), CHUNK
+    crops at a time, saved every SAVE_EVERY of them: what's held at once stays small, and a restart carries on from
+    what was saved. Returns how many products have pieces."""
     import numpy as np
     from PIL import Image
     root = Path(root)
@@ -486,33 +492,44 @@ def pieces(root: Path, net, log=print) -> int:
         old = None      # embedded by another model: all again
     done = set(old["image"].tolist()) if old else set()
     E, prod, img = ([old["E"]], list(old["product"]), list(old["image"])) if old else ([], [], [])
+    todo = [(p["id"], f) for p in rec["products"].values() for f in p.get("images") or [] if f not in done]
+    if todo:
+        log(f"hold makers: embedding the pieces of {len(todo)} photos")
     crops, cp, ci = [], [], []
-    for p in rec["products"].values():
-        for f in p.get("images") or []:
-            if f in done:
-                continue
-            try:
-                im = Image.open(root / "images" / f)
-                im.load()
-            except OSError:
-                continue
-            for box in blobs(im.convert("RGB")):
-                crops.append(_square(im, box))
-                cp.append(p["id"])
-                ci.append(f)
-            if not any(x == f for x in ci):
-                cp.append(p["id"])
-                ci.append(f)
-                crops.append(_square(im, (0, 0, im.width, im.height), 0))     # no blob: the whole photo
+    unsaved = 0
+
+    def save() -> None:
+        if E:
+            tmp = root / "pieces.tmp.npz"
+            np.savez(tmp, E=np.concatenate(E).astype(np.float32), product=np.array(prod), image=np.array(img), model=np.array(MODEL))
+            tmp.replace(root / PIECES)
+    for k, (pid, f) in enumerate(todo):
+        try:
+            im = Image.open(root / "images" / f)
+            im.load()
+        except OSError:
+            continue
+        got = [_square(im, box) for box in blobs(im.convert("RGB"))] or [_square(im, (0, 0, im.width, im.height), 0)]   # no blob: the whole photo
+        crops += got
+        cp += [pid] * len(got)
+        ci += [f] * len(got)
+        if len(crops) >= CHUNK:
+            E.append(_embed(crops, net))
+            prod += cp
+            img += ci
+            unsaved += len(crops)
+            crops, cp, ci = [], [], []
+            if unsaved >= SAVE_EVERY:
+                save()
+                E[:] = [np.concatenate(E)]
+                unsaved = 0
+                log(f"hold makers: {k + 1} of {len(todo)} photos embedded")
     if crops:
-        log(f"hold makers: embedding {len(crops)} pieces of {len(set(ci))} photos")
         E.append(_embed(crops, net))
         prod += cp
         img += ci
-    if E:
-        tmp = root / "pieces.tmp.npz"
-        np.savez(tmp, E=np.concatenate(E).astype(np.float32), product=np.array(prod), image=np.array(img), model=np.array(MODEL))
-        tmp.replace(root / PIECES)
+    if todo:
+        save()
     return len(set(prod))
 
 

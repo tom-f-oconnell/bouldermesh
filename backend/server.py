@@ -4124,6 +4124,9 @@ def gym_shapes() -> None:
         if waiting():
             want_shapes()
             break
+    if clip is not None:
+        clip = catalogue = None
+        holdmakers_net(drop=True)
     if got:
         holdshapes.set_maybe(GYMS, got)
         print(f"hold makers: {len(got)} gym holds matched against the makers' catalogue", flush=True)
@@ -4156,7 +4159,10 @@ def holdmakers_worker() -> None:
                         NOTIFIER.send(f"Hold makers: {name} answers again", f"{name}'s holds were fetched with nothing refused ({got['fetched']} new or changed)",
                                       priority=2, tags=["white_check_mark"])
                 if due or holdmakers_mod.stale(HOLDMAKERS):
-                    holdmakers_mod.pieces(HOLDMAKERS, holdmakers_net(), log=lambda s: print(s, flush=True))
+                    try:
+                        holdmakers_mod.pieces(HOLDMAKERS, holdmakers_net(), log=lambda s: print(s, flush=True))
+                    finally:
+                        holdmakers_net(drop=True)
                     want_shapes()
         except Exception as e:  # noqa: BLE001 - the thread goes on
             print(f"hold makers: failed ({type(e).__name__}: {e})", flush=True)
@@ -4166,10 +4172,16 @@ def holdmakers_worker() -> None:
 _holdmakers_net, _holdmakers_net_lock = None, threading.Lock()
 
 
-def holdmakers_net():
-    """The image model the makers' catalogue is matched by (holdmakers.model()), loaded once."""
+def holdmakers_net(drop: bool = False):
+    """The image model the makers' catalogue is matched by (holdmakers.model()), loaded once; with drop, let go of
+    (the server's memory is small: it's loaded only while it's used)."""
     global _holdmakers_net
     with _holdmakers_net_lock:
+        if drop:
+            _holdmakers_net = None
+            import gc
+            gc.collect()
+            return None
         if _holdmakers_net is None:
             _holdmakers_net = holdmakers_mod.model(DATA / "cache" / "models", log=lambda s: print(s, flush=True))
         return _holdmakers_net
