@@ -13710,7 +13710,12 @@ def run_scenery(pid: str) -> bool:
 REPACK_SCRIPT = 34      # the oldest machines' script that packs them (remote_job.py --task repack)
 REPACK_WAIT = 1800      # seconds before trying again, when no machine could take it
 REPACK_AT_ONCE = 2      # meshes handed to machines at a time
-_repacks: "queue.Queue[str]" = queue.Queue()
+# (0 for a mesh whose textures are to be grouped by place, which a viewer can't load in parts until they are, else 1;
+# its faces, negated; when queued; mesh): those first, the biggest first
+_repacks: "queue.PriorityQueue[tuple[int, int, float, str]]" = queue.PriorityQueue()
+PRIO_GROUPING = pullwork.PRIO_BACKFILL - .4     # a machine's grouping of a mesh's textures: before all other backfill
+                                                # (bodies are PRIO_BODY), after the site's A/B tests (PRIO_TEST)
+_repack_rank: dict[str, tuple[int, int]] = {}   # mesh: its place in _repacks (repack_rank())
 _repack_busy: set[str] = set()
 _repack_failed: dict[str, list] = {}    # mesh: its mesh.glb's stamp when packing it failed, not tried again by itself until it changes
 # each mesh asked to be packed since the server started: {mid, name, status (queued, waiting for a machine, running, done,
@@ -13757,8 +13762,20 @@ def queue_repack(mid: str, why: str) -> bool:
     name = (q("SELECT name FROM meshes WHERE id=?", mid, one=True) or {}).get("name")
     _repack_state[mid] = {"mid": mid, "name": name, "status": "queued", "frac": 0.0, "why": why, "queued": time.time(),
                           "started": None, "finished": None, "error": None}
-    _repacks.put(mid)
+    _repacks.put((*repack_rank(mid), time.time(), mid))
     return True
+
+
+def repack_rank(mid: str) -> tuple[int, int]:
+    """A mesh's place in the repack queue: (0 if its textures are to be grouped by place (texrepack.wants_group()), else
+    1; minus its faces). Grouping is what lets the viewer load the biggest meshes' textures for the view alone."""
+    if mid not in _repack_rank:
+        glb = MESHES / mid / "mesh.glb"
+        try:
+            _repack_rank[mid] = (0 if texrepack.wants_group(glb) else 1, -texrepack.faces_in(glb))
+        except Exception:  # noqa: BLE001 - last, then
+            _repack_rank[mid] = (1, 0)
+    return _repack_rank[mid]
 
 
 def maybe_repack(mid: str) -> None:
@@ -13783,7 +13800,7 @@ def repack_worker() -> None:
     """Packs meshes' textures tighter, REPACK_AT_ONCE threads of it, on machines that connect here, trying again later
     when none can take it."""
     while True:
-        mid = _repacks.get()
+        *_, mid = _repacks.get()
         st = _repack_state.setdefault(mid, {"mid": mid, "queued": time.time()})
         try:
             again = run_repack(mid)
@@ -13791,7 +13808,7 @@ def repack_worker() -> None:
             print(f"{mid}: packing its textures: {type(e).__name__}: {e}", flush=True)
             again = False
         if again:
-            threading.Timer(REPACK_WAIT, lambda mid=mid: _repacks.put(mid)).start()
+            threading.Timer(REPACK_WAIT, lambda mid=mid: _repacks.put((*repack_rank(mid), time.time(), mid))).start()
         else:
             repack_ended(mid)
             REPACK_WORK.ended(st.get("status") == "done")
@@ -13801,6 +13818,7 @@ def repack_ended(mid: str) -> None:
     """A mesh's textures packed tighter, or not: its copies queued, of its new textures or held back while it waited
     (pack_worker())."""
     _repack_busy.discard(mid)
+    _repack_rank.pop(mid, None)     # worked out again if it's queued again (textured again, say)
     queue_pack(mid)
 
 
@@ -13837,7 +13855,9 @@ def run_repack(mid: str) -> bool:
         st.update(status="waiting for a machine", error=None)
         log(f"-- {time.strftime('%Y-%m-%d %H:%M')}: packing its textures tighter, on a machine")
         try:
-            with pullwork.priority(pullwork.PRIO_BACKFILL):     # after meshing
+            # after meshing; grouping by place before all other backfill (beta, bodies...): the biggest meshes can't
+            # be seen well without it (the user, Dec 5)
+            with pullwork.priority(PRIO_GROUPING if repack_rank(mid)[0] == 0 else pullwork.PRIO_BACKFILL):
                 _, back = MACHINES.task("repack", files, args, f"textures: {mid}", log, tracker=_RepackProgress(st), version=REPACK_SCRIPT,
                                         same=machine_identity("repack", files, args, texrepack.VERSION))
         except compute.ComputeUnavailable as e:

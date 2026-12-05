@@ -137,6 +137,7 @@ CPU_TASKS = ("filter", "beta", "pack", "thumb", "bowl", "repack", "texturetest",
 # (copybake.py), queued last of all, but first once someone opens the mesh (server.mesh_opened())
 YIELDING = ("bake",)
 YIELD_AFTER = 30
+RESULT_MOST = 1_000_000     # characters of a job's "@@result" line kept (report()): other lines keep 2000
 
 
 class NotTaken(compute.ComputeUnavailable):
@@ -328,7 +329,7 @@ class Board:
                         image=s["image"], created=r["created"] or now, state=s["state"], machine=s.get("machine"),
                         machine_name=s.get("machine_name"), taken=s.get("taken"), touched=now, out_size=s.get("out_size"),
                         error=s.get("error"), task=r["task"], version=int(s.get("version") or 1), gpu_mb=int(s.get("gpu_mb") or 0),
-                        gpu_least=int(s.get("gpu_least") or 0), owner=0, same=s.get("same"), result_line=s.get("result_line"), orphaned=s.get("orphaned") or now, prio=int(s.get("prio") or 0),
+                        gpu_least=int(s.get("gpu_least") or 0), owner=0, same=s.get("same"), result_line=s.get("result_line"), orphaned=s.get("orphaned") or now, prio=float(s.get("prio") or 0),
                         mem_gb=float(s.get("mem_gb") or 0), steps=dict(s.get("steps") or {}), on=s.get("on"),
                         cpu_image=s.get("cpu_image"), queued_at=float(s.get("queued_at") or 0))
             except (TypeError, ValueError, KeyError):
@@ -885,7 +886,9 @@ class Board:
             j = self._mine(m, job_id)
             if self._give_way(j):
                 raise LookupError("that job isn't yours now: it gave way to other work waiting")
-            new = [str(line)[:2000] for line in lines]
+            # a line of up to 2000 characters, but a result whole: one naming every file of a job's out/ (a mesh's
+            # textures grouped by place, 53 of them for The Crack V4) was cut short, so its job "ended without a mesh"
+            new = [str(line)[:RESULT_MOST if str(line).startswith("@@result ") else 2000] for line in lines]
             j.lines.extend(new)
             j.touched = time.time()
             self.cond.notify_all()

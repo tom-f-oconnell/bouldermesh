@@ -23,6 +23,7 @@ tmp = tempfile.mkdtemp(prefix="bouldermesh-repack-")
 os.environ["DATA_DIR"] = tmp
 
 import compute  # noqa: E402
+import pullwork  # noqa: E402
 import server  # noqa: E402
 import texrepack  # noqa: E402
 
@@ -80,12 +81,14 @@ def mesh(mid: str, n: int, source: str = "project:p1") -> pathlib.Path:
 
 
 sent: list[tuple] = []
+prios: list = []
 machine = {"mode": "work"}
 
 
 def task(kind, files, args, label, log, tracker=None, version=None, take_within=None, same=None):
     """A machine that connects here, as a stub: the job's files laid out and remote_job.py run on them."""
     sent.append((kind, sorted(files), args, label, version, same))
+    prios.append(getattr(pullwork._prio, "value", None))
     if machine["mode"] == "lacks":
         raise RuntimeError(f"FAILED: {texrepack.LACKED}, which packs textures")
     if machine["mode"] == "away":
@@ -115,13 +118,14 @@ assert todo == ["aaaaaaaaaaaa"] and done == 0, "only meshes made here of at leas
 server.maybe_repack("bbbbbbbbbbbb")
 assert server._repacks.empty(), "too small"
 server.maybe_repack("aaaaaaaaaaaa")
-assert server._repacks.get_nowait() == "aaaaaaaaaaaa" and server._repack_state["aaaaaaaaaaaa"]["status"] == "queued"
+assert server._repacks.get_nowait()[-1] == "aaaaaaaaaaaa" and server._repack_state["aaaaaaaaaaaa"]["status"] == "queued"
 stamp0 = texrepack.stamp(big / "mesh.glb")
 assert not server.run_repack("aaaaaaaaaaaa")
 kind, files, args, label, version, same = sent[-1]
 assert (kind, files, label, version) == ("repack", ["mesh/mesh.glb", "mesh/tex_0.png"], "textures: aaaaaaaaaaaa", server.REPACK_SCRIPT), sent[-1]
 assert args == {"slow": True, "mesh": stamp0}, args
 assert same["rules"] == texrepack.VERSION
+assert prios[-1] == pullwork.PRIO_BACKFILL, "too few pixels to be grouped: with other backfill"
 st = server._repack_state["aaaaaaaaaaaa"]
 assert st["status"] == "done" and st["frac"] == 1.0 and st["share"] < 0.5, st
 assert texrepack.images_of(big / "mesh.glb") == ["tex_0-tight.png"] and texrepack.packed(big) and not packs
@@ -165,6 +169,22 @@ p = server.repack_progress()
 assert p["faces"] == 100 and p["packed"] == 1 and p["busy"] == 0 and [r["mid"] for r in p["recent"]][:1] == ["cccccccccccc"], p
 server.settings().update({"viewer.repack_faces": 10})
 p = server.repack_progress()
-assert p["busy"] == 1 and server._repacks.get_nowait() == "bbbbbbbbbbbb", "lowered: the rest queued"
+assert p["busy"] == 1 and server._repacks.get_nowait()[-1] == "bbbbbbbbbbbb", "lowered: the rest queued"
 print("the admin page OK")
+
+# meshes whose textures are to be grouped by place go first, the biggest first, and their jobs before other backfill
+while not server._repacks.empty():
+    server._repacks.get_nowait()
+server._repack_busy.clear()
+server._repack_rank.update({"aaaaaaaaaaaa": (1, -5_000_000), "bbbbbbbbbbbb": (0, -2_000_000), "cccccccccccc": (0, -9_000_000)})
+for mid in ("aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc"):
+    server.queue_repack(mid, "test")
+assert [server._repacks.get_nowait()[-1] for _ in range(3)] == ["cccccccccccc", "bbbbbbbbbbbb", "aaaaaaaaaaaa"]
+assert pullwork.PRIO_TEST < server.PRIO_GROUPING < server.PRIO_BODY < pullwork.PRIO_BACKFILL
+server._repack_failed.clear()
+server.run_repack("bbbbbbbbbbbb")
+assert prios[-1] == server.PRIO_GROUPING, prios
+server.repack_ended("bbbbbbbbbbbb")
+assert "bbbbbbbbbbbb" not in server._repack_rank, "worked out again next time"
+print("grouping first OK")
 print("ALL REPACK JOB TESTS PASSED")

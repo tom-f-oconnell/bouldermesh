@@ -332,7 +332,10 @@ with tarfile.open(evil, "w") as tar:
     tar.addfile(info, io.BytesIO(data))
 blob = evil.read_bytes()
 assert call(f"/worker/api/jobs/{job['id']}/output?offset=0&size={len(blob)}", token=hal["token"], raw=blob)[1]["received"] == len(blob)
-board.report(m, job["id"], ['@@result {"mesh": "mesh.glb", "demo": false}'])
+with board.cond:     # a result kept whole, other lines cut (The Crack's 53 grouped textures' names were cut short)
+    board.report(m, job["id"], ["x" * 3000, '@@result {"mesh": "mesh.glb", "demo": false, "files": [' + ", ".join(f'"f{i}.png"' for i in range(500)) + "]}"])
+    kept = board.jobs[job["id"]].lines[-2:]
+assert len(kept[0]) == 2000 and kept[1].endswith('"f499.png"]}') and len(kept[1]) > 4000, [len(x) for x in kept]
 assert call(f"/worker/api/jobs/{job['id']}/done", {"status": "ok"}, hal["token"])[0] == 200
 got["thread"].join(10)
 assert isinstance(got.get("error"), ValueError) and "shouldn't" in str(got["error"]), got
@@ -1176,6 +1179,8 @@ waiting.owner = -1      # a climb waiting for it: none takes it before the resta
 plain = board._new_job("beta", {}, {}, "beta: not kept", image[0])
 plain.owner = -1
 ab = board._new_job("abtest", {"photos": p2 / "photos"}, {}, "A/B test: kept", image[0], same={"rules": 3, "fingerprint": "p|3.9.1,4.2.1|{}"})
+ab.prio = pullwork.PRIO_TEST
+board._save(ab)
 ab.owner = -1       # an A/B test is kept over a restart too (pullwork.LASTING)
 flt = board._new_job("filter", {"photos": p2 / "photos"}, {}, "filter: kept", image[0], same={"rules": [1, 1], "fingerprint": "f"})
 flt.owner = -1      # and filtering, beta and size jobs made with what they're taken up by
@@ -1198,6 +1203,7 @@ old_board = board
 board = pullwork.Board(TMP / "data" / "compute" / "machines.sqlite", TMP / "data" / "compute" / "jobs", lambda: image[0], ctl)
 assert {j.label: (j.state, j.owner) for j in board.jobs.values()} == {"restart": ("running", 0), "waiting-one": ("queued", 0),
                                                                       "A/B test: kept": ("queued", 0), "filter: kept": ("queued", 0)}, board.jobs
+assert next(j for j in board.jobs.values() if j.task == "abtest").prio == pullwork.PRIO_TEST, "a priority between two kept whole"
 board._drop(next(j for j in board.jobs.values() if j.task == "abtest"))
 board._drop(next(j for j in board.jobs.values() if j.task == "filter"))
 assert board.jobs[kept_id].input.exists() and not plain.input.exists(), "a kept job's photos stay; another's go"
