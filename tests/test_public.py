@@ -774,7 +774,7 @@ def soon(ok, what: str) -> None:
 
 def slow_requests(tmp: Path) -> None:
     """The site's slow requests (here, with SLOW_REQUEST_SECONDS 0, every one) are kept for the daily summary: those of
-    visitors, by path with ids left out; not editors', nor files'."""
+    visitors, by path with ids left out, and how long after the start; editors' apart; not files'."""
     srv = Server(tmp, EDIT_TOKEN=TOKEN, READ_ONLY="auto", SLOW_REQUEST_SECONDS="0")
     B = srv.url
     try:
@@ -789,7 +789,9 @@ def slow_requests(tmp: Path) -> None:
     paths = [(k["method"], k["path"], k["code"]) for k in kept]
     assert ("GET", "/api/meshes", 200) in paths and ("GET", "/m/<id>", 404) in paths and ("POST", "/api/projects", 401) in paths, paths
     assert not any(p.startswith(("/meshes/", "/api/jobs")) for _, p, _ in paths), "not files, nor editors'"
-    assert all(isinstance(k["seconds"], float) for k in kept) and "slow: GET /api/meshes took" in out, out[-2000:]
+    assert all(isinstance(k["seconds"], float) and isinstance(k["uptime"], int) for k in kept) and "slow: GET /api/meshes took" in out, out[-2000:]
+    editing = [json.loads(x) for x in (tmp / "data" / "slow-requests-editing.jsonl").read_text().splitlines()]
+    assert [(k["method"], k["path"]) for k in editing] == [("GET", "/api/jobs")] and "slow (editing): GET /api/jobs took" in out, editing
     print("slow requests OK")
 
 

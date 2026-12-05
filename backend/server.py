@@ -19009,17 +19009,24 @@ def _append_report(path: Path, line: dict, most: int = CLIENT_ERRORS_BYTES) -> N
 
 
 SLOW_REQUESTS = DATA / "slow-requests.jsonl"   # the site's requests from anyone not editing that took SLOW_SECONDS or more
+SLOW_EDITING = DATA / "slow-requests-editing.jsonl"     # and editors' (the owner's too), apart: not in the daily summary
 SLOW_SECONDS = float(os.environ.get("SLOW_REQUEST_SECONDS") or sitehealth_mod.SLOW_REQUEST)
 SLOW_LEFT_OUT = ("/meshes/", "/projects/")     # files, which take as long as they're big; uploads (over a MB) too
 
 
-def note_slow_request(method: str, path: str, seconds: float, code: int | None) -> None:
+def note_slow_request(method: str, path: str, seconds: float, code: int | None, editing: bool = False) -> None:
     """Keep a request the site took SLOW_SECONDS or more over, in SLOW_REQUESTS and the log, for the daily summary
-    (sitehealth.py): how long, from asking to the last of its answer sent. Not who, nor what it asked beyond the path."""
+    (sitehealth.py): how long, from asking to the last of its answer sent, and how long after the process began (a
+    restart's empty caches). Not who, nor what it asked beyond the path.
+
+    Args:
+        editing: an editor's, kept in SLOW_EDITING instead: the owner's tabs (Jobs, the admin page) are only theirs.
+    """
     route = re.sub(r"/[0-9a-f]{8,}(?=/|$)", "/<id>", path)[:200]
     with _client_lock:
-        _append_report(SLOW_REQUESTS, {"method": method, "path": route, "seconds": round(seconds, 2), "code": code})
-    print(f"slow: {method} {route} took {seconds:.1f} s", flush=True)
+        _append_report(SLOW_EDITING if editing else SLOW_REQUESTS, {"method": method, "path": route, "seconds": round(seconds, 2),
+                                                                    "code": code, "uptime": round(time.time() - PROCESS_BEGAN)})
+    print(f"slow{' (editing)' if editing else ''}: {method} {route} took {seconds:.1f} s", flush=True)
 
 
 def page_build_of(report: dict) -> dict:
@@ -20253,8 +20260,8 @@ class Handler(BaseHTTPRequestHandler):
                 print(f"error: noting a change: {type(e).__name__}: {e}", flush=True)
         try:
             if took >= SLOW_SECONDS and not path.startswith(SLOW_LEFT_OUT) and \
-                    int(self.headers.get("Content-Length") or 0) <= 2**20 and not self.is_editor():
-                note_slow_request(self.command, path, took, self.code)
+                    int(self.headers.get("Content-Length") or 0) <= 2**20:
+                note_slow_request(self.command, path, took, self.code, editing=self.is_editor())
         except Exception as e:   # noting it shouldn't touch the connection
             print(f"error: noting a slow request: {type(e).__name__}: {e}", flush=True)
 
