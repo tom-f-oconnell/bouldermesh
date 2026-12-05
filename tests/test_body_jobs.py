@@ -80,6 +80,17 @@ def task(kind, files, args, label, log, tracker=None, version=None, take_within=
 server.MACHINES.task = task
 # a climb's one go (a mesh of no climb: its videos one nameless climb's): A's send
 assert [(g["url"], g["t0"]) for g in server.body_wanted(MID)] == [(A, 1.25)]
+# paused on the admin page: none queued, and one queued before is let go of by the worker; queued again as it's unpaused
+server.settings().update({"bodies.paused": True})
+server.apply_settings()
+assert "paused" in server.body_ready() and not server.queue_body(MID)
+server.settings().update({"bodies.paused": False})
+calls = []
+was_existing, server.body_existing = server.body_existing, lambda wait=240: calls.append(wait)
+server.apply_settings()
+time.sleep(0.2)
+server.body_existing = was_existing
+assert calls == [0], calls
 assert server.queue_body(MID) and not server.queue_body(MID), "queued once"
 server._bodies.get_nowait()
 assert server.run_body(MID) is False

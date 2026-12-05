@@ -13583,6 +13583,8 @@ _body_bumped: set[str] = set()      # those someone opened, put at the front of 
 def body_ready() -> str | None:
     """Why no bodies can be made, or None: SAM 3D Body's weights aren't here to hand to machines, or nothing connects
     here to make them (this server has no GPU, and the weights aren't for it)."""
+    if settings().get("bodies.paused"):
+        return "they're paused on the admin page"
     if any(not (MODELS / body_mod.SAM_NAME / n).is_file() for n in body_mod.SAM_FILES):
         return f"SAM 3D Body's weights aren't in {MODELS / body_mod.SAM_NAME}"
     if not offloading():
@@ -13777,11 +13779,11 @@ def run_body(mid: str) -> bool:
     return False
 
 
-def body_existing() -> None:
-    """At startup: queue the current meshes whose bodies aren't all made (a climb's one go each, or every go where that
-    was asked for), newest first; first those a machine was on as it stopped, for them to be taken up from it
-    (pullwork.LASTING)."""
-    time.sleep(240)
+def body_existing(wait: float = 240) -> None:
+    """At startup (after wait seconds), or as bodies stop being paused: queue the current meshes whose bodies aren't all
+    made (a climb's one go each, or every go where that was asked for), newest first; first those a machine was on as
+    it stopped, for them to be taken up from it (pullwork.LASTING)."""
+    time.sleep(wait)
     if body_ready():
         print(f"bodies: none made: {body_ready()}", flush=True)
         return
@@ -13805,6 +13807,10 @@ def body_worker() -> None:
     while True:
         _, _, mid = _bodies.get()
         if mid in _body_now or mid not in _body_busy:   # its second place in the queue (body_bump()): made already
+            continue
+        if settings().get("bodies.paused"):     # let go of: queued again as they stop being paused (apply_settings())
+            _body_busy.discard(mid)
+            _body_bumped.discard(mid)
             continue
         _body_now[mid] = time.time()
         ok = again = False
@@ -23566,6 +23572,9 @@ def admin_volunteers_cancel(_: dict) -> dict:
     return {"result": f"dropped {VOLUNTEERS.cancel()} queued; what's being fetched carries on"}
 
 
+_bodies_were_paused = False     # bodies.paused as apply_settings() last saw it
+
+
 def apply_settings() -> None:
     """What changing the admin page's settings changes at once."""
     for part in SLOW.values():      # what they count may hang on the settings (site.textures, viewer.preview_faces)
@@ -23580,6 +23589,11 @@ def apply_settings() -> None:
                        "method": settings().get("mesh.mapper") or "global"})
     configure_workers()
     NOTIFIER.reconfigured()
+    global _bodies_were_paused
+    paused = bool(settings().get("bodies.paused"))
+    if _bodies_were_paused and not paused:      # what was let go of while paused, queued again
+        threading.Thread(target=body_existing, args=(0,), daemon=True).start()
+    _bodies_were_paused = paused
     threading.Thread(target=skyline_existing_meshes, daemon=True).start()
 
 
