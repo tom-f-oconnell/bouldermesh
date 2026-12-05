@@ -135,22 +135,24 @@ from pathlib import Path
 #     and its reconstructions, which weigh that against making again what they've done
 # 44: times TextureMesh on a test's inputs (--task texturetest: scene/, and openmvs/ for a build of its own), on the
 #     CPU, on machines with a GPU or (on x86-64, in the server's own image, which has OpenMVS) without
-VERSION = 44
+# 45: embeds hold makers' shop pictures for the catalogue (--task makers), on a GPU if it has one, else the CPU
+VERSION = 45
 SCRIPT_PATH = "/worker/bouldermesh_worker.py"     # where the server serves it
 LINK_FILE = "link.json"     # in its settings folder, and given each job: {up, down}, bytes a second to and from the server
 RATE_LEAST = 16 * 2**20     # bytes a transfer must be for its rate to count (note_rate())
 AGENT = "bouldermesh-worker"
 TASKS = ("reconstruct", "beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl", "texture", "body",
-         "texturetest")                             # remote_job.py's: meshing a climb, finding
+         "texturetest", "makers")                   # remote_job.py's: meshing a climb, finding
                                                     # its beta, finding its size, filtering a harvest's photos, fitting a
                                                     # capture's scenery, meshing photos with two COLMAPs to compare them,
                                                     # packing a mesh's textures tighter, making its copies for viewing,
                                                     # drawing its picture, painting its backdrop, texturing it again,
-                                                    # the climber's body through goes, timing TextureMesh for a test
+                                                    # the climber's body through goes, timing TextureMesh for a test,
+                                                    # embedding hold makers' shop pictures
 # the least GPU memory the server reckons each kind of job may need (pullwork.gpu_need_mb(task, 0)), in MB: a GPU with
 # less than that in all is never given one, so it doesn't take it; with less than any, it works on the CPU instead
 GPU_LEAST_MB = {"reconstruct": 7600, "beta": 4000, "scale": 4000, "filter": 4000, "splat": 8000, "abtest": 7600, "repack": 0, "pack": 0, "thumb": 0, "bowl": 0,
-                "texture": 0, "body": 7000, "texturetest": 0}
+                "texture": 0, "body": 7000, "texturetest": 0, "makers": 0}
 SMALL_GPU_MB = min(v for v in GPU_LEAST_MB.values() if v)
 GPU_LEAST_CAP = {"splat": 7.5}     # the oldest GPUs each kind of job runs on (CUDA compute capability): gsplat is built
                                     # for 7.5 on (the Dockerfile's TORCH_CUDA_ARCH_LIST), so not a GTX 1080's 6.1
@@ -158,7 +160,7 @@ BOOT_GRACE = 300            # seconds after the computer starts in which a GPU's
 # what a machine without a GPU takes, unless --tasks says otherwise: packing textures needs xatlas, which the ARM64 image
 # hasn't (no wheel of it for ARM64); texturing a mesh again needs COLMAP and OpenMVS, which the slim image hasn't. A
 # texture test runs in the server's own image (x86-64 only), which has OpenMVS, and goes only to the machine it names
-CPU_TASKS = ("filter", "beta", "pack", "thumb", "bowl") + (("repack", "texturetest") if platform.machine().lower() in ("x86_64", "amd64") else ())
+CPU_TASKS = ("filter", "beta", "pack", "thumb", "bowl", "makers") + (("repack", "texturetest") if platform.machine().lower() in ("x86_64", "amd64") else ())
 INPUTS = ("photos", "masks", "mesh", "videos", "more", "scenery", "cache.sqlite", "task.json", "kept",   # what a job's folder may hold
           "checkpoint.tar",     # (what a machine that handed it back had done: 43 on)
           "scene", "openmvs")   # (a texture test's inputs, and a TextureMesh build to time: 44 on)
@@ -189,7 +191,7 @@ BUSY_GPU_UTIL = 50          # others' GPU use (%), as a median, over which it ta
 # free can take, the rest of a climb stayed under 12 GB in all but 3 of 489 (Nov 24)
 NEED_RAM_GB = float(os.environ.get("BOULDERMESH_NEED_RAM_GB", "12"))
 LIGHT_RAM_GB = 4            # and without meshing: filtering's CLIP model and its matching
-LIGHT_TASKS = ("filter", "beta", "scale", "repack", "pack", "thumb", "bowl")   # what it still takes while memory is short for a climb (memory_short())
+LIGHT_TASKS = ("filter", "beta", "scale", "repack", "pack", "thumb", "bowl", "makers")   # what it still takes while memory is short for a climb (memory_short())
 LIGHT_GB = 2.0              # room for a job's folder and CLIP's weights, without meshing
 # seconds between GPU samples, over which others' use makes it hold back, and over which it must be quiet again to stop
 FAULT_AFTER = 3         # nvidia-smi failing this many times running (GPU_EVERY apart) means the GPU doesn't answer

@@ -4161,17 +4161,62 @@ def holdmakers_worker() -> None:
                         NOTIFIER.send(f"Hold makers: {name} answers again", f"{name}'s holds were fetched with nothing refused ({got['fetched']} new or changed)",
                                       priority=2, tags=["white_check_mark"])
                 if due or holdmakers_mod.stale(HOLDMAKERS):
-                    try:
-                        holdmakers_mod.pieces(HOLDMAKERS, holdmakers_net(), log=lambda s: print(s, flush=True))
-                    finally:
-                        holdmakers_net(drop=True)
-                    want_shapes()
+                    if embed_makers():
+                        want_shapes()
         except Exception as e:  # noqa: BLE001 - the thread goes on
             print(f"hold makers: failed ({type(e).__name__}: {e})", flush=True)
         for _ in range(24):     # an hour at a time while it's off, so that turning it on is taken up within the hour
             time.sleep(3600)
             if not on and settings().get("gyms.maker_catalogue"):
                 break
+
+
+MAKERS_SCRIPT = 45     # the oldest machines' script that embeds the catalogue's pictures (remote_job.py --task makers)
+MAKERS_AT_ONCE = 1000  # pictures in each machine's job
+
+
+def embed_makers() -> bool:
+    """Embed the makers' catalogue's pictures not embedded yet (holdmakers.to_embed()): on the machines that connect
+    here, MAKERS_AT_ONCE pictures a job, after every other kind of job (PRIO_LAST); here only when this server meshes
+    itself, as it's too small to do it alongside the site (its 4 GB ran out, Dec 4). Each job's pieces are kept as it
+    comes back, so what's done stays done. Returns whether all are embedded; else it's tried again at the next look."""
+    log = lambda s: print(s, flush=True)    # noqa: E731
+    todo = holdmakers_mod.to_embed(HOLDMAKERS)
+    if not todo:
+        return True
+    if not offloading():
+        try:
+            holdmakers_mod.pieces(HOLDMAKERS, holdmakers_net(), log=log, todo=todo)
+        finally:
+            holdmakers_net(drop=True)
+        return True
+    log(f"hold makers: {len(todo)} pictures to embed, on the machines, {MAKERS_AT_ONCE} a job")
+    for k in background.each("Hold makers' catalogue: pictures embedded on machines", range(0, len(todo), MAKERS_AT_ONCE), "job"):
+        part = todo[k:k + MAKERS_AT_ONCE]
+        files = {f"photos/{f}": HOLDMAKERS / "images" / f for _, f in part if (HOLDMAKERS / "images" / f).is_file()}
+        if not files:
+            continue
+        label = f"pictures {k + 1}-{k + len(part)} of {len(todo)}"
+        try:
+            with pullwork.priority(pullwork.PRIO_LAST):
+                got, back = MACHINES.task("makers", files, {"todo": [[p, f] for p, f in part if f"photos/{f}" in files], "internet": True},
+                                          label, lambda s: None, version=MAKERS_SCRIPT)
+        except compute.ComputeUnavailable as e:
+            log(f"hold makers: no machine embedded {label} ({e}): tried again later")
+            return False
+        try:
+            import numpy as np
+            with np.load(back / "out" / "pieces.npz") as z:
+                if str(z["model"]) != holdmakers_mod.MODEL:
+                    raise ValueError(f"embedded by {z['model']}, not {holdmakers_mod.MODEL}")
+                holdmakers_mod.add_pieces(HOLDMAKERS, z["E"], list(z["product"]), list(z["image"]))
+            log(f"hold makers: {label} embedded on a machine ({got.get('pieces')} pieces, {got.get('device')})")
+        except (OSError, ValueError, KeyError) as e:
+            log(f"hold makers: {label}: what the machine sent back couldn't be read ({e}): tried again later")
+            return False
+        finally:
+            shutil.rmtree(back, ignore_errors=True)
+    return not holdmakers_mod.to_embed(HOLDMAKERS)
 
 
 _holdmakers_net, _holdmakers_net_lock = None, threading.Lock()
@@ -15898,7 +15943,7 @@ def _left(pid: str, progress: dict | None, keys: set[str] | None = None) -> floa
 
 
 MACHINE_TASKS = {"reconstruct": "meshing", "beta": "finding beta", "scale": "scale",     # as deploy_state() tells them
-                 "filter": "filtering photos", "texture": "texturing again"}
+                 "filter": "filtering photos", "texture": "texturing again", "makers": "hold makers' pictures"}
 KINDS = {"reconstruct": "meshing"}     # deploy_state()'s kinds of work, from task or job types: else as they are
 
 
@@ -18600,7 +18645,8 @@ ANDROID_RELEASE = "https://github.com/tom-f-oconnell/bouldermesh/releases/downlo
 
 JOB_KINDS = {"reconstruct": "meshing", "beta": "finding beta for", "scale": "finding the size of", "filter": "filtering photos of",
              "splat": "fitting the scenery of", "repack": "packing the textures of", "pack": "making the copies of", "thumb": "drawing the picture of",
-             "bowl": "painting the backdrop of", "texture": "texturing again", "texturetest": "timing TextureMesh for"}
+             "bowl": "painting the backdrop of", "texture": "texturing again", "texturetest": "timing TextureMesh for",
+             "makers": "embedding hold makers'"}
 
 
 def describe_job(task: str, label: str) -> dict:

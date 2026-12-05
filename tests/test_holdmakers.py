@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import html
 import json
+import shutil
 import math
 import pathlib
 import sys
@@ -171,6 +172,36 @@ assert holdmakers.pieces(cat, clip, log=lambda s: None) == 2
 P = holdmakers._load_pieces(cat)
 assert sorted(P["product"].tolist()) == ["test-1", "test-4", "test-4", "test-4"] and P["E"].shape == (4, 256)
 assert holdmakers.pieces(cat, clip, log=lambda s: None) == 2 and len(holdmakers._load_pieces(cat)["E"]) == 4, "photos embedded once"
+assert holdmakers.to_embed(cat) == []
+# the same on a machine (remote_job.py --task makers: the server's embed_makers()), in parts, a few crops a save
+import contextlib  # noqa: E402
+import io  # noqa: E402
+import remote_job  # noqa: E402
+cat3 = tmp / "holdmakers3"
+(cat3 / "images").mkdir(parents=True)
+shutil.copy(cat / holdmakers.FILE, cat3 / holdmakers.FILE)
+todo = holdmakers.to_embed(cat3)
+assert len(todo) == 2, todo
+job = tmp / "makersjob"
+(job / "photos").mkdir(parents=True)
+for _, f in todo:
+    shutil.copy(cat / "images" / f, job / "photos" / f)
+(job / "task.json").write_text(json.dumps({"todo": todo}))
+was = holdmakers.model, holdmakers.SAVE_EVERY, holdmakers.CHUNK
+holdmakers.model, holdmakers.SAVE_EVERY, holdmakers.CHUNK = (lambda cache, log, device: clip), 1, 1
+try:
+    with contextlib.redirect_stdout(io.StringIO()) as said:
+        assert remote_job.makers_task(job, False, lambda s: None) == 0
+finally:
+    holdmakers.model, holdmakers.SAVE_EVERY, holdmakers.CHUNK = was
+result = json.loads(next(x for x in said.getvalue().splitlines() if x.startswith("@@result "))[9:])
+assert result["pieces"] == 4 and result["photos"] == 2 and result["device"] == "cpu", result
+with np.load(job / "out" / "pieces.npz") as z:
+    holdmakers.add_pieces(cat3, z["E"][:1], list(z["product"][:1]), list(z["image"][:1]))     # one job's part back, then all
+    holdmakers.add_pieces(cat3, z["E"], list(z["product"]), list(z["image"]))
+P3 = holdmakers._load_pieces(cat3)
+order = lambda P: sorted(zip(P["image"].tolist(), map(tuple, P["E"].round(5).tolist())))     # noqa: E731
+assert order(P3) == order(holdmakers._load_pieces(cat)) and holdmakers.to_embed(cat3) == [], "a photo's pieces replace what it had"
 # a gym photo of one big round hold, the ring round it: the big single hold first, then the set's round ones
 photo = tmp / "photo.jpg"
 Image.open(__import__("io").BytesIO(picture([(600, 400, 150)], size=(1200, 800)))).save(photo)

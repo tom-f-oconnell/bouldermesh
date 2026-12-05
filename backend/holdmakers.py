@@ -96,6 +96,7 @@ SHRANK = 0.5            # a shop listing fewer than this share of last time's pr
 # DINOv2 at 224 px between the two. 0.7 s a picture on a CPU.
 MODEL, MODEL_SIDE = "vit_small_patch14_dinov2.lvd142m", 518
 BATCH = 4               # pictures through the model at once
+GPU_BATCH = 32          # on a GPU (a machine's job): ~1.5 GB of its memory
 CHUNK = 64              # crops held at once while embedding the catalogue
 SAVE_EVERY = 1000       # crops embedded between saves of pieces.npz
 
@@ -446,22 +447,22 @@ def _square(im, box, pad: float = 0.08):
     return out.resize((CROP_SIDE, CROP_SIDE)).convert("RGB")
 
 
-def model(cache: Path, log=print):
+def model(cache: Path, log=print, device: str = "cpu"):
     """The image model pictures are embedded by, as _embed() takes it: (model, its transform, None, device). Its
-    weights are kept in `cache` (a Hugging Face cache folder)."""
+    weights are kept in `cache` (a Hugging Face cache folder). On a GPU (device "cuda", a machine's job) for speed."""
     import timm
     import torch
     from huggingface_hub import hf_hub_download
     log(f"hold makers: loading {MODEL} (an 88 MB download the first time, kept in {cache})")
     path = hf_hub_download(f"timm/{MODEL}", "model.safetensors", cache_dir=str(cache))
-    net = timm.create_model(MODEL, pretrained=True, num_classes=0, pretrained_cfg_overlay={"file": path}).eval()
+    net = timm.create_model(MODEL, pretrained=True, num_classes=0, pretrained_cfg_overlay={"file": path}).eval().to(device)
     cfg = timm.data.resolve_data_config({"input_size": (3, MODEL_SIDE, MODEL_SIDE), "crop_pct": 1.0}, model=net)
 
     class Images:
         def encode_image(self, x):
             return net(x)
     torch.set_num_threads(max(1, min(4, torch.get_num_threads())))
-    return Images(), timm.data.create_transform(**cfg), None, "cpu"
+    return Images(), timm.data.create_transform(**cfg), None, device
 
 
 def _embed(images, net) -> "np.ndarray":
@@ -472,40 +473,50 @@ def _embed(images, net) -> "np.ndarray":
     enc, prep, _, device = net
     out = []
     with torch.inference_mode():
-        for k in range(0, len(images), BATCH):
-            batch = torch.stack([prep(im) for im in images[k:k + BATCH]]).to(device)
+        step = BATCH if device == "cpu" else GPU_BATCH
+        for k in range(0, len(images), step):
+            batch = torch.stack([prep(im) for im in images[k:k + step]]).to(device)
             f = enc.encode_image(batch).float()
             out.append((f / f.norm(dim=-1, keepdim=True)).cpu().numpy())
     return np.concatenate(out) if out else np.zeros((0, 512), np.float32)
 
 
-def pieces(root: Path, net, log=print) -> int:
-    """Embed every catalogue photo's pieces not embedded yet (pieces.npz: E [n, d], product [n], image [n]), CHUNK
-    crops at a time, saved every SAVE_EVERY of them: what's held at once stays small, and a restart carries on from
-    what was saved. Returns how many products have pieces."""
+def to_embed(root: Path) -> list[tuple[str, str]]:
+    """The catalogue's photos not embedded yet (all, if embedded by another model): [(product, image file)]."""
+    old = _load_pieces(root)
+    done = set(old["image"].tolist()) if old and old.get("model") == MODEL else set()
+    return [(p["id"], f) for p in load(root)["products"].values() for f in p.get("images") or [] if f not in done]
+
+
+def embed_photos(images: Path, todo: list[tuple[str, str]], net, log=print, done=None) -> tuple:
+    """The pieces of these photos (in folder images), embedded CHUNK crops at a time: what's held at once stays small.
+
+    Args:
+        todo: [(product, image file)].
+        done: called with (E, product, image) of each SAVE_EVERY crops or so as they're embedded, and those let go of;
+            else all are returned.
+
+    Returns:
+        (E [n, d], product [n], image [n]) of what wasn't given to done.
+    """
     import numpy as np
     from PIL import Image
-    root = Path(root)
-    rec = load(root)
-    old = _load_pieces(root)
-    if old and old.get("model") != MODEL:
-        old = None      # embedded by another model: all again
-    done = set(old["image"].tolist()) if old else set()
-    E, prod, img = ([old["E"]], list(old["product"]), list(old["image"])) if old else ([], [], [])
-    todo = [(p["id"], f) for p in rec["products"].values() for f in p.get("images") or [] if f not in done]
-    if todo:
-        log(f"hold makers: embedding the pieces of {len(todo)} photos")
+    E, prod, img = [], [], []
     crops, cp, ci = [], [], []
-    unsaved = 0
 
-    def save() -> None:
-        if E:
-            tmp = root / "pieces.tmp.npz"
-            np.savez(tmp, E=np.concatenate(E).astype(np.float32), product=np.array(prod), image=np.array(img), model=np.array(MODEL))
-            tmp.replace(root / PIECES)
+    def flush(final: bool) -> None:
+        nonlocal E, prod, img, crops, cp, ci
+        if crops:
+            E.append(_embed(crops, net))
+            prod += cp
+            img += ci
+            crops, cp, ci = [], [], []
+        if done and E and (final or sum(len(e) for e in E) >= SAVE_EVERY):
+            done(np.concatenate(E), prod, img)
+            E, prod, img = [], [], []
     for k, (pid, f) in enumerate(todo):
         try:
-            im = Image.open(root / "images" / f)
+            im = Image.open(Path(images) / f)
             im.load()
         except OSError:
             continue
@@ -514,32 +525,45 @@ def pieces(root: Path, net, log=print) -> int:
         cp += [pid] * len(got)
         ci += [f] * len(got)
         if len(crops) >= CHUNK:
-            E.append(_embed(crops, net))
-            prod += cp
-            img += ci
-            unsaved += len(crops)
-            crops, cp, ci = [], [], []
-            if unsaved >= SAVE_EVERY:
-                save()
-                E[:] = [np.concatenate(E)]
-                unsaved = 0
+            flush(False)
+            if not prod:
                 log(f"hold makers: {k + 1} of {len(todo)} photos embedded")
-    if crops:
-        E.append(_embed(crops, net))
-        prod += cp
-        img += ci
+    flush(True)
+    return (np.concatenate(E) if E else np.zeros((0, 0), np.float32)), prod, img
+
+
+def add_pieces(root: Path, E, prod: list, img: list, model: str = MODEL) -> None:
+    """Keep embedded pieces in pieces.npz, with those there (if of the same model), each photo's replacing any it had."""
+    import numpy as np
+    root = Path(root)
+    old = _load_pieces(root)
+    if old and old.get("model") == model and len(old["image"]):
+        keep = ~np.isin(old["image"], np.array(sorted(set(img)))) if img else np.ones(len(old["image"]), bool)
+        E = np.concatenate([old["E"][keep], E]) if len(E) else old["E"][keep]
+        prod, img = list(old["product"][keep]) + list(prod), list(old["image"][keep]) + list(img)
+    if not len(E):
+        return
+    tmp = root / "pieces.tmp.npz"
+    np.savez(tmp, E=np.asarray(E, np.float32), product=np.array(prod), image=np.array(img), model=np.array(model))
+    tmp.replace(root / PIECES)
+
+
+def pieces(root: Path, net, log=print, todo: list | None = None) -> int:
+    """Embed every catalogue photo's pieces not embedded yet (to_embed(), or todo) into pieces.npz (E [n, d],
+    product [n], image [n]), here: saved every SAVE_EVERY crops, so a restart carries on from what was saved. Returns how
+    many products have pieces."""
+    root = Path(root)
+    todo = to_embed(root) if todo is None else todo
     if todo:
-        save()
-    return len(set(prod))
+        log(f"hold makers: embedding the pieces of {len(todo)} photos")
+        embed_photos(root / "images", todo, net, log, done=lambda E, p, i: add_pieces(root, E, p, i))
+    got = _load_pieces(root)
+    return len(set(got["product"].tolist())) if got else 0
 
 
 def stale(root: Path) -> bool:
     """Whether pieces() has work to do: a catalogue photo not embedded yet, or all embedded by another model."""
-    P = _load_pieces(root)
-    if P is None or P.get("model") != MODEL:
-        return bool(load(root)["products"])
-    done = set(P["image"].tolist())
-    return any(f not in done for p in load(root)["products"].values() for f in p.get("images") or [])
+    return bool(to_embed(root))
 
 
 def _load_pieces(root: Path) -> dict | None:

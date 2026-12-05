@@ -22,9 +22,10 @@ textures and texture.json, how it was textured. Or the climber's body through go
 files), videos/ (the goes' videos) and task.json's {goes, videos (each url's file)}, with SAM 3D Body's weights in the
 models cache (the worker script fetches them from the server); out/ gets body.json and a body-<key>.json for each go.
 Or timing TextureMesh for a test (texturetest_task()): scene/ (an OpenMVS scene, its mesh and the photos it names) and
-task.json; out/ gets its whole log and the time each of its stages ended.
+task.json; out/ gets its whole log and the time each of its stages ended. Or embedding hold makers' shop pictures
+(holdmakers.py): photos/ and task.json {todo: [[product, image file]]}; out/ gets pieces.npz.
 
-usage: remote_job.py <job dir> [--task beta|scale|filter|splat|repack|pack|thumb|bowl|texture|body|texturetest]
+usage: remote_job.py <job dir> [--task beta|scale|filter|splat|repack|pack|thumb|bowl|texture|body|texturetest|makers]
        [--internet] [--gpu]
 
 Prints the pipeline's log, with its progress as "@@progress <step> <fraction> <detail as JSON>" lines
@@ -33,6 +34,7 @@ and the result as "@@result <JSON>", which the server reads back.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import re
 import shutil
@@ -338,6 +340,42 @@ TEST_SAY_EVERY = 60     # seconds between a texture test's progress lines sent t
 _PROGRESS = re.compile(r"\(\s*([\d.]+)%")
 
 
+def makers_task(job: Path, gpu: bool, log) -> int:
+    """The pieces of hold makers' shop pictures, embedded (holdmakers.embed_photos()) into out/pieces.npz: on the GPU,
+    in its turn, where there is one, else the CPU. The model's weights come from Hugging Face the first time, into the
+    models cache."""
+    import os
+    import gputurn
+    import holdmakers
+    import numpy as np
+    import torch
+    todo = [(str(p), str(f)) for p, f in json.loads((job / "task.json").read_text())["todo"]]
+    tracker = PrintedTracker([("makers", "Embed the shops' pictures", 1)])
+    tracker.update("makers", 0.0, f"{len(todo)} pictures")
+    out = job / "out"
+    out.mkdir(exist_ok=True)
+    device = "cuda" if gpu and torch.cuda.is_available() else "cpu"
+    try:
+        net = holdmakers.model(Path(os.environ.get("DATA_DIR", "/data")) / "cache" / "models", log, device)
+        E, prod, img = [], [], []
+
+        def done(e, p, i):
+            E.append(e)
+            prod.extend(p)
+            img.extend(i)
+            tracker.update("makers", len(set(img)) / max(1, len(todo)))
+        with gputurn.turn("embedding the shops' pictures", log) if device == "cuda" else contextlib.nullcontext():
+            holdmakers.embed_photos(job / "photos", todo, net, log, done=done)
+        np.savez(out / "pieces.npz", E=np.concatenate(E).astype(np.float32) if E else np.zeros((0, 0), np.float32),
+                 product=np.array(prod), image=np.array(img), model=np.array(holdmakers.MODEL))
+    except Exception as e:
+        print(f"FAILED: {type(e).__name__}: {e}", flush=True)
+        return 1
+    tracker.update("makers", 1.0)
+    print("@@result " + json.dumps({"mesh": "", "files": ["pieces.npz"], "pieces": len(prod), "photos": len(set(img)), "device": device}), flush=True)
+    return 0
+
+
 def texturetest_task(job: Path, log) -> int:
     """Time TextureMesh on a test's inputs (the server's texture tests), as a mesh is textured but with nothing kept for
     the site. scene/ holds the OpenMVS scene, its mesh and the photos the scene names (by paths relative to it);
@@ -457,7 +495,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("job", type=Path)
     ap.add_argument("--task", choices=("beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl", "texture", "body",
-                                       "texturetest"))
+                                       "texturetest", "makers"))
     ap.add_argument("--internet", action="store_true")
     ap.add_argument("--gpu", action="store_true")
     a = ap.parse_args()
@@ -478,6 +516,8 @@ def main() -> int:
         return body_task(a.job, log)
     if a.task == "texturetest":
         return texturetest_task(a.job, log)
+    if a.task == "makers":
+        return makers_task(a.job, a.gpu, log)
     if a.task in ("pack", "thumb"):
         return (pack_task if a.task == "pack" else thumb_task)(a.job, log)
     if a.task:

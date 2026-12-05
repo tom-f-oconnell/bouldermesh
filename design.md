@@ -4017,6 +4017,10 @@ Czech shop that sells some 30 European makers' holds one by one), and Flathold's
 Metolius's and Element's shops show scripts a browser check, and Atomik's lists its holds only by script: they're
 left out. Requests to a shop's own server are 2 s apart and named as this site's; a shop is fetched again a month on.
 
+**Its pictures are embedded on the machines** (`server.embed_makers()`, remote_job.py `--task makers`): a job of 1,000
+pictures at a time, after every other kind of job (`pullwork.PRIO_LAST`), on a GPU where there is one. Embedding them
+on the server (4 GB, beside the site) ran it out of memory on Dec 4; it's done there only when the server meshes too.
+
 **A shop that refuses us is noticed** (`holdmakers.health()`, `health.json`): a 401, 403, 429 (waited out once, a
 minute), 451 or 503, or a page that's a browser check (its title, or Cloudflare's challenge script), counts as a
 refusal. Five in a row end that shop's fetch, and it's asked again in a week rather than a month. A refusal, a stop,
