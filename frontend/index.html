@@ -85,9 +85,10 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #bpick .bitem:hover,#bpick .bitem.on{border-color:var(--acc)} #bpick .bkind small,#bpick .mute{color:var(--mute)}
   #bpick .bitem>span{grid-column:2} #bpick .bitem img{grid-row:1/3;grid-column:1;width:96px;aspect-ratio:1200/630;object-fit:cover;border-radius:4px} #bpick .bitem.ed img{grid-row:1/4} #bpick .bwhen{font-size:11px}
   .mthumb{flex:none;width:128px;aspect-ratio:1200/630;object-fit:cover;border-radius:6px;background:var(--line);cursor:pointer}
-  #linkmenu .thumbset{display:grid;grid-template-columns:auto 1fr;gap:6px 8px;align-items:center;border-top:1px solid var(--line);padding-top:8px;margin-top:2px}
-  #linkmenu .thumbset img,#linkmenu .thumbset .noimg{grid-row:1/4;width:120px;aspect-ratio:1200/630;object-fit:cover;border-radius:4px;background:var(--line)}
-  #linkmenu .thumbset .noimg{display:grid;place-items:center;font-size:11px;color:var(--mute)} #linkmenu .thumbset .what{font-size:11px;color:var(--mute)}
+  #pieces .thumbset{display:grid;grid-template-columns:auto 1fr;gap:6px 8px;align-items:center;border-top:1px solid var(--line);padding-top:8px;margin-top:8px}
+  #pieces .thumbset img,#pieces .thumbset .noimg{grid-row:1/4;width:120px;aspect-ratio:1200/630;object-fit:cover;border-radius:4px;background:var(--line)}
+  #pieces .thumbset .noimg{display:grid;place-items:center;font-size:11px;color:var(--mute)} #pieces .thumbset .what{font-size:11px;color:var(--mute)}
+  #pieces .thumbset button{justify-self:start}
   /* the picture's renderer (thumbMode): the view alone, its whole size */
   body.thumb{grid-template-rows:1fr} body.thumb main{grid-template-columns:minmax(0,1fr)} body.thumb #right{display:grid;grid-template-rows:1fr}
   body.thumb header,body.thumb aside,body.thumb .viewbar,body.thumb #vtitle,body.thumb #vcorner,body.thumb #vbeta,body.thumb #vextra,body.thumb #hud,
@@ -2603,13 +2604,11 @@ function linkMenu(x, y){
   const menu = $('#linkmenu'), r = vEl.getBoundingClientRect(), sheet = appShare || navigator.share && matchMedia('(pointer: coarse)').matches;
   menu.innerHTML = choices.map((c, i) => c.off ? `<button class="sm sec" disabled title="${esc(c.off)}">${esc(c.label)}</button>`
     : `<button class="sm${i ? ' sec' : ''}" data-i="${i}">${esc(c.label)}</button><span class="url">${esc(c.url)}</span>`).join('')
-    + `<span class="hint">${sheet ? 'Tap one, then pick the app to send it with' : 'Click one to copy it'}</span>` + thumbHtml(meshesById[shownMesh]);
+    + `<span class="hint">${sheet ? 'Tap one, then pick the app to send it with' : 'Click one to copy it'}</span>`;
   menu.hidden = false;
   menu.style.left = Math.max(8, Math.min(x - r.left, r.width - menu.offsetWidth - 8)) + 'px';
   menu.style.top = Math.max(8, Math.min(y - r.top, r.height - menu.offsetHeight - 8)) + 'px';
   menu.onclick = async ev => {
-    const t = ev.target.closest('button[data-act]'), m = meshesById[shownMesh];
-    if (t && m) return setThumb(m, t.dataset.act === 'thumb' ? cameraPose() : null, t);
     const b = ev.target.closest('button[data-i]');
     if (!b) return;
     const c = choices[+b.dataset.i];
@@ -3060,15 +3059,16 @@ function renderPieces(){
   const open = piecesOpen === pieces.id, head = foldHead('List of pieces', open);
   const bindFold = () => { el.querySelector('.vfold').onclick = () => { piecesOpen = open ? null : pieces.id; renderPieces(); }; };
   if (pieces.deleted) {
-    el.innerHTML = `${pieces.never ? 'Showing the whole mesh.' : 'Cleanup removed: showing the whole mesh.'}<div class="row"><button class="sm sec redo">${pieces.never ? 'Hide stray pieces' : 'Clean up again'}</button>${pieces.undo ? '<button class="sm sec undo" title="Bring back the cleanup as it was">Undo</button>' : ''}</div>`;
+    el.innerHTML = `${pieces.never ? 'Showing the whole mesh.' : 'Cleanup removed: showing the whole mesh.'}<div class="row"><button class="sm sec redo">${pieces.never ? 'Hide stray pieces' : 'Clean up again'}</button>${pieces.undo ? '<button class="sm sec undo" title="Bring back the cleanup as it was">Undo</button>' : ''}</div>${thumbHtml(meshesById[pieces.id])}`;
     el.querySelector('.redo').onclick = redoCleanup;
+    bindThumb(el);
     el.querySelector('.undo')?.addEventListener('click', undoCleanup);
     return;
   }
   const r = pieces.record, hide = new Set(r.removed), hiddenFaces = r.pieces.filter(p => hide.has(p.id)).reduce((t, p) => t + p.faces, 0);
   const pct = 100 * hiddenFaces / r.faces, what = r.removed.length ? `${r.removed.length} stray piece${r.removed.length === 1 ? '' : 's'} hidden, ${pct < 0.1 ? 'under 0.1' : pct.toFixed(1)}% of faces.` : 'No pieces hidden.';
   if (!pieces.editing) {
-    el.innerHTML = `<button class="sm sec edit" aria-label="Edit its stray pieces" title="Edit its stray pieces: ${what}${editor ? ' Or mark a bad area of it, for fixing.' : ''}">${PENCIL_ICON}</button>`;
+    el.innerHTML = `<button class="sm sec edit" aria-label="Edit its stray pieces" title="Edit its stray pieces: ${what}${editor ? ' Or mark a bad area of it, for fixing, or choose where it opens and its picture.' : ''}">${PENCIL_ICON}</button>`;
     el.querySelector('.edit').onclick = () => {     // the view stays as it is: See everything frames it all
       if (pieces.slim) return viewMesh(pieces.id);     // opened as a visitor: again, with what editing needs (slimPieces())
       if (tiling) { stopTiles(); showDetail(''); }    // edited on the copy (the preview), not tiles: after, they come back
@@ -3082,8 +3082,8 @@ function renderPieces(){
     <div class="row"><span class="seg tools">${tools}</span></div>${editTool === 'hide' ? `<div class="row narrow"><label title="Also hide the faces behind the nearest surface, inside the line"><input type="checkbox" class="behind" ${hideBehind ? 'checked' : ''}> and what's behind</label></div>` : ''}
     ${needsAll ? '<div class="row narrow"><small>This needs every face, and only a simplified copy is loaded.</small><button class="sm sec all">Load all faces</button></div>' : ''}
     <div class="row narrow"><button class="sm sec undo" ${r.undo && r.undo_mine !== false && !editBusy() ? '' : 'disabled'} title="${r.undo_mine === false ? `The last change was ${esc(r.undo_by || 'someone else')}'s: only they can undo it` : 'Take back the last change'}">Undo</button><button class="sm sec fit">See everything</button><button class="sm sec redo" ${off}>Back to automatic</button><button class="sm sec del" ${off} title="Show the whole mesh again. Its files were never changed.">Remove cleanup</button></div>
-    <div class="foldrow narrow">${what}${head}</div>${!open ? '' : `<div class="list">${r.pieces.slice(0, 200).map(p => `<span>${hide.has(p.id) ? '<s>' : ''}${pieceLabel(p)}${hide.has(p.id) ? '</s>' : ''}</span><button class="sm sec" data-piece="${p.id}" ${off}>${hide.has(p.id) ? 'Show' : 'Hide'}</button>`).join('')}</div>`}`;
-  bindFold();
+    <div class="foldrow narrow">${what}${head}</div>${!open ? '' : `<div class="list">${r.pieces.slice(0, 200).map(p => `<span>${hide.has(p.id) ? '<s>' : ''}${pieceLabel(p)}${hide.has(p.id) ? '</s>' : ''}</span><button class="sm sec" data-piece="${p.id}" ${off}>${hide.has(p.id) ? 'Show' : 'Hide'}</button>`).join('')}</div>`}${thumbHtml(meshesById[pieces.id])}`;
+  bindFold(); bindThumb(el);
   el.querySelector('.done').onclick = () => {
     letGo();
     pieces.editing = false; clearMarked(); applyPieces(); renderPieces(); refreshMeshes();
@@ -8790,30 +8790,38 @@ function cameraPose(){
   const node = meshNode();
   return { eye: node.worldToLocal(camera.position.clone()).toArray(), target: node.worldToLocal(controls.target.clone()).toArray() };
 }
-// For an editor, at the foot of Share's menu: the mesh's picture (for link previews and cards), Use this view to have it
-// drawn from where the view is now, and Back to automatic once one's been chosen
+// For an editor, at the foot of the edit box: where the mesh opens and its picture (for link previews and cards), Use
+// this view to have both from where the view is now, and Automatic view once one's been chosen
 function thumbHtml(m){
-  if (!editor || !statusCache.thumbs || !m) return '';
+  if (!editor || !m) return '';
   const t = m.thumb;
   return `<div class="thumbset">${t ? `<img src="/meshes/${m.id}/thumb.small.jpg?v=${t.v}" alt="">` : '<span class="noimg">No picture yet</span>'}
-    <span class="what">Its picture, for link previews and cards${t?.hand ? ', from a view chosen here' : ''}</span>
-    <button class="sm sec" data-act="thumb" title="Draw its picture from where the view is now (a little wider or narrower than this screen, at 1200 × 630)">Use this view</button>
-    ${t?.hand ? '<button class="sm sec" data-act="auto" title="Draw its picture as it would be by itself again">Back to automatic</button>' : ''}</div>`;
+    <span class="what">Where it opens, and its picture for link previews and cards${m.view ? ': a view chosen here' : ''}</span>
+    <button class="sm sec" data-act="thumb" title="Open it from where the view is now, and draw its picture from there (a little wider or narrower than this screen, at 1200 × 630). A link to one of its climbs still opens at that climb.">Use this view</button>
+    ${m.view ? '<button class="sm sec" data-act="auto" title="Open it, and draw its picture, as it would be by itself again">Automatic view</button>' : ''}</div>`;
+}
+function bindThumb(el){
+  el.querySelectorAll('.thumbset button[data-act]').forEach(b => b.onclick = () => {
+    const m = meshesById[pieces?.id];
+    if (m) setThumb(m, b.dataset.act === 'thumb' ? cameraPose() : null, b);
+  });
 }
 async function setThumb(m, pose, b){
-  b.disabled = true; b.textContent = 'Drawing it…';
+  b.disabled = true; b.textContent = 'Saving…';
   try {
     const was = m.thumb?.v;
-    await api(`/api/meshes/${m.id}/thumb`, { method: 'POST', json: { pose } });
-    for (let n = 0; n < 60; n++) {
+    const r = await api(`/api/meshes/${m.id}/thumb`, { method: 'POST', json: { pose } });
+    m.view = pose;
+    renderPieces();
+    for (let n = 0; r.queued && n < 60; n++) {
       await pause(2000);
       const t = await api(`/api/meshes/${m.id}/thumb`);
       if (t.failed) throw new Error(t.failed);
       if (t.thumb && t.thumb.v !== was) { m.thumb = t.thumb; break; }
     }
-    if (m.id === shownMesh && !$('#linkmenu').hidden) { const r = $('#vshare').getBoundingClientRect(); linkMenu(r.right, r.bottom + 4); }
+    if (m.id === pieces?.id) renderPieces();
     renderMeshes(false);
-  } catch (e) { toast('Its picture: ' + e.message, 8000); b.textContent = 'Failed'; }
+  } catch (e) { toast('Its view: ' + e.message, 8000); b.textContent = 'Failed'; }
 }
 // /m/<id>: that mesh, with the Newest button if it's been rebuilt since; a deleted one's link opens what took its
 // place, else its climb's newest mesh, else its boulder's meshes to pick from, saying so
@@ -8939,16 +8947,25 @@ function reshowMesh(id, climbChanged){
 function showFrom(m, from){
   const sel = $('#vfrom'), seen = (m?.boulder_climbs || []).filter(c => c.view);
   sel.style.display = seen.length ? '' : 'none';
-  if (!seen.length) return;
+  if (!seen.length) { if (m?.view) homeView(m); return; }
   sel.innerHTML = '<option value="">Seen from: the whole boulder</option>' + seen.map(c => `<option value="${c.id}">Seen from ${esc(named(c, true))}</option>`).join('');
   sel.value = seen.some(c => c.id === from) ? from : '';
   sel.onchange = () => {
     const c = seen.find(x => x.id === sel.value);
     if (c) viewedClimb = c.id;
     showTitle(viewTitle(m, c?.id), meshAreaText(m.id), foundText(m)); setLink(m.id, c?.id); markShown();
-    c ? lookFrom(c.view) : frameMain();
+    c ? lookFrom(c.view) : homeView(m);
   };
   if (sel.value) lookFrom(seen.find(c => c.id === from).view);
+  else if (m.view) homeView(m);
+}
+// Where a mesh opens: the view an editor chose for it (Use this view, in its edit box), further back on a screen taller
+// than it's wide, as frameMain() is; else frameMain()'s
+function homeView(m){
+  if (!m?.view) return frameMain();
+  lookFrom(m.view);
+  const k = Math.max(1, 1 / camera.aspect);
+  if (k > 1) { camera.position.sub(controls.target).multiplyScalar(k).add(controls.target); controls.update(); }
 }
 function lookFrom(view){
   if (!current) return;

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Pictures of meshes (backend/thumbs.py): what a picture is drawn from, the cameras an editor may send, the small copy,
 and, where node and playwright-core are here (as in the Docker image, or as PLAYWRIGHT_CORE and PLAYWRIGHT_BROWSERS_PATH
-say), a real one drawn by a running server: by itself, then from a camera sent as Share's Use this view does.
+say), a real one drawn by a running server: by itself, then from a camera sent as the edit box's Use this view does. That
+camera is also where the mesh opens (its row's view), kept where pictures can't be drawn.
 
     python3 tests/test_thumbs.py
 """
@@ -91,6 +92,25 @@ def drawn(tmp: Path) -> None:
     print("drawing OK")
 
 
+def opens(tmp: Path) -> None:
+    """Use this view where no picture can be drawn: still where the mesh opens, and Automatic view undoes it."""
+    from test_public import PLY, Server, req
+    srv = Server(tmp, THUMBS="0")
+    B = srv.url
+    try:
+        mid = req(B, "POST", "/api/meshes", files=[("files", "m.ply", PLY)])[2]["id"]
+        row = lambda: next(m for m in req(B, "GET", "/api/meshes")[2] if m["id"] == mid)    # noqa: E731
+        assert row()["view"] is None
+        pose = {"eye": [0.5, 0.2, 0.4], "target": [0.3, 0.3, 0.0]}
+        assert req(B, "POST", f"/api/meshes/{mid}/thumb", {"pose": pose})[2] == {"queued": False}
+        assert row()["view"] == pose
+        assert req(B, "POST", f"/api/meshes/{mid}/thumb", {"pose": None})[2] == {"queued": False}
+        assert row()["view"] is None
+    finally:
+        srv.stop()
+    print("opens OK")
+
+
 def wait(B: str, mid: str, was: str | None) -> dict:
     from test_public import req
     for _ in range(120):
@@ -105,6 +125,7 @@ def wait(B: str, mid: str, was: str | None) -> dict:
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="bouldermesh-thumbs-") as td:
         units(Path(td) / "u")
+        opens(Path(td) / "o")
         drawn(Path(td) / "s")
     print("ALL THUMBNAIL TESTS PASSED")
 

@@ -758,8 +758,7 @@ def links_site(tmp: Path) -> None:
         (pic / "thumb.json").write_text(json.dumps({"v": "abc123", "mode": "hidden", "key": "abc123"}))
         assert req(B, "GET", f"/meshes/{mids[0]}/thumb.jpg")[0] == 404, "drawn when its texture was shown otherwise: not shown"
         assert b"og:image" not in req(B, "GET", "/c/the-mandala-direct")[2]
-        st, _, e = req(B, "POST", f"/api/meshes/{mids[0]}/thumb", {"pose": None})
-        assert st == 501 and "can't be drawn" in e["error"], (st, e)
+        assert req(B, "POST", f"/api/meshes/{mids[0]}/thumb", {"pose": None})[2] == {"queued": False}, "kept as where it opens, not drawn"
 
         # a mesh's link to its newest version (/m/<id>?newest): what rebuilt it, and so on; without ?newest, the one named
         with sqlite3.connect(tmp / "data" / "bouldermesh.sqlite") as con:

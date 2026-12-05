@@ -3363,7 +3363,10 @@ on one of several climbs, the one with most photos placed; else from all the pho
 puts the camera where climbers stand, often right at the rock, so a camera chosen this way is moved back until the
 whole of the rock fits (`fit`). Without photos (an upload), as the viewer opens it. An editor's *Use this view* sends
 where the camera is and what it looks at, in the mesh's own coordinates as a climb's view is, and the picture is drawn
-from that exactly, so it follows later cleanups and texture changes as an automatic one does.
+from that exactly, so it follows later cleanups and texture changes as an automatic one does. *Use this view* is in
+the mesh's edit box (its pencil), not Share's menu, as it also sets where the mesh opens: the list gives that camera as
+the mesh's `view`, which the viewer opens at unless a link names one of its climbs (further back on a screen taller than
+it's wide, as the viewer's own framing is). It's kept where no picture can be drawn, or visitors can't see the mesh.
 
 **When.** The mesh list queues a mesh whose picture is missing or was drawn from something that has changed since:
 what the viewer is sent (`mesh_version()`), its levelling, its climbs' views, its cameras, or the camera chosen. It

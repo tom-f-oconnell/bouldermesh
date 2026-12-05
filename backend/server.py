@@ -8905,7 +8905,7 @@ def timings_existing_meshes() -> None:
 _mesh_rows: dict[str, tuple] = {}
 MESH_ROW_TTL = 600
 MESH_ROW_FIELDS = ("texture", "cleanup", "orientation", "sources", "beta", "beta_public", "marked", "scale", "tie", "cameras_kept", "timings",
-                   "metrics", "check", "splat", "pano", "bowl", "ground", "scene_has", "scene_hidden", "pack", "v", "thumb")
+                   "metrics", "check", "splat", "pano", "bowl", "ground", "scene_has", "scene_hidden", "pack", "v", "thumb", "view")
 
 
 def _mesh_stamp(mid: str) -> tuple:
@@ -9024,8 +9024,9 @@ def mesh_files_fields(r: dict) -> None:
         print(f"error: mesh {r['id']}'s packed copies: {type(e).__name__}: {e}", flush=True)
     try:
         r["thumb"] = thumb_info(r, pictured)      # its picture, for its card (thumbs.py)
+        r["view"] = thumbs_mod.load(MESHES / r["id"]).get("pose")     # where it opens, if chosen by hand: its picture's camera
     except Exception as e:
-        r["thumb"] = None
+        r["thumb"] = r["view"] = None
         print(f"error: mesh {r['id']}'s picture: {type(e).__name__}: {e}", flush=True)
     _mesh_rows[r["id"]] = (key, time.time(), {k: r.get(k) for k in MESH_ROW_FIELDS})
 
@@ -22349,7 +22350,7 @@ class Handler(BaseHTTPRequestHandler):
                 cleaned = "&cleaned=1" if qs.get("cleaned") else ""
                 return self.send_json({"url": f"/meshes/{m[1]}/{row['filename']}?download=1{cleaned}&{photo_link(f'download/{m[1]}', 1)}"})
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/thumb", p)
-            if m:   # its picture, and whether one's being drawn or failed, for Share's Use this view
+            if m:   # its picture, and whether one's being drawn or failed, for the edit box's Use this view
                 row = q("SELECT source, filename FROM meshes WHERE id=?", m[1], one=True)
                 if not row:
                     return self.send_json({"error": "not found"}, 404)
@@ -23007,19 +23008,18 @@ class Handler(BaseHTTPRequestHandler):
 
             # ---- meshes
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/thumb", p)
-            if m:   # {pose}: draw its picture from that camera, or (None) as it would be by itself
-                if not thumbs_mod.available():
-                    return self.send_json({"error": "pictures of meshes can't be drawn on this server"}, 501)
+            if m:   # {pose}: where it opens, and its picture's camera, or (None) as it would be by itself; queued: whether its
+                    # picture is drawn again, which isn't where pictures can't be drawn, or visitors can't see the mesh
                 if not (MESHES / m[1]).is_dir():
                     return self.send_json({"error": "not found"}, 404)
                 pose = thumbs_mod.check_pose(self.read_json().get("pose"))
-                if unseen(m[1]):
-                    return self.send_json({"error": "it's drawn from the page visitors get, and they can't see this mesh"}, 409)
                 rec = thumbs_mod.load(MESHES / m[1])
                 rec.update(pose=pose, failed=None, failed_key=None)
                 thumbs_mod.save(MESHES / m[1], rec)
-                queue_thumb(m[1], urgent=True)
-                return self.send_json({"queued": True})
+                drawn = thumbs_mod.available() and not unseen(m[1])
+                if drawn:
+                    queue_thumb(m[1], urgent=True)
+                return self.send_json({"queued": drawn})
             if p == "/api/meshes":
                 fields, files = self.read_files()
                 if not files:
