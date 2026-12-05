@@ -4933,6 +4933,10 @@ async function swapModel(d, step, lod, gltf, got){
   if (detailLoad !== d || !current) return drop(gltf);
   if (texturesLost(gltf)) { drop(gltf); throw new Error(`its textures wouldn't load at ${step.side} pixels`); }
   const editing = pieces?.id === d.id && pieces.editing, old = [];
+  // its stray pieces, found while its meshes are still in its own scene (attachPieces() looks there): they're moved
+  // into the one shown below, which left a swapped-in baked copy with none, all its stray pieces showing
+  const note = pieces?.id === d.id && pieces.parts ? await attachPieces(gltf, d.id, lod, d.v, got) : null;
+  if (detailLoad !== d || !current) return drop(gltf);
   regions = null;     // the shown copy's; the new one's start below, if it has them
   current.traverse(o => { if (o.userData.model || o.userData.hiddenPieces) old.push(o); });
   for (const o of old) {
@@ -4943,7 +4947,7 @@ async function swapModel(d, step, lod, gltf, got){
   clearBacks();
   const plainBacks = !!current.userData.plainBacks;
   for (const child of [...gltf.scene.children]) {
-    child.traverse(o => { if (o.isMesh) prepModel(o, plainBacks); });
+    child.traverse(o => { if (o.isMesh && !o.userData.hiddenPieces) prepModel(o, plainBacks); });
     current.add(child);
   }
   applySeeThrough();
@@ -4951,8 +4955,9 @@ async function swapModel(d, step, lod, gltf, got){
   forgetLoad(gltf);
   d.gltf = gltf;
   d.lod = lod;
-  if (pieces?.id === d.id && pieces.parts) {
-    const note = await attachPieces(gltf, d.id, lod, d.v, got);
+  if (note != null) {
+    if (betaState?.group) drawBeta();     // as applyPieces() does, now that what it lays them on is shown
+    refreshLines();
     if (note) viewNote(note);
     if (editing && pieces?.parts) { pieces.editing = true; applyPieces(); }
     renderPieces();
