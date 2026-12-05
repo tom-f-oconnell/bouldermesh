@@ -17,6 +17,7 @@ eye and target are points in the mesh's own coordinates, as are its cameras (cam
 from __future__ import annotations
 
 import json
+import threading
 import time
 from pathlib import Path
 from typing import Callable
@@ -92,11 +93,30 @@ def _looked_at(cams: list[dict], mesh, fallback) -> "object":
     return np.linalg.solve(A, b)
 
 
+# one mesh read to cast rays on at a time, whatever asks (pictures' views on four threads, climbs' views): each passed
+# the free-memory check alone, then all were read at once, and the 4 GB server ran out of memory at every start (Dec 4)
+_ONE = threading.Lock()
+RAY_BYTES_PER_FACE = 500    # beta.Mesh's arrays and their making, besides the GLB's own reading (meshclean.too_big())
+
+
+def _room(mesh_dir: Path) -> None:
+    """Raise MemoryError if beta.Mesh of this mesh wouldn't fit in the memory free here."""
+    import meshclean
+    path = meshclean.mesh_file(mesh_dir)
+    free = meshclean.memory_free()
+    if path and free is not None:
+        need = path.stat().st_size + meshclean.faces_in(path) * (meshclean.BYTES_PER_FACE + RAY_BYTES_PER_FACE)
+        if need > 0.7 * free:
+            raise MemoryError(f"it would need ~{need / 2**30:.1f} GB, and {free / 2**30:.1f} GB is free")
+
+
 def _mesh(mesh_dir: Path, cams: dict[str, dict], log: Log) -> tuple:
-    """The mesh to cast rays on (beta.Mesh), its middle and size; without one that can be read, those its cameras say."""
+    """The mesh to cast rays on (beta.Mesh), its middle and size; without one that can be read, those its cameras say.
+    Called holding _ONE."""
     import numpy as np
     try:
         from beta import Mesh
+        _room(mesh_dir)
         mesh = Mesh.load(mesh_dir)
         return mesh, np.median(mesh.c, axis=0), mesh.size
     except Exception as e:     # a mesh that can't be read: its cameras still say roughly where things are
@@ -129,8 +149,9 @@ def photos_view(mesh_dir: Path, log: Log = lambda line: None) -> dict | None:
         return None
     if not cams:
         return None
-    mesh, middle, size = _mesh(mesh_dir, cams, log)
-    return _view(list(cams.values()), mesh, middle, size)
+    with _ONE:
+        mesh, middle, size = _mesh(mesh_dir, cams, log)
+        return _view(list(cams.values()), mesh, middle, size)
 
 
 def compute(mesh_dir: Path, climbs: dict[str, set[str]], log: Log) -> dict:
@@ -152,16 +173,18 @@ def compute(mesh_dir: Path, climbs: dict[str, set[str]], log: Log) -> dict:
         if given > sum(len(v) for v in climbs.values()):
             log(f"views: {given - sum(len(v) for v in climbs.values())} of the climbs' video frames count as nobody's own: "
                 "neither placed nor tied to a photo that is")
-    mesh, middle, size = _mesh(mesh_dir, cams, log)
     out = {"created": time.time(), "climbs": {}, "unplaced": {}, "evidence": tied is not None}
-    for cid, names in climbs.items():
-        placed = [cams[n] for n in sorted(names) if n in cams]
-        if not placed:
-            if names:
-                out["unplaced"][cid] = len(names)
-            continue
-        out["climbs"][cid] = {**_view(placed, mesh, middle, size), "photos": len(placed), "of": len(names),
-                              "names": [c["name"] for c in placed]}
+    with _ONE:
+        mesh, middle, size = _mesh(mesh_dir, cams, log)
+        for cid, names in climbs.items():
+            placed = [cams[n] for n in sorted(names) if n in cams]
+            if not placed:
+                if names:
+                    out["unplaced"][cid] = len(names)
+                continue
+            out["climbs"][cid] = {**_view(placed, mesh, middle, size), "photos": len(placed), "of": len(names),
+                                  "names": [c["name"] for c in placed]}
+        del mesh
     tmp = mesh_dir / (FILE + ".partial")
     tmp.write_text(json.dumps(out))
     tmp.replace(mesh_dir / FILE)

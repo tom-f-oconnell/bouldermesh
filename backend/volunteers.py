@@ -1036,7 +1036,16 @@ class Broker:
         """Compare again the checks whose video frames and storyboard are still kept (CHECK_KEEP_DAYS), with today's
         storyboards.compare() and tiles(): a verdict that changes is kept, as after the fix for a storyboard's last
         image YouTube cuts short (every short video's check had failed: 14 of ace-3's 29 were mismatches and 6 unclear, all matches after, Nov 24).
-        Returns how many changed."""
+        Returns how many changed. Only once for each version of storyboards.py: at every start, it held most of the
+        4 GB server's CPU for minutes after each restart (Dec 4)."""
+        import hashlib
+        code = hashlib.sha256(Path(storyboards.__file__).read_bytes()).hexdigest()[:16]
+        done = self.files / "checks" / "compared-with.txt"
+        try:
+            if done.read_text().strip() == code:
+                return 0
+        except OSError:
+            pass
         n = 0
         for c in background.each("Storyboard checks compared again", self.q("SELECT * FROM checks WHERE state='done' AND mode='given'"), "check"):
             try:
@@ -1052,6 +1061,10 @@ class Broker:
                 self.q("UPDATE checks SET verdict=?, result=? WHERE id=?", result["verdict"], json.dumps(result), c["id"])
                 print(f"volunteers: check {c['id']} of {c['video_id']} compared again: {c['verdict']} -> {result['verdict']}", flush=True)
                 n += 1
+        try:
+            done.write_text(code)
+        except OSError:
+            pass
         return n
 
     def _expire_checks(self) -> None:
