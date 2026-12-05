@@ -71,15 +71,18 @@ def _record_file(src: Path) -> Path:
     return src.parent / DIR / f"{src.stem}.json"
 
 
-def record(src: Path) -> dict | None:
-    """What was packed from src, if from this version of it and of the packer; else None."""
+def record(src: Path, offloaded: bool = False) -> dict | None:
+    """What was packed from src, if from this version of it and of the packer; else None. offloaded: src is in the
+    backup (an older version's, offload_step()), and its copies are taken as they were, never made again."""
     try:
         r = json.loads(_record_file(src).read_text())
-        now = stamp(src)
+        now = None if offloaded else stamp(src)
     except (OSError, json.JSONDecodeError):
         return None
-    if r.get("version") != VERSION or r.get("source") != now:
+    if r.get("version") != VERSION or not offloaded and r.get("source") != now:
         return None
+    if offloaded:
+        return r
     if r.get("simplified") != SIMPLIFIED and "primitives" not in r:
         r["primitives"] = _primitives(src, now)     # packed before SIMPLIFIED: whether that changed its copies (lacking())
     if r.get("preview") or r.get("middle"):
@@ -142,10 +145,10 @@ def made_for(rec: dict, preview_faces: int, middle_faces: int = MIDDLE_FACES) ->
     return not lacking(rec, preview_faces, middle_faces) and not rec.get("unfilled")
 
 
-def path(src: Path, lod: str, faces: bool = False) -> Path | None:
+def path(src: Path, lod: str, faces: bool = False, offloaded: bool = False) -> Path | None:
     """A packed copy of src (lod "full", "middle" or "preview"), or with faces its faces' origins; None if there's none
-    for this version of src."""
-    r = record(src)
+    for this version of src. offloaded: as record()'s."""
+    r = record(src, offloaded)
     if not r or not r.get(lod):
         return None
     p = src.parent / DIR / f"{src.stem}.{lod}.{'faces.bin' if faces else 'glb'}"
@@ -394,11 +397,11 @@ def simplified(src: Path, dst: Path, faces: int, timeout: float = 900) -> dict:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def labels(src: Path, lod: str, faces_file: Path, label_bytes: int) -> bytes | None:
+def labels(src: Path, lod: str, faces_file: Path, label_bytes: int, offloaded: bool = False) -> bytes | None:
     """A cleanup's piece for each face (meshclean.FACES_FILE, label_bytes each) put in the order of src's packed copy's
-    faces; None if it has none."""
+    faces; None if it has none. offloaded: as record()'s."""
     import numpy as np
-    order = path(src, lod, faces=True)
+    order = path(src, lod, faces=True, offloaded=offloaded)
     if order is None:
         return None
     pieces = np.frombuffer(faces_file.read_bytes(), {2: "<u2", 4: "<u4"}[label_bytes])

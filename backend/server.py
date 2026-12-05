@@ -2441,6 +2441,17 @@ def viewer_glb(mid: str, mode: str, filename: str, make: bool = False) -> Path |
     return f
 
 
+def away_glb(mid: str, mode: str, filename: str) -> Path | None:
+    """An older version's GLB offloaded to the backup (offload_step()) whose packed copies stayed here: those are what
+    the viewer is sent, as they were (never packed again). None for any other mesh."""
+    if mode == "hidden" or not filename.lower().endswith(".glb"):
+        return None
+    f = served_dir(mid, mode) / filename
+    if f.parent != MESHES / mid or f.is_file() or not offload_mod.away(q, f"meshes/{mid}/{filename}"):
+        return None
+    return f if glbpack.record(f, offloaded=True) else None
+
+
 def queue_pack(mid: str, urgent: bool = False) -> None:
     """Pack a mesh for the viewer: first, if urgent (a new one, or one a viewer asked for)."""
     if not glbpack.available():
@@ -5648,6 +5659,7 @@ def mesh_versions(mid: str, mode: str, filename: str) -> tuple[str, str]:
     shown, the file it's sent, its packed copies, its cleanup's pieces of each face, its splat. And one for what its
     picture is drawn from, which doesn't when only copies that picture doesn't show were made again (glbpack.pack()'s
     "pictured")."""
+    gone = None if viewer_glb(mid, mode, filename) else away_glb(mid, mode, filename)
     src = viewer_glb(mid, mode, filename) or served_dir(mid, mode) / filename
     parts = [mode]
     for f in (src, src.parent / meshclean.FACES_FILE, MESHES / mid / splat_mod.FILE, MESHES / mid / splat_mod.PANO_FILE):
@@ -5661,7 +5673,7 @@ def mesh_versions(mid: str, mode: str, filename: str) -> tuple[str, str]:
         parts.append(f"tiles {st.st_size}.{st.st_mtime_ns}")
     except OSError:
         pass
-    rec = glbpack.record(src) if src.suffix.lower() == ".glb" else None
+    rec = glbpack.record(src, offloaded=bool(gone)) if src.suffix.lower() == ".glb" else None
     token = lambda made: hashlib.sha1("|".join([*parts, str(made) if rec else "-"]).encode()).hexdigest()[:12]  # noqa: E731
     v = token(rec["made"] if rec else None)
     return v, token(rec["pictured"]) if rec and "pictured" in rec else v
@@ -5717,8 +5729,9 @@ def pack_info(r: dict) -> dict | None:
     viewer's budget of that on phones); None if it isn't packed. One not packed, or not for the previews the admin page
     asks for now, is queued (shown as it was meanwhile)."""
     src = viewer_glb(r["id"], r["texture"], r["filename"])
-    rec = glbpack.record(src) if src else None
-    if (not rec or not glbpack.made_for(rec, settings().get("viewer.preview_faces"))) \
+    gone = None if src else away_glb(r["id"], r["texture"], r["filename"])
+    rec = glbpack.record(src) if src else glbpack.record(gone, offloaded=True) if gone else None
+    if (not rec or not glbpack.made_for(rec, settings().get("viewer.preview_faces"))) and not gone \
             and r["filename"].lower().endswith(".glb") and r["id"] not in _pack_failed:
         queue_pack(r["id"])
     if not rec:
@@ -11304,6 +11317,8 @@ def offload_candidates() -> list[tuple[str, str, str]]:
         d = MESHES / m["id"]
         for f in sorted(d.iterdir()) if d.is_dir() else []:
             if m["replaced"] >= now - (FEATURES_DAYS if f.name == reconstruction.FEATURES_FILE else KEPT_DAYS) * 86400:
+                continue
+            if f.name == meshclean.FACES_FILE:      # its stray pieces: kept for viewing it from its packed copies, which stay
                 continue
             if f.is_file() and f.suffix != ".json" and f.stat().st_size >= MESH_FILE_MIN and offload_mod.PATH.fullmatch(f"meshes/{m['id']}/{f.name}"):
                 out.append((f"meshes/{m['id']}/{f.name}", "older meshes", m["id"]))
@@ -21938,6 +21953,9 @@ class Handler(BaseHTTPRequestHandler):
                     if not _has("PIL"):
                         return self.send_json({"error": "shrinking textures needs Pillow"}, 501)
                     f = shrunk_texture(f, side)
+                elif side in SHRINK_SIDES and is_image:     # an older version's texture, offloaded: its copies stayed
+                    kept = {s: c for s in SHRINK_SIDES if (c := f.parent / "smaller" / f"{f.stem}-{s}.jpg").is_file()}
+                    f = kept.get(max((s for s in kept if s <= side), default=min(kept, default=0)), f)
                 download = "download" in qs or "cleaned" in qs
                 if download and not photo_link_ok(f"download/{mid}", qs):     # only from download_link(): accounts' and editors'
                     return self.send_json({"error": "downloading meshes is for those signed in: the link may have run out"}, 403)
@@ -21955,10 +21973,16 @@ class Handler(BaseHTTPRequestHandler):
                             queue_pack(mid, urgent=True)
                             return self.send_json({"error": "this mesh isn't packed yet"}, 404)
                         f = packed
+                elif f.suffix.lower() == ".glb" and lod and row and away_glb(mid, mode, row["filename"]) == f:
+                    f = glbpack.path(f, lod, offloaded=True) or f     # an older version's, offloaded: its copies stayed
+                if name == meshclean.FACES_FILE and not f.is_file() and offload_mod.want(DATA, q, [f"meshes/{mid}/{name}"]):
+                    return self.send_json({"error": "its list of stray pieces is in the backup: asked for back (about 5 minutes)"}, 404)
                 if name == meshclean.FACES_FILE and lod and f.is_file():     # its cleanup, in a packed copy's order
                     record = meshclean.load(base)
                     src = viewer_glb(mid, mode, row["filename"]) if row else None
-                    data = glbpack.labels(src, lod, f, record["label_bytes"]) if src and record and not record.get("deleted") else None
+                    gone = None if src or not row else away_glb(mid, mode, row["filename"])
+                    data = glbpack.labels(src or gone, lod, f, record["label_bytes"], offloaded=bool(gone)) \
+                        if (src or gone) and record and not record.get("deleted") else None
                     if data is None:
                         return self.send_json({"error": "this mesh isn't packed yet"}, 404)
                     return self.send_bytes(data, cache=cache)
