@@ -257,6 +257,57 @@ if copybake.available():
 else:
     print(f"baked copies: skipped ({copybake.LACKED})")
 
+# a big mesh's tiles are made on a machine (tiles.py), put in place, in the list, and served with their stray pieces'
+# labels; the mesh's version changes with them
+import tiles as tiles_mod  # noqa: E402
+if tiles_mod.available():
+    from http.server import ThreadingHTTPServer
+    import urllib.request
+    mode["do"] = "work"
+    d = mesh("eeeeeeeeeeee")
+    assert server.pack_mesh("eeeeeeeeeeee")
+    was, tiles_mod.wanted = tiles_mod.wanted, (lambda src: True)      # (its textures aren't grouped by place here)
+    v0 = server.mesh_version("eeeeeeeeeeee", "full", "mesh.glb")
+    assert server.tiles_wanted("eeeeeeeeeeee") == d / "mesh.glb"
+    sent.clear()
+    assert server.run_tiles("eeeeeeeeeeee") is False, "done, not to try again"
+    kind, names, args, label, version, _, prio = sent[-1]
+    assert kind == "tiles" and "mesh/mesh.glb" in names and version == server.TILES_SCRIPT and prio == server.PRIO_GROUPING, sent[-1]
+    assert "tiles" in pullwork.LASTING and sames["tiles"]["fingerprint"], "taken up after a restart"
+    rec = tiles_mod.current(d / "mesh.glb")
+    assert rec and rec["nodes"] and server.tiles_wanted("eeeeeeeeeeee") is None, rec     # (one tile: test_tiles.py has more)
+    assert server.mesh_version("eeeeeeeeeeee", "full", "mesh.glb") != v0, "its tiles come under a new version"
+    info = server.pack_info({"id": "eeeeeeeeeeee", "texture": "full", "filename": "mesh.glb"})
+    assert info["tiles"]["tiles"] == len(rec["nodes"]) and info["tiles"]["bytes"] > 0, info
+    assert "tiles" not in server.pack_info({"id": "bbbbbbbbbbbb", "texture": "full", "filename": "mesh.glb"})
+    # its stray pieces, as labelled faces: each tile's in its own order
+    labels = np.arange(128, dtype="<u2") % 3
+    (d / server.meshclean.FACES_FILE).write_bytes(labels.tobytes())
+    (d / server.meshclean.JSON_FILE).write_text(json.dumps({"faces": 128, "label_bytes": 2, "pieces": [], "removed": [2], "automatic": [2], "primitives": []}))
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{httpd.server_address[1]}/meshes/eeeeeeeeeeee/tiles/"
+    got = json.loads(urllib.request.urlopen(url + "tiles.json").read())
+    assert got["nodes"] == rec["nodes"]
+    leaf = next(n for n in rec["nodes"] if not n["children"])
+    origin = np.frombuffer((d / "tiles" / f"t{leaf['id']}.faces.bin").read_bytes(), "<u4")
+    assert urllib.request.urlopen(url + f"t{leaf['id']}.labels").read() == labels[origin].tobytes()
+    assert urllib.request.urlopen(url + f"t{leaf['id']}.glb").read()[:4] == b"glTF"
+    for bad in ("../mesh.glb", "t0.json", "x.glb", "t0.jpg"):
+        try:
+            urllib.request.urlopen(url + bad)
+            raise AssertionError(f"{bad} was served")
+        except urllib.error.HTTPError as e:
+            assert e.code in (400, 404), (bad, e.code)
+    httpd.shutdown()
+    # the mesh changed: tiles not current, wanted again
+    os.utime(d / "mesh.glb", (5, 5))
+    assert tiles_mod.current(d / "mesh.glb") is None and server.tiles_wanted("eeeeeeeeeeee") and not (server.pack_info({"id": "eeeeeeeeeeee", "texture": "full", "filename": "mesh.glb"}) or {}).get("tiles")
+    tiles_mod.wanted = was
+    print("tiles OK")
+else:
+    print("tiles: skipped")
+
 # a machine takes no names but plain ones, nor pictures of anything but a site
 for kind, args in (("pack", {"glb": "../x.glb", "textures": [], "look": {}, "keep": [], "preview": 0, "middle": 0}), ("thumb", {"url": "file:///etc/passwd"})):
     job = pathlib.Path(tempfile.mkdtemp(dir=tmp))

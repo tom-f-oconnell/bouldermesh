@@ -3002,6 +3002,7 @@ function renderPieces(){
     el.innerHTML = `<button class="sm sec edit" aria-label="Edit its stray pieces" title="Edit its stray pieces: ${what}">${PENCIL_ICON}</button>`;
     el.querySelector('.edit').onclick = () => {     // the view stays as it is: See everything frames it all
       if (pieces.slim) return viewMesh(pieces.id);     // opened as a visitor: again, with what editing needs (slimPieces())
+      if (tiling) { stopTiles(); if (detailLoad) { detailLoad.abort.abort(); detailLoad = null; } showDetail(''); }    // edited on the copy, not tiles
       pieces.editing = true; applyPieces(); renderPieces();
     };
     return;
@@ -4561,8 +4562,13 @@ function showDetail(text, onclick, title = ''){
   if (text?.startsWith('↑')) { el.textContent = text.slice(1); el.insertAdjacentHTML('afterbegin', UP_ARROW); }
   el.classList.toggle('busy', !onclick);
 }
-function stopDetail(){ detailLoad?.abort.abort(); detailLoad = null; regions = null; showDetail(''); }
+function stopDetail(){ detailLoad?.abort.abort(); detailLoad = null; regions = null; stopTiles(); showDetail(''); }
 function moreDetail(d){
+  if (d.pk.tiles && !NO_TEXTURES && !(pieces?.id === d.id && pieces.editing)) {      // a big mesh's tiles (startTiles())
+    Object.assign(d, { steps: [], over: [], abort: new AbortController(), view: Math.random().toString(36).slice(2, 10) });
+    detailLoad = d;
+    return startTiles(d).catch(e => { if (e.name !== 'AbortError') { reportError('mesh-tiles', e, { mesh: d.id }); viewNote(`Showing less detail: ${e.message}`); } });
+  }
   // what fits this device's budget of graphics memory (gpuBudget()) comes as before; the rest (over) only on a button
   const steps = [], over = [], faces = d.pk.faces || {}, budget = gpuBudget(), baked = d.pk.baked || {};
   // a copy with a baked texture of its own (texOf()) is swapped whole for another copy, textures and all (a "swap" step)
@@ -4907,6 +4913,262 @@ async function regionSide(st, r, side){
   if (Math.max(image.width, image.height) < side) r.top = Math.min(r.top || Infinity, side);
   old.dispose(); old.image?.close?.();
   woke();
+}
+// ---- a big mesh's tiles (backend/tiles.py): a tree of its parts, the whole of it coarse at the root and its own faces
+// at the leaves, each tile loaded only as finely as the view needs. Each time the view settles, chooseTiles() starts from
+// the root and splits the tile whose error (how far its faces may be from the mesh's, or its texture's pixel) would show
+// most on the screen into its children, as long as that's over TILE_PX pixels and the device's room for it lasts. A tile
+// out of view, or turned away from it (its faces' area by direction, "normals"), isn't split. A tile split shows until
+// all its children have come; the preview shows until the root has. Leaves' textures are the mesh's own, grouped by
+// place (the regions above), shared between leaves, each fetched at the size its nearest leaf on the screen needs.
+const TILE_PX = 1.5, TILE_SETTLE_MS = 250, TILE_AT_ONCE = 6, TILE_AWAY = 0.03, TILE_KEEP = 1.3;
+const TILE_DIRS = (() => { const out = []; for (const x of [-1, 0, 1]) for (const y of [-1, 0, 1]) for (const z of [-1, 0, 1]) if (x || y || z) out.push(new THREE.Vector3(x, y, z).normalize()); return out; })();
+let tiling = null;      // {d, rec, nodes: Map, maps: Map uri → {tex, side, busy}, shown: Set, ...}: the mesh in view's
+const TILE_LEAF_TEX = 60;   // graphics bytes a leaf's face is taken to need of its textures, before they're known
+async function startTiles(d){
+  const res = await fetch(`${d.base}tiles/tiles.json${d.v ? `?v=${d.v}` : ''}`, { signal: d.abort.signal });
+  if (!res.ok) throw new Error(`its tiles: the server answered ${res.status}`);
+  const rec = await res.json(), nodes = new Map();
+  for (const n of rec.nodes) nodes.set(n.id, { ...n, box: new THREE.Box3(new THREE.Vector3(...n.box[0]), new THREE.Vector3(...n.box[1])),
+                                               state: 'none', group: null, gpu: 0, used: 0, parent: null });
+  for (const n of nodes.values()) for (const c of n.children) nodes.get(c).parent = n;
+  if (detailLoad !== d) return;
+  const removed = pieces?.id === d.id && !pieces.deleted ? new Set(pieces.record?.removed || []) : null;
+  tiling = { d, rec, nodes, maps: new Map(), shown: new Set(), cut: [], loading: 0, timer: 0, removed: removed?.size ? removed : null };
+  const settle = () => { clearTimeout(tiling?.timer); if (tiling) tiling.timer = setTimeout(chooseTiles, TILE_SETTLE_MS); };
+  tiling.settle = settle;
+  chooseTiles();
+}
+controls.addEventListener('change', () => tiling?.settle());
+function stopTiles(){
+  const st = tiling;
+  if (!st) return;
+  tiling = null;
+  clearTimeout(st.timer);
+  for (const n of st.nodes.values()) dropTile(n);
+  for (const m of st.maps.values()) m.tex?.dispose();
+  current?.traverse(o => { if (o.userData.model && !o.userData.tile && o.userData.byTiles) { o.visible = true; delete o.userData.byTiles; } });
+  woke();
+}
+function dropTile(n){
+  if (n.group) {
+    const mine = new Set();
+    n.group.traverse(o => { if (o.isMesh) mine.add(o); });
+    backs = backs.filter(b => { if (!mine.has(b.of)) return true; for (const m of b.meshes) scene.remove(m); return false; });
+    for (const m of tiling?.maps.values() || []) for (const o of mine) m.users.delete(o);
+    n.group.parent?.remove(n.group);
+    n.group.traverse(o => { if (o.isMesh) { o.geometry.dispose(); if (o.material?.map && !o.userData.shared) o.material.map.dispose(); o.material?.dispose(); } });
+  }
+  n.group = null; n.state = 'none'; n.gpu = 0;
+}
+// What the view wants: the tiles to show (cut), splitting the most visible error first within the room
+function tileCut(){
+  const st = tiling, H = renderer.domElement.height, perUnit = H / 2 / Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+  camera.updateMatrixWorld(); current.updateMatrixWorld();
+  const toWorld = current.matrixWorld, scale = toWorld.getMaxScaleOnAxis(), frustum = new THREE.Frustum();
+  frustum.setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+  const eye = camera.position.clone().applyMatrix4(toWorld.clone().invert());
+  const look = n => {
+    const box = n.box.clone().applyMatrix4(toWorld), seen = frustum.intersectsBox(box);
+    const dist = Math.max(box.distanceToPoint(camera.position), camera.near, 1e-4);
+    const c = n.box.getCenter(new THREE.Vector3()), to = eye.clone().sub(c).normalize();
+    // facing: the share of its area facing the eye, roughly (a tile the eye is inside faces it)
+    const inside = n.box.containsPoint(eye);
+    const facing = inside ? 1 : n.normals.reduce((t, a, k) => t + (TILE_DIRS[k].dot(to) > -0.25 ? a : 0), 0);
+    const texel = n.texture ? n.box.getSize(new THREE.Vector3()).length() / (n.id === st.rec.root ? 2048 : 1024) : 0;
+    const err = Math.max(n.error, texel) * scale * perUnit / dist;
+    return { n, seen, dist, facing, err, px: n.box.getSize(new THREE.Vector3()).length() * scale * perUnit / dist };
+  };
+  const cost = n => n.gpu || n.faces * (GPU_FACE_BYTES + (n.texture ? 0 : TILE_LEAF_TEX)) + (n.texture ? (n.id === st.rec.root ? 2048 : 1024) ** 2 * 16 / 3 : 0);
+  const room = Math.min(gpuBudget(), deviceMemoryRoom());
+  const root = st.nodes.get(st.rec.root), cut = new Map([[root.id, look(root)]]);
+  let used = cost(root);
+  const splittable = x => x.n.children.length && x.seen && x.facing > TILE_AWAY && x.err > TILE_PX;
+  for (;;) {
+    let best = null;
+    for (const x of cut.values()) if (splittable(x) && (!best || x.err > best.err)) best = x;
+    if (!best) break;
+    const kids = best.n.children.map(i => st.nodes.get(i));
+    const extra = kids.reduce((t, k) => t + cost(k), 0) - cost(best.n);
+    if (used + extra > room) { best.full = true; if (![...cut.values()].some(x => splittable(x) && !x.full && x !== best)) break; continue; }
+    cut.delete(best.n.id);
+    for (const k of kids) cut.set(k.id, look(k));
+    used += extra;
+  }
+  return { cut: [...cut.values()], used, room };
+}
+// The room for detail on a device whose budget isn't known (desktops): a share of the memory its browser says it has
+function deviceMemoryRoom(){
+  const gb = navigator.deviceMemory || 8;
+  return gb * 1e9 * 0.25;
+}
+async function chooseTiles(){
+  const st = tiling;
+  if (!st || detailLoad !== st.d || !current) return;
+  const { cut } = tileCut();
+  st.cut = cut;
+  const want = new Set(cut.map(x => x.n.id));
+  // what to fetch: the cut's tiles, nearest the error first; the root before anything
+  const todo = cut.filter(x => x.n.state === 'none').sort((a, b) => b.err - a.err).map(x => x.n);
+  const root = st.nodes.get(st.rec.root);
+  if (root.state === 'none' && !todo.includes(root)) todo.unshift(root);
+  for (const n of todo.slice(0, Math.max(0, TILE_AT_ONCE - st.loading))) loadTile(st, n);
+  showTiles(st, want);
+  leafTextures(st, cut);
+}
+// Which tiles show: each of the cut's that has come, or, for a part whose tiles haven't all, the nearest tile above
+// them that has; the preview, until the root has
+function showTiles(st, want){
+  const shown = new Set();
+  const cover = n => {
+    if (want.has(n.id)) return n.state === 'ready' ? [n] : null;
+    const kids = n.children.map(i => cover(st.nodes.get(i)));
+    if (kids.length && kids.every(Boolean)) return kids.flat();
+    return n.state === 'ready' ? [n] : null;
+  };
+  const got = cover(st.nodes.get(st.rec.root)) || [];
+  for (const n of got) shown.add(n.id);
+  for (const n of st.nodes.values()) if (n.group) n.group.traverse(o => { if (o.isMesh) o.visible = shown.has(n.id); });     // (the mesh's own: its backs follow it)
+  const byTiles = shown.size > 0;
+  current.traverse(o => {
+    if (!o.isMesh || !o.userData.model || o.userData.tile) return;
+    if (byTiles) { o.userData.byTiles = true; o.visible = false; } else if (o.userData.byTiles) { o.visible = true; delete o.userData.byTiles; }
+  });
+  st.shown = shown;
+  // let go of tiles neither shown nor wanted, the longest unused first, once they're over TILE_KEEP of what's shown
+  const now = performance.now();
+  for (const id of shown) st.nodes.get(id).used = now;
+  const held = [...st.nodes.values()].filter(n => n.state === 'ready');
+  let total = held.reduce((t, n) => t + n.gpu, 0);
+  const keep = TILE_KEEP * held.filter(n => shown.has(n.id) || want.has(n.id)).reduce((t, n) => t + n.gpu, 0);
+  for (const n of held.filter(n => !shown.has(n.id) && !want.has(n.id) && n.id !== st.rec.root).sort((a, b) => a.used - b.used)) {
+    if (total <= keep) break;
+    total -= n.gpu;
+    dropTile(n);
+  }
+  const waiting = [...want].filter(id => st.nodes.get(id).state !== 'ready').length;
+  showDetail(waiting ? `Detail… ${want.size - waiting} of ${want.size} parts` : '');
+  woke();
+}
+async function loadTile(st, n){
+  n.state = 'loading'; st.loading++;
+  try {
+    const v = st.d.v ? `?v=${st.d.v}` : '';
+    const [buf, labels] = await Promise.all([
+      fetch(`${st.d.base}tiles/t${n.id}.glb${v}`, { signal: st.d.abort.signal }).then(r => { if (!r.ok) throw new Error(`the server answered ${r.status}`); return r.arrayBuffer(); }),
+      st.removed ? fetch(`${st.d.base}tiles/t${n.id}.labels${v}`, { signal: st.d.abort.signal }).then(r => r.ok ? r.arrayBuffer() : null) : null]);
+    const gltf = await gltfLoader(0, true).parseAsync(buf, `${st.d.base}tiles/`);
+    if (tiling !== st) return gltf.scene.traverse(o => { if (o.isMesh) o.geometry.dispose(); });
+    const images = gltf.parser.json.images || [], json = gltf.parser.json;
+    const label = labels && new (pieces?.record?.label_bytes === 4 ? Uint32Array : Uint16Array)(labels);
+    let start = 0, gpu = 0;
+    const meshes = [];
+    gltf.scene.traverse(o => { if (o.isMesh) meshes.push(o); });
+    for (const o of meshes) {
+      const at = gltf.parser.associations.get(o), prim = json.meshes[at.meshes].primitives[at.primitives];
+      const uri = images[json.textures?.[json.materials?.[prim.material]?.pbrMetallicRoughness?.baseColorTexture?.index]?.source]?.uri;
+      const idx = o.geometry.index.array, faces = idx.length / 3;
+      if (label && st.removed) {      // its stray pieces hidden
+        const kept = [];
+        for (let f = 0; f < faces; f++) if (!st.removed.has(label[start + f])) kept.push(idx[f * 3], idx[f * 3 + 1], idx[f * 3 + 2]);
+        if (kept.length < idx.length) o.geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(kept), 1));
+      }
+      start += faces;
+      o.userData.model = true; o.userData.tile = n.id; o.userData.uvShare = n.texture ? 1 : uvShare(o.geometry);
+      const base = o.material.map;     // the loader's stand-in image, with the glTF's sampler
+      if (n.texture) {
+        const blob = await fetchBlob(`${st.d.base}tiles/${uri}${v}`, () => {}, st.d.abort.signal);
+        const { image, url } = await decodeImage(blob, base?.image);
+        const t = base.clone(); t.source = new THREE.Source(image); t.needsUpdate = true;
+        t.addEventListener('dispose', () => { image.close?.(); if (url) URL.revokeObjectURL(url); });
+        o.material.map = t;
+        gpu += image.width * image.height * 16 / 3;
+      } else if (uri) {
+        let m = st.maps.get(uri);
+        if (!m) {
+          m = { uri, side: 0, busy: false, tex: base.clone(), users: new Set() };
+          m.tex.userData.shared = true;
+          st.maps.set(uri, m);
+          await tileMapSide(st, m, REGION_FIRST);
+        }
+        o.material.map = m.tex; o.userData.shared = true; o.userData.map = uri;
+        m.users.add(o);
+      }
+      prepModel(o, !!current?.userData.plainBacks);
+      gpu += faces * GPU_FACE_BYTES;
+    }
+    if (tiling !== st) { gltf.scene.traverse(o => { if (o.isMesh) o.geometry.dispose(); }); return; }
+    n.group = gltf.scene; n.gpu = gpu; n.state = 'ready';
+    for (const o of meshes) o.visible = false;
+    current.add(n.group);
+  } catch (e) {
+    if (e.name !== 'AbortError' && tiling === st) { reportError('mesh-tiles', e, { mesh: st.d.id, tile: n.id }); n.state = 'failed'; }
+    else n.state = 'none';
+  } finally {
+    st.loading--;
+    if (tiling === st) chooseTiles();
+  }
+}
+// The share of its texture a leaf's faces use (their texture coordinates' area): how big its texture must be for the
+// part of it the leaf shows to be as sharp as the screen is
+function uvShare(g){
+  const uv = g.attributes.uv?.array, idx = g.index?.array;
+  if (!uv || !idx) return 1;
+  let a = 0;
+  for (let f = 0; f < idx.length; f += 3) {
+    const i = idx[f] * 2, j = idx[f + 1] * 2, k = idx[f + 2] * 2;
+    a += Math.abs((uv[j] - uv[i]) * (uv[k + 1] - uv[i + 1]) - (uv[k] - uv[i]) * (uv[j + 1] - uv[i + 1])) / 2;
+  }
+  return Math.min(1, Math.max(a, 1e-4));
+}
+// Each leaf texture's size for the view: enough for the nearest leaf showing it, as far as the room goes
+function leafTextures(st, cut){
+  const want = new Map();
+  for (const x of cut) {
+    if (!x.n.group || x.n.texture) continue;
+    x.n.group.traverse(o => {
+      if (!o.userData.map) return;
+      const need = x.seen ? REGION_SHARP * x.px / Math.sqrt(o.userData.uvShare) / 2 : REGION_FIRST;
+      want.set(o.userData.map, Math.max(want.get(o.userData.map) || 0, need));
+    });
+  }
+  const top = Math.min(deviceSide(), 4096);
+  const rows = [...want].map(([uri, need]) => ({ m: st.maps.get(uri), side: Math.min(top, REGION_SIDES.find(s => s >= need) || 4096), need })).filter(x => x.m);
+  for (const x of rows) if (x.m.top) x.side = Math.min(x.side, x.m.top);
+  // within what the shown tiles' faces leave of the room: the least needed made smaller first, a step at a time
+  const faces = [...st.shown].reduce((t, id) => t + st.nodes.get(id).faces * GPU_FACE_BYTES, 0);
+  const room = Math.min(gpuBudget(), deviceMemoryRoom()) - faces;
+  let total = rows.reduce((t, x) => t + texBytes(x.side, 1), 0);
+  for (const x of rows.sort((a, b) => a.need - b.need)) {
+    while (total > room && x.side > REGION_FIRST) { total -= texBytes(x.side, 1) - texBytes(x.side / 2, 1); x.side /= 2; }
+  }
+  for (const x of rows) {
+    if (x.side !== x.m.side && !x.m.busy && (x.side > x.m.side || total > room * .8)) tileMapSide(st, x.m, x.side).catch(e => reportError('mesh-tiles', e, { mesh: st.d.id }));
+  }
+  // those no leaf shown has: let go when no leaf has them, else back to REGION_FIRST once the room's short
+  const all = [...st.maps.values()].reduce((t, m) => t + texBytes(m.side, 1), 0);
+  for (const [uri, m] of st.maps) {
+    if (want.has(uri) || m.busy) continue;
+    if (!m.users.size) { m.tex.dispose(); st.maps.delete(uri); }
+    else if (all > room && m.side > REGION_FIRST) tileMapSide(st, m, REGION_FIRST).catch(e => reportError('mesh-tiles', e, { mesh: st.d.id }));
+  }
+}
+async function tileMapSide(st, m, side){
+  m.busy = true;
+  try {
+    const blob = await fetchBlob(`${st.d.base}${m.uri}?max=${side}`, () => {}, st.d.abort.signal);
+    const { image, url } = await decodeImage(blob, m.tex.image);
+    const t = m.tex.clone();       // a texture of its own at the new size, in place of the old for every leaf that has it
+    t.source = new THREE.Source(image); t.needsUpdate = true; t.userData.shared = true;
+    t.addEventListener('dispose', () => { image.close?.(); if (url) URL.revokeObjectURL(url); });
+    if (tiling !== st) return t.dispose();
+    const old = m.tex;
+    for (const o of m.users) if (o.material?.map === old) o.material.map = t;
+    m.tex = t; m.side = side;
+    if (Math.max(image.width, image.height) < side) m.top = side;    // all it has: no bigger size asked for
+    old.dispose();
+    woke();
+  } finally { m.busy = false; }
 }
 // More faces (step.lod: every face, or a big mesh's middle copy), in place of those shown: each of its meshes takes the
 // new one's shape, keeping its material (and texture). Its pieces come with it, so the new shape is hidden in the same

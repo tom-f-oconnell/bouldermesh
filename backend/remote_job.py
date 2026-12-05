@@ -291,6 +291,35 @@ def bake_task(job: Path, log) -> int:
     return 0
 
 
+def tiles_task(job: Path, log) -> int:
+    """Make a mesh's tiles (tiles.py) into out/: tiles.json and each tile's files, side by side."""
+    import tiles
+    args, mesh, out = json.loads((job / "task.json").read_text()), job / "mesh", job / "out"
+    if not tiles.available():
+        print(f"FAILED: {copybake_lacked()}", flush=True)
+        return 1
+    tracker = PrintedTracker([("tiles", "Make its tiles", 1)])
+    tracker.update("tiles", 0.0)
+    try:
+        hidden = mesh / "hidden.bin"
+        work = job / "work"
+        tiles.build(mesh / _names([args["glb"]])[0], work, hidden=hidden.read_bytes() if hidden.is_file() else None, log=log,
+                    progress=lambda f: tracker.update("tiles", f), stamp=args.get("stamp"))
+        out.mkdir(exist_ok=True)
+        for f in (work / tiles.DIR).iterdir():
+            f.replace(out / f.name)
+    except Exception as e:
+        print(f"FAILED: {type(e).__name__}: {e}", flush=True)
+        return 1
+    print("@@result " + json.dumps({"mesh": "", "files": sorted(f.name for f in out.iterdir())}), flush=True)
+    return 0
+
+
+def copybake_lacked() -> str:
+    import copybake
+    return copybake.LACKED
+
+
 def clean_task(job: Path, log) -> int:
     """Find a mesh's stray pieces (meshclean.clean()), or change its cleanup by a hand edit (meshclean.edit(), task.json's
     op, the faces chosen in mesh/edit.bin), into out/: cleanup.json and cleanup_faces.bin."""
@@ -610,7 +639,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("job", type=Path)
     ap.add_argument("--task", choices=("beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl", "texture", "body",
-                                       "texturetest", "makers", "bake", "clean"))
+                                       "texturetest", "makers", "bake", "clean", "tiles"))
     ap.add_argument("--internet", action="store_true")
     ap.add_argument("--gpu", action="store_true")
     a = ap.parse_args()
@@ -637,6 +666,8 @@ def main() -> int:
         return bake_task(a.job, log)
     if a.task == "clean":
         return clean_task(a.job, log)
+    if a.task == "tiles":
+        return tiles_task(a.job, log)
     if a.task in ("pack", "thumb"):
         return (pack_task if a.task == "pack" else thumb_task)(a.job, log)
     if a.task:

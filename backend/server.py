@@ -118,6 +118,7 @@ import provenance  # noqa: E402
 import retexture  # noqa: E402
 import textureagain  # noqa: E402
 import texrepack  # noqa: E402
+import tiles as tiles_mod  # noqa: E402
 from texcopies import SHRINK_SIDES, shrink_texture  # noqa: E402
 import background  # noqa: E402
 import texturecheck  # noqa: E402
@@ -2598,6 +2599,7 @@ def pack_worker() -> None:
                 _pack_took[:] = [*_pack_took[-19:], time.time() - began]
                 ok = True
                 queue_bake(mid)
+                queue_tiles(mid)
         except PackChanged as e:
             print(f"{mid}: its mesh changed while its copies were made ({e}): queued again", flush=True)
             again = True
@@ -2777,6 +2779,175 @@ def take_bake(mid: str, src: Path, began: list[int], wants: dict[str, int], out:
         partial.replace(file)
     print(f"{mid}: baked copies in place: " + ", ".join(f"{lod} of {i['faces']:,} faces, {i['bytes'] / 1e6:.1f} MB" for lod, i in made.items()), flush=True)
     return True
+
+
+# ---- a big mesh's tiles (tiles.py): each part of it loaded only as finely as the view needs --------------------------
+TILES_SCRIPT = 49       # the oldest machines' script that makes them (remote_job.py --task tiles)
+TILES_WAIT = 1800       # seconds before trying again, when no machine could take one
+_tiles_q: "queue.PriorityQueue[tuple[int, float, str]]" = queue.PriorityQueue()
+_tiles_busy: set[str] = set()
+_tiles_now: dict[str, float] = {}
+_tiles_failed: dict[str, list] = {}     # meshes whose tiles failed, and the version of the GLB they failed for
+
+
+def tiles_wanted(mid: str) -> Path | None:
+    """A mesh's GLB, if it's to be tiled (tiles.wanted()) and its tiles aren't made of it as it is now. Not while its
+    textures are hidden (an untextured mesh's tiles would be another mesh's)."""
+    m = q("SELECT source, filename FROM meshes WHERE id=? AND replaced_by IS NULL", mid, one=True)
+    if not m or not m["filename"].lower().endswith(".glb"):
+        return None
+    mode = texture_mode(mid, m["source"])
+    src = viewer_glb(mid, mode, m["filename"]) if mode != "hidden" else None
+    if not src or mid in _repack_busy or _tiles_failed.get(mid) == glbpack.stamp(src):
+        return None
+    return src if tiles_mod.wanted(src) and not tiles_mod.current(src) else None
+
+
+def queue_tiles(mid: str) -> bool:
+    """Queue a mesh's tiles to be made, if they're wanted (tiles_wanted()) and it isn't queued; whether it was."""
+    try:
+        if mid in _tiles_busy or not tiles_wanted(mid):
+            return False
+    except (OSError, ValueError) as e:
+        print(f"{mid}: looking at its tiles: {type(e).__name__}: {e}", flush=True)
+        return False
+    _tiles_busy.add(mid)
+    _tiles_q.put((1, time.time(), mid))
+    return True
+
+
+def tiles_existing() -> None:
+    """At startup: queue the meshes to be tiled, newest first. One a machine was on carries on there over the restart
+    (pullwork.LASTING), and is taken up again here as its mesh's comes round."""
+    time.sleep(300)
+    for m in q("SELECT id FROM meshes WHERE replaced_by IS NULL ORDER BY created DESC"):
+        queue_tiles(m["id"])
+        time.sleep(0.01)
+
+
+def tiles_worker() -> None:
+    """Makes meshes' tiles on machines, one at a time; never here (many minutes, and gigabytes of memory, a mesh)."""
+    while True:
+        _, _, mid = _tiles_q.get()
+        _tiles_now[mid] = time.time()
+        again, ok = False, False
+        try:
+            again = run_tiles(mid)
+            ok = True
+        except Exception as e:      # never let the thread die
+            print(f"{mid}: making its tiles: {type(e).__name__}: {e}", flush=True)
+        _tiles_now.pop(mid, None)
+        if again:
+            threading.Timer(TILES_WAIT, lambda mid=mid: _tiles_q.put((1, time.time(), mid))).start()
+        else:
+            _tiles_busy.discard(mid)
+            TILES_WORK.ended(ok)
+
+
+def run_tiles(mid: str) -> bool:
+    """Have a machine make a mesh's tiles, and put them in place; whether to try again later (no machine could take
+    it, or the mesh changed meanwhile). Before other backfill, as grouping its textures is (PRIO_GROUPING): the
+    biggest meshes can't be seen whole on most devices without them."""
+    src = tiles_wanted(mid)
+    if not src:
+        return False
+    if not offloading() or not MACHINES.able("tiles"):
+        return True
+    began = glbpack.stamp(src)
+    textures = [src.parent / u for u in glbpack.image_files(src)]
+    files = {f"mesh/{src.name}": src, **{f"mesh/{f.name}": f for f in textures if f.is_file()}}
+    mask, hid = glbpack.hidden_faces(src), None
+    if mask:
+        (DATA / "compute").mkdir(exist_ok=True)
+        with tempfile.NamedTemporaryFile(prefix="bm-inputs-", dir=DATA / "compute", delete=False) as g:
+            g.write(mask)
+        files["mesh/hidden.bin"] = hid = Path(g.name)
+    args = {"glb": src.name, "stamp": began}
+    log = lambda line: print(f"{mid}: {line}", flush=True) if line.startswith(("remote: ", "tiles: ")) and "made (" not in line else None  # noqa: E731
+    try:
+        with pullwork.priority(PRIO_GROUPING):
+            stamp = files_stamp({k: f for k, f in files.items() if k != "mesh/hidden.bin"}, "mesh/")
+            same = machine_identity("tiles", files, args, [TILES_SCRIPT, tiles_mod.TILES, glbpack.cut_of(src), stamp])
+            _, back = MACHINES.task("tiles", files, args, f"tiles: {mid}", log, version=TILES_SCRIPT, mem_gb=tiles_mod.mem_gb(src), same=same)
+    except compute.ComputeUnavailable as e:
+        print(f"{mid}: making its tiles: waiting for a machine ({e})", flush=True)
+        return True
+    except Exception:
+        _tiles_failed[mid] = began
+        raise
+    finally:
+        if hid:
+            hid.unlink(missing_ok=True)
+    try:
+        return not take_tiles(mid, src, began, back / "out")
+    finally:
+        shutil.rmtree(back, ignore_errors=True)
+
+
+def take_tiles(mid: str, src: Path, began: list[int], out: Path) -> bool:
+    """Put a machine's tiles of src (remote_job.py --task tiles's out/) in place, as tiles/ beside it; whether it did (not
+    if src changed meanwhile).
+
+    Raises:
+        RuntimeError: what came back isn't whole.
+    """
+    rec = json.loads((out / tiles_mod.RECORD).read_text())
+    if rec.get("version") != tiles_mod.TILES or rec.get("mesh") != began:
+        raise RuntimeError("the tiles that came back aren't as tiles.py makes them now, of this mesh")
+    for n in rec["nodes"]:
+        glb = out / f"t{n['id']}.glb"
+        if not glb.is_file() or glb.stat().st_size != n["bytes"] or not (out / f"t{n['id']}.faces.bin").is_file() \
+                or (out / f"t{n['id']}.faces.bin").stat().st_size != 4 * n["faces"] or (n.get("texture") and not (out / n["texture"]).is_file()):
+            raise RuntimeError(f"tile {n['id']} didn't come back whole")
+    if glbpack.stamp(src) != began:
+        return False
+    new, old, dest = src.parent / f"{tiles_mod.DIR}.new", src.parent / f"{tiles_mod.DIR}.old", src.parent / tiles_mod.DIR
+    shutil.rmtree(new, ignore_errors=True)
+    shutil.rmtree(old, ignore_errors=True)
+    shutil.copytree(out, new)
+    if dest.exists():
+        dest.rename(old)
+    new.rename(dest)
+    shutil.rmtree(old, ignore_errors=True)
+    _tiles_info.pop(str(src), None)
+    print(f"{mid}: tiles in place: {len(rec['nodes'])} ({sum(n['bytes'] for n in rec['nodes']) / 1e6:.0f} MB)", flush=True)
+    return True
+
+
+_tiles_info: dict[str, tuple] = {}     # GLB: (its stamp, what tiles_info() said)
+
+
+def tiles_info(src: Path | None) -> dict | None:
+    """For the list's pack: a mesh's tiles, if they're made of it as it is: {tiles, bytes, root (the root's faces)}."""
+    if not src:
+        return None
+    try:
+        st = glbpack.stamp(src)
+    except OSError:
+        return None
+    got = _tiles_info.get(str(src))
+    if not got or got[0] != st:
+        rec = tiles_mod.current(src)
+        info = {"tiles": len(rec["nodes"]), "bytes": sum(n["bytes"] for n in rec["nodes"]),
+                "root": next(n["faces"] for n in rec["nodes"] if n["id"] == rec["root"])} if rec else None
+        got = _tiles_info[str(src)] = (st, info)
+    return got[1]
+
+
+def tile_labels(base: Path, name: str) -> bytes | None:
+    """A tile's faces' stray-piece labels (as cleanup_faces.bin's, in the tile's order); None if there's no cleanup."""
+    import numpy as np
+    record = meshclean.load(base)
+    labels = base / meshclean.FACES_FILE
+    origin = base / tiles_mod.DIR / f"{name}.faces.bin"
+    if not record or record.get("deleted") or not labels.is_file() or not origin.is_file():
+        return None
+    dtype = "<u2" if record["label_bytes"] == 2 else "<u4"
+    full = np.memmap(labels, dtype=dtype, mode="r")
+    at = np.fromfile(origin, "<u4")
+    if len(at) and int(at.max()) >= len(full):
+        return None
+    return np.ascontiguousarray(full[at]).tobytes()
 
 
 def pack_count() -> dict:
@@ -5485,6 +5656,11 @@ def mesh_versions(mid: str, mode: str, filename: str) -> tuple[str, str]:
             parts.append(f"{st.st_size}.{st.st_mtime_ns}")
         except OSError:
             parts.append("-")
+    try:    # its tiles, if it has them (other meshes' versions as they were before tiles)
+        st = (src.parent / tiles_mod.DIR / tiles_mod.RECORD).stat()
+        parts.append(f"tiles {st.st_size}.{st.st_mtime_ns}")
+    except OSError:
+        pass
     rec = glbpack.record(src) if src.suffix.lower() == ".glb" else None
     token = lambda made: hashlib.sha1("|".join([*parts, str(made) if rec else "-"]).encode()).hexdigest()[:12]  # noqa: E731
     v = token(rec["made"] if rec else None)
@@ -5554,7 +5730,8 @@ def pack_info(r: dict) -> dict | None:
             "faces": {"full": rec["full"].get("faces"), "preview": (rec.get("preview") or {}).get("faces"),
                       "middle": (rec.get("middle") or {}).get("faces")},
             "texture": {"side": max(t["side"] for t in textures.values()), "bytes": sides, "pixels": pixels}
-            if textures else None, "regions": regions_of(r["id"]), **({"baked": baked} if (baked := baked_sizes(rec)) else {})}
+            if textures else None, "regions": regions_of(r["id"]), **({"baked": baked} if (baked := baked_sizes(rec)) else {}),
+            **({"tiles": t} if (t := tiles_info(src)) else {})}
 
 
 def regions_of(mid: str) -> int:
@@ -13856,6 +14033,7 @@ def repack_ended(mid: str) -> None:
     _repack_busy.discard(mid)
     _repack_rank.pop(mid, None)     # worked out again if it's queued again (textured again, say)
     queue_pack(mid)
+    queue_tiles(mid)
 
 
 class _RepackProgress:
@@ -21691,6 +21869,28 @@ class Handler(BaseHTTPRequestHandler):
                 want = thumbs_mod.key(mesh_versions(m[1], mode, row["filename"])[1], MESHES / m[1], rec.get("pose"))
                 return self.send_json({"thumb": thumb_now(m[1], mode), "queued": m[1] in _thumbing,
                                        "failed": rec.get("failed") if rec.get("failed_key") == want else None})
+            m = re.fullmatch(r"/meshes/([0-9a-f]+)/tiles/(tiles\.json|t\d+\.(?:glb|jpg|labels))", p)
+            if m:   # a big mesh's tiles (tiles.py), and each one's stray-piece labels
+                mid, name = m[1], m[2]
+                kept = withheld_meshes().get(mid)
+                if kept and not may_see(kept, self.who()):
+                    return self.send_json({"error": "not found"}, 404)
+                mode = texture_mode(mid)
+                row = q("SELECT filename FROM meshes WHERE id=?", mid, one=True)
+                src = viewer_glb(mid, mode, row["filename"]) if row and mode != "hidden" else None
+                if not src or not tiles_mod.current(src):
+                    return self.send_json({"error": "this mesh has no tiles"}, 404)
+                same = row and qs.get("v") and qs["v"][0] == mesh_version(mid, mode, row["filename"])
+                if name.endswith(".labels"):
+                    data = tile_labels(src.parent, name[:-len(".labels")])
+                    if data is None:
+                        return self.send_json({"error": "no stray pieces for this tile"}, 404)
+                    return self.send_bytes(data, cache=f"public, max-age={MESH_CACHE}, immutable" if same else "no-cache")
+                f = src.parent / tiles_mod.DIR / name
+                if not f.is_file():
+                    return self.send_json({"error": "not found"}, 404)
+                cache = (f"public, max-age={MESH_CACHE}, immutable" if same else "no-cache") if not kept else "private, no-store"
+                return self.send_file(f, cache=cache)
             m = re.fullmatch(r"/meshes/([0-9a-f]+)/([A-Za-z0-9._-]+)", p)
             if m:
                 mid, name = m[1], m[2]
@@ -24595,6 +24795,8 @@ PACK_WORK = background.queue("pack", "Meshes' copies for viewing (previews and p
 CLEAN_WORK = background.queue("clean", "Big meshes' stray pieces, on machines",
                               lambda: {"waiting": max(0, len(_clean_busy) - bool(_clean_now)), "running": _work_named({"mid": _clean_now.get("mid")})})
 BAKE_WORK = background.queue("bake", "Viewing copies baked with their own texture, where simplifying stalled", _bake_left)
+TILES_WORK = background.queue("tiles", "Big meshes' tiles, on machines",
+                              lambda: {"waiting": max(0, len(_tiles_busy) - len(_tiles_now)), "running": [r for mid in list(_tiles_now) for r in _work_named({"mid": mid})]})
 REPACK_WORK = background.queue("repack", "Textures packed tighter, on machines", _repack_left)
 BETA_WORK = background.queue("beta", "Beta", _beta_left)
 LINES_WORK = background.queue("lines", "Climbs' lines", _lines_left)
@@ -25998,6 +26200,8 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     for i in range(BAKE_AT_ONCE):
         threading.Thread(target=bake_worker, daemon=True, name=f"bake-{i}").start()
     threading.Thread(target=bake_existing, daemon=True, name="bake-existing").start()
+    threading.Thread(target=tiles_worker, daemon=True, name="tiles").start()
+    threading.Thread(target=tiles_existing, daemon=True, name="tiles-existing").start()
     threading.Thread(target=texture_check_worker, daemon=True, name="texture-check").start()
     if thumbs_mod.available():
         for i in range(PICTURES_AT_ONCE):
