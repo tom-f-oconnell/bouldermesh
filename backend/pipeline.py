@@ -385,17 +385,19 @@ def mvs_version() -> tuple[int, int] | None:
     return (int(m[1]), int(m[2])) if m else None
 
 
-def texture_record(images: Path, mask_args: list[str]) -> dict:
+def texture_record(images: Path, mask_args: list[str], limbs: int | None = None) -> dict:
     """How a mesh was textured, for its pipeline record: TEXTURE_VERSION, whether people and text were masked (text
-    if textmask.add_to_masks() ran over these photos: its shares beside them), and how many of the photos it was
-    textured from were made again sharper, of those asked for (sharper_photos(); None if none was)."""
+    if textmask.add_to_masks() ran over these photos: its shares beside them), how many of the photos it was
+    textured from were made again sharper, of those asked for (sharper_photos(); None if none was), and limbs: the
+    limbmask.VERSION its people's bodies were masked by too, where they were (texturing again, once poses are found)."""
     try:
         sharp = json.loads((images.parent / undistort.RECORD).read_text())
         sharp = [sharp["sharp"], sharp["of"]]
     except (OSError, ValueError, KeyError):
         sharp = None
     return {"version": TEXTURE_VERSION, "masked": bool(mask_args), "text": (images.parent / textmask.SHARES).exists(),
-            "max_size": MAX_TEXTURE, "every": int(meshopts.mapper().get("texture_every") or 1), "sharp": sharp}
+            "max_size": MAX_TEXTURE, "every": int(meshopts.mapper().get("texture_every") or 1), "sharp": sharp,
+            **({"limbs": limbs} if limbs else {})}
 
 
 def features_record(extract: dict | None, how: dict | None, fell: list[dict]) -> dict:

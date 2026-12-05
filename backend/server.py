@@ -102,6 +102,7 @@ import describe as describe_mod  # noqa: E402
 import replica as replica_mod  # noqa: E402
 import links as links_mod  # noqa: E402
 import thumbs as thumbs_mod  # noqa: E402
+import limbmask  # noqa: E402
 import meshinputs  # noqa: E402
 import meshmetrics  # noqa: E402
 import modelcheck  # noqa: E402
@@ -6617,7 +6618,8 @@ _records_state = {"state": "waiting"}   # startup_records(): the admin page's ti
 def startup_records() -> None:
     """What the server works out of the meshes as it starts, one after another, each only for those it hasn't yet: what
     they were made from, what made them, whether OpenMVS cropped them, whether they placed photos collapsed. The admin
-    page's out-of-date counts, and their buttons, wait for all of it (_records_state)."""
+    page's out-of-date counts, and their buttons, wait for all of it (_records_state). Then, not waited for, which
+    meshes' people masks miss their limbs (limbs_existing_meshes())."""
     _records_state["state"] = "running"
     try:
         for step in (inputs_existing_meshes, pipeline_existing_meshes, roi_existing_meshes, collapsed_existing_meshes):
@@ -6629,6 +6631,54 @@ def startup_records() -> None:
         _records_state["state"] = "done"
         tiers_changed()
         climbers_changed()
+        threading.Thread(target=limbs_existing_meshes, name="limbs", daemon=True).start()    # minutes: not waited for
+
+
+def limbs_check(mid: str, queue: bool = True) -> int | None:
+    """How many of a mesh's placed photos its people's bodies, as the pose model found them (limbmask.py), would mask
+    more of than the people masker did, kept in its inputs.json ("limbs": {v, stamp: of its poses, adds, asked}) and
+    worked out again only when its poses change; and, where that's any and it wasn't textured so, it queued to be
+    textured again (low), once for each limbmask.VERSION. None where that can't be told: no poses, no masks here."""
+    mesh_dir = MESHES / mid
+    m = q("SELECT source, replaced_by FROM meshes WHERE id=?", mid, one=True)
+    poses = mesh_dir / limbmask.FILE
+    rec = meshinputs.load(mesh_dir)
+    if not m or m["replaced_by"] or not m["source"].startswith("project:") or rec is None or rec.get("kind") == "rest" \
+            or not poses.is_file():
+        return None
+    masks = PROJECTS / m["source"].split(":", 1)[1] / "masks"
+    stamp, got = int(poses.stat().st_mtime), rec.get("limbs") or {}
+    if got.get("v") != limbmask.VERSION or got.get("stamp") != stamp:
+        if not masks.is_dir() or not any(masks.glob("*.png")):     # in the backup: told when they're back
+            return None
+        try:
+            placed = {c["name"] for c in json.loads((mesh_dir / orientation.CAMERAS_FILE).read_text())}
+        except (OSError, ValueError, KeyError, TypeError):
+            placed = None
+        got = {"v": limbmask.VERSION, "stamp": stamp, "adds": limbmask.adds(masks, poses, placed)}
+        rec = meshinputs.save(mesh_dir, {**rec, "limbs": got})
+    if queue and got["adds"] and ((rec.get("texture") or {}).get("limbs") or 0) < limbmask.VERSION \
+            and got.get("asked") != limbmask.VERSION and (mesh_dir / reconstruction.FILE).exists():
+        queue_texture_again(mid, low=True)
+        meshinputs.save(mesh_dir, {**rec, "limbs": {**got, "asked": limbmask.VERSION}})
+    return got["adds"]
+
+
+def limbs_existing_meshes() -> int:
+    """limbs_check() each current mesh not yet checked under limbmask.VERSION, at low priority, queueing to be textured
+    again those it says. Returns how many were checked."""
+    os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), BETA_NICE)
+    n = 0
+    for m in background.each("Climbers' limbs the people masks missed", q("SELECT id FROM meshes WHERE replaced_by IS NULL AND source LIKE 'project:%'")):
+        if ((meshinputs.load(MESHES / m["id"]) or {}).get("limbs") or {}).get("v") == limbmask.VERSION:
+            continue
+        try:
+            n += limbs_check(m["id"]) is not None
+        except Exception as e:  # noqa: BLE001 - only this mesh's
+            print(f"{m['id']}: its climbers' limbs: {type(e).__name__}: {e}", flush=True)
+    if n:
+        tiers_changed()
+    return n
 
 
 def collapsed_existing_meshes() -> int:
@@ -6896,8 +6946,9 @@ def _new_photos(rec: dict, mesh_made: float) -> int | None:
 def mesh_tiers(fresh: bool = False) -> dict:
     """The current meshes areas and projects made, by what's out of date: made under older rules (MESH_RULES: remade
     as their areas run), by an older pipeline (pipeline.PIPELINE_VERSION), from the CPU's SIFT for a reason other than
-    its being judged better (pipeline.fallback_tier()), textured by an older texturing (pipeline.TEXTURE_VERSION; only
-    those whose reconstruction was kept can be textured again), and with new photos they weren't made from. A mesh is
+    its being judged better (pipeline.fallback_tier()), textured by an older texturing (pipeline.TEXTURE_VERSION, or
+    without the people's limbs limbmask.py would mask more of; only those whose reconstruction was kept can be textured
+    again), and with new photos they weren't made from. A mesh is
     counted in the first of rules, pipeline and fallback that it's in; texture, new photos, OpenMVS's cropping, VGGT
     not run where its photos needed it (pipeline.vggt_tier()) and photos its filter now rejects (filtered_from(); with
     clip_waits, how many still wait for today's CLIP to say) apart. Kept for TIERS_EVERY.
@@ -6943,7 +6994,8 @@ def mesh_tiers(fresh: bool = False) -> dict:
             replace.append(m["id"])
         elif roi.get("affected") and roi.get("kept") != "made":
             cropped.append((m["id"], roi.get("share")))
-        if (tex.get("version") or 0) < pipeline.TEXTURE_VERSION and rec.get("kind") != "rest":
+        if ((tex.get("version") or 0) < pipeline.TEXTURE_VERSION or (rec.get("limbs") or {}).get("adds")
+                and (tex.get("limbs") or 0) < limbmask.VERSION) and rec.get("kind") != "rest":
             if not (MESHES / m["id"] / reconstruction.FILE).exists():
                 unkept += 1
             else:
@@ -13941,6 +13993,10 @@ def run_scale(mid: str) -> None:
         scale_mod.save(mesh_dir, {**(scale_mod.load(mesh_dir) or {}), "status": f"failed: {type(e).__name__}: {e}", "progress": None})
     if (scale_mod.load(mesh_dir) or {}).get("status") == "done":
         climbers_changed()      # each climber measured against it too, and it by its climbers' factors
+        try:
+            limbs_check(mid)        # textured again where its people's bodies would be masked more, now they're found
+        except Exception as e:  # noqa: BLE001
+            log(f"limbs: {type(e).__name__}: {e}")
     try:
         place_from_phone(mid, log)      # photos the app took say where it is, too
     except Exception as e:
@@ -14858,6 +14914,8 @@ def texture_again_files(mid: str, pid: str) -> dict[str, Path]:
         raise RuntimeError(f"{len(missing)} of its {len(names)} placed photos aren't in its project "
                            f"({', '.join(missing[:3])}{'...' if len(missing) > 3 else ''})")
     files = {"mesh/mesh.glb": mesh_dir / "mesh.glb", f"mesh/{reconstruction.FILE}": mesh_dir / reconstruction.FILE}
+    if (mesh_dir / limbmask.FILE).is_file():    # its people's bodies, masked too
+        files[f"mesh/{limbmask.FILE}"] = mesh_dir / limbmask.FILE
     for n in names:
         files[f"photos/{n}"] = photos / n
         if (masks / f"{n}.png").is_file():
@@ -24349,6 +24407,10 @@ TEXTESTS = DATA / "texturetests"    # sets/<set>/: an OpenMVS scene, its mesh, t
                                     # relative to it) and set.json {scene, mesh, args, note, ...}; builds/<build>/:
                                     # bin/TextureMesh and its lib/, and build.json {note}; runs/<stamp>-<set>/:
                                     # request.json, job.log, out/ (texture.log, stages.json) and once ended summary.json
+# Sets a test from a mesh kept (mesh-<id>/, set.json's "mesh_id" and "stamp" the mesh's then): on the system disk where
+# docker-compose.public.yml mounts its folder there (deploy.sh makes it), as they're only copies of what a mesh's
+# reconstruction and photos make again; in TEXTESTS/sets beside the hand-made ones elsewhere.
+TEXTEST_SYSTEM_SETS = Path(os.environ.get("TEXTURE_SETS_DIR", "/texturesets"))
 TEXTEST_SCRIPT = 44                 # the oldest machines' script that does one
 TEXTEST_TAKE_WITHIN = 3 * 3600      # seconds its machine has to take it: time for an EC2 machine to start and pull the image
 TEXTEST_STAGES = re.compile(r"\[ScnTextr\]|\[Mesh +\]|Scene loaded|OpenMVS x64|\(100%|completed|listed|optimized|solved|merging|Threads changed")
@@ -24357,9 +24419,13 @@ _textest_lock = threading.Lock()
 _textest_sizes: dict[str, tuple[float, int]] = {}     # each set's bytes in all, by its folder's mtime
 
 
+def _textest_set_roots() -> list[Path]:
+    return [TEXTESTS / "sets", *([TEXTEST_SYSTEM_SETS] if TEXTEST_SYSTEM_SETS.is_dir() else [])]
+
+
 def _textest_set(name: str) -> tuple[Path, dict]:
-    d = TEXTESTS / "sets" / name
-    if not re.fullmatch(r"\w[\w.-]*", name) or not (d / "set.json").is_file():
+    d = next((r / name for r in _textest_set_roots() if (r / name / "set.json").is_file()), None)
+    if not re.fullmatch(r"\w[\w.-]*", name) or d is None:
         raise ValueError(f"no texture test set {name!r}")
     spec = _read_json(d / "set.json") or {}
     if not (d / str(spec.get("scene") or "")).is_file() or not (d / str(spec.get("mesh") or "")).is_file():
@@ -24370,7 +24436,8 @@ def _textest_set(name: str) -> tuple[Path, dict]:
 def texture_test_sets() -> list[dict]:
     """The test sets there are, with their size, for the admin page."""
     out = []
-    for d in sorted((TEXTESTS / "sets").iterdir()) if (TEXTESTS / "sets").is_dir() else []:
+    dirs = [d for r in _textest_set_roots() if r.is_dir() for d in r.iterdir()]
+    for d in sorted(dirs, key=lambda d: d.name):
         spec = _read_json(d / "set.json") if not d.name.startswith(".") else None    # (one being copied in)
         if not spec:
             continue
@@ -24378,7 +24445,8 @@ def texture_test_sets() -> list[dict]:
         had = _textest_sizes.get(d.name)
         if not had or had[0] != mtime:
             had = _textest_sizes[d.name] = (mtime, sum(f.stat().st_size for f in d.rglob("*") if f.is_file()))
-        out.append({"name": d.name, "bytes": had[1], **{k: spec.get(k) for k in ("note", "faces", "patches", "views", "peak_gb")}})
+        out.append({"name": d.name, "bytes": had[1], "system": d.parent == TEXTEST_SYSTEM_SETS,
+                    **{k: spec.get(k) for k in ("note", "faces", "patches", "views", "peak_gb", "mesh_id")}})
     return out
 
 
@@ -24391,14 +24459,39 @@ def texture_test_builds() -> list[dict]:
     return out
 
 
+def _textest_mesh_set(mid: str) -> str | None:
+    """A set kept from testing this mesh, if its mesh hasn't changed since (its GLB's texrepack.stamp())."""
+    try:
+        d, spec = _textest_set(f"mesh-{mid}")
+    except ValueError:
+        return None
+    glb = MESHES / mid / "mesh.glb"
+    return d.name if glb.is_file() and spec.get("stamp") == texrepack.stamp(glb) else None
+
+
 def queue_texture_test(body: dict) -> Path:
-    """A texture test, started at once on its own thread: {"set", "machine" (its id), "build" (none: the image's),
-    "threads" (none: every core it has), "args" (more of TextureMesh's arguments, after the set's), "keep" (the textured
-    GLB back too), "end_after" (end the EC2 or vast.ai machine it ran on once it's done)}."""
+    """A texture test, started at once on its own thread: {"set", or "mesh" (its id or link: its scene made on the machine
+    from its kept reconstruction and photos, as texturing it again does, or a set kept from that if its mesh is as it
+    was), "cache" (with a mesh: that scene kept as a set, mesh-<id>, for its next tests), "machine" (its id), "build"
+    (none: the image's), "threads" (none: every core it has), "args" (more of TextureMesh's arguments, after the set's),
+    "keep" (the textured GLB back too), "end_after" (end the EC2 or vast.ai machine it ran on once it's done)}."""
     if _executor is not MACHINES:
         raise ValueError("texture tests run on machines that connect here (Run more on: machines that connect here)")
-    name = str(body.get("set") or "")
-    _textest_set(name)
+    name, mesh_id = str(body.get("set") or ""), None
+    given = str(body.get("mesh") or "").strip()
+    if given:
+        m = re.search(r"([0-9a-f]{12})/?(?:[?#].*)?$", given)
+        if not m or not q("SELECT 1 FROM meshes WHERE id=?", m[1], one=True):
+            raise ValueError(f"no mesh {given!r}: give its id or its link (https://boulderme.sh/m/<id>)")
+        name = _textest_mesh_set(m[1]) or ""
+        if not name:
+            mesh_id = m[1]
+            try:
+                texture_again_files(mesh_id, texture_again_project(mesh_id))
+            except RuntimeError as e:
+                raise ValueError(f"mesh {mesh_id} can't be tested: {e}") from None
+    if not mesh_id:
+        _textest_set(name)
     mid = str(body.get("machine") or "")
     m = MACHINES.q("SELECT id, name FROM machines WHERE id=? AND revoked IS NULL", mid, one=True)
     if not m:
@@ -24415,13 +24508,14 @@ def queue_texture_test(body: dict) -> Path:
         raise ValueError(f"its arguments: {e}") from None
     stamp, n = time.strftime('%Y%m%d-%H%M%S'), 1
     while True:     # two in one second: one -2
-        d = TEXTESTS / "runs" / f"{stamp}-{name}{f'-{n}' if n > 1 else ''}"
+        d = TEXTESTS / "runs" / f"{stamp}-{name or f'mesh-{mesh_id}'}{f'-{n}' if n > 1 else ''}"
         try:
             d.mkdir(parents=True)
             break
         except FileExistsError:
             n += 1
-    (d / "request.json").write_text(json.dumps({"set": name, "machine": m["id"], "machine_name": m["name"], "build": build or None,
+    (d / "request.json").write_text(json.dumps({"set": name or None, "mesh": mesh_id, "cache": bool(mesh_id and body.get("cache")),
+                                                "machine": m["id"], "machine_name": m["name"], "build": build or None,
                                                 "threads": threads, "args": extra, "keep": bool(body.get("keep")),
                                                 "end_after": bool(body.get("end_after")), "queued": time.time()}, indent=1))
     _start_texture_test(d)
@@ -24452,12 +24546,21 @@ def run_texture_test(d: Path) -> None:
             f.write(f"{time.strftime('%H:%M:%S')} {line.rstrip()}\n")
     summary: dict = {}
     try:
-        sd, spec = _textest_set(req["set"])
-        files = {"scene": sd}
+        mid = req.get("mesh")
+        if mid:     # its scene made on the machine, as texturing it again does
+            pid = texture_again_project(mid)
+            need_back([pid], "a texture test")
+            files = texture_again_files(mid, pid)
+            stamp = texrepack.stamp(MESHES / mid / "mesh.glb")
+            args = {"from_mesh": True, "args": req["args"], "threads": req.get("threads"), "keep": req.get("keep"),
+                    "cache": req.get("cache")}
+        else:
+            sd, spec = _textest_set(req["set"])
+            files = {"scene": sd}
+            args = {"scene": spec["scene"], "mesh": spec["mesh"], "args": [*(spec.get("args") or []), *req["args"]],
+                    "threads": req.get("threads"), "keep": req.get("keep")}
         if req.get("build"):
             files["openmvs"] = TEXTESTS / "builds" / req["build"]
-        args = {"scene": spec["scene"], "mesh": spec["mesh"], "args": [*(spec.get("args") or []), *req["args"]],
-                "threads": req.get("threads"), "keep": req.get("keep")}
         with pullwork.priority(pullwork.PRIO_TEST):
             result, back = MACHINES.task("texturetest", files, args, f"texture test: {d.name}", log, version=TEXTEST_SCRIPT,
                                          take_within=TEXTEST_TAKE_WITHIN, same={"rules": TEXTEST_SCRIPT, "fingerprint": d.name},
@@ -24468,8 +24571,11 @@ def run_texture_test(d: Path) -> None:
         finally:
             shutil.rmtree(back, ignore_errors=True)
         stages = _read_json(d / "out" / "stages.json") or []
-        summary = {**{k: result.get(k) for k in ("seconds", "code", "threads", "peak_gb", "cpu_seconds", "build", "version")},
+        summary = {**{k: result.get(k) for k in ("seconds", "code", "threads", "peak_gb", "cpu_seconds", "build", "version",
+                                                 "prepare_seconds", "set_args")},
                    "stages": [s for s in stages if TEXTEST_STAGES.search(s[1])][:200]}
+        if mid and req.get("cache") and (d / "out" / "set").is_dir():
+            summary["cached"] = _textest_keep_set(mid, stamp, d / "out" / "set", log)
         if result.get("code"):
             summary["failed"] = f"TextureMesh ended with {result['code']}"
         log("done" if not summary.get("failed") else f"FAILED: {summary['failed']}")
@@ -24483,6 +24589,33 @@ def run_texture_test(d: Path) -> None:
                 log(end_fleet_machine(req["machine"]))
             except Exception as e:  # noqa: BLE001 - told in its log, and the machine shows on the admin page still
                 log(f"couldn't end its machine: {type(e).__name__}: {e}")
+
+
+def _textest_keep_set(mid: str, stamp, made: Path, log) -> str | None:
+    """Keep the scene a test made from a mesh (the machine's out/set/: its scene, mesh, photos and set.json) as the set
+    mesh-<id>, for that mesh's next tests while it stays as it was; in place of an older one. Its name, or None."""
+    root = TEXTEST_SYSTEM_SETS if TEXTEST_SYSTEM_SETS.is_dir() else TEXTESTS / "sets"
+    try:
+        spec = _read_json(made / "set.json") or {}
+        if not (made / str(spec.get("scene") or "")).is_file() or not (made / str(spec.get("mesh") or "")).is_file():
+            raise RuntimeError("its scene or mesh didn't come back")
+        name = f"mesh-{mid}"
+        row = q("SELECT name FROM meshes WHERE id=?", mid, one=True)
+        spec.update(mesh_id=mid, stamp=stamp, note=f"{row['name'] if row else mid} (mesh {mid}), its scene as texturing "
+                    f"it again makes it, kept {time.strftime('%b %-d %Y')}")
+        (made / "set.json").write_text(json.dumps(spec, indent=1))
+        root.mkdir(parents=True, exist_ok=True)
+        tmp = root / f".{name}"     # left out of the list until whole
+        shutil.rmtree(tmp, ignore_errors=True)
+        shutil.move(str(made), str(tmp))
+        for r in _textest_set_roots():
+            shutil.rmtree(r / name, ignore_errors=True)
+        tmp.rename(root / name)
+        log(f"its scene kept as the set {name}, on the {'system' if root == TEXTEST_SYSTEM_SETS else 'data'} disk")
+        return name
+    except Exception as e:  # noqa: BLE001 - the test's result stands without it
+        log(f"its scene wasn't kept as a set: {type(e).__name__}: {e}")
+        return None
 
 
 def end_fleet_machine(mid: str) -> str:
@@ -24502,7 +24635,7 @@ def texture_tests_state() -> dict:
         req, summ = _read_json(d / "request.json") or {}, _read_json(d / "summary.json")
         job = running.get(f"texture test: {d.name}")
         state = ("failed" if summ.get("failed") else "done") if summ else (job["state"] if job else "starting")
-        runs.append({"id": d.name, **{k: req.get(k) for k in ("set", "machine_name", "build", "threads", "args", "keep", "end_after", "queued")},
+        runs.append({"id": d.name, **{k: req.get(k) for k in ("set", "mesh", "cache", "machine_name", "build", "threads", "args", "keep", "end_after", "queued")},
                      "state": state, "minutes": job["minutes"] if job and not summ else None, **(summ or {})})
     return {"sets": texture_test_sets(), "builds": texture_test_builds(), "runs": runs}
 

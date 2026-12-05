@@ -5,8 +5,9 @@ or two, against ten or more for a whole rebuild; for when how meshes are texture
 Each step is the pipeline's own (pipeline.py), from the photos' undistortion on:
 
   1. the kept model (cameras placed and levelled, as the mesh was made from) out of reconstruction.tar.gz;
-  2. COLMAP's image_undistorter on the project's photos, the people masks moved as the photos were, and the text in
-     them masked too (textmask.py); the undistorted photos then made again sharper (undistort.py);
+  2. COLMAP's image_undistorter on the project's photos, the people masks (with their bodies as the pose model found
+     them taken out too, where it has: limbmask.py) moved as the photos were, and the text in them masked too
+     (textmask.py); the undistorted photos then made again sharper (undistort.py);
   3. OpenMVS's InterfaceCOLMAP, for a scene of those cameras;
   4. the mesh's faces, read back from its GLB in the same order (its vertices welded again where TextureMesh split them
      along texture seams), as a PLY;
@@ -35,6 +36,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
 
+import limbmask
 import meshclean
 import occlusion
 import orientation
@@ -514,7 +516,8 @@ def _watch(step: str, progress: Progress | None):
 def texture_again(mesh_dir: Path, photos: Path, masks: Path | None, work: Path, log: Log, use_gpu: bool = False,
                   progress: Progress | None = None) -> Path:
     """Texture mesh_dir's mesh.glb again in work/ (made empty first), from its kept reconstruction, the project's photos
-    and its people masks (<photo name>.png, or None); the new GLB, its textures beside it. Raises RuntimeError if what's
+    and its people masks (<photo name>.png, or None), with its people's bodies taken out too where mesh_dir has their
+    poses (limbmask.FILE); the new GLB, its textures beside it. Raises RuntimeError if what's
     needed isn't there or a step fails, NotSame if the faces didn't stay as they were. progress(step, fraction): how far
     it is, from 0 to 1 of the whole."""
     say = progress or (lambda step, frac: None)
@@ -538,8 +541,15 @@ def texture_again(mesh_dir: Path, photos: Path, masks: Path | None, work: Path, 
     say("undistort", STEPS["undistort"][0])
     pipeline._run([pipeline.COLMAP, "image_undistorter", "--image_path", str(photos), "--input_path", str(model),
                    "--output_path", str(dense), "--output_type", "COLMAP"], work, log, _watch("undistort", progress))
-    mask_args = []
+    mask_args, limbs = [], None
     say("masks", STEPS["masks"][0])
+    if masks and masks.is_dir() and (mesh_dir / limbmask.FILE).exists():
+        try:        # climbers' limbs, feet and hands, which the people masker misses, taken out too
+            n = limbmask.combine(masks, mesh_dir / limbmask.FILE, work / "masks-limbs")
+            masks, limbs = work / "masks-limbs", limbmask.VERSION
+            log(f"limbs: {n} photos' masks take more of their people in")
+        except Exception as e:      # noqa: BLE001 - textured with the masker's alone
+            log(f"limbs: failed ({type(e).__name__}: {e}); textured with the people masks as they are")
     if masks and masks.is_dir():
         name_for = lambda f: f"{f.stem}.mask.png"  # noqa: E731
         try:
@@ -567,7 +577,7 @@ def texture_again(mesh_dir: Path, photos: Path, masks: Path | None, work: Path, 
     new = work / GLB
     if not new.is_file():
         raise RuntimeError("TextureMesh made no GLB")
-    (work / TEXTURE_FILE).write_text(json.dumps(pipeline.texture_record(dense / "images", mask_args)))
+    (work / TEXTURE_FILE).write_text(json.dumps(pipeline.texture_record(dense / "images", mask_args, limbs if mask_args else None)))
     say("check", 0.98)
     match(old, new)      # the same faces, in whatever order, or the same shape (the server matches them again as it takes them)
     return new

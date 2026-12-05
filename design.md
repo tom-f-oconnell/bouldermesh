@@ -264,6 +264,19 @@ other two were textured scraps of 513 and 574 faces. The smallest real mesh then
 over 50k. So a reconstruction now fails when its mesh has under 1,000 faces (`MIN_FACES`), and an area counts
 that as skipped, like too few photos placed.
 
+### Limbs the masker misses (`backend/limbmask.py`, Dec 4)
+
+The masker stops at the knees, or misses a small, dark or backlit climber whole, often enough that shoes and hands were
+painted onto the rock. Against the pose model's keypoints (scale.py's `poses.json`, Halpe26 with toes and heels), 16,939
+of the site's 47,414 placed photos with people had a foot or wrist it was sure of (score 0.6) outside their mask:
+42,700 feet and 7,600 wrists, over 787 meshes.
+
+Texturing now also masks each person's skeleton drawn thick from those keypoints (bones 7% of their height wide, the
+torso filled, discs at toes, heels, hands and head). Only texturing: the masks photos are placed and meshed with stay
+the masker's, so no shape changes and `MESH_RULES` doesn't move. Poses are found after a mesh is made, so a mesh is
+textured again (texture-again, a minute or two) once its scale step has them, and only where they'd mask at least 0.2%
+more of one of its placed photos (`server.limbs_check()`). Not caught: shoes or packs lying about with nobody in them.
+
 ## Text over photos (`backend/textmask.py`)
 
 YouTube thumbnails and video frames often carry a title, a grade or a channel's logo, and TextureMesh copied these

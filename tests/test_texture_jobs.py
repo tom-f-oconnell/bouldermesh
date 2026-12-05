@@ -415,6 +415,36 @@ for mid, low, went in (("ffffffffffff", True, False), ("f00000000002", False, Tr
 assert len(sent) == n + 1
 print("a restart OK")
 
+# ---- climbers' limbs the people masks missed: checked once per poses, queued to be textured again once, sent along
+import limbmask  # noqa: E402
+
+lm = mesh("1a1a1a1a1a1a", "p1")
+Image.fromarray(np.full((100, 200), 255, np.uint8)).save(masks / "b.jpg.png")      # a mask half the photo's size
+person = {"kp": [[0, 0]] * 26, "sc": [0.0] * 26}
+for i, xy in ((11, (200, 60)), (12, (220, 60)), (13, (200, 120)), (14, (220, 120)), (15, (200, 180)), (16, (220, 180)), (20, (190, 195)), (24, (205, 185))):
+    person["kp"] = person["kp"][:i] + [list(xy)] + person["kp"][i + 1:]
+    person["sc"] = person["sc"][:i] + [0.9] + person["sc"][i + 1:]
+(lm / limbmask.FILE).write_text(json.dumps({"photos": {"b.jpg": {"size": [400, 200], "people": [person]}, "c.jpg": {"size": [400, 200], "people": [person]}}}))
+(lm / "cameras.json").write_text(json.dumps([{"name": "a.jpg"}, {"name": "b.jpg"}]))
+body = limbmask.skeleton([person], (400, 200), (200, 100))
+assert body[90, 100] and body[30, 105] and not body[10, 10], "legs and feet, at the mask's size"
+server._texturing_again.discard("1a1a1a1a1a1a")
+assert server.limbs_check("1a1a1a1a1a1a") == 1, "b.jpg alone: c.jpg wasn't placed, a.jpg has nobody"
+assert "1a1a1a1a1a1a" in server._texturing_again
+got = meshinputs.load(lm)["limbs"]
+assert got["adds"] == 1 and got["asked"] == limbmask.VERSION, got
+server._texturing_again.discard("1a1a1a1a1a1a")
+assert server.limbs_check("1a1a1a1a1a1a") == 1 and "1a1a1a1a1a1a" not in server._texturing_again, "asked once"
+assert "1a1a1a1a1a1a" in server.mesh_tiers(fresh=True)["ids"]["texture"], "counted till it's textured so"
+meshinputs.save(lm, {**meshinputs.load(lm), "texture": {"version": pipeline.TEXTURE_VERSION, "limbs": limbmask.VERSION}})
+assert "1a1a1a1a1a1a" not in server.mesh_tiers(fresh=True)["ids"]["texture"]
+assert f"mesh/{limbmask.FILE}" in server.texture_again_files("1a1a1a1a1a1a", "p1")
+out = server.DATA / "limbs-out"
+assert limbmask.combine(masks, lm / limbmask.FILE, out) == 1
+new = np.asarray(Image.open(out / "b.jpg.png"))
+assert new[90, 100] == 0 and new[10, 10] == 255 and (out / "a.jpg.png").exists(), "masked more where the body is, the rest as it was"
+print("climbers' limbs OK")
+
 # ---- what the admin page shows: those on now first, then the latest ended, then those queued; and how many of each
 server._texture_again_state.clear()
 server._texturing_again.clear()
