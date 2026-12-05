@@ -4838,6 +4838,9 @@ function deviceSide(){
 // which, with the detail fetched at once, does the same again: Exodia's nine textures at 4096 and 7.8M faces, about
 // 1.1 GB, kept reloading on an iPhone (Nov 27). So a phone gets only what fits GPU_BUDGET, and the rest on a button.
 const GPU_FACE_BYTES = 40, GPU_BUDGET = { ios: 256e6, small: 640e6 }, GPU_LEARNT = 'bm_gpu_budget', DETAIL_TRY = 'bm_detail_try';
+// the least a budget learnt from a lost view is taken to be: views far smaller are lost for other reasons, as a laptop's
+// was at 31 MB on Dec 2, which then asked before every mesh's detail for days though it held 523 MB
+const GPU_LEARNT_LEAST = 128e6;
 const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 const texGpu = (t, side) => texAt(t?.pixels, side) * 4 * 4 / 3;
 // A pack's pixels or bytes at a side its record may not list (the smallest copies, made as asked for: server.py's
@@ -4863,15 +4866,25 @@ let texturesAnyway = null;      // a mesh whose textures were asked for over the
 function gpuBudget(){
   const small = phone.matches || matchMedia('(pointer:coarse)').matches || (navigator.deviceMemory || 4) <= 4;
   let b = iOS ? GPU_BUDGET.ios : small ? GPU_BUDGET.small : Infinity;
-  try { const learnt = +localStorage.getItem(GPU_LEARNT); if (learnt > 0) b = Math.min(b, learnt); } catch {}
+  try { const learnt = +localStorage.getItem(GPU_LEARNT); if (learnt > 0) b = Math.min(b, Math.max(learnt, GPU_LEARNT_LEAST)); } catch {}
   return b;
 }
 // A view dropped with `bytes` in it (or on the way): this device gets 70% of that from now on
+// (never below GPU_LEARNT_LEAST)
 function lowerBudget(bytes, why){
   if (!(bytes > 0)) return;
-  const b = Math.round(Math.min(gpuBudget(), bytes * .7));
+  const b = Math.round(Math.max(GPU_LEARNT_LEAST, Math.min(gpuBudget(), bytes * .7)));
+  if (b >= gpuBudget()) return;
   try { localStorage.setItem(GPU_LEARNT, String(b)); } catch {}
   reportError('gpu-budget', `${why}: detail limited to ${mb(b)} MB of graphics memory from now on`, { mesh: shownMesh || undefined, gpu: gpuName() });
+}
+// A view that held `bytes` for a minute without being dropped: a budget learnt from a smaller one rises to that
+function raiseBudget(bytes){
+  let learnt = 0;
+  try { learnt = +localStorage.getItem(GPU_LEARNT) || 0; } catch {}
+  if (!(learnt > 0) || !(bytes > learnt)) return;
+  try { localStorage.setItem(GPU_LEARNT, String(Math.round(bytes))); } catch {}
+  reportError('gpu-budget', `held ${mb(bytes)} MB of detail: limit raised from ${mb(learnt)} MB`, { mesh: shownMesh || undefined, gpu: gpuName() });
 }
 // The page went while detail was coming in or just after, without leaving (pagehide clears it): a browser that drops a
 // page short of memory (iOS) sometimes does so without saying the view was lost first
@@ -4992,15 +5005,23 @@ function overSure(d, also = ''){
   const need = Math.max(0, ...d.over.map(s => s.gpu || 0)), room = gpuBudget();
   let learnt = 0;
   try { learnt = +localStorage.getItem(GPU_LEARNT) || 0; } catch {}
+  if (learnt) learnt = Math.max(learnt, GPU_LEARNT_LEAST);
   const dropped = learnt && learnt <= room ? learnt / .7 : 0;
   if (!(need > OVER_SURE * room) && !(dropped && need >= .9 * dropped)) return true;
   const gb = x => (x / 1e9).toFixed(x < 1e9 ? 2 : 1), mem = navigator.deviceMemory;
   const why = dropped ? `as learnt from this page dropping a view of about ${gb(dropped)} GB on it before`
     : iOS ? 'as an iPhone or iPad' : 'as a phone or a device with little memory';
-  return confirm(`This is expected to crash this page (or the browser).\n\nIt needs about ${gb(need)} GB of graphics memory; `
+  const yes = confirm(`This is expected to crash this page (or the browser).\n\nIt needs about ${gb(need)} GB of graphics memory; `
     + `this device has room for about ${gb(room)} GB, ${why}.`
     + (mem ? ` The browser says the device has ${mem >= 8 ? 'at least ' : ''}${mem} GB of memory in all.` : '')
     + (also ? `\n\n${also}` : '') + '\n\nLoad it anyway?');
+  // what it said and the answer, with what each part was taken to need: its view's later "detail" report says how it went
+  const MB = n => n > 0 && isFinite(n) ? Math.round(n / 1e6) : undefined, view = d.view || detailLoad?.view;
+  sendView({ event: 'ask', mesh: d.id || detailLoad?.id || shownMesh, view, answer: yes ? 'yes' : 'no', need_mb: MB(need), room_mb: MB(room),
+             learnt_mb: MB(learnt), dropped_mb: MB(dropped), why: dropped ? 'dropped' : iOS ? 'ios' : 'small', editing: !!also || undefined,
+             parts: d.over.map(s => ({ kind: s.kind, lod: s.lod, side: s.side, swap: s.swap || undefined, mb: MB(s.bytes), gpu_mb: MB(s.gpu) })),
+             device: deviceInfo() });
+  return yes;
 }
 // This device, roughly, as its browser says: its graphics as named, system and browser (by kind), memory (GB: Chrome's
 // word, at most 8), cores, screen (its CSS pixels, and pixels to one) and the biggest texture its graphics take
@@ -5057,6 +5078,7 @@ async function fetchDetail(d){
     if (step.kind === 'texture' || step.swap) d.side = step.side;
   }
   done();
+  setTimeout(() => { if (detailLoad === d && d.reported !== 'lost') raiseBudget(d.gpu); }, 60e3);
   offerOver(d);
 }
 async function fetchBlob(url, onBytes, signal, headers){

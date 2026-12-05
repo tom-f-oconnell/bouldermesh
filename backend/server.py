@@ -20480,7 +20480,7 @@ def record_feedback(report: dict, sender: str, user_agent: str, editor: bool) ->
     return True
 
 
-VIEW_EVENTS = ("shown", "left", "frames", "detail", "tiles")
+VIEW_EVENTS = ("shown", "left", "frames", "detail", "tiles", "ask")
 DETAIL_HOWS = ("all", "over", "button", "asked", "failed", "lost", "reloaded")     # the viewer's reportDetail()
 TILES_HOWS = ("progress", "end", "lost", "reloaded")      # the viewer's sendTiles()
 TILES_NUMBERS = ("room_mb", "held_mb", "peak_mb", "budget_mb", "shown", "loaded", "failed", "dropped", "depth", "maps", "map_mb",
@@ -20506,6 +20506,11 @@ def record_mesh_view(report: dict, sender: str, editor: bool) -> bool | None:
       (room_mb) and its budget (budget_mb), what the tiles held at the end and at most (held_mb, peak_mb), how many
       tiles showed, came, failed and were let go, how deep, the leaves' textures (maps, map_mb), the median milliseconds
       a tile took (load_ms), MB fetched and seconds in all; with the device as for detail.
+
+    - ask: the viewer asking before more detail it expects to crash the page (overSure()): the answer (yes, no), what it
+      took that to need (need_mb) and the device to have room for (room_mb), why (dropped: from a view it dropped before,
+      learnt_mb and dropped_mb; ios; small), each part asked for (parts: kind, lod, side, swap, mb, gpu_mb), and whether
+      it was for editing; with the device as for detail. Its view's next detail report says how it went.
 
     Requests for the files don't say, as browsers and Cloudflare keep copies. Not who, nor more of their browser than
     its kind.
@@ -20534,7 +20539,7 @@ def record_mesh_view(report: dict, sender: str, editor: bool) -> bool | None:
                     list_seconds=num("list_seconds"))
     elif event == "left":
         line["left"] = report.get("left") if report.get("left") in ("page", "other") else None
-    elif event in ("detail", "tiles"):
+    elif event in ("detail", "tiles", "ask"):
         dev = report.get("device") if isinstance(report.get("device"), dict) else {}
         word = lambda v, n=20: v[:n] or None if isinstance(v, str) else None  # noqa: E731
         screen = dev.get("screen") if isinstance(dev.get("screen"), list) else []
@@ -20544,7 +20549,16 @@ def record_mesh_view(report: dict, sender: str, editor: bool) -> bool | None:
                             "app": True if dev.get("app") is True else None, "memory_gb": num("memory_gb", 2, dev),
                             "cores": num("cores", 0, dev), "max_texture": num("max_texture", 0, dev), "small": dev.get("small") is True,
                             "screen": [num(k, 2, dict(enumerate(screen))) for k in range(3)] if len(screen) == 3 else None})
-        if event == "tiles":
+        if event == "ask":
+            parts = report.get("parts") if isinstance(report.get("parts"), list) else []
+            line.update(answer=report.get("answer") if report.get("answer") in ("yes", "no") else None,
+                        why=report.get("why") if report.get("why") in ("dropped", "ios", "small") else None,
+                        editing=True if report.get("editing") is True else None,
+                        **{k: num(k, 0) for k in ("need_mb", "room_mb", "learnt_mb", "dropped_mb")},
+                        parts=[{"kind": word(x.get("kind")), "lod": x.get("lod") if x.get("lod") in glbpack.LODS else None,
+                                "side": num("side", 0, x), "swap": x.get("swap") is True or None, "mb": num("mb", 0, x),
+                                "gpu_mb": num("gpu_mb", 0, x)} for x in parts[:8] if isinstance(x, dict)])
+        elif event == "tiles":
             line.update(how=report.get("how") if report.get("how") in TILES_HOWS else None, **{k: num(k, 0) for k in TILES_NUMBERS})
         else:
             line.update(how=report.get("how") if report.get("how") in DETAIL_HOWS else None,
@@ -20561,6 +20575,9 @@ def record_mesh_view(report: dict, sender: str, editor: bool) -> bool | None:
         print(f"viewed mesh {mid} ({m['name']}){' from ' + via if via else ''}" + (f" in {seconds} s" if seconds is not None else ""), flush=True)
     elif event == "left":
         print(f"left mesh {mid} ({m['name']}) loading after {seconds} s ({line['left'] or '?'})", flush=True)
+    elif event == "ask":
+        print(f"mesh {mid} ({m['name']}): asked before more detail, needing {line['need_mb']} MB with room for {line['room_mb']} "
+              f"({line['why'] or '?'}): {line['answer'] or '?'}", flush=True)
     elif event == "tiles" and line["how"] in ("lost", "reloaded"):
         print(f"tiles of mesh {mid} ({m['name']}): view {line['how']} holding {line['held_mb']} MB (peak {line['peak_mb']}, room "
               f"{line['room_mb']}) on {line['device']['gpu'] or '?'}", flush=True)

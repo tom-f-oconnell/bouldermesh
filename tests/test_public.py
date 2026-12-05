@@ -337,6 +337,18 @@ def with_token(tmp: Path) -> None:
         assert {k: tl.get(k) for k in ("event", "view", "how", "room_mb", "held_mb", "peak_mb", "shown", "loaded", "depth", "maps", "lod")} == \
             {"event": "tiles", "view": "t7y2m4cd", "how": "reloaded", "room_mb": 730, "held_mb": 702, "peak_mb": 801, "shown": 37,
              "loaded": 52, "depth": 4, "maps": None, "lod": None} and tl["device"]["gpu"] == "Intel Iris Xe", tl
+        # the viewer asking before more detail it expects to crash the page: what it said, and the answer
+        req(B, "POST", "/api/mesh-views", {"mesh": mid, "event": "ask", "view": "a1b2c3d4", "answer": "yes", "need_mb": 1830,
+                                           "room_mb": 640, "learnt_mb": 640, "dropped_mb": 914, "why": "dropped",
+                                           "parts": [{"kind": "shape", "lod": "full", "swap": True, "side": 4096, "mb": 46, "gpu_mb": 1830},
+                                                     "x", {"kind": "texture", "lod": "huge", "gpu_mb": -3}],
+                                           "device": {"gpu": "NVIDIA", "memory_gb": 8}}, headers={"X-Real-IP": "198.51.100.27"})
+        ak = json.loads((tmp / "data" / "mesh-views.jsonl").read_text().splitlines()[-1])
+        assert {k: ak.get(k) for k in ("event", "view", "answer", "why", "need_mb", "room_mb", "learnt_mb", "dropped_mb", "editing")} == \
+            {"event": "ask", "view": "a1b2c3d4", "answer": "yes", "why": "dropped", "need_mb": 1830, "room_mb": 640, "learnt_mb": 640,
+             "dropped_mb": 914, "editing": None}, ak
+        assert ak["parts"] == [{"kind": "shape", "lod": "full", "side": 4096, "swap": True, "mb": 46, "gpu_mb": 1830},
+                               {"kind": "texture", "lod": None, "side": None, "swap": None, "mb": None, "gpu_mb": None}], ak["parts"]
         # the page opening: roughly where (Cloudflare's headers, to a tenth of a degree), the linking site's host, ids left out
         cf = {"X-Real-IP": "198.51.100.22", "CF-IPCountry": "FR", "CF-IPCity": "Fontainebleau", "CF-Region": "Ile-de-France",
               "CF-IPLatitude": "48.40471", "CF-IPLongitude": "2.70162"}
