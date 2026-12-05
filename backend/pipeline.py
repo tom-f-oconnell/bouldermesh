@@ -496,14 +496,16 @@ def texture_views(work: Path, images: Path, log=None) -> list[str]:
     """TextureMesh's arguments for texturing from every still and every meshopts' texture_every-th frame of each video
     (VIDEO_FRAME's names; in their order, the first kept), as a list of them in work/texture-views.txt: none where every
     photo is used, no frame would be left out, there are too few to thin, or OpenMVS is before 2.4, which has no
-    --views-file. Only frames are thinned: a video's next frame mostly shows what the last did, where a still is a
+    --views-file, or is develop: its view choice from thinned frames put blurred patches with a line through them on
+    faces that every photo textures cleanly (Dec 5, 9f3b4b740847: from the same 133 photos listed whole, they're gone;
+    texturing took 66 s, not 50 s). Only frames are thinned: a video's next frame mostly shows what the last did, where a still is a
     viewpoint of its own, and leaving stills out left faces coloured from fewer, further photos (Stem Bem Boulder,
     Nov 16: blotches of another photo's light where every second photo was used). Only photos are counted and listed:
     not their masks, nor the masks' record beside them (people.json, which was taken for a still until Dec 1)."""
     every = int(meshopts.mapper().get("texture_every") or 1)
     names = sorted(f.name for f in images.iterdir() if f.is_file() and f.suffix.lower() in (".jpg", ".jpeg", ".png")
                    and not f.name.endswith(".mask.png")) if images.is_dir() else []
-    if every < 2 or len(names) < TEXTURE_VIEWS_LEAST or not _mvs24(["x"]):
+    if every < 2 or len(names) < TEXTURE_VIEWS_LEAST or not _mvs24(["x"]) or mvs_develop():
         return []
     videos: dict[str, list[str]] = {}
     for n in names:

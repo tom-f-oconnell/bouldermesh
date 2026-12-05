@@ -1379,6 +1379,12 @@ with tempfile.TemporaryDirectory() as td:
         assert kept == sorted(["ddg_2.jpg", "mp_1.jpg", "vid_99ff00aa_000.jpg", "vid_99ff00aa_002.jpg"]
                               + [f"yt_ab12cd34_{i:03d}.jpg" for i in range(0, 25, 2)]), kept
         assert "from 17 of 30 photos (every still, and 15 of 28 video frames" in said[0], said
+        dev = pipeline.mvs_develop
+        pipeline.mvs_develop = lambda: True             # develop: every photo (thinned frames left blurred patches)
+        try:
+            assert pipeline.texture_views(td, td / "images") == []
+        finally:
+            pipeline.mvs_develop = dev
         meshopts.set_site({"texture_every": 1})         # the admin page's box unticked: every photo, and jobs elsewhere are told
         assert pipeline.texture_views(td, td / "images") == [] and meshopts.given() == {"texture_every": 1}
         with meshopts.using({"more": 2}):
