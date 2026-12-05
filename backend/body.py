@@ -32,7 +32,7 @@ import tempfile
 import time
 from pathlib import Path
 
-VERSION = 3       # 2: each frame's camera (go_cameras()); 3: held limbs on the rock (HOLD_W), grips()
+VERSION = 4       # 2: each frame's camera (go_cameras()); 3: held limbs on the rock (HOLD_W), grips(); 4: steady(), go_size(), not_climbing()
 FILE = "body.json"
 GO_FILE = "body-{key}.json"
 SAM_NAME = "sam-3d-body"        # its weights' folder under the models cache, as the server hands them to machines
