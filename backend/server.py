@@ -34,6 +34,7 @@ import json
 import math
 import mimetypes
 import os
+import pickle
 import queue
 import re
 import resource
@@ -18096,12 +18097,19 @@ def projects_listed(rows: list[dict], every: list[dict], warming: bool = False) 
     """
     if not warming and not _projects_warm.is_set():     # what it works out is kept: waiting for the start's reading costs no more than reading it twice
         _projects_warm.wait(PROJECTS_WARM_WAIT)
-    areas, work, left, low = project_areas(), machine_work(), steps_left(), low_projects()
+    took = {}
+    def timed(name, fn):
+        t = time.time()
+        out = fn()
+        took[name] = took.get(name, 0) + time.time() - t
+        return out
+    areas, work, left, low = (timed("areas", project_areas), timed("machines", machine_work), timed("steps left", steps_left),
+                              timed("low", low_projects))
     gone = {x["path"]: x["bytes"] or 0 for x in q("SELECT path, bytes FROM offloads WHERE done IS NOT NULL AND "
                                                 "approved IS NULL AND lost IS NULL AND path LIKE 'projects/%'")}
     lost = {x["path"] for x in q("SELECT path FROM offloads WHERE lost IS NOT NULL AND approved IS NULL AND path LIKE 'projects/%'")}
     pooled = [r["boulder"] for r in rows if r["kind"] == "boulder" and r["status"] == "done" and r["mesh_id"] and r["boulder"]]
-    harvests = harvest_keys(pooled, every) if pooled else None
+    harvests = timed("harvests", lambda: harvest_keys(pooled, every)) if pooled else None
     for r in rows:
         del r["has_harvest"]
         if r["adding"]:     # photos for a climb: how adding them stands, in place of a mesh of its own
@@ -18118,11 +18126,14 @@ def projects_listed(rows: list[dict], every: list[dict], warming: bool = False) 
             r["left"] = left[r["id"]]
         if r["status"] == "done" and r["mesh_id"]:     # for Reconstruct: whether it has anything new to mesh
             here = f"projects/{r['id']}/photos"
-            r["since_mesh"] = since_mesh(r, "lost" if here in lost else "away" if here in gone else "", harvests)
+            r["since_mesh"] = timed("since mesh", lambda: since_mesh(r, "lost" if here in lost else "away" if here in gone else "", harvests))
         if r["status"] in ("stopped", "failed", "interrupted", "harvested", "waiting"):
             away = gone.get(f"projects/{r['id']}/photos", 0) + gone.get(f"projects/{r['id']}/masks", 0)
             if away:    # its data was offloaded: resuming brings it back first
                 r["away_bytes"] = away
+    keep_since_mesh(0 if warming else 300)
+    if warming:
+        print("the projects' list's parts: " + ", ".join(f"{k} {v:.1f} s" for k, v in took.items()), flush=True)
     return rows
 
 
@@ -18663,6 +18674,36 @@ def _steps_left_now() -> dict[str, list[str]]:
 
 
 _since_mesh: dict[str, tuple] = {}     # project id -> (key it was worked out for, what since_mesh() said)
+SINCE_MESH_KEPT = DATA / "since-mesh.pickle"    # _since_mesh, kept over restarts (keep_since_mesh())
+SINCE_MESH_FORM = 1     # raised as since_mesh() says something else of the same photos: what's kept from before is dropped
+_since_mesh_saved = {"at": 0.0, "n": 0, "now": 0}     # n: how many entries were worked out when last written; now: so far
+
+
+def load_since_mesh() -> None:
+    """_since_mesh as keep_since_mesh() last kept it: each entry is still checked against its key (its mesh, its folder's
+    time, its photos' state in the backup), so only what's unchanged is taken. Without it, a restart's first projects'
+    list read every meshed project's photos again (104 s, Dec 4, 2026)."""
+    try:
+        form, kept = pickle.loads(SINCE_MESH_KEPT.read_bytes())
+    except (OSError, ValueError, EOFError, pickle.UnpicklingError):
+        return
+    if form == SINCE_MESH_FORM and isinstance(kept, dict):
+        _since_mesh.update(kept)
+
+
+def keep_since_mesh(every: float = 300) -> None:
+    """Write _since_mesh down for the next start, if any of it was worked out since it last was and it wasn't written in
+    the last `every` seconds."""
+    n = _since_mesh_saved["now"]
+    if n == _since_mesh_saved["n"] or time.time() - _since_mesh_saved["at"] < every:
+        return
+    _since_mesh_saved.update(at=time.time(), n=n)
+    try:
+        tmp = SINCE_MESH_KEPT.with_suffix(f".{threading.get_ident()}.tmp")
+        tmp.write_bytes(pickle.dumps((SINCE_MESH_FORM, dict(_since_mesh))))
+        tmp.replace(SINCE_MESH_KEPT)
+    except OSError as e:
+        print(f"error: keeping what's changed since each mesh: {e}", flush=True)
 
 
 def harvest_keys(boulders: list[str], projects: list[dict] | None = None) -> Callable[[str], tuple]:
@@ -18747,6 +18788,7 @@ def since_mesh(proj: dict, state: str | None = None, harvests: Callable[[str], t
         out = {"changed": bool(said), "said": ", ".join(said), **({"away": True} if state == "away" else {}),
                **({"lost": True} if state == "lost" else {})}
     _since_mesh[pid] = (key, out)
+    _since_mesh_saved["now"] += 1
     return out
 
 
@@ -25035,6 +25077,7 @@ def main() -> None:
     # the list of meshes, the last start's given while it's made again (or made now, with none saved), before anyone asks
     load_mesh_lists()
     threading.Thread(target=visitors_mesh_list, daemon=True, name="mesh-list").start()
+    load_since_mesh()
     _projects_warm.clear()     # the projects' list too, read once for the Projects tab, rather than by each of its first requests
     threading.Thread(target=warm_projects, daemon=True, name="projects-list").start()
     host, port = os.environ.get("HOST", "0.0.0.0"), int(os.environ.get("PORT", "8470"))
