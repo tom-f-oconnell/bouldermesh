@@ -55,7 +55,7 @@ index 08ed77c..6c94fb4 100644
  	MaxRectsBinPack(int width, int height);
  
 diff --git a/libs/MVS/SceneTexture.cpp b/libs/MVS/SceneTexture.cpp
-index ac0a483..940f05d 100644
+index ac0a483..1c39282 100644
 --- a/libs/MVS/SceneTexture.cpp
 +++ b/libs/MVS/SceneTexture.cpp
 @@ -32,6 +32,7 @@
@@ -335,53 +335,113 @@ index ac0a483..940f05d 100644
  	{
  		// init last patch to point to a small uniform color patch
  		TexturePatch& texturePatch = texturePatches.back();
-@@ -2063,14 +2104,27 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
- 	}
- 
- 	// merge texture patches with overlapping rectangles
-+	// (as before, but looking for patches of the same view in an array of only the views' labels, kept in step
-+	// with texturePatches, rather than through texturePatches themselves: the same merges in the same order)
-+	TD_TIMER_STARTD();
-+	CLISTDEF0IDX(uint32_t,unsigned) patchLabels(texturePatches.size());
-+	FOREACH(i, texturePatches)
-+		patchLabels[i] = texturePatches[i].label;
-+	Util::Progress progressMerge(_T("Merged overlapping patches"), texturePatches.size()-1, 5000);
- 	for (unsigned i=0; i<texturePatches.size()-1; ++i) {
-+		progressMerge.display(i);
- 		TexturePatch& texturePatchBig = texturePatches[i];
- 		for (unsigned j=1; j<texturePatches.size(); ++j) {
--			if (i == j)
--				continue;
-+			// texturePatchBig is the patch now at i, which changes when one before it is removed
-+			const uint32_t labelBig(patchLabels[i]);
-+			const uint32_t* const pLabels(patchLabels.Begin());
-+			const unsigned n(patchLabels.size());
-+			while (j < n && (pLabels[j] != labelBig || j == i))
-+				++j;
-+			if (j == n)
-+				break;
- 			TexturePatch& texturePatchSmall = texturePatches[j];
--			if (texturePatchBig.label != texturePatchSmall.label)
--				continue;
-+			ASSERT(texturePatchBig.label == texturePatchSmall.label);
- 			if (!RectsBinPack::IsContainedIn(texturePatchSmall.rect, texturePatchBig.rect))
- 				continue;
- 			// translate texture coordinates
-@@ -2083,9 +2137,12 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
- 			// join faces lists
- 			texturePatchBig.faces.JoinRemove(texturePatchSmall.faces);
- 			// remove the small patch
--			texturePatches.RemoveAtMove(j--);
-+			texturePatches.RemoveAtMove(j);
-+			patchLabels.RemoveAtMove(j--);
+@@ -2062,30 +2103,85 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
  		}
  	}
+ 
+-	// merge texture patches with overlapping rectangles
+-	for (unsigned i=0; i<texturePatches.size()-1; ++i) {
+-		TexturePatch& texturePatchBig = texturePatches[i];
+-		for (unsigned j=1; j<texturePatches.size(); ++j) {
+-			if (i == j)
+-				continue;
+-			TexturePatch& texturePatchSmall = texturePatches[j];
+-			if (texturePatchBig.label != texturePatchSmall.label)
+-				continue;
+-			if (!RectsBinPack::IsContainedIn(texturePatchSmall.rect, texturePatchBig.rect))
++	// merge texture patches with overlapping rectangles: each patch whose rectangle is inside another's of the same view
++	// joins that one (with what it has joined), as before; but each is compared only with those of its own view whose
++	// rectangles start inside its own, found from the view's patches sorted by their left edge, rather than with every
++	// other patch (1.2M patches: 12-31 minutes, then about a second). The last patch, of faces no view sees, stays last.
++	TD_TIMER_STARTD();
++	{
++	const unsigned numPatches(texturePatches.size()-1);
++	std::vector<uint32_t> order(numPatches);
++	for (uint32_t i=0; i<numPatches; ++i)
++		order[i] = i;
++	std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
++		const TexturePatch& pa = texturePatches[a];
++		const TexturePatch& pb = texturePatches[b];
++		if (pa.label != pb.label)
++			return pa.label < pb.label;
++		if (pa.rect.x != pb.rect.x)
++			return pa.rect.x < pb.rect.x;
++		return a < b;
++	});
++	std::vector<uint8_t> joined(numPatches, 0);
++	Util::Progress progressMerge(_T("Merged overlapping patches"), numPatches, 5000);
++	for (unsigned start=0; start<numPatches; ) {
++		const Label label(texturePatches[order[start]].label);
++		unsigned end(start);
++		while (end < numPatches && texturePatches[order[end]].label == label)
++			++end;
++		for (unsigned a=start; a<end; ++a) {
++			progressMerge.display(a);
++			const uint32_t i(order[a]);
++			if (joined[i])
+ 				continue;
+-			// translate texture coordinates
+-			const TexCoord offset(texturePatchSmall.rect.tl()-texturePatchBig.rect.tl());
+-			for (const FIndex idxFace: texturePatchSmall.faces) {
+-				TexCoord* texcoords = faceTexcoords.data()+idxFace*3;
+-				for (int v=0; v<3; ++v)
+-					texcoords[v] += offset;
++			TexturePatch& texturePatchBig = texturePatches[i];
++			const int left(texturePatchBig.rect.x), right(texturePatchBig.rect.x+texturePatchBig.rect.width);
++			// the first of this view's patches starting at or right of this one's left edge
++			unsigned b = (unsigned)(std::lower_bound(order.begin()+start, order.begin()+end, left, [&](uint32_t k, int x) {
++				return texturePatches[k].rect.x < x; }) - order.begin());
++			for (; b<end && texturePatches[order[b]].rect.x <= right; ++b) {
++				const uint32_t j(order[b]);
++				if (j == i || joined[j])
++					continue;
++				TexturePatch& texturePatchSmall = texturePatches[j];
++				if (!RectsBinPack::IsContainedIn(texturePatchSmall.rect, texturePatchBig.rect))
++					continue;
++				// translate texture coordinates
++				const TexCoord offset(texturePatchSmall.rect.tl()-texturePatchBig.rect.tl());
++				for (const FIndex idxFace: texturePatchSmall.faces) {
++					TexCoord* texcoords = faceTexcoords.data()+idxFace*3;
++					for (int v=0; v<3; ++v)
++						texcoords[v] += offset;
++				}
++				// join faces lists
++				texturePatchBig.faces.JoinRemove(texturePatchSmall.faces);
++				joined[j] = 1;
+ 			}
+-			// join faces lists
+-			texturePatchBig.faces.JoinRemove(texturePatchSmall.faces);
+-			// remove the small patch
+-			texturePatches.RemoveAtMove(j--);
+ 		}
++		start = end;
+ 	}
 +	progressMerge.close();
++	// the patches joined to others removed, the rest in the order they were in, and the last after them
++	const auto moveTo = [&](uint32_t dst, uint32_t src) {
++		TexturePatch& d = texturePatches[dst];
++		TexturePatch& s = texturePatches[src];
++		d.label = s.label;
++		d.rect = s.rect;
++		d.faces.Swap(s.faces);
++	};
++	uint32_t kept(0);
++	for (uint32_t i=0; i<numPatches; ++i) {
++		if (joined[i])
++			continue;
++		if (kept != i)
++			moveTo(kept, i);
++		++kept;
++	}
++	if (kept != numPatches)
++		moveTo(kept, numPatches);
++	texturePatches.RemoveLast(texturePatches.size()-(kept+1));
++	}
 +	DEBUG_ULTIMATE("\tmerging overlapping patches completed: %u patches (%s)", texturePatches.size(), TD_TIMER_GET_FMT().c_str());
  
  	// create texture
  	{
-@@ -2106,6 +2163,9 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
+@@ -2106,6 +2202,9 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
  			const unsigned typeSplit((nRectPackingHeuristic-typeRectsBinPack*100)/10);
  			const unsigned typeHeuristic(nRectPackingHeuristic%10);
  			int textureSize = 0;
@@ -391,7 +451,7 @@ index ac0a483..940f05d 100644
  			while (!unplacedRects.empty()) {
  				TD_TIMER_STARTD();
  				if (textureSize == 0) {
-@@ -2118,6 +2178,7 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
+@@ -2118,6 +2217,7 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
  				switch (typeRectsBinPack) {
  				case 0: {
  					MaxRectsBinPack pack(textureSize, textureSize);
@@ -399,7 +459,7 @@ index ac0a483..940f05d 100644
  					newPlacedRects = pack.Insert(unplacedRects, (MaxRectsBinPack::FreeRectChoiceHeuristic)typeHeuristic);
  					break; }
  				case 1: {
-@@ -2128,6 +2189,35 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
+@@ -2128,6 +2228,35 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
  					GuillotineBinPack pack(textureSize, textureSize);
  					newPlacedRects = pack.Insert(unplacedRects, false, (GuillotineBinPack::FreeRectChoiceHeuristic)typeHeuristic, (GuillotineBinPack::GuillotineSplitHeuristic)typeSplit);
  					break; }
@@ -435,7 +495,7 @@ index ac0a483..940f05d 100644
  				default:
  					ABORT("error: unknown RectsBinPack type");
  				}
-@@ -2135,6 +2225,7 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
+@@ -2135,6 +2264,7 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
  
  				if (textureSize == maxTextureSize || unplacedRects.empty()) {
  					// create texture image
@@ -443,7 +503,7 @@ index ac0a483..940f05d 100644
  					placedRects.emplace_back(std::move(newPlacedRects));
  					texturesDiffuse.emplace_back(textureSize, textureSize).setTo(cv::Scalar(colEmpty.b, colEmpty.g, colEmpty.r));
  					textureSize = 0;
-@@ -2145,19 +2236,20 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
+@@ -2145,19 +2275,20 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
  						textureSize = MAXF(textureSize, maxTextureSize);
  					unplacedRects.JoinRemove(newPlacedRects);
  				}
@@ -474,7 +534,7 @@ index ac0a483..940f05d 100644
  				const TexturePatch& texturePatch = texturePatches[placedRects[idxTexture][idxPlacedPatch].patchIdx];
  				const RectsBinPack::Rect& rect = placedRects[idxTexture][idxPlacedPatch].rect;
  				// copy patch image
-@@ -2188,7 +2280,9 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
+@@ -2188,7 +2319,9 @@ void MeshTexture::GenerateTexture(bool bGlobalSeamLeveling, bool bLocalSeamLevel
  					}
  				}
  			}

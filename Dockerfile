@@ -222,7 +222,9 @@ RUN curl -fsSL https://github.com/CGAL/cgal/releases/download/v6.0.1/CGAL-6.0.1.
 # #1251); patched as upstream fixed it after 2.4.0 (eeedab7, Feb 27, 2026). Then TextureMesh is patched
 # (patches/openmvs-texture.patch): progress for each long stage at verbosity 3, its thread count read again while it runs
 # (OPENMVS_THREADS_FILE), and local seam levelling made linear in the patches (was patches x seam vertices: hours on
-# The Crack V4's 1.18M patches) and the overlapping patches' merge quicker, both with the same results; and the view
+# The Crack V4's 1.18M patches) with the same results, and the overlapping patches' merge done view by view from the
+# patches sorted by their left edge (was every patch against every other: 12-31 min on The Crack; 1.09 s to 21 ms on a
+# 740k-face scene, its textures within run-to-run noise); and the view
 # labelling's belief propagation in O(views) a message for the Potts smoothness, as upstream's develop (610562a, #1314):
 # identical views chosen, its solve 3x quicker on a 740k-face scene and more with more views a face (43 min on The Crack).
 # And a packing in one pass (--patch-packing-heuristic 300, pipeline.FAST_PACK_FACES): linear in the patches, where
@@ -236,7 +238,8 @@ COPY patches/openmvs-texture.patch /opt/openmvs-texture.patch
 RUN git -C /opt/openMVS apply /opt/openmvs-texture.patch \
  && grep -q 'TextureThreads::ParallelFor' /opt/openMVS/libs/MVS/SceneTexture.cpp \
  && grep -q 'SetSmoothCostPotts' /opt/openMVS/libs/MVS/SceneTexture.cpp \
- && grep -q 'ONEPASS_MISSES' /opt/openMVS/libs/MVS/SceneTexture.cpp
+ && grep -q 'ONEPASS_MISSES' /opt/openMVS/libs/MVS/SceneTexture.cpp \
+ && grep -q 'rather than with every' /opt/openMVS/libs/MVS/SceneTexture.cpp
 # the CPU build, then the CUDA one (for every NVIDIA generation, as COLMAP's is), each into its own folder
 RUN for cuda in OFF ON; do \
       cmake -S /opt/openMVS -B /opt/openMVS/build-$cuda -G Ninja -DCMAKE_BUILD_TYPE=Release -DVCG_ROOT=/opt/vcglib \
