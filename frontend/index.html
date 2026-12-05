@@ -2836,16 +2836,17 @@ function clearBacks(){ for (const b of backs) for (const m of b.meshes) scene.re
 // The model's own materials as the setting has them: front faces only, marking the stencil, with backs of their own; or
 // both sides, the backs plain grey
 function applySeeThrough(){
-  for (const { of: o } of backs) {
-    const m = o.userData.surface || o.material;
-    m.side = seeThroughOn ? THREE.FrontSide : THREE.DoubleSide;
-    Object.assign(m, { stencilWrite: seeThroughOn, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp });
-    m.needsUpdate = true;
-  }
+  for (const { of: o } of backs) sideFor(o);
   if (viewMode === 'depth') applyWire();     // the depth copies follow their surfaces' sides
   seePerson();
   showXrayButtons();
   woke();
+}
+function sideFor(o){     // (also each tile as it comes: drawn both sides, it hid what's behind its backs, Dec 5, 2026)
+  const m = o.userData.surface || o.material;
+  m.side = seeThroughOn ? THREE.FrontSide : THREE.DoubleSide;
+  Object.assign(m, { stencilWrite: seeThroughOn, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp });
+  m.needsUpdate = true;
 }
 function showXrayButtons(){ document.querySelectorAll('#xraymode button').forEach(b => b.classList.toggle('on', (b.dataset.xray === '1') === seeThroughOn)); }
 showXrayButtons();
@@ -5577,6 +5578,7 @@ async function loadTile(st, n, cost = 0){
         m.users.add(o);
       }
       prepModel(o, !!current?.userData.plainBacks);
+      if (backs.some(b => b.of === o)) sideFor(o);
       gpu += faces * GPU_FACE_BYTES;
     }
     if (tiling !== st) { gltf.scene.traverse(o => { if (o.isMesh) o.geometry.dispose(); }); return; }
