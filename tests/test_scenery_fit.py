@@ -88,4 +88,13 @@ assert server.scenery_asked(PID) is None and not (server.PROJECTS / PID / "scene
 asked.clear()
 server.run_scenery(PID)
 assert asked["mesh"] == SHOWN and asked["prio"] != server.PRIO_NEXT, asked
+
+# a panorama stitched before splat.PANO_VERSION: the capture is fitted again at the start; one stitched now isn't
+assert server.sceneries_left() == 0
+(server.MESHES / SHOWN / server.splat_mod.PANO_FILE).write_bytes(b"webp")
+(server.MESHES / SHOWN / server.splat_mod.RECORD).write_text(json.dumps({"pano": {"frames": 3}}))
+assert server.pano_outdated(SHOWN) and not server.pano_outdated(OTHER)
+assert server.sceneries_left() == 1
+(server.MESHES / SHOWN / server.splat_mod.RECORD).write_text(json.dumps({"pano": {"frames": 3, "version": server.splat_mod.PANO_VERSION}}))
+assert not server.pano_outdated(SHOWN) and server.sceneries_left() == 0
 print("ALL SCENERY FIT TESTS PASSED")

@@ -39,6 +39,11 @@ RECORD = "scene.json"
 SMALL_SPLATS = 150_000
 PANO_W = 4096           # the panorama's width; its height is half that
 PANO_LOWEST_DEG = -8.0  # below this, a turn's frames see the ground near by, which the splat and the drawn ground show
+PANO_VERSION = 2        # raised when panorama() would come out otherwise: captures' older ones are fitted again
+PANO_FEATHER_DEG = 6.0  # a frame counts less towards the rock's outline as seen from where it was taken, over this far
+PANO_BANDS = 6          # levels of detail blended apart (multiband): the coarsest mixed over ~2^6 pixels round a seam
+PANO_SHARP = 8          # the finest detail comes from the frame weighted most: weights to this power, so seams are sharp
+PANO_GAINS = (0.5, 2.0) # how far a frame's brightness may be evened out with the rest's
 REFINE_FROM = 1000      # steps before frames' poses start being refined
 SHIFT_PENALTY = 10.0    # how much a frame's shift (as a share of the scene's radius) is held back, against its turn's 0.01
 MIN_VIEWS = 3           # a blob fewer photos saw is a guess
@@ -517,23 +522,28 @@ def fit_capture(job: Path, out_dir: Path, log: Log = print, steps: int = 15000, 
 
 def panorama(job: Path, task: dict, out: Path, width: int = PANO_W) -> dict:
     """Stitch the frames of the turn on the spot (capture_task()'s views of kind "pano") into an equirectangular picture
-    of what's far off, by which way each looked alone (what's far off is the same from a step or two apart), feathered
-    where they overlap, transparent where none looked. In the mesh's coordinates, +Y up: the pixel (i, j) of a W by H
-    picture looks along (cos(lat) sin(lon), sin(lat), cos(lat) cos(lon)), lon = (i + 0.5) / W * 2 pi - pi, lat = pi / 2 -
-    (j + 0.5) / H * pi. Saved as WebP with transparency. Returns what it covers.
+    of what's far off, by which way each looked alone (what's far off is the same from a step or two apart), transparent
+    where none looked. In the mesh's coordinates, +Y up: the pixel (i, j) of a W by H picture looks along (cos(lat)
+    sin(lon), sin(lat), cos(lat) cos(lon)), lon = (i + 0.5) / W * 2 pi - pi, lat = pi / 2 - (j + 0.5) / H * pi. Saved as
+    WebP with transparency. Returns what it covers.
 
     What's near is left out, as on a picture of what's far off it would be painted on the sky: the rock (rays through
-    its box, task["box"], from where each frame was taken) and the ground near by (below PANO_LOWEST_DEG)."""
+    its box, task["box"], from where each frame was taken) and the ground near by (below PANO_LOWEST_DEG).
+
+    A capture may turn on more than one spot, metres apart (as the Crack's, either side of the rock), so where one turn's
+    frames hand over to another's, at the rock's outline as each saw it, things near by don't line up, and frames taken
+    a moment apart differ in brightness. So that's no hard line: each frame counts less towards the rock's outline
+    (PANO_FEATHER_DEG), frames' brightness is evened out where they overlap (gains()), and the frames are blended by
+    levels of detail (blend()): broad colour over a wide seam, fine detail from the one frame weighted most there."""
     import cv2
     import numpy as np
     from PIL import Image
     H = width // 2
-    acc = np.zeros((H, width, 3), np.float32)
-    wsum = np.zeros((H, width), np.float32)
     lon = (np.arange(width) + 0.5) / width * 2 * np.pi - np.pi
     lat = np.pi / 2 - (np.arange(H) + 0.5) / H * np.pi
-    used = 0
     box = [np.asarray(b, float) for b in task["box"]] if task.get("box") else None
+    feather = PANO_FEATHER_DEG / 360 * width
+    frames = []     # (first row, its picture (rows, W, 3) RGB uint8, its weight (rows, W), its weight without the feathering)
     for v in task["views"]:
         if v["kind"] != "pano":
             continue
@@ -558,6 +568,7 @@ def panorama(job: Path, task: dict, out: Path, width: int = PANO_W) -> dict:
             u = (K[0, 0] * c[..., 0] / z + K[0, 2]) * sx
             w = (K[1, 1] * c[..., 1] / z + K[1, 2]) * sy
         inside = (z > 0) & (u >= 0) & (u < img.shape[1] - 1) & (w >= 0) & (w < img.shape[0] - 1)
+        rock = np.zeros_like(inside)
         if box is not None:     # the rock itself, from here: rays through its box (slabs)
             vm = np.asarray(v["viewmat"], float)
             o = -vm[:3, :3].T @ vm[:3, 3]
@@ -565,29 +576,117 @@ def panorama(job: Path, task: dict, out: Path, width: int = PANO_W) -> dict:
                 t1, t2 = (box[0] - o) / d, (box[1] - o) / d
             near_t = np.nanmax(np.minimum(t1, t2), axis=-1)
             far_t = np.nanmin(np.maximum(t1, t2), axis=-1)
-            inside &= ~((far_t >= np.maximum(near_t, 0)) & (far_t > 0))
-        if not inside.any():
+            rock = (far_t >= np.maximum(near_t, 0)) & (far_t > 0)
+        ok = inside & ~rock
+        if not ok.any():
             continue
         sample = cv2.remap(img, np.where(inside, u, -1).astype(np.float32), np.where(inside, w, -1).astype(np.float32), cv2.INTER_LINEAR,
                            borderMode=cv2.BORDER_CONSTANT)
         # weighted most at the frame's middle, nothing at its edge
         edge = np.minimum(np.minimum(u, img.shape[1] - 1 - u) / (img.shape[1] / 2), np.minimum(w, img.shape[0] - 1 - w) / (img.shape[0] / 2))
-        weight = np.where(inside, np.clip(edge, 0, 1) ** 2, 0).astype(np.float32)
-        acc[rows] += sample[..., ::-1].astype(np.float32) * weight[..., None]
-        wsum[rows] += weight
-        used += 1
-    if not used:
+        hard = np.where(ok, np.clip(edge, 0, 1) ** 2, 0).astype(np.float32)
+        weight = hard
+        if rock.any():      # and less towards the rock's outline, round the picture's wrap too; never quite nothing,
+            pad = min(width // 4, int(feather * 2) + 1)     # so that where only this frame looked, it's still there
+            wrapped = np.concatenate([rock[:, -pad:], rock, rock[:, :pad]], axis=1)
+            dist = cv2.distanceTransform((~wrapped).astype(np.uint8), cv2.DIST_L2, 5)[:, pad:-pad]
+            weight = hard * np.maximum(np.clip(dist / feather, 0, 1) ** 2, 1e-3).astype(np.float32)
+        frames.append((int(rows[0]), sample[..., ::-1].copy(), weight, hard))
+    if not frames:
         raise ValueError("no frame of the turn could be read")
-    rgb = np.where(wsum[..., None] > 0, acc / np.maximum(wsum, 1e-9)[..., None], 0)
+    top = min(f[0] for f in frames)
+    bottom = max(f[0] + len(f[1]) for f in frames)
+
+    def placed(f, a):
+        """A frame's own rows of something, within the band from top to bottom of the picture."""
+        full = np.zeros((bottom - top,) + a.shape[1:], a.dtype)
+        full[f[0] - top:f[0] - top + len(a)] = a
+        return full
+
+    gain = gains([(placed(f, f[1]), placed(f, f[2])) for f in frames])
+    rgb = blend([(placed(f, f[1]), placed(f, f[2]), g) for f, g in zip(frames, gain)])
+    wsum = np.zeros((H, width), np.float32)
+    for f in frames:
+        wsum[f[0]:f[0] + len(f[3])] += f[3]
     alpha = np.clip(wsum / 0.25, 0, 1) * 255         # opaque where frames overlapped well, fading out at the band's edges
-    picture = np.concatenate([np.clip(rgb, 0, 255), alpha[..., None]], axis=-1).astype(np.uint8)
+    picture = np.zeros((H, width, 4), np.uint8)
+    picture[top:bottom, :, :3] = np.clip(rgb, 0, 255).round().astype(np.uint8)
+    picture[..., :3] *= (wsum > 0)[..., None]
+    picture[..., 3] = alpha.astype(np.uint8)
     tmp = out.with_suffix(".partial.webp")
     Image.fromarray(picture, "RGBA").save(tmp, "WEBP", quality=80)
     tmp.replace(out)
     covered = wsum > 0
     rows = np.flatnonzero(covered.any(axis=1))
-    return {"frames": used, "width": width, "height": H, "covered": round(float(covered.mean()), 4),
-            "lat_deg": [round(float(math.degrees(lat[rows[-1]])), 1), round(float(math.degrees(lat[rows[0]])), 1)]}
+    return {"frames": len(frames), "width": width, "height": H, "covered": round(float(covered.mean()), 4),
+            "lat_deg": [round(float(math.degrees(lat[rows[-1]])), 1), round(float(math.degrees(lat[rows[0]])), 1)],
+            "gains": [round(float(g), 3) for g in gain], "version": PANO_VERSION}
+
+
+def gains(frames: list) -> list[float]:
+    """How much to brighten or darken each frame, (picture, weight), so that frames agree where they overlap (as
+    OpenCV's GainCompensator, on brightness): least squares over each overlapping pair's mean brightness, held towards 1,
+    then scaled so the median frame is unchanged, and kept within PANO_GAINS."""
+    import numpy as np
+    n = len(frames)
+    step = max(1, frames[0][0].shape[1] // 1024)     # a picture 1024 wide is plenty for means
+    lum = [p[::step, ::step].mean(axis=-1, dtype=np.float32) / 128 for p, _ in frames]
+    seen = [w[::step, ::step] > 0.05 for _, w in frames]
+    most = max(1, seen[0].size // 20)       # an overlap of a twentieth of the band counts fully
+    A = np.eye(n) * 0.05
+    b = np.full(n, 0.05)
+    for i in range(n):
+        for j in range(i + 1, n):
+            both = seen[i] & seen[j]
+            k = int(both.sum())
+            if k < 50:
+                continue
+            share = min(k / most, 1.0)
+            a, c = float(lum[i][both].mean()), float(lum[j][both].mean())
+            A[i, i] += share * a * a
+            A[j, j] += share * c * c
+            A[i, j] -= share * a * c
+            A[j, i] -= share * a * c
+    g = np.linalg.solve(A, b)
+    g = g / np.median(g)
+    return [float(x) for x in np.clip(g, *PANO_GAINS)]
+
+
+def blend(frames: list):
+    """Frames, (picture (rows, W, 3) uint8, weight (rows, W), gain), each spread over the whole band, blended by levels of
+    detail (a Laplacian pyramid each, PANO_BANDS deep): each level a mix of the frames by their weights to the power
+    PANO_SHARP, smoothed as much as that level is, so fine detail comes from one frame and colour changes slowly across
+    a seam. The picture wraps round at its left and right. Pixels no frame weighs are left black."""
+    import cv2
+    import numpy as np
+    width = frames[0][0].shape[1]
+    pad = min(width // 4, 2 ** PANO_BANDS * 4)
+
+    def wrap(a):
+        return np.concatenate([a[:, -pad:], a, a[:, :pad]], axis=1)
+
+    total = sum(w.astype(np.float64) ** PANO_SHARP for _, w, _ in frames)
+    total[total == 0] = 1
+    bands = sums = None
+    for picture, w, g in frames:
+        share = wrap((w.astype(np.float64) ** PANO_SHARP / total).astype(np.float32))
+        G, M = [wrap(picture.astype(np.float32) * np.float32(g))], [share]
+        for _ in range(PANO_BANDS):
+            G.append(cv2.pyrDown(G[-1]))
+            M.append(cv2.pyrDown(M[-1]))
+        L = [G[k] - cv2.pyrUp(G[k + 1], dstsize=G[k].shape[1::-1]) for k in range(PANO_BANDS)] + [G[-1]]
+        mine = [band * m[..., None] for band, m in zip(L, M)]
+        if bands is None:
+            bands, sums = mine, M
+        else:
+            bands = [a + c for a, c in zip(bands, mine)]
+            sums = [a + c for a, c in zip(sums, M)]
+    # each level over the share of it that's anything, so that where no frame looked doesn't darken what's beside it
+    bands = [band / np.maximum(s, 1e-6)[..., None] for band, s in zip(bands, sums)]
+    out = bands[-1]
+    for k in range(PANO_BANDS - 1, -1, -1):
+        out = cv2.pyrUp(out, dstsize=bands[k].shape[1::-1]) + bands[k]
+    return out[:, pad:-pad]
 
 
 def write(path: Path, means, scales, quats, colors, opacity) -> None:

@@ -305,5 +305,24 @@ with tempfile.TemporaryDirectory() as td:
     assert (pic[lat < math.radians(-9)][..., 3] == 0).all(), "and the ground near by"
     ahead = (np.abs(lo) < 0.1) & (la > math.radians(-5)) & (la < math.radians(5))
     assert (pic[ahead][:, 3] == 0).all() and (pic[(np.abs(np.abs(lo) - math.pi) < 0.1) & (np.abs(la) < 0.08)][:, 3] > 200).all(), "the rock left out, what's behind kept"
+    # two turns either side of the rock, one darker (taken a moment later, the light changed): where they hand over, at
+    # the rock's outline as each saw it, no step in brightness, but evened out and blended
+    for k, v in enumerate(views):
+        if k % 2:
+            f = job / "scenery" / v["name"]
+            cv2.imwrite(str(f), (cv2.imread(str(f)).astype(float) * 0.7).astype(np.uint8), [cv2.IMWRITE_JPEG_QUALITY, 98])
+    turns = [{**v, "viewmat": (np.asarray(v["viewmat"]) @ np.array([[1, 0, 0, -0.6 if k % 2 else 0.6], [0, 1, 0, 0], [0, 0, 1, 0],
+                                                                       [0, 0, 0, 1.0]])).tolist()} for k, v in enumerate(views)]
+    got = splat.panorama(job, {"views": turns, "box": [[-0.4, -0.5, 1.0], [0.4, 1.0, 3.5]]}, job / splat.PANO_FILE, width=512)
+    assert got["version"] == splat.PANO_VERSION and min(got["gains"]) > 1.1 * max(g for g in got["gains"] if g < 1.05) or \
+        max(got["gains"]) / min(got["gains"]) > 1.3, got["gains"]
+    pic = np.asarray(Image.open(job / splat.PANO_FILE)).astype(float)
+    band = (np.abs(lat - 0.1) < 0.05)
+    lum = pic[band][..., :3].mean(axis=-1)
+    solid = (pic[band][..., 3] > 250).all(axis=0)
+    cols = lum.mean(axis=0)
+    jumps = np.abs(np.diff(cols))[solid[1:] & solid[:-1]]
+    wants = np.abs(np.diff(want[band].mean(axis=-1).mean(axis=0)))
+    assert jumps.max() < 8 + 3 * wants.max(), (jumps.max(), wants.max())      # 42 when stitched by weights alone (before Dec 5)
 print("the panorama OK")
 print("ALL SPLAT TESTS PASSED")

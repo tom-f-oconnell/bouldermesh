@@ -13592,9 +13592,10 @@ def scenery_done(pid: str) -> tuple[dict, int]:
 
 def sceneries_left() -> int:
     """At the start: captures whose scenery has all come and whose mesh is made, with none fitted or found unfit for
-    that mesh (the queue isn't kept over a restart, and a fit that failed may go now), queued again, and those asked
-    for on the admin page (SCENERY_ASKED) first, as they were. A machine still on one when the server stopped is
-    taken up from (pullwork.LASTING). How many."""
+    that mesh (the queue isn't kept over a restart, and a fit that failed may go now), or whose panorama was stitched
+    as panorama() no longer does (pano_outdated()), queued again, and those asked for on the admin page
+    (SCENERY_ASKED) first, as they were. A machine still on one when the server stopped is taken up from
+    (pullwork.LASTING). How many."""
     n = 0
     for done in PROJECTS.glob(f"*/scenery/{SCENERY_DONE}"):
         pid = done.parent.parent.name
@@ -13605,7 +13606,13 @@ def sceneries_left() -> int:
             continue
         proj = q("SELECT status, mesh_id FROM projects WHERE id=?", pid, one=True)
         mid = proj and proj["status"] == "done" and proj["mesh_id"]
-        if not mid or not (MESHES / mid / "cameras.json").exists() or (MESHES / mid / splat_mod.RECORD).exists():
+        if not mid or not (MESHES / mid / "cameras.json").exists():
+            continue
+        if pano_outdated(mid):
+            queue_scenery(pid)
+            n += 1
+            continue
+        if (MESHES / mid / splat_mod.RECORD).exists():
             continue
         try:
             tried = json.loads((done.parent / SCENERY_TRIED).read_text()).get("mesh")
@@ -13615,6 +13622,16 @@ def sceneries_left() -> int:
             queue_scenery(pid)
             n += 1
     return n
+
+
+def pano_outdated(mid: str) -> bool:
+    """Whether a mesh's fitted scenery has a panorama stitched before splat.PANO_VERSION (only those are fitted again:
+    the panorama's frames aren't kept apart from the fit's)."""
+    try:
+        pano = json.loads((MESHES / mid / splat_mod.RECORD).read_text()).get("pano")
+    except (OSError, ValueError, AttributeError):
+        return False
+    return isinstance(pano, dict) and (MESHES / mid / splat_mod.PANO_FILE).exists() and (pano.get("version") or 1) < splat_mod.PANO_VERSION
 
 
 def queue_scenery(pid: str, mid: str | None = None, prio: float | None = None) -> None:

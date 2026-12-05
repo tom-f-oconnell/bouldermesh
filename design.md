@@ -2890,6 +2890,15 @@ its torch, in a stage with CUDA's compiler. A phone gets `scene-small.splat`, th
 panorama (`scene-pano.webp`, equirectangular in the mesh's frame, transparent where nothing was seen) is drawn behind
 the splat, over the drawn sky and ground.
 
+**Seams in the panorama.** A capture may turn on two spots metres apart (The Crack's, either side of the rock), each
+leaving out the rock as it saw it, so one turn hands over to the other at the rock's outline: things near by don't
+line up there, and frames a minute apart differ in light. Stitched by weights alone that was hard vertical lines. Since
+Dec 5 (`PANO_VERSION` 2) each frame counts less over 6 degrees towards the rock's outline, frames' brightness is evened
+out where they overlap (gain compensation), and they're blended by levels of detail (multiband): colour changes slowly
+across a seam, fine detail comes from one frame, so nothing ghosts. Captures with older panoramas are fitted again at
+the server's start (`pano_outdated()`). What it can't fix is the parallax itself: a boulder 5 m off sits in different
+directions from the two spots, so detail may still not continue across the seam.
+
 ### The ground by a capture's mesh (`backend/ground.py`)
 
 A capture's photos often show only part of a rock, so its mesh ends above the ground, and the person for scale, stood at
