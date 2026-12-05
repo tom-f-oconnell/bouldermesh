@@ -9349,8 +9349,14 @@ function fileEl(x, preload){
 // the browser's own HLS (iPhones before iOS 17.1), else the original. e.hlsStart(t) starts loading and playing from t:
 // those loaded ahead get their playlists only until then
 function fileStream(e, x, now){
-  let hls = null, ready = false, loading = false, want = null, tries = 0;
+  let hls = null, ready = false, loading = false, want = null, tries = 0, mended = 0;
   const play = () => e.play().catch(() => {});
+  const original = () => {     // the original, as before: any stream that won't play (Dec 4: the page's rules refused hls.js's blob: media)
+    const t = e.currentTime;
+    if (hls) { hls.destroy(); hls = null; }
+    if (e.src === x.play || e.src.endsWith(x.play)) return;
+    e.src = x.play; seekFile(e, t); if (loading || !e.paused) play();
+  };
   const go = () => {     // once it's known how it plays: start loading (hls.js: from where it's asked to play) and play
     if (hls && !loading) { loading = true; hls.startLoad(Math.max(0, want || 0)); }
     else if (!hls) e.preload = 'auto';
@@ -9364,12 +9370,15 @@ function fileStream(e, x, now){
       hls.on(Hls.Events.ERROR, (_, d) => {
         if (!d.fatal) return;
         if (d.type === Hls.ErrorTypes.NETWORK_ERROR && loading && tries++ < 3) hls.startLoad();
-        else if (d.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
-        else { const t = e.currentTime; hls.destroy(); hls = null; e.src = x.play; seekFile(e, t); if (loading) play(); }     // the original, as before
+        else if (d.type === Hls.ErrorTypes.MEDIA_ERROR && mended++ < 1) hls.recoverMediaError();
+        else original();
       });
       hls.loadSource(x.stream); hls.attachMedia(e);
       e.hlsDestroy = () => hls?.destroy();
-    } else e.src = nativeHls() ? x.stream : x.play;
+    } else if (nativeHls()) {
+      e.src = x.stream;
+      e.addEventListener('error', () => { if (e.src.includes('/beta/stream/')) { loading = true; original(); } }, { once: true });
+    } else e.src = x.play;
     ready = true;
     e.dispatchEvent(new Event('hlsready'));
     if (now && !loading && want === null) e.hlsStart(null);

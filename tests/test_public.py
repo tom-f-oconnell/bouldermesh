@@ -419,7 +419,7 @@ def with_token(tmp: Path) -> None:
         soon(lambda: next(m for m in req(B, "GET", "/api/meshes")[2] if m["id"] == mid)["splat"] is True, "its splat listed")
         st, h, body = req(B, "GET", f"/meshes/{mid}/scene.splat")
         assert st == 200 and h["Content-Type"] == "application/octet-stream" and len(body) == 64 and "Content-Disposition" not in h, h
-        assert "worker-src 'self' blob:" in csp and "'wasm-unsafe-eval'" in csp and "'unsafe-eval'" not in csp.replace("'wasm-unsafe-eval'", ""), csp
+        assert "worker-src 'self' blob:" in csp and "media-src 'self' blob:" in csp and "'wasm-unsafe-eval'" in csp and "'unsafe-eval'" not in csp.replace("'wasm-unsafe-eval'", ""), csp
         assert req(B, "GET", f"/meshes/{mid}/evil.html")[0] == 404
         st, h, body = req(B, "GET", f"/meshes/{mid}/tex.png")
         assert st == 200 and h["Content-Type"] == "image/png" and body == PNG and h["Cache-Control"].startswith("public") and "Content-Disposition" not in h, h
