@@ -1501,6 +1501,13 @@ or without the editing token. They're kept as plain text in `data/feedback.jsonl
 bug report*). The viewer's *Report a problem* button, beside its notes' button, opens the form as a bug report about
 the mesh in view, whose id is kept with it.
 
+Editors can also mark one bad part of a mesh (a texture seam, a hole, a blur) for fixing: in its editor (the pencil
+button over the view), pick **Mark bad** and draw round the part. A box then asks what's wrong, with a few common
+reasons to pick and a note, both optional. Nothing on the mesh changes. Each mark keeps the mesh's own faces inside the
+line, the view as it was drawn and who marked it, in `data/marks/`. The admin page lists them under *Areas marked bad*
+on its Site tab, each with a link that opens the mesh from the same view with the area lit up in pink. Tick *Dealt with*
+once it's fixed.
+
 The coloured versions are made per vertex from the photos free to copy, so they're less sharp than a
 texture, and grey where none of those photos sees the rock. Meshes built before Nov 3 need rebuilding
 first, as they didn't keep their cameras' lenses.
@@ -1891,6 +1898,7 @@ Security, then WAF, then *Rate limiting rules* (or *Security rules*, then a rate
     backend/ground.py              the ground by a capture's mesh, from the points its phone tracked
     backend/boards.py              training boards: the boards listed, their layouts (kept in the data, not here), jobs that find footage
     backend/devshow.py             the admin page's Dev tab; deploy/show.py puts things on it
+    backend/marks.py               areas of meshes editors mark as bad (the editor's Mark bad tool), kept for review
     backend/devasks.py             what the owner's tools ask of volunteers (videos, searches); deploy/ask.py asks and copies
     backend/settings.py            the admin page's settings, and credentials kept encrypted
     backend/volunteers.py          volunteers fetching YouTube videos: their tokens, the queue, and their port
@@ -2030,6 +2038,9 @@ accepted. `GET /api/status` says which (`editing`: open, token or none, and `edi
                                                         the site (not other sites' pages; 4,000 characters, 5 an hour an
                                                         address, 200 a day in all): control and invisible characters
                                                         removed, kept in data/feedback.jsonl, and notified through ntfy
+    POST /api/meshes/<id>/marks {lod?, count, faces, kind?, note?, camera?, image?}   editors: an area marked bad, as its faces in
+                                                        the copy shown (as cleanup/edit takes them), kept as the mesh's own
+    GET  /api/meshes/<id>/marks[/<mark>?lod=&count=]    editors: the marks on a mesh, or one, with its faces in a copy's order
     POST /api/client-errors {kind, message, mesh?, file?, page?, source?, gpu?, build?}   what failed in a visitor's browser, from anyone
                                                         viewing the site (not other sites' pages; 8 KB, 20 in 10 min an address):
                                                         kept in data/client-errors.jsonl; `python3 cli.py client-errors` lists them
@@ -2127,6 +2138,7 @@ gets every optional check; the tests also pass without them.
     python3 tests/test_mesh_list.py   # offline: the kept list of meshes: fresh, older while made again, a change waited for
     python3 tests/test_ground.py      # offline: the ground by a capture's mesh, from its phone's tracked points
     python3 tests/test_devshow.py     # offline: the admin page's Dev tab, and what's put up on it
+    python3 tests/test_marks.py       # offline: areas marked bad, from any copy, given back in another's order, ticked off
     python3 tests/test_devasks.py     # offline: asks of volunteers from the owner's tools, their statuses, and deploy/ask.py
     python3 tests/test_boards.py      # offline: a made-up board lined up with its layout from a known camera (experiments/boards)
     python3 tests/test_board_models.py  # offline: a made-up board's heights, its holds cut out by shape, and a board put together again

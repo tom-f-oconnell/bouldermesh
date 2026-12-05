@@ -211,6 +211,9 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   dialog.danger-ask{max-width:420px;background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:14px}
   dialog.danger-ask::backdrop{background:rgba(0,0,0,.45)} dialog.danger-ask p{color:var(--mute);font-size:13px;white-space:pre-line} dialog.danger-ask .row{gap:8px}
   dialog.danger-ask .yes{background:var(--bad);color:#fff;border-color:var(--bad);font-weight:600}
+  dialog.markask{margin:auto auto 16px}   /* low on the screen, off the area lit up, which is mostly in the middle */
+  dialog.markask .yes{background:var(--acc);color:var(--acc-fg);border-color:var(--acc)} dialog.markask .kinds{display:flex;flex-wrap:wrap;gap:4px 14px;margin:0 0 8px;font-size:13px}
+  dialog.markask textarea{width:100%;box-sizing:border-box;margin:0 0 10px}
   .maplegend{background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:12px;display:flex;gap:10px}
   .maplegend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px;vertical-align:-1px;opacity:.85}
   .areas-list{border-top:1px solid var(--line)}   /* where the box above (open or closed) ends and the areas begin */
@@ -2984,7 +2987,7 @@ let piecesOpen = null;      // the mesh whose stray pieces are listed: folded aw
 function renderPieces(){
   const el = $('#pieces');
   $('#viewer').classList.toggle('cutting', !!pieces?.editing && !pieces.deleted);
-  if (!pieces || (!pieces.deleted && pieces.record.pieces.length < 2) || (!pieces.editing && !pieces.deleted && !mayEditMesh(pieces.id))) { el.style.display = 'none'; return; }
+  if (!pieces || (!pieces.deleted && pieces.record.pieces.length < 2 && !editor) || (!pieces.editing && !pieces.deleted && !mayEditMesh(pieces.id))) { el.style.display = 'none'; return; }
   el.style.display = 'block';
   el.classList.toggle('closed', !pieces.editing && !pieces.deleted);
   syncTool();
@@ -2999,7 +3002,7 @@ function renderPieces(){
   const r = pieces.record, hide = new Set(r.removed), hiddenFaces = r.pieces.filter(p => hide.has(p.id)).reduce((t, p) => t + p.faces, 0);
   const pct = 100 * hiddenFaces / r.faces, what = r.removed.length ? `${r.removed.length} stray piece${r.removed.length === 1 ? '' : 's'} hidden, ${pct < 0.1 ? 'under 0.1' : pct.toFixed(1)}% of faces.` : 'No pieces hidden.';
   if (!pieces.editing) {
-    el.innerHTML = `<button class="sm sec edit" aria-label="Edit its stray pieces" title="Edit its stray pieces: ${what}">${PENCIL_ICON}</button>`;
+    el.innerHTML = `<button class="sm sec edit" aria-label="Edit its stray pieces" title="Edit its stray pieces: ${what}${editor ? ' Or mark a bad area of it, for fixing.' : ''}">${PENCIL_ICON}</button>`;
     el.querySelector('.edit').onclick = () => {     // the view stays as it is: See everything frames it all
       if (pieces.slim) return viewMesh(pieces.id);     // opened as a visitor: again, with what editing needs (slimPieces())
       if (tiling) { stopTiles(); if (detailLoad) { detailLoad.abort.abort(); detailLoad = null; } showDetail(''); }    // edited on the copy, not tiles
@@ -3007,15 +3010,15 @@ function renderPieces(){
     };
     return;
   }
-  const tools = Object.entries(TOOLS).map(([k, t]) => `<button data-tool="${k}" class="${editTool === k ? 'on' : ''}" title="${esc(t.help)}">${t.label}</button>`).join('');
-  const needsAll = editTool !== 'move' && simplifiedCopy(pieces.lod);
+  const tools = Object.entries(TOOLS).filter(([k]) => k !== 'mark' || editor).map(([k, t]) => `<button data-tool="${k}" class="${editTool === k ? 'on' : ''}" title="${esc(t.help)}">${t.label}</button>`).join('');
+  const needsAll = editTool !== 'move' && editTool !== 'mark' && simplifiedCopy(pieces.lod);
   el.innerHTML = `<div class="phead"><div class="narrow">${pieces.busy ? '<b>Working on it…</b>' : pieces.pending ? '<b>A machine is working out your last change…</b>' : esc(TOOLS[editTool].help)}</div><button class="sm done">Done</button></div>
     <div class="row"><span class="seg tools">${tools}</span></div>${editTool === 'hide' ? `<div class="row narrow"><label title="Also hide the faces behind the nearest surface, inside the line"><input type="checkbox" class="behind" ${hideBehind ? 'checked' : ''}> and what's behind</label></div>` : ''}
     ${needsAll ? '<div class="row narrow"><small>This needs every face, and only a simplified copy is loaded.</small><button class="sm sec all">Load all faces</button></div>' : ''}
     <div class="row narrow"><button class="sm sec undo" ${r.undo && !pieces.busy && !pieces.pending ? '' : 'disabled'} title="Take back the last change">Undo</button><button class="sm sec fit">See everything</button><button class="sm sec redo">Back to automatic</button><button class="sm sec del" title="Show the whole mesh again. Its files were never changed.">Remove cleanup</button></div>
     <div class="foldrow narrow">${what}${head}</div>${!open ? '' : `<div class="list">${r.pieces.slice(0, 200).map(p => `<span>${hide.has(p.id) ? '<s>' : ''}${pieceLabel(p)}${hide.has(p.id) ? '</s>' : ''}</span><button class="sm sec" data-piece="${p.id}">${hide.has(p.id) ? 'Show' : 'Hide'}</button>`).join('')}</div>`}`;
   bindFold();
-  el.querySelector('.done').onclick = () => { pieces.editing = false; applyPieces(); renderPieces(); refreshMeshes(); };
+  el.querySelector('.done').onclick = () => { pieces.editing = false; clearMarked(); applyPieces(); renderPieces(); refreshMeshes(); };
   el.querySelector('.undo').onclick = undoCleanup;
   el.querySelector('.fit').onclick = fitEverything;
   el.querySelector('.redo').onclick = redoCleanup;
@@ -3083,6 +3086,7 @@ const TOOLS = {
   cut: { label: 'Cut', help: 'Draw a line across the mesh to cut through everything under it. Then click a part to hide it. Right-drag or two fingers move the view.' },
   hide: { label: 'Hide area', help: 'Draw around faces to hide them: the nearest surface only, unless "and what\'s behind" is ticked. Click a piece to hide or show it.' },
   show: { label: 'Show area', help: 'Draw around hidden (red) faces to show them again, whatever is in front of them.' },
+  mark: { label: 'Mark bad', help: 'Draw around a bad part (a texture seam, a hole, a blur) to note it for fixing, saying why if you like. Nothing on the mesh changes.' },
 };
 let editTool = 'move', hideBehind = false;
 const simplifiedCopy = lod => lod === 'preview' || lod === 'middle';    // fewer faces than the mesh has: not for editing
@@ -3122,7 +3126,7 @@ for (const t of ['pointerup', 'pointercancel']) renderer.domElement.addEventList
   if (!stroke || ev.pointerId !== stroke.id) return;
   const s = stroke;
   stroke = null;
-  if (t === 'pointerup' && s.moved) finishStroke(s); else drawStroke();   // not moved: a click, which picks a piece
+  if (t === 'pointerup' && s.moved) (editTool === 'mark' ? markArea : finishStroke)(s); else drawStroke();   // not moved: a click, which picks a piece
 });
 async function finishStroke(s){
   const op = editTool;
@@ -3144,6 +3148,103 @@ async function finishStroke(s){
       : 'That cut didn\'t split anything off: a cut has to cross a piece from edge to edge, or meet other cuts', rec.made || op !== 'cut' ? 3000 : 6000);
   } catch (e) { toast(e.message, 6000); }
   finally { if (pieces) { pieces.busy = false; renderPieces(); } strokeSvg.innerHTML = ''; }
+}
+// ---- marking an area of a mesh as bad, for review and fixing (backend/marks.py): drawn round like Hide area (the
+// nearest surface only, faces shown), on any copy, a preview's faces standing for those they were made from. Sent with
+// why, if said, and a picture of the view with the line on it; the admin page's Site tab lists them. Nothing changes.
+const MARK_KINDS = { seam: 'Texture seam', blur: 'Blurry texture', texture: 'Wrong texture', hole: 'Hole', surface: 'Wrong surface', other: 'Other' };
+const MARK_PICTURE = 1280;      // the widest the picture of the view is sent
+let marked = null;      // {id: the mesh, group: what lights up a mark's faces, in the scene}
+async function markArea(s){
+  const id = pieces.id;
+  try {
+    if (s.points.length < 3) throw new Error('Draw all the way around the bad part');
+    pieces.busy = 'Finding the faces…'; renderPieces();
+    await new Promise(r => requestAnimationFrame(() => setTimeout(r)));
+    const was = hideBehind;
+    hideBehind = false;
+    let chosen;
+    try { chosen = chooseFaces('hide', s.points); } finally { hideBehind = was; }
+    if (!chosen.count) throw new Error('No faces of the mesh inside that line');
+    const image = viewPicture(s.points), camera = cameraPose();
+    pieces.busy = false; renderPieces();
+    showMarked(id, chosen.bits);
+    const said = await askMark(chosen.count);
+    if (!said) { clearMarked(); return; }
+    await api(`/api/meshes/${id}/marks`, { method: 'POST', json: { lod: pieces.lod, count: pieces.total, faces: await gzipBase64(chosen.bits),
+      kind: said.kind, note: said.note, camera, image } });
+    toast('Marked, for review on the admin page. Thank you!', 4000);
+  } catch (e) { clearMarked(); toast(e.message, 6000); }
+  finally { if (pieces) { pieces.busy = false; renderPieces(); } strokeSvg.innerHTML = ''; }
+}
+// The view as it is, with the line drawn round the area, as a JPEG data URL
+function viewPicture(points){
+  const c = renderer.domElement;
+  renderer.render(scene, camera);     // read at once, before the frame is cleared
+  const k = Math.min(1, MARK_PICTURE / c.width), out = document.createElement('canvas');
+  out.width = Math.round(c.width * k); out.height = Math.round(c.height * k);
+  const g = out.getContext('2d'), sx = out.width / c.clientWidth, sy = out.height / c.clientHeight;
+  g.drawImage(c, 0, 0, out.width, out.height);
+  g.strokeStyle = '#ff2bd6'; g.lineWidth = 3; g.setLineDash([8, 5]);
+  g.beginPath(); points.forEach(([x, y], i) => i ? g.lineTo(x * sx, y * sy) : g.moveTo(x * sx, y * sy)); g.closePath(); g.stroke();
+  return out.toDataURL('image/jpeg', 0.85);
+}
+// What's wrong there: one of MARK_KINDS (or none) and a note, both optional. Resolves {kind, note}, or null if cancelled
+function askMark(faces){
+  return new Promise(done => {
+    const dlg = document.createElement('dialog'); dlg.className = 'danger-ask markask';
+    dlg.innerHTML = `<b>What's wrong here?</b><p>${faces.toLocaleString()} faces, lit up in pink. Saying why is optional.</p>
+      <div class="kinds">${Object.entries(MARK_KINDS).map(([k, label]) => `<label><input type="radio" name="markkind" value="${k}"> ${esc(label)}</label>`).join('')}</div>
+      <textarea rows="3" maxlength="2000" placeholder="Anything else about it (optional)"></textarea>
+      <div class="row"><span class="grow"></span><button class="sec no">Cancel</button><button class="yes">Mark it</button></div>`;
+    const end = v => { dlg.close(); dlg.remove(); done(v); };
+    dlg.querySelector('.no').onclick = () => end(null);
+    dlg.querySelector('.yes').onclick = () => end({ kind: dlg.querySelector('input[name=markkind]:checked')?.value || '', note: dlg.querySelector('textarea').value.trim() });
+    dlg.addEventListener('cancel', ev => { ev.preventDefault(); end(null); });
+    document.body.append(dlg); dlg.showModal(); dlg.querySelector('textarea').focus();
+  });
+}
+// A mark's faces lit up over the copy shown (a bit each of pieces' faces), until another's shown or editing's done
+function showMarked(id, bits){
+  clearMarked();
+  if (!pieces?.parts || pieces.id !== id) return;
+  const group = new THREE.Group(), mat = new THREE.MeshBasicMaterial({ color: 0xff2bd6, transparent: true, opacity: .5, depthWrite: false,
+    side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  for (const part of pieces.parts) {
+    const n = part.faces.length / 3, idx = [];
+    for (let f = 0; f < n; f++) { const g = part.start + f; if (bits[g >> 3] & (1 << (g & 7))) idx.push(part.faces[3 * f], part.faces[3 * f + 1], part.faces[3 * f + 2]); }
+    if (!idx.length) continue;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', part.mesh.geometry.attributes.position);
+    geo.setIndex(idx);
+    const o = new THREE.Mesh(geo, mat);
+    part.mesh.updateMatrixWorld(true);
+    o.matrixAutoUpdate = false; o.matrix.copy(part.mesh.matrixWorld);
+    group.add(o);
+  }
+  scene.add(group);
+  marked = { id, group };
+  const watch = setInterval(() => { if (marked?.group !== group) clearInterval(watch); else if (shownMesh !== id) clearMarked(); }, 1000);
+}
+function clearMarked(){
+  if (!marked) return;
+  scene.remove(marked.group);
+  marked.group.traverse(o => o.geometry?.setIndex(null));
+  marked = null;
+}
+// An editor's link to a mark (/m/<mesh>?mark=<id>, from the admin page): the view it was drawn from, its faces lit up
+async function openMark(id, mark){
+  if (!editor || shownMesh !== id) return;
+  try {
+    const q = pieces?.id === id && pieces.parts ? `?lod=${pieces.lod || ''}&count=${pieces.total}` : '';
+    const r = await api(`/api/meshes/${id}/marks/${mark}${q}`);
+    if (r.camera) lookFrom(r.camera);
+    if (r.bits) {
+      const buf = await new Response(new Blob([Uint8Array.from(atob(r.bits), c => c.charCodeAt(0))]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+      showMarked(id, new Uint8Array(buf));
+    }
+    viewNote(`Marked bad by ${r.by || '?'}${r.kind ? `: ${MARK_KINDS[r.kind] || r.kind}` : ''}${r.note ? ` (${r.note})` : ''}${r.resolved ? '. Dealt with since.' : ''}`);
+  } catch (e) { toast(`That mark wouldn't open: ${e.message}`, 8000); }
 }
 async function gzipBase64(bytes){
   if (typeof CompressionStream === 'undefined') throw new Error('This browser is too old to send that');
@@ -8271,7 +8372,7 @@ async function openFromAddress(){
     takeRows(r.rows);
     if (addressGivenWay('link')) return;
     if (newest) newestLink = r.id;      // the server's newest version of it that's ours to see
-    if (kind === 'm') return await openExact(newest ? r.id : key, q.get('from'), r);
+    if (kind === 'm') { await openExact(newest ? r.id : key, q.get('from'), r); if (q.get('mark')) await openMark(newest ? r.id : key, q.get('mark')); return; }
     if (kind === 'b') return pickBoulder(r, true);
     if (!(await viewClimbMesh(r.id, 'link'))) { if (embedMode) return; await pageListed; navOnce = true; return openClimb(r.id); }
     // ?details (a new tab of its card, from a Ctrl-click): its card as well, where the address's kept

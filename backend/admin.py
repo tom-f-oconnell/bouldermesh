@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Callable
 
 import devshow
+import marks
 
 PAGE = Path(__file__).resolve().parents[1] / "frontend" / "admin.html"
 ICON = PAGE.with_name("favicon-admin.svg")     # the page's own, as this server serves nothing else of frontend/
@@ -47,9 +48,10 @@ class Context:
     """What the admin page can see and do, given by the server."""
 
     def __init__(self, settings, state: Callable[[], dict], apply: Callable[[], None],
-                 actions: dict[str, Callable[[dict], dict]], dev: Path | None = None):
+                 actions: dict[str, Callable[[dict], dict]], dev: Path | None = None, marks: Path | None = None):
         self.settings, self.state, self.apply, self.actions = settings, state, apply, actions
         self.dev = dev      # what agents put up, for the Dev tab (devshow.py)
+        self.marks = marks  # areas of meshes editors marked as bad, with pictures of them (marks.py)
 
 
 def handler_for(ctx: Context, password: str | None):
@@ -134,6 +136,10 @@ def handler_for(ctx: Context, password: str | None):
                 rec = devshow.load(ctx.dev, parts[1])
                 if rec:
                     return self._send(200, devshow.page(rec).encode(), "text/html; charset=utf-8", devshow.PAGE_CSP)
+            if ctx.marks and parts[0] == "marks" and len(parts) == 3 and parts[2].endswith(".jpg"):
+                found = marks.image(ctx.marks, parts[1], parts[2].removesuffix(".jpg"))
+                if found:
+                    return self._send_file(found, "image/jpeg", CSP)
             if ctx.dev and parts[0] == "dev" and len(parts) == 3:
                 found = devshow.find(ctx.dev, parts[1], parts[2])
                 if found:

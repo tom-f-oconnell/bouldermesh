@@ -69,6 +69,8 @@
   .bars .row.away .bar{background:var(--mute);opacity:.55} .bars .row.away .name{color:var(--mute)} .bars .row.sub .name{padding-left:14px}
   .bars .row{display:contents} .bars .row:hover .name,.bars .row:hover .fig{color:var(--fg)} .bars .row:hover .bar{filter:brightness(1.15)}
   #msg{position:fixed;bottom:14px;right:14px;background:var(--panel);border:1px solid var(--line);padding:10px 14px;border-radius:8px;display:none;max-width:420px}
+  .mk{display:flex;gap:10px;align-items:flex-start} .mk img{width:240px;max-width:40%;border-radius:4px;cursor:zoom-in} .mk img.big{width:100%;max-width:none;cursor:zoom-out}
+  .mk.done{opacity:.55}
   .fb{border-top:1px solid var(--line);padding:8px 0} .fb .note{margin:0 0 4px} .fbtext{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
   .aws,.ssh,.pull{display:none}
   body.p-aws .aws, body.p-ssh .ssh, body.p-pull .pull{display:block}
@@ -566,6 +568,12 @@
     <h2>Comments and bug reports</h2>
     <div class="note" id="fb-note"></div>
     <div id="fb-list"></div>
+  </section>
+  <section id="marks">
+    <h2>Areas marked bad</h2>
+    <div class="note" id="marks-note"></div>
+    <label class="choice"><input type="checkbox" id="marks-done"> Show those dealt with too</label>
+    <div id="marks-list"></div>
   </section>
   </div>
   <div class="pane" id="tab-people" role="tabpanel" aria-labelledby="tabbtn-people">
@@ -1236,6 +1244,7 @@ function render(s){
            <figure>${nt.qr_link}<figcaption><b>iPhone</b> (or a browser): opens the topic's page; in the ntfy app, subscribe to the topic named at the end of its address</figcaption></figure></div>` : '')
       : 'Make new topics first: two long random names, one for notifications and one for the buttons\' replies.')
     + (nt.last_error ? `<div class="bad">${esc(nt.last_error)}</div>` : '') + (nt.waiting_summary ? `<div>${nt.waiting_summary} registration(s) waiting for the next summary.</div>` : '');
+  renderMarks(s.marks, s.pairing?.site_url);
   renderPairing(s.pairing);
   renderPeople(s.users, s.pairing?.site_url);
   renderAddresses(s.addresses);
@@ -1426,6 +1435,7 @@ function renderBadges(s){
   let site = fb.filter(f => t(f) > seenT).length;
   if (!$('#tab-site').hidden && site) { try { localStorage.setItem('admin.fbSeen', newestFb); } catch (e) {} site = 0; }
   wait('site', '#feedback', site, `${many(site, 'comment or bug report', 'comments or bug reports')} you haven't seen yet`);
+  wait('site', '#marks', s.marks?.open || 0, `${many(s.marks?.open || 0, 'area', 'areas')} of meshes marked bad, not dealt with yet`);
   // several things in one box or tab: their counts added up, or "!" if any of them is something wrong
   const mark = (b, ws) => {
     b.hidden = !ws.length;
@@ -1916,6 +1926,27 @@ for (const [b, action, ask] of [['#vol-skipped', 'volunteers-skipped'], ['#vol-d
 let pairMade = 0;    // when the QR showing was made (the server's clock), if one is
 // People: the accounts, the invites not yet used, and one account's role, areas and quota being changed
 let peopleEditing = null, peopleDrawnFor = null;     // the account being changed: the table isn't redrawn meanwhile
+// Areas of meshes editors marked as bad in the main site's editor (backend/marks.py): the view as they drew it, why, and
+// a link that opens the mesh there with the area lit up. Ticked off once dealt with
+let marksState = null, marksSite = null;
+function renderMarks(m, site){
+  if (!m) return;
+  marksState = m; marksSite = site || marksSite;
+  const all = m.recent || [], shown = $('#marks-done').checked ? all : all.filter(r => !r.resolved);
+  $('#marks-note').textContent = all.length ? `${m.open} not dealt with yet, of ${all.length}; the newest first. Editors mark them with the Mark bad tool in a mesh's editor (its pencil button).`
+    : 'None yet. Editors mark them with the Mark bad tool in a mesh\'s editor (its pencil button).';
+  const base = (marksSite || 'https://boulderme.sh').replace(/\/$/, '');
+  $('#marks-list').innerHTML = shown.map(r => `<div class="fb mk${r.resolved ? ' done' : ''}">${r.image ? `<img src="/marks/${esc(r.mesh)}/${esc(r.id)}.jpg" alt="The view as it was marked">` : ''}<div>
+    <div class="note">${esc(fmtFbTime(r.time * 1000))} · ${esc(r.by || '?')} · <a href="${esc(base)}/m/${esc(r.mesh)}?mark=${esc(r.id)}" target="_blank" rel="noopener">${esc(base)}/m/${esc(r.mesh)}?mark=${esc(r.id)}</a> · ${r.faces.toLocaleString()} faces${r.lod ? ` (marked on its ${esc(r.lod)} copy)` : ''}</div>
+    <div class="fbtext">${r.kind ? `<b>${esc(m.kinds[r.kind] || r.kind)}</b>${r.note ? ': ' : ''}` : ''}${esc(r.note || (r.kind ? '' : '(no reason given)'))}</div>
+    <label class="choice"><input type="checkbox" data-mark="${esc(r.mesh)}/${esc(r.id)}" ${r.resolved ? 'checked' : ''}> Dealt with</label></div></div>`).join('');
+  document.querySelectorAll('#marks-list img').forEach(i => { i.onclick = () => i.classList.toggle('big'); });
+  document.querySelectorAll('#marks-list [data-mark]').forEach(b => b.onchange = async () => {
+    const [mesh, id] = b.dataset.mark.split('/');
+    try { renderMarks((await call('/api/admin/actions/mark-resolve', { mesh, id, done: b.checked })).marks); } catch (x) { msg(x.message, 8000); }
+  });
+}
+$('#marks-done').onchange = () => renderMarks(marksState);
 const renderPeopleOnly = r => renderPeople(r.users, r.site_url);    // the account actions answer with only People's part
 function renderAddresses(list){
   $('#addr-list').innerHTML = (list || []).length ? `<table><tr><th>Address</th><th></th><th>Since</th><th>Why</th><th></th></tr>${list.map(a => `<tr>

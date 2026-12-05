@@ -90,6 +90,7 @@ import terrain as terrain_mod  # noqa: E402
 import meshclean  # noqa: E402
 import dbconn  # noqa: E402
 import feedback as feedback_mod  # noqa: E402
+import marks as marks_mod  # noqa: E402
 import sitehealth as sitehealth_mod  # noqa: E402
 import frames  # noqa: E402
 import gyms as gyms_mod  # noqa: E402
@@ -2347,6 +2348,68 @@ def chosen_faces(mid: str, body: dict, record: dict, key: str = "faces"):
     out = np.zeros(record["faces"], bool)
     out[origin[chosen]] = True
     return out
+
+
+def copy_order(mid: str, lod: str | None):
+    """For a copy of a mesh packed for viewing (lod), the mesh's own face each of its faces came from (numpy uint32);
+    None for the mesh's own file (lod None), whose faces are its own."""
+    import numpy as np
+    if not lod:
+        return None
+    if lod not in glbpack.LODS:
+        raise ValueError(f"lod: one of {', '.join(glbpack.LODS)}")
+    row = q("SELECT filename, source FROM meshes WHERE id=?", mid, one=True)
+    mode = texture_mode(mid, row["source"]) if row else None
+    src = (viewer_glb(mid, mode, row["filename"]) or away_glb(mid, mode, row["filename"])) if row else None
+    order = glbpack.path(src, lod, faces=True, offloaded=not src.is_file()) if src else None
+    if order is None:
+        raise ValueError("this mesh's copy for viewing has changed since it was loaded: open it again")
+    return np.frombuffer(order.read_bytes(), "<u4")
+
+
+def mark_area(mid: str, body: dict, by: str) -> dict:
+    """Keep an area of a mesh an editor marked as bad (marks.py): its faces chosen in the viewer, as chosen_faces() takes
+    them, from any copy of it (a preview's faces stand for those they were simplified from), with why and the view."""
+    import numpy as np
+    chosen = chosen_faces(mid, {**body, "lod": None}, {})
+    order = copy_order(mid, body.get("lod"))
+    if order is not None and len(order) != len(chosen):
+        raise ValueError("the faces chosen don't match this mesh's copy: open it again")
+    faces = np.flatnonzero(chosen) if order is None else order[chosen]
+    picture = None
+    if body.get("image"):
+        try:
+            picture = base64.b64decode(str(body["image"]).split(",", 1)[-1], validate=True)
+        except ValueError as e:
+            raise ValueError("image: a JPEG, in base64") from e
+    return marks_mod.add(MARKS, mid, faces, str(body.get("kind") or ""), str(body.get("note") or ""), body.get("camera"), picture,
+                         by, body.get("lod"))
+
+
+def mark_in_copy(mid: str, mark: str, lod: str | None, count: int) -> str:
+    """A mark's faces as a bit for each face of a copy of its mesh (count of them), gzipped, in base64, as the viewer
+    sends faces: for showing where it is."""
+    import gzip
+
+    import numpy as np
+    faces = marks_mod.faces(MARKS, mid, mark)
+    if faces is None:
+        raise ValueError("no such mark")
+    order = copy_order(mid, lod)
+    bits = np.zeros(count, bool)
+    if order is None:
+        bits[faces[faces < count]] = True
+    elif len(order) == count:
+        bits = np.isin(order, faces)
+    else:
+        raise ValueError("that isn't this mesh's copy: open it again")
+    return base64.b64encode(gzip.compress(np.packbits(bits, bitorder="little").tobytes())).decode()
+
+
+def admin_mark_resolve(body: dict) -> dict:
+    """Tick a marked area off as dealt with, or put it back (marks.py)."""
+    marks_mod.resolve(MARKS, str(body.get("mesh") or ""), str(body.get("id") or ""), bool(body.get("done")), "the admin page")
+    return {"marks": marks_mod.state(MARKS)}
 
 
 def orient_existing_meshes() -> None:
@@ -20120,6 +20183,7 @@ def record_overlap(report: dict, sender: str, editor: bool) -> bool | None:
 
 # ----------------------------------------------------------------- comments and bug reports from visitors
 FEEDBACK = DATA / "feedback.jsonl"      # one a line, as plain text (feedback.py)
+MARKS = DATA / "marks"                  # areas of meshes editors marked as bad, for review (marks.py)
 FEEDBACK_ALL = (200, 86400)             # at most this many kept from everyone together in this many seconds (CLIENT_REPORTS
                                         # has one address's), so that many addresses can't fill the file or the phone
 FEEDBACK_GAP = 60                       # seconds: at most one notification in this many; those meanwhile together after
@@ -21826,6 +21890,21 @@ class Handler(BaseHTTPRequestHandler):
             if m:
                 record = meshclean.load(served_dir(m[1]))
                 return self.send_json(cleanup_answer(m[1], record)) if record else self.send_json({"error": "no cleanup"}, 404)
+            m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/marks(?:/([0-9a-f]+))?", p)
+            if m:   # editors': the areas marked bad on it, or one, with ?lod=&count= its faces in that copy (mark_in_copy())
+                if not (self.is_editor() or self.is_owner()):
+                    return self.send_json({"error": "only editors see areas marked on meshes"}, 403)
+                if not m[2]:
+                    return self.send_json({"marks": marks_mod.listing(MARKS, m[1])})
+                rec = marks_mod.load(MARKS, m[1], m[2])
+                if not rec:
+                    return self.send_json({"error": "no such mark"}, 404)
+                try:
+                    count = int((qs.get("count") or ["0"])[0])
+                    bits = mark_in_copy(m[1], m[2], (qs.get("lod") or [""])[0] or None, count) if count > 0 else None
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 400)
+                return self.send_json({**rec, "bits": bits})
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/nearby", p)
             if m:   # the meshes around one, to show around it
                 try:
@@ -22631,6 +22710,16 @@ class Handler(BaseHTTPRequestHandler):
                 except (ValueError, MemoryError) as e:
                     return self.send_json({"error": f"can't clean up this mesh: {e}"}, 400)
                 return self.send_json(cleanup_answer(m[1], record)) if record else self.send_json({"error": "only GLB meshes can be cleaned up"}, 400)
+            m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/marks", p)
+            if m:   # an area an editor marked as bad, for review: {lod, count, faces, kind, note, camera, image} (mark_area())
+                if not (self.is_editor() or self.is_owner()):
+                    return self.send_json({"error": "only editors mark areas of meshes"}, 403)
+                if not (MESHES / m[1]).is_dir():
+                    return self.send_json({"error": "not found"}, 404)
+                try:
+                    return self.send_json(mark_area(m[1], self.read_json(), who_name(me)), 201)
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 400)
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/cleanup/(edit|undo)", p)
             if m:   # a cut, or an area hidden or shown, with faces chosen in the viewer; or the last change undone
                 if not (MESHES / m[1]).is_dir():
@@ -24994,7 +25083,7 @@ def _admin_state() -> dict:
             "proxy_ranges": RANGES.state() if RANGES else None, "version": VERSION,
             "worker_image": compute_settings()["compute.image"], "own_image": OWN_IMAGE, "machines_image": MACHINES_IMAGE,
             "volunteers": {**VOLUNTEERS.state(), "served": bool(VOLUNTEER_PORT), "url": VOLUNTEER_URL, "asks": devasks.listing(DEBUG / "asks")},
-            "notify": NOTIFIER.state(), "pairing": pairing_state(), "hold_makers": holdmakers_mod.health(HOLDMAKERS), "feedback": feedback_mod.recent(FEEDBACK), "mesh_list": mesh_list_stats(),
+            "notify": NOTIFIER.state(), "pairing": pairing_state(), "hold_makers": holdmakers_mod.health(HOLDMAKERS), "feedback": feedback_mod.recent(FEEDBACK), "marks": marks_mod.state(MARKS), "mesh_list": mesh_list_stats(),
             "usage": {**_usage, "cap": data_cap() or None, "full": full(), **room_left()}, "timings": timings_summary(),
             "stops": [dict(r) for r in q("SELECT at, kind, id, name, was FROM job_stops ORDER BY at DESC LIMIT 30")],
             "texture_again": texture_again_state(), "texture_again_counts": texture_again_counts(), "texture_carried": texture_carried(), "black_textures": black_textures(), "repack": repack_progress(), "beta_again": again_state(),
@@ -26277,7 +26366,8 @@ def _start_work(server: ThreadingHTTPServer) -> None:
                                        "machine-approve": admin_machine_approve, "machine-deny": admin_machine_deny,
                                        "machine-diagnostics": admin_machine_diagnostics,
                                        "notify-topics": admin_notify_topics, "changes": admin_changes, "change-revert": admin_change_revert, "notify-test": admin_notify_test, "edit-pair": admin_edit_pair,
-                                       "measure": admin_measure, "dev-delete": admin_dev_delete}, DEBUG / "dev"),
+                                       "measure": admin_measure, "dev-delete": admin_dev_delete, "mark-resolve": admin_mark_resolve}, DEBUG / "dev",
+                                       MARKS),
                     os.environ.get("ADMIN_HOST", "0.0.0.0" if in_docker else "127.0.0.1"), ADMIN_PORT)
     if VOLUNTEER_PORT:
         volunteers_mod.serve(VOLUNTEERS, os.environ.get("VOLUNTEER_HOST", "0.0.0.0" if in_docker else "127.0.0.1"), VOLUNTEER_PORT,
