@@ -1,5 +1,6 @@
 /data
 /debug
+/texturesets
 __pycache__/
 venv/
 .env

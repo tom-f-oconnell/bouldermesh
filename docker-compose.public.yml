@@ -35,6 +35,7 @@ services:
     volumes:
       - ./deploy:/app/deploy:ro             # a folder, not the file, so that a git pull is seen without recreating the container
       - ./debug:/debug                      # made by deploy.sh as the user it runs as: Docker would make it root's, which the app can't write
+      - ./texturesets:/texturesets          # texture tests' sets kept from meshes (server.TEXTEST_SYSTEM_SETS): on the system disk, as data/ isn't; made by deploy.sh too
     user: "${BM_USER:-1000:1000}"
     security_opt: ["no-new-privileges:true"]
     cap_drop: ["ALL"]
