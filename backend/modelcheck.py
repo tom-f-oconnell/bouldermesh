@@ -366,6 +366,9 @@ def collapsed(model: Path) -> list[str]:
     return collapsed_names(read_model(Path(model))[0])
 
 
+READ_MODEL_TIMES = 12   # read_model()'s memory, as times its images.bin and points3D.bin (Python objects for each point)
+
+
 def collapsed_kept(mesh_dir: Path) -> list[str] | None:
     """collapsed() of a mesh's kept reconstruction (reconstruction.tar.gz), its model read out of it; None if it kept none."""
     import tarfile
@@ -374,6 +377,12 @@ def collapsed_kept(mesh_dir: Path) -> list[str] | None:
     if not path.is_file():
         return None
     with tempfile.TemporaryDirectory() as d, tarfile.open(path, "r:gz") as tar:
+        import meshclean
+        free, size = meshclean.memory_free(), sum(tar.getmember(f"model/{n}").size for n in ("images.bin", "points3D.bin"))
+        if free is not None and size * READ_MODEL_TIMES > 0.7 * free:
+            # a lap of 907 photos kept 300 MB of these: read at every start, the 4 GB server ran out of memory (Dec 4)
+            raise MemoryError(f"its model ({size / 1e6:.0f} MB) would need ~{size * READ_MODEL_TIMES / 2**30:.1f} GB to read, "
+                              f"and {free / 2**30:.1f} GB is free")
         for name in ("cameras.bin", "images.bin", "points3D.bin"):
             (Path(d) / name).write_bytes(tar.extractfile(f"model/{name}").read())
         return collapsed(Path(d))
