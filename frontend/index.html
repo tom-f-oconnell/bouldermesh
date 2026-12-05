@@ -42,7 +42,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #prefs .advgrid{display:grid;grid-template-columns:auto auto;gap:10px 12px;align-items:center;margin-top:10px}
   .prefsbtn[aria-expanded=true]{background:var(--line)}
   /* icons in buttons as tall as the words in their neighbours: the line keeps the height of a small button's text */
-  .prefsbtn .gear{font-size:15px;line-height:0;vertical-align:-1px} #vinfo svg,#vshare svg,#vreport svg,#vldraw svg,#pieces .edit svg,.cardshare svg,.cardembed svg,.cardreplica svg{width:14px;height:14px;vertical-align:-3px}
+  .prefsbtn .gear{font-size:15px;line-height:0;vertical-align:-1px} #vinfo svg,#vshare svg,#vreport svg,#vldraw svg,#pieces .edit svg,.cardshare svg,.cardshow svg,.cardembed svg,.cardreplica svg{width:14px;height:14px;vertical-align:-3px}
   #vinfo[aria-pressed=true]{background:var(--line)} #vinfo{position:relative}
   #vinfo.dot::after{content:'';position:absolute;top:2px;right:2px;width:6px;height:6px;border-radius:50%;background:var(--warn)}
   .seg button{background:transparent;color:var(--mute);border:0;border-radius:0;padding:3px 8px;font-size:12px} .seg button.on{color:var(--fg);background:var(--line)}
@@ -337,9 +337,12 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #linkmenu{position:absolute;z-index:4;display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:8px;
     background:var(--overlay);border:1px solid var(--line);box-shadow:0 4px 16px rgba(0,0,0,.3);max-width:calc(100% - 16px)}
   /* a card's replica button's menu: the gym (or board) to set its climb in */
-  #setmenu{position:fixed;z-index:1200;display:flex;flex-direction:column;gap:6px;padding:10px;border-radius:8px;width:270px;max-width:calc(100vw - 16px);
+  #setmenu,#showmenu{position:fixed;z-index:1200;display:flex;flex-direction:column;gap:6px;padding:10px;border-radius:8px;width:270px;max-width:calc(100vw - 16px);
     max-height:calc(100vh - 16px);overflow:auto;background:var(--panel);border:1px solid var(--line);box-shadow:0 4px 16px rgba(0,0,0,.3)}
   #setmenu[hidden]{display:none} #setmenu .what{font-size:12px;color:var(--mute)} #setmenu .what b{color:var(--fg)}
+  /* a mesh card's people button's: whom its upload's photos and videos are shown to */
+  #showmenu{width:320px} #showmenu[hidden]{display:none} #showmenu .what{font-size:12px;color:var(--mute)} #showmenu .what b{color:var(--fg)}
+  #showmenu .hint{font-size:11px;color:var(--mute)} body.thumb #showmenu,body.embed #showmenu{display:none!important}
   #setmenu button.gym,#setmenu button.climb{display:flex;gap:8px;align-items:baseline;text-align:left;width:100%} #setmenu button small{color:var(--mute);white-space:nowrap}
   #setmenu button.climb:disabled{opacity:.5;cursor:not-allowed}
   #setmenu .hint{font-size:11px;color:var(--mute)} #setmenu .hint a{color:var(--acc);cursor:pointer}
@@ -751,6 +754,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
 <dialog id="admindlg"></dialog>
 <dialog id="editdlg"></dialog>
 <div id="setmenu" hidden></div>
+<div id="showmenu" hidden></div>
 <dialog id="acctdlg"></dialog>
 <dialog id="fbdlg"><h2>Report a problem</h2></dialog>
 <dialog id="bpick"></dialog>
@@ -1262,10 +1266,11 @@ const appBeta = window.BoulderMeshApp?.keepBeta ? {
   : null;
 const noSignal = e => !!appBeta && e instanceof TypeError;
 const isDraftOnly = s => !!s && String(s.id).startsWith('local-');
-// the changes api() sends from a browser that isn't an editor's: an account's own, its sets of beta, and what it adds on
-// the Upload tab (a project of its own: made, its photos and videos sent, in parts if large, its mesh asked for, its area
-// chosen, or deleted), as the server's USER_MAY has them
-const accountMay = url => /^\/api\/account\//.test(url) || (!!account && /^\/api\/(meshes\/[0-9a-f]+\/beta\/sets(\/|$)|projects(\/[0-9a-f]+(\/(photos|reconstruct|area|clips))?)?$|uploads(\/[0-9a-f]+)?(\?|$))/.test(url));
+// the changes api() sends from a browser that isn't an editor's, as the server's USER_MAY has them: an account's own, its
+// sets of beta, what it adds on the Upload tab (a project of its own: made, its photos and videos sent, in parts if
+// large, its mesh asked for, its area chosen, whom it's shown to, or deleted), its own upload's mesh edited, a replica
+// set, and uploads it may approve
+const accountMay = url => /^\/api\/account\//.test(url) || (!!account && /^\/api\/(meshes\/[0-9a-f]+\/(beta\/sets(\/|$)|(beta\/merge|scene|cleanup(\/edit|\/undo|\/claim)?|heading|lines\/[0-9a-f]+|links(\/[0-9a-f]+)?)(\?|$))|projects(\/[0-9a-f]+(\/(photos|capture|capture\/points|capture\/log|capture\/crash|reconstruct|scenery|scenery\/done|area|gym|clips|photos-public|grants))?)?(\?|$)|gyms\/[0-9a-f]{8}\/replicas(\/[0-9a-f]{8}\/share)?(\?|$)|submissions\/[0-9a-f]+\/(approve|decline)(\?|$)|uploads(\/[0-9a-f]+)?(\?|$))/.test(url));
 // the server's renderer drawing a mesh's picture (backend/thumbs.py), at /m/<id>?thumb=auto or ?thumb=<a camera, as
 // JSON>: the view alone, its whole size, with no controls, notes or reports, from its preview copy without a splat
 const thumbMode = new URLSearchParams(location.search).get('thumb'), thumbFit = !!new URLSearchParams(location.search).get('fit');
@@ -2598,6 +2603,60 @@ async function setMenu(btn, mid, title){
 }
 document.addEventListener('pointerdown', ev => { if (!$('#setmenu').hidden && !ev.target.closest('#setmenu, .cardreplica')) closeSetMenu(); });
 addEventListener('keydown', ev => { if (ev.key === 'Escape' && !$('#setmenu').hidden) closeSetMenu(); });
+// An upload's Shown to, in gr: whom its account shows it to (its mesh, photos and videos), beyond those it shares
+// everything with, for it (or an editor) to change; reload() after a change. On its project's card, and behind a mesh
+// card's people button (showMenu())
+function fillShownTo(gr, pid, p, reload){
+  gr.innerHTML = `<b>Shown to</b> <span title="Who else may see this upload: its mesh, photos and videos, and their beta. Those you share everything with (your account's Sharing) see it too">(besides ${p.user_id === account?.id ? 'you' : 'its account'} and the site's editors)</span>:
+    <div class="row" style="gap:4px;flex-wrap:wrap;margin-top:3px">${p.grants.map(u => userChip(u, 'Stop showing it to them')).join('')}${
+      (p.group_grants || []).map(g => `<span class="uchip gchip" data-gid="${esc(g.id)}" style="padding-left:8px">Group ${esc(g.name)}<button class="sm sec x" title="Stop showing it to the group" aria-label="Stop showing it to the group">✕</button></span>`).join('')}${
+      (p.group_shares || []).filter(g => g.shared && !(p.group_grants || []).some(x => x.id === g.id)).map(g => `<span class="uchip" style="padding-left:8px;padding-right:8px" title="Shared everything with, under the account's Groups">Group ${esc(g.name)} (shared everything)</span>`).join('')
+      || (p.grants.length || (p.group_grants || []).length ? '' : '<span>no one else</span>')}</div>
+    ${(p.group_shares || []).filter(g => !g.shared && !(p.group_grants || []).some(x => x.id === g.id)).map(g => `<button class="sm sec gshow" data-gid="${esc(g.id)}" style="margin-top:4px">Show it to ${esc(g.name)}</button>`).join(' ')}`;
+  const grant = async (user, on, group = null) => {
+    try { await api(`/api/projects/${pid}/grants`, { method: 'POST', json: group ? { group, grant: on } : { user, grant: on } }); reload(); }
+    catch (e) { toast(e.message, 6000); }
+  };
+  gr.querySelectorAll('.gchip button.x').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); grant(null, false, b.closest('.gchip').dataset.gid); }));
+  gr.querySelectorAll('.gshow').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); grant(null, true, b.dataset.gid); }));
+  gr.querySelectorAll('.uchip[data-uid]').forEach(c => c.querySelector('button.x')?.addEventListener('click', ev => { ev.stopPropagation(); grant(c.dataset.uid, false); }));
+  bindUserChips(gr);
+  gr.append(userPicker('Show it to someone…', u => grant(u.id, true)));
+}
+// A mesh card's people button: whom its upload (an account's) is shown to, as its project's card has it under Shown to
+const PEOPLE_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="6" cy="5.2" r="2.4"/><path d="M1.5 13.8c.3-2.7 2.1-4.3 4.5-4.3s4.2 1.6 4.5 4.3"/><path d="M10.3 3a2.4 2.4 0 0 1 0 4.5M12.2 9.8c1.3.6 2.2 2 2.3 4"/></svg>';
+function closeShowMenu(){ $('#showmenu').hidden = true; }
+// the upload whose Shown to a mesh card's people button changes: any account's for an editor, else the account's own
+function showsOf(m){
+  if (m.shows) return m.shows;
+  const pid = m.source?.startsWith('project:') ? m.source.slice(8) : null;
+  return account?.accepted && pid && myProjectIds.has(pid) ? pid : null;
+}
+async function showMenu(btn, m){
+  const menu = $('#showmenu'), pid = showsOf(m);
+  if (!menu.hidden && menu.dataset.mesh === m.id) return closeShowMenu();
+  menu.dataset.mesh = m.id;
+  const place = () => {     // under the button, kept on the screen
+    const r = btn.getBoundingClientRect();
+    menu.style.left = Math.max(8, Math.min(r.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 8)) + 'px';
+    menu.style.top = Math.max(8, Math.min(r.bottom + 4, innerHeight - menu.offsetHeight - 8)) + 'px';
+  };
+  const head = `<span class="what">Who may see <b>${esc(meshTitle(m))}</b>: its mesh, the photos and videos it was made from, and their beta</span>`;
+  const load = async () => {
+    let p;
+    try { p = await api(`/api/projects/${pid}`); }
+    catch (e) { if (menu.dataset.mesh === m.id) { menu.innerHTML = `${head}<span class="hint">${esc(e.message)}</span>`; place(); } return; }
+    if (menu.hidden || menu.dataset.mesh !== m.id) return;
+    menu.innerHTML = `${head}<div class="grants meta"></div>`;
+    fillShownTo(menu.querySelector('.grants'), pid, p, load);
+    place();
+  };
+  menu.innerHTML = `${head}<span class="hint"><span class="minispin"></span> loading…</span>`;
+  menu.hidden = false; place();
+  load();
+}
+document.addEventListener('pointerdown', ev => { if (!$('#showmenu').hidden && !ev.target.closest('#showmenu, .cardshow, #profiledlg')) closeShowMenu(); });
+addEventListener('keydown', ev => { if (ev.key === 'Escape' && !$('#showmenu').hidden && !$('#profiledlg')?.open) closeShowMenu(); });
 function linkMenu(x, y){
   const choices = linkable ? shareChoices() : [];
   if (!choices.length) return;
@@ -7318,21 +7377,7 @@ async function loadDetail(id, card, sig = null){
   const gr = card.querySelector('.grants'), grantsKey = JSON.stringify([(p.grants || []).map(u => [u.id, u.icon]), p.group_grants, p.group_shares]);
   if (gr && p.grants && gr.dataset.key !== grantsKey) {
     gr.dataset.key = grantsKey;
-    gr.innerHTML = `<b>Shown to</b> <span title="Who else may see this upload: its mesh, photos and videos, and their beta. Those you share everything with (your account's Sharing) see it too">(besides you and the site's editors)</span>:
-      <div class="row" style="gap:4px;flex-wrap:wrap;margin-top:3px">${p.grants.map(u => userChip(u, 'Stop showing it to them')).join('')}${
-        (p.group_grants || []).map(g => `<span class="uchip gchip" data-gid="${esc(g.id)}" style="padding-left:8px">Group ${esc(g.name)}<button class="sm sec x" title="Stop showing it to the group" aria-label="Stop showing it to the group">✕</button></span>`).join('')}${
-        (p.group_shares || []).filter(g => g.shared && !(p.group_grants || []).some(x => x.id === g.id)).map(g => `<span class="uchip" style="padding-left:8px;padding-right:8px" title="Shared everything with, under the account's Groups">Group ${esc(g.name)} (shared everything)</span>`).join('')
-        || (p.grants.length || (p.group_grants || []).length ? '' : '<span>no one else</span>')}</div>
-      ${(p.group_shares || []).filter(g => !g.shared && !(p.group_grants || []).some(x => x.id === g.id)).map(g => `<button class="sm sec gshow" data-gid="${esc(g.id)}" style="margin-top:4px">Show it to ${esc(g.name)}</button>`).join(' ')}`;
-    const grant = async (user, on, group = null) => {
-      try { await api(`/api/projects/${id}/grants`, { method: 'POST', json: group ? { group, grant: on } : { user, grant: on } }); loadDetail(id, card); }
-      catch (e) { toast(e.message, 6000); }
-    };
-    gr.querySelectorAll('.gchip button.x').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); grant(null, false, b.closest('.gchip').dataset.gid); }));
-    gr.querySelectorAll('.gshow').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); grant(null, true, b.dataset.gid); }));
-    gr.querySelectorAll('.uchip[data-uid]').forEach(c => c.querySelector('button.x')?.addEventListener('click', ev => { ev.stopPropagation(); grant(c.dataset.uid, false); }));
-    bindUserChips(gr);
-    gr.append(userPicker('Show it to someone…', u => grant(u.id, true)));
+    fillShownTo(gr, id, p, () => loadDetail(id, card));
   }
   if (waiting.length) card._vwait = setTimeout(() => { const c = cl.closest('.card'); if (c?.isConnected) loadDetail(id, c); }, 15000);
   const kept = card.querySelector('.photoset.kept'), th = kept.querySelector('.thumbs'), photoNames = p.photos.join();
@@ -8385,6 +8430,7 @@ function renderMeshes(filter = true){
         ${m.lat!=null?'<button class="sm sec fly">Map</button>':'<button class="sm sec setll">Set coords</button>'}
         <a class="dlbtn" href="#" data-dl="${m.id}"${m.cleanup?.hidden ? ' data-cleaned="1"' : ''} aria-label="Download this mesh" title="${m.cleanup?.hidden ? `Download this mesh, without its ${plural(m.cleanup.hidden, 'hidden stray piece')}. To get the whole mesh, remove the cleanup first.` : `Download this mesh (${esc(m.filename.split('.').pop().toUpperCase())}, ${fmtSize(m.size)})`}">${DOWNLOAD_ICON}</a>
         ${linkable ? '<button class="sm sec cardshare" aria-label="Share" title="Share a link to this exact mesh: on a phone, with its apps; elsewhere, copied for you to paste">' + SHARE_ICON + '</button>' : ''}
+        ${showsOf(m) ? '<button class="sm sec cardshow" aria-label="Who may see its photos and videos" title="Who may see it: its mesh, the photos and videos it was made from, and their beta. Show it to people or groups, or stop">' + PEOPLE_ICON + '</button>' : ''}
         ${embeddable ? '<button class="sm sec cardembed" aria-label="Embed" title="Embed: copy the code that shows this exact mesh in 3D on another site\'s page">' + EMBED_ICON + '</button>' : ''}
         ${settable() && hasBeta(m) && !m.replaced_by ? replicaBtn() : ''}
         <button class="sm danger del owneronly">✕</button></div>`;
@@ -8436,6 +8482,7 @@ function renderMeshes(filter = true){
     d.querySelector('.view').onclick = () => viewMesh(m.id, null, 'meshes');
     d.querySelector('.cardshare')?.addEventListener('click', ev => shareLink(meshTitle(m), location.origin + exactLink(m.id), ev.currentTarget));
     d.querySelector('.cardembed')?.addEventListener('click', ev => copyEmbed(meshTitle(m), exactLink(m.id), ev.currentTarget));
+    d.querySelector('.cardshow')?.addEventListener('click', ev => showMenu(ev.currentTarget, m));
     d.querySelector('.cardreplica')?.addEventListener('click', ev => setMenu(ev.currentTarget, m.id, meshTitle(m)));
     d.querySelector('.mthumb')?.addEventListener('click', () => viewMesh(m.id, null, 'meshes'));
     d.querySelector('.fly')?.addEventListener('click', () => flyTo(m.lat, m.lng));

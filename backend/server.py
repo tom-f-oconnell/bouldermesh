@@ -19010,9 +19010,15 @@ def _mesh_list(editor: bool, me: dict | None, waiting: dict[str, tuple]) -> list
     users: dict = {}    # accounts looked up for named_uploads()
     sourced = {c["id"]: c["source"] for c in q(f"SELECT id, source FROM climbs WHERE source IN ({','.join('?' * len(SOURCE_WORDS))})",
                                                *SOURCE_WORDS.values())}
+    # accounts' uploads, for an editor to say whom their meshes' photos and videos are shown to (a mesh card's people
+    # button: an account has it for its own uploads' from its list of them, as visitors' list may be the one it gets)
+    uploads = {x["id"] for x in q("SELECT id FROM projects WHERE user_id IS NOT NULL")} if editor else set()
     for r in rows:
         if editor or r["id"] in own:
             r["scene_may"] = True       # may hide its splat and panorama (may_scene())
+        upload = (r["source"] or "")[8:] if (r["source"] or "").startswith("project:") else None
+        if upload in uploads:
+            r["shows"] = upload     # its project, whose Shown to may be changed (POST /api/projects/<id>/grants)
         r["climbs"] = by.get(r["id"], [])
         r["rating"] = rated.get(r["id"])
         r["old"] = mesh_is_old(r)

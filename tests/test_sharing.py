@@ -173,6 +173,20 @@ assert [s["project"] for s in req("/api/account/sharing", ALEX)[1]["shown"]] == 
 assert [u["id"] for u in req(f"/api/projects/{desk[0]}", SAM)[1]["grants"]] == [alex] and "grants" not in req(f"/api/projects/{desk[0]}", ALEX)[1]
 assert req(f"/api/projects/{desk[0]}/grants", EDITOR, {"user": alex, "grant": False})[0] == 200 and sees(ALEX) == set()
 
+
+def shows(headers: dict) -> dict:
+    """Of the meshes someone sees, those an editor may show to others (a mesh card's people button): its project. An
+    account's own uploads' are known to the page from its list of them."""
+    with server._mesh_list_lock:
+        server._mesh_lists_kept.clear()
+    return {m["id"]: m["shows"] for m in req("/api/meshes", headers)[1] if "shows" in m}
+
+
+req(f"/api/projects/{desk[0]}/grants", SAM, {"user": alex, "grant": True})
+assert shows(EDITOR) == {desk[1]: desk[0], desk2[1]: desk2[0], rock[1]: rock[0]}
+assert shows(SAM) == shows(ALEX) == shows(NOBODY) == {}
+req(f"/api/projects/{desk[0]}/grants", SAM, {"user": alex, "grant": False})
+
 # ---- who climbs in a video: its name on the beta, their size for the mesh's, and whether they may see it -----------------
 clips = f"/api/projects/{desk[0]}/clips"
 assert req(clips, SAM, {"name": "go.mp4", "climber": "ffffffffffff"})[0] == 400
