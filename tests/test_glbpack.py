@@ -437,4 +437,48 @@ exec {' '.join(real)} "$@"
         assert "already compressed" in str(e), e
     assert glbpack.record(d / "draco.glb") is None and not list((d / glbpack.DIR).glob(".*partial"))
     print("refusals OK")
+# --- holds marked on the mesh: the rock around them kept closer to the source than the rest
+def faces_near(src, lod, centre, reach):
+    """How many of a copy's faces come from source faces with a corner within reach of centre."""
+    P, I = rough
+    near = np.linalg.norm(P - centre, axis=1) <= reach
+    origin = np.frombuffer(glbpack.path(src, lod, faces=True).read_bytes(), "<u4")
+    return int(near[I[origin]].any(axis=1).sum())
+
+
+def bumpy(nx, ny, x0=0.0):
+    """A sheet as grid()'s, with fine bumps all over: the detail a simplified copy smooths away."""
+    P, I = grid(nx, ny, x0)
+    P[:, 2] += 0.08 * np.sin(P[:, 0] * 2.1) * np.cos(P[:, 1] * 1.7)
+    return P, I
+
+
+for parts in (1, 2):
+    rough = bumpy(80, 60) if parts == 1 else join(bumpy(40, 60), bumpy(40, 60, x0=40.0))
+    with tempfile.TemporaryDirectory() as td:
+        d = pathlib.Path(td)
+        src = d / "mesh.glb"
+        P, I = rough
+        write_glb(src, [rough] if parts == 1 else [bumpy(40, 60), bumpy(40, 60, x0=40.0)])
+        hold = [20.0, 30.0, float(P[np.argmin(np.linalg.norm(P[:, :2] - [20, 30], axis=1)), 2])]
+        rec = glbpack.pack(src, lambda line: None, preview_faces=600)
+        assert rec.get("holds") is None and not rec.get("held"), "no holds marked: made as before"
+        before = faces_near(src, "preview", hold, 4.0)
+        (d / "scale.json").write_text(json.dumps({"metres_per_unit": 0.1}))
+        (d / "betasets.json").write_text(json.dumps({"sets": [{"id": "a1", "holds": [{"id": "h1", "p": hold, "role": "hand", "r_m": 0.15}]}]}))
+        want = glbpack.holds_of(src)
+        assert want == {"holds": [[*[round(x, 6) for x in hold], 2.0]], "error": 0.02}, want
+        rec2 = glbpack.record(src)
+        assert rec2.get("holds_now") and not glbpack.made_for(rec2, 600), "holds marked since: its simplified copies are made again"
+        assert glbpack.lacking(rec2, 600) == {"preview"}, glbpack.lacking(rec2, 600)
+        full = glbpack.path(src, "full").read_bytes()
+        rec = glbpack.pack(src, lambda line: None, preview_faces=600)
+        assert rec["holds"] == glbpack.holds_token(want) and glbpack.made_for(glbpack.record(src), 600)
+        assert glbpack.path(src, "full").read_bytes() == full, "the copy of every face is kept as it was"
+        after = faces_near(src, "preview", hold, 4.0)
+        assert rec["held"]["preview"] > 0 and after >= 2 * before, (parts, before, after, rec["held"])
+        assert rec["preview"]["faces"] < 1.5 * 600, "holds' surroundings keep at most half as many again"
+        (d / "betasets.json").write_text(json.dumps({"sets": []}))
+        assert glbpack.holds_of(src) is None and glbpack.record(src).get("holds_now") is None and "holds_now" in glbpack.record(src), "taken away: made again"
+print("holds kept closer OK")
 print("ALL GLB PACKING TESTS PASSED")

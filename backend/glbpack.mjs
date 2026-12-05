@@ -4,6 +4,8 @@
 //         [--hidden=<file>]        (a byte for each of the source's faces, 1 for one cleanup hides: simplified, none crosses the cut)
 //         [--keep=<copy>,...]      (those that are as they'd be made now, which aren't made again)
 //         [--check=<copy>:<file>]  (one that may be: not made if its seams are as closed as they'd be now, and printed as "whole")
+//         [--holds=<file>]         (JSON {holds: [[x, y, z, reach]], error}: simplified copies keep the surface within reach of each
+//                                   hold to within error, both in the mesh's units, however far the rest goes: keepHolds())
 //
 // writes into <out dir>
 //   full.glb             the same meshes, primitives and faces, compressed with meshoptimizer (EXT_meshopt_compression):
@@ -29,6 +31,7 @@ const GRID_SHARE = 1 / 8;        // of the median edge: a mesh of several primit
                                  // has them all rounded to this alike, so that its seams don't open (gridOf())
 const PREVIEW_ERROR = 0.01;      // the most a preview may differ from the source, as a share of its size
 const MIDDLE_ERROR = 0.002;      // and the middle copy, which is looked at as closely as every face
+const HOLDS_SHARE = 0.5;        // the most of a simplified copy's faces that holds' surroundings may keep, before they're simplified further
 const GLB = 0x46546c67, JSON_CHUNK = 0x4e4f534a, BIN_CHUNK = 0x004e4942;
 // whose a copy is, in its asset (glbpack.py's COPYRIGHT, the same words)
 const COPYRIGHT = 'BoulderMesh (https://boulderme.sh) and the photographers whose photos it was made from. Not licensed for copying or redistribution without permission.';
@@ -417,6 +420,48 @@ function check(glb, checks, exact) {
   }
 }
 
+// For each of P's n vertices, 1 if it's within reach of one of holds ([[x, y, z, reach]]), by a grid of the holds' cells
+function nearHolds(P, n, holds) {
+  const zone = new Uint8Array(n);
+  if (!holds?.length) return zone;
+  const cell = Math.max(...holds.map(h => h[3])), grid = new Map(), key = (x, y, z) => `${x},${y},${z}`;
+  for (const h of holds) {
+    const k = key(Math.floor(h[0] / cell), Math.floor(h[1] / cell), Math.floor(h[2] / cell));
+    if (!grid.has(k)) grid.set(k, []);
+    grid.get(k).push(h);
+  }
+  for (let v = 0; v < n; v++) {
+    const x = P[3 * v], y = P[3 * v + 1], z = P[3 * v + 2], cx = Math.floor(x / cell), cy = Math.floor(y / cell), cz = Math.floor(z / cell);
+    near: for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+      for (const h of grid.get(key(cx + dx, cy + dy, cz + dz)) || []) {
+        if ((x - h[0]) ** 2 + (y - h[1]) ** 2 + (z - h[2]) ** 2 <= h[3] ** 2) { zone[v] = 1; break near; }
+      }
+    }
+  }
+  return zone;
+}
+
+// Faces simplified with the vertices near holds (zone) kept where they were, simplified again around the holds only: no
+// further than holdError there (absolute, in the mesh's units), keeping the vertices they share with the rest where they
+// are, and with the faces near holds no more than HOLDS_SHARE of want, if that has to be loosened. lock: other vertices
+// that must stay (a cut's). Returns [faces, how many are near holds].
+function keepHolds(simplify, I, P, zone, lock, want, holdError, maxError) {
+  const near = [], rest = [], shared = new Uint8Array(P.length / 3);
+  for (let i = 0; i < I.length; i += 3) {
+    const z = zone[I[i]] && zone[I[i + 1]] && zone[I[i + 2]];
+    (z ? near : rest).push(I[i], I[i + 1], I[i + 2]);
+  }
+  if (!near.length) return [I, 0];
+  for (const v of rest) shared[v] = 1;
+  if (lock) for (let v = 0; v < shared.length; v++) shared[v] |= lock[v];
+  const N = Uint32Array.from(near), most = Math.max(3, Math.floor(HOLDS_SHARE * want) * 3);
+  let [kept] = simplify(N, P, 0, holdError, ['ErrorAbsolute'], shared);
+  if (kept.length > most) [kept] = simplify(N, P, most, maxError, [], shared);
+  const out = new Uint32Array(rest.length + kept.length);
+  out.set(rest); out.set(kept, rest.length);
+  return [out, kept.length / 3];
+}
+
 async function main() {
   const given = process.argv.slice(2), [path, outDir, previewArg, previewFromArg, middleArg, middleFromArg] = given.filter(a => !a.startsWith('--'));
   const keep = new Set(given.filter(a => a.startsWith('--keep=')).flatMap(a => a.slice(7).split(',')));
@@ -485,6 +530,11 @@ async function main() {
   }
   const simplify = (I, P, want, error, flags, lock) => lock
     ? S.simplifyWithAttributes(I, P, 3, new Float32Array(P.length / 3), 1, [0], lock, want, error, flags) : S.simplify(I, P, 3, want, error, flags);
+  // the vertices near holds, which simplifying keeps closer to the source (keepHolds())
+  const holdsArg = given.filter(a => a.startsWith('--holds=')).map(a => JSON.parse(fs.readFileSync(a.slice(8), 'utf8')))[0];
+  const holds = holdsArg?.holds?.length ? holdsArg.holds : null, zones = new Map();
+  for (const p of holds ? Object.values(src.prims) : []) zones.set(p, nearHolds(p.attributes.POSITION.values, p.vertices, holds));
+  const either = (a, b) => !a ? b : !b ? a : a.map((x, i) => x | b[i]);
   // the corner a simplified face goes by for which side it's on: one that isn't on the cut, if it has one
   const side = (cut, a, b, c) => !cut || !cut[a] ? a : !cut[b] ? b : !cut[c] ? c : a;
   // a copy simplified to about `want` faces, moving none more than maxError of the mesh's size: all its primitives as
@@ -497,7 +547,9 @@ async function main() {
     const prims = Object.values(src.prims), firsts = [];
     if (prims.length === 1) {
       const [prim] = prims, corner = new Uint32Array(prim.vertices);      // for each vertex, a face it's a corner of
-      const [faces, error] = simplify(prim.faces, prim.attributes.POSITION.values, Math.max(3, Math.floor(prim.faces.length * (want / offset) / 3) * 3), maxError, [], cuts.get(prim));
+      const zone = zones.get(prim), P = prim.attributes.POSITION.values;
+      let [faces, error] = simplify(prim.faces, P, Math.max(3, Math.floor(prim.faces.length * (want / offset) / 3) * 3), maxError, [], either(cuts.get(prim), zone));
+      if (zone) { let n; [faces, n] = keepHolds(simplify, faces, P, zone, cuts.get(prim), want, holdsArg.error, maxError); (made.held ??= {})[lod] = n; }
       for (let i = 0; i < prim.faces.length; i++) corner[prim.faces[i]] = Math.floor(i / 3);
       const r = pack(src, () => ({ faces, origin: Uint32Array.from({ length: faces.length / 3 }, (_, j) => corner[side(cuts.get(prim), faces[3 * j], faces[3 * j + 1], faces[3 * j + 2])]) }), lod);
       check(r.glb, r.checks, false);
@@ -512,7 +564,7 @@ async function main() {
     let worst = 0, n = 0;
     for (const prim of prims) {
       const t = Math.max(3, Math.floor(prim.faces.length * share / 3) * 3);
-      const [f, e] = simplify(prim.faces, prim.attributes.POSITION.values.subarray(0, 3 * prim.vertices), t, maxError, ['LockBorder'], cuts.get(prim));
+      const [f, e] = simplify(prim.faces, prim.attributes.POSITION.values.subarray(0, 3 * prim.vertices), t, maxError, ['LockBorder'], either(cuts.get(prim), zones.get(prim)));
       worst = Math.max(worst, e);
       firsts.push(f);
       n += f.length;
@@ -536,8 +588,10 @@ async function main() {
     });
     firsts.length = 0;
     const cut = hidden && Uint8Array.from({ length: m }, (_, v) => cuts.get(prims[owner[v]])[was[v]]);
-    const target = Math.max(3, Math.floor(want) * 3);
-    const [faces, last] = simplify(I2, seamed(P2.subarray(0, 3 * m), I2, gap()), Math.min(target, I2.length), maxError, [], cut);
+    const target = Math.max(3, Math.floor(want) * 3), PS = seamed(P2.subarray(0, 3 * m), I2, gap());
+    const zone = holds && Uint8Array.from({ length: m }, (_, v) => zones.get(prims[owner[v]])[was[v]]);
+    let [faces, last] = simplify(I2, PS, Math.min(target, I2.length), maxError, [], either(cut, zone));
+    if (zone) { let n; [faces, n] = keepHolds(simplify, faces, PS, zone, cut, want, holdsArg.error, maxError); (made.held ??= {})[lod] = n; }
     const error = worst + last;
     const mine = prims.map(() => []), origins = prims.map(() => []);
     for (let j = 0; j < faces.length; j += 3) {

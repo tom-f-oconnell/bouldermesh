@@ -254,8 +254,8 @@ def pack_task(job: Path, log) -> int:
             shutil.move(str(mesh / "smaller"), str(out / "smaller"))
         look = {lod: mesh / _names([f])[0] for lod, f in args["look"].items() if lod in glbpack.LODS}
         made = glbpack.make(mesh / _names([args["glb"]])[0], out, int(args["preview"]), int(args["middle"]), set(args["keep"]), look,
-                            hidden=mesh / "hidden.bin" if (mesh / "hidden.bin").is_file() else None)
-        made["did"] = ["filled", *(["cut"] if (mesh / "hidden.bin").is_file() else [])]     # an older image does neither
+                            hidden=mesh / "hidden.bin" if (mesh / "hidden.bin").is_file() else None, holds=args.get("holds"))
+        made["did"] = ["filled", "holds", *(["cut"] if (mesh / "hidden.bin").is_file() else [])]     # an older image does none of them
         (out / "made.json").write_text(json.dumps(made))
     except Exception as e:
         print(f"FAILED: {type(e).__name__}: {e}", flush=True)

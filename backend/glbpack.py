@@ -10,6 +10,10 @@ everything else on the server. glbpack.mjs makes them with meshoptimizer, run by
   packed/<stem>.<lod>.faces.bin   which of the GLB's own faces each of a packed one's comes from, so its cleanup applies
   packed/<stem>.json              what was made, from which version of the GLB: written last, so it says the rest is there
 
+Simplified copies keep the rock around holds marked on the mesh (its sets of beta) closer to the source than the rest
+(holds_of()): a hold's few centimetres of shape matter more than as many of blank rock. They're made again when its
+holds move, come or go.
+
 They're kept beside the GLB they're made from: mesh.glb, permitted/mesh.glb, or the untextured copy (meshclean.py).
 """
 from __future__ import annotations
@@ -40,6 +44,9 @@ COPYRIGHT = ("BoulderMesh (https://boulderme.sh) and the photographers whose pho
 SCRIPT = Path(__file__).with_name("glbpack.mjs")
 LACKED = "this machine's image hasn't node, which makes copies for viewing"
 TRIES = 3                   # at packing a mesh, should Node crash (_run())
+HOLD_BEYOND_M = 0.05        # the rock kept closer around a hold: this far beyond its reach (r_m, or beta.HOLD_R_M)
+HOLD_ERROR_M = 0.002        # the most a simplified copy moves it
+HOLD_R_M = 0.075            # beta.HOLD_R_M: a hold's reach, where it isn't given
 
 
 def runtime() -> list[str] | None:
@@ -79,6 +86,9 @@ def record(src: Path) -> dict | None:
         now = cut_of(src)
         if now != r.get("cut"):
             r["cut_now"] = now      # cut since, or by what no copy of it was made by: lacking()
+        held = holds_token(holds_of(src))
+        if held != r.get("holds"):
+            r["holds_now"] = held   # holds marked, moved or taken away since: lacking()
         if not r.get("filled") and (r.get("primitives") or _primitives(src, stamp(src))) > 1 and r.get("textures"):
             r["unfilled"] = True    # its textures' copies, from before their unused areas were filled (texcopies.py): made again
     return r
@@ -112,7 +122,7 @@ def lacking(rec: dict, preview_faces: int, middle_faces: int = MIDDLE_FACES) -> 
     out = set() if as_now or one else {"full"}
     for lod, target, want in (("preview", rec.get("preview_target", PREVIEW_FACES), preview_faces),
                               ("middle", rec.get("middle_target"), middle_faces)):
-        if bool(rec.get(lod)) != big(want) or (rec.get(lod) and (target != want or not as_now or "cut_now" in rec)):
+        if bool(rec.get(lod)) != big(want) or (rec.get(lod) and (target != want or not as_now or "cut_now" in rec or "holds_now" in rec)):
             out.add(lod)
     return out
 
@@ -121,7 +131,7 @@ def unsure(rec: dict, preview_faces: int, middle_faces: int = MIDDLE_FACES) -> s
     """Which of those lacking() may do as they are, for glbpack.mjs to look at (--check): the copy of every face, if its
     grid is fine enough; and those simplified all together (2 and 3), if they've no holes either."""
     lacks = lacking(rec, preview_faces, middle_faces)
-    if rec.get("primitives") == 1 or rec.get("simplified") == SIMPLIFIED or "cut_now" in rec:
+    if rec.get("primitives") == 1 or rec.get("simplified") == SIMPLIFIED or "cut_now" in rec or "holds_now" in rec:
         return set()
     wants = {"preview": (rec.get("preview_target", PREVIEW_FACES), preview_faces), "middle": (rec.get("middle_target"), middle_faces)}
     return {lod for lod in lacks if lod == "full" or (rec.get("simplified") in (2, 3) and rec.get(lod) and wants[lod][0] == wants[lod][1])}
@@ -140,6 +150,38 @@ def path(src: Path, lod: str, faces: bool = False) -> Path | None:
         return None
     p = src.parent / DIR / f"{src.stem}.{lod}.{'faces.bin' if faces else 'glb'}"
     return p if p.is_file() else None
+
+
+def holds_of(src: Path) -> dict | None:
+    """The holds marked on the mesh src is of, for glbpack.mjs's --holds: {"holds": [[x, y, z, reach]], "error"}, in the
+    mesh's units, from its sets of beta and its size (scale.json); None if it has none, or no size."""
+    d = src.parent.parent if src.parent.name == "permitted" else src.parent    # retexture.DIR's copy is of the mesh beside it
+    try:
+        sets = json.loads((d / "betasets.json").read_text()).get("sets") or []
+        sc = json.loads((d / "scale.json").read_text())
+    except (OSError, ValueError, AttributeError):
+        return None
+    mpu = sc.get("metres_per_unit") or (sc.get("previous") or {}).get("metres_per_unit")
+    if not isinstance(mpu, (int, float)) or mpu <= 0:
+        return None
+    seen, holds = set(), []
+    for st in sets if isinstance(sets, list) else []:
+        for h in (st.get("holds") or []) if isinstance(st, dict) else []:
+            p = h.get("p") if isinstance(h, dict) else None
+            if not (isinstance(p, list) and len(p) == 3 and all(isinstance(x, (int, float)) for x in p)):
+                continue
+            r = h.get("r_m") if isinstance(h.get("r_m"), (int, float)) else HOLD_R_M
+            one = (round(p[0], 6), round(p[1], 6), round(p[2], 6), round((r + HOLD_BEYOND_M) / mpu, 6))
+            if one not in seen:
+                seen.add(one)
+                holds.append(list(one))
+    return {"holds": sorted(holds), "error": round(HOLD_ERROR_M / mpu, 8)} if holds else None
+
+
+def holds_token(holds: dict | None) -> str | None:
+    """holds_of() as a short token, kept in a record to tell whether its copies were made for the holds there are now."""
+    import hashlib
+    return hashlib.sha1(json.dumps(holds, sort_keys=True).encode()).hexdigest()[:16] if holds else None
 
 
 def cut_of(src: Path) -> str | None:
@@ -206,16 +248,22 @@ def _run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess:
 
 
 def make(src: Path, out: Path, preview_faces: int, middle_faces: int, keep: set[str], look: dict[str, Path], timeout: float = 900,
-         hidden: Path | None = None) -> dict:
+         hidden: Path | None = None, holds: dict | None = None) -> dict:
     """Run glbpack.mjs here: the copies of src not in keep into out/ (<lod>.glb, <lod>.faces.bin), but for those of look
-    (a copy's file, by its lod) that are as good as they'd be; what it says it made."""
+    (a copy's file, by its lod) that are as good as they'd be; what it says it made. holds: holds_of()'s, kept closer."""
     cmd = runtime()
     if not cmd:
         raise RuntimeError("packing meshes needs node or deno")
+    held = None
+    if holds:
+        held = out / ".holds.json"
+        held.write_text(json.dumps(holds))
     nice = ["nice", "-n", "15"] if shutil.which("nice") else []
     r = _run([*nice, *cmd, str(src), str(out), str(preview_faces), str(2 * preview_faces), str(middle_faces), str(2 * middle_faces),
               *([f"--keep={','.join(sorted(keep))}"] if keep else []), *(f"--check={lod}:{f}" for lod, f in sorted(look.items())),
-              *([f"--hidden={hidden}"] if hidden else [])], timeout)
+              *([f"--hidden={hidden}"] if hidden else []), *([f"--holds={held}"] if held else [])], timeout)
+    if held:
+        held.unlink(missing_ok=True)
     if r.returncode:
         raise RuntimeError((r.stderr.strip().splitlines() or [f"exit status {r.returncode}"])[-1])
     return json.loads(r.stdout.strip().splitlines()[-1])
@@ -263,7 +311,7 @@ def pack(src: Path, log: Log = print, extra: dict | None = None, timeout: float 
     tmp = out / f".{src.stem}.partial"
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir()
-    made_from, cut = stamp(src), cut_of(src)
+    made_from, cut, holds = stamp(src), cut_of(src), holds_of(src)
     old = record(src)
     keep = set(LODS) - lacking(old, preview_faces, middle_faces) if old else set()
     there = lambda lod: all(path(src, lod, faces) for faces in (False, True))  # noqa: E731
@@ -282,7 +330,7 @@ def pack(src: Path, log: Log = print, extra: dict | None = None, timeout: float 
             mask = hidden_faces(src)
             if mask:
                 (tmp / "hidden.bin").write_bytes(mask)
-            made = make(src, tmp, preview_faces, middle_faces, keep, files, timeout, tmp / "hidden.bin" if mask else None)
+            made = make(src, tmp, preview_faces, middle_faces, keep, files, timeout, tmp / "hidden.bin" if mask else None, holds)
         _record_file(src).unlink(missing_ok=True)     # what follows isn't what it described
         keep |= set(made.pop("whole", []))      # looked at, and as good as made now
         made.update({lod: old[lod] for lod in keep if old.get(lod)})
@@ -296,7 +344,8 @@ def pack(src: Path, log: Log = print, extra: dict | None = None, timeout: float 
                 else:
                     dst.unlink(missing_ok=True)
         rec = {"version": VERSION, "source": made_from, "made": time.time(), "preview_target": preview_faces,
-               "middle_target": middle_faces, "simplified": SIMPLIFIED, "cut": cut, "filled": True, **made, **(extra or {})}
+               "middle_target": middle_faces, "simplified": SIMPLIFIED, "cut": cut, "holds": holds_token(holds), "filled": True,
+               **made, **(extra or {})}
         shown = "preview" if rec.get("preview") else "full"
         if old and keep == set(LODS):     # nothing's other than it was
             rec["made"] = old["made"]

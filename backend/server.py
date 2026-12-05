@@ -2296,8 +2296,9 @@ def pack_away(mid: str, src: Path, textures: list[Path], urgent: bool, preview_f
         with tempfile.NamedTemporaryFile(prefix="bm-inputs-", dir=DATA / "compute", delete=False) as g:
             g.write(mask)
         files["mesh/hidden.bin"] = hid = Path(g.name)
+    holds = glbpack.holds_of(src)
     args = {"glb": src.name, "preview": preview_faces, "middle": glbpack.MIDDLE_FACES, "keep": sorted(keep),
-            "look": {lod: f"old-{lod}.glb" for lod in look}, "textures": [f.name for f in textures]}
+            "look": {lod: f"old-{lod}.glb" for lod in look}, "textures": [f.name for f in textures], "holds": holds}
     try:
         back = copies_machine("pack", files, args, f"copies: {mid}", urgent)
     finally:
@@ -2307,8 +2308,8 @@ def pack_away(mid: str, src: Path, textures: list[Path], urgent: bool, preview_f
         return None
     try:
         made = json.loads((back / "out" / "made.json").read_text())
-        if not {"filled", *(["cut"] if mask else [])} <= set(made.pop("did", None) or []):
-            raise RuntimeError("the machine's image is too old to fill textures or keep to a cut")
+        if not {"filled", *(["cut"] if mask else []), *(["holds"] if holds else [])} <= set(made.pop("did", None) or []):
+            raise RuntimeError("the machine's image is too old to fill textures, keep to a cut or keep holds' detail")
         stems = {f.stem for f in textures}
         for f in (back / "out" / "smaller").glob("*.jpg") if (back / "out" / "smaller").is_dir() else []:
             stem, _, side = f.stem.rpartition("-")
