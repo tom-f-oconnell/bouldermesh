@@ -17076,10 +17076,13 @@ def script_downloaded(kind: str):
     """What a script being fetched does (volunteers.script_fetch()'s {ip, ua, headers}): kept in SCRIPT_DOWNLOADS, with
     roughly where from (notify.visitor_place(), from Cloudflare's headers), and your phone told (notify.downloads) at
     most once a DOWNLOAD_GAP, once a day for one address, with a map. Not a running copy updating itself (its
-    User-Agent is the script's), nor a crawler."""
+    User-Agent is the script's), an EC2 machine of ours setting itself up (bouldermesh-worker-setup), nor one of our
+    machines' addresses (machine_address()), nor a crawler."""
     def downloaded(info: dict) -> None:
         ua = str(info.get("ua") or "")
         if ua.startswith(("bouldermesh-volunteer", "bouldermesh-worker")) or BOTS.search(ua):
+            return
+        if info.get("ip") and machine_address(str(info["ip"])):
             return
         where = notify_mod.visitor_place(info.get("headers") or {})
         line = {"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "script": kind, "ip": info.get("ip"), "ua": ua[:300],

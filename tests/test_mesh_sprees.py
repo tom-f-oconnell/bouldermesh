@@ -53,6 +53,16 @@ try:
     mid = server.MACHINES.add("worker")["id"]
     server.MACHINES.q("UPDATE machines SET last_ip=?, last_seen=? WHERE id=?", "18.191.255.103", t0 - 600, mid)
     assert all(server.mesh_fetched("18.191.255.103", f"{i:012x}", {}, now=t0) is None for i in range(most + 5)) and len(sent) == 2
+    # nor its fetching the worker script, nor an EC2 machine's setting itself up (ec2fleet's user data), as someone's
+    server.DOWNLOADS.last, server.DOWNLOADS.gap = 0.0, 0.0
+    worker = server.script_downloaded("worker")
+    worker({"ip": "18.191.255.103", "ua": "curl/8.5.0", "headers": {}})
+    worker({"ip": "3.14.15.92", "ua": "bouldermesh-worker-setup", "headers": {}})
+    assert len(sent) == 2, sent
+    assert "-A bouldermesh-worker-setup" in server.ec2fleet.Fleet.user_data(None, "https://x.example", "bmw_t")
+    worker({"ip": "3.14.15.93", "ua": "curl/8.5.0", "headers": {}})
+    assert len(sent) == 3 and sent[-1][0] == "Someone downloaded the worker script", sent
+    del sent[-1]
     server.MACHINES.q("UPDATE machines SET last_seen=? WHERE id=?", t0 - 2 * server.MACHINE_IP_KEPT, mid)
     server._spree_told.clear(); server._mesh_seen.clear()
     for i in range(most + 1):

@@ -137,7 +137,7 @@ exec >> /var/log/bouldermesh-setup.log 2>&1
 install -d -o {USER} -g {USER} -m 700 {HOME} {HOME}/home {HOME}/data
 usermod -aG docker {USER}
 for i in $(seq 30); do
-  curl -fsS -o {HOME}/bouldermesh_worker.py {shlex.quote(url + "/worker/bouldermesh_worker.py")} && break
+  curl -fsS -A bouldermesh-worker-setup -o {HOME}/bouldermesh_worker.py {shlex.quote(url + "/worker/bouldermesh_worker.py")} && break
   sleep 20
 done
 chown {USER}:{USER} {HOME}/bouldermesh_worker.py
