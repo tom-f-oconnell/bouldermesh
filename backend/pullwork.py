@@ -1232,7 +1232,8 @@ class Board:
             job = self._new_job(kind, files, args, label, image, version, same, mem_need(near) if kind == "reconstruct" else mem_gb,
                                 on=on, cpu_image=cpu_image)
             log(f"remote: {job.size / 1e6:.0f} MB ready for the machines that connect here, job {job.id}"
-                + (f", for one with {job.mem_gb:.0f} GB of memory free, as it was killed for memory before" if job.mem_gb else ""))
+                + (f", for one with {job.mem_gb:.0f} GB of memory free" + (", as it was killed for memory before" if kind == "reconstruct" else "")
+                   if job.mem_gb else ""))
         result, last, said, said_at = None, "", None, 0.0
         try:
             while True:
