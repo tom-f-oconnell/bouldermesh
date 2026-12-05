@@ -40,3 +40,18 @@ and their textures (renders from fixed views, on the admin page's Dev tab).
 
 Meshes made from then on would differ in their depth maps and so their shape (#1333). That alone doesn't call for
 raising `MESH_RULES`: older meshes stay as they are unless the comparison finds develop's clearly better.
+
+## Results (Dec 4, five A/B projects on hal)
+
+| project | densify ours/dev (s) | mesh ours/dev (s) | texture ours/dev (s) | faces ours/dev |
+|---|---|---|---|---|
+| d917abd870b7 | 19 / 13 | 12 / 8 | 14 / 11 | 360k / 365k |
+| 9fc4f1472128 | 16 / 9 | 10 / 7 | 10 / 8 | 340k / 347k |
+| 9f3b4b740847 | 61 / 42 | 64 / 47 | 46 / 55 | 1.61M / 1.80M |
+| ce7571e0a4a3 | 47 / 41 | 64 / 46 | 77 / 82 | 1.58M / 1.55M |
+| cf58448c395a | 155 / 55 | 117 / 78 | 103 / failed | 3.47M / - |
+
+Develop's densify and meshing were quicker on every project. Its TextureMesh was slower on the two big ones (ours has
+our speedups) and failed on cf58 only because it lacks our `--patch-packing-heuristic 300`: the patch must be ported
+first. Renders of each from the same views are on the Dev tab ("OpenMVS develop vs ours: same photos, same views"):
+develop's meshes have raggeder edges and more holes on some.
