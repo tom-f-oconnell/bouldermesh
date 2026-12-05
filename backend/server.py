@@ -20221,8 +20221,11 @@ def record_feedback(report: dict, sender: str, user_agent: str, editor: bool) ->
     return True
 
 
-VIEW_EVENTS = ("shown", "left", "frames", "detail")
+VIEW_EVENTS = ("shown", "left", "frames", "detail", "tiles")
 DETAIL_HOWS = ("all", "over", "button", "asked", "failed", "lost", "reloaded")     # the viewer's reportDetail()
+TILES_HOWS = ("progress", "end", "lost", "reloaded")      # the viewer's sendTiles()
+TILES_NUMBERS = ("room_mb", "held_mb", "peak_mb", "budget_mb", "shown", "loaded", "failed", "dropped", "depth", "maps", "map_mb",
+                 "load_ms", "fetched_mb", "seconds")
 
 
 def record_mesh_view(report: dict, sender: str, editor: bool) -> bool | None:
@@ -20240,6 +20243,10 @@ def record_mesh_view(report: dict, sender: str, editor: bool) -> bool | None:
       (budget_mb, learnt if it's from a view it lost), what more on the button would take (over_mb); with the device:
       its graphics as named, system and browser by kind, memory, cores, screen and biggest texture
       (sitehealth.devices() counts which get stuck on what).
+    - tiles: what one view of a big mesh's tiles came to (how, TILES_HOWS): the graphics memory the device was given
+      (room_mb) and its budget (budget_mb), what the tiles held at the end and at most (held_mb, peak_mb), how many
+      tiles showed, came, failed and were let go, how deep, the leaves' textures (maps, map_mb), the median milliseconds
+      a tile took (load_ms), MB fetched and seconds in all; with the device as for detail.
 
     Requests for the files don't say, as browsers and Cloudflare keep copies. Not who, nor more of their browser than
     its kind.
@@ -20268,20 +20275,23 @@ def record_mesh_view(report: dict, sender: str, editor: bool) -> bool | None:
                     list_seconds=num("list_seconds"))
     elif event == "left":
         line["left"] = report.get("left") if report.get("left") in ("page", "other") else None
-    elif event == "detail":
+    elif event in ("detail", "tiles"):
         dev = report.get("device") if isinstance(report.get("device"), dict) else {}
         word = lambda v, n=20: v[:n] or None if isinstance(v, str) else None  # noqa: E731
         screen = dev.get("screen") if isinstance(dev.get("screen"), list) else []
         view = str(report.get("view") or "")
-        line.update(how=report.get("how") if report.get("how") in DETAIL_HOWS else None,
-                    view=view if re.fullmatch(r"[0-9a-z]{4,16}", view) else None,
-                    lod=report.get("lod") if report.get("lod") in glbpack.LODS else None, side=num("side", 0),
-                    faces=num("faces", 0), gpu_mb=num("gpu_mb", 0), budget_mb=num("budget_mb", 0), over_mb=num("over_mb", 0),
-                    learnt=True if report.get("learnt") is True else None,
+        line.update(view=view if re.fullmatch(r"[0-9a-z]{4,16}", view) else None,
                     device={"gpu": word(dev.get("gpu"), 120), "os": word(dev.get("os")), "browser": word(dev.get("browser")),
                             "app": True if dev.get("app") is True else None, "memory_gb": num("memory_gb", 2, dev),
                             "cores": num("cores", 0, dev), "max_texture": num("max_texture", 0, dev), "small": dev.get("small") is True,
                             "screen": [num(k, 2, dict(enumerate(screen))) for k in range(3)] if len(screen) == 3 else None})
+        if event == "tiles":
+            line.update(how=report.get("how") if report.get("how") in TILES_HOWS else None, **{k: num(k, 0) for k in TILES_NUMBERS})
+        else:
+            line.update(how=report.get("how") if report.get("how") in DETAIL_HOWS else None,
+                        lod=report.get("lod") if report.get("lod") in glbpack.LODS else None, side=num("side", 0),
+                        faces=num("faces", 0), gpu_mb=num("gpu_mb", 0), budget_mb=num("budget_mb", 0), over_mb=num("over_mb", 0),
+                        learnt=True if report.get("learnt") is True else None)
     else:
         f = report.get("frames") if isinstance(report.get("frames"), dict) else {}
         line.update(frames={k: num(k, 0, f) for k in ("n", "median_ms", "p95_ms", "slow")}, gpu=str(report.get("gpu") or "")[:120] or None,
@@ -20292,6 +20302,9 @@ def record_mesh_view(report: dict, sender: str, editor: bool) -> bool | None:
         print(f"viewed mesh {mid} ({m['name']}){' from ' + via if via else ''}" + (f" in {seconds} s" if seconds is not None else ""), flush=True)
     elif event == "left":
         print(f"left mesh {mid} ({m['name']}) loading after {seconds} s ({line['left'] or '?'})", flush=True)
+    elif event == "tiles" and line["how"] in ("lost", "reloaded"):
+        print(f"tiles of mesh {mid} ({m['name']}): view {line['how']} holding {line['held_mb']} MB (peak {line['peak_mb']}, room "
+              f"{line['room_mb']}) on {line['device']['gpu'] or '?'}", flush=True)
     return True
 
 

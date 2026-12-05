@@ -73,7 +73,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #acctdlg .added{border-top:1px solid var(--line);padding:6px 0;font-size:13px;gap:6px;flex-wrap:wrap} #acctdlg .added small{color:var(--mute)}
   #me{max-width:12em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   #outdated,#vstale{background:#ffd84d;color:#2a2200;border-color:#e0b800}
-  #outdated[hidden],#vstale[hidden]{display:none}
+  #outdated[hidden],#vstale[hidden],#halo[hidden]{display:none}
   @media (max-width:860px){#vstale{display:none!important}}     /* a computer's viewer only */
   #bpick{background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:8px;width:min(520px,calc(100vw - 32px));box-sizing:border-box;padding:16px;max-height:calc(100vh - 48px)}
   #bpick::backdrop{background:rgba(0,0,0,.5)} #bpick p{font-size:13px;margin:0 0 10px} #bpick a{color:var(--acc)} #bpick .note{color:var(--mute)}
@@ -169,6 +169,13 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   button.danger{background:transparent;color:var(--bad);border:1px solid var(--line)}
   #forget .short,#vrandom .short{display:none}   /* the short labels on a phone (below) */
   #hbreak{display:none}
+  /* the owner's halo round the mouse, for screen recordings of how to use the site; a click shows as a ring that spreads */
+  #halo.on{background:color-mix(in srgb,var(--acc) 25%,transparent)}
+  #mousehalo{position:fixed;left:0;top:0;width:44px;height:44px;margin:-22px 0 0 -22px;border-radius:50%;pointer-events:none;
+    z-index:2147483647;background:rgba(80,190,255,.3);box-shadow:0 0 0 2px rgba(40,150,230,.9),0 0 0 3.5px rgba(0,0,0,.35);display:none}
+  #mousehalo.down{background:rgba(80,190,255,.45);transform:scale(.8)}
+  #mousehalo .ring{position:absolute;inset:0;border-radius:50%;box-shadow:0 0 0 3px rgba(80,190,255,.9);animation:haloclick .45s ease-out forwards}
+  @keyframes haloclick{from{transform:scale(.6);opacity:1}to{transform:scale(1.9);opacity:0}}
   @media (min-width:861px){ header #random{display:none} }   /* the viewer's bar has it */
   button.sm{padding:3px 8px;font-size:12px}
   button:disabled{opacity:.45;cursor:default}
@@ -311,6 +318,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   /* top right: Open climb, then its stray pieces under it; on a phone the notes follow them down the view */
   #vtop{display:contents} #vtopr{position:absolute;top:12px;right:12px;z-index:3;display:flex;flex-direction:column;align-items:flex-end;gap:6px;
     max-width:340px;max-height:calc(100% - 60px);pointer-events:none} #vtopr>*{pointer-events:auto}
+  #tilehud{font:11px/1.35 ui-monospace,monospace;background:color-mix(in srgb,var(--bg) 80%,transparent);padding:3px 6px;border-radius:4px;
+    white-space:pre;text-align:right}
   /* its name (and area) at the top left, over the view: on a computer too, though the bar above says it as well */
   #vtitle{display:none} #viewing .area{opacity:.8}
   #vtitle:has(#vname:not(:empty)){display:block;position:absolute;top:12px;left:12px;max-width:calc(100% - 48px - var(--vtopr-w,0px));font-size:12px;line-height:1.35;
@@ -667,7 +676,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     #vend{order:4;margin-left:auto;display:flex;gap:6px;position:sticky;right:0;z-index:1;background:var(--panel);box-shadow:-6px 0 0 var(--panel),10px 0 0 var(--panel)}
     #nearby.turning .list,#nearby.turning .note{display:none}     /* turning one: only that, so the view shows */
     #nearby.turning{top:auto;bottom:12px;max-height:45%} #vfrom{flex:0 1 auto;min-width:0}
-    #code,#admin,#hdonate{display:none!important}
+    #code,#admin,#hdonate,#halo{display:none!important}
     #prefs .seg button{padding:6px 10px;font-size:13px}
     /* the notes, when shown: how it's framed and scaled under its name, a passing note over that, its stray pieces at the
        foot, left of the rating; not the mouse's controls */
@@ -720,6 +729,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   <button class="sm sec phone prefsbtn" id="prefsbtn" title="Settings: the mesh's look, its background, detail and colours" aria-label="Settings" aria-expanded="false"><span class="gear" aria-hidden="true">⚙︎</span></button>
   <span id="hspace"></span>
   <span id="hbreak"></span>
+  <button class="sm sec" id="halo" hidden title="A halo round the mouse, and a ring at each click, for recording videos of how to use the site. Only you see this button.">Halo</button>
   <button class="sm danger" id="forget" style="display:none" title="Forget the editing token kept in this browser: changing anything here then needs it again"><span class="long">Forget edit token</span><span class="short">Forget token</span></button>
   <button class="sm danger" id="admin" style="display:none" title="The admin page: what the site shows, where reconstructions run, credentials. It's on a port of its own, which only the server itself (or its LAN) can reach.">Admin</button>
   <a id="volunteer" style="display:none" href="/volunteer/" title="Lend this site your computer: to fetch YouTube videos of climbs, or to make meshes on its GPU">Volunteer</a>
@@ -1064,6 +1074,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
         <div id="vtopr">
           <button class="sm sec" id="vclimb" hidden title="The climb this mesh is of, with its photos and details">Open climb</button>
           <button class="sec sm" id="detail" hidden></button>
+          <div id="tilehud" hidden></div>
           <div id="pieces"></div>
         </div>
         <div id="vnotes">
@@ -1646,6 +1657,30 @@ document.querySelectorAll('.subtabs button').forEach(b => { b.onclick = () => na
 // a project's card: under Jobs for the owner, else among its account's own, on Upload
 const goProjects = () => goTab('projects') || goTab('upload');
 const isOwner = () => editor && statusCache.owner !== false;
+// The owner's Halo button: a halo that follows the mouse, and a ring at each click, for screen recordings of how to use
+// the site. It stays on over reloads, until turned off.
+function setupHalo(){
+  const b = $('#halo'), h = document.createElement('div');
+  h.id = 'mousehalo'; document.body.append(h);
+  let on = false;
+  const move = ev => { if (ev.pointerType !== 'touch') { h.style.left = ev.clientX + 'px'; h.style.top = ev.clientY + 'px'; h.style.display = 'block'; } };
+  const down = ev => {
+    move(ev); h.classList.add('down');
+    const r = document.createElement('div'); r.className = 'ring'; h.append(r); r.onanimationend = () => r.remove();
+  };
+  const up = () => h.classList.remove('down');
+  const gone = () => { h.style.display = 'none'; };
+  const set = v => {
+    on = v; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on);
+    try { on ? localStorage.setItem('bm_halo', '1') : localStorage.removeItem('bm_halo'); } catch {}
+    const f = on ? addEventListener : removeEventListener, o = { capture: true, passive: true };
+    f('pointermove', move, o); f('pointerdown', down, o); f('pointerup', up, o); f('pointercancel', up, o);
+    (on ? document.documentElement.addEventListener : document.documentElement.removeEventListener).call(document.documentElement, 'mouseleave', gone);
+    if (!on) { gone(); up(); }
+  };
+  b.hidden = false; b.onclick = () => set(!on);
+  try { if (localStorage.getItem('bm_halo')) set(true); } catch {}
+}
 // The ? tab's form: a comment or bug report, to POST /api/feedback (data/feedback.jsonl there), from anyone, editing or
 // not. Its hidden "website" field is for bots that fill in every field: the server drops what comes with it filled in.
 // The viewer's Report a problem button, beside its notes' button: the form, as a bug report about the mesh in view
@@ -3012,7 +3047,7 @@ function renderPieces(){
     el.innerHTML = `<button class="sm sec edit" aria-label="Edit its stray pieces" title="Edit its stray pieces: ${what}${editor ? ' Or mark a bad area of it, for fixing.' : ''}">${PENCIL_ICON}</button>`;
     el.querySelector('.edit').onclick = () => {     // the view stays as it is: See everything frames it all
       if (pieces.slim) return viewMesh(pieces.id);     // opened as a visitor: again, with what editing needs (slimPieces())
-      if (tiling) { stopTiles(); if (detailLoad) { detailLoad.abort.abort(); detailLoad = null; } showDetail(''); }    // edited on the copy, not tiles
+      if (tiling) { stopTiles(); showDetail(''); }    // edited on the copy (the preview), not tiles: after, they come back
       pieces.editing = true; applyPieces(); renderPieces();
     };
     return;
@@ -3025,7 +3060,11 @@ function renderPieces(){
     <div class="row narrow"><button class="sm sec undo" ${r.undo && !editBusy() ? '' : 'disabled'} title="Take back the last change">Undo</button><button class="sm sec fit">See everything</button><button class="sm sec redo" ${off}>Back to automatic</button><button class="sm sec del" ${off} title="Show the whole mesh again. Its files were never changed.">Remove cleanup</button></div>
     <div class="foldrow narrow">${what}${head}</div>${!open ? '' : `<div class="list">${r.pieces.slice(0, 200).map(p => `<span>${hide.has(p.id) ? '<s>' : ''}${pieceLabel(p)}${hide.has(p.id) ? '</s>' : ''}</span><button class="sm sec" data-piece="${p.id}" ${off}>${hide.has(p.id) ? 'Show' : 'Hide'}</button>`).join('')}</div>`}`;
   bindFold();
-  el.querySelector('.done').onclick = () => { pieces.editing = false; clearMarked(); applyPieces(); renderPieces(); refreshMeshes(); };
+  el.querySelector('.done').onclick = () => {
+    pieces.editing = false; clearMarked(); applyPieces(); renderPieces(); refreshMeshes();
+    const d = detailLoad;
+    if (d?.id === pieces.id && d.pk.tiles && !tiling && !d.fetching && d.lod !== 'full') moreDetail(d);
+  };
   el.querySelector('.undo').onclick = undoCleanup;
   el.querySelector('.fit').onclick = fitEverything;
   el.querySelector('.redo').onclick = redoCleanup;
@@ -4442,6 +4481,7 @@ addEventListener('keydown', ev => { if (ev.key === 'Escape') setPrefs(false); })
 renderer.domElement.addEventListener('webglcontextlost', ev => { ev.preventDefault(); $('#viewing').textContent = 'The view stopped working: reload the page';
   reportError('webgl-lost', 'the graphics card dropped the view', { mesh: shownMesh || undefined, gpu: gpuName() });
   const d = detailLoad?.id === shownMesh ? detailLoad : null;     // next time, less detail than was in it (or coming)
+  if (tiling) sendTiles(tiling, 'lost');
   if (d) { reportDetail(d, 'lost'); lowerBudget(d.fetching ? d.steps.at(-1)?.gpu : d.gpu, 'the view was lost'); try { localStorage.removeItem(DETAIL_TRY); } catch {} }
   if (phone.matches) showTitle('The view stopped working: reload the page');     // where a phone has room to say so
   viewNote('The graphics card dropped this view, usually because it ran out of memory. Close other tabs that use it and reload the page.'); });
@@ -4721,7 +4761,8 @@ try {
   const tried = JSON.parse(localStorage.getItem(DETAIL_TRY) || 'null');
   localStorage.removeItem(DETAIL_TRY);
   if (tried && Date.now() - tried.t < 10 * 60e3) setTimeout(() => {
-    if (tried.mesh) reportDetail({ id: tried.mesh, view: tried.view, lod: tried.lod, side: tried.side, gpu: tried.gpu, pk: {} }, 'reloaded');
+    if (tried.tiles) sendTiles({ d: { id: tried.mesh, view: tried.view } }, 'reloaded', tried.tiles);
+    else if (tried.mesh) reportDetail({ id: tried.mesh, view: tried.view, lod: tried.lod, side: tried.side, gpu: tried.gpu, pk: {} }, 'reloaded');
     lowerBudget(tried.gpu, 'the page went as more detail came');
   }, 0);
 } catch {}
@@ -4810,6 +4851,8 @@ function moreDetail(d){
 // Every face, for editing: the texture still to come, if any, and every face in place of the copy shown
 function allFaces(d){
   const full = { kind: 'shape', lod: 'full', bytes: d.pk.full, gpu: (d.gpu || 0) + ((d.pk.faces?.full || 0) - (d.pk.faces?.[d.lod] || 0)) * GPU_FACE_BYTES };
+  if (!overSure({ over: [full] }, 'Editing with every face is not expected to work on this device. Hiding or showing pieces '
+    + 'from the list, and moving the mesh, work without them.')) return;
   if (d.pk.baked?.[d.lod]) Object.assign(full, { swap: true, side: d.pk.regions ? REGION_FIRST : Math.min(deviceSide(), 2048) });   // its own textures with it
   d.steps = [...d.steps.filter(s => s.kind === 'texture' && !s.done && !full.swap), full];
   d.over = (d.over || []).filter(s => s.kind !== 'shape');
@@ -4827,7 +4870,7 @@ function offerOver(d){
 // Asked first when more detail is far over this device's room (OVER_SURE times it), or as much as a view this device
 // dropped before (lowerBudget() keeps 70% of that): it's expected to crash the page
 const OVER_SURE = 2;
-function overSure(d){
+function overSure(d, also = ''){
   const need = Math.max(0, ...d.over.map(s => s.gpu || 0)), room = gpuBudget();
   let learnt = 0;
   try { learnt = +localStorage.getItem(GPU_LEARNT) || 0; } catch {}
@@ -4839,7 +4882,7 @@ function overSure(d){
   return confirm(`This is expected to crash this page (or the browser).\n\nIt needs about ${gb(need)} GB of graphics memory; `
     + `this device has room for about ${gb(room)} GB, ${why}.`
     + (mem ? ` The browser says the device has ${mem >= 8 ? 'at least ' : ''}${mem} GB of memory in all.` : '')
-    + '\n\nLoad it anyway?');
+    + (also ? `\n\n${also}` : '') + '\n\nLoad it anyway?');
 }
 // This device, roughly, as its browser says: its graphics as named, system and browser (by kind), memory (GB: Chrome's
 // word, at most 8), cores, screen (its CSS pixels, and pixels to one) and the biggest texture its graphics take
@@ -5105,7 +5148,7 @@ async function regionSide(st, r, side){
 // out of view, or turned away from it (its faces' area by direction, "normals"), isn't split. A tile split shows until
 // all its children have come; the preview shows until the root has. Leaves' textures are the mesh's own, grouped by
 // place (the regions above), shared between leaves, each fetched at the size its nearest leaf on the screen needs.
-const TILE_PX = 1.5, TILE_SETTLE_MS = 250, TILE_AT_ONCE = 6, TILE_AWAY = 0.03, TILE_KEEP = 1.3;
+const TILE_PX = 1.5, TILE_SETTLE_MS = 250, TILE_AT_ONCE = 6, TILE_AWAY = 0.03, TILE_KEEP = 0.85;
 const TILE_DIRS = (() => { const out = []; for (const x of [-1, 0, 1]) for (const y of [-1, 0, 1]) for (const z of [-1, 0, 1]) if (x || y || z) out.push(new THREE.Vector3(x, y, z).normalize()); return out; })();
 let tiling = null;      // {d, rec, nodes: Map, maps: Map uri → {tex, side, busy}, shown: Set, ...}: the mesh in view's
 const TILE_LEAF_TEX = 60;   // graphics bytes a leaf's face is taken to need of its textures, before they're known
@@ -5118,7 +5161,9 @@ async function startTiles(d){
   for (const n of nodes.values()) for (const c of n.children) nodes.get(c).parent = n;
   if (detailLoad !== d) return;
   const removed = pieces?.id === d.id && !pieces.deleted ? new Set(pieces.record?.removed || []) : null;
-  tiling = { d, rec, nodes, maps: new Map(), shown: new Set(), cut: [], loading: 0, timer: 0, removed: removed?.size ? removed : null };
+  tiling = { d, rec, nodes, maps: new Map(), shown: new Set(), cut: [], loading: 0, timer: 0, removed: removed?.size ? removed : null,
+             incoming: 0, began: performance.now(), stats: { loaded: 0, failed: 0, dropped: 0, peak: 0, fetched: 0, ms: [], held: 0, sent: 0 } };
+  console.debug(`tiles: ${d.id}: ${rec.nodes.length} tiles, root ${rec.root}; room ${mb(tileRoom())} MB`);
   const settle = () => { clearTimeout(tiling?.timer); if (tiling) tiling.timer = setTimeout(chooseTiles, TILE_SETTLE_MS); };
   tiling.settle = settle;
   chooseTiles();
@@ -5129,6 +5174,9 @@ function stopTiles(){
   if (!st) return;
   tiling = null;
   clearTimeout(st.timer);
+  sendTiles(st, 'end');
+  try { if (JSON.parse(localStorage.getItem(DETAIL_TRY) || 'null')?.tiles) localStorage.removeItem(DETAIL_TRY); } catch {}
+  tileHud(null);
   for (const n of st.nodes.values()) dropTile(n);
   for (const m of st.maps.values()) m.tex?.dispose();
   current?.traverse(o => { if (o.userData.model && !o.userData.tile && o.userData.byTiles) { o.visible = true; delete o.userData.byTiles; } });
@@ -5142,6 +5190,7 @@ function dropTile(n){
     for (const m of tiling?.maps.values() || []) for (const o of mine) m.users.delete(o);
     n.group.parent?.remove(n.group);
     n.group.traverse(o => { if (o.isMesh) { o.geometry.dispose(); if (o.material?.map && !o.userData.shared) o.material.map.dispose(); o.material?.dispose(); } });
+    if (tiling) tiling.stats.dropped++;
   }
   n.group = null; n.state = 'none'; n.gpu = 0;
 }
@@ -5164,7 +5213,7 @@ function tileCut(){
     return { n, seen, dist, facing, err, px: n.box.getSize(new THREE.Vector3()).length() * scale * perUnit / dist };
   };
   const cost = n => n.gpu || n.faces * (GPU_FACE_BYTES + (n.texture ? 0 : TILE_LEAF_TEX)) + (n.texture ? (n.id === st.rec.root ? 2048 : 1024) ** 2 * 16 / 3 : 0);
-  const room = Math.min(gpuBudget(), deviceMemoryRoom());
+  const room = tileRoom();
   const root = st.nodes.get(st.rec.root), cut = new Map([[root.id, look(root)]]);
   let used = cost(root);
   const splittable = x => x.n.children.length && x.seen && x.facing > TILE_AWAY && x.err > TILE_PX;
@@ -5186,6 +5235,50 @@ function deviceMemoryRoom(){
   const gb = navigator.deviceMemory || 8;
   return gb * 1e9 * 0.25;
 }
+const tileRoom = () => Math.min(gpuBudget(), deviceMemoryRoom());
+// Graphics memory the tiles hold now: their faces and own textures, and the leaves' shared textures
+const tileHeld = st => [...st.nodes.values()].reduce((t, n) => t + (n.state === 'ready' ? n.gpu : 0), 0)
+  + [...st.maps.values()].reduce((t, m) => t + (m.side ? texBytes(m.side, 1) : 0), 0);
+const tileCost = (st, n) => n.faces * (GPU_FACE_BYTES + (n.texture ? 0 : TILE_LEAF_TEX)) + (n.texture ? (n.id === st.rec.root ? 2048 : 1024) ** 2 * 16 / 3 : 0);
+// TILE_MARGIN of the room may be held for a moment, as a tile's children come while it still shows; never more
+const TILE_MARGIN = 1.1;
+// After each change: what's held, for the page to learn from if it's dropped (DETAIL_TRY, as fetchDetail() leaves),
+// the view lost (webglcontextlost) and the owner's readout
+function tileTally(st){
+  const held = tileHeld(st), s = st.stats;
+  s.held = held; s.peak = Math.max(s.peak, held + st.incoming);
+  st.d.gpu = held + st.incoming;
+  try { localStorage.setItem(DETAIL_TRY, JSON.stringify({ gpu: held + st.incoming, t: Date.now(), mesh: st.d.id, view: st.d.view, tiles: tileSummary(st) })); } catch {}
+  tileHud(st);
+  if (performance.now() - (s.sentAt || st.began) > 120e3 && s.peak !== s.sentPeak) sendTiles(st, 'progress');
+}
+// What the tiles came to, for a report (sendTiles()) or a dropped page's (DETAIL_TRY)
+function tileSummary(st){
+  const s = st.stats, ms = [...s.ms].sort((a, b) => a - b), MB = n => Math.round(n / 1e6);
+  let depth = 0;
+  for (const id of st.shown) { let k = 0; for (let n = st.nodes.get(id); n.parent; n = n.parent) k++; depth = Math.max(depth, k); }
+  return { room_mb: MB(tileRoom()), held_mb: MB(s.held), peak_mb: MB(s.peak), shown: st.shown.size, loaded: s.loaded, failed: s.failed,
+           dropped: s.dropped, depth, maps: st.maps.size, map_mb: MB([...st.maps.values()].reduce((t, m) => t + (m.side ? texBytes(m.side, 1) : 0), 0)),
+           load_ms: ms.length ? Math.round(ms[ms.length >> 1]) : undefined, fetched_mb: MB(s.fetched), seconds: Math.round((performance.now() - st.began) / 1000) };
+}
+// how: progress (every few minutes while it changes), end (another mesh, Edit, or the page left), lost (the view
+// dropped), reloaded (the page went while tiles were held: sent from the next page)
+function sendTiles(st, how, summary){
+  if (!st?.d?.view) return;
+  if (st.stats) { st.stats.sentAt = performance.now(); st.stats.sentPeak = st.stats.peak; }
+  sendView({ event: 'tiles', mesh: st.d.id, view: st.d.view, how, ...(summary || tileSummary(st)), budget_mb: Math.round(gpuBudget() / 1e6) || undefined, device: deviceInfo() });
+}
+addEventListener('pagehide', () => { if (tiling) sendTiles(tiling, 'end'); });
+// The owner's readout of the tiles, under the detail button
+function tileHud(st){
+  const el = $('#tilehud');
+  if (!el) return;
+  if (!st || !isOwner()) { el.hidden = true; return; }
+  const t = tileSummary(st);
+  el.hidden = false;
+  el.textContent = `tiles: ${t.shown} shown, depth ${t.depth}, ${st.loading} coming\n${t.held_mb} MB held (peak ${t.peak_mb}) of ${t.room_mb}\n`
+    + `${t.maps} leaf textures ${t.map_mb} MB · ${t.loaded} loaded, ${t.dropped} let go${t.failed ? `, ${t.failed} failed` : ''}`;
+}
 async function chooseTiles(){
   const st = tiling;
   if (!st || detailLoad !== st.d || !current) return;
@@ -5196,9 +5289,17 @@ async function chooseTiles(){
   const todo = cut.filter(x => x.n.state === 'none').sort((a, b) => b.err - a.err).map(x => x.n);
   const root = st.nodes.get(st.rec.root);
   if (root.state === 'none' && !todo.includes(root)) todo.unshift(root);
-  for (const n of todo.slice(0, Math.max(0, TILE_AT_ONCE - st.loading))) loadTile(st, n);
-  showTiles(st, want);
+  showTiles(st, want);      // (letting go of what's no longer wanted first)
   leafTextures(st, cut);
+  // within the room: what's held, what's coming, and this
+  const room = tileRoom() * TILE_MARGIN;
+  for (const n of todo) {
+    if (st.loading >= TILE_AT_ONCE) break;
+    const c = tileCost(st, n);
+    if (st.loading && tileHeld(st) + st.incoming + c > room) break;
+    loadTile(st, n, c);
+  }
+  tileTally(st);
 }
 // Which tiles show: each of the cut's that has come, or, for a part whose tiles haven't all, the nearest tile above
 // them that has; the preview, until the root has
@@ -5219,12 +5320,13 @@ function showTiles(st, want){
     if (byTiles) { o.userData.byTiles = true; o.visible = false; } else if (o.userData.byTiles) { o.visible = true; delete o.userData.byTiles; }
   });
   st.shown = shown;
-  // let go of tiles neither shown nor wanted, the longest unused first, once they're over TILE_KEEP of what's shown
+  // let go of tiles neither shown nor wanted, the longest unused first, while what's held is over TILE_KEEP of the
+  // room (those kept for looking back are only what the room has to spare)
   const now = performance.now();
   for (const id of shown) st.nodes.get(id).used = now;
   const held = [...st.nodes.values()].filter(n => n.state === 'ready');
-  let total = held.reduce((t, n) => t + n.gpu, 0);
-  const keep = TILE_KEEP * held.filter(n => shown.has(n.id) || want.has(n.id)).reduce((t, n) => t + n.gpu, 0);
+  let total = tileHeld(st);
+  const keep = TILE_KEEP * tileRoom();
   for (const n of held.filter(n => !shown.has(n.id) && !want.has(n.id) && n.id !== st.rec.root).sort((a, b) => a.used - b.used)) {
     if (total <= keep) break;
     total -= n.gpu;
@@ -5234,12 +5336,13 @@ function showTiles(st, want){
   showDetail(waiting ? `Detail… ${want.size - waiting} of ${want.size} parts` : '');
   woke();
 }
-async function loadTile(st, n){
-  n.state = 'loading'; st.loading++;
+async function loadTile(st, n, cost = 0){
+  n.state = 'loading'; st.loading++; st.incoming += cost;
+  const t0 = performance.now();
   try {
     const v = st.d.v ? `?v=${st.d.v}` : '';
     const [buf, labels] = await Promise.all([
-      fetch(`${st.d.base}tiles/t${n.id}.glb${v}`, { signal: st.d.abort.signal }).then(r => { if (!r.ok) throw new Error(`the server answered ${r.status}`); return r.arrayBuffer(); }),
+      fetch(`${st.d.base}tiles/t${n.id}.glb${v}`, { signal: st.d.abort.signal }).then(r => { if (!r.ok) throw new Error(`tile ${n.id}: the server answered ${r.status}`); return r.arrayBuffer(); }),
       st.removed ? fetch(`${st.d.base}tiles/t${n.id}.labels${v}`, { signal: st.d.abort.signal }).then(r => r.ok ? r.arrayBuffer() : null) : null]);
     const gltf = await gltfLoader(0, true).parseAsync(buf, `${st.d.base}tiles/`);
     if (tiling !== st) return gltf.scene.traverse(o => { if (o.isMesh) o.geometry.dispose(); });
@@ -5285,11 +5388,15 @@ async function loadTile(st, n){
     n.group = gltf.scene; n.gpu = gpu; n.state = 'ready';
     for (const o of meshes) o.visible = false;
     current.add(n.group);
+    const ms = performance.now() - t0;
+    st.stats.loaded++; st.stats.fetched += buf.byteLength; st.stats.ms.push(ms);
+    if (st.stats.ms.length > 200) st.stats.ms.shift();
+    console.debug(`tiles: t${n.id} (${n.faces} faces${n.texture ? ', own texture' : ''}) ${mb(buf.byteLength)} MB in ${Math.round(ms)} ms; holding ${mb(tileHeld(st))} of ${mb(tileRoom())} MB`);
   } catch (e) {
-    if (e.name !== 'AbortError' && tiling === st) { reportError('mesh-tiles', e, { mesh: st.d.id, tile: n.id }); n.state = 'failed'; }
+    if (e.name !== 'AbortError' && tiling === st) { reportError('mesh-tiles', e, { mesh: st.d.id, tile: n.id, held_mb: Math.round(tileHeld(st) / 1e6) }); n.state = 'failed'; st.stats.failed++; }
     else n.state = 'none';
   } finally {
-    st.loading--;
+    st.loading--; st.incoming -= cost;
     if (tiling === st) chooseTiles();
   }
 }
@@ -5320,14 +5427,15 @@ function leafTextures(st, cut){
   const rows = [...want].map(([uri, need]) => ({ m: st.maps.get(uri), side: Math.min(top, REGION_SIDES.find(s => s >= need) || 4096), need })).filter(x => x.m);
   for (const x of rows) if (x.m.top) x.side = Math.min(x.side, x.m.top);
   // within what the shown tiles' faces leave of the room: the least needed made smaller first, a step at a time
-  const faces = [...st.shown].reduce((t, id) => t + st.nodes.get(id).faces * GPU_FACE_BYTES, 0);
-  const room = Math.min(gpuBudget(), deviceMemoryRoom()) - faces;
+  const tilesHeld = [...st.nodes.values()].reduce((t, n) => t + (n.state === 'ready' ? n.gpu : 0), 0);
+  const others = [...st.maps.values()].filter(m => !want.has(m.uri)).reduce((t, m) => t + (m.side ? texBytes(m.side, 1) : 0), 0);
+  const room = tileRoom() - tilesHeld - others;
   let total = rows.reduce((t, x) => t + texBytes(x.side, 1), 0);
   for (const x of rows.sort((a, b) => a.need - b.need)) {
     while (total > room && x.side > REGION_FIRST) { total -= texBytes(x.side, 1) - texBytes(x.side / 2, 1); x.side /= 2; }
   }
   for (const x of rows) {
-    if (x.side !== x.m.side && !x.m.busy && (x.side > x.m.side || total > room * .8)) tileMapSide(st, x.m, x.side).catch(e => reportError('mesh-tiles', e, { mesh: st.d.id }));
+    if (x.side !== x.m.side && !x.m.busy && (x.side < x.m.side || total <= room)) tileMapSide(st, x.m, x.side).catch(e => reportError('mesh-tiles', e, { mesh: st.d.id }));
   }
   // those no leaf shown has: let go when no leaf has them, else back to REGION_FIRST once the room's short
   const all = [...st.maps.values()].reduce((t, m) => t + texBytes(m.side, 1), 0);
@@ -5351,6 +5459,8 @@ async function tileMapSide(st, m, side){
     m.tex = t; m.side = side;
     if (Math.max(image.width, image.height) < side) m.top = side;    // all it has: no bigger size asked for
     old.dispose();
+    st.stats.fetched += blob.size;
+    tileTally(st);
     woke();
   } finally { m.busy = false; }
 }
@@ -12783,6 +12893,7 @@ if (accountInfo) {
 }
 else if (inviteCode && !thumbMode && !embedMode) toast('This copy of the site has no accounts to join.', 8000);
 if (statusCache.admin) { $('#admin').style.display = ''; $('#admin').onclick = openAdmin; }
+if (isOwner() && !APP && !embedMode && !thumbMode) setupHalo();
 if (/^https:\/\/\S+$/.test(statusCache.donate_url || '')) { $('#donate').href = $('#hdonate').href = statusCache.donate_url; $('#donatebox').hidden = $('#hdonate').hidden = false; }   // the admin page's site.donate_url
 if (statusCache.volunteer_url) { $('#volunteer').dataset.base = statusCache.volunteer_url + '/volunteer/'; volunteerLink(); $('#volunteer').style.display = ''; }
 if (!editor) $('#hud').textContent = 'Pick a mesh. Drag to orbit · scroll to zoom to the pointer · double-click to centre · right-drag to pan';

@@ -329,6 +329,14 @@ def with_token(tmp: Path) -> None:
         assert got["device"] == {"gpu": "Apple GPU", "os": "iOS", "browser": "Safari", "app": None, "memory_gb": None, "cores": 4,
                                  "max_texture": 16384, "small": True, "screen": [390, 844, 3]}, got["device"]
         assert (bad.get("view"), bad.get("how"), bad.get("lod"), bad["device"].get("gpu"), bad["device"].get("screen")) == (None,) * 5, bad
+        # what a view's tiles came to
+        req(B, "POST", "/api/mesh-views", {"mesh": mid, "event": "tiles", "view": "t7y2m4cd", "how": "reloaded", "room_mb": 730,
+                                           "held_mb": 702, "peak_mb": 801, "shown": 37, "loaded": 52, "depth": 4, "maps": "x",
+                                           "device": {"gpu": "Intel Iris Xe", "memory_gb": 8}}, headers={"X-Real-IP": "198.51.100.26"})
+        tl = json.loads((tmp / "data" / "mesh-views.jsonl").read_text().splitlines()[-1])
+        assert {k: tl.get(k) for k in ("event", "view", "how", "room_mb", "held_mb", "peak_mb", "shown", "loaded", "depth", "maps", "lod")} == \
+            {"event": "tiles", "view": "t7y2m4cd", "how": "reloaded", "room_mb": 730, "held_mb": 702, "peak_mb": 801, "shown": 37,
+             "loaded": 52, "depth": 4, "maps": None, "lod": None} and tl["device"]["gpu"] == "Intel Iris Xe", tl
         # the page opening: roughly where (Cloudflare's headers, to a tenth of a degree), the linking site's host, ids left out
         cf = {"X-Real-IP": "198.51.100.22", "CF-IPCountry": "FR", "CF-IPCity": "Fontainebleau", "CF-Region": "Ile-de-France",
               "CF-IPLatitude": "48.40471", "CF-IPLongitude": "2.70162"}
