@@ -207,6 +207,8 @@
     <label class="choice"><input type="checkbox" id="beta-again"> Look again at videos whose beta was found the old way
       <small>(before Dec 4: the climber chosen without their feet, no hands close up; before Nov 29 also the largest person in view, through a video's first 5 minutes. Each keeps the beta it has until what's found now replaces it, and its mesh's bodies wait for it)</small></label>
     <div class="note" id="beta-again-note"></div>
+    <label class="choice"><input type="checkbox" id="beta-again-behind"> And those whose climber's hands or feet met the rock behind them
+      <small>(before Dec 5: someone in front of the rock, a belayer or people watching, taken for the climber, their holds on the wall behind them; 771 videos of 280 meshes then, about 270,000 frames, so a day or two of the machines' time)</small></label>
     <div class="note">What each video's beta is called, in the 3D view's list of beta, the sets copied from it, and replicas:</div>
     <label class="choice"><input type="radio" name="betanames" value="uploader"> Who climbs in it, else who uploaded it <small>(an editor's name for it first; then the climber where climbing-history.org or its description names them; then its YouTube channel's name; its title where none of these is known)</small></label>
     <label class="choice"><input type="radio" name="betanames" value="title"> Its title <small>(the climber or uploader beside it, as before Dec 2)</small></label>
@@ -580,7 +582,7 @@
   <section id="people" hidden>
     <h2>People</h2>
     <div class="note">Accounts, each made from an invite: whoever opens its link picks a name, accepts the terms, and may then make their
-      own sets of beta. A moderator's areas are the ids of the areas they may approve additions to, or <code>*</code> for all. An <i>editor</i>
+      own sets of beta. A moderator's areas are the ids of the areas they may approve additions to, or <code>*</code> for all; their gyms, likewise, the gyms (by name or id). An <i>editor</i>
       may change what the editing token can on the main site, with no storage limit, and what they add is approved as it comes;
       but not delete meshes, climbs, areas' lists or others' projects (they may hide a mesh), see beta others keep to themselves,
       or see this page's address. An <i>owner</i> may do all of that too, as the editing token does.
@@ -1055,7 +1057,7 @@ function render(s){
   if (document.activeElement !== $('#beta-parallel')) $('#beta-parallel').value = v['beta.parallel'];
   if (document.activeElement !== $('#beta-minutes')) $('#beta-minutes').value = v['beta.minutes'];
   for (const r of document.querySelectorAll('input[name=betanames]')) r.checked = r.value === v['beta.names'];
-  $('#beta-again').checked = v['beta.again']; $('#beta-again-note').textContent = betaAgainNote(s.beta_again);
+  $('#beta-again').checked = v['beta.again']; $('#beta-again-behind').checked = !!v['beta.again_behind']; $('#beta-again-note').textContent = betaAgainNote(s.beta_again);
   if (document.activeElement !== $('#placed-percent')) $('#placed-percent').value = v['boulders.placed_percent'];
   $('#placed-note').innerHTML = placedNote(s.boulder_shares || [], v['boulders.placed_percent']);
   const u = s.usage || {}, gb = b => (b / 2 ** 30).toFixed(1) + ' GB';
@@ -1814,6 +1816,7 @@ $('#matcher').onchange = () => save({ 'relevance.matcher': $('#matcher').value }
 $('#beta-auto').onchange = () => save({ 'beta.auto': $('#beta-auto').checked });
 document.querySelectorAll('input[name=betanames]').forEach(r => r.onchange = () => save({ 'beta.names': r.value }));
 $('#beta-again').onchange = () => save({ 'beta.again': $('#beta-again').checked });
+$('#beta-again-behind').onchange = () => save({ 'beta.again_behind': $('#beta-again-behind').checked });
 $('#skyline-auto').onchange = () => save({ 'facing.skyline': $('#skyline-auto').checked });
 $('#lostblocks').onclick = async e => {
   const b = e.target.closest('button[data-lost]');
@@ -1985,14 +1988,15 @@ function renderPeople(u, site){
   $('#added-list').innerHTML = added.length ? table(added, 'Added by people') : '';
   if (!peopleEditing || peopleDrawnFor !== peopleEditing) {
     peopleDrawnFor = peopleEditing;
-    $('#people-list').innerHTML = u.list.length ? `<table><tr><th>Name</th><th>Role</th><th>Areas</th><th>Quota (MB)</th><th title="What it added that isn't approved, of what it may hold">Used</th><th title="What it adds is meshed next, as Mesh next does: once it's approved, or at once for those pre-approved">Mesh next</th><th>Accepted the terms</th><th>Devices</th><th>Last seen</th><th>Closed</th><th></th></tr>${
+    $('#people-list').innerHTML = u.list.length ? `<table><tr><th>Name</th><th>Role</th><th>Areas</th><th title="The gyms a moderator may approve additions to">Gyms</th><th>Quota (MB)</th><th title="What it added that isn't approved, of what it may hold">Used</th><th title="What it adds is meshed next, as Mesh next does: once it's approved, or at once for those pre-approved">Mesh next</th><th>Accepted the terms</th><th>Devices</th><th>Last seen</th><th>Closed</th><th></th></tr>${
       u.list.map(x => x.id === peopleEditing ? `<tr><td><input type="text" id="pe-name" value="${esc(x.name)}" maxlength="40" title="Its name, which what it adds is credited to: another frees this one" style="width:140px"></td>
         <td><select id="pe-role" style="width:auto">${[...new Set(['user', 'uploader', 'moderator', 'editor', 'owner', 'george', x.role])].map(r => `<option value="${esc(r)}" ${r === x.role ? 'selected' : ''}>${esc(r)}</option>`).join('')}</select></td>
         <td><input type="text" id="pe-areas" value="${esc((x.areas || []).join(', '))}" placeholder="ids, or *" title="The ids of the areas a moderator may approve additions to, with commas between; * for all" style="width:120px"></td>
+        <td><input type="text" id="pe-gyms" value="${esc((x.mod_gyms || []).map(g => g === '*' ? '*' : u.gym_names?.[g] || g).join(', '))}" placeholder="names or ids, or *" title="The gyms a moderator may approve additions to, by their names (whole) or ids, with commas between; * for all" style="width:140px"></td>
         <td><input type="number" id="pe-quota" min="0" value="${x.quota_mb ?? ''}" placeholder="default" title="Blank: the site's default" style="width:90px"></td><td>${used(x)}</td>
         <td><input type="checkbox" data-pnext="${esc(x.id)}" ${x.mesh_next ? 'checked' : ''} title="What it adds is meshed next, as Mesh next does: once it's approved, or at once for those pre-approved"></td><td>${x.accepted ? 'yes' : 'no'}</td><td>${x.devices}</td><td>${when(x.last_seen)}</td><td>${x.disabled ? 'yes' : '–'}</td>
         <td><button data-pesave="${esc(x.id)}">Save</button> <button class="sec" data-pecancel="1">Cancel</button></td></tr>`
-      : `<tr><td>${esc(x.name)}</td><td>${esc(x.role)}</td><td>${esc(areas(x.areas))}</td><td>${x.quota_mb ?? 'default'}</td><td class="${x.quota != null && x.used >= x.quota ? 'warn' : ''}">${used(x)}</td>
+      : `<tr><td>${esc(x.name)}</td><td>${esc(x.role)}</td><td>${esc(areas(x.areas))}</td><td>${esc(areas((x.mod_gyms || []).map(g => g === '*' ? g : u.gym_names?.[g] || g)))}</td><td>${x.quota_mb ?? 'default'}</td><td class="${x.quota != null && x.used >= x.quota ? 'warn' : ''}">${used(x)}</td>
         <td><input type="checkbox" data-pnext="${esc(x.id)}" ${x.mesh_next ? 'checked' : ''} title="What it adds is meshed next, as Mesh next does: once it's approved, or at once for those pre-approved"></td><td class="${x.accepted ? '' : 'warn'}">${x.accepted ? 'yes' : 'not yet'}</td><td>${x.devices}</td><td>${when(x.last_seen)}</td><td class="${x.disabled ? 'bad' : ''}">${x.disabled ? 'closed' : '–'}</td>
         <td><button class="sec" data-pedit="${esc(x.id)}">Change</button> ${x.devices ? `<button class="sec" data-pout="${esc(x.id)}" data-name="${esc(x.name)}">Sign out everywhere</button> ` : ''}${
           x.disabled ? `<button class="sec" data-popen="${esc(x.id)}">Reopen</button>` : `<button class="sec" data-psignin="${esc(x.id)}" title="A link that signs one device in to this account, once, within 10 minutes: for an account reopened, or whose devices are lost">Sign-in link</button> <button class="danger" data-pclose="${esc(x.id)}" data-name="${esc(x.name)}">Close</button>`} <button class="danger" data-pdel="${esc(x.id)}" data-name="${esc(x.name)}" title="Remove it for good, freeing its name: only an account that added nothing">Delete</button></td></tr>`).join('')}</table>`
@@ -2077,7 +2081,7 @@ $('#people-list').addEventListener('click', async ev => {
   let body = null;
   if (d.pesave) {
     const q = $('#pe-quota').value.trim();
-    body = { id: d.pesave, name: $('#pe-name').value.trim(), role: $('#pe-role').value, areas: $('#pe-areas').value.split(',').map(a => a.trim()).filter(Boolean), quota_mb: q === '' ? null : +q };
+    body = { id: d.pesave, name: $('#pe-name').value.trim(), role: $('#pe-role').value, areas: $('#pe-areas').value.split(',').map(a => a.trim()).filter(Boolean), mod_gyms: $('#pe-gyms').value.split(',').map(a => a.trim()).filter(Boolean), quota_mb: q === '' ? null : +q };
   }
   else if (d.pout) { if (!confirm(`Sign ${d.name} out everywhere? Each of their devices then needs a new invite's account, or a code from one signed in again.`)) return; body = { id: d.pout, sign_out: true }; }
   else if (d.pclose) { if (!await askDanger(`Close ${d.name}'s account?`, 'Its devices are signed out, and it can add or change nothing until it\'s reopened. What it added stays.', 'Close')) return; body = { id: d.pclose, disabled: true }; }

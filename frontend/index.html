@@ -7215,16 +7215,22 @@ async function loadDetail(id, card, sig = null){
     });
   }
   // whom its account showed it to (its mesh, photos and videos), beyond those it shares everything with
-  const gr = card.querySelector('.grants'), grantsKey = JSON.stringify((p.grants || []).map(u => [u.id, u.icon]));
+  const gr = card.querySelector('.grants'), grantsKey = JSON.stringify([(p.grants || []).map(u => [u.id, u.icon]), p.group_grants, p.group_shares]);
   if (gr && p.grants && gr.dataset.key !== grantsKey) {
     gr.dataset.key = grantsKey;
     gr.innerHTML = `<b>Shown to</b> <span title="Who else may see this upload: its mesh, photos and videos, and their beta. Those you share everything with (your account's Sharing) see it too">(besides you and the site's editors)</span>:
-      <div class="row" style="gap:4px;flex-wrap:wrap;margin-top:3px">${p.grants.map(u => userChip(u, 'Stop showing it to them')).join('') || '<span>no one else</span>'}</div>`;
-    const grant = async (user, on) => {
-      try { await api(`/api/projects/${id}/grants`, { method: 'POST', json: { user, grant: on } }); loadDetail(id, card); }
+      <div class="row" style="gap:4px;flex-wrap:wrap;margin-top:3px">${p.grants.map(u => userChip(u, 'Stop showing it to them')).join('')}${
+        (p.group_grants || []).map(g => `<span class="uchip gchip" data-gid="${esc(g.id)}" style="padding-left:8px">Group ${esc(g.name)}<button class="sm sec x" title="Stop showing it to the group" aria-label="Stop showing it to the group">✕</button></span>`).join('')}${
+        (p.group_shares || []).filter(g => g.shared && !(p.group_grants || []).some(x => x.id === g.id)).map(g => `<span class="uchip" style="padding-left:8px;padding-right:8px" title="Shared everything with, under the account's Groups">Group ${esc(g.name)} (shared everything)</span>`).join('')
+        || (p.grants.length || (p.group_grants || []).length ? '' : '<span>no one else</span>')}</div>
+      ${(p.group_shares || []).filter(g => !g.shared && !(p.group_grants || []).some(x => x.id === g.id)).map(g => `<button class="sm sec gshow" data-gid="${esc(g.id)}" style="margin-top:4px">Show it to ${esc(g.name)}</button>`).join(' ')}`;
+    const grant = async (user, on, group = null) => {
+      try { await api(`/api/projects/${id}/grants`, { method: 'POST', json: group ? { group, grant: on } : { user, grant: on } }); loadDetail(id, card); }
       catch (e) { toast(e.message, 6000); }
     };
-    gr.querySelectorAll('.uchip').forEach(c => c.querySelector('button.x')?.addEventListener('click', ev => { ev.stopPropagation(); grant(c.dataset.uid, false); }));
+    gr.querySelectorAll('.gchip button.x').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); grant(null, false, b.closest('.gchip').dataset.gid); }));
+    gr.querySelectorAll('.gshow').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); grant(null, true, b.dataset.gid); }));
+    gr.querySelectorAll('.uchip[data-uid]').forEach(c => c.querySelector('button.x')?.addEventListener('click', ev => { ev.stopPropagation(); grant(c.dataset.uid, false); }));
     bindUserChips(gr);
     gr.append(userPicker('Show it to someone…', u => grant(u.id, true)));
   }
@@ -12889,7 +12895,9 @@ async function showSharing(dlg, got = null){
   try { got ||= await api('/api/account/sharing'); } catch (e) { el.innerHTML = `<p>${esc(e.message)}</p>`; return; }
   const meshLink = m => m ? `<a href="/m/${esc(m)}">view</a>` : 'not meshed yet';
   el.innerHTML = `<p style="margin:0 0 4px">Everything I add (uploads kept from visitors, their photos and videos, and beta set to show only to me and people I share with) is shared with:</p>
-    <div class="row sharedwith" style="gap:4px;flex-wrap:wrap">${got.shares.map(u => userChip(u, 'Stop sharing with them')).join('') || '<span class="meta">no one yet</span>'}</div>
+    <div class="row sharedwith" style="gap:4px;flex-wrap:wrap">${got.shares.map(u => userChip(u, 'Stop sharing with them')).join('')}${
+      got.group_shares.map(g => `<span class="uchip" style="padding:2px 8px" title="Changed under Groups">Group ${esc(g.name)}</span>`).join('')
+      || (got.shares.length ? '' : '<span class="meta">no one yet</span>')}</div>
     ${got.shared_with_me.length ? `<p style="margin:8px 0 4px">Sharing everything with me: ${got.shared_with_me.map(u => userChip(u)).join('')}</p>` : ''}
     ${got.shown.length ? `<p style="margin:8px 0 4px">Uploads shown to me:</p><ul style="margin:0">${got.shown.map(s => `<li>${esc(s.name)}${s.by ? ` by ${esc(s.by)}` : ''}: ${meshLink(s.mesh)}</li>`).join('')}</ul>` : ''}
     ${got.tagged.length ? `<p style="margin:8px 0 4px">Videos I'm said to climb in:</p><ul style="margin:0">${got.tagged.map((t, i) => `<li>${esc(t.name)} in ${esc(t.project_name || 'an upload')}${t.by ? ` by ${esc(t.by)}` : ''}${t.mesh ? ` (${meshLink(t.mesh)})` : ''}
@@ -12924,7 +12932,7 @@ async function showGroups(dlg, got = null){
         <input type="text" class="glink" readonly value="${esc(g.link.url)}"></p>
         <div class="row" style="gap:6px;flex-wrap:wrap"><button class="sm sec gcopy">Copy</button><button class="sm sec gnew" title="The link before it stops working">New link</button><button class="sm sec goff">Turn the link off</button><button class="sm sec gdel">Delete group</button></div>`
       : `No invite link.</p><div class="row" style="gap:6px;flex-wrap:wrap"><button class="sm sec gnew">Make an invite link</button><button class="sm sec gdel">Delete group</button></div>`}`
-    : g.member ? '<div class="row" style="justify-content:flex-end"><button class="sm sec gleave">Leave</button></div>' : ''}</div>`).join('')
+    : ''}${g.member ? `<div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap"><label class="row" style="gap:6px;margin:0;flex:1" title="Its members see your uploads kept from visitors, their photos and videos, and beta you set to show only to you and people you share with, as long as you're both in it"><input type="checkbox" class="gshare" ${g.shared ? 'checked' : ''}> Share everything I add with this group</label>${g.manage ? '' : '<button class="sm sec gleave">Leave</button>'}</div>` : ''}</div>`).join('')
     || (got.may_make ? '' : '<p class="meta">You\'re in no groups.</p>'))
     + (got.may_make ? `<div class="row" style="gap:6px;margin-top:6px"><input type="text" class="gname" maxlength="40" placeholder="A new group's name" style="flex:1;margin:0"><button class="sm sec gmake">Make group</button></div>` : '');
   bindUserChips(el);
@@ -12948,6 +12956,12 @@ async function showGroups(dlg, got = null){
     row.querySelector('.goff')?.addEventListener('click', () => { if (confirm('Turn the link off? No one can join with it then.')) change(at + 'link', { on: false }); });
     row.querySelector('.gdel')?.addEventListener('click', () => {
       if (confirm(`Delete ${g.name}? Its members' accounts stay; only the group goes.`)) change(at + 'delete', {});
+    });
+    row.querySelector('.gshare')?.addEventListener('change', async ev => {
+      const on = ev.target.checked;
+      if (on && !confirm(`Share everything you add with ${g.name}? Its ${g.members.length - 1} other member${g.members.length === 2 ? '' : 's'} (and anyone who joins) will see your uploads kept from visitors, their photos and videos, and beta you set to show only to you and people you share with. You can stop at any time.`)) { ev.target.checked = false; return; }
+      try { await api('/api/account/shares', { method: 'POST', json: { group: g.id, share: on } }); toast(on ? `Shared with ${g.name}` : `No longer shared with ${g.name}`, 3000); showSharing(dlg); }
+      catch (e) { ev.target.checked = !on; toast(sentence(e.message), 6000); }
     });
     row.querySelector('.gleave')?.addEventListener('click', () => {
       if (confirm(`Leave ${g.name}? Coming back takes its invite link, or its admin adding you.`)) change(at + 'members', { user: account.id, add: false });

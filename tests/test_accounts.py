@@ -119,6 +119,45 @@ with tempfile.TemporaryDirectory() as tmp:
     a.delete(mo["id"])
     assert a.group(g["id"]) is None and a.groups_of(us["id"]) == []
     assert len([a.make_group(ed, f"G{i}") for i in range(accounts.GROUPS_MOST)]) and "at most" in refused(a.make_group, ed, "One more")
+# sharing with a group: everything (while the sharer is still in it), or one upload; and gyms' moderators
+with tempfile.TemporaryDirectory() as tmp:
+    a = accounts.Accounts(Path(tmp) / "accounts.sqlite")
+    mk = lambda role, name: a.join(a.invite(role, now=1000.0)["code"], name, now=1001.0)["user"]       # noqa: E731
+    mo, us, al, ot = mk("moderator", "Mo"), mk("user", "Us"), mk("user", "Al"), mk("user", "Ot")
+    g = a.make_group(mo, "Crew")
+    for u in (us, al):
+        a.add_member(g["id"], u["id"], mo["id"])
+    assert "no such group of yours" in refused(a.share_group, ot["id"], g["id"]), "only a member shares with it"
+    a.share_group(us["id"], g["id"])
+    assert a.group_shares_of(us["id"]) == [g["id"]] and us["id"] in a.sees(al["id"])[0] and us["id"] in a.sees(mo["id"])[0]
+    assert us["id"] not in a.sees(ot["id"])[0] and us["id"] not in a.sees(us["id"])[0]
+    a.add_member(g["id"], ot["id"], mo["id"])
+    assert us["id"] in a.sees(ot["id"])[0], "one who joins sees it too"
+    a.remove_member(g["id"], ot["id"])
+    assert us["id"] not in a.sees(ot["id"])[0], "and one who leaves no longer"
+    a.remove_member(g["id"], us["id"])
+    assert us["id"] not in a.sees(al["id"])[0], "nor what one who left had shared"
+    a.add_member(g["id"], us["id"], mo["id"])
+    a.share_group(us["id"], g["id"], on=False)
+    assert us["id"] not in a.sees(al["id"])[0] and a.group_shares_of(us["id"]) == []
+    assert "no such group of yours" in refused(a.grant, "p1", "g:" + g["id"], ot["id"], owner=ot["id"])
+    a.grant("p1", "g:" + g["id"], us["id"], owner=us["id"])
+    assert a.group_grants_of("p1") == [g["id"]] and a.grants_of("p1") == [] and "p1" in a.sees(al["id"])[1] and "p1" not in a.sees(ot["id"])[1]
+    a.drop_group_grants(g["id"], ["p1"])
+    assert "p1" not in a.sees(al["id"])[1]
+    a.grant("p1", "g:" + g["id"], us["id"], owner=us["id"])
+    a.grant("p1", "g:" + g["id"], us["id"], on=False)
+    assert a.group_grants_of("p1") == []
+    a.grant("p1", "g:" + g["id"], us["id"], owner=us["id"])
+    a.share_group(us["id"], g["id"])
+    a.delete_group(g["id"])
+    assert a.group_grants_of("p1") == [] and a.group_shares_of(us["id"]) == [] and a.sees(al["id"]) == (frozenset(), frozenset())
+    # moderators of gyms
+    assert not accounts.may_moderate_gym(mo, "g1") and accounts.may_moderate_gym(mk("editor", "Ed"), "g1")
+    mo = a.change(mo["id"], {"mod_gyms": ["g1"]})
+    assert mo["mod_gyms"] == ["g1"] and accounts.may_moderate_gym(mo, "g1") and not accounts.may_moderate_gym(mo, "g2")
+    assert not accounts.may_moderate(mo, "g1"), "a gym isn't an area"
+    assert accounts.may_moderate_gym(a.change(mo["id"], {"mod_gyms": ["*"]}), "g2") and not accounts.may_moderate_gym(a.change(us["id"], {"mod_gyms": ["*"]}), "g2")
 print("groups OK")
 
 # --- a set of beta's owner, and who sees it --------------------------------------------------------------------------------
@@ -390,7 +429,34 @@ with tempfile.TemporaryDirectory() as tmp:
         assert [u["name"] for u in req(B, "GET", "/api/account/groups", headers=MO)[2]["groups"][0]["members"]] == ["Mo", "Bea", "Us"]
         req(B, "POST", at + "link", {"on": False}, MO)
         assert req(B, "POST", "/api/account/join", {"group": code, "name": "Late"})[0] == 400
-        assert req(B, "POST", at + "delete", {}, MO)[0] == 200 and req(B, "GET", "/api/account/groups", headers=US)[2]["groups"] == []
+        # sharing with it: everything, or one upload; seen in the sharing of a member, and an upload's Shown to
+        for h in (MO, US):
+            req(B, "POST", "/api/account/terms", {"version": accounts.TERMS_VERSION}, h)
+        pid = req(B, "POST", "/api/projects", {"name": "Us's rock"}, US)[2]["id"]
+        assert req(B, "GET", f"/api/projects/{pid}", headers=MO)[0] in (403, 404), "not Mo's to see yet"
+        st, _, got = req(B, "POST", f"/api/projects/{pid}/grants", {"group": g["id"], "grant": True}, US)
+        assert st == 200 and got["group_grants"] == [{"id": g["id"], "name": "Crew"}] and got["group_shares"] == [{"id": g["id"], "name": "Crew", "shared": False}], got
+        assert req(B, "GET", f"/api/projects/{pid}", headers=MO)[0] == 200, "shown to the group: Mo sees it"
+        assert req(B, "POST", f"/api/projects/{pid}/grants", {"group": "0" * 12, "grant": True}, US)[0] == 400
+        req(B, "POST", f"/api/projects/{pid}/grants", {"group": g["id"], "grant": False}, US)
+        assert req(B, "GET", f"/api/projects/{pid}", headers=MO)[0] in (403, 404)
+        assert req(B, "POST", "/api/account/shares", {"group": g["id"], "share": True}, US)[2]["group_shares"] == [{"id": g["id"], "name": "Crew"}]
+        assert req(B, "GET", f"/api/projects/{pid}", headers=MO)[0] == 200 and "Us" in [u["name"] for u in req(B, "GET", "/api/account/sharing", headers=MO)[2]["shared_with_me"]]
+        assert req(B, "GET", "/api/account/groups", headers=US)[2]["groups"][0]["shared"] is True
+        assert req(B, "GET", f"/api/projects/{pid}", headers=US)[2]["group_shares"][0]["shared"] is True
+        req(B, "POST", at + "members", {"user": us["id"], "add": False}, US)
+        assert req(B, "GET", f"/api/projects/{pid}", headers=MO)[0] in (403, 404), "Us left: no longer shared"
+        # a gym's moderator approves what's added to it, by the gym's name on the admin page
+        import gyms as gyms_mod     # noqa: E402
+        gyms_mod.assign(tmp / "data" / "gyms", pid, 37.0, -122.0, name="Crag Gym")
+        gid = gyms_mod.of_project(tmp / "data" / "gyms", pid)["id"]
+        assert pid not in [x["id"] for x in req(B, "GET", "/api/submissions", headers=MO)[2]["added"]]
+        assert req(A, "POST", "/api/admin/actions/user-change", {"id": mo["id"], "mod_gyms": ["No Such Gym"]})[0] == 400
+        st, _, ppl = req(A, "POST", "/api/admin/actions/user-change", {"id": mo["id"], "mod_gyms": ["crag gym"]})
+        assert st == 200 and [u for u in ppl["users"]["list"] if u["name"] == "Mo"][0]["mod_gyms"] == [gid] and ppl["users"]["gym_names"][gid] == "Crag Gym", ppl
+        assert pid in [x["id"] for x in req(B, "GET", "/api/submissions", headers=MO)[2]["added"]]
+        assert req(B, "POST", f"/api/submissions/{pid}/approve", {}, MO)[0] == 200
+        assert req(B, "POST", "/api/account/groups/" + g["id"] + "/delete", {}, MO)[0] == 200 and req(B, "GET", "/api/account/groups", headers=US)[2]["groups"] == []
     finally:
         out = srv.stop()
     assert "account made: Al (user) from" in out and "in group Crew" in out

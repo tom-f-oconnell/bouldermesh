@@ -13504,6 +13504,9 @@ def beta_again_step() -> dict:
     did = {"asked": 0, "queued": 0}
     if _again["todo"] is None or not settings().get("beta.again") or _draining or _stopping or time.time() - _again["at"] < AGAIN_EVERY:
         return did
+    if settings().get("beta.again_behind") and not _again.get("behind"):    # turned on since the start's look
+        _again["behind"] = True
+        again_scan()
     _again["at"] = time.time()
     waiting, room = 0, again_room()
     for d in MESHES.iterdir() if MESHES.exists() else []:
@@ -15446,8 +15449,11 @@ def sharing_of(me: dict) -> dict:
     shown (with their meshes), and the videos it's said to climb in."""
     by, granted = ACCOUNTS.sees(me["id"])
     shown = [r for r in q(f"SELECT id, name, user_id, mesh_id FROM projects WHERE deleted_at IS NULL AND id IN ({','.join('?' * len(granted))}) ORDER BY created DESC", *granted)] if granted else []
-    return {"shares": ACCOUNTS.profiles(ACCOUNTS.shares_of(me["id"])), "shared_with_me": ACCOUNTS.profiles(ACCOUNTS.shared_with(me["id"])),
-            "shown": [{"project": r["id"], "name": r["name"], "mesh": r["mesh_id"], "by": (ACCOUNTS.get(r["user_id"]) or {}).get("name")} for r in shown],
+    groups = [ACCOUNTS.group(g) for g in ACCOUNTS.group_shares_of(me["id"])]
+    return {"shares": ACCOUNTS.profiles(ACCOUNTS.shares_of(me["id"])), "shared_with_me": ACCOUNTS.profiles(sorted(by)),
+            "group_shares": [{"id": g["id"], "name": g["name"]} for g in groups if g and me["id"] in g["members"]],
+            "shown": [{"project": r["id"], "name": r["name"], "mesh": r["mesh_id"], "by": (ACCOUNTS.get(r["user_id"]) or {}).get("name")} for r in shown
+                      if r["user_id"] != me["id"]],     # its own, shown to a group it's in
             "tagged": tagged_in(me["id"])}
 
 
@@ -15455,15 +15461,25 @@ def groups_of(me: dict, host: str | None = None) -> dict:
     """An account's groups, for its own page: each with its admin and members, and for those it runs (as the site's
     owner runs every one) its link; and whether it may make one."""
     owner = me["role"] == "owner"
-    out, now = [], time.time()
+    out, now, shared = [], time.time(), set(ACCOUNTS.group_shares_of(me["id"]))
     for g in ACCOUNTS.groups_of(me["id"], every=owner):
         manage = owner or g["admin"] == me["id"]
         link = None
         if manage and g["link"] and (g["link_expires"] or 0) > now:
             link = {"url": f"{SITE_URL or 'http://' + (host or '127.0.0.1')}/?group={g['link']}", "expires": g["link_expires"]}
         out.append({"id": g["id"], "name": g["name"], "admin": (ACCOUNTS.profiles([g["admin"]]) or [None])[0], "manage": manage,
-                    "member": me["id"] in g["members"], "members": ACCOUNTS.profiles(g["members"]), "link": link})
+                    "member": me["id"] in g["members"], "members": ACCOUNTS.profiles(g["members"]), "link": link,
+                    "shared": g["id"] in shared})
     return {"groups": out, "may_make": me["role"] in accounts_mod.GROUP_MAKERS, "most": accounts_mod.GROUP_MOST}
+
+
+def group_grants(pid: str, owner: str) -> tuple[list[dict], list[dict]]:
+    """For an upload's Shown to: the groups it's shown to, and those its account's groups ({id, name, shown}: whether
+    already, as it shares everything with them)."""
+    shown = [g for g in (ACCOUNTS.group(x) for x in ACCOUNTS.group_grants_of(pid)) if g]
+    shares = set(ACCOUNTS.group_shares_of(owner))
+    return ([{"id": g["id"], "name": g["name"]} for g in shown],
+            [{"id": g["id"], "name": g["name"], "shared": g["id"] in shares} for g in ACCOUNTS.groups_of(owner) if owner in g["members"]])
 
 
 def group_full(group: dict) -> None:
@@ -17930,7 +17946,15 @@ def areas_of_project(proj: dict) -> list[str]:
 
 
 def may_approve(user: dict | None, proj: dict) -> bool:
-    return bool(user) and (accounts_mod.is_editor(user) or any(accounts_mod.may_moderate(user, a) for a in areas_of_project(proj)))
+    """Whether an account may approve a project: an editor, or a moderator of its area or of its gym."""
+    if not user:
+        return False
+    if accounts_mod.is_editor(user) or any(accounts_mod.may_moderate(user, a) for a in areas_of_project(proj)):
+        return True
+    if user.get("role") != "moderator" or not user.get("mod_gyms"):
+        return False
+    gym = gyms_mod.of_project(GYMS, proj["id"])
+    return bool(gym) and accounts_mod.may_moderate_gym(user, gym["id"])
 
 
 PRIO_NEXT = -1      # a project the owner said to mesh next (mesh_next()): ahead of every other's on the machines
@@ -20115,10 +20139,20 @@ def admin_user_delete(body: dict) -> dict:
 
 
 def admin_user_change(body: dict) -> dict:
-    """An account's role, areas, quota, name, whether what it adds is meshed next (mesh_next), or whether it's closed:
+    """An account's role, areas, mod_gyms (gym ids or names), quota, name, whether what it adds is meshed next (mesh_next), or whether it's closed:
     {id, ...those to change}; sign_out: forget its devices."""
     try:
-        ACCOUNTS.change(str(body.get("id")), {k: body[k] for k in ("role", "areas", "quota_mb", "disabled", "mesh_next", "name") if k in body})
+        changes = {k: body[k] for k in ("role", "areas", "quota_mb", "disabled", "mesh_next", "name") if k in body}
+        if "mod_gyms" in body:      # by id or name
+            gyms, wanted = gyms_mod.load(GYMS), body["mod_gyms"] if isinstance(body["mod_gyms"], list) else []
+            changes["mod_gyms"] = []
+            for w in (str(x).strip() for x in wanted):
+                got = w if w == "*" else next((g["id"] for g in gyms if g["id"] == w), None) or next(
+                    (g["id"] for g in gyms if (g.get("name") or "").strip().lower() == w.lower()), None)
+                if not got:
+                    raise ValueError(f"there's no gym {w!r}: give its id or its whole name")
+                changes["mod_gyms"].append(got)
+        ACCOUNTS.change(str(body.get("id")), changes)
         if body.get("sign_out"):
             ACCOUNTS.sign_out(str(body.get("id")))
     except accounts_mod.Refused as e:
@@ -21204,10 +21238,13 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)
                 return self.send_json({"user": accounts_mod.public(ACCOUNTS.change(user["id"], {"icon": version}))})
-            if p == "/api/account/shares":  # {user, share}: share everything it adds with another account, or stop
+            if p == "/api/account/shares":  # {user, share} or {group, share}: share everything it adds with another account or a group it's in, or stop
                 if not isinstance(body.get("share"), bool):
                     return self.send_json({"error": "share: true or false"}, 400)
-                ACCOUNTS.share(user["id"], str(body.get("user") or ""), body["share"])
+                if body.get("group"):
+                    ACCOUNTS.share_group(user["id"], str(body["group"]), body["share"])
+                else:
+                    ACCOUNTS.share(user["id"], str(body.get("user") or ""), body["share"])
                 forget_mesh_list()
                 return self.send_json(sharing_of(user))
             if p == "/api/account/groups":      # {name}: a new group, of which it's the admin
@@ -21217,6 +21254,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not join_allowed(self.address_string()):
                     return self.send_json({"error": "too many tries from here: wait an hour"}, 429)
                 group, full = ACCOUNTS.join_group(user["id"], body.get("code"))
+                forget_mesh_list()
                 if full:
                     group_full(group)
                 return self.send_json({**groups_of(user, self.headers.get("Host")), "joined": group["name"]})
@@ -21234,11 +21272,15 @@ class Handler(BaseHTTPRequestHandler):
                         if ACCOUNTS.add_member(group["id"], str(body.get("user") or ""), user["id"]):
                             group_full(ACCOUNTS.group(group["id"]))
                     else:
-                        ACCOUNTS.remove_member(group["id"], str(body.get("user") or ""))
+                        gone = str(body.get("user") or "")
+                        ACCOUNTS.remove_member(group["id"], gone)
+                        # its uploads shown to the group: no longer, as what it shares with the group isn't once it's out
+                        ACCOUNTS.drop_group_grants(group["id"], [r["id"] for r in q("SELECT id FROM projects WHERE user_id=?", gone)])
                 elif m[2] == "link":
                     ACCOUNTS.group_link(group["id"], bool(body.get("on", True)))
                 else:
                     ACCOUNTS.delete_group(group["id"])
+                forget_mesh_list()      # who sees what's shared with it
                 return self.send_json(groups_of(user, self.headers.get("Host")))
             if p == "/api/account/untag":   # {project, name}: it doesn't climb in that video, or doesn't want to be said to
                 pid, name = str(body.get("project") or ""), str(body.get("name") or "")
@@ -21837,6 +21879,7 @@ class Handler(BaseHTTPRequestHandler):
                 if theirs and proj["user_id"] and ACCOUNTS:     # whom its account showed it to (POST .../grants), for it to change
                     proj["grants"] = ACCOUNTS.profiles(ACCOUNTS.grants_of(m[1]))
                     proj["shares"] = ACCOUNTS.shares_of(proj["user_id"])   # who sees it already, its account sharing everything
+                    proj["group_grants"], proj["group_shares"] = group_grants(m[1], proj["user_id"])
                 proj["log"] = read_log(m[1], proj.get("log") or "")
                 proj["failure"] = (last_failure(m[1]) if proj["status"] == "failed" else
                                    last_failure(m[1], "INTERRUPTED: ") if proj["status"] == "interrupted" else None)
@@ -22664,7 +22707,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"clips": [{**c, "climber": accounts_mod.profile(climbers[c["name"]]) if c["name"] in climbers else None} for c in project_clips(m[1])],
                                        "grants": ACCOUNTS.profiles(ACCOUNTS.grants_of(m[1])) if ACCOUNTS else []})
             m = re.fullmatch(r"/api/projects/([0-9a-f]+)/grants", p)
-            if m:   # {user, grant}: let another account see this upload (its mesh, photos, videos and their beta), or stop
+            if m:   # {user, grant} or {group, grant}: let another account, or a group its account is in, see this upload (its mesh, photos, videos and their beta), or stop
                 body = self.read_json()
                 proj = q("SELECT user_id FROM projects WHERE id=?", m[1], one=True)
                 if not proj or not proj["user_id"] or not ACCOUNTS:
@@ -22674,11 +22717,13 @@ class Handler(BaseHTTPRequestHandler):
                 if body["grant"] and str(body.get("user")) == proj["user_id"]:
                     return self.send_json({"error": "that's whose upload it is"}, 400)
                 try:
-                    ACCOUNTS.grant(m[1], str(body.get("user") or ""), (self.who() or {}).get("id"), body["grant"])
+                    who = "g:" + str(body["group"]) if body.get("group") else str(body.get("user") or "")
+                    ACCOUNTS.grant(m[1], who, (self.who() or {}).get("id"), body["grant"], owner=proj["user_id"])
                 except accounts_mod.Refused as e:
                     return self.send_json({"error": str(e)}, 400)
                 forget_mesh_list()
-                return self.send_json({"grants": ACCOUNTS.profiles(ACCOUNTS.grants_of(m[1]))})
+                shown, shared = group_grants(m[1], proj["user_id"])
+                return self.send_json({"grants": ACCOUNTS.profiles(ACCOUNTS.grants_of(m[1])), "group_grants": shown, "group_shares": shared})
             m = re.fullmatch(r"/api/projects/([0-9a-f]+)/photos", p)
             if m:
                 pid = m[1]
@@ -25282,7 +25327,8 @@ def people_state() -> dict:
     """The admin page's People: the accounts, open invites and what they added, with the site's address. All that the
     account actions answer with: the rest of admin_state() takes seconds (a minute and a half once, Dec 3)."""
     return {"users": {"list": [{**u, "used": user_used(u["id"]), "quota": user_quota(u)} for u in ACCOUNTS.users()],
-                      "invites": ACCOUNTS.invites(), "on": bool(EDIT_TOKEN) and not READ_ONLY, "added": submissions(OWNER)},
+                      "invites": ACCOUNTS.invites(), "on": bool(EDIT_TOKEN) and not READ_ONLY, "added": submissions(OWNER),
+                      "gym_names": {g["id"]: g.get("name") or g["id"] for g in gyms_mod.load(GYMS)}},
             "site_url": SITE_URL}
 
 

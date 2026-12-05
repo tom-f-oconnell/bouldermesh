@@ -7,7 +7,8 @@ signed-in one asks for. Only hashes of tokens, invites and codes are kept.
 
 Roles: "owner" (everything; whoever holds the site's EDIT_TOKEN is the owner too, with no account), "editor" (what the
 owner may change on the main site but for a few things the owner alone does, OWNER_ONLY in server.py), "moderator" (may
-approve what's added to the areas they're given, `areas`: campaign ids, or "*" for all), "user", "uploader": a user whose
+approve what's added to the areas they're given, `areas`: campaign ids, or "*" for all, and to the gyms they're given,
+`mod_gyms`: gym ids, or "*"), "user", "uploader": a user whose
 uploads are approved as they come (pre-approved: queued to mesh in a user's turn, with nothing for the owner to decide),
 and "george": a user whose phone apps draw only in the top half of the screen (for a phone whose screen's lower half is
 broken). What a user's token may do is a short list of routes in server.py (ALLOWED there): anything not on it still
@@ -27,7 +28,9 @@ project of its own (`grants`): that upload's mesh, photos and videos, and their 
 Groups: an owner, editor or moderator may make one, and is its admin (as the site's owner is of every group): they add
 and remove its members, and may give it a link (GROUP_LINK_DAYS, until a new one or none takes its place) that anyone
 may use, more than once: it makes an account and puts it in the group, or puts an account already signed in there. A
-group has GROUP_MOST members at most. Its members see who else is in it; being in one changes nothing else yet.
+group has GROUP_MOST members at most. Its members see who else is in it. A member may share everything it adds with a
+group (`group_shares`), as with one account, or show one upload to it (a grant to "g:<group id>"): every member then
+sees it, for as long as both are in the group.
 
 Kept in its own database (data/accounts.sqlite), as machines' and volunteers' are.
 """
@@ -113,6 +116,8 @@ class Accounts:
                     link_expires REAL, full_told INTEGER DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS group_members(group_id TEXT, user_id TEXT, added_by TEXT, created REAL,
                     PRIMARY KEY(group_id, user_id));
+                -- owner shares everything it adds with the group's members (while it's one of them)
+                CREATE TABLE IF NOT EXISTS group_shares(owner TEXT, group_id TEXT, created REAL, PRIMARY KEY(owner, group_id));
             """)
             have = {r[1] for r in con.execute("PRAGMA table_info(users)")}
             if "mesh_next" not in have:
@@ -125,6 +130,8 @@ class Accounts:
                 con.execute("ALTER TABLE users ADD COLUMN beta_vis TEXT")
             if "gyms" not in have:     # the gyms it climbs at (ids, as JSON), offered first where a gym is to be picked
                 con.execute("ALTER TABLE users ADD COLUMN gyms TEXT")
+            if "mod_gyms" not in have:     # the gyms a moderator may approve what's added to (ids, as JSON; "*": all)
+                con.execute("ALTER TABLE users ADD COLUMN mod_gyms TEXT")
             for col in ("height_cm", "wingspan_cm", "icon"):     # its profile: cm, and when its icon was last set (null: none)
                 if col not in have:
                     con.execute(f"ALTER TABLE users ADD COLUMN {col} REAL")
@@ -149,7 +156,8 @@ class Accounts:
                 "beta_anon": None if row.get("beta_anon") is None else bool(row["beta_anon"]),
                 "beta_vis": row.get("beta_vis") or ("anon" if row.get("beta_anon") else "named"), "beta_told": row.get("beta_vis") is not None,
                 "uploads_anon": None if row.get("uploads_anon") is None else bool(row["uploads_anon"]),
-                "gyms": json.loads(row["gyms"]) if row.get("gyms") else []}
+                "gyms": json.loads(row["gyms"]) if row.get("gyms") else [],
+                "mod_gyms": json.loads(row["mod_gyms"]) if row.get("mod_gyms") else []}
 
     # ---- invites -------------------------------------------------------------------------------------------------------
     def invite(self, role: str = "user", areas: list | None = None, note: str | None = None, days: float = INVITE_DAYS,
@@ -209,6 +217,7 @@ class Accounts:
                 full = self._add(con, group["id"], uid, None, now)
             con.execute("INSERT INTO tokens(hash, user_id, label, created, last_seen) VALUES(?,?,?,?,?)", (_hash(token), uid, (label or "")[:60] or None, now, now))
         made = {"token": token, "user": self.get(uid)}
+        self._seen.clear()
         return made if group is None else {**made, "group": self.group(group["id"]), "full": full}
 
     # ---- who a request is from -----------------------------------------------------------------------------------------
@@ -235,7 +244,7 @@ class Accounts:
 
     # ---- changing one --------------------------------------------------------------------------------------------------
     def change(self, uid: str, changes: dict) -> dict:
-        """Change an account's role, areas, quota_mb (None: the site's default), disabled, mesh_next, name, gyms (ids,
+        """Change an account's role, areas, mod_gyms (gym ids, or "*"), quota_mb (None: the site's default), disabled, mesh_next, name, gyms (ids,
         in its own order, GYMS_MOST at most) or beta_vis (one of BETA_VIS: how its new sets of beta show): those given."""
         user = self.get(uid)
         if user is None:
@@ -246,6 +255,8 @@ class Accounts:
             self._q("UPDATE users SET role=? WHERE id=?", changes["role"], uid)
         if "areas" in changes:
             self._q("UPDATE users SET areas=? WHERE id=?", json.dumps(sorted({str(a) for a in changes["areas"] or []})), uid)
+        if "mod_gyms" in changes:
+            self._q("UPDATE users SET mod_gyms=? WHERE id=?", json.dumps(sorted({str(g) for g in changes["mod_gyms"] or []})), uid)
         if "quota_mb" in changes:
             quota = changes["quota_mb"]
             if quota is not None and (isinstance(quota, bool) or not isinstance(quota, (int, float)) or quota < 0):
@@ -294,9 +305,11 @@ class Accounts:
         with self.lock, self._con() as con:
             for table in ("tokens", "pairings", "grants", "group_members"):
                 con.execute(f"DELETE FROM {table} WHERE user_id=?", (uid,))
+            con.execute("DELETE FROM group_shares WHERE owner=?", (uid,))
             for (gid,) in con.execute("SELECT id FROM groups WHERE admin=?", (uid,)).fetchall():
-                con.execute("DELETE FROM group_members WHERE group_id=?", (gid,))
-                con.execute("DELETE FROM groups WHERE id=?", (gid,))
+                for sql in ("DELETE FROM group_members WHERE group_id=?", "DELETE FROM group_shares WHERE group_id=?",
+                            "DELETE FROM grants WHERE user_id='g:' || ?", "DELETE FROM groups WHERE id=?"):
+                    con.execute(sql, (gid,))
             con.execute("DELETE FROM shares WHERE owner=? OR with_id=?", (uid, uid))
             con.execute("DELETE FROM users WHERE id=?", (uid,))
             self._seen.clear()
@@ -383,14 +396,23 @@ class Accounts:
         """Those who share everything with an account."""
         return [r["owner"] for r in self._q("SELECT owner FROM shares WHERE with_id=? ORDER BY created", uid)]
 
-    def grant(self, project: str, uid: str, by: str | None, on: bool = True, now: float | None = None) -> None:
-        """Let an account see one project (an upload), or stop."""
-        if on:
+    def grant(self, project: str, uid: str, by: str | None, on: bool = True, now: float | None = None,
+              owner: str | None = None) -> None:
+        """Let an account see one project (an upload), or stop; or a group's members ("g:<group id>"), where owner (the
+        upload's account) is one of them."""
+        if on and uid.startswith("g:"):
+            group = self.group(uid[2:])
+            if group is None or owner not in group["members"]:
+                raise Refused("there's no such group of yours")
+            if len(self.group_grants_of(project)) >= GRANTS_MOST:
+                raise Refused(f"{GRANTS_MOST} groups at most")
+        elif on:
             other = self.get(uid)
             if other is None or other["disabled"]:
                 raise Refused("there's no such account")
             if len(self.grants_of(project)) >= GRANTS_MOST and uid not in self.grants_of(project):
                 raise Refused(f"{GRANTS_MOST} people at most")
+        if on:
             self._q("INSERT OR IGNORE INTO grants(project, user_id, by, created) VALUES(?,?,?,?)", project, uid, by, time.time() if now is None else now)
         else:
             self._q("DELETE FROM grants WHERE project=? AND user_id=?", project, uid)
@@ -398,7 +420,17 @@ class Accounts:
 
     def grants_of(self, project: str) -> list[str]:
         """Those a project is shown to, beyond whoever else sees it."""
-        return [r["user_id"] for r in self._q("SELECT user_id FROM grants WHERE project=? ORDER BY created", project)]
+        return [r["user_id"] for r in self._q("SELECT user_id FROM grants WHERE project=? AND user_id NOT LIKE 'g:%' ORDER BY created", project)]
+
+    def drop_group_grants(self, gid: str, projects: list[str]) -> None:
+        """Those of these projects shown to a group no longer are (their account left it)."""
+        for pid in projects:
+            self._q("DELETE FROM grants WHERE project=? AND user_id=?", pid, "g:" + gid)
+        self._seen.clear()
+
+    def group_grants_of(self, project: str) -> list[str]:
+        """The groups a project is shown to (their ids)."""
+        return [r["user_id"][2:] for r in self._q("SELECT user_id FROM grants WHERE project=? AND user_id LIKE 'g:%' ORDER BY created", project)]
 
     def forget_project(self, project: str) -> None:
         """A project that's gone: whom it was shown to."""
@@ -412,9 +444,31 @@ class Accounts:
             return frozenset(), frozenset()
         got = self._seen.get(uid)
         if got is None:
-            got = self._seen[uid] = (frozenset(self.shared_with(uid)),
-                                     frozenset(r["project"] for r in self._q("SELECT project FROM grants WHERE user_id=?", uid)))
+            groups = [r["group_id"] for r in self._q("SELECT group_id FROM group_members WHERE user_id=?", uid)]
+            mark = ",".join("?" * len(groups))
+            by = set(self.shared_with(uid))
+            projects = {r["project"] for r in self._q("SELECT project FROM grants WHERE user_id=?", uid)}
+            if groups:      # what's shared with its groups, by those still in them
+                by |= {r["owner"] for r in self._q(f"SELECT s.owner FROM group_shares s JOIN group_members m ON m.group_id = s.group_id "
+                                                   f"AND m.user_id = s.owner WHERE s.group_id IN ({mark}) AND s.owner<>?", *groups, uid)}
+                projects |= {r["project"] for r in self._q(f"SELECT project FROM grants WHERE user_id IN ({mark})", *("g:" + g for g in groups))}
+            got = self._seen[uid] = (frozenset(by), frozenset(projects))
         return got
+
+    def share_group(self, owner: str, gid: str, on: bool = True, now: float | None = None) -> None:
+        """Share everything owner adds with a group it's in, or stop."""
+        if on:
+            group = self.group(gid)
+            if group is None or owner not in group["members"]:
+                raise Refused("there's no such group of yours")
+            self._q("INSERT OR IGNORE INTO group_shares(owner, group_id, created) VALUES(?,?,?)", owner, gid, time.time() if now is None else now)
+        else:
+            self._q("DELETE FROM group_shares WHERE owner=? AND group_id=?", owner, gid)
+        self._seen.clear()
+
+    def group_shares_of(self, owner: str) -> list[str]:
+        """The groups an account shares everything with (their ids)."""
+        return [r["group_id"] for r in self._q("SELECT group_id FROM group_shares WHERE owner=? ORDER BY created", owner)]
 
     # ---- groups ---------------------------------------------------------------------------------------------------------
     def make_group(self, admin: dict, name, now: float | None = None) -> dict:
@@ -467,7 +521,9 @@ class Accounts:
         with self.lock, self._con() as con:
             if not con.execute("SELECT 1 FROM groups WHERE id=?", (gid,)).fetchone():
                 raise Refused("there's no such group")
-            return self._add(con, gid, uid, by, time.time() if now is None else now)
+            full = self._add(con, gid, uid, by, time.time() if now is None else now)
+        self._seen.clear()
+        return full
 
     def remove_member(self, gid: str, uid: str) -> None:
         """Take an account out of a group. Its admin stays: the group is deleted instead."""
@@ -480,11 +536,14 @@ class Accounts:
             con.execute("DELETE FROM group_members WHERE group_id=? AND user_id=?", (gid, uid))
             if con.execute("SELECT COUNT(*) FROM group_members WHERE group_id=?", (gid,)).fetchone()[0] < GROUP_MOST:
                 con.execute("UPDATE groups SET full_told=0 WHERE id=?", (gid,))
+        self._seen.clear()
 
     def delete_group(self, gid: str) -> None:
         with self.lock, self._con() as con:
-            con.execute("DELETE FROM group_members WHERE group_id=?", (gid,))
-            con.execute("DELETE FROM groups WHERE id=?", (gid,))
+            for sql in ("DELETE FROM group_members WHERE group_id=?", "DELETE FROM group_shares WHERE group_id=?",
+                        "DELETE FROM grants WHERE user_id='g:' || ?", "DELETE FROM groups WHERE id=?"):
+                con.execute(sql, (gid,))
+        self._seen.clear()
 
     def group_link(self, gid: str, on: bool = True, days: float = GROUP_LINK_DAYS, now: float | None = None) -> dict | None:
         """A new link for a group (the one before it no longer works), or none: the group as it is then."""
@@ -514,6 +573,7 @@ class Accounts:
         with self.lock, self._con() as con:
             gid = self._linked(con, code, now)["id"]
             full = self._add(con, gid, uid, None, now)
+        self._seen.clear()
         return self.group(gid), full
 
 
@@ -526,6 +586,16 @@ def may_moderate(user: dict | None, area: str | None) -> bool:
     return user["role"] == "moderator" and ("*" in user["areas"] or (area is not None and str(area) in user["areas"]))
 
 
+def may_moderate_gym(user: dict | None, gym: str | None) -> bool:
+    """Whether an account may approve what's added to a gym: an editor any, a moderator those it's given ("*": all)."""
+    if not user or user.get("disabled"):
+        return False
+    if is_editor(user):
+        return True
+    gyms = user.get("mod_gyms") or []
+    return user["role"] == "moderator" and ("*" in gyms or (gym is not None and str(gym) in gyms))
+
+
 def is_editor(user: dict | None) -> bool:
     """Whether an account (or the site's own OWNER) may change what the editing token may: the owner, or an editor."""
     return bool(user) and user.get("role") in EDITORS
@@ -534,7 +604,7 @@ def is_editor(user: dict | None) -> bool:
 def public(user: dict) -> dict:
     """An account as it's told about itself."""
     return {k: user.get(k) for k in ("id", "name", "role", "areas", "accepted", "quota_mb", "created", "beta_anon", "beta_vis", "beta_told", "uploads_anon", "gyms",
-                                     "height_cm", "wingspan_cm", "icon")}
+                                     "mod_gyms", "height_cm", "wingspan_cm", "icon")}
 
 
 def profile(user: dict) -> dict:
