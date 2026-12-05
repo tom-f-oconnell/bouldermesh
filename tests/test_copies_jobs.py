@@ -250,6 +250,9 @@ if copybake.available():
     info = server.pack_info({"id": "cccccccccccc", "texture": "full", "filename": "mesh.glb"})
     assert info["baked"]["preview"]["side"] == copybake.SIDES["preview"] and info["baked"]["preview"]["bytes"] and info["regions"] == 0, info
     assert "middle" not in info["baked"] and glbpack.path(d / "mesh.glb", "preview", True).stat().st_size == 4 * rec["preview"]["faces"]
+    kept = server.offline_mesh("cccccccccccc", "mesh.glb", "project:p")      # what a phone keeps to show it with no signal
+    assert [t["url"] for t in kept["textures"]] == ["/meshes/cccccccccccc/mesh.preview.baked.jpg?max=2048"] and kept["textures"][0]["bytes"], kept
+    assert "lod=preview" in kept["glb"]["url"]
     print("baked copies OK")
 else:
     print(f"baked copies: skipped ({copybake.LACKED})")
