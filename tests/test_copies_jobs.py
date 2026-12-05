@@ -46,11 +46,12 @@ def mesh(mid: str) -> pathlib.Path:
     return d
 
 
-sent, mode = [], {"do": "work"}
+sent, mode, sames = [], {"do": "work"}, {}
 
 
 def task(kind, files, args, label, log, tracker=None, version=None, take_within=None, same=None, mem_gb=0.0):
     sent.append((kind, sorted(files), args, label, version, take_within, getattr(pullwork._prio, "value", None)))
+    sames[kind] = same
     if mode["do"] == "away":
         raise pullwork.NotTaken("no machine took it")
     if mode["do"] == "fail":
@@ -242,6 +243,7 @@ if copybake.available():
     kind, names, args, label, version, _, prio = sent[-1]
     assert kind == "bake" and "mesh/mesh.glb" in names and args["wants"] == {"preview": 30} and version == server.BAKE_SCRIPT, sent[-1]
     assert prio == pullwork.PRIO_LAST
+    assert "bake" in pullwork.LASTING and sames["bake"]["fingerprint"] and sames["bake"]["rules"], "taken up after a restart"
     rec = glbpack.record(d / "mesh.glb")
     assert rec["preview"]["baked"]["texture"] == "mesh.preview.baked.jpg" and (d / "mesh.preview.baked.jpg").is_file()
     assert rec["preview"]["faces"] <= 45 and glbpack.made_for(rec, 30) and server.bake_wanted("cccccccccccc") is None, rec["preview"]

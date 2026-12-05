@@ -2495,7 +2495,8 @@ def queue_bake(mid: str) -> bool:
 
 
 def bake_existing() -> None:
-    """At startup: queue the meshes whose copies stalled, newest first (a record read for each)."""
+    """At startup: queue the meshes whose copies stalled, newest first (a record read for each). A bake a machine was
+    on carries on there over the restart (pullwork.LASTING), and is taken up again here as its mesh's comes round."""
     time.sleep(240)
     for m in q("SELECT id FROM meshes WHERE replaced_by IS NULL ORDER BY created DESC"):
         try:
@@ -2549,7 +2550,10 @@ def run_bake(mid: str) -> bool:
     log = lambda line: print(f"{mid}: {line}", flush=True) if line.startswith(("remote: ", "baked copies")) else None  # noqa: E731
     try:
         with pullwork.priority(pullwork.PRIO_LAST):
-            _, back = MACHINES.task("bake", files, args, f"baked copies: {mid}", log, version=BAKE_SCRIPT, mem_gb=copybake.mem_gb(src))
+            # taken up after a restart: its cut by what it is, not by its file here, which is new each time
+            stamp = files_stamp({k: f for k, f in files.items() if k != "mesh/hidden.bin"}, "mesh/")
+            same = machine_identity("bake", files, args, [BAKE_SCRIPT, copybake.BAKE, glbpack.cut_of(src), stamp])
+            _, back = MACHINES.task("bake", files, args, f"baked copies: {mid}", log, version=BAKE_SCRIPT, mem_gb=copybake.mem_gb(src), same=same)
     except compute.ComputeUnavailable as e:
         print(f"{mid}: baking its copies: waiting for a machine ({e})", flush=True)
         return True
