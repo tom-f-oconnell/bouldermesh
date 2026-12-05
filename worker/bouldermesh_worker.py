@@ -137,31 +137,32 @@ from pathlib import Path
 #     CPU, on machines with a GPU or (on x86-64, in the server's own image, which has OpenMVS) without
 # 45: embeds hold makers' shop pictures for the catalogue (--task makers), on a GPU if it has one, else the CPU
 # 46: takes a body job's full-size clips of hands on holds (clips/), which 45 refused as something a job shouldn't hold
-VERSION = 46
+VERSION = 47
 SCRIPT_PATH = "/worker/bouldermesh_worker.py"     # where the server serves it
 LINK_FILE = "link.json"     # in its settings folder, and given each job: {up, down}, bytes a second to and from the server
 RATE_LEAST = 16 * 2**20     # bytes a transfer must be for its rate to count (note_rate())
 AGENT = "bouldermesh-worker"
 TASKS = ("reconstruct", "beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl", "texture", "body",
-         "texturetest", "makers")                   # remote_job.py's: meshing a climb, finding
+         "texturetest", "makers", "bake")           # remote_job.py's: meshing a climb, finding
                                                     # its beta, finding its size, filtering a harvest's photos, fitting a
                                                     # capture's scenery, meshing photos with two COLMAPs to compare them,
                                                     # packing a mesh's textures tighter, making its copies for viewing,
                                                     # drawing its picture, painting its backdrop, texturing it again,
                                                     # the climber's body through goes, timing TextureMesh for a test,
-                                                    # embedding hold makers' shop pictures
+                                                    # embedding hold makers' shop pictures, baking viewing copies
+                                                    # that stalled (47 on; it gives way to any other work)
 # the least GPU memory the server reckons each kind of job may need (pullwork.gpu_need_mb(task, 0)), in MB: a GPU with
 # less than that in all is never given one, so it doesn't take it; with less than any, it works on the CPU instead
 GPU_LEAST_MB = {"reconstruct": 7600, "beta": 4000, "scale": 4000, "filter": 4000, "splat": 8000, "abtest": 7600, "repack": 0, "pack": 0, "thumb": 0, "bowl": 0,
-                "texture": 0, "body": 7000, "texturetest": 0, "makers": 0}
+                "texture": 0, "body": 7000, "texturetest": 0, "makers": 0, "bake": 0}
 SMALL_GPU_MB = min(v for v in GPU_LEAST_MB.values() if v)
 GPU_LEAST_CAP = {"splat": 7.5}     # the oldest GPUs each kind of job runs on (CUDA compute capability): gsplat is built
                                     # for 7.5 on (the Dockerfile's TORCH_CUDA_ARCH_LIST), so not a GTX 1080's 6.1
 BOOT_GRACE = 300            # seconds after the computer starts in which a GPU's driver that doesn't answer yet is waited for
-# what a machine without a GPU takes, unless --tasks says otherwise: packing textures needs xatlas, which the ARM64 image
+# what a machine without a GPU takes, unless --tasks says otherwise: packing textures and baking copies need xatlas, which the ARM64 image
 # hasn't (no wheel of it for ARM64); texturing a mesh again needs COLMAP and OpenMVS, which the slim image hasn't. A
 # texture test runs in the server's own image (x86-64 only), which has OpenMVS, and goes only to the machine it names
-CPU_TASKS = ("filter", "beta", "pack", "thumb", "bowl", "makers") + (("repack", "texturetest") if platform.machine().lower() in ("x86_64", "amd64") else ())
+CPU_TASKS = ("filter", "beta", "pack", "thumb", "bowl", "makers") + (("repack", "texturetest", "bake") if platform.machine().lower() in ("x86_64", "amd64") else ())
 INPUTS = ("photos", "masks", "mesh", "videos", "more", "scenery", "cache.sqlite", "task.json", "kept",   # what a job's folder may hold
           "checkpoint.tar",     # (what a machine that handed it back had done: 43 on)
           "scene", "openmvs",   # (a texture test's inputs, and a TextureMesh build to time: 44 on)

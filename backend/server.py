@@ -83,6 +83,7 @@ import ec2fleet  # noqa: E402
 import vastfleet  # noqa: E402
 import diagnostics  # noqa: E402
 import glbpack  # noqa: E402
+import copybake  # noqa: E402
 import heading as heading_mod  # noqa: E402
 import skyline as skyline_mod  # noqa: E402
 import terrain as terrain_mod  # noqa: E402
@@ -2436,6 +2437,7 @@ def pack_worker() -> None:
             if pack_mesh(mid, urgent=not soon):
                 _pack_took[:] = [*_pack_took[-19:], time.time() - began]
                 ok = True
+                queue_bake(mid)
         except PackChanged as e:
             print(f"{mid}: its mesh changed while its copies were made ({e}): queued again", flush=True)
             again = True
@@ -2456,6 +2458,161 @@ def pack_worker() -> None:
         if ok is not None:
             PACK_WORK.ended(ok)
             SLOW["packing"].stale()
+
+
+# ---- viewing copies with a texture of their own, where simplifying stalled at texture patches' edges (copybake.py) ------
+BAKE_SCRIPT = 47        # the oldest machines' script that bakes them (remote_job.py --task bake)
+BAKE_AT_ONCE = 2        # meshes handed to machines at a time
+BAKE_WAIT = 1800        # seconds before trying again, when no machine could take one
+_bakes: "queue.PriorityQueue[tuple[int, float, str]]" = queue.PriorityQueue()
+_bake_busy: set[str] = set()
+_bake_now: dict[str, float] = {}
+_bake_failed: dict[str, list] = {}  # meshes whose baking failed, and the version of the GLB it failed for
+
+
+def bake_wanted(mid: str) -> tuple[Path, dict[str, int]] | None:
+    """A mesh's GLB, and its copies to bake (copybake.stalled()), if any: only once its copies are all made as they'd
+    be now, of its textures as shown."""
+    m = q("SELECT source, filename FROM meshes WHERE id=?", mid, one=True)
+    if not m or not m["filename"].lower().endswith(".glb"):
+        return None
+    mode = texture_mode(mid, m["source"])
+    src = viewer_glb(mid, mode, m["filename"]) if mode != "hidden" else None
+    rec = glbpack.record(src) if src else None
+    if not rec or not glbpack.made_for(rec, settings().get("viewer.preview_faces")) or _bake_failed.get(mid) == glbpack.stamp(src):
+        return None
+    wants = copybake.stalled(rec)
+    return (src, wants) if wants else None
+
+
+def queue_bake(mid: str) -> bool:
+    """Queue a mesh's copies to be baked, if any are wanted (bake_wanted()) and it isn't queued; whether it was."""
+    if mid in _bake_busy or not bake_wanted(mid):
+        return False
+    _bake_busy.add(mid)
+    _bakes.put((1, time.time(), mid))
+    return True
+
+
+def bake_existing() -> None:
+    """At startup: queue the meshes whose copies stalled, newest first (a record read for each)."""
+    time.sleep(240)
+    for m in q("SELECT id FROM meshes WHERE replaced_by IS NULL ORDER BY created DESC"):
+        try:
+            queue_bake(m["id"])
+        except Exception as e:  # noqa: BLE001 - the others still
+            print(f"{m['id']}: looking for copies to bake: {type(e).__name__}: {e}", flush=True)
+        time.sleep(0.01)
+
+
+def bake_worker() -> None:
+    """Bakes meshes' copies on machines, BAKE_AT_ONCE threads of it; never here (minutes, and gigabytes of memory, a
+    mesh). Machines take it last of all and drop it for any other work (pullwork.YIELDING)."""
+    while True:
+        _, _, mid = _bakes.get()
+        _bake_now[mid] = time.time()
+        again = False
+        ok = False
+        try:
+            again = run_bake(mid)
+            ok = True
+        except Exception as e:      # never let the thread die
+            print(f"{mid}: baking its copies: {type(e).__name__}: {e}", flush=True)
+        _bake_now.pop(mid, None)
+        if not again:
+            BAKE_WORK.ended(ok)
+        if again:
+            threading.Timer(BAKE_WAIT, lambda mid=mid: _bakes.put((1, time.time(), mid))).start()
+        else:
+            _bake_busy.discard(mid)
+
+
+def run_bake(mid: str) -> bool:
+    """Have a machine bake a mesh's stalled copies, and put them in place; whether to try again later (no machine could
+    take it, or its copies were being made meanwhile)."""
+    got = bake_wanted(mid)
+    if not got:
+        return False
+    src, wants = got
+    if not offloading() or not MACHINES.able("bake"):
+        return True
+    began = glbpack.stamp(src)
+    textures = [src.parent / u for u in glbpack.image_files(src)]
+    files = {f"mesh/{src.name}": src, **{f"mesh/{f.name}": f for f in textures if f.is_file()}}
+    mask, hid = glbpack.hidden_faces(src), None
+    if mask:
+        (DATA / "compute").mkdir(exist_ok=True)
+        with tempfile.NamedTemporaryFile(prefix="bm-inputs-", dir=DATA / "compute", delete=False) as g:
+            g.write(mask)
+        files["mesh/hidden.bin"] = hid = Path(g.name)
+    args = {"glb": src.name, "wants": wants, "holds": glbpack.holds_of(src)}
+    log = lambda line: print(f"{mid}: {line}", flush=True) if line.startswith(("remote: ", "baked copies")) else None  # noqa: E731
+    try:
+        with pullwork.priority(pullwork.PRIO_LAST):
+            _, back = MACHINES.task("bake", files, args, f"baked copies: {mid}", log, version=BAKE_SCRIPT, mem_gb=copybake.mem_gb(src))
+    except compute.ComputeUnavailable as e:
+        print(f"{mid}: baking its copies: waiting for a machine ({e})", flush=True)
+        return True
+    except Exception:
+        _bake_failed[mid] = began
+        raise
+    finally:
+        if hid:
+            hid.unlink(missing_ok=True)
+    try:
+        return not take_bake(mid, src, began, wants, back / "out")
+    finally:
+        shutil.rmtree(back, ignore_errors=True)
+
+
+def take_bake(mid: str, src: Path, began: list[int], wants: dict[str, int], out: Path) -> bool:
+    """Put a machine's baked copies of src (remote_job.py --task bake's out/) in place of those that stalled, in its
+    pack record, each with its texture's sizes (as texture_sizes() reads them); whether it did (not if its copies are being
+    made, or changed, meanwhile).
+
+    Raises:
+        RuntimeError: what came back isn't whole.
+    """
+    made = json.loads((out / "made.json").read_text())
+    if set(made) != set(wants):
+        raise RuntimeError("what came back isn't the copies asked for")
+    for lod, info in made.items():
+        glb, faces, tex = out / f"{lod}.glb", out / f"{lod}.faces.bin", out / str(info.get("baked", {}).get("texture"))
+        if info["baked"].get("version") != copybake.BAKE or tex.name != copybake.texture_name(src, lod):
+            raise RuntimeError(f"the baked {lod} copy isn't as copybake.py makes them now")
+        if not glb.is_file() or glb.stat().st_size != info["bytes"] or not faces.is_file() or faces.stat().st_size != 4 * info["faces"]:
+            raise RuntimeError(f"the baked {lod} copy that came back isn't whole")
+        glbpack._header(glb)
+        with open(tex, "rb") as f:
+            if f.read(3) != b"\xff\xd8\xff":
+                raise RuntimeError(f"the baked {lod} copy's texture isn't a JPEG")
+    with _pack_lock:
+        if mid in _pack_now or mid in _packing:
+            return False
+        file = src.parent / glbpack.DIR / f"{src.stem}.json"
+        rec = json.loads(file.read_text())
+        if glbpack.stamp(src) != began or copybake.stalled(glbpack.record(src)) != wants:
+            return False
+        from PIL import Image
+        for lod, info in made.items():
+            name = copybake.texture_name(src, lod)
+            for c in (src.parent / "smaller").glob(f"{Path(name).stem}-[0-9]*.jpg"):
+                c.unlink()
+            (out / name).replace(src.parent / name)
+            for part in ("glb", "faces.bin"):
+                (out / f"{lod}.{part}").replace(src.parent / glbpack.DIR / f"{src.stem}.{lod}.{part}")
+            side, copies = shrink_texture(src.parent / name)
+            with Image.open(src.parent / name) as im:
+                info["baked"].update({"size": list(im.size), "bytes": {str(s): c.stat().st_size for s, c in copies.items()}})
+            rec[lod] = info
+        rec["made"] = time.time()
+        if "preview" in made:
+            rec["pictured"] = rec["made"]
+        partial = file.with_suffix(".json.partial")
+        partial.write_text(json.dumps(rec))
+        partial.replace(file)
+    print(f"{mid}: baked copies in place: " + ", ".join(f"{lod} of {i['faces']:,} faces, {i['bytes'] / 1e6:.1f} MB" for lod, i in made.items()), flush=True)
+    return True
 
 
 def pack_count() -> dict:
@@ -5210,7 +5367,27 @@ def pack_info(r: dict) -> dict | None:
             "faces": {"full": rec["full"].get("faces"), "preview": (rec.get("preview") or {}).get("faces"),
                       "middle": (rec.get("middle") or {}).get("faces")},
             "texture": {"side": max(t["side"] for t in textures.values()), "bytes": sides, "pixels": pixels}
-            if textures else None}
+            if textures else None, "regions": regions_of(r["id"]), **({"baked": baked} if (baked := baked_sizes(rec)) else {})}
+
+
+def regions_of(mid: str) -> int:
+    """How many regions a mesh's textures are grouped in (texrepack.json's "grouped"); 0 if they aren't."""
+    try:
+        return int(json.loads((MESHES / mid / texrepack.RECORD).read_text()).get("grouped") or 0)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return 0
+
+
+def baked_sizes(rec: dict) -> dict:
+    """For each copy baked (copybake.py), its texture's sides, bytes and pixels as the list gives textures': {lod: {side,
+    bytes: {side: n}, pixels: {side: n}}}."""
+    out = {}
+    for lod in ("preview", "middle"):
+        b = (rec.get(lod) or {}).get("baked")
+        if b and b.get("bytes"):
+            sides, pixels = texture_sizes({lod: {"side": b["side"], "size": b.get("size"), "bytes": b["bytes"]}})
+            out[lod] = {"side": b["side"], "bytes": sides, "pixels": pixels}
+    return out
 
 
 # ------------------------------------------------------------------ worker
@@ -24096,7 +24273,14 @@ def _research_left() -> dict:
             "note": "one at a time, only while no running area has a climb waiting or under way"}
 
 
+def _bake_left() -> dict:
+    going = list(_bake_now)
+    return {"waiting": max(0, len(_bake_busy) - len(going)), "running": [r for mid in going for r in _work_named({"mid": mid})],
+            "note": "on machines, only when they've nothing else to do" if _bake_busy else None}
+
+
 PACK_WORK = background.queue("pack", "Meshes' copies for viewing (previews and phones' copies)", _pack_left)
+BAKE_WORK = background.queue("bake", "Viewing copies baked with their own texture, where simplifying stalled", _bake_left)
 REPACK_WORK = background.queue("repack", "Textures packed tighter, on machines", _repack_left)
 BETA_WORK = background.queue("beta", "Beta", _beta_left)
 LINES_WORK = background.queue("lines", "Climbs' lines", _lines_left)
@@ -25478,6 +25662,9 @@ def _start_work(server: ThreadingHTTPServer) -> None:
         threading.Thread(target=download_ahead_worker, daemon=True, name="download-ahead").start()
     for i in range(COPIES_AT_ONCE):
         threading.Thread(target=pack_worker, daemon=True, name=f"pack-{i}").start()
+    for i in range(BAKE_AT_ONCE):
+        threading.Thread(target=bake_worker, daemon=True, name=f"bake-{i}").start()
+    threading.Thread(target=bake_existing, daemon=True, name="bake-existing").start()
     threading.Thread(target=texture_check_worker, daemon=True, name="texture-check").start()
     if thumbs_mod.available():
         for i in range(PICTURES_AT_ONCE):

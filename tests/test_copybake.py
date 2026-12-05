@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Baked viewing copies (copybake.py), on a small GLB of two textures whose every face is its own texture patch, its
+corners a little apart from its neighbours' (as OpenMVS leaves patches' edges): simplified as one surface, given a texture
+of its own coloured from the mesh's. And which copies are baked (stalled()). Offline; needs node, xatlas and scipy."""
+from __future__ import annotations
+
+import json
+import pathlib
+import struct
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "backend"))
+import copybake  # noqa: E402
+import glbpack  # noqa: E402
+
+if not copybake.available():
+    print(f"skipping: {copybake.LACKED}")
+    sys.exit(0)
+import numpy as np  # noqa: E402
+from PIL import Image  # noqa: E402
+
+# which copies are baked: those over STALLED times their target, not baked already
+rec = {"preview_target": 150_000, "middle_target": 500_000, "preview": {"faces": 2_800_000}, "middle": {"faces": 600_000}}
+assert copybake.stalled(rec) == {"preview": 150_000}, copybake.stalled(rec)
+rec["middle"]["faces"] = 2_800_000
+assert copybake.stalled(rec) == {"preview": 150_000, "middle": 500_000}
+rec["preview"]["baked"] = {"version": copybake.BAKE}
+assert copybake.stalled(rec) == {"middle": 500_000} and copybake.stalled(None) == {} and copybake.stalled({"preview_target": 10}) == {}
+assert copybake.texture_name(pathlib.Path("/m/mesh.glb"), "preview") == "mesh.preview.baked.jpg"
+print("stalled copies OK")
+
+
+def patches(nx: int, ny: int, x0: float, rng):
+    """A wavy sheet, every triangle with corners of its own, each moved by up to 1/50 of an edge."""
+    P, I, U = [], [], []
+    h = lambda x, y: 0.05 * np.sin(x / 9) * np.cos(y / 12)  # noqa: E731
+    for i in range(nx):
+        for j in range(ny):
+            for tri in (((i, j), (i + 1, j), (i, j + 1)), ((i + 1, j), (i + 1, j + 1), (i, j + 1))):
+                I.append([len(P), len(P) + 1, len(P) + 2])
+                for x, y in tri:
+                    P.append((x0 + x + rng.uniform(-.02, .02), y + rng.uniform(-.02, .02), h(x0 + x, y)))
+                    U.append(((i + .5) / nx, (j + .5) / ny))
+    return np.array(P, "<f4"), np.array(U, "<f4"), np.array(I, "<u4")
+
+
+def write_glb(path: pathlib.Path, parts) -> None:
+    j = {"asset": {"version": "2.0", "generator": "OpenMVS"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+         "buffers": [], "bufferViews": [], "accessors": [], "images": [{"uri": f"tex_{k}.png"} for k in range(len(parts))],
+         "textures": [{"source": k} for k in range(len(parts))],
+         "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": k}}} for k in range(len(parts))], "meshes": [{"primitives": []}]}
+    blob = bytearray()
+    for k, (P, U, I) in enumerate(parts):
+        view = len(j["bufferViews"])
+        for data, target in ((P, 34962), (U, 34962), (I, 34963)):
+            j["bufferViews"].append({"buffer": 0, "byteOffset": len(blob), "byteLength": data.nbytes, "target": target})
+            blob += data.tobytes()
+        acc = len(j["accessors"])
+        j["accessors"] += [{"bufferView": view, "componentType": 5126, "count": len(P), "type": "VEC3", "min": P.min(0).tolist(), "max": P.max(0).tolist()},
+                           {"bufferView": view + 1, "componentType": 5126, "count": len(P), "type": "VEC2"},
+                           {"bufferView": view + 2, "componentType": 5125, "count": I.size, "type": "SCALAR"}]
+        j["meshes"][0]["primitives"].append({"attributes": {"POSITION": acc, "TEXCOORD_0": acc + 1}, "indices": acc + 2, "material": k})
+    j["buffers"].append({"byteLength": len(blob)})
+    text = json.dumps(j).encode()
+    text += b" " * (-len(text) % 4)
+    blob += b"\0" * (-len(blob) % 4)
+    path.write_bytes(struct.pack("<III", 0x46546C67, 2, 28 + len(text) + len(blob)) + struct.pack("<II", len(text), 0x4E4F534A) + bytes(text)
+                     + struct.pack("<II", len(blob), 0x004E4942) + bytes(blob))
+
+
+rng = np.random.default_rng(1)
+red, blue = patches(60, 40, 0.0, rng), patches(20, 40, 60.0, rng)       # 4800 + 1600 faces
+FACES = 6400
+with tempfile.TemporaryDirectory() as td:
+    d = pathlib.Path(td)
+    src = d / "mesh.glb"
+    write_glb(src, [red, blue])
+    Image.new("RGB", (64, 64), (220, 30, 30)).save(d / "tex_0.png")
+    Image.new("RGB", (64, 64), (30, 30, 220)).save(d / "tex_1.png")
+    # the usual copy keeps every patch's edge: it hardly simplifies
+    (d / "usual").mkdir()
+    usual = glbpack.make(src, d / "usual", 500, 0, set(), {})
+    assert usual["preview"]["faces"] > 1.5 * 500, usual["preview"]
+    hidden = np.zeros(FACES, np.uint8)
+    hidden[4800:] = 1       # the blue part cut off
+    lines = []
+    made = copybake.bake(src, d / "out", {"preview": 500}, hidden=hidden.tobytes(), log=lines.append)
+    info = made["preview"]
+    assert info["faces"] <= 1.5 * 500 and info["baked"]["version"] == copybake.BAKE and info["baked"]["texture"] == "mesh.preview.baked.jpg", info
+    glb = d / "out" / "preview.glb"
+    assert glb.stat().st_size == info["bytes"] and glbpack._header(glb)["images"] == [{"uri": "mesh.preview.baked.jpg"}], glbpack._header(glb)
+    origin = np.frombuffer((d / "out" / "preview.faces.bin").read_bytes(), "<u4")
+    assert len(origin) == info["faces"] and origin.max() < FACES
+    share = (origin >= 4800).mean()
+    assert 0.1 < share < 0.4, f"faces from the blue part: {share:.0%} (a quarter of the area)"
+    px = np.asarray(Image.open(d / "out" / "mesh.preview.baked.jpg").convert("RGB")).reshape(-1, 3).astype(int)
+    assert Image.open(d / "out" / "mesh.preview.baked.jpg").size == (copybake.SIDES["preview"],) * 2
+    reds, blues = ((px[:, 0] > 150) & (px[:, 2] < 90)).sum(), ((px[:, 2] > 150) & (px[:, 0] < 90)).sum()
+    assert reds > 2 * blues > 0, (reds, blues)
+    assert not ((px[:, 0] > 100) & (px[:, 2] > 100)).sum() > 0.01 * len(px), "no purple: each pixel from one part"
+    assert any("read and welded" in line for line in lines), lines
+    print(f"baked: {FACES} faces to {info['faces']}, {reds} red and {blues} blue pixels OK")
+
+    # holds keep their rock closer: more faces near one
+    held = copybake.bake(src, d / "held", {"preview": 500}, holds={"holds": [[30.0, 20.0, 0.0, 3.0]], "error": 0.002})
+    assert held["preview"].get("held", 0) > 0, held
+    print("holds kept OK")
+print("ALL COPYBAKE TESTS PASSED")

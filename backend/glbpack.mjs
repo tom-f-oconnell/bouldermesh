@@ -616,4 +616,24 @@ async function main() {
   console.log(JSON.stringify(made));
 }
 
-main().catch(e => { console.error(e.message || String(e)); process.exit(1); });
+// glbpack.mjs --simplify <positions.f32> <faces.u32> <out.u32> <faces wanted> <error> [--lock=<file>] [--holds=<file>]:
+// faces (uint32 triples of one mesh, its positions float32 triples) simplified as one surface, as copybake.py asks: lock
+// a byte for each vertex, 1 to keep it where it is (a cut's); holds as for packing (keepHolds()). Prints {faces, error, held}.
+async function simplifyOnly(args) {
+  await S.ready;
+  const [vf, ff, out, want, error] = args.filter(a => !a.startsWith('--'));
+  const read = (f, T) => { const b = fs.readFileSync(f); return new T(b.buffer, b.byteOffset, b.byteLength / T.BYTES_PER_ELEMENT); };
+  const P = read(vf, Float32Array), I = read(ff, Uint32Array), n = P.length / 3;
+  const lock = args.filter(a => a.startsWith('--lock=')).map(a => read(a.slice(7), Uint8Array))[0] || null;
+  const held = args.filter(a => a.startsWith('--holds=')).map(a => JSON.parse(fs.readFileSync(a.slice(8), 'utf8')))[0];
+  const simplify = (I, P, want, error, flags, lock) => lock
+    ? S.simplifyWithAttributes(I, P, 3, new Float32Array(P.length / 3), 1, [0], lock, want, error, flags) : S.simplify(I, P, 3, want, error, flags);
+  const zone = held?.holds?.length ? nearHolds(P, n, held.holds) : null;
+  const both = zone && lock ? zone.map((z, i) => z | lock[i]) : zone || lock;
+  let [faces, err] = simplify(I, P, Math.max(3, Math.floor(+want) * 3), +error, [], both), near = 0;
+  if (zone) [faces, near] = keepHolds(simplify, faces, P, zone, lock, +want, held.error, +error);
+  fs.writeFileSync(out, Buffer.from(faces.buffer, faces.byteOffset, faces.byteLength));
+  console.log(JSON.stringify({ faces: faces.length / 3, error: err, held: near }));
+}
+
+(process.argv[2] === '--simplify' ? simplifyOnly(process.argv.slice(2)) : main()).catch(e => { console.error(e.message || String(e)); process.exit(1); });

@@ -125,13 +125,17 @@ TASK_NAMES = {"reconstruct": "meshing", "abtest": "meshing tests", "filter": "fi
               "scale": "sizes", "splat": "scenery", "repack": "packing textures",
               "pack": "copies for viewing", "thumb": "pictures", "bowl": "backdrops",
               "texture": "texturing again", "body": "climbers' bodies", "texturetest": "texture tests",
-              "makers": "hold makers' pictures"}     # each kind of job, as said to whoever reads why a machine waits
+              "makers": "hold makers' pictures", "bake": "baked copies"}     # each kind of job, as said to whoever reads why a machine waits
 JOB_MODELS = {"body": ("sam-3d-body",)}     # the models (folders of the models dir) each kind of job is handed, once a machine
                                             # (worker script 40 on): SAM 3D Body's weights, which only approved machines get
 BODY_GPU_MB = 7000     # SAM 3D Body's (body.SAM_GPU_MB)
 DRAIN_TASKS = ("filter",)    # what machines still take while paused: short, and a running harvest waits on it, here otherwise
 # what a machine without a GPU takes by default, on x86-64 (the worker script's CPU_TASKS)
-CPU_TASKS = ("filter", "beta", "pack", "thumb", "bowl", "repack", "texturetest", "makers")
+CPU_TASKS = ("filter", "beta", "pack", "thumb", "bowl", "repack", "texturetest", "makers", "bake")
+# what gives way to any other work a machine could take: dropped by it (its next report refused) and queued again, once
+# that's waited YIELD_AFTER seconds. Slow, and wanted by no one waiting: baked viewing copies (copybake.py)
+YIELDING = ("bake",)
+YIELD_AFTER = 30
 
 
 class NotTaken(compute.ComputeUnavailable):
@@ -245,6 +249,7 @@ class Board:
         self.cond = threading.Condition(threading.RLock())
         self.seen: dict[str, float] = {}
         self.takes: dict[str, set[str] | None] = {}     # what each machine last said it takes (None: all), for able()
+        self.asked: dict[str, dict] = {}    # what each machine last said as it asked for work (_could()), for YIELDING
         db_path.parent.mkdir(parents=True, exist_ok=True)
         with self.db() as con:
             con.executescript("""
@@ -733,16 +738,13 @@ class Board:
                 self._state(m, "held back", why)
                 return {"wait": POLL, "why": f"held back: {why}", "held": True}
             else:
-                version = int(_number(client.get("version")) or 1)
                 in_image = client.get("in_image")     # a machine that's itself a container of one image (vast.ai's)
                 kept_for = reserved(m)
-                could = [j for j in self.jobs.values() if j.state == "queued" and j.version <= version and j.owner != 0
-                         and (not j.on or j.on == m["id"]) and (kept_for is None or j.task in kept_for)
-                         and (not in_image or j.image == in_image)
-                         and (not waiting or j.task == "reconstruct") and (tasks is None or j.task in tasks)
-                         and (short is None or j.task in short)
-                         and (not j.mem_gb or (_number(client.get("memory_gb")) or 0) >= j.mem_gb)
-                         and (not self.paused or j.task in DRAIN_TASKS)]     # paused: only short jobs, as a harvest's filtering
+                asked = {"id": m["id"], "version": int(_number(client.get("version")) or 1), "in_image": in_image,
+                         "kept_for": kept_for, "waiting": waiting, "tasks": tasks, "short": short,
+                         "memory_gb": _number(client.get("memory_gb")) or 0, "free": free, "total": _number(client.get("gpu_total_mb"))}
+                self.asked[m["id"]] = asked
+                could = [j for j in self.jobs.values() if self._could(j, asked)]
                 if self.paused and not could:
                     self._state(m, "idle", self.paused)
                     return {"wait": POLL, "why": f"nothing for it: {self.paused}"}
@@ -801,6 +803,32 @@ class Board:
                             "internet": mine.internet, "size": mine.size, "part": PART_MAX, "task": mine.task, **said,
                             **({"models": models} if models else {})}}
 
+    def _could(self, j: Job, a: dict) -> bool:
+        """Whether a machine that asked for work saying a (work()'s) could take this job, but for its GPU's memory."""
+        return (j.state == "queued" and j.version <= a["version"] and j.owner != 0
+                and (not j.on or j.on == a["id"]) and (a["kept_for"] is None or j.task in a["kept_for"])
+                and (not a["in_image"] or j.image == a["in_image"])
+                and (not a["waiting"] or j.task == "reconstruct") and (a["tasks"] is None or j.task in a["tasks"])
+                and (a["short"] is None or j.task in a["short"])
+                and (not j.mem_gb or a["memory_gb"] >= j.mem_gb)
+                and (not self.paused or j.task in DRAIN_TASKS))     # paused: only short jobs, as a harvest's filtering
+
+    def _give_way(self, j: Job) -> bool:
+        """Whether a YIELDING job is to give way to another its machine could take (as it last asked for work), which
+        has waited YIELD_AFTER seconds: queued again, if so."""
+        a = self.asked.get(j.machine or "")
+        if j.task not in YIELDING or not a:
+            return False
+        now = time.time()
+        other = next((o for o in self.jobs.values() if o.task not in YIELDING and now - (o.queued_at or o.created) >= YIELD_AFTER
+                      and self._could(o, a) and (a["free"] is None or gpu_need_on(o, a["total"]) <= a["free"])), None)
+        if not other:
+            return False
+        self._ended(j, "gave way")
+        self._requeue(j, f"remote: {j.machine_name} left it for {TASK_NAMES.get(other.task, other.task)} that was waiting: "
+                         "waiting for a machine with nothing else to do")
+        return True
+
     def _mine(self, m: dict, job_id: str) -> Job:
         j = self.jobs.get(job_id)
         if not j or j.machine != m["id"] or j.state != "running":
@@ -854,6 +882,8 @@ class Board:
             raise ValueError(f"a list of at most {MAX_LINES} lines")
         with self.cond:
             j = self._mine(m, job_id)
+            if self._give_way(j):
+                raise LookupError("that job isn't yours now: it gave way to other work waiting")
             new = [str(line)[:2000] for line in lines]
             j.lines.extend(new)
             j.touched = time.time()
@@ -1143,7 +1173,7 @@ class Board:
 
     def task(self, kind: str, files: dict[str, Path], args: dict, label: str, log, tracker=None,
              version: int | None = None, take_within: float | None = None, same: dict | None = None,
-             on: str | None = None, cpu_image: str | None = None) -> tuple[dict, Path]:
+             on: str | None = None, cpu_image: str | None = None, mem_gb: float = 0.0) -> tuple[dict, Path]:
         """Run another kind of job (remote_job.py's --task: "beta", "scale", "filter", "splat", "repack" or "texture") on
         a machine that connects here.
 
@@ -1158,6 +1188,7 @@ class Board:
             on: the id of the only machine that may take it (a test's), else any.
             cpu_image: the image it runs in on a machine without a GPU, if not cpu_image()'s choice (which for the
                 machines' image is the slim one, without COLMAP or OpenMVS).
+            mem_gb: the memory, in GB, a machine must say it has free to take it; 0: any.
 
         Returns:
             What the job said it made, and a new folder holding its out/, which is the caller's to delete.
@@ -1168,7 +1199,7 @@ class Board:
         """
         self.files.mkdir(parents=True, exist_ok=True)
         result, back, job = self._run(kind, files, args, label, self.files, log, tracker, version, take_within, same,
-                                      on=on, cpu_image=cpu_image)
+                                      on=on, cpu_image=cpu_image, mem_gb=mem_gb)
         try:
             safe_extract(job.output, back, ("out",))
         except BaseException:
@@ -1180,7 +1211,7 @@ class Board:
 
     def _run(self, kind: str, files: dict[str, Path], args: dict, label: str, near: Path, log, tracker,
              version: int | None = None, take_within: float | None = None, same: dict | None = None,
-             on: str | None = None, cpu_image: str | None = None) -> tuple[dict, Path, "Job"]:
+             on: str | None = None, cpu_image: str | None = None, mem_gb: float = 0.0) -> tuple[dict, Path, "Job"]:
         """Hand a job to a machine and follow it until it's done: its result, a new folder in near for its results,
         and the job, whose output (a tar) is the caller's to unpack and delete. With same (reconstruct()'s), one kept
         from before a restart is taken up instead, if made under the same."""
@@ -1197,7 +1228,7 @@ class Board:
             image = self.image()
             if not image:
                 raise compute.ComputeUnavailable("set the Docker image the machines run on the admin page")
-            job = self._new_job(kind, files, args, label, image, version, same, mem_need(near) if kind == "reconstruct" else 0.0,
+            job = self._new_job(kind, files, args, label, image, version, same, mem_need(near) if kind == "reconstruct" else mem_gb,
                                 on=on, cpu_image=cpu_image)
             log(f"remote: {job.size / 1e6:.0f} MB ready for the machines that connect here, job {job.id}"
                 + (f", for one with {job.mem_gb:.0f} GB of memory free, as it was killed for memory before" if job.mem_gb else ""))
@@ -1351,7 +1382,7 @@ def gpu_need_mb(kind: str, photos: int) -> int:
     COLMAP not place the photos; for the others, OTHER_GPU_MB."""
     if kind == "splat":
         return SPLAT_GPU_MB
-    if kind in ("repack", "pack", "thumb", "bowl", "texture", "texturetest", "makers"):   # the CPU's alone (makers: a GPU's if free)
+    if kind in ("repack", "pack", "thumb", "bowl", "texture", "texturetest", "makers", "bake"):   # the CPU's alone (makers: a GPU's if free)
         return 0
     if kind == "body":
         return BODY_GPU_MB

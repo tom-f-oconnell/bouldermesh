@@ -267,6 +267,26 @@ def pack_task(job: Path, log) -> int:
     return 0
 
 
+def bake_task(job: Path, log) -> int:
+    """Bake a mesh's copies that stalled (copybake.py) into out/: <lod>.glb, <lod>.faces.bin, their textures and made.json."""
+    import copybake
+    args, mesh, out = json.loads((job / "task.json").read_text()), job / "mesh", job / "out"
+    if not copybake.available():
+        print(f"FAILED: {copybake.LACKED}", flush=True)
+        return 1
+    try:
+        hidden = mesh / "hidden.bin"
+        wants = {lod: int(n) for lod, n in args["wants"].items() if lod in copybake.SIDES}
+        made = copybake.bake(mesh / _names([args["glb"]])[0], out, wants, holds=args.get("holds"),
+                             hidden=hidden.read_bytes() if hidden.is_file() else None, log=log)
+        (out / "made.json").write_text(json.dumps(made))
+    except Exception as e:
+        print(f"FAILED: {type(e).__name__}: {e}", flush=True)
+        return 1
+    print("@@result " + json.dumps({"mesh": "", "files": sorted(f.name for f in out.iterdir())}), flush=True)
+    return 0
+
+
 def thumb_task(job: Path, log) -> int:
     """Draw a mesh's picture from the site's own page, into out/."""
     import thumbs
@@ -551,7 +571,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("job", type=Path)
     ap.add_argument("--task", choices=("beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl", "texture", "body",
-                                       "texturetest", "makers"))
+                                       "texturetest", "makers", "bake"))
     ap.add_argument("--internet", action="store_true")
     ap.add_argument("--gpu", action="store_true")
     a = ap.parse_args()
@@ -574,6 +594,8 @@ def main() -> int:
         return texturetest_task(a.job, log)
     if a.task == "makers":
         return makers_task(a.job, a.gpu, log)
+    if a.task == "bake":
+        return bake_task(a.job, log)
     if a.task in ("pack", "thumb"):
         return (pack_task if a.task == "pack" else thumb_task)(a.job, log)
     if a.task:

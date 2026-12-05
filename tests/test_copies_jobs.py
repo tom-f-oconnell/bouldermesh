@@ -49,7 +49,7 @@ def mesh(mid: str) -> pathlib.Path:
 sent, mode = [], {"do": "work"}
 
 
-def task(kind, files, args, label, log, tracker=None, version=None, take_within=None, same=None):
+def task(kind, files, args, label, log, tracker=None, version=None, take_within=None, same=None, mem_gb=0.0):
     sent.append((kind, sorted(files), args, label, version, take_within, getattr(pullwork._prio, "value", None)))
     if mode["do"] == "away":
         raise pullwork.NotTaken("no machine took it")
@@ -227,6 +227,30 @@ for site, do, local in (("https://x.example", "work", 0), ("https://x.example", 
     if not local:
         assert sent[-1][0] == "thumb" and sent[-1][1] == [] and sent[-1][2]["url"].startswith("https://x.example/m/bbbbbbbbbbbb?thumb="), sent[-1]
 print("pictures OK")
+
+# a copy that stalled is baked on a machine (copybake.py), and put in place of it, its texture's sizes in the list
+import copybake  # noqa: E402
+if copybake.available():
+    mode["do"] = "work"
+    d = mesh("cccccccccccc")
+    assert server.pack_mesh("cccccccccccc")
+    assert glbpack.record(d / "mesh.glb")["preview"]["faces"] > 1.5 * 30, "it stalls at its textures' patches"
+    assert server.bake_wanted("cccccccccccc")[1] == {"preview": 30}
+    sent.clear()
+    server._bake_failed.clear()
+    assert server.run_bake("cccccccccccc") is False, "done, not to try again"
+    kind, names, args, label, version, _, prio = sent[-1]
+    assert kind == "bake" and "mesh/mesh.glb" in names and args["wants"] == {"preview": 30} and version == server.BAKE_SCRIPT, sent[-1]
+    assert prio == pullwork.PRIO_LAST
+    rec = glbpack.record(d / "mesh.glb")
+    assert rec["preview"]["baked"]["texture"] == "mesh.preview.baked.jpg" and (d / "mesh.preview.baked.jpg").is_file()
+    assert rec["preview"]["faces"] <= 45 and glbpack.made_for(rec, 30) and server.bake_wanted("cccccccccccc") is None, rec["preview"]
+    info = server.pack_info({"id": "cccccccccccc", "texture": "full", "filename": "mesh.glb"})
+    assert info["baked"]["preview"]["side"] == copybake.SIDES["preview"] and info["baked"]["preview"]["bytes"] and info["regions"] == 0, info
+    assert "middle" not in info["baked"] and glbpack.path(d / "mesh.glb", "preview", True).stat().st_size == 4 * rec["preview"]["faces"]
+    print("baked copies OK")
+else:
+    print(f"baked copies: skipped ({copybake.LACKED})")
 
 # a machine takes no names but plain ones, nor pictures of anything but a site
 for kind, args in (("pack", {"glb": "../x.glb", "textures": [], "look": {}, "keep": [], "preview": 0, "middle": 0}), ("thumb", {"url": "file:///etc/passwd"})):

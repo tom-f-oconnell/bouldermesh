@@ -1350,4 +1350,30 @@ assert "body" in pullwork.LASTING, "a body job is kept over a restart, for its m
 assert {"makers", "pack", "bowl"} <= set(pullwork.LASTING), "those a deploy waited for or lost (Dec 4, 2026): kept over a restart"
 print("big answers in steps OK")
 
+# --- a baked copy (YIELDING) gives way to other work its machine could take that has waited, and is queued again ----------
+y = TMP / "yield-in"
+y.mkdir()
+(y / "mesh.glb").write_bytes(b"glTF")
+with pullwork.priority(pullwork.PRIO_LAST):
+    bake = board._new_job("bake", {"mesh/mesh.glb": y / "mesh.glb"}, {"wants": {"preview": 10}}, "baked copies: y", image[0], 47)
+m = board.machine(hal["token"])
+asks = {"version": 47, "client": "test", "tasks": ["beta", "bake"]}
+assert board.work(m, ip, asks)["job"]["id"] == bake.id and bake.gpu_mb == 0
+board.report(m, bake.id, ["baking"])
+other = board._new_job("filter", {"mesh/mesh.glb": y / "mesh.glb"}, {}, "filter: y", image[0])
+pullwork_after, pullwork.YIELD_AFTER = pullwork.YIELD_AFTER, 0
+board.report(m, bake.id, ["still baking"]), "work it doesn't take (filtering) is no reason to stop"
+beta = board._new_job("beta", {"mesh/mesh.glb": y / "mesh.glb"}, {}, "beta: y", image[0])
+try:
+    board.report(m, bake.id, ["baking more"])
+    raise AssertionError("it should have given way")
+except LookupError as e:
+    assert "gave way" in str(e), e
+assert bake.state == "queued" and bake.machine is None and any("left it for beta" in line for line in bake.lines), bake
+assert board.work(m, ip, asks)["job"]["id"] == beta.id, "the work it gave way to, before it"
+pullwork.YIELD_AFTER = pullwork_after
+for j in (bake, other, beta):
+    board._drop(j)
+print("baked copies give way OK")
+
 print("ALL MACHINES TESTS PASSED")
