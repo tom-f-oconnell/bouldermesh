@@ -189,6 +189,17 @@ def broker() -> None:
     os.utime(root / VID / "10-16.mp4", (long_ago, long_ago))
     fullclips.tidy(root)
     assert not (root / VID).exists() and (root / "wwwwwwwwwww.mp4").exists()
+    # kept windows (holds' close-ups): their clips stay however long unused, and the list before any clip has come
+    fullclips.keep(root, "kkkkkkkkkkk", [[5, 9]])
+    fullclips.keep(root, "kkkkkkkkkkk", [[8, 12], [40, 41]])
+    assert fullclips.kept(root, "kkkkkkkkkkk") == [(5.0, 12.0), (40.0, 41.0)]
+    fullclips.tidy(root)
+    assert fullclips.kept(root, "kkkkkkkkkkk"), "a keep list waits for its clips"
+    for name in ("6-10.mp4", "20-22.mp4"):
+        (root / "kkkkkkkkkkk" / name).write_bytes(b"x")
+        os.utime(root / "kkkkkkkkkkk" / name, (long_ago, long_ago))
+    fullclips.tidy(root)
+    assert [p.name for _, _, p in fullclips.clips(root, "kkkkkkkkkkk")] == ["6-10.mp4"]
     # clips that failed lately aren't asked for again; a video gone for good isn't either
     b.q("UPDATE tasks SET state='failed', finished=?, error='x' WHERE kind='clips'", time.time())
     assert not b.want_clips(VID, [[1, 2]], "body", "m3")

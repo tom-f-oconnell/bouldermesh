@@ -5021,6 +5021,7 @@ def want_closeups(mid: str, record: dict) -> int:
         windows = [[c["t0"], c["t1"]] for c in v.get("closeups") or []]
         if vid and windows:
             try:
+                fullclips.keep(FULL_VIDEOS, vid, windows)     # for holds' detail meshes, whenever they're made
                 n += bool(want_full_windows(vid, windows, "closeups", mid))
             except Exception as e:  # noqa: BLE001 - asked again when its lines are next made
                 print(f"{mid}: full-size close-ups of {vid}: {type(e).__name__}: {e}", flush=True)

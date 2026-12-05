@@ -8,9 +8,11 @@ only the parts of the file it needs), and the server keeps them beside whole ful
     <root>/<id>/<t0>-<t1>.<ext>    a clip of the video from t0 to t1 seconds (as asked: the file may start a little
                                    before t0, at the keyframe before it)
     <root>/<id>/details.json       the video's details, once
+    <root>/<id>/keep.json          windows whose clips are kept however long they go unused (keep()): holds' close-ups,
+                                   for a hold's detail mesh made later
 
 A clip's time (its mtime) is when it came or was last used (clips() with used=True): tidy() deletes those unused for
-CLIP_DAYS. Nothing here knows the broker or the server: they pass the root (server.py's FULL_VIDEOS) and what they know.
+CLIP_DAYS, unless they overlap a kept window. Nothing here knows the broker or the server: they pass the root (server.py's FULL_VIDEOS) and what they know.
 """
 from __future__ import annotations
 
@@ -28,6 +30,7 @@ CLIP_DAYS = 30      # a clip nobody has used for this long is deleted (tidy())
 MOST_WINDOWS = 40   # of one ask
 NAME = re.compile(r"(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)\.([a-z0-9]{2,5})")
 DETAILS = "details.json"
+KEEP = "keep.json"
 
 
 def num(t: float) -> str:
@@ -145,14 +148,37 @@ def store(root: Path, video_id: str, got: list[tuple[float, float, Path]], detai
     return out
 
 
+def kept(root: Path, video_id: str) -> list[tuple[float, float]]:
+    """The windows of a video whose clips tidy() leaves however long they go unused (keep())."""
+    try:
+        return clean(json.loads((root / video_id / KEEP).read_text()))
+    except (OSError, ValueError):
+        return []
+
+
+def keep(root: Path, video_id: str, windows) -> None:
+    """Keep a video's clips over these windows however long they go unused, with those kept already."""
+    d = root / video_id
+    d.mkdir(parents=True, exist_ok=True)
+    now = merge([*kept(root, video_id), *clean(windows)], 0)
+    if now != kept(root, video_id):
+        tmp = d / (KEEP + ".tmp")
+        tmp.write_text(json.dumps([list(w) for w in now]))
+        tmp.replace(d / KEEP)
+
+
 def tidy(root: Path, days: float = CLIP_DAYS, now: float | None = None) -> int:
-    """Delete clips nobody has used for days (by their time: clips()), and a video's folder once none is left. Whole
-    full-size videos (<root>/<id>.<ext>) are left alone: they're deleted by hand. Returns the bytes freed."""
+    """Delete clips nobody has used for days (by their time: clips()), but those over a kept window (keep()), and a
+    video's folder once none is left. Whole full-size videos (<root>/<id>.<ext>) are left alone: they're deleted by
+    hand. Returns the bytes freed."""
     cut, freed = (now or time.time()) - days * 86400, 0
     for d in root.iterdir() if root.is_dir() else []:
         if not d.is_dir():
             continue
-        for _, _, f in clips(root, d.name):
+        hold = kept(root, d.name)
+        for t0, t1, f in clips(root, d.name):
+            if any(t0 < b and a < t1 for a, b in hold):
+                continue
             try:
                 st = f.stat()
                 if st.st_mtime < cut:
@@ -160,7 +186,7 @@ def tidy(root: Path, days: float = CLIP_DAYS, now: float | None = None) -> int:
                     freed += st.st_size
             except OSError:
                 pass
-        if not clips(root, d.name):
+        if not clips(root, d.name) and not hold:     # kept windows are asked for before their clips come
             for f in d.glob("*"):
                 if f.name in (DETAILS, DETAILS + ".tmp"):
                     f.unlink(missing_ok=True)
