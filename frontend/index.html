@@ -4631,8 +4631,25 @@ function offerOver(d){
   reportDetail(d, d.asked ? 'asked' : d.over?.length ? 'over' : 'all');
   if (!d.over?.length) return showDetail('');
   const bytes = d.over.reduce((n, s) => n + s.bytes, 0);
-  showDetail(`↑ detail · ${mb(bytes)} MB ⚠`, () => { d.asked = true; d.steps = d.over; d.over = []; fetchDetail(d); },
+  showDetail(`↑ detail · ${mb(bytes)} MB ⚠`, () => { if (!overSure(d)) return; d.asked = true; d.steps = d.over; d.over = []; fetchDetail(d); },
     `Load more of this mesh's detail (${mb(bytes)} MB more): it may be too much for this device's graphics memory`);
+}
+// Asked first when more detail is far over this device's room (OVER_SURE times it), or as much as a view this device
+// dropped before (lowerBudget() keeps 70% of that): it's expected to crash the page
+const OVER_SURE = 2;
+function overSure(d){
+  const need = Math.max(0, ...d.over.map(s => s.gpu || 0)), room = gpuBudget();
+  let learnt = 0;
+  try { learnt = +localStorage.getItem(GPU_LEARNT) || 0; } catch {}
+  const dropped = learnt && learnt <= room ? learnt / .7 : 0;
+  if (!(need > OVER_SURE * room) && !(dropped && need >= .9 * dropped)) return true;
+  const gb = x => (x / 1e9).toFixed(x < 1e9 ? 2 : 1), mem = navigator.deviceMemory;
+  const why = dropped ? `as learnt from this page dropping a view of about ${gb(dropped)} GB on it before`
+    : iOS ? 'as an iPhone or iPad' : 'as a phone or a device with little memory';
+  return confirm(`This is expected to crash this page (or the browser).\n\nIt needs about ${gb(need)} GB of graphics memory; `
+    + `this device has room for about ${gb(room)} GB, ${why}.`
+    + (mem ? ` The browser says the device has ${mem >= 8 ? 'at least ' : ''}${mem} GB of memory in all.` : '')
+    + '\n\nLoad it anyway?');
 }
 // This device, roughly, as its browser says: its graphics as named, system and browser (by kind), memory (GB: Chrome's
 // word, at most 8), cores, screen (its CSS pixels, and pixels to one) and the biggest texture its graphics take
