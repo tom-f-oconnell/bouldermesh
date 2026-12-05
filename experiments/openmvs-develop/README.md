@@ -56,6 +56,21 @@ our speedups) and failed on cf58 only because it lacks our `--patch-packing-heur
 first. Renders of each from the same views are on the Dev tab ("OpenMVS develop vs ours: same photos, same views"):
 develop's meshes have raggeder edges and more holes on some.
 
+**Why develop's meshes have holes (Dec 5).** It's develop's ReconstructMesh, not its depth maps: our 2.4.0 point
+cloud meshed by develop's ReconstructMesh has the same holes, while `--fusion-filter 2`, `--postprocess-dmaps` 0/3/7
+and develop built without #1333 change nothing. Of ReconstructMesh's new defaults (`--adaptive-sigma`,
+`--canonical-rescale`, `--smooth 10`, `--max-edge-scale 2`), only `--max-edge-scale` matters: it removes long-edged
+faces with surface close behind them ("lids over cavities"), and on rock that tears real surface out.
+
+| project | kept surface (m²), ours / develop / develop with `--max-edge-scale 0` | open-edge length per √area |
+|---|---|---|
+| 9f3b4b740847 | 51.9 / 44.6 / 52.1 | 21.3 / 26.4 / 9.2 |
+| d917abd870b7 | 91.7 / 78.2 / 92.3 | 4.9 / 6.7 / 5.4 |
+| ce7571e0a4a3 | 76.8 / 59.1 / 70.5 | 11.5 / 8.3 / 6.0 |
+
+So when switching, `MVS24_MESH` gets `--max-edge-scale 0`. Renders: Dev tab, "OpenMVS develop: the holes come from its
+lid removal".
+
 ## Our patches on develop (patches/, applied by the Dockerfile)
 
 Ported from `patches/openmvs-texture.patch` (v2.4.0) on Dec 4, as commits on 8dad1e7 (branch `bouldermesh-develop` in
