@@ -5259,10 +5259,10 @@ async function regionSide(st, r, side){
 // all its children have come; the preview shows until the root has. Leaves' textures are the mesh's own, grouped by
 // place (the regions above), shared between leaves, each fetched at the size its nearest leaf on the screen needs.
 const TILE_PX = 1.5, TILE_SETTLE_MS = 250, TILE_AT_ONCE = 6, TILE_AWAY = 0.03, TILE_KEEP = 0.85;
-// Cloudflare blocks an address asking for more than 30 GLBs from /meshes/ in 10 s (the site's rate limit, Dec 3): tiles
-// are asked for at most TILE_RATE of them in that time, leaving the rest for others; one refused (429) or not come is
-// asked for again after TILE_RETRY_S, twice as long each time, TILE_TRIES times in all
-const TILE_RATE = 24, TILE_RATE_S = 10, TILE_RETRY_S = 10, TILE_TRIES = 5;
+// Cloudflare's rate limit on /meshes/ GLBs (30 in 10 s an address) leaves out tiles/ since Dec 5, so TILE_RATE in
+// TILE_RATE_S only keeps a page from asking for hundreds at once; one refused (429) or not come is asked for again
+// after TILE_RETRY_S, twice as long each time, TILE_TRIES times in all
+const TILE_RATE = 120, TILE_RATE_S = 10, TILE_RETRY_S = 10, TILE_TRIES = 5;
 const TILE_DIRS = (() => { const out = []; for (const x of [-1, 0, 1]) for (const y of [-1, 0, 1]) for (const z of [-1, 0, 1]) if (x || y || z) out.push(new THREE.Vector3(x, y, z).normalize()); return out; })();
 let tiling = null;      // {d, rec, nodes: Map, maps: Map uri → {tex, side, busy}, shown: Set, ...}: the mesh in view's
 const TILE_LEAF_TEX = 60;   // graphics bytes a leaf's face is taken to need of its textures, before they're known
