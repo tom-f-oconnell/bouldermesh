@@ -14,7 +14,8 @@ ARG COLMAP4=cuda
 
 # Which OpenMVS. 23: v2.3.0 for the CPU, which every mesh so far was made with. 24 (--build-arg MVS=24): v2.4.0, built
 # twice: for the CPU, and with CUDA for depth maps on a GPU (5 times faster in experiments/mapper), which pipeline.py
-# uses for that one step when a GPU has room. Not the default until an image built with it has made meshes.
+# uses for that one step when a GPU has room. dev (deploy/build.sh's since Dec 5, 2026): upstream's develop past
+# v2.4.0, with our patches, built the same two ways (the mvsdev stage).
 ARG MVS=23
 # torch's build (cu126 for machines with a GPU, cpu for the server: deploy/build.sh), and its version, the same in the
 # image and in the stage that builds gsplat against it (gsplat's CUDA code has to match the torch it runs with)
@@ -187,7 +188,7 @@ RUN cmake -S /opt/openMVS -B /opt/openMVS/build -G Ninja -DCMAKE_BUILD_TYPE=Rele
 COPY backend/signal_note.c /opt/signal_note.c
 RUN gcc -shared -fPIC -O2 -Wall -o /usr/local/lib/signal_note.so /opt/signal_note.c
 # what the last stage takes from whichever OpenMVS stage: here no CUDA build, and no libraries of its own
-RUN mkdir -p /usr/local/bin/OpenMVS-cuda /opt/mvs-libs
+RUN mkdir -p /usr/local/bin/OpenMVS-cuda /opt/mvs-libs /opt/mvs-own
 
 FROM build AS mvs23
 
@@ -252,7 +253,60 @@ RUN for cuda in OFF ON; do \
  && cp -a /opt/mvs-ON/bin/OpenMVS /usr/local/bin/OpenMVS-cuda \
  && test -x /usr/local/bin/OpenMVS/DensifyPointCloud && test -x /usr/local/bin/OpenMVS-cuda/DensifyPointCloud \
  && ! (ldd /usr/local/bin/OpenMVS/TextureMesh | grep -q libcuda) \
- && cp -a /usr/lib/x86_64-linux-gnu/libjxl.so.0.7* /usr/lib/x86_64-linux-gnu/libhwy.so.1* /opt/mvs-libs/
+ && cp -a /usr/lib/x86_64-linux-gnu/libjxl.so.0.7* /usr/lib/x86_64-linux-gnu/libhwy.so.1* /opt/mvs-libs/ \
+ && mkdir -p /opt/mvs-own
+
+# OpenMVS develop (MVS=dev, the image's since Dec 5, 2026): upstream's tip past v2.4.0 (8dad1e7), with our TextureMesh
+# patches ported to it (patches/openmvs-develop/, experiments/openmvs-develop/README.md): progress of its long stages at
+# verbosity 3, local seam levelling linear in the patches, overlapping patches merged view by view, and
+# OPENMVS_THREADS_FILE. Built as upstream's CI builds it, with vcpkg (develop needs libraries Ubuntu hasn't: halfmesh,
+# PoseLib, TinyEXIF, ...), which links them statically, so its tools need only OpenMVS's own libraries (found by their
+# RUNPATH in /opt/mvs-own), the C++ and OpenMP runtimes, and for the CUDA build CUDA's runtime and the driver. vcpkg
+# builds those libraries while CMake configures, before the patches are applied, so a change to them rebuilds only
+# OpenMVS (the first build takes 1-2 h).
+FROM nvidia/cuda:12.9.1-devel-ubuntu24.04 AS mvsdev
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git cmake build-essential ninja-build ca-certificates curl zip unzip tar pkg-config python3 \
+    autoconf autoconf-archive automake bison libtool libltdl-dev nasm gfortran libgl-dev libglu1-mesa-dev \
+    libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev \
+    xorg-dev libwayland-dev libxkbcommon-dev wayland-protocols \
+ && rm -rf /var/lib/apt/lists/*
+ARG VCPKG_COMMIT=9eec002df1cd109f8f104cd966a763daf9751489
+RUN git clone https://github.com/microsoft/vcpkg.git /opt/vcpkg && git -C /opt/vcpkg checkout -q $VCPKG_COMMIT \
+ && /opt/vcpkg/bootstrap-vcpkg.sh -disableMetrics
+ENV VCPKG_ROOT=/opt/vcpkg VCPKG_MAX_CONCURRENCY=8 CMAKE_BUILD_PARALLEL_LEVEL=8
+ARG OPENMVS_COMMIT=8dad1e7
+RUN git clone https://github.com/cdcseacave/openMVS.git /opt/openMVS && git -C /opt/openMVS checkout -q $OPENMVS_COMMIT \
+ && for cuda in OFF ON; do \
+      cmake -S /opt/openMVS -B /opt/openMVS/build-$cuda -G Ninja -DCMAKE_BUILD_TYPE=Release -DVCPKG_TARGET_TRIPLET=x64-linux \
+        -DOpenMVS_USE_CUDA=$cuda -DCMAKE_CUDA_ARCHITECTURES=all-major -DOpenMVS_USE_PYTHON=OFF -DOpenMVS_BUILD_VIEWER=OFF \
+        -DOpenMVS_USE_BREAKPAD=OFF -DOpenMVS_ENABLE_TESTS=OFF -DOpenMVS_USE_SIFTGPU=OFF -DCMAKE_INSTALL_PREFIX=/opt/mvs-$cuda \
+        -DCMAKE_INSTALL_RPATH=/opt/mvs-own/$cuda || exit 1; \
+    done \
+ && rm -rf /opt/vcpkg/buildtrees /opt/vcpkg/downloads
+COPY patches/openmvs-develop/ /opt/patches/
+RUN for p in /opt/patches/*.patch; do git -C /opt/openMVS apply "$p" || exit 1; done \
+ && grep -q 'Merged overlapping patches' /opt/openMVS/libs/MVS/SceneTexture.cpp \
+ && grep -q 'Leveled patch borders' /opt/openMVS/libs/MVS/SceneTexture.cpp \
+ && grep -rq 'OPENMVS_THREADS_FILE' /opt/openMVS/libs/MVS/
+# the tools the pipeline runs, stripped, and OpenMVS's libraries, into /opt/mvs-own/<OFF|ON> (their RUNPATH); CUDA's
+# runtime beside the CUDA build's; /usr/local/bin/OpenMVS(-cuda) link to them
+RUN for cuda in OFF ON; do \
+      cmake /opt/openMVS/build-$cuda > /dev/null && cmake --build /opt/openMVS/build-$cuda && cmake --install /opt/openMVS/build-$cuda || exit 1; \
+      own=/opt/mvs-own/$cuda; mkdir -p $own/bin \
+   && cp -a /opt/mvs-$cuda/lib/OpenMVS/*.so* $own/ \
+   && for t in InterfaceCOLMAP DensifyPointCloud ReconstructMesh TextureMesh; do cp /opt/mvs-$cuda/bin/OpenMVS/$t $own/bin/ || exit 1; done \
+   && strip --strip-unneeded $own/*.so* $own/bin/* || exit 1; \
+    done \
+ && cp -L /usr/local/cuda/lib64/libcudart.so.12 /opt/mvs-own/ON/ \
+ && rm -rf /usr/local/bin/OpenMVS /usr/local/bin/OpenMVS-cuda && mkdir -p /usr/local/bin/OpenMVS /usr/local/bin/OpenMVS-cuda /opt/mvs-libs \
+ && for t in InterfaceCOLMAP DensifyPointCloud ReconstructMesh TextureMesh; do \
+      ln -s /opt/mvs-own/OFF/bin/$t /usr/local/bin/OpenMVS/$t && ln -s /opt/mvs-own/ON/bin/$t /usr/local/bin/OpenMVS-cuda/$t; \
+    done
+RUN ! (ldd /opt/mvs-own/OFF/bin/TextureMesh | grep -q -E 'libcuda|not found') \
+ && cd /tmp && /usr/local/bin/OpenMVS/ReconstructMesh --help 2>&1 | grep -q -- --max-edge-scale \
+ && /usr/local/bin/OpenMVS/TextureMesh --help 2>&1 | grep -q -- --ignore-mask-label
 
 FROM mvs${MVS} AS mvs
 
@@ -354,6 +408,8 @@ COPY --from=mvs /usr/local/bin/OpenMVS /usr/local/bin/OpenMVS
 # with MVS=24: its CUDA build for depth maps, and the OpenCV both its builds link (empty folders otherwise)
 COPY --from=mvs /usr/local/bin/OpenMVS-cuda /usr/local/bin/OpenMVS-cuda
 COPY --from=mvs /opt/mvs-libs/ /usr/local/lib/
+# with MVS=dev: the tools and OpenMVS's own libraries the links in /usr/local/bin/OpenMVS(-cuda) point to
+COPY --from=mvs /opt/mvs-own/ /opt/mvs-own/
 RUN ldconfig
 COPY --from=build /usr/local/lib/signal_note.so /usr/local/lib/signal_note.so
 ENV OPENMVS_BIN=/usr/local/bin/OpenMVS OPENMVS_CUDA_BIN=/usr/local/bin/OpenMVS-cuda

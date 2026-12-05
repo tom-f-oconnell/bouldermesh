@@ -569,6 +569,7 @@ def texture_again(mesh_dir: Path, photos: Path, masks: Path | None, work: Path, 
     new = work / GLB
     if not new.is_file():
         raise RuntimeError("TextureMesh made no GLB")
+    pipeline.plain_glb(new)
     (work / TEXTURE_FILE).write_text(json.dumps(pipeline.texture_record(dense / "images", p.mask_args, p.limbs if p.mask_args else None)))
     if progress:
         progress("check", 0.98)

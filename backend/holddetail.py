@@ -438,6 +438,8 @@ def run(model: Path, photos: Path, rock: tuple, holds: list[dict], out_dir: Path
                   "--empty-color", str(0x808080), *(["--max-threads", str(threads)] if threads > 0 else []),
                   *(["--ignore-mask-label", "0"] if mask else [])], d)
             if (d / "detail.glb").exists():
+                import pipeline
+                pipeline.plain_glb(d / "detail.glb")
                 embedded(d / "detail.glb", out_dir / f"{hid}.glb")
         except Exception as e:      # noqa: BLE001 - one hold failing doesn't stop the others
             res.update(status="untied", why=f"{type(e).__name__}: {e}")

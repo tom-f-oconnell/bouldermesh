@@ -673,6 +673,26 @@ assert [r[0].rsplit("/", 2)[-2:] for r in runs] == [["mvs-cuda", "DensifyPointCl
 assert any("GPU run failed" in l for l in dlog), dlog
 runs, _, dlog = dense_cmds(17000, cuda_dir=False)
 assert [r[0] for r in runs] == ["DensifyPointCloud"] and not any("DensifyPointCloud: using" in l for l in dlog), "an image with no CUDA build: as before"
+
+# OpenMVS's develop: --gpu-device for 2.4.0's --cuda-device, lids kept (--max-edge-scale 0), no packing heuristic, and
+# the Y-up turn in its GLBs' node taken back out
+saved_dev = pipeline.mvs_develop
+pipeline.mvs_develop = lambda: True
+runs, _, _ = dense_cmds(17000)
+assert runs[0][-2:] == ["--gpu-device", "-1"], runs
+assert "--patch-packing-heuristic" not in pipeline.texture_args(_none, _none, [], faces=pipeline.FAST_PACK_FACES)
+pipeline.mvs_develop = saved_dev
+import struct  # noqa: E402
+_gj = json.dumps({"asset": {"version": "2.0"}, "nodes": [{"matrix": [1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1], "mesh": 0}],
+                  "buffers": [{"byteLength": 4}]}).encode()
+_gj += b" " * (-len(_gj) % 4)
+_gb = pathlib.Path(tempfile.mkdtemp()) / "t.glb"
+_gb.write_bytes(struct.pack("<III", 0x46546C67, 2, 28 + len(_gj) + 4) + struct.pack("<II", len(_gj), 0x4E4F534A) + _gj
+                + struct.pack("<II", 4, 0x004E4942) + b"\1\2\3\4")
+assert pipeline.plain_glb(_gb) and pipeline.glb_problem(_gb) is None and not pipeline.plain_glb(_gb)
+_n = struct.unpack("<I", _gb.read_bytes()[12:16])[0]
+assert json.loads(_gb.read_bytes()[20:20 + _n])["nodes"] == [{"mesh": 0}] and _gb.read_bytes().endswith(b"\1\2\3\4")
+print("OpenMVS develop's arguments and GLBs OK")
 # OpenMVS 2.4 is given 2.3's own fusion and meshing values; 2.3, which has no --fusion-filter, is given none
 saved_version = pipeline.mvs_version
 try:

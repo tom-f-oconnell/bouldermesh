@@ -15,7 +15,8 @@ h on 8 cores (vcpkg compiles OpenCV, Ceres, CGAL's dependencies, Boost); later o
 
     docker build -t bm-mvs-develop:8dad1e7 experiments/openmvs-develop
 
-Patches put in `patches/` here are applied before building (e.g. ours, once ported: the fork's branches).
+This folder's Dockerfile applies the patches in `patches/` here, if any: ours have moved to the repo's
+`patches/openmvs-develop/`, which the image's `mvsdev` stage applies.
 
 ## What to compare
 
@@ -71,7 +72,7 @@ faces with surface close behind them ("lids over cavities"), and on rock that te
 So when switching, `MVS24_MESH` gets `--max-edge-scale 0`. Renders: Dev tab, "OpenMVS develop: the holes come from its
 lid removal".
 
-## Our patches on develop (patches/, applied by the Dockerfile)
+## Our patches on develop (patches/openmvs-develop/, applied by the Dockerfile)
 
 Ported from `patches/openmvs-texture.patch` (v2.4.0) on Dec 4, as commits on 8dad1e7 (branch `bouldermesh-develop` in
 ~/src/openMVS):
@@ -94,3 +95,12 @@ sources into /opt/openMVS, `cmake --build` and `cmake --install` each of build-O
 16-vCPU r6a), peak 47 GB. The view choice took 14 min of it; seam levelling 2 min; merging 0.2 s; develop's packing
 (spatial groups of masks) 4 min for 709k patches into 30 textures of 4096, so our one-pass packing isn't needed there.
 
+
+## Switched (Dec 5)
+
+The image builds develop with these patches (the Dockerfile's `mvsdev` stage, deploy/build.sh's default `MVS=dev`).
+pipeline.py tells develop by ReconstructMesh's `--max-edge-scale` (`mvs_develop()`): it gives it `--gpu-device`, `--max-edge-scale 0`
+(`MVS_DEV_MESH`), no `--patch-packing-heuristic`, and takes the Y-up turn develop puts in its GLBs' node back out
+(`plain_glb()`). Its texturing was judged by eye on Dec 5 (largely as good or better; the sky-coloured rims both had
+are now masked: skymask.py). `MESH_RULES`, `PIPELINE_VERSION` and `TEXTURE_VERSION` weren't raised; the pipeline
+record says `openmvs_develop`.

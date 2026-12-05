@@ -240,6 +240,10 @@ GEOMETRIC_ITERS = 1
 MVS24_DENSIFY = ["--estimate-roi", "0", "--crop-to-roi", "0", "--fusion-filter", "1", "--number-views-fuse", "3",
                  "--postprocess-dmaps", "7", "--geometric-iters", str(GEOMETRIC_ITERS)]
 MVS24_MESH = ["--crop-to-roi", "0", "--min-point-distance", "2.5"]
+# OpenMVS's develop (past 2.4.0: the image's since Dec 5, 2026) removes long-edged faces with surface close behind them
+# ("lids over cavities", --max-edge-scale 2), which on rock tears real surface out: off, as 2.4.0 had none
+# (experiments/openmvs-develop/README.md).
+MVS_DEV_MESH = ["--max-edge-scale", "0"]
 
 
 class IncompleteOutput(RuntimeError):
@@ -282,7 +286,7 @@ def glb_problem(path: Path) -> str | None:
 def texture_args(work: Path, images: Path, mask_args: list[str], log=None, faces: int | None = None) -> list[str]:
     """TextureMesh's arguments after its input, output and work folder, as every mesh is textured (here and by
     textureagain.py); with faces, the mesh's, its quickest packing if it has FAST_PACK_FACES or more."""
-    fast = ["--patch-packing-heuristic", "300"] if faces and faces >= FAST_PACK_FACES else []
+    fast = ["--patch-packing-heuristic", "300"] if faces and faces >= FAST_PACK_FACES and not mvs_develop() else []
     return ["--export-type", "glb", "--empty-color", str(0x808080), "--max-texture-size", str(MAX_TEXTURE), *mask_args,
             *texture_views(work, images, log), *fast, *mvs_threads(), "--verbosity", "3"]   # 3: each stage's progress
 
@@ -371,6 +375,47 @@ def mvs_threads() -> list[str]:
 
 
 @functools.cache
+@functools.cache
+def mvs_develop() -> bool:
+    """Whether OpenMVS is upstream's develop (past 2.4.0), told by ReconstructMesh's --max-edge-scale, which 2.4.0
+    hasn't: develop's CUDA build takes --gpu-device for 2.4.0's --cuda-device, its GLBs turn the scene Y-up in their
+    node, and it has no --patch-packing-heuristic."""
+    tool = _mvs("ReconstructMesh")
+    if not tool:
+        return False
+    import tempfile
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            out = subprocess.run([tool, "--help"], capture_output=True, text=True, timeout=60, cwd=td)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return "--max-edge-scale" in out.stdout + out.stderr
+
+
+def plain_glb(path: Path) -> bool:
+    """Take the turn develop's TextureMesh puts in a GLB's node (Z-up to glTF's Y-up) back out, rewriting only its JSON
+    chunk, so that its points are where the scene's are, as 2.4.0 wrote them and as everything here reads them. Whether
+    it had one."""
+    import struct
+    b = path.read_bytes()
+    n = struct.unpack("<I", b[12:16])[0]
+    j = json.loads(b[20:20 + n])
+    turned = False
+    for node in j.get("nodes", []):
+        for k in ("matrix", "rotation", "translation", "scale"):
+            turned |= node.pop(k, None) is not None
+    if not turned:
+        return False
+    text = json.dumps(j, separators=(",", ":")).encode()
+    text += b" " * (-len(text) % 4)
+    rest = b[20 + n:]
+    out = struct.pack("<III", 0x46546C67, 2, 12 + 8 + len(text) + len(rest)) + struct.pack("<II", len(text), 0x4E4F534A) + text + rest
+    tmp = path.with_suffix(".plain")
+    tmp.write_bytes(out)
+    tmp.replace(path)
+    return True
+
+
 def mvs_version() -> tuple[int, int] | None:
     """OpenMVS's version (major, minor), from DensifyPointCloud's own banner, or None if it can't be told."""
     tool = _mvs("DensifyPointCloud")
@@ -432,13 +477,13 @@ def write_record(work: Path, out_dir: Path, texture: dict | None) -> dict:
     kept and why, the mapper, OpenMVS's settings, and how it was textured (texture_record(), None if it wasn't)."""
     read = lambda f: json.loads(f.read_text()) if f.exists() else None  # noqa: E731
     how = read(work / MAPPER_FILE) or {}
-    rec = {"version": PIPELINE_VERSION, "colmap": colmap_build(), "openmvs": list(mvs_version() or []) or None,
+    rec = {"version": PIPELINE_VERSION, "colmap": colmap_build(), "openmvs": list(mvs_version() or []) or None, "openmvs_develop": mvs_develop(),
            "image": os.environ.get("BOULDERMESH_COMMIT") or None,
            "features": {**features_record(read(work / EXTRACT_FILE), how, read(work / FALLBACKS_FILE) or []),
                         "gpu_sift": GPU_SIFT, "least": PLAIN_SIFT_LEAST},
            "mapper": how.get("mapper"), "vggt_skipped": next((f["why"] for f in read(work / FALLBACKS_FILE) or []
                                                                if f.get("step") == VGGT_SKIPPED), None), "dense": _mvs24(MVS24_DENSIFY), 
-           "neighbours_given": len((work / neighbours.FILE).read_text().splitlines()) if (work / neighbours.FILE).exists() else 0, "mesh": _mvs24(MVS24_MESH), "texture": texture}
+           "neighbours_given": len((work / neighbours.FILE).read_text().splitlines()) if (work / neighbours.FILE).exists() else 0, "mesh": _mvs24(MVS24_MESH) + (MVS_DEV_MESH if mvs_develop() else []), "texture": texture}
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / PIPELINE_FILE).write_text(json.dumps(rec, indent=1))
@@ -800,7 +845,7 @@ def _densify(densify: list[str], work: Path, log: Log, tracker: Tracker, use_gpu
             log(f"DensifyPointCloud: using the {'GPU' if gpu else 'CPU'} ({why})")
             if gpu:
                 try:
-                    _run([cuda, *densify, "--cuda-device", "-1"], work, log, watch)
+                    _run([cuda, *densify, "--gpu-device" if mvs_develop() else "--cuda-device", "-1"], work, log, watch)
                     return
                 except RuntimeError as e:   # the CPU build carries on from the depth maps made so far
                     log(f"DensifyPointCloud: GPU run failed ({e}), carrying on with the CPU")
@@ -2319,7 +2364,8 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
                                "to build a surface (densifying found none)")
         log("== OpenMVS: reconstruct mesh")
         tracker.update("mesh")
-        _reconstruct_mesh([_mvs("ReconstructMesh"), "scene_dense.mvs", "-w", str(work), *_mvs24(MVS24_MESH), *mvs_threads()], work, log,
+        _reconstruct_mesh([_mvs("ReconstructMesh"), "scene_dense.mvs", "-w", str(work), *_mvs24(MVS24_MESH),
+                           *(MVS_DEV_MESH if mvs_develop() else []), *mvs_threads()], work, log,
                           _phases(tracker, "mesh", (r"Points inserted \d+ \(([\d.]+)%", 0, 0.5), (r"Points weighted \d+ \(([\d.]+)%", 0.5, 0.9)))
         _finish(work, "mesh")
     mesh = work / "scene_dense_mesh.ply"
@@ -2351,6 +2397,7 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
                 if bad:
                     raise IncompleteOutput(f"TextureMesh's GLB is incomplete ({bad}), though it said it was saved: "
                                            "as when its disk fills while it writes")
+                plain_glb(glb)
                 out_dir.mkdir(parents=True, exist_ok=True)
                 keep_orientation()
                 write_record(work, out_dir, texture_record(dense / "images", mask_args))
