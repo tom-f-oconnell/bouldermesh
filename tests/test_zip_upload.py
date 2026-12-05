@@ -149,13 +149,17 @@ try:
                                     {"url": "https://www.youtube.com/watch?v=bbbbbbbbbbb", "tag": "t2"}]}
                 return server.uploaded_beta(found, "m1", me, editor)["videos"]
             v = seen()
-            assert len(v) == 2 and v[0]["uploader"] == "Rye" and v[0]["play"] is None, "kept from visitors (in no area): not played"
+            assert len(v) == 2 and v[0]["uploader"] == "Rye" and v[0]["play"] is None, "its photos kept to its uploader: not played"
             assert seen({"id": "u1"})[0]["play"].startswith("/api/meshes/m1/beta/video/t1?"), "its uploader plays it"
             assert seen(editor=True)[0]["play"], "and the site's editors"
             withheld = server.withheld_projects
             server.withheld_projects = lambda: {}
-            assert seen()[0]["play"], "anyone, once its upload is anyone's"
+            assert seen()[0]["play"] is None, "its mesh anyone's, its photos not: not played"
+            server.q("UPDATE projects SET photos_public=1 WHERE id=?", pid, write=True)
+            assert seen()[0]["play"], "anyone, once its photos are"
             server.withheld_projects = withheld
+            assert seen()[0]["play"] is None, "nor while its upload is kept from visitors whole"
+            server.q("UPDATE projects SET photos_public=0 WHERE id=?", pid, write=True)
             users["u1"]["beta_vis"] = "anon"
             assert seen()[0]["uploader"] == "anonymous"
             users["u1"]["beta_vis"] = "private"

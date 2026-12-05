@@ -6850,8 +6850,8 @@ function projectCard(p, into, twin, n){
         ${p.adding?.in && isOwner() ? `<button class="sec sm takeout owneronly" title="Takes these photos out of ${esc(p.adding.climb)}'s own, and puts its mesh back to the version before them, with that version's beta, size and scenery; or, if it's been meshed again since for other reasons, meshes it again without them">Take out of its climb</button>` : ''}
         ${p.climb_id?`<button class="sec sm climb" data-href="${climbHref(p.climb_id)}">Climb</button>`:''}
         ${(p.kind === 'user' || p.user_id) && (editor || myProject(p)) ? `<button class="sec sm photovis" title="${p.photos_public
-          ? 'Anyone may see its photos now. Keep them to whoever uploaded them and the site\'s editors again (its mesh stays as it is)'
-          : 'Its photos are seen only by whoever uploaded them and the site\'s editors, even where its mesh is anyone\'s. Let anyone see them'}">${p.photos_public ? 'Hide photos' : 'Show photos to all'}</button>` : ''}
+          ? 'Anyone may see its photos and play its videos now. Keep them to whoever uploaded them and the site\'s editors again (its mesh and beta stay as they are)'
+          : 'Its photos and videos are seen only by whoever uploaded them and the site\'s editors, even where its mesh and beta are anyone\'s. Let anyone see them'}">${p.photos_public ? 'Hide photos and videos' : 'Show photos and videos to all'}</button>` : ''}
         <span class="grow"></span><button class="danger sm del" title="Delete project">✕</button>
       </div>
       <div class="prog"></div>
@@ -6924,11 +6924,11 @@ function projectCard(p, into, twin, n){
     d.querySelector('.climb')?.addEventListener('click', () => openClimb(p.climb_id));
     d.querySelector('.photovis')?.addEventListener('click', async ev => {
       const b = ev.currentTarget, show = !p.photos_public;
-      if (show && !confirm(`Let anyone see the photos of "${p.name}"? Its videos stay as each is set.`)) return;
+      if (show && !confirm(`Let anyone see the photos of "${p.name}", and play its videos?`)) return;
       b.disabled = true;
       try {
         await api(`/api/projects/${p.id}/photos-public`, { method: 'POST', json: { public: show } });
-        toast(show ? 'Anyone may see its photos now' : 'Its photos are seen only by whoever uploaded them and editors now', 5000);
+        toast(show ? 'Anyone may see its photos and play its videos now' : 'Its photos and videos are seen only by whoever uploaded them and editors now', 5000);
         refreshProjects();
       } catch (e) { b.disabled = false; toast(e.message, 8000); }
     });
@@ -7235,7 +7235,7 @@ async function loadDetail(id, card, sig = null){
   const clipsKey = JSON.stringify([mine, clips.map(c => [c.name, c.climber?.id, c.climber?.icon])]);
   if (cl.dataset.key !== clipsKey) {
     cl.dataset.key = clipsKey;
-    cl.innerHTML = clips.length ? `<b>Videos</b>, kept to find the beta in them (where hands and feet go), which shows as your account's beta does, and played by whoever sees this upload (delete it to take a video back): ${clips.map(c =>
+    cl.innerHTML = clips.length ? `<b>Videos</b>, kept to find the beta in them (where hands and feet go), which shows as your account's beta does; played by whoever may see its photos (delete one to take it back): ${clips.map(c =>
       `<div style="margin:2px 0 6px">${esc(c.name)}${mine ? ` <small>(${mb(c.bytes)} MB)</small>` : ''}
        <div class="clipwho row" data-clip="${esc(c.name)}" style="gap:6px;flex-wrap:wrap">${c.climber ? `Climber: ${userChip(c.climber, mine ? 'Not them: take their name off this video' : null)}`
          : mine ? `<button class="sm sec addclimber" title="Say who climbs in it, by their account's name: its beta is labelled with it, and their height and wingspan size the mesh">Add climber</button>` : ''}</div></div>`).join('')}` : '';

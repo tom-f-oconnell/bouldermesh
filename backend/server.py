@@ -15362,8 +15362,8 @@ def photo_link_ok(ref: str, qs: dict) -> bool:
 
 
 def photos_kept(pid: str) -> tuple[str | None, str] | None:
-    """Who a project's photos are kept to, or None: an upload's are its account's and editors' (the user, Dec 3, 2026:
-    even where its mesh is anyone's) until its card's button shows them (photos_public), and those of an upload kept
+    """Who a project's photos, and its videos (uploaded_beta()), are kept to, or None: an upload's are its account's and
+    editors' (the user, Dec 3, 2026: even where its mesh is anyone's) until its card's button shows them (photos_public), and those of an upload kept
     from visitors whole (withheld_projects()) stay as that has them. Worked out only for uploads, as a page of photos
     asks for each."""
     row = q("SELECT kind, user_id, photos_public FROM projects WHERE id=?", pid, one=True)
@@ -15424,8 +15424,8 @@ CLIPS_FILE = "clips.json"     # a project's uploaded videos' climbers: {name: {c
 
 def project_clips(pid: str) -> list[dict]:
     """A project's uploaded videos kept for finding beta in (frames_from_video()): [{name, bytes, climber}], climber the
-    account its uploader said climbs in it (set_clip_climber()), or None. Each is a beta video, played by whoever sees
-    its upload: uploading it, or deleting it, is the choice (a box per video to keep it to its uploader, untouched as
+    account its uploader said climbs in it (set_clip_climber()), or None. Each is a beta video, played by whoever may
+    see its upload's photos (photos_kept()): uploading it, or deleting it, is the choice (a box per video, untouched as
     often as not, was taken out Dec 5, 2026)."""
     d = PROJECTS / pid / "clips"
     said = _read_json(PROJECTS / pid / CLIPS_FILE) or {}
@@ -15557,11 +15557,11 @@ def tagged_in(uid: str) -> list[dict]:
 def uploaded_beta(found: dict | None, mid: str, me: dict | None, editor: bool) -> dict | None:
     """A mesh's beta as whoever asks sees it, as for its videos uploaded to a project (youtube.UPLOAD_URL): their beta as
     its uploader's account's beta_vis says (under its name, anonymously, or to it alone and the site's editors), as its
-    own sets of beta are; and a link to play the video for whoever sees its upload (withheld_projects()). Changed in
-    place."""
+    own sets of beta are; and a link to play the video for whoever may see its upload's photos (photos_kept()).
+    Changed in place."""
     if not found or not found.get("videos"):
         return found
-    keep, kept = [], None
+    keep, kept = [], {}
     for v in found["videos"]:
         up = youtube_mod.UPLOAD_URL.fullmatch(v.get("url") or "")
         if not up:
@@ -15577,9 +15577,9 @@ def uploaded_beta(found: dict | None, mid: str, me: dict | None, editor: bool) -
         v["uploader"] = "anonymous" if vis == "anon" and user else (user or {}).get("name") or v.get("uploader")
         v["vis"] = vis if user else "named"
         clip = next((c for c in project_clips(up[1]) if c["name"] == up[2]), {})
-        if kept is None:
-            kept = withheld_projects()
-        public = may_see(kept.get(up[1]), me)     # whoever sees its upload
+        if up[1] not in kept:
+            kept[up[1]] = photos_kept(up[1])
+        public = may_see(kept[up[1]], me)     # whoever may see its photos (its mesh may be anyone's, they not)
         climber = ACCOUNTS.get(clip["climber"]) if clip.get("climber") and ACCOUNTS else None
         if climber and not climber["disabled"]:    # the account said to climb in it: by name, unless its beta shows as anonymous
             shown = mine or climber.get("beta_vis") != "anon" or bool(me and me.get("id") == climber["id"])
