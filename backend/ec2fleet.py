@@ -44,6 +44,12 @@ ROOM_GB = 60                # at least this much disk beyond the AMI's own: the 
                             # script checks), two climbs and the models
 ENDED_KEPT = 7 * 86400      # ended ones shown this long
 ENDING = ("shutting-down", "terminated", "stopping", "stopped")
+ADOPT_EVERY = 600   # seconds between looks for instances of this server's that it has no row of, with none running
+# the vCPU quotas settings name, by (quota family, spot), and their codes in Service Quotas
+QUOTAS = {("Standard", True): ("compute.aws.quota_standard_spot", "L-34B43A08"),
+          ("Standard", False): ("compute.aws.quota_standard_ondemand", "L-1216C47A"),
+          ("G and VT", True): ("compute.aws.quota_g_spot", "L-3819A6DF")}
+SIZES = {"medium": 1, "large": 2, "xlarge": 4, "metal": 0}  # vCPUs by size; "<n>xlarge" is 4n
 DISK_RATE = 0.08 / 730      # dollars a GB-hour of gp3 (us-east-1's $0.08 a GB-month; a little more in some regions)
 ADDRESS_RATE = 0.005        # dollars an hour for its public IPv4 address
 SPOT_EVERY = 3600           # seconds between looking up a spot instance's price again
@@ -208,6 +214,7 @@ systemctl enable --now bouldermesh-worker
             args = self.launch_args(ec2, itype, spot, "", {"id": "", "name": ""})
             volume = args["BlockDeviceMappings"][0]["Ebs"]["VolumeSize"]
             rate = self.rate(price, volume)
+            self._check_quota(itype, spot)
             most = int(self.settings()["compute.aws.max_machines"])
             running = len(self.q("SELECT 1 FROM ec2 WHERE ended IS NULL"))
             if running >= most:
@@ -312,6 +319,9 @@ systemctl enable --now bouldermesh-worker
         live = self.q("SELECT * FROM ec2 WHERE ended IS NULL")
         if live:
             self._tend(live)
+        elif self.ADOPTS and time.time() - self._adopt_at > ADOPT_EVERY and self.q("SELECT 1 FROM ec2 LIMIT 1"):
+            self._adopt_at = time.time()    # (not again for a while, should AWS refuse)
+            self._refresh([])
         if self.REPLACES:
             self._replace()
 
@@ -335,6 +345,8 @@ systemctl enable --now bouldermesh-worker
         found = {i["InstanceId"]: i for res in ec2.describe_instances(Filters=[{"Name": f"tag:{TAG}", "Values": [self.server_id()]}])
                  ["Reservations"] for i in res["Instances"]}
         now = time.time()
+        self._adopt_at = now
+        self._adopt(ec2, found)
         for r in live:
             i = found.get(r["instance_id"])
             if i is None and now - r["started"] < NEW_GRACE:
@@ -356,6 +368,89 @@ systemctl enable --now bouldermesh-worker
                     price, price_at = found_price, now
             self.q("UPDATE ec2 SET state=?, address=?, zone=?, price=?, price_at=? WHERE instance_id=?", state,
                    i.get("PublicIpAddress"), zone, price, price_at, r["instance_id"])
+
+    _adopt_at = 0.0
+    ADOPTS = True       # (vast.ai's: see its _refresh())
+
+    def _adopt(self, ec2, found: dict) -> None:
+        """Take on the instances of this server's that it has no row of: started as the server stopped (a deploy's restart
+        between AWS starting one and its row being written), so neither charged to the balance nor ended. One whose
+        machine is here is kept, charged from its start; one whose machine isn't (its token gone) is ended."""
+        known = {r["instance_id"] for r in self.q("SELECT instance_id FROM ec2")}
+        for iid, i in found.items():
+            if iid in known or i["State"]["Name"] in ENDING:
+                continue
+            tags = {t["Key"]: t["Value"] for t in i.get("Tags") or []}
+            machine = self.board.get(tags.get(MACHINE_TAG, ""))
+            itype, spot = i["InstanceType"], i.get("InstanceLifecycle") == "spot"
+            if not machine or machine.get("revoked"):
+                try:
+                    ec2.terminate_instances(InstanceIds=[iid])
+                except Exception as e:  # noqa: BLE001 - tried again at the next look
+                    self.log(f"{self.KIND.lower()}: couldn't end {iid}, which has no machine here: {e}")
+                    continue
+                self.notify("EC2 machine ended", f"Ended {iid} ({itype}{', spot' if spot else ''}): it was started for this "
+                            "server, but neither it nor its machine is known here (as when the server stopped as it started).")
+                continue
+            region = self.settings()["compute.aws.region"]
+            price = self._spot_price(ec2, itype, (i.get("Placement") or {}).get("AvailabilityZone")) if spot \
+                else self._ondemand_price(itype, region)
+            try:
+                volume = self.launch_args(ec2, itype, spot, "", {"id": "", "name": ""})["BlockDeviceMappings"][0]["Ebs"]["VolumeSize"]
+            except Exception:   # noqa: BLE001 - its disk as set now, else as by default
+                volume = int(self.settings().get("compute.aws.volume_gb") or 100)
+            launched = i.get("LaunchTime")
+            started = launched.timestamp() if hasattr(launched, "timestamp") else time.time()
+            kept = self._kept({"machine_id": machine["id"], "reserve": None})
+            self.q("INSERT INTO ec2(instance_id, machine_id, name, instance_type, spot, region, started, state, price, "
+                   "price_at, volume_gb, cost, costed_at, slot, reserve) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", iid,
+                   machine["id"], machine["name"], itype, int(spot), region, started, i["State"]["Name"],
+                   price if price is not None else 0.0, time.time() if price is not None else None, volume, 0.0, started, iid,
+                   json.dumps(sorted(kept)) if kept is not None else None)
+            self.log(f"{self.KIND.lower()}: took on {iid} ({machine['name']}), started as the server stopped")
+            self.notify(f"EC2 machine {machine['name']} taken on", f"{iid} ({itype}{', spot' if spot else ''}) was started as "
+                        "the server stopped, before it was written down: it's in the list now, charged from its start, and "
+                        "ends like the others.")
+
+    # -- the account's vCPU quotas ------------------------------------------------------------------------------------
+    def _check_quota(self, itype: str, spot: bool) -> None:
+        """Refuse a start the account's vCPU quota (as the settings have it) won't fit, with those running counted."""
+        key = QUOTAS.get((quota_family(itype), spot))
+        if not key:
+            return
+        quota = int(self.settings().get(key[0]) or 0)
+        used = sum(vcpus(r["instance_type"]) for r in self.q("SELECT * FROM ec2 WHERE ended IS NULL")
+                   if (quota_family(r["instance_type"]), bool(r["spot"])) == (quota_family(itype), spot))
+        need = vcpus(itype)
+        if used + need > quota:
+            raise ValueError(f"a {itype}{' spot' if spot else ''} instance needs {need} vCPUs and those running use {used} of "
+                             f"the {quota} your account's \"{quota_name(itype, spot)}\" quota allows (as the AWS settings "
+                             "have it): end one, or raise the quota in Service Quotas and here")
+
+    def quota_use(self) -> dict:
+        """For the admin page: each quota's vCPUs in use by those running, and its limit as the settings have it."""
+        live = self.q("SELECT * FROM ec2 WHERE ended IS NULL")
+        out = {}
+        for (family, spot), (key, _) in QUOTAS.items():
+            out[key] = {"name": quota_name("r6i.large" if family == "Standard" else "g4dn.xlarge", spot),
+                        "limit": int(self.settings().get(key) or 0),
+                        "used": sum(vcpus(r["instance_type"]) for r in live
+                                    if (quota_family(r["instance_type"]), bool(r["spot"])) == (family, spot))}
+        return out
+
+    def read_quotas(self) -> dict:
+        """The account's vCPU quotas, from Service Quotas (needs servicequotas:GetServiceQuota): {setting: vCPUs}."""
+        sq = self.client("service-quotas")
+        out = {}
+        for key, code in QUOTAS.values():
+            try:
+                out[key] = int(sq.get_service_quota(ServiceCode="ec2", QuotaCode=code)["Quota"]["Value"])
+            except Exception as e:
+                if "NoSuchResource" in str(e):      # never changed from AWS's default: that one
+                    out[key] = int(sq.get_aws_default_service_quota(ServiceCode="ec2", QuotaCode=code)["Quota"]["Value"])
+                else:
+                    raise
+        return out
 
     # -- spot instances AWS took back, started again ------------------------------------------------------------------
     REPLACES = True     # (vast.ai's don't)
@@ -541,11 +636,19 @@ systemctl enable --now bouldermesh-worker
             r["hours"] = round(((r["ended"] or now) - r["started"]) / 3600, 2)
             r["rate"] = round(self.rate(r["price"], r["volume_gb"]), 4) if r["price"] is not None else None
             r["cost"] = round(r["cost"] or 0, 2)
-        return {"machines": rows, "url": self.url() or None, "balance": balance}
+        return {"machines": rows, "url": self.url() or None, "balance": balance,
+                **({"quotas": self.quota_use()} if self.ADOPTS else {})}
 
 
 CAPACITY = "InsufficientInstanceCapacity"
 QUOTA = ("VcpuLimitExceeded", "MaxSpotInstanceCountExceeded", "InstanceLimitExceeded")
+
+
+def quota_name(itype: str, spot: bool) -> str:
+    """The name Service Quotas gives the vCPU quota an instance type counts against, spot or on-demand."""
+    family = quota_family(itype)
+    full = "Standard (A, C, D, H, I, M, R, T, Z)" if family == "Standard" else family
+    return f"All {full} Spot Instance Requests" if spot else f"Running On-Demand {full} instances"
 
 
 def refusal(e: Exception, itype: str, spot: bool, tried: list[str]) -> str:
@@ -556,11 +659,7 @@ def refusal(e: Exception, itype: str, spot: bool, tried: list[str]) -> str:
         return (f"AWS has no spare {kind} instance right now (tried {', '.join(tried)}). That's AWS running out of "
                 f"them, not your quota: try again later, another type, or {'on-demand' if spot else 'spot'}")
     if any(q in str(e) for q in QUOTA):
-        family = quota_family(itype)
-        full = "Standard (A, C, D, H, I, M, R, T, Z)" if family == "Standard" else family
-        name = (f"All {full} Spot Instance Requests" if spot else
-                f"Running On-Demand {family} instances" if family != "Standard" else
-                "Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances")
+        name = quota_name(itype, spot)
         return (f"your AWS account's quota won't fit a {kind} instance, with any already running counted: raise "
                 f"\"{name}\" (in vCPUs) in Service Quotas, or end one first. AWS said: {e}")
     return f"EC2 wouldn't start a {kind}: {e}"
@@ -578,6 +677,15 @@ def pullwork_reserved(m: dict) -> set[str] | None:
     except ValueError:
         return None
     return {str(t) for t in got} if isinstance(got, list) else None
+
+
+def vcpus(itype: str) -> int:
+    """An instance type's vCPUs, from its size (xlarge is 4 for every type the machines use; 4xlarge, 16)."""
+    size = itype.rsplit(".", 1)[-1]
+    if size in SIZES:
+        return SIZES[size]
+    n = size.removesuffix("xlarge")
+    return 4 * int(n) if n.isdigit() else 4
 
 
 def quota_family(itype: str) -> str:

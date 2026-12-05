@@ -23797,6 +23797,18 @@ def admin_ec2_test(body: dict) -> dict:
     return {"result": FLEET.test(body.get("instance_type"), body.get("spot") if isinstance(body.get("spot"), bool) else None)}
 
 
+def admin_ec2_quotas(_: dict) -> dict:
+    """Read the account's vCPU quotas from Service Quotas into the AWS settings."""
+    try:
+        got = FLEET.read_quotas()
+    except Exception as e:  # noqa: BLE001 - said, and the settings kept as they are
+        return {"result": f"couldn't read them from AWS ({str(e)[:300]}): the credentials need servicequotas:GetServiceQuota "
+                          "(and GetAWSDefaultServiceQuota). Set them here by hand from Service Quotas instead"}
+    settings().update(got)
+    names = {key: name for key, name in ((k, v["name"]) for k, v in FLEET.quota_use().items())}
+    return {"result": "read from AWS: " + "; ".join(f"{names.get(k, k)}: {v} vCPUs" for k, v in got.items())}
+
+
 def admin_vast_start(_: dict) -> dict:
     ec2_pull()
     r = VAST.start()
@@ -24902,7 +24914,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
                                        "page-views": admin_page_views, "background": admin_background, "beta": admin_beta, "beta-all": admin_beta_all, "beta-stop": admin_beta_stop, "body-every": admin_body_every,
                                        "volunteers-cancel": admin_volunteers_cancel, "youtube-research": admin_youtube_research, "user-invite": admin_user_invite, "address": admin_address, "user-rescind": admin_user_rescind, "user-change": admin_user_change,
                                        "user-signin": admin_user_signin, "user-delete": admin_user_delete, "submission": admin_submission, "area": admin_area, "machine-add": admin_machine_add, "machine-show": admin_machine_show,
-                                       "machine-revoke": admin_machine_revoke, "ec2-start": admin_ec2_start, "ec2-stop": admin_ec2_stop, "ec2-test": admin_ec2_test, "ec2-topup": admin_ec2_topup,
+                                       "machine-revoke": admin_machine_revoke, "ec2-start": admin_ec2_start, "ec2-stop": admin_ec2_stop, "ec2-test": admin_ec2_test, "ec2-quotas": admin_ec2_quotas, "ec2-topup": admin_ec2_topup,
                                        "vast-start": admin_vast_start, "vast-stop": admin_vast_stop, "vast-test": admin_vast_test, "vast-topup": admin_vast_topup, "clear-rejected": admin_clear_rejected,
                                        "volunteers-forget": lambda _: {"result": f"forgot {VOLUNTEERS.forget_gone()} volunteer(s)"},
                                        "machines-forget": lambda _: {"result": f"forgot {MACHINES.forget_gone()} machine(s)"},

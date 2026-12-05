@@ -51,7 +51,9 @@ class FakeEC2:
         self.calls.append(("describe", Filters))
         (f,) = Filters
         key, value = f["Name"].removeprefix("tag:"), f["Values"][0]
-        return {"Reservations": [{"Instances": [i for i in self.instances.values() if i["Tags"].get(key) == value]}]}
+        got = [dict(i, InstanceType=i.get("InstanceType", "g4dn.2xlarge"), Tags=[{"Key": k, "Value": v} for k, v in i["Tags"].items()])
+               for i in self.instances.values() if i["Tags"].get(key) == value]
+        return {"Reservations": [{"Instances": got}]}
 
     def terminate_instances(self, InstanceIds):
         self.calls.append(("terminate", InstanceIds))
@@ -71,7 +73,7 @@ class FakePricing:
     def get_products(self, ServiceCode, Filters, MaxResults):
         f = {x["Field"]: x["Value"] for x in Filters}
         assert ServiceCode == "AmazonEC2" and f["regionCode"] == "us-east-1" and f["operatingSystem"] == "Linux"
-        usd = {"g4dn.2xlarge": "0.7520000000", "g6.4xlarge": "1.3232000000"}.get(f["instanceType"])
+        usd = {"g4dn.2xlarge": "0.7520000000", "g6.4xlarge": "1.3232000000", "r6i.4xlarge": "1.0080000000"}.get(f["instanceType"])
         return {"PriceList": [json.dumps({"terms": {"OnDemand": {"x": {"priceDimensions": {"y": {"pricePerUnit": {"USD": usd}}}}}}})]
                 if usd else []}
 
@@ -394,4 +396,60 @@ fleet.sweep()
 assert not fleet.row(d["instance_id"])["replaced_by"] and not fleet.q("SELECT * FROM ec2 WHERE ended IS NULL"), "not started again"
 board._drop(other)
 print("spot instances started again OK")
+
+# --- the account's vCPU quotas, as the settings have them: refused here first, and their use shown -----------------------
+assert ec2fleet.vcpus("g4dn.xlarge") == 4 and ec2fleet.vcpus("r6a.4xlarge") == 16 and ec2fleet.vcpus("r6i.large") == 2
+s["compute.aws.max_machines"] = 20
+s["compute.aws.quota_g_spot"] = 8
+g1, g2 = fleet.start("g4dn.xlarge", spot=True), fleet.start("g4dn.xlarge", spot=True)
+try:
+    fleet.start("g4dn.xlarge", spot=True)
+    raise AssertionError("should have refused")
+except ValueError as e:
+    assert "needs 4 vCPUs" in str(e) and "use 8 of the 8" in str(e) and "All G and VT Spot Instance Requests" in str(e), e
+n = len([c for c in ec2.calls if c[0] == "run"])
+s["compute.aws.quota_standard_ondemand"] = 16
+r = fleet.start("r6i.4xlarge", spot=False)       # another quota: not counted against the GPUs'
+use = fleet.state()["quotas"]
+assert use["compute.aws.quota_g_spot"] == {"name": "All G and VT Spot Instance Requests", "limit": 8, "used": 8}, use
+assert use["compute.aws.quota_standard_ondemand"]["used"] == 16 and use["compute.aws.quota_standard_spot"]["used"] == 0, use
+for x in (g1, g2, r):
+    fleet.stop(x["instance_id"])
+
+
+class FakeQuotas:
+    def get_service_quota(self, ServiceCode, QuotaCode):
+        if QuotaCode == "L-1216C47A":
+            raise Exception("An error occurred (NoSuchResourceException) when calling the GetServiceQuota operation")
+        return {"Quota": {"Value": {"L-34B43A08": 32.0, "L-3819A6DF": 16.0}[QuotaCode]}}
+
+    def get_aws_default_service_quota(self, ServiceCode, QuotaCode):
+        return {"Quota": {"Value": 5.0}}
+
+
+clients["service-quotas"] = FakeQuotas()
+assert fleet.read_quotas() == {"compute.aws.quota_standard_spot": 32, "compute.aws.quota_standard_ondemand": 5,
+                               "compute.aws.quota_g_spot": 16}
+print("quotas OK")
+
+# --- an instance started as the server stopped (no row written): taken on and charged, or ended if its machine isn't here --
+orphan = board.add("EC2 g4dn.xlarge-orphan")
+ec2.n += 1
+ec2.instances["i-orphan"] = {"InstanceId": "i-orphan", "InstanceType": "g4dn.xlarge", "InstanceLifecycle": "spot",
+                             "State": {"Name": "running"}, "Placement": {"AvailabilityZone": "us-east-1a"},
+                             "LaunchTime": __import__("datetime").datetime.fromtimestamp(time.time() - 3600, __import__("datetime").timezone.utc),
+                             "Tags": {ec2fleet.TAG: "srv1", ec2fleet.MACHINE_TAG: orphan["id"]}}
+ec2.instances["i-stray"] = {"InstanceId": "i-stray", "InstanceType": "g4dn.xlarge", "State": {"Name": "running"},
+                            "Tags": {ec2fleet.TAG: "srv1", ec2fleet.MACHINE_TAG: "nosuchmachine"}}
+told.clear()
+fleet._adopt_at = 0
+fleet.sweep()
+o = fleet.row("i-orphan")
+assert o and o["machine_id"] == orphan["id"] and o["spot"] and not o["ended"] and abs(o["started"] - (time.time() - 3600)) < 5, o
+fleet.sweep()
+assert o["price"] == 0.295 and fleet.row("i-orphan")["cost"] > 0.29, "charged from its start"
+assert ec2.instances["i-stray"]["State"]["Name"] == "terminated" and not fleet.row("i-stray"), "no machine here: ended"
+assert any("taken on" in t[0] for t in told) and any("neither it nor its machine" in t[1] for t in told), told
+fleet.stop("i-orphan")
+print("instances started as the server stopped OK")
 print("ALL EC2 FLEET TESTS PASSED")

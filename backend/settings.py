@@ -43,6 +43,10 @@ DEFAULTS = {
     "compute.aws.subnet": "",
     "compute.aws.volume_gb": 100,
     "compute.aws.max_machines": 1,         # EC2 instances running at once, whichever way they're started; others aren't counted
+    # the account's vCPU quotas (Service Quotas), so a start AWS would refuse is refused here first, saying which:
+    "compute.aws.quota_standard_spot": 32,      # All Standard (A, C, D, H, I, M, R, T, Z) Spot Instance Requests
+    "compute.aws.quota_standard_ondemand": 16,  # Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances
+    "compute.aws.quota_g_spot": 16,             # All G and VT Spot Instance Requests
     "compute.aws.instance_profile": "",    # for pulling the image from ECR
     # vast.ai machines started from the admin page (vastfleet.py): the cheapest offer with one of these GPUs, within these
     "compute.vast.gpus": "RTX 3090, RTX 4090, RTX A5000, RTX A6000, RTX 3090 Ti, A40, L40S, RTX 5090",
@@ -171,7 +175,8 @@ CHOICES = {"compute.provider": ("none", "ssh", "aws", "pull"), "site.textures": 
            "areas.meshes": ("boulders", "climbs"), "mesh.mapper": ("global", "incremental"), "relevance.matcher": ("brute", "flann"), "leaderboard.names": ("new", "all", "none"),
            "beta.names": ("uploader", "title")}
 LIMITS = {"users.quota_mb": (0, 1_000_000), "site.map_km": (0.05, 2000), "gyms.radius_m": (20, 5000), "boulders.placed_percent": (0, 100), "beta.parallel": (1, 16), "beta.minutes": (1, 600), "viewer.preview_faces": (0, 5_000_000), "viewer.splat_clear": (0, 10), "viewer.repack_faces": (0, 100_000_000), "storage.cap_gb": (0, 100000), "storage.warn_percent": (0, 50), "storage.warn_gb": (0, 100000), "storage.offload_percent": (0, 100), "storage.stopped_days": (0, 365), "compute.local_workers": (0, 4), "compute.processing_cores": (1, os.cpu_count() or 1), "compute.remote_workers": (0, 16), "compute.idle_minutes": (1, 240),
-          "compute.aws.volume_gb": (30, 2000), "compute.aws.max_machines": (1, 64), "compute.vast.max_price": (0.01, 20), "compute.vast.min_gpu_gb": (8, 200),
+          "compute.aws.volume_gb": (30, 2000), "compute.aws.max_machines": (1, 64), "compute.aws.quota_standard_spot": (0, 100_000),
+          "compute.aws.quota_standard_ondemand": (0, 100_000), "compute.aws.quota_g_spot": (0, 100_000), "compute.vast.max_price": (0.01, 20), "compute.vast.min_gpu_gb": (8, 200),
           "compute.vast.min_ram_gb": (8, 2000), "compute.vast.min_reliability": (0, 1), "compute.vast.min_down_mbps": (0, 100000),
           "compute.vast.disk_gb": (40, 2000), "compute.vast.max_machines": (1, 64), "compute.vast.max_gb_price": (0, 1), "volunteers.per_hour": (1, 15), "volunteers.per_day": (1, 200),
           "volunteers.provisional_per_hour": (1, 15), "volunteers.provisional_per_day": (1, 200),

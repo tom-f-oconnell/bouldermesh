@@ -285,6 +285,9 @@
       <div><label>Subnet (empty: the default VPC's)</label><input type="text" id="subnet"></div>
       <div><label>Disk (GB)</label><input type="number" id="vol" min="30"></div>
       <div><label>EC2 machines at once, at most <small>(machines that join on their own aren't counted)</small></label><input type="number" id="ec2-max" min="1" max="64"></div>
+      <div><label>vCPU quota: standard spot <small>(All Standard (A, C, D, H, I, M, R, T, Z) Spot Instance Requests)</small></label><input type="number" id="q-std-spot" min="0"></div>
+      <div><label>vCPU quota: standard on-demand <small>(Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances)</small></label><input type="number" id="q-std-od" min="0"></div>
+      <div><label>vCPU quota: GPU spot <small>(All G and VT Spot Instance Requests)</small> <button class="sec" type="button" id="ec2-quotas" title="Read the three quotas from AWS's Service Quotas into these settings (the credentials need servicequotas:GetServiceQuota)">Read from AWS</button></label><input type="number" id="q-g-spot" min="0"></div>
       <div><label>Instance profile (for pulling from ECR)</label><input type="text" id="profile"></div>
       <div><label class="choice" style="margin-top:28px"><input type="checkbox" id="spot"> Spot instances <small>(cheaper; can be taken back, and the climb then waits)</small></label></div>
     </div>
@@ -938,6 +941,7 @@ function render(s){
     $('#idle').value = v['compute.idle_minutes']; $('#image').value = v['compute.image']; $('#hosts').value = v['compute.ssh_hosts'].join('\n');
     $('#region').value = v['compute.aws.region']; $('#itype').value = v['compute.aws.instance_type']; $('#ami').value = v['compute.aws.ami'];
     $('#sg').value = v['compute.aws.security_group']; $('#subnet').value = v['compute.aws.subnet']; $('#vol').value = v['compute.aws.volume_gb']; $('#ec2-max').value = v['compute.aws.max_machines'];
+    $('#q-std-spot').value = v['compute.aws.quota_standard_spot']; $('#q-std-od').value = v['compute.aws.quota_standard_ondemand']; $('#q-g-spot').value = v['compute.aws.quota_g_spot'];
     $('#profile').value = v['compute.aws.instance_profile']; $('#spot').checked = v['compute.aws.spot']; $('#command').value = v['compute.command'];
     $('#vast-gpus').value = v['compute.vast.gpus']; $('#vast-price').value = v['compute.vast.max_price']; $('#vast-gpu-gb').value = v['compute.vast.min_gpu_gb'];
     $('#vast-ram').value = v['compute.vast.min_ram_gb']; $('#vast-rel').value = v['compute.vast.min_reliability']; $('#vast-down').value = v['compute.vast.min_down_mbps'];
@@ -1465,7 +1469,8 @@ function renderFleet(key, kind, fleet, ms){
   };
   const bal = fleet.balance;
   if (bal) $(`#${key}-balance`).innerHTML = `<b class="${bal.left <= 0 ? 'bad' : bal.last && bal.left <= 0.2 * bal.last ? 'warn' : ''}">$${bal.left.toFixed(2)} left</b>
-    <span class="note">of $${bal.topped.toFixed(2)} topped up in all${bal.per_hour ? `; $${bal.per_hour.toFixed(2)} an hour running${bal.hours_left !== null ? `, about ${bal.hours_left} h left` : ''}` : ''}</span>`;
+    <span class="note">of $${bal.topped.toFixed(2)} topped up in all${bal.per_hour ? `; $${bal.per_hour.toFixed(2)} an hour running${bal.hours_left !== null ? `, about ${bal.hours_left} h left` : ''}` : ''}</span>${
+      fleet.quotas ? `<div class="note">vCPUs in use: ${Object.values(fleet.quotas).map(qu => `<span class="${qu.used >= qu.limit ? 'warn' : ''}">${qu.used} of ${qu.limit}</span> ${esc(qu.name)}`).join('; ')}</div>` : ''}`;
   const head = '<tr><th>Machine</th><th>Now</th><th>Up</th><th></th></tr>';
   $(`#${key}-list`).innerHTML = (live.length ? `<table>${head}${live.map(row).join('')}</table>` : '<div class="note">None running.</div>')
     + (ended.length ? `<details><summary class="note">${ended.length} ended in the last week</summary><table>${head}${ended.map(row).join('')}</table></details>` : '')
@@ -1490,7 +1495,8 @@ $('#save').onclick = () => save({
   'compute.idle_minutes': +$('#idle').value, 'compute.image': $('#image').value, 'compute.command': $('#command').value,
   'compute.ssh_hosts': $('#hosts').value.split('\n'), 'compute.aws.region': $('#region').value, 'compute.aws.instance_type': $('#itype').value,
   'compute.aws.ami': $('#ami').value, 'compute.aws.security_group': $('#sg').value, 'compute.aws.subnet': $('#subnet').value,
-  'compute.aws.volume_gb': +$('#vol').value, 'compute.aws.max_machines': +$('#ec2-max').value, 'compute.aws.instance_profile': $('#profile').value, 'compute.aws.spot': $('#spot').checked,
+  'compute.aws.volume_gb': +$('#vol').value, 'compute.aws.max_machines': +$('#ec2-max').value,
+  'compute.aws.quota_standard_spot': +$('#q-std-spot').value, 'compute.aws.quota_standard_ondemand': +$('#q-std-od').value, 'compute.aws.quota_g_spot': +$('#q-g-spot').value, 'compute.aws.instance_profile': $('#profile').value, 'compute.aws.spot': $('#spot').checked,
   'compute.vast.gpus': $('#vast-gpus').value, 'compute.vast.max_price': +$('#vast-price').value, 'compute.vast.min_gpu_gb': +$('#vast-gpu-gb').value,
   'compute.vast.min_ram_gb': +$('#vast-ram').value, 'compute.vast.min_reliability': +$('#vast-rel').value, 'compute.vast.min_down_mbps': +$('#vast-down').value,
   'compute.vast.disk_gb': +$('#vast-disk').value, 'compute.vast.max_machines': +$('#vast-max').value,
@@ -1540,6 +1546,7 @@ document.querySelectorAll('.itype-pick').forEach(sel => sel.addEventListener('ch
   box.value = sel.value; sel.value = '';
   box.dispatchEvent(new Event('input', { bubbles: true }));
 }));
+$('#ec2-quotas').onclick = async () => { msg('Reading…', 60000); try { msg((await call('/api/admin/actions/ec2-quotas', {})).result, 12000); editing = false; refresh(); } catch (e) { msg(e.message, 12000); } };
 $('#ec2-test').onclick = async () => { msg('Checking…', 60000); try { msg((await call('/api/admin/actions/ec2-test', { instance_type: $('#ec2-type').value.trim(), spot: $('#ec2-spot').checked })).result, 12000); } catch (e) { msg(e.message, 12000); } };
 $('#ec2-list').addEventListener('click', async ev => {
   const d = ev.target.dataset, id = d.after || d.now;

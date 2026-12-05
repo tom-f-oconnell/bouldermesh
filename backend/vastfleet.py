@@ -114,6 +114,7 @@ class Fleet(ec2fleet.Fleet):
     """
     KIND = "vast.ai"
     REPLACES = False    # (its offers change: none is started again by itself)
+    ADOPTS = False
 
     def __init__(self, db_path: Path, board, settings: Callable[[], dict], key: Callable[[], str | None],
                  server_id: Callable[[], str], url: Callable[[], str | None],
