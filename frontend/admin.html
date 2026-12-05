@@ -309,12 +309,16 @@
     <div id="textests">
       <h3>Texture tests</h3>
       <div class="note">TextureMesh timed on a test set (a mesh, its scene and photos, put in the server's
-        data/texturetests/sets/ by hand) on the one machine picked, with the image's build or one from
+        data/texturetests/sets/ by hand), or on any mesh with its reconstruction kept: its scene is then made on the machine
+        as texturing it again makes it, and can be kept as a set (mesh-&lt;id&gt;, on the system disk) that its later tests
+        use while the mesh stays as it was. It runs on the one machine picked, with the image's build or one from
         data/texturetests/builds/. Nothing is made for the site. Each stage's end is timed, and its peak memory kept. A machine
         kept for texture tests (below, or started for them) takes nothing else. Machines without a GPU run it in this
         server's own image.</div>
       <div class="grid">
         <div><label>Set</label><select id="tt-set"></select></div>
+        <div><label>Or a mesh <small>(its id or link; in place of the set)</small></label><input type="text" id="tt-mesh" placeholder="https://boulderme.sh/m/…">
+          <label class="choice"><input type="checkbox" id="tt-cache" checked> Keep its scene as a set</label></div>
         <div><label>Machine</label><select id="tt-machine"></select></div>
         <div><label>TextureMesh</label><select id="tt-build"></select></div>
         <div><label>Threads <small>(empty: every core it has)</small></label><input type="number" id="tt-threads" min="1" max="1024"></div>
@@ -717,14 +721,15 @@ function renderTextureTests(t, ms){
   t = t || { sets: [], builds: [], runs: [] };
   const keep = (sel, opts) => { const was = sel.value; sel.innerHTML = opts; if ([...sel.options].some(o => o.value === was)) sel.value = was; };
   keep($('#tt-set'), t.sets.length ? t.sets.map(x => `<option value="${esc(x.name)}">${esc(x.name)} (${(x.bytes / 1e9).toFixed(1)} GB${
-    x.faces ? `, ${(x.faces / 1e6).toFixed(1)}M faces` : ''}${x.peak_gb ? `, needs ~${x.peak_gb} GB` : ''})</option>`).join('') : '<option value="">No sets yet</option>');
+    x.faces ? `, ${(x.faces / 1e6).toFixed(1)}M faces` : ''}${x.peak_gb ? `, needs ~${x.peak_gb} GB` : ''}${x.system ? ', system disk' : ''})</option>`).join('') : '<option value="">No sets yet</option>');
   const live = ms.machines.filter(m => !['revoked', 'denied'].includes(m.status) && !m.provisional);
   keep($('#tt-machine'), '<option value="">Pick one…</option>' + live.map(m => `<option value="${esc(m.id)}">${esc(m.name)}${
     m.reserve?.includes('texturetest') ? ' (kept for these)' : ''}${m.mem_gb ? `, ~${Math.round(m.mem_gb)} GB free` : ''}, ${esc(m.status)}</option>`).join(''));
   keep($('#tt-build'), '<option value="">The image\'s</option>' + t.builds.map(b => `<option value="${esc(b.name)}" title="${esc(b.note || '')}">${esc(b.name)}</option>`).join(''));
   const stage = s => `<tr><td style="text-align:right">${mins(s[0])}</td><td><small>${esc(s[1].replace(/^\d\d:\d\d:\d\d /, ''))}</small></td></tr>`;
   $('#tt-runs').innerHTML = !t.runs.length ? '' : `<table><tr><th>Run</th><th>Machine</th><th>TextureMesh</th><th>State</th><th>Took</th></tr>${t.runs.map(r =>
-    `<tr><td>${esc(r.set)}<div class="note">${esc(r.id)}${r.args?.length ? `; ${esc(r.args.join(' '))}` : ''}</div></td>
+    `<tr><td>${esc(r.set || `mesh ${r.mesh}`)}<div class="note">${esc(r.id)}${r.mesh ? (r.cached ? `; kept as ${esc(r.cached)}` : r.cache ? '; its scene to be kept' : '') : ''}${
+      r.prepare_seconds != null ? `; scene made in ${mins(r.prepare_seconds)}` : ''}${r.args?.length ? `; ${esc(r.args.join(' '))}` : ''}</div></td>
       <td>${esc(r.machine_name || '')}<div class="note">${r.threads ? `${r.threads} threads` : 'every core'}${r.end_after ? ', ended after' : ''}</div></td>
       <td>${esc(r.build || "image's")}${r.version ? `<div class="note">${esc(r.version.replace(/^.*OpenMVS/, 'OpenMVS'))}</div>` : ''}</td>
       <td class="${r.state === 'done' ? 'ok' : r.state === 'failed' ? 'bad' : ''}">${esc(r.state)}${r.minutes != null ? ` (${r.minutes} min)` : ''}${r.failed ? `<div class="note">${esc(r.failed)}</div>` : ''}</td>
@@ -1590,7 +1595,7 @@ $('#mach-list').addEventListener('change', async ev => {
   try { msg((await call('/api/admin/actions/machine-reserve', { id, tasks })).result, 8000); refresh(); } catch (e) { msg(e.message, 8000); refresh(); }
 });
 $('#tt-run').onclick = async () => {
-  const body = { set: $('#tt-set').value, machine: $('#tt-machine').value, build: $('#tt-build').value, threads: +$('#tt-threads').value || null,
+  const body = { set: $('#tt-set').value, mesh: $('#tt-mesh').value.trim(), cache: $('#tt-cache').checked, machine: $('#tt-machine').value, build: $('#tt-build').value, threads: +$('#tt-threads').value || null,
     args: $('#tt-args').value, keep: $('#tt-keep').checked, end_after: $('#tt-end').checked };
   if (body.end_after && !confirm('End its machine once the test is done, whatever else it was doing?')) return;
   try { msg((await call('/api/admin/actions/texture-test', body)).result, 10000); refresh(); } catch (e) { msg(e.message, 10000); }

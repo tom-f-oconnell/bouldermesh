@@ -378,12 +378,15 @@ def makers_task(job: Path, gpu: bool, log) -> int:
 
 def texturetest_task(job: Path, log) -> int:
     """Time TextureMesh on a test's inputs (the server's texture tests), as a mesh is textured but with nothing kept for
-    the site. scene/ holds the OpenMVS scene, its mesh and the photos the scene names (by paths relative to it);
-    openmvs/, if sent, a build of TextureMesh to time in place of the image's (bin/TextureMesh and its lib/).
+    the site. scene/ holds the OpenMVS scene, its mesh and the photos the scene names (by paths relative to it); or,
+    with "from_mesh", mesh/, photos/ and masks/ as texturing a mesh again has them, from which that scene is made here
+    first (textureagain.prepare()). openmvs/, if sent, a build of TextureMesh to time in place of the image's
+    (bin/TextureMesh and its lib/).
 
     task.json: {"scene", "mesh": their names in scene/, "args": TextureMesh's arguments after -w (as the mesh was
-    textured with), "threads": its --max-threads (none: every core here), "keep": whether the textured GLB and its
-    textures come back too}.
+    textured with; from a mesh, more after those texturing it again gives), "threads": its --max-threads (none: every
+    core here), "keep": whether the textured GLB and its textures come back too, "cache": from a mesh, whether the scene
+    made comes back too, in out/set/ (its scene, mesh, photos and set.json), for the server to keep as a set}.
 
     out/ gets texture.log (all it printed, each line after the seconds since it started), stages.json ([seconds, line]
     for each line that isn't a stage's progress short of its end) and, with keep, the GLB and textures. Only the stages'
@@ -396,6 +399,21 @@ def texturetest_task(job: Path, log) -> int:
     args = json.loads((job / "task.json").read_text())
     scene_dir, out = job / "scene", job / "out"
     out.mkdir(exist_ok=True)
+    scene, mesh, set_args, prepared = args.get("scene"), args.get("mesh"), [], None
+    if args.get("from_mesh"):
+        import textureagain
+        log("== its scene, as texturing it again makes it")
+        t0 = time.time()
+        try:
+            scene_dir = job / "work"
+            p = textureagain.prepare(job / "mesh", job / "photos", job / "masks" if (job / "masks").is_dir() else None,
+                                     scene_dir, log)
+            scene, mesh, set_args = p.scene, p.mesh, _without(p.args, ("--max-threads", "--verbosity"))
+        except Exception as e:
+            print(f"FAILED: making its scene: {type(e).__name__}: {e}", flush=True)
+            return 1
+        prepared = round(time.time() - t0, 1)
+        log(f"its scene made in {prepared:.0f} s")
     built = job / "openmvs" / "bin" / "TextureMesh"
     tool = str(built) if built.exists() else pipeline._mvs("TextureMesh")
     if not tool:
@@ -406,12 +424,12 @@ def texturetest_task(job: Path, log) -> int:
         built.chmod(0o755)
         env["LD_LIBRARY_PATH"] = ":".join(p for p in (str(job / "openmvs" / "lib"), env.get("LD_LIBRARY_PATH")) if p)
     threads = int(args.get("threads") or 0) or len(os.sched_getaffinity(0))
-    given = [str(a) for a in args.get("args") or []]
+    given = [*set_args, *(str(a) for a in args.get("args") or [])]
     for flag in ("--max-threads", "--verbosity", "-w", "-o"):     # set here
         while flag in given:
             i = given.index(flag)
             del given[i:i + 2]
-    cmd = [tool, args["scene"], "-m", args["mesh"], "-o", "textured.mvs", "-w", str(scene_dir), *given,
+    cmd = [tool, scene, "-m", mesh, "-o", "textured.mvs", "-w", str(scene_dir), *given,
            "--max-threads", str(threads), "--verbosity", "3"]
     tracker = PrintedTracker([("texture", "Time TextureMesh", 1)])
     tracker.update("texture", 0.0, "starting")
@@ -450,14 +468,49 @@ def texturetest_task(job: Path, log) -> int:
             if f.is_file() and f.name.startswith("textured") and f.suffix.lower() in (".glb", ".png", ".jpg", ".jpeg"):
                 shutil.move(str(f), out / f.name)
                 made.append(f.name)
+    if prepared is not None and args.get("cache"):
+        made += _scene_set(scene_dir, scene, mesh, set_args, out / "set", stages)
     version = next((ln for _, ln in stages if "OpenMVS" in ln and " v" in ln), None)
     result = {"mesh": "", "files": made, "seconds": round(seconds, 1), "code": code, "threads": threads,
               "peak_gb": round(running.peak / diagnostics.GB, 2), "cpu_seconds": round(running.cpu),
-              "build": "sent" if built.exists() else "image", "version": version}
+              "build": "sent" if built.exists() else "image", "version": version,
+              **({"prepare_seconds": prepared, "set_args": set_args} if prepared is not None else {})}
     if code != 0:       # what it printed comes back all the same, with what it got to
         log(f"TextureMesh ended with {code}")
     print("@@result " + json.dumps(result), flush=True)
     return 0
+
+
+def _without(args: list[str], flags: tuple[str, ...]) -> list[str]:
+    """Arguments without these flags and the value after each."""
+    out, i = [], 0
+    while i < len(args):
+        if args[i] in flags:
+            i += 2
+            continue
+        out.append(args[i])
+        i += 1
+    return out
+
+
+SET_KEEPS = ("dense/images", "texture-views.txt")     # of a scene made from a mesh, what a set needs besides it and its mesh
+
+
+def _scene_set(work: Path, scene: str, mesh: str, set_args: list[str], dest: Path, stages: list) -> list[str]:
+    """A texture test's scene made from a mesh, as a set (server.py's TEXTESTS): moved into dest/ with set.json {scene,
+    mesh, args (texturing it again's, without its threads and how much it says), faces, views}. Its files' names in out/."""
+    import re as re_
+    dest.mkdir(parents=True, exist_ok=True)
+    for name in (scene, mesh, *SET_KEEPS):
+        if (work / name).exists():
+            (dest / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(work / name), str(dest / name))
+    said = " ".join(ln for _, ln in stages)
+    faces = re_.search(r"(\d+) faces", said)
+    views = re_.search(r"Initialized views (\d+) \(100", said)
+    (dest / "set.json").write_text(json.dumps({"scene": scene, "mesh": mesh, "args": set_args, "faces": int(faces[1]) if faces else None,
+                                               "views": int(views[1]) if views else None}, indent=1))
+    return [str(f.relative_to(dest.parent)) for f in sorted(dest.rglob("*")) if f.is_file()]
 
 
 def task(job: Path, kind: str, log) -> int:

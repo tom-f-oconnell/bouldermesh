@@ -513,6 +513,16 @@ def _watch(step: str, progress: Progress | None):
     return on
 
 
+class Prepared(NamedTuple):
+    """What prepare() made in its work/: TextureMesh's scene and mesh there, its arguments after its input, output and
+    work folder, and for the mesh's record how it was masked."""
+    scene: str
+    mesh: str
+    args: list[str]
+    mask_args: list[str]
+    limbs: int | None
+
+
 def texture_again(mesh_dir: Path, photos: Path, masks: Path | None, work: Path, log: Log, use_gpu: bool = False,
                   progress: Progress | None = None) -> Path:
     """Texture mesh_dir's mesh.glb again in work/ (made empty first), from its kept reconstruction, the project's photos
@@ -520,6 +530,27 @@ def texture_again(mesh_dir: Path, photos: Path, masks: Path | None, work: Path, 
     poses (limbmask.FILE); the new GLB, its textures beside it. Raises RuntimeError if what's
     needed isn't there or a step fails, NotSame if the faces didn't stay as they were. progress(step, fraction): how far
     it is, from 0 to 1 of the whole."""
+    p = prepare(mesh_dir, photos, masks, work, log, use_gpu, progress)
+    dense = work / "dense"
+    if progress:
+        progress("texture", STEPS["texture"][0])
+    pipeline._run([pipeline._mvs("TextureMesh"), p.scene, "-m", p.mesh, "-o", "scene_dense_mesh_texture.mvs",
+                   "-w", str(work), *p.args], work, log, _watch("texture", progress))
+    new = work / GLB
+    if not new.is_file():
+        raise RuntimeError("TextureMesh made no GLB")
+    (work / TEXTURE_FILE).write_text(json.dumps(pipeline.texture_record(dense / "images", p.mask_args, p.limbs if p.mask_args else None)))
+    if progress:
+        progress("check", 0.98)
+    match(mesh_dir / "mesh.glb", new)      # the same faces, in whatever order, or the same shape (the server matches them again as it takes them)
+    return new
+
+
+def prepare(mesh_dir: Path, photos: Path, masks: Path | None, work: Path, log: Log, use_gpu: bool = False,
+            progress: Progress | None = None) -> Prepared:
+    """Every step of texture_again() before TextureMesh, in work/ (made empty first): the scene and mesh it textures,
+    and its arguments; also for timing TextureMesh alone on any mesh (remote_job.py's texture tests). Raises as
+    texture_again() does."""
     say = progress or (lambda step, frac: None)
     say("cameras", 0.0)
     old = mesh_dir / "mesh.glb"
@@ -571,16 +602,7 @@ def texture_again(mesh_dir: Path, photos: Path, masks: Path | None, work: Path, 
     args = pipeline.texture_args(work, dense / "images", mask_args, log, len(faces))
     say("sharpen", STEPS["sharpen"][0])
     pipeline.sharper_photos(work, photos, model, dense, args, log)
-    say("texture", STEPS["texture"][0])
-    pipeline._run([pipeline._mvs("TextureMesh"), "scene.mvs", "-m", "mesh.ply", "-o", "scene_dense_mesh_texture.mvs",
-                   "-w", str(work), *args], work, log, _watch("texture", progress))
-    new = work / GLB
-    if not new.is_file():
-        raise RuntimeError("TextureMesh made no GLB")
-    (work / TEXTURE_FILE).write_text(json.dumps(pipeline.texture_record(dense / "images", mask_args, limbs if mask_args else None)))
-    say("check", 0.98)
-    match(old, new)      # the same faces, in whatever order, or the same shape (the server matches them again as it takes them)
-    return new
+    return Prepared("scene.mvs", "mesh.ply", args, mask_args, limbs)
 
 
 def collect(new: Path, out: Path) -> list[str]:

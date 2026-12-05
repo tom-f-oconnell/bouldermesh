@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Texture tests (server.queue_texture_test() and remote_job.py --task texturetest): a test set and a build of
 TextureMesh sent to the one machine picked, in the image named for machines without a GPU; what comes back kept as the
-run's summary (time, peak memory, each stage's end); a TextureMesh that fails; ending its machine when asked; the
-admin page's state and the requests it refuses. In-process: the machine is a stub that runs remote_job.py's task here,
+run's summary (time, peak memory, each stage's end); a TextureMesh that fails; ending its machine when asked; a test
+from a mesh, its scene made on the machine and kept as a set on the system disk, then used while the mesh is as it
+was; the admin page's state and the requests it refuses. In-process: the machine is a stub that runs remote_job.py's task here,
 and TextureMesh is a stand-in script sent as the build.
 
     python3 tests/test_texture_tests.py
@@ -82,7 +83,11 @@ class StubMachines:
         self.calls.append({"kind": kind, "files": sorted(files), "args": args, "label": label, **kw})
         job = pathlib.Path(tempfile.mkdtemp(prefix="job-", dir=tmp))
         for name, src in files.items():
-            shutil.copytree(src, job / name)
+            if pathlib.Path(src).is_dir():
+                shutil.copytree(src, job / name)
+            else:
+                (job / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, job / name)
         (job / "task.json").write_text(json.dumps(args))
         printed = io.StringIO()
         with contextlib.redirect_stdout(printed):
@@ -155,6 +160,72 @@ del os.environ["FAIL_TEXTUREMESH"]
 assert summ["failed"] == "TextureMesh ended with 3" and (d / "out" / "texture.log").exists(), summ
 assert not (d / "out" / "textured.glb").exists() and len(ended) == 1, "not kept, and its machine left running"
 print("a failing TextureMesh OK")
+
+# --- from a mesh: its scene made on the machine (textureagain.prepare(), a stand-in here), kept as a set ---------------
+import textureagain  # noqa: E402
+MID = "abcdef123456"
+server.q("INSERT INTO meshes(id,name,filename,source,created) VALUES(?,?,?,?,?)", MID, "The Crack", "mesh.glb", "project:p1", 1.0, write=True)
+(server.MESHES / MID).mkdir(parents=True)
+(server.MESHES / MID / "mesh.glb").write_bytes(b"glTF mesh")
+(tmp / "photo.jpg").write_bytes(b"jpg")
+server.texture_again_files = lambda mid, pid: {"mesh/mesh.glb": server.MESHES / mid / "mesh.glb", "photos/a.jpg": tmp / "photo.jpg"}
+server.need_back = lambda pids, why: None
+server.TEXTEST_SYSTEM_SETS = tmp / "system-sets"
+server.TEXTEST_SYSTEM_SETS.mkdir()
+prepared = []
+
+
+def fake_prepare(mesh_dir, photos, masks, work, log, use_gpu=False, progress=None):
+    prepared.append(sorted(p.name for p in photos.iterdir()))
+    (work / "dense" / "images").mkdir(parents=True)
+    (work / "scene.mvs").write_bytes(b"mvs")
+    (work / "mesh.ply").write_bytes(b"ply")
+    (work / "dense" / "images" / "a.jpg").write_bytes(b"undistorted")
+    (work / "texture-views.txt").write_text("a.jpg\n")
+    (work / "kept").mkdir()
+    return textureagain.Prepared("scene.mvs", "mesh.ply", ["--export-type", "glb", "--views-file", "texture-views.txt",
+                                                           "--max-threads", "8", "--verbosity", "3"], [], None)
+
+
+textureagain.prepare = fake_prepare
+d = server.queue_texture_test({"mesh": f"https://boulderme.sh/m/{MID}", "cache": True, "machine": ec2["id"], "build": "develop",
+                               "args": "--patch-packing-heuristic 300"})
+summ = wait_for(d)
+assert not summ.get("failed") and prepared == [["a.jpg"]], (summ, (d / "job.log").read_text())
+call = stub.calls[-1]
+assert call["files"] == ["mesh/mesh.glb", "openmvs", "photos/a.jpg"] and call["args"]["from_mesh"] and call["args"]["cache"], call
+assert "TextureMesh scene.mvs -m mesh.ply" in stub.printed and "--views-file texture-views.txt" in stub.printed, stub.printed
+assert "--patch-packing-heuristic 300" in stub.printed and stub.printed.count("--max-threads") == 2, "the test's own threads alone (its command, and as TextureMesh says it)"
+assert summ["cached"] == f"mesh-{MID}" and summ["prepare_seconds"] is not None, summ
+kept = server.TEXTEST_SYSTEM_SETS / f"mesh-{MID}"
+spec = json.loads((kept / "set.json").read_text())
+assert (kept / "scene.mvs").exists() and (kept / "mesh.ply").exists() and (kept / "dense" / "images" / "a.jpg").exists(), list(kept.rglob("*"))
+assert (kept / "texture-views.txt").exists() and not (kept / "kept").exists(), "what a set needs, and no more"
+assert spec["args"] == ["--export-type", "glb", "--views-file", "texture-views.txt"] and spec["mesh_id"] == MID, spec
+assert "The Crack" in spec["note"] and spec["stamp"] == server.texrepack.stamp(server.MESHES / MID / "mesh.glb"), spec
+st = server.texture_tests_state()
+assert {s["name"]: s["system"] for s in st["sets"]} == {"crack": False, f"mesh-{MID}": True}, st["sets"]
+assert st["runs"][0]["mesh"] == MID and st["runs"][0]["cached"] == f"mesh-{MID}", st["runs"][0]
+# its next test uses the set kept, while the mesh is as it was
+d = server.queue_texture_test({"mesh": MID, "machine": ec2["id"], "build": "develop"})
+summ = wait_for(d)
+assert stub.calls[-1]["files"] == ["openmvs", "scene"] and len(prepared) == 1 and not summ.get("failed"), (stub.calls[-1], summ)
+assert json.loads((d / "request.json").read_text())["set"] == f"mesh-{MID}" and f"-mesh-{MID}" in d.name
+# once the mesh changes, its scene is made again
+time.sleep(0.01)
+(server.MESHES / MID / "mesh.glb").write_bytes(b"glTF mesh, textured again")
+d = server.queue_texture_test({"mesh": MID, "machine": ec2["id"], "build": "develop"})
+summ = wait_for(d)
+assert len(prepared) == 2 and stub.calls[-1]["files"] == ["mesh/mesh.glb", "openmvs", "photos/a.jpg"] and "cached" not in summ, summ
+try:
+    server.queue_texture_test({"mesh": "fedcba654321", "machine": ec2["id"]})
+    raise AssertionError("no such mesh")
+except ValueError as e:
+    assert "no mesh" in str(e), e
+for r in (tmp / "texturetests" / "runs").glob(f"*-mesh-{MID}*"):     # the runs below are the set's alone
+    shutil.rmtree(r)
+shutil.rmtree(kept)
+print("from a mesh, kept as a set OK")
 
 # --- what's refused, and the admin page's state ---------------------------------------------------------------------
 for bad, said in (({"set": "nope", "machine": ec2["id"]}, "no texture test set"), ({"set": "crack"}, "pick a machine"),
