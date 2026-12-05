@@ -127,11 +127,26 @@ assert sorted(g["t0"] for g in rec["goes"].values()) == [1.25, 20.25] and rec["e
 assert server.body_wanted(MID) == []
 print("every go OK")
 
-# the climb's lines moved its go (beta found again): the old body's let go, its file deleted, and the new one wanted
+# beta being found again: its lines can't say which goes are wanted, so no body is let go of meanwhile (until Dec 4,
+# 2026 all were deleted, as each mesh's lines were made again)
+had = body.load(d)["goes"]
 lines([{"t0": 1.75, "t1": 9.25, "sent": True, "shown": True, "reach": 4}], [])
+server._again["videos"][MID] = {"0pnI_r3BosM"}
 server.body_tidy(MID)
-assert body.load(d)["goes"] == {} and not list(d.glob("body-*.json"))
+server._again["videos"].pop(MID)
+assert body.load(d)["goes"] == had and len(list(d.glob("body-*.json"))) == 2
+print("kept while beta's found again OK")
+
+# the climb's lines moved its go (beta found again): the body of the go it overlaps is kept and shown until the new
+# one's made; the other's let go, its file deleted; and the new one wanted
+server.body_tidy(MID)
+assert [g["t0"] for g in body.load(d)["goes"].values()] == [1.25] and [f.name for f in d.glob("body-*.json")] == [body.GO_FILE.format(key=k1)]
 assert [g["t0"] for g in server.body_wanted(MID)] == [1.75]
+assert [g["key"] for g in server.body_shown(MID, False)["goes"]] == [k1]
+lines([{"t0": 30.0, "t1": 40.0, "sent": True, "shown": True, "reach": 4}], [])
+server.body_tidy(MID)
+assert body.load(d)["goes"] == {} and not list(d.glob("body-*.json")), "overlapping no go: let go"
+lines([{"t0": 1.75, "t1": 9.25, "sent": True, "shown": True, "reach": 4}], [])
 print("lines moved OK")
 
 # an older body (body.py's VERSION raised since): kept and shown until the go's made again, then let go

@@ -13780,19 +13780,29 @@ def take_body(out: Path, mid: str, goes: list[dict]) -> dict:
 
 def body_tidy(mid: str, record: dict | None = None) -> None:
     """Keep only the goes a mesh still wants (its lines may have moved them) in its record, and their files beside it;
-    and save the record. A wanted go's older body (body.stand_ins(): an earlier VERSION's, or from before its clips)
-    is kept until the go's made again."""
+    and save the record. A wanted go's older body (body.stand_ins(): an earlier VERSION's, or from before its clips;
+    else one of the same video whose times overlap it, from before the beta was found again) is kept until the go's
+    made again. While the mesh's beta is still to be found again, nothing is let go of."""
     d = MESHES / mid
     record = record or body_mod.load(d)
     if not record:
+        return
+    mpu = metres_per_unit(mid)
+    if not mpu or beta_coming(mid, beta_mod.load(d) or {}) or mesh_old(mid):
+        # which goes are wanted can't be told now (body_goes() gives none): nothing's let go of. Until Dec 4, 2026 every
+        # body of a mesh whose beta was being found again was deleted here, as its new lines were made
+        body_mod.write_json(d / body_mod.FILE, {**record, "version": body_mod.VERSION})
         return
     goes = body_goes(mid, record.get("every"))[0]
     keys = {g["key"] for g in goes}
     if not keys and not (d / betalines.FILE).is_file():
         return      # no lines to go by (yet): nothing's taken away
     made = record.get("goes") or {}
-    mpu = metres_per_unit(mid)
-    keys |= {k for g in goes if g["key"] not in made for k in body_mod.stand_ins(g, mpu)}    # older bodies, until it's made again
+    for g in goes:      # older bodies, until it's made again: of the same go, else of one in the same video it overlaps
+        if g["key"] in made:
+            continue
+        same = body_mod.stand_ins(g, mpu) & set(made)
+        keys |= same or {k for k, v in made.items() if v.get("url") == g["url"] and (v.get("t0") or 0) < g["t1"] and (v.get("t1") or 0) > g["t0"]}
     record["goes"] = {k: v for k, v in made.items() if k in keys}
     record["failed"] = {k: v for k, v in (record.get("failed") or {}).items() if k in keys}
     for f in d.glob(body_mod.GO_FILE.format(key="*")):
