@@ -324,8 +324,37 @@ def photos_of(rec, p, mpu: float, skip=()) -> tuple[list[str], int, float | None
     return [f[1] for f in chosen], len(views), (round(min(f[3] for f in chosen), 3) if chosen else None)
 
 
+def masks(images: Path, names: list[str], log, gpu: bool = True) -> dict[str, float]:
+    """run()'s mask: people (occlusion.write_masks()) and hands close up (beta.close_hands(), grown by beta.hand_mask())
+    left out of each undistorted photo, as <stem>.mask.png beside it. Returns the share of each left out, by name.
+    Hands matter most here: a hold's nearest photos are its close-ups, with a hand on it in many."""
+    import cv2
+
+    import beta
+    import occlusion
+    name_for = lambda f: f"{f.stem}.mask.png"  # noqa: E731
+    occlusion.write_masks(images, images, name_for, log, gpu=gpu)
+    model = beta._hand_model(log)
+    out = {}
+    for n in names:
+        f = images / n
+        im = cv2.imread(str(f))
+        m = cv2.imread(str(images / name_for(f)), cv2.IMREAD_GRAYSCALE)
+        if im is None:
+            continue
+        if m is None:
+            m = np.full(im.shape[:2], 255, np.uint8)
+        hulls = [h["hull"] for h in beta.close_hands(model, im)]
+        if hulls:
+            m[beta.hand_mask(hulls, (im.shape[1], im.shape[0]))] = 0
+            cv2.imwrite(str(images / name_for(f)), m)
+        out[n] = round(float((m == 0).mean()), 4)
+    log(f"detail masks: {sum(v > 0 for v in out.values())} of {len(out)} photos with people or hands left out")
+    return out
+
+
 def run(model: Path, photos: Path, rock: tuple, holds: list[dict], out_dir: Path, work: Path, mpu: float, log,
-        tool, threads: int = 0, split: bool = True, skip=()) -> dict:
+        tool, threads: int = 0, split: bool = True, skip=(), mask=None) -> dict:
     """Detail meshes of holds on a mesh, each from the photos that see it nearest, at their full size: for each hold
     {id, p, r_m} (p in the mesh's frame, which is its kept model's), its photos' dense cloud and mesh alone, cut to
     r_m about p, measured (split-half), checked against the rock's mesh (tie_check()), textured, and a solid to print.
@@ -337,6 +366,8 @@ def run(model: Path, photos: Path, rock: tuple, holds: list[dict], out_dir: Path
         mpu: metres a unit (scale.json's).
         tool: runs [a tool's name in OpenMVS or "colmap", args...] in a folder: tool(cmd, cwd).
         skip: photo names to leave out (a card's, a person's).
+        mask: called with a folder of undistorted photos and their names, writes <stem>.mask.png beside each (0 where
+            the dense steps and texturing leave it out: people, hands close up; masks()), or None for no masks.
 
     Returns:
         details.json's record, {v, holds: [...]}, and in out_dir for each hold that was tied: <id>.glb (textured, in
@@ -373,10 +404,13 @@ def run(model: Path, photos: Path, rock: tuple, holds: list[dict], out_dir: Path
             sub.write(str(d / "model"))
             pycolmap.undistort_images(str(d / "dense"), str(d / "model"), str(photos), image_names=list(chosen),
                                       output_type="COLMAP", num_threads=threads or -1)
+            if mask:
+                mask(d / "dense" / "images", list(chosen))
             t = ["--max-threads", str(threads)] if threads > 0 else []
+            masked = ["--ignore-mask-label", "0", "--mask-path", str(d / "dense" / "images")] if mask else []
             tool(["InterfaceCOLMAP", "-i", "dense", "-o", "scene.mvs", "--image-folder", str(d / "dense" / "images"), "-w", str(d)], d)
             tool(["DensifyPointCloud", "scene.mvs", "-w", str(d), "--resolution-level", "0", "--max-resolution", "8192",
-                  "--remove-dmaps", "1", *t], d)
+                  "--remove-dmaps", "1", *masked, *t], d)
             tool(["ReconstructMesh", "scene_dense.mvs", "-w", str(d), *t], d)
             V, F = read_ply(d / "scene_dense_mesh.ply")
             return cut(V, F, p, r * 1.2), d
@@ -401,7 +435,8 @@ def run(model: Path, photos: Path, rock: tuple, holds: list[dict], out_dir: Path
             res.update(printable(V, F, p, r, mpu * 1000, out_dir / hid))
             write_ply(d / "cut.ply", Vc, Fc)
             tool(["TextureMesh", "scene_dense.mvs", "-m", "cut.ply", "-o", "detail.mvs", "-w", str(d), "--export-type", "glb",
-                  "--empty-color", str(0x808080), *(["--max-threads", str(threads)] if threads > 0 else [])], d)
+                  "--empty-color", str(0x808080), *(["--max-threads", str(threads)] if threads > 0 else []),
+                  *(["--ignore-mask-label", "0"] if mask else [])], d)
             if (d / "detail.glb").exists():
                 embedded(d / "detail.glb", out_dir / f"{hid}.glb")
         except Exception as e:      # noqa: BLE001 - one hold failing doesn't stop the others
