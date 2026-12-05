@@ -87,7 +87,9 @@ WENT = 0.08             # a climber's hands' holds are this share of the rock's 
 PLANTED = 0.04          # this share: hands that go up over feet that stay put, or that aren't on the mesh at all (FEET_ON
 FEET_ON = 0.1           # of the frames a foot is found in), are a spotter's,
 SURE_FRAMES = 10        # for anyone whose feet are found in this many frames: fewer, and there's no telling
-WHO_VERSION = 1         # how the climber is chosen: a video's entry keeps it (who), so those found the old way can be told
+WHO_VERSION = 2         # how videos are looked at: a video's entry keeps it (who), so those found the old way are looked at
+                        # again (old_look()); 2 (Dec 4, 2026): those with feet found first (chosen()), hands close up
+                        # (touches, closeups), and holds joined across videos as bodies hold them
 MIN_INLIERS = 25        # feature matches a frame needs with a placed frame to be placed by it
 POSE = {"det": "https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/yolox_m_8xb8-300e_humanart-c2c7a14a.zip",
         "det_input_size": (640, 640),
@@ -1607,8 +1609,9 @@ def progress_at(done: int, videos: int, frame: tuple[int, int] | None, started: 
 
 
 def old_look(v: dict) -> bool:
-    """Whether a video's beta was found as videos were looked at before (the largest person followed, its first 300 s:
-    not WHO_VERSION), so that looking at it again may find otherwise; not one whose video couldn't be looked at again
+    """Whether a video's beta was found as videos were looked at before (not WHO_VERSION: 1, the climber chosen without
+    their feet or hands close up; none, the largest person followed through its first 300 s), so that looking at it
+    again may find otherwise; not one whose video couldn't be looked at again
     (again_failed), which stays as it is."""
     return v.get("status") in ("done", "no holds found") and v.get("who") != WHO_VERSION and not v.get("again_failed")
 

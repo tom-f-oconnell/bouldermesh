@@ -13645,6 +13645,14 @@ def body_ready() -> str | None:
     return None
 
 
+def beta_coming(mid: str, beta: dict) -> bool:
+    """Whether a mesh's beta is being found, or will be again (looking at its videos again: beta.old_look(), queued or
+    still to queue), so that its bodies wait for it rather than being made twice."""
+    if beta.get("status") == "running" or beta.get("status") == "queued" and beta.get("again"):
+        return True
+    return bool(settings().get("beta.again")) and mid in (_again.get("videos") or {})
+
+
 def body_goes(mid: str, every: bool | None = None) -> tuple[list[dict], bool]:
     """The goes a mesh's bodies are of (body.goes_wanted()), each with its key, the mesh's scale and its climber's stature
     if their video says; and whether every shown go is wanted (asked for once, kept in its record), else a climb's one."""
@@ -13653,7 +13661,7 @@ def body_goes(mid: str, every: bool | None = None) -> tuple[list[dict], bool]:
     every = bool(record.get("every")) if every is None else every
     mpu = metres_per_unit(mid)
     beta = beta_mod.load(d) or {}
-    if not mpu or beta.get("status") == "running" or mesh_old(mid):
+    if not mpu or beta_coming(mid, beta) or mesh_old(mid):
         return [], every
     goes = body_mod.goes_wanted(betalines.load(d), lines_of(mid, beta), every)
     sizes = mesh_videos(mid) if goes else {}

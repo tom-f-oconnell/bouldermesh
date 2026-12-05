@@ -180,6 +180,14 @@ assert asked == [("0pnI_r3BosM", [[8.0, 13.0]], "closeups", MID)], asked
 server.want_full_windows = real_want
 print("close-ups asked for OK")
 
+# bodies wait for beta being found again: running, queued to look again, or still to queue for it
+assert server.beta_coming(MID, {"status": "running"}) and server.beta_coming(MID, {"status": "queued", "again": ["u"]})
+assert not server.beta_coming(MID, {"status": "queued"}) and not server.beta_coming(MID, {"status": "done"})
+server._again["videos"][MID] = {"0pnI_r3BosM"}
+assert server.beta_coming(MID, {"status": "done"}) and server.body_goes(MID)[0] == []
+server._again["videos"].pop(MID)
+print("bodies wait for beta OK")
+
 # opened: to the front of the queue, ahead of new meshes', once; its place further back is skipped after
 server._body_busy.clear()
 while not server._bodies.empty():
