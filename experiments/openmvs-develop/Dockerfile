@@ -8,6 +8,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     git cmake build-essential ninja-build ca-certificates curl zip unzip tar pkg-config python3 \
     autoconf autoconf-archive automake bison libtool libltdl-dev nasm gfortran libgl-dev libglu1-mesa-dev \
     libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev \
+    xorg-dev libglu1-mesa-dev libwayland-dev libxkbcommon-dev wayland-protocols \
  && rm -rf /var/lib/apt/lists/*
 ARG VCPKG_COMMIT=9eec002df1cd109f8f104cd966a763daf9751489
 RUN git clone https://github.com/microsoft/vcpkg.git /opt/vcpkg && git -C /opt/vcpkg checkout -q $VCPKG_COMMIT \
