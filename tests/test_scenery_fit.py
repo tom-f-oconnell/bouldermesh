@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""A capture's scenery fitted for one of its meshes other than the one its project shows, asked for on the admin page
+(server.admin_scenery_fit()): ahead of the scenery queue, and at PRIO_NEXT on the machines. Offline: the fit and the
+machines are stubbed."""
+import contextlib
+import json
+import os
+import pathlib
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "backend"))
+tmp = pathlib.Path(tempfile.mkdtemp(prefix="bouldermesh-sceneryfit-"))
+os.environ["DATA_DIR"] = str(tmp)
+
+import server  # noqa: E402
+
+server.init_db()
+PID, SHOWN, OTHER = "p0000000000a", "aaaaaaaaaaa1", "bbbbbbbbbbb2"
+server.q("INSERT INTO projects(id,name,created,status,mesh_id) VALUES(?,?,?,?,?)", PID, "A Rock (capture)", 1.0, "done", SHOWN, write=True)
+for mid in (SHOWN, OTHER):
+    server.q("INSERT INTO meshes(id,name,filename,source,created) VALUES(?,?,?,?,?)", mid, "A Rock", "mesh.glb", f"project:{PID}", 1.0, write=True)
+    (server.MESHES / mid).mkdir(parents=True)
+    (server.MESHES / mid / "cameras.json").write_text("{}")
+(server.PROJECTS / PID / "scenery").mkdir(parents=True)
+
+# not yet: its scenery hasn't all come
+try:
+    server.admin_scenery_fit({"mesh": OTHER})
+    raise AssertionError("refused before the scenery has come")
+except ValueError as e:
+    assert "scenery" in str(e), e
+(server.PROJECTS / PID / "scenery" / server.SCENERY_DONE).write_text("{}")
+try:
+    server.admin_scenery_fit({"mesh": "cccccccccccc"})
+    raise AssertionError("no such mesh")
+except ValueError:
+    pass
+
+# another capture queued first, in the ordinary way
+server.queue_scenery("p0000000000b")
+got = server.admin_scenery_fit({"mesh": f"https://boulderme.sh/m/{OTHER}"})
+assert OTHER in got["result"], got
+first = server._sceneries.get()
+assert first[0] == 0 and first[2] == PID, ("ahead of the queue", first)
+assert server._sceneries.get()[2] == "p0000000000b"
+
+# fitted for the mesh asked for, not the one its project shows, at PRIO_NEXT
+asked = {}
+server.splat_mod.capture_task = lambda mesh, proj: (asked.setdefault("mesh", mesh.name), {"ties": {}, "placed": 1, "frames": 1, "views": []})[1]
+server.mesh_inputs = lambda mid, pid, photos: {}
+
+
+@contextlib.contextmanager
+def priority(p):
+    asked["prio"] = p
+    yield
+
+
+server.pullwork.priority = priority
+back = tmp / "back"
+back.mkdir()
+server.MACHINES.task = lambda kind, files, args, label, log, **kw: (asked.setdefault("label", label), (None, back))[1]
+server.take_made = lambda back, mid, kind: (asked.setdefault("into", mid), ["scene.splat"])[1]
+assert server.run_scenery(PID) is False
+assert asked == {"mesh": OTHER, "prio": server.PRIO_NEXT, "label": f"scenery: {OTHER}", "into": OTHER}, asked
+tried = json.loads((server.PROJECTS / PID / "scenery" / server.SCENERY_TRIED).read_text())
+assert tried["mesh"] == OTHER, tried
+assert f"for mesh {OTHER}, asked for" in (server.PROJECTS / PID / "job.log").read_text()
+
+# once done, the next is for the mesh its project shows again, at its own priority
+server._scenery_for.pop(PID, None)
+asked.clear()
+server.run_scenery(PID)
+assert asked["mesh"] == SHOWN and asked["prio"] != server.PRIO_NEXT, asked
+print("ALL SCENERY FIT TESTS PASSED")

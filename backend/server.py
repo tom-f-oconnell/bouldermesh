@@ -13398,8 +13398,10 @@ SCENERY_DONE = "DONE"           # in a project's scenery/: its app has sent ever
 SCENERY_TRIED = "TRIED"         # and once it's been fitted, or found unfit, for a mesh: which (sceneries_left())
 SCENERY_VERSION = 27            # the oldest machines' script that fits it (remote_job.py --task splat): 18 to 26 refused its frames
 SCENERY_WAIT = 1800             # seconds before trying again, when no machine with a GPU could take it
-_sceneries: "queue.Queue[str]" = queue.Queue()
+_sceneries: "queue.PriorityQueue[tuple[int, int, str]]" = queue.PriorityQueue()     # (0 if asked for at once, else 1, order, pid)
+_scenery_order = itertools.count()
 _scenery_busy: set[str] = set()
+_scenery_for: dict[str, tuple[str, float]] = {}     # a capture's fit asked for on the admin page: for which of its meshes, how soon
 _scenery_now: dict = {}     # {pid} while one is fitted, or waits for a machine
 
 
@@ -13440,17 +13442,23 @@ def sceneries_left() -> int:
     return n
 
 
-def queue_scenery(pid: str) -> None:
-    if pid not in _scenery_busy:
+def queue_scenery(pid: str, mid: str | None = None, prio: float | None = None) -> None:
+    """Queue a capture's scenery: for its project's mesh, or one of its other meshes (mid), ahead of the queue and at
+    pullwork priority prio on the machines if that's given (admin_scenery_fit())."""
+    if mid:
+        _scenery_for[pid] = (mid, prio)
+    if pid not in _scenery_busy or prio is not None:
         _scenery_busy.add(pid)
-        _sceneries.put(pid)
+        _sceneries.put((0 if prio is not None else 1, next(_scenery_order), pid))
 
 
 def scenery_worker() -> None:
     """Fits captures' scenery one at a time, on machines with a GPU that connect here (it's never done on this server),
     and tries again later when none can take it."""
     while True:
-        pid = _sceneries.get()
+        rank, _, pid = _sceneries.get()
+        if pid not in _scenery_busy:        # asked for again ahead of the queue, and fitted since
+            continue
         _scenery_now.update(pid=pid)
         ok = True
         try:
@@ -13460,9 +13468,10 @@ def scenery_worker() -> None:
             again = ok = False
         _scenery_now.clear()
         if again:
-            threading.Timer(SCENERY_WAIT, lambda pid=pid: _sceneries.put(pid)).start()
+            threading.Timer(SCENERY_WAIT if rank else 60, lambda pid=pid, rank=rank: _sceneries.put((rank, next(_scenery_order), pid))).start()
         else:
             _scenery_busy.discard(pid)
+            _scenery_for.pop(pid, None)
             SCENERY_WORK.ended(ok)
 
 
@@ -13471,10 +13480,10 @@ def run_scenery(pid: str) -> bool:
     machine). Returns whether to try again later (no machine could take it)."""
     import remote_job
     proj = q("SELECT * FROM projects WHERE id=?", pid, one=True)
-    mid = proj and proj.get("mesh_id")
-    if not mid or not (MESHES / mid / "cameras.json").exists():
+    mid, asked = _scenery_for.get(pid) or (proj and proj.get("mesh_id"), None)
+    if not proj or not mid or not (MESHES / mid / "cameras.json").exists():
         return False
-    log = lambda s: append_log(pid, "the scenery: " + s)  # noqa: E731
+    log = lambda s: append_log(pid, "the scenery: " + s + (f" (for mesh {mid}, asked for)" if asked is not None else ""))  # noqa: E731
     tried = lambda what: (PROJECTS / pid / "scenery" / SCENERY_TRIED).write_text(json.dumps({"mesh": mid, "at": time.time(), "what": what}))  # noqa: E731
     try:
         task = splat_mod.capture_task(MESHES / mid, PROJECTS / pid)
@@ -13492,7 +13501,7 @@ def run_scenery(pid: str) -> bool:
     stage = Path(tempfile.mkdtemp(prefix="bm-scenery-", dir=DATA / "compute"))
     try:
         (stage / "task.json").write_text(json.dumps(task))
-        prio = max(contribution_prio(proj), pullwork.PRIO_BACKFILL)      # after meshing: it's a backdrop
+        prio = asked if asked is not None else max(contribution_prio(proj), pullwork.PRIO_BACKFILL)     # after meshing: it's a backdrop
         try:
             with pullwork.priority(prio):
                 _, back = MACHINES.task("splat", {**files}, task, f"scenery: {mid}", log, version=SCENERY_VERSION)
@@ -24510,6 +24519,22 @@ def admin_ec2_start(body: dict) -> dict:
                       "it's up, in a few minutes, and its first job waits for the image to download"}
 
 
+def admin_scenery_fit(body: dict) -> dict:
+    """Fit a capture's scenery for one of its meshes ({"mesh": id or link}), whichever its project shows, ahead of every
+    other job on the machines (PRIO_NEXT): the next machine with a GPU takes it."""
+    m = re.search(r"(?:^|/m/)([0-9a-f]{12})(?:$|[/?#])", str(body.get("mesh") or "").strip())
+    mid = m and m[1]
+    row = q("SELECT source FROM meshes WHERE id=?", mid, one=True) if mid else None
+    pid = (row["source"] or "")[len("project:"):] if row and (row["source"] or "").startswith("project:") else None
+    if not pid or not (PROJECTS / pid / "scenery" / SCENERY_DONE).exists():
+        raise ValueError("that isn't a capture's mesh whose scenery has all come")
+    if not (MESHES / mid / "cameras.json").exists():
+        raise ValueError("that mesh has no cameras to fit its scenery to")
+    queue_scenery(pid, mid, PRIO_NEXT)
+    append_log(pid, f"the scenery: asked for, for mesh {mid}, ahead of other jobs")
+    return {"result": f"queued: the scenery of {pid} for mesh {mid}, ahead of other jobs"}
+
+
 def admin_ec2_stop(body: dict) -> dict:
     return {"result": FLEET.stop(str(body.get("id") or ""), after_job=bool(body.get("after_job")))}
 
@@ -25730,7 +25755,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
                                        "page-views": admin_page_views, "background": admin_background, "beta": admin_beta, "beta-all": admin_beta_all, "beta-stop": admin_beta_stop, "body-every": admin_body_every,
                                        "volunteers-cancel": admin_volunteers_cancel, "youtube-research": admin_youtube_research, "user-invite": admin_user_invite, "address": admin_address, "user-rescind": admin_user_rescind, "user-change": admin_user_change,
                                        "user-signin": admin_user_signin, "user-delete": admin_user_delete, "submission": admin_submission, "area": admin_area, "machine-add": admin_machine_add, "machine-show": admin_machine_show,
-                                       "machine-revoke": admin_machine_revoke, "ec2-start": admin_ec2_start, "ec2-stop": admin_ec2_stop, "ec2-test": admin_ec2_test, "ec2-quotas": admin_ec2_quotas, "ec2-topup": admin_ec2_topup,
+                                       "machine-revoke": admin_machine_revoke, "ec2-start": admin_ec2_start, "ec2-stop": admin_ec2_stop, "scenery-fit": admin_scenery_fit, "ec2-test": admin_ec2_test, "ec2-quotas": admin_ec2_quotas, "ec2-topup": admin_ec2_topup,
                                        "vast-start": admin_vast_start, "vast-stop": admin_vast_stop, "vast-test": admin_vast_test, "vast-topup": admin_vast_topup, "clear-rejected": admin_clear_rejected,
                                        "volunteers-forget": lambda _: {"result": f"forgot {VOLUNTEERS.forget_gone()} volunteer(s)"},
                                        "machines-forget": lambda _: {"result": f"forgot {MACHINES.forget_gone()} machine(s)"},
