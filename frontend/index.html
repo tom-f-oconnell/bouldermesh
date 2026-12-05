@@ -312,20 +312,25 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #areas-loading[hidden]{display:none}
   #areamap .leaflet-tooltip.arealabel{background:var(--overlay);color:var(--fg);border:1px solid var(--line);font-size:12px;font-weight:600;padding:2px 6px}
   #viewer canvas{display:block;width:100%;height:100%}
-  #viewer.quiet #hud,#viewer.quiet #viewnote,body.readonly:not(.ownmesh) #viewer.quiet #pieces,#viewer.quiet #orient,#viewer.quiet #vclimb{display:none!important}
+  #viewer.quiet #hud,#viewer.quiet #viewnote,body.readonly:not(.ownmesh) #viewer.quiet #pieces,#viewer.quiet #orient,#viewer.quiet #vclimb,#viewer.quiet #climbpick,#viewer.quiet #vfound{display:none!important}
   /* its stray pieces stay for whoever may edit them (mayEditMesh()), the notes shown or not */
   /* with the notes shown (the info button), as on a phone: how it's framed and scaled at the top left, a passing note
-     over that, its stray pieces at the bottom left, and Open climb at the top right */
-  /* top right: Open climb, then its stray pieces under it; on a phone the notes follow them down the view */
+     over that, its stray pieces at the bottom left, and Open climb at the top right; on a computer, the mouse's
+     controls beside the name */
+  /* top right: its stray pieces, then Open climb under them (below the buttons, not pushing them down); on a phone the notes
+     follow them down the view */
   #vtop{display:contents} #vtopr{position:absolute;top:12px;right:12px;z-index:3;display:flex;flex-direction:column;align-items:flex-end;gap:6px;
     max-width:340px;max-height:calc(100% - 60px);pointer-events:none} #vtopr>*{pointer-events:auto}
   #tilehud{font:11px/1.35 ui-monospace,monospace;background:color-mix(in srgb,var(--bg) 80%,transparent);padding:3px 6px;border-radius:4px;
     white-space:pre;text-align:right}
-  /* its name (and area) at the top left, over the view: on a computer too, though the bar above says it as well */
-  #vtitle{display:none} #viewing .area{opacity:.8}
+  /* its name (and area) at the top left, over the view; with the notes, a pooled mesh's climbs placed in it under them */
+  #vtitle{display:none}
   #vtitle:has(#vname:not(:empty)){display:block;position:absolute;top:12px;left:12px;max-width:calc(100% - 48px - var(--vtopr-w,0px));font-size:12px;line-height:1.35;
     box-sizing:border-box;padding:2px 8px;border-radius:10px;background:var(--overlay-soft);color:var(--fg);pointer-events:none;z-index:2}
-  #vname,#varea{white-space:nowrap;overflow:hidden;text-overflow:ellipsis} #varea{font-size:11px;color:var(--mute)} #varea:empty{display:none}
+  #vname,#varea{white-space:nowrap;overflow:hidden;text-overflow:ellipsis} #varea,#vfound{font-size:11px;color:var(--mute)} #varea:empty,#vfound:empty{display:none}
+  /* Open climb on a mesh of several climbs, none picked: which one */
+  #climbpick{display:flex;flex-direction:column;align-items:stretch;gap:4px;padding:6px;border-radius:8px;background:var(--overlay);border:1px solid var(--line);
+    max-height:50vh;overflow:auto} #climbpick[hidden]{display:none} #climbpick button{text-align:left;white-space:nowrap}
   #linkmenu{position:absolute;z-index:4;display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:8px;
     background:var(--overlay);border:1px solid var(--line);box-shadow:0 4px 16px rgba(0,0,0,.3);max-width:calc(100% - 16px)}
   /* a card's replica button's menu: the gym (or board) to set its climb in */
@@ -341,7 +346,9 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   .mygyms .found{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
   #linkmenu[hidden]{display:none} #viewer canvas{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
   #linkmenu .url{font-size:11px;color:var(--mute);max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;user-select:all}
-  #hud{position:absolute;left:12px;top:12px;font-size:12px;color:var(--mute);background:var(--overlay-soft);padding:6px 10px;border-radius:6px;pointer-events:none;max-width:70%}
+  /* the mouse's controls: beside the name, top aligned with it, or under it without room there (fitTitle()) */
+  #hud{position:absolute;left:var(--hud-left,12px);top:var(--hud-top,12px);font-size:12px;line-height:1.35;color:var(--mute);background:var(--overlay-soft);
+    padding:2px 8px;border-radius:10px;box-sizing:border-box;pointer-events:none;max-width:calc(100% - 12px - var(--hud-left,12px) - var(--vtopr-w,0px) - 12px)}
   #drop{position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:rgba(92,200,255,.12);border:2px dashed var(--acc);font-size:18px}
   #viewer.dragging #drop{display:flex}
   .leaflet-container{background:var(--deep)}
@@ -545,9 +552,9 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #cmpsay{flex:1 1 100%;min-width:0;font-size:12px} #cmpsay.warn{color:var(--warn)} #cmpsay:empty{display:none}
   #viewer.local #hud,#viewer.local #vvia{display:none}
   @media (min-width:861px){
-    /* what's at the top left and middle moved down under the name (--vtitle-h, fitTitle()) */
+    /* what's at the top left and middle moved down under the name and the mouse's controls (--vtitle-h, fitTitle()) */
     #viewer:has(#vback:not([hidden])) #vtitle{left:92px;max-width:calc(100% - 128px - var(--vtopr-w,0px))}
-    #hud,#vvia,#localbar{top:calc(12px + var(--vtitle-h,0px))} #viewnote{top:calc(40px + var(--vtitle-h,0px))} #vnotes{top:calc(60px + var(--vtitle-h,0px))}
+    #vvia,#localbar,#viewnote,#vnotes{top:calc(12px + var(--vtitle-h,0px))}
   }
   @media (max-width:860px){ #localbar,#localbar.two{top:44px;left:8px;right:8px;transform:none;width:auto;max-width:none;max-height:60%;overflow:auto} }
   #vcorner{position:absolute;right:12px;bottom:12px;z-index:3;display:flex;align-items:flex-end;gap:6px}   /* Rate, then the notes' button */
@@ -1067,16 +1074,17 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
       <button class="sm sec prefsbtn" id="vprefs" title="Settings: the mesh's look, its background, detail and colours" aria-label="Settings" aria-expanded="false"><span class="gear" aria-hidden="true">⚙︎</span></button></span>
     </div>
     <div id="viewer" class="on">
-      <div id="vtitle"><div id="vname"></div><div id="varea"></div></div>
+      <div id="vtitle"><div id="vname"></div><div id="varea"></div><div id="vfound"></div></div>
       <button class="sm sec" id="vback" hidden title="Back to the gym's page, as you left it">← Back</button>
       <div id="appbar"></div>
       <div id="linkmenu" hidden></div>
       <div id="vtop">
         <div id="vtopr">
-          <button class="sm sec" id="vclimb" hidden title="The climb this mesh is of, with its photos and details">Open climb</button>
           <button class="sec sm" id="detail" hidden></button>
           <div id="tilehud" hidden></div>
           <div id="pieces"></div>
+          <button class="sm sec" id="vclimb" hidden title="The climb this mesh is of, with its photos and details">Open climb</button>
+          <div id="climbpick" hidden></div>
         </div>
         <div id="vnotes">
           <div id="viewnote"></div>
@@ -2898,9 +2906,8 @@ function showObject(obj, label, plainBacks = false){
   applyScene();
   frameMain();
   $('#vsway').disabled = false;
-  const area = meshAreaText(shownMesh);
-  $('#viewing').innerHTML = 'Viewing: ' + esc(label) + (area ? ` <span class="area">(${esc(area)})</span>` : '');
-  $('#hud').textContent = `${label} — drag to orbit · scroll to zoom to the pointer · double-click to centre · right-drag to pan`;
+  $('#viewing').textContent = '';      // what's in view is said over it (showTitle())
+  $('#hud').textContent = 'Drag to orbit · scroll to zoom to the pointer · double-click to centre · right-drag to pan';
 }
 // ---- a mesh's cleanup: the pieces of it that are hidden, which meshclean.py works out on the server
 // {id, deleted, undo} or {id, record, parts: [{mesh, faces, labels, start, hidden}], editing, lod, total, busy}: start is
@@ -3018,14 +3025,21 @@ function applyPieces(){
 }
 function pieceLabel(p){ return `${p.faces.toLocaleString()} faces · ${p.size.map(x => x < 10 ? x.toFixed(1) : x.toFixed(0)).join(' × ')}${p.id === 0 ? ' · main' : ''}`; }
 const foldHead = (label, open) => `<button class="vfold" aria-expanded="${open}" title="Click to ${open ? 'fold this away' : 'show more'}">${label}<span aria-hidden="true">${open ? '▾' : '▸'}</span></button>`;
-// how wide the top right's buttons and stray-pieces box are, those shown, for the name beside them to keep clear of
-// and how tall the name is, for what's under it to keep clear of
+// how wide the top right's buttons and stray-pieces box are, those shown, for the name beside them to keep clear of;
+// where the mouse's controls go: beside the name, else under it; and how far down those two reach, for what's under
+// them to keep clear of
+const HUD_ROOM = 240;
 function fitTitle(){
-  const w = Math.max(0, ...[...$('#vtopr').children].map(e => e.offsetWidth)), h = $('#vtitle').offsetHeight;
-  $('#viewer').style.setProperty('--vtopr-w', w + 'px');
-  $('#viewer').style.setProperty('--vtitle-h', (h ? h + 6 : 0) + 'px');
+  const v = $('#viewer'), t = $('#vtitle'), hud = $('#hud');
+  const w = Math.max(0, ...[...$('#vtopr').children].map(e => e.offsetWidth)), h = t.offsetHeight;
+  v.style.setProperty('--vtopr-w', w + 'px');
+  const right = h ? t.offsetLeft + t.offsetWidth + 6 : 12, beside = !h || v.clientWidth - right - w - 24 >= HUD_ROOM;
+  v.style.setProperty('--hud-left', (beside ? right : t.offsetLeft) + 'px');
+  v.style.setProperty('--hud-top', (beside ? 12 : t.offsetTop + h + 6) + 'px');
+  const bottom = Math.max(h ? t.offsetTop + h : 0, hud.offsetHeight ? hud.offsetTop + hud.offsetHeight : 0);
+  v.style.setProperty('--vtitle-h', (bottom ? bottom - 12 + 6 : 0) + 'px');
 }
-{ const ro = new ResizeObserver(fitTitle); for (const e of [...$('#vtopr').children, $('#vtitle')]) ro.observe(e); }
+{ const ro = new ResizeObserver(fitTitle); for (const e of [...$('#vtopr').children, $('#vtitle'), $('#hud'), $('#viewer')]) ro.observe(e); }
 let piecesOpen = null;      // the mesh whose stray pieces are listed: folded away on each mesh until asked for, its buttons always there
 function renderPieces(){
   const el = $('#pieces');
@@ -3800,10 +3814,24 @@ function showQuiet(){
 }
 showQuiet();
 // the climb whose line is picked out (drawLines()), else the one the mesh was opened for, else its first
-$('#vclimb').onclick = () => { const id = (lineState?.mid === shownMesh && lineState.pick) || viewedClimb || $('#vclimb').dataset.climb; if (id) openClimb(id, true, shownMesh); };
+$('#vclimb').onclick = () => {
+  const id = (lineState?.mid === shownMesh && lineState.pick) || viewedClimb || $('#vclimb').dataset.climb;
+  if (id) { climbChoice(false); openClimb(id, true, shownMesh); }
+  else climbChoice($('#climbpick').hidden);
+};
+// a mesh of several climbs with none picked: Open climb lists them under it, to open one
+function climbChoice(open){
+  const el = $('#climbpick'), m = meshesById[shownMesh];
+  $('#vclimb').setAttribute('aria-expanded', String(open));
+  el.hidden = !open || !m;
+  if (el.hidden) return void (el.innerHTML = '');
+  const own = m.climbs.filter(c => !c.shared), all = [...own, ...(m.boulder_climbs || []).filter(c => !own.some(o => o.id === c.id))];
+  el.innerHTML = all.map(c => `<button class="sm sec" data-climb="${c.id}">${esc(named(c, true))}</button>`).join('');
+  el.querySelectorAll('button').forEach(b => b.onclick = () => { climbChoice(false); openClimb(b.dataset.climb, true, m.id); });
+}
 $('#vinfo').onclick = () => {
   quiet = !quiet;
-  if (quiet) { viewNote(''); setRateOpen(false); }
+  if (quiet) { viewNote(''); setRateOpen(false); climbChoice(false); }
   orientFolded = false; if ($('#orient .vfold')) foldOrient($('#orient'));
   if (!quiet && piecesOpen) { piecesOpen = null; renderPieces(); }
   showQuiet();
@@ -6401,6 +6429,14 @@ function boulderHtml(c){
     ${b.climbs.length ? `<div class="meta">${group ? 'Also in it' : 'Also on it'}: ${b.climbs.map(o => `<a href="#" data-climb="${o.id}">${esc(o.name)}</a>${o.meshes.length ? ' <span title="has a mesh of its own">▣</span>' : ''}`).join(', ')}</div>` : ''}
     ${later}<div class="row w" style="margin-top:4px"><span class="grow meta">${note}</span>${button}</div>`;
 }
+// what a video or its uploader's channel says about the climber: "5′10″ tall, ape index +2″ (uploader)"
+function climberSize(v){
+  const pick = k => v[k] ?? v['channel_' + k];
+  const h = pick('height_cm'), w = pick('wingspan_cm'), a = pick('ape_index_cm');
+  if (h == null && w == null && a == null) return '';
+  const parts = [h != null && `${fmtHeight(h)} tall`, w != null && `wingspan ${fmtHeight(w)}`, a != null && `ape index ${fmtApe(a)}`].filter(Boolean);
+  return `${parts.join(', ')} (${v.uploader || 'uploader'}${v.height_cm == null && v.ape_index_cm == null && v.wingspan_cm == null ? ', from their channel' : ''})`;
+}
 const boulderReads = new Set();     // climbs whose boulder's page the card has asked to have read, once a load
 let climbOpening = null;    // the climb whose details are being fetched: only the last one asked for is shown
 // from: the mesh whose card (or view) it was opened from, for its details to go under that card; left out, they stay
@@ -8362,8 +8398,10 @@ const named = (c, full = false) => { const p = namedParts(c); return [p.name, p.
 const gradeLeft = c => { const p = namedParts(c); return [p.grade, p.rest].filter(Boolean).join(' '); };
 // the areas a mesh was made for (as the Meshes tab shows them), or ''
 function meshAreaText(id){ return (meshesById[id]?.areas || []).join(', '); }
-// a phone's title over the view: what's in view, and its areas on a line under it
-function showTitle(name, area = ''){ $('#vname').textContent = name; $('#varea').textContent = area; }
+// the title over the view: what's in view, its areas on a line under it, and with the notes shown, for a boulder's or
+// group's mesh, how many of its climbs are placed in it by their own photos
+function showTitle(name, area = '', found = ''){ $('#vname').textContent = name; $('#varea').textContent = area; $('#vfound').textContent = found; }
+function foundText(m){ const p = m?.boulder && m.pooled; return p?.climbs ? `${p.placed ?? 0}/${p.climbs} climbs found` : ''; }
 // The climb a mesh was made for, when it's of that climb alone and the only mesh linked to it (older versions aside):
 // the mesh then goes by the climb's name and grades, as its chip would
 let linkCounts = null, linksOf = null;
@@ -8757,7 +8795,7 @@ function viewMesh(id, from, via = '', climb = null){
   const nb = b ? b.meshes - (editor ? 0 : b.old || 0) : 0;      // a visitor's list leaves out old ones
   others.hidden = !(b && nb > 1);
   if (b) { others.textContent = `Meshes (${nb})`; others.title = `${b.name} has ${nb} meshes, made apart: see them all, with the climbs each shows`; }
-  showTitle(viewTitle(m, from), meshAreaText(id));
+  showTitle(viewTitle(m, from), meshAreaText(id), foundText(m));
   if (via !== 'back') navFront = 'mesh';
   setLink(id, from, via);
   const own = m.climbs.filter(c => !c.shared), on = m.boulder_climbs || [];
@@ -8767,8 +8805,10 @@ function viewMesh(id, from, via = '', climb = null){
   if (!same) { loadedV = { id, v: m.v || null, replaced: !!m.replaced_by }; $('#vstale').hidden = true; }
   const pending = same ? reshowMesh(id, climb !== climbWas) : loadMeshUrl(`/meshes/${id}/${m.filename}`, m.filename, label, id);
   navWrite();     // the right side as loading it left it
-  const firstClimb = climb || from || own[0]?.id || on[0]?.id || null;
-  $('#vclimb').hidden = !firstClimb; $('#vclimb').dataset.climb = firstClimb || '';
+  const all = [...own, ...on.filter(c => !own.some(o => o.id === c.id))];
+  const firstClimb = climb || from || (all.length === 1 ? all[0].id : null);      // else a choice of them (climbChoice())
+  $('#vclimb').hidden = !all.length && !firstClimb; $('#vclimb').dataset.climb = firstClimb || '';
+  climbChoice(false);
   // opened for a climb only linked to it via another's ("same boulder as"): no mesh of that climb, and whose this is
   const viaOf = climb && !own.some(c => c.id === climb) && !on.some(c => c.id === climb) ? m.climbs.find(c => c.id === climb && c.shared) : null;
   $('#vvia').hidden = !viaOf;
@@ -8798,7 +8838,7 @@ function showFrom(m, from){
   sel.onchange = () => {
     const c = seen.find(x => x.id === sel.value);
     if (c) viewedClimb = c.id;
-    showTitle(viewTitle(m, c?.id), meshAreaText(m.id)); setLink(m.id, c?.id); markShown();
+    showTitle(viewTitle(m, c?.id), meshAreaText(m.id), foundText(m)); setLink(m.id, c?.id); markShown();
     c ? lookFrom(c.view) : frameMain();
   };
   if (sel.value) lookFrom(seen.find(c => c.id === from).view);
@@ -11525,7 +11565,7 @@ function previewLocal(files){
   viewedClimb = null; navMesh = navFrom = null;
   navWrite('/', { replace: true });
   closeLinkMenu();
-  for (const id of ['vclimb', 'vvia', 'vnewest', 'vcurrent', 'vothers', 'vprior']) $('#' + id).hidden = true;
+  for (const id of ['vclimb', 'climbpick', 'vvia', 'vnewest', 'vcurrent', 'vothers', 'vprior']) $('#' + id).hidden = true;
   renderLocal();
   return showLocal(localMesh);
 }
@@ -11547,7 +11587,7 @@ function removeLocal(m){
   dropLocal(m);
   if (wasFirst) { keep.ready = false; renderLocal(); return showLocal(keep); }     // it was only a shape so far: loaded as a mesh on its own is
   showTitle(nameOf(keep), keep.site ? 'Compared' : 'Not uploaded');
-  $('#viewing').textContent = `Viewing: ${nameOf(keep)}${unsent(keep)}`;
+  $('#viewing').textContent = '';
   renderLocal(); markShown();
 }
 async function uploadLocal(m){
@@ -11807,7 +11847,7 @@ async function openPair(keys){
   endLocal();
   viewedClimb = null;
   closeLinkMenu();
-  for (const id of ['vclimb', 'vvia', 'vnewest', 'vcurrent', 'vothers', 'vprior']) $('#' + id).hidden = true;
+  for (const id of ['vclimb', 'climbpick', 'vvia', 'vnewest', 'vcurrent', 'vothers', 'vprior']) $('#' + id).hidden = true;
   const [a, b] = items;
   localMesh = a;
   renderLocal();
