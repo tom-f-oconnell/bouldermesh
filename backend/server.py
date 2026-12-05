@@ -15451,6 +15451,29 @@ def sharing_of(me: dict) -> dict:
             "tagged": tagged_in(me["id"])}
 
 
+def groups_of(me: dict, host: str | None = None) -> dict:
+    """An account's groups, for its own page: each with its admin and members, and for those it runs (as the site's
+    owner runs every one) its link; and whether it may make one."""
+    owner = me["role"] == "owner"
+    out, now = [], time.time()
+    for g in ACCOUNTS.groups_of(me["id"], every=owner):
+        manage = owner or g["admin"] == me["id"]
+        link = None
+        if manage and g["link"] and (g["link_expires"] or 0) > now:
+            link = {"url": f"{SITE_URL or 'http://' + (host or '127.0.0.1')}/?group={g['link']}", "expires": g["link_expires"]}
+        out.append({"id": g["id"], "name": g["name"], "admin": (ACCOUNTS.profiles([g["admin"]]) or [None])[0], "manage": manage,
+                    "member": me["id"] in g["members"], "members": ACCOUNTS.profiles(g["members"]), "link": link})
+    return {"groups": out, "may_make": me["role"] in accounts_mod.GROUP_MAKERS, "most": accounts_mod.GROUP_MOST}
+
+
+def group_full(group: dict) -> None:
+    """Tell the site's owner a group has filled (accounts.GROUP_MOST): its link and adding take no one more."""
+    admin = (ACCOUNTS.get(group["admin"]) or {}).get("name") or "?"
+    threading.Thread(target=NOTIFIER.send, args=(f"Group {group['name']} is full",
+                     f"{len(group['members'])} people are in {admin}'s group now, the most a group may have (accounts.GROUP_MOST). "
+                     "Its link and adding take no one more until someone leaves or is taken out."), daemon=True).start()
+
+
 def tagged_in(uid: str) -> list[dict]:
     """The uploaded videos an account is said to climb in: [{project, name, mesh, by}], for its own page to untag."""
     out = []
@@ -21126,10 +21149,14 @@ class Handler(BaseHTTPRequestHandler):
             if p in ("/api/account/join", "/api/account/pair/take"):
                 if not join_allowed(self.address_string()):
                     return self.send_json({"error": "too many tries from here: wait an hour"}, 429)
-                made = (ACCOUNTS.join(body.get("invite"), body.get("name"), label) if p.endswith("join")
+                group_link = body.get("group") if p.endswith("join") and body.get("group") else None
+                made = (ACCOUNTS.join(body.get("invite"), body.get("name"), label, group_link=group_link) if p.endswith("join")
                         else ACCOUNTS.take_pair(body.get("code"), str(body.get("label") or label)))
                 if p.endswith("join"):
-                    print(f"account made: {made['user']['name']} ({made['user']['role']}) from {self.address_string()}", flush=True)
+                    print(f"account made: {made['user']['name']} ({made['user']['role']}) from {self.address_string()}"
+                          + (f", in group {made['group']['name']}" if made.get("group") else ""), flush=True)
+                    if made.get("full"):
+                        group_full(made["group"])
                 return self.send_json({"token": made["token"], "user": accounts_mod.public(made["user"])}, 201)
             user = self.who()
             if user is None or user["id"] is None:
@@ -21183,6 +21210,36 @@ class Handler(BaseHTTPRequestHandler):
                 ACCOUNTS.share(user["id"], str(body.get("user") or ""), body["share"])
                 forget_mesh_list()
                 return self.send_json(sharing_of(user))
+            if p == "/api/account/groups":      # {name}: a new group, of which it's the admin
+                ACCOUNTS.make_group(user, body.get("name"))
+                return self.send_json(groups_of(user, self.headers.get("Host")))
+            if p == "/api/account/groups/join":     # {code}: a group's link, opened where it's signed in already
+                if not join_allowed(self.address_string()):
+                    return self.send_json({"error": "too many tries from here: wait an hour"}, 429)
+                group, full = ACCOUNTS.join_group(user["id"], body.get("code"))
+                if full:
+                    group_full(group)
+                return self.send_json({**groups_of(user, self.headers.get("Host")), "joined": group["name"]})
+            m = re.fullmatch(r"/api/account/groups/([0-9a-f]{12})/(members|link|delete)", p)
+            if m:   # members {user, add}: one put in or taken out (or itself out: leaving); link {on}; delete
+                group = ACCOUNTS.group(m[1])
+                manage = group is not None and (user["role"] == "owner" or group["admin"] == user["id"])
+                leaving = m[2] == "members" and body.get("user") == user["id"] and body.get("add") is False
+                if group is None or not (manage or (leaving and user["id"] in group["members"])):
+                    return self.send_json({"error": "that's for whoever runs the group"} if group else {"error": "there's no such group"}, 403 if group else 404)
+                if m[2] == "members":
+                    if not isinstance(body.get("add"), bool):
+                        return self.send_json({"error": "add: true or false"}, 400)
+                    if body["add"]:
+                        if ACCOUNTS.add_member(group["id"], str(body.get("user") or ""), user["id"]):
+                            group_full(ACCOUNTS.group(group["id"]))
+                    else:
+                        ACCOUNTS.remove_member(group["id"], str(body.get("user") or ""))
+                elif m[2] == "link":
+                    ACCOUNTS.group_link(group["id"], bool(body.get("on", True)))
+                else:
+                    ACCOUNTS.delete_group(group["id"])
+                return self.send_json(groups_of(user, self.headers.get("Host")))
             if p == "/api/account/untag":   # {project, name}: it doesn't climb in that video, or doesn't want to be said to
                 pid, name = str(body.get("project") or ""), str(body.get("name") or "")
                 if not re.fullmatch(r"[0-9a-f]+", pid) or next((c["climber"] for c in project_clips(pid) if c["name"] == name), None) != user["id"]:
@@ -22006,6 +22063,22 @@ class Handler(BaseHTTPRequestHandler):
                 if not me or me["id"] is None or not ACCOUNTS:
                     return self.send_json({"error": "that needs an account's own token"}, 401)
                 return self.send_json(sharing_of(me))
+            if p == "/api/account/groups":      # the groups it's in or runs, and their members
+                me = self.who()
+                if not me or me["id"] is None or not ACCOUNTS:
+                    return self.send_json({"error": "that needs an account's own token"}, 401)
+                return self.send_json(groups_of(me, self.headers.get("Host")))
+            if p == "/api/groups/link":     # ?code=: the group a link is for, to whoever opened it (to ask if they'll join)
+                if not ACCOUNTS:
+                    return self.send_json({"error": "not found"}, 404)
+                if not join_allowed(self.address_string()):
+                    return self.send_json({"error": "too many tries from here: wait an hour"}, 429)
+                try:
+                    group = ACCOUNTS.linked_group((qs.get("code") or [""])[0])
+                except accounts_mod.Refused as e:
+                    return self.send_json({"error": str(e)}, 404)
+                return self.send_json({"name": group["name"], "admin": (ACCOUNTS.profiles([group["admin"]]) or [None])[0],
+                                       "count": len(group["members"]), "most": accounts_mod.GROUP_MOST})
             if p == "/api/account/projects":    # what this account added, and what it holds against its quota
                 me = self.who()
                 if not me or me["id"] is None:

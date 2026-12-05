@@ -76,6 +76,51 @@ with tempfile.TemporaryDirectory() as tmp:
     assert accounts.RANK["owner"] < accounts.RANK["moderator"] < accounts.RANK["user"] and "CC BY 4.0" in accounts.TERMS
 print("accounts OK")
 
+# --- groups: made by owners, editors and moderators; members added, a link many may join with, at most GROUP_MOST -------
+with tempfile.TemporaryDirectory() as tmp:
+    a = accounts.Accounts(Path(tmp) / "accounts.sqlite")
+    mk = lambda role, name: a.join(a.invite(role, now=1000.0)["code"], name, now=1001.0)["user"]       # noqa: E731
+    mo, ed, us = mk("moderator", "Mo"), mk("editor", "Ed"), mk("user", "Us")
+    assert "made by" in refused(a.make_group, us, "Crew") and "two characters" in refused(a.make_group, mo, " x ")
+    g = a.make_group(mo, "  Tuesday   crew ", now=1002.0)
+    assert g["name"] == "Tuesday crew" and g["admin"] == mo["id"] and g["members"] == [mo["id"]] and g["link"] is None
+    assert a.add_member(g["id"], us["id"], mo["id"], now=1002.5) is False and a.group(g["id"])["members"] == [mo["id"], us["id"]]
+    assert "no such account" in refused(a.add_member, g["id"], "nope", mo["id"])
+    assert [x["id"] for x in a.groups_of(us["id"])] == [g["id"]] and a.groups_of(ed["id"]) == [] and len(a.groups_of(None, every=True)) == 1
+    assert "isn't good" in refused(a.linked_group, "anything", now=1003.0) and "isn't good" in refused(a.join, None, "Al", now=1003.0, group_link="x")
+    code = a.group_link(g["id"], now=1003.0)["link"]
+    assert a.linked_group(code, now=1004.0)["id"] == g["id"]
+    al = a.join(None, "Al", now=1004.0, group_link=code)
+    bea = a.join(None, "Bea", now=1005.0, group_link=code)
+    assert al["user"]["role"] == "user" and al["group"]["id"] == g["id"] and al["full"] is False, "a link works more than once"
+    assert a.group(g["id"])["members"][-2:] == [al["user"]["id"], bea["user"]["id"]] and al["user"]["invited_by"] == "group:" + g["id"]
+    assert "isn't good" in refused(a.join, None, "Late", now=1003.0 + accounts.GROUP_LINK_DAYS * 86400 + 1, group_link=code), "until it runs out"
+    new = a.group_link(g["id"], now=1006.0)["link"]
+    assert new != code and "isn't good" in refused(a.linked_group, code, now=1007.0), "a new link: the one before no longer works"
+    assert a.join_group(ed["id"], new, now=1007.0)[0]["members"][-1] == ed["id"]
+    assert a.join_group(ed["id"], new, now=1008.0)[1] is False and a.group(g["id"])["members"].count(ed["id"]) == 1
+    a.group_link(g["id"], on=False)
+    assert "isn't good" in refused(a.linked_group, new, now=1009.0)
+    # full: refused after GROUP_MOST, told once on filling, and again only after it had room
+    most, accounts.GROUP_MOST = accounts.GROUP_MOST, 6
+    try:
+        code = a.group_link(g["id"], now=1010.0)["link"]
+        assert len(a.group(g["id"])["members"]) == 5 and a.join(None, "Cy", now=1011.0, group_link=code)["full"] is True
+        assert "full" in refused(a.join, None, "Di", now=1012.0, group_link=code) and not [u for u in a.users() if u["name"] == "Di"], "no account made"
+        assert "full" in refused(a.add_member, g["id"], mk("user", "Di")["id"], mo["id"]) and "full" in refused(a.linked_group, code, now=1012.0)
+        assert "admin stays" in refused(a.remove_member, g["id"], mo["id"])
+        a.remove_member(g["id"], us["id"])
+        assert a.add_member(g["id"], us["id"], mo["id"]) is True, "told again: it had room since"
+    finally:
+        accounts.GROUP_MOST = most
+    # an account deleted leaves its groups, and the groups it ran go
+    a.delete(bea["user"]["id"])
+    assert bea["user"]["id"] not in a.group(g["id"])["members"]
+    a.delete(mo["id"])
+    assert a.group(g["id"]) is None and a.groups_of(us["id"]) == []
+    assert len([a.make_group(ed, f"G{i}") for i in range(accounts.GROUPS_MOST)]) and "at most" in refused(a.make_group, ed, "One more")
+print("groups OK")
+
 # --- a set of beta's owner, and who sees it --------------------------------------------------------------------------------
 with tempfile.TemporaryDirectory() as tmp:
     d = Path(tmp)
@@ -302,6 +347,54 @@ with tempfile.TemporaryDirectory() as tmp:
         out = srv.stop()
     assert "account made: Ana (user)" in out
 print("the server's accounts OK")
+
+# --- groups on a running server ------------------------------------------------------------------------------------------
+with tempfile.TemporaryDirectory() as tmp:
+    tmp = Path(tmp)
+    srv = Server(tmp, EDIT_TOKEN="an-editing-token", READ_ONLY="auto", SITE_URL="https://rocks.example/")
+    try:
+        B, A = srv.url, f"http://127.0.0.1:{srv.admin_port}"
+        admin = lambda name, body: req(A, "POST", f"/api/admin/actions/{name}", body)[2]       # noqa: E731
+
+        def join(name: str, role: str = "user") -> tuple[dict, dict]:
+            made = req(B, "POST", "/api/account/join", {"invite": admin("user-invite", {"role": role})["invite"]["code"], "name": name})[2]
+            return made["user"], {"Authorization": f"Bearer {made['token']}"}
+        mo, MO = join("Mo", "moderator")
+        us, US = join("Us")
+        ot, OT = join("Ot", "owner")
+        assert req(B, "POST", "/api/account/groups", {"name": "Crew"}, US)[0] == 400, "a user doesn't make groups"
+        assert req(B, "GET", "/api/account/groups", headers=US)[2] == {"groups": [], "may_make": False, "most": 100}
+        st, _, got = req(B, "POST", "/api/account/groups", {"name": "Crew"}, MO)
+        g = got["groups"][0]
+        assert st == 200 and got["may_make"] and g["manage"] and g["member"] and g["admin"]["name"] == "Mo" and g["link"] is None, got
+        at = f"/api/account/groups/{g['id']}/"
+        assert req(B, "POST", at + "link", {"on": True}, US)[0] == 403, "not Us's group to run"
+        got = req(B, "POST", at + "link", {"on": True}, MO)[2]
+        url = got["groups"][0]["link"]["url"]
+        assert url.startswith("https://rocks.example/?group="), got
+        code = url.split("=", 1)[1]
+        assert req(B, "GET", "/api/groups/link?code=" + code)[2]["name"] == "Crew" and req(B, "GET", "/api/groups/link?code=nope")[0] == 404
+        made = [req(B, "POST", "/api/account/join", {"group": code, "name": n})[2] for n in ("Al", "Bea")]
+        assert all(m["user"]["role"] == "user" for m in made), made
+        st, _, joined = req(B, "POST", "/api/account/groups/join", {"code": code}, US)
+        assert st == 200 and joined["joined"] == "Crew"
+        # a member sees the others, but runs nothing; the site's owner runs every group, in it or not
+        seen = req(B, "GET", "/api/account/groups", headers=US)[2]["groups"][0]
+        assert [u["name"] for u in seen["members"]] == ["Mo", "Al", "Bea", "Us"] and not seen["manage"] and seen["link"] is None, seen
+        assert req(B, "POST", at + "members", {"user": made[0]["user"]["id"], "add": False}, US)[0] == 403
+        owner = req(B, "GET", "/api/account/groups", headers=OT)[2]["groups"][0]
+        assert owner["manage"] and not owner["member"] and owner["link"]["url"] == url
+        assert req(B, "POST", at + "members", {"user": made[0]["user"]["id"], "add": False}, OT)[0] == 200
+        assert req(B, "POST", at + "members", {"user": us["id"], "add": False}, US)[0] == 200, "leaving"
+        assert req(B, "POST", at + "members", {"user": us["id"], "add": True}, MO)[0] == 200
+        assert [u["name"] for u in req(B, "GET", "/api/account/groups", headers=MO)[2]["groups"][0]["members"]] == ["Mo", "Bea", "Us"]
+        req(B, "POST", at + "link", {"on": False}, MO)
+        assert req(B, "POST", "/api/account/join", {"group": code, "name": "Late"})[0] == 400
+        assert req(B, "POST", at + "delete", {}, MO)[0] == 200 and req(B, "GET", "/api/account/groups", headers=US)[2]["groups"] == []
+    finally:
+        out = srv.stop()
+    assert "account made: Al (user) from" in out and "in group Crew" in out
+print("the server's groups OK")
 
 # --- what an account adds: its own, within its quota, meshed last until approved, deleted only by marking -----------------
 import io  # noqa: E402

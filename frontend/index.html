@@ -70,6 +70,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #acctdlg .terms{white-space:pre-line;font-size:12px;color:var(--mute);border:1px solid var(--line);border-radius:6px;padding:8px 10px;margin:0 0 10px;max-height:40vh;overflow:auto}
   #acctdlg .pairqr svg{display:block;zoom:1.5}     /* segno draws it 124 px across, with no viewBox to scale it by */
   #acctdlg .paircode{font:600 20px ui-monospace,Menlo,Consolas,monospace;letter-spacing:1px;user-select:all;overflow-wrap:anywhere}
+  #acctdlg .group{border-top:1px solid var(--line);padding:6px 0;font-size:13px} #acctdlg .group .glink{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
   #acctdlg .added{border-top:1px solid var(--line);padding:6px 0;font-size:13px;gap:6px;flex-wrap:wrap} #acctdlg .added small{color:var(--mute)}
   #me{max-width:12em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   #outdated,#vstale{background:#ffd84d;color:#2a2200;border-color:#e0b800}
@@ -12528,7 +12529,7 @@ function acctDlg(html){
 const termsHtml = () => `<div class="terms" tabindex="0">${esc(accountInfo.terms.text)}</div>`;
 function stripInvite(){
   const u = new URL(location.href);
-  u.searchParams.delete('invite');
+  u.searchParams.delete('invite'); u.searchParams.delete('group');
   history.replaceState(history.state, '', u.pathname + u.search + u.hash);
 }
 // the header's button, and what the page shows an account; the open mesh's beta again, as some sets are its alone to see
@@ -12562,8 +12563,15 @@ async function signOut(){
   try { localStorage.removeItem('bm_token'); } catch {}
   location.reload();
 }
-function openJoin(invite){
-  const dlg = acctDlg(`<p><b>You've been invited to add to this site.</b> Once you've joined, your name at the top of the page
+// invite: an invite's code (from the admin page: once); or group: a group's link's code (anyone's to use, while it lasts)
+async function openJoin(invite, group = null){
+  let to = null;
+  if (group) {
+    try { to = await api('/api/groups/link?code=' + encodeURIComponent(group)); }
+    catch (e) { stripInvite(); return toast(sentence(e.message), 10000); }
+  }
+  const dlg = acctDlg(`<p><b>${to ? `You've been invited to the group ${esc(to.name)}${to.admin ? `, run by ${esc(to.admin.name)}` : ''}, and to add to this site.`
+    : "You've been invited to add to this site."}</b> ${to ? 'Joining makes you an account and puts it in the group. ' : ''}Once you've joined, your name at the top of the page
     opens your account, where you can download the phone app for photographing boulders. Its terms:</p>${termsHtml()}
     <label>The name your photos are credited to<input type="text" class="name" maxlength="40" autocomplete="nickname" autofocus></label>
     ${editor && statusCache.editing === 'token' ? '<p>This browser keeps the site\'s editing token: joining replaces it here with the account\'s.</p>' : ''}
@@ -12573,10 +12581,10 @@ function openJoin(invite){
   const join = async () => {
     go.disabled = true; say.textContent = '';
     try {
-      const made = await api('/api/account/join', { method: 'POST', json: { invite, name: name.value } });
+      const made = await api('/api/account/join', { method: 'POST', json: group ? { group, name: name.value } : { invite, name: name.value } });
       token = made.token; account = made.user;
       const kept = keepToken(token);
-      stripInvite();      // it works once
+      stripInvite();      // it works once (a group's link: done with here)
       try { await acceptTerms(); } catch (e) { toast(sentence(e.message), 8000); }
       if (was && kept) {      // no longer the editor here: the welcome comes once the page is back
         try { sessionStorage.setItem('bm_welcome', '1'); } catch {}
@@ -12590,6 +12598,20 @@ function openJoin(invite){
   };
   go.onclick = join;
   name.onkeydown = ev => { if (ev.key === 'Enter') join(); };
+}
+// a group's link, opened where an account is signed in: whether to join the group
+async function openGroupJoin(code){
+  stripInvite();
+  let to;
+  try { to = await api('/api/groups/link?code=' + encodeURIComponent(code)); } catch (e) { return toast(sentence(e.message), 10000); }
+  const dlg = acctDlg(`<p><b>Join the group ${esc(to.name)}?</b>${to.admin ? ` It's run by ${esc(to.admin.name)}.` : ''} Its members see who else is in it,
+    under your name at the top of the page.</p><p class="err"></p>
+    <div class="row" style="gap:8px;justify-content:flex-end"><button class="sm sec close">Not now</button><button class="sm go">Join as ${esc(account.name)}</button></div>`);
+  dlg.querySelector('.go').onclick = async ev => {
+    ev.target.disabled = true;
+    try { const r = await api('/api/account/groups/join', { method: 'POST', json: { code } }); dlg.close(); toast(`You're in ${r.joined} now.`, 5000); }
+    catch (e) { dlg.querySelector('.err').textContent = sentence(e.message); ev.target.disabled = false; }
+  };
 }
 // what a new account is shown once it's joined (and accepted the terms): where its account is, and the phone app
 function openWelcome(){
@@ -12845,6 +12867,52 @@ async function showSharing(dlg, got = null){
       change('/api/account/shares', { user: u.id, share: true });
   }));
 }
+// the groups the account is in, with their members; for those it runs (the site's owner: every one), adding and taking
+// people out, the group's link, and deleting it; and a new group, for an owner, editor or moderator
+async function showGroups(dlg, got = null){
+  const el = dlg.querySelector('.groups');
+  if (!el) return;
+  try { got ||= await api('/api/account/groups'); } catch (e) { el.innerHTML = `<p>${esc(e.message)}</p>`; return; }
+  const day = t => new Date(t * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' });
+  el.innerHTML = (got.groups.map((g, i) => `<div class="group" data-i="${i}"><p style="margin:0 0 4px"><b>${esc(g.name)}</b>
+      <span class="meta">${g.members.length}/${got.most}${g.admin ? `, run by ${esc(g.admin.name)}` : ''}</span></p>
+    <div class="row gm" style="gap:4px;flex-wrap:wrap">${g.members.map(u => userChip(u, g.manage && u.id !== g.admin?.id ? 'Take them out of the group' : null)).join('')}</div>
+    ${g.manage ? `<div class="gadd"></div>
+      <p style="margin:6px 0 4px">${g.link ? `Invite link, for anyone to join with (more than once), until ${day(g.link.expires)}:
+        <input type="text" class="glink" readonly value="${esc(g.link.url)}"></p>
+        <div class="row" style="gap:6px;flex-wrap:wrap"><button class="sm sec gcopy">Copy</button><button class="sm sec gnew" title="The link before it stops working">New link</button><button class="sm sec goff">Turn the link off</button><button class="sm sec gdel">Delete group</button></div>`
+      : `No invite link.</p><div class="row" style="gap:6px;flex-wrap:wrap"><button class="sm sec gnew">Make an invite link</button><button class="sm sec gdel">Delete group</button></div>`}`
+    : g.member ? '<div class="row" style="justify-content:flex-end"><button class="sm sec gleave">Leave</button></div>' : ''}</div>`).join('')
+    || (got.may_make ? '' : '<p class="meta">You\'re in no groups.</p>'))
+    + (got.may_make ? `<div class="row" style="gap:6px;margin-top:6px"><input type="text" class="gname" maxlength="40" placeholder="A new group's name" style="flex:1;margin:0"><button class="sm sec gmake">Make group</button></div>` : '');
+  bindUserChips(el);
+  const change = async (path, json, ok) => {
+    try { await showGroups(dlg, await api(path, { method: 'POST', json })); if (ok) toast(ok, 3000); }
+    catch (e) { toast(sentence(e.message), 6000); }
+  };
+  el.querySelectorAll('.group').forEach(row => {
+    const g = got.groups[row.dataset.i], at = `/api/account/groups/${g.id}/`;
+    row.querySelectorAll('.gm .uchip').forEach(c => c.querySelector('button.x')?.addEventListener('click', () => {
+      const u = profiles.get(c.dataset.uid);
+      if (confirm(`Take ${u?.name || 'them'} out of ${g.name}?`)) change(at + 'members', { user: c.dataset.uid, add: false });
+    }));
+    row.querySelector('.gadd')?.append(userPicker('Add someone…', u => change(at + 'members', { user: u.id, add: true }, `${u.name} is in ${g.name} now`)));
+    row.querySelector('.gcopy')?.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(g.link.url); toast('Copied', 1500); } catch { row.querySelector('.glink').select(); }
+    });
+    row.querySelector('.gnew')?.addEventListener('click', () => {
+      if (!g.link || confirm('Make a new link? The one before it stops working.')) change(at + 'link', { on: true });
+    });
+    row.querySelector('.goff')?.addEventListener('click', () => { if (confirm('Turn the link off? No one can join with it then.')) change(at + 'link', { on: false }); });
+    row.querySelector('.gdel')?.addEventListener('click', () => {
+      if (confirm(`Delete ${g.name}? Its members' accounts stay; only the group goes.`)) change(at + 'delete', {});
+    });
+    row.querySelector('.gleave')?.addEventListener('click', () => {
+      if (confirm(`Leave ${g.name}? Coming back takes its invite link, or its admin adding you.`)) change(at + 'members', { user: account.id, add: false });
+    });
+  });
+  el.querySelector('.gmake')?.addEventListener('click', () => change('/api/account/groups', { name: el.querySelector('.gname').value }));
+}
 function openAccount(){
   const role = account.role === 'user' ? '' : ` (${account.role === 'owner' ? "the site's owner" : account.role === 'editor' ? 'an editor' : esc(account.role)})`;
   const dlg = acctDlg(`<p>Signed in as <b>${esc(account.name)}</b>${role}: what you add is credited to this name.</p>
@@ -12855,6 +12923,7 @@ function openAccount(){
           : `<label class="row" style="gap:4px">${say} <input type="number" class="${cls}" min="100" max="${most}" step="1" style="width:5em" value="${account[key] ?? ''}"> cm</label>`).join('\n        ')}</div>
         <small class="meta">Anyone can see these. They size the meshes of videos you're said to climb in.</small></div></div>
     <p style="margin-bottom:4px"><b>Sharing</b></p><div class="sharing" style="margin:0 0 10px"><p>Loading…</p></div>
+    <p style="margin-bottom:4px"><b>Groups</b></p><div class="groups" style="margin:0 0 10px"><p>Loading…</p></div>
     <label class="row" style="gap:6px;margin:0 0 10px" title="Each set can be changed on its own, under it in the list of beta over the view">New beta I add shows
       <select class="betavis">${BETA_VIS.map(([v, say]) => `<option value="${v}" ${betaVis() === v ? 'selected' : ''}>${v === 'anon' ? 'Anonymously (as anonymous-1, anonymous-2…)' : v === 'private' ? 'Only me and people I share with (its holds still guide captures, unnamed)' : say}</option>`).join('')}</select></label>
     <label class="row" style="gap:6px;margin:0 0 10px"><input type="checkbox" class="upanon" ${account.uploads_anon !== false ? 'checked' : ''}> Show what I upload to others as from "anonymous", not under my name (editors still see whose it is)</label>
@@ -12873,6 +12942,7 @@ function openAccount(){
   bindApps(dlg);
   bindProfile(dlg);
   showSharing(dlg);
+  showGroups(dlg);
   showMyGyms(dlg);
   showAdded(dlg);
   dlg.querySelector('.out').onclick = () => { if (confirm('Sign out of this browser? Signing in again needs a code from another of your devices, or a new invite.')) signOut(); };
@@ -12941,7 +13011,7 @@ if (isOwner() && PAGE_BUILD && !APP && !embedMode && !thumbMode) {
   setInterval(checkAll, 60000);
   document.addEventListener('visibilitychange', checkAll);
 }
-const inviteCode = new URLSearchParams(location.search).get('invite');
+const inviteCode = new URLSearchParams(location.search).get('invite'), groupCode = new URLSearchParams(location.search).get('group');
 if (statusCache.editing === 'token' && !thumbMode && !embedMode) {      // accounts are only on a site with an editing token
   try {
     accountInfo = await api('/api/account');
@@ -12982,6 +13052,8 @@ if (accountInfo) {
   try { welcome = sessionStorage.getItem('bm_welcome') === '1'; sessionStorage.removeItem('bm_welcome'); } catch {}
   if (account && !account.accepted) openTerms(welcome);
   else if (inviteCode && !account) openJoin(inviteCode);
+  else if (groupCode && !account) openJoin(null, groupCode);
+  else if (groupCode && account) openGroupJoin(groupCode);
   else if (account && welcome) openWelcome();
   // the phone app's prompt to sign in opened the site here (app/shared SignInHelp.link()): the account's panel, with its
   // "Sign the app in"; or, in a browser that isn't signed in, where to go instead
@@ -12992,7 +13064,7 @@ if (accountInfo) {
     <p>Joined on a computer or another phone? There, press your name, then <i>Sign in another device</i>, and type its code in the app.</p>
     <div class="row" style="justify-content:flex-end"><button class="sm close">Close</button></div>`);
 }
-else if (inviteCode && !thumbMode && !embedMode) toast('This copy of the site has no accounts to join.', 8000);
+else if ((inviteCode || groupCode) && !thumbMode && !embedMode) toast('This copy of the site has no accounts to join.', 8000);
 if (statusCache.admin) { $('#admin').style.display = ''; $('#admin').onclick = openAdmin; }
 if (isOwner() && !APP && !embedMode && !thumbMode) setupHalo();
 if (/^https:\/\/\S+$/.test(statusCache.donate_url || '')) { $('#donate').href = $('#hdonate').href = statusCache.donate_url; $('#donatebox').hidden = $('#hdonate').hidden = false; }   // the admin page's site.donate_url

@@ -24,6 +24,11 @@ in) and its icon. An account may share everything it adds with others it picks b
 kept from visitors, their photos and videos, and its beta set to show to it alone. It may also let others see one
 project of its own (`grants`): that upload's mesh, photos and videos, and their beta.
 
+Groups: an owner, editor or moderator may make one, and is its admin (as the site's owner is of every group): they add
+and remove its members, and may give it a link (GROUP_LINK_DAYS, until a new one or none takes its place) that anyone
+may use, more than once: it makes an account and puts it in the group, or puts an account already signed in there. A
+group has GROUP_MOST members at most. Its members see who else is in it; being in one changes nothing else yet.
+
 Kept in its own database (data/accounts.sqlite), as machines' and volunteers' are.
 """
 from __future__ import annotations
@@ -44,6 +49,10 @@ NAME_MAX = 40
 GYMS_MOST = 12      # gyms an account may list as its own
 BETA_VIS = ("named", "anon", "private")      # how a set of beta shows: to everyone under its owner's name, to everyone anonymously, to its owner and those it shares with (shares)
 INVITE_DAYS = 14
+GROUP_MOST = 100            # members of one group, its admin among them
+GROUPS_MOST = 20            # groups one account may make
+GROUP_LINK_DAYS = 30
+GROUP_MAKERS = ("owner", "editor", "moderator")
 PAIR_SECONDS = 600
 HEIGHT_CM = (100, 230)      # an account's height and wingspan as it may give them, cm
 SPAN_CM = (100, 250)
@@ -98,6 +107,12 @@ class Accounts:
                 CREATE TABLE IF NOT EXISTS shares(owner TEXT, with_id TEXT, created REAL, PRIMARY KEY(owner, with_id));
                 -- user_id may see one project (an upload) of another's, as its account (or an editor, by) said
                 CREATE TABLE IF NOT EXISTS grants(project TEXT, user_id TEXT, by TEXT, created REAL, PRIMARY KEY(project, user_id));
+                -- link: a code anyone may join with, until link_expires (kept as it is, to be shown to its admin again);
+                -- full_told: the site's owner was told it filled, since it last had room
+                CREATE TABLE IF NOT EXISTS groups(id TEXT PRIMARY KEY, name TEXT, admin TEXT, created REAL, link TEXT UNIQUE,
+                    link_expires REAL, full_told INTEGER DEFAULT 0);
+                CREATE TABLE IF NOT EXISTS group_members(group_id TEXT, user_id TEXT, added_by TEXT, created REAL,
+                    PRIMARY KEY(group_id, user_id));
             """)
             have = {r[1] for r in con.execute("PRAGMA table_info(users)")}
             if "mesh_next" not in have:
@@ -162,28 +177,39 @@ class Accounts:
         with self.lock, self._con() as con:
             return con.execute("DELETE FROM invites WHERE substr(hash, 1, 8)=? AND used_by IS NULL", (invite_id,)).rowcount > 0
 
-    def join(self, code, name, label: str | None = None, now: float | None = None) -> dict:
-        """Make an account from an invite. Returns {token, user}.
+    def join(self, code, name, label: str | None = None, now: float | None = None, group_link=None) -> dict:
+        """Make an account from an invite, or from a group's link (group_link, instead of code). Returns {token, user},
+        and with a group's link {group: group_of()'s, full: whether this filled it}.
 
         Raises:
-            Refused: the invite isn't one, was used or has run out; or the name is too short or taken.
+            Refused: the invite isn't one, was used or has run out (or the group's link, or its group is full); or the
+                name is too short or taken.
         """
         now = time.time() if now is None else now
         name = clean_name(name)
         token, uid = secrets.token_urlsafe(32), secrets.token_hex(6)
+        group = full = None
         with self.lock, self._con() as con:
-            inv = con.execute("SELECT * FROM invites WHERE hash=?", (_hash(str(code or "")),)).fetchone()
-            if inv is None or inv["used_by"] or inv["expires"] <= now:
-                raise Refused("that invite isn't good: it was used already, has run out, or was mistyped")
+            if group_link is not None:
+                group = self._linked(con, group_link, now)
+                inv = {"role": "user", "areas": None, "hash": "group:" + group["id"]}
+            else:
+                inv = con.execute("SELECT * FROM invites WHERE hash=?", (_hash(str(code or "")),)).fetchone()
+                if inv is None or inv["used_by"] or inv["expires"] <= now:
+                    raise Refused("that invite isn't good: it was used already, has run out, or was mistyped")
             if con.execute("SELECT 1 FROM users WHERE lower(name)=lower(?)", (name,)).fetchone():
                 raise Refused("that name is taken. If it's yours, you have an account already, and this invite isn't needed: "
                               "sign in instead, with a code from a device where you're signed in (your name at the top of "
                               "the site, then Sign in another device). Otherwise, pick another name")
             con.execute("INSERT INTO users(id, name, role, areas, created, invited_by, last_seen) VALUES(?,?,?,?,?,?,?)",
-                        (uid, name, inv["role"], inv["areas"], now, inv["hash"][:8], now))
-            con.execute("UPDATE invites SET used_by=?, used_at=? WHERE hash=?", (uid, now, inv["hash"]))
+                        (uid, name, inv["role"], inv["areas"], now, inv["hash"][:8] if group is None else inv["hash"], now))
+            if group is None:
+                con.execute("UPDATE invites SET used_by=?, used_at=? WHERE hash=?", (uid, now, inv["hash"]))
+            else:
+                full = self._add(con, group["id"], uid, None, now)
             con.execute("INSERT INTO tokens(hash, user_id, label, created, last_seen) VALUES(?,?,?,?,?)", (_hash(token), uid, (label or "")[:60] or None, now, now))
-        return {"token": token, "user": self.get(uid)}
+        made = {"token": token, "user": self.get(uid)}
+        return made if group is None else {**made, "group": self.group(group["id"]), "full": full}
 
     # ---- who a request is from -----------------------------------------------------------------------------------------
     def get(self, uid: str) -> dict | None:
@@ -266,8 +292,11 @@ class Accounts:
         if user is None:
             raise Refused("there's no such account")
         with self.lock, self._con() as con:
-            for table in ("tokens", "pairings", "grants"):
+            for table in ("tokens", "pairings", "grants", "group_members"):
                 con.execute(f"DELETE FROM {table} WHERE user_id=?", (uid,))
+            for (gid,) in con.execute("SELECT id FROM groups WHERE admin=?", (uid,)).fetchall():
+                con.execute("DELETE FROM group_members WHERE group_id=?", (gid,))
+                con.execute("DELETE FROM groups WHERE id=?", (gid,))
             con.execute("DELETE FROM shares WHERE owner=? OR with_id=?", (uid, uid))
             con.execute("DELETE FROM users WHERE id=?", (uid,))
             self._seen.clear()
@@ -386,6 +415,106 @@ class Accounts:
             got = self._seen[uid] = (frozenset(self.shared_with(uid)),
                                      frozenset(r["project"] for r in self._q("SELECT project FROM grants WHERE user_id=?", uid)))
         return got
+
+    # ---- groups ---------------------------------------------------------------------------------------------------------
+    def make_group(self, admin: dict, name, now: float | None = None) -> dict:
+        """A new group, of which admin (an owner's, editor's or moderator's account) is the admin and first member."""
+        if not admin or admin.get("id") is None or admin.get("role") not in GROUP_MAKERS:
+            raise Refused("groups are made by the site's owner, editors and moderators")
+        name = " ".join(str(name or "").split())[:NAME_MAX]
+        if len(name) < 2:
+            raise Refused("a group's name is two characters at least")
+        now = time.time() if now is None else now
+        gid = secrets.token_hex(6)
+        with self.lock, self._con() as con:
+            if con.execute("SELECT COUNT(*) FROM groups WHERE admin=?", (admin["id"],)).fetchone()[0] >= GROUPS_MOST:
+                raise Refused(f"{GROUPS_MOST} groups at most, for one account")
+            con.execute("INSERT INTO groups(id, name, admin, created) VALUES(?,?,?,?)", (gid, name, admin["id"], now))
+            self._add(con, gid, admin["id"], admin["id"], now)
+        return self.group(gid)
+
+    def group(self, gid) -> dict | None:
+        """A group: {id, name, admin, created, link, link_expires, members (ids, in the order they joined)}."""
+        row = self._q("SELECT * FROM groups WHERE id=?", str(gid or ""), one=True)
+        if row is None:
+            return None
+        row["members"] = [r["user_id"] for r in self._q("SELECT user_id FROM group_members WHERE group_id=? ORDER BY created", row["id"])]
+        return row
+
+    def groups_of(self, uid: str | None, every: bool = False) -> list[dict]:
+        """The groups an account is in or is the admin of (or every one), newest first: group()s."""
+        rows = self._q("SELECT id FROM groups ORDER BY created DESC") if every else self._q(
+            "SELECT id FROM groups WHERE admin=? OR id IN (SELECT group_id FROM group_members WHERE user_id=?) ORDER BY created DESC", uid, uid)
+        return [g for g in (self.group(r["id"]) for r in rows) if g]
+
+    def _add(self, con, gid: str, uid: str, by: str | None, now: float) -> bool:
+        """Put an account in a group (in con's transaction). Whether that filled it, for the first time since it last
+        had room: the site's owner is to be told. Raises Refused if it's full."""
+        if con.execute("SELECT 1 FROM group_members WHERE group_id=? AND user_id=?", (gid, uid)).fetchone():
+            return False
+        if con.execute("SELECT COUNT(*) FROM group_members WHERE group_id=?", (gid,)).fetchone()[0] >= GROUP_MOST:
+            raise Refused(f"that group is full ({GROUP_MOST} people): ask whoever runs it")
+        con.execute("INSERT INTO group_members(group_id, user_id, added_by, created) VALUES(?,?,?,?)", (gid, uid, by, now))
+        if con.execute("SELECT COUNT(*) FROM group_members WHERE group_id=?", (gid,)).fetchone()[0] < GROUP_MOST:
+            return False
+        return con.execute("UPDATE groups SET full_told=1 WHERE id=? AND full_told=0", (gid,)).rowcount > 0
+
+    def add_member(self, gid: str, uid: str, by: str | None, now: float | None = None) -> bool:
+        """Put an account in a group: whether that filled it (_add())."""
+        other = self.get(uid)
+        if other is None or other["disabled"]:
+            raise Refused("there's no such account")
+        with self.lock, self._con() as con:
+            if not con.execute("SELECT 1 FROM groups WHERE id=?", (gid,)).fetchone():
+                raise Refused("there's no such group")
+            return self._add(con, gid, uid, by, time.time() if now is None else now)
+
+    def remove_member(self, gid: str, uid: str) -> None:
+        """Take an account out of a group. Its admin stays: the group is deleted instead."""
+        group = self.group(gid)
+        if group is None:
+            raise Refused("there's no such group")
+        if group["admin"] == uid:
+            raise Refused("a group's admin stays in it: delete the group instead")
+        with self.lock, self._con() as con:
+            con.execute("DELETE FROM group_members WHERE group_id=? AND user_id=?", (gid, uid))
+            if con.execute("SELECT COUNT(*) FROM group_members WHERE group_id=?", (gid,)).fetchone()[0] < GROUP_MOST:
+                con.execute("UPDATE groups SET full_told=0 WHERE id=?", (gid,))
+
+    def delete_group(self, gid: str) -> None:
+        with self.lock, self._con() as con:
+            con.execute("DELETE FROM group_members WHERE group_id=?", (gid,))
+            con.execute("DELETE FROM groups WHERE id=?", (gid,))
+
+    def group_link(self, gid: str, on: bool = True, days: float = GROUP_LINK_DAYS, now: float | None = None) -> dict | None:
+        """A new link for a group (the one before it no longer works), or none: the group as it is then."""
+        now = time.time() if now is None else now
+        self._q("UPDATE groups SET link=?, link_expires=? WHERE id=?", secrets.token_urlsafe(12) if on else None,
+                now + days * 86400 if on else None, gid)
+        return self.group(gid)
+
+    def _linked(self, con, code, now: float) -> dict:
+        """The group a link is for (in con's transaction). Raises Refused if it isn't one now, or its group is full."""
+        row = con.execute("SELECT * FROM groups WHERE link=?", (str(code or ""),)).fetchone() if code else None
+        if row is None or (row["link_expires"] or 0) <= now:
+            raise Refused("that group's link isn't good: a new one was made, it has run out, or it was mistyped")
+        if con.execute("SELECT COUNT(*) FROM group_members WHERE group_id=?", (row["id"],)).fetchone()[0] >= GROUP_MOST:
+            raise Refused(f"that group is full ({GROUP_MOST} people): ask whoever runs it")
+        return dict(row)
+
+    def linked_group(self, code, now: float | None = None) -> dict:
+        """The group a link is for, if it's good now (group()). Raises Refused as _linked()."""
+        with self.lock, self._con() as con:
+            gid = self._linked(con, code, time.time() if now is None else now)["id"]
+        return self.group(gid)
+
+    def join_group(self, uid: str, code, now: float | None = None) -> tuple[dict, bool]:
+        """An account already signed in uses a group's link: (the group, whether that filled it)."""
+        now = time.time() if now is None else now
+        with self.lock, self._con() as con:
+            gid = self._linked(con, code, now)["id"]
+            full = self._add(con, gid, uid, None, now)
+        return self.group(gid), full
 
 
 def may_moderate(user: dict | None, area: str | None) -> bool:
