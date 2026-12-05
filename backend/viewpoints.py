@@ -103,6 +103,9 @@ def _room(mesh_dir: Path) -> None:
     """Raise MemoryError if beta.Mesh of this mesh wouldn't fit in the memory free here."""
     import meshclean
     path = meshclean.mesh_file(mesh_dir)
+    if not path and (mesh_dir / "mesh.ply").exists():
+        from beta import ply_room
+        ply_room(mesh_dir / "mesh.ply", RAY_BYTES_PER_FACE)
     free = meshclean.memory_free()
     if path and free is not None:
         need = path.stat().st_size + meshclean.faces_in(path) * (meshclean.BYTES_PER_FACE + RAY_BYTES_PER_FACE)

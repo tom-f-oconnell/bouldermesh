@@ -196,6 +196,27 @@ PLY_TYPES = {"char": "i1", "int8": "i1", "uchar": "u1", "uint8": "u1", "short": 
              "double": "f8", "float64": "f8"}
 
 
+def ply_faces(path: Path) -> int:
+    """How many faces a PLY's header says it has."""
+    with open(path, "rb") as f:
+        head = f.read(4096).split(b"end_header")[0].decode("ascii", "replace")
+    return next((int(ln.split()[2]) for ln in head.splitlines() if ln.startswith("element face ")), 0)
+
+
+def ply_room(path: Path, more_per_face: int = 0) -> None:
+    """Raise MemoryError if a PLY (and more_per_face bytes a face of what's made of it) wouldn't fit in the memory free
+    here: a capture whose texturing failed kept a mesh.ply of 25M faces, read at every start by the pictures' and the
+    lines' threads, and the 4 GB server ran out of memory every ~75 s (Dec 4)."""
+    import meshclean
+    free = meshclean.memory_free()
+    if free is None:
+        return
+    need = path.stat().st_size + ply_faces(path) * (meshclean.BYTES_PER_FACE + more_per_face)
+    if need > 0.8 * free:
+        why = f"{ply_faces(path) / 1e6:.1f}M faces would need ~{need / 2**30:.1f} GB, and {free / 2**30:.1f} GB is free"
+        raise MemoryError(f"{path.name} is too big to read here: {why}")
+
+
 def read_ply(path: Path):
     """A PLY mesh's vertex positions and triangles (polygons split into fans): binary or ASCII, with any other
     vertex properties, and faces whose only property is their list of vertices, as OpenMVS writes them."""
@@ -269,6 +290,7 @@ def geometry(mesh_dir: Path):
     if path:
         V, F, _ = meshclean._geometry(*meshclean._read_glb(path))
     elif (mesh_dir / "mesh.ply").exists():
+        ply_room(mesh_dir / "mesh.ply")
         V, F = read_ply(mesh_dir / "mesh.ply")
     else:
         raise ValueError("no GLB or PLY mesh to read")
