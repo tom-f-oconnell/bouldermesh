@@ -2209,6 +2209,44 @@ for why, same in (("MESH_RULES changed", {"rules": server.MESH_RULES - 1, "finge
     assert board.q("SELECT live, outcome FROM machine_jobs WHERE id=?", job.id, one=True) == {"live": 0, "outcome": "gone"}
     assert f"dropping job {job.id} from before the restart: {why}" in (pdir / "job.log").read_text(), why
 assert not board.jobs, "and the new one, which no machine took, gone too"
+
+# its mesh come back, and the server stopped before the job was done (as on Dec 4, 2026, out of memory in what follows):
+# the job, taken up again, carries on from that mesh, with no job left on any machine, and makes nothing again
+class Stopped(BaseException):
+    pass
+
+
+def stop(mid, log):
+    raise Stopped()
+
+
+job = kept({"rules": server.MESH_RULES, "fingerprint": fp})
+saved_clean, server.clean_mesh = server.clean_mesh, stop
+try:
+    server.run_reconstruct(pid, internet=True, resume=True)
+    raise AssertionError("it stopped")
+except Stopped:
+    pass
+server.clean_mesh = saved_clean
+made = json.loads((pdir / server.MADE_FILE).read_text())["mesh"]
+assert server.q("SELECT source FROM meshes WHERE id=?", made, one=True)["source"] == f"project:{pid}"
+assert not board.jobs, "its job is through"
+again = server.run_reconstruct(pid, internet=True, resume=True)
+assert again == made and (server.MESHES / made / "mesh.ply").read_text() == "kept ply", (again, made)
+assert server.q("SELECT COUNT(*) n FROM meshes WHERE source=?", f"project:{pid}", one=True)["n"] == 2, "one row for it, not two"
+assert server.q("SELECT status, mesh_id FROM projects WHERE id=?", pid, one=True) == {"status": "done", "mesh_id": made}
+assert not (pdir / server.MADE_FILE).exists() and f"its mesh {made} was made before the restart" in (pdir / "job.log").read_text()
+# made before, but gone since: made again, as from the start (no machine here takes it); nor kept by a fresh start
+(pdir / server.MADE_FILE).write_text(json.dumps({"mesh": "000000000000", "file": "mesh.ply", "demo": False, "carried": False}))
+for resume in (True, False):
+    try:
+        server.run_reconstruct(pid, internet=True, resume=resume)
+        raise AssertionError("no machine here to take the new job")
+    except server.compute.ComputeUnavailable:
+        pass
+assert not (pdir / server.MADE_FILE).exists(), "a fresh start forgets it"
+for j in list(board.jobs.values()):
+    board._drop(j)
 (server._local_meshing, server._executor, server.pullwork.POLL) = saved
 print("meshing on a machine taken up after a restart OK")
 

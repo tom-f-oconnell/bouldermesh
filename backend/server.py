@@ -8028,6 +8028,30 @@ def mark_holds(pid: str, log) -> None:
         log(f"occlusion: nothing near the {plural(len(rec.get('marked') or []), 'hold')} being captured is taken for a person, in {plural(len(discs), 'photo')}")
 
 
+MADE_FILE = "made.json"     # in a project's folder: the mesh its job made, from when it came back until the job's done
+
+
+def made_now(pid: str, mid: str, name: str, demo: bool, carried: bool) -> None:
+    """Note that a project's job has made its mesh, so that a restart before the job's done carries on from it
+    (made_already()) rather than making it again: on Dec 4, 2026 The Crack V4's (25.7M faces) came back after 21 h on
+    hal-3, the server ran out of memory in what follows and restarted, and its Retry meshed it again from scratch."""
+    tmp = PROJECTS / pid / (MADE_FILE + ".tmp")
+    tmp.write_text(json.dumps({"mesh": mid, "file": name, "demo": bool(demo), "carried": bool(carried), "at": time.time()}))
+    tmp.replace(PROJECTS / pid / MADE_FILE)
+
+
+def made_already(pid: str) -> dict | None:
+    """The mesh a project's job made before a restart cut it short (made_now()), if it's still there and isn't already
+    some other project's: {mesh, file, demo, carried}."""
+    rec = _read_json(PROJECTS / pid / MADE_FILE)
+    if not isinstance(rec, dict) or not isinstance(rec.get("mesh"), str) or not isinstance(rec.get("file"), str):
+        return None
+    row = q("SELECT source FROM meshes WHERE id=?", rec["mesh"], one=True)
+    if not (MESHES / rec["mesh"] / rec["file"]).is_file() or row and row["source"] != f"project:{pid}":
+        return None
+    return {"mesh": rec["mesh"], "file": rec["file"], "demo": bool(rec.get("demo")), "carried": bool(rec.get("carried"))}
+
+
 def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = None, resume: bool = False,
                     keep_better: bool = True, add_to: str | None = None, from_kept: str | None = None) -> str | None:
     """Make a project's mesh.
@@ -8069,7 +8093,9 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
         work = pdir / "work"
         if not resume:
             shutil.rmtree(work, ignore_errors=True)
-        mid = new_id()
+            (pdir / MADE_FILE).unlink(missing_ok=True)
+        made_before = made_already(pid) if resume else None
+        mid = made_before["mesh"] if made_before else new_id()
         remote = bool(_executor) and (current_worker().remote or not _local_meshing)
         if not remote and not _local_meshing:
             raise compute.ComputeUnavailable("this server meshes nothing itself (Reconstructions at once on this server is 0), "
@@ -8082,14 +8108,20 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
         tracker.at("machine" if remote else "server")
         # on machines that connect here, the job outlasts a restart, and is taken up again under the same rules and inputs
         same = {"same": job_identity(inputs, add_to, from_kept)} if remote and _executor is MACHINES else {}
-        kept = kept_for_add(add_to, pdir, remote, log) if add_to else kept_cameras(from_kept, pdir, remote, log) if from_kept else None
-        try:
-            mesh_path, demo = build(pdir / "photos", work, MESHES / mid, log, USE_GPU, internet=internet, tracker=tracker, **same,
-                                    **({"kept": kept} if kept and from_kept else {"add_to": kept} if kept else {}))
-        finally:
-            if kept is not None and kept.parent == pdir:
-                shutil.rmtree(kept, ignore_errors=True)
-        carried = carry_kept(from_kept, mid, log) if from_kept else False
+        if made_before:     # its mesh came back before a restart cut short what follows: that carries on, with nothing made again
+            mesh_path, demo, carried = MESHES / mid / made_before["file"], made_before["demo"], made_before["carried"]
+            log(f"its mesh {mid} was made before the restart (and its reconstruction and features kept with it): carrying on "
+                f"from there, not making it again")
+        else:
+            kept = kept_for_add(add_to, pdir, remote, log) if add_to else kept_cameras(from_kept, pdir, remote, log) if from_kept else None
+            try:
+                mesh_path, demo = build(pdir / "photos", work, MESHES / mid, log, USE_GPU, internet=internet, tracker=tracker, **same,
+                                        **({"kept": kept} if kept and from_kept else {"add_to": kept} if kept else {}))
+            finally:
+                if kept is not None and kept.parent == pdir:
+                    shutil.rmtree(kept, ignore_errors=True)
+            carried = carry_kept(from_kept, mid, log) if from_kept else False
+            made_now(pid, mid, mesh_path.name, demo, carried)
         broken = pipeline.glb_problem(mesh_path) if mesh_path.suffix == ".glb" else None
         if broken:      # a machine on an older image doesn't look (pipeline.IncompleteOutput): kept aside, as a flat one is
             aside = pdir / "incomplete-mesh"
@@ -8107,9 +8139,10 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
             raise RuntimeError(f"its mesh is flat ({how}): a photo on a card, not a rock, as when its photos are placed so "
                                f"that none agree, or are of a picture; kept in its project's {aside.name}/, not as a mesh")
         proj = q("SELECT name, climb_id, mesh_id, kind, boulder FROM projects WHERE id=?", pid, one=True)
-        q("INSERT INTO meshes(id,name,filename,source,created,size,demo,lat,lng,boulder,rules) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-          mid, mesh_name(proj["name"]), mesh_path.name, f"project:{pid}", time.time(), mesh_path.stat().st_size, int(demo),
-          *boulder_place(proj["boulder"]), proj["boulder"] if proj["kind"] == "boulder" else None, MESH_RULES, write=True)
+        if not q("SELECT 1 FROM meshes WHERE id=?", mid, one=True):
+            q("INSERT INTO meshes(id,name,filename,source,created,size,demo,lat,lng,boulder,rules) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+              mid, mesh_name(proj["name"]), mesh_path.name, f"project:{pid}", time.time(), mesh_path.stat().st_size, int(demo),
+              *boulder_place(proj["boulder"]), proj["boulder"] if proj["kind"] == "boulder" else None, MESH_RULES, write=True)
         note_fallbacks(mid, proj["name"], pid, "a machine" if remote else "this server")
         if carried:
             carry_fallbacks(from_kept, mid)
@@ -8178,6 +8211,7 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
         keep_timings(mid, pid, started, log_from, tracker, remote)
         log("done")
         q("UPDATE projects SET status='done', mesh_id=?, demo=? WHERE id=?", current, int(demo), pid, write=True)
+        (pdir / MADE_FILE).unlink(missing_ok=True)
         q("UPDATE campaign_items SET status='done', mesh_id=?, retry=0, note=NULL, updated=? WHERE project_id=? AND status IN ('failed','hidden')",
           current, time.time(), pid, write=True)   # made by hand since its area gave up on it, or its mesh was hidden
         if not demo and not worse:
