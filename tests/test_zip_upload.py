@@ -121,15 +121,24 @@ try:
         provenance.save(mesh, server.PROJECTS / pid)
         got = beta.videos(mesh)
         assert list(got) == [url] and len(got[url]["frames"]) == 3 and got[url]["title"] == "lead.mp4", got
-        # sent again under the same name: kept beside the first
-        video.write_bytes((server.PROJECTS / pid / "clips" / "lead.mp4").read_bytes())
+        # sent again, the same video: left out, under any name
+        for name in ("lead.mp4", "other.mp4"):
+            again_ = server.PROJECTS / pid / "videos" / name
+            again_.write_bytes((server.PROJECTS / pid / "clips" / "lead.mp4").read_bytes())
+            server.frames_from_video(pid, again_)
+            assert not again_.exists() and sorted(p.name for p in (server.PROJECTS / pid / "clips").iterdir()) == ["lead.mp4"]
+        assert len(list((server.PROJECTS / pid / "photos").glob("vid_*.jpg"))) == len(frames)
+        # another video under the same name: kept beside the first
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=160x120:rate=10:duration=3",
+                        "-pix_fmt", "yuv420p", str(video)], check=True)
         server.frames_from_video(pid, video)
         assert (server.PROJECTS / pid / "clips" / "lead_2.mp4").is_file()
         again = sorted(p.name for p in (server.PROJECTS / pid / "photos").glob("vid_*.jpg"))
-        assert len(again) == 2 * len(frames), "its frames beside the first's"
+        assert len(again) > len(frames) and set(frames) <= set(again), "its frames beside the first's"
         print("video frames OK")
 
-        # who sees its beta and may play it: the video private until its uploader says, the beta as their account's
+        (server.PROJECTS / pid / "clips" / "lead_2.mp4").unlink()
+        # who sees its beta and may play it: whoever sees its upload, the beta as their account's
         server.q("UPDATE projects SET user_id='u1' WHERE id=?", pid, write=True)
         users = {"u1": {"id": "u1", "name": "Rye", "beta_vis": None}}
         real_accounts = server.ACCOUNTS
@@ -140,17 +149,19 @@ try:
                                     {"url": "https://www.youtube.com/watch?v=bbbbbbbbbbb", "tag": "t2"}]}
                 return server.uploaded_beta(found, "m1", me, editor)["videos"]
             v = seen()
-            assert len(v) == 2 and v[0]["uploader"] == "Rye" and v[0]["play"] is None and not v[0]["video_public"], v
+            assert len(v) == 2 and v[0]["uploader"] == "Rye" and v[0]["play"] is None, "kept from visitors (in no area): not played"
             assert seen({"id": "u1"})[0]["play"].startswith("/api/meshes/m1/beta/video/t1?"), "its uploader plays it"
             assert seen(editor=True)[0]["play"], "and the site's editors"
-            server.set_clip_public(pid, "lead.mp4", True)
-            assert seen()[0]["play"] and seen()[0]["video_public"], "anyone, once it's public"
+            withheld = server.withheld_projects
+            server.withheld_projects = lambda: {}
+            assert seen()[0]["play"], "anyone, once its upload is anyone's"
+            server.withheld_projects = withheld
             users["u1"]["beta_vis"] = "anon"
             assert seen()[0]["uploader"] == "anonymous"
             users["u1"]["beta_vis"] = "private"
             assert [x["tag"] for x in seen()] == ["t2"] and [x["tag"] for x in seen({"id": "u1"})] == ["t1", "t2"], "its beta theirs alone"
             try:
-                server.set_clip_public(pid, "nope.mp4", True)
+                server.set_clip_climber(pid, "nope.mp4", None)
                 raise AssertionError("no such video")
             except ValueError:
                 pass
