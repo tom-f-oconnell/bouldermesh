@@ -3448,10 +3448,10 @@ async function watchSize(id){   // until it's found, while that mesh is still th
   } catch { /* the server restarting: opening the mesh again starts this again */ } finally { sizeWatched.delete(id); }
 }
 let viewNoteT;
-function viewNote(text, retry){
+function viewNote(text, retry, retryLabel = 'Try again'){
   const n = $('#viewnote'); n.style.display = text ? 'block' : 'none'; n.textContent = text || '';
   $('#vinfo').classList.toggle('dot', !!text && quiet);
-  if (retry) { const b = document.createElement('button'); b.className = 'sm sec'; b.textContent = 'Try again'; b.onclick = retry; n.appendChild(b); }
+  if (retry) { const b = document.createElement('button'); b.className = 'sm sec'; b.textContent = retryLabel; b.onclick = retry; n.appendChild(b); }
   if (text) { const b = document.createElement('button'); b.className = 'sm sec dismiss'; b.textContent = 'Dismiss'; b.onclick = () => viewNote(''); n.appendChild(b); }
   clearTimeout(viewNoteT);
   if (text) viewNoteT = setTimeout(() => viewNote(''), 30000);   // read by then, or not wanted
@@ -4364,7 +4364,7 @@ async function loadMeshUrl(url, filename, label, id, local = false){
   const base = url.slice(0, url.lastIndexOf('/') + 1);
   $('#viewing').textContent = `Loading ${label}…`;
   try {
-    let obj, note = '', detail = null;
+    let obj, note = '', detail = null, greyRetry = null;
     const progress = ev => loadingUpdate?.(ev);
     if (ext === 'ply') obj = new THREE.Mesh(await new PLYLoader().loadAsync(at(url), progress));
     else if (ext === 'stl') obj = new THREE.Mesh(await new STLLoader().loadAsync(at(url), progress));
@@ -4372,17 +4372,31 @@ async function loadMeshUrl(url, filename, label, id, local = false){
     else if (ext === 'glb' || ext === 'gltf') {
       // its copies packed for viewing, if it has them: a preview, or all of it, with its texture at 2048 pixels first
       let pk = ext === 'glb' && id ? meshesById[id]?.pack : null, lod = pk ? (pk.preview ? 'preview' : 'full') : null, got;
-      const first = pk?.texture ? 2048 : 0;
-      try { got = await loadGltfWithTexture(lod ? at(url, `lod=${lod}`) : at(url), base, label, first); }
+      let first = pk?.texture ? (texturesAnyway === id ? FIRST_SIDES.at(-1) : firstSide(pk)) : 0;
+      const grey = !!pk?.texture && !first;
+      // a page that goes while it loads (iOS drops one short of memory) has this device's budget lowered next time
+      const mark = { gpu: pk ? (pk.faces?.[lod] || 0) * GPU_FACE_BYTES + texGpu(pk.texture, first) : 0, t: Date.now(), mesh: id, lod, side: first };
+      const greyNeeds = grey ? mark.gpu + texGpu(pk.texture, FIRST_SIDES.at(-1)) : 0;
+      if (pk && !grey) try { localStorage.setItem(DETAIL_TRY, JSON.stringify(mark)); } catch {}
+      setTimeout(() => { try { if (JSON.parse(localStorage.getItem(DETAIL_TRY) || 'null')?.t === mark.t) localStorage.removeItem(DETAIL_TRY); } catch {} }, 20000);
+      try {
+        got = grey ? { gltf: await gltfLoader(0, true).loadAsync(at(url, `lod=${lod}`), progress), note: '' }
+          : await loadGltfWithTexture(lod ? at(url, `lod=${lod}`) : at(url), base, label, first);
+      }
       catch (e) {
         if (!lod || e?.response?.status !== 404) throw e;
-        pk = lod = null; got = await loadGltfWithTexture(at(url), base, label);   // packed again since the list came: its own file
+        pk = lod = null;     // packed again since the list came: its own file
+        got = grey ? { gltf: await gltfLoader(0, true).loadAsync(at(url), progress), note: '' } : await loadGltfWithTexture(at(url), base, label);
       }
       const { gltf, note: textureNote } = got;
       const piecesNote = id ? await attachPieces(gltf, id, lod, v) : '';
       forgetLoad(gltf);
       obj = gltf.scene; note = [textureNote, piecesNote].filter(Boolean).join(' ');
-      if (pk) detail = { id, pk, v, gltf, base, url, lod, first, began, firstBytes: pk[lod] + (first && pk.texture.bytes[first] || 0) };
+      if (grey) {
+        note = [`Showing it grey: even its smallest textures need more graphics memory than this device seems to have room for (about ${mb(greyNeeds)} MB).`, note].filter(Boolean).join(' ');
+        greyRetry = () => { texturesAnyway = id; again(); };
+      }
+      else if (pk) detail = { id, pk, v, gltf, base, url, lod, first, began, firstBytes: pk[lod] + (first && texAt(pk.texture.bytes, first)) };
     }
     else if (ext === 'obj') {
       const manager = localManager(), loader = new OBJLoader(manager);
@@ -4403,7 +4417,7 @@ async function loadMeshUrl(url, filename, label, id, local = false){
     toast(note ? 'Loaded, with a problem: see the note on the view' : 'Loaded ' + label, note ? 5000 : 1500);
     if (id) { if (loadingView?.id === id) loadingView = null; reportView(id, via, (performance.now() - began) / 1000, note); frameStats = { id, ms: [], prev: 0 }; }
     if (id) setTimeout(controlsTip, 1000);     // the first mesh a browser shows: how to move round it, once it's settled
-    viewNote(note, note ? again : null);
+    viewNote(note, greyRetry || (note ? again : null), greyRetry ? 'Load its textures anyway' : undefined);
     renderPieces();
     renderOrientation(id ? meshesById[id] : null);
     if (detail) moreDetail(detail);
@@ -4446,7 +4460,23 @@ function deviceSide(){
 // 1.1 GB, kept reloading on an iPhone (Nov 27). So a phone gets only what fits GPU_BUDGET, and the rest on a button.
 const GPU_FACE_BYTES = 40, GPU_BUDGET = { ios: 256e6, small: 640e6 }, GPU_LEARNT = 'bm_gpu_budget', DETAIL_TRY = 'bm_detail_try';
 const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
-const texGpu = (t, side) => (t?.pixels?.[side] || 0) * 4 * 4 / 3;
+const texGpu = (t, side) => texAt(t?.pixels, side) * 4 * 4 / 3;
+// A pack's pixels or bytes at a side its record may not list (the smallest copies, made as asked for: server.py's
+// SHRINK_SIDES): from the least side listed above it, a quarter for each halving (more than a texture smaller than that has)
+function texAt(by, side){
+  if (!by) return 0;
+  if (by[side]) return by[side];
+  const sides = Object.keys(by).map(Number).sort((a, b) => a - b), s = sides.find(k => k >= side) || sides.at(-1);
+  return s ? by[s] * Math.min(1, (side / s) ** 2) : 0;
+}
+// The first view's texture side: 2048, or less till the preview fits this device's budget of graphics memory; 0 for
+// one so big that it goes grey (its textures on a button) rather than drop the page, and load it again, over and over
+const FIRST_SIDES = [2048, 1024, 512, 256];
+function firstSide(pk){
+  const budget = gpuBudget(), faces = (pk.faces?.preview ?? pk.faces?.full ?? 0) * GPU_FACE_BYTES;
+  return FIRST_SIDES.find(s => faces + texGpu(pk.texture, s) <= budget) || 0;
+}
+let texturesAnyway = null;      // a mesh whose textures were asked for over the budget, on the note's button
 // What this device is taken to have room for: the most for its kind, or less, if it has dropped a view since (lowerBudget())
 function gpuBudget(){
   const small = phone.matches || matchMedia('(pointer:coarse)').matches || (navigator.deviceMemory || 4) <= 4;

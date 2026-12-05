@@ -227,7 +227,7 @@ with tempfile.TemporaryDirectory() as td:
         if t == 1:                  # the speck, far off
             base = len(P)
             P += [(500, 500, 500), (500.5, 500, 500), (500, 500.5, 500)]
-            uv += [(200 / S, 200 / S), (205 / S, 200 / S), (200 / S, 205 / S)]
+            uv += [(200.4 / S, 200.4 / S)] * 3      # of no size in the texture, as many tiny patches are
             I.append((base, base + 1, base + 2))
         prims.append({"P": P, "uv": uv, "I": I, "image": f"scene_dense_mesh_texture_{t}.png"})
         y, x = np.mgrid[0:S, 0:S]
@@ -241,6 +241,7 @@ with tempfile.TemporaryDirectory() as td:
     rec = texrepack.repack(d / "mesh.glb", d / "out", log=lines.append)
     assert rec["grouped"] >= 3 and rec["grouped"] == len(rec["textures"]) == len(lines), (rec["grouped"], lines)
     assert all(r["pixels_of_two_patches"] == 0 and r["middles_off"] == 0 for r in rec["textures"]), rec["textures"]
+    assert all(max(r["now"]) <= 2 * texrepack.REGION_SIDE for r in rec["textures"]), "the patch of no size kept inside"
     j, bufs = meshclean._read_glb(d / "out" / "mesh.glb")
     P1, I1, counts = meshclean._geometry(j, bufs)
     order = np.frombuffer((d / "out" / texrepack.ORDER_FILE).read_bytes(), "<u4").astype(np.int64)

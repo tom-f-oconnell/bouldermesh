@@ -474,7 +474,9 @@ own files) showed in 28 s, where its own files would take almost 4 minutes, and 
   on an iPhone or iPad, or 640 MB on another phone or tablet; the rest is on a button, *may be too much for this
   device*. A device that loses its view, or whose page goes while detail comes in (without leaving it), keeps 70% of
   what it had (or was getting) as its budget from then on, and reports it (`gpu-budget`), so a device the defaults
-  are too much for finds its own.
+  are too much for finds its own. The first view is fitted too: its textures come at 2048, or at 1024, 512 or 256 if
+  that's what fits with the preview's faces; a mesh whose smallest textures don't fit is shown grey, its textures on
+  the note's button. A page that goes while the first view loads lowers the budget as one that goes during detail does.
 - **Which devices get what.** Each view reports what its detail came to (every face, the middle copy or only the
   preview, and why no more: more on the button as too much, a slow link's button, the view or page lost as more came),
   with its budget and the device as its browser says: the graphics as named (an iPhone says only "Apple GPU", so its
@@ -610,7 +612,7 @@ Texture memory, as the viewer reckons it, on three of the biggest meshes (Nov 28
 rock: on the Crack's 21, a typical quarter of the rock needed 18 of them, so the viewer had to hold every texture for any
 view (about 470 MB of a phone's graphics memory at 2048). `texrepack.regroup()` takes every patch of a mesh whose
 textures have more than `GROUP_PIXELS`, parts them by where they are on the rock (halving across the longest side, by
-the patches' rectangles), and packs each region into a texture of about `REGION_SIDE` (2048) of its own, its own
+the patches' own pixels), and packs each region into a texture of about `REGION_SIDE` (2048) of its own, its own
 primitive. The pixels are copied exactly, as above. A 12-texture mesh became 50 regions, with 2 textures to a quarter of
 the rock where it needed 6, at 85% of the pixels.
 - **The faces come out in a new order.** `faces-order.bin` comes back with them. `install()` puts the cleanup (and

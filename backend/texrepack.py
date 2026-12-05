@@ -42,8 +42,8 @@ SUFFIX = "-tight"       # new images get new names: textures are cached a day un
 VERSION = 2             # how textures are packed, in the record beside a mesh packed (RECORD): 2 groups them by place (regroup())
 RECORD = "texrepack.json"
 REGION_SIDE = 2048      # about the most a grouped texture takes (regroup()): small enough for the viewer to load only those in view
-REGION_FILL = 1.0       # of a region's REGION_SIDE square, the share its patches' rectangles (and 3 pixels) may have: they pack
-                        # into about 0.82 of that (a 4-texture mesh, Dec 4)
+REGION_FILL = 0.6       # of a region's REGION_SIDE square, the share its patches' own pixels (and a border round each) may
+                        # have: packed, they took 1.5-1.75 times that (a 4-texture mesh, and a region of The Crack, Dec 4)
 REGION_SLACK = 1.15     # a region may be this much over that, rather than be halved into two only half full
 GROUP_PIXELS = 2 * REGION_SIDE ** 2     # a mesh's textures are grouped by place if they have more pixels than this (wants_group())
 GROUP_PREFIX = "scene_dense_mesh_texture_g"     # grouped textures' names: <prefix><tag>-<n>.png, so that texturing again drops them
@@ -371,27 +371,44 @@ def _place(old, I, src_of, sources, offset, pad: int, slow: bool):
     the textures side by side, each at its offset; src_of: each vertex's texture (an index into sources and offset)."""
     import numpy as np
     import xatlas
-    a = xatlas.Atlas()
-    a.add_uv_mesh(old.astype(np.float32), I.astype(np.uint32))
-    po = xatlas.PackOptions()
-    po.padding = pad
-    po.texels_per_unit = 1.0            # each patch at its own scale, in pixels
-    po.resolution = 0                   # in one image, as big as they need
-    po.rotate_charts = po.rotate_charts_to_axis = False
-    po.bilinear = True
-    po.blockAlign = False
-    po.bruteForce = slow
-    a.generate(xatlas.ChartOptions(), po, verbose=False)
-    vmap, idx, nuv = a.get_mesh(0)
-    if len(vmap) != len(old) or (vmap != np.arange(len(old))).any() or (idx.reshape(-1, 3) != I).any():
-        raise RuntimeError("xatlas changed the mesh's vertices or faces")
     _, patch = np.unique(meshclean._components(I, len(old)), return_inverse=True)
     patch = patch.ravel()
     n = patch.max() + 1
     lo_old = np.full((n, 2), np.inf)
     np.minimum.at(lo_old, patch, old)
-    lo_new = np.full((n, 2), np.inf)
-    np.minimum.at(lo_new, patch, nuv.astype(np.float64) * [a.width, a.height])
+    hi_old = np.full((n, 2), -np.inf)
+    np.maximum.at(hi_old, patch, old)
+    # patches of no size (all their corners at one point of the texture: 306 of a Crack region's 3,759) xatlas puts
+    # outside its atlas, widening it 2.4 times: they're given a pixel each, in rows below it
+    dot = (hi_old - lo_old).max(1) < 0.01
+    lo_new = np.zeros((n, 2))
+    W = H = 0
+    if not dot.all():
+        faces = ~dot[patch[I[:, 0]]]
+        used = np.unique(I[faces])
+        local = np.full(len(old), -1, np.int64)
+        local[used] = np.arange(len(used))
+        a = xatlas.Atlas()
+        a.add_uv_mesh(old[used].astype(np.float32), local[I[faces]].astype(np.uint32))
+        po = xatlas.PackOptions()
+        po.padding = pad
+        po.texels_per_unit = 1.0            # each patch at its own scale, in pixels
+        po.resolution = 0                   # in one image, as big as they need
+        po.rotate_charts = po.rotate_charts_to_axis = False
+        po.bilinear = True
+        po.blockAlign = False
+        po.bruteForce = slow
+        a.generate(xatlas.ChartOptions(), po, verbose=False)
+        vmap, idx, nuv = a.get_mesh(0)
+        if len(vmap) != len(used) or (vmap != np.arange(len(used))).any() or (idx.reshape(-1, 3) != local[I[faces]]).any():
+            raise RuntimeError("xatlas changed the mesh's vertices or faces")
+        lo_new[~dot] = np.inf
+        np.minimum.at(lo_new, patch[used], nuv.astype(np.float64) * [a.width, a.height])
+        W, H = a.width, a.height
+    cell = 2 * pad + 2
+    across = max(1, (max(W, 512) - pad) // cell)
+    k = np.arange(int(dot.sum()))
+    lo_new[dot] = np.stack([pad + (k % across) * cell, H + pad + (k // across) * cell], 1)
     move = np.round(lo_new - lo_old).astype(np.int64)
     new = old + move[patch]
     W, H = int(np.ceil(new[:, 0].max())) + pad + 1, int(np.ceil(new[:, 1].max())) + pad + 1
@@ -478,8 +495,10 @@ def regroup(src: Path, out: Path, slow: bool = False, log: Log = print, j=None, 
         lo, hi = np.full((n, 2), np.inf), np.full((n, 2), -np.inf)
         np.minimum.at(lo, chart, px)
         np.maximum.at(hi, chart, px)
+        T = px[I]
+        e1, e2 = T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]
         centre.append(c)
-        area.append(np.prod(hi - lo + 3, 1))
+        area.append(np.bincount(chart[I[:, 0]], np.abs(e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]) / 2, n) + 2 * (hi - lo).sum(1) + 4)
         chart_src.append(np.full(n, k))
         charts_of.append(chart)
     starts = np.cumsum([0] + [len(c) for c in centre])
