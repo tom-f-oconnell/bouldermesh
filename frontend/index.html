@@ -9140,7 +9140,7 @@ function renderBetaVids(){
       ${!mg && mayMerge(v.tag) ? `<button class="sm sec vsplit" title="Show its videos one by one in the list again, keeping their names">Split</button>` : ''}
       ${editor && !mg && !ch ? `<button class="sm sec vrename" aria-label="Rename" title="The name all its videos have in the lists of beta, as the climber's">✎</button><button class="sm sec vhide" title="${hideTitle({ hidden: hid })} (all its videos)">${hid ? 'Unhide' : 'Hide'}</button>
       ${ms.some(m => m.holds?.length) ? `<button class="sm sec vholds" aria-pressed="${editing}" title="${HOLDS_TITLE} (all its videos', each under its own)">${editing ? 'Done' : 'Holds'}</button>` : ''}` : ''}
-      ${!mg && !ch && ms.some(playsHere) ? `<button class="sm sec gplay" title="Play them here one after another, from just before the send (or the first's first go shown)">▶</button>` : ''}${bodySlot(ms.some(m => bodied.has(m.url)))}</div>`
+      ${!mg && !ch && ms.some(playsHere) ? `<button class="sm sec gplay" title="Play them here one after another, from just before the send (or the first's first go shown), leaving out any with no holds shown">▶</button>` : ''}${bodySlot(ms.some(m => bodied.has(m.url)))}</div>`
       + (editor && !mg && !ch && editing ? ms.filter(m => m.holds?.length).map(m => holdListHtml(m, m.label || m.title || m.url)).join('') : '')
       + (open ? ms.map(m => vidRow(m, true)).join('') : '');
   }
@@ -9266,7 +9266,7 @@ function renderBetaVids(){
     row.querySelector('.dbg')?.addEventListener('click', () => openBetaDebug(tag));
     row.querySelector('.vplay')?.addEventListener('click', ev => {
       if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button || !ytId(v.url) && !fileLink(v)) return;     // opened in a new tab, as a link is
-      ev.preventDefault(); holdCycle = null; playVideo(v, videoStart(v));
+      ev.preventDefault(); holdCycle = null; playQueue = null; playVideo(v, videoStart(v));
     });
     row.onclick = ev => {
       if (ch || ev.target.closest('input, a, button') || !v.holds?.length) return;
@@ -9967,6 +9967,7 @@ const fileLink = v => !ytId(v?.url) && v?.play ? v.play : null;
 const vidAt = (v, t) => fileLink(v) ? `${v.play}#t=${Math.max(0, Math.floor(t || 0))}` : videoAt(v.url, t);
 // a video played from t: in the player if it's on YouTube or uploaded here, else opened at its source
 function playVideo(v, t, say = ''){
+  if (playQueue && !playQueue.includes(v.tag)) playQueue = null;     // another video than the row's ▶ queued: played alone
   const id = ytId(v.url), file = fileLink(v);
   if (!id && !file) return uploadedVideo(v.url) ? toast('Its uploader hasn\'t made this video public', 5000) : openAt(v.url, t);
   const b = betaState, el = $('#ytpip');
@@ -10016,7 +10017,7 @@ function playVideo(v, t, say = ''){
   el.hidden = false; $('#viewer').classList.add('ytopen');
   // its holds picked out (all its merged group's), in place of the set or video picked before (back as it was once the
   // player's closed)
-  const group = mergedWith(b, v);
+  const group = playedWith(b, v);
   if (b && v.tag && group.some(x => x.holds?.length)) { for (const x of group) b.shown.add(x.tag); b.focus = yt.focused = group.length > 1 ? headTag(b, v) : v.tag; }
   ytFold(false);
   if (file) return playFile(v, t);
@@ -10141,7 +10142,7 @@ function fileRow(b, v){
   const row = (b?.found?.videos || []).filter(x => fileLink(x) && (x.tag === v.tag || head(x) === head(v)
     || who(x) && who(x) === who(v) && ((x.climbs || []).some(c => cs.has(c)) || !cs.size && !x.climbs?.length)));
   if (!row.some(x => x.tag === v.tag)) row.unshift(v);
-  const mine = new Set(mergedWith(b, v).map(x => x.tag));
+  const mine = new Set(playedWith(b, v).map(x => x.tag));
   return [...row.filter(x => mine.has(x.tag)), ...row.filter(x => !mine.has(x.tag))];
 }
 // Videos merged in the list (one climber's clips) play as one: their row's ▶ plays them from the first (from just before
@@ -10149,15 +10150,23 @@ function fileRow(b, v){
 const headTag = (b, v) => v.into && b?.found?.videos?.some(x => x.tag === v.into) ? v.into : v.tag;
 const mergedWith = (b, v) => { const h = headTag(b, v), all = b?.found?.videos || []; return all.some(x => x.into === h) ? all.filter(x => headTag(b, x) === h) : [v]; };
 const playsHere = v => !!(ytId(v.url) || fileLink(v));
+// The videos a merged row's ▶ plays one after another (playGroup()), by tag: those of its merged videos with holds
+// shown (one where beta found no go, its holds all off, left out), or all of them where none has. Only they carry the
+// player on to the next, and the holds, Body and Follow over from one to the next. null: a video played by itself
+// (its own row's ▶, a hold clicked of a video not queued), which is all they are of then.
+let playQueue = null;
+const playedWith = (b, v) => playQueue?.includes(v?.tag)
+  ? playQueue.map(t => b?.found?.videos?.find(x => x.tag === t)).filter(Boolean) : v ? [v] : [];
 function playGroup(b, head){
-  const ms = mergedWith(b, b.found.videos.find(x => x.tag === head) || { tag: head }).filter(playsHere);
+  const all = mergedWith(b, b.found.videos.find(x => x.tag === head) || { tag: head }).filter(playsHere);
+  const held = all.filter(x => x.holds?.some(h => !h.off)), ms = held.length ? held : all;
   const v = ms.find(x => x.attempts?.some?.(g => g.sent)) || ms[0];
-  if (v) { holdCycle = null; playVideo(v, videoStart(v)); }
+  if (v) { holdCycle = null; playQueue = ms.map(x => x.tag); playVideo(v, videoStart(v)); }
 }
 function ytNext(){
   const b = betaState;
   if (!yt || yt.folded || b?.mid !== shownMesh) return;
-  const ms = mergedWith(b, yt.v).filter(playsHere), next = ms[ms.findIndex(x => x.tag === yt.v.tag) + 1];
+  const ms = playedWith(b, yt.v), next = ms[ms.findIndex(x => x.tag === yt.v.tag) + 1];
   if (next) { holdCycle = null; playVideo(next, next.begin || 0, `Next of the ${ms.length} merged: ${ms.indexOf(next) + 1} of ${ms.length}`); }
 }
 const seekFile = (e, t) => {
@@ -10250,7 +10259,7 @@ function ytClose(){
   clearInterval(yt.timer);
   try { yt.player?.destroy?.(); } catch {}
   const b = betaState, was = yt;
-  yt = null; holdCycle = null;
+  yt = null; holdCycle = null; playQueue = null;
   bodyCamFree(); bodyState.follow = true;
   if (b && b.focus === (was.focused ?? was.v?.tag)) b.focus = was.focusBefore;
   const el = $('#ytpip'); el.hidden = true; el.innerHTML = ''; el.classList.remove('folded');
@@ -10284,7 +10293,7 @@ function ytGoHolds(){
   if (!pv || !b?.rings) return false;
   const v = b.found?.videos?.find(x => x.tag === pv.tag && x.url === pv.url), t = ytTime() ?? yt.want?.t ?? null;
   const go = v && ytGo(v, t), mine = `${v?.tag}/`;
-  const byId = new Map(mergedWith(b, pv).flatMap(x => (x.holds || []).map(h => [`${x.tag}/${h.id}`, h])));
+  const byId = new Map(playedWith(b, pv).flatMap(x => (x.holds || []).map(h => [`${x.tag}/${h.id}`, h])));
   let changed = false;
   for (const r of b.rings) {
     const key = r.userData.hold;
@@ -10541,12 +10550,12 @@ function bodyFor(mid){
   }
   return bodyState.goes;
 }
-// The goes with a body of the videos played as one with v (its merged group's, in order; v alone if none), each with
-// the video it's of
+// The goes with a body of the videos played as one with v (those its merged row's ▶ queued, in order: playedWith();
+// v alone otherwise), each with the video it's of
 function bodyGoesOf(b, v){
   const goes = bodyState.goes || [];
   if (!v || !goes.length) return [];
-  return mergedWith(b, v).filter(playsHere).flatMap(x => goes.filter(g => g.url === x.url).sort((p, q) => p.t0 - q.t0).map(g => ({ g, v: x })));
+  return playedWith(b, v).filter(playsHere).flatMap(x => goes.filter(g => g.url === x.url).sort((p, q) => p.t0 - q.t0).map(g => ({ g, v: x })));
 }
 // The player's Body or Follow turned on while what plays is of no go with a body: it goes to the start of one that has
 // one (this video's next, else its first; else the first of its group's), and says whether it went
