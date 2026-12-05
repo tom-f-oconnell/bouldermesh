@@ -2729,7 +2729,7 @@ renderer.setAnimationLoop(now => {
   if (moved || sway || splat?.viewer || acting) lastMove = now;     // moving, easing, swaying, a splat to sort, or a body acting
   if (now - lastMove > STILL_MS && now - lastDraw < STILL_EVERY_MS) return;
   lastDraw = now;
-  liftRings(); placeLineLabels();
+  liftRings(); placeLineLabels(); fadeLines();
   if (splat?.mat) splat.mat.uniforms.clear.value = splatClear();
   if (splat?.viewer && current) splat.viewer.matrix.copy(current.matrixWorld);   // the splat is in the mesh's own frame
   if (bowlMesh.visible && current) bowlFit();   // and so is its backdrop
@@ -11127,7 +11127,7 @@ function drawLines(){
     const faint = playing ? false : only != null ? only !== line.climb : !!line.hidden;     // one hidden from visitors: an editor's alone to see
     const doubt = lineDoubt(line, st.fails);
     const ribbon = new THREE.Mesh(lineRibbon(line, width, unit * LINE_RAISE), lineMaterial(faint, doubt || LINE_COLOR));
-    ribbon.renderOrder = 2; ribbon.userData.beta = true; g.add(ribbon);
+    ribbon.renderOrder = 2; ribbon.userData.beta = true; ribbon.userData.opacity = ribbon.material.opacity; g.add(ribbon);
     if (playing) continue;
     const label = lineLabel(named(line) + (doubt ? ` · ${Math.round(line.astray * 100)}% of holds off it` : '') + (line.hidden ? ' · hidden' : ''), faint);
     Object.assign(label.userData, { climb: line.climb, at: new THREE.Vector3(...line.p[line.at]), normal: new THREE.Vector3(...line.n[line.at]) });
@@ -11138,6 +11138,16 @@ function drawLines(){
   node.add(g);
   Object.assign(st, { group: g, node, lift: unit * LINE_LIFT });
   placeLineLabels();
+}
+// While the view follows a video's camera (Follow), the lines are mostly see-through, so as not to hide the climber
+// (drawn before the body, as the holds' rings are, so it's always over them)
+const LINE_FOLLOW_OPACITY = .25;
+function fadeLines(){
+  const g = lineState?.group;
+  if (!g) return;
+  const following = bodyState.follow && bodyState.lens != null;
+  for (const o of g.children) if (o.isMesh && o.userData.opacity != null)
+    o.material.opacity = following ? Math.min(o.userData.opacity, LINE_FOLLOW_OPACITY) : o.userData.opacity;
 }
 const lineEye = new THREE.Vector3(), lineAt = new THREE.Vector3(), lineView = new THREE.Vector2();
 function placeLineLabels(){
