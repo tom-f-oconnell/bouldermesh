@@ -139,6 +139,33 @@ def views(mesh_dir: Path, photos: Path, masks: Path | None, max_side: int = MAX_
     return out
 
 
+def mesh_points(path: Path, most: int = 2_000_000):
+    """A mesh's vertices, every k-th of them where it has more than `most`: read from the file in place, so that a mesh
+    too big to load whole here (meshclean.check_room(), as on the server) still gives where the rock is."""
+    import struct
+    import numpy as np
+    import meshclean
+    with open(path, "rb") as f:
+        magic, _, _ = struct.unpack("<III", f.read(12))
+        n, _ = struct.unpack("<II", f.read(8))
+        j = json.loads(f.read(n))
+        head = f.read(8)
+    bin_at = 20 + n + 8
+    found = []
+    for _, _, p in meshclean._primitives(j):
+        at = p.get("attributes", {}).get("POSITION")
+        a = j["accessors"][at] if at is not None else None
+        v = a and "bufferView" in a and j["bufferViews"][a["bufferView"]]
+        if not (magic == 0x46546C67 and len(head) == 8 and struct.unpack("<II", head)[1] == 0x004E4942 and v and a["componentType"] == 5126
+                and a["type"] == "VEC3" and v.get("buffer", 0) == 0 and "uri" not in j["buffers"][0] and v.get("byteStride", 12) == 12):
+            return np.asarray(meshclean._geometry(*meshclean._read_glb(path))[0], float)     # compressed or unusual: read it whole
+        found.append((bin_at + v.get("byteOffset", 0) + a.get("byteOffset", 0), a["count"]))
+    if not found:
+        raise ValueError("no geometry")
+    step = max(1, sum(c for _, c in found) // most)
+    return np.concatenate([np.asarray(np.memmap(path, np.float32, "r", at, (c, 3))[::step], float) for at, c in found])
+
+
 def rock_box(mesh_dir: Path):
     """Where the rock is, which the mesh shows: its vertices' 5th to 95th percentiles, with a margin (as the viewer frames
     it), so that strays far off don't count. None without a mesh."""
@@ -147,7 +174,7 @@ def rock_box(mesh_dir: Path):
     path = meshclean.mesh_file(mesh_dir)
     if not path:
         return None
-    V = np.asarray(meshclean._geometry(*meshclean._read_glb(path))[0], float)
+    V = mesh_points(path)
     lo, hi = np.percentile(V, 5, axis=0), np.percentile(V, 95, axis=0)
     pad = (hi - lo) * 0.08
     return lo - pad, hi + pad
@@ -163,7 +190,7 @@ def starting_points(mesh_dir: Path, cams: list[dict], n_mesh: int = 60_000, n_sh
     pts = [centres]
     path = meshclean.mesh_file(mesh_dir)
     if path:
-        V = np.asarray(meshclean._geometry(*meshclean._read_glb(path))[0], float)
+        V = mesh_points(path)
         pts.append(V[rng.choice(len(V), min(n_mesh, len(V)), replace=False)])
     allp = np.concatenate(pts)
     centre = np.median(allp, axis=0)

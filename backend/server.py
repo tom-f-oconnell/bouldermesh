@@ -13171,6 +13171,7 @@ def splat_worker() -> None:
 
 # ---- a capture's scenery: frames walked round the rock, fitted as a splat behind its mesh (splat.py) ------------------
 SCENERY_DONE = "DONE"           # in a project's scenery/: its app has sent every frame
+SCENERY_TRIED = "TRIED"         # and once it's been fitted, or found unfit, for a mesh: which (sceneries_left())
 SCENERY_VERSION = 27            # the oldest machines' script that fits it (remote_job.py --task splat): 18 to 26 refused its frames
 SCENERY_WAIT = 1800             # seconds before trying again, when no machine with a GPU could take it
 _sceneries: "queue.Queue[str]" = queue.Queue()
@@ -13193,6 +13194,26 @@ def scenery_done(pid: str) -> tuple[dict, int]:
     if ready:
         queue_scenery(pid)
     return {"frames": len(frames), "queued": bool(ready)}, 200
+
+
+def sceneries_left() -> int:
+    """At the start: captures whose scenery has all come and whose mesh is made, with none fitted or found unfit for
+    that mesh (the queue isn't kept over a restart, and a fit that failed may go now), queued again. How many."""
+    n = 0
+    for done in PROJECTS.glob(f"*/scenery/{SCENERY_DONE}"):
+        pid = done.parent.parent.name
+        proj = q("SELECT status, mesh_id FROM projects WHERE id=?", pid, one=True)
+        mid = proj and proj["status"] == "done" and proj["mesh_id"]
+        if not mid or not (MESHES / mid / "cameras.json").exists() or (MESHES / mid / splat_mod.RECORD).exists():
+            continue
+        try:
+            tried = json.loads((done.parent / SCENERY_TRIED).read_text()).get("mesh")
+        except (OSError, ValueError, AttributeError):
+            tried = None
+        if tried != mid:
+            queue_scenery(pid)
+            n += 1
+    return n
 
 
 def queue_scenery(pid: str) -> None:
@@ -13230,10 +13251,12 @@ def run_scenery(pid: str) -> bool:
     if not mid or not (MESHES / mid / "cameras.json").exists():
         return False
     log = lambda s: append_log(pid, "the scenery: " + s)  # noqa: E731
+    tried = lambda what: (PROJECTS / pid / "scenery" / SCENERY_TRIED).write_text(json.dumps({"mesh": mid, "at": time.time(), "what": what}))  # noqa: E731
     try:
         task = splat_mod.capture_task(MESHES / mid, PROJECTS / pid)
     except ValueError as e:
         log(f"not fitted: {e}")
+        tried(f"not fitted: {e}")
         return False
     ties = "; ".join(f"{s} {t['status']}" + (f" by {t['shared']} photos, {t['rms']:.3g} off" if t["status"] == "tied" else f" ({t['why']})")
                      for s, t in task["ties"].items())
@@ -13255,6 +13278,7 @@ def run_scenery(pid: str) -> bool:
         try:
             moved = take_made(back, mid, "splat")
             log(f"fitted: {', '.join(moved) or 'nothing came back'}")
+            tried(f"fitted: {', '.join(moved) or 'nothing came back'}")
         finally:
             shutil.rmtree(back, ignore_errors=True)
     finally:
@@ -25310,6 +25334,13 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     threading.Thread(target=contribution_pump, daemon=True).start()
     threading.Thread(target=site_health_loop, daemon=True).start()
     threading.Thread(target=scenery_worker, daemon=True).start()
+    try:
+        left = sceneries_left()
+    except Exception as e:     # never stop the server starting
+        left = 0
+        print(f"queueing again captures' sceneries: {type(e).__name__}: {e}", flush=True)
+    if left:
+        print(f"the scenery of {plural(left, 'capture')}, not fitted when the server stopped, queued again", flush=True)
     for i in range(REPACK_AT_ONCE):
         threading.Thread(target=repack_worker, daemon=True, name=f"repack-{i}").start()
     threading.Thread(target=repack_existing, daemon=True, name="repack-existing").start()

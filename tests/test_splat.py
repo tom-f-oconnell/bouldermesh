@@ -97,6 +97,20 @@ with tempfile.TemporaryDirectory() as td:
     write_glb(mesh / "mesh.glb", P, np.array([0, 1, 21]))
     lo, hi = splat.rock_box(mesh)
     assert np.all(lo < [0.1, 0.1, 0.01]) and np.all(hi < [1.2, 1.2, 1]) and np.all(hi > [0.9, 0.9, -0.01]), (lo, hi)     # the stray at (50, 50, 50) left out
+    # read in place, not loaded whole (a mesh too big for the server's memory still has a box): all of its vertices, or
+    # every k-th past `most`, from each primitive wherever in the file it is
+    assert np.allclose(splat.mesh_points(mesh / "mesh.glb"), P)
+    assert np.allclose(splat.mesh_points(mesh / "mesh.glb", most=100), P[::4])
+    j = json.loads((mesh / "mesh.glb").read_bytes()[20:20 + struct.unpack("<I", (mesh / "mesh.glb").read_bytes()[12:16])[0]])
+    j["accessors"].append({**j["accessors"][0], "count": 21, "byteOffset": 12 * 400})     # a second primitive: the last 42 vertices' last 21
+    j["meshes"][0]["primitives"].append({"attributes": {"POSITION": 2}, "indices": 1})
+    raw = (mesh / "mesh.glb").read_bytes()
+    n = struct.unpack("<I", raw[12:16])[0]
+    text = json.dumps(j).encode()
+    text += b" " * (-len(text) % 4)
+    two = td / "two.glb"
+    two.write_bytes(struct.pack("<III", 0x46546C67, 2, len(raw) - n + len(text)) + struct.pack("<II", len(text), 0x4E4F534A) + text + raw[20 + n:])
+    assert np.allclose(splat.mesh_points(two), np.concatenate([P, P[400:421]]))
 
     # starting points: the mesh's vertices, and a shell well outside the cameras and the rock
     cams = [{"name": "a.jpg", "q": [1, 0, 0, 0], "t": [0, 0, 2]}, {"name": "b.jpg", "q": [1, 0, 0, 0], "t": [-1, 0, 2]}]

@@ -382,5 +382,20 @@ assert server.run_bowl("eeeeeeeeeeee") is False and len(sent) == n and server.bo
 q("INSERT INTO meshes(id,name,filename,source,created) VALUES(?,?,?,?,?)", "ffffffffffff", "Upload", "x.glb", "upload", 1.0, write=True)
 assert not server.bowl_wanted("ffffffffffff") and not server.queue_bowl("ffffffffffff")
 assert bowl.FILE in server.KEPT_CARRIED and bowl.RECORD in server.KEPT_CARRIED
+
+# a capture's scenery, all come and its mesh made but not fitted when the server stopped: queued again at its start, until
+# fitted or found unfit for that mesh
+server._sceneries.queue.clear()
+for pid, mid in (("sc1", "aaaaaaaaaaaa"), ("sc2", "bbbbbbbbbbbb"), ("sc3", "000000000000")):
+    (server.PROJECTS / pid / "scenery").mkdir(parents=True)
+    (server.PROJECTS / pid / "scenery" / server.SCENERY_DONE).write_text("{}")
+    q("INSERT INTO projects(id,name,created,status,mesh_id) VALUES(?,?,?,?,?)", pid, pid, 1.0, "done", mid, write=True)
+(server.PROJECTS / "sc2" / "scenery" / server.SCENERY_TRIED).write_text(json.dumps({"mesh": "bbbbbbbbbbbb"}))
+assert not (server.MESHES / "000000000000").exists()      # no mesh: nothing to fit it to
+assert server.sceneries_left() == 1 and list(server._sceneries.queue) == ["sc1"], list(server._sceneries.queue)
+(server.PROJECTS / "sc2" / "scenery" / server.SCENERY_TRIED).write_text(json.dumps({"mesh": "an older one"}))
+server._scenery_busy.clear(), server._sceneries.queue.clear()
+assert server.sceneries_left() == 2 and sorted(server._sceneries.queue) == ["sc1", "sc2"]
+server._scenery_busy.clear(), server._sceneries.queue.clear()
 print("server OK")
 print("ALL BOWL TESTS PASSED")
