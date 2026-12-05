@@ -15,8 +15,9 @@ model's), r_m the region's radius in metres (default 0.075, 0.03 to 0.15). For e
              close-up has one (card.py), whichever is surer
   solid      the cut mesh closed into a watertight solid with a flat base, in millimetres, for a printer: STL and 3MF
 
-    details.py solid <mesh.ply> <p x,y,z> <r units> <mm a unit> <out stem>    the printable solid alone
-    (core.py's detail step does the rest, in the tools: it needs pycolmap and OpenMVS)
+    holddetail.py solid <mesh.ply> <p x,y,z> <r units> <mm a unit> <out stem>    the printable solid alone
+    (run() does the rest on a machine, from a mesh's kept reconstruction: it needs pycolmap and OpenMVS; the
+    experiment's core.py detail step is the same on its own states)
 
 Writes details/<hold id>.ply (metres, in the mesh's frame), .stl and .3mf (millimetres), and details.json
 {v, holds: [{id, p, r_m, faces, gsd_mm, views, tie_rms_mm, split_half_mm, scale, scale_err, scale_from, status, why}]}.
@@ -26,17 +27,17 @@ from __future__ import annotations
 import json
 import math
 import sys
+import time
 import zipfile
 from pathlib import Path
 
 import numpy as np
 
 VERSION = 1
-try:        # the server's own limits on a hold's reach (backend/beta.py), where it's there to read
-    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "backend"))
+try:        # the server's own limits on a hold's reach (beta.py)
     import beta as _beta
     R_DEFAULT, R_MIN, R_MAX = _beta.HOLD_R_M, _beta.HOLD_R_LEAST, _beta.HOLD_R_MOST
-except Exception:       # in the tools' container, which has no backend: the same numbers
+except Exception:       # where beta.py can't be imported: the same numbers
     R_DEFAULT, R_MIN, R_MAX = 0.075, 0.03, 0.15
 MAX_TIE_SHIFT_MM, MAX_TIE_TURN_DEG, MAX_TIE_RMS_MM = 5.0, 2.0, 6.0
 TRACKING_SCALE_ERR = 0.02           # the phone's tracking's scale floor (the coordinator's 2%)
@@ -238,7 +239,7 @@ def is_watertight(F: np.ndarray) -> bool:
 def write_stl(path: Path, V: np.ndarray, F: np.ndarray) -> None:
     import struct
     with open(path, "wb") as f:
-        f.write(b"experiments/mapper/incr details.py, millimetres".ljust(80, b" "))
+        f.write(b"bouldermesh holddetail.py, millimetres".ljust(80, b" "))
         f.write(struct.pack("<I", len(F)))
         for tri in F:
             a, b, c = V[tri]
@@ -266,9 +267,8 @@ def write_3mf(path: Path, V: np.ndarray, F: np.ndarray, name: str) -> None:
 
 
 def write_ply(path: Path, V: np.ndarray, F: np.ndarray) -> None:
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import texture
-    texture.write_ply(path, V, F)
+    import textureagain
+    textureagain.write_ply(path, V, F)
 
 
 def printable(V, F, p, r: float, mm: float, stem: Path, base_mm: float = 3.0) -> dict:
@@ -282,9 +282,180 @@ def printable(V, F, p, r: float, mm: float, stem: Path, base_mm: float = 3.0) ->
     return {"faces": int(len(Fc)), "solid_faces": int(len(T)), "watertight": is_watertight(T)}
 
 
+
+# ---------------------------------------------------------------- the pass, on a machine
+
+NEAR_M = 2.0            # a photo is a hold's if it sees the hold in frame from this near, at most
+NEAR_FAR_M = 6.0        # and, for a hold no photo is that near to (a rock's own photos, no close-ups), this
+LEAST_PHOTOS = 3
+MOST_PHOTOS = 40        # the nearest, most different in direction first: a dense cloud's time grows with them
+APART_DEG = 20          # photos looking from within this of each other count as one view
+
+
+def photos_of(rec, p, mpu: float, skip=()) -> tuple[list[str], int, float | None]:
+    """The placed photos (a pycolmap Reconstruction's) that see point p in frame, near enough: within NEAR_M, else
+    NEAR_FAR_M where none is; at most MOST_PHOTOS, nearest first but a new view before another of one already had.
+    (names, views, the nearest's mm a pixel there)."""
+    found = []
+    for i in rec.reg_image_ids():
+        im = rec.image(i)
+        if im.name in skip:
+            continue
+        cam = rec.camera(im.camera_id)
+        T = im.cam_from_world()
+        x = T.rotation.matrix() @ p + T.translation
+        if x[2] <= 0:
+            continue
+        u, v = cam.img_from_cam(x)[:2] if hasattr(cam, "img_from_cam") else (cam.mean_focal_length() * x[0] / x[2] + cam.principal_point_x,
+                                                                             cam.mean_focal_length() * x[1] / x[2] + cam.principal_point_y)
+        if not (0 <= u < cam.width and 0 <= v < cam.height):
+            continue
+        dist = float(np.linalg.norm(x)) * mpu
+        c = np.asarray(im.projection_center())
+        found.append((dist, im.name, (c - p) / (np.linalg.norm(c - p) or 1), dist / cam.mean_focal_length() * 1000))
+    found.sort(key=lambda f: f[0])
+    near = [f for f in found if f[0] <= NEAR_M] or [f for f in found if f[0] <= NEAR_FAR_M]
+    kept, views, others = [], [], []
+    for f in near:
+        (kept if all(float(f[2] @ d) < math.cos(math.radians(APART_DEG)) for d in views) else others).append(f)
+        if kept and kept[-1] is f:
+            views.append(f[2])
+    chosen = (kept + others)[:MOST_PHOTOS]
+    return [f[1] for f in chosen], len(views), (round(min(f[3] for f in chosen), 3) if chosen else None)
+
+
+def run(model: Path, photos: Path, rock: tuple, holds: list[dict], out_dir: Path, work: Path, mpu: float, log,
+        tool, threads: int = 0, split: bool = True, skip=()) -> dict:
+    """Detail meshes of holds on a mesh, each from the photos that see it nearest, at their full size: for each hold
+    {id, p, r_m} (p in the mesh's frame, which is its kept model's), its photos' dense cloud and mesh alone, cut to
+    r_m about p, measured (split-half), checked against the rock's mesh (tie_check()), textured, and a solid to print.
+
+    Args:
+        model: the mesh's placed photos (its kept reconstruction's model/, with any close-ups added to it).
+        photos: their files.
+        rock: the mesh's (vertices, faces).
+        mpu: metres a unit (scale.json's).
+        tool: runs [a tool's name in OpenMVS or "colmap", args...] in a folder: tool(cmd, cwd).
+        skip: photo names to leave out (a card's, a person's).
+
+    Returns:
+        details.json's record, {v, holds: [...]}, and in out_dir for each hold that was tied: <id>.glb (textured, in
+        the mesh's frame), .ply, .stl and .3mf (millimetres).
+    """
+    import shutil
+
+    import pycolmap
+    rec = pycolmap.Reconstruction(str(model))
+    Vr, Fr = rock
+    out_dir.mkdir(parents=True, exist_ok=True)
+    results = []
+    for h in holds:
+        hid, p = str(h["id"]), np.asarray(h["p"], float)
+        r = radius(h) / mpu
+        names, views, gsd = photos_of(rec, p, mpu, skip)
+        res = {"id": hid, "p": [float(x) for x in p], "r_m": radius(h), "photos": len(names), "views": views, "gsd_mm": gsd}
+        if len(names) < LEAST_PHOTOS:
+            res.update(status="untied", why=f"{len(names)} photo(s) see it near enough")
+            results.append(res)
+            log(f"detail {hid}: {res['why']}")
+            continue
+
+        def mesh_from(chosen, tag, texture=False):
+            d = work / f"{hid}-{tag}"
+            shutil.rmtree(d, ignore_errors=True)
+            (d / "model").mkdir(parents=True)
+            sub = pycolmap.Reconstruction(str(model))
+            keep = set(chosen)
+            for i in list(sub.reg_image_ids()):     # OpenMVS loads every photo the model has
+                im = sub.image(i)
+                if im.name not in keep:
+                    sub.deregister_frame(im.frame_id)
+            sub.write(str(d / "model"))
+            pycolmap.undistort_images(str(d / "dense"), str(d / "model"), str(photos), image_names=list(chosen),
+                                      output_type="COLMAP", num_threads=threads or -1)
+            t = ["--max-threads", str(threads)] if threads > 0 else []
+            tool(["InterfaceCOLMAP", "-i", "dense", "-o", "scene.mvs", "--image-folder", str(d / "dense" / "images"), "-w", str(d)], d)
+            tool(["DensifyPointCloud", "scene.mvs", "-w", str(d), "--resolution-level", "0", "--max-resolution", "8192",
+                  "--remove-dmaps", "1", *t], d)
+            tool(["ReconstructMesh", "scene_dense.mvs", "-w", str(d), *t], d)
+            V, F = read_ply(d / "scene_dense_mesh.ply")
+            return cut(V, F, p, r * 1.2), d
+        t0 = time.time()
+        try:
+            (V, F), d = mesh_from(names, "all")
+            Vc, Fc = cut(V, F, p, r)
+            res["faces"] = int(len(Fc))
+            if not len(Fc):
+                raise RuntimeError("the dense mesh has nothing within the hold's reach")
+            if split and len(names) >= 6:
+                (Va, Fa), _ = mesh_from(names[0::2], "a")
+                (Vb, Fb), _ = mesh_from(names[1::2], "b")
+                res["split_half_mm"] = round(split_half(Va, Fa, Vb, Fb, r * 0.05) * mpu * 1000, 3)
+            near = np.linalg.norm(Vr - p, axis=1) <= r * 2
+            used = np.unique(Fr[near[Fr].any(axis=1)])
+            remap = np.full(len(Vr), -1)
+            remap[used] = np.arange(len(used))
+            Rt, tt, rms0, rms1, _ = icp_point_to_plane(V, Vr[used], remap[Fr[near[Fr].all(axis=1)]], reach=r * 0.1)
+            res["status"], res["why"] = tie_check(Rt, tt, rms1, p, mpu * 1000)
+            res["tie_rms_mm"] = round(rms1 * mpu * 1000, 3)
+            res.update(printable(V, F, p, r, mpu * 1000, out_dir / hid))
+            write_ply(d / "cut.ply", Vc, Fc)
+            tool(["TextureMesh", "scene_dense.mvs", "-m", "cut.ply", "-o", "detail.mvs", "-w", str(d), "--export-type", "glb",
+                  "--empty-color", str(0x808080), *(["--max-threads", str(threads)] if threads > 0 else [])], d)
+            if (d / "detail.glb").exists():
+                embedded(d / "detail.glb", out_dir / f"{hid}.glb")
+        except Exception as e:      # noqa: BLE001 - one hold failing doesn't stop the others
+            res.update(status="untied", why=f"{type(e).__name__}: {e}")
+        res["seconds"] = round(time.time() - t0, 1)
+        for tag in ("a", "b"):
+            shutil.rmtree(work / f"{hid}-{tag}", ignore_errors=True)
+        if res.get("status") == "untied":       # never shipped misaligned
+            for ext in (".ply", ".stl", ".3mf", ".glb"):
+                (out_dir / f"{hid}{ext}").unlink(missing_ok=True)
+        results.append(res)
+        log(f"detail {hid}: {res.get('status')} ({res.get('why')}); {res.get('faces')} faces from {len(names)} photos, "
+            f"split-half {res.get('split_half_mm')} mm, {res['seconds']} s")
+    record = {"v": VERSION, "made": time.time(), "holds": results}
+    (out_dir / "details.json").write_text(json.dumps(record, indent=1))
+    return record
+
+
+def embedded(glb: Path, out: Path) -> None:
+    """A GLB TextureMesh wrote, its textures (image files beside it) put in its BIN chunk: one file for the viewer."""
+    import struct
+    with open(glb, "rb") as f:
+        f.read(12)
+        n, _ = struct.unpack("<II", f.read(8))
+        j = json.loads(f.read(n))
+        head = f.read(8)
+        bin_ = bytearray(f.read(struct.unpack("<II", head)[0]) if len(head) == 8 else b"")
+    for img in j.get("images") or []:
+        uri = img.pop("uri", None)
+        if not uri or uri.startswith("data:"):
+            continue
+        data = (glb.parent / uri).read_bytes()
+        bin_ += b"\0" * (-len(bin_) % 4)
+        j.setdefault("bufferViews", []).append({"buffer": 0, "byteOffset": len(bin_), "byteLength": len(data)})
+        bin_ += data
+        img.update(bufferView=len(j["bufferViews"]) - 1, mimeType="image/png" if uri.lower().endswith(".png") else "image/jpeg")
+        img.pop("name", None)
+    bin_ += b"\0" * (-len(bin_) % 4)
+    j["buffers"] = [{"byteLength": len(bin_)}]
+    js = json.dumps(j, separators=(",", ":")).encode()
+    js += b" " * (-len(js) % 4)
+    with open(out, "wb") as f:
+        f.write(struct.pack("<III", 0x46546C67, 2, 12 + 8 + len(js) + 8 + len(bin_)))
+        f.write(struct.pack("<II", len(js), 0x4E4F534A) + js)
+        f.write(struct.pack("<II", len(bin_), 0x004E4942) + bytes(bin_))
+
+
+def read_ply(path: Path):
+    import beta
+    return beta.read_ply(path)
+
 if __name__ == "__main__":
     if sys.argv[1] == "solid":
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "experiments" / "mapper" / "incr"))
         import core
         V, F = core.read_ply(Path(sys.argv[2]))
         p = [float(x) for x in sys.argv[3].split(",")]
