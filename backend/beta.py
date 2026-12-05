@@ -87,6 +87,9 @@ WENT = 0.08             # a climber's hands' holds are this share of the rock's 
 PLANTED = 0.04          # this share: hands that go up over feet that stay put, or that aren't on the mesh at all (FEET_ON
 FEET_ON = 0.1           # of the frames a foot is found in), are a spotter's,
 SURE_FRAMES = 10        # for anyone whose feet are found in this many frames: fewer, and there's no telling
+UP_M, UP = 3.0, 0.15    # feet this far over the ground (metres where the mesh's size is known, else this share of the
+                        # rock's) aren't a spotter's however still they stay: a climber resting, or lowered (TS_Climb_-_1 on
+                        # Johnny can't lead, Dec 5, 2026: the last 35 frames, 5 m up, taken for a spotter)
 WHO_VERSION = 2         # how videos are looked at: a video's entry keeps it (who), so those found the old way are looked at
                         # again (old_look()); 2 (Dec 4, 2026): those with feet found first (chosen()), hands close up
                         # (touches, closeups), and holds joined across videos as bodies hold them
@@ -993,7 +996,7 @@ def follow(frames: list[list[dict]]) -> int:
     return n
 
 
-def climbing(seen: list[dict], size: float, min_frames: int) -> float:
+def climbing(seen: list[dict], size: float, min_frames: int, up: float | None = None) -> float:
     """How far someone's hands went on the rock while they were followed, if they could be a climber; 0 if there's
     no telling; -1 if they weren't one.
 
@@ -1008,6 +1011,8 @@ def climbing(seen: list[dict], size: float, min_frames: int) -> float:
             a foot of theirs was found in the frame}.
         size: the rock's size.
         min_frames: frames a hand or foot is still for to be on a hold (as contacts()).
+        up: the height feet staying put over are no spotter's (UP_M): theirs is no telling, as for hands that went
+            nowhere.
 
     Returns:
         The furthest apart two of their hands' holds are, in the mesh's units; or 0; or -1.
@@ -1019,7 +1024,8 @@ def climbing(seen: list[dict], size: float, min_frames: int) -> float:
     if found and sum(1 for f in found if any(f["points"].get(limb) is not None for limb in feet)) < FEET_ON * len(found):
         return -1.0 if sure else 0.0
     moved = [float(np.max(np.percentile(ps, 90, axis=0) - np.percentile(ps, 10, axis=0))) for ps in feet.values() if len(ps) >= 4]
-    if sure and moved and max(moved) < PLANTED * size:     # each foot by itself: the two are apart anyway
+    high = up is not None and float(np.median([p[1] for ps in feet.values() for p in ps])) > up if moved else False
+    if sure and moved and max(moved) < PLANTED * size and not high:     # each foot by itself: the two are apart anyway
         return -1.0
     hands = [c["p"] for limb, (kind, _, _) in LIMBS.items() if kind == "hand"
              for c in contacts([(f["t"], f["points"].get(limb)) for f in seen], STILL * size, min_frames)]
@@ -1509,7 +1515,8 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
     for here in everyone:
         for one in here:
             by_who.setdefault(one["who"], []).append(one)
-    score = {who: -1.0 if who in away else climbing(seen, mesh.size, min_frames) for who, seen in by_who.items()}
+    up = mesh.ground + (UP_M / metres_per_unit if metres_per_unit else UP * mesh.size)
+    score = {who: -1.0 if who in away else climbing(seen, mesh.size, min_frames, up) for who, seen in by_who.items()}
     picked = chosen(everyone, score, {who for who, seen in by_who.items() if footed(seen)}, away, heights(by_who))
     tracks = {limb: [] for limb in LIMBS}
     poses, seen = [], 0

@@ -496,6 +496,11 @@ with tempfile.TemporaryDirectory() as td:
     assert beta.mark_behind(d, rec) == 2 and [beta.old_look(v) for v in vids] == [False, True, True, True], \
         "the one it wouldn't change marked done; the belayer's and one with no frames kept looked at again, as is one looked at the old way"
     assert [v.get("behind") for v in vids] == [beta.BEHIND_VERSION, beta.AGAIN, None, beta.AGAIN] and beta.mark_behind(d, rec) == 0
+# feet staying put high up are a climber resting or lowered, not a spotter: no telling, rather than not climbing
+rest = [{"t": 0.5 * k, "feet": True, "points": {"lh": [0, 7, 0], "rh": [0.2, 7, 0], "lf": [0, 5, 0], "rf": [0.2, 5, 0]}}
+        for k in range(20)]
+assert beta.climbing(rest, 19.0, 3) == -1.0 and beta.climbing(rest, 19.0, 3, up=10.0) == -1.0, "low enough for a spotter"
+assert beta.climbing(rest, 19.0, 3, up=2.0) == 0.0, "5 up over the ground's 2: no telling"
 print("behind OK")
 
 # join_holds: one hold in several videos joined, at most one of each video's, all within the radius of each other;
