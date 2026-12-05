@@ -39,8 +39,15 @@ MAX_SIDE = 4096         # pipeline.MAX_TEXTURE: what phones take, and the larges
 BLEED = 0.02            # the share of a texture's corners whose colour may change by over 10 (of 255) with a 1-pixel border:
                         # Spots of Time's first texture (0.95%) rendered the same close up; Exodia's (2.6%) gets 2
 SUFFIX = "-tight"       # new images get new names: textures are cached a day under their own, without the mesh's version
-VERSION = 1             # how textures are packed, in the record beside a mesh packed (RECORD)
+VERSION = 2             # how textures are packed, in the record beside a mesh packed (RECORD): 2 groups them by place (regroup())
 RECORD = "texrepack.json"
+REGION_SIDE = 2048      # about the most a grouped texture takes (regroup()): small enough for the viewer to load only those in view
+REGION_FILL = 1.0       # of a region's REGION_SIDE square, the share its patches' rectangles (and 3 pixels) may have: they pack
+                        # into about 0.82 of that (a 4-texture mesh, Dec 4)
+REGION_SLACK = 1.15     # a region may be this much over that, rather than be halved into two only half full
+GROUP_PIXELS = 2 * REGION_SIDE ** 2     # a mesh's textures are grouped by place if they have more pixels than this (wants_group())
+GROUP_PREFIX = "scene_dense_mesh_texture_g"     # grouped textures' names: <prefix><tag>-<n>.png, so that texturing again drops them
+ORDER_FILE = "faces-order.bin"      # which of the mesh's faces each of a grouped one's is, as uint32s
 LACKED = "this machine's image hasn't xatlas"      # what a machine that can't says (remote_job.py): not the mesh's failure
 
 
@@ -81,16 +88,68 @@ def packed(mesh_dir: Path) -> dict | None:
     (texturing it again replaces that), or, for a mesh packed by hand before that record was kept (the 32 biggest, on
     Nov 28), its images being packed ones."""
     glb = mesh_dir / "mesh.glb"
+    rec = None
     try:
         rec = json.loads((mesh_dir / RECORD).read_text())
-        if rec.get("mesh") == stamp(glb):
-            return rec
+        if rec.get("mesh") != stamp(glb):
+            rec = None
     except (OSError, ValueError, AttributeError):
-        pass
+        rec = None
     try:
-        return {"by_hand": True} if any(Path(u).stem.endswith(SUFFIX) for u in images_of(glb)) else None
+        if rec is None and any(Path(u).stem.endswith(SUFFIX) for u in images_of(glb)):
+            rec = {"by_hand": True}
+        if rec is not None and not rec.get("grouped") and rec.get("version", 1) < 2 and wants_group(glb):
+            return None     # packed before textures were grouped by place, and they would be now
     except (OSError, ValueError, KeyError):
         return None
+    return rec
+
+
+def _groupable(j: dict) -> str | None:
+    """Why a GLB's textures can't be grouped by place (regroup()): None if they can, being one mesh's primitives, each
+    of indexed triangles with its own texture, image (a file beside it) and texture coordinates, and the same other
+    attributes."""
+    if len(j.get("meshes", [])) != 1 or sum(1 for n in j.get("nodes", []) if "mesh" in n) != 1:
+        return "it hasn't one mesh"
+    prims, names, images = j["meshes"][0]["primitives"], None, []
+    for p in prims:
+        if p.get("mode", 4) != 4 or "indices" not in p or "material" not in p or "TEXCOORD_0" not in p["attributes"]:
+            return "a primitive isn't textured triangles"
+        t = j["materials"][p["material"]].get("pbrMetallicRoughness", {}).get("baseColorTexture")
+        if t is None or t.get("texCoord", 0):
+            return "a primitive hasn't a texture"
+        image = j["images"][j["textures"][t["index"]]["source"]]
+        if not image.get("uri") or image["uri"].startswith("data:") or "/" in image["uri"]:
+            return "a texture isn't a file beside it"
+        images.append(t["index"])
+        if names is not None and set(p["attributes"]) != names:
+            return "its primitives have different attributes"
+        names = set(p["attributes"])
+    if len(set(images)) != len(images):
+        return "primitives share a texture"
+    return None if prims else "it has no primitives"
+
+
+def wants_group(glb: Path) -> bool:
+    """Whether a GLB's textures are to be grouped by place (regroup()): it can be, and they're more than GROUP_PIXELS, from
+    its JSON and its images' headers."""
+    from PIL import Image
+    Image.MAX_IMAGE_PIXELS = None
+    j = header(glb)
+    if _groupable(j):
+        return False
+    total = 0
+    for u in images_of(glb):
+        with Image.open(glb.parent / u) as im:
+            total += im.size[0] * im.size[1]
+    return total > GROUP_PIXELS
+
+
+def _primitive_faces(glb: Path) -> list[dict]:
+    """A GLB's primitives and their faces, as meshclean's record keeps them, from its JSON alone."""
+    j = header(glb)
+    return [{"mesh": mi, "primitive": pi, "faces": j["accessors"][p["indices"]]["count"] // 3}
+            for mi, m in enumerate(j.get("meshes", [])) for pi, p in enumerate(m["primitives"])]
 
 
 def _shapes(glb: Path) -> list[tuple]:
@@ -111,7 +170,9 @@ def install(mesh_dir: Path, out: Path, log: Log) -> dict:
     """
     rec = json.loads((out / RECORD).read_text())
     glb, new = mesh_dir / "mesh.glb", out / "mesh.glb"
-    if any(not t.get("kept") for t in rec.get("textures", [])):
+    if rec.get("grouped"):
+        _install_grouped(mesh_dir, out, rec, log)
+    elif any(not t.get("kept") for t in rec.get("textures", [])):
         if _shapes(new) != _shapes(glb):
             raise RuntimeError("what came back hasn't the mesh's own primitives, positions and faces")
         uris = images_of(new)
@@ -145,6 +206,48 @@ def install(mesh_dir: Path, out: Path, log: Log) -> dict:
     rec.update(version=VERSION, mesh=stamp(glb), installed=time.time())
     (mesh_dir / RECORD).write_text(json.dumps(rec, indent=1))
     return rec
+
+
+def _install_grouped(mesh_dir: Path, out: Path, rec: dict, log: Log) -> None:
+    """install() of textures grouped by place (regroup()): its faces are in another order, so its cleanup is put in
+    that order too (meshclean.reorder_staged(), as texturing again does), and all its old textures are replaced. Read
+    from the GLBs' JSON alone, so as not to hold a big mesh in the server's memory."""
+    import numpy as np
+    glb, new = mesh_dir / "mesh.glb", out / "mesh.glb"
+    order = np.frombuffer((out / ORDER_FILE).read_bytes(), "<u4").astype(np.int64)
+    n = faces_in(glb)
+    if faces_in(new) != n or len(order) != n or (np.bincount(order, minlength=n) != 1).any():
+        raise RuntimeError("what came back hasn't the mesh's own faces, each once")
+    uris = images_of(new)
+    if any(not (out / u).is_file() or (mesh_dir / u).exists() for u in uris):
+        raise RuntimeError("its grouped textures are missing, or have the names of some there")
+    replaced = sorted(set(images_of(glb)))
+    before = mesh_dir / "texture-before"
+    if before.exists():
+        shutil.rmtree(before)
+    before.mkdir()
+    shutil.copy2(glb, before / "mesh.glb")
+    if (mesh_dir / meshclean.FACES_FILE).is_file():
+        shutil.copy2(mesh_dir / meshclean.FACES_FILE, before / meshclean.FACES_FILE)
+    for u in uris:
+        shutil.copyfile(out / u, mesh_dir / u)
+    tmp = mesh_dir / "mesh.glb.new"
+    shutil.copyfile(new, tmp)
+    staged = meshclean.reorder_staged(mesh_dir, order)      # written before the swap
+    tmp.replace(glb)
+    if staged:
+        meshclean.reorder_finish(mesh_dir, staged, _primitive_faces(glb), order)
+    for u in replaced:
+        if (mesh_dir / u).is_file():
+            (mesh_dir / u).replace(before / u)
+        copy = re.compile(re.escape(Path(u).stem) + r"-\d+\.jpg")
+        for c in (mesh_dir / "smaller").iterdir() if (mesh_dir / "smaller").is_dir() else []:
+            if copy.fullmatch(c.name):
+                c.unlink()
+    (before / "info.json").write_text(json.dumps({"why": "textures grouped by place (texrepack.py)", "at": time.time(),
+                                                  "replaced": replaced, "reordered": True}))
+    log(f"textures grouped by place: {len(replaced)} replaced by {len(uris)}, {rec['share']:.0%} of their pixels, its faces "
+        f"and cleanup put in a new order; the old ones kept in texture-before/")
 
 
 def _footprint(old, I, patch, w: int, h: int):
@@ -242,9 +345,101 @@ def _packed(uv, I, src, pad: int, slow: bool):
     return new / [W, H], dst, checks
 
 
-def repack(src: Path, out: Path, slow: bool = True, log: Log = print) -> dict:
-    """src (a GLB, its textures beside it) with its textures packed tighter, written to out/ as mesh.glb and its
-    textures. Returns what was done: each texture's size before and after, its border, and the checks.
+def _regions(centre, area, budget: float) -> list:
+    """Patches parted into regions of at most budget (and REGION_SLACK) of area each (where one patch alone isn't more),
+    by halving them across the longest side of where they are, at the share of their area that leaves the halves'
+    regions about full: each region a list of the patches' indices."""
+    import numpy as np
+    done, todo = [], [np.arange(len(area))]
+    while todo:
+        idx = todo.pop()
+        total = float(area[idx].sum())
+        if total <= budget * REGION_SLACK or len(idx) == 1:
+            done.append(idx)
+            continue
+        parts = max(2, int(np.ceil(total / (budget * REGION_SLACK))))
+        c = centre[idx]
+        o = idx[np.argsort(c[:, int(np.argmax(c.max(0) - c.min(0)))], kind="stable")]
+        cut = int(np.clip(np.searchsorted(np.cumsum(area[o]), total * (parts // 2) / parts), 1, len(o) - 1))
+        todo += [o[cut:], o[:cut]]
+    return done
+
+
+def _place(old, I, src_of, sources, offset, pad: int, slow: bool):
+    """One region's patches, from several textures, placed in one image by xatlas and their pixels copied, as _packed()
+    does for one texture's: (new texture coordinates, new image, checks). old: each vertex's place in pixels in a row of
+    the textures side by side, each at its offset; src_of: each vertex's texture (an index into sources and offset)."""
+    import numpy as np
+    import xatlas
+    a = xatlas.Atlas()
+    a.add_uv_mesh(old.astype(np.float32), I.astype(np.uint32))
+    po = xatlas.PackOptions()
+    po.padding = pad
+    po.texels_per_unit = 1.0            # each patch at its own scale, in pixels
+    po.resolution = 0                   # in one image, as big as they need
+    po.rotate_charts = po.rotate_charts_to_axis = False
+    po.bilinear = True
+    po.blockAlign = False
+    po.bruteForce = slow
+    a.generate(xatlas.ChartOptions(), po, verbose=False)
+    vmap, idx, nuv = a.get_mesh(0)
+    if len(vmap) != len(old) or (vmap != np.arange(len(old))).any() or (idx.reshape(-1, 3) != I).any():
+        raise RuntimeError("xatlas changed the mesh's vertices or faces")
+    _, patch = np.unique(meshclean._components(I, len(old)), return_inverse=True)
+    patch = patch.ravel()
+    n = patch.max() + 1
+    lo_old = np.full((n, 2), np.inf)
+    np.minimum.at(lo_old, patch, old)
+    lo_new = np.full((n, 2), np.inf)
+    np.minimum.at(lo_new, patch, nuv.astype(np.float64) * [a.width, a.height])
+    move = np.round(lo_new - lo_old).astype(np.int64)
+    new = old + move[patch]
+    W, H = int(np.ceil(new[:, 0].max())) + pad + 1, int(np.ceil(new[:, 1].max())) + pad + 1
+    psrc = np.zeros(n, np.int64)
+    psrc[patch] = src_of
+    width = int(np.ceil(old[:, 0].max())) + 2
+    height = max(s.shape[0] for s in sources)
+    ch, y, x = _footprint(old, I, patch, width, height)
+    dst = np.full((H, W, 3), 128, np.uint8)
+    owner = np.full((H, W), -1, np.int64)
+    clash = 0
+    for ring in range(pad, -1, -1):
+        offs = [(dx, dy) for dx in range(-ring, ring + 1) for dy in range(-ring, ring + 1) if max(abs(dx), abs(dy)) == ring]
+        for k, src in enumerate(sources):
+            mine = psrc[ch] == k
+            if not mine.any():
+                continue
+            c, lx, ly = ch[mine], x[mine] - offset[k], y[mine]
+            h, w = src.shape[:2]
+            for dx, dy in offs:
+                sx, sy = np.clip(lx + dx, 0, w - 1), np.clip(ly + dy, 0, h - 1)
+                tx, ty = sx + offset[k] + move[c, 0], sy + move[c, 1]
+                ok = (tx >= 0) & (ty >= 0) & (tx < W) & (ty < H)
+                dst[ty[ok], tx[ok]] = src[sy[ok], sx[ok]]
+                if ring == 0:
+                    o = owner[ty[ok], tx[ok]]
+                    clash += int(((o >= 0) & (o != c[ok])).sum())
+                    owner[ty[ok], tx[ok]] = c[ok]
+    middles, corners = [], []
+    fsrc = src_of[I[:, 0]]
+    for k, src in enumerate(sources):
+        f, v = I[fsrc == k], np.flatnonzero(src_of == k)
+        shift = np.array([offset[k], 0.0])
+        middles.append(np.abs(_bilinear(src, (old[f] - shift).mean(1)) - _bilinear(dst, new[f].mean(1))).max(1))
+        corners.append(np.abs(_bilinear(src, old[v] - shift) - _bilinear(dst, new[v])).max(1))
+    middles, corners = np.concatenate(middles), np.concatenate(corners)
+    checks = {"patches": int(n), "pixels_of_two_patches": clash, "middles_off": round(float((middles > 0.5).mean()), 6),
+              "corners_off": round(float((corners > 10).mean()), 6)}
+    return new / [W, H], dst, checks
+
+
+def regroup(src: Path, out: Path, slow: bool = False, log: Log = print, j=None, bufs=None) -> dict:
+    """src (a GLB, its textures beside it, _groupable()) with its patches parted by place into regions of about
+    REGION_SIDE square of texture each, one primitive and texture to a region, packed tight, written to out/ as mesh.glb,
+    its textures (GROUP_PREFIX...) and ORDER_FILE: which of src's faces each of its is (a face's corners and texture are
+    as they were, its pixels copied across exactly, as repack() does). Textured by OpenMVS 2.4.0, each texture's patches
+    are from all over the rock, so the viewer needs them all for any view; grouped, it can load only those of what's in view,
+    and those far off smaller.
 
     Raises:
         RuntimeError: if a texture's pixels didn't come out where they were (nothing is written then).
@@ -253,6 +448,152 @@ def repack(src: Path, out: Path, slow: bool = True, log: Log = print) -> dict:
     from PIL import Image
     Image.MAX_IMAGE_PIXELS = None
     started = time.time()
+    if j is None:
+        j, bufs = meshclean._read_glb(src)
+    why = _groupable(j)
+    if why:
+        raise RuntimeError(f"its textures can't be grouped: {why}")
+    prims = j["meshes"][0]["primitives"]
+    names = sorted(prims[0]["attributes"])
+    first_tex = j["materials"][prims[0]["material"]]["pbrMetallicRoughness"]["baseColorTexture"]["index"]
+    images, attrs, faces, charts_of = [], [], [], []
+    centre, area, chart_src, offset = [], [], [], [0]
+    for k, p in enumerate(prims):
+        tex = j["materials"][p["material"]]["pbrMetallicRoughness"]["baseColorTexture"]["index"]
+        uri = j["images"][j["textures"][tex]["source"]]["uri"]
+        img = np.asarray(Image.open(src.parent / uri).convert("RGB"))
+        images.append(img)
+        h, w = img.shape[:2]
+        offset.append(offset[-1] + w + 8)
+        a = {n: meshclean._accessor(j, bufs, p["attributes"][n]) for n in names}
+        I = meshclean._accessor(j, bufs, p["indices"]).astype(np.int64).reshape(-1, 3)
+        attrs.append(a)
+        faces.append(I)
+        _, chart = np.unique(meshclean._components(I, len(a["POSITION"])), return_inverse=True)
+        chart = chart.ravel()
+        n = chart.max() + 1
+        P = a["POSITION"].astype(np.float64)
+        c = np.stack([np.bincount(chart, P[:, d], n) for d in range(3)], 1) / np.bincount(chart, minlength=n)[:, None]
+        px = a["TEXCOORD_0"].astype(np.float64) * [w, h]
+        lo, hi = np.full((n, 2), np.inf), np.full((n, 2), -np.inf)
+        np.minimum.at(lo, chart, px)
+        np.maximum.at(hi, chart, px)
+        centre.append(c)
+        area.append(np.prod(hi - lo + 3, 1))
+        chart_src.append(np.full(n, k))
+        charts_of.append(chart)
+    starts = np.cumsum([0] + [len(c) for c in centre])
+    regions = _regions(np.vstack(centre), np.concatenate(area), REGION_FILL * REGION_SIDE ** 2)
+    region_of = np.empty(starts[-1], np.int64)
+    for r, idx in enumerate(regions):
+        region_of[idx] = r
+    face_start = np.cumsum([0] + [len(I) for I in faces])
+    tag = f"{int(time.time()):x}"
+    blob, views, accessors, new_prims, rows, order = bytearray(), [], [], [], [], []
+    textures_out = []
+
+    def accessor(values, kind: str, component: int, target: int | None, normalized=False, bounds=False) -> int:
+        blob.extend(b"\0" * (-len(blob) % 4))
+        views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": values.nbytes, **({"target": target} if target else {})})
+        blob.extend(np.ascontiguousarray(values).tobytes())
+        acc = {"bufferView": len(views) - 1, "componentType": component, "count": len(values), "type": kind}
+        if normalized:
+            acc["normalized"] = True
+        if bounds:
+            acc["min"], acc["max"] = [float(x) for x in values.min(0)], [float(x) for x in values.max(0)]
+        accessors.append(acc)
+        return len(accessors) - 1
+    region_faces = [[] for _ in regions]
+    for k, I in enumerate(faces):
+        fr = region_of[starts[k] + charts_of[k][I[:, 0]]]
+        for r in np.unique(fr):
+            region_faces[r].append((k, np.flatnonzero(fr == r)))
+    for r, parts in enumerate(region_faces):
+        t0 = time.time()
+        Is, olds, srcs, vals, nv = [], [], [], {n: [] for n in names}, 0
+        for k, f in parts:
+            I = faces[k][f]
+            used, local = np.unique(I, return_inverse=True)
+            h, w = images[k].shape[:2]
+            Is.append(local.reshape(-1, 3) + nv)
+            olds.append(attrs[k]["TEXCOORD_0"][used].astype(np.float64) * [w, h] + [offset[k], 0])
+            srcs.append(np.full(len(used), k))
+            for n in names:
+                vals[n].append(attrs[k][n][used])
+            nv += len(used)
+            order.append(face_start[k] + f)
+        I, old, src_of = np.vstack(Is), np.vstack(olds), np.concatenate(srcs)
+        got = None
+        for pad in (1, 2):
+            got = _place(old, I, src_of, images, offset, pad, slow)
+            if got[2]["corners_off"] <= BLEED:
+                break
+        uv, dst, checks = got
+        if checks["pixels_of_two_patches"] or checks["middles_off"] > BLEED:
+            raise RuntimeError(f"region {r} didn't come out as it was: {checks}")
+        name = f"{GROUP_PREFIX}{tag}-{r}.png"
+        textures_out.append((name, dst))
+        attributes = {}
+        for n in names:
+            a = j["accessors"][prims[0]["attributes"][n]]
+            if n == "TEXCOORD_0":
+                attributes[n] = accessor(uv.astype("<f4"), "VEC2", 5126, 34962)
+            else:
+                v = np.concatenate(vals[n])
+                attributes[n] = accessor(v, a["type"], a["componentType"], 34962, a.get("normalized", False), n == "POSITION")
+        new_prims.append({"attributes": attributes, "indices": accessor(I.astype("<u4").ravel(), "SCALAR", 5125, 34963),
+                          "material": r, "mode": 4})
+        rows.append({"texture": r, "image": name, "now": [dst.shape[1], dst.shape[0]], "faces": len(I), "from": [k for k, _ in parts],
+                     "pad": pad, "seconds": round(time.time() - t0, 1), **checks})
+        log(f"region {r} of {len(regions)}: {dst.shape[1]}x{dst.shape[0]}, {len(I):,} faces from {len(parts)} textures")
+    order = np.concatenate(order)
+    if len(order) != face_start[-1] or len(np.unique(order)) != len(order):
+        raise RuntimeError("the regions' faces aren't the mesh's, each once")
+    new = {k: v for k, v in j.items() if k not in ("accessors", "bufferViews", "buffers", "images", "textures", "materials", "meshes")}
+    material = j["materials"][prims[0]["material"]]
+    new["materials"] = [{**json.loads(json.dumps(material)), "pbrMetallicRoughness": {
+        **material["pbrMetallicRoughness"], "baseColorTexture": {"index": r}}} for r in range(len(regions))]
+    sampler = j["textures"][first_tex].get("sampler")
+    new["textures"] = [{"source": r, **({"sampler": sampler} if sampler is not None else {})} for r in range(len(regions))]
+    new["images"] = [{"uri": name} for name, _ in textures_out]
+    new["meshes"] = [{**{k: v for k, v in j["meshes"][0].items() if k != "primitives"}, "primitives": new_prims}]
+    blob.extend(b"\0" * (-len(blob) % 4))
+    new["bufferViews"], new["buffers"], new["accessors"] = views, [{"byteLength": len(blob)}], accessors
+    out.mkdir(parents=True, exist_ok=True)
+    for name, dst in textures_out:
+        Image.fromarray(dst).save(out / name)
+    (out / ORDER_FILE).write_bytes(order.astype("<u4").tobytes())
+    text = json.dumps(new).encode()
+    text += b" " * (-len(text) % 4)
+    tmp = (out / "mesh.glb").with_suffix(".partial")
+    with open(tmp, "wb") as f:
+        f.write(struct.pack("<III", 0x46546C67, 2, 12 + 8 + len(text) + 8 + len(blob)))
+        f.write(struct.pack("<II", len(text), 0x4E4F534A) + text)
+        f.write(struct.pack("<II", len(blob), 0x004E4942) + bytes(blob))
+    tmp.replace(out / "mesh.glb")
+    before = sum(i.shape[0] * i.shape[1] for i in images)
+    after = sum(d.shape[0] * d.shape[1] for _, d in textures_out)
+    record = {"source": src.name, "slow": slow, "grouped": len(regions), "order": ORDER_FILE, "pixels_before": before,
+              "pixels_after": after, "share": round(after / before, 3) if before else 1.0, "seconds": round(time.time() - started),
+              "textures": rows}
+    (out / RECORD).write_text(json.dumps(record, indent=1))
+    return record
+
+
+def repack(src: Path, out: Path, slow: bool = True, log: Log = print) -> dict:
+    """src (a GLB, its textures beside it) with its textures packed tighter, written to out/ as mesh.glb and its
+    textures: grouped by place (regroup()) where wants_group() says, else each on its own. Returns what was done: each
+    texture's size before and after, its border, and the checks.
+
+    Raises:
+        RuntimeError: if a texture's pixels didn't come out where they were (nothing is written then).
+    """
+    import numpy as np
+    from PIL import Image
+    Image.MAX_IMAGE_PIXELS = None
+    started = time.time()
+    if wants_group(src):
+        return regroup(src, out, False, log)
     j, bufs = meshclean._read_glb(src)
     if any(i.get("bufferView") is not None for i in j.get("images", [])):
         raise RuntimeError("images inside the GLB aren't supported")

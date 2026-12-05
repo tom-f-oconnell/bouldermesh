@@ -63,7 +63,7 @@ class PrintedTracker(Tracker):
 MADE = {"beta": re.compile(r"beta\.json|beta_poses\.json|beta_[0-9a-f]{8}\.jpg"),
         "scale": re.compile(r"scale\.json|poses\.json|scale_people\.json|objects\.json"),
         "splat": re.compile(r"scene\.splat|scene-small\.splat|scene\.json|scene-pano\.webp"),
-        "repack": re.compile(r"mesh\.glb|.+-tight\.png|texrepack\.json"),
+        "repack": re.compile(r"mesh\.glb|.+-tight\.png|texrepack\.json|scene_dense_mesh_texture_g[0-9a-f]+-\d+\.png|faces-order\.bin"),
         "bowl": re.compile(r"scene-bowl\.webp|bowl\.json")}
 
 
@@ -194,6 +194,9 @@ def repack_task(job: Path, log) -> int:
         m = re.match(r"texture (\d+):", line)
         if m:
             tracker.update("repack", min(1.0, (int(m[1]) + 1) / total))
+        m = re.match(r"region (\d+) of (\d+):", line)
+        if m:
+            tracker.update("repack", min(1.0, (int(m[1]) + 1) / int(m[2])))
     try:
         rec = texrepack.repack(glb, job / "out", slow=bool(args.get("slow", True)), log=said)
     except Exception as e:

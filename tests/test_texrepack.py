@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import re
 import shutil
 import struct
 import subprocess
@@ -203,4 +204,104 @@ with tempfile.TemporaryDirectory() as td:
     texrepack.install(site, kept, said.append)
     assert (site / "mesh.glb").read_bytes() == before and texrepack.packed(site)["share"] == 1.0 and "left as they were" in said[-1]
     print("putting it in place OK")
+
+# --- grouped by place (texrepack.regroup()): two textures whose patches are each from all over a strip of rock, and a
+# speck the cleanup hides; regions made small here, so that there are several
+texrepack.REGION_SIDE, texrepack.GROUP_PIXELS = 64, 2 * 64 ** 2
+with tempfile.TemporaryDirectory() as td:
+    d = pathlib.Path(td)
+    S = 256
+    prims = []
+    for t in range(2):
+        P, uv, I = [], [], []
+        for n in range(40):         # patch n of texture t: a 2 x 1 strip of 4 faces, at x = 2 (2n + t) along the rock
+            x0 = 2 * (2 * n + t)
+            base = len(P)
+            for i in range(3):
+                for k in range(2):
+                    P.append((x0 + i * 0.6, k, 0.05 * n))
+                    uv.append(((4 + 25 * (n % 10) + 6 * i) / S, (4 + 25 * (n // 10) + 6 * k + 60 * t) / S))
+            for i in range(2):
+                v = base + 2 * i
+                I += [(v, v + 2, v + 1), (v + 2, v + 3, v + 1)]
+        if t == 1:                  # the speck, far off
+            base = len(P)
+            P += [(500, 500, 500), (500.5, 500, 500), (500, 500.5, 500)]
+            uv += [(200 / S, 200 / S), (205 / S, 200 / S), (200 / S, 205 / S)]
+            I.append((base, base + 1, base + 2))
+        prims.append({"P": P, "uv": uv, "I": I, "image": f"scene_dense_mesh_texture_{t}.png"})
+        y, x = np.mgrid[0:S, 0:S]
+        img = np.stack([128 + 90 * np.sin(x / (9 + 2 * c + t)) * np.cos(y / (11 + c)) for c in range(3)], -1)
+        Image.fromarray(np.clip(img + rng.integers(-3, 4, (S, S, 3)), 0, 255).astype(np.uint8)).save(d / prims[-1]["image"])
+    write_glb(d / "mesh.glb", prims)
+    assert texrepack.wants_group(d / "mesh.glb"), "two textures of 256 pixels a side, over two regions of 64"
+    j0, b0 = meshclean._read_glb(d / "mesh.glb")
+    P0, I0, _ = meshclean._geometry(j0, b0)
+    lines = []
+    rec = texrepack.repack(d / "mesh.glb", d / "out", log=lines.append)
+    assert rec["grouped"] >= 3 and rec["grouped"] == len(rec["textures"]) == len(lines), (rec["grouped"], lines)
+    assert all(r["pixels_of_two_patches"] == 0 and r["middles_off"] == 0 for r in rec["textures"]), rec["textures"]
+    j, bufs = meshclean._read_glb(d / "out" / "mesh.glb")
+    P1, I1, counts = meshclean._geometry(j, bufs)
+    order = np.frombuffer((d / "out" / texrepack.ORDER_FILE).read_bytes(), "<u4").astype(np.int64)
+    assert sorted(order) == list(range(len(I0))) and np.array_equal(P1[I1], P0[I0[order]]), "the same faces, in another order"
+    assert [p["material"] for p in j["meshes"][0]["primitives"]] == list(range(rec["grouped"])) and len(j["buffers"]) == 1
+    assert all(re.fullmatch(r"scene_dense_mesh_texture_g[0-9a-f]+-\d+\.png", i["uri"]) for i in j["images"]), j["images"]
+    # each region a stretch of the rock: its faces' middles span at most about its share of the strip, from both textures
+    xs = [P1[I1[sum(c["faces"] for c in counts[:k]):][:c["faces"]]].mean(1)[:, 0] for k, c in enumerate(counts)]
+    spans = sorted(float(np.ptp(x[x < 400])) for x in xs)      # the speck left out
+    assert spans[-1] < 0.6 * 160, spans
+    assert sum(len(r["from"]) == 2 for r in rec["textures"]) >= 2, "regions take patches of both textures"
+    # the colour at each face's middle, and near each corner, as it was
+    def colours(jj, bb, folder, w):
+        out = []
+        for p in jj["meshes"][0]["primitives"]:
+            t = jj["materials"][p["material"]]["pbrMetallicRoughness"]["baseColorTexture"]["index"]
+            img = np.asarray(Image.open(folder / jj["images"][jj["textures"][t]["source"]]["uri"]).convert("RGB"))
+            T = meshclean._accessor(jj, bb, p["attributes"]["TEXCOORD_0"]).astype(np.float64)[
+                meshclean._accessor(jj, bb, p["indices"]).astype(np.int64).reshape(-1, 3)] * [img.shape[1], img.shape[0]]
+            q = np.floor(T[:, 0] * (1 - w[0] - w[1]) + T[:, 1] * w[0] + T[:, 2] * w[1]).astype(int)
+            out.append(img[q[:, 1], q[:, 0]])
+        return np.concatenate(out)
+    for w in ((0.3, 0.31), (0.12, 0.1), (0.75, 0.13), (0.1, 0.77)):     # not on a pixel's edge, where rounding could go either way
+        assert np.array_equal(colours(j0, b0, d, w)[order], colours(j, bufs, d / "out", w)), w
+    print("grouped by place OK")
+
+    # on a machine, and put in place: its cleanup in the new order (the speck still hidden), the old textures and their
+    # copies replaced, kept in texture-before/; packed() takes it as done, and an older record not
+    job = d / "job"
+    (job / "mesh").mkdir(parents=True)
+    for f in ("mesh.glb", *(p["image"] for p in prims)):
+        shutil.copy(d / f, job / "mesh" / f)
+    r = subprocess.run([sys.executable, "-c", f"import sys; sys.path.insert(0, {str(ROOT / 'backend')!r}); import texrepack; "
+                        f"texrepack.REGION_SIDE, texrepack.GROUP_PIXELS = 64, 2 * 64 ** 2; sys.argv = ['remote_job.py', {str(job)!r}, '--task', 'repack']; "
+                        f"import runpy; runpy.run_path({str(ROOT / 'backend' / 'remote_job.py')!r}, run_name='__main__')"],
+                       capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-3000:]
+    back = sorted(f.name for f in (job / "out").iterdir())
+    assert "faces-order.bin" in back and "mesh.glb" in back and sum(n.startswith("scene_dense_mesh_texture_g") for n in back) == rec["grouped"], back
+    site = d / "site"
+    (site / "smaller").mkdir(parents=True)
+    for f in ("mesh.glb", *(p["image"] for p in prims)):
+        shutil.copy(d / f, site / f)
+    (site / "smaller" / "scene_dense_mesh_texture_0-2048.jpg").write_bytes(b"jpeg")
+    meshclean.clean(site, lambda line: None)
+    meshclean.set_removed(site, [int(meshclean._read_labels(site, meshclean.load(site))[-1])])     # hidden by hand
+    rec0 = meshclean.load(site)
+    speck = np.isin(meshclean._read_labels(site, rec0), rec0["removed"])
+    assert speck.sum() == 1 and speck[-1], "the speck, the last face, hidden"
+    (site / texrepack.RECORD).write_text(json.dumps({"version": 1, "mesh": texrepack.stamp(site / "mesh.glb"), "share": 1.0}))
+    assert texrepack.packed(site) is None, "packed before grouping: to be grouped"
+    said = []
+    got = texrepack.install(site, job / "out", said.append)
+    assert got["grouped"] and texrepack.packed(site) == json.loads(json.dumps(got)) and "grouped by place" in said[-1], said
+    rec1 = meshclean.load(site)
+    labels = meshclean._read_labels(site, rec1)
+    order = np.frombuffer((job / "out" / texrepack.ORDER_FILE).read_bytes(), "<u4").astype(np.int64)
+    assert np.array_equal(np.isin(labels, rec1["removed"]), speck[order]), "the speck hidden where it is now"
+    assert rec1["primitives"] == texrepack._primitive_faces(site / "mesh.glb")
+    assert not (site / "scene_dense_mesh_texture_0.png").exists() and not list((site / "smaller").iterdir())
+    assert sorted(f.name for f in (site / "texture-before").iterdir()) == sorted(
+        ["info.json", "mesh.glb", meshclean.FACES_FILE, *(p["image"] for p in prims)])
+    print("grouped, on a machine and put in place OK")
 print("ALL TEXTURE REPACKING TESTS PASSED")

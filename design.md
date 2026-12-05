@@ -606,6 +606,24 @@ Texture memory, as the viewer reckons it, on three of the biggest meshes (Nov 28
   mesh.glb as it is, so texturing it again makes it due again. A mesh whose textures failed isn't tried again by
   itself until its mesh.glb changes. Nothing about which photos are meshed or placed changes.
 
+**Grouped by place (texrepack VERSION 2, Dec 4).** OpenMVS 2.4.0 fills each texture with patches from all over the
+rock: on the Crack's 21, a typical quarter of the rock needed 18 of them, so the viewer had to hold every texture for any
+view (about 470 MB of a phone's graphics memory at 2048). `texrepack.regroup()` takes every patch of a mesh whose
+textures have more than `GROUP_PIXELS`, parts them by where they are on the rock (halving across the longest side, by
+the patches' rectangles), and packs each region into a texture of about `REGION_SIDE` (2048) of its own, its own
+primitive. The pixels are copied exactly, as above. A 12-texture mesh became 50 regions, with 2 textures to a quarter of
+the rock where it needed 6, at 85% of the pixels.
+- **The faces come out in a new order.** `faces-order.bin` comes back with them. `install()` puts the cleanup (and
+  what's kept to undo it) in that order, as texturing again does, from the GLBs' JSON alone. Nothing else on the
+  server is kept by face.
+- **Meshes repacked before.** A version-1 record that `wants_group()` counts as not packed, so those meshes are
+  grouped through the same tier. A machine whose image packs per texture is refused for them.
+- **The viewer** (`startRegions()` in index.html) shows grouped textures at 256 first, from the 256/512/1024 copies
+  added to `texcopies.SHRINK_SIDES`. Each time the view settles, every region in view is fetched at twice its size on
+  the screen (the square root of its faces' area, in screen pixels), nearest first, within the device's budget. Those
+  out of view drop back to 256 only when the memory is wanted.
+- **On a phone with no signal**, the viewer keeps them at 256 and 1024 (`OFFLINE_REGION_SIDES`).
+
 ## How sharp a texture is (`backend/undistort.py`)
 
 On a gym capture (mesh 943e99d0d929, Nov 30: 11 photos of 1080 x 1920) one part of a bowl hold's texture was plainly

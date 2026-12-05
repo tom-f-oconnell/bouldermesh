@@ -2765,6 +2765,9 @@ def kept_capture_meshes(who=None) -> bytes:
 
 
 OFFLINE_SIDE = 2048     # the textures a mesh is kept with on a phone, for its viewer with no signal: as the viewer first shows them
+OFFLINE_REGION_SIDES = (256, 1024)  # and those grouped by place (texrepack.regroup()): as the viewer first shows them, and as it
+                                    # shows them close up with no signal
+REGION_TEXTURE = re.compile(re.escape(texrepack.GROUP_PREFIX) + r"[0-9a-f]+-\d+\.png")
 OFFLINE_API = ("/api/status", "/api/climbs/count", "/api/meshes", "/api/campaigns")
 # not /api/projects or /api/jobs: nothing the viewer shows, and each can take several seconds
 CDN_URL = r"https://(?:cdn\.jsdelivr\.net|cdnjs\.cloudflare\.com)/[^\"'\s]+"
@@ -2794,7 +2797,8 @@ def offline_mesh(mid: str, filename: str, source: str | None) -> dict | None:
         sides = (rec or {}).get("textures") or {}
         for uri in glbpack.image_files(src):
             if rec and sides.get(uri):
-                textures.append({"url": f"{base}{uri}?max={OFFLINE_SIDE}", "bytes": sides[uri]["bytes"].get(str(OFFLINE_SIDE))})
+                for side in OFFLINE_REGION_SIDES if REGION_TEXTURE.fullmatch(uri) else (OFFLINE_SIDE,):
+                    textures.append({"url": f"{base}{uri}?max={side}", "bytes": sides[uri]["bytes"].get(str(side))})
             elif (src.parent / uri).is_file():
                 textures.append({"url": base + uri, "bytes": (src.parent / uri).stat().st_size})
     return {"v": v, "glb": glb, "faces": faces, "textures": textures}
@@ -13397,6 +13401,8 @@ def run_repack(mid: str) -> bool:
         try:
             if texrepack.stamp(glb) != stamp:
                 raise RuntimeError("its mesh changed while its textures were packed (textured again?), so what came back wasn't used")
+            if texrepack.wants_group(glb) and not json.loads((back / "out" / texrepack.RECORD).read_text()).get("grouped"):
+                raise RuntimeError(f"{texrepack.LACKED}: its image packs textures without grouping them by place")
             rec = texrepack.install(mesh_dir, back / "out", log)
         finally:
             shutil.rmtree(back, ignore_errors=True)

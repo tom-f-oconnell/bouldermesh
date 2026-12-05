@@ -93,7 +93,7 @@ assert listed(hidden="flat") == [] and not server.draw_thumb(MID, urgent=True) a
 server.q("UPDATE meshes SET hidden=NULL WHERE id=?", MID, write=True)
 assert listed() == [MID], "queued as soon as it's shown, not when what's kept of its row is old"
 server._mesh_rows.clear()
-waits, server.unapproved_meshes = server.unapproved_meshes, lambda: {MID: "someone"}
+waits, server.unapproved_meshes = server.unapproved_meshes, lambda: {MID: ("someone", "p1")}
 assert listed(awaits_approval=True) == [] and not server.draw_thumb(MID) and not drew
 server.unapproved_meshes = waits
 assert listed() == [MID] and not server.draw_thumb(MID) and drew == [MID]

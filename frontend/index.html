@@ -4234,7 +4234,7 @@ function gltfLoader(side, shapeOnly = false){
     if (!/\.(png|jpe?g|webp)$/i.test(u)) return u;
     if (shapeOnly || NO_TEXTURES) return NO_IMAGE;
     loadingUpdate?.({ texture: true });     // its texture files follow the model's
-    return side ? `${u}?max=${side}` : u;
+    return side ? `${u}?max=${REGION_URI.test(u) ? Math.min(side, REGION_FIRST) : side}` : u;
   });
   return new GLTFLoader(manager).setMeshoptDecoder(MeshoptDecoder);    // for the copies packed for viewing
 }
@@ -4492,11 +4492,12 @@ function showDetail(text, onclick, title = ''){
   if (text?.startsWith('↑')) { el.textContent = text.slice(1); el.insertAdjacentHTML('afterbegin', UP_ARROW); }
   el.classList.toggle('busy', !onclick);
 }
-function stopDetail(){ detailLoad?.abort.abort(); detailLoad = null; showDetail(''); }
+function stopDetail(){ detailLoad?.abort.abort(); detailLoad = null; regions = null; showDetail(''); }
 function moreDetail(d){
   // what fits this device's budget of graphics memory (gpuBudget()) comes as before; the rest (over) only on a button
-  const steps = [], over = [], t = d.pk.texture, faces = d.pk.faces || {}, budget = gpuBudget();
-  const cost = (side, lod) => texGpu(t, side) + (faces[lod] || 0) * GPU_FACE_BYTES;
+  const steps = [], over = [], grouped = groupedTextures(d.gltf), t = grouped ? null : d.pk.texture, faces = d.pk.faces || {}, budget = gpuBudget();
+  if (grouped) d.first = REGION_FIRST;      // and sharper as they come into view (startRegions())
+  const cost = (side, lod) => (grouped ? REGION_FIRST_GPU * grouped : texGpu(t, side)) + (faces[lod] || 0) * GPU_FACE_BYTES;
   let side = d.first;
   d.view = Math.random().toString(36).slice(2, 10);
   d.side = d.first;
@@ -4519,6 +4520,7 @@ function moreDetail(d){
   }
   Object.assign(d, { steps, over, abort: new AbortController() });
   detailLoad = d;
+  if (grouped) startRegions(d);
   if (!steps.length) return offerOver(d);
   const bytes = steps.reduce((n, s) => n + s.bytes, 0), rate = linkRate(d);
   if (detailChoice === 'full' || (detailChoice === 'auto' && !slowLink() && bytes / rate < DETAIL_SECONDS)) return fetchDetail(d);
@@ -4642,6 +4644,161 @@ async function sharpenTexture(d, step, progress){
     for (const m of materials) m.map = t;
     old.dispose(); old.image?.close?.();
   }
+}
+// ---- textures grouped by place (texrepack.py's regroup()): each of a big mesh's textures is one region of the rock,
+// so only those in view need be sharp. All come at REGION_FIRST pixels first; then, each time the view settles, each
+// region's is fetched at the size its distance needs (its area's square root, in the screen's pixels there), as far as
+// this device's budget of graphics memory goes (nearest first), and those out of view go back to REGION_FIRST only
+// when the memory is wanted for others.
+const REGION_URI = /scene_dense_mesh_texture_g[0-9a-f]+-\d+\.png$/i, REGION_SIDES = [256, 512, 1024, 2048, 4096];
+const REGION_FIRST = 256, REGION_FIRST_GPU = REGION_FIRST ** 2 * 4 * 4 / 3, REGION_SETTLE_MS = 300;
+const REGION_MAX = 8;   // regions whose textures are being fetched at once
+// texels wanted for each pixel a region's side takes on the screen: its patches don't fill its texture, and many face
+// away; at 1 a whole small rock looked blurred beside its textures at 2048
+const REGION_SHARP = 2;
+// how many of a glTF's textures are grouped by place: 0 if not all are
+function groupedTextures(gltf){
+  const images = gltf?.parser.json.images || [];
+  return images.length > 1 && images.every(i => REGION_URI.test(i.uri || '')) ? images.length : 0;
+}
+let regions = null;     // {d, list: [{map, uri, side, aspect, busy}], timer, running}: the mesh in view's, while it's in view
+const texBytes = (side, aspect) => side * side * aspect * 4 * 4 / 3;
+function regionMaterials(map){
+  const found = [];
+  current?.traverse(o => { if (o.userData.model) for (const m of [o.userData.surface || o.material].flat()) if (m?.map === map) found.push(m); });
+  return found;
+}
+function startRegions(d){
+  const byMap = new Map(), json = d.gltf.parser.json;
+  current.traverse(o => {
+    if (!o.userData.model) return;
+    for (const m of [o.userData.surface || o.material].flat()) {
+      if (!m?.map || byMap.has(m.map)) continue;
+      const at = d.gltf.parser.associations.get(m.map), uri = at?.textures != null ? json.images?.[json.textures[at.textures]?.source]?.uri : null;
+      const img = m.map.image, w = img?.width || 1, h = img?.height || 1;
+      // side: the size last asked for; top: the least size that gives all it has (the server's copy at its own size)
+      if (uri) byMap.set(m.map, { map: m.map, uri, side: REGION_FIRST, top: Math.max(w, h) < REGION_FIRST ? REGION_FIRST : null,
+                                  aspect: Math.min(w, h) / Math.max(w, h), objects: [], busy: false });
+    }
+    const r = byMap.get((o.userData.surface || o.material)?.map);
+    if (r) r.objects.push(o);
+  });
+  regions = { d, list: [...byMap.values()], timer: 0, running: 0 };
+  const settle = () => { clearTimeout(regions?.timer); if (regions) regions.timer = setTimeout(sharpenRegions, REGION_SETTLE_MS); };
+  regions.settle = settle;
+  settle();
+}
+controls.addEventListener('change', () => regions?.settle());
+// A region's place and size in the world now: the middle and radius of its faces' bounding sphere, and the square root
+// of their area (its faces' area, worked out once for each shape it's given)
+function regionPlace(r){
+  const box = new THREE.Box3(), sphere = new THREE.Sphere();
+  let area = 0;
+  for (const o of r.objects) {
+    const g = o.geometry;
+    if (!g.boundingBox) g.computeBoundingBox();
+    box.union(g.boundingBox.clone().applyMatrix4(o.matrixWorld));
+    if (g.userData.area == null) {
+      const p = g.attributes.position, idx = g.index, a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+      let sum = 0;
+      const n = idx ? idx.count : p.count;
+      for (let i = 0; i < n; i += 3) {
+        const i0 = idx ? idx.getX(i) : i, i1 = idx ? idx.getX(i + 1) : i + 1, i2 = idx ? idx.getX(i + 2) : i + 2;
+        a.fromBufferAttribute(p, i0); b.fromBufferAttribute(p, i1).sub(a); c.fromBufferAttribute(p, i2).sub(a);
+        sum += b.cross(c).length() / 2;
+      }
+      g.userData.area = sum;
+    }
+    const s = o.matrixWorld.getMaxScaleOnAxis();
+    area += g.userData.area * s * s;
+  }
+  box.getBoundingSphere(sphere);
+  return { sphere, size: Math.sqrt(area) };
+}
+// Each region's texture side wanted for the view now, as far as the budget goes (regionWants())
+function regionWants(){
+  const d = regions.d, frustum = new THREE.Frustum(), px = renderer.domElement.height;
+  camera.updateMatrixWorld();
+  frustum.setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+  // the least size that gives the largest of them all it has (a little less, for one just over a size)
+  const most = REGION_SIDES.find(s => s >= .9 * (d.pk.texture?.side || 4096)) || 4096;
+  const perUnit = px / 2 / Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2), top = Math.min(deviceSide(), 4096, most);
+  const rows = regions.list.map(r => {
+    const { sphere, size } = regionPlace(r), seen = frustum.intersectsSphere(sphere);
+    const dist = Math.max(camera.position.distanceTo(sphere.center) - sphere.radius, camera.near, 1e-3);
+    const need = REGION_SHARP * size * perUnit / dist;
+    let want = seen ? (REGION_SIDES.find(s => s >= need) || 4096) : REGION_FIRST;
+    if (navigator.onLine === false && want > REGION_FIRST) want = 1024;     // what a phone keeps for no signal (server.py's OFFLINE_REGION_SIDES)
+    return { r, seen, dist, want: Math.min(want, top, r.top || Infinity) };
+  });
+  // within the budget: the farthest in view given less, a step at a time, till it fits
+  const faces = (d.pk.faces?.[d.lod] || 0) * GPU_FACE_BYTES, room = gpuBudget() - faces;
+  let total = rows.reduce((n, x) => n + texBytes(x.want, x.r.aspect), 0);
+  const order = rows.filter(x => x.seen).sort((a, b) => b.dist - a.dist);
+  while (total > room) {
+    const x = order.find(x => x.want > REGION_FIRST);
+    if (!x) break;
+    total -= texBytes(x.want, x.r.aspect) - texBytes(x.want / 2, x.r.aspect);
+    x.want /= 2;
+    order.push(order.splice(order.indexOf(x), 1)[0]);       // the next farthest, before this one is halved again
+  }
+  return { rows, room };
+}
+async function sharpenRegions(){
+  const st = regions;
+  if (!st || detailLoad !== st.d || st.running) return;
+  const { rows, room } = regionWants();
+  const used = () => st.list.reduce((n, r) => n + texBytes(r.side, r.aspect), 0);
+  const ups = rows.filter(x => x.want > x.r.side && !x.r.busy).sort((a, b) => a.dist - b.dist);
+  const downs = rows.filter(x => x.want < x.r.side && !x.r.busy).sort((a, b) => (a.seen - b.seen) || (b.dist - a.dist));
+  const extra = ups.reduce((n, x) => n + texBytes(x.want, x.r.aspect) - texBytes(x.r.side, x.r.aspect), 0);
+  const jobs = [];
+  for (let over = used() + extra - room; over > 0 && downs.length;) {     // room made first, far ones and those out of view
+    const x = downs.shift();
+    over -= texBytes(x.r.side, x.r.aspect) - texBytes(x.want, x.r.aspect);
+    jobs.push(x);
+  }
+  jobs.push(...ups);
+  if (!jobs.length) return;
+  st.running++;
+  let failed = null;
+  const next = async () => {
+    for (let x; (x = jobs.shift()) && regions === st && !failed;) {
+      x.r.busy = true;
+      try { await regionSide(st, x.r, x.want); }
+      catch (e) { if (regions === st && e.name !== 'AbortError') failed = e; }
+      finally { x.r.busy = false; }
+    }
+  };
+  await Promise.all(Array.from({ length: REGION_MAX }, next));
+  st.running--;
+  if (regions !== st) return;
+  if (failed) {
+    reportError('mesh-detail', failed, { mesh: st.d.id });
+    if (/memory/.test(failed.message)) lowerBudget(used(), 'a texture didn\'t fit in the graphics card');
+    return viewNote(`Some of its texture is less sharp than it could be: ${failed.message}`);
+  }
+  st.d.gpu = used() + (st.d.pk.faces?.[st.d.lod] || 0) * GPU_FACE_BYTES;
+  st.settle();      // the view may have moved meanwhile
+}
+// One region's texture fetched at side pixels and put in place of the one it has
+async function regionSide(st, r, side){
+  const blob = await fetchBlob(`${st.d.base}${r.uri}?max=${side}`, () => {}, st.d.abort.signal);
+  const old = r.map, { image, url } = await decodeImage(blob, old.image);
+  const t = old.clone();
+  t.source = new THREE.Source(image); t.needsUpdate = true;
+  t.addEventListener('dispose', () => { image.close?.(); if (url) URL.revokeObjectURL(url); });
+  if (regions !== st) return t.dispose();
+  const gl = renderer.getContext();
+  clearGlErrors(gl);
+  renderer.initTexture(t);
+  if (gl.getError() === gl.OUT_OF_MEMORY) { t.dispose(); throw new Error(`this graphics card hasn't the memory for it at ${side} pixels`); }
+  for (const m of regionMaterials(old)) m.map = t;
+  r.map = t;
+  r.side = side;
+  if (Math.max(image.width, image.height) < side) r.top = Math.min(r.top || Infinity, side);
+  old.dispose(); old.image?.close?.();
+  woke();
 }
 // More faces (step.lod: every face, or a big mesh's middle copy), in place of those shown: each of its meshes takes the
 // new one's shape, keeping its material (and texture). Its pieces come with it, so the new shape is hidden in the same

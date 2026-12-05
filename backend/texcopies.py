@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-SHRINK_SIDES = (2048, 4096, 8192)                # sizes a texture can be asked for, as a JPEG: the viewer shows 2048 first
+SHRINK_SIDES = (256, 512, 1024, 2048, 4096, 8192)    # sizes a texture can be asked for, as a JPEG: the viewer shows 2048
+                                                # first, or textures grouped by place (texrepack.regroup()) at 256 and more as seen
 
 
 GREY = (128, 128, 128)      # what OpenMVS (and texrepack.py) leave where no face has its texture
