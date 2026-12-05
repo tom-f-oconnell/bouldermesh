@@ -4658,7 +4658,7 @@ def held_by_bodies(mid: str, record: dict) -> dict:
         for one in g.get("grips") or []:
             by.setdefault((g.get("url"), one.get("hold")), []).append(one)
     if not by:
-        return record
+        return join_holds(mid, record)
     for v in record.get("videos") or []:
         for h in v.get("holds") or []:
             got = by.get((v.get("url"), h.get("id")))
@@ -4668,6 +4668,22 @@ def held_by_bodies(mid: str, record: dict) -> dict:
             h["grip"] = {"at": [round(float(c), 5) for c in np.median(at, axis=0)] if at else None, "n": len(got),
                          **({"thumb": dict(collections.Counter(x["thumb"] for x in got if x.get("thumb")))} if any("thumb" in x for x in got) else {}),
                          **({"how": dict(collections.Counter(x["how"] for x in got if x.get("how")))} if any(x.get("how") for x in got) else {})}
+    return join_holds(mid, record)
+
+
+def join_holds(mid: str, record: dict) -> dict:
+    """A mesh's beta (in place) with its videos' touches (hands close up on the rock) as holds of theirs, and the same
+    hold in several videos joined (beta.join_holds()), within the radius its videos' holds were grouped by."""
+    vids = record.get("videos") or []
+    for v in vids:      # hands close up on the rock, shown as holds of their video's
+        if v.get("touches") and not any(h.get("touch") for h in v.get("holds") or []):
+            v["holds"] = (v.get("holds") or []) + beta_mod.touch_holds(v)
+    radius = next((v["grouped"][1] for v in vids if isinstance(v.get("grouped"), list) and len(v["grouped"]) == 2), None)
+    if radius is None:
+        mpu = metres_per_unit(mid)
+        radius = beta_mod.HOLD_RADIUS_M / mpu if mpu else None
+    if radius and (len(vids) >= 2 or any(v.get("touches") for v in vids)):
+        beta_mod.join_holds(vids, float(radius))
     return record
 
 

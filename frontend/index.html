@@ -8295,9 +8295,11 @@ function editHoldAt(b, ev){
 }
 // where a found hold's ring goes: where its climbers' grips were on the rock (server.held_by_bodies()), unless an editor
 // moved it
-const holdAt = h => !h.moved && h.grip?.at || h.p;
+const holdAt = h => !h.moved && (h.joined?.at || h.grip?.at) || h.p;     // where bodies held it, and other videos found it, else as found
 const countsSaid = c => Object.entries(c || {}).map(([k, n]) => `${k} ${n}`).join(', ');
 const gripTitle = g => g ? `${g.n} grip${g.n === 1 ? '' : 's'}${g.thumb ? `; thumb: ${countsSaid(g.thumb)}` : ''}${g.how ? `; ${countsSaid(g.how)}` : ''}` : '';
+const holdTitle = h => [h.touch ? 'a hand on it close up' : '', gripTitle(h.grip), h.joined?.videos > 1 ? `found in ${h.joined.videos} videos` : '',
+  h.joined?.touches && !h.touch ? 'placed by a hand on it close up' : ''].filter(Boolean).join('; ');
 // Hold types, as gym libraries sort them (backend/holdtypes.py), and the key for each while holds are edited
 const HOLD_TYPES = { jug: ['Jug', 'j'], crimp: ['Crimp', 'c'], edge: ['Edge', 'e'], pinch: ['Pinch', 'p'], sloper: ['Sloper', 's'],
   pocket: ['Pocket', 'o'], chip: ['Chip', 'i'], volume: ['Volume', 'v'], unsorted: ["Can't tell", ''] };
@@ -8307,7 +8309,7 @@ const HOLD_KEYS = '1-4 role · J C E P S O I V type, U none · X out · K keep �
 const holdListHtml = (v, head) => {
   const b = betaState, first = !b?.editTags || editedVideos(b)[0]?.tag === v.tag;
   return `<div class="bholds vholdlist" data-vid="${v.tag}">${first ? `<div class="row hlhead"><button class="sm sec hlabel" aria-pressed="${!!b?.labeling}" title="Go hold by hold: each one's type (or leaving it out, or keeping it) goes on to the next">${b?.labeling ? 'Stop labelling' : 'Label holds'}</button>
-  <small class="hlkeys">${b?.moving ? 'Click the rock where the hold is · Esc: cancel' : HOLD_KEYS}</small></div>` : ''}${head ? `<div class="meta">${esc(head)}</div>` : ''}${(v.holds || []).map((h, i) => { const id = `${v.tag}/${h.id}`, on = b?.editSel === id; return `<div class="row bhold${on ? ' on' : ''}" data-hold="${h.id}"${h.grip ? ` title="${esc(gripTitle(h.grip))}"` : ''}>
+  <small class="hlkeys">${b?.moving ? 'Click the rock where the hold is · Esc: cancel' : HOLD_KEYS}</small></div>` : ''}${head ? `<div class="meta">${esc(head)}</div>` : ''}${(v.holds || []).map((h, i) => { const id = `${v.tag}/${h.id}`, on = b?.editSel === id; return `<div class="row bhold${on ? ' on' : ''}" data-hold="${h.id}"${holdTitle(h) ? ` title="${esc(holdTitle(h))}"` : ''}>
   <span class="swatch" style="background:${ROLES[h.role]?.color || '#888'}"></span><span class="grow">${i + 1}${h.moved ? ' <span title="Moved by an editor">✎</span>' : ''}${h.dropped ? ' · <small class="bad">left out</small>' : h.off ? ' · <small>set aside</small>' : ''}${h.kept ? ' · <small>kept</small>' : ''}${h.edited ? ` · <small>was ${esc(ROLES[h.found_role]?.name || h.found_role || '?')}</small>` : ''}</span>
   <select class="hrole" title="What it's for (keys 1-4)"${h.dropped ? ' disabled' : ''}>${ROLE_CYCLE.map(r => `<option value="${r}" ${r === h.role ? 'selected' : ''}>${ROLES[r].name}</option>`).join('')}</select>
   <select class="htype" title="What sort of hold it is"><option value="">Type?</option>${Object.entries(HOLD_TYPES).map(([t, [name]]) => `<option value="${t}" ${t === h.type ? 'selected' : ''}>${name}</option>`).join('')}</select>

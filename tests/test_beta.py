@@ -441,6 +441,52 @@ assert [one["who"] for one in picked] == [small[0], small[0], small[0], big[0], 
 assert beta.footed(up) and not beta.footed([{**f, "feet": False} for f in up]) and not beta.footed(up[:3])
 print("who the climber is OK")
 
+# join_holds: one hold in several videos joined, at most one of each video's, all within the radius of each other;
+# where bodies held it counts by its grips
+vids = [{"url": "a", "holds": [{"id": 0, "p": [0, 0, 0]}, {"id": 1, "p": [0.12, 0, 0]}]},
+        {"url": "b", "holds": [{"id": 0, "p": [0.1, 0, 0], "grip": {"at": [0.11, 0, 0], "n": 4}}, {"id": 1, "p": [5, 0, 0]}]},
+        {"url": "c", "holds": [{"id": 3, "p": [0.02, 0, 0], "off": True}, {"id": 4, "p": [0.13, 0.01, 0]}]}]
+assert beta.join_holds(vids, 0.05) == 3
+j = vids[0]["holds"][1]["joined"]
+assert vids[1]["holds"][0]["joined"] is j and vids[2]["holds"][1]["joined"] is j and j["videos"] == 3 and j["grips"] == 4
+assert abs(j["at"][0] - (0.12 + 9 * 0.11 + 0.13) / 11) < 1e-4, j
+assert "joined" not in vids[0]["holds"][0] and "joined" not in vids[2]["holds"][0], "too far from the rest, or set aside"
+assert beta.join_holds([{"url": "a", "holds": [{"id": 0, "p": [0, 0, 0]}, {"id": 1, "p": [0.01, 0, 0]}]}], 0.05) == 0, "one video's holds aren't joined"
+v = {"url": "d", "holds": [{"id": 0, "p": [0, 0, 0]}], "touches": [{"t0": 1.0, "t1": 2.0, "p": [0.04, 0, 0]}, {"t0": 9.0, "t1": 9.5, "p": [0.05, 0, 0]}]}
+v["holds"] += beta.touch_holds(v)
+assert [h["id"] for h in v["holds"]] == [0, beta.TOUCH_ID, beta.TOUCH_ID + 1] and v["holds"][1]["touch"] == {"t0": 1.0, "t1": 2.0}
+assert beta.join_holds([v], 0.1) == 3, "a video's touches join its own hold, and each other"
+j = v["holds"][0]["joined"]
+assert j["videos"] == 1 and j["touches"] == 2 and abs(j["at"][0] - (0 + 11 * 0.04 + 11 * 0.05) / 23) < 1e-4, j
+print("holds joined across videos OK")
+
+
+class FakeHands:
+    """A hand model: one hand across a fifth of the frame and one small one; fingertips sure but the little finger."""
+
+    def det_model(self, im):
+        return [np.array([100, 100, 100 + 0.2 * im.shape[1], 300]), np.array([10, 10, 20, 20])]
+
+    def pose_model(self, im, bboxes):
+        kp = np.zeros((21, 2)) + [150, 150]
+        kp[[4, 8, 12, 16, 20]] = [[120, 110], [140, 100], [160, 100], [180, 105], [200, 120]]
+        sc = np.ones(21)
+        sc[20] = 0.1
+        return np.array([kp] * len(bboxes)), np.array([sc] * len(bboxes))
+
+
+class FlatView:
+    def hit(self, uv):
+        return (np.array([uv[0] / 100, uv[1] / 100, 0.0]), None) if uv[0] < 175 else (None, None)
+
+
+close = beta.close_hands(FakeHands(), np.zeros((720, 1280, 3), np.uint8))
+assert len(close) == 1 and close[0][-1] is None and close[0][0] == (120.0, 110.0), "only the hand close up, only its sure fingertips"
+at = beta.touch_point(close[0], np.eye(3), FlatView())
+assert at is not None and abs(at[0] - 1.4) < 1e-6 and abs(at[1] - 1.0) < 1e-6, at
+assert beta.touch_point([None, None, (120, 110), (140, 100), (180, 105)], np.eye(3), FlatView()) is None, "too few fingertips on the rock"
+print("hands close up OK")
+
 # --- a long video gone through: 15 minutes, with a try in its first 20 s, the rock in view with nobody on it to 200 s,
 # talk elsewhere, the send from 399.25 s, and a minute of a head talking in front of the rock from 500 s. Its first
 # 150 s are looked at frame by frame, the rest dozed through but where someone is on the rock (all of them in view),

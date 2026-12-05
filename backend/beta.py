@@ -94,6 +94,18 @@ POSE = {"det": "https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx
         "pose": "https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/"
                 "rtmpose-m_simcc-body7_pt-body7-halpe26_700e-256x192-4d3e73dd_20230605.zip",
         "pose_input_size": (192, 256)}
+# hands close up (a video showing a hold, a hand on it): fingertips, where a hand fills enough of a frame placed on the
+# rock (Big Slamm's 0pnI_r3BosM, its hands across a sixth of the frame; climbers' hands are under 3% of it)
+HANDS = {"det": "https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/rtmdet_nano_8xb32-300e_hand-267f9c8f.zip",
+         "det_input_size": (320, 320),
+         "pose": "https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/"
+                 "rtmpose-m_simcc-hand5_pt-aic-coco_210e-256x256-74fb594_20230320.zip",
+         "pose_input_size": (256, 256)}
+CLOSE_HAND = 0.12       # a hand this share of a frame's width across, or more, is close up,
+CLOSE_HAND_MOST = 0.6   # and less than this: the detector boxes whole frames of bare rock close up as hands
+TIPS = (4, 8, 12, 16, 20)   # the hand model's fingertips, thumb first
+TIPS_LEAST = 3          # fingertips met on the mesh for a hand close up to be placed
+TOUCH_VERSION = 1       # how hands close up are found (close_hands(), touch_point()): a video's entry keeps it (touched)
 # Halpe26 keypoints: wrists 9, 10; elbows 7, 8; ankles 15, 16; big toes 20, 21
 LIMBS = {"lh": ("hand", 9, 7), "rh": ("hand", 10, 8), "lf": ("foot", 15, 20), "rf": ("foot", 16, 21)}
 KP_MIN = 0.3            # keypoint scores below this aren't used
@@ -636,6 +648,82 @@ def regroup(mesh_dir: Path, metres_per_unit: float | None) -> int:
     return n
 
 
+GRIP_WEIGHT = 2         # a hold's place where bodies held it counts this much more for each grip than one cast from beta
+TOUCH_GRIPS = 5         # and a hand close up's touch (touches) as this many grips: its fingertips, big in the frame
+TOUCH_ID = 1000         # a video's touches shown as holds (touch_holds()): their ids from this on
+
+
+def touch_holds(v: dict) -> list[dict]:
+    """A video's touches (hands close up on the rock: analyse_video()) as holds, to show and join (join_holds())."""
+    return [{"id": TOUCH_ID + i, "p": c["p"], "role": "hand", "touch": {"t0": c["t0"], "t1": c["t1"]}, "contacts": []}
+            for i, c in enumerate(v.get("touches") or [])]
+
+
+def join_holds(videos: list[dict], radius: float) -> int:
+    """The same hold found in several videos, joined (in place): each video's hold not set aside (off) gets joined:
+    {id, at, videos, grips} where another video's is the same, at the place they're each found at together. A video's
+    touches (touch_holds(): a hand close up on it) join its own holds, and each other, too. A hold's own place
+    is a touch's, where bodies held it (its grip's at, the median of their fingertips' or shoes' on the rock), else
+    beta's (cast from the wrist or toe through the frame onto what's behind, 8 cm from the grip's at the median, 36 cm
+    at the 90th percentile over 8 meshes on Dec 4, 2026); where it's together, each counts by its grips (GRIP_WEIGHT,
+    TOUCH_GRIPS).
+    Holds are joined nearest first, at most one of each video's, while all of them are within radius of each other
+    (hold_radius(): as each video's contacts are grouped into holds).
+
+    Args:
+        videos: beta.json's videos, as shown (betalines.shown(), with grips from the bodies: grip {at, n}).
+        radius: in the mesh's units.
+
+    Returns:
+        How many holds were joined with another video's.
+    """
+    import hashlib
+    import numpy as np
+    items = []      # (video, hold, place, weight)
+    for k, v in enumerate(videos):
+        for h in v.get("holds") or []:
+            if h.get("off") or h.get("p") is None:
+                continue
+            g = h.get("grip") or {}
+            at = g.get("at")
+            if h.get("touch"):
+                items.append(((k, "touch", h.get("id")), h, np.asarray(h["p"], float), 1.0 + GRIP_WEIGHT * TOUCH_GRIPS))
+            else:
+                items.append((k, h, np.asarray(at if at else h["p"], float), 1.0 + GRIP_WEIGHT * (g.get("n") or 0) if at else 1.0))
+    if len(items) < 2:
+        return 0
+    P = np.array([x[2] for x in items])
+    D = np.sqrt(((P[:, None, :] - P[None, :, :]) ** 2).sum(axis=2))
+    of = list(range(len(items)))        # each item's group
+    members = {i: [i] for i in range(len(items))}
+    for i, j in sorted(zip(*np.nonzero(np.triu(D <= radius, 1))), key=lambda ij: D[ij]):
+        a, b = of[i], of[j]
+        if a == b or items[i][0] == items[j][0]:
+            continue
+        A, B = members[a], members[b]
+        if {items[x][0] for x in A} & {items[x][0] for x in B} or D[np.ix_(A, B)].max() > radius:
+            continue
+        for x in B:
+            of[x] = a
+        members[a] = A + B
+        del members[b]
+    n = 0
+    for group in members.values():
+        if len(group) < 2:
+            continue
+        w = np.array([items[x][3] for x in group])
+        at = (P[group] * w[:, None]).sum(axis=0) / w.sum()
+        key = sorted(f"{videos[items[x][0] if isinstance(items[x][0], int) else items[x][0][0]].get('url')}#{items[x][1].get('id')}" for x in group)
+        one = {"id": hashlib.sha1("|".join(key).encode()).hexdigest()[:10], "at": [round(float(c), 5) for c in at],
+               "videos": len({items[x][0] if isinstance(items[x][0], int) else items[x][0][0] for x in group}),
+               "grips": int(sum((items[x][1].get("grip") or {}).get("n") or 0 for x in group)),
+               "touches": sum(1 for x in group if items[x][1].get("touch"))}
+        for x in group:
+            items[x][1]["joined"] = one
+            n += 1
+    return n
+
+
 # ------------------------------------------------------------------ people in frames
 def limb_points(kp, sc) -> dict:
     """Each hand's and foot's point of contact in a frame, from one person's keypoints, or None."""
@@ -1040,6 +1128,45 @@ def _pose_model(log: Log):
     return PoseTracker(model, det_frequency=DET_EVERY, tracking=False, backend="onnxruntime", device="cpu")
 
 
+def _hand_model(log: Log):
+    """The hand model (HANDS): a detector of hands and their keypoints, as rtmlib's Hand."""
+    from rtmlib import Hand
+    from rtmlib.tools.file import download_checkpoint
+    from climbs.common import CACHE_DIR
+    where = str(CACHE_DIR.parent / "models" / "rtmlib")
+    det, pose = download_checkpoint(HANDS["det"], where), download_checkpoint(HANDS["pose"], where)
+    log(f"beta: hand model {Path(pose).name}")
+    return Hand(det=det, det_input_size=HANDS["det_input_size"], pose=pose, pose_input_size=HANDS["pose_input_size"],
+                backend="onnxruntime", device="cpu")
+
+
+def close_hands(model, im, people_boxes=()) -> list[tuple]:
+    """The hands close up in a frame (CLOSE_HAND, CLOSE_HAND_MOST): each one's fingertips (TIPS) as [(x, y) or None],
+    those the hand model is sure enough of (KP_MIN), where it's sure of the wrist too. Not one in a person's box
+    (people_boxes: of those all in view, as someone talking with their hands together in front of the boulder)."""
+    W = im.shape[1]
+    boxes = [b for b in model.det_model(im) if CLOSE_HAND * W <= b[2] - b[0] < CLOSE_HAND_MOST * W
+             and not any(p[0] <= (b[0] + b[2]) / 2 <= p[2] and p[1] <= (b[1] + b[3]) / 2 <= p[3] for p in people_boxes)]
+    if not boxes:
+        return []
+    kps, scs = model.pose_model(im, bboxes=boxes)
+    return [[(float(kp[i][0]), float(kp[i][1])) if sc[i] >= KP_MIN else None for i in TIPS] for kp, sc in zip(kps, scs) if sc[0] >= KP_MIN]
+
+
+def touch_point(tips: list, H, view) -> list | None:
+    """Where a hand close up touched the rock: the median of its fingertips cast onto the mesh through the frame's
+    homography into the placed frame it matched (view), if TIPS_LEAST or more meet it."""
+    import cv2
+    import numpy as np
+    hits = []
+    for uv in tips:
+        if uv is not None:
+            X = view.hit(cv2.perspectiveTransform(np.float32([[uv]]), H)[0][0])[0]
+            if X is not None:
+                hits.append(X)
+    return [float(x) for x in np.median(hits, axis=0)] if len(hits) >= TIPS_LEAST else None
+
+
 def dozes(t: float, on_rock: float | None) -> bool:
     """Whether a video is only dozed through at t seconds into what's looked at: it's past LEAST_SECONDS, and nobody
     was placed on the rock (on_rock, when one last was; None for never) for IDLE_SECONDS or more. Long videos go on to
@@ -1049,7 +1176,8 @@ def dozes(t: float, on_rock: float | None) -> bool:
 
 
 def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, tracker, tmp: Path, log: Log,
-                  progress: Callable[..., None] = lambda s, frame=None: None, begin: float = 0.0, seconds: float | None = None) -> dict:
+                  progress: Callable[..., None] = lambda s, frame=None: None, begin: float = 0.0, seconds: float | None = None,
+                  hands=None) -> dict:
     """The holds a video's climber used on a mesh.
 
     The video is looked through from begin for up to `seconds`. Its first LEAST_SECONDS are looked at frame by frame,
@@ -1063,19 +1191,21 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
         begin: where in the video to start looking, in seconds (begin_at()).
         seconds: how much of it to look through at most (MAX_SECONDS if not given).
         placed: the video's frames placed in the mesh: their cameras.json entries, by file name.
+        hands: the hand model (_hand_model()), for hands close up on the rock (touches); None: none looked for.
         photos: where those frames are.
         progress: told how far it is, as text, and with frame: (frames done, of how many).
 
     Returns:
         {frames, posed, dozed, seconds, left, with_climber, placed_frames, approximate_lens, holds, tracks, centre,
-        reference, who, people, climbers, poses}: frames is how many were gone through (looked at or dozed past, FPS
+        reference, who, people, climbers, poses, touches, touched}: frames is how many were gone through (looked at or dozed past, FPS
         a second from begin), posed how many of them the pose model looked at, dozed the stretches dozed through
         ([[from, to]], seconds into the video), seconds how much could be looked through, left {at, why} if the video
         goes on past that; tracks are each limb's [t, x, y, z] on the mesh, in pieces (in_pieces()), centre the
         climber's (centre_track()), reference the placed frame most matched, people how many were followed through
         it and climbers how many of them climbed (climbing()), who WHO_VERSION, poses the climber in each frame
         they're found in: {t, kp, sc, ref, H, who}, ref and H None where it matched no placed frame, who the person
-        they are of those followed (follow()).
+        they are of those followed (follow()); touches where a hand close up stayed on the rock ([{t0, t1, p}],
+        contacts()), whoever's it was, and touched TOUCH_VERSION (without hands: neither).
     """
     import cv2
     import numpy as np
@@ -1095,6 +1225,7 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
     passed: list[tuple[int, float, Path]] = []      # the frames dozed past since the last one looked at
     dozed: list[list[float]] = []
     every = max(1, int(round(DOZE_SECONDS * FPS)))
+    touching: dict[float, list] = {}    # where a hand close up met the rock, by frame time
 
     def look(t: float, path: Path) -> list[dict]:
         """A frame's people, each with where their hands and feet met the mesh."""
@@ -1103,6 +1234,17 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
         im = cv2.imread(str(path))
         kps, scs = tracker(im)
         here = people(kps, scs) if len(kps) else []
+        whole = [one["box"] for one in here if (betagoes.body_px(one["kp"], one["sc"]) or float("inf")) <= betagoes.CLOSE * im.shape[0]]
+        close = close_hands(hands, im, whole) if hands is not None else []
+        if close:       # a hand showing a hold: what it touches is placed, whoever's it is, and it's looked at closely
+            name, H = matcher.match(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY))
+            if name is not None:
+                if name not in views:
+                    views[name] = mesh.view(placed[name], sizes[name])
+                at = [p for p in (touch_point(tips, H, views[name]) for tips in close) if p is not None]
+                if at:
+                    touching[t] = at[0]
+                    on_rock = t if on_rock is None else max(on_rock, t)
         if here:
             name, H = matcher.match(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), [one["box"] for one in here])
             if name is not None:
@@ -1189,12 +1331,17 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
     centre = centre_track(mesh, placed, sizes, poses, views)
     result = settled(holds(found, HOLD_RADIUS * mesh.size, mesh.ground, GROUND * mesh.size), centre)
     reference = max(used, key=used.get) if used else None
+    touches = [{"t0": round(c["t0"], 2), "t1": round(c["t1"], 2), "p": [round(x, 5) for x in c["p"]]}
+               for c in contacts([(t, touching.get(t)) for t in times], STILL * mesh.size, min_frames)]
+    if touches:
+        log(f"beta: {url}: {len(touches)} touch{'' if len(touches) == 1 else 'es'} of a hand close up on the rock")
     return {"frames": len(times), "posed": posed, "dozed": dozed, "seconds": seconds, "left": left, "with_climber": seen,
             "placed_frames": sum(used.values()), "approximate_lens": any(lens(placed[n], sizes[n])[4] for n in used),
             "reference": reference, "holds": result,
             "tracks": {limb: in_pieces([[round(t, 2), *(round(float(x), 5) for x in p)] for t, p in tr if p is not None], mesh.size)
                        for limb, tr in tracks.items()},
-            "centre": centre, "goes": GOES_VERSION, "who": WHO_VERSION, "people": len(by_who), "climbers": len(climbers), "poses": poses}
+            "centre": centre, "goes": GOES_VERSION, "who": WHO_VERSION, "people": len(by_who), "climbers": len(climbers), "poses": poses,
+            **({"touches": touches, "touched": TOUCH_VERSION} if hands is not None else {})}
 
 
 def annotate(photo: Path, cam: dict, result: dict, out: Path) -> None:
@@ -1411,6 +1558,11 @@ def find(mesh_dir: Path, photos: Path, log: Log, report: Callable[[str, dict], N
     mesh = Mesh.load(mesh_dir)
     tracker = _pose_model(log)
     try:
+        hands = _hand_model(log)
+    except Exception as e:  # noqa: BLE001 - beta is found without hands close up, as before
+        log(f"beta: no hand model: {type(e).__name__}: {e}")
+        hands = None
+    try:
         poses = {u: p for u, p in json.loads((mesh_dir / POSES_FILE).read_text()).items() if u in {v["url"] for v in kept}}
     except (FileNotFoundError, json.JSONDecodeError):
         poses = {}
@@ -1448,7 +1600,7 @@ def find(mesh_dir: Path, photos: Path, log: Log, report: Callable[[str, dict], N
             here = youtube.cached(url)     # how long it is says where one too long to look through is looked at from
             entry["begin"] = begin_at((v.get("times") or {}).values(), seconds or MAX_SECONDS, video_seconds(here) if here else None)
             result = analyse_video(url, v["frames"], photos, mesh, tracker, mesh_dir / "beta_tmp", log, progress, begin=entry["begin"],
-                                   seconds=seconds)
+                                   seconds=seconds, hands=hands)
             poses[url] = result.pop("poses")
             (mesh_dir / POSES_FILE).write_text(json.dumps(poses))
             entry.update(result, status="done" if result["holds"] else "no holds found")
