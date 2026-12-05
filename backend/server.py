@@ -8904,7 +8904,7 @@ def timings_existing_meshes() -> None:
 # MESH_ROW_TTL. The list (/api/meshes) read every file of every mesh each time, 15 s on the public server on Nov 16, 2026.
 _mesh_rows: dict[str, tuple] = {}
 MESH_ROW_TTL = 600
-MESH_ROW_FIELDS = ("texture", "cleanup", "orientation", "sources", "beta", "beta_public", "marked", "scale", "tie", "cameras_kept", "timings",
+MESH_ROW_FIELDS = ("texture", "cleanup", "orientation", "sources", "uploads", "beta", "beta_public", "marked", "scale", "tie", "cameras_kept", "timings",
                    "metrics", "check", "splat", "pano", "bowl", "ground", "scene_has", "scene_hidden", "pack", "v", "thumb", "view")
 
 
@@ -8917,6 +8917,15 @@ def _mesh_stamp(mid: str) -> tuple:
         return tuple(out)
     except OSError:
         return ()
+
+
+def mesh_uploads(photos: list[dict], beta: dict | None, source: str | None) -> list[str]:
+    """The uploads (projects) a mesh has anything of: its photos' (as upload_uids() finds them), and its beta's videos'
+    ("upload:<project>/<name>")."""
+    own = source.split(":", 1)[1] if (source or "").startswith("project:") else None
+    pids = {p.get("added_by") or p.get("pooled_from") or own for p in photos if p.get("source") == "upload"}
+    pids |= {v["url"][7:].split("/", 1)[0] for v in (beta or {}).get("videos") or [] if str(v.get("url") or "").startswith("upload:")}
+    return sorted(x for x in pids if x)
 
 
 def upload_uids(record: dict, source: str | None) -> list[list]:
@@ -8982,7 +8991,9 @@ def mesh_files_fields(r: dict) -> None:
         r["sources"] = provenance.summary(record)
         if up := next((x for x in (r["sources"] or {}).get("sources") or [] if x["source"] == "upload"), None):
             up["uids"] = upload_uids(record, r["source"])      # named for who asks by named_uploads()
+        photos = record["photos"]
         record = beta_mod.load(MESHES / r["id"])
+        r["uploads"] = mesh_uploads(photos, record, r["source"])
         r["beta"] = beta_mod.summary(record)
         sets = beta_mod.load_sets(MESHES / r["id"])
         r["beta_public"] = beta_public(r["id"], record, sets)
@@ -19010,15 +19021,15 @@ def _mesh_list(editor: bool, me: dict | None, waiting: dict[str, tuple]) -> list
     users: dict = {}    # accounts looked up for named_uploads()
     sourced = {c["id"]: c["source"] for c in q(f"SELECT id, source FROM climbs WHERE source IN ({','.join('?' * len(SOURCE_WORDS))})",
                                                *SOURCE_WORDS.values())}
-    # accounts' uploads, for an editor to say whom their meshes' photos and videos are shown to (a mesh card's people
-    # button: an account has it for its own uploads' from its list of them, as visitors' list may be the one it gets)
-    uploads = {x["id"] for x in q("SELECT id FROM projects WHERE user_id IS NOT NULL")} if editor else set()
+    # accounts' uploads a mesh has anything of (its own, or photos or beta videos added to its climb), for a mesh card's
+    # people button: an editor's says whom all of them are shown to, an account's its own of them (from its list of
+    # them, as visitors' list may be the one it gets)
+    uploads = {x["id"] for x in q("SELECT id FROM projects WHERE user_id IS NOT NULL")}
     for r in rows:
         if editor or r["id"] in own:
             r["scene_may"] = True       # may hide its splat and panorama (may_scene())
-        upload = (r["source"] or "")[8:] if (r["source"] or "").startswith("project:") else None
-        if upload in uploads:
-            r["shows"] = upload     # its project, whose Shown to may be changed (POST /api/projects/<id>/grants)
+        own_upload = (r["source"] or "")[8:] if (r["source"] or "").startswith("project:") else None
+        r["uploads"] = sorted({own_upload, *(r.get("uploads") or [])} & uploads)     # whose Shown to may be changed (POST /api/projects/<id>/grants)
         r["climbs"] = by.get(r["id"], [])
         r["rating"] = rated.get(r["id"])
         r["old"] = mesh_is_old(r)

@@ -2629,14 +2629,41 @@ function fillShownTo(gr, pid, p, reload){
 // A mesh card's people button: whom its upload (an account's) is shown to, as its project's card has it under Shown to
 const PEOPLE_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="6" cy="5.2" r="2.4"/><path d="M1.5 13.8c.3-2.7 2.1-4.3 4.5-4.3s4.2 1.6 4.5 4.3"/><path d="M10.3 3a2.4 2.4 0 0 1 0 4.5M12.2 9.8c1.3.6 2.2 2 2.3 4"/></svg>';
 function closeShowMenu(){ $('#showmenu').hidden = true; }
-// the upload whose Shown to a mesh card's people button changes: any account's for an editor, else the account's own
+// the uploads whose Shown to a mesh card's people button changes (its own, and those added to its climb: their photos and
+// beta videos): every account's for an editor, else the account's own of them; null for none
 function showsOf(m){
-  if (m.shows) return m.shows;
-  const pid = m.source?.startsWith('project:') ? m.source.slice(8) : null;
-  return account?.accepted && pid && myProjectIds.has(pid) ? pid : null;
+  const pids = (m.uploads || []).filter(pid => editor || (account?.accepted && myProjectIds.has(pid)));
+  return pids.length ? pids : null;
+}
+// Shown to for several uploads at once (a mesh's people button where it has more than one): whom any of them is shown to,
+// and adding or taking someone off does so for all of them (refused for one whose account it is, or not in the group)
+function fillShownToAll(gr, list, reload){
+  const users = new Map(), groups = new Map(), offer = new Map();
+  for (const {p} of list){
+    p.grants.forEach(u => users.set(u.id, u));
+    (p.group_grants || []).forEach(g => groups.set(g.id, g));
+    (p.group_shares || []).forEach(g => offer.set(g.id, g));
+  }
+  groups.forEach((g, id) => offer.delete(id));
+  gr.innerHTML = `<b>Shown to</b> <span title="Who else may see what these uploads added: their photos and videos, and their beta. Those their accounts share everything with see them too">(besides their accounts and the site's editors)</span>:
+    <div class="row" style="gap:4px;flex-wrap:wrap;margin-top:3px">${[...users.values()].map(u => userChip(u, 'Stop showing them to them')).join('')}${
+      [...groups.values()].map(g => `<span class="uchip gchip" data-gid="${esc(g.id)}" style="padding-left:8px">Group ${esc(g.name)}<button class="sm sec x" title="Stop showing them to the group" aria-label="Stop showing them to the group">✕</button></span>`).join('')
+      || (users.size ? '' : '<span>no one else</span>')}</div>
+    ${[...offer.values()].map(g => `<button class="sm sec gshow" data-gid="${esc(g.id)}" style="margin-top:4px">Show them to ${esc(g.name)}</button>`).join(' ')}`;
+  const grant = async json => {
+    const errs = [];
+    for (const {pid} of list) try { await api(`/api/projects/${pid}/grants`, { method: 'POST', json }); } catch (e) { errs.push(e.message); }
+    if (errs.length === list.length) toast(errs[0], 6000);
+    reload();
+  };
+  gr.querySelectorAll('.gchip button.x').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); grant({ group: b.closest('.gchip').dataset.gid, grant: false }); }));
+  gr.querySelectorAll('.gshow').forEach(b => b.addEventListener('click', ev => { ev.stopPropagation(); grant({ group: b.dataset.gid, grant: true }); }));
+  gr.querySelectorAll('.uchip[data-uid]').forEach(c => c.querySelector('button.x')?.addEventListener('click', ev => { ev.stopPropagation(); grant({ user: c.dataset.uid, grant: false }); }));
+  bindUserChips(gr);
+  gr.append(userPicker('Show them to someone…', u => grant({ user: u.id, grant: true })));
 }
 async function showMenu(btn, m){
-  const menu = $('#showmenu'), pid = showsOf(m);
+  const menu = $('#showmenu'), pids = showsOf(m) || [], own = m.source?.startsWith('project:') ? m.source.slice(8) : null;
   if (!menu.hidden && menu.dataset.mesh === m.id) return closeShowMenu();
   menu.dataset.mesh = m.id;
   const place = () => {     // under the button, kept on the screen
@@ -2644,14 +2671,17 @@ async function showMenu(btn, m){
     menu.style.left = Math.max(8, Math.min(r.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 8)) + 'px';
     menu.style.top = Math.max(8, Math.min(r.bottom + 4, innerHeight - menu.offsetHeight - 8)) + 'px';
   };
-  const head = `<span class="what">Who may see <b>${esc(meshTitle(m))}</b>: its mesh, the photos and videos it was made from, and their beta</span>`;
+  const head = pids.length === 1 && pids[0] === own
+    ? `<span class="what">Who may see <b>${esc(meshTitle(m))}</b>: its mesh, the photos and videos it was made from, and their beta</span>`
+    : `<span class="what">Who may see what ${pids.length === 1 ? 'an upload' : `${pids.length} uploads`} added to <b>${esc(meshTitle(m))}</b>: the photos and videos, and their beta</span>`;
   const load = async () => {
-    let p;
-    try { p = await api(`/api/projects/${pid}`); }
+    let list;
+    try { list = await Promise.all(pids.map(async pid => ({ pid, p: await api(`/api/projects/${pid}`) }))); }
     catch (e) { if (menu.dataset.mesh === m.id) { menu.innerHTML = `${head}<span class="hint">${esc(e.message)}</span>`; place(); } return; }
     if (menu.hidden || menu.dataset.mesh !== m.id) return;
     menu.innerHTML = `${head}<div class="grants meta"></div>`;
-    fillShownTo(menu.querySelector('.grants'), pid, p, load);
+    if (list.length === 1) fillShownTo(menu.querySelector('.grants'), list[0].pid, list[0].p, load);
+    else fillShownToAll(menu.querySelector('.grants'), list, load);
     place();
   };
   menu.innerHTML = `${head}<span class="hint"><span class="minispin"></span> loading…</span>`;

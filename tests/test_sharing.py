@@ -175,17 +175,22 @@ assert req(f"/api/projects/{desk[0]}/grants", EDITOR, {"user": alex, "grant": Fa
 
 
 def shows(headers: dict) -> dict:
-    """Of the meshes someone sees, those an editor may show to others (a mesh card's people button): its project. An
-    account's own uploads' are known to the page from its list of them."""
+    """Of the meshes someone sees, the accounts' uploads each has anything of (a mesh card's people button: an editor's
+    changes all their Shown to, an account's its own of them, as the page knows from its list of them)."""
     with server._mesh_list_lock:
         server._mesh_lists_kept.clear()
-    return {m["id"]: m["shows"] for m in req("/api/meshes", headers)[1] if "shows" in m}
+    return {m["id"]: m["uploads"] for m in req("/api/meshes", headers)[1] if m.get("uploads")}
 
 
 req(f"/api/projects/{desk[0]}/grants", SAM, {"user": alex, "grant": True})
-assert shows(EDITOR) == {desk[1]: desk[0], desk2[1]: desk2[0], rock[1]: rock[0]}
-assert shows(SAM) == shows(ALEX) == shows(NOBODY) == {}
+assert shows(EDITOR) == {desk[1]: [desk[0]], desk2[1]: [desk2[0]], rock[1]: [rock[0]]}
+assert shows(ALEX) == {desk[1]: [desk[0]], rock[1]: [rock[0]]}, "those it sees"
 req(f"/api/projects/{desk[0]}/grants", SAM, {"user": alex, "grant": False})
+# a web-made climb's mesh with an upload's photos and another's beta videos added: both, and none of the web's
+assert server.mesh_uploads([{"source": "upload", "added_by": "p1"}, {"source": "upload", "pooled_from": "p2"}, {"source": "web"}],
+                           {"videos": [{"url": "upload:p3/IMG_1.mov"}, {"url": "upload:p3/IMG_2.mov"}, {"url": "https://youtu.be/x"}]},
+                           "project:harvest1") == ["p1", "p2", "p3"]
+assert server.mesh_uploads([{"source": "upload"}], None, "project:own") == ["own"]
 
 # ---- who climbs in a video: its name on the beta, their size for the mesh's, and whether they may see it -----------------
 clips = f"/api/projects/{desk[0]}/clips"
