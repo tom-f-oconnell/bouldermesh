@@ -75,3 +75,7 @@ Rebuilding after changing them needn't take hours: run the built image (bm-mvs-d
 sources into /opt/openMVS, `cmake --build` and `cmake --install` each of build-OFF and build-ON, and `docker commit` it
 (as bm-mvs-develop:8dad1e7-bm, which `bundle.sh <dir> 8dad1e7-bm` takes).
 
+**The Crack V4 (25.7M faces, 907 photos) on hal, 12 threads, Dec 4:** textured in 18 min (our v2.4.0 build: 35 min on a
+16-vCPU r6a), peak 47 GB. The view choice took 14 min of it; seam levelling 2 min; merging 0.2 s; develop's packing
+(spatial groups of masks) 4 min for 709k patches into 30 textures of 4096, so our one-pass packing isn't needed there.
+
