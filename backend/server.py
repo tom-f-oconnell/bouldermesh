@@ -96,6 +96,7 @@ import gymwall  # noqa: E402
 import holdlib  # noqa: E402
 import holdtypes  # noqa: E402
 import holdmakers as holdmakers_mod  # noqa: E402
+import videostream  # noqa: E402
 import holdshapes  # noqa: E402
 import gymnames  # noqa: E402
 import describe as describe_mod  # noqa: E402
@@ -14672,11 +14673,54 @@ def uploaded_beta(found: dict | None, mid: str, me: dict | None, editor: bool) -
             if not v.get("label"):
                 v["name"] = v["climber"]
         v["play"] = video_link(mid, v["tag"]) if (public or mine) and v.get("tag") else None
+        v["stream"] = stream_link(mid, v) if v["play"] else None
         v["video_public"] = public
         v["own"] = bool(user and me and me.get("id") == user["id"])     # its uploader's to merge with its others
         keep.append(v)
     found["videos"] = keep
     return found
+
+
+STREAM_DIR = "clips-stream"     # beside a project's clips/: each uploaded video's HLS renditions (videostream.py), by its name
+STREAM_EVERY = 600              # seconds between looks for uploaded videos without them
+
+
+def stream_dir(url: str) -> Path | None:
+    """Where an uploaded video's renditions are (whether made or not), or None if it isn't an upload kept here."""
+    src = youtube_mod.cached(url) if youtube_mod.UPLOAD_URL.fullmatch(url or "") else None
+    return src.parent.parent / STREAM_DIR / src.name if src else None
+
+
+def stream_link(mid: str, v: dict) -> str | None:
+    """A signed link to an uploaded beta video's HLS master playlist, if its renditions are made (videostream.ready()):
+    signed in its path, so that the playlists' own links, relative, carry it too."""
+    d = stream_dir(v.get("url") or "")
+    if not d or not v.get("tag") or not videostream.ready(youtube_mod.cached(v["url"]), d):
+        return None
+    until = int(time.time() + VIDEO_LINK_HOURS * 3600)
+    return f"/api/meshes/{mid}/beta/stream/{v['tag']}/{until}/{_video_sig(mid, v['tag'], until)}/master.m3u8"
+
+
+def stream_worker() -> None:
+    """A thread: makes uploaded videos' renditions (videostream.make()), one at a time at the lowest CPU priority, every
+    STREAM_EVERY looking for those without them (or made from what the video was before)."""
+    while True:
+        try:
+            todo = []
+            for d in sorted(PROJECTS.glob("*/clips")) if PROJECTS.is_dir() else []:
+                for f in sorted(d.iterdir()):
+                    if f.is_file() and f.suffix.lower() in VIDEO_TYPES and not videostream.ready(f, d.parent / STREAM_DIR / f.name):
+                        todo.append(f)
+            for f in background.each("Uploaded videos at a few sizes, for slow links", todo, "video"):
+                if _stopping or _draining:
+                    break
+                try:
+                    videostream.make(f, f.parent.parent / STREAM_DIR / f.name, log=lambda s: print(s, flush=True))
+                except Exception as e:  # noqa: BLE001 - played as it is; tried again at the next look
+                    print(f"stream: {f}: {type(e).__name__}: {e}", flush=True)
+        except Exception as e:  # noqa: BLE001 - the thread goes on
+            print(f"stream: {type(e).__name__}: {e}", flush=True)
+        time.sleep(STREAM_EVERY)
 
 
 def video_link_ok(mid: str, tag: str, until: str, sig: str) -> bool:
@@ -20941,6 +20985,16 @@ class Handler(BaseHTTPRequestHandler):
                 if not src:
                     return self.send_json({"error": "not here now"}, 404)
                 return self.send_ranged(src, VIDEO_TYPES.get(src.suffix.lower(), "application/octet-stream"))
+            m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/beta/stream/([0-9a-f]{8})/(\d+)/([0-9a-f]+)/((?:v\d+/)?[A-Za-z0-9_]+\.(?:m3u8|m4s|mp4))", p)
+            if m:   # an uploaded video's renditions (videostream.py), by the signed link stream_link() gives
+                if not video_link_ok(m[1], m[2], m[3], m[4]):
+                    return self.send_json({"error": "that link has run out, or isn't one"}, 403)
+                v = next((x for x in (beta_mod.load(MESHES / m[1]) or {}).get("videos", []) if x.get("tag") == m[2]), None)
+                d = stream_dir((v or {}).get("url") or "")
+                f = d / m[5] if d else None
+                if not f or not f.is_file():
+                    return self.send_json({"error": "not here now"}, 404)
+                return self.send_ranged(f, videostream.CONTENT_TYPES[f.suffix], cache="private, max-age=86400")
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/body(?:/([0-9a-f]{12}))?", p)
             if m:   # the climber's body through goes on its climbs (body.py): which goes, or one go's frames
                 if not (MESHES / m[1]).is_dir():
@@ -25336,7 +25390,8 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     threading.Thread(target=stall_watch, daemon=True, name="stall-watch").start()
     threading.Thread(target=VOLUNTEERS.recompare, daemon=True, name="recompare-checks").start()
     threading.Thread(target=VOLUNTEERS.resume_checks, daemon=True, name="resume-checks").start()
-    threading.Thread(target=clip_sweep, daemon=True, name="clip-sweep").start()    # current meshes' photos, by today's CLIP   # storyboards' checks, by today's comparison
+    threading.Thread(target=clip_sweep, daemon=True, name="clip-sweep").start()
+    threading.Thread(target=stream_worker, daemon=True, name="video-streams").start()    # current meshes' photos, by today's CLIP   # storyboards' checks, by today's comparison
     again = requeue_waiting() + resume_back()
     if again:
         print(f"{plural(again, 'job')} people asked for, still waiting when the server stopped, queued again", flush=True)

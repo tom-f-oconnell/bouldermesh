@@ -9200,7 +9200,15 @@ function ytDropPlayer(){
 // Videos uploaded here, in the player beside the view: a <video> each, for the one played and the others its beta may
 // be split across (fileRow()), those loaded ahead so a click on one of their holds switches at once. yt.player stands
 // in for YouTube's, so the view follows along and Debug takes turns with it as with YouTube's. yt.clips: {tag: {v, el}}; yt.row: the videos loaded beside it.
-const FILE_AHEAD = 6;     // of those videos, as many as this are loaded ahead; the rest only as far as their length
+// Of those videos, as many as this are loaded ahead; the rest only as far as their length. Those with renditions (v.stream:
+// HLS at a few sizes, videostream.py) load only their playlists ahead, and the one played starts at the size the link
+// allows and moves up or down as it goes (hls.js, or the browser's own HLS where it has no Media Source). Until Dec 4,
+// 2026 six 8 Mbit/s originals loaded at once ahead, and a phone waited minutes for the one it played.
+const FILE_AHEAD = 6;
+const HLS_LIB = 'https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.mjs';
+let hlsLib = null;
+const hlsLoad = () => hlsLib ||= import(HLS_LIB).then(m => m.default).catch(() => null);
+const nativeHls = () => !!document.createElement('video').canPlayType('application/vnd.apple.mpegurl');
 function playFile(v, t){
   const b = betaState, frame = $('#ytpip .frame');
   frame.classList.add('file');
@@ -9209,17 +9217,19 @@ function playFile(v, t){
     me.clips = new Map(); me.ready = true; me.state = -1;
     me.player = { getCurrentTime: () => cur()?.currentTime ?? null, pauseVideo: () => cur()?.pause(),
       playVideo: () => cur()?.play().catch(() => {}), seekTo: s => { const e = cur(); if (e) seekFile(e, s); },
-      destroy: () => { for (const c of me.clips.values()) { c.el.pause(); c.el.removeAttribute('src'); c.el.load(); } } };
+      destroy: () => { for (const c of me.clips.values()) { c.el.pause(); c.el.hlsDestroy?.(); c.el.removeAttribute('src'); c.el.load(); } } };
     clearInterval(me.timer); me.timer = setInterval(ytFollow, 200);
   }
   yt.row = yt.row?.some(x => x.tag === v.tag) ? yt.row : fileRow(b, v);
-  yt.row.forEach((x, i) => { if (!yt.clips.has(x.tag)) yt.clips.set(x.tag, { v: x, el: fileEl(x, i < FILE_AHEAD ? 'auto' : 'metadata') }); });
+  yt.row.forEach((x, i) => { if (!yt.clips.has(x.tag)) yt.clips.set(x.tag, { v: x, el: fileEl(x, x.tag === v.tag || i < FILE_AHEAD && !x.stream ? 'auto' : 'metadata') }); });
   if (!yt.clips.has(v.tag)) yt.clips.set(v.tag, { v, el: fileEl(v, 'auto') });
   for (const [tag, c] of yt.clips) { c.el.classList.toggle('on', tag === v.tag); if (tag !== v.tag) c.el.pause(); }
   const c = yt.clips.get(v.tag);
   c.v = v; yt.state = -1;
   c.el.muted = !videoSound;
-  fitFrame(c.el); seekFile(c.el, t); c.el.play().catch(() => {});
+  fitFrame(c.el); seekFile(c.el, t);
+  if (c.el.hlsStart) c.el.hlsStart(t);
+  else { c.el.preload = 'auto'; c.el.play().catch(() => {}); }
 }
 // the videos loaded beside v, in the list's order: those uploaded here and playable of its merged
 // group, or the same climber's of a climb it's of (a climb's beta split across clips), or of no climb as it is
@@ -9258,7 +9268,8 @@ const seekFile = (e, t) => {
 const fitFrame = e => { if (e.videoWidth) $('#ytpip .frame').style.aspectRatio = `${e.videoWidth} / ${e.videoHeight}`; };
 function fileEl(x, preload){
   const me = yt, e = document.createElement('video'), on = () => yt === me && me.v.tag === x.tag;
-  Object.assign(e, { preload, controls: true, playsInline: true, muted: !videoSound, src: x.play });
+  Object.assign(e, { preload, controls: true, playsInline: true, muted: !videoSound });
+  if (x.stream) fileStream(e, x, preload === 'auto'); else e.src = x.play;
   e.addEventListener('volumechange', () => { if (on()) videoSound = !e.muted && e.volume > 0; });
   e.addEventListener('playing', () => { if (!on()) return; me.state = 1; if (dbg && ytOn(dbg.data.url)) dbg.video?.pause(); });     // one of the two at a time
   e.addEventListener('waiting', () => { if (on()) me.state = 3; });
@@ -9271,6 +9282,36 @@ function fileEl(x, preload){
   });
   $('#ytpip .frame').appendChild(e);
   return e;
+}
+// a video's renditions into its <video>: hls.js where there's Media Source (it measures the link and picks the size), else
+// the browser's own HLS (iPhones before iOS 17.1), else the original. e.hlsStart(t) starts loading and playing from t:
+// those loaded ahead get their playlists only until then
+function fileStream(e, x, now){
+  let hls = null, ready = false, loading = false, want = null, tries = 0;
+  const play = () => e.play().catch(() => {});
+  const go = () => {     // once it's known how it plays: start loading (hls.js: from where it's asked to play) and play
+    if (hls && !loading) { loading = true; hls.startLoad(Math.max(0, want || 0)); }
+    else if (!hls) e.preload = 'auto';
+    play();
+  };
+  e.hlsStart = t => { want = t; if (ready) go(); else e.addEventListener('hlsready', go, { once: true }); };
+  hlsLoad().then(Hls => {
+    if (Hls?.isSupported()) {
+      hls = new Hls({ autoStartLoad: false, capLevelToPlayerSize: true, abrEwmaDefaultEstimate: 1_000_000, maxBufferLength: 20,
+                      backBufferLength: 30, startLevel: -1 });
+      hls.on(Hls.Events.ERROR, (_, d) => {
+        if (!d.fatal) return;
+        if (d.type === Hls.ErrorTypes.NETWORK_ERROR && loading && tries++ < 3) hls.startLoad();
+        else if (d.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
+        else { const t = e.currentTime; hls.destroy(); hls = null; e.src = x.play; seekFile(e, t); if (loading) play(); }     // the original, as before
+      });
+      hls.loadSource(x.stream); hls.attachMedia(e);
+      e.hlsDestroy = () => hls?.destroy();
+    } else e.src = nativeHls() ? x.stream : x.play;
+    ready = true;
+    e.dispatchEvent(new Event('hlsready'));
+    if (now && !loading && want === null) e.hlsStart(null);
+  });
 }
 // on a phone, the player and the list of beta take turns at the foot of the view
 function ytFold(on){

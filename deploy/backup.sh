@@ -182,6 +182,7 @@ cat "$tmp/protect" - > "$tmp/filter" <<'RULES'
 - /data/volunteers/
 - /data/tunnel/
 - /data/projects/*/work/
+- /data/projects/*/clips-stream/
 - /data/meshes/**/packed/
 - /data/meshes/**/smaller/
 - /data/restore-inbox/
