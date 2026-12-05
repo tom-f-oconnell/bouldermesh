@@ -372,6 +372,8 @@ gpu, tasks, _, said = fit(GPU, "auto", "NVIDIA GeForce RTX 2060", 6144, ("recons
 assert gpu == GPU and tasks == ("reconstruct",) and "the server won't give it those" in said[0], "--tasks as given, but said"
 gpu, tasks, _, said = fit(GPU, "auto", None, None, ())
 assert gpu == [] and tasks == worker.CPU_TASKS and "doesn't say how much memory" in said[0], "unknown isn't unlimited"
+assert worker.skipping(worker.TASKS, "beta") == tuple(t for t in worker.TASKS if t != "beta"), "--skip-tasks"
+assert worker.skipping(worker.CPU_TASKS, None) == worker.CPU_TASKS and worker.skipping(("beta", "filter"), "beta, nope") == ("filter",)
 assert fit(GPU, "all", None, None, ()) == (GPU, worker.TASKS, None, []), "--gpu all: as asked"
 assert fit([], "auto", None, None, ()) == ([], worker.CPU_TASKS, None, []), "no GPU"
 assert fit([], "none", None, None, ("filter",)) == ([], ("filter",), None, [])

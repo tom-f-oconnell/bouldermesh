@@ -138,7 +138,8 @@ from pathlib import Path
 # 45: embeds hold makers' shop pictures for the catalogue (--task makers), on a GPU if it has one, else the CPU
 # 46: takes a body job's full-size clips of hands on holds (clips/), which 45 refused as something a job shouldn't hold
 # 49: makes big meshes' tiles, for the viewer to load each part only as finely as the view needs (--task tiles), on x86-64
-VERSION = 49
+# 50: --skip-tasks: every kind of job it would take but those, so that kinds added later are taken too
+VERSION = 50
 SCRIPT_PATH = "/worker/bouldermesh_worker.py"     # where the server serves it
 LINK_FILE = "link.json"     # in its settings folder, and given each job: {up, down}, bytes a second to and from the server
 RATE_LEAST = 16 * 2**20     # bytes a transfer must be for its rate to count (note_rate())
@@ -165,6 +166,12 @@ BOOT_GRACE = 300            # seconds after the computer starts in which a GPU's
 # hasn't (no wheel of it for ARM64); texturing a mesh again needs COLMAP and OpenMVS, which the slim image hasn't. A
 # texture test runs in the server's own image (x86-64 only), which has OpenMVS, and goes only to the machine it names
 CPU_TASKS = ("filter", "beta", "pack", "thumb", "bowl", "makers", "clean") + (("repack", "texturetest", "bake", "tiles") if platform.machine().lower() in ("x86_64", "amd64") else ())
+def skipping(tasks: tuple[str, ...], skip: str | None) -> tuple[str, ...]:
+    """The kinds of job it takes (tasks) but those --skip-tasks names (skip, comma-separated)."""
+    left = set((skip or "").replace(" ", "").split(","))
+    return tuple(t for t in tasks if t not in left)
+
+
 INPUTS = ("photos", "masks", "mesh", "videos", "more", "scenery", "cache.sqlite", "task.json", "kept",   # what a job's folder may hold
           "checkpoint.tar",     # (what a machine that handed it back had done: 43 on)
           "scene", "openmvs",   # (a texture test's inputs, and a TextureMesh build to time: 44 on)
@@ -1291,6 +1298,7 @@ class Worker:
         # small_gpu: a GPU there is, too small for any job: what it is, for the server to say
         cap = GpuWatch.compute_capability() if self.gpu else None
         self.gpu, self.tasks, self.small_gpu, said = self.fit_gpu(self.gpu, args.gpu, card, first[2] if first else None, given, cap)
+        self.tasks = skipping(self.tasks, getattr(args, "skip_tasks", None))
         for line in said:
             log(line)
         self.gpu_said = f"{card or 'its GPU'}, {first[2] / 1024:.1f} GB" if self.gpu and first else None    # for --check
@@ -2050,6 +2058,8 @@ def main() -> None:
                     "nvidia.com/gpu=all) or none (remembered)")
     ap.add_argument("--tasks", help="the kinds of job to take, comma-separated, of " + ", ".join(TASKS) + ": all of them with "
                     "a GPU, and filter alone without one, by default, as meshing on a CPU alone takes hours (remembered)")
+    ap.add_argument("--skip-tasks", help="every kind of job it would take otherwise but these, comma-separated, such as beta, "
+                    "in place of --tasks: kinds of job added to this script later are taken too (remembered)")
     ap.add_argument("--nice", type=int, default=NICE, help=f"run jobs at this niceness ({NICE})")
     ap.add_argument("--busy-gpu-util", type=float, help=f"take no climbs while others keep the GPU busier than this (%%, as a "
                     f"median over {BUSY_WINDOW / 60:g} min; {BUSY_GPU_UTIL} by default, 0 never; remembered)")
@@ -2103,7 +2113,14 @@ def main() -> None:
         ap.error("--register makes a new token, so not with --token")
     if args.server and args.server != conf.get("server") and not args.token or args.register:
         conf.pop("token", None)     # a token is the server's it was registered with
-    for k in ("server", "token", "cpus", "gpu", "image_prefix", "data", "busy_gpu_util", "need_ram_gb", "tasks", "diagnostics"):
+    if args.tasks is not None and args.skip_tasks is not None:
+        ap.error("--tasks or --skip-tasks, not both")
+    if args.tasks is not None:      # the one given replaces the other remembered
+        conf.pop("skip_tasks", None)
+    if args.skip_tasks is not None or args.tasks is None and conf.get("skip_tasks") is not None:
+        conf.pop("tasks", None)     # (both remembered: a list kept for scripts before 50)
+    for k in ("server", "token", "cpus", "gpu", "image_prefix", "data", "busy_gpu_util", "need_ram_gb", "tasks", "skip_tasks",
+              "diagnostics"):
         if getattr(args, k) is None:
             setattr(args, k, conf.get(k))
         else:
