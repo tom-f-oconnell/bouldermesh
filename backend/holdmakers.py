@@ -272,6 +272,18 @@ def _pause(url: str, pause: float) -> None:
     time.sleep(CDN_PAUSE_S * pause / PAUSE_S if any(c in url for c in CDNS) else pause)
 
 
+def _links(text: str, src: dict, base: str) -> list[str]:
+    """A page's links to products (src's "link", which a whole address must match): written out whole, or as a link
+    relative to the page (Rockcity's), without what's after a "?" or "#" (a colour or size of the same product)."""
+    from urllib.parse import urljoin
+    found = re.findall(src["link"], text)
+    for h in re.findall(r'href="([^"#?]+)', text):
+        u = urljoin(base, html.unescape(h))
+        if re.fullmatch(src["link"], u):
+            found.append(u)
+    return list(dict.fromkeys(found))
+
+
 def crawl(root: Path, source: str = "holdsmarket", log=print, pages_most: int | None = None, pause: float = PAUSE_S, now: float | None = None,
           get=_get, wait=time.sleep) -> dict:
     """Fetch a shop's products into the catalogue (see the module's doc): what it lists, then each product not fetched
@@ -343,7 +355,7 @@ def crawl(root: Path, source: str = "holdsmarket", log=print, pages_most: int | 
         if src.get("sitemap"):
             starts += [html.unescape(u) for u in re.findall(r"<loc>([^<]+)</loc>", page_text(src["sitemap"]) or "")]
         for url in starts if not src.get("sitemap") else []:
-            for u in re.findall(src["link"], page_text(url) or ""):
+            for u in _links(page_text(url) or "", src, url):
                 listed.setdefault(f"{source}-{hashlib.sha1(u.encode()).hexdigest()[:10]}", u)
         for u in starts if src.get("sitemap") else []:
             if re.fullmatch(src["link"], u):
@@ -370,7 +382,7 @@ def crawl(root: Path, source: str = "holdsmarket", log=print, pages_most: int | 
                     continue
                 got = parse_product(text) if src["kind"] == "prestashop" else parse_page(text, src)
                 if src.get("follow"):
-                    for u in re.findall(src["link"], text):
+                    for u in _links(text, src, url):
                         q = f"{source}-{hashlib.sha1(u.encode()).hexdigest()[:10]}"
                         if q not in listed:
                             listed[q] = u
@@ -405,6 +417,8 @@ def crawl(root: Path, source: str = "holdsmarket", log=print, pages_most: int | 
         out["note"] = f"{src['name']} refused us {REFUSED_STOP} times in a row ({reasons}): stopped, to be asked again in {RETRY_REFUSED_DAYS} days"
     elif refused:
         out["note"] = f"{src['name']} refused {refused} request(s) ({reasons})"
+    elif not todo:
+        out["note"] = f"{src['name']} lists no products: its pages may have changed (asked again daily till it does)"
     elif was.get("listed") and len(todo) < SHRANK * was["listed"]:
         out["note"] = f"{src['name']} lists only {len(todo)} products, {was['listed']} last time: its pages may have changed, or it's hiding them from us"
     else:

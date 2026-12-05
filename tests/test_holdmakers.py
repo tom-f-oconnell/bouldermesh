@@ -95,6 +95,11 @@ assert holdmakers.crawl(cat, "test", log=lambda s: None, pause=0, get=fake_get, 
 h = holdmakers.health(cat)["test"]
 assert h["listed"] == 2 and h["refused"] == 0 and not h["stopped"] and "note" not in h and h["ok_at"] == 2000.0, h
 
+# links to products written relative to the page (Rockcity's), a colour's or size's of one product once
+src = {"link": r"https://r\.example/catalog/[a-z0-9-]+/"}
+assert holdmakers._links('<a href="/catalog/jug-a/"><a href="/catalog/jug-a/?sku=1&amp;color=Red"><a href="https://r.example/catalog/edge-b/">'
+                         '<a href="/catalog/">', src, "https://r.example/catalog/") == ["https://r.example/catalog/edge-b/", "https://r.example/catalog/jug-a/"]
+
 # ---- a shop that refuses us: said so (health(), for the admin page and a notification), and left alone a while -----------
 import urllib.error  # noqa: E402
 

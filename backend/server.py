@@ -4142,8 +4142,9 @@ def holdmakers_worker() -> None:
         on = bool(settings().get("gyms.maker_catalogue"))
         try:
             if on:
-                fetched = holdmakers_mod.load(HOLDMAKERS)["fetched"]
-                due = [k for k in holdmakers_mod.SOURCES if time.time() - float(fetched.get(k) or 0) > holdmakers_mod.REFETCH_DAYS * 86400 / 2]
+                fetched, health = holdmakers_mod.load(HOLDMAKERS)["fetched"], holdmakers_mod.health(HOLDMAKERS)
+                due = [k for k in holdmakers_mod.SOURCES if time.time() - float(fetched.get(k) or 0) > holdmakers_mod.REFETCH_DAYS * 86400 / 2
+                       or (health.get(k) or {}).get("listed") == 0]     # a shop that listed nothing: each day, till it does
                 for k in background.each("Hold makers' catalogue: shops fetched", due, "shop"):
                     name = holdmakers_mod.SOURCES[k]["name"]
                     was = (holdmakers_mod.health(HOLDMAKERS).get(k) or {}).get("note")
