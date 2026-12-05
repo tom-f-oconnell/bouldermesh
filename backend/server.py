@@ -2999,6 +2999,7 @@ def take_tiles(mid: str, src: Path, began: list[int], out: Path) -> bool:
     new.rename(dest)
     shutil.rmtree(old, ignore_errors=True)
     _tiles_info.pop(str(src), None)
+    forget_mesh_list()
     print(f"{mid}: tiles in place: {len(rec['nodes'])} ({sum(n['bytes'] for n in rec['nodes']) / 1e6:.0f} MB)", flush=True)
     return True
 
@@ -3073,7 +3074,6 @@ def pack_progress() -> dict:
     return {"available": glbpack.available(), "total": total, "done": done, "left": len(todo), "failed": len(_pack_failed),
             "now": {"name": name, "seconds": round(going)} if now else None,
             "eta_seconds": round(max(each, each * len(todo) - going)) if each and todo else None, "preview_faces": want,
-    forget_mesh_list()
             "counted_at": SLOW["packing"].at}
 
 
