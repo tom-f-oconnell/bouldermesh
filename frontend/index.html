@@ -469,6 +469,12 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #pieces .phead .done{flex:none} #pieces .narrow{contain:inline-size} #pieces .phead .narrow{flex:1;min-width:12em}
   #pieces .tools{margin-left:0} #pieces .tools button{padding:4px 8px} #pieces label{display:inline-flex;gap:4px;align-items:center}
   #stroke{position:absolute;pointer-events:none;z-index:1;overflow:visible}
+  /* while a change to its stray pieces is being made: in the middle of the view, which can still be moved */
+  #vbusy{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:2;pointer-events:none;display:grid;justify-items:center;gap:6px;
+    max-width:min(280px,calc(100% - 32px));padding:12px 14px;border-radius:10px;background:color-mix(in srgb,var(--panel) 85%,transparent);
+    border:1px solid var(--line);text-align:center;font-size:13px} #vbusy[hidden]{display:none}
+  #vbusy .spin{width:32px;height:32px;border-radius:50%;border:3px solid var(--line);border-top-color:var(--acc);animation:spin .8s linear infinite}
+  #vbusy small{color:var(--mute)}
   #stroke polyline,#stroke polygon{fill:none;stroke:var(--acc);stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round}
   #stroke polygon{fill:color-mix(in srgb,var(--acc) 15%,transparent);stroke-dasharray:6 4}
   #nearby{position:absolute;top:12px;right:12px;z-index:4;width:min(370px,calc(100% - 24px));max-height:calc(100% - 70px);overflow:auto;
@@ -2986,6 +2992,7 @@ function fitTitle(){
 let piecesOpen = null;      // the mesh whose stray pieces are listed: folded away on each mesh until asked for, its buttons always there
 function renderPieces(){
   const el = $('#pieces');
+  syncBusy();
   $('#viewer').classList.toggle('cutting', !!pieces?.editing && !pieces.deleted);
   if (!pieces || (!pieces.deleted && pieces.record.pieces.length < 2 && !editor) || (!pieces.editing && !pieces.deleted && !mayEditMesh(pieces.id))) { el.style.display = 'none'; return; }
   el.style.display = 'block';
@@ -3011,12 +3018,12 @@ function renderPieces(){
     return;
   }
   const tools = Object.entries(TOOLS).filter(([k]) => k !== 'mark' || editor).map(([k, t]) => `<button data-tool="${k}" class="${editTool === k ? 'on' : ''}" title="${esc(t.help)}">${t.label}</button>`).join('');
-  const needsAll = editTool !== 'move' && editTool !== 'mark' && simplifiedCopy(pieces.lod);
-  el.innerHTML = `<div class="phead"><div class="narrow">${pieces.busy ? '<b>Working on it…</b>' : pieces.pending ? '<b>A machine is working out your last change…</b>' : esc(TOOLS[editTool].help)}</div><button class="sm done">Done</button></div>
+  const needsAll = editTool !== 'move' && editTool !== 'mark' && simplifiedCopy(pieces.lod), off = editBusy() ? 'disabled' : '';
+  el.innerHTML = `<div class="phead"><div class="narrow">${pieces.busy ? `<b>${esc(busyText())}</b>` : pieces.pending ? '<b>A machine is working out your last change…</b>' : esc(TOOLS[editTool].help)}</div><button class="sm done">Done</button></div>
     <div class="row"><span class="seg tools">${tools}</span></div>${editTool === 'hide' ? `<div class="row narrow"><label title="Also hide the faces behind the nearest surface, inside the line"><input type="checkbox" class="behind" ${hideBehind ? 'checked' : ''}> and what's behind</label></div>` : ''}
     ${needsAll ? '<div class="row narrow"><small>This needs every face, and only a simplified copy is loaded.</small><button class="sm sec all">Load all faces</button></div>' : ''}
-    <div class="row narrow"><button class="sm sec undo" ${r.undo && !pieces.busy && !pieces.pending ? '' : 'disabled'} title="Take back the last change">Undo</button><button class="sm sec fit">See everything</button><button class="sm sec redo">Back to automatic</button><button class="sm sec del" title="Show the whole mesh again. Its files were never changed.">Remove cleanup</button></div>
-    <div class="foldrow narrow">${what}${head}</div>${!open ? '' : `<div class="list">${r.pieces.slice(0, 200).map(p => `<span>${hide.has(p.id) ? '<s>' : ''}${pieceLabel(p)}${hide.has(p.id) ? '</s>' : ''}</span><button class="sm sec" data-piece="${p.id}">${hide.has(p.id) ? 'Show' : 'Hide'}</button>`).join('')}</div>`}`;
+    <div class="row narrow"><button class="sm sec undo" ${r.undo && !editBusy() ? '' : 'disabled'} title="Take back the last change">Undo</button><button class="sm sec fit">See everything</button><button class="sm sec redo" ${off}>Back to automatic</button><button class="sm sec del" ${off} title="Show the whole mesh again. Its files were never changed.">Remove cleanup</button></div>
+    <div class="foldrow narrow">${what}${head}</div>${!open ? '' : `<div class="list">${r.pieces.slice(0, 200).map(p => `<span>${hide.has(p.id) ? '<s>' : ''}${pieceLabel(p)}${hide.has(p.id) ? '</s>' : ''}</span><button class="sm sec" data-piece="${p.id}" ${off}>${hide.has(p.id) ? 'Show' : 'Hide'}</button>`).join('')}</div>`}`;
   bindFold();
   el.querySelector('.done').onclick = () => { pieces.editing = false; clearMarked(); applyPieces(); renderPieces(); refreshMeshes(); };
   el.querySelector('.undo').onclick = undoCleanup;
@@ -3028,17 +3035,45 @@ function renderPieces(){
   el.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => { editTool = b.dataset.tool; renderPieces(); });
   el.querySelectorAll('[data-piece]').forEach(b => b.onclick = () => togglePiece(+b.dataset.piece));
 }
-async function togglePiece(id){
-  const hide = new Set(pieces.record.removed);
-  hide.has(id) ? hide.delete(id) : hide.add(id);
-  try { pieces.record = await api(`/api/meshes/${pieces.id}/cleanup`, { method: 'PATCH', json: { removed: [...hide] } }); applyPieces(); renderPieces(); }
-  catch (e) { toast(e.message, 5000); }
+// While a change to the stray pieces is being made here, or a machine is working one out, no other may start: the
+// server refuses some, and drops a machine's answer if the cleanup changed meanwhile. The view can still be moved.
+const editBusy = () => !!(pieces?.busy || pieces?.pending);
+const busyText = () => typeof pieces?.busy === 'string' ? pieces.busy : 'Working on it…';
+function syncBusy(){
+  let el = $('#vbusy');
+  if (!el) { el = document.createElement('div'); el.id = 'vbusy'; el.hidden = true; vEl.appendChild(el); }
+  const on = !!pieces?.editing && !pieces.deleted && editBusy();
+  el.hidden = !on;
+  if (on) el.innerHTML = `<div class="spin"></div><b>${esc(pieces.busy ? busyText() : 'A machine is working out your last change…')}</b>`
+    + (pieces.busy ? '' : '<small>This mesh is too big to change on the server, so it takes a few minutes. It shows here once done; you can still move the view.</small>');
 }
-async function deleteCleanup(){
-  let rec;
-  try { rec = await api(`/api/meshes/${pieces.id}/cleanup`, { method: 'DELETE' }); } catch (e) { return toast(e.message, 5000); }
-  pieces.record.removed = []; pieces.editing = false; applyPieces();
-  pieces = { id: pieces.id, deleted: true, undo: rec.undo }; frameMain(); renderPieces(); refreshMeshes();
+function waitTurn(){
+  if (!editBusy()) return false;
+  toast('Wait until the last change is done', 3000);
+  return true;
+}
+// fn while busy saying what, with the editor's other changes held back meanwhile (editBusy())
+async function editStep(what, fn){
+  if (waitTurn()) return;
+  const p = pieces;
+  p.busy = what; renderPieces();
+  try { return await fn(); }
+  catch (e) { toast(e.message, 5000); }
+  finally { p.busy = false; if (pieces) renderPieces(); }
+}
+function togglePiece(id){
+  return editStep('Changing what\'s hidden…', async () => {
+    const hide = new Set(pieces.record.removed);
+    hide.has(id) ? hide.delete(id) : hide.add(id);
+    pieces.record = await api(`/api/meshes/${pieces.id}/cleanup`, { method: 'PATCH', json: { removed: [...hide] } }); applyPieces();
+  });
+}
+function deleteCleanup(){
+  return editStep('Removing the cleanup…', async () => {
+    const rec = await api(`/api/meshes/${pieces.id}/cleanup`, { method: 'DELETE' });
+    pieces.record.removed = []; pieces.editing = false; applyPieces();
+    pieces = { id: pieces.id, deleted: true, undo: rec.undo }; frameMain(); renderPieces(); refreshMeshes();
+  });
 }
 // The cleanup as the server now has it, after a change that may have changed each face's piece: those fetched again,
 // for the copy shown, at the mesh's new version
@@ -3069,13 +3104,13 @@ async function waitPending(id){
     if (pieces?.id !== id) return;
     if (rec.pending) continue;
     pieces.pending = false;
+    renderPieces();
     try { await useRecord(rec); toast('The change to its stray pieces is done', 3000); } catch (e) { toast(e.message, 6000); }
     return;
   }
 }
-async function undoCleanup(){
-  try { await useRecord(await api(`/api/meshes/${pieces.id}/cleanup/undo`, { method: 'POST' })); }
-  catch (e) { toast(e.message, 5000); }
+function undoCleanup(){
+  return editStep('Undoing…', async () => useRecord(await api(`/api/meshes/${pieces.id}/cleanup/undo`, { method: 'POST' })));
 }
 
 // ---- cutting a mesh, and hiding or showing an area of it, by drawing on the view while its cleanup is edited.
@@ -3106,8 +3141,9 @@ function drawStroke(){
   strokeSvg.innerHTML = !stroke ? '' : editTool === 'cut' ? `<polyline points="${pts}"/>` : `<polygon points="${pts}"/>`;
 }
 renderer.domElement.addEventListener('pointerdown', ev => {
-  if (!drawing() || ev.button !== 0 || stroke || pieces.busy) return;
+  if (!drawing() || ev.button !== 0 || stroke) return;
   if (ev.pointerType === 'touch' && fingers > 1) return;
+  if ((editTool !== 'mark' || pieces.busy) && waitTurn()) return;     // marking changes nothing: not held back by a machine's work
   const r = renderer.domElement.getBoundingClientRect();
   stroke = { id: ev.pointerId, points: [[ev.clientX - r.left, ev.clientY - r.top]], moved: false };
   drawStroke();
@@ -3133,7 +3169,7 @@ async function finishStroke(s){
   try {
     if (simplifiedCopy(pieces.lod)) throw new Error('That needs every face: press "Load all faces" first');
     if (op !== 'cut' && s.points.length < 3) throw new Error('Draw all the way around the faces');
-    pieces.busy = true; renderPieces();
+    pieces.busy = { cut: 'Cutting…', hide: 'Hiding that area…', show: 'Showing that area…' }[op]; renderPieces();
     await new Promise(r => requestAnimationFrame(() => setTimeout(r)));    // the panel says so before the work starts
     const chosen = chooseFaces(op, s.points);
     if (!chosen.count) throw new Error(op === 'cut' ? 'That line didn\'t cross the mesh' : op === 'hide' ? 'No shown faces there' : 'No hidden faces there');
@@ -3141,7 +3177,7 @@ async function finishStroke(s){
       json: { op, lod: pieces.lod, count: pieces.total, faces: await gzipBase64(chosen.bits),
         ...(chosen.left ? { left: await gzipBase64(chosen.left), right: await gzipBase64(chosen.right) } : {}) } });
     pieces.busy = false;
-    if (rec.pending) { waitPending(pieces.id); return toast('This mesh is too big to change on the server: a machine is working it out, which takes a few minutes. It shows here once done.', 8000); }
+    if (rec.pending) { waitPending(pieces.id); return; }     // said in the middle of the view meanwhile (syncBusy())
     await useRecord(rec);
     toast(op !== 'cut' ? `${op === 'hide' ? 'Hidden' : 'Shown'}: ${chosen.count.toLocaleString()} faces` : rec.made
       ? `Cut: ${plural(rec.made, 'new piece')}. Click a part to hide it.`
@@ -3420,13 +3456,18 @@ function nearestAt(depth, x, y, W, H){     // of the pixel and those around it: 
 }
 async function redoCleanup(){
   const id = pieces.id;
-  try { await api(`/api/meshes/${id}/cleanup`, { method: 'POST' }); } catch (e) { return toast(e.message, 5000); }
+  if (pieces.deleted) {     // nothing to edit while it's shown whole: just asked for again
+    try { await api(`/api/meshes/${id}/cleanup`, { method: 'POST' }); } catch (e) { return toast(e.message, 5000); }
+    await refreshMeshes(); return viewMesh(id);
+  }
+  if (await editStep('Finding its stray pieces again…', () => api(`/api/meshes/${id}/cleanup`, { method: 'POST' })) === undefined) return;
   await refreshMeshes(); viewMesh(id);
 }
 let pressedAt = null;
 renderer.domElement.addEventListener('pointerdown', ev => { pressedAt = [ev.clientX, ev.clientY, ev.pointerType]; }, { capture: true });
 renderer.domElement.addEventListener('click', ev => {
-  if (!pieces?.editing || pieces.busy || ev.detail > 1 || !pressedAt || Math.hypot(ev.clientX - pressedAt[0], ev.clientY - pressedAt[1]) > 5) return;   // not the end of a drag
+  if (!pieces?.editing || ev.detail > 1 || !pressedAt || Math.hypot(ev.clientX - pressedAt[0], ev.clientY - pressedAt[1]) > 5) return;   // not the end of a drag
+  if (waitTurn()) return;
   const hit = surfaceUnder(ev, true), part = hit?.object.userData.part;
   if (part) togglePiece(part.labels[hit.object.userData.faceList[hit.faceIndex]]);
 });
@@ -3459,9 +3500,9 @@ function showHover(id){
 }
 renderer.domElement.addEventListener('pointermove', ev => {
   clearTimeout(hoverT);
-  if (ev.pointerType !== 'mouse' || !pieces?.editing || pieces.busy || stroke || ev.buttons) return;
+  if (ev.pointerType !== 'mouse' || !pieces?.editing || editBusy() || stroke || ev.buttons) return;
   hoverT = setTimeout(() => {     // once the mouse rests: finding the surface under it takes a while on a big mesh
-    if (!pieces?.editing || pieces.busy || stroke) return;
+    if (!pieces?.editing || editBusy() || stroke) return;
     const hit = surfaceUnder(ev, true), part = hit?.object.userData.part;
     showHover(part ? part.labels[hit.object.userData.faceList[hit.faceIndex]] : null);
   }, 150);
