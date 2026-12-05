@@ -667,8 +667,11 @@ def people_estimates(rows: list[dict], videos: dict) -> list[dict]:
             each.append(h / 100 / r["standing"])
         logs = np.log(each)
         sd = float(np.sqrt(((HEIGHT_SD_CM / HEIGHT_CM) ** 2 + _mad(logs) ** 2 + METHOD_SD["standing"] ** 2) / len(logs)))
+        # who they are, besides videos' own climbers (rank 0 of a video's frames): a person in each photo, and in each
+        # video, whoever else stands in its frames, taken as one
+        others = len({r["group"] for r in standing if r["rank"] or r["group"].startswith("photo:")})
         out.append({"kind": "standing", "group": "standing", "metres_per_unit": float(np.exp(np.median(logs))), "sd": round(sd, 4),
-                    "n": len(logs), "height_cm": HEIGHT_CM, "stated": False})
+                    "n": len(logs), "height_cm": HEIGHT_CM, "stated": False, "others": others})
     return out
 
 
@@ -930,6 +933,8 @@ def summary(record: dict | None) -> dict | None:
                # videos whose climber is known: their height or wingspan stated, or their factor learned (climberscale.py)
                climbers=sum(1 for e in record.get("estimates") or [] if e["kind"] == "video" and (e.get("climber") or e.get("stated") or e.get("span_stated"))),
                standing=next((e["n"] for e in record.get("estimates") or [] if e["kind"] == "standing"), 0),
+               # people standing who aren't a video's climber, whose heights aren't known (None: sized before this was kept)
+               standing_others=next((e.get("others") for e in record.get("estimates") or [] if e["kind"] == "standing"), None),
                stated=next(({"m": e["stated_m"], "text": e["text"], "metres_per_unit": e["metres_per_unit"]}
                             for e in record.get("estimates") or [] if e["kind"] == "stated"), None),
                object=next(({"what": e["what"], "n": e["n"]} for e in record.get("estimates") or [] if e["kind"] == "object"), None))

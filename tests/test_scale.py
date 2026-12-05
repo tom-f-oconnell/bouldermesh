@@ -143,6 +143,9 @@ assert scale.summary({"status": "done", "estimates": [video, unknown, {**unknown
 spread = [{"kind": "video", "metres_per_unit": x, "sd": 0.12} for x in (0.55, 0.72, 1.3, 1.45)] + [{"kind": "standing", "metres_per_unit": 1.0, "sd": 0.14, "n": 5}]
 got = scale.summary({"status": "done", "estimates": spread, **scale.combine(spread)})
 assert got["method"] == "video" and got["by"] == "standing", ("videos weigh most, but spread either side of where it lands", got)
+stand = lambda group, rank: {**rows[0], "group": group, "rank": rank, "standing": 1.0}  # noqa: E731
+est = scale.people_estimates([stand("https://v", 0), stand("https://v", 0), stand("https://v", 1), stand("https://v", 2), stand("photo:a.jpg", 0)], {})
+assert next(e for e in est if e["kind"] == "standing")["others"] == 2, "a video's climber isn't another; a video's others are one, each photo's one"
 assert scale.people_estimates(rows[:2], {}) == [], "too few measurements"
 one = {**rows[0], "anchors": {"lh": 5.0}}
 assert scale.people_estimates([one] * 5, {}) == [], "one hand on the mesh alone doesn't say how far away they are"

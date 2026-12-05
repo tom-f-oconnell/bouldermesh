@@ -3765,11 +3765,13 @@ function sizeHtml(m){
   if (!s.metres_per_unit || !s.height_m) return `<div><b>Size:</b> ${esc(s.status === 'done' ? 'not clear' : s.status)}.${again('Try again')}</div>`;
   const r = s.height_m / s.metres_per_unit, lo = s.low * r, hi = s.high * r, mp = s.stated;
   const dp = imperial() ? 0 : 1;
-  // what it came from, and what else was weighed with it
-  const among = [s.videos ? `${s.videos} video${s.videos === 1 ? '' : 's'}${s.climbers ? ` (<span title="Climbers whose height or wingspan their video or channel states, or who were measured against other rocks they climb and corrected by how far off they came out there">${s.climbers} known climber${s.climbers === 1 ? '' : 's'}</span>)` : ''}` : '',
-    s.photos ? 'photos' : '', s.standing ? `${s.standing} standing` : '', s.object ? `${esc(s.object.what)} ×${s.object.n}` : '',
-    mp ? `<span title="Mountain Project's height for it">MP</span> ${fmtLen(mp.m, dp)}` : ''].filter(Boolean).join(', ');
-  return `<div><b>Size:</b> ~${fmtLen(s.height_m, dp)} tall${partOfRock(m) ? ", what's meshed," : ''} (${fmtLen(lo, dp)}–${fmtLen(hi, dp)}), by ${SIZE_BY[s.by || s.method] || s.by || s.method}${among ? `, among ${among}` : ''}.`
+  // in as few words as will do: what it came from; how many of the people measured are known (the videos' climbers, and
+  // where it came from people standing, those of them who aren't one of those); and MP's height to compare
+  const by = s.by || s.method;
+  const people = (s.videos || 0) + (by === 'standing' ? s.standing_others || 0 : 0);
+  const known = people ? `; <span title="Known: their height or wingspan their video or channel states, or measured against other rocks they climb and corrected by how far off they came out there. The rest are taken to be of usual height.">${s.climbers || 0}/${people} climbers known</span>` : '';
+  return `<div><b>Size:</b> ~${fmtLen(s.height_m, dp)} tall${partOfRock(m) ? ", what's meshed," : ''} (${fmtLen(lo, dp)}–${fmtLen(hi, dp)}), by ${SIZE_BY[by] || by}${known}`
+    + `${mp && by !== 'stated' ? `; <span title="Mountain Project's height for it">MP</span> ${fmtLen(mp.m, dp)}` : ''}.`
     + `${again('Find again')}</div>`;
 }
 function bindSize(el, m){
