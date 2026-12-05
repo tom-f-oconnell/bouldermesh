@@ -42,6 +42,7 @@ import occlusion
 import orientation
 import pipeline
 import reconstruction
+import skymask
 import textmask
 
 Log = Callable[[str], None]
@@ -641,6 +642,7 @@ def prepare(mesh_dir: Path, photos: Path, masks: Path | None, work: Path, log: L
         except Exception as e:      # noqa: BLE001 - as the pipeline: textured without them
             log(f"occlusion: failed ({type(e).__name__}: {e}); texturing without the people masks")
     mask_args = textmask.for_texturing(dense / "images", mask_args, log)
+    mask_args = skymask.for_texturing(dense / "images", mask_args, log)
     say("import", STEPS["import"][0])
     pipeline.import_scene(dense, work, log)     # tidied and tried again where it can't take a camera (613617c81fe7, Dec 2)
 

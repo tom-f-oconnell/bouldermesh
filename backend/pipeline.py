@@ -34,6 +34,7 @@ import neighbours
 import occlusion
 import orientation
 import reconstruction
+import skymask
 import textmask
 import undistort
 import vggt_place
@@ -396,6 +397,7 @@ def texture_record(images: Path, mask_args: list[str], limbs: int | None = None)
     except (OSError, ValueError, KeyError):
         sharp = None
     return {"version": TEXTURE_VERSION, "masked": bool(mask_args), "text": (images.parent / textmask.SHARES).exists(),
+            "sky": (images.parent / skymask.SHARES).exists(),
             "max_size": MAX_TEXTURE, "every": int(meshopts.mapper().get("texture_every") or 1), "sharp": sharp,
             **({"limbs": limbs} if limbs else {})}
 
@@ -2332,6 +2334,7 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
         log("== OpenMVS: texture mesh")
         tracker.update("texture")
         mask_args = textmask.for_texturing(dense / "images", mask_args, log)
+        mask_args = skymask.for_texturing(dense / "images", mask_args, log)
         try:
             # ReconstructMesh only writes the .ply, so texture it against the dense scene. GLB loads
             # directly in the viewer (and OpenMVS 2.3's OBJ writer segfaults); its texture images are
