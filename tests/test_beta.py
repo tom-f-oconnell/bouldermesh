@@ -486,7 +486,7 @@ assert beta.behind_points([bpose(0.5 * k) for k in range(10)], btrack([30.0] * 1
 with tempfile.TemporaryDirectory() as td:
     d = pathlib.Path(td)
     (d / "cameras.json").write_text(json.dumps([bcam]))
-    (d / beta.POSES_FILE).write_text(json.dumps({u: [bpose(0.5 * k) for k in range(40)] for u in "abc"}))
+    (d / beta.POSES_FILE).write_text(json.dumps({u: [bpose(0.5 * k) for k in range(40)] for u in "abcef"}))
     vids = [{"url": "a", "status": "done", "who": beta.WHO_VERSION, "tracks": btrack(on_rock)},
             {"url": "b", "status": "done", "who": beta.WHO_VERSION, "tracks": btrack(belayer)},
             {"url": "c", "status": "done", "who": 1, "tracks": btrack(on_rock)},
@@ -496,6 +496,10 @@ with tempfile.TemporaryDirectory() as td:
     assert beta.mark_behind(d, rec) == 2 and [beta.old_look(v) for v in vids] == [False, True, True, True], \
         "the one it wouldn't change marked done; the belayer's and one with no frames kept looked at again, as is one looked at the old way"
     assert [v.get("behind") for v in vids] == [beta.BEHIND_VERSION, beta.AGAIN, None, beta.AGAIN] and beta.mark_behind(d, rec) == 0
+    touch = lambda url, v: {"url": url, "status": "done", "who": beta.WHO_VERSION, "tracks": btrack(on_rock), "touches": [{}], **v}  # noqa: E731
+    vids = [touch("e", {"touched": 2}), touch("f", {"touched": beta.TOUCH_VERSION})]
+    assert beta.mark_behind(d, {"videos": vids}) == 1 and [beta.old_look(v) for v in vids] == [True, False], \
+        "hands close up placed with the thumb in every touch: looked at again"
 # feet staying put high up are a climber resting or lowered, not a spotter: no telling, rather than not climbing
 rest = [{"t": 0.5 * k, "feet": True, "points": {"lh": [0, 7, 0], "rh": [0.2, 7, 0], "lf": [0, 5, 0], "rf": [0.2, 5, 0]}}
         for k in range(20)]

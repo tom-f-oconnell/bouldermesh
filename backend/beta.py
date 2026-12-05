@@ -1789,7 +1789,9 @@ def behind_points(frames: list[dict], tracks: dict, cams: dict[str, dict], metre
 def mark_behind(mesh_dir: Path, record: dict) -> int:
     """Mark each of a mesh's videos found before behind() was, in the record given (not saved): those whose holds it
     would change (behind_points() BEHIND_SOME or more, or whose frames weren't kept, so there's no telling) AGAIN, to be
-    looked at again (old_look()), and the rest as if looked at with it. Returns how many were marked AGAIN."""
+    looked at again (old_look()), and the rest as if looked at with it. Those with hands close up placed before
+    TOUCH_VERSION 3 (the thumb in every touch's point, Dec 5, 2026) are marked AGAIN too. Returns how many were marked
+    AGAIN."""
     todo = [v for v in record.get("videos") or [] if v.get("status") in ("done", "no holds found") and v.get("who") == WHO_VERSION
             and not v.get("behind")]
     if not todo:
@@ -1806,7 +1808,9 @@ def mark_behind(mesh_dir: Path, record: dict) -> int:
     n = 0
     for v in todo:
         frames = poses.get(v["url"])
-        v["behind"] = BEHIND_VERSION if frames and behind_points(frames, v.get("tracks"), cams, mpu) < BEHIND_SOME else AGAIN
+        old_touch = bool(v.get("touches")) and (v.get("touched") or 0) < TOUCH_VERSION
+        v["behind"] = BEHIND_VERSION if frames and not old_touch and behind_points(frames, v.get("tracks"), cams, mpu) < BEHIND_SOME \
+            else AGAIN
         n += v["behind"] == AGAIN
     return n
 
