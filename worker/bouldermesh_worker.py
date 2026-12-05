@@ -136,7 +136,8 @@ from pathlib import Path
 # 44: times TextureMesh on a test's inputs (--task texturetest: scene/, and openmvs/ for a build of its own), on the
 #     CPU, on machines with a GPU or (on x86-64, in the server's own image, which has OpenMVS) without
 # 45: embeds hold makers' shop pictures for the catalogue (--task makers), on a GPU if it has one, else the CPU
-VERSION = 45
+# 46: takes a body job's full-size clips of hands on holds (clips/), which 45 refused as something a job shouldn't hold
+VERSION = 46
 SCRIPT_PATH = "/worker/bouldermesh_worker.py"     # where the server serves it
 LINK_FILE = "link.json"     # in its settings folder, and given each job: {up, down}, bytes a second to and from the server
 RATE_LEAST = 16 * 2**20     # bytes a transfer must be for its rate to count (note_rate())
@@ -163,7 +164,8 @@ BOOT_GRACE = 300            # seconds after the computer starts in which a GPU's
 CPU_TASKS = ("filter", "beta", "pack", "thumb", "bowl", "makers") + (("repack", "texturetest") if platform.machine().lower() in ("x86_64", "amd64") else ())
 INPUTS = ("photos", "masks", "mesh", "videos", "more", "scenery", "cache.sqlite", "task.json", "kept",   # what a job's folder may hold
           "checkpoint.tar",     # (what a machine that handed it back had done: 43 on)
-          "scene", "openmvs")   # (a texture test's inputs, and a TextureMesh build to time: 44 on)
+          "scene", "openmvs",   # (a texture test's inputs, and a TextureMesh build to time: 44 on)
+          "clips")              # (a body job's full-size clips: 46 on)
 SEND_EVERY = 5              # seconds between reports of a job's log, which also tell the server it's alive
 AWAY_MAX = 3600             # seconds a job carries on with the server out of reach (as it restarts) before it's given up
 AWAY_EVERY = 60             # the most seconds between tries to reach it again meanwhile

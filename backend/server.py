@@ -13567,7 +13567,7 @@ def run_bowl(mid: str) -> bool:
 
 
 # ---- the climber's body through goes on a mesh's climbs: a see-through mannequin acting out the beta (body.py) ----------
-BODY_SCRIPT = 40        # the oldest machines' script that makes them (remote_job.py --task body, and fetching its model)
+BODY_SCRIPT = 46        # the oldest machines' script that makes them (remote_job.py --task body, its model; 46: its clips/)
 BODY_WAIT = 1800        # seconds before trying again, when no machine could take it
 BODY_AT_ONCE = 8        # meshes handed to machines at a time (2 kept most GPUs idle of bodies overnight, Dec 3-4, 2026)
 PRIO_BODY_EVERY = pullwork.PRIO_BACKFILL + .5    # every go's (the admin page's button): after every other job, a climb's one go too
