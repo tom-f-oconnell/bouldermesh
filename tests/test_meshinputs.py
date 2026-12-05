@@ -68,7 +68,7 @@ def climb(name: str, sid: str, path: list[str]) -> str:
 
 def report(kept: list[str], rejected: dict | None = None) -> dict:
     return {"version": relevance.VERSION, "settings": relevance.settings_key(), "methods": list(relevance.METHODS),
-            "kept": kept, "rejected": rejected or {}, "scores": {}, "fallback": False}
+            "kept": kept, "rejected": rejected or {}, "scores": {n: {"boulder": 0.9} for n in kept}, "fallback": False}  # CLIP-checked
 
 
 def harvest(cid: str, own: list[str], web: list[str], nomatch: tuple[str, ...] = ()) -> str:
