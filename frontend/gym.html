@@ -256,8 +256,8 @@ function showPhoto(ph, said) {
   if (!$('#photo').open) $('#photo').showModal();
 }
 // A hold's sightings with their photos, under what's said of it in its dialog: asked for when it's opened. For an
-// editor, each says whether the hold's model is made of it too, and a sighting of a capture whose account's uploads
-// aren't approved as they come waits for an editor to say it may be
+// editor (or the gym's moderator), each says whether the hold's model is made of it too, and a sighting of a capture whose
+// account's uploads aren't approved as they come waits for one to say it may be
 const MERGE_SAY = { auto: 'in its model', approved: 'in its model (approved)', declined: 'left out of its model', waiting: 'waiting to be approved for its model' };
 async function seenIn(hold) {
   const el = $('#seenin');
@@ -354,16 +354,18 @@ function wallFigure(sec, n, names) {
 }
 // The library's holds by type (in the server's order), and by colour within each: the colour most of a hold's sightings
 // had. An editor's cards say what can be said of one: its type, hidden or not, deleted; and several are picked by
-// shift-click or a long press, then a tap each
+// shift-click or a long press, then a tap each. A gym's moderator's (editor 'mod') only hide and show them
 const colourOf = h => h.colours?.[0]?.name || '';
 function card(h, i, editor) {
   const st = h.state || 'shown';
-  const tools = !editor ? '' : `<div class="tools">${st === 'deleted' ? '<button data-do="shown">Restore</button>' : `<select class="settype" title="Its type: by its shape unless an editor says">${typeOptions(h)}</select>
+  const tools = !editor || (editor === 'mod' && st === 'deleted') ? '' : editor === 'mod'
+    ? `<div class="tools"><button data-do="${st === 'hidden' ? 'shown' : 'hidden'}" title="${st === 'hidden' ? 'Everyone sees it again' : 'Only editors and this gym\'s moderators see it'}">${st === 'hidden' ? 'Show' : 'Hide'}</button></div>`
+    : `<div class="tools">${st === 'deleted' ? '<button data-do="shown">Restore</button>' : `<select class="settype" title="Its type: by its shape unless an editor says">${typeOptions(h)}</select>
       ${h.type === 'volume' ? `<select class="setfixed" title="Whether setters treat it as part of the wall"><option value="">wall or movable?</option><option value="1"${h.fixed === true ? ' selected' : ''}>part of the wall</option><option value="0"${h.fixed === false ? ' selected' : ''}>movable</option></select>` : ''}
       <button data-do="${st === 'hidden' ? 'shown' : 'hidden'}" title="${st === 'hidden' ? 'Everyone sees it again' : 'Only editors see it'}">${st === 'hidden' ? 'Show' : 'Hide'}</button>
       <button data-do="deleted" title="Out of the library for everyone: the page, the apps, the viewer and the setter. It can be restored from Deleted, at the bottom">Delete</button>`}</div>`;
   const waiting = h.waiting ? ` <span class="tag" style="color:var(--part)" title="Captures whose account's uploads aren't approved as they come: open the hold to say whether its model is made of them too">${h.waiting} to approve</span>` : '';
-  return `<div class="card${st === 'shown' ? '' : ' put'}${editor ? ' pickable' : ''}" data-i="${i}"><canvas width="8" height="8"></canvas><div class="body">${about(h)}${waiting}</div>${tools}</div>`;
+  return `<div class="card${st === 'shown' ? '' : ' put'}${editor && tools ? ' pickable' : ''}" data-i="${i}"><canvas width="8" height="8"></canvas><div class="body">${about(h)}${waiting}</div>${tools}</div>`;
 }
 let TYPES = [];
 const typeOptions = h => `<option value="auto"${h.typed ? '' : ' selected'}>${esc(TYPE_ONE[h.type_auto])} (by its shape)</option>` + TYPES.filter(([t]) => t !== 'unsorted').map(([t]) => `<option value="${t}"${h.typed && h.type === t ? ' selected' : ''}>${esc(TYPE_ONE[t])}</option>`).join('');
@@ -382,14 +384,15 @@ function grouped(holds, lib, editor) {
 function libraryHtml(g) {
   const of = st => g.library.filter(h => (h.state || 'shown') === st), shown = of('shown'), hidden = of('hidden'), deleted = of('deleted');
   if (!g.library.length) return '<p class="mute">No holds yet: they come from this gym\'s captures, once meshed.</p>';
-  return `${g.editor ? `<div id="bulk"><span id="picked" class="mute">Shift-click or long-press holds to hide, show, delete or sort several at once.</span>
-      <span id="bulkdo" hidden><button data-do="hidden">Hide</button> <button data-do="shown">Show</button> <button data-do="deleted">Delete</button>
-      <select id="bulktype"><option value="">Sort as…</option><option value="auto">by its shape</option>${TYPES.filter(([t]) => t !== 'unsorted').map(([t]) => `<option value="${t}">${esc(TYPE_ONE[t])}</option>`).join('')}</select>
+  const ed = g.editor || (g.moderate && 'mod');
+  return `${ed ? `<div id="bulk"><span id="picked" class="mute">${g.editor ? 'Shift-click or long-press holds to hide, show, delete or sort several at once.' : 'Shift-click or long-press holds to hide or show several at once.'}</span>
+      <span id="bulkdo" hidden><button data-do="hidden">Hide</button> <button data-do="shown">Show</button>${g.editor ? ` <button data-do="deleted">Delete</button>
+      <select id="bulktype"><option value="">Sort as…</option><option value="auto">by its shape</option>${TYPES.filter(([t]) => t !== 'unsorted').map(([t]) => `<option value="${t}">${esc(TYPE_ONE[t])}</option>`).join('')}</select>` : ''}
       <button id="unpick">Pick none</button></span></div>` : ''}
-    ${grouped(shown, g.library, g.editor) || '<p class="mute">None shown.</p>'}
-    ${hidden.length ? `<h2>Hidden holds <small class="mute">(${hidden.length}): only editors see these</small></h2>${grouped(hidden, g.library, true)}` : ''}
+    ${grouped(shown, g.library, ed) || '<p class="mute">None shown.</p>'}
+    ${hidden.length ? `<h2>Hidden holds <small class="mute">(${hidden.length}): only editors${g.editor ? '' : ' and this gym\'s moderators'} see these</small></h2>${grouped(hidden, g.library, ed)}` : ''}
     ${deleted.length ? `<details style="margin-top:22px"><summary><b>Deleted holds</b> <span class="mute">(${deleted.length}): nobody else sees these, and nothing uses them</span></summary>
-      <div class="grid" style="margin-top:8px">${deleted.map(h => card(h, g.library.indexOf(h), true)).join('')}</div></details>` : ''}`;
+      <div class="grid" style="margin-top:8px">${deleted.map(h => card(h, g.library.indexOf(h), ed)).join('')}</div></details>` : ''}`;
 }
 async function gymPage(id) {
   const g = await api(`/api/gyms/${id}`);

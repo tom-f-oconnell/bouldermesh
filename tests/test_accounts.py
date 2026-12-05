@@ -456,6 +456,23 @@ with tempfile.TemporaryDirectory() as tmp:
         assert st == 200 and [u for u in ppl["users"]["list"] if u["name"] == "Mo"][0]["mod_gyms"] == [gid] and ppl["users"]["gym_names"][gid] == "Crag Gym", ppl
         assert pid in [x["id"] for x in req(B, "GET", "/api/submissions", headers=MO)[2]["added"]]
         assert req(B, "POST", f"/api/submissions/{pid}/approve", {}, MO)[0] == 200
+        # it sees all of its gym, kept from others, and hides and shows its holds (and merges), but has no more of an editor's say
+        gyms_mod.set_seen(tmp / "data" / "gyms", gid, "editors")
+        other = gyms_mod.assign(tmp / "data" / "gyms", req(B, "POST", "/api/projects", {"name": "Us's other"}, US)[2]["id"], 10.0, 10.0, name="Elsewhere")["id"]
+        BEA = {"Authorization": f"Bearer {made[1]['token']}"}
+        gyms_mod.set_seen(tmp / "data" / "gyms", other, "editors")
+        st, _, view = req(B, "GET", f"/api/gyms/{gid}", headers=MO)
+        assert st == 200 and view["moderate"] is True and view["editor"] is False and "others" not in view, view
+        assert req(B, "GET", f"/api/gyms/{gid}", headers=BEA)[0] == 404 and req(B, "GET", f"/api/gyms/{other}", headers=MO)[0] == 404
+        assert [g["id"] for g in req(B, "GET", "/api/gyms", headers=MO)[2]["gyms"]] == [gid] and req(B, "GET", "/api/gyms", headers=BEA)[2]["gyms"] == []
+        import json     # noqa: E402
+        for g_ in (gid, other):
+            (tmp / "data" / "gyms" / g_).mkdir(parents=True, exist_ok=True)
+            (tmp / "data" / "gyms" / g_ / "library.json").write_text(json.dumps({"v": 4, "holds": [{"id": "abcdef12", "instances": []}]}))
+        hold = lambda g_, body, h=MO: req(B, "POST", f"/api/gyms/{g_}/holds", {"ids": ["abcdef12"], **body}, h)[0]      # noqa: E731
+        assert hold(gid, {"state": "hidden"}) == 200 and hold(gid, {"state": "shown"}) == 200
+        assert hold(gid, {"state": "deleted"}) == 403 and hold(gid, {"type": "jug"}) == 403 and hold(gid, {"maker": None}) == 403
+        assert hold(other, {"state": "hidden"}) == 401 and hold(gid, {"state": "hidden"}, BEA) == 401 and hold(gid, {"state": "deleted"}, AUTH) == 200
         assert req(B, "POST", "/api/account/groups/" + g["id"] + "/delete", {}, MO)[0] == 200 and req(B, "GET", "/api/account/groups", headers=US)[2]["groups"] == []
     finally:
         out = srv.stop()

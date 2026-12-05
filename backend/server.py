@@ -4513,12 +4513,18 @@ def gyms_existing() -> None:
             print(f"gym: looking at project {r['pid']} failed ({type(e).__name__}: {e})", flush=True)
 
 
-def gym_seen_by(me: dict | None, editor: bool) -> set[str] | None:
+def gym_seen_by(me: dict | None, editor: bool, gid: str | None = None) -> set[str] | None:
     """The projects whose captures someone may not see (withheld_projects()): None for an editor, who sees all of any gym
-    they may see at all (Handler.gym_closed())."""
-    if editor or (me and accounts_mod.is_editor(me)):
+    they may see at all (Handler.gym_closed()), and for a moderator of gym gid (gym_mod()), all of that one."""
+    if editor or (me and accounts_mod.is_editor(me)) or (gid and gym_mod(me, gid)):
         return None
     return {pid for pid, kept in withheld_projects().items() if not may_see(kept, me)}
+
+
+def gym_mod(me: dict | None, gid: str) -> bool:
+    """Whether an account is a moderator of a gym (not an editor): it sees all of it, approves what's added to it, and
+    hides and shows its library's holds and merges sightings into them, but has no other editor's say there."""
+    return bool(me) and me.get("role") == "moderator" and accounts_mod.may_moderate_gym(me, gid)
 
 
 def gym_summary(gym: dict, hidden: set[str] | None) -> dict | None:
@@ -4598,7 +4604,7 @@ def hold_photos(gid: str, hid: str, hidden: set[str] | None, me: dict | None, vi
     width)}], and for an editor project, merge and merged (gym_view()'s)}], the photos that see it nearest and most square on first. What's in the way isn't looked for. None for no
     such hold, or one whoever asks may not see. view: gym_view()'s, if it's at hand."""
     import numpy as np
-    view = view or gym_view(gid, hidden)
+    view = view or gym_view(gid, hidden, mod=gym_mod(me, gid))
     hold = view and next((h for h in view["library"] if h["id"] == hid), None)
     if not hold:
         return None
@@ -4649,7 +4655,7 @@ def hold_photos(gid: str, hid: str, hidden: set[str] | None, me: dict | None, vi
     return out
 
 
-def gym_view(gid: str, hidden: set[str] | None, capture: bool = False) -> dict | None:
+def gym_view(gid: str, hidden: set[str] | None, capture: bool = False, mod: bool = False) -> dict | None:
     """A gym, for its page (with capture, for someone signed in, each hold's capture: where the apps ask for closeups of
     it, gym_capture_links(), if anywhere): its summary, its captures ({project, mesh, name, at, holds, new, wanted, by (who it's from:
     capture_by())}), its library's holds ({id, kind, r_m, h_m, seen, full, count, colours (the most seen first), faces,
@@ -4664,6 +4670,7 @@ def gym_view(gid: str, hidden: set[str] | None, capture: bool = False) -> dict |
     overhang_deg, area_m2, seen, outline, o, u, v, n, tnuts: [[u, v]]}]}); each hold also has holes: {found, bolts} (tnuts.py). Captures waiting to be approved, and holds only they have seen, are left out for whoever may not see them."""
     gym = gyms_mod.get(GYMS, gid)
     head = gym and gym_summary(gym, hidden)
+    editor = hidden is None and not mod     # a gym's moderator sees all of it (hidden None), but has only some of an editor's say
     if not head:
         return None
     caps = []
@@ -4680,7 +4687,7 @@ def gym_view(gid: str, hidden: set[str] | None, capture: bool = False) -> dict |
         caps.append({"project": c["project"], "mesh": mid, "name": proj["name"], "at": c.get("at"), "status": proj["status"], "by": capture_by(proj["user_id"], hidden is None),
                      "holds": len(rec["holds"]) if rec else None, "new": sum(1 for h in rec["holds"] if h.get("new")) if rec else None,
                      "wanted": len(gyms_mod.wanted(rec)) if rec else None, "panels": len(rec["panels"]) if rec else None,
-                     **({"board": board_said(c["project"])} if hidden is None else {})})
+                     **({"board": board_said(c["project"])} if editor else {})})
     shown = {c["mesh"] for c in caps if c["mesh"]}
     links, names = gym_capture_links(gid, shown) if capture else {}, {c["mesh"]: c["name"] for c in caps if c["mesh"]}
     holds, said, by_default = [], holdtypes.marks(GYMS / gid), {}
@@ -4717,7 +4724,7 @@ def gym_view(gid: str, hidden: set[str] | None, capture: bool = False) -> dict |
         got = holes.get(h["id"]) or []
         bolts = replica_mod.bolts_of(got, h["r_m"] or 0.05) if got else None
         h["holes"] = {"found": len(got), "bolts": 0 if bolts is None else len(bolts)}
-    gym_hold_makers(gid, holds, hidden is None)
+    gym_hold_makers(gid, holds, editor)
     holds.sort(key=lambda h: (-len(h["sightings"]), -h["r_m"]))
     walls = gymwall.load(GYMS / gid)
     sections = []
@@ -4730,10 +4737,10 @@ def gym_view(gid: str, hidden: set[str] | None, capture: bool = False) -> dict |
                                      "tnuts": [[round(float(x), 3) for x in t] for t in nuts[i]]} for i, pan in enumerate(sec["panels"])]})
     # for an editor, the other gyms (nearest first, with how far), to move a capture to: a phone's fix indoors can be far enough out to put one in the wrong gym
     others = sorted(({"id": o["id"], "name": o["name"], "m": round(gyms_mod.metres(gym["lat"], gym["lng"], o["lat"], o["lng"]))}
-                     for o in gyms_mod.load(GYMS) if o["id"] != gid and not o.get("demo")), key=lambda o: o["m"]) if hidden is None else None
+                     for o in gyms_mod.load(GYMS) if o["id"] != gid and not o.get("demo")), key=lambda o: o["m"]) if editor else None
     osm = gym.get("osm") if gym.get("osm") and gym.get("name") == gym["osm"].get("name") and not gym.get("named") else None
     return {**head, "captures": caps, "library": holds, "sections": sections, "radius_m": float(settings().get("gyms.radius_m") or gyms_mod.RADIUS_M),
-            "types": [[t, holdtypes.PLURAL[t]] for t in holdtypes.TYPES], "editor": hidden is None, **({"osm": osm["osm"]} if osm else {}),
+            "types": [[t, holdtypes.PLURAL[t]] for t in holdtypes.TYPES], "editor": editor, "moderate": hidden is None and mod, **({"osm": osm["osm"]} if osm else {}),
             **({"others": others} if others is not None else {})}
 
 
@@ -19494,6 +19501,10 @@ def may_see(kept: tuple | None, me: dict | None) -> bool:
         return False
     if bool(me["id"] and me["id"] == kept[0]) or me["role"] == "owner" or (kept[1] == "editors" and accounts_mod.is_editor(me)):
         return True
+    if kept[1] == "editors" and me["role"] == "moderator" and me.get("mod_gyms") and len(kept) > 2:     # of a gym it moderates
+        gym = gyms_mod.of_project(GYMS, kept[2])
+        if gym and gym_mod(me, gym["id"]):
+            return True
     return sees_project(kept[0], kept[2] if len(kept) > 2 else None, me)
 
 
@@ -21125,6 +21136,13 @@ class Handler(BaseHTTPRequestHandler):
         user = self.who()
         return user is not None and user["accepted"]
 
+    def gym_moderates(self) -> bool:
+        """Whether this change is a gym's moderator's (gym_mod()) to its library's holds, having accepted the terms: what
+        of it they may say is checked where it's done."""
+        m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})/holds", urlparse(self.path).path)
+        user = self.who()
+        return bool(m) and self.command == "POST" and user is not None and user["accepted"] and gym_mod(user, m[1])
+
     def unseen(self, mid: str) -> bool:
         """Whether a mesh is hidden or kept back (withheld_meshes()), and isn't the sender's to see."""
         if not self.is_editor() and q("SELECT 1 FROM meshes WHERE id=? AND hidden IS NOT NULL", mid, one=True):
@@ -21317,7 +21335,7 @@ class Handler(BaseHTTPRequestHandler):
         why, code, headers = None, 403, None
         if READ_ONLY:
             why = "this copy of the site is view-only"
-        elif EDIT_TOKEN and not self.is_editor() and not self.user_may():
+        elif EDIT_TOKEN and not self.is_editor() and not self.user_may() and not self.gym_moderates():
             user = self.who()
             if user is not None and not user["accepted"] and any(re.fullmatch(r, urlparse(self.path).path) for _, r in USER_MAY):
                 why = "accept the site's terms first (your account's page)"
@@ -21665,7 +21683,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": str(e)}, 400)
             m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})/replicas(?:/([0-9a-f]{8}))?", p)
             if m:   # the climbs set in a gym (without their holds), or one of them
-                if self.gym_closed(m[1]) or not gym_view(m[1], gym_seen_by(self.who(), self.is_editor())):
+                if self.gym_closed(m[1]) or not gym_view(m[1], gym_seen_by(self.who(), self.is_editor(), m[1])):
                     return self.send_json({"error": "not found"}, 404)
                 me, editor = self.who(), self.is_editor() or self.is_owner()
                 mine = lambda r: {**r, "mine": bool(me and me.get("id") and r.get("owner") == me["id"]) or (editor and not r.get("owner"))}  # noqa: E731
@@ -21696,8 +21714,10 @@ class Handler(BaseHTTPRequestHandler):
                 gid = (qs.get("gym") or [""])[0]
                 return self.send_json({"captures": board_captures(lambda g: not self.gym_closed(g), gid if re.fullmatch(r"[0-9a-f]{8}", gid) else None)})
             if p == "/api/gyms":
-                hidden = gym_seen_by(self.who(), self.is_editor())
-                return self.send_json({"gyms": [g for g in (gym_summary(g, hidden) for g in gyms_mod.load(GYMS) if not self.gym_closed(g["id"])) if g]})
+                me = self.who()
+                hidden = gym_seen_by(me, self.is_editor())
+                return self.send_json({"gyms": [g for g in (gym_summary(g, None if gym_mod(me, g["id"]) else hidden) for g in gyms_mod.load(GYMS)
+                                                            if not self.gym_closed(g["id"])) if g]})
             if p == "/api/gyms/near":   # for the phone apps: the gym a place is in, if any (?lat=&lng=), with how to get its library
                 # only for whoever is signed in (an app about to capture is): asked of many places, it would say where a
                 # gym is, and a wall at someone's home is a gym too. How far off its middle is, only an editor is told
@@ -21711,18 +21731,19 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "lat and lng, in degrees"}, 400)
                 radius = float(settings().get("gyms.radius_m") or gyms_mod.RADIUS_M)
                 near = gyms_mod.near(GYMS, lat, lng, radius)
-                hidden = gym_seen_by(me, self.is_editor())
+                hidden = gym_seen_by(me, self.is_editor(), near["id"] if near else None)
                 head = None if not near or self.gym_closed(near["id"]) else gym_summary(near, hidden)
                 return self.send_json({"gym": {**head, **({"m": near["m"]} if hidden is None else {}), "library": f"/api/gyms/{near['id']}/library"} if head else None,
                                        "radius_m": radius})
             m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})/holds/([0-9a-f]{8})/photos", p)
             if m:   # the photos a library hold is seen in, with where it is in each (hold_photos())
-                got = None if self.gym_closed(m[1]) else hold_photos(m[1], m[2], gym_seen_by(self.who(), self.is_editor()), self.who())
+                got = None if self.gym_closed(m[1]) else hold_photos(m[1], m[2], gym_seen_by(self.who(), self.is_editor(), m[1]), self.who())
                 return self.send_json({"sightings": got}) if got is not None else self.send_json({"error": "not found"}, 404)
             m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})(/library)?", p)
             if m:   # a gym, for its page; or its library as the phone apps take it (holdlib.Library.pack())
-                hidden = gym_seen_by(self.who(), self.is_editor())
-                view = None if self.gym_closed(m[1]) else gym_view(m[1], hidden, capture=not m[2] and self.who() is not None)
+                hidden = gym_seen_by(self.who(), self.is_editor(), m[1])
+                view = None if self.gym_closed(m[1]) else gym_view(m[1], hidden, capture=not m[2] and self.who() is not None,
+                                                                   mod=not self.is_editor() and gym_mod(self.who(), m[1]))
                 if view and view.get("others"):
                     view["others"] = [o for o in view["others"] if not self.gym_closed(o["id"])]
                 if view and self.is_owner():
@@ -22551,7 +22572,7 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})/replicas", p)
             if m:   # {mesh, set | video, mode, section?}: set a climb in a gym (made in the background: its plan says when it's done)
                 gym = gyms_mod.get(GYMS, m[1])
-                if not gym or self.gym_closed(m[1]) or not gym_summary(gym, gym_seen_by(self.who(), self.is_editor())):
+                if not gym or self.gym_closed(m[1]) or not gym_summary(gym, gym_seen_by(self.who(), self.is_editor(), m[1])):
                     return self.send_json({"error": "no such gym"}, 404)
                 body = self.read_json()
                 if self.unseen(str(body.get("mesh") or "")):
@@ -22581,6 +22602,8 @@ class Handler(BaseHTTPRequestHandler):
                 have = {e["id"] for e in holdlib.Library(GYMS / m[1]).holds}
                 if self.gym_closed(m[1]) or not gyms_mod.get(GYMS, m[1]) or not ids or not set(ids) <= have:
                     return self.send_json({"error": "no such gym, or holds"}, 404)
+                if EDIT_TOKEN and not self.is_editor() and (set(body) - {"ids", "state", "merge"} or body.get("state") not in (None, "hidden", "shown")):
+                    return self.send_json({"error": "a gym's moderator hides and shows holds, and merges sightings into them: the rest is editors'"}, 403)
                 if "maker" in body:
                     said = body["maker"]
                     if said is not None:
