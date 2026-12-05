@@ -6205,10 +6205,14 @@ async function loadDetail(id, card, sig = null){
         ev.stopPropagation();
         row.innerHTML = '';
         row.append(userPicker('Their name…', u => {
-          row.innerHTML = `${userChip(u)}<label class="row" style="gap:4px" title="Its mesh, photos and videos, and their beta, as you see them: you can stop it under Shown to"><input type="checkbox" class="letsee" checked> Let them see this upload</label>
-            <button class="sm addit">Add</button><button class="sm sec cancel">Cancel</button>`;
+          // seeing is the whole upload's (Shown to), so it's asked only of someone who can't see it yet
+          const sees = u.id === p.user_id || (p.grants || []).some(g => g.id === u.id) || (p.shares || []).includes(u.id);
+          if (sees) return set(u.id);
+          row.innerHTML = `<span>Let ${userChip(u)} see this whole upload too: its mesh, all its photos and videos, and their beta? You can stop it under Shown to.</span>
+            <button class="sm yes">Yes, show it to them</button><button class="sm sec no">No, only name them</button><button class="sm sec cancel">Cancel</button>`;
           bindUserChips(row);
-          row.querySelector('.addit').onclick = e => { e.stopPropagation(); set(u.id, row.querySelector('.letsee').checked); };
+          row.querySelector('.yes').onclick = e => { e.stopPropagation(); set(u.id, true); };
+          row.querySelector('.no').onclick = e => { e.stopPropagation(); set(u.id, false); };
           row.querySelector('.cancel').onclick = e => { e.stopPropagation(); cl.dataset.key = ''; loadDetail(id, card); };
         }));
         row.querySelector('input')?.focus();

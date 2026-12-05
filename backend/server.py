@@ -20398,6 +20398,7 @@ class Handler(BaseHTTPRequestHandler):
                 proj["clips"] = [{**c, "climber": accounts_mod.profile(climbers[c["name"]]) if c["name"] in climbers else None} for c in project_clips(m[1])]
                 if theirs and proj["user_id"] and ACCOUNTS:     # whom its account showed it to (POST .../grants), for it to change
                     proj["grants"] = ACCOUNTS.profiles(ACCOUNTS.grants_of(m[1]))
+                    proj["shares"] = ACCOUNTS.shares_of(proj["user_id"])   # who sees it already, its account sharing everything
                 proj["log"] = read_log(m[1], proj.get("log") or "")
                 proj["failure"] = (last_failure(m[1]) if proj["status"] == "failed" else
                                    last_failure(m[1], "INTERRUPTED: ") if proj["status"] == "interrupted" else None)

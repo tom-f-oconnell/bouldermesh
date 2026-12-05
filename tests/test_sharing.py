@@ -153,6 +153,8 @@ st, got = req("/api/account/shares", SAM, {"user": rye, "share": True})
 assert st == 200 and [u["name"] for u in got["shares"]] == ["Rye"] and got["shared_with_me"] == []
 assert [u["name"] for u in req("/api/account/sharing", RYE)[1]["shared_with_me"]] == ["Sam"]
 assert sees(RYE) == ALL and sees(ALEX) == set(), "shared with Rye alone"
+assert req(f"/api/projects/{desk[0]}", SAM)[1]["shares"] == [rye] and "shares" not in req(f"/api/projects/{desk[0]}", RYE)[1], \
+    "the page asks no one it already shows the upload to"
 with server._mesh_list_lock:
     server._mesh_lists_kept.clear()
 tagged = {m["id"]: m for m in req("/api/meshes", RYE)[1]}
