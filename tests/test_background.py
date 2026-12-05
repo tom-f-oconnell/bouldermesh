@@ -240,6 +240,7 @@ NOT_FOLLOWED = {
     "dev_asks_worker": "looks at what the owner's tools asked of volunteers, every few seconds: each ask has its own status file",
     "boards_worker": "steps boards' jobs, every half minute: each has its own card under Jobs", "boards_step": "one step of them, at once when one is started",
     "go": "starts one project's next job", "make": "measures one pair of meshes",
+    "mesh_opened": "puts an opened mesh's beta and bodies first, in a moment",
     "run": "a function's own thread: old_by_data(), remesh_untied() and inputs_check() follow themselves; match_area() is one upload",
 }
 text = (ROOT / "backend" / "server.py").read_text()

@@ -95,7 +95,7 @@ assert server.queue_body(MID) and not server.queue_body(MID), "queued once"
 server._bodies.get_nowait()
 assert server.run_body(MID) is False
 kind, files, args, prio, version = sent[-1]
-assert kind == "body" and prio == pullwork.PRIO_BACKFILL and version == server.BODY_SCRIPT
+assert kind == "body" and prio == server.PRIO_BODY and version == server.BODY_SCRIPT
 assert sames[-1]["rules"] == body.VERSION and sames[-1]["fingerprint"], "kept over a restart, for it to be taken up after"
 assert "mesh/mesh.glb" in files and any(f.startswith("videos/") for f in files) and not any("photos/" in f for f in files)
 rec = body.load(d)
@@ -270,5 +270,34 @@ h3, h4, h5 = rec["videos"][0]["holds"]
 assert h3["grip"] == {"at": [2.0, 2.0, 2.0], "n": 2, "thumb": {"pinch": 1, "unknown": 1}}, h3
 assert h4["grip"] == {"at": None, "n": 1, "how": {"toe": 1}} and "grip" not in h5 and "grip" not in rec["videos"][1]["holds"][0]
 print("grips on holds OK")
+
+# beta then bodies, mesh by mesh: a mesh's bodies go ahead of other meshes' beta being found again (both backfill); one
+# someone's looking at goes ahead of all backfill, its videos to look at again queued at once, ahead of every mesh
+assert pullwork.PRIO_BACKFILL - 1 < server.PRIO_BODY < pullwork.PRIO_BACKFILL < server.PRIO_BODY_EVERY
+server._looked.clear()
+assert not server.looking(MID)
+seen_again = []
+real_queue_again, real_body_bump = server.queue_again, server.body_bump
+server.queue_again = lambda mid, ahead=False, every=False: seen_again.append((mid, ahead)) or 2
+server.body_bump = lambda mid: None
+server._again.update(todo=["aaaaaaaaaaaa", MID], videos={MID: {"x"}, "aaaaaaaaaaaa": {"y"}})
+server.mesh_opened(MID)
+assert server.looking(MID) and seen_again == [(MID, True)] and server._again["todo"] == ["aaaaaaaaaaaa"] and MID not in server._again["videos"]
+server.queue_again, server.body_bump = real_queue_again, real_body_bump
+server._again.update(todo=None, videos={})
+server._body_busy.clear()
+while not server._bodies.empty():
+    server._bodies.get_nowait()
+body.write_json(d / body.FILE, {"version": body.VERSION, "goes": {}})
+assert server.queue_body(MID) and server._bodies.queue[0][0] == -1, "looked at: its bodies first"
+server._bodies.get_nowait()
+assert server.run_body(MID) is False and sent[-1][3] == pullwork.PRIO_OWNER
+server._looked.clear()
+body.write_json(d / body.FILE, {"version": body.VERSION, "goes": {}})
+server._body_busy.clear()
+assert server.queue_body(MID) and server._bodies.queue[0][0] == 1
+server._bodies.get_nowait()
+assert server.run_body(MID) is False and sent[-1][3] == server.PRIO_BODY
+print("beta and bodies interleaved, looked at first OK")
 
 print("ALL BODY JOB TESTS PASSED")

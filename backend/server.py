@@ -12679,7 +12679,8 @@ def again_tier(v: dict, told: dict) -> int:
 
 def again_scan() -> int:
     """Every current mesh with videos whose beta was found as videos were looked at before, in the order they're
-    looked at again (_again): those that stand to gain most first (again_tier()), newest first among those. A mesh
+    looked at again (_again): those with bodies first (their bodies wait for it), then those that stand to gain most
+    (again_tier()), newest first among those. A mesh
     stopped while its videos were being looked at again is one of them. Returns how many videos."""
     found, videos = [], {}
     for m in q("SELECT id, created FROM meshes WHERE replaced_by IS NULL ORDER BY created DESC"):
@@ -12691,7 +12692,8 @@ def again_scan() -> int:
         if not old:
             continue
         told = (betalines.load(d) or {}).get("holds") or {}
-        found.append((min(again_tier(v, told) for v in old), -(m["created"] or 0), m["id"]))
+        bodied = bool((body_mod.load(d) or {}).get("goes") or (body_mod.load(d) or {}).get("retired"))
+        found.append((not bodied, min(again_tier(v, told) for v in old), -(m["created"] or 0), m["id"]))
         videos[m["id"]] = {youtube_mod.video_id(v["url"]) for v in old}
     _again.update(todo=[mid for *_, mid in sorted(found)], videos=videos, total=sum(len(v) for v in videos.values()))
     return _again["total"]
@@ -13634,6 +13636,13 @@ BODY_WAIT = 1800        # seconds before trying again, when no machine could tak
 BODY_RETIRED_DAYS = 30  # a body no go wants is kept this long (body_tidy()), unless made again before
 BODY_AT_ONCE = 8        # meshes handed to machines at a time (2 kept most GPUs idle of bodies overnight, Dec 3-4, 2026)
 PRIO_BODY_EVERY = pullwork.PRIO_BACKFILL + .5    # every go's (the admin page's button): after every other job, a climb's one go too
+# a mesh's bodies, once its beta's found again, go ahead of other meshes' beta being found again (both backfill), so that
+# machines finish meshes one by one, beta then bodies, rather than all beta before any body (Dec 4, 2026); and what
+# someone's looking at (mesh_opened()) goes ahead of all backfill, beta and bodies alike
+PRIO_BODY = pullwork.PRIO_BACKFILL - .25
+LOOKED_S = 2 * 3600     # a mesh opened this long ago, at most, is still being looked at (looking())
+_looked: dict[str, float] = {}      # mesh -> when it was last opened
+_looked_editor: set[str] = set()    # those an editor opened: bodies of every shown go, not a climb's one
 MODELS = DATA / "cache" / "models"    # the models handed to machines for their jobs (pullwork.JOB_MODELS): SAM 3D Body's weights,
                                       # which the backup leaves out with the rest of the models cache
 _bodies: "queue.PriorityQueue[tuple[int, float, str]]" = queue.PriorityQueue()
@@ -13717,7 +13726,8 @@ def body_wanted(mid: str, every: bool | None = None) -> list[dict]:
 
 def queue_body(mid: str, every: bool = False, soon: bool = False) -> bool:
     """Queue a mesh's bodies to be made, if any are wanted (body_wanted()) and it isn't queued; whether it was. every:
-    of every shown go from now on, not a climb's one; soon: a new mesh's, before those catching up."""
+    of every shown go from now on, not a climb's one; soon: a new mesh's, before those catching up. One someone's
+    looking at (looking()) goes first, as its beta just found again would otherwise leave it at the back."""
     if body_ready() or mid in _body_busy:
         return False
     if every and not (body_mod.load(MESHES / mid) or {}).get("every"):
@@ -13725,8 +13735,47 @@ def queue_body(mid: str, every: bool = False, soon: bool = False) -> bool:
     if not body_wanted(mid):
         return False
     _body_busy.add(mid)
-    _bodies.put((0 if soon else 1, time.time(), mid))
+    _bodies.put((-1 if looking(mid) else 0 if soon else 1, time.time(), mid))     # one being looked at first
     return True
+
+
+def looking(mid: str) -> bool:
+    """Whether someone opened a mesh lately (LOOKED_S): its beta and bodies go ahead of all backfill."""
+    return time.time() - _looked.get(mid, 0) < LOOKED_S
+
+
+def mesh_opened(mid: str, editor: bool = False) -> None:
+    """Someone opened a mesh: what's still to be made of its beta and bodies goes first. Its videos to look at again
+    are queued now, ahead of every mesh (asked of the backup at once if they're there), and its machine jobs waiting
+    are put first (PRIO_OWNER); then its bodies, as body_bump() does, of every shown go if an editor opened it."""
+    _looked[mid] = time.time()
+    for k in [k for k, t in _looked.items() if time.time() - t > LOOKED_S]:
+        _looked.pop(k, None)
+        _looked_editor.discard(k)
+    try:
+        if _again["todo"] and mid in _again["todo"]:
+            n = queue_again(mid, ahead=True)
+            if n is not None:
+                _again["todo"].remove(mid)
+                _again["videos"].pop(mid, None)
+                _again["at"] = 0.0      # its videos asked of the backup at the next look, not after AGAIN_EVERY
+        rec = beta_mod.load(MESHES / mid) or {}
+        if rec.get("status") == "queued" and not rec.get("ahead"):
+            with _beta_lock:
+                if mid not in _beta_now and (beta_mod.load(MESHES / mid) or {}).get("status") == "queued":
+                    beta_mod.save(MESHES / mid, {**beta_mod.load(MESHES / mid), "ahead": True})
+            _beta_wake.set()
+        if offloading():
+            MACHINES.reprioritise(f"beta: {mid}", pullwork.PRIO_OWNER)
+            MACHINES.reprioritise(f"bodies: {mid}", pullwork.PRIO_OWNER)
+        if editor and mid not in _looked_editor:
+            _looked_editor.add(mid)
+            if not (body_mod.load(MESHES / mid) or {}).get("every") and body_goes(mid, True)[0]:
+                body_mod.write_json(MESHES / mid / body_mod.FILE, {**(body_mod.load(MESHES / mid) or {"version": body_mod.VERSION, "goes": {}}), "every": True})
+    except Exception as e:  # noqa: BLE001 - only its going first is lost
+        print(f"{mid}: opened: {type(e).__name__}: {e}", flush=True)
+    if mid not in _body_bumped:
+        body_bump(mid)
 
 
 def body_bump(mid: str) -> None:
@@ -13863,7 +13912,7 @@ def run_body(mid: str) -> bool:
                 files[f"clips/{name}"] = here[name]
     every = bool((body_mod.load(mesh_dir) or {}).get("every"))
     try:
-        with pullwork.priority(PRIO_BODY_EVERY if every else pullwork.PRIO_BACKFILL):     # after meshing and beta
+        with pullwork.priority(pullwork.PRIO_OWNER if looking(mid) else PRIO_BODY_EVERY if every else PRIO_BODY):
             args = {"goes": goes, "videos": names}
             _, back = MACHINES.task("body", files, args, f"bodies: {mid}", log, version=BODY_SCRIPT,
                                     same=machine_identity("body", files, args, body_mod.VERSION))
@@ -14309,8 +14358,11 @@ def remote_beta(mid: str, pid: str, log) -> None:
             files[f"videos/{dst.name}"] = dst
         beta_mod.save(mesh_dir, {**rec, "status": "running", "progress": "on a machine that connects here", "at": None, "started": time.time()})
         args = {"seconds": seconds}
-        _, back = MACHINES.task("beta", files, args, f"beta: {mid}", log, tracker=_BetaProgress(mesh_dir), take_within=TAKE_WITHIN,
-                                same=machine_identity("beta", files, args, 0))
+        # looking its videos again is backfill, beside bodies (PRIO_BODY); a mesh's first beta, or one being looked at, first
+        prio = pullwork.PRIO_BACKFILL if rec.get("again") and not looking(mid) else pullwork.PRIO_OWNER
+        with pullwork.priority(prio):
+            _, back = MACHINES.task("beta", files, args, f"beta: {mid}", log, tracker=_BetaProgress(mesh_dir), take_within=TAKE_WITHIN,
+                                    same=machine_identity("beta", files, args, 0))
         try:
             log(f"beta: back from the machine: {', '.join(take_made(back, mid, 'beta')) or 'nothing'}")
         finally:
@@ -20861,9 +20913,10 @@ class Handler(BaseHTTPRequestHandler):
             if m:   # where each of its climbs goes, from its videos' climbers (betalines.py)
                 if not (MESHES / m[1]).is_dir():
                     return self.send_json({"error": "not found"}, 404)
-                if m[1] not in _body_bumped:    # opened: its bodies first (not waited for)
-                    threading.Thread(target=body_bump, args=(m[1],), daemon=True).start()
-                return self.send_json(mesh_lines(m[1], not READ_ONLY and (not EDIT_TOKEN or self.is_editor())))
+                editor = not READ_ONLY and (not EDIT_TOKEN or self.is_editor())
+                if time.time() - _looked.get(m[1], 0) > 60 or (editor and m[1] not in _looked_editor):    # opened: its beta and bodies first
+                    threading.Thread(target=mesh_opened, args=(m[1], editor), daemon=True).start()
+                return self.send_json(mesh_lines(m[1], editor))
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/fresh", p)
             if m:   # the owner's viewer: whether what it shows of a mesh is out of date (mesh_freshness())
                 if not self.is_owner():

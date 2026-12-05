@@ -34,12 +34,13 @@ server.youtube_mod.cached = lambda u: here.get(u)
 server.beta_mod.videos = lambda mesh_dir: {u: {"frames": []} for u in (A, B, C)}
 cuts: list[list[str]] = []
 server.jobctl.run = lambda cmd, timeout=None: (cuts.append(cmd), pathlib.Path(cmd[-1]).write_bytes(b"cut"))[1]
-sent, meanwhile, told = [], [], []
+sent, meanwhile, told, prios = [], [], [], []
 
 
 def task(kind, files, args, label, log, tracker=None, version=None, take_within=None, same=None):
     """A machine: does the videos it was sent (the first job's, if it was kept), while others may come."""
     sent.append((sorted(n for n in files if n.startswith("videos/")), same["fingerprint"]))
+    prios.append(getattr(server.pullwork._prio, "value", None))
     told.append((args, {n: pathlib.Path(f).read_bytes() for n, f in files.items() if n.startswith("videos/")}))
     for u in meanwhile:
         here[u] = tmp / "b.mp4"
@@ -113,4 +114,17 @@ server.run_beta(MID)
 rec = server.beta_mod.load(d)
 assert rec["status"] == "done" and [v["status"] for v in rec["videos"]] == ["done", "done"], (rec["status"], (d / "beta.log").read_text()[-300:])
 assert [(k["url"], k["seconds"], k["begin"]) for k in asked] == [(A, 600.0, 0.0), (B, 600.0, 1990.0)], asked
+
+# a mesh's first beta goes first; looking its videos again is backfill, beside bodies, unless someone's looking at it
+(d / "beta.json").write_text(json.dumps({"status": "queued", "videos": []}))
+server.remote_beta(MID, "p", said.append)
+assert prios[-1] == server.pullwork.PRIO_OWNER
+(d / "beta.json").write_text(json.dumps({"status": "queued", "resume": True, "again": [A], "videos": [{"url": A, "status": "done"}]}))
+server.remote_beta(MID, "p", said.append)
+assert prios[-1] == server.pullwork.PRIO_BACKFILL
+server._looked[MID] = server.time.time()
+(d / "beta.json").write_text(json.dumps({"status": "queued", "resume": True, "again": [A], "videos": [{"url": A, "status": "done"}]}))
+server.remote_beta(MID, "p", said.append)
+assert prios[-1] == server.pullwork.PRIO_OWNER
+print("beta's priority OK")
 print("ALL KEPT BETA TESTS PASSED")
