@@ -2874,6 +2874,14 @@ async function fetchPieces(id, lod = null, v = null){
     return { record, all: record.label_bytes === 2 ? new Uint16Array(buf) : new Uint32Array(buf) };
   } catch (error) { return { error }; }
 }
+// A copy of one primitive where the mesh has several (a baked copy, backend/copybake.py: one texture of its own), whose
+// faces' pieces the server gives in its own order: one slice of them all, or null for a copy whose primitives are the mesh's
+function copyAsOne(meshes, all, lod){
+  if (!lod || meshes.size !== 1) return null;
+  const [key, o] = [...meshes][0], [mesh, primitive] = key.split('/').map(Number);
+  if (o.geometry.index?.count !== all.length * 3) return null;
+  return Object.assign([{ mesh, primitive, faces: all.length, labels: all, start: 0 }], { one: true });
+}
 // lod: the mesh is a copy packed for viewing (backend/glbpack.py), whose faces are in another order, and fewer in a
 // preview: the server puts its pieces in that order, as many for each primitive as it has. v: the mesh's version.
 // got: what fetchPieces() gave, if it's been fetched already
@@ -2888,10 +2896,11 @@ async function attachPieces(gltf, id, lod = null, v = null, got = null){
     const all = got.all, meshes = new Map();
     gltf.scene.traverse(o => { const at = o.isMesh && !o.userData.hiddenPieces && gltf.parser.associations.get(o); if (at) meshes.set(`${at.meshes}/${at.primitives}`, o); });
     let start = 0;
-    const slices = record.primitives.map(p => {
+    const slices = copyAsOne(meshes, all, lod) || record.primitives.map(p => {
       const faces = lod ? (meshes.get(`${p.mesh}/${p.primitive}`)?.geometry.index?.count || 0) / 3 : p.faces;
       const slice = { ...p, faces, labels: all.subarray(start, start + faces), start }; start += faces; return slice;
     });
+    if (slices.one) start = all.length;
     if (start !== all.length) throw new Error('it doesn\'t match this mesh');
     const parts = [];
     gltf.scene.traverse(o => {
@@ -4979,7 +4988,7 @@ async function trimPieces(gltf, id, lod, v){
     const meshes = new Map();
     gltf.scene.traverse(o => { const at = o.isMesh && gltf.parser.associations.get(o); if (at) meshes.set(`${at.meshes}/${at.primitives}`, o); });
     let start = 0;
-    for (const p of record.primitives) {
+    for (const p of copyAsOne(meshes, all, lod) || record.primitives) {
       const o = meshes.get(`${p.mesh}/${p.primitive}`), idx = o?.geometry.index;
       const faces = lod ? (idx?.count || 0) / 3 : p.faces;
       if (idx && idx.count === faces * 3) {
