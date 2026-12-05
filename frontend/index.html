@@ -38,6 +38,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.45)}
   body.prefs-open #prefs{display:grid} #prefs .plabel{font-size:12px;color:var(--mute)} #prefs .seg{margin-left:0;justify-self:start}
   #prefs .gymoff{display:none!important}
+  #prefs details.adv{grid-column:1/-1} #prefs details.adv summary{cursor:pointer;font-size:12px;color:var(--mute)}
+  #prefs .advgrid{display:grid;grid-template-columns:auto auto;gap:10px 12px;align-items:center;margin-top:10px}
   .prefsbtn[aria-expanded=true]{background:var(--line)}
   /* icons in buttons as tall as the words in their neighbours: the line keeps the height of a small button's text */
   .prefsbtn .gear{font-size:15px;line-height:0;vertical-align:-1px} #vinfo svg,#vshare svg,#vreport svg,#vldraw svg,#pieces .edit svg,.cardshare svg,.cardembed svg,.cardreplica svg{width:14px;height:14px;vertical-align:-3px}
@@ -1188,8 +1190,10 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   <span class="seg notapp" id="unitsmode" data-title="Lengths: as where you are has them (%l, by this device's time zone), or always imperial (feet and inches) or metric"><button data-units="local" class="on">Local</button><button data-units="imperial">Imperial</button><button data-units="metric">Metric</button></span>
   <span class="plabel notapp">Colours</span>
   <span class="seg notapp" id="theme" title="Colours: the browser's setting, or light or dark here"><button data-theme="system" class="on">System</button><button data-theme="light">Light</button><button data-theme="dark">Dark</button></span>
-  <span class="plabel">Detail's memory</span>
-  <span id="learnt"></span>
+  <details class="adv"><summary>Advanced</summary><div class="advgrid">
+    <span class="plabel">Detail's memory</span>
+    <span id="learnt"></span>
+  </div></details>
 </span>
 
 <script>
