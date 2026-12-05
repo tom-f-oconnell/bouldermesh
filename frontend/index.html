@@ -4598,6 +4598,13 @@ renderer.domElement.addEventListener('webglcontextlost', ev => { ev.preventDefau
   viewNote('The graphics card dropped this view, usually because it ran out of memory. Close other tabs that use it and reload the page.'); });
 // A 1×1 image, for a GLB whose shape alone is wanted: the mesh in view has its textures already
 const NO_IMAGE = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+// A listed mesh's textures' token (pack_info()'s "tv"), put in their addresses: they're rewritten under the same names,
+// and kept a day, so without it an old texture could come with a new GLB's UVs
+const texTokens = new Map();
+function withTexToken(u){
+  const id = /\/meshes\/([0-9a-f]+)\//.exec(u)?.[1], t = id && (texTokens.get(id) || meshesById[id]?.pack?.tv);
+  return t ? `${u}${u.includes('?') ? '&' : '?'}t=${t}` : u;
+}
 function gltfLoader(side, shapeOnly = false){
   const manager = new THREE.LoadingManager();
   manager.setURLModifier(u => {
@@ -4606,7 +4613,7 @@ function gltfLoader(side, shapeOnly = false){
     if (!/\.(png|jpe?g|webp)$/i.test(u)) return u;
     if (shapeOnly || NO_TEXTURES) return NO_IMAGE;
     loadingUpdate?.({ texture: true });     // its texture files follow the model's
-    return side ? `${u}?max=${REGION_URI.test(u) ? Math.min(side, REGION_FIRST) : side}` : u;
+    return withTexToken(side ? `${u}?max=${REGION_URI.test(u) ? Math.min(side, REGION_FIRST) : side}` : u);
   });
   return new GLTFLoader(manager).setMeshoptDecoder(MeshoptDecoder);    // for the copies packed for viewing
 }
@@ -4626,7 +4633,7 @@ async function whyNoTexture(gltf, base, side){
   for (const { uri } of gltf.parser.json.images) {
     if (!uri) return 'the image inside this file is damaged or a format this browser can\'t read.';
     let res;
-    try { res = await fetch(base + uri + (side ? `?max=${side}` : '')); } catch { return `the connection to the server failed while fetching ${uri}. It may have just restarted.`; }
+    try { res = await fetch(withTexToken(base + uri + (side ? `?max=${side}` : ''))); } catch { return `the connection to the server failed while fetching ${uri}. It may have just restarted.`; }
     if (!res.ok) return res.status === 404 ? `${uri} is missing from the server.` : `the server answered ${res.status} for ${uri}.`;
     let blob;
     try { blob = await res.blob(); } catch { return `the connection to the server dropped while downloading ${uri}.`; }
@@ -5082,7 +5089,7 @@ async function sharpenTexture(d, step, progress){
   for (const [old, materials] of maps) {
     const at = d.gltf.parser.associations.get(old), image = at?.textures != null ? json.images?.[json.textures[at.textures]?.source] : null;
     if (!image?.uri) continue;
-    const blob = await fetchBlob(`${d.base}${image.uri}?max=${step.side}`, n => progress(done + n), d.abort.signal);
+    const blob = await fetchBlob(withTexToken(`${d.base}${image.uri}?max=${step.side}`), n => progress(done + n), d.abort.signal);
     done += blob.size;
     const { image: decoded, url } = await decodeImage(blob, old.image);
     const t = old.clone();
@@ -5235,7 +5242,7 @@ async function sharpenRegions(){
 }
 // One region's texture fetched at side pixels and put in place of the one it has
 async function regionSide(st, r, side){
-  const blob = await fetchBlob(`${st.d.base}${r.uri}?max=${side}`, () => {}, st.d.abort.signal);
+  const blob = await fetchBlob(withTexToken(`${st.d.base}${r.uri}?max=${side}`), () => {}, st.d.abort.signal);
   const old = r.map, { image, url } = await decodeImage(blob, old.image);
   const t = old.clone();
   t.source = new THREE.Source(image); t.needsUpdate = true;
@@ -5579,7 +5586,7 @@ function leafTextures(st, cut){
 async function tileMapSide(st, m, side){
   m.busy = true;
   try {
-    const blob = await fetchBlob(`${st.d.base}${m.uri}?max=${side}`, () => {}, st.d.abort.signal);
+    const blob = await fetchBlob(withTexToken(`${st.d.base}${m.uri}?max=${side}`), () => {}, st.d.abort.signal);
     const { image, url } = await decodeImage(blob, m.tex.image);
     const t = m.tex.clone();       // a texture of its own at the new size, in place of the old for every leaf that has it
     t.source = new THREE.Source(image); t.needsUpdate = true; t.userData.shared = true;
@@ -5736,6 +5743,7 @@ async function trimPieces(gltf, id, lod, v){
 }
 async function loadNeighbour(n){
   const pk = n.pack, lod = pk ? (pk.preview ? 'preview' : 'full') : null, v = n.v;
+  if (pk?.tv) texTokens.set(n.id, pk.tv);
   const url = `/meshes/${n.id}/${n.filename}?${[lod ? `lod=${lod}` : '', v ? `v=${v}` : ''].filter(Boolean).join('&')}`;
   const gltf = await gltfLoader(pk?.texture ? 2048 : 0).loadAsync(url);
   await trimPieces(gltf, n.id, lod, v);
@@ -7202,11 +7210,11 @@ async function loadDetail(id, card, sig = null){
   clearTimeout(card._vwait);
   // its videos, kept for finding the beta in them: each played only by whoever uploaded it, until they let anyone
   const clips = p.clips || [], cl = card.querySelector('.clips'), mine = editor || myProject(p);
-  const clipsKey = JSON.stringify([mine, clips.map(c => [c.name, c.public, c.climber?.id, c.climber?.icon])]);
+  const clipsKey = JSON.stringify([mine, clips.map(c => [c.name, c.climber?.id, c.climber?.icon])]);
   if (cl.dataset.key !== clipsKey) {
     cl.dataset.key = clipsKey;
-    cl.innerHTML = clips.length ? `<b>Videos</b>, kept to find the beta in them (where hands and feet go), which shows as your account's beta does: ${clips.map(c =>
-      `<div style="margin:2px 0 6px">${mine ? `<label class="row" title="Off: only you, those you share with or showed it to, and the site's editors can play it. Either way, its frames are among the photos the mesh is made from"><input type="checkbox" data-clip="${esc(c.name)}" ${c.public ? 'checked' : ''}> ${esc(c.name)} <small>(${mb(c.bytes)} MB): anyone may play it</small></label>` : esc(c.name)}
+    cl.innerHTML = clips.length ? `<b>Videos</b>, kept to find the beta in them (where hands and feet go), which shows as your account's beta does, and played by whoever sees this upload (delete it to take a video back): ${clips.map(c =>
+      `<div style="margin:2px 0 6px">${esc(c.name)}${mine ? ` <small>(${mb(c.bytes)} MB)</small>` : ''}
        <div class="clipwho row" data-clip="${esc(c.name)}" style="gap:6px;flex-wrap:wrap">${c.climber ? `Climber: ${userChip(c.climber, mine ? 'Not them: take their name off this video' : null)}`
          : mine ? `<button class="sm sec addclimber" title="Say who climbs in it, by their account's name: its beta is labelled with it, and their height and wingspan size the mesh">Add climber</button>` : ''}</div></div>`).join('')}` : '';
     cl.querySelectorAll('.clipwho').forEach(row => {
@@ -7232,12 +7240,6 @@ async function loadDetail(id, card, sig = null){
         }));
         row.querySelector('input')?.focus();
       });
-    });
-    cl.querySelectorAll('input[data-clip]').forEach(box => box.onchange = async () => {
-      box.disabled = true;
-      try { await api(`/api/projects/${id}/clips`, { method: 'POST', json: { name: box.dataset.clip, public: box.checked } }); toast(box.checked ? 'Anyone may play it now' : 'Only you may play it now', 3000); }
-      catch (e) { box.checked = !box.checked; toast(e.message, 6000); }
-      box.disabled = false;
     });
   }
   // whom its account showed it to (its mesh, photos and videos), beyond those it shares everything with
@@ -9086,7 +9088,7 @@ function renderBetaVids(){
       <button class="sm sec vrename" aria-label="Rename" title="${renameTitle(v)}">✎</button><button class="sm sec vhide" title="${hideTitle(v)}">${v.hidden ? 'Unhide' : 'Hide'}</button>
       ${v.holds?.length ? `<button class="sm sec vholds" aria-pressed="${b.editVid === v.tag && !b.editGroup}" title="${HOLDS_TITLE}">${b.editVid === v.tag && !b.editGroup ? 'Done' : 'Holds'}</button>` : ''}` : ''}
       ${mayBeta() && !ch && onLine(v).length ? `<button class="sm sec vcopy" title="Copy its holds to a set of beta${account ? ' of your own' : ''}, to change">Copy</button>` : ''}
-      ${!ch && v.play ? `<a class="vplay" href="${esc(v.play)}" target="_blank" rel="noopener" title="Play it here, from just before its send (or its first go shown)${v.video_public ? '' : ' (only its uploader and the site\'s editors can)'}. Ctrl-click (⌘ on a Mac): open it in a tab of its own">▶</a>` : ''}${ch || !v.url || uploadedVideo(v.url) ? '' : `<a class="vplay" href="${esc(videoAt(v.url, videoStart(v)))}" target="_blank" rel="noopener" title="${ytId(v.url) ? 'Play it here, from just before its send (or its first go shown). Ctrl-click (⌘ on a Mac): open it on YouTube there' : 'Open the video'}">▶</a>`}${bodySlot(bodied.has(v.url))}</div>${editor && !ch && b.editVid === v.tag && !b.editGroup ? holdListHtml(v) : ''}`).join(''); }
+      ${!ch && v.play ? `<a class="vplay" href="${esc(v.play)}" target="_blank" rel="noopener" title="Play it here, from just before its send (or its first go shown). Ctrl-click (⌘ on a Mac): open it in a tab of its own">▶</a>` : ''}${ch || !v.url || uploadedVideo(v.url) ? '' : `<a class="vplay" href="${esc(videoAt(v.url, videoStart(v)))}" target="_blank" rel="noopener" title="${ytId(v.url) ? 'Play it here, from just before its send (or its first go shown). Ctrl-click (⌘ on a Mac): open it on YouTube there' : 'Open the video'}">▶</a>`}${bodySlot(bodied.has(v.url))}</div>${editor && !ch && b.editVid === v.tag && !b.editGroup ? holdListHtml(v) : ''}`).join(''); }
   if (ch?.replica) {
     const all = chosenHolds(b), kept = all.filter(h => !ch.left.has(h.id));
     el.innerHTML += `<div class="row"><button class="sm go"${kept.length ? '' : ' disabled'}>${kept.length ? `Set ${kept.length === all.length ? `all ${n(all.length)}` : `${kept.length} of ${n(all.length)}`}` : 'Tap holds to put them back'}</button>

@@ -5901,13 +5901,26 @@ def pack_info(r: dict) -> dict | None:
         return None
     textures = rec.get("textures") or {}
     sides, pixels = texture_sizes(textures)
-    return {"full": rec["full"]["bytes"], "preview": (rec.get("preview") or {}).get("bytes"),
+    return {"tv": texture_token(src, rec), "full": rec["full"]["bytes"], "preview": (rec.get("preview") or {}).get("bytes"),
             "middle": (rec.get("middle") or {}).get("bytes"),
             "faces": {"full": rec["full"].get("faces"), "preview": (rec.get("preview") or {}).get("faces"),
                       "middle": (rec.get("middle") or {}).get("faces")},
             "texture": {"side": max(t["side"] for t in textures.values()), "bytes": sides, "pixels": pixels}
             if textures else None, "regions": regions_of(r["id"]), **({"baked": baked} if (baked := baked_sizes(rec)) else {}),
             **({"tiles": t} if (t := tiles_info(src)) else {})}
+
+
+def texture_token(src: Path | None, rec: dict) -> str:
+    """A token for a mesh's textures and baked copies as they are now, which the viewer puts in their addresses: they
+    are rewritten under the same names (texturing again, grouping, baking), and kept a day by browsers and Cloudflare,
+    so an address without it gave the old texture with the new GLB's UVs (the Falcon, Dec 5). It changes with the GLB
+    they go with and with its packing, as each of those rewrites changes one or the other."""
+    try:
+        st = src.stat() if src else None
+    except OSError:
+        st = None
+    parts = [f"{st.st_size}.{st.st_mtime_ns}" if st else str(rec.get("source")), str(rec.get("made"))]
+    return hashlib.sha1("|".join(parts).encode()).hexdigest()[:12]
 
 
 def regions_of(mid: str) -> int:
@@ -13818,6 +13831,25 @@ def heic_to_jpeg(src: Path, dest: Path) -> None:
         tmp.replace(dest)
 
 
+def same_clip(clips: Path, video: Path) -> str | None:
+    """The name of a video kept in clips/ with the same bytes as this one, if any."""
+    size = video.stat().st_size
+
+    def digest(f: Path) -> str:
+        h = hashlib.sha1()
+        with open(f, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    mine = None
+    for f in sorted(clips.iterdir()) if clips.is_dir() else []:
+        if f.is_file() and f.stat().st_size == size:
+            mine = mine or digest(video)
+            if digest(f) == mine:
+                return f.name
+    return None
+
+
 def frames_from_video(pid: str, video: Path) -> None:
     """A video's VIDEO_FRAMES sharpest frames, spread over its length, as the project's photos vid_<tag>_NNN.jpg, the video
     then kept in its clips/ and each frame's time in it in its sources.json, so that its beta can be found as a
@@ -13833,6 +13865,11 @@ def frames_from_video(pid: str, video: Path) -> None:
         append_log(pid, f"{video.name}: turned into {name}")
         return
     clips = PROJECTS / pid / "clips"
+    same = same_clip(clips, video)
+    if same:    # sent twice (in one upload, or added again): its beta would be found, and shown, twice
+        append_log(pid, f"video {video.name}: the same as {same}, sent before: left out")
+        video.unlink(missing_ok=True)
+        return
     name, n = video.name, 1
     while (clips / name).exists():     # one of the same name sent before: kept beside it, its frames named apart
         n += 1
@@ -15382,16 +15419,17 @@ def video_link(mid: str, tag: str) -> str:
     return f"/api/meshes/{mid}/beta/video/{tag}?e={until}&s={_video_sig(mid, tag, until)}"
 
 
-CLIPS_FILE = "clips.json"     # a project's uploaded videos' choices: {name: {public, climber}}, each private until its uploader says
+CLIPS_FILE = "clips.json"     # a project's uploaded videos' climbers: {name: {climber}} (and "public", no longer asked: Dec 5, 2026)
 
 
 def project_clips(pid: str) -> list[dict]:
-    """A project's uploaded videos kept for finding beta in (frames_from_video()): [{name, bytes, public, climber}],
-    climber the account its uploader said climbs in it (set_clip_climber()), or None."""
+    """A project's uploaded videos kept for finding beta in (frames_from_video()): [{name, bytes, climber}], climber the
+    account its uploader said climbs in it (set_clip_climber()), or None. Each is a beta video, played by whoever sees
+    its upload: uploading it, or deleting it, is the choice (a box per video to keep it to its uploader, untouched as
+    often as not, was taken out Dec 5, 2026)."""
     d = PROJECTS / pid / "clips"
     said = _read_json(PROJECTS / pid / CLIPS_FILE) or {}
-    return [{"name": f.name, "bytes": f.stat().st_size, "public": bool((said.get(f.name) or {}).get("public")),
-             "climber": (said.get(f.name) or {}).get("climber")}
+    return [{"name": f.name, "bytes": f.stat().st_size, "climber": (said.get(f.name) or {}).get("climber")}
             for f in sorted(d.iterdir()) if f.is_file()] if d.is_dir() else []
 
 
@@ -15403,10 +15441,6 @@ def _clip_said(pid: str, name: str, **fields) -> None:
     tmp = PROJECTS / pid / (CLIPS_FILE + ".part")
     tmp.write_text(json.dumps(said))
     tmp.replace(PROJECTS / pid / CLIPS_FILE)
-
-
-def set_clip_public(pid: str, name: str, public: bool) -> None:
-    _clip_said(pid, name, public=public)
 
 
 def set_clip_climber(pid: str, name: str, uid: str | None) -> bool:
@@ -15523,11 +15557,11 @@ def tagged_in(uid: str) -> list[dict]:
 def uploaded_beta(found: dict | None, mid: str, me: dict | None, editor: bool) -> dict | None:
     """A mesh's beta as whoever asks sees it, as for its videos uploaded to a project (youtube.UPLOAD_URL): their beta as
     its uploader's account's beta_vis says (under its name, anonymously, or to it alone and the site's editors), as its
-    own sets of beta are; and a link to play the video only where its uploader made it public (project_clips()), or to
-    the uploader and editors. Changed in place."""
+    own sets of beta are; and a link to play the video for whoever sees its upload (withheld_projects()). Changed in
+    place."""
     if not found or not found.get("videos"):
         return found
-    keep = []
+    keep, kept = [], None
     for v in found["videos"]:
         up = youtube_mod.UPLOAD_URL.fullmatch(v.get("url") or "")
         if not up:
@@ -15543,7 +15577,9 @@ def uploaded_beta(found: dict | None, mid: str, me: dict | None, editor: bool) -
         v["uploader"] = "anonymous" if vis == "anon" and user else (user or {}).get("name") or v.get("uploader")
         v["vis"] = vis if user else "named"
         clip = next((c for c in project_clips(up[1]) if c["name"] == up[2]), {})
-        public = bool(clip.get("public"))
+        if kept is None:
+            kept = withheld_projects()
+        public = may_see(kept.get(up[1]), me)     # whoever sees its upload
         climber = ACCOUNTS.get(clip["climber"]) if clip.get("climber") and ACCOUNTS else None
         if climber and not climber["disabled"]:    # the account said to climb in it: by name, unless its beta shows as anonymous
             shown = mine or climber.get("beta_vis") != "anon" or bool(me and me.get("id") == climber["id"])
@@ -15557,7 +15593,6 @@ def uploaded_beta(found: dict | None, mid: str, me: dict | None, editor: bool) -
         if crop:    # cropped around the climber (videocrop.py): its link, and the crop's window through it for Follow
             plan = (videostream.record(stream_dir(v["url"], cropped=True)) or {}).get("crop") or {}
             v["stream_crop"], v["crop"] = crop, {"f": plan.get("f"), "keys": plan.get("keys")}
-        v["video_public"] = public
         v["own"] = bool(user and me and me.get("id") == user["id"])     # its uploader's to merge with its others
         keep.append(v)
     found["videos"] = keep
@@ -22737,14 +22772,8 @@ class Handler(BaseHTTPRequestHandler):
                             return self.send_json({"error": str(e)}, 400)
                         forget_mesh_list()
                     append_log(m[1], f"video {name}: climbed by {climber['name'] if climber else 'no one said'}")
-                elif isinstance(body.get("public"), bool):
-                    try:
-                        set_clip_public(m[1], name, body["public"])
-                    except ValueError as e:
-                        return self.send_json({"error": str(e)}, 404)
-                    append_log(m[1], f"video {name}: {'anyone may play it' if body['public'] else 'played only by its uploader'}")
                 else:
-                    return self.send_json({"error": "public: true or false; or climber: an account, or null"}, 400)
+                    return self.send_json({"error": "climber: an account, or null"}, 400)
                 climbers = clip_climbers(m[1])
                 return self.send_json({"clips": [{**c, "climber": accounts_mod.profile(climbers[c["name"]]) if c["name"] in climbers else None} for c in project_clips(m[1])],
                                        "grants": ACCOUNTS.profiles(ACCOUNTS.grants_of(m[1])) if ACCOUNTS else []})
