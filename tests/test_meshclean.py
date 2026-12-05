@@ -137,6 +137,23 @@ with tempfile.TemporaryDirectory() as td:
     assert (s["pieces"], s["hidden"], s["hidden_faces"], s["faces"], s["edited"]) == (5, 2, 208, 5448, False), s
     assert meshclean.clean(d, logged.append) == rec and len(logged) == 1, "already done: not redone"
 
+    # --- a mesh too big for the memory free here isn't read at all, and nothing is written
+    assert meshclean.faces_in(d / "mesh.glb") == 5448
+    with tempfile.TemporaryDirectory() as td2:
+        d2 = pathlib.Path(td2)
+        (d2 / "mesh.glb").write_bytes((d / "mesh.glb").read_bytes())
+        free = meshclean.memory_free
+        meshclean.memory_free = lambda: 1_000_000
+        try:
+            meshclean.clean(d2, logged.append)
+            raise AssertionError("cleaned a mesh too big for the memory free")
+        except MemoryError as e:
+            assert "5448" not in str(e) and "faces would need" in str(e), e
+        finally:
+            meshclean.memory_free = free
+        assert meshclean.load(d2) is None and not (d2 / meshclean.FACES_FILE).exists()
+        assert meshclean.clean(d2, logged.append)["faces"] == 5448, "with the memory free, it's cleaned"
+
     # --- click-to-restore edits, kept across reloads, and undone by running the rule again
     rec = meshclean.set_removed(d, [4, 2, 3, 3])
     assert rec["removed"] == [2, 3, 4] and meshclean.load(d)["removed"] == [2, 3, 4] and meshclean.summary(rec)["edited"], rec["removed"]

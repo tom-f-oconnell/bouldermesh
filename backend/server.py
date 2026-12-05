@@ -21639,7 +21639,7 @@ class Handler(BaseHTTPRequestHandler):
                         d = served_dir(m[1])
                         record = changing_cleanup(self.who(), m[1], d, "cleanup made again from the rule",
                                                   lambda: meshclean.clean(d, print, force=True))
-                except ValueError as e:
+                except (ValueError, MemoryError) as e:
                     return self.send_json({"error": f"can't clean up this mesh: {e}"}, 400)
                 return self.send_json(cleanup_answer(m[1], record)) if record else self.send_json({"error": "only GLB meshes can be cleaned up"}, 400)
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/cleanup/(edit|undo)", p)

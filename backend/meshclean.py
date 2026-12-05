@@ -41,6 +41,7 @@ HISTORY_DIR = "cleanup.history"
 MIN_SHARE = 0.01     # hide pieces with fewer faces than this share of the main piece's
 MAX_SPARSER = 5.0    # hide pieces with this many times fewer faces per area than the main piece
 MIN_CUT_PIECE = 100  # faces: smaller bits a cut leaves of a piece stay part of it, rather than becoming pieces of their own
+BYTES_PER_FACE = 300  # what finding a mesh's pieces needs at its peak, measured, besides the GLB read whole
 _DTYPES = {5126: "<f4", 5125: "<u4", 5123: "<u2", 5121: "u1"}
 _COMPONENTS = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
 
@@ -74,6 +75,47 @@ def _read_glb(path: Path) -> tuple[dict, list[bytes]]:
             raise ValueError("buffers in separate files aren't supported")
         bufs.append(base64.b64decode(uri.split(",", 1)[1]) if uri else bin_chunk)
     return j, bufs
+
+
+def faces_in(path: Path) -> int:
+    """How many triangles a GLB has, from its JSON alone."""
+    with open(path, "rb") as f:
+        if struct.unpack("<III", f.read(12))[0] != 0x46546C67:
+            raise ValueError("not a GLB file")
+        n, _ = struct.unpack("<II", f.read(8))
+        j = json.loads(f.read(n))
+    return sum(j["accessors"][p["indices"]]["count"] // 3 for _, _, p in _primitives(j) if "indices" in p)
+
+
+def memory_free() -> int | None:
+    """Bytes this process can still take: the system's available memory, or less if its cgroup is limited."""
+    free = None
+    try:
+        for line in open("/proc/meminfo"):
+            if line.startswith("MemAvailable:"):
+                free = int(line.split()[1]) * 1024
+    except OSError:
+        pass
+    try:
+        limit = Path("/sys/fs/cgroup/memory.max").read_text().strip()
+        if limit != "max":
+            left = int(limit) - int(Path("/sys/fs/cgroup/memory.current").read_text())
+            free = left if free is None else min(free, left)
+    except (OSError, ValueError):
+        pass
+    return free
+
+
+def too_big(path: Path) -> str | None:
+    """Why a GLB is too big to find its pieces here without running out of memory, or None if it isn't."""
+    free = memory_free()
+    if free is None:
+        return None
+    faces = faces_in(path)
+    need = path.stat().st_size + faces * BYTES_PER_FACE
+    if need > 0.8 * free:
+        return f"{faces / 1e6:.1f}M faces would need ~{need / 2**30:.1f} GB, and {free / 2**30:.1f} GB is free"
+    return None
 
 
 def _accessor(j: dict, bufs: list[bytes], i: int):
@@ -230,6 +272,9 @@ def clean(mesh_dir: Path, log: Log = print, force: bool = False) -> dict | None:
 
     Returns:
         The cleanup, or None if there's no GLB here to work on, as with an untextured PLY.
+
+    Raises:
+        MemoryError: the mesh is too big for the memory free here (too_big()), checked before reading it.
     """
     if not force:
         existing = load(mesh_dir)
@@ -238,6 +283,8 @@ def clean(mesh_dir: Path, log: Log = print, force: bool = False) -> dict | None:
     path = mesh_file(mesh_dir)
     if not path:
         return None
+    if why := too_big(path):
+        raise MemoryError(f"too big to clean here: {why}")
     pieces, labels, counts = analyse(path)
     if load(mesh_dir) is not None:
         _remember(mesh_dir)
