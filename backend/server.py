@@ -2243,15 +2243,25 @@ def copies_machine(kind: str, files: dict[str, Path], args: dict, label: str, ur
     couldn't."""
     if not offloading() or not MACHINES.able(kind):
         return None
-    try:
-        with pullwork.priority(pullwork.PRIO_OWNER if urgent else pullwork.PRIO_BACKFILL):
-            same = machine_identity(kind, files, args, [COPIES_SCRIPT, files_stamp(files)]) if kind == "pack" else None
-            return MACHINES.task(kind, files, args, label, lambda line: None, version=COPIES_SCRIPT, take_within=COPIES_TAKE[not urgent], same=same)[1]
-    except (Cancelled, KeyboardInterrupt):
-        raise
-    except Exception as e:  # noqa: BLE001 - done here instead
-        print(f"{label}: not on a machine ({type(e).__name__}: {e}): here instead", flush=True)
-        return None
+    while True:
+        try:
+            with pullwork.priority(pullwork.PRIO_OWNER if urgent else pullwork.PRIO_BACKFILL):
+                same = machine_identity(kind, files, args, [COPIES_SCRIPT, files_stamp(files)]) if kind == "pack" else None
+                return MACHINES.task(kind, files, args, label, lambda line: None, version=COPIES_SCRIPT, take_within=COPIES_TAKE[not urgent], same=same)[1]
+        except (Cancelled, KeyboardInterrupt):
+            raise
+        except pullwork.NotTaken as e:
+            if not (_draining or _stopping):
+                print(f"{label}: not on a machine ({type(e).__name__}: {e}): here instead", flush=True)
+                return None
+            # machines take nothing while a deploy waits, so it wasn't theirs to refuse: done here, every mesh at once on
+            # a server of 4 GB, it ran out of memory again and again and the deploy waited on that for ever (Dec 4)
+            print(f"{label}: not taken while the server is about to restart: left for a machine after it", flush=True)
+            while _draining or _stopping:
+                time.sleep(5)
+        except Exception as e:  # noqa: BLE001 - done here instead
+            print(f"{label}: not on a machine ({type(e).__name__}: {e}): here instead", flush=True)
+            return None
 _pack_took: list[float] = []           # how long the last few meshes packed took, in seconds
 
 
