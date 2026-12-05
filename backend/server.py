@@ -22,6 +22,7 @@ import contextlib
 import copy
 import csv
 import email.utils
+import functools
 import gzip
 import html
 import hashlib
@@ -98,6 +99,7 @@ import gymwall  # noqa: E402
 import holdlib  # noqa: E402
 import holdtypes  # noqa: E402
 import holdmakers as holdmakers_mod  # noqa: E402
+import videocrop  # noqa: E402
 import videostream  # noqa: E402
 import holdshapes  # noqa: E402
 import gymnames  # noqa: E402
@@ -15428,37 +15430,98 @@ STREAM_DIR = "clips-stream"     # beside a project's clips/: each uploaded video
 STREAM_EVERY = 600              # seconds between looks for uploaded videos without them
 
 
-def stream_dir(url: str) -> Path | None:
-    """Where an uploaded video's renditions are (whether made or not), or None if it isn't an upload kept here."""
+def stream_dir(url: str, cropped: bool = False) -> Path | None:
+    """Where an uploaded video's renditions are (whether made or not; those cropped around the climber, cropped), or
+    None if it isn't an upload kept here."""
     src = youtube_mod.cached(url) if youtube_mod.UPLOAD_URL.fullmatch(url or "") else None
-    return src.parent.parent / STREAM_DIR / src.name if src else None
+    return src.parent.parent / STREAM_DIR / (src.name + (videostream.CROP if cropped else "")) if src else None
 
 
-def stream_link(mid: str, v: dict) -> str | None:
-    """A signed link to an uploaded beta video's HLS master playlist, if its renditions are made (videostream.ready()):
-    signed in its path, so that the playlists' own links, relative, carry it too."""
-    d = stream_dir(v.get("url") or "")
+def stream_link(mid: str, v: dict, cropped: bool = False) -> str | None:
+    """A signed link to an uploaded beta video's HLS master playlist (cropped: that of those cropped around the climber),
+    if its renditions are made (videostream.ready()): signed in its path, so that the playlists' own links, relative,
+    carry it too."""
+    d = stream_dir(v.get("url") or "", cropped)
     if not d or not v.get("tag") or not videostream.ready(youtube_mod.cached(v["url"]), d):
         return None
     until = int(time.time() + VIDEO_LINK_HOURS * 3600)
-    return f"/api/meshes/{mid}/beta/stream/{v['tag']}/{until}/{_video_sig(mid, v['tag'], until)}/master.m3u8"
+    return f"/api/meshes/{mid}/beta/stream/{v['tag']}/{until}/{_video_sig(mid, v['tag'], until)}/{'crop/' if cropped else ''}master.m3u8"
+
+
+_crop_seen: dict[Path, tuple[float, dict]] = {}     # a mesh's beta_poses.json: (its mtime, {uploaded video's url: its frames})
+
+
+def crop_plans() -> dict[str, dict | None]:
+    """Each uploaded video with beta: the crop around its climber (videocrop.plan(), None where it's not worth one),
+    from the mesh whose beta has the most frames of it. Only meshes' beta_poses.json changed since the last look are
+    read, and of those only the ones with an uploaded video."""
+    seen = set()
+    for f in MESHES.glob(f"*/{beta_mod.POSES_FILE}") if MESHES.is_dir() else []:
+        seen.add(f)
+        try:
+            mt = f.stat().st_mtime
+        except OSError:
+            continue
+        if _crop_seen.get(f, (None,))[0] == mt:
+            continue
+        frames = {}
+        try:
+            raw = f.read_bytes()
+            if b'"upload:' in raw:
+                frames = {u: fr for u, fr in json.loads(raw).items() if youtube_mod.UPLOAD_URL.fullmatch(u)}
+        except (OSError, ValueError):
+            continue
+        _crop_seen[f] = (mt, frames)
+    for f in set(_crop_seen) - seen:
+        _crop_seen.pop(f)
+    best: dict[str, list] = {}
+    for _, frames in _crop_seen.values():
+        for u, fr in frames.items():
+            if len(fr) > len(best.get(u, [])):
+                best[u] = fr
+    out = {}
+    for u, fr in best.items():
+        src = youtube_mod.cached(u)
+        if src:
+            try:
+                st = src.stat()
+                w, h = _video_size(str(src), st.st_size, st.st_mtime)
+            except Exception:  # noqa: BLE001 - not cropped
+                continue
+            out[u] = videocrop.plan(fr, w, h)
+    return out
+
+
+@functools.lru_cache(maxsize=512)
+def _video_size(path: str, size: int, mtime: float) -> tuple[int, int]:
+    return videostream.probe(Path(path))[:2]
 
 
 def stream_worker() -> None:
     """A thread: makes uploaded videos' renditions (videostream.make()), one at a time at the lowest CPU priority, every
-    STREAM_EVERY looking for those without them (or made from what the video was before)."""
+    STREAM_EVERY looking for those without them (or made from what the video was before), then those cropped around
+    the climber where beta found them small in the frame (crop_plans())."""
     while True:
         try:
             todo = []
             for d in sorted(PROJECTS.glob("*/clips")) if PROJECTS.is_dir() else []:
                 for f in sorted(d.iterdir()):
                     if f.is_file() and f.suffix.lower() in VIDEO_TYPES and not videostream.ready(f, d.parent / STREAM_DIR / f.name):
-                        todo.append(f)
-            for f in background.each("Uploaded videos at a few sizes, for slow links", todo, "video"):
+                        todo.append((f, None))
+            for u, plan in crop_plans().items():
+                src, out = youtube_mod.cached(u), stream_dir(u, cropped=True)
+                if not src:
+                    continue
+                if plan and not videostream.ready(src, out, plan):
+                    todo.append((src, plan))
+                elif not plan and out.exists():     # the climber's no longer small in it (beta found again)
+                    shutil.rmtree(out, ignore_errors=True)
+            for f, plan in background.each("Uploaded videos at a few sizes, for slow links", todo, "video"):
                 if _stopping or _draining:
                     break
                 try:
-                    videostream.make(f, f.parent.parent / STREAM_DIR / f.name, log=lambda s: print(s, flush=True))
+                    videostream.make(f, f.parent.parent / STREAM_DIR / (f.name + (videostream.CROP if plan else "")),
+                                     log=lambda s: print(s, flush=True), crop=plan)
                 except Exception as e:  # noqa: BLE001 - played as it is; tried again at the next look
                     print(f"stream: {f}: {type(e).__name__}: {e}", flush=True)
         except Exception as e:  # noqa: BLE001 - the thread goes on
@@ -15490,6 +15553,10 @@ def remote_scale(mid: str, pid: str, climbs: list[dict], log) -> None:
                             same=machine_identity("scale", files, args, 0))
     try:
         log(f"scale: back from the machine: {', '.join(take_made(back, mid, 'scale')) or 'nothing'}")
+        crop = stream_link(mid, v, cropped=True) if v["stream"] else None
+        if crop:    # cropped around the climber (videocrop.py): its link, and the crop's window through it for Follow
+            plan = (videostream.record(stream_dir(v["url"], cropped=True)) or {}).get("crop") or {}
+            v["stream_crop"], v["crop"] = crop, {"f": plan.get("f"), "keys": plan.get("keys")}
     finally:
         shutil.rmtree(back, ignore_errors=True)
 
@@ -21763,13 +21830,13 @@ class Handler(BaseHTTPRequestHandler):
                 if not src:
                     return self.send_json({"error": "not here now"}, 404)
                 return self.send_ranged(src, VIDEO_TYPES.get(src.suffix.lower(), "application/octet-stream"))
-            m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/beta/stream/([0-9a-f]{8})/(\d+)/([0-9a-f]+)/((?:v\d+/)?[A-Za-z0-9_]+\.(?:m3u8|m4s|mp4))", p)
+            m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/beta/stream/([0-9a-f]{8})/(\d+)/([0-9a-f]+)/(crop/)?((?:v\d+/)?[A-Za-z0-9_]+\.(?:m3u8|m4s|mp4))", p)
             if m:   # an uploaded video's renditions (videostream.py), by the signed link stream_link() gives
                 if not video_link_ok(m[1], m[2], m[3], m[4]):
                     return self.send_json({"error": "that link has run out, or isn't one"}, 403)
                 v = next((x for x in (beta_mod.load(MESHES / m[1]) or {}).get("videos", []) if x.get("tag") == m[2]), None)
-                d = stream_dir((v or {}).get("url") or "")
-                f = d / m[5] if d else None
+                d = stream_dir((v or {}).get("url") or "", cropped=bool(m[5]))
+                f = d / m[6] if d else None
                 if not f or not f.is_file():
                     return self.send_json({"error": "not here now"}, 404)
                 return self.send_ranged(f, videostream.CONTENT_TYPES[f.suffix], cache="private, max-age=86400")

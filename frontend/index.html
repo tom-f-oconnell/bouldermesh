@@ -9731,6 +9731,9 @@ function useSay(c){
 let yt = null, ytApi = null;
 // whether the videos beside the view play with sound: off until it's turned on in one, then on for the others this visit
 let videoSound = false;
+// Uploaded videos the climber's small in are also made cropped around them (videocrop.py: v.stream_crop, v.crop),
+// played so unless the player's Zoom is turned off (remembered in this browser)
+let videoZoom = (() => { try { return localStorage.getItem('videoZoom') !== '0'; } catch { return true; } })();
 const loadYtApi = () => ytApi ||= new Promise((ok, no) => {
   if (window.YT?.Player) return ok(window.YT);
   const before = window.onYouTubeIframeAPIReady;
@@ -9759,6 +9762,7 @@ function playVideo(v, t, say = ''){
     el.innerHTML = `<div class="head"><b></b><span class="stat"></span><a class="out" target="_blank" rel="noopener"></a>
         <button class="sm sec bodybtn" hidden title="The climber's body on the rock as the video plays: a see-through mannequin of this go, worked out from the video">Body</button>
         <button class="sm sec followbtn" hidden title="The view seen from where the video was filmed, following it as it plays, fitted into the part of the view nothing covers. Moving the view yourself stops it; press again to follow again.">Follow</button>
+        <button class="sm sec zoombtn" hidden title="The climber's small in this video: played closer in around them (and Follow's view with it), or the whole frame">Zoom</button>
         <button class="sm sec bigger" title="Bigger, or smaller again">⤢</button>
         <button class="sm sec tolist" title="Back to the list of beta (the video waits)">List</button>
         <button class="sm sec close" aria-label="Close the video" title="Close the video">✕</button></div>
@@ -9775,11 +9779,19 @@ function playVideo(v, t, say = ''){
     };
     el.querySelector('.followbtn').onclick = () => { bodyFollow(!bodyState.follow); if (bodyState.follow) bodyJump(); woke(); };
     el.querySelector('.tolist').onclick = () => ytFold(true);
+    el.querySelector('.zoombtn').onclick = () => {     // the same video again from where it is, the other one of its two
+      videoZoom = !videoZoom;
+      try { localStorage.setItem('videoZoom', videoZoom ? '1' : '0'); } catch {}
+      const v = yt.v, t = ytTime();
+      ytDropPlayer(); playVideo(v, t ?? yt.want?.t ?? 0); woke();
+    };
     const out = el.querySelector('.out'), at = () => { out.href = vidAt(yt.v, ytTime() ?? yt.want?.t ?? 0); };
     for (const e of ['pointerdown', 'focus', 'mouseenter']) out.addEventListener(e, at);
   }
   yt.file = !!file;
   Object.assign(yt, { v, want: { id, t } });
+  const zb = el.querySelector('.zoombtn');
+  zb.hidden = !(file && v.stream_crop); zb.setAttribute('aria-pressed', String(videoZoom));
   ytHead();
   const out = el.querySelector('.out');
   out.hidden = !!file;     // the site's own copy: its player's controls are enough
@@ -9961,10 +9973,13 @@ function fileEl(x, preload){
 // the browser's own HLS (iPhones before iOS 17.1), else the original. e.hlsStart(t) starts loading and playing from t:
 // those loaded ahead get their playlists only until then
 function fileStream(e, x, now){
+  const src = videoZoom && x.stream_crop ? x.stream_crop : x.stream;
+  e.crop = src === x.stream_crop ? x.crop : null;     // the window it's cropped to, for Follow (ytCrop())
   let hls = null, ready = false, loading = false, want = null, tries = 0, mended = 0;
   const play = () => e.play().catch(() => {});
   const original = () => {     // the original, as before: any stream that won't play (Dec 4: the page's rules refused hls.js's blob: media)
     const t = e.currentTime;
+    e.crop = null;
     if (hls) { hls.destroy(); hls = null; }
     if (e.src === x.play || e.src.endsWith(x.play)) return;
     e.src = x.play; seekFile(e, t); if (loading || !e.paused) play();
@@ -9985,12 +10000,12 @@ function fileStream(e, x, now){
         else if (d.type === Hls.ErrorTypes.MEDIA_ERROR && mended++ < 1) hls.recoverMediaError();
         else original();
       });
-      hls.loadSource(x.stream); hls.attachMedia(e);
+      hls.loadSource(src); hls.attachMedia(e);
       e.hlsDestroy = () => hls?.destroy();
     } else if (nativeHls()) {
-      e.src = x.stream;
+      e.src = src;
       e.addEventListener('error', () => { if (e.src.includes('/beta/stream/')) { loading = true; original(); } }, { once: true });
-    } else e.src = x.play;
+    } else { e.src = x.play; e.crop = null; }
     ready = true;
     e.dispatchEvent(new Event('hlsready'));
     if (now && !loading && want === null) e.hlsStart(null);
@@ -10211,16 +10226,28 @@ function freeRect(aspect){
   freeKept = { at: now, aspect, W: cv.width, H: cv.height, r: best };
   return best;
 }
+// the window the uploaded video playing is cropped to (videocrop.py) at t: its size and middle as shares of the whole
+// frame's, between the plan's keys in a straight line as ffmpeg cropped it; null if it isn't cropped
+function ytCrop(t){
+  const c = yt?.file ? yt.clips?.get(yt.v?.tag)?.el?.crop : null, ks = c?.keys;
+  if (!ks?.length || !c.f || t == null) return null;
+  const j = ks.findIndex(k => k[0] > t);
+  if (j <= 0) { const k = j ? ks.at(-1) : ks[0]; return { f: c.f, x: k[1], y: k[2] }; }
+  const a = ks[j - 1], b = ks[j], u = (t - a[0]) / (b[0] - a[0]);
+  return { f: c.f, x: a[1] + (b[1] - a[1]) * u, y: a[2] + (b[2] - a[2]) * u };
+}
 // the view looking from the video's camera cam (bodyAt()'s), at the climber's hips (X), its picture fitted into
-// freeRect(): the lens widened to the whole view about that rectangle's middle
+// freeRect(): the lens widened to the whole view about that rectangle's middle. A video cropped around the climber
+// (ytCrop()) has the crop's window of the picture fitted there instead, as the player shows it.
 function bodyLook(cam, X, mpu){
   const node = meshNode(), W = vEl.clientWidth, H = vEl.clientHeight;
   if (!W || !H) return;
-  const r = freeRect(cam.aspect), T = Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2);
-  const px = Math.min(r.h / (2 * T), r.w / (2 * T * cam.aspect));     // pixels per unit of the lens's tangent
+  const r = freeRect(cam.aspect), T = Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2), c = ytCrop(ytTime()), f = c?.f ?? 1;
+  const px = Math.min(r.h / (2 * T * f), r.w / (2 * T * f * cam.aspect));     // pixels per unit of the lens's tangent
+  const dx = c ? (c.x - .5) * 2 * T * cam.aspect * px : 0, dy = c ? (c.y - .5) * 2 * T * px : 0;    // the window's middle off the lens's
   bodyState.lens ??= camera.fov;
   camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(H / 2 / px));
-  camera.setViewOffset(W, H, W / 2 - (r.x + r.w / 2), H / 2 - (r.y + r.h / 2), W, H);
+  camera.setViewOffset(W, H, W / 2 - (r.x + r.w / 2) + dx, H / 2 - (r.y + r.h / 2) + dy, W, H);
   camera.updateProjectionMatrix();
   const eye = new THREE.Vector3(...cam.eye), dir = new THREE.Vector3(...cam.dir).normalize();
   const hips = X[11] && X[12] ? new THREE.Vector3(...X[11]).add(new THREE.Vector3(...X[12])).multiplyScalar(.5) : null;
