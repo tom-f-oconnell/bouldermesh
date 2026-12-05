@@ -2244,7 +2244,8 @@ def copies_machine(kind: str, files: dict[str, Path], args: dict, label: str, ur
         return None
     try:
         with pullwork.priority(pullwork.PRIO_OWNER if urgent else pullwork.PRIO_BACKFILL):
-            return MACHINES.task(kind, files, args, label, lambda line: None, version=COPIES_SCRIPT, take_within=COPIES_TAKE[not urgent])[1]
+            same = machine_identity(kind, files, args, [COPIES_SCRIPT, files_stamp(files)]) if kind == "pack" else None
+            return MACHINES.task(kind, files, args, label, lambda line: None, version=COPIES_SCRIPT, take_within=COPIES_TAKE[not urgent], same=same)[1]
     except (Cancelled, KeyboardInterrupt):
         raise
     except Exception as e:  # noqa: BLE001 - done here instead
@@ -4209,8 +4210,9 @@ def embed_makers() -> bool:
         label = f"pictures {k + 1}-{k + len(part)} of {len(todo)}"
         try:
             with pullwork.priority(pullwork.PRIO_LAST):
-                got, back = MACHINES.task("makers", files, {"todo": [[p, f] for p, f in part if f"photos/{f}" in files], "internet": True},
-                                          label, lambda s: None, version=MAKERS_SCRIPT)
+                args = {"todo": [[p, f] for p, f in part if f"photos/{f}" in files], "internet": True}
+                got, back = MACHINES.task("makers", files, args, label, lambda s: None, version=MAKERS_SCRIPT,
+                                          same=machine_identity("makers", files, args, holdmakers_mod.MODEL))
         except compute.ComputeUnavailable as e:
             log(f"hold makers: no machine embedded {label} ({e}): tried again later")
             return False
@@ -13632,7 +13634,9 @@ def run_bowl(mid: str) -> bool:
                     files[f"masks/{n}.png"] = masks / f"{n}.png"
             try:
                 with pullwork.priority(pullwork.PRIO_BACKFILL):     # after meshing: it's a backdrop
-                    _, back = MACHINES.task("bowl", files, {"version": bowl_mod.VERSION}, f"backdrop: {mid}", log, version=BOWL_SCRIPT)
+                    args = {"version": bowl_mod.VERSION}
+                    _, back = MACHINES.task("bowl", files, args, f"backdrop: {mid}", log, version=BOWL_SCRIPT,
+                                            same=machine_identity("bowl", files, args, [BOWL_SCRIPT, files_stamp(files, "mesh/")]))
             except compute.ComputeUnavailable as e:
                 log(f"waiting for a machine: {e}")
                 return True
@@ -14287,6 +14291,19 @@ def machine_identity(kind: str, files: dict[str, Path], args: dict, rules) -> di
         except OSError:
             sizes[key] = None
     return {"rules": rules, "fingerprint": _machine_fingerprint(kind, sizes, args)}
+
+
+def files_stamp(files: dict[str, Path], prefix: str = "") -> list:
+    """The sizes and times of a job's files (those whose names start with prefix), for its identity's rules where they
+    aren't STABLE_INPUTS: a mesh textured again or packed meanwhile makes it another job, not one to take up."""
+    out = []
+    for key in sorted(k for k in files if k.startswith(prefix)):
+        try:
+            st = Path(files[key]).stat()
+            out.append([key, st.st_size, int(st.st_mtime)])
+        except OSError:
+            out.append([key, None, None])
+    return out
 
 
 def _machine_fingerprint(kind: str, sizes: dict[str, int | None], args: dict) -> str:

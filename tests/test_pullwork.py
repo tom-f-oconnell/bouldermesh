@@ -1347,6 +1347,7 @@ h.wfile = type("W", (), {"write": lambda self, b: writes.append(len(b))})()
 h.send(200, b"x" * (5 * pullwork.WRITE_STEP + 7), "application/octet-stream")
 assert max(writes) <= pullwork.WRITE_STEP and sum(writes) > 5 * pullwork.WRITE_STEP + 7, writes
 assert "body" in pullwork.LASTING, "a body job is kept over a restart, for its mesh to take up again"
+assert {"makers", "pack", "bowl"} <= set(pullwork.LASTING), "those a deploy waited for or lost (Dec 4, 2026): kept over a restart"
 print("big answers in steps OK")
 
 print("ALL MACHINES TESTS PASSED")
