@@ -8,6 +8,7 @@ import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import sh.boulderme.core.HALF_ROLE
 import sh.boulderme.core.MeshRow
+import sh.boulderme.core.Retry
 import sh.boulderme.core.UploadStatus
 import sh.boulderme.core.AccountWrap
 import sh.boulderme.core.FoundUsers
@@ -20,8 +21,16 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
+/** What the server answered, other than 2xx: `status`, and what it said of why. */
+class ServerSaid(val status: Int, said: String) : IOException(said)
+
 /** The server, as the app talks to it. Every call blocks: call from a background thread. Failures are IOExceptions, in words. */
 class Api(internal val store: Store) {
+    companion object {
+        /** Whether a failure was the connection's, or the server's for a moment, and worth trying again (Retry). */
+        fun cutOff(e: Throwable) = e is IOException && e !is java.io.FileNotFoundException && (e !is ServerSaid || Retry.transient(e.status))
+    }
+
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
 
     private fun open(path: String, method: String = "GET"): HttpURLConnection {
@@ -38,7 +47,7 @@ class Api(internal val store: Store) {
         val body = (if (code in 200..299) c.inputStream else c.errorStream)?.use { it.readTelling(c.contentLength, got) } ?: ByteArray(0)
         if (code !in 200..299) {
             val said = runCatching { json.parseToJsonElement(body.decodeToString()).jsonObject["error"]?.jsonPrimitive?.content }.getOrNull()
-            throw IOException(said ?: "the server answered $code")
+            throw ServerSaid(code, said ?: "the server answered $code")
         }
         return body
     }
@@ -84,7 +93,16 @@ class Api(internal val store: Store) {
     }
 
     /** Every file the site's viewer fetches to show a mesh, to keep for showing it with no signal (OfflineStore). */
-    fun offline(mesh: String): sh.boulderme.core.OfflineBundle = json.decodeFromString(read(open("/api/capture/offline/$mesh")).decodeToString())
+    fun offline(mesh: String): sh.boulderme.core.OfflineBundle = json.decodeFromString(again { read(open("/api/capture/offline/$mesh")) }.decodeToString())
+
+    /** `get` again while it's cut off (Retry), waiting between: for what's only got, the same however often it's asked. */
+    private fun <T> again(get: () -> T): T {
+        var k = 0
+        while (true) {
+            try { return get() } catch (e: IOException) { if (!cutOff(e) || ++k >= Retry.TRIES) throw e }
+            Thread.sleep(Retry.wait(k) * 1000L)
+        }
+    }
 
     /**
      * Frames placed against a mesh on the server (ServerLocate's request), as its answer's text: within `seconds` all
@@ -123,9 +141,9 @@ class Api(internal val store: Store) {
 
     /** A mesh's plan and guide, as text and bytes, to keep. `got` is told the bytes come of the plan (false), then of the guide (true). */
     fun plan(mesh: String, got: (guide: Boolean, n: Long) -> Unit = { _, _ -> }): Pair<String, ByteArray> {
-        val text = read(open("/api/capture/plan/$mesh")) { got(false, it) }.decodeToString()
+        val text = again { read(open("/api/capture/plan/$mesh")) { got(false, it) } }.decodeToString()
         val url = json.parseToJsonElement(text).jsonObject["guide_url"]?.jsonPrimitive?.content ?: throw IOException("the plan names no guide")
-        return text to read(open(url)) { got(true, it) }
+        return text to again { read(open(url)) { got(true, it) } }
     }
 
     /**

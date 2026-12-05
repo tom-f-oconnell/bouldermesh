@@ -82,6 +82,39 @@ class OfflineTest {
         assertTrue(run(true, "https://boulderme.sh/meshes/ab/mesh.glb?lod=preview&v=v1").second!!.contains("no signal"), "the mesh has to come")
     }
 
+    @Test fun fetchesAFileCutOffAgain() {
+        val bundle = OfflineBundle("ab", "v1", "/m/ab", listOf(OfflineFile("/m/ab"), OfflineFile("/meshes/ab/mesh.glb", 100), OfflineFile("/api/meshes/ab/cleanup")),
+            OfflineSizes(100, 100))
+        fun run(fails: Map<String, List<Int>>): Triple<OfflineIndex?, String?, List<Int>> {
+            val failing = fails.mapValues { ArrayDeque(it.value) }
+            val waits = ArrayList<Int>()
+            var out: Pair<OfflineIndex?, String?>? = null
+            OfflineFetch(bundle, false, server,
+                fetch = { url, _, done ->
+                    when (val s = failing[url]?.removeFirstOrNull()) {
+                        null -> done(if ("cleanup" in url) 404 else 200, "x", "ok".encodeToByteArray(), null)
+                        0 -> done(0, null, null, "Software caused connection abort")
+                        else -> done(s, "text/html", "<html>".encodeToByteArray(), null)
+                    }
+                },
+                lib = { null }, keep = { key, _, status, type, _ -> KeptFile(key, status, type) },
+                now = 1.0, done = { i, why -> out = i to why }, later = { s, then -> waits.add(s); then() }).start()
+            val (i, why) = assertNotNull(out)
+            return Triple(i, why, waits)
+        }
+        val mesh = "https://boulderme.sh/meshes/ab/mesh.glb"
+        val (got, why, waits) = run(mapOf(mesh to listOf(0, 0, 502), "https://boulderme.sh/api/meshes/ab/cleanup" to listOf(503)))
+        assertNull(why)
+        assertEquals(200, got!!.files["/meshes/ab/mesh.glb"]!!.status)
+        assertEquals(404, got.files["/api/meshes/ab/cleanup"]!!.status, "the API's answer once it could give one, not the 503")
+        assertEquals(listOf(2, 4, 8, 2), waits, "longer each time, from the start again for the next file")
+        val (none, whyNot, tried) = run(mapOf(mesh to List(Retry.TRIES) { 0 }))
+        assertNull(none); assertTrue("connection abort" in whyNot!!)
+        assertEquals(Retry.TRIES - 1, tried.size, "given up after ${Retry.TRIES} tries")
+        assertTrue(run(mapOf(mesh to listOf(404))).second!!.contains("404"), "what the server answered isn't tried again")
+        assertTrue(Retry.transient(0) && Retry.transient(502) && Retry.transient(429) && !Retry.transient(404) && !Retry.transient(413))
+    }
+
     @Test fun gettingAMeshOnlyGrows() {
         val said = ArrayList<Double>()
         val p = KeepProgress { said.add(it) }

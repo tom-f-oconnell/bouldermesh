@@ -98,7 +98,7 @@ class IosOffline(private val store: IosStore) {
             done = { index, why ->
                 if (index != null) Files.write("${dir(mesh)}/index.json", json.encodeToString(OfflineIndex.serializer(), index)) else remove(mesh)
                 done(index, why)
-            }, progress = progress).start()
+            }, progress = progress, later = ::later).start()
     }
 
     /**

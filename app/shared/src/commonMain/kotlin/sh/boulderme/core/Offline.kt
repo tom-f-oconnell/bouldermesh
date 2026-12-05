@@ -116,6 +116,8 @@ object Offline {
  *     progress: how much of the copy has come, 0 to 1, said as it grows (by half a percent or more): by the files' bytes,
  *         those the server gave no size for (the page, its scripts, the API's answers) counted alike, and together as at
  *         least UNSIZED_SHARE of it, as they come first and can take longer than the mesh. Modules found imported count nothing.
+ *     later: runs `then` after `seconds`: given, a file that's cut off (Retry) is fetched again, up to Retry.TRIES
+ *         times; without, the copy fails at once.
  */
 class OfflineFetch(
     private val bundle: OfflineBundle, private val textures: Boolean, private val server: String,
@@ -125,6 +127,7 @@ class OfflineFetch(
     private val now: Double,
     private val done: (OfflineIndex?, String?) -> Unit,
     private val progress: (Double) -> Unit = {},
+    private val later: ((seconds: Int, then: () -> Unit) -> Unit)? = null,
 ) {
     private val todo = ArrayDeque(Offline.wanted(bundle, textures))
     private val each = todo.partition { it.bytes == null }.let { (unsized, sized) ->      // what a file of no known size counts as
@@ -137,6 +140,7 @@ class OfflineFetch(
     private val found = HashSet<String>()      // modules found imported, not named by the bundle: kept if they come
     private val kept = LinkedHashMap<String, KeptFile>()
     private var bytes = 0L
+    private var tries = 0       // of the file being fetched, that failed
 
     fun start() { say(0L); next() }
 
@@ -154,6 +158,11 @@ class OfflineFetch(
             val address = if (f.url.startsWith("/")) server.trimEnd('/') + f.url else f.url
             fetch(address, { n -> tell(f, n) }) { status, type, body, why ->
                 val api = f.url.startsWith("/api/")
+                if ((body == null || Retry.transient(status)) && f.url !in found && later != null && ++tries < Retry.TRIES) {
+                    todo.addFirst(f)
+                    return@fetch later.invoke(Retry.wait(tries)) { next() }
+                }
+                tries = 0
                 when {
                     f.url in found && (body == null || status !in 200..299) -> { finish(f); next() }
                     body == null -> done(null, "${f.url}: ${why ?: "no answer"}")

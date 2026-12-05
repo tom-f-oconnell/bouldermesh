@@ -91,7 +91,8 @@ class OfflineStore(private val root: File) {
                 runCatching { api.raw(url, got = bytes) }.fold({ (status, type, body) -> done(status, type, body, null) }, { done(0, null, null, it.message) })
             },
             lib = ::lib, keep = { key, lib, status, type, body -> keep(mesh, key, lib, status, type, body) },
-            now = System.currentTimeMillis() / 1000.0, done = { i, w -> got = i; why = w }, progress = progress).start()
+            now = System.currentTimeMillis() / 1000.0, done = { i, w -> got = i; why = w }, progress = progress,
+            later = { s, then -> Thread.sleep(s * 1000L); then() }).start()
         val index = got ?: run { clear(mesh); throw IOException(why ?: "it couldn't be kept") }
         save(index)
         return index

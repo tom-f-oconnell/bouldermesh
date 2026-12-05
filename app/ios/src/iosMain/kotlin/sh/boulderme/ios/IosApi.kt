@@ -19,8 +19,12 @@ import platform.Foundation.dataWithContentsOfFile
 import platform.Foundation.setHTTPBody
 import platform.Foundation.setHTTPMethod
 import platform.Foundation.setValue
+import platform.darwin.DISPATCH_TIME_NOW
+import platform.darwin.dispatch_after
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
+import platform.darwin.dispatch_time
+import sh.boulderme.core.Retry
 import sh.boulderme.core.AccountProjects
 import sh.boulderme.core.MeshRow
 import sh.boulderme.core.SentCapture
@@ -33,6 +37,13 @@ import sh.boulderme.core.UploadStatus
 class IosApi(private val store: IosStore) {
     private val json = IosStore.json
 
+    /**
+     * The status of the last answer to come (0: none came, the connection's failure), set just before its `done` is
+     * called: for the Uploader to tell, in its `done`, whether a failure is worth trying again (Retry.transient()).
+     */
+    var lastStatus = 0
+        private set
+
     private fun call(path: String, method: String = "GET", body: NSData? = null, type: String? = null, done: (ByteArray?, String?) -> Unit) =
         fetch(path, method, body, type) { bytes, why, _ -> done(bytes, why) }
 
@@ -40,7 +51,7 @@ class IosApi(private val store: IosStore) {
     private fun fetch(path: String, method: String = "GET", body: NSData? = null, type: String? = null, timeout: Double = 120.0,
                       got: ((Long) -> Unit)? = null, done: (ByteArray?, String?, Int) -> Unit) {
         val url = NSURL.URLWithString(store.server + path)
-        if (url == null) { done(null, "the server's address isn't one", 0); return }
+        if (url == null) { lastStatus = -1; done(null, "the server's address isn't one", 0); return }
         val req = NSMutableURLRequest.requestWithURL(url)
         req.setHTTPMethod(method)
         req.setTimeoutInterval(timeout)
@@ -57,10 +68,18 @@ class IosApi(private val store: IosStore) {
                 code !in 200..299 -> runCatching { json.parseToJsonElement(bytes.decodeToString()).jsonObject["error"]?.jsonPrimitive?.content }.getOrNull() ?: "the server answered $code"
                 else -> null
             }
-            dispatch_async(dispatch_get_main_queue()) { watch?.invalidate(); if (why == null) done(bytes, null, code) else done(null, why, code) }
+            dispatch_async(dispatch_get_main_queue()) { watch?.invalidate(); lastStatus = if (error != null) 0 else code; if (why == null) done(bytes, null, code) else done(null, why, code) }
         }
         if (got != null) watch = platform.Foundation.NSTimer.scheduledTimerWithTimeInterval(0.25, repeats = true) { _ -> got(task.countOfBytesReceived) }
         task.resume()
+    }
+
+    /** As fetch(), for what's only got (the same however often it's asked): again while it's cut off (Retry), waiting between. */
+    private fun fetchAgain(path: String, timeout: Double = 120.0, got: ((Long) -> Unit)? = null, k: Int = 0, done: (ByteArray?, String?, Int) -> Unit) {
+        fetch(path, timeout = timeout, got = got) { bytes, why, code ->
+            if (bytes == null && Retry.transient(code) && k + 1 < Retry.TRIES) later(Retry.wait(k + 1)) { fetchAgain(path, timeout, got, k + 1, done) }
+            else done(bytes, why, code)
+        }
     }
 
     private fun post(path: String, body: String, done: (JsonObject?, String?) -> Unit) =
@@ -104,7 +123,7 @@ class IosApi(private val store: IosStore) {
     }
 
     /** Every file the site's viewer fetches to show a mesh, to keep for showing it with no signal (IosOffline). */
-    fun offline(mesh: String, done: (sh.boulderme.core.OfflineBundle?, String?) -> Unit) = call("/api/capture/offline/$mesh") { bytes, why ->
+    fun offline(mesh: String, done: (sh.boulderme.core.OfflineBundle?, String?) -> Unit) = fetchAgain("/api/capture/offline/$mesh") { bytes, why, _ ->
         val b = bytes?.let { runCatching { json.decodeFromString(sh.boulderme.core.OfflineBundle.serializer(), it.decodeToString()) }.getOrNull() }
         if (b != null) done(b, null) else done(null, why ?: "the server's answer couldn't be read")
     }
@@ -117,11 +136,11 @@ class IosApi(private val store: IosStore) {
 
     /** A mesh's plan and guide, as text and bytes, to keep. `got` is told the bytes come of the plan (false), then of the guide (true). */
     fun plan(mesh: String, got: ((guide: Boolean, n: Long) -> Unit)? = null, done: (String?, ByteArray?, String?) -> Unit) =
-        fetch("/api/capture/plan/$mesh", got = got?.let { g -> { n -> g(false, n) } }) { bytes, why, _ ->
+        fetchAgain("/api/capture/plan/$mesh", got = got?.let { g -> { n -> g(false, n) } }) { bytes, why, _ ->
         val text = bytes?.decodeToString()
         val url = text?.let { runCatching { json.parseToJsonElement(it).jsonObject["guide_url"]?.jsonPrimitive?.content }.getOrNull() }
         if (text == null || url == null) done(null, null, why ?: "the plan names no guide")
-        else fetch(url, got = got?.let { g -> { n -> g(true, n) } }) { guide, whyNot, _ -> if (guide != null) done(text, guide, null) else done(null, null, whyNot) }
+        else fetchAgain(url, got = got?.let { g -> { n -> g(true, n) } }) { guide, whyNot, _ -> if (guide != null) done(text, guide, null) else done(null, null, whyNot) }
     }
 
     /**
@@ -178,7 +197,7 @@ class IosApi(private val store: IosStore) {
 
     private fun uploadTo(route: String, path: String, name: String, done: (String?) -> Unit) {
         val file = NSData.dataWithContentsOfFile(path)
-        if (file == null) { done("$name can't be read"); return }
+        if (file == null) { lastStatus = -1; done("$name can't be read"); return }
         val boundary = "----bouldermesh${name.hashCode().toUInt()}${file.length}"
         val body = NSMutableData()
         body.appendData("--$boundary\r\nContent-Disposition: form-data; name=\"photos\"; filename=\"$name\"\r\nContent-Type: image/jpeg\r\n\r\n".encodeToByteArray().toData())
@@ -193,13 +212,13 @@ class IosApi(private val store: IosStore) {
     /** How a capture went on the phone (its log), or a crash's report: kind "log" or "crash". */
     fun sendLog(project: String, kind: String, path: String, done: (String?) -> Unit) {
         val file = NSData.dataWithContentsOfFile(path)
-        if (file == null) done("it can't be read")
+        if (file == null) { lastStatus = -1; done("it can't be read") }
         else call("/api/projects/$project/capture/$kind", "POST", file, "text/plain; charset=utf-8") { bytes, why -> done(if (bytes != null) null else why ?: "it wasn't taken") }
     }
 
     fun sendPoints(project: String, path: String, done: (String?) -> Unit) {
         val file = NSData.dataWithContentsOfFile(path)
-        if (file == null) done("its points can't be read")
+        if (file == null) { lastStatus = -1; done("its points can't be read") }
         else call("/api/projects/$project/capture/points", "POST", file, "application/octet-stream") { bytes, why -> done(if (bytes != null) null else why ?: "they weren't sent") }
     }
 
@@ -272,3 +291,6 @@ class IosApi(private val store: IosStore) {
         if (got != null) done(got, null) else done(null, why ?: "the answer couldn't be read")
     }
 }
+
+/** Runs `then` on the main thread after `seconds`. */
+fun later(seconds: Int, then: () -> Unit) = dispatch_after(dispatch_time(DISPATCH_TIME_NOW, seconds * 1_000_000_000L), dispatch_get_main_queue(), then)
