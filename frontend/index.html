@@ -324,6 +324,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
      follow them down the view */
   #vtop{display:contents} #vtopr{position:absolute;top:12px;right:12px;z-index:3;display:flex;flex-direction:column;align-items:flex-end;gap:6px;
     max-width:340px;max-height:calc(100% - 60px);pointer-events:none} #vtopr>*{pointer-events:auto}
+  body.readonly #prefs .owneronly{display:none!important}     /* (body.notowner: an editor not the owner) */
   #tilehud{font:11px/1.35 ui-monospace,monospace;background:color-mix(in srgb,var(--bg) 80%,transparent);padding:3px 6px;border-radius:4px;
     white-space:pre;text-align:right}
   /* its name (and area) at the top left, over the view; with the notes, a pooled mesh's climbs placed in it under them */
@@ -1192,6 +1193,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   <span class="seg" id="personmode" data-title="A person of average height (%h) beside the rock, as big as they'd be there, for meshes whose size was found. With notes: while the notes over the view are shown (ⓘ). Always: whether they are or not."><button data-person="0" class="on">With notes</button><button data-person="1">Always</button></span>
   <span class="plabel gymonly gymoff">Gym holds</span>
   <span class="seg gymonly gymoff" id="gymmode" title="On a gym capture's mesh. From the library: a hold this capture saw only part of (from below, say) is drawn as its gym's library knows it, from a capture that saw it all round: the same hold, found again by its shape. As captured: only what this capture's photos gave."><button data-gymlib="1" class="on">From the library</button><button data-gymlib="0">As captured</button></span>
+  <span class="plabel owneronly">Tile debug</span>
+  <span class="seg owneronly" id="tiledebug" title="A big mesh's tiles (the site's owner only): what they hold, under the detail button, and each tile shown tinted, neighbours in different colours, with its outline drawn dark"><button data-tiledebug="1" class="on">On</button><button data-tiledebug="0">Off</button></span>
   <span class="plabel notapp">Units</span>
   <span class="seg notapp" id="unitsmode" data-title="Lengths: as where you are has them (%l, by this device's time zone), or always imperial (feet and inches) or metric"><button data-units="local" class="on">Local</button><button data-units="imperial">Imperial</button><button data-units="metric">Metric</button></span>
   <span class="plabel notapp">Colours</span>
@@ -5403,6 +5406,10 @@ const TILE_PX = 1.5, TILE_SETTLE_MS = 250, TILE_AT_ONCE = 6, TILE_AWAY = 0.03, T
 const TILE_RATE = 120, TILE_RATE_S = 10, TILE_RETRY_S = 10, TILE_TRIES = 5;
 const TILE_DIRS = (() => { const out = []; for (const x of [-1, 0, 1]) for (const y of [-1, 0, 1]) for (const z of [-1, 0, 1]) if (x || y || z) out.push(new THREE.Vector3(x, y, z).normalize()); return out; })();
 let tiling = null;      // {d, rec, nodes: Map, maps: Map uri → {tex, side, busy}, shown: Set, ...}: the mesh in view's
+// A tile's faces take their graphics memory and as much again in the page, kept for picking spots on them: on a laptop
+// whose graphics share its memory (Intel HD 520, 8 GB, Dec 5, 2026), counting only the first let it freeze at 845 MB
+// counted. Its textures' own copies in the page are let go once they're on the graphics card (keepOnCard()).
+const TILE_FACE_BYTES = 2 * GPU_FACE_BYTES;
 const TILE_LEAF_TEX = 60;   // graphics bytes a leaf's face is taken to need of its textures, before they're known
 async function startTiles(d){
   const res = await fetch(`${d.base}tiles/tiles.json${d.v ? `?v=${d.v}` : ''}`, { signal: d.abort.signal });
@@ -5441,7 +5448,8 @@ function dropTile(n){
     backs = backs.filter(b => { if (!mine.has(b.of)) return true; for (const m of b.meshes) scene.remove(m); return false; });
     for (const m of tiling?.maps.values() || []) for (const o of mine) m.users.delete(o);
     n.group.parent?.remove(n.group);
-    n.group.traverse(o => { if (o.isMesh) { o.geometry.dispose(); if (o.material?.map && !o.userData.shared) o.material.map.dispose(); o.material?.dispose(); } });
+    n.group.traverse(o => { if (o.isMesh) { o.geometry.dispose(); if (o.material?.map && !o.userData.shared) o.material.map.dispose(); o.material?.dispose(); }
+                            if (o.isLineSegments) { o.geometry.dispose(); } });
     if (tiling) tiling.stats.dropped++;
   }
   n.group = null; n.state = 'none'; n.gpu = 0;
@@ -5464,18 +5472,22 @@ function tileCut(){
     const err = Math.max(n.error, texel) * scale * perUnit / dist;
     return { n, seen, dist, facing, err, px: n.box.getSize(new THREE.Vector3()).length() * scale * perUnit / dist };
   };
-  const cost = n => n.gpu || n.faces * (GPU_FACE_BYTES + (n.texture ? 0 : TILE_LEAF_TEX)) + (n.texture ? (n.id === st.rec.root ? 2048 : 1024) ** 2 * 16 / 3 : 0);
+  // a leaf's share of the room for the textures it shows stays its own once it's come (n.gpu is its faces alone): left
+  // out then, the leaves' textures had no room and stayed blurred
+  const cost = n => (n.gpu || n.faces * TILE_FACE_BYTES + (n.texture ? (n.id === st.rec.root ? 2048 : 1024) ** 2 * 16 / 3 : 0))
+    + (n.texture ? 0 : n.faces * TILE_LEAF_TEX);
   const room = tileRoom();
   const root = st.nodes.get(st.rec.root), cut = new Map([[root.id, look(root)]]);
   let used = cost(root);
   const splittable = x => x.n.children.length && x.seen && x.facing > TILE_AWAY && x.err > TILE_PX;
-  for (;;) {
+  for (;;) {     // (one whose children don't fit is passed over, for the next most visible: it was picked again and
+                 // again before, which hung the page once the room was full, Dec 5, 2026)
     let best = null;
-    for (const x of cut.values()) if (splittable(x) && (!best || x.err > best.err)) best = x;
+    for (const x of cut.values()) if (splittable(x) && !x.full && (!best || x.err > best.err)) best = x;
     if (!best) break;
     const kids = best.n.children.map(i => st.nodes.get(i));
     const extra = kids.reduce((t, k) => t + cost(k), 0) - cost(best.n);
-    if (used + extra > room) { best.full = true; if (![...cut.values()].some(x => splittable(x) && !x.full && x !== best)) break; continue; }
+    if (used + extra > room) { best.full = true; continue; }
     cut.delete(best.n.id);
     for (const k of kids) cut.set(k.id, look(k));
     used += extra;
@@ -5491,7 +5503,7 @@ const tileRoom = () => Math.min(gpuBudget(), deviceMemoryRoom());
 // Graphics memory the tiles hold now: their faces and own textures, and the leaves' shared textures
 const tileHeld = st => [...st.nodes.values()].reduce((t, n) => t + (n.state === 'ready' ? n.gpu : 0), 0)
   + [...st.maps.values()].reduce((t, m) => t + (m.side ? texBytes(m.side, 1) : 0), 0);
-const tileCost = (st, n) => n.faces * (GPU_FACE_BYTES + (n.texture ? 0 : TILE_LEAF_TEX)) + (n.texture ? (n.id === st.rec.root ? 2048 : 1024) ** 2 * 16 / 3 : 0);
+const tileCost = (st, n) => n.faces * (TILE_FACE_BYTES + (n.texture ? 0 : TILE_LEAF_TEX)) + (n.texture ? (n.id === st.rec.root ? 2048 : 1024) ** 2 * 16 / 3 : 0);
 // TILE_MARGIN of the room may be held for a moment, as a tile's children come while it still shows; never more
 const TILE_MARGIN = 1.1;
 // After each change: what's held, for the page to learn from if it's dropped (DETAIL_TRY, as fetchDetail() leaves),
@@ -5525,11 +5537,84 @@ addEventListener('pagehide', () => { if (tiling) sendTiles(tiling, 'end'); });
 function tileHud(st){
   const el = $('#tilehud');
   if (!el) return;
-  if (!st || !isOwner()) { el.hidden = true; return; }
+  if (!st || !isOwner() || !tilesShown) { el.hidden = true; return; }
   const t = tileSummary(st);
   el.hidden = false;
   el.textContent = `tiles: ${t.shown} shown, depth ${t.depth}, ${st.loading} coming\n${t.held_mb} MB held (peak ${t.peak_mb}) of ${t.room_mb}\n`
     + `${t.maps} leaf textures ${t.map_mb} MB · ${t.loaded} loaded, ${t.dropped} let go${t.failed ? `, ${t.failed} failed` : ''}`;
+}
+// The owner's look at the tiles (Tile debug, on unless set off): the readout above, and each shown tinted a light hue, neighbours (boxes that touch) in different
+// ones, and its outline drawn dark over it: the edges of its faces no other of its faces shares, which are the seams with
+// its neighbours, and the mesh's own holes too
+let tilesShown = true; try { tilesShown = localStorage.getItem('bm_tiledebug') !== '0'; } catch {}
+const TILE_HUES = [210, 280, 180, 320, 245, 195, 300];
+const TILE_OUTLINE_LEAST = .3;    // an outline's run this share of its tile's size (its box's diagonal) at least
+const tileLines = new THREE.LineBasicMaterial({ color: 0x202020 });
+const showTileDebug = () => document.querySelectorAll('#tiledebug button').forEach(b => b.classList.toggle('on', (b.dataset.tiledebug === '1') === tilesShown));
+showTileDebug();
+document.querySelectorAll('#tiledebug button').forEach(b => b.onclick = () => {
+  tilesShown = b.dataset.tiledebug === '1'; try { localStorage.setItem('bm_tiledebug', tilesShown ? '1' : '0'); } catch {}
+  showTileDebug();
+  if (tiling) { tileOverlay(tiling); tileHud(tiling); }
+  woke();
+});
+function tileOutline(o){
+  if (o.userData.outline) return o.userData.outline;
+  const g = o.geometry, pos = g.attributes.position, idx = g.index.array, n = pos.count;
+  g.computeBoundingBox();
+  const q = (g.boundingBox.getSize(new THREE.Vector3()).length() || 1) * 1e-6, same = new Uint32Array(n), at = new Map();
+  for (let i = 0; i < n; i++) {     // one vertex for each place (a texture's seam splits them)
+    const k = `${Math.round(pos.getX(i) / q)},${Math.round(pos.getY(i) / q)},${Math.round(pos.getZ(i) / q)}`;
+    let c = at.get(k);
+    if (c === undefined) { c = i; at.set(k, i); }
+    same[i] = c;
+  }
+  const edges = new Map();
+  for (let f = 0; f < idx.length; f += 3) for (let e = 0; e < 3; e++) {
+    const a = same[idx[f + e]], b = same[idx[f + (e + 1) % 3]], k = a < b ? a * n + b : b * n + a;
+    edges.set(k, (edges.get(k) || 0) + 1);
+  }
+  // the outline's edges joined into runs: short ones (holes where stray pieces were hidden, and the mesh's own small
+  // gaps) left out, which speckled the tiles
+  const ends = [], up = new Map(), find = v => { while (up.get(v) !== v) { up.set(v, up.get(up.get(v))); v = up.get(v); } return v; };
+  for (const [k, c] of edges) if (c === 1) {
+    const a = Math.floor(k / n), b = k - a * n;
+    ends.push(a, b);
+    for (const v of [a, b]) if (!up.has(v)) up.set(v, v);
+    up.set(find(a), find(b));
+  }
+  const len = new Map(), dist = (a, b) => Math.hypot(pos.getX(a) - pos.getX(b), pos.getY(a) - pos.getY(b), pos.getZ(a) - pos.getZ(b));
+  for (let e = 0; e < ends.length; e += 2) { const r = find(ends[e]); len.set(r, (len.get(r) || 0) + dist(ends[e], ends[e + 1])); }
+  const least = q * 1e6 * TILE_OUTLINE_LEAST, xyz = [];
+  for (let e = 0; e < ends.length; e += 2) if (len.get(find(ends[e])) >= least) {
+    const a = ends[e], b = ends[e + 1];
+    xyz.push(pos.getX(a), pos.getY(a), pos.getZ(a), pos.getX(b), pos.getY(b), pos.getZ(b));
+  }
+  const lg = new THREE.BufferGeometry();
+  lg.setAttribute('position', new THREE.Float32BufferAttribute(xyz, 3));
+  const lines = new THREE.LineSegments(lg, tileLines);
+  lines.raycast = () => {};
+  o.add(lines);
+  return (o.userData.outline = lines);
+}
+function tileOverlay(st){
+  const on = tilesShown && isOwner(), hue = new Map();
+  if (on) {     // neighbours in different hues: each takes the first its touching neighbours haven't
+    const shown = [...st.shown].map(id => st.nodes.get(id)).sort((a, b) => a.id - b.id);
+    const grown = new Map(shown.map(n => [n.id, n.box.clone().expandByScalar(n.box.getSize(new THREE.Vector3()).length() * .01)]));
+    for (const n of shown) {
+      const used = new Set(shown.filter(m => hue.has(m.id) && grown.get(m.id).intersectsBox(grown.get(n.id))).map(m => hue.get(m.id)));
+      hue.set(n.id, TILE_HUES.find(h => !used.has(h)) ?? TILE_HUES[n.id % TILE_HUES.length]);
+    }
+  }
+  for (const n of st.nodes.values()) if (n.group) n.group.traverse(o => {
+    if (!o.isMesh || !o.material) return;
+    const h = on && hue.get(n.id);
+    if (h != null && h !== false) o.material.color.setHSL(h / 360, .75, .8); else o.material.color.set(0xffffff);
+    o.material.polygonOffset = !!on; o.material.polygonOffsetFactor = 1; o.material.polygonOffsetUnits = 1;
+    if (on && st.shown.has(n.id)) tileOutline(o).visible = true;
+    else if (o.userData.outline) o.userData.outline.visible = false;
+  });
 }
 async function chooseTiles(){
   const st = tiling;
@@ -5583,6 +5668,7 @@ function showTiles(st, want){
     if (byTiles) { o.userData.byTiles = true; o.visible = false; } else if (o.userData.byTiles) { o.visible = true; delete o.userData.byTiles; }
   });
   st.shown = shown;
+  tileOverlay(st);
   // let go of tiles neither shown nor wanted, the longest unused first, while what's held is over TILE_KEEP of the
   // room (those kept for looking back are only what the room has to spare)
   const now = performance.now();
@@ -5631,6 +5717,7 @@ async function loadTile(st, n, cost = 0){
         const { image, url } = await decodeImage(blob, base?.image);
         const t = base.clone(); t.source = new THREE.Source(image); t.needsUpdate = true;
         t.addEventListener('dispose', () => { image.close?.(); if (url) URL.revokeObjectURL(url); });
+        keepOnCard(t, image);
         o.material.map = t;
         gpu += image.width * image.height * 16 / 3;
       } else if (uri) {
@@ -5646,7 +5733,7 @@ async function loadTile(st, n, cost = 0){
       }
       prepModel(o, !!current?.userData.plainBacks);
       if (backs.some(b => b.of === o)) sideFor(o);
-      gpu += faces * GPU_FACE_BYTES;
+      gpu += faces * TILE_FACE_BYTES;
     }
     if (tiling !== st) { gltf.scene.traverse(o => { if (o.isMesh) o.geometry.dispose(); }); return; }
     n.group = gltf.scene; n.gpu = gpu; n.state = 'ready';
@@ -5698,7 +5785,7 @@ function leafTextures(st, cut){
   // within what the shown tiles' faces leave of the room: the least needed made smaller first, a step at a time
   const tilesHeld = [...st.nodes.values()].reduce((t, n) => t + (n.state === 'ready' ? n.gpu : 0), 0);
   const others = [...st.maps.values()].filter(m => !want.has(m.uri)).reduce((t, m) => t + (m.side ? texBytes(m.side, 1) : 0), 0);
-  const room = tileRoom() - tilesHeld - others;
+  const room = tileRoom() - tilesHeld - others - st.incoming;
   let total = rows.reduce((t, x) => t + texBytes(x.side, 1), 0);
   for (const x of rows.sort((a, b) => a.need - b.need)) {
     while (total > room && x.side > REGION_FIRST) { total -= texBytes(x.side, 1) - texBytes(x.side / 2, 1); x.side /= 2; }
@@ -5714,14 +5801,22 @@ function leafTextures(st, cut){
     else if (all > room && m.side > REGION_FIRST) tileMapSide(st, m, REGION_FIRST).catch(e => reportError('mesh-tiles', e, { mesh: st.d.id }));
   }
 }
+// A tile's texture's image let go in the page once it's on the graphics card (a lost view isn't restored: the page is
+// reloaded), where it took as much again as its count (an ImageBitmap's pixels)
+function keepOnCard(t, image){
+  if (typeof ImageBitmap !== 'undefined' && image instanceof ImageBitmap) t.onUpdate = () => { image.close(); t.onUpdate = null; };
+}
 async function tileMapSide(st, m, side){
   m.busy = true;
+  let coming = texBytes(side, 1);       // the old one is held till the new one's in its place
+  st.incoming += coming;
   try {
     const blob = await fetchBlob(withTexToken(`${st.d.base}${m.uri}?max=${side}`), () => {}, st.d.abort.signal);
     const { image, url } = await decodeImage(blob, m.tex.image);
     const t = m.tex.clone();       // a texture of its own at the new size, in place of the old for every leaf that has it
     t.source = new THREE.Source(image); t.needsUpdate = true; t.userData.shared = true;
     t.addEventListener('dispose', () => { image.close?.(); if (url) URL.revokeObjectURL(url); });
+    keepOnCard(t, image);
     if (tiling !== st) return t.dispose();
     const old = m.tex;
     for (const o of m.users) if (o.material?.map === old) o.material.map = t;
@@ -5729,9 +5824,10 @@ async function tileMapSide(st, m, side){
     if (Math.max(image.width, image.height) < side) m.top = side;    // all it has: no bigger size asked for
     old.dispose();
     st.stats.fetched += blob.size;
+    st.incoming -= coming; coming = 0;
     tileTally(st);
     woke();
-  } finally { m.busy = false; }
+  } finally { m.busy = false; st.incoming -= coming; }
 }
 // More faces (step.lod: every face, or a big mesh's middle copy), in place of those shown: each of its meshes takes the
 // new one's shape, keeping its material (and texture). Its pieces come with it, so the new shape is hidden in the same
@@ -10232,6 +10328,13 @@ function fileRow(b, v){
 const headTag = (b, v) => v.into && b?.found?.videos?.some(x => x.tag === v.into) ? v.into : v.tag;
 const mergedWith = (b, v) => { const h = headTag(b, v), all = b?.found?.videos || []; return all.some(x => x.into === h) ? all.filter(x => headTag(b, x) === h) : [v]; };
 const playsHere = v => !!(ytId(v.url) || fileLink(v));
+// The videos a merged row's ▶ plays one after another (playGroup()), by tag: those of its merged videos with holds
+// shown (one where beta found no go, its holds all off, left out), or all of them where none has. Only they carry the
+// player on to the next, and the holds, Body and Follow over from one to the next. null: a video played by itself
+// (its own row's ▶, a hold clicked of a video not queued), which is all they are of then.
+let playQueue = null;
+const playedWith = (b, v) => playQueue?.includes(v?.tag)
+  ? playQueue.map(t => b?.found?.videos?.find(x => x.tag === t)).filter(Boolean) : v ? [v] : [];
 // A link to a row of beta (its videos vs, under the head tag): its climb's (the first of its climbs this mesh is of; for
 // a video tied to none, the mesh's, where it's of one), which opens that climb's newest mesh, else this mesh's own;
 // ?beta= plays it there (openBetaLink()). That's the row's name, lowercased with dashes (?beta=george), where no other
@@ -10281,13 +10384,6 @@ async function openBetaLink(key, cid){
   drawBeta();
   playGroup(b, headTag(b, v));
 }
-// The videos a merged row's ▶ plays one after another (playGroup()), by tag: those of its merged videos with holds
-// shown (one where beta found no go, its holds all off, left out), or all of them where none has. Only they carry the
-// player on to the next, and the holds, Body and Follow over from one to the next. null: a video played by itself
-// (its own row's ▶, a hold clicked of a video not queued), which is all they are of then.
-let playQueue = null;
-const playedWith = (b, v) => playQueue?.includes(v?.tag)
-  ? playQueue.map(t => b?.found?.videos?.find(x => x.tag === t)).filter(Boolean) : v ? [v] : [];
 function playGroup(b, head){
   const all = mergedWith(b, b.found.videos.find(x => x.tag === head) || { tag: head }).filter(playsHere);
   const held = all.filter(x => x.holds?.some(h => !h.off)), ms = held.length ? held : all;
