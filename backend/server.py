@@ -4136,11 +4136,12 @@ def gym_shapes() -> None:
 def holdmakers_worker() -> None:
     """Fetches the makers' catalogue of holds (holdmakers.crawl()), each shop when it was last fetched over half
     holdmakers.REFETCH_DAYS ago, embeds its pictures not embedded yet (or all, for a new model), and has the gyms'
-    holds matched against it again; looks once a day."""
+    holds matched against it again; looks once a day (and within the hour of the catalogue being turned on)."""
     os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), BETA_NICE)
     while True:
+        on = bool(settings().get("gyms.maker_catalogue"))
         try:
-            if settings().get("gyms.maker_catalogue"):
+            if on:
                 fetched = holdmakers_mod.load(HOLDMAKERS)["fetched"]
                 due = [k for k in holdmakers_mod.SOURCES if time.time() - float(fetched.get(k) or 0) > holdmakers_mod.REFETCH_DAYS * 86400 / 2]
                 for k in background.each("Hold makers' catalogue: shops fetched", due, "shop"):
@@ -4167,7 +4168,10 @@ def holdmakers_worker() -> None:
                     want_shapes()
         except Exception as e:  # noqa: BLE001 - the thread goes on
             print(f"hold makers: failed ({type(e).__name__}: {e})", flush=True)
-        time.sleep(86400)
+        for _ in range(24):     # an hour at a time while it's off, so that turning it on is taken up within the hour
+            time.sleep(3600)
+            if not on and settings().get("gyms.maker_catalogue"):
+                break
 
 
 _holdmakers_net, _holdmakers_net_lock = None, threading.Lock()
