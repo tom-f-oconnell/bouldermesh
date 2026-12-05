@@ -432,6 +432,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     color:inherit;text-align:left;background:color-mix(in srgb,var(--acc) 22%,transparent);cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   :is(#vbetavids .bv,#ytpip .head b) .uname:hover{background:color-mix(in srgb,var(--acc) 38%,transparent)}
   #vbetavids .bv .uname.t + *{margin-left:auto}
+  #vbetavids .bv .vshare{flex:none;padding:0 4px;line-height:1.5} #vbetavids .bv .vshare svg{width:12px;height:12px;vertical-align:-2px}
   #vbetavids .bv .hasbody{flex:none;display:inline-flex;width:13px;color:var(--dim);margin-left:-2px}
   #vbetavids .bv :is(.dbg,.vrename,.vhide,.vholds,.vcopy),#vbetavids .bvdo button,#vbetavids .bstatus .find{flex:none;padding:0 5px;font-size:11px;line-height:1.5}
   #vbetavids .bvdo{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;padding:2px 4px 4px 22px} #vbetavids .bvdo label{display:inline-flex;align-items:center;gap:4px}
@@ -8736,11 +8737,17 @@ async function openFromAddress(){
     takeRows(r.rows);
     if (addressGivenWay('link')) return;
     if (newest) newestLink = r.id;      // the server's newest version of it that's ours to see
-    if (kind === 'm') { await openExact(newest ? r.id : key, q.get('from'), r); if (q.get('mark')) await openMark(newest ? r.id : key, q.get('mark')); return; }
+    if (kind === 'm') {
+      await openExact(newest ? r.id : key, q.get('from'), r);
+      if (q.get('mark')) await openMark(newest ? r.id : key, q.get('mark'));
+      if (q.get('beta') && !embedMode) await openBetaLink(q.get('beta'));
+      return;
+    }
     if (kind === 'b') return pickBoulder(r, true);
     if (!(await viewClimbMesh(r.id, 'link'))) { if (embedMode) return; await pageListed; navOnce = true; return openClimb(r.id); }
     // ?details (a new tab of its card, from a Ctrl-click): its card as well, where the address's kept
     if (q.has('details') && !embedMode) { await pageListed; navOnce = true; openClimb(r.id); }
+    if (q.get('beta') && !embedMode) await openBetaLink(q.get('beta'));
     if (r.same?.length && !embedMode) {   // others of the same name have links of their own, with something added
       viewNote(`${r.same.length === 1 ? 'Another climb is' : `${r.same.length} other climbs are`} also called ${r.name}:`);
       for (const c of r.same) {
@@ -9100,6 +9107,8 @@ function renderBetaVids(){
   const BODY_ICON = `<span class="hasbody" title="It has the climber's body: play it, and the player's Body button shows them on the rock" aria-label="Has the climber's body"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><circle cx="8" cy="3" r="2" fill="currentColor"/><path d="M8 5.6v4.6M8 7l-3.4 1.8M8 7l3.4-1.6M8 10.2l-2.6 4.3M8 10.2l2.6 4.3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" fill="none"/></svg></span>`;
   // its place kept empty in the rows without it, so the buttons before it line up whichever rows have it
   const bodySlot = has => ch || !bodied.size ? '' : has ? BODY_ICON : '<span class="hasbody" aria-hidden="true"></span>';
+  // a row with the climber's body: its link (betaLink()), which plays it beside the view, the view following
+  const shareSlot = has => ch || !linkable || !has ? '' : `<button class="sm sec vshare" aria-label="Share" title="Share a link that opens this climb's newest mesh playing this video beside it, the climber's body on the rock and the view following: on a phone, with its apps; elsewhere, copied for you to paste">${SHARE_ICON}</button>`;
   // videos merged (as one climber's clips): one row, under the first of them, its others in it (opened by its count of videos)
   const here = new Set(vids.map(v => v.tag)), headOf = v => !ch && v.into && here.has(v.into) ? v.into : v.tag, members = {};
   for (const v of vids) (members[headOf(v)] ||= []).push(v);
@@ -9140,7 +9149,7 @@ function renderBetaVids(){
       ${!mg && mayMerge(v.tag) ? `<button class="sm sec vsplit" title="Show its videos one by one in the list again, keeping their names">Split</button>` : ''}
       ${editor && !mg && !ch ? `<button class="sm sec vrename" aria-label="Rename" title="The name all its videos have in the lists of beta, as the climber's">✎</button><button class="sm sec vhide" title="${hideTitle({ hidden: hid })} (all its videos)">${hid ? 'Unhide' : 'Hide'}</button>
       ${ms.some(m => m.holds?.length) ? `<button class="sm sec vholds" aria-pressed="${editing}" title="${HOLDS_TITLE} (all its videos', each under its own)">${editing ? 'Done' : 'Holds'}</button>` : ''}` : ''}
-      ${!mg && !ch && ms.some(playsHere) ? `<button class="sm sec gplay" title="Play them here one after another, from just before the send (or the first's first go shown), leaving out any with no holds shown">▶</button>` : ''}${bodySlot(ms.some(m => bodied.has(m.url)))}</div>`
+      ${!mg && !ch && ms.some(playsHere) ? `<button class="sm sec gplay" title="Play them here one after another, from just before the send (or the first's first go shown), leaving out any with no holds shown">▶</button>` : ''}${mg ? '' : shareSlot(ms.some(m => bodied.has(m.url) && playsHere(m)))}${bodySlot(ms.some(m => bodied.has(m.url)))}</div>`
       + (editor && !mg && !ch && editing ? ms.filter(m => m.holds?.length).map(m => holdListHtml(m, m.label || m.title || m.url)).join('') : '')
       + (open ? ms.map(m => vidRow(m, true)).join('') : '');
   }
@@ -9152,7 +9161,7 @@ function renderBetaVids(){
       <button class="sm sec vrename" aria-label="Rename" title="${renameTitle(v)}">✎</button><button class="sm sec vhide" title="${hideTitle(v)}">${v.hidden ? 'Unhide' : 'Hide'}</button>
       ${v.holds?.length ? `<button class="sm sec vholds" aria-pressed="${b.editVid === v.tag && !b.editGroup}" title="${HOLDS_TITLE}">${b.editVid === v.tag && !b.editGroup ? 'Done' : 'Holds'}</button>` : ''}` : ''}
       ${mayBeta() && !ch && onLine(v).length ? `<button class="sm sec vcopy" title="Copy its holds to a set of beta${account ? ' of your own' : ''}, to change">Copy</button>` : ''}
-      ${!ch && v.play ? `<a class="vplay" href="${esc(v.play)}" target="_blank" rel="noopener" title="Play it here, from just before its send (or its first go shown). Ctrl-click (⌘ on a Mac): open it in a tab of its own">▶</a>` : ''}${ch || !v.url || uploadedVideo(v.url) ? '' : `<a class="vplay" href="${esc(videoAt(v.url, videoStart(v)))}" target="_blank" rel="noopener" title="${ytId(v.url) ? 'Play it here, from just before its send (or its first go shown). Ctrl-click (⌘ on a Mac): open it on YouTube there' : 'Open the video'}">▶</a>`}${bodySlot(bodied.has(v.url))}</div>${editor && !ch && b.editVid === v.tag && !b.editGroup ? holdListHtml(v) : ''}`).join(''); }
+      ${!ch && v.play ? `<a class="vplay" href="${esc(v.play)}" target="_blank" rel="noopener" title="Play it here, from just before its send (or its first go shown). Ctrl-click (⌘ on a Mac): open it in a tab of its own">▶</a>` : ''}${ch || !v.url || uploadedVideo(v.url) ? '' : `<a class="vplay" href="${esc(videoAt(v.url, videoStart(v)))}" target="_blank" rel="noopener" title="${ytId(v.url) ? 'Play it here, from just before its send (or its first go shown). Ctrl-click (⌘ on a Mac): open it on YouTube there' : 'Open the video'}">▶</a>`}${member || mg ? '' : shareSlot(bodied.has(v.url) && playsHere(v))}${bodySlot(bodied.has(v.url))}</div>${editor && !ch && b.editVid === v.tag && !b.editGroup ? holdListHtml(v) : ''}`).join(''); }
   if (ch?.replica) {
     const all = chosenHolds(b), kept = all.filter(h => !ch.left.has(h.id));
     el.innerHTML += `<div class="row"><button class="sm go"${kept.length ? '' : ' disabled'}>${kept.length ? `Set ${kept.length === all.length ? `all ${n(all.length)}` : `${kept.length} of ${n(all.length)}`}` : 'Tap holds to put them back'}</button>
@@ -9242,6 +9251,7 @@ function renderBetaVids(){
     row.querySelector('.vholds')?.addEventListener('click', () => editHolds(b, tag, mv.filter(m => m.holds?.length).map(m => m.tag)));
     wireHoldLists(row, b);
     row.querySelector('.gplay')?.addEventListener('click', () => playGroup(b, tag));
+    row.querySelector('.vshare')?.addEventListener('click', ev => shareLink(mv[0].name || mv[0].title || 'Beta', betaLink(b, tag, mv), ev.currentTarget));
     row.onclick = ev => {
       if (ch || ev.target.closest('input, a, button')) return;
       b.focus = b.focus === tag ? null : tag;
@@ -9264,6 +9274,7 @@ function renderBetaVids(){
     row.querySelector('.vholds')?.addEventListener('click', () => editHolds(b, tag));
     wireHoldLists(row, b);
     row.querySelector('.dbg')?.addEventListener('click', () => openBetaDebug(tag));
+    row.querySelector('.vshare')?.addEventListener('click', ev => shareLink(v.name || v.title || 'Beta', betaLink(b, tag, [v]), ev.currentTarget));
     row.querySelector('.vplay')?.addEventListener('click', ev => {
       if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button || !ytId(v.url) && !fileLink(v)) return;     // opened in a new tab, as a link is
       ev.preventDefault(); holdCycle = null; playQueue = null; playVideo(v, videoStart(v));
@@ -10150,6 +10161,34 @@ function fileRow(b, v){
 const headTag = (b, v) => v.into && b?.found?.videos?.some(x => x.tag === v.into) ? v.into : v.tag;
 const mergedWith = (b, v) => { const h = headTag(b, v), all = b?.found?.videos || []; return all.some(x => x.into === h) ? all.filter(x => headTag(b, x) === h) : [v]; };
 const playsHere = v => !!(ytId(v.url) || fileLink(v));
+// A link to a row of beta (its videos vs, under the head tag): its climb's (the first of its climbs this mesh is of; for
+// a video tied to none, the mesh's, where it's of one), which opens that climb's newest mesh, else this mesh's own;
+// ?beta= plays it there (openBetaLink()). A video's tag is of its address alone, the same on every mesh it's beta for.
+function betaLink(b, tag, vs){
+  const m = meshesById[b.mid], all = [...(m?.climbs || []), ...(m?.boulder_climbs || [])];
+  let ids = [...new Set(vs.flatMap(v => v.climbs || []))];
+  if (!ids.length) ids = Object.keys(b.climbs || {}).length === 1 ? Object.keys(b.climbs) : m && soleClimb(m) ? [soleClimb(m).id] : [];
+  const c = ids.map(id => all.find(x => x.id === id && x.slug)).find(Boolean);
+  const u = new URL(c?.slug ? `/c/${c.slug}` : exactLink(b.mid), location.origin);
+  u.searchParams.set('beta', tag);
+  return u.href;
+}
+// A beta link's video (?beta=<tag>), once its mesh is in view: its beta opened, and it played beside the view as its row's
+// ▶ plays it (its merged videos' send first), the climber's body shown and the view following
+async function openBetaLink(tag){
+  const mid = shownMesh;
+  if (!mid || !/^[0-9a-f]{8}$/.test(tag)) return;
+  if (betaState?.mid !== mid) await startBeta(mid);
+  const b = betaState, v = b?.mid === mid && b.found?.videos?.find(x => x.tag === tag);
+  if (shownMesh !== mid) return;
+  if (!v) return toast('That video isn\'t beta for this mesh (yet): its beta may still be being found', 8000);
+  if (!mergedWith(b, v).some(playsHere)) return toast(uploadedVideo(v.url) ? 'Its uploader hasn\'t made that video public' : 'That video can\'t be played here', 8000);
+  for (const x of mergedWith(b, v)) b.shown.add(x.tag);
+  b.focus = headTag(b, v);
+  bodyState.on = true; bodyFollow(true);
+  drawBeta();
+  playGroup(b, headTag(b, v));
+}
 // The videos a merged row's ▶ plays one after another (playGroup()), by tag: those of its merged videos with holds
 // shown (one where beta found no go, its holds all off, left out), or all of them where none has. Only they carry the
 // player on to the next, and the holds, Body and Follow over from one to the next. null: a video played by itself
@@ -10281,6 +10320,7 @@ const ofOtherClimb = ids => { const c = ytClimbs(); return !!c?.length && !!ids.
 // being edited, nor while Debug is open on it (debugTick() picks them out itself). The video playing, or null.
 const YT_HELD = .25;      // a contact counts from this long (s) before it to this long after
 const YT_GO_OPACITY = .6, YT_REST_OPACITY = .25;
+const YT_HELD_GROW = 1.2;     // a held hold's ring reaches this much further out, its hole the same (ringMaterial())
 const ytAligned = () => ytClimbs() && !betaState.editVid && !(dbg && ytOn(dbg.data.url)) ? yt.v : null;
 function ytGo(v, t){
   const goes = Array.isArray(v.attempts) ? v.attempts : [];
@@ -10305,8 +10345,9 @@ function ytGoHolds(){
     // held, coloured by what's on it now: a hand hold a foot is on (a high step, a match) as a foot, not a third hand
     const base = r.userData.role, feet = held && on.every(c => c.limb?.[1] === 'f'), hands = held && on.every(c => c.limb?.[1] === 'h');
     const color = ROLES[feet && base === 'hand' ? 'foot' : hands && base === 'foot' ? 'hand' : base]?.color;
-    if (r.visible !== shown || r.material.opacity !== opacity || (r.userData.boost || 1) !== 1 || color && r.userData.shade !== color) {
-      r.visible = shown; r.material.opacity = opacity; r.userData.boost = 1; changed = true;
+    const grow = held ? YT_HELD_GROW : 1;
+    if (r.visible !== shown || r.material.opacity !== opacity || (r.userData.boost || 1) !== 1 || (r.userData.grow || 1) !== grow || color && r.userData.shade !== color) {
+      r.visible = shown; r.material.opacity = opacity; r.userData.boost = 1; r.userData.grow = grow; changed = true;
       if (color) { r.material.color.set(color); r.userData.shade = color; }
     }
   }
@@ -10329,8 +10370,11 @@ const BODY_MARGIN = 1;      // seconds before and after a go it still shows
 const bodyState = { mid: null, goes: null, asked: false, data: new Map(), group: null, parts: null, on: true, shown: null,
                     follow: true, lens: null };     // lens: the view's own fov, while the video's is in its place
 try { bodyState.on = localStorage.getItem('bodyOff') !== '1'; } catch {}
+// Drawn after the holds' rings (BODY_ORDER), so that they're always under it: its solid parts too, drawn with the
+// see-through ones (transparent) so they come after the rings, which are
+const BODY_ORDER = 5;
 const BODY_MATS = (() => {
-  const m = (color, opacity = .8) => new THREE.MeshStandardMaterial({ color, roughness: .8, transparent: opacity < 1, opacity, depthWrite: opacity >= 1 });
+  const m = (color, opacity = .8) => new THREE.MeshStandardMaterial({ color, roughness: .8, transparent: true, opacity, depthWrite: opacity >= 1 });
   return { skin: m(0x8fa3c4, .72), l: m(0x5b8fd6), r: m(0xa66bc4), shoe: m(0xf5c400, 1), sole: m(0x1b1b1b, 1), strap: m(0x2c2c2c, 1) };
 })();
 const BODY_GEO = { cyl: new THREE.CylinderGeometry(1, 1, 1, 12, 1, true), ball: new THREE.SphereGeometry(1, 14, 10),
@@ -10394,6 +10438,7 @@ function bodyBuild(){
     stub: { lh: bodySeg(g, M.l), rh: bodySeg(g, M.r) },
     shoes: [0, 1].map(() => bodyShoe(g)) };
   parts.head.userData.beta = true; g.add(parts.head);
+  g.traverse(o => { o.renderOrder = BODY_ORDER; });
   return { g, parts };
 }
 // a frame of a go at time t: the two frames about it mixed, joints and hands; null outside it
@@ -10861,7 +10906,7 @@ function liftRings(){
   for (const r of betaState.rings) {
     const { at, size } = r.userData, d = eye.distanceTo(at), lift = Math.min(r.userData.lift, d / 2);
     r.position.copy(eye).sub(at).setLength(lift).add(at);
-    r.scale.setScalar(size * (r.userData.boost || 1) * (d - lift) / d);     // nearer by `lift`, so smaller by as much: the same on screen
+    r.scale.setScalar(size * (r.userData.boost || 1) * (r.userData.grow || 1) * (d - lift) / d);     // nearer by `lift`, so smaller by as much: the same on screen
     r.userData.far = d;
   }
   fillRings(betaState);
@@ -10870,20 +10915,26 @@ function liftRings(){
 // kept a laptop busy while beta showed (Dec 2026). So the sprites stay, unseen, for what's asked of them (picking,
 // their colour, opacity, size and whether they show), and each kind's are drawn at once, by an InstancedMesh of quads
 // turned to face the camera, as sprites are, from what liftRings() leaves the sprites at, furthest first.
+// A ring grown (userData.grow: a hold held while its video plays) is drawn that much bigger with its hole kept the
+// same size: the texture stretched out from the hole's edge (RING_HOLE) to the quad's.
+const RING_HOLE = .35;      // the rings' holes' radius, of their textures' width (ringTexture(): 45 of 128 for found)
 const RING_QUAD = new THREE.PlaneGeometry(1, 1);
 const ringMaterials = {};
 function ringMaterial(kind){
   if (ringMaterials[kind]) return ringMaterials[kind];
   const m = new THREE.MeshBasicMaterial({ map: RING[kind], transparent: true, depthWrite: false });
   m.onBeforeCompile = sh => {
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float ringOpacity;\nvarying float vRingOpacity;')
-      .replace('#include <project_vertex>', `vRingOpacity = ringOpacity;
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float ringOpacity;\nattribute float ringGrow;\nvarying float vRingOpacity;\nvarying float vRingGrow;')
+      .replace('#include <project_vertex>', `vRingOpacity = ringOpacity; vRingGrow = ringGrow;
         vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
         mat4 ringWorld = modelMatrix * instanceMatrix;
         mvPosition.xy += position.xy * vec2(length(ringWorld[0].xyz), length(ringWorld[1].xyz));
         gl_Position = projectionMatrix * mvPosition;`);
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vRingOpacity;')
-      .replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.a *= vRingOpacity;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vRingOpacity;\nvarying float vRingGrow;')
+      .replace('#include <map_fragment>', `vec2 ringD = vMapUv - .5; float ringR = length(ringD), ringIn = ${RING_HOLE} / vRingGrow;
+        float ringTo = ringR < ringIn ? ringR * vRingGrow : ${RING_HOLE} + (ringR - ringIn) * (.5 - ${RING_HOLE}) / (.5 - ringIn);
+        diffuseColor *= texture2D(map, .5 + (ringR > 0. ? ringD * (ringTo / ringR) : ringD));
+        diffuseColor.a *= vRingOpacity;`);
   };
   return ringMaterials[kind] = m;
 }
@@ -10894,6 +10945,7 @@ function batchRings(b){
     if (!rings.length) continue;
     const geo = RING_QUAD.clone();
     geo.setAttribute('ringOpacity', new THREE.InstancedBufferAttribute(new Float32Array(rings.length), 1));
+    geo.setAttribute('ringGrow', new THREE.InstancedBufferAttribute(new Float32Array(rings.length).fill(1), 1));
     const mesh = new THREE.InstancedMesh(geo, ringMaterial(kind), rings.length);
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     mesh.setColorAt(0, new THREE.Color());
@@ -10906,12 +10958,13 @@ const ringMatrix = new THREE.Matrix4(), ringTurn = new THREE.Quaternion();
 function fillRings(b){
   for (const { mesh, rings } of b.batches || []) {
     const shown = rings.filter(r => r.visible).sort((p, q) => q.userData.far - p.userData.far), op = mesh.geometry.attributes.ringOpacity;
+    const gr = mesh.geometry.attributes.ringGrow;
     shown.forEach((r, i) => {
       mesh.setMatrixAt(i, ringMatrix.compose(r.position, ringTurn, r.scale));
-      mesh.setColorAt(i, r.material.color); op.array[i] = r.material.opacity;
+      mesh.setColorAt(i, r.material.color); op.array[i] = r.material.opacity; gr.array[i] = r.userData.grow || 1;
     });
     mesh.count = shown.length;
-    mesh.instanceMatrix.needsUpdate = mesh.instanceColor.needsUpdate = op.needsUpdate = true;
+    mesh.instanceMatrix.needsUpdate = mesh.instanceColor.needsUpdate = op.needsUpdate = gr.needsUpdate = true;
   }
 }
 function dropBetaGroup(){
