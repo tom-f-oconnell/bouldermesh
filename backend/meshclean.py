@@ -8,7 +8,8 @@ made on request.
   cleanup.json        the pieces, which are hidden, and the rule used
   cleanup_faces.bin   the piece of every face, in the order of the GLB's primitives (put in a new order with the GLB's
                       faces when texturing again brings them back in another: reorder())
-  cleanup.undo/       the cleanup as it was before each of the last UNDO_KEEP changes, to undo them
+  cleanup.undo/       the cleanup as it was before each of the last UNDO_KEEP changes, to undo them, with who made each
+                      (changes_by()), where said
   cleanup.history/    the cleanup as it was before each change through the site, by a key the server's log of
                       changes gives it (keep()), for the owner to put back (restore()); never pruned
   mesh.cleaned.glb    made when a cleaned download is asked for
@@ -21,11 +22,13 @@ design.md has the measurements behind the rule.
 from __future__ import annotations
 
 import base64
+import contextlib
 import copy
 import importlib.util
 import json
 import shutil
 import struct
+import threading
 import time
 import zlib
 from pathlib import Path
@@ -565,6 +568,28 @@ def install(mesh_dir: Path, came: Path, faces: int) -> dict:
     return record
 
 
+_by = threading.local()
+
+
+@contextlib.contextmanager
+def changes_by(who: dict | None):
+    """Changes made within (in this thread) are noted with their undo steps as who's ({"key", "name"}), for last_by()."""
+    was, _by.who = getattr(_by, "who", None), who
+    try:
+        yield
+    finally:
+        _by.who = was
+
+
+def last_by(mesh_dir: Path) -> dict | None:
+    """Who made the change undo() would take back ({"key", "name"}, as changes_by() said); None if not said, or none."""
+    steps = _undo_steps(mesh_dir)
+    try:
+        return json.loads((mesh_dir / UNDO_DIR / f"{steps[-1]}.by").read_text()) if steps else None
+    except (OSError, ValueError):
+        return None
+
+
 def _undo_steps(mesh_dir: Path) -> list[int]:
     d = mesh_dir / UNDO_DIR
     return sorted(int(p.name[:-5]) for p in d.glob("*.json") if p.name[:-5].isdigit()) if d.is_dir() else []
@@ -576,11 +601,17 @@ def _remember(mesh_dir: Path) -> None:
     if record is None:
         return
     steps = _undo_steps(mesh_dir)
-    _store(mesh_dir, record, mesh_dir / UNDO_DIR, str(steps[-1] + 1 if steps else 1))
-    d = mesh_dir / UNDO_DIR
+    name, d = str(steps[-1] + 1 if steps else 1), mesh_dir / UNDO_DIR
+    by = getattr(_by, "who", None)
+    if by:
+        d.mkdir(exist_ok=True)
+        (d / f"{name}.by").write_text(json.dumps(by))
+    else:
+        (d / f"{name}.by").unlink(missing_ok=True)
+    _store(mesh_dir, record, d, name)
     for old in steps[:max(0, len(steps) + 1 - UNDO_KEEP)]:
-        (d / f"{old}.json").unlink(missing_ok=True)
-        (d / f"{old}.labels.z").unlink(missing_ok=True)
+        for suffix in (".json", ".labels.z", ".by"):
+            (d / f"{old}{suffix}").unlink(missing_ok=True)
 
 
 def _store(mesh_dir: Path, record: dict, d: Path, name: str) -> None:
@@ -647,6 +678,7 @@ def undo(mesh_dir: Path) -> dict:
     record = _put_back(mesh_dir, d, str(steps[-1]))
     (d / f"{steps[-1]}.json").unlink()
     (d / f"{steps[-1]}.labels.z").unlink(missing_ok=True)
+    (d / f"{steps[-1]}.by").unlink(missing_ok=True)
     return record
 
 

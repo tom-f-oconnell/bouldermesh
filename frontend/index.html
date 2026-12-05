@@ -483,7 +483,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     max-width:min(280px,calc(100% - 32px));padding:12px 14px;border-radius:10px;background:color-mix(in srgb,var(--panel) 85%,transparent);
     border:1px solid var(--line);text-align:center;font-size:13px} #vbusy[hidden]{display:none}
   #vbusy .spin{width:32px;height:32px;border-radius:50%;border:3px solid var(--line);border-top-color:var(--acc);animation:spin .8s linear infinite}
-  #vbusy small{color:var(--mute)}
+  #vbusy small{color:var(--mute)} #vbusy button{pointer-events:auto}
   #stroke polyline,#stroke polygon{fill:none;stroke:var(--acc);stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round}
   #stroke polygon{fill:color-mix(in srgb,var(--acc) 15%,transparent);stroke-dasharray:6 4}
   #nearby{position:absolute;top:12px;right:12px;z-index:4;width:min(370px,calc(100% - 24px));max-height:calc(100% - 70px);overflow:auto;
@@ -1358,14 +1358,14 @@ function parseHeight(text){
 const heightField = cm => cm == null ? '' : imperial() ? fmtHeight(cm).replace('′', "'").replace('″', '"') : String(Math.round(cm));
 if (!embedMode) try { token = localStorage.getItem('bm_token'); } catch {}
 const api = async (url, opt={}) => {
-  if (opt.json) { opt.body = JSON.stringify(opt.json); opt.headers = {'Content-Type':'application/json'}; delete opt.json; }
+  if (opt.json) { opt.body = JSON.stringify(opt.json); opt.headers = { ...(opt.headers || {}), 'Content-Type': 'application/json' }; delete opt.json; }
   if (!editor && opt.method && opt.method !== 'GET' && !accountMay(url)) throw new Error(viewOnlyNote());
   if (token) opt.headers = { ...(opt.headers || {}), Authorization: 'Bearer ' + token };
   if (opt.sent) return apiSend(url, opt);
   const r = await fetch(url, opt);
   const j = await (opt.got ? readBody(r, opt.got) : r.json()).catch(()=>({}));
   if (APP && r.status === 503) throw new TypeError('no connection');     // the apps' copy kept for no signal answers so
-  if (!r.ok) throw new Error(j.error || r.statusText);
+  if (!r.ok) throw Object.assign(new Error(j.error || r.statusText), { status: r.status, body: j });
   return j;
 };
 // A response's JSON, saying how much of it has come as it comes: got(bytes, total, done), total from X-File-Size (its
@@ -2911,7 +2911,7 @@ const hiddenMaterial = new THREE.MeshBasicMaterial({ color: 0xff5544, transparen
 // if the server has none to give, {record} for one deleted, {error} if they wouldn't load, else {record, all}
 async function fetchPieces(id, lod = null, v = null){
   try {
-    const res = await fetch(`/api/meshes/${id}/cleanup`);
+    const res = await fetch(`/api/meshes/${id}/cleanup`, token ? { headers: { Authorization: 'Bearer ' + token } } : {});   // an editor's: who made the last change
     if (res.status === 404) return { never: true };     // an upload, which is only cleaned up if asked
     if (!res.ok) return { none: true };
     const record = await res.json();
@@ -2958,6 +2958,7 @@ async function attachPieces(gltf, id, lod = null, v = null, got = null){
       if (!o.geometry.attributes.normal) o.geometry.computeVertexNormals();   // while all of it is there, for a grey material
       parts.push({ mesh: o, faces: o.geometry.index.array, labels: slice.labels, start: slice.start });
     });
+    if (pieces && pieces.id !== id) letGo();     // another mesh: this one's claim let go
     pieces = { id, record, parts, editing: false, lod, total: all.length };     // onHidden: onHiddenFace()'s answers
     applyPieces();
     if (!mayEditMesh(id)) slimPieces();
@@ -3048,7 +3049,7 @@ function renderPieces(){
     el.querySelector('.edit').onclick = () => {     // the view stays as it is: See everything frames it all
       if (pieces.slim) return viewMesh(pieces.id);     // opened as a visitor: again, with what editing needs (slimPieces())
       if (tiling) { stopTiles(); showDetail(''); }    // edited on the copy (the preview), not tiles: after, they come back
-      pieces.editing = true; applyPieces(); renderPieces();
+      pieces.editing = true; applyPieces(); renderPieces(); checkClaim();
     };
     return;
   }
@@ -3057,10 +3058,11 @@ function renderPieces(){
   el.innerHTML = `<div class="phead"><div class="narrow">${pieces.busy ? `<b>${esc(busyText())}</b>` : pieces.pending ? '<b>A machine is working out your last change…</b>' : esc(TOOLS[editTool].help)}</div><button class="sm done">Done</button></div>
     <div class="row"><span class="seg tools">${tools}</span></div>${editTool === 'hide' ? `<div class="row narrow"><label title="Also hide the faces behind the nearest surface, inside the line"><input type="checkbox" class="behind" ${hideBehind ? 'checked' : ''}> and what's behind</label></div>` : ''}
     ${needsAll ? '<div class="row narrow"><small>This needs every face, and only a simplified copy is loaded.</small><button class="sm sec all">Load all faces</button></div>' : ''}
-    <div class="row narrow"><button class="sm sec undo" ${r.undo && !editBusy() ? '' : 'disabled'} title="Take back the last change">Undo</button><button class="sm sec fit">See everything</button><button class="sm sec redo" ${off}>Back to automatic</button><button class="sm sec del" ${off} title="Show the whole mesh again. Its files were never changed.">Remove cleanup</button></div>
+    <div class="row narrow"><button class="sm sec undo" ${r.undo && r.undo_mine !== false && !editBusy() ? '' : 'disabled'} title="${r.undo_mine === false ? `The last change was ${esc(r.undo_by || 'someone else')}'s: only they can undo it` : 'Take back the last change'}">Undo</button><button class="sm sec fit">See everything</button><button class="sm sec redo" ${off}>Back to automatic</button><button class="sm sec del" ${off} title="Show the whole mesh again. Its files were never changed.">Remove cleanup</button></div>
     <div class="foldrow narrow">${what}${head}</div>${!open ? '' : `<div class="list">${r.pieces.slice(0, 200).map(p => `<span>${hide.has(p.id) ? '<s>' : ''}${pieceLabel(p)}${hide.has(p.id) ? '</s>' : ''}</span><button class="sm sec" data-piece="${p.id}" ${off}>${hide.has(p.id) ? 'Show' : 'Hide'}</button>`).join('')}</div>`}`;
   bindFold();
   el.querySelector('.done').onclick = () => {
+    letGo();
     pieces.editing = false; clearMarked(); applyPieces(); renderPieces(); refreshMeshes();
     const d = detailLoad;
     if (d?.id === pieces.id && d.pk.tiles && !tiling && !d.fetching && d.lod !== 'full') moreDetail(d);
@@ -3076,20 +3078,92 @@ function renderPieces(){
 }
 // While a change to the stray pieces is being made here, or a machine is working one out, no other may start: the
 // server refuses some, and drops a machine's answer if the cleanup changed meanwhile. The view can still be moved.
-const editBusy = () => !!(pieces?.busy || pieces?.pending);
+// Others editing it too: an editor's first change claims the stray pieces for that tab, until 5 minutes after its last
+// change or Done (the server's claim_cleanup()); meanwhile others' changes wait, told whose it is (pieces.claim, asked for
+// every CLAIM_POLL ms while editing), and copies changed meanwhile are loaded again.
+const editBusy = () => !!(pieces?.busy || pieces?.pending || pieces?.claim);
 const busyText = () => typeof pieces?.busy === 'string' ? pieces.busy : 'Working on it…';
+const CLAIM_POLL = 15000;
+const EDIT_TAB = (() => {      // this tab, across reloads, so that a reload isn't kept out by its own claim
+  try {
+    let t = sessionStorage.getItem('bm_edit_tab');
+    if (!t) sessionStorage.setItem('bm_edit_tab', t = Math.random().toString(36).slice(2) + Date.now().toString(36));
+    return t;
+  } catch { return Math.random().toString(36).slice(2); }
+})();
+const claimWho = c => c.yours ? 'You, in another tab,' : c.name;
 function syncBusy(){
   let el = $('#vbusy');
   if (!el) { el = document.createElement('div'); el.id = 'vbusy'; el.hidden = true; vEl.appendChild(el); }
   const on = !!pieces?.editing && !pieces.deleted && editBusy();
   el.hidden = !on;
-  if (on) el.innerHTML = `<div class="spin"></div><b>${esc(pieces.busy ? busyText() : 'A machine is working out your last change…')}</b>`
+  if (!on) return;
+  const c = !pieces.busy && !pieces.pending && pieces.claim;
+  if (c) {
+    const secs = Date.now() / 1000 - c.since, left = Math.max(1, Math.ceil((c.until - Date.now() / 1000) / 60));
+    const mins = secs < 60 ? 'under a minute' : plural(Math.round(secs / 60), 'minute');
+    el.innerHTML = `<b>${esc(claimWho(c))} ${c.yours ? 'are' : 'is'} editing its stray pieces</b><small>${c.pending ? 'A machine is working out their last change. ' : ''}`
+      + `For ${mins} so far. You can make changes once ${c.yours ? 'that tab is' : 'they\'re'} done${c.pending ? '' : `, or in ${plural(left, 'minute')} at most if nothing more is changed`}; you can still move the view.</small>`
+      + (isOwner() && !c.pending ? '<button class="sm sec take">Take over</button>' : '');
+    el.querySelector('.take')?.addEventListener('click', takeOver);
+    return;
+  }
+  el.innerHTML = `<div class="spin"></div><b>${esc(pieces.busy ? busyText() : 'A machine is working out your last change…')}</b>`
     + (pieces.busy ? '' : '<small>This mesh is too big to change on the server, so it takes a few minutes. It shows here once done; you can still move the view.</small>');
 }
 function waitTurn(){
   if (!editBusy()) return false;
-  toast('Wait until the last change is done', 3000);
+  const c = !pieces.busy && !pieces.pending && pieces.claim;
+  toast(c ? `${claimWho(c)} ${c.yours ? 'are' : 'is'} editing its stray pieces: wait until ${c.yours ? 'that\'s' : 'they\'re'} done` : 'Wait until the last change is done', 4000);
   return true;
+}
+const claimUrl = id => `/api/meshes/${id}/cleanup/claim`;
+// Who has it claimed, if another; and the cleanup loaded again if it changed since this copy's
+async function checkClaim(){
+  const p = pieces;
+  if (!p?.editing || p.deleted || document.hidden) return;
+  let got;
+  try { got = await api(claimUrl(p.id), { headers: { 'X-Edit-Tab': EDIT_TAB } }); } catch { return; }
+  if (pieces !== p) return;
+  const was = JSON.stringify(p.claim || null);
+  p.claim = got.claim && !got.claim.you ? got.claim : null;
+  if (got.stamp && p.record.stamp && got.stamp !== p.record.stamp && !p.busy && !p.pending) {
+    try { await useRecord(await api(`/api/meshes/${p.id}/cleanup`)); } catch {}
+  } else if (JSON.stringify(p.claim) !== was) renderPieces();
+  else syncBusy();
+}
+setInterval(checkClaim, CLAIM_POLL);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkClaim(); });
+// This tab's claim let go (Done, or the tab closing), for others to edit at once
+function letGo(){
+  if (!pieces?.mine || pieces.deleted) return;
+  pieces.mine = false;
+  fetch(claimUrl(pieces.id), { method: 'POST', keepalive: true, body: JSON.stringify({ release: true }),
+    headers: { 'Content-Type': 'application/json', 'X-Edit-Tab': EDIT_TAB, ...(token ? { Authorization: 'Bearer ' + token } : {}) } }).catch(() => {});
+}
+addEventListener('pagehide', letGo);
+async function takeOver(){
+  const c = pieces?.claim;
+  if (!c || !await askDanger(`Take over from ${c.yours ? 'your other tab' : c.name}?`,
+    `${c.yours ? 'That tab' : c.name} won't be able to make changes until you're done. Their changes so far stay.`, 'Take over')) return;
+  try { await api(claimUrl(pieces.id), { method: 'POST', json: { take: true }, headers: { 'X-Edit-Tab': EDIT_TAB } }); }
+  catch (e) { return toast(e.message, 5000); }
+  pieces.claim = null; pieces.mine = true;
+  try { await useRecord(await api(`/api/meshes/${pieces.id}/cleanup`)); } catch (e) { toast(e.message, 5000); renderPieces(); }
+}
+// A change to the cleanup, sent saying which tab and which copy of it it was made on: refused if another has it
+// claimed (told whose), or if it changed meanwhile (loaded again)
+async function cleanupApi(url, opt = {}){
+  const p = pieces;
+  try {
+    const got = await api(url, { ...opt, headers: { ...(opt.headers || {}), 'X-Edit-Tab': EDIT_TAB, ...(p?.record?.stamp ? { 'X-Cleanup-Base': p.record.stamp } : {}) } });
+    if (p) { p.mine = true; p.claim = null; }
+    return got;
+  } catch (e) {
+    if (e.status === 409 && e.body?.claim && pieces === p) { p.claim = e.body.claim.you ? null : e.body.claim; renderPieces(); }
+    if (e.status === 409 && e.body?.stale && pieces === p) { try { await useRecord(await api(`/api/meshes/${p.id}/cleanup`)); } catch {} }
+    throw e;
+  }
 }
 // fn while busy saying what, with the editor's other changes held back meanwhile (editBusy())
 async function editStep(what, fn){
@@ -3104,12 +3178,12 @@ function togglePiece(id){
   return editStep('Changing what\'s hidden…', async () => {
     const hide = new Set(pieces.record.removed);
     hide.has(id) ? hide.delete(id) : hide.add(id);
-    pieces.record = await api(`/api/meshes/${pieces.id}/cleanup`, { method: 'PATCH', json: { removed: [...hide] } }); applyPieces();
+    pieces.record = await cleanupApi(`/api/meshes/${pieces.id}/cleanup`, { method: 'PATCH', json: { removed: [...hide] } }); applyPieces();
   });
 }
 function deleteCleanup(){
   return editStep('Removing the cleanup…', async () => {
-    const rec = await api(`/api/meshes/${pieces.id}/cleanup`, { method: 'DELETE' });
+    const rec = await cleanupApi(`/api/meshes/${pieces.id}/cleanup`, { method: 'DELETE' });
     pieces.record.removed = []; pieces.editing = false; applyPieces();
     pieces = { id: pieces.id, deleted: true, undo: rec.undo }; frameMain(); renderPieces(); refreshMeshes();
   });
@@ -3149,7 +3223,7 @@ async function waitPending(id){
   }
 }
 function undoCleanup(){
-  return editStep('Undoing…', async () => useRecord(await api(`/api/meshes/${pieces.id}/cleanup/undo`, { method: 'POST' })));
+  return editStep('Undoing…', async () => useRecord(await cleanupApi(`/api/meshes/${pieces.id}/cleanup/undo`, { method: 'POST' })));
 }
 
 // ---- cutting a mesh, and hiding or showing an area of it, by drawing on the view while its cleanup is edited.
@@ -3212,7 +3286,7 @@ async function finishStroke(s){
     await new Promise(r => requestAnimationFrame(() => setTimeout(r)));    // the panel says so before the work starts
     const chosen = chooseFaces(op, s.points);
     if (!chosen.count) throw new Error(op === 'cut' ? 'That line didn\'t cross the mesh' : op === 'hide' ? 'No shown faces there' : 'No hidden faces there');
-    const rec = await api(`/api/meshes/${pieces.id}/cleanup/edit`, { method: 'POST',
+    const rec = await cleanupApi(`/api/meshes/${pieces.id}/cleanup/edit`, { method: 'POST',
       json: { op, lod: pieces.lod, count: pieces.total, faces: await gzipBase64(chosen.bits),
         ...(chosen.left ? { left: await gzipBase64(chosen.left), right: await gzipBase64(chosen.right) } : {}) } });
     pieces.busy = false;
@@ -3499,7 +3573,7 @@ async function redoCleanup(){
     try { await api(`/api/meshes/${id}/cleanup`, { method: 'POST' }); } catch (e) { return toast(e.message, 5000); }
     await refreshMeshes(); return viewMesh(id);
   }
-  if (await editStep('Finding its stray pieces again…', () => api(`/api/meshes/${id}/cleanup`, { method: 'POST' })) === undefined) return;
+  if (await editStep('Finding its stray pieces again…', () => cleanupApi(`/api/meshes/${id}/cleanup`, { method: 'POST' })) === undefined) return;
   await refreshMeshes(); viewMesh(id);
 }
 let pressedAt = null;

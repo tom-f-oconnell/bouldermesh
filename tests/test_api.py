@@ -599,6 +599,50 @@ def run(B: str, tmp: Path) -> None:
         assert st == 200 and rec["removed"] == [1] and not rec.get("deleted"), "removing it can be undone"
         assert req(B, "POST", "/api/meshes/000000000000/cleanup/undo", {})[0] == 404
         print("cleanup edits OK")
+
+        # --- who is editing: a tab's first change claims the cleanup; another tab's changes are refused, saying so, until
+        # it's let go; a change made on an old copy is refused; Undo takes back only one's own changes
+        def tabbed(method, path, body, tab, base=None):
+            headers = {"Content-Type": "application/json", "X-Edit-Tab": tab, **({"X-Cleanup-Base": base} if base is not None else {})}
+            r = urllib.request.Request(B + path, data=json.dumps(body).encode(), headers=headers, method=method)
+            try:
+                with urllib.request.urlopen(r) as resp:
+                    return resp.status, json.loads(resp.read() or b"{}")
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read() or b"{}")
+        claim = f"/api/meshes/{mid}/cleanup/claim"
+        st, rec = req(B, "POST", f"/api/meshes/{mid}/cleanup", {})
+        assert st == 200 and rec["stamp"], rec
+        stamp = rec["stamp"]
+        assert tabbed("POST", claim, {"release": True}, "")[1]["claim"] is None, "the changes above, let go"
+        assert tabbed("GET", claim, None, "a")[1]["claim"] is None, "opening the editor claims nothing"
+        st, got = tabbed("PATCH", f"/api/meshes/{mid}/cleanup", {"removed": []}, "a", stamp)
+        assert st == 200 and got["stamp"] != stamp, got
+        st, seen = tabbed("GET", claim, None, "b")
+        assert seen["claim"]["yours"] and not seen["claim"]["you"] and seen["stamp"] == got["stamp"], seen
+        assert tabbed("GET", claim, None, "a")[1]["claim"]["you"]
+        st, bad = tabbed("PATCH", f"/api/meshes/{mid}/cleanup", {"removed": [1]}, "b", got["stamp"])
+        assert st == 409 and "another tab" in bad["error"] and bad["claim"]["yours"], bad
+        assert tabbed("POST", f"/api/meshes/{mid}/cleanup/edit", {"op": "cut", "faces": bits(cut), "count": 402}, "b")[0] == 409
+        assert tabbed("POST", claim, {"release": True}, "b")[1]["claim"]["name"], "only the claim's own tab lets it go"
+        assert tabbed("POST", claim, {"release": True}, "a")[1]["claim"] is None
+        st, bad = tabbed("PATCH", f"/api/meshes/{mid}/cleanup", {"removed": [1]}, "b", stamp)
+        assert st == 409 and bad.get("stale"), "made on a copy older than the one here"
+        st, rec = tabbed("PATCH", f"/api/meshes/{mid}/cleanup", {"removed": [1]}, "b", got["stamp"])
+        assert st == 200 and rec["undo_by"] == "the owner" and rec["undo_mine"], rec
+        assert tabbed("POST", claim, {"take": True}, "c")[1]["claim"]["you"], "the owner takes it over"
+        assert tabbed("PATCH", f"/api/meshes/{mid}/cleanup", {"removed": []}, "b")[0] == 409
+        tabbed("POST", claim, {"release": True}, "c")
+        server_side = tmp / "data" / "meshes" / mid / "cleanup.undo"
+        steps = sorted(server_side.glob("*.by"), key=lambda f: int(f.name[:-3]))
+        steps[-1].write_text(json.dumps({"key": "account:someone", "name": "Alex"}))
+        st, rec = req(B, "GET", f"/api/meshes/{mid}/cleanup")
+        assert rec["undo_by"] == "Alex" and not rec["undo_mine"], rec
+        st, bad = req(B, "POST", f"/api/meshes/{mid}/cleanup/undo", {})
+        assert st == 409 and "Alex's" in bad["error"], bad
+        steps[-1].unlink()
+        assert req(B, "POST", f"/api/meshes/{mid}/cleanup/undo", {})[0] == 200, "who made it not known: anyone may"
+        print("who is editing OK")
         st, _ = req(B, "DELETE", f"/api/meshes/{mid}")
         print("mesh cleanup routes OK")
     st, nomesh = req(B, "POST", "/api/meshes/000000000000/cleanup", {})

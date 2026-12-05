@@ -2137,6 +2137,70 @@ def clean_existing_meshes() -> None:
 
 _cleanup_lock = threading.Lock()    # held while a cleanup is changed from the API, so two changes at once don't mix
 
+# ---- who is editing a mesh's stray pieces: an editor's first change claims them, for that editor's tab, until
+# CLAIM_IDLE seconds after their last change (or while a change of theirs is worked out on a machine), Done, or their
+# tab's closing. Others' changes are refused meanwhile, saying whose the claim is, and so is any change made on a copy of
+# the cleanup older than the one here (its stamp, which the page sends as X-Cleanup-Base), so no one's changes are lost
+# unseen. Kept here only: a restart frees them, but for a machine's change, whose claim is kept with it.
+CLAIM_IDLE = 300
+_claims: dict[str, dict] = {}       # mesh id: {key, tab, name, since, at (its last change)}
+
+
+def editor_key(who: dict | None) -> str | None:
+    """Who someone is, for claims and undoing: an account (its id), or the site's owner (the editing token)."""
+    if not who:
+        return None
+    return f"account:{who['id']}" if who.get("id") else "owner" if who.get("role") == "owner" else None
+
+
+def cleanup_stamp(d: Path) -> str:
+    """A mesh's cleanup as it is now, in a few letters, which any change to it changes; "" if it has none."""
+    stamp = meshclean.record_stamp(d)
+    return hashlib.sha1(json.dumps(stamp).encode()).hexdigest()[:12] if stamp else ""
+
+
+def cleanup_claim(mid: str, d: Path, now: float | None = None) -> dict | None:
+    """Who has a mesh's cleanup claimed now: {key, tab, name, since, at, pending}, or None."""
+    now = now or time.time()
+    c, pending = _claims.get(mid), clean_pending(d)
+    by = (pending or {}).get("by")
+    if by:      # a machine is working out their change: theirs until it's done, and CLAIM_IDLE after (run_clean())
+        if not c or (c["key"], c["tab"]) != (by.get("key"), by.get("tab")):
+            c = _claims[mid] = {"key": by.get("key"), "tab": by.get("tab"), "name": by.get("name"),
+                                "since": pending.get("at") or now, "at": pending.get("at") or now}
+        return {**c, "pending": True}
+    if c and now - c["at"] < CLAIM_IDLE:
+        return {**c, "pending": False}
+    _claims.pop(mid, None)
+    return None
+
+
+def claim_view(c: dict | None, who: dict | None, tab: str) -> dict | None:
+    """A claim as the page is told of it: whose (name), whether it's this tab's (you) or the same editor's (yours),
+    since when, its last change (at), when it lapses (until), and whether a machine is working out its change."""
+    if not c:
+        return None
+    key = editor_key(who)
+    return {"name": c["name"], "you": c["key"] == key and c["tab"] == tab, "yours": c["key"] == key, "since": c["since"],
+            "at": c["at"], "until": c["at"] + CLAIM_IDLE, "pending": c["pending"]}
+
+
+def claim_cleanup(mid: str, d: Path, who: dict | None, tab: str, base: str | None) -> tuple[int, dict] | None:
+    """Claim a mesh's cleanup for a change by who in tab, made on the copy stamped base (if said): None if the change
+    may go ahead, else (the status, the answer) to refuse it with. Called with _cleanup_lock held."""
+    now = time.time()
+    c = cleanup_claim(mid, d, now)
+    if c and (c["key"], c["tab"]) != (editor_key(who), tab):
+        view = claim_view(c, who, tab)
+        name = "You, in another tab," if view["yours"] else c["name"]
+        return 409, {"error": f"{name} {'are' if view['yours'] else 'is'} editing this mesh's stray pieces: wait until "
+                              f"{'that' if view['yours'] else 'they'}'s done", "claim": view}
+    if base is not None and base != cleanup_stamp(d):
+        return 409, {"error": "Its stray pieces were changed meanwhile, by someone else: they've been loaded again, so try "
+                              "once more", "stale": True}
+    _claims[mid] = {"key": editor_key(who), "tab": tab, "name": who_name(who), "since": c["since"] if c else now, "at": now}
+    return None
+
 
 # ---- a big mesh's stray pieces worked out on machines that connect here (remote_job.py --task clean): its first
 # cleanup, and hand edits of it, which read the whole mesh (The Crack V4's 25.7M faces: ~9 GB, the server has 4)
@@ -2251,7 +2315,11 @@ def run_clean(key: str) -> bool:
                 return False
             if pending:
                 who = ACCOUNTS.get(pending["who"]) if pending.get("who") else None
+                if not who and (pending.get("by") or {}).get("key") == "owner":
+                    who = OWNER
                 changing_cleanup(who, mid, d, f"cleanup: {pending['op']} by hand", lambda: meshclean.install(d, back / "out", faces))
+                if mid in _claims:      # theirs a while longer, to see it and carry on
+                    _claims[mid]["at"] = time.time()
             else:
                 meshclean.install(d, back / "out", faces)
         s = meshclean.summary(meshclean.load(d))
@@ -2271,7 +2339,7 @@ def _clean_unpend(d: Path) -> None:
         (d / name).unlink(missing_ok=True)
 
 
-def clean_edit_far(who: dict | None, mid: str, d: Path, op: str, faces, side=None) -> dict:
+def clean_edit_far(who: dict | None, mid: str, d: Path, op: str, faces, side=None, tab: str = "") -> dict:
     """A hand edit of a cleanup too big to change here, kept to be applied on a machine (run_clean()): its answer,
     with pending. One at a time. A cut's sides (cut_sides()) are kept after its faces' bits, as a bit for each face on
     the left and then one for each on the right.
@@ -2288,18 +2356,24 @@ def clean_edit_far(who: dict | None, mid: str, d: Path, op: str, faces, side=Non
         return cleanup_answer(mid, meshclean.load(d), made=0)
     bits = [np.asarray(faces, bool)] + ([np.asarray(side) > 0, np.asarray(side) < 0] if side is not None else [])
     (d / CLEAN_PENDING_BITS).write_bytes(b"".join(np.packbits(b, bitorder="little").tobytes() for b in bits))
-    (d / CLEAN_PENDING).write_text(json.dumps({"op": op, "who": who["id"] if who else None, "base": meshclean.record_stamp(d), "at": time.time()}))
+    (d / CLEAN_PENDING).write_text(json.dumps({"op": op, "who": who["id"] if who else None, "base": meshclean.record_stamp(d), "at": time.time(),
+                                               "by": {"key": editor_key(who), "tab": tab, "name": who_name(who)}}))
     queue_clean(mid, d)
     return cleanup_answer(mid, meshclean.load(d), made=0)
 
 
-def cleanup_answer(mid: str, record: dict, **extra) -> dict:
-    """A mesh's cleanup as the API gives it: with how many changes to it can be undone, and the mesh's version now,
-    which its files' addresses carry, and which changes with its pieces."""
+def cleanup_answer(mid: str, record: dict, who: dict | None = None, **extra) -> dict:
+    """A mesh's cleanup as the API gives it: with how many changes to it can be undone and, to an editor, who made the
+    last (undo_by) and whether that's who asked (undo_mine); the mesh's version now, which its files' addresses carry,
+    and which changes with its pieces; and the cleanup's stamp (cleanup_stamp()), for the page to send with its next
+    change."""
     row = q("SELECT filename, source FROM meshes WHERE id=?", mid, one=True)
     v = mesh_version(mid, texture_mode(mid, row["source"]), row["filename"]) if row else None
-    pending = clean_pending(served_dir(mid))
-    return {**record, "undo": meshclean.undo_steps(served_dir(mid)), "v": v, **({"pending": pending["op"]} if pending else {}), **extra}
+    d = served_dir(mid)
+    pending, by = clean_pending(d), meshclean.last_by(d) if editor_key(who) else None   # editors' names: to editors only
+    return {**record, "undo": meshclean.undo_steps(d), **({"undo_by": by.get("name")} if by else {}),
+            "undo_mine": not by or by.get("key") == editor_key(who), "v": v, "stamp": cleanup_stamp(d),
+            **({"pending": pending["op"]} if pending else {}), **extra}
 
 
 def cut_sides(mid: str, body: dict, record: dict):
@@ -17741,14 +17815,14 @@ USER_MAY = (("POST", r"/api/meshes/[0-9a-f]+/beta/sets"), ("PATCH", r"/api/meshe
             # a large file of its own (a video, from the Upload tab) sent in parts, for the request that adds it to name
             ("POST", r"/api/uploads"), ("POST", r"/api/uploads/[0-9a-f]{12}"),
             # its own upload's mesh edited as an editor may (OWN_MESH_EDITS)
-            *(("POST", r"/api/meshes/[0-9a-f]+/cleanup(/edit|/undo)?"), ("PATCH", r"/api/meshes/[0-9a-f]+/cleanup"),
+            *(("POST", r"/api/meshes/[0-9a-f]+/cleanup(/edit|/undo|/claim)?"), ("PATCH", r"/api/meshes/[0-9a-f]+/cleanup"),
               ("DELETE", r"/api/meshes/[0-9a-f]+/cleanup"), ("PATCH", r"/api/meshes/[0-9a-f]+/heading"),
               ("POST", r"/api/meshes/[0-9a-f]+/lines/[0-9a-f]+"), ("DELETE", r"/api/meshes/[0-9a-f]+/lines/[0-9a-f]+"),
               # and which climbs it's of (a Mountain Project route's link: link_by_url())
               ("POST", r"/api/meshes/[0-9a-f]+/links"), ("DELETE", r"/api/meshes/[0-9a-f]+/links/[0-9a-f]+")))
 # what an account may change of a mesh only where it's its own upload's alone (scene_own(), as its splat and panorama, the
 # user's Dec 3, 2026): its stray pieces, its facing, its climbs' lines, and which climbs it's of (OWN_LINKS)
-OWN_MESH_EDITS = re.compile(r"/api/meshes/([0-9a-f]+)/(cleanup(/edit|/undo)?|heading|lines/[0-9a-f]+|links(/[0-9a-f]+)?)")
+OWN_MESH_EDITS = re.compile(r"/api/meshes/([0-9a-f]+)/(cleanup(/edit|/undo|/claim)?|heading|lines/[0-9a-f]+|links(/[0-9a-f]+)?)")
 OWN_LINKS = re.compile(r"/api/meshes/([0-9a-f]+)/links(/[0-9a-f]+)?")   # an editor may change these only of its own upload's
 # what an editor may not change, of what the editing token may: the owner's alone (is_owner()). Deleting a project is
 # checked where it's done, as an editor may delete its own.
@@ -19490,7 +19564,8 @@ def changing_cleanup(who: dict | None, mid: str, d: Path, what: str, fn):
     key, before = secrets.token_hex(8), meshclean.load(d)
     had = meshclean.keep(d, key)
     try:
-        out = fn()
+        with meshclean.changes_by({"key": editor_key(who), "name": who_name(who)} if editor_key(who) else None):
+            out = fn()
     except BaseException:
         meshclean.forget(d, key)
         raise
@@ -20951,6 +21026,14 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         return any(method == self.command and re.fullmatch(r, path) for method, r in OWNER_ONLY)
 
+    def edit_tab(self) -> str:
+        """Which of an editor's browser tabs a request is from (X-Edit-Tab), for claims (claim_cleanup()); "" if not said."""
+        return (self.headers.get("X-Edit-Tab") or "")[:64]
+
+    def cleanup_refused(self, mid: str, d: Path) -> tuple[int, dict] | None:
+        """Claim a mesh's cleanup for this request's change (claim_cleanup()): None, or why not (a status and answer)."""
+        return claim_cleanup(mid, d, self.who(), self.edit_tab(), self.headers.get("X-Cleanup-Base"))
+
     def who(self) -> dict | None:
         """Who a request is from: the site's owner (its editing token, or anyone where there's none), an account (by
         its token), or nobody. A view-only site has no accounts."""
@@ -21971,7 +22054,15 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/cleanup", p)
             if m:
                 record = meshclean.load(served_dir(m[1]))
-                return self.send_json(cleanup_answer(m[1], record)) if record else self.send_json({"error": "no cleanup"}, 404)
+                return self.send_json(cleanup_answer(m[1], record, self.who())) if record else self.send_json({"error": "no cleanup"}, 404)
+            m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/cleanup/claim", p)
+            if m:   # who is editing its stray pieces (claim_cleanup()), and the cleanup's stamp now, to tell if it changed
+                if not (MESHES / m[1]).is_dir():
+                    return self.send_json({"error": "not found"}, 404)
+                d = served_dir(m[1])
+                with _cleanup_lock:
+                    c = cleanup_claim(m[1], d)
+                return self.send_json({"claim": claim_view(c, self.who(), self.edit_tab()), "stamp": cleanup_stamp(d), "idle": CLAIM_IDLE})
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/marks(?:/([0-9a-f]+))?", p)
             if m:   # editors': the areas marked bad on it, or one, with ?lod=&count= its faces in that copy (mark_in_copy())
                 if not (self.is_editor() or self.is_owner()):
@@ -22787,11 +22878,13 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     with _cleanup_lock:
                         d = served_dir(m[1])
+                        if refused := self.cleanup_refused(m[1], d):
+                            return self.send_json(refused[1], refused[0])
                         record = changing_cleanup(self.who(), m[1], d, "cleanup made again from the rule",
                                                   lambda: meshclean.clean(d, print, force=True))
                 except (ValueError, MemoryError) as e:
                     return self.send_json({"error": f"can't clean up this mesh: {e}"}, 400)
-                return self.send_json(cleanup_answer(m[1], record)) if record else self.send_json({"error": "only GLB meshes can be cleaned up"}, 400)
+                return self.send_json(cleanup_answer(m[1], record, self.who())) if record else self.send_json({"error": "only GLB meshes can be cleaned up"}, 400)
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/marks", p)
             if m:   # an area an editor marked as bad, for review: {lod, count, faces, kind, note, camera, image} (mark_area())
                 if not (self.is_editor() or self.is_owner()):
@@ -22802,6 +22895,25 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(mark_area(m[1], self.read_json(), who_name(me)), 201)
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)
+            m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/cleanup/claim", p)
+            if m:   # {release: true}: this tab is done editing its stray pieces; {take: true}: the owner takes another's claim
+                if not (MESHES / m[1]).is_dir():
+                    return self.send_json({"error": "not found"}, 404)
+                body, d, me, tab = self.read_json(), served_dir(m[1]), self.who(), self.edit_tab()
+                with _cleanup_lock:
+                    c = cleanup_claim(m[1], d)
+                    if body.get("take"):
+                        if not self.is_owner():
+                            return self.send_json({"error": "only the site's owner takes over another's editing"}, 403)
+                        if c and c["pending"]:
+                            return self.send_json({"error": "A machine is working out their last change: it can be taken over once that's done"}, 409)
+                        if c and not claim_view(c, me, tab)["you"]:
+                            record_change(me, "cleanup", m[1], None, f"editing of its stray pieces taken over from {c['name']}")
+                        _claims[m[1]] = {"key": editor_key(me), "tab": tab, "name": who_name(me), "since": time.time(), "at": time.time()}
+                    elif body.get("release") and c and claim_view(c, me, tab)["you"] and not c["pending"]:
+                        _claims.pop(m[1], None)
+                    c = cleanup_claim(m[1], d)
+                return self.send_json({"claim": claim_view(c, me, tab), "stamp": cleanup_stamp(d), "idle": CLAIM_IDLE})
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/cleanup/(edit|undo)", p)
             if m:   # a cut, or an area hidden or shown, with faces chosen in the viewer; or the last change undone
                 if not (MESHES / m[1]).is_dir():
@@ -22811,20 +22923,25 @@ class Handler(BaseHTTPRequestHandler):
                 d = served_dir(m[1])
                 try:
                     with _cleanup_lock:
+                        if refused := self.cleanup_refused(m[1], d):
+                            return self.send_json(refused[1], refused[0])
                         if clean_pending(d):
                             raise ValueError("a change to its stray pieces is still being worked out on a machine: wait for it")
                         if m[2] == "undo":
+                            by = meshclean.last_by(d)
+                            if by and by.get("key") != editor_key(self.who()):
+                                return self.send_json({"error": f"The last change was {by.get('name')}'s: only they can undo it"}, 409)
                             return self.send_json(cleanup_answer(m[1], changing_cleanup(self.who(), m[1], d, "cleanup's last change undone",
-                                                                                        lambda: meshclean.undo(d))))
+                                                                                        lambda: meshclean.undo(d)), self.who()))
                         body, record = self.read_json(), meshclean.load(d)
                         if not record or record.get("deleted"):
                             raise ValueError("this mesh has no cleanup to edit")
                         faces, side = chosen_faces(m[1], body, record), cut_sides(m[1], body, record)
                         if clean_far(d):    # too big to read here: on a machine, which the viewer waits for
-                            return self.send_json(clean_edit_far(self.who(), m[1], d, str(body.get("op")), faces, side), 202)
+                            return self.send_json(clean_edit_far(self.who(), m[1], d, str(body.get("op")), faces, side, self.edit_tab()), 202)
                         record, made = changing_cleanup(self.who(), m[1], d, f"cleanup: {body.get('op')} by hand",
                                                         lambda: meshclean.edit(d, body.get("op"), faces, side))
-                    return self.send_json(cleanup_answer(m[1], record, made=made))
+                    return self.send_json(cleanup_answer(m[1], record, self.who(), made=made))
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/links", p)
@@ -23243,9 +23360,11 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     with _cleanup_lock:
                         d = served_dir(m[1])
+                        if refused := self.cleanup_refused(m[1], d):
+                            return self.send_json(refused[1], refused[0])
                         record = changing_cleanup(self.who(), m[1], d, "cleanup: which pieces are hidden",
                                                   lambda: meshclean.set_removed(d, body.get("removed", [])))
-                    return self.send_json(cleanup_answer(m[1], record))
+                    return self.send_json(cleanup_answer(m[1], record, self.who()))
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/heading", p)
@@ -23309,8 +23428,10 @@ class Handler(BaseHTTPRequestHandler):
         if m:   # the whole mesh shows again; its own files were never changed
             with _cleanup_lock:
                 d = served_dir(m[1])
+                if refused := self.cleanup_refused(m[1], d):
+                    return self.send_json(refused[1], refused[0])
                 changing_cleanup(self.who(), m[1], d, "cleanup removed: the whole mesh shows", lambda: meshclean.delete(d))
-            return self.send_json(cleanup_answer(m[1], {"deleted": True}))
+            return self.send_json(cleanup_answer(m[1], {"deleted": True}, self.who()))
         m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/links/([0-9a-f]+)", p)
         if m:
             q("DELETE FROM mesh_links WHERE mesh_id=? AND climb_id=?", m[1], m[2], write=True)
