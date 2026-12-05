@@ -86,7 +86,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #bpick .bitem>span{grid-column:2} #bpick .bitem img{grid-row:1/3;grid-column:1;width:96px;aspect-ratio:1200/630;object-fit:cover;border-radius:4px} #bpick .bitem.ed img{grid-row:1/4} #bpick .bwhen{font-size:11px}
   .mthumb{flex:none;width:128px;aspect-ratio:1200/630;object-fit:cover;border-radius:6px;background:var(--line);cursor:pointer}
   #pieces .thumbset{display:grid;grid-template-columns:auto 1fr;gap:6px 8px;align-items:center;border-top:1px solid var(--line);padding-top:8px;margin-top:8px}
-  #pieces .thumbset img,#pieces .thumbset .noimg{grid-row:1/4;width:120px;aspect-ratio:1200/630;object-fit:cover;border-radius:4px;background:var(--line)}
+  #pieces .thumbset img,#pieces .thumbset .noimg{grid-row:1/5;width:120px;aspect-ratio:1200/630;object-fit:cover;border-radius:4px;background:var(--line)}
   #pieces .thumbset .noimg{display:grid;place-items:center;font-size:11px;color:var(--mute)} #pieces .thumbset .what{font-size:11px;color:var(--mute)}
   #pieces .thumbset button{justify-self:start}
   /* the picture's renderer (thumbMode): the view alone, its whole size */
@@ -8462,6 +8462,7 @@ async function refreshMeshes(current = false){
       const had = meshesById;
       meshesCache = list; meshesById = Object.fromEntries(list.map(m => [m.id, m])); meshesGot = true;
       if (shownMesh && !meshesById[shownMesh] && had[shownMesh]) meshesById[shownMesh] = had[shownMesh];   // in view, newer than the copy given
+      if (shownMesh) viewCameLater(had[shownMesh], meshesById[shownMesh]);
     });
   try { await f; } finally { if (meshesFetch === f) meshesFetch = null; }
   listSeconds ??= performance.now() / 1000;
@@ -8983,19 +8984,22 @@ function cameraPose(){
   return { eye: node.worldToLocal(camera.position.clone()).toArray(), target: node.worldToLocal(controls.target.clone()).toArray() };
 }
 // For an editor, at the foot of the edit box: where the mesh opens and its picture (for link previews and cards), Use
-// this view to have both from where the view is now, and Automatic view once one's been chosen
+// this view to have both from where the view is now, and once one's been chosen, Current view to go back to it and
+// Automatic view
 function thumbHtml(m){
   if (!editor || !m) return '';
   const t = m.thumb;
   return `<div class="thumbset">${t ? `<img src="/meshes/${m.id}/thumb.small.jpg?v=${t.v}" alt="">` : '<span class="noimg">No picture yet</span>'}
     <span class="what">Where it opens, and its picture for link previews and cards${m.view ? ': a view chosen here' : ''}</span>
     <button class="sm sec" data-act="thumb" title="Open it from where the view is now, and draw its picture from there (a little wider or narrower than this screen, at 1200 × 630). A link to one of its climbs still opens at that climb.">Use this view</button>
-    ${m.view ? '<button class="sm sec" data-act="auto" title="Open it, and draw its picture, as it would be by itself again">Automatic view</button>' : ''}</div>`;
+    ${m.view ? `<button class="sm sec" data-act="go" title="Move the view to where it opens: the view chosen for it">Current view</button>
+    <button class="sm sec" data-act="auto" title="Open it, and draw its picture, as it would be by itself again">Automatic view</button>` : ''}</div>`;
 }
 function bindThumb(el){
   el.querySelectorAll('.thumbset button[data-act]').forEach(b => b.onclick = () => {
     const m = meshesById[pieces?.id];
-    if (m) setThumb(m, b.dataset.act === 'thumb' ? cameraPose() : null, b);
+    if (m && b.dataset.act === 'go') { if (m.id === shownMesh) homeView(m); }
+    else if (m) setThumb(m, b.dataset.act === 'thumb' ? cameraPose() : null, b);
   });
 }
 async function setThumb(m, pose, b){
@@ -9125,7 +9129,18 @@ function viewMesh(id, from, via = '', climb = null){
   showNewer();
   $('#vold').title = m.old ? 'Made before the rules for what an area meshes last changed (which climbs make one boulder, which photos the filter keeps): to be made again under them'
     : "A newer mesh, made under the same rules from photos this one lacked, is of every climb this one is of: kept, but left out of visitors' lists of a boulder's meshes";
-  return pending.then(() => { if (shownMesh === id) showFrom(m, from); markShown(); });
+  return pending.then(() => { if (shownMesh === id) { showFrom(m, from); openedAt = { id, pose: poseNow() }; } markShown(); });
+}
+// Where the view was as viewMesh() left it, to tell whether it's been moved since: a mesh opened from rows older than a
+// view chosen for it (a link's, from a kept list, just after Use this view) goes there once the list has it, unless moved
+let openedAt = null;
+const poseNow = () => [...camera.position.toArray(), ...controls.target.toArray()];
+function viewCameLater(was, m){
+  if (!was || !m || was === m || JSON.stringify(was.view ?? null) === JSON.stringify(m.view ?? null)) return;
+  if (openedAt?.id !== m.id || poseNow().some((x, i) => Math.abs(x - openedAt.pose[i]) > 1e-6)) return;
+  if ((m.boulder_climbs || []).some(c => c.view) && $('#vfrom').value) return;      // seen from one of its climbs
+  homeView(m);
+  openedAt.pose = poseNow();
 }
 // viewMesh() of the mesh in the viewer: the view brought to the front, and its climbs' lines picked again for another climb
 function reshowMesh(id, climbChanged){
