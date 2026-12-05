@@ -24,6 +24,7 @@ import base64
 import copy
 import importlib.util
 import json
+import shutil
 import struct
 import time
 import zlib
@@ -455,6 +456,39 @@ def edit(mesh_dir: Path, op: str, faces) -> tuple[dict, int]:
                   removed=sorted(hidden), main_density=main_density, edits=record.get("edits", 0) + 1)
     _write_json(mesh_dir, record)
     return record, made
+
+
+def record_stamp(mesh_dir: Path) -> list | None:
+    """What a cleanup is now (its files' sizes and times), to tell whether it changed since; None if it has none."""
+    try:
+        return [[f.stat().st_size, f.stat().st_mtime_ns] for f in (mesh_dir / JSON_FILE, mesh_dir / FACES_FILE)]
+    except OSError:
+        return None
+
+
+def install(mesh_dir: Path, came: Path, faces: int) -> dict:
+    """Put a cleanup worked out elsewhere (a machine's: its cleanup.json and labels in came/) in place of the mesh's,
+    the one before kept to undo, once it's seen to fit the mesh (faces: how many its GLB has).
+
+    Raises:
+        ValueError: it doesn't fit the mesh, or can't be read.
+    """
+    try:
+        record = json.loads((came / JSON_FILE).read_text())
+        size = (came / FACES_FILE).stat().st_size
+    except (OSError, ValueError) as e:
+        raise ValueError(f"what came back can't be read ({type(e).__name__}: {e})") from e
+    if (not isinstance(record, dict) or record.get("faces") != faces or record.get("label_bytes") not in (2, 4)
+            or size != faces * record["label_bytes"] or not isinstance(record.get("pieces"), list) or not record["pieces"]
+            or not set(record.get("removed") or []) <= {p.get("id") for p in record["pieces"]}):
+        raise ValueError("what came back doesn't fit this mesh")
+    if load(mesh_dir) is not None:
+        _remember(mesh_dir)
+    tmp = mesh_dir / (FACES_FILE + ".partial")
+    shutil.copyfile(came / FACES_FILE, tmp)
+    tmp.replace(mesh_dir / FACES_FILE)
+    _write_json(mesh_dir, record)
+    return record
 
 
 def _undo_steps(mesh_dir: Path) -> list[int]:

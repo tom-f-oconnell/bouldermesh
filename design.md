@@ -1221,6 +1221,15 @@ mesh's files, can be edited piece by piece, and can be deleted. It costs at most
 The list of faces is what the viewer needs to hide pieces without working them out itself. A cleaned
 file is only made when someone downloads one.
 
+**Big meshes on machines (2026-12-05).** Finding pieces reads the whole GLB and welds its corners: about 300 bytes a
+face besides the file, so The Crack V4 (25.7M faces, 900 MB) needs ~9 GB, and the server has 4. Its startup cleanup
+of that mesh restarted the server about once a minute on Dec 4. A mesh `meshclean.too_big()` for the server's memory
+now has its first cleanup, and every cut or area drawn on it, worked out on a machine (`--task clean`, which asks
+for that memory free). A hand edit is kept beside the cleanup (`cleanup.pending.*`, over a restart) with the
+cleanup's stamp as it was drawn on; the viewer says a machine is on it and polls until it's in place. One waits at a
+time, undo waits for it, and it's dropped (said in `cleanup.log`) if the cleanup changed meanwhile. Undo, choosing
+pieces and deleting stay on the server: they never read the mesh.
+
 **Edits by hand (2026-11-11).** The rule can't know which wall is in the way, so pieces can also be made by hand,
 in the same step. Selecting is done in the viewer, which has the view the person sees: a cut is the faces a drawn
 line crosses on the screen, at any depth; an area is the faces whose middles are inside a drawn loop, and when hiding,

@@ -2917,6 +2917,7 @@ async function attachPieces(gltf, id, lod = null, v = null, got = null){
     pieces = { id, record, parts, editing: false, lod, total: all.length };     // onHidden: onHiddenFace()'s answers
     applyPieces();
     if (!mayEditMesh(id)) slimPieces();
+    else if (record.pending) waitPending(id);   // a hand edit a machine is still working out
     return '';
   } catch (e) { pieces = null; return `Showing the whole mesh, as its list of stray pieces wouldn't load: ${e.message}`; }
 }
@@ -3007,10 +3008,10 @@ function renderPieces(){
   }
   const tools = Object.entries(TOOLS).map(([k, t]) => `<button data-tool="${k}" class="${editTool === k ? 'on' : ''}" title="${esc(t.help)}">${t.label}</button>`).join('');
   const needsAll = editTool !== 'move' && simplifiedCopy(pieces.lod);
-  el.innerHTML = `<div class="phead"><div class="narrow">${pieces.busy ? '<b>Working on it…</b>' : esc(TOOLS[editTool].help)}</div><button class="sm done">Done</button></div>
+  el.innerHTML = `<div class="phead"><div class="narrow">${pieces.busy ? '<b>Working on it…</b>' : pieces.pending ? '<b>A machine is working out your last change…</b>' : esc(TOOLS[editTool].help)}</div><button class="sm done">Done</button></div>
     <div class="row"><span class="seg tools">${tools}</span></div>${editTool === 'hide' ? `<div class="row narrow"><label title="Also hide the faces behind the nearest surface, inside the line"><input type="checkbox" class="behind" ${hideBehind ? 'checked' : ''}> and what's behind</label></div>` : ''}
     ${needsAll ? '<div class="row narrow"><small>This needs every face, and only a simplified copy is loaded.</small><button class="sm sec all">Load all faces</button></div>' : ''}
-    <div class="row narrow"><button class="sm sec undo" ${r.undo && !pieces.busy ? '' : 'disabled'} title="Take back the last change">Undo</button><button class="sm sec fit">See everything</button><button class="sm sec redo">Back to automatic</button><button class="sm sec del" title="Show the whole mesh again. Its files were never changed.">Remove cleanup</button></div>
+    <div class="row narrow"><button class="sm sec undo" ${r.undo && !pieces.busy && !pieces.pending ? '' : 'disabled'} title="Take back the last change">Undo</button><button class="sm sec fit">See everything</button><button class="sm sec redo">Back to automatic</button><button class="sm sec del" title="Show the whole mesh again. Its files were never changed.">Remove cleanup</button></div>
     <div class="foldrow narrow">${what}${head}</div>${!open ? '' : `<div class="list">${r.pieces.slice(0, 200).map(p => `<span>${hide.has(p.id) ? '<s>' : ''}${pieceLabel(p)}${hide.has(p.id) ? '</s>' : ''}</span><button class="sm sec" data-piece="${p.id}">${hide.has(p.id) ? 'Show' : 'Hide'}</button>`).join('')}</div>`}`;
   bindFold();
   el.querySelector('.done').onclick = () => { pieces.editing = false; applyPieces(); renderPieces(); refreshMeshes(); };
@@ -3050,6 +3051,23 @@ async function useRecord(rec){
   for (const part of pieces.parts) part.labels = all.subarray(part.start, part.start + part.labels.length);
   pieces.record = rec;
   applyPieces(); renderPieces();
+}
+// A hand edit of a big mesh's cleanup, worked out on a machine (the server's 202 with pending): its answer, asked for
+// every POLL_PENDING ms while the mesh is still the one open, used once it's there
+const POLL_PENDING = 15000;
+async function waitPending(id){
+  if (pieces) pieces.pending = true;
+  renderPieces();
+  while (pieces?.id === id) {
+    await new Promise(r => setTimeout(r, POLL_PENDING));
+    let rec;
+    try { rec = await api(`/api/meshes/${id}/cleanup`); } catch (e) { continue; }
+    if (pieces?.id !== id) return;
+    if (rec.pending) continue;
+    pieces.pending = false;
+    try { await useRecord(rec); toast('The change to its stray pieces is done', 3000); } catch (e) { toast(e.message, 6000); }
+    return;
+  }
 }
 async function undoCleanup(){
   try { await useRecord(await api(`/api/meshes/${pieces.id}/cleanup/undo`, { method: 'POST' })); }
@@ -3117,6 +3135,7 @@ async function finishStroke(s){
     const rec = await api(`/api/meshes/${pieces.id}/cleanup/edit`, { method: 'POST',
       json: { op, lod: pieces.lod, count: pieces.total, faces: await gzipBase64(chosen.bits) } });
     pieces.busy = false;
+    if (rec.pending) { waitPending(pieces.id); return toast('This mesh is too big to change on the server: a machine is working it out, which takes a few minutes. It shows here once done.', 8000); }
     await useRecord(rec);
     toast(op !== 'cut' ? `${op === 'hide' ? 'Hidden' : 'Shown'}: ${chosen.count.toLocaleString()} faces` : rec.made
       ? `Cut: ${plural(rec.made, 'new piece')}. Click a part to hide it.`

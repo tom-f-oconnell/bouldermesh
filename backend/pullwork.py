@@ -78,7 +78,7 @@ APPROVAL_WAIT = 90          # seconds a machine awaiting approval waits between 
 QUIET = 15 * 60             # a job whose machine hasn't been heard from for this long is lost
 POLL = 15                   # seconds a machine with nothing to do waits before asking again
 LASTING = ("reconstruct", "abtest", "filter", "beta", "scale", "repack", "texture", "body", "texturetest",    # the kinds of job kept over a
-           "makers", "pack", "bowl", "splat", "bake")    # restart, for what asked: those a deploy otherwise waits for or loses (Dec 4, 2026)
+           "makers", "pack", "bowl", "splat", "bake", "clean")    # restart, for what asked: those a deploy otherwise waits for or loses (Dec 4, 2026)
                                                                 # for them to take up again
 ORPHAN_AFTER = 24 * 3600   # a meshing job kept over a restart that no climb takes up again in this long goes
 AGE_FIRST = 1800            # a beta or size job queued this long goes ahead of meshing (not of filtering), so it isn't starved
@@ -125,13 +125,13 @@ TASK_NAMES = {"reconstruct": "meshing", "abtest": "meshing tests", "filter": "fi
               "scale": "sizes", "splat": "scenery", "repack": "packing textures",
               "pack": "copies for viewing", "thumb": "pictures", "bowl": "backdrops",
               "texture": "texturing again", "body": "climbers' bodies", "texturetest": "texture tests",
-              "makers": "hold makers' pictures", "bake": "baked copies"}     # each kind of job, as said to whoever reads why a machine waits
+              "makers": "hold makers' pictures", "bake": "baked copies", "clean": "stray pieces"}     # each kind of job, as said to whoever reads why a machine waits
 JOB_MODELS = {"body": ("sam-3d-body",)}     # the models (folders of the models dir) each kind of job is handed, once a machine
                                             # (worker script 40 on): SAM 3D Body's weights, which only approved machines get
 BODY_GPU_MB = 7000     # SAM 3D Body's (body.SAM_GPU_MB)
 DRAIN_TASKS = ("filter",)    # what machines still take while paused: short, and a running harvest waits on it, here otherwise
 # what a machine without a GPU takes by default, on x86-64 (the worker script's CPU_TASKS)
-CPU_TASKS = ("filter", "beta", "pack", "thumb", "bowl", "repack", "texturetest", "makers", "bake")
+CPU_TASKS = ("filter", "beta", "pack", "thumb", "bowl", "repack", "texturetest", "makers", "bake", "clean")
 # what gives way to more urgent work (of a lower prio) a machine could take: dropped by it (its next report refused) and
 # queued again, once that's waited YIELD_AFTER seconds. Slow, and wanted by no one waiting: baked viewing copies
 # (copybake.py), queued last of all, but first once someone opens the mesh (server.mesh_opened())
@@ -1384,7 +1384,7 @@ def gpu_need_mb(kind: str, photos: int) -> int:
     COLMAP not place the photos; for the others, OTHER_GPU_MB."""
     if kind == "splat":
         return SPLAT_GPU_MB
-    if kind in ("repack", "pack", "thumb", "bowl", "texture", "texturetest", "makers", "bake"):   # the CPU's alone (makers: a GPU's if free)
+    if kind in ("repack", "pack", "thumb", "bowl", "texture", "texturetest", "makers", "bake", "clean"):   # the CPU's alone (makers: a GPU's if free)
         return 0
     if kind == "body":
         return BODY_GPU_MB

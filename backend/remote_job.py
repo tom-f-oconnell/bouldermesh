@@ -23,9 +23,12 @@ files), videos/ (the goes' videos) and task.json's {goes, videos (each url's fil
 models cache (the worker script fetches them from the server); out/ gets body.json and a body-<key>.json for each go.
 Or timing TextureMesh for a test (texturetest_task()): scene/ (an OpenMVS scene, its mesh and the photos it names) and
 task.json; out/ gets its whole log and the time each of its stages ended. Or embedding hold makers' shop pictures
-(holdmakers.py): photos/ and task.json {todo: [[product, image file]]}; out/ gets pieces.npz.
+(holdmakers.py): photos/ and task.json {todo: [[product, image file]]}; out/ gets pieces.npz. Or finding a mesh's
+stray pieces (meshclean.py), for one too big for the server's memory: mesh/ (its mesh.glb, and for a hand edit, its
+cleanup and edit.bin, a bit for each face) and task.json {op: clean, cut, hide or show}; out/ gets cleanup.json and
+cleanup_faces.bin.
 
-usage: remote_job.py <job dir> [--task beta|scale|filter|splat|repack|pack|thumb|bowl|texture|body|texturetest|makers]
+usage: remote_job.py <job dir> [--task beta|scale|filter|splat|repack|pack|thumb|bowl|texture|body|texturetest|makers|bake|clean]
        [--internet] [--gpu]
 
 Prints the pipeline's log, with its progress as "@@progress <step> <fraction> <detail as JSON>" lines
@@ -64,7 +67,8 @@ MADE = {"beta": re.compile(r"beta\.json|beta_poses\.json|beta_[0-9a-f]{8}\.jpg")
         "scale": re.compile(r"scale\.json|poses\.json|scale_people\.json|objects\.json"),
         "splat": re.compile(r"scene\.splat|scene-small\.splat|scene\.json|scene-pano\.webp"),
         "repack": re.compile(r"mesh\.glb|.+-tight\.png|texrepack\.json|scene_dense_mesh_texture_g[0-9a-f]+-\d+\.png|faces-order\.bin"),
-        "bowl": re.compile(r"scene-bowl\.webp|bowl\.json")}
+        "bowl": re.compile(r"scene-bowl\.webp|bowl\.json"),
+        "clean": re.compile(r"cleanup\.json|cleanup_faces\.bin")}
 
 
 def abtest_task(job: Path, gpu: bool, log) -> int:
@@ -284,6 +288,41 @@ def bake_task(job: Path, log) -> int:
         print(f"FAILED: {type(e).__name__}: {e}", flush=True)
         return 1
     print("@@result " + json.dumps({"mesh": "", "files": sorted(f.name for f in out.iterdir())}), flush=True)
+    return 0
+
+
+def clean_task(job: Path, log) -> int:
+    """Find a mesh's stray pieces (meshclean.clean()), or change its cleanup by a hand edit (meshclean.edit(), task.json's
+    op, the faces chosen in mesh/edit.bin), into out/: cleanup.json and cleanup_faces.bin."""
+    import numpy as np
+
+    import meshclean
+    args = json.loads((job / "task.json").read_text()) if (job / "task.json").exists() else {}
+    op = args.get("op") or "clean"
+    tracker = PrintedTracker([("clean", "Find its stray pieces", 1)])
+    tracker.update("clean", 0.0, op)
+    mesh, made = job / "mesh", 0
+    try:
+        if op == "clean":
+            for name in (meshclean.JSON_FILE, meshclean.FACES_FILE):
+                (mesh / name).unlink(missing_ok=True)
+            meshclean.clean(mesh, log, force=True)
+        else:
+            record = meshclean.load(mesh)
+            if not record:
+                raise ValueError("no cleanup was sent to edit")
+            bits = np.frombuffer((mesh / "edit.bin").read_bytes(), np.uint8)
+            faces = np.unpackbits(bits, bitorder="little")[:record["faces"]].astype(bool)
+            _, made = meshclean.edit(mesh, op, faces)
+    except Exception as e:
+        print(f"FAILED: {type(e).__name__}: {e}", flush=True)
+        return 1
+    (job / "out").mkdir(exist_ok=True)
+    files = [meshclean.JSON_FILE, meshclean.FACES_FILE]
+    for name in files:
+        shutil.copy(mesh / name, job / "out" / name)
+    tracker.update("clean", 1.0, op)
+    print("@@result " + json.dumps({"mesh": "", "files": files, "made": made}), flush=True)
     return 0
 
 
@@ -571,7 +610,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("job", type=Path)
     ap.add_argument("--task", choices=("beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl", "texture", "body",
-                                       "texturetest", "makers", "bake"))
+                                       "texturetest", "makers", "bake", "clean"))
     ap.add_argument("--internet", action="store_true")
     ap.add_argument("--gpu", action="store_true")
     a = ap.parse_args()
@@ -596,6 +635,8 @@ def main() -> int:
         return makers_task(a.job, a.gpu, log)
     if a.task == "bake":
         return bake_task(a.job, log)
+    if a.task == "clean":
+        return clean_task(a.job, log)
     if a.task in ("pack", "thumb"):
         return (pack_task if a.task == "pack" else thumb_task)(a.job, log)
     if a.task:

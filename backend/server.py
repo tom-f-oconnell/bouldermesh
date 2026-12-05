@@ -2105,8 +2105,14 @@ def take_over(mid: str, pid: str, log, demo: bool = False, carried: bool = False
 
 
 def clean_mesh(mid: str, log) -> None:
-    """Work out which of a new mesh's pieces to hide. Only costs that cleanup if it fails."""
+    """Work out which of a new mesh's pieces to hide: here, or on a machine for one too big for this server's memory
+    (queue_clean()). Only costs that cleanup if it fails."""
     if not meshclean.available():
+        return
+    glb = meshclean.mesh_file(MESHES / mid)
+    if glb and meshclean.too_big(glb):
+        log("cleanup: too big to work out here: on a machine")
+        queue_clean(mid)
         return
     try:
         meshclean.clean(MESHES / mid, log)
@@ -2128,12 +2134,166 @@ def clean_existing_meshes() -> None:
 _cleanup_lock = threading.Lock()    # held while a cleanup is changed from the API, so two changes at once don't mix
 
 
+# ---- a big mesh's stray pieces worked out on machines that connect here (remote_job.py --task clean): its first
+# cleanup, and hand edits of it, which read the whole mesh (The Crack V4's 25.7M faces: ~9 GB, the server has 4)
+CLEAN_SCRIPT = 48       # the oldest machines' script that does it
+CLEAN_WAIT = 600        # seconds before trying again, when no machine could take it
+CLEAN_PENDING = "cleanup.pending.json"     # beside a cleanup: a hand edit waiting for a machine {op, who, base, at}, kept
+CLEAN_PENDING_BITS = "cleanup.pending.bin"  # over a restart, with the faces it chose (a bit each, of the mesh's own)
+_cleans: "queue.Queue[str]" = queue.Queue()     # each a mesh's folder, relative to MESHES (served_dir())
+_clean_busy: set[str] = set()
+_clean_now: dict = {}
+
+
+def clean_pending(d: Path) -> dict | None:
+    """The hand edit of d's cleanup waiting for a machine, or None."""
+    try:
+        got = json.loads((d / CLEAN_PENDING).read_text())
+        return got if isinstance(got, dict) and (d / CLEAN_PENDING_BITS).is_file() else None
+    except (OSError, ValueError):
+        return None
+
+
+def clean_far(d: Path) -> str | None:
+    """Why d's mesh is too big to find its pieces in on this server (meshclean.too_big()), or None."""
+    glb = meshclean.mesh_file(d)
+    return meshclean.too_big(glb) if glb else None
+
+
+def queue_clean(mid: str, d: Path | None = None) -> None:
+    """Find a mesh's stray pieces (or, where one waits in d, apply a hand edit) on a machine."""
+    key = str((d or MESHES / mid).relative_to(MESHES))
+    if key not in _clean_busy:
+        _clean_busy.add(key)
+        _cleans.put(key)
+
+
+def cleans_left() -> int:
+    """At the start: hand edits that waited for a machine, queued again (the queue isn't kept over a restart; the
+    first cleanups of big meshes are queued again by clean_existing_meshes()). How many."""
+    n = 0
+    for f in [*MESHES.glob(f"*/{CLEAN_PENDING}"), *MESHES.glob(f"*/*/{CLEAN_PENDING}")]:
+        mid = f.relative_to(MESHES).parts[0]
+        if re.fullmatch(r"[0-9a-f]{12}", mid):
+            queue_clean(mid, f.parent)
+            n += 1
+    return n
+
+
+def clean_worker() -> None:
+    while True:
+        key = _cleans.get()
+        _clean_now.update(key=key, mid=key.split("/")[0])
+        ok = True
+        try:
+            again = run_clean(key)
+        except Exception as e:      # never let the thread die
+            print(f"{key}: stray pieces on a machine: {type(e).__name__}: {e}", flush=True)
+            again, ok = False, False
+        _clean_now.clear()
+        if again:
+            threading.Timer(CLEAN_WAIT, lambda key=key: _cleans.put(key)).start()
+        else:
+            _clean_busy.discard(key)
+            CLEAN_WORK.ended(ok)
+
+
+def run_clean(key: str) -> bool:
+    """A mesh's first cleanup, or the hand edit waiting in its folder (clean_pending()), on a machine, put in place
+    once checked (meshclean.install()). A hand edit is dropped, said in its log, if the cleanup changed meanwhile.
+    Returns whether to try again later (no machine could take it)."""
+    import hashlib
+    d = MESHES / key
+    mid = key.split("/")[0]
+    glb = meshclean.mesh_file(d)
+    pending = clean_pending(d)
+    record = meshclean.load(d)
+
+    def log(line: str) -> None:
+        with open(MESHES / mid / "cleanup.log", "a") as f:
+            f.write(line.rstrip() + "\n")
+    if not glb or (not pending and record is not None):     # gone, or found meanwhile
+        return False
+    if pending and (not record or record.get("deleted")):
+        log(f"-- {time.strftime('%Y-%m-%d %H:%M')}: its hand edit ({pending.get('op')}) dropped: it has no cleanup now")
+        _clean_unpend(d)
+        return False
+    stamp = texrepack.stamp(glb)
+    files = {"mesh/mesh.glb": glb}
+    args = {"op": "clean", "mesh": stamp}
+    if pending:
+        bits = d / CLEAN_PENDING_BITS
+        files.update({f"mesh/{meshclean.JSON_FILE}": d / meshclean.JSON_FILE, f"mesh/{meshclean.FACES_FILE}": d / meshclean.FACES_FILE,
+                      "mesh/edit.bin": bits})
+        args = {"op": pending["op"], "mesh": stamp, "base": pending.get("base"), "edit": hashlib.sha1(bits.read_bytes()).hexdigest()}
+    faces = meshclean.faces_in(glb)
+    need = round((glb.stat().st_size + faces * meshclean.BYTES_PER_FACE) * 1.3 / 2**30 + 1, 1)
+    log(f"-- {time.strftime('%Y-%m-%d %H:%M')}: {'its hand edit (' + pending['op'] + ')' if pending else 'its stray pieces'}, "
+        f"on a machine with {need:g} GB free: {faces / 1e6:.1f}M faces")
+    try:
+        with pullwork.priority(pullwork.PRIO_OWNER if pending else pullwork.PRIO_BACKFILL):
+            result, back = MACHINES.task("clean", files, args, f"stray pieces: {mid}", log, version=CLEAN_SCRIPT,
+                                         same=machine_identity("clean", files, args, meshclean.MIN_CUT_PIECE), mem_gb=need)
+    except compute.ComputeUnavailable as e:
+        log(f"waiting: {e}")
+        return True
+    try:
+        with _cleanup_lock:
+            if texrepack.stamp(glb) != stamp:
+                raise RuntimeError("its mesh changed meanwhile, so what came back wasn't used")
+            if pending and meshclean.record_stamp(d) != pending.get("base"):
+                raise RuntimeError("its cleanup changed meanwhile, so the hand edit wasn't applied: draw it again")
+            if not pending and meshclean.load(d) is not None:
+                return False
+            if pending:
+                who = ACCOUNTS.get(pending["who"]) if pending.get("who") else None
+                changing_cleanup(who, mid, d, f"cleanup: {pending['op']} by hand", lambda: meshclean.install(d, back / "out", faces))
+            else:
+                meshclean.install(d, back / "out", faces)
+        s = meshclean.summary(meshclean.load(d))
+        log(f"done: hiding {s['hidden']} of {s['pieces']} pieces" + (f" ({result.get('made')} made)" if pending else ""))
+    except Exception as e:  # noqa: BLE001 - said in its log, the cleanup left as it was
+        log(f"FAILED: {type(e).__name__}: {e}")
+    finally:
+        shutil.rmtree(back, ignore_errors=True)
+        if pending:
+            _clean_unpend(d)
+    meshes_changed()
+    return False
+
+
+def _clean_unpend(d: Path) -> None:
+    for name in (CLEAN_PENDING, CLEAN_PENDING_BITS):
+        (d / name).unlink(missing_ok=True)
+
+
+def clean_edit_far(who: dict | None, mid: str, d: Path, op: str, faces) -> dict:
+    """A hand edit of a cleanup too big to change here, kept to be applied on a machine (run_clean()): its answer,
+    with pending. One at a time.
+
+    Raises:
+        ValueError: one is already waiting, or op isn't one.
+    """
+    import numpy as np
+    if op not in ("cut", "hide", "show"):
+        raise ValueError("op: cut, hide or show")
+    if clean_pending(d):
+        raise ValueError("a change to its stray pieces is still being worked out on a machine: wait for it")
+    if not np.asarray(faces).any():
+        return cleanup_answer(mid, meshclean.load(d), made=0)
+    (d / CLEAN_PENDING_BITS).write_bytes(np.packbits(np.asarray(faces, bool), bitorder="little").tobytes())
+    (d / CLEAN_PENDING).write_text(json.dumps({"op": op, "who": who["id"] if who else None, "base": meshclean.record_stamp(d), "at": time.time()}))
+    queue_clean(mid, d)
+    return cleanup_answer(mid, meshclean.load(d), made=0)
+
+
 def cleanup_answer(mid: str, record: dict, **extra) -> dict:
     """A mesh's cleanup as the API gives it: with how many changes to it can be undone, and the mesh's version now,
     which its files' addresses carry, and which changes with its pieces."""
     row = q("SELECT filename, source FROM meshes WHERE id=?", mid, one=True)
     v = mesh_version(mid, texture_mode(mid, row["source"]), row["filename"]) if row else None
-    return {**record, "undo": meshclean.undo_steps(served_dir(mid)), "v": v, **extra}
+    pending = clean_pending(served_dir(mid))
+    return {**record, "undo": meshclean.undo_steps(served_dir(mid)), "v": v, **({"pending": pending["op"]} if pending else {}), **extra}
 
 
 def chosen_faces(mid: str, body: dict, record: dict):
@@ -2966,7 +3126,11 @@ def offline_mesh(mid: str, filename: str, source: str | None) -> dict | None:
     faces = {"url": base + meshclean.FACES_FILE + query(f"lod={lod}" if lod else "", f"v={v}"), "bytes": None} \
         if cleanup and not cleanup.get("deleted") else None
     textures = []
-    if mode != "hidden" and src:
+    baked = ((rec or {}).get(lod) or {}).get("baked") if lod else None
+    if mode != "hidden" and src and baked and baked.get("bytes"):    # a baked copy (copybake.py) shows its own texture alone
+        side = min(OFFLINE_SIDE, baked["side"])
+        textures.append({"url": f"{base}{baked['texture']}?max={side}", "bytes": baked["bytes"].get(str(side))})
+    elif mode != "hidden" and src:
         sides = (rec or {}).get("textures") or {}
         for uri in glbpack.image_files(src):
             if rec and sides.get(uri):
@@ -14530,7 +14694,7 @@ def mesh_inputs(mid: str, pid: str, photos: list[str]) -> dict[str, Path]:
 STABLE_INPUTS = ("photos/", "masks/", "more/")     # a job's files whose sizes say what they are (machine_identity())
 # those that come and go without its work being any different: what else is kept beside its mesh, such as what a restart
 # works out of it as the server starts (shape.json); and a beta job's videos, as one that came since is done after it
-PASSING_INPUTS = {"splat": ("mesh/",), "beta": ("mesh/", "videos/"), "scale": ("mesh/",), "repack": ("mesh/",), "filter": (), "texture": (),
+PASSING_INPUTS = {"clean": (), "splat": ("mesh/",), "beta": ("mesh/", "videos/"), "scale": ("mesh/",), "repack": ("mesh/",), "filter": (), "texture": (),
                   "body": ("mesh/",)}
 
 
@@ -19161,7 +19325,7 @@ ANDROID_RELEASE = "https://github.com/tom-f-oconnell/bouldermesh/releases/downlo
 JOB_KINDS = {"reconstruct": "meshing", "beta": "finding beta for", "scale": "finding the size of", "filter": "filtering photos of",
              "splat": "fitting the scenery of", "repack": "packing the textures of", "pack": "making the copies of", "thumb": "drawing the picture of",
              "bowl": "painting the backdrop of", "texture": "texturing again", "texturetest": "timing TextureMesh for",
-             "makers": "embedding hold makers'"}
+             "makers": "embedding hold makers'", "clean": "finding the stray pieces of"}
 
 
 def describe_job(task: str, label: str) -> dict:
@@ -22170,6 +22334,8 @@ class Handler(BaseHTTPRequestHandler):
                 d = served_dir(m[1])
                 try:
                     with _cleanup_lock:
+                        if clean_pending(d):
+                            raise ValueError("a change to its stray pieces is still being worked out on a machine: wait for it")
                         if m[2] == "undo":
                             return self.send_json(cleanup_answer(m[1], changing_cleanup(self.who(), m[1], d, "cleanup's last change undone",
                                                                                         lambda: meshclean.undo(d))))
@@ -22177,6 +22343,8 @@ class Handler(BaseHTTPRequestHandler):
                         if not record or record.get("deleted"):
                             raise ValueError("this mesh has no cleanup to edit")
                         faces = chosen_faces(m[1], body, record)
+                        if clean_far(d):    # too big to read here: on a machine, which the viewer waits for
+                            return self.send_json(clean_edit_far(self.who(), m[1], d, str(body.get("op")), faces), 202)
                         record, made = changing_cleanup(self.who(), m[1], d, f"cleanup: {body.get('op')} by hand",
                                                         lambda: meshclean.edit(d, body.get("op"), faces))
                     return self.send_json(cleanup_answer(m[1], record, made=made))
@@ -24355,6 +24523,8 @@ def _bake_left() -> dict:
 
 
 PACK_WORK = background.queue("pack", "Meshes' copies for viewing (previews and phones' copies)", _pack_left)
+CLEAN_WORK = background.queue("clean", "Big meshes' stray pieces, on machines",
+                              lambda: {"waiting": max(0, len(_clean_busy) - bool(_clean_now)), "running": _work_named({"mid": _clean_now.get("mid")})})
 BAKE_WORK = background.queue("bake", "Viewing copies baked with their own texture, where simplifying stalled", _bake_left)
 REPACK_WORK = background.queue("repack", "Textures packed tighter, on machines", _repack_left)
 BETA_WORK = background.queue("beta", "Beta", _beta_left)
@@ -25703,6 +25873,8 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     threading.Thread(target=repack_existing, daemon=True, name="repack-existing").start()
     for i in range(TEXTURE_AT_ONCE):
         threading.Thread(target=texture_again_worker, daemon=True, name=f"texture-again-{i}").start()
+    cleans_left()
+    threading.Thread(target=clean_worker, daemon=True, name="clean").start()
     for i in range(BOWL_AT_ONCE):
         threading.Thread(target=bowl_worker, daemon=True, name=f"bowl-{i}").start()
     threading.Thread(target=bowl_existing, daemon=True, name="bowl-existing").start()
