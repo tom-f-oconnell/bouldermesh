@@ -3753,8 +3753,8 @@ function madeHtml(m){
   if (t.harvest_seconds) parts.push(`${min(t.harvest_seconds)} harvest before`);
   return `<div>${parts.join('; ')}${t.from_log ? ' (from its log)' : ''}.</div>`;
 }
-// what its size came from (scale.summary()'s by: the estimate it landed on)
-const SIZE_BY = { video: "a video's climber", photos: 'climbers in photos', standing: 'standing people', stated: 'MP', object: 'an object of known size', phone: "the phone's tracking" };
+// what its size came from, besides people (scale.summary()'s by: the estimate it landed on)
+const SIZE_BY = { stated: 'MP', object: 'an object of known size', phone: "the phone's tracking" };
 // Whether a capture's mesh stops well above the ground by it: it's a piece of the rock, and its height isn't the rock's
 const partOfRock = m => m.ground?.gap_m >= .3;
 function sizeHtml(m){
@@ -3765,12 +3765,13 @@ function sizeHtml(m){
   if (!s.metres_per_unit || !s.height_m) return `<div><b>Size:</b> ${esc(s.status === 'done' ? 'not clear' : s.status)}.${again('Try again')}</div>`;
   const r = s.height_m / s.metres_per_unit, lo = s.low * r, hi = s.high * r, mp = s.stated;
   const dp = imperial() ? 0 : 1;
-  // in as few words as will do: what it came from; how many of the people measured are known (the videos' climbers, and
-  // where it came from people standing, those of them who aren't one of those); and MP's height to compare
-  const by = s.by || s.method;
-  const people = (s.videos || 0) + (by === 'standing' ? s.standing_others || 0 : 0);
-  const known = people ? `; <span title="Known: their height or wingspan their video or channel states, or measured against other rocks they climb and corrected by how far off they came out there. The rest are taken to be of usual height.">${s.climbers || 0}/${people} climbers known</span>` : '';
-  return `<div><b>Size:</b> ~${fmtLen(s.height_m, dp)} tall${partOfRock(m) ? ", what's meshed," : ''} (${fmtLen(lo, dp)}–${fmtLen(hi, dp)}), by ${SIZE_BY[by] || by}${known}`
+  // in as few words as will do: what it came from, and for people (videos' climbers, climbers in photos, people
+  // standing: all "climbers"), how many of them are known, counting the videos' climbers and those standing who aren't
+  // one of them; and MP's height to compare
+  const by = s.by || s.method, climbers = ['video', 'photos', 'standing'].includes(by);
+  const people = (s.videos || 0) + (s.standing_others || 0);
+  const known = climbers && people ? `, <span title="Known: their height or wingspan their video or channel states, or measured against other rocks they climb and corrected by how far off they came out there. The rest are taken to be of usual height.">${s.climbers || 0}/${people} known</span>` : '';
+  return `<div><b>Size:</b> ~${fmtLen(s.height_m, dp)} tall${partOfRock(m) ? ", what's meshed," : ''} (${fmtLen(lo, dp)}–${fmtLen(hi, dp)}), by ${climbers ? 'climbers' : SIZE_BY[by] || by}${known}`
     + `${mp && by !== 'stated' ? `; <span title="Mountain Project's height for it">MP</span> ${fmtLen(mp.m, dp)}` : ''}.`
     + `${again('Find again')}</div>`;
 }
