@@ -10167,6 +10167,7 @@ const seekFile = (e, t) => {
 };
 // the player's box shaped as the video playing is (a phone's upright one, say), as tall as the CSS lets it be
 const fitFrame = e => { if (e.videoWidth) $('#ytpip .frame').style.aspectRatio = `${e.videoWidth} / ${e.videoHeight}`; };
+const fileRetried = new Set();     // tags of uploaded videos played again from fresh links after an error (fileEl())
 function fileEl(x, preload){
   const me = yt, e = document.createElement('video'), on = () => yt === me && me.v.tag === x.tag;
   Object.assign(e, { preload, controls: true, playsInline: true, muted: !videoSound });
@@ -10177,9 +10178,19 @@ function fileEl(x, preload){
   e.addEventListener('pause', () => { if (on()) me.state = 2; });
   e.addEventListener('ended', () => { if (on()) { me.state = 0; ytNext(); } });
   e.addEventListener('loadedmetadata', () => { if (on()) fitFrame(e); });
-  e.addEventListener('error', () => {
-    if (on()) $('#ytpip .say').innerHTML = `It couldn't be played here: its link may have run out (show the beta again), or this browser
-      doesn't play its format. <a href="${esc(x.play)}" target="_blank" rel="noopener">Open it ↗</a>`;
+  e.addEventListener('error', async () => {
+    if (!on()) return;
+    // once, the beta's links fetched again and it played from them: its link may have run out, or its renditions been
+    // made again since they were given (a crop's, when its beta was found again: Dec 5, 2026, Taylor on Johnny)
+    if (!fileRetried.has(x.tag)) {
+      fileRetried.add(x.tag);
+      const t = e.currentTime || me.want?.t || 0;
+      await loadBeta().catch(() => {});
+      const nv = betaState?.found?.videos?.find(y => y.tag === x.tag);
+      if (on() && nv && fileLink(nv)) { ytDropPlayer(); playVideo(nv, t); setTimeout(() => fileRetried.delete(x.tag), 60_000); return; }
+    }
+    if (on()) $('#ytpip .say').innerHTML = `It couldn't be played here: this browser may not play its format.
+      <a href="${esc(x.play)}" target="_blank" rel="noopener">Open it ↗</a>`;
   });
   $('#ytpip .frame').appendChild(e);
   return e;
