@@ -91,9 +91,10 @@ pose = {"kp": kp, "sc": [1.0] * 26}
 frs = [{"t": t, "X": Xf, "contact": ["lh"], "hands": {"lh": hand_on(-.02 - body.TIP_R)}, "foot": {}} for t in (1.0, 1.5, 2.0)]
 got = body.grips(Fin(), frs, {"lh": [(1.0, 2.0, [0, 0, 0], 7)], "rh": []}, {t: pose for t in (1.0, 1.5, 2.0)}, 1.0)
 assert len(got) == 1 and got[0]["hold"] == 7 and got[0]["touched"] == 3 and got[0]["thumb"] == "pinch", got
-assert abs(got[0]["at"][0] - (.02 + body.TIP_R)) < 1e-6 and got[0]["px"] == 70, got
+assert abs(got[0]["at"][0]) < 1e-6 and got[0]["px"] == 70, ("a pinch's hold: between the fingers and the thumb", got)
 frs = [{**fr, "hands": {"lh": hand_on(.3)}} for fr in frs]
-assert body.grips(Fin(), frs, {"lh": [(1.0, 2.0, None, 7)]}, {t: pose for t in (1.0, 1.5, 2.0)}, 1.0)[0]["thumb"] == "no"
+got = body.grips(Fin(), frs, {"lh": [(1.0, 2.0, None, 7)]}, {t: pose for t in (1.0, 1.5, 2.0)}, 1.0)
+assert got[0]["thumb"] == "no" and abs(got[0]["at"][0] - (.02 + body.TIP_R)) < 1e-6, ("the fingers' alone", got)
 small = {**pose, "kp": [[0.0, 0.0]] * 7 + [[0.0, 0.0], [0.0, 0.0], [20.0, 0.0]] + [[0.0, 0.0]] * 16}
 assert body.grips(Fin(), frs, {"lh": [(1.0, 2.0, None, 7)]}, {t: small for t in (1.0, 1.5, 2.0)}, 1.0)[0]["thumb"] == "unknown", \
     "a hand 14 px long: SAM's thumb is its guess"

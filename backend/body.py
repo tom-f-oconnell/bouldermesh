@@ -1008,7 +1008,8 @@ HAND_PX_SURE = 40       # a hand this many pixels long in the frame or more: SAM
 def grips(rock: Rock, frames: list[dict], contacts: dict, poses: dict, mpu: float) -> list[dict]:
     """How each hold was held in a go, from its body's frames (finish()'s, with hands and feet): each contact of
     contacts_of() that has frames, {limb, hold (beta's id), t0, t1, frames, at: where on the rock it was held (the
-    median over its frames of the middle of the fingertips, or the shoe's points, that touch the rock), touched: how
+    median over its frames of the middle of the fingertips that touch the rock, midway to the thumb in a frame where it
+    pinches, or of the shoe's points that do), touched: how
     many of its frames had any touching}; a hand's also thumb ("pinch": the thumb on the rock facing the fingers across
     it, in PINCH_SHARE of the frames or more; "no"; "unknown": its hand under HAND_PX_SURE pixels long in the video,
     where SAM's thumb is its guess) and px (that length); a foot's also how (feet()'s commonest for it). poses: beta's
@@ -1033,10 +1034,13 @@ def grips(rock: Rock, frames: list[dict], contacts: dict, poses: dict, mpu: floa
                     on = sd[:4] < TOUCH_M
                     if on.any():
                         fingers += 1
-                        at.append(G[tips][on].mean(0))
+                        mid = G[tips][on].mean(0)
                         if sd[4] < TOUCH_M:
                             nf = _unit(np.mean([rock.normal(q) for q in G[tips][on]], axis=0))
-                            pinch += float(rock.normal(G[thumb]) @ nf) <= PINCH_FACING
+                            if float(rock.normal(G[thumb]) @ nf) <= PINCH_FACING:
+                                pinch += 1
+                                mid = (mid + G[thumb]) / 2      # a pinch's hold is between the fingers and the thumb
+                        at.append(mid)
                     pose = poses.get(round(fr["t"], 2))
                     e, w = (7, 9) if limb == "lh" else (8, 10)
                     if pose and min(pose["sc"][e], pose["sc"][w]) >= KP_MIN:

@@ -114,8 +114,10 @@ CLOSE_HAND = 0.12       # a hand this share of a frame's width across, or more, 
 CLOSE_HAND_MOST = 0.6   # and less than this: the detector boxes whole frames of bare rock close up as hands
 TIPS = (4, 8, 12, 16, 20)   # the hand model's fingertips, thumb first
 TIPS_LEAST = 3          # fingertips met on the mesh for a hand close up to be placed
-TOUCH_VERSION = 2       # how hands close up are found (close_hands(), touch_point()): a video's entry keeps it (touched);
-                        # 2: and the close-ups' clearest frames and hands (closeups())
+TOUCH_VERSION = 3       # how hands close up are found (close_hands(), touch_point()): a video's entry keeps it (touched);
+                        # 2: and the close-ups' clearest frames and hands (closeups()); 3: placed from the fingers, the
+                        # thumb only for a pinch, and hands masked with the detector's box too
+PINCH_FACING = -.3      # a thumb close up whose rock faces the fingers' this much (cosine, or less) pinches (body.py's too)
 CLOSE_GAP = 2.0         # seconds without a hand close up that part one close-up shot from the next
 CLOSE_PAD = 2.0         # seconds either side of a close-up shot looked through for its clearest frames
 CLEAR_MOST = 4          # a close-up's clearest frames kept, at most (closeups()),
@@ -1257,7 +1259,8 @@ def _hand_model(log: Log):
 def close_hands(model, im, people_boxes=(), boxes=None) -> list[dict]:
     """The hands close up in a frame (CLOSE_HAND, CLOSE_HAND_MOST), where the hand model is sure of the wrist: each
     {tips: its fingertips (TIPS) as [(x, y) or None], those it's sure enough of (KP_MIN); hull: its keypoints' convex
-    hull [[x, y]]}. Not one in a person's box (people_boxes: of those all in view, as someone talking with their hands
+    hull [[x, y]]; box: the detector's [x0, y0, x1, y1], which takes in fingers curled over a hold, where the keypoints
+    stop at the knuckles}. Not one in a person's box (people_boxes: of those all in view, as someone talking with their hands
     together in front of the boulder). boxes: the hand detector's of the frame, if already found."""
     import cv2
     import numpy as np
@@ -1268,13 +1271,15 @@ def close_hands(model, im, people_boxes=(), boxes=None) -> list[dict]:
         return []
     kps, scs = model.pose_model(im, bboxes=boxes)
     return [{"tips": [(float(kp[i][0]), float(kp[i][1])) if sc[i] >= KP_MIN else None for i in TIPS],
-             "hull": [[round(float(x), 1), round(float(y), 1)] for x, y in cv2.convexHull(np.float32(kp))[:, 0]]}
-            for kp, sc in zip(kps, scs) if sc[0] >= KP_MIN]
+             "hull": [[round(float(x), 1), round(float(y), 1)] for x, y in cv2.convexHull(np.float32(kp))[:, 0]],
+             "box": [round(float(v), 1) for v in b[:4]]}
+            for kp, sc, b in zip(kps, scs, boxes) if sc[0] >= KP_MIN]
 
 
-def hand_mask(hulls: list, size: tuple[int, int], scale: float = 1.0, grow: float = HAND_GROW):
+def hand_mask(hulls: list, size: tuple[int, int], scale: float = 1.0, grow: float = HAND_GROW, boxes=()):
     """Where hands are in a frame (close_hands()' hulls, in a frame scale times smaller), as a bool array of size
-    (width, height): each hull made grow larger about its middle. For a frame's mask with the people
+    (width, height): each hull made grow larger about its middle, and each of boxes (close_hands()' detector boxes)
+    filled: the hull stops at the knuckles of fingers curled over a hold (Big Slamm at 4:30), the box doesn't. For a frame's mask with the people
     masker's (occlusion.person_mask()), which missed a chalked fist and took half a frame of bare rock round a hand for
     a person in Big Slamm's close-ups (0pnI_r3BosM, Dec 4, 2026)."""
     import cv2
@@ -1288,6 +1293,9 @@ def hand_mask(hulls: list, size: tuple[int, int], scale: float = 1.0, grow: floa
         c = P.mean(axis=0)
         P = c + (P - c) * (1 + grow)
         cv2.fillPoly(out, [np.round(P).astype(np.int32)], 1)
+    for b in boxes:
+        x0, y0, x1, y1 = (np.asarray(b[:4], float) * scale).round().astype(int)
+        out[max(y0, 0):max(y1, 0), max(x0, 0):max(x1, 0)] = 1
     return out.astype(bool)
 
 
@@ -1341,17 +1349,29 @@ def view_thumb(gray):
 
 
 def touch_point(tips: list, H, view) -> list | None:
-    """Where a hand close up touched the rock: the median of its fingertips cast onto the mesh through the frame's
-    homography into the placed frame it matched (view), if TIPS_LEAST or more meet it."""
+    """Where a hand close up touched the rock: its fingertips (TIPS, thumb first) cast onto the mesh through the
+    frame's homography into the placed frame it matched (view), if TIPS_LEAST or more meet it, one a finger at least.
+    The fingers' median; or, where the thumb pinches (its rock faces the fingers', PINCH_FACING), midway between it and
+    the fingers: a thumb only resting beside them would pull the point off the hold."""
     import cv2
     import numpy as np
     hits = []
     for uv in tips:
+        X = n = None
         if uv is not None:
-            X = view.hit(cv2.perspectiveTransform(np.float32([[uv]]), H)[0][0])[0]
-            if X is not None:
-                hits.append(X)
-    return [float(x) for x in np.median(hits, axis=0)] if len(hits) >= TIPS_LEAST else None
+            X, _, n = view.hit(cv2.perspectiveTransform(np.float32([[uv]]), H)[0][0], normal=True)
+        hits.append((X, n))
+    fingers = [(X, n) for X, n in hits[1:] if X is not None]
+    thumb, tn = hits[0]
+    if not fingers or len(fingers) + (thumb is not None) < TIPS_LEAST:
+        return None
+    at = np.median([X for X, _ in fingers], axis=0)
+    ns = [n for _, n in fingers if n is not None]
+    if thumb is not None and tn is not None and ns:
+        nf = np.mean(ns, axis=0)
+        if float(tn @ nf) / max(float(np.linalg.norm(nf)), 1e-12) <= PINCH_FACING:
+            at = (at + thumb) / 2
+    return [float(x) for x in at]
 
 
 def dozes(t: float, on_rock: float | None) -> bool:
@@ -1430,7 +1450,8 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
         close = close_hands(hands, im, whole, boxes) if hands is not None else []
         if hands is not None:
             gray = cv2.cvtColor(im, cv2.COLOR_BGR2GRAY)
-            share = float(hand_mask([c["hull"] for c in close], (im.shape[1], im.shape[0])).mean()) if close else 0.0
+            share = float(hand_mask([c["hull"] for c in close], (im.shape[1], im.shape[0]),
+                                    boxes=[c["box"] for c in close if c.get("box")]).mean()) if close else 0.0
             looked[t] = (float(cv2.Laplacian(cv2.resize(gray, (640, round(640 * im.shape[0] / im.shape[1]))), cv2.CV_64F).var()),
                          bool(whole), share, view_thumb(gray))
         if close:       # a hand showing a hold: what it touches is placed, whoever's it is, and it's looked at closely

@@ -538,8 +538,13 @@ class FakeHands:
 
 
 class FlatView:
-    def hit(self, uv):
-        return (np.array([uv[0] / 100, uv[1] / 100, 0.0]), None) if uv[0] < 175 else (None, None)
+    """A flat rock facing +z; with fold, the rock left of x=1.3 faces -z (the other side of a pinch)."""
+    fold = False
+
+    def hit(self, uv, normal=False):
+        X = np.array([uv[0] / 100, uv[1] / 100, 0.0]) if uv[0] < 175 else None
+        n = None if X is None else np.array([0.0, 0.0, -1.0 if self.fold and X[0] < 1.3 else 1.0])
+        return (X, None, n) if normal else (X, None)
 
 
 close = beta.close_hands(FakeHands(), np.zeros((720, 1280, 3), np.uint8))
@@ -547,8 +552,16 @@ assert len(close) == 1 and close[0]["tips"][-1] is None and close[0]["tips"][0] 
 assert len(close[0]["hull"]) >= 3
 assert beta.close_hands(FakeHands(), np.zeros((720, 1280, 3), np.uint8), [(90, 90, 400, 400)]) == [], "a hand of someone all in view"
 at = beta.touch_point(close[0]["tips"], np.eye(3), FlatView())
-assert at is not None and abs(at[0] - 1.4) < 1e-6 and abs(at[1] - 1.0) < 1e-6, at
+assert at is not None and abs(at[0] - 1.5) < 1e-6 and abs(at[1] - 1.0) < 1e-6, ("the fingers', not the thumb's", at)
+pinched = FlatView()
+pinched.fold = True
+at = beta.touch_point(close[0]["tips"], np.eye(3), pinched)
+assert abs(at[0] - 1.35) < 1e-6 and abs(at[1] - 1.05) < 1e-6, ("a pinch: midway to the thumb", at)
 assert beta.touch_point([None, None, (120, 110), (140, 100), (180, 105)], np.eye(3), FlatView()) is None, "too few fingertips on the rock"
+assert beta.touch_point([(120, 110), (130, 100), None, None, None], np.eye(3), FlatView()) is None, "a thumb and one finger"
+assert close[0]["box"] == [100.0, 100.0, 356.0, 300.0], close[0]
+m = beta.hand_mask([], (640, 360), boxes=[[500, 20, 600, 90]])
+assert m[50, 550] and not m[50, 450], "the detector's box masked: curled fingers past the keypoints"
 m = beta.hand_mask([[[100, 100], [200, 100], [200, 200], [100, 200]]], (640, 360), scale=2.0)
 assert m.shape == (360, 640) and m[300, 300] and m[190, 190] and not m[50, 50] and not m[300, 450], "doubled, and a quarter larger"
 # close-ups: a shot of hands close up in which a touch began, its clearest bare frames about it

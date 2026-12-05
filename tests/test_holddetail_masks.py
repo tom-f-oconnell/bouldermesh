@@ -31,12 +31,14 @@ with tempfile.TemporaryDirectory() as td:
         return {}
     occlusion.write_masks = people
     beta._hand_model = lambda log: "model"
-    beta.close_hands = lambda model, im: [{"hull": [[100, 40], [140, 40], [140, 80], [100, 80]], "tips": []}]
+    beta.close_hands = lambda model, im: [{"hull": [[100, 40], [140, 40], [140, 80], [100, 80]], "tips": [],
+                                                 "box": [100, 10, 140, 80]}]
     got = holddetail.masks(d, ["a.jpg", "b.jpg"], print)
     a = cv2.imread(str(d / "a.mask.png"), cv2.IMREAD_GRAYSCALE)
     b = cv2.imread(str(d / "b.mask.png"), cv2.IMREAD_GRAYSCALE)
     assert a[60, 120] == 0 and a[60, 10] == 255 and a[60, 190] == 255, "the hand left out, grown, and nothing else"
     assert a[60, 95] == 0, "grown past the keypoints' hull"
+    assert a[15, 120] == 0, "the detector's box: fingers curled past the keypoints"
     assert b[60, 10] == 0 and b[60, 120] == 0, "the person and the hand both"
     assert 0 < got["a.jpg"] < got["b.jpg"] < 0.5, got
 print("ALL DETAIL MASK TESTS PASSED")

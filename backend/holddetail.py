@@ -344,9 +344,9 @@ def masks(images: Path, names: list[str], log, gpu: bool = True) -> dict[str, fl
             continue
         if m is None:
             m = np.full(im.shape[:2], 255, np.uint8)
-        hulls = [h["hull"] for h in beta.close_hands(model, im)]
-        if hulls:
-            m[beta.hand_mask(hulls, (im.shape[1], im.shape[0]))] = 0
+        hands = beta.close_hands(model, im)
+        if hands:
+            m[beta.hand_mask([h["hull"] for h in hands], (im.shape[1], im.shape[0]), boxes=[h["box"] for h in hands if h.get("box")])] = 0
             cv2.imwrite(str(images / name_for(f)), m)
         out[n] = round(float((m == 0).mean()), 4)
     log(f"detail masks: {sum(v > 0 for v in out.values())} of {len(out)} photos with people or hands left out")
