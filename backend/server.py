@@ -3010,8 +3010,9 @@ def tiles_info(src: Path | None) -> dict | None:
     """For the list's pack: a mesh's tiles, if they're made of it as it is: {tiles, bytes, root (the root's faces)}."""
     if not src:
         return None
-    try:
-        st = glbpack.stamp(src)
+    try:     # (with tiles.json's: put in place by another path to the same GLB, its old answer would stay)
+        rec_file = src.parent / tiles_mod.DIR / tiles_mod.RECORD
+        st = (glbpack.stamp(src), rec_file.stat().st_mtime_ns if rec_file.exists() else None)
     except OSError:
         return None
     got = _tiles_info.get(str(src))
@@ -3072,6 +3073,7 @@ def pack_progress() -> dict:
     return {"available": glbpack.available(), "total": total, "done": done, "left": len(todo), "failed": len(_pack_failed),
             "now": {"name": name, "seconds": round(going)} if now else None,
             "eta_seconds": round(max(each, each * len(todo) - going)) if each and todo else None, "preview_faces": want,
+    forget_mesh_list()
             "counted_at": SLOW["packing"].at}
 
 
