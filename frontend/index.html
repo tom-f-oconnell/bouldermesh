@@ -1188,6 +1188,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   <span class="seg notapp" id="unitsmode" data-title="Lengths: as where you are has them (%l, by this device's time zone), or always imperial (feet and inches) or metric"><button data-units="local" class="on">Local</button><button data-units="imperial">Imperial</button><button data-units="metric">Metric</button></span>
   <span class="plabel notapp">Colours</span>
   <span class="seg notapp" id="theme" title="Colours: the browser's setting, or light or dark here"><button data-theme="system" class="on">System</button><button data-theme="light">Light</button><button data-theme="dark">Dark</button></span>
+  <span class="plabel">Detail's memory</span>
+  <span id="learnt"></span>
 </span>
 
 <script>
@@ -4581,9 +4583,41 @@ function setPrefs(open, btn){
   document.body.classList.toggle('prefs-open', open);
   document.querySelectorAll('.prefsbtn').forEach(b => b.setAttribute('aria-expanded', String(open && b === btn)));
   if (!open) return;
+  renderLearnt();
   const r = btn.getBoundingClientRect();
   prefs.style.top = r.bottom + 6 + 'px';
   prefs.style.left = Math.max(8, Math.min(r.left, innerWidth - prefs.offsetWidth - 8)) + 'px';
+}
+// The budget of graphics memory this device learnt from a view it dropped (lowerBudget()), with a button to forget it:
+// a page that went for another reason (a browser crashing over another tab) teaches one far too low
+// and a field to set it by hand (MB of graphics memory; empty: as for any device like it), which a lost view lowers again
+function renderLearnt(){
+  let learnt = 0, set = 0;
+  try { learnt = +localStorage.getItem(GPU_LEARNT) || 0; set = +localStorage.getItem(GPU_SET) || 0; } catch {}
+  const el = $('#learnt'), now = gpuBudget();
+  const why = learnt && now < (set || Infinity) ? 'lowered, as a view was lost with more' : set ? 'as set here' : 'as for any device like this';
+  el.innerHTML = `<input type="number" min="64" step="64" inputmode="numeric" placeholder="${isFinite(now) ? Math.round(now / 1e6) : 'no limit'}"
+      value="${set ? Math.round(set / 1e6) : ''}" title="The most graphics memory a mesh's detail may take on this device, in MB: empty for what devices like it get. More looks sharper; too much drops the view" style="width:6em"> MB
+    ${learnt || set ? '<button class="sm sec" title="Forget the limit set here and any learnt from a lost view">Reset</button>' : ''}
+    <br><small>${isFinite(now) ? `${Math.round(now / 1e6)} MB now, ` : 'None now, '}${why}</small>`;
+  const again = msg => {
+    renderLearnt();
+    if (tiling) chooseTiles();
+    else if (shownMesh) viewMesh(shownMesh);
+    toast(msg, 3000);
+  };
+  el.querySelector('input').onchange = ev => {
+    const v = Math.round(+ev.target.value);
+    try {
+      if (v > 0) localStorage.setItem(GPU_SET, String(Math.max(64, v) * 1e6)); else localStorage.removeItem(GPU_SET);
+      localStorage.removeItem(GPU_LEARNT); localStorage.removeItem(DETAIL_TRY);
+    } catch {}
+    again(v > 0 ? `Detail limited to ${Math.max(64, v)} MB` : 'Detail limited as for devices like this');
+  };
+  el.querySelector('button')?.addEventListener('click', () => {
+    try { localStorage.removeItem(GPU_SET); localStorage.removeItem(GPU_LEARNT); localStorage.removeItem(DETAIL_TRY); } catch {}
+    again('Detail limit reset');
+  });
 }
 phone.addEventListener('change', () => setPrefs(false));
 document.querySelectorAll('.prefsbtn').forEach(b => b.onclick = () => setPrefs(b.getAttribute('aria-expanded') !== 'true', b));
@@ -4841,6 +4875,7 @@ const GPU_FACE_BYTES = 40, GPU_BUDGET = { ios: 256e6, small: 640e6 }, GPU_LEARNT
 // the least a budget learnt from a lost view is taken to be: views far smaller are lost for other reasons, as a laptop's
 // was at 31 MB on Dec 2, which then asked before every mesh's detail for days though it held 523 MB
 const GPU_LEARNT_LEAST = 128e6;
+const GPU_SET = 'bm_gpu_set';     // a budget set by hand in the settings (renderLearnt())
 const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 const texGpu = (t, side) => texAt(t?.pixels, side) * 4 * 4 / 3;
 // A pack's pixels or bytes at a side its record may not list (the smallest copies, made as asked for: server.py's
@@ -4866,6 +4901,7 @@ let texturesAnyway = null;      // a mesh whose textures were asked for over the
 function gpuBudget(){
   const small = phone.matches || matchMedia('(pointer:coarse)').matches || (navigator.deviceMemory || 4) <= 4;
   let b = iOS ? GPU_BUDGET.ios : small ? GPU_BUDGET.small : Infinity;
+  try { const set = +localStorage.getItem(GPU_SET); if (set > 0) b = set; } catch {}     // as set in the settings (renderLearnt())
   try { const learnt = +localStorage.getItem(GPU_LEARNT); if (learnt > 0) b = Math.min(b, Math.max(learnt, GPU_LEARNT_LEAST)); } catch {}
   return b;
 }
