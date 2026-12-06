@@ -5473,8 +5473,170 @@ const TILE_LEAF_TEX = 60;   // graphics bytes a leaf's face is taken to need of 
 // the most of the room kept for the leaves' textures the view wants, rather than more faces: without it, a phone zoomed in
 // had its faces take the room and its textures a fifth as sharp as the view wanted (Dec 5, 2026)
 const TILE_TEX_MOST = 0.5;
+// ---- a big mesh's tiles kept on this device (the Cache API, the site's own storage, which the browser keeps apart from
+// its HTTP cache and doesn't clear as readily), so a mesh looked at again, or turned round later, comes from the disk
+// rather than the network. Once the view has all it wants, the rest of the tree is fetched quietly too (prefetchTiles()),
+// what's near the view first: the finer tiles of what's in view, then outward. Only files named by their version (the
+// mesh's v, the textures' t) and not private (withheld meshes) are kept; a mesh's files of another version are let go
+// when it's opened. All meshes' together are kept within STORE_MOST (a phone's less), the meshes longest unseen let go
+// first. The rest of a tree isn't fetched where the connection may cost (data saver, a phone's own network, slow), nor
+// on a touch screen whose browser doesn't say what its connection is (Safari's, iPhones: Wi-Fi can't be told there).
+const STORE = 'bm-tiles-1', STORE_INDEX = 'bm_tilestore', STORE_MOST = { small: 1e9, other: 4e9 };
+const PREFETCH_AT_ONCE = 3, PREFETCH_QUIET_MS = 1000;
+const LEAF_FULL = 4096;     // the leaves' textures kept whole: the server sends each at its own size when asked for this
+const storeOk = typeof caches !== 'undefined' && isSecureContext;
+let storeP = null;
+const tileStore = () => storeOk ? (storeP ??= caches.open(STORE).catch(() => null)) : Promise.resolve(null);
+// {mesh id: {key: its version's, bytes, files, used: when last opened, done: its whole tree kept}}
+let storeIndex = {}; try { storeIndex = JSON.parse(localStorage.getItem(STORE_INDEX) || '{}') || {}; } catch {}
+const saveStoreIndex = () => { try { localStorage.setItem(STORE_INDEX, JSON.stringify(storeIndex)); } catch {} };
+async function storeMost(){
+  const most = smallDevice() ? STORE_MOST.small : STORE_MOST.other;
+  const quota = (await navigator.storage?.estimate?.().catch(() => null))?.quota || 0;
+  return quota ? Math.min(most, quota * 0.5) : most / 4;
+}
+const storeKey = d => `${d.v || ''}|${texTokens.get(d.id) || meshesById[d.id]?.pack?.tv || ''}`;
+// What of a mesh is kept (a set of its URLs), once those of another version of it are let go
+async function storeOpen(d){
+  const c = await tileStore();
+  if (!c) return null;
+  const key = storeKey(d), prefix = `/meshes/${d.id}/`, kept = new Set();
+  const stale = storeIndex[d.id] && storeIndex[d.id].key !== key;
+  for (const r of await c.keys().catch(() => [])) {
+    const u = new URL(r.url);
+    if (!u.pathname.startsWith(prefix)) continue;
+    if (stale) await c.delete(r).catch(() => {}); else kept.add(u.pathname + u.search);
+  }
+  storeIndex[d.id] = stale || !storeIndex[d.id] ? { key, bytes: 0, files: 0 } : storeIndex[d.id];
+  storeIndex[d.id].used = Date.now();
+  saveStoreIndex();
+  return kept;
+}
+async function storeDrop(mid){
+  const c = await tileStore();
+  if (c) for (const r of await c.keys().catch(() => [])) if (new URL(r.url).pathname.startsWith(`/meshes/${mid}/`)) await c.delete(r).catch(() => {});
+  delete storeIndex[mid]; saveStoreIndex();
+}
+// Room for more of mid's: other meshes let go, the longest unseen first, while all kept is over what may be; whether it fits
+async function storeRoom(mid, more){
+  const most = await storeMost();
+  const total = () => Object.values(storeIndex).reduce((t, e) => t + (e.bytes || 0), 0);
+  while (total() + more > most) {
+    const old = Object.entries(storeIndex).filter(([id]) => id !== mid).sort((a, b) => (a[1].used || 0) - (b[1].used || 0))[0];
+    if (!old) return false;
+    await storeDrop(old[0]);
+  }
+  return true;
+}
+const keepable = (res, url) => res.ok && /[?&][vt]=/.test(url) && !/no-store|private/.test(res.headers.get('Cache-Control') || '');
+async function storePut(st, url, res){
+  const c = await tileStore(), e = storeIndex[st.d.id];
+  if (!c || !e || !keepable(res, url)) { if (res.ok && !keepable(res, url) && st.pre) st.pre.off = 'not kept'; return false; }
+  const blob = await res.blob();
+  if (!await storeRoom(st.d.id, blob.size)) { if (st.pre) st.pre.off = 'full'; return false; }
+  try { await c.put(url, new Response(blob, { headers: res.headers })); }
+  catch { if (st.pre) st.pre.off = 'full'; return false; }
+  const key = new URL(url, location.href);
+  st.kept?.add(key.pathname + key.search);
+  if (storeIndex[st.d.id] === e) { e.bytes += blob.size; e.files++; saveStoreIndex(); }
+  st.stats.storedNew = (st.stats.storedNew || 0) + blob.size;
+  return true;
+}
+const keptHas = (st, url) => { const u = new URL(url, location.href); return !!st.kept?.has(u.pathname + u.search); };
+// A tile's file, from what's kept here if it is, else fetched (and kept); a Response either way
+async function tileFetch(st, url, signal){
+  if (keptHas(st, url)) {
+    const hit = await (await tileStore())?.match(url).catch(() => null);
+    if (hit) { hit.bmStored = true; return hit; }
+    st.kept.delete(new URL(url, location.href).pathname + new URL(url, location.href).search);     // let go by the browser
+  }
+  const res = await fetch(url, { signal });
+  if (st.kept && keepable(res, url)) storePut(st, url, res.clone()).catch(() => {});
+  return res;
+}
+const tileBlob = async (st, url, signal) => { const r = await tileFetch(st, url, signal); if (!r.ok) throw new Error(`the server answered ${r.status}`); return r.blob(); };
+// Whether to fetch the rest of a tree: not where it may cost
+function prefetchAllowed(){
+  const c = navigator.connection;
+  if (c) return !c.saveData && c.type !== 'cellular' && !/(^|-)[23]g$/.test(c.effectiveType || '');
+  return !matchMedia('(pointer: coarse)').matches;
+}
+// the leaves' textures' addresses: at the least size the view starts them at, and whole
+const leafUrl = (st, uri, side) => withTexToken(`${st.d.base}${uri}?max=${side}`);
+// every file of a tile, for the tree's prefetching
+function tileFiles(st, n){
+  const v = st.d.v ? `?v=${st.d.v}` : '', base = `${st.d.base}tiles/t${n.id}`;
+  const out = [`${base}.glb${v}`];
+  if (n.texture) out.push(`${st.d.base}tiles/${n.texture}${v}`);
+  if (st.removed) out.push(`${base}.labels${v}`);
+  for (const uri of n.images || []) out.push(leafUrl(st, uri, REGION_FIRST), leafUrl(st, uri, LEAF_FULL));
+  return out;
+}
+// The rest of the tree, a few at a time while the view has all it wants: the tiles that would be wanted next first (by
+// how big they look from here), so the finer tiles of what's in view come before those round the far side
+function prefetchTiles(st){
+  const p = st.pre;
+  if (!p || p.off || tiling !== st || document.hidden || !prefetchAllowed()) return;
+  clearTimeout(p.timer);
+  const now = performance.now(), quiet = now - st.movedAt;
+  if (st.loading || st.pending || [...st.maps.values()].some(m => m.busy) || quiet < PREFETCH_QUIET_MS) {
+    p.timer = setTimeout(() => prefetchTiles(st), Math.max(200, PREFETCH_QUIET_MS - quiet));
+    return;
+  }
+  if (p.moves !== st.moves || !p.todo) {    // in order again once the view's moved
+    p.moves = st.moves;
+    const eye = camera.position.clone().applyMatrix4(current.matrixWorld.clone().invert());
+    p.todo = [...st.nodes.values()].map(n => ({ n, look: n.box.getSize(new THREE.Vector3()).length() / Math.max(n.box.distanceToPoint(eye), 1e-6) }))
+      .sort((a, b) => b.look - a.look).flatMap(x => tileFiles(st, x.n)).filter(u => !keptHas(st, u));
+    p.todo = [...new Set(p.todo)];
+  }
+  st.asked = (st.asked || []).filter(t => now - t < TILE_RATE_S * 1000);
+  while (p.active < PREFETCH_AT_ONCE && p.todo.length && st.asked.length < TILE_RATE / 2) {
+    const url = p.todo.shift();
+    if (keptHas(st, url) || p.tried.has(url)) continue;
+    p.tried.add(url); p.active++; st.asked.push(now);
+    fetch(url, { signal: st.d.abort.signal, cache: 'no-store', priority: 'low' })
+      .then(res => res.ok ? storePut(st, url, res).then(() => { st.stats.prefetched = (st.stats.prefetched || 0) + 1; }) : null)
+      .catch(() => {})
+      .finally(() => { p.active--; if (tiling === st) { tileHud(st); prefetchTiles(st); } });
+  }
+  if (!p.todo.length && !p.active && storeIndex[st.d.id]) {
+    storeIndex[st.d.id].done = true; saveStoreIndex(); p.off = 'all kept';
+  } else if (p.todo.length && p.active < PREFETCH_AT_ONCE) p.timer = setTimeout(() => prefetchTiles(st), 500);     // the rate's window
+}
+// The browser asked once to keep the site's storage through a shortage of disk, after a while on a mesh's tiles: only
+// Chrome's (which decides by itself how much the site's used, without asking); Firefox would ask the visitor
+let persistAsked = false;
+function askPersist(){
+  if (persistAsked || !navigator.userAgentData || !navigator.storage?.persist) return;
+  persistAsked = true;
+  navigator.storage.persisted().then(p => p || navigator.storage.persist()).catch(() => {});
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && tiling) prefetchTiles(tiling); });
+// A leaf texture at side pixels: made smaller here from the whole one, if that's kept and the one asked for isn't (a
+// browser that can't make it smaller, or makes it another size, fetches it); bytes: what came over the network
+async function leafImage(st, m, side){
+  const want = leafUrl(st, m.uri, side), full = leafUrl(st, m.uri, LEAF_FULL);
+  if (!keptHas(st, want) && side < LEAF_FULL && keptHas(st, full) && typeof ImageBitmap !== 'undefined' && m.tex.image instanceof ImageBitmap) {
+    try {
+      const opts = { premultiplyAlpha: 'none', colorSpaceConversion: 'none' };
+      const whole = await createImageBitmap(await tileBlob(st, full, st.d.abort.signal), opts), big = Math.max(whole.width, whole.height);
+      if (big <= side) return { image: whole, bytes: 0 };
+      const k = side / big, w = Math.max(1, Math.round(whole.width * k)), h = Math.max(1, Math.round(whole.height * k));
+      const image = await createImageBitmap(whole, { ...opts, resizeWidth: w, resizeHeight: h, resizeQuality: 'high' });
+      whole.close();
+      if (image.width === w && image.height === h) return { image, bytes: 0 };
+      image.close();
+    } catch (e) { if (e.name === 'AbortError') throw e; }
+  }
+  const res = await tileFetch(st, want, st.d.abort.signal);
+  if (!res.ok) throw new Error(`the server answered ${res.status}`);
+  const blob = await res.blob();
+  return { ...(await decodeImage(blob, m.tex.image)), bytes: res.bmStored ? 0 : blob.size };
+}
 async function startTiles(d){
-  const res = await fetch(`${d.base}tiles/tiles.json${d.v ? `?v=${d.v}` : ''}`, { signal: d.abort.signal });
+  const kept = await storeOpen(d).catch(() => null), first = { d, kept, stats: {} };
+  const res = await tileFetch(first, `${d.base}tiles/tiles.json${d.v ? `?v=${d.v}` : ''}`, d.abort.signal);
   if (!res.ok) throw new Error(`its tiles: the server answered ${res.status}`);
   const rec = await res.json(), nodes = new Map();
   for (const n of rec.nodes) nodes.set(n.id, { ...n, box: new THREE.Box3(new THREE.Vector3(...n.box[0]), new THREE.Vector3(...n.box[1])),
@@ -5485,7 +5647,10 @@ async function startTiles(d){
   const removed = pieces?.id === d.id && !pieces.deleted ? new Set(pieces.record?.removed || []) : null;
   tiling = { d, rec, nodes, maps: new Map(), shown: new Set(), cut: [], loading: 0, timer: 0, removed: removed?.size ? removed : null,
              incoming: 0, began: performance.now(), stats: { loaded: 0, failed: 0, dropped: 0, peak: 0, fetched: 0, ms: [], held: 0, sent: 0 },
-             moves: 0, movedAt: performance.now(), q: tileQualityStart() };
+             moves: 0, movedAt: performance.now(), q: tileQualityStart(),
+             kept, pre: kept && !storeIndex[d.id]?.done ? { active: 0, tried: new Set(), off: null, todo: null } : null };
+  tiling.stats.storedNew = first.stats.storedNew || 0;
+  setTimeout(() => { if (tiling?.d === d) askPersist(); }, 60e3);
   console.debug(`tiles: ${d.id}: ${rec.nodes.length} tiles, root ${rec.root}; room ${mb(tileRoom())} MB`);
   const settle = () => {
     clearTimeout(tiling?.timer);
@@ -5530,7 +5695,7 @@ function stopTiles(){
   const st = tiling;
   if (!st) return;
   tiling = null;
-  clearTimeout(st.timer); clearTimeout(st.paced); clearTimeout(st.retry);
+  clearTimeout(st.timer); clearTimeout(st.paced); clearTimeout(st.retry); clearTimeout(st.pre?.timer);
   sendTiles(st, 'end');
   try { if (JSON.parse(localStorage.getItem(DETAIL_TRY) || 'null')?.tiles) localStorage.removeItem(DETAIL_TRY); } catch {}
   tileHud(null);
@@ -5629,7 +5794,7 @@ function tileSummary(st){
   return { room_mb: MB(tileRoom()), held_mb: MB(s.held), peak_mb: MB(s.peak), shown: st.shown.size, loaded: s.loaded, failed: s.failed,
            dropped: s.dropped, depth, maps: st.maps.size, map_mb: MB([...st.maps.values()].reduce((t, m) => t + (m.side ? texBytes(m.side, 1) : 0), 0)),
            load_ms: ms.length ? Math.round(ms[ms.length >> 1]) : undefined, load_p90_ms: ms.length ? Math.round(ms[Math.floor(ms.length * .9)]) : undefined,
-           fetched_mb: MB(s.fetched), seconds: Math.round((performance.now() - st.began) / 1000),
+           fetched_mb: MB(s.fetched), stored_mb: MB(s.fromStore || 0), kept_mb: MB(s.storedNew || 0), prefetched: s.prefetched || 0, seconds: Math.round((performance.now() - st.began) / 1000),
            tiles: st.rec.nodes.length, leaf_faces: st.rec.leaf_faces, faces_mb: MB(faces),
            steady: q.steady, room_bound: q.bound, geo: q.geo, tex: q.tex, geo_worst_px: Math.round(q.geoWorst * 10) / 10,
            tex_worst: Math.round(q.texWorst * 10) / 10, leaves_seen: q.leaves, settle_ms: at(.5), settle_p90_ms: at(.9),
@@ -5651,7 +5816,8 @@ function tileHud(st){
   const t = tileSummary(st);
   el.hidden = false;
   el.textContent = `tiles: ${t.shown} shown, depth ${t.depth}, ${st.loading} coming\n${t.held_mb} MB held (peak ${t.peak_mb}) of ${t.room_mb}\n`
-    + `${t.maps} leaf textures ${t.map_mb} MB · ${t.loaded} loaded, ${t.dropped} let go${t.failed ? `, ${t.failed} failed` : ''}`;
+    + `${t.maps} leaf textures ${t.map_mb} MB · ${t.loaded} loaded, ${t.dropped} let go${t.failed ? `, ${t.failed} failed` : ''}\n`
+    + `kept here: ${st.kept ? `${mb(storeIndex[st.d.id]?.bytes || 0)} MB, ${t.stored_mb} MB read back${st.pre ? `, ${st.pre.off || (prefetchAllowed() ? `${st.pre.todo?.length ?? '?'} to fetch` : 'not fetching on this connection')}` : ', all kept'}` : 'no storage'}`;
 }
 // The owner's look at the tiles (Tile debug, on unless set off): the readout above, and each shown tinted a light hue, neighbours (boxes that touch) in different
 // ones, and its outline drawn dark over it: the edges of its faces no other of its faces shares, which are the seams with
@@ -5760,6 +5926,7 @@ async function chooseTiles(){
   st.pending = todo.some(n => n.state === 'none');
   tileQuality(st);
   tileTally(st);
+  prefetchTiles(st);
 }
 // Which tiles show: each of the cut's that has come, or, for a part whose tiles haven't all, the nearest tile above
 // them that has; the preview, until the root has
@@ -5802,9 +5969,10 @@ async function loadTile(st, n, cost = 0){
   const t0 = performance.now();
   try {
     const v = st.d.v ? `?v=${st.d.v}` : '';
+    let stored = false;
     const [buf, labels] = await Promise.all([
-      fetch(`${st.d.base}tiles/t${n.id}.glb${v}`, { signal: st.d.abort.signal }).then(r => { if (!r.ok) throw new Error(`tile ${n.id}: the server answered ${r.status}`); return r.arrayBuffer(); }),
-      st.removed ? fetch(`${st.d.base}tiles/t${n.id}.labels${v}`, { signal: st.d.abort.signal }).then(r => r.ok ? r.arrayBuffer() : null) : null]);
+      tileFetch(st, `${st.d.base}tiles/t${n.id}.glb${v}`, st.d.abort.signal).then(r => { if (!r.ok) throw new Error(`tile ${n.id}: the server answered ${r.status}`); stored = !!r.bmStored; return r.arrayBuffer(); }),
+      st.removed ? tileFetch(st, `${st.d.base}tiles/t${n.id}.labels${v}`, st.d.abort.signal).then(r => r.ok ? r.arrayBuffer() : null) : null]);
     const gltf = await gltfLoader(0, true).parseAsync(buf, `${st.d.base}tiles/`);
     if (tiling !== st) return gltf.scene.traverse(o => { if (o.isMesh) o.geometry.dispose(); });
     const images = gltf.parser.json.images || [], json = gltf.parser.json;
@@ -5825,7 +5993,7 @@ async function loadTile(st, n, cost = 0){
       o.userData.model = true; o.userData.tile = true; o.userData.tileId = n.id; o.userData.uvShare = n.texture ? 1 : uvShare(o.geometry);
       const base = o.material.map;     // the loader's stand-in image, with the glTF's sampler
       if (n.texture) {
-        const blob = await fetchBlob(`${st.d.base}tiles/${uri}${v}`, () => {}, st.d.abort.signal);
+        const blob = await tileBlob(st, `${st.d.base}tiles/${uri}${v}`, st.d.abort.signal);
         const { image, url } = await decodeImage(blob, base?.image);
         const t = base.clone(); t.source = new THREE.Source(image); t.needsUpdate = true;
         t.addEventListener('dispose', () => { image.close?.(); if (url) URL.revokeObjectURL(url); });
@@ -5852,7 +6020,8 @@ async function loadTile(st, n, cost = 0){
     for (const o of meshes) o.visible = false;
     current.add(n.group);
     const ms = performance.now() - t0;
-    st.stats.loaded++; st.stats.fetched += buf.byteLength; st.stats.ms.push(ms);
+    st.stats.loaded++; st.stats.ms.push(ms);
+    if (stored) st.stats.fromStore = (st.stats.fromStore || 0) + buf.byteLength; else st.stats.fetched += buf.byteLength;
     const times = (st.q.loads.get(n.id) || 0) + 1;
     st.q.loads.set(n.id, times); if (times > 1) st.q.again++;
     st.q.byDepth[n.depth] = (st.q.byDepth[n.depth] || 0) + 1;
@@ -5938,8 +6107,7 @@ async function tileMapSide(st, m, side){
   let coming = texBytes(side, 1);       // the old one is held till the new one's in its place
   st.incoming += coming;
   try {
-    const blob = await fetchBlob(withTexToken(`${st.d.base}${m.uri}?max=${side}`), () => {}, st.d.abort.signal);
-    const { image, url } = await decodeImage(blob, m.tex.image);
+    const { image, url, bytes } = await leafImage(st, m, side);
     const t = m.tex.clone();       // a texture of its own at the new size, in place of the old for every leaf that has it
     t.source = new THREE.Source(image); t.needsUpdate = true; t.userData.shared = true;
     t.addEventListener('dispose', () => { image.close?.(); if (url) URL.revokeObjectURL(url); });
@@ -5950,7 +6118,7 @@ async function tileMapSide(st, m, side){
     m.tex = t; m.side = side;
     if (Math.max(image.width, image.height) < side) m.top = side;    // all it has: no bigger size asked for
     old.dispose();
-    st.stats.fetched += blob.size;
+    st.stats.fetched += bytes;
     st.incoming -= coming; coming = 0;
     tileTally(st);
     woke();

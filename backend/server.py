@@ -20681,7 +20681,8 @@ VIEW_EVENTS = ("shown", "left", "frames", "detail", "tiles", "ask")
 DETAIL_HOWS = ("all", "over", "button", "asked", "failed", "lost", "reloaded")     # the viewer's reportDetail()
 TILES_HOWS = ("progress", "end", "lost", "reloaded")      # the viewer's sendTiles()
 TILES_NUMBERS = ("room_mb", "held_mb", "peak_mb", "budget_mb", "shown", "loaded", "failed", "dropped", "depth", "maps", "map_mb",
-                 "load_ms", "load_p90_ms", "fetched_mb", "seconds", "tiles", "leaf_faces", "faces_mb", "steady", "room_bound",
+                 "load_ms", "load_p90_ms", "fetched_mb", "stored_mb", "kept_mb", "prefetched", "seconds", "tiles", "leaf_faces",
+                 "faces_mb", "steady", "room_bound",
                  "leaves_seen", "settle_ms", "settle_p90_ms", "again", "freed")
 TILES_TENTHS = ("geo_worst_px", "tex_worst")
 TILES_LISTS = {"geo": 4, "tex": 4, "by_depth": 16}      # lists of counts, and their most entries
