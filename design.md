@@ -2538,6 +2538,16 @@ Not done, being guesses on these videos: following a pan onto the belayer (Taylo
 begin on the ground there), rays that just miss the mesh (hands on an arête, a top-out), and splitting a long
 contact where a limb visibly moves. To check a change to beta against these videos, run `experiments/betaeval/` (its README).
 
+### What older code made (`backend/codestamp.py`)
+
+Each step of beta keeps a fingerprint of the code that made it: beta found in a video (`analyse_video()`), its holds
+grouped (`regroup()`), a mesh's lines (`betalines.make()`), a go's body (`body.make()`). The fingerprint hashes the
+step's function and all it reaches by name in `backend/`, without comments or docstrings, so it changes with any
+change that could change what's made, VERSION raised or not. Grouping and lines are made again on their own once
+theirs changes (it's in their keys); beta found and bodies aren't, being costly, but the owner sees an "old" tag on
+each video in the beta list whose beta or body older code made (`beta_old()`), its tooltip saying which. It can't see
+what isn't reached by name: a model's weights, a program run, a method of an object made elsewhere.
+
 
 ## How big a boulder is (`backend/scale.py`)
 

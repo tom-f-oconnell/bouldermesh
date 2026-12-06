@@ -1424,7 +1424,8 @@ def finish(rock: Rock, mesh_dir: Path, go: dict, seen: dict, log=print) -> dict:
     log(f"body: {go['url']} {go['t0']:.2f}-{go['t1']:.2f} s: {len(out)} of {len(seen['frames'])} frames, "
         f"{len(vcams)} with their own camera, {sum(1 for s in sams.values() if s.get('prior'))} with SAM's body; "
         f"the climber {solved['size']:.2f} of {stature[0]:.0f} cm")
-    return {"version": VERSION, "url": go["url"], "t0": go["t0"], "t1": go["t1"], "sent": go.get("sent", False), "climb": go.get("climb"),
+    import codestamp
+    return {"version": VERSION, "code": codestamp.of("body"), "url": go["url"], "t0": go["t0"], "t1": go["t1"], "sent": go.get("sent", False), "climb": go.get("climb"),
             "mpu": mpu, "size": round(solved["size"], 3), "height_cm": stature[0], "span_cm": stature[1], "fps": beta.FPS, "frames": out,
             "grips": held}
 

@@ -5486,6 +5486,32 @@ def _lines_key(mid: str, record: dict, of: dict[str, list[str]]) -> str:
     return betalines.key(had[1], of, betalines.shown_stamp(MESHES / mid), metres_per_unit(mid), betalines.drawn_stamp(MESHES / mid))
 
 
+def beta_old(mid: str, record: dict | None) -> dict[str, list[str]]:
+    """What of each video's beta was made by code older than this (codestamp): {url: steps}, of "found" (beta found in
+    it), "holds" (grouped from its tracks), "lines" (the mesh's lines and goes) and "body" (a go's body). Holds and
+    lines are made again by the server on their own, as soon as it gets to them; beta found and bodies aren't."""
+    import codestamp
+    if not record or not record.get("videos"):
+        return {}
+    lines = (betalines.load(MESHES / mid) or {}).get("key")
+    stale_lines = record.get("status") != "running" and lines != _lines_key(mid, record, lines_of(mid, record))
+    bodies: dict[str, bool] = {}
+    for g in ((body_mod.load(MESHES / mid) or {}).get("goes") or {}).values():
+        if g.get("url"):
+            bodies[g["url"]] = bodies.get(g["url"], False) or g.get("code") != codestamp.of("body")
+    out = {}
+    for v in record["videos"]:
+        if not v.get("url") or v.get("status") not in ("done", "no holds found"):
+            continue
+        old = [k for k, behind in (("found", v.get("code") != codestamp.of("found")),
+                                   ("holds", bool(v.get("tracks")) and codestamp.of("grouped") not in (v.get("grouped") or [])),
+                                   ("lines", stale_lines and bool(v.get("holds"))),
+                                   ("body", bodies.get(v["url"], False))) if behind]
+        if old:
+            out[v["url"]] = old
+    return out
+
+
 def want_lines(mid: str) -> None:
     """Have a mesh's climbs' lines made, soon (lines_worker())."""
     with _lines_lock:
@@ -14906,7 +14932,7 @@ def take_body(out: Path, mid: str, goes: list[dict]) -> dict:
             continue
         os.replace(out / body_mod.GO_FILE.format(key=k), d / body_mod.GO_FILE.format(key=k))
         record["goes"][k] = {**info, "made": time.time(), "version": body_mod.VERSION, "url": go["url"], "grips": go.get("grips") or [],
-                             "size": go.get("size")}
+                             "size": go.get("size"), "code": go.get("code")}
     record["failed"] = {**(record.get("failed") or {}), **{k: str(v)[:300] for k, v in (back.get("failed") or {}).items() if k in asked}}
     body_tidy(mid, record)
     for k, g in asked.items():      # full-size clips of each hand's taking a hold, for its hands to be seen closely
@@ -22398,7 +22424,9 @@ class Handler(BaseHTTPRequestHandler):
             if m:   # what each video's climber did, and the holds marked by hand
                 if not (MESHES / m[1]).is_dir():
                     return self.send_json({"error": "not found"}, 404)
-                found = beta_shown(m[1], beta_mod.load(MESHES / m[1]))     # its holds as its climbs' lines leave them
+                raw = beta_mod.load(MESHES / m[1])
+                old = beta_old(m[1], raw) if self.is_owner() else {}     # made by older code: the owner's to see
+                found = beta_shown(m[1], raw)     # its holds as its climbs' lines leave them
                 found = beta_mod.apply_edits(found, beta_mod.load_edits(MESHES / m[1]),     # and as editors changed them
                                              not READ_ONLY and (not EDIT_TOKEN or self.is_editor()))
                 setting, setting_names = settings().get("site.sources"), settings().get("beta.names")
@@ -22412,6 +22440,8 @@ class Handler(BaseHTTPRequestHandler):
                     if access == "hide":
                         v.update(url=None, title="a video that isn't clearly free to copy", uploader=None, climber=None)
                     v["name"] = beta_mod.video_name(v, setting_names)     # what the lists call it
+                    if old.get(v["url"]):
+                        v["old"] = old[v["url"]]
                 me = self.who()     # sets not shared are their owner's alone to see, and the site's owner's
                 found = uploaded_beta(found, m[1], me, not READ_ONLY and (not EDIT_TOKEN or self.is_editor()))
                 sets = beta_mod.visible(beta_mod.load_sets(MESHES / m[1]), (me or {}).get("id"), bool(me) and me["role"] == "owner",

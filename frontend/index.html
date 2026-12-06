@@ -9850,12 +9850,16 @@ function renderBetaVids(){
       + (gs.length && gv.length ? '<hr class="bsep">' : '') + gv.filter(v => headOf(v) === v.tag).map(v => members[v.tag]?.length > 1 ? groupRow(v) : vidRow(v)).join('')).join('')
     + (ch ? '' : (bare.length ? `<button class="bvhead meta barehead" aria-expanded="${!!b.bareOpen}">${plural(bare.length, 'video')} with no holds found<span class="fold" aria-hidden="true">${b.bareOpen ? '▾' : '▴'}</span></button>${b.bareOpen ? bare.map(vidRow).join('') : ''}` : '')
       + betaStatus(b, away && editor ? `<label class="offl" title="Holds that aren't on a go at the climb: touched by someone who wasn't climbing it (a spotter, someone watching, the climber on the ground), only slapped before a fall, or found over a reach (about ${fmtLen(1.75, imperial() ? 0 : 2)}) from the climb's line. Hidden unless ticked, then faint. Holds of other tries than the go shown are always shown faint."><input type="checkbox" ${b.showOff ? 'checked' : ''}>Show ${away} set aside</label>` : ''));
+  // the owner's: what of a video's beta older code made (the server's beta_old()), as the meshes' "old" tag
+  const OLD_SAY = { found: 'its beta was found by older code (found again only when asked)', holds: 'its holds are grouped by older code (done again by the server soon)',
+    lines: "the mesh's lines and goes are made by older code (made again by the server soon)", body: 'a body of it was made by older code (made again only when asked, or when its go changes)' };
+  const oldTag = old => old?.length ? ` <span class="tag" title="Made by older code than the server's now: ${esc(old.map(k => OLD_SAY[k] || k).join('; '))}">old</span>` : '';
   function groupRow(v){
     const ms = members[v.tag], open = !mg && b.openGroups?.has(v.tag), k = ms.reduce((k, m) => k + onLine(m).length, 0);
     const hid = ms.every(m => m.hidden), editing = b.editVid === v.tag && !!b.editGroup;
     return `<div class="bv vgroup${!ch && b.focus === v.tag ? ' on' : ''}${hid ? ' vhidden' : ''}${mClass(v.tag)}" data-tag="${v.tag}" data-group="1" title="${ms.length} videos merged: ${esc(ms.map(m => m.title || m.url).join('; '))}">
       <input type="checkbox" ${ms.every(m => b.shown.has(m.tag)) ? 'checked' : ''} aria-label="Show their holds">
-      ${vidName(v)}<small>${n(k)} · ${mg ? `${ms.length} videos` : `<button class="vopen" aria-expanded="${open}" title="${open ? 'Fold its videos away' : 'Show its videos one by one'}">${ms.length} videos</button>`}</small>
+      ${vidName(v)}${oldTag([...new Set(ms.flatMap(m => m.old || []))])}<small>${n(k)} · ${mg ? `${ms.length} videos` : `<button class="vopen" aria-expanded="${open}" title="${open ? 'Fold its videos away' : 'Show its videos one by one'}">${ms.length} videos</button>`}</small>
       ${!mg && mayMerge(v.tag) ? `<button class="sm sec vsplit" title="Show its videos one by one in the list again, keeping their names">Split</button>` : ''}
       ${editor && !mg && !ch ? `<button class="sm sec vrename" aria-label="Rename" title="The name all its videos have in the lists of beta, as the climber's">✎</button><button class="sm sec vhide" title="${hideTitle({ hidden: hid })} (all its videos)">${hid ? 'Unhide' : 'Hide'}</button>
       ${ms.some(m => m.holds?.length) ? `<button class="sm sec vholds" aria-pressed="${editing}" title="${HOLDS_TITLE} (all its videos', each under its own)">${editing ? 'Done' : 'Holds'}</button>` : ''}` : ''}
@@ -9866,7 +9870,7 @@ function renderBetaVids(){
   function vidRow(v, member){ return [v].map(v =>
     `<div class="bv${member ? ' member' : ''}${!ch && b.focus === v.tag && !(member && v.tag === headOf(v)) ? ' on' : ''}${v.hidden ? ' vhidden' : ''}${member ? '' : mClass(v.tag)}" data-tag="${v.tag}" title="${esc(v.title || v.url)}${v.hidden ? ' (hidden from visitors)' : ''}">
       ${v.holds?.length ? `<input type="checkbox" ${(ch ? ch.sets.has('video:' + v.tag) : b.shown.has(v.tag)) ? 'checked' : ''} aria-label="${ch ? 'Capture its holds' : 'Show its holds'}">` : ''}
-      ${vidName(v)}<small${offLine(v).length ? ` title="and ${offLine(v).length} set aside"` : ''}>${v.holds?.length ? n(onLine(v).length) : ''}${v.status && v.status !== 'done' ? `${v.holds?.length ? ' · ' : ''}${esc(v.status)}` : ''}</small>${v.holds?.length ? goNote(v) : ''}
+      ${vidName(v)}${oldTag(v.old)}<small${offLine(v).length ? ` title="and ${offLine(v).length} set aside"` : ''}>${v.holds?.length ? n(onLine(v).length) : ''}${v.status && v.status !== 'done' ? `${v.holds?.length ? ' · ' : ''}${esc(v.status)}` : ''}</small>${v.holds?.length ? goNote(v) : ''}
       ${editor && !ch ? `<button class="sm sec dbg" title="Play the video with the climber the pose model found and the holds it called drawn over it, the view following along">Debug</button>
       <button class="sm sec vrename" aria-label="Rename" title="${renameTitle(v)}">✎</button><button class="sm sec vhide" title="${hideTitle(v)}">${v.hidden ? 'Unhide' : 'Hide'}</button>
       ${v.holds?.length ? `<button class="sm sec vholds" aria-pressed="${b.editVid === v.tag && !b.editGroup}" title="${HOLDS_TITLE}">${b.editVid === v.tag && !b.editGroup ? 'Done' : 'Holds'}</button>` : ''}` : ''}

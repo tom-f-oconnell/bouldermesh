@@ -16,6 +16,7 @@ except ImportError:
     print("numpy not installed: skipping")
     sys.exit(0)
 import beta  # noqa: E402
+import codestamp  # noqa: E402
 
 analyse_video = beta.analyse_video      # as it is: finding beta in a mesh's videos is tried with it stood in for, below
 
@@ -686,7 +687,7 @@ with tempfile.TemporaryDirectory() as td:
     assert beta.regroup(d, 1.0) == 1, "a metre a unit: 15 cm apart at most"
     hs = beta.load(d)["videos"][0]["holds"]
     assert len(hs) == 2 and sorted(round(h["p"][0], 2) for h in hs) == [1.0, 1.3], hs
-    assert beta.load(d)["videos"][0]["grouped"] == [beta.HOLDS_VERSION, 0.15, beta.STILL_M]
+    assert beta.load(d)["videos"][0]["grouped"] == [beta.HOLDS_VERSION, 0.15, beta.STILL_M, codestamp.of("grouped")]
 print("holds grouped again by metres OK")
 
 # --- a hand on its own person's body, or unsure, isn't on the rock (on_body()); every limb on one hold at once is no one

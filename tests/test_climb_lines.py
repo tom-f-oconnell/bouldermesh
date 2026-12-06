@@ -26,7 +26,8 @@ except ImportError:
     sys.exit(0)
 
 import server  # noqa: E402
-from server import beta_mod, betalines  # noqa: E402
+from server import beta_mod, betalines, body_mod  # noqa: E402
+import codestamp  # noqa: E402
 
 
 def wall(d: pathlib.Path) -> None:
@@ -105,7 +106,17 @@ try:
     server._lines_queued.clear()
 
     # ---- made: each climb's with its name and grade, in its climbs' order; the climb with no videos has none
+    old = server.beta_old("aa11", beta_mod.load(d))
+    assert old["yt/a1"] == ["found", "lines"], "none found with today's code, and its lines not yet made"
     assert server.make_lines("aa11") and not server.make_lines("aa11"), "made once"
+    assert server.beta_old("aa11", beta_mod.load(d))["yt/a1"] == ["found"], "its lines made now"
+    fresh = beta_mod.load(d)
+    fresh["videos"][0]["code"] = codestamp.of("found")
+    assert "yt/a1" not in server.beta_old("aa11", fresh)
+    body_mod.write_json(d / body_mod.FILE, {"version": body_mod.VERSION, "goes": {"k1": {"url": "yt/a1", "code": "older"}, "k2": {"url": "yt/a2", "code": codestamp.of("body")}}})
+    old = server.beta_old("aa11", fresh)
+    assert old["yt/a1"] == ["body"] and old["yt/a2"] == ["found"], old
+    (d / body_mod.FILE).unlink()
     got = server.mesh_lines("aa11")
     assert not got["pending"] and got["climbs"] == 3 and server._lines_wanted.empty(), got
     assert [(x["climb"], x["name"], x["grade"], x["videos"], x["agree"]) for x in got["lines"]] == \

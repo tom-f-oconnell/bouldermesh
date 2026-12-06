@@ -1168,10 +1168,12 @@ def tracks(record: dict | None) -> str:
 def key(tracked: str, of: dict[str, list[str]], shown: str = "", metres_per_unit: float | None = None, drawn: str = "") -> str:
     """What a mesh's lines are made from, to tell when they need making again: its videos' centre tracks and holds
     (tracks()), which videos are of which climb, which of its pieces show (shown_stamp()), its scale (a hold's reach
-    is in metres), the lines drawn on it by hand (drawn_stamp()), and VERSION and betagoes.VERSION."""
+    is in metres), the lines drawn on it by hand (drawn_stamp()), and VERSION, betagoes.VERSION and the code that makes
+    them (codestamp: any change to it makes them again)."""
     import betagoes
+    import codestamp
     scale = round(float(metres_per_unit), 4) if metres_per_unit else None
-    said = json.dumps([VERSION, betagoes.VERSION, tracked, sorted((c, sorted(set(u))) for c, u in of.items()), shown, scale, drawn])
+    said = json.dumps([VERSION, betagoes.VERSION, codestamp.of("lines"), tracked, sorted((c, sorted(set(u))) for c, u in of.items()), shown, scale, drawn])
     return hashlib.sha1(said.encode()).hexdigest()[:16]
 
 

@@ -51,6 +51,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
+import codestamp
 import holdtypes
 
 Log = Callable[[str], None]
@@ -705,7 +706,7 @@ def regroup(mesh_dir: Path, metres_per_unit: float | None) -> int:
     V, _ = geometry(mesh_dir)
     size, ground = rock_size(V), float(np.percentile(V[:, 1], 2))
     radius = hold_radius(size, metres_per_unit)
-    grouped = [HOLDS_VERSION, round(radius, 6), round(still_of(size, metres_per_unit), 6)]
+    grouped = [HOLDS_VERSION, round(radius, 6), round(still_of(size, metres_per_unit), 6), codestamp.of("grouped")]
     todo = [v for v in todo if v.get("grouped") != grouped and not any(_flat(tr) for tr in v["tracks"].values())]
     if not todo:
         return 0
@@ -1640,6 +1641,7 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
             "tracks": {limb: in_pieces([[round(t, 2), *(round(float(x), 5) for x in p)] for t, p in tr if p is not None], mesh.size)
                        for limb, tr in tracks.items()},
             "centre": centre, "goes": GOES_VERSION, "who": WHO_VERSION, "behind": BEHIND_VERSION, "people": len(by_who), "climbers": len(climbers), "poses": poses,
+            "code": codestamp.of("found"),
             **({"touches": touches, "closeups": closeups(close_at, touches, looked), "touched": TOUCH_VERSION} if hands is not None else {})}
 
 
