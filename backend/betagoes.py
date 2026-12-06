@@ -16,9 +16,11 @@ on the way up. So a video's own first and last holds say little of where its cli
                   else up, which says what "how far along the climb" can be measured by, if anything
      goes()       stretches joined into goes: the next carries a go on if it starts no lower than the go had got to,
                   whatever the camera did meanwhile (a cut to another angle, the climber lost and found); one that
-                  starts back down is another go. A hold touched for a moment before a fall wasn't held
-  4. zones()      over every go of every video of the climb: it starts where the most videos' goes begin, and finishes
-                  at the furthest any got
+                  starts back down is another go, and so is one after the hands were off every hold a while, on the
+                  climber's body (hanging on a rope). A hold touched for a moment before a fall wasn't held
+  4. zones()      over every go of every video of the climb: it starts where the most videos' goes begin (one
+                  climber's clips merged into one ascent counting once, by their lowest), and finishes at the
+                  furthest any got; hand holds far from all the rest (apart()) count for neither
   5. given()      a video's holds by that: a go that began at the climb's start and got to its finish is a send, and
                   a video with one shows that go's holds alone; one with none, the fewest goes that together get as
                   far as any did (covering()). Start holds are only those a go began on at the
@@ -35,7 +37,8 @@ of the climber, standing near the rock, is only told from a climber by their fee
 """
 from __future__ import annotations
 
-CLOSE = 1.0             # a person whose limbs make them taller than this share of the frame isn't all in view: a close-up
+CLOSE = 1.0             # a person whose limbs make them taller than this share of the frame's longer side isn't all in view:
+                        # a close-up (its height until Dec 6, 2026: Big Slamm's climber, stretched across a wide frame, was one)
 TALL_M = (1.3, 2.1)     # metres tall a climb's climbers come out at the rock (tall_m()) at least and most: a mesh's scale is that far out
 TALL = (0.6, 1.3)       # and a person this many times that isn't one of them: taller, they're nearer the camera than the rock
 LOOK = 0.5              # seconds between frames looked at (beta.FPS)
@@ -46,6 +49,9 @@ FALL_M = 1.0            # coming down this far within FALL_SECONDS, or next seen
 FALL_SECONDS = 1.5      # (and within FALL_NEAR_M of where they were, across), is a fall
 FALL_AFTER = 4.0
 FALL_NEAR_M = 2.5
+HANDS_OFF = 5.0         # seconds with neither hand on a hold end a go ("off"): hanging on the rope, lowered, or stood back
+                        # on the ground, which a stretch can follow on through (Dec 6, 2026: Johnny can't lead's goes ran
+                        # 2-28 s into hanging)
 HELD_SECONDS = 1.5      # a hand's contact shorter than this that ends within LET_GO seconds of a fall wasn't held
 LET_GO = 1.5
 CHAIN_SECONDS = 90.0    # a stretch carries a go on if it starts within this long of the go's last,
@@ -58,6 +64,8 @@ FEET_ON = 0.1           # frames they're found in (where they're found in FEET_S
 FEET_SEEN = 0.3         # Hands that go up over feet that stay put, or that are on ground the mesh hasn't, are a spotter's
 FORWARD = 0.4           # what "how far along a climb" is measured by: its videos' hands get on along it this much more than back (forward())
 ZONE_M = 0.75           # goes that begin (or get) within this of each other along the climb begin (get to) the same place
+FINISH_SHARE = 0.25     # a finish hold is within ZONE_M of the climb's finish, or this share of the climb's length if less (on
+                        # The Falcon, 1.5 m long, a lip hold half way up was one)
 FEET_FAR = 1.3          # reaches from its climb's line a hold only feet were on can be (reach_of()): the line is where hands went
 SEEN = 0.5              # a hand's or foot's keypoints this sure are in view: less, and it may be hidden, its place guessed
 STEADY_SECONDS = 1.0    # a hand or foot on a hold this long, then out of view, is taken as still on it (carried()),
@@ -66,10 +74,12 @@ CUT_SECONDS = 2.0
 FEET_AROUND = 4.0       # a hand's contact within this many seconds of which feet were found in FEET_FOUND of the frames,
 FEET_FOUND = 0.5        # and on the rock in none, was by someone standing on the ground (standing())
 FLANK_SECONDS = 5.0     # a stretch with no foot on the rock, this far from any that has one, is a lone shot (lone())
+APART_M = 3.8           # a few hand holds (APART_MOST) this far from all the rest of a climb's are somewhere else (apart()):
+APART_MOST = 2          # a shot of another place, placed on the rock by mistake (Big Slamm's night clip, 5 m off)
 AGREE_M = 0.25          # a hold within this of another video's is borne out by it (agreed(), stitches())
 BRIEF_SECONDS = 1.0     # a hand still for less than this on a hold (two frames) needs another video to bear it out,
 AGREE_LEAST = 5         # where the others held this many holds or more between them (agreed())
-VERSION = 6             # raised when any of this would come out differently: every mesh's holds are told again (betalines.key())
+VERSION = 7             # raised when any of this would come out differently: every mesh's holds are told again (betalines.key())
 
 
 class Along:
@@ -190,7 +200,7 @@ def followed(video: dict, poses: list[dict] | None, cams: dict[str, dict], per_m
         per_m: the mesh's units a metre.
 
     Returns:
-        {t, ok, bad, c, centre, px, tall, foot, found, limbs: {limb: n x 3}}, arrays over the frames a person was found in,
+        {t, ok, bad, c, centre, px, tall, foot, found, idle, limbs: {limb: n x 3}}, arrays over the frames a person was found in,
         in time order: ok where they could be a climber at the rock (they met the mesh, and aren't bad), bad where
         they're a close-up (CLOSE; at_rock() adds those too tall or short to be at the rock), c their centre on the
         mesh (the middle of their hands and feet on it where the centre wasn't found and two of those were; nan with
@@ -198,7 +208,8 @@ def followed(video: dict, poses: list[dict] | None, cams: dict[str, dict], per_m
         nan unknown), foot whether a foot of theirs was found in the frame (limbs has where each hand and foot met
         the mesh, nan where it didn't: a foot found that isn't on the mesh is on the ground in front of it, or in the
         air; found has, by limb, whether it was surely in view: its keypoints SEEN or more sure, or with no pose kept
-        for the frame, on the mesh).
+        for the frame, on the mesh; idle where a hand was on the person's own body, or may have been hidden, beta.on_body():
+        hanging on a rope, at the harness, chalking).
     """
     import numpy as np
     import beta
@@ -209,7 +220,7 @@ def followed(video: dict, poses: list[dict] | None, cams: dict[str, dict], per_m
     n = len(times)
     out = {"t": np.array(times, float), "ok": np.zeros(n, bool), "bad": np.zeros(n, bool), "c": np.full((n, 3), np.nan),
            "px": np.full(n, np.nan), "tall": np.full(n, np.nan), "limbs": {limb: np.full((n, 3), np.nan) for limb in beta.LIMBS},
-           "foot": np.zeros(n, bool), "found": {limb: np.zeros(n, bool) for limb in beta.LIMBS}}
+           "foot": np.zeros(n, bool), "found": {limb: np.zeros(n, bool) for limb in beta.LIMBS}, "idle": np.zeros(n, bool)}
     feet = [limb for limb, (kind, _, _) in beta.LIMBS.items() if kind == "foot"]
     for i, t in enumerate(times):
         if t in C:
@@ -224,13 +235,16 @@ def followed(video: dict, poses: list[dict] | None, cams: dict[str, dict], per_m
         out["foot"][i] = any(q is not None for limb, q in beta.limb_points(kp, sc).items() if limb in feet)
         for limb, (kind, a, b) in beta.LIMBS.items():     # surely in view: a hidden one's keypoints are guessed, less surely
             out["found"][limb][i] = (min(sc[a], sc[b]) if kind == "hand" else max(sc[a], sc[b])) >= SEEN
+        out["idle"][i] = any(beta.on_body(kp, sc, limb) for limb in ("lh", "rh"))
         px = body_px(kp, sc)
         if px is None:
             continue
         out["px"][i] = px
         cam = cams.get(p.get("ref")) or {}
-        high = min(720.0, float((cam.get("lens") or {}).get("height") or 720.0))     # beta cuts frames to 720 at most
-        if px > CLOSE * high:
+        lens = cam.get("lens") or {}
+        high = float(lens.get("height") or 720.0)
+        wide = float(lens.get("width") or high)
+        if px > CLOSE * max(high, wide) * min(1.0, 720.0 / high):    # beta cuts frames to 720 high at most
             out["bad"][i] = True
             continue
         uv = beta.centre_point(kp, sc)
@@ -616,7 +630,16 @@ def feet_went(seen: dict, along: Along, t0: float, t1: float) -> float | None:
     return float(np.percentile(at, 90) - np.percentile(at, 10))
 
 
-def goes(parts: list[tuple], where: list[float], places: list, per_m: float, near: list[bool] | None = None, feet_up=None) -> list[dict]:
+def hands_seen(seen: dict, t0: float, t1: float) -> bool:
+    """Whether a hand was on its person's own body (followed()'s idle) in most of the frames from t0 to t1 where they
+    were followed: hanging on the rope, at the harness; not with both out of the frame on holds above it (Johnny can't
+    lead, Dec 6, 2026: 58-100% of the frames of hanging, 25% of hands lost over the frame's top)."""
+    i = (seen["t"] > t0 + 1e-6) & (seen["t"] < t1 - 1e-6) & seen["ok"]
+    return bool(i.any() and seen["idle"][i].mean() >= 0.5)
+
+
+def goes(parts: list[tuple], where: list[float], places: list, per_m: float, near: list[bool] | None = None, feet_up=None,
+         seen_off=None) -> list[dict]:
     """A video's goes at a climb.
 
     Hand contacts are gone through in time order, stretch by stretch. A stretch carries on the latest go that ended
@@ -634,12 +657,14 @@ def goes(parts: list[tuple], where: list[float], places: list, per_m: float, nea
         near: for each hold, whether it's near enough the climb to be its (all, if not given).
         feet_up: how far along the climb the feet moved in a stretch of time (t0, t1), or None for no telling
             (feet_went()); not given, nothing is asked of the feet.
+        seen_off: whether hands were in view from t0 to t1 (hands_seen()), for a go to end where neither held a hold
+            for HANDS_OFF ("off"); not given, they're taken to be.
 
     Returns:
         [{t0, t1, ended, begin, reach, hands, feet, starts, loose}], in time order, for the goes that went somewhere
         (WENT_M on two hand holds or more, the feet PLANTED_M, where they can be told): begin and reach how far along the climb its first hand hold and the
-        furthest it held are (the mesh's units), ended "fell", "lost" or "end" as its last stretch did, or "down" if
-        the hands came back down, hands and feet its contacts as (t0, t1, limb, hold's index, how far along), starts
+        furthest it held are (the mesh's units), ended "fell", "lost" or "end" as its last stretch did, "down" if
+        the hands came back down, or "off" if neither hand held a hold for HANDS_OFF (t1 then the last held), hands and feet its contacts as (t0, t1, limb, hold's index, how far along), starts
         the indices of the holds it began on (its first hand's, and the other's if that was on before the first moved
         off, within an arm of it), and loose the holds only touched for a moment before a fall.
     """
@@ -648,7 +673,7 @@ def goes(parts: list[tuple], where: list[float], places: list, per_m: float, nea
     made: list[dict] = []     # goes as they're built: {hands, feet, at: each hand's place, got, top, ended, t1}
 
     def begin(x):
-        made.append({"hands": [x], "feet": [], "at": {x[2]: x[4]}, "got": x[4], "top": x[4], "ended": None, "t1": x[1]})
+        made.append({"hands": [x], "feet": [], "at": {x[2]: x[4]}, "got": x[4], "top": x[4], "ended": None, "t1": x[1], "held": x[1]})
 
     def carries_on(run, lead):     # the latest go that a stretch starting with its hands (or feet, an arm up) at lead carries on
         return next((g for g in reversed(made) if g["ended"] == "lost" and 0 <= run["t0"] - g["t1"] <= CHAIN_SECONDS
@@ -667,10 +692,16 @@ def goes(parts: list[tuple], where: list[float], places: list, per_m: float, nea
             made.remove(on)
             made.append(on)     # the go this stretch carries on, last
             on["at"] = {}       # where its hands are now isn't known
+            on["held"] = max(on["held"], run["t0"])     # (the time between isn't their hands off)
         carried = on is not None
         here: list[tuple] = []      # the goes this stretch's hands were on, and from when
         for x in hands:
             go = made[-1] if made else None
+            if go is not None and go["ended"] is None and x[0] - go["held"] > HANDS_OFF and (seen_off is None or seen_off(go["held"], x[0])):
+                go["ended"], go["t1"] = "off", go["held"]
+                begin(x)
+                here.append((x[0], made[-1]))
+                continue
             if go is None or not (carried or go["ended"] is None):
                 begin(x)
                 here.append((x[0], made[-1]))
@@ -687,8 +718,10 @@ def goes(parts: list[tuple], where: list[float], places: list, per_m: float, nea
                 here.append((x[0], go))
             go["hands"].append(x)
             go["at"], go["got"], go["top"], go["ended"] = at, max(go["got"], body), max(go["top"], x[4]), None
+            go["held"] = max(go["held"], x[1])
         go = made[-1]
-        go["ended"], go["t1"] = run["ended"], run["t1"]
+        off = run["t1"] - go["held"] > HANDS_OFF and (seen_off is None or seen_off(go["held"], run["t1"]))
+        go["ended"], go["t1"] = ("off", go["held"]) if off else (run["ended"], run["t1"])
         # each foot to the go its hands were on when it stepped on (until Dec 4, 2026 all of a stretch's feet went to
         # its last go: a go that came back down kept none, and its footholds were set aside)
         for f in feet:
@@ -813,7 +846,7 @@ def stretch_ways(videos: list[dict], prepared: dict, per_m: float) -> dict[str, 
 
 
 # ------------------------------------------------------------------ a climb's start and finish
-def zones(by_video: dict[str, list[dict]], per_m: float) -> dict | None:
+def zones(by_video: dict[str, list[dict]], per_m: float, ascent: dict[str, str] | None = None) -> dict | None:
     """Where a climb starts and finishes, along it, from the goes of all its videos.
 
     It starts where goes of the most of its videos begin (within ZONE_M of each other), and of places as many videos'
@@ -823,8 +856,13 @@ def zones(by_video: dict[str, list[dict]], per_m: float) -> dict | None:
     than ZONE_M) fell, was cut, or was lost on the way. So one video followed further than the rest, up the slab
     over a lip, leaves the rest without finish holds: missing, which is better than wrong.
 
+    One climber's clips of one ascent (merged by an editor: ascent) are one video here, and only their lowest go says
+    where the climb starts: the rest of them began where the climber got back on after a rest on the rope (Johnny
+    can't lead's start was 4.4 m up by those, Dec 6, 2026).
+
     Args:
         by_video: each video's goes().
+        ascent: the url of the video each video was merged into, if any.
 
     Returns:
         {start, finish, videos}, or None with no go: how far along the climb each is, and how many videos had a go.
@@ -834,7 +872,15 @@ def zones(by_video: dict[str, list[dict]], per_m: float) -> dict | None:
     if not having:
         return None
     near = ZONE_M * per_m
-    begins = sorted((g["begin"], u) for u, gs in having.items() for g in gs)
+    lowest: dict[str, tuple] = {}
+    for u, gs in having.items():
+        k = (ascent or {}).get(u, u)
+        for g in gs:
+            if k not in lowest or g["begin"] < lowest[k][0]:
+                lowest[k] = (g["begin"], k)
+    one = {k for k in lowest if any((ascent or {}).get(u) == k for u in having)}     # the ascents of merged clips
+    begins = sorted([(g["begin"], u) for u, gs in having.items() if (ascent or {}).get(u, u) not in one for g in gs]
+                    + [lowest[k] for k in one])
     most, start = 0, begins[0][0]
     for b, _ in begins:     # lowest first, so of places as many videos begin, the lowest is kept
         by = {u for x, u in begins if abs(x - b) <= near}
@@ -883,8 +929,8 @@ def given(video: dict, found: list[dict], zone: dict | None, per_m: float, level
     more likely made of two tries, the second carried on from where the first got to. With none it shows the holds
     of the fewest goes that together get as far as any did (covering()), not every try's.
     A hold is a start hold if a go shown began on it at the climb's start, a finish hold if it's a hand's furthest
-    along on a go shown that got to the climb's finish, and is itself there (of holds within `level` of a hand's
-    furthest, the last held); else a hand hold, or a foot hold if only feet were on it.
+    along on a go shown that got to the climb's finish, and is itself there (within FINISH_SHARE of the climb's length,
+    on a short climb; of holds within `level` of a hand's furthest, the last held); else a hand hold, or a foot hold if only feet were on it.
 
     Args:
         video: its beta.json entry, for its holds.
@@ -913,7 +959,7 @@ def given(video: dict, found: list[dict], zone: dict | None, per_m: float, level
                 mine = [x for x in g["hands"] if x[2] == limb]
                 top = max(x[4] for x in mine)
                 last = max((x for x in mine if x[4] >= top - level), key=lambda x: x[1])
-                if last[4] >= zone["finish"] - near:
+                if last[4] >= zone["finish"] - min(near, FINISH_SHARE * max(zone["finish"] - zone["start"], 0.0)):
                     finishes.add(last[3])
     finishes -= starts
     roles = ["start" if k in starts else "finish" if k in finishes else "hand" if k in handed else "foot" for k in range(len(holds))]
@@ -923,9 +969,42 @@ def given(video: dict, found: list[dict], zone: dict | None, per_m: float, level
     return roles, set(range(len(holds))) - on, kept, tried
 
 
+def apart(videos: list[dict], parts: dict[str, list], per_m: float) -> dict[str, set]:
+    """The hand holds of a climb's videos that are apart from the rest: groups of APART_MOST or fewer (holds an arm,
+    ARM_M, from each other are one group) that are APART_M or more from the biggest group. By url, each video's
+    holds' indices."""
+    import numpy as np
+    held = [(v["url"], x[3]) for v in videos for _, hs, _ in parts[v["url"]] for x in hs]
+    held = list(dict.fromkeys(held))
+    if len(held) <= APART_MOST:
+        return {}
+    by_url = {v["url"]: v for v in videos}
+    P = np.asarray([by_url[u]["holds"][k]["p"] for u, k in held], float)
+    D = np.linalg.norm(P[:, None] - P[None], axis=2)
+    group, g = -np.ones(len(P), int), 0
+    for i in range(len(P)):
+        if group[i] >= 0:
+            continue
+        todo, group[i] = [i], g
+        while todo:
+            j = todo.pop()
+            for k in np.flatnonzero((D[j] <= ARM_M * per_m) & (group < 0)):
+                group[k] = g
+                todo.append(int(k))
+        g += 1
+    sizes = np.bincount(group)
+    big = int(np.argmax(sizes))
+    out: dict[str, set] = {}
+    for k in range(g):
+        if k != big and sizes[k] <= APART_MOST and D[np.ix_(group == k, group == big)].min() >= APART_M * per_m:
+            for i in np.flatnonzero(group == k):
+                out.setdefault(held[i][0], set()).add(held[i][1])
+    return out
+
+
 # ------------------------------------------------------------------ a climb's videos together
 def climb(videos: list[dict], poses: dict[str, list], cams: dict[str, dict], per_m: float, line=None, far: float | None = None,
-          level: float = 0.0, prepared: dict | None = None) -> dict | None:
+          level: float = 0.0, prepared: dict | None = None, ascent: dict[str, str] | None = None) -> dict | None:
     """Every video of a climb's goes, the climb's start and finish from them, and each video's holds by that.
 
     How far along the climb a hold is is by the climb's line, if the videos' hands go forward along it (forward(),
@@ -941,6 +1020,7 @@ def climb(videos: list[dict], poses: dict[str, list], cams: dict[str, dict], per
         far: with a line, how far from it a hold can be and be the climb's (betalines.reach()).
         level: as given().
         prepared: prepare() of these videos, if it's been made already.
+        ascent: as zones() takes it.
 
     Returns:
         {zone: zones(), by: "line" or "height", forward, videos: {url: {roles: [role for each hold], off: [hold
@@ -949,6 +1029,7 @@ def climb(videos: list[dict], poses: dict[str, list], cams: dict[str, dict], per
     """
     prepared = prepared or prepare(videos, poses, cams, per_m)
     seen, parts = prepared["seen"], prepared["parts"]
+    by_url = {v["url"]: v for v in videos}
     ways = []       # what to measure along, best first: (name, Along, each video's holds near it or None)
     if line is not None and len(line) >= 2:
         along = Along(line)
@@ -956,15 +1037,19 @@ def climb(videos: list[dict], poses: dict[str, list], cams: dict[str, dict], per
     hands = [v["holds"][x[3]]["p"] for v in videos for _, hs, _ in parts[v["url"]] for x in hs]
     if Along.up(hands) is not None:
         ways.append(("height", Along.up(hands), {v["url"]: None for v in videos}))
+    away = apart(videos, parts, per_m)
     for name, along, near in ways:
+        near = {u: [(n is None or n[k]) and k not in away.get(u, ()) for k in range(len(by_url[u].get("holds") or []))]
+                if (n is not None or away.get(u)) else None for u, n in near.items()}
         where = {v["url"]: [along.at(h["p"]) for h in v.get("holds") or []] for v in videos}
         kept = {u: [(run, [x for x in hs if near[u] is None or near[u][x[3]]], fs) for run, hs, fs in parts[u]] for u in parts}
         went = forward([kept[v["url"]] for v in videos], [where[v["url"]] for v in videos])
         if went < FORWARD:
             continue
         places = {v["url"]: [h["p"] for h in v.get("holds") or []] for v in videos}
-        found = {u: goes(parts[u], where[u], places[u], per_m, near[u], lambda t0, t1, u=u: feet_went(seen[u], along, t0, t1)) for u in parts}
-        zone = zones(found, per_m)
+        found = {u: goes(parts[u], where[u], places[u], per_m, near[u], lambda t0, t1, u=u: feet_went(seen[u], along, t0, t1),
+                         lambda t0, t1, u=u: hands_seen(seen[u], t0, t1)) for u in parts}
+        zone = zones(found, per_m, ascent)
         out = {}
         for v in videos:
             roles, off, told, tried = given(v, found[v["url"]], zone, per_m, level)

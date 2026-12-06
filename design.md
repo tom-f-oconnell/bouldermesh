@@ -2510,6 +2510,34 @@ holds gripped over 2 s. Standing first used 2 s either side, and took 38 start h
 the feet on the pad. At 4 s that's 27. The Big Slamm's video now shows 16 of its 38 holds, with no hands on
 the ground. Alphane still has no send: every video loses the climber before the top.
 
+### Checked by eye against four videos (Dec 6, 2026)
+
+Kyle Murphy on The Falcon, George and Taylor on Johnny can't lead (both leads, hang-dogged, in 11 clips), and Elias
+on Big Slamm were compared with what the site showed. Feet were about 90% right; hands 50-85%. Most of what was
+wrong was something other than climbing taken for it: hanging on the rope, chalking, clipping, and hands hidden
+in front of the body whose guessed place was cast through it onto the rock. What changed, measured on those
+videos' kept beta (frames of hand contacts judged by eye):
+
+| change | where | effect |
+|---|---|---|
+| a hand on its own trunk or hip, or with its wrist or elbow under 0.4 sure, makes no contact | `beta.on_body()` | wrong frames 345 → 102; right ones 379 → 359 |
+| stillness at most 15 cm (3% of the rock was 38 cm on Johnny) | `beta.STILL_M` | part of the above |
+| a go ends once neither hand has held a hold for 5 s while one is on the climber's body | `betagoes.HANDS_OFF` | Johnny's goes no longer run 2-28 s into hanging |
+| one climber's merged clips count once, by their lowest go, for the climb's start | `betagoes.zones()` | Johnny's start 4.4 m up → the ground; George's first holds are start holds again |
+| a finish hold within a quarter of a short climb's length of its finish | `betagoes.FINISH_SHARE` | The Falcon's half-way lip hold is no longer a finish |
+| a close-up by the frame's longer side | `betagoes.CLOSE` | Big Slamm's climber, stretched across a wide frame, has a go again |
+| a hold with every limb on it at once is no one's | `beta.all_at_once()` | Big Slamm's close-ups of a hand |
+| two or fewer hand holds 3.8 m from all the rest count for nothing | `betagoes.apart()` | Big Slamm's misplaced night clip no longer starts its go |
+
+Bodies (made with these from the next time each go's body is made, VERSION not raised): a video's own scale over 1.4 times off the mesh's is no longer the climber's size
+(one of Taylor's clips was 1.5 times too big); a toe hook needs the top of the foot facing the rock at -0.7 (17%
+of Johnny's foot-frames were toe hooks, on a face with none) and 60% of a hold's frames; a frame whose shoulders
+collapse or whose hips jump away and back is made from its neighbours (`steadied()`).
+
+Not done, being guesses on these videos: following a pan onto the belayer (Taylor's first clip still has its go
+begin on the ground there), rays that just miss the mesh (hands on an arête, a top-out), and splitting a long
+contact where a limb visibly moves.
+
 
 ## How big a boulder is (`backend/scale.py`)
 

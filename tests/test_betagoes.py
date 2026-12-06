@@ -358,4 +358,38 @@ used = {x[3] for _, hs, _ in ready["parts"]["brush"] for x in hs}
 brushed = next(k for k, h in enumerate(v["holds"]) if h["p"][0] == 1.6)
 assert brushed not in used and next(k for k, h in enumerate(v["holds"]) if abs(h["p"][1] - YS[1]) < 0.05) in used, used
 assert brushed in {x[3] for _, hs, _ in bg.prepare([v], {}, {}, PER_M)["parts"]["brush"] for x in hs}, "alone, no telling"
+
+# ---- hands off every hold for HANDS_OFF while followed (hanging on the rope) end a go there, "off"; a stretch's
+# climbing after it is a go of its own
+hang = Climber("hang").climb(1.0, YS[:4])
+for k in range(16):     # 8 s of hands moving about, on nothing
+    hang.at["lh"], hang.at["rh"] = [0.7 + 0.05 * (k % 5), 2.0, 0.0], [1.3 - 0.05 * (k % 5), 2.0, 0.0]
+    hang.open.pop("lh", None)
+    hang.open.pop("rh", None)
+    hang.frame()
+hang.climb(1.0, YS[3:])
+v = hang.video()
+ready = bg.prepare([v], {}, {}, PER_M)
+where = [h["p"][1] for h in v["holds"]]
+places = [h["p"] for h in v["holds"]]
+gs = bg.goes(ready["parts"]["hang"], where, places, PER_M)
+assert [g["ended"] for g in gs][:1] == ["off"] and len(gs) == 2 and gs[0]["t1"] < gs[1]["t0"] - bg.HANDS_OFF, gs
+assert len(bg.goes(ready["parts"]["hang"], where, places, PER_M, seen_off=lambda t0, t1: False)) == 1, "hands not seen: no telling"
+seen = {"t": np.arange(10) / 2, "ok": np.ones(10, bool), "idle": np.r_[np.zeros(4, bool), np.ones(6, bool)]}
+assert bg.hands_seen(seen, 1.5, 5.0) and not bg.hands_seen(seen, -1, 2.0)
+
+# ---- one climber's clips merged into one ascent: only their lowest go says where the climb starts
+def go_at(begin, reach):
+    return {"begin": begin, "reach": reach}
+by = {"a": [go_at(1.0, 2.4)], "b": [go_at(2.4, 3.4)], "c": [go_at(2.4, 3.9)]}
+assert abs(bg.zones(by, PER_M)["start"] - 2.4) < 1e-9, "two clips that began part way outvote the one from the start"
+assert abs(bg.zones(by, PER_M, {"b": "a", "c": "a"})["start"] - 1.0) < 1e-9 and bg.zones(by, PER_M, {"b": "a", "c": "a"})["finish"] == 3.9
+
+# ---- a couple of hand holds far from all the climb's others (a shot of somewhere else, placed here) are set aside
+far = Climber("far").climb(1.0, YS).off(30).climb(9.0, [1.0, 1.4])
+v = far.video()
+away = bg.apart([v], bg.prepare([v], {}, {}, PER_M)["parts"], PER_M)
+assert {round(v["holds"][k]["p"][0], 1) for k in away.get("far", ())} == {8.9, 9.1}, away
+assert not bg.apart([send], bg.prepare([send], {}, {}, PER_M)["parts"], PER_M)
+print("hands off, merged ascents, holds apart OK")
 print("ALL BETAGOES TESTS PASSED")

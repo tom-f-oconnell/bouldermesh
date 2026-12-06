@@ -10092,7 +10092,7 @@ function debugTimeline(){
   const rows = ['seen', 'goes', 'lh', 'rh', 'lf', 'rf'];
   rows.forEach((r, k) => { x.fillStyle = col('--mute'); x.fillText(r === 'seen' ? 'looked at' : r === 'goes' ? 'goes' : LIMB_NAME[r], 2, 2 + k * rowH + 9); });
   for (const g of d.attempts || []) {     // its goes at the climb: the send or the tries shown, and (grey) those left out
-    const a = X(g.t0 - half), wide = Math.max(2, X(g.t1 + half) - a), say = g.sent ? 'send' : { fell: 'fell', down: 'came down', lost: 'lost', end: 'to the end' }[g.ended] || '';
+    const a = X(g.t0 - half), wide = Math.max(2, X(g.t1 + half) - a), say = g.sent ? 'send' : { fell: 'fell', down: 'came down', off: 'off the holds', lost: 'lost', end: 'to the end' }[g.ended] || '';
     x.fillStyle = col(g.sent ? '--time' : g.shown ? '--acc' : '--mute');
     x.fillRect(a, 2 + rowH, wide, rowH - 3);
     if (x.measureText(say).width + 6 < wide) { x.fillStyle = col('--bg'); x.fillText(say, a + 3, 2 + rowH + 8); }

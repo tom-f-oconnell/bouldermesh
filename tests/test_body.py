@@ -181,4 +181,22 @@ for x0 in ([0, 0, .5], [1, -3, 1], [.9, 2.9, .999999999]):    # the last two at 
     assert np.allclose(ours.x, theirs.x, atol=1e-7) and ours.nfev == theirs.nfev, (x0, ours.x, theirs.x)
 print("batched solve parts OK")
 
+# --- frames that came out wrong made from those either side (steadied()); a video's own scale far off isn't its climber's size
+def frame_at(t, x, squeeze=1.0):
+    X = {j: np.array([x, 1.0, 0.0]) for j in body.JOINTS}
+    X[5], X[6] = np.array([x - .2 * squeeze, 1.5, 0.0]), np.array([x + .2 * squeeze, 1.5, 0.0])
+    X[11], X[12] = np.array([x - .15, 1.0, 0.0]), np.array([x + .15, 1.0, 0.0])
+    return {"t": t, "X": X, "contact": []}
+frames = [frame_at(t / 2, t * .05) for t in range(8)]
+frames[3] = frame_at(1.5, 3.0)          # the hips 3 m off for one frame
+frames[5] = frame_at(2.5, .25, .1)      # shoulders squeezed together
+out = body.steadied(frames, 1.0)
+assert [bool(f.get("mended")) for f in out] == [False, False, False, True, False, True, False, False]
+assert np.allclose(out[3]["X"][11], (frames[2]["X"][11] + frames[4]["X"][11]) / 2), "halfway between its neighbours"
+assert out[0] is frames[0] and body.steadied(frames[:2], 1.0) == frames[:2]
+scale = {"estimates": [{"group": "v", "metres_per_unit": .3, "height_cm": 170}]}
+assert body.go_size(scale, {"url": "v", "mpu": .67, "stature": [170, 172]}) is None, "2.2 times the mesh's: not the climber"
+assert body.go_size(scale, {"url": "v", "mpu": .33, "stature": [170, 172]}) == 1.1
+print("steadied frames, sizes OK")
+
 print("ALL BODY TESTS PASSED")

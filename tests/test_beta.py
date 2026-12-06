@@ -686,6 +686,27 @@ with tempfile.TemporaryDirectory() as td:
     assert beta.regroup(d, 1.0) == 1, "a metre a unit: 15 cm apart at most"
     hs = beta.load(d)["videos"][0]["holds"]
     assert len(hs) == 2 and sorted(round(h["p"][0], 2) for h in hs) == [1.0, 1.3], hs
-    assert beta.load(d)["videos"][0]["grouped"] == [beta.HOLDS_VERSION, 0.15]
+    assert beta.load(d)["videos"][0]["grouped"] == [beta.HOLDS_VERSION, 0.15, beta.STILL_M]
 print("holds grouped again by metres OK")
+
+# --- a hand on its own person's body, or unsure, isn't on the rock (on_body()); every limb on one hold at once is no one
+kp = [[0.0, 0.0]] * 26
+kp = [list(p) for p in kp]
+for i, (x, y) in {5: (100, 100), 6: (160, 100), 11: (105, 200), 12: (155, 200), 7: (80, 150), 9: (90, 190),
+                  8: (190, 60), 10: (200, 10)}.items():
+    kp[i] = [x, y]
+sc = [0.9] * 26
+assert beta.on_body(kp, sc, "lh"), "left hand at the hip (its point past the wrist, by the trunk)"
+assert not beta.on_body(kp, sc, "rh"), "right hand up on the rock"
+sc_low = list(sc)
+sc_low[10] = 0.3
+assert beta.on_body(kp, sc_low, "rh"), "a wrist the pose model is unsure of may be hidden"
+assert not beta.on_body(kp, sc_low, "lf"), "feet are never"
+poses = {0.5: {"kp": kp, "sc": sc}}
+assert beta.off_body([(0.5, (1, 2, 3)), (1.0, (1, 2, 3))], poses, "lh") == [(0.5, None), (1.0, (1, 2, 3))]
+assert beta.still_of(10.0, None) == 0.3 and abs(beta.still_of(10.0, 1.0) - beta.STILL_M) < 1e-9
+crammed = [{"limb": limb, "t0": 1.0, "t1": 3.0} for limb in beta.LIMBS]
+assert beta.all_at_once(crammed) and not beta.all_at_once(crammed[:3])
+assert not beta.all_at_once(crammed[:3] + [{"limb": "rf", "t0": 3.5, "t1": 4.0}]), "not at once"
+print("hands on the body and crammed holds OK")
 print("ALL BETA TESTS PASSED")

@@ -678,7 +678,8 @@ def borne_out(P, videos: list[dict], far: float) -> bool:
 
 
 def by_goes(videos: list[dict], of: dict[str, list[str]], laid: dict[str, dict], far: float, poses: dict[str, list],
-            cams: dict[str, dict], ways: dict | None = None, prepared: dict | None = None) -> tuple[dict[str, dict], dict[str, dict], list[str]]:
+            cams: dict[str, dict], ways: dict | None = None, prepared: dict | None = None,
+            ascent: dict[str, str] | None = None) -> tuple[dict[str, dict], dict[str, dict], list[str]]:
     """Which of each video's holds are off, and the roles of the rest, by its goes at its climb and those of the
     climb's other videos (betagoes.climb()): for the videos of one climb on the mesh.
 
@@ -695,6 +696,7 @@ def by_goes(videos: list[dict], of: dict[str, list[str]], laid: dict[str, dict],
         poses: beta_poses.json's, by url; cams: cameras.json's entries, by name.
         ways: if given, filled with each told video's goes' hands' ways, for lines_of_goes(): {url: [(sent, way)]}.
         prepared: betagoes.prepare() of each climb's videos, by climb id, where it's been made (hand_runs()).
+        ascent: videos merged into one ascent (ascents()): the url of the one each was merged into.
 
     Returns:
         ({url: {off: [hold id], tries: [hold id], roles: {hold id (as text): role}, goes}}, {climb id: {start, finish, videos, by,
@@ -718,7 +720,7 @@ def by_goes(videos: list[dict], of: dict[str, list[str]], laid: dict[str, dict],
         if one is not None and (one.get("drawn") or ((one.get("agree", 0) >= 2 or one.get("videos") == 1 or len(mine) == 1)
                                                       and borne_out(one["p"], mine, far))):
             line = one["p"]
-        told = betagoes.climb(mine, poses, cams, per_m, line, far, LEVEL * far, (prepared or {}).get(cid))
+        told = betagoes.climb(mine, poses, cams, per_m, line, far, LEVEL * far, (prepared or {}).get(cid), ascent)
         if told is None:
             ready = (prepared or {}).get(cid) or {}
             for v in mine:      # a hold held in its stretches, but not climbing (betagoes.screened(), agreed()), is off
@@ -1132,9 +1134,26 @@ def put_drawn(mesh_dir: Path, climb: str, one: dict | None) -> dict[str, dict]:
 
 
 def drawn_stamp(mesh_dir: Path) -> str:
-    """What says a mesh's hand-drawn lines are the same ones: their points, by climb."""
-    drawn = load_drawn(mesh_dir)
-    return hashlib.sha1(json.dumps(sorted((c, one.get("p")) for c, one in drawn.items())).encode()).hexdigest()[:12] if drawn else ""
+    """What says a mesh's hand-drawn lines are the same ones, and its videos merged by editors into one ascent are:
+    their points, by climb; the merges (ascents())."""
+    drawn, merged = load_drawn(mesh_dir), ascents(mesh_dir)
+    said = sorted((c, one.get("p")) for c, one in drawn.items())
+    if merged:
+        said = [said, sorted(merged.items())]
+    return hashlib.sha1(json.dumps(said).encode()).hexdigest()[:12] if drawn or merged else ""
+
+
+def ascents(mesh_dir: Path, record: dict | None = None) -> dict[str, str]:
+    """Videos an editor merged (beta.merge_videos(): one climber's clips of one ascent), by url: the url of the video
+    they were merged into. A video merged into none isn't in it."""
+    import beta
+    edits = beta.load_edits(mesh_dir)
+    into = {tag: e["into"] for tag, e in edits.items() if isinstance(e, dict) and e.get("into")}
+    if not into:
+        return {}
+    record = record if record is not None else beta.load(mesh_dir) or {}
+    url = {v.get("tag"): v.get("url") for v in record.get("videos") or []}
+    return {url[tag]: url[to] for tag, to in into.items() if url.get(tag) and url.get(to)}
 
 
 def tracks(record: dict | None) -> str:
@@ -1244,7 +1263,7 @@ def make(mesh_dir: Path, of: dict[str, list[str]], record: dict | None = None, m
         changes = holds_by_lines(record.get("videos") or [], of, by, far, NEAR * size)
         for cid, share in astray(record.get("videos") or [], by, far).items():
             out[cid]["astray"] = round(share, 3)
-        went, zones, untold = by_goes(told, of, by, far, poses, cams, prepared=prepared)
+        went, zones, untold = by_goes(told, of, by, far, poses, cams, prepared=prepared, ascent=ascents(mesh_dir, record))
         changes.update(went)     # a video of one climb is told by its goes, not by the line alone
         for v in record.get("videos") or []:      # and where its goes can't be told, it has no start or finish holds, and
             if v.get("url") in untold:              # only those held climbing (betagoes.prepare()) show

@@ -32,7 +32,10 @@ import tempfile
 import time
 from pathlib import Path
 
-VERSION = 4       # 2: each frame's camera (go_cameras()); 3: held limbs on the rock (HOLD_W), grips(); 4: steady(), go_size(), not_climbing()
+VERSION = 4       # 2: each frame's camera (go_cameras()); 3: held limbs on the rock (HOLD_W), grips(); 4: steady(), go_size(), not_climbing().
+                  # Not raised for steadied() and hooks only when clear (HOOK_FACING, HOOK_SHARE), Dec 6, 2026: ~95 GPU-hours
+                  # to make every body again; they come with the goes whose times change, and go_size()'s far-off scales
+                  # with the bodies whose size changes by SIZE_AGAIN
 FILE = "body.json"
 GO_FILE = "body-{key}.json"
 SAM_NAME = "sam-3d-body"        # its weights' folder under the models cache, as the server hands them to machines
@@ -81,6 +84,10 @@ TIP_R, BONE_R = .008, .009      # metres: a fingertip's pad to its bone; a finge
 TURN_W, CURL_W, WRIST_W = .6, .3, .1    # a hand's turn and a finger's curl, per radian; past a wrist's limits, per degree
 WRIST = {"flex": (-70, 80), "side": (-25, 25), "turn": (-15, 170)}      # degrees
 FOOT_ON, FOOT_CLEAR = .07, .03      # metres: a foot's end on the rock within FOOT_ON; clear of it by FOOT_CLEAR more
+HOOK_FACING = -.7       # a foot with its toes on is toe hooking where the top of the foot faces the rock this much (cosine, or
+                        # less): -0.3 until Dec 6, 2026 called 17% of Johnny can't lead's foot-frames toe hooks, on a face with none
+HOOK_SHARE = .6         # a foot on a hold is hooking (grips()) where this share of its frames or more say so: else what most
+HOOKS = ("toe hook", "heel hook")   # of the others say (an odd frame's fit is no hook)
 SDF_WORKERS = 4     # threads for the rock's distance from many points at once, at most (fewer where fewer cores)
 
 
@@ -102,12 +109,14 @@ def stand_ins(go: dict, mpu: float | None) -> set[str]:
 
 SIZE_AGAIN = .03    # a go's body is made again where the climber's size it was made with is off by more than this
 SIZE_MIN, SIZE_MAX = .6, 1.5    # a climber's size in a video against their stature's, at most this far either way
+VIDEO_SCALE_FAR = 1.4   # a video's own scale this many times the mesh's, or less than 1/this, says nothing of the climber's size:
+                        # its estimate is wrong (one of Taylor's clips on Johnny can't lead: 0.31 m a unit against 0.67)
 
 
 def go_size(scale: dict | None, go: dict) -> float | None:
     """A go's climber's size in its video against its stature's (solve()'s size), as the mesh's scale step measured
     them (scale.json's estimate for the video, of many frames, with each bone's direction to the camera allowed for);
-    None where it has none. solve()'s own measure, of bones against the rock behind them, comes out short where limbs
+    None where it has none, or its estimate is VIDEO_SCALE_FAR from the mesh's. solve()'s own measure, of bones against the rock behind them, comes out short where limbs
     point off the rock: 0.78 against the scale step's 0.93 on a steep roof (ngN8jSn0HF4), while within 10% elsewhere.
 
     Args:
@@ -116,7 +125,7 @@ def go_size(scale: dict | None, go: dict) -> float | None:
     """
     e = next((e for e in (scale or {}).get("estimates") or [] if e.get("group") == go["url"]), None)
     per = e and (e.get("raw_metres_per_unit") or e.get("metres_per_unit"))
-    if not per or not go.get("mpu"):
+    if not per or not go.get("mpu") or not 1 / VIDEO_SCALE_FAR <= go["mpu"] / per <= VIDEO_SCALE_FAR:
         return None
     return round(go["mpu"] / per * (e.get("height_cm") or go["stature"][0]) / go["stature"][0], 3)
 
@@ -848,7 +857,50 @@ def solve(rock: Rock, cams: dict, frames: list[dict], vcams: dict, sams: dict, c
         result.append({"t": f["t"], "X": {i: P[i] for i in JOINTS}, "contact": [l for l in contact if contact[l]], "view_R": view.R,
                        "cost": round(float(sol.cost), 3), "dropped": dropped})
         prev, prev_t = P, f["t"]
-    return {"size": k, "frames": result}
+    return {"size": k, "frames": steadied(result, m)}
+
+
+JUMP_M = .6         # metres the hips move from one frame to the next, both ways, where the frames either side agree: a wrong fit
+SQUEEZED = .4       # shoulders closer than this share of the go's usual: a body collapsed to a speck (both made from their neighbours)
+NEIGHBOUR_S = 1.5   # seconds to a frame's neighbours, at most, for them to stand for it
+
+
+def steadied(frames: list[dict], m: float) -> list[dict]:
+    """solve()'s frames with those that came out wrong made again from the frames either side (halfway between them, at
+    its time), or left out (X None) where there's no frame each side to make it from: a body whose shoulders are
+    squeezed together (SQUEEZED), or whose hips jump JUMP_M away and back while the frames either side agree (Johnny
+    can't lead, Dec 6, 2026: a body 3-4 m inside the rock for one frame; 53 of 281 steps of a go over 0.6 m). Marked
+    mended. m: a metre, in mesh units."""
+    import numpy as np
+    fit = [i for i, f in enumerate(frames) if f.get("X")]
+    if len(fit) < 3:
+        return frames
+    X = {i: frames[i]["X"] for i in fit}
+    hips = {i: (np.asarray(X[i][11]) + np.asarray(X[i][12])) / 2 for i in fit}
+    width = {i: float(np.linalg.norm(np.asarray(X[i][5]) - np.asarray(X[i][6]))) for i in fit}
+    usual = float(np.median(list(width.values())))
+    bad = set()
+    for n, i in enumerate(fit):
+        if width[i] < SQUEEZED * usual:
+            bad.add(i)
+            continue
+        if 0 < n < len(fit) - 1:
+            a, b = fit[n - 1], fit[n + 1]
+            near = frames[i]["t"] - frames[a]["t"] <= NEIGHBOUR_S and frames[b]["t"] - frames[i]["t"] <= NEIGHBOUR_S
+            if near and min(np.linalg.norm(hips[i] - hips[a]), np.linalg.norm(hips[i] - hips[b])) > JUMP_M * m \
+                    and np.linalg.norm(hips[a] - hips[b]) <= JUMP_M * m:
+                bad.add(i)
+    out = list(frames)
+    good = [i for i in fit if i not in bad]
+    for i in bad:
+        a = max((j for j in good if j < i), default=None)
+        b = min((j for j in good if j > i), default=None)
+        if a is None or b is None or frames[b]["t"] - frames[a]["t"] > 2 * NEIGHBOUR_S:
+            out[i] = {**frames[i], "X": None, "mended": True}
+            continue
+        w = (frames[i]["t"] - frames[a]["t"]) / max(frames[b]["t"] - frames[a]["t"], 1e-9)
+        out[i] = {**frames[i], "X": {j: (1 - w) * np.asarray(X[a][j]) + w * np.asarray(X[b][j]) for j in X[a]}, "mended": True}
+    return out
 
 
 # ---------------------------------------------------------------------------------------------- hands and feet
@@ -984,7 +1036,7 @@ def feet(rock: Rock, X: dict, contact: list[str], m: float) -> dict:
         axis = _unit((X[toe] + X[small]) / 2 - X[heel])
         top = X[ankle] - X[heel]
         top = _unit(top - (top @ axis) * axis)
-        if t < FOOT_ON and top @ rock.normal((X[toe] + X[small]) / 2) < -.3:
+        if t < FOOT_ON and top @ rock.normal((X[toe] + X[small]) / 2) < HOOK_FACING:
             out[l] = "toe hook"
         elif h < FOOT_ON and t > h + FOOT_CLEAR:
             out[l] = "heel hook" if X[ankle][1] > X[knee][1] else "heel"
@@ -1062,6 +1114,9 @@ def grips(rock: Rock, frames: list[dict], contacts: dict, poses: dict, mpu: floa
             else:
                 hows = [(fr.get("foot") or {}).get(limb) for fr in frs]
                 hows = [h for h in hows if h and h != "?"]
+                hooked = [h for h in hows if h in HOOKS]
+                if len(hooked) < HOOK_SHARE * len(hows):
+                    hows = [h for h in hows if h not in HOOKS] or ["toe"]
                 one["how"] = max(set(hows), key=hows.count) if hows else None
             out.append(one)
     return out

@@ -68,12 +68,19 @@ DOZE_SECONDS = 2.0      # Dozing, one frame this often is looked at: with someon
 CHUNK_SECONDS = 300     # a video's frames are cut this many seconds at a time, as they're come to
 DET_EVERY = 5           # frames between person detections; the tracker follows them in between
 HAND_REACH = 0.35       # a hand's point on a hold: this far past the wrist, as a share of the forearm
-STILL = 0.03            # a hand or foot moving less than this share of the rock's size between frames is still
+STILL = 0.03            # a hand or foot moving less than this share of the rock's size between frames is still,
+STILL_M = 0.15          # or than this many metres where the mesh's size is known, if less (3% was 38 cm on Johnny can't lead:
+                        # hands moving along the rope or to the chalk bag were "still")
 HOLD_SECONDS = 1.0      # still for this long, it's on a hold
 HOLD_RADIUS = 0.04      # contacts closer than this share of the rock's size are the same hold,
 HOLD_RADIUS_M = 0.15    # or than this many metres where the mesh's size is known, if less (4% was 51 cm on Johnny
                         # can't lead, 38 cm and 28 cm on others: holds a forearm apart were one, Dec 4, 2026)
-HOLDS_VERSION = 2       # how a video's holds are grouped from its contacts: those grouped otherwise are again (regroup())
+HOLDS_VERSION = 3       # how a video's holds are grouped from its contacts: those grouped otherwise are again (regroup())
+HAND_SURE = 0.4         # a hand whose wrist or elbow keypoint is less sure than this may be hidden, its place guessed: no
+                        # contact (Dec 6, 2026: a third of Johnny can't lead's hand contacts were hands hidden at the chest)
+TRUNK_GROW = 0.15       # a hand on its own person's trunk (shoulders to hips, this share larger about its middle), or within
+TRUNK_HIP = 0.35        # this share of the trunk's length of a hip, isn't on the rock: chalking, at the harness, clipping,
+                        # hanging on the rope, or hidden in front of the body and guessed through it (on_body())
 GROUND = 0.04           # feet this close to the lowest part of the mesh are on the ground
 GO_GAP = 15.0           # seconds with no hand or foot on a hold that part one go on the rock from the next
 DROP = 0.5              # a go's climb ends where its climber's centre comes down this share of how far it rose
@@ -529,8 +536,21 @@ def holds(found: dict[str, list[dict]], radius: float, ground: float | None = No
         near["_ps"].append(p)
         near["_p"] = np.mean(near["_ps"], axis=0)
         near["contacts"].append({"limb": limb, "t0": c["t0"], "t1": c["t1"]})
+    groups = [g for g in groups if not all_at_once(g["contacts"])]
     given = roles([g["contacts"] for g in groups])
     return [{"id": i, "role": given[i], "p": [round(float(x), 6) for x in g["_p"]], "contacts": g["contacts"]} for i, g in enumerate(groups)]
+
+
+def all_at_once(held: list[dict]) -> bool:
+    """Whether every hand and foot was on a hold at once: a close-up of a hand or a brush on the rock, taken for a
+    whole person crammed into it (Big Slamm's, Dec 6, 2026), not anyone climbing."""
+    for c in held:
+        if all(any(o["limb"] == limb and o["t0"] <= c["t1"] and c["t0"] <= o["t1"] for o in held) for limb in LIMBS):
+            ts = [max(o["t0"] for o in held if o["limb"] == limb and o["t0"] <= c["t1"] and c["t0"] <= o["t1"]) for limb in LIMBS]
+            te = [min(o["t1"] for o in held if o["limb"] == limb and o["t0"] <= c["t1"] and c["t0"] <= o["t1"]) for limb in LIMBS]
+            if max(ts) <= min(te):
+                return True
+    return False
 
 
 def roles(held: list[list[dict]]) -> list[str]:
@@ -658,6 +678,13 @@ def settle_goes(mesh_dir: Path) -> int:
     return n
 
 
+def still_of(size: float, metres_per_unit: float | None) -> float:
+    """The most a hand or foot moves between frames and is still, in the mesh's units: STILL of the rock's size, or
+    STILL_M where the mesh's size is known, if less."""
+    r = STILL * size
+    return min(r, STILL_M / metres_per_unit) if metres_per_unit else r
+
+
 def hold_radius(size: float, metres_per_unit: float | None) -> float:
     """How near contacts are one hold, in the mesh's units: HOLD_RADIUS of the rock's size, or HOLD_RADIUS_M if less."""
     r = HOLD_RADIUS * size
@@ -678,19 +705,24 @@ def regroup(mesh_dir: Path, metres_per_unit: float | None) -> int:
     V, _ = geometry(mesh_dir)
     size, ground = rock_size(V), float(np.percentile(V[:, 1], 2))
     radius = hold_radius(size, metres_per_unit)
-    grouped = [HOLDS_VERSION, round(radius, 6)]
+    grouped = [HOLDS_VERSION, round(radius, 6), round(still_of(size, metres_per_unit), 6)]
     todo = [v for v in todo if v.get("grouped") != grouped and not any(_flat(tr) for tr in v["tracks"].values())]
     if not todo:
         return 0
     min_frames = max(2, int(round(HOLD_SECONDS * FPS)))
+    try:
+        kept = json.loads((mesh_dir / POSES_FILE).read_text())
+    except (OSError, ValueError):
+        kept = {}
     made = {}
     for v in todo:
         found = {}
+        poses = {round(p["t"], 2): p for p in kept.get(v["url"]) or []}
         for limb, pieces_ in v["tracks"].items():
             track = []
             for piece in pieces_:
                 track += [(q[0], q[1:4]) for q in piece] + [(piece[-1][0], None)]
-            found[limb] = contacts(track, STILL * size, min_frames)
+            found[limb] = contacts(off_body(track, poses, limb), still_of(size, metres_per_unit), min_frames)
         made[v["url"]] = settled(holds(found, radius, ground, GROUND * size), v["centre"])
     now = load(mesh_dir)    # as it is now: a search may have started meanwhile
     if not now or now.get("status") == "running":
@@ -793,6 +825,43 @@ def limb_points(kp, sc) -> dict:
         else:   # the big toe where it's found, as feet stand on their toes; the ankle otherwise
             out[limb] = tuple(kp[b]) if sc[b] >= KP_MIN else tuple(kp[a]) if sc[a] >= KP_MIN else None
     return {k: (None if v is None else (float(v[0]), float(v[1]))) for k, v in out.items()}
+
+
+def on_body(kp, sc, limb: str) -> bool:
+    """Whether a hand isn't on the rock by where it is on its person: its point (limb_points()) is on their own trunk
+    (TRUNK_GROW), or near a hip (TRUNK_HIP); or its wrist or elbow is less sure than HAND_SURE, so it may be hidden and
+    its place guessed. Feet are never. Measured on Johnny can't lead and The Falcon (Dec 6, 2026): this takes 70-80% of
+    the frames of hands judged by eye not on a hold, and 2-5% of those that were."""
+    import numpy as np
+    kind, a, b = LIMBS[limb]
+    if kind != "hand":
+        return False
+    kp, sc = np.asarray(kp, float), np.asarray(sc, float)
+    if min(sc[a], sc[b]) < HAND_SURE:
+        return True
+    q = limb_points(kp, sc)[limb]
+    if q is None or min(sc[[5, 6, 11, 12]]) < KP_MIN:
+        return False
+    q = np.asarray(q, float)
+    quad = kp[[5, 6, 12, 11]]
+    quad = quad.mean(axis=0) + (1 + TRUNK_GROW) * (quad - quad.mean(axis=0))
+    inside = False
+    for i in range(4):      # a ray to the right crosses the quad's edges an odd number of times from inside it
+        (x1, y1), (x2, y2) = quad[i], quad[(i + 1) % 4]
+        if (y1 > q[1]) != (y2 > q[1]) and q[0] < x1 + (q[1] - y1) * (x2 - x1) / (y2 - y1):
+            inside = not inside
+    trunk = float(np.linalg.norm((kp[5] + kp[6]) / 2 - (kp[11] + kp[12]) / 2))
+    return bool(inside or min(np.linalg.norm(q - kp[11]), np.linalg.norm(q - kp[12])) < TRUNK_HIP * trunk)
+
+
+def off_body(track: list, poses: dict, limb: str) -> list:
+    """A hand's track [(t, point or None)] without its points where it was on its person's body (on_body()), by the
+    pose kept for each frame (poses: by t, rounded to 0.01; a frame with none is kept as it is)."""
+    out = []
+    for t, p in track:
+        pose = poses.get(round(t, 2)) if p is not None else None
+        out.append((t, None if pose is not None and on_body(pose["kp"], pose["sc"], limb) else p))
+    return out
 
 
 def bone_scale(kp, sc) -> float | None:
@@ -1445,7 +1514,7 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
         im = cv2.imread(str(path))
         kps, scs = tracker(im)
         here = people(kps, scs) if len(kps) else []
-        whole = [one["box"] for one in here if (betagoes.body_px(one["kp"], one["sc"]) or float("inf")) <= betagoes.CLOSE * im.shape[0]]
+        whole = [one["box"] for one in here if (betagoes.body_px(one["kp"], one["sc"]) or float("inf")) <= betagoes.CLOSE * max(im.shape[:2])]
         boxes = hands.det_model(im) if hands is not None else []
         close = close_hands(hands, im, whole, boxes) if hands is not None else []
         if hands is not None:
@@ -1469,7 +1538,7 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
             if name is not None:
                 # someone all in view, that is: a head talking in front of the boulder isn't on it (nor are their
                 # holds anyone's, later: betagoes.CLOSE), and talk goes on for minutes
-                if any((betagoes.body_px(one["kp"], one["sc"]) or float("inf")) <= betagoes.CLOSE * im.shape[0] for one in here):
+                if any((betagoes.body_px(one["kp"], one["sc"]) or float("inf")) <= betagoes.CLOSE * max(im.shape[:2]) for one in here):
                     on_rock = t if on_rock is None else max(on_rock, t)
                 if name not in views:
                     views[name] = mesh.view(placed[name], sizes[name])
@@ -1556,7 +1625,8 @@ def analyse_video(url: str, placed: dict[str, dict], photos: Path, mesh: Mesh, t
     climbers = sorted(who for who, far in score.items() if far > 0)
     log(f"beta: {url}: {len(times)} frames gone through, {posed} looked at, {sum(b - a for a, b in dozed):.0f} s dozed through; "
         f"{len(by_who)} people followed, {len(climbers)} of them climbing")
-    found = {limb: contacts(tr, STILL * mesh.size, min_frames) for limb, tr in tracks.items()}
+    by_t = {p["t"]: p for p in poses}
+    found = {limb: contacts(off_body(tr, by_t, limb), still_of(mesh.size, metres_per_unit), min_frames) for limb, tr in tracks.items()}
     centre = centre_track(mesh, placed, sizes, poses, views)
     result = settled(holds(found, HOLD_RADIUS * mesh.size, mesh.ground, GROUND * mesh.size), centre)
     reference = max(used, key=used.get) if used else None
