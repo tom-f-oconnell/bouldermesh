@@ -20682,7 +20682,8 @@ TILES_NUMBERS = ("room_mb", "held_mb", "peak_mb", "budget_mb", "shown", "loaded"
                  "load_ms", "load_p90_ms", "fetched_mb", "stored_mb", "kept_mb", "prefetched", "prefetched_mb", "seconds", "tiles", "leaf_faces",
                  "faces_mb", "steady", "room_bound",
                  "leaves_seen", "settle_ms", "settle_p90_ms", "again", "freed", "settles_net", "settle_net_ms", "settle_net_p90_ms",
-                 "settles_kept", "settle_kept_ms", "settle_slow")
+                 "settles_kept", "settle_kept_ms", "settle_slow", "tex_n", "tex_ms", "tex_p90_ms", "long_n", "long_ms", "long_first_ms",
+                 "long_most_ms")
 TILES_TENTHS = ("geo_worst_px", "tex_worst")
 TILES_LISTS = {"geo": 4, "tex": 4, "by_depth": 16}      # lists of counts, and their most entries
 
@@ -20735,7 +20736,9 @@ def record_mesh_view(report: dict, sender: str, editor: bool) -> bool | None:
       for the view's textures (freed), and the most loaded tiles (hot: [[id, times], ...]). The views' waits apart by
       whether they fetched over the network (settles_net, settle_net_ms, settle_net_p90_ms) or had all they wanted on the
       device already (settles_kept, settle_kept_ms), how many waited over 2 s (settle_slow), MB fetched ahead
-      (prefetched_mb) and why it did or didn't (prefetch_why: sitehealth.tile_lag() sums these by device).
+      (prefetched_mb) and why it did or didn't (prefetch_why: sitehealth.tile_lag() sums these by device). How long
+      leaves' textures took to come and be decoded (tex_n, tex_ms, tex_p90_ms), and the page's main thread held up over
+      50 ms at a time (Chrome's long tasks: long_n, long_ms in all, long_first_ms in the tiles' first 30 s, long_most_ms).
     - prefetch: whether a view of a big mesh's tiles fetches the rest of the mesh to keep on the device (on), and why
       (PREFETCH_WHYS), when its tiles start, the connection changes the answer, or the visitor changes the setting (how,
       PREFETCH_HOWS; setting: auto, always, never); what the browser said of the connection (conn: type, effective_type,

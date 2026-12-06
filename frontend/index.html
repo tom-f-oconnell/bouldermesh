@@ -2523,11 +2523,19 @@ const raycaster = new THREE.Raycaster();
 // The surface under the pointer: the nearest front, looking through see-through backs and what's see-through around the
 // spot looked at, as they're drawn; else the nearest back. anySide: the nearest face of either side, as it's built.
 // among: only these objects (else the mesh in view, those nearby and the ground).
+// What's drawn, of roots and all under them: what a ray can hit. three.js casts at hidden ones too (only to be left out
+// after), and a big mesh's tiles keep the whole mesh, and tiles let go of from view, hidden: casting at their millions of
+// faces held the page up for seconds at each zoom.
+function shownObjects(roots){
+  const out = [], walk = o => { if (!o.visible) return; out.push(o); for (const c of o.children) walk(c); };
+  for (const r of roots) walk(r);
+  return out;
+}
 function surfaceUnder(ev, anySide = false, among = null){
   if (!current) return null;
   const r = renderer.domElement.getBoundingClientRect();
   raycaster.setFromCamera(new THREE.Vector2((ev.clientX - r.left) / r.width * 2 - 1, 1 - (ev.clientY - r.top) / r.height * 2), camera);
-  const cast = () => raycaster.intersectObjects((among || [current, nearby?.group, nearby?.terrain?.obj]).filter(Boolean), true).filter(h => h.object.visible && !h.object.userData.beta);
+  const cast = () => raycaster.intersectObjects(shownObjects((among || [current, nearby?.group, nearby?.terrain?.obj]).filter(Boolean)), false).filter(h => !h.object.userData.beta);
   const fronts = anySide ? [] : cast().filter(h => !xrayed(h.point));
   if (fronts.length) return fronts[0];
   const sides = backs.map(b => [b.of.material, b.of.material.side]);     // backs are drawn by meshes of their own: these, both sides
@@ -2537,7 +2545,7 @@ function surfaceUnder(ev, anySide = false, among = null){
 // how near a zoom comes to the surface: a little under a hundredth of the mesh's size across
 const zoomGaps = new WeakMap();
 const zoomGap = () => {
-  if (!zoomGaps.has(current)) zoomGaps.set(current, .008 * mainBox(current).getSize(new THREE.Vector3()).length());
+  if (!zoomGaps.has(current)) zoomGaps.set(current, .008 * new THREE.Box3().setFromObject(current).getSize(new THREE.Vector3()).length());
   return zoomGaps.get(current);
 };
 let aimed = { t: 0, x: NaN, y: NaN, inward: true };
@@ -5603,7 +5611,7 @@ const TILE_TEX_MOST = 0.5;
 // on a touch screen whose browser doesn't say what its connection is (Safari's, iPhones: Wi-Fi can't be told there).
 const STORE = 'bm-tiles-1', STORE_INDEX = 'bm_tilestore', STORE_MOST = { small: 1e9, other: 4e9 };
 const PREFETCH_AT_ONCE = 3, PREFETCH_QUIET_MS = 1000;
-const LEAF_FULL = 4096;     // the leaves' textures kept whole: the server sends each at its own size when asked for this
+const LEAF_FULL = 4096;     // the most a leaf's texture is asked for at: the server sends each at its own size at most
 const storeOk = typeof caches !== 'undefined' && isSecureContext;
 let storeP = null;
 const tileStore = () => storeOk ? (storeP ??= openTileStore().catch(() => null)) : Promise.resolve(null);
@@ -5733,14 +5741,17 @@ document.querySelectorAll('#prefetchmode button').forEach(b => b.onclick = () =>
   if (tiling) { sendPrefetch(tiling, 'setting'); tileHud(tiling); prefetchTiles(tiling); }
 });
 // the leaves' textures' addresses: at the least size the view starts them at, and whole
-const leafUrl = (st, uri, side) => withTexToken(`${st.d.base}${uri}?max=${side}`);
+// the server's own copies (texcopies.py, made once), one per side; a side over the textures' own (the mesh's largest)
+// is asked for as the least side that holds it, as the server sends the same for both
+const leafTop = st => Math.min(LEAF_FULL, REGION_SIDES.find(s => s >= (st.d.pk?.texture?.side || LEAF_FULL)) || LEAF_FULL);
+const leafUrl = (st, uri, side) => withTexToken(`${st.d.base}${uri}?max=${Math.min(side, leafTop(st))}`);
 // every file of a tile, for the tree's prefetching
 function tileFiles(st, n){
   const v = st.d.v ? `?v=${st.d.v}` : '', base = `${st.d.base}tiles/t${n.id}`;
   const out = [`${base}.glb${v}`];
   if (n.texture) out.push(`${st.d.base}tiles/${n.texture}${v}`);
   if (st.removed) out.push(`${base}.labels${v}`);
-  for (const uri of n.images || []) out.push(leafUrl(st, uri, REGION_FIRST), leafUrl(st, uri, LEAF_FULL));
+  for (const uri of n.images || []) for (const side of REGION_SIDES) if (side >= REGION_FIRST && side <= leafTop(st)) out.push(leafUrl(st, uri, side));
   return out;
 }
 // The rest of the tree, a few at a time while the view has all it wants: the tiles that would be wanted next first (by
@@ -5792,20 +5803,7 @@ if (navigator.storageBuckets) askPersist();     // the tiles in a bucket of thei
 // A leaf texture at side pixels: made smaller here from the whole one, if that's kept and the one asked for isn't (a
 // browser that can't make it smaller, or makes it another size, fetches it); bytes: what came over the network
 async function leafImage(st, m, side){
-  const want = leafUrl(st, m.uri, side), full = leafUrl(st, m.uri, LEAF_FULL);
-  if (!keptHas(st, want) && side < LEAF_FULL && keptHas(st, full) && typeof ImageBitmap !== 'undefined' && m.tex.image instanceof ImageBitmap) {
-    try {
-      const opts = { premultiplyAlpha: 'none', colorSpaceConversion: 'none' };
-      const whole = await createImageBitmap(await tileBlob(st, full, st.d.abort.signal), opts), big = Math.max(whole.width, whole.height);
-      if (big <= side) return { image: whole, bytes: 0 };
-      const k = side / big, w = Math.max(1, Math.round(whole.width * k)), h = Math.max(1, Math.round(whole.height * k));
-      const image = await createImageBitmap(whole, { ...opts, resizeWidth: w, resizeHeight: h, resizeQuality: 'high' });
-      whole.close();
-      if (image.width === w && image.height === h) return { image, bytes: 0 };
-      image.close();
-    } catch (e) { if (e.name === 'AbortError') throw e; }
-  }
-  const res = await tileFetch(st, want, st.d.abort.signal);
+  const res = await tileFetch(st, leafUrl(st, m.uri, side), st.d.abort.signal);
   if (!res.ok) throw new Error(`the server answered ${res.status}`);
   const blob = await res.blob();
   return { ...(await decodeImage(blob, m.tex.image)), bytes: res.bmStored ? 0 : blob.size };
@@ -5877,6 +5875,23 @@ function tileQuality(st){
   into.push(waited); if (into.length > 200) into.shift();
   if (waited > TILE_SLOW_SETTLE_MS) q.slow++;
 }
+// The page's main thread held up (the browser's long tasks, over 50 ms: Chrome's) while a mesh's tiles are shown, in all
+// and in their first 30 s (the first moves round it), as the tiles' report says: what makes moving round feel laggy
+const LONG_FIRST_S = 30;
+let longTasks = null;
+try {
+  longTasks = new PerformanceObserver(list => {
+    const st = tiling;
+    if (!st) return;
+    for (const e of list.getEntries()) {
+      const s = st.stats;
+      s.longN = (s.longN || 0) + 1; s.longMs = (s.longMs || 0) + e.duration;
+      if (e.startTime - st.began < LONG_FIRST_S * 1000) s.longFirstMs = (s.longFirstMs || 0) + e.duration;
+      s.longMost = Math.max(s.longMost || 0, e.duration);
+    }
+  });
+  longTasks.observe({ type: 'longtask', buffered: false });
+} catch { longTasks = null; }
 function stopTiles(){
   const st = tiling;
   if (!st) return;
@@ -5987,6 +6002,9 @@ function tileSummary(st){
            tex_worst: Math.round(q.texWorst * 10) / 10, leaves_seen: q.leaves, settle_ms: at(.5), settle_p90_ms: at(.9),
            settles_net: q.settleNet.length, settle_net_ms: pct(q.settleNet, .5), settle_net_p90_ms: pct(q.settleNet, .9),
            settles_kept: q.settleKept.length, settle_kept_ms: pct(q.settleKept, .5), settle_slow: q.slow,
+           tex_n: (s.texMs || []).length, tex_ms: pct(s.texMs || [], .5), tex_p90_ms: pct(s.texMs || [], .9),
+           long_n: longTasks ? s.longN || 0 : undefined, long_ms: longTasks ? Math.round(s.longMs || 0) : undefined,
+           long_first_ms: longTasks ? Math.round(s.longFirstMs || 0) : undefined, long_most_ms: longTasks ? Math.round(s.longMost || 0) : undefined,
            by_depth: Array.from(q.byDepth, x => x || 0), again: q.again, freed: q.freed, hot };
 }
 // how: progress (every few minutes while it changes), end (another mesh, Edit, or the page left), lost (the view
@@ -6063,6 +6081,21 @@ function tileOutline(o){
   o.add(lines);
   return (o.userData.outline = lines);
 }
+// Outlines are made a few at a frame (OUTLINE_FRAME_MS of each), not all at once as the tiles come: 200 of them at
+// once held the page up for 3 s (the owner's alone, with Tile debug on)
+const OUTLINE_FRAME_MS = 6, outlinesDue = new Set();
+let outlining = 0;
+function makeOutlines(){
+  outlining = 0;
+  const end = performance.now() + OUTLINE_FRAME_MS;
+  for (const o of outlinesDue) {
+    if (performance.now() > end) break;
+    outlinesDue.delete(o);
+    if (o.parent && tiling && tilesShown) tileOutline(o).visible = true;
+  }
+  if (outlinesDue.size) outlining = requestAnimationFrame(makeOutlines);
+  woke();
+}
 function tileOverlay(st){
   const on = tilesShown && isOwner(), hue = new Map();
   if (on) {     // neighbours in different hues: each takes the first its touching neighbours haven't
@@ -6078,9 +6111,10 @@ function tileOverlay(st){
     const h = on && hue.get(n.id);
     if (h != null && h !== false) o.material.color.setHSL(h / 360, .75, .8); else o.material.color.set(0xffffff);
     o.material.polygonOffset = !!on; o.material.polygonOffsetFactor = 1; o.material.polygonOffsetUnits = 1;
-    if (on && st.shown.has(n.id)) tileOutline(o).visible = true;
-    else if (o.userData.outline) o.userData.outline.visible = false;
+    if (on && st.shown.has(n.id)) { if (o.userData.outline) o.userData.outline.visible = true; else outlinesDue.add(o); }
+    else { outlinesDue.delete(o); if (o.userData.outline) o.userData.outline.visible = false; }
   });
+  if (outlinesDue.size && !outlining) outlining = requestAnimationFrame(makeOutlines);
 }
 async function chooseTiles(){
   const st = tiling;
@@ -6118,12 +6152,14 @@ async function chooseTiles(){
   tileTally(st);
   prefetchTiles(st);
 }
-// Which tiles show: each of the cut's that has come, or, for a part whose tiles haven't all, the nearest tile above
-// them that has; the preview, until the root has
+// Which tiles show: each of the cut's that has come, or, for one that hasn't, the finer tiles under it that are here
+// (as when the view's moved so that a part needs fewer faces: until its coarser tile comes), else the nearest tile above
+// that has; the preview, until the root has. (Without the finer ones, a part wanting a coarser tile that had been let
+// go showed the root in place of every tile until it came.)
 function showTiles(st, want){
   const shown = new Set();
   const cover = n => {
-    if (want.has(n.id)) return n.state === 'ready' ? [n] : null;
+    if (want.has(n.id) && n.state === 'ready') return [n];
     const kids = n.children.map(i => cover(st.nodes.get(i)));
     if (kids.length && kids.every(Boolean)) return kids.flat();
     return n.state === 'ready' ? [n] : null;
@@ -6294,6 +6330,7 @@ function keepOnCard(t, image){
 }
 async function tileMapSide(st, m, side){
   m.busy = true;
+  const began = performance.now();
   let coming = texBytes(side, 1);       // the old one is held till the new one's in its place
   st.incoming += coming;
   try {
@@ -6310,6 +6347,7 @@ async function tileMapSide(st, m, side){
     old.dispose();
     st.stats.fetched += bytes;
     if (bytes) st.stats.netLoads = (st.stats.netLoads || 0) + 1;
+    (st.stats.texMs ||= []).push(performance.now() - began); if (st.stats.texMs.length > 400) st.stats.texMs.shift();
     st.incoming -= coming; coming = 0;
     tileTally(st);
     woke();
