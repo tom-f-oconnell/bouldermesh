@@ -11022,10 +11022,16 @@ const REACH = (() => {      // a sphere of radius 1 as three circles, one about 
 // nearest it, by its middle, of those drawn and those hidden. Each part's face middles, and a grid of them for finding
 // the nearest, are worked out once, in that order, and each hold's answer kept (applyPieces() forgets them all): one
 // look through every face for each hold took 11 s for Turtle Shell's 898 holds on 1.8M faces (Dec 2026).
+const inCurrent = o => { while (o && o !== current) o = o.parent; return !!o; };
 function onHiddenFace(p, node){
   if (!pieces?.parts || !pieces.record?.removed?.length) return false;
+  // a copy's parts are given their pieces (attachPieces()) while still in the scene they loaded in, without the shown
+  // mesh's place and size: asked then, they'd be wrong, and kept so (every hold of a phone's middle copy hidden, Dec 5)
+  if (!pieces.parts.every(part => inCurrent(part.mesh))) return false;
   const said = (pieces.onHidden ||= new Map()), key = p.join();
   if (said.has(key)) return said.get(key);
+  node.updateWorldMatrix(true, false);
+  for (const part of pieces.parts) part.mesh.updateWorldMatrix(true, false);     // added to the scene, not drawn yet
   const world = node.localToWorld(new THREE.Vector3().fromArray(p));
   let best = Infinity, hidden = false;
   for (const part of pieces.parts) {
