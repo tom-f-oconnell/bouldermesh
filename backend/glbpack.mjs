@@ -636,4 +636,24 @@ async function simplifyOnly(args) {
   console.log(JSON.stringify({ faces: faces.length / 3, error: err, held: near }));
 }
 
-(process.argv[2] === '--simplify' ? simplifyOnly(process.argv.slice(2)) : main()).catch(e => { console.error(e.message || String(e)); process.exit(1); });
+// glbpack.mjs --decode <copy.glb> <positions.f32> <faces.u32>: a packed copy's primitives decoded as one mesh, as the
+// viewer gets it (partsOf()): positions float32 triples, faces uint32 triples numbered over them all, in primitive order,
+// so face k is the k-th of its faces.bin. For the server, which can read a copy where it can't read the GLB (glbpack.py)
+async function decodeOnly(args) {
+  await D.ready;
+  const [glb, vf, ff] = args.filter(a => !a.startsWith('--'));
+  const parts = partsOf(fs.readFileSync(glb));
+  const nV = parts.reduce((n, p) => n + p.P.length, 0), nF = parts.reduce((n, p) => n + p.faces.length, 0);
+  const P = new Float32Array(nV), F = new Uint32Array(nF);
+  let v = 0, f = 0;
+  for (const p of parts) {
+    P.set(p.P, v);
+    for (let i = 0; i < p.faces.length; i++) F[f + i] = p.faces[i] + v / 3;
+    v += p.P.length; f += p.faces.length;
+  }
+  fs.writeFileSync(vf, Buffer.from(P.buffer));
+  fs.writeFileSync(ff, Buffer.from(F.buffer));
+  console.log(JSON.stringify({ vertices: nV / 3, faces: nF / 3 }));
+}
+
+(process.argv[2] === '--simplify' ? simplifyOnly(process.argv.slice(2)) : process.argv[2] === '--decode' ? decodeOnly(process.argv.slice(2)) : main()).catch(e => { console.error(e.message || String(e)); process.exit(1); });

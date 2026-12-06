@@ -174,6 +174,18 @@ with tempfile.TemporaryDirectory() as td:
     ml = np.frombuffer(glbpack.labels(src, "middle", d / meshclean.FACES_FILE, 2), "<u2")
     assert len(ml) == mid["faces"] and set(ml.tolist()) <= {0, 1, 2}
     assert glbpack.made_for(rec, 1000, 2000) and not glbpack.made_for(rec, 1000, 3000) and not glbpack.made_for(rec, 1000)
+    # read back on the server, where the GLB is too big to (beta.geometry_or_copy()): the copy's faces, and the GLB's each is
+    MV, MF = glbpack.decoded(glbpack.path(src, "middle"))
+    assert MF.shape == (mid["faces"], 3) and MF.max() < len(MV) and MV.shape[1] == 3
+    import beta  # noqa: E402
+    real_geometry = beta.geometry
+    beta.geometry = lambda mesh_dir: (_ for _ in ()).throw(MemoryError("too big"))
+    try:
+        GV, GF, gorigin = beta.geometry_or_copy(d)
+    finally:
+        beta.geometry = real_geometry
+    assert GF.shape == MF.shape and np.array_equal(gorigin, morigin)
+    print("middle copy read back OK")
     old = {k: v for k, v in rec.items() if k not in ("middle", "middle_target")}
     assert not glbpack.made_for(old, 1000, 2000) and glbpack.made_for(old, 1000, FACES // 2 + 1), "made before them: again if big enough"
     rec = glbpack.pack(src, lambda line: None, preview_faces=1000, middle_faces=FACES // 2 + 1)

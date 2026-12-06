@@ -330,6 +330,27 @@ def geometry(mesh_dir: Path):
     return V, F
 
 
+def geometry_or_copy(mesh_dir: Path):
+    """A mesh's vertices and triangles as geometry() reads them, with None; or, where its GLB is too big to read in the
+    memory free here, those of its packed copy for phones (glbpack.py's middle, else its preview), with for each of the
+    copy's faces the GLB's face it comes from (so the cleanup's labels apply). Raises MemoryError if it has neither."""
+    import numpy as np
+    import glbpack
+    import meshclean
+    try:
+        return (*geometry(mesh_dir), None)
+    except MemoryError:
+        src = meshclean.mesh_file(mesh_dir)
+        for lod in ("middle", "preview"):
+            glb, faces = (glbpack.path(src, lod), glbpack.path(src, lod, faces=True)) if src else (None, None)
+            if glb and faces:
+                V, F = glbpack.decoded(glb)
+                origin = np.fromfile(faces, "<u4")
+                if len(origin) == len(F):
+                    return V.astype(float), F.astype(np.int64), origin
+        raise
+
+
 def rock_size(V) -> float:
     """How big a mesh's rock is: the most its vertices span along any axis, without the furthest twentieth either way
     (stray pieces, the ground around it)."""
@@ -703,7 +724,7 @@ def regroup(mesh_dir: Path, metres_per_unit: float | None) -> int:
     todo = [v for v in record.get("videos") or [] if v.get("tracks") and v.get("centre") is not None]
     if not todo:
         return 0
-    V, _ = geometry(mesh_dir)
+    V, *_ = geometry_or_copy(mesh_dir)
     size, ground = rock_size(V), float(np.percentile(V[:, 1], 2))
     radius = hold_radius(size, metres_per_unit)
     grouped = [HOLDS_VERSION, round(radius, 6), round(still_of(size, metres_per_unit), 6), codestamp.of("grouped")]

@@ -369,6 +369,22 @@ def pack(src: Path, log: Log = print, extra: dict | None = None, timeout: float 
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def decoded(copy: Path, timeout: float = 600):
+    """A packed copy's vertices and triangles (numpy float32 (n, 3), uint32 (m, 3)), as one mesh in its primitives'
+    order: face k is the k-th of its faces.bin. Python can't read their meshopt compression; glbpack.mjs --decode can."""
+    import numpy as np
+    import tempfile
+    cmd = runtime()
+    if not cmd:
+        raise RuntimeError("reading packed copies needs node or deno")
+    with tempfile.TemporaryDirectory(prefix="glbdecode-") as tmp:
+        vf, ff = Path(tmp) / "p.f32", Path(tmp) / "f.u32"
+        r = _run([*cmd, "--decode", str(copy), str(vf), str(ff)], timeout)
+        if r.returncode:
+            raise RuntimeError((r.stderr.strip().splitlines() or [f"exit status {r.returncode}"])[-1])
+        return np.fromfile(vf, "<f4").reshape(-1, 3), np.fromfile(ff, "<u4").reshape(-1, 3)
+
+
 def simplified(src: Path, dst: Path, faces: int, timeout: float = 900) -> dict:
     """A copy of src simplified to about this many faces (or all of them, packed, if it has fewer than twice as many),
     written to dst (a GLB) at a low priority, with no textures needed, for comparing two meshes in the viewer.

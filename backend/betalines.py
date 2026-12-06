@@ -1214,12 +1214,16 @@ def make(mesh_dir: Path, of: dict[str, list[str]], record: dict | None = None, m
     wanted = {u for urls in of.values() for u in urls}
     videos = [v for v in record.get("videos") or [] if v.get("url") in wanted and v.get("holds")]
     try:
-        V, F = beta.geometry(mesh_dir) if videos or drawn else (None, None)
+        V, F, origin = beta.geometry_or_copy(mesh_dir) if videos or drawn else (None, None, None)
     except ValueError:      # no mesh here that can be read: no lines, rather than trying again each time they're asked for
         V = None
     if V is not None:
         size = beta.rock_size(V)
         shown = shown_faces(mesh_dir, len(F))
+        if origin is not None:      # a copy's faces: shown as the GLB's they come from are
+            import meshclean
+            whole = shown_faces(mesh_dir, (meshclean.load(mesh_dir) or {}).get("faces") or 0)
+            shown = whole[origin] if whole is not None and int(origin.max()) < len(whole) else None
         surface = Surface(V, F if shown is None else F[shown], PATCH * size)
         far = reach(size, metres_per_unit)
         poses, cams = _kept(mesh_dir / beta.POSES_FILE, {}), {c["name"]: c for c in _kept(mesh_dir / "cameras.json", [])}
