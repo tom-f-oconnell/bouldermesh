@@ -5459,6 +5459,8 @@ let tiling = null;      // {d, rec, nodes: Map, maps: Map uri → {tex, side, bu
 // whose graphics share its memory (Intel HD 520, 8 GB, Dec 5, 2026), counting only the first let it freeze at 845 MB
 // counted. Its textures' own copies in the page are let go once they're on the graphics card (keepOnCard()).
 const TILE_FACE_BYTES = 2 * GPU_FACE_BYTES;
+// a tile's own texture's side: as tiles.json says (since Dec 5, 2026), else as all were made before
+const tileSide = (st, n) => n.side || (n.id === st.rec.root ? 2048 : 1024);
 const TILE_LEAF_TEX = 60;   // graphics bytes a leaf's face is taken to need of its textures, before they're known
 async function startTiles(d){
   const res = await fetch(`${d.base}tiles/tiles.json${d.v ? `?v=${d.v}` : ''}`, { signal: d.abort.signal });
@@ -5517,13 +5519,13 @@ function tileCut(){
     // facing: the share of its area facing the eye, roughly (a tile the eye is inside faces it)
     const inside = n.box.containsPoint(eye);
     const facing = inside ? 1 : n.normals.reduce((t, a, k) => t + (TILE_DIRS[k].dot(to) > -0.25 ? a : 0), 0);
-    const texel = n.texture ? n.box.getSize(new THREE.Vector3()).length() / (n.id === st.rec.root ? 2048 : 1024) : 0;
+    const texel = n.texture ? n.box.getSize(new THREE.Vector3()).length() / tileSide(st, n) : 0;
     const err = Math.max(n.error, texel) * scale * perUnit / dist;
     return { n, seen, dist, facing, err, px: n.box.getSize(new THREE.Vector3()).length() * scale * perUnit / dist };
   };
   // a leaf's share of the room for the textures it shows stays its own once it's come (n.gpu is its faces alone): left
   // out then, the leaves' textures had no room and stayed blurred
-  const cost = n => (n.gpu || n.faces * TILE_FACE_BYTES + (n.texture ? (n.id === st.rec.root ? 2048 : 1024) ** 2 * 16 / 3 : 0))
+  const cost = n => (n.gpu || n.faces * TILE_FACE_BYTES + (n.texture ? tileSide(st, n) ** 2 * 16 / 3 : 0))
     + (n.texture ? 0 : n.faces * TILE_LEAF_TEX);
   const room = tileRoom();
   const root = st.nodes.get(st.rec.root), cut = new Map([[root.id, look(root)]]);
@@ -5552,7 +5554,7 @@ const tileRoom = () => Math.min(gpuBudget(), deviceMemoryRoom());
 // Graphics memory the tiles hold now: their faces and own textures, and the leaves' shared textures
 const tileHeld = st => [...st.nodes.values()].reduce((t, n) => t + (n.state === 'ready' ? n.gpu : 0), 0)
   + [...st.maps.values()].reduce((t, m) => t + (m.side ? texBytes(m.side, 1) : 0), 0);
-const tileCost = (st, n) => n.faces * (TILE_FACE_BYTES + (n.texture ? 0 : TILE_LEAF_TEX)) + (n.texture ? (n.id === st.rec.root ? 2048 : 1024) ** 2 * 16 / 3 : 0);
+const tileCost = (st, n) => n.faces * (TILE_FACE_BYTES + (n.texture ? 0 : TILE_LEAF_TEX)) + (n.texture ? tileSide(st, n) ** 2 * 16 / 3 : 0);
 // TILE_MARGIN of the room may be held for a moment, as a tile's children come while it still shows; never more
 const TILE_MARGIN = 1.1;
 // After each change: what's held, for the page to learn from if it's dropped (DETAIL_TRY, as fetchDetail() leaves),

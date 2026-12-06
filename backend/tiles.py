@@ -11,7 +11,8 @@ Tiles side by side join without cracks whatever their levels: every tile keeps i
 faces' edges that its neighbours' faces share) where the mesh has them, and its neighbours, at any level, have the same.
 
   tiles/tiles.json          the tree: {version, root, extent, nodes: [{id, children, box: [min, max], error, faces,
-                            bytes, images (a leaf's: the mesh's, beside it) or texture (its own, in tiles/), normals}]}
+                            bytes, images (a leaf's: the mesh's, beside it) or texture (its own, in tiles/) and side
+                            (that texture's), normals}]}
                             error: how far, in the mesh's units, a tile's faces may be from the mesh's (0 for a leaf);
                             normals: the share of its faces' area facing each of NORMAL_DIRS, for the viewer to leave
                             tiles turned away from the view coarse
@@ -281,7 +282,7 @@ def build(src: Path, out: Path, hidden: bytes | None = None, log: Log = print, s
                 origin = corner[pick]
                 box = [Vc.min(axis=0), Vc.max(axis=0)]
                 kids = max(next(e for e in record if e["id"] == c)["error"] for c in n["children"])
-                entry = {"texture": f"{name}.jpg", "error": round(own_error + kids, 6), "faces": int(len(Fa)), "normals": _normals(Vc, S)}
+                entry = {"texture": f"{name}.jpg", "side": side, "error": round(own_error + kids, 6), "faces": int(len(Fa)), "normals": _normals(Vc, S)}
                 made[i] = u[S]
             shutil.move(str(glb), str(tdir / f"{name}.glb"))
             (tdir / f"{name}.faces.bin").write_bytes(origin.astype("<u4").tobytes())
