@@ -193,7 +193,10 @@ cat "$tmp/protect" - > "$tmp/filter" <<'RULES'
 - *
 RULES
 # data/ there first, before anything here is deleted to match: a copy of the wrong folder would move all of current/ aside
-rsync -e "$ssh" --list-only "${from}data/" > /dev/null 2>&1 || fail "no data/ at $src: is that the server's checkout? nothing copied"
+# (exit 24: a file in it went while it was listed, as the server's files written by renaming do: it's there)
+rc=0
+rsync -e "$ssh" --list-only "${from}data/" > /dev/null 2>&1 || rc=$?
+[ "$rc" = 0 ] || [ "$rc" = 24 ] || fail "no data/ at $src (rsync exit $rc): is that the server's checkout? nothing copied"
 # The server is in use while this copies, so files can go between rsync listing them and copying them (exit 24): one
 # replaced by a newer version (written under another name, then renamed over it), a photo moved to rejected/, a mesh
 # deleted. rsync then leaves this copy's file as it was, so nothing is lost, but it's a night behind. So it goes once
