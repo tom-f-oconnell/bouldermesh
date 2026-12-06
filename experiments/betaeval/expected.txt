@@ -1,0 +1,29 @@
+
+##### e971d15d7703  zones {"6dce788a63dd": {"start": 0.36, "finish": 1.84, "videos": 2, "by": "line", "forward": 1.0}}
+  IMG_4684.mov                   holds  16 shown-hand   4  goes 0.75-42.75 lost SENT shown 0.7->1.8m
+      start: 0@rh0.75-6.75 | 1@lh1.25-2.25,lh3.25-4.25
+      finish: 15@lh42.25-42.75
+  FALSE contact frames: 0 in holds (0 shown);  REAL: 69 in holds (69 shown)
+
+##### 52bb12db4c0b  zones {"91dae52bd15e": {"start": -0.77, "finish": 10.04, "videos": 9, "by": "line", "forward": 0.86}}
+  GB_Climb_-_1.mov               holds  78 shown-hand  25  goes 0.25-136.75 off shown -0.9->5.0m
+      start: 1@lh0.25-5.75,lh6.75-11.25,lh12.25-19.75 | 2@rh0.25-26.75
+  GB_Climb_-_2.mov               holds  21 shown-hand   8  goes 0.25-26.75 down shown 3.3->5.1m
+  GB_Climb_-_3.mov               holds  21 shown-hand   7  goes 0.25-37.75 off shown 5.1->6.2m
+  GB_Climb_-_4.mov               holds  17 shown-hand   0  goes 
+  GB_Climb_-_5.mov               holds  16 shown-hand   4  goes 2.25-19.25 off shown 5.1->6.9m
+  GB_Climb_-_6.mov               holds  21 shown-hand   5  goes 0.25-33.25 off shown 7.0->8.9m
+  TS_Climb_-_1.mov               holds  72 shown-hand  23  goes 0.25-19.75 down 0.2->1.0m; 18.25-144.75 down shown -0.6->5.0m; 164.75-186.75 end 3.4->4.2m
+      start: 12@rh13.25-19.75,rh25.25-28.25 | 13@lh18.25-18.75
+  TS_Climb_-_2.mov               holds  17 shown-hand   8  goes 2.25-32.25 end shown 4.3->5.7m
+  TS_Climb_-_3.mov               holds  28 shown-hand  10  goes 0.25-51.25 off shown 5.0->6.4m
+  TS_Climb_-_4.mov               holds  10 shown-hand   0  goes 
+  TS_Climb_-_5.mov               holds  23 shown-hand  11  goes 0.75-77.25 end shown 7.0->10.0m
+      finish: 16@lh40.25-45.25,lh46.25-60.25
+  FALSE contact frames: 102 in holds (97 shown);  REAL: 359 in holds (359 shown)
+
+##### 0922910a82d0  zones {"d05a9de4a0a3": {"start": 0.2, "finish": 1.39, "videos": 1, "by": "line", "forward": 0.57}}
+  "The Big Slamm" | F.A. Elias I holds  21 shown-hand   4  goes 250.75-327.25 lost SENT 0.4->1.4m; 410.25-432.75 lost SENT shown -0.0->1.4m
+      finish: 6@lh301.75-304.75,lh308.25-309.75,lh418.75-428.25
+      start: 10@rh291.25-291.75,rh410.25-410.75
+  FALSE contact frames: 9 in holds (9 shown);  REAL: 0 in holds (0 shown)

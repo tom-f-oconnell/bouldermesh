@@ -2536,7 +2536,7 @@ collapse or whose hips jump away and back is made from its neighbours (`steadied
 
 Not done, being guesses on these videos: following a pan onto the belayer (Taylor's first clip still has its go
 begin on the ground there), rays that just miss the mesh (hands on an arête, a top-out), and splitting a long
-contact where a limb visibly moves.
+contact where a limb visibly moves. To check a change to beta against these videos, run `experiments/betaeval/` (its README).
 
 
 ## How big a boulder is (`backend/scale.py`)
