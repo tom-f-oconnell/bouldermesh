@@ -5754,7 +5754,9 @@ controls.addEventListener('change', () => tiling?.settle());
 // and tiles loaded again after being let go (the room too small for the views it's turned between)
 const TILE_GEO_STEPS = [TILE_PX, 3, 6], TILE_TEX_STEPS = [1, 2, 4];
 const tileQualityStart = () => ({ steady: 0, bound: 0, geo: [0, 0, 0, 0], tex: [0, 0, 0, 0], geoWorst: 0, texWorst: 0, settle: [],
-                                  leaves: 0, byDepth: [], loads: new Map(), again: 0, freed: 0, measured: -1 });
+                                  leaves: 0, byDepth: [], loads: new Map(), again: 0, freed: 0, measured: -1,
+                                  settleNet: [], settleKept: [], netSeen: 0, slow: 0 });
+const TILE_SLOW_SETTLE_MS = 2000;     // a view this long after it stopped moving before all it wanted had come: laggy
 const stepOf = (x, steps) => { const k = steps.findIndex(s => x <= s); return k < 0 ? steps.length : k; };
 function tileQuality(st){
   const q = st.q;
@@ -5775,8 +5777,15 @@ function tileQuality(st){
   q.steady++; if (bound) q.bound++;
   q.geo[stepOf(geo, TILE_GEO_STEPS)]++; q.tex[stepOf(tex, TILE_TEX_STEPS)]++;
   q.geoWorst = Math.max(q.geoWorst, geo); q.texWorst = Math.max(q.texWorst, tex); q.leaves = Math.max(q.leaves, leaves);
-  q.settle.push(performance.now() - st.movedAt);
+  const waited = performance.now() - st.movedAt, net = (st.stats.netLoads || 0) !== q.netSeen;
+  q.netSeen = st.stats.netLoads || 0;
+  q.settle.push(waited);
   if (q.settle.length > 200) q.settle.shift();
+  // apart: views that had to wait on the network, and those all of whose tiles were here already (or kept on the device),
+  // to tell how much fetching the tree ahead (prefetchTiles()) would spare, where it doesn't
+  const into = net ? q.settleNet : q.settleKept;
+  into.push(waited); if (into.length > 200) into.shift();
+  if (waited > TILE_SLOW_SETTLE_MS) q.slow++;
 }
 function stopTiles(){
   const st = tiling;
@@ -5874,7 +5883,8 @@ function tileSummary(st){
   const s = st.stats, ms = [...s.ms].sort((a, b) => a - b), MB = n => Math.round(n / 1e6);
   let depth = 0;
   for (const id of st.shown) { let k = 0; for (let n = st.nodes.get(id); n.parent; n = n.parent) k++; depth = Math.max(depth, k); }
-  const q = st.q, settle = [...q.settle].sort((a, b) => a - b), at = f => settle.length ? Math.round(settle[Math.min(settle.length - 1, Math.floor(f * settle.length))]) : undefined;
+  const q = st.q, pct = (xs, f) => { xs = [...xs].sort((a, b) => a - b); return xs.length ? Math.round(xs[Math.min(xs.length - 1, Math.floor(f * xs.length))]) : undefined; };
+  const at = f => pct(q.settle, f);
   const faces = [...st.nodes.values()].reduce((t, n) => t + (n.state === 'ready' ? n.faces * TILE_FACE_BYTES : 0), 0);
   // the tiles loaded most often, for those looked at more than expected (and loaded again and again)
   const hot = [...q.loads].sort((a, b) => b[1] - a[1]).slice(0, 40);
@@ -5885,6 +5895,8 @@ function tileSummary(st){
            tiles: st.rec.nodes.length, leaf_faces: st.rec.leaf_faces, faces_mb: MB(faces),
            steady: q.steady, room_bound: q.bound, geo: q.geo, tex: q.tex, geo_worst_px: Math.round(q.geoWorst * 10) / 10,
            tex_worst: Math.round(q.texWorst * 10) / 10, leaves_seen: q.leaves, settle_ms: at(.5), settle_p90_ms: at(.9),
+           settles_net: q.settleNet.length, settle_net_ms: pct(q.settleNet, .5), settle_net_p90_ms: pct(q.settleNet, .9),
+           settles_kept: q.settleKept.length, settle_kept_ms: pct(q.settleKept, .5), settle_slow: q.slow,
            by_depth: Array.from(q.byDepth, x => x || 0), again: q.again, freed: q.freed, hot };
 }
 // how: progress (every few minutes while it changes), end (another mesh, Edit, or the page left), lost (the view
@@ -6109,7 +6121,7 @@ async function loadTile(st, n, cost = 0){
     current.add(n.group);
     const ms = performance.now() - t0;
     st.stats.loaded++; st.stats.ms.push(ms);
-    if (stored) st.stats.fromStore = (st.stats.fromStore || 0) + buf.byteLength; else st.stats.fetched += buf.byteLength;
+    if (stored) st.stats.fromStore = (st.stats.fromStore || 0) + buf.byteLength; else { st.stats.fetched += buf.byteLength; st.stats.netLoads = (st.stats.netLoads || 0) + 1; }
     const times = (st.q.loads.get(n.id) || 0) + 1;
     st.q.loads.set(n.id, times); if (times > 1) st.q.again++;
     st.q.byDepth[n.depth] = (st.q.byDepth[n.depth] || 0) + 1;
@@ -6207,6 +6219,7 @@ async function tileMapSide(st, m, side){
     if (Math.max(image.width, image.height) < side) m.top = side;    // all it has: no bigger size asked for
     old.dispose();
     st.stats.fetched += bytes;
+    if (bytes) st.stats.netLoads = (st.stats.netLoads || 0) + 1;
     st.incoming -= coming; coming = 0;
     tileTally(st);
     woke();

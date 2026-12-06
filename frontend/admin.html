@@ -515,6 +515,7 @@
     <div class="days" id="views-days" hidden></div>
     <div class="grid" id="views-lists"></div>
     <div id="views-devices"></div>
+    <div id="views-tilelag"></div>
     <div class="note">Each time the main page opens in a browser (its script, so not most crawlers), the server keeps roughly
       where from, as Cloudflare places the address (city, to about 10 km), and the site that linked there: not the address
       or the browser. Editors' own (the token's) aren't counted. Kept in data/page-views.jsonl.</div>
@@ -2222,6 +2223,28 @@ function renderDevices(rows){
     <td>${r.budget_mb ? `${r.budget_mb} MB${r.learnt ? ' (learnt)' : ''}` : 'none'}</td><td>${r.gpu_mb ? `${r.gpu_mb} MB` : ''}</td>
     <td class="note">${r.stuck.map(([m, k]) => `${esc(m)}${k > 1 ? ` ×${k}` : ''}`).join(', ')}</td></tr>`).join('')}</table></div>`;
 }
+// How long big meshes' tiles kept visitors waiting as they moved round (sitehealth.tile_lag()), by browser and whether
+// the rest of the mesh was fetched ahead and kept on the device: laggy rows, waiting on the network often while not
+// fetching ahead, are where fetching ahead (the viewer's Auto rule leaves phones' Safari out) may help
+function renderTileLag(rows){
+  const el = $('#views-tilelag');
+  const head = '<div style="margin-top:12px"><b>Big meshes\' tiles: waits as views moved, and fetching ahead</b></div>';
+  if (!rows.length) { el.innerHTML = head + '<div class="note">No big mesh\'s tiles have reported yet.</div>'; return; }
+  const ms = x => x == null ? '' : x >= 1000 ? `${(x / 1000).toFixed(1)} s` : `${Math.round(x)} ms`;
+  const pc = (a, b) => b ? `${Math.round(100 * a / b)}%` : '';
+  el.innerHTML = head + `<div style="overflow-x:auto"><table><tr><th>Browser</th><th title="Whether the rest of the mesh was fetched ahead and kept on the device (unknown: reports from before Dec 6)">Fetching ahead</th>
+    <th title="Views of big meshes' tiles">Views</th><th title="Times a view stopped moving and then had all it wanted">Settled</th>
+    <th title="Settled views that had to fetch over the network: the median of views' median wait (and of their 90th percentile)">Waiting on network</th>
+    <th title="Settled views that had all they wanted on the device already: the median of views' median wait">All here</th>
+    <th title="Settled views that waited over 2 s">Over 2 s</th><th title="MB fetched as needed, read back from the device, and fetched ahead">MB fetched / read back / ahead</th>
+    <th title="Why it did or didn't fetch ahead, as each view's tiles started; and how often a connection's change switched it">Why</th></tr>${rows.slice(0, 40).map(r => `<tr${r.laggy ? ' class="warn" title="Often over 2 s waiting on the network, without fetching ahead: fetching ahead may help"' : ''}>
+    <td>${esc(r.browser)}</td><td>${r.fetching}</td><td>${r.n}</td><td>${r.steady}</td>
+    <td>${r.net ? `${r.net} (${pc(r.net, r.steady)}): ${ms(r.net_ms)}, 90% ${ms(r.net_p90_ms)}` : '0'}</td><td>${r.kept ? `${r.kept}: ${ms(r.kept_ms)}` : '0'}</td>
+    <td class="${r.laggy ? 'warn' : ''}">${r.slow ? `${r.slow} (${pc(r.slow, r.steady)})` : '0'}</td>
+    <td>${r.fetched_mb} / ${r.stored_mb} / ${r.prefetched_mb}</td>
+    <td class="note">${r.why.map(([w, k]) => `${esc(w)}${k > 1 ? ` ×${k}` : ''}`).join(', ')}${r.switches ? `; switched ${r.switches}×` : ''}</td></tr>`).join('')}</table></div>
+    <div class="note">Highlighted: views waited over 2 s in ${Math.round(100 * 0.2)}% or more of their stops, mostly on the network, without fetching ahead.</div>`;
+}
 function renderViews(){
   for (const b of document.querySelectorAll('#views-span button')) b.setAttribute('aria-pressed', String(b.dataset.span === viewsSpan));
   const v = pageViews?.[viewsSpan];
@@ -2244,6 +2267,7 @@ function renderViews(){
   $('#views-lists').innerHTML = bars(v.countries.slice(0, 12).map(([c, n]) => [c === '?' ? 'Unknown' : regionName(c), n]), 'Countries')
     + bars(v.referrers, 'Linked from') + bars(v.embedded?.sites || [], 'Embedded on');
   renderDevices(v.devices || []);
+  renderTileLag(v.tile_lag || []);
   if (typeof L === 'undefined') { $('#views-map').textContent = 'The map needs Leaflet, from cdnjs.cloudflare.com, which didn\'t load.'; return; }
   if (!viewsMap) {
     viewsMap = L.map('views-map', { worldCopyJump: true }).setView([30, 0], 1);

@@ -175,17 +175,77 @@ def devices(views: list[dict], since: str, until: str | None = None) -> list[dic
     return out
 
 
+PREFETCHING = ("always", "ok", "computer-unknown")     # server.PREFETCH_WHYS that fetch a mesh's tiles ahead
+LAGGY_SHARE = 0.2       # a device whose views waited over 2 s this often, on the network, and didn't fetch ahead: told so
+
+
+def tile_lag(views: list[dict], since: str, until: str | None = None) -> list[dict]:
+    """How long big meshes' tiles kept visitors waiting as they moved round, by browser (system and browser, not
+    graphics) and whether the tree was fetched ahead (server.record_mesh_view()'s "tiles", each view's last; and its
+    "prefetch", for the reasons and how often a connection switched it): views (n), views that settled (steady), of
+    them those that waited on the network (net) or had all they wanted here (kept), the median of views' median waits
+    each way (net_ms, kept_ms, and the 90th percentile's median net_p90_ms), how many waited over 2 s (slow), MB fetched,
+    read back from the device and fetched ahead, the reasons given [why, n], switches mid-view, and laggy: slow often
+    (LAGGY_SHARE of settled), on waits for the network, while not fetching ahead (so that fetching ahead may help).
+    Reports from before Dec 6 have no reason, and count as fetching "unknown"."""
+    within = lambda r: since <= r.get("time", "") and (until is None or r["time"] < until)  # noqa: E731
+    last: dict = {}
+    whys: dict = collections.defaultdict(collections.Counter)
+    switches: collections.Counter = collections.Counter()
+    for v in views:
+        if v.get("editor") or not within(v):
+            continue
+        if v.get("event") == "tiles":
+            last[v.get("view") or id(v)] = v
+        elif v.get("event") == "prefetch" and v.get("view"):
+            if v.get("how") == "start":
+                whys[v["view"]][v.get("why") or "?"] += 1
+            elif v.get("how") == "change":
+                switches[v["view"]] += 1
+    med = lambda xs: _pct(xs, .5) if xs else None  # noqa: E731
+    rows: dict = {}
+    for v in last.values():
+        dev = v.get("device") or {}
+        why = v.get("prefetch_why")
+        fetching = "unknown" if why is None else "yes" if why in PREFETCHING else "no"
+        browser = f"{dev.get('os') or '?'} {'app' if dev.get('app') else dev.get('browser') or '?'}"
+        r = rows.setdefault((browser, fetching), {"browser": browser, "fetching": fetching, "n": 0, "steady": 0, "net": 0, "kept": 0,
+                                                  "slow": 0, "fetched_mb": 0, "stored_mb": 0, "prefetched_mb": 0, "switches": 0,
+                                                  "_net": [], "_net90": [], "_kept": [], "_why": collections.Counter()})
+        num = lambda k: v[k] if isinstance(v.get(k), (int, float)) else 0  # noqa: E731
+        r["n"] += 1
+        for k in ("steady", "slow"):
+            r[k] += num("settle_slow" if k == "slow" else k)
+        r["net"] += num("settles_net"); r["kept"] += num("settles_kept")  # noqa: E702
+        for k in ("fetched_mb", "stored_mb", "prefetched_mb"):
+            r[k] += num(k)
+        for k, into in (("settle_net_ms", "_net"), ("settle_net_p90_ms", "_net90"), ("settle_kept_ms", "_kept")):
+            if isinstance(v.get(k), (int, float)):
+                r[into].append(v[k])
+        r["_why"].update(whys.get(v.get("view")) or {why or "?": 1})
+        r["switches"] += switches.get(v.get("view"), 0)
+    out = []
+    for r in sorted(rows.values(), key=lambda r: (-r["n"], r["browser"], r["fetching"])):
+        r["net_ms"], r["net_p90_ms"], r["kept_ms"] = med(r.pop("_net")), med(r.pop("_net90")), med(r.pop("_kept"))
+        r["why"] = r.pop("_why").most_common()
+        r["laggy"] = bool(r["fetching"] != "yes" and r["steady"] >= 5 and r["slow"] >= LAGGY_SHARE * r["steady"] and r["net"] > r["kept"])
+        out.append(r)
+    return out
+
+
 def page_views_for_data(data: Path, now: float | None = None) -> dict:
     """page_views() over each of SPANS, from a data folder's page-views.jsonl, each with the devices() meshes were viewed
-    on then, from its mesh-views.jsonl."""
+    on then and the tile_lag() of big meshes' views, from its mesh-views.jsonl."""
     opened, views = read(data, PAGE_VIEWS), read(data, FILES[0])
-    return {name: {**page_views(opened, since_iso(hours, now)), "devices": devices(views, since_iso(hours, now))}
+    return {name: {**page_views(opened, since_iso(hours, now)), "devices": devices(views, since_iso(hours, now)),
+                   "tile_lag": tile_lag(views, since_iso(hours, now))}
             for name, hours in SPANS.items()}
 
 
-def note(s: dict, hours: float = 24, opened: dict | None = None) -> tuple[str, str, bool] | None:
+def note(s: dict, hours: float = 24, opened: dict | None = None, lag: list[dict] | None = None) -> tuple[str, str, bool] | None:
     """The summary as a notification: (title, text, whether anything in it wants looking at), or None if nothing at
-    all happened. Kept under ntfy's 2000 characters. With opened (page_views()), how often the page was opened too."""
+    all happened. Kept under ntfy's 2000 characters. With opened (page_views()), how often the page was opened too; with
+    lag (tile_lag()), the browsers whose big meshes kept them waiting on the network without fetching ahead."""
     errs, slow = s["errors"], s["slow"]
     embedded = (opened or {}).get("embedded") or {"n": 0}
     if not s["views"] and not errs["n"] and not errs["old_pages"] and not slow["n"] and not s["left"] and not (opened and opened["n"]) \
@@ -219,6 +279,10 @@ def note(s: dict, hours: float = 24, opened: dict | None = None) -> tuple[str, s
         lines.append(f"Detail views came to: {dt['full']} every face, {dt['middle']} a phone's copy, {dt['preview']} only the preview; "
                      f"{dt['over']} with more on the button as too much for the device"
                      + (f"; {dt['lost']} lost as more came, on " + ", ".join(f"{d[:50]} {n}" for d, n in dt["lost_on"]) if dt["lost"] else "") + ".")
+    laggy = [r for r in lag or [] if r["laggy"]]
+    if laggy:
+        lines.append("Big meshes' tiles laggy without fetching ahead: " + "; ".join(
+            f"{r['browser']} {r['slow']} of {r['steady']} stops over 2 s (network median {r['net_ms']:g} ms)" for r in laggy[:4]) + ".")
     if errs["n"]:
         lines.append(f"Errors: {errs['n']}" + (f" ({errs['editor']} editors')" if errs["editor"] else "") + ":")
         lines += [f"  {e['n']}x {'NEW ' if e['new'] else ''}{e['kind']}: {(e['message'] or '')[:110]}" for e in errs["top"]]
@@ -242,4 +306,4 @@ def for_data(data: Path, hours: float = 24, now: float | None = None) -> tuple[s
     """note() of the last `hours` from a data folder's report files."""
     views, errors, slow = (read(data, f) for f in FILES)
     since = since_iso(hours, now)
-    return note(summary(views, errors, slow, since), hours, page_views(read(data, PAGE_VIEWS), since))
+    return note(summary(views, errors, slow, since), hours, page_views(read(data, PAGE_VIEWS), since), tile_lag(views, since))

@@ -113,6 +113,30 @@ def main() -> None:
     assert "\nEmbeds shown in other sites' pages: 2 (blog.example 1, ? 1).\n" in text, text
     assert sitehealth.note(quiet, opened=sitehealth.page_views(emb[-3:], f"{DAY}00:00:00Z")), "embeds alone: still sent"
 
+    # big meshes' tiles: waits by browser and fetching ahead, each view's last report; an iPhone not fetching, often slow
+    ios = {"os": "iOS", "browser": "Safari"}
+    lag = [{"time": t(1), "event": "prefetch", "view": "v1", "how": "start", "why": "touch-unknown"},
+           {"time": t(1), "event": "tiles", "view": "v1", "how": "progress", "steady": 2, "device": ios, "prefetch_why": "touch-unknown"},
+           {"time": t(2), "event": "tiles", "view": "v1", "how": "end", "steady": 10, "settles_net": 8, "settle_net_ms": 2600,
+            "settle_net_p90_ms": 5000, "settles_kept": 2, "settle_kept_ms": 40, "settle_slow": 4, "fetched_mb": 90, "device": ios,
+            "prefetch_why": "touch-unknown"},
+           {"time": t(3), "event": "prefetch", "view": "v2", "how": "start", "why": "ok"},
+           {"time": t(3), "event": "prefetch", "view": "v2", "how": "change", "why": "slow"},
+           {"time": t(4), "event": "tiles", "view": "v2", "how": "end", "steady": 10, "settles_net": 3, "settle_net_ms": 900,
+            "settles_kept": 7, "settle_kept_ms": 30, "settle_slow": 1, "fetched_mb": 40, "stored_mb": 60, "prefetched_mb": 120,
+            "device": {"os": "Windows", "browser": "Chrome"}, "prefetch_why": "ok"},
+           {"time": t(4), "event": "tiles", "view": "v3", "how": "end", "steady": 9, "settle_slow": 9, "device": ios, "editor": True},
+           {"time": t(5), "event": "tiles", "view": "v4", "how": "end", "steady": 1, "device": {"os": "macOS", "browser": "Safari"}}]
+    rows = sitehealth.tile_lag(lag, f"{DAY}00:00:00Z")
+    assert [(r["browser"], r["fetching"], r["n"]) for r in rows] == [("Windows Chrome", "yes", 1), ("iOS Safari", "no", 1),
+                                                                     ("macOS Safari", "unknown", 1)], rows
+    win, iph = rows[0], rows[1]
+    assert (iph["steady"], iph["net"], iph["kept"], iph["slow"], iph["net_ms"], iph["net_p90_ms"], iph["kept_ms"], iph["laggy"]) == \
+        (10, 8, 2, 4, 2600, 5000, 40, True) and iph["why"] == [("touch-unknown", 1)], iph
+    assert not win["laggy"] and win["switches"] == 1 and (win["stored_mb"], win["prefetched_mb"]) == (60, 120), win
+    text = sitehealth.note(s, lag=rows)[1]
+    assert "Big meshes' tiles laggy without fetching ahead: iOS Safari 4 of 10 stops over 2 s (network median 2600 ms)." in text, text
+
     with tempfile.TemporaryDirectory() as td:   # from a data folder: the file and the one before it, bad lines skipped
         d = Path(td)
         (d / "mesh-views.jsonl.1").write_text(json.dumps(views[1]) + "\n")

@@ -20681,7 +20681,8 @@ TILES_HOWS = ("progress", "end", "lost", "reloaded")      # the viewer's sendTil
 TILES_NUMBERS = ("room_mb", "held_mb", "peak_mb", "budget_mb", "shown", "loaded", "failed", "dropped", "depth", "maps", "map_mb",
                  "load_ms", "load_p90_ms", "fetched_mb", "stored_mb", "kept_mb", "prefetched", "prefetched_mb", "seconds", "tiles", "leaf_faces",
                  "faces_mb", "steady", "room_bound",
-                 "leaves_seen", "settle_ms", "settle_p90_ms", "again", "freed")
+                 "leaves_seen", "settle_ms", "settle_p90_ms", "again", "freed", "settles_net", "settle_net_ms", "settle_net_p90_ms",
+                 "settles_kept", "settle_kept_ms", "settle_slow")
 TILES_TENTHS = ("geo_worst_px", "tex_worst")
 TILES_LISTS = {"geo": 4, "tex": 4, "by_depth": 16}      # lists of counts, and their most entries
 
@@ -20731,7 +20732,10 @@ def record_mesh_view(report: dict, sender: str, editor: bool) -> bool | None:
       screen in each view (geo: counts at most 1.5, 3, 6 px and more; geo_worst_px), the leaves' textures' shortfall (tex:
       counts at most 1, 2, 4 times and more; tex_worst), the most leaves in a view (leaves_seen), how long a view took to
       settle (settle_ms, settle_p90_ms), tiles loaded by depth (by_depth) and again after being let go (again), tiles let go
-      for the view's textures (freed), and the most loaded tiles (hot: [[id, times], ...]).
+      for the view's textures (freed), and the most loaded tiles (hot: [[id, times], ...]). The views' waits apart by
+      whether they fetched over the network (settles_net, settle_net_ms, settle_net_p90_ms) or had all they wanted on the
+      device already (settles_kept, settle_kept_ms), how many waited over 2 s (settle_slow), MB fetched ahead
+      (prefetched_mb) and why it did or didn't (prefetch_why: sitehealth.tile_lag() sums these by device).
     - prefetch: whether a view of a big mesh's tiles fetches the rest of the mesh to keep on the device (on), and why
       (PREFETCH_WHYS), when its tiles start, the connection changes the answer, or the visitor changes the setting (how,
       PREFETCH_HOWS; setting: auto, always, never); what the browser said of the connection (conn: type, effective_type,
