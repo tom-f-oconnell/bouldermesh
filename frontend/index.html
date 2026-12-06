@@ -522,7 +522,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #splattune{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);z-index:3;width:max-content;max-width:min(560px,calc(100% - 24px));box-sizing:border-box;
     display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;font-size:12px;background:var(--overlay);border:1px solid var(--line);border-radius:6px;padding:5px 8px}
   #splattune[hidden]{display:none!important} #splattune.folded{padding:0;border:0;background:none} #splattune.folded .body{display:none}
-  #splattune .body{display:contents} #splattune input[type=number]{width:62px}
+  #splattune .body{display:contents} #splattune input[type=number]{width:62px} #splattune label.off{color:var(--mute)}
   #sceneload .spin{width:11px;height:11px;flex:none;border-radius:50%;border:2px solid var(--line);border-top-color:var(--acc);animation:spin .8s linear infinite}
   #orient{display:none;position:absolute;left:12px;bottom:12px;max-width:430px;background:var(--overlay);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:12px;line-height:1.45;z-index:2}
   @media (min-width:861px){
@@ -4539,6 +4539,13 @@ function showSplatTune(){
     const v = i.dataset.k === 'clear' ? splatClear() : tune(i.dataset.k);
     if (i.type === 'checkbox') i.checked = !!v; else if (document.activeElement !== i) i.value = v;
   });
+  // "Splat only" can only show a splat that's drawn: say why not, rather than a box that does nothing
+  const only = $('#splattune input[data-k="only"]'), lab = only.parentElement;
+  lab.dataset.title ??= lab.title;
+  const why = splat?.mat ? '' : splat ? 'its splat is still loading' : !meshesById[shownMesh]?.splat ? 'this mesh has no splat (or it is hidden for everyone)'
+    : !splatOn ? 'the Splat button is off' : bgMode !== 'scene' ? "the background isn't Scene" : "its splat isn't loaded (yet, or it wouldn't load)";
+  only.disabled = !!why; lab.classList.toggle('off', !!why);
+  lab.title = why ? `Nothing to show alone: ${why}` : lab.dataset.title;
 }
 $('#splattune').addEventListener('input', ev => {
   const i = ev.target, k = i.dataset.k;
@@ -4611,6 +4618,7 @@ function sceneLoad(text){
 async function loadSplat(){
   const id = shownMesh, want = splatOn && bgMode === 'scene' && !!id && !!meshesById[id]?.splat;
   if (splat && (!want || splat.id !== id)) { if (splat.viewer) { scene.remove(splat.viewer); splat.viewer.dispose?.(); } splat = null; sceneLoad(''); }
+  showSplatTune();
   if (!want || splat) return;
   let done;
   const mine = splat = { id, viewer: null, done: new Promise(ok => { done = ok; }) };
@@ -4633,7 +4641,7 @@ async function loadSplat(){
   } catch (e) {
     if (splat === mine) { if (mine.viewer) scene.remove(mine.viewer); splat = null; sceneLoad(''); }
     viewNote(`Showing the plain scene: what's around this rock wouldn't load (${e.message || e}).`);
-  } finally { done(); }
+  } finally { done(); showSplatTune(); }
 }
 // The mesh in view's splat and panorama, hidden or shown for everyone: for editors, and for who uploaded it
 const SCENE_PARTS = { splat: 'Splat', panorama: 'Panorama' };
