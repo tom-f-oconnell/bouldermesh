@@ -61,4 +61,12 @@ assert fp(b=B.replace("G = 3", "G = 4")) != base, "a constant of another module 
 assert fp(b=B.replace("H = 1", "H = 5")) != base, "one imported by name"
 assert fp(c=C.replace("return 0", "return 9")) != base, "one imported in the function"
 assert fp(b=B + "\n\ndef other():\n    return 7\n") == base
+codestamp.HERE = pathlib.Path(__file__).resolve().parents[1] / "backend"
+codestamp._module.cache_clear()
+codestamp.of.cache_clear()
+assert codestamp.of("found") == real["found"] and codestamp.current("found", real["found"])
+assert not codestamp.current("found", "0123456789ab") and not codestamp.current("found", None)
+codestamp.SAME["found"].add("0123456789ab")
+assert codestamp.current("found", "0123456789ab"), "declared to make the same"
+codestamp.SAME["found"].discard("0123456789ab")
 print("ALL CODESTAMP TESTS PASSED")

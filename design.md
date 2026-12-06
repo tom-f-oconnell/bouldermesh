@@ -2546,7 +2546,9 @@ step's function and all it reaches by name in `backend/`, without comments or do
 change that could change what's made, VERSION raised or not. Grouping and lines are made again on their own once
 theirs changes (it's in their keys); beta found and bodies aren't, being costly, but the owner sees an "old" tag on
 each video in the beta list whose beta or body older code made (`beta_old()`), its tooltip saying which. It can't see
-what isn't reached by name: a model's weights, a program run, a method of an object made elsewhere.
+what isn't reached by name: a model's weights, a program run, a method of an object made elsewhere. It errs the other
+way for a change that can't change what's made (a refactor, a log line): then the fingerprint from before it goes in
+`codestamp.SAME`, in the same commit, so nothing is made again for it.
 
 
 ## How big a boulder is (`backend/scale.py`)

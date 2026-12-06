@@ -5498,12 +5498,12 @@ def beta_old(mid: str, record: dict | None) -> dict[str, list[str]]:
     bodies: dict[str, bool] = {}
     for g in ((body_mod.load(MESHES / mid) or {}).get("goes") or {}).values():
         if g.get("url"):
-            bodies[g["url"]] = bodies.get(g["url"], False) or g.get("code") != codestamp.of("body")
+            bodies[g["url"]] = bodies.get(g["url"], False) or not codestamp.current("body", g.get("code"))
     out = {}
     for v in record["videos"]:
         if not v.get("url") or v.get("status") not in ("done", "no holds found"):
             continue
-        old = [k for k, behind in (("found", v.get("code") != codestamp.of("found")),
+        old = [k for k, behind in (("found", not codestamp.current("found", v.get("code"))),
                                    ("holds", bool(v.get("tracks")) and codestamp.of("grouped") not in (v.get("grouped") or [])),
                                    ("lines", stale_lines and bool(v.get("holds"))),
                                    ("body", bodies.get(v["url"], False))) if behind]

@@ -33,3 +33,7 @@
   the server's `data/cache/videos-full` until deleted by hand, so say what you asked for and how big it came. It's
   fetched only where YouTube has it bigger than the cache's copy; `--sizes <id>` asks which sizes videos have (their
   bytes too) without fetching any, so ask that first and add up the gigabytes before a `--full` of more than a few.
+- Changing code that beta finding (`beta.analyse_video()`) or bodies (`body.make()`) reach, in a way that can't change
+  what they make (a refactor, a log line, a speed-up): add the fingerprint from before the change to
+  `codestamp.SAME` in the same commit (`./venv/bin/python -c "import sys; sys.path.insert(0, 'backend'); import
+  codestamp; print(codestamp.of('found'), codestamp.of('body'))"` before editing), so the owner isn't shown them as old.

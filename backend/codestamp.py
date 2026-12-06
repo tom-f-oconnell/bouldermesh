@@ -17,6 +17,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 STEPS = {"found": ("beta", "analyse_video"), "grouped": ("beta", "regroup"), "lines": ("betalines", "make"),
          "body": ("body", "make")}
+# Earlier fingerprints of code that makes the same as now's, by step: when a change to a step's code can't change what
+# it makes (a refactor, a log line, a speed-up), add the fingerprint from before it here, in the same commit, so what
+# that code made isn't called old (current()). Only for beta found and bodies: holds and lines are cheap to make again.
+SAME: dict[str, set[str]] = {"found": set(), "body": set()}
 _SKIP = ("ctx", "type_comment", "kind")
 
 
@@ -116,6 +120,11 @@ def _walk(module: str, name: str) -> list[tuple[str, str]]:
                     and sub.value.id in local and local[sub.value.id][1] is None:
                 todo.append((local[sub.value.id][0], sub.attr))
     return out
+
+
+def current(step: str, fingerprint: str | None) -> bool:
+    """Whether what code of this fingerprint made is as this code would make it."""
+    return bool(fingerprint) and (fingerprint == of(step) or fingerprint in SAME.get(step, ()))
 
 
 @functools.cache
