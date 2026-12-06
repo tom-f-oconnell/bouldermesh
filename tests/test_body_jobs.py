@@ -274,6 +274,17 @@ rec = server.held_by_bodies(MID, {"videos": [{"url": A, "holds": [{"id": 3, "p":
 h3, h4, h5 = rec["videos"][0]["holds"]
 assert h3["grip"] == {"at": [2.0, 2.0, 2.0], "n": 2, "thumb": {"pinch": 1, "unknown": 1}}, h3
 assert h4["grip"] == {"at": None, "n": 1, "how": {"toe": 1}} and "grip" not in h5 and "grip" not in rec["videos"][1]["holds"][0]
+# grips with times go to the hold their limb held then, whatever id the body kept (the holds grouped again since);
+# one whose limb held nothing then is no hold's, and one far from its hold is counted but not placed
+body.write_json(d / body.FILE, {"version": body.VERSION, "goes": {"k1": {"url": A, "grips": [
+    {"limb": "rf", "hold": 13, "t0": 56.75, "t1": 58.75, "at": [0.1, 0, 0], "how": "toe"},
+    {"limb": "lh", "hold": 12, "t0": 60.25, "t1": 60.75, "at": [5, 5, 5]},
+    {"limb": "rf", "hold": 3, "t0": 60.5, "t1": 61.0, "at": [9, 9, 9], "how": "toe"}]}}})
+rec = server.held_by_bodies(MID, {"videos": [{"url": A, "grouped": [3, 0.5, 0.3, "x"], "holds": [
+    {"id": 12, "p": [0, 0, 0], "contacts": [{"limb": "rf", "t0": 56.75, "t1": 58.75}, {"limb": "rf", "t0": 60.25, "t1": 61.25}]},
+    {"id": 13, "p": [5, 5, 5], "contacts": [{"limb": "lf", "t0": 58.25, "t1": 58.75}]}]}]})
+h12, h13 = rec["videos"][0]["holds"]
+assert h12["grip"] == {"at": [0.1, 0.0, 0.0], "n": 2, "how": {"toe": 2}} and "grip" not in h13, (h12, h13)
 print("grips on holds OK")
 
 # beta then bodies, mesh by mesh: a mesh's bodies go ahead of other meshes' beta being found again (both backfill); one

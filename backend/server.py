@@ -5622,15 +5622,37 @@ def held_by_bodies(mid: str, record: dict) -> dict:
     {pinch, no, unknown: how many} for hands, how: {toe, heel, ...: how many} for feet}."""
     import numpy as np
     goes = ((body_mod.load(MESHES / mid) or {}).get("goes") or {}).values()
-    by = {}
+    of_url = {}
     for g in goes:
-        for one in g.get("grips") or []:
-            by.setdefault((g.get("url"), one.get("hold")), []).append(one)
-    if not by:
+        of_url.setdefault(g.get("url"), []).extend(g.get("grips") or [])
+    if not of_url:
         return join_holds(mid, record)
     for v in record.get("videos") or []:
+        grips = of_url.get(v.get("url"))
+        if not grips:
+            continue
+        # a grip is the hold's that its limb held at its time: a body keeps the holds' ids as they were when it was
+        # made, and they're numbered again whenever the holds are grouped again (Dec 6: the Falcon's Jauhar Basrai,
+        # a foot's grips put on a hand hold 7 m away). Only grips with no times go by id
+        held = [(c["limb"], c["t0"], c["t1"], h) for h in v.get("holds") or [] for c in h.get("contacts") or []
+                if c.get("limb") and c.get("t0") is not None and c.get("t1") is not None]
+        radius = v["grouped"][1] if isinstance(v.get("grouped"), list) and len(v["grouped"]) >= 2 else None
+        by: dict[int, list] = {}
+        for one in grips:
+            if one.get("t0") is None or one.get("t1") is None:
+                h = next((h for h in v.get("holds") or [] if h.get("id") == one.get("hold")), None)
+            else:
+                lap = [(min(t1, one["t1"]) - max(t0, one["t0"]), h) for limb, t0, t1, h in held
+                       if limb == one.get("limb") and max(t0, one["t0"]) <= min(t1, one["t1"]) + 1e-6]
+                h = max(lap, key=lambda x: x[0])[1] if lap else None
+            if h is None:
+                continue
+            if one.get("at") and h.get("p") and radius and \
+                    float(np.linalg.norm(np.asarray(one["at"], float) - np.asarray(h["p"], float))) > 3 * radius:
+                one = {**one, "at": None}      # the body's limb far from where the video's track put the hold
+            by.setdefault(id(h), []).append(one)
         for h in v.get("holds") or []:
-            got = by.get((v.get("url"), h.get("id")))
+            got = by.get(id(h))
             if not got:
                 continue
             at = [x["at"] for x in got if x.get("at")]
@@ -5647,7 +5669,7 @@ def join_holds(mid: str, record: dict) -> dict:
     for v in vids:      # hands close up on the rock, shown as holds of their video's
         if v.get("touches") and not any(h.get("touch") for h in v.get("holds") or []):
             v["holds"] = (v.get("holds") or []) + beta_mod.touch_holds(v)
-    radius = next((v["grouped"][1] for v in vids if isinstance(v.get("grouped"), list) and len(v["grouped"]) == 2), None)
+    radius = next((v["grouped"][1] for v in vids if isinstance(v.get("grouped"), list) and len(v["grouped"]) >= 2), None)
     if radius is None:
         mpu = metres_per_unit(mid)
         radius = beta_mod.HOLD_RADIUS_M / mpu if mpu else None
