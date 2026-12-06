@@ -2436,8 +2436,11 @@ const renderer = new THREE.WebGLRenderer({ antialias: true, stencil: true }); vE
 const controls = new OrbitControls(camera, renderer.domElement); controls.enableDamping = true;
 controls.zoomToCursor = true; controls.zoomSpeed = 1.5;
 // Zooming only ever closes the distance to the orbit point. So that it heads for what's under the pointer
-// and slows as it gets there, rather than going through the rock towards a fixed point behind it, each
-// zoom in starts by putting that point straight ahead, as far away as the surface under the pointer.
+// and slows as it gets there, rather than going through the rock towards a fixed point behind it, a zoom in
+// (the wheel, or a pinch spreading) puts that point straight ahead, a little short of the surface under the pointer:
+// so it stops that far from the rock, however long it goes on. Again as the pointer moves, or it would head for
+// the old spot's distance along the new spot's line, and could go through the rock on the way. A zoom out puts it on
+// the surface, so that it goes out as fast as it came in, rather than inching away from a point just in front.
 const raycaster = new THREE.Raycaster();
 // The surface under the pointer: the nearest front, looking through see-through backs and what's see-through around the
 // spot looked at, as they're drawn; else the nearest back. anySide: the nearest face of either side, as it's built.
@@ -2453,14 +2456,39 @@ function surfaceUnder(ev, anySide = false, among = null){
   for (const [m] of sides) m.side = THREE.DoubleSide;
   try { return cast()[0] || null; } finally { for (const [m, side] of sides) m.side = side; }
 }
-let lastWheel = 0;
-renderer.domElement.addEventListener('wheel', ev => {
-  const fresh = performance.now() - lastWheel > 250;
-  lastWheel = performance.now();
-  if (!fresh || ev.deltaY >= 0) return;
-  const hit = surfaceUnder(ev);
-  if (hit) controls.target.copy(camera.position).addScaledVector(camera.getWorldDirection(new THREE.Vector3()), hit.distance);
-}, { capture: true, passive: true });   // capture: before OrbitControls handles the same event
+// how near a zoom comes to the surface: a little under a hundredth of the mesh's size across
+const zoomGaps = new WeakMap();
+const zoomGap = () => {
+  if (!zoomGaps.has(current)) zoomGaps.set(current, .008 * mainBox(current).getSize(new THREE.Vector3()).length());
+  return zoomGaps.get(current);
+};
+let aimed = { t: 0, x: NaN, y: NaN, inward: true };
+function zoomAim(x, y, inward){
+  const now = performance.now();
+  if (inward === aimed.inward && now - aimed.t < 150 && Math.hypot(x - aimed.x, y - aimed.y) < 3) return;   // still heading for it
+  aimed = { t: now, x, y, inward };
+  const hit = surfaceUnder({ clientX: x, clientY: y });
+  if (!hit) return;
+  const r = inward ? Math.max(hit.distance - zoomGap(), hit.distance * .02) : hit.distance;    // already that close: hardly any nearer
+  controls.target.copy(camera.position).addScaledVector(camera.getWorldDirection(new THREE.Vector3()), r);
+}
+renderer.domElement.addEventListener('wheel', ev => { if (ev.deltaY) zoomAim(ev.clientX, ev.clientY, ev.deltaY < 0); },
+  { capture: true, passive: true });   // capture: before OrbitControls handles the same event
+// a pinch: the same, at the middle of the two fingers
+const touches = new Map();
+let spread = 0;
+renderer.domElement.addEventListener('pointermove', ev => {
+  if (ev.pointerType !== 'touch' || !touches.has(ev.pointerId)) return;
+  touches.set(ev.pointerId, [ev.clientX, ev.clientY]);
+  if (touches.size !== 2) return;
+  const [a, b] = [...touches.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+  if (spread !== Infinity && d !== spread) zoomAim((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, d > spread);
+  spread = d;
+}, { capture: true, passive: true });
+renderer.domElement.addEventListener('pointerdown', ev => {
+  if (ev.pointerType === 'touch') { touches.set(ev.pointerId, [ev.clientX, ev.clientY]); spread = Infinity; aimed.t = 0; }
+}, { capture: true, passive: true });
+for (const t of ['pointerup', 'pointercancel']) renderer.domElement.addEventListener(t, ev => { touches.delete(ev.pointerId); spread = Infinity; }, { passive: true });
 // What Share offers for the mesh in view: its climb's link and its boulder's, which open their newest mesh, its own
 // newest version's (/m/<id>?newest, for one with no climb), and its own, which opens this one; one with nothing to
 // follow is shown greyed, with why
