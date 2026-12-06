@@ -44,6 +44,7 @@ REFETCH_DAYS = 60       # a product fetched this recently isn't fetched again
 IMAGES_MOST = 3         # pictures kept of a product
 IMAGE_SIZE = "medium_default"   # Holdsmarket's 370 x 423 pictures
 IMAGE_WIDTH = 400       # Shopify's, asked for at this width
+NOT_MAKER = re.compile(r"ships|multi|brand|lead time|made in|\bweeks?\b|\bdays?\b", re.I)    # a Shopify vendor that isn't whose holds
 HOLDS = re.compile(r"hold|volume|macro|jib|grip|foot|crimp|jug|sloper|pinch|edge|pocket|dual.?tex|set\b", re.I)
 NOT_HOLDS = re.compile(r"shoe|hardware|screw|bolt|t-?nut|brush|chalk|book|shirt|tee\b|hoodie|hat\b|beanie|gift|guide|apparel|sticker|bag\b|"
                        r"tape|hangboard|hang board|wall kit|auto.?belay|mat\b|pad\b|crash|rope|harness|sock|mug|poster|wrench|drill|bit\b|"
@@ -77,6 +78,12 @@ WHITE = 225             # a studio photo's background is greyer than this nowher
 PIECE_AREA = 0.004      # a blob of a product photo is a hold if it's at least this share of the photo,
 PIECE_OF_BIGGEST = 0.06  # and this share of its biggest blob (dust, shadows and text are smaller)
 PIECES_MOST = 12        # blobs kept of a photo, the biggest first
+INKED_LEAST = 0.03      # a piece with less than this share of it darker than DARKER isn't a hold: a grey backdrop's
+DARKER = 200            # gradient, a shadow (Holdsmarket's grey studio photos gave such pieces, matched by everything)
+FLAT_STD = 18.0         # a library hold's crop whose greys vary less than this (0-255) is of bare wall, a blur or a
+                        # misplaced ring: it shows nothing of a hold, and is left out
+HUB_K = 10              # a product's score is less the mean of its best scores with this many holds (CSLS): one that
+                        # scores well with every hold (a plain, centred picture) says nothing of any
 CROPS_MOST = 6          # a library hold's crops matched, its best photos'
 CROP_SIDE = 224
 DENSITY_G_M3 = 1.1e6    # polyurethane, about
@@ -95,6 +102,8 @@ SHRANK = 0.5            # a shop listing fewer than this share of last time's pr
 # the time and in the top six 58% / 81%; CLIP ViT-B-32 (the image's, for the off-topic filter) 27% / 40% and 48% / 54%;
 # DINOv2 at 224 px between the two. 0.7 s a picture on a CPU.
 MODEL, MODEL_SIDE = "vit_small_patch14_dinov2.lvd142m", 518
+PIECES_V = 2            # how pictures are cut into pieces: 2, pieces off a photo's edge white, not black, and no blank ones
+TAG = f"{MODEL} pieces {PIECES_V}"     # what pieces.npz's embeddings are of: any other's are embedded again
 BATCH = 4               # pictures through the model at once
 GPU_BATCH = 32          # on a GPU (a machine's job): ~1.5 GB of its memory
 CHUNK = 64              # crops held at once while embedding the catalogue
@@ -111,6 +120,9 @@ def load(root: Path) -> dict:
     try:
         rec = json.loads((Path(root) / FILE).read_text())
         if isinstance(rec.get("products"), dict):
+            for p in rec["products"].values():     # fetched before NOT_MAKER: Escape's "vendor" is its lead time
+                if NOT_MAKER.search(str(p.get("maker") or "")) and p.get("source") in SOURCES:
+                    p["maker"] = SOURCES[p["source"]]["name"]
             return rec
     except (OSError, ValueError, AttributeError):
         pass
@@ -262,7 +274,7 @@ def shopify_products(d: dict, src: dict) -> list[dict]:
         urls = [im["src"] + ("&" if "?" in im["src"] else "?") + f"width={IMAGE_WIDTH}" for im in p["images"] if im.get("src")]
         vendor = str(p.get("vendor") or "").strip()
         out.append({"pid": str(p["id"]), "url": f"{src['base']}/products/{p.get('handle')}", "name": html.unescape(str(p.get("title") or "")).strip(),
-                    "maker": vendor if vendor and not re.search(r"ships|multi|brand", vendor, re.I) else src["name"],
+                    "maker": vendor if vendor and not NOT_MAKER.search(vendor) else src["name"],
                     "category": p.get("product_type") or None, "pieces": holds_in(f"{p.get('title') or ''} {p.get('body_html') or ''}"),
                     "weight_g": min(grams) if grams else None, "image_urls": urls})
     return out
@@ -457,8 +469,17 @@ def _square(im, box, pad: float = 0.08):
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
     out = Image.new("L", (int(side) + 1, int(side) + 1), 255)
     g = im.convert("L")
-    out.paste(g.crop((int(cx - side / 2), int(cy - side / 2), int(cx + side / 2), int(cy + side / 2))), (0, 0))
+    x0, y0 = int(cx - side / 2), int(cy - side / 2)
+    inside = (max(0, x0), max(0, y0), min(g.width, int(cx + side / 2)), min(g.height, int(cy + side / 2)))
+    if inside[2] > inside[0] and inside[3] > inside[1]:     # what's off the picture stays white (PIL's crop makes it black)
+        out.paste(g.crop(inside), (inside[0] - x0, inside[1] - y0))
     return out.resize((CROP_SIDE, CROP_SIDE)).convert("RGB")
+
+
+def inked(crop) -> bool:
+    """Whether a catalogue piece has a hold in it: enough of it darker than its white (INKED_LEAST)."""
+    import numpy as np
+    return float((np.asarray(crop.convert("L")) < DARKER).mean()) >= INKED_LEAST
 
 
 def model(cache: Path, log=print, device: str = "cpu"):
@@ -498,17 +519,18 @@ def _embed(images, net) -> "np.ndarray":
 def to_embed(root: Path) -> list[tuple[str, str]]:
     """The catalogue's photos not embedded yet (all, if embedded by another model): [(product, image file)]."""
     old = _load_pieces(root)
-    done = set(old["image"].tolist()) if old and old.get("model") == MODEL else set()
+    done = set(old["image"].tolist()) if old and old.get("model") == TAG else set()
     return [(p["id"], f) for p in load(root)["products"].values() for f in p.get("images") or [] if f not in done]
 
 
-def embed_photos(images: Path, todo: list[tuple[str, str]], net, log=print, done=None) -> tuple:
+def embed_photos(images: Path, todo: list[tuple[str, str]], net, log=print, done=None, whole: bool = False) -> tuple:
     """The pieces of these photos (in folder images), embedded CHUNK crops at a time: what's held at once stays small.
 
     Args:
-        todo: [(product, image file)].
+        todo: [(product, image file)]; with whole, [(library hold, its crop's file)].
         done: called with (E, product, image) of each SAVE_EVERY crops or so as they're embedded, and those let go of;
             else all are returned.
+        whole: each picture embedded as it is (a library hold's crop), not cut into its holds.
 
     Returns:
         (E [n, d], product [n], image [n]) of what wasn't given to done.
@@ -534,7 +556,10 @@ def embed_photos(images: Path, todo: list[tuple[str, str]], net, log=print, done
             im.load()
         except OSError:
             continue
-        got = [_square(im, box) for box in blobs(im.convert("RGB"))] or [_square(im, (0, 0, im.width, im.height), 0)]   # no blob: the whole photo
+        if whole:       # a library hold's crop (crops()), as it is
+            got = [im.convert("RGB")]
+        else:
+            got = [c for c in (_square(im, box) for box in blobs(im.convert("RGB"))) if inked(c)] or [_square(im, (0, 0, im.width, im.height), 0)]   # none: the whole photo
         crops += got
         cp += [pid] * len(got)
         ci += [f] * len(got)
@@ -546,7 +571,7 @@ def embed_photos(images: Path, todo: list[tuple[str, str]], net, log=print, done
     return (np.concatenate(E) if E else np.zeros((0, 0), np.float32)), prod, img
 
 
-def add_pieces(root: Path, E, prod: list, img: list, model: str = MODEL) -> None:
+def add_pieces(root: Path, E, prod: list, img: list, model: str = TAG) -> None:
     """Keep embedded pieces in pieces.npz, with those there (if of the same model), each photo's replacing any it had."""
     import numpy as np
     root = Path(root)
@@ -591,50 +616,75 @@ def _load_pieces(root: Path) -> dict | None:
 
 def crops(photos: list[tuple[Path, float, float, float]]):
     """A library hold's pictures from its photos: [(path, x, y, r)] as hold_photos() gives them (shares of the photo;
-    r of its width, the ring round the hold), each cut square round the ring, outside it white, in grey."""
+    r of its width, the ring round the hold), each cut square round the ring, outside it white, in grey. Those showing
+    nothing (FLAT_STD: bare wall, a blur) are left out: CROPS_MOST at most of the rest."""
     import numpy as np
     from PIL import Image, ImageOps
+    yy, xx = np.mgrid[:CROP_SIDE, :CROP_SIDE]
+    ring = (xx - CROP_SIDE / 2) ** 2 + (yy - CROP_SIDE / 2) ** 2 > (CROP_SIDE / 2) ** 2
     out = []
-    for path, x, y, r in photos[:CROPS_MOST]:
+    for path, x, y, r in photos:
+        if len(out) >= CROPS_MOST:
+            break
         try:
             im = ImageOps.exif_transpose(Image.open(path))
         except OSError:
             continue
         w, h = im.size
         cx, cy, rad = x * w, y * h, max(4.0, r * w)
-        sq = _square(im, (cx - rad, cy - rad, cx + rad, cy + rad), 0).convert("L")
-        yy, xx = np.mgrid[:CROP_SIDE, :CROP_SIDE]
-        a = np.asarray(sq).copy()
-        a[(xx - CROP_SIDE / 2) ** 2 + (yy - CROP_SIDE / 2) ** 2 > (CROP_SIDE / 2) ** 2] = 255
+        a = np.asarray(_square(im, (cx - rad, cy - rad, cx + rad, cy + rad), 0).convert("L")).copy()
+        if float(a[~ring].std()) < FLAT_STD:
+            continue
+        a[ring] = 255
         out.append(Image.fromarray(a).convert("RGB"))
     return out
 
 
-def match(root: Path, net, pictures, volume_m3: float | None = None, catalogue: dict | None = None, pieces_rec: dict | None = None) -> list[dict]:
-    """The products a library hold may be, best first: [{product, score}] (TOP of them), from its pictures (crops()).
-    [] with no pictures or no catalogue."""
+def rank(holds: dict, pieces_rec: dict, catalogue: dict) -> dict[str, list[dict]]:
+    """The products each library hold may be, best first: {hold: [{product, score}]} (TOP of them), from its crops'
+    embeddings. A product that scores well with every hold is put back (HUB_K, CSLS), so the guesses are ranked by how
+    much better it scores with this hold than with the others it's most like; score is its own (the mean over crops of
+    its best piece's cosine).
+
+    Args:
+        holds: {hold: (Q [crops, d] its crops embedded, volume_m3 or None)}; holds with no crops get [].
+        pieces_rec: _load_pieces()'s.
+        catalogue: load()'s.
+    """
     import numpy as np
+    out: dict[str, list[dict]] = {k: [] for k in holds}
+    some = [k for k, (Q, _) in holds.items() if Q is not None and len(Q)]
+    if not some or pieces_rec is None or not len(pieces_rec["E"]):
+        return out
+    E, prod = pieces_rec["E"], pieces_rec["product"]
+    names, inv = np.unique(prod, return_inverse=True)
+    order = np.argsort(inv, kind="stable")
+    starts = np.searchsorted(inv[order], np.arange(len(names)))
+    Et = E[order].T
+    H = np.stack([np.maximum.reduceat(np.asarray(holds[k][0], np.float32) @ Et, starts, axis=1).mean(0) for k in some])     # [holds, products]
+    hub = np.sort(H, axis=0)[-min(HUB_K, len(some)):].mean(0)
+    known = np.array([n in catalogue["products"] for n in names])
+    grams = np.array([float(catalogue["products"].get(n, {}).get("weight_g") or 0) for n in names])
+    single = np.array([catalogue["products"].get(n, {}).get("pieces") == 1 for n in names])
+    for i, k in enumerate(some):
+        ok = known.copy()
+        vol = holds[k][1]
+        if vol:
+            ratio = grams / (vol * DENSITY_G_M3)
+            ok &= ~((grams > 0) & ((ratio < 1 / WEIGHT_TIMES) | (single & (ratio > WEIGHT_TIMES))))     # lighter than the hold, even a set of it; or one hold, far heavier
+        adj = np.where(ok, 2 * H[i] - hub, -np.inf)
+        best = np.argsort(-adj)[:TOP]
+        out[k] = [{"product": str(names[j]), "score": round(float(H[i, j]), 4)} for j in best if np.isfinite(adj[j])]
+    return out
+
+
+def match(root: Path, net, pictures, volume_m3: float | None = None, catalogue: dict | None = None, pieces_rec: dict | None = None) -> list[dict]:
+    """The products a library hold may be, best first: [{product, score}] (TOP of them), from its pictures (crops()),
+    embedded here (rank() of the one hold). [] with no pictures or no catalogue."""
     P = pieces_rec or _load_pieces(root)
     if not pictures or P is None or not len(P["E"]):
         return []
-    rec = catalogue or load(root)
-    Q = _embed(pictures, net)
-    S = Q @ P["E"].T                      # [crops, pieces]
-    best: dict[str, np.ndarray] = {}
-    for j, pid in enumerate(P["product"].tolist()):
-        best[pid] = np.maximum(best[pid], S[:, j]) if pid in best else S[:, j].copy()
-    out = []
-    for pid, s in best.items():
-        p = rec["products"].get(pid)
-        if not p:
-            continue
-        if volume_m3 and p.get("weight_g"):
-            ratio = float(p["weight_g"]) / (volume_m3 * DENSITY_G_M3)
-            if ratio < 1 / WEIGHT_TIMES or (p.get("pieces") == 1 and ratio > WEIGHT_TIMES):
-                continue        # lighter than the hold, even a set of it; or one hold, far heavier
-        out.append({"product": pid, "score": round(float(s.mean()), 4)})
-    out.sort(key=lambda x: -x["score"])
-    return out[:TOP]
+    return rank({"": (_embed(pictures, net), volume_m3)}, P, catalogue or load(root))[""]
 
 
 def about(rec: dict, pid: str) -> dict | None:

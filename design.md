@@ -4100,6 +4100,20 @@ impossible: a product lighter than the hold's model would weigh in polyurethane,
 heavier. Gym photos are nothing like studio shots, so the guesses are for an editor to confirm, never taken as a
 name. How often the right product is among them for a real gym hold is untested: none has a known maker yet.
 
+**Gym holds are matched off the server too** (`server.match_gym_holds()`, Dec 5). Loading the model on the server to
+guess holds' makers ran it out of memory at each start (Dec 4), so the server only cuts each hold's crops (PIL), and a
+makers job with `whole` embeds them on a machine; the embeddings are kept in `gyms/maker_pieces.npz` by hold and
+model version, so a hold is embedded again only when its model is made again. Ranking is numpy on the server, and
+waits for the whole catalogue to be embedded: Dec 4's 37 guesses were made from Holdsmarket's part alone.
+
+**What made every hold "match" the same few products** (Dec 5, looking at the 44 library holds then): crops off a
+picture's edge filled black (PIL's crop), blank pieces of grey studio backdrops, and gym crops of bare wall (a
+misplaced or blurred ring). Off-picture parts are now white, pieces with under 3% of them darker than 200 are dropped
+(pieces version 2: the catalogue is embedded again), and gym crops whose greys vary less than 18 are left out. A
+product that scores well with every hold is then put back by CSLS (2 x its score with this hold, less its mean with
+the 10 holds it scores best with). On those holds the most common first guess went from 7 holds to 3, but whether
+any guess is right is still unknown: the two real-looking gyms' holds have no known maker.
+
 ## Replicas of outdoor climbs on a gym's walls (`backend/replica.py`, `grip.py`)
 
 **What it's for.** Given a climb on a boulder's mesh (the holds of a set of beta, or those a video's climber used) and

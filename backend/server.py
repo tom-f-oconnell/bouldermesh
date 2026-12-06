@@ -4823,9 +4823,8 @@ def gym_hold_makers(gid: str, holds: list[dict], editor: bool) -> None:
 
 
 def gym_shapes() -> None:
-    """On the gyms' thread: library holds joined into shapes across gyms (holdshapes.group()), and for each hold whose
-    model changed since, or that the catalogue changed since, what makers' products it may be (holdmakers.match()).
-    Only holds known well enough are matched across gyms (holdshapes.SEEN_LEAST). The thread's other work comes first:
+    """On the gyms' thread: library holds joined into shapes across gyms (holdshapes.group()), then what makers' products
+    each may be asked for (want_gym_makers(), on a thread of its own). Only holds known well enough are matched across gyms (holdshapes.SEEN_LEAST). The thread's other work comes first:
     once some is waiting, what's done is kept and the rest is asked for again, behind it."""
     waiting = lambda: not _gyms_wanted.empty()     # noqa: E731
     deleted = {g["id"]: holdtypes.gone(GYMS / g["id"]) for g in gyms_mod.load(GYMS) if not g.get("demo")}
@@ -4833,46 +4832,161 @@ def gym_shapes() -> None:
     if rec.get("partial"):
         want_shapes()
         return
-    if offloading():    # the image model is too much for this server beside the site (OOM, Dec 4 18:41): match_gym_holds()
+    want_gym_makers()
+
+
+GYM_HOLD_PIECES = "maker_pieces.npz"     # in GYMS: library holds' crops embedded (E, hold, model_v of each, tag)
+GYM_MAKERS_AT_ONCE = 300                  # library holds in one machine's job (6 crops each at most)
+_gym_makers_lock = threading.Lock()
+_gym_makers_again = threading.Event()
+
+
+def want_gym_makers() -> None:
+    """Have the gyms' library holds matched against the makers' catalogue (match_gym_holds()) on a thread of its own,
+    as embedding them waits for a machine; once more after it, if it's running."""
+    _gym_makers_again.set()
+    if _gym_makers_lock.acquire(blocking=False):
+        def run():
+            try:
+                while _gym_makers_again.is_set():
+                    _gym_makers_again.clear()
+                    try:
+                        match_gym_holds()
+                    except Exception as e:  # noqa: BLE001 - asked again at the next change
+                        print(f"hold makers: gym holds not matched ({type(e).__name__}: {e})", flush=True)
+            finally:
+                _gym_makers_lock.release()
+        threading.Thread(target=run, daemon=True, name="gym-makers").start()
+
+
+def _gym_hold_pieces() -> dict[str, tuple[int, "object"]]:
+    """GYM_HOLD_PIECES as {hold (holdshapes.member()): (its model_v, its crops' embeddings [n, d])}, of this TAG only."""
+    import numpy as np
+    try:
+        with np.load(GYMS / GYM_HOLD_PIECES) as z:
+            if str(z["tag"]) != holdmakers_mod.TAG:
+                return {}
+            E, hold, mv = z["E"], z["hold"].tolist(), z["model_v"].tolist()
+    except (OSError, ValueError, KeyError):
+        return {}
+    out: dict = {}
+    for k in dict.fromkeys(hold):
+        rows = [i for i, h in enumerate(hold) if h == k]
+        v = int(mv[rows[0]])
+        out[k] = (v if v >= 0 else -1 - v, E[[i for i in rows if mv[i] >= 0]])     # -1 - model_v: a hold with no crop worth matching
+    return out
+
+
+def _save_gym_hold_pieces(got: dict) -> None:
+    import numpy as np
+    E, hold, mv = [], [], []
+    d = next((len(Q[0]) for _, Q in got.values() if len(Q)), 384)
+    for k, (v, Q) in got.items():
+        if len(Q):
+            E += list(np.asarray(Q, np.float32))
+            hold += [k] * len(Q)
+            mv += [v] * len(Q)
+        else:
+            E.append(np.zeros(d, np.float32))
+            hold.append(k)
+            mv.append(-1 - v)       # no crops: kept, so it isn't cut again till its model changes
+    tmp = GYMS / (GYM_HOLD_PIECES + ".tmp.npz")
+    np.savez(tmp, E=np.asarray(E, np.float32).reshape(len(E), d), hold=np.array(hold), model_v=np.array(mv), tag=np.array(holdmakers_mod.TAG))
+    tmp.replace(GYMS / GYM_HOLD_PIECES)
+
+
+def match_gym_holds() -> None:
+    """Each gym library hold's crops (holdmakers.crops(), cut here: PIL alone) embedded, where its model changed since
+    they were (on the machines when offloading(), a makers job with whole; else here), kept in GYM_HOLD_PIECES; then
+    every hold ranked against the catalogue (holdmakers.rank(), numpy alone) into shapes.json's maybe. Waits for the
+    catalogue to be embedded whole, so guesses aren't made from a part of it (Dec 4's were Holdsmarket's alone)."""
+    import numpy as np
+    log = lambda s: print(s, flush=True)    # noqa: E731
+    if not settings().get("gyms.maker_catalogue") or holdmakers_mod.stale(HOLDMAKERS):
         return
     try:
         stamp = (HOLDMAKERS / holdmakers_mod.PIECES).stat().st_mtime
     except OSError:
-        return      # no catalogue yet
-    catalogue, clip, got = None, None, {}
+        return
+    stored = _gym_hold_pieces()
+    holds, todo = {}, []
     for g in gyms_mod.load(GYMS):
         if g.get("demo"):
             continue
-        todo = [e for e in holdlib.Library(GYMS / g["id"]).holds if e.get("instances") and e["id"] not in deleted.get(g["id"], set())
-                and ((rec["maybe"].get(holdshapes.member(g["id"], e["id"])) or {}).get("model_v"), (rec["maybe"].get(holdshapes.member(g["id"], e["id"])) or {}).get("catalogue"))
-                != (int(e.get("model_v") or 0), stamp)]
-        if not todo:
-            continue
-        view = gym_view(g["id"], None)
-        if not view:
-            continue
-        if clip is None:
-            clip = holdmakers_net()
-            catalogue = (holdmakers_mod.load(HOLDMAKERS), holdmakers_mod._load_pieces(HOLDMAKERS))
-        for e in todo:
-            if waiting():
-                break
-            pics = []
-            for s in hold_photos(g["id"], e["id"], None, OWNER, view) or []:
-                pid = s.get("project")
-                pics += [(PROJECTS / pid / "photos" / ph["name"], ph["x"], ph["y"], ph["r"]) for ph in s["photos"]] if pid else []
-            pics.sort(key=lambda t: -t[3])       # the nearest first: the hold biggest in them
-            top = holdmakers_mod.match(HOLDMAKERS, clip, holdmakers_mod.crops(pics), e.get("volume_m3"), *catalogue)
-            got[holdshapes.member(g["id"], e["id"])] = {"model_v": int(e.get("model_v") or 0), "catalogue": stamp, "top": top}
-        if waiting():
-            want_shapes()
-            break
-    if clip is not None:
-        clip = catalogue = None
-        holdmakers_net(drop=True)
-    if got:
-        holdshapes.set_maybe(GYMS, got)
-        print(f"hold makers: {len(got)} gym holds matched against the makers' catalogue", flush=True)
+        gone = holdtypes.gone(GYMS / g["id"])
+        for e in holdlib.Library(GYMS / g["id"]).holds:
+            if not e.get("instances") or e["id"] in gone:
+                continue
+            k = holdshapes.member(g["id"], e["id"])
+            holds[k] = (g["id"], e)
+            if (stored.get(k) or (None,))[0] != int(e.get("model_v") or 0):
+                todo.append(k)
+    if todo:
+        stage = Path(tempfile.mkdtemp(prefix="bm-gymmakers-", dir=DATA / "compute" if (DATA / "compute").is_dir() else None))
+        try:
+            views: dict = {}
+            cut: dict[str, list[str]] = {}
+            for k in todo:
+                gid, e = holds[k]
+                view = views[gid] if gid in views else views.setdefault(gid, gym_view(gid, None))
+                pics = []
+                for s in (hold_photos(gid, e["id"], None, OWNER, view) or []) if view else []:
+                    pid = s.get("project")
+                    pics += [(PROJECTS / pid / "photos" / ph["name"], ph["x"], ph["y"], ph["r"]) for ph in s["photos"]] if pid else []
+                pics.sort(key=lambda t: -t[3])       # the nearest first: the hold biggest in them
+                cut[k] = []
+                for n, im in enumerate(holdmakers_mod.crops(pics)):
+                    f = f"{k.replace(':', '_')}_{n}.png"
+                    im.save(stage / f)
+                    cut[k].append(f)
+            pairs = [[k, f] for k in todo for f in cut[k]]
+            embedded: dict[str, list] = {k: [] for k in todo}
+            if pairs and offloading():
+                for at in range(0, len(todo), GYM_MAKERS_AT_ONCE):
+                    part = [p for p in pairs if p[0] in set(todo[at:at + GYM_MAKERS_AT_ONCE])]
+                    if not part:
+                        continue
+                    files = {f"photos/{f}": stage / f for _, f in part}
+                    args = {"todo": part, "whole": True, "internet": True}
+                    try:
+                        with pullwork.priority(pullwork.PRIO_BACKFILL):
+                            _, back = MACHINES.task("makers", files, args, f"gym holds' makers: {len(part)} crops", lambda s: None, version=MAKERS_SCRIPT)
+                    except compute.ComputeUnavailable as e:
+                        log(f"hold makers: no machine embedded the gym holds' crops ({e}): tried again later")
+                        return
+                    try:
+                        with np.load(back / "out" / "pieces.npz") as z:
+                            if str(z["model"]) != holdmakers_mod.TAG:
+                                raise ValueError(f"embedded by {z['model']}, not {holdmakers_mod.TAG}")
+                            for row, k in zip(z["E"], z["product"].tolist()):
+                                embedded[k].append(row)
+                    except (OSError, ValueError, KeyError) as e:
+                        log(f"hold makers: the gym holds' crops couldn't be read back ({e}): tried again later")
+                        return
+                    finally:
+                        shutil.rmtree(back, ignore_errors=True)
+            elif pairs:
+                try:
+                    E, prod, _ = holdmakers_mod.embed_photos(stage, [tuple(p) for p in pairs], holdmakers_net(), log, whole=True)
+                finally:
+                    holdmakers_net(drop=True)
+                for row, k in zip(E, prod):
+                    embedded[k].append(row)
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
+        for k in todo:
+            stored[k] = (int(holds[k][1].get("model_v") or 0), np.asarray(embedded[k], np.float32))
+        stored = {k: v for k, v in stored.items() if k in holds}
+        _save_gym_hold_pieces(stored)
+        log(f"hold makers: {len(todo)} gym holds' crops embedded ({len(pairs)} crops)")
+    stored = {k: v for k, v in stored.items() if k in holds}
+    was = holdshapes.load(GYMS)["maybe"]
+    if not todo and set(was) == set(stored) and all((was[k].get("model_v"), was[k].get("catalogue")) == (stored[k][0], stamp) for k in stored):
+        return
+    top = holdmakers_mod.rank({k: (Q, holds[k][1].get("volume_m3")) for k, (_, Q) in stored.items()},
+                              holdmakers_mod._load_pieces(HOLDMAKERS), holdmakers_mod.load(HOLDMAKERS))
+    holdshapes.set_maybe(GYMS, {k: {"model_v": stored[k][0], "catalogue": stamp, "top": top[k]} for k in stored}, replace=True)
+    log(f"hold makers: {len(stored)} gym holds matched against the makers' catalogue ({sum(1 for v in top.values() if v)} with guesses)")
 
 
 def holdmakers_worker() -> None:
@@ -4944,15 +5058,15 @@ def embed_makers() -> bool:
             with pullwork.priority(pullwork.PRIO_LAST):
                 args = {"todo": [[p, f] for p, f in part if f"photos/{f}" in files], "internet": True}
                 got, back = MACHINES.task("makers", files, args, label, lambda s: None, version=MAKERS_SCRIPT,
-                                          same=machine_identity("makers", files, args, holdmakers_mod.MODEL))
+                                          same=machine_identity("makers", files, args, holdmakers_mod.TAG))
         except compute.ComputeUnavailable as e:
             log(f"hold makers: no machine embedded {label} ({e}): tried again later")
             return False
         try:
             import numpy as np
             with np.load(back / "out" / "pieces.npz") as z:
-                if str(z["model"]) != holdmakers_mod.MODEL:
-                    raise ValueError(f"embedded by {z['model']}, not {holdmakers_mod.MODEL}")
+                if str(z["model"]) != holdmakers_mod.TAG:
+                    raise ValueError(f"embedded by {z['model']}, not {holdmakers_mod.TAG}")
                 holdmakers_mod.add_pieces(HOLDMAKERS, z["E"], list(z["product"]), list(z["image"]))
             log(f"hold makers: {label} embedded on a machine ({got.get('pieces')} pieces, {got.get('device')})")
         except (OSError, ValueError, KeyError) as e:

@@ -177,9 +177,12 @@ def set_name(root: Path, m: str, said: dict | None, by: str | None, now: float |
         return rec
 
 
-def set_maybe(root: Path, got: dict[str, dict]) -> None:
-    """Keep holdmakers.match()'s guesses for holds ({member: {model_v, catalogue, top}})."""
+def set_maybe(root: Path, got: dict[str, dict], replace: bool = False) -> None:
+    """Keep holdmakers.rank()'s guesses for holds ({member: {model_v, catalogue, top}}); with replace, in place of all
+    there were (those of holds gone go)."""
     with _lock:
         rec = load(root)
+        if replace:
+            rec["maybe"] = {}
         rec["maybe"].update(got)
         save(root, rec)

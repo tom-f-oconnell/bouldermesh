@@ -378,6 +378,39 @@ except urllib.error.HTTPError as e:
     assert e.code == 404, e.code
 finally:
     server.EDIT_TOKEN = None
+# the gym's holds matched against the catalogue (match_gym_holds()): crops embedded once each, guesses for all holds
+mine = {holdshapes.member(gg["id"], e["id"]) for gg in gyms.load(server.GYMS) if not gg.get("demo")
+        for e in holdlib.Library(server.GYMS / gg["id"]).holds if e.get("instances")}
+E1 = np.zeros((1, 4), np.float32)
+E1[0, 0] = 1.0
+np.savez(server.HOLDMAKERS / holdmakers.PIECES, E=E1, product=np.array(["t-1"]), image=np.array(["t-1_0.jpg"]), model=np.array(holdmakers.TAG))
+seen = []
+
+
+def fake_embed(images, todo, net, log=print, done=None, whole=False):
+    assert whole and net == "net"
+    seen.extend(todo)
+    return np.tile(E1, (len(todo), 1)), [k for k, _ in todo], [f for _, f in todo]
+
+
+was = holdmakers.crops, holdmakers.embed_photos, server.holdmakers_net, server.offloading
+holdmakers.crops = lambda pics: [Image.new("RGB", (holdmakers.CROP_SIDE,) * 2, "grey")] if pics else []
+holdmakers.embed_photos, server.holdmakers_net, server.offloading = fake_embed, (lambda drop=False: None if drop else "net"), (lambda: False)
+try:
+    server.match_gym_holds()
+    maybe = holdshapes.load(server.GYMS)["maybe"]
+    assert set(maybe) == mine and all(m["top"] == [{"product": "t-1", "score": 1.0}] for m in maybe.values()), maybe
+    assert {k for k, _ in seen} == mine and len(server._gym_hold_pieces()) == len(mine)
+    seen.clear()
+    server.match_gym_holds()
+    assert seen == [], "embedded once, while their models stay the same"
+    gone = next(iter(mine))
+    holdshapes.set_maybe(server.GYMS, {gone: {"model_v": -5, "catalogue": 0, "top": []}})
+    server.match_gym_holds()
+    assert seen == [] and holdshapes.load(server.GYMS)["maybe"][gone]["top"], "ranked again (the catalogue or another hold changed), not embedded"
+    (server.HOLDMAKERS / holdmakers.PIECES).unlink()
+finally:
+    holdmakers.crops, holdmakers.embed_photos, server.holdmakers_net, server.offloading = was
 
 # a capture taken to add holds is left out of the Meshes tab's list (its holds are on its gym's page), but kept
 rows = {r["id"]: r for r in server.mesh_list(True, None, {})}

@@ -219,6 +219,32 @@ assert [t["product"] for t in holdmakers.match(cat, clip, crops, volume_m3=1e-4)
 assert [t["product"] for t in holdmakers.match(cat, clip, crops, volume_m3=2e-3)] == ["test-1", "test-4"]
 assert [t["product"] for t in holdmakers.match(cat, clip, crops, volume_m3=0.01)] == ["test-4"], "nor one far lighter (its set's weight isn't known)"
 assert holdmakers.match(cat, clip, []) == []
+# a product that scores well with every hold is put behind one that scores well with this hold alone (CSLS)
+Pr = {"E": np.eye(3, dtype=np.float32), "product": np.array(["hub", "a", "b"])}
+cat_r = {"products": {k: {"id": k} for k in ("hub", "a", "b")}}
+q = lambda *v: np.array([v], np.float32) / np.linalg.norm(v)    # noqa: E731
+got = holdmakers.rank({"x": (q(0.8, 0.6, 0), None), "y": (q(0.8, 0, 0.6), None), "z": (q(0.9, 0.1, 0.1), None), "none": (np.zeros((0, 3)), None)}, Pr, cat_r)
+assert got["x"][0]["product"] == "a" and got["y"][0]["product"] == "b" and got["x"][0]["score"] == 0.6 and got["none"] == [], got
+# what's off a picture is white, not black; a blank piece (a grey backdrop) isn't one; a crop of bare wall is left out
+sq = holdmakers._square(Image.new("RGB", (100, 100), (90, 90, 90)), (60, 60, 140, 140), 0)
+assert sq.getpixel((5, 5)) == (90, 90, 90) and sq.getpixel((holdmakers.CROP_SIDE - 3,) * 2) == (255, 255, 255)
+assert not holdmakers.inked(Image.new("RGB", (50, 50), (230, 230, 230))) and holdmakers.inked(sq)
+Image.new("RGB", (400, 400), (120, 120, 120)).save(tmp / "bare.jpg")
+assert holdmakers.crops([(tmp / "bare.jpg", 0.5, 0.5, 0.2), (photo, 0.5, 0.5, 160 / 1200)]) and len(holdmakers.crops([(tmp / "bare.jpg", 0.5, 0.5, 0.2)])) == 0
+# a gym's holds' crops embedded on a machine as they are (remote_job.py --task makers, whole)
+job2 = tmp / "makersjob2"
+(job2 / "photos").mkdir(parents=True)
+crops[0].save(job2 / "photos" / "g_h_0.png")
+(job2 / "task.json").write_text(json.dumps({"todo": [["g:h", "g_h_0.png"]], "whole": True}))
+was_model = holdmakers.model
+holdmakers.model = lambda cache, log, device: clip
+try:
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert remote_job.makers_task(job2, False, lambda s: None) == 0
+finally:
+    holdmakers.model = was_model
+with np.load(job2 / "out" / "pieces.npz") as z:
+    assert z["product"].tolist() == ["g:h"] and str(z["model"]) == holdmakers.TAG and np.allclose(z["E"], holdmakers._embed(crops[:1], clip))
 about = holdmakers.about(rec, "test-1")
 assert about == {"id": "test-1", "maker": "Trango Holds", "name": "Khan Macro 1.6 | ABS", "url": "https://decoy.example/products/khan-16", "pieces": 1, "weight_g": 2996,
                  "image": "test-1_0.jpg"}, about

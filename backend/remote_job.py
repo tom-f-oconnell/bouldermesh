@@ -23,7 +23,8 @@ files), videos/ (the goes' videos) and task.json's {goes, videos (each url's fil
 models cache (the worker script fetches them from the server); out/ gets body.json and a body-<key>.json for each go.
 Or timing TextureMesh for a test (texturetest_task()): scene/ (an OpenMVS scene, its mesh and the photos it names) and
 task.json; out/ gets its whole log and the time each of its stages ended. Or embedding hold makers' shop pictures
-(holdmakers.py): photos/ and task.json {todo: [[product, image file]]}; out/ gets pieces.npz. Or finding a mesh's
+(holdmakers.py): photos/ and task.json {todo: [[product, image file]]}, or gym library holds' crops as they are
+(whole: true, todo: [[hold, crop file]]); out/ gets pieces.npz. Or finding a mesh's
 stray pieces (meshclean.py), for one too big for the server's memory: mesh/ (its mesh.glb, and for a hand edit, its
 cleanup and edit.bin, a bit for each face) and task.json {op: clean, cut, hide or show}; out/ gets cleanup.json and
 cleanup_faces.bin.
@@ -450,8 +451,9 @@ def makers_task(job: Path, gpu: bool, log) -> int:
     import holdmakers
     import numpy as np
     import torch
-    todo = [(str(p), str(f)) for p, f in json.loads((job / "task.json").read_text())["todo"]]
-    tracker = PrintedTracker([("makers", "Embed the shops' pictures", 1)])
+    task = json.loads((job / "task.json").read_text())
+    todo, whole = [(str(p), str(f)) for p, f in task["todo"]], bool(task.get("whole"))
+    tracker = PrintedTracker([("makers", "Embed the gym holds' pictures" if whole else "Embed the shops' pictures", 1)])
     tracker.update("makers", 0.0, f"{len(todo)} pictures")
     out = job / "out"
     out.mkdir(exist_ok=True)
@@ -466,9 +468,9 @@ def makers_task(job: Path, gpu: bool, log) -> int:
             img.extend(i)
             tracker.update("makers", len(set(img)) / max(1, len(todo)))
         with gputurn.turn("embedding the shops' pictures", log) if device == "cuda" else contextlib.nullcontext():
-            holdmakers.embed_photos(job / "photos", todo, net, log, done=done)
+            holdmakers.embed_photos(job / "photos", todo, net, log, done=done, whole=whole)
         np.savez(out / "pieces.npz", E=np.concatenate(E).astype(np.float32) if E else np.zeros((0, 0), np.float32),
-                 product=np.array(prod), image=np.array(img), model=np.array(holdmakers.MODEL))
+                 product=np.array(prod), image=np.array(img), model=np.array(holdmakers.TAG))
     except Exception as e:
         print(f"FAILED: {type(e).__name__}: {e}", flush=True)
         return 1
