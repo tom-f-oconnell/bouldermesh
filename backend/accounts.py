@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 import sqlite3
 import threading
@@ -118,6 +119,9 @@ class Accounts:
                     PRIMARY KEY(group_id, user_id));
                 -- owner shares everything it adds with the group's members (while it's one of them)
                 CREATE TABLE IF NOT EXISTS group_shares(owner TEXT, group_id TEXT, created REAL, PRIMARY KEY(owner, group_id));
+                -- who's (an account's id, or "owner": the editing token's) settings in the page, as last changed on any of
+                -- its devices: a new sign-in's defaults (prefs())
+                CREATE TABLE IF NOT EXISTS prefs(who TEXT PRIMARY KEY, data TEXT, updated REAL);
             """)
             have = {r[1] for r in con.execute("PRAGMA table_info(users)")}
             if "mesh_next" not in have:
@@ -146,6 +150,19 @@ class Accounts:
         with self.lock, self._con() as con:
             rows = [dict(r) for r in con.execute(sql, args).fetchall()]
         return (rows[0] if rows else None) if one else rows
+
+    def prefs(self, who: str) -> dict | None:
+        """The page's settings last kept for who (an account's id, or "owner"): {prefs: {key: value}, updated}, or None."""
+        row = self._q("SELECT data, updated FROM prefs WHERE who=?", who, one=True)
+        return {"prefs": json.loads(row["data"]), "updated": row["updated"]} if row else None
+
+    def set_prefs(self, who: str, prefs) -> dict:
+        """Keep the page's settings for who, as clean_prefs() leaves them. Raises Refused if they aren't settings."""
+        prefs = clean_prefs(prefs)
+        now = time.time()
+        self._q("INSERT INTO prefs(who, data, updated) VALUES(?,?,?) ON CONFLICT(who) DO UPDATE SET data=excluded.data, updated=excluded.updated",
+                who, json.dumps(prefs, sort_keys=True), now)
+        return {"prefs": prefs, "updated": now}
 
     @staticmethod
     def _user(row: dict | None) -> dict | None:
@@ -599,6 +616,23 @@ def may_moderate_gym(user: dict | None, gym: str | None) -> bool:
 def is_editor(user: dict | None) -> bool:
     """Whether an account (or the site's own OWNER) may change what the editing token may: the owner, or an editor."""
     return bool(user) and user.get("role") in EDITORS
+
+
+PREF_KEY = re.compile(r"bm_[a-z0-9_]{1,40}")
+PREF_NEVER = {"bm_token", "bm_app_account", "bm_kept", "bm_keep", "bm_tilestore", "bm_prefs_seed", "bm_prefs_sent"}   # sign-ins, the device's own
+PREF_MOST, PREFS_MOST = 2000, 16000     # characters in one setting, and in all
+
+
+def clean_prefs(prefs) -> dict:
+    """The page's settings as kept for a sign-in ({"bm_units": "metric", ...}: localStorage's keys and their strings),
+    without sign-ins and the device's own bookkeeping (PREF_NEVER). Raises Refused if they aren't that, or too long."""
+    if not isinstance(prefs, dict):
+        raise Refused("settings are {name: value}")
+    out = {k: v for k, v in prefs.items() if isinstance(k, str) and PREF_KEY.fullmatch(k) and k not in PREF_NEVER
+           and isinstance(v, str) and len(v) <= PREF_MOST}
+    if len(json.dumps(out)) > PREFS_MOST:
+        raise Refused("too many settings")
+    return out
 
 
 def public(user: dict) -> dict:

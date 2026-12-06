@@ -64,6 +64,19 @@ def req(path: str, headers: dict, body: dict | None = None):
         return e.code, json.loads(e.read() or b"{}")
 
 
+# ---- the page's settings, kept for a sign-in: the newest from any device, a new sign-in's defaults --------------------------
+assert req("/api/account/prefs", SAM)[1] == {"prefs": None, "updated": None}
+st, got = req("/api/account/prefs", SAM, {"prefs": {"bm_units": "metric", "bm_tips_v1": '{"random":1}', "bm_token": "no", "x": "no",
+                                                   "bm_detail": 3}})
+assert st == 200 and got["prefs"] == {"bm_units": "metric", "bm_tips_v1": '{"random":1}'}, got
+assert req("/api/account/prefs", SAM)[1]["prefs"] == {"bm_units": "metric", "bm_tips_v1": '{"random":1}'}
+assert req("/api/account/prefs", RYE)[1]["prefs"] is None, "each its own"
+assert req("/api/account/prefs", NOBODY)[0] == 401 and req("/api/account/prefs", NOBODY, {"prefs": {}})[0] == 401
+assert req("/api/account/prefs", SAM, {"prefs": "x"})[0] == 400 and req("/api/account/prefs", SAM, {"prefs": {"bm_a": "x" * 1999} | {f"bm_{i}": "y" * 1999 for i in range(9)}})[0] == 400
+OWNER_T = {"Authorization": "Bearer s3cret"}
+assert req("/api/account/prefs", OWNER_T, {"prefs": {"bm_theme": "dark"}})[0] == 200
+assert req("/api/account/prefs", OWNER_T)[1]["prefs"] == {"bm_theme": "dark"} and server.ACCOUNTS.prefs("owner")["prefs"] == {"bm_theme": "dark"}
+
 # ---- a profile: height and wingspan, anyone's to see ---------------------------------------------------------------------
 assert req("/api/account/profile", SAM, {"height_cm": 99})[0] == 400 and req("/api/account/profile", SAM, {"wingspan_cm": "x"})[0] == 400
 st, got = req("/api/account/profile", SAM, {"height_cm": 172, "wingspan_cm": 178.25})

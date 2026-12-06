@@ -21529,6 +21529,8 @@ class Handler(BaseHTTPRequestHandler):
                         group_full(made["group"])
                 return self.send_json({"token": made["token"], "user": accounts_mod.public(made["user"])}, 201)
             user = self.who()
+            if p == "/api/account/prefs" and user is not None:     # {prefs}: the page's settings, as last changed on one of its devices
+                return self.send_json(ACCOUNTS.set_prefs(user["id"] or "owner", body.get("prefs")))
             if user is None or user["id"] is None:
                 return self.send_json({"error": "that needs an account's own token"}, 401)
             if p == "/api/account/terms":
@@ -22480,6 +22482,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not me or me["role"] not in (*accounts_mod.EDITORS, "moderator"):
                     return self.send_json({"error": "that's for the site's owner, its editors and its moderators"}, 401)
                 return self.send_json({"added": submissions(me)})
+            if p == "/api/account/prefs":   # the page's settings as last kept from any of its devices: a new sign-in's defaults
+                me = self.who()
+                if not me:
+                    return self.send_json({"error": "that needs a sign-in"}, 401)
+                return self.send_json(ACCOUNTS.prefs(me["id"] or "owner") or {"prefs": None, "updated": None})
             if p == "/api/account":     # who this browser or phone is signed in as, and the terms as they stand
                 me = self.who()
                 return self.send_json({"user": accounts_mod.public(me) if me and me["id"] else None, "owner": bool(me) and me["role"] == "owner",

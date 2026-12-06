@@ -16,7 +16,7 @@ if (APP && new URLSearchParams(location.search).has('notex')) document.documentE
 // never takes it as a sign-in (only the Authorization header): it's sent with requests, but not trusted.
 const BM_KEEP = ['bm_token', 'bm_app_account', 'bm_theme', 'bm_units', 'bm_detail', 'bm_prefetch', 'bm_xray', 'bm_person', 'bm_halo',
                  'bm_bg', 'bm_splat', 'bm_lines', 'bm_gymholds', 'bm_tiledebug', 'bm_splattune', 'bm_splattune_fold', 'bm_nearby_radius',
-                 'bm_nearby_terrain', 'bm_climb_sort', 'bm_regions', 'bm_seen'];
+                 'bm_nearby_terrain', 'bm_climb_sort', 'bm_regions', 'bm_seen', 'bm_tips_v1'];
 // put back from the cookie if storage was cleared since it was last kept (as it may be under an open page too)
 function bmRestore(){
   try {
@@ -1266,6 +1266,51 @@ if (document.body.classList.contains('embed')) {
             "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}
 </script>
 <script type="module">
+// The settings kept for a sign-in on the server (accounts.prefs()), as last changed on any of its devices: a device
+// signed in anew takes them as its own (once: after that, its own changes are its own, and sent on as the newest).
+// PREF_KEYS: those kept, the cookie's (BM_KEEP) less the sign-ins; bm_prefs_seed: signed in, not yet taken;
+// bm_prefs_sent: what was last sent, or taken
+const PREF_KEYS = BM_KEEP.filter(k => k !== 'bm_token' && k !== 'bm_app_account');
+const prefsNow = () => { const o = {}; try { for (const k of PREF_KEYS) { const v = localStorage.getItem(k); if (v != null) o[k] = v; } } catch {} return o; };
+const prefsMine = () => !new URLSearchParams(location.search).has('thumb') && !/^\/embed\//.test(location.pathname)
+  && !new URLSearchParams(location.search).has('app');
+// Take the sign-in's settings, if it's just signed in here: whether any changed (as the page should be loaded again)
+async function seedPrefs(){
+  let t, r;
+  try { t = localStorage.getItem('bm_token'); if (!t || !localStorage.getItem('bm_prefs_seed')) return false; } catch { return false; }
+  try { r = await fetch('/api/account/prefs', { headers: { Authorization: 'Bearer ' + t }, signal: AbortSignal.timeout(4000) }); }
+  catch { return false; }      // no answer: next time
+  let changed = false;
+  try {
+    const got = r.ok ? (await r.json()).prefs : null;
+    if (got && typeof got === 'object') {
+      for (const k of PREF_KEYS) {
+        const v = typeof got[k] === 'string' ? got[k] : null;
+        if (localStorage.getItem(k) !== v) { changed = true; v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); }
+      }
+      localStorage.setItem('bm_prefs_sent', JSON.stringify(prefsNow()));
+    }
+    localStorage.removeItem('bm_prefs_seed');
+    bmKeep();
+  } catch {}
+  return changed;
+}
+// Send this device's settings on if they changed since last sent (as the page is hidden or left): the newest, for the
+// next sign-in elsewhere; not while a sign-in's are still to be taken
+function sendPrefs(){
+  try {
+    const t = localStorage.getItem('bm_token');
+    if (!t || localStorage.getItem('bm_prefs_seed') || !prefsMine()) return;
+    const now = JSON.stringify(prefsNow());
+    if (localStorage.getItem('bm_prefs_sent') === now) return;
+    localStorage.setItem('bm_prefs_sent', now);
+    fetch('/api/account/prefs', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t },
+                                  body: JSON.stringify({ prefs: JSON.parse(now) }) }).catch(() => {});
+  } catch {}
+}
+if (prefsMine()) await seedPrefs();
+addEventListener('pagehide', sendPrefs);
+document.addEventListener('visibilitychange', () => { if (document.hidden) sendPrefs(); });
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
@@ -13316,7 +13361,7 @@ async function openAdmin(){
 // Sign in, under Admin: the editing token typed in, or given for the code in the admin page's QR (POST /api/pair), which the Scan
 // button reads with the camera, or which the phone's camera app opens the site with (#pair=<code>)
 function keepToken(t){
-  try { localStorage.setItem('bm_token', t); bmKeep(); return true; }
+  try { localStorage.setItem('bm_token', t); localStorage.setItem('bm_prefs_seed', '1'); bmKeep(); return true; }
   catch { toast('This browser blocks site storage, so the token can\'t be kept.', 6000); return false; }
 }
 async function takePairing(text){
@@ -13850,13 +13895,13 @@ function openAccount(){
 const signinCode = new URLSearchParams(location.hash.slice(1)).get('signin');
 if (signinCode) {    // a phone's camera opened an account's "Sign in another device" QR: once, so off the address too
   history.replaceState(history.state, '', location.pathname + location.search);
-  try { const t = await takePairing('signin=' + signinCode); if (keepToken(t)) token = t; }
+  try { const t = await takePairing('signin=' + signinCode); if (keepToken(t)) { token = t; if (await seedPrefs()) location.reload(); } }
   catch (e) { toast(sentence(e.message), 8000); }
 }
 const pairCode = new URLSearchParams(location.hash.slice(1)).get('pair');
 if (pairCode) {    // the phone's camera app opened the admin page's QR: the code works once, so it's taken off the address
   history.replaceState(history.state, '', location.pathname + location.search);
-  try { const t = await takePairing('pair=' + pairCode); if (keepToken(t)) { token = t; toast('This browser can edit now: it keeps the token.', 5000); } }
+  try { const t = await takePairing('pair=' + pairCode); if (keepToken(t)) { token = t; if (await seedPrefs()) location.reload(); toast('This browser can edit now: it keeps the token.', 5000); } }
   catch (e) { toast(e.message, 8000); }
 }
 if (thumbMode) document.body.classList.add('thumb');
