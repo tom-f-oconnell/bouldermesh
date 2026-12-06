@@ -20671,11 +20671,15 @@ def record_feedback(report: dict, sender: str, user_agent: str, editor: bool) ->
     return True
 
 
-VIEW_EVENTS = ("shown", "left", "frames", "detail", "tiles", "ask")
+VIEW_EVENTS = ("shown", "left", "frames", "detail", "tiles", "ask", "prefetch")
+PREFETCH_HOWS = ("start", "change", "setting")     # the viewer's sendPrefetch()
+# why a view's tiles fetch the rest of the mesh or not (the viewer's prefetchWhy()): fetching on always, ok (a fast
+# connection that isn't mobile data, as the browser said) and computer-unknown (no word from the browser, not a phone)
+PREFETCH_WHYS = ("always", "ok", "computer-unknown", "never", "save-data", "cellular", "slow", "touch-unknown", "no-storage")
 DETAIL_HOWS = ("all", "over", "button", "asked", "failed", "lost", "reloaded")     # the viewer's reportDetail()
 TILES_HOWS = ("progress", "end", "lost", "reloaded")      # the viewer's sendTiles()
 TILES_NUMBERS = ("room_mb", "held_mb", "peak_mb", "budget_mb", "shown", "loaded", "failed", "dropped", "depth", "maps", "map_mb",
-                 "load_ms", "load_p90_ms", "fetched_mb", "stored_mb", "kept_mb", "prefetched", "seconds", "tiles", "leaf_faces",
+                 "load_ms", "load_p90_ms", "fetched_mb", "stored_mb", "kept_mb", "prefetched", "prefetched_mb", "seconds", "tiles", "leaf_faces",
                  "faces_mb", "steady", "room_bound",
                  "leaves_seen", "settle_ms", "settle_p90_ms", "again", "freed")
 TILES_TENTHS = ("geo_worst_px", "tex_worst")
@@ -20728,6 +20732,11 @@ def record_mesh_view(report: dict, sender: str, editor: bool) -> bool | None:
       counts at most 1, 2, 4 times and more; tex_worst), the most leaves in a view (leaves_seen), how long a view took to
       settle (settle_ms, settle_p90_ms), tiles loaded by depth (by_depth) and again after being let go (again), tiles let go
       for the view's textures (freed), and the most loaded tiles (hot: [[id, times], ...]).
+    - prefetch: whether a view of a big mesh's tiles fetches the rest of the mesh to keep on the device (on), and why
+      (PREFETCH_WHYS), when its tiles start, the connection changes the answer, or the visitor changes the setting (how,
+      PREFETCH_HOWS; setting: auto, always, never); what the browser said of the connection (conn: type, effective_type,
+      downlink Mb/s, rtt ms, save_data: Chrome's alone), MB fetched ahead and read back from the device so far, whether all
+      was already kept (all_kept); with the device as for detail.
 
     - ask: the viewer asking before more detail it expects to crash the page (overSure()): the answer (yes, no), what it
       took that to need (need_mb) and the device to have room for (room_mb), why (dropped: from a view it dropped before,
@@ -20761,7 +20770,7 @@ def record_mesh_view(report: dict, sender: str, editor: bool) -> bool | None:
                     list_seconds=num("list_seconds"))
     elif event == "left":
         line["left"] = report.get("left") if report.get("left") in ("page", "other") else None
-    elif event in ("detail", "tiles", "ask"):
+    elif event in ("detail", "tiles", "ask", "prefetch"):
         dev = report.get("device") if isinstance(report.get("device"), dict) else {}
         word = lambda v, n=20: v[:n] or None if isinstance(v, str) else None  # noqa: E731
         screen = dev.get("screen") if isinstance(dev.get("screen"), list) else []
@@ -20771,7 +20780,17 @@ def record_mesh_view(report: dict, sender: str, editor: bool) -> bool | None:
                             "app": True if dev.get("app") is True else None, "memory_gb": num("memory_gb", 2, dev),
                             "cores": num("cores", 0, dev), "max_texture": num("max_texture", 0, dev), "small": dev.get("small") is True,
                             "screen": [num(k, 2, dict(enumerate(screen))) for k in range(3)] if len(screen) == 3 else None})
-        if event == "ask":
+        if event == "prefetch":
+            conn = report.get("conn") if isinstance(report.get("conn"), dict) else None
+            line.update(how=report.get("how") if report.get("how") in PREFETCH_HOWS else None,
+                        why=report.get("why") if report.get("why") in PREFETCH_WHYS else None, on=report.get("on") is True,
+                        all_kept=True if report.get("all_kept") is True else None,
+                        setting=report.get("setting") if report.get("setting") in ("auto", "always", "never") else None,
+                        prefetched_mb=num("prefetched_mb", 0), stored_mb=num("stored_mb", 0),
+                        conn={"type": word(conn.get("type")), "effective_type": word(conn.get("effective_type")),
+                              "downlink": num("downlink", 2, conn), "rtt": num("rtt", 0, conn),
+                              "save_data": conn.get("save_data") is True} if conn else None)
+        elif event == "ask":
             parts = report.get("parts") if isinstance(report.get("parts"), list) else []
             line.update(answer=report.get("answer") if report.get("answer") in ("yes", "no") else None,
                         why=report.get("why") if report.get("why") in ("dropped", "ios", "small") else None,
@@ -20783,7 +20802,8 @@ def record_mesh_view(report: dict, sender: str, editor: bool) -> bool | None:
         elif event == "tiles":
             line.update(how=report.get("how") if report.get("how") in TILES_HOWS else None, **{k: num(k, 0) for k in TILES_NUMBERS},
                         **{k: num(k, 1) for k in TILES_TENTHS}, **{k: tiles_counts(report.get(k), n) for k, n in TILES_LISTS.items()},
-                        hot=tiles_hot(report.get("hot")))
+                        hot=tiles_hot(report.get("hot")),
+                        prefetch_why=report.get("prefetch_why") if report.get("prefetch_why") in PREFETCH_WHYS else None)
         else:
             line.update(how=report.get("how") if report.get("how") in DETAIL_HOWS else None,
                         lod=report.get("lod") if report.get("lod") in glbpack.LODS else None, side=num("side", 0),

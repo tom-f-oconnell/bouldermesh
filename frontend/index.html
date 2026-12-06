@@ -1203,6 +1203,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   <details class="adv"><summary>Advanced</summary><div class="advgrid">
     <span class="plabel">Detail's memory</span>
     <span id="learnt"></span>
+    <span class="plabel">Fetch whole meshes</span>
+    <span class="seg" id="prefetchmode" title="A big mesh comes in tiles, each fetched as the view needs it. Once the view has all it wants, the rest of the mesh can be fetched quietly too and kept on this device, so that moving round it later needs no more downloading. Auto: only where the browser says the connection isn't mobile data, slow or saving data (Chrome on Android); with no word of the connection (Safari, Firefox), on computers but not phones or tablets. Always: on any connection, which may use a lot of mobile data (a big mesh is 100 MB or more). Never: only what the view needs."><button data-prefetch="auto" class="on">Auto</button><button data-prefetch="always">Always</button><button data-prefetch="never">Never</button></span>
   </div></details>
 </span>
 
@@ -5583,7 +5585,7 @@ async function storePut(st, url, res){
   st.kept?.add(key.pathname + key.search);
   if (storeIndex[st.d.id] === e) { e.bytes += blob.size; e.files++; saveStoreIndex(); }
   st.stats.storedNew = (st.stats.storedNew || 0) + blob.size;
-  return true;
+  return blob.size;
 }
 const keptHas = (st, url) => { const u = new URL(url, location.href); return !!st.kept?.has(u.pathname + u.search); };
 // A tile's file, from what's kept here if it is, else fetched (and kept); a Response either way
@@ -5598,12 +5600,49 @@ async function tileFetch(st, url, signal){
   return res;
 }
 const tileBlob = async (st, url, signal) => { const r = await tileFetch(st, url, signal); if (!r.ok) throw new Error(`the server answered ${r.status}`); return r.blob(); };
-// Whether to fetch the rest of a tree: not where it may cost
-function prefetchAllowed(){
+// Whether to fetch the rest of a tree (the settings' "Fetch whole meshes", bm_prefetch): Auto, not where it may cost.
+// The browser's word for the connection is Chrome's alone: saveData (data saving on), type (Android's only: cellular,
+// wifi, ...), and effectiveType, its guess from the round trips and speed it's seen lately (slow-2g, 2g, 3g: round
+// trips over 270 ms or under ~700 kb/s; else 4g, as wifi is too). Without any (Safari, Firefox), computers fetch and
+// phones and tablets don't, as mobile data can't be told from wifi.
+let prefetchChoice = 'auto'; try { prefetchChoice = localStorage.getItem('bm_prefetch') || 'auto'; } catch {}
+function prefetchWhy(){
   const c = navigator.connection;
-  if (c) return !c.saveData && c.type !== 'cellular' && !/(^|-)[23]g$/.test(c.effectiveType || '');
-  return !matchMedia('(pointer: coarse)').matches;
+  if (prefetchChoice === 'never') return 'never';
+  if (prefetchChoice === 'always') return 'always';
+  if (!c) return matchMedia('(pointer: coarse)').matches ? 'touch-unknown' : 'computer-unknown';
+  if (c.saveData) return 'save-data';
+  if (c.type === 'cellular') return 'cellular';
+  if (/(^|-)[23]g$/.test(c.effectiveType || '')) return 'slow';
+  return 'ok';
 }
+const PREFETCH_ON = new Set(['always', 'computer-unknown', 'ok']);
+const prefetchAllowed = () => PREFETCH_ON.has(prefetchWhy());
+// What the connection was said to be when the choice was made, and again whenever it changes while a mesh's tiles are
+// in view (how: start, change, setting), for the admin's look at who fetches whole meshes and who doesn't, and why
+function sendPrefetch(st, how){
+  if (!st?.d?.view) return;
+  const c = navigator.connection, why = st.kept ? prefetchWhy() : 'no-storage';
+  if (how !== 'start' && why === st.preWhy) return;
+  st.preWhy = why;
+  sendView({ event: 'prefetch', mesh: st.d.id, view: st.d.view, how, why, on: PREFETCH_ON.has(why), all_kept: !st.pre || undefined, setting: prefetchChoice,
+             conn: c ? { type: c.type, effective_type: c.effectiveType, downlink: c.downlink, rtt: c.rtt, save_data: !!c.saveData } : undefined,
+             prefetched_mb: Math.round((st.stats.prefetchedBytes || 0) / 1e6), stored_mb: Math.round((st.stats.fromStore || 0) / 1e6),
+             device: deviceInfo() });
+}
+navigator.connection?.addEventListener?.('change', () => {
+  if (!tiling) return;
+  sendPrefetch(tiling, 'change');
+  tileHud(tiling); prefetchTiles(tiling);
+});
+const showPrefetch = () => document.querySelectorAll('#prefetchmode button').forEach(b => b.classList.toggle('on', b.dataset.prefetch === prefetchChoice));
+showPrefetch();
+document.querySelectorAll('#prefetchmode button').forEach(b => b.onclick = () => {
+  prefetchChoice = b.dataset.prefetch;
+  try { prefetchChoice === 'auto' ? localStorage.removeItem('bm_prefetch') : localStorage.setItem('bm_prefetch', prefetchChoice); } catch {}
+  showPrefetch();
+  if (tiling) { sendPrefetch(tiling, 'setting'); tileHud(tiling); prefetchTiles(tiling); }
+});
 // the leaves' textures' addresses: at the least size the view starts them at, and whole
 const leafUrl = (st, uri, side) => withTexToken(`${st.d.base}${uri}?max=${side}`);
 // every file of a tile, for the tree's prefetching
@@ -5639,7 +5678,11 @@ function prefetchTiles(st){
     if (keptHas(st, url) || p.tried.has(url)) continue;
     p.tried.add(url); p.active++; st.asked.push(now);
     fetch(url, { signal: st.d.abort.signal, cache: 'no-store', priority: 'low' })
-      .then(res => res.ok ? storePut(st, url, res).then(() => { st.stats.prefetched = (st.stats.prefetched || 0) + 1; }) : null)
+      .then(res => res.ok ? storePut(st, url, res).then(bytes => {
+        if (!bytes) return;
+        st.stats.prefetched = (st.stats.prefetched || 0) + 1;
+        st.stats.prefetchedBytes = (st.stats.prefetchedBytes || 0) + bytes;
+      }) : null)
       .catch(() => {})
       .finally(() => { p.active--; if (tiling === st) { tileHud(st); prefetchTiles(st); } });
   }
@@ -5700,6 +5743,7 @@ async function startTiles(d){
     if (tiling) { tiling.moves++; tiling.movedAt = performance.now(); tiling.timer = setTimeout(chooseTiles, TILE_SETTLE_MS); }
   };
   tiling.settle = settle;
+  sendPrefetch(tiling, 'start');
   chooseTiles();
 }
 controls.addEventListener('change', () => tiling?.settle());
@@ -5837,7 +5881,7 @@ function tileSummary(st){
   return { room_mb: MB(tileRoom()), held_mb: MB(s.held), peak_mb: MB(s.peak), shown: st.shown.size, loaded: s.loaded, failed: s.failed,
            dropped: s.dropped, depth, maps: st.maps.size, map_mb: MB([...st.maps.values()].reduce((t, m) => t + (m.side ? texBytes(m.side, 1) : 0), 0)),
            load_ms: ms.length ? Math.round(ms[ms.length >> 1]) : undefined, load_p90_ms: ms.length ? Math.round(ms[Math.floor(ms.length * .9)]) : undefined,
-           fetched_mb: MB(s.fetched), stored_mb: MB(s.fromStore || 0), kept_mb: MB(s.storedNew || 0), prefetched: s.prefetched || 0, seconds: Math.round((performance.now() - st.began) / 1000),
+           fetched_mb: MB(s.fetched), stored_mb: MB(s.fromStore || 0), kept_mb: MB(s.storedNew || 0), prefetched: s.prefetched || 0, prefetched_mb: MB(s.prefetchedBytes || 0), prefetch_why: st.preWhy, seconds: Math.round((performance.now() - st.began) / 1000),
            tiles: st.rec.nodes.length, leaf_faces: st.rec.leaf_faces, faces_mb: MB(faces),
            steady: q.steady, room_bound: q.bound, geo: q.geo, tex: q.tex, geo_worst_px: Math.round(q.geoWorst * 10) / 10,
            tex_worst: Math.round(q.texWorst * 10) / 10, leaves_seen: q.leaves, settle_ms: at(.5), settle_p90_ms: at(.9),
@@ -5860,7 +5904,8 @@ function tileHud(st){
   el.hidden = false;
   el.textContent = `tiles: ${t.shown} shown, depth ${t.depth}, ${st.loading} coming\n${t.held_mb} MB held (peak ${t.peak_mb}) of ${t.room_mb}\n`
     + `${t.maps} leaf textures ${t.map_mb} MB · ${t.loaded} loaded, ${t.dropped} let go${t.failed ? `, ${t.failed} failed` : ''}\n`
-    + `kept here: ${st.kept ? `${mb(storeIndex[st.d.id]?.bytes || 0)} MB, ${t.stored_mb} MB read back${st.pre ? `, ${st.pre.off || (prefetchAllowed() ? `${st.pre.todo?.length ?? '?'} to fetch` : 'not fetching on this connection')}` : ', all kept'}` : 'no storage'}`;
+    + `kept here: ${st.kept ? `${mb(storeIndex[st.d.id]?.bytes || 0)} MB, ${t.stored_mb} MB read back${st.pre ? `, ${st.pre.off || (prefetchAllowed() ? `${st.pre.todo?.length ?? '?'} to fetch (${prefetchWhy()})` : `not fetching: ${prefetchWhy()}`)}` : ', all kept'}`
+      + (t.prefetched ? `, ${t.prefetched} fetched ahead (${t.prefetched_mb} MB)` : '') : 'no storage'}`;
 }
 // The owner's look at the tiles (Tile debug, on unless set off): the readout above, and each shown tinted a light hue, neighbours (boxes that touch) in different
 // ones, and its outline drawn dark over it: the edges of its faces no other of its faces shares, which are the seams with

@@ -337,6 +337,16 @@ def with_token(tmp: Path) -> None:
         assert {k: tl.get(k) for k in ("event", "view", "how", "room_mb", "held_mb", "peak_mb", "shown", "loaded", "depth", "maps", "lod")} == \
             {"event": "tiles", "view": "t7y2m4cd", "how": "reloaded", "room_mb": 730, "held_mb": 702, "peak_mb": 801, "shown": 37,
              "loaded": 52, "depth": 4, "maps": None, "lod": None} and tl["device"]["gpu"] == "Intel Iris Xe", tl
+        # whether a view's tiles fetch the rest of the mesh, and what the connection was said to be
+        req(B, "POST", "/api/mesh-views", {"mesh": mid, "event": "prefetch", "view": "p4q8r2st", "how": "change", "why": "cellular",
+                                           "on": True, "setting": "sometimes", "prefetched_mb": 41, "stored_mb": 12,
+                                           "conn": {"type": "cellular", "effective_type": "4g", "downlink": 9.65, "rtt": 150, "save_data": 1},
+                                           "device": {"os": "Android"}}, headers={"X-Real-IP": "198.51.100.31"})
+        pf = json.loads((tmp / "data" / "mesh-views.jsonl").read_text().splitlines()[-1])
+        assert {k: pf.get(k) for k in ("event", "view", "how", "why", "on", "setting", "prefetched_mb", "stored_mb", "conn", "all_kept")} == \
+            {"event": "prefetch", "view": "p4q8r2st", "how": "change", "why": "cellular", "on": True, "setting": None, "prefetched_mb": 41,
+             "stored_mb": 12, "conn": {"type": "cellular", "effective_type": "4g", "downlink": 9.65, "rtt": 150, "save_data": False},
+             "all_kept": None} and pf["device"]["os"] == "Android", pf
         # the viewer asking before more detail it expects to crash the page: what it said, and the answer
         req(B, "POST", "/api/mesh-views", {"mesh": mid, "event": "ask", "view": "a1b2c3d4", "answer": "yes", "need_mb": 1830,
                                            "room_mb": 640, "learnt_mb": 640, "dropped_mb": 914, "why": "dropped",
