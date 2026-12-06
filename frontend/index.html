@@ -10,6 +10,36 @@
 const APP = new URLSearchParams(location.search).has('app');
 if (APP) document.documentElement.classList.add('app');
 if (APP && new URLSearchParams(location.search).has('notex')) document.documentElement.classList.add('notex');
+// The sign-in and settings, kept in a cookie too (bm_keep), as Chrome may clear a site's storage when the disk runs
+// short, and cookies it keeps: put back from it if this browser's storage has been cleared (its mark, bm_kept, gone),
+// before anything reads them. Kept again as the page is left or hidden, and as the sign-in changes (bmKeep()). The server
+// never takes it as a sign-in (only the Authorization header): it's sent with requests, but not trusted.
+const BM_KEEP = ['bm_token', 'bm_app_account', 'bm_theme', 'bm_units', 'bm_detail', 'bm_prefetch', 'bm_xray', 'bm_person', 'bm_halo',
+                 'bm_bg', 'bm_splat', 'bm_lines', 'bm_gymholds', 'bm_tiledebug', 'bm_splattune', 'bm_splattune_fold', 'bm_nearby_radius',
+                 'bm_nearby_terrain', 'bm_climb_sort', 'bm_regions', 'bm_seen'];
+// put back from the cookie if storage was cleared since it was last kept (as it may be under an open page too)
+function bmRestore(){
+  try {
+    if (localStorage.getItem('bm_kept')) return;
+    const c = document.cookie.split('; ').find(x => x.startsWith('bm_keep='));
+    const o = c ? JSON.parse(decodeURIComponent(c.slice(8))) : {};
+    for (const k of BM_KEEP) if (typeof o[k] === 'string' && localStorage.getItem(k) == null) localStorage.setItem(k, o[k]);
+    if (c) window.bmRestored = Object.keys(o).length;
+    localStorage.setItem('bm_kept', '1');
+  } catch {}
+}
+function bmKeep(){
+  bmRestore();
+  try {
+    const o = {};
+    for (const k of BM_KEEP) { const v = localStorage.getItem(k); if (v != null && v.length <= 400) o[k] = v; }
+    const v = encodeURIComponent(JSON.stringify(o));
+    if (v.length < 3800) document.cookie = `bm_keep=${v}; Path=/; Max-Age=${400 * 86400}; Secure; SameSite=Strict`;
+  } catch {}
+}
+bmKeep();
+addEventListener('pagehide', bmKeep);
+document.addEventListener('visibilitychange', () => { if (document.hidden) bmKeep(); });
 try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || t === 'dark')) document.documentElement.dataset.theme = t; } catch {}
 </script>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
@@ -5531,7 +5561,21 @@ const PREFETCH_AT_ONCE = 3, PREFETCH_QUIET_MS = 1000;
 const LEAF_FULL = 4096;     // the leaves' textures kept whole: the server sends each at its own size when asked for this
 const storeOk = typeof caches !== 'undefined' && isSecureContext;
 let storeP = null;
-const tileStore = () => storeOk ? (storeP ??= caches.open(STORE).catch(() => null)) : Promise.resolve(null);
+const tileStore = () => storeOk ? (storeP ??= openTileStore().catch(() => null)) : Promise.resolve(null);
+// The tiles in a storage bucket of their own where the browser has them (Chrome's), not persisted: short of disk, Chrome
+// clears that bucket alone, rather than the site's storage, sign-in and settings with it. Those then are asked to be
+// kept (askPersist()), which no longer keeps the tiles too. Tiles kept before in the site's own storage are let go.
+async function openTileStore(){
+  let cs = caches;
+  try {
+    if (navigator.storageBuckets) {
+      const b = await navigator.storageBuckets.open('tiles', { persisted: false, durability: 'relaxed' });
+      if (b.caches) { cs = b.caches; caches.delete(STORE).catch(() => {}); }
+    }
+  } catch {}
+  if (!await cs.has(STORE).catch(() => true) && Object.keys(storeIndex).length) { storeIndex = {}; saveStoreIndex(); }    // cleared
+  return cs.open(STORE);
+}
 // {mesh id: {key: its version's, bytes, files, used: when last opened, done: its whole tree kept}}
 let storeIndex = {}; try { storeIndex = JSON.parse(localStorage.getItem(STORE_INDEX) || '{}') || {}; } catch {}
 const saveStoreIndex = () => { try { localStorage.setItem(STORE_INDEX, JSON.stringify(storeIndex)); } catch {} };
@@ -5699,6 +5743,7 @@ function askPersist(){
   navigator.storage.persisted().then(p => p || navigator.storage.persist()).catch(() => {});
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && tiling) prefetchTiles(tiling); });
+if (navigator.storageBuckets) askPersist();     // the tiles in a bucket of their own: the rest, sign-in and settings, kept
 // A leaf texture at side pixels: made smaller here from the whole one, if that's kept and the one asked for isn't (a
 // browser that can't make it smaller, or makes it another size, fetches it); bytes: what came over the network
 async function leafImage(st, m, side){
@@ -13271,7 +13316,7 @@ async function openAdmin(){
 // Sign in, under Admin: the editing token typed in, or given for the code in the admin page's QR (POST /api/pair), which the Scan
 // button reads with the camera, or which the phone's camera app opens the site with (#pair=<code>)
 function keepToken(t){
-  try { localStorage.setItem('bm_token', t); return true; }
+  try { localStorage.setItem('bm_token', t); bmKeep(); return true; }
   catch { toast('This browser blocks site storage, so the token can\'t be kept.', 6000); return false; }
 }
 async function takePairing(text){
@@ -13393,6 +13438,7 @@ async function acceptTerms(){
 async function signOut(){
   try { await api('/api/account/signout', { method: 'POST', json: {} }); } catch {}
   try { localStorage.removeItem('bm_token'); } catch {}
+  bmKeep();
   location.reload();
 }
 // invite: an invite's code (from the admin page: once); or group: a group's link's code (anyone's to use, while it lasts)
@@ -13878,6 +13924,7 @@ if (statusCache.editing === 'token') {
     f.onclick = () => {
       if (!confirm('Forget the editing token in this browser? Changing anything here then needs it again.')) return;
       try { localStorage.removeItem('bm_token'); } catch {}
+      bmKeep();
       location.reload();
     };
   }
