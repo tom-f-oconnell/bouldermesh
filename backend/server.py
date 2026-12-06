@@ -14340,6 +14340,7 @@ def run_repack(mid: str) -> bool:
     changed. Said in texrepack.log beside it. Returns whether to try again later (no machine could take it)."""
     mesh_dir, glb = MESHES / mid, MESHES / mid / "mesh.glb"
     st = _repack_state.setdefault(mid, {"mid": mid, "queued": time.time()})
+    began = time.time()
 
     def log(line: str) -> None:
         with open(mesh_dir / "texrepack.log", "a") as f:
@@ -14375,6 +14376,9 @@ def run_repack(mid: str) -> bool:
             shutil.rmtree(back, ignore_errors=True)
         _repack_failed.pop(mid, None)
         st.update(status="done", frac=1.0, share=rec.get("share"), finished=time.time())
+        _repack_finished.append(time.time())
+        log(f"done {time.strftime('%Y-%m-%d %H:%M')}: {(time.time() - began) / 60:.1f} min from asking for a machine to put in place"
+            + (f", {(time.time() - st['started']) / 60:.1f} of them from its start there" if st.get("started") else ""))
     except Exception as e:  # noqa: BLE001 - said in its log, and the mesh left as it was
         if texrepack.LACKED in str(e):      # nothing wrong with the mesh: another machine, or that one once its image has it
             log(f"waiting for a machine that can: {e}")
@@ -14389,6 +14393,20 @@ def run_repack(mid: str) -> bool:
     return False
 
 
+_repack_finished: "collections.deque[float]" = collections.deque(maxlen=50)    # when meshes' packings were put in place
+REPACK_RATE_WINDOW = 3600       # seconds of finishes the admin page's time to go is worked out from
+
+
+def repack_eta(left: int) -> float | None:
+    """Seconds until left more meshes are packed, at the rate they were over the last REPACK_RATE_WINDOW (from the
+    first then, at least 3 of them, so a restart's first few don't decide it); None if that can't be told."""
+    now = time.time()
+    recent = [t for t in _repack_finished if now - t < REPACK_RATE_WINDOW]
+    if not left or len(recent) < 3:
+        return None
+    return left * (now - recent[0]) / (len(recent) - 1) if now > recent[0] else None
+
+
 def repack_progress() -> dict:
     """For the admin page: of the current meshes made here with at least viewer.repack_faces faces, how many have their
     textures packed tighter and how many are still to be (any not queued are queued now, as for the viewer's copies),
@@ -14399,7 +14417,7 @@ def repack_progress() -> dict:
         queue_repack(mid, f"at least {least:,} faces")
     rows = sorted(_repack_state.values(), key=lambda r: -(r.get("queued") or 0))
     return {"faces": least, "packed": done, "busy": len(_repack_busy), "failed": len(_repack_failed),
-            "machines": MACHINES.connected(), "recent": rows[:30]}
+            "machines": MACHINES.connected(), "recent": rows[:30], "eta_seconds": repack_eta(len(_repack_busy))}
 
 
 def admin_repack(body: dict) -> dict:

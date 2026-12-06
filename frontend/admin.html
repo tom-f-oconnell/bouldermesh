@@ -1269,7 +1269,7 @@ function renderRepack(r){
   if (!r) return;
   const mins = t => t < 90 ? `${Math.round(t)} s` : `${Math.round(t / 60)} min`;
   $('#repack-note').textContent = !r.faces ? 'None are packed by themselves; the box by Texture again packs those you name.'
-    : `${r.packed} of those packed${r.busy ? `, ${r.busy} to come` : ''}${r.failed ? `; ${r.failed} failed (each one's texrepack.log says why)` : ''}`
+    : `${r.packed} of those packed${r.busy ? `, ${r.busy} to come` : ''}${r.busy && r.eta_seconds ? ` (about ${r.eta_seconds < 5400 ? Math.round(r.eta_seconds / 60) + ' min' : (r.eta_seconds / 3600).toFixed(1) + ' h'} at the last hour's rate)` : ''}${r.failed ? `; ${r.failed} failed (each one's texrepack.log says why)` : ''}`
       + (r.busy && !r.machines ? '. No machine is connected to do them.' : '. New meshes this big are packed once made, and those textured again.');
   $('#repack-list').innerHTML = r.recent.length ? `<table style="margin-top:6px"><tr><th>Mesh</th><th>Status</th><th style="width:40%">Progress</th></tr>${r.recent.map(x => {
     const now = Date.now() / 1000, took = x.finished && x.started ? x.finished - x.started : x.started ? now - x.started : null;
