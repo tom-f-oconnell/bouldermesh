@@ -39,7 +39,9 @@ RECORD = "scene.json"
 SMALL_SPLATS = 150_000
 PANO_W = 4096           # the panorama's width; its height is half that
 PANO_LOWEST_DEG = -8.0  # below this, a turn's frames see the ground near by, which the splat and the drawn ground show
-PANO_VERSION = 2        # raised when panorama() would come out otherwise: captures' older ones are fitted again
+PANO_VERSION = 3        # raised when panorama() would come out otherwise: captures' older ones are fitted again (3: the
+                        # rock left out by its mesh's own outline, not its box, which turns on the spot stood inside)
+ROCK_MASK_W = 512       # the rock's outline from a frame's place is found on a panorama this wide, then scaled up
 PANO_FEATHER_DEG = 6.0  # a frame counts less towards the rock's outline as seen from where it was taken, over this far
 PANO_BANDS = 6          # levels of detail blended apart (multiband): the coarsest mixed over ~2^6 pixels round a seam
 PANO_SHARP = 8          # the finest detail comes from the frame weighted most: weights to this power, so seams are sharp
@@ -51,6 +53,16 @@ MIN_OPACITY = 0.02
 MAX_SPLATS = 400_000    # about 13 MB
 MAX_SIDE = 1000         # photos are fitted at most this many pixels across
 SHELL = 5.0             # far points start on a sphere this many times the scene's radius out
+FIT_VERSION = 2         # raised when a capture's fit would come out otherwise: older ones are fitted again (2: frames
+                        # get SCENERY_SHARE of the steps, every HOLD_EVERY-th walk frame scores the fit, loose spells left out)
+SCENERY_SHARE = 0.7     # of the steps, on the capture's own frames of its scenery rather than its photos of the rock (whose
+                        # part of the splat is dropped): with views drawn evenly, the Crack's 173 frames among 907 photos had 16%
+                        # (Dec 6, 2026: 70% fitted its held-back frames 1 dB better)
+HOLD_EVERY = 8          # every this-many-th walk frame is held back from the fit, to score it by (the record's "quality")
+HELD_STEPS = 200        # steps lining a held-back frame up, and its colours, on the fitted splat before it's scored
+NEAR_PHOTOS = 30        # a loosely tied spell is tied again by this many of its photos taken nearest in time to its frames
+TIE_LOOSE = 0.03        # a spell tied to the mesh this far off (rms, in shares of the rock box's diagonal) is left out: the
+                        # Crack's first, 1.35 off on a box 13 wide, put a ghost of the rock in its panorama
 
 
 def enabled() -> bool:
@@ -84,6 +96,40 @@ def source(mesh_dir: Path) -> str | None:
     except (OSError, ValueError, AttributeError):
         names = []
     return "walk" if any(n.startswith("scn_") for n in names) else "turn" if names else "photos"
+
+
+def rock_plan(box) -> dict | None:
+    """Where the rock is on the ground, from its box (lo, hi): its middle (x, z) and the radius round that of its box's
+    corners, for the viewer's clear space round it (the mesh's own copies differ in what strays they have)."""
+    if box is None:
+        return None
+    lo, hi = (list(map(float, b)) for b in box)
+    return {"centre": [round((lo[0] + hi[0]) / 2, 5), round((lo[2] + hi[2]) / 2, 5)],
+            "radius": round(math.hypot(hi[0] - lo[0], hi[2] - lo[2]) / 2, 5)}
+
+
+def quality(mesh_dir: Path) -> dict:
+    """What the viewer is told of a mesh's splat from its RECORD: {psnr: how well it drew its held-back frames (None if
+    it has none), rock: rock_plan()'s}."""
+    try:
+        rec = json.loads((mesh_dir / RECORD).read_text())
+    except (OSError, ValueError):
+        return {"psnr": None, "rock": None}
+    q = rec.get("quality") if isinstance(rec, dict) else None
+    return {"psnr": q.get("psnr") if isinstance(q, dict) else None, "rock": rec.get("rock") if isinstance(rec, dict) else None}
+
+
+def outdated(mesh_dir: Path) -> bool:
+    """Whether a capture's fitted scenery was fitted before FIT_VERSION or stitched before PANO_VERSION."""
+    try:
+        rec = json.loads((mesh_dir / RECORD).read_text())
+    except (OSError, ValueError):
+        return False
+    if not isinstance(rec, dict) or rec.get("sources") != "capture":
+        return False
+    pano = rec.get("pano")
+    old_pano = isinstance(pano, dict) and (mesh_dir / PANO_FILE).exists() and (pano.get("version") or 1) < PANO_VERSION
+    return old_pano or (rec.get("fit_version") or 1) < FIT_VERSION
 
 
 def rotation(q) -> "list[list[float]]":
@@ -265,6 +311,12 @@ def fit_views(data: list[dict], centres, points, centre, radius: float, box, log
     nudges = torch.nn.Parameter(torch.zeros((len(data), 6), device=dev))
     nudge_opt = torch.optim.Adam([{"params": [nudges], "lr": 1e-4}])
     refined = torch.tensor([bool(v.get("refine")) for v in data], device=dev)
+    # every HOLD_EVERY-th walk frame held back, to score the fit by; the rest drawn SCENERY_SHARE from the frames
+    walks = [i for i, v in enumerate(data) if v.get("kind") == "walk"]
+    held = set(walks[HOLD_EVERY // 2::HOLD_EVERY]) if len(walks) >= 2 * HOLD_EVERY else set()
+    train = [i for i in range(len(data)) if i not in held]
+    frames_ = [i for i in train if data[i].get("refine")]
+    photos_ = [i for i in train if not data[i].get("refine")]
     images = [torch.tensor(v["image"], device=dev) for v in data]
     valid = [torch.tensor(v["valid"], device=dev) for v in data]
     Ks = [torch.tensor(v["K"], dtype=torch.float32, device=dev) for v in data]
@@ -290,8 +342,15 @@ def fit_views(data: list[dict], centres, points, centre, radius: float, box, log
                              torch.sigmoid(params["colors"]), nudged(i)[None], Ks[i][None], img.shape[1], img.shape[0],
                              packed=False, render_mode=mode)
 
+    def pick() -> int:
+        if frames_ and photos_:
+            pool = frames_ if rng.random() < SCENERY_SHARE else photos_
+        else:
+            pool = train
+        return pool[int(rng.integers(len(pool)))]
+
     for step in range(steps):
-        i = int(rng.integers(len(data)))
+        i = pick()
         colors, alphas, info = render(i)
         strategy.step_pre_backward(params, optimizers, state, step, info)
         bg = torch.rand(3, device=dev)     # a random background each step: only what the photos show becomes opaque
@@ -315,7 +374,7 @@ def fit_views(data: list[dict], centres, points, centre, radius: float, box, log
     with torch.no_grad():
         seen = torch.zeros(len(params["means"]), dtype=torch.int32, device=dev)
         residual = []
-        for i in range(len(data)):
+        for i in train:
             colors, alphas, info = render(i)
             seen += (info["radii"][0].reshape(len(seen), -1) > 0).any(dim=1).int()
             rgb = (colors[0] + (1 - alphas[0]) * 0.5) @ (torch.eye(3, device=dev) + looks[i, :, :3]).T + looks[i, :, 3]
@@ -344,7 +403,7 @@ def fit_views(data: list[dict], centres, points, centre, radius: float, box, log
         write(out, *args)
         write(out.parent / SMALL_FILE, *(a[:SMALL_SPLATS] for a in args))
         moved = [(float(torch.linalg.norm(nudges[i, :3])) * 180 / math.pi, float(torch.linalg.norm(nudges[i, 3:])) * radius)
-                 for i in range(len(data)) if bool(refined[i])]
+                 for i in range(len(data)) if bool(refined[i]) and i not in held]
     record = {"splats": len(order), "dropped": len(seen) - len(order), "photos": len(data), "steps": steps,
               "seconds": round(time.time() - t0), "created": time.time(), "centre": [float(x) for x in centre], "radius": radius,
               "small": min(len(order), SMALL_SPLATS)}
@@ -352,17 +411,61 @@ def fit_views(data: list[dict], centres, points, centre, radius: float, box, log
         deg, shift = sorted(m[0] for m in moved), sorted(m[1] for m in moved)
         record["refined"] = {"views": len(moved), "deg_median": round(deg[len(deg) // 2], 3), "deg_max": round(deg[-1], 3),
                              "shift_median": round(shift[len(shift) // 2], 5), "shift_max": round(shift[-1], 5)}
-        fixed = [r for r, v in zip(residual, data) if not v.get("refine")]
-        free = [r for r, v in zip(residual, data) if v.get("refine")]
+        fixed = [r for r, i in zip(residual, train) if not data[i].get("refine")]
+        free = [r for r, i in zip(residual, train) if data[i].get("refine")]
         record["residual"] = {"fixed": round(float(np.median(fixed)), 4) if fixed else None, "refined": round(float(np.median(free)), 4)}
         # each frame's own nudge (a turn, axis times radians, then a shift in the scene's units), to see where it went
         record["nudges"] = {v["name"]: [round(float(x), 6) for x in nudges[i, :3].tolist()] + [round(float(x) * radius, 6) for x in nudges[i, 3:].tolist()]
-                            for i, v in enumerate(data) if v.get("refine")}
+                            for i, v in enumerate(data) if v.get("refine") and i not in held}
+    if held:
+        scores = score_held(sorted(held), render_with=lambda i, vm: rasterization(
+            params["means"], params["quats"], torch.exp(params["scales"]), torch.sigmoid(params["opacities"]), torch.sigmoid(params["colors"]),
+            vm[None], Ks[i][None], images[i].shape[1], images[i].shape[0], packed=False), viewmats=viewmats, images=images, valid=valid,
+            radius=radius, names=[v["name"] for v in data])
+        record["quality"] = {"psnr": round(float(np.median(list(scores.values()))), 2), "held": len(scores),
+                             "each": {k: round(x, 2) for k, x in scores.items()}}
+        log(f"splat: its {len(scores)} held-back frames drawn at {record['quality']['psnr']} dB (median)")
+    record["rock"] = rock_plan(box)
+    record["fit_version"] = FIT_VERSION
     record.update(extra or {})
     (out.parent / RECORD).write_text(json.dumps(record))
     log(f"splat: {record['splats']} blobs kept ({record['dropped']} over the rock, by a camera, or seen by too few photos), "
         f"in {record['seconds']} s")
     return record
+
+
+def score_held(held: list[int], render_with, viewmats, images, valid, radius: float, names: list[str]) -> dict[str, float]:
+    """Each held-back frame's PSNR (dB) as the fitted splat draws it, once its pose (a small turn and shift) and colours
+    are lined up on it for HELD_STEPS (as the fit does for the frames it's given): {name: dB}. The splat isn't changed."""
+    import torch
+    dev = images[0].device
+    out = {}
+    for i in held:
+        nudge = torch.zeros(6, device=dev, requires_grad=True)
+        look = torch.zeros((3, 4), device=dev, requires_grad=True)
+        opt = torch.optim.Adam([nudge, look], lr=1e-3)
+
+        def view():
+            w, t = nudge[:3], nudge[3:] * radius
+            angle = torch.linalg.norm(w) + 1e-12
+            k = w / angle
+            Kx = torch.zeros((3, 3), device=dev)
+            Kx[0, 1], Kx[0, 2], Kx[1, 0], Kx[1, 2], Kx[2, 0], Kx[2, 1] = -k[2], k[1], k[2], -k[0], -k[1], k[0]
+            T = torch.eye(4, device=dev)
+            T[:3, :3], T[:3, 3] = torch.eye(3, device=dev) + torch.sin(angle) * Kx + (1 - torch.cos(angle)) * (Kx @ Kx), t
+            colors, alphas, _ = render_with(i, T @ viewmats[i])
+            return (colors[0] + (1 - alphas[0]) * 0.5) @ (torch.eye(3, device=dev) + look[:, :3]).T + look[:, 3]
+
+        m = valid[i][..., None]
+        for _ in range(HELD_STEPS):
+            loss = (torch.abs(view() - images[i]) * m).sum() / (m.sum() * 3 + 1)
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            opt.step()
+        with torch.no_grad():
+            mse = float((((view().clamp(0, 1) - images[i]) ** 2) * m).sum() / (m.sum() * 3 + 1))
+        out[names[i]] = -10 * math.log10(max(mse, 1e-10))
+    return out
 
 
 # ---- a capture's scenery ------------------------------------------------------------------------------------------
@@ -418,9 +521,29 @@ def capture_task(mesh_dir: Path, project_dir: Path) -> dict:
         if not shot.get("kept") or not ar or shot["name"] not in by_name:
             continue
         R = np.asarray(rotation(_conj(ar["q"])))
-        tracked.setdefault(ar["s"], []).append({"name": shot["name"], "q": _conj(ar["q"]), "t": list(-R @ np.asarray(ar["p"], float))})
+        tracked.setdefault(ar["s"], []).append({"name": shot["name"], "q": _conj(ar["q"]), "t": list(-R @ np.asarray(ar["p"], float)),
+                                                "at": (shot.get("blob") or {}).get("t")})
     ties = {s: frames_mod.tie(cs, cams) for s, cs in tracked.items()}
+    box = rock_box(mesh_dir)
+    if box is not None:     # a spell tied loosely (its tracking drifted or jumped) would put its frames in the wrong places
+        size = float(math.dist(box[0], box[1])) or 1.0
+        for s, t in list(ties.items()):
+            if t["status"] != "tied" or t["rms"] <= TIE_LOOSE * size:
+                continue
+            # tied again by its photos taken nearest in time to its frames, before the tracking drifted far
+            when = sorted(f["t"] for f in scenery if f["ar"]["s"] == s and isinstance(f.get("t"), (int, float)))
+            timed = [c for c in tracked[s] if isinstance(c["at"], (int, float))]
+            near = None
+            if when and len(timed) >= NEAR_PHOTOS:
+                mid = when[len(when) // 2]
+                near = frames_mod.tie(sorted(timed, key=lambda c: abs(c["at"] - mid))[:NEAR_PHOTOS], cams)
+            if near and near["status"] == "tied" and near["rms"] <= TIE_LOOSE * size:
+                ties[s] = {**near, "near": True}
+            else:
+                t.update(status="loose", why=f"tied {t['rms']:.3g} off, over {TIE_LOOSE:g} of the rock's size ({size:.3g})")
     tied = {s: t for s, t in ties.items() if t["status"] == "tied"}
+    if not tied:        # all loose: better placed roughly than not at all (its score says how it came out)
+        tied = {s: t for s, t in ties.items() if t["status"] == "loose"}
     if not tied:
         raise ValueError("none of the capture's spells of tracking could be tied to its mesh: " +
                          "; ".join(f"{s}: {t.get('why')}" for s, t in ties.items()) if ties else "none of its photos were placed")
@@ -453,9 +576,8 @@ def capture_task(mesh_dir: Path, project_dir: Path) -> dict:
         tie = tied.get(_spell_name(base, spell))
         if tie:
             pts.append((tie["scale"] * np.asarray(tie["rot"], float) @ np.array([x, y, z]) + np.asarray(tie["shift"], float)).tolist())
-    box = rock_box(mesh_dir)
     return {"views": views, "points": pts, "box": [list(map(float, b)) for b in box] if box else None,
-            "ties": {s: {k: t.get(k) for k in ("status", "why", "scale", "shared", "of_shared", "rms", "rot_deg")} for s, t in ties.items()},
+            "ties": {s: {k: t.get(k) for k in ("status", "why", "scale", "shared", "of_shared", "rms", "rot_deg", "near")} for s, t in ties.items()},
             "frames": len(scenery), "placed": sum(1 for v in views if v["kind"] != "photo")}
 
 
@@ -538,11 +660,33 @@ def panorama(job: Path, task: dict, out: Path, width: int = PANO_W) -> dict:
     import cv2
     import numpy as np
     from PIL import Image
+    import meshclean
     H = width // 2
     lon = (np.arange(width) + 0.5) / width * 2 * np.pi - np.pi
     lat = np.pi / 2 - (np.arange(H) + 0.5) / H * np.pi
     box = [np.asarray(b, float) for b in task["box"]] if task.get("box") else None
     feather = PANO_FEATHER_DEG / 360 * width
+    rock_pts = None     # the mesh's points within the rock's box: the rock's outline from where each frame was taken
+    mesh_path = meshclean.mesh_file(job / "mesh") if (job / "mesh").is_dir() else None
+    if mesh_path and box is not None:
+        P = mesh_points(mesh_path, 600_000)
+        P = P[((P >= box[0]) & (P <= box[1])).all(axis=1)]
+        rock_pts = P[np.random.default_rng(0).permutation(len(P))[:300_000]] if len(P) else None
+
+    def outline(o):
+        """Where the rock is, seen from o, on the whole W by H picture: its points' directions, on a ROCK_MASK_W grid,
+        closed up (points far apart near by), then scaled up."""
+        w, h = ROCK_MASK_W, ROCK_MASK_W // 2
+        d = rock_pts - o
+        r = np.linalg.norm(d, axis=1)
+        d = d[r > 1e-6] / r[r > 1e-6, None]
+        i = ((np.arctan2(d[:, 0], d[:, 2]) + np.pi) / (2 * np.pi) * w).astype(int) % w
+        j = np.clip(((np.pi / 2 - np.arcsin(np.clip(d[:, 1], -1, 1))) / np.pi * h).astype(int), 0, h - 1)
+        m = np.zeros((h, w), np.uint8)
+        m[j, i] = 1
+        k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+        m = cv2.morphologyEx(np.concatenate([m[:, -8:], m, m[:, :8]], axis=1), cv2.MORPH_CLOSE, k, iterations=2)[:, 8:-8]
+        return cv2.resize(m, (width, H), interpolation=cv2.INTER_NEAREST).astype(bool)
     frames = []     # (first row, its picture (rows, W, 3) RGB uint8, its weight (rows, W), its weight without the feathering)
     for v in task["views"]:
         if v["kind"] != "pano":
@@ -569,7 +713,10 @@ def panorama(job: Path, task: dict, out: Path, width: int = PANO_W) -> dict:
             w = (K[1, 1] * c[..., 1] / z + K[1, 2]) * sy
         inside = (z > 0) & (u >= 0) & (u < img.shape[1] - 1) & (w >= 0) & (w < img.shape[0] - 1)
         rock = np.zeros_like(inside)
-        if box is not None:     # the rock itself, from here: rays through its box (slabs)
+        if rock_pts is not None:     # the rock itself, from here: its outline, from its mesh
+            vm = np.asarray(v["viewmat"], float)
+            rock = outline(-vm[:3, :3].T @ vm[:3, 3])[rows]
+        elif box is not None:     # or rays through its box (slabs), which stood all round a turn inside it
             vm = np.asarray(v["viewmat"], float)
             o = -vm[:3, :3].T @ vm[:3, 3]
             with np.errstate(divide="ignore", invalid="ignore"):

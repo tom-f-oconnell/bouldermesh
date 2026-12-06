@@ -253,6 +253,21 @@ with tempfile.TemporaryDirectory() as td:
     assert len(photos) == 8 and not any(v["refine"] for v in photos), "the capture's own photos, as the mesh placed them, fixed"
     assert len(task["points"]) == 2 and np.allclose(task["points"][0], S * Rm @ [1.0, 0.5, 2.0] + T, atol=1e-4), "the tied spell's points, in the mesh's"
     assert task["box"] is not None
+    # a spell tied loosely (its tracking drifted) is left out, unless it's all there is
+    import frames as frames_mod
+    real_tie = frames_mod.tie
+
+    def drifted(cs, cams):
+        t = real_tie(cs, cams)
+        return {**t, "rms": 100.0} if t["status"] == "tied" else t
+    try:
+        frames_mod.tie = drifted
+        loose = splat.capture_task(mesh, proj)
+        assert loose["ties"]["a"]["status"] == "loose" and "off" in loose["ties"]["a"]["why"] and loose["placed"] == 2, "all loose: kept, roughly"
+    finally:
+        frames_mod.tie = real_tie
+    plan = splat.rock_plan(([-1.0, 0.0, -2.0], [3.0, 5.0, 1.0]))
+    assert plan == {"centre": [1.0, -0.5], "radius": 2.5}, plan
     # task_views reads them as the fitter wants them, shrunk
     (proj / "task.json").write_text(json.dumps(task))
     for c in cams:

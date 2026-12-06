@@ -2781,8 +2781,10 @@ mesh, and from further off a splat is shards. So the viewer (`splatBehind()`) dr
 before the mesh, without depth: the mesh is painted over it, and no blob is ever in front of the rock. Its shader is
 changed so that blobs fade out from 0.45 of the way to the bowl's wall (most of Triceratops's are beyond it, on the
 shell they started on, and hid the sharper panorama), in front of the rock's middle, and all of them as the view goes 3 to
-6 rock radii off. Round the rock a clear space is kept (`viewer.splat_clear`, 1.2 of its radius, soft-edged), where the
-bowl's ground shows. A browser that can't have its shader changed shows no splat. Tried on one capture only.
+6 rock radii off. Round the rock a clear space is kept (`viewer.splat_clear_ground`, 0.6 of its radius on the ground as
+its fit had it, soft-edged), where the bowl's ground shows. Until Dec 6 it was 1.2 of the mesh's half-diagonal and the
+wall's fade began at 0.45: the two overlapped and hid ~95% of the Crack's splat, the 3-12 m out its walk saw best. The
+wall's fade now starts at 0.8 and never inside the clear space. A browser that can't have its shader changed shows no splat. Tried on one capture only.
 
 The sharp panorama's lower edge, cut at 8 degrees below level, fades in from there up to 6 above, into the bowl's ground.
 
@@ -2890,9 +2892,12 @@ guide below), not more frames from the same places.
 
 Web photos look at the rock, so a capture can bring frames of what's around it, which needn't be exact but has to sit
 where the rock does:
-- **A walk round.** An optional step after the rock's photos: a loop two to three rock-widths out (4 to 25 m), the phone
-  pointed away from the rock and then back at it, frames taken by themselves every 30 cm or 8 degrees while it's steady
-  (SceneryWalk in app/shared). They're the tracking camera's own frames (1920 by 1080 or 1440), as the splat is fitted at
+- **A walk round.** An optional step after the rock's photos: two laps two to three rock-widths out (4 to 25 m), the
+  first facing away from the rock and the second facing it, frames taken by themselves every 30 cm or 8 degrees (or
+  0.6 s while moving) (SceneryWalk in app/shared). A rock with no mesh is sized from its photos' depths (Orbit.rockM()),
+  not taken as 2 m. A frame due waits for the phone's smear to drop under a bar that rises from the steadiness
+  setting's to 8 px over a second, and the hint says when it's holding one back: a bar fixed at 1.5 px let 4 of 90
+  walking moments through on the Crack (Dec 6), which got 131 frames over 115 m. They're the tracking camera's own frames (1920 by 1080 or 1440), as the splat is fitted at
   1000 pixels anyway, at JPEG quality 85: 200-600 of them, 50-100 MB, sent last.
 - **The turn on the spot.** The capture's first step already turns the phone all the way round; a frame for each 15
   degrees of it (PanoTurn) makes a panorama of what's too far off for a splat to place (a walk of a few metres gives no
@@ -2907,6 +2912,14 @@ photos stay as the mesh placed them, which holds the splat to the photogrammetry
 move (scene.json `refined`) and how well each kind of view is fitted (`residual`): a frame moved far, or fitted much
 worse than the photos, didn't line up. Blobs start on the mesh and on the points the tracking found (also tied), so
 they start on the ground and the trees rather than on a shell.
+
+**What the fit spends itself on, and its score** (`FIT_VERSION` 2, Dec 6). The capture's frames get 70% of the steps
+(drawn evenly, the Crack's 173 frames among 907 rock photos had 16%, and the rock's part of the splat is dropped
+anyway). Every 8th walk frame is held back and scored once the splat's fitted (lined up on it first, as fitted frames
+are): scene.json `quality.psnr`, in dB. A splat under the admin page's `viewer.splat_min_psnr` (20) isn't listed for
+visitors; the owner's viewer can ask for it. A spell tied over 3% of the rock box's size off (rms) is left out, frames
+and panorama both, unless every spell is: the Crack's first, drifted and jumped, put a ghost of the rock in its
+panorama. The fit also records the rock's place on the ground (`rock`), which the viewer's clear space goes by.
 
 **Only the capture's own.** The splat is fitted to the capture's frames and photos alone, all CC BY, so it's shown
 whatever the site's texture setting (scene.json `sources: capture`); a splat fitted from web photos is still shown only
@@ -2926,6 +2939,10 @@ out where they overlap (gain compensation), and they're blended by levels of det
 across a seam, fine detail comes from one frame, so nothing ghosts. Captures with older panoramas are fitted again at
 the server's start (`pano_outdated()`). What it can't fix is the parallax itself: a boulder 5 m off sits in different
 directions from the two spots, so detail may still not continue across the seam.
+
+Since Dec 6 (`PANO_VERSION` 3) the rock a frame leaves out is its mesh's own outline from where the frame was taken (the
+mesh's points in the rock's box, by direction), not rays through the box: both of the Crack's turns stood inside the
+box's corners, so every frame of them was left out but those of a badly tied spell, whose ghost of the rock that was.
 
 ### The ground by a capture's mesh (`backend/ground.py`)
 

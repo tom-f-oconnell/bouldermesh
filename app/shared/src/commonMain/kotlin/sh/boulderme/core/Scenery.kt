@@ -11,11 +11,15 @@ import kotlin.math.min
 /**
  * What's around the rock, for the site to draw behind its mesh (a Gaussian splat, fitted on the server: backend/splat.py),
  * which needn't be exact but has to sit where the rock does: frames taken while walking a loop a few rock-widths out,
- * looking away from the rock and back at it, in the same tracking as the rock's own photos, which is what places them.
+ * in the same tracking as the rock's own photos, which is what places them.
  *
- * The loop is split into SECTORS by bearing from the rock's middle; each sector wants a frame looking out and one
- * looking in. Frames are taken as the phone moves (every STEP_M or TURN_DEG), not only for a sector still to fill: a
- * splat wants many overlapping views. All in the tracking's world, +Y up.
+ * Two laps: the first facing away from the rock, the second facing it. The loop is split into SECTORS by bearing from the
+ * rock's middle, each lap filling them in turn. Frames are taken as the phone moves (every STEP_M or TURN_DEG, or EVERY_S
+ * while it's moving at all), not only for a sector still to fill: a splat wants many overlapping views.
+ *
+ * A frame due is taken at the first moment the phone's smear is under a bar that starts at the steadiness setting's and
+ * rises to LOOSEST_PX over SETTLE_S: walking, the smear was a median 6 px, and a bar fixed at 1.5 px let only 4 of 90
+ * moments through on the Crack (Dec 6, 2026), which got a third of the frames meant. All in the tracking's world, +Y up.
  *
  * @param centre the rock's middle; rockM: about how far its sides are from that, in metres.
  */
@@ -24,15 +28,23 @@ class SceneryWalk(val centre: Vec3, rockM: Double) {
     /** About how far out to walk. */
     val ringM: Double = (this.rockM * 2.5).coerceIn(4.0, 25.0)
     val nearestM: Double = max(this.rockM * 1.2, 2.0)
+    /** Further than this, a hint asks to come back nearer (frames are still taken). */
+    val farM: Double = ringM * 2
     val outDone = BooleanArray(SECTORS)
     val inDone = BooleanArray(SECTORS)
     private var last: CameraPose? = null
     private var lastT = -1e9
+    private var dueAt: Double? = null       // when a frame fell due and hasn't been taken yet
     var frames = 0
+        private set
+    /** Why a frame due isn't taken yet ("steady": the phone's turning), or null. */
+    var holding: String? = null
         private set
 
     val total: Int get() = 2 * SECTORS
     val done: Int get() = outDone.count { it } + inDone.count { it }
+    /** The lap being walked: 1 facing away from the rock, until every sector has a frame that way; then 2, facing it. */
+    val lap: Int get() = if (outDone.all { it }) 2 else 1
 
     private fun flat(v: Vec3) = Vec3(v.x, 0.0, v.z)
     fun sectorOf(p: Vec3): Int {
@@ -47,48 +59,71 @@ class SceneryWalk(val centre: Vec3, rockM: Double) {
         return if (out.norm < 0.5 || f.norm < 0.5) 0.0 else out dot f
     }
 
-    private fun inRange(pose: CameraPose) = distance(pose.centre) >= nearestM && distance(pose.centre) <= ringM * 2.5
+    private fun inRange(pose: CameraPose) = distance(pose.centre) >= nearestM && distance(pose.centre) <= max(ringM * 4, MOST_M)
 
-    /** Whether to take a frame from here now: far enough out, steady, and moved or turned enough since the last. */
-    fun wanted(pose: CameraPose, t: Double, steady: Boolean): Boolean {
-        if (!steady || !inRange(pose) || frames >= MOST || t - lastT < MIN_GAP_S) return false
-        val was = last ?: return true
-        return was.centre.distance(pose.centre) >= STEP_M || angleDeg(was.forward, pose.forward) >= TURN_DEG
+    /** The most smear (pixels) a frame due for `waitedS` may have, as `steadiness` starts it. */
+    fun barPx(waitedS: Double, steadiness: Steadiness): Double {
+        val from = steadiness.gatePx?.let { max(it, FIRST_PX) } ?: LOOSEST_PX
+        return from + (LOOSEST_PX - from) * (waitedS / SETTLE_S).coerceIn(0.0, 1.0)
+    }
+
+    /**
+     * Whether to take a frame from here now: far enough out, moved or turned enough since the last (or a while since it,
+     * moving), and the phone's smear (`blurPx`) under the bar for how long the frame's been due.
+     */
+    fun wanted(pose: CameraPose, t: Double, blurPx: Double, steadiness: Steadiness = Steadiness.RELAXED): Boolean {
+        if (!inRange(pose) || frames >= MOST || t - lastT < MIN_GAP_S) { dueAt = null; holding = null; return false }
+        val was = last
+        val due = was == null || was.centre.distance(pose.centre) >= STEP_M || angleDeg(was.forward, pose.forward) >= TURN_DEG ||
+            (t - lastT >= EVERY_S && was.centre.distance(pose.centre) >= STEP_M / 4)
+        if (!due) { dueAt = null; holding = null; return false }
+        val since = dueAt ?: t.also { dueAt = it }
+        if (blurPx > barPx(t - since, steadiness)) { holding = "steady"; return false }
+        holding = null
+        return true
     }
 
     /** Counts a frame taken from here. */
     fun add(pose: CameraPose, t: Double) {
-        last = pose; lastT = t; frames++
+        last = pose; lastT = t; frames++; dueAt = null; holding = null
         if (!inRange(pose)) return
         val s = sectorOf(pose.centre); val o = outward(pose)
         if (o >= COS_FACING) outDone[s] = true else if (o <= -COS_FACING) inDone[s] = true
     }
 
     /**
-     * What to do next, in words, with the way to go across the screen: further out, round to the next sector still
-     * wanted, or turned to face out (or in) as that sector wants.
+     * What to do next, in words, with the way to go across the screen: further out or back nearer, turned to face out (the
+     * first lap) or in (the second) if it isn't, or round to the nearest sector the lap still wants. Each says how many
+     * frames are in, and when the phone's turning holds one back.
      */
     fun hint(pose: CameraPose, uprightDeg: Int): Hint {
         val d = distance(pose.centre)
-        if (d < nearestM) return Hint(Hint.Kind.BACK, "Walk further from the rock: about ${metres(ringM)} out", moveM = ringM - d)
-        if (done >= total) return Hint(Hint.Kind.DONE, "All round, out and in: that's the scenery. Finish, or carry on for more.")
-        val here = sectorOf(pose.centre); val o = outward(pose)
-        if (!outDone[here] && o < COS_FACING && (inDone[here] || o > -COS_FACING)) return Hint(Hint.Kind.TURN, "Turn to face away from the rock, and walk slowly round")
-        if (!inDone[here] && outDone[here] && o > -COS_FACING) return Hint(Hint.Kind.TURN, "Now face the rock from here, then walk on round")
-        // the nearest sector still wanted, round the loop: which way across the screen
+        val count = " · $frames frame${if (frames == 1) "" else "s"}" + if (holding == "steady") ", hold the phone steadier" else ""
+        if (d < nearestM) return Hint(Hint.Kind.BACK, "Walk further from the rock: about ${metres(ringM)} out$count", moveM = ringM - d)
+        if (done >= total) return Hint(Hint.Kind.DONE, "Both laps done: that's the scenery. Finish, or carry on for more.$count")
+        if (d > farM) return Hint(Hint.Kind.GO, "Come back nearer the rock: about ${metres(ringM)} out$count", moveM = d - ringM)
+        val o = outward(pose)
+        val lapNow = lap
+        if (lapNow == 1 && o < COS_FACING) return Hint(Hint.Kind.TURN, "Lap 1 of 2: face away from the rock and walk slowly round it$count")
+        if (lapNow == 2 && o > -COS_FACING) return Hint(Hint.Kind.TURN, "Lap 2 of 2: face the rock and walk slowly round it$count")
+        val want = if (lapNow == 1) outDone else inDone
+        val here = sectorOf(pose.centre)
+        // the nearest sector the lap still wants, round the loop: which way across the screen
         var best = -1; var bestSteps = SECTORS
-        for (k in 1 until SECTORS) for (sgn in intArrayOf(1, -1)) {
+        for (k in 0 until SECTORS) for (sgn in intArrayOf(1, -1)) {
             val s = ((here + sgn * k) % SECTORS + SECTORS) % SECTORS
-            if ((!outDone[s] || !inDone[s]) && k < bestSteps) { best = s; bestSteps = k }
+            if (!want[s] && k < bestSteps) { best = s; bestSteps = k }
         }
-        if (best < 0) return Hint(Hint.Kind.NONE, "Walk slowly round the rock, ${metres(ringM)} or so out")
+        val left = want.count { !it }
+        val lapWords = "Lap $lapNow of 2, ${if (lapNow == 1) "facing away" else "facing the rock"}: walk slowly round, ${metres(ringM)} or so out"
+        if (best < 0 || bestSteps == 0) return Hint(Hint.Kind.NONE, "$lapWords ($left of $SECTORS to go)$count")
         val a = (best + 0.5) * 2 * PI / SECTORS
         val spot = centre + Vec3(kotlin.math.sin(a), 0.0, kotlin.math.cos(a)) * max(d, nearestM)
         val c = pose.rot.conj().rotate(spot - pose.centre)
         val (sx, sy) = Coverage.toScreen(c.x, c.y, uprightDeg)
         val n = hypot(sx, sy).let { if (it > 1e-9) it else 1.0 }
         val word = if (c.z < 0 && abs(sx) < abs(c.z)) "behind you" else if (sx >= 0) "to the right" else "to the left"
-        return Hint(Hint.Kind.GO, "Walk slowly round, ${metres(ringM)} or so out: more to see $word (${done} of $total)", turnX = sx / n, turnY = -sy / n,
+        return Hint(Hint.Kind.GO, "$lapWords: more to see $word ($left of $SECTORS to go)$count", turnX = sx / n, turnY = -sy / n,
             moveM = spot.distance(pose.centre))
     }
 
@@ -98,8 +133,13 @@ class SceneryWalk(val centre: Vec3, rockM: Double) {
         const val SECTORS = 16
         const val STEP_M = 0.3
         const val TURN_DEG = 8.0
-        const val MIN_GAP_S = 0.4
+        const val EVERY_S = 0.6         // a frame this long after the last, if the phone's moved at all
+        const val MIN_GAP_S = 0.25
+        const val FIRST_PX = 1.5        // the least smear bar a frame due starts at (strict's 1 px is for the rock's photos)
+        const val LOOSEST_PX = 8.0      // the most smear a frame due is taken with, after SETTLE_S: at the fit's half size, 4 px
+        const val SETTLE_S = 1.0
         const val MOST = 600            // frames a walk takes at most: about 100 MB
+        const val MOST_M = 30.0         // nor further than this (or 4 rings) out: a walk past the rock's neighbours
         val COS_FACING = kotlin.math.cos(55 * PI / 180)
     }
 }

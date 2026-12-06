@@ -272,9 +272,24 @@ class Orbit(private val start: Vec3, val sectors: Int = 12, private val others: 
         return pose.centre.distance(was.centre) >= STEP * off || angleDeg(pose.forward, was.forward) >= TURN_DEG
     }
 
+    private val reach = ArrayList<Pair<Vec3, Double>>()     // each photo's place and how far off what it showed was, where known
+
+    /**
+     * About how far the rock's sides are from its middle: where photos were taken, less how far off what they showed
+     * was (the median of those with a depth, at least ROCK_FROM of them), for the walk round it for its scenery. Null
+     * without enough to go by.
+     */
+    fun rockM(): Double? {
+        if (reach.size < ROCK_FROM) return null
+        val c = centre
+        val r = reach.map { (p, d) -> hypot(p.x - c.x, p.z - c.z) - d }.sorted()
+        return r[r.size / 2].coerceIn(0.5, 15.0)
+    }
+
     /** Counts a photo kept. `depthM`: how far off what it shows is, if known (for a lap's stop). Returns what it helped with. */
     fun add(pose: CameraPose, depthM: Double? = null): List<String> {
         val helped = ArrayList<String>()
+        if (depthM != null && !spotsOnly && !sweep) reach.add(pose.centre to depthM)
         val r = active
         if (spotsOnly) for (s in spots) if (passing(pose, s)) { s.views.add(pose.centre - s.p); if (s.id !in helped) helped.add(s.id) }
         lap?.let { it.add(pose, depthM); helped.add("stop${it.stopCount}") }
@@ -461,6 +476,7 @@ class Orbit(private val start: Vec3, val sectors: Int = 12, private val others: 
 
     companion object {
         const val SECTOR_SHOTS = 2          // photos from a sector for it to count
+        const val ROCK_FROM = 5             // photos with a depth before rockM() goes by them
         const val LAP_SPOT_M = 1.5          // a lap's marked spot is asked for in words only from within this (arm's reach, a step)
         const val STEP = 0.10               // of how far off the rock is: moved this far since the last photo, another is worth it
         const val TURN_DEG = 8.0            // or turned this far

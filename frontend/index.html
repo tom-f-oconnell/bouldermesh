@@ -1148,6 +1148,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
           <label><input type="checkbox" data-k="near"> Fade nearer than rock</label>
           <label><input type="checkbox" data-k="far"> Fade far views, from <input type="number" data-k="farA" step="0.5" min="0" max="100"> to <input type="number" data-k="farB" step="0.5" min="0" max="100"></label>
           <label title="The splat alone, faded as set here: no mesh, backdrop or anything else drawn"><input type="checkbox" data-k="only"> Splat only</label>
+          <label id="splatpoor" hidden title="This mesh's splat draws the frames held back from its fit poorly (under the admin page's least), so it isn't shown to others: show it to you all the same"><input type="checkbox" data-k="poor"> Poor splat too (<span class="db"></span>)</label>
           <button class="sm sec" id="splattunereset">Reset</button></span>
       </div>
       <div id="vcorner">
@@ -4544,13 +4545,19 @@ let splatOn = true; try { splatOn = localStorage.getItem('bm_splat') !== '0'; } 
 // To merge with the blurred bowl, its blobs fade out towards the bowl's wall (with no bowl, as far out as one would be);
 // so do those nearer the view than the rock, which would be smears beside it, and all of them as the view goes
 // much further off than a capture's photos are, from where a splat is shards. And a clear space is kept round the rock
-// (the admin page's viewer.splat_clear, in times the rock's own radius). All in the mesh's own frame.
-const SPLAT_TUNE = { wallA: 0.45, wallB: 1.0, near: true, far: true, farA: 3, farB: 6 };   // as it fades for everyone
+// (the admin page's viewer.splat_clear_ground, in times the rock's radius on the ground, as its fit had the rock:
+// splat_rock in the list; before those, the mesh's own half-diagonal, which differed from copy to copy). All in the
+// mesh's own frame. A splat that draws its held-back frames poorly (splat_poor) isn't listed as one: the owner can ask for it.
+// The wall's fade starts at 0.8 since Dec 6, 2026 (was 0.45: with the clear space it hid ~95% of the Crack's splat, the
+// 3-12 m out its walk saw best), and never inside the clear space (splatBehind()).
+const SPLAT_TUNE = { wallA: 0.8, wallB: 1.0, near: true, far: true, farA: 3, farB: 6 };   // as it fades for everyone
 let splatTune = {}; try { splatTune = JSON.parse(localStorage.getItem('bm_splattune') || '{}') || {}; } catch {}   // the owner's own trial
 const tune = k => isOwner() && splatTune[k] !== undefined ? splatTune[k] : SPLAT_TUNE[k];
 // the owner's "Splat only": the splat drawn alone, faded as set, to see what the fading does
 const splatOnly = () => isOwner() && !!splatTune.only && !!splat?.mat;
-const splatClear = () => isOwner() && splatTune.clear !== undefined ? splatTune.clear : statusCache?.splat_clear ?? 1.2;
+const splatClear = () => isOwner() && splatTune.clear !== undefined ? splatTune.clear : statusCache?.splat_clear ?? 0.6;
+// a mesh's splat to load: listed, or poor and the owner asked for those too
+const splatListed = id => !!meshesById[id]?.splat || (isOwner() && !!splatTune.poor && meshesById[id]?.splat_poor != null);
 function applySplatTune(){
   const u = splat?.mat?.uniforms;
   if (!u?.wallA) return;
@@ -4570,10 +4577,14 @@ function showSplatTune(){
   // "Splat only" can only show a splat that's drawn: say why not, rather than a box that does nothing
   const only = $('#splattune input[data-k="only"]'), lab = only.parentElement;
   lab.dataset.title ??= lab.title;
-  const why = splat?.mat ? '' : splat ? 'its splat is still loading' : !meshesById[shownMesh]?.splat ? 'this mesh has no splat (or it is hidden for everyone)'
+  const why = splat?.mat ? '' : splat ? 'its splat is still loading' : !splatListed(shownMesh) ? (meshesById[shownMesh]?.splat_poor != null
+    ? 'its splat is poor (tick "Poor splat too")' : 'this mesh has no splat (or it is hidden for everyone)')
     : !splatOn ? 'the Splat button is off' : bgMode !== 'scene' ? "the background isn't Scene" : "its splat isn't loaded (yet, or it wouldn't load)";
   only.disabled = !!why; lab.classList.toggle('off', !!why);
   lab.title = why ? `Nothing to show alone: ${why}` : lab.dataset.title;
+  const poor = meshesById[shownMesh]?.splat_poor;
+  const poorEl = $('#splatpoor');
+  if (poorEl) { poorEl.hidden = poor == null; if (poor != null) poorEl.querySelector('.db').textContent = `${poor.toFixed(1)} dB`; }
 }
 $('#splattune').addEventListener('input', ev => {
   const i = ev.target, k = i.dataset.k;
@@ -4581,6 +4592,7 @@ $('#splattune').addEventListener('input', ev => {
   if (i.type === 'checkbox') splatTune[k] = i.checked;
   else if (i.value !== '' && isFinite(+i.value)) splatTune[k] = +i.value;
   try { localStorage.setItem('bm_splattune', JSON.stringify(splatTune)); } catch {}
+  if (k === 'poor') applyScene();
   applySplatTune(); woke();
 });
 // in the middle of the bottom row where it fits between its two ends, else over the row, across the middle
@@ -4613,11 +4625,12 @@ $('#splattunereset').addEventListener('click', () => {
 });
 const SPLAT_AT = 'vColor = uintToRGBAVec(sampledCenterColor.r);';     // in GaussianSplats3D's vertex shader (0.4.7, as imported)
 function splatBehind(m, id){
-  const mat = m?.material, b = meshesById[id]?.bowl;
+  const mat = m?.material, b = meshesById[id]?.bowl, rock = meshesById[id]?.splat_rock;
   if (!mat?.vertexShader.includes(SPLAT_AT)) throw new Error("its blobs can't be drawn behind the rock");
   const box = mainBox(current), inv = new THREE.Matrix4().copy(current.matrixWorld).invert();
   const mid = box.getCenter(new THREE.Vector3()).applyMatrix4(inv);
-  const half = box.getSize(new THREE.Vector3()).length() / 2 * inv.getMaxScaleOnAxis();
+  let half = box.getSize(new THREE.Vector3()).length() / 2 * inv.getMaxScaleOnAxis();
+  if (rock?.radius > 0) { mid.x = rock.centre[0]; mid.z = rock.centre[1]; half = rock.radius; }     // as its fit had it, whichever copy is shown
   Object.assign(mat.uniforms, { clear: { value: splatClear() }, rockMid: { value: mid }, rockHalf: { value: half }, wall: { value: b ? b.radius : half * 3 },
     wallMid: { value: b ? new THREE.Vector2(...b.centre) : new THREE.Vector2(mid.x, mid.z) },
     wallA: { value: SPLAT_TUNE.wallA }, wallB: { value: SPLAT_TUNE.wallB }, nearOn: { value: 1 }, farA: { value: SPLAT_TUNE.farA }, farB: { value: SPLAT_TUNE.farB } });
@@ -4625,8 +4638,10 @@ function splatBehind(m, id){
     + 'uniform float wallA; uniform float wallB; uniform float nearOn; uniform float farA; uniform float farB;\nvoid main')
     .replace(SPLAT_AT, SPLAT_AT + `
       { float out_ = length(splatCenter.xz - wallMid) / wall;
+        // the wall's fade never starts inside the clear space round the rock (with both, ~95% of the Crack's was hidden)
+        float wa = max(wallA, (clear * 1.2 * rockHalf + length(wallMid - rockMid.xz)) / wall), wb = max(wallB, wa + 0.05);
         float rockZ = -(modelViewMatrix * vec4(rockMid, 1.0)).z, unit = length(modelViewMatrix[0].xyz);
-        vColor.a *= (1.0 - smoothstep(wallA, wallB, out_)) * mix(1.0, smoothstep(rockZ - rockHalf * unit, rockZ, -viewCenter.z), nearOn);
+        vColor.a *= (1.0 - smoothstep(wa, wb, out_)) * mix(1.0, smoothstep(rockZ - rockHalf * unit, rockZ, -viewCenter.z), nearOn);
         float off_ = length((modelViewMatrix * vec4(rockMid, 1.0)).xyz) / (rockHalf * unit);
         vColor.a *= 1.0 - smoothstep(farA, farB, off_);
         if (clear > 0.0) vColor.a *= smoothstep(clear * 0.8, clear * 1.2, length(splatCenter.xz - rockMid.xz) / rockHalf);
@@ -4644,7 +4659,7 @@ function sceneLoad(text){
   if (text) n.querySelector('.txt').textContent = text;
 }
 async function loadSplat(){
-  const id = shownMesh, want = splatOn && bgMode === 'scene' && !!id && !!meshesById[id]?.splat;
+  const id = shownMesh, want = splatOn && bgMode === 'scene' && !!id && splatListed(id);
   if (splat && (!want || splat.id !== id)) { if (splat.viewer) { scene.remove(splat.viewer); splat.viewer.dispose?.(); } splat = null; sceneLoad(''); }
   showSplatTune();
   if (!want || splat) return;

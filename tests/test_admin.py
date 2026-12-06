@@ -63,7 +63,7 @@ with tempfile.TemporaryDirectory() as td:
     for bad, text in (({"nope": 1}, "no setting"), ({"site.textures": "some"}, "one of"), ({"compute.local_workers": 9}, "from 0 to 4"),
                       ({"compute.aws.spot": "yes"}, "true or false"), ({"compute.remote_workers": 1.5}, "whole number"),
                       ({"storage.cap_gb": "lots"}, "a number"), ({"storage.cap_gb": -2.5}, "from 0"), ({"site.map_km": 0}, "from 0.05"),
-                      ({"viewer.splat_clear": 11}, "from 0")):
+                      ({"viewer.splat_clear_ground": 11}, "from 0")):
         must_raise(lambda: s.update(bad), ValueError, text)
     assert s.get("compute.local_workers") == 1, "nothing saved from a bad update"
     cores = os.cpu_count() or 1

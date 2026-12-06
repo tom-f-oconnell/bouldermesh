@@ -430,7 +430,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
                     val (lo, hi) = g.bounds()
                     SceneryWalk(fit.apply((lo + hi) / 2.0), kotlin.math.hypot(hi.x - lo.x, hi.z - lo.z) / 2 * fit.scale)
                 }
-                orb != null -> SceneryWalk(orb.centre, ORBIT_ROCK_M)
+                orb != null -> SceneryWalk(orb.centre, orb.rockM() ?: ORBIT_ROCK_M)
                 else -> return "Line the mesh up with the rock first."
             }
         }
@@ -1224,7 +1224,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
                 val w = walk!!
                 val h = w.hint(pose, uprightDeg)
                 lastHint = h
-                val grab = if (!grabbing && w.wanted(pose, t, sceneryBlurPx(gyroRadS, exposureS, pose.lens.fx) <= STEADY_SCENERY_PX)) "walk" else null
+                val grab = if (!grabbing && w.wanted(pose, t, sceneryBlurPx(gyroRadS, exposureS, pose.lens.fx), session.steadiness)) "walk" else null
                 if (grab != null) grabbing = true
                 ui = base.copy(text = h.text, turnX = h.turnX, turnY = h.turnY, total = w.total, done = w.done, canSkip = false, target = "", canCard = false)
                 return FlowOut(ui, session.fit, false, 0.3f, null, emptyList(), false, grab = grab)
@@ -1441,7 +1441,8 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         const val SEEN_DEPTH_LEAST = 8      // (fewer than this many of its points in the frame)
         const val SEEN_LINES_WITHIN = 0.1   // seenLinesWithin, unless the app says: a tenth of the picture's shorter side
         const val SEEN_LINES_LEAST = 4      // with fewer matches agreeing than this, how near the mesh is goes by all the matches
-        const val ORBIT_ROCK_M = 2.0        // how far a rock with no mesh is taken to reach from its middle, for the walk round it
+        const val ORBIT_ROCK_M = 2.0        // how far a rock with no mesh is taken to reach from its middle, for the walk round it,
+                                            // when its photos don't say (Orbit.rockM())
         const val SPAN_S = 5.0              // how often how frames are coming is logged
         const val LEVEL_SPREAD_MOST = 0.4   // degrees the directions of a turn on the spot may disagree by, for it to be believed, at first
         /** What that can be set to (looser(), stricter()): down then likely within LevelTurn.ERROR_PER_SPREAD times as much. */

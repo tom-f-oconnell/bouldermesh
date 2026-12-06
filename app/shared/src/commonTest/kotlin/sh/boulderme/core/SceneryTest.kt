@@ -16,23 +16,33 @@ class SceneryTest {
         assertTrue(w.ringM == 5.0 && w.nearestM == 2.4)
         val close = facing(Vec3(0.0, 1.5, 1.5), Vec3(0.0, 0.0, 1.0))
         assertEquals(Hint.Kind.BACK, w.hint(close, 90).kind)
-        assertTrue(!w.wanted(close, 1.0, true), "too near the rock for the scenery")
+        assertTrue(!w.wanted(close, 1.0, 0.0), "too near the rock for the scenery")
         val out = facing(Vec3(0.0, 1.5, 5.0), Vec3(0.0, 0.0, 1.0))
-        assertTrue(w.outward(out) > 0.99 && w.wanted(out, 1.0, true) && !w.wanted(out, 1.0, false))
+        assertTrue(w.outward(out) > 0.99 && w.wanted(out, 1.0, 0.5))
         w.add(out, 1.0)
         val s = w.sectorOf(out.centre)
-        assertTrue(w.outDone[s] && !w.inDone[s] && w.done == 1)
-        assertTrue(!w.wanted(out, 1.2, true), "not again without moving or turning")
-        assertTrue(w.wanted(facing(Vec3(0.35, 1.5, 5.0), Vec3(0.0, 0.0, 1.0)), 1.5, true), "moved a step")
-        // facing out there: now to face the rock from it
-        assertTrue("face the rock" in w.hint(out, 90).text)
+        assertTrue(w.outDone[s] && !w.inDone[s] && w.done == 1 && w.lap == 1)
+        assertTrue(!w.wanted(out, 1.3, 0.0), "not again without moving or turning")
+        // moved a step but turning: held back a moment, then taken once the bar has risen past its smear
+        val step = facing(Vec3(0.35, 1.5, 5.0), Vec3(0.0, 0.0, 1.0))
+        assertTrue(!w.wanted(step, 1.5, 5.0, Steadiness.RELAXED) && w.holding == "steady", "too smeared at first")
+        assertTrue("steadier" in w.hint(step, 90).text)
+        assertTrue(w.wanted(step, 2.2, 5.0, Steadiness.RELAXED), "the bar rises while it's due")
+        assertTrue(!w.wanted(facing(Vec3(0.7, 1.5, 5.0), Vec3(0.0, 0.0, 1.0)), 2.3, 9.0), "never past the loosest")
+        assertTrue(w.barPx(0.0, Steadiness.STRICT) == SceneryWalk.FIRST_PX && w.barPx(5.0, Steadiness.STRICT) == SceneryWalk.LOOSEST_PX)
+        // the first lap faces away: facing the rock in it, it asks to turn round
         val back = facing(Vec3(0.0, 1.5, 5.0), Vec3(0.0, 0.0, -1.0))
-        assertTrue(w.outward(back) < -0.99)
-        w.add(back, 2.0)
-        assertTrue(w.inDone[s])
-        // then round to the next sector, by an arrow across the screen
-        val next = w.hint(back, 90)
-        assertTrue(next.kind == Hint.Kind.GO && "round" in next.text && kotlin.math.hypot(next.turnX, next.turnY) > 0.9, next.toString())
+        assertTrue(w.outward(back) < -0.99 && "face away" in w.hint(back, 90).text)
+        // then round to the next sector, by an arrow across the screen, with how many frames are in
+        val next = w.hint(out, 90)
+        assertTrue(next.kind == Hint.Kind.GO && "Lap 1 of 2" in next.text && "1 frame" in next.text && kotlin.math.hypot(next.turnX, next.turnY) > 0.9, next.toString())
+        // too far out: back nearer (frames still taken there)
+        val far = facing(Vec3(0.0, 1.5, 12.0), Vec3(0.0, 0.0, 1.0))
+        assertTrue("nearer" in w.hint(far, 90).text && w.wanted(far, 9.0, 0.0))
+        // once every sector has a frame facing away, the second lap faces the rock
+        for (k in 0 until SceneryWalk.SECTORS) w.outDone[k] = true
+        assertTrue(w.lap == 2 && "face the rock" in w.hint(out, 90).text)
+        assertTrue("Lap 2 of 2" in w.hint(back, 90).text)
     }
 
     @Test fun aPanoramaFromTheTurn() {

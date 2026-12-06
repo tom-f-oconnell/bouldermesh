@@ -9070,7 +9070,7 @@ def timings_existing_meshes() -> None:
 _mesh_rows: dict[str, tuple] = {}
 MESH_ROW_TTL = 600
 MESH_ROW_FIELDS = ("texture", "cleanup", "orientation", "sources", "uploads", "beta", "beta_public", "marked", "scale", "tie", "cameras_kept", "timings",
-                   "metrics", "check", "splat", "pano", "bowl", "ground", "scene_has", "scene_hidden", "pack", "v", "thumb", "view")
+                   "metrics", "check", "splat", "splat_poor", "splat_rock", "pano", "bowl", "ground", "scene_has", "scene_hidden", "pack", "v", "thumb", "view")
 
 
 def _mesh_stamp(mid: str) -> tuple:
@@ -9142,7 +9142,7 @@ def named_uploads(sources: dict | None, editor: bool, users: dict) -> dict | Non
 def mesh_files_fields(r: dict) -> None:
     """Fill a mesh's row (from the meshes table) with what's read from its files: MESH_ROW_FIELDS, kept (_mesh_rows)."""
     st = settings()
-    key = (_mesh_stamp(r["id"]), st.get("site.textures"), st.get("viewer.preview_faces"), st.get("viewer.splats_no_walk"), r.get("adds_to"), r.get("replaced_by"),
+    key = (_mesh_stamp(r["id"]), st.get("site.textures"), st.get("viewer.preview_faces"), st.get("viewer.splats_no_walk"), st.get("viewer.splat_min_psnr"), r.get("adds_to"), r.get("replaced_by"),
            r.get("filename"), r.get("source"), r.get("hidden"), r.get("awaits_approval"))
     got = _mesh_rows.get(r["id"])
     if got and got[0] == key and time.time() - got[1] < MESH_ROW_TTL:
@@ -9182,6 +9182,10 @@ def mesh_files_fields(r: dict) -> None:
         print(f"error: mesh {r['id']}'s model check: {type(e).__name__}: {e}", flush=True)
     r["splat"], r["pano"], r["bowl"] = scene_parts(r["id"], r.get("texture"), st)
     r["scene_has"] = {"splat": r["splat"], "panorama": bool(r["pano"] or r["bowl"])}      # whether there's any, hidden or not
+    # its splat's score, under the least shown (for the owner's viewer to ask for it all the same), and where its fit
+    # had the rock (the viewer's clear space round it)
+    r["splat_poor"] = splat_poor(r["id"], st) if splat_mod.source(MESHES / r["id"]) else None
+    r["splat_rock"] = splat_mod.quality(MESHES / r["id"])["rock"] if r["splat"] or r["splat_poor"] is not None else None
     r["scene_hidden"] = hidden_scene(r["id"])
     if r["scene_hidden"]["splat"]:
         r["splat"] = False
@@ -14190,7 +14194,7 @@ def scenery_done(pid: str) -> tuple[dict, int]:
 def sceneries_left() -> int:
     """At the start: captures whose scenery has all come and whose mesh is made, with none fitted or found unfit for
     that mesh (the queue isn't kept over a restart, and a fit that failed may go now), or whose panorama was stitched
-    as panorama() no longer does (pano_outdated()), queued again, and those asked for on the admin page
+    or fitted, as fit_views() and panorama() no longer do (splat.outdated()), queued again, and those asked for on the admin page
     (SCENERY_ASKED) first, as they were. A machine still on one when the server stopped is taken up from
     (pullwork.LASTING). How many."""
     n = 0
@@ -14205,7 +14209,7 @@ def sceneries_left() -> int:
         mid = proj and proj["status"] == "done" and proj["mesh_id"]
         if not mid or not (MESHES / mid / "cameras.json").exists():
             continue
-        if pano_outdated(mid):
+        if splat_mod.outdated(MESHES / mid):
             queue_scenery(pid)
             n += 1
             continue
@@ -14219,16 +14223,6 @@ def sceneries_left() -> int:
             queue_scenery(pid)
             n += 1
     return n
-
-
-def pano_outdated(mid: str) -> bool:
-    """Whether a mesh's fitted scenery has a panorama stitched before splat.PANO_VERSION (only those are fitted again:
-    the panorama's frames aren't kept apart from the fit's)."""
-    try:
-        pano = json.loads((MESHES / mid / splat_mod.RECORD).read_text()).get("pano")
-    except (OSError, ValueError, AttributeError):
-        return False
-    return isinstance(pano, dict) and (MESHES / mid / splat_mod.PANO_FILE).exists() and (pano.get("version") or 1) < splat_mod.PANO_VERSION
 
 
 def queue_scenery(pid: str, mid: str | None = None, prio: float | None = None) -> None:
@@ -22151,7 +22145,7 @@ class Handler(BaseHTTPRequestHandler):
                                        "known_objects": {k: v[2] for k, v in scale_mod.KNOWN.items()},
                                        "opencv": _has("cv2"), "pillow": _has("PIL"),
                                        "policy": {"textures": settings().get("site.textures"), "sources": settings().get("site.sources")},
-                                       "map_km": settings().get("site.map_km"), "splat_clear": settings().get("viewer.splat_clear"), "via_links": settings().get("site.via_links"),
+                                       "map_km": settings().get("site.map_km"), "splat_clear": settings().get("viewer.splat_clear_ground"), "via_links": settings().get("site.via_links"),
                                        "donate_url": settings().get("site.donate_url") or None,   # the "?" tab's Donate button
                                        # the volunteers' page, for the header's Volunteer button, where this server takes them
                                        "volunteer_url": VOLUNTEER_URL if VOLUNTEER_PORT else None,
@@ -24201,9 +24195,17 @@ def scene_parts(mid: str, mode: str | None, st: dict | None = None) -> tuple[boo
     st = st if st is not None else settings()
     scene = mode == "full" or scene_free(mid)
     came = splat_mod.source(MESHES / mid)
-    splat = bool(scene and (came == "walk" or came and st.get("viewer.splats_no_walk")))
+    splat = bool(scene and (came == "walk" or came and st.get("viewer.splats_no_walk")) and splat_poor(mid, st) is None)
     pano = bool(scene and (MESHES / mid / splat_mod.PANO_FILE).exists())
     return splat, pano, bowl_shown(mid) if mode == "full" else None
+
+
+def splat_poor(mid: str, st: dict | None = None) -> float | None:
+    """A mesh's splat's score (splat.quality(): dB its held-back frames are drawn at) if that's under the admin page's
+    viewer.splat_min_psnr, which shows it to the owner alone; else None."""
+    psnr = splat_mod.quality(MESHES / mid)["psnr"]
+    least = (st if st is not None else settings()).get("viewer.splat_min_psnr")
+    return psnr if isinstance(psnr, (int, float)) and least and psnr < least else None
 
 
 def thumb_scene(mid: str, mode: str | None) -> str:

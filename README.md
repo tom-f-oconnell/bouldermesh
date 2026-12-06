@@ -848,7 +848,8 @@ it's shown only where the site shows all its textures. Around a mesh with a spla
 *Splats: Hide* leaves it out (they show by default). *This mesh, for everyone*, in the same menu, hides the mesh in view's
 splat or its panorama (sharp and blurred) from everyone: for editors on any mesh, and for an account on one made from its
 own upload alone (not one its photos were joined with others' for). The admin page's Changes can put it back. The admin page sets how far from the rock splats start
-(`viewer.splat_clear`, in times its radius: 1.2), and whether splats made without a
+(`viewer.splat_clear_ground`, in times its radius on the ground: 0.6), which splats are too poor to show visitors
+(`viewer.splat_min_psnr`: those drawing their held-back frames under 20 dB; the owner's viewer can still show them), and whether splats made without a
 capture's scenery walk show (`viewer.splats_no_walk`, on), saying how many there are. Fitting splats is off (`SPLATS=1` turns it on for new meshes, and `python3 cli.py splat <mesh_id>` fits one),
 as it needs CUDA builds of torch and gsplat, and the few photos most meshes are placed from make poor ones: design.md,
 "Scenes around meshes". A splat is learnt from all of a mesh's photos, so it's shown only where the site shows all its textures.

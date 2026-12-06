@@ -89,12 +89,26 @@ asked.clear()
 server.run_scenery(PID)
 assert asked["mesh"] == SHOWN and asked["prio"] != server.PRIO_NEXT, asked
 
-# a panorama stitched before splat.PANO_VERSION: the capture is fitted again at the start; one stitched now isn't
+# a panorama stitched before splat.PANO_VERSION, or a fit before FIT_VERSION: the capture is fitted again at the start;
+# one done now isn't
 assert server.sceneries_left() == 0
+outdated = lambda mid: server.splat_mod.outdated(server.MESHES / mid)  # noqa: E731
 (server.MESHES / SHOWN / server.splat_mod.PANO_FILE).write_bytes(b"webp")
-(server.MESHES / SHOWN / server.splat_mod.RECORD).write_text(json.dumps({"pano": {"frames": 3}}))
-assert server.pano_outdated(SHOWN) and not server.pano_outdated(OTHER)
+now = {"sources": "capture", "fit_version": server.splat_mod.FIT_VERSION}
+(server.MESHES / SHOWN / server.splat_mod.RECORD).write_text(json.dumps({**now, "pano": {"frames": 3}}))
+assert outdated(SHOWN) and not outdated(OTHER)
 assert server.sceneries_left() == 1
+(server.MESHES / SHOWN / server.splat_mod.RECORD).write_text(json.dumps({**now, "pano": {"frames": 3, "version": server.splat_mod.PANO_VERSION}}))
+assert not outdated(SHOWN) and server.sceneries_left() == 0
+(server.MESHES / SHOWN / server.splat_mod.RECORD).write_text(json.dumps({"sources": "capture", "pano": {"frames": 3, "version": server.splat_mod.PANO_VERSION}}))
+assert outdated(SHOWN) and server.sceneries_left() == 1, "fitted before FIT_VERSION"
 (server.MESHES / SHOWN / server.splat_mod.RECORD).write_text(json.dumps({"pano": {"frames": 3, "version": server.splat_mod.PANO_VERSION}}))
-assert not server.pano_outdated(SHOWN) and server.sceneries_left() == 0
+assert not outdated(SHOWN), "a splat of a mesh's own photos isn't a capture's to fit again"
+# a poor splat (its held-back frames drawn under viewer.splat_min_psnr) isn't listed, but its score is, for the owner
+(server.MESHES / SHOWN / server.splat_mod.FILE).write_bytes(b"x" * 32)
+(server.MESHES / SHOWN / server.splat_mod.RECORD).write_text(json.dumps({**now, "nudges": {"scn_a_001.jpg": [0] * 6}, "quality": {"psnr": 17.5},
+                                                                         "rock": {"centre": [0, 0], "radius": 2.0}}))
+assert server.splat_poor(SHOWN) == 17.5 and not server.scene_parts(SHOWN, "full")[0]
+server.settings().update({"viewer.splat_min_psnr": 0})
+assert server.splat_poor(SHOWN) is None and server.scene_parts(SHOWN, "full")[0], "0: all shown"
 print("ALL SCENERY FIT TESTS PASSED")
