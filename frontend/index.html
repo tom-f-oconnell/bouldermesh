@@ -3843,7 +3843,7 @@ function renderOrientation(m){
     try { await api(`/api/projects/${m.source.split(':')[1]}/reconstruct`, { method: 'POST' }); toast('Rebuilding as a new mesh: this one stays', 5000); active = m.source.split(':')[1]; poll(); }
     catch (e) { toast(e.message, 6000); ev.target.disabled = false; }
   });
-  if (!hasBoth) return;
+  if (!hasBoth || thumbMode) return;      // never in a mesh's picture
   const box = mainBox(current), size = box.getSize(new THREE.Vector3()), length = Math.max(size.y, .8);
   downArrows = new THREE.Group();
   const top = new THREE.Vector3(box.min.x - .25, box.max.y + .1, box.getCenter(new THREE.Vector3()).z);

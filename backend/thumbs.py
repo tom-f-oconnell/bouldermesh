@@ -68,7 +68,19 @@ def key(version: str | None, mesh_dir: Path, pose: dict | None, scene: str = "")
             parts.append("-")
     if scene:
         parts.append(scene)
+    if _had_down_arrows(mesh_dir):
+        parts.append("no-down-arrows")
     return hashlib.sha1("|".join(parts).encode()).hexdigest()[:12]
+
+
+def _had_down_arrows(mesh_dir: Path) -> bool:
+    """Whether the viewer once drew its two down arrows (estimate and phone gravity) in this mesh's picture: they're
+    left out of pictures now, and only these pictures are drawn again for it."""
+    try:
+        o = json.loads((mesh_dir / "orientation.json").read_text())
+    except (OSError, ValueError):
+        return False
+    return bool(isinstance(o, dict) and (o.get("iphone") or {}).get("down"))
 
 
 def check_pose(pose) -> dict | None:
