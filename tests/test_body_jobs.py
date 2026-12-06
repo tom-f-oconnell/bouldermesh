@@ -123,6 +123,7 @@ body.write_json(d / body.FILE, {**stamped, "goes": {k1: {**rec["goes"][k1], "cod
 assert server.body_wanted(MID) == [] and server.old_bodies(MID) == [], "today's"
 server._body_again.update(todo=None, at=0.0)
 body.write_json(d / body.FILE, stamped)
+assert [g["key"] for g in server.bodies_to_make(MID)] == [k1]
 real_queue = server.queue_body
 queued = []
 server.queue_body = lambda mid, **kw: queued.append(mid) or True
@@ -130,6 +131,9 @@ did = server.body_again_step()
 assert did["queued"] >= 1 and MID in queued, did
 server.queue_body = real_queue
 server.settings().update({"bodies.again_old": False})
+assert server.bodies_to_make(MID) == [], "off: older code's are left as they are"
+body.write_json(d / body.FILE, {**rec, "goes": {}})
+assert [g["key"] for g in server.bodies_to_make(MID)] == [k1], "none made: to make, wherever its video is"
 server._body_again.update(todo=None, at=0.0)
 body.write_json(d / body.FILE, rec)
 print("bodies by older code OK")

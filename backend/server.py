@@ -13818,7 +13818,8 @@ def ask_back(url: str, room: float) -> int:
     return where["bytes"]
 
 
-_body_again = {"todo": None, "at": 0.0}     # bodies.again_old: the meshes whose bodies older code made, in turn
+_body_again = {"todo": None, "at": 0.0, "scanned": 0.0}     # the meshes with bodies to make whose videos may be away, in turn
+BODY_AGAIN_SCAN = 3600      # seconds between looks over every mesh for more, once those found are done
 
 
 def old_bodies(mid: str) -> list[dict]:
@@ -13830,24 +13831,37 @@ def old_bodies(mid: str) -> list[dict]:
     return [g for g in body_goes(mid)[0] if g["key"] in made and not codestamp.current("body", made[g["key"]].get("code"))]
 
 
+def bodies_to_make(mid: str) -> list[dict]:
+    """A mesh's goes wanted (body_goes()) with no body made under this body.py that didn't fail, or made by older code
+    (old_bodies()): as body_wanted(), whether their videos are here or not."""
+    import codestamp
+    record = body_mod.load(MESHES / mid) or {}
+    made = {k: g for k, g in (record.get("goes") or {}).items() if g.get("version", 1) == body_mod.VERSION}
+    failed, again = set(record.get("failed") or {}), bool(settings().get("bodies.again_old"))
+    return [g for g in body_goes(mid)[0] if g["key"] not in failed
+            and (g["key"] not in made or again and not codestamp.current("body", made[g["key"]].get("code")))]
+
+
 def body_again_step() -> dict:
-    """With bodies.again_old: queue the bodies of meshes whose bodies older code made, those someone's looking at
-    first, then newest first; asking the backup for their videos, as there's room, for AGAIN_MESHES meshes at a time
-    (a body is made only with its video here). Returns {asked, queued}."""
+    """Queue the bodies of meshes with goes to make (bodies_to_make()): none made, or with bodies.again_old made by
+    older code; those someone's looking at first, then newest first; asking the backup for their videos, as there's
+    room, for AGAIN_MESHES meshes at a time (a body is made only with its video here, so one whose video was sent to
+    the backup was never made before Dec 6). Returns {asked, queued}."""
     did = {"asked": 0, "queued": 0}
-    if not settings().get("bodies.again_old") or settings().get("bodies.paused") or body_ready() or _draining or _stopping:
+    if settings().get("bodies.paused") or body_ready() or _draining or _stopping:
         _body_again["todo"] = None
         return did
     if time.time() - _body_again["at"] < AGAIN_EVERY:
         return did
     _body_again["at"] = time.time()
-    if _body_again["todo"] is None:
+    if _body_again["todo"] is None or not _body_again["todo"] and time.time() - _body_again["scanned"] > BODY_AGAIN_SCAN:
+        _body_again["scanned"] = time.time()
         rows = q("SELECT id, created FROM meshes WHERE replaced_by IS NULL AND source LIKE 'project:%' ORDER BY created DESC")
         _body_again["todo"] = [m["id"] for m in rows if (MESHES / m["id"] / body_mod.FILE).is_file() and not mesh_old(m["id"])]
     todo = sorted(_body_again["todo"], key=lambda mid: not looking(mid))     # stable: newest first after those
     later, waiting, room = [], 0, again_room()
     for mid in todo:
-        old = old_bodies(mid)
+        old = bodies_to_make(mid)
         if not old:
             continue
         away = {g["url"] for g in old if not youtube_mod.cached(g["url"])}
@@ -13866,7 +13880,7 @@ def body_again_step() -> dict:
                 did["asked"] += bool(got)
     _body_again["todo"] = later
     if did["asked"] or did["queued"]:
-        log_server(f"bodies: made again by today's code: {plural(did['queued'], 'mesh', 'meshes')} queued, {plural(did['asked'], 'video')} "
+        log_server(f"bodies: {plural(did['queued'], 'mesh', 'meshes')} queued, {plural(did['asked'], 'video')} "
                    f"asked back from the backup; {plural(len(later), 'mesh', 'meshes')} still to go")
     return did
 
