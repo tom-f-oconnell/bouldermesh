@@ -54,10 +54,11 @@ def save(mesh_dir: Path, record: dict) -> None:
     tmp.replace(mesh_dir / RECORD)
 
 
-def key(version: str | None, mesh_dir: Path, pose: dict | None) -> str:
+def key(version: str | None, mesh_dir: Path, pose: dict | None, scene: str = "") -> str:
     """What a mesh's picture is drawn from: what the viewer is sent for it (version: mesh_version()), which way is up,
     where its climbs and its photos were taken from (orientation.json, views.json, cameras.json: the camera it's drawn
-    from by itself), and the camera chosen by hand."""
+    from by itself), the camera chosen by hand, and the scenery drawn round it (scene: the server's thumb_scene(),
+    left out when "", so that pictures of meshes without any stay as they are)."""
     parts = [str(VERSION), version or "-", json.dumps(pose, sort_keys=True)]
     for name in ("orientation.json", "views.json", "cameras.json"):
         try:
@@ -65,6 +66,8 @@ def key(version: str | None, mesh_dir: Path, pose: dict | None) -> str:
             parts.append(f"{st.st_size}.{st.st_mtime_ns}")
         except OSError:
             parts.append("-")
+    if scene:
+        parts.append(scene)
     return hashlib.sha1("|".join(parts).encode()).hexdigest()[:12]
 
 

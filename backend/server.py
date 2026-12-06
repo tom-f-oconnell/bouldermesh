@@ -9015,11 +9015,7 @@ def mesh_files_fields(r: dict) -> None:
     except Exception as e:
         r["check"] = None
         print(f"error: mesh {r['id']}'s model check: {type(e).__name__}: {e}", flush=True)
-    scene = r.get("texture") == "full" or scene_free(r["id"])
-    came = splat_mod.source(MESHES / r["id"])
-    r["splat"] = bool(scene and (came == "walk" or came and st.get("viewer.splats_no_walk")))
-    r["pano"] = scene and (MESHES / r["id"] / splat_mod.PANO_FILE).exists()
-    r["bowl"] = bowl_shown(r["id"]) if r.get("texture") == "full" else None
+    r["splat"], r["pano"], r["bowl"] = scene_parts(r["id"], r.get("texture"), st)
     r["scene_has"] = {"splat": r["splat"], "panorama": bool(r["pano"] or r["bowl"])}      # whether there's any, hidden or not
     r["scene_hidden"] = hidden_scene(r["id"])
     if r["scene_hidden"]["splat"]:
@@ -22373,7 +22369,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not row:
                     return self.send_json({"error": "not found"}, 404)
                 mode, rec = texture_mode(m[1], row["source"]), thumbs_mod.load(MESHES / m[1])
-                want = thumbs_mod.key(mesh_versions(m[1], mode, row["filename"])[1], MESHES / m[1], rec.get("pose"))
+                want = thumbs_mod.key(mesh_versions(m[1], mode, row["filename"])[1], MESHES / m[1], rec.get("pose"), thumb_scene(m[1], mode))
                 return self.send_json({"thumb": thumb_now(m[1], mode), "queued": m[1] in _thumbing,
                                        "failed": rec.get("failed") if rec.get("failed_key") == want else None})
             m = re.fullmatch(r"/meshes/([0-9a-f]+)/tiles/(tiles\.json|t\d+\.(?:glb|jpg|labels))", p)
@@ -23983,6 +23979,33 @@ _thumb_now: set[str] = set()     # those being drawn
 _thumb_here = threading.Lock()   # held while one is drawn on this server
 
 
+def scene_parts(mid: str, mode: str | None, st: dict | None = None) -> tuple[bool, bool, dict | None]:
+    """What the viewer may draw round a mesh, before what's hidden on it (hidden_scene()): (splat, panorama, the
+    backdrop's bowl_shown()). mode: its texture's (texture_mode())."""
+    st = st if st is not None else settings()
+    scene = mode == "full" or scene_free(mid)
+    came = splat_mod.source(MESHES / mid)
+    splat = bool(scene and (came == "walk" or came and st.get("viewer.splats_no_walk")))
+    pano = bool(scene and (MESHES / mid / splat_mod.PANO_FILE).exists())
+    return splat, pano, bowl_shown(mid) if mode == "full" else None
+
+
+def thumb_scene(mid: str, mode: str | None) -> str:
+    """What of a mesh's scenery its picture is drawn with, as the viewer shows it to visitors (scene_parts(), less
+    hidden_scene()), for thumbs_mod.key(): "" with none, so that a mesh without any keeps the picture it has."""
+    splat, pano, bowl = scene_parts(mid, mode)
+    hidden = hidden_scene(mid)
+    parts = []
+    for on, name in ((splat and not hidden["splat"], splat_mod.FILE), (pano and not hidden["panorama"], splat_mod.PANO_FILE)):
+        if on:
+            with contextlib.suppress(OSError):
+                f = (MESHES / mid / name).stat()
+                parts.append(f"{name}:{f.st_size}.{f.st_mtime_ns}")
+    if bowl and not hidden["panorama"]:
+        parts.append(f"bowl:{bowl['v']}")
+    return "|".join(parts)
+
+
 def thumb_site() -> str:
     """Where the browser drawing pictures opens the site: this server, as it listens (THUMB_SITE says otherwise)."""
     host = os.environ.get("HOST", "0.0.0.0")
@@ -24013,7 +24036,7 @@ def thumb_info(r: dict, version: str | None) -> dict | None:
     d = MESHES / r["id"]
     if thumbs_mod.available() and not r.get("replaced_by") and (r.get("pack") or not r["filename"].lower().endswith(".glb")):
         rec = thumbs_mod.load(d)
-        want = thumbs_mod.key(version, d, rec.get("pose"))
+        want = thumbs_mod.key(version, d, rec.get("pose"), thumb_scene(r["id"], r.get("texture")))
         if rec.get("key") != want and (rec.get("failed_key") != want or time.time() - (rec.get("failed_at") or 0) > thumbs_mod.RETRY) \
                 and not unseen(r["id"]):
             queue_thumb(r["id"])     # one that failed, again after a while
@@ -24080,7 +24103,7 @@ def draw_thumb(mid: str, urgent: bool = False) -> bool:
     mode = texture_mode(mid, m["source"])
     rec = thumbs_mod.load(d)
     pose = rec.get("pose")
-    want = thumbs_mod.key(mesh_versions(mid, mode, m["filename"])[1], d, pose)
+    want = thumbs_mod.key(mesh_versions(mid, mode, m["filename"])[1], d, pose, thumb_scene(mid, mode))
     if rec.get("key") == want:
         return False
     out = d / thumbs_mod.DIR

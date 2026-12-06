@@ -32,6 +32,9 @@ def units(tmp: Path) -> None:
     assert k2 != k, "which way is up"
     (d / "views.json").write_text("{}")
     assert thumbs.key("v1", d, None) != k2, "where its climbs were photographed from"
+    k3 = thumbs.key("v1", d, None)
+    assert thumbs.key("v1", d, None, "") == k3, "no scenery: the key as before it was drawn with any"
+    assert thumbs.key("v1", d, None, "bowl:1-2") not in (k3, thumbs.key("v1", d, None, "bowl:1-3")), "the scenery drawn round it"
 
     assert thumbs.check_pose(None) is None
     assert thumbs.check_pose({"eye": [1, 2, 3], "target": ["0", 0, 0.5]}) == {"eye": [1.0, 2.0, 3.0], "target": [0.0, 0.0, 0.5]}
@@ -87,6 +90,19 @@ def drawn(tmp: Path) -> None:
         assert second["hand"] is True and second["v"] != first["v"]
         assert req(B, "POST", f"/api/meshes/{mid}/thumb", {"pose": None})[0] == 200
         assert wait(B, mid, second["v"])["v"] == first["v"], "by itself again: as it was"
+
+        # a panorama round it (as The Crack's): drawn again, with it behind the rock as visitors see it
+        Image.new("RGBA", (512, 256), (230, 20, 200, 255)).save(big.parent.parent / "scene-pano.webp")
+        for _ in range(20):     # the kept list, made again within a few seconds
+            row = next(m for m in req(B, "GET", "/api/meshes")[2] if m["id"] == mid)
+            if row["pano"]:
+                break
+            time.sleep(1)
+        assert row["pano"] is True, {k: row.get(k) for k in ("pano", "texture", "scene_has")}
+        wait(B, mid, first["v"])
+        with Image.open(big) as im:
+            r, g, b = im.convert("RGB").getpixel((20, 20))
+        assert r > 150 and g < 100 and b > 130, ("the panorama isn't behind it", (r, g, b))
     finally:
         srv.stop()
     print("drawing OK")

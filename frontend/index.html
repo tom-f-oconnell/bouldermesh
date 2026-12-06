@@ -4454,7 +4454,7 @@ function applyScene(){
   showSceneAll();
   if (current || splat || pano || bowl) { loadSplat(); loadPano(); loadBowl(); }     // not before a mesh is shown, which is also before its id is known
 }
-let bowl = null;     // {id, v, tex, b}: the backdrop drawn round the mesh now
+let bowl = null;     // {id, v, tex, b, done (once loaded, or not)}: the backdrop drawn round the mesh now
 const bowlCam = new THREE.Vector3(), bowlInv = new THREE.Matrix4();
 function bowlFit(){
   bowlMesh.matrix.copy(current.matrixWorld); bowlMesh.matrixWorldNeedsUpdate = true;
@@ -4464,12 +4464,13 @@ function bowlFit(){
   bowlMesh.material.uniforms.grow.value.set(Math.max(1, out / .7), Math.max(1, up / .7));
 }
 function loadBowl(){
-  const id = shownMesh, b = meshesById[id]?.bowl, want = bgMode === 'scene' && !!id && !!b && !thumbMode;
+  const id = shownMesh, b = meshesById[id]?.bowl, want = bgMode === 'scene' && !!id && !!b;
   if (bowl && (!want || bowl.id !== id || bowl.v !== b.v)) {
     bowlMesh.visible = false; bowlMesh.material.uniforms.map.value = null; bowl.tex?.dispose(); bowlMesh.geometry.dispose(); bowl = null;
   }
   if (!want || bowl) return;
-  const mine = bowl = { id, v: b.v, tex: null, b };
+  let done;
+  const mine = bowl = { id, v: b.v, tex: null, b, done: new Promise(ok => { done = ok; }) };
   new THREE.TextureLoader().load(`/meshes/${id}/scene-bowl.webp?b=${encodeURIComponent(b.v)}`, tex => {
     if (bowl !== mine) return tex.dispose();
     // blurred already, so drawn as it is: no mipmaps, whose coarser levels would show a seam where its longitude wraps round
@@ -4478,24 +4479,29 @@ function loadBowl(){
     bowlMesh.geometry = new THREE.CylinderGeometry(b.radius, b.radius, high, 64, 1).translate(b.centre[0], b.ground + high / 2, b.centre[1]);
     bowlMesh.material.uniforms.eye.value.set(...b.eye); bowlMesh.material.uniforms.foot.value.set(b.centre[0], b.ground, b.centre[1]);
     mine.tex = bowlMesh.material.uniforms.map.value = tex; bowlMesh.visible = true;
+    done();
   }, undefined, () => {
     if (bowl === mine) bowl = null;       // the plain ground and sky show: nothing to say
+    done();
   });
 }
-let pano = null;     // {id, tex}: the panorama drawn round the view now
+let pano = null;     // {id, tex, done (once loaded, or not)}: the panorama drawn round the view now
 function loadPano(){
-  const id = shownMesh, row = meshesById[id], want = bgMode === 'scene' && !!id && !!row?.pano && !thumbMode;
+  const id = shownMesh, row = meshesById[id], want = bgMode === 'scene' && !!id && !!row?.pano;
   if (pano && (!want || pano.id !== id)) { panoSky.visible = false; panoSky.material.uniforms.map.value = null; pano.tex?.dispose(); pano = null; }
   if (!want || pano) return;
-  const mine = pano = { id, tex: null };
+  let done;
+  const mine = pano = { id, tex: null, done: new Promise(ok => { done = ok; }) };
   new THREE.TextureLoader().load(`/meshes/${id}/scene-pano.webp${row.v ? `?v=${row.v}` : ''}`, tex => {
     if (pano !== mine) return tex.dispose();
     // magnified in any view (50° of it is under 600 of its 4096 pixels across), so no mipmaps, which would also take a
     // third more memory and show a seam where its longitude wraps round (u jumps from 1 to 0 there)
     Object.assign(tex, { colorSpace: THREE.SRGBColorSpace, flipY: false, generateMipmaps: false, minFilter: THREE.LinearFilter, wrapS: THREE.RepeatWrapping });
     mine.tex = panoSky.material.uniforms.map.value = tex; panoSky.visible = true;
+    done();
   }, undefined, () => {
     if (pano === mine) pano = null;
+    done();
     viewNote("Showing the plain sky: the picture of what's far off round this rock wouldn't load.");
   });
 }
@@ -4595,7 +4601,7 @@ function splatBehind(m, id){
   m.renderOrder = -.5;
   return mat;
 }
-let splat = null;     // {id, viewer}: the splat drawn behind the mesh now
+let splat = null;     // {id, viewer, done (once shown, or not)}: the splat drawn behind the mesh now
 // "Loading scenery", with how much has come, while a splat loads; nothing once it's shown, or won't be
 function sceneLoad(text){
   const n = $('#sceneload');
@@ -4603,10 +4609,11 @@ function sceneLoad(text){
   if (text) n.querySelector('.txt').textContent = text;
 }
 async function loadSplat(){
-  const id = shownMesh, want = splatOn && bgMode === 'scene' && !!id && !!meshesById[id]?.splat && !thumbMode;
+  const id = shownMesh, want = splatOn && bgMode === 'scene' && !!id && !!meshesById[id]?.splat;
   if (splat && (!want || splat.id !== id)) { if (splat.viewer) { scene.remove(splat.viewer); splat.viewer.dispose?.(); } splat = null; sceneLoad(''); }
   if (!want || splat) return;
-  const mine = splat = { id, viewer: null };
+  let done;
+  const mine = splat = { id, viewer: null, done: new Promise(ok => { done = ok; }) };
   sceneLoad('Loading scenery…');
   const said = text => { if (splat === mine) sceneLoad(text); };
   try {
@@ -4626,7 +4633,7 @@ async function loadSplat(){
   } catch (e) {
     if (splat === mine) { if (mine.viewer) scene.remove(mine.viewer); splat = null; sceneLoad(''); }
     viewNote(`Showing the plain scene: what's around this rock wouldn't load (${e.message || e}).`);
-  }
+  } finally { done(); }
 }
 // The mesh in view's splat and panorama, hidden or shown for everyone: for editors, and for who uploaded it
 const SCENE_PARTS = { splat: 'Splat', panorama: 'Panorama' };
@@ -8954,7 +8961,7 @@ async function openFromAddress(){
 }
 // The camera as the picture's renderer is to set it: given (with fit, one the server chose, moved back as far as all of
 // the rock needs), else from where the climb it's of was photographed (the one with most photos placed, on a boulder's),
-// else as the mesh opens; then html[data-thumb] says it's drawn, or failed
+// else as the mesh opens; with its scenery, as a visitor's view has it; then html[data-thumb] says it's drawn, or failed
 async function drawThumb(id){
   let pose = null;
   try { pose = thumbMode === 'auto' ? null : JSON.parse(thumbMode); } catch {}
@@ -8972,6 +8979,10 @@ async function drawThumb(id){
     const need = r / Math.sin(camera.fov * Math.PI / 360) * 0.85;
     if (away.length() < need) { camera.position.copy(controls.target).addScaledVector(away.normalize(), need); controls.update(); }
   }
+  // the scenery round it as visitors see it (a splat, the panorama and its faded backdrop), once loaded: a minute at most
+  await Promise.race([Promise.all([bowl?.done, pano?.done, splat?.done]), pause(60000)]);
+  woke();
+  if (splat?.mat) await pause(2000);     // its blobs sorted for this view, off the page's own thread
   await pause(500);     // its texture onto the card, the ground under it
   await new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(ok)));
   document.documentElement.dataset.thumb = 'ready';
