@@ -5364,7 +5364,7 @@ async function fetchDetail(d){
   const done = () => { d.fetching = false; setTimeout(() => { try { if (JSON.parse(localStorage.getItem(DETAIL_TRY) || 'null')?.t === mark.t) localStorage.removeItem(DETAIL_TRY); } catch {} }, 20000); };
   const total = Math.max(1, d.steps.reduce((n, s) => n + s.bytes, 0));
   let before = 0;
-  const progress = n => { if (detailLoad === d) showDetail(`Detail… ${Math.min(99, Math.round(100 * (before + n) / total))}%`, null, 'Loading more of its detail'); };
+  const progress = n => { if (detailLoad === d) showDetail(`Sharpening… ${Math.min(99, Math.round(100 * (before + n) / total))}%`, null, 'Loading more of its detail'); };
   for (const step of d.steps) {
     progress(0);
     try {
@@ -5902,7 +5902,7 @@ function stopTiles(){
   const st = tiling;
   if (!st) return;
   tiling = null;
-  clearTimeout(st.timer); clearTimeout(st.paced); clearTimeout(st.retry); clearTimeout(st.pre?.timer);
+  clearTimeout(st.timer); clearTimeout(st.paced); clearTimeout(st.retry); clearTimeout(st.pre?.timer); clearTimeout(st.waitT);
   sendTiles(st, 'end');
   try { if (JSON.parse(localStorage.getItem(DETAIL_TRY) || 'null')?.tiles) localStorage.removeItem(DETAIL_TRY); } catch {}
   tileHud(null);
@@ -6166,6 +6166,17 @@ async function chooseTiles(){
   tileTally(st);
   prefetchTiles(st);
 }
+// The detail button's note while the view waits for its tiles (pct of them come; null: none to wait for): only once it's
+// waited TILE_NOTE_MS, so that it doesn't flicker on every move whose tiles come at once
+const TILE_NOTE_MS = 1000;
+function tileWaitNote(st, pct){
+  st.waitPct = pct;
+  if (pct == null) { st.waitSince = 0; clearTimeout(st.waitT); st.waitT = 0; return showDetail(''); }
+  st.waitSince ||= performance.now();
+  const left = TILE_NOTE_MS - (performance.now() - st.waitSince);
+  if (left <= 0) return showDetail(`Sharpening… ${pct}%`, null, 'Loading the detail this view needs');
+  if (!st.waitT) st.waitT = setTimeout(() => { st.waitT = 0; if (tiling === st && st.waitPct != null) tileWaitNote(st, st.waitPct); }, left);
+}
 // Which tiles show: each of the cut's that has come, or, for one that hasn't, the finer tiles under it that are here
 // (as when the view's moved so that a part needs fewer faces: until its coarser tile comes), else the nearest tile above
 // that has; the preview, until the root has. (Without the finer ones, a part wanting a coarser tile that had been let
@@ -6201,7 +6212,7 @@ function showTiles(st, want){
     dropTile(n);
   }
   const waiting = [...want].filter(id => st.nodes.get(id).state !== 'ready').length;
-  showDetail(waiting ? `Detail… ${want.size - waiting} of ${want.size} parts` : '');
+  tileWaitNote(st, waiting ? Math.round(100 * (want.size - waiting) / want.size) : null);
   woke();
 }
 async function loadTile(st, n, cost = 0){
