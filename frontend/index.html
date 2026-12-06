@@ -1463,21 +1463,33 @@ const api = async (url, opt={}) => {
   if (!editor && opt.method && opt.method !== 'GET' && !accountMay(url)) throw new Error(viewOnlyNote());
   if (token) opt.headers = { ...(opt.headers || {}), Authorization: 'Bearer ' + token };
   if (opt.sent) return apiSend(url, opt);
-  const r = await fetch(url, opt);
-  const j = await (opt.got ? readBody(r, opt.got) : r.json()).catch(()=>({}));
+  let r, j;
+  if (opt.got) for (let tries = 1; ; tries++) {     // a body that stops coming (a phone's connection, Dec 6): asked again
+    const ctl = new AbortController();
+    opt.signal?.addEventListener('abort', () => ctl.abort(), { once: true });
+    r = await fetch(url, { ...opt, signal: ctl.signal });
+    try { j = await readBody(r, opt.got, ctl); break; }
+    catch (e) { if (e?.stalled && tries < STALL_TRIES && !opt.signal?.aborted) continue; j = {}; break; }
+  }
+  else { r = await fetch(url, opt); j = await r.json().catch(() => ({})); }
   if (APP && r.status === 503) throw new TypeError('no connection');     // the apps' copy kept for no signal answers so
   if (!r.ok) throw Object.assign(new Error(j.error || r.statusText), { status: r.status, body: j });
   return j;
 };
+const STALL_MS = 20000, STALL_TRIES = 3;     // a body with nothing more for this long is asked for again, so many times in all
 // A response's JSON, saying how much of it has come as it comes: got(bytes, total, done), total from X-File-Size (its
-// size before compression), or 0
-async function readBody(r, got){
+// size before compression), or 0. With ctl (its fetch's AbortController), nothing more for STALL_MS aborts it and
+// throws an error marked stalled
+async function readBody(r, got, ctl){
   const total = +r.headers.get('X-File-Size') || 0;
   got(0, total);
   if (!r.body?.getReader) { const j = await r.json(); got(total, total, true); return j; }
   const reader = r.body.getReader(), parts = [];
   for (let n = 0; ;) {
-    const { done, value } = await reader.read();
+    let timer;
+    const { done, value } = await (ctl ? Promise.race([reader.read(), new Promise((_, no) => { timer = setTimeout(() => {
+      no(Object.assign(new Error('it stopped coming'), { stalled: true })); ctl.abort();     // in this order: the race is its
+    }, STALL_MS); })]).finally(() => clearTimeout(timer)) : reader.read());
     if (done) { got(n, total, true); break; }
     parts.push(value); n += value.length; got(n, total);
   }
