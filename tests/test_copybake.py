@@ -31,6 +31,16 @@ assert copybake.stalled(rec) == {"middle": 500_000} and copybake.stalled(None) =
 assert copybake.texture_name(pathlib.Path("/m/mesh.glb"), "preview") == "mesh.preview.baked.jpg"
 print("stalled copies OK")
 
+# a layout of a part a few millimetres across (as one of Epitaph's tiles, 40k faces in 7 mm): xatlas left every face
+# out as too small, and made no image, until parts were laid out at a size of about 1
+g = np.stack(np.meshgrid(np.arange(120), np.arange(120)), -1).reshape(-1, 2).astype("f8")
+Vt = np.c_[g, np.sin(g[:, :1] / 7) * 3] * 5e-5      # 6 mm across
+q = (np.arange(119)[:, None] * 120 + np.arange(119)[None, :]).ravel()
+Ft = np.r_[np.c_[q, q + 1, q + 120], np.c_[q + 1, q + 121, q + 120]].astype(np.int64)
+Va, UVa, Fa, of = copybake._atlas(Vt, Ft, 512)
+assert len(Fa) == len(Ft) and UVa.min() >= 0 and UVa.max() <= 1 and np.array_equal(Va, Vt[of]), (len(Fa), UVa.min(), UVa.max())
+print("tiny parts laid out OK")
+
 
 def patches(nx: int, ny: int, x0: float, rng):
     """A wavy sheet, every triangle with corners of its own, each moved by up to 1/50 of an edge."""

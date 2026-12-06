@@ -142,6 +142,11 @@ def _atlas(V, F, side: int):
     longest side): (positions, texture coordinates 0-1, faces of them, each new vertex's vertex of V)."""
     import numpy as np
     import xatlas
+    # laid out at a size of about 1: xatlas leaves out faces under its own least area, so a part of a few millimetres
+    # (Epitaph's, of 40k faces in 7 mm) had none left, and no image. Its layout is the same at any scale.
+    u0 = np.unique(F)
+    lo, size = V[u0].min(axis=0), float(np.ptp(V[u0], axis=0).max()) or 1.0
+    V0, V = V, (V - lo) / size
     centre = V[F].mean(axis=1)
     parts = [np.arange(len(F))]
     while max(len(p) for p in parts) > CHUNK_FACES:
@@ -164,6 +169,7 @@ def _atlas(V, F, side: int):
     if a.atlas_count != 1:
         raise RuntimeError(f"xatlas made {a.atlas_count} images of the layout, not one")
     Vs, UVs, Fs, of, n = [], [], [], [], 0
+    V = V0
     for k, u in enumerate(used):
         vmap, idx, uv = a.get_mesh(k)
         Vs.append(V[u[vmap]]); UVs.append(uv); Fs.append(idx.reshape(-1, 3).astype(np.int64) + n); of.append(u[vmap])
