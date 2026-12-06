@@ -110,6 +110,30 @@ assert [g["key"] for g in server.body_shown(MID, False)["goes"]] == [k1], "and s
 body.write_json(d / body.FILE, rec)
 print("a climb's one go made OK")
 
+# made by older code (codestamp): made again only with bodies.again_old, and not once it failed to be
+import codestamp  # noqa: E402
+stamped = {**rec, "goes": {k1: {**rec["goes"][k1], "code": "0123456789ab"}}}
+body.write_json(d / body.FILE, stamped)
+assert server.body_wanted(MID) == [] and server.old_bodies(MID) == [], "off: left as it is"
+server.settings().update({"bodies.again_old": True})
+assert [g["t0"] for g in server.body_wanted(MID)] == [1.25] and [g["key"] for g in server.old_bodies(MID)] == [k1]
+body.write_json(d / body.FILE, {**stamped, "failed": {k1: "no"}})
+assert server.body_wanted(MID) == [], "failed again: not asked again"
+body.write_json(d / body.FILE, {**stamped, "goes": {k1: {**rec["goes"][k1], "code": codestamp.of("body")}}})
+assert server.body_wanted(MID) == [] and server.old_bodies(MID) == [], "today's"
+server._body_again.update(todo=None, at=0.0)
+body.write_json(d / body.FILE, stamped)
+real_queue = server.queue_body
+queued = []
+server.queue_body = lambda mid, **kw: queued.append(mid) or True
+did = server.body_again_step()
+assert did["queued"] >= 1 and MID in queued, did
+server.queue_body = real_queue
+server.settings().update({"bodies.again_old": False})
+server._body_again.update(todo=None, at=0.0)
+body.write_json(d / body.FILE, rec)
+print("bodies by older code OK")
+
 # what the viewer's given: the goes, then one's frames
 shown = server.body_shown(MID, False)
 assert [g["key"] for g in shown["goes"]] == [k1] and shown["goes"][0]["url"] == A

@@ -66,6 +66,7 @@ DEFAULTS = {
     "site.map_km": 1.0,                    # how many km across (its narrower side) the map opens around a boulder
     "gyms.radius_m": 402.0,                # gym captures taken this near a gym are of it (a quarter of a mile): gyms.py
     "gyms.osm_names": True,                # a gym nobody named is called what OpenStreetMap calls the climbing gym there: gymnames.py
+    "bodies.again_old": False,             # bodies older code made (codestamp) made again, their videos asked back from the backup
     "bodies.paused": False,                # no climbers' bodies made (body.py): none queued, none handed to machines (those on one finish)
     "gyms.maker_catalogue": True,          # makers' holds fetched from their shops (holdmakers.py), to guess which a gym's holds are
     "apps.testflight_url": "",             # the iPhone app's public TestFlight link (https://testflight.apple.com/join/…), shown to accounts; none while empty

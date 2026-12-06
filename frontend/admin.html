@@ -117,6 +117,9 @@
       under Work in the background.</div>
     <div class="row"><button class="sec" id="body-every" title="Queues the bodies of every shown go of every mesh, not only a climb's one, after all other work on the machines (meshing, beta, a climb's one go): about 3 s a frame on a GPU, 2 frames a second of video. Meshes keep making every go's from then on, as their lines change.">Bodies for every shown go</button>
       <span class="note" id="body-why"></span></div>
+    <label class="choice"><input type="checkbox" id="bodies-again-old"> Make again bodies made by older code <small>(its fingerprint,
+      as the beta list's "old" tag shows: in place, those being looked at first, then newest first, their videos asked back
+      from the backup as there's room; about 9 minutes of a GPU each. Left on, a change to bodies' code makes them all again)</small></label>
     <label class="choice"><input type="checkbox" id="bodies-paused"> Pause bodies <small>(none queued or handed to machines,
       across restarts; those a machine is on finish. Turned off, every mesh whose bodies aren't all made is queued again)</small></label>
   </section>
@@ -950,7 +953,7 @@ function render(s){
     : 'This server\'s image wasn\'t made by deploy/build.sh, so name the one the machines run.';
   for (const r of document.querySelectorAll('input[name=tex]')) r.checked = r.value === v['site.textures'];
   for (const r of document.querySelectorAll('input[name=src]')) r.checked = r.value === v['site.sources'];
-  $('#small-thumbs').checked = v['site.small_thumbs']; $('#via-links').checked = v['site.via_links']; $('#osm-names').checked = v['gyms.osm_names']; $('#maker-catalogue').checked = v['gyms.maker_catalogue']; $('#bodies-paused').checked = v['bodies.paused'];
+  $('#small-thumbs').checked = v['site.small_thumbs']; $('#via-links').checked = v['site.via_links']; $('#osm-names').checked = v['gyms.osm_names']; $('#maker-catalogue').checked = v['gyms.maker_catalogue']; $('#bodies-paused').checked = v['bodies.paused']; $('#bodies-again-old').checked = !!v['bodies.again_old'];
   renderMakerHealth(s.hold_makers || {});
   const c = s.policy;
   $('#tex-counts').textContent = `${c.meshes} meshes: ${c.all_permitted} only from photos free to copy, ${c.variant} with a texture made from those, ${c.hidden_if_permitted} that would be plain grey${countedAgo(s.counted_at)}`;
@@ -1514,6 +1517,7 @@ $('#via-links').onchange = () => save({ 'site.via_links': $('#via-links').checke
 $('#osm-names').onchange = () => save({ 'gyms.osm_names': $('#osm-names').checked });
 $('#maker-catalogue').onchange = () => save({ 'gyms.maker_catalogue': $('#maker-catalogue').checked });
 $('#bodies-paused').onchange = () => save({ 'bodies.paused': $('#bodies-paused').checked });
+$('#bodies-again-old').onchange = () => save({ 'bodies.again_old': $('#bodies-again-old').checked });
 $('#provider').onchange = () => { document.body.className = 'p-' + $('#provider').value; };
 $('#save').onclick = () => save({
   'compute.local_workers': +$('#local').value, 'compute.provider': $('#provider').value, 'compute.remote_workers': +$('#remote').value,

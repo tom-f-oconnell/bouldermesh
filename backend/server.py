@@ -13772,20 +13772,10 @@ def beta_again_step() -> dict:
             continue
         away = [u for u in brief["again"] if not youtube_mod.cached(u)]
         waiting += bool(away)
-        for u in away:
-            where = video_in_backup(u)
-            if not where:       # run_beta() leaves it as it is, when it next looks
-                continue
-            if where["archived"]:
-                if q("SELECT 1 FROM archive_wants WHERE path=?", where["path"]) or where["bytes"] > room:
-                    continue
-                offload_mod.want_archived(DATA, q, [where["path"]] + ([where["details"]] if where.get("details") else []))
-            elif q("SELECT 1 FROM offloads WHERE path=? AND wanted IS NOT NULL", where["path"]) or where["bytes"] > room:
-                continue
-            else:
-                offload_mod.want(DATA, q, [where["path"]])
-            room -= where["bytes"]
-            did["asked"] += 1
+        for u in away:      # one in neither: run_beta() leaves it as it is, when it next looks
+            got = ask_back(u, room)
+            room -= got
+            did["asked"] += bool(got)
     # every mesh still to queue is gone through, in order, by what's in the cache's folder now (read once): one whose
     # videos are all here never waits behind those that wait for theirs
     cache = youtube_mod.VIDEO_CACHE
@@ -13811,6 +13801,76 @@ def beta_again_step() -> dict:
     return did
 
 
+def ask_back(url: str, room: float) -> int:
+    """Ask the backup for a video that isn't here, if it has it, isn't bringing it already, and it fits in room
+    (again_room()): the bytes asked for, 0 if not."""
+    where = video_in_backup(url)
+    if not where:
+        return 0
+    if where["archived"]:
+        if q("SELECT 1 FROM archive_wants WHERE path=?", where["path"]) or where["bytes"] > room:
+            return 0
+        offload_mod.want_archived(DATA, q, [where["path"]] + ([where["details"]] if where.get("details") else []))
+    elif q("SELECT 1 FROM offloads WHERE path=? AND wanted IS NOT NULL", where["path"]) or where["bytes"] > room:
+        return 0
+    else:
+        offload_mod.want(DATA, q, [where["path"]])
+    return where["bytes"]
+
+
+_body_again = {"todo": None, "at": 0.0}     # bodies.again_old: the meshes whose bodies older code made, in turn
+
+
+def old_bodies(mid: str) -> list[dict]:
+    """A mesh's goes wanted (body_goes()) whose bodies older code made (codestamp), with bodies.again_old on."""
+    import codestamp
+    if not settings().get("bodies.again_old"):
+        return []
+    made = (body_mod.load(MESHES / mid) or {}).get("goes") or {}
+    return [g for g in body_goes(mid)[0] if g["key"] in made and not codestamp.current("body", made[g["key"]].get("code"))]
+
+
+def body_again_step() -> dict:
+    """With bodies.again_old: queue the bodies of meshes whose bodies older code made, those someone's looking at
+    first, then newest first; asking the backup for their videos, as there's room, for AGAIN_MESHES meshes at a time
+    (a body is made only with its video here). Returns {asked, queued}."""
+    did = {"asked": 0, "queued": 0}
+    if not settings().get("bodies.again_old") or settings().get("bodies.paused") or body_ready() or _draining or _stopping:
+        _body_again["todo"] = None
+        return did
+    if time.time() - _body_again["at"] < AGAIN_EVERY:
+        return did
+    _body_again["at"] = time.time()
+    if _body_again["todo"] is None:
+        rows = q("SELECT id, created FROM meshes WHERE replaced_by IS NULL AND source LIKE 'project:%' ORDER BY created DESC")
+        _body_again["todo"] = [m["id"] for m in rows if (MESHES / m["id"] / body_mod.FILE).is_file() and not mesh_old(m["id"])]
+    todo = sorted(_body_again["todo"], key=lambda mid: not looking(mid))     # stable: newest first after those
+    later, waiting, room = [], 0, again_room()
+    for mid in todo:
+        old = old_bodies(mid)
+        if not old:
+            continue
+        away = {g["url"] for g in old if not youtube_mod.cached(g["url"])}
+        did["queued"] += queue_body(mid)        # those whose videos are here
+        away = {u for u in away if video_in_backup(u)}      # one in neither stays as it is
+        if not away:
+            if mid in _body_busy:
+                later.append(mid)       # looked at again once made: what came meanwhile
+            continue
+        later.append(mid)
+        if waiting < AGAIN_MESHES:
+            waiting += 1
+            for u in away:
+                got = ask_back(u, room)
+                room -= got
+                did["asked"] += bool(got)
+    _body_again["todo"] = later
+    if did["asked"] or did["queued"]:
+        log_server(f"bodies: made again by today's code: {plural(did['queued'], 'mesh', 'meshes')} queued, {plural(did['asked'], 'video')} "
+                   f"asked back from the backup; {plural(len(later), 'mesh', 'meshes')} still to go")
+    return did
+
+
 def again_worker() -> None:
     """A thread: beta_again_step(), every half minute (it does nothing more often than AGAIN_EVERY); and beta workers
     started up to beta_slots() (_beta_spawn()), which the first of them otherwise only does between its own jobs, so
@@ -13820,6 +13880,7 @@ def again_worker() -> None:
         try:
             _beta_spawn()
             beta_again_step()
+            body_again_step()
         except Exception as e:  # noqa: BLE001 - next time
             print(f"error: looking at videos again: {type(e).__name__}: {e}", flush=True)
 
@@ -14852,8 +14913,8 @@ def body_size(mid: str, key: str, made: dict) -> float | None:
 def body_wanted(mid: str, every: bool | None = None) -> list[dict]:
     """The goes of a mesh whose bodies are to be made: those body_goes() gives that it hasn't made (under body.py's
     VERSION: an older one's is kept, and shown, until it's made again) or failed to make, and whose videos are here;
-    and those made with a climber's size off by more than body.SIZE_AGAIN from the scale step's (body.go_size()),
-    made again in place."""
+    and those made with a climber's size off by more than body.SIZE_AGAIN from the scale step's (body.go_size()), or
+    with bodies.again_old by older code (codestamp), made again in place."""
     if mid in _body_failed:
         return []
     record = body_mod.load(MESHES / mid) or {}
@@ -14862,6 +14923,10 @@ def body_wanted(mid: str, every: bool | None = None) -> list[dict]:
     goes = body_goes(mid, every)[0]
     off = {g["key"] for g in goes if g["key"] in made and g.get("size")
            and abs((body_size(mid, g["key"], made[g["key"]]) or g["size"]) / min(max(g["size"], body_mod.SIZE_MIN), body_mod.SIZE_MAX) - 1) > body_mod.SIZE_AGAIN}
+    if settings().get("bodies.again_old"):      # made by older code (codestamp): made again in place
+        import codestamp
+        off |= {g["key"] for g in goes if g["key"] in made and g["key"] not in (record.get("failed") or {})
+                and not codestamp.current("body", made[g["key"]].get("code"))}
     return [g for g in goes if (g["key"] not in have or g["key"] in off) and youtube_mod.cached(g["url"])]
 
 
@@ -14955,7 +15020,8 @@ def take_body(out: Path, mid: str, goes: list[dict]) -> dict:
         os.replace(out / body_mod.GO_FILE.format(key=k), d / body_mod.GO_FILE.format(key=k))
         record["goes"][k] = {**info, "made": time.time(), "version": body_mod.VERSION, "url": go["url"], "grips": go.get("grips") or [],
                              "size": go.get("size"), "code": go.get("code")}
-    record["failed"] = {**(record.get("failed") or {}), **{k: str(v)[:300] for k, v in (back.get("failed") or {}).items() if k in asked}}
+    record["failed"] = {**{k: v for k, v in (record.get("failed") or {}).items() if k not in (back.get("goes") or {})},     # made now
+                        **{k: str(v)[:300] for k, v in (back.get("failed") or {}).items() if k in asked}}
     body_tidy(mid, record)
     for k, g in asked.items():      # full-size clips of each hand's taking a hold, for its hands to be seen closely
         made = record["goes"].get(k)
