@@ -14,7 +14,7 @@ if (APP && new URLSearchParams(location.search).has('notex')) document.documentE
 // short, and cookies it keeps: put back from it if this browser's storage has been cleared (its mark, bm_kept, gone),
 // before anything reads them. Kept again as the page is left or hidden, and as the sign-in changes (bmKeep()). The server
 // never takes it as a sign-in (only the Authorization header): it's sent with requests, but not trusted.
-const BM_KEEP = ['bm_token', 'bm_app_account', 'bm_theme', 'bm_units', 'bm_detail', 'bm_prefetch', 'bm_xray', 'bm_person', 'bm_halo',
+const BM_KEEP = ['bm_token', 'bm_app_account', 'bm_theme', 'bm_units', 'bm_data', 'bm_xray', 'bm_person', 'bm_halo',
                  'bm_bg', 'bm_splat', 'bm_lines', 'bm_gymholds', 'bm_tiledebug', 'bm_splattune', 'bm_splattune_fold', 'bm_nearby_radius',
                  'bm_nearby_terrain', 'bm_climb_sort', 'bm_regions', 'bm_seen', 'bm_tips_v1'];
 // put back from the cookie if storage was cleared since it was last kept (as it may be under an open page too)
@@ -1216,8 +1216,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   <span class="seg" id="splatmode" title="With the Scene background, around a rock captured with its surroundings: what's near it, as its photos show it, over the blurred backdrop and behind the rock. Hide: the backdrop alone."><button data-splat="1" class="on">Show</button><button data-splat="0">Hide</button></span>
   <span class="plabel sceneall" hidden>This mesh, for everyone</span>
   <span class="sceneall" id="sceneall" hidden></span>
-  <span class="plabel">Detail</span>
-  <span class="seg" id="detailmode" title="How much of each mesh to load. Auto: a simplified copy at once, then all of it, with its texture as sharp as this device can use, unless the connection looks too slow for that, when a button offers it. Full: all of it, always. Preview: the simplified copy only, with the button for the rest."><button data-detail="auto" class="on">Auto</button><button data-detail="full">Full</button><button data-detail="preview">Preview</button></span>
+  <span class="plabel">Data use</span>
+  <span class="seg" id="datamode" title="How much each mesh downloads. Auto: all its detail where the view needs it, unless the connection looks too slow (then a button offers more); a big mesh's rest is fetched ahead and kept on this device only where the connection isn't mobile data or slow (on computers, where the browser doesn't say). Low: a simplified copy, or a big mesh's coarser parts, and nothing fetched ahead: for mobile data or a slow connection. Everything: all of each mesh's detail, and a big mesh's rest fetched ahead and kept on this device on any connection, which may use a lot of mobile data (a big mesh is 100 MB or more)."><button data-data="low">Low</button><button data-data="auto" class="on">Auto</button><button data-data="all">Everything</button></span>
   <span class="plabel">Walls in the way</span>
   <span class="seg" id="xraymode" title="See-through: the grey backs of a rock (the side of its surface no photo saw, as on the outside of an arch whose inside was photographed) show the rock behind them through them, as the person for scale does; and once you double-click a spot to look at, whatever comes between you and it is see-through around it. Opaque: every surface solid."><button data-xray="1" class="on">See-through</button><button data-xray="0">Opaque</button></span>
   <span class="plabel">Person for scale</span>
@@ -1233,8 +1233,6 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   <details class="adv"><summary>Advanced</summary><div class="advgrid">
     <span class="plabel">Detail's memory</span>
     <span id="learnt"></span>
-    <span class="plabel">Fetch whole meshes</span>
-    <span class="seg" id="prefetchmode" title="A big mesh comes in tiles, each fetched as the view needs it. Once the view has all it wants, the rest of the mesh can be fetched quietly too and kept on this device, so that moving round it later needs no more downloading. Auto: only where the browser says the connection isn't mobile data, slow or saving data (Chrome on Android); with no word of the connection (Safari, Firefox), on computers but not phones or tablets. Always: on any connection, which may use a lot of mobile data (a big mesh is 100 MB or more). Never: only what the view needs."><button data-prefetch="auto" class="on">Auto</button><button data-prefetch="always">Always</button><button data-prefetch="never">Never</button></span>
   </div></details>
 </span>
 
@@ -5118,7 +5116,20 @@ async function loadMeshUrl(url, filename, label, id, local = false){
 // can use, then every face in place of the preview's. Fetched at once if the setting says so, or if the preview came fast
 // enough that it would take under DETAIL_SECONDS; else a button offers it.
 const DETAIL_SIDES = [2048, 4096, 8192], DETAIL_SECONDS = 30;
-let detailChoice = 'auto'; try { detailChoice = localStorage.getItem('bm_detail') || 'auto'; } catch {}
+// The settings' Data use (bm_data): low, auto or all, which says how much of each mesh to load (detailChoice: preview,
+// auto, full) and whether to fetch a big mesh's rest ahead (prefetchChoice: never, auto, always). From the two settings
+// it took the place of (Dec 6): Detail (bm_detail) and Fetch whole meshes (bm_prefetch), low if either was, else all
+let dataChoice = 'auto';
+try {
+  dataChoice = localStorage.getItem('bm_data') || 'auto';
+  const det = localStorage.getItem('bm_detail'), pre = localStorage.getItem('bm_prefetch');
+  if (det || pre) {
+    if (!localStorage.getItem('bm_data')) dataChoice = det === 'preview' || pre === 'never' ? 'low' : det === 'full' || pre === 'always' ? 'all' : 'auto';
+    if (dataChoice !== 'auto') localStorage.setItem('bm_data', dataChoice);
+    localStorage.removeItem('bm_detail'); localStorage.removeItem('bm_prefetch');
+  }
+} catch {}
+let detailChoice = { low: 'preview', all: 'full' }[dataChoice] || 'auto';
 let detailLoad = null;    // {id, pk, gltf, base, url, lod, first, began, firstBytes, steps, abort, fetching}: what's to come of the mesh in view
 // a phone or tablet, or a device short of memory, gets no more than 4096: its screen shows no more, and an 8192 texture
 // takes 256 MB of its graphics memory
@@ -5584,6 +5595,8 @@ async function regionSide(st, r, side){
 // out of view, or turned away from it (its faces' area by direction, "normals"), isn't split. A tile split shows until
 // all its children have come; the preview shows until the root has. Leaves' textures are the mesh's own, grouped by
 // place (the regions above), shared between leaves, each fetched at the size its nearest leaf on the screen needs.
+// Data use Low: tiles split only while over TILE_LOW_PX, and leaves' textures at most TILE_LOW_SIDE
+const TILE_LOW_PX = 6, TILE_LOW_SIDE = 1024, tilePx = () => detailChoice === 'preview' ? TILE_LOW_PX : TILE_PX;
 const TILE_PX = 1.5, TILE_SETTLE_MS = 250, TILE_AT_ONCE = 6, TILE_AWAY = 0.03, TILE_KEEP = 0.85;
 // Cloudflare's rate limit on /meshes/ GLBs (30 in 10 s an address) leaves out tiles/ since Dec 5, so TILE_RATE in
 // TILE_RATE_S only keeps a page from asking for hundreds at once; one refused (429) or not come is asked for again
@@ -5697,12 +5710,12 @@ async function tileFetch(st, url, signal){
   return res;
 }
 const tileBlob = async (st, url, signal) => { const r = await tileFetch(st, url, signal); if (!r.ok) throw new Error(`the server answered ${r.status}`); return r.blob(); };
-// Whether to fetch the rest of a tree (the settings' "Fetch whole meshes", bm_prefetch): Auto, not where it may cost.
+// Whether to fetch the rest of a tree (prefetchChoice, from the settings' Data use): Auto, not where it may cost.
 // The browser's word for the connection is Chrome's alone: saveData (data saving on), type (Android's only: cellular,
 // wifi, ...), and effectiveType, its guess from the round trips and speed it's seen lately (slow-2g, 2g, 3g: round
 // trips over 270 ms or under ~700 kb/s; else 4g, as wifi is too). Without any (Safari, Firefox), computers fetch and
 // phones and tablets don't, as mobile data can't be told from wifi.
-let prefetchChoice = 'auto'; try { prefetchChoice = localStorage.getItem('bm_prefetch') || 'auto'; } catch {}
+let prefetchChoice = { low: 'never', all: 'always' }[dataChoice] || 'auto';
 function prefetchWhy(){
   const c = navigator.connection;
   if (prefetchChoice === 'never') return 'never';
@@ -5732,14 +5745,7 @@ navigator.connection?.addEventListener?.('change', () => {
   sendPrefetch(tiling, 'change');
   tileHud(tiling); prefetchTiles(tiling);
 });
-const showPrefetch = () => document.querySelectorAll('#prefetchmode button').forEach(b => b.classList.toggle('on', b.dataset.prefetch === prefetchChoice));
-showPrefetch();
-document.querySelectorAll('#prefetchmode button').forEach(b => b.onclick = () => {
-  prefetchChoice = b.dataset.prefetch;
-  try { prefetchChoice === 'auto' ? localStorage.removeItem('bm_prefetch') : localStorage.setItem('bm_prefetch', prefetchChoice); } catch {}
-  showPrefetch();
-  if (tiling) { sendPrefetch(tiling, 'setting'); tileHud(tiling); prefetchTiles(tiling); }
-});
+
 // the leaves' textures' addresses: at the least size the view starts them at, and whole
 // the server's own copies (texcopies.py, made once), one per side; a side over the textures' own (the mesh's largest)
 // is asked for as the least side that holds it, as the server sends the same for both
@@ -5946,7 +5952,7 @@ function tileCut(){
   const room = tileRoom() - (texKnown ? Math.min(st.texWant, TILE_TEX_MOST * tileRoom()) : 0);
   const root = st.nodes.get(st.rec.root), cut = new Map([[root.id, look(root)]]);
   let used = cost(root);
-  const splittable = x => x.n.children.length && x.seen && x.facing > TILE_AWAY && x.err > TILE_PX;
+  const px = tilePx(), splittable = x => x.n.children.length && x.seen && x.facing > TILE_AWAY && x.err > px;
   for (;;) {     // (one whose children don't fit is passed over, for the next most visible: it was picked again and
                  // again before, which hung the page once the room was full, Dec 5, 2026)
     let best = null;
@@ -6302,7 +6308,7 @@ function leafTextures(st, cut){
     });
   }
   st.texSeen = seen;
-  const top = Math.min(deviceSide(), 4096);
+  const top = Math.min(deviceSide(), detailChoice === 'preview' ? TILE_LOW_SIDE : 4096);
   const rows = [...want].map(([uri, need]) => ({ m: st.maps.get(uri), side: Math.min(top, REGION_SIDES.find(s => s >= need) || 4096), need })).filter(x => x.m);
   for (const x of rows) if (x.m.top) x.side = Math.min(x.side, x.m.top);
   st.texWant = rows.reduce((t, x) => t + texBytes(x.side, 1), 0);     // what the view would have, for tileCut()
@@ -6440,13 +6446,16 @@ async function swapModel(d, step, lod, gltf, got){
   if (!d.pk.baked?.[lod] && groupedTextures(gltf)) startRegions(d);
   woke();
 }
-document.querySelectorAll('#detailmode button').forEach(b => b.onclick = () => {
-  detailChoice = b.dataset.detail;
-  try { detailChoice === 'auto' ? localStorage.removeItem('bm_detail') : localStorage.setItem('bm_detail', detailChoice); } catch {}
-  document.querySelectorAll('#detailmode button').forEach(x => x.classList.toggle('on', x === b));
+document.querySelectorAll('#datamode button').forEach(b => b.onclick = () => {
+  dataChoice = b.dataset.data;
+  detailChoice = { low: 'preview', all: 'full' }[dataChoice] || 'auto';
+  prefetchChoice = { low: 'never', all: 'always' }[dataChoice] || 'auto';
+  try { dataChoice === 'auto' ? localStorage.removeItem('bm_data') : localStorage.setItem('bm_data', dataChoice); } catch {}
+  document.querySelectorAll('#datamode button').forEach(x => x.classList.toggle('on', x === b));
   if (detailChoice === 'full' && detailLoad?.steps?.length) fetchDetail(detailLoad);
+  if (tiling) { sendPrefetch(tiling, 'setting'); tileHud(tiling); tiling.settle(); }      // the tiles chosen again, at its error
 });
-document.querySelectorAll('#detailmode button').forEach(x => x.classList.toggle('on', x.dataset.detail === detailChoice));
+document.querySelectorAll('#datamode button').forEach(x => x.classList.toggle('on', x.dataset.data === dataChoice));
 
 // ---------------------------------------------------------------- nearby meshes, placed around the one in view
 // Each by its coordinates (Mountain Project's, often 5-20 m off), at its real size where that was found (scale.py), else
