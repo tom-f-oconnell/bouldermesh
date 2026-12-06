@@ -20498,7 +20498,31 @@ VIEW_EVENTS = ("shown", "left", "frames", "detail", "tiles", "ask")
 DETAIL_HOWS = ("all", "over", "button", "asked", "failed", "lost", "reloaded")     # the viewer's reportDetail()
 TILES_HOWS = ("progress", "end", "lost", "reloaded")      # the viewer's sendTiles()
 TILES_NUMBERS = ("room_mb", "held_mb", "peak_mb", "budget_mb", "shown", "loaded", "failed", "dropped", "depth", "maps", "map_mb",
-                 "load_ms", "fetched_mb", "seconds")
+                 "load_ms", "load_p90_ms", "fetched_mb", "seconds", "tiles", "leaf_faces", "faces_mb", "steady", "room_bound",
+                 "leaves_seen", "settle_ms", "settle_p90_ms", "again", "freed")
+TILES_TENTHS = ("geo_worst_px", "tex_worst")
+TILES_LISTS = {"geo": 4, "tex": 4, "by_depth": 16}      # lists of counts, and their most entries
+
+
+def tiles_counts(v, most: int) -> list[int] | None:
+    """A tiles report's list of counts (TILES_LISTS), as whole numbers, or None if it isn't one."""
+    if not isinstance(v, list) or len(v) > most:
+        return None
+    try:
+        return [max(0, min(int(x), 10**6)) for x in v]
+    except (TypeError, ValueError):
+        return None
+
+
+def tiles_hot(v) -> list[list[int]] | None:
+    """A tiles report's "hot": its most loaded tiles, [[id, times], ...], at most 40."""
+    if not isinstance(v, list):
+        return None
+    out = []
+    for x in v[:40]:
+        if isinstance(x, list) and len(x) == 2 and all(isinstance(y, int) and 0 <= y < 10**6 for y in x):
+            out.append(x)
+    return out
 
 
 def record_mesh_view(report: dict, sender: str, editor: bool) -> bool | None:
@@ -20519,7 +20543,13 @@ def record_mesh_view(report: dict, sender: str, editor: bool) -> bool | None:
     - tiles: what one view of a big mesh's tiles came to (how, TILES_HOWS): the graphics memory the device was given
       (room_mb) and its budget (budget_mb), what the tiles held at the end and at most (held_mb, peak_mb), how many
       tiles showed, came, failed and were let go, how deep, the leaves' textures (maps, map_mb), the median milliseconds
-      a tile took (load_ms), MB fetched and seconds in all; with the device as for detail.
+      a tile took (load_ms, load_p90_ms), MB fetched and seconds in all; with the device as for detail. And how the views it
+      settled on came out (the viewer's tileQuality()): of tiles (how many, leaf_faces), the faces' share of what was held
+      (faces_mb), how many views settled (steady), were room-bound (the room stopping a split), the shape's error on the
+      screen in each view (geo: counts at most 1.5, 3, 6 px and more; geo_worst_px), the leaves' textures' shortfall (tex:
+      counts at most 1, 2, 4 times and more; tex_worst), the most leaves in a view (leaves_seen), how long a view took to
+      settle (settle_ms, settle_p90_ms), tiles loaded by depth (by_depth) and again after being let go (again), tiles let go
+      for the view's textures (freed), and the most loaded tiles (hot: [[id, times], ...]).
 
     - ask: the viewer asking before more detail it expects to crash the page (overSure()): the answer (yes, no), what it
       took that to need (need_mb) and the device to have room for (room_mb), why (dropped: from a view it dropped before,
@@ -20573,7 +20603,9 @@ def record_mesh_view(report: dict, sender: str, editor: bool) -> bool | None:
                                 "side": num("side", 0, x), "swap": x.get("swap") is True or None, "mb": num("mb", 0, x),
                                 "gpu_mb": num("gpu_mb", 0, x)} for x in parts[:8] if isinstance(x, dict)])
         elif event == "tiles":
-            line.update(how=report.get("how") if report.get("how") in TILES_HOWS else None, **{k: num(k, 0) for k in TILES_NUMBERS})
+            line.update(how=report.get("how") if report.get("how") in TILES_HOWS else None, **{k: num(k, 0) for k in TILES_NUMBERS},
+                        **{k: num(k, 1) for k in TILES_TENTHS}, **{k: tiles_counts(report.get(k), n) for k, n in TILES_LISTS.items()},
+                        hot=tiles_hot(report.get("hot")))
         else:
             line.update(how=report.get("how") if report.get("how") in DETAIL_HOWS else None,
                         lod=report.get("lod") if report.get("lod") in glbpack.LODS else None, side=num("side", 0),

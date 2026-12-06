@@ -76,8 +76,9 @@ DEFAULTS = {
     "viewer.splat_clear": 1.2,             # no splat nearer a rock's middle than this many times its radius; 0: no clear space
     "viewer.splats_no_walk": True,         # show splats fitted with no frames of a capture's scenery walk too
     # each new mesh made here with at least this many faces has its textures packed tighter (texrepack.py), on machines
-    # that connect here: about a quarter less of a phone's graphics memory on the biggest; 0: none
-    "viewer.repack_faces": 2_000_000,
+    # that connect here: about a quarter less of a phone's graphics memory on the biggest, and grouped by place, which
+    # tiles need (tiles.py: phones load every face of what's in view); 0: none. 300k since Dec 5, 2026 (was 2M)
+    "viewer.repack_faces": 300_000,
     "youtube.via": "volunteers_when_refused",   # here | volunteers_when_refused | volunteers (never here: a cloud server)
     "youtube.wide_retry": True,    # a climb's search that finds nothing of it is followed by one without its area's name
     "youtube.research": False,     # every climb searched by an older youtube.SEARCH_METHOD is searched again, at low priority

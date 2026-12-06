@@ -35,14 +35,17 @@ import glbpack
 import meshclean
 
 Log = Callable[[str], None]
-TILES = 1                   # how tiles are made: tiles.json's "version", to make them again when it changes
+TILES = 2                   # how tiles are made: tiles.json's "version", to make them again when it changes (2: 40k
+                            # faces, Dec 5, 2026)
 DIR = "tiles"
 RECORD = "tiles.json"
-LEAF_FACES = 150_000        # a leaf's faces at most: about 1.4 MB compressed
-NODE_FACES = 150_000        # each tile above the leaves, simplified to about this
+# Tiles of 40k faces with 512 textures let a phone with 256 MB for detail show every face of what's in view, zoomed in on
+# a 2M-face mesh, as 150k and 1024 didn't; 10k and 256 took 560 requests to 165 for little more (Dec 5, 2026)
+LEAF_FACES = 40_000         # a leaf's faces at most: about 0.2 MB compressed
+NODE_FACES = 40_000         # each tile above the leaves, simplified to about this
 FANOUT = 4                  # children of each tile above the leaves
 ROOT_SIDE = 2048            # the root's texture's side
-NODE_SIDE = 1024            # every other baked tile's
+NODE_SIDE = 512             # every other baked tile's
 LEAST = 2 * LEAF_FACES      # a mesh with fewer faces than this isn't tiled: its copies do as well
 # the directions a tile's faces' area is told by (its "normals"): the 6 faces, 12 edges and 8 corners of a cube, from its
 # middle, the nearest of them to each face's normal

@@ -5462,6 +5462,9 @@ const TILE_FACE_BYTES = 2 * GPU_FACE_BYTES;
 // a tile's own texture's side: as tiles.json says (since Dec 5, 2026), else as all were made before
 const tileSide = (st, n) => n.side || (n.id === st.rec.root ? 2048 : 1024);
 const TILE_LEAF_TEX = 60;   // graphics bytes a leaf's face is taken to need of its textures, before they're known
+// the most of the room kept for the leaves' textures the view wants, rather than more faces: without it, a phone zoomed in
+// had its faces take the room and its textures a fifth as sharp as the view wanted (Dec 5, 2026)
+const TILE_TEX_MOST = 0.5;
 async function startTiles(d){
   const res = await fetch(`${d.base}tiles/tiles.json${d.v ? `?v=${d.v}` : ''}`, { signal: d.abort.signal });
   if (!res.ok) throw new Error(`its tiles: the server answered ${res.status}`);
@@ -5469,16 +5472,52 @@ async function startTiles(d){
   for (const n of rec.nodes) nodes.set(n.id, { ...n, box: new THREE.Box3(new THREE.Vector3(...n.box[0]), new THREE.Vector3(...n.box[1])),
                                                state: 'none', group: null, gpu: 0, used: 0, parent: null });
   for (const n of nodes.values()) for (const c of n.children) nodes.get(c).parent = n;
+  for (const n of nodes.values()) { n.depth = 0; for (let p = n.parent; p; p = p.parent) n.depth++; }
   if (detailLoad !== d) return;
   const removed = pieces?.id === d.id && !pieces.deleted ? new Set(pieces.record?.removed || []) : null;
   tiling = { d, rec, nodes, maps: new Map(), shown: new Set(), cut: [], loading: 0, timer: 0, removed: removed?.size ? removed : null,
-             incoming: 0, began: performance.now(), stats: { loaded: 0, failed: 0, dropped: 0, peak: 0, fetched: 0, ms: [], held: 0, sent: 0 } };
+             incoming: 0, began: performance.now(), stats: { loaded: 0, failed: 0, dropped: 0, peak: 0, fetched: 0, ms: [], held: 0, sent: 0 },
+             moves: 0, movedAt: performance.now(), q: tileQualityStart() };
   console.debug(`tiles: ${d.id}: ${rec.nodes.length} tiles, root ${rec.root}; room ${mb(tileRoom())} MB`);
-  const settle = () => { clearTimeout(tiling?.timer); if (tiling) tiling.timer = setTimeout(chooseTiles, TILE_SETTLE_MS); };
+  const settle = () => {
+    clearTimeout(tiling?.timer);
+    if (tiling) { tiling.moves++; tiling.movedAt = performance.now(); tiling.timer = setTimeout(chooseTiles, TILE_SETTLE_MS); }
+  };
   tiling.settle = settle;
   chooseTiles();
 }
 controls.addEventListener('change', () => tiling?.settle());
+// How each view the tiles settled on came out, for the reports (sendTiles()), to tell whether tiles' sizes suit the
+// devices that look at them: once all the view asked for has come, the shape's error on the screen (px, the worst of the
+// tiles in view) and the leaves' textures' (how many times sharper the view wanted them than they are), whether the room
+// stopped a tile being split (room-bound), how long after the view stopped moving that took, each depth's tiles loaded,
+// and tiles loaded again after being let go (the room too small for the views it's turned between)
+const TILE_GEO_STEPS = [TILE_PX, 3, 6], TILE_TEX_STEPS = [1, 2, 4];
+const tileQualityStart = () => ({ steady: 0, bound: 0, geo: [0, 0, 0, 0], tex: [0, 0, 0, 0], geoWorst: 0, texWorst: 0, settle: [],
+                                  leaves: 0, byDepth: [], loads: new Map(), again: 0, freed: 0, measured: -1 });
+const stepOf = (x, steps) => { const k = steps.findIndex(s => x <= s); return k < 0 ? steps.length : k; };
+function tileQuality(st){
+  const q = st.q;
+  if (st.pending || st.loading || q.measured === st.moves || [...st.maps.values()].some(m => m.busy)) return;
+  q.measured = st.moves;
+  let geo = 0, tex = 0, leaves = 0, bound = false;
+  for (const x of st.cut) {
+    if (x.full) bound = true;
+    if (!x.seen || x.facing <= TILE_AWAY) continue;
+    geo = Math.max(geo, x.err);
+    if (!x.n.children.length) leaves++;
+  }
+  const most = Math.min(deviceSide(), 4096);
+  for (const [uri, need] of st.texSeen || []) {
+    const m = st.maps.get(uri);
+    if (m?.side) tex = Math.max(tex, Math.min(need, m.top || most, most) / m.side);
+  }
+  q.steady++; if (bound) q.bound++;
+  q.geo[stepOf(geo, TILE_GEO_STEPS)]++; q.tex[stepOf(tex, TILE_TEX_STEPS)]++;
+  q.geoWorst = Math.max(q.geoWorst, geo); q.texWorst = Math.max(q.texWorst, tex); q.leaves = Math.max(q.leaves, leaves);
+  q.settle.push(performance.now() - st.movedAt);
+  if (q.settle.length > 200) q.settle.shift();
+}
 function stopTiles(){
   const st = tiling;
   if (!st) return;
@@ -5525,9 +5564,12 @@ function tileCut(){
   };
   // a leaf's share of the room for the textures it shows stays its own once it's come (n.gpu is its faces alone): left
   // out then, the leaves' textures had no room and stayed blurred
+  // the leaves' textures: as much as the view last wanted of them (leafTextures()), up to TILE_TEX_MOST of the room,
+  // ahead of more faces; until that's known, TILE_LEAF_TEX a leaf's face
+  const texKnown = st.texWant != null;
   const cost = n => (n.gpu || n.faces * TILE_FACE_BYTES + (n.texture ? tileSide(st, n) ** 2 * 16 / 3 : 0))
-    + (n.texture ? 0 : n.faces * TILE_LEAF_TEX);
-  const room = tileRoom();
+    + (n.texture || texKnown ? 0 : n.faces * TILE_LEAF_TEX);
+  const room = tileRoom() - (texKnown ? Math.min(st.texWant, TILE_TEX_MOST * tileRoom()) : 0);
   const root = st.nodes.get(st.rec.root), cut = new Map([[root.id, look(root)]]);
   let used = cost(root);
   const splittable = x => x.n.children.length && x.seen && x.facing > TILE_AWAY && x.err > TILE_PX;
@@ -5565,22 +5607,31 @@ function tileTally(st){
   st.d.gpu = held + st.incoming;
   try { localStorage.setItem(DETAIL_TRY, JSON.stringify({ gpu: held + st.incoming, t: Date.now(), mesh: st.d.id, view: st.d.view, tiles: tileSummary(st) })); } catch {}
   tileHud(st);
-  if (performance.now() - (s.sentAt || st.began) > 120e3 && s.peak !== s.sentPeak) sendTiles(st, 'progress');
+  if (performance.now() - (s.sentAt || st.began) > 120e3 && (s.peak !== s.sentPeak || st.q.steady !== s.sentSteady)) sendTiles(st, 'progress');
 }
 // What the tiles came to, for a report (sendTiles()) or a dropped page's (DETAIL_TRY)
 function tileSummary(st){
   const s = st.stats, ms = [...s.ms].sort((a, b) => a - b), MB = n => Math.round(n / 1e6);
   let depth = 0;
   for (const id of st.shown) { let k = 0; for (let n = st.nodes.get(id); n.parent; n = n.parent) k++; depth = Math.max(depth, k); }
+  const q = st.q, settle = [...q.settle].sort((a, b) => a - b), at = f => settle.length ? Math.round(settle[Math.min(settle.length - 1, Math.floor(f * settle.length))]) : undefined;
+  const faces = [...st.nodes.values()].reduce((t, n) => t + (n.state === 'ready' ? n.faces * TILE_FACE_BYTES : 0), 0);
+  // the tiles loaded most often, for those looked at more than expected (and loaded again and again)
+  const hot = [...q.loads].sort((a, b) => b[1] - a[1]).slice(0, 40);
   return { room_mb: MB(tileRoom()), held_mb: MB(s.held), peak_mb: MB(s.peak), shown: st.shown.size, loaded: s.loaded, failed: s.failed,
            dropped: s.dropped, depth, maps: st.maps.size, map_mb: MB([...st.maps.values()].reduce((t, m) => t + (m.side ? texBytes(m.side, 1) : 0), 0)),
-           load_ms: ms.length ? Math.round(ms[ms.length >> 1]) : undefined, fetched_mb: MB(s.fetched), seconds: Math.round((performance.now() - st.began) / 1000) };
+           load_ms: ms.length ? Math.round(ms[ms.length >> 1]) : undefined, load_p90_ms: ms.length ? Math.round(ms[Math.floor(ms.length * .9)]) : undefined,
+           fetched_mb: MB(s.fetched), seconds: Math.round((performance.now() - st.began) / 1000),
+           tiles: st.rec.nodes.length, leaf_faces: st.rec.leaf_faces, faces_mb: MB(faces),
+           steady: q.steady, room_bound: q.bound, geo: q.geo, tex: q.tex, geo_worst_px: Math.round(q.geoWorst * 10) / 10,
+           tex_worst: Math.round(q.texWorst * 10) / 10, leaves_seen: q.leaves, settle_ms: at(.5), settle_p90_ms: at(.9),
+           by_depth: Array.from(q.byDepth, x => x || 0), again: q.again, freed: q.freed, hot };
 }
 // how: progress (every few minutes while it changes), end (another mesh, Edit, or the page left), lost (the view
 // dropped), reloaded (the page went while tiles were held: sent from the next page)
 function sendTiles(st, how, summary){
   if (!st?.d?.view) return;
-  if (st.stats) { st.stats.sentAt = performance.now(); st.stats.sentPeak = st.stats.peak; }
+  if (st.stats) { st.stats.sentAt = performance.now(); st.stats.sentPeak = st.stats.peak; st.stats.sentSteady = st.q?.steady; }
   sendView({ event: 'tiles', mesh: st.d.id, view: st.d.view, how, ...(summary || tileSummary(st)), budget_mb: Math.round(gpuBudget() / 1e6) || undefined, device: deviceInfo() });
 }
 addEventListener('pagehide', () => { if (tiling) sendTiles(tiling, 'end'); });
@@ -5698,6 +5749,8 @@ async function chooseTiles(){
   }
   const later = todo.filter(n => n.retryAt > now).map(n => n.retryAt);
   if (later.length) { clearTimeout(st.retry); st.retry = setTimeout(() => { if (tiling === st) chooseTiles(); }, Math.min(...later) - now + 50); }
+  st.pending = todo.some(n => n.state === 'none');
+  tileQuality(st);
   tileTally(st);
 }
 // Which tiles show: each of the cut's that has come, or, for a part whose tiles haven't all, the nearest tile above
@@ -5792,6 +5845,9 @@ async function loadTile(st, n, cost = 0){
     current.add(n.group);
     const ms = performance.now() - t0;
     st.stats.loaded++; st.stats.fetched += buf.byteLength; st.stats.ms.push(ms);
+    const times = (st.q.loads.get(n.id) || 0) + 1;
+    st.q.loads.set(n.id, times); if (times > 1) st.q.again++;
+    st.q.byDepth[n.depth] = (st.q.byDepth[n.depth] || 0) + 1;
     if (st.stats.ms.length > 200) st.stats.ms.shift();
     console.debug(`tiles: t${n.id} (${n.faces} faces${n.texture ? ', own texture' : ''}) ${mb(buf.byteLength)} MB in ${Math.round(ms)} ms; holding ${mb(tileHeld(st))} of ${mb(tileRoom())} MB`);
   } catch (e) {
@@ -5821,23 +5877,35 @@ function uvShare(g){
 }
 // Each leaf texture's size for the view: enough for the nearest leaf showing it, as far as the room goes
 function leafTextures(st, cut){
-  const want = new Map();
+  const want = new Map(), seen = new Map();
   for (const x of cut) {
     if (!x.n.group || x.n.texture) continue;
     x.n.group.traverse(o => {
       if (!o.userData.map) return;
       const need = x.seen ? REGION_SHARP * x.px / Math.sqrt(o.userData.uvShare) / 2 : REGION_FIRST;
       want.set(o.userData.map, Math.max(want.get(o.userData.map) || 0, need));
+      if (x.seen && x.facing > TILE_AWAY) seen.set(o.userData.map, Math.max(seen.get(o.userData.map) || 0, need));
     });
   }
+  st.texSeen = seen;
   const top = Math.min(deviceSide(), 4096);
   const rows = [...want].map(([uri, need]) => ({ m: st.maps.get(uri), side: Math.min(top, REGION_SIDES.find(s => s >= need) || 4096), need })).filter(x => x.m);
   for (const x of rows) if (x.m.top) x.side = Math.min(x.side, x.m.top);
+  st.texWant = rows.reduce((t, x) => t + texBytes(x.side, 1), 0);     // what the view would have, for tileCut()
   // within what the shown tiles' faces leave of the room: the least needed made smaller first, a step at a time
   const tilesHeld = [...st.nodes.values()].reduce((t, n) => t + (n.state === 'ready' ? n.gpu : 0), 0);
   const others = [...st.maps.values()].filter(m => !want.has(m.uri)).reduce((t, m) => t + (m.side ? texBytes(m.side, 1) : 0), 0);
-  const room = tileRoom() - tilesHeld - others - st.incoming;
+  let room = tileRoom() - tilesHeld - others - st.incoming;
   let total = rows.reduce((t, x) => t + texBytes(x.side, 1), 0);
+  // the view's textures before tiles kept only for looking back (not shown, nor wanted): on a phone, those left the
+  // leaves in view their smallest textures, the rock's grain unseen however near (Dec 5, 2026)
+  const cutIds = new Set(cut.map(x => x.n.id));
+  const kept = [...st.nodes.values()].filter(n => n.state === 'ready' && !st.shown.has(n.id) && !cutIds.has(n.id) && n.id !== st.rec.root)
+    .sort((a, b) => a.used - b.used);
+  for (const n of kept) {
+    if (total <= room) break;
+    room += n.gpu; dropTile(n); st.q.freed++;
+  }
   for (const x of rows.sort((a, b) => a.need - b.need)) {
     while (total > room && x.side > REGION_FIRST) { total -= texBytes(x.side, 1) - texBytes(x.side / 2, 1); x.side /= 2; }
   }
@@ -5878,7 +5946,7 @@ async function tileMapSide(st, m, side){
     st.incoming -= coming; coming = 0;
     tileTally(st);
     woke();
-  } finally { m.busy = false; st.incoming -= coming; }
+  } finally { m.busy = false; st.incoming -= coming; if (tiling === st) tileQuality(st); }
 }
 // More faces (step.lod: every face, or a big mesh's middle copy), in place of those shown: each of its meshes takes the
 // new one's shape, keeping its material (and texture). Its pieces come with it, so the new shape is hidden in the same

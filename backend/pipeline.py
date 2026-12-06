@@ -84,7 +84,7 @@ MAX_TEXTURE = 4096      # larger atlases get split: an 8192 x 8192 one takes 270
 # 300: tallest first, each patch at its bottom-left place on a skyline) rather than by its default (MaxRects, 3, which
 # scores every unplaced patch for each one placed: over 2 h for The Crack V4's 970k patches; 24k took 9 s, one pass
 # 82 ms, every patch the same pixels): their patches are placed again by xatlas afterwards anyway (texrepack.py, for
-# meshes of settings' viewer.repack_faces, 2M by default)
+# meshes of settings' viewer.repack_faces, 300k by default since Dec 5, 2026, so all of these)
 FAST_PACK_FACES = 2_000_000
 MIN_FACES = 1000        # a mesh with fewer isn't one: harvests' empty meshes had 0-574, real ones 3,870 and up (design.md)
 MIN_REGISTERED = 6      # photos COLMAP must place together for a mesh to be made from them
