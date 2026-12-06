@@ -20709,7 +20709,8 @@ TILES_NUMBERS = ("room_mb", "held_mb", "peak_mb", "budget_mb", "shown", "loaded"
                  "faces_mb", "steady", "room_bound",
                  "leaves_seen", "settle_ms", "settle_p90_ms", "again", "freed", "settles_net", "settle_net_ms", "settle_net_p90_ms",
                  "settles_kept", "settle_kept_ms", "settle_slow", "tex_n", "tex_ms", "tex_p90_ms", "long_n", "long_ms", "long_first_ms",
-                 "long_most_ms")
+                 "long_most_ms", *(f"{k}_{w}_{x}" for w in ("kept", "net") for k, x in (("load", "n"), ("load", "ms"), ("get", "ms"),
+                                                                                         ("get", "p90_ms"), ("tex", "n"), ("tex", "ms"))))
 TILES_TENTHS = ("geo_worst_px", "tex_worst")
 TILES_LISTS = {"geo": 4, "tex": 4, "by_depth": 16}      # lists of counts, and their most entries
 
@@ -20765,6 +20766,8 @@ def record_mesh_view(report: dict, sender: str, editor: bool) -> bool | None:
       (prefetched_mb) and why it did or didn't (prefetch_why: sitehealth.tile_lag() sums these by device). How long
       leaves' textures took to come and be decoded (tex_n, tex_ms, tex_p90_ms), and the page's main thread held up over
       50 ms at a time (Chrome's long tasks: long_n, long_ms in all, long_first_ms in the tiles' first 30 s, long_most_ms).
+      And apart by where a tile came from, kept on the device or downloaded (kept, net): how many (load_*_n), the median
+      time in all (load_*_ms) and of its file's coming alone (get_*_ms, get_*_p90_ms), and leaves' textures (tex_*_n, tex_*_ms).
     - prefetch: whether a view of a big mesh's tiles fetches the rest of the mesh to keep on the device (on), and why
       (PREFETCH_WHYS), when its tiles start, the connection changes the answer, or the visitor changes the setting (how,
       PREFETCH_HOWS; setting: auto, always, never); what the browser said of the connection (conn: type, effective_type,

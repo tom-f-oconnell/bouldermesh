@@ -2238,12 +2238,13 @@ function renderTileLag(rows){
     <th title="Settled views that had all they wanted on the device already: the median of views' median wait">All here</th>
     <th title="Settled views that waited over 2 s">Over 2 s</th>
     <th title="The median of views' median time for a leaf's texture to come and be decoded">Texture</th>
+    <th title="A tile's file: the median of views' median time to read it back from the device, and to download it">Tile read / download</th>
     <th title="The page's main thread held up over 50 ms at a time in a view's first 30 s, the median of views (Chrome's alone): what makes the first moves laggy">Held up, first 30 s</th><th title="MB fetched as needed, read back from the device, and fetched ahead">MB fetched / read back / ahead</th>
     <th title="Why it did or didn't fetch ahead, as each view's tiles started; and how often a connection's change switched it">Why</th></tr>${rows.slice(0, 40).map(r => `<tr${r.laggy ? ' class="warn" title="Often over 2 s waiting on the network, without fetching ahead: fetching ahead may help"' : ''}>
     <td>${esc(r.browser)}</td><td>${r.fetching}</td><td>${r.n}</td><td>${r.steady}</td>
     <td>${r.net ? `${r.net} (${pc(r.net, r.steady)}): ${ms(r.net_ms)}, 90% ${ms(r.net_p90_ms)}` : '0'}</td><td>${r.kept ? `${r.kept}: ${ms(r.kept_ms)}` : '0'}</td>
     <td class="${r.laggy ? 'warn' : ''}">${r.slow ? `${r.slow} (${pc(r.slow, r.steady)})` : '0'}</td>
-    <td>${ms(r.tex_ms)}</td><td>${ms(r.long_first_ms)}</td>
+    <td>${ms(r.tex_ms)}</td><td>${[ms(r.get_kept_ms) || '–', ms(r.get_net_ms) || '–'].join(' / ')}</td><td>${ms(r.long_first_ms)}</td>
     <td>${r.fetched_mb} / ${r.stored_mb} / ${r.prefetched_mb}</td>
     <td class="note">${r.why.map(([w, k]) => `${esc(w)}${k > 1 ? ` ×${k}` : ''}`).join(', ')}${r.switches ? `; switched ${r.switches}×` : ''}</td></tr>`).join('')}</table></div>
     <div class="note">Highlighted: views waited over 2 s in ${Math.round(100 * 0.2)}% or more of their stops, mostly on the network, without fetching ahead.</div>`;

@@ -6003,6 +6003,11 @@ function tileSummary(st){
            settles_net: q.settleNet.length, settle_net_ms: pct(q.settleNet, .5), settle_net_p90_ms: pct(q.settleNet, .9),
            settles_kept: q.settleKept.length, settle_kept_ms: pct(q.settleKept, .5), settle_slow: q.slow,
            tex_n: (s.texMs || []).length, tex_ms: pct(s.texMs || [], .5), tex_p90_ms: pct(s.texMs || [], .9),
+           ...Object.fromEntries(['kept', 'net'].flatMap(w => {
+             const b = s.bySource?.[w], t = s.texBy?.[w] || [];
+             return [[`load_${w}_n`, b?.all.length || 0], [`load_${w}_ms`, b && pct(b.all, .5)], [`get_${w}_ms`, b && pct(b.get, .5)],
+                     [`get_${w}_p90_ms`, b && pct(b.get, .9)], [`tex_${w}_n`, t.length], [`tex_${w}_ms`, pct(t, .5)]];
+           })),
            long_n: longTasks ? s.longN || 0 : undefined, long_ms: longTasks ? Math.round(s.longMs || 0) : undefined,
            long_first_ms: longTasks ? Math.round(s.longFirstMs || 0) : undefined, long_most_ms: longTasks ? Math.round(s.longMost || 0) : undefined,
            by_depth: Array.from(q.byDepth, x => x || 0), again: q.again, freed: q.freed, hot };
@@ -6025,7 +6030,10 @@ function tileHud(st){
   el.textContent = `tiles: ${t.shown} shown, depth ${t.depth}, ${st.loading} coming\n${t.held_mb} MB held (peak ${t.peak_mb}) of ${t.room_mb}\n`
     + `${t.maps} leaf textures ${t.map_mb} MB · ${t.loaded} loaded, ${t.dropped} let go${t.failed ? `, ${t.failed} failed` : ''}\n`
     + `kept here: ${st.kept ? `${mb(storeIndex[st.d.id]?.bytes || 0)} MB, ${t.stored_mb} MB read back${st.pre ? `, ${st.pre.off || (prefetchAllowed() ? `${st.pre.todo?.length ?? '?'} to fetch (${prefetchWhy()})` : `not fetching: ${prefetchWhy()}`)}` : ', all kept'}`
-      + (t.prefetched ? `, ${t.prefetched} fetched ahead (${t.prefetched_mb} MB)` : '') : 'no storage'}`;
+      + (t.prefetched ? `, ${t.prefetched} fetched ahead (${t.prefetched_mb} MB)` : '') : 'no storage'}`
+    + `\ntile files: ${t.load_kept_n} read back${t.load_kept_n ? ` (${t.get_kept_ms} ms, 90% ${t.get_kept_p90_ms})` : ''}, ${t.load_net_n} downloaded${
+      t.load_net_n ? ` (${t.get_net_ms} ms, 90% ${t.get_net_p90_ms})` : ''}; textures ${t.tex_kept_n ? `${t.tex_kept_ms} ms kept` : ''}${
+      t.tex_kept_n && t.tex_net_n ? ', ' : ''}${t.tex_net_n ? `${t.tex_net_ms} ms downloaded` : ''}`;
 }
 // The owner's look at the tiles (Tile debug, on unless set off): the readout above, and each shown tinted a light hue, neighbours (boxes that touch) in different
 // ones, and its outline drawn dark over it: the edges of its faces no other of its faces shares, which are the seams with
@@ -6195,9 +6203,9 @@ async function loadTile(st, n, cost = 0){
   const t0 = performance.now();
   try {
     const v = st.d.v ? `?v=${st.d.v}` : '';
-    let stored = false;
+    let stored = false, got = 0;
     const [buf, labels] = await Promise.all([
-      tileFetch(st, `${st.d.base}tiles/t${n.id}.glb${v}`, st.d.abort.signal).then(r => { if (!r.ok) throw new Error(`tile ${n.id}: the server answered ${r.status}`); stored = !!r.bmStored; return r.arrayBuffer(); }),
+      tileFetch(st, `${st.d.base}tiles/t${n.id}.glb${v}`, st.d.abort.signal).then(r => { if (!r.ok) throw new Error(`tile ${n.id}: the server answered ${r.status}`); stored = !!r.bmStored; return r.arrayBuffer().then(b => { got = performance.now() - t0; return b; }); }),
       st.removed ? tileFetch(st, `${st.d.base}tiles/t${n.id}.labels${v}`, st.d.abort.signal).then(r => r.ok ? r.arrayBuffer() : null) : null]);
     const gltf = await gltfLoader(0, true).parseAsync(buf, `${st.d.base}tiles/`);
     if (tiling !== st) return gltf.scene.traverse(o => { if (o.isMesh) o.geometry.dispose(); });
@@ -6247,6 +6255,9 @@ async function loadTile(st, n, cost = 0){
     current.add(n.group);
     const ms = performance.now() - t0;
     st.stats.loaded++; st.stats.ms.push(ms);
+    // apart by where it came from: its file's coming alone (read back from this device, or downloaded), and in all
+    const by = (st.stats.bySource ||= { kept: { get: [], all: [] }, net: { get: [], all: [] } })[stored ? 'kept' : 'net'];
+    by.get.push(got); by.all.push(ms); if (by.all.length > 400) { by.get.shift(); by.all.shift(); }
     if (stored) st.stats.fromStore = (st.stats.fromStore || 0) + buf.byteLength; else { st.stats.fetched += buf.byteLength; st.stats.netLoads = (st.stats.netLoads || 0) + 1; }
     const times = (st.q.loads.get(n.id) || 0) + 1;
     st.q.loads.set(n.id, times); if (times > 1) st.q.again++;
@@ -6348,6 +6359,8 @@ async function tileMapSide(st, m, side){
     st.stats.fetched += bytes;
     if (bytes) st.stats.netLoads = (st.stats.netLoads || 0) + 1;
     (st.stats.texMs ||= []).push(performance.now() - began); if (st.stats.texMs.length > 400) st.stats.texMs.shift();
+    const tb = (st.stats.texBy ||= { kept: [], net: [] })[bytes ? 'net' : 'kept'];
+    tb.push(performance.now() - began); if (tb.length > 400) tb.shift();
     st.incoming -= coming; coming = 0;
     tileTally(st);
     woke();

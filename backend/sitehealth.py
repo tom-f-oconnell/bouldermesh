@@ -186,7 +186,8 @@ def tile_lag(views: list[dict], since: str, until: str | None = None) -> list[di
     them those that waited on the network (net) or had all they wanted here (kept), the median of views' median waits
     each way (net_ms, kept_ms, and the 90th percentile's median net_p90_ms), how many waited over 2 s (slow), MB fetched,
     read back from the device and fetched ahead, the median of views' median leaf texture's time (tex_ms) and of their
-    main thread held up in their first 30 s (long_first_ms: Chrome's), the reasons given [why, n], switches mid-view, and laggy: slow often
+    main thread held up in their first 30 s (long_first_ms: Chrome's), of a tile's file read back from the device
+    (get_kept_ms) and downloaded (get_net_ms), the reasons given [why, n], switches mid-view, and laggy: slow often
     (LAGGY_SHARE of settled), on waits for the network, while not fetching ahead (so that fetching ahead may help).
     Reports from before Dec 6 have no reason, and count as fetching "unknown"."""
     within = lambda r: since <= r.get("time", "") and (until is None or r["time"] < until)  # noqa: E731
@@ -212,7 +213,7 @@ def tile_lag(views: list[dict], since: str, until: str | None = None) -> list[di
         browser = f"{dev.get('os') or '?'} {'app' if dev.get('app') else dev.get('browser') or '?'}"
         r = rows.setdefault((browser, fetching), {"browser": browser, "fetching": fetching, "n": 0, "steady": 0, "net": 0, "kept": 0,
                                                   "slow": 0, "fetched_mb": 0, "stored_mb": 0, "prefetched_mb": 0, "switches": 0,
-                                                  "_net": [], "_net90": [], "_kept": [], "_tex": [], "_long1": [], "_why": collections.Counter()})
+                                                  "_net": [], "_net90": [], "_kept": [], "_tex": [], "_long1": [], "_getk": [], "_getn": [], "_why": collections.Counter()})
         num = lambda k: v[k] if isinstance(v.get(k), (int, float)) else 0  # noqa: E731
         r["n"] += 1
         for k in ("steady", "slow"):
@@ -221,7 +222,7 @@ def tile_lag(views: list[dict], since: str, until: str | None = None) -> list[di
         for k in ("fetched_mb", "stored_mb", "prefetched_mb"):
             r[k] += num(k)
         for k, into in (("settle_net_ms", "_net"), ("settle_net_p90_ms", "_net90"), ("settle_kept_ms", "_kept"), ("tex_ms", "_tex"),
-                        ("long_first_ms", "_long1")):
+                        ("long_first_ms", "_long1"), ("get_kept_ms", "_getk"), ("get_net_ms", "_getn")):
             if isinstance(v.get(k), (int, float)):
                 r[into].append(v[k])
         r["_why"].update(whys.get(v.get("view")) or {why or "?": 1})
@@ -230,6 +231,7 @@ def tile_lag(views: list[dict], since: str, until: str | None = None) -> list[di
     for r in sorted(rows.values(), key=lambda r: (-r["n"], r["browser"], r["fetching"])):
         r["net_ms"], r["net_p90_ms"], r["kept_ms"] = med(r.pop("_net")), med(r.pop("_net90")), med(r.pop("_kept"))
         r["tex_ms"], r["long_first_ms"] = med(r.pop("_tex")), med(r.pop("_long1"))
+        r["get_kept_ms"], r["get_net_ms"] = med(r.pop("_getk")), med(r.pop("_getn"))
         r["why"] = r.pop("_why").most_common()
         r["laggy"] = bool(r["fetching"] != "yes" and r["steady"] >= 5 and r["slow"] >= LAGGY_SHARE * r["steady"] and r["net"] > r["kept"])
         out.append(r)
