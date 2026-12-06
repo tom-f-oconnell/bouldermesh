@@ -390,6 +390,39 @@ with tempfile.TemporaryDirectory() as td:
     assert meshclean.mesh_file(d) is None, "which one? don't guess"
 print("edge cases OK")
 
+# --- mending: small pieces hidden by the rule that the mesh as it is now has in its surface are shown again
+def holed(lift_a: float):
+    """A sheet with two of its faces apart, each on corners of its own: a lifted lift_a (joined once 0, as texturing
+    again can leave one), b a hair off (1e-4 of an edge); and a face floating far off, a real stray piece."""
+    P, I = grid(40, 40)
+    own = []
+    for f, dz in ((410, lift_a), (1210, 1e-4)):
+        corners = P[I[f]].copy()
+        corners[:, 2] += dz
+        own.append((corners, np.arange(3, dtype="<u4")[None]))
+    keep = np.setdiff1d(np.arange(len(I)), [410, 1210])
+    far = (np.array([[200, 0, 0], [201, 0, 0], [200, 1, 0]], "<f4"), np.arange(3, dtype="<u4")[None])
+    return join((P, I[keep]), *own, far)
+with tempfile.TemporaryDirectory() as td:
+    d = pathlib.Path(td)
+    glb(d / "mesh.glb", [holed(0.3)])
+    rec = meshclean.clean(d, lambda s: None)
+    assert len(rec["pieces"]) == 4 and rec["removed"] == [1, 2, 3], rec["removed"]
+    assert meshclean.mend_due(d)
+    assert meshclean.mend(d, lambda s: None) == 1, "the hair-off face only: a is still lifted"
+    rec = meshclean.load(d)
+    assert len(rec["pieces"]) == 3 and rec["pieces"][0]["faces"] == 3199 and len(rec["removed"]) == 2, rec
+    assert not meshclean.mend_due(d) and meshclean.mend(d) == 0, "looked at once for this GLB"
+    glb(d / "mesh.glb", [holed(0.0)])       # textured again: a's corners where the sheet's are
+    assert meshclean.mend_due(d)
+    assert meshclean.mend(d, lambda s: None) == 1
+    rec = meshclean.load(d)
+    labels = np.frombuffer((d / meshclean.FACES_FILE).read_bytes(), "<u2")
+    assert len(rec["pieces"]) == 2 and rec["pieces"][0]["faces"] == 3200 and rec["removed"] == [1], rec
+    assert (labels[:-1] == 0).all() and labels[-1] == 1, "the far face stays hidden, as piece 1 now"
+    assert meshclean.undo_steps(d) == 2, "each mend can be undone"
+print("mend OK")
+
 # --- connected components match a known implementation, on awkward shapes
 try:
     from scipy.sparse import coo_matrix

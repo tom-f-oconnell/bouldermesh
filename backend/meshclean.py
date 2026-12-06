@@ -45,6 +45,11 @@ HISTORY_DIR = "cleanup.history"
 MIN_SHARE = 0.01     # hide pieces with fewer faces than this share of the main piece's
 MAX_SPARSER = 5.0    # hide pieces with this many times fewer faces per area than the main piece
 MIN_CUT_PIECE = 100  # faces: smaller bits a cut leaves of a piece stay part of it, rather than becoming pieces of their own
+MEND = 1             # MENDED_FILE says [MEND, the GLB's size and time] once mend() has looked at the mesh as it is
+MENDED_FILE = "cleanup-mended.json"     # (apart from the cleanup, so that one with nothing to mend is left as it was)
+MEND_MOST = 20       # faces: the most a piece the rule hid may have for mend() to show it as part of the surface it's in
+MEND_NEAR = 0.05     # a corner this share of the median edge from a shown one is in the same place, for mend()
+MEND_SHARE = 0.5     # and a piece whose corners are this share or more so is part of that surface
 on_too_big: Callable[[Path, str], None] | None = None     # told of each GLB refused by check_room(): the path, and why
 BYTES_PER_FACE = 300  # what finding a mesh's pieces needs at its peak, measured, besides the GLB read whole
 _DTYPES = {5126: "<f4", 5125: "<u4", 5123: "<u2", 5121: "u1"}
@@ -314,6 +319,122 @@ def clean(mesh_dir: Path, log: Log = print, force: bool = False) -> dict | None:
     s = summary(record)
     log(f"cleanup: hiding {s['hidden']} of {s['pieces']} pieces, {100 * s['hidden_faces'] / max(1, s['faces']):.2f}% of the faces; the mesh itself is unchanged")
     return record
+
+
+def mend_due(mesh_dir: Path) -> bool:
+    """Whether mend() has yet to look at a mesh's cleanup with its GLB as it is now."""
+    record, path = load(mesh_dir), mesh_file(mesh_dir)
+    if not record or record.get("deleted") or not path:
+        return False
+    return _mended(mesh_dir) != _mend_stamp(path)
+
+
+def _mend_stamp(path: Path) -> list:
+    st = path.stat()
+    return [MEND, st.st_size, st.st_mtime_ns]
+
+
+def _mended(mesh_dir: Path):
+    try:
+        return json.loads((mesh_dir / MENDED_FILE).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def note_mended(mesh_dir: Path, path: Path) -> None:
+    """Note that mend() has looked at a mesh's cleanup with its GLB (path) as it is now, as a machine's did."""
+    (mesh_dir / MENDED_FILE).write_text(json.dumps(_mend_stamp(path)))
+
+
+def mend(mesh_dir: Path, log: Log = print) -> int:
+    """Show again the small pieces the rule hid (automatic, at most MEND_MOST faces) that the mesh as it is now joins to a
+    shown piece, as part of it: its faces take that piece's label. A cleanup's pieces are found once, and the mesh's
+    faces can come to be joined since, texturing again and grouping by place keeping each face but not always where its
+    corners part; hidden still, each was a hole in the rock (23,959 of The Crack V4's 25,824 hidden pieces, a face or
+    two each, Dec 5, 2026). Pieces left with no faces are dropped, the others numbered again in their order. Noted in
+    MENDED_FILE (with the GLB's stamp), so it's done again only once the GLB changes. An editor's pieces (cut or hidden
+    by hand) are left as they are.
+
+    Returns:
+        How many pieces were shown again.
+
+    Raises:
+        MemoryError: the mesh is too big for the memory free here (check_room()).
+    """
+    import numpy as np
+    record, path = load(mesh_dir), mesh_file(mesh_dir)
+    if not record or record.get("deleted") or not path:
+        return 0
+    stamp = _mend_stamp(path)
+    if _mended(mesh_dir) == stamp:
+        return 0
+    check_room(path)
+    P, I, _ = _geometry(*_read_glb(path))
+    small = {p["id"] for p in record["pieces"] if p["faces"] <= MEND_MOST}
+    candidates = set(record["removed"]) & set(record["automatic"]) & small
+    moved = 0
+    if candidates and len(I) == record["faces"]:
+        labels = _read_labels(mesh_dir, record).astype(np.int64)
+        F = _welded(P, I)
+        comp = _components(F, int(F.max()) + 1)[F[:, 0]]
+        hidden = np.isin(labels, record["removed"])
+        # each component's shown piece with the most faces in it
+        key = comp[~hidden] * (len(record["pieces"]) + 1) + labels[~hidden]
+        u, c = np.unique(key, return_counts=True)
+        uc, ul = u // (len(record["pieces"]) + 1), u % (len(record["pieces"]) + 1)
+        o = np.lexsort((-c, uc))
+        first = np.r_[True, uc[o][1:] != uc[o][:-1]]
+        lookup = np.full(int(comp.max()) + 1, -1, np.int64)
+        lookup[uc[o][first]] = ul[o][first]
+        to = lookup[comp]
+        movable = np.isin(labels, sorted(candidates)) & (to >= 0)
+        # and those whose corners are where the shown surface's are, all but a hair (MEND_NEAR of its median edge), the
+        # few faces the rule's exact join missed: 6 of Creature from the Black Lagoon's 12 left
+        rest = np.isin(labels, sorted(candidates)) & ~movable
+        if rest.any():      # (again, while more are: some are next to those shown again, not to what showed before)
+            from scipy.spatial import cKDTree
+            some = I[:: max(1, len(I) // 100_000)]
+            gap = MEND_NEAR * float(np.median(np.linalg.norm(P[some[:, 0]].astype(float) - P[some[:, 1]], axis=1)))
+            byp = np.flatnonzero(rest)
+            byp = byp[np.argsort(labels[byp], kind="stable")]
+            cuts = np.flatnonzero(np.r_[True, labels[byp][1:] != labels[byp][:-1], True])
+            waiting = [byp[cuts[k]:cuts[k + 1]] for k in range(len(cuts) - 1)]
+            shown_f = np.flatnonzero(~hidden)
+            while waiting:
+                faces_now = np.r_[shown_f, np.flatnonzero(movable)]
+                tree, owner = cKDTree(P[I[faces_now].ravel()]), np.where(movable[faces_now], to[faces_now], labels[faces_now])
+                still = []
+                for f in waiting:
+                    d, k = tree.query(P[I[f].ravel()].astype(float))
+                    if (d <= gap).mean() >= MEND_SHARE:
+                        to[f] = np.bincount(owner[k[d <= gap] // 3]).argmax()
+                        movable[f] = True
+                    else:
+                        still.append(f)
+                if len(still) == len(waiting):
+                    break
+                waiting = still
+        shown_again = set(np.unique(labels[movable]).tolist())
+        if movable.any():
+            labels[movable] = to[movable]
+            left = np.bincount(labels, minlength=len(record["pieces"]))
+            keep = [p["id"] for p in record["pieces"] if left[p["id"]] > 0]
+            new = np.full(len(record["pieces"]), -1, np.int64)
+            new[keep] = np.arange(len(keep))
+            labels = new[labels]
+            renum = lambda ids: sorted(int(new[i]) for i in ids if new[i] >= 0)    # noqa: E731
+            first_p = record["pieces"][0]
+            main_density = record.get("main_density") or first_p["faces"] / max(first_p["area"], 1e-12)
+            _remember(mesh_dir)
+            record.update(pieces=_stats(P, I, labels, len(keep), main_density),
+                          label_bytes=_write_labels(mesh_dir, labels, len(keep)), main_density=main_density,
+                          removed=renum(record["removed"]), automatic=renum(record["automatic"]))
+            _write_json(mesh_dir, record)
+            moved = len(shown_again)
+            log(f"cleanup: {moved} small pieces hidden by the rule are part of the surface now, shown again "
+                f"({int(movable.sum())} faces)")
+    note_mended(mesh_dir, path)
+    return moved
 
 
 def summary(record: dict | None) -> dict | None:

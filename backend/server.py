@@ -2280,7 +2280,9 @@ def run_clean(key: str) -> bool:
     def log(line: str) -> None:
         with open(MESHES / mid / "cleanup.log", "a") as f:
             f.write(line.rstrip() + "\n")
-    if not glb or (not pending and record is not None):     # gone, or found meanwhile
+    mending = not pending and record is not None and key in _mend_far and not record.get("deleted")
+    if not glb or (not pending and record is not None and not mending):     # gone, or found meanwhile
+        _mend_far.discard(key)
         return False
     if pending and (not record or record.get("deleted")):
         log(f"-- {time.strftime('%Y-%m-%d %H:%M')}: its hand edit ({pending.get('op')}) dropped: it has no cleanup now")
@@ -2294,9 +2296,12 @@ def run_clean(key: str) -> bool:
         files.update({f"mesh/{meshclean.JSON_FILE}": d / meshclean.JSON_FILE, f"mesh/{meshclean.FACES_FILE}": d / meshclean.FACES_FILE,
                       "mesh/edit.bin": bits})
         args = {"op": pending["op"], "mesh": stamp, "base": pending.get("base"), "edit": hashlib.sha1(bits.read_bytes()).hexdigest()}
+    elif mending:       # (meshclean.mend(), for one too big to look at here)
+        files.update({f"mesh/{meshclean.JSON_FILE}": d / meshclean.JSON_FILE, f"mesh/{meshclean.FACES_FILE}": d / meshclean.FACES_FILE})
+        args = {"op": "mend", "mesh": stamp, "base": meshclean.record_stamp(d)}
     faces = meshclean.faces_in(glb)
     need = round((glb.stat().st_size + faces * meshclean.BYTES_PER_FACE) * 1.3 / 2**30 + 1, 1)
-    log(f"-- {time.strftime('%Y-%m-%d %H:%M')}: {'its hand edit (' + pending['op'] + ')' if pending else 'its stray pieces'}, "
+    log(f"-- {time.strftime('%Y-%m-%d %H:%M')}: {'its hand edit (' + pending['op'] + ')' if pending else 'its small hidden pieces in the surface' if mending else 'its stray pieces'}, "
         f"on a machine with {need:g} GB free: {faces / 1e6:.1f}M faces")
     try:
         with pullwork.priority(pullwork.PRIO_OWNER if pending else pullwork.PRIO_BACKFILL):
@@ -2311,9 +2316,15 @@ def run_clean(key: str) -> bool:
                 raise RuntimeError("its mesh changed meanwhile, so what came back wasn't used")
             if pending and meshclean.record_stamp(d) != pending.get("base"):
                 raise RuntimeError("its cleanup changed meanwhile, so the hand edit wasn't applied: draw it again")
-            if not pending and meshclean.load(d) is not None:
+            if mending:
+                if meshclean.record_stamp(d) != args["base"]:
+                    raise RuntimeError("its cleanup changed meanwhile, so what came back wasn't used: looked at again later")
+                if (back / "out" / meshclean.FACES_FILE).is_file():     # (none: nothing to mend)
+                    meshclean.install(d, back / "out", faces)
+                meshclean.note_mended(d, glb)
+            elif not pending and meshclean.load(d) is not None:
                 return False
-            if pending:
+            elif pending:
                 who = ACCOUNTS.get(pending["who"]) if pending.get("who") else None
                 if not who and (pending.get("by") or {}).get("key") == "owner":
                     who = OWNER
@@ -2323,15 +2334,55 @@ def run_clean(key: str) -> bool:
             else:
                 meshclean.install(d, back / "out", faces)
         s = meshclean.summary(meshclean.load(d))
-        log(f"done: hiding {s['hidden']} of {s['pieces']} pieces" + (f" ({result.get('made')} made)" if pending else ""))
+        log(f"done: hiding {s['hidden']} of {s['pieces']} pieces" + (f" ({result.get('made')} made)" if pending else "")
+            + (f" ({result.get('mended')} shown again)" if mending else ""))
     except Exception as e:  # noqa: BLE001 - said in its log, the cleanup left as it was
         log(f"FAILED: {type(e).__name__}: {e}")
     finally:
         shutil.rmtree(back, ignore_errors=True)
+        _mend_far.discard(key)
         if pending:
             _clean_unpend(d)
     meshes_changed()
     return False
+
+
+_mend_far: set[str] = set()     # meshes whose cleanup is mended on a machine (run_clean()): too big for here
+MEND_EVERY = 6 * 3600           # seconds between looks over every current mesh for cleanups to mend
+
+
+def mend_existing() -> None:
+    """Show again the small pieces hidden by the rule that each current mesh, as it is now, has as part of its surface
+    (meshclean.mend()): holes in the rock where texturing again or grouping joined faces after the pieces were found.
+    Looked at once for each version of a mesh's GLB (meshclean.mend_due()), first a while after startup, then every
+    MEND_EVERY; here, taking a turn of the cleanup lock and resting as long as it took after each, or on a machine for
+    one too big for here. Not while an editor has its pieces claimed or a hand edit waits."""
+    if not meshclean.available():
+        return
+    time.sleep(900)
+    while True:
+        for m in q("SELECT id, name FROM meshes WHERE replaced_by IS NULL ORDER BY created DESC"):
+            d = MESHES / m["id"]
+            try:
+                if not meshclean.mend_due(d) or m["id"] in _claims or clean_pending(d):
+                    continue
+                glb = meshclean.mesh_file(d)
+                if meshclean.too_big(glb):
+                    key = str(d.relative_to(MESHES))
+                    if key not in _clean_busy:
+                        _mend_far.add(key)
+                        queue_clean(m["id"])
+                    continue
+                began = time.time()
+                with _cleanup_lock:
+                    n = meshclean.mend(d, lambda line, name=m["name"], mid=m["id"]: print(f"{mid} ({name}): {line}", flush=True))
+                if n:
+                    meshes_changed()
+                time.sleep(min(60.0, time.time() - began))
+            except Exception as e:  # noqa: BLE001 - the next mesh, and this one again next time
+                print(f"{m['id']}: mending its cleanup: {type(e).__name__}: {e}", flush=True)
+            time.sleep(0.5)
+        time.sleep(MEND_EVERY)
 
 
 def _clean_unpend(d: Path) -> None:
@@ -26765,6 +26816,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     threading.Thread(target=ground_existing, daemon=True, name="ground-existing").start()
     threading.Thread(target=reap_machines, daemon=True).start()
     threading.Thread(target=clean_existing_meshes, daemon=True).start()
+    threading.Thread(target=mend_existing, daemon=True, name="mend-cleanups").start()
     threading.Thread(target=orient_existing_meshes, daemon=True).start()
     threading.Thread(target=source_existing_meshes, daemon=True).start()
     threading.Thread(target=heading_existing_meshes, daemon=True).start()

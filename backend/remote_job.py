@@ -322,7 +322,8 @@ def copybake_lacked() -> str:
 
 def clean_task(job: Path, log) -> int:
     """Find a mesh's stray pieces (meshclean.clean()), or change its cleanup by a hand edit (meshclean.edit(), task.json's
-    op, the faces chosen in mesh/edit.bin, and a cut's sides after them), into out/: cleanup.json and cleanup_faces.bin."""
+    op, the faces chosen in mesh/edit.bin, and a cut's sides after them), or mend it (op "mend": meshclean.mend(), out/
+    empty where nothing was), into out/: cleanup.json and cleanup_faces.bin."""
     import numpy as np
 
     import meshclean
@@ -336,6 +337,13 @@ def clean_task(job: Path, log) -> int:
             for name in (meshclean.JSON_FILE, meshclean.FACES_FILE):
                 (mesh / name).unlink(missing_ok=True)
             meshclean.clean(mesh, log, force=True)
+        elif op == "mend":      # the small pieces hidden by the rule that are part of the surface now
+            mended = meshclean.mend(mesh, log)
+            if not mended:      # nothing to put in place: the server notes it looked
+                (job / "out").mkdir(exist_ok=True)
+                tracker.update("clean", 1.0, op)
+                print("@@result " + json.dumps({"mesh": "", "files": [], "mended": 0}), flush=True)
+                return 0
         else:
             record = meshclean.load(mesh)
             if not record:
@@ -353,7 +361,7 @@ def clean_task(job: Path, log) -> int:
     for name in files:
         shutil.copy(mesh / name, job / "out" / name)
     tracker.update("clean", 1.0, op)
-    print("@@result " + json.dumps({"mesh": "", "files": files, "made": made}), flush=True)
+    print("@@result " + json.dumps({"mesh": "", "files": files, "made": made, **({"mended": mended} if op == "mend" else {})}), flush=True)
     return 0
 
 
