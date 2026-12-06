@@ -9839,6 +9839,10 @@ function renderBetaVids(){
   if (mg) for (const t of mg.sel) if (!members[t]) mg.sel.delete(t);
   const picked = mg ? [...mg.sel].reduce((k, t) => k + members[t].length, 0) : 0;
   const mClass = tag => mg ? (mg.sel.has(tag) ? ' msel' : mayMerge(tag) ? '' : ' mno') : '';
+  // the owner's: what of a video's beta older code made (the server's beta_old()), as the meshes' "old" tag
+  const OLD_SAY = { found: 'its beta was found by older code (found again only when asked)', holds: 'its holds are grouped by older code (done again by the server soon)',
+    lines: "the mesh's lines and goes are made by older code (made again by the server soon)", body: 'a body of it was made by older code (made again only when asked, or when its go changes)' };
+  const oldTag = old => old?.length ? ` <span class="tag" title="Made by older code than the server's now: ${esc(old.map(k => OLD_SAY[k] || k).join('; '))}">old</span>` : '';
   el.innerHTML = `<div class="bvtop"><button class="bvhead meta" aria-expanded="${betaVidsOpen}" title="Click to ${betaVidsOpen ? 'fold the list away' : 'show the list'}">`
     + (mg ? 'Merge: click videos to pick them (Ctrl-click: one more or less; Shift-click: all from the last picked)' : ch?.replica ? 'Holds to set in the gym: tap any to leave it out or put it back' : ch ? `Hold closeups: tick the sets, then tap any hold to leave it out` : `Beta${betaVidsOpen ? ': pick a set to see it' : ''}`)
     + `<span class="fold" aria-hidden="true">${betaVidsOpen ? '▾' : '▴'}</span></button>`
@@ -9863,10 +9867,6 @@ function renderBetaVids(){
       + (gs.length && gv.length ? '<hr class="bsep">' : '') + gv.filter(v => headOf(v) === v.tag).map(v => members[v.tag]?.length > 1 ? groupRow(v) : vidRow(v)).join('')).join('')
     + (ch ? '' : (bare.length ? `<button class="bvhead meta barehead" aria-expanded="${!!b.bareOpen}">${plural(bare.length, 'video')} with no holds found<span class="fold" aria-hidden="true">${b.bareOpen ? '▾' : '▴'}</span></button>${b.bareOpen ? bare.map(vidRow).join('') : ''}` : '')
       + betaStatus(b, away && editor ? `<label class="offl" title="Holds that aren't on a go at the climb: touched by someone who wasn't climbing it (a spotter, someone watching, the climber on the ground), only slapped before a fall, or found over a reach (about ${fmtLen(1.75, imperial() ? 0 : 2)}) from the climb's line. Hidden unless ticked, then faint. Holds of other tries than the go shown are always shown faint."><input type="checkbox" ${b.showOff ? 'checked' : ''}>Show ${away} set aside</label>` : ''));
-  // the owner's: what of a video's beta older code made (the server's beta_old()), as the meshes' "old" tag
-  const OLD_SAY = { found: 'its beta was found by older code (found again only when asked)', holds: 'its holds are grouped by older code (done again by the server soon)',
-    lines: "the mesh's lines and goes are made by older code (made again by the server soon)", body: 'a body of it was made by older code (made again only when asked, or when its go changes)' };
-  const oldTag = old => old?.length ? ` <span class="tag" title="Made by older code than the server's now: ${esc(old.map(k => OLD_SAY[k] || k).join('; '))}">old</span>` : '';
   function groupRow(v){
     const ms = members[v.tag], open = !mg && b.openGroups?.has(v.tag), k = ms.reduce((k, m) => k + onLine(m).length, 0);
     const hid = ms.every(m => m.hidden), editing = b.editVid === v.tag && !!b.editGroup;
