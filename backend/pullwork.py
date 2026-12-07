@@ -251,6 +251,7 @@ class Board:
         self.cond = threading.Condition(threading.RLock())
         self.seen: dict[str, float] = {}
         self.takes: dict[str, set[str] | None] = {}     # what each machine last said it takes (None: all), for able()
+        self._part_locks: dict[str, threading.Lock] = {}    # by job: held while a part of its results is written (part())
         self._takes_kept: dict[str, set[str] | None] = {}   # as it said before this server started (machines.takes)
         self.asked: dict[str, dict] = {}    # what each machine last said as it asked for work (_could()), for YIELDING
         db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -968,23 +969,35 @@ class Board:
             OffsetError: not where the file has got to.
         """
         with self.cond:
-            j = self._mine(m, job_id)
-            if not 0 < size <= MAX_OUTPUT:
-                raise ValueError(f"results of up to {MAX_OUTPUT // 2**30} GB")
-            if j.out_size is not None and j.out_size != size:
-                raise ValueError("that's another file than the one being sent")
-            have = j.output.stat().st_size if j.out_size is not None and j.output.exists() else 0
-            if offset != have:
-                raise OffsetError(have)
-            if have + len(body) > size:
-                raise ValueError("more than the size it was started with")
-            if j.out_size is None:
-                j.output.unlink(missing_ok=True)
-                j.out_size = size
-                self._save(j)
-            with open(j.output, "ab") as out:
+            self._mine(m, job_id)
+            lock = self._part_locks.setdefault(job_id, threading.Lock())
+        with lock:      # a job's parts one at a time; the board's lock only while it's checked, not while it's written
+            with self.cond:
+                j = self._mine(m, job_id)
+                if not 0 < size <= MAX_OUTPUT:
+                    raise ValueError(f"results of up to {MAX_OUTPUT // 2**30} GB")
+                if j.out_size is not None and j.out_size != size:
+                    raise ValueError("that's another file than the one being sent")
+                have = j.output.stat().st_size if j.out_size is not None and j.output.exists() else 0
+                if offset != have:
+                    raise OffsetError(have)
+                if have + len(body) > size:
+                    raise ValueError("more than the size it was started with")
+                if j.out_size is None:
+                    j.output.unlink(missing_ok=True)
+                    j.out_size = size
+                    self._save(j)
+                # opened here: should the job be taken from it meanwhile, its file let go of, this writes to that and
+                # not to a new one in its place, which the next machine's results would follow
+                out = open(j.output, "ab")
+            try:
+                # up to PART_MAX: written under the board's lock, it held every machine and the Jobs tab for seconds
+                # while the disk was slow (Dec 7, 2026)
                 out.write(body)
-            j.touched = time.time()
+            finally:
+                out.close()
+            with self.cond:
+                j.touched = time.time()
         self._touch(m)
         self.q("UPDATE machines SET got_bytes=COALESCE(got_bytes, 0)+? WHERE id=?", len(body), m["id"])
         return have + len(body)
@@ -1030,6 +1043,7 @@ class Board:
         """Keep how a job ended (done, failed, released by its machine, or gone: stopped here, or its machine lost),
         and log it with how long it took on its machine and how long it waited for one."""
         now = time.time()
+        self._part_locks.pop(j.id, None)
         self.q("UPDATE machine_jobs SET ended=?, outcome=?, error=? WHERE id=? AND outcome IS NULL", now, outcome, error, j.id)
         if j.taken:
             self.log(f"machines: {j.machine_name} {outcome} {j.task} {j.label} in {(now - j.taken) / 60:.1f} min, "

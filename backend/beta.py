@@ -1786,7 +1786,7 @@ def load(mesh_dir: Path) -> dict | None:
 
 
 _brief: dict[Path, tuple[tuple[int, int, int], dict | None]] = {}   # brief()'s, by the file's mtime, size and inode
-BRIEF_KEYS = ("status", "ahead", "queued", "machine_wait", "again", "finished")
+BRIEF_KEYS = ("status", "ahead", "queued", "machine_wait", "again", "finished", "at")
 
 
 def brief(mesh_dir: Path) -> dict | None:

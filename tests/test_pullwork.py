@@ -1393,4 +1393,46 @@ for j in (bake, other, beta):
     board._drop(j)
 print("baked copies give way OK")
 
+# --- a part of a job's results is written without the board's lock: the Jobs tab and other machines don't wait on the
+# disk (Dec 7, 2026: a slow disk held them for seconds)
+sender = board.add("part-box")
+sm = board.machine(sender["token"])
+pj = board._new_job("reconstruct", {"photos": many / "photos"}, {"internet": True}, "parts", image[0])
+pj.state, pj.machine, pj.machine_name = "running", sm["id"], "part-box"
+real_open, writing, go_on = pullwork.open if hasattr(pullwork, "open") else open, threading.Event(), threading.Event()
+
+
+class SlowFile:
+    def __init__(self, f):
+        self.f = f
+
+    def write(self, b):
+        writing.set()
+        go_on.wait(10)
+        return self.f.write(b)
+
+    def close(self):
+        self.f.close()
+
+
+pullwork.open = lambda *a, **kw: SlowFile(real_open(*a, **kw))
+try:
+    sent = in_thread(board.part, sm, pj.id, 0, 10, b"a" * 6)
+    assert writing.wait(10)
+    t0 = time.monotonic()
+    assert any(j["id"] == pj.id for j in board.running()) and time.monotonic() - t0 < 1, "the board waited on the write"
+    later = in_thread(board.part, sm, pj.id, 6, 10, b"b" * 4)     # the job's next part waits for this one
+    time.sleep(0.3)
+    assert "value" not in later and "error" not in later, later
+    go_on.set()
+    sent["thread"].join(10)
+    later["thread"].join(10)
+    assert sent.get("value") == 6 and later.get("value") == 10, (sent, later)
+finally:
+    del pullwork.open
+assert pj.output.read_bytes() == b"a" * 6 + b"b" * 4
+board._drop(pj)
+assert pj.id not in board._part_locks
+print("results' parts written without the board's lock OK")
+
 print("ALL MACHINES TESTS PASSED")

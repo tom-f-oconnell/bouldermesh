@@ -1569,6 +1569,14 @@ def mesh_is_old(row: dict) -> bool:
     return (row.get("source") or "").startswith("project:") and (row.get("rules") or 0) < MESH_RULES
 
 
+def meshes_old(mids: list[str]) -> set[str]:
+    """Those of mids that mesh_old() says are old, from one query."""
+    if not mids:
+        return set()
+    rows = q(f"SELECT id, source, rules, old_data, replaced_by FROM meshes WHERE id IN ({','.join('?' * len(mids))})", *mids)
+    return {r["id"] for r in rows if mesh_is_old(r) or r["old_data"] or r["replaced_by"]}
+
+
 def mesh_old(mid: str) -> bool:
     """Whether a mesh is old, as made under older rules (mesh_is_old()) or covered by a newer one (meshes.old_data), or
     replaced: not worth finding beta or size in, as what replaces it gets them."""
@@ -14340,12 +14348,13 @@ def beta_queue() -> list[str]:
     """Meshes queued to find beta in, in the order it'll take them: those asked for one at a time first, and those
     whose videos are only looked at again (beta_again_step()) last, behind any mesh that has none yet. Old ones
     (mesh_old()) are dropped from it, as what replaces them gets its own."""
+    queued = [(d, rec) for d in (MESHES.iterdir() if MESHES.exists() else []) if (rec := beta_mod.brief(d)) and rec["status"] == "queued"]
+    old = meshes_old([d.name for d, _ in queued])     # one query, not one a mesh (the Jobs tab asks every few seconds)
     found = []
-    for d in MESHES.iterdir() if MESHES.exists() else []:
-        rec = beta_mod.brief(d)
-        if rec and rec["status"] == "queued" and mesh_old(d.name):
+    for d, rec in queued:
+        if d.name in old:
             beta_mod.save(d, {**(beta_mod.load(d) or rec), "status": "stopped", "progress": None, "at": None, "note": OLD_NOTE})
-        elif rec and rec["status"] == "queued":
+        else:
             found.append(((not rec.get("ahead"), bool(rec.get("again")), rec.get("queued") or 0), d.name))
     return [mid for _, mid in sorted(found)]
 
@@ -17924,7 +17933,7 @@ def jobs_state(board: list[dict] | None = None) -> dict:
     with _beta_lock:
         betas = sorted(_beta_now.values(), key=lambda b: b["started"])
     names = {mid: (q("SELECT name FROM meshes WHERE id=?", mid, one=True) or {}).get("name") or mid for mid in (b["mid"] for b in betas)}
-    running_beta = [{"mid": b["mid"], "name": names[b["mid"]], "at": (beta_mod.load(MESHES / b["mid"]) or {}).get("at")} for b in betas]
+    running_beta = [{"mid": b["mid"], "name": names[b["mid"]], "at": (beta_mod.brief(MESHES / b["mid"]) or {}).get("at")} for b in betas]
     first = running_beta[0] if running_beta else {}
 
     def running(r: dict) -> dict:
