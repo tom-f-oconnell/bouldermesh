@@ -11643,31 +11643,36 @@ def measure_usage() -> dict:
     """How much DATA_DIR holds, by what (the admin page's bars): projects' photos, the photos their filter rejected,
     videos (fetched, in the cache, and uploaded to projects), meshes, people masks, what reconstructions left, the
     web cache, models, the rest of the cache, and everything else (the databases, their snapshots, logs). With how many
-    climbs, meshes, photos and videos that is, and the disk's room."""
-    def size(path: Path, files: list | None = None) -> int:
-        total = 0
-        for root, _, names in os.walk(path):
-            for f in names:
-                try:
-                    total += os.lstat(os.path.join(root, f)).st_size
-                except OSError:
-                    continue
-                if files is not None:
-                    files.append(f)
-        return total
+    climbs, meshes, photos and videos that is, and the disk's room. One walk of the whole folder: until Dec 7, 2026 it
+    was walked about three times over (the cache's parts twice, then everything for "other"), ~2 GB of the disk's reads
+    every USAGE_EVERY on the server's network volume."""
     by = dict.fromkeys(USAGE_PARTS.values(), 0)
+    by.update(dict.fromkeys(("meshes", "web cache", "models", "other cache", "other"), 0))
     counted = {"photos": [], "rejected": [], "videos": []}
-    projects = [d for d in PROJECTS.iterdir() if d.is_dir()] if PROJECTS.exists() else []
-    for d in projects:
-        for part, name in USAGE_PARTS.items():
-            by[name] += size(d / part, counted.get(part))
     fetched: list = []
-    cache = {name: size(DATA / "cache" / sub, fetched if sub == "videos" else None)
-             for sub, name in (("videos", "fetched videos"), ("http", "web cache"), ("models", "models"))}
-    by["videos"] += cache.pop("fetched videos")
-    by.update(meshes=size(MESHES), **cache)
-    by["other cache"] = size(DATA / "cache") - sum(size(DATA / "cache" / sub) for sub in ("videos", "http", "models"))
-    by["other"] = size(DATA) - sum(by.values())
+    cached = {"videos": "videos", "http": "web cache", "models": "models"}
+    projects = [d for d in PROJECTS.iterdir() if d.is_dir()] if PROJECTS.exists() else []
+    for root, _, names in os.walk(DATA):
+        if not names:
+            continue
+        parts = Path(root).relative_to(DATA).parts
+        files = None
+        if parts[:1] == ("projects",) and len(parts) >= 3 and parts[2] in USAGE_PARTS:
+            name, files = USAGE_PARTS[parts[2]], counted.get(parts[2])
+        elif parts[:1] == ("cache",):
+            name = cached.get(parts[1], "other cache") if len(parts) > 1 else "other cache"
+            files = fetched if len(parts) > 1 and parts[1] == "videos" else None
+        else:
+            name = "meshes" if parts[:1] == ("meshes",) else "other"
+        total = 0
+        for f in names:
+            try:
+                total += os.lstat(os.path.join(root, f)).st_size
+            except OSError:
+                continue
+            if files is not None:
+                files.append(f)
+        by[name] += total
     names = {d.name for d in projects}
     climbs = {r["climb_id"] for r in q("SELECT id, climb_id FROM projects WHERE climb_id IS NOT NULL") if r["id"] in names}
     meshes = sum(1 for d in MESHES.iterdir() if d.is_dir()) if MESHES.exists() else 0
