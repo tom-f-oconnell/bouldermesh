@@ -251,6 +251,7 @@ class Board:
         self.cond = threading.Condition(threading.RLock())
         self.seen: dict[str, float] = {}
         self.takes: dict[str, set[str] | None] = {}     # what each machine last said it takes (None: all), for able()
+        self._takes_kept: dict[str, set[str] | None] = {}   # as it said before this server started (machines.takes)
         self.asked: dict[str, dict] = {}    # what each machine last said as it asked for work (_could()), for YIELDING
         db_path.parent.mkdir(parents=True, exist_ok=True)
         with self.db() as con:
@@ -280,15 +281,21 @@ class Board:
             # and the most memory it's said it had free lately, and when (script 43 on: most_memory()), and how fast its
             # link to here has been, bytes a second each way, as it measures its jobs' transfers (script 43 on), and the
             # GPU fault last told of (kept so that a restart doesn't tell it again), and the only kinds of job it's kept for
-            # (reserve(): a JSON list; NULL, any)
+            # (reserve(): a JSON list; NULL, any), and what it last said it takes (self.takes: a JSON list, or null for all)
             for col, kind in (("gpu_info", "TEXT"), ("diag", "TEXT"), ("diag_at", "REAL"), ("diag_asked", "REAL"),
                               ("sent_bytes", "INTEGER DEFAULT 0"), ("got_bytes", "INTEGER DEFAULT 0"), ("mem_gb", "REAL"), ("mem_at", "REAL"),
-                              ("up_bps", "REAL"), ("down_bps", "REAL"), ("gpu_fault", "TEXT"), ("reserve", "TEXT")):
+                              ("up_bps", "REAL"), ("down_bps", "REAL"), ("gpu_fault", "TEXT"), ("reserve", "TEXT"), ("takes", "TEXT")):
                 if col not in {r[1] for r in con.execute("PRAGMA table_info(machines)")}:
                     con.execute(f"ALTER TABLE machines ADD COLUMN {col} {kind}")
             registration.migrate(con, "machines")
             presence.migrate(con, "machines", GONE_AFTER)
             self._faults = {r[0]: r[1] for r in con.execute("SELECT id, gpu_fault FROM machines WHERE gpu_fault IS NOT NULL")}
+            for i, t in con.execute("SELECT id, takes FROM machines WHERE takes IS NOT NULL AND revoked IS NULL"):
+                try:
+                    t = json.loads(t)
+                    self._takes_kept[i] = None if t is None else {str(x) for x in t}
+                except (TypeError, ValueError):
+                    pass
         os.chmod(db_path, 0o600)
         self._reload()
 
@@ -627,7 +634,10 @@ class Board:
             there = {i for i, t in self.seen.items() if t > cut}
             on = {j.machine for j in self.jobs.values() if j.state == "running" and j.task == task}
             said = sum(1 for i in there if i in self.takes and (self.takes[i] is None or task in self.takes[i]))
-            return said + len((there - set(self.takes)) & on)
+            # one on a job kept over the restart: as it said before it (Dec 7, 2026: without that, every machine busy
+            # with bodies after a restart, meshes' copies were made here, and the jobs kept for them waited 24 h)
+            kept = sum(1 for i in there - set(self.takes) if i in self._takes_kept and (self._takes_kept[i] is None or task in self._takes_kept[i]))
+            return said + kept + len((there - set(self.takes) - set(self._takes_kept)) & on)
 
     def can(self, version: int) -> bool:
         """Whether a machine whose script is this version or newer (as it last said, "script N") has been in touch lately."""
@@ -698,6 +708,10 @@ class Board:
             self.takes[m["id"]] = ({"reconstruct"} & (tasks or {"reconstruct"})) if waiting else tasks
             if not waiting and reserved(m) is not None:     # kept for some kinds only: not counted for the others (able())
                 self.takes[m["id"]] = reserved(m) & (tasks if tasks is not None else reserved(m))
+            takes, before = self.takes[m["id"]], self._takes_kept.get(m["id"], ())
+            self._takes_kept[m["id"]] = takes
+        if takes != before:
+            self.q("UPDATE machines SET takes=? WHERE id=?", json.dumps(None if takes is None else sorted(takes)), m["id"])
         if waiting and tasks is not None and "reconstruct" not in tasks:   # only meshing waits for approval, held
             self._state(m, "awaiting approval")
             return {"wait": APPROVAL_WAIT, "why": "waiting for approval by whoever runs this site: only approved machines filter photos, "
@@ -1024,10 +1038,12 @@ class Board:
     def running(self) -> list[dict]:
         """The jobs machines are on now, and those waiting for one: {id, task, label, state, machine, created, taken,
         owner (the thread waiting for it; 0 for one kept over a restart that nothing has taken up yet), lasting (whether
-        it's kept over a restart, for its climb to take up again: Job.lasting)}."""
+        it's kept over a restart, for its climb to take up again: Job.lasting), drop_at (when one kept over a restart is
+        dropped, if nothing takes it up)}."""
         with self.cond:
             return [{"id": j.id, "task": j.task, "label": j.label, "state": j.state, "machine": j.machine_name,
-                     "created": j.created, "taken": j.taken, "owner": j.owner, "lasting": j.lasting}
+                     "created": j.created, "taken": j.taken, "owner": j.owner, "lasting": j.lasting,
+                     "drop_at": j.orphaned + ORPHAN_AFTER if j.owner == 0 and j.orphaned else None}
                     for j in self.jobs.values() if j.state in ("queued", "running")]
 
     def typical(self, task: str) -> float | None:
