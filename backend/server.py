@@ -17843,6 +17843,7 @@ START_HELD = ("/api/deploy", "/api/jobs")   # GETs that wait too: their answers 
 _started = threading.Event()     # clear from main() until start_work() is done
 _started.set()
 _answering: dict[int, float] = {}    # the requests being answered: {which: when it came (monotonic)}
+_answering_thread: dict[int, int] = {}      # ... and the thread answering each (threading.get_ident()), for slow_watch()
 _stopping: dict | None = None    # once a stop has begun: {since, until, waiting_for}
 _draining: dict | None = None    # deploy.sh about to restart it: {since, now, until}: no new work taken; with now, no waiting on stop
 DRAIN_LEASE = 300   # seconds a drain lasts unless deploy.sh says so again (it does every 30 s as it waits): one it left behind ends
@@ -21168,19 +21169,90 @@ SLOW_SECONDS = float(os.environ.get("SLOW_REQUEST_SECONDS") or sitehealth_mod.SL
 SLOW_LEFT_OUT = ("/meshes/", "/projects/")     # files, which take as long as they're big; uploads (over a MB) too
 
 
-def note_slow_request(method: str, path: str, seconds: float, code: int | None, editing: bool = False) -> None:
+def note_slow_request(method: str, path: str, seconds: float, code: int | None, editing: bool = False, seen: dict | None = None) -> None:
     """Keep a request the site took SLOW_SECONDS or more over, in SLOW_REQUESTS and the log, for the daily summary
     (sitehealth.py): how long, from asking to the last of its answer sent, and how long after the process began (a
     restart's empty caches). Not who, nor what it asked beyond the path.
 
     Args:
         editing: an editor's, kept in SLOW_EDITING instead: the owner's tabs (Jobs, the admin page) are only theirs.
+        seen: slow_watch()'s of it: kept as "where" (where in the code its thread was, by share of looks) and "busy"
+            (the threads that used the CPU meanwhile, seconds each).
     """
     route = re.sub(r"/[0-9a-f]{8,}(?=/|$)", "/<id>", path)[:200]
+    extra = {}
+    if seen and seen["looks"]:
+        extra["where"] = [[k, round(n / seen["looks"], 2)] for k, n in seen["where"].most_common(4)]
+        extra["busy"] = [[k, round(v, 1)] for k, v in sorted(seen["busy"].items(), key=lambda kv: -kv[1])[:6] if v >= .1]
     with _client_lock:
         _append_report(SLOW_EDITING if editing else SLOW_REQUESTS, {"method": method, "path": route, "seconds": round(seconds, 2),
-                                                                    "code": code, "uptime": round(time.time() - PROCESS_BEGAN)})
-    print(f"slow{' (editing)' if editing else ''}: {method} {route} took {seconds:.1f} s", flush=True)
+                                                                    "code": code, "uptime": round(time.time() - PROCESS_BEGAN), **extra})
+    print(f"slow{' (editing)' if editing else ''}: {method} {route} took {seconds:.1f} s"
+          + (f"; at {extra['where'][0][0]}, busy: {', '.join(f'{k} {v} s' for k, v in extra.get('busy') or [])}" if extra.get("where") else ""), flush=True)
+
+
+SLOW_WATCH_AFTER = 1.0      # seconds a request has taken before slow_watch() looks at it
+SLOW_WATCH_EVERY = 0.25
+_slow_seen: dict[int, dict] = {}     # by request (as _answering): {looks, where: Counter, busy: {thread name: CPU seconds}}
+
+
+def _thread_cpu(native: int) -> float | None:
+    """A thread's CPU seconds so far (Linux's /proc), or None."""
+    try:
+        with open(f"/proc/self/task/{native}/stat") as f:
+            fields = f.read().rsplit(")", 1)[1].split()
+        return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _code_place(frame) -> str:
+    """Where a thread is, as its innermost frame in this folder's code: "module.function:line"."""
+    here = str(Path(__file__).resolve().parent)
+    f = frame
+    while f is not None and not f.f_code.co_filename.startswith(here):
+        f = f.f_back
+    f = f or frame
+    return f"{Path(f.f_code.co_filename).stem}.{f.f_code.co_name}:{f.f_lineno}"
+
+
+def slow_watch() -> None:
+    """A thread: while a request has taken SLOW_WATCH_AFTER seconds, look every SLOW_WATCH_EVERY at where its thread is
+    in the code, and at which other threads used the CPU meanwhile, for note_slow_request() to keep with it. After
+    the lock fix (76e5348), what was slow was slow only beside other work (the same lists took 0.1-0.5 s alone, Dec 7,
+    2026), so it says what that work was."""
+    pacer.for_visitors()
+    last: dict[int, tuple[str, float]] = {}
+    while True:
+        time.sleep(SLOW_WATCH_EVERY)
+        try:
+            now = time.monotonic()
+            slow = {k: _answering_thread.get(k) for k, t in list(_answering.items()) if now - t >= SLOW_WATCH_AFTER}
+            if not slow:
+                last.clear()
+                continue
+            frames = sys._current_frames()      # noqa: SLF001 - only read
+            cpu = {}
+            for th in threading.enumerate():
+                if th.native_id is not None and th.ident != threading.get_ident():
+                    c = _thread_cpu(th.native_id)
+                    if c is not None:
+                        cpu[th.ident] = (re.sub(r"^Thread-\d+ ", "", th.name), c)
+            used = {ident: c - last[ident][1] for ident, (_, c) in cpu.items() if ident in last}
+            for k, tid in slow.items():
+                seen = _slow_seen.setdefault(k, {"looks": 0, "where": collections.Counter(), "busy": {}})
+                if tid in frames:
+                    seen["looks"] += 1
+                    seen["where"][_code_place(frames[tid])] += 1
+                for ident, d in used.items():
+                    if d > 0:
+                        name = "this request" if ident == tid else cpu[ident][0]
+                        seen["busy"][name] = seen["busy"].get(name, 0.0) + d
+            last = cpu
+            for k in [k for k in _slow_seen if k not in _answering]:     # answered: handle_one_request() took it
+                _slow_seen.pop(k, None)
+        except Exception as e:  # noqa: BLE001 - only the watching is lost
+            print(f"slow_watch: {type(e).__name__}: {e}", flush=True)
 
 
 def page_build_of(report: dict) -> dict:
@@ -22533,6 +22605,7 @@ class Handler(BaseHTTPRequestHandler):
                 return False
             self.began = time.monotonic()
         _answering[id(self)] = self.began
+        _answering_thread[id(self)] = threading.get_ident()
         if not REPORT_PATH.fullmatch(urlparse(self.path).path):    # what a visitor waits for comes before background work
             pacer.visit_begin(id(self))
         return True
@@ -22569,7 +22642,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             super().handle_one_request()
         finally:
+            watched = _slow_seen.pop(id(self), None)    # before it's no longer answering, which slow_watch() forgets
             _answering.pop(id(self), None)
+            _answering_thread.pop(id(self), None)
             pacer.visit_end(id(self))
         if self.began is None:
             return
@@ -22584,7 +22659,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if took >= SLOW_SECONDS and not path.startswith(SLOW_LEFT_OUT) and \
                     int(self.headers.get("Content-Length") or 0) <= 2**20:
-                note_slow_request(self.command, path, took, self.code, editing=self.is_editor())
+                note_slow_request(self.command, path, took, self.code, editing=self.is_editor(), seen=watched)
         except Exception as e:   # noting it shouldn't touch the connection
             print(f"error: noting a slow request: {type(e).__name__}: {e}", flush=True)
 
@@ -27964,6 +28039,7 @@ def main() -> None:
     addresses()
     background.load(DATA / "background.json")     # the batches of background work a restart cut into
     threading.Thread(target=startup_links, daemon=True, name="links").start()
+    threading.Thread(target=slow_watch, daemon=True, name="slow-watch").start()
     threading.Thread(target=lambda: [part.get() for part in SLOW.values()], daemon=True, name="admin-counts").start()
     # the list of meshes, the last start's given while it's made again (or made now, with none saved), before anyone asks
     load_mesh_lists()
