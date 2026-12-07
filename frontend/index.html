@@ -5103,7 +5103,8 @@ async function loadMeshUrl(url, filename, label, id, local = false){
   const again = () => loadMeshUrl(url, filename, label, id, local);
   const ext = filename.split('.').pop().toLowerCase();
   // with the mesh's version from the list, its files are kept a year: what's at that address never changes (server.py)
-  const v = id ? meshesById[id]?.v : null, at = (u, query = '') => { const qs = [query, v ? `v=${v}` : ''].filter(Boolean).join('&'); return qs ? `${u}?${qs}` : u; };
+  let v = id ? meshesById[id]?.v : null;
+  const at = (u, query = '') => { const qs = [query, v ? `v=${v}` : ''].filter(Boolean).join('&'); return qs ? `${u}?${qs}` : u; };
   const base = url.slice(0, url.lastIndexOf('/') + 1);
   $('#viewing').textContent = `Loading ${label}…`;
   try {
@@ -5131,8 +5132,22 @@ async function loadMeshUrl(url, filename, label, id, local = false){
         pk = lod = null;     // packed again since the list came: its own file
         got = grey ? { gltf: await gltfLoader(0, true).loadAsync(at(url), progress), note: '' } : await loadGltfWithTexture(at(url), base, label);
       }
-      const { gltf, note: textureNote } = got;
-      const piecesNote = id ? await attachPieces(gltf, id, lod, v) : '';
+      let { gltf, note: textureNote } = got;
+      const cleanup = id ? await fetchPieces(id, lod, v) : null;
+      let piecesNote = id ? await attachPieces(gltf, id, lod, v, cleanup) : '';
+      const now = cleanup?.record?.v;
+      if (lod && !pieces && now && v && now !== v) {
+        // The list's version was older than the mesh's copies, made again since (after a cut, say): the copy at the old
+        // address was the old one, whose faces the cleanup's pieces (given for the copy as it is now) didn't fit, and every
+        // stray piece showed (The Crack, Dec 2026, a list kept over a restart). The copy as it is now, at its own address.
+        gltf.scene.traverse(o => { if (o.isMesh) { o.geometry.dispose(); for (const m of [o.material].flat()) { m?.map?.dispose(); m?.dispose(); } } });
+        v = now;
+        if (meshesById[id]) meshesById[id].v = now;
+        if (loadedV.id === id) loadedV.v = now;
+        ({ gltf, note: textureNote } = grey ? { gltf: await gltfLoader(0, true).loadAsync(at(url, `lod=${lod}`), progress), note: '' }
+          : await loadGltfWithTexture(at(url, `lod=${lod}`), base, label, first));
+        piecesNote = await attachPieces(gltf, id, lod, v, cleanup);
+      }
       forgetLoad(gltf);
       obj = gltf.scene; note = [textureNote, piecesNote].filter(Boolean).join(' ');
       if (grey) {
