@@ -20907,8 +20907,10 @@ PREFETCH_HOWS = ("start", "change", "setting")     # the viewer's sendPrefetch()
 # why a view's tiles fetch the rest of the mesh or not (the viewer's prefetchWhy()): fetching on always, ok (a fast
 # connection that isn't mobile data, as the browser said) and computer-unknown (no word from the browser, not a phone)
 PREFETCH_WHYS = ("always", "ok", "computer-unknown", "never", "save-data", "cellular", "slow", "touch-unknown", "no-storage")
-DETAIL_HOWS = ("all", "over", "button", "asked", "failed", "lost", "reloaded")     # the viewer's reportDetail()
-TILES_HOWS = ("progress", "end", "lost", "reloaded")      # the viewer's sendTiles()
+# the viewer's reportDetail() and sendTiles(); away: the page went while hidden (iOS drops background pages, whatever they
+# hold), not counted against the device's room for detail as reloaded is
+DETAIL_HOWS = ("all", "over", "button", "asked", "failed", "lost", "reloaded", "away")
+TILES_HOWS = ("progress", "end", "lost", "reloaded", "away")
 TILES_NUMBERS = ("room_mb", "held_mb", "peak_mb", "budget_mb", "shown", "loaded", "failed", "dropped", "depth", "maps", "map_mb",
                  "load_ms", "load_p90_ms", "fetched_mb", "stored_mb", "kept_mb", "prefetched", "prefetched_mb", "seconds", "tiles", "leaf_faces",
                  "faces_mb", "steady", "room_bound",

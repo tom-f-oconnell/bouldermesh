@@ -339,6 +339,10 @@ def with_token(tmp: Path) -> None:
             {"event": "tiles", "view": "t7y2m4cd", "how": "reloaded", "room_mb": 730, "held_mb": 702, "peak_mb": 801, "shown": 37,
              "loaded": 52, "depth": 4, "maps": None, "lod": None} and tl["device"]["gpu"] == "Intel Iris Xe", tl
         assert tl["long_worst_ms"] == 19273 and len(tl["long_worst_fn"]) == 160, "the longest frame, and its script cut short"
+        # one the page lost while hidden (iOS dropping a background page): kept apart from those lost to their detail
+        req(B, "POST", "/api/mesh-views", {"mesh": mid, "event": "tiles", "view": "a2w4y6zz", "how": "away", "held_mb": 62},
+            headers={"X-Real-IP": "198.51.100.26"})
+        assert json.loads((tmp / "data" / "mesh-views.jsonl").read_text().splitlines()[-1])["how"] == "away"
         # whether a view's tiles fetch the rest of the mesh, and what the connection was said to be
         req(B, "POST", "/api/mesh-views", {"mesh": mid, "event": "prefetch", "view": "p4q8r2st", "how": "change", "why": "cellular",
                                            "on": True, "setting": "sometimes", "prefetched_mb": 41, "stored_mb": 12,

@@ -5108,7 +5108,7 @@ async function loadMeshUrl(url, filename, label, id, local = false){
       // a page that goes while it loads (iOS drops one short of memory) has this device's budget lowered next time
       const mark = { gpu: pk ? (pk.faces?.[lod] || 0) * GPU_FACE_BYTES + texGpu(texOf(pk, lod), first) : 0, t: Date.now(), mesh: id, lod, side: first };
       const greyNeeds = grey ? mark.gpu + texGpu(texOf(pk, lod), FIRST_SIDES.at(-1)) : 0;
-      if (pk && !grey) try { localStorage.setItem(DETAIL_TRY, JSON.stringify(mark)); } catch {}
+      if (pk && !grey) setTry(mark);
       setTimeout(() => { try { if (JSON.parse(localStorage.getItem(DETAIL_TRY) || 'null')?.t === mark.t) localStorage.removeItem(DETAIL_TRY); } catch {} }, 20000);
       try {
         got = grey ? { gltf: await gltfLoader(0, true).loadAsync(at(url, `lod=${lod}`), progress), note: '' }
@@ -5259,12 +5259,24 @@ try {
   const tried = JSON.parse(localStorage.getItem(DETAIL_TRY) || 'null');
   localStorage.removeItem(DETAIL_TRY);
   if (tried && Date.now() - tried.t < 10 * 60e3) setTimeout(() => {
-    if (tried.tiles) sendTiles({ d: { id: tried.mesh, view: tried.view } }, 'reloaded', tried.tiles);
-    else if (tried.mesh) reportDetail({ id: tried.mesh, view: tried.view, lod: tried.lod, side: tried.side, gpu: tried.gpu, pk: {} }, 'reloaded');
-    lowerBudget(tried.gpu, 'the page went as more detail came');
+    const how = tried.away ? 'away' : 'reloaded';
+    if (tried.tiles) sendTiles({ d: { id: tried.mesh, view: tried.view } }, how, tried.tiles);
+    else if (tried.mesh) reportDetail({ id: tried.mesh, view: tried.view, lod: tried.lod, side: tried.side, gpu: tried.gpu, pk: {} }, how);
+    if (!tried.away) lowerBudget(tried.gpu, 'the page went as more detail came');
   }, 0);
 } catch {}
 addEventListener('pagehide', () => { tileMarkDrop(); try { localStorage.removeItem(DETAIL_TRY); } catch {} });
+// DETAIL_TRY, marked away while the page is hidden: iOS drops a page in the background (another app or tab in front) to
+// free memory whatever it holds, which says nothing of this device's room for detail. Three such drops took an iPhone's
+// budget to the floor, where its tiles were let go and fetched again as it turned (Dec 6, 2026)
+function setTry(mark){
+  try { localStorage.setItem(DETAIL_TRY, JSON.stringify(document.hidden ? { ...mark, away: true } : { ...mark, away: undefined })); } catch {}
+}
+document.addEventListener('visibilitychange', () => {
+  try { const m = JSON.parse(localStorage.getItem(DETAIL_TRY) || 'null'); if (m) setTry(m); } catch {}
+});
+// and the budgets iPhones and iPads learnt before that, mostly from such drops: forgotten, once
+if (iOS) try { if (!localStorage.getItem('bm_gpu_away')) { localStorage.removeItem(GPU_LEARNT); localStorage.setItem('bm_gpu_away', '1'); } } catch {}
 // Chrome on Android says how it's connected, and whether data saving is on; elsewhere the preview's speed decides
 const slowLink = () => { const c = navigator.connection; return !!c && (c.saveData || ['slow-2g', '2g', '3g'].includes(c.effectiveType)); };
 // Bytes a second, as the preview's files came (the browser's timings of them), or if it didn't time them, as fast as
@@ -5420,7 +5432,7 @@ async function fetchDetail(d){
   if (d.fetching) return;
   d.fetching = true;
   const mark = { gpu: d.steps.at(-1)?.gpu || 0, t: Date.now(), mesh: d.id, view: d.view, lod: d.lod, side: d.side };
-  try { localStorage.setItem(DETAIL_TRY, JSON.stringify(mark)); } catch {}
+  setTry(mark);
   const done = () => { d.fetching = false; setTimeout(() => { try { if (JSON.parse(localStorage.getItem(DETAIL_TRY) || 'null')?.t === mark.t) localStorage.removeItem(DETAIL_TRY); } catch {} }, 20000); };
   const total = Math.max(1, d.steps.reduce((n, s) => n + s.bytes, 0));
   let before = 0;
@@ -6084,7 +6096,7 @@ function tileTally(st){
 let tileMark = null, tileMarkAt = 0, tileMarkTimer = 0, tileMarkGpu = 0;
 function tileMarkWrite(){
   clearTimeout(tileMarkTimer); tileMarkTimer = 0; tileMarkAt = performance.now(); tileMarkGpu = tileMark.gpu;
-  try { localStorage.setItem(DETAIL_TRY, JSON.stringify(tileMark)); } catch {}
+  setTry(tileMark);
 }
 function tileMarkSet(m){
   tileMark = m;
@@ -7592,7 +7604,7 @@ async function refreshProjects(given = null){
   setMyProjects(fetched);
   const list = fetched.map((p, i) => {
     // a job kept from before a restart isn't work under way: shown apart (workTag()), and not counted as being worked on
-    p.kept = (p.work || []).filter(w => w.kept); p.work = (p.work || []).filter(w => !w.kept);
+    if (!p.kept) { p.kept = (p.work || []).filter(w => w.kept); p.work = (p.work || []).filter(w => !w.kept); }     // (once: poll() may give it again)
     return [p, i];
   }).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(x => x[0]);
   const el = $('#projects'), mine = $('#my-projects');
@@ -7608,6 +7620,7 @@ async function refreshProjects(given = null){
   syncProjectCards(mine, list.filter(myProject).map(p => [p, false]), 'Nothing yet: what you add here, or capture with the phone app, is listed here.');
   projectsListed = isOwner() ? list : [];
   drawJobsProjects();
+  return fetched;
 }
 // Jobs > Projects, narrowed to those matching every word of its search (in their names, climbs, areas, states, ids
 // and meshes' ids), in the list's order
@@ -8186,11 +8199,13 @@ let polling = false;
 let pollWake = null;        // ends poll()'s wait between lookings, for a Projects tab just opened to be drawn at once
 let pollMeshes = null;      // the projects' meshes when the lists were last fetched for them
 document.addEventListener('visibilitychange', () => { if (!document.hidden) campaignLoop(); });     // back from another tab
-async function poll(){
+// given: the projects as just fetched (the page's first, as it opens), for its first look
+async function poll(given = null){
   if (polling) return; polling = true;
   try {
     while (true) {
-      const list = projectsHere(await api(projectsUrl()));
+      const list = given || projectsHere(await api(projectsUrl()));
+      given = null;
       const working = list.some(p => BUSY.includes(p.status)), busy = working || list.some(p => p.adding?.going);     // photos on their way into a climb's mesh too, looked at less often
       // followed every 2.5 s only on the Projects tab, or while a job asked for here runs: otherwise an area's harvest,
       // always busy, kept every page fetching its projects (over 300 KB) every 2.5 s; the areas' own loop notices new meshes
@@ -8206,7 +8221,7 @@ async function poll(){
       if (made !== pollMeshes) {
         const first = pollMeshes === null;
         pollMeshes = made;
-        if (!first || !busy) {
+        if (!first) {     // (the first: lists the page has just fetched, as it opened; the areas' loop's mark notices any since)
           await refreshMeshes(); await refreshClimbs();
           if (openClimbId) openClimb(openClimbId, false);   // the job may have changed what it shows
         }
@@ -8230,7 +8245,7 @@ async function poll(){
 const ORDER_NAMES = { popularity: 'most popular first', rating: 'highest rated first', data: 'most photos and videos first', list: 'hardest first, as climbing-history.org lists them' };
 const ITEM_NAMES = { done: 'meshed', skipped: 'skipped', failed: 'failed', hidden: 'hidden', waiting: 'waiting for volunteers', harvested: 'harvested, for a mesh with other climbs' };
 const stars = v => v == null ? '' : `★${(+v).toFixed(1)}`;
-let campaignShown = null, meshedShown = null, meshMark = '';
+let campaignShown = null, meshedShown = null, meshMark = '', campaignsFirst = null;
 const COPY_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3A1.5 1.5 0 0 0 9 1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h1.5"/></svg>';
 const COPIED_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 8.5l3 3 7-7"/></svg>';
 // over plain HTTP (a LAN address) there's no clipboard API, but a selected textarea can still be copied
@@ -8438,7 +8453,10 @@ async function refreshCampaigns(kept = null){
       el.appendChild(d);
     }
   }
-  // and any other new mesh (an app's capture, a job asked for), by the server's cheap mark of its meshes
+  // and any other new mesh (an app's capture, a job asked for), by the server's cheap mark of its meshes: not from this
+  // browser's last copy, whose counts the new list's always differed from, so that every returning visitor's page fetched
+  // the list of meshes (800 KB) a second time as it opened (an iPhone, Dec 6)
+  if (kept) return list;
   const mark = await api('/api/meshes/mark').then(r => r.mark).catch(() => meshMark);
   meshMark = mark;
   const meshed = list.map(c => c.counts.done || 0).join() + '|' + mark;
@@ -8536,10 +8554,11 @@ async function showStopping(){
   el.textContent = n ? `restarting once ${n === 1 ? 'a job finishes' : `${n} jobs finish`}` : 'restarting';
   el.title = `The server is restarting${s.waiting_for.length ? `, after ${s.waiting_for.join('; ')}, or by ${new Date(s.until * 1000).toLocaleTimeString()}` : ''}. Nothing new starts until then: anything queued meanwhile can be run with Retry afterwards.`;
 }
-async function campaignLoop(){
+// first: the areas' list the page asked for as it opened, still coming or just come, rather than asking again at once
+async function campaignLoop(first = null){
   clearTimeout(campaignTimer);
   showStopping();
-  const list = await refreshCampaigns().catch(() => []);
+  const list = await (first instanceof Promise ? first : refreshCampaigns().catch(() => []));
   const active = list.some(c => c.current || c.status === 'running' || c.status === 'stopping');
   const shown = id => $('#pane-' + id).classList.contains('on') && !document.hidden;
   if (active && !polling && (shown('projects') || shown('upload')) && (editor || account)) poll();     // its jobs' progress, only where projects show
@@ -14125,6 +14144,7 @@ if (isOwner() && PAGE_BUILD && !APP && !embedMode && !thumbMode) {
   setInterval(checkAll, 60000);
   document.addEventListener('visibilitychange', checkAll);
 }
+let myProjectsFirst = null;
 const inviteCode = new URLSearchParams(location.search).get('invite'), groupCode = new URLSearchParams(location.search).get('group');
 if (statusCache.editing === 'token' && !thumbMode && !embedMode) {      // accounts are only on a site with an editing token
   try {
@@ -14134,8 +14154,9 @@ if (statusCache.editing === 'token' && !thumbMode && !embedMode) {      // accou
     if (APP && e instanceof TypeError) try { accountInfo = JSON.parse(localStorage.getItem('bm_app_account') || 'null'); } catch {}
   }
   if (accountInfo?.accounts) account = accountInfo.user || null; else accountInfo = null;
-  if (account && !editor)      // which meshes are of this account's own uploads: their cards' Reconstruct
-    api('/api/projects?mine=1').then(list => { setMyProjects(list); renderMeshes(false); }).catch(() => {});
+  if (account && !editor)      // which meshes are of this account's own uploads: their cards' Reconstruct (and the
+    // projects' first list, below: it was fetched three times as the page opened)
+    (myProjectsFirst = api('/api/projects?mine=1')).then(list => { setMyProjects(list); renderMeshes(false); }).catch(() => {});
 }
 if (statusCache.editing === 'none') $('#viewonly').style.display = '';
 document.body.classList.toggle('noupload', statusCache.editing === 'none');     // a view-only copy: nothing can be added
@@ -14203,7 +14224,7 @@ if (!thumbMode && !embedMode) {
 }
 if (!thumbMode && !embedMode) {      // the areas list from this browser's last copy at once; then the new one, alongside the rest, for it and the map
   try { const kept = JSON.parse(localStorage.getItem('bm_campaigns') || 'null'); if (Array.isArray(kept)) refreshCampaigns(kept).catch(() => {}); } catch {}
-  refreshCampaigns().catch(() => {});
+  campaignsFirst = refreshCampaigns().catch(() => []);
 }
 // a link's mesh, climb or boulder: the loading card at once (the lists it's found in can take seconds), and opened as soon
 // as the meshes are listed, not after the projects too
@@ -14224,8 +14245,12 @@ else {
   if (linkCard) opened.finally(linkCard);       // gone once its mesh's own loading takes over, or if nothing loads
   await pageListed;
   if (!linked && !openAreaLink()) openFromAddress();
-  if (editor || account?.accepted) { await refreshProjects().catch(e => console.warn('no projects:', e.message)); poll(); }     // nobody else has any to show; poll() gets them where they're shown
-  campaignLoop();
+  if (editor || account?.accepted) {     // nobody else has any to show; poll() gets them where they're shown
+    const first = myProjectsFirst && projectsUrl() === '/api/projects?mine=1' ? await myProjectsFirst.then(projectsHere).catch(() => null) : null;
+    const got = await refreshProjects(first).catch(e => console.warn('no projects:', e.message));
+    poll(got || null);
+  }
+  campaignLoop(campaignsFirst);
 }
 addEventListener('hashchange', () => { if (openSearchLink()) meshSearched(); else if (!openAreaLink()) openLinked(); });
 $('#vnewest').onclick = () => { const n = newerOf(shownMesh); if (n) viewMesh(n.id, null, 'newest', viewedClimb); };
