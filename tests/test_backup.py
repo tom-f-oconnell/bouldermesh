@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import shutil
 import sqlite3
+import time
 import subprocess
 import sys
 import tempfile
@@ -38,6 +39,16 @@ try:
     snap = sqlite3.connect(server.SNAPSHOTS / "bouldermesh.sqlite.backup")
     assert snap.execute("SELECT name FROM projects").fetchall() == [("x",)] and oct((server.SNAPSHOTS / "bouldermesh.sqlite.backup").stat().st_mode)[-3:] == "600"
     snap.close()
+    before = (server.SNAPSHOTS / "bouldermesh.sqlite.backup").stat().st_mtime_ns
+    time.sleep(0.05)
+    server.snapshot_databases()
+    assert (server.SNAPSHOTS / "bouldermesh.sqlite.backup").stat().st_mtime_ns == before, "unchanged: not copied again"
+    server.q("UPDATE projects SET name='y' WHERE id='aaaaaaaaaaaa'", write=True)
+    server.snapshot_databases()
+    snap = sqlite3.connect(server.SNAPSHOTS / "bouldermesh.sqlite.backup")
+    assert snap.execute("SELECT name FROM projects").fetchall() == [("y",)], "changed: copied again"
+    snap.close()
+    (server.SNAPSHOTS / "relevance.sqlite.backup").unlink()
     print("snapshots OK")
 
     data = checkout / "data"

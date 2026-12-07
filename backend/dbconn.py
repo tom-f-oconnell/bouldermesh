@@ -32,3 +32,19 @@ def use_wal(path) -> str | None:
             return con.execute("PRAGMA journal_mode=WAL").fetchone()[0]
     except sqlite3.OperationalError:
         return None
+
+
+_kept: dict[str, sqlite3.Connection] = {}
+
+
+def keep_open(path) -> None:
+    """Hold a connection to a database open for good (idle: no transaction, so checkpoints aren't held back). In WAL
+    mode the last connection to close checkpoints and deletes the -wal and -shm files, and the next makes them again: with
+    a connection per query (connect()), that was each query, and a server's few idle loops so wrote and deleted ~4 MB a
+    second (Dec 7, 2026), which stalled its disk's reads for seconds after a start."""
+    key = str(path)
+    if key not in _kept:
+        con = sqlite3.connect(key, check_same_thread=False)
+        con.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()     # a read: it holds the -wal and -shm only once it's used them
+        _kept[key] = con
+

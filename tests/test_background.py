@@ -247,6 +247,7 @@ NOT_FOLLOWED = {
     "mend_existing": "goes on for as long as the server does (every MEND_EVERY): each mesh it mends is a line in the log",
     "resume_texture_tests": "takes up the texture tests a restart cut into", "run_texture_test": "one texture test: the Dev tab follows it",
     "self._count": "one of the admin page's counts", "warm_projects": "works out the projects' list once",
+    "slow_watch": "looks at slow requests while they last", "_steps_left_again": "works out the projects' steps left once",
     "run": "a function's own thread: old_by_data(), remesh_untied() and inputs_check() follow themselves; match_area() is one upload",
 }
 text = (ROOT / "backend" / "server.py").read_text()

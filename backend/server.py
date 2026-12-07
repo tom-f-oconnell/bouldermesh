@@ -272,6 +272,8 @@ def init_db() -> None:
     for f in (DATA / "bouldermesh.sqlite", DATA / "volunteers.sqlite", DATA / "compute" / "machines.sqlite"):
         if f.parent.is_dir() and dbconn.use_wal(f) != "wal":
             print(f"warning: {f.name} isn't in WAL mode (busy): a read held long could make writes fail", flush=True)
+        if f.is_file():
+            dbconn.keep_open(f)
     with db() as con:
         con.executescript("""
         CREATE TABLE IF NOT EXISTS projects(
@@ -732,14 +734,17 @@ def q(sql: str, *args, one=False, write=False):
     global _kinds_gen, _areas_gen
     with (contextlib.nullcontext() if not write and READ_SQL.match(sql) else _db_lock), db() as con:
         cur = con.execute(sql, args)
-        if write:
-            if BOULDERS_SQL.search(sql):
-                _kinds_gen += 1
-            if AREAS_SQL.search(sql):
-                _areas_gen += 1
-            return cur.lastrowid
-        rows = [dict(r) for r in cur.fetchall()]
-        return (rows[0] if rows else None) if one else rows
+        if not write:
+            rows = [dict(r) for r in cur.fetchall()]
+            return (rows[0] if rows else None) if one else rows
+        rowid = cur.lastrowid
+    # once committed, not before: a reader that saw the new generation and read the old rows kept them as current
+    # (next_campaign_step() kept "nothing to take" over an area just resumed)
+    if BOULDERS_SQL.search(sql):
+        _kinds_gen += 1
+    if AREAS_SQL.search(sql):
+        _areas_gen += 1
+    return rowid
 
 
 def new_id() -> str:
@@ -12477,7 +12482,7 @@ def watch_usage() -> None:
 def snapshot_databases() -> list[Path]:
     """Copy each database into SNAPSHOTS as <name>.backup, by SQLite's backup API, which is safe while they're in use,
     as copying the files isn't: the filter's cache too (relevance.sqlite), which takes hours of work to make again.
-    Returns the copies."""
+    One unchanged since its copy (its file's and its -wal's times) is left as it is. Returns the copies."""
     SNAPSHOTS.mkdir(parents=True, exist_ok=True)
     made = []
     for db_file in (DATA / "bouldermesh.sqlite", DATA / "volunteers.sqlite", DATA / "compute" / "machines.sqlite",
@@ -12485,6 +12490,11 @@ def snapshot_databases() -> list[Path]:
         if not db_file.exists():
             continue
         out = SNAPSHOTS / f"{db_file.name}.backup"
+        wal = db_file.with_name(db_file.name + "-wal")
+        changed = max(db_file.stat().st_mtime, wal.stat().st_mtime if wal.exists() else 0)
+        if out.exists() and out.stat().st_mtime > changed:     # as it was: the filter's cache, 850 MB, changes for days
+            made.append(out)
+            continue
         tmp = out.with_suffix(".tmp")
         tmp.unlink(missing_ok=True)
         src, dst = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True, timeout=60), sqlite3.connect(tmp)
@@ -12499,9 +12509,12 @@ def snapshot_databases() -> list[Path]:
     return made
 
 
+SNAPSHOT_FIRST = 600    # seconds after a start before the first snapshot: not in its first minutes, when visitors wait on the disk
+
+
 def snapshot_worker() -> None:
-    """Snapshot the databases a minute after starting, and every SNAPSHOT_EVERY after."""
-    time.sleep(60)
+    """Snapshot the databases SNAPSHOT_FIRST after starting, and every SNAPSHOT_EVERY after."""
+    time.sleep(SNAPSHOT_FIRST)
     while SNAPSHOT_EVERY:
         try:
             snapshot_databases()
@@ -12635,6 +12648,10 @@ def _claim_old(w: Worker, others: list[Worker]):
     return camp, item
 
 
+EMPTY_CLAIM_WAIT = 30     # seconds that, with nothing for any worker to take, none looks again unless an area's records change
+_claim_empty: dict = {}      # by low (next_campaign_step()): (_areas_gen, until when) after _claim() found nothing
+
+
 def next_campaign_step(low: bool | None = None) -> bool:
     """Mesh the next climb of a running area on this thread's worker, if there's one it can take: of a regular area
     (low False), of a low-priority one (low True), or of any (None), as _claim() takes them.
@@ -12644,7 +12661,12 @@ def next_campaign_step(low: bool | None = None) -> bool:
     """
     w = current_worker()
     with _claim_lock:
+        idle, gen = _claim_empty.get(low), _areas_gen
+        if idle and idle[0] == gen and time.time() < idle[1]:
+            return False
         picked = _claim(w, low)
+        if not picked and _areas_gen == gen:    # nothing written meanwhile, by it or another thread (an area resumed)
+            _claim_empty[low] = (gen, time.time() + EMPTY_CLAIM_WAIT)
     if not picked:
         return False
     camp, item = picked

@@ -79,4 +79,18 @@ server._steps_left.update(at=0.0, by={})
 assert server.steps_left() == {"p": ["new"]}, "the first: waited for"
 print("steps left kept while worked out again OK")
 
+# the database kept open: its -shm (and -wal) aren't deleted and made again at every query, as they were with a
+# connection per query (~4 MB a second written and deleted on the server, Dec 7, 2026)
+shm = server.DATA / "bouldermesh.sqlite-shm"
+server.q("SELECT 1")
+ino = shm.stat().st_ino
+for _ in range(5):
+    server.q("SELECT count(*) FROM meshes")
+    server.q("INSERT INTO meshes(id,name,filename,created) VALUES(?,?,?,?)", server.new_id(), "m", "m.glb", 1.0, write=True)
+assert shm.stat().st_ino == ino, "made again"
+gen = server._areas_gen
+server.q("INSERT INTO meshes(id,name,filename,created) VALUES(?,?,?,?)", server.new_id(), "m", "m.glb", 1.0, write=True)
+assert server._areas_gen == gen + 1, "an area's records' generation moves on with the write"
+print("database kept open OK")
+
 print("ALL SLOW WATCH TESTS PASSED")
