@@ -19589,6 +19589,7 @@ _mesh_lists_making: dict = {}       # by key: the newest making under way, (bega
 _mesh_list_stale = 0.0      # forget_mesh_list()'s last time: copies begun before it are made again, in the background
 _mesh_list_changes: dict = {}       # by who (list_who()): when they last changed something, which their next asking waits to see
 _mesh_list_saved: dict = {}     # by key: when its copy was last written to MESH_LIST_SAVED
+_mesh_list_first: set = set()       # kinds of list (_list_kind()) made since the start, for its log line
 MESH_LIST_STATS = {"since": time.time(), "fresh": 0, "older": 0, "waited": 0, "made": collections.deque(maxlen=500),
                    "day": {"fresh": 0, "older": 0, "waited": 0, "made": []}}
 
@@ -19653,6 +19654,11 @@ def _make_mesh_list(key, make: Callable[[], object], began: float, fut) -> None:
         kept = _kept_list(mark, began, make(), key not in OTHER_LISTS)
         if key not in OTHER_LISTS:
             _count_mesh_list("made", time.monotonic() - t)
+        kind = _list_kind(key)
+        if kind not in _mesh_list_first:     # how long after a start the saved, older copy was given
+            _mesh_list_first.add(kind)
+            print(f"the list of meshes ({kind}) made since the start: {time.time() - PROCESS_BEGAN:.0f} s after the process "
+                  f"began, {time.monotonic() - t:.1f} s making", flush=True)
         with _mesh_list_lock:
             had = _mesh_lists_kept.get(key)
             if not had or had.began <= began:
@@ -19667,6 +19673,13 @@ def _make_mesh_list(key, make: Callable[[], object], began: float, fut) -> None:
         fut.set_exception(e)
         return
     _save_mesh_list(key, kept)
+
+
+def _list_kind(key) -> str:
+    """key as its log line names it: visitors, editor, account, or one of OTHER_LISTS."""
+    if isinstance(key, tuple):
+        return "editor" if key[0] else "account"
+    return "visitors" if key is None else str(key)
 
 
 def _remake_mesh_list(key, make: Callable[[], object], began: float, fut) -> None:
