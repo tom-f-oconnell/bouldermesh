@@ -6169,12 +6169,29 @@ def mesh_freshness(mid: str) -> dict | None:
         v = None
     d, parts = MESHES / mid, []
     for f in sorted([*(MESHES / mid / n for n in BETA_FILES), *d.glob(body_mod.GO_FILE.format(key="*"))]):
-        try:
-            st = f.stat()
-            parts.append(f"{f.name}:{st.st_size}.{st.st_mtime_ns}")
-        except OSError:
-            pass
+        if (got := file_digest(f)):
+            parts.append(f"{f.name}:{got}")
     return {"v": v, "replaced_by": row["replaced_by"], "beta": hashlib.sha1("|".join(parts).encode()).hexdigest()[:12]}
+
+
+_DIGESTS: dict[Path, tuple[int, int, str]] = {}
+
+
+def file_digest(f: Path) -> str | None:
+    """A digest of a file's bytes, read again only when its size or time changes; None if it's gone. Its time alone
+    told every open viewer its beta had changed when a body tried again and failed wrote body.json as it was (Dec 7)."""
+    try:
+        st = f.stat()
+        kept = _DIGESTS.get(f)
+        if kept and kept[:2] == (st.st_size, st.st_mtime_ns):
+            return kept[2]
+        digest = hashlib.sha1(f.read_bytes()).hexdigest()
+    except OSError:
+        return None
+    if len(_DIGESTS) > 20000:
+        _DIGESTS.clear()
+    _DIGESTS[f] = (st.st_size, st.st_mtime_ns, digest)
+    return digest
 
 
 def mesh_version(mid: str, mode: str, filename: str) -> str:

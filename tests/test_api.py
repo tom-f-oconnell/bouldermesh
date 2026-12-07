@@ -319,6 +319,12 @@ def run(B: str, tmp: Path) -> None:
     st, saved = req(B, "POST", f"/api/meshes/{m['id']}/holds", {"holds": [{"p": [0.1, 0.2, 0.3], "role": "start"}]})
     assert st == 200 and req(B, "GET", f"/api/meshes/{m['id']}/beta")[1]["marked"]["holds"] == saved["holds"], saved
     assert req(B, "GET", f"/api/meshes/{m['id']}/fresh")[1]["beta"] != fresh["beta"], "holds marked since: its beta changed"
+    marked = req(B, "GET", f"/api/meshes/{m['id']}/fresh")[1]["beta"]
+    again = [f for f in (tmp / "data" / "meshes" / m["id"]).glob("*.json") if f.name in ("holds.json", "betasets.json", "beta.json", "body.json")]
+    assert again, "a beta file to write again"
+    for f in again:      # written again as it was (a body tried again, failing)
+        f.write_bytes(f.read_bytes()); os.utime(f, ns=(f.stat().st_atime_ns, f.stat().st_mtime_ns + 10**9))
+    assert req(B, "GET", f"/api/meshes/{m['id']}/fresh")[1]["beta"] == marked, "the same bytes: its beta unchanged"
     assert req(B, "GET", "/api/meshes/abcdef123456/fresh")[0] == 404
     assert next(x for x in req(B, "GET", "/api/meshes")[1] if x["id"] == m["id"])["marked"] == 1, "counted in the list"
     assert req(B, "POST", f"/api/meshes/{m['id']}/holds", {"holds": [{"p": [0, 0, 0], "role": "jug"}]})[0] == 400
