@@ -845,9 +845,10 @@ backdrop painted from them in place of that plain ground and sky: the ground it 
 here as the server starts; design.md, "A backdrop from the placed photos"). It's made from all of a mesh's photos, so
 it's shown only where the site shows all its textures. Around a mesh with a splat (`scene.splat`, from
 `backend/splat.py`), *Scene* also shows what its photos saw around the rock, behind the mesh and fading into the backdrop;
-*Splats: Hide* leaves it out (they show by default). *This mesh, for everyone*, in the same menu, hides the mesh in view's
-splat or its panorama (sharp and blurred) from everyone: for editors on any mesh, and for an account on one made from its
-own upload alone (not one its photos were joined with others' for). The admin page's Changes can put it back. The admin page sets how far from the rock splats start
+*Splats: Hide* leaves it out (they show by default). *Shown on this mesh, for everyone*, in the mesh's edit box (its
+pencil), hides its splat or its panorama (sharp and blurred) from everyone: for editors on any mesh, and for an account on
+one made from its own upload alone (not one its photos were joined with others' for). A splat too poor to show visitors
+has no box there. The admin page's Changes can put it back. The admin page sets how far from the rock splats start
 (`viewer.splat_clear_ground`, in times its radius on the ground: 0.6), which splats are too poor to show visitors
 (`viewer.splat_min_psnr`: those drawing their held-back frames under 20 dB; the owner's viewer can still show them), and whether splats made without a
 capture's scenery walk show (`viewer.splats_no_walk`, on), saying how many there are. Fitting splats is off (`SPLATS=1` turns it on for new meshes, and `python3 cli.py splat <mesh_id>` fits one),

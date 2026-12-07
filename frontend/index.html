@@ -1214,8 +1214,6 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   <span class="seg" id="bgmode" title="Behind a mesh: the plain page colour, or a scene: a sky over ground the colour of the rock's foot, and around a reconstructed mesh, where its photos show it, what's really there"><button data-bg="solid">Solid</button><button data-bg="scene" class="on">Scene</button></span>
   <span class="plabel">Splats</span>
   <span class="seg" id="splatmode" title="With the Scene background, around a rock captured with its surroundings: what's near it, as its photos show it, over the blurred backdrop and behind the rock. Hide: the backdrop alone."><button data-splat="1" class="on">Show</button><button data-splat="0">Hide</button></span>
-  <span class="plabel sceneall" hidden>This mesh, for everyone</span>
-  <span class="sceneall" id="sceneall" hidden></span>
   <span class="plabel">Data use</span>
   <span class="seg" id="datamode" title="How much each mesh downloads. Auto: all its detail where the view needs it, unless the connection looks too slow (then a button offers more); a big mesh's rest is fetched ahead and kept on this device only where the connection isn't mobile data or slow (on computers, where the browser doesn't say). Low: a simplified copy, or a big mesh's coarser parts, and nothing fetched ahead: for mobile data or a slow connection. Everything: all of each mesh's detail, and a big mesh's rest fetched ahead and kept on this device on any connection, which may use a lot of mobile data (a big mesh is 100 MB or more)."><button data-data="low">Low</button><button data-data="auto" class="on">Auto</button><button data-data="all">Everything</button></span>
   <span class="plabel">Walls in the way</span>
@@ -3294,11 +3292,32 @@ function fitTitle(){
 }
 { const ro = new ResizeObserver(fitTitle); for (const e of [...$('#vtopr').children, $('#vtitle'), $('#hud'), $('#viewer')]) ro.observe(e); }
 let piecesOpen = null;      // the mesh whose stray pieces are listed: folded away on each mesh until asked for, its buttons always there
+// In the edit box, for editors and for who uploaded it: the mesh's splat and panorama (those it has, whether hidden or not;
+// a splat under the admin page's least score has none to show), hidden or shown for everyone, whatever their own settings
+const SCENE_PARTS = { splat: 'Splat', panorama: 'Panorama' };
+const sceneParts = m => m?.scene_may && !thumbMode ? Object.keys(SCENE_PARTS).filter(k => m.scene_has?.[k]) : [];
+function sceneHtml(m){
+  const has = sceneParts(m);
+  return has.length ? `<div class="row narrow sceneall">Shown on this mesh, for everyone: ${has.map(k => `<label title="Whether anyone sees its ${SCENE_PARTS[k].toLowerCase()}, whatever their own settings"><input type="checkbox" data-part="${k}" ${m.scene_hidden?.[k] ? '' : 'checked'}> ${SCENE_PARTS[k]}</label>`).join(' ')}</div>` : '';
+}
+function bindScene(el){
+  el.querySelector('.sceneall')?.addEventListener('change', async ev => {
+    const id = pieces?.id, part = ev.target.dataset.part, hidden = !ev.target.checked;
+    if (!id || !part) return;
+    try {
+      await api(`/api/meshes/${id}/scene`, { method: 'POST', json: { [part]: hidden } });
+      await refreshMeshes(); applyScene();
+      toast(`${SCENE_PARTS[part]} ${hidden ? 'hidden' : 'shown'} on this mesh, for everyone`, 3000);
+    } catch (e) { ev.target.checked = hidden; toast(e.message, 6000); }
+    if (pieces?.id === id) renderPieces();
+  });
+}
 function renderPieces(){
   const el = $('#pieces');
   syncBusy();
   $('#viewer').classList.toggle('cutting', !!pieces?.editing && !pieces.deleted);
-  if (!pieces || (!pieces.deleted && pieces.record.pieces.length < 2 && !editor) || (!pieces.editing && !pieces.open && !mayEditMesh(pieces.id))) { el.style.display = 'none'; return; }
+  const scenic = sceneParts(pieces && meshesById[pieces.id]).length ? ', or hide its splat or panorama for everyone' : '';
+  if (!pieces || (!pieces.deleted && pieces.record.pieces.length < 2 && !editor && !scenic) || (!pieces.editing && !pieces.open && !mayEditMesh(pieces.id))) { el.style.display = 'none'; return; }
   el.style.display = 'block';
   el.classList.toggle('closed', !pieces.editing && !pieces.open);
   syncTool();
@@ -3306,22 +3325,22 @@ function renderPieces(){
   const bindFold = () => { el.querySelector('.vfold').onclick = () => { piecesOpen = open ? null : pieces.id; renderPieces(); }; };
   if (pieces.deleted && !pieces.open) {     // no stray pieces to edit: its pencil opens the rest (pieces.open, not editing)
     const what = pieces.never ? 'Showing the whole mesh' : 'Cleanup removed: showing the whole mesh';
-    el.innerHTML = `<button class="sm sec edit" aria-label="Edit it" title="Edit it: ${what}.${editor ? ' Hide its stray pieces, or choose where it opens and its picture.' : ''}">${PENCIL_ICON}</button>`;
+    el.innerHTML = `<button class="sm sec edit" aria-label="Edit it" title="Edit it: ${what}.${editor ? ` Hide its stray pieces, choose where it opens and its picture${scenic}.` : scenic ? ` Hide its stray pieces${scenic}.` : ''}">${PENCIL_ICON}</button>`;
     el.querySelector('.edit').onclick = () => { pieces.open = true; renderPieces(); };
     return;
   }
   if (pieces.deleted) {
-    el.innerHTML = `<div class="phead"><div class="narrow">${pieces.never ? 'Showing the whole mesh.' : 'Cleanup removed: showing the whole mesh.'}</div><button class="sm done">Done</button></div><div class="row"><button class="sm sec redo">${pieces.never ? 'Hide stray pieces' : 'Clean up again'}</button>${pieces.undo ? '<button class="sm sec undo" title="Bring back the cleanup as it was">Undo</button>' : ''}</div>${thumbHtml(meshesById[pieces.id])}`;
+    el.innerHTML = `<div class="phead"><div class="narrow">${pieces.never ? 'Showing the whole mesh.' : 'Cleanup removed: showing the whole mesh.'}</div><button class="sm done">Done</button></div><div class="row"><button class="sm sec redo">${pieces.never ? 'Hide stray pieces' : 'Clean up again'}</button>${pieces.undo ? '<button class="sm sec undo" title="Bring back the cleanup as it was">Undo</button>' : ''}</div>${sceneHtml(meshesById[pieces.id])}${thumbHtml(meshesById[pieces.id])}`;
     el.querySelector('.redo').onclick = redoCleanup;
     el.querySelector('.done').onclick = () => { pieces.open = false; renderPieces(); };
-    bindThumb(el);
+    bindThumb(el); bindScene(el);
     el.querySelector('.undo')?.addEventListener('click', undoCleanup);
     return;
   }
   const r = pieces.record, hide = new Set(r.removed), hiddenFaces = r.pieces.filter(p => hide.has(p.id)).reduce((t, p) => t + p.faces, 0);
   const pct = 100 * hiddenFaces / r.faces, what = r.removed.length ? `${r.removed.length} stray piece${r.removed.length === 1 ? '' : 's'} hidden, ${pct < 0.1 ? 'under 0.1' : pct.toFixed(1)}% of faces.` : 'No pieces hidden.';
   if (!pieces.editing) {
-    el.innerHTML = `<button class="sm sec edit" aria-label="Edit its stray pieces" title="Edit its stray pieces: ${what}${editor ? ' Or mark a bad area of it, for fixing, or choose where it opens and its picture.' : ''}">${PENCIL_ICON}</button>`;
+    el.innerHTML = `<button class="sm sec edit" aria-label="Edit its stray pieces" title="Edit its stray pieces: ${what}${editor ? ` Or mark a bad area of it, for fixing, choose where it opens and its picture${scenic}.` : scenic ? ` Or${scenic.slice(4)}.` : ''}">${PENCIL_ICON}</button>`;
     el.querySelector('.edit').onclick = () => {     // the view stays as it is: See everything frames it all
       if (pieces.slim) return viewMesh(pieces.id);     // opened as a visitor: again, with what editing needs (slimPieces())
       if (tiling) { stopTiles(); showDetail(''); }    // edited on the copy (the preview), not tiles: after, they come back
@@ -3335,8 +3354,8 @@ function renderPieces(){
     <div class="row"><span class="seg tools">${tools}</span></div>${editTool === 'hide' ? `<div class="row narrow"><label title="Also hide the faces behind the nearest surface, inside the line"><input type="checkbox" class="behind" ${hideBehind ? 'checked' : ''}> and what's behind</label></div>` : ''}
     ${needsAll ? '<div class="row narrow"><small>A simplified copy is shown: what you draw is applied to every face of the mesh, on the server.</small><button class="sm sec all" title="See every face here, to draw more exactly (heavy on a big mesh)">Load all faces</button></div>' : ''}
     <div class="row narrow"><button class="sm sec undo" ${r.undo && r.undo_mine !== false && !editBusy() ? '' : 'disabled'} title="${r.undo_mine === false ? `The last change was ${esc(r.undo_by || 'someone else')}'s: only they can undo it` : 'Take back the last change'}">Undo</button><button class="sm sec fit">See everything</button><button class="sm sec redo" ${off}>Back to automatic</button><button class="sm sec del" ${off} title="Show the whole mesh again. Its files were never changed.">Remove cleanup</button></div>
-    <div class="foldrow narrow">${what}${head}</div>${!open ? '' : `<div class="list">${r.pieces.slice(0, 200).map(p => `<span>${hide.has(p.id) ? '<s>' : ''}${pieceLabel(p)}${hide.has(p.id) ? '</s>' : ''}</span><button class="sm sec" data-piece="${p.id}" ${off}>${hide.has(p.id) ? 'Show' : 'Hide'}</button>`).join('')}</div>`}${thumbHtml(meshesById[pieces.id])}`;
-  bindFold(); bindThumb(el);
+    <div class="foldrow narrow">${what}${head}</div>${!open ? '' : `<div class="list">${r.pieces.slice(0, 200).map(p => `<span>${hide.has(p.id) ? '<s>' : ''}${pieceLabel(p)}${hide.has(p.id) ? '</s>' : ''}</span><button class="sm sec" data-piece="${p.id}" ${off}>${hide.has(p.id) ? 'Show' : 'Hide'}</button>`).join('')}</div>`}${sceneHtml(meshesById[pieces.id])}${thumbHtml(meshesById[pieces.id])}`;
+  bindFold(); bindThumb(el); bindScene(el);
   el.querySelector('.done').onclick = () => {
     letGo();
     pieces.editing = false; clearMarked(); applyPieces(); renderPieces(); refreshMeshes();
@@ -4620,7 +4639,7 @@ function applyScene(){
     if (f.color) ground.material.color.setRGB(...f.color.map(x => x * .85), THREE.SRGBColorSpace);
     else ground.material.color.setHex(0x9a8f7e);
   }
-  showSceneAll();
+  showSplatTune();
   if (current || splat || pano || bowl) { loadSplat(); loadPano(); loadBowl(); }     // not before a mesh is shown, which is also before its id is known
 }
 let bowl = null;     // {id, v, tex, b, done (once loaded, or not)}: the backdrop drawn round the mesh now
@@ -4826,24 +4845,6 @@ async function loadSplat(){
     viewNote(`Showing the plain scene: what's around this rock wouldn't load (${e.message || e}).`);
   } finally { done(); showSplatTune(); }
 }
-// The mesh in view's splat and panorama, hidden or shown for everyone: for editors, and for who uploaded it
-const SCENE_PARTS = { splat: 'Splat', panorama: 'Panorama' };
-function showSceneAll(){
-  const row = current && shownMesh ? meshesById[shownMesh] : null, has = row?.scene_may && !thumbMode ? Object.keys(SCENE_PARTS).filter(k => row.scene_has?.[k]) : [];
-  document.querySelectorAll('#prefs .sceneall').forEach(e => { e.hidden = !has.length; });
-  showSplatTune();
-  const html = has.map(k => `<label title="Whether anyone sees it on this mesh, whatever their own settings"><input type="checkbox" data-part="${k}" ${row.scene_hidden?.[k] ? '' : 'checked'}> ${SCENE_PARTS[k]}</label>`).join(' ');
-  if ($('#sceneall').dataset.html !== html) { $('#sceneall').innerHTML = html; $('#sceneall').dataset.html = html; }
-}
-$('#sceneall').addEventListener('change', async ev => {
-  const id = shownMesh, part = ev.target.dataset.part, hidden = !ev.target.checked;
-  try {
-    await api(`/api/meshes/${id}/scene`, { method: 'POST', json: { [part]: hidden } });
-    await refreshMeshes(); applyScene();
-    toast(`${SCENE_PARTS[part]} ${hidden ? 'hidden' : 'shown'} on this mesh, for everyone`, 3000);
-  } catch (e) { ev.target.checked = hidden; toast(e.message, 6000); }
-  delete $('#sceneall').dataset.html; showSceneAll();
-});
 document.querySelectorAll('#splatmode button').forEach(b => b.onclick = () => {
   splatOn = b.dataset.splat === '1';
   try { localStorage.setItem('bm_splat', splatOn ? '1' : '0'); } catch {}
