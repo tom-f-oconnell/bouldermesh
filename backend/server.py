@@ -18040,6 +18040,12 @@ def deploy_state() -> dict:
             lost = ("carries on on its machine, and its job, queued again after the restart, takes it up" if mine else
                     "carries on on its machine, and its climb takes it up after") + \
                 ", unless the new version changes MESH_RULES or what it's made from"
+        if j["owner"] == 0 and j["state"] == "queued":     # kept over a restart and not taken up: given to no machine
+            drop = f"{max(1, round((j['drop_at'] - now) / 60))} min" if j.get("drop_at") else None
+            items.append({"what": f"{task}, kept from before a restart" + (f" (dropped in {drop} unless taken up)" if drop else ""),
+                          "name": j["label"], "kind": KINDS.get(j["task"], j["task"]), "project_id": None, "costly": False,
+                          "elapsed": round(elapsed), "eta": None, "lost": "kept over the restart too"})
+            continue
         items.append({"what": f"{task} on {j['machine']}" if j["state"] == "running" else f"{task}, waiting for a machine",
                       "name": mine["name"] if mine else beta_names[j["id"]] if j["id"] in beta_names else project["name"] if project else j["label"],
                       "kind": KINDS.get(j["task"], j["task"]), "project_id": j["label"] if project else (mine or {}).get("project_id"),
@@ -20783,13 +20789,29 @@ def steps_left() -> dict[str, list[str]]:
     those placed in it, or those still to look at) and finding its size, each as words for the projects tab ("beta: 2
     of 5 videos", "size"). Old meshes (mesh_old()) aren't listed, as neither is found in them: until Nov 26, 2026, those
     under older rules were, as beta to come that never came (The Tramway's 9 from Nov 9), and those old by data (whose
-    old_data, the newer mesh's id, was read as a number) till later that day. Kept STEPS_LEFT_EVERY seconds."""
+    old_data, the newer mesh's id, was read as a number) till later that day. Kept STEPS_LEFT_EVERY seconds; once
+    worked out, an older copy is given while a thread works it out again, as the projects' list waited 5 s behind it
+    beside a start's other work (Dec 7, 2026)."""
     if time.time() - _steps_left["at"] < STEPS_LEFT_EVERY:
         return _steps_left["by"]
-    with _steps_left_lock:      # one caller works it out, the others waiting for it (it reads every mesh's records)
+    if _steps_left["at"]:
+        if _steps_left_lock.acquire(blocking=False):
+            threading.Thread(target=_steps_left_again, daemon=True, name="steps-left").start()
+        return _steps_left["by"]
+    with _steps_left_lock:      # the first: one caller works it out, the others waiting for it (it reads every mesh's records)
         if time.time() - _steps_left["at"] < STEPS_LEFT_EVERY:
             return _steps_left["by"]
         return _steps_left_now()
+
+
+def _steps_left_again() -> None:
+    """A thread, holding _steps_left_lock (taken by steps_left()): the steps left worked out again."""
+    try:
+        _steps_left_now()
+    except Exception as e:  # noqa: BLE001 - the older copy stays, worked out again at the next asking
+        print(f"error: the steps left: {type(e).__name__}: {e}", flush=True)
+    finally:
+        _steps_left_lock.release()
 
 
 _steps_left_lock = threading.Lock()

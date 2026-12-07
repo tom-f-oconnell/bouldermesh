@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What a slow request was doing (server.py's slow_watch()): where in the code its thread was, and which other threads
 used the CPU meanwhile, kept with it in the slow requests' log. A stand-in request spins in a function of its own beside a
-thread burning CPU; no HTTP. Offline.
+thread burning CPU; no HTTP. And the projects' list's steps left, given while worked out again. Offline.
 
     python3 tests/test_slow_watch.py
 """
@@ -62,4 +62,21 @@ print("kept with the slow request OK")
 
 time.sleep(0.6)
 assert not server._slow_seen, "answered: forgotten"
+# the projects' list's steps left: once worked out, the older copy given at once while a thread works it out again
+def slow_now():
+    time.sleep(0.5)
+    server._steps_left.update(at=time.time(), by={"p": ["new"]})
+    return server._steps_left["by"]
+
+
+server._steps_left_now = slow_now
+server._steps_left.update(at=time.time() - 3600, by={"p": ["old"]})
+a = time.monotonic()
+assert server.steps_left() == {"p": ["old"]} and server.steps_left() == {"p": ["old"]} and time.monotonic() - a < 0.2
+time.sleep(0.8)
+assert server.steps_left() == {"p": ["new"]} and not server._steps_left_lock.locked()
+server._steps_left.update(at=0.0, by={})
+assert server.steps_left() == {"p": ["new"]}, "the first: waited for"
+print("steps left kept while worked out again OK")
+
 print("ALL SLOW WATCH TESTS PASSED")
