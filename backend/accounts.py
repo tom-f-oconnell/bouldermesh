@@ -41,9 +41,10 @@ import json
 import re
 import secrets
 import sqlite3
-import threading
 import time
 from pathlib import Path
+
+import pacer
 
 ROLES = ("owner", "editor", "moderator", "user", "uploader", "george")
 EDITORS = ("owner", "editor")       # roles that may change what the editing token may (but for OWNER_ONLY, the owner's alone)
@@ -97,7 +98,7 @@ class Accounts:
 
     def __init__(self, path: Path):
         self.path = Path(path)
-        self.lock = threading.Lock()
+        self.lock = pacer.Lock()     # never waits for visitors while held: they may be waiting for it
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._con() as con:
             con.executescript("""

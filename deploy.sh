@@ -175,7 +175,7 @@ elif [ "$check" -ne 0 ]; then
     fi
 fi
 
-[ -n "$restart" ] || on_server 'git pull --ff-only && mkdir -p debug texturesets' || exit 1     # debug/: docker-compose.public.yml's
+[ -n "$restart" ] || on_server 'git pull --ff-only && mkdir -p debug texturesets data/fallback' || exit 1     # debug/: docker-compose.public.yml's
 caddy_id() { on_server 'docker compose ps -q caddy; docker inspect -f "{{.State.StartedAt}}" $(docker compose ps -q caddy)' 2>/dev/null || true; }
 # the unit as it is in the repository is installed first. The whole stack is restarted (Caddy too, so the site is down
 # meanwhile) only when the unit there is from before it could replace the app alone

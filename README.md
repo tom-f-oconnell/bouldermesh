@@ -1195,7 +1195,9 @@ same way: asking, waiting or not; `--restart --after` waits without asking.
 
 - Visitors see a pause of a few seconds, not an error: Caddy stays up and holds requests (up to 60 s) until the new
   version answers, which it does before the rest of its start ([design.md](design.md), "Restarting without refusing
-  visitors"). Changes, machines and volunteers wait for all of it; `/api/status` then says `"started": true`.
+  visitors"). Changes, machines and volunteers wait for all of it; `/api/status` then says `"started": true`. A mesh
+  being looked at goes on loading throughout: Caddy sends its files itself from `data/fallback` until the start has
+  settled, and the start's background work waits while visitors' requests are answered.
 - It builds what's committed, other sessions' commits too: `git log` first says what would go.
 - Changes to the database apply themselves when the server starts, and the Caddyfile and Compose files come with the
   pull. A change that needs a new setting in the server's `.env` says so; it goes in before the restart.
@@ -2137,6 +2139,8 @@ gets every optional check; the tests also pass without them.
     python3 tests/test_backup.py      # offline: the server's database snapshots, and deploy/backup.sh copying a stand-in server
     python3 tests/test_sitehealth.py  # offline: the daily summary of how the site went for visitors, from made-up reports
     python3 tests/test_restart.py     # offline: what visitors can see as it starts, what waits, requests finished as it stops
+    python3 tests/test_fallback.py    # offline: meshes' files kept for Caddy to send while the app restarts, as the app sends them
+    python3 tests/test_pacer.py       # offline: background threads waiting while visitors' requests are answered
     python3 tests/test_mesh_list.py   # offline: the kept list of meshes: fresh, older while made again, a change waited for
     python3 tests/test_ground.py      # offline: the ground by a capture's mesh, from its phone's tracked points
     python3 tests/test_devshow.py     # offline: the admin page's Dev tab, and what's put up on it

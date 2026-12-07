@@ -12,11 +12,12 @@ from __future__ import annotations
 
 import ipaddress
 import json
-import threading
 import time
 import urllib.error
 import urllib.request
 from typing import Callable
+
+import pacer
 
 API = "https://api.cloudflare.com/client/v4"
 NOTE = "BoulderMesh: blocked from its admin page or a notification"
@@ -62,7 +63,7 @@ class Marks:
 
     def __init__(self, q, token: Callable[[], str | None], zone_name: Callable[[], str | None], cf=_cf):
         self.q, self.token, self.zone_name, self.cf = q, token, zone_name, cf
-        self.lock = threading.Lock()
+        self.lock = pacer.Lock()     # never waits for visitors while held: they may be waiting for it
         self._zone: tuple[str, str] | None = None
         self.load()
 

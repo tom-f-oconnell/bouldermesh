@@ -241,6 +241,7 @@ NOT_FOLLOWED = {
     "boards_worker": "steps boards' jobs, every half minute: each has its own card under Jobs", "boards_step": "one step of them, at once when one is started",
     "go": "starts one project's next job", "make": "measures one pair of meshes",
     "mesh_opened": "puts an opened mesh's beta and bodies first, in a moment",
+    "fallback_worker": "keeps meshes' files for deploys up to date every half minute: a line in the log when any changed",
     "run": "a function's own thread: old_by_data(), remesh_untied() and inputs_check() follow themselves; match_area() is one upload",
 }
 text = (ROOT / "backend" / "server.py").read_text()

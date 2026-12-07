@@ -186,6 +186,7 @@ cat "$tmp/protect" - > "$tmp/filter" <<'RULES'
 - /data/meshes/**/packed/
 - /data/meshes/**/smaller/
 - /data/restore-inbox/
+- /data/fallback/
 - *.tmp
 + /.env
 + /data/***

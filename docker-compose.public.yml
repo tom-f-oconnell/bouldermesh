@@ -25,6 +25,7 @@ services:
       DEBUG_DIR: /debug                     # the owner's phone's debug files (POST /api/debug/files): ./debug, on the system disk, not the Volume
       DATA_CAP_GB: "${DATA_CAP_GB:-60}"     # over this much data, volunteers and areas wait for room (none elsewhere); the admin page changes it
       SITE_SOURCES: "${SITE_SOURCES:-link}"  # photos and frames not clearly free to copy are linked to, not served (all | link | permitted)
+      FALLBACK: "1"                         # keeps links to meshes' files in data/fallback, which Caddy sends while the app restarts
       # native libraries' thread pools (OpenMP, OpenBLAS, MKL, and CLIP's torch) one thread each, on a 2-core server where
       # two harvests' filters at once spun in the kernel for 5 hours (Nov 12, 2026); it meshes nothing itself
       OMP_NUM_THREADS: "${OMP_NUM_THREADS:-1}"
@@ -56,6 +57,8 @@ services:
     volumes:
       - ./deploy:/etc/caddy:ro            # the folder, not the Caddyfile, so that a git pull is seen, and `caddy reload` takes it up
       - ./data/tunnel:/run/bm-tunnel        # the SSH tunnel's socket, when volunteers are another machine's
+      - ./data/fallback:/srv/fallback:ro    # meshes' files while the app restarts (backend/fallback.py): links into data/meshes,
+      - ./data/meshes:/srv/meshes:ro        # relative, so that they lead there from here too; made by deploy.sh
       - caddy_data:/data
       - caddy_config:/config
     depends_on: [bouldermesh]

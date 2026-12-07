@@ -73,6 +73,40 @@
 			import hold
 		}
 	}
+	# While the app is away for a deploy (from its stop until its next start has settled, as data/fallback/AWAY says),
+	# the files of meshes anyone may see come from data/fallback, where the app keeps links to them (backend/fallback.py):
+	# a mesh being looked at goes on loading. Anything not kept there waits for the app, as everything else does.
+	@away {
+		method GET HEAD
+		path_regexp away ^/meshes/([0-9a-f]+)/((?:tiles/)?[A-Za-z0-9_-][A-Za-z0-9._-]*)$
+		expression `{query.download} == "" && {query.cleaned} == "" && {query.lod}.matches("^[a-z]*$") && {query.max}.matches("^[0-9]*$")`
+		file {
+			root /srv/fallback
+			try_files /AWAY
+		}
+	}
+	handle @away {
+		@kept file {
+			root /srv/fallback/m
+			try_files /{re.away.1}/l{query.lod}m{query.max}/{re.away.2}
+		}
+		handle @kept {
+			rewrite * {file_match.relative}
+			@binary path *.glb *.labels *.bin *.splat
+			header @binary Content-Type application/octet-stream
+			@glb path *.glb
+			header @glb Content-Type model/gltf-binary
+			header Cache-Control no-cache
+			header X-Served-By fallback
+			file_server {
+				root /srv/fallback/m
+			}
+		}
+		reverse_proxy bouldermesh:8470 {
+			header_up X-Real-IP {client_ip}
+			import hold
+		}
+	}
 	reverse_proxy bouldermesh:8470 {
 		header_up X-Real-IP {client_ip}
 		import hold

@@ -813,6 +813,27 @@ Where it replaced a container on an empty test site with nine clients asking thr
 slowest answer took 2.7 s. A view-only copy of the app running meanwhile would shorten that, but would need a mode
 that starts no workers, and memory the server may not have.
 
+Over 16 deploys on Dec 5-6, 2026, pages came back 4-5 s after the stop, and everything 19-31 s after. No visitor got
+an error, but a mesh being looked at during one waited: its tiles took 5.6 s while the app was away, then 6-7 s, then
+~2 s, until ~35 s after the stop (half a second otherwise). Two changes since:
+
+- **Visitors first** (`backend/pacer.py`): while a request of the site's is answered, the other threads wait at their
+  next Python call, but for the last 15% of each quarter second. On the 2 cores, the start's dozens of busy threads
+  had each request wait for the interpreter's lock at every read, write and query: in a test of 20 busy threads, a
+  request's 30 such waits took 0.2-1.2 s without, a few ms with. The wait is a profile function, on only while there are
+  visitors' requests (for their first 5 s); it about halves background work's speed in its turns. Threads answering
+  requests (on any port) never wait, nor those making visitors' lists, nor a thread while it holds the database's
+  lock, or the accounts' or addresses' (`pacer.Lock`): a visitor would wait for it. The start's log says what the
+  start used the CPU for, and how long background work waited (`start_report()`).
+- **Meshes' files from Caddy** (`backend/fallback.py`): the app keeps, in `data/fallback`, what a visitor who isn't
+  signed in is sent for each address a viewer asks of a mesh anyone may see (its files, packed copies, textures'
+  copies, tiles and their labels), worked out by answering each as the site does without a connection (`_Probe`),
+  kept again when the mesh's version or what it's shown with changes (`fallback_sig()`). A stop brings it up to date
+  (dropping what it can't in 3 s, and first what no one may see now), then writes `AWAY`; while that's there, Caddy
+  sends what's kept, and holds the rest for the app as before. The start takes `AWAY` away 10 s after its work. Only
+  while away, so that the app still notes who fetches meshes, and nothing out of date is kept by browsers: Caddy sends
+  them as `no-cache`.
+
 ## What a restart does to machines' jobs
 
 A machine works on through a restart, and what it was doing is taken up after if it's still what would be asked

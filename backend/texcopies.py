@@ -37,10 +37,10 @@ def filled(im):
     return Image.fromarray(np.clip(x, 0, 255).astype("u1"))
 
 
-def shrink_texture(path: Path, sides=SHRINK_SIDES, fill: bool = True) -> tuple[int, dict[int, Path]]:
+def shrink_texture(path: Path, sides=SHRINK_SIDES, fill: bool = True, make: bool = True) -> tuple[int, dict[int, Path]]:
     """JPEG copies of a texture at most each of sides pixels wide and high, kept in smaller/ beside it, made from one
     reading of it. Where it's no larger than a side, that's a copy at its own size, named for the smallest of SHRINK_SIDES
-    it fits (so made once), or for a JPEG the texture itself.
+    it fits (so made once), or for a JPEG the texture itself. Without make, where each would be, made or not.
 
     Returns:
         Its larger side, and the copy for each of sides.
@@ -56,7 +56,7 @@ def shrink_texture(path: Path, sides=SHRINK_SIDES, fill: bool = True) -> tuple[i
         jpeg = path.suffix.lower() in (".jpg", ".jpeg")
         copies = {s: path if size <= s and jpeg else name(s if size > s or fit is None else fit) for s in sides}
         todo = sorted({c for c in copies.values() if c != path and not c.exists()}, reverse=True)
-        if not todo:
+        if not todo or not make:
             return size, copies
         rgb = im.convert("RGB")
     if fill:

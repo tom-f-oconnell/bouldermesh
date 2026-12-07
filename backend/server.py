@@ -21,6 +21,7 @@ import concurrent.futures
 import contextlib
 import copy
 import csv
+import email.message
 import email.utils
 import functools
 import gzip
@@ -112,7 +113,9 @@ import meshinputs  # noqa: E402
 import meshmetrics  # noqa: E402
 import modelcheck  # noqa: E402
 import meshopts  # noqa: E402
+import fallback as fallback_mod  # noqa: E402
 import offload as offload_mod  # noqa: E402
+import pacer  # noqa: E402
 import orientation  # noqa: E402
 import roicrop  # noqa: E402
 import holders as holders_mod  # noqa: E402
@@ -227,7 +230,7 @@ SNAPSHOT_EVERY = float(os.environ.get("SNAPSHOT_MINUTES", "60")) * 60
 GROUP_AREA = mp_mod.GROUP_NAME
 
 # ----------------------------------------------------------------- database
-_db_lock = threading.Lock()
+_db_lock = pacer.Lock()     # its holder never waits for visitors (pacer.py): every query takes it
 _settings: settings_mod.Settings | None = None
 
 
@@ -2607,8 +2610,12 @@ def source_existing_meshes() -> None:
             record_sources(m["id"], pid, lambda line, mid=m["id"]: print(f"{mid}: {line}", flush=True))
 
 
-def shrunk_texture(path: Path, side: int) -> Path:
-    """A JPEG copy of a texture at most side pixels wide and high (shrink_texture)."""
+def shrunk_texture(path: Path, side: int, make: bool = True) -> Path | None:
+    """A JPEG copy of a texture at most side pixels wide and high (shrink_texture); without make, None if it isn't
+    made yet."""
+    if not make:
+        got = shrink_texture(path, [side], make=False)[1].get(side)
+        return got if got is not None and got.is_file() else None
     return shrink_texture(path, [side])[1][side]
 
 
@@ -3177,10 +3184,28 @@ def tiles_info(src: Path | None) -> dict | None:
     return got[1]
 
 
+_cleanup_kept: dict[str, tuple] = {}     # mesh folder: (its cleanup record's stat, what of it tile_labels() reads)
+
+
+def cleanup_labels_of(base: Path) -> dict | None:
+    """Of a mesh's cleanup record (meshclean.load()), what tile_labels() reads, {deleted, label_bytes}, read again only
+    when it changes: it's read for each tile's labels, and was 180 KB for The Crack (Dec 2026)."""
+    try:
+        st = (base / meshclean.JSON_FILE).stat()
+    except OSError:
+        return None
+    key = (st.st_size, st.st_mtime_ns)
+    got = _cleanup_kept.get(str(base))
+    if not got or got[0] != key:
+        rec = meshclean.load(base)
+        got = _cleanup_kept[str(base)] = (key, rec and {"deleted": rec.get("deleted"), "label_bytes": rec.get("label_bytes")})
+    return got[1]
+
+
 def tile_labels(base: Path, name: str) -> bytes | None:
     """A tile's faces' stray-piece labels (as cleanup_faces.bin's, in the tile's order); None if there's no cleanup."""
     import numpy as np
-    record = meshclean.load(base)
+    record = cleanup_labels_of(base)
     labels = base / meshclean.FACES_FILE
     origin = base / tiles_mod.DIR / f"{name}.faces.bin"
     if not record or record.get("deleted") or not labels.is_file() or not origin.is_file():
@@ -17745,6 +17770,7 @@ def stop_when_idle(server: ThreadingHTTPServer) -> None:
     say = lambda s: print(f"stopping: {s}", flush=True)  # noqa: E731
     if _stopping or (_draining or {}).get("now"):
         say("now, as asked again" if _stopping else "now, as deploy.sh asked")
+        fallback_away()
         finish_requests(FINISH_WAIT)
         mark_stopped()
         return server.shutdown()
@@ -17787,6 +17813,7 @@ def stop_when_idle(server: ThreadingHTTPServer) -> None:
             f"{state['beta']['queued']} queued")
     say("now" if state["running"] or state["queued"] or state["area_climbs"] else
         "now, as what it waited for has finished" if said else "now: nothing was running")
+    fallback_away()
     finish_requests(FINISH_WAIT)
     mark_stopped()
     server.shutdown()
@@ -19486,7 +19513,7 @@ EDITOR_LIST_TTL = 5
 # while it makes its own: the first asking after a deploy waited 30-90 s for it, as the start's backfills held the CPU (Nov 2026)
 MESH_LIST_SAVED = DATA / "cache" / "mesh-lists"
 MESH_LIST_SAVE_EVERY = 300
-_mesh_list_lock = threading.Lock()      # the bookkeeping below; never held while a list is made
+_mesh_list_lock = pacer.Lock()         # the bookkeeping below; never held while a list is made
 # by None (visitors), (editor, account), or one of OTHER_LISTS: its newest copy, as (mark, began, when, body, rows) (_Kept)
 _mesh_lists_kept: dict = {}
 _mesh_lists_making: dict = {}       # by key: the newest making under way, (began, Future of its _Kept)
@@ -19528,6 +19555,7 @@ def forget_mesh_list(who=None) -> None:
     at once. Others see it once that's made."""
     global _mesh_list_stale
     _project_areas["at"] = 0.0      # and the projects' areas, worked out again at their next asking
+    _fallback_wake.set()            # and what's kept for while the app is away looked at again (a mesh hidden, say)
     with _mesh_list_lock:
         now = _mesh_list_stale = time.time()
         if who is not None:
@@ -19577,6 +19605,7 @@ def _remake_mesh_list(key, make: Callable[[], object], began: float, fut) -> Non
     tid = threading.get_native_id()     # its priority only ever lowered: raising it needs privileges (under nice, say)
     with contextlib.suppress(OSError):
         os.setpriority(os.PRIO_PROCESS, tid, max(10, os.getpriority(os.PRIO_PROCESS, tid)))
+    pacer.for_visitors()    # who made a change waits for it
     _make_mesh_list(key, make, began, fut)
     if fut.exception():     # the next asking tries again
         e = fut.exception()
@@ -19790,6 +19819,7 @@ def kept_mesh_list(editor: bool, me: dict | None, waiting: dict[str, tuple] | No
 
 def visitors_mesh_list() -> bytes:
     """/api/meshes as anyone neither editing nor awaiting approval sees it (kept_mesh_list())."""
+    pacer.for_visitors()    # as the start makes it, for its first visitors
     return kept_mesh_list(False, None, {})
 
 
@@ -19936,9 +19966,15 @@ def withheld_projects() -> dict[str, tuple[str | None, str, str]]:
     return out
 
 
+_withheld_held = threading.local()      # withheld_meshes()' answer, while a thread works through a mesh's files (fallback_answers())
+
+
 def withheld_meshes() -> dict[str, tuple[str | None, str, str]]:
     """The meshes, older versions too, of uploads kept from visitors (withheld_projects()), and those awaiting approval
     (unapproved_meshes()): {mesh: (its account, who else may see it, its project)}, for may_see()."""
+    held = getattr(_withheld_held, "out", None)
+    if held is not None:
+        return held
     projects = withheld_projects()
     out = {mid: (uid, "editors", pid) for mid, (uid, pid) in unapproved_meshes().items()}
     if projects:
@@ -21372,6 +21408,7 @@ class Handler(BaseHTTPRequestHandler):
     sys_version = ""        # not the Python version
     timeout = 120           # seconds a connection may sit idle, so that stalled clients don't hold threads for ever
     head_only = False       # answering a HEAD request: once the headers have gone, nothing more is sent
+    probing = False         # what a visitor would be sent, worked out for fallback.py (_Probe): nothing queued or noted
     frameable = False       # the answer may be shown in another site's frame (an embed's page: send_page()), this once;
                             # "same": only in this site's own (a gym's page, in the main page's right side)
 
@@ -22138,6 +22175,8 @@ class Handler(BaseHTTPRequestHandler):
                 return False
             self.began = time.monotonic()
         _answering[id(self)] = self.began
+        if not REPORT_PATH.fullmatch(urlparse(self.path).path):    # what a visitor waits for comes before background work
+            pacer.visit_begin(id(self))
         return True
 
     def send_response(self, code, message=None):
@@ -22173,6 +22212,7 @@ class Handler(BaseHTTPRequestHandler):
             super().handle_one_request()
         finally:
             _answering.pop(id(self), None)
+            pacer.visit_end(id(self))
         if self.began is None:
             return
         took, path = time.monotonic() - self.began, urlparse(self.path).path
@@ -22869,7 +22909,7 @@ class Handler(BaseHTTPRequestHandler):
                 mode = texture_mode(mid)
                 row = q("SELECT filename FROM meshes WHERE id=?", mid, one=True)
                 src = viewer_glb(mid, mode, row["filename"]) if row and mode != "hidden" else None
-                if not src or not tiles_mod.current(src):
+                if not tiles_info(src):     # kept: reading the record (520 KB for The Crack) for each tile held the server up
                     return self.send_json({"error": "this mesh has no tiles"}, 404)
                 same = row and qs.get("v") and qs["v"][0] == mesh_version(mid, mode, row["filename"])
                 if name.endswith(".labels"):    # asked for by the cleanup's stamp (c), or by the mesh's version
@@ -22930,7 +22970,9 @@ class Handler(BaseHTTPRequestHandler):
                 if side in SHRINK_SIDES and is_image and f.is_file():
                     if not _has("PIL"):
                         return self.send_json({"error": "shrinking textures needs Pillow"}, 501)
-                    f = shrunk_texture(f, side)
+                    f = shrunk_texture(f, side, make=not self.probing)
+                    if f is None:
+                        return self.send_json({"error": "not made yet"}, 404)
                 elif side in SHRINK_SIDES and is_image:     # an older version's texture, offloaded: its copies stayed
                     kept = {s: c for s in SHRINK_SIDES if (c := f.parent / "smaller" / f"{f.stem}-{s}.jpg").is_file()}
                     f = kept.get(max((s for s in kept if s <= side), default=min(kept, default=0)), f)
@@ -22948,12 +22990,13 @@ class Handler(BaseHTTPRequestHandler):
                     if lod:     # its packed copy, which the viewer only asks for when the list of meshes says it has one
                         packed = glbpack.path(f, lod)
                         if packed is None:
-                            queue_pack(mid, urgent=True)
+                            if not self.probing:
+                                queue_pack(mid, urgent=True)
                             return self.send_json({"error": "this mesh isn't packed yet"}, 404)
                         f = packed
                 elif f.suffix.lower() == ".glb" and lod and row and away_glb(mid, mode, row["filename"]) == f:
                     f = glbpack.path(f, lod, offloaded=True) or f     # an older version's, offloaded: its copies stayed
-                if name == meshclean.FACES_FILE and not f.is_file() and offload_mod.want(DATA, q, [f"meshes/{mid}/{name}"]):
+                if name == meshclean.FACES_FILE and not f.is_file() and not self.probing and offload_mod.want(DATA, q, [f"meshes/{mid}/{name}"]):
                     return self.send_json({"error": "its list of stray pieces is in the backup: asked for back (about 5 minutes)"}, 404)
                 if name == meshclean.FACES_FILE and lod and f.is_file():     # its cleanup, in a packed copy's order
                     record = meshclean.load(base)
@@ -22964,7 +23007,7 @@ class Handler(BaseHTTPRequestHandler):
                     if data is None:
                         return self.send_json({"error": "this mesh isn't packed yet"}, 404)
                     return self.send_bytes(data, cache=cache)
-                if f.suffix.lower() == ".glb" and not download and f.is_file():
+                if f.suffix.lower() == ".glb" and not download and f.is_file() and not self.probing:
                     mesh_fetched(self.address_string(), mid, self.headers)
                 if download and f.suffix.lower() == ".glb" and not lod:
                     return self.send_marked_glb(f, mesh_copyright(mid))
@@ -27175,6 +27218,8 @@ def start_work(server: ThreadingHTTPServer) -> None:
         sys.stdout.flush()
         os._exit(1)
     look_over_meshes()
+    print(start_report(PROCESS_BEGAN), flush=True)
+    fallback_back()
 
 
 def _start_work(server: ThreadingHTTPServer) -> None:
@@ -27282,6 +27327,8 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     threading.Thread(target=tiles_worker, daemon=True, name="tiles").start()
     threading.Thread(target=tiles_existing, daemon=True, name="tiles-existing").start()
     threading.Thread(target=texture_check_worker, daemon=True, name="texture-check").start()
+    if FALLBACK_ON:
+        threading.Thread(target=fallback_worker, daemon=True, name="fallback").start()
     if thumbs_mod.available():
         for i in range(PICTURES_AT_ONCE):
             threading.Thread(target=thumb_worker, daemon=True, name=f"thumbs-{i}").start()
@@ -27328,6 +27375,219 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     if WORKER_PORT:
         pullwork.serve(MACHINES, os.environ.get("WORKER_HOST", "0.0.0.0" if in_docker else "127.0.0.1"), WORKER_PORT,
                        lambda line: print(line, flush=True))
+
+
+# ------------------------------------------------------------------ meshes' files while the app is away (fallback.py)
+# docker-compose.public.yml's: Caddy sends them from data/fallback. Only where a visitor isn't the owner (who all are,
+# where there's no editing token), as what's kept is what a visitor is sent
+FALLBACK_ON = os.environ.get("FALLBACK", "0") == "1" and bool(EDIT_TOKEN or READ_ONLY)
+FALLBACK = fallback_mod.Store(DATA / "fallback", MESHES)
+# seconds between looks for meshes whose kept files are out of date (each works out every mesh's fallback_sig(), as the
+# list of meshes does); and after a change through the site, a look at least FALLBACK_GAP after the last
+FALLBACK_EVERY, FALLBACK_GAP = 300, 30
+FALLBACK_STOP_TIME = 3    # seconds a stop spends bringing them up to date: those it doesn't reach are dropped
+FALLBACK_SETTLE = 10      # seconds after a start's work (start_work()) before Caddy is told the app is back
+FALLBACK_FORMAT = "1"     # in each mesh's .sig: raised when what's kept of a mesh changes, so that all is kept again
+_fallback_lock = threading.Lock()
+_fallback_wake = threading.Event()
+_fallback_halt = threading.Event()     # a stop's: the background pass gives way
+_fallback_settled = threading.Event()  # the start's work is done (fallback_back()): passes may begin
+
+
+class _Probe(Handler):
+    """A GET of the site's answered as for a visitor who isn't signed in, without a connection, and with nothing queued
+    or noted (Handler.probing): got is what would be sent, ("file", path, cache) or ("bytes", data, cache), or None
+    for anything else (an error, a download)."""
+    probing = True
+
+    def __init__(self, path: str):     # noqa: Handler's would answer a connection
+        self.path, self.command, self.request_version = path, "GET", "HTTP/1.1"
+        self.headers = email.message.Message()
+        self.client_address = ("127.0.0.1", 0)
+        self.got = None
+
+    def send_file(self, path, download=False, headers=None, cache=None):
+        self.got = ("file", Path(path), cache or "") if not download and not headers and Path(path).is_file() else None
+
+    def send_bytes(self, data, ctype="application/octet-stream", cache=None):
+        self.got = ("bytes", bytes(data), cache or "")
+
+    def send_json(self, obj, code=200, headers=None):
+        self.got = None
+
+    def send_error_json(self, e, code=None):
+        self.got = None
+
+    def send_body(self, *args, **kwargs):
+        self.got = None
+
+    def send_marked_glb(self, *args, **kwargs):
+        self.got = None
+
+    def send_ranged(self, *args, **kwargs):
+        self.got = None
+
+
+def fallback_paths(mid: str, filename: str, mode: str) -> list[str]:
+    """The addresses a visitor's viewer asks for of a mesh's files (as the site's access log had them, Dec 2026): its
+    pictures, its files with their packed copies (?lod=) and their textures' smaller copies (?max=), its scene, and its
+    tiles with their stray-piece labels."""
+    own, base = MESHES / mid, served_dir(mid, mode)
+    out = [f"/meshes/{mid}/thumb.jpg", f"/meshes/{mid}/thumb.small.jpg"]
+    names = sorted(p.name for p in base.iterdir() if p.is_file()) if base.is_dir() else []
+    for name in names:
+        suffix = Path(name).suffix.lower()
+        if suffix not in OPEN_MESH_FILES and name != meshclean.FACES_FILE or name.startswith("beta_") \
+                or not fallback_mod.ADDRESS.fullmatch(f"/meshes/{mid}/{name}"):
+            continue
+        out.append(f"/meshes/{mid}/{name}")
+        if suffix in (".png", ".jpg", ".jpeg"):
+            out += [f"/meshes/{mid}/{name}?max={side}" for side in SHRINK_SIDES]
+        if name == meshclean.FACES_FILE or (name == filename and suffix == ".glb"):
+            out += [f"/meshes/{mid}/{name}?lod={lod}" for lod in glbpack.LODS]
+    out += [f"/meshes/{mid}/{name}" for name in (splat_mod.FILE, splat_mod.SMALL_FILE, splat_mod.PANO_FILE, bowl_mod.FILE)
+            if name not in names and (own / name).is_file()]
+    src = viewer_glb(mid, mode, filename)
+    tiles = src.parent / tiles_mod.DIR if src else None
+    for name in sorted(p.name for p in tiles.iterdir()) if tiles and tiles.is_dir() else []:
+        m = re.fullmatch(r"(t\d+)\.(glb|jpg|faces\.bin)|" + re.escape(tiles_mod.RECORD), name)
+        if m:
+            out.append(f"/meshes/{mid}/tiles/{m[1] + '.labels' if m[2] == 'faces.bin' else name}")
+    return out
+
+
+def fallback_sig(mid: str, filename: str, mode: str) -> str:
+    """What a mesh's kept files are made from: when it changes, they're made again (fallback_pass())."""
+    parts = [FALLBACK_FORMAT, mode, filename, mesh_version(mid, mode, filename), str(settings().get("site.sources")),
+             json.dumps(hidden_scene(mid), sort_keys=True), str((bowl_shown(mid) or {}).get("v")),
+             str((thumb_now(mid, mode) or {}).get("v"))]
+    for f in (served_dir(mid, mode) / "smaller", MESHES / mid / meshclean.JSON_FILE):
+        try:
+            st = f.stat()
+            parts.append(f"{st.st_size}.{st.st_mtime_ns}")
+        except OSError:
+            parts.append("-")
+    return "|".join(parts)
+
+
+def fallback_answers(mid: str, filename: str, mode: str, halt: threading.Event | None = None) -> dict[str, Path | bytes] | None:
+    """What a visitor who isn't signed in is sent for each of fallback_paths(), answered as the site answers them, where
+    it may be kept for anyone (not private or no-store): by address, a file or bytes. None if halt was set meanwhile."""
+    out = {}
+    with settings().snapshot():     # read once for all of them, as they're asked the same for each
+        _withheld_held.out = withheld_meshes()
+        try:
+            for url in fallback_paths(mid, filename, mode):
+                if halt is not None and halt.is_set():
+                    return None
+                probe = _Probe(url)
+                try:
+                    probe.do_GET()
+                except Exception:  # noqa: BLE001 - left out: the app answers it once it's back
+                    continue
+                got = probe.got
+                if got and "private" not in got[2] and "no-store" not in got[2]:
+                    out[url] = got[1]
+        finally:
+            _withheld_held.out = None
+    return out
+
+
+def fallback_pass(until: float | None = None) -> dict[str, int]:
+    """Bring data/fallback up to date: what's kept of meshes no one may see now dropped first, then that of each whose
+    fallback_sig() changed made again. until: a time.monotonic() after which those not reached are dropped instead (a
+    stop's); without it, a stop (_fallback_halt) ends the pass between meshes. Returns how many were made, dropped
+    and left out (late)."""
+    n = {"made": 0, "dropped": 0, "late": 0}
+    with _fallback_lock, settings().snapshot():
+        kept, unseen_ids = FALLBACK.kept(), withheld_meshes()
+        rows = {r["id"]: r for r in q("SELECT id, filename, source FROM meshes WHERE hidden IS NULL AND replaced_by IS NULL")
+                if r["id"] not in unseen_ids and (MESHES / r["id"]).is_dir()}
+        for mid in kept - rows.keys():
+            FALLBACK.drop(mid)
+            n["dropped"] += 1
+        for mid, row in rows.items():
+            if until is None and _fallback_halt.is_set():
+                break
+            mode = texture_mode(mid, row["source"])
+            try:
+                sig = fallback_sig(mid, row["filename"], mode)
+            except Exception:  # noqa: BLE001 - nothing kept of it, rather than what may be out of date
+                sig = None
+            if sig is not None and FALLBACK.sig(mid) == sig:
+                continue
+            if sig is None or (until is not None and time.monotonic() > until):
+                if mid in kept:
+                    FALLBACK.drop(mid)
+                    n["dropped" if sig is None else "late"] += 1
+                elif sig is not None:
+                    n["late"] += 1
+                continue
+            answers = fallback_answers(mid, row["filename"], mode, None if until is not None else _fallback_halt)
+            if answers is None:
+                break
+            FALLBACK.put(mid, sig, answers)
+            n["made"] += 1
+    return n
+
+
+def fallback_worker() -> None:
+    """Keep data/fallback up to date (fallback_pass()), every FALLBACK_EVERY seconds and soon after a change, from
+    once the start has settled."""
+    _fallback_settled.wait()
+    while not _fallback_halt.is_set():
+        began = time.monotonic()
+        try:
+            n = fallback_pass()
+            if n["made"] or n["dropped"]:
+                print(f"meshes' files for while the app is away: kept again for {plural(n['made'], 'mesh', 'meshes')}, "
+                      f"dropped for {n['dropped']}, in {time.monotonic() - began:.0f} s", flush=True)
+        except Exception as e:  # noqa: BLE001 - tried again at the next pass
+            print(f"error: keeping meshes' files for while the app is away: {type(e).__name__}: {e}", flush=True)
+        time.sleep(FALLBACK_GAP)
+        _fallback_wake.wait(FALLBACK_EVERY - FALLBACK_GAP)
+        _fallback_wake.clear()
+
+
+def fallback_away() -> None:
+    """As a stop's now: bring what's kept up to date for at most FALLBACK_STOP_TIME seconds, then tell Caddy the app
+    is away, so that it sends what's kept from now until the next start has settled (fallback_back())."""
+    if not FALLBACK_ON:
+        return
+    _fallback_halt.set()
+    try:
+        n = fallback_pass(until=time.monotonic() + FALLBACK_STOP_TIME)
+        FALLBACK.away(True)
+        print(f"stopping: Caddy sends the files of {plural(len(FALLBACK.kept()), 'mesh', 'meshes')} until the next start has settled"
+              + (f" ({n['late']} out of date, left for it)" if n["late"] else ""), flush=True)
+    except Exception as e:  # noqa: BLE001 - Caddy holds them for the next start, as it holds the rest
+        print(f"error: keeping meshes' files for the restart: {type(e).__name__}: {e}", flush=True)
+
+
+def fallback_back() -> None:
+    """Once a start's work is done: after FALLBACK_SETTLE seconds, tell Caddy the app is back, if it was told it was
+    away; and let fallback_worker() begin."""
+    if FALLBACK.is_away():
+        time.sleep(FALLBACK_SETTLE)
+        FALLBACK.away(False)
+        print("meshes' files come from the app again, rather than from what was kept for the restart", flush=True)
+    _fallback_settled.set()
+
+
+def start_report(began: float) -> str:
+    """What the start used the CPU for: the process's seconds since it began, its busiest threads still running (as
+    diagnostics.thread_table() has them), and how often background work waited for visitors' requests (pacer.py)."""
+    import diagnostics
+    tick = os.sysconf("SC_CLK_TCK")
+    fields = Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()
+    total, children = (int(fields[11]) + int(fields[12])) / tick, (int(fields[13]) + int(fields[14])) / tick
+    names = {t.native_id: t.name for t in threading.enumerate()}
+    top = [f"{names.get(t['tid'], t['name'])} {t['user'] + t['system']:.1f}" for t in diagnostics.thread_table()[:6]
+           if t["user"] + t["system"] >= 0.5]
+    st = pacer.STATS
+    return (f"the start's CPU, {time.time() - began:.0f} s after the process began: {total:.1f} s here, {children:.1f} s in "
+            f"programs it ran; busiest threads still running (s): {', '.join(top) or 'none over 0.5'}; visitors' requests "
+            f"{st['visits']}, background work waited for them {st['waits']} times, {st['waited']:.0f} thread-seconds in all")
 
 
 class Site(ThreadingHTTPServer):
