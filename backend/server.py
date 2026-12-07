@@ -15250,6 +15250,7 @@ def take_body(out: Path, mid: str, goes: list[dict]) -> dict:
         go = body_mod.load_go(out, k) if k in asked else None
         if not go or go.get("version") != body_mod.VERSION or go.get("url") != asked[k]["url"] or not isinstance(go.get("frames"), list):
             continue
+        body_set_aside(d, d / body_mod.GO_FILE.format(key=k))       # made again in place: the one it replaces kept a while
         os.replace(out / body_mod.GO_FILE.format(key=k), d / body_mod.GO_FILE.format(key=k))
         record["goes"][k] = {**info, "made": time.time(), "version": body_mod.VERSION, "url": go["url"], "grips": go.get("grips") or [],
                              "size": go.get("size"), "code": go.get("code"), "poses": poses_hash(mid, go["url"])}
@@ -15320,8 +15321,32 @@ def body_tidy(mid: str, record: dict | None = None) -> None:
     for f in d.glob(body_mod.GO_FILE.format(key="*")):
         k = f.name[len("body-"):-len(".json")]
         if k not in record["goes"] and k not in record["retired"]:
-            f.unlink(missing_ok=True)
+            body_set_aside(d, f)
+    for f in (d / BODY_SET_ASIDE).glob("*.json") if (d / BODY_SET_ASIDE).is_dir() else []:
+        try:
+            if now - f.stat().st_ctime > BODY_RETIRED_DAYS * 86400:
+                f.unlink()
+        except OSError:
+            pass
     body_mod.write_json(d / body_mod.FILE, {**record, "version": body_mod.VERSION})
+
+
+BODY_SET_ASIDE = "bodies-replaced"      # a mesh's folder of bodies made again or let go of, kept BODY_RETIRED_DAYS
+
+
+def body_set_aside(d: Path, f: Path) -> None:
+    """Move a mesh's body file (body.GO_FILE) out of the way, into BODY_SET_ASIDE as <its name>.<when it was made>.json,
+    rather than deleting it: bodies are most of the machines' time (263 of ~530 hours in the week to Dec 7, 2026),
+    and one made again may come out worse. body_tidy() deletes them after BODY_RETIRED_DAYS."""
+    try:
+        made = int(f.stat().st_mtime)
+    except OSError:
+        return
+    (d / BODY_SET_ASIDE).mkdir(exist_ok=True)
+    to, n = d / BODY_SET_ASIDE / f"{f.stem}.{made}.json", 1
+    while to.exists():      # one of the same go made in the same second
+        to, n = d / BODY_SET_ASIDE / f"{f.stem}.{made}-{n}.json", n + 1
+    os.replace(f, to)
 
 
 def run_body(mid: str) -> bool:

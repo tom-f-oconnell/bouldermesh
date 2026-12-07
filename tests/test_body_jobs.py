@@ -372,7 +372,10 @@ time.sleep(0.01)
 (d / "beta_poses.json").write_text(json.dumps({A: [{"t": 1.25, "kp": [[1.5, 2.0]]}]}))
 assert [g["key"] for g in server.body_wanted(MID)] == [k] and [g["key"] for g in server.bodies_to_make(MID)] == [k], "other poses"
 assert server.beta_old(MID, json.loads((d / "beta.json").read_text())).get(A) == ["body"], "the owner's told it's old"
+aside = set((d / server.BODY_SET_ASIDE).glob("*.json")) if (d / server.BODY_SET_ASIDE).is_dir() else set()
 assert server.run_body(MID) is False and server.body_wanted(MID) == [] and body.load(d)["goes"][k]["poses"] == server.poses_hash(MID, A)
+kept = set((d / server.BODY_SET_ASIDE).glob(f"body-{k}.*.json")) - aside
+assert len(kept) == 1 and (d / body.GO_FILE.format(key=k)).is_file(), "the body it replaces set aside, not deleted"
 legacy = {k: {kk: v for kk, v in body.load(d)["goes"][k].items() if kk != "poses"}}
 body.write_json(d / body.FILE, {"version": body.VERSION, "goes": legacy})
 (d / "beta.json").write_text(json.dumps(beta_done))
@@ -383,6 +386,10 @@ assert [g["key"] for g in server.body_wanted(MID)] == [k], "made before poses we
 assert server.body_wanted(MID) == [], "its video's beta by older code: found again later, not made again now"
 (d / "beta.json").write_text(json.dumps({**beta_done, "status": "running"}))
 assert server.bodies_refound(MID, body.load(d)["goes"]) == set(), "beta being found: wait for it"
+(k_old,) = kept
+os.utime(k_old, (1.0, 1.0))
+server.body_tidy(MID)
+assert k_old.is_file(), "kept by when it was set aside, not made"
 print("bodies made again where beta's found again OK")
 
 print("ALL BODY JOB TESTS PASSED")
