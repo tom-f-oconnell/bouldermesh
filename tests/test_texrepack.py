@@ -305,4 +305,27 @@ with tempfile.TemporaryDirectory() as td:
     assert sorted(f.name for f in (site / "texture-before").iterdir()) == sorted(
         ["info.json", "mesh.glb", meshclean.FACES_FILE, *(p["image"] for p in prims)])
     print("grouped, on a machine and put in place OK")
+
+# faces seen by no camera: OpenMVS puts all three corners at one corner of four pixels (4% of Y Crack's faces), which
+# xatlas gave no room, so other patches' pixels covered their colour; set aside, in rows below the rest, each its own
+S2 = 128
+src = rng.integers(0, 256, (S2, S2, 3), dtype=np.uint8)
+uv2, I2 = [], []
+for a in range(4):
+    for b in range(4):
+        v = len(uv2)
+        uv2 += [(4 + 30 * a, 4 + 30 * b), (14 + 30 * a, 4 + 30 * b), (4 + 30 * a, 14 + 30 * b), (14 + 30 * a, 14 + 30 * b)]
+        I2 += [(v, v + 1, v + 2), (v + 1, v + 3, v + 2)]
+for _ in range(40):
+    v = len(uv2)
+    uv2 += [(70.0, 1.0)] * 3
+    I2.append((v, v + 1, v + 2))
+uv2, I2 = np.asarray(uv2, float) / S2, np.asarray(I2)
+new2, img2, checks2 = texrepack._packed(uv2, I2, src, 1, False)
+px2 = new2 * [img2.shape[1], img2.shape[0]]
+assert px2[64:, 1].min() > px2[:64, 1].max(), "below the rest"
+assert len(np.unique(np.round(px2[64:]), axis=0)) == 40, "each its own"
+assert checks2["middles_off"] == 0 and img2.shape[0] < S2 and img2.shape[1] < S2, (img2.shape, checks2)
+assert np.allclose(texrepack._bilinear(src, uv2[64:] * S2), texrepack._bilinear(img2, px2[64:])), "their colour as it was"
+print("faces of no size OK")
 print("ALL TEXTURE REPACKING TESTS PASSED")

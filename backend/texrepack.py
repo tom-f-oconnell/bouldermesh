@@ -296,30 +296,48 @@ def _packed(uv, I, src, pad: int, slow: bool):
     import xatlas
     h, w = src.shape[:2]
     old = uv.astype(np.float64) * [w, h]
-    a = xatlas.Atlas()
-    a.add_uv_mesh(old.astype(np.float32), I.astype(np.uint32))
-    po = xatlas.PackOptions()
-    po.padding = pad
-    po.texels_per_unit = 1.0            # each patch at its own scale, in pixels
-    po.resolution = MAX_SIDE
-    po.rotate_charts = po.rotate_charts_to_axis = False
-    po.bilinear = True
-    po.blockAlign = False
-    po.bruteForce = slow
-    a.generate(xatlas.ChartOptions(), po, verbose=False)
-    if a.atlas_count != 1:
-        return None
-    vmap, idx, nuv = a.get_mesh(0)
-    if len(vmap) != len(uv) or (vmap != np.arange(len(uv))).any() or (idx.reshape(-1, 3) != I).any():
-        raise RuntimeError("xatlas changed the mesh's vertices or faces")
     roots = meshclean._components(I, len(uv))
     _, patch = np.unique(roots, return_inverse=True)
     patch = patch.ravel()
     n = patch.max() + 1
     lo_old = np.full((n, 2), np.inf)
     np.minimum.at(lo_old, patch, old)
-    lo_new = np.full((n, 2), np.inf)
-    np.minimum.at(lo_new, patch, nuv.astype(np.float64) * [a.width, a.height])
+    hi_old = np.full((n, 2), -np.inf)
+    np.maximum.at(hi_old, patch, old)
+    # patches of no size, set aside as _place() does: OpenMVS puts faces it had no view of at one corner of four
+    # pixels, which xatlas gave no room, so other patches' pixels covered their colour (4% of Y Crack's faces, Dec 2026)
+    dot = (hi_old - lo_old).max(1) < 0.01
+    lo_new = np.zeros((n, 2))
+    W = H = 0
+    if not dot.all():
+        faces = ~dot[patch[I[:, 0]]]
+        used = np.unique(I[faces])
+        local = np.full(len(old), -1, np.int64)
+        local[used] = np.arange(len(used))
+        a = xatlas.Atlas()
+        a.add_uv_mesh(old[used].astype(np.float32), local[I[faces]].astype(np.uint32))
+        po = xatlas.PackOptions()
+        po.padding = pad
+        po.texels_per_unit = 1.0            # each patch at its own scale, in pixels
+        po.resolution = MAX_SIDE
+        po.rotate_charts = po.rotate_charts_to_axis = False
+        po.bilinear = True
+        po.blockAlign = False
+        po.bruteForce = slow
+        a.generate(xatlas.ChartOptions(), po, verbose=False)
+        if a.atlas_count != 1:
+            return None
+        vmap, idx, nuv = a.get_mesh(0)
+        if len(vmap) != len(used) or (vmap != np.arange(len(used))).any() or (idx.reshape(-1, 3) != local[I[faces]]).any():
+            raise RuntimeError("xatlas changed the mesh's vertices or faces")
+        lo_new[~dot] = np.inf
+        placed = nuv.astype(np.float64) * [a.width, a.height]
+        np.minimum.at(lo_new, patch[used], placed)
+        W, H = (np.ceil(placed.max(0)).astype(int) + pad + 1).tolist()      # what's used of its MAX_SIDE square
+    cell = 2 * pad + 2
+    across = max(1, (max(W, int(np.ceil(np.sqrt(dot.sum()))) * cell) - pad) // cell)      # as wide as the rest
+    k = np.arange(int(dot.sum()))
+    lo_new[dot] = np.stack([pad + (k % across) * cell, H + pad + (k // across) * cell], 1)
     move = np.round(lo_new - lo_old).astype(np.int64)     # whole pixels, so pixels copy across exactly
     new = old + move[patch]
     W, H = int(np.ceil(new[:, 0].max())) + pad + 1, int(np.ceil(new[:, 1].max())) + pad + 1     # cropped to what's used
