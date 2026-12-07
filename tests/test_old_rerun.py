@@ -383,7 +383,7 @@ try:
     assert server.q("SELECT old_data FROM meshes WHERE id='xa'", one=True)["old_data"] is None
     assert ("xa", "xe") in [(d["id"], d["newer"]) for d in got["decide"]] and "not 1 photo of its own" in str(got["decide"]), got
     server.q("DELETE FROM meshes WHERE id='xe'", write=True)
-    # a capture's mesh: never old by a newer one from web photos, even one holding all its photos; by a newer capture, yes
+    # a capture's mesh is old by a newer one holding all its photos, even one from web photos
     for cid in ("v",):
         server.q("INSERT INTO climbs(id,source,source_id,url,name,created) VALUES(?,?,?,?,?,0)", cid, "mountainproject", cid, f"https://x/{cid}",
                  f"Climb {cid}", write=True)
@@ -391,14 +391,8 @@ try:
     (server.PROJECTS / "pva").mkdir(parents=True, exist_ok=True)
     (server.PROJECTS / "pva" / server.CAPTURE_FILE).write_text("{}")
     made("vb", now - 20, photos={"k.jpg": "c1", "w.jpg": "c2"}, boulder=json.dumps(["Rock2"]), places=("v",))
-    got = server.old_by_data(log=lambda s: None)
-    assert server.q("SELECT old_data FROM meshes WHERE id='va'", one=True)["old_data"] is None
-    assert "va" not in [d["id"] for d in got["decide"]], got
-    made("vc", now - 10, photos={"k.jpg": "c1", "l.jpg": "c3"}, climb="v")
-    (server.PROJECTS / "pvc").mkdir(parents=True, exist_ok=True)
-    (server.PROJECTS / "pvc" / server.CAPTURE_FILE).write_text("{}")
     server.old_by_data(log=lambda s: None)
-    assert server.q("SELECT old_data FROM meshes WHERE id='va'", one=True)["old_data"] == "vc"
+    assert server.q("SELECT old_data FROM meshes WHERE id='va'", one=True)["old_data"] == "vb"
     print("old by data OK")
 
     # --- lowest priority overall: an area's own climbs, even another area's started by hand, go before any old one; old

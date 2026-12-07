@@ -7384,17 +7384,12 @@ def _compare_made(a: str, b: str) -> tuple[str, str]:
         " (what they were made from wasn't kept)"
 
 
-def _is_capture(m: dict) -> bool:
-    """Whether a mesh was made from a phone app's capture (its project has CAPTURE_FILE)."""
-    src = m.get("source") or ""
-    return src.startswith("project:") and (PROJECTS / src[len("project:"):] / CAPTURE_FILE).is_file()
-
-
 def old_by_data(log=print) -> dict:
     """Which current meshes are old by data: a newer current mesh, made under the same rules (MESH_RULES), is of every climb
-    one is of (mesh_climbs()), and was made from every photo it was and more (_compare_made()). A capture's mesh is only
-    ever old by another capture's, never by one made from web photos alone. Kept in meshes.old_data (the newer
-    one's id): hidden from visitors' lists, tagged for editors, never made an older version or deleted. A mesh hidden as a
+    one is of (mesh_climbs()), and was made from every photo it was and more (_compare_made()), whether either came from
+    a capture or not. Kept in meshes.old_data (the newer
+    one's id): hidden from visitors' lists of a climb's meshes, tagged for editors, never made an older version or deleted:
+    it stays in the Meshes list and at its link (/m/<id>), so whoever made it can still show and share it. A mesh hidden as a
     failure is neither: it covers nothing (until Dec 2 it did, marking the real mesh it covered old). A pair that fits
     neither kind of old (the same photos and a different result, say) is to be decided on the admin page
     (decide_old()), and what was decided stands. A mesh old by rules isn't looked at: it's old already.
@@ -7405,7 +7400,6 @@ def old_by_data(log=print) -> dict:
     rows = [m for m in q("SELECT id, name, source, rules, boulder, created, old_data FROM meshes m WHERE replaced_by IS NULL "
                          "AND hidden IS NULL AND source LIKE 'project:%' ORDER BY created") if not mesh_is_old(m)]
     climbs = {m["id"]: mesh_climbs(m["id"], m["boulder"]) for m in rows}
-    captures = {m["id"] for m in rows if _is_capture(m)}
     of: dict[str, list[dict]] = {}
     for m in rows:
         for c in climbs[m["id"]]:
@@ -7418,8 +7412,7 @@ def old_by_data(log=print) -> dict:
             continue
         first = next(iter(mine))
         newer = [b for b in of.get(first, []) if b["created"] > a["created"] and (b["rules"] or 0) == (a["rules"] or 0)
-                 and mine <= climbs[b["id"]] and not (is_rest(b["boulder"]) and rest_parent(b["boulder"]) == a["id"])
-                 and (a["id"] not in captures or b["id"] in captures)]
+                 and mine <= climbs[b["id"]] and not (is_rest(b["boulder"]) and rest_parent(b["boulder"]) == a["id"])]
         asks = []
         for b in sorted(newer, key=lambda b: -b["created"]):
             verdict = decided.get((a["id"], b["id"]))

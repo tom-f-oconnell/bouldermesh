@@ -1699,8 +1699,10 @@ attempt makes no mesh of listed prominently, rather than deleting anything.
   climbs: as a climb's own mesh once its boulder's is made from every climb's photos, or one made again after volunteers
   fetched more. Lower priority than old by rules, so nothing is replaced or deleted: it's only left out of visitors'
   lists of a boulder's meshes and tagged for editors, worked out again whenever a mesh is made, replaced or deleted. Told
-  by the photos' SHA-1s in `inputs.json`: the newer one has photos it lacked (it may also lack some of this one's, as a
-  harvest again can drop some). Without them, by name: its photos (from `inputs.json`, else `photo_sources.json`, which
+  by the photos' SHA-1s in `inputs.json`: the newer one has every photo this one had and more (one lacking some of its
+  photos, as a harvest again can drop some, is to decide). Captures and uploads are no exception (the user, Dec 7): a
+  pooled boulder mesh holding all a capture's photos makes it old too. Whoever made it still has it: it stays in the
+  Meshes list and at its link (`/m/<id>`), so it can be shown and shared. Without SHA-1s, by name: its photos (from `inputs.json`, else `photo_sources.json`, which
   for meshes with cameras lists only those placed) are a strict subset of the newer one's. Anything else (the same photos
   with a different result, or the newer one from fewer) is listed to decide, as neither kind fits it, and the answer is
   kept in `old_decisions`.
