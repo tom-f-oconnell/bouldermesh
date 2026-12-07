@@ -13802,13 +13802,14 @@ def again_tier(v: dict, told: dict) -> int:
     return 2 if any(g.get("sent") for g in goes or []) else 1
 
 
-def again_wanted(v: dict) -> bool:
+def again_wanted(v: dict, old: bool | None = None) -> bool:
     """Whether a video's beta is to be looked at again: found as videos were looked at before (beta.old_look()), or with
-    beta.again_old by older code (codestamp), unless it couldn't be looked at again before."""
+    beta.again_old (old, if given: read once for many videos) by older code (codestamp), unless it couldn't be looked at
+    again before."""
     if beta_mod.old_look(v):
         return True
     import codestamp
-    return bool(settings().get("beta.again_old")) and v.get("status") in ("done", "no holds found") and not v.get("again_failed") \
+    return bool(settings().get("beta.again_old") if old is None else old) and v.get("status") in ("done", "no holds found") and not v.get("again_failed") \
         and not codestamp.current("found", v.get("code"))
 
 
@@ -13827,14 +13828,14 @@ def again_scan() -> int:
         rec = beta_mod.load(d)
         if not rec or not (rec.get("status") == "done" or (rec.get("status") == "stopped" and rec.get("again"))) or mesh_old(m["id"]):
             continue
-        if settings().get("beta.again_behind"):     # those found before points behind people were left out, marked
+        if _again["behind"] and beta_mod.behind_todo(rec):  # those found before points behind people were left out, marked
             was = copy.deepcopy(rec)
             beta_mod.mark_behind(d, rec)
             if rec != was:
                 with _beta_lock:
                     if m["id"] not in _beta_now and beta_mod.load(d) == was:
                         beta_mod.save(d, rec)
-        old = [v for v in rec.get("videos") or [] if again_wanted(v)]
+        old = [v for v in rec.get("videos") or [] if again_wanted(v, _again["old"])]
         if not old:
             continue
         told = (betalines.load(d) or {}).get("holds") or {}
