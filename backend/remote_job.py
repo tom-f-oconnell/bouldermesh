@@ -26,8 +26,8 @@ task.json; out/ gets its whole log and the time each of its stages ended. Or emb
 (holdmakers.py): photos/ and task.json {todo: [[product, image file]]}, or gym library holds' crops as they are
 (whole: true, todo: [[hold, crop file]]); out/ gets pieces.npz. Or finding a mesh's
 stray pieces (meshclean.py), for one too big for the server's memory: mesh/ (its mesh.glb, and for a hand edit, its
-cleanup and edit.bin, a bit for each face) and task.json {op: clean, cut, hide or show}; out/ gets cleanup.json and
-cleanup_faces.bin.
+cleanup and edit.bin, a bit for each face, or stroke.json, the line drawn on a simplified copy) and task.json {op: clean,
+cut, hide or show}; out/ gets cleanup.json and cleanup_faces.bin.
 
 usage: remote_job.py <job dir> [--task beta|scale|filter|splat|repack|pack|thumb|bowl|texture|body|texturetest|makers|bake|clean]
        [--internet] [--gpu]
@@ -349,11 +349,14 @@ def clean_task(job: Path, log) -> int:
             record = meshclean.load(mesh)
             if not record:
                 raise ValueError("no cleanup was sent to edit")
-            bits, size = np.frombuffer((mesh / "edit.bin").read_bytes(), np.uint8), (record["faces"] + 7) // 8
-            got = [np.unpackbits(bits[k * size:(k + 1) * size], bitorder="little")[:record["faces"]].astype(bool)
-                   for k in range(min(3, len(bits) // size))]
-            side = got[1].astype(np.int8) - got[2] if len(got) == 3 else None   # a cut's sides, after its faces
-            _, made = meshclean.edit(mesh, op, got[0], side)
+            if (mesh / "stroke.json").is_file():     # drawn on a simplified copy: its faces chosen here (strokepick.py)
+                _, made = meshclean.edit(mesh, op, None, stroke=json.loads((mesh / "stroke.json").read_text()))
+            else:
+                bits, size = np.frombuffer((mesh / "edit.bin").read_bytes(), np.uint8), (record["faces"] + 7) // 8
+                got = [np.unpackbits(bits[k * size:(k + 1) * size], bitorder="little")[:record["faces"]].astype(bool)
+                       for k in range(min(3, len(bits) // size))]
+                side = got[1].astype(np.int8) - got[2] if len(got) == 3 else None   # a cut's sides, after its faces
+                _, made = meshclean.edit(mesh, op, got[0], side)
     except Exception as e:
         print(f"FAILED: {type(e).__name__}: {e}", flush=True)
         return 1

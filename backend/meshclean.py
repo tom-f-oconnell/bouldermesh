@@ -610,13 +610,15 @@ def _carve(labels, chosen, n: int, hidden: set[int], hide: bool):
     return labels, len(partly), (hidden | changed) if hide else (hidden - changed)
 
 
-def edit(mesh_dir: Path, op: str, faces, side=None) -> tuple[dict, int]:
-    """Change a cleanup by hand, with faces chosen in the viewer.
+def edit(mesh_dir: Path, op: str, faces, side=None, stroke: dict | None = None) -> tuple[dict, int]:
+    """Change a cleanup by hand, with faces chosen in the viewer, or by a stroke drawn there on a simplified copy.
 
     Args:
         op: "cut" (faces: those a cut crosses), "hide" or "show" (faces: an area to hide or show).
         faces: a bool for each of the mesh's faces, in the order of its GLB's primitives.
         side: for a cut, which side of its line each face near it was on (+1, -1, or 0 if not said), to cut along it.
+        stroke: in place of faces and side, the line drawn and the view, as the viewer sends them (strokepick.py), with
+            "behind" for an area hidden with what's behind it. How many faces it chose is put in its "chosen".
 
     Returns:
         (the cleanup, how many pieces were made). Nothing changes if nothing would, as when a cut doesn't go right
@@ -628,13 +630,24 @@ def edit(mesh_dir: Path, op: str, faces, side=None) -> tuple[dict, int]:
         raise ValueError("this mesh has no cleanup to edit")
     if op not in ("cut", "hide", "show"):
         raise ValueError("op: cut, hide or show")
-    faces = np.asarray(faces, bool)
-    if len(faces) != record["faces"]:
-        raise ValueError("the faces chosen don't match this mesh")
+    if stroke is not None:
+        import strokepick
+        drawn = strokepick.parse(stroke)
+    else:
+        faces = np.asarray(faces, bool)
+        if len(faces) != record["faces"]:
+            raise ValueError("the faces chosen don't match this mesh")
     labels = _read_labels(mesh_dir, record).astype(np.int64)
     n, hidden = len(record["pieces"]), set(record["removed"])
     j, bufs = _read_glb(mesh_file(mesh_dir))
     P, I, _ = _geometry(j, bufs)
+    if stroke is not None:
+        if len(I) != record["faces"]:
+            raise ValueError("this cleanup doesn't match its mesh")
+        faces, side = strokepick.choose(j, _primitives(j), P, I, labels, hidden, op, drawn, bool(stroke.get("behind")))
+        stroke["chosen"] = int(faces.sum())
+        if not stroke["chosen"]:
+            raise ValueError("That line didn't cross the mesh" if op == "cut" else "No shown faces there" if op == "hide" else "No hidden faces there")
     if op == "cut":
         if side is not None and len(side) != len(faces):
             raise ValueError("the sides given don't match this mesh")

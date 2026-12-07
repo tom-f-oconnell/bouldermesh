@@ -594,6 +594,16 @@ def run(B: str, tmp: Path) -> None:
             assert st == 400 and why in bad["error"], (body, bad)
         st, rec = req(B, "POST", f"/api/meshes/{mid}/cleanup/undo", {})
         assert st == 200 and [p["faces"] for p in rec["pieces"]] == [400, 2] and rec["undo"] == steps, rec
+        # or, drawn on a simplified copy, the stroke itself and the view, the faces chosen here from the mesh's own
+        f = 1 / np.tan(np.radians(30))     # a camera 30 above (10, 5), looking down, at 200 x 200
+        mat = np.array([[f, 0, 0, -10 * f], [0, f, 0, -5 * f], [0, 0, -1.0002, -30 * -1.0002 - 0.20002], [0, 0, -1, 30]])
+        px = lambda x, y: [(f * (x - 10) / 30 + 1) * 100, (1 - f * (y - 5) / 30) * 100]  # noqa: E731
+        drawn = {"points": [px(-1, -1), px(4, -1), px(4, 11), px(-1, 11)], "width": 200, "height": 200, "near": 0.1, "matrix": list(mat.T.ravel())}
+        st, rec = req(B, "POST", f"/api/meshes/{mid}/cleanup/edit", {"op": "hide", "stroke": drawn, "behind": True})
+        assert st == 200 and rec["chosen"] == 80 and rec["made"] == 1 and [p["faces"] for p in rec["pieces"]] == [320, 2, 80], rec
+        st, bad = req(B, "POST", f"/api/meshes/{mid}/cleanup/edit", {"op": "hide", "behind": True, "stroke": {**drawn, "points": [px(-9, -9), px(-8, -9)]}})
+        assert st == 400 and "No shown faces" in bad["error"], bad
+        assert req(B, "POST", f"/api/meshes/{mid}/cleanup/undo", {})[0] == 200
         st, _ = req(B, "DELETE", f"/api/meshes/{mid}/cleanup")
         st, rec = req(B, "POST", f"/api/meshes/{mid}/cleanup/undo", {})
         assert st == 200 and rec["removed"] == [1] and not rec.get("deleted"), "removing it can be undone"

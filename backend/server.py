@@ -2207,7 +2207,8 @@ def claim_cleanup(mid: str, d: Path, who: dict | None, tab: str, base: str | Non
 CLEAN_SCRIPT = 48       # the oldest machines' script that does it
 CLEAN_WAIT = 600        # seconds before trying again, when no machine could take it
 CLEAN_PENDING = "cleanup.pending.json"     # beside a cleanup: a hand edit waiting for a machine {op, who, base, at}, kept
-CLEAN_PENDING_BITS = "cleanup.pending.bin"  # over a restart, with the faces it chose (a bit each, of the mesh's own)
+CLEAN_PENDING_BITS = "cleanup.pending.bin"  # over a restart, with the faces it chose (a bit each, of the mesh's own),
+CLEAN_PENDING_STROKE = "cleanup.pending.stroke.json"    # or the stroke drawn on a simplified copy (strokepick.py)
 _cleans: "queue.Queue[str]" = queue.Queue()     # each a mesh's folder, relative to MESHES (served_dir())
 _clean_busy: set[str] = set()
 _clean_now: dict = {}
@@ -2217,7 +2218,7 @@ def clean_pending(d: Path) -> dict | None:
     """The hand edit of d's cleanup waiting for a machine, or None."""
     try:
         got = json.loads((d / CLEAN_PENDING).read_text())
-        return got if isinstance(got, dict) and (d / CLEAN_PENDING_BITS).is_file() else None
+        return got if isinstance(got, dict) and ((d / CLEAN_PENDING_BITS).is_file() or (d / CLEAN_PENDING_STROKE).is_file()) else None
     except (OSError, ValueError):
         return None
 
@@ -2292,9 +2293,9 @@ def run_clean(key: str) -> bool:
     files = {"mesh/mesh.glb": glb}
     args = {"op": "clean", "mesh": stamp}
     if pending:
-        bits = d / CLEAN_PENDING_BITS
+        bits = d / CLEAN_PENDING_BITS if (d / CLEAN_PENDING_BITS).is_file() else d / CLEAN_PENDING_STROKE
         files.update({f"mesh/{meshclean.JSON_FILE}": d / meshclean.JSON_FILE, f"mesh/{meshclean.FACES_FILE}": d / meshclean.FACES_FILE,
-                      "mesh/edit.bin": bits})
+                      "mesh/edit.bin" if bits.name == CLEAN_PENDING_BITS else "mesh/stroke.json": bits})
         args = {"op": pending["op"], "mesh": stamp, "base": pending.get("base"), "edit": hashlib.sha1(bits.read_bytes()).hexdigest()}
     elif mending:       # (meshclean.mend(), for one too big to look at here)
         files.update({f"mesh/{meshclean.JSON_FILE}": d / meshclean.JSON_FILE, f"mesh/{meshclean.FACES_FILE}": d / meshclean.FACES_FILE})
@@ -2310,6 +2311,13 @@ def run_clean(key: str) -> bool:
     except compute.ComputeUnavailable as e:
         log(f"waiting: {e}")
         return True
+    except Exception as e:      # said in its log, and to the editor waiting for it
+        log(f"FAILED: {type(e).__name__}: {e}")
+        _mend_far.discard(key)
+        if pending:
+            _clean_failed[mid] = re.sub(r"^ValueError: ", "", str(e))
+            _clean_unpend(d)
+        raise
     try:
         with _cleanup_lock:
             if texrepack.stamp(glb) != stamp:
@@ -2348,6 +2356,7 @@ def run_clean(key: str) -> bool:
 
 
 _mend_far: set[str] = set()     # meshes whose cleanup is mended on a machine (run_clean()): too big for here
+_clean_failed: dict[str, str] = {}     # by mesh: why its last hand edit on a machine failed, for the editor waiting for it
 MEND_EVERY = 6 * 3600           # seconds between looks over every current mesh for cleanups to mend
 
 
@@ -2386,14 +2395,15 @@ def mend_existing() -> None:
 
 
 def _clean_unpend(d: Path) -> None:
-    for name in (CLEAN_PENDING, CLEAN_PENDING_BITS):
+    for name in (CLEAN_PENDING, CLEAN_PENDING_BITS, CLEAN_PENDING_STROKE):
         (d / name).unlink(missing_ok=True)
 
 
-def clean_edit_far(who: dict | None, mid: str, d: Path, op: str, faces, side=None, tab: str = "") -> dict:
+def clean_edit_far(who: dict | None, mid: str, d: Path, op: str, faces, side=None, tab: str = "", stroke: dict | None = None) -> dict:
     """A hand edit of a cleanup too big to change here, kept to be applied on a machine (run_clean()): its answer,
     with pending. One at a time. A cut's sides (cut_sides()) are kept after its faces' bits, as a bit for each face on
-    the left and then one for each on the right.
+    the left and then one for each on the right; or a stroke drawn on a simplified copy (drawn_stroke()), in place of
+    faces and side, is kept for the machine to choose the faces from.
 
     Raises:
         ValueError: one is already waiting, or op isn't one.
@@ -2403,10 +2413,14 @@ def clean_edit_far(who: dict | None, mid: str, d: Path, op: str, faces, side=Non
         raise ValueError("op: cut, hide or show")
     if clean_pending(d):
         raise ValueError("a change to its stray pieces is still being worked out on a machine: wait for it")
-    if not np.asarray(faces).any():
-        return cleanup_answer(mid, meshclean.load(d), made=0)
-    bits = [np.asarray(faces, bool)] + ([np.asarray(side) > 0, np.asarray(side) < 0] if side is not None else [])
-    (d / CLEAN_PENDING_BITS).write_bytes(b"".join(np.packbits(b, bitorder="little").tobytes() for b in bits))
+    _clean_failed.pop(mid, None)
+    if stroke is not None:
+        (d / CLEAN_PENDING_STROKE).write_text(json.dumps(stroke))
+    else:
+        if not np.asarray(faces).any():
+            return cleanup_answer(mid, meshclean.load(d), made=0)
+        bits = [np.asarray(faces, bool)] + ([np.asarray(side) > 0, np.asarray(side) < 0] if side is not None else [])
+        (d / CLEAN_PENDING_BITS).write_bytes(b"".join(np.packbits(b, bitorder="little").tobytes() for b in bits))
     (d / CLEAN_PENDING).write_text(json.dumps({"op": op, "who": who["id"] if who else None, "base": meshclean.record_stamp(d), "at": time.time(),
                                                "by": {"key": editor_key(who), "tab": tab, "name": who_name(who)}}))
     queue_clean(mid, d)
@@ -2424,7 +2438,7 @@ def cleanup_answer(mid: str, record: dict, who: dict | None = None, **extra) -> 
     pending, by = clean_pending(d), meshclean.last_by(d) if editor_key(who) else None   # editors' names: to editors only
     return {**record, "undo": meshclean.undo_steps(d), **({"undo_by": by.get("name")} if by else {}),
             "undo_mine": not by or by.get("key") == editor_key(who), "v": v, "stamp": cleanup_stamp(d),
-            **({"pending": pending["op"]} if pending else {}), **extra}
+            **({"pending": pending["op"]} if pending else {"failed": _clean_failed[mid]} if mid in _clean_failed else {}), **extra}
 
 
 def cut_sides(mid: str, body: dict, record: dict):
@@ -2436,6 +2450,19 @@ def cut_sides(mid: str, body: dict, record: dict):
     side = chosen_faces(mid, body, record, "left").astype(np.int8)
     side[chosen_faces(mid, body, record, "right")] = -1
     return side
+
+
+def drawn_stroke(body: dict) -> dict | None:
+    """For a hand edit drawn on a simplified copy, the stroke the viewer sent in place of the faces it chose
+    (strokepick.py), checked, with "behind" for an area hidden with what's behind it; None if it sent faces."""
+    import strokepick
+    if not body.get("stroke"):
+        return None
+    if body.get("op") not in ("cut", "hide", "show"):
+        raise ValueError("op: cut, hide or show")
+    if not strokepick.parse(body["stroke"])["depth"] and body.get("op") == "hide" and not body.get("behind"):
+        raise ValueError("stroke: depth, to hide only the nearest surface")
+    return {**body["stroke"], "behind": bool(body.get("behind"))}
 
 
 def chosen_faces(mid: str, body: dict, record: dict, key: str = "faces"):
@@ -23587,12 +23614,15 @@ class Handler(BaseHTTPRequestHandler):
                         body, record = self.read_json(), meshclean.load(d)
                         if not record or record.get("deleted"):
                             raise ValueError("this mesh has no cleanup to edit")
-                        faces, side = chosen_faces(m[1], body, record), cut_sides(m[1], body, record)
+                        stroke = drawn_stroke(body)
+                        faces, side = (None, None) if stroke else (chosen_faces(m[1], body, record), cut_sides(m[1], body, record))
                         if clean_far(d):    # too big to read here: on a machine, which the viewer waits for
-                            return self.send_json(clean_edit_far(self.who(), m[1], d, str(body.get("op")), faces, side, self.edit_tab()), 202)
+                            return self.send_json(clean_edit_far(self.who(), m[1], d, str(body.get("op")), faces, side, self.edit_tab(),
+                                                                 stroke), 202)
                         record, made = changing_cleanup(self.who(), m[1], d, f"cleanup: {body.get('op')} by hand",
-                                                        lambda: meshclean.edit(d, body.get("op"), faces, side))
-                    return self.send_json(cleanup_answer(m[1], record, self.who(), made=made))
+                                                        lambda: meshclean.edit(d, body.get("op"), faces, side, stroke))
+                    return self.send_json(cleanup_answer(m[1], record, self.who(), made=made,
+                                                         **({"chosen": stroke["chosen"]} if stroke else {})))
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/links", p)

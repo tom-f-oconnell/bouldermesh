@@ -42,9 +42,10 @@ def grid(nx: int, ny: int, x0: float = 0.0, spacing: float = 1.0, split_seam: bo
     return np.array(P, "<f4"), np.array(I, "<u4")
 
 
-def glb(path: pathlib.Path, parts: list[tuple], data_uri_for_second: bool = True) -> None:
-    """Writes primitives, the first in the BIN chunk and any others in a data URI, as OpenMVS does for split textures."""
-    j = {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}], "buffers": [], "bufferViews": [], "accessors": [],
+def glb(path: pathlib.Path, parts: list[tuple], data_uri_for_second: bool = True, node: dict | None = None) -> None:
+    """Writes primitives, the first in the BIN chunk and any others in a data URI, as OpenMVS does for split textures.
+    node: the mesh's node's transform, if not none."""
+    j = {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0, **(node or {})}], "buffers": [], "bufferViews": [], "accessors": [],
          "images": [{"uri": f"tex_{k}.png"} for k in range(len(parts))], "textures": [{"source": k} for k in range(len(parts))],
          "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": k}}} for k in range(len(parts))],
          "meshes": [{"primitives": []}]}
@@ -422,6 +423,128 @@ with tempfile.TemporaryDirectory() as td:
     assert (labels[:-1] == 0).all() and labels[-1] == 1, "the far face stays hidden, as piece 1 now"
     assert meshclean.undo_steps(d) == 2, "each mend can be undone"
 print("mend OK")
+
+# --- strokes drawn on a simplified copy: the mesh's own faces chosen on the server (strokepick.py), as the viewer would
+import strokepick  # noqa: E402
+
+VW = VH = 400
+
+
+def view_matrix(eye=(20.0, 20.0, 50.0), fov=60.0, near=0.1, far=1000.0):
+    """A camera at eye looking down -z, as three.js's projection times its view, column-major (as Matrix4.elements)."""
+    f = 1 / np.tan(np.radians(fov) / 2)
+    proj = np.array([[f, 0, 0, 0], [0, f, 0, 0], [0, 0, -(far + near) / (far - near), -2 * far * near / (far - near)], [0, 0, -1, 0]])
+    view = np.eye(4)
+    view[:3, 3] = -np.asarray(eye)
+    return list((proj @ view).T.ravel())
+
+
+def to_px(x, y, eye=(20.0, 20.0, 50.0), z=0.0, fov=60.0):
+    f, w = 1 / np.tan(np.radians(fov) / 2), eye[2] - z
+    return [(f * (x - eye[0]) / w + 1) / 2 * VW, (1 - f * (y - eye[1]) / w) / 2 * VH]
+
+
+def stroke(points, depth=None, **kw):
+    s = {"points": [to_px(x, y, **kw) for x, y in points], "width": VW, "height": VH, "near": 0.1, "matrix": view_matrix()}
+    if depth is not None:
+        x0, y0, a = depth
+        s["depth"] = {"x": x0, "y": y0, "w": a.shape[1], "h": a.shape[0],
+                      "data": base64.b64encode(__import__("gzip").compress(a.astype("<f4").tobytes())).decode()}
+    return s
+
+
+with tempfile.TemporaryDirectory() as td:
+    d = pathlib.Path(td)
+    front, back = grid(40, 40), grid(40, 40)
+    back[0][:, 2] = -10.0       # a sheet behind, 10 further from the camera
+    glb(d / "mesh.glb", [front, back])
+    rec = meshclean.clean(d, lambda s: None)
+    meshclean.set_removed(d, [])
+    n = rec["faces"]
+    cx = np.r_[front[0][front[1]].mean(axis=1)[:, 0], back[0][back[1]].mean(axis=1)[:, 0]]
+    box = [(10, -1), (20, -1), (20, 41), (10, 41)]      # around columns 10 to 19
+    # hidden with what's behind: every face whose middle is inside, front and back (smaller, further away)
+    s = stroke(box)
+    s["behind"] = True
+    rec, made = meshclean.edit(d, "hide", None, stroke=s)
+    lab = np.frombuffer((d / meshclean.FACES_FILE).read_bytes(), "<u2")
+    hid = np.isin(lab, rec["removed"])
+    assert s["chosen"] == 800 + int(hid[3200:].sum()) and hid[:3200].sum() == 800, s["chosen"]
+    assert (hid[:3200] == ((cx[:3200] > 10) & (cx[:3200] < 20))).all()
+    bx = cx[3200:][hid[3200:]]
+    assert hid[3200:].sum() > 800 and bx.min() > 8 and bx.max() < 22, "further away, more of the back sheet is inside"
+    meshclean.undo(d)
+    # the nearest surface only: the copy's depth says where the front sheet is, where its own middles are too sparse
+    w_front = 50.0
+    s = stroke(box, depth=(0, 0, np.full((VH, VW), w_front)))
+    rec, made = meshclean.edit(d, "hide", None, stroke=s)
+    lab = np.frombuffer((d / meshclean.FACES_FILE).read_bytes(), "<u2")
+    hid = np.isin(lab, rec["removed"])
+    assert s["chosen"] == 800 and hid[:3200].sum() == 800 and not hid[3200:].any(), s["chosen"]
+    # and shown again: hidden faces inside, at any depth
+    s = stroke([(14, -1), (16, -1), (16, 41), (14, 41)])
+    rec, made = meshclean.edit(d, "show", None, stroke=s)
+    assert s["chosen"] == 160, s["chosen"]
+    # a cut down the middle of column 20, through both sheets: each split along the line
+    meshclean.undo(d)
+    meshclean.undo(d)
+    s = stroke([(20.5, -2), (20.5, 42)])
+    rec, made = meshclean.edit(d, "cut", None, stroke=s)
+    lab = np.frombuffer((d / meshclean.FACES_FILE).read_bytes(), "<u2")
+    assert made == 2 and len(rec["pieces"]) == 4, rec["pieces"]
+    front_l = set(lab[:3200][cx[:3200] < 20].tolist())
+    front_r = set(lab[:3200][cx[:3200] > 21].tolist())
+    assert len(front_l) == 1 and len(front_r) == 1 and front_l != front_r, (front_l, front_r)
+    for bad, why in (([(0, -5), (1, -5)], "didn't cross"), ([(-20, -20), (-10, -20), (-10, -10)], "No shown faces")):
+        try:
+            meshclean.edit(d, "cut" if len(bad) == 2 else "hide", None, stroke={**stroke(bad), "behind": True})
+            raise AssertionError(why)
+        except ValueError as e:
+            assert why in str(e), e
+    try:
+        strokepick.parse({**stroke(box), "matrix": [1] * 15})
+        raise AssertionError("matrix")
+    except ValueError as e:
+        assert "matrix" in str(e)
+
+with tempfile.TemporaryDirectory() as td:     # a node's transform is the mesh's place in the scene, as the viewer has it
+    d = pathlib.Path(td)
+    glb(d / "mesh.glb", [grid(40, 40)], node={"translation": [100.0, 0.0, 0.0]})
+    meshclean.clean(d, lambda s: None)
+    s = stroke([(110, -1), (120, -1), (120, 41), (110, 41)], eye=(120.0, 20.0, 50.0))
+    s["matrix"] = view_matrix(eye=(120.0, 20.0, 50.0))
+    s["behind"] = True
+    meshclean.edit(d, "hide", None, stroke=s)
+    assert s["chosen"] == 800, s["chosen"]
+    m = strokepick.node_matrices({"nodes": [{"children": [1], "scale": [2, 2, 2]}, {"mesh": 0, "rotation": [0, 0, 0.7071068, 0.7071068]}],
+                                  "scenes": [{"nodes": [0]}]})[0]
+    assert np.allclose(m @ [1, 0, 0, 1], [0, 2, 0, 1], atol=1e-6), m
+
+# the line's faces and sides as the viewer's own code finds them (index.html's crossed() and sideOf(), run in node)
+import shutil as _sh  # noqa: E402
+import subprocess  # noqa: E402
+
+if _sh.which("node"):
+    html = (ROOT / "frontend" / "index.html").read_text()
+    start, end = html.index("const CELL = 32;"), html.index("// How far the nearest shown surface is")
+    rng = np.random.default_rng(1)
+    for trial in range(6):
+        k = 400
+        tri = rng.uniform(0, VW, (k, 2))[:, None, :] + rng.normal(0, [3, 6, 30, 3, 80, 6][trial], (k, 3, 2))
+        pts = np.cumsum(rng.normal(0, 25, (12, 2)), axis=0) + [VW / 2, VH / 2]
+        pts = np.round(pts, 1)
+        js = (html[start:end].replace("renderer.domElement.clientWidth", str(VW)).replace("renderer.domElement.clientHeight", str(VH))
+              + f"\nconst T = {json.dumps(tri.reshape(k, 6).tolist())}, L = strokeGrid({json.dumps(pts.tolist())});"
+              "\nconsole.log(JSON.stringify(T.map(t => [crossed(L, ...t) ? 1 : 0, sideOf(L, ...t)])));")
+        theirs = np.array(json.loads(subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout))
+        line = strokepick._Line(pts, VW, VH)
+        cols = [tri[:, c // 2, c % 2] for c in range(6)]
+        ours_c, ours_s = line.crossed(*cols), line.side(*cols)
+        assert (ours_c == theirs[:, 0]).all(), (trial, np.flatnonzero(ours_c != theirs[:, 0]))
+        assert (ours_s == theirs[:, 1]).all(), (trial, np.flatnonzero(ours_s != theirs[:, 1]), ours_s[ours_s != theirs[:, 1]], theirs[ours_s != theirs[:, 1], 1])
+        assert theirs[:, 0].sum() and (theirs[:, 1] != 0).sum(), "some crossed, some sided"
+    print("strokes match the viewer's")
+print("strokes OK")
 
 # --- connected components match a known implementation, on awkward shapes
 try:
