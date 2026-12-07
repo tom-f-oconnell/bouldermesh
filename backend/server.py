@@ -22870,10 +22870,12 @@ class Handler(BaseHTTPRequestHandler):
                 if not src or not tiles_mod.current(src):
                     return self.send_json({"error": "this mesh has no tiles"}, 404)
                 same = row and qs.get("v") and qs["v"][0] == mesh_version(mid, mode, row["filename"])
-                if name.endswith(".labels"):
+                if name.endswith(".labels"):    # asked for by the cleanup's stamp (c), or by the mesh's version
                     data = tile_labels(src.parent, name[:-len(".labels")])
                     if data is None:
                         return self.send_json({"error": "no stray pieces for this tile"}, 404)
+                    if qs.get("c"):
+                        same = qs["c"][0] == cleanup_stamp(src.parent)
                     return self.send_bytes(data, cache=f"public, max-age={MESH_CACHE}, immutable" if same else "no-cache")
                 f = src.parent / tiles_mod.DIR / name
                 if not f.is_file():

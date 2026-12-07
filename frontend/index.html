@@ -3167,7 +3167,8 @@ let pieces = null;
 let indexEdits = 0;
 const hiddenMaterial = new THREE.MeshBasicMaterial({ color: 0xff5544, transparent: true, opacity: .4, side: THREE.DoubleSide, depthWrite: false });
 // A mesh's cleanup and its faces' pieces for a copy of it (lod), fetched: {never} for an upload that has none, {none}
-// if the server has none to give, {record} for one deleted, {error} if they wouldn't load, else {record, all}
+// if the server has none to give, {record} for one deleted, {error} if they wouldn't load, else {record, all}. v: the
+// mesh's version as the page has it, which a change to the cleanup since leaves behind: the record's own is used first
 async function fetchPieces(id, lod = null, v = null){
   try {
     const res = await fetch(`/api/meshes/${id}/cleanup`, token ? { headers: { Authorization: 'Bearer ' + token } } : {});   // an editor's: who made the last change
@@ -3175,6 +3176,7 @@ async function fetchPieces(id, lod = null, v = null){
     if (!res.ok) return { none: true };
     const record = await res.json();
     if (record.deleted) return { record };
+    v = record.v || v;
     const bin = await fetch(`/meshes/${id}/cleanup_faces.bin?${[lod ? `lod=${lod}` : '', v ? `v=${v}` : ''].filter(Boolean).join('&')}`);
     if (!bin.ok) throw new Error(`the server answered ${bin.status}`);
     const buf = await bin.arrayBuffer();
@@ -5815,12 +5817,15 @@ navigator.connection?.addEventListener?.('change', () => {
 // is asked for as the least side that holds it, as the server sends the same for both
 const leafTop = st => Math.min(LEAF_FULL, REGION_SIDES.find(s => s >= (st.d.pk?.texture?.side || LEAF_FULL)) || LEAF_FULL);
 const leafUrl = (st, uri, side) => withTexToken(`${st.d.base}${uri}?max=${Math.min(side, leafTop(st))}`);
+// A tile's stray-piece labels, by the cleanup's own stamp: the mesh's version the tiles started at (st.d.v) is left
+// behind by a change to the cleanup made meanwhile, and its labels, kept by that address, were the old pieces'
+const tileLabelsUrl = (st, n) => `${st.d.base}tiles/t${n.id}.labels?${st.stamp ? `c=${st.stamp}` : st.d.v ? `v=${st.d.v}` : ''}`;
 // every file of a tile, for the tree's prefetching
 function tileFiles(st, n){
   const v = st.d.v ? `?v=${st.d.v}` : '', base = `${st.d.base}tiles/t${n.id}`;
   const out = [`${base}.glb${v}`];
   if (n.texture) out.push(`${st.d.base}tiles/${n.texture}${v}`);
-  if (st.removed) out.push(`${base}.labels${v}`);
+  if (st.removed) out.push(tileLabelsUrl(st, n));
   for (const uri of n.images || []) for (const side of REGION_SIDES) if (side >= REGION_FIRST && side <= leafTop(st)) out.push(leafUrl(st, uri, side));
   return out;
 }
@@ -5890,6 +5895,7 @@ async function startTiles(d){
   if (detailLoad !== d) return;
   const removed = pieces?.id === d.id && !pieces.deleted ? new Set(pieces.record?.removed || []) : null;
   tiling = { d, rec, nodes, maps: new Map(), shown: new Set(), cut: [], loading: 0, timer: 0, removed: removed?.size ? removed : null,
+             stamp: removed?.size ? pieces.record?.stamp : null,
              incoming: 0, began: performance.now(), stats: { loaded: 0, failed: 0, dropped: 0, peak: 0, fetched: 0, ms: [], held: 0, sent: 0 },
              moves: 0, movedAt: performance.now(), q: tileQualityStart(),
              kept, pre: kept && !storeIndex[d.id]?.done ? { active: 0, tried: new Set(), off: null, todo: null } : null };
@@ -6324,7 +6330,7 @@ async function loadTile(st, n, cost = 0){
     let stored = false, got = 0;
     const [buf, labels] = await Promise.all([
       tileFetch(st, `${st.d.base}tiles/t${n.id}.glb${v}`, st.d.abort.signal).then(r => { if (!r.ok) throw new Error(`tile ${n.id}: the server answered ${r.status}`); stored = !!r.bmStored; return r.arrayBuffer().then(b => { got = performance.now() - t0; return b; }); }),
-      st.removed ? tileFetch(st, `${st.d.base}tiles/t${n.id}.labels${v}`, st.d.abort.signal).then(r => r.ok ? r.arrayBuffer() : null) : null]);
+      st.removed ? tileFetch(st, tileLabelsUrl(st, n), st.d.abort.signal).then(r => r.ok ? r.arrayBuffer() : null) : null]);
     const gltf = await gltfLoader(0, true).parseAsync(buf, `${st.d.base}tiles/`);
     if (tiling !== st) return gltf.scene.traverse(o => { if (o.isMesh) o.geometry.dispose(); });
     const images = gltf.parser.json.images || [], json = gltf.parser.json;
@@ -6608,6 +6614,7 @@ async function trimPieces(gltf, id, lod, v){
   try {
     const record = await (await fetch(`/api/meshes/${id}/cleanup`)).json();
     if (!record?.removed?.length || record.deleted) return;
+    v = record.v || v;
     const res = await fetch(`/meshes/${id}/cleanup_faces.bin?${[lod ? `lod=${lod}` : '', v ? `v=${v}` : ''].filter(Boolean).join('&')}`);
     if (!res.ok) return;
     const buf = await res.arrayBuffer(), all = record.label_bytes === 2 ? new Uint16Array(buf) : new Uint32Array(buf), hide = new Set(record.removed);

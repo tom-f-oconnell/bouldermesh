@@ -292,6 +292,12 @@ if tiles_mod.available():
     leaf = next(n for n in rec["nodes"] if not n["children"])
     origin = np.frombuffer((d / "tiles" / f"t{leaf['id']}.faces.bin").read_bytes(), "<u4")
     assert urllib.request.urlopen(url + f"t{leaf['id']}.labels").read() == labels[origin].tobytes()
+    # asked for by the cleanup's stamp, kept for good only while that's the cleanup's (a change made since: not)
+    stamp = server.cleanup_stamp(d)
+    with urllib.request.urlopen(url + f"t{leaf['id']}.labels?c={stamp}") as r:
+        assert "immutable" in r.headers["Cache-Control"] and r.read() == labels[origin].tobytes()
+    with urllib.request.urlopen(url + f"t{leaf['id']}.labels?c=0123456789ab") as r:
+        assert r.headers["Cache-Control"] == "no-cache", r.headers["Cache-Control"]
     assert urllib.request.urlopen(url + f"t{leaf['id']}.glb").read()[:4] == b"glTF"
     for bad in ("../mesh.glb", "t0.json", "x.glb", "t0.jpg"):
         try:
