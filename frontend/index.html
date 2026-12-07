@@ -5934,6 +5934,24 @@ try {
   });
   longTasks.observe({ type: 'longtask', buffered: false });
 } catch { longTasks = null; }
+// The longest of those as a frame (Chrome's long animation frames): how much of it was script, and which, and how much
+// drawing (style, layout, paint), to tell what held a page up for seconds (19 s on a laptop opening the Crack, Dec 6,
+// with nothing to say what)
+try {
+  new PerformanceObserver(list => {
+    const st = tiling;
+    if (!st) return;
+    for (const e of list.getEntries()) {
+      const s = st.stats;
+      if (e.duration <= (s.worstMs || 0)) continue;
+      const scripts = e.scripts || [], top = scripts.reduce((a, b) => (b.duration > (a?.duration || 0) ? b : a), null);
+      Object.assign(s, { worstMs: e.duration, worstAt: (e.startTime - st.began) / 1000,
+        worstRender: e.renderStart ? e.startTime + e.duration - e.renderStart : 0,
+        worstScript: scripts.reduce((n, x) => n + x.duration, 0),
+        worstFn: top ? `${top.invoker || ''} ${top.sourceFunctionName || ''} ${(top.sourceURL || '').split('/').pop()}:${top.sourceCharPosition ?? ''}`.trim() : null });
+    }
+  }).observe({ type: 'long-animation-frame', buffered: false });
+} catch {}
 function stopTiles(){
   const st = tiling;
   if (!st) return;
@@ -6069,6 +6087,8 @@ function tileSummary(st){
            })),
            long_n: longTasks ? s.longN || 0 : undefined, long_ms: longTasks ? Math.round(s.longMs || 0) : undefined,
            long_first_ms: longTasks ? Math.round(s.longFirstMs || 0) : undefined, long_most_ms: longTasks ? Math.round(s.longMost || 0) : undefined,
+           ...(s.worstMs ? { long_worst_ms: Math.round(s.worstMs), long_worst_at_s: Math.round(s.worstAt), long_worst_render_ms: Math.round(s.worstRender),
+                             long_worst_script_ms: Math.round(s.worstScript), long_worst_fn: s.worstFn } : {}),
            by_depth: Array.from(q.byDepth, x => x || 0), again: q.again, freed: q.freed, hot };
 }
 // how: progress (every few minutes while it changes), end (another mesh, Edit, or the page left), lost (the view
