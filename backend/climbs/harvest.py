@@ -773,6 +773,12 @@ def contribute(project_dir: Path, contributed: list[tuple[Path, list[tuple[str, 
             entries = {f["file"]: f for f in json.loads((o / "sources.json").read_text()).get("files", [])}
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             entries = {}
+        try:    # a capture's: the licence its taker gave and whom to credit, as its own mesh has them
+            from provenance import captured
+            for name, entry in captured(o).items():
+                entries[name] = {**entries.get(name, {}), **entry}
+        except ImportError:
+            pass
         for name, to in pairs:
             src = o / "photos" / name
             if not src.is_file() or (photos / to).exists():

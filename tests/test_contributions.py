@@ -184,6 +184,8 @@ try:
     right = server.upsert_climb(fake_fetch("https://www.mountainproject.com/route/4/right")[0])
     dump, _ = upload("Right, a phone's photos", right, ["IMG_1.jpg", "vid_a_0001.jpg"], mesh=False)
     other, _ = upload("Left, another's photos", left, ["IMG_1.jpg"], mesh=False)
+    (server.PROJECTS / other / server.CAPTURE_FILE).write_text(json.dumps({"v": 11, "licence": "CC BY 4.0", "credit": "Someone",
+                                                                         "shots": [{"name": "IMG_1.jpg"}]}))
     (server.PROJECTS / other / server.FED_FILE).write_text(json.dumps({"photos": ["mp_x.jpg"]}))
     (server.PROJECTS / other / "photos" / "mp_x.jpg").write_bytes(b"fed")
     leaf = server.q("SELECT boulder FROM campaign_items WHERE campaign_id=? LIMIT 1", c4["id"], one=True)["boulder"]
@@ -200,6 +202,10 @@ try:
     by = {r["id"]: r for r in rec["climbs"]}
     assert by[right]["contributed"] == [dump] and by[left]["contributed"] == [other], by
     assert "vid_a_0001.jpg" in by[right]["own"], "its uploads' photos place it"
+    files = {f["file"]: f for f in json.loads((server.PROJECTS / bp["id"] / "sources.json").read_text())["files"]}
+    theirs = next(f for f in files.values() if f.get("pooled_from") == other)
+    assert (theirs["license"], theirs["credit"], theirs["contributed"]) == ("CC BY 4.0", "Someone", True), theirs
+    assert server.provenance.describe("IMG_1.jpg", {"IMG_1.jpg": files["IMG_1.jpg"]})["source"] == "upload", "credited as an upload"
     assert server.pooled_same(bp, leaf), "the same photos: not pooled again"
     mesh_rec = server.meshinputs.load(server.MESHES / bp["mesh_id"])
     assert server._new_photos(mesh_rec, time.time()) == 0

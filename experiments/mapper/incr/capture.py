@@ -150,9 +150,10 @@ def record(path: Path) -> dict:
     r = json.loads(Path(path).read_text())
     # 4 adds only scenery (app/FORMAT.md), never meshed, which this leaves alone; 5 marked holds; 6 a turn on the spot
     # per spell of tracking (levels), whose photos say so in their own down_src; 7 a gym climb's holds found by colour
-    # (gym), which are in marked too
-    if r.get("v") not in (1, 2, 3, 4, 5, 6, 7):
-        raise ValueError(f"a capture record of version {r.get('v')}: this reads 1 to 7")
+    # (gym), which are in marked too; 8 to 11 only more of a gym capture's holds (checked, gym.all/others/sweep/cells),
+    # and 9's mode "holds" has no turn on the spot (levels empty), as a capture whose turn was skipped
+    if r.get("v") not in range(1, 12):
+        raise ValueError(f"a capture record of version {r.get('v')}: this reads 1 to 11")
     return r
 
 
