@@ -13785,15 +13785,26 @@ def again_tier(v: dict, told: dict) -> int:
     return 2 if any(g.get("sent") for g in goes or []) else 1
 
 
+def again_wanted(v: dict) -> bool:
+    """Whether a video's beta is to be looked at again: found as videos were looked at before (beta.old_look()), or with
+    beta.again_old by older code (codestamp), unless it couldn't be looked at again before."""
+    if beta_mod.old_look(v):
+        return True
+    import codestamp
+    return bool(settings().get("beta.again_old")) and v.get("status") in ("done", "no holds found") and not v.get("again_failed") \
+        and not codestamp.current("found", v.get("code"))
+
+
 def again_scan() -> int:
     """Every current mesh with videos whose beta was found as videos were looked at before, in the order they're
     looked at again (_again): those with bodies first (their bodies wait for it), then those that stand to gain most
-    (again_tier()), newest first among those. A mesh
-    stopped while its videos were being looked at again is one of them. With beta.again_behind, videos found before
+    (again_tier()), newest first among those; those only of beta older code found (beta.again_old) after all of them. A
+    mesh stopped while its videos were being looked at again is one of them. With beta.again_behind, videos found before
     points behind people were left out are first marked (beta.mark_behind()): those it changes are among them. Returns
     how many videos."""
     found, videos = [], {}
     _again["behind"] = bool(settings().get("beta.again_behind"))
+    _again["old"] = bool(settings().get("beta.again_old"))
     for m in q("SELECT id, created FROM meshes WHERE replaced_by IS NULL ORDER BY created DESC"):
         d = MESHES / m["id"]
         rec = beta_mod.load(d)
@@ -13806,12 +13817,12 @@ def again_scan() -> int:
                 with _beta_lock:
                     if m["id"] not in _beta_now and beta_mod.load(d) == was:
                         beta_mod.save(d, rec)
-        old = [v for v in rec.get("videos") or [] if beta_mod.old_look(v)]
+        old = [v for v in rec.get("videos") or [] if again_wanted(v)]
         if not old:
             continue
         told = (betalines.load(d) or {}).get("holds") or {}
         bodied = bool((body_mod.load(d) or {}).get("goes") or (body_mod.load(d) or {}).get("retired"))
-        found.append((not bodied, min(again_tier(v, told) for v in old), -(m["created"] or 0), m["id"]))
+        found.append((not any(beta_mod.old_look(v) for v in old), not bodied, min(again_tier(v, told) for v in old), -(m["created"] or 0), m["id"]))
         videos[m["id"]] = {youtube_mod.video_id(v["url"]) for v in old}
     _again.update(todo=[mid for *_, mid in sorted(found)], videos=videos, total=sum(len(v) for v in videos.values()))
     return _again["total"]
@@ -13835,7 +13846,7 @@ def queue_again(mid: str, ahead: bool = False, every: bool = False) -> int | Non
     except Exception:  # noqa: BLE001 - records that can't be read: as it is
         return 0
     edited = {tag for tag, e in beta_mod.load_edits(d).items() if (e or {}).get("holds")}
-    old = [v for v in rec.get("videos") or [] if (beta_mod.old_look(v) or (every and v.get("status") in ("done", "no holds found")))
+    old = [v for v in rec.get("videos") or [] if (again_wanted(v) or (every and v.get("status") in ("done", "no holds found")))
            and v.get("url") in placed and v.get("tag") not in edited]
     urls = [v["url"] for v in old if youtube_mod.cached(v["url"]) or video_in_backup(v["url"])]
     with _beta_lock:    # only a record still as it was read, that no worker has
@@ -13865,9 +13876,8 @@ def beta_again_step() -> dict:
     did = {"asked": 0, "queued": 0}
     if _again["todo"] is None or not settings().get("beta.again") or _draining or _stopping or time.time() - _again["at"] < AGAIN_EVERY:
         return did
-    if settings().get("beta.again_behind") and not _again.get("behind"):    # turned on since the start's look
-        _again["behind"] = True
-        again_scan()
+    if settings().get("beta.again_behind") and not _again.get("behind") or settings().get("beta.again_old") and not _again.get("old"):
+        again_scan()    # turned on since the start's look
     _again["at"] = time.time()
     waiting, room = 0, again_room()
     for d in MESHES.iterdir() if MESHES.exists() else []:
@@ -15279,6 +15289,21 @@ def run_body(mid: str) -> bool:
     return False
 
 
+BODY_FIXED = ("'_Arriving' object is not subscriptable",)  # failures since fixed: those goes are tried again (body_unfail())
+
+
+def body_unfail(mid: str) -> None:
+    """Let a mesh's goes whose bodies failed for a reason since fixed (BODY_FIXED) be tried again: no longer failed."""
+    record = body_mod.load(MESHES / mid) or {}
+    failed = record.get("failed") or {}
+    left = {k: e for k, e in failed.items() if not any(f in str(e) for f in BODY_FIXED)}
+    if len(left) < len(failed):
+        body_mod.write_json(MESHES / mid / body_mod.FILE, {**record, "failed": left})
+        with open(MESHES / mid / "body.log", "a") as f:
+            f.write(f"-- {time.strftime('%Y-%m-%d %H:%M')}: {plural(len(failed) - len(left), 'go')} that failed for a reason since fixed "
+                    "to be tried again\n")
+
+
 def body_existing(wait: float = 240) -> None:
     """At startup (after wait seconds), or as bodies stop being paused: queue the current meshes whose bodies aren't all
     made (a climb's one go each, or every go where that was asked for), newest first; first those a machine was on as
@@ -15294,6 +15319,8 @@ def body_existing(wait: float = 240) -> None:
     for m in q("SELECT id FROM meshes WHERE replaced_by IS NULL AND source LIKE 'project:%' ORDER BY created DESC"):
         if (MESHES / m["id"] / betalines.FILE).is_file():
             try:
+                if m["id"] not in _body_busy:
+                    body_unfail(m["id"])
                 queue_body(m["id"])
             except Exception as e:  # noqa: BLE001
                 print(f"{m['id']}: queueing its bodies: {type(e).__name__}: {e}", flush=True)

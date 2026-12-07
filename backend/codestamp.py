@@ -20,7 +20,7 @@ STEPS = {"found": ("beta", "analyse_video"), "grouped": ("beta", "regroup"), "li
 # Earlier fingerprints of code that makes the same as now's, by step: when a change to a step's code can't change what
 # it makes (a refactor, a log line, a speed-up), add the fingerprint from before it here, in the same commit, so what
 # that code made isn't called old (current()). Only for beta found and bodies: holds and lines are cheap to make again.
-SAME: dict[str, set[str]] = {"found": set(), "body": set()}
+SAME: dict[str, set[str]] = {"found": set(), "body": {"c460d0855f0f"}}
 _SKIP = ("ctx", "type_comment", "kind")
 
 

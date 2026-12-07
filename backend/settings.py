@@ -132,6 +132,9 @@ DEFAULTS = {
     # where they were (people in front of the rock taken for the climber: beta.behind()), for as long as a hold takes:
     # 771 videos of 280 meshes then, ~270k frames (beta.mark_behind())
     "beta.again_behind": False,
+    # and with it, those whose beta older code found (codestamp "found"), after the others: ~2,370 videos of 457 meshes on
+    # Dec 6, 2026, ~660k frames
+    "beta.again_old": False,
     # what a video's beta is called in the lists of beta, copies of it and replicas: "uploader" (an editor's name for it,
     # else its channel's, as the climber's often is) or "title" (the video's), each falling back to the other
     "beta.names": "uploader",

@@ -212,6 +212,8 @@
     <div class="note" id="beta-again-note"></div>
     <label class="choice"><input type="checkbox" id="beta-again-behind"> And those whose climber's hands or feet met the rock behind them
       <small>(before Dec 5: someone in front of the rock, a belayer or people watching, taken for the climber, their holds on the wall behind them; 771 videos of 280 meshes then, about 270,000 frames, so a day or two of the machines' time)</small></label>
+    <label class="choice"><input type="checkbox" id="beta-again-old"> And those whose beta older code found
+      <small>(its fingerprint, as the "old" tags on videos say; after all the others. About 2,370 videos of 457 meshes on Dec 6, some 660,000 frames, so several days of the machines' time, and those meshes' bodies wait for it)</small></label>
     <div class="note">What each video's beta is called, in the 3D view's list of beta, the sets copied from it, and replicas:</div>
     <label class="choice"><input type="radio" name="betanames" value="uploader"> Who climbs in it, else who uploaded it <small>(an editor's name for it first; then the climber where climbing-history.org or its description names them; then its YouTube channel's name; its title where none of these is known)</small></label>
     <label class="choice"><input type="radio" name="betanames" value="title"> Its title <small>(the climber or uploader beside it, as before Dec 2)</small></label>
@@ -1063,7 +1065,7 @@ function render(s){
   if (document.activeElement !== $('#beta-parallel')) $('#beta-parallel').value = v['beta.parallel'];
   if (document.activeElement !== $('#beta-minutes')) $('#beta-minutes').value = v['beta.minutes'];
   for (const r of document.querySelectorAll('input[name=betanames]')) r.checked = r.value === v['beta.names'];
-  $('#beta-again').checked = v['beta.again']; $('#beta-again-behind').checked = !!v['beta.again_behind']; $('#beta-again-note').textContent = betaAgainNote(s.beta_again);
+  $('#beta-again').checked = v['beta.again']; $('#beta-again-behind').checked = !!v['beta.again_behind']; $('#beta-again-old').checked = !!v['beta.again_old']; $('#beta-again-note').textContent = betaAgainNote(s.beta_again);
   if (document.activeElement !== $('#placed-percent')) $('#placed-percent').value = v['boulders.placed_percent'];
   $('#placed-note').innerHTML = placedNote(s.boulder_shares || [], v['boulders.placed_percent']);
   const u = s.usage || {}, gb = b => (b / 2 ** 30).toFixed(1) + ' GB';
@@ -1825,6 +1827,7 @@ $('#beta-auto').onchange = () => save({ 'beta.auto': $('#beta-auto').checked });
 document.querySelectorAll('input[name=betanames]').forEach(r => r.onchange = () => save({ 'beta.names': r.value }));
 $('#beta-again').onchange = () => save({ 'beta.again': $('#beta-again').checked });
 $('#beta-again-behind').onchange = () => save({ 'beta.again_behind': $('#beta-again-behind').checked });
+$('#beta-again-old').onchange = () => save({ 'beta.again_old': $('#beta-again-old').checked });
 $('#skyline-auto').onchange = () => save({ 'facing.skyline': $('#skyline-auto').checked });
 $('#lostblocks').onclick = async e => {
   const b = e.target.closest('button[data-lost]');

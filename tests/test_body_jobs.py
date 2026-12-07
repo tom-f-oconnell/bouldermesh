@@ -344,4 +344,10 @@ server._bodies.get_nowait()
 assert server.run_body(MID) is False and sent[-1][3] == server.PRIO_BODY
 print("beta and bodies interleaved, looked at first OK")
 
+# goes that failed for a reason since fixed (BODY_FIXED) are let go of at the start, to be tried again; the rest stay failed
+body.write_json(d / body.FILE, {"version": body.VERSION, "goes": {}, "failed": {"k1": "TypeError: '_Arriving' object is not subscriptable", "k2": "ValueError: no"}})
+server.body_unfail(MID)
+assert body.load(d)["failed"] == {"k2": "ValueError: no"} and "since fixed" in (d / "body.log").read_text()
+print("failures since fixed tried again OK")
+
 print("ALL BODY JOB TESTS PASSED")

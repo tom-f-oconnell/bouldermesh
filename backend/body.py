@@ -1419,7 +1419,7 @@ def finish(rock: Rock, mesh_dir: Path, go: dict, seen: dict, log=print) -> dict:
         out.append({"t": round(fr["t"], 2), "X": {str(i): rd(p) for i, p in fr["X"].items()},
                     "hands": {h: [rd(p) for p in G] for h, G in hs.items()}, "contact": fr["contact"],
                     "foot": feet(rock, fr["X"], fr["contact"], m)} | ({"cam": views[k]} if k in views else {})
-                   | ({"big": sams[k]["big"]} if (sams.get(k) or {}).get("big") else {}))
+                   | ({"big": sams.get(k)["big"]} if (sams.get(k) or {}).get("big") else {}))
     held = grips(rock, out, seen["contacts"], {round(f["t"], 2): f for f in seen["frames"]}, mpu)
     log(f"body: {go['url']} {go['t0']:.2f}-{go['t1']:.2f} s: {len(out)} of {len(seen['frames'])} frames, "
         f"{len(vcams)} with their own camera, {sum(1 for s in sams.values() if s.get('prior'))} with SAM's body; "

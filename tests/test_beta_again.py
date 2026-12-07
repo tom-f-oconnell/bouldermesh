@@ -229,6 +229,18 @@ server._again["at"] = 0.0
 server.beta_again_step()
 assert beta.load(d2)["videos"][0]["behind"] == beta.AGAIN and server._again["total"] == 1, "turned on: marked, and to be looked at again"
 server.settings().update({"beta.again_behind": False})
+# beta.again_old: videos whose beta older code found (codestamp) too, after the rest; off, only those of the old ways
+beta.save(d2, {"status": "done", "videos": [{**new(E), "code": "0ld"}]})
+assert server.again_scan() == 0, "off: older code's beta stands"
+server.settings().update({"beta.again_old": True})
+server.again_scan()
+assert server._again["videos"].get(M2) == {"e" * 11} and M2 in server._again["todo"], server._again
+assert server.queue_again(M2) == 0 and beta.load(d2)["videos"][0]["again_failed"], "its video is neither here nor in the backup"
+import codestamp  # noqa: E402
+beta.save(d2, {"status": "done", "videos": [{**new(E), "code": codestamp.of("found")}]})
+server.again_scan()
+assert M2 not in server._again["videos"], "found by this code: nothing to do"
+server.settings().update({"beta.again_old": False})
 # the admin page's counts: each climb once, by the best of its current meshes; a mesh not looked through yet is to do
 rows = [{"source": "project:p", "cameras_kept": True, "sources": {"sources": [{"source": "youtube", "videos": 2}]}, "beta": {"status": st} if st else None,
          "climbs": [{"id": c} for c in cs], **more} for st, cs, more in (
