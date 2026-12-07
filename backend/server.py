@@ -5560,9 +5560,11 @@ def beta_old(mid: str, record: dict | None) -> dict[str, list[str]]:
     lines = (betalines.load(MESHES / mid) or {}).get("key")
     stale_lines = record.get("status") != "running" and lines != _lines_key(mid, record, lines_of(mid, record))
     bodies: dict[str, bool] = {}
-    for g in ((body_mod.load(MESHES / mid) or {}).get("goes") or {}).values():
+    made = (body_mod.load(MESHES / mid) or {}).get("goes") or {}
+    refound = bodies_refound(mid, made, record)
+    for k, g in made.items():
         if g.get("url"):
-            bodies[g["url"]] = bodies.get(g["url"], False) or not codestamp.current("body", g.get("code"))
+            bodies[g["url"]] = bodies.get(g["url"], False) or not codestamp.current("body", g.get("code")) or k in refound
     out = {}
     for v in record["videos"]:
         if not v.get("url") or v.get("status") not in ("done", "no holds found"):
@@ -13590,8 +13592,8 @@ def run_beta(mid: str) -> None:
         elif not missing and rec.get("status") == "queued":
             # nothing to wait for nor to look at: every video done already (a job lost with its machine, Dec 5, left it
             # queued so, and it was taken again twice a second for two days, finding nothing to do)
-            rec.pop("again", None)
-            beta_mod.save(mesh_dir, {**rec, "status": "done", "progress": None, "at": None, "waiting_videos": [], "finished": time.time()})
+            rec.pop("again", None)      # finished kept: nothing was found now (bodies_refound())
+            beta_mod.save(mesh_dir, {**rec, "status": "done", "progress": None, "at": None, "waiting_videos": [], "finished": rec.get("finished") or time.time()})
             log("beta: nothing left to look at: every video is done")
     except pullwork.NotTaken as e:      # to the back of the queue, so the next isn't held up behind it
         log(f"beta: {e}: tried again later")
@@ -13991,8 +13993,49 @@ def bodies_to_make(mid: str) -> list[dict]:
     record = body_mod.load(MESHES / mid) or {}
     made = {k: g for k, g in (record.get("goes") or {}).items() if g.get("version", 1) == body_mod.VERSION}
     failed, again = set(record.get("failed") or {}), bool(settings().get("bodies.again_old"))
+    refound = bodies_refound(mid, made)
     return [g for g in body_goes(mid)[0] if g["key"] not in failed
-            and (g["key"] not in made or again and not codestamp.current("body", made[g["key"]].get("code")))]
+            and (g["key"] not in made or g["key"] in refound or again and not codestamp.current("body", made[g["key"]].get("code")))]
+
+
+_poses_hashes: dict[str, tuple[tuple, dict[str, str]]] = {}     # by mesh: its beta_poses.json's stamp, and poses_hash()'s by video
+
+
+def poses_hash(mid: str, url: str) -> str | None:
+    """A fingerprint of beta's poses of the climber in a mesh's video (beta_poses.json's, all a body of a go of it reads
+    of them: its frames, and the rest for its size), to tell a body made from other poses; None if there are none."""
+    f = MESHES / mid / beta_mod.POSES_FILE
+    try:
+        st = f.stat()
+    except OSError:
+        return None
+    stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+    had = _poses_hashes.get(mid)
+    if not had or had[0] != stamp:
+        try:
+            poses = json.loads(f.read_text())
+        except (OSError, ValueError):
+            return None
+        had = _poses_hashes[mid] = (stamp, {u: hashlib.sha1(json.dumps(v, sort_keys=True).encode()).hexdigest()[:12]
+                                            for u, v in poses.items() if v})
+    return had[1].get(url)
+
+
+def bodies_refound(mid: str, made: dict, record: dict | None = None) -> set[str]:
+    """The keys of a mesh's made bodies (record's goes, as made) whose video's beta was found again since, with other
+    poses than the body was made from (its "poses", poses_hash()'s then). One made before poses were kept with bodies
+    (Dec 7, 2026) counts if its mesh's beta finished after it and the video's beta is of this code (codestamp): a
+    go's times stay as they were when beta's found again, so its key (body.key()) doesn't tell. record: the mesh's beta,
+    if read already."""
+    import codestamp
+    brief = beta_mod.brief(MESHES / mid) or {}
+    finished = brief.get("finished") or 0
+    older = {k: g for k, g in made.items() if (g.get("made") or 0) < finished and g.get("url")}
+    if not older or brief.get("status") != "done":
+        return set()
+    current = {v["url"] for v in (record or beta_mod.load(MESHES / mid) or {}).get("videos") or []
+               if v.get("url") and v.get("status") in ("done", "no holds found") and codestamp.current("found", v.get("code"))}
+    return {k for k, g in older.items() if (poses_hash(mid, g["url"]) != g["poses"] if g.get("poses") else g["url"] in current)}
 
 
 def body_again_step() -> dict:
@@ -15116,6 +15159,7 @@ def body_wanted(mid: str, every: bool | None = None) -> list[dict]:
         import codestamp
         off |= {g["key"] for g in goes if g["key"] in made and g["key"] not in (record.get("failed") or {})
                 and not codestamp.current("body", made[g["key"]].get("code"))}
+    off |= bodies_refound(mid, made) - set(record.get("failed") or {})     # beta found again, with other poses: made again in place
     return [g for g in goes if (g["key"] not in have or g["key"] in off) and youtube_mod.cached(g["url"])]
 
 
@@ -15208,7 +15252,7 @@ def take_body(out: Path, mid: str, goes: list[dict]) -> dict:
             continue
         os.replace(out / body_mod.GO_FILE.format(key=k), d / body_mod.GO_FILE.format(key=k))
         record["goes"][k] = {**info, "made": time.time(), "version": body_mod.VERSION, "url": go["url"], "grips": go.get("grips") or [],
-                             "size": go.get("size"), "code": go.get("code")}
+                             "size": go.get("size"), "code": go.get("code"), "poses": poses_hash(mid, go["url"])}
     record["failed"] = {**{k: v for k, v in (record.get("failed") or {}).items() if k not in (back.get("goes") or {})},     # made now
                         **{k: str(v)[:300] for k, v in (back.get("failed") or {}).items() if k in asked}}
     body_tidy(mid, record)
