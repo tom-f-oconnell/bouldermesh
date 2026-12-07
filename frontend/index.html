@@ -2993,27 +2993,37 @@ renderer.setAnimationLoop(now => {
 // would shrink it to a speck if the view were fitted around everything.
 // Kept for each object while its meshes, their faces and where they are stay the same: drawing beta and climbs' lines asks
 // for it again and again, and each working out sorts 600k numbers.
+// A big mesh's tiles are left out while the mesh they're of is there (hidden under them): the same rock, and every tile
+// that came or went made it work the box out again, over every tile held (a laptop's page held up for seconds at a
+// time while a go's body played, Dec 2026).
 const mainBoxes = new WeakMap();
+function boxMeshes(obj){
+  const all = [];
+  obj.traverse(o => { if (o.isMesh && !o.userData.hiddenPieces && !o.userData.beta) all.push(o); });
+  const own = all.filter(o => !o.userData.tile);
+  return own.length ? own : all;
+}
 function mainBox(obj){
   obj.updateMatrixWorld(true);
   const key = [];
-  obj.traverse(o => { if (o.isMesh && !o.userData.hiddenPieces && !o.userData.beta)
-    key.push(o.geometry.uuid, o.geometry.attributes.position?.version, o.geometry.index?.version, ...o.matrixWorld.elements); });
+  for (const o of boxMeshes(obj)) key.push(o.geometry.uuid, o.geometry.attributes.position?.version, o.geometry.index?.version, ...o.matrixWorld.elements);
   const k = key.join(), kept = mainBoxes.get(obj);
   if (kept?.k === k) return kept.box.clone();
   const box = mainBoxOf(obj);
   mainBoxes.set(obj, { k, box: box.clone() });
   return box;
 }
+const BOX_POINTS = 200000;     // about how many of its corners it's worked out from, in all
 function mainBoxOf(obj){
-  const axes = [[], [], []], v = new THREE.Vector3();
-  obj.traverse(o => {
-    if (!o.isMesh || o.userData.hiddenPieces || o.userData.beta) return;
-    const p = o.geometry.attributes.position, idx = o.geometry.index?.array, n = idx ? idx.length : p.count;   // the index, as hidden pieces' vertices stay in the buffer
-    for (let i = 0, step = Math.max(1, Math.floor(n / 200000)); i < n; i += step) {
+  const axes = [[], [], []], v = new THREE.Vector3(), meshes = boxMeshes(obj);
+  const count = o => o.geometry.index?.array.length ?? o.geometry.attributes.position.count;   // the index, as hidden pieces' vertices stay in the buffer
+  const step = Math.max(1, Math.floor(meshes.reduce((n, o) => n + count(o), 0) / BOX_POINTS));
+  for (const o of meshes) {
+    const p = o.geometry.attributes.position, idx = o.geometry.index?.array, n = count(o);
+    for (let i = 0; i < n; i += step) {
       v.fromBufferAttribute(p, idx ? idx[i] : i).applyMatrix4(o.matrixWorld); axes[0].push(v.x); axes[1].push(v.y); axes[2].push(v.z);
     }
-  });
+  }
   if (axes[0].length < 100) return new THREE.Box3().setFromObject(obj);
   const sorted = axes.map(a => Float64Array.from(a).sort());     // a typed array sorts numbers natively: 20x faster
   const at = f => new THREE.Vector3(...sorted.map(a => a[Math.floor(f * (a.length - 1))]));
@@ -4248,11 +4258,13 @@ function standOn(at, floor, foot, h){
 function personSpot(obj, h){
   obj.updateMatrixWorld(true);
   const v = new THREE.Vector3(), pts = [], box = mainBox(obj), mid = box.getCenter(new THREE.Vector3());
-  obj.traverse(o => {
-    if (!o.userData.model || !o.geometry?.attributes.position) return;
+  const models = [];
+  obj.traverse(o => { if (o.userData.model && o.geometry?.attributes.position) models.push(o); });
+  const own = models.filter(o => !o.userData.tile);     // not tiles, as in mainBox()
+  for (const o of own.length ? own : models) {
     const p = o.geometry.attributes.position, idx = o.geometry.index?.array, n = idx ? idx.length : p.count;    // the faces shown, as in mainBox()
     for (let i = 0, step = Math.max(1, Math.floor(n / 200000)); i < n; i += step) pts.push(v.fromBufferAttribute(p, idx ? idx[i] : i).applyMatrix4(o.matrixWorld).toArray());
-  });
+  }
   const right = new THREE.Vector3(2.6, 0, -2.2).normalize();     // frameMain()'s view's right
   // the lowest of what's shown: footing()'s is of hidden pieces too, which can be far below the rock
   const ys = pts.map(p => p[1]).sort((a, b) => a - b), foot = ys.length ? ys[Math.floor(.02 * (ys.length - 1))] : box.min.y;
@@ -9927,12 +9939,19 @@ async function loadBeta(){
   if (fresh) betaState.shown = new Set((r.found?.videos || []).filter(v => v.holds?.length).map(v => v.tag));
   drawBeta(); showBetaButtons();
 }
+// (one look at a time: a look slower than the wait between them had them pile up, and each that found it done fetched
+// and drew the lists of meshes again)
 function watchBeta(){
   clearInterval(betaPoll);
-  betaPoll = setInterval(async () => {
-    if (!betaState) return clearInterval(betaPoll);
-    await loadBeta();
-    if (betaState && !['queued', 'running'].includes(betaState.found?.status)) { clearInterval(betaPoll); await refreshMeshes(); renderBetaVids(); showBetaButtons(); }
+  let looking = false;
+  const poll = betaPoll = setInterval(async () => {
+    if (!betaState) return clearInterval(poll);
+    if (looking) return;
+    looking = true;
+    try {
+      await loadBeta();
+      if (betaPoll === poll && betaState && !['queued', 'running'].includes(betaState.found?.status)) { clearInterval(poll); await refreshMeshes(); renderBetaVids(); showBetaButtons(); }
+    } finally { looking = false; }
   }, 5000);
 }
 // The beta of the mesh in view, drawn on it
