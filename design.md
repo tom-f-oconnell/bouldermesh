@@ -2320,6 +2320,15 @@ and holds in `beta.json`), so no video is looked at again:
 2. *Stretches* (`stretches()`): frames run together while the same person is followed, compared point with
    point (centre, each hand and foot). One ends in a fall (down 1 m within 1.5 s, or next seen that far below
    within 4 s) or with them lost.
+   A go that ends lost, with nothing carrying it on, ended in a fall too if they're seen 1 m lower within 4 s
+   (`dropped()`), by their middle on the mesh or by where the camera sees them: along the ray, as far as someone
+   1.7 m tall who looks that tall. Most falls go out of view in a blur or to a cut, and the fallen are often on a
+   pad off the mesh. It doesn't count someone too near the camera, bigger in the frame by 1.3 times, lower than
+   free fall allows in the time, or (one camera) seen back up there within 8 s: those are spotters standing below.
+   By eye (Dec 7, 2026): falls were 4-6 of 20 such "lost" goes, of which this finds 3, with none wrongly; of 24 it
+   newly called falls on other videos, 22 were. Of 258 meshes' goes, falls went from 45 to 86, and nothing else
+   changed (which goes, their sends, holds). 13 of those 41 are "sends": 3 of 4 looked at were falls at the
+   furthest any video got, which a send is measured to.
 3. *Goes* (`goes()`). A stretch carries on the latest go that ended with the climber lost, if its hands start
    no more than 0.75 m back along the climb, and no further on than an arm and 0.5 m a second since. A go ends
    where the hands come back down by 0.75 m. A hand hold further than an arm's span (1.9 m) from those held

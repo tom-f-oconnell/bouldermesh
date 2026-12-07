@@ -392,4 +392,35 @@ away = bg.apart([v], bg.prepare([v], {}, {}, PER_M)["parts"], PER_M)
 assert {round(v["holds"][k]["p"][0], 1) for k in away.get("far", ())} == {8.9, 9.1}, away
 assert not bg.apart([send], bg.prepare([send], {}, {}, PER_M)["parts"], PER_M)
 print("hands off, merged ascents, holds apart OK")
+
+# ---- lost, then seen lower soon after (dropped()): a fall, most of which go out of view in a blur or to a cut, with
+# the fallen often off the mesh, on a pad in front of it. Where they are is told from the camera by how tall they look
+
+
+def sighted(where: list, px: list, eye=(0.0, 1.5, 10.0)) -> dict:
+    """followed()'s arrays for someone at each of `where` (metres; None: not found), half a second apart, seen from eye."""
+    n, E = len(where), np.asarray(eye, float)
+    out = {"t": 0.5 * np.arange(n), "px": np.asarray(px, float), "bad": np.zeros(n, bool), "centre": np.full((n, 3), np.nan),
+           "eye": np.tile(E, (n, 1)), "ray": np.full((n, 3), np.nan), "high": np.full(n, np.nan)}
+    for i, P in enumerate(where):
+        if P is not None:
+            d = np.asarray(P, float) - E
+            out["ray"][i], out["high"][i] = d / np.linalg.norm(d), bg.SEEN_TALL_M / np.linalg.norm(d)
+    return out
+
+
+up, pad = [0.0, 3.0, 0.0], [0.3, 0.9, 1.0]
+assert bg.dropped(sighted([up, None, pad, pad], [100] * 4), 0, PER_M), "on the pad a second after"
+assert not bg.dropped(sighted([up, None, up, up], [100] * 4), 0, PER_M), "found again where they were"
+assert not bg.dropped(sighted([up, pad, pad], [100, 160, 160]), 0, PER_M), "someone nearer the camera: a spotter"
+assert not bg.dropped(sighted([up, [0.3, -1.0, 1.0]], [100, 100]), 0, PER_M), "further down than a fall takes in 0.5 s"
+assert not bg.dropped(sighted([up, None, pad, pad, None, None, up], [100] * 7), 0, PER_M), \
+    "back up there 3 s later, with no cut: who was on the pad was someone else"
+far = sighted([up, None, pad], [100] * 3)
+far["high"][2] *= 0.5            # looking smaller, so further along the same way: not lower, from one camera
+far["ray"][2] = far["ray"][0]
+assert not bg.dropped(far, 0, PER_M), "only further away"
+assert not bg.dropped({k: v for k, v in sighted([up, None, pad], [100] * 3).items() if k not in ("eye", "ray", "high")}, 0, PER_M), \
+    "with no pose kept, by the mesh alone"
+print("seen lower after being lost OK")
 print("ALL BETAGOES TESTS PASSED")
