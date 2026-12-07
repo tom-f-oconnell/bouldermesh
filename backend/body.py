@@ -984,12 +984,15 @@ def _hand_poses(F, X):
     return W + np.einsum("kpj,kij->kpi", G - W, Rotation.from_rotvec(X[:, :3]).as_matrix())
 
 
-def hands(rock: Rock, fr: dict, sam: dict | None, cam_R, m: float, size: float) -> dict:
+def hands(rock: Rock, fr: dict, sam: dict | None, cam_R, m: float, size: float, fits: dict | None = None) -> dict:
     """Each hand's 21 points in the mesh's frame: SAM's hand carried by the turn that takes SAM's forearm and its elbow's
     inside onto the solved forearm and its inside (the shoulder's side where the arm is bent, else SAM's inside carried
     over), which keeps SAM's angles at the wrist; then, for a hand on a hold, turned about the wrist and its fingers
     curled so that the four fingertips touch the rock with nothing inside it, within the wrist's limits. {} without
-    SAM's arms there."""
+    SAM's arms there.
+
+    fits: filled with how far each hand on a hold was moved to touch the rock (hand_fit()), how much SAM's hand
+    disagreed with the rock there."""
     import numpy as np
     if not sam or not sam.get("arm") or not sam.get("hands"):
         return {}
@@ -1017,9 +1020,27 @@ def hands(rock: Rock, fr: dict, sam: dict | None, cam_R, m: float, size: float) 
                 sol = _least_squares(residuals, np.asarray(start, float), [-np.pi] * 3 + [-.5] * 4, [np.pi] * 3 + [2.2] * 4)
                 if best is None or sol.cost < best.cost:
                     best = sol
+            before = G
             G = _hand_pose(G, best.x)
+            if fits is not None:
+                fits[hand] = hand_fit(rock, before, G, best.x, m, X[e], X[s], hand == "rh")
         out[hand] = G
     return out
+
+
+def hand_fit(rock: Rock, before, after, x, m: float, elbow, shoulder, right: bool) -> dict:
+    """How far hands() moved a hand on a hold from SAM's to touch the rock: turn (degrees about the wrist), curl (the
+    most any finger's was changed, degrees), tips (cm: the median of its four fingertips' distances from the rock before,
+    + outside, - inside; after, the same once fitted) and past (degrees past the wrist's limits, all three added, after).
+    Big ones mean SAM's hand and the rock didn't agree."""
+    import numpy as np
+    tips = [f[0] for f in FINGERS]
+    d0 = rock.sdf(np.asarray(before)[tips]) / m - TIP_R
+    d1 = rock.sdf(np.asarray(after)[tips]) / m - TIP_R
+    past = _wrists_past(np.asarray(after)[None], elbow, shoulder, right)[0]
+    return {"turn": round(float(np.degrees(np.linalg.norm(x[:3]))), 1), "curl": round(float(np.degrees(np.abs(x[3:]).max())), 1),
+            "tips": round(float(np.median(d0)) * 100, 1), "after": round(float(np.median(d1)) * 100, 1),
+            "past": round(float(past.sum()), 1)}
 
 
 def feet(rock: Rock, X: dict, contact: list[str], m: float) -> dict:
@@ -1064,7 +1085,8 @@ def grips(rock: Rock, frames: list[dict], contacts: dict, poses: dict, mpu: floa
     pinches, or of the shoe's points that do), touched: how
     many of its frames had any touching}; a hand's also thumb ("pinch": the thumb on the rock facing the fingers across
     it, in PINCH_SHARE of the frames or more; "no"; "unknown": its hand under HAND_PX_SURE pixels long in the video,
-    where SAM's thumb is its guess) and px (that length); a foot's also how (feet()'s commonest for it). poses: beta's
+    where SAM's thumb is its guess), px (that length) and turn (the median of its frames' hand_fit() turns, degrees:
+    how far SAM's hand was from fitting the rock); a foot's also how (feet()'s commonest for it). poses: beta's
     frames by t, for how big a hand is in them (times a frame's big: its hands seen in a full-size clip that much bigger)."""
     import numpy as np
     m, out = 1 / mpu, []
@@ -1075,9 +1097,12 @@ def grips(rock: Rock, frames: list[dict], contacts: dict, poses: dict, mpu: floa
             frs = [fr for fr in frames if a - .3 <= fr["t"] <= b + .3 and limb in fr["contact"]]
             if not frs:
                 continue
-            at, pinch, fingers, px = [], 0, 0, []
+            at, pinch, fingers, px, turns = [], 0, 0, [], []
             for fr in frs:
                 if limb in _HANDS:
+                    turn = ((fr.get("fit") or {}).get(limb) or {}).get("turn")
+                    if turn is not None:
+                        turns.append(turn)
                     G = (fr.get("hands") or {}).get(limb)
                     if G is None:
                         continue
@@ -1109,6 +1134,8 @@ def grips(rock: Rock, frames: list[dict], contacts: dict, poses: dict, mpu: floa
             if limb in _HANDS:
                 size = float(np.median(px)) if px else None
                 one["px"] = round(size) if size else None
+                if turns:
+                    one["turn"] = round(float(np.median(turns)), 1)
                 one["thumb"] = ("unknown" if not size or size < HAND_PX_SURE or not fingers
                                 else "pinch" if pinch >= PINCH_SHARE * fingers else "no")
             else:
@@ -1415,10 +1442,12 @@ def finish(rock: Rock, mesh_dir: Path, go: dict, seen: dict, log=print) -> dict:
             continue
         k = str(round(fr["t"], 2))
         vc = vcams.get(k)
-        hs = hands(rock, fr, sams.get(k), np.asarray(beta._rotation(vc["q"])) if vc else fr["view_R"], m, solved["size"])
+        fits: dict = {}
+        hs = hands(rock, fr, sams.get(k), np.asarray(beta._rotation(vc["q"])) if vc else fr["view_R"], m, solved["size"], fits)
         out.append({"t": round(fr["t"], 2), "X": {str(i): rd(p) for i, p in fr["X"].items()},
                     "hands": {h: [rd(p) for p in G] for h, G in hs.items()}, "contact": fr["contact"],
                     "foot": feet(rock, fr["X"], fr["contact"], m)} | ({"cam": views[k]} if k in views else {})
+                   | ({"fit": fits} if fits else {})
                    | ({"big": sams.get(k)["big"]} if (sams.get(k) or {}).get("big") else {}))
     held = grips(rock, out, seen["contacts"], {round(f["t"], 2): f for f in seen["frames"]}, mpu)
     log(f"body: {go['url']} {go['t0']:.2f}-{go['t1']:.2f} s: {len(out)} of {len(seen['frames'])} frames, "

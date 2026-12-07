@@ -98,7 +98,18 @@ assert got[0]["thumb"] == "no" and abs(got[0]["at"][0] - (.02 + body.TIP_R)) < 1
 small = {**pose, "kp": [[0.0, 0.0]] * 7 + [[0.0, 0.0], [0.0, 0.0], [20.0, 0.0]] + [[0.0, 0.0]] * 16}
 assert body.grips(Fin(), frs, {"lh": [(1.0, 2.0, None, 7)]}, {t: small for t in (1.0, 1.5, 2.0)}, 1.0)[0]["thumb"] == "unknown", \
     "a hand 14 px long: SAM's thumb is its guess"
+frs = [{**fr, "fit": {"lh": {"turn": t}}} for fr, t in zip(frs, (5.0, 40.0, 10.0))]
+assert body.grips(Fin(), frs, {"lh": [(1.0, 2.0, None, 7)]}, {}, 1.0)[0]["turn"] == 10.0, "the median of its frames' turns"
 print("grips OK")
+
+# hand_fit(): how far the rock fit moved SAM's hand, a hand 5 cm above the floor brought down onto it
+G0 = np.array([[.1 * (i % 5), .05, .02 * (i // 5)] for i in range(21)])
+G0[20] = [0.0, .15, 0.0]
+G1 = G0.copy()
+G1[:20, 1] = body.TIP_R
+fit = body.hand_fit(rock, G0, G1, np.array([0, 0, .5, .2, 0, 0, -.4]), m, np.array([-.3, .15, 0]), np.array([-.6, .4, 0]), False)
+assert fit["tips"] == 4.2 and fit["after"] == 0.0 and abs(fit["turn"] - 28.6) < .1 and abs(fit["curl"] - 22.9) < .1, fit
+print("hand fits OK")
 
 # --- full-size clips: where one begins in the video (it's cut from the keyframe before it), and grab windows ---------
 import cv2  # noqa: E402
