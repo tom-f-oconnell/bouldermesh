@@ -269,4 +269,21 @@ for name in ("old_by_data", "remesh_untied", "inputs_check", "clip_sweep_once", 
              "roi_existing_meshes", "collapsed_existing_meshes"):
     assert followed(name), name
 print(f"threads OK: {len(targets)} looked at")
+# reads take no lock (q()): one goes on while the database's lock is held, a write waits for it
+import threading as _th  # noqa: E402
+import time  # noqa: E402
+held, let_go = _th.Event(), _th.Event()
+_th.Thread(target=lambda: (server._db_lock.acquire(), held.set(), let_go.wait(), server._db_lock.release()), daemon=True).start()
+held.wait()
+t0 = time.time()
+assert server.q("SELECT 1 AS x", one=True) == {"x": 1} and time.time() - t0 < 1, "a read waited for the lock"
+wrote = _th.Thread(target=lambda: server.q("CREATE TABLE IF NOT EXISTS lock_test(x)", write=True), daemon=True)
+wrote.start()
+wrote.join(0.3)
+assert wrote.is_alive(), "a write didn't wait for the lock"
+let_go.set()
+wrote.join(5)
+assert not wrote.is_alive()
+print("reads without the lock OK")
+
 print("ALL BACKGROUND TESTS PASSED")

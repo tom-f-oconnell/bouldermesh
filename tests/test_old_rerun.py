@@ -376,6 +376,29 @@ try:
     made("xc", now - 50, photos={"a.jpg": "s1"}, climb="x")
     got = server.old_by_data(log=lambda s: None)
     assert [(d["id"], d["newer"]) for d in got["decide"]] == [("xa", "xc")] and "fewer" in got["decide"][0]["why"], got
+    server.q("DELETE FROM meshes WHERE id='xc'", write=True)
+    # a newer one with photos it lacked, but not all of its own: to decide, not old
+    made("xe", now - 40, photos={"b.jpg": "s2", "e.jpg": "s5"}, climb="x")
+    got = server.old_by_data(log=lambda s: None)
+    assert server.q("SELECT old_data FROM meshes WHERE id='xa'", one=True)["old_data"] is None
+    assert ("xa", "xe") in [(d["id"], d["newer"]) for d in got["decide"]] and "not 1 photo of its own" in str(got["decide"]), got
+    server.q("DELETE FROM meshes WHERE id='xe'", write=True)
+    # a capture's mesh: never old by a newer one from web photos, even one holding all its photos; by a newer capture, yes
+    for cid in ("v",):
+        server.q("INSERT INTO climbs(id,source,source_id,url,name,created) VALUES(?,?,?,?,?,0)", cid, "mountainproject", cid, f"https://x/{cid}",
+                 f"Climb {cid}", write=True)
+    made("va", now - 30, photos={"k.jpg": "c1"}, climb="v")
+    (server.PROJECTS / "pva").mkdir(parents=True, exist_ok=True)
+    (server.PROJECTS / "pva" / server.CAPTURE_FILE).write_text("{}")
+    made("vb", now - 20, photos={"k.jpg": "c1", "w.jpg": "c2"}, boulder=json.dumps(["Rock2"]), places=("v",))
+    got = server.old_by_data(log=lambda s: None)
+    assert server.q("SELECT old_data FROM meshes WHERE id='va'", one=True)["old_data"] is None
+    assert "va" not in [d["id"] for d in got["decide"]], got
+    made("vc", now - 10, photos={"k.jpg": "c1", "l.jpg": "c3"}, climb="v")
+    (server.PROJECTS / "pvc").mkdir(parents=True, exist_ok=True)
+    (server.PROJECTS / "pvc" / server.CAPTURE_FILE).write_text("{}")
+    server.old_by_data(log=lambda s: None)
+    assert server.q("SELECT old_data FROM meshes WHERE id='va'", one=True)["old_data"] == "vc"
     print("old by data OK")
 
     # --- lowest priority overall: an area's own climbs, even another area's started by hand, go before any old one; old

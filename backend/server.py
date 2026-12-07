@@ -719,9 +719,18 @@ AREAS_SQL = re.compile(r"\b(campaign_items|campaigns|pools)\b|\b(INSERT\s+(OR\s+
 _areas_gen = 0
 
 
+READ_SQL = re.compile(r"\s*SELECT\b", re.I)   # a query that only reads: it takes no lock (q())
+
+
 def q(sql: str, *args, one=False, write=False):
+    """Run a statement on the database: rows (dicts; the first or None, with one), or with write the last row's id.
+
+    Writes, and anything that isn't a SELECT, take _db_lock, one at a time. A SELECT takes no lock: in WAL mode readers
+    never block, nor are blocked by, a writer, and the sqlite3 module lets go of Python's lock while a query runs. With
+    every query in turn, a visitor's few queries waited behind the background's (a mesh's beta took 15-40 s after a
+    deploy, Dec 7, 2026, the lock held 86% of the time)."""
     global _kinds_gen, _areas_gen
-    with _db_lock, db() as con:
+    with (contextlib.nullcontext() if not write and READ_SQL.match(sql) else _db_lock), db() as con:
         cur = con.execute(sql, args)
         if write:
             if BOULDERS_SQL.search(sql):
@@ -7316,14 +7325,17 @@ def _photo_set(mid: str) -> tuple[set[str] | None, str]:
 
 def _compare_made(a: str, b: str) -> tuple[str, str]:
     """Mesh a, against b, a newer one under the same rules of every climb a is of: ("old", why) if b was made from
-    photos a lacked (by inputs.json; without it, if a's photos are some of b's); else ("decide", why)."""
+    every photo a was and more (by inputs.json; without it, by name); else ("decide", why)."""
     pa, ka = _photo_set(a)
     pb, kb = _photo_set(b)
     if pa is None or pb is None:
         return "decide", "what it, or the newer one, was made from wasn't kept"
     if ka == kb == "sha1":
-        if pb - pa:
+        if pb - pa and pa <= pb:
             return "old", f"the newer one was made from {plural(len(pb - pa), 'photo')} it lacked"
+        if pb - pa:     # each has photos the other lacks: the newer one doesn't hold all this one shows
+            return "decide", (f"the newer one was made from {plural(len(pb - pa), 'photo')} it lacked, but not "
+                              f"{plural(len(pa - pb), 'photo')} of its own")
         if pb == pa:
             ra, rb = meshinputs.load(MESHES / a) or {}, meshinputs.load(MESHES / b) or {}
             differ = [f for f in OLD_DATA_FIELDS if ra.get(f) != rb.get(f)]
@@ -7339,9 +7351,16 @@ def _compare_made(a: str, b: str) -> tuple[str, str]:
         " (what they were made from wasn't kept)"
 
 
+def _is_capture(m: dict) -> bool:
+    """Whether a mesh was made from a phone app's capture (its project has CAPTURE_FILE)."""
+    src = m.get("source") or ""
+    return src.startswith("project:") and (PROJECTS / src[len("project:"):] / CAPTURE_FILE).is_file()
+
+
 def old_by_data(log=print) -> dict:
     """Which current meshes are old by data: a newer current mesh, made under the same rules (MESH_RULES), is of every climb
-    one is of (mesh_climbs()), and was made from photos it lacked (_compare_made()). Kept in meshes.old_data (the newer
+    one is of (mesh_climbs()), and was made from every photo it was and more (_compare_made()). A capture's mesh is only
+    ever old by another capture's, never by one made from web photos alone. Kept in meshes.old_data (the newer
     one's id): hidden from visitors' lists, tagged for editors, never made an older version or deleted. A mesh hidden as a
     failure is neither: it covers nothing (until Dec 2 it did, marking the real mesh it covered old). A pair that fits
     neither kind of old (the same photos and a different result, say) is to be decided on the admin page
@@ -7353,6 +7372,7 @@ def old_by_data(log=print) -> dict:
     rows = [m for m in q("SELECT id, name, source, rules, boulder, created, old_data FROM meshes m WHERE replaced_by IS NULL "
                          "AND hidden IS NULL AND source LIKE 'project:%' ORDER BY created") if not mesh_is_old(m)]
     climbs = {m["id"]: mesh_climbs(m["id"], m["boulder"]) for m in rows}
+    captures = {m["id"] for m in rows if _is_capture(m)}
     of: dict[str, list[dict]] = {}
     for m in rows:
         for c in climbs[m["id"]]:
@@ -7365,7 +7385,8 @@ def old_by_data(log=print) -> dict:
             continue
         first = next(iter(mine))
         newer = [b for b in of.get(first, []) if b["created"] > a["created"] and (b["rules"] or 0) == (a["rules"] or 0)
-                 and mine <= climbs[b["id"]] and not (is_rest(b["boulder"]) and rest_parent(b["boulder"]) == a["id"])]
+                 and mine <= climbs[b["id"]] and not (is_rest(b["boulder"]) and rest_parent(b["boulder"]) == a["id"])
+                 and (a["id"] not in captures or b["id"] in captures)]
         asks = []
         for b in sorted(newer, key=lambda b: -b["created"]):
             verdict = decided.get((a["id"], b["id"]))
