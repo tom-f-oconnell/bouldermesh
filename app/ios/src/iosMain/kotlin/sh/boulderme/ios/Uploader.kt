@@ -3,12 +3,14 @@ package sh.boulderme.ios
 import sh.boulderme.core.HoldReview
 import sh.boulderme.core.Retry
 import sh.boulderme.core.UploadState
+import platform.UIKit.UIApplication
+import platform.UIKit.UIBackgroundTaskInvalid
 
 /**
  * Sends captures to the server: a project of its own for each, its photos one at a time, then its record, then asks for
  * it to be meshed. What's been sent is written down as it goes, so that one cut off carries on from there when asked
- * again. All on the main thread, a step at a time as the server answers. Each thing sent that's cut off is sent again, a
- * few minutes at most (Retry), before the whole stops.
+ * again, or by itself as the app next starts (carryOn()). All on the main thread, a step at a time as the server
+ * answers. Each thing sent that's cut off is sent again, a few minutes at most (Retry), before the whole stops.
  */
 class Uploader(private val store: IosStore, private val api: IosApi) {
     companion object {
@@ -24,11 +26,50 @@ class Uploader(private val store: IosStore, private val api: IosApi) {
 
     fun busy(id: String) = id in running
 
+    /**
+     * The time iOS gives an app that leaves the screen with something to finish (about half a minute), asked for while
+     * any is being sent: one leaving the app briefly, to answer a message say, doesn't hold it up. Past that iOS
+     * suspends the app, and what was being sent is sent again when it's back (failed()).
+     */
+    private var spare = UIBackgroundTaskInvalid
+
+    private fun began(id: String): Boolean {
+        if (!running.add(id)) return false
+        keepSpare()
+        return true
+    }
+
+    /** Asked for again at each step once it's run out, so that it's there each time the app leaves the screen. */
+    private fun keepSpare() {
+        if (spare == UIBackgroundTaskInvalid && running.isNotEmpty())
+            spare = UIApplication.sharedApplication.beginBackgroundTaskWithName("upload") { spareEnds() }
+    }
+
+    private fun ended(id: String) { running.remove(id); tries.remove(id); if (running.isEmpty()) spareEnds() }
+
+    private fun spareEnds() {
+        if (spare == UIBackgroundTaskInvalid) return
+        UIApplication.sharedApplication.endBackgroundTask(spare)
+        spare = UIBackgroundTaskInvalid
+    }
+
+    /**
+     * Those cut off by the app being ended part way (begun, not finished, and not stopped for a reason of their own),
+     * carried on as it starts, once whether it's online is known.
+     */
+    fun carryOn() = Net.known {
+        if (store.token.isEmpty() || !Net.online) return@known
+        for (id in store.captureIds()) {
+            val u = store.upload(id) ?: continue
+            if (u.project != null && !u.done && u.note.isEmpty()) start(id)
+        }
+    }
+
     private fun say(id: String, text: String) { state[id] = text; onChange?.invoke() }
 
     private fun stop(id: String, why: String) {
         store.upload(id)?.let { store.saveUpload(id, it.copy(note = why)) }
-        running.remove(id); tries.remove(id)
+        ended(id)
         say(id, "Stopped: $why")
     }
 
@@ -44,8 +85,8 @@ class Uploader(private val store: IosStore, private val api: IosApi) {
     }
 
     fun start(id: String) {
-        if (!running.add(id)) return
-        val u = store.upload(id)
+        if (!began(id)) return
+        val u = store.upload(id)?.let { if (it.note.isEmpty()) it else it.copy(note = "").also { c -> store.saveUpload(id, c) } }
         if (u == null) return stop(id, "this capture's record is missing")
         if (store.photos(id).size < 3) return stop(id, "a mesh needs at least 3 photos")
         if (store.token.isEmpty()) return stop(id, "the server's editing token isn't set (Settings)")
@@ -71,7 +112,7 @@ class Uploader(private val store: IosStore, private val api: IosApi) {
     }
 
     /** The next thing still to send, then this again once it's gone. */
-    private fun next(id: String) { tries.remove(id); wifi(id) { step(id) } }
+    private fun next(id: String) { tries.remove(id); keepSpare(); wifi(id) { step(id) } }
 
     /** What's being sent again, after it was cut off. */
     private fun again(id: String) = wifi(id) { step(id) }
@@ -125,7 +166,7 @@ class Uploader(private val store: IosStore, private val api: IosApi) {
             }
             else -> {
                 store.saveUpload(id, u.copy(done = true, note = ""))
-                running.remove(id)
+                ended(id)
                 say(id, "Sent: the server is meshing it")
             }
         }

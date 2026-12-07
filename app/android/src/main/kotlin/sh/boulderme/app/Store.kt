@@ -34,6 +34,9 @@ class Store(context: Context) {
     var signInAsked: Boolean    // the first-opening prompt to sign in (SignInScreen) was left once: not shown again
         get() = prefs.getBoolean("sign_in_asked", false)
         set(v) = prefs.edit().putBoolean("sign_in_asked", v).apply()
+    var notificationsAsked: Boolean     // whether to show notifications was asked, as a capture was first sent: not again
+        get() = prefs.getBoolean("notifications_asked", false)
+        set(v) = prefs.edit().putBoolean("notifications_asked", v).apply()
     var guidesHidden: String    // the kinds of capture whose guide (CaptureGuide) isn't shown as one starts: "Don't show again"
         get() = prefs.getString("guides_hidden", "") ?: ""
         set(v) = prefs.edit().putString("guides_hidden", v).apply()

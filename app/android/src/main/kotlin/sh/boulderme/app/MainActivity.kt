@@ -7,6 +7,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -94,6 +95,18 @@ class MainActivity : ComponentActivity() {
 
     fun has(permission: String) = ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
 
+    /**
+     * Sends a capture (Uploader), asking once (Android 13 and later) to show notifications, where the one saying it's
+     * being sent appears: it's sent with the app out of sight either way.
+     */
+    fun upload(id: String) {
+        if (Build.VERSION.SDK_INT >= 33 && !has(Manifest.permission.POST_NOTIFICATIONS) && !store.notificationsAsked) {
+            store.notificationsAsked = true
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7)
+        }
+        Uploader.start(this, store, api, id)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = Store(this); store.applyUnits(); api = Api(store); sensors = PhoneSensors(this)
@@ -110,6 +123,7 @@ class MainActivity : ComponentActivity() {
             api.accountName()?.let { if (store.credit.isBlank()) store.credit = it }
             DebugSender.soon(store, api)        // the owner's capture traces not yet sent
         }.start()
+        if (!tryingOut) Uploader.carryOn(this, store, api)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
               CompositionLocalProvider(LocalTopHalf provides topHalf) {

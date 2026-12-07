@@ -48,6 +48,7 @@ fun rootViewController(): UIViewController {
     running = app to home
     val nav = UINavigationController(rootViewController = home.screen)
     val args = NSUserDefaults.standardUserDefaults
+    if (args.stringForKey("screen") == null) app.uploader.carryOn()     // not in app/ci/screens-ios.sh's tries
     when (args.stringForKey("screen")) {
         "browse" -> nav.pushViewController(Browse(app, getFirst = args.boolForKey("get")).screen, animated = false)
         "settings" -> nav.pushViewController(Settings(app).screen, animated = false)

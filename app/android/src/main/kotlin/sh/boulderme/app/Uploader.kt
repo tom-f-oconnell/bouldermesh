@@ -1,5 +1,6 @@
 package sh.boulderme.app
 
+import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -12,12 +13,11 @@ import sh.boulderme.core.HoldReview
 import sh.boulderme.core.Retry
 import java.io.File
 import java.io.IOException
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Sends captures to the server: a project of its own for each, its photos one at a time, then its record, then asks for
  * it to be meshed. What's been sent is written down as it goes (Store.Upload), so that one cut off (no signal, the app
- * closed) carries on from there when asked again. Each thing sent that's cut off is sent again, a few minutes at most
+ * closed) carries on from there when asked again, or by itself when the app is next opened (carryOn()). Each thing sent that's cut off is sent again, a few minutes at most
  * (Retry), before the whole stops.
  */
 object Uploader {
@@ -27,14 +27,31 @@ object Uploader {
     /** What each capture being sent is doing, in words, by its id. */
     val state = MutableStateFlow<Map<String, String>>(emptyMap())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val running = ConcurrentHashMap.newKeySet<String>()
+    /** The ids of those being sent. */
+    val sending = MutableStateFlow<Set<String>>(emptySet())
 
-    fun busy(id: String) = id in running
+    fun busy(id: String) = id in sending.value
 
     private fun say(id: String, text: String) = state.update { it + (id to text) }
 
-    fun start(store: Store, api: Api, id: String) {
-        if (!running.add(id)) return
+    /**
+     * Those cut off by the app being ended part way (begun, not finished, and not stopped for a reason of their own),
+     * carried on when it's opened again.
+     */
+    fun carryOn(context: Context, store: Store, api: Api) {
+        if (store.token.isEmpty() || !store.online()) return
+        for (id in store.captureIds()) {
+            val u = store.upload(id) ?: continue
+            if (u.project != null && !u.done && u.note.isEmpty()) start(context, store, api, id)
+        }
+    }
+
+    /** Sends it, kept going with the app out of sight by UploadService. */
+    fun start(context: Context, store: Store, api: Api, id: String) {
+        var added = false
+        sending.update { if (id in it) it else { added = true; it + id } }
+        if (!added) return
+        UploadService.keep(context.applicationContext)
         scope.launch {
             // before each thing sent: if it's to go only over Wi-Fi, until there's one, then on with what it was doing
             suspend fun wifi() {
@@ -62,7 +79,7 @@ object Uploader {
                     }
                 }
             }
-            var u = store.upload(id)
+            var u = store.upload(id)?.let { if (it.note.isEmpty()) it else it.copy(note = "").also { c -> store.saveUpload(id, c) } }
             try {
                 if (u == null) throw IOException("this capture's record is missing")
                 val dir = store.captureDir(id)
@@ -123,7 +140,7 @@ object Uploader {
                 u?.let { store.saveUpload(id, it.copy(note = why)) }
                 say(id, "Stopped: $why")
             } finally {
-                running.remove(id)
+                sending.update { it - id }
             }
         }
     }

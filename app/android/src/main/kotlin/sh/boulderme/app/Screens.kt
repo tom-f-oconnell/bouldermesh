@@ -289,7 +289,7 @@ fun HomeScreen(a: MainActivity, go: (Screen) -> Unit) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (meshed != null && kept) OutlinedButton(onClick = { go(Screen.Viewer(meshed, u.name)) }) { Text("View") }
                         if (!u.done && !u.recordSent && unchecked[id] == true) Button(onClick = { go(Screen.Holds(id)) }) { Text("Check its holds") }
-                        else if (!u.done) Button(enabled = !Uploader.busy(id), onClick = { Uploader.start(a.store, a.api, id) }) { Text(if (u.sent.isEmpty()) "Upload" else "Carry on") }
+                        else if (!u.done) Button(enabled = !Uploader.busy(id), onClick = { a.upload(id) }) { Text(if (u.sent.isEmpty()) "Upload" else "Carry on") }
                         TextButton(enabled = !Uploader.busy(id), onClick = { removing = id }) { Text("Delete") }
                     }
                 }
@@ -805,7 +805,7 @@ fun DoneScreen(a: MainActivity, id: String, go: (Screen) -> Unit) {
             if (unchecked > 0) Text("Check the ones the app found before uploading: they're only its guesses.", color = WARN)
             OutlinedButton(onClick = { go(Screen.Holds(id)) }) { Text(if (unchecked > 0) "Check its holds" else "Look at its holds again") }
         }
-        if (!u.done) Button(enabled = !Uploader.busy(id) && u.photos >= 3 && unchecked == 0, onClick = { Uploader.start(a.store, a.api, id) }) { Text(if (u.sent.isEmpty()) "Upload now" else "Carry on uploading") }
+        if (!u.done) Button(enabled = !Uploader.busy(id) && u.photos >= 3 && unchecked == 0, onClick = { a.upload(id) }) { Text(if (u.sent.isEmpty()) "Upload now" else "Carry on uploading") }
         Text("Uploading publishes them under CC BY 4.0, credited to ${a.store.credit.ifBlank { "nobody by name (set one in Settings)" }}.", style = MaterialTheme.typography.bodySmall)
         if (a.store.token.isEmpty()) Text("Uploading needs the site's editing token: see Settings.", color = WARN)
         ReopenButton(a, id, u, go)
