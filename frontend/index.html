@@ -1356,6 +1356,24 @@ const thumbMode = new URLSearchParams(location.search).get('thumb'), thumbFit = 
 // a link's embed, in another site's page (the loader before Leaflet's script): the view alone, never an editor's, with
 // what the server put over it, opening its link's mesh once that's pressed
 const embedMode = /^\/embed\/[cbm]\//.test(location.pathname);
+// A page shown from the browser's copy without asking the server (a tab Chrome restores after a crash, Back, or one
+// kept whole in its back/forward cache) may be from before a deploy: loaded again at once if the server's is newer,
+// once a build (sessionStorage, so a server still sending the old never loops it). For everyone; the owner's tabs also
+// get a Reload button for deploys while open (checkBuild())
+async function reloadIfOld(){
+  if (!PAGE_BUILD || thumbMode) return;
+  try {
+    const { build } = await (await fetch('/api/page-build', { cache: 'no-store' })).json();
+    if (!build || build === PAGE_BUILD || sessionStorage.getItem('bm_reloaded_for') === build) return;
+    sessionStorage.setItem('bm_reloaded_for', build);
+    location.reload();
+  } catch {}
+}
+{
+  const nav = performance.getEntriesByType('navigation')[0];
+  if (nav && (nav.type === 'back_forward' || nav.transferSize === 0)) reloadIfOld();
+  addEventListener('pageshow', e => { if (e.persisted) reloadIfOld(); });
+}
 // what a button that would change something says on a copy of the site this browser can't change, in place of
 // what it would do
 function viewOnlyNote(){
@@ -5216,7 +5234,7 @@ try {
     lowerBudget(tried.gpu, 'the page went as more detail came');
   }, 0);
 } catch {}
-addEventListener('pagehide', () => { try { localStorage.removeItem(DETAIL_TRY); } catch {} });
+addEventListener('pagehide', () => { tileMarkDrop(); try { localStorage.removeItem(DETAIL_TRY); } catch {} });
 // Chrome on Android says how it's connected, and whether data saving is on; elsewhere the preview's speed decides
 const slowLink = () => { const c = navigator.connection; return !!c && (c.saveData || ['slow-2g', '2g', '3g'].includes(c.effectiveType)); };
 // Bytes a second, as the preview's files came (the browser's timings of them), or if it didn't time them, as fast as
@@ -5656,7 +5674,13 @@ async function openTileStore(){
 }
 // {mesh id: {key: its version's, bytes, files, used: when last opened, done: its whole tree kept}}
 let storeIndex = {}; try { storeIndex = JSON.parse(localStorage.getItem(STORE_INDEX) || '{}') || {}; } catch {}
-const saveStoreIndex = () => { try { localStorage.setItem(STORE_INDEX, JSON.stringify(storeIndex)); } catch {} };
+// kept a second or two after the last change, not at each tile's file: a site that changes its storage often has
+// Chrome put off writing it to disk, so a crash then loses the settings changed meanwhile too
+let storeIndexTimer = 0;
+const writeStoreIndex = () => { clearTimeout(storeIndexTimer); storeIndexTimer = 0; try { localStorage.setItem(STORE_INDEX, JSON.stringify(storeIndex)); } catch {} };
+const saveStoreIndex = () => { if (!storeIndexTimer) storeIndexTimer = setTimeout(writeStoreIndex, 2000); };
+addEventListener('pagehide', () => { if (storeIndexTimer) writeStoreIndex(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden && storeIndexTimer) writeStoreIndex(); });
 async function storeMost(){
   const most = smallDevice() ? STORE_MOST.small : STORE_MOST.other;
   const quota = (await navigator.storage?.estimate?.().catch(() => null))?.quota || 0;
@@ -5916,6 +5940,7 @@ function stopTiles(){
   tiling = null;
   clearTimeout(st.timer); clearTimeout(st.paced); clearTimeout(st.retry); clearTimeout(st.pre?.timer); clearTimeout(st.waitT);
   sendTiles(st, 'end');
+  tileMarkDrop();
   try { if (JSON.parse(localStorage.getItem(DETAIL_TRY) || 'null')?.tiles) localStorage.removeItem(DETAIL_TRY); } catch {}
   tileHud(null);
   for (const n of st.nodes.values()) dropTile(n);
@@ -5997,10 +6022,26 @@ function tileTally(st){
   const held = tileHeld(st), s = st.stats;
   s.held = held; s.peak = Math.max(s.peak, held + st.incoming);
   st.d.gpu = held + st.incoming;
-  try { localStorage.setItem(DETAIL_TRY, JSON.stringify({ gpu: held + st.incoming, t: Date.now(), mesh: st.d.id, view: st.d.view, tiles: tileSummary(st) })); } catch {}
+  tileMarkSet({ gpu: held + st.incoming, t: Date.now(), mesh: st.d.id, view: st.d.view, tiles: tileSummary(st) });
   tileHud(st);
   if (performance.now() - (s.sentAt || st.began) > 120e3 && (s.peak !== s.sentPeak || st.q.steady !== s.sentSteady)) sendTiles(st, 'progress');
 }
+// DETAIL_TRY as tiles come and go: written at once when what's held grew a tenth past what it last said (what a crash
+// needs: the most held), else at most every 3 s (the newest), not at each tile, as a site that changes its storage often
+// has Chrome put off writing it to disk, so that a crash loses the settings changed meanwhile too
+let tileMark = null, tileMarkAt = 0, tileMarkTimer = 0, tileMarkGpu = 0;
+function tileMarkWrite(){
+  clearTimeout(tileMarkTimer); tileMarkTimer = 0; tileMarkAt = performance.now(); tileMarkGpu = tileMark.gpu;
+  try { localStorage.setItem(DETAIL_TRY, JSON.stringify(tileMark)); } catch {}
+}
+function tileMarkSet(m){
+  tileMark = m;
+  if (m.gpu > tileMarkGpu * 1.1) return tileMarkWrite();
+  if (tileMarkTimer) return;
+  const wait = tileMarkAt + 3000 - performance.now();
+  if (wait <= 0) tileMarkWrite(); else tileMarkTimer = setTimeout(tileMarkWrite, wait);
+}
+function tileMarkDrop(){ clearTimeout(tileMarkTimer); tileMarkTimer = 0; tileMarkGpu = 0; }
 // What the tiles came to, for a report (sendTiles()) or a dropped page's (DETAIL_TRY)
 function tileSummary(st){
   const s = st.stats, ms = [...s.ms].sort((a, b) => a - b), MB = n => Math.round(n / 1e6);
