@@ -452,7 +452,7 @@ class Settings(private val app: App) : Form("Settings") {
             app.store.downloadWifiOnly = !app.store.downloadWifiOnly; rebuild()
         }
         button(if (app.store.uploadWifiOnly) "Sending captures: only over Wi-Fi" else "Sending captures: over Wi-Fi or mobile data", Look.PLAIN) {
-            app.store.uploadWifiOnly = !app.store.uploadWifiOnly; rebuild()
+            app.store.uploadWifiOnly = !app.store.uploadWifiOnly; app.uploader.wifiChanged(); rebuild()
         }
         text("Only over Wi-Fi waits for one (not a phone's hotspot), and carries on by itself once there's one, while the app is open.", UIColor.secondaryLabelColor, small = true)
         text("Get the meshes of your captures once they're meshed:")

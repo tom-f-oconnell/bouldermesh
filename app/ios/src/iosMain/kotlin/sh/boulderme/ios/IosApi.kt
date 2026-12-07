@@ -50,14 +50,9 @@ class IosApi(private val store: IosStore) {
     /** As call(), also answering the HTTP status (0: none came); `got` is told how many bytes have come, a few times a second. */
     private fun fetch(path: String, method: String = "GET", body: NSData? = null, type: String? = null, timeout: Double = 120.0,
                       got: ((Long) -> Unit)? = null, done: (ByteArray?, String?, Int) -> Unit) {
-        val url = NSURL.URLWithString(store.server + path)
-        if (url == null) { lastStatus = -1; done(null, "the server's address isn't one", 0); return }
-        val req = NSMutableURLRequest.requestWithURL(url)
-        req.setHTTPMethod(method)
+        val req = request(path, method, type)
+        if (req == null) { lastStatus = -1; done(null, "the server's address isn't one", 0); return }
         req.setTimeoutInterval(timeout)
-        req.setValue("BoulderMeshApp/${IosStore.VERSION} (iOS)", forHTTPHeaderField = "User-Agent")
-        if (store.token.isNotEmpty()) req.setValue("Bearer ${store.token}", forHTTPHeaderField = "Authorization")
-        if (type != null) req.setValue(type, forHTTPHeaderField = "Content-Type")
         if (body != null) req.setHTTPBody(body)
         var watch: platform.Foundation.NSTimer? = null
         val task = NSURLSession.sharedSession.dataTaskWithRequest(req) { data, response, error ->
@@ -65,7 +60,7 @@ class IosApi(private val store: IosStore) {
             val bytes = data?.toBytes() ?: ByteArray(0)
             val why = when {
                 error != null -> error.localizedDescription
-                code !in 200..299 -> runCatching { json.parseToJsonElement(bytes.decodeToString()).jsonObject["error"]?.jsonPrimitive?.content }.getOrNull() ?: "the server answered $code"
+                code !in 200..299 -> refusal(code, bytes)
                 else -> null
             }
             dispatch_async(dispatch_get_main_queue()) { watch?.invalidate(); lastStatus = if (error != null) 0 else code; if (why == null) done(bytes, null, code) else done(null, why, code) }
@@ -73,6 +68,21 @@ class IosApi(private val store: IosStore) {
         if (got != null) watch = platform.Foundation.NSTimer.scheduledTimerWithTimeInterval(0.25, repeats = true) { _ -> got(task.countOfBytesReceived) }
         task.resume()
     }
+
+    /** A request to the server's `path`, as the app makes them (its name, the token); null if the server's address isn't one. */
+    fun request(path: String, method: String = "GET", type: String? = null): NSMutableURLRequest? {
+        val url = NSURL.URLWithString(store.server + path) ?: return null
+        val req = NSMutableURLRequest.requestWithURL(url)
+        req.setHTTPMethod(method)
+        req.setValue("BoulderMeshApp/${IosStore.VERSION} (iOS)", forHTTPHeaderField = "User-Agent")
+        if (store.token.isNotEmpty()) req.setValue("Bearer ${store.token}", forHTTPHeaderField = "Authorization")
+        if (type != null) req.setValue(type, forHTTPHeaderField = "Content-Type")
+        return req
+    }
+
+    /** Why the server refused (an answer other than 2xx): its own words, else its status. */
+    fun refusal(code: Int, bytes: ByteArray): String =
+        runCatching { json.parseToJsonElement(bytes.decodeToString()).jsonObject["error"]?.jsonPrimitive?.content }.getOrNull() ?: "the server answered $code"
 
     /** As fetch(), for what's only got (the same however often it's asked): again while it's cut off (Retry), waiting between. */
     private fun fetchAgain(path: String, timeout: Double = 120.0, got: ((Long) -> Unit)? = null, k: Int = 0, done: (ByteArray?, String?, Int) -> Unit) {
@@ -181,12 +191,6 @@ class IosApi(private val store: IosStore) {
     fun createProject(name: String, done: (String?, String?) -> Unit) =
         post("/api/projects", "{\"name\":${quoted(name)}}") { obj, why -> val id = obj?.get("id")?.jsonPrimitive?.content; if (id != null) done(id, null) else done(null, why ?: "the server made no project") }
 
-    /** One photo, as a form upload. Answers why it failed, or null. */
-    fun uploadPhoto(project: String, path: String, name: String, done: (String?) -> Unit) = uploadTo("/api/projects/$project/photos", path, name, done)
-
-    /** A frame of the scenery round the rock (CaptureFlow's grab), kept apart from the photos it's meshed from. */
-    fun uploadScenery(project: String, path: String, name: String, done: (String?) -> Unit) = uploadTo("/api/projects/$project/scenery", path, name, done)
-
     /** All the scenery's frames are there: the server fits the backdrop once its mesh is made. */
     fun sceneryDone(project: String, done: (String?) -> Unit) = post("/api/projects/$project/scenery/done", "{}") { obj, why -> done(if (obj != null) null else why ?: "it wasn't taken") }
     /** Which of the areas close by an upload is in (UploadArea.choices[k]), as its uploader says. */
@@ -195,17 +199,19 @@ class IosApi(private val store: IosStore) {
     /** Whether an upload's gym is a public one (UploadGym.ask), as its uploader says. */
     fun answerGym(project: String, public: Boolean, done: (String?) -> Unit) = post("/api/projects/$project/gym", "{\"public\": $public}") { obj, why -> done(if (obj != null) null else why) }
 
-    private fun uploadTo(route: String, path: String, name: String, done: (String?) -> Unit) {
-        val file = NSData.dataWithContentsOfFile(path)
-        if (file == null) { lastStatus = -1; done("$name can't be read"); return }
+    /**
+     * A request sending the JPEG at `path` (photos or scenery: `route`) as a form, as the server takes them, and the
+     * form's body, for writing to a file of its own (Sending); null if it can't be read.
+     */
+    fun form(route: String, path: String, name: String): Pair<NSMutableURLRequest, NSData>? {
+        val file = NSData.dataWithContentsOfFile(path) ?: return null
         val boundary = "----bouldermesh${name.hashCode().toUInt()}${file.length}"
+        val req = request(route, "POST", "multipart/form-data; boundary=$boundary") ?: return null
         val body = NSMutableData()
         body.appendData("--$boundary\r\nContent-Disposition: form-data; name=\"photos\"; filename=\"$name\"\r\nContent-Type: image/jpeg\r\n\r\n".encodeToByteArray().toData())
         body.appendData(file)
         body.appendData("\r\n--$boundary--\r\n".encodeToByteArray().toData())
-        call(route, "POST", body, "multipart/form-data; boundary=$boundary") { bytes, why ->
-            done(if (bytes == null) why ?: "it wasn't sent" else if (name !in bytes.decodeToString()) "the server didn't keep $name" else null)
-        }
+        return req to body
     }
 
     /** The points the phone's tracking found during the capture, as CaptureFlow.points() wrote them. Answers why it failed, or null. */

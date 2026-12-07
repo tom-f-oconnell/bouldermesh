@@ -10,6 +10,12 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         return true
     }
+
+    // iOS sending captures' photos for the app (Sending.kt) has news of them: it wakes or starts the app to hear it
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        MainKt.backgroundEvents(identifier: identifier, done: completionHandler)
+    }
 }
 
 class SceneDelegate: UIResponder, UIWindowSceneDelegate {

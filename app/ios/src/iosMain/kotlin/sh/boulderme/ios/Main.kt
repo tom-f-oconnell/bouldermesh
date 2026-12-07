@@ -29,6 +29,21 @@ class App {
     init { store.applyUnits(); Net.onWifi }     // the units lengths are said in; and starts watching the network, so that it's known before it's asked
 }
 
+private var made: App? = null
+
+/** The app's one App: made by its first screen, or as iOS wakes it in the background to hear of uploads (backgroundEvents()). */
+fun app(): App = made ?: run { Crashes.watch(); App().also { made = it } }
+
+/**
+ * iOS woke the app (perhaps started it, with no screen) to hear how what it handed over to send went (Sending): `done`
+ * once all of it's been heard. From AppDelegate.swift.
+ */
+fun backgroundEvents(identifier: String, done: () -> Unit) {
+    if (identifier != Sending.SESSION) return done()
+    app()       // its Uploader, to carry on with what's heard
+    Sending.woken(done)
+}
+
 /**
  * The app's first screen, in its navigation: what the Swift side shows in its window.
  *
@@ -41,8 +56,7 @@ class App {
  * `-sign_in_asked NO`, which shows the first opening's prompt to sign in).
  */
 fun rootViewController(): UIViewController {
-    Crashes.watch()
-    val app = App()
+    val app = app()
     app.sensors.start()
     val home = Home(app)
     running = app to home

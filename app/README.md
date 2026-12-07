@@ -41,6 +41,8 @@ phone yet**: see [What's been checked](#whats-been-checked).
    little softer to look at, and what suits a pole, hanging off the wall or a gym's soft mats; *strict* for the
    sharpest photos; *off* takes at once.
 5. **Finish**, then *Upload* once you have signal. The server meshes your photos together with the mesh's own.
+   It goes on with the app out of sight or the screen off (Android shows a notification while it's sending), and one
+   cut off carries on by itself when the app is next opened.
    Missed the scenery or the panorama? While you're still at the rock and nothing is sent, *Add more* on the capture
    carries it on: the turn on the spot again (the panorama), line up again, then 8 or so photos of the rock before
    *Scenery*, as they place this visit's frames on the mesh.
