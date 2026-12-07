@@ -19033,6 +19033,7 @@ def link_contribution(pid: str) -> None:
 #   queued_at, how  when the climb was asked to be meshed again, and how (reprocess_whole()'s words)
 #   done, mesh, placed  when a mesh made from them was found, which, and how many of them it placed
 #   gave_up      when it stopped being watched, with no such mesh after ADDITION_DAYS
+#   quiet        sent again with nothing new: the mesh found isn't told of
 ADDING, ADDED = "adding", "added"     # a project's status: approved and to be added to its climb; added
 ADDITION_DAYS = 7
 _additions_lock = threading.Lock()
@@ -19118,9 +19119,10 @@ def add_to_climb(proj: dict, state: dict) -> str:
         state["done"], state["mesh"], state["placed"] = time.time(), found[0], found[1]
         state.pop("wait", None)
         append_log(pid, f"its climb's mesh was made again with them: {found[1]} of {len(state['names'])} placed in mesh {found[0]}")
-        tell(f"{climb['name']} meshed again", f"{climb['name']}'s mesh was made again with the {plural(len(state['names']), 'photo')} "
-             f"{who or 'the owner'} added: {found[1]} of them placed.", ["white_check_mark"],
-             **({"click": f"{SITE_URL.rstrip('/')}/m/{found[0]}"} if SITE_URL else {}))
+        if not state.pop("quiet", None):
+            tell(f"{climb['name']} meshed again", f"{climb['name']}'s mesh was made again with the {plural(len(state['names']), 'photo')} "
+                 f"{who or 'the owner'} added: {found[1]} of them placed.", ["white_check_mark"],
+                 **({"click": f"{SITE_URL.rstrip('/')}/m/{found[0]}"} if SITE_URL else {}))
         return ADDED
     if not state.get("queued_at"):
         boulder = boulder_of(climb["area_path"])
@@ -19205,6 +19207,11 @@ def addition_merge(proj: dict, state: dict, climb: dict, who: str | None) -> boo
         (PROJECTS / hp / "sources.json").write_text(json.dumps({**mine, "files": files}))
     except Exception as e:  # noqa: BLE001 - they're still its photos, named as uploads
         append_log(pid, f"recording where its photos came from failed ({type(e).__name__}: {e})")
+    if not joined and state.get("merged") and set(taken.values()) <= set(state.get("names") or []):
+        # sent again with nothing new: the mesh made from them is looked for as before, not the climb meshed again
+        append_log(pid, f"sent again with no new photos: all of them are in {climb['name']}'s own already")
+        state["told"] = state["quiet"] = time.time()    # nothing new to tell the owner's phone of
+        return True
     state.update(merged=time.time(), harvest=hp, names=sorted(set(state.get("names") or []) | set(taken.values())))
     append_log(pid, f"{plural(len(joined), 'photo')} added to {climb['name']}'s own (project {hp})")
     append_log(hp, f"-- {plural(len(joined), 'photo')} added by {who or 'the owner'} (project {pid}, \"{proj['name']}\")")
@@ -19212,15 +19219,19 @@ def addition_merge(proj: dict, state: dict, climb: dict, who: str | None) -> boo
 
 
 def addition_mesh(climb: dict, state: dict) -> tuple[str, int] | None:
-    """The newest current mesh of a climb (its own, its boulder's, or one it's linked to) made since photos were added
-    to it and given any of them (its inputs.json says): its id, and how many of them it placed. None if there's none yet."""
+    """The newest current mesh of a climb (its own, its boulder's, or one it's linked to) given any of the photos added
+    to it (its inputs.json says) and made since they were added, or given all of them, whenever it was made (as when
+    they're sent again with nothing new, after a mesh with them all): its id, and how many of them it placed. None if
+    there's none yet."""
     if not state.get("merged"):
         return None
     ours, boulder = set(state.get("names") or []), boulder_of(climb["area_path"])
-    for m in q("SELECT id FROM meshes WHERE created>? AND replaced_by IS NULL AND (source=? OR boulder=? OR id IN "
-               "(SELECT mesh_id FROM mesh_links WHERE climb_id=?)) ORDER BY created DESC", state["merged"], f"project:{state['harvest']}",
+    for m in q("SELECT id, created FROM meshes WHERE replaced_by IS NULL AND (source=? OR boulder=? OR id IN "
+               "(SELECT mesh_id FROM mesh_links WHERE climb_id=?)) ORDER BY created DESC", f"project:{state['harvest']}",
                boulder or "-", climb["id"]):
         given = ((meshinputs.load(MESHES / m["id"]) or {}).get("photos") or {}).get("files") or {}
+        if m["created"] <= state["merged"] and not (ours and ours <= set(given)):
+            continue
         record = _read_json(MESHES / m["id"] / provenance.FILE) or {}
         used = {p.get("file") for p in record.get("photos") or []}
         if ours & set(given) or ours & used:

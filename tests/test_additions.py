@@ -113,6 +113,34 @@ with tempfile.TemporaryDirectory() as tmp:
         soon(lambda: len(ups()) == 4 and mine()[0]["adding"]["mesh"] not in (None, done["adding"]["mesh"]), "meshed again with the later one")
         print("sent again with more OK")
 
+        # --- sent again with nothing new: the mesh with them all is found again, and the climb isn't meshed again
+        latest = mine()[0]["adding"]["mesh"]
+        made = lambda: sqlite3.connect(tmp / "data" / "bouldermesh.sqlite").execute(     # noqa: E731
+            "SELECT COUNT(*) FROM meshes WHERE source=?", (f"project:{hp}",)).fetchone()[0]
+        before = made()
+        st, _, again = req(B, "POST", f"/api/projects/{pid}/reconstruct", headers=ANA)
+        assert st == 202 and again["queued"], again
+        row = soon(lambda: (lambda r: r if r["adding"]["mesh"] else None)(mine()[0]), "the mesh with them all found again", 30)
+        assert row["adding"]["mesh"] == latest and row["status"] == "added", row
+        time.sleep(3)
+        assert made() == before and "meshed again from" not in req(B, "GET", f"/api/projects/{pid}", headers=ANA)[2]["log"].split("no new photos")[1], "not meshed again"
+        # as left by a send of nothing new before that was so (the Falcon V5, Dec 5): added after the mesh with them all
+        con = sqlite3.connect(tmp / "data" / "bouldermesh.sqlite")
+        was = con.execute("SELECT adding FROM projects WHERE id=?", (pid,)).fetchone()[0]
+        state = json.loads(was)
+        for k in ("done", "mesh", "placed"):
+            state.pop(k)
+        state.update(merged=time.time(), queued_at=time.time())
+        con.execute("UPDATE projects SET adding=? WHERE id=?", (json.dumps(state), pid))
+        con.commit()
+        con.close()
+        assert soon(lambda: mine()[0]["adding"]["mesh"], "the mesh with them all, made before they were last added", 30) == latest
+        con = sqlite3.connect(tmp / "data" / "bouldermesh.sqlite")     # as it was, for taking them out below
+        con.execute("UPDATE projects SET adding=? WHERE id=?", (was, pid))
+        con.commit()
+        con.close()
+        print("sent again with nothing new OK")
+
         # --- an account whose uploads are approved as they come: added without the owner
         BO = account("Bo", "uploader")
         bp = req(B, "POST", "/api/projects", {"name": "Bo's", "climb_id": cid, "into_climb": True}, BO)[2]["id"]
