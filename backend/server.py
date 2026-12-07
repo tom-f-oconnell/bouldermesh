@@ -1628,6 +1628,8 @@ def pooled_same(proj: dict, boulder: str) -> bool:
         return False
     if {c["id"]: sorted(climb_harvests(c["id"])) for c in boulder_climbs(boulder)} != then:
         return False
+    if contributions_unpooled(record, boulder):
+        return False
     for h in {h for hs in then.values() for h in hs}:
         photos = PROJECTS / h / "photos"
         if photos_away(h):      # offloaded to the backup, as they were
@@ -1638,6 +1640,35 @@ def pooled_same(proj: dict, boulder: str) -> bool:
         except OSError:
             return False
     return True
+
+
+_contributed = {"at": 0.0, "ids": frozenset()}
+
+
+def contributed_climbs() -> frozenset:
+    """The climbs any upload or capture is of (a superset of those with contribution_projects()), in one query, kept for
+    a minute: for looking over every mesh (mesh_tiers())."""
+    if time.time() - _contributed["at"] > 60:
+        rows = q("SELECT climb_id FROM projects WHERE kind='user' AND climb_id IS NOT NULL UNION SELECT l.climb_id FROM mesh_links l "
+                 "JOIN meshes m ON m.id=l.mesh_id JOIN projects p ON m.source='project:'||p.id WHERE p.kind='user'")
+        _contributed.update(at=time.time(), ids=frozenset(r["climb_id"] for r in rows))
+    return _contributed["ids"]
+
+
+def contributions_unpooled(record: dict, boulder: str | None = None, climbs: list[str] | None = None) -> int:
+    """How many own photos (own_contributed()) of its climbs' uploads and captures (contribution_projects()) a boulder's
+    or pool's pooling (its climbs.json record) didn't take: all of those of one it didn't pool, and those added to one
+    since. Its climbs: boulder's, else climbs, else the record's. One pooled before Dec 7, 2026 took none."""
+    then = record.get("contributed_photos") or {}
+    ids = [c["id"] for c in boulder_climbs(boulder)] if boulder else climbs if climbs is not None else [c["id"] for c in record.get("climbs") or []]
+    some = contributed_climbs()
+    ids = [c for c in ids if c in some]
+    if not ids:
+        return 0
+    withheld, n = withheld_projects(), 0
+    for p in dict.fromkeys(p for cid in ids for p in contribution_projects(cid, withheld)):
+        n += len(set(own_contributed(p)) - set(then.get(p) or []))
+    return n
 
 
 def boulder_area_work(boulder: str) -> list[dict]:
@@ -7546,6 +7577,7 @@ def inputs_record(pid: str, log=None) -> dict | None:
             rec["leaf"] = pool_leaf(proj["boulder"])
             rec["leaf_kind"] = leaf_kind(rec["leaf"]) or "unread"
             rec["climbs"], rec["pooled"] = _climbs_pooled(pdir), _pooled_names(pdir)
+            rec["contributed"] = (_read_json(pdir / CLIMBS_FILE) or {}).get("contributed_photos") or {}
             if kind == "pool":
                 rec["pool"] = sorted(rec["climbs"]) if rec["climbs"] is not None else None
             for f in ("climbs", "pooled", "pool"):
@@ -8016,7 +8048,10 @@ def _new_photos(rec: dict, mesh_made: float) -> int | None:
         files = (rec.get("photos") or {}).get("files")
         if files is None or not pid or photos_away(pid):
             return None
-        return len({p.name for p in meshinputs.photos_in(PROJECTS / pid / "photos")} - set(files))
+        n = len({p.name for p in meshinputs.photos_in(PROJECTS / pid / "photos")} - set(files))
+        if q("SELECT 1 FROM projects WHERE id=? AND kind='user'", pid, one=True):    # an upload's or capture's: and its climbs' harvests'
+            n += unfed(pid)
+        return n
     if kind in ("boulder", "pool"):
         then = rec.get("climbs")
         if then is None:
@@ -8040,7 +8075,8 @@ def _new_photos(rec: dict, mesh_made: float) -> int | None:
                                  for p in meshinputs.photos_in(folder))
                 except OSError:
                     continue
-        return n
+        # uploads and captures of its climbs: their own photos it didn't pool
+        return n + contributions_unpooled({"contributed_photos": rec.get("contributed") or {}}, climbs=sorted(climbs))
     return None
 
 
@@ -8244,7 +8280,13 @@ def queue_remakes(mids: list[str], tier: str, add: bool = False) -> dict:
         kind, pid = rec.get("kind"), rec.get("project")
         share = (rec.get("roi") or {}).get("share")
         rank = ROI_URGENT_RANK if tier == "roi" and share is not None and share > roicrop.URGENT else REMAKE_RANKS[tier]
-        proj = q("SELECT boulder FROM projects WHERE id=?", pid, one=True) if pid else None
+        proj = q("SELECT boulder, kind FROM projects WHERE id=?", pid, one=True) if pid else None
+        if tier == "new_data" and proj and proj["kind"] == "user":     # an upload's or capture's: its climbs' harvests added
+            if unfed(pid) and queue_feed(pid, note):
+                out["queued"] += 1
+            else:
+                out["busy"] += 1
+            continue
         adding = tier == "new_data" and add and (MESHES / mid / reconstruction.FEATURES_FILE).is_file() or tier == "new_data" and add \
             and offload_mod.away(q, f"meshes/{mid}/{reconstruction.FEATURES_FILE}")
         if kind in ("climb", "other"):
@@ -10041,22 +10083,32 @@ def run_boulder(pid: str, resume: bool = False, fetch: bool = True, keep_better:
                 shutil.rmtree(pdir / partial, ignore_errors=True)
             (pdir / "photos").mkdir()
             record = []
+            withheld, given = withheld_projects(), {}
             for c in climbs:
                 harvests = climb_harvests(c["id"])
                 own = set().union(*(viewpoints.own_photos(PROJECTS / h) for h in harvests))
-                record.append({"id": c["id"], "name": c["name"], "grade": c["grade"], "projects": harvests, "own": sorted(own)})
+                mine = [p for p in contribution_projects(c["id"], withheld) if p not in given]
+                for p in mine:      # uploads and captures of it: their own photos, each pooled once
+                    given[p] = own_contributed(p)
+                record.append({"id": c["id"], "name": c["name"], "grade": c["grade"], "projects": harvests, "own": sorted(own),
+                               "contributed": mine})
+            named = contributions_named({p: names for p, names in given.items() if names})
+            for r in record:
+                r["own"] = sorted(set(r["own"]) | {to for p in r["contributed"] for _, to in named.get(p, [])})
             (pdir / CLIMBS_FILE).write_text(json.dumps({"boulder": boulder, "climbs": record, "created": time.time(),
-                                                        "page_problems": page}, indent=1))
+                                                        "page_problems": page, "contributed_photos": given}, indent=1))
             others = [PROJECTS / h for r in record for h in r["projects"]]
             log(f"-- pooling the photos of {len(others)} harvest(s) of {sum(bool(r['projects']) for r in record)} of its "
-                f"{len(record)} climb(s)")
-            if not others:
+                f"{len(record)} climb(s)" + (f", and {plural(sum(len(v) for v in named.values()), 'photo')} of "
+                                             f"{plural(len(named), 'upload or capture', 'uploads or captures')} of them" if named else ""))
+            if not others and not named:
                 raise ValueError("none of its climbs has been harvested")
             lat, lng = boulder_place(boulder)
             c0 = Climb(source="boulder", source_id="/".join(json.loads(boulder)), url="", name=boulder_name(boulder), kind="area",
                        area_path=json.loads(boulder), boulder_name=boulder_name(boulder), lat=lat, lng=lng,
                        videos=[v for c in climbs for v in Climb.from_dict(json.loads(c["data"])).videos])
-            summary = harvest_mod.harvest(c0, pdir, log, set(), tracker=tracker, pool_from=others)
+            summary = harvest_mod.harvest(c0, pdir, log, set(), tracker=tracker, pool_from=others,
+                                          **({"contributed": [(PROJECTS / p, pairs) for p, pairs in named.items()]} if named else {}))
             summary.pop("videos", None)
             summary["climbs"] = {"pooled": sum(bool(r["projects"]) for r in record), "of": len(record)}
             q("UPDATE projects SET harvest=?, status='harvested' WHERE id=?", json.dumps(summary), pid, write=True)
@@ -10612,12 +10664,19 @@ def run_campaign_item(camp: dict, item: dict) -> None:
         have = q(f"SELECT l.mesh_id FROM mesh_links l JOIN meshes m ON m.id=l.mesh_id WHERE l.climb_id=? AND COALESCE(l.note,'') "
                  f"NOT LIKE ? AND NOT {OLD_MESH} LIMIT 1", climb_id, SHARED + "%", one=True)    # not one old, or another's
         made = q("SELECT id FROM meshes WHERE source=? LIMIT 1", f"project:{pid}", one=True) if resume else None
-        with_boulder = (boulder_mesh_with(climb_id, c.area_path) if not (made or have) and settings().get("areas.meshes") == "boulders"
+        # an upload's or capture's mesh of it: its harvest is added to that (run_feed()), rather than the climb meshed alone
+        contrib = None if made else contribution_mesh(climb_id)
+        harvested_before = contrib and not resume and next((h for h in climb_harvests(climb_id) if q(
+            "SELECT 1 FROM projects WHERE id=? AND status IN ('harvested','done')", h, one=True)), None)
+        with_boulder = (boulder_mesh_with(climb_id, c.area_path) if not (made or have or contrib) and settings().get("areas.meshes") == "boulders"
                         else None)
         if made:    # interrupted in the moment between saving its mesh and recording that
             q("UPDATE projects SET status='done', mesh_id=? WHERE id=?", made["id"], pid, write=True)
             set_item(cid, sid, status="done", climb_id=climb_id, mesh_id=made["id"])
-        elif have:
+        elif harvested_before:
+            queued = queue_feed(contrib[1], f"the area {camp['name']} reached {c.name}, harvested already")
+            set_item(cid, sid, status="done", climb_id=climb_id, mesh_id=contrib[0], note=CONTRIB_NOTE if queued else CONTRIB_BUSY_NOTE)
+        elif have and not contrib:
             set_item(cid, sid, status="done", climb_id=climb_id, mesh_id=have["mesh_id"], note="already had a mesh")
         elif with_boulder:
             set_item(cid, sid, status="done", climb_id=climb_id, mesh_id=with_boulder, note="already meshed with its boulder")
@@ -10644,13 +10703,14 @@ def run_campaign_item(camp: dict, item: dict) -> None:
             join = not pool and joins_pools(full["boulder"])    # meshed on its own only if its photos match no neighbour's
             linked = False
             try:
-                run_harvest(pid, set(HARVEST_SOURCES), not (pool or join), resume=resume, wait=may_wait(item, pid),
+                run_harvest(pid, set(HARVEST_SOURCES), not (pool or join or contrib), resume=resume, wait=may_wait(item, pid),
                             need_youtube=not camp.get("without_youtube"))
                 p = q("SELECT status,mesh_id,harvest FROM projects WHERE id=?", pid, one=True)
-                if p["status"] == "waiting" or ((pool or join) and p["status"] != "failed" and (
+                if p["status"] == "waiting" or ((pool or join or contrib) and p["status"] != "failed" and (
                         (may_wait(item, pid) and VOLUNTEERS.pending("harvest", pid)) or unchecked(camp, pid))):
                     wait_for_volunteers(cid, sid, pid, item.get("waiting_since") if may_wait(item, pid) else None)
                     return
+                fed = contrib and p["status"] != "failed" and queue_feed(contrib[1], f"the area {camp['name']} harvested {c.name}")
                 if pool and p["status"] != "failed":    # its boulder is meshed from it and its neighbours' (settle_boulder())
                     append_log(pid, "harvested for its boulder's mesh, made from every photo of the climbs on it once they're all harvested")
                     set_item(cid, sid, status="harvested", note=HARVESTED_NOTE)
@@ -10660,7 +10720,9 @@ def run_campaign_item(camp: dict, item: dict) -> None:
                     linked = True
                     if join_climb(cid, sid, pid, climb_id, full["boulder"]):
                         return
-                    if _verdict(pid) != "poor":
+                    if contrib:
+                        pass
+                    elif _verdict(pid) != "poor":
                         run_reconstruct(pid, internet=True)
                     else:
                         append_log(pid, "not enough viewpoint diversity for photogrammetry - skipping reconstruction")
@@ -10675,7 +10737,10 @@ def run_campaign_item(camp: dict, item: dict) -> None:
                 raise
             if p["status"] != "failed":     # kept if it failed, so that trying again starts from its last finished step
                 shutil.rmtree(PROJECTS / pid / "work", ignore_errors=True)   # most of a job's disk use, and only useful to itself
-            if p["status"] == "done":
+            if contrib and p["status"] in ("done", "harvested"):
+                q("UPDATE projects SET status='done' WHERE id=? AND status='harvested'", pid, write=True)
+                set_item(cid, sid, status="done", mesh_id=contrib[0], note=CONTRIB_NOTE if fed else CONTRIB_BUSY_NOTE)
+            elif p["status"] == "done":
                 set_item(cid, sid, status="done", mesh_id=p["mesh_id"])
             elif p["status"] == "harvested":
                 set_item(cid, sid, status="skipped", note="photos don't show enough different viewpoints")
@@ -10700,6 +10765,9 @@ def run_campaign_item(camp: dict, item: dict) -> None:
           "WHERE campaign_id=? AND source_id=? AND status NOT IN ('pending','running')", cid, sid, write=True)    # those go on at low priority
 
 
+CONTRIB_NOTE = "harvested, and its photos queued to be added to the mesh of its upload or capture"
+CONTRIB_BUSY_NOTE = ("harvested; the mesh of its upload or capture it has is busy, so its photos are added to that later "
+                     "(the admin page's new photos)")
 HARVESTED_NOTE = "harvested for its boulder's mesh, made once the area's climbs on it are all harvested"
 JOINED_NOTE = ("harvested to be meshed with the climbs its photos match, once the area's climbs on its lowest area are through "
                "(on its own, if that mesh doesn't place its photos)")
@@ -10868,6 +10936,150 @@ def has_own_mesh(climb_id: str) -> bool:
     climb's it was linked to as on the same boulder)."""
     return bool(q(f"SELECT 1 FROM mesh_links l JOIN meshes m ON m.id=l.mesh_id WHERE l.climb_id=? AND m.replaced_by IS NULL "
                   f"AND m.hidden IS NULL AND NOT {OLD_ANY} AND COALESCE(l.note,'') NOT LIKE ?", climb_id, SHARED + "%", one=True))
+
+
+FED_FILE = "fed.json"   # in an upload's or capture's project: the photos of its climbs' harvests added to it (run_feed())
+
+
+def contribution_projects(climb_id: str, withheld: dict | None = None) -> list[str]:
+    """A climb's uploads and app captures that visitors may see (not withheld_projects()), oldest first, whose own photos
+    (own_contributed()) its boulder's or pool's mesh takes as well as its harvests': projects of kind "user" made for
+    it, or whose current mesh is linked to it as its own (a capture adding to a mesh of it). Not one whose photos were
+    added to its harvest (projects.adding), which that has; nor one that's busy."""
+    withheld = withheld_projects() if withheld is None else withheld
+    rows = q("SELECT id, created FROM projects WHERE kind='user' AND adding IS NULL AND COALESCE(status,'') NOT IN "
+             "('queued','running','harvesting') AND (climb_id=? OR id IN (SELECT substr(m.source, 9) FROM mesh_links l JOIN "
+             "meshes m ON m.id=l.mesh_id WHERE l.climb_id=? AND m.replaced_by IS NULL AND m.hidden IS NULL AND "
+             "m.source LIKE 'project:%' AND COALESCE(l.note,'') NOT LIKE ?)) ORDER BY created", climb_id, climb_id, SHARED + "%")
+    return [r["id"] for r in rows if r["id"] not in withheld and (PROJECTS / r["id"] / "photos").is_dir()]
+
+
+def own_contributed(pid: str) -> list[str]:
+    """An upload's or capture's own photos: those in its project but for those it took from the mesh it added to
+    (MERGED_FILE) and from its climbs' harvests (FED_FILE)."""
+    folder = PROJECTS / pid / "photos"
+    if not folder.is_dir():
+        return []
+    taken = set((_read_json(PROJECTS / pid / MERGED_FILE) or {}).get("photos") or []) | \
+        set((_read_json(PROJECTS / pid / FED_FILE) or {}).get("photos") or [])
+    return sorted(p.name for p in meshinputs.photos_in(folder) if p.name not in taken)
+
+
+def contributions_named(contributed: dict[str, list[str]]) -> dict[str, list[tuple[str, str]]]:
+    """What a boulder's or pool's photos are named of each of these uploads' and captures' own photos ({project: [name]},
+    in order): [(name, name in the pool)], the second "u<project>_<name>" where an earlier one took its name."""
+    taken: set[str] = set()
+    out: dict[str, list[tuple[str, str]]] = {}
+    for pid, names in contributed.items():
+        out[pid] = []
+        for n in names:
+            to = n if n not in taken else f"u{pid[:8]}_{n}"
+            taken.add(to)
+            out[pid].append((n, to))
+    return out
+
+
+def contribution_mesh(climb_id: str, withheld: dict | None = None) -> tuple[str, str] | None:
+    """The newest current mesh of a climb's that's an upload's or capture's (contribution_projects()), not old or hidden:
+    (mesh, its project), which an area adds the climb's harvested photos to (run_feed()) rather than mesh the climb on
+    its own; None if it has none."""
+    pids = contribution_projects(climb_id, withheld)
+    if not pids:
+        return None
+    marks = ",".join("?" * len(pids))
+    r = q(f"SELECT m.id, m.source FROM mesh_links l JOIN meshes m ON m.id=l.mesh_id WHERE l.climb_id=? AND m.replaced_by IS NULL "
+          f"AND m.hidden IS NULL AND NOT {OLD_ANY} AND COALESCE(l.note,'') NOT LIKE ? AND m.source IN ({marks}) "
+          f"ORDER BY m.created DESC LIMIT 1", climb_id, SHARED + "%", *[f"project:{p}" for p in pids], one=True)
+    return (r["id"], r["source"][len("project:"):]) if r else None
+
+
+def feed_harvests(pid: str) -> list[str]:
+    """The harvests an upload's or capture's mesh takes photos from (run_feed()): those of its climb and of the climbs
+    its current mesh is linked to as their own."""
+    proj = q("SELECT climb_id, mesh_id FROM projects WHERE id=?", pid, one=True)
+    if not proj:
+        return []
+    climbs = ({proj["climb_id"]} if proj["climb_id"] else set()) | (mesh_climbs(proj["mesh_id"]) if proj["mesh_id"] else set())
+    return list(dict.fromkeys(h for c in sorted(climbs) for h in climb_harvests(c)))
+
+
+def unfed(pid: str) -> int:
+    """How many photos of the harvests an upload's or capture's mesh takes from (feed_harvests()) it doesn't have yet."""
+    folder = PROJECTS / pid / "photos"
+    have = {p.name for p in folder.iterdir()} if folder.is_dir() else set()
+    return len({p.name for h in feed_harvests(pid) if not photos_away(h) for p in meshinputs.photos_in(PROJECTS / h / "photos")} - have)
+
+
+def queue_feed(pid: str, why: str) -> bool:
+    """Queue adding its climbs' harvested photos to an upload's or capture's mesh (run_feed()) at low priority, unless
+    its project is busy. Returns whether it was queued."""
+    proj = q("SELECT status, mesh_id FROM projects WHERE id=?", pid, one=True)
+    if not proj or not proj["mesh_id"] or proj["status"] in ("queued", "running", "harvesting"):
+        return False
+    with jobs.mutex:
+        if any(j.get("type") == "feed" and j.get("pid") == pid for j in jobs.queue):
+            return False
+    q("UPDATE projects SET status='queued' WHERE id=?", pid, write=True)
+    append_log(pid, f"-- queued to have its climbs' harvested photos added to its mesh, at low priority: {why}")
+    queue_job({"type": "feed", "pid": pid, "low": True})
+    return True
+
+
+def run_feed(pid: str) -> str | None:
+    """Add the photos of its climbs' harvests (feed_harvests()) to an upload's or capture's mesh: linked into its project,
+    with their masks and where each came from, then added to its mesh's model (run_reconstruct()'s add_to, incremental.py),
+    so that its own photos' cameras stay as they were, and with them what the phone found (its down, its scale). The new
+    mesh takes over as its project's (or the one before stays, as keep_better judges). Returns the mesh its project has
+    after, or None if none."""
+    proj = q("SELECT mesh_id FROM projects WHERE id=?", pid, one=True)
+    mid = proj["mesh_id"] if proj else None
+    log = lambda s: append_log(pid, s)  # noqa: E731
+    if not mid or not q("SELECT 1 FROM meshes WHERE id=? AND replaced_by IS NULL", mid, one=True):
+        log("-- no current mesh to add its climbs' harvested photos to")
+        q("UPDATE projects SET status=? WHERE id=?", "done" if mid else "failed", pid, write=True)
+        return None
+    harvests = feed_harvests(pid)
+    need_back(harvests + [pid], "adding its climbs' harvested photos to an upload's mesh")
+    pdir = PROJECTS / pid
+    have = {f.name for f in (pdir / "photos").iterdir()}
+    was = _read_json(pdir / FED_FILE) or {}
+    joined: list[str] = []
+    for h in harvests:
+        src = PROJECTS / h
+        new = [f for f in meshinputs.photos_in(src / "photos") if f.name not in have]
+        for f in new:
+            _link_or_copy(f, pdir / "photos" / f.name)
+            have.add(f.name)
+            joined.append(f.name)
+            mask = src / "masks" / f"{f.name}.png"
+            if mask.is_file() and not (pdir / "masks" / mask.name).exists():
+                (pdir / "masks").mkdir(exist_ok=True)
+                _link_or_copy(mask, pdir / "masks" / mask.name)
+        if new:
+            try:    # where each came from, as its harvest recorded it (provenance.save())
+                known, names = provenance.harvested(src), {f.name for f in new}
+                mine = _read_json(pdir / "sources.json") or {}
+                files = [e for e in mine.get("files") or [] if e.get("file") not in names] + [provenance.describe(n, known) for n in sorted(names)]
+                (pdir / "sources.json").write_text(json.dumps({**mine, "files": files}))
+            except Exception as e:
+                log(f"recording where its climbs' harvested photos came from failed ({type(e).__name__}: {e})")
+    if not joined and not was.get("pending"):
+        log("-- its climbs' harvests have no photos it lacks")
+        q("UPDATE projects SET status='done' WHERE id=?", pid, write=True)
+        return mid
+    (pdir / FED_FILE).write_text(json.dumps({"photos": sorted(set(was.get("photos") or []) | set(joined)), "harvests": harvests,
+                                             "pending": True, "at": time.time()}))
+    log(f"-- {plural(len(joined), 'photo')} of its climbs' harvests added to its photos" + (" (and those added before, not meshed yet)"
+        if was.get("pending") else "") + f": added to mesh {mid}'s model")
+    made = run_reconstruct(pid, internet=False, keep_better=True, add_to=mid)
+    now = q("SELECT status, mesh_id FROM projects WHERE id=?", pid, one=True)
+    if made:
+        (pdir / FED_FILE).write_text(json.dumps({**(_read_json(pdir / FED_FILE) or {}), "pending": False, "made": made}))
+        shutil.rmtree(pdir / "work", ignore_errors=True)
+    elif now["status"] == "failed":     # its mesh before stays what it shows
+        log(f"adding them failed: mesh {mid} stays its mesh")
+        q("UPDATE projects SET status='done', mesh_id=? WHERE id=?", mid, pid, write=True)
+    return q("SELECT mesh_id FROM projects WHERE id=?", pid, one=True)["mesh_id"]
 
 
 def boulder_mesh_stands(leaf: str) -> bool:
@@ -17515,7 +17727,7 @@ def run_job(job: dict) -> None:
     """A job someone asked for, on this thread's worker."""
     w = current_worker()
     w.job = {"job": job, "started": time.time(), "from": job_progress(job) or 0.0, "thread": threading.get_ident()}
-    jobctl.begin(low_priority=job["type"] in ("retexture", "texture-again", "scale", "boulder", "from-cameras"))
+    jobctl.begin(low_priority=job["type"] in ("retexture", "texture-again", "scale", "boulder", "from-cameras", "feed"))
     if job.get("pid"):      # so that a restart queues it again, to carry on (init_db())
         q("UPDATE projects SET job_started=? WHERE id=?", time.time(), job["pid"], write=True)
     run = job_run_start(job["type"], job.get("pid"), job.get("mid"), _queued_at.pop(id(job), None))
@@ -17560,6 +17772,8 @@ def _run_job(job: dict, low: bool) -> None:
         run_texture_again(job["mid"])
     elif job["type"] == "from-cameras":
         run_kept(job)
+    elif job["type"] == "feed":
+        run_feed(job["pid"])
     elif job["type"] == "reconstruct":
         prio = contribution_prio(q("SELECT user_id, approved, next_at FROM projects WHERE id=?", job["pid"], one=True) or {})
         with pullwork.priority(max(prio, pullwork.PRIO_BACKFILL) if low and prio != PRIO_NEXT else prio):
@@ -17641,7 +17855,7 @@ _draining: dict | None = None    # deploy.sh about to restart it: {since, now, u
 DRAIN_LEASE = 300   # seconds a drain lasts unless deploy.sh says so again (it does every 30 s as it waits): one it left behind ends
 GOES_ON = "it's queued again by itself, to carry on from the last step it finished"     # init_db()
 AGAIN = {"reconstruct": GOES_ON, "harvest": GOES_ON, "retry": GOES_ON, "boulder": GOES_ON, "retexture": "Make textures... on the admin page runs it",
-         "texture-again": "it's queued again by itself", "from-cameras": GOES_ON,
+         "texture-again": "it's queued again by itself", "from-cameras": GOES_ON, "feed": GOES_ON,
          "scale": "it's queued again by itself"}     # what runs a job after a restart interrupted it
 
 
@@ -26082,7 +26296,7 @@ BODY_WORK = background.queue("bodies", "Climbers' bodies through their goes, on 
 FRAMES_WORK = background.queue("frames", "Photos from uploaded videos", lambda: {"waiting": sum(f.is_file() for f in PROJECTS.glob("*/videos/*"))}, "video")
 RESEARCH_WORK = background.queue("research", "YouTube searched again for areas' climbs", _research_left, "climb")
 # jobs' kinds: those whose project's card shows how far they've got have no bar here, and any other kind gets one by itself
-JOBS_WITH_CARDS = ("reconstruct", "harvest", "retry", "boulder")
+JOBS_WITH_CARDS = ("reconstruct", "harvest", "retry", "boulder", "feed")
 JOB_LABELS = {"scale": "Meshes' sizes", "texture-again": "Meshes textured again", "retexture": "Textures from only the photos free to copy",
               "from-cameras": "Meshes made again from their cameras"}
 _job_works: dict[str, background.Queue] = {}

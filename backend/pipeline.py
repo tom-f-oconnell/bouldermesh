@@ -1096,6 +1096,14 @@ def _add_photos(add_to: Path, images: Path, masks: Path | None, work: Path, log:
     return record
 
 
+def _was_added(work: Path) -> bool:
+    """Whether this placing added photos to a mesh's model (_add_photos()), rather than placing them all."""
+    try:
+        return json.loads((work / incremental.ADD_FILE).read_text()).get("kind") == "add"
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 KEPT_STEPS = ("features", "matching", "mapper", "rest", "sift-judged", "consistent", "level")   # what _use_kept() leaves done
 
 
@@ -2246,7 +2254,7 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
         model, registered = _keep_consistent(db, images, sparse, work, log, tracker, model, registered, n_images,
                                              min_registered, internet)
         _finish(work, "consistent")
-    if not _finished(work, "phone") and add_to is None and kept is None and not internet:
+    if not _finished(work, "phone") and kept is None and not internet and not _was_added(work):    # placed again in full too
         model, registered = _place_by_phone(db, images, sparse, work, log, tracker, model, registered)
         _finish(work, "phone")
     log(f"registered {registered}/{n_images} images in the largest model")

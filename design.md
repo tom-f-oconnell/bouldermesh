@@ -1656,6 +1656,25 @@ more in 10 harvests (17 meshes changed, most of it dedupe reading the pooled pho
 backfill every record from scratch, hashing 1.2 GB of photos. Real photos are bigger, so dedupe and hashing take longer
 there, and INPUTS_BUDGET (120 s) bounds the first.
 
+## Uploads and captures in areas' meshes (`run_feed()`, `contribution_projects()`)
+
+Data people add and data areas gather meet both ways (the user, Dec 7), whichever came first. Only uploads and captures
+visitors may see count (not `withheld_projects()`); one added to a climb's harvest (`projects.adding`) is that harvest's.
+- **An area reaching a climb whose mesh is an upload's or capture's** (`contribution_mesh()`) harvests it as usual but
+  doesn't mesh it alone: the harvest's photos are linked into that project and added to its mesh's model (`run_feed()`,
+  a low-priority "feed" job), so the phone's cameras, down and scale stay as they were and its videos' frames give it
+  beta. `FED_FILE` lists what was taken. A full re-solve (incremental.py's gates) still places by the phone
+  (`pipeline._was_added()`).
+- **A boulder's or pool's mesh** pools its climbs' uploads' and captures' own photos (`own_contributed()`: not what
+  they took from the mesh they added to, `MERGED_FILE`, nor from harvests, `FED_FILE`) with their harvests. They skip
+  dedupe and the off-topic filter (a capture's neighbours look alike) and are anchors for it; `POOL_MAX` doesn't count
+  them; a name an earlier one took is pooled as `u<project>_<name>`. Each is recorded in climbs.json
+  (`contributed_photos`), and counts toward placing its climb.
+- **Made again only where it changes something.** `_new_photos()` (mesh_tiers()'s new data) counts an upload's or
+  capture's mesh's climbs' harvested photos it lacks (`unfed()`), and a boulder's or pool's uploads' and captures' own
+  photos it didn't pool (`contributions_unpooled()`), which `pooled_same()` checks too. No `MESH_RULES` raise: meshes
+  pooled before Dec 7 with no contributions to take aren't touched.
+
 ## Old meshes, made again (`queue_old()`, `retire_covered()`)
 
 The goal (Nov 12) is no old meshes and no "via" links: every climb they're of tried under the rules, and any that

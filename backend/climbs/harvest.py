@@ -761,6 +761,32 @@ def pool(project_dir: Path, others: list[Path], log: Log, limit: int = POOL_MAX)
     return added
 
 
+def contribute(project_dir: Path, contributed: list[tuple[Path, list[tuple[str, str]]]], log: Log) -> list[dict]:
+    """Link photos people uploaded or took with the apps into a boulder's or pool's photos/ (harvest()'s contributed):
+    each under its name here, unless a photo found has that name. Returns their sources.json entries, each with
+    pooled_from (its project) and contributed."""
+    photos = project_dir / "photos"
+    photos.mkdir(parents=True, exist_ok=True)
+    added = []
+    for o, pairs in contributed:
+        try:
+            entries = {f["file"]: f for f in json.loads((o / "sources.json").read_text()).get("files", [])}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            entries = {}
+        for name, to in pairs:
+            src = o / "photos" / name
+            if not src.is_file() or (photos / to).exists():
+                continue
+            try:
+                os.link(src, photos / to)
+            except OSError:
+                shutil.copy2(src, photos / to)
+            added.append({**(entries.get(name) or {}), "file": to, "pooled_from": o.name, "contributed": True})
+    if contributed:
+        log(f"pooled {len(added)} photo(s) people uploaded or took with the apps, from {len(contributed)} of their project(s)")
+    return added
+
+
 def pool_candidates(others: list[Path], limit: int = POOL_MAX, have: set[str] | None = None
                     ) -> tuple[list[tuple[Path, str, Path]], dict[str, dict], dict[str, list[str]]]:
     """What pool() takes from other harvests, in its order, without linking anything: as what a boulder's mesh would be
@@ -856,7 +882,8 @@ def photos_part(c: Climb, sources: set[str], queries: list[str], photos_dir: Pat
 def harvest(c: Climb, project_dir: Path, log: Log, sources: set[str] | None = None, relevance_filter: bool = True,
             tracker=None, pool_from: list[Path] | None = None, anchors_from: list[Path] | Callable[[], list[Path]] | None = None,
             want: Callable[[str], bool] | None = None, want_search: Callable[[str], bool] | None = None,
-            add: bool = False, refresh: bool = False, rejudge: bool = False) -> dict:
+            add: bool = False, refresh: bool = False, rejudge: bool = False,
+            contributed: list[tuple[Path, list[tuple[str, str]]]] | None = None) -> dict:
     """Collect photos for climb `c` into project_dir/photos (provenance + reports are written
     next to it, never inside it, so the reconstruction only sees images).
 
@@ -877,6 +904,9 @@ def harvest(c: Climb, project_dir: Path, log: Log, sources: set[str] | None = No
         refresh: with add, look in every source again (sources), downloading only the photos it hadn't found before.
         rejudge: with add, judge every photo again from scratch (what the filter rejected is put back first), but
             for those put back by hand, which stay; nothing is looked for (sources is then empty).
+        contributed: photos people uploaded or took with the apps, [(their project's folder, [(name, name here)])]:
+            linked in once the photos found are filtered, as neither deduplicated nor filtered (they're of the rock,
+            and a capture's neighbours look alike), and anchors for the filter.
 
     Returns:
         A summary, whose "asked" says what volunteers were asked for: {"searches": [words], "videos": [URLs]};
@@ -971,7 +1001,8 @@ def harvest(c: Climb, project_dir: Path, log: Log, sources: set[str] | None = No
         paths = diversity.dedupe(photos_dir, log, progress=progress("dedupe"))
         if relevance_filter:
             anchors_from = anchors_from() if callable(anchors_from) else anchors_from
-            more = anchors_of(anchors_from) if anchors_from else []
+            more = (anchors_of(anchors_from) if anchors_from else []) + [o / "photos" / n for o, pairs in contributed or []
+                                                                            for n, _ in pairs if (o / "photos" / n).is_file()]
             if more:
                 log(f"relevance: also matching against {len(more)} photo(s) from the pages and videos of "
                     f"{len(anchors_from)} other harvest(s) of this boulder")
@@ -1010,6 +1041,14 @@ def harvest(c: Climb, project_dir: Path, log: Log, sources: set[str] | None = No
             paths = [p for p in paths if p.name in set(filtered["kept"])]
             if report is not None:
                 log(f"diversity: checked on the machine that filtered them: {report.get('verdict')}")
+        if contributed:
+            extra = contribute(project_dir, contributed, log)
+            if extra:
+                manifest += extra
+                (project_dir / "sources.json").write_text(json.dumps({"climb": c.to_dict(), "queries": queries,
+                                                                       "files": manifest, "created": time.time()}, indent=1))
+                paths = list(paths) + [photos_dir / e["file"] for e in extra]
+                report = None   # the machine's check didn't see them
         if report is None:
             report = diversity.assess_unique(paths, log, progress=progress("diversity"))
     except Exception as e:
