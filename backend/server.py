@@ -13521,6 +13521,12 @@ def run_beta(mid: str) -> None:
                 rec.pop("again", None)
             beta_mod.save(mesh_dir, {**rec, "status": "done", "progress": None, "at": None, "waiting_videos": [], "finished": time.time(),
                                      "note": f"{plural(len(gone), 'video')} left out: volunteers can't bring them" if gone else rec.get("note")})
+        elif not missing and rec.get("status") == "queued":
+            # nothing to wait for nor to look at: every video done already (a job lost with its machine, Dec 5, left it
+            # queued so, and it was taken again twice a second for two days, finding nothing to do)
+            rec.pop("again", None)
+            beta_mod.save(mesh_dir, {**rec, "status": "done", "progress": None, "at": None, "waiting_videos": [], "finished": time.time()})
+            log("beta: nothing left to look at: every video is done")
     except pullwork.NotTaken as e:      # to the back of the queue, so the next isn't held up behind it
         log(f"beta: {e}: tried again later")
         beta_mod.save(mesh_dir, {**(beta_mod.load(mesh_dir) or {"videos": []}), "status": "queued", "progress": None, "at": None, "resume": True,
@@ -14087,6 +14093,26 @@ def _beta_spawn() -> None:
         threading.Thread(target=beta_worker, args=(slot,), daemon=True, name=f"beta-{slot}").start()
 
 
+BETA_IDLE_WAIT = 600     # a mesh taken to find beta in that came back queued with nothing written: taken again after this
+
+
+def beta_written(mid: str) -> int | None:
+    """When a mesh's beta.json was last written (its mtime, ns), or None."""
+    try:
+        return (MESHES / mid / beta_mod.FILE).stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def beta_not_again(mid: str, before: int | None) -> None:
+    """After run_beta(): one left queued with nothing written (so nothing done, nor any wait said) waits BETA_IDLE_WAIT
+    before it's taken again, rather than at once, over and over (twice a second for two days, Dec 2026)."""
+    rec = beta_mod.brief(MESHES / mid) or {}
+    if rec.get("status") == "queued" and beta_written(mid) == before:
+        beta_mod.save(MESHES / mid, {**(beta_mod.load(MESHES / mid) or {"videos": []}), "machine_wait": time.time() + BETA_IDLE_WAIT})
+        print(f"beta: {mid} came back queued with nothing done: taken again in {BETA_IDLE_WAIT // 60} min", flush=True)
+
+
 def beta_worker(slot: int = 0) -> None:
     """Finds beta in queued meshes, one at a time, alongside the workers' meshing; slot 0 also starts the others
     (_beta_spawn()), and those past beta_slots() take none. Each is on its own thread so that it never holds up an
@@ -14119,8 +14145,10 @@ def beta_worker(slot: int = 0) -> None:
                 _beta_wake.set()
             jobctl.begin(low_priority=True)
             run, outcome = job_run_start("beta", mid=mid), "ended"
+            before = beta_written(mid)
             try:
                 run_beta(mid)
+                beta_not_again(mid, before)
             except Exception as e:  # never let the thread die
                 outcome = f"error: {e!r}"[:300]
                 print(f"beta error on {mid}: {e!r}", flush=True)

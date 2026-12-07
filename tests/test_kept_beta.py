@@ -127,4 +127,16 @@ server._looked[MID] = server.time.time()
 server.remote_beta(MID, "p", said.append)
 assert prios[-1] == server.pullwork.PRIO_OWNER
 print("beta's priority OK")
+
+# ---- every video done, yet left queued (its job lost with its machine): done, not taken again twice a second for days
+server.offloading = lambda: True
+(d / "beta.json").write_text(json.dumps({"status": "queued", "resume": True, "videos": [{"url": A, "status": "done"}, {"url": B, "status": "no holds found"}]}))
+server.run_beta(MID)
+assert server.beta_mod.load(d)["status"] == "done", (d / "beta.log").read_text()[-300:]
+# and one left queued with nothing written waits before it's taken again
+(d / "beta.json").write_text(json.dumps({"status": "queued", "videos": []}))
+before = server.beta_written(MID)
+server.beta_not_again(MID, before)
+assert not server.beta_ready(MID) and server.beta_mod.load(d)["machine_wait"] > server.time.time() + 500
+print("nothing left to find OK")
 print("ALL KEPT BETA TESTS PASSED")
