@@ -5512,13 +5512,55 @@ def beta_old(mid: str, record: dict | None) -> dict[str, list[str]]:
     return out
 
 
+_lines_asked: dict[str, list[float]] = {}     # by mesh: when its lines were last wanted, for want_lines()'s note
+LINES_ASKED_MANY = 30       # wanted this often in an hour: noted, with by what, once an hour (a mesh wanted again and
+                            # again, its whole 3M faces read each time, kept the server busy for hours, Dec 6)
+
+
 def want_lines(mid: str) -> None:
     """Have a mesh's climbs' lines made, soon (lines_worker())."""
+    now = time.time()
     with _lines_lock:
+        asked = [t for t in _lines_asked.get(mid, []) if now - t < 3600] + [now]
+        _lines_asked[mid] = asked
+        note = len(asked) == LINES_ASKED_MANY
         if mid in _lines_queued:
             return
         _lines_queued.add(mid)
+    if note:
+        said = " < ".join(f"{f.name}:{f.lineno}" for f in reversed(traceback.extract_stack(limit=8)[:-1]))
+        print(f"{mid}: its climbs' lines wanted {LINES_ASKED_MANY} times in the last hour, now by {said}", flush=True)
     _lines_wanted.put(mid)
+
+
+_grouped_now: dict[str, tuple[tuple, list]] = {}     # by mesh: its GLB's stamp and scale, and beta.regroup()'s grouped key then
+
+
+def regroup_due(mid: str, d: Path, record: dict) -> bool:
+    """Whether beta.regroup() would group any of a mesh's videos' holds again: its key (beta.HOLDS_VERSION, the
+    radius and stillness from the rock's size, the code's fingerprint) worked out once for each GLB and scale, so that lines
+    wanted again with nothing changed don't read the whole mesh each time (make_lines()). True when unsure."""
+    import codestamp
+    todo = [v for v in record.get("videos") or [] if v.get("tracks") and v.get("centre") is not None
+            and not any(beta_mod._flat(tr) for tr in v["tracks"].values())]
+    if not todo or record.get("status") == "running":
+        return False
+    try:
+        src = meshclean.mesh_file(d) or (d / "mesh.ply" if (d / "mesh.ply").exists() else None)     # as beta.geometry()
+        st = src.stat() if src else None
+    except OSError:
+        return True
+    if st is None:
+        return True
+    scale = metres_per_unit(mid)
+    stamp, had = (str(src), st.st_mtime_ns, st.st_size, scale), _grouped_now.get(mid)
+    if not had or had[0] != stamp:
+        V, *_ = beta_mod.geometry_or_copy(d)
+        size = beta_mod.rock_size(V)
+        del V
+        had = _grouped_now[mid] = (stamp, [beta_mod.HOLDS_VERSION, round(beta_mod.hold_radius(size, scale), 6),
+                                           round(beta_mod.still_of(size, scale), 6), codestamp.of("grouped")])
+    return any(v.get("grouped") != had[1] for v in todo)
 
 
 def make_lines(mid: str) -> bool:
@@ -5529,7 +5571,8 @@ def make_lines(mid: str) -> bool:
     if d.is_dir():
         beta_mod.settle_goes(d)     # beta found before by_goes(), or by a machine whose beta.py is older
         try:
-            beta_mod.regroup(d, metres_per_unit(mid))     # holds grouped by metres, now its size is known
+            if regroup_due(mid, d, beta_mod.load(d) or {}):
+                beta_mod.regroup(d, metres_per_unit(mid))     # holds grouped by metres, now its size is known
         except (OSError, ValueError, KeyError) as e:
             print(f"{mid}: its holds grouped again: {type(e).__name__}: {e}", flush=True)
     record = beta_mod.load(d) or {}
@@ -19570,19 +19613,22 @@ def load_mesh_lists() -> int:
 def list_rows(key, ids=(), climbs=()) -> list[bytes] | None:
     """Rows of key's kept list (as fresh as it is), for a link to open its mesh before the whole list comes: those of
     ids, and of the meshes listing any of climbs (which the page needs to name a mesh, and pick a climb's); with the
-    meshes each adds to (a capture's). None if there's no copy."""
-    kept = _mesh_lists_kept.get(key)
-    if not kept or kept.rows is None:
+    meshes each adds to (a capture's). What key's copy lacks comes from visitors' (what anyone may see), which is kept
+    fresher: an account's copy is made again only as it's asked for, so one not seen for days lacked meshes made since,
+    and its link waited for the whole list to be made again, minutes on the busy server (Dec 6). None if there's no copy."""
+    copies = [k for k in (_mesh_lists_kept.get(key), _mesh_lists_kept.get(None) if key is not None else None)
+              if k and k.rows is not None]
+    if not copies:
         return None
-    want = [*ids, *(mid for c in climbs for mid in kept.climbs.get(c, []))]
     seen, out = set(), []
-    for mid in want:
-        for _ in range(8):
-            if mid in seen or mid not in kept.rows:
-                break
-            seen.add(mid)
-            out.append(kept.rows[mid])
-            mid = kept.adds_to.get(mid)
+    for kept in copies:
+        for mid in [*ids, *(mid for c in climbs for mid in kept.climbs.get(c, []))]:
+            for _ in range(8):
+                if mid in seen or mid not in kept.rows:
+                    break
+                seen.add(mid)
+                out.append(kept.rows[mid])
+                mid = kept.adds_to.get(mid)
     return out
 
 
@@ -19607,7 +19653,9 @@ def mesh_list_note() -> str | None:
             f"{s['waited']} waited for it; made {s['made']} times, median {s['made_median']} s, longest {s['made_max']} s.")
 
 
-REPORT_PATH = re.compile(r"/api/(client-errors|mesh-views|page-views|nearby-overlaps|feedback)")   # visitors' reports, which change no mesh
+# visitors' reports, and an account's page settings (sent as its page is hidden: its next page waited minutes for the
+# list made again, Dec 6), which change nothing in the list of meshes
+REPORT_PATH = re.compile(r"/api/(client-errors|mesh-views|page-views|nearby-overlaps|feedback|account/prefs)")
 
 
 def meshes_mark() -> str:

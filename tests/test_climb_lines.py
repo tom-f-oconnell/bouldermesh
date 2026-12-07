@@ -109,6 +109,12 @@ try:
     old = server.beta_old("aa11", beta_mod.load(d))
     assert old["yt/a1"] == ["found", "lines"], "none found with today's code, and its lines not yet made"
     assert server.make_lines("aa11") and not server.make_lines("aa11"), "made once"
+    rec = beta_mod.load(d)
+    assert not server.regroup_due("aa11", d, rec), "grouped by this code, at this size: the mesh not read again"
+    one = {"url": "yt/zz", "tracks": {"lh": [[[0.0, 0.0, 0.0, 0.0]]]}, "centre": []}
+    assert server.regroup_due("aa11", d, {"videos": [one]}), "one never grouped"
+    one["grouped"] = server._grouped_now["aa11"][1]
+    assert not server.regroup_due("aa11", d, {"videos": [one]}), "grouped by this code, at this size: not read again"
     assert server.beta_old("aa11", beta_mod.load(d))["yt/a1"] == ["found"], "its lines made now"
     fresh = beta_mod.load(d)
     fresh["videos"][0]["code"] = codestamp.of("found")

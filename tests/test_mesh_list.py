@@ -107,6 +107,16 @@ def main() -> None:
     assert [json.loads(r)["id"] for r in server.list_rows(key, climbs=["c2"])] == ["b2", "a1"], "with the mesh it adds to"
     assert [json.loads(r)["id"] for r in server.list_rows(key, ["a1"], ["c1"])] == ["a1"]
     assert server.list_rows(key, ["zz"]) == [] and server.list_rows((True, "nobody"), ["a1"]) is None
+    # what an account's or editor's copy lacks (one not asked for in days), from visitors' copy, fresher
+    import concurrent.futures
+    was, file = server._mesh_lists_kept.get(None), server.MESH_LIST_SAVED / "visitors.json"
+    was_saved = file.read_bytes()
+    server._make_mesh_list(None, lambda: [{"id": "v9", "climbs": [{"id": "c9"}]}], time.time(), concurrent.futures.Future())
+    assert [json.loads(r)["id"] for r in server.list_rows(key, ["a1", "v9"])] == ["a1", "v9"], "the rest from visitors'"
+    assert [json.loads(r)["id"] for r in server.list_rows(key, climbs=["c9"])] == ["v9"]
+    assert [json.loads(r)["id"] for r in server.list_rows((False, "nobody"), ["v9"])] == ["v9"], "none of its own"
+    server._mesh_lists_kept[None] = was
+    file.write_bytes(was_saved)
     saved = sorted(f.name for f in server.MESH_LIST_SAVED.glob("*.json"))
     assert saved == ["editor-e1.json", "visitors.json"], saved
     server._mesh_lists_kept.clear()
@@ -168,11 +178,13 @@ def answer_forgets() -> None:
             h.send_response(200)
             h.command = "GET"
             h.send_response(200)
+            h.command, h.path = "POST", "/api/account/prefs"     # an account's page settings: no change to the list
+            h.send_response(200)
         finally:
             server.BaseHTTPRequestHandler.send_response_only = orig
     finally:
         server.forget_mesh_list = real
-    assert [o[0] for o in order] == ["forget", "answer", "answer"], order
+    assert [o[0] for o in order] == ["forget", "answer", "answer", "answer"], order
 
 
 if __name__ == "__main__":
