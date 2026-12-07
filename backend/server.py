@@ -4553,28 +4553,31 @@ def gym_worker() -> None:
     os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), BETA_NICE)
     while True:
         mid = _gyms_wanted.get()
-        if isinstance(mid, tuple):
-            try:
-                _gym_job(mid)
-            except Exception as e:  # never let the thread die
-                print(f"gym: {mid[0]} of {mid[1:]} failed ({type(e).__name__}: {e})", flush=True)
-            continue
-        with _gyms_lock:
-            _gyms_queued.discard(mid)
-            force = mid in _gyms_forced
-            _gyms_forced.discard(mid)
         try:
-            use_processing_cores()
-            _gym_now.update(mid=mid)
-            ok = make_gym(mid, force) or None
-        except Exception as e:  # never let the thread die
-            ok = False
-            print(f"looking over gym mesh {mid} failed ({type(e).__name__}: {e})\n{traceback.format_exc()}", flush=True)
-        _gym_now.clear()
-        if ok is not None:
-            GYM_WORK.ended(ok)
-        if ok:
-            want_shapes()
+            if isinstance(mid, tuple):
+                try:
+                    _gym_job(mid)
+                except Exception as e:  # never let the thread die
+                    print(f"gym: {mid[0]} of {mid[1:]} failed ({type(e).__name__}: {e})", flush=True)
+                continue
+            with _gyms_lock:
+                _gyms_queued.discard(mid)
+                force = mid in _gyms_forced
+                _gyms_forced.discard(mid)
+            try:
+                use_processing_cores()
+                _gym_now.update(mid=mid)
+                ok = make_gym(mid, force) or None
+            except Exception as e:  # never let the thread die
+                ok = False
+                print(f"looking over gym mesh {mid} failed ({type(e).__name__}: {e})\n{traceback.format_exc()}", flush=True)
+            _gym_now.clear()
+            if ok is not None:
+                GYM_WORK.ended(ok)
+            if ok:
+                want_shapes()
+        finally:
+            _gyms_wanted.task_done()     # unfinished_tasks says when all asked for is done (tests wait for it)
 
 
 def gym_refix(pid: str, mid: str | None = None) -> bool:

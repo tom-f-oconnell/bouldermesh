@@ -241,7 +241,12 @@ NOT_FOLLOWED = {
     "boards_worker": "steps boards' jobs, every half minute: each has its own card under Jobs", "boards_step": "one step of them, at once when one is started",
     "go": "starts one project's next job", "make": "measures one pair of meshes",
     "mesh_opened": "puts an opened mesh's beta and bodies first, in a moment",
-    "fallback_worker": "keeps meshes' files for deploys up to date every half minute: a line in the log when any changed",
+    "fallback_worker": "keeps meshes' files for deploys up to date every few minutes: a line in the log when any changed",
+    "bake_existing": "only queues", "tiles_existing": "only queues", "body_existing": "only queues",
+    "keep_closeups_existing": "reads each mesh's beta record once, in seconds: says how many videos' close-ups it kept",
+    "mend_existing": "goes on for as long as the server does (every MEND_EVERY): each mesh it mends is a line in the log",
+    "resume_texture_tests": "takes up the texture tests a restart cut into", "run_texture_test": "one texture test: the Dev tab follows it",
+    "self._count": "one of the admin page's counts", "warm_projects": "works out the projects' list once",
     "run": "a function's own thread: old_by_data(), remesh_untied() and inputs_check() follow themselves; match_area() is one upload",
 }
 text = (ROOT / "backend" / "server.py").read_text()

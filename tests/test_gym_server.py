@@ -151,6 +151,7 @@ server.gym_forget("bbbb00000007")     # (its gym's thread isn't running yet: don
 waiting = []
 while not server._gyms_wanted.empty():      # behind what else the captures asked for (a board look at each), which isn't wanted here
     waiting.append(server._gyms_wanted.get_nowait())
+    server._gyms_wanted.task_done()
 assert ("forget", g["id"], "bbbb00000007") in waiting, waiting
 server._gym_job(("forget", g["id"], "bbbb00000007"))
 server.q("DELETE FROM meshes WHERE id=?", "bbbb00000007", write=True)
@@ -315,7 +316,9 @@ def run_next() -> None:
     """The gyms' thread's next job, but its joining of shapes across gyms (asked for after any model is made again)."""
     while (job := server._gyms_wanted.get()) == ("shapes",):
         server._shapes_due.clear()
+        server._gyms_wanted.task_done()
     server._gym_job(job)
+    server._gyms_wanted.task_done()
 
 
 server._gym_job(("merge", g["id"], two["id"]))
@@ -424,20 +427,26 @@ for inner, name in ((f"/in/gym/{g['id']}", "gym.html"), (f"/in/gym/{g['id']}/rep
     assert body == (server.FRONTEND / name).read_bytes() and headers["X-Frame-Options"] == "SAMEORIGIN", inner
 assert post(f"/api/gyms/{g['id']}", {"name": "The Home Wall"})["name"] == "The Home Wall" and get(f"/api/gyms/{g['id']}")["name"] == "The Home Wall"
 
+
+def gyms_idle(seconds: float) -> None:
+    """Wait for the gyms' thread to have done all it was asked (its queue's unfinished_tasks: a job taken off the
+    queue counts until it's done, as an empty queue and nothing marked running didn't, under load)."""
+    deadline = time.time() + seconds
+    while time.time() < deadline and (server._gyms_queued or server._gyms_wanted.unfinished_tasks):
+        time.sleep(0.1)
+    assert not server._gyms_wanted.unfinished_tasks, ("the gyms' thread didn't finish in time", server._gyms_wanted.unfinished_tasks,
+                                                      list(server._gyms_wanted.queue), server._gym_now, server._gyms_queued)
+
+
 # ---- looked over again from an empty library; a mesh deleted leaves its gym ---------------------------------------------------
 threading.Thread(target=server.gym_worker, daemon=True).start()
 assert "2 captures" in post(f"/api/gyms/{g['id']}/again", {})["result"]
-deadline = time.time() + 120
-while time.time() < deadline and (server._gyms_queued or server._gym_now or not server._gyms_wanted.empty()):
-    time.sleep(0.2)
+gyms_idle(120)
 lib = holdlib.Library(server.GYMS / g["id"])
 assert len(lib.holds) == 6 and sum(e["full"] for e in lib.holds) == 5 and all(e["created"] > 100 for e in lib.holds), "made afresh, the same"
 assert len(gyms.record(server.MESHES / "bbbb00000002")["holds"]) == 4
 server.gym_forget("bbbb00000002")
-deadline = time.time() + 30
-while time.time() < deadline and not server._gyms_wanted.empty():
-    time.sleep(0.1)
-time.sleep(0.5)
+gyms_idle(30)
 lib = holdlib.Library(server.GYMS / g["id"])
 assert len(lib.holds) == 5 and all(len(e["instances"]) == 1 for e in lib.holds), "the hold only it had seen goes with it"
 # a capture put in the wrong gym by its fix is moved to one of its own: its holds leave this gym's library for that one's
@@ -447,10 +456,7 @@ before = len(holdlib.Library(server.GYMS / g["id"]).holds)
 moved = post(f"/api/gyms/{g['id']}/move", {"project": "aaaa00000001", "to": "new"})
 own = moved["gym"]["id"]
 assert own != g["id"] and "looked over again" in moved["result"], moved
-deadline = time.time() + 120
-while time.time() < deadline and (server._gyms_queued or server._gym_now or not server._gyms_wanted.empty()):
-    time.sleep(0.2)
-time.sleep(0.5)
+gyms_idle(120)
 assert gyms.of_project(server.GYMS, "aaaa00000001")["id"] == own and gyms.record(server.MESHES / "bbbb00000001")["gym"] == own
 theirs, left = holdlib.Library(server.GYMS / own), holdlib.Library(server.GYMS / g["id"])
 assert len(theirs.holds) == before and all(i["mesh"] == "bbbb00000001" for e in theirs.holds for i in e["instances"]), (len(theirs.holds), before)
@@ -463,10 +469,7 @@ for bad, code in (({"project": "aaaa00000001", "to": "new"}, 404), ({"project": 
     except urllib.error.HTTPError as e:
         assert e.code == code, (bad, e.code)
 assert post(f"/api/gyms/{own}/move", {"project": "aaaa00000001", "to": g["id"]})["gym"]["id"] == g["id"], "and back"
-deadline = time.time() + 120
-while time.time() < deadline and (server._gyms_queued or server._gym_now or not server._gyms_wanted.empty()):
-    time.sleep(0.2)
-time.sleep(0.5)
+gyms_idle(120)
 # a capture put in its gym by its record's `place` (an older app's: the average of the way there) is put again by its photos'
 # own fixes, here 1.5 km on: a gym of its own, its mesh looked over again for it. One whose fixes agree is left
 assert server.gym_refix("aaaa00000001", "bbbb00000001") is False, "no photo of its record has a fix: nothing better is known"
@@ -477,10 +480,7 @@ assert server.gym_refix("aaaa00000001", "bbbb00000001") is True
 real = gyms.of_project(server.GYMS, "aaaa00000001")
 assert real["id"] not in (g["id"], own) and abs(gyms.metres(real["lat"], real["lng"], *north(1512))) < 5, real
 assert "by its photos' own fixes, 15" in log_of("aaaa00000001") and f"a capture of {real['name']} now" in log_of("aaaa00000001"), log_of("aaaa00000001")[-300:]
-deadline = time.time() + 120
-while time.time() < deadline and (server._gyms_queued or server._gym_now or not server._gyms_wanted.empty()):
-    time.sleep(0.2)
-time.sleep(0.5)
+gyms_idle(120)
 assert gyms.record(server.MESHES / "bbbb00000001")["gym"] == real["id"] and len(holdlib.Library(server.GYMS / real["id"]).holds) == before
 assert server.gym_refix("aaaa00000001", "bbbb00000001") is False, "put right once"
 # a mesh whose model failed its own check gives the gym nothing: its bumps may not be there

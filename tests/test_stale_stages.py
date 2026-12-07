@@ -27,12 +27,13 @@ try:
         (compute / name / "f").write_bytes(b"x")
     (compute / "machines.sqlite").write_bytes(b"")
     (compute / "bm-beta-file").write_bytes(b"")     # a file of that name: not a stage
+    others = sorted(p.name for p in compute.iterdir() if not (p.is_dir() and p.name.startswith(server.STAGE_PREFIXES)))
     assert server.clear_stale_stages() == 4
     for _ in range(100):
         if not any(d.name.startswith(server.STAGE_PREFIXES) and d.is_dir() for d in compute.iterdir()):
             break
         time.sleep(0.05)
-    assert sorted(p.name for p in compute.iterdir()) == ["bm-beta-file", "ec2.sqlite", "jobs", "machines.sqlite"], list(compute.iterdir())
+    assert sorted(p.name for p in compute.iterdir()) == others, list(compute.iterdir())     # all but the stages (the machines' databases too)
     assert (compute / "jobs" / "f").exists()
     assert server.clear_stale_stages() == 0
     print("ok")

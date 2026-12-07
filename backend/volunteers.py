@@ -1324,7 +1324,9 @@ HELPER_JOBS = {"filter": "sorts each climb's photos from the web into those that
                "beta": "finds the holds climbers use in each boulder's videos, from where their hands and feet go",
                "pack": "makes the smaller copies of each mesh that the site shows first, and on phones",
                "thumb": "draws the picture of each mesh on its card and links",
-               "bowl": "paints the ground and surroundings behind each mesh, from the photos it was made from"}
+               "bowl": "paints the ground and surroundings behind each mesh, from the photos it was made from",
+               "makers": "reads the hold makers' catalogue pictures, so that a gym's holds can be matched to the holds they sell",
+               "clean": "finds the stray pieces of meshes too big for the server to look over itself"}
 
 
 def helper_jobs_text() -> str:
