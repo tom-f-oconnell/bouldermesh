@@ -423,4 +423,17 @@ assert not bg.dropped(far, 0, PER_M), "only further away"
 assert not bg.dropped({k: v for k, v in sighted([up, None, pad], [100] * 3).items() if k not in ("eye", "ray", "high")}, 0, PER_M), \
     "with no pose kept, by the mesh alone"
 print("seen lower after being lost OK")
+
+# how often climbers fell from each hold: a fall short of the finish is from the last hold taken; one at the finish
+# (a spotter followed under a top-out) and a go lost short of it say nothing of their last hold
+spots = {"a": [{"p": [0, 0, 0]}, {"p": [0, 1, 0]}, {"p": [0, 2, 0]}, {"p": [0, 4, 0]}], "b": [{"p": [0.05, 1.0, 0]}, {"p": [0, 2.02, 0]}]}
+gone = lambda held, last, ended, reach, sent=False: {"held": held, "last": last, "ended": ended, "reach": reach, "sent": sent}  # noqa: E731
+kept = {"a": [gone([0, 1, 2], 2, "fell", 2.0), gone([0, 1, 2, 3], 3, "fell", 4.0), gone([0, 1], 1, "lost", 1.0)],
+        "b": [gone([0, 1], 1, "fell", 2.0)]}
+got = {tuple(round(x) for x in f["p"]): f for f in bg.falls([{"url": u, "holds": h} for u, h in spots.items()], kept, {"finish": 4.0 * PER_M}, PER_M)}
+assert got[(0, 2, 0)]["fell"] == 2 and got[(0, 2, 0)]["went"] == 1 and got[(0, 2, 0)]["videos"] == 2, got
+assert got[(0, 1, 0)] == {**got[(0, 1, 0)], "fell": 0, "went": 3, "videos": 2}, "lost at hold 1 says nothing of it"
+assert got[(0, 4, 0)]["fell"] == 0 and got[(0, 4, 0)]["went"] == 1, "a fall at the finish isn't one from it"
+assert bg.falls([], {}, None, PER_M) == []
+print("falls from holds OK")
 print("ALL BETAGOES TESTS PASSED")

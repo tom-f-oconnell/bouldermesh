@@ -2328,7 +2328,12 @@ and holds in `beta.json`), so no video is looked at again:
    By eye (Dec 7, 2026): falls were 4-6 of 20 such "lost" goes, of which this finds 3, with none wrongly; of 24 it
    newly called falls on other videos, 22 were. Of 258 meshes' goes, falls went from 45 to 86, and nothing else
    changed (which goes, their sends, holds). 13 of those 41 are "sends": 3 of 4 looked at were falls at the
-   furthest any video got, which a send is measured to.
+   furthest any video got, which a send is measured to. Leaving such falls out of sends was tried (Dec 7) and
+   not kept: of 10 looked at, 6 had topped out or were still climbing, the follow gone to a spotter right below.
+   So a fall counts against a hold (`falls()`, kept as each climb's zone's `falls`) only short of the finish: from
+   the hold the hands took last; a go went on from every other hold it held. A go lost short of the finish says
+   nothing of its last hold, as about half the falls end so. On 258 meshes: 66 falls from 57 of 3762 holds, the
+   most 5 of 21 goes at one crux throw (all 7 there looked at were falls).
 3. *Goes* (`goes()`). A stretch carries on the latest go that ended with the climber lost, if its hands start
    no more than 0.75 m back along the climb, and no further on than an arm and 0.5 m a second since. A go ends
    where the hands come back down by 0.75 m. A hand hold further than an arm's span (1.9 m) from those held

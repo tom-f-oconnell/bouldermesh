@@ -44,15 +44,16 @@ A line can also be drawn by hand, in the viewer, as points clicked on the rock f
 laid on the mesh between its points like the rest, and it speaks for all its climb's videos' holds.
 
 lines.json  {key, lines: {climb id: {p: [[x, y, z]], n: [[x, y, z]], at, videos, agree, astray}}, holds: {video url:
-            {off: [hold id], tries: [hold id], roles: {hold id: role}, goes: [...]}}, zones: {climb id: {start, finish, videos}}}: p the line's points on the mesh (in its coordinates, as
+            {off: [hold id], tries: [hold id], roles: {hold id: role}, goes: [...]}}, zones: {climb id: {start, finish, videos, falls}}}: p the line's points on the mesh (in its coordinates, as
             beta.json's), n the surface's unit normal at each, at the index of the point its name goes by (the one
             furthest from the mesh's other lines), videos how many of the climb's videos had a run, agree how many of
             those the line keeps near (itself included), astray the share of those videos' holds beyond a reach of
             it, and drawn: true for one drawn by hand (videos and agree 0); holds has the videos with a hold off or
             given another role (shown() applies it to a beta record), and for a video told by its goes, those
-            (betagoes.given(): {t0, t1, ended, sent, shown, begin, reach}); zones is where each climb starts and
-            finishes, in metres along what that's measured by (by: "line", or "height" where its videos' hands
-            don't go forward along its line: betagoes.climb()); key is what it was made from (key())
+            (betagoes.given(): {t0, t1, ended, sent, shown, begin, reach, held, last}, held and last hold ids); zones
+            is where each climb starts and finishes, in metres along what that's measured by (by: "line", or
+            "height" where its videos' hands don't go forward along its line: betagoes.climb()), and how often its
+            climbers fell from each hand hold (betagoes.falls(): [{p, fell, went, videos}]); key is what it was made from (key())
 """
 from __future__ import annotations
 
@@ -741,7 +742,7 @@ def by_goes(videos: list[dict], of: dict[str, list[str]], laid: dict[str, dict],
             out[v["url"]] = {"off": [h["id"] for k, h in enumerate(v["holds"]) if k in off],
                              "tries": [h["id"] for k, h in enumerate(v["holds"]) if k in off and k in tried],
                              "roles": {str(h["id"]): t["roles"][k] for k, h in enumerate(v["holds"]) if k not in off and t["roles"][k] != h.get("role")},
-                             "goes": t["goes"]}
+                             "goes": [{**g, "held": [v["holds"][k]["id"] for k in g["held"]], "last": v["holds"][g["last"]]["id"]} for g in t["goes"]]}
     return out, zones, untold
 
 

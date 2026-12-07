@@ -87,7 +87,7 @@ APART_MOST = 2          # a shot of another place, placed on the rock by mistake
 AGREE_M = 0.25          # a hold within this of another video's is borne out by it (agreed(), stitches())
 BRIEF_SECONDS = 1.0     # a hand still for less than this on a hold (two frames) needs another video to bear it out,
 AGREE_LEAST = 5         # where the others held this many holds or more between them (agreed())
-VERSION = 8             # raised when any of this would come out differently: every mesh's holds are told again (betalines.key())
+VERSION = 9             # raised when any of this would come out differently: every mesh's holds are told again (betalines.key())
 
 
 class Along:
@@ -1035,7 +1035,8 @@ def given(video: dict, found: list[dict], zone: dict | None, per_m: float, level
 
     Returns:
         (a role for each hold, in order; the indices of those off; its goes as kept: {t0, t1, ended, sent, shown,
-        begin, reach} with begin and reach in metres along the climb; of those off, the indices of the holds held on
+        begin, reach, held, last} with begin and reach in metres along the climb, held the holds its hands held and
+        last the one they took last (fell from, in a fall); of those off, the indices of the holds held on
         its other goes, the tries: real holds of the climb, not the send's or furthest go's).
     """
     holds = video.get("holds") or []
@@ -1059,9 +1060,55 @@ def given(video: dict, found: list[dict], zone: dict | None, per_m: float, level
     finishes -= starts
     roles = ["start" if k in starts else "finish" if k in finishes else "hand" if k in handed else "foot" for k in range(len(holds))]
     kept = [{"t0": round(g["t0"], 2), "t1": round(g["t1"], 2), "ended": g["ended"], "sent": any(g is x for x in sends), "shown": any(g is x for x in shown),
-             "begin": round(g["begin"] / per_m, 2), "reach": round(g["reach"] / per_m, 2)} for g in found]
+             "begin": round(g["begin"] / per_m, 2), "reach": round(g["reach"] / per_m, 2), "held": sorted({x[3] for x in g["hands"]}),
+             "last": max(g["hands"], key=lambda x: (x[0], x[4]))[3]} for g in found]
     tried = {x[3] for g in found if not any(g is x for x in shown) for x in g["hands"] + g["feet"]} - on
     return roles, set(range(len(holds))) - on, kept, tried
+
+
+def falls(videos: list[dict], kept: dict[str, list[dict]], zone: dict | None, per_m: float) -> list[dict]:
+    """How often a climb's climbers fell from each of its hand holds, from its videos' goes (given()'s kept).
+
+    A go fell from the hold its hands took last, if it ended "fell" short of the finish (by more than ZONE_M): a
+    "fell" there is most often the follow switching to a spotter right below someone topping out (Dec 7, 2026), and a
+    jump down after a send looks the same. It went on from every other hold it held, and from its last too if it got
+    to the finish. A go that ended otherwise short of the finish (lost, off, down, end) says nothing of its last hold:
+    about half the falls end "lost" (Dec 7). Holds of different videos within AGREE_M of each other are one.
+
+    Args:
+        videos: the climb's videos' beta.json entries (url, holds).
+        kept: given()'s kept goes of each, by url.
+        zone: zones() of the climb, in the mesh's units (None: nothing is said).
+
+    Returns:
+        [{p, fell, went, videos}] for each hold some go fell from or went on from, p its place (the mean of those
+        pooled), fell and went how many goes, and videos how many videos they were in.
+    """
+    import numpy as np
+    if not zone:
+        return []
+    near, top = AGREE_M * per_m, zone["finish"] - ZONE_M * per_m
+    groups: list[dict] = []     # {P: places, fell, went, videos}
+    for v in videos:
+        holds = v.get("holds") or []
+        for g in kept.get(v["url"]) or []:
+            if not g.get("held"):
+                continue
+            at_top = g["sent"] or g["reach"] * per_m >= top
+            for k in g["held"]:
+                if k == g["last"] and not at_top and g["ended"] != "fell":
+                    continue
+                fell = k == g["last"] and not at_top and g["ended"] == "fell"
+                p = np.asarray(holds[k]["p"], float)
+                one = min(groups, key=lambda x: np.linalg.norm(np.mean(x["P"], axis=0) - p), default=None)
+                if one is None or np.linalg.norm(np.mean(one["P"], axis=0) - p) > near:
+                    one = {"P": [], "fell": 0, "went": 0, "videos": set()}
+                    groups.append(one)
+                one["P"].append(p)
+                one["fell" if fell else "went"] += 1
+                one["videos"].add(v["url"])
+    return [{"p": [round(float(x), 5) for x in np.mean(x["P"], axis=0)], "fell": x["fell"], "went": x["went"], "videos": len(x["videos"])}
+            for x in groups]
 
 
 def apart(videos: list[dict], parts: dict[str, list], per_m: float) -> dict[str, set]:
@@ -1150,6 +1197,7 @@ def climb(videos: list[dict], poses: dict[str, list], cams: dict[str, dict], per
             roles, off, told, tried = given(v, found[v["url"]], zone, per_m, level)
             out[v["url"]] = {"roles": roles, "off": sorted(off), "tries": sorted(tried), "goes": told,
                              "ways": [way(g, places[v["url"]]) for g in found[v["url"]]]}
-        return {"zone": zone and {"start": round(zone["start"] / per_m, 2), "finish": round(zone["finish"] / per_m, 2), "videos": zone["videos"]},
+        return {"zone": zone and {"start": round(zone["start"] / per_m, 2), "finish": round(zone["finish"] / per_m, 2), "videos": zone["videos"],
+                                  "falls": falls(videos, {u: x["goes"] for u, x in out.items()}, zone, per_m)},
                 "by": name, "forward": round(went, 2), "videos": out}
     return None
