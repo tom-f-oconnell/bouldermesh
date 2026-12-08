@@ -2615,7 +2615,10 @@ theirs changes (it's in their keys); beta found and bodies aren't, being costly,
 each video in the beta list whose beta or body older code made (`beta_old()`), its tooltip saying which. It can't see
 what isn't reached by name: a model's weights, a program run, a method of an object made elsewhere. It errs the other
 way for a change that can't change what's made (a refactor, a log line): then the fingerprint from before it goes in
-`codestamp.SAME`, in the same commit, so nothing is made again for it.
+`codestamp.SAME`, in the same commit, so nothing is made again for it. Left out, it costs days of the machines: on
+Dec 8, 2026 an argument added to `meshclean._read_glb()`, which every step reaches, set all 2,384 videos' beta to be
+found again at the next deploy. Once the fingerprint is in `SAME`, a mesh already queued for videos that no longer
+want it is let go of at the next start (`again_let_go()`), done as it was, so its bodies wait for nothing.
 
 
 ## How big a boulder is (`backend/scale.py`)

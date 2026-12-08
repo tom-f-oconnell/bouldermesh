@@ -14110,19 +14110,49 @@ def again_wanted(v: dict, old: bool | None = None) -> bool:
         and not codestamp.current("found", v.get("code"))
 
 
+def again_let_go(mid: str, rec: dict, old: bool | None = None) -> dict:
+    """A mesh queued to look at videos again (queue_again()), with those taken out that no longer want it
+    (again_wanted(): beta.again_old was turned off, or their code counts as now's since, codestamp.SAME); with none
+    left, and nothing else waited for, it's done as it was before it was queued, and its bodies wait for nothing. Not
+    one put ahead (someone asked for it, or opened it), nor one a worker has. Returns its record as it's left."""
+    by = {v.get("url"): v for v in rec.get("videos") or []}
+    keep = [u for u in rec["again"] if u not in by or again_wanted(by[u], old)]
+    if rec.get("ahead") or len(keep) == len(rec["again"]):
+        return rec
+    d, gone = MESHES / mid, set(rec["again"]) - set(keep)
+    waiting = [u for u in rec.get("waiting_videos") or [] if u not in gone]
+    with _beta_lock:
+        if mid in _beta_now or beta_mod.load(d) != rec:
+            return rec
+        if keep or waiting:
+            left = {**rec, "again": keep, "waiting_videos": waiting, "note": f"looking at {plural(len(keep), 'video')} again, as videos are looked at now"}
+            if not keep:
+                del left["again"], left["note"]
+        else:
+            left = {**{k: v for k, v in rec.items() if k != "again"}, "status": "done", "progress": None, "at": None, "waiting_videos": [],
+                    "note": None}
+        beta_mod.save(d, left)
+    return left
+
+
 def again_scan() -> int:
     """Every current mesh with videos whose beta was found as videos were looked at before, in the order they're
     looked at again (_again): those with bodies first (their bodies wait for it), then those that stand to gain most
     (again_tier()), newest first among those; those only of beta older code found (beta.again_old) after all of them. A
     mesh stopped while its videos were being looked at again is one of them. With beta.again_behind, videos found before
-    points behind people were left out are first marked (beta.mark_behind()): those it changes are among them. Returns
-    how many videos."""
-    found, videos = [], {}
+    points behind people were left out are first marked (beta.mark_behind()): those it changes are among them. One
+    queued for videos that no longer want it is let go of (again_let_go()). Returns how many videos."""
+    found, videos, let_go = [], {}, 0
     _again["behind"] = bool(settings().get("beta.again_behind"))
     _again["old"] = bool(settings().get("beta.again_old"))
     for m in q("SELECT id, created FROM meshes WHERE replaced_by IS NULL ORDER BY created DESC"):
         d = MESHES / m["id"]
         rec = beta_mod.load(d)
+        if rec and rec.get("status") == "queued" and rec.get("again"):
+            rec = again_let_go(m["id"], rec, _again["old"])
+            if rec.get("status") == "done":
+                let_go += 1
+                want_lines(m["id"])     # of what was found again before it was let go of, if anything
         if not rec or not (rec.get("status") == "done" or (rec.get("status") == "stopped" and rec.get("again"))) or mesh_old(m["id"]):
             continue
         if _again["behind"] and beta_mod.behind_todo(rec):  # those found before points behind people were left out, marked
@@ -14140,6 +14170,9 @@ def again_scan() -> int:
         found.append((not any(beta_mod.old_look(v) for v in old), not bodied, min(again_tier(v, told) for v in old), -(m["created"] or 0), m["id"]))
         videos[m["id"]] = {youtube_mod.video_id(v["url"]) for v in old}
     _again.update(todo=[mid for *_, mid in sorted(found)], videos=videos, total=sum(len(v) for v in videos.values()))
+    if let_go:
+        _body_again["todo"] = None      # their bodies waited for it (beta_coming()): looked over again
+        print(f"beta: {plural(let_go, 'mesh', 'meshes')} queued to look at videos again let go of: none of their videos wants it now", flush=True)
     return _again["total"]
 
 

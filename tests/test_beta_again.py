@@ -241,6 +241,42 @@ beta.save(d2, {"status": "done", "videos": [{**new(E), "code": codestamp.of("fou
 server.again_scan()
 assert M2 not in server._again["videos"], "found by this code: nothing to do"
 server.settings().update({"beta.again_old": False})
+# a mesh queued to look at videos again that no longer want it (their code counts as now's since: codestamp.SAME) is let go
+# of at the next start, done as it was, with only those that still want it left; not one put ahead, nor one a worker has
+server.settings().update({"beta.again_old": True})
+here[E] = tmp / "a.mp4"
+M6 = "6" * 12
+placed[M6] = [A, E]
+d6 = mesh(M6, [old(A), {**new(E), "code": "0ld"}], 50.0)
+for d in (d2, d6):
+    beta.save(d, {**beta.load(d), "videos": [{**v, "code": "0ld"} if v["url"] == E else v for v in beta.load(d)["videos"]], "finished": 5.0, "note": "as it was"})
+server.again_scan()
+assert server.queue_again(M2) == 1 and server.queue_again(M6) == 2 and beta.load(d2)["again"] == [E] and beta.load(d6)["again"] == [A, E]
+assert beta.load(d2)["status"] == "queued" and server.beta_coming(M2, beta.load(d2))
+codestamp.SAME["found"].add("0ld")
+server._beta_now[M2] = {"mid": M2}
+server._body_again["todo"] = []
+server.again_scan()
+assert beta.load(d2)["again"] == [E] and server._body_again["todo"] == [], "one a worker has stays as it is"
+server._beta_now.clear()
+beta.save(d2, {**beta.load(d2), "ahead": True})
+server.again_scan()
+assert beta.load(d2)["again"] == [E] and beta.load(d2)["status"] == "queued", "one someone asked for, or opened, is looked at all the same"
+beta.save(d2, {**beta.load(d2), "ahead": False})
+server.again_scan()
+rec = beta.load(d2)
+assert rec["status"] == "done" and "again" not in rec and rec["finished"] == 5.0 and rec["waiting_videos"] == [] and rec["note"] is None, rec
+assert not server.beta_coming(M2, rec) and server._body_again["todo"] is None and M2 not in server._again["videos"], "its bodies wait for nothing"
+rec = beta.load(d6)
+assert rec["status"] == "queued" and rec["again"] == [A] and "1 video" in rec["note"], "the one found as videos were looked at before is still to look at"
+codestamp.SAME["found"].discard("0ld")
+server.again_scan()
+assert M2 in server._again["todo"] and beta.load(d6)["again"] == [A], "and nothing's put back"
+server.q("DELETE FROM meshes WHERE id=?", M6, write=True)
+beta.save(d2, {"status": "done", "videos": [{**new(E), "code": codestamp.of("found")}]})
+here.pop(E)
+server.settings().update({"beta.again_old": False})
+server.again_scan()
 # the admin page's counts: each climb once, by the best of its current meshes; a mesh not looked through yet is to do
 rows = [{"source": "project:p", "cameras_kept": True, "sources": {"sources": [{"source": "youtube", "videos": 2}]}, "beta": {"status": st} if st else None,
          "climbs": [{"id": c} for c in cs], **more} for st, cs, more in (
