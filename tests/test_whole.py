@@ -75,6 +75,39 @@ try:
     assert [i["source_id"] for i in server.ordered_pending(camp)] == ["3", "4"], server.ordered_pending(camp)
     server.init_db()
     assert server.q("SELECT status, only_retries FROM campaigns WHERE id='lim'", one=True) == {"status": "running", "only_retries": 1}
+    # ---- photos an account added, for a climb of a low-priority area: its redo goes at the account's priority (next,
+    # for one set so), taken by a regular worker; its boulder's project isn't marked low priority, and once through, the
+    # area's projects lose that mark
+    server.q("INSERT INTO campaigns(id,name,created,status,low_priority) VALUES('lo','Low',?,'running',1)", now, write=True)
+    server.q("INSERT INTO campaigns(id,name,created,status) VALUES('reg','Regular',?,'running')", now, write=True)
+    lo_leaf = json.dumps(["CA", "JT", "Low Boulder"])
+    server.q("INSERT INTO climbs(id,source,source_id,name,area_path) VALUES('c9','mountainproject','c9','c9',?)", lo_leaf, write=True)
+    server.q("INSERT INTO projects(id,name,created,status,kind,boulder) VALUES('bp','Low Boulder (boulder)',?,'done','boulder',?)",
+             now, lo_leaf, write=True)
+    server.q("INSERT INTO campaign_items(campaign_id,source_id,rank,name,climb_id,status,boulder) VALUES('lo','9',1,'c9','c9','done',?)",
+             lo_leaf, write=True)
+    server.q("INSERT INTO campaign_items(campaign_id,source_id,rank,name,status) VALUES('reg','r1',1,'r1','pending')", write=True)
+    server.q("INSERT INTO projects(id,name,created,status,kind,user_id,approved) VALUES('add','Added',?,'added','user','u1',1)", now, write=True)
+    accounts = {"u1": {"name": "Someone", "role": "owner", "mesh_next": 1}}
+    server.ACCOUNTS.get = lambda uid: accounts.get(uid)
+    server.leaf_kind = lambda b, kinds=None: "boulder"
+    server.rebuild_boulders = lambda cid, items: True
+    listed = lambda: {r["id"]: r for r in server.projects_listed([dict(r) for r in server.q(server.PROJECTS_LISTED)], [], warming=True)}  # noqa: E731
+    server.q("UPDATE projects SET status='running' WHERE id='bp'", write=True)
+    assert listed()["bp"]["low_priority"], "a low-priority area's, going"
+    server.q("UPDATE projects SET status='done' WHERE id='bp'", write=True)
+    assert not listed()["bp"]["low_priority"], "through: no longer marked"
+    r, code = server.reprocess_whole("c9", "rebuild", asked_by="add")
+    assert code == 202 and server.asked_prio("add") == server.PRIO_NEXT
+    server.q("UPDATE projects SET status='running' WHERE id='bp'", write=True)
+    assert not listed()["bp"]["low_priority"], "asked for by an account's photos"
+    w = server.current_worker()
+    with server._claim_lock:
+        got = server._claim(w, low=False)
+    assert got and got[0]["id"] == "lo" and got[1]["source_id"] == "9", "ahead of the regular area's, as its account meshes next"
+    accounts["u1"]["mesh_next"] = 0
+    assert server.asked_prio("add") == server.pullwork.PRIO_OWNER
+    print("photos added for a low-priority area's climb OK")
     print("ALL WHOLE TESTS PASSED")
 finally:
     import shutil

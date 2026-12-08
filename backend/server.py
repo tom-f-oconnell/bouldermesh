@@ -471,11 +471,12 @@ def init_db() -> None:
         # it isn't taken until they resume it; rerun_rules: the MESH_RULES under which it was queued again as its climb's
         # meshes were old (queue_old()), once for each; old_rerun: that's still to go or in progress (1), or it's queued at the
         # same low priority for what a newer YouTube search found (2: research_one()); blocked: why it
-        # can't go on (data lost from the backup) until it's approved on the admin page (lost_decide())
+        # can't go on (data lost from the backup) until it's approved on the admin page (lost_decide()); asked_by: the
+        # project of photos an account added (add_to_climb()) that queued it, whose priority it takes (asked_prio())
         for c, t in (("retry", "INTEGER DEFAULT 0"), ("redo", "TEXT"), ("was", "TEXT"), ("changed", "INTEGER DEFAULT 0"),
                      ("redo_started", "INTEGER DEFAULT 0"), ("waiting_since", "REAL"), ("own_tried", "REAL"), ("pool", "TEXT"),
                      ("paused", "REAL"), ("rerun_rules", "INTEGER"), ("old_rerun", "INTEGER DEFAULT 0"), ("blocked", "TEXT"),
-                     ("started", "REAL"), ("ended", "REAL")):
+                     ("started", "REAL"), ("ended", "REAL"), ("asked_by", "TEXT")):
             if c not in cols:
                 con.execute(f"ALTER TABLE campaign_items ADD COLUMN {c} {t}")
         # pools.rebuild_after: when Rebuild all (or Rebuild changed, for a pool with a changed climb) asked for the pool
@@ -6491,12 +6492,13 @@ def set_area_low(cid: str, low: bool) -> dict | None:
         return None
     q("UPDATE campaigns SET low_priority=? WHERE id=?", int(low), cid, write=True)
     prio = pullwork.PRIO_BACKFILL if low else pullwork.PRIO_OWNER
-    mine = [pid for pid, areas in project_areas(fresh=True).items() if any(a.get("id") == cid for a in areas)]
+    by = project_areas(fresh=True)
+    mine = [pid for pid, areas in by.items() if any(a.get("id") == cid for a in areas)]
     names = {r["id"]: r for r in q(f"SELECT id, name, next_at FROM projects WHERE id IN ({','.join('?' * len(mine))})", *mine)} if mine else {}
     moved = 0
     for pid, r in names.items():
-        if r["next_at"]:
-            continue    # said to be meshed next: it stays first
+        if r["next_at"] or any(a.get("asked") for a in by[pid]):
+            continue    # said to be meshed next, or for photos an account added: it keeps its place
         moved += MACHINES.reprioritise(pid, prio) + MACHINES.reprioritise(f"filter: {r['name']}", prio)
     low_projects(fresh=True)
     return {"id": cid, "low_priority": low, "machine_jobs": moved}
@@ -9985,12 +9987,16 @@ def mesh_boulder(boulder: str, wait: bool = False, why: str | None = None) -> tu
 WHOLE_REDO = {"harvest": "harvest+rebuild", "new": "new+rebuild", "rebuild": "rebuild"}
 
 
-def reprocess_whole(climb_id: str, what: str, sources: list[str] | None = None) -> tuple[dict, int]:
+def reprocess_whole(climb_id: str, what: str, sources: list[str] | None = None, asked_by: str | None = None) -> tuple[dict, int]:
     """Harvest a climb again (what "harvest": from scratch; "new": only what's new) or mesh it again ("rebuild"), with its
     boulder's or group's mesh made again after, from every climb's photos. In an area that has it, as that area's redo
     of it: its boulder meshed whole again with it, and the pools it's in, worked out again once it's through, so that
     climbs its new photos now match join them. Outside an area: harvested, then its boulder meshed (run_boulder(),
     which harvests its climbs that haven't been first); a group is meshed together only within an area.
+
+    Args:
+        asked_by: the project of photos an account added or took out (add_to_climb(), take_out()): the area's redo
+            takes its priority (asked_prio()), not the area's, until it's through.
 
     Returns:
         The response, and its HTTP status.
@@ -10012,7 +10018,7 @@ def reprocess_whole(climb_id: str, what: str, sources: list[str] | None = None) 
         if what == "rebuild" and rebuild_boulders(cid, [item]):
             redo = "boulder+again"
         mark_pools(cid, [climb_id])
-        set_item(cid, item["source_id"], status="pending", retry=1, redo=redo, was=item["status"], redo_started=0,
+        set_item(cid, item["source_id"], status="pending", retry=1, redo=redo, was=item["status"], redo_started=0, asked_by=asked_by,
                  note=f"queued to {REDO_NAMES[redo]}, its boulder's or group's mesh made again after")
         q("UPDATE campaigns SET status='running', only_retries=1, note=NULL WHERE id=? AND status IN ('stopped','done')", cid, write=True)
         return {"queued": True, "area": cid, "how": REDO_NAMES[redo]}, 202
@@ -10548,8 +10554,8 @@ def following(item: dict) -> bool:
 def ordered_pending(camp: dict, old: bool = False) -> list[dict]:
     """A campaign's waiting climbs, next first: within its limit, if it has one. Not those paused (pause_item()), nor
     (unless old) those queued again as their meshes are old (queue_old()), which go at low priority (_claim_old())."""
-    items = q("SELECT rank,source_id,name,grade,stars,url,media,project_id,retry,redo,was,boulder,waiting_since,old_rerun FROM campaign_items "
-              "WHERE campaign_id=? AND status='pending' AND paused IS NULL AND blocked IS NULL "
+    items = q("SELECT rank,source_id,name,grade,stars,url,media,project_id,retry,redo,was,boulder,waiting_since,old_rerun,asked_by "
+              "FROM campaign_items WHERE campaign_id=? AND status='pending' AND paused IS NULL AND blocked IS NULL "
               f"{'' if old else 'AND COALESCE(old_rerun, 0)=0 '}ORDER BY rank", camp["id"])
     scope = in_scope(camp)
     if scope is None:
@@ -10894,7 +10900,7 @@ def settle_boulder(camp_id: str, boulder: str | None) -> bool:
     """
     if not boulder or not pools_whole(boulder):
         return False
-    items = q("SELECT source_id, status, old_rerun FROM campaign_items WHERE campaign_id=? AND boulder=? ORDER BY rank", camp_id, boulder)
+    items = q("SELECT source_id, status, old_rerun, asked_by FROM campaign_items WHERE campaign_id=? AND boulder=? ORDER BY rank", camp_id, boulder)
     camp = q("SELECT * FROM campaigns WHERE id=?", camp_id, one=True) or {}
     scope = in_scope(camp)
     if scope is not None:   # those past an area's limit (as after lowering it) aren't waited for
@@ -10930,7 +10936,7 @@ def settle_boulder(camp_id: str, boulder: str | None) -> bool:
           "AND status='harvested'", mesh, SAME_PHOTOS_NOTE, time.time(), camp_id, boulder, write=True)
         return False
     set_item(camp_id, harvested[0]["source_id"], status="pending", retry=1, redo="boulder", was="harvested", redo_started=0,
-             note=f"queued to {REDO_NAMES['boulder']}")
+             asked_by=next((i["asked_by"] for i in harvested if i["asked_by"]), None), note=f"queued to {REDO_NAMES['boulder']}")
     # its area may have finished meanwhile, as when the boulder waited on with the area's list through (holds_worker())
     q("UPDATE campaigns SET status='running', only_retries=1, note=NULL WHERE id=? AND status='done'", camp_id, write=True)
     return True
@@ -12607,9 +12613,10 @@ def _claim(w: Worker, low: bool | None = None):
     climb, from the area fewest other workers are on; within it, first one on a boulder (meshed whole) another worker
     is on, so that its climbs are harvested side by side and its mesh starts sooner, before any other boulder is
     begun (their filters still go in the area's order: FilterTurns). Every running area is settled here, and those
-    with nothing left marked done (or stopped), whichever it takes from. With low False, only regular areas' climbs;
+    with nothing left marked done (or stopped), whichever it takes from. With low False, only regular areas' climbs,
+    and low-priority areas' queued again for photos an account added (asked_by), which aren't at the area's priority;
     with low True, only low-priority areas' (set_area_low()), then climbs remade as their meshes are old (_claim_old());
-    with None, any, regular areas' first.
+    with None, any, regular areas' first. Those whose account has what it adds meshed next go before all others.
 
     Returns:
         (area, climb), or None.
@@ -12624,7 +12631,10 @@ def _claim(w: Worker, low: bool | None = None):
             q("UPDATE campaigns SET note=? WHERE id=? AND COALESCE(note,'')!=COALESCE(?,'')", note, camp["id"], note, write=True)
     if why:
         return None
-    camps.sort(key=lambda c: (bool(c.get("low_priority")), sum(x.campaign == c["id"] for x in others)))
+    nexts = {(r["campaign_id"], r["source_id"]) for r in q("SELECT campaign_id, source_id, asked_by FROM campaign_items "
+                                                          "WHERE status='pending' AND asked_by IS NOT NULL")
+             if asked_prio(r["asked_by"]) == PRIO_NEXT}
+    camps.sort(key=lambda c: (not any(a == c["id"] for a, _ in nexts), bool(c.get("low_priority")), sum(x.campaign == c["id"] for x in others)))
     for camp in camps:
         # every running area is settled, and marked done once through, whichever this worker takes from: until Nov 26,
         # 2026, a low-priority one was looked at only when a worker had nothing regular to do, so with others always
@@ -12648,6 +12658,10 @@ def _claim(w: Worker, low: bool | None = None):
         taken = climbs_under_way(camp["id"], others)
         free = [i for i in items if i["source_id"] not in taken]
         free = [i for i in free if i["boulder"] and i["boulder"] in active] or free
+        if not mine and low is False:   # a low-priority area's: only what an account's photos asked for
+            free = [i for i in free if i["asked_by"]]
+            mine = bool(free)
+        free.sort(key=lambda i: (camp["id"], i["source_id"]) not in nexts)
         if not free or not mine:
             if not items and not any(x.campaign == camp["id"] for x in others):
                 own = "AND COALESCE(old_rerun, 0)=0"     # what's queued again at low priority doesn't hold it up
@@ -12739,8 +12753,11 @@ def next_campaign_step(low: bool | None = None) -> bool:
     camp, item = picked
     try:
         # for its meshes, here or on a machine elsewhere; one made again as its mesh is old goes after what people added
+        # one queued again for photos an account added goes at that account's priority, whatever the area's
+        asked = asked_prio(item.get("asked_by"))
         backfill = item.get("old_rerun") or camp.get("low_priority")
-        with meshopts.using(mapper_of(camp)), pullwork.priority(pullwork.PRIO_BACKFILL if backfill else pullwork.PRIO_OWNER):
+        prio = asked if asked is not None else pullwork.PRIO_BACKFILL if backfill else pullwork.PRIO_OWNER
+        with meshopts.using(mapper_of(camp)), pullwork.priority(prio):
             run_campaign_item(camp, item)
         w.error = w.waiting = None
         settle_boulder(camp["id"], item.get("boulder"))
@@ -12759,6 +12776,9 @@ def next_campaign_step(low: bool | None = None) -> bool:
         w.campaign = w.boulder = w.doing = w.item = None
         q("UPDATE campaign_items SET paused=NULL WHERE campaign_id=? AND source_id=? AND status NOT IN ('pending','running')",
           camp["id"], item["source_id"], write=True)    # paused only to be stopped, as it finished
+        # what an account's photos asked for is through (its boulder's other climbs too, done with its mesh)
+        q(f"UPDATE campaign_items SET asked_by=NULL WHERE campaign_id=? AND asked_by IS NOT NULL AND status NOT IN ({','.join('?' * len(UNFINISHED))})",
+          camp["id"], *UNFINISHED, write=True)
         if not any(x.campaign == camp["id"] for x in _workers):
             q("UPDATE campaigns SET status='stopped', note=NULL WHERE id=? AND status='stopping'", camp["id"], write=True)
     return True
@@ -12879,7 +12899,7 @@ def redo_head(redo: str | None) -> str:
 def _area_items(where: str = "1", *args) -> list[dict]:
     """Areas' climbs, with their areas' names."""
     return q("SELECT ci.campaign_id, c.name AS area, ci.source_id, ci.name, ci.status, ci.paused, ci.redo, ci.was, ci.mesh_id, "
-             "ci.project_id, ci.boulder, ci.pool, ci.climb_id, ci.old_rerun FROM campaign_items ci JOIN campaigns c ON c.id=ci.campaign_id "
+             "ci.project_id, ci.boulder, ci.pool, ci.climb_id, ci.old_rerun, ci.asked_by FROM campaign_items ci JOIN campaigns c ON c.id=ci.campaign_id "
              f"WHERE {where} ORDER BY c.created, ci.rank", *args)
 
 
@@ -12911,7 +12931,9 @@ def project_areas_now() -> dict[str, list[dict]]:
     for a climb's own harvest; "boulder", "group" or "rest" for the project of a boulder's mesh, of a group of climbs'
     whose photos match, or of what a boulder's mesh left out), and for a climb, its name ("climb"), its status on the
     list and whether it's paused; else how many of the area's climbs it's of ("climbs"); or "gps" for an upload put in
-    an area by its photos' GPS, with area_view()'s fields (its id None if the site doesn't list it)}]}."""
+    an area by its photos' GPS, with area_view()'s fields (its id None if the site doesn't list it); old_rerun if it's
+    being remade as its meshes are old (queue_old()), asked if for photos an account added (asked_by), while either is
+    still to go}]}."""
     items = _area_items()
     by: dict[str, dict[str, list[dict]]] = {"boulder": {}, "pool": {}, "climb_id": {}}
     out: dict[str, list[dict]] = {}
@@ -12922,7 +12944,8 @@ def project_areas_now() -> dict[str, list[dict]]:
         if i["project_id"]:
             out.setdefault(i["project_id"], []).append({"id": i["campaign_id"], "name": i["area"], "kind": "climb", "climb": i["name"],
                                                         "status": i["status"], "paused": bool(i["paused"]),
-                                                        **({"old_rerun": True} if i["old_rerun"] else {})})
+                                                        **({"old_rerun": True} if i["old_rerun"] and i["status"] in UNFINISHED else {}),
+                                                        **({"asked": True} if i["asked_by"] and i["status"] in UNFINISHED else {})})
     for p in q("SELECT id, boulder FROM projects WHERE kind='boulder' AND boulder IS NOT NULL"):
         key = p["boulder"]
         if is_rest(key):
@@ -12935,8 +12958,9 @@ def project_areas_now() -> dict[str, list[dict]]:
         for area in dict.fromkeys(i["campaign_id"] for i in on):
             mine = [i for i in on if i["campaign_id"] == area]
             old = any(i["old_rerun"] and i["status"] in UNFINISHED for i in mine)
+            asked = any(i["asked_by"] and i["status"] in UNFINISHED for i in mine)
             out.setdefault(p["id"], []).append({"id": area, "name": mine[0]["area"], "kind": kind, "climbs": len(mine),
-                                                **({"old_rerun": True} if old else {})})
+                                                **({"old_rerun": True} if old else {}), **({"asked": True} if asked else {})})
     for p in q("SELECT id, area FROM projects WHERE area IS NOT NULL"):     # an upload's, by its photos' GPS
         v = area_view(p["area"])
         if v and (v["name"] or v["auto"]):
@@ -19047,6 +19071,16 @@ def contribution_prio(proj: dict) -> int:
     return pullwork.PRIO_OWNER if role == "owner" else pullwork.PRIO_MODERATOR if role in ("editor", "moderator") else pullwork.PRIO_USER
 
 
+def asked_prio(asked_by: str | None) -> float | None:
+    """The priority (pullwork.PRIO_*) of an area's climb queued again for photos an account added or took out (its
+    asked_by, reprocess_whole()): that project's (contribution_prio()), or next if its account is set to have what it
+    adds meshed next. None if nothing asked for it, or that project is gone."""
+    proj = asked_by and q("SELECT user_id, approved, next_at FROM projects WHERE id=?", asked_by, one=True)
+    if not proj:
+        return None
+    return PRIO_NEXT if proj["user_id"] and (ACCOUNTS.get(proj["user_id"]) or {}).get("mesh_next") else contribution_prio(proj)
+
+
 def submit_reconstruct(pid: str) -> dict:
     """An account asks for its project's mesh: queued if it's approved (meshed next, as mesh_next() does, if its account
     is set so), or else held until nothing else wants meshing (contribution_pump()); the owner's phone is told there's
@@ -19153,7 +19187,7 @@ def mesh_next(pid: str) -> dict:
         if proj["status"] in (HELD, "new"):
             q("UPDATE projects SET status=? WHERE id=?", ADDING, pid, write=True)
         additions_soon()
-        return {"result": "its photos are added to their climb, whose mesh is made again in its turn"}
+        return {"result": "its photos are added to their climb, whose mesh is made again ahead of other work"}
     running = any(w.job and w.job["job"].get("pid") == pid for w in list(_workers))
     if moved or running:
         return {"result": "moved to the front of the machines' queue" if moved else "running already: its next machine job goes first"}
@@ -19331,7 +19365,7 @@ def add_to_climb(proj: dict, state: dict) -> str:
             else:
                 state["wait"] = "its climb is being worked on: its mesh is made again after"
         else:
-            said, code = reprocess_whole(cid, "rebuild")
+            said, code = reprocess_whole(cid, "rebuild", asked_by=pid)
             if code == 202:
                 state["queued_at"], state["how"] = time.time(), said.get("how") or "its boulder meshed again"
             else:       # being worked on now: asked again at the next look, unless what's under way makes a mesh from them
@@ -19547,7 +19581,7 @@ def take_out(pid: str, by: dict | None = None) -> dict:
                 q("UPDATE projects SET status='queued', progress=NULL WHERE id=?", hp, write=True)
                 queue_job({"type": "reconstruct", "pid": hp, "internet": True})
             else:
-                said, code = reprocess_whole(climb["id"], "rebuild")
+                said, code = reprocess_whole(climb["id"], "rebuild", asked_by=pid)
                 if code != 202:
                     append_log(hp, f"-- not meshed again after photos were taken out ({said.get('error')}): mesh it again from its card")
         state.update(taken_out=time.time(), reverted=reverted, remeshing=remesh, was=[m["id"] for m in heads], beta=beta)
@@ -20502,8 +20536,11 @@ def projects_listed(rows: list[dict], every: list[dict], warming: bool = False) 
             del r["adding"]
         if r["id"] in areas:
             r["areas"] = areas[r["id"]]
-            # remaking an old mesh (queue_old()), or a low-priority area's (set_area_low()): after everything else
-            r["low_priority"] = any(a.get("old_rerun") for a in r["areas"]) or r["id"] in low
+            # remaking an old mesh (queue_old()), or a low-priority area's (set_area_low()) while it's going: after
+            # everything else; not what an account's added photos asked for (asked_prio()), nor once it's through
+            going = r["status"] in ("queued", "running", "harvesting", "waiting") or r["id"] in work
+            r["low_priority"] = (not any(a.get("asked") for a in r["areas"])
+                                 and (any(a.get("old_rerun") for a in r["areas"]) or (going and r["id"] in low)))
         if r["id"] in work:
             r["work"] = work[r["id"]]
         if r["id"] in left:
