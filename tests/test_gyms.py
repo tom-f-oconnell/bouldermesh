@@ -313,7 +313,7 @@ lib = holdlib.Library(gdir)
 assert len(lib.holds) == 12 and all(e["full"] and e["count"] == 1 and len(e["instances"]) == 1 for e in lib.holds)
 one = lib.holds[0]
 model = holdlib.load_map(gdir, one["id"])
-assert model["H"].shape == (one["n"], one["n"]) and abs(float(model["H"].max()) - one["h_m"]) < 1e-3 and len(model["F"]) == one["faces"]
+assert model["H"].shape == (one["n"], one["n"]) and abs(holdlib.height(model["H"]) - one["h_m"]) < 1e-3 and len(model["F"]) == one["faces"]
 glb = (gdir / "holds" / f"{one['id']}.glb").read_bytes()
 assert glb[:4] == b"glTF" and struct.unpack("<I", glb[8:12])[0] == len(glb)
 head = json.loads(glb[20:20 + struct.unpack("<I", glb[12:16])[0]])
@@ -618,6 +618,15 @@ rec = {"metres_per_unit": 1.0, "panels": [{"id": "a", "n": wallp.n.tolist()}, {"
                  {"panel": "a", "p": other.p.tolist(), "r_m": other.r_m}]}
 assert holdlib.doubles(rec) == 1
 
+# ---- how far a hold stands out isn't its one highest spot: a stray spike of the mesh's doesn't make it taller, or match looser
+spiked = holds[0].H.copy()
+ci_, cj_ = np.unravel_index(int(np.argmax(spiked)), spiked.shape)
+spiked[ci_, cj_] += 0.08
+assert abs(holdlib.height(spiked) - holds[0].h_m) < 0.002 and holdlib.height(spiked) < float(spiked.max()) - 0.07, (holdlib.height(spiked), holds[0].h_m)
+assert all(0.9 * float(h.H.max()) < h.h_m <= float(h.H.max()) for h in holds), [(round(h.h_m, 4), round(float(h.H.max()), 4)) for h in holds]
+same_p, spike_p = (holdlib.align((holds[0].H, holds[0].M), (x, holds[0].M), None, (holds[0].rough, holds[0].rough)) for x in (holds[0].H, spiked))
+assert abs(spike_p["score"] - same_p["score"]) < 0.1, (same_p["score"], spike_p["score"])
+
 # ---- bumps that aren't holds: slivers of something else, swells of the wall itself, what lies on a floor unmarked --------------
 assert not any(h.flat for h in holds) and min(h.steep for h in holds) > 2 * holdlib.FLAT_SHARE, sorted(round(h.steep, 2) for h in holds)[:3]
 junk = wall([{"seed": 3, "at": (0.4, 0.5), "turn_deg": 0.0}, {"seed": 4, "at": (1.1, 0.5), "turn_deg": 0.0, "r": 0.02, "h": 0.2}], size=(1.8, 1.0),
@@ -698,6 +707,12 @@ assert sorted(on_kick(h) for h in once) == [False, False, True, True] and max(h.
 for fr, at, kicks in ((kick["frame"], (0.4, 0.34), True), (over["frame"], (0.9, 0.08), False)):
     mine = [h for h in once if np.linalg.norm(spot(h) - (fr["o"] + at[0] * fr["u"] + at[1] * fr["v"])) < 0.06]
     assert len(mine) == 1 and on_kick(mine[0]) == kicks, (at, [(on_kick(h), round(h.h_m, 3)) for h in mine])
+# and cut from the wrong panel alone (its own panel's cut of it missed, or in pieces), it's told by where it is and goes
+for fr, at in ((kick["frame"], (0.4, 0.34)), (over["frame"], (0.9, 0.08))):
+    twice = [h for h in hk if np.linalg.norm(spot(h) - (fr["o"] + at[0] * fr["u"] + at[1] * fr["v"])) < 0.08]
+    wrong = [h for h in twice if not any(h is k for k in once)]
+    far = next(h for h in once if not any(h is t for t in twice) and h.h_m < 0.06)
+    assert len(twice) == 2 and len(wrong) == 1 and holdlib.once([wrong[0], far], pk) == [far], (at, len(twice), len(wrong))
 # the kickboard is the board's where its top is by the board's bottom there, whatever lies lower in the board's plane elsewhere
 boardp = next(p for p in pk if p.overhang_deg > 30)
 bi, bj = np.nonzero(boardp.mask)
@@ -722,6 +737,50 @@ assert len(feet_w) == 4 and [h.id in sw for h in feet_w] == [True, False, False,
     [(round(float(h.p[0]), 2), sw.get(h.id, "unsaid")) for h in feet_w]
 rows_w = {x[1:] for x in sw.values() if x}
 assert sum(1 for h in hw if sw.get(h.id)) == 66 and rows_w == {str(r) for r in range(2, 8)}, (rows_w, "its six rows are counted from the kickboard, 25 cm under the lowest")
+
+# on a kickboard, with no grid, a shape seen once is no entry of the board's library: the four feet alike are one, the odd
+# one out isn't kept, unless its phone marked it
+odd = {"seed": 9, "at": (2.6, 0.2), "turn_deg": 0.0, "r": 0.04, "h": 0.025}
+kw2 = wall(kfeet + [odd], size=(5.0, 0.4), noise_m=0.0005, seed=14, floor=False, overhang_deg=0.0, yaw_deg=0.0, metres_per_unit=1.0, shift=(1.7, 0.0, -2.0))
+kick_w = {**tbk, "V": np.vstack([kw2["V"], tbk["V"]]), "F": np.vstack([kw2["F"], tbk["F"] + len(kw2["V"])])}
+cams_k = front(tbk) + [{**c, "name": "kick_" + c["name"]} for c in front(kw2)]
+odd_p = kw2["frame"]["o"] + odd["at"][0] * kw2["frame"]["u"] + odd["at"][1] * kw2["frame"]["v"]
+for tapped in (False, True):
+    name = "kick-" + ("tapped" if tapped else "plain")
+    write_mesh(tmp / name, kick_w)
+    notes_k = []
+    rk = gyms.run(tmp / name, tmp / (name + "-gym"), "gk", name, "pk", 1.0, cams_k, board={"id": "tb1", "name": "Tension Board 1", "variant": "tb1-full"},
+                  boards_dir=tmp / (name + "-boards"), log=notes_k.append, now=80.0,
+                  marked=[{"id": "g1", "p": list(odd_p + 0.01 * kw2["frame"]["n"])}] if tapped else None)
+    on_k = [r for r in rk["holds"] if r.get("board") and abs(next(p for p in rk["panels"] if p["id"] == r["panel"])["overhang_deg"]) < 10]
+    is_odd = lambda r: np.linalg.norm(np.array(r["p"]) - odd_p) < 0.05  # noqa: E731
+    feet_k, odd_k = [r for r in on_k if not is_odd(r)], [r for r in on_k if is_odd(r)]
+    foot_libs = [r["board"]["lib"] for r in feet_k if r["board"]["lib"]]      # one beyond the board's columns, taken before the entry was, is no sighting
+    assert len(feet_k) == 4 and len(odd_k) == 1 and len(foot_libs) >= 2 and len(set(foot_libs)) == 1, [r["board"] for r in on_k]
+    assert not any(r["board"].get("once") for r in feet_k)
+    klib = holdlib.Library(gyms.board_dir(tmp / (name + "-boards"), "tb1"))
+    assert len(next(e for e in klib.holds if e["id"] == foot_libs[0])["instances"]) == len(foot_libs)
+    assert bool(odd_k[0]["board"]["lib"]) == tapped and bool(odd_k[0]["board"].get("once")) == (not tapped), odd_k[0]["board"]
+    assert any("seen only once" in x for x in notes_k) == (not tapped), notes_k
+    assert all(e["instances"] for e in klib.holds) and sum(1 for e in klib.holds if any(i["hold"] == odd_k[0]["id"] for i in e["instances"])) == int(tapped)
+
+# a capture of a board is for its board: holds on a wall beside it aren't new to the gym's library, as they are when it's
+# not said to be a board's
+side = wall([{"seed": 3, "at": (0.5, 0.6), "turn_deg": 0.0}, {"seed": 4, "at": (0.5, 1.1), "turn_deg": 0.0}], size=(1.0, 1.6), noise_m=0.0005, seed=15,
+            floor=False, overhang_deg=0.0, yaw_deg=-55.0, metres_per_unit=1.0, shift=(5.45, 0.4, -2.0))
+tbs = wall(on_grid, size=(2.4, 1.6), seed=41, noise_m=0.0005, overhang_deg=40.0, yaw_deg=0.0, metres_per_unit=1.0, shift=(3.0, 0.4, -2.0), floor=False)
+both_w = {**tbs, "V": np.vstack([tbs["V"], side["V"]]), "F": np.vstack([tbs["F"], side["F"] + len(tbs["V"])])}
+cams_w = front(tbs) + [{**c, "name": "side_" + c["name"]} for c in front(side)]
+for said, n_new in ((None, 2), ({"id": "tb1", "name": "Tension Board 1", "variant": "tb1-no-kickboard"}, 0)):
+    name = "beside-" + ("board" if said else "wall")
+    write_mesh(tmp / name, both_w)
+    notes_w = []
+    rw = gyms.run(tmp / name, tmp / (name + "-gym"), "gw", name, "pw", 1.0, cams_w, board=said, boards_dir=tmp / (name + "-boards"), log=notes_w.append, now=70.0)
+    off = [r for r in rw["holds"] if not r.get("board") and abs(next(p for p in rw["panels"] if p["id"] == r["panel"])["overhang_deg"]) < 10]
+    assert len(off) == 2 and sum(r["new"] for r in off) == n_new, (name, [(r["seen"], r["new"], r["lib"]) for r in off])
+    assert bool(said) == any("beside the board aren't new" in x for x in notes_w), notes_w
+    if said:
+        assert holdlib.Library(tmp / (name + "-gym")).holds == [] and sum(1 for r in rw["holds"] if r.get("board")) >= 66
 
 # a panel another capture lends that lies a few centimetres behind one of the capture's own is that one, seen through their tie
 for back, lent_n in ((0.04, 0), (0.12, 1)):

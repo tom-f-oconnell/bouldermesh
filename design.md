@@ -4207,6 +4207,22 @@ stands out from a panel is a hold or a volume (`holdlib.cut()`).
   an entry. With the lent panel gone the grid's rows stopped being named from the kickboard (every site "?",
   78 new entries on the face): `boardholds._kickboard()` reads a kicker's cells under the board's holds only, as
   `board_panels()` does.
+
+  Of the 7 the kickboard still gave, 4 weren't feet, and the walls beside the board (two other boards) gave The
+  Post's own library 45 entries (the user, Dec 8: "we should not be adding non-board holds on board captures"). Four
+  more rules, and the three captures looked over again:
+
+  | What | now |
+  |---|---|
+  | A board hold by the fold was cut whole from the kickboard's plane only (from the board's, in two pieces), so `once()` had no double to tell it by | a bump with under half its footprint over its own panel's wall (`OWN`), and half over the wall of a panel at an angle that it stands out less from, goes: 12 of that capture's 693 bumps, none a foot |
+  | A capture of a board is for its board | what's on the walls beside it may be a sighting of an entry of the gym's, never a new one (`gyms.run()`'s `aside`): 0 new of 72, and the gym's library is 31 entries, not 76. It holds for a capture found to be a board's by its holds too, so a whole room found to be one adds nothing for its other walls until an editor says it's no board's |
+  | A swell 1 cm high, an LED's glare and a smear stand out as far as feet do, with sides as steep: no measure of shape tells them from feet. A kickboard has no grid to say where its holds are | a shape on a kickboard is an entry once it's seen `KICK_SEEN` (2) times, on it, on the face or in another capture, or its phone marked it; the rest are holds of the capture's with no entry (`once`). A foot that's the only one of its shape isn't an entry until marked (the user chose this) |
+  | The swell was 10.2 cm "tall" for one spike of the mesh's | how far a hold stands out is what a hundredth of its footprint reaches, two cells at least (`holdlib.height()`): 2.0 cm. A hold is 4% lower by it in the middle; entries' models are made again under a new `VERSION`, so that what's kept of them is by it too |
+
+  The third capture gives the TB1's library 30 new entries (28 on the face, 2 on the kickboard: feet seen 3 and 4
+  times), and the library is 141 entries. Of the 7: the board hold is known from the face, the swell and the smear
+  aren't kept, 2 of the 3 feet aren't either (cut with more wall round them than their likes, they match none), and
+  the glare is one more sighting of a foot's entry: what happens to fit an entry is still taken as it.
 - *Big meshes are looked over as a simplified copy* (Dec 7). A capture added to another can be millions of faces (the
   TB1's "capture more" was 8.0M), and reading it whole for its holds ran the server (4 GB) out of memory. Over
   `gyms.LOOK_FACES` (1.5M), panels and holds are found on a copy simplified to that many (`glbpack.mjs --simplify`),
@@ -4720,6 +4736,14 @@ every variant uses the same holds at other places and turns, so footage of any v
   its width, compared every 25 cm along it: a kicker that runs on under other walls is still its); the walls round it
   and the floor stay the gym's. On the TB1 capture at The Post (b228fae0a4a0) that's
   its 40° panel, the coplanar one above it and the vertical kickboard strip, not the floor.
+- **A board's library has a page of its own** (the user, Dec 8: looked through, sorted and said of as a gym's
+  library is). `/board/<family>` opens the page with Indoor > Boards and the board's page in the gyms' frame: it's
+  `gym.html` again, at `/in/board/<family>`, so the cards, types, hide/show/delete and picking several at once are the
+  gym page's own. Each hold says where on the board it was found set (its grid's site or its layout's name) and the
+  gyms it was seen in. Editors' alone, as the boards' hold counts are. What's said is kept in the board library's
+  `marks.json`, as a gym's: the setter sets neither a hidden nor a deleted hold on the board, and a deleted one isn't
+  drawn in the 3D view or counted on Indoor > Boards. Merging sightings into a model and naming a hold's maker stay
+  gyms' (they go by the gyms' thread and holdshapes' gym members).
 - **Holds needn't be named** (the user, Dec 3: the lettering is easy to find; the library's own pooling of a shape
   seen many times into one model is enough). A board's models are its library's, named by place only where a layout
   or grid is kept.

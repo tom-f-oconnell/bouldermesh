@@ -45,7 +45,8 @@ Bumps that aren't holds. Much of what a real gym's library was first given was i
 
 And one bump is one hold (once()): a hold by the fold between two panels stands out from both, and is the hold of the
 one it stands out least from. A training board's bottom row and its kickboard's top row were each cut from both (27 of
-the TB1's bumps in one capture of it, Dec 8, 2026).
+the TB1's bumps in one capture of it, Dec 8, 2026). Where it was cut from the wrong one alone (in pieces from its own),
+it's told by where it is: off that panel's wall, over the other's (12 more).
 
 What isn't handled: holds that touch (one bump: one hold); a hold on a volume too small to be a panel of its own (the
 two are one bump); what's hidden under a lip (a height map only has the top of each spot: the model's mesh has the
@@ -77,6 +78,10 @@ REACH_MOST = 0.45       # what's further out from a panel than this isn't on it,
 REACH_EDGE = 0.03       # and a bump that stands out to within this of that goes on beyond: not something on the panel
 SHARED = 0.5            # a bump with this share of its faces in a lower one cut from a panel at an angle to its own is that one,
                         # seen from the side (once())
+TOP_SHARE = 0.01        # how far a hold stands out is what this share of its footprint reaches (two cells at least), not its
+                        # one highest spot: a mesh has stray spikes (height())
+OWN = 0.5               # a bump with under this share of its footprint over its own panel's wall, and this much of it over the
+                        # wall of a panel at an angle that it stands out less from, is something on that one (once())
 VOLUME_R = 0.2          # a hold whose footprint is as big as a circle of this radius is a volume
 SEEN_VIEWS = 2          # cameras that have to look at a face for it to count as seen
 FILL_EDGE_M = 0.02      # a face with a side longer than this, and than FILL_TIMES the middle one of its panel's bumps' faces',
@@ -132,7 +137,7 @@ class Hold:
         foot = self.H > H_MIN
         self.area = float(foot.sum()) * CELL * CELL
         self.r_m = math.sqrt(self.area / math.pi)
-        self.h_m = float(self.H.max()) if self.H.size else 0.0
+        self.h_m = height(self.H)
         self.volume = float(self.H[foot].sum()) * CELL * CELL
         self.seen, self.lab, self.faces, self.rough, self.lift = float(seen), None, faces, float(rough), float(lift)
         self.open = float(open_share)
@@ -229,6 +234,19 @@ def _points(V, F, faces, rng):
     r1, r2 = np.sqrt(rng.random(len(k))), rng.random(len(k))
     pts = (1 - r1)[:, None] * a[k] + (r1 * (1 - r2))[:, None] * b[k] + (r1 * r2)[:, None] * c[k]
     return np.vstack([pts, a, b, c]), np.concatenate([faces[k], faces, faces, faces])
+
+
+def height(H) -> float:
+    """How far a height map's hold stands out: what TOP_SHARE of its footprint reaches (two cells of it at least), not its
+    highest cell, which may be a stray spike of the mesh's (a swell 1 cm high was a hold 10 cm tall for one, and matched
+    as loosely as one that tall: the TB1's kickboard at The Post, Dec 8, 2026)."""
+    import numpy as np
+    H = np.asarray(H)
+    foot = H[H > H_MIN]
+    if len(foot) < 2:
+        return float(H.max()) if H.size else 0.0
+    k = max(2, int(round(TOP_SHARE * len(foot))))
+    return float(np.partition(foot, len(foot) - k)[len(foot) - k])
 
 
 class Level:
@@ -455,10 +473,10 @@ def cut(V, F, panels: list[gymwall.Panel], owner, cams: list[dict] | None = None
                     here = level(at[0] + np.tile(axis[None, :], (n, 1)), at[1] + np.tile(axis[:, None], (1, n)))
                     H = np.where(H > 0, np.maximum(H + here - (lift[0] * axis[None, :] + lift[1] * axis[:, None] + lift[2]), 0.0), 0.0).astype(np.float32)
             r_m = math.sqrt(float((H > H_MIN).sum()) * CELL * CELL / math.pi)       # as Hold has it
-            if r_m > 0 and float(H.max()) > TALL * r_m:
+            if r_m > 0 and height(H) > TALL * r_m:
                 slivers += 1
                 continue
-            if float(H.max()) >= REACH_MOST - REACH_EDGE:
+            if height(H) >= REACH_MOST - REACH_EDGE:
                 beyond += 1
                 continue
             near_it = gymwall.dilate(mine, 1)
@@ -671,6 +689,10 @@ def once(holds: list[Hold], panels: list[gymwall.Panel]) -> list[Hold]:
     One cut from two panels at an angle is the hold of the panel it stands out least from, the one it's on: by a fold
     (a board's bottom row, over its kickboard) it stands out from the other panel too, seen from the side and taller.
     Those are told by the faces of the mesh they share: SHARED of the taller one's are the lower one's too.
+
+    And one cut from a panel it isn't on at all goes: under OWN of its footprint over that panel's wall (it's in the
+    margin round it), and OWN of it over the wall of a wall panel at an angle that it's nearer to. The hold it is may
+    have been cut from its own panel in pieces, or not at all: from the side it's no model of it either way.
     """
     import numpy as np
     near = math.cos(math.radians(gymwall.SAME_DEG))
@@ -701,6 +723,32 @@ def once(holds: list[Hold], panels: list[gymwall.Panel]) -> list[Hold]:
                    and abs(float(panels[with_faces[b].panel].n @ panels[h.panel].n)) < near for b, n in shared[a].items()):
                 gone.add(a)
         kept = [h for h in kept if not any(h is with_faces[a] for a in gone)]
+    walls: dict[int, tuple] = {}        # each panel's bare wall and the wall under its holds, as asked for
+
+    def wall(k: int) -> tuple:
+        if k not in walls:
+            walls[k] = panels[k].reach(0)
+        return walls[k]
+
+    beside = []
+    for h in kept:
+        pan = panels[h.panel]
+        ii, jj = np.nonzero(np.asarray(h.H) > H_MIN)
+        if not len(ii):
+            continue
+        half = h.H.shape[0] // 2
+        u, v, out = h.at[0] + (jj - half) * CELL, h.at[1] + (ii - half) * CELL, np.asarray(h.H, float)[ii, jj]
+        if float(gymwall.inside(*wall(h.panel), u, v).mean()) >= OWN:
+            continue
+        P = pan.point(u, v, out + h.lift)
+        for k, q in enumerate(panels):
+            if k == h.panel or q.kind != "wall" or abs(float(q.n @ pan.n)) >= near:
+                continue
+            qu, qv, qh = q.coords(P)
+            if float(np.median(qh)) < float(np.median(out)) and float((gymwall.inside(*wall(k), qu, qv) & (qh > -gymwall.TOL)).mean()) >= OWN:
+                beside.append(h)
+                break
+    kept = [h for h in kept if not any(h is b for b in beside)]
     if len(kept) == len(holds):
         return holds
     kept = [h for h in holds if any(h is k for k in kept)]       # in the order they were, biggest first
@@ -880,7 +928,7 @@ def align(a: tuple, b: tuple, sure: float | None = None, rough: tuple[float, flo
         pad = (Hb.shape[0] - n + 1) // 2
         Ha, Ma = np.pad(Ha, pad), np.pad(Ma, pad, constant_values=True)
         n = Ha.shape[0]
-    tall = max(float(Ha.max()), float(Hb.max()))
+    tall = max(height(Ha), height(Hb))
     coarse, fine = max(1, round(n / 24)), 1 if n <= 80 else 2
     s = max(0.008, 0.15 * math.sqrt(float((Ha > H_MIN).sum()) * CELL * CELL / math.pi))
     poses = [(t, x, y) for t in np.radians(np.arange(0, 360, 7.5)) for x in (-s, 0.0, s) for y in (-s, 0.0, s)]
@@ -1267,8 +1315,19 @@ class Library:
                     self._piece_path(e["id"], i).unlink(missing_ok=True)
                 self._dirty.add(e["id"])
 
+    def leave(self, eid: str, mesh: str, hold: str) -> None:
+        """Leave out one sighting of an entry (a mesh's hold) and its piece, as forget() does all of a mesh's: the entry
+        stays until prune(), its model made again by settle()."""
+        e = next((x for x in self.holds if x["id"] == eid), None)
+        gone = [i for i in (e or {}).get("instances") or [] if i.get("mesh") == mesh and i.get("hold") == hold]
+        if gone:
+            e["instances"] = [i for i in e["instances"] if not any(i is g for g in gone)]
+            for i in gone:
+                self._piece_path(eid, i).unlink(missing_ok=True)
+            self._dirty.add(eid)
+
     def settle(self) -> int:
-        """Make again the models of entries whose sightings forget() changed: returns how many changed."""
+        """Make again the models of entries whose sightings forget() or leave() changed: returns how many changed."""
         dirty, self._dirty = self._dirty, set()
         return sum(bool(self.remodel(e)) for e in self.holds if e["id"] in dirty and e.get("instances"))
 
@@ -1319,14 +1378,15 @@ class Library:
 
     def remodel(self, e: dict) -> bool:
         """Make an entry's model of the sightings it may take (merge()), the one that saw most as the base; of the one
-        that saw most of all, if it may take none. Not for an entry with a sighting whose piece wasn't kept (from
-        before they were): its model stays as it is until that one's mesh is looked over again. Whether its model
-        changed."""
+        that saw most of all, if it may take none. One made under an older VERSION is made again (its `v`), as what's
+        kept of a model (how far it stands out: height()) changes with them. Not for an entry with a sighting whose
+        piece wasn't kept (from before they were): its model stays as it is until that one's mesh is looked over
+        again. Whether its model changed."""
         use = self._use(e)
         if use is None:
             return False
         sig = [[key(i), round(p["seen"], 4), int(len(p["F"])), round(p["open"], 4)] for i, p in use]
-        if e.get("model_of") == sig and (self.dir / "holds" / f"{e['id']}.npz").is_file():
+        if e.get("model_of") == sig and e.get("v") == VERSION and (self.dir / "holds" / f"{e['id']}.npz").is_file():
             return False
         rgb = (e.get("colours") or [{}])[0].get("rgb")
         m = merge([p for _, p in use], rgb)
@@ -1334,7 +1394,7 @@ class Library:
         self._keep_model(e, m["H"], m["M"], m["V"], m["F"], m["C"], m["seen"], {"mesh": base.get("mesh"), "project": base.get("project"), "hold": base.get("hold")},
                          m["rough"], m["open"])
         e["merged"] = [key(use[k][0]) for k in m["used"]]
-        e["model_of"] = sig
+        e["model_of"], e["v"] = sig, VERSION
         e["unseen"] = m["unseen"]
         return True
 
@@ -1413,7 +1473,7 @@ class Library:
         rgb = (e.get("colours") or [{}])[0].get("rgb")
         write_glb(self.dir / "holds" / f"{e['id']}.glb", V, F, C, rgb)
         foot = arrays["H"] > H_MIN
-        e.update(r_m=round(math.sqrt(float(foot.sum()) * CELL * CELL / math.pi), 4), h_m=round(float(arrays["H"].max()), 4),
+        e.update(r_m=round(math.sqrt(float(foot.sum()) * CELL * CELL / math.pi), 4), h_m=round(height(arrays["H"]), 4),
                  area_m2=round(float(foot.sum()) * CELL * CELL, 5), volume_m3=round(float(arrays["H"][foot].sum()) * CELL * CELL, 7),
                  seen=round(seen, 3), open=round(open_share, 3), full=seen >= FULL, source=source, rough_m=round(rough, 5), n=int(arrays["H"].shape[0]), faces=int(len(F)), model_v=int(e.get("model_v") or 0) + 1)
         e["kind"] = "volume" if e["r_m"] >= VOLUME_R else "hold"

@@ -67,6 +67,7 @@ REFIX_M = 100.0         # a capture put in a gym by a fix this far from what its
 BOARD_DEG = 5.0         # a panel within this of a board's main panel's angle,
 BOARD_OFF_M = 0.06      # and this near its plane, is more of the board (a board found as two panels)
 KICK_M = 0.35           # a wall panel whose top is within this of the board's bottom, below its width, is its kickboard
+KICK_SEEN = 2           # a shape on a board's kickboard, which has no grid, is an entry of its library if seen this many times
 KICK_STEP = 0.25        # (the two held together in steps this wide along the board: its bottom isn't one height all along)
 BOARD_SAMPLE = 40       # a capture not said to be a board is one of its gym's boards if, of this many of its holds on what
 BOARD_MATCH = 12        # would be the board (the best seen), this many are in that board's library,
@@ -547,8 +548,7 @@ def board_sites(board: dict | None, panels: list, holds: list, metres_per_unit: 
         if log:
             log(f"gym: its holds weren't put on the board's grid ({got.get('why')}): none of them is new to its library")
         return {h.id: None for h in holds}
-    main = max({h.panel for h in holds}, key=lambda k: sum(1 for h in holds if h.panel == k))
-    flat = {h.panel for h in holds if math.degrees(math.acos(min(1.0, abs(float(panels[h.panel].n @ panels[main].n))))) <= BOARD_DEG}
+    main, flat = board_face(panels, holds)
     # sites named from the top holds, not its kickboard, may be a row or more off another capture's: only which holds
     # are at a site is taken from them ("?"), not which entry is tried first
     named = got.get("rows_by") == "kickboard" or not boards_mod.has_kickboard(vid)
@@ -564,6 +564,13 @@ def board_sites(board: dict | None, panels: list, holds: list, metres_per_unit: 
         log(f"gym: {len(sited)} of its {len(out)} holds on the board's face are at sites of its grid ({got.get('rms_mm')} mm off it): "
             "only those may be new to the board's library")
     return out
+
+
+def board_face(panels: list, holds: list) -> tuple[int, set[int]]:
+    """Of the panels a board's holds are on (board_panels()), its face: (the panel most of them are on, the panels within
+    BOARD_DEG of that one's angle). The rest is its kickboard."""
+    main = max({h.panel for h in holds}, key=lambda k: sum(1 for h in holds if h.panel == k))
+    return main, {h.panel for h in holds if math.degrees(math.acos(min(1.0, abs(float(panels[h.panel].n @ panels[main].n))))) <= BOARD_DEG}
 
 
 def board_panels(panels: list, holds: list) -> set[int]:
@@ -636,8 +643,11 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
         board: the training board it's said to be of ({id: its family, name, variant}): its holds on the board (board_panels())
             go in that board's library (board_dir() in boards_dir, shared by every gym), not the gym's. On a board
             whose holds are on a grid (boards.grid(): the TB1), only one at a site of it may be a new entry, at most
-            one a site, and a site's own entry is the one tried first (board_sites()). Whatever it's said to be, what it
-            gave any library before is left out first, so one no longer said to be a board gives its holds back.
+            one a site, and a site's own entry is the one tried first (board_sites()). On its kickboard, which has
+            no grid, a shape is an entry once seen KICK_SEEN times, or marked. Its holds off the board (the
+            walls beside it, seen in passing) may be sightings of the gym's library's entries, never new ones.
+            Whatever it's said to be, what it gave any library before is left out first, so one no longer said to be
+            a board gives its holds back.
         boards: with no board said, the gym's boards it may be ({id, name, ...}): it's the first whose library has most
             of its holds on what would be the board (BOARD_SAMPLE, BOARD_MATCH, BOARD_SHARE), and it's then that board's
             as if said, kept as the record's `board_found` ({id, name, matched, of}, with what else `boards` gave).
@@ -745,7 +755,10 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
         site = site_of.get(h.id) if site_of is not None and h.panel in on_board else None
         off_site = site_of is not None and h.panel in on_board and h.id in site_of and site is None
         site = None if site == "?" else site
-        took = into.take(h, mesh, project, now, add=h.seen >= SEEN_LEAST and whole and not off_site, site=site)
+        # a capture of a board is for its board: what's on the walls beside it, seen in passing, may be a sighting of
+        # an entry of the gym's but never a new one
+        aside = bool(board) and h.panel not in on_board
+        took = into.take(h, mesh, project, now, add=h.seen >= SEEN_LEAST and whole and not off_site and not aside, site=site)
         got: dict = {"lib": None, "new": False, "full": False, "filled": False}
         if took:
             entry = next(e for e in into.holds if e["id"] == took["lib"])
@@ -760,6 +773,21 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
         else:
             row.update(got)
         rows.append(row)
+    alone = 0
+    if board and on_board:
+        # a kickboard has no grid to say which of its bumps are holds, and a low one of the mesh's own making is as much a
+        # foot as a foot is: a shape there is an entry once it's seen KICK_SEEN times (there, on the face, or in another
+        # capture), or its phone marked it
+        blib, panel_of = blibs[board["id"]], {h.id: h.panel for h in holds}
+        face = board_face(panels, [h for h in holds if h.panel in on_board])[1]
+        for row in rows:
+            b = row.get("board")
+            if not b or not b.get("lib") or panel_of[row["id"]] in face or row["id"] in name_of:
+                continue
+            if len(next(e for e in blib.holds if e["id"] == b["lib"])["instances"]) < KICK_SEEN:
+                blib.leave(b["lib"], mesh, row["id"])
+                row["board"] = {"family": board["id"], "lib": None, "new": False, "full": False, "filled": False, "once": True}
+                alone += 1
     for fam, x in [(None, lib), *blibs.items()]:
         x.settle()      # the entries the mesh (or an older version of it) gave a sighting to before, and doesn't now
         for e in x.holds:       # an entry's `full` may have changed since a row was written: the last word
@@ -792,6 +820,10 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
         say(f"gym: {len(on)} of them on the {board.get('name') or board['id']} (its panel(s) {', '.join(own[i].id if i < len(own) else 'lent' for i in sorted(on_board)) or 'not found'}), "
             f"kept in its library (every gym's), not the gym's: {sum(1 for b in on if b['lib'] and not b['new'])} it knew, "
             f"{sum(1 for b in on if b['new'])} new to it, {sum(1 for b in on if not b['lib'])} seen too little to tell")
+        if alone:
+            say(f"gym: {alone} of those on its kickboard are of shapes seen only once: not kept in its library, as a kickboard has no grid to say what's a hold")
+        if gyms:
+            say(f"gym: the {len(gyms)} on the walls beside the board aren't new to the gym's library from a capture of a board ({known} it knew)")
     for r in rows:      # how well the phone had each hold it photographed from its sides: the capture's own check of itself
         ph = r.get("phone") or {}
         if ph.get("sides_of"):
