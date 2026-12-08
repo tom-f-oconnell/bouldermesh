@@ -9446,8 +9446,8 @@ function renderMeshes(filter = true){
       + (!editor && sole ? `<span class="chip" data-climb="${sole.id}" title="This climb's photos, videos and where it is">climb details</span>` : '')
       + m.climbs.filter(c => editor || own || (c !== sole && !pooledIds.has(c.id))).map(c=>`<span class="chip${c.shared ? ' shared' : ''}" data-climb="${c.id}" ${c.shared ? 'title="Linked by an area as on the same boulder as the climb this was made for: it may not show this climb\'s side"' : ''}>${esc(named(c, true))}${c.shared ? ' <small>same boulder</small>' : ''} <span class="${own ? 'ownunlink' : 'unlink'}" data-unlink="${c.id}" title="unlink">✕</span></span>`).join('');
     const n = new Set([...pooledIds, ...m.climbs.map(c => c.id)]).size;
-    d.innerHTML = `${m.thumb ? `<img class="mthumb" loading="lazy" alt="" src="/meshes/${m.id}/thumb.small.jpg?v=${m.thumb.v}" title="View it">` : ''}<div class="grow"><span class="name">${meshNameHtml(m)}</span>${m.demo?'<span class="tag">demo</span>':''}${m.replaced_by?'<span class="tag">older version</span>':''}${m.hidden ? `<span class="tag" style="color:var(--bad)" title="Hidden from visitors: ${esc(m.hidden)}">hidden</span>` : ''}${m.awaits_approval ? '<span class="tag" title="Made from what an account added, which hasn\'t been approved yet: only that account and the site\'s owner see it">waiting to be approved</span>' : ''}${m.shared_by ? `<span class="tag" title="Kept from visitors: ${esc(m.shared_by)} shared it with you">shared by ${esc(m.shared_by)}</span>` : m.kept_to ? `<span class="tag" title="Kept from visitors: an upload in no climbing area, or of a place the site's owner keeps to themselves">${m.kept_to === 'owner' ? 'only the owner sees it' : 'only editors see it'}</span>` : ''}${editor && m.old ? '<span class="tag" title="Made before the rules for what an area meshes last changed (which climbs make one boulder, which photos the filter keeps): to be made again under them">old</span>' : ''}${editor && m.old_data && !m.old ? `<span class="tag" title="A newer mesh, made under the same rules from photos this one lacked, is of every climb this one is of: kept, but left out of visitors' lists of a boulder's meshes">old (data)</span>` : ''}${croppedTag(m)}${pooledTags(m)}${ratingTags(m)}${m.texture === 'hidden' ? '<span class="tag" title="Hidden on the admin page, as not all its photos are clearly free to copy">texture hidden</span>' : m.texture === 'permitted' ? '<span class="tag" title="Made from only its photos that are clearly free to copy">open-photo texture</span>' : ''}<br><small>${esc(m.filename)} · ${fmtSize(m.size)} · ${m.source==='upload'?'uploaded':'reconstructed'} ${fmtWhen(m.created)} · 📍 ${fmtLL(m.lat,m.lng)}${m.cleanup?.hidden ? ` · ${m.cleanup.hidden} stray piece${m.cleanup.hidden === 1 ? '' : 's'} hidden` : ''}${m.orientation ? ` · ${downSummary(m.orientation)}` : ''}</small>
-        <div class="chips">${several ? `<details class="mclimbs"${climbListsOpen.has(m.id) ? ' open' : ''}><summary>${plural(n, 'climb')}</summary><div class="chips">${chips}</div></details>` : chips}
+    d.innerHTML = `${m.thumb ? `<img class="mthumb" loading="lazy" alt="" src="/meshes/${m.id}/thumb.small.jpg?v=${m.thumb.v}" title="View it">` : ''}<div class="grow"><span class="name"><a class="openmesh" href="/m/${m.id}" title="View it">${esc(meshTitle(m))}</a></span>${m.demo?'<span class="tag">demo</span>':''}${m.replaced_by?'<span class="tag">older version</span>':''}${m.hidden ? `<span class="tag" style="color:var(--bad)" title="Hidden from visitors: ${esc(m.hidden)}">hidden</span>` : ''}${m.awaits_approval ? '<span class="tag" title="Made from what an account added, which hasn\'t been approved yet: only that account and the site\'s owner see it">waiting to be approved</span>' : ''}${m.shared_by ? `<span class="tag" title="Kept from visitors: ${esc(m.shared_by)} shared it with you">shared by ${esc(m.shared_by)}</span>` : m.kept_to ? `<span class="tag" title="Kept from visitors: an upload in no climbing area, or of a place the site's owner keeps to themselves">${m.kept_to === 'owner' ? 'only the owner sees it' : 'only editors see it'}</span>` : ''}${editor && m.old ? '<span class="tag" title="Made before the rules for what an area meshes last changed (which climbs make one boulder, which photos the filter keeps): to be made again under them">old</span>' : ''}${editor && m.old_data && !m.old ? `<span class="tag" title="A newer mesh, made under the same rules from photos this one lacked, is of every climb this one is of: kept, but left out of visitors' lists of a boulder's meshes">old (data)</span>` : ''}${croppedTag(m)}${pooledTags(m)}${ratingTags(m)}${m.texture === 'hidden' ? '<span class="tag" title="Hidden on the admin page, as not all its photos are clearly free to copy">texture hidden</span>' : m.texture === 'permitted' ? '<span class="tag" title="Made from only its photos that are clearly free to copy">open-photo texture</span>' : ''}<br><small>${esc(m.filename)} · ${fmtSize(m.size)} · ${m.source==='upload'?'uploaded':'reconstructed'} ${fmtWhen(m.created)} · 📍 ${fmtLL(m.lat,m.lng)}${m.cleanup?.hidden ? ` · ${m.cleanup.hidden} stray piece${m.cleanup.hidden === 1 ? '' : 's'} hidden` : ''}${m.orientation ? ` · ${downSummary(m.orientation)}` : ''}</small>
+        <div class="chips">${several ? `<details class="mclimbs"${climbListsOpen.has(m.id) ? ' open' : ''}><summary>${plural(n, 'climb')}</summary><div class="chips">${chips}</div></details>` : chips}${meshSourceLink(m)}
           ${editor || own ? `<select class="${own ? 'ownlink' : 'linksel'}" style="width:auto;padding:1px 6px;font-size:11px" title="Which climb this is a mesh of: one here, or any climb's Mountain Project page (added here if it isn't yet, and the upload put in its area)"><option value="">+ link climb…</option><option value="url">a Mountain Project link…</option></select>` : ''}</div></div>
       <div class="row" style="flex-direction:column;align-items:stretch;gap:4px">
         <button class="sm view" data-href="/m/${m.id}">View</button>
@@ -9509,6 +9509,10 @@ function renderMeshes(filter = true){
     d.querySelector('.cardshow')?.addEventListener('click', ev => showMenu(ev.currentTarget, m));
     d.querySelector('.cardreplica')?.addEventListener('click', ev => setMenu(ev.currentTarget, m.id, meshTitle(m)));
     d.querySelector('.mthumb')?.addEventListener('click', () => viewMesh(m.id, null, 'meshes'));
+    d.querySelector('.openmesh').addEventListener('click', e => {    // a new tab's click (ctrl, middle) opens its link there
+      if (e.ctrlKey || e.metaKey || e.shiftKey || e.button) return;
+      e.preventDefault(); viewMesh(m.id, null, 'meshes');
+    });
     d.querySelector('.fly')?.addEventListener('click', () => flyTo(m.lat, m.lng));
     d.querySelector('.setll')?.addEventListener('click', async () => { const ll = parseLL(prompt('lat, lng')); if (!ll) return; await api('/api/meshes/'+m.id, {method:'PATCH', json:{lat:ll[0], lng:ll[1]}}); refreshMeshes(); });
     d.querySelector('.del').onclick = async () => { if (await askDanger(`Delete mesh "${meshTitle(m)}"?`, 'Its files are deleted from the server (the nightly backup keeps a copy of what it last had for 30 days), and its climbs no longer show it.', 'Delete mesh')) { await api('/api/meshes/' + m.id, {method:'DELETE'}); refreshMeshes(); refreshClimbs(); } };
@@ -9595,19 +9599,19 @@ function soleClimb(m){
   return own.length === 1 && linkCounts.get(own[0].id) === 1 ? own[0] : null;
 }
 function meshTitle(m){ const c = soleClimb(m); return c ? named(c, true) : m.name; }
-// a card's title: a link to its climb's page, for a mesh of one climb; for a mesh of several, to the Mountain Project
-// page of the lowest area they're on
-function meshNameHtml(m){
-  const kind = meshKind(m), name = esc(meshTitle(m));
-  const link = (url, title) => `<a href="${esc(url)}" target="_blank" rel="noopener" title="${esc(title)}">${name}</a>`;
+// a card's link to where its climbs came from: its climb's page, for a mesh of one climb; for a mesh of several, the
+// Mountain Project page of the lowest area they're on
+function meshSourceLink(m){
+  const kind = meshKind(m);
+  const link = (url, site, title) => `<a class="chip srclink" href="${esc(url)}" target="_blank" rel="noopener" title="${esc(title)}">${esc(site)} ↗</a>`;
   if (kind === 'climbs') {
     const c = m.climbs.find(x => !x.shared);
-    if (!c?.url) return name;
-    const site = /mountainproject\.com/.test(c.url) ? 'Mountain Project' : /openbeta\.io/.test(c.url) ? 'OpenBeta' : /climbing-history\.org/.test(c.url) ? 'climbing-history.org' : '';
-    return link(c.url, `${c.name}${site ? `, on ${site}` : ': its page'}`);
+    if (!c?.url) return '';
+    const site = /mountainproject\.com/.test(c.url) ? 'Mountain Project' : /openbeta\.io/.test(c.url) ? 'OpenBeta' : /climbing-history\.org/.test(c.url) ? 'climbing-history.org' : 'Source';
+    return link(c.url, site, `${c.name}${site !== 'Source' ? `, on ${site}` : ': its page'}`);
   }
-  if (!m.boulder_url || kind !== 'groups' && kind !== 'boulders') return name;
-  return link(m.boulder_url, m.pooled?.area ? `${m.pooled.area}, on Mountain Project` : 'Its area on Mountain Project');
+  if (!m.boulder_url || kind !== 'groups' && kind !== 'boulders') return '';
+  return link(m.boulder_url, 'Mountain Project', m.pooled?.area ? `${m.pooled.area}, on Mountain Project` : 'Its area on Mountain Project');
 }
 function viewTitle(m, from){
   const seen = (m.boulder_climbs || []).find(c => c.id === from), own = m.climbs.filter(c => !c.shared);
