@@ -139,13 +139,14 @@ from pathlib import Path
 # 46: takes a body job's full-size clips of hands on holds (clips/), which 45 refused as something a job shouldn't hold
 # 49: makes big meshes' tiles, for the viewer to load each part only as finely as the view needs (--task tiles), on x86-64
 # 50: --skip-tasks: every kind of job it would take but those, so that kinds added later are taken too
-VERSION = 50
+# 51: meshes a board's holds again at their photos' full size (--task detail), on machines with a GPU
+VERSION = 51
 SCRIPT_PATH = "/worker/bouldermesh_worker.py"     # where the server serves it
 LINK_FILE = "link.json"     # in its settings folder, and given each job: {up, down}, bytes a second to and from the server
 RATE_LEAST = 16 * 2**20     # bytes a transfer must be for its rate to count (note_rate())
 AGENT = "bouldermesh-worker"
 TASKS = ("reconstruct", "beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl", "texture", "body",
-         "texturetest", "makers", "bake", "clean", "tiles")  # remote_job.py's: meshing a climb, finding
+         "texturetest", "makers", "bake", "clean", "tiles", "detail")  # remote_job.py's: meshing a climb, finding
                                                     # its beta, finding its size, filtering a harvest's photos, fitting a
                                                     # capture's scenery, meshing photos with two COLMAPs to compare them,
                                                     # packing a mesh's textures tighter, making its copies for viewing,
@@ -153,11 +154,12 @@ TASKS = ("reconstruct", "beta", "scale", "filter", "splat", "abtest", "repack", 
                                                     # the climber's body through goes, timing TextureMesh for a test,
                                                     # embedding hold makers' shop pictures, baking viewing copies
                                                     # that stalled (47 on; it gives way to any other work),
-                                                    # finding a big mesh's stray pieces (48 on)
+                                                    # finding a big mesh's stray pieces (48 on), a board's
+                                                    # holds in full detail (51 on)
 # the least GPU memory the server reckons each kind of job may need (pullwork.gpu_need_mb(task, 0)), in MB: a GPU with
 # less than that in all is never given one, so it doesn't take it; with less than any, it works on the CPU instead
 GPU_LEAST_MB = {"reconstruct": 7600, "beta": 4000, "scale": 4000, "filter": 4000, "splat": 8000, "abtest": 7600, "repack": 0, "pack": 0, "thumb": 0, "bowl": 0,
-                "texture": 0, "body": 7000, "texturetest": 0, "makers": 0, "bake": 0, "clean": 0, "tiles": 0}
+                "texture": 0, "body": 7000, "texturetest": 0, "makers": 0, "bake": 0, "clean": 0, "tiles": 0, "detail": 4000}
 SMALL_GPU_MB = min(v for v in GPU_LEAST_MB.values() if v)
 GPU_LEAST_CAP = {"splat": 7.5}     # the oldest GPUs each kind of job runs on (CUDA compute capability): gsplat is built
                                     # for 7.5 on (the Dockerfile's TORCH_CUDA_ARCH_LIST), so not a GTX 1080's 6.1

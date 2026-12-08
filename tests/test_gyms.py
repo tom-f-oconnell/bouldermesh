@@ -560,6 +560,26 @@ for gd, rec_ in ((gfine, whole), (gcopy, looked_copy)):
 for x, y in zip(sorted(whole["holds"], key=lambda r: r["p"]), sorted(looked_copy["holds"], key=lambda r: r["p"])):
     assert 0.85 < y["faces"] / x["faces"] < 1.15 and abs(y["h_m"] - x["h_m"]) < 0.004, (x["faces"], y["faces"], x["h_m"], y["h_m"])
 
+# holds meshed again on their own (holddetail.run(): gyms.run()'s details): a coarse mesh's holds' models are of those
+import holddetail  # noqa: E402
+write_mesh(tmp / "coarse", coarse)
+gco, gco2 = tmp / "gym-coarse", tmp / "gym-coarse2"
+gco.mkdir()
+gco2.mkdir()
+plain = gyms.run(tmp / "coarse", gco, a["id"], "coarse", "pc", kf, front(fine), now=50.0)
+details = [{"p": row["p"], "V": holddetail.cut(fine["V"] * kf, fine["F"], np.asarray(row["p"]) * kf, 0.15)[0],
+            "F": holddetail.cut(fine["V"] * kf, fine["F"], np.asarray(row["p"]) * kf, 0.15)[1]} for row in plain["holds"]]
+said = []
+detailed = gyms.run(tmp / "coarse", gco2, a["id"], "coarse", "pc", kf, front(fine), now=50.0, details=details, log=said.append)
+assert any("3 of its holds' pieces cut from their own meshes" in x for x in said), said
+for gd, rec_ in ((gco, plain), (gco2, detailed)):
+    lib_ = holdlib.Library(gd)
+    for row in rec_["holds"]:
+        e = next(e for e in lib_.holds if e["id"] == row["lib"])
+        row["faces"] = len(lib_.piece(e["id"], next(i for i in e["instances"] if i["hold"] == row["id"]))["F"])
+for x, y, z in zip(*(sorted(r["holds"], key=lambda r: r["p"]) for r in (whole, plain, detailed))):
+    assert y["faces"] * 5 < z["faces"] and 0.85 < z["faces"] / x["faces"] < 1.15, (x["faces"], y["faces"], z["faces"])
+
 # ---- a board on a grid (the TB1): only a hold at one of its sites may be new to its library, and a site's entry is tried first
 pitch = 0.2032
 on_grid = [{"seed": 40 + (c + r) % 4, "at": (0.18 + c * pitch, 0.25 + r * pitch), "turn_deg": 0.0, "r": 0.045, "h": 0.03}

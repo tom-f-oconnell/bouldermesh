@@ -3821,7 +3821,8 @@ def merge_capture(pid: str, log) -> str | None:
     (its record, CAPTURE_FILE, names it), that mesh's project's photos join them, as links, and the two are meshed
     together. The capture's photos were taken of what those lacked, and can tie in ones that couldn't be placed before.
     Its people masks come too, and where each photo came from (sources.json). What joined is kept in MERGED_FILE. A
-    photo the project has already, by name, is left as it is, so asking again adds only what's new.
+    photo the project has already, by name, is left as it is, so asking again adds only what's new. A record's "also"
+    (mesh ids: a board's captures meshed together, want_board_joint()) has those meshes' projects' photos join too.
 
     Returns:
         The mesh added to, or None if the record names none whose photos are still here: it's then meshed on its own.
@@ -3833,13 +3834,47 @@ def merge_capture(pid: str, log) -> str | None:
     target = rec.get("mesh") if isinstance(rec, dict) else None
     if not isinstance(target, str) or not re.fullmatch(r"[0-9a-f]+", target):
         return None
-    m = q("SELECT source FROM meshes WHERE id=?", target, one=True)
-    ppid = m["source"].split(":", 1)[1] if m and (m["source"] or "").startswith("project:") else None
-    if not ppid or ppid == pid or not (PROJECTS / ppid / "photos").is_dir():
+
+    def project_of(mesh: str) -> str | None:
+        m = q("SELECT source FROM meshes WHERE id=?", mesh, one=True)
+        x = m["source"].split(":", 1)[1] if m and (m["source"] or "").startswith("project:") else None
+        return x if x and x != pid and (PROJECTS / x / "photos").is_dir() else None
+    ppid = project_of(target)
+    if not ppid:
         log(f"capture: the mesh its photos were taken to add to ({target}) or that mesh's photos aren't here: meshing them on their own")
         return None
-    need_back([ppid], "meshing a capture together with the photos of the mesh it adds to")
-    pdir, src = PROJECTS / pid, PROJECTS / ppid
+    also = [(x, project_of(x)) for x in rec.get("also") or [] if isinstance(x, str) and x != target]
+    also = [(x, y) for x, y in also if y and y != ppid]
+    need_back([ppid] + [y for _, y in also], "meshing a capture together with the photos of the mesh it adds to")
+    pdir = PROJECTS / pid
+    was = _read_json(pdir / MERGED_FILE) or {}
+    joined = _join_photos(pid, ppid, log)
+    names = sorted(set(was.get("photos") or []) | set(joined)) if was.get("mesh") == target else joined
+    had = {a.get("mesh"): a for a in was.get("also") or [] if isinstance(a, dict)}
+    more = []
+    for x, y in also:
+        got = _join_photos(pid, y, log)
+        more.append({"mesh": x, "project": y, "photos": sorted(set((had.get(x) or {}).get("photos") or []) | set(got))})
+        joined += got
+    (pdir / MERGED_FILE).write_text(json.dumps({"mesh": target, "project": ppid, "photos": names, "at": time.time(), **({"also": more} if more else {})}))
+    every = len(names) + sum(len(a["photos"]) for a in more)
+    own = len({f.name for f in (pdir / "photos").iterdir()}) - every
+    log(f"capture: {plural(max(own, 0), 'photo')} taken with the app to add to mesh {target}, meshed together with "
+        f"{plural(every, 'photo')} of that mesh's" + (f" and {plural(len(more), 'other')}'s" if more else "")
+        + (f" ({len(joined)} joined just now)" if len(joined) != every else ""))
+    return target
+
+
+def merged_photos(pid: str) -> set[str]:
+    """The photos of a project that joined it from others' (merge_capture()), by name."""
+    m = _read_json(PROJECTS / pid / MERGED_FILE) or {}
+    return set(m.get("photos") or []).union(*[a.get("photos") or [] for a in m.get("also") or [] if isinstance(a, dict)])
+
+
+def _join_photos(pid: str, src_pid: str, log) -> list[str]:
+    """Link another project's photos into a project (merge_capture()), with their people masks and where each came
+    from; those it has already, by name, left as they are. Returns the names linked now."""
+    pdir, src = PROJECTS / pid, PROJECTS / src_pid
     have = {f.name for f in (pdir / "photos").iterdir()}
     joined = []
     for f in sorted((src / "photos").iterdir()):
@@ -3852,8 +3887,6 @@ def merge_capture(pid: str, log) -> str | None:
             (pdir / "masks").mkdir(exist_ok=True)
             if not (pdir / "masks" / mask.name).exists():
                 _link_or_copy(mask, pdir / "masks" / mask.name)
-    was = _read_json(pdir / MERGED_FILE) or {}
-    names = sorted(set(was.get("photos") or []) | set(joined)) if was.get("mesh") == target else joined
     if joined:
         try:    # where each came from, as that project recorded it, for this mesh's own record (provenance.save())
             known = provenance.harvested(src)
@@ -3862,11 +3895,7 @@ def merge_capture(pid: str, log) -> str | None:
             (pdir / "sources.json").write_text(json.dumps({**mine, "files": files}))
         except Exception as e:
             log(f"capture: recording where the photos it joins came from failed ({type(e).__name__}: {e})")
-    (pdir / MERGED_FILE).write_text(json.dumps({"mesh": target, "project": ppid, "photos": names, "at": time.time()}))
-    own = len(have - set(names))
-    log(f"capture: {plural(own, 'photo')} taken with the app to add to mesh {target}, meshed together with "
-        f"{plural(len(names), 'photo')} of that mesh's" + (f" ({len(joined)} joined just now)" if len(joined) != len(names) else ""))
-    return target
+    return joined
 
 
 def note_device(pid: str, device: str | None = None, app: str | None = None, photos: list[Path] | None = None) -> str | None:
@@ -4362,7 +4391,7 @@ def gym_ties(mid: str, pid: str, others: list[str], cams: list[dict], log) -> tu
         ties[tie["of"]] = gymwall.similarity(tie["scale"], tie["rot"], tie["shift"])
     waiting = False
     mine = {f.name for f in (PROJECTS / pid / "photos").iterdir()} if (PROJECTS / pid / "photos").is_dir() else set()
-    merged = set((_read_json(PROJECTS / pid / MERGED_FILE) or {}).get("photos") or [])
+    merged = merged_photos(pid)
     own = [c for c in cams if c.get("name") in mine and c.get("name") not in merged]       # not those of the mesh it was meshed together with
     newest = sorted((m for m in others if m not in ties), key=lambda m: -((q("SELECT created FROM meshes WHERE id=?", m, one=True) or {}).get("created") or 0))
     for other in newest[:GYM_TIES_MOST]:
@@ -4434,9 +4463,22 @@ def make_gym(mid: str, force: bool = False) -> bool:
                      "no wall or hold is taken from it")
     if untrusted:
         log(f"gym: {untrusted}")
+    joined = merged_projects(pid)       # captures all of whose photos this mesh was made with: their holds are its
+    if joined and not untrusted:
+        before += [r["id"] for r in q(f"SELECT id FROM meshes WHERE source IN ({','.join('?' * len(joined))})", *[f"project:{x}" for x in joined])]
+    spoken = gym_spoken_for(pid, gym)
+    if spoken:
+        log(f"gym: mesh {spoken} was made with all of its photos, and more: its holds in the libraries are that one's, not this one's")
+    details = None if spoken or untrusted else board_details(mid)
     found = gyms_mod.run(MESHES / mid, GYMS / gym["id"], gym["id"], mid, pid, size, cams, PROJECTS / pid / "photos", marked,
                          floors=rec.get("mode") == "holds", ties=ties, log=log, replaces=before, prior=prior, untrusted=untrusted,
-                         may_merge=gym_may_merge(gym["id"]), board=capture_board(pid), boards=gym_boards(gym["id"], pid), boards_dir=BOARD_LIBS)
+                         may_merge=gym_may_merge(gym["id"]), board=capture_board(pid), boards=gym_boards(gym["id"], pid), boards_dir=BOARD_LIBS,
+                         spoken_for=spoken, details=details)
+    if joined and not untrusted:    # theirs, looked over again, to say so (their sightings went with `before`)
+        for c in gym.get("captures") or []:
+            had = gyms_mod.record(MESHES / c["mesh"]) if c["project"] in joined and c.get("mesh") else None
+            if had and had.get("spoken_for") != mid:
+                _gym_again(c["mesh"])
     if found.get("board_found"):        # its holds are a board of its gym's: said so, as an editor would
         b = found["board_found"]
         BOARDS.decide(pid, "confirm", b["variant"], by=f"its holds ({b['matched']} of {b['of']} in the board's library)", gym=gym["id"])
@@ -4462,6 +4504,7 @@ def make_gym(mid: str, force: bool = False) -> bool:
         log(f"gym: measuring what a hand gets from its library's holds failed ({type(e).__name__}: {e})")
     for fam in sorted({h["board"]["family"] for h in (gyms_mod.record(MESHES / mid) or {}).get("holds") or [] if h.get("board")}):
         measure_board(fam, log)
+    want_board_detail(mid)
     if waiting and mid not in _gyms_again:      # its gym's other meshes' packs were being made: once more, for the ties
         _gyms_again.add(mid)
         timer = threading.Timer(GYM_AGAIN_S, lambda: (gyms_mod.record(MESHES / mid) or {}).get("ties") == found.get("ties") and _gym_again(mid))
@@ -4480,6 +4523,232 @@ def board_gyms(may_see: Callable[[str], bool]) -> dict[str, list[str]]:
             n.setdefault(vs[vid]["family"], {}).setdefault(rec["gym"], 0)
             n[vs[vid]["family"]][rec["gym"]] += 1
     return {fam: sorted(g, key=lambda x: -g[x]) for fam, g in n.items()}
+
+
+def merged_projects(pid: str, seen: set | None = None) -> list[str]:
+    """The projects a capture's photos were meshed together with (merge_capture()'s MERGED_FILE: the mesh it adds to,
+    and any more it names), and those theirs were, in turn."""
+    seen = set() if seen is None else seen
+    m = _read_json(PROJECTS / pid / MERGED_FILE) or {}
+    for x in [m.get("project")] + [a.get("project") for a in m.get("also") or [] if isinstance(a, dict)]:
+        if isinstance(x, str) and x != pid and x not in seen:
+            seen.add(x)
+            merged_projects(x, seen)
+    return sorted(seen)
+
+
+def gym_spoken_for(pid: str, gym: dict) -> str | None:
+    """The mesh of another of a gym's captures made with every photo of this one and more (merged_projects()), looked
+    over and believed: its holds are this capture's in the libraries (gyms.run()'s spoken_for), as two sightings of
+    one hold from the same photos would be one counted twice. The newest such, else None."""
+    for c in sorted(gym.get("captures") or [], key=lambda c: -((q("SELECT created FROM meshes WHERE id=?", c.get("mesh"), one=True) or {}).get("created") or 0)):
+        if c["project"] == pid or not c.get("mesh") or c["mesh"] in _gyms_going or pid not in merged_projects(c["project"]):
+            continue
+        rec = gyms_mod.record(MESHES / c["mesh"])
+        if rec and not rec.get("untrusted") and not rec.get("spoken_for") and rec.get("panels"):
+            return c["mesh"]
+    return None
+
+
+BOARD_JOINT_WAIT = 3 * 3600     # seconds after a board's newest capture was meshed before its captures are meshed together:
+                                # several taken on one visit make one run
+BOARD_JOINT_EVERY = 1800        # seconds between looks for boards whose captures are to be meshed together
+
+
+def board_joint_of(gid: str, vid: str) -> str | None:
+    """The project a gym's captures of a board are meshed together in (want_board_joint()), if there's one."""
+    gym = gyms_mod.get(GYMS, gid) or {}
+    for c in gym.get("captures") or []:
+        if ((_read_json(PROJECTS / c["project"] / CAPTURE_FILE) or {}).get("joint") or {}).get("variant") == vid:
+            return c["project"]
+    return None
+
+
+def want_board_joint(gid: str, vid: str, now: float | None = None, log=print) -> str | None:
+    """Mesh a gym's captures of one board all together (the user, Dec 8: one mesh of every photo of a board, its holds
+    meshed once with all their detail, rather than each capture's piece of a hold fitted onto the others'). Its captures
+    that no other was meshed with already (merged_projects()) join a project of the board's own, as a capture adding to
+    the newest of them (merge_capture()'s "mesh", the rest its "also"), confirmed as the board; once made, its mesh
+    speaks for theirs in the libraries (gym_spoken_for()). Only once there are two or more such, the newest made
+    BOARD_JOINT_WAIT ago, none being meshed, and the project doesn't have them all already; a new capture of the board
+    has the same project meshed again. Returns the project, if it's meshed now."""
+    gym = gyms_mod.get(GYMS, gid)
+    if not gym or gym.get("demo"):
+        return None
+    caps = BOARDS.captures()
+    joint = board_joint_of(gid, vid)
+    mine = [c for c in gym.get("captures") or [] if boards_mod.board_of(caps.get(c["project"])) == vid]
+    busy = lambda x: ((q("SELECT status FROM projects WHERE id=?", x, one=True) or {}).get("status") in POOL_BUSY)  # noqa: E731
+    if any(busy(c["project"]) for c in mine) or (joint and busy(joint)):
+        return None
+    good = [c for c in mine if c["project"] != joint and c.get("mesh") and (MESHES / c["mesh"]).is_dir()
+            and (rec := gyms_mod.record(MESHES / c["mesh"])) and not rec.get("untrusted")]
+    within = {c["project"]: set(merged_projects(c["project"])) for c in good}
+    tops = [c for c in good if not any(c["project"] in within[d["project"]] for d in good if d is not c)]
+    if len(tops) < 2 or (joint and {c["project"] for c in tops} <= set(merged_projects(joint))):
+        return None
+    made = {c["mesh"]: (q("SELECT created FROM meshes WHERE id=?", c["mesh"], one=True) or {}).get("created") or 0 for c in tops}
+    newest = max(tops, key=lambda c: made[c["mesh"]])
+    if (now or time.time()) - made[newest["mesh"]] < BOARD_JOINT_WAIT:
+        return None
+    rec = dict(_read_json(PROJECTS / newest["project"] / CAPTURE_FILE) or {})
+    rec.update(mesh=newest["mesh"], also=[c["mesh"] for c in tops if c is not newest], joint={"gym": gid, "variant": vid}, marked=rec.get("marked") or [])
+    label = f"{boards_mod.variants()[vid]['label']} at {gym['name']}, every capture together"
+    if not joint:
+        joint = new_id()
+        (PROJECTS / joint / "photos").mkdir(parents=True)
+        q("INSERT INTO projects(id,name,created,kind,status) VALUES(?,?,?,?,'new')", joint, label[:80], time.time(), "user", write=True)
+    (PROJECTS / joint / CAPTURE_FILE).write_text(json.dumps(rec))
+    if not gyms_mod.of_project(GYMS, joint):
+        project_gym(joint)
+    BOARDS.decide(joint, "confirm", vid, by="its captures, meshed together", gym=gid)
+    append_log(joint, f"board: the {plural(len(tops), 'capture')} of it at {gym['name']} meshed together: "
+               + ", ".join(c["mesh"] for c in tops))
+    log(f"board: {label}: {plural(len(tops), 'capture')} meshed together, in project {joint}")
+    q("UPDATE projects SET status='queued', progress=NULL WHERE id=?", joint, write=True)
+    queue_job({"type": "reconstruct", "pid": joint, "internet": False})
+    return joint
+
+
+def board_joint_worker() -> None:
+    """Every BOARD_JOINT_EVERY, every gym's boards whose captures are due to be meshed together (want_board_joint()),
+    and boards' meshes whose holds are due to be meshed in full detail (want_board_detail())."""
+    while True:
+        try:
+            for rec in list(BOARDS.captures().values()):
+                vid = boards_mod.board_of(rec)
+                if vid and rec.get("gym") and rec.get("state") == "confirmed":
+                    want_board_joint(rec["gym"], vid)
+                    mid = (q("SELECT mesh_id FROM projects WHERE id=?", rec["project"], one=True) or {}).get("mesh_id")
+                    if mid:
+                        want_board_detail(mid)
+        except Exception as e:  # noqa: BLE001 - tried again next time
+            print(f"board joints: {type(e).__name__}: {e}", flush=True)
+        time.sleep(BOARD_JOINT_EVERY)
+
+
+DETAIL_SCRIPT = 51      # the oldest machines' script that meshes holds in full detail (remote_job.py --task detail)
+DETAIL_DIR = "details"  # beside a board's mesh: its holds meshed at their photos' full size (holddetail.run()), and details.json
+_details_wanted: queue.Queue = queue.Queue()
+_details_queued: set[str] = set()
+
+
+def board_detail_holds(mid: str) -> list[dict] | None:
+    """The holds of a board's mesh to mesh again in full detail: those at a site of its grid, if it's a confirmed board
+    capture's whose holds no other mesh speaks for (gym_spoken_for()), made with every photo of its gym's other
+    captures of the board (its joint mesh, or the only one), as holddetail.run() takes them ({id: its site, p, r_m:
+    reaching round all of it}); None for any other mesh."""
+    rec = gyms_mod.record(MESHES / mid)
+    board = capture_board(rec.get("project") or "") if rec else None
+    if not rec or rec.get("untrusted") or rec.get("spoken_for") or not board:
+        return None
+    caps, pid = BOARDS.captures(), rec["project"]
+    others = {c["project"] for c in (gyms_mod.get(GYMS, rec.get("gym") or "") or {}).get("captures") or []
+              if c["project"] != pid and boards_mod.board_of(caps.get(c["project"])) == board["variant"] and c.get("mesh")
+              and not (gyms_mod.record(MESHES / c["mesh"]) or {"untrusted": True}).get("untrusted")}
+    if not others <= set(merged_projects(pid)):     # other captures of it to be meshed with it first (want_board_joint())
+        return None
+    out = [{"id": h["board"]["site"], "p": h["p"], "r_m": round(min(0.15, max(0.03, 1.5 * h["r_m"] + 0.5 * h["h_m"])), 4)}
+           for h in rec.get("holds") or [] if (h.get("board") or {}).get("site")]
+    return out or None
+
+
+def board_details(mid: str) -> list[dict] | None:
+    """A board's mesh's holds as meshed again in full detail for it (board_detail()), as gyms.run()'s details: each
+    {p, V, F}; None if there are none for this mesh."""
+    import holddetail
+    d = MESHES / mid / DETAIL_DIR
+    got = _read_json(d / "details.json") or {}
+    if got.get("mesh") != mid:
+        return None
+    out = []
+    for h in got.get("holds") or []:
+        if h.get("status") != "untied" and (d / f"{h['id']}.ply").is_file():
+            V, F = holddetail.read_ply(d / f"{h['id']}.ply")
+            if len(F):
+                out.append({"p": h["p"], "V": V, "F": F})
+    return out or None
+
+
+def want_board_detail(mid: str) -> None:
+    """Have a board's mesh's holds meshed in full detail on a machine (board_detail()), unless they are for this mesh
+    already, or it has none to."""
+    if (_read_json(MESHES / mid / DETAIL_DIR / "details.json") or {}).get("mesh") == mid or not board_detail_holds(mid):
+        return
+    with _gyms_lock:
+        if mid in _details_queued:
+            return
+        _details_queued.add(mid)
+    _details_wanted.put(mid)
+
+
+def board_detail(mid: str) -> bool:
+    """Mesh each of a board's mesh's holds at a site again at its photos' full size, from those that see it nearest
+    (remote_job.py --task detail: holddetail.run() on its kept reconstruction), into DETAIL_DIR beside it, and look the
+    mesh over again with them: its holds' library models are then of those (gyms.run()'s details). The main mesh is
+    made at half the photos' size or less (pipeline's --resolution-level), and two sightings' pieces never quite line
+    up; this is every photo of the hold at its own size, in one mesh. Returns whether to try again later."""
+    import holddetail
+    holds = board_detail_holds(mid)
+    m = q("SELECT source FROM meshes WHERE id=?", mid, one=True)
+    pid = m["source"].split(":", 1)[1] if m and (m["source"] or "").startswith("project:") else None
+    if not holds or not pid:
+        return False
+    rec = gyms_mod.record(MESHES / mid)
+
+    def log(line: str) -> None:
+        append_log(pid, line)
+    try:
+        need_back([pid], "meshing a board's holds in full detail")
+        files = texture_again_files(mid, pid)
+        glb = meshclean.mesh_file(MESHES / mid)
+        need = round((glb.stat().st_size + meshclean.faces_in(glb) * meshclean.BYTES_PER_FACE) * 1.3 / 2**30 + 4, 1)
+        args = {"holds": holds, "mpu": rec["metres_per_unit"], "split": False, "mesh": mid}
+        log(f"board: its {plural(len(holds), 'hold')} at sites of its grid to be meshed again at their photos' full size, on a machine")
+        with pullwork.priority(pullwork.PRIO_BACKFILL):
+            result, back = MACHINES.task("detail", files, args, f"holds in full detail: {mid}", log, version=DETAIL_SCRIPT,
+                                         same=machine_identity("detail", files, args, holddetail.VERSION), mem_gb=need)
+    except (compute.ComputeUnavailable, PhotosAway) as e:
+        log(f"board: its holds in full detail are waiting: {e}")
+        return True
+    except Exception as e:  # noqa: BLE001 - said in its log; its holds stay as the mesh has them, not asked again for this mesh
+        log(f"board: meshing its holds in full detail failed ({type(e).__name__}: {e})")
+        (MESHES / mid / DETAIL_DIR).mkdir(exist_ok=True)
+        (MESHES / mid / DETAIL_DIR / "details.json").write_text(json.dumps({"mesh": mid, "holds": [], "failed": f"{type(e).__name__}: {e}"[:300]}))
+        return False
+    try:
+        got = json.loads((back / "out" / "details.json").read_text())
+        got["mesh"] = mid
+        d = MESHES / mid / DETAIL_DIR
+        shutil.rmtree(d, ignore_errors=True)
+        d.mkdir()
+        for f in (back / "out").iterdir():
+            if f.suffix == ".ply":
+                shutil.move(str(f), d / f.name)
+        (d / "details.json").write_text(json.dumps(got))
+    finally:
+        shutil.rmtree(back, ignore_errors=True)
+    tied = [h for h in got.get("holds") or [] if h.get("status") != "untied"]
+    log(f"board: {len(tied)} of its {plural(len(holds), 'hold')} meshed again at their photos' full size"
+        + (f" (median {statistics.median(h['faces'] for h in tied if h.get('faces')):.0f} faces)" if any(h.get("faces") for h in tied) else "")
+        + ": looked over again with them")
+    _gym_again(mid)
+    return False
+
+
+def detail_worker() -> None:
+    """Meshes boards' holds in full detail (board_detail()), one mesh at a time, as asked (want_board_detail())."""
+    while True:
+        mid = _details_wanted.get()
+        with _gyms_lock:
+            _details_queued.discard(mid)
+        try:
+            again = board_detail(mid)
+        except Exception as e:  # noqa: BLE001 - never let the thread die
+            print(f"board detail {mid}: {type(e).__name__}: {e}", flush=True)
+            again = False
+        if again:       # no machine: asked again at the next look (board_joint_worker())
+            time.sleep(60)
 
 
 def capture_board(pid: str) -> dict | None:
@@ -4515,6 +4784,7 @@ def _gym_again(mid: str) -> None:
 
 
 _gyms_forced: set[str] = set()
+_gyms_going: set[str] = set()   # meshes being deleted (gym_forget()): speaking for no other's holds meanwhile
 
 
 def gym_forget(mid: str) -> None:
@@ -4523,7 +4793,12 @@ def gym_forget(mid: str) -> None:
     asked for before the mesh's folder goes, which says which gym."""
     rec = gyms_mod.record(MESHES / mid)
     if rec and rec.get("gym"):
+        _gyms_going.add(mid)
         _gyms_wanted.put(("forget", rec["gym"], mid))
+        gym = gyms_mod.get(GYMS, rec["gym"])
+        for x in gym_meshes(gym) if gym else []:    # those whose holds it spoke for give theirs again
+            if x != mid and (gyms_mod.record(MESHES / x) or {}).get("spoken_for") == mid:
+                _gym_again(x)
 
 
 def gym_again(gid: str) -> dict:
@@ -11036,7 +11311,7 @@ def own_contributed(pid: str) -> list[str]:
     folder = PROJECTS / pid / "photos"
     if not folder.is_dir():
         return []
-    taken = set((_read_json(PROJECTS / pid / MERGED_FILE) or {}).get("photos") or []) | \
+    taken = merged_photos(pid) | \
         set((_read_json(PROJECTS / pid / FED_FILE) or {}).get("photos") or [])
     return sorted(p.name for p in meshinputs.photos_in(folder) if p.name not in taken)
 
@@ -28161,6 +28436,8 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     threading.Thread(target=lines_worker, daemon=True, name="climb-lines").start()
     threading.Thread(target=lines_existing_meshes, daemon=True, name="beta-lines-backfill").start()
     threading.Thread(target=gym_worker, daemon=True, name="gyms").start()
+    threading.Thread(target=board_joint_worker, daemon=True, name="board-joints").start()
+    threading.Thread(target=detail_worker, daemon=True, name="board-details").start()
     threading.Thread(target=gym_names_worker, daemon=True, name="gym-names").start()
     threading.Thread(target=holdmakers_worker, daemon=True, name="hold-makers").start()
     want_shapes()

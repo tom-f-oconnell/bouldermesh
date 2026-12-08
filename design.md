@@ -4765,6 +4765,29 @@ every variant uses the same holds at other places and turns, so footage of any v
   sighting, kept out of the entry's model so that a bad pose can't spoil it. Sites named from the top row rather
   than the kickboard can be a row off another capture's, so those say only which holds are at a site. The two
   earlier TB1 captures: 82 of 138 and 126 of 243 holds on its face are at sites.
+- **A gym's captures of a board are meshed all together** (`server.want_board_joint()`, the user, Dec 8). Fitting each
+  capture's piece of a hold onto the others' never quite lines up, and a bad fit spoils the model; one mesh of every
+  photo needs no fitting. Once a gym has two or more confirmed captures of one board that no other was meshed with,
+  and the newest was meshed `BOARD_JOINT_WAIT` (3 h) ago with none being meshed, a project of the board's own takes
+  all their photos, as a capture adding to the newest (`merge_capture()`'s "mesh", the rest its "also"). It's
+  confirmed as the board at once. A new capture of the board has the same project meshed again. On The Post's TB1
+  that's 12 + 34 + 177 photos: about what bbd6f454b6e3 took (1.5 h on a machine, 10 GB).
+- **A mesh made with all of another's photos speaks for its holds** (`server.gym_spoken_for()`, Dec 8). A capture
+  added to another, or a board's joint mesh, has every photo the earlier captures had, so their holds in the
+  libraries would be the same holds counted twice. Once the newer mesh is looked over and believed, the earlier
+  ones' sightings go, and looked over again they give none (`gyms.run()`'s `spoken_for`); if the newer one is
+  deleted, they give theirs again.
+- **A board's holds are meshed again at their photos' full size** (`server.board_detail()`, `holddetail.run()`, the
+  user, Dec 8). The main mesh's dense step works on photos at half their size or less. For each hold at a site of
+  its grid, on the mesh that speaks for the board's holds, a machine meshes the hold's region from the 40 photos
+  that see it nearest, at their full size (`remote_job.py --task detail`, script 51). The hold's library piece is
+  then cut from that (`gyms.run()`'s `details`), where it has more faces than the mesh's own piece.
+  - On 10 TB1 holds of bbd6f454b6e3 (1080x1920 app photos): 7 tied to the mesh within 3 mm, 3 not (left as the mesh
+    has them). The detail meshes had 1.1 to 1.4 times the faces where the main mesh saw the hold from a distance,
+    with crisper edges and bolt holes. On a hold with many close-ups the main mesh was already as fine (E11: 0.5 mm
+    edges, against 1.5). Two halves of the photos agreed to 0.3 to 1.6 mm.
+  - 2 to 4 minutes a hold on hal's busy GPU, so 4 to 8 hours of a machine for a board's 120, as backfill (after
+    everyone's own work).
 - **A confirmed capture's holds are the board's** (`backend/boardholds.py`, the user, Dec 2: editors only for now).
   Its holds are modelled in its gym's library of the board's holds; which of the board's each is comes from the
   layout. Up to eight of its photos are lined up with it; each hold the mesh's cameras put in one of them is then

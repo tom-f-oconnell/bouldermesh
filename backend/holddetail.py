@@ -354,7 +354,7 @@ def masks(images: Path, names: list[str], log, gpu: bool = True) -> dict[str, fl
 
 
 def run(model: Path, photos: Path, rock: tuple, holds: list[dict], out_dir: Path, work: Path, mpu: float, log,
-        tool, threads: int = 0, split: bool = True, skip=(), mask=None) -> dict:
+        tool, threads: int = 0, split: bool = True, skip=(), mask=None, solid: bool = True) -> dict:
     """Detail meshes of holds on a mesh, each from the photos that see it nearest, at their full size: for each hold
     {id, p, r_m} (p in the mesh's frame, which is its kept model's), its photos' dense cloud and mesh alone, cut to
     r_m about p, measured (split-half), checked against the rock's mesh (tie_check()), textured, and a solid to print.
@@ -368,6 +368,8 @@ def run(model: Path, photos: Path, rock: tuple, holds: list[dict], out_dir: Path
         skip: photo names to leave out (a card's, a person's).
         mask: called with a folder of undistorted photos and their names, writes <stem>.mask.png beside each (0 where
             the dense steps and texturing leave it out: people, hands close up; masks()), or None for no masks.
+        solid: whether to make the solid to print and the textured GLB too; else only the .ply (a gym's board's
+            holds, for their library models: gyms.run()'s details).
 
     Returns:
         details.json's record, {v, holds: [...]}, and in out_dir for each hold that was tied: <id>.glb (textured, in
@@ -410,8 +412,8 @@ def run(model: Path, photos: Path, rock: tuple, holds: list[dict], out_dir: Path
             masked = ["--ignore-mask-label", "0", "--mask-path", str(d / "dense" / "images")] if mask else []
             tool(["InterfaceCOLMAP", "-i", "dense", "-o", "scene.mvs", "--image-folder", str(d / "dense" / "images"), "-w", str(d)], d)
             tool(["DensifyPointCloud", "scene.mvs", "-w", str(d), "--resolution-level", "0", "--max-resolution", "8192",
-                  "--remove-dmaps", "1", *masked, *t], d)
-            tool(["ReconstructMesh", "scene_dense.mvs", "-w", str(d), *t], d)
+                  "--remove-dmaps", "1", *masked, *t, *_mvs_args("MVS24_DENSIFY")], d)
+            tool(["ReconstructMesh", "scene_dense.mvs", "-w", str(d), *t, *_mvs_args("MVS24_MESH")], d)
             V, F = read_ply(d / "scene_dense_mesh.ply")
             return cut(V, F, p, r * 1.2), d
         t0 = time.time()
@@ -432,6 +434,9 @@ def run(model: Path, photos: Path, rock: tuple, holds: list[dict], out_dir: Path
             Rt, tt, rms0, rms1, _ = icp_point_to_plane(V, Vr[used], remap[Fr[near[Fr].all(axis=1)]], reach=r * 0.1)
             res["status"], res["why"] = tie_check(Rt, tt, rms1, p, mpu * 1000)
             res["tie_rms_mm"] = round(rms1 * mpu * 1000, 3)
+            if not solid:
+                write_ply((out_dir / hid).with_suffix(".ply"), Vc * mpu, Fc)
+                raise _Done
             res.update(printable(V, F, p, r, mpu * 1000, out_dir / hid))
             write_ply(d / "cut.ply", Vc, Fc)
             tool(["TextureMesh", "scene_dense.mvs", "-m", "cut.ply", "-o", "detail.mvs", "-w", str(d), "--export-type", "glb",
@@ -441,10 +446,12 @@ def run(model: Path, photos: Path, rock: tuple, holds: list[dict], out_dir: Path
                 import pipeline
                 pipeline.plain_glb(d / "detail.glb")
                 embedded(d / "detail.glb", out_dir / f"{hid}.glb")
+        except _Done:
+            pass
         except Exception as e:      # noqa: BLE001 - one hold failing doesn't stop the others
             res.update(status="untied", why=f"{type(e).__name__}: {e}")
         res["seconds"] = round(time.time() - t0, 1)
-        for tag in ("a", "b"):
+        for tag in ("a", "b") if solid else ("a", "b", "all"):
             shutil.rmtree(work / f"{hid}-{tag}", ignore_errors=True)
         if res.get("status") == "untied":       # never shipped misaligned
             for ext in (".ply", ".stl", ".3mf", ".glb"):
@@ -455,6 +462,20 @@ def run(model: Path, photos: Path, rock: tuple, holds: list[dict], out_dir: Path
     record = {"v": VERSION, "made": time.time(), "holds": results}
     (out_dir / "details.json").write_text(json.dumps(record, indent=1))
     return record
+
+
+def _mvs_args(name: str) -> list[str]:
+    """The app's own arguments to OpenMVS's dense and mesh steps (pipeline.py's), as its meshes are made: OpenMVS 2.4's
+    defaults otherwise guess a region of interest and crop to it (roicrop.py)."""
+    try:
+        import pipeline
+        return pipeline._mvs24(getattr(pipeline, name)) + (pipeline.MVS_DEV_MESH if name == "MVS24_MESH" and pipeline.mvs_develop() else [])
+    except Exception:   # noqa: BLE001 - where pipeline.py can't be imported: OpenMVS's defaults
+        return []
+
+
+class _Done(Exception):
+    """A hold's work is done early (run()'s solid=False)."""
 
 
 def embedded(glb: Path, out: Path) -> None:

@@ -550,6 +550,67 @@ try:
     assert "0 of 5 of its holds on what would be a board are in the Tension Board 1's library" in log_of("aaaa00000014"), log_of("aaaa00000014")
 finally:
     gyms.BOARD_MATCH = was_match
+# a capture added to another (merge_capture(): made with all its photos too): its holds are both's in the libraries, and
+# the one it adds to, looked over again, gives none of its own (one hold from the same photos isn't two sightings)
+capture("aaaa00000015", "bbbb00000015", w12, front(w12), {"mode": "orbit", "mesh": "bbbb00000012", "gym": {"name": "any", "holds": []}}, at=north(5000), created=15.0)
+(server.PROJECTS / "aaaa00000015" / server.MERGED_FILE).write_text(json.dumps({"mesh": "bbbb00000012", "project": "aaaa00000012", "photos": [], "at": 15.0}))
+assert server.project_gym("aaaa00000015")["id"] == g12["id"] and server.merged_projects("aaaa00000015") == ["aaaa00000012"]
+server.BOARDS.decide("aaaa00000015", "confirm", "tb1-full", by="ed")
+assert server.make_gym("bbbb00000015") is True
+gyms_idle(120)
+rec12 = gyms.record(server.MESHES / "bbbb00000012")
+assert rec12["spoken_for"] == "bbbb00000015" and not any(h["board"]["lib"] for h in rec12["holds"]), rec12.get("spoken_for")
+assert "mesh bbbb00000015 was made with all of its photos" in log_of("aaaa00000012")
+had = {i["mesh"] for e in holdlib.Library(gyms.board_dir(server.BOARD_LIBS, "tb1")).holds for i in e["instances"]}
+assert "bbbb00000015" in had and "bbbb00000012" not in had, had
+assert server.gym_spoken_for("aaaa00000015", gyms.get(server.GYMS, g12["id"])) is None
+# a gym's captures of one board meshed all together (want_board_joint()): those no other was meshed with, once the newest
+# is BOARD_JOINT_WAIT old; that mesh then speaks for every one of them
+capture("aaaa00000016", "bbbb00000016", w12, front(w12), {"mode": "orbit", "gym": {"name": "any", "holds": []}}, at=north(5000), created=16.0)
+assert server.project_gym("aaaa00000016")["id"] == g12["id"]
+server.BOARDS.decide("aaaa00000016", "confirm", "tb1-full", by="ed")
+assert server.make_gym("bbbb00000016") is True
+assert server.want_board_joint(g12["id"], "tb1-full", now=16.0 + 60) is None, "too soon after the newest"
+joint = server.want_board_joint(g12["id"], "tb1-full", now=16.0 + server.BOARD_JOINT_WAIT + 1)
+assert joint and server.board_joint_of(g12["id"], "tb1-full") == joint and server.capture_board(joint)["variant"] == "tb1-full"
+jrec = json.loads((server.PROJECTS / joint / server.CAPTURE_FILE).read_text())
+assert jrec["mesh"] == "bbbb00000016" and jrec["also"] == ["bbbb00000015"], jrec
+assert server.q("SELECT status FROM projects WHERE id=?", joint, one=True)["status"] == "queued"
+assert server.want_board_joint(g12["id"], "tb1-full", now=1e12) is None, "being meshed"
+assert server.merge_capture(joint, lambda s: None) == "bbbb00000016"
+assert set(server.merged_projects(joint)) == {"aaaa00000012", "aaaa00000015", "aaaa00000016"}
+assert sorted(p.name for p in (server.PROJECTS / joint / "photos").iterdir()) == sorted(c["name"] for c in front(w12))
+write_mesh(server.MESHES / "bbbb00000017", w12)
+(server.MESHES / "bbbb00000017" / "cameras.json").write_text(json.dumps(front(w12)))
+server.q("INSERT INTO meshes(id,name,filename,source,created) VALUES(?,?,?,?,?)", "bbbb00000017", "joint", "mesh.glb", f"project:{joint}", 17.0, write=True)
+server.q("UPDATE projects SET status='done', mesh_id=? WHERE id=?", "bbbb00000017", joint, write=True)
+assert server.make_gym("bbbb00000017") is True
+gyms_idle(120)
+for x in ("bbbb00000012", "bbbb00000015", "bbbb00000016"):
+    assert gyms.record(server.MESHES / x).get("spoken_for") == "bbbb00000017", (x, gyms.record(server.MESHES / x).get("spoken_for"))
+had = {i["mesh"] for e in holdlib.Library(gyms.board_dir(server.BOARD_LIBS, "tb1")).holds for i in e["instances"]}
+assert {"bbbb00000012", "bbbb00000015", "bbbb00000016"}.isdisjoint(had) and "bbbb00000017" in had, had
+assert server.want_board_joint(g12["id"], "tb1-full", now=1e12) is None, "it has them all"
+assert server.board_detail_holds("bbbb00000016") is None, "spoken for: its holds are the joint mesh's to mesh in detail"
+import holddetail  # noqa: E402
+dd = server.MESHES / "bbbb00000017" / server.DETAIL_DIR
+dd.mkdir()
+holddetail.write_ply(dd / "F7.ply", np.array([[0.0, 0.0, 0.0], [0.01, 0.0, 0.0], [0.0, 0.01, 0.0]]), np.array([[0, 1, 2]]))
+(dd / "details.json").write_text(json.dumps({"mesh": "bbbb00000016", "holds": [{"id": "F7", "p": [0.0, 0.0, 0.0], "status": "tied"}]}))
+assert server.board_details("bbbb00000017") is None, "another mesh's"
+(dd / "details.json").write_text(json.dumps({"mesh": "bbbb00000017", "holds": [{"id": "F7", "p": [0.0, 0.0, 0.0], "status": "tied"},
+                                                                                {"id": "F8", "p": [1.0, 0.0, 0.0], "status": "untied"}]}))
+got = server.board_details("bbbb00000017")
+assert len(got) == 1 and got[0]["F"].shape == (1, 3) and got[0]["p"] == [0.0, 0.0, 0.0], got
+server.gym_forget("bbbb00000017")
+gyms_idle(120)
+assert gyms.record(server.MESHES / "bbbb00000015").get("spoken_for") is None and gyms.record(server.MESHES / "bbbb00000012").get("spoken_for") == "bbbb00000015"
+# it gone, the one it added to gives its holds again
+server.gym_forget("bbbb00000015")
+gyms_idle(120)
+assert not gyms.record(server.MESHES / "bbbb00000012").get("spoken_for")
+had = {i["mesh"] for e in holdlib.Library(gyms.board_dir(server.BOARD_LIBS, "tb1")).holds for i in e["instances"]}
+assert "bbbb00000012" in had and "bbbb00000015" not in had, had
 # which panels are the board: the one most holds are on, one in its plane, and a kickboard below it; not a wall beside it or the floor
 import gymwall  # noqa: E402
 lean = math.radians(40.0)

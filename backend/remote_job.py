@@ -69,7 +69,8 @@ MADE = {"beta": re.compile(r"beta\.json|beta_poses\.json|beta_[0-9a-f]{8}\.jpg")
         "splat": re.compile(r"scene\.splat|scene-small\.splat|scene\.json|scene-pano\.webp"),
         "repack": re.compile(r"mesh\.glb|.+-tight\.png|texrepack\.json|scene_dense_mesh_texture_g[0-9a-f]+-\d+\.png|faces-order\.bin"),
         "bowl": re.compile(r"scene-bowl\.webp|bowl\.json"),
-        "clean": re.compile(r"cleanup\.json|cleanup_faces\.bin")}
+        "clean": re.compile(r"cleanup\.json|cleanup_faces\.bin"),
+        "detail": re.compile(r"details\.json|[A-Za-z0-9_-]{1,20}\.ply")}
 
 
 def abtest_task(job: Path, gpu: bool, log) -> int:
@@ -289,6 +290,53 @@ def bake_task(job: Path, log) -> int:
         print(f"FAILED: {type(e).__name__}: {e}", flush=True)
         return 1
     print("@@result " + json.dumps({"mesh": "", "files": sorted(f.name for f in out.iterdir())}), flush=True)
+    return 0
+
+
+def detail_task(job: Path, gpu: bool, log) -> int:
+    """Mesh each of a board's holds again at its photos' full size, from those that see it nearest (holddetail.run(),
+    without the solid to print), from a mesh's kept reconstruction: task.json's holds ({id, p, r_m}) and mpu, mesh/
+    its mesh.glb and reconstruction, photos/ its placed photos. Into out/: details.json and <id>.ply for each tied."""
+    import holddetail
+
+    import gyms
+    import reconstruction
+    args = json.loads((job / "task.json").read_text())
+    holds = args.get("holds") or []
+    tracker = PrintedTracker([("detail", "Mesh each hold at full size", 1)])
+    tracker.update("detail", 0.0, f"{len(holds)} holds")
+    if not (pipeline._mvs("DensifyPointCloud") and pipeline._mvs("ReconstructMesh")):
+        print("FAILED: this machine has no OpenMVS", flush=True)
+        return 1
+    done = [0]
+
+    def tool(cmd: list[str], cwd) -> None:
+        exe = (pipeline._mvs_cuda(cmd[0]) if gpu else None) or pipeline._mvs(cmd[0]) or cmd[0]
+        pipeline._run([exe, *cmd[1:]], Path(cwd), lambda s: None)
+
+    def said(line: str) -> None:
+        log(line)
+        if line.startswith("detail "):
+            done[0] += 1
+            tracker.update("detail", min(1.0, done[0] / max(1, len(holds))), line[:80])
+    try:
+        if reconstruction.unpack(job / "mesh", job / "kept") is None:
+            raise RuntimeError("no kept reconstruction was sent")
+        V, F = gyms.read_mesh(job / "mesh")
+        (job / "out").mkdir(exist_ok=True)
+        rec = holddetail.run(job / "kept" / "model", job / "photos", (V, F), holds, job / "out", job / "work", float(args["mpu"]), said, tool,
+                             split=bool(args.get("split")), solid=False)
+    except Exception as e:
+        print(f"FAILED: {type(e).__name__}: {e}", flush=True)
+        return 1
+    finally:
+        shutil.rmtree(job / "work", ignore_errors=True)
+        shutil.rmtree(job / "kept", ignore_errors=True)
+    made = sorted(f.name for f in (job / "out").iterdir() if f.is_file() and MADE["detail"].fullmatch(f.name))
+    for f in (job / "out").iterdir():
+        if f.is_file() and f.name not in made:
+            f.unlink()
+    print("@@result " + json.dumps({"mesh": "", "files": made, "tied": sum(1 for h in rec["holds"] if h.get("status") != "untied")}), flush=True)
     return 0
 
 
@@ -654,7 +702,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("job", type=Path)
     ap.add_argument("--task", choices=("beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl", "texture", "body",
-                                       "texturetest", "makers", "bake", "clean", "tiles"))
+                                       "texturetest", "makers", "bake", "clean", "tiles", "detail"))
     ap.add_argument("--internet", action="store_true")
     ap.add_argument("--gpu", action="store_true")
     a = ap.parse_args()
@@ -683,6 +731,8 @@ def main() -> int:
         return clean_task(a.job, log)
     if a.task == "tiles":
         return tiles_task(a.job, log)
+    if a.task == "detail":
+        return detail_task(a.job, a.gpu, log)
     if a.task in ("pack", "thumb"):
         return (pack_task if a.task == "pack" else thumb_task)(a.job, log)
     if a.task:

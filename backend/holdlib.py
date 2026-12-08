@@ -511,7 +511,8 @@ def cut(V, F, panels: list[gymwall.Panel], owner, cams: list[dict] | None = None
     return out, notes
 
 
-def refine(holds: list[Hold], panels: list[gymwall.Panel], V, F, cams: list[dict] | None = None, chunk: int = 1_000_000) -> int:
+def refine(holds: list[Hold], panels: list[gymwall.Panel], V, F, cams: list[dict] | None = None, chunk: int = 1_000_000,
+           keep: bool = False) -> int:
     """Each hold's piece of the mesh cut again, as cut() would, from another version of the mesh with more faces (the
     capture's own, where cut() was given a simplified copy, as too big to look over whole: its holds are found on the
     copy, and their models made of every face): the faces with their middle where the hold's map is and a corner
@@ -519,6 +520,8 @@ def refine(holds: list[Hold], panels: list[gymwall.Panel], V, F, cams: list[dict
 
     Args:
         V, F: the mesh, metres, in the same frame as cut()'s. cams: as cut()'s. chunk: faces looked at at a time.
+        keep: keep what cut() found of each hold's place (Hold.cut), for it to be cut again from yet another mesh
+            (a hold's own detail mesh: gyms.run()'s details); else it's let go.
     """
     import numpy as np
     V, F = np.asarray(V, np.float32), np.asarray(F)
@@ -563,7 +566,9 @@ def refine(holds: list[Hold], panels: list[gymwall.Panel], V, F, cams: list[dict
     for hs in todo.values():
         for h in hs:
             faces = np.concatenate(got[id(h)]) if got[id(h)] else np.zeros(0, np.int64)
-            sl, missing, h.cut = h.cut["lift"], h.cut["missing"], None
+            sl, missing = h.cut["lift"], h.cut["missing"]
+            if not keep:
+                h.cut = None
             if not len(faces):
                 continue
             pan = panels[h.panel]
