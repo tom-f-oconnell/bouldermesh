@@ -3219,8 +3219,9 @@ experiment (Dec 2-3, 2026, ten tries on the Dev tab, on Swing Dance's Sierra Bla
   off that were on. Two steps add them, to the solve only (beta's holds and the body's grips are as they were):
   `kept()` keeps a hand on its last hold while beta has no hand on any and the video shows it staying there; and
   `found()`, after the solve, asks the balance check (below) which frames can't stay on the holds they have, and puts
-  on the limb that's seen staying where it is by the rock and brings the body into balance. Those frames are then
-  solved again (the others kept), and a body's frame lists what was `found`.
+  on the limb that's seen staying where it is by the rock and brings the body into balance, and then the other hand
+  beside any hand that's on, seen the same way. Those frames are then solved again (the others kept), and a body's
+  frame lists what was `found`.
 
 Tried and dropped: MediaPipe's 3D pose (it found the upside-down climber in 36 of 96 frames); SAM's 2D keypoints in
 place of RTMPose's where they differ (each right about half the time); RTMPose-x (384x288) in place of beta's RTMPose-m,
@@ -3257,17 +3258,38 @@ A limb found either side of a frame or two in balance without it is on in those 
 it's seen still in: a foot hanging still in front of the rock passes the tests above, and only the body's need of it
 says otherwise.
 
-On 48 goes (5,619 frames between their contacts; bodies as the server has them, not solved again; Dec 7, 2026):
+**The other hand** is on without being needed. One hand holds a hanging body, so the balance never asks for the
+second hand of a hang on two (the owner, Dec 8, 2026: both should be on). Where a hand is on (beta's, kept, or found
+as above), the other is on too if it's seen, by the rock and still, by the same three tests. An arm at rest isn't
+taken for one: it hangs by the hip or is shaken, which `on_body()` and the stillness test leave out. Feet get nothing
+like it (the foot hanging in front of the rock).
+
+On 48 goes (5,619 frames between their contacts; bodies as the server has them, not solved again; Dec 7-8, 2026):
 
 | | Before | With what's found |
 |---|---|---|
 | Frames out of balance | 1,328 (24%) | 1,015 (18%) |
 | Frames with no hand on | 844 | 732 |
+| Frames with both hands on | 1,943 | 2,138 |
 | Frames with no foot on | 1,043 | 873 |
 
-388 frames got a limb (239 a foot, 160 a hand) in 175 stretches, in 39 of the goes. By eye, on three frames each of
-16 found limbs picked at random: 15 on the rock, 1 unclear. With the earlier way that spread a found limb to every
-frame it was seen still in, 1 of 24 was a foot hanging in front of the rock.
+507 frames got a limb (239 a foot; 307 a hand, 147 of them as the other hand) in 247 stretches, in 44 of the goes. By
+eye, on three frames each:
+
+- **Needed limbs:** of 16 picked at random, 15 on the rock, 1 unclear. With the earlier way that spread a found limb
+  to every frame it was seen still in, 1 of 24 was a foot hanging in front of the rock.
+- **Other hands:** of 28 stretches, 21 on the rock, 7 unclear, none seen off it. The 10 with the wrist below its
+  shoulder (mantles, low starts) were as good as the 18 above, so the hand's height isn't asked.
+
+Of the 2,896 frames with one hand off while the other's on, the other hand is:
+
+| | Frames |
+|---|---|
+| On its own body, or its wrist or elbow unsure (`on_body()`) | 1,459 |
+| Not seen | 544 |
+| Seen moving | 410 |
+| Seen still, its ray not by the mesh | 336 |
+| Seen still by the rock: put on | 147 |
 
 What stays out of balance, by eye on some 70 limbs that would have put a frame in balance:
 
@@ -3287,13 +3309,17 @@ Bodies made again with what's found (13 goes, 1,255 frames between their contact
   that moved most (a joint by 1.5 m) had an arm metres off before, and hasn't after. Frames with nothing found aren't
   solved again, and are exactly as they were.
 - **Time:** solving again and `found()` add 8% to the solve's.
+- **The other hand** (the same goes, against bodies made with the needed limbs only): 50 hand frames more, in 7 of
+  the goes. Their wrists are a median 4.4 cm from the rock where they were 9.8 cm (over 10 cm: 7, from 23), their hips
+  moved a median 3 cm and 22 cm at most, and one frame is further from balance where 19 are nearer. The time's the
+  same to within what the machine's other work changes it by (176 frames solved again, from 140).
 
 A frame solved again starts from the frame before, as any does. From its own first fit came out no better (78 frames:
 as many in balance, found feet further from the rock, a few not moved at all).
 
-`found()` stops at the limb that brings a body into balance: of two hands on a lip that beta has neither of, one is
-put on. Going on to every limb seen still by the rock would put on an arm hanging at rest in front of it, as the
-earlier way's spreading did a foot.
+A frame solved again changes the start of the next one that's solved again, so a few frames whose contacts are the
+same either way differ too (14 of 1,205 with the other hand; 11 by over 5 cm, none of those further from balance, and
+2 by over 20 cm).
 
 ## Effort: balance, forces and muscles (`backend/effort.py`)
 

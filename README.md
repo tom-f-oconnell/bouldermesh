@@ -693,8 +693,8 @@ the pose and the holds: which muscles and which side work, not how near anyone i
 in balance on the holds it has (one's missing, or it's moving), its muscles are grey and nothing's told.
 
 A body also has a hand or foot on the rock where no hold was found for it, if the video shows it staying by the rock
-and the body couldn't stay on without it: a hand on the top, a foot on a smear or the ground. Those aren't holds of
-the climb, and aren't shown as any.
+and the body couldn't stay on without it (a hand on the top, a foot on a smear or the ground), or it's the other hand
+beside one that's on (a hang on two hands). Those aren't holds of the climb, and aren't shown as any.
 
 A climb's one go is made by itself, a send where it has one, else the go that got furthest: new meshes' first, and
 before them, a mesh someone opens whose bodies are still to be made. The admin page's

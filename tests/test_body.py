@@ -237,19 +237,33 @@ assert body.found(wall, *wframes(gap, moved=(10,), on_trunk=9)) == {}, "seen sti
 assert body.found(wall, *wframes(gap, moved=(10,), unsure=9)) == {}, "barely seen: not found"
 assert body.found(WallRock(bare=True), *wframes(gap, moved=(10,))) == {}, "seen still, but the mesh has no rock there: not found"
 assert list(body.found(wall, *wframes(gap, moved=(10,), off=9))) == ["lh"], "wherever the solve had its wrist, if the rock's in reach"
-# either hand would do: the one beta has on that place the frame before and after
-late = [["rh", "lf", "rf"]] * 3 + [["lf", "rf"]] * 2 + [["rh", "lf", "rf"]]
-got = body.found(wall, *wframes(late))
-assert list(got) == ["rh"] and got["rh"][0][:2] == (11.5, 12.0), got
-# a hand beta never had on, seen still all along, while the other moves: found where the body needs it, and no further
-got = body.found(wall, *wframes(late, moved=(10,)))
-assert list(got) == ["lh"] and got["lh"][0][:2] == (11.5, 12.0), got
-# needed either side of a frame or two that are in balance without it: on throughout
+# either hand would do: the one beta has on that place the frame before and after. The other, seen still by the rock
+# all along and never on for beta, is on too wherever that one is: a hang on two hands is held by one, so the body's
+# balance never asks for the second
 one = ["rh", "lf", "rf"]
-got = body.found(wall, *wframes([every, ["lf", "rf"], one, one, ["lf", "rf"], every], moved=(10,)))
-assert list(got) == ["lh"] and [c[:2] for c in got["lh"]] == [(10.5, 12.0)], got
-got = body.found(wall, *wframes([every, ["lf", "rf"], one, one, one, ["lf", "rf"]], moved=(10,)))
-assert [c[:2] for c in got["lh"]] == [(10.5, 10.5), (12.5, 12.5)], ("further apart: apart", got)
+late = [one] * 3 + [["lf", "rf"]] * 2 + [one]
+got = body.found(wall, *wframes(late))
+assert sorted(got) == ["lh", "rh"] and [c[:2] for c in got["rh"]] == [(11.5, 12.0)] and [c[:2] for c in got["lh"]] == [(10.0, 12.5)], got
+assert np.allclose(got["lh"][0][2], hand_at(1), atol=.03), ("where the other hand is seen on the rock", got)
+# both hands off and both seen still (beta missed a hang on two): both are found
+got = body.found(wall, *wframes(gap))
+assert sorted(got) == ["lh", "rh"] and all(c[:2] == (11.0, 11.5) for cs in got.values() for c in cs), got
+# the one that's on is seen moving (beta has it on all the same): the still one is found by it, and where it's needed
+got = body.found(wall, *wframes(late, moved=(10,)))
+assert list(got) == ["lh"] and [c[:2] for c in got["lh"]] == [(10.0, 12.5)], got
+# the other hand isn't on where it's moving (reaching), on its own chest (chalking), barely seen, or by no rock
+assert body.found(wall, *wframes([one] * 4, moved=(9,))) == {}, "the other hand moving: not on"
+assert body.found(wall, *wframes([one] * 4, on_trunk=9)) == {}, "the other hand on its own chest: not on"
+assert body.found(wall, *wframes([one] * 4, unsure=9)) == {}, "the other hand barely seen: not on"
+assert body.found(WallRock(bare=True), *wframes([one] * 4)) == {}, "the other hand where the mesh has no rock: not on"
+# needed either side of a frame or two that are in balance without it: on throughout (a foot: no other foot is found
+# for one being on)
+hands, hr = ["lh", "rh"], ["lh", "rh", "rf"]
+got = body.found(wall, *wframes([every, hands, hr, hr, hands, every], moved=(21,)))
+assert list(got) == ["lf"] and [c[:2] for c in got["lf"]] == [(10.5, 12.0)], got
+got = body.found(wall, *wframes([every, hands, hr, hr, hr, hands], moved=(21,)))
+assert [c[:2] for c in got["lf"]] == [(10.5, 10.5), (12.5, 12.5)], ("further apart: apart", got)
+assert body.found(wall, *wframes([hr] * 4)) == {}, "one foot on, the other seen still by the rock: not found for that"
 # hands on, no foot (a sit start, its feet on the ground): the feet are found
 got = body.found(wall, *wframes([["lh", "rh"]] * 4))
 assert set(got) <= {"lf", "rf"} and got and all(c[:2] == (10.0, 11.5) for cs in got.values() for c in cs), got

@@ -20,12 +20,12 @@ STEPS = {"found": ("beta", "analyse_video"), "grouped": ("beta", "regroup"), "li
 # Earlier fingerprints of code that makes the same as now's, by step: when a change to a step's code can't change what
 # it makes (a refactor, a log line, a speed-up), add the fingerprint from before it here, in the same commit, so what
 # that code made isn't called old (current()). Only for beta found and bodies: holds and lines are cheap to make again.
-# 2652c1686cd4, 10d8e401d88e, 64f175237be0 and 48169b06923a do make different bodies (Dec 7, 2026: hands() kept as the
-# camera saw them; kept(), a hand kept on its hold while beta has none on; kept() without next contacts begun early;
-# found(), limbs put on by the body's balance): held back from remaking every body until the owner's next body changes,
-# which will make them all old.
+# 2652c1686cd4, 10d8e401d88e, 64f175237be0, 48169b06923a and 15c58d3ada49 do make different bodies (Dec 7-8, 2026:
+# hands() kept as the camera saw them; kept(), a hand kept on its hold while beta has none on; kept() without next
+# contacts begun early; found(), limbs put on by the body's balance; found()'s other hand): held back from remaking
+# every body until the owner's next body changes, which will make them all old.
 SAME: dict[str, set[str]] = {"found": set(), "body": {"c460d0855f0f", "066272d98f33", "4debc57d2f45", "2652c1686cd4", "10d8e401d88e", "64f175237be0",
-                                                      "48169b06923a"}}
+                                                      "48169b06923a", "15c58d3ada49"}}
 _SKIP = ("ctx", "type_comment", "kind")
 
 

@@ -1302,11 +1302,18 @@ def found(rock: Rock, solved: dict, frames: list[dict], cams: dict, vcams: dict,
     too, so that it isn't on and off as the body's balance comes and goes; no further, as a foot hanging still in front
     of the rock passes for one by it.
 
+    The other hand is on without being needed: one hand holds a hanging body, so the balance never asks for the second
+    of a hang on two. Where a hand's on (beta's, kept, or found as above), the other seen still by the rock, by the same
+    tests, is on too. An arm at rest doesn't pass for one: it hangs by the hip or is shaken (on_body(), moving).
+
     Measured Dec 7, 2026 on 48 goes (5,619 frames between their contacts, 24% of them out of balance), by eye on three
     frames each of some 70 limbs that would put a frame in balance: of those seen still with their ray within 10 cm of
     the rock, all 16 but 3 hidden hands (drawn on the trunk: on_body()) were on it; of those seen moving, 2 or 3 of 8.
     Where a still limb's ray was further from the rock it was mostly on rock too, but rock or ground the mesh hasn't
-    got (7 of 8 at over 20 cm).
+    got (7 of 8 at over 20 cm). The other hand (Dec 8, 2026, the same goes): of 2,896 frames with one hand off while the
+    other's on, 147 see it still by the rock (of the rest, half have it on the body or unsure, on_body(), a fifth don't
+    see it, and the others see it moving or not by the mesh); by eye, of 28 stretches of those 147, 21 were on the rock,
+    7 unclear and none seen off it, the 10 with the wrist below its shoulder (mantles, low starts) as the 18 above.
 
     Args:
         solved: solve()'s, of the contacts as they are; frames, cams, vcams: as solve() takes them; height: the climber's
@@ -1384,6 +1391,13 @@ def found(rock: Rock, solved: dict, frames: list[dict], cams: dict, vcams: dict,
             bal = with_[l]
             on.append(l)
             add[(i, l)] = True
+    # the other hand: one hand holds a hanging body, so its balance never asks for the second. It's on where the first
+    # is (beta's, kept or found above) and it's seen still by the rock as a found limb is
+    for i in range(first, last + 1):
+        on = frames[i]["contact"]
+        for l, o in (("lh", "rh"), ("rh", "lh")):
+            if l not in on and (i, l) not in add and (o in on or (i, o) in add) and (beside(i, i - 1, l) or beside(i, i + 1, l)):
+                add[(i, l)] = True
     for l in _LIMB:     # found either side of a frame or two where it's seen at the same place: on between them too
         at = sorted(i for i, x in add if x == l)
         for a, b in zip(at, at[1:]):
