@@ -68,13 +68,17 @@ def mesh_file(mesh_dir: Path) -> Path | None:
     return found[0] if len(found) == 1 else None
 
 
-def _read_glb(path: Path) -> tuple[dict, list[bytes]]:
+def _read_glb(path: Path, check: bool = True) -> tuple[dict, list[bytes]]:
     """A GLB's JSON and its buffers: the BIN chunk, or for split textures also embedded data URIs.
+
+    Args:
+        check: whether to ask check_room() first; a caller that needs less than finding its pieces does asks its own.
 
     Raises:
         MemoryError: it's too big to read and work on with the memory free here (check_room()), checked before reading it.
     """
-    check_room(Path(path))
+    if check:
+        check_room(Path(path))
     with open(path, "rb") as f:
         magic, _, _ = struct.unpack("<III", f.read(12))
         if magic != 0x46546C67:

@@ -49,6 +49,11 @@ import tnuts as tnuts_mod
 VERSION = 3             # 2: a close-up's wall is a panel (gymwall.least_area()), and a hold's `phone`; 3: T-nuts and holds' holes (tnuts.py)
 INDEX = "index.json"
 RECORD = "gymholds.json"
+BOARD_STRAY = 0.5       # of the holds on a board's face, at most this share may be at none of its grid's sites, for its sites to be
+                        # found (boardholds.identify_grid()): the TB1 capture of close-ups added to another had 48% between them
+LOOK_FACES = 1_500_000  # a mesh with more faces is looked over on a simplified copy of about this many, its holds' pieces
+                        # then cut from all of them (holdlib.refine()): one of 8M faces took 3.5 GB whole (Dec 7), on a server of 4; as 1.5M, 1.0 GB
+LEAN_BYTES = 120        # what read_mesh(lean=True) holds at most, a face (8M faces: about 0.9 GB with the GLB read whole)
 RADIUS_M = 402.0        # a quarter of a mile: gym captures this near a gym are of it (the admin page's gyms.radius_m)
 SEEN_LEAST = 0.35       # a hold with less of it seen than this is looked for in the library, but isn't added to it (nor, in a capture taken
                         # to add holds, one its phone didn't mark that isn't known all round: holdlib.FULL)
@@ -379,8 +384,16 @@ def current(mesh_dir: Path) -> bool:
     return bool(rec) and rec.get("v") == VERSION and rec.get("holdlib") == holdlib.VERSION and (bool(rec.get("once")) or not holdlib.doubles(rec))
 
 
-def read_mesh(mesh_dir: Path):
-    """A mesh's vertices (its own units) and the faces its cleanup kept."""
+def read_mesh(mesh_dir: Path, lean: bool = False):
+    """A mesh's vertices (its own units) and the faces its cleanup kept.
+
+    Args:
+        lean: only to be read, not looked over whole: checked against the memory free for that (LEAN_BYTES), not for
+            what finding its pieces takes (meshclean.check_room()).
+
+    Raises:
+        MemoryError: too big to read here.
+    """
     import numpy as np
 
     import meshclean
@@ -388,10 +401,53 @@ def read_mesh(mesh_dir: Path):
     path = meshclean.mesh_file(Path(mesh_dir))
     if path is None:
         raise ValueError("it has no mesh file")
-    j, bufs = meshclean._read_glb(path)
+    if lean:
+        free, need = meshclean.memory_free(), path.stat().st_size + meshclean.faces_in(path) * LEAN_BYTES
+        if free is not None and need > 0.8 * free:
+            raise MemoryError(f"{path.name} is too big to read here: ~{need / 2**30:.1f} GB, and {free / 2**30:.1f} GB is free")
+    j, bufs = meshclean._read_glb(path, check=not lean)
     P, I, _ = meshclean._geometry(j, bufs)
+    del j, bufs
     kept = scale.kept_faces(Path(mesh_dir), len(I))
     return np.asarray(P, float), np.asarray(I if kept is None else I[kept], np.int64)
+
+
+def mesh_faces(mesh_dir: Path) -> int:
+    """How many faces a mesh's file has (cleanup's left out or not)."""
+    import meshclean
+    path = meshclean.mesh_file(Path(mesh_dir))
+    return meshclean.faces_in(path) if path else 0
+
+
+def simplified(mesh_dir: Path, want: int, log=None):
+    """A copy of a mesh (read_mesh()'s) simplified to about `want` faces (glbpack.mjs --simplify, meshoptimizer), its
+    unused vertices left out: (V, F). Its holds are where the mesh's are, a fraction of a millimetre off."""
+    import subprocess
+    import tempfile
+
+    import numpy as np
+
+    import glbpack
+    run_it = glbpack.runtime()
+    if run_it is None:
+        raise RuntimeError(glbpack.LACKED)
+    with tempfile.TemporaryDirectory(prefix="look-", dir=mesh_dir) as tmp:
+        t = Path(tmp)
+        V, F = read_mesh(mesh_dir, lean=True)
+        had = len(F)
+        V.astype(np.float32).tofile(t / "V.f32")
+        F.astype(np.uint32).tofile(t / "F.u32")
+        del V, F        # held apart from the simplifier's own, which takes about 150 bytes a face
+        r = subprocess.run([*run_it, "--simplify", str(t / "V.f32"), str(t / "F.u32"), str(t / "S.u32"), str(int(want)), "0.01"],
+                           capture_output=True, text=True, timeout=3600)
+        if r.returncode:
+            raise RuntimeError(f"simplifying it failed: {(r.stderr or r.stdout).strip()[-300:]}")
+        S = np.fromfile(t / "S.u32", np.uint32).reshape(-1, 3).astype(np.int64)
+        P = np.fromfile(t / "V.f32", np.float32).reshape(-1, 3)
+    used, F2 = np.unique(S, return_inverse=True)
+    if log:
+        log(f"gym: its {had:,} faces too many to look over whole here: looked over as {len(S):,}, its holds' models then cut from all of them")
+    return P[used].astype(float), F2.reshape(-1, 3)
 
 
 def tie_by_photos(pack_file: Path, photos: Path, cams: list[dict], most: int = LOCATE_PHOTOS) -> dict | None:
@@ -466,6 +522,43 @@ def board_libraries(root: Path | None) -> list[Path]:
     return sorted(x for x in Path(root).iterdir() if x.is_dir()) if root and Path(root).is_dir() else []
 
 
+def board_sites(board: dict | None, panels: list, holds: list, metres_per_unit: float, log=None) -> dict[str, str] | None:
+    """Which of a capture's holds on a board is at which site of its grid (boardholds.identify_grid(), on where each was
+    cut, before any is matched to the library): {hold id: site ("F7"), or None for one on the board's face at no site
+    (bumps between its sites, holds round it)}, a site one hold's at most; holds on its kickboard, which has no grid,
+    aren't in it; every hold at none where there are BOARD_SAMPLE or more and they couldn't be put on it. None where the
+    board has no grid, or too few holds are on it to tell: then nothing is said of sites."""
+    import boardholds
+    import boards as boards_mod
+    sites = boards_mod.grid(board.get("variant") or "") if board else None
+    if not sites or not holds:
+        return None
+    vid = board["variant"]
+    rec = {"metres_per_unit": metres_per_unit, "panels": [p.record() for p in panels],
+           "holds": [{"id": h.id, "panel": panels[h.panel].id, "kind": h.kind,
+                      "matrix": holdlib.matrix(panels[h.panel], h.at, None, metres_per_unit, h.lift)} for h in holds]}
+    got = boardholds.identify_grid(rec, sites, max(x["col"] for x in sites) + 1, max(x["row"] for x in sites), boards_mod.grid_pitch(vid),
+                                   kick=boards_mod.has_kickboard(vid), stray=BOARD_STRAY)
+    if not got.get("ok"):
+        if len(holds) < BOARD_SAMPLE:      # too few to fit a grid to: nothing's said of them
+            return None
+        if log:
+            log(f"gym: its holds weren't put on the board's grid ({got.get('why')}): none of them is new to its library")
+        return {h.id: None for h in holds}
+    main = max({h.panel for h in holds}, key=lambda k: sum(1 for h in holds if h.panel == k))
+    flat = {h.panel for h in holds if math.degrees(math.acos(min(1.0, abs(float(panels[h.panel].n @ panels[main].n))))) <= BOARD_DEG}
+    # sites named from the top holds, not its kickboard, may be a row or more off another capture's: only which holds
+    # are at a site is taken from them ("?"), not which entry is tried first
+    named = got.get("rows_by") == "kickboard" or not boards_mod.has_kickboard(vid)
+    sited = {x["hold"]: x["id"] if named else "?" for x in got["holds"]}
+    # a hold on the board's face that's at no site is None; one off it (its kickboard's: no grid there) isn't said of
+    out = {h.id: sited.get(h.id) for h in holds if h.panel in flat}
+    if log:
+        log(f"gym: {len(sited)} of its {len(out)} holds on the board's face are at sites of its grid ({got.get('rms_mm')} mm off it): "
+            "only those may be new to the board's library")
+    return out
+
+
 def board_panels(panels: list, holds: list) -> set[int]:
     """Which of a capture's panels are the board, in a capture said to be of one: the wall panel most holds are on, any
     lying in its plane (BOARD_DEG, BOARD_OFF_M), and a kickboard: a wall panel just below its bottom (KICK_M), across
@@ -522,8 +615,10 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
             saw is wall here; a panel only they saw is one here), so a hold isn't missed for the wall round it being
             hidden, in this set, under others.
         may_merge: which sightings library models may be made of (holdlib.Library's); None: any.
-        board: the training board it's said to be of ({id: its family, name}): its holds on the board (board_panels())
-            go in that board's library (board_dir() in boards_dir, shared by every gym), not the gym's. Whatever it's said to be, what it
+        board: the training board it's said to be of ({id: its family, name, variant}): its holds on the board (board_panels())
+            go in that board's library (board_dir() in boards_dir, shared by every gym), not the gym's. On a board
+            whose holds are on a grid (boards.grid(): the TB1), only one at a site of it may be a new entry, at most
+            one a site, and a site's own entry is the one tried first (board_sites()). Whatever it's said to be, what it
             gave any library before is left out first, so one no longer said to be a board gives its holds back.
         boards: with no board said, the gym's boards it may be ({id, name, ...}): it's the first whose library has most
             of its holds on what would be the board (BOARD_SAMPLE, BOARD_MATCH, BOARD_SHARE), and it's then that board's
@@ -535,7 +630,8 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
     import numpy as np
     say = log or (lambda s: None)
     t0 = time.time()
-    V, F = read_mesh(mesh_dir)
+    whole = mesh_faces(mesh_dir) <= LOOK_FACES
+    V, F = read_mesh(mesh_dir) if whole else simplified(mesh_dir, LOOK_FACES, say)
     Vm = V * metres_per_unit
     cs = holdlib.cameras(cams, metres_per_unit)
     eyes = np.array([c["c"] for c in cs]) if cs else None
@@ -554,6 +650,12 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
         for i, h in enumerate(holds):
             h.id = f"h{i + 1}"
     holds = holdlib.once(holds, panels)
+    if not whole and holds:     # each hold's own piece, for its model, of every face the capture has
+        del V, Vm, F, owner
+        Vf, Ff = read_mesh(mesh_dir, lean=True)
+        Vf *= metres_per_unit
+        holdlib.refine(holds, panels, Vf, Ff, cs or None)
+        del Vf, Ff
     if photos is not None and cs and holds:
         try:
             holdlib.paint(holds, panels, cs, Path(photos), log=log)
@@ -610,6 +712,7 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
         holds = [h for h in holds if h.id not in gone]
         notes.append(f"{len(gone)} bump(s) left out as no hold: {len(swells)} with no sides (a swell of the wall itself), "
                      f"{len(floor_bumps)} on a floor that its phone didn't mark")
+    site_of = board_sites(board, panels, [h for h in holds if h.panel in on_board], metres_per_unit, say) if on_board else None
     rows = []
     for h in sorted(holds, key=lambda h: -h.seen):      # the best seen first: of two of one shape, it's the model
         pan = panels[h.panel]
@@ -621,7 +724,10 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
         # a capture taken to add holds frames those its phone marked: a bump beside them is cut off by the capture's
         # edge as often as not, and is an entry of its own only if it's known all round
         whole = not floors or h.id in name_of or h.panel in on_board or h.seen >= holdlib.FULL
-        took = into.take(h, mesh, project, now, add=h.seen >= SEEN_LEAST and whole)
+        site = site_of.get(h.id) if site_of is not None and h.panel in on_board else None
+        off_site = site_of is not None and h.panel in on_board and h.id in site_of and site is None
+        site = None if site == "?" else site
+        took = into.take(h, mesh, project, now, add=h.seen >= SEEN_LEAST and whole and not off_site, site=site)
         got: dict = {"lib": None, "new": False, "full": False, "filled": False}
         if took:
             entry = next(e for e in into.holds if e["id"] == took["lib"])
@@ -632,7 +738,7 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
             if holes.get(h.id):     # in the library model's own coordinates, for the setter to bolt it on by
                 got["holes"] = tnuts_mod.in_model(holes[h.id], h, pan, got["matrix"], metres_per_unit)
         if h.panel in on_board:
-            row.update(lib=None, new=False, full=False, filled=False, board={"family": board["id"], **got})
+            row.update(lib=None, new=False, full=False, filled=False, board={"family": board["id"], **got, **({"site": site} if site else {})})
         else:
             row.update(got)
         rows.append(row)

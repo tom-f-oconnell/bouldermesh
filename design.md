@@ -4173,6 +4173,12 @@ stands out from a panel is a hold or a volume (`holdlib.cut()`).
   A board is spared the second rule because from across a room its low wooden holds are meshed as smooth as a seam:
   52 of the TB1's 395 bumps in The Post's two captures of it would have gone, 15 of them well seen. The same holds
   on a wall that's no board, seen from as far, would go: nothing in their shape tells them from a seam.
+- *Big meshes are looked over as a simplified copy* (Dec 7). A capture added to another can be millions of faces (the
+  TB1's "capture more" was 8.0M), and reading it whole for its holds ran the server (4 GB) out of memory. Over
+  `gyms.LOOK_FACES` (1.5M), panels and holds are found on a copy simplified to that many (`glbpack.mjs --simplify`),
+  and then each hold's own piece is cut again from every face of the full mesh, read lean (`holdlib.refine()`, by
+  where `cut()` found it), so a hold's model in the library has all the detail the capture has. The 8M-face mesh:
+  at most 1.2 GB at once (the simplifying), not 3.5.
 - *Not handled.* Holds that touch (one bump: one hold); a hold on a volume too small to be a panel; curved walls
   (they come out as many small panels, or none); holds thinner than 6 mm; a facet of the next wall too small to be a
   panel, at the edge of a close-up (it's a bump with sides, as a volume's face is: one of the 36).
@@ -4687,6 +4693,18 @@ every variant uses the same holds at other places and turns, so footage of any v
   are in the board's library (the TB1 wall capture: 16 of 40 against the library its other capture made; another
   gym's wall 1 of 10); it's then confirmed as the variant
   its gym's (else any gym's) captures of it were, and an editor can still change that.
+- **Only a hold at a site of its grid is new to a board's library** (`gyms.board_sites()`, the user, Dec 7). The
+  shared library has no room for what isn't one of the board's holds: a capture of close-ups taken to add to the TB1
+  (bbd6f454b6e3) had 552 bumps on it, and would have taken the library from 196 entries to over 600, where the board
+  has about 200 holds. So before matching, the grid is fitted to where its holds were cut (`identify_grid()`, half of
+  them allowed off its sites: `gyms.BOARD_STRAY`), and a hold on the board's face at no site, or one where no grid
+  fits, may still be a sighting of an entry but never a new one. The kickboard has no grid, so it's left as before.
+  A board's hold stays where it's set, so a hold at a site is a sighting of the entry seen at that site before, and
+  the site is kept with it. Matching shapes alone found the same entry at only 31 of the 61 sites both earlier TB1
+  captures had. Its pose is fitted to that entry; where the fit is worse than `holdlib.SITE_SCORE` it's a "loose"
+  sighting, kept out of the entry's model so that a bad pose can't spoil it. Sites named from the top row rather
+  than the kickboard can be a row off another capture's, so those say only which holds are at a site. The two
+  earlier TB1 captures: 82 of 138 and 126 of 243 holds on its face are at sites.
 - **A confirmed capture's holds are the board's** (`backend/boardholds.py`, the user, Dec 2: editors only for now).
   Its holds are modelled in its gym's library of the board's holds; which of the board's each is comes from the
   layout. Up to eight of its photos are lined up with it; each hold the mesh's cameras put in one of them is then

@@ -78,6 +78,7 @@ OPEN_M = 0.006          # an edge of the mesh with nothing beyond it, this far o
 FULL = 0.8              # a hold with this share of its surface seen is known all round
 PER_CELL = 4            # points taken of the mesh for each cell of a height map
 TOP_M = 0.002           # a cell's top was seen if a seen point of it is within this of its highest
+SITE_SCORE = 1.5        # a hold at a board's site is the entry seen there before if their maps differ by no more than this
 SCORE_MOST = 1.0        # two holds are one shape if their maps differ by no more than this (score(): against what one hold's would),
 ALLOW = 1.6             # which is this many times what one hold's maps from two captures differ by on average (expected())
 IOU_LEAST = 0.7         # and their footprints, where both were seen, share this much
@@ -123,6 +124,7 @@ class Hold:
         self.volume = float(self.H[foot].sum()) * CELL * CELL
         self.seen, self.lab, self.faces, self.rough, self.lift = float(seen), None, faces, float(rough), float(lift)
         self.open = float(open_share)
+        self.cut = None     # what refine() needs of how cut() found it
 
     @property
     def kind(self) -> str:
@@ -403,6 +405,7 @@ def cut(V, F, panels: list[gymwall.Panel], owner, cams: list[dict] | None = None
                 tri = tri[:, ::-1]
             out.append(Hold("", k, at, pan.point(at[0], at[1], lift[2]), H, M, local, tri, seen, faces, pan.rough, lift[2], missing / (own_area + missing)))
             out[-1].S = seen_face[faces]
+            out[-1].cut = {"near": near_it, "origin": (u0 + j0 * CELL, v0 + i0 * CELL), "lift": lift, "missing": missing}     # for refine()
         if slivers:
             notes.append(f"panel {pan.id}: {slivers} bump(s) left out: each stands out over {TALL:g} times as far as its footprint's radius, "
                          "so it's something else seen edge on (another wall, or what's on one), not a hold on this panel")
@@ -410,6 +413,81 @@ def cut(V, F, panels: list[gymwall.Panel], owner, cams: list[dict] | None = None
     for i, hold in enumerate(out):
         hold.id = f"h{i + 1}"
     return out, notes
+
+
+def refine(holds: list[Hold], panels: list[gymwall.Panel], V, F, cams: list[dict] | None = None, chunk: int = 1_000_000) -> int:
+    """Each hold's piece of the mesh cut again, as cut() would, from another version of the mesh with more faces (the
+    capture's own, where cut() was given a simplified copy, as too big to look over whole: its holds are found on the
+    copy, and their models made of every face): the faces with their middle where the hold's map is and a corner
+    CUT_M out from its panel. Their height maps stay as found. Returns how many were cut again.
+
+    Args:
+        V, F: the mesh, metres, in the same frame as cut()'s. cams: as cut()'s. chunk: faces looked at at a time.
+    """
+    import numpy as np
+    V, F = np.asarray(V, np.float32), np.asarray(F)
+    todo: dict[int, list[Hold]] = {}
+    for h in holds:
+        if getattr(h, "cut", None) is not None:
+            todo.setdefault(h.panel, []).append(h)
+    got: dict[int, list] = {id(h): [] for hs in todo.values() for h in hs}
+    for k, hs in todo.items():
+        pan = panels[k]
+        hv = ((V - pan.o.astype(np.float32)) @ pan.n.astype(np.float32))
+        boxes = []
+        for h in hs:
+            near, (ou, ov) = h.cut["near"], h.cut["origin"]
+            boxes.append((ou, ov, ou + near.shape[1] * CELL, ov + near.shape[0] * CELL))
+        lo, hi = np.min([b[:2] for b in boxes], axis=0), np.max([b[2:] for b in boxes], axis=0)
+        for f0 in range(0, len(F), chunk):
+            f = F[f0:f0 + chunk]
+            fh = hv[f]
+            ok = (fh.max(axis=1) > H_MIN) & (fh.min(axis=1) > -0.05)
+            idx = np.flatnonzero(ok)
+            if not len(idx):
+                continue
+            cu, cv, _ = pan.coords(V[f[idx]].mean(axis=1))
+            box = (cu >= lo[0]) & (cu < hi[0]) & (cv >= lo[1]) & (cv < hi[1])
+            idx, cu, cv = idx[box], cu[box], cv[box]
+            for h, (ou, ov, u1, v1) in zip(hs, boxes):
+                inb = np.flatnonzero((cu >= ou) & (cu < u1) & (cv >= ov) & (cv < v1))
+                if not len(inb):
+                    continue
+                near = h.cut["near"]
+                fi, fj = ((cv[inb] - ov) / CELL).astype(np.int64), ((cu[inb] - ou) / CELL).astype(np.int64)
+                inside = (fi >= 0) & (fi < near.shape[0]) & (fj >= 0) & (fj < near.shape[1])
+                inb = inb[inside][near[fi[inside], fj[inside]]]
+                got[id(h)].append(f0 + idx[inb][fh[idx[inb]].max(axis=1) > CUT_M])
+    n = 0
+    for hs in todo.values():
+        for h in hs:
+            faces = np.concatenate(got[id(h)]) if got[id(h)] else np.zeros(0, np.int64)
+            sl, missing, h.cut = h.cut["lift"], h.cut["missing"], None
+            if not len(faces):
+                continue
+            pan = panels[h.panel]
+            used, inv = np.unique(F[faces].ravel(), return_inverse=True)
+            P = V[used].astype(float)
+            tri = inv.reshape(-1, 3)
+            a, b, c = P[tri[:, 0]], P[tri[:, 1]], P[tri[:, 2]]
+            cross = np.cross(b - a, c - a)
+            A = np.linalg.norm(cross, axis=1) / 2
+            N = cross / np.maximum(2 * A, 1e-18)[:, None]
+            seen_face = np.ones(len(faces), bool)
+            if cams is not None:
+                seen_face = views((a + b + c) / 3, N, cams) >= SEEN_VIEWS
+            edge = np.linalg.norm(np.stack([b - a, c - b, a - c], axis=1), axis=2).max(axis=1)
+            seen_face[(edge > max(FILL_EDGE_M, FILL_TIMES * float(np.median(edge)))) & (A > FILL_AREAS * float(np.median(A)))] = False
+            vu, vv, vh = pan.coords(P)
+            own_area = max(float(A.sum()), 1e-12)
+            local = np.stack([vu - h.at[0], vv - h.at[1], vh - (sl[0] * (vu - h.at[0]) + sl[1] * (vv - h.at[1]) + sl[2])], axis=1)
+            if float((N @ pan.n * A).sum()) < 0:
+                tri = tri[:, ::-1]
+            h.V, h.F, h.S, h.faces = local.astype(np.float32), tri.astype(np.int32), seen_face, faces
+            h.seen = float(A[seen_face].sum() / (own_area + missing))
+            h.open = missing / (own_area + missing)
+            n += 1
+    return n
 
 
 def _missing(V, pan, E, loop, at, lift, near, origin, half: int, H, M):
@@ -1158,18 +1236,38 @@ class Library:
 
     def _use(self, e: dict) -> list[tuple[dict, dict]] | None:
         """The sightings an entry's model is made of, with their pieces, the one that saw most first: those it may
-        take, else the one that saw most of all. None if a sighting's piece wasn't kept."""
+        take, else the one that saw most of all. None if a sighting's piece wasn't kept. A loose one (find()) is only
+        used where there's no other."""
         got = [(i, self.piece(e["id"], i)) for i in e.get("instances") or []]
+        if any(not i.get("loose") for i, _ in got):
+            got = [(i, p) for i, p in got if not i.get("loose")]
         if not got or any(p is None for _, p in got):
             return None
         use = [(i, p) for i, p in got if self.may(e["id"], i)] or [max(got, key=lambda x: x[1]["seen"])]
         use.sort(key=lambda x: -x[1]["seen"])
         return use
 
-    def find(self, hold: Hold, seen_only: bool = False) -> tuple[dict, dict] | None:
+    def find(self, hold: Hold, seen_only: bool = False, site: str | None = None) -> tuple[dict, dict] | None:
         """The entry a hold is, with how its model lies on it (align()), or None. Only entries about its size are
         tried, the nearest in size first; with seen_only, only those some mesh still has a sighting of (not one left
-        empty by forget(), that a mesh looked over again would otherwise find itself in)."""
+        empty by forget(), that a mesh looked over again would otherwise find itself in). site: where it's set on a
+        board (gyms.board_sites()): a board's hold stays where it's set, so the entry seen there before is the one it
+        is, and no other is tried: it's posed as it fits that entry if as well as SITE_SCORE, else it's a `loose`
+        sighting (its pose not to be trusted, so kept out of the entry's model: _use())."""
+        if site:
+            at = [e for e in self.holds if any(i.get("site") == site for i in e.get("instances") or [])]
+            if at:
+                best = None
+                for e in at:
+                    model = self.map(e["id"])
+                    pose = align((hold.H, hold.M), (model["H"], model["M"]), SITE_SCORE / 2, (hold.rough, e.get("rough_m") or 0.0)) \
+                        if model is not None else None
+                    if pose and pose["score"] <= SITE_SCORE and pose["iou"] >= IOU_LEAST and (best is None or pose["score"] < best[1]["score"]):
+                        best = (e, pose)
+                if best:
+                    return best
+                e = max(at, key=lambda e: sum(i.get("site") == site for i in e["instances"]))
+                return e, {"turn_deg": 0.0, "shift": [0.0, 0.0], "score": None, "cover": 0.0, "iou": 0.0, "loose": True}
         near = []
         for e in self.holds:
             if seen_only and not e.get("instances"):
@@ -1209,13 +1307,15 @@ class Library:
         e["kind"] = "volume" if e["r_m"] >= VOLUME_R else "hold"
         self._maps[e["id"]] = {**arrays, "cell": CELL, "C": arrays.get("C")}
 
-    def take(self, hold: Hold, mesh: str, project: str | None = None, at: float | None = None, add: bool = True) -> dict | None:
+    def take(self, hold: Hold, mesh: str, project: str | None = None, at: float | None = None, add: bool = True,
+             site: str | None = None) -> dict | None:
         """Put a hold in the library: as one more sighting of the entry it is (find()), or as a new entry. Its piece is
         kept, turned and slid into the entry's own frame, and the entry's model made again (remodel()), so that
         earlier sightings' turns still hold.
 
         Args:
             add: whether a hold that's no entry becomes one (not one seen too little to be a model).
+            site: its site on a board's grid, kept with its sighting, and asked of find().
 
         Returns:
             {lib: the entry's id, new: whether it was made now, pose: how the entry's model lies on this hold
@@ -1226,7 +1326,7 @@ class Library:
         if not hold.r_m > 0:
             return None
         now = at or time.time()
-        found = self.find(hold)
+        found = self.find(hold, site=site)
         if found is None and not add:
             return None
         if found is None:
@@ -1240,7 +1340,8 @@ class Library:
             new = False
             self._colour(e, hold)
             H, M, V = turned(hold.H, hold.M, hold.V, pose, max(hold.H.shape[0], int(e.get("n") or 0)) | 1)
-        inst = {"mesh": mesh, "project": project, "hold": hold.id, "at": now, "seen": round(hold.seen, 3),
+        inst = {"mesh": mesh, "project": project, "hold": hold.id, "at": now, "seen": round(hold.seen, 3), **({"site": site} if site else {}),
+                **({"loose": True} if pose and pose.get("loose") else {}),
                 **({"turn_deg": pose["turn_deg"], "shift": pose["shift"], "score": pose["score"]} if pose else {"turn_deg": 0.0, "shift": [0.0, 0.0]})}
         e["instances"].append(inst)
         self._keep_piece(e["id"], inst, H, M, V, hold)

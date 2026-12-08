@@ -507,7 +507,7 @@ assert len(holdlib.Library(server.GYMS / g12["id"]).holds) == 3
 assert not [s for s in beta.load_sets(server.MESHES / "bbbb00000012") if s.get("name") == beta.capture_set_name({"gym": {"name": "any"}})], "nothing marked: no set of it"
 # said to be a board: its holds on the board leave the gym's library for the gym's library of that board's holds; unsaid, back
 server.BOARDS.decide("aaaa00000012", "confirm", "tb1-full", by="ed")
-assert server.capture_board("aaaa00000012") == {"id": "tb1", "name": "Tension Board 1"}
+assert server.capture_board("aaaa00000012") == {"id": "tb1", "name": "Tension Board 1", "variant": "tb1-full"}
 assert server.make_gym("bbbb00000012", force=True) is True
 rec12 = gyms.record(server.MESHES / "bbbb00000012")
 assert all(h["lib"] is None and h["board"]["family"] == "tb1" and h["board"]["lib"] for h in rec12["holds"]), rec12["holds"][0]
@@ -541,7 +541,7 @@ try:
     assert server.make_gym("bbbb00000013") is True
     rec13 = gyms.record(server.MESHES / "bbbb00000013")
     assert rec13["board_found"]["matched"] == 3 and all(h.get("board") for h in rec13["holds"]), rec13.get("board_found")
-    assert server.capture_board("aaaa00000013") == {"id": "tb1", "name": "Tension Board 1"} and "board: it's the Tension Board 1: Full wall" in log_of("aaaa00000013")
+    assert server.capture_board("aaaa00000013") == {"id": "tb1", "name": "Tension Board 1", "variant": "tb1-full"} and "board: it's the Tension Board 1: Full wall" in log_of("aaaa00000013")
     assert len(holdlib.Library(gyms.board_dir(server.BOARD_LIBS, "tb1")).holds) == 3, "the same holds, one library for both gyms"
     capture("aaaa00000014", "bbbb00000014", w1, front(w1), {"mode": "orbit", "gym": {"name": "any", "holds": []}}, at=north(12000), created=14.0)
     assert server.make_gym("bbbb00000014") is True

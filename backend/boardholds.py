@@ -199,7 +199,7 @@ def _kickboard(rec: dict, pan: dict, B, R, t, o, u, v, n) -> float | None:
     return best
 
 
-def identify_grid(rec: dict, sites: list[dict], columns: int, rows: int, pitch: float, kick: bool = False) -> dict:
+def identify_grid(rec: dict, sites: list[dict], columns: int, rows: int, pitch: float, kick: bool = False, stray: float = GRID_STRAY) -> dict:
     """Which of a gym capture's holds is at which site of a board's grid (boards.grid()), from its holds alone.
 
     The board is the panel most of the holds are on (gyms.RECORD's panels: v up it, u to the right). The holds' places
@@ -209,6 +209,9 @@ def identify_grid(rec: dict, sites: list[dict], columns: int, rows: int, pitch: 
     it), else by the highest holds, on the top row; and which column by the outermost holds where they span the board,
     else by the panel's middle being the middle column. Then the grid is
     fitted to the sites so named, and every hold on the panel is the site nearest where that puts it.
+
+    Args:
+        stray: of the holds on its wall, at most this share may be round the board, not on it.
 
     Returns:
         as identify()'s, each hold's `id` and `shape` its site's name, its shape_matrix taking its library model to the
@@ -253,7 +256,7 @@ def identify_grid(rec: dict, sites: list[dict], columns: int, rows: int, pitch: 
         c_lo = max(range(ci.min(), max(ci.min(), ci.max() - columns + 1) + 1), key=lambda c: int(((ci >= c) & (ci < c + columns)).sum()))
         r_lo = max(range(ri.min(), max(ri.min(), ri.max() - rows + 1) + 1), key=lambda c: int(((ri >= c) & (ri < c + rows)).sum()))
         inside = (ci >= c_lo) & (ci < c_lo + columns) & (ri >= r_lo) & (ri < r_lo + rows)
-        if inside.sum() < max(PAIRS_LEAST, (1 - GRID_STRAY) * len(ci)):
+        if inside.sum() < max(PAIRS_LEAST, (1 - stray) * len(ci)):
             return {**base, "ok": False, "why": f"its holds span {ci.max() - ci.min() + 1} columns and {ri.max() - ri.min() + 1} rows, more than the board has"}
         mine, uv, q, ci, ri = [h for h, k in zip(mine, inside) if k], uv[inside], q[inside], ci[inside], ri[inside]
     if ci.max() - ci.min() + 1 == columns:

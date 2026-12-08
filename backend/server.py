@@ -4462,11 +4462,11 @@ def board_gyms(may_see: Callable[[str], bool]) -> dict[str, list[str]]:
 
 
 def capture_board(pid: str) -> dict | None:
-    """The training board a gym capture is, once an editor has said so ({id: its family, name}), for its holds on it to
-    go in the gym's library of that board's (gyms.run()'s `board`); None for one that isn't, or isn't said to be."""
+    """The training board a gym capture is, once an editor has said so ({id: its family, name, variant}), for its holds
+    on it to go in the gym's library of that board's (gyms.run()'s `board`); None for one that isn't, or isn't said to be."""
     vid = boards_mod.board_of(BOARDS.captures().get(pid))
     fam = boards_mod.family(boards_mod.variants()[vid]["family"]) if vid in boards_mod.variants() else None
-    return {"id": fam["id"], "name": fam["name"]} if fam else None
+    return {"id": fam["id"], "name": fam["name"], "variant": vid} if fam else None
 
 
 def gym_boards(gid: str, pid: str) -> list[dict] | None:

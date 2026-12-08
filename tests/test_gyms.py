@@ -518,6 +518,88 @@ for off, photos, no in ((0, 12, False), (2, 7, True), (3, 65, False), (5, 13, Tr
     assert gyms.untracked({"phone": {"photos": photos, "off": {str(k): None for k in range(off)}}}) is no, (off, photos)
 assert not gyms.untracked(None) and not gyms.untracked({"ok": True})
 
+# ---- holds found on a simplified copy, their pieces cut again from every face (holdlib.refine()) --------------------------
+few = [{"seed": s, "at": (0.5 + 0.7 * k, 0.8), "turn_deg": 40.0 * k} for k, s in enumerate((2, 5, 9))]
+fine, coarse = wall(few, size=(2.4, 1.6), step=0.003, seed=31, noise_m=0.0005), wall(few, size=(2.4, 1.6), step=0.009, seed=31, noise_m=0.0005)
+kf = fine["metres_per_unit"]
+cc = holdlib.cameras(front(fine), kf)
+cp_, co_ = gymwall.panels(coarse["V"] * kf, coarse["F"], eyes=np.array([c["c"] for c in cc]))
+hc = holdlib.cut(coarse["V"] * kf, coarse["F"], cp_, co_, cc)[0]
+hf = holdlib.cut(fine["V"] * kf, fine["F"], *gymwall.panels(fine["V"] * kf, fine["F"], eyes=np.array([c["c"] for c in cc])), cc)[0]
+assert len(hc) == len(hf) == 3, (len(hc), len(hf))
+before = [len(h.F) for h in hc]
+assert holdlib.refine(hc, cp_, fine["V"] * kf, fine["F"], cc, chunk=50_000) == 3
+for h in hc:
+    twin = min(hf, key=lambda o: float(np.linalg.norm(o.p - h.p)))
+    assert 0.85 < len(h.F) / len(twin.F) < 1.15, (len(h.F), len(twin.F), before)       # as many faces as cut from the fine mesh itself
+    assert abs(float(h.V[:, 2].max()) - float(twin.V[:, 2].max())) < 0.003 and abs(h.seen - twin.seen) < 0.1, (h.V[:, 2].max(), twin.V[:, 2].max(), h.seen, twin.seen)
+    assert h.cut is None and len(h.faces) == len(h.F) and fine["F"][h.faces].max() < len(fine["V"])
+assert min(len(h.F) / b for h, b in zip(hc, before)) > 5, "every face, not the copy's"
+
+# a mesh with too many faces to look over whole (gyms.LOOK_FACES): looked over as a simplified copy, its holds' models of
+# every face it has, the holds and their entries as found whole
+write_mesh(tmp / "fine", fine)
+gfine = tmp / "gym-fine"
+gfine.mkdir()
+whole = gyms.run(tmp / "fine", gfine, a["id"], "fine", "pf", kf, front(fine), now=50.0)
+was_look, gyms.LOOK_FACES = gyms.LOOK_FACES, len(fine["F"]) // 8
+said = []
+try:
+    gcopy = tmp / "gym-copy"
+    gcopy.mkdir()
+    looked_copy = gyms.run(tmp / "fine", gcopy, a["id"], "fine", "pf", kf, front(fine), log=said.append, now=50.0)
+finally:
+    gyms.LOOK_FACES = was_look
+assert any("looked over as" in x for x in said), said
+assert len(looked_copy["holds"]) == len(whole["holds"]) == 3, (len(looked_copy["holds"]), len(whole["holds"]))
+for gd, rec_ in ((gfine, whole), (gcopy, looked_copy)):
+    lib_ = holdlib.Library(gd)
+    for row in rec_["holds"]:
+        e = next(e for e in lib_.holds if e["id"] == row["lib"])
+        row["faces"] = len(lib_.piece(e["id"], next(i for i in e["instances"] if i["hold"] == row["id"]))["F"])
+for x, y in zip(sorted(whole["holds"], key=lambda r: r["p"]), sorted(looked_copy["holds"], key=lambda r: r["p"])):
+    assert 0.85 < y["faces"] / x["faces"] < 1.15 and abs(y["h_m"] - x["h_m"]) < 0.004, (x["faces"], y["faces"], x["h_m"], y["h_m"])
+
+# ---- a board on a grid (the TB1): only a hold at one of its sites may be new to its library, and a site's entry is tried first
+pitch = 0.2032
+on_grid = [{"seed": 40 + (c + r) % 4, "at": (0.18 + c * pitch, 0.25 + r * pitch), "turn_deg": 0.0, "r": 0.045, "h": 0.03}
+           for c in range(11) for r in range(6)]
+between = [{"seed": 60, "at": (0.18 + (c + 0.5) * pitch, 0.25 + 2.5 * pitch), "turn_deg": 0.0, "r": 0.02, "h": 0.03} for c in (2, 5, 8)]
+tb = wall(on_grid + between, size=(2.4, 1.6), seed=41, noise_m=0.0005, overhang_deg=40.0)
+ktb, ctb = tb["metres_per_unit"], front(tb)
+tb1 = {"id": "tb1", "name": "Tension Board 1", "variant": "tb1-no-kickboard"}
+blibs = tmp / "board-libs"
+gtb = tmp / "gym-tb"
+gtb.mkdir()
+write_mesh(tmp / "tb-a", tb)
+said = []
+ra = gyms.run(tmp / "tb-a", gtb, "gtb", "tb-a", "pa", ktb, ctb, board=tb1, boards_dir=blibs, log=said.append, now=60.0)
+assert any("at sites of its grid" in x for x in said), said
+on = [r for r in ra["holds"] if r.get("board")]
+sited = [r for r in on if r["board"].get("site")]
+assert len(sited) == 66 and len({r["board"]["site"] for r in sited}) == 66, (len(on), len(sited))
+off = [r for r in on if not r["board"].get("site")]
+assert len(off) == 3 and not any(r["board"].get("new") for r in off), [(r["r_m"], r["board"]) for r in off]
+blib = holdlib.Library(gyms.board_dir(blibs, "tb1"))
+assert all(i.get("site") for e in blib.holds for i in e["instances"]), "nothing between the sites is an entry"
+# the same board captured again: every hold at a site its entry, none new
+write_mesh(tmp / "tb-b", tb)
+rb = gyms.run(tmp / "tb-b", gtb, "gtb", "tb-b", "pb", ktb, ctb, board=tb1, boards_dir=blibs, now=61.0)
+lib_at = {r["board"]["site"]: r["board"]["lib"] for r in sited}
+again = [r for r in rb["holds"] if (r.get("board") or {}).get("site")]
+assert len(again) == 66 and not any(r["board"]["new"] for r in again) and all(lib_at[r["board"]["site"]] == r["board"]["lib"] for r in again)
+assert len(holdlib.Library(gyms.board_dir(blibs, "tb1")).holds) == len(blib.holds)
+# a hold at a site that fits its entry there badly is still that entry's, a loose sighting kept out of its model
+n_entries = len(blib.holds)
+odd = [dict(x, seed=77, r=0.06, h=0.045) if k == 30 else x for k, x in enumerate(on_grid)]
+write_mesh(tmp / "tb-c", wall(odd + between, size=(2.4, 1.6), seed=41, noise_m=0.0005, overhang_deg=40.0))
+rc = gyms.run(tmp / "tb-c", gtb, "gtb", "tb-c", "pc", ktb, ctb, board=tb1, boards_dir=blibs, now=62.0)
+blib = holdlib.Library(gyms.board_dir(blibs, "tb1"))
+assert len(blib.holds) == n_entries and not any(r["board"]["new"] for r in rc["holds"] if r.get("board")), len(blib.holds)
+loose = [(e, i) for e in blib.holds for i in e["instances"] if i.get("loose")]
+assert len(loose) == 1 and loose[0][0]["id"] == lib_at[loose[0][1]["site"]], loose
+assert not any(i is loose[0][1] for i, _ in blib._use(loose[0][0]))
+
 # ---- each bump once: a hold cut from a panel lying over another, parallel, is the hold cut from that one (holdlib.once())
 front_p = gymwall.Panel(wallp.o + 0.02 * wallp.n, wallp.n, wallp.mask, wallp.u0, wallp.v0, wallp.area, u=wallp.u, v=wallp.v)
 two = [wallp, front_p]
