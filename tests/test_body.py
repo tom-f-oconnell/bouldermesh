@@ -139,6 +139,36 @@ for cam_R in (down, side):
         assert moved < np.abs(d0[:, :2]).max(), ("seen edge on: moved across its picture less than if free to", moved)
 print("hands OK")
 
+# kept(): with no hand on a hold, one seen staying by its hold is still on it, and one arriving at its next early is on that
+kcam = {"q": [1.0, 0, 0, 0], "t": [0.0, 0, 0], "lens": {"model": 0, "width": 2000, "height": 2000, "params": [1000.0, 1000.0, 1000.0]}}
+pA, pB = [0.0, 0.0, 3.0], [.6, 0.0, 3.0]        # holds 3 m off: at (1000, 1000) and (1200, 1000) in the frame
+
+
+def kframe(t, lh, rh, sure=1.0):
+    kp, sc = [[0.0, 0.0]] * 26, [1.0] * 26
+    kp[9] = kp[7] = list(lh)
+    kp[10] = kp[8] = list(rh)
+    sc[9] = sure
+    return {"t": t, "kp": kp, "sc": sc, "ref": "r", "H": [1.0, 0, 0, 0, 1, 0, 0, 0, 1]}
+
+
+away = (300, 300)
+kfr = [kframe(t, (1000, 1000), away) for t in (0.0, .5, 1.0)] \
+    + [kframe(1.5, (1010, 1000), away), kframe(2.0, (1000, 990), away, sure=.1), kframe(2.5, (1020, 1000), away)] \
+    + [kframe(3.0, (1400, 700), away), kframe(3.5, (1400, 700), (1190, 1000))] \
+    + [kframe(t, (1400, 700), (1200, 1000)) for t in (4.0, 4.5, 5.0)]
+was = {"lh": [(0.0, 1.0, pA, 1)], "rh": [(4.0, 5.0, pB, 2)], "lf": [(0.0, 5.0, None, None)], "rf": []}
+for vcams, cams in (({}, {"r": kcam}), ({str(f["t"]): kcam for f in kfr}, {})):      # its placed photo's camera, or its own
+    got = body.kept(was, kfr, cams, vcams, 1.0)
+    assert got["lh"] == [(0.0, 2.5, pA, 1)], ("stays by its hold three frames more (one of them barely seen), then leaves", got)
+    assert got["rh"] == [(3.5, 5.0, pB, 2)] and got["lf"] == was["lf"], ("at its next hold a frame early", got)
+assert was["lh"] == [(0.0, 1.0, pA, 1)], "what it was given isn't changed"
+far = [kframe(f["t"], away, away) if 1.0 < f["t"] < 4.0 else f for f in kfr]
+assert body.kept(was, far, {"r": kcam}, {}, 1.0) == was, "hands seen elsewhere (a jump, a hold not found): left off"
+both = {**was, "rh": [(0.0, 5.0, pB, 2)]}
+assert body.kept(both, kfr, {"r": kcam}, {}, 1.0) == both, "a hand on throughout: nothing to keep"
+print("hands kept OK")
+
 # --- full-size clips: where one begins in the video (it's cut from the keyframe before it), and grab windows ---------
 import cv2  # noqa: E402
 with tempfile.TemporaryDirectory() as td:

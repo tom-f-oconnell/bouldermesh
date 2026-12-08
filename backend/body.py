@@ -9,7 +9,7 @@ way each elbow bends, and the fingers. Each frame:
 - SAM 3D Body's body (Sam), given the box round the climber and that camera's focal length, used only where its
   keypoints in the frame agree with beta's (within SAM_AGREE of the climber's size);
 - each keypoint's depth along its ray (solve()), so that bones keep the lengths a climber of their size has, the hands
-  and feet beta.json has on holds are on the rock, nothing is inside the rock, joints keep to a body's limits (an
+  and feet beta.json has on holds (and the hands kept() keeps on theirs while beta has none on) are on the rock, nothing is inside the rock, joints keep to a body's limits (an
   elbow bends one way, as SAM's has it), limbs don't pass through each other, and it moves little from the frame
   before; a contacting foot's toe or heel point whose ray misses the rock is left free (a tracker's toes in the air);
 - the hands (hands()): SAM's as the camera saw it, on the solved wrist, then on a hold turned and curled so that four
@@ -1163,6 +1163,102 @@ def contacts_of(video: dict) -> dict:
     return out
 
 
+KEPT_M = .2         # a hand whose point's line from the camera passes within this of a hold it was or will be on, while
+                    # no hand is on any: on that hold then too (the lines of hands beta has on holds pass a median 3 cm
+                    # from them, 95% within 10 cm: 13,664 frames of 118 goes, Dec 7, 2026)
+
+
+def _hand_ray(f: dict, limb: str, cams: dict, vcams: dict):
+    """The line from a frame's camera through a hand's point in it (beta's: past the wrist along the forearm), as its
+    origin and direction in the mesh's frame; None where the wrist or elbow isn't a keypoint or the frame has no
+    camera. Through the frame's own camera where it has one, else its placed photo's and the homography to it."""
+    import numpy as np
+    import beta
+    _, a, b = beta.LIMBS[limb]
+    if min(f["sc"][a], f["sc"][b]) < HIDDEN_MIN:
+        return None
+    kp = np.asarray(f["kp"], float)
+    uv = kp[a] + beta.HAND_REACH * (kp[a] - kp[b])
+    cam = vcams.get(str(round(f["t"], 2)))
+    if not cam:
+        cam = cams.get(f.get("ref"))
+        if not cam or not f.get("H"):
+            return None
+        q = np.asarray(f["H"], float).reshape(3, 3) @ np.array([uv[0], uv[1], 1.0])
+        uv = q[:2] / q[2]
+    R = np.asarray(beta._rotation(cam["q"]))
+    x, y = beta.normalized(cam, (cam["lens"]["width"], cam["lens"]["height"]), uv)
+    return -R.T @ np.asarray(cam["t"], float), _unit(R.T @ np.array([x, y, 1.0]))
+
+
+def _off_line(p, ray) -> float:
+    """How far the point p is from a ray (origin, direction), in the mesh's units; inf behind its origin."""
+    import numpy as np
+    v = np.asarray(p, float) - ray[0]
+    along = float(v @ ray[1])
+    return float(np.linalg.norm(v - along * ray[1])) if along > 0 else float("inf")
+
+
+def kept(contacts: dict, frames: list[dict], cams: dict, vcams: dict, mpu: float) -> dict:
+    """contacts (contacts_of()'s) with hands kept on their holds through the times beta has no hand on any, between a
+    go's first and last hand contacts: a climber on steep rock is held by a hand, and beta drops one that's hidden at
+    the chest or whose point wanders (its contacts() and on_body()). Each such run of frames: a hand's contact before
+    it goes on, frame by frame, while the line from the camera through the hand's point stays within KEPT_M of its
+    hold, and the hand's next contact begins as much earlier. A hand seen elsewhere is left off (a move to a hold beta
+    didn't find, a jump, a fall): there's nothing to say where it is. What's added is joined with the same hold's
+    contact it carries on from or runs into; contacts itself is left as it was.
+
+    Args:
+        frames: beta's frames of the go ({t, kp, sc, ref, H}); cams, vcams: as solve()'s.
+    """
+    import beta
+    out = {l: [tuple(s) for s in spans] for l, spans in contacts.items()}
+    frames, step = sorted(frames, key=lambda f: f["t"]), 1 / beta.FPS + 1e-6
+    on = lambda l, t: any(a - .3 <= t <= b + .3 for a, b, *_ in out.get(l, ()))  # noqa: E731
+    held = [any(on(l, f["t"]) for l in _HANDS) for f in frames]
+    first, last = (held.index(True), len(held) - 1 - held[::-1].index(True)) if any(held) else (0, -1)
+    i = first
+    while i <= last:
+        if held[i]:
+            i += 1
+            continue
+        j = i
+        while not held[j + 1]:
+            j += 1
+        run = frames[i:j + 1]
+        for l in _HANDS:
+            spans = out.get(l) or []
+            near = lambda f, p: (ray := _hand_ray(f, l, cams, vcams)) is not None and _off_line(p, ray) * mpu <= KEPT_M  # noqa: E731,B023
+            before = max((n for n, s in enumerate(spans) if s[1] + .3 < run[0]["t"] and s[2] is not None), key=lambda n: spans[n][1], default=None)
+            after = min((n for n, s in enumerate(spans) if s[0] - .3 > run[-1]["t"] and s[2] is not None), key=lambda n: spans[n][0], default=None)
+            add = []
+            if before is not None:
+                till = None
+                for f in run:
+                    if not near(f, spans[before][2]):
+                        break
+                    till = f["t"]
+                if till is not None:
+                    add.append((run[0]["t"], till, *spans[before][2:]))
+            if after is not None:
+                since = None
+                for f in reversed(run):
+                    if (add and f["t"] <= add[0][1]) or not near(f, spans[after][2]):
+                        break
+                    since = f["t"]
+                if since is not None:
+                    add.append((since, run[-1]["t"], *spans[after][2:]))
+            for new in add:     # joined with the same hold's contact it carries on from or runs into
+                for n, s in enumerate(spans):
+                    if s[2:] == new[2:] and (0 <= new[0] - s[1] <= step or 0 <= s[0] - new[1] <= step):
+                        new = (min(s[0], new[0]), max(s[1], new[1]), *new[2:])
+                        spans[n] = None
+                spans = [s for s in spans if s is not None] + [new]
+            out[l] = sorted(spans, key=lambda s: s[0])
+        i = j + 1
+    return out
+
+
 def _camera_forked(cam: dict, pose: dict, size: tuple[int, int]) -> dict | None:
     return video_camera(_FORKED["rock"], cam, pose, size)
 
@@ -1437,11 +1533,12 @@ def finish(rock: Rock, mesh_dir: Path, go: dict, seen: dict, log=print) -> dict:
         h, span, _ = scale.stature(None)
         stature = (h, span)
     vcams, sams = steady(seen["vcams"]), seen["sams"]
-    solved = solve(rock, seen["cams"], seen["frames"], vcams, sams, seen["contacts"], mpu, stature, log, seen.get("sizing"), go.get("size"))
+    contacts = kept(seen["contacts"], seen["frames"], seen["cams"], vcams, mpu)
+    solved = solve(rock, seen["cams"], seen["frames"], vcams, sams, contacts, mpu, stature, log, seen.get("sizing"), go.get("size"))
     others = not_climbing(rock, solved, seen["frames"], mpu)
     if others:      # beta followed someone else for a while (a spotter): made again without them
         log(f"body: {go['url']}: {plural_frames(seen['frames'], others)} of someone other than the climber left out")
-        solved = solve(rock, seen["cams"], [f for f in seen["frames"] if f.get("who") not in others], vcams, sams, seen["contacts"],
+        solved = solve(rock, seen["cams"], [f for f in seen["frames"] if f.get("who") not in others], vcams, sams, contacts,
                        mpu, stature, log, [f for f in seen.get("sizing") or [] if f.get("who") not in others] or None, go.get("size"))
     m, out = 1 / mpu, []
     rd = lambda p: [round(float(c), 4) for c in p]  # noqa: E731
@@ -1458,7 +1555,7 @@ def finish(rock: Rock, mesh_dir: Path, go: dict, seen: dict, log=print) -> dict:
                     "foot": feet(rock, fr["X"], fr["contact"], m)} | ({"cam": views[k]} if k in views else {})
                    | ({"fit": fits} if fits else {})
                    | ({"big": sams.get(k)["big"]} if (sams.get(k) or {}).get("big") else {}))
-    held = grips(rock, out, seen["contacts"], {round(f["t"], 2): f for f in seen["frames"]}, mpu)
+    held = grips(rock, out, contacts, {round(f["t"], 2): f for f in seen["frames"]}, mpu)
     log(f"body: {go['url']} {go['t0']:.2f}-{go['t1']:.2f} s: {len(out)} of {len(seen['frames'])} frames, "
         f"{len(vcams)} with their own camera, {sum(1 for s in sams.values() if s.get('prior'))} with SAM's body; "
         f"the climber {solved['size']:.2f} of {stature[0]:.0f} cm")
