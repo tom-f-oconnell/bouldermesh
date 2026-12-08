@@ -75,6 +75,12 @@ class Store(context: Context) {
     var fullPhotosFailed: String    // why they couldn't be had on this phone, the last time a capture tried: none is tried while this is set
         get() = prefs.getString("full_photos_failed", "") ?: ""
         set(v) = prefs.edit().putString("full_photos_failed", v).apply()
+    var turnArrow: Boolean  // the capture screen's arrow, the way to turn to what's asked for next
+        get() = prefs.getBoolean("turn_arrow", true)
+        set(v) = prefs.edit().putBoolean("turn_arrow", v).apply()
+    var shotCameras: Boolean    // the capture screen draws where the kept photos were taken from (core ShotCameras)
+        get() = prefs.getBoolean("shot_cameras", true)
+        set(v) = prefs.edit().putBoolean("shot_cameras", v).apply()
     var tickSame: Boolean   // a tick over and over while a photo from where the phone is would add nothing
         get() = prefs.getBoolean("tick_same", false)
         set(v) = prefs.edit().putBoolean("tick_same", v).apply()

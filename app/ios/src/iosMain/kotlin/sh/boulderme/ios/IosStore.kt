@@ -67,6 +67,12 @@ class IosStore {
     fun phoneImperial(): Boolean =
         (NSLocale.currentLocale.objectForKey(platform.Foundation.NSLocaleUsesMetricSystem) as? Boolean)?.not()
             ?: sh.boulderme.core.Units.countryImperial(NSLocale.currentLocale.objectForKey(platform.Foundation.NSLocaleCountryCode) as? String)
+    var turnArrow: Boolean  // the capture screen's arrow, the way to turn to what's asked for next (on unless turned off)
+        get() = !prefs.boolForKey("turn_arrow_off")
+        set(v) = prefs.setBool(!v, forKey = "turn_arrow_off")
+    var shotCameras: Boolean    // the capture screen draws where the kept photos were taken from (core ShotCameras; on unless turned off)
+        get() = !prefs.boolForKey("shot_cameras_off")
+        set(v) = prefs.setBool(!v, forKey = "shot_cameras_off")
     var tickSame: Boolean   // a tick over and over while a photo from where the phone is would add nothing
         get() = prefs.boolForKey("tick_same")
         set(v) = prefs.setBool(v, forKey = "tick_same")

@@ -94,7 +94,7 @@ class ArController(
     private val core = CaptureSession(plan, this.guide, id, BuildInfo.APP, "${Build.MANUFACTURER} ${Build.MODEL}", System.currentTimeMillis() / 1000.0)
     private val flow = CaptureFlow(core.apply { licence = LICENCE; credit = store.credit.ifBlank { null }; steadiness = Steadiness.of(store.steadiness) }, set, store.anonFirst, store.levelLimit, store.levelTilts, gym = gym && plan == null && sweep == null,
         panorama = !(gym && plan == null) || store.gymPanorama, sceneryOn = !(gym && plan == null) || store.gymScenery, holds = holds && plan == null, sweep = sweep)
-        .apply { onSettings = { limit, tilts -> store.levelLimit = limit; store.levelTilts = tilts } }
+        .apply { onSettings = { limit, tilts -> store.levelLimit = limit; store.levelTilts = tilts }; showCameras = store.shotCameras }
     init {
         if (reopen != null) flow.reopen(Reopen.record(File(dir, "capture.json").readText()) ?: error("the record of $reopen can't be read"),
             File(dir, "points.bin").takeIf { it.exists() }?.readBytes(), File(dir, "capture-log.jsonl").takeIf { it.exists() }?.readText() ?: "")
@@ -192,6 +192,7 @@ class ArController(
     private var guideRenderer: GuideRenderer? = null
     private var markerRenderer: MarkerRenderer? = null
     private var featureRenderer: FeatureRenderer? = null
+    private var cameraRenderer: CameraRenderer? = null
     private val modelView = FloatArray(16)
     private val view = FloatArray(16); private val proj = FloatArray(16); private val viewProj = FloatArray(16); private val mvp = FloatArray(16)
     private var width = 1; private var height = 1
@@ -409,6 +410,7 @@ class ArController(
         background = Background()
         guideRenderer = guide?.let { GuideRenderer(it) }
         markerRenderer = MarkerRenderer()
+        cameraRenderer = CameraRenderer()
         featureRenderer = if (flow.seeLocate) runCatching { FeatureRenderer(activity.resources.displayMetrics.density) }.getOrNull() else null     // the owner's alone: never what stops a capture
     }
 
@@ -475,6 +477,7 @@ class ArController(
             Matrix.multiplyMM(mvp, 0, viewProj, 0, fit.matrix(), 0)
             guideRenderer?.draw(mvp, out.alpha, out.solid)
         }
+        if (tracking) out.cameras?.let { cameraRenderer?.draw(it, viewProj) }
         markerRenderer?.draw(out.markers, viewProj, height * proj[5], plan)       // a metre across at a metre off, in pixels
         out.seen?.let { seen ->
             val on = out.guide?.let { fit -> modelView.also { Matrix.multiplyMM(it, 0, view, 0, fit.matrix(), 0) } }

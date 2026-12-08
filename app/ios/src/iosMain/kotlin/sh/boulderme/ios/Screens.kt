@@ -441,6 +441,10 @@ class Settings(private val app: App) : Form("Settings") {
         section("Photos")
         button("Steady: ${Steadiness.of(app.store.steadiness).key}", Look.PLAIN) { app.store.steadiness = Steadiness.of(app.store.steadiness).next().key; rebuild() }
         text(CaptureGuide.STEADY)
+        section("Drawn over the camera")
+        button(CaptureGuide.arrowLabel(app.store.turnArrow), Look.PLAIN) { app.store.turnArrow = !app.store.turnArrow; rebuild() }
+        button(CaptureGuide.camerasLabel(app.store.shotCameras), Look.PLAIN) { app.store.shotCameras = !app.store.shotCameras; rebuild() }
+        text(CaptureGuide.SHOWN)
         section("Sounds while capturing")
         button(if (app.store.dingKept) "A bell when a photo is kept: on" else "A bell when a photo is kept: off", Look.PLAIN) { app.store.dingKept = !app.store.dingKept; rebuild() }
         button(if (app.store.tickSame) "Ticking while there's nothing new to photograph from where the phone is: on" else "Ticking while there's nothing new to photograph from where the phone is: off", Look.PLAIN) {

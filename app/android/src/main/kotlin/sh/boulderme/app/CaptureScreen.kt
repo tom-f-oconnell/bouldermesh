@@ -202,6 +202,7 @@ fun CaptureScreen(a: MainActivity, what: Screen.Capture, go: (Screen) -> Unit) {
         }
     }
     val guide = remember { what.mesh?.let { a.store.guide(it) } }
+    val arrowOn = remember { a.store.turnArrow }
     if (what.mesh != null && (plan == null || guide == null)) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("This mesh's download can't be read. Remove it and get it again.", color = BAD)
@@ -239,7 +240,7 @@ fun CaptureScreen(a: MainActivity, what: Screen.Capture, go: (Screen) -> Unit) {
         AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
         if (ui.flash) Box(Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.45f)))      // a photo being taken
         // which way to turn, when what's wanted is out of the picture
-        if ((ui.phase == Phase.CAPTURE || ui.phase == Phase.SCENERY) && hypot(ui.turnX, ui.turnY) > 0.3) Canvas(Modifier.align(Alignment.Center).size(120.dp)) {
+        if (arrowOn && (ui.phase == Phase.CAPTURE || ui.phase == Phase.SCENERY) && hypot(ui.turnX, ui.turnY) > 0.3) Canvas(Modifier.align(Alignment.Center).size(120.dp)) {
             val angle = atan2(-ui.turnY, ui.turnX).toFloat()        // the screen's y runs down
             val c = Offset(size.width / 2, size.height / 2); val r = size.width * 0.45f
             fun at(da: Float, k: Float) = Offset(c.x + r * k * cos(angle + da), c.y + r * k * sin(angle + da))

@@ -182,6 +182,40 @@ class MarkerRenderer {
     }
 }
 
+/** Where the kept photos were taken from (core ShotCameras): its triangles, each corner its own colour, seen through everything. */
+class CameraRenderer {
+    private val prog = program(
+        "uniform mat4 u_ViewProj; attribute vec3 a_Pos; attribute vec4 a_Col; varying vec4 v_Col; " +
+            "void main() { gl_Position = u_ViewProj * vec4(a_Pos, 1.0); v_Col = a_Col; }",
+        "precision mediump float; varying vec4 v_Col; void main() { gl_FragColor = v_Col; }",
+    )
+    private var pos: FloatBuffer = floats(0)
+    private var col: FloatBuffer = floats(0)
+    private var n = 0
+    private var version = -1
+
+    fun draw(d: sh.boulderme.core.ShotCameras.Drawn, viewProj: FloatArray) {
+        if (d.version != version) {
+            version = d.version; n = d.corners
+            if (pos.capacity() < d.xyz.size) { pos = floats(d.xyz.size * 2); col = floats(d.rgba.size * 2) }
+            pos.clear(); pos.put(d.xyz); pos.position(0)
+            col.clear(); col.put(d.rgba); col.position(0)
+        }
+        if (n == 0) return
+        GLES20.glUseProgram(prog)
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST); GLES20.glDisable(GLES20.GL_CULL_FACE)
+        GLES20.glEnable(GLES20.GL_BLEND); GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(prog, "u_ViewProj"), 1, false, viewProj, 0)
+        val p = GLES20.glGetAttribLocation(prog, "a_Pos"); val c = GLES20.glGetAttribLocation(prog, "a_Col")
+        GLES20.glEnableVertexAttribArray(p); GLES20.glEnableVertexAttribArray(c)
+        GLES20.glVertexAttribPointer(p, 3, GLES20.GL_FLOAT, false, 0, pos)
+        GLES20.glVertexAttribPointer(c, 4, GLES20.GL_FLOAT, false, 0, col)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, n)
+        GLES20.glDisableVertexAttribArray(p); GLES20.glDisableVertexAttribArray(c)
+        GLES20.glDisable(GLES20.GL_BLEND); GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+    }
+}
+
 /**
  * The owner's view of lining up (SeenDraw): the last view's features as dots over the camera's picture, and the mesh's
  * points as rings wherever the mesh is drawn (bigger than the dots: lined up, a feature's dot sits inside its point's

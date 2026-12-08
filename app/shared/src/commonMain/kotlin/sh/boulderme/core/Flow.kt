@@ -196,7 +196,10 @@ class FlowOut(val ui: CaptureUi, val guide: Similarity?, val solid: Boolean, val
                                                // or "locate": its grey picture to place against the mesh, to locateFrame()
               val tick: Boolean = false,       // sound a tick now, if the app's set to: a photo from here would add nothing (TICK_S apart)
               val seen: SeenDraw? = null,      // the owner's: the features lining up went by, to draw (the mesh's with `guide`)
-              val lines: SeenLines? = null)    // and a line from each matched one to its point of the mesh, while they're near
+              val lines: SeenLines? = null) {  // and a line from each matched one to its point of the mesh, while they're near
+    /** Where the kept photos were taken from, to draw while photos are being taken (CaptureFlow.showCameras); null to draw none. */
+    var cameras: ShotCameras.Drawn? = null
+}
 
 /**
  * A capture as its screen goes through it, for both phones' apps: they tell it each camera frame, each tap and each
@@ -287,6 +290,9 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
     private var meshTap: Vec3? = null
     /** Whether the app can place frames against the mesh (Locator: on the phone with its pack, or on the server). */
     var canLocate = false
+    /** Whether to draw where the kept photos were taken from (FlowOut.cameras): Settings' "Where photos were taken". */
+    var showCameras = true
+    private val cameras = ShotCameras()
     /** The owner's test of lining up by itself (Settings' debug tools): it keeps trying, and asks for no taps. */
     var locateTest = false
     /**
@@ -1080,6 +1086,7 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
             spanFrom = t; spanFrames = 0; spanGap = 0.0; spanLost = 0
         }
         val out = frameAt(pose, tracking, gyroRadS, exposureS, t, uprightDeg, accel, sensorOrientation, stillLens)
+        if (showCameras && phase == Phase.CAPTURE) out.cameras = cameras.of(session.taken, block, firstSpell, if (tracking) pose.centre else null)
         if (tracking != saidTracking) { event("tracking", "on" to tracking); trace("tracking", "on" to tracking, "phase" to phase.name); saidTracking = tracking }
         val h = lastHint
         if (phase != said) {

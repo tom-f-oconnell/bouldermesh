@@ -51,6 +51,7 @@ import platform.CoreGraphics.CGRectMake
 import platform.QuartzCore.CAShapeLayer
 import platform.UIKit.UIBezierPath
 import sh.boulderme.core.LapMap
+import sh.boulderme.core.ShotCameras
 import platform.CoreImage.CIContext
 import platform.CoreImage.CIImage
 import platform.CoreImage.createCGImage
@@ -236,7 +237,8 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
     private val flow = CaptureFlow(core.apply { licence = LICENCE; credit = this@CaptureController.app.store.credit.ifBlank { null }
         steadiness = Steadiness.of(this@CaptureController.app.store.steadiness) }, set, app.store.anonFirst,
         app.store.levelLimit, app.store.levelTilts, gym = gym && mesh == null && sweep == null,
-        panorama = !(gym && mesh == null) || app.store.gymPanorama, sceneryOn = !(gym && mesh == null) || app.store.gymScenery, holds = holds && mesh == null, sweep = sweep).apply { onSettings = { limit, tilts -> this@CaptureController.app.store.levelLimit = limit; this@CaptureController.app.store.levelTilts = tilts } }
+        panorama = !(gym && mesh == null) || app.store.gymPanorama, sceneryOn = !(gym && mesh == null) || app.store.gymScenery, holds = holds && mesh == null, sweep = sweep).apply { onSettings = { limit, tilts -> this@CaptureController.app.store.levelLimit = limit; this@CaptureController.app.store.levelTilts = tilts }
+            showCameras = this@CaptureController.app.store.shotCameras }
     private val gymOn = flow.isGym
     private val holdFinder: HoldFinder? = if (gymOn) HoldFinder.load() else null      // B, where the app has the model
     init { flow.gymModel = holdFinder != null }
@@ -277,7 +279,7 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
         if (plan != null) fetchLocatePack(app.store, app.api, plan.mesh)
     }
     private val sounds = Sounds()
-    private val dingKept = app.store.dingKept; private val tickSame = app.store.tickSame
+    private val dingKept = app.store.dingKept; private val tickSame = app.store.tickSame; private val arrowOn = app.store.turnArrow
     private val arSession = flow.arBase ?: ("a" + (100000..999999).random())
     private val sceneView = ARSCNView()
     private val scene = SCNScene()
@@ -302,6 +304,8 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
     private var positions: NSData? = null
     private val rings = HashMap<String, SCNNode>()
     private var drawn: List<Marker> = emptyList()
+    private val camerasNode = SCNNode()     // where the kept photos were taken from (ShotCameras)
+    private var camerasDrawn = -1
 
     // what's drawn over it
     private val hint = makeLabel("Starting the camera…", UIColor.whiteColor, bold = true, size = 18.0)
@@ -334,6 +338,7 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
         sceneView.addGestureRecognizer(UIPinchGestureRecognizer(target = this, action = NSSelectorFromString("pinched:")))
         sceneView.scene = scene
         scene.rootNode.addChildNode(guideNode)
+        scene.rootNode.addChildNode(camerasNode)
         guideNode.hidden = true
 
         val top = UIStackView()
@@ -498,6 +503,9 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
             if (out.solid != solid) { solid = out.solid; (guideNode.geometry?.materials?.firstOrNull() as? SCNMaterial)?.writesToDepthBuffer = solid }
         }
         if (out.markers != drawn) { drawn = out.markers; mark(out.markers) }
+        val cams = out.cameras
+        camerasNode.hidden = cams == null || !tracking
+        if (cams != null && cams.version != camerasDrawn) { camerasDrawn = cams.version; drawCameras(cams) }
         show(out.ui)
         if (out.tick && tickSame) sounds.tick()
         if (out.shoot) takeStill()
@@ -543,6 +551,29 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
         m.writesToDepthBuffer = solid
         geometry.materials = listOf(m)
         guideNode.geometry = geometry
+    }
+
+    /** Where the kept photos were taken from: ShotCameras' triangles as they are, seen through the rock and the mesh. */
+    private fun drawCameras(d: ShotCameras.Drawn) {
+        val n = d.corners
+        if (n == 0) { camerasNode.geometry = null; return }
+        val pos = d.xyz.usePinned { NSData.dataWithBytes(it.addressOf(0), (d.xyz.size * 4).toULong()) }
+        val colours = d.rgba.usePinned { NSData.dataWithBytes(it.addressOf(0), (d.rgba.size * 4).toULong()) }
+        val index = IntArray(n) { it }
+        val indices = index.usePinned { NSData.dataWithBytes(it.addressOf(0), (n * 4).toULong()) }
+        val geometry = SCNGeometry.geometryWithSources(listOf(
+            SCNGeometrySource.geometrySourceWithData(pos, SCNGeometrySourceSemanticVertex, n.toLong(), true, 3, 4, 0, 12),
+            SCNGeometrySource.geometrySourceWithData(colours, SCNGeometrySourceSemanticColor, n.toLong(), true, 4, 4, 0, 16),
+        ), listOf(SCNGeometryElement.geometryElementWithData(indices, SCNGeometryPrimitiveTypeTriangles, (n / 3).toLong(), 4)))
+        val m = SCNMaterial()
+        m.lightingModelName = SCNLightingModelConstant
+        m.diffuse.contents = UIColor.whiteColor
+        m.doubleSided = true
+        m.readsFromDepthBuffer = false
+        m.writesToDepthBuffer = false
+        geometry.materials = listOf(m)
+        camerasNode.geometry = geometry
+        camerasNode.renderingOrder = 5      // over the mesh, under the rings
     }
 
     /**
@@ -910,7 +941,7 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
         readings.hidden = redo == null && !(now.phase == Phase.CAPTURE && now.sensors.isNotEmpty())
         // which way to turn, when what's wanted is out of the picture
         val turn = (now.phase == Phase.CAPTURE || now.phase == Phase.SCENERY) && hypot(now.turnX, now.turnY) > 0.3
-        arrow.hidden = !turn
+        arrow.hidden = !turn || !arrowOn
         flash.hidden = !now.flash
         if (turn) arrow.transform = CGAffineTransformMakeRotation(atan2(-now.turnY, now.turnX))     // the screen's y runs down
         val want = "${now.phase}/${now.auto}/${now.steadiness}/${now.canSkip}/${now.reach}/${now.canCard}/${now.card}/${now.askMore}/${now.scenery > 0}/${now.marking}/${now.guided}/${now.pairs > 0}/${now.kept > 0}/${now.waiting}/${now.ring}/${now.canUnmark}/${now.downNote.isNotEmpty()}/${now.turnAgain}/${now.level?.canLooser}/${now.level?.canStricter}/${now.gym?.copy(holds = 0, done = 0, known = 0)}"

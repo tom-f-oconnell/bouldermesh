@@ -91,6 +91,8 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
     var credit: String? = null
     private val nearest: GuideMesh.Nearest? = guide?.let { g -> val (lo, hi) = g.bounds(); g.Nearest(max(1e-6, (hi - lo).norm / 40)) }
     private val shots = ArrayList<ShotRecord>()
+    /** The photos taken so far, kept or not (an earlier visit's first, where this carries one on). */
+    val taken: List<ShotRecord> get() = shots
     private val scenery = ArrayList<SceneryShot>()
     private class Marked(val id: String, val world: Vec3, val spell: Int, val mesh: Vec3?)
     private val marked = ArrayList<Marked>()
