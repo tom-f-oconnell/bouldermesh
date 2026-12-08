@@ -90,7 +90,8 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
 const cm = m => fmtLen(m);
 // This page is shown in the site's own page, in its right side (a frame, at /in/…): opened on its own, it goes there. It
 // takes the page's colours, and tells it what to do through say(): {bm: 'at', path, title} (what's shown, for the
-// address), 'gyms' (back to the gyms' map), 'mesh' (id: open it in the 3D view), 'changed' (the gyms' list is out of date)
+// address), 'gyms' (back to the gyms' map), 'mesh' (id: open it in the 3D view), 'board' (id: a board's family, shown
+// under Indoor > Boards), 'changed' (the gyms' list is out of date)
 const SITE = window.parent;
 if (SITE === window) location.replace(location.pathname.replace(/^\/in/, '') + location.search);
 const tellSite = msg => SITE.postMessage(msg, location.origin);
@@ -117,6 +118,7 @@ document.addEventListener('click', ev => {
   const mesh = href.match(/^\/m\/([0-9a-f]+)$/);
   if (mesh) { ev.preventDefault(); awayAt = scrollY; tellSite({ bm: 'mesh', id: mesh[1] }); }
   else if (href === '/gyms') { ev.preventDefault(); tellSite({ bm: 'gyms' }); }
+  else if (a?.dataset.board) { ev.preventDefault(); tellSite({ bm: 'board', id: a.dataset.board }); }
   // the frame's own pages: in place of this one, so that the site's page keeps the history's entries (navWrite() there)
   else if (href.startsWith('/in/') && !a.target && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && ev.button === 0) { ev.preventDefault(); location.replace(href); }
 });
@@ -422,6 +424,10 @@ async function gymPage(id) {
     ${g.sections.length ? `<div class="walls">${g.sections.map((s, i) => wallFigure(s, i + 1, names)).join('')}</div>
       <p class="mute">Each flat panel of wall as its captures saw it, square on. Captures of one stretch of wall are one wall here where they could be tied
       (shared photos, or one's photos placed against the other's mesh); otherwise each is a wall of its own.</p>` : '<p class="mute">None found yet.</p>'}
+    ${g.boards?.length ? `<h2>Boards</h2>${g.boards.map(b => `<p><b>${esc(b.name)}</b>${b.variants.length ? ` <span class="mute">(${esc(b.variants.join(', '))})</span>` : ''}:
+      <a href="#" data-board="${esc(b.id)}">its holds, under Indoor, Boards</a>${b.library ? ` · <a href="/in/gym/${esc(id)}/replicas?board=${encodeURIComponent(b.id)}">set a climb on it…</a>` : ''}
+      <br><span class="mute">Captures:</span> ${b.captures.map(m => `<a href="/m/${esc(m)}">${esc(names[m] || m)}</a>`).join(', ')}</p>`).join('')}
+      <p class="mute">A training board is the same in every gym that has one: its holds are its own, shared by those gyms, not this gym's walls' or library's.</p>` : ''}
     <h2>Hold library</h2>
     <p><a href="/in/gym/${esc(id)}/replicas">Climbs set here…</a> <span class="mute">outdoor climbs set on this gym's walls from these holds</span></p>
     <p class="mute">Sorted into types by each hold's shape (what a hand gets from it), then by colour. The sorting is automatic and rough for now${g.editor ? ': put a hold right with its type box' : ''}.</p>

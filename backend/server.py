@@ -4831,7 +4831,9 @@ def gym_view(gid: str, hidden: set[str] | None, capture: bool = False, mod=None)
     has any of it now), and waiting (sightings an editor hasn't said may be merged, of captures not approved as they
     come); nobody else is given the hidden or the deleted}, the most seen first), types ([[type, its heading]], in the page's order), osm
     (the OpenStreetMap place its name is from, if it is) and its walls' sections ({id, meshes, tnuts (how many found), panels: [{id, kind,
-    overhang_deg, area_m2, seen, outline, o, u, v, n, tnuts: [[u, v]]}]}); each hold also has holes: {found, bolts} (tnuts.py). Captures waiting to be approved, and holds only they have seen, are left out for whoever may not see them."""
+    overhang_deg, area_m2, seen, outline, o, u, v, n, tnuts: [[u, v]]}]}), a section of training board captures alone left
+    out, as the board's; its boards ({id: family, name, variants: [the captured variants' names], captures: [mesh], library: whether it has
+    one, for a climb to be set on it}); each hold also has holes: {found, bolts} (tnuts.py). Captures waiting to be approved, and holds only they have seen, are left out for whoever may not see them."""
     gym = gyms_mod.get(GYMS, gid)
     head = gym and gym_summary(gym, hidden)
     editor = hidden is None     # mod: for a gym's moderator (gym_mod()), the other gyms it may move a capture to
@@ -4891,10 +4893,24 @@ def gym_view(gid: str, hidden: set[str] | None, capture: bool = False, mod=None)
     gym_hold_makers(gid, holds, editor)
     holds.sort(key=lambda h: (-len(h["sightings"]), -h["r_m"]))
     walls = gymwall.load(GYMS / gid)
-    sections = []
+    sections, vs, caught = [], boards_mod.variants(), BOARDS.captures()
+    on_board = {c["mesh"]: boards_mod.board_of(caught.get(c["project"])) for c in caps if c["mesh"]}
+    on_board = {m: v for m, v in on_board.items() if v in vs}
+    boards: dict[str, dict] = {}
+    for c in caps:
+        if c["mesh"] in on_board:
+            fam = boards_mod.family(vs[on_board[c["mesh"]]]["family"])
+            b = boards.setdefault(fam["id"], {"id": fam["id"], "name": fam["name"], "variants": [], "captures": [],
+                                              "library": gyms_mod.board_dir(BOARD_LIBS, fam["id"]).is_dir()})
+            label = vs[on_board[c["mesh"]]]["name"]
+            if label not in b["variants"]:
+                b["variants"].append(label)
+            b["captures"].append(c["mesh"])
     for sec in walls["sections"]:
         if not (gym.get("demo") or any(x["mesh"] in shown for x in sec["meshes"])):
             continue
+        if not gym.get("demo") and all(x["mesh"] in on_board for x in sec["meshes"] if x["mesh"] in shown):
+            continue        # a board's: listed with its boards, not as a wall of its own
         nuts = replica_mod.section_tnuts({**sec, "meshes": [x for x in sec["meshes"] if x["mesh"] in shown]}, records, replica_mod.section_panels(sec))
         sections.append({"id": sec["id"], "meshes": [x["mesh"] for x in sec["meshes"] if x["mesh"] in shown], "tnuts": sum(len(t) for t in nuts),
                          "panels": [{**{k: pan.get(k) for k in ("id", "kind", "overhang_deg", "area_m2", "seen", "outline", "o", "u", "v", "n")},
@@ -4904,7 +4920,7 @@ def gym_view(gid: str, hidden: set[str] | None, capture: bool = False, mod=None)
                      for o in gyms_mod.load(GYMS) if o["id"] != gid and not o.get("demo") and (mod is None or mod(o["id"]))),
                     key=lambda o: o["m"]) if editor else None
     osm = gym.get("osm") if gym.get("osm") and gym.get("name") == gym["osm"].get("name") and not gym.get("named") else None
-    return {**head, "captures": caps, "library": holds, "sections": sections, "radius_m": float(settings().get("gyms.radius_m") or gyms_mod.RADIUS_M),
+    return {**head, "captures": caps, "library": holds, "sections": sections, "boards": list(boards.values()), "radius_m": float(settings().get("gyms.radius_m") or gyms_mod.RADIUS_M),
             "types": [[t, holdtypes.PLURAL[t]] for t in holdtypes.TYPES], "editor": editor, "moderate": mod is not None, **({"osm": osm["osm"]} if osm else {}),
             **({"others": others} if others is not None and (others or mod is None) else {})}
 

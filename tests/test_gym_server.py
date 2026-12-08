@@ -521,8 +521,14 @@ assert not server.board_shapes(lambda g: False), "of gyms someone may see"
 view = server.board_shapes_view("tb1", lambda g: True)
 assert [x["mesh"] for x in view["meshes"]] == ["bbbb00000012"], view["meshes"]
 assert len(view["shapes"]) == 3 and all(f"/boards/tb1/holds/{x['best']['lib']}.glb" in (x["best"]["glb"] or "") for x in view["shapes"]), view["shapes"][0]
+# the gym's page: a board's captures alone aren't a wall of the gym's, but one of its boards
+gv = server.gym_view(g12["id"], None)
+assert not any("bbbb00000012" in sec["meshes"] for sec in gv["sections"]), gv["sections"]
+assert gv["boards"] == [{"id": "tb1", "name": "Tension Board 1", "variants": ["Full wall"], "captures": ["bbbb00000012"], "library": True}], gv["boards"]
 server.BOARDS.decide("aaaa00000012", "clear")
 assert server.capture_board("aaaa00000012") is None and server.make_gym("bbbb00000012", force=True) is True
+gv = server.gym_view(g12["id"], None)
+assert gv["boards"] == [] and any("bbbb00000012" in sec["meshes"] for sec in gv["sections"]), "no longer a board's: a wall again"
 assert len(holdlib.Library(server.GYMS / g12["id"]).holds) == 3 and holdlib.Library(gyms.board_dir(server.BOARD_LIBS, "tb1")).holds == []
 # a capture not said to be a board, of holds in a board's library (shared by every gym): it's that board, by itself,
 # even at another gym; one of other holds isn't
