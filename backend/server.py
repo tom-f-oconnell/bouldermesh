@@ -2693,10 +2693,10 @@ COPIES_AT_ONCE, PICTURES_AT_ONCE = 4, 4     # meshes handed to machines at a tim
 COPIES_TAKE = {0: 60, 1: 600}          # seconds a machine has to take one, urgent or not, before it's done here
 
 
-def copies_machine(kind: str, files: dict[str, Path], args: dict, label: str, urgent: bool) -> Path | None:
+def copies_machine(kind: str, files: dict[str, Path], args: dict, label: str, urgent: bool, must: bool = False) -> Path | None:
     """Have a machine make a mesh's copies ("pack") or draw its picture ("thumb"): the folder of what it made, the caller's
     to delete. None if it's to be done here: machines aren't used, none that can is there, none took it in time, or the one that did
-    couldn't."""
+    couldn't. must: it can't be done here (too big for this server's memory): untaken, it's offered again, as often as it takes."""
     if not offloading() or not MACHINES.able(kind):
         return None
     while True:
@@ -2707,6 +2707,9 @@ def copies_machine(kind: str, files: dict[str, Path], args: dict, label: str, ur
         except (Cancelled, KeyboardInterrupt):
             raise
         except pullwork.NotTaken as e:
+            if must and not (_draining or _stopping):     # what would be done here fails, as 8M faces' copies did twice (Dec 7)
+                print(f"{label}: not on a machine yet ({type(e).__name__}: {e}), and too big to make here: offered again", flush=True)
+                continue
             if not (_draining or _stopping):
                 print(f"{label}: not on a machine ({type(e).__name__}: {e}): here instead", flush=True)
                 return None
@@ -2779,7 +2782,7 @@ def pack_away(mid: str, src: Path, textures: list[Path], urgent: bool, preview_f
     args = {"glb": src.name, "preview": preview_faces, "middle": glbpack.MIDDLE_FACES, "keep": sorted(keep),
             "look": {lod: f"old-{lod}.glb" for lod in look}, "textures": [f.name for f in textures], "holds": holds}
     try:
-        back = copies_machine("pack", files, args, f"copies: {mid}", urgent)
+        back = copies_machine("pack", files, args, f"copies: {mid}", urgent, must=bool(meshclean.too_big(src)))
     finally:
         if hid:
             hid.unlink(missing_ok=True)

@@ -52,6 +52,9 @@ sent, mode, sames = [], {"do": "work"}, {}
 def task(kind, files, args, label, log, tracker=None, version=None, take_within=None, same=None, mem_gb=0.0):
     sent.append((kind, sorted(files), args, label, version, take_within, getattr(pullwork._prio, "value", None)))
     sames[kind] = same
+    if mode["do"] == "late" and not mode.get("offered"):      # taken the second time it's offered
+        mode["offered"] = True
+        raise pullwork.NotTaken("no machine took it")
     if mode["do"] == "away":
         raise pullwork.NotTaken("no machine took it")
     if mode["do"] == "fail":
@@ -112,6 +115,15 @@ for n, do in enumerate(("away", "fail", "cut", "other", "link")):
     e = mesh(mid)
     mode["glb"], before = e / "mesh.glb", len(here)
     assert server.pack_mesh(mid) and len(here) == before + 1 and read(e) == want, do
+# too big to make here: offered to machines again, however long it takes, not made here (where it would fail)
+mode["do"], mid = "late", "dddddddddd06"
+e = mesh(mid)
+mode["glb"], before, offers = e / "mesh.glb", len(here), len(sent)
+was_big, server.meshclean.too_big = server.meshclean.too_big, lambda path: "8.0M faces would need ~2.5 GB"
+try:
+    assert server.pack_mesh(mid) and len(here) == before and len(sent) == offers + 2 and read(e) == want
+finally:
+    server.meshclean.too_big = was_big
 # its GLB changed while a machine made its copies (its textures packed tighter): not made of what was sent, nor here
 # of the textures it had then, but queued again (pack_worker()); then made of it as it is
 mode["do"], mid = "changed", "cccccccccc05"
