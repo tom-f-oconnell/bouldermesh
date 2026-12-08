@@ -535,4 +535,50 @@ rec = {"metres_per_unit": 1.0, "panels": [{"id": "a", "n": wallp.n.tolist()}, {"
        "holds": [{"panel": "a", "p": h0c.p.tolist(), "r_m": h0c.r_m}, {"panel": "b", "p": again.p.tolist(), "r_m": again.r_m},
                  {"panel": "a", "p": other.p.tolist(), "r_m": other.r_m}]}
 assert holdlib.doubles(rec) == 1
+
+# ---- bumps that aren't holds: slivers of something else, swells of the wall itself, what lies on a floor unmarked --------------
+assert not any(h.flat for h in holds) and min(h.steep for h in holds) > 2 * holdlib.FLAT_SHARE, sorted(round(h.steep, 2) for h in holds)[:3]
+junk = wall([{"seed": 3, "at": (0.4, 0.5), "turn_deg": 0.0}, {"seed": 4, "at": (1.1, 0.5), "turn_deg": 0.0, "r": 0.02, "h": 0.2}], size=(1.8, 1.0),
+            noise_m=0.0005, seed=9, floor=False)
+kj, fj = junk["metres_per_unit"], junk["frame"]
+Vj = junk["V"] * kj
+xj, yj = (Vj - fj["o"]) @ fj["u"], (Vj - fj["o"]) @ fj["v"]
+# a swell of the wall, 1.5 cm out over 16 cm (a seam where two sheets meet, a fold in a mat): nowhere steeper than 17 degrees
+Vj = Vj + np.multiply.outer(0.015 * np.cos(np.clip(np.hypot(xj - 1.5, yj - 0.5) / 0.08, 0, 1) * math.pi / 2) ** 2, fj["n"])
+junk["V"] = Vj / kj
+cj = front({**junk, "placed": junk["placed"] + [{"at": (1.5, 0.5)}]})
+csj = holdlib.cameras(cj, kj)
+pj, oj = gymwall.panels(Vj, junk["F"], eyes=np.array([c["c"] for c in csj]))
+hj, nj = holdlib.cut(Vj, junk["F"], pj, oj, csj)
+where = lambda h: (float((h.p - fj["o"]) @ fj["u"]), float((h.p - fj["o"]) @ fj["v"]))  # noqa: E731
+assert len(hj) == 2 and all(math.hypot(where(h)[0] - 1.1, where(h)[1] - 0.5) > 0.2 for h in hj), "the spike, 20 cm out of a 2 cm footprint, is no hold"
+assert len(nj) == 1 and "1 bump(s) left out" in nj[0] and "seen edge on" in nj[0], nj
+real, swell = sorted(hj, key=lambda h: where(h)[0])
+assert not real.flat and swell.flat and swell.steep < 0.5 * holdlib.FLAT_SHARE and abs(swell.h_m - 0.015) < 0.004, (real.steep, swell.steep, swell.h_m)
+write_mesh(tmp / "junk", junk)
+mark = lambda name, x, y: {"id": name, "p": list((fj["o"] + x * fj["u"] + y * fj["v"] + 0.01 * fj["n"]) / kj)}  # noqa: E731
+rj = gyms.run(tmp / "junk", tmp / "junkgym", "g", "junk", "pj", kj, cj, now=1.0)
+assert len(rj["holds"]) == 1 and rj["holds"][0]["new"] and any("1 with no sides" in n for n in rj["notes"]), (rj["holds"], rj["notes"])
+rj = gyms.run(tmp / "junk", tmp / "junkgym", "g", "junk", "pj", kj, cj, marked=[mark("g1", 1.5, 0.5)], now=2.0)
+assert sorted(h["marked"] or "" for h in rj["holds"]) == ["", "g1"] and not any("no sides" in n for n in rj["notes"]), "the phone marked it: a hold, however low"
+
+# on a floor, only what the phone marked is a hold
+write_mesh(tmp / "floor", flat)
+kf, ff = flat["metres_per_unit"], flat["frame"]
+rf = gyms.run(tmp / "floor", tmp / "floorgym", "g", "floor", "pf", kf, front(flat), floors=True, now=1.0)
+assert rf["holds"] == [] and any("1 on a floor that its phone didn't mark" in n for n in rf["notes"]) and holdlib.Library(tmp / "floorgym").holds == [], rf["notes"]
+rf = gyms.run(tmp / "floor", tmp / "floorgym", "g", "floor", "pf", kf, front(flat), floors=True, now=2.0,
+              marked=[{"id": "g1", "p": list((ff["o"] + 0.5 * ff["u"] + 0.5 * ff["v"] + 0.01 * ff["n"]) / kf)}])
+assert len(rf["holds"]) == 1 and rf["holds"][0]["marked"] == "g1" and rf["holds"][0]["new"], rf["holds"]
+
+# a capture taken to add holds: a bump its phone didn't mark is an entry of its own only if it's known all round
+write_mesh(tmp / "m2h", w2)
+part = sorted((h for h in holds2 if gyms.SEEN_LEAST < h.seen < holdlib.FULL), key=lambda h: h.id)
+assert len(part) >= 2, [round(h.seen, 2) for h in holds2]
+rh = gyms.run(tmp / "m2h", tmp / "addgym", "g", "m2h", "ph", w2["metres_per_unit"], c2, floors=True, now=1.0,
+              marked=[{"id": "g1", "p": list((part[0].p + 0.01 * pans2[part[0].panel].n) / w2["metres_per_unit"])}])
+by = {h["id"]: h for h in rh["holds"]}
+assert by[part[0].id]["new"] and by[part[0].id]["marked"] == "g1", by[part[0].id]
+assert all(not by[h.id]["lib"] for h in part[1:]) and all(by[h.id]["new"] for h in holds2 if h.seen >= holdlib.FULL), [(h["id"], h["seen"], h["lib"]) for h in rh["holds"]]
+assert len(holdlib.Library(tmp / "addgym").holds) == 1 + sum(h.seen >= holdlib.FULL for h in holds2)
 print("ok")

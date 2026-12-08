@@ -6,7 +6,8 @@ panel stands out. That height map, with which of its spots a camera really saw, 
 
     cut()       the bumps on a mesh's panels, each a Hold: its height map (CELL metres a cell, the panel's own way up
                 at the top), which cells were seen (a mesher fills what no photo saw with a guess: cells whose top no
-                camera looked at aren't trusted), its piece of the mesh in its own frame, and its size
+                camera looked at aren't trusted), its piece of the mesh in its own frame, and its size. Not every
+                bump is a hold (below)
     align()     one hold's map laid on another's: turned about the wall's normal and slid along the wall until they
                 agree where both were seen. A hold is bolted on at any turn, so every turn is tried
     Library     a gym's holds as shapes (library.json, holds/<id>.npz and .glb). find() is the entry a hold is, if
@@ -28,6 +29,17 @@ the pieces meet with seams of a few millimetres, which drawing and grip.py's sam
 entry may take is the caller's (Library's may_merge: on the site, editors approve those of captures not approved as
 they come).
 
+Bumps that aren't holds. Much of what a real gym's library was first given was its walls and its floor (The Post, Dec 7,
+2026: of 44 entries its editor deleted 36, and 20 of those were no hold at all). Two kinds are told by their shape:
+
+    slivers     a bump that stands out over TALL times its footprint's radius is something else seen edge on: the
+                next wall where two meet, a kickboard from the floor's side, a hold on another panel (those deleted
+                stood out 4.5 to 26 radii; the holds kept, 1.4 at most). cut() leaves them out
+    swells      a bump with under FLAT_SHARE of its surface leaning FLAT_DEG from its wall has no sides: a seam where
+                two sheets of wall meet, a fold in a mat (those deleted: 0 to 5%; the holds kept, 39% at least).
+                Hold.flat says so, and gyms.run() leaves them out, but not on a board, nor one its capture's phone
+                marked: from across a room a board's low wooden holds are meshed as smooth as a seam is
+
 What isn't handled: holds that touch (one bump: one hold); a hold on a volume too small to be a panel of its own (the
 two are one bump); what's hidden under a lip (a height map only has the top of each spot: the model's mesh has the
 rest, where a camera saw it); holds thinner than H_MIN.
@@ -43,7 +55,7 @@ from pathlib import Path
 
 import gymwall
 
-VERSION = 4     # 2: the mesher's fill isn't counted as seen; 3: nor are the holes where nothing was meshed (gaps()); 4: sightings' pieces kept and merged
+VERSION = 5     # 2: the mesher's fill isn't counted as seen; 3: nor are the holes where nothing was meshed (gaps()); 4: sightings' pieces kept and merged; 5: slivers and swells aren't holds
 FILE = "library.json"
 CELL = 0.004            # a height map's cell, metres
 H_MIN = 0.006           # a spot this far out from its panel is part of a hold: under it is the mesh's own roughness
@@ -51,6 +63,9 @@ PEAK_MIN = 0.010        # and a hold stands out at least this far somewhere
 CUT_M = 0.003           # a hold's model is the faces with a corner this far out: the wall round and under it is left out
 AREA_MIN = 3e-4         # a hold's footprint, square metres: at least 3 square cm,
 AREA_MOST = 0.6         # and at most this: bigger is the building
+TALL = 4.0              # a bump standing out more than this many times its footprint's radius is no hold: another surface seen edge on
+FLAT_DEG = 30.0         # a hold has sides: a bump with less of its surface leaning this far from its wall
+FLAT_SHARE = 0.1        # than this share is a swell of the wall itself (Hold.flat)
 REACH_MOST = 0.45       # what's further out from a panel than this isn't on it
 VOLUME_R = 0.2          # a hold whose footprint is as big as a circle of this radius is a volume
 SEEN_VIEWS = 2          # cameras that have to look at a face for it to count as seen
@@ -116,6 +131,22 @@ class Hold:
     @property
     def full(self) -> bool:
         return self.seen >= FULL
+
+    @property
+    def steep(self) -> float:
+        """The share of its surface (its piece of the mesh, by area) that leans FLAT_DEG or more from its wall."""
+        import numpy as np
+        tri = self.V[self.F].astype(float)
+        n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+        twice = np.linalg.norm(n, axis=1)
+        if not float(twice.sum()) > 0:
+            return 0.0
+        return float(twice[np.abs(n[:, 2]) < math.cos(math.radians(FLAT_DEG)) * twice].sum() / twice.sum())
+
+    @property
+    def flat(self) -> bool:
+        """Whether it has no sides to speak of (FLAT_SHARE): a swell of the wall, not something on it."""
+        return self.steep < FLAT_SHARE
 
 
 # ---- cameras -------------------------------------------------------------------------------------------------------------
@@ -248,7 +279,9 @@ def cut(V, F, panels: list[gymwall.Panel], owner, cams: list[dict] | None = None
         floors: bumps on floors count too (holds laid out on one to be captured).
 
     Returns:
-        (the holds, biggest first, named h1, h2, …; notes of what was left out and why).
+        (the holds, biggest first, named h1, h2, …; notes of what was left out and why). A bump that stands out over
+        TALL times its footprint's radius is left out. One with no sides (Hold.flat) is still returned: whether
+        that's a hold is the caller's to say, which knows what the panel is and what its capture marked.
     """
     import numpy as np
     V, F, owner = np.asarray(V, float), np.asarray(F, np.int64), np.asarray(owner)
@@ -311,6 +344,7 @@ def cut(V, F, panels: list[gymwall.Panel], owner, cams: list[dict] | None = None
         np.maximum.at(peaks, lab[lab >= 0], top[lab >= 0])
         fj, fi = ((cu[cand] - u0) / CELL).astype(np.int64), ((cv[cand] - v0) / CELL).astype(np.int64)
         wall = np.flatnonzero(owner == k)
+        slivers = 0
         for piece in np.argsort(-sizes).tolist():
             area = float(sizes[piece]) * CELL * CELL
             if area < AREA_MIN or peaks[piece] < PEAK_MIN:
@@ -346,6 +380,10 @@ def cut(V, F, panels: list[gymwall.Panel], owner, cams: list[dict] | None = None
                     lift = got
                     axis = (np.arange(n) - half) * CELL
                     H = np.where(H > 0, np.maximum(H - (lift[0] * axis[None, :] + lift[1] * axis[:, None] + lift[2]), 0.0), 0.0).astype(np.float32)
+            r_m = math.sqrt(float((H > H_MIN).sum()) * CELL * CELL / math.pi)       # as Hold has it
+            if r_m > 0 and float(H.max()) > TALL * r_m:
+                slivers += 1
+                continue
             near_it = gymwall.dilate(mine, 1)
             fi_l, fj_l = fi - i0, fj - j0
             inside = (fi_l >= 0) & (fi_l < mine.shape[0]) & (fj_l >= 0) & (fj_l < mine.shape[1])
@@ -365,6 +403,9 @@ def cut(V, F, panels: list[gymwall.Panel], owner, cams: list[dict] | None = None
                 tri = tri[:, ::-1]
             out.append(Hold("", k, at, pan.point(at[0], at[1], lift[2]), H, M, local, tri, seen, faces, pan.rough, lift[2], missing / (own_area + missing)))
             out[-1].S = seen_face[faces]
+        if slivers:
+            notes.append(f"panel {pan.id}: {slivers} bump(s) left out: each stands out over {TALL:g} times as far as its footprint's radius, "
+                         "so it's something else seen edge on (another wall, or what's on one), not a hold on this panel")
     out.sort(key=lambda hold: -hold.area)
     for i, hold in enumerate(out):
         hold.id = f"h{i + 1}"

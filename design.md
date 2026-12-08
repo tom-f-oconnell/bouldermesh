@@ -4142,8 +4142,22 @@ stands out from a panel is a hold or a volume (`holdlib.cut()`).
 - *Holds.* What's 6 mm or more out from a panel, in pieces of 3 cm² to 0.6 m² that reach 1 cm out somewhere, each
   measured from a plane fitted to the bare wall within 8 cm of it rather than from the panel's own. Floors are left out
   unless the capture was taken to add holds (they may be lying on one).
+- *Not every bump is a hold* (Dec 7). Of the first 44 entries of a real gym's library (The Post: six close-ups of a
+  hold or two each, and a capture of a board with the floor under it), its editor deleted 36. 20 of those were no
+  hold at all, and three rules now leave such bumps out; none of them touches the eight that were kept.
+
+  | A bump that | is | so | of the 36 |
+  |---|---|---|---|
+  | stands out over 4 times its footprint's radius (`holdlib.TALL`) | something else seen edge on: the next wall where two meet, a kickboard from the floor's side, a hold on another panel | `cut()` leaves it out | 10 (4.5 to 26 radii; the eight kept: 1.4 at most) |
+  | has under a tenth of its surface leaning 30° from the wall (`Hold.flat`) | a swell of the wall itself: a seam between two sheets, a fold in a mat | `gyms.run()` leaves it out, unless the phone marked it or it's on a board | 2 on walls, and 6 of those on floors (0 to 5% of their surface; the eight kept: 39% at least) |
+  | is on a floor, and the phone didn't mark it | a fold in a mat, or what's lying on one | `gyms.run()` leaves it out | 8 |
+
+  A board is spared the second rule because from across a room its low wooden holds are meshed as smooth as a seam:
+  52 of the TB1's 395 bumps in The Post's two captures of it would have gone, 15 of them well seen. The same holds
+  on a wall that's no board, seen from as far, would go: nothing in their shape tells them from a seam.
 - *Not handled.* Holds that touch (one bump: one hold); a hold on a volume too small to be a panel; curved walls
-  (they come out as many small panels, or none); holds thinner than 6 mm.
+  (they come out as many small panels, or none); holds thinner than 6 mm; a facet of the next wall too small to be a
+  panel, at the edge of a close-up (it's a bump with sides, as a volume's face is: one of the 36).
 
 **A hold is a picture of how far it stands out.** Seen square on, a bump on a flat wall is a height map (4 mm cells),
 and two sightings of one hold are the same map turned about the wall's normal and slid along it. `holdlib.align()`
@@ -4171,6 +4185,13 @@ GLB in its own frame (the wall at z = 0, +Z out, +Y up as first captured, metres
 saw it best), its colours, and every sighting with its turn. A hold seen under 35% is looked for but never added. A
 mesh looked over again gives the same entries: its sightings are taken out first, and entries nothing has seen any
 more go.
+
+*Beside a tapped hold* (Dec 7). A capture taken to add holds frames the holds that were tapped, and what else is in
+it is mostly cut off by its edge: 13 more of The Post's 36 deleted entries were such pieces (36 to 69% seen; the
+facet above is one). So there, a bump the phone didn't mark is looked for but becomes an entry of its own only if it's known
+all round (80% seen); it's still among the holds the apps ask for close-ups of. That would also have left out one of
+the eight kept (half a hold, 55% seen). What's left of the 36 is two whole small holds meshed too coarsely to be worth
+having (800 and 1,100 faces): nothing here judges a model's detail yet.
 
 **Sightings merged into one model** (`holdlib.merge()`, Dec 2). Each sighting's own piece is kept, turned and slid
 into its entry's frame (`holds/<entry>/<mesh>_<hold>.npz`), and the entry's model is made again from them whenever

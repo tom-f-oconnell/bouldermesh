@@ -12,7 +12,9 @@ and every gym's board of a kind has the same ones, so each board has one library
 [{project, mesh, lat, lng, at}], seen (who may see it: seen_by()), demo (a made-up one, with no captures: demogym.py)}].
 
 run() looks a capture's mesh over once it's made: its wall's panels, the holds on them, each hold's colour from its
-photos, and which library hold each is, adding those that are new. What it found is kept with the mesh, as RECORD:
+photos, and which library hold each is, adding those that are new. A bump isn't a hold if it's on a floor and its phone
+didn't mark it, or if it has no sides (holdlib.Hold.flat: a swell of the wall), unless it's marked or on a board. What
+it found is kept with the mesh, as RECORD:
 
     v, gym, mesh, project, made, metres_per_unit
     panels     [gymwall's panel, in the mesh's frame scaled to metres]
@@ -48,7 +50,8 @@ VERSION = 3             # 2: a close-up's wall is a panel (gymwall.least_area())
 INDEX = "index.json"
 RECORD = "gymholds.json"
 RADIUS_M = 402.0        # a quarter of a mile: gym captures this near a gym are of it (the admin page's gyms.radius_m)
-SEEN_LEAST = 0.35       # a hold with less of it seen than this is looked for in the library, but isn't added to it
+SEEN_LEAST = 0.35       # a hold with less of it seen than this is looked for in the library, but isn't added to it (nor, in a capture taken
+                        # to add holds, one its phone didn't mark that isn't known all round: holdlib.FULL)
 MARK_M = 0.08           # a hold the phone marked is the bump within this of it (or within the bump's own reach)
 LOCATE_PHOTOS = 10      # photos of a capture placed against another's mesh, at most, to tie the two
 LOCATE_LEAST = 4        # and how many have to be placed
@@ -502,14 +505,15 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
         log=None, now: float | None = None, replaces: list[str] | None = None, prior: list[gymwall.Panel] | None = None, untrusted: str | None = None,
         may_merge=None, board: dict | None = None, boards: list[dict] | None = None, boards_dir: Path | None = None) -> dict:
     """Look a gym capture's mesh over: its panels, its holds, and which library holds they are. The library takes those
-    that are new to it (seen well enough: SEEN_LEAST), and what the mesh gave it before is left out first, so a mesh
-    looked over again changes nothing: its holds are the entries they were.
+    that are new to it (seen well enough: SEEN_LEAST; in a capture taken to add holds, one its phone didn't mark only
+    if it's known all round), and what the mesh gave it before is left out first, so a mesh looked over again changes
+    nothing: its holds are the entries they were.
 
     Args:
         mesh_dir: the mesh's folder. gym_dir: its gym's. metres_per_unit: its size (the phone's tracking's).
         cams: its cameras.json. photos: its photos' folder, for the holds' colours.
         marked: the holds its phone found or had marked, [{id, p}] in the mesh's coordinates.
-        floors: holds lying on a floor count (a capture taken to add holds).
+        floors: holds lying on a floor count (a capture taken to add holds): those its phone marked.
         ties: other meshes of the gym it's tied to (kept with what's found, for the gym's walls).
         replaces: older meshes of the same capture: what they gave the library goes, as this one's holds are theirs.
         untrusted: why the mesh isn't to be believed, if it isn't (its model check failed): then nothing of it is
@@ -597,6 +601,15 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
                 found_board = {**b, "matched": n, "of": len(sample)}
                 break
     on_board = board_panels(panels, holds) if board and holds else set()
+    # not every bump is a hold: on a floor only what the phone marked is (a mat has folds, and things lie on it), and a
+    # swell with no sides is the wall itself (holdlib.Hold.flat), unless it's marked or on a board
+    floor_bumps = [h for h in holds if h.id not in name_of and panels[h.panel].kind == "floor"]
+    swells = [h for h in holds if h.id not in name_of and panels[h.panel].kind != "floor" and h.panel not in on_board and h.flat]
+    if floor_bumps or swells:
+        gone = {h.id for h in floor_bumps + swells}
+        holds = [h for h in holds if h.id not in gone]
+        notes.append(f"{len(gone)} bump(s) left out as no hold: {len(swells)} with no sides (a swell of the wall itself), "
+                     f"{len(floor_bumps)} on a floor that its phone didn't mark")
     rows = []
     for h in sorted(holds, key=lambda h: -h.seen):      # the best seen first: of two of one shape, it's the model
         pan = panels[h.panel]
@@ -605,7 +618,10 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
                "seen": round(h.seen, 3), "open": round(h.open, 3), "kind": h.kind, "marked": name_of.get(h.id), **({"phone": phone[h.id]} if h.id in phone else {}),
                "colour": {"lab": h.lab, "rgb": holdlib.lab_to_hex(h.lab), "name": holdlib.colour_name(h.lab)} if h.lab else None}
         into = blibs[board["id"]] if h.panel in on_board else lib
-        took = into.take(h, mesh, project, now, add=h.seen >= SEEN_LEAST)
+        # a capture taken to add holds frames those its phone marked: a bump beside them is cut off by the capture's
+        # edge as often as not, and is an entry of its own only if it's known all round
+        whole = not floors or h.id in name_of or h.panel in on_board or h.seen >= holdlib.FULL
+        took = into.take(h, mesh, project, now, add=h.seen >= SEEN_LEAST and whole)
         got: dict = {"lib": None, "new": False, "full": False, "filled": False}
         if took:
             entry = next(e for e in into.holds if e["id"] == took["lib"])
