@@ -10,11 +10,11 @@ object CaptureGuide {
     /** What Settings' Steady says, in both apps: how still the phone has to be for a photo, in every kind of capture. */
     const val STEADY = "How still the phone has to be for a photo, in every kind of capture: relaxed to begin with, strict for " +
         "the sharpest photos where holding still is easy, off for at once."
-    /** What Settings says of the arrow and of where photos were taken, in both apps, with each one's words on and off. */
-    fun arrowLabel(on: Boolean) = if (on) "Arrow to what's asked for next: on" else "Arrow to what's asked for next: off"
+    /** What Settings says of hints and of where photos were taken, in both apps, with each one's words on and off. */
+    fun hintsLabel(on: Boolean) = if (on) "Hints on where to go next: on" else "Hints on where to go next: off"
     fun camerasLabel(on: Boolean) = if (on) "Where photos were taken: shown" else "Where photos were taken: hidden"
-    const val SHOWN = "The arrow points the way to turn when what's asked for next is out of the picture; the words at the top " +
-        "still say what to do. Where photos were taken: a small camera outline in the air at each kept photo's place, opening " +
+    const val SHOWN = "Hints: the arrow pointing the way to turn, and the words at the top saying where to go (turn, nearer, " +
+        "further back, round the side). Off, you go where you like; Hold still, Done and what a photo lacked are still said. Where photos were taken: a small camera outline in the air at each kept photo's place, opening " +
         "the way it looked, fainter where the phone lost its place since; those right by the phone are left out."
 
     /**

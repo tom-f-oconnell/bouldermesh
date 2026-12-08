@@ -238,7 +238,7 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
         steadiness = Steadiness.of(this@CaptureController.app.store.steadiness) }, set, app.store.anonFirst,
         app.store.levelLimit, app.store.levelTilts, gym = gym && mesh == null && sweep == null,
         panorama = !(gym && mesh == null) || app.store.gymPanorama, sceneryOn = !(gym && mesh == null) || app.store.gymScenery, holds = holds && mesh == null, sweep = sweep).apply { onSettings = { limit, tilts -> this@CaptureController.app.store.levelLimit = limit; this@CaptureController.app.store.levelTilts = tilts }
-            showCameras = this@CaptureController.app.store.shotCameras }
+            showCameras = this@CaptureController.app.store.shotCameras; showHints = this@CaptureController.app.store.moveHints }
     private val gymOn = flow.isGym
     private val holdFinder: HoldFinder? = if (gymOn) HoldFinder.load() else null      // B, where the app has the model
     init { flow.gymModel = holdFinder != null }
@@ -279,7 +279,7 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
         if (plan != null) fetchLocatePack(app.store, app.api, plan.mesh)
     }
     private val sounds = Sounds()
-    private val dingKept = app.store.dingKept; private val tickSame = app.store.tickSame; private val arrowOn = app.store.turnArrow
+    private val dingKept = app.store.dingKept; private val tickSame = app.store.tickSame
     private val arSession = flow.arBase ?: ("a" + (100000..999999).random())
     private val sceneView = ARSCNView()
     private val scene = SCNScene()
@@ -941,7 +941,7 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
         readings.hidden = redo == null && !(now.phase == Phase.CAPTURE && now.sensors.isNotEmpty())
         // which way to turn, when what's wanted is out of the picture
         val turn = (now.phase == Phase.CAPTURE || now.phase == Phase.SCENERY) && hypot(now.turnX, now.turnY) > 0.3
-        arrow.hidden = !turn || !arrowOn
+        arrow.hidden = !turn
         flash.hidden = !now.flash
         if (turn) arrow.transform = CGAffineTransformMakeRotation(atan2(-now.turnY, now.turnX))     // the screen's y runs down
         val want = "${now.phase}/${now.auto}/${now.steadiness}/${now.canSkip}/${now.reach}/${now.canCard}/${now.card}/${now.askMore}/${now.scenery > 0}/${now.marking}/${now.guided}/${now.pairs > 0}/${now.kept > 0}/${now.waiting}/${now.ring}/${now.canUnmark}/${now.downNote.isNotEmpty()}/${now.turnAgain}/${now.level?.canLooser}/${now.level?.canStricter}/${now.gym?.copy(holds = 0, done = 0, known = 0)}"

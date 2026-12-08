@@ -145,6 +145,27 @@ class FlowTest {
         flow.frame(pose, true, 0.0, 0.004, 5.2, 90).let { assertTrue(it.seen == null && it.ui.locate == null) }
     }
 
+    @Test fun hintsOffLeaveOutWhereToGo() {
+        fun capturing(hints: Boolean): CaptureFlow {
+            val flow = CaptureFlow(CaptureSession(TestWorld.plan(), TestWorld.guide(), "f1", "test", "a phone", 0.0)).apply { showHints = hints }
+            flow.skipLevel()
+            val eye = truth.apply(Vec3(0.0, 1.5, 4.0))
+            val pose = TestWorld.look(eye, truth.apply(Vec3(0.0, 1.5, 0.0)))
+            val ghost = assertNotNull(flow.frame(pose, true, 0.0, 0.004, 0.1, 90).guide)
+            for (spot in listOf(Vec3(-1.0, 0.5, 0.0), Vec3(1.2, 2.0, 0.0))) { flow.tap(eye, (ghost.apply(spot) - eye).unit()) { null }; flow.tap(eye, pose.forward) { truth.apply(spot) } }
+            flow.confirmFit()
+            assertEquals(Phase.CAPTURE, flow.phase)
+            return flow
+        }
+        // looking away from the wall: told to turn, with the arrow; or, with hints off, neither
+        val eye = truth.apply(Vec3(0.0, 1.5, 4.0))
+        val away = TestWorld.look(eye, truth.apply(Vec3(0.0, 1.5, 9.0)))
+        val on = capturing(true).frame(away, true, 0.0, 0.004, 1.0, 90).ui
+        assertTrue(kotlin.math.hypot(on.turnX, on.turnY) > 0.3 && on.text != CaptureFlow.QUIET_AUTO, on.text)
+        val off = capturing(false).frame(away, true, 0.0, 0.004, 1.0, 90).ui
+        assertTrue(off.turnX == 0.0 && off.turnY == 0.0 && off.text == CaptureFlow.QUIET_AUTO, off.text)
+    }
+
     @Test fun fromTheSmallModelToPhotos() {
         val flow = CaptureFlow(CaptureSession(TestWorld.plan(), TestWorld.guide(), "f1", "test", "a phone", 0.0))
         var clock = 0.0

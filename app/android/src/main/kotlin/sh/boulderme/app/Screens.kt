@@ -545,7 +545,7 @@ fun SettingsScreen(a: MainActivity, go: (Screen) -> Unit) {
     var units by remember { mutableStateOf(Units.Choice.of(a.store.units)) }
     var fullFailed by remember { mutableStateOf(a.store.fullPhotosFailed) }
     var tickSame by remember { mutableStateOf(a.store.tickSame) }
-    var turnArrow by remember { mutableStateOf(a.store.turnArrow) }
+    var moveHints by remember { mutableStateOf(a.store.moveHints) }
     var shotCameras by remember { mutableStateOf(a.store.shotCameras) }
     var gymPanorama by remember { mutableStateOf(a.store.gymPanorama) }
     var gymScenery by remember { mutableStateOf(a.store.gymScenery) }
@@ -609,7 +609,7 @@ fun SettingsScreen(a: MainActivity, go: (Screen) -> Unit) {
         TextButton(onClick = { steady = steady.next(); a.store.steadiness = steady.key }) { Text("Steady: ${steady.key}") }
         Text(CaptureGuide.STEADY, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Section("Drawn over the camera")
-        TextButton(onClick = { turnArrow = !turnArrow; a.store.turnArrow = turnArrow }) { Text(CaptureGuide.arrowLabel(turnArrow)) }
+        TextButton(onClick = { moveHints = !moveHints; a.store.moveHints = moveHints }) { Text(CaptureGuide.hintsLabel(moveHints)) }
         TextButton(onClick = { shotCameras = !shotCameras; a.store.shotCameras = shotCameras }) { Text(CaptureGuide.camerasLabel(shotCameras)) }
         Text(CaptureGuide.SHOWN, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Section("Sounds while capturing")

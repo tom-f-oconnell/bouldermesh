@@ -189,7 +189,7 @@ data class LevelUi(val faced: List<Int>, val facing: Int, val wobbleNow: Double,
  *
  * @param shoot take a photo now, and hand it to shot() (or say noShot() if it couldn't be taken).
  */
-class FlowOut(val ui: CaptureUi, val guide: Similarity?, val solid: Boolean, val alpha: Float, val levels: IntArray?, val markers: List<Marker>, val shoot: Boolean,
+class FlowOut(var ui: CaptureUi, val guide: Similarity?, val solid: Boolean, val alpha: Float, val levels: IntArray?, val markers: List<Marker>, val shoot: Boolean,
               val still: Boolean = false,      // the photo to take is a full-size still, where the phone can: of a hold wanted in detail
               val card: Boolean = false,       // and it's the one with a card in it: say so in shot() (ShotIn.card)
               val grab: String? = null,        // keep this frame, as the tracking has it, for the scenery ("walk" or "pano"): hand it to scenery();
@@ -292,6 +292,12 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
     var canLocate = false
     /** Whether to draw where the kept photos were taken from (FlowOut.cameras): Settings' "Where photos were taken". */
     var showCameras = true
+    /**
+     * Whether to say where to go next while photos are taken (Settings' "Hints on where to go next"): the arrow and the
+     * words for turning, moving nearer or further and walking round. Off, those words are a plain line instead; the
+     * rest (hold still, done, what a photo lacked) is said either way.
+     */
+    var showHints = true
     private val cameras = ShotCameras()
     /** The owner's test of lining up by itself (Settings' debug tools): it keeps trying, and asks for no taps. */
     var locateTest = false
@@ -1086,6 +1092,9 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
             spanFrom = t; spanFrames = 0; spanGap = 0.0; spanLost = 0
         }
         val out = frameAt(pose, tracking, gyroRadS, exposureS, t, uprightDeg, accel, sensorOrientation, stillLens)
+        val moving = lastHint?.takeIf { it.kind in MOVING && (phase == Phase.CAPTURE || phase == Phase.SCENERY) }
+        if (!showHints && moving != null) out.ui = out.ui.copy(turnX = 0.0, turnY = 0.0, text = if (out.ui.text != moving.text) out.ui.text
+            else if (phase == Phase.SCENERY) QUIET_SCENERY else if (out.ui.auto) QUIET_AUTO else QUIET_TAKE)
         if (showCameras && phase == Phase.CAPTURE) out.cameras = cameras.of(session.taken, block, firstSpell, if (tracking) pose.centre else null)
         if (tracking != saidTracking) { event("tracking", "on" to tracking); trace("tracking", "on" to tracking, "phase" to phase.name); saidTracking = tracking }
         val h = lastHint
@@ -1414,6 +1423,11 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
     }
 
     companion object {
+        /** Hints that say where to go: what showHints off leaves out. */
+        val MOVING = setOf(Hint.Kind.TURN, Hint.Kind.CLOSER, Hint.Kind.BACK, Hint.Kind.FACE, Hint.Kind.ANGLE, Hint.Kind.EDGE, Hint.Kind.GO)
+        const val QUIET_AUTO = "Photos are taken by themselves as you hold still somewhere new"
+        const val QUIET_TAKE = "Press Take for a photo"
+        const val QUIET_SCENERY = "Walk slowly round the rock for the scenery"
         const val GHOST_ACROSS_M = 0.6      // how big the small model is drawn
         const val ALIGN = "align"           // a Marker's kind: a spot tapped to line the mesh up (a white cross, unlike any hold)
         const val MODEL_HOLD = "model_hold" // and a hold on the small model: its role's colour alone

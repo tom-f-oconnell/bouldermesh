@@ -442,7 +442,7 @@ class Settings(private val app: App) : Form("Settings") {
         button("Steady: ${Steadiness.of(app.store.steadiness).key}", Look.PLAIN) { app.store.steadiness = Steadiness.of(app.store.steadiness).next().key; rebuild() }
         text(CaptureGuide.STEADY)
         section("Drawn over the camera")
-        button(CaptureGuide.arrowLabel(app.store.turnArrow), Look.PLAIN) { app.store.turnArrow = !app.store.turnArrow; rebuild() }
+        button(CaptureGuide.hintsLabel(app.store.moveHints), Look.PLAIN) { app.store.moveHints = !app.store.moveHints; rebuild() }
         button(CaptureGuide.camerasLabel(app.store.shotCameras), Look.PLAIN) { app.store.shotCameras = !app.store.shotCameras; rebuild() }
         text(CaptureGuide.SHOWN)
         section("Sounds while capturing")
