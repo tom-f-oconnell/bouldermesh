@@ -39,4 +39,8 @@
   codestamp; print(codestamp.of('found'), codestamp.of('body'), codestamp.also('seen'))"` before editing), so the owner
   isn't shown them as old. The third is of the looking at a body's frames (`body.looking()`: `observe()`, `Sam`, and
   `Rock`, which the solve uses too), and goes in `SAME["seen"]` the same way: bodies are made again without their videos
-  or SAM only from what was kept by looking code that counts as now's.
+  or SAM only from what was kept by looking code that counts as now's. They're reached by name through helpers in other
+  modules too (meshclean.py, geometry and video reading), so run `./venv/bin/python tests/test_codestamp.py` before
+  committing any change under `backend/`: it fails when one of the three has moved from what it holds (`PINNED`), and
+  says what to do. 9dc4160 moved all three with an argument added to `meshclean._read_glb()`, and its deploy set every
+  video's beta to be found again (Dec 8, 2026).

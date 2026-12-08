@@ -79,4 +79,13 @@ assert not codestamp.current("seen", "0123456789ab") and not codestamp.current("
 for module, name in codestamp.STEPS.values():
     if (module, name) != ("body", "make"):      # a body's own keeps the looking's with what its frames showed
         assert not any(k in ("codestamp.ALSO", "codestamp.also") for k in codestamp.reached(module, name)), (module, name)
+# the costly steps' fingerprints as they stood at the last change to what they make: one that has moved made what's on
+# the server old (9dc4160's argument for meshclean._read_glb(), which every step reaches, set 2,384 videos' beta to be
+# found again at its deploy, Dec 8, 2026), so whoever moved it says here whether that was meant
+PINNED = {"found": "faf22e56310c", "body": "30bf379c4864", "seen": "397410434c77"}
+now = {"found": codestamp.of("found"), "body": codestamp.of("body"), "seen": codestamp.also("seen")}
+moved = {k: f"{PINNED[k]} -> {v}" for k, v in now.items() if v != PINNED[k]}
+assert not moved, (f"fingerprints moved: {moved}. If the change (yours, or another's uncommitted one in this checkout) can't change what that step "
+                   "makes, add the earlier fingerprint to codestamp.SAME; if it can, every video's beta or every body is made again once "
+                   "deployed, which the owner should hear of. Either way, set PINNED here to now's, in the same commit.")
 print("ALL CODESTAMP TESTS PASSED")

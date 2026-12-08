@@ -2618,7 +2618,9 @@ way for a change that can't change what's made (a refactor, a log line): then th
 `codestamp.SAME`, in the same commit, so nothing is made again for it. Left out, it costs days of the machines: on
 Dec 8, 2026 an argument added to `meshclean._read_glb()`, which every step reaches, set all 2,384 videos' beta to be
 found again at the next deploy. Once the fingerprint is in `SAME`, a mesh already queued for videos that no longer
-want it is let go of at the next start (`again_let_go()`), done as it was, so its bodies wait for nothing.
+want it is let go of at the next start (`again_let_go()`), done as it was, so its bodies wait for nothing. Against
+its happening again, `tests/test_codestamp.py` holds the fingerprints of beta found, bodies and the looking as they
+stand (`PINNED`) and fails when one has moved, until whoever moved it says there whether that was meant.
 
 
 ## How big a boulder is (`backend/scale.py`)
