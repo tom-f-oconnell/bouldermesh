@@ -15,7 +15,8 @@ object CaptureGuide {
     fun camerasLabel(on: Boolean) = if (on) "Where photos were taken: shown" else "Where photos were taken: hidden"
     const val SHOWN = "Hints: the arrow pointing the way to turn, and the words at the top saying where to go (turn, nearer, " +
         "further back, round the side). Off, you go where you like; Hold still, Done and what a photo lacked are still said. Where photos were taken: a small camera outline in the air at each kept photo's place, opening " +
-        "the way it looked, fainter where the phone lost its place since; those right by the phone are left out."
+        "the way it looked, fainter where the phone lost its place since; and in grey, the mesh's own photos, once it's lined " +
+        "up. Those right by the phone are left out."
 
     /**
      * A kind of capture, each with its own steps and its own "Don't show again" (`key`). A gym climb's holds are always

@@ -44,4 +44,23 @@ class ShotCamerasTest {
         // from the first spell on, with no phone tracked: all four kept
         assertEquals(4 * perCamera, c.of(shots, 3, 1, null).corners)
     }
+
+    @Test
+    fun theMeshsOwnAreGreyWhereTheFitPutsThem() {
+        val c = ShotCameras()
+        val earlier = listOf(PlacedCamera(listOf(0.0, 1.0, 2.0), listOf(0.0, 0.0, -1.0)), PlacedCamera(listOf(1.0, 1.0, 2.0), listOf(0.0, 0.0, -1.0)))
+        assertEquals(0, c.of(emptyList(), 1, 1, null, earlier, null).corners, "no fit: nowhere to put them")
+        val fit = Similarity(2.0, Quat.IDENTITY, Vec3(10.0, 0.0, 0.0))
+        val d = c.of(emptyList(), 1, 1, null, earlier, fit)
+        assertEquals(2 * 8 * 12, d.corners)
+        assertTrue(d.rgba.toList().chunked(4).all { it == ShotCameras.MESH.toList() })
+        // the first's point, where the fit puts it (10, 2, 4), and opening the way it looked (-z), upright
+        val outline = ShotCameras.outline(Vec3(10.0, 2.0, 4.0), Quat.IDENTITY, null)
+        val xs = (0 until d.corners).map { d.xyz[3 * it].toDouble() }; val zs = (0 until d.corners).map { d.xyz[3 * it + 2].toDouble() }
+        assertTrue(xs.minOrNull()!! > 9.9 && zs.maxOrNull()!! < 4.01 && zs.minOrNull()!! < 4.0 - 0.9 * ShotCameras.DEPTH_M, "$outline")
+        // the phone at one: it's left out; the fit tightened: drawn again
+        assertEquals(8 * 12, c.of(emptyList(), 1, 1, Vec3(10.0, 2.0, 4.1), earlier, fit).corners)
+        val moved = c.of(emptyList(), 1, 1, Vec3(10.0, 2.0, 4.1), earlier, fit.copy(shift = Vec3(10.0, 0.0, 0.1)))
+        assertTrue(moved.version > d.version + 1)
+    }
 }
