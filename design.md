@@ -2607,7 +2607,8 @@ contact where a limb visibly moves. To check a change to beta against these vide
 ### What older code made (`backend/codestamp.py`)
 
 Each step of beta keeps a fingerprint of the code that made it: beta found in a video (`analyse_video()`), its holds
-grouped (`regroup()`), a mesh's lines (`betalines.make()`), a go's body (`body.make()`). The fingerprint hashes the
+grouped (`regroup()`), a mesh's lines (`betalines.make()`), a go's body (`body.make()`); and what a body's frames
+showed keeps one of the looking alone (`ALSO`, not a step: every step's fingerprint takes in `STEPS`). The fingerprint hashes the
 step's function and all it reaches by name in `backend/`, without comments or docstrings, so it changes with any
 change that could change what's made, VERSION raised or not. Grouping and lines are made again on their own once
 theirs changes (it's in their keys); beta found and bodies aren't, being costly, but the owner sees an "old" tag on
@@ -3209,10 +3210,12 @@ experiment (Dec 2-3, 2026, ten tries on the Dev tab, on Swing Dance's Sierra Bla
   from 34 of 155 to 16 of 136 (roof) and 23 of 140 to 12 of 134 (Sierra Blair).
 - **Toes in the air.** A foot on a hold whose toe or heel point scores under 0.5 and whose ray passes more than 6 cm from
   the rock within 40 cm of the foot's other points is left free: tracker errors (toes on the calf) and points past a lip.
-- **Hands.** SAM's hand carried by the turn taking SAM's forearm and elbow's inside onto the solved ones, which keeps
-  SAM's wrist angles (put on as the camera saw it, 54 of 190 hands bent past a wrist's limits; this way, 2). A hand on a
-  hold is then turned about the wrist and its fingers curled so the four fingertips touch the rock: off it by 0.7 cm at
-  the median, from 4.6.
+- **Hands.** SAM's hand on the solved wrist, turned as the camera saw it. A hand on a hold is then turned about the
+  wrist and its fingers curled so the four fingertips touch the rock, within a wrist's limits and at a cost for moving
+  its points across the picture (`HAND_SEEN_W`). Of 57 hands RTMPose's hand model was sure of (80 px or more, 10 goes,
+  Dec 7), the hand shown agrees with it in 63%, its fingertips a median 1.1 cm off the rock; SAM's own hand agrees in
+  88%. Until then the hand was carried by the turn taking SAM's forearm and elbow's inside onto the solved ones, which
+  kept SAM's wrist angles but agreed with the hand model in 16%.
 - **Feet.** Toe, heel (down), heel hook (heel on, ankle above the knee), toe hook (toes on, the top of the foot to the
   rock), flat; both toe hooks are a double toe hook, or a bat hang with no hand on.
 - **Contacts beta missed.** Beta has a hand or foot on only where it found a hold, so bodies were solved with limbs
@@ -3233,6 +3236,21 @@ its lines; every shown go only when asked (the admin page), after everything els
 the mesh's metres a unit and VERSION, so beta found again (its goes' times moving) or a new size makes it again, and
 lines that stop showing a go let its body go. The GPU part (frames, cameras, SAM) runs for all of a job's goes in one
 turn of the GPU, then the solves (about 8 CPU-seconds a frame) four at a time on the CPU.
+
+**Made again without the GPU.** Beside each go's body is what its frames showed (`sam-<key>.json.gz`, about 300 KB):
+each frame's SAM body and own camera, the costly part. A body made again for a change to what comes after them (the
+solve, hands, feet, contacts, the climber's size) is made from that, on a machine but with no video sent and SAM not
+loaded (`body.rebuild()`, a `seen` go of `make()`). The server asks for it so (`bodies_seen()`) where:
+
+- beta's poses of the video are the ones the body was made from (`poses_hash()`), and
+- the code that looked is as now's: a fingerprint of `observe()` and `Sam` (`codestamp.ALSO`'s "seen"), kept in the
+  record and in the mesh's `body.json`.
+
+Otherwise it's made with its video and SAM as before, as is one a machine couldn't make so (its `no_seen`): that isn't
+a failure of the go. Run by the code that made them (95d65ea), it gave 4 of the server's bodies back to within 3 mm.
+
+Every body was made again from Dec 8, 2026, at the owner's word (`codestamp.SAME`'s bodies emptied), for the hands as
+the camera saw them, `kept()` and `found()`: 717 goes then, 106 of them with what their frames showed.
 
 **SAM 3D Body's weights** are gated by Meta on Hugging Face (they screen who gets them, for trade controls), and the
 licence allows passing them on with a copy of it. So they aren't in the public image: the server hands them, with the

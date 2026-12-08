@@ -14312,11 +14312,31 @@ def bodies_refound(mid: str, made: dict, record: dict | None = None) -> set[str]
     return {k for k, g in older.items() if (poses_hash(mid, g["url"]) != g["poses"] if g.get("poses") else g["url"] in current)}
 
 
+def bodies_seen(mid: str, goes: list[dict], made: dict | None = None) -> set[str]:
+    """The keys of those of a mesh's goes whose bodies can be made again without their videos or SAM (body.rebuild(),
+    a `seen` go of body.make()): made already (made: its record's goes of body.VERSION, read if not given), what its
+    frames showed then is beside the mesh (body.SEEN_FILE), the looking code it's of is as now's (codestamp's "seen";
+    one kept before they said is body.SEEN_FIRST's), beta's poses of its video are the ones it was made from
+    (poses_hash()), and it hasn't failed to be made so (no_seen). For a change to what's done after the looking: the
+    solve, the hands, the feet, the climber's size."""
+    import codestamp
+    if made is None:
+        made = {k: g for k, g in ((body_mod.load(MESHES / mid) or {}).get("goes") or {}).items() if g.get("version", 1) == body_mod.VERSION}
+    out = set()
+    for g in goes:
+        had = made.get(g["key"])
+        if had and had.get("poses") and not had.get("no_seen") and codestamp.current("seen", had.get("seen") or body_mod.SEEN_FIRST) \
+                and had["poses"] == poses_hash(mid, g["url"]) and (MESHES / mid / body_mod.SEEN_FILE.format(key=g["key"])).is_file():
+            out.add(g["key"])
+    return out
+
+
 def body_again_step() -> dict:
     """Queue the bodies of meshes with goes to make (bodies_to_make()): none made, or with bodies.again_old made by
     older code; those someone's looking at first, then newest first; asking the backup for their videos, as there's
     room, for AGAIN_MESHES meshes at a time (a body is made only with its video here, so one whose video was sent to
-    the backup was never made before Dec 6). Returns {asked, queued}."""
+    the backup was never made before Dec 6; one made again from what its frames showed, bodies_seen(), needs no
+    video). Returns {asked, queued}."""
     did = {"asked": 0, "queued": 0}
     if settings().get("bodies.paused") or body_ready() or _draining or _stopping:
         _body_again["todo"] = None
@@ -14334,8 +14354,9 @@ def body_again_step() -> dict:
         old = bodies_to_make(mid)
         if not old:
             continue
-        away = {g["url"] for g in old if not youtube_mod.cached(g["url"])}
-        did["queued"] += queue_body(mid)        # those whose videos are here
+        seen = bodies_seen(mid, old)
+        away = {g["url"] for g in old if g["key"] not in seen and not youtube_mod.cached(g["url"])}
+        did["queued"] += queue_body(mid)        # those whose videos are here, or that need none
         away = {u for u in away if video_in_backup(u)}      # one in neither stays as it is
         if not away:
             if mid in _body_busy:
@@ -15421,7 +15442,8 @@ def body_wanted(mid: str, every: bool | None = None) -> list[dict]:
     """The goes of a mesh whose bodies are to be made: those body_goes() gives that it hasn't made (under body.py's
     VERSION: an older one's is kept, and shown, until it's made again) or failed to make, and whose videos are here;
     and those made with a climber's size off by more than body.SIZE_AGAIN from the scale step's (body.go_size()), or
-    with bodies.again_old by older code (codestamp), made again in place."""
+    with bodies.again_old by older code (codestamp), made again in place: with their videos here too, or without them
+    where what their frames showed is kept (bodies_seen())."""
     if mid in _body_failed:
         return []
     record = body_mod.load(MESHES / mid) or {}
@@ -15435,7 +15457,8 @@ def body_wanted(mid: str, every: bool | None = None) -> list[dict]:
         off |= {g["key"] for g in goes if g["key"] in made and g["key"] not in (record.get("failed") or {})
                 and not codestamp.current("body", made[g["key"]].get("code"))}
     off |= bodies_refound(mid, made) - set(record.get("failed") or {})     # beta found again, with other poses: made again in place
-    return [g for g in goes if (g["key"] not in have or g["key"] in off) and youtube_mod.cached(g["url"])]
+    seen = bodies_seen(mid, [g for g in goes if g["key"] in off], made)
+    return [g for g in goes if (g["key"] not in have or g["key"] in off) and (g["key"] in seen or youtube_mod.cached(g["url"]))]
 
 
 def queue_body(mid: str, every: bool = False, soon: bool = False) -> bool:
@@ -15528,13 +15551,17 @@ def take_body(out: Path, mid: str, goes: list[dict]) -> dict:
         body_set_aside(d, d / body_mod.GO_FILE.format(key=k))       # made again in place: the one it replaces kept a while
         os.replace(out / body_mod.GO_FILE.format(key=k), d / body_mod.GO_FILE.format(key=k))
         seen = body_mod.SEEN_FILE.format(key=k)
-        body_set_aside(d, d / seen)
-        if (out / seen).is_file():
-            os.replace(out / seen, d / seen)
+        if not asked[k].get("seen"):        # one it was made again from stays as it is
+            body_set_aside(d, d / seen)
+            if (out / seen).is_file():
+                os.replace(out / seen, d / seen)
         record["goes"][k] = {**info, "made": time.time(), "version": body_mod.VERSION, "url": go["url"], "grips": go.get("grips") or [],
                              "size": go.get("size"), "code": go.get("code"), "poses": poses_hash(mid, go["url"])}
+    unseen = {k: str(v)[:300] for k, v in (back.get("failed") or {}).items() if k in asked and asked[k].get("seen") and k in record["goes"]}
+    for k, why in unseen.items():       # not made again from what its frames showed: with its video and SAM next, not failed
+        record["goes"][k] = {**record["goes"][k], "no_seen": why}
     record["failed"] = {**{k: v for k, v in (record.get("failed") or {}).items() if k not in (back.get("goes") or {})},     # made now
-                        **{k: str(v)[:300] for k, v in (back.get("failed") or {}).items() if k in asked}}
+                        **{k: str(v)[:300] for k, v in (back.get("failed") or {}).items() if k in asked and k not in unseen}}
     body_tidy(mid, record)
     for k, g in asked.items():      # full-size clips of each hand's taking a hold, for its hands to be seen closely
         made = record["goes"].get(k)
@@ -15637,9 +15664,12 @@ def body_set_aside(d: Path, f: Path) -> None:
 
 def run_body(mid: str) -> bool:
     """Make a mesh's bodies (body.py) on a machine that connects here (remote_job.py --task body): given the mesh's own
-    files, the goes' videos from the cache, and which goes. Said in body.log beside it. Returns whether to try again
+    files, the goes' videos from the cache, and which goes; a go made again from what its frames showed (bodies_seen())
+    is given that in place of its video, and marked `seen`. Said in body.log beside it. Returns whether to try again
     later (no machine could take it)."""
     goes = body_wanted(mid)
+    seen = bodies_seen(mid, goes)
+    goes = [{**g, "seen": True} if g["key"] in seen else g for g in goes]
     m = q("SELECT source FROM meshes WHERE id=?", mid, one=True)
     if not goes or not m or not (m["source"] or "").startswith("project:"):
         return False
@@ -15648,16 +15678,22 @@ def run_body(mid: str) -> bool:
     def log(line: str) -> None:
         with open(mesh_dir / "body.log", "a") as f:
             f.write(line.rstrip() + "\n")
-    log(f"-- {time.strftime('%Y-%m-%d %H:%M')}: the climber's body through {plural(len(goes), 'go', 'goes')}")
+    log(f"-- {time.strftime('%Y-%m-%d %H:%M')}: the climber's body through {plural(len(goes), 'go', 'goes')}"
+        + (f", {len(seen)} of them made again from what their frames showed, without their videos or SAM" if seen else ""))
     files = {k: f for k, f in mesh_inputs(mid, pid, []).items() if not k.startswith("mesh/body")}     # not the bodies it has
+    for g in goes:
+        if g.get("seen"):
+            files[f"mesh/{body_mod.SEEN_FILE.format(key=g['key'])}"] = mesh_dir / body_mod.SEEN_FILE.format(key=g["key"])
     names = {}
-    for url in dict.fromkeys(g["url"] for g in goes):
+    for url in dict.fromkeys(g["url"] for g in goes if not g.get("seen")):
         src = youtube_mod.cached(url)
         if src:
             names[url] = f"{youtube_mod.cache_key(url) or src.stem}{src.suffix}"
             files[f"videos/{names[url]}"] = src
-    goes = [g for g in goes if g["url"] in names]
+    goes = [g for g in goes if g.get("seen") or g["url"] in names]
     for g in goes:      # their full-size clips, about each hold's taking
+        if g.get("seen"):
+            continue
         here = {f"{youtube_mod.video_id(g['url'])}/{p.name}": p for _, _, p in full_clips(youtube_mod.video_id(g["url"]) or "")}
         for _, _, name in g.get("clips") or []:
             if name in here:
@@ -15675,10 +15711,12 @@ def run_body(mid: str) -> bool:
         record = take_body(back / "out", mid, goes)
     finally:
         shutil.rmtree(back, ignore_errors=True)
-    made = sum(1 for g in goes if g["key"] in record["goes"])
+    unseen = [record["goes"][g["key"]]["no_seen"] for g in goes if g.get("seen") and (record["goes"].get(g["key"]) or {}).get("no_seen")]
+    made = sum(1 for g in goes if g["key"] in record["goes"]) - len(unseen)
     failed = [record["failed"][g["key"]] for g in goes if g["key"] in record["failed"]]
-    gone = len(goes) - made - len(failed)      # body_tidy() let go of them: the mesh's size or lines changed meanwhile
+    gone = len(goes) - made - len(failed) - len(unseen)      # body_tidy() let go of them: the mesh's size or lines changed meanwhile
     log(f"made {made} of {len(goes)}" + (f"; failed: {', '.join(failed)}" if failed else "")
+        + (f"; {len(unseen)} not from what their frames showed ({', '.join(unseen)}): with their videos and SAM next" if unseen else "")
         + (f"; {gone} no longer wanted (the mesh's size or lines changed while they were made)" if gone > 0 else ""))
     return False
 

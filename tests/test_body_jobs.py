@@ -65,15 +65,18 @@ def task(kind, files, args, label, log, tracker=None, version=None, take_within=
     out.mkdir()
     made, failed = {}, {}
     for go in args["goes"]:
-        assert args["videos"][go["url"]] and go["mpu"] == 0.5 and len(go["stature"]) == 2
+        assert go["mpu"] == 0.5 and len(go["stature"]) == 2
+        # a go made again from what its frames showed is sent that, not its video (as body.make() takes a `seen` go)
+        assert f"mesh/{body.SEEN_FILE.format(key=go['key'])}" in files if go.get("seen") else args["videos"][go["url"]]
         if go["t0"] in mode["fail"]:
             failed[go["key"]] = "ValueError: no"
             continue
         rec = {"version": body.VERSION, "url": go["url"], "t0": go["t0"], "t1": go["t1"], "sent": go["sent"], "climb": go["climb"], "mpu": 0.5,
-               "frames": [{"t": go["t0"], "X": {}, "hands": {}, "contact": [], "foot": {}}], "key": go["key"]}
+               "frames": [{"t": go["t0"], "X": {}, "hands": {}, "contact": [], "foot": {}}], "key": go["key"]} | mode.get("stamp", {})
         (out / body.GO_FILE.format(key=go["key"])).write_text(json.dumps(rec))
-        body.write_seen(out / body.SEEN_FILE.format(key=go["key"]), {"version": 1, "frames": {str(go["t0"]): {"sam": None, "cam": None}}})
-        made[go["key"]] = {k: rec[k] for k in ("url", "t0", "t1", "sent", "climb")} | {"frames": 1}
+        if not go.get("seen"):
+            body.write_seen(out / body.SEEN_FILE.format(key=go["key"]), {"version": 1, "frames": {str(go["t0"]): {"sam": None, "cam": None}}})
+        made[go["key"]] = {k: rec[k] for k in ("url", "t0", "t1", "sent", "climb")} | {"frames": 1} | mode.get("index", {})
     (out / body.FILE).write_text(json.dumps({"version": body.VERSION, "goes": made, "failed": failed}))
     return {}, back
 
@@ -395,6 +398,72 @@ os.utime(k_old, (1.0, 1.0))
 server.body_tidy(MID)
 assert k_old.is_file(), "kept by when it was set aside, not made"
 print("bodies made again where beta's found again OK")
+
+# a body by older code is made again from what its frames showed when it was made (its SEEN_FILE), on a machine but
+# without its video or SAM: where that's of the poses beta has of the video now, by looking code as now's
+(d / "beta.json").write_text(json.dumps(beta_done))
+server._body_busy.clear()
+server._body_failed.clear()
+body.write_json(d / body.FILE, {"version": body.VERSION, "goes": {}})
+assert server.run_body(MID) is False and not sent[-1][2]["goes"][0].get("seen") and any(f.startswith("videos/") for f in sent[-1][1]), "the first time: its video"
+(k,) = body.load(d)["goes"]
+seen_file = d / body.SEEN_FILE.format(key=k)
+assert server.body_wanted(MID) == [] and seen_file.is_file()
+was_seen, was_cached = (seen_file.stat().st_mtime_ns, seen_file.read_bytes()), server.youtube_mod.cached
+server.settings().update({"bodies.again_old": True})     # the stand-in's bodies say no code: older code's
+go = server.body_goes(MID)[0]
+assert server.bodies_seen(MID, go) == {k} and [g["key"] for g in server.body_wanted(MID)] == [k]
+server.youtube_mod.cached = lambda url: None        # its video sent to the backup since
+assert [g["key"] for g in server.body_wanted(MID)] == [k] and [g["key"] for g in server.bodies_to_make(MID)] == [k], "wanted without its video"
+asked, real_ask, real_in, real_queue = [], server.ask_back, server.video_in_backup, server.queue_body
+server.ask_back, server.video_in_backup, server.queue_body = lambda u, room: asked.append(u) or 1, lambda u: True, lambda mid, **kw: True
+server._body_again.update(todo=None, at=0.0)
+assert server.body_again_step()["queued"] == 1 and asked == [], "queued, its video not asked back from the backup"
+server.queue_body = real_queue
+aside = set((d / server.BODY_SET_ASIDE).glob("*"))
+mode.update(stamp={"code": codestamp.of("body")}, index={"seen": body.SEEN_FIRST})
+assert server.run_body(MID) is False
+kind, files, args, prio, version = sent[-1]
+assert args["goes"][0]["seen"] is True and args["videos"] == {} and not any(f.startswith(("videos/", "clips/")) for f in files), (files, args)
+assert f"mesh/{seen_file.name}" in files and "made again from what their frames showed" in (d / "body.log").read_text()
+now = body.load(d)["goes"][k]
+assert codestamp.current("body", now["code"]) and now["seen"] == body.SEEN_FIRST and not body.load(d)["failed"] and server.body_wanted(MID) == []
+assert (seen_file.stat().st_mtime_ns, seen_file.read_bytes()) == was_seen, "what its frames showed stays as it was"
+new = set((d / server.BODY_SET_ASIDE).glob("*")) - aside
+assert [f.name.split(".")[0] for f in new] == [f"body-{k}"], "the body it replaces set aside; what its frames showed isn't"
+# not from it: looked at by other code than now's, or beta's poses of it found again; then only with its video here
+old_code = {**now, "code": "0123456789ab"}
+body.write_json(d / body.FILE, {"version": body.VERSION, "goes": {k: {**old_code, "seen": "0123456789ab"}}})
+assert server.bodies_seen(MID, go) == set() and server.body_wanted(MID) == [] and [g["key"] for g in server.bodies_to_make(MID)] == [k]
+server._body_again.update(todo=None, at=0.0)
+server.queue_body = lambda mid, **kw: False
+assert server.body_again_step()["asked"] == 1 and asked == [A], "its video asked back"
+server.ask_back, server.video_in_backup, server.queue_body = real_ask, real_in, real_queue
+body.write_json(d / body.FILE, {"version": body.VERSION, "goes": {k: {**old_code, "poses": "0123456789ab"}}})
+assert server.bodies_seen(MID, go) == set(), "made from other poses than beta has now"
+body.write_json(d / body.FILE, {"version": body.VERSION, "goes": {k: {kk: v for kk, v in old_code.items() if kk != "seen"}}})
+assert server.bodies_seen(MID, go) == {k}, "kept before what's kept said its looking code: the first's, as now's"
+seen_file.rename(seen_file.with_suffix(".away"))
+assert server.bodies_seen(MID, go) == set(), "nothing kept of what its frames showed"
+seen_file.with_suffix(".away").rename(seen_file)
+# it can't be made from it on the machine: not failed, and made with its video and SAM next
+mode["fail"] = {1.25}
+assert server.run_body(MID) is False and sent[-1][2]["goes"][0]["seen"] is True
+left = body.load(d)
+assert not left["failed"] and left["goes"][k]["no_seen"] == "ValueError: no" and left["goes"][k]["code"] == "0123456789ab", left
+assert server.bodies_seen(MID, go) == set() and server.body_wanted(MID) == [] and seen_file.is_file()
+assert (d / "body.log").read_text().rstrip().endswith("made 0 of 1; 1 not from what their frames showed (ValueError: no): with their videos and SAM next")
+mode["fail"] = set()
+server.youtube_mod.cached = was_cached
+assert [g["key"] for g in server.body_wanted(MID)] == [k]
+aside = set((d / server.BODY_SET_ASIDE).glob("*"))
+assert server.run_body(MID) is False and not sent[-1][2]["goes"][0].get("seen") and any(f.startswith("videos/") for f in sent[-1][1])
+now = body.load(d)["goes"][k]
+assert "no_seen" not in now and codestamp.current("body", now["code"]) and server.body_wanted(MID) == []
+assert sorted(f.name.split(".")[0] for f in set((d / server.BODY_SET_ASIDE).glob("*")) - aside) == [f"body-{k}", f"sam-{k}"], "looked at again: both replaced"
+mode.pop("stamp"), mode.pop("index")
+server.settings().update({"bodies.again_old": False})
+print("bodies made again from what their frames showed OK")
 
 # how hard a go's body works (effort.py): made when the viewer first asks, in the background; said where it can't be
 # (the stand-in's body has no joints); made again once its body is; gone with a body no go wants

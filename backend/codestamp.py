@@ -1,6 +1,7 @@
 """Fingerprints of the code a step of beta runs, to tell what was made by code older than this: beta found in a video
-(beta.analyse_video()), its holds grouped (beta.regroup()), a mesh's lines (betalines.make()) and a go's body
-(body.make()).
+(beta.analyse_video()), its holds grouped (beta.regroup()), a mesh's lines (betalines.make()), a go's body
+(body.make()) and what its frames showed, kept with it (body.looking(): the looking at them and SAM, the part of a
+body on the GPU).
 
 A step's fingerprint hashes its function and everything of this folder's modules it reaches by name (functions,
 classes, constants, a module's attributes), without docstrings or comments, so any change that could change what it
@@ -17,15 +18,20 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 STEPS = {"found": ("beta", "analyse_video"), "grouped": ("beta", "regroup"), "lines": ("betalines", "make"),
          "body": ("body", "make")}
+# what's fingerprinted besides (also()): not a step, as every step's fingerprint takes in STEPS (its code calls of()),
+# so that one more there would make all beta, holds, lines and bodies old
+ALSO = {"seen": ("body", "looking")}
 # Earlier fingerprints of code that makes the same as now's, by step: when a change to a step's code can't change what
 # it makes (a refactor, a log line, a speed-up), add the fingerprint from before it here, in the same commit, so what
 # that code made isn't called old (current()). Only for beta found and bodies: holds and lines are cheap to make again.
-# 2652c1686cd4, 10d8e401d88e, 64f175237be0, 48169b06923a and 15c58d3ada49 do make different bodies (Dec 7-8, 2026:
-# hands() kept as the camera saw them; kept(), a hand kept on its hold while beta has none on; kept() without next
-# contacts begun early; found(), limbs put on by the body's balance; found()'s other hand): held back from remaking
-# every body until the owner's next body changes, which will make them all old.
-SAME: dict[str, set[str]] = {"found": set(), "body": {"c460d0855f0f", "066272d98f33", "4debc57d2f45", "2652c1686cd4", "10d8e401d88e", "64f175237be0",
-                                                      "48169b06923a", "15c58d3ada49"}}
+# "seen" (ALSO's): a body that's old is made again without its video or SAM from what its frames showed, where the
+# code that looked then is as now's (a change to the solve, the hands or the feet leaves it so). @@FIRST@@ stands for
+# the looking of Dec 7-8, 2026, before what's kept said its own: as now's but for Rock.gaps(), which the looking
+# doesn't use, and the name of an argument of Sam.frame().
+# Bodies' was emptied Dec 8, 2026, at the owner's word, to make every body again: eight held fingerprints of code
+# that made other bodies than now's (hands() as the camera saw them, kept(), found() and its other hand, Dec 7-8), five
+# of them held back from that until then.
+SAME: dict[str, set[str]] = {"found": set(), "body": set(), "seen": {"@@FIRST@@"}}
 _SKIP = ("ctx", "type_comment", "kind")
 
 
@@ -127,9 +133,16 @@ def _walk(module: str, name: str) -> list[tuple[str, str]]:
     return out
 
 
+@functools.cache
+def also(what: str) -> str:
+    """The fingerprint of one of ALSO, as of() gives a step's."""
+    said = "\n".join(f"{k}:{text}" for k, text in sorted(_walk(*ALSO[what])))
+    return hashlib.sha1(said.encode()).hexdigest()[:12]
+
+
 def current(step: str, fingerprint: str | None) -> bool:
-    """Whether what code of this fingerprint made is as this code would make it."""
-    return bool(fingerprint) and (fingerprint == of(step) or fingerprint in SAME.get(step, ()))
+    """Whether what code of this fingerprint made (a step's, or one of ALSO) is as this code would make it."""
+    return bool(fingerprint) and (fingerprint == (also(step) if step in ALSO else of(step)) or fingerprint in SAME.get(step, ()))
 
 
 @functools.cache

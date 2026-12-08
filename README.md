@@ -700,14 +700,17 @@ A climb's one go is made by itself, a send where it has one, else the go that go
 before them, a mesh someone opens whose bodies are still to be made. The admin page's
 *Bodies for every shown go* (Status, under Finding beta) asks for all the others too, after every other job on the
 machines. A body is made again when its go's times or the mesh's size change, and let go when its climb's lines no
-longer show the go.
+longer show the go. With the admin page's *Make again bodies made by older code* on, it's also made again when the
+code that makes bodies changes: from what its frames showed when it was made (kept beside it since Dec 7, 2026), on a
+machine's CPU without its video, or with its video and the GPU where that isn't kept or no longer fits.
 
 They're made on machines with a GPU of 7 GB or more (worker script 40 on), with SAM 3D Body (Meta's, under the SAM
 License). Its weights (2.8 GB) are kept on the server, in `data/cache/models/sam-3d-body/` with its `LICENSE` (not backed up), and handed out
 only to approved machines, which keep them in their models cache. Without them there, none are made, and the admin page
 says so. To put them there, from Hugging Face's `facebook/sam-3d-body-dinov3`, gated (ask for access, then `hf auth
 login`): `model.ckpt`, `model_config.yaml`, `assets/mhr_model.pt` and `LICENSE`. Each mesh keeps `body.json` (which
-goes, and any that failed), a `body-<key>.json` for each go, and `body.log`. How it's worked out is in
+goes, and any that failed), a `body-<key>.json` for each go with a `sam-<key>.json.gz` (what its frames showed: SAM's
+bodies and the frames' cameras, about 300 KB), and `body.log`. How it's worked out is in
 [design.md](design.md#climbers-bodies-backendbodypy).
 
 ## How big a boulder is

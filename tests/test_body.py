@@ -372,4 +372,49 @@ assert body.go_size(scale, {"url": "v", "mpu": .67, "stature": [170, 172]}) is N
 assert body.go_size(scale, {"url": "v", "mpu": .33, "stature": [170, 172]}) == 1.1
 print("steadied frames, sizes OK")
 
+# --- a body made again from what its frames showed (SEEN_FILE): rebuild() hands finish() the record's SAM bodies and
+# cameras with the mesh's own files, and refuses one that isn't of beta's frames now; make() takes a go given as `seen`
+# that way, with no video and without loading SAM, and leaves the record where it is
+import json  # noqa: E402
+import codestamp  # noqa: E402
+with tempfile.TemporaryDirectory() as tmp:
+    md, out = pathlib.Path(tmp, "mesh"), pathlib.Path(tmp, "out")
+    md.mkdir()
+    (md / "beta.json").write_text(json.dumps({"status": "done", "videos": [{"url": A, "holds": []}]}))
+    (md / "beta_poses.json").write_text(json.dumps({A: [{"t": t, "kp": [], "sc": []} for t in (0.75, 1.25, 1.75, 2.25)]}))
+    (md / "cameras.json").write_text("[]")
+    sgo = {"url": A, "t0": 1.25, "t1": 1.75, "sent": True, "climb": "c", "key": "a" * 12, "seen": True}
+    record = {"version": 1, "frames": {"1.25": {"sam": {"gap": .01}, "cam": {"q": [1, 0, 0, 0]}}, "1.75": {"sam": None, "cam": None}}}
+    real_finish, real_rock, given = body.finish, body.Rock, {}
+
+    def finish(rock, mesh_dir, go, seen, log=print):
+        given.update(seen)
+        log("solved")
+        return {"url": go["url"], "t0": go["t0"], "t1": go["t1"], "sent": True, "climb": go["climb"], "frames": [{"t": f["t"]} for f in seen["frames"]],
+                "_seen": body.seen_record(seen)}
+
+    body.finish, body.Rock = finish, lambda mesh_dir: FlatRock()
+    try:
+        got = body.rebuild(FlatRock(), md, sgo, record, lambda line: None)
+        assert [f["t"] for f in given["frames"]] == [1.25, 1.75] and len(given["sizing"]) == 4, "the go's frames, and the video's for its size"
+        assert given["sams"] == {"1.25": {"gap": .01}} and given["vcams"] == {"1.25": {"q": [1, 0, 0, 0]}}, given
+        assert got["_seen"] is record, "what it was made from, not a new one"
+        fresh = body.seen_record(given)
+        assert fresh["code"] == codestamp.also("seen") and fresh["frames"] == record["frames"], "one kept now says the code that looked"
+        try:
+            body.rebuild(FlatRock(), md, {**sgo, "t1": 2.25}, record, lambda line: None)
+            raise AssertionError("made from a record without one of beta's frames")
+        except ValueError as e:
+            assert "1 of 3" in str(e), e
+        body.write_seen(md / body.SEEN_FILE.format(key=sgo["key"]), record)
+        said = []
+        index = body.make(md, {}, [sgo, {**sgo, "key": "b" * 12}], out, pathlib.Path(tmp, "no-weights"), said.append)
+        assert index["goes"] == {"a" * 12: {"url": A, "t0": 1.25, "t1": 1.75, "sent": True, "climb": "c", "frames": 2, "seen": body.SEEN_FIRST}}, index
+        assert list(index["failed"]) == ["b" * 12] and "what its frames showed isn't with the mesh" in index["failed"]["b" * 12]
+        assert sorted(f.name for f in out.iterdir()) == [f"body-{'a' * 12}.json", "body.json"], "its body, and no new record of its frames"
+        assert any("without its video or SAM" in line for line in said) and "solved" in said
+    finally:
+        body.finish, body.Rock = real_finish, real_rock
+print("made again from what its frames showed OK")
+
 print("ALL BODY TESTS PASSED")

@@ -118,8 +118,9 @@
     <div class="row"><button class="sec" id="body-every" title="Queues the bodies of every shown go of every mesh, not only a climb's one, after all other work on the machines (meshing, beta, a climb's one go): about 3 s a frame on a GPU, 2 frames a second of video. Meshes keep making every go's from then on, as their lines change.">Bodies for every shown go</button>
       <span class="note" id="body-why"></span></div>
     <label class="choice"><input type="checkbox" id="bodies-again-old"> Make again bodies made by older code <small>(its fingerprint,
-      as the beta list's "old" tag shows: in place, those being looked at first, then newest first, their videos asked back
-      from the backup as there's room; about 9 minutes of a GPU each. Left on, a change to bodies' code makes them all again)</small></label>
+      as the beta list's "old" tag shows: in place, those being looked at first, then newest first. One made since Dec 7
+      keeps what its frames showed, and is made again from that on a machine's CPU; the others need their videos, asked back
+      from the backup as there's room, and about 9 minutes of a GPU each. Left on, a change to bodies' code makes them all again)</small></label>
     <label class="choice"><input type="checkbox" id="bodies-paused"> Pause bodies <small>(none queued or handed to machines,
       across restarts; those a machine is on finish. Turned off, every mesh whose bodies aren't all made is queued again)</small></label>
   </section>

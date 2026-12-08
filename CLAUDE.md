@@ -36,4 +36,7 @@
 - Changing code that beta finding (`beta.analyse_video()`) or bodies (`body.make()`) reach, in a way that can't change
   what they make (a refactor, a log line, a speed-up): add the fingerprint from before the change to
   `codestamp.SAME` in the same commit (`./venv/bin/python -c "import sys; sys.path.insert(0, 'backend'); import
-  codestamp; print(codestamp.of('found'), codestamp.of('body'))"` before editing), so the owner isn't shown them as old.
+  codestamp; print(codestamp.of('found'), codestamp.of('body'), codestamp.also('seen'))"` before editing), so the owner
+  isn't shown them as old. The third is of the looking at a body's frames (`body.looking()`: `observe()`, `Sam`, and
+  `Rock`, which the solve uses too), and goes in `SAME["seen"]` the same way: bodies are made again without their videos
+  or SAM only from what was kept by looking code that counts as now's.

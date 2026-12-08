@@ -69,4 +69,14 @@ assert not codestamp.current("found", "0123456789ab") and not codestamp.current(
 codestamp.SAME["found"].add("0123456789ab")
 assert codestamp.current("found", "0123456789ab"), "declared to make the same"
 codestamp.SAME["found"].discard("0123456789ab")
+# what a body's frames showed (ALSO's "seen"): its fingerprint is of the looking and SAM alone, so that a change to what's
+# done after them (the solve, the hands, found()) leaves what's kept usable; and no step's fingerprint takes ALSO in
+looked = codestamp.reached("body", "looking")
+assert {"body.observe", "body.Sam", "body.video_camera", "body._look"} <= set(looked), looked
+assert not {"body.solve", "body.hands", "body.feet", "body.found", "body.kept", "body.finish", "body.grips"} & set(looked), looked
+assert len(codestamp.also("seen")) == 12 and codestamp.also("seen") not in real.values() and codestamp.current("seen", codestamp.also("seen"))
+assert not codestamp.current("seen", "0123456789ab") and not codestamp.current("seen", None)
+for module, name in codestamp.STEPS.values():
+    if (module, name) != ("body", "make"):      # a body's own keeps the looking's with what its frames showed
+        assert not any(k in ("codestamp.ALSO", "codestamp.also") for k in codestamp.reached(module, name)), (module, name)
 print("ALL CODESTAMP TESTS PASSED")

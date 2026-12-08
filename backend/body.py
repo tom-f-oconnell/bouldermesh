@@ -20,7 +20,8 @@ way each elbow bends, and the fingers. Each frame:
 
 What's made of a mesh is FILE (its index: which goes, by key()) beside it and one GO_FILE per go, each frame with the
 video's camera then (go_cameras()), for the viewer to look as the video does; and one SEEN_FILE per go, SAM's bodies
-and the frames' cameras, for making it again on a CPU (rebuild()) after a change to what's done with them. The go chosen of a
+and the frames' cameras, for making it again on a CPU (rebuild()) after a change to what's done with them: make() does
+that for a go given as `seen`, without its video or SAM. The go chosen of a
 climb is one (goes_wanted()): a send if any, else the go that got furthest; with every=True, every shown go. Worked out
 in the mannequin experiment (Dec 2-3, 2026): see design.md.
 """
@@ -42,6 +43,7 @@ VERSION = 4       # 2: each frame's camera (go_cameras()); 3: held limbs on the 
 FILE = "body.json"
 GO_FILE = "body-{key}.json"
 SEEN_FILE = "sam-{key}.json.gz"     # what a go's frames showed (seen_record()), to make its body again on a CPU (rebuild())
+SEEN_FIRST = "@@FIRST@@"         # the looking code's fingerprint (codestamp's "seen") of those kept before they said theirs (Dec 7-8, 2026)
 SAM_NAME = "sam-3d-body"        # its weights' folder under the models cache, as the server hands them to machines
 SAM_FILES = ("model.ckpt", "model_config.yaml", "assets/mhr_model.pt", "LICENSE")
 SAM_CODE = os.environ.get("SAM3D_CODE", "/opt/sam-3d-body")    # its code (github.com/facebookresearch/sam-3d-body), in the image
@@ -384,11 +386,11 @@ class Sam:
             torch.hub.load = hub_load
         self.est = SAM3DBodyEstimator(sam_3d_body_model=model, model_cfg=cfg)
 
-    def frame(self, rgb, pose: dict, focal: float | None, hands: bool = False) -> dict | None:
+    def frame(self, rgb, pose: dict, focal: float | None, closely: bool = False) -> dict | None:
         """SAM's body in a frame (rgb, as beta looked at it), given beta's keypoints there (pose: kp, sc) for the box round
         the climber and how well it agrees, and the frame's focal length: {prior: {halpe id: [x, y, z less the hips']},
         only where it agrees; hands: {lh, rh: 21 points}; arm: {l, r: shoulder, elbow, wrist, olecranon, fossa}; gap;
-        kp3, kp2: all its MHR70 keypoints, in 3D and in the frame's pixels}, all in the camera's frame, metres. None where it found no body. hands: with its hand decoder too, on crops of
+        kp3, kp2: all its MHR70 keypoints, in 3D and in the frame's pixels}, all in the camera's frame, metres. None where it found no body. closely: with its hand decoder too, on crops of
         the hands (for a full-size frame, where they're big enough to see)."""
         import numpy as np
         import torch
@@ -405,7 +407,7 @@ class Sam:
             K = torch.tensor([[[focal, 0, w / 2], [0, focal, h / 2], [0, 0, 1]]], dtype=torch.float32)
         # its body decoder alone: the full one's hand decoder changed none of what's kept here (Dec 3, 2026: 24 frames
         # within the 0.1 mm they're rounded to) and took 3.5 times as long
-        res = self.est.process_one_image(rgb, bboxes=box, cam_int=K, inference_type="full" if hands else "body")
+        res = self.est.process_one_image(rgb, bboxes=box, cam_int=K, inference_type="full" if closely else "body")
         if not res:
             return None
         r = res[0]
@@ -1585,7 +1587,7 @@ def _look(rock: Rock, sam: "Sam | None", ready: dict, progress, stream) -> dict:
             hi, s = cv2.imread(str(big[0])), big[1]
             Path(big[0]).unlink(missing_ok=True)
             more = sam.frame(cv2.cvtColor(hi, cv2.COLOR_BGR2RGB), {**f, "kp": (np.asarray(f["kp"], float) * s).tolist()},
-                             vc["lens"]["params"][0] * s if vc else None, hands=True) if hi is not None else None
+                             vc["lens"]["params"][0] * s if vc else None, closely=True) if hi is not None else None
             if more:
                 got = {**got, "hands": more["hands"], "arm": more["arm"], "big": round(s, 3)}
         if got:
@@ -1733,12 +1735,21 @@ def finish(rock: Rock, mesh_dir: Path, go: dict, seen: dict, log=print) -> dict:
             "grips": held, "_seen": seen_record(seen)}
 
 
+def looking() -> tuple:
+    """What a go's SEEN_FILE comes of: the looking at its frames, and SAM. Named here for codestamp's "seen" fingerprint
+    alone (its ALSO), which tells a record kept by code that looked otherwise from one this code would keep
+    (seen_record()'s code)."""
+    return observe, Sam
+
+
 def seen_record(seen: dict) -> dict:
     """What a go's frames showed (observe()'s) that's costly to find again, for SEEN_FILE: each frame's SAM 3D Body
-    (Sam.frame(), None where it found none) and own camera (video_camera(), before steady()), by str(round(t, 2)).
+    (Sam.frame(), None where it found none) and own camera (video_camera(), before steady()), by str(round(t, 2)); and
+    the fingerprint of the code that looked (looking()), as this code's when made again from one it would keep.
     With the mesh's own files (beta's poses and contacts, its cameras) it's all finish() needs (rebuild())."""
+    import codestamp
     keys = [str(round(f["t"], 2)) for f in seen["frames"]]
-    return {"version": 1, "frames": {k: {"sam": seen["sams"].get(k), "cam": seen["vcams"].get(k)} for k in keys}}
+    return {"version": 1, "code": codestamp.also("seen"), "frames": {k: {"sam": seen["sams"].get(k), "cam": seen["vcams"].get(k)} for k in keys}}
 
 
 def write_seen(path: Path, record: dict) -> None:
@@ -1760,12 +1771,19 @@ def load_seen(path: Path) -> dict | None:
 
 def rebuild(rock: Rock, mesh_dir: Path, go: dict, record: dict, log=print) -> dict:
     """A go's body made again from what its frames showed (SEEN_FILE's record) and the mesh's files, on the CPU: for a
-    change to the solve, the hands or the feet, without SAM or the video. go as finish() takes it."""
+    change to the solve, the hands or the feet, without SAM or the video. go as finish() takes it.
+
+    Raises:
+        ValueError: the record isn't of every frame beta has of the go now (its poses were found again since).
+    """
     seen = _known(mesh_dir, go)
-    frames = record.get("frames") or {}
+    frames = (record or {}).get("frames") or {}
+    missing = sum(1 for f in seen["frames"] if str(round(f["t"], 2)) not in frames)
+    if missing:
+        raise ValueError(f"what its frames showed isn't of the frames beta has of it now ({missing} of {len(seen['frames'])} aren't in it)")
     seen["vcams"] = {k: f["cam"] for k, f in frames.items() if f.get("cam")}
     seen["sams"] = {k: f["sam"] for k, f in frames.items() if f.get("sam")}
-    return finish(rock, mesh_dir, go, seen, log)
+    return {**finish(rock, mesh_dir, go, seen, log), "_seen": record}
 
 
 _FORKED: dict = {}      # what solving processes share with the one that forked them: the rock, the mesh's folder, the log
@@ -1783,13 +1801,26 @@ def _finish_streamed(go: dict, q) -> tuple[dict, list[str]]:
     return finish(_FORKED["rock"], _FORKED["mesh_dir"], go, {**seen, "vcams": vcams, "sams": stream}, lines.append), lines
 
 
+def _rebuild_forked(go: dict) -> tuple[dict, list[str]]:
+    """rebuild() of a go from its SEEN_FILE in the mesh's folder, in a process forked with _FORKED's: what it made, and
+    its log."""
+    record = load_seen(_FORKED["mesh_dir"] / SEEN_FILE.format(key=go["key"]))
+    if not record:
+        raise ValueError("what its frames showed isn't with the mesh, or can't be read")
+    lines = [f"body: {go['url']} {go['t0']:.2f}-{go['t1']:.2f} s: made again from what its frames showed, without its video or SAM"]
+    return rebuild(_FORKED["rock"], _FORKED["mesh_dir"], go, record, lines.append), lines
+
+
 def make(mesh_dir: Path, videos: dict[str, Path], goes: list[dict], out: Path, weights: Path | None, log=print, report=None,
          device: str | None = None, procs: int | None = None, clips: Path | None = None) -> dict:
     """Bodies of goes (goes_wanted()'s, each with its key) into out/: a GO_FILE each, and FILE, what was made and what
     failed. Every frame of them on the GPU, in one turn of it (observe()), and the solves on the CPU, procs at once
     (finish()), each following its go's frames as SAM gets through them. videos: each go's video file, by url. weights:
     SAM 3D Body's (SAM_FILES); without them the bodies have no SAM to guide them (as a test's). clips: where a go's
-    full-size clips (its clips: [t0, t1, name]) are, for its hands about each hold's taking."""
+    full-size clips (its clips: [t0, t1, name]) are, for its hands about each hold's taking. A go given as `seen` is
+    made again from its SEEN_FILE in mesh_dir instead (rebuild()): no video of it is needed, no SEEN_FILE of it is
+    written, and SAM isn't loaded if every go is one. FILE says of each go made the looking code its SEEN_FILE is of
+    (seen)."""
     import multiprocessing
     import cores
     out.mkdir(parents=True, exist_ok=True)
@@ -1807,6 +1838,9 @@ def make(mesh_dir: Path, videos: dict[str, Path], goes: list[dict], out: Path, w
         with ctx.Pool(max(1, min(8, cores.cpu_budget() - 1))) as cams, ctx.Manager() as manager, ctx.Pool(procs) as solves:
             running, prepared = [], {}
             for go in goes:     # each go's frames cut, and their cameras begun, while SAM loads (or waits for the GPU)
+                if go.get("seen"):
+                    running.append((go, solves.apply_async(_rebuild_forked, (go,))))
+                    continue
                 q = manager.Queue()
                 running.append((go, solves.apply_async(_finish_streamed, (go, q))))
                 try:
@@ -1830,7 +1864,7 @@ def make(mesh_dir: Path, videos: dict[str, Path], goes: list[dict], out: Path, w
                         say(go, e)
                     finally:
                         q.put(("end",))
-            if weights:
+            if weights and prepared:
                 import gputurn
                 import torch
                 with gputurn.turn("SAM 3D Body", log):
@@ -1848,9 +1882,10 @@ def make(mesh_dir: Path, videos: dict[str, Path], goes: list[dict], out: Path, w
                         log(line)
                     seen = got.pop("_seen", None)
                     write_json(out / GO_FILE.format(key=go["key"]), {**got, "key": go["key"]})
-                    if seen:
+                    if seen and not go.get("seen"):     # one it was made again from stays as it is, where it is
                         write_seen(out / SEEN_FILE.format(key=go["key"]), seen)
-                    made[go["key"]] = {k: got[k] for k in ("url", "t0", "t1", "sent", "climb")} | {"frames": len(got["frames"])}
+                    made[go["key"]] = {k: got[k] for k in ("url", "t0", "t1", "sent", "climb")} | {"frames": len(got["frames"])} \
+                        | ({"seen": seen.get("code") or SEEN_FIRST} if seen else {})
                 except Exception as e:  # noqa: BLE001
                     if go["key"] not in failed:
                         say(go, e)
