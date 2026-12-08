@@ -57,6 +57,11 @@ DROP_GROWN = 1.3        # (no bigger in the frame than this many times: someone 
 DROP_SLACK_M = 0.5      # nor anyone lower than falling could take them in the time, with this to spare: a spotter below)
 DROP_EYE_M = 0.5        # from placed frames' cameras this near each other (one camera, no cut), the way to them goes down by
 DROP_SIGHT = 0.5        # this many of their heights, as seen: their looking smaller (further) along a ray up isn't a drop
+OUT_TOP = 0.25          # a person last seen with their hips within this share of the frame's height of its top went out of
+                        # it upwards (over the top of the rock, the camera not tilting up): whoever is followed lower after
+                        # them is someone else, a spotter below (Dec 7, 2026: so were all 6 of 10 such "falls" of sends looked at,
+                        # their hips 0.00-0.10 down the frame when last seen; 36 falls looked at, 0.34 or more)
+OUT_SECONDS = 1.0       # (their hips found this long before at most)
 HANDS_OFF = 5.0         # seconds with neither hand on a hold end a go ("off"): hanging on the rope, lowered, or stood back
                         # on the ground, which a stretch can follow on through (Dec 6, 2026: Johnny can't lead's goes ran
                         # 2-28 s into hanging)
@@ -87,7 +92,7 @@ APART_MOST = 2          # a shot of another place, placed on the rock by mistake
 AGREE_M = 0.25          # a hold within this of another video's is borne out by it (agreed(), stitches())
 BRIEF_SECONDS = 1.0     # a hand still for less than this on a hold (two frames) needs another video to bear it out,
 AGREE_LEAST = 5         # where the others held this many holds or more between them (agreed())
-VERSION = 9             # raised when any of this would come out differently: every mesh's holds are told again (betalines.key())
+VERSION = 10            # raised when any of this would come out differently: every mesh's holds are told again (betalines.key())
 
 
 class Along:
@@ -254,7 +259,7 @@ def followed(video: dict, poses: list[dict] | None, cams: dict[str, dict], per_m
         for the frame, on the mesh; idle where a hand was on the person's own body, or may have been hidden, beta.on_body():
         hanging on a rope, at the harness, chalking); eye, ray and high the camera's place, the way to their middle
         from it and the angle their height spans (_sight(): nan with no telling), for where they are on the mesh or
-        off it (seen_at()).
+        off it (seen_at()); hips how far down the frame their hips were (0 its top, 1 its bottom; nan not found).
     """
     import numpy as np
     import beta
@@ -266,7 +271,7 @@ def followed(video: dict, poses: list[dict] | None, cams: dict[str, dict], per_m
     out = {"t": np.array(times, float), "ok": np.zeros(n, bool), "bad": np.zeros(n, bool), "c": np.full((n, 3), np.nan),
            "px": np.full(n, np.nan), "tall": np.full(n, np.nan), "limbs": {limb: np.full((n, 3), np.nan) for limb in beta.LIMBS},
            "foot": np.zeros(n, bool), "found": {limb: np.zeros(n, bool) for limb in beta.LIMBS}, "idle": np.zeros(n, bool),
-           "eye": np.full((n, 3), np.nan), "ray": np.full((n, 3), np.nan), "high": np.full(n, np.nan)}
+           "eye": np.full((n, 3), np.nan), "ray": np.full((n, 3), np.nan), "high": np.full(n, np.nan), "hips": np.full(n, np.nan)}
     feet = [limb for limb, (kind, _, _) in beta.LIMBS.items() if kind == "foot"]
     for i, t in enumerate(times):
         if t in C:
@@ -282,6 +287,9 @@ def followed(video: dict, poses: list[dict] | None, cams: dict[str, dict], per_m
         for limb, (kind, a, b) in beta.LIMBS.items():     # surely in view: a hidden one's keypoints are guessed, less surely
             out["found"][limb][i] = (min(sc[a], sc[b]) if kind == "hand" else max(sc[a], sc[b])) >= SEEN
         out["idle"][i] = any(beta.on_body(kp, sc, limb) for limb in ("lh", "rh"))
+        if min(sc[11], sc[12]) >= beta.KP_MIN:     # Halpe26's hips
+            tall = float(((cams.get(p.get("ref")) or {}).get("lens") or {}).get("height") or 720.0)
+            out["hips"][i] = (kp[11][1] + kp[12][1]) / 2 / (tall * min(1.0, 720.0 / tall))
         px = body_px(kp, sc)
         if px is None:
             continue
@@ -355,6 +363,17 @@ def _moved(seen: dict, i: int, j: int) -> tuple[float, float, float] | None:
     return float(np.median(np.linalg.norm(d, axis=1))), float(-d[:, 1].max()), float(np.median(np.hypot(d[:, 0], d[:, 2])))
 
 
+def out_top(seen: dict, j: int) -> bool:
+    """Whether the person followed in frame j went out of the top of the frame next (OUT_TOP): by where their hips
+    were last found, within OUT_SECONDS before."""
+    import numpy as np
+    hips, t = seen.get("hips"), seen["t"]
+    if hips is None:
+        return False
+    found = [k for k in range(j, -1, -1) if t[j] - t[k] <= OUT_SECONDS and not np.isnan(hips[k])]
+    return bool(found) and bool(hips[found[0]] <= OUT_TOP)
+
+
 def dropped(seen: dict, j: int, per_m: float) -> bool:
     """Whether the person followed in frame j, then lost, was seen FALL_M lower within FALL_AFTER seconds, and within
     FALL_NEAR_M across: by their middle on the mesh, or where they're seen (seen_at(); from the same camera, only if
@@ -362,9 +381,12 @@ def dropped(seen: dict, j: int, per_m: float) -> bool:
     too near the camera to be at the rock (bad), or bigger in the frame by DROP_GROWN, or further below than falling
     could take them in the time (DROP_SLACK_M to spare): who's followed then is a spotter. And not if they're seen back
     up there (within a quarter of FALL_M) within twice FALL_AFTER, from the same camera: whoever was lower was someone
-    else, standing below. Their going out of view in a blur, or the next shot being a talking head, says nothing."""
+    else, standing below; nor if they went out of the top of the frame (out_top()). Their going out of view in a
+    blur, or the next shot being a talking head, says nothing."""
     import numpy as np
     t, px, c, bad = seen["t"], seen["px"], seen["centre"], seen["bad"]
+    if out_top(seen, j):
+        return False
     was = seen_at(seen, j, per_m)
 
     def one(m):     # seen from the same camera as frame j: no cut between
@@ -405,7 +427,8 @@ def stretches(seen: dict, per_m: float) -> list[dict]:
     Returns:
         [{t0, t1, ended, frames}], in time order: when each began and ended, the frames of it (indices into seen's
         arrays), and how it ended: "fell" (they came down FALL_M within FALL_SECONDS, or were next seen that far
-        below within FALL_AFTER seconds, near where they'd been), "lost" (not found, or someone else was), or "end"
+        below within FALL_AFTER seconds, near where they'd been, and didn't go out of the top of the frame:
+        out_top()), "lost" (not found, or someone else was), or "end"
         (the video's last frame looked at); dropped, for one lost, whether they were seen lower soon after (dropped()):
         a fall, if nothing later carries their go on.
     """
@@ -427,12 +450,12 @@ def stretches(seen: dict, per_m: float) -> list[dict]:
             j = run[-1]
             wait = t[i] - t[j]
             m = _moved(seen, j, i)
-            if any(fell(k, i) for k in run[-4:] if t[i] - t[k] <= FALL_SECONDS):
+            if any(fell(k, i) for k in run[-4:] if t[i] - t[k] <= FALL_SECONDS) and not out_top(seen, j):
                 close("fell")
                 run = []
             elif wait > GAP_SECONDS or m is None or m[0] > JUMP_M * per_m * min(max(wait / LOOK, 1.0), 2.0) \
                     or (px[i] > 0 and px[j] > 0 and max(px[i] / px[j], px[j] / px[i]) > GROWN):
-                close("fell" if any(fell(j, k) for k in ok if t[j] < t[k] <= t[j] + FALL_AFTER) else "lost")
+                close("fell" if not out_top(seen, j) and any(fell(j, k) for k in ok if t[j] < t[k] <= t[j] + FALL_AFTER) else "lost")
                 run = []
         run.append(i)
     if run:
@@ -990,8 +1013,8 @@ def began(go: dict, zone: dict, per_m: float) -> bool:
 
 
 def sent(go: dict, zone: dict, per_m: float) -> bool:
-    """Whether a go began at its climb's start and got to its finish (zones())."""
-    return began(go, zone, per_m) and go["reach"] >= zone["finish"] - ZONE_M * per_m
+    """Whether a go began at its climb's start and got to its finish (zones()), and didn't end in a fall."""
+    return began(go, zone, per_m) and go["reach"] >= zone["finish"] - ZONE_M * per_m and go["ended"] != "fell"
 
 
 def covering(found: list[dict], zone: dict, per_m: float) -> list[dict]:
@@ -1050,7 +1073,7 @@ def given(video: dict, found: list[dict], zone: dict | None, per_m: float, level
         on |= handed | {x[3] for x in g["feet"]}
         if zone and began(g, zone, per_m):
             starts |= g["starts"]
-        if zone and g["reach"] >= zone["finish"] - near:
+        if zone and g["reach"] >= zone["finish"] - near and g["ended"] != "fell":     # a fall from the last move didn't finish
             for limb in {x[2] for x in g["hands"]}:
                 mine = [x for x in g["hands"] if x[2] == limb]
                 top = max(x[4] for x in mine)
@@ -1069,11 +1092,11 @@ def given(video: dict, found: list[dict], zone: dict | None, per_m: float, level
 def falls(videos: list[dict], kept: dict[str, list[dict]], zone: dict | None, per_m: float) -> list[dict]:
     """How often a climb's climbers fell from each of its hand holds, from its videos' goes (given()'s kept).
 
-    A go fell from the hold its hands took last, if it ended "fell" short of the finish (by more than ZONE_M): a
-    "fell" there is most often the follow switching to a spotter right below someone topping out (Dec 7, 2026), and a
-    jump down after a send looks the same. It went on from every other hold it held, and from its last too if it got
-    to the finish. A go that ended otherwise short of the finish (lost, off, down, end) says nothing of its last hold:
-    about half the falls end "lost" (Dec 7). Holds of different videos within AGREE_M of each other are one.
+    A go fell from the hold its hands took last, if it ended "fell", at the finish too (the last move: someone who
+    went out of the top of the frame didn't fall, out_top()). It went on from every other hold it held, and from its
+    last too if it got to the finish (within ZONE_M) without falling. A go that ended otherwise short of the finish
+    (lost, off, down, end) says nothing of its last hold: about half the falls end "lost" (Dec 7, 2026). Holds of
+    different videos within AGREE_M of each other are one.
 
     Args:
         videos: the climb's videos' beta.json entries (url, holds).
@@ -1094,11 +1117,11 @@ def falls(videos: list[dict], kept: dict[str, list[dict]], zone: dict | None, pe
         for g in kept.get(v["url"]) or []:
             if not g.get("held"):
                 continue
-            at_top = g["sent"] or g["reach"] * per_m >= top
+            fell_off, at_top = g["ended"] == "fell", g["sent"] or g["reach"] * per_m >= top
             for k in g["held"]:
-                if k == g["last"] and not at_top and g["ended"] != "fell":
+                if k == g["last"] and not at_top and not fell_off:
                     continue
-                fell = k == g["last"] and not at_top and g["ended"] == "fell"
+                fell = k == g["last"] and fell_off
                 p = np.asarray(holds[k]["p"], float)
                 one = min(groups, key=lambda x: np.linalg.norm(np.mean(x["P"], axis=0) - p), default=None)
                 if one is None or np.linalg.norm(np.mean(one["P"], axis=0) - p) > near:

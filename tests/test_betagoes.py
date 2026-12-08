@@ -175,9 +175,14 @@ assert stray in one["off"] and roles(one, v)["start"] == [1.0, 1.4] and roles(on
 assert stray in one["tries"] and set(one["tries"]) <= set(one["off"]), "a try's hold: off the send, but a real hold"
 # of two sends in one video the last is the one shown, though the first has more holds: a send comes after the tries
 twice = Climber("twice")
-twice.climb(1.0, [1.0, 1.2, 1.4, 1.65, 1.9, 2.15, 2.4, 2.65, 2.9, 3.15, 3.4, 3.9]).off().stand([1.0, 0.0, 0.3], 3).off(2).climb(1.0, YS)
+twice.climb(1.0, [1.0, 1.2, 1.4, 1.65, 1.9, 2.15, 2.4, 2.65, 2.9, 3.15, 3.4, 3.9]).off(5).stand([1.0, 0.0, 0.3], 3).off(2).climb(1.0, YS)
 one = told([twice.video()], LINE)["videos"]["twice"]
 assert [(g["sent"], g["shown"]) for g in one["goes"]] == [(True, False), (True, True)], one["goes"]
+# but a go that got there and fell, seen on the ground at once, didn't send: the other is the send, and its finish
+fell = Climber("fell")
+fell.climb(1.0, [1.0, 1.2, 1.4, 1.65, 1.9, 2.15, 2.4, 2.65, 2.9, 3.15, 3.4, 3.9]).off().stand([1.0, 0.0, 0.3], 3).off(2).climb(1.0, YS)
+one = told([fell.video()], LINE)["videos"]["fell"]
+assert [(g["ended"], g["sent"], g["shown"]) for g in one["goes"]] == [("fell", False, False), ("end", True, True)], one["goes"]
 # with no send in it, the holds of the go that got furthest show (a try no further isn't another set), none a finish
 fails = Climber("fails")
 fails.climb(1.0, YS[:4]).off().stand([1.0, 0.0, 0.3], 3).off(2).climb(1.0, YS[:5])
@@ -422,10 +427,15 @@ far["ray"][2] = far["ray"][0]
 assert not bg.dropped(far, 0, PER_M), "only further away"
 assert not bg.dropped({k: v for k, v in sighted([up, None, pad], [100] * 3).items() if k not in ("eye", "ray", "high")}, 0, PER_M), \
     "with no pose kept, by the mesh alone"
+# someone who went out of the top of the frame (over the top) wasn't who's followed lower after: a spotter below
+up = {"t": np.array([0.0, 0.5, 1.0, 1.5]), "hips": np.array([0.4, 0.1, np.nan, 0.8])}
+assert bg.out_top(up, 2) and bg.out_top(up, 1) and not bg.out_top(up, 0) and not bg.out_top(up, 3)
+assert not bg.out_top({"t": np.array([0.0, 2.0]), "hips": np.array([0.1, np.nan])}, 1), "hips found too long before"
+assert not bg.out_top({"t": np.array([0.0])}, 0), "nothing to tell by"
 print("seen lower after being lost OK")
 
-# how often climbers fell from each hold: a fall short of the finish is from the last hold taken; one at the finish
-# (a spotter followed under a top-out) and a go lost short of it say nothing of their last hold
+# how often climbers fell from each hold: a fall is from the last hold taken, at the finish too; a go lost short of
+# it says nothing of its last hold
 spots = {"a": [{"p": [0, 0, 0]}, {"p": [0, 1, 0]}, {"p": [0, 2, 0]}, {"p": [0, 4, 0]}], "b": [{"p": [0.05, 1.0, 0]}, {"p": [0, 2.02, 0]}]}
 gone = lambda held, last, ended, reach, sent=False: {"held": held, "last": last, "ended": ended, "reach": reach, "sent": sent}  # noqa: E731
 kept = {"a": [gone([0, 1, 2], 2, "fell", 2.0), gone([0, 1, 2, 3], 3, "fell", 4.0), gone([0, 1], 1, "lost", 1.0)],
@@ -433,7 +443,7 @@ kept = {"a": [gone([0, 1, 2], 2, "fell", 2.0), gone([0, 1, 2, 3], 3, "fell", 4.0
 got = {tuple(round(x) for x in f["p"]): f for f in bg.falls([{"url": u, "holds": h} for u, h in spots.items()], kept, {"finish": 4.0 * PER_M}, PER_M)}
 assert got[(0, 2, 0)]["fell"] == 2 and got[(0, 2, 0)]["went"] == 1 and got[(0, 2, 0)]["videos"] == 2, got
 assert got[(0, 1, 0)] == {**got[(0, 1, 0)], "fell": 0, "went": 3, "videos": 2}, "lost at hold 1 says nothing of it"
-assert got[(0, 4, 0)]["fell"] == 0 and got[(0, 4, 0)]["went"] == 1, "a fall at the finish isn't one from it"
+assert got[(0, 4, 0)]["fell"] == 1 and got[(0, 4, 0)]["went"] == 0, "a fall from the last move"
 assert bg.falls([], {}, None, PER_M) == []
 print("falls from holds OK")
 print("ALL BETAGOES TESTS PASSED")
