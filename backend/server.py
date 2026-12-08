@@ -16568,6 +16568,24 @@ def group_grants(pid: str, owner: str) -> tuple[list[dict], list[dict]]:
             [{"id": g["id"], "name": g["name"], "shared": g["id"] in shares} for g in ACCOUNTS.groups_of(owner) if owner in g["members"]])
 
 
+def invites_of(me: dict) -> dict:
+    """An account's invites not tied to a group, for its own page: those it made not yet used (the site's owner sees
+    every one, with who made it), the roles it may give and how many it may have open (None: no limit)."""
+    owner = me["role"] == "owner"
+    open_ = ACCOUNTS.invites(made_by=None if owner else me["id"])
+    by = lambda i: None if i["made_by"] == me["id"] else (ACCOUNTS.get(i["made_by"]) or {}).get("name") or "?" if i["made_by"] else "the admin page"
+    return {"invites": [{k: i[k] for k in ("id", "role", "note", "created", "expires")} | {"by": by(i)} for i in open_],
+            "roles": list(accounts_mod.INVITE_MAKERS.get(me["role"], ())), "most": None if owner else accounts_mod.INVITES_MOST}
+
+
+def invites_full(me: dict) -> None:
+    """Tell the site's owner an account has made as many open invites as it may (accounts.INVITES_MOST)."""
+    threading.Thread(target=NOTIFIER.send, args=(f"{me['name']} is at their invite limit",
+                     f"{me['name']} ({me['role']}) has {accounts_mod.INVITES_MOST} invites not yet used, the most an account may "
+                     "(accounts.INVITES_MOST). More are refused until some are used, run out or are taken back; the admin "
+                     "page's People lists them."), daemon=True).start()
+
+
 def group_full(group: dict) -> None:
     """Tell the site's owner a group has filled (accounts.GROUP_MOST): its link and adding take no one more."""
     admin = (ACCOUNTS.get(group["admin"]) or {}).get("name") or "?"
@@ -22637,6 +22655,19 @@ class Handler(BaseHTTPRequestHandler):
                 set_clip_climber(pid, name, None)
                 append_log(pid, f"video {name}: {user['name']} took their name off it")
                 return self.send_json(sharing_of(user))
+            if p == "/api/account/invites":     # {role, note?}: an invite not tied to a group, with its link (shown this once) and that as a QR
+                made = ACCOUNTS.invite(str(body.get("role") or "user"), note=str(body.get("note") or "").strip() or None, maker=user)
+                link = f"{SITE_URL or 'http://' + self.headers.get('Host', '127.0.0.1')}/?invite={made['code']}"
+                print(f"invite made by {user['name']} ({made['role']}) from {self.address_string()}", flush=True)
+                if made.get("full"):
+                    invites_full(user)
+                return self.send_json({**invites_of(user), "invite": {"url": link, "qr": notify_mod.qr_svg(link),
+                                                                      "role": made["role"], "expires": made["expires"]}})
+            m = re.fullmatch(r"/api/account/invites/([0-9a-f]{8})/rescind", p)
+            if m:   # one of its open invites taken back (the site's owner: anyone's)
+                if not ACCOUNTS.rescind(m[1], made_by=None if user["role"] == "owner" else user["id"]):
+                    return self.send_json({"error": "there's no such open invite of yours: used, run out, or taken back already"}, 404)
+                return self.send_json(invites_of(user))
             if p == "/api/account/pair":     # with a link to it, and that as a QR: for the phone app's Scan, or a phone's camera
                 made = ACCOUNTS.pair_code(user["id"])
                 link = f"{SITE_URL or 'http://' + self.headers.get('Host', '127.0.0.1')}/#signin={made['code']}"
@@ -23485,6 +23516,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not me or me["id"] is None or not ACCOUNTS:
                     return self.send_json({"error": "that needs an account's own token"}, 401)
                 return self.send_json(groups_of(me, self.headers.get("Host")))
+            if p == "/api/account/invites":     # its open invites not tied to a group, and what roles it may give
+                me = self.who()
+                if not me or me["id"] is None or not ACCOUNTS:
+                    return self.send_json({"error": "that needs an account's own token"}, 401)
+                return self.send_json(invites_of(me))
             if p == "/api/groups/link":     # ?code=: the group a link is for, to whoever opened it (to ask if they'll join)
                 if not ACCOUNTS:
                     return self.send_json({"error": "not found"}, 404)
@@ -26760,7 +26796,8 @@ def people_state() -> dict:
     """The admin page's People: the accounts, open invites and what they added, with the site's address. All that the
     account actions answer with: the rest of admin_state() takes seconds (a minute and a half once, Dec 3)."""
     return {"users": {"list": [{**u, "used": user_used(u["id"]), "quota": user_quota(u)} for u in ACCOUNTS.users()],
-                      "invites": ACCOUNTS.invites(), "on": bool(EDIT_TOKEN) and not READ_ONLY, "added": submissions(OWNER),
+                      "invites": [{**i, "by": (ACCOUNTS.get(i["made_by"]) or {}).get("name") if i["made_by"] else None}
+                                  for i in ACCOUNTS.invites()], "on": bool(EDIT_TOKEN) and not READ_ONLY, "added": submissions(OWNER),
                       "gym_names": {g["id"]: g.get("name") or g["id"] for g in gyms_mod.load(GYMS)}},
             "site_url": SITE_URL}
 

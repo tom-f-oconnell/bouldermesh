@@ -58,6 +58,8 @@ GROUP_MOST = 100            # members of one group, its admin among them
 GROUPS_MOST = 20            # groups one account may make
 GROUP_LINK_DAYS = 30
 GROUP_MAKERS = ("owner", "editor", "moderator")
+INVITE_MAKERS = {"owner": ("user", "uploader"), "editor": ("user", "uploader"), "moderator": ("user",)}     # roles an account's invites may give, from its own page
+INVITES_MOST = 20           # open invites one account but the owner may have made from its own page
 PAIR_SECONDS = 600
 HEIGHT_CM = (100, 230)      # an account's height and wingspan as it may give them, cm
 SPAN_CM = (100, 250)
@@ -140,6 +142,8 @@ class Accounts:
             for col in ("height_cm", "wingspan_cm", "icon"):     # its profile: cm, and when its icon was last set (null: none)
                 if col not in have:
                     con.execute(f"ALTER TABLE users ADD COLUMN {col} REAL")
+            if "made_by" not in {r[1] for r in con.execute("PRAGMA table_info(invites)")}:   # the account that made it (null: the admin page)
+                con.execute("ALTER TABLE invites ADD COLUMN made_by TEXT")
         self._seen: dict[str, tuple[frozenset, frozenset]] = {}     # sees()'s, by account, until shares or grants change
 
     def _con(self):
@@ -179,29 +183,59 @@ class Accounts:
 
     # ---- invites -------------------------------------------------------------------------------------------------------
     def invite(self, role: str = "user", areas: list | None = None, note: str | None = None, days: float = INVITE_DAYS,
-               now: float | None = None) -> dict:
-        """A new invite: {code, expires}. The code is shown once and not kept."""
+               now: float | None = None, maker: dict | None = None) -> dict:
+        """A new invite: {code, expires, role}. The code is shown once and not kept.
+
+        Args:
+            maker: the account making it from its own page (None: the admin page, which may give any role). It gives
+                only the roles INVITE_MAKERS lets that account's role give, and areas none. An account but the owner's
+                may have INVITES_MOST open at once; the invite that reaches that has {full: True}, for the site's owner
+                to be told.
+
+        Raises:
+            Refused: a role it may not give, or the maker has INVITES_MOST open already.
+        """
         if role not in ROLES:
             raise Refused("an invite's role is one of " + ", ".join(ROLES))
+        if maker is not None:
+            may = INVITE_MAKERS.get(maker.get("role"), ())
+            if not may or maker.get("id") is None:
+                raise Refused("invites are made by the site's owner, editors and moderators")
+            if role not in may:
+                raise Refused("your invites make " + " or ".join(f"{r} accounts" for r in may))
+            areas = None
         now = time.time() if now is None else now
         code = secrets.token_urlsafe(16)
-        self._q("INSERT INTO invites(hash, role, areas, note, created, expires) VALUES(?,?,?,?,?,?)", _hash(code), role,
-                json.dumps(sorted({str(a) for a in areas or []})), (note or "")[:80] or None, now, now + days * 86400)
-        return {"code": code, "expires": now + days * 86400, "role": role}
+        full = False
+        with self.lock, self._con() as con:
+            if maker is not None and maker["role"] != "owner":
+                open_ = con.execute("SELECT COUNT(*) FROM invites WHERE made_by=? AND used_by IS NULL AND expires > ?",
+                                    (maker["id"], now)).fetchone()[0]
+                if open_ >= INVITES_MOST:
+                    raise Refused(f"you have {INVITES_MOST} invites not yet used, the most one account may: take back one "
+                                  "that won't be, or wait for some to be used or run out")
+                full = open_ + 1 >= INVITES_MOST
+            con.execute("INSERT INTO invites(hash, role, areas, note, created, expires, made_by) VALUES(?,?,?,?,?,?,?)",
+                        (_hash(code), role, json.dumps(sorted({str(a) for a in areas or []})), (note or "")[:80] or None,
+                         now, now + days * 86400, maker["id"] if maker else None))
+        return {"code": code, "expires": now + days * 86400, "role": role, **({"full": True} if full else {})}
 
-    def invites(self, now: float | None = None) -> list[dict]:
-        """Invites not yet used or run out, newest first, without their codes."""
+    def invites(self, now: float | None = None, made_by: str | None = None) -> list[dict]:
+        """Invites not yet used or run out (only those made_by an account made, if given), newest first, without their
+        codes: {id, role, areas, note, created, expires, made_by}."""
         now = time.time() if now is None else now
-        return self._q("SELECT substr(hash, 1, 8) AS id, role, areas, note, created, expires FROM invites "
-                       "WHERE used_by IS NULL AND expires > ? ORDER BY created DESC", now)
+        return self._q("SELECT substr(hash, 1, 8) AS id, role, areas, note, created, expires, made_by FROM invites "
+                       "WHERE used_by IS NULL AND expires > ?" + (" AND made_by=?" if made_by else "") + " ORDER BY created DESC",
+                       now, *([made_by] if made_by else []))
 
-    def rescind(self, invite_id: str) -> bool:
+    def rescind(self, invite_id: str, made_by: str | None = None) -> bool:
         """Take back an invite not yet used, by its id (invites()'s: the start of its code's hash): its link no longer
-        makes an account. Whether there was one to take back."""
+        makes an account. Only one made_by that account, if given. Whether there was one to take back."""
         if not (isinstance(invite_id, str) and len(invite_id) == 8 and all(c in "0123456789abcdef" for c in invite_id)):
             return False
         with self.lock, self._con() as con:
-            return con.execute("DELETE FROM invites WHERE substr(hash, 1, 8)=? AND used_by IS NULL", (invite_id,)).rowcount > 0
+            return con.execute("DELETE FROM invites WHERE substr(hash, 1, 8)=? AND used_by IS NULL"
+                               + (" AND made_by=?" if made_by else ""), (invite_id, *([made_by] if made_by else []))).rowcount > 0
 
     def join(self, code, name, label: str | None = None, now: float | None = None, group_link=None) -> dict:
         """Make an account from an invite, or from a group's link (group_link, instead of code). Returns {token, user},
@@ -228,7 +262,7 @@ class Accounts:
                               "sign in instead, with a code from a device where you're signed in (your name at the top of "
                               "the site, then Sign in another device). Otherwise, pick another name")
             con.execute("INSERT INTO users(id, name, role, areas, created, invited_by, last_seen) VALUES(?,?,?,?,?,?,?)",
-                        (uid, name, inv["role"], inv["areas"], now, inv["hash"][:8] if group is None else inv["hash"], now))
+                        (uid, name, inv["role"], inv["areas"], now, inv["hash"] if group is not None else inv["made_by"] or inv["hash"][:8], now))
             if group is None:
                 con.execute("UPDATE invites SET used_by=?, used_at=? WHERE hash=?", (uid, now, inv["hash"]))
             else:

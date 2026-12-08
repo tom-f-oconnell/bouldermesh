@@ -160,6 +160,29 @@ with tempfile.TemporaryDirectory() as tmp:
     assert accounts.may_moderate_gym(a.change(mo["id"], {"mod_gyms": ["*"]}), "g2") and not accounts.may_moderate_gym(a.change(us["id"], {"mod_gyms": ["*"]}), "g2")
 print("groups OK")
 
+# --- invites from an account's own page: the roles its role may give, who made them, at most INVITES_MOST open -------------
+with tempfile.TemporaryDirectory() as tmp:
+    a = accounts.Accounts(Path(tmp) / "accounts.sqlite")
+    mk = lambda role, name: a.join(a.invite(role, now=1000.0)["code"], name, now=1000.0)["user"]     # noqa: E731
+    ow, ed, mo, us = mk("owner", "Ow"), mk("editor", "Ed"), mk("moderator", "Mo"), mk("user", "Us")
+    assert "owner, editors and moderators" in refused(a.invite, maker=us) and "user accounts" in refused(a.invite, "uploader", maker=mo)
+    assert "or uploader" in refused(a.invite, "editor", maker=ed) and "or uploader" in refused(a.invite, "owner", maker=ow)
+    up = a.invite("uploader", ["x"], "for Al", maker=ed, now=2000.0)
+    al = a.join(up["code"], "Al", now=2001.0)["user"]
+    assert al["role"] == "uploader" and al["areas"] == [] and al["invited_by"] == ed["id"], "made_by carried to invited_by, and no areas"
+    assert a.invite(maker=mo, now=2000.0)["role"] == "user" and [i["made_by"] for i in a.invites(now=2002.0)] == [mo["id"]]
+    assert a.invites(now=2002.0, made_by=ed["id"]) == [] and a.invites(now=2002.0, made_by=mo["id"])[0]["note"] is None
+    made = [a.invite(maker=mo, now=2000.0) for _ in range(accounts.INVITES_MOST - 1)]
+    assert made[-1].get("full") and not any(m.get("full") for m in made[:-1]), "the one that reaches the cap says so"
+    assert "the most one account may" in refused(a.invite, maker=mo, now=2000.0) and a.invite(maker=ed, now=2000.0)
+    assert len(a.invites(now=2000.0 + 15 * 86400, made_by=mo["id"])) == 0 and a.invite(maker=mo, now=2000.0 + 15 * 86400), "ones run out don't count"
+    one = a.invites(now=2001.0, made_by=ed["id"])[0]["id"]
+    assert not a.rescind(one, made_by=mo["id"]) and a.rescind(one, made_by=ed["id"]), "a maker takes back only its own"
+    assert not [a.invite(maker=ow, now=2000.0) for _ in range(accounts.INVITES_MOST + 1)][-1].get("full"), "the owner has no cap"
+    assert a.join(a.invite(now=3000.0)["code"], "Bo", now=3000.0)["user"]["invited_by"] and \
+        len(a.get(a.join(a.invite(now=3000.0)["code"], "Cy", now=3000.0)["user"]["id"])["invited_by"]) == 8, "the admin page's: the invite's id"
+print("invites OK")
+
 # --- a set of beta's owner, and who sees it --------------------------------------------------------------------------------
 with tempfile.TemporaryDirectory() as tmp:
     d = Path(tmp)
@@ -401,6 +424,20 @@ with tempfile.TemporaryDirectory() as tmp:
         mo, MO = join("Mo", "moderator")
         us, US = join("Us")
         ot, OT = join("Ot", "owner")
+        # invites not tied to a group, from an account's own page
+        assert req(B, "GET", "/api/account/invites", headers=US)[2]["roles"] == [] and req(B, "POST", "/api/account/invites", {}, US)[0] == 400
+        assert req(B, "POST", "/api/account/invites", {"role": "uploader"}, MO)[0] == 400
+        st, _, got = req(B, "POST", "/api/account/invites", {"role": "user", "note": " for Di "}, MO)
+        assert st == 200 and got["invite"]["url"].startswith("https://rocks.example/?invite=") and got["roles"] == ["user"] and got["most"] == 20
+        assert got["invites"][0]["note"] == "for Di" and got["invites"][0]["by"] is None and "code" not in got["invites"][0]
+        assert req(B, "GET", "/api/account/invites", headers=OT)[2]["invites"][0]["by"] == "Mo" and \
+            req(B, "GET", "/api/account/invites", headers=OT)[2]["most"] is None, "the owner sees everyone's, with no cap"
+        assert [i["by"] for i in admin("user-invite", {})["users"]["invites"]][:2] == [None, "Mo"], "the admin page: who made each"
+        di = req(B, "POST", "/api/account/join", {"invite": got["invite"]["url"].split("=")[1], "name": "Di"})[2]["user"]
+        assert di["role"] == "user"
+        iid = req(B, "POST", "/api/account/invites", {"role": "user"}, MO)[2]["invites"][0]["id"]
+        assert req(B, "POST", f"/api/account/invites/{iid}/rescind", {}, US)[0] == 404
+        assert req(B, "POST", f"/api/account/invites/{iid}/rescind", {}, MO)[2]["invites"] == []
         assert req(B, "POST", "/api/account/groups", {"name": "Crew"}, US)[0] == 400, "a user doesn't make groups"
         assert req(B, "GET", "/api/account/groups", headers=US)[2] == {"groups": [], "may_make": False, "most": 100}
         st, _, got = req(B, "POST", "/api/account/groups", {"name": "Crew"}, MO)
@@ -481,7 +518,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert req(B, "POST", "/api/account/groups/" + g["id"] + "/delete", {}, MO)[0] == 200 and req(B, "GET", "/api/account/groups", headers=US)[2]["groups"] == []
     finally:
         out = srv.stop()
-    assert "account made: Al (user) from" in out and "in group Crew" in out
+    assert "account made: Al (user) from" in out and "in group Crew" in out and "invite made by Mo (user)" in out
 print("the server's groups OK")
 
 # --- what an account adds: its own, within its quota, meshed last until approved, deleted only by marking -----------------

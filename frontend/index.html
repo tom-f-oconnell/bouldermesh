@@ -14039,7 +14039,7 @@ function openEdit(){    // Sign in: an account's code from a signed-in device, a
   dlg.innerHTML = accounts ? `<p>To sign in to your account here: on a device where you're signed in, press your name at the top of the page (in the phone app: <i>Settings</i>), then <i>Sign in another device</i>, and enter the code it shows.</p>
       <div class="row" style="gap:8px;margin:0 0 10px"><input type="text" class="code" placeholder="Code" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Code from a signed-in device"${phone.matches ? '' : ' autofocus'}><button class="sm takecode">Sign in</button></div>
       <p class="err codemsg"></p>
-      <p>No account yet? Accounts are by invitation for now: ask the site's owner for an invite.</p>
+      <p>No account yet? Accounts are by invitation for now: ask a site admin for an invite.</p>
       <details class="adminpart"><summary>Admin</summary>${admin}</details>
       <div class="row" style="justify-content:flex-end"><button class="sm sec close">Cancel</button></div>`
     : `${admin}<div class="row" style="justify-content:flex-end"><button class="sm sec close">Cancel</button></div>`;
@@ -14467,6 +14467,48 @@ async function showGroups(dlg, got = null){
   });
   el.querySelector('.gmake')?.addEventListener('click', () => change('/api/account/groups', { name: el.querySelector('.gname').value }));
 }
+// invites not tied to a group, for an owner, editor or moderator: one made (its link to copy, or shown as a QR: only
+// now), and those it made not yet used, to take back (the site's owner: everyone's)
+const INVITE_MAKERS = ['owner', 'editor', 'moderator'];
+async function showInvites(dlg, got = null, made = null){
+  const el = dlg.querySelector('.invites');
+  if (!el) return;
+  try { got ||= await api('/api/account/invites'); } catch (e) { el.innerHTML = `<p>${esc(e.message)}</p>`; return; }
+  const day = t => new Date(t * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' });
+  const a = r => (r === 'uploader' ? 'an uploader' : 'a user');
+  el.innerHTML = `<div class="row" style="gap:6px;flex-wrap:wrap">${got.roles.length > 1
+      ? `<select class="irole" title="An uploader's uploads are approved as they come; a user's wait for approval">${got.roles.map(r => `<option value="${r}">For ${a(r)}</option>`).join('')}</select>` : ''}
+    <input type="text" class="inote" maxlength="80" placeholder="Who it's for (optional, only you see it)" style="flex:1;min-width:12em;margin:0">
+    <button class="sm sec imake">Make an invite link</button></div>
+    ${made ? `<div class="imade" style="margin:6px 0"><p style="margin:0 0 4px">An invite for ${a(made.role)}, shown only now. It works once, until ${day(made.expires)}:
+      <input type="text" class="ilink" readonly value="${esc(made.url)}"></p>
+      <div class="row" style="gap:6px;flex-wrap:wrap"><button class="sm sec icopy">Copy</button>${made.qr ? '<button class="sm sec iqr">Show QR</button>' : ''}</div>
+      ${made.qr ? `<div class="pairqr" hidden style="max-width:200px;margin:6px 0">${made.qr}</div>` : ''}</div>` : ''}
+    ${got.invites.length ? `<p class="meta" style="margin:6px 0 2px">Not yet used${got.most ? ` (${got.invites.length} of the ${got.most} you may have)` : ''}:</p>
+      ${got.invites.map(i => `<div class="row" style="gap:6px;margin:2px 0" data-id="${esc(i.id)}"><span style="flex:1">${esc(i.note || '(no note)')}
+        <span class="meta">${a(i.role)}, until ${day(i.expires)}${i.by ? `, by ${esc(i.by)}` : ''}</span></span>
+        <button class="sm sec iback" title="Take back this invite: its link no longer makes an account" aria-label="Take back this invite">✕</button></div>`).join('')}` : ''}`;
+  el.querySelector('.imake').onclick = async ev => {
+    ev.target.disabled = true;
+    try {
+      const r = await api('/api/account/invites', { method: 'POST', json: { role: el.querySelector('.irole')?.value || got.roles[0], note: el.querySelector('.inote').value } });
+      showInvites(dlg, r, r.invite);
+    } catch (e) { ev.target.disabled = false; toast(sentence(e.message), 6000); }
+  };
+  el.querySelector('.icopy')?.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(made.url); toast('Copied', 1500); } catch { el.querySelector('.ilink').select(); }
+  });
+  el.querySelector('.iqr')?.addEventListener('click', ev => {
+    const qr = el.querySelector('.pairqr');
+    qr.hidden = !qr.hidden; ev.target.textContent = qr.hidden ? 'Show QR' : 'Hide QR';
+  });
+  el.querySelectorAll('.iback').forEach(b => b.onclick = async () => {
+    const i = got.invites.find(x => x.id === b.parentElement.dataset.id);
+    if (!confirm(`Take back the invite${i.note ? ` for ${i.note}` : ''}? Its link no longer makes an account.`)) return;
+    try { showInvites(dlg, await api(`/api/account/invites/${i.id}/rescind`, { method: 'POST', json: {} }), made); }
+    catch (e) { toast(sentence(e.message), 6000); }
+  });
+}
 function openAccount(){
   const role = account.role === 'user' ? '' : ` (${account.role === 'owner' ? "the site's owner" : account.role === 'editor' ? 'an editor' : esc(account.role)})`;
   const dlg = acctDlg(`<p>Signed in as <b>${esc(account.name)}</b>${role}: what you add is credited to this name.</p>
@@ -14478,6 +14520,7 @@ function openAccount(){
         <small class="meta">Anyone can see these. They size the meshes of videos you're said to climb in.</small></div></div>
     <p style="margin-bottom:4px"><b>Sharing</b></p><div class="sharing" style="margin:0 0 10px"><p>Loading…</p></div>
     <p style="margin-bottom:4px"><b>Groups</b></p><div class="groups" style="margin:0 0 10px"><p>Loading…</p></div>
+    ${INVITE_MAKERS.includes(account.role) ? `<p style="margin-bottom:4px"><b>Invites</b> <span class="meta">for someone to make an account, in no group</span></p><div class="invites" style="margin:0 0 10px"><p>Loading…</p></div>` : ''}
     <label class="row" style="gap:6px;margin:0 0 10px" title="Each set can be changed on its own, under it in the list of beta over the view">New beta I add shows
       <select class="betavis">${BETA_VIS.map(([v, say]) => `<option value="${v}" ${betaVis() === v ? 'selected' : ''}>${v === 'anon' ? 'Anonymously (as anonymous-1, anonymous-2…)' : v === 'private' ? 'Only me and people I share with (its holds still guide captures, unnamed)' : say}</option>`).join('')}</select></label>
     <label class="row" style="gap:6px;margin:0 0 10px"><input type="checkbox" class="upanon" ${account.uploads_anon !== false ? 'checked' : ''}> Show what I upload to others as from "anonymous", not under my name (editors still see whose it is)</label>
@@ -14497,6 +14540,7 @@ function openAccount(){
   bindProfile(dlg);
   showSharing(dlg);
   showGroups(dlg);
+  showInvites(dlg);
   showMyGyms(dlg);
   showAdded(dlg);
   dlg.querySelector('.out').onclick = () => { if (confirm('Sign out of this browser? Signing in again needs a code from another of your devices, or a new invite.')) signOut(); };
