@@ -1602,6 +1602,51 @@ async function sendFilesNow(url, files, field, { together = false, fields = {}, 
   return out;
 }
 const mb = n => (n / 1e6).toFixed(n < 1e7 ? 1 : 0);
+// What the server's unzip_upload() would make of a .zip, from its central directory alone (zip64 too): {files} not folders
+// or macOS's extras, and {bytes} its photos and videos unpack to. null where that can't be read so: the server says then
+async function zipCheck(file, exts){
+  const tail = new DataView(await file.slice(Math.max(0, file.size - 65557)).arrayBuffer());
+  let e = -1;
+  for (let i = tail.byteLength - 22; i >= 0 && e < 0; i--) if (tail.getUint32(i, true) === 0x06054b50) e = i;
+  if (e < 0) return null;
+  let at = tail.getUint32(e + 16, true), size = tail.getUint32(e + 12, true);
+  if (e >= 20 && tail.getUint32(e - 20, true) === 0x07064b50) {
+    const from = Number(tail.getBigUint64(e - 12, true)), z = new DataView(await file.slice(from, from + 56).arrayBuffer());
+    if (z.byteLength < 56 || z.getUint32(0, true) !== 0x06064b50) return null;
+    size = Number(z.getBigUint64(40, true)); at = Number(z.getBigUint64(48, true));
+  }
+  const cd = new DataView(await file.slice(at, at + size).arrayBuffer()), text = new TextDecoder();
+  let files = 0, bytes = 0, p = 0;
+  for (; p + 46 <= cd.byteLength && cd.getUint32(p, true) === 0x02014b50; ) {
+    const nl = cd.getUint16(p + 28, true), xl = cd.getUint16(p + 30, true), cl = cd.getUint16(p + 32, true);
+    const name = text.decode(new Uint8Array(cd.buffer, cd.byteOffset + p + 46, nl)), base = name.split('/').pop();
+    let n = cd.getUint32(p + 24, true);
+    if (n === 0xFFFFFFFF) for (let x = p + 46 + nl; x + 12 <= p + 46 + nl + xl; x += 4 + cd.getUint16(x + 2, true))
+      if (cd.getUint16(x, true) === 1) { n = Number(cd.getBigUint64(x + 4, true)); break; }    // zip64's sizes, its uncompressed first
+    p += 46 + nl + xl + cl;
+    if (name.endsWith('/') || name.startsWith('__MACOSX/') || base.startsWith('._')) continue;
+    files++;
+    const dot = base.lastIndexOf('.');
+    if (dot > 0 && exts.includes(base.slice(dot).toLowerCase())) bytes += n;
+  }
+  return p === cd.byteLength ? { files, bytes } : null;
+}
+// Why these files can't be uploaded as they are (the server's limits, which it would say only once they'd been sent), or null
+async function uploadProblem(files){
+  const lim = statusCache.uploads, MB = n => Math.floor(n / 2 ** 20);
+  if (!lim) return null;
+  for (const f of files) {
+    const zipped = /\.zip$/i.test(f.name);
+    if (f.size > lim.max) return `${f.name} is ${MB(f.size)} MB, more than the ${MB(lim.max)} MB one file may be: ` + (zipped
+      ? 'split it into smaller .zips, or unzip it and choose the photos and videos in it themselves'
+      : 'make it smaller (a video shorter, or at a lower resolution) and send it again');
+    const z = zipped ? await zipCheck(f, lim.zip_ext).catch(() => null) : null;
+    if (z && z.files > lim.zip_files) return `${f.name} holds ${z.files} files, more than the ${lim.zip_files} one .zip may: split it into smaller .zips`;
+    if (z && z.bytes > lim.max) return `${f.name}'s photos and videos unpack to ${MB(z.bytes)} MB, more than the ${MB(lim.max)} MB one .zip may: `
+      + 'split it into smaller .zips, or unzip it and choose its photos and videos themselves';
+  }
+  return null;
+}
 let toastT;
 const phone = matchMedia('(max-width:860px)');   // the same width as the CSS for phones
 const overMesh = () => phone.matches && document.body.classList.contains('full');
@@ -2514,6 +2559,8 @@ $('#up-files').onchange = async ev => {
   if (!files.length) return;
   const name = $('#pname').value.trim() || named(upClimb);
   go.disabled = true; note.textContent = 'Starting…';
+  const problem = await uploadProblem(files);
+  if (problem) { note.textContent = problem; go.disabled = false; return; }
   let made = null;
   try {
     const climb = upClimb;
@@ -7835,6 +7882,9 @@ function projectCard(p, into, twin, n){
     d.querySelector('button.sec').onclick = () => d.querySelector('input[type=file]').click();
     d.querySelector('input[type=file]').onchange = async ev => {
       const files = [...ev.target.files];
+      ev.target.value = '';
+      const problem = await uploadProblem(files);
+      if (problem) return toast(problem, 15000);
       toast(`Uploading ${files.length} file(s)…`, 60000);
       try {
         const res = await sendFiles(`/api/projects/${p.id}/photos`, files, 'photos',

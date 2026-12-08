@@ -58,7 +58,59 @@ try:
     except ValueError as e:
         assert "not a .zip" in str(e), e
     assert not part.exists() and not (photos / "IMG_5.jpg").exists()
+    big = tmp / "big.zip"
+    big.write_bytes(zipped({"IMG_6.jpg": b"6" * 100}))
+    real = server.MAX_UPLOAD
+    server.MAX_UPLOAD = 50
+    try:
+        server.unzip_upload(big, photos, videos, None)
+        raise AssertionError("unpacks to more than one .zip may")
+    except ValueError as e:
+        assert "smaller .zips" in str(e), e
+    try:
+        server.start_upload("Album.zip", 51)
+        raise AssertionError("more than one file may be")
+    except ValueError as e:
+        assert str(e).startswith("Album.zip is 0 MB, more than") and "smaller .zips" in str(e), e
+    finally:
+        server.MAX_UPLOAD = real
     print("zip OK")
+
+    # the page's zipCheck(): the same files and bytes as unzip_upload() counts, before anything is sent; zip64 too
+    if shutil.which("node"):
+        import json
+        import subprocess
+        html = (ROOT / "frontend" / "index.html").read_text()
+        js = html[html.index("async function zipCheck("):html.index("// Why these files can't be uploaded")]
+        names = {"Album/IMG_1.jpg": b"a" * 300, "Album/sub/IMG_2.JPEG": b"b" * 70, "clip.MOV": b"v" * 900, "x.HEIC": b"h" * 5,
+                 "__MACOSX/Album/._IMG_1.jpg": b"x" * 40, "Album/._IMG_2.JPEG": b"x", "notes.txt": b"t" * 11, "Album/": b"", ".jpg": b"q"}
+        want = {"files": 6, "bytes": 300 + 70 + 900 + 5}
+        for z64 in (False, True):
+            buf = io.BytesIO()
+            limits = zipfile.ZIP64_LIMIT, zipfile.ZIP_FILECOUNT_LIMIT
+            if z64:     # as a zip over 4 GB or of 65535 files is written: its sizes and directory in zip64's records
+                zipfile.ZIP64_LIMIT, zipfile.ZIP_FILECOUNT_LIMIT = 100, 2
+            try:
+                with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+                    for name, data in names.items():
+                        if name.endswith("/"):
+                            z.mkdir(name.rstrip("/"))
+                        else:
+                            z.writestr(name, data)
+            finally:
+                zipfile.ZIP64_LIMIT, zipfile.ZIP_FILECOUNT_LIMIT = limits
+            data = buf.getvalue()
+            assert (b"PK\x06\x06" in data) == z64
+            out = subprocess.run(["node", "--input-type=module", "-e", js + f"\nconst f = new Blob([Buffer.from('{data.hex()}', 'hex')]);"
+                                  f"\nconsole.log(JSON.stringify(await zipCheck(f, {json.dumps(sorted(server.PHOTO_EXT | server.VIDEO_EXT | server.HEIC_EXT))})));"],
+                                 capture_output=True, text=True, check=True).stdout
+            assert json.loads(out) == want, (z64, out)
+            tidy = tmp / "z" / str(z64)
+            got = server.unzip_upload(data, tidy / "photos", tidy / "videos", None)
+            assert len(got[0]) + len(got[1]) + len(got[2]) == want["files"], got
+        print("page's zip check OK")
+    else:
+        print("no node: the page's zip check not tested")
 
     # HEIC: with the videos, then a JPEG with its pixels and EXIF as the phone keeps them
     try:

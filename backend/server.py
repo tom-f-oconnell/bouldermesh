@@ -777,7 +777,7 @@ def start_upload(name: str, size: int) -> str:
     if size <= 0:
         raise ValueError("an upload needs its size")
     if size > MAX_UPLOAD:
-        raise ValueError(f"upload exceeds {MAX_UPLOAD // 2**20} MB")
+        raise ValueError(too_big(name, size))
     UPLOADS.mkdir(parents=True, exist_ok=True)
     for f in UPLOADS.iterdir():
         try:
@@ -834,6 +834,14 @@ def drop_file(source: bytes | Path) -> None:
 ZIP_MEMBERS = 3000      # files at most in one uploaded .zip
 
 
+def too_big(name: str, size: int) -> str:
+    """Why a file is refused as more than MAX_UPLOAD, and what to do instead."""
+    zipped = Path(name).suffix.lower() == ".zip"
+    return (f"{Path(name).name} is {size // 2**20} MB, more than the {MAX_UPLOAD // 2**20} MB one file may be: "
+            + ("split it into smaller .zips, or unzip it and choose the photos and videos in it themselves" if zipped else
+               "make it smaller (a video shorter, or at a lower resolution) and send it again"))
+
+
 def unzip_upload(source: bytes | Path, photos: Path, videos: Path, room: int | None) -> tuple[list[str], list[str], list[str]]:
     """The photos and videos in an uploaded .zip, put among a project's: each under its own name without its folders
     (made unique if one is there already), HEIC photos with the videos, to be turned into JPEGs. Anything else in it is
@@ -854,11 +862,15 @@ def unzip_upload(source: bytes | Path, photos: Path, videos: Path, room: int | N
             members = [i for i in z.infolist() if not i.is_dir() and not i.filename.startswith("__MACOSX/")
                        and not Path(i.filename).name.startswith("._")]
             if len(members) > ZIP_MEMBERS:
-                raise ValueError(f"a .zip may hold {ZIP_MEMBERS} files at most")
+                raise ValueError(f"it holds {len(members)} files, more than the {ZIP_MEMBERS} one .zip may: split it into smaller .zips")
             wanted = [i for i in members if Path(i.filename).suffix.lower() in PHOTO_EXT | VIDEO_EXT | HEIC_EXT]
             total, cap = sum(i.file_size for i in wanted), min(MAX_UPLOAD, room) if room is not None else MAX_UPLOAD
             if total > cap:
-                raise ValueError(f"the .zip unpacks to {total // 2**20} MB, more than the {cap // 2**20} MB it may")
+                raise ValueError(f"its photos and videos unpack to {total // 2**20} MB, more than the "
+                                 + (f"{cap // 2**20} MB one .zip may: split it into smaller .zips, or unzip it and choose "
+                                    "its photos and videos themselves" if cap == MAX_UPLOAD else
+                                    f"{max(0, cap) // 2**20} MB you have left: export and delete something you added, or wait "
+                                    "for it to be approved"))
             saved, vids = [], []
             for i in wanted:
                 video = Path(i.filename).suffix.lower() in VIDEO_EXT | HEIC_EXT
@@ -22302,7 +22314,7 @@ class Handler(BaseHTTPRequestHandler):
         if n < 0:
             raise ValueError("Content-Length is negative")
         if n > MAX_UPLOAD:
-            raise ValueError(f"upload exceeds {MAX_UPLOAD // 2**20} MB")
+            raise ValueError(f"the request is {n // 2**20} MB, more than the {MAX_UPLOAD // 2**20} MB one may be")
         body = self.rfile.read(n)
         if len(body) < n:       # cut off on the way (cancelled, a tab closed, the signal lost): never kept as if whole
             self.close_connection = True
@@ -23132,6 +23144,8 @@ class Handler(BaseHTTPRequestHandler):
                                        "policy": {"textures": settings().get("site.textures"), "sources": settings().get("site.sources")},
                                        "map_km": settings().get("site.map_km"), "splat_clear": settings().get("viewer.splat_clear_ground"), "via_links": settings().get("site.via_links"),
                                        "donate_url": settings().get("site.donate_url") or None,   # the "?" tab's Donate button
+                                       # what an upload may be, for the page to say before sending one that isn't (zipCheck())
+                                       "uploads": {"max": MAX_UPLOAD, "zip_files": ZIP_MEMBERS, "zip_ext": sorted(PHOTO_EXT | VIDEO_EXT | HEIC_EXT)},
                                        # the volunteers' page, for the header's Volunteer button, where this server takes them
                                        "volunteer_url": VOLUNTEER_URL if VOLUNTEER_PORT else None,
                                        "editing": "none" if READ_ONLY else "token" if EDIT_TOKEN else "open",
