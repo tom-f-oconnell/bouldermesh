@@ -67,7 +67,7 @@
 </head>
 <body>
 <header>
-  <div><a href="/gyms">← All gyms</a></div>
+  <div><a href="/gyms" id="back">← All gyms</a></div>
   <h1 id="name">Gyms</h1> <button id="rename" hidden>Rename</button>
   <div class="mute" id="sum"></div>
 </header>
@@ -90,8 +90,9 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
 const cm = m => fmtLen(m);
 // This page is shown in the site's own page, in its right side (a frame, at /in/…): opened on its own, it goes there. It
 // takes the page's colours, and tells it what to do through say(): {bm: 'at', path, title} (what's shown, for the
-// address), 'gyms' (back to the gyms' map), 'mesh' (id: open it in the 3D view), 'board' (id: a board's family, shown
-// under Indoor > Boards), 'changed' (the gyms' list is out of date)
+// address), 'gyms' (back to the gyms' map), 'boards' (back to Indoor > Boards), 'mesh' (id: open it in the 3D view),
+// 'board' (id: a board's family, whose page this then is), 'changed' (the gyms' list is out of date). At
+// /in/board/<family> it's a training board's page: its library of holds, every gym's, as a gym's page has its own
 const SITE = window.parent;
 if (SITE === window) location.replace(location.pathname.replace(/^\/in/, '') + location.search);
 const tellSite = msg => SITE.postMessage(msg, location.origin);
@@ -118,6 +119,7 @@ document.addEventListener('click', ev => {
   const mesh = href.match(/^\/m\/([0-9a-f]+)$/);
   if (mesh) { ev.preventDefault(); awayAt = scrollY; tellSite({ bm: 'mesh', id: mesh[1] }); }
   else if (href === '/gyms') { ev.preventDefault(); tellSite({ bm: 'gyms' }); }
+  else if (href === '/boards') { ev.preventDefault(); tellSite({ bm: 'boards' }); }
   else if (a?.dataset.board) { ev.preventDefault(); tellSite({ bm: 'board', id: a.dataset.board }); }
   // the frame's own pages: in place of this one, so that the site's page keeps the history's entries (navWrite() there)
   else if (href.startsWith('/in/') && !a.target && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && ev.button === 0) { ev.preventDefault(); location.replace(href); }
@@ -204,10 +206,10 @@ async function picture(hold, canvas) {
 let big = null;
 async function look(hold) {
   const dlg = $('#look'), canvas = $('#big');
-  $('#about').innerHTML = about(hold, true) + (isEditor ? whoMade(hold) : '');
+  $('#about').innerHTML = about(hold, true) + (isEditor && !isBoard ? whoMade(hold) : '');
   dlg.showModal();
   seenIn(hold);
-  if (isEditor) whoMadeTools(hold);
+  if (isEditor && !isBoard) whoMadeTools(hold);
   const obj = await model(hold.glb), { scene, box } = stage(hold, obj, true);
   big?.stop();
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
@@ -265,7 +267,7 @@ async function seenIn(hold) {
   const el = $('#seenin');
   if (!el) return;
   try {
-    const { sightings } = await api(`/api/gyms/${gymId}/holds/${hold.id}/photos`);
+    const { sightings } = await api(`${libApi}/holds/${hold.id}/photos`);
     if ($('#seenin') !== el) return;
     el.innerHTML = sightings.map((s, i) => `${esc(s.name || 'a capture')}`
       + (s.photos.length ? `: <a href="${esc(s.photos[0].url)}" data-s="${i}" class="ph" title="Its photos that show this hold">${plural(s.photos.length, 'photo')}</a>` : ' <span class="mute">(in none of its photos)</span>')
@@ -277,7 +279,7 @@ async function seenIn(hold) {
     el.querySelectorAll('button[data-merge]').forEach(b => { b.onclick = async () => {
       const s = sightings[+b.dataset.merge], ok = b.dataset.ok === '' ? null : b.dataset.ok === '1';
       try {
-        await api(`/api/gyms/${gymId}/holds`, { json: { ids: [hold.id], merge: { project: s.project, ok } } });
+        await api(`${libApi}/holds`, { json: { ids: [hold.id], merge: { project: s.project, ok } } });
         b.parentNode.querySelectorAll('button[data-merge]').forEach(x => { x.disabled = true; });
         b.insertAdjacentHTML('afterend', ' <span class="mute">Kept: its model is made again in a moment (reload the page to see it).</span>');
       } catch (e) { b.insertAdjacentHTML('afterend', ` <span class="mute">${esc(e.message)}</span>`); }
@@ -288,7 +290,8 @@ $('#look').addEventListener('close', () => { big?.stop(); big = null; });
 
 // ---- the page ----------------------------------------------------------------------------------------------------------------
 const swatches = h => (h.colours || []).map(c => `<span class="sw" style="background:${esc(c.rgb)}" title="${esc(c.name)}"></span>`).join('');
-let captureNames = {}, gymId = null, isEditor = false;
+// libApi: where the library's holds are asked for and said of (a gym's, or on a board's page a board's)
+let captureNames = {}, libApi = null, isEditor = false, isBoard = false;
 // An editor's say of which maker's hold a library hold is: what the makers' catalogue guesses it may be (their shops'
 // pictures, editors' alone), or a maker and name typed. Said of the hold's shape, so of the same hold in other gyms too
 function whoMade(h) {
@@ -306,7 +309,7 @@ function whoMadeTools(h) {
   if (!el) return;
   const say = async maker => {
     try {
-      await api(`/api/gyms/${gymId}/holds`, { json: { ids: [h.id], maker } });
+      await api(`${libApi}/holds`, { json: { ids: [h.id], maker } });
       $('#wm-said').textContent = 'Kept (reload the page to see it on every hold of its shape).';
     } catch (e) { $('#wm-said').textContent = e.message; }
   };
@@ -329,8 +332,13 @@ function about(h, long) {
   const sh = h.shape || {}, nm = sh.name;
   const maker = nm ? `<br>${nm.url ? `<a href="${esc(nm.url)}" target="_blank" rel="noopener">` : ''}${esc([nm.maker, nm.name].filter(Boolean).join(': '))}${nm.url ? '</a>' : ''}` : '';
   const elsewhere = long && sh.gyms ? `<br><span class="mute">The same shape is in ${plural(sh.gyms, 'other gym')}</span>` : '';
-  return `${swatches(h)}<b>${TYPE_ONE[h.type] || 'Hold'}</b>${maker && !long ? ` <span class="mute">${esc(nm.maker || nm.name)}</span>` : ''} ${cm(h.r_m * 2)} across${long ? maker : ''}${elsewhere}, ${holdMm(h.h_m)} out${h.grip ? `<br>${esc(unitsIn(h.grip.replace(/^[a-z]+, (?=\d)/, '')))}` : ''}<br>${seen}${fixed}${sorted}<br><span class="mute">${times}${long && colours ? ` · ${esc(colours)}` : ''}${long ? ` · ${h.faces} triangles` : ''}</span>${holes}`
-    + (long ? `<br><span class="mute" id="seenin">${[...new Set(h.sightings.map(s => s.mesh))].map(m => esc(captureNames[m] || 'a capture')).join(' · ')}</span>` : '');
+  const labels = new Set((h.sites || []).map(x => x.label));
+  // a board's hold: where on the board it was found set, first; and the gyms it was seen in
+  const sites = !h.sites ? '' : (h.sites.length ? `<span class="tag" title="Where on the board it was found set: its place on the grid, or its layout's name for it">${esc(h.sites.slice(0, long ? 99 : 4).map(x => labels.size > 1 ? `${x.site} (${x.label})` : x.site).join(', '))}${!long && h.sites.length > 4 ? '…' : ''}</span>${labels.size === 1 && long ? ` <span class="mute">on the ${esc([...labels][0])}</span>` : ''}`
+    : '<span class="mute">Not placed on the board</span>') + '<br>';
+  const where = long && h.gyms?.length ? `<br><span class="mute">Seen in ${h.gyms.map(g => `<a href="/in/gym/${esc(g.id)}">${esc(g.name)}</a>`).join(', ')}</span>` : '';
+  return `${sites}${swatches(h)}<b>${TYPE_ONE[h.type] || 'Hold'}</b>${maker && !long ? ` <span class="mute">${esc(nm.maker || nm.name)}</span>` : ''} ${cm(h.r_m * 2)} across${long ? maker : ''}${elsewhere}, ${holdMm(h.h_m)} out${h.grip ? `<br>${esc(unitsIn(h.grip.replace(/^[a-z]+, (?=\d)/, '')))}` : ''}<br>${seen}${fixed}${sorted}<br><span class="mute">${times}${long && colours ? ` · ${esc(colours)}` : ''}${long ? ` · ${h.faces} triangles` : ''}</span>${holes}`
+    + where + (long ? `<br><span class="mute" id="seenin">${[...new Set(h.sightings.map(s => s.mesh))].map(m => esc(captureNames[m] || 'a capture')).join(' · ')}</span>` : '');
 }
 function wallFigure(sec, n, names) {
   const pans = sec.panels.filter(p => p.outline?.length >= 3 && p.kind !== 'floor');      // the floor in front of it isn't the wall
@@ -383,7 +391,7 @@ function grouped(holds, lib, editor) {
 }
 function libraryHtml(g) {
   const of = st => g.library.filter(h => (h.state || 'shown') === st), shown = of('shown'), hidden = of('hidden'), deleted = of('deleted');
-  if (!g.library.length) return '<p class="mute">No holds yet: they come from this gym\'s captures, once meshed.</p>';
+  if (!g.library.length) return `<p class="mute">No holds yet: they come from ${isBoard ? 'gym captures said to be of this board' : 'this gym\'s captures'}, once meshed.</p>`;
   return `${g.editor ? `<div id="bulk"><span id="picked" class="mute">Shift-click or long-press holds to hide, show, delete or sort several at once.</span>
       <span id="bulkdo" hidden><button data-do="hidden">Hide</button> <button data-do="shown">Show</button> <button data-do="deleted">Delete</button>
       <select id="bulktype"><option value="">Sort as…</option><option value="auto">by its shape</option>${TYPES.filter(([t]) => t !== 'unsorted').map(([t]) => `<option value="${t}">${esc(TYPE_ONE[t])}</option>`).join('')}</select>
@@ -397,7 +405,7 @@ async function gymPage(id) {
   const g = await api(`/api/gyms/${id}`);
   // an editor says which captures are of a training board (boards.py): the boards to choose from
   const boardList = g.editor ? ((await api('/api/boards').catch(() => null))?.boards || []) : [];
-  gymId = id; TYPES = g.types; isEditor = !!g.editor;
+  libApi = `/api/gyms/${id}`; TYPES = g.types; isEditor = !!g.editor;
   document.title = `${g.name} · Gyms · BoulderMesh`;
   $('#name').textContent = g.name;
   tellSite({ bm: 'at', path: `/gym/${id}`, title: `${g.name} · Gyms` });
@@ -425,7 +433,7 @@ async function gymPage(id) {
       <p class="mute">Each flat panel of wall as its captures saw it, square on. Captures of one stretch of wall are one wall here where they could be tied
       (shared photos, or one's photos placed against the other's mesh); otherwise each is a wall of its own.</p>` : '<p class="mute">None found yet.</p>'}
     ${g.boards?.length ? `<h2>Boards</h2>${g.boards.map(b => `<p><b>${esc(b.name)}</b>${b.variants.length ? ` <span class="mute">(${esc(b.variants.join(', '))})</span>` : ''}:
-      <a href="#" data-board="${esc(b.id)}">its holds, under Indoor, Boards</a>${b.library ? ` · <a href="/in/gym/${esc(id)}/replicas?board=${encodeURIComponent(b.id)}">set a climb on it…</a>` : ''}
+      ${g.editor && !g.moderate ? `<a href="/board/${esc(b.id)}" data-board="${esc(b.id)}">its hold library</a>` : 'its holds are under Indoor, Boards'}${b.library ? ` · <a href="/in/gym/${esc(id)}/replicas?board=${encodeURIComponent(b.id)}">set a climb on it…</a>` : ''}
       <br><span class="mute">Captures:</span> ${b.captures.map(m => `<a href="/m/${esc(m)}">${esc(names[m] || m)}</a>`).join(', ')}</p>`).join('')}
       <p class="mute">A training board is the same in every gym that has one: its holds are its own, shared by those gyms, not this gym's walls' or library's.</p>` : ''}
     <h2>Hold library</h2>
@@ -444,11 +452,27 @@ async function gymPage(id) {
       where two walls are close. Moving a capture takes its holds out of this gym's library and looks its mesh over again for the other's.</p>` : ''}
     ${wanted ? `<p class="mute">A hold wanted close up is one the library has only seen part of (from below, say). In the app: get that capture's mesh, then
       <i>Capture hold closeups…</i> with the set <i>New to the gym's library</i>; or <i>Add gym holds…</i> at the wall.</p>` : ''}`;
-  // an editor's tools: one hold's, or all those picked
+  document.querySelectorAll('select.board').forEach(sel => { sel.onchange = async () => {
+    const v = sel.value, body = v === '' ? { decision: 'clear' } : v === 'no' ? { decision: 'reject' } : { decision: 'confirm', variant: v };
+    try { await api(`/api/boards/captures/${sel.dataset.project}`, { json: body }); sel.dataset.was = v; $('#msg').textContent = 'Kept.'; tellSite({ bm: 'changed' }); }
+    catch (e) { $('#msg').textContent = e.message; sel.value = sel.dataset.was; }
+  }; });
+  document.querySelectorAll('select.move').forEach(sel => { sel.onchange = async () => {
+    const to = sel.value, name = sel.selectedOptions[0].textContent;
+    if (!to) return;
+    if (!confirm(`Move this capture to ${to === 'new' ? 'a gym of its own' : name}? Its holds leave this gym's library.`)) { sel.value = ''; return; }
+    try { const r = await api(`/api/gyms/${id}/move`, { json: { project: sel.dataset.project, to } }); tellSite({ bm: 'changed' }); location.replace(`/in/gym/${r.gym.id}`); }
+    catch (e) { $('#msg').textContent = e.message; sel.value = ''; }
+  }; });
+  wireLibrary(g, () => gymPage(id));
+}
+// The library's cards, once drawn (libraryHtml()): an editor's tools on each, or on all those picked, then the page drawn
+// again (again()); and each card's picture as it comes into view
+function wireLibrary(g, again) {
   const say = async (ids, what) => {
     if (!ids.length) return;
     if (what.state === 'deleted' && !confirm(`Delete ${ids.length === 1 ? 'this hold' : `these ${ids.length} holds`} from the library? ${ids.length === 1 ? 'It' : 'They'} can be restored from Deleted, at the bottom.`)) return;
-    try { await api(`/api/gyms/${id}/holds`, { json: { ids, ...what } }); tellSite({ bm: 'changed' }); const y = scrollY; await gymPage(id); scrollTo(0, y); }
+    try { await api(`${libApi}/holds`, { json: { ids, ...what } }); tellSite({ bm: 'changed' }); const y = scrollY; await again(); scrollTo(0, y); }
     catch (e) { $('#msg').textContent = e.message; }
   };
   const picked = () => [...document.querySelectorAll('.card.picked')].map(c => g.library[+c.dataset.i].id);
@@ -463,18 +487,6 @@ async function gymPage(id) {
   document.querySelectorAll('#bulkdo button[data-do]').forEach(b => { b.onclick = () => say(picked(), { state: b.dataset.do }); });
   if ($('#bulktype')) $('#bulktype').onchange = () => { if ($('#bulktype').value) say(picked(), { type: $('#bulktype').value }); };
   if ($('#unpick')) $('#unpick').onclick = () => { document.querySelectorAll('.card.picked').forEach(c => { c.classList.remove('picked'); }); showPicked(); };
-  document.querySelectorAll('select.board').forEach(sel => { sel.onchange = async () => {
-    const v = sel.value, body = v === '' ? { decision: 'clear' } : v === 'no' ? { decision: 'reject' } : { decision: 'confirm', variant: v };
-    try { await api(`/api/boards/captures/${sel.dataset.project}`, { json: body }); sel.dataset.was = v; $('#msg').textContent = 'Kept.'; tellSite({ bm: 'changed' }); }
-    catch (e) { $('#msg').textContent = e.message; sel.value = sel.dataset.was; }
-  }; });
-  document.querySelectorAll('select.move').forEach(sel => { sel.onchange = async () => {
-    const to = sel.value, name = sel.selectedOptions[0].textContent;
-    if (!to) return;
-    if (!confirm(`Move this capture to ${to === 'new' ? 'a gym of its own' : name}? Its holds leave this gym's library.`)) { sel.value = ''; return; }
-    try { const r = await api(`/api/gyms/${id}/move`, { json: { project: sel.dataset.project, to } }); tellSite({ bm: 'changed' }); location.replace(`/in/gym/${r.gym.id}`); }
-    catch (e) { $('#msg').textContent = e.message; sel.value = ''; }
-  }; });
   // each card's picture, as it comes into view
   const todo = [];
   let busy = false;
@@ -516,8 +528,38 @@ document.addEventListener('keydown', ev => {
   const b = document.querySelector('#bulkdo:not([hidden]) button[data-do="deleted"]');
   if (b && document.querySelector('.card.picked')) { ev.preventDefault(); b.click(); }
 });
-const m = location.pathname.match(/^\/in\/gym\/([0-9a-f]{8})$/);
-gymPage(m[1]).then(() => { $('#msg').textContent = ''; }).catch(e => { $('#msg').textContent = e.message === 'not found' ? 'No such gym.' : e.message; });
+// A training board's page (/in/board/<family>, editors'): its library of holds, which every gym's board of it shares,
+// sorted and said of as a gym's is; where it's been captured, and how each capture's holds were matched to its layout
+async function boardPage(fam) {
+  const b = await api(`/api/boards/${fam}`);
+  libApi = `/api/boards/${fam}`; TYPES = b.types; isEditor = !!b.editor; isBoard = true;
+  document.title = `${b.name} · Boards · BoulderMesh`;
+  $('#name').textContent = b.name;
+  tellSite({ bm: 'at', path: `/board/${fam}`, title: `${b.name} · Boards` });
+  const back = $('#back');
+  back.href = '/boards'; back.textContent = '← All boards';
+  const placed = b.library.filter(h => h.sites.length).length;
+  $('#sum').textContent = `${b.maker} · ${plural(b.library.length, 'hold')} in its library, ${b.library.filter(h => h.full).length} known all round`
+    + (b.of ? ` · ${placed} placed on the board, of the ${b.of} its layouts have` : '');
+  captureNames = b.names;
+  const gyms = new Map();
+  for (const c of b.meshes) { if (!gyms.has(c.gym.id)) gyms.set(c.gym.id, { gym: c.gym, meshes: [] }); gyms.get(c.gym.id).meshes.push(c); }
+  $('#page').innerHTML = `
+    <p class="mute">${esc(b.about)} A board's holds are the same in every gym that has one: this library is all of theirs, from every capture said to be of it.</p>
+    <h2>Where it's been captured</h2>
+    ${gyms.size ? [...gyms.values()].map(x => `<p><a href="/in/gym/${esc(x.gym.id)}">${esc(x.gym.name)}</a>: ${x.meshes.map(c => `<a href="/m/${esc(c.mesh)}">${esc(c.name)}</a> <span class="mute">(${esc(c.label)})</span>`).join(', ')}</p>`).join('')
+      : '<p class="mute">No capture has been said to be of it yet.</p>'}
+    ${b.captures.length ? `<details><summary class="mute">How each capture's holds were matched to its layout</summary>${b.captures.map(c => `<p class="mute">${esc(c.gym.name)}, ${esc(c.label)}: ${c.ok
+      ? `${c.holds} of its ${c.of} holds matched (${c.lined} of ${c.tried} photos lined up, ${fmtLen(c.rms_mm / 1000)} apart)` : esc(c.why || 'not matched')}.</p>`).join('')}</details>` : ''}
+    <h2>Hold library</h2>
+    <p class="mute">Sorted into types by each hold's shape (what a hand gets from it), then by colour. The sorting is automatic and rough for now${b.editor ? ': put a hold right with its type box' : ''}.
+      Above each, where on the board it was found set. The setter sets neither a hidden hold nor a deleted one on the board, and a deleted one isn't drawn in the 3D view or counted either.</p>
+    ${libraryHtml(b)}`;
+  wireLibrary(b, () => boardPage(fam));
+}
+const at = location.pathname.match(/^\/in\/(gym|board)\/([0-9a-f]{8}|[a-z0-9-]+)$/);
+(at?.[1] === 'board' ? boardPage(at[2]) : gymPage(at?.[2])).then(() => { $('#msg').textContent = ''; })
+  .catch(e => { $('#msg').textContent = e.message === 'not found' ? `No such ${at?.[1] || 'gym'}.` : e.message; });
 </script>
 </body>
 </html>

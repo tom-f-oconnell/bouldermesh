@@ -1870,6 +1870,7 @@ function goTab(name){
   if (pane === 'server') serverLoop();       // every 5 s while it shows
   if (pane === 'oareas' || pane === 'lists') renderOutdoor();
   if (pane === 'boards' || pane === 'bjobs') loadBoards(true);
+  if (pane === 'gyms' && gymAt?.startsWith('/board/')) gymOpen = gymAt = null;     // a board's page isn't a gym's
   if (pane === 'gyms') { loadGyms(); if (!phone.matches) showGyms(true); }      // their map beside them, or the gym picked
   else if (gymsShown()) leaveGyms(['oareas', 'lists', 'areas'].includes(pane) && !phone.matches);
   if (['oareas', 'lists', 'areas'].includes(pane) && !phone.matches) { viewChosen++; showRight('areas', true); }     // the areas' map beside them
@@ -2274,7 +2275,7 @@ function drawGymList(){
 }
 // Boards (Indoor > Boards, and the owner's Jobs > Boards): the boards as their makers have them, and the jobs that look
 // for footage of them. Asked again every 15 s while a job is finding and its pane shows
-let boardsCache = null, boardsAsked = 0, boardsTimer = 0, boardWanted = null;     // boardWanted: a board to show once listed (a gym page's link)
+let boardsCache = null, boardsAsked = 0, boardsTimer = 0;
 const mmss = s => s == null ? '' : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 async function loadBoards(now){
   if (!now && Date.now() - boardsAsked < 15000) return;
@@ -2324,20 +2325,13 @@ function drawBoards(){
   $('#b-count').textContent = list.length ? `(${list.length})` : '';
   $('#b-about').hidden = !list.length;
   $('#b-soon').hidden = !!list.length || !boardsCache;
-  $('#boards').innerHTML = list.map(b => `<div class="card${b.models ? '' : ' off'}" data-family="${esc(b.id)}" aria-disabled="${!b.models}"${editor && b.models ? ' style="cursor:pointer"' : ''}><b>${esc(b.name)}</b> <span class="meta">${esc(b.maker)}</span>
+  $('#boards').innerHTML = list.map(b => `<div class="card${b.models ? '' : ' off'}" data-family="${esc(b.id)}" aria-disabled="${!b.models}"${editor && b.models ? ' style="cursor:pointer" title="Its hold library: to look through, sort and say of"' : ''}><b>${esc(b.name)}</b> <span class="meta">${esc(b.maker)}</span>
     <div class="meta">${esc(b.about)} ${b.adjustable ? `${b.angles[0]}° to ${b.angles[1]}°` : b.angles.map(a => a + '°').join(' or ')}. Hold sets: ${esc(b.sets.join(', '))}.</div>
     <div class="chips">${b.variants.map(v => `<span class="chip${v.models ?? b.models ? '' : ' off'}" style="cursor:${v.models ?? b.models ? 'default' : 'not-allowed'}" aria-disabled="${!(v.models ?? b.models)}"${v.known || v.captures ? ` title="${[v.known ? `Its layout is known: ${v.known.holds} holds of ${v.known.shapes} shapes` : '', v.captures ? `${v.captures} gym capture${v.captures === 1 ? '' : 's'} of it` : ''].filter(Boolean).join('. ')}"` : ''}>${esc(v.name)}${v.captures ? ` · ${v.captures}` : ''}</span>`).join('')}</div>
     ${b.variants.some(v => v.known) ? `<div class="meta">Layout known (every hold's place and shape): ${esc(b.variants.filter(v => v.known).map(v => v.name).join(', '))}.</div>` : ''}
     <div class="meta">${b.models ? `${b.models} ${b.id === 'moonboard' || b.id === 'kilter-original' ? 'holds (by their place on its grid)' : 'hold shapes'} have models` : 'No hold models yet.'}</div>
-    ${editor && b.models ? `<details class="b-shapes" data-family="${esc(b.id)}"><summary class="meta">Its shapes' models, from gym captures (editors only)</summary><div class="meta">Loading…</div></details>` : ''}</div>`).join('') || (editor && boardsCache ? '<div class="status">No boards.</div>' : '');
+    ${editor && b.models ? `<a class="meta" href="/board/${esc(b.id)}" data-board="${esc(b.id)}">Its hold library…</a>` : ''}</div>`).join('') || (editor && boardsCache ? '<div class="status">No boards.</div>' : '');
   drawBoardCaptures();
-  const wanted = boardWanted && [...$('#boards').children].find(c => c.dataset.family === boardWanted);
-  if (wanted) {
-    boardWanted = null;
-    const d = wanted.querySelector('details.b-shapes');
-    if (d) d.open = true;
-    wanted.scrollIntoView({ block: 'start', behavior: 'smooth' });
-  }
   const pick = $('#bj-board');
   if (pick.options.length < 2) pick.insertAdjacentHTML('beforeend', list.map(b => `<optgroup label="${esc(b.maker)}: ${esc(b.name)}"><option value="${esc(b.id)}">${esc(b.name)}: any layout and size</option>${
     b.variants.map(v => `<option value="${esc(v.id)}">${esc(b.name)}: ${esc(v.name)}</option>`).join('')}</optgroup>`).join(''));
@@ -2360,30 +2354,12 @@ $('#bj-go').onclick = async () => {
     $('#bj-name').value = ''; drawBoards(); loadBoards(true);
   } catch (e) { note.textContent = e.message; }
 };
-// an editor's look at a board's shapes with models (boardholds.py): each from the gym capture hold best known, and how
-// its confirmed captures' holds were matched to its layout
-$('#boards').addEventListener('toggle', async ev => {
-  const d = ev.target;
-  if (!d.matches?.('details.b-shapes') || !d.open || d.dataset.loaded) return;
-  d.dataset.loaded = '1';
-  const box = d.querySelector('div');
-  try {
-    const got = await api(`/api/boards/shapes?family=${encodeURIComponent(d.dataset.family)}`);
-    box.innerHTML = `${(got.meshes || []).length ? `<div class="meta">See it: ${got.meshes.map(x => `<a href="/m/${esc(x.mesh)}" data-mesh="${esc(x.mesh)}">${esc(x.name)}</a> <span class="mute">(${esc(x.gym.name)}, ${esc(x.label)})</span>`).join(', ')}</div>` : ''}
-      <div class="meta">${got.of ? `${got.shapes.length} of its ${got.of} ${got.shapes.some(x => x.variant) ? 'holds, on the setups captured,' : 'shapes'} have a model.` : `${got.shapes.length} shape${got.shapes.length === 1 ? ' has' : 's have'} a model: each the same hold however many times it was seen.`}</div>
-      ${got.captures.map(c => `<div class="meta">${esc(c.gym.name)}, ${esc(c.label)}: ${c.ok ? `${c.holds} of its ${c.of} holds matched to the layout (${c.lined} of ${c.tried} photos lined up, ${fmtLen(c.rms_mm / 1000)} apart)` : esc(c.why || 'not matched')}.</div>`).join('')}
-      <table class="meta"><tr><th>${got.shapes.some(x => x.variant) ? 'Hold' : 'Shape'}</th><th>Holds seen</th><th>Its model</th></tr>${got.shapes.map(x => `<tr><td>${x.shape ? esc(x.shape) : '<span class="mute">not named</span>'}${x.label ? ` <span class="mute">(${esc(x.label)})</span>` : ''}${x.twins.length ? ` <span class="mute" title="One model: the same hold set at each of these">= ${esc(x.twins.join(', '))}</span>` : ''}</td><td>${x.holds}${x.captures > 1 ? ` in ${x.captures} captures` : ''}</td>
-        <td>${x.best.full ? 'known all round' : `${Math.round(x.best.seen * 100)}% seen`}, ${x.best.id ? `${esc(x.best.id)} ` : ''}at <a href="/in/gym/${esc(x.best.gym.id)}" data-gym="${esc(x.best.gym.id)}">${esc(x.best.gym.name)}</a></td></tr>`).join('')}</table>`;
-  } catch (e) { box.textContent = e.message; delete d.dataset.loaded; }
-}, true);
 $('#boards').addEventListener('click', ev => {
   const g = ev.target.closest('a[data-gym]');
   if (g) { ev.preventDefault(); goTab('gyms'); openGym(g.dataset.gym); return; }
-  const m = ev.target.closest('a[data-mesh]');
-  if (m) { ev.preventDefault(); if (meshesById[m.dataset.mesh]) viewMesh(m.dataset.mesh); else location.href = '/m/' + m.dataset.mesh; return; }
-  // a board with models: anywhere on its card opens (or closes) what's known of it
-  const card = ev.target.closest('.card'), d = card?.querySelector('details.b-shapes');
-  if (d && !ev.target.closest('details, a, button, select, input')) d.open = !d.open;
+  // a board with models (an editor's): anywhere on its card opens its page, its library of holds
+  const card = ev.target.closest('.card'), a = card?.querySelector('a[data-board]');
+  if (a && !ev.target.closest('button, select, input') && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey) { ev.preventDefault(); openBoard(a.dataset.board); }
 });
 $('#b-caps').addEventListener('click', ev => {
   const g = ev.target.closest('[data-gym]');
@@ -2466,6 +2442,18 @@ function gymFrameTo(id, path){
   gymOpen = id; gymAt = path;
   document.querySelectorAll('#gyms .orow').forEach(b => b.classList.toggle('on', b.dataset.gym === id));
 }
+// A training board's page (gym.html too, at /in/board/<family>: its library of holds), in the gyms' frame, with Indoor's
+// Boards in view; the page's address /board/<family>
+function openBoard(fam){
+  if (navPane() !== 'boards') goTab('boards');
+  openGym(fam, `/board/${fam}`);
+}
+function closeBoard(){
+  gymOpen = gymAt = null;
+  if (navFront === 'gym') navFront = null;
+  leaveGyms(false);
+  if (phone.matches) setFull(false);
+}
 function closeGym(){
   gymOpen = gymAt = null;
   if (navFront === 'gym') navFront = null;
@@ -2482,7 +2470,7 @@ function leaveGyms(toAreas){
 function gymSaid(ev){
   const d = ev.data;
   if (ev.origin !== location.origin || ev.source !== $('#gymframe').contentWindow || !d?.bm) return;
-  if (d.bm === 'at' && /^\/gym\/[0-9a-f]{8}(\/replicas(\/[0-9a-f]{8})?)?$/.test(d.path || '')) {
+  if (d.bm === 'at' && /^\/(gym\/[0-9a-f]{8}(\/replicas(\/[0-9a-f]{8})?)?|board\/[a-z0-9-]+)$/.test(d.path || '')) {
     if (d.path === gymLeaving && d.path !== gymAt) return;      // the page it's leaving, which said so late
     gymLeaving = null;
     if (d.path !== (gymAt || `/gym/${gymOpen}`)) navFront = 'gym';     // a link in it followed
@@ -2499,7 +2487,8 @@ function gymSaid(ev){
       }) }, location.origin);
     });
   } else if (d.bm === 'gyms') closeGym();
-  else if (d.bm === 'board' && /^[a-z0-9-]+$/.test(d.id || '')) { boardWanted = d.id; if (phone.matches) setFull(false); navTab('boards'); }
+  else if (d.bm === 'board' && /^[a-z0-9-]+$/.test(d.id || '')) openBoard(d.id);
+  else if (d.bm === 'boards') closeBoard();
   else if (d.bm === 'changed') { gymsAsked = 0; gymKey = ''; loadGyms(); }
   else if (d.bm === 'chooseHolds' && /^[0-9a-f]+$/.test(d.mesh || '') && meshesById[d.mesh]) chooseForReplica(d);
   else if (d.bm === 'mesh' && /^[0-9a-f]+$/.test(d.id || '')) {
@@ -14691,6 +14680,8 @@ if (!editor) $('#hud').textContent = 'Pick a mesh. Drag to orbit · scroll to zo
 if (!thumbMode && !embedMode && !/^\/[cbm]\//.test(location.pathname) && !new URLSearchParams(location.hash.slice(1)).get('mesh')) showRight('areas', true);
 // a link to the gyms, or to one of them (or the climbs set in it): Indoor's Gyms, with that in the right side
 const gymLink = !thumbMode && !embedMode && !APP && location.pathname.match(/^\/gyms$|^\/gym\/([0-9a-f]{8})(?:\/replicas(?:\/[0-9a-f]{8})?)?$/);
+const boardLink = !thumbMode && !embedMode && !APP && location.pathname.match(/^\/board\/([a-z0-9-]+)$/);     // a board's page, likewise, under Boards
+if (boardLink) { navQuiet = true; openBoard(boardLink[1]); navQuiet = false; }
 if (gymLink) { const path = location.pathname + location.search; navQuiet = true; goTab('gyms'); if (gymLink[1]) openGym(gymLink[1], path); else showGyms(true); navQuiet = false; }
 // the page's first entry, as it starts (a link's mesh takes it over: setLink()); the tab trial's setting off the address
 if (!thumbMode && !embedMode) {

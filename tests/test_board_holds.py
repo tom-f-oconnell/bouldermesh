@@ -277,4 +277,53 @@ assert server.BOARDS.holds_of(mpid)["ok"] and next(b for b in call("/api/boards"
 view = call("/api/boards/shapes?family=moonboard", token="s3cret")[1]
 c9 = next(x for x in view["shapes"] if x["shape"] == "C9")
 assert view["of"] == 198 and c9["label"] == "Masters 2019" and c9["twins"] == ["H14"] and len(view["shapes"]) == len(names), view["of"]
+
+# ---- a board's page (/api/boards/<family>, editors'): its library's holds, each with where on the board it was found
+# set, sorted, hidden and deleted as a gym's are; a deleted hold's sites are no longer counted as having a model
+import holdlib  # noqa: E402
+import holdtypes  # noqa: E402
+
+assert call(f"/api/boards/captures/{mpid}", "POST", {"decision": "clear"}, "s3cret")[0] == 200
+drain()
+hpid, hmid = "eeeeeeeeeeee", "ffffffffffff"
+hex_of = lambda lib: "000000ff" if lib == "twin" else f"{int(lib[1:]):08x}"  # noqa: E731
+hrec = moon(names)
+for h in hrec["holds"]:
+    h["lib"], h["p"] = hex_of(h["lib"]), h["matrix"][12:15]
+server.q("INSERT INTO projects(id,name,created,status,mesh_id) VALUES(?,?,?,?,?)", hpid, "The Moon again", 1.0, "done", hmid, write=True)
+server.q("INSERT INTO meshes(id,name,created,source) VALUES(?,?,?,?)", hmid, "The Moon again", 1.0, f"project:{hpid}", write=True)
+(server.MESHES / hmid).mkdir(parents=True)
+(server.MESHES / hmid / gyms.RECORD).write_text(json.dumps(hrec))
+gyms.assign(server.GYMS, hpid, 47.6, -122.3)
+bdir = gyms.board_dir(server.BOARD_LIBS, "moonboard")
+lib = holdlib.Library(bdir)
+lib.holds = [{"id": lid, "kind": "hold", "r_m": 0.04, "h_m": 0.03, "seen": 0.5, "full": False, "count": 1, "faces": 100, "model_v": 1,
+              "instances": [{"mesh": hmid, "hold": h["id"], "project": hpid, "seen": 0.5} for h in hrec["holds"] if h["lib"] == lid]}
+             for lid in sorted({h["lib"] for h in hrec["holds"]})]
+lib.save()
+assert call(f"/api/boards/captures/{hpid}", "POST", {"decision": "confirm", "variant": "moonboard-masters-2019"}, "s3cret")[0] == 200
+drain()
+models = lambda: next(b for b in call("/api/boards", token="s3cret")[1]["boards"] if b["id"] == "moonboard")["models"]  # noqa: E731
+assert models() == len(names)
+assert call("/api/boards/moonboard")[0] == 403 and call("/api/boards/nope", token="s3cret")[0] == 404
+code, page = call("/api/boards/moonboard", token="s3cret")
+assert code == 200 and page["name"] == "MoonBoard" and len(page["library"]) == len(names) - 1 and page["names"] == {hmid: "The Moon again"}, (code, page)
+twin = next(h for h in page["library"] if h["id"] == "000000ff")
+assert [x["site"] for x in twin["sites"]] == ["C9", "H14"] and twin["sites"][0]["label"] == "Masters 2019" and len(twin["sightings"]) == 2
+assert twin["gyms"] == [{"id": gym["id"], "name": gym["name"]}] and twin["state"] == "shown" and twin["type"] == "unsorted" and twin["glb"].startswith("/boards/moonboard/holds/000000ff.glb")
+assert [x["mesh"] for x in page["meshes"]] == [hmid] and page["captures"][-1]["ok"]
+code, got = call("/api/boards/moonboard/holds/000000ff/photos", token="s3cret")
+assert code == 200 and [s["mesh"] for s in got["sightings"]] == [hmid, hmid], got
+one = hex_of("l0")
+assert call("/api/boards/moonboard/holds", "POST", {"ids": [one], "state": "hidden"})[0] in (401, 403)
+assert call("/api/boards/moonboard/holds", "POST", {"ids": ["12345678"], "state": "hidden"}, "s3cret")[0] == 404
+assert call("/api/boards/moonboard/holds", "POST", {"ids": [one], "type": "nope"}, "s3cret")[0] == 400
+assert call("/api/boards/moonboard/holds", "POST", {"ids": [one], "state": "hidden", "type": "jug"}, "s3cret") == (200, {"marked": 1})
+assert call("/api/boards/moonboard/holds", "POST", {"ids": ["000000ff"], "state": "deleted"}, "s3cret")[0] == 200
+page = call("/api/boards/moonboard", token="s3cret")[1]
+st = {h["id"]: (h["state"], h["type"], h["typed"]) for h in page["library"]}
+assert st[one] == ("hidden", "jug", True) and st["000000ff"][0] == "deleted", st
+assert holdtypes.marks(bdir)[one] == {"state": "hidden", "type": "jug"}
+assert models() == len(names) - 2, "a deleted hold's two sites have no model now"
+assert call("/api/boards/moonboard/holds", "POST", {"ids": ["000000ff"], "state": "shown"}, "s3cret")[0] == 200 and models() == len(names)
 print("ok")

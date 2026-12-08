@@ -4738,14 +4738,14 @@ def gym_summary(gym: dict, hidden: set[str] | None) -> dict | None:
 _gym_grips: dict[str, tuple[int, dict | None]] = {}      # what a hand gets from a library hold (grip.summary()), by its kept record's file and that file's time
 
 
-def gym_grip_summary(gid: str, hid: str) -> dict | None:
-    """What a hand gets from a library hold (grip.summary(): its "text" is "edge, 24 mm deep, 63 mm wide (3 fingers),
+def gym_grip_summary(gid: str | None, hid: str, lib_dir: Path | None = None) -> dict | None:
+    """What a hand gets from a library hold (a gym's, or lib_dir's: a board's) (grip.summary(): its "text" is "edge, 24 mm deep, 63 mm wide (3 fingers),
     …"), from the record the replica setter keeps of it (replica.library(): made by make_gym(), or by the first replica
     asked for), as its model was captured, with no word of which way it's pulled (a library hold goes on at any turn);
     with "up" ({deg, summary}) where it has one edge or face to grab: the turn
     that puts that at its top (grip.upright()), and the summary of it turned so. Only read here, never measured: None
     for a hold with none kept yet."""
-    path = GYMS / gid / replica_mod.GRIPS / f"{hid}.npz"
+    path = (lib_dir or GYMS / str(gid)) / replica_mod.GRIPS / f"{hid}.npz"
     try:
         stamp = path.stat().st_mtime_ns
     except OSError:
@@ -4892,23 +4892,10 @@ def gym_view(gid: str, hidden: set[str] | None, capture: bool = False, mod=None)
             continue
         if mark.get("state") and hidden is not None:      # hidden or deleted: an editor's alone to see
             continue
-        summary = gym_grip_summary(gid, e["id"])
-        auto, why = holdtypes.classify(e, summary)
-        up_deg = None
-        if summary and summary.get("up"):       # drawn with its edge at the top, and said of as it's drawn, if that's its type
-            auto_up, why_up = holdtypes.classify(e, summary["up"]["summary"])
-            if (mark.get("type") or auto_up) in holdtypes.UPRIGHT:
-                auto, why, summary, up_deg = auto_up, why_up, summary["up"]["summary"], summary["up"]["deg"]
-        colours = sorted(e.get("colours") or [], key=lambda c: -int(c.get("n") or 0))
         ask = max((links[k] for k in ((x["mesh"], x["hold"]) for x in sightings) if k in links), key=lambda a: a["made"], default=None)
-        holds.append({**{k: e.get(k) for k in ("id", "kind", "r_m", "h_m", "seen", "full", "count", "faces", "area_m2")}, "colours": colours,
-                      "glb": f"/gyms/{gid}/holds/{e['id']}.glb?v={int(e.get('model_v') or 1)}", "sightings": sightings, "up_deg": up_deg,
+        holds.append({**library_hold(e, mark, sightings, GYMS / gid, f"/gyms/{gid}/holds/{e['id']}.glb", hidden is None),
                       **({"capture": {"mesh": ask["mesh"], "name": names.get(ask["mesh"]), "set": ask["set"], "hold": ask["hold"]}} if ask else {}),
-                      **({"waiting": sum(1 for x in sightings if x["merge"] == "waiting")} if hidden is None else {}),
-                      "grip": str((summary or {}).get("text") or "")[:200] or None,
-                      "type": mark.get("type") or auto, "type_auto": auto, "type_why": why, "typed": bool(mark.get("type")),
-                      **({"fixed": mark.get("fixed")} if (mark.get("type") or auto) == "volume" else {}),
-                      **({"state": mark.get("state") or "shown"} if hidden is None else {})})
+                      **({"waiting": sum(1 for x in sightings if x["merge"] == "waiting")} if hidden is None else {})})
     records = [r for r in (gyms_mod.record(MESHES / m) for m in shown) if r]
     holes = replica_mod.library_holes(records)      # found in its photos (tnuts.py): a bolt's, or a set screw's
     for h in holds:
@@ -4948,6 +4935,26 @@ def gym_view(gid: str, hidden: set[str] | None, capture: bool = False, mod=None)
     return {**head, "captures": caps, "library": holds, "sections": sections, "boards": list(boards.values()), "radius_m": float(settings().get("gyms.radius_m") or gyms_mod.RADIUS_M),
             "types": [[t, holdtypes.PLURAL[t]] for t in holdtypes.TYPES], "editor": editor, "moderate": mod is not None, **({"osm": osm["osm"]} if osm else {}),
             **({"others": others} if others is not None and (others or mod is None) else {})}
+
+
+def library_hold(e: dict, mark: dict, sightings: list[dict], lib_dir: Path, glb: str, editor: bool) -> dict:
+    """A library's hold (a gym's or a board's) for its page, as gym_view() describes them, but for what's only a gym's
+    (capture, waiting): e its holdlib entry, mark what editors said of it (holdtypes.marks()), glb its model's address
+    without its version."""
+    summary = gym_grip_summary(None, e["id"], lib_dir)
+    auto, why = holdtypes.classify(e, summary)
+    up_deg = None
+    if summary and summary.get("up"):       # drawn with its edge at the top, and said of as it's drawn, if that's its type
+        auto_up, why_up = holdtypes.classify(e, summary["up"]["summary"])
+        if (mark.get("type") or auto_up) in holdtypes.UPRIGHT:
+            auto, why, summary, up_deg = auto_up, why_up, summary["up"]["summary"], summary["up"]["deg"]
+    return {**{k: e.get(k) for k in ("id", "kind", "r_m", "h_m", "seen", "full", "count", "faces", "area_m2")},
+            "colours": sorted(e.get("colours") or [], key=lambda c: -int(c.get("n") or 0)),
+            "glb": f"{glb}?v={int(e.get('model_v') or 1)}", "sightings": sightings, "up_deg": up_deg,
+            "grip": str((summary or {}).get("text") or "")[:200] or None,
+            "type": mark.get("type") or auto, "type_auto": auto, "type_why": why, "typed": bool(mark.get("type")),
+            **({"fixed": mark.get("fixed")} if (mark.get("type") or auto) == "volume" else {}),
+            **({"state": mark.get("state") or "shown"} if editor else {})}
 
 
 def gym_hold_makers(gid: str, holds: list[dict], editor: bool) -> None:
@@ -5331,7 +5338,9 @@ def mesh_gym(mid: str) -> dict | None:
     for h in rec["holds"]:
         fam = (h.get("board") or {}).get("family")
         if fam and fam not in boards:
-            boards[fam] = {e["id"]: int(e.get("model_v") or 1) for e in holdlib.Library(gyms_mod.board_dir(BOARD_LIBS, fam)).holds}
+            bdir = gyms_mod.board_dir(BOARD_LIBS, fam)
+            bgone = holdtypes.gone(bdir)
+            boards[fam] = {e["id"]: int(e.get("model_v") or 1) for e in holdlib.Library(bdir).holds if e["id"] not in bgone}
 
     def shown(h: dict) -> dict:
         b = h.get("board")
@@ -5566,9 +5575,10 @@ def replica_view(gid: str, pid: str) -> dict | None:
                            **({"site": names[(s["mesh"], s["hold"])]} if (s["mesh"], s["hold"]) in names else {})}
                           for s in gyms_mod.set_now(GYMS / gid, records) if s["section"] == got.get("section") and (s.get("board") == fam if fam else not s.get("board"))]
     if got.get("board"):        # its holds' models are its board library's: for the page to draw them by
-        lib = holdlib.Library(gyms_mod.board_dir(BOARD_LIBS, got["board"]))
+        bdir = gyms_mod.board_dir(BOARD_LIBS, got["board"])
+        gone = holdtypes.gone(bdir)
         got["board_library"] = [{"id": e["id"], "r_m": e.get("r_m"), "colours": e.get("colours"), "full": e.get("full"),
-                                 "glb": f"/boards/{got['board']}/holds/{e['id']}.glb?v={int(e.get('model_v') or 1)}"} for e in lib.holds]
+                                 "glb": f"/boards/{got['board']}/holds/{e['id']}.glb?v={int(e.get('model_v') or 1)}"} for e in holdlib.Library(bdir).holds if e["id"] not in gone]
     return got
 
 
@@ -23020,7 +23030,10 @@ class Handler(BaseHTTPRequestHandler):
             # right side, in a frame of the same address under /in (gym.html, replica.html)
             if p == "/gyms" or re.fullmatch(r"/gym/[0-9a-f]{8}(/replicas(/[0-9a-f]{8})?)?", p):
                 return self.send_page()
-            if re.fullmatch(r"/in/gym/[0-9a-f]{8}", p):
+            # a training board's library of holds, likewise: the page with Indoor's Boards open, and gym.html in its right side
+            if re.fullmatch(r"/board/[a-z0-9-]+", p):
+                return self.send_page()
+            if re.fullmatch(r"/in/(gym/[0-9a-f]{8}|board/[a-z0-9-]+)", p):
                 self.frameable = "same"
                 return self.send_file(FRONTEND / "gym.html")
             if re.fullmatch(r"/in/gym/[0-9a-f]{8}/replicas(/[0-9a-f]{8})?", p):
@@ -23070,6 +23083,15 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "only editors see this"}, 403)
                 gid = (qs.get("gym") or [""])[0]
                 return self.send_json({"captures": board_captures(lambda g: not self.gym_closed(g), gid if re.fullmatch(r"[0-9a-f]{8}", gid) else None)})
+            m = re.fullmatch(r"/api/boards/([a-z0-9-]+)(?:/holds/([0-9a-f]{8})/photos)?", p)
+            if m and boards_mod.family(m[1]):   # editors': a board's page (board_view()), or the photos one of its library's holds is seen in (hold_photos())
+                if not (self.is_owner() or self.is_editor()):
+                    return self.send_json({"error": "only editors see this"}, 403)
+                view = board_view(m[1], lambda g: not self.gym_closed(g))
+                if not m[2]:
+                    return self.send_json(view)
+                got = hold_photos(None, m[2], None, self.who(), view)
+                return self.send_json({"sightings": got}) if got is not None else self.send_json({"error": "not found"}, 404)
             if p == "/api/gyms":
                 me = self.who()
                 hidden = gym_seen_by(me, self.is_editor())
@@ -24030,6 +24052,21 @@ class Handler(BaseHTTPRequestHandler):
                                   f"capture {merge[0]}'s sighting {'merged into' if merge[1] else 'left out of' if merge[1] is False else 'as its account goes, for'} library hold {','.join(ids)}")
                 if body.get("state"):
                     record_change(self.who(), "gym-holds", None, f"gym {m[1]}: " + ",".join(ids)[:200], f"{len(ids)} library hold{'s' if len(ids) != 1 else ''} {body['state']}")
+                return self.send_json({"marked": len(ids)})
+            m = re.fullmatch(r"/api/boards/([a-z0-9-]+)/holds", p)
+            if m and boards_mod.family(m[1]):     # {ids, state?, type?, fixed?}: what an editor says of a board's library's holds, as of a gym's
+                body, lib_dir = self.read_json(), gyms_mod.board_dir(BOARD_LIBS, m[1])
+                ids = [str(x) for x in body.get("ids") or [] if re.fullmatch(r"[0-9a-f]{8}", str(x))]
+                if not ids or not set(ids) <= {e["id"] for e in holdlib.Library(lib_dir).holds}:
+                    return self.send_json({"error": "no such holds"}, 404)
+                try:
+                    holdtypes.mark(lib_dir, ids, body.get("state"), body.get("type"), body["fixed"] if isinstance(body.get("fixed"), bool) else None,
+                                   clear_fixed="fixed" in body and body["fixed"] is None)
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 400)
+                said = [f"{len(ids)} library hold{'s' if len(ids) != 1 else ''} {body['state']}" if body.get("state") else "",
+                        f"sorted as {body['type']}" if body.get("type") else ""]
+                record_change(self.who(), "board-holds", None, f"board {m[1]}: " + ",".join(ids)[:200], ", ".join(x for x in said if x) or "said of")
                 return self.send_json({"marked": len(ids)})
             m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})(/again|/move|/seen)?", p)
             if m:   # {name}: what a gym is called; /again: all its captures looked over again, from an empty library;
@@ -25857,14 +25894,16 @@ def board_shapes(may_see: Callable[[str], bool]) -> dict[str, dict]:
     """Each family's hold shapes with a model from confirmed gym captures of it, of the gyms someone may see:
     {family: {shape: ...}}. Those named by place on the board (boardholds.pool(), where its layout or grid is known),
     and the rest of its gyms' board libraries' models unnamed (shape None), the library having pooled each shape's
-    sightings into one."""
+    sightings into one. Library holds editors deleted (board_view()) are left out."""
     vs = boards_mod.variants()
     by_family: dict[str, list[dict]] = {}
     for got in BOARDS.identified():
         if got.get("ok") and got.get("variant") in vs and got.get("gym") and may_see(got["gym"]) \
                 and boards_mod.board_of(BOARDS.captures().get(got["project"])) == got["variant"]:
             by_family.setdefault(vs[got["variant"]]["family"], []).append(got)        # with its variant: a grid's sites are its setup's
-    out = {fam: boardholds.pool(caps) for fam, caps in by_family.items()}
+    gone = {d.name: holdtypes.gone(d) for d in gyms_mod.board_libraries(BOARD_LIBS)}     # deleted by editors (board_view())
+    out = {fam: boardholds.pool([{**c, "holds": [h for h in c.get("holds") or [] if h.get("lib") not in gone.get(fam, set())]} for c in caps])
+           for fam, caps in by_family.items()}
     # and every other model in the gyms' board libraries: a board's holds named by place or not, the library already
     # pools the same shape seen many times (on the board, or on several captures of it) into one model
     named = {(fam, g["best"]["lib"]) for fam, shapes in out.items() for g in shapes.values()}
@@ -25879,7 +25918,7 @@ def board_shapes(may_see: Callable[[str], bool]) -> dict[str, dict]:
                     gym_of[i.get("project")] = (gyms_mod.of_project(GYMS, i.get("project") or "") or {}).get("id")
                 if gym_of[i.get("project")] and may_see(gym_of[i.get("project")]):
                     inst.append(i)
-            if not inst or (bdir.name, e["id"]) in named:
+            if not inst or (bdir.name, e["id"]) in named or e["id"] in gone.get(bdir.name, set()):
                 continue
             best = max(inst, key=lambda i: i.get("seen") or 0.0)
             out.setdefault(bdir.name, {})[e["id"]] = {
@@ -25930,6 +25969,45 @@ def board_shapes_view(fam: str, may_see: Callable[[str], bool]) -> dict:
         if c["state"] == "confirmed" and c["mesh"] and c["variant"] in vs and vs[c["variant"]]["family"] == fam:
             meshes.append({"mesh": c["mesh"], "name": c["name"], "gym": c["gym"], "label": c["label"]})
     return {"shapes": shapes, "of": len(of), "captures": caps, "meshes": meshes}
+
+
+def board_view(fam: str, may_see: Callable[[str], bool]) -> dict | None:
+    """A board's page (editors'), as a gym's has its own library (gym_view()): {id, name, maker, about, library: [its
+    library's holds (library_hold()), each with sites ([{site, label}]: where on the board it was found set, by its
+    layout's or grid's name, on which setup) and gyms ([{id, name}] it was seen in)], types, captures and meshes and of
+    (board_shapes_view()'s)}. Only sightings in gyms may_see(), of meshes still there. None for no such board."""
+    f = boards_mod.family(fam)
+    if not f:
+        return None
+    vs, caught, lib_dir = boards_mod.variants(), BOARDS.captures(), gyms_mod.board_dir(BOARD_LIBS, fam)
+    gym_by = {c["project"]: g for g in gyms_mod.load(GYMS) if not g.get("demo") and may_see(g["id"]) for c in g.get("captures") or []}
+    sites: dict[str, list[dict]] = {}
+    for got in BOARDS.identified():
+        v = vs.get(got.get("variant"))
+        if not got.get("ok") or not v or v["family"] != fam or got.get("project") not in gym_by \
+                or boards_mod.board_of(caught.get(got["project"])) != got["variant"]:
+            continue
+        for h in got.get("holds") or []:
+            x = {"site": h.get("id"), "label": v["name"]}
+            if h.get("lib") and h.get("id") and x not in sites.setdefault(h["lib"], []):
+                sites[h["lib"]].append(x)
+    marks, holds = holdtypes.marks(lib_dir), []
+    for e in holdlib.Library(lib_dir).holds:
+        sightings = [{"mesh": i["mesh"], "hold": i["hold"], "turn_deg": i.get("turn_deg"), "project": i.get("project")}
+                     for i in e.get("instances") or [] if i.get("project") in gym_by and i.get("mesh") and (MESHES / i["mesh"]).is_dir()]
+        if not sightings:
+            continue
+        h = library_hold(e, marks.get(e["id"]) or {}, sightings, lib_dir, f"/boards/{fam}/holds/{e['id']}.glb", True)
+        gyms = {gym_by[x["project"]]["id"]: gym_by[x["project"]]["name"] for x in sightings}
+        holds.append({**h, "sites": sorted(sites.get(e["id"]) or [], key=lambda x: (x["label"], x["site"])),
+                      "gyms": [{"id": k, "name": v} for k, v in gyms.items()]})
+    holds.sort(key=lambda h: (-len(h["sightings"]), -(h["r_m"] or 0)))
+    known = board_shapes_view(fam, may_see)
+    names = {r["id"]: r["name"] for mid in {x["mesh"] for h in holds for x in h["sightings"]}
+             if (r := q("SELECT id, name FROM meshes WHERE id=?", mid, one=True))}
+    return {"id": f["id"], "name": f["name"], "maker": f["maker"], "about": f["about"], "library": holds, "names": names,
+            "types": [[t, holdtypes.PLURAL[t]] for t in holdtypes.TYPES], "editor": True,
+            **{k: known[k] for k in ("captures", "meshes", "of")}}
 
 
 def want_board_look(pid: str) -> None:
