@@ -9507,6 +9507,9 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
                 queue_scenery(pid)
             if settings().get("beta.auto") and beta_mod.videos(MESHES / mid) and not (carried and (MESHES / mid / "beta.json").exists()):
                 queue_beta(mid)     # while its videos are still in the cache
+        if not worse and untextured(mid):
+            log("its texturing failed: queued to be textured again, on a machine with the memory for it")
+            queue_texture_again(mid)
         return mid
     except compute.ComputeUnavailable as e:    # not the climb's failure: it waits for a machine
         log(f"waiting for a machine to mesh it on: {e}")
@@ -17332,6 +17335,12 @@ def queue_texture_again(mid: str, low: bool = False, queued: float | None = None
     """
     with _texture_lock:
         if mid in _texturing_again:
+            st = _texture_again_state.get(mid) or {}
+            if not low and st.get("low"):     # asked for by name since, or left untextured: ahead of a tier's
+                st["low"] = False
+                MACHINES.reprioritise(f"texture again: {mid}", pullwork.PRIO_OWNER)
+                if save:
+                    texture_asked_save()
             return False
         _texturing_again.add(mid)
         name = (q("SELECT name FROM meshes WHERE id=?", mid, one=True) or {}).get("name")
@@ -17362,6 +17371,35 @@ def texture_again_existing() -> int:
             n += queue_texture_again(mid, bool(a.get("low")), a.get("queued") if isinstance(a.get("queued"), (int, float)) else None, save=False)
     with _texture_lock:
         texture_asked_save()    # without those that are gone
+    return n
+
+
+UNTEXTURED_TRIES = 2    # failed tries to texture again (in its texture-again.log) after which an untextured mesh is left for the owner
+
+
+def untextured(mid: str) -> bool:
+    """Whether a mesh is current and was left untextured as it was made (its texturing failed: textureagain.UNTEXTURED),
+    from a project's photos, so that it can be textured again."""
+    return bool(q("SELECT 1 FROM meshes WHERE id=? AND filename=? AND replaced_by IS NULL AND source LIKE 'project:%'",
+                  mid, textureagain.UNTEXTURED, one=True))
+
+
+def untextured_existing() -> int:
+    """As the server starts, after texture_again_existing(): queue to be textured again, ahead of a tier's, each current
+    mesh left untextured as it was made, which the viewer can't show (it's never packed), unless textured again and
+    failed UNTEXTURED_TRIES times already. Returns how many were queued, or raised ahead of a tier's."""
+    n = 0
+    for r in q("SELECT id FROM meshes WHERE filename=? AND replaced_by IS NULL AND source LIKE 'project:%'", textureagain.UNTEXTURED):
+        try:
+            failed = (MESHES / r["id"] / "texture-again.log").read_text(errors="replace").count("\nFAILED: ")
+        except OSError:
+            failed = 0
+        if failed >= UNTEXTURED_TRIES:
+            continue
+        low = (_texture_again_state.get(r["id"]) or {}).get("low")
+        n += queue_texture_again(r["id"], save=False) or bool(low)
+    with _texture_lock:
+        texture_asked_save()
     return n
 
 
@@ -28401,6 +28439,13 @@ def _start_work(server: ThreadingHTTPServer) -> None:
         print(f"queueing again the meshes asked to be textured again: {type(e).__name__}: {e}", flush=True)
     if again:
         print(f"{plural(again, 'mesh', 'meshes')} asked to be textured again, not done when the server stopped, queued again", flush=True)
+    try:
+        again = untextured_existing()
+    except Exception as e:  # noqa: BLE001 - never the start's failure
+        again = 0
+        print(f"queueing meshes left untextured to be textured again: {type(e).__name__}: {e}", flush=True)
+    if again:
+        print(f"{plural(again, 'mesh', 'meshes')} left untextured as made, queued to be textured again", flush=True)
     threading.Thread(target=worker, daemon=True).start()
     threading.Thread(target=contribution_pump, daemon=True).start()
     threading.Thread(target=site_health_loop, daemon=True).start()

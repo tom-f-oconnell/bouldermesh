@@ -454,6 +454,37 @@ for mid, low, went in (("ffffffffffff", True, False), ("f00000000002", False, Tr
 assert len(sent) == n + 1
 print("a restart OK")
 
+# ---- meshes left untextured as made: queued at a restart ahead of a tier's (one of a tier's already raised), unless
+# replaced or failed UNTEXTURED_TRIES times; and queued as soon as they're made
+server._texturing_again.clear()
+server._texture_again_state.clear()
+while not server._textures.empty():
+    server._textures.get_nowait()
+for mid in ("0e0e0e0e0e01", "0e0e0e0e0e02", "0e0e0e0e0e03", "0e0e0e0e0e04"):
+    d = mesh(mid)
+    (d / "mesh.glb").unlink()
+    textureagain.write_ply(d / "mesh.ply", SQUARE, [[0, 1, 2], [1, 3, 2]])
+    q("UPDATE meshes SET filename='mesh.ply' WHERE id=?", mid, write=True)
+(server.MESHES / "0e0e0e0e0e03" / "texture-again.log").write_text("-- one\nFAILED: x\n-- two\nFAILED: y\n")
+q("UPDATE meshes SET replaced_by='aaaaaaaaaaaa' WHERE id='0e0e0e0e0e04'", write=True)
+q("UPDATE meshes SET replaced_by='aaaaaaaaaaaa' WHERE id='baaaaaaaaaa2'", write=True)     # left untextured above
+raised = []
+server.MACHINES.reprioritise = lambda label, prio: raised.append((label, prio)) or 1
+assert server.queue_texture_again("0e0e0e0e0e02", low=True)
+assert server.untextured("0e0e0e0e0e01") and not server.untextured("0e0e0e0e0e04") and not server.untextured("aaaaaaaaaaaa")
+assert server.untextured_existing() == 2
+assert server._texture_again_state["0e0e0e0e0e01"]["low"] is False and server._texture_again_state["0e0e0e0e0e02"]["low"] is False
+assert raised == [("texture again: 0e0e0e0e0e02", pullwork.PRIO_OWNER)], raised
+assert "0e0e0e0e0e03" not in server._texturing_again and "0e0e0e0e0e04" not in server._texturing_again
+assert sorted(a["mid"] for a in asked()) == ["0e0e0e0e0e01", "0e0e0e0e0e02"] and not any(a["low"] for a in asked()), asked()
+assert server.untextured_existing() == 0, "already queued as they should be"
+for mid in ("0e0e0e0e0e01", "0e0e0e0e0e02"):
+    server.texture_asked_drop(mid)
+while not server._textures.empty():
+    server._textures.get_nowait()
+assert "queue_texture_again(mid)" in open(server.__file__).read().split("if not worse and untextured(mid):", 1)[1][:200]
+print("untextured meshes queued OK")
+
 # ---- climbers' limbs the people masks missed: checked once per poses, queued to be textured again once, sent along
 import limbmask  # noqa: E402
 

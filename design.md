@@ -298,6 +298,9 @@ from the next best photo that sees it.
   again takes that as it is, checks only that the GLB back has as many faces (it has no cleanup to carry), moves the
   PLY to texture-before/, names the mesh's file mesh.glb and works out its cleanup as a new mesh's. On machines, every
   texture-again job asks for 2 GB + 2 GB per million faces free, so a big one waits for a machine that can hold it.
+  Such a mesh is queued to be textured again as soon as it's made, ahead of a tier's, and again as the server starts
+  (until it has failed twice): the viewer can't show it meanwhile, its PLY never being packed (Vanishing Point
+  Boulder, 28M faces, waited at a tier's priority behind every body job, Dec 8).
 - **Mending the mesh it textures.** Texture again rebuilds the mesh TextureMesh colours from its GLB, welding the
   copies of each vertex OpenMVS split along texture seams. Those copies can be a hair apart (on Spots of Time up to
   about a tenth of an edge), so welding only exact matches left cracks (11,700 vertices unjoined on Spots of Time,
