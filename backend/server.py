@@ -15493,6 +15493,10 @@ def take_body(out: Path, mid: str, goes: list[dict]) -> dict:
             continue
         body_set_aside(d, d / body_mod.GO_FILE.format(key=k))       # made again in place: the one it replaces kept a while
         os.replace(out / body_mod.GO_FILE.format(key=k), d / body_mod.GO_FILE.format(key=k))
+        seen = body_mod.SEEN_FILE.format(key=k)
+        body_set_aside(d, d / seen)
+        if (out / seen).is_file():
+            os.replace(out / seen, d / seen)
         record["goes"][k] = {**info, "made": time.time(), "version": body_mod.VERSION, "url": go["url"], "grips": go.get("grips") or [],
                              "size": go.get("size"), "code": go.get("code"), "poses": poses_hash(mid, go["url"])}
     record["failed"] = {**{k: v for k, v in (record.get("failed") or {}).items() if k not in (back.get("goes") or {})},     # made now
@@ -15559,11 +15563,13 @@ def body_tidy(mid: str, record: dict | None = None) -> None:
             f.write(f"-- {time.strftime('%Y-%m-%d %H:%M')}: {plural(len(set_aside), 'body', 'bodies')} set aside, no go wants "
                     f"{'them' if len(set_aside) > 1 else 'it'} now: {', '.join(sorted(set_aside))}\n")
     record["failed"] = {k: v for k, v in (record.get("failed") or {}).items() if k in keys}
-    for f in d.glob(body_mod.GO_FILE.format(key="*")):
-        k = f.name[len("body-"):-len(".json")]
-        if k not in record["goes"] and k not in record["retired"]:
-            body_set_aside(d, f)
-    for f in (d / BODY_SET_ASIDE).glob("*.json") if (d / BODY_SET_ASIDE).is_dir() else []:
+    for pattern in (body_mod.GO_FILE, body_mod.SEEN_FILE):
+        head, tail = pattern.split("{key}")
+        for f in d.glob(pattern.format(key="*")):
+            k = f.name[len(head):-len(tail)]
+            if k not in record["goes"] and k not in record["retired"]:
+                body_set_aside(d, f)
+    for f in (d / BODY_SET_ASIDE).glob("*.json*") if (d / BODY_SET_ASIDE).is_dir() else []:
         try:
             if now - f.stat().st_ctime > BODY_RETIRED_DAYS * 86400:
                 f.unlink()
@@ -15576,17 +15582,19 @@ BODY_SET_ASIDE = "bodies-replaced"      # a mesh's folder of bodies made again o
 
 
 def body_set_aside(d: Path, f: Path) -> None:
-    """Move a mesh's body file (body.GO_FILE) out of the way, into BODY_SET_ASIDE as <its name>.<when it was made>.json,
-    rather than deleting it: bodies are most of the machines' time (263 of ~530 hours in the week to Dec 7, 2026),
-    and one made again may come out worse. body_tidy() deletes them after BODY_RETIRED_DAYS."""
+    """Move a mesh's body file (body.GO_FILE, or what its frames showed, body.SEEN_FILE) out of the way, into
+    BODY_SET_ASIDE as <its name>.<when it was made>.json(.gz), rather than deleting it: bodies are most of the
+    machines' time (263 of ~530 hours in the week to Dec 7, 2026), and one made again may come out worse. body_tidy()
+    deletes them after BODY_RETIRED_DAYS."""
     try:
         made = int(f.stat().st_mtime)
     except OSError:
         return
     (d / BODY_SET_ASIDE).mkdir(exist_ok=True)
-    to, n = d / BODY_SET_ASIDE / f"{f.stem}.{made}.json", 1
+    stem, ext = f.name.split(".", 1)
+    to, n = d / BODY_SET_ASIDE / f"{stem}.{made}.{ext}", 1
     while to.exists():      # one of the same go made in the same second
-        to, n = d / BODY_SET_ASIDE / f"{f.stem}.{made}-{n}.json", n + 1
+        to, n = d / BODY_SET_ASIDE / f"{stem}.{made}-{n}.{ext}", n + 1
     os.replace(f, to)
 
 

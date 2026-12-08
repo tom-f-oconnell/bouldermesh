@@ -72,6 +72,7 @@ def task(kind, files, args, label, log, tracker=None, version=None, take_within=
         rec = {"version": body.VERSION, "url": go["url"], "t0": go["t0"], "t1": go["t1"], "sent": go["sent"], "climb": go["climb"], "mpu": 0.5,
                "frames": [{"t": go["t0"], "X": {}, "hands": {}, "contact": [], "foot": {}}], "key": go["key"]}
         (out / body.GO_FILE.format(key=go["key"])).write_text(json.dumps(rec))
+        body.write_seen(out / body.SEEN_FILE.format(key=go["key"]), {"version": 1, "frames": {str(go["t0"]): {"sam": None, "cam": None}}})
         made[go["key"]] = {k: rec[k] for k in ("url", "t0", "t1", "sent", "climb")} | {"frames": 1}
     (out / body.FILE).write_text(json.dumps({"version": body.VERSION, "goes": made, "failed": failed}))
     return {}, back
@@ -186,6 +187,7 @@ rec["retired"][k1]["retired"] -= (server.BODY_RETIRED_DAYS + 1) * 86400
 body.write_json(d / body.FILE, rec)
 server.body_tidy(MID)
 assert body.load(d)["retired"] == {} and [f.name for f in d.glob("body-*.json")] == [body.GO_FILE.format(key=k2)], "long unwanted: deleted"
+assert [f.name for f in d.glob("sam-*.json.gz")] == [body.SEEN_FILE.format(key=k2)], "and what its frames showed"
 body.write_json(d / body.FILE, {**body.load(d), "goes": {}})
 (d / body.GO_FILE.format(key=k2)).unlink()
 lines([{"t0": 1.75, "t1": 9.25, "sent": True, "shown": True, "reach": 4}], [])
@@ -372,10 +374,12 @@ time.sleep(0.01)
 (d / "beta_poses.json").write_text(json.dumps({A: [{"t": 1.25, "kp": [[1.5, 2.0]]}]}))
 assert [g["key"] for g in server.body_wanted(MID)] == [k] and [g["key"] for g in server.bodies_to_make(MID)] == [k], "other poses"
 assert server.beta_old(MID, json.loads((d / "beta.json").read_text())).get(A) == ["body"], "the owner's told it's old"
-aside = set((d / server.BODY_SET_ASIDE).glob("*.json")) if (d / server.BODY_SET_ASIDE).is_dir() else set()
+aside = set((d / server.BODY_SET_ASIDE).glob("*")) if (d / server.BODY_SET_ASIDE).is_dir() else set()
 assert server.run_body(MID) is False and server.body_wanted(MID) == [] and body.load(d)["goes"][k]["poses"] == server.poses_hash(MID, A)
 kept = set((d / server.BODY_SET_ASIDE).glob(f"body-{k}.*.json")) - aside
 assert len(kept) == 1 and (d / body.GO_FILE.format(key=k)).is_file(), "the body it replaces set aside, not deleted"
+new = set((d / server.BODY_SET_ASIDE).glob(f"sam-{k}.*.json.gz")) - aside
+assert len(new) == 1 and body.load_seen(d / body.SEEN_FILE.format(key=k)), "what its frames showed beside it, the one it replaces set aside too"
 legacy = {k: {kk: v for kk, v in body.load(d)["goes"][k].items() if kk != "poses"}}
 body.write_json(d / body.FILE, {"version": body.VERSION, "goes": legacy})
 (d / "beta.json").write_text(json.dumps(beta_done))

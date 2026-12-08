@@ -17,7 +17,8 @@ way each elbow bends, and the fingers. Each frame:
 - each foot on a hold: toe, heel, toe hook, heel hook or flat (feet()).
 
 What's made of a mesh is FILE (its index: which goes, by key()) beside it and one GO_FILE per go, each frame with the
-video's camera then (go_cameras()), for the viewer to look as the video does. The go chosen of a
+video's camera then (go_cameras()), for the viewer to look as the video does; and one SEEN_FILE per go, SAM's bodies
+and the frames' cameras, for making it again on a CPU (rebuild()) after a change to what's done with them. The go chosen of a
 climb is one (goes_wanted()): a send if any, else the go that got furthest; with every=True, every shown go. Worked out
 in the mannequin experiment (Dec 2-3, 2026): see design.md.
 """
@@ -38,6 +39,7 @@ VERSION = 4       # 2: each frame's camera (go_cameras()); 3: held limbs on the 
                   # with the bodies whose size changes by SIZE_AGAIN
 FILE = "body.json"
 GO_FILE = "body-{key}.json"
+SEEN_FILE = "sam-{key}.json.gz"     # what a go's frames showed (seen_record()), to make its body again on a CPU (rebuild())
 SAM_NAME = "sam-3d-body"        # its weights' folder under the models cache, as the server hands them to machines
 SAM_FILES = ("model.ckpt", "model_config.yaml", "assets/mhr_model.pt", "LICENSE")
 SAM_CODE = os.environ.get("SAM3D_CODE", "/opt/sam-3d-body")    # its code (github.com/facebookresearch/sam-3d-body), in the image
@@ -374,8 +376,8 @@ class Sam:
     def frame(self, rgb, pose: dict, focal: float | None, hands: bool = False) -> dict | None:
         """SAM's body in a frame (rgb, as beta looked at it), given beta's keypoints there (pose: kp, sc) for the box round
         the climber and how well it agrees, and the frame's focal length: {prior: {halpe id: [x, y, z less the hips']},
-        only where it agrees; hands: {lh, rh: 21 points}; arm: {l, r: shoulder, elbow, wrist, olecranon, fossa}; gap},
-        all in the camera's frame, metres. None where it found no body. hands: with its hand decoder too, on crops of
+        only where it agrees; hands: {lh, rh: 21 points}; arm: {l, r: shoulder, elbow, wrist, olecranon, fossa}; gap;
+        kp3, kp2: all its MHR70 keypoints, in 3D and in the frame's pixels}, all in the camera's frame, metres. None where it found no body. hands: with its hand decoder too, on crops of
         the hands (for a full-size frame, where they're big enough to see)."""
         import numpy as np
         import torch
@@ -404,7 +406,8 @@ class Sam:
         rd = lambda p: [round(float(c), 4) for c in p]  # noqa: E731
         return {"prior": {str(i): rd(k3[m] - hips) for i, m in TO_MHR.items()} if gap <= SAM_AGREE else None,
                 "hands": {hand: [rd(k3[i]) for i in idx] for hand, idx in SAM_HANDS.items()},
-                "arm": {side: [rd(k3[i]) for i in idx] for side, idx in SAM_ARMS.items()}, "gap": round(gap, 3)}
+                "arm": {side: [rd(k3[i]) for i in idx] for side, idx in SAM_ARMS.items()}, "gap": round(gap, 3),
+                "kp3": [rd(p) for p in k3], "kp2": [[round(float(c), 1) for c in p] for p in k2]}
 
 
 # ---------------------------------------------------------------------------------------------- the solve
@@ -1187,17 +1190,9 @@ def _prepare(rock: Rock, mesh_dir: Path, video: Path, go: dict, tmp: Path, pool,
     import cv2
     import numpy as np
     import beta
-    rec = beta.load(mesh_dir) or {}
-    v = next((x for x in rec.get("videos") or [] if x.get("url") == go["url"]), None)
-    if not v:
-        raise ValueError("its video isn't in the mesh's beta")
-    poses = json.loads((mesh_dir / beta.POSES_FILE).read_text()).get(go["url"]) or []
-    frames = [f for f in poses if go["t0"] - 1e-6 <= f["t"] <= go["t1"] + 1e-6]
-    if not frames:
-        raise ValueError("beta has no poses of the climber in it")
-    cams = {c["name"]: c for c in json.loads((mesh_dir / "cameras.json").read_text())}
+    seen = _known(mesh_dir, go)
+    frames, cams = seen["frames"], seen["cams"]
     begin = max(0.0, float(np.floor(go["t0"] * beta.FPS)) / beta.FPS)     # on beta's grid of frames: (i + 0.5) / FPS
-    seen = {"frames": frames, "cams": cams, "contacts": contacts_of(v), "sizing": poses}
     if stream is not None:
         stream.put(("start", seen))
     tmp.mkdir(parents=True, exist_ok=True)
@@ -1218,6 +1213,22 @@ def _prepare(rock: Rock, mesh_dir: Path, video: Path, go: dict, tmp: Path, pool,
         except Exception as e:  # noqa: BLE001 - the go is made from the video as it is
             print(f"body: {go['url']}: its full-size clips not used: {type(e).__name__}: {e}", flush=True)
     return {"seen": seen, "todo": todo, "tmp": tmp, "big": big}
+
+
+def _known(mesh_dir: Path, go: dict) -> dict:
+    """What the mesh's own files say of a go, for finish(): beta's poses of it (frames), of its whole video (sizing),
+    its contacts, and the mesh's cameras."""
+    import beta
+    rec = beta.load(mesh_dir) or {}
+    v = next((x for x in rec.get("videos") or [] if x.get("url") == go["url"]), None)
+    if not v:
+        raise ValueError("its video isn't in the mesh's beta")
+    poses = json.loads((mesh_dir / beta.POSES_FILE).read_text()).get(go["url"]) or []
+    frames = [f for f in poses if go["t0"] - 1e-6 <= f["t"] <= go["t1"] + 1e-6]
+    if not frames:
+        raise ValueError("beta has no poses of the climber in it")
+    cams = {c["name"]: c for c in json.loads((mesh_dir / "cameras.json").read_text())}
+    return {"frames": frames, "cams": cams, "contacts": contacts_of(v), "sizing": poses}
 
 
 def _frames_at(video: Path, times, width: int = 64):
@@ -1456,7 +1467,42 @@ def finish(rock: Rock, mesh_dir: Path, go: dict, seen: dict, log=print) -> dict:
     import codestamp
     return {"version": VERSION, "code": codestamp.of("body"), "url": go["url"], "t0": go["t0"], "t1": go["t1"], "sent": go.get("sent", False), "climb": go.get("climb"),
             "mpu": mpu, "size": round(solved["size"], 3), "height_cm": stature[0], "span_cm": stature[1], "fps": beta.FPS, "frames": out,
-            "grips": held}
+            "grips": held, "_seen": seen_record(seen)}
+
+
+def seen_record(seen: dict) -> dict:
+    """What a go's frames showed (observe()'s) that's costly to find again, for SEEN_FILE: each frame's SAM 3D Body
+    (Sam.frame(), None where it found none) and own camera (video_camera(), before steady()), by str(round(t, 2)).
+    With the mesh's own files (beta's poses and contacts, its cameras) it's all finish() needs (rebuild())."""
+    keys = [str(round(f["t"], 2)) for f in seen["frames"]]
+    return {"version": 1, "frames": {k: {"sam": seen["sams"].get(k), "cam": seen["vcams"].get(k)} for k in keys}}
+
+
+def write_seen(path: Path, record: dict) -> None:
+    import gzip
+    tmp = path.with_name(path.name + ".tmp")
+    with gzip.open(tmp, "wt", compresslevel=6) as f:
+        json.dump(record, f, separators=(",", ":"))
+    os.replace(tmp, path)
+
+
+def load_seen(path: Path) -> dict | None:
+    import gzip
+    try:
+        with gzip.open(path, "rt") as f:
+            return json.load(f)
+    except (OSError, ValueError, EOFError):
+        return None
+
+
+def rebuild(rock: Rock, mesh_dir: Path, go: dict, record: dict, log=print) -> dict:
+    """A go's body made again from what its frames showed (SEEN_FILE's record) and the mesh's files, on the CPU: for a
+    change to the solve, the hands or the feet, without SAM or the video. go as finish() takes it."""
+    seen = _known(mesh_dir, go)
+    frames = record.get("frames") or {}
+    seen["vcams"] = {k: f["cam"] for k, f in frames.items() if f.get("cam")}
+    seen["sams"] = {k: f["sam"] for k, f in frames.items() if f.get("sam")}
+    return finish(rock, mesh_dir, go, seen, log)
 
 
 _FORKED: dict = {}      # what solving processes share with the one that forked them: the rock, the mesh's folder, the log
@@ -1537,7 +1583,10 @@ def make(mesh_dir: Path, videos: dict[str, Path], goes: list[dict], out: Path, w
                         continue
                     for line in lines:
                         log(line)
+                    seen = got.pop("_seen", None)
                     write_json(out / GO_FILE.format(key=go["key"]), {**got, "key": go["key"]})
+                    if seen:
+                        write_seen(out / SEEN_FILE.format(key=go["key"]), seen)
                     made[go["key"]] = {k: got[k] for k in ("url", "t0", "t1", "sent", "climb")} | {"frames": len(got["frames"])}
                 except Exception as e:  # noqa: BLE001
                     if go["key"] not in failed:
