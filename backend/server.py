@@ -15790,14 +15790,15 @@ _effort_none: dict[tuple[str, str], str | None] = {}   # the goes whose effort c
 def effort_shown(mid: str, key: str) -> dict:
     """A go's effort (effort.py: how hard its body works in each frame), for the viewer: as kept, less what says which
     body it's of; or {pending: True} while it's made, which asking starts (in the background: its mesh's other goes'
-    after it, a second or so each); or {error} where it can't be."""
+    after it, a second or so each); or {none: True} where it can't be (an answer, not an error: the viewer shows the
+    body without)."""
     d = MESHES / mid
     kept = effort_mod.load(d, key)
     if kept:
         return {k: v for k, v in kept.items() if k != "of"}
     of = effort_mod.stamp(d, key)
     if not of or _effort_none.get((mid, key)) == of:
-        return {"error": "none can be made of this go's body"}
+        return {"none": True}
     global _effort_busy
     with _effort_lock:
         if _effort_now == mid:      # all its goes' are being made
@@ -23266,8 +23267,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not any(g["key"] == m[2] for g in shown["goes"]):
                     return self.send_json({"error": "not found"}, 404)
                 if m[3]:
-                    got = effort_shown(m[1], m[2])
-                    return self.send_json(got, 404 if "error" in got else 200)
+                    return self.send_json(effort_shown(m[1], m[2]))
                 go = body_mod.load_go(MESHES / m[1], m[2])
                 return self.send_json(go) if go else self.send_json({"error": "not found"}, 404)
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/lines", p)

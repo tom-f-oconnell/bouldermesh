@@ -412,8 +412,8 @@ def effort_of(key):
 
 
 server.beta_mod.geometry_or_copy = lambda mesh_dir: ([[-9.0, 0, -9], [9, 0, -9], [0, 0, 9]], [[0, 2, 1]], None)
-assert server.effort_shown(MID, k) == {"pending": True} and server.effort_shown(MID, "0" * 12).get("error")
-assert effort_of(k).get("error") and not server._effort_busy and server.effort_shown(MID, k).get("error"), "not tried over and over"
+assert server.effort_shown(MID, k) == {"pending": True} and server.effort_shown(MID, "0" * 12) == {"none": True}
+assert effort_of(k) == {"none": True} and not server._effort_busy and server.effort_shown(MID, k) == {"none": True}, "not tried over and over"
 X = {19: [0, .95, 0], 18: [0, 1.48, 0], 17: [0, 1.72, 0]}
 for sd, js in ((1, (5, 7, 9, 11, 13, 15, 20, 22, 24)), (-1, (6, 8, 10, 12, 14, 16, 21, 23, 25))):
     X |= dict(zip(js, ([.19 * sd, 1.44, 0], [.21 * sd, 1.14, 0], [.22 * sd, .88, 0], [.09 * sd, .95, 0], [.1 * sd, .5, 0], [.1 * sd, .08, 0],
