@@ -155,6 +155,7 @@ import sh.boulderme.core.HoldModel
 import sh.boulderme.core.KeptLibraries
 import sh.boulderme.core.KeptLibrary
 import sh.boulderme.core.Picture
+import sh.boulderme.core.captureName
 import sh.boulderme.core.CameraPose
 import sh.boulderme.core.CaptureFlow
 import sh.boulderme.core.Reopen
@@ -861,7 +862,7 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
         // and the points ARKit tracked, for whatever places the photos on the server: now and then, and at the end
         if (last || core.shotCount % 8 == 1) Files.write("$dir/points.bin", flow.points())
         // nothing's sent before it's finished; a capture carried on keeps what it had
-        app.store.saveUpload(id, (app.store.upload(id) ?: UploadState(name = "$name (capture)")).copy(mesh = plan?.mesh, photos = core.shotCount))
+        app.store.saveUpload(id, (app.store.upload(id) ?: UploadState(name = captureName(name))).copy(mesh = plan?.mesh, photos = core.shotCount))
     }
 
     // ---- what's said and offered ---------------------------------------------------------------------------------------

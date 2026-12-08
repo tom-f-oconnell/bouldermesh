@@ -93,4 +93,9 @@ class ContentsTest {
         assertEquals("gym", shown[1].title); assertEquals("m1", shown[1].mesh); assertEquals(40, shown[1].photos)
         assertEquals(null, shown[0].mesh)
     }
+
+    @Test fun captureMoreKeepsOneSuffix() {
+        assertEquals("gym (capture)", captureName("gym"))
+        assertEquals("gym (capture)", captureName("gym (capture)"))
+    }
 }

@@ -53,6 +53,8 @@ import sh.boulderme.core.LapMap
 import sh.boulderme.core.LevelUi
 import sh.boulderme.core.LocateUi
 import sh.boulderme.core.Phase
+import sh.boulderme.core.CAPTURE_SUFFIX
+import sh.boulderme.core.captureName
 import sh.boulderme.core.unplacedSaid
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -207,7 +209,7 @@ fun CaptureScreen(a: MainActivity, what: Screen.Capture, go: (Screen) -> Unit) {
         }
         return
     }
-    val controller = remember { ArController(a, a.store, a.sensors, plan, guide, if (what.reopen != null) what.name else what.name + (what.locateOnly?.let { " (line-up test: $it only)" } ?: " (capture)"), what.set, what.reopen, locators(a, plan).filter { what.locateOnly == null || it.first == what.locateOnly }, what.gym, what.holds, what.sweep, locateTest = what.locateOnly != null) { ui = it } }
+    val controller = remember { ArController(a, a.store, a.sensors, plan, guide, if (what.reopen != null) what.name else what.locateOnly?.let { what.name.removeSuffix(CAPTURE_SUFFIX) + " (line-up test: $it only)" } ?: captureName(what.name), what.set, what.reopen, locators(a, plan).filter { what.locateOnly == null || it.first == what.locateOnly }, what.gym, what.holds, what.sweep, locateTest = what.locateOnly != null) { ui = it } }
     val view = remember {
         GLSurfaceView(a).apply {
             preserveEGLContextOnPause = true

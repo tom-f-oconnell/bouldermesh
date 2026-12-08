@@ -179,6 +179,12 @@ data class UploadStatus(val status: String = "", val mesh: String? = null, val a
 private val WAITING = setOf("new", "queued", "pending", "held", "waiting", "harvested")     // an upload's statuses, by what they say
 private val RUNNING = setOf("running", "harvesting")
 
+/** What the apps add to a capture's name. */
+const val CAPTURE_SUFFIX = " (capture)"
+
+/** `name` as a capture's, once: a capture adding to one ("Capture more") is named after it, suffix and all. */
+fun captureName(name: String): String = name.removeSuffix(CAPTURE_SUFFIX) + CAPTURE_SUFFIX
+
 /**
  * One of the account's captures as the server keeps it (an entry of its /api/account/projects): listed by the apps when
  * it isn't among the phone's own, as after the app was uninstalled, or for one sent from another phone.
@@ -187,7 +193,7 @@ private val RUNNING = setOf("running", "harvesting")
 data class SentCapture(val id: String, val name: String = "", val created: Double = 0.0, val status: String = "", val mesh: String? = null,
                        val photos: Int = 0) {
     /** Its name without the " (capture)" the apps add to a new rock's. */
-    val title: String get() = name.removeSuffix(" (capture)").ifEmpty { id }
+    val title: String get() = name.removeSuffix(CAPTURE_SUFFIX).ifEmpty { id }
 
     companion object {
         /** Those of `all` that aren't any of the phone's own captures (`here`: their projects), newest first. */
