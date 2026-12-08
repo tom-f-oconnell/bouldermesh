@@ -31,7 +31,10 @@ ALSO = {"seen": ("body", "looking")}
 # Bodies' was emptied Dec 8, 2026, at the owner's word, to make every body again: eight held fingerprints of code
 # that made other bodies than now's (hands() as the camera saw them, kept(), found() and its other hand, Dec 7-8), five
 # of them held back from that until then.
-SAME: dict[str, set[str]] = {"found": set(), "body": set(), "seen": {"@@FIRST@@"}}
+# cc9d351d820d, 5489af37a00a and 21ae8d5e4a4e are from before meshclean._read_glb() took `check` (9dc4160, Dec 8, 2026),
+# which every step reaches and none passes: that commit left them out, and its deploy set all 2,384 videos' beta to be
+# found again.
+SAME: dict[str, set[str]] = {"found": {"cc9d351d820d"}, "body": {"5489af37a00a"}, "seen": {"@@FIRST@@", "21ae8d5e4a4e"}}
 _SKIP = ("ctx", "type_comment", "kind")
 
 
