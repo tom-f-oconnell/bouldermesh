@@ -12,8 +12,8 @@ way each elbow bends, and the fingers. Each frame:
   and feet beta.json has on holds are on the rock, nothing is inside the rock, joints keep to a body's limits (an
   elbow bends one way, as SAM's has it), limbs don't pass through each other, and it moves little from the frame
   before; a contacting foot's toe or heel point whose ray misses the rock is left free (a tracker's toes in the air);
-- the hands (hands()): SAM's, carried by the solved forearm keeping SAM's wrist angles, then on a hold turned and
-  curled so that four fingertips touch the rock, within a wrist's limits (wrist_past());
+- the hands (hands()): SAM's as the camera saw it, on the solved wrist, then on a hold turned and curled so that four
+  fingertips touch the rock, within a wrist's limits (wrist_past()), its picture kept near SAM's;
 - each foot on a hold: toe, heel, toe hook, heel hook or flat (feet()).
 
 What's made of a mesh is FILE (its index: which goes, by key()) beside it and one GO_FILE per go, each frame with the
@@ -84,6 +84,7 @@ FINGERS = [(4, 5, 6, 7), (8, 9, 10, 11), (12, 13, 14, 15), (16, 17, 18, 19)]    
 HAND_OF_FOREARM = .7     # a hand's length, of its forearm's
 TIP_R, BONE_R = .008, .009      # metres: a fingertip's pad to its bone; a finger's thickness, half
 TURN_W, CURL_W, WRIST_W = .6, .3, .1    # a hand's turn and a finger's curl, per radian; past a wrist's limits, per degree
+HAND_SEEN_W = 2         # a hand's point moved across the picture, per hand length (perspective's left out: a hand is small)
 WRIST = {"flex": (-70, 80), "side": (-25, 25), "turn": (-15, 170)}      # degrees
 FOOT_ON, FOOT_CLEAR = .07, .03      # metres: a foot's end on the rock within FOOT_ON; clear of it by FOOT_CLEAR more
 HOOK_FACING = -.7       # a foot with its toes on is toe hooking where the top of the foot faces the rock this much (cosine, or
@@ -915,13 +916,6 @@ def wrist_past(flex, side, turn, right: bool) -> dict:
     return {k: 0.0 if v is None else max(0.0, WRIST[k][0] - v, v - WRIST[k][1]) for k, v in (("flex", flex), ("side", side), ("turn", turn))}
 
 
-def _frame3(a, b):
-    import numpy as np
-    a = _unit(a)
-    b = _unit(b - (b @ a) * a)
-    return np.stack([a, b, np.cross(a, b)], axis=1)
-
-
 def _hand_pose(F, x):
     """The hand F turned about its wrist by x[:3] (a rotation vector) and each finger curled at its knuckle by x[3 + k]
     (radians, + toward the palm)."""
@@ -988,36 +982,40 @@ def _hand_poses(F, X):
 
 
 def hands(rock: Rock, fr: dict, sam: dict | None, cam_R, m: float, size: float, fits: dict | None = None) -> dict:
-    """Each hand's 21 points in the mesh's frame: SAM's hand carried by the turn that takes SAM's forearm and its elbow's
-    inside onto the solved forearm and its inside (the shoulder's side where the arm is bent, else SAM's inside carried
-    over), which keeps SAM's angles at the wrist; then, for a hand on a hold, turned about the wrist and its fingers
-    curled so that the four fingertips touch the rock with nothing inside it, within the wrist's limits. {} without
-    SAM's arms there.
+    """Each hand's 21 points in the mesh's frame: SAM's hand as the camera saw it (turned as SAM had it in the frame),
+    moved onto the solved wrist; then, for a hand on a hold, turned about the wrist and its fingers curled so that the
+    four fingertips touch the rock with nothing inside it, within the wrist's limits, and its picture stays near SAM's
+    (HAND_SEEN_W). {} without SAM's hands there.
 
+    Until Dec 7, 2026 SAM's hand was carried by the turn taking SAM's forearm onto the solved one, and fitted to the
+    rock freely: of 57 hands 80 px long or more whose points RTMPose's hand model was sure of, the shown hand's points
+    agreed with its (within a fifth of the hand's length, wrist on wrist) in 16%, SAM's own in 88%, this way in 63%
+    (fingertips a median 1.1 cm off the rock, 0.4 before).
+
+    cam_R: the frame's camera's turn (world to camera), what SAM's points are turned back by.
     fits: filled with how far each hand on a hold was moved to touch the rock (hand_fit()), how much SAM's hand
     disagreed with the rock there."""
     import numpy as np
-    if not sam or not sam.get("arm") or not sam.get("hands"):
+    if not sam or not sam.get("hands"):
         return {}
     X = fr["X"]
+    look = np.asarray(cam_R)[2]
     out = {}
-    for hand, side, (s, e, w) in (("lh", "l", (5, 7, 9)), ("rh", "r", (6, 8, 10))):
-        sh, el, wr, ol, fo = [np.asarray(p) @ cam_R for p in sam["arm"][side]]
+    for hand, (s, e, w) in (("lh", (5, 7, 9)), ("rh", (6, 8, 10))):
         F = np.asarray(sam["hands"][hand]) @ cam_R
-        a_s, b_s = _unit(wr - el), fo - ol
-        a_l = _unit(X[w] - X[e])
-        bent = np.degrees(np.arccos(np.clip(_unit(X[e] - X[s]) @ a_l, -1, 1)))
-        b_l = X[s] - X[e] if bent > 20 else _carry(a_s, a_l) @ b_s
-        T = _frame3(a_l, b_l) @ _frame3(a_s, b_s).T
-        G = np.array([X[w] + T @ (p - F[-1]) * m * size for p in F])
+        G = np.array([X[w] + (p - F[-1]) * m * size for p in F])
         if hand in fr["contact"]:
             tips = [f[0] for f in FINGERS]
+            L = max(1.6 * float(np.linalg.norm(G[20] - G[[3, 7, 11, 15]].mean(0))), 1e-6)
 
-            def residuals(x, G=G, hand=hand, sh=X[s], el=X[e]):
+            def residuals(x, G=G, hand=hand, sh=X[s], el=X[e], L=L):
                 H = _hand_poses(G, x)
                 sd = rock.sdf(np.concatenate([H[:, tips], H[:, :20]], axis=1).reshape(-1, 3)).reshape(len(x), -1)
+                d = H - G
+                seen = (d - (d @ look)[..., None] * look) / L     # moved across the picture, in hand lengths
                 return np.concatenate([8 * (sd[:, :len(tips)] / m - TIP_R), 20 * np.maximum(0, BONE_R - sd[:, len(tips):] / m),
-                                       TURN_W * x[:, :3], CURL_W * x[:, 3:], WRIST_W * _wrists_past(H, el, sh, hand == "rh")], axis=1)
+                                       TURN_W * x[:, :3], CURL_W * x[:, 3:], WRIST_W * _wrists_past(H, el, sh, hand == "rh"),
+                                       HAND_SEEN_W * seen.reshape(len(x), -1)], axis=1)
             best = None
             for start in ([0.0] * 7, [0, 0, 0, .6, .6, .6, .6]):
                 sol = _least_squares(residuals, np.asarray(start, float), [-np.pi] * 3 + [-.5] * 4, [np.pi] * 3 + [2.2] * 4)

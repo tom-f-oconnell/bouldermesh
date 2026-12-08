@@ -111,6 +111,34 @@ fit = body.hand_fit(rock, G0, G1, np.array([0, 0, .5, .2, 0, 0, -.4]), m, np.arr
 assert fit["tips"] == 4.2 and fit["after"] == 0.0 and abs(fit["turn"] - 28.6) < .1 and abs(fit["curl"] - 22.9) < .1, fit
 print("hand fits OK")
 
+# hands(): SAM's hand as the camera saw it, on the solved wrist; on a hold brought onto the rock keeping its picture
+H0 = np.zeros((21, 3))
+for k, f in enumerate(body.FINGERS):
+    for j, i in enumerate(f):          # tip .. 3rd joint (the knuckle), fingers along +x, 4 cm above the floor
+        H0[i] = [.17 - .03 * j, 0.0, .02 * k - .03]
+H0[:4] = [[.06, 0, -.06], [.05, 0, -.05], [.03, 0, -.04], [.01, 0, -.03]]
+Xh = {i: np.array([-.5, .3, 0.0]) for i in (5, 6)} | {i: np.array([-.25, .04, 0.0]) for i in (7, 8)} \
+    | {i: np.array([0.0, .04, 0.0]) for i in (9, 10)}
+down = np.array([[1.0, 0, 0], [0, 0, 1], [0, -1, 0]])     # world to camera: looking down at the floor
+side = np.eye(3)                                         # looking along z, the floor seen edge on
+for cam_R in (down, side):
+    sam = {"hands": {"lh": (H0 @ cam_R.T).tolist(), "rh": (H0 @ cam_R.T).tolist()}}
+    free = body.hands(rock, {"X": Xh, "contact": []}, sam, cam_R, m, 1.0)
+    assert np.allclose(free["lh"], H0 + [0, .04, 0]), "off the rock: SAM's hand as it was seen, on the wrist"
+    fits = {}
+    on = body.hands(rock, {"X": Xh, "contact": ["lh"]}, sam, cam_R, m, 1.0, fits)["lh"]
+    d = on - free["lh"]
+    moved = np.abs(d - (d @ cam_R[2])[:, None] * cam_R[2]).max()
+    assert fits["lh"]["tips"] == 3.2 and 0 <= fits["lh"]["after"] < 3.2, ("nearer the rock, not inside it", fits)
+    if cam_R is down:
+        assert fits["lh"]["after"] < 1 and moved < .01, ("brought down along the camera's look: its picture kept", moved)
+    else:
+        was, body.HAND_SEEN_W = body.HAND_SEEN_W, 0
+        d0 = body.hands(rock, {"X": Xh, "contact": ["lh"]}, sam, cam_R, m, 1.0)["lh"] - free["lh"]
+        body.HAND_SEEN_W = was
+        assert moved < np.abs(d0[:, :2]).max(), ("seen edge on: moved across its picture less than if free to", moved)
+print("hands OK")
+
 # --- full-size clips: where one begins in the video (it's cut from the keyframe before it), and grab windows ---------
 import cv2  # noqa: E402
 with tempfile.TemporaryDirectory() as td:
