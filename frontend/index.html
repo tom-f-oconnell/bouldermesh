@@ -1824,20 +1824,25 @@ function stepTimeBar(s){
   const fill = t.left != null ? t.going / Math.max(1, t.going + t.left) : t.over || t.late ? 1 : 0;
   return { bar: countBar(fill, 'time'), said: stepTiming(s).replace(/^ · /, '') };
 }
-// a job's two bars: its steps done (x/y steps), and its time, with its time left beside it (busy: while it runs)
-function overallHtml(pr, busy){
+// a job's two bars: its steps done (x/y steps), and its time, with its time left beside it (busy: while it runs); work:
+// what machines are doing for its project (/api/projects' work), if known
+function overallHtml(pr, busy, work){
   const steps = (pr.steps || []).filter(s => s.state !== 'skipped' && !s.parallel), done = steps.filter(s => s.state === 'done').length;
   const t = busy ? timePct(pr) : null;
-  return `${countBar(steps.length ? done / steps.length : 0, 'overall')}<small>${done}/${steps.length} steps${busy ? machineTake(pr) : ''}</small>`
+  return `${countBar(steps.length ? done / steps.length : 0, 'overall')}<small>${done}/${steps.length} steps${busy ? machineTake(pr, work) : ''}</small>`
     + (busy ? `${countBar((t ?? 0) / 100, 'overall time')}<small class="time">${jobTiming(pr).replace(/^ · /, '')}</small>` : '');
 }
 // who does a step: this server, a machine that takes work from it, or volunteers (not named, for now)
 const WHERE = { server: 'on the server', machine: 'on a machine', waiting: 'waiting for a machine to take it', volunteers: 'by volunteers',
                 'server+volunteers': 'on the server, with volunteers fetching from YouTube' };
 const stepWhere = s => WHERE[s.where] ? ' · ' + WHERE[s.where] : '';
-// a job handed to a machine that hasn't started on it yet: no step running, the rest to be done there
-const machineTake = pr => pr?.where === 'machine' && !(pr.steps || []).some(s => s.state === 'running')
-  && (pr.steps || []).some(s => s.state === 'pending') ? ' · waiting for a machine to take it' : '';
+// a job handed to a machine that hasn't started on it yet: no step running, the rest to be done there; once one has taken
+// it, which (its first step is said a minute or two later, once it has the photos)
+function machineTake(pr, work){
+  if (!(pr?.where === 'machine' && !(pr.steps || []).some(s => s.state === 'running') && (pr.steps || []).some(s => s.state === 'pending'))) return '';
+  const took = (work || []).find(w => w.task === 'reconstruct' && w.state === 'running');
+  return took ? ` · ${esc(took.machine || 'a machine')} is starting on it` : ' · waiting for a machine to take it';
+}
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const parseLL = s => { const m = /(-?\d+\.?\d*)\s*,\s*(-?\d+\.?\d*)/.exec(s||''); return m ? [parseFloat(m[1]), parseFloat(m[2])] : null; };
 const fmtLL = (lat,lng) => (lat==null||lng==null) ? '—' : `${(+lat).toFixed(5)}, ${(+lng).toFixed(5)}`;
@@ -7886,6 +7891,7 @@ function keepDetails(old, fresh){
 function projectCard(p, into, twin, n){
   {
     const d = document.createElement('div'); d.className = 'card' + (p.id===active ? ' active' : '');
+    d._p = p;     // as listed, for loadDetail(): its machines' work and its status in the list's words
     const busy = BUSY.includes(p.status);
     d.innerHTML = `<div class="row"><b class="grow">${esc(p.name)}${p.kind==='harvest'?'<span class="tag climb">harvest</span>':p.kind==='boulder'?'<span class="tag climb" title="Every photo its climbs\' harvests found, together">boulder</span>':''}</b><span class="statcol"><span class="status ${projectState(p).cls}" title="${esc(projectState(p).tip)}">${esc(projectState(p).label)}${p.demo?' (demo)':''}</span>${offloadedTag(p.away_bytes, 'its photos were', 'Retry')}</span>${[...(p.work || []), ...(p.kept || [])].map(workTag).join('')}${p.low_priority ? `<span class="tag low" title="${LOW_TIP}">low priority</span>` : ''}</div>
       ${projectAreasHtml(p)}
@@ -8079,7 +8085,7 @@ function progressHtml(p){
     ${countBar(stepDone(s).fill, s.state)}${s.state==='running'?`<span></span><span class="detail">${stepDone(s).said}${stepWhere(s)}</span>`
       + (isHeavy(s) ? `<span></span>${stepTimeBar(s).bar}<span></span><span class="detail time">${stepTimeBar(s).said}</span>` : '') :''}`).join('');
   const busy = BUSY.includes(p.status);
-  return overallHtml(pr, busy) + `<div class="steps">${rows}</div>`;
+  return overallHtml(pr, busy, p.work) + `<div class="steps">${rows}</div>`;
 }
 // a project's photo as the admin page allows: shown, a link to where it came from, or nothing
 function photoThumb(id, name, access){
@@ -8265,7 +8271,8 @@ async function loadDetail(id, card, sig = null){
   const had = sig && detailKept.get(id), p = had?.sig === sig ? had.p : await api('/api/projects/' + id);
   if (sig) detailKept.set(id, { sig, p });
   else detailKept.delete(id);     // asked for afresh (a click, an upload): what was kept may be out of date
-  card.querySelector('.prog').innerHTML = (p.failure ? `<div class="notice" style="margin-top:8px">${esc(p.failure)}</div>` : '') + progressHtml(p);
+  const both = { ...(card._p || {}), ...p };    // the list's work and what's left, which the details lack
+  card.querySelector('.prog').innerHTML = (p.failure ? `<div class="notice" style="margin-top:8px">${esc(p.failure)}</div>` : '') + progressHtml(both);
   // only touch these when they change: rebuilding them closes the list and makes every thumbnail flash
   const fl = card.querySelector('.filtered'), filteredNames = p.filtered.map(x => x.file).join();
   if (fl.dataset.names !== filteredNames) {
@@ -8363,7 +8370,11 @@ async function loadDetail(id, card, sig = null){
   } else hi.innerHTML = '';
   const log = card.querySelector('.log');
   if (p.log) { log.style.display = 'block'; log.textContent = p.log; log.scrollTop = log.scrollHeight; }
-  if (!p.adding) { const st = card.querySelector('.status'); st.textContent = p.status + (p.demo?' (demo)':''); st.className = 'status ' + p.status; }     // photos for a climb keep the list's words for how adding them stands
+  if (!p.adding) {      // photos for a climb keep the list's words for how adding them stands
+    // in the list's words (until Dec 2026 the bare status: "running" here, "meshing" in the list, turn about)
+    const st = card.querySelector('.status'), now = projectState(both);
+    st.textContent = now.label + (p.demo?' (demo)':''); st.className = 'status ' + now.cls; st.title = now.tip;
+  }
 }
 let polling = false;
 let pollWake = null;        // ends poll()'s wait between lookings, for a Projects tab just opened to be drawn at once
