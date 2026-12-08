@@ -172,6 +172,93 @@ both = {**was, "rh": [(0.0, 5.0, pB, 2)]}
 assert body.kept(both, kfr, {"r": kcam}, {}, 1.0) == both, "a hand on throughout: nothing to keep"
 print("hands kept OK")
 
+# found(): a body that can't stay on the holds it has is held by a limb beta missed: one seen staying where it is by the
+# rock, which its limb reaches
+
+
+class WallRock:
+    """A wall at z = .5, rock behind it: its face toward -z. `bare`: a plane the mesh has no vertices near."""
+
+    def __init__(self, bare=False):
+        self.bare = bare
+
+    def sdf(self, P):
+        return .5 - np.atleast_2d(np.asarray(P, float))[:, 2]
+
+    def gaps(self, P):
+        return self.sdf(P), np.abs(self.sdf(P)) + (1 if self.bare else 0)
+
+    def normal(self, p):
+        return np.array([0.0, 0.0, -1.0])
+
+
+wall = WallRock()
+WX = {19: [0, .9, 0], 18: [0, 1.42, .12], 17: [0, 1.65, .15], 0: [0, 1.56, .22]}       # on the wall: feet on edges, hands above
+for sd, js in ((1, (5, 7, 9, 11, 13, 15, 20, 22, 24)), (-1, (6, 8, 10, 12, 14, 16, 21, 23, 25))):
+    WX |= dict(zip(js, ([.19 * sd, 1.38, .12], [.19 * sd, 1.62, .3], [.19 * sd, 1.85, .45], [.09 * sd, .9, 0], [.14 * sd, .75, .36],
+                        [.12 * sd, .45, .42], [.12 * sd, .42, .5], [.16 * sd, .42, .5], [.12 * sd, .4, .36])))
+WX = {j: np.array(v, float) for j, v in WX.items()}
+wcam = {"q": [1.0, 0, 0, 0], "t": [0.0, -1.0, 4.0], "lens": {"model": 0, "width": 2000, "height": 2000, "params": [1000.0, 1000.0, 1000.0]}}
+seen_at = lambda p: [1000 + 1000 * p[0] / (p[2] + 4), 1000 + 1000 * (p[1] - 1) / (p[2] + 4)]  # noqa: E731
+hand_at = lambda sd: [.19 * sd, 1.85 + .35 * .23 * 4.5 / 4.3, .5]  # noqa: E731  (where a hand's point, past its wrist, is on the wall)
+ARM = {9: 7, 10: 8}
+
+
+def wframes(contact, moved=None, off=None, on_trunk=None, unsure=None):
+    """Six frames of it half a second apart, each with the limbs on holds given for it, as solve() gives them and as
+    beta saw them (a camera 4 m back): `moved`'s wrists (with their elbows) or toes are seen 30 cm on each frame, `off`'s
+    wrist is solved half a metre out from the wall, `on_trunk`'s hand is seen on its chest, `unsure`'s is barely seen."""
+    solved, poses = [], []
+    for n, c in enumerate(contact):
+        X = {j: v - ([0, 0, .5] if j == off else 0) for j, v in WX.items()}
+        S = {j: v + ([.3 * n, 0, 0] if j in (moved or ()) or j in [ARM.get(i) for i in moved or ()] else 0) for j, v in WX.items()}
+        if on_trunk:
+            S[on_trunk], S[ARM[on_trunk]] = np.array([0, 1.2, .1]), np.array([.2, 1.3, .1])
+        sc = [1.0] * 26
+        if unsure:
+            sc[unsure] = .2
+        solved.append({"t": 10 + n / 2, "X": X, "contact": list(c)})
+        poses.append({"t": 10 + n / 2, "kp": [seen_at(S[j]) if j in S else [0.0, 0.0] for j in range(26)], "sc": sc, "ref": "r",
+                      "H": [1.0, 0, 0, 0, 1, 0, 0, 0, 1]})
+    return {"frames": solved}, poses, {"r": wcam}, {}, 1.0, 1.75
+
+
+every = ["lh", "rh", "lf", "rf"]
+assert body.found(wall, *wframes([every] * 6)) == {}, "in balance: nothing's missing"
+# both hands off for two frames, with only the left one seen staying where it was: it's found on, the right isn't
+gap = [every, every, ["lf", "rf"], ["lf", "rf"], every, every]
+got = body.found(wall, *wframes(gap, moved=(10,)))
+assert list(got) == ["lh"] and got["lh"][0][:2] == (11.0, 11.5) and got["lh"][0][3] is None, got
+assert np.allclose(got["lh"][0][2], hand_at(1), atol=.03), ("where its hand is seen on the rock", got)
+with_own = wframes(gap, moved=(10,))
+assert list(body.found(wall, *with_own[:2], {}, {str(f["t"]): wcam for f in with_own[1]}, 1.0, 1.75)) == ["lh"], "by a frame's own camera too"
+assert body.found(wall, *wframes(gap, moved=(9, 10))) == {}, "both moving (a jump, a fall): none found"
+assert body.found(wall, *wframes(gap, moved=(10,), on_trunk=9)) == {}, "seen still on its own chest (chalking): not on the rock"
+assert body.found(wall, *wframes(gap, moved=(10,), unsure=9)) == {}, "barely seen: not found"
+assert body.found(WallRock(bare=True), *wframes(gap, moved=(10,))) == {}, "seen still, but the mesh has no rock there: not found"
+assert list(body.found(wall, *wframes(gap, moved=(10,), off=9))) == ["lh"], "wherever the solve had its wrist, if the rock's in reach"
+# either hand would do: the one beta has on that place the frame before and after
+late = [["rh", "lf", "rf"]] * 3 + [["lf", "rf"]] * 2 + [["rh", "lf", "rf"]]
+got = body.found(wall, *wframes(late))
+assert list(got) == ["rh"] and got["rh"][0][:2] == (11.5, 12.0), got
+# a hand beta never had on, seen still all along, while the other moves: found where the body needs it, and no further
+got = body.found(wall, *wframes(late, moved=(10,)))
+assert list(got) == ["lh"] and got["lh"][0][:2] == (11.5, 12.0), got
+# needed either side of a frame or two that are in balance without it: on throughout
+one = ["rh", "lf", "rf"]
+got = body.found(wall, *wframes([every, ["lf", "rf"], one, one, ["lf", "rf"], every], moved=(10,)))
+assert list(got) == ["lh"] and [c[:2] for c in got["lh"]] == [(10.5, 12.0)], got
+got = body.found(wall, *wframes([every, ["lf", "rf"], one, one, one, ["lf", "rf"]], moved=(10,)))
+assert [c[:2] for c in got["lh"]] == [(10.5, 10.5), (12.5, 12.5)], ("further apart: apart", got)
+# hands on, no foot (a sit start, its feet on the ground): the feet are found
+got = body.found(wall, *wframes([["lh", "rh"]] * 4))
+assert set(got) <= {"lf", "rf"} and got and all(c[:2] == (10.0, 11.5) for cs in got.values() for c in cs), got
+assert body.found(wall, *wframes([["lh", "rh"]] * 4, moved=(20, 21))) == {}, "feet swinging: none found"
+# nothing's found before the go's first contact or after its last
+ends = [[], [], every, every, [], []]
+assert body.found(wall, *wframes(ends)) == {} and body.found(wall, *wframes([[]] * 6)) == {}
+print("found by balance OK")
+
 # --- full-size clips: where one begins in the video (it's cut from the keyframe before it), and grab windows ---------
 import cv2  # noqa: E402
 with tempfile.TemporaryDirectory() as td:

@@ -9,9 +9,11 @@ way each elbow bends, and the fingers. Each frame:
 - SAM 3D Body's body (Sam), given the box round the climber and that camera's focal length, used only where its
   keypoints in the frame agree with beta's (within SAM_AGREE of the climber's size);
 - each keypoint's depth along its ray (solve()), so that bones keep the lengths a climber of their size has, the hands
-  and feet beta.json has on holds (and the hands kept() keeps on theirs while beta has none on) are on the rock, nothing is inside the rock, joints keep to a body's limits (an
-  elbow bends one way, as SAM's has it), limbs don't pass through each other, and it moves little from the frame
-  before; a contacting foot's toe or heel point whose ray misses the rock is left free (a tracker's toes in the air);
+  and feet beta.json has on holds are on the rock (and the hands kept() keeps on theirs while beta has none on, and
+  those found() finds the body must have on to stay in balance, its frames solved again with them), nothing is
+  inside the rock, joints keep to a body's limits (an elbow bends one way, as SAM's has it), limbs don't pass through
+  each other, and it moves little from the frame before; a contacting foot's toe or heel point whose ray misses the
+  rock is left free (a tracker's toes in the air);
 - the hands (hands()): SAM's as the camera saw it, on the solved wrist, then on a hold turned and curled so that four
   fingertips touch the rock, within a wrist's limits (wrist_past()), its picture kept near SAM's;
 - each foot on a hold: toe, heel, toe hook, heel hook or flat (feet()).
@@ -220,6 +222,14 @@ class Rock:
         P = np.atleast_2d(np.asarray(P, float))
         i = self.nearest(P)
         return np.einsum("ij,ij->i", P - self.V[i], self.N[i])
+
+    def gaps(self, P):
+        """Each point's signed distance, and how far it is from the nearest vertex: the first is small off the mesh's
+        edge too, in the plane of its last faces; the second isn't."""
+        import numpy as np
+        P = np.atleast_2d(np.asarray(P, float))
+        far, i = self.tree.query(P)
+        return np.einsum("ij,ij->i", P - self.V[i], self.N[i]), far
 
     def normal(self, p):
         import numpy as np
@@ -488,6 +498,7 @@ _LIMB_B = [b for (a, b) in LIMB_OF for _ in range(9)]
 _TORSO = [(a, b, t) for t in (.2, .5, .8) for a, b in ((5, 11), (6, 12), (18, 19))]
 _JOINTS_BIG, _JOINTS_SMALL = [13, 14, 7, 8, 11, 12, 5, 6], [9, 10, 15, 16, 20, 21, 22, 23, 24, 25]
 _HANDS, _FEET = {"lh": 9, "rh": 10}, {"lf": (20, 22, 24, 15), "rf": (21, 23, 25, 16)}
+_LIMB = {"lh": (5, 7, 9), "rh": (6, 8, 10), "lf": (11, 13, 15, 20), "rf": (12, 14, 16, 21)}      # each limb's joints, from the trunk out
 _POOL: dict = {}
 
 
@@ -679,7 +690,8 @@ class _Fit:
 
 
 def solve(rock: Rock, cams: dict, frames: list[dict], vcams: dict, sams: dict, contacts: dict, mpu: float,
-          stature: tuple[float, float], log=print, sizing: list[dict] | None = None, size: float | None = None) -> dict:
+          stature: tuple[float, float], log=print, sizing: list[dict] | None = None, size: float | None = None,
+          had: dict | None = None) -> dict:
     """The body's joints in the mesh's frame, frame by frame (each keypoint's depth along its ray, see the module).
 
     Args:
@@ -690,10 +702,14 @@ def solve(rock: Rock, cams: dict, frames: list[dict], vcams: dict, sams: dict, c
         sizing: the frames to measure the climber's size in the video from (all the video's), if not the go's.
         size: the climber's size in the video against the stature's, where known better than from those (the mesh's
             scale step's measure of them: go_size()).
+        had: what this gave of the same frames with other contacts (and this size): a frame with the same limbs on
+            holds as then is kept as it was, not fitted again. The others are fitted as any frame is, from the frame
+            before: from where they were then came out no better (Dec 7, 2026, 78 frames: as many in balance, found
+            feet further from the rock, and a few not moved at all).
 
     Returns:
         {size: the climber's size in the video against the stature's, frames: [{t, X: {joint: [x, y, z]}, contact,
-        dropped}]}, X None where too little was seen.
+        dropped}]}, X None where too little was seen; raw: the frames before steadied(), for had.
     """
     from types import SimpleNamespace
     import numpy as np
@@ -765,7 +781,14 @@ def solve(rock: Rock, cams: dict, frames: list[dict], vcams: dict, sams: dict, c
     ROOT = {13: 11, 15: 11, 20: 11, 22: 11, 24: 11, 14: 12, 16: 12, 21: 12, 23: 12, 25: 12, 7: 5, 9: 5, 8: 6, 10: 6}
     feet = _FEET
     prev, prev_t, result = None, None, []
+    before = {fr["t"]: fr for fr in (had or {}).get("raw") or [] if fr.get("X") is not None}
     for f in frames:
+        contact = {l: on(l, f["t"]) for l in ("lh", "rh", "lf", "rf")}
+        old = before.get(f["t"])
+        if old is not None and old["contact"] == [l for l in contact if contact[l]]:
+            result.append(old)
+            prev, prev_t = old["X"], f["t"]
+            continue
         got = rays(f) if f.get("ref") in cams and f.get("H") else None
         if not got:
             result.append({"t": f["t"], "X": None})
@@ -814,7 +837,6 @@ def solve(rock: Rock, cams: dict, frames: list[dict], vcams: dict, sams: dict, c
         x0 = np.concatenate([t_init, *[P0[i] for i in free]])
         gap = 0 if prev_t is None else f["t"] - prev_t
         w_t = .4 if 0 < gap <= 1.5 else 0.0
-        contact = {l: on(l, f["t"]) for l in ("lh", "rh", "lf", "rf")}
         guess = {i: O + d[i] * t_init[obs.index(i)] for i in obs}
         ends = [guess.get(i) if i in guess else P0.get(i) for l, i in (("lh", 9), ("rh", 10), ("lf", 15), ("rf", 16)) if contact[l]]
         on_top = any(rock.normal(p)[1] > .7 for p in ends if p is not None)     # mantling: over the top, not near the face
@@ -861,7 +883,7 @@ def solve(rock: Rock, cams: dict, frames: list[dict], vcams: dict, sams: dict, c
         result.append({"t": f["t"], "X": {i: P[i] for i in JOINTS}, "contact": [l for l in contact if contact[l]], "view_R": view.R,
                        "cost": round(float(sol.cost), 3), "dropped": dropped})
         prev, prev_t = P, f["t"]
-    return {"size": k, "frames": steadied(result, m)}
+    return {"size": k, "frames": steadied(result, m), "raw": result}
 
 
 JUMP_M = .6         # metres the hips move from one frame to the next, both ways, where the frames either side agree: a wrong fit
@@ -1178,7 +1200,15 @@ def _hand_ray(f: dict, limb: str, cams: dict, vcams: dict):
     if min(f["sc"][a], f["sc"][b]) < HIDDEN_MIN:
         return None
     kp = np.asarray(f["kp"], float)
-    uv = kp[a] + beta.HAND_REACH * (kp[a] - kp[b])
+    return _ray(f, kp[a] + beta.HAND_REACH * (kp[a] - kp[b]), cams, vcams)
+
+
+def _ray(f: dict, uv, cams: dict, vcams: dict):
+    """The line from a frame's camera through a point of it, as its origin and direction in the mesh's frame; None
+    where the frame has no camera. Through the frame's own camera where it has one, else its placed photo's and the
+    homography to it."""
+    import numpy as np
+    import beta
     cam = vcams.get(str(round(f["t"], 2)))
     if not cam:
         cam = cams.get(f.get("ref"))
@@ -1246,6 +1276,130 @@ def kept(contacts: dict, frames: list[dict], cams: dict, vcams: dict, mpu: float
                 spans = [s for s in spans if s is not None] + [new]
             out[l] = sorted(spans, key=lambda s: s[0])
         i = j + 1
+    return out
+
+
+FOUND_STILL_M = .1      # a hand or foot seen within this of where it was the frame before or after, across its ray: still
+FOUND_NEAR_M = .1       # and whose ray passes this near the rock, where its limb reaches from the shoulder or hip as solved
+FOUND_REACH = 1.1       # (its limb's length, this many times): by the rock
+FOUND_GAIN = .1         # of the body's weight: a contact's added only where the body's this much nearer balance with it
+FOUND_STEPS = 48        # points of a ray tried, along where its limb reaches
+FOUND_BRIDGE = 2        # frames in balance without a limb, between two it's found in, that it's on in too
+
+
+def found(rock: Rock, solved: dict, frames: list[dict], cams: dict, vcams: dict, mpu: float, height: float) -> dict:
+    """The contacts a go's body is missing, by its balance: {limb: [(t0, t1, place, None)]}, to add to those it was
+    solved with. Between the go's first and last contacts, a frame whose body can't stay on the holds it has
+    (effort.forces(): over effort.BAL_OK of its weight is held by nothing) is held by something beta didn't find: a
+    hold it took for none, a foot on the ground, a hand on the top. It's a limb seen by the rock (its point in the
+    frame, beta.limb_points(), on a ray that passes within FOUND_NEAR_M of the rock where the limb reaches from its
+    shoulder or hip as solved; a hand on its own body, beta.on_body(), is not) and staying there (FOUND_STILL_M, from the
+    frame before or after): the one that leaves the body in balance (of several, one that's on that place the frame
+    before or after, then the one leaving it nearest balance), if the body's nearer balance with it by FOUND_GAIN at
+    least; then the next, while it's still out of balance. A limb moving, away from the rock or not seen is left off (a
+    jump, a swing and a fall are out of balance too), as is one by rock the mesh hasn't got: those frames stay out of
+    balance. A limb found either side of a frame or two (FOUND_BRIDGE) where it's seen at the same place is on in those
+    too, so that it isn't on and off as the body's balance comes and goes; no further, as a foot hanging still in front
+    of the rock passes for one by it.
+
+    Measured Dec 7, 2026 on 48 goes (5,619 frames between their contacts, 24% of them out of balance), by eye on three
+    frames each of some 70 limbs that would put a frame in balance: of those seen still with their ray within 10 cm of
+    the rock, all 16 but 3 hidden hands (drawn on the trunk: on_body()) were on it; of those seen moving, 2 or 3 of 8.
+    Where a still limb's ray was further from the rock it was mostly on rock too, but rock or ground the mesh hasn't
+    got (7 of 8 at over 20 cm).
+
+    Args:
+        solved: solve()'s, of the contacts as they are; frames, cams, vcams: as solve() takes them; height: the climber's
+            as solved (stature x size), metres.
+    """
+    import numpy as np
+    import beta
+    import effort
+    m = 1 / mpu
+    poses = {round(f["t"], 2): f for f in frames}
+    frames = [fr for fr in solved["frames"] if fr.get("X") is not None]
+    held = [bool(fr["contact"]) for fr in frames]
+    if not any(held):
+        return {}
+    first, last = held.index(True), len(held) - 1 - held[::-1].index(True)
+    normal = lambda p: rock.normal(np.asarray(p, float) * m)  # noqa: E731
+    places: dict = {}
+
+    def balance(fr, contact):
+        P = effort.points({i: np.asarray(p, float) * mpu for i, p in fr["X"].items()})
+        got = effort.forces(P, effort.contacts(P, contact, feet(rock, fr["X"], contact, m), normal), height)
+        return got["bal"] if got else 1.0
+
+    def place(i, l):
+        """Where a frame sees a limb by the rock: (the keypoint it's seen by, the point, its ray), or None."""
+        if (i, l) not in places:
+            f, X, got = poses.get(round(frames[i]["t"], 2)), frames[i]["X"], None
+            kp, sc = (np.asarray(f["kp"], float), np.asarray(f["sc"], float)) if f else (None, None)
+            uv = beta.limb_points(kp, sc)[l] if f else None
+            ray = _ray(f, np.asarray(uv), cams, vcams) if uv is not None and not beta.on_body(kp, sc, l) else None
+            if ray is not None:
+                kind, a, b = beta.LIMBS[l]
+                j = a if kind == "hand" or sc[b] < KP_MIN else b
+                chain = _LIMB[l][:_LIMB[l].index(j) + 1]
+                bone = [float(np.linalg.norm(np.asarray(X[c]) - np.asarray(X[d]))) for c, d in zip(chain, chain[1:])]
+                reach = FOUND_REACH * (sum(bone) + (beta.HAND_REACH * bone[-1] if kind == "hand" else 0))
+                root = np.asarray(X[chain[0]], float) - ray[0]
+                along = float(root @ ray[1])
+                off = float(np.linalg.norm(root - along * ray[1]))
+                if off < reach:     # the stretch of the ray its limb reaches: the first of it by the rock, then on to the nearest
+                    half = float(np.sqrt(reach ** 2 - off ** 2))
+                    pts = ray[0] + np.linspace(max(along - half, 0), along + half, FOUND_STEPS)[:, None] * ray[1]
+                    sd, far = rock.gaps(pts)
+                    by = np.nonzero((sd <= FOUND_NEAR_M * m) & (far <= 3 * FOUND_NEAR_M * m))[0]
+                    if len(by):
+                        k = int(by[0])
+                        while k + 1 < len(pts) and abs(sd[k + 1]) < abs(sd[k]):
+                            k += 1
+                        got = (j, pts[k], ray)
+            places[i, l] = got
+        return places[i, l]
+
+    def beside(i, n, l):
+        """Whether frames i and n, next to each other, see the limb at the same place by the rock."""
+        if not 0 <= n < len(frames) or abs(frames[n]["t"] - frames[i]["t"]) > 1.01:
+            return False
+        a, b = place(i, l), place(n, l)
+        return a is not None and b is not None and a[0] == b[0] and max(_off_line(b[1], a[2]), _off_line(a[1], b[2])) * mpu <= FOUND_STILL_M
+
+    add: dict = {}
+    for i in range(first, last + 1):
+        fr = frames[i]
+        on = list(fr["contact"])
+        bal = balance(fr, on)
+        while bal > effort.BAL_OK:
+            cands = [l for l in _LIMB if l not in on and (beside(i, i - 1, l) or beside(i, i + 1, l))]
+            if not cands:
+                break
+            with_ = {l: balance(fr, on + [l]) for l in cands}
+            carried = lambda l: any(0 <= n < len(frames) and (l in frames[n]["contact"] or (n, l) in add) and beside(i, n, l)  # noqa: E731,B023
+                                    for n in (i - 1, i + 1))
+            l = min(cands, key=lambda l: (with_[l] > effort.BAL_OK, not carried(l), with_[l]))
+            if with_[l] > bal - FOUND_GAIN:
+                break
+            bal = with_[l]
+            on.append(l)
+            add[(i, l)] = True
+    for l in _LIMB:     # found either side of a frame or two where it's seen at the same place: on between them too
+        at = sorted(i for i, x in add if x == l)
+        for a, b in zip(at, at[1:]):
+            if 1 < b - a <= FOUND_BRIDGE + 1 and all(beside(n, n + 1, l) and l not in frames[n + 1]["contact"] for n in range(a, b - 1)) \
+                    and beside(b - 1, b, l):
+                add.update({(n, l): True for n in range(a + 1, b)})
+    out: dict = {}
+    for l in _LIMB:
+        run: list = []
+        for i in [*sorted(i for i, x in add if x == l), None]:
+            if run and (i is None or i != run[-1] + 1 or frames[i]["t"] - frames[run[-1]]["t"] > 1.01):
+                at = np.median([place(n, l)[1] for n in run], axis=0)
+                out.setdefault(l, []).append((frames[run[0]]["t"], frames[run[-1]]["t"], [float(c) for c in at], None))
+                run = []
+            if i is not None:
+                run.append(i)
     return out
 
 
@@ -1525,11 +1679,19 @@ def finish(rock: Rock, mesh_dir: Path, go: dict, seen: dict, log=print) -> dict:
     vcams, sams = steady(seen["vcams"]), seen["sams"]
     contacts = kept(seen["contacts"], seen["frames"], seen["cams"], vcams, mpu)
     solved = solve(rock, seen["cams"], seen["frames"], vcams, sams, contacts, mpu, stature, log, seen.get("sizing"), go.get("size"))
-    others = not_climbing(rock, solved, seen["frames"], mpu)
+    others, frames = not_climbing(rock, solved, seen["frames"], mpu), seen["frames"]
     if others:      # beta followed someone else for a while (a spotter): made again without them
         log(f"body: {go['url']}: {plural_frames(seen['frames'], others)} of someone other than the climber left out")
-        solved = solve(rock, seen["cams"], [f for f in seen["frames"] if f.get("who") not in others], vcams, sams, contacts,
+        frames = [f for f in seen["frames"] if f.get("who") not in others]
+        solved = solve(rock, seen["cams"], frames, vcams, sams, contacts,
                        mpu, stature, log, [f for f in seen.get("sizing") or [] if f.get("who") not in others] or None, go.get("size"))
+    # what its balance says it's missing (found()): its frames with those solved again, the limbs found on the rock
+    more = found(rock, solved, frames, seen["cams"], vcams, mpu, stature[0] / 100 * solved["size"])
+    if more:
+        both = {l: sorted([*contacts.get(l, ()), *more.get(l, ())], key=lambda c: c[0]) for l in _LIMB}
+        solved = solve(rock, seen["cams"], frames, vcams, sams, both, mpu, stature, log, None, solved["size"], had=solved)
+    was_found = lambda l, t: any(a - .3 <= t <= b + .3 for a, b, *_ in more.get(l, ())) \
+        and not any(a - .3 <= t <= b + .3 for a, b, *_ in contacts.get(l, ()))  # noqa: E731
     m, out = 1 / mpu, []
     rd = lambda p: [round(float(c), 4) for c in p]  # noqa: E731
     views = go_cameras(vcams)
@@ -1544,11 +1706,13 @@ def finish(rock: Rock, mesh_dir: Path, go: dict, seen: dict, log=print) -> dict:
                     "hands": {h: [rd(p) for p in G] for h, G in hs.items()}, "contact": fr["contact"],
                     "foot": feet(rock, fr["X"], fr["contact"], m)} | ({"cam": views[k]} if k in views else {})
                    | ({"fit": fits} if fits else {})
+                   | ({"found": lost} if (lost := [l for l in fr["contact"] if was_found(l, fr["t"])]) else {})
                    | ({"big": sams.get(k)["big"]} if (sams.get(k) or {}).get("big") else {}))
     held = grips(rock, out, contacts, {round(f["t"], 2): f for f in seen["frames"]}, mpu)
     log(f"body: {go['url']} {go['t0']:.2f}-{go['t1']:.2f} s: {len(out)} of {len(seen['frames'])} frames, "
         f"{len(vcams)} with their own camera, {sum(1 for s in sams.values() if s.get('prior'))} with SAM's body; "
-        f"the climber {solved['size']:.2f} of {stature[0]:.0f} cm")
+        f"the climber {solved['size']:.2f} of {stature[0]:.0f} cm"
+        + (f"; a hand or foot found by its balance in {sum(1 for o in out if o.get('found'))}" if more else ""))
     import codestamp
     return {"version": VERSION, "code": codestamp.of("body"), "url": go["url"], "t0": go["t0"], "t1": go["t1"], "sent": go.get("sent", False), "climb": go.get("climb"),
             "mpu": mpu, "size": round(solved["size"], 3), "height_cm": stature[0], "span_cm": stature[1], "fps": beta.FPS, "frames": out,

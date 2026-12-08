@@ -3215,6 +3215,12 @@ experiment (Dec 2-3, 2026, ten tries on the Dev tab, on Swing Dance's Sierra Bla
   the median, from 4.6.
 - **Feet.** Toe, heel (down), heel hook (heel on, ankle above the knee), toe hook (toes on, the top of the foot to the
   rock), flat; both toe hooks are a double toe hook, or a bat hang with no hand on.
+- **Contacts beta missed.** Beta has a hand or foot on only where it found a hold, so bodies were solved with limbs
+  off that were on. Two steps add them, to the solve only (beta's holds and the body's grips are as they were):
+  `kept()` keeps a hand on its last hold while beta has no hand on any and the video shows it staying there; and
+  `found()`, after the solve, asks the balance check (below) which frames can't stay on the holds they have, and puts
+  on the limb that's seen staying where it is by the rock and brings the body into balance. Those frames are then
+  solved again (the others kept), and a body's frame lists what was `found`.
 
 Tried and dropped: MediaPipe's 3D pose (it found the upside-down climber in 36 of 96 frames); SAM's 2D keypoints in
 place of RTMPose's where they differ (each right about half the time); RTMPose-x (384x288) in place of beta's RTMPose-m,
@@ -3233,9 +3239,65 @@ licence, to approved machines only (pullwork.JOB_MODELS, the worker script's fet
 at the commit the experiment used. It's CUDA-only (it calls .cuda() itself), so bodies are made only on machines with a
 GPU.
 
+### Contacts found by balance (`body.found()`)
+
+Between a go's first and last contacts, a frame whose body can't stay on what it has on (over a quarter of its weight
+unheld, `effort.forces()`) is holding something beta didn't find, or is moving. A limb is put on where all of these
+hold:
+
+- **Seen.** Its point in the frame (beta's: past the wrist along the forearm; the big toe, else the ankle) scores 0.3
+  or more, and a hand isn't on its own body (`beta.on_body()`: hidden hands are drawn there).
+- **By the rock.** Its ray passes within 10 cm of the mesh somewhere the limb can reach from the shoulder or hip as
+  solved (1.1 of its length). The point of a ray's first hit is no use here: past a lip it's metres behind.
+- **Still.** That place is within 10 cm of the limb's ray in the frame before or after, and the same back.
+- **Needed.** With it on, the unheld weight falls by a tenth of the body's or more. Of several, one that leaves the
+  body in balance, then one that's on at that place in a frame next to it.
+
+A limb found either side of a frame or two in balance without it is on in those too. It isn't spread to every frame
+it's seen still in: a foot hanging still in front of the rock passes the tests above, and only the body's need of it
+says otherwise.
+
+On 48 goes (5,619 frames between their contacts; bodies as the server has them, not solved again; Dec 7, 2026):
+
+| | Before | With what's found |
+|---|---|---|
+| Frames out of balance | 1,328 (24%) | 1,015 (18%) |
+| Frames with no hand on | 844 | 732 |
+| Frames with no foot on | 1,043 | 873 |
+
+388 frames got a limb (239 a foot, 160 a hand) in 175 stretches, in 39 of the goes. By eye, on three frames each of
+16 found limbs picked at random: 15 on the rock, 1 unclear. With the earlier way that spread a found limb to every
+frame it was seen still in, 1 of 24 was a foot hanging in front of the rock.
+
+What stays out of balance, by eye on some 70 limbs that would have put a frame in balance:
+
+- **Moving** (jumps, falls, feet changing): rightly left. Of 8 seen moving, 2 or 3 were on.
+- **On rock the mesh hasn't got**: the ground or a pad at a sit start, a top the photos didn't reach. 7 of 8 still limbs
+  whose ray was over 20 cm from the mesh were on something. Nothing to pull them onto, so they're left.
+- **Not seen**: behind the body or out of the frame. Left: where they are is a guess.
+
+Bodies made again with what's found (13 goes, 1,255 frames between their contacts, 140 of them given a limb; Dec 7,
+2026):
+
+- **Balance:** frames out of balance 448 (36%) → 343 (27%). Of the 134 frames that needed their limb, 105 are in
+  balance once solved again, and 24 of the other 29 are nearer it. One frame of the 140 is further from it.
+- **On the rock:** a found limb's end (the wrist, the big toe) is a median 3.6 cm from the rock where it was 8.3 cm,
+  and 10 cm where it was 30 cm at the 90th percentile; the nearest of a found foot's toes and heel, 1.6 cm (3 cm).
+- **The body:** the hips moved a median 5 cm in those frames, over 20 cm in 15 of them and 51 cm at most. The frame
+  that moved most (a joint by 1.5 m) had an arm metres off before, and hasn't after. Frames with nothing found aren't
+  solved again, and are exactly as they were.
+- **Time:** solving again and `found()` add 8% to the solve's.
+
+A frame solved again starts from the frame before, as any does. From its own first fit came out no better (78 frames:
+as many in balance, found feet further from the rock, a few not moved at all).
+
+`found()` stops at the limb that brings a body into balance: of two hands on a lip that beta has neither of, one is
+put on. Going on to every limb seen still by the rock would put on an arm hanging at rest in front of it, as the
+earlier way's spreading did a foot.
+
 ## Effort: balance, forces and muscles (`backend/effort.py`)
 
-A check after the body's solve, which changes nothing of the body: whether each frame's pose can stay on the holds it
+A check after the body's solve: whether each frame's pose can stay on the holds it
 has, the rock's force at each, and how hard each group of muscles works to hold it. The viewer's *Muscles* draws it.
 
 - **Still frames.** A go's frames are two a second, too few to tell how anything speeds up, so each is taken as
@@ -3264,7 +3326,8 @@ On 4,006 frames of 45 goes (Dec 7, 2026), frames in balance by what beta has on 
 | 1, 0 | 295 | 31% |
 | 0, 1 | 235 | 11% |
 
-So the check agrees that most frames with no hand on can't be: a hand's missing there (see `body.kept()`).
+So the check agrees that most frames with no hand on can't be: a hand's missing there (see `body.kept()`, and
+`body.found()` above, which uses this check to put some back).
 
 **What to trust.** Which muscles work and which side, and one move against another. Not how near anyone is to their
 limit: finger strength is most of climbing and depends on the hold's shape, which nothing here sees; muscles tensed
@@ -3274,9 +3337,10 @@ a little out of balance (`BAL_W`), while the check itself is strict (`BAL_SURE`)
 
 **Where it's made.** On the server, a second or so a go on one core, when a viewer first asks for a go's (then the
 rest of that mesh's goes), kept in the mesh's `effort/` folder and made again when the body is. Nothing of it goes to
-the machines, and it isn't part of the body's fingerprint: changing it remakes no bodies.
+the machines. The viewer's numbers aren't part of the body's fingerprint, but the balance check now is
+(`points()`, `contacts()`, `forces()` and what they use, through `body.found()`): changing those remakes bodies.
 
-**Not done.** Using the check to put a hand on the rock where no balance is possible, and effort as a term in the
+**Not done.** Effort as a term in the
 solve itself (only once the check has proved itself: it would pull poses toward easy ones wherever a contact's wrong).
 Individual muscles (MyoFullBody) and learned contact forces (PACT, once its code is out) would replace the groups here.
 
