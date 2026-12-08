@@ -1,4 +1,4 @@
-From e273a7840423bef3bd6e7e8b4d20a6b289049b6f Mon Sep 17 00:00:00 2001
+From 41b0b2319ac24ca6e109e7e648e3f871d3b5b32a Mon Sep 17 00:00:00 2001
 From: Tom O'Connell <toconnel@caltech.edu>
 Date: Fri, 4 Dec 2026 23:07:35 -0800
 Subject: [PATCH 4/4] texture: OPENMVS_THREADS_FILE changes the thread count of
@@ -12,7 +12,7 @@ Subject: [PATCH 4/4] texture: OPENMVS_THREADS_FILE changes the thread count of
  create mode 100644 libs/MVS/TextureThreads.h
 
 diff --git a/libs/MVS/SceneTexture.cpp b/libs/MVS/SceneTexture.cpp
-index 9e54a7a..77dfc26 100644
+index 7a3c5b9..6dda42f 100644
 --- a/libs/MVS/SceneTexture.cpp
 +++ b/libs/MVS/SceneTexture.cpp
 @@ -33,6 +33,7 @@
@@ -78,7 +78,7 @@ index 9e54a7a..77dfc26 100644
  	progress.close();
  }
  
-@@ -2017,8 +2032,12 @@ void MeshTexture::LocalSeamLeveling()
+@@ -2016,8 +2031,12 @@ void MeshTexture::LocalSeamLeveling()
  	// adjust texture patches locally, so that the border continues smoothly inside the patch
  	Util::Progress progress(_T("Leveled patch borders"), numPatches);
  	#ifdef TEXOPT_USE_OPENMP
@@ -92,7 +92,7 @@ index 9e54a7a..77dfc26 100644
  	#else
  	for (unsigned i=0; i<numPatches; ++i) {
  	#endif
-@@ -2130,6 +2149,9 @@ void MeshTexture::LocalSeamLeveling()
+@@ -2129,6 +2148,9 @@ void MeshTexture::LocalSeamLeveling()
  		}
  		++progress;
  	}

@@ -79,8 +79,13 @@ Ported from `patches/openmvs-texture.patch` (v2.4.0) on Dec 4, as commits on 8da
 
 1. progress of the long atlas stages at verbosity 3;
 2. local seam levelling visits only each patch's own seam vertices (8.1 s to 1.3 s on a 740k-face scene);
-3. overlapping patches merged view by view, from each view's patches sorted by their left edge;
+3. contained patches merged view by view, from each view's patches sorted by their left edge;
 4. `OPENMVS_THREADS_FILE`: a running TextureMesh's thread count, read between blocks of work.
+
+1-3 were sent upstream on Dec 8 as cdcseacave/openMVS#1337, #1338 and #1339, reworked to its style. The patches here
+are those final versions (branch `bouldermesh-develop` again), with 4 on top. The merge no longer prints progress (it
+takes about a second), so TextureMesh prints no "Merged overlapping patches" lines under develop. On a 1.8M-face mesh,
+single-threaded, seam levelling's output was byte-identical to develop's and took 2m 9s instead of 8m 35s.
 
 Not ported: the LBP labelling's O(views) messages (upstream since 610562a) and the one-pass packing
 (`--patch-packing-heuristic 300`): develop packs patches' masks in spatial groups instead, and has no such option, so

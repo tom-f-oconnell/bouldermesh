@@ -258,7 +258,7 @@ RUN for cuda in OFF ON; do \
 
 # OpenMVS develop (MVS=dev, the image's since Dec 5, 2026): upstream's tip past v2.4.0 (8dad1e7), with our TextureMesh
 # patches ported to it (patches/openmvs-develop/, experiments/openmvs-develop/README.md): progress of its long stages at
-# verbosity 3, local seam levelling linear in the patches, overlapping patches merged view by view, and
+# verbosity 3, local seam levelling linear in the patches, contained patches merged view by view, and
 # OPENMVS_THREADS_FILE. Built as upstream's CI builds it, with vcpkg (develop needs libraries Ubuntu hasn't: halfmesh,
 # PoseLib, TinyEXIF, ...), which links them statically, so its tools need only OpenMVS's own libraries (found by their
 # RUNPATH in /opt/mvs-own), the C++ and OpenMP runtimes, and for the CUDA build CUDA's runtime and the driver. vcpkg
@@ -287,7 +287,8 @@ RUN git clone https://github.com/cdcseacave/openMVS.git /opt/openMVS && git -C /
  && rm -rf /opt/vcpkg/buildtrees /opt/vcpkg/downloads
 COPY patches/openmvs-develop/ /opt/patches/
 RUN for p in /opt/patches/*.patch; do git -C /opt/openMVS apply "$p" || exit 1; done \
- && grep -q 'Merged overlapping patches' /opt/openMVS/libs/MVS/SceneTexture.cpp \
+ && grep -q 'patchSeamOffsets' /opt/openMVS/libs/MVS/SceneTexture.cpp \
+ && grep -q 'remove the joined patches' /opt/openMVS/libs/MVS/SceneTexture.cpp \
  && grep -q 'Leveled patch borders' /opt/openMVS/libs/MVS/SceneTexture.cpp \
  && grep -rq 'OPENMVS_THREADS_FILE' /opt/openMVS/libs/MVS/
 # the tools the pipeline runs, stripped, and OpenMVS's libraries, into /opt/mvs-own/<OFF|ON> (their RUNPATH); CUDA's
