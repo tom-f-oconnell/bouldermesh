@@ -28,10 +28,11 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: "21" }
+      - uses: gradle/actions/setup-gradle@v6      # ~/.gradle kept between runs: fewer downloads from Maven Central
       - run: brew install xcodegen
       - name: The shared logic's tests, on the simulator's processor too
         working-directory: app
-        run: ./gradlew --no-daemon :shared:jvmTest :shared:iosSimulatorArm64Test
+        run: ci/gradle-retry.sh --no-daemon :shared:jvmTest :shared:iosSimulatorArm64Test
       - name: Build the app
         working-directory: app/ios/xcode
         run: |
@@ -60,6 +61,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: "21" }
+      - uses: gradle/actions/setup-gradle@v6      # ~/.gradle kept between runs: fewer downloads from Maven Central
       - name: Build the app, signed with the apps' one key (the repo's secrets; the SDK's debug key where they're not given)
         working-directory: app
         env:
@@ -71,7 +73,7 @@ jobs:
             printf %s "$SIGNING_KEYSTORE" | base64 -d > "$RUNNER_TEMP/signing.p12"
             export BM_SIGNING_KEYSTORE="$RUNNER_TEMP/signing.p12"
           fi
-          BM_COMMIT=${GITHUB_SHA::7} ./gradlew --no-daemon :shared:jvmTest :android:assembleDebug
+          BM_COMMIT=${GITHUB_SHA::7} ci/gradle-retry.sh --no-daemon :shared:jvmTest :android:assembleDebug
           rm -f "$RUNNER_TEMP/signing.p12"
       - name: Keep the APK
         uses: actions/upload-artifact@v7

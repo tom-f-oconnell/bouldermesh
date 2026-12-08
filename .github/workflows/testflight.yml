@@ -30,6 +30,8 @@ jobs:
       - uses: actions/setup-java@v5
         if: env.READY == 'true'
         with: { distribution: temurin, java-version: "21" }
+      - uses: gradle/actions/setup-gradle@v6      # ~/.gradle kept between runs: fewer downloads from Maven Central
+        if: env.READY == 'true'
       - name: The newest Xcode 27 on the runner, whose iOS 27 SDK the upload needs
         if: env.READY == 'true'
         run: |
