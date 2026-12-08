@@ -11,7 +11,7 @@ services:
     volumes: ["./data:/data"]
     environment:
       # USE_GPU: "0"              # keeps photo matching on the CPU; docker-compose.gpu.yml is what gives it a GPU
-      MAX_UPLOAD_MB: "1024"
+      MAX_UPLOAD_MB: "3072"
       ADMIN_PORT: "36184"
       TZ:                         # from .env, optional: the time zone of the times it shows (as America/Los_Angeles; UTC), which it keeps in UTC anyway
       BOULDERMESH_SECRETS_KEY:    # from .env: encrypts credentials saved on the admin page (see backend/settings.py)
