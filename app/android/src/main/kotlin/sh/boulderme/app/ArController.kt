@@ -93,7 +93,7 @@ class ArController(
     private val guide = guide.takeIf { plan != null }
     private val core = CaptureSession(plan, this.guide, id, BuildInfo.APP, "${Build.MANUFACTURER} ${Build.MODEL}", System.currentTimeMillis() / 1000.0)
     private val flow = CaptureFlow(core.apply { licence = LICENCE; credit = store.credit.ifBlank { null }; steadiness = Steadiness.of(store.steadiness) }, set, store.anonFirst, store.levelLimit, store.levelTilts, gym = gym && plan == null && sweep == null,
-        panorama = !(gym && plan == null) || store.gymPanorama, sceneryOn = !(gym && plan == null) || store.gymScenery, holds = holds && plan == null, sweep = sweep)
+        panorama = !(gym || plan?.gym == true) || store.gymPanorama, sceneryOn = !(gym || plan?.gym == true) || store.gymScenery, holds = holds && plan == null, sweep = sweep)
         .apply { onSettings = { limit, tilts -> store.levelLimit = limit; store.levelTilts = tilts }; showCameras = store.shotCameras; showHints = store.moveHints }
     init {
         if (reopen != null) flow.reopen(Reopen.record(File(dir, "capture.json").readText()) ?: error("the record of $reopen can't be read"),

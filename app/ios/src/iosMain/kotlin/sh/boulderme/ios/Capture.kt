@@ -237,7 +237,7 @@ class CaptureController(private val app: App, mesh: String?, private val name: S
     private val flow = CaptureFlow(core.apply { licence = LICENCE; credit = this@CaptureController.app.store.credit.ifBlank { null }
         steadiness = Steadiness.of(this@CaptureController.app.store.steadiness) }, set, app.store.anonFirst,
         app.store.levelLimit, app.store.levelTilts, gym = gym && mesh == null && sweep == null,
-        panorama = !(gym && mesh == null) || app.store.gymPanorama, sceneryOn = !(gym && mesh == null) || app.store.gymScenery, holds = holds && mesh == null, sweep = sweep).apply { onSettings = { limit, tilts -> this@CaptureController.app.store.levelLimit = limit; this@CaptureController.app.store.levelTilts = tilts }
+        panorama = !(gym || plan?.gym == true) || app.store.gymPanorama, sceneryOn = !(gym || plan?.gym == true) || app.store.gymScenery, holds = holds && mesh == null, sweep = sweep).apply { onSettings = { limit, tilts -> this@CaptureController.app.store.levelLimit = limit; this@CaptureController.app.store.levelTilts = tilts }
             showCameras = this@CaptureController.app.store.shotCameras; showHints = this@CaptureController.app.store.moveHints }
     private val gymOn = flow.isGym
     private val holdFinder: HoldFinder? = if (gymOn) HoldFinder.load() else null      // B, where the app has the model

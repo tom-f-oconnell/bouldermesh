@@ -108,6 +108,7 @@ plan = server.capture_plan("bbbb00000002")
 (t,) = [t for t in plan["targets"] if ask["holds"][0]["id"] in (t.get("holds") or [])]
 assert t["sides"] == ["above"], "seen from below: what it hasn't seen of it is its top, so only that side's asked for, besides straight on"
 assert not any(x.get("sides") for x in server.capture_plan("bbbb00000001")["targets"]), "nothing the library wants of it"
+assert plan["gym"] is True, "a gym capture's mesh: captures adding to it by its plan are gym captures, with no scenery"
 
 # ---- a capture taken to add holds, far away: another gym; its holds lie on a floor -----------------------------------------
 w3 = wall([{"seed": 30, "at": (0.5, 0.5), "turn_deg": 15.0}], size=(1.0, 1.0), seed=3, noise_m=0.0015, overhang_deg=-90.0, floor=False)

@@ -18,6 +18,7 @@ data class Plan(
     @SerialName("heading_deg") val headingDeg: Double? = null,
     @SerialName("guide_url") val guideUrl: String = "",
     @SerialName("locate_url") val locateUrl: String = "",      // its locate pack (PhoneLocate), if the server can make one
+    val gym: Boolean = false,       // a gym's mesh: a capture adding to it is a gym capture (no panorama or scenery walk unless Settings say)
     val frame: Frame = Frame(),
     val guide: GuideInfo = GuideInfo(),
     val need: Map<String, Need> = emptyMap(),

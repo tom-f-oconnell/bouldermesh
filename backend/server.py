@@ -3469,6 +3469,7 @@ def capture_plan(mid: str) -> dict | None:
     facing = mesh_heading(mid)
     frame = {**plan["frame"], "scale_sd": scale_sd(mid) if not plan["frame"].get("scale_guessed") else None}
     return {**plan, "targets": gym_plan_sides(mid, plan["targets"]), "frame": frame, "mesh": mid, "name": m["name"], "created": m["created"], "lat": m["lat"], "lng": m["lng"], "heading_deg": facing["deg"] if facing else None,
+            "gym": is_gym_mesh(mid, m["source"]),
             "guide_url": f"/api/capture/guide/{mid}.bin?v={plan['guide']['sha1']}", "locate_url": locate_url(mid)}
 
 
@@ -4260,6 +4261,13 @@ def gym_capture(rec) -> bool:
     """Whether a capture's record is a gym capture's: a gym climb's (its holds found by their colour), or one taken to
     add holds to the gym's library (mode "holds")."""
     return isinstance(rec, dict) and (isinstance(rec.get("gym"), dict) or rec.get("mode") == "holds")
+
+
+def is_gym_mesh(mid: str, source: str | None) -> bool:
+    """Whether a mesh is a gym's: in a gym, or made from a gym capture. Captures adding to it (by its plan) are then gym
+    captures too, with no panorama or scenery walk unless the apps' Settings turn them on."""
+    pid = source.split(":", 1)[1] if (source or "").startswith("project:") else None
+    return bool(gyms_mod.of_mesh(GYMS, mid) or pid and (gyms_mod.of_project(GYMS, pid) or gym_capture(_read_json(PROJECTS / pid / CAPTURE_FILE))))
 
 
 def project_gym(pid: str, put: bool = True) -> dict | None:
