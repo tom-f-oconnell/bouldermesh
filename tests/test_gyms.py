@@ -517,4 +517,22 @@ assert gymwall.tie_by_located(located[:2], shared) is None
 for off, photos, no in ((0, 12, False), (2, 7, True), (3, 65, False), (5, 13, True)):      # real captures' tracking checks
     assert gyms.untracked({"phone": {"photos": photos, "off": {str(k): None for k in range(off)}}}) is no, (off, photos)
 assert not gyms.untracked(None) and not gyms.untracked({"ok": True})
+
+# ---- each bump once: a hold cut from a panel lying over another, parallel, is the hold cut from that one (holdlib.once())
+front_p = gymwall.Panel(wallp.o + 0.02 * wallp.n, wallp.n, wallp.mask, wallp.u0, wallp.v0, wallp.area, u=wallp.u, v=wallp.v)
+two = [wallp, front_p]
+h0 = next(h for h in holds if h.panel == pans.index(wallp))
+import copy  # noqa: E402
+again = copy.copy(h0)
+again.panel, again.h_m, again.p = 1, h0.h_m - 0.02, h0.p + 0.02 * wallp.n
+h0c = copy.copy(h0)
+h0c.panel = 0
+other = copy.copy(h0c)
+other.p = h0c.p + 0.3 * wallp.u
+kept = holdlib.once([again, h0c, other], two)
+assert len(kept) == 2 and again not in kept and h0c in kept and other in kept, [k.panel for k in kept]
+rec = {"metres_per_unit": 1.0, "panels": [{"id": "a", "n": wallp.n.tolist()}, {"id": "b", "n": wallp.n.tolist()}],
+       "holds": [{"panel": "a", "p": h0c.p.tolist(), "r_m": h0c.r_m}, {"panel": "b", "p": again.p.tolist(), "r_m": again.r_m},
+                 {"panel": "a", "p": other.p.tolist(), "r_m": other.r_m}]}
+assert holdlib.doubles(rec) == 1
 print("ok")

@@ -370,9 +370,10 @@ def record(mesh_dir: Path) -> dict | None:
 
 
 def current(mesh_dir: Path) -> bool:
-    """Whether a mesh has been looked over by this version of the code."""
+    """Whether a mesh has been looked over by this version of the code: one kept before holdlib.once() with a hold cut
+    twice isn't (holdlib.doubles()), as the others would come out the same."""
     rec = record(mesh_dir)
-    return bool(rec) and rec.get("v") == VERSION and rec.get("holdlib") == holdlib.VERSION
+    return bool(rec) and rec.get("v") == VERSION and rec.get("holdlib") == holdlib.VERSION and (bool(rec.get("once")) or not holdlib.doubles(rec))
 
 
 def read_mesh(mesh_dir: Path):
@@ -548,6 +549,7 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
         holds.sort(key=lambda h: -h.area)
         for i, h in enumerate(holds):
             h.id = f"h{i + 1}"
+    holds = holdlib.once(holds, panels)
     if photos is not None and cs and holds:
         try:
             holdlib.paint(holds, panels, cs, Path(photos), log=log)
@@ -628,7 +630,7 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
         x.prune()
         x.save()
     rows.sort(key=lambda r: int(r["id"][1:]))
-    rec = {"v": VERSION, "holdlib": holdlib.VERSION, "gym": gym, "mesh": mesh, "project": project, "made": now or time.time(),
+    rec = {"v": VERSION, "holdlib": holdlib.VERSION, "once": True, "gym": gym, "mesh": mesh, "project": project, "made": now or time.time(),
            "metres_per_unit": metres_per_unit, "floors": bool(floors), "panels": [p.record() for p in own], "holds": rows,
            # the panels only other captures of the wall saw, as lent to this one to cut its holds from (not its own: not put in the gym's walls again)
            "lent": [p.record() for p in lent], "wall_from_others": sum(1 for a, b in zip(own, panels) if int(b.mask.sum()) > int(a.mask.sum())),

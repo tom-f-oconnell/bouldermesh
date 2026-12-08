@@ -458,6 +458,43 @@ def colour_name(lab) -> str:
     return "pink" if l > 60 else "purple"
 
 
+def once(holds: list[Hold], panels: list[gymwall.Panel]) -> list[Hold]:
+    """Each bump once: one cut from two panels lying one over the other, parallel (gymwall.SAME_DEG), is one hold, kept
+    as cut from the one it stands out most from (the wall behind), biggest first, named again. A board's flat wooden
+    holds were found as a plane of their own 2 cm in front of it, and its holds cut again from that (the TB1 at The
+    Post: 43 of 310 holds twice, Dec 7, 2026); doubles()'s, of what was kept of a mesh before this."""
+    import numpy as np
+    near = math.cos(math.radians(gymwall.SAME_DEG))
+    kept: list[Hold] = []
+    for h in sorted(holds, key=lambda h: -h.h_m):
+        if not any(o.panel != h.panel and abs(float(panels[o.panel].n @ panels[h.panel].n)) >= near
+                   and float(np.linalg.norm(h.p - o.p)) <= max(h.r_m, o.r_m) for o in kept):
+            kept.append(h)
+    if len(kept) == len(holds):
+        return holds
+    kept = [h for h in holds if any(h is k for k in kept)]       # in the order they were, biggest first
+    for i, h in enumerate(kept):
+        h.id = f"h{i + 1}"
+    return kept
+
+
+def doubles(rec: dict) -> int:
+    """How many of a mesh's holds, as gyms.run() kept them, are a hold cut a second time, from a panel over another
+    (once()'s)."""
+    import numpy as np
+    pans = {p["id"]: np.asarray(p["n"], float) for p in [*(rec.get("panels") or []), *(rec.get("lent") or [])]}
+    mpu, near = float(rec.get("metres_per_unit") or 1.0), math.cos(math.radians(gymwall.SAME_DEG))
+    hs = [h for h in rec.get("holds") or [] if h.get("panel") in pans]
+    n = 0
+    for i, a in enumerate(hs):
+        for b in hs[:i]:
+            if a["panel"] != b["panel"] and abs(float(pans[a["panel"]] @ pans[b["panel"]])) >= near \
+                    and float(np.linalg.norm(np.subtract(a["p"], b["p"]))) * mpu <= max(a["r_m"], b["r_m"]):
+                n += 1
+                break
+    return n
+
+
 def paint(holds: list[Hold], panels: list[gymwall.Panel], cams: list[dict], photos: Path, most: int = 4, log=None) -> int:
     """Colour each hold's vertices from the photos that see it best (up to `most` each), and give it its colour: the
     middle one of its vertices standing out from the wall. Returns how many were coloured. Needs PIL; a hold none of
