@@ -189,6 +189,17 @@ said, truth = {h["hold"]: h["id"] for h in tg["holds"]}, {h["id"]: h["truth"] fo
 assert tg["ok"] and tg["rows_by"] == "kickboard" and said == truth, (tg.get("why"), {k: (said.get(k), v) for k, v in truth.items() if said.get(k) != v})
 by_top = boardholds.identify_grid(tr, TB1, 11, 18, boards.grid_pitch("tb1-full"))
 assert by_top["rows_by"] == "top" and {h["id"] for h in by_top["holds"]} >= {"A7", "K18"}, "without it, its top holds would be the 18th row"
+# a kicker that runs on under the walls beside the board, taller there: it's the board's kickboard where it's under its holds
+import gymwall  # noqa: E402
+cell = gymwall.CELL
+wide_mask = np.zeros((int(round(0.9 / cell)), int(round(9.2 / cell))), bool)
+wide_mask[:int(round(0.42 / cell))] = True
+wide_mask[:, int(round(7.1 / cell)):] = True        # from 3 m right of the board's left side, 48 cm taller
+wide = gymwall.Panel(np.array(pp["o"]), kn / np.linalg.norm(kn), wide_mask, a0[0] - 4.1, a0[1] - 0.45, 5.0, u=pu, v=pv).record()
+assert wide["outline"] and max(y for _, y in wide["outline"]) > a0[1] + 0.4, "its hull's top is well over the board's bottom row"
+tw = {**tr, "panels": tr["panels"][:-1] + [{**wide, "id": "kb", "kind": "wall", "u": pp["u"], "v": pp["v"]}]}
+tgw = boardholds.identify_grid(tw, TB1, 11, 18, boards.grid_pitch("tb1-full"), kick=True)
+assert tgw["ok"] and tgw["rows_by"] == "kickboard" and {h["hold"]: h["id"] for h in tgw["holds"]} == truth, (tgw.get("why"), tgw.get("rows_by"))
 
 # ---- the server: confirmed, identified on the gyms' thread; counted for editors alone; unsaid, dropped
 import gyms  # noqa: E402

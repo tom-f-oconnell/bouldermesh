@@ -181,20 +181,35 @@ def _rigid2(a, b):
 
 def _kickboard(rec: dict, pan: dict, B, R, t, o, u, v, n) -> float | None:
     """Where a board's kickboard meets it, in the board's frame (mm up from its bottom row's sites, as the grid's fit
-    puts them): the top of a wall panel out of the board's plane, below its holds and across from under them (gyms.board_panels()'s
-    rule), else None."""
+    puts them): the top, under the board's holds, of a wall panel out of the board's plane, below its holds and across
+    from under them (gyms.board_panels()'s rule), else None. Under its holds only: a kicker runs on under the walls
+    beside a board, and is taller or lower there."""
     import numpy as np
+    import gymwall
     import gyms
     lo, (x0, x1) = float(B[:, 1].min()), (float(B[:, 0].min()), float(B[:, 0].max()))
     best = None
     for p in rec.get("panels") or []:
-        if p["id"] == pan["id"] or p.get("kind") not in (None, "wall") or not p.get("outline") or not p.get("n") \
+        if p["id"] == pan["id"] or p.get("kind") not in (None, "wall") or not (p.get("grid") or p.get("outline")) or not p.get("n") \
                 or math.degrees(math.acos(min(1.0, abs(float(np.dot(p["n"], n)))))) <= gyms.BOARD_DEG:
             continue
-        pts = np.array([np.array(p["o"]) + a * np.array(p["u"]) + b * np.array(p["v"]) for a, b in p["outline"]])
+        if p.get("grid"):       # where it is, cell by cell (their corners): its outline alone is its hull
+            g = p["grid"]
+            ii, jj = np.nonzero(gymwall.Panel.of(p).mask)
+            a = g["u0"] + (jj[:, None] + np.array([0, 1, 0, 1])).ravel() * g["cell"]
+            b = g["v0"] + (ii[:, None] + np.array([0, 0, 1, 1])).ravel() * g["cell"]
+        else:       # along its outline, every 2 cm
+            ring = np.array(p["outline"], float)
+            a, b = np.concatenate([np.linspace(c, d, int(np.linalg.norm(d - c) / 0.02) + 2) for c, d in zip(ring, np.roll(ring, -1, axis=0))]).T
+        if not len(a):
+            continue
+        pts = np.array(p["o"]) + np.multiply.outer(a, np.array(p["u"])) + np.multiply.outer(b, np.array(p["v"]))
         q = np.c_[(pts - o) @ u, (pts - o) @ v] * 1000.0 @ R.T + t
-        top, (b0, b1) = float(q[:, 1].max()), (float(q[:, 0].min()), float(q[:, 0].max()))
-        if abs(top - lo) <= gyms.KICK_M * 1000.0 and min(x1, b1) - max(x0, b0) >= 0.5 * (b1 - b0) and (best is None or top > best):
+        under = q[(q[:, 0] >= x0) & (q[:, 0] <= x1)]
+        if not len(under):
+            continue
+        top, (b0, b1) = float(under[:, 1].max()), (float(q[:, 0].min()), float(q[:, 0].max()))
+        if abs(top - lo) <= gyms.KICK_M * 1000.0 and min(x1, b1) - max(x0, b0) >= 0.5 * min(b1 - b0, x1 - x0) and (best is None or top > best):
             best = top
     return best
 

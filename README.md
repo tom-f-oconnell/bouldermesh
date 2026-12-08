@@ -969,7 +969,8 @@ stands out from them is its holds (`backend/gymwall.py`, `holdlib.py`). Each hol
 by its shape, at any turn, and added if it's new. So a hold seen only from below in a later set is known all round:
 the viewer draws the library's model of it there (*Gym holds: From the library*, in the settings).
 Not every bump on a wall is a hold: one with no sides (a seam between two sheets of wall), one that's a sliver of the
-next wall, and one on a floor that wasn't tapped are left out; and in *Add gym holds…* a hold that wasn't tapped is
+next wall, one that goes on further than is looked (a mat, the wall beyond), and one on a floor that wasn't tapped are
+left out. A wall needn't be quite flat: a hold stands out from the wall as it is around it. In *Add gym holds…* a hold that wasn't tapped is
 added only if it was seen all round, as those beside a tapped hold are mostly cut off by the capture's edge.
 
 - **A gym's page** (`/gym/<id>`, picked from the gyms' list or their map, and shown in the page's right side): its captures, its walls (each panel's angle and size), and its library, each hold a

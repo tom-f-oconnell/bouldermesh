@@ -4178,6 +4178,35 @@ stands out from a panel is a hold or a volume (`holdlib.cut()`).
   A board is spared the second rule because from across a room its low wooden holds are meshed as smooth as a seam:
   52 of the TB1's 395 bumps in The Post's two captures of it would have gone, 15 of them well seen. The same holds
   on a wall that's no board, seen from as far, would go: nothing in their shape tells them from a seam.
+- *A kickboard's bumps* (Dec 8). The capture taken to add to the TB1 (bbd6f454b6e3) gave the board's library 34 new
+  entries from its kickboard, each 5.5 to 6.2 cm out, where its screw-on feet stand out 1.5 to 2. By their photos 17
+  were feet, 11 the board's own bottom row seen from the kickboard's side, and 6 nothing (a seam between sheets, an
+  LED's glare, a string). Five things went wrong, each put right where it arises:
+
+  | What | so | now |
+  |---|---|---|
+  | The tie to an earlier capture put that one's kickboard 3.8 cm behind this capture's own (0.35° apart): past `gymwall.SAME_M` (3 cm), so it was lent as another wall | everything on the kickboard was cut a second time, 3.8 cm too tall: the 34, none of which fitted a foot the library had | a lent panel within `gymwall.LENT_M` (8 cm) of one of the capture's own is that one (`with_prior()`) |
+  | A hold by the fold between the board and its kickboard (38° apart) stands out from both | the board's bottom row was cut as kickboard holds too, and the kickboard's top row as the board's | `holdlib.once()`: of two bumps cut from panels at an angle, where half the mesh's faces of the taller are the lower's too (`SHARED`), the lower stays |
+  | The kickboard was told by the board's lowest point anywhere against the panel's top anywhere, and this capture's kicker runs 8.8 m, under the walls beside the board too | it wasn't the board's: its feet went to the gym's library (29 new entries) | `gyms.board_panels()` compares the two every 25 cm along the board (`KICK_STEP`), and a kickboard hold beyond the board's columns is never new to the board's library (`board_sites()`) |
+  | What stands out further than `REACH_MOST` (0.45 m) is cut off there | two pieces of floor mat were holds 43 and 45 cm "tall" | `cut()` leaves out a bump that stands out as far as is looked (`REACH_EDGE`) |
+  | The kickboard isn't a plane: it lies 7 mm behind the one fitted to it at one end and 7 mm in front at the other, more than `H_MIN` (6 mm) | about 8 feet at one end weren't found at all, but for the lent panel behind | a bump stands out from the wall where it is (`holdlib.Level`: the middle of the bare wall's heights over 15 cm squares and those round them) |
+
+  The TB1's three captures looked over again, from the libraries as they were before the third:
+
+  | | before | now |
+  |---|---|---|
+  | New entries the third gave the TB1's library | 57 (34 the kickboard's) | 34 (7 the kickboard's: 3 feet, a board hold from the side, an LED's glare, 2 nothing) |
+  | Its kickboard's holds | 34, none the library knew | 54, 29 the library knew: its feet, as the entries the earlier captures made |
+  | Its holds on the board's face the library knew | 144 of 429 | 212 of 550 |
+  | The TB1's library | 192 entries | 154 |
+  | The Post's own library | 113 | 76 |
+
+  The level is most of the third row: without it (all else the same) 142 on the face were known and 17 on the
+  kickboard, and with squares of 60 cm, 165 and 27. It moves the wall a little under a capture's hundreds of bumps
+  near `H_MIN`, so about 120 more low fragments of holds are cut on the face too; off the grid's sites, none can be
+  an entry. With the lent panel gone the grid's rows stopped being named from the kickboard (every site "?",
+  78 new entries on the face): `boardholds._kickboard()` reads a kicker's cells under the board's holds only, as
+  `board_panels()` does.
 - *Big meshes are looked over as a simplified copy* (Dec 7). A capture added to another can be millions of faces (the
   TB1's "capture more" was 8.0M), and reading it whole for its holds ran the server (4 GB) out of memory. Over
   `gyms.LOOK_FACES` (1.5M), panels and holds are found on a copy simplified to that many (`glbpack.mjs --simplify`),
@@ -4688,7 +4717,8 @@ every variant uses the same holds at other places and turns, so footage of any v
   Dec 3: the same board's holds are the same everywhere), not the gym's; unsaid, they go back. A gym's board's sightings
   are shown only where its gym may be. The board is the wall panel most holds are on, panels in its plane (within 5° and
   6 cm: a board is often found as two) and a kickboard (a wall panel whose top is within 35 cm of its bottom, below
-  its width); the walls round it and the floor stay the gym's. On the TB1 capture at The Post (b228fae0a4a0) that's
+  its width, compared every 25 cm along it: a kicker that runs on under other walls is still its); the walls round it
+  and the floor stay the gym's. On the TB1 capture at The Post (b228fae0a4a0) that's
   its 40° panel, the coplanar one above it and the vertical kickboard strip, not the floor.
 - **Holds needn't be named** (the user, Dec 3: the lettering is easy to find; the library's own pooling of a shape
   seen many times into one model is enough). A board's models are its library's, named by place only where a layout
@@ -4703,7 +4733,8 @@ every variant uses the same holds at other places and turns, so footage of any v
   (bbd6f454b6e3) had 552 bumps on it, and would have taken the library from 196 entries to over 600, where the board
   has about 200 holds. So before matching, the grid is fitted to where its holds were cut (`identify_grid()`, half of
   them allowed off its sites: `gyms.BOARD_STRAY`), and a hold on the board's face at no site, or one where no grid
-  fits, may still be a sighting of an entry but never a new one. The kickboard has no grid, so it's left as before.
+  fits, may still be a sighting of an entry but never a new one. The kickboard has no grid: a hold on it under the
+  board's columns may be new, and one beyond them (a kicker runs on under the walls beside a board) may not.
   A board's hold stays where it's set, so a hold at a site is a sighting of the entry seen at that site before, and
   the site is kept with it. Matching shapes alone found the same entry at only 31 of the 61 sites both earlier TB1
   captures had. Its pose is fitted to that entry; where the fit is worse than `holdlib.SITE_SCORE` it's a "loose"

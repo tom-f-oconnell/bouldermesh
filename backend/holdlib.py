@@ -30,7 +30,7 @@ entry may take is the caller's (Library's may_merge: on the site, editors approv
 they come).
 
 Bumps that aren't holds. Much of what a real gym's library was first given was its walls and its floor (The Post, Dec 7,
-2026: of 44 entries its editor deleted 36, and 20 of those were no hold at all). Two kinds are told by their shape:
+2026: of 44 entries its editor deleted 36, and 20 of those were no hold at all). Three kinds are told by their shape:
 
     slivers     a bump that stands out over TALL times its footprint's radius is something else seen edge on: the
                 next wall where two meet, a kickboard from the floor's side, a hold on another panel (those deleted
@@ -39,6 +39,13 @@ Bumps that aren't holds. Much of what a real gym's library was first given was i
                 two sheets of wall meet, a fold in a mat (those deleted: 0 to 5%; the holds kept, 39% at least).
                 Hold.flat says so, and gyms.run() leaves them out, but not on a board, nor one its capture's phone
                 marked: from across a room a board's low wooden holds are meshed as smooth as a seam is
+    cut short   a bump that stands out as far as a panel is looked out from (REACH_MOST, less REACH_EDGE) goes on
+                beyond: the mat where it meets a kickboard, the next wall. cut() leaves them out (at The Post nothing
+                else stood out over 24 cm: those five, 43 to 49)
+
+And one bump is one hold (once()): a hold by the fold between two panels stands out from both, and is the hold of the
+one it stands out least from. A training board's bottom row and its kickboard's top row were each cut from both (27 of
+the TB1's bumps in one capture of it, Dec 8, 2026).
 
 What isn't handled: holds that touch (one bump: one hold); a hold on a volume too small to be a panel of its own (the
 two are one bump); what's hidden under a lip (a height map only has the top of each spot: the model's mesh has the
@@ -55,7 +62,7 @@ from pathlib import Path
 
 import gymwall
 
-VERSION = 5     # 2: the mesher's fill isn't counted as seen; 3: nor are the holes where nothing was meshed (gaps()); 4: sightings' pieces kept and merged; 5: slivers and swells aren't holds
+VERSION = 6     # 2: the mesher's fill isn't counted as seen; 3: nor are the holes where nothing was meshed (gaps()); 4: sightings' pieces kept and merged; 5: slivers and swells aren't holds; 6: a bump stands out from the wall where it is (Level), each once across a fold, none cut short
 FILE = "library.json"
 CELL = 0.004            # a height map's cell, metres
 H_MIN = 0.006           # a spot this far out from its panel is part of a hold: under it is the mesh's own roughness
@@ -66,7 +73,10 @@ AREA_MOST = 0.6         # and at most this: bigger is the building
 TALL = 4.0              # a bump standing out more than this many times its footprint's radius is no hold: another surface seen edge on
 FLAT_DEG = 30.0         # a hold has sides: a bump with less of its surface leaning this far from its wall
 FLAT_SHARE = 0.1        # than this share is a swell of the wall itself (Hold.flat)
-REACH_MOST = 0.45       # what's further out from a panel than this isn't on it
+REACH_MOST = 0.45       # what's further out from a panel than this isn't on it,
+REACH_EDGE = 0.03       # and a bump that stands out to within this of that goes on beyond: not something on the panel
+SHARED = 0.5            # a bump with this share of its faces in a lower one cut from a panel at an angle to its own is that one,
+                        # seen from the side (once())
 VOLUME_R = 0.2          # a hold whose footprint is as big as a circle of this radius is a volume
 SEEN_VIEWS = 2          # cameras that have to look at a face for it to count as seen
 FILL_EDGE_M = 0.02      # a face with a side longer than this, and than FILL_TIMES the middle one of its panel's bumps' faces',
@@ -83,6 +93,8 @@ SCORE_MOST = 1.0        # two holds are one shape if their maps differ by no mor
 ALLOW = 1.6             # which is this many times what one hold's maps from two captures differ by on average (expected())
 IOU_LEAST = 0.7         # and their footprints, where both were seen, share this much
 RING_M = 0.08           # the wall this far round a hold is what its heights are measured from
+LEVEL_CELL = 0.15       # a panel isn't quite a plane: how far out its bare wall is, place by place, is read on squares this big,
+                        # each with those round it (Level), and a bump is what stands out from that
 COVER_LEAST = 0.45      # where at least this share of their footprints was seen in both
 SIZE_RATIO = 1.45       # and only holds within this of each other in size are compared,
 HEIGHT_RATIO = 1.7      # and this in how far they stand out (or HEIGHT_SLACK of each other)
@@ -219,6 +231,61 @@ def _points(V, F, faces, rng):
     return np.vstack([pts, a, b, c]), np.concatenate([faces[k], faces, faces, faces])
 
 
+class Level:
+    """How far out from its plane a panel's bare wall is, place by place: the middle of it (by area) over squares of
+    LEVEL_CELL and those round them, read between their middles. A long panel bows: the kickboard under the TB1 at
+    The Post lay 7 mm behind its plane at one end and 7 mm in front at the other, more than H_MIN, so its feet were
+    missed at one end and its wall was a bump at the other (Dec 8, 2026). The middle, not the mean: the foot of a
+    hold counts as bare wall where it's low enough, and mustn't lift the wall round it. A square with no bare wall
+    near has what the nearest have; a panel with none at all (one other captures lent) is level.
+
+    Args:
+        u, v, h: where a panel's bare-wall faces are on it, and how far out (Panel.coords()). a: their areas.
+    """
+    STEP, MOST = 0.0005, 0.03       # how far out is told to half a millimetre, up to this far either way
+
+    def __init__(self, u, v, h, a):
+        import numpy as np
+        self.grid = np.zeros((1, 1))
+        self.u0 = self.v0 = 0.0
+        if not len(u):
+            return
+        self.u0, self.v0 = math.floor(float(np.min(u)) / LEVEL_CELL) * LEVEL_CELL, math.floor(float(np.min(v)) / LEVEL_CELL) * LEVEL_CELL
+        j, i = ((np.asarray(u) - self.u0) / LEVEL_CELL).astype(np.int64), ((np.asarray(v) - self.v0) / LEVEL_CELL).astype(np.int64)
+        w, n, bins = int(j.max()) + 1, int(i.max()) + 1, int(round(2 * self.MOST / self.STEP))
+        b = np.clip(((np.asarray(h) + self.MOST) / self.STEP).astype(np.int64), 0, bins - 1)
+        hist = np.bincount((i * w + j) * bins + b, a, w * n * bins).reshape(n, w, bins)
+
+        def round_it(x):
+            p = np.pad(x, ((1, 1), (1, 1), (0, 0)))
+            return sum(p[di:di + n, dj:dj + w] for di in range(3) for dj in range(3))
+
+        hist = round_it(hist)
+        for _ in range(max(w, n)):
+            empty = hist.sum(axis=2) <= 0
+            if not empty.any():
+                break
+            hist = np.where(empty[:, :, None], round_it(hist), hist)
+        up = np.cumsum(hist, axis=2)
+        half = 0.5 * up[:, :, -1]
+        k = np.minimum((up < half[:, :, None]).sum(axis=2), bins - 1)       # the step the middle is in, and how far through it
+        below = np.take_along_axis(up, np.maximum(k - 1, 0)[:, :, None], axis=2)[:, :, 0] * (k > 0)
+        there = np.take_along_axis(hist, k[:, :, None], axis=2)[:, :, 0]
+        self.grid = (k + np.clip((half - below) / np.maximum(there, 1e-12), 0, 1)) * self.STEP - self.MOST
+
+    def __call__(self, u, v):
+        """How far out the wall is at (u, v) on the panel, metres."""
+        import numpy as np
+        n, w = self.grid.shape
+        x = np.clip((np.asarray(u, float) - self.u0) / LEVEL_CELL - 0.5, 0, w - 1)
+        y = np.clip((np.asarray(v, float) - self.v0) / LEVEL_CELL - 0.5, 0, n - 1)
+        x0, y0 = np.minimum(x.astype(np.int64), max(w - 2, 0)), np.minimum(y.astype(np.int64), max(n - 2, 0))
+        x1, y1 = np.minimum(x0 + 1, w - 1), np.minimum(y0 + 1, n - 1)
+        fx, fy = x - x0, y - y0
+        g = self.grid
+        return (g[y0, x0] * (1 - fx) + g[y0, x1] * fx) * (1 - fy) + (g[y1, x0] * (1 - fx) + g[y1, x1] * fx) * fy
+
+
 def rims(V, F):
     """A mesh's edges with a face on one side only, as that face has them: (from, to) vertices, and the loop each is in.
     Corners in one place are one: a textured mesh's are split where its texture is cut."""
@@ -282,8 +349,9 @@ def cut(V, F, panels: list[gymwall.Panel], owner, cams: list[dict] | None = None
 
     Returns:
         (the holds, biggest first, named h1, h2, …; notes of what was left out and why). A bump that stands out over
-        TALL times its footprint's radius is left out. One with no sides (Hold.flat) is still returned: whether
-        that's a hold is the caller's to say, which knows what the panel is and what its capture marked.
+        TALL times its footprint's radius is left out, and one that stands out as far as is looked (REACH_MOST). One
+        with no sides (Hold.flat) is still returned: whether that's a hold is the caller's to say, which knows what
+        the panel is and what its capture marked.
     """
     import numpy as np
     V, F, owner = np.asarray(V, float), np.asarray(F, np.int64), np.asarray(owner)
@@ -298,7 +366,9 @@ def cut(V, F, panels: list[gymwall.Panel], owner, cams: list[dict] | None = None
         cu, cv, ch = pan.coords(C)
         grid, gu0, gv0 = pan.reach()
         hv = (V - pan.o) @ pan.n
-        fh = hv[F]
+        wall = np.flatnonzero(owner == k)
+        level = Level(cu[wall], cv[wall], ch[wall], A[wall])
+        fh = hv[F] - level(cu, cv)[:, None]     # each face's corners, out from the wall where it is
         cand = np.flatnonzero(((owner < 0) | (owner == k)) & gymwall.inside(grid, gu0, gv0, cu, cv) & (fh.max(axis=1) > H_MIN)
                               & (fh.min(axis=1) > -0.05) & (ch < REACH_MOST))
         if not len(cand):
@@ -314,6 +384,7 @@ def cut(V, F, panels: list[gymwall.Panel], owner, cams: list[dict] | None = None
         seen_face[cand[(edge > max(FILL_EDGE_M, FILL_TIMES * float(np.median(edge)))) & (A[cand] > FILL_AREAS * float(np.median(A[cand])))]] = False
         pts, face = _points(V, F, cand, rng)
         pu, pv, ph = pan.coords(pts)
+        ph = ph - level(pu, pv)
         u0, v0 = math.floor(float(pu.min()) / CELL) * CELL - 4 * CELL, math.floor(float(pv.min()) / CELL) * CELL - 4 * CELL
         w, h = int((float(pu.max()) - u0) / CELL) + 5, int((float(pv.max()) - v0) / CELL) + 5
         if w * h > 60_000_000:
@@ -345,8 +416,7 @@ def cut(V, F, panels: list[gymwall.Panel], owner, cams: list[dict] | None = None
         peaks = np.zeros(count, np.float32)
         np.maximum.at(peaks, lab[lab >= 0], top[lab >= 0])
         fj, fi = ((cu[cand] - u0) / CELL).astype(np.int64), ((cv[cand] - v0) / CELL).astype(np.int64)
-        wall = np.flatnonzero(owner == k)
-        slivers = 0
+        slivers = beyond = 0
         for piece in np.argsort(-sizes).tolist():
             area = float(sizes[piece]) * CELL * CELL
             if area < AREA_MIN or peaks[piece] < PEAK_MIN:
@@ -372,19 +442,24 @@ def cut(V, F, panels: list[gymwall.Panel], owner, cams: list[dict] | None = None
             M[to] = np.where(mine[sub], top_seen[i0:i1, j0:j1][sub] >= top[i0:i1, j0:j1][sub] - TOP_M, ~bump[i0:i1, j0:j1][sub])     # another hold's cells: not known
             at = (u0 + (j0 + cj + 0.5) * CELL, v0 + (i0 + ci + 0.5) * CELL)
             # its heights are from the wall just round it, not from the whole panel's plane: a panel bows, and a
-            # plane fitted to all of it can be a few millimetres off here
+            # plane fitted to all of it can be a few millimetres off here. With too little wall round it to say, from
+            # the panel's level here, as its cells' are so far
             ring = wall[(np.abs(cu[wall] - at[0]) < half * CELL + RING_M) & (np.abs(cv[wall] - at[1]) < half * CELL + RING_M)]
-            lift = np.zeros(3)
+            lift = np.array([0.0, 0.0, float(level(at[0], at[1]))])
             if len(ring) >= 12:
                 G = np.stack([cu[ring] - at[0], cv[ring] - at[1], np.ones(len(ring))], axis=1) * np.sqrt(A[ring])[:, None]
                 got = np.linalg.lstsq(G, ch[ring] * np.sqrt(A[ring]), rcond=None)[0]
                 if abs(got[2]) < 2 * gymwall.TOL and abs(got[0]) < 0.15 and abs(got[1]) < 0.15:
                     lift = got
                     axis = (np.arange(n) - half) * CELL
-                    H = np.where(H > 0, np.maximum(H - (lift[0] * axis[None, :] + lift[1] * axis[:, None] + lift[2]), 0.0), 0.0).astype(np.float32)
+                    here = level(at[0] + np.tile(axis[None, :], (n, 1)), at[1] + np.tile(axis[:, None], (1, n)))
+                    H = np.where(H > 0, np.maximum(H + here - (lift[0] * axis[None, :] + lift[1] * axis[:, None] + lift[2]), 0.0), 0.0).astype(np.float32)
             r_m = math.sqrt(float((H > H_MIN).sum()) * CELL * CELL / math.pi)       # as Hold has it
             if r_m > 0 and float(H.max()) > TALL * r_m:
                 slivers += 1
+                continue
+            if float(H.max()) >= REACH_MOST - REACH_EDGE:
+                beyond += 1
                 continue
             near_it = gymwall.dilate(mine, 1)
             fi_l, fj_l = fi - i0, fj - j0
@@ -405,10 +480,13 @@ def cut(V, F, panels: list[gymwall.Panel], owner, cams: list[dict] | None = None
                 tri = tri[:, ::-1]
             out.append(Hold("", k, at, pan.point(at[0], at[1], lift[2]), H, M, local, tri, seen, faces, pan.rough, lift[2], missing / (own_area + missing)))
             out[-1].S = seen_face[faces]
-            out[-1].cut = {"near": near_it, "origin": (u0 + j0 * CELL, v0 + i0 * CELL), "lift": lift, "missing": missing}     # for refine()
+            out[-1].cut = {"near": near_it, "origin": (u0 + j0 * CELL, v0 + i0 * CELL), "lift": lift, "missing": missing, "level": level}     # for refine()
         if slivers:
             notes.append(f"panel {pan.id}: {slivers} bump(s) left out: each stands out over {TALL:g} times as far as its footprint's radius, "
                          "so it's something else seen edge on (another wall, or what's on one), not a hold on this panel")
+        if beyond:
+            notes.append(f"panel {pan.id}: {beyond} bump(s) left out: each stands out {REACH_MOST - REACH_EDGE:g} m or more, as far as is looked, "
+                         "so it goes on beyond (a floor, another wall), and isn't something on this panel")
     out.sort(key=lambda hold: -hold.area)
     for i, hold in enumerate(out):
         hold.id = f"h{i + 1}"
@@ -434,6 +512,8 @@ def refine(holds: list[Hold], panels: list[gymwall.Panel], V, F, cams: list[dict
     for k, hs in todo.items():
         pan = panels[k]
         hv = ((V - pan.o.astype(np.float32)) @ pan.n.astype(np.float32))
+        level = hs[0].cut["level"]      # the panel's, as cut() had it: what stands out, stands out from that
+        slack = float(np.abs(level.grid).max())
         boxes = []
         for h in hs:
             near, (ou, ov) = h.cut["near"], h.cut["origin"]
@@ -442,13 +522,16 @@ def refine(holds: list[Hold], panels: list[gymwall.Panel], V, F, cams: list[dict
         for f0 in range(0, len(F), chunk):
             f = F[f0:f0 + chunk]
             fh = hv[f]
-            ok = (fh.max(axis=1) > H_MIN) & (fh.min(axis=1) > -0.05)
+            ok = (fh.max(axis=1) > H_MIN - slack) & (fh.min(axis=1) > -0.05 - slack)
             idx = np.flatnonzero(ok)
             if not len(idx):
                 continue
             cu, cv, _ = pan.coords(V[f[idx]].mean(axis=1))
             box = (cu >= lo[0]) & (cu < hi[0]) & (cv >= lo[1]) & (cv < hi[1])
             idx, cu, cv = idx[box], cu[box], cv[box]
+            fh = fh[idx] - level(cu, cv)[:, None].astype(np.float32)
+            ok = (fh.max(axis=1) > H_MIN) & (fh.min(axis=1) > -0.05)
+            idx, cu, cv, fh = idx[ok], cu[ok], cv[ok], fh[ok]
             for h, (ou, ov, u1, v1) in zip(hs, boxes):
                 inb = np.flatnonzero((cu >= ou) & (cu < u1) & (cv >= ov) & (cv < v1))
                 if not len(inb):
@@ -457,7 +540,7 @@ def refine(holds: list[Hold], panels: list[gymwall.Panel], V, F, cams: list[dict
                 fi, fj = ((cv[inb] - ov) / CELL).astype(np.int64), ((cu[inb] - ou) / CELL).astype(np.int64)
                 inside = (fi >= 0) & (fi < near.shape[0]) & (fj >= 0) & (fj < near.shape[1])
                 inb = inb[inside][near[fi[inside], fj[inside]]]
-                got[id(h)].append(f0 + idx[inb][fh[idx[inb]].max(axis=1) > CUT_M])
+                got[id(h)].append(f0 + idx[inb][fh[inb].max(axis=1) > CUT_M])
     n = 0
     for hs in todo.values():
         for h in hs:
@@ -578,10 +661,17 @@ def colour_name(lab) -> str:
 
 
 def once(holds: list[Hold], panels: list[gymwall.Panel]) -> list[Hold]:
-    """Each bump once: one cut from two panels lying one over the other, parallel (gymwall.SAME_DEG), is one hold, kept
-    as cut from the one it stands out most from (the wall behind), biggest first, named again. A board's flat wooden
-    holds were found as a plane of their own 2 cm in front of it, and its holds cut again from that (the TB1 at The
-    Post: 43 of 310 holds twice, Dec 7, 2026); doubles()'s, of what was kept of a mesh before this."""
+    """Each bump once, named again where any goes.
+
+    One cut from two panels lying one over the other, parallel (gymwall.SAME_DEG), is one hold, kept as cut from the
+    one it stands out most from (the wall behind), biggest first. A board's flat wooden holds were found as a plane of
+    their own 2 cm in front of it, and its holds cut again from that (the TB1 at The Post: 43 of 310 holds twice, Dec
+    7, 2026); doubles()'s, of what was kept of a mesh before this.
+
+    One cut from two panels at an angle is the hold of the panel it stands out least from, the one it's on: by a fold
+    (a board's bottom row, over its kickboard) it stands out from the other panel too, seen from the side and taller.
+    Those are told by the faces of the mesh they share: SHARED of the taller one's are the lower one's too.
+    """
     import numpy as np
     near = math.cos(math.radians(gymwall.SAME_DEG))
     kept: list[Hold] = []
@@ -589,6 +679,28 @@ def once(holds: list[Hold], panels: list[gymwall.Panel]) -> list[Hold]:
         if not any(o.panel != h.panel and abs(float(panels[o.panel].n @ panels[h.panel].n)) >= near
                    and float(np.linalg.norm(h.p - o.p)) <= max(h.r_m, o.r_m) for o in kept):
             kept.append(h)
+    with_faces = [h for h in kept if h.faces is not None and len(h.faces)]
+    if len({h.panel for h in with_faces}) > 1:
+        of = np.concatenate([np.full(len(h.faces), i, np.int64) for i, h in enumerate(with_faces)])
+        face = np.concatenate([np.asarray(h.faces, np.int64) for h in with_faces])
+        order = np.argsort(face, kind="stable")
+        of, face = of[order], face[order]
+        start = np.flatnonzero(np.r_[True, face[1:] != face[:-1]])
+        many = np.diff(np.r_[start, len(face)])
+        shared: dict[int, dict[int, int]] = {}      # {a hold: {another: how many faces are both's}}
+        for s0, n in zip(start[many > 1].tolist(), many[many > 1].tolist()):
+            its = of[s0:s0 + n].tolist()
+            for a in its:
+                for b in its:
+                    if a != b:
+                        shared.setdefault(a, {})[b] = shared.get(a, {}).get(b, 0) + 1
+        gone: set[int] = set()
+        for a in sorted(shared, key=lambda i: with_faces[i].h_m):       # the lowest first: it stays
+            h = with_faces[a]
+            if any(n >= SHARED * len(h.faces) and b not in gone and with_faces[b].h_m < h.h_m and with_faces[b].panel != h.panel
+                   and abs(float(panels[with_faces[b].panel].n @ panels[h.panel].n)) < near for b, n in shared[a].items()):
+                gone.add(a)
+        kept = [h for h in kept if not any(h is with_faces[a] for a in gone)]
     if len(kept) == len(holds):
         return holds
     kept = [h for h in holds if any(h is k for k in kept)]       # in the order they were, biggest first

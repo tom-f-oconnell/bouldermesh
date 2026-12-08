@@ -67,6 +67,7 @@ REFIX_M = 100.0         # a capture put in a gym by a fix this far from what its
 BOARD_DEG = 5.0         # a panel within this of a board's main panel's angle,
 BOARD_OFF_M = 0.06      # and this near its plane, is more of the board (a board found as two panels)
 KICK_M = 0.35           # a wall panel whose top is within this of the board's bottom, below its width, is its kickboard
+KICK_STEP = 0.25        # (the two held together in steps this wide along the board: its bottom isn't one height all along)
 BOARD_SAMPLE = 40       # a capture not said to be a board is one of its gym's boards if, of this many of its holds on what
 BOARD_MATCH = 12        # would be the board (the best seen), this many are in that board's library,
 BOARD_SHARE = 0.3       # and this share of them (a board's holds are set nowhere else in its gym). The TB1 wall capture: 16 of 40 in
@@ -526,7 +527,8 @@ def board_sites(board: dict | None, panels: list, holds: list, metres_per_unit: 
     """Which of a capture's holds on a board is at which site of its grid (boardholds.identify_grid(), on where each was
     cut, before any is matched to the library): {hold id: site ("F7"), or None for one on the board's face at no site
     (bumps between its sites, holds round it)}, a site one hold's at most; holds on its kickboard, which has no grid,
-    aren't in it; every hold at none where there are BOARD_SAMPLE or more and they couldn't be put on it. None where the
+    aren't in it, but for those beyond the board's own columns (a kickboard runs on under the walls beside a board):
+    None; every hold at none where there are BOARD_SAMPLE or more and they couldn't be put on it. None where the
     board has no grid, or too few holds are on it to tell: then nothing is said of sites."""
     import boardholds
     import boards as boards_mod
@@ -553,6 +555,11 @@ def board_sites(board: dict | None, panels: list, holds: list, metres_per_unit: 
     sited = {x["hold"]: x["id"] if named else "?" for x in got["holds"]}
     # a hold on the board's face that's at no site is None; one off it (its kickboard's: no grid there) isn't said of
     out = {h.id: sited.get(h.id) for h in holds if h.panel in flat}
+    across = {h.id: float(h.p @ panels[main].u) for h in holds}
+    span = [across[i] for i in sited if i in across]
+    if span:
+        lo, hi = min(span) - boards_mod.grid_pitch(vid) / 1000, max(span) + boards_mod.grid_pitch(vid) / 1000
+        out.update({h.id: None for h in holds if h.panel not in flat and not lo <= across[h.id] <= hi})
     if log:
         log(f"gym: {len(sited)} of its {len(out)} holds on the board's face are at sites of its grid ({got.get('rms_mm')} mm off it): "
             "only those may be new to the board's library")
@@ -561,8 +568,10 @@ def board_sites(board: dict | None, panels: list, holds: list, metres_per_unit: 
 
 def board_panels(panels: list, holds: list) -> set[int]:
     """Which of a capture's panels are the board, in a capture said to be of one: the wall panel most holds are on, any
-    lying in its plane (BOARD_DEG, BOARD_OFF_M), and a kickboard: a wall panel just below its bottom (KICK_M), across
-    from below its width. The rest (the gym's walls round it, the floor) are the gym's."""
+    lying in its plane (BOARD_DEG, BOARD_OFF_M), and a kickboard: a wall panel whose top is just below its bottom
+    (KICK_M: the middle of how far, step by step along it), with half its own width under the board, or under half
+    the board's (a kicker runs on under the walls beside a board). The rest (the gym's walls round it, the floor) are
+    the gym's."""
     import numpy as np
     walls = [i for i, p in enumerate(panels) if p.kind == "wall"]
     counts = {i: sum(1 for h in holds if h.panel == i) for i in walls}
@@ -580,15 +589,24 @@ def board_panels(panels: list, holds: list) -> set[int]:
     if not len(on):
         return out
     up, across = main.up, main.u
-    bottom, (a0, a1) = float((on @ up).min()), (float((on @ across).min()), float((on @ across).max()))
+
+    def edge(c, most: bool) -> dict[int, float]:
+        """Cells' lowest (or highest) by step along the board."""
+        got: dict[int, float] = {}
+        for k, y in zip(np.floor(c @ across / KICK_STEP).astype(int).tolist(), (c @ up).tolist()):
+            got[k] = max(got.get(k, y), y) if most else min(got.get(k, y), y)
+        return got
+
+    bottom = edge(on, False)
     for i in walls:
         if i in out:
             continue
         c = cells(panels[i])
         if not len(c):
             continue
-        top, (b0, b1) = float((c @ up).max()), (float((c @ across).min()), float((c @ across).max()))
-        if abs(top - bottom) <= KICK_M and min(a1, b1) - max(a0, b0) >= 0.5 * (b1 - b0):
+        top = edge(c, True)
+        under = [abs(top[k] - bottom[k]) for k in top if k in bottom]
+        if under and len(under) >= 0.5 * min(len(top), len(bottom)) and float(np.median(under)) <= KICK_M:
             out.add(i)
     return out
 

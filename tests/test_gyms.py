@@ -663,4 +663,69 @@ by = {h["id"]: h for h in rh["holds"]}
 assert by[part[0].id]["new"] and by[part[0].id]["marked"] == "g1", by[part[0].id]
 assert all(not by[h.id]["lib"] for h in part[1:]) and all(by[h.id]["new"] for h in holds2 if h.seen >= holdlib.FULL), [(h["id"], h["seen"], h["lib"]) for h in rh["holds"]]
 assert len(holdlib.Library(tmp / "addgym").holds) == 1 + sum(h.seen >= holdlib.FULL for h in holds2)
+# ---- a kickboard under a board: its wall isn't one plane, a hold by the fold is one hold, and what goes on beyond is none ------
+# a wall that bows 9 mm either way along its length (more than H_MIN): each of its low feet is found, as far out as it is
+feet = [{"seed": 3, "at": (0.2 + 0.2 * i, 0.2), "turn_deg": 0.0, "r": 0.025, "h": 0.012} for i in range(11)]
+bow = wall(feet, size=(2.4, 0.4), noise_m=0.0005, seed=11, floor=False, overhang_deg=0.0)
+kb, fb = bow["metres_per_unit"], bow["frame"]
+flat_h = sorted(round(h.h_m, 4) for h in holdlib.cut(bow["V"] * kb, bow["F"], *gymwall.panels(bow["V"] * kb, bow["F"]))[0])
+Vb = bow["V"] * kb
+Vb = Vb + np.multiply.outer(0.009 * np.cos(2 * math.pi * ((Vb - fb["o"]) @ fb["u"]) / 2.4), fb["n"])
+pb, ob = gymwall.panels(Vb, bow["F"])
+assert len(pb) == 1, [p.kind for p in pb]
+hb, _ = holdlib.cut(Vb, bow["F"], pb, ob)
+assert len(flat_h) == 11 and len(hb) == 11, (len(flat_h), len(hb), "each foot, on the bowed wall as on the flat one")
+assert max(abs(a - b) for a, b in zip(sorted(h.h_m for h in hb), flat_h)) < 0.003, (sorted(round(h.h_m, 4) for h in hb), flat_h)
+level = holdlib.Level(*pb[0].coords(Vb[bow["F"]].mean(axis=1)), np.ones(len(bow["F"])))
+assert float(level.grid.max() - level.grid.min()) > 0.012, ("the wall is 18 mm further out at its ends than at its middle", level.grid.min(), level.grid.max())
+
+# a kickboard with a board leaning out over it: a hold of each by the fold stands out from both, and is the hold of its own
+kick = wall([{"seed": 3, "at": (0.4, 0.34), "turn_deg": 0.0, "r": 0.03, "h": 0.012}, {"seed": 5, "at": (1.0, 0.15), "turn_deg": 0.0, "r": 0.03, "h": 0.012},
+             {"seed": 6, "at": (1.65, 0.2), "turn_deg": 0.0, "r": 0.16, "h": 0.5}],
+            size=(2.0, 0.4), noise_m=0.0005, seed=12, floor=False, overhang_deg=0.0, yaw_deg=0.0, metres_per_unit=1.0)
+over = wall([{"seed": 7, "at": (0.9, 0.08), "turn_deg": 0.0, "r": 0.045, "h": 0.018}, {"seed": 8, "at": (0.5, 0.6), "turn_deg": 0.0, "r": 0.05, "h": 0.03}],
+            size=(2.0, 1.0), noise_m=0.0005, seed=13, floor=False, overhang_deg=40.0, yaw_deg=0.0, metres_per_unit=1.0, shift=(3.0, 0.4, -2.0))
+Vk, Fk = np.vstack([kick["V"], over["V"]]), np.vstack([kick["F"], over["F"] + len(kick["V"])])
+pk, ok_ = gymwall.panels(Vk, Fk)
+assert sorted(round(p.overhang_deg / 10) for p in pk) == [0, 4], [p.overhang_deg for p in pk]
+hk, nk = holdlib.cut(Vk, Fk, pk, ok_)
+assert any("goes on beyond" in n for n in nk), ("what stands out as far as is looked (a mat, the next wall) is left out", nk)
+on_kick = lambda h: abs(pk[h.panel].overhang_deg) < 5  # noqa: E731
+spot = lambda h: h.p + pk[h.panel].n * h.h_m / 2  # noqa: E731
+once = holdlib.once(list(hk), pk)
+assert len(hk) > 4 and len(once) == 4, (len(hk), len(once), "the two by the fold were cut from both panels")
+assert sorted(on_kick(h) for h in once) == [False, False, True, True] and max(h.h_m for h in once) < 0.06, [(on_kick(h), round(h.h_m, 3)) for h in once]
+for fr, at, kicks in ((kick["frame"], (0.4, 0.34), True), (over["frame"], (0.9, 0.08), False)):
+    mine = [h for h in once if np.linalg.norm(spot(h) - (fr["o"] + at[0] * fr["u"] + at[1] * fr["v"])) < 0.06]
+    assert len(mine) == 1 and on_kick(mine[0]) == kicks, (at, [(on_kick(h), round(h.h_m, 3)) for h in mine])
+# the kickboard is the board's where its top is by the board's bottom there, whatever lies lower in the board's plane elsewhere
+boardp = next(p for p in pk if p.overhang_deg > 30)
+bi, bj = np.nonzero(boardp.mask)
+low = gymwall.Panel(boardp.o, boardp.n, np.ones((4, 4), bool), boardp.u0 + (bj.max() + 1) * gymwall.CELL + 1.0, boardp.v0 + bi.min() * gymwall.CELL - 0.9, 0.04,
+                    u=boardp.u, v=boardp.v)       # in the board's plane, a metre beside it and 0.9 m further down it
+assert gyms.board_panels(pk + [low], once) == {0, 1, 2}, gyms.board_panels(pk + [low], once)
+assert gyms.board_panels(pk, once) == {0, 1}
+
+# a kicker that runs on under the walls beside a board is still its kickboard; a hold on it under the board's columns may be
+# new to the board's library, and one beyond them not (board_sites())
+kfeet = [{"seed": 3, "at": (x, 0.2), "turn_deg": 0.0, "r": 0.025, "h": 0.012} for x in (0.4, 2.0, 3.2, 4.6)]       # the board is over 1.3 to 3.7
+kw = wall(kfeet, size=(5.0, 0.4), noise_m=0.0005, seed=14, floor=False, overhang_deg=0.0, yaw_deg=0.0, metres_per_unit=1.0, shift=(1.7, 0.0, -2.0))
+tbk = wall(on_grid, size=(2.4, 1.6), seed=41, noise_m=0.0005, overhang_deg=40.0, yaw_deg=0.0, metres_per_unit=1.0, shift=(3.0, 0.4, -2.0), floor=False)
+Vw, Fw = np.vstack([kw["V"], tbk["V"]]), np.vstack([kw["F"], tbk["F"] + len(kw["V"])])
+pw, ow = gymwall.panels(Vw, Fw)
+hw = holdlib.once(holdlib.cut(Vw, Fw, pw, ow)[0], pw)
+onb = gyms.board_panels(pw, hw)
+assert len(pw) == 2 and onb == {0, 1}, (len(pw), onb)
+sw = gyms.board_sites({"id": "tb1", "variant": "tb1-full"}, pw, [h for h in hw if h.panel in onb], 1.0)
+feet_w = sorted((h for h in hw if abs(pw[h.panel].overhang_deg) < 5), key=lambda h: float(h.p[0]))
+assert len(feet_w) == 4 and [h.id in sw for h in feet_w] == [True, False, False, True] and sw[feet_w[0].id] is None and sw[feet_w[3].id] is None, \
+    [(round(float(h.p[0]), 2), sw.get(h.id, "unsaid")) for h in feet_w]
+rows_w = {x[1:] for x in sw.values() if x}
+assert sum(1 for h in hw if sw.get(h.id)) == 66 and rows_w == {str(r) for r in range(2, 8)}, (rows_w, "its six rows are counted from the kickboard, 25 cm under the lowest")
+
+# a panel another capture lends that lies a few centimetres behind one of the capture's own is that one, seen through their tie
+for back, lent_n in ((0.04, 0), (0.12, 1)):
+    theirs = gymwall.moved(wallp, gymwall.similarity(shift=-back * wallp.n))
+    both, lent = gymwall.with_prior([wallp], [theirs])
+    assert len(lent) == lent_n and len(both) == 1 + lent_n, (back, len(lent))
 print("ok")

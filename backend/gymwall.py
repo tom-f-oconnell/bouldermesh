@@ -43,6 +43,8 @@ MOST = 24               # panels looked for in one mesh
 SAME_DEG = 4.0          # panels of two captures are one if their normals are this near,
 SAME_M = 0.03           # their planes this near where they meet,
 SAME_SHARE = 0.1        # and this share of the smaller lies on the other (or they touch)
+LENT_M = 0.08           # a panel other captures lend a capture is one of its own if their planes are this near: a tie between
+                        # two captures puts a wall a few centimetres off (with_prior())
 
 
 def unit(v):
@@ -499,9 +501,9 @@ def _on(a: Panel, b: Panel):
     return ga, gb, u0, v0
 
 
-def same(a: Panel, b: Panel) -> bool:
-    """Whether two panels, in one frame, are the same piece of wall: facing the same way, in one plane where b is, and
-    b's bare wall on a's or touching it."""
+def same(a: Panel, b: Panel, within: float = SAME_M) -> bool:
+    """Whether two panels, in one frame, are the same piece of wall: facing the same way, in one plane where b is (to
+    `within`, metres), and b's bare wall on a's or touching it."""
     import numpy as np
     if math.degrees(math.acos(max(-1.0, min(1.0, float(a.n @ b.n))))) > SAME_DEG:
         return False
@@ -509,7 +511,7 @@ def same(a: Panel, b: Panel) -> bool:
     if not len(ii):
         return False
     _, _, off = a.coords(b.point(b.u0 + (jj + 0.5) * CELL, b.v0 + (ii + 0.5) * CELL))
-    if float(np.median(np.abs(off))) > SAME_M:
+    if float(np.median(np.abs(off))) > within:
         return False
     ga, gb, _, _ = _on(a, b)
     return int((dilate(ga, 2) & gb).sum()) >= max(1, SAME_SHARE * min(int(ga.sum()), int(gb.sum())))
@@ -534,7 +536,10 @@ def with_prior(own: list[Panel], prior: list[Panel]) -> tuple[list[Panel], list[
     """A capture's panels with what other captures of the same wall know of it (`prior`: their panels, in this
     capture's frame), for cutting its holds. A panel of its own takes the bare wall they saw of it too, as where a hold
     on it can be: its plane stays its own, the one its own mesh lies on. A panel only they saw (all of it under holds
-    here, or its bare wall outside this capture's photos) is added as they have it; floors aren't.
+    here, or its bare wall outside this capture's photos) is added as they have it; floors aren't. Theirs is one of
+    its own if it's within LENT_M of it, looser than two panels of one frame are held to: their frame is tied to this
+    one's a few centimetres off, and a panel added a few centimetres behind one of its own has everything on that one
+    cut a second time, that much taller (the kickboard of the TB1 at The Post, 3.8 cm behind: 34 bumps, Dec 8, 2026).
 
     Returns:
         (the panels to cut holds from: its own, in their order, then those added; those added).
@@ -543,7 +548,7 @@ def with_prior(own: list[Panel], prior: list[Panel]) -> tuple[list[Panel], list[
     out = []
     for a in own:
         for q in list(left):
-            if same(a, q):
+            if same(a, q, LENT_M):
                 ga, gb, u0, v0 = _on(a, q)
                 a = Panel(a.o, a.n, ga | gb, u0, v0, a.area, a.up, a.id, a.seen, a.u, a.v, faces=a.faces, rough=a.rough)
                 left.remove(q)
