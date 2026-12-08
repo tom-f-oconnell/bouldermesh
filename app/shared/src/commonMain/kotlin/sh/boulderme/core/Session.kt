@@ -111,6 +111,8 @@ class CaptureSession(val plan: Plan?, val guide: GuideMesh?, val id: String, val
     private var refusedWhy = ""
     private var kept = 0
     private var earlier: CaptureRecord? = null      // the capture as it was finished, if this carries it on (restore())
+    /** Where that capture's visit had the mesh, in its own world: the fit it finished with; null for none. */
+    val earlierFit: Similarity? get() = earlier?.fit?.let { Similarity(it.scale, Quat.of(it.rot), Vec3.of(it.shift)) }
 
     val mode: String get() = if (plan != null) "plan" else if (gym?.all == true) "holds" else "orbit"
     val shotCount: Int get() = kept

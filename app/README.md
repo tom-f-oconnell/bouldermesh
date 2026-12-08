@@ -140,8 +140,9 @@ the holds you marked are on the mesh as a set of beta of yours, *Marked on the p
 roles in the site's list of beta over the view), and on the mesh you were adding to as well.
 
 While photos are taken, a small cyan camera outline hangs in the air where each kept photo was taken, opening the way
-it looked (fainter for those from before the phone last lost its place), and a grey one for each of the mesh's own
-photos once it's lined up, so you can see which angles are done. That, and
+it looked (fainter for those from before the phone last lost its place), and, once it's lined up, a grey one for each of the
+mesh's own photos of the part of the rock in view, so you can see which angles are done. *Add more* on a capture
+not yet sent shows its first visit's photos in cyan too, once the mesh is lined up again. That, and
 the hints on where to go next (the arrow and the words saying to turn, come nearer or walk round), can each be turned
 off in *Settings*, under *Drawn over the camera*: with hints off you go where you like, and *Hold still*, *Done* and
 what a photo lacked are still said.

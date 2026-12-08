@@ -1095,7 +1095,8 @@ class CaptureFlow(val session: CaptureSession, val set: String? = null, anonFrom
         val moving = lastHint?.takeIf { it.kind in MOVING && (phase == Phase.CAPTURE || phase == Phase.SCENERY) }
         if (!showHints && moving != null) out.ui = out.ui.copy(turnX = 0.0, turnY = 0.0, text = if (out.ui.text != moving.text) out.ui.text
             else if (phase == Phase.SCENERY) QUIET_SCENERY else if (out.ui.auto) QUIET_AUTO else QUIET_TAKE)
-        if (showCameras && phase == Phase.CAPTURE) out.cameras = cameras.of(session.taken, block, firstSpell, if (tracking) pose.centre else null, plan?.cameras.orEmpty(), session.fit)
+        if (showCameras && phase == Phase.CAPTURE) out.cameras = cameras.of(session.taken, block, firstSpell, if (tracking) pose else null, plan?.cameras.orEmpty(), session.fit, guide,
+            session.fit?.let { now -> session.earlierFit?.let { ShotCameras.tie(it, now) } })
         if (tracking != saidTracking) { event("tracking", "on" to tracking); trace("tracking", "on" to tracking, "phase" to phase.name); saidTracking = tracking }
         val h = lastHint
         if (phase != said) {
