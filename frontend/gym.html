@@ -452,7 +452,7 @@ async function gymPage(id) {
     catch (e) { $('#msg').textContent = e.message; }
   };
   const picked = () => [...document.querySelectorAll('.card.picked')].map(c => g.library[+c.dataset.i].id);
-  const showPicked = () => { const n = picked().length; if ($('#bulkdo')) { $('#bulkdo').hidden = !n; $('#picked').textContent = n ? `${plural(n, 'hold')} picked (a tap picks or unpicks more):` : 'Shift-click or long-press holds to hide, show, delete or sort several at once.'; } };
+  const showPicked = () => { const n = picked().length; if ($('#bulkdo')) { $('#bulkdo').hidden = !n; $('#picked').textContent = n ? `${plural(n, 'hold')} picked (a tap picks or unpicks more; the Delete key deletes them):` : 'Shift-click or long-press holds to hide, show, delete or sort several at once.'; } };
   document.querySelectorAll('.card .tools').forEach(tools => {
     const c = tools.closest('.card'), h = g.library[+c.dataset.i];
     tools.onclick = ev => ev.stopPropagation();      // not the card's: that opens the hold
@@ -510,6 +510,12 @@ async function gymPage(id) {
     c.oncontextmenu = ev => { if (longDone === c || pressed) ev.preventDefault(); };
   });
 }
+// the Delete key deletes the holds picked, as the Delete button by them does (asking first)
+document.addEventListener('keydown', ev => {
+  if (ev.key !== 'Delete' || ev.repeat || ev.target.closest?.('input, select, textarea, [contenteditable]') || document.querySelector('dialog[open]')) return;
+  const b = document.querySelector('#bulkdo:not([hidden]) button[data-do="deleted"]');
+  if (b && document.querySelector('.card.picked')) { ev.preventDefault(); b.click(); }
+});
 const m = location.pathname.match(/^\/in\/gym\/([0-9a-f]{8})$/);
 gymPage(m[1]).then(() => { $('#msg').textContent = ''; }).catch(e => { $('#msg').textContent = e.message === 'not found' ? 'No such gym.' : e.message; });
 </script>
