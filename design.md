@@ -3233,6 +3233,53 @@ licence, to approved machines only (pullwork.JOB_MODELS, the worker script's fet
 at the commit the experiment used. It's CUDA-only (it calls .cuda() itself), so bodies are made only on machines with a
 GPU.
 
+## Effort: balance, forces and muscles (`backend/effort.py`)
+
+A check after the body's solve, which changes nothing of the body: whether each frame's pose can stay on the holds it
+has, the rock's force at each, and how hard each group of muscles works to hold it. The viewer's *Muscles* draws it.
+
+- **Still frames.** A go's frames are two a second, too few to tell how anything speeds up, so each is taken as
+  standing still: fifteen stiff parts of usual weights (de Leva's shares), held only at the hands and feet on holds.
+- **Contacts.** A hand may be pulled any way (a hold's shape isn't in the mesh: any may be a jug). A foot is pushed off
+  the rock's face with friction, or held up by a foothold's top, and only a hooking foot is pulled. Nothing can be
+  stood on under a roof.
+- **The split.** With three or four contacts many splits of the forces balance the body. The one kept does the least
+  work at the joints: each joint's torque against how strong it is, squared and added up, by bounded least squares.
+- **Balance.** What no such forces hold up, in body weights, is the check. Over a quarter of the body's weight the
+  frame can't stay on as it is: a contact is missing (a hand beta didn't find, a knee, the ground), or it's moving.
+  Its muscles aren't told then.
+- **Muscles.** Each joint's torque is shared among the muscles that turn it that way, as a share of what a trained
+  adult's can do (rough middles of measured peaks, scaled by height; weight cancels).
+
+On 4,006 frames of 45 goes (Dec 7, 2026), frames in balance by what beta has on holds (159 more had nothing on):
+
+| Hands, feet on | Frames | In balance |
+|---|---|---|
+| 2, 2 | 855 | 98% |
+| 2, 1 | 530 | 97% |
+| 1, 2 | 667 | 92% |
+| 1, 1 | 540 | 77% |
+| 2, 0 | 417 | 77% |
+| 0, 2 | 308 | 38% |
+| 1, 0 | 295 | 31% |
+| 0, 1 | 235 | 11% |
+
+So the check agrees that most frames with no hand on can't be: a hand's missing there (see `body.kept()`).
+
+**What to trust.** Which muscles work and which side, and one move against another. Not how near anyone is to their
+limit: finger strength is most of climbing and depends on the hold's shape, which nothing here sees; muscles tensed
+against each other don't show in a torque; and the joints are good to several centimetres. A body a few centimetres
+from where it's solved could need forces of several body weights to balance exactly, so the split is allowed to leave
+a little out of balance (`BAL_W`), while the check itself is strict (`BAL_SURE`).
+
+**Where it's made.** On the server, a second or so a go on one core, when a viewer first asks for a go's (then the
+rest of that mesh's goes), kept in the mesh's `effort/` folder and made again when the body is. Nothing of it goes to
+the machines, and it isn't part of the body's fingerprint: changing it remakes no bodies.
+
+**Not done.** Using the check to put a hand on the rock where no balance is possible, and effort as a term in the
+solve itself (only once the check has proved itself: it would pull poses toward easy ones wherever a contact's wrong).
+Individual muscles (MyoFullBody) and learned contact forces (PACT, once its code is out) would replace the groups here.
+
 ## Threads and memory (`cores.cpu_budget()`, `extract_threads()`)
 
 COLMAP and OpenMVS start a thread for each core they see, and in a container that's every core of the machine, even

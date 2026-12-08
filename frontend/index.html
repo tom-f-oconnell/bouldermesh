@@ -500,7 +500,12 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #ytpip .head{display:flex;align-items:center;gap:6px;margin-bottom:5px} #ytpip .head b{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   #ytpip .head .stat{flex:none;margin-right:auto;color:var(--mute);font-size:11px;white-space:nowrap}
   #ytpip .head button{padding:0 6px;line-height:1.5} #ytpip .head b .uname{margin:0 4px 0 0;padding:0 5px;font-weight:inherit}
-  #ytpip :is(.bodybtn,.followbtn)[aria-pressed=true]{background:var(--acc);color:var(--acc-fg);border-color:var(--acc)} #ytpip .tolist{display:none}
+  #ytpip :is(.bodybtn,.followbtn,.musclebtn)[aria-pressed=true]{background:var(--acc);color:var(--acc-fg);border-color:var(--acc)} #ytpip .tolist{display:none}
+  /* Muscles, and what their colours mean while it's on: under the video, so that it's over nothing and the buttons above keep their room */
+  #ytpip .musc{display:flex;align-items:center;flex-wrap:wrap;gap:3px 6px;margin-top:5px;color:var(--mute);line-height:1.35} #ytpip .musc[hidden]{display:none}
+  #ytpip .musc button{padding:0 6px;line-height:1.5} #ytpip .musc .key{display:flex;align-items:center;gap:6px} #ytpip .musc .key[hidden]{display:none}
+  #ytpip .musc .bar{flex:none;width:64px;height:8px;border-radius:4px;border:1px solid var(--line)}
+  #ytpip .musc .top{flex:1 1 100%;min-width:0;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis} #ytpip .musc .top:empty{display:none}
   #ytpip .frame{position:relative;width:100%;aspect-ratio:16/9;min-height:200px;background:#000;border-radius:4px;overflow:hidden}
   #ytpip iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
   #ytpip .frame.file{max-height:min(50vh,420px)} #ytpip .frame video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:none} #ytpip .frame video.on{display:block}
@@ -10960,7 +10965,8 @@ function playVideo(v, t, say = ''){
         <button class="sm sec bigger" title="Bigger, or smaller again">⤢</button>
         <button class="sm sec tolist" title="Back to the list of beta (the video waits)">List</button>
         <button class="sm sec close" aria-label="Close the video" title="Close the video">✕</button></div>
-      <div class="frame"></div><div class="say" aria-live="polite"></div>`;
+      <div class="frame"></div><div class="musc" hidden><button class="sm sec musclebtn" title="The body's muscles, each coloured by how hard it's reckoned to work to hold each moment, and the rock's force on each hand and foot (the arrows). A rough estimate from the body's pose and the holds it's on: which muscles and which side work, not how near anyone is to their limit.">Muscles</button><span class="key" hidden><span>rough estimate: resting</span><i class="bar" style="background:${muscleBar()}"></i><span>all out</span></span><span class="top"></span></div><div class="say" aria-live="polite"></div>`;
+    bodyState.said = null;      // the row under the video, as it's just been made
     el.querySelector('.close').onclick = ytClose;
     el.querySelector('.bigger').onclick = () => el.classList.toggle('big');
     // on: off again; off: on, at a go with a body if this isn't at one (bodyJump()). The state's kept across the
@@ -10969,6 +10975,11 @@ function playVideo(v, t, say = ''){
       bodyState.on = !bodyState.on;
       if (bodyState.on) bodyJump();
       try { localStorage.setItem('bodyOff', bodyState.on ? '0' : '1'); } catch {}
+      bodyTick(); woke();
+    };
+    el.querySelector('.musclebtn').onclick = () => {
+      bodyState.muscles = !bodyState.muscles; bodyState.said = null;
+      try { localStorage.setItem('bodyMuscles', bodyState.muscles ? '1' : '0'); } catch {}
       bodyTick(); woke();
     };
     el.querySelector('.followbtn').onclick = () => { bodyFollow(!bodyState.follow); if (bodyState.follow) bodyJump(); woke(); };
@@ -11356,24 +11367,27 @@ function ytFollow(){
 // or the player's Follow button's pressed; the view's own lens comes back when the video's closed (bodyCamFree()).
 const BODY_MARGIN = 1;      // seconds before and after a go it still shows
 const bodyState = { mid: null, goes: null, asked: false, data: new Map(), group: null, parts: null, on: true, shown: null,
-                    follow: true, lens: null };     // lens: the view's own fov, while the video's is in its place
-try { bodyState.on = localStorage.getItem('bodyOff') !== '1'; } catch {}
+                    follow: true, lens: null,       // lens: the view's own fov, while the video's is in its place
+                    muscles: false, effort: new Map(), said: null };    // effort: each go's (effort.py), null while it's asked for, false with none
+try { bodyState.on = localStorage.getItem('bodyOff') !== '1'; bodyState.muscles = localStorage.getItem('bodyMuscles') === '1'; } catch {}
 // Drawn after the holds' rings (BODY_ORDER), so that they're always under it: its solid parts too, drawn with the
 // see-through ones (transparent) so they come after the rings, which are
 const BODY_ORDER = 5;
 const BODY_MATS = (() => {
   const m = (color, opacity = .8) => new THREE.MeshStandardMaterial({ color, roughness: .8, transparent: true, opacity, depthWrite: opacity >= 1 });
-  return { skin: m(0x8fa3c4, .72), l: m(0x5b8fd6), r: m(0xa66bc4), shoe: m(0xf5c400, 1), sole: m(0x1b1b1b, 1), strap: m(0x2c2c2c, 1) };
+  return { skin: m(0x8fa3c4, .72), l: m(0x5b8fd6), r: m(0xa66bc4), shoe: m(0xf5c400, 1), sole: m(0x1b1b1b, 1), strap: m(0x2c2c2c, 1),
+           bone: m(0xece7da, 1), core: m(0xece7da, .4), force: m(0x9fefff, 1), muscle: () => m(0xa9b4c9, 1) };
 })();
 const BODY_GEO = { cyl: new THREE.CylinderGeometry(1, 1, 1, 12, 1, true), ball: new THREE.SphereGeometry(1, 14, 10),
-                   egg: new THREE.SphereGeometry(1, 20, 14) };
+                   egg: new THREE.SphereGeometry(1, 20, 14), cone: new THREE.ConeGeometry(1, 1, 14) };
 // a capsule of three parts sharing two geometries, set from a to b with radius r each frame
 function bodySeg(g, mat){
   const c = new THREE.Mesh(BODY_GEO.cyl, mat), e1 = new THREE.Mesh(BODY_GEO.ball, mat), e2 = new THREE.Mesh(BODY_GEO.ball, mat);
   for (const o of [c, e1, e2]) o.userData.beta = true;     // drawn over the mesh: not part of it, nor picked
   g.add(c, e1, e2);
   const d = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
-  return { set(a, b, r){
+  return { as(m){ if (c.material !== (m || mat)) c.material = e1.material = e2.material = m || mat; },     // another material, or its own again
+   set(a, b, r){
     const on = !!(a && b);
     c.visible = e1.visible = e2.visible = on;
     if (!on) return;
@@ -11413,6 +11427,167 @@ function bodyShoe(g){
     });
   } };
 }
+// The climber's muscles (effort.py), with the player's Muscles on: the mannequin's limbs drawn as bones with its muscles
+// over them, each coloured by how hard it's reckoned to work to hold the moment (MUSCLE_RAMP: grey-blue at rest, through
+// violet, to magenta at all it has; not red or green, which say bad and good elsewhere), and an arrow at each hand and
+// foot on a hold: the rock's force on it, as long as it's strong. All grey and faint where the body isn't in balance on
+// the holds it's on (one beta missed, or it's moving): nothing's told of its muscles there. Rough, and the words under
+// the video say so. Each muscle: its name as told, and its bellies (one, but two for the forearm's sides, the abs and
+// the back's columns).
+const MUSCLE_RAMP = [[0, 0xa9b4c9], [.35, 0x8a78e0], [.7, 0xd63fc0], [1, 0xff62e2]];
+const MUSCLE_GREY = 0x9a9a9a;
+const MUSCLE_SIDE = ['forearm', 'biceps', 'triceps', 'delt', 'pec', 'lat', 'upback', 'oblique', 'glute', 'hipflex', 'quad', 'ham', 'adductor', 'calf', 'shin'];
+const MUSCLE_SAID = { forearm: 'forearm', biceps: 'biceps', triceps: 'triceps', delt: 'shoulder', pec: 'chest', lat: 'lat', upback: 'upper back',
+  oblique: 'side', glute: 'glute', hipflex: 'hip flexors', quad: 'quad', ham: 'hamstrings', adductor: 'inner thigh', calf: 'calf', shin: 'shin',
+  abs: 'abs', erector: 'lower back' };
+const FORCE_M = .45;      // an arrow's length for a force of the climber's weight
+const muscleBar = () => `linear-gradient(90deg,${MUSCLE_RAMP.map(([at, c]) => `#${c.toString(16).padStart(6, '0')} ${at * 100}%`).join(',')})`;
+const muscleTint = (() => {
+  const a = new THREE.Color(), b = new THREE.Color();
+  return (act, into) => {
+    const x = Math.min(Math.max(act, 0), 1), i = Math.max(1, MUSCLE_RAMP.findIndex(([at]) => at >= x));
+    const [x0, c0] = MUSCLE_RAMP[i - 1], [x1, c1] = MUSCLE_RAMP[i];
+    return into.copy(a.set(c0)).lerp(b.set(c1), (x - x0) / (x1 - x0));
+  };
+})();
+function muscleBuild(g){
+  const made = { bellies: {}, mats: {}, arrows: {} };
+  const basis = new THREE.Matrix4(), x = new THREE.Vector3(), y = new THREE.Vector3(), z = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+  const belly = mat => {
+    const m = new THREE.Mesh(BODY_GEO.egg, mat);
+    m.userData.beta = true; m.visible = false; g.add(m);
+    return { mesh: m, set(a, b, n, wide, thick){      // from a to b, `thick` deep along n (squared to it) and `wide` across: half of each
+      x.subVectors(b, a); const len = x.length();
+      y.copy(n).addScaledVector(x, -n.dot(x) / Math.max(len * len, 1e-12));
+      if (len < 1e-9 || y.lengthSq() < 1e-12) { m.visible = false; return; }
+      x.divideScalar(len); y.normalize(); z.crossVectors(x, y);
+      m.visible = true; m.position.copy(a).addScaledVector(x, len / 2);
+      m.quaternion.setFromRotationMatrix(basis.makeBasis(x, y, z)); m.scale.set(len / 2, thick, wide);
+    } };
+  };
+  for (const name of [...['l', 'r'].flatMap(s => MUSCLE_SIDE.map(m => `${s}_${m}`)), 'abs', 'erector']) {
+    made.mats[name] = BODY_MATS.muscle();
+    made.bellies[name] = [...Array(/forearm|erector|abs/.test(name) ? 2 : 1)].map(() => belly(made.mats[name]));
+  }
+  for (const l of ['lh', 'rh', 'lf', 'rf']) {
+    const shaft = new THREE.Mesh(BODY_GEO.cyl, BODY_MATS.force), head = new THREE.Mesh(BODY_GEO.cone, BODY_MATS.force);
+    for (const o of [shaft, head]) { o.userData.beta = true; o.visible = false; g.add(o); }
+    made.arrows[l] = { set(from, f, mpu){      // from a point, along a force (in the climber's weights)
+      const size = f ? Math.hypot(...f) : 0, len = size * FORCE_M / mpu, tip = .05 / mpu;
+      shaft.visible = head.visible = !!from && size > .03;
+      if (!shaft.visible) return;
+      x.set(...f).divideScalar(size);
+      shaft.quaternion.setFromUnitVectors(up, x); head.quaternion.copy(shaft.quaternion);
+      shaft.position.copy(from).addScaledVector(x, len / 2); shaft.scale.set(.008 / mpu, len, .008 / mpu);
+      head.position.copy(from).addScaledVector(x, len + tip / 2); head.scale.set(.022 / mpu, tip, .022 / mpu);
+    } };
+  }
+  return made;
+}
+// The muscles put on a frame's joints (p gives one's point) and coloured by what's told of the frame (told: its act and
+// f, effortAt()'s; null: none drawn). Lengths are metres, as the mannequin's.
+function musclePose(M, p, hold, mpu, told){
+  const on = !!told && [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 20, 21].every(j => p(j));
+  for (const name in M.bellies) for (const b of M.bellies[name]) if (!on) b.mesh.visible = false;
+  for (const l in M.arrows) { const f = on && told.act && told.f?.[l]; M.arrows[l].set(f ? hold(l) : null, f, mpu); }
+  if (!on) return;
+  const V = () => new THREE.Vector3(), unit = (a, b) => V().subVectors(b, a).normalize();
+  const across = (a, axis, spare) => {        // a without its part along axis, as a unit; spare's, where it has little else
+    const o = a.clone().addScaledVector(axis, -a.dot(axis));
+    if (o.length() > .15 * a.length() && o.lengthSq() > 1e-12) return o.normalize();
+    return spare ? across(spare, axis) : (Math.abs(axis.x) < .9 ? V().set(1, 0, 0) : V().set(0, 1, 0)).cross(axis).normalize();
+  };
+  const at = (a, b, k, ...shifts) => {        // a point k of the way from a to b, shifted by metres along each of the ways given
+    const o = a.clone().lerp(b, k);
+    for (let i = 0; i < shifts.length; i += 2) o.addScaledVector(shifts[i], shifts[i + 1] / mpu);
+    return o;
+  };
+  const put = (name, i, a, b, n, wide, thick) => M.bellies[name][i].set(a, b, n, wide / mpu, thick / mpu);
+  const hips = p(19), neck = p(18), up = unit(hips, neck), right = across(V().subVectors(p(6), p(5)), up), front = V().crossVectors(up, right);
+  const back = front.clone().negate();
+  for (const sgn of [-1, 1]) {
+    put('abs', sgn < 0 ? 0 : 1, at(hips, neck, .1, front, .1, right, sgn * .04), at(hips, neck, .62, front, .11, right, sgn * .045), front, .036, .018);
+    put('erector', sgn < 0 ? 0 : 1, at(hips, neck, .05, back, .09, right, sgn * .04), at(hips, neck, .72, back, .1, right, sgn * .04), back, .03, .022);
+  }
+  for (const [s, sh, el, wr, hip, knee, ankle, toe] of [['l', p(5), p(7), p(9), p(11), p(13), p(15), p(20)], ['r', p(6), p(8), p(10), p(12), p(14), p(16), p(21)]]) {
+    const out = s === 'l' ? right.clone().negate() : right, m = (name, ...a) => put(`${s}_${name}`, 0, ...a);
+    const u = unit(sh, el), w = unit(el, wr);
+    const inside = across(w, u, front), outer = across(out, u, up);     // the inside of the elbow, and the arm's outer side
+    m('biceps', at(sh, el, .2, inside, .03), at(sh, el, .9, inside, .024), inside, .03, .022);
+    m('triceps', at(sh, el, .12, inside, -.03), at(sh, el, .93, inside, -.022), inside.clone().negate(), .032, .022);
+    m('delt', at(sh, el, -.06, outer, .025), at(sh, el, .42, outer, .028), outer, .046, .03);
+    const palm = across(u.clone().negate(), w, front);      // the forearm's side that faces the upper arm as the elbow folds
+    put(`${s}_forearm`, 0, at(el, wr, .03, palm, .022), at(el, wr, .72, palm, .012), palm, .028, .02);
+    put(`${s}_forearm`, 1, at(el, wr, .03, palm, -.02), at(el, wr, .66, palm, -.011), palm.clone().negate(), .026, .017);
+    m('pec', at(hips, neck, .8, front, .095, out, .015), at(sh, el, .14, front, .035), front, .062, .022);
+    m('lat', at(hips, neck, .22, back, .08, out, .07), at(sh, el, .14, back, .035), back.clone().addScaledVector(out, .6), .075, .022);
+    m('upback', at(hips, neck, .93, back, .075, out, .015), at(sh, sh, 0, back, .05, up, .015), back, .05, .022);
+    m('oblique', at(hips, neck, .1, out, .12, front, .03), at(hips, neck, .5, out, .13, front, .05), out, .05, .02);
+    const th = unit(hip, knee), sk = unit(knee, ankle);
+    const behind = across(sk, th, back);      // the back of the thigh: the way the knee folds
+    m('glute', at(hip, hip, 0, up, .06, back, .08, out, .03), at(hip, knee, .22, behind, .065), back.clone().add(behind), .075, .04);
+    m('hipflex', at(hip, hip, 0, up, .05, front, .075), at(hip, knee, .2, behind, -.06), front.clone().addScaledVector(behind, -1), .034, .024);
+    m('quad', at(hip, knee, .15, behind, -.055), at(hip, knee, .94, behind, -.04), behind.clone().negate(), .058, .036);
+    m('ham', at(hip, knee, .2, behind, .05), at(hip, knee, .94, behind, .036), behind, .05, .032);
+    const inner = across(out.clone().negate(), th, up);
+    m('adductor', at(hip, knee, .06, inner, .048), at(hip, knee, .72, inner, .032), inner, .04, .028);
+    const ahead = across(V().subVectors(toe, ankle), sk, behind.clone().negate());     // the front of the shin: the way the foot points
+    m('calf', at(knee, ankle, .06, ahead, -.04), at(knee, ankle, .62, ahead, -.026), ahead.clone().negate(), .044, .032);
+    m('shin', at(knee, ankle, .1, ahead, .028, out, .01), at(knee, ankle, .75, ahead, .02), ahead, .022, .015);
+  }
+  for (const name in M.mats) {
+    const mat = M.mats[name], a = told.act ? told.act[name] || 0 : null;
+    mat.opacity = a == null ? .45 : 1; mat.depthWrite = a != null;
+    if (a == null) { mat.color.set(MUSCLE_GREY); mat.emissive.set(0); continue; }
+    muscleTint(a, mat.color); mat.emissive.copy(mat.color).multiplyScalar(.45 * Math.min(a, 1));
+  }
+}
+// What's told of a go's effort at time t: the two frames about it mixed, as bodyAt()'s; one out of balance (no act) as it is
+function effortAt(e, t){
+  const fs = e.frames, i = fs.findIndex(f => f.t > t);
+  if (!fs.length) return null;
+  if (i === 0) return fs[0];
+  if (i < 0) return fs[fs.length - 1];
+  const a = fs[i - 1], b = fs[i], k = (t - a.t) / (b.t - a.t);
+  if (b.t - a.t > 1.01 || !a.act || !b.act) return k < .5 ? a : b;
+  const act = {}, f = {};
+  for (const m of new Set([...Object.keys(a.act), ...Object.keys(b.act)])) act[m] = (a.act[m] || 0) * (1 - k) + (b.act[m] || 0) * k;
+  for (const l of ['lh', 'rh', 'lf', 'rf']) {
+    const p = a.f?.[l], q = b.f?.[l];
+    if (p && q) f[l] = p.map((v, j) => v + k * (q[j] - v));
+    else if (k < .5 ? p : q) f[l] = k < .5 ? p : q;
+  }
+  return { bal: Math.max(a.bal, b.bal), act, f };
+}
+// A go's effort, asked for once (and again while the server's still working it out); null until it's come, or with none
+function bodyEffort(mid, key){
+  const had = bodyState.effort.get(key);
+  if (had !== undefined) return had || null;
+  bodyState.effort.set(key, null);
+  const ask = n => api(`/api/meshes/${mid}/body/${key}/effort`).then(r => {
+    if (bodyState.mid !== mid) return;
+    if (r.pending && n < 40) return void setTimeout(() => ask(n + 1), 1500);
+    bodyState.effort.set(key, r.frames ? r : false); woke();
+  }).catch(() => { if (bodyState.mid === mid) bodyState.effort.set(key, false); });
+  ask(0);
+  return null;
+}
+// Under the video while a body may be shown: the Muscles button and, while it's on, what the colours mean and the
+// muscles working hardest now (always a line, so that the video doesn't move as it plays)
+function muscleSay(shown, on, effort, told){
+  const el = $('#ytpip .musc');
+  if (!el) return;
+  const hard = told?.act ? Object.entries(told.act).filter(([, a]) => a >= .3).sort((p, q) => q[1] - p[1]).slice(0, 3) : [];
+  const name = m => (m[1] === '_' ? (m[0] === 'l' ? 'left ' : 'right ') : '') + MUSCLE_SAID[m.replace(/^[lr]_/, '')];
+  const say = !shown ? null : !bodyState.muscles ? '' : !on ? 'No body at this moment' : effort === false ? 'None could be worked out for this go'
+    : !effort || !told ? 'Working them out…'
+    : !told.act ? 'Grey: not in balance on these holds, so not told'
+    : hard.length ? `Hardest now: ${hard.map(([m]) => name(m)).join(', ')}` : 'Nothing working hard now';
+  if (say === bodyState.said) return;
+  bodyState.said = say; el.hidden = say == null;
+  el.querySelector('.musclebtn').setAttribute('aria-pressed', String(bodyState.muscles));
+  el.querySelector('.key').hidden = !bodyState.muscles; el.querySelector('.top').textContent = el.querySelector('.top').title = say || '';
+}
 const BODY_LIMBS = [[5, 7, .045], [7, 9, .038], [6, 8, .045], [8, 10, .038], [11, 13, .065], [13, 15, .048], [12, 14, .065], [14, 16, .048]];
 // the trunk's parts; the third (neck to hips) begins that far (m) below the neck, so that its round end isn't a second
 // head above the shoulders
@@ -11424,7 +11599,7 @@ function bodyBuild(){
     neck: bodySeg(g, M.skin), head: new THREE.Mesh(BODY_GEO.ball, M.skin),
     fingers: { lh: [...Array(20)].map(() => bodySeg(g, M.l)), rh: [...Array(20)].map(() => bodySeg(g, M.r)) },
     stub: { lh: bodySeg(g, M.l), rh: bodySeg(g, M.r) },
-    shoes: [0, 1].map(() => bodyShoe(g)) };
+    shoes: [0, 1].map(() => bodyShoe(g)), muscles: muscleBuild(g) };
   parts.head.userData.beta = true; g.add(parts.head);
   g.traverse(o => { o.renderOrder = BODY_ORDER; });
   return { g, parts };
@@ -11544,15 +11719,19 @@ controls.addEventListener('start', () => { handOn = true; });
 controls.addEventListener('end', () => { handOn = false; });
 controls.addEventListener('change', () => { if (handOn && !bodyState.placing && bodyState.follow && bodyState.lens != null) bodyFollow(false); });
 renderer.domElement.addEventListener('dblclick', () => { if (bodyState.follow && bodyState.lens != null) bodyFollow(false); });
-function bodyPose(fr, mpu){
+// told: what's told of the frame's effort, where its muscles are drawn (effortAt()'s; null: the mannequin as it is)
+function bodyPose(fr, mpu, told = null){
   const { parts } = bodyState, U = r => r / mpu, V = (x) => x && new THREE.Vector3(...x), p = j => V(fr.X[j]);
-  BODY_LIMBS.forEach(([a, b, r], i) => parts.limbs[i].set(p(a), p(b), U(r)));
+  const bone = told ? BODY_MATS.bone : null;
+  BODY_LIMBS.forEach(([a, b, r], i) => { parts.limbs[i].as(bone); parts.limbs[i].set(p(a), p(b), U(bone ? r * .4 : r)); });
   BODY_TRUNK.forEach(([a, b, r, below = 0], i) => {
     const A = p(a), B = p(b), len = A && B ? A.distanceTo(B) : 0;
-    parts.trunk[i].set(len ? A.lerp(B, Math.min(U(below) / len, .4)) : A, B, U(r));
+    parts.trunk[i].as(bone && BODY_MATS.core);
+    parts.trunk[i].set(len ? A.lerp(B, Math.min(U(below) / len, .4)) : A, B, U(bone ? r * .85 : r));
   });
   const head = p(17).clone().lerp(p(18), .45);
-  parts.neck.set(p(18), head, U(.05)); parts.head.position.copy(head); parts.head.scale.setScalar(U(.1));
+  parts.neck.as(bone); parts.head.material = bone || BODY_MATS.skin;
+  parts.neck.set(p(18), head, U(bone ? .03 : .05)); parts.head.position.copy(head); parts.head.scale.setScalar(U(.1));
   for (const [h, w, e] of [['lh', 9, 7], ['rh', 10, 8]]) {
     const F = fr.hands?.[h]?.map(V), segs = parts.fingers[h];
     for (let k = 0; k < 5; k++) {
@@ -11564,6 +11743,11 @@ function bodyPose(fr, mpu){
   }
   [[15, 20, 22, 24], [16, 21, 23, 25]].forEach(([an, toe, small, heel], i) =>
     parts.shoes[i].set(p(an), p(toe) && p(small) ? p(toe).lerp(p(small), .35) : null, p(heel), mpu));
+  // each hand's and foot's hold, as effort.py has it: the fingertips' middle (or past the wrist), the toes'
+  const hold = l => l[1] === 'f' ? p(l === 'lf' ? 20 : 21).lerp(p(l === 'lf' ? 22 : 23) || p(l === 'lf' ? 20 : 21), .5)
+    : fr.hands?.[l] ? [4, 8, 12, 16].reduce((o, i) => o.addScaledVector(V(fr.hands[l][i]), .25), new THREE.Vector3())
+    : p(l === 'lh' ? 9 : 10).addScaledVector(new THREE.Vector3().subVectors(p(l === 'lh' ? 9 : 10), p(l === 'lh' ? 7 : 8)).normalize(), U(.09));
+  musclePose(parts.muscles, p, hold, mpu, told);
 }
 // Called as the view draws: the body put where the video playing beside it is, if it's of a go with one. Whether it's
 // acting (playing), so that the view keeps drawing every frame.
@@ -11571,7 +11755,7 @@ function bodyMesh(mid){
   if (bodyState.mid !== mid) {     // another mesh: its own bodies, asked for once it's shown with a video playing or its beta listed
     bodyState.group?.removeFromParent();
     bodyCamFree();
-    Object.assign(bodyState, { mid, goes: null, asked: false, data: new Map(), group: null, parts: null, shown: null });
+    Object.assign(bodyState, { mid, goes: null, asked: false, data: new Map(), effort: new Map(), group: null, parts: null, shown: null });
   }
 }
 // A mesh's goes with a body (null until they've come; the beta list's drawn again then)
@@ -11620,12 +11804,15 @@ function bodyTick(){
   const fb = $('#ytpip .followbtn');
   if (fb) { fb.hidden = go ? !data?.frames?.some(f => f.cam) : !any; fb.setAttribute('aria-pressed', String(bodyState.follow)); }
   if (at?.cam && bodyState.follow && !yt.folded) bodyLook(at.cam, at.X, data.mpu);
+  const muscles = !!fr && bodyState.muscles;
+  const effort = muscles ? bodyState.effort.get(go.key) ?? bodyEffort(mid, go.key) : null, told = effort ? effortAt(effort, t) : null;
+  muscleSay((!!go || any) && bodyState.on, muscles, effort, told);
   if (!fr) { if (bodyState.group) bodyState.group.visible = false; return !!at?.cam && bodyState.follow && yt.state === 1; }
   const node = meshNode();
   if (!bodyState.group) { const made = bodyBuild(); bodyState.group = made.g; bodyState.parts = made.parts; }
   if (bodyState.group.parent !== node) node.add(bodyState.group);
   bodyState.group.visible = true;
-  bodyPose(fr, data.mpu);
+  bodyPose(fr, data.mpu, told);
   return yt.state === 1;
 }
 const hasBeta = m => !!(m && (editor ? m.marked || m.beta?.holds : m.beta_public?.holds));

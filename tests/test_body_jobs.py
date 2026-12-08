@@ -396,4 +396,40 @@ server.body_tidy(MID)
 assert k_old.is_file(), "kept by when it was set aside, not made"
 print("bodies made again where beta's found again OK")
 
+# how hard a go's body works (effort.py): made when the viewer first asks, in the background; said where it can't be
+# (the stand-in's body has no joints); made again once its body is; gone with a body no go wants
+import effort  # noqa: E402
+
+
+def effort_of(key):
+    got = server.effort_shown(MID, key)
+    for _ in range(200):
+        if not got.get("pending"):
+            break
+        time.sleep(0.05)
+        got = server.effort_shown(MID, key)
+    return got
+
+
+server.beta_mod.geometry_or_copy = lambda mesh_dir: ([[-9.0, 0, -9], [9, 0, -9], [0, 0, 9]], [[0, 2, 1]], None)
+assert server.effort_shown(MID, k) == {"pending": True} and server.effort_shown(MID, "0" * 12).get("error")
+assert effort_of(k).get("error") and not server._effort_busy and server.effort_shown(MID, k).get("error"), "not tried over and over"
+X = {19: [0, .95, 0], 18: [0, 1.48, 0], 17: [0, 1.72, 0]}
+for sd, js in ((1, (5, 7, 9, 11, 13, 15, 20, 22, 24)), (-1, (6, 8, 10, 12, 14, 16, 21, 23, 25))):
+    X |= dict(zip(js, ([.19 * sd, 1.44, 0], [.21 * sd, 1.14, 0], [.22 * sd, .88, 0], [.09 * sd, .95, 0], [.1 * sd, .5, 0], [.1 * sd, .08, 0],
+                       [.1 * sd, 0, .17], [.14 * sd, 0, .14], [.1 * sd, 0, -.06])))
+stand = {"version": body.VERSION, "url": A, "t0": 1.25, "t1": 2.25, "mpu": 0.5, "height_cm": 175.0, "size": 1.0, "key": k,
+         "frames": [{"t": t, "X": {str(j): [c / 0.5 for c in p] for j, p in X.items()}, "contact": ["lf", "rf"], "foot": {"lf": "flat", "rf": "flat"}}
+                    for t in (1.25, 1.75)]}
+body.write_json(d / body.GO_FILE.format(key=k), stand)
+got = effort_of(k)
+assert [f["t"] for f in got["frames"]] == [1.25, 1.75] and got["frames"][0]["bal"] < .05 and got["off"] == 0 and "of" not in got, got
+assert abs(got["frames"][0]["f"]["lf"][1] - .5) < .1 and got["ok"] == effort.BAL_OK and set(got["mean"]) == set(effort.MUSCLES)
+assert "mesh/effort" not in " ".join(server.mesh_inputs(MID, PID, [])), "not sent to machines with a mesh's files"
+(d / effort.FILE.format(key="0" * 12)).write_text("{}")
+(d / "beta.json").write_text(json.dumps(beta_done))
+server.body_tidy(MID)
+assert sorted(f.stem for f in d.glob(effort.FILE.format(key="*"))) == [k], "a go's that's gone: its effort too"
+print("effort OK")
+
 print("ALL BODY JOB TESTS PASSED")

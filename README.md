@@ -686,6 +686,12 @@ While a video plays beside the view, a see-through mannequin acts out the go on 
 left arm and leg blue, right ones purple, climbing shoes on, and fingers on the holds the hands are on. The player's
 *Body* button hides it, and this browser remembers. It shows from a second before the go to a second after.
 
+*Muscles*, under the video, draws the body's limbs as bones with its muscles over them, each coloured by how hard it's
+reckoned to work to hold the moment: grey-blue at rest, through violet, to magenta at all out. An arrow at each hand
+and foot on a hold is the rock's force on it, and a line names the muscles working hardest. It's a rough estimate from
+the pose and the holds: which muscles and which side work, not how near anyone is to their limit. Where the body isn't
+in balance on the holds it has (one's missing, or it's moving), its muscles are grey and nothing's told.
+
 A climb's one go is made by itself, a send where it has one, else the go that got furthest: new meshes' first, and
 before them, a mesh someone opens whose bodies are still to be made. The admin page's
 *Bodies for every shown go* (Status, under Finding beta) asks for all the others too, after every other job on the
@@ -2103,6 +2109,7 @@ gets every optional check; the tests also pass without them.
     ./venv/bin/python tests/test_bowl.py         # offline: a mesh's backdrop from its photos on a made-up scene, as a machine's job and as the server hands it out
     ./venv/bin/python tests/test_body.py         # offline: which goes get climbers' bodies, what makes one again, feet on holds, wrists' limits
     ./venv/bin/python tests/test_body_jobs.py    # offline: bodies as the server has machines make them, keeps them as lines move, and shows them
+    ./venv/bin/python tests/test_effort.py       # offline: a body's balance on its holds, the forces at them, which muscles hold it
     python3 tests/test_pack_versions.py          # offline: a mesh packed again keeps its picture, unless the copy that shows changed
     python3 tests/test_background.py             # offline: the Status tab's bars, and that every thread has one or a reason not to
     python3 tests/test_worker_setup.py # offline: the worker's --setup, Docker check and offer to start by itself, on machines described

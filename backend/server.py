@@ -136,6 +136,7 @@ import ground as ground_mod  # noqa: E402
 import splat as splat_mod  # noqa: E402
 import bowl as bowl_mod  # noqa: E402
 import body as body_mod  # noqa: E402
+import effort as effort_mod  # noqa: E402
 import timings as timings_mod  # noqa: E402
 import steptimes as steptimes_mod  # noqa: E402
 import viewpoints  # noqa: E402
@@ -15602,6 +15603,9 @@ def body_tidy(mid: str, record: dict | None = None) -> None:
             k = f.name[len(head):-len(tail)]
             if k not in record["goes"] and k not in record["retired"]:
                 body_set_aside(d, f)
+    for f in d.glob(effort_mod.FILE.format(key="*")):       # a go's effort goes with its body: a second to make again
+        if f.stem not in record["goes"] and f.stem not in record["retired"]:
+            f.unlink(missing_ok=True)
     for f in (d / BODY_SET_ASIDE).glob("*.json*") if (d / BODY_SET_ASIDE).is_dir() else []:
         try:
             if now - f.stat().st_ctime > BODY_RETIRED_DAYS * 86400:
@@ -15774,6 +15778,63 @@ def body_shown(mid: str, editor: bool) -> dict:
         if editor or policy.source_access(setting, video_entry(g["url"])) != "hide":
             out.append({"key": k, **{f: g.get(f) for f in ("url", "t0", "t1", "sent", "climb", "frames")}})
     return {"goes": sorted(out, key=lambda g: (g["url"], g["t0"]))}
+
+
+_effort_lock = threading.Lock()
+_effort_todo: dict[str, list[str]] = {}     # the meshes whose goes' effort is to be made, each with the goes asked for (first)
+_effort_busy = False
+_effort_now: str | None = None      # the mesh whose goes' effort is being made
+_effort_none: dict[tuple[str, str], str | None] = {}   # the goes whose effort couldn't be made, each with its body's stamp then
+
+
+def effort_shown(mid: str, key: str) -> dict:
+    """A go's effort (effort.py: how hard its body works in each frame), for the viewer: as kept, less what says which
+    body it's of; or {pending: True} while it's made, which asking starts (in the background: its mesh's other goes'
+    after it, a second or so each); or {error} where it can't be."""
+    d = MESHES / mid
+    kept = effort_mod.load(d, key)
+    if kept:
+        return {k: v for k, v in kept.items() if k != "of"}
+    of = effort_mod.stamp(d, key)
+    if not of or _effort_none.get((mid, key)) == of:
+        return {"error": "none can be made of this go's body"}
+    global _effort_busy
+    with _effort_lock:
+        if _effort_now == mid:      # all its goes' are being made
+            return {"pending": True}
+        asked = _effort_todo.setdefault(mid, [])
+        if key not in asked:
+            asked.append(key)
+        start, _effort_busy = not _effort_busy, True
+    if start:
+        threading.Thread(target=effort_run, daemon=True).start()
+    return {"pending": True}
+
+
+def effort_run() -> None:
+    """Make the effort asked for (effort_shown()), a mesh at a time: the goes asked for, then the rest of its goes."""
+    global _effort_busy, _effort_now
+    while True:
+        with _effort_lock:
+            _effort_now = None
+            if not _effort_todo:
+                _effort_busy = False
+                return
+            _effort_now = mid = next(iter(_effort_todo))
+            asked = _effort_todo.pop(mid)
+        d = MESHES / mid
+        try:
+            keys = list(dict.fromkeys([*asked, *((body_mod.load(d) or {}).get("goes") or {})]))
+            started = time.time()
+            made = effort_mod.make(d, keys, log=lambda line: print(line, flush=True))
+            if made:
+                print(f"{mid}: effort of {plural(len(made), 'go')} in {time.time() - started:.0f} s", flush=True)
+        except Exception as e:  # noqa: BLE001 - a mesh that can't be read, or one go's body: the others' still made
+            keys = asked
+            print(f"{mid}: effort: {type(e).__name__}: {e}", flush=True)
+        for k in keys:      # those still without: not tried again until their body changes
+            if effort_mod.load(d, k) is None:
+                _effort_none[(mid, k)] = effort_mod.stamp(d, k)
 
 
 def scene_free(mid: str) -> bool:
@@ -23194,14 +23255,20 @@ class Handler(BaseHTTPRequestHandler):
                 if not f or not f.is_file():
                     return self.send_json({"error": "not here now"}, 404)
                 return self.send_ranged(f, videostream.CONTENT_TYPES[f.suffix], cache="private, max-age=86400")
-            m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/body(?:/([0-9a-f]{12}))?", p)
-            if m:   # the climber's body through goes on its climbs (body.py): which goes, or one go's frames
+            m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/body(?:/([0-9a-f]{12})(/effort)?)?", p)
+            if m:   # the climber's body through goes on its climbs (body.py): which goes, or one go's frames, or how
+                # hard its body works in them (effort.py)
                 if not (MESHES / m[1]).is_dir():
                     return self.send_json({"error": "not found"}, 404)
                 shown = body_shown(m[1], not READ_ONLY and (not EDIT_TOKEN or self.is_editor()))
                 if not m[2]:
                     return self.send_json(shown)
-                go = body_mod.load_go(MESHES / m[1], m[2]) if any(g["key"] == m[2] for g in shown["goes"]) else None
+                if not any(g["key"] == m[2] for g in shown["goes"]):
+                    return self.send_json({"error": "not found"}, 404)
+                if m[3]:
+                    got = effort_shown(m[1], m[2])
+                    return self.send_json(got, 404 if "error" in got else 200)
+                go = body_mod.load_go(MESHES / m[1], m[2])
                 return self.send_json(go) if go else self.send_json({"error": "not found"}, 404)
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/lines", p)
             if m:   # where each of its climbs goes, from its videos' climbers (betalines.py)
