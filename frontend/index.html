@@ -605,6 +605,9 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #vcorner>button svg,#vtopr>button svg{filter:drop-shadow(0 0 1px var(--bg)) drop-shadow(0 0 1px var(--bg)) drop-shadow(0 0 2px var(--bg))}
   #rate{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
   #rate[hidden],#ratemenu[hidden]{display:none}
+  /* less of the mesh in view shown than it has, as Data use (or Auto, on a slow connection) asked */
+  #lowpill{align-self:flex-end;font-size:11px;font-weight:600;padding:2px 9px;border-radius:999px;background:#f2c94c;color:#1b1f27;white-space:nowrap}
+  #lowpill[hidden]{display:none}
   #detail[hidden]{display:none} #detail.busy{pointer-events:none;opacity:.8}
   #detail svg.up{width:.85em;height:1em;vertical-align:-.12em} #vtopr>#detail svg.up{filter:drop-shadow(0 0 .6px var(--bg))}     /* its thick strokes need less halo than the icons' */
   #ratemenu{display:flex;flex-direction:column;gap:6px;width:min(300px,calc(100vw - 48px));padding:8px;border-radius:8px;
@@ -1122,6 +1125,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
       <div id="linkmenu" hidden></div>
       <div id="vtop">
         <div id="vtopr">
+          <span id="lowpill" hidden title="Data use is Low, or Auto found the connection slow: a simplified copy of this mesh, with smaller textures, shows. The settings' Data use, or the button below when there is one, shows its full detail">Low detail</span>
           <button class="sec sm" id="detail" hidden></button>
           <div id="tilehud" hidden></div>
           <div id="pieces"></div>
@@ -2183,7 +2187,7 @@ function drawGymList(){
 }
 // Boards (Indoor > Boards, and the owner's Jobs > Boards): the boards as their makers have them, and the jobs that look
 // for footage of them. Asked again every 15 s while a job is finding and its pane shows
-let boardsCache = null, boardsAsked = 0, boardsTimer = 0;
+let boardsCache = null, boardsAsked = 0, boardsTimer = 0, boardWanted = null;     // boardWanted: a board to show once listed (a gym page's link)
 const mmss = s => s == null ? '' : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 async function loadBoards(now){
   if (!now && Date.now() - boardsAsked < 15000) return;
@@ -2233,13 +2237,20 @@ function drawBoards(){
   $('#b-count').textContent = list.length ? `(${list.length})` : '';
   $('#b-about').hidden = !list.length;
   $('#b-soon').hidden = !!list.length || !boardsCache;
-  $('#boards').innerHTML = list.map(b => `<div class="card${b.models ? '' : ' off'}" aria-disabled="${!b.models}"${editor && b.models ? ' style="cursor:pointer"' : ''}><b>${esc(b.name)}</b> <span class="meta">${esc(b.maker)}</span>
+  $('#boards').innerHTML = list.map(b => `<div class="card${b.models ? '' : ' off'}" data-family="${esc(b.id)}" aria-disabled="${!b.models}"${editor && b.models ? ' style="cursor:pointer"' : ''}><b>${esc(b.name)}</b> <span class="meta">${esc(b.maker)}</span>
     <div class="meta">${esc(b.about)} ${b.adjustable ? `${b.angles[0]}° to ${b.angles[1]}°` : b.angles.map(a => a + '°').join(' or ')}. Hold sets: ${esc(b.sets.join(', '))}.</div>
     <div class="chips">${b.variants.map(v => `<span class="chip${v.models ?? b.models ? '' : ' off'}" style="cursor:${v.models ?? b.models ? 'default' : 'not-allowed'}" aria-disabled="${!(v.models ?? b.models)}"${v.known || v.captures ? ` title="${[v.known ? `Its layout is known: ${v.known.holds} holds of ${v.known.shapes} shapes` : '', v.captures ? `${v.captures} gym capture${v.captures === 1 ? '' : 's'} of it` : ''].filter(Boolean).join('. ')}"` : ''}>${esc(v.name)}${v.captures ? ` · ${v.captures}` : ''}</span>`).join('')}</div>
     ${b.variants.some(v => v.known) ? `<div class="meta">Layout known (every hold's place and shape): ${esc(b.variants.filter(v => v.known).map(v => v.name).join(', '))}.</div>` : ''}
     <div class="meta">${b.models ? `${b.models} ${b.id === 'moonboard' || b.id === 'kilter-original' ? 'holds (by their place on its grid)' : 'hold shapes'} have models` : 'No hold models yet.'}</div>
     ${editor && b.models ? `<details class="b-shapes" data-family="${esc(b.id)}"><summary class="meta">Its shapes' models, from gym captures (editors only)</summary><div class="meta">Loading…</div></details>` : ''}</div>`).join('') || (editor && boardsCache ? '<div class="status">No boards.</div>' : '');
   drawBoardCaptures();
+  const wanted = boardWanted && [...$('#boards').children].find(c => c.dataset.family === boardWanted);
+  if (wanted) {
+    boardWanted = null;
+    const d = wanted.querySelector('details.b-shapes');
+    if (d) d.open = true;
+    wanted.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }
   const pick = $('#bj-board');
   if (pick.options.length < 2) pick.insertAdjacentHTML('beforeend', list.map(b => `<optgroup label="${esc(b.maker)}: ${esc(b.name)}"><option value="${esc(b.id)}">${esc(b.name)}: any layout and size</option>${
     b.variants.map(v => `<option value="${esc(v.id)}">${esc(b.name)}: ${esc(v.name)}</option>`).join('')}</optgroup>`).join(''));
@@ -2401,6 +2412,7 @@ function gymSaid(ev){
       }) }, location.origin);
     });
   } else if (d.bm === 'gyms') closeGym();
+  else if (d.bm === 'board' && /^[a-z0-9-]+$/.test(d.id || '')) { boardWanted = d.id; if (phone.matches) setFull(false); navTab('boards'); }
   else if (d.bm === 'changed') { gymsAsked = 0; gymKey = ''; loadGyms(); }
   else if (d.bm === 'chooseHolds' && /^[0-9a-f]+$/.test(d.mesh || '') && meshesById[d.mesh]) chooseForReplica(d);
   else if (d.bm === 'mesh' && /^[0-9a-f]+$/.test(d.id || '')) {
@@ -4064,12 +4076,21 @@ function uploadersHtml(m){
     ? `<details class="uploaders"><summary>${plural(rest.length, 'other')}</summary>${rest.map(one).join(', ')}.</details>` : ''}</div>`;
 }
 // how long it took to make, and where (timings.json)
+// its faces, and roughly the graphics memory it takes with its textures at their sharpest, as on a computer
+function facesMem(m){
+  const pk = m.pack, faces = pk?.faces?.full;
+  if (!faces) return '';
+  const n = faces >= 1e6 ? `${(faces / 1e6).toFixed(1)}M` : faces >= 1e3 ? `${Math.round(faces / 1e3)}k` : String(faces);
+  const px = Math.max(0, ...Object.values(texOf(pk, 'full')?.pixels || {})), gb = (faces * GPU_FACE_BYTES + px * 16 / 3) / 1e9;
+  return `${n} faces, about ${gb < .095 ? gb.toFixed(2) : gb.toFixed(1)} GB of memory with its textures`;
+}
 function madeHtml(m){
-  const t = m.timings;
-  if (!t) return '';
+  const t = m.timings, fm = facesMem(m);
+  if (!t) return fm ? `<div>${fm}.</div>` : '';
   const min = s => s == null ? null : s < 90 ? `${Math.round(s)}s` : s < 3570 ? `${Math.round(s / 60)}m` : `${Math.floor(Math.round(s / 60) / 60)}h ${Math.round(s / 60) % 60}m`;
-  if (!isOwner()) return t.placed != null ? `<div>${t.placed}/${t.photos_in} photos placed.</div>` : '';      // how long, and where: the owner's
+  if (!isOwner()) return t.placed != null || fm ? `<div>${[t.placed != null ? `${t.placed}/${t.photos_in} photos placed` : '', fm].filter(Boolean).join('; ')}.</div>` : '';      // how long, and where: the owner's
   const parts = t.placed != null ? [`${t.placed}/${t.photos_in} photos placed${t.vggt_seconds != null ? ` (by VGGT, ${min(t.vggt_seconds)})` : ''}`] : [];
+  if (fm) parts.push(fm);
   parts.push(`${min(t.tools_seconds)} meshing${t.cpu_seconds ? ` (${min(t.cpu_seconds)} CPU)` : ''} on ${esc(t.where)}`);
   if (t.wall != null && t.remote) parts.push(`${min(t.wall)} start to finish${t.waited != null ? `, after ${min(t.waited)} waiting` : ''}`);
   if (t.harvest_seconds) parts.push(`${min(t.harvest_seconds)} harvest before`);
@@ -5327,11 +5348,15 @@ function showDetail(text, onclick, title = ''){
   if (text?.startsWith('↑')) { el.textContent = text.slice(1); el.insertAdjacentHTML('afterbegin', UP_ARROW); }
   el.classList.toggle('busy', !onclick);
 }
-function stopDetail(){ detailLoad?.abort.abort(); detailLoad = null; regions = null; stopTiles(); showDetail(''); }
+function stopDetail(){ detailLoad?.abort.abort(); detailLoad = null; regions = null; stopTiles(); showDetail(''); lowDetail(false); }
+// The "Low detail" pill: a big mesh's tiles chosen coarser for Data use Low, or a mesh's simplified copy kept, its full
+// detail on the button (Low, or Auto on a slow connection)
+const lowDetail = on => { $('#lowpill').hidden = !on; };
 function moreDetail(d){
   if (d.pk.tiles && !NO_TEXTURES && !(pieces?.id === d.id && pieces.editing)) {      // a big mesh's tiles (startTiles())
     Object.assign(d, { steps: [], over: [], abort: new AbortController(), view: Math.random().toString(36).slice(2, 10) });
     detailLoad = d;
+    lowDetail(detailChoice === 'preview');
     return startTiles(d).catch(e => { if (e.name !== 'AbortError') { reportError('mesh-tiles', e, { mesh: d.id }); viewNote(`Showing less detail: ${e.message}`); } });
   }
   // what fits this device's budget of graphics memory (gpuBudget()) comes as before; the rest (over) only on a button
@@ -5386,6 +5411,7 @@ function moreDetail(d){
   const bytes = steps.reduce((n, s) => n + s.bytes, 0), rate = linkRate(d);
   if (detailChoice === 'full' || (detailChoice === 'auto' && !slowLink() && bytes / rate < DETAIL_SECONDS)) return fetchDetail(d);
   reportDetail(d, 'button');
+  lowDetail(true);
   showDetail(`Full detail · ${mb(bytes)} MB`, () => fetchDetail(d), `Load this mesh's full detail (${mb(bytes)} MB more)`);
 }
 // Every face, for editing: the texture still to come, if any, and every face in place of the copy shown
@@ -5460,6 +5486,7 @@ function reportDetail(d, how){
 }
 async function fetchDetail(d){
   if (d.fetching) return;
+  lowDetail(false);
   d.fetching = true;
   const mark = { gpu: d.steps.at(-1)?.gpu || 0, t: Date.now(), mesh: d.id, view: d.view, lod: d.lod, side: d.side };
   setTry(mark);
@@ -6613,7 +6640,7 @@ document.querySelectorAll('#datamode button').forEach(b => b.onclick = () => {
   try { dataChoice === 'auto' ? localStorage.removeItem('bm_data') : localStorage.setItem('bm_data', dataChoice); } catch {}
   document.querySelectorAll('#datamode button').forEach(x => x.classList.toggle('on', x === b));
   if (detailChoice === 'full' && detailLoad?.steps?.length) fetchDetail(detailLoad);
-  if (tiling) { sendPrefetch(tiling, 'setting'); tileHud(tiling); tiling.settle(); }      // the tiles chosen again, at its error
+  if (tiling) { lowDetail(detailChoice === 'preview'); sendPrefetch(tiling, 'setting'); tileHud(tiling); tiling.settle(); }      // the tiles chosen again, at its error
 });
 document.querySelectorAll('#datamode button').forEach(x => x.classList.toggle('on', x.dataset.data === dataChoice));
 
