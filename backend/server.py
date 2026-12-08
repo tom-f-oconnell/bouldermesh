@@ -24596,6 +24596,19 @@ class Handler(BaseHTTPRequestHandler):
                 if not vid:
                     return self.send_json({"error": "not found"}, 404)
                 return self.send_json({"bytes": bring_back(_away(video_ids=[vid]), "the video")})
+            m = re.fullmatch(r"/api/owner/(beta|beta-all|beta-stop|body-every|bodies)", p)
+            if m:   # the owner's Jobs > Server: the admin page's Status tab's finding beta and bodies, and their buttons
+                if not self.is_owner():
+                    return self.send_json({"error": "the site's owner only"}, 403)
+                if m[1] == "bodies":    # {"bodies.again_old": bool, "bodies.paused": bool}: either; its settings as they are then
+                    got = self.read_json()
+                    changed = {k: bool(got[k]) for k in OWNER_BODY_SETTINGS if k in got}
+                    if changed:
+                        settings().update(changed)
+                        apply_settings()
+                    return self.send_json({k: bool(settings().get(k)) for k in OWNER_BODY_SETTINGS})
+                act = {"beta": admin_beta, "beta-all": admin_beta_all, "beta-stop": admin_beta_stop, "body-every": admin_body_every}[m[1]]
+                return self.send_json({**act({}), **({k: bool(settings().get(k)) for k in OWNER_BODY_SETTINGS} if m[1] == "beta" else {})})
             if p == "/api/meshes/beta-all":     # every mesh with videos whose beta hasn't been found
                 if not beta_mod.available():
                     return self.send_json({"error": "finding beta needs rtmlib and onnxruntime (in the Docker image)"}, 501)
@@ -26671,6 +26684,9 @@ def job_work_ended(job: dict, outcome: str) -> None:
 def admin_background(_: dict) -> dict:
     """The admin page's Status tab: how far the background work has got (background.state())."""
     return background.state()
+
+
+OWNER_BODY_SETTINGS = ("bodies.again_old", "bodies.paused")     # those the owner's Jobs > Server changes, as the admin page's Status tab
 
 
 def admin_beta(_: dict) -> dict:

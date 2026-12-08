@@ -1047,6 +1047,21 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
         <div class="meta" style="margin-top:8px">As the admin page's Status tab shows it: each bar is of what's been asked for since there was last none of it
           left, and carries on over a restart; for a pass over every mesh, of those it goes through.</div>
       </section>
+      <section class="w">
+        <h2>Finding beta</h2>
+        <div id="srv-beta"><div class="meta">Looking…</div></div>
+        <div class="row"><button class="sec sm" id="srv-beta-all" hidden title="Queues every mesh with frames of videos whose beta hasn't been found, alongside meshing and at the lowest priority: a few minutes a video."></button>
+          <button class="danger sm" id="srv-beta-stop" hidden>Stop finding beta</button></div>
+        <h3>Climbers' bodies</h3>
+        <div class="meta">A see-through mannequin acting out a go on the rock as its video plays in the viewer (SAM 3D Body on the
+          climber, on machines with a GPU). One go of each climb is made by itself, a send where there is one; the bar for it is above.</div>
+        <div class="row"><button class="sec sm" id="srv-body-every" title="Queues the bodies of every shown go of every mesh, not only a climb's one, after all other work on the machines (meshing, beta, a climb's one go): about 3 s a frame on a GPU, 2 frames a second of video. Meshes keep making every go's from then on, as their lines change.">Bodies for every shown go</button>
+          <span class="meta" id="srv-body-why"></span></div>
+        <label class="meta" style="display:block;margin-top:6px"><input type="checkbox" id="srv-bodies-again-old"> Make again bodies made by older code
+          (in place, those being looked at first, then newest first; one that kept what its frames showed is made again on a machine's CPU, the others need their videos and a GPU)</label>
+        <label class="meta" style="display:block;margin-top:4px"><input type="checkbox" id="srv-bodies-paused"> Pause bodies
+          (none queued or handed to machines, across restarts; those a machine is on finish)</label>
+      </section>
     </div>
 
     <!-- ============================ JOBS: BOARDS (the owner's) ============================ -->
@@ -8729,8 +8744,41 @@ async function serverLoop(){
   const mine = ++serverAsked;
   try { const s = await api('/api/background'); if (mine === serverAsked) renderServerWork(s); }
   catch (e) { if (mine === serverAsked) $('#srv-rows').innerHTML = `<div class="meta">Couldn't get it: ${esc(e.message)}. Trying again.</div>`; }
+  try { const s = await api('/api/owner/beta', { method: 'POST', json: {} }); if (mine === serverAsked) renderServerBeta(s); }
+  catch (e) { if (mine === serverAsked) $('#srv-beta').innerHTML = `<div class="meta">Couldn't get it: ${esc(e.message)}. Trying again.</div>`; }
   if (mine === serverAsked) serverTimer = setTimeout(serverLoop, 5000);
 }
+// Finding beta: each mesh it's on, with how far through its videos, how many wait, and the climbs checked so far
+function renderServerBeta(s){
+  const c = s.counts, climbs = n => `${n.toLocaleString()} climb${n === 1 ? '' : 's'}`;
+  const at = a => a ? `${(100 * a.frac).toFixed(0)}% · video ${Math.min(a.done_videos + 1, a.videos)} of ${a.videos}${a.frames ? `, frame ${a.frame + 1} of ${a.frames}` : a.done_videos < a.videos ? ', downloading' : ''}${a.where === 'machine' ? ', on a machine' : ''}` : 'starting';
+  $('#srv-beta').innerHTML = s.runs.map(r => `<div class="srvrow"><div><b>${esc(r.name)}</b> <span class="fig">${at(r.at)}</span></div>
+      <progress max="1" value="${r.at ? r.at.frac : 0}" aria-label="Finding beta in ${esc(r.name)}"></progress></div>`).join('')
+    + `<div>${s.runs.length ? '' : 'None being found now; '}${s.queued.toLocaleString()} queued</div>`
+    + (s.youtube ? `<div class="meta bad">YouTube is refusing this server's downloads (its bot check) until about ${new Date(s.youtube.until * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}: finding beta waits until then, and harvests meanwhile skip videos.</div>` : '')
+    + `<div class="meta">${climbs(c.checked)} checked for beta in their videos, ${climbs(c.unchecked)} not yet${c.novideo ? `, and ${c.novideo.toLocaleString()} with no video to check` : ''}</div>`
+    + (s.available ? '' : '<div class="meta bad">Finding beta needs rtmlib and onnxruntime, which the Docker image has.</div>');
+  $('#srv-beta-all').hidden = !c.todo || !s.available;
+  $('#srv-beta-all').textContent = `Find beta in ${c.todo === 1 ? 'the mesh' : `all ${c.todo} meshes`} not done`;
+  $('#srv-beta-stop').hidden = !s.runs.length && !s.queued;
+  $('#srv-body-every').disabled = !!s.body_ready;
+  $('#srv-body-why').textContent = s.body_ready ? `None can be made: ${s.body_ready}.` : '';
+  for (const [id, k] of [['#srv-bodies-again-old', 'bodies.again_old'], ['#srv-bodies-paused', 'bodies.paused']])
+    if (document.activeElement !== $(id)) $(id).checked = !!s[k];
+}
+const serverAct = async (what, json = {}) => {
+  try { const r = await api('/api/owner/' + what, { method: 'POST', json }); if (r.result) toast(r.result, 8000); serverLoop(); return r; }
+  catch (e) { toast(e.message, 8000); serverLoop(); }
+};
+$('#srv-beta-all').onclick = () => serverAct('beta-all');
+$('#srv-beta-stop').onclick = async () => {
+  if (await askDanger('Stop finding beta?', 'What\'s being looked at now is stopped, and every mesh queued for it is unqueued. Beta already found stays.', 'Stop')) serverAct('beta-stop');
+};
+$('#srv-body-every').onclick = async () => {
+  if (await askDanger('Bodies for every shown go?', 'Every shown go of every mesh, not only a climb\'s one: some 200,000 frames at about 3 s each on a GPU, after all other work on the machines. They go on being made as climbs\' lines change.', 'Queue them')) serverAct('body-every');
+};
+$('#srv-bodies-again-old').onchange = e => serverAct('bodies', { 'bodies.again_old': e.target.checked });
+$('#srv-bodies-paused').onchange = e => serverAct('bodies', { 'bodies.paused': e.target.checked });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && paneOn('server')) serverLoop(); });
 function renderServerWork(s){
   const span = t => t < 90 ? `${Math.max(1, Math.round(t))} s` : t < 5400 ? `${Math.round(t / 60)} min` : t < 172800 ? `${(t / 3600).toFixed(1)} h` : `${Math.round(t / 86400)} days`;

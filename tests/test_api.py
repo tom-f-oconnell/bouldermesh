@@ -316,6 +316,11 @@ def run(B: str, tmp: Path) -> None:
     assert run_cli("deploy-drain", "--off").returncode == 0 and req(B, "GET", "/api/deploy")[1]["draining"] is False
     st, work = req(B, "GET", "/api/background")     # the owner's Jobs > Server: the admin page's Status bars
     assert st == 200 and isinstance(work["rows"], list) and isinstance(work["finished"], list) and work["at"], work
+    st, bst = req(B, "POST", "/api/owner/beta", {})     # and its finding beta and bodies, with their settings
+    assert st == 200 and "counts" in bst and "queued" in bst and "bodies.paused" in bst, bst
+    assert req(B, "POST", "/api/owner/bodies", {"bodies.paused": True})[1]["bodies.paused"] is True
+    assert req(B, "POST", "/api/owner/bodies", {"bodies.paused": False})[1]["bodies.paused"] is False
+    assert req(B, "POST", "/api/owner/beta-stop", {})[1]["result"].startswith("stopped finding beta")
     st, fresh = req(B, "GET", f"/api/meshes/{m['id']}/fresh")      # the owner's viewer's Reload: what it shows, out of date
     assert st == 200 and fresh["v"] == m["v"] and fresh["replaced_by"] is None and fresh["beta"] == b["fresh"], (fresh, b)
     st, saved = req(B, "POST", f"/api/meshes/{m['id']}/holds", {"holds": [{"p": [0.1, 0.2, 0.3], "role": "start"}]})
