@@ -314,6 +314,8 @@ def run(B: str, tmp: Path) -> None:
     assert (brief.returncode, brief.stdout) == (0, "nothing a restart would lose is in progress\n") or \
         (brief.returncode == 3 and brief.stdout.startswith("waiting for: ") and brief.stdout.count("\n") == 1), brief
     assert run_cli("deploy-drain", "--off").returncode == 0 and req(B, "GET", "/api/deploy")[1]["draining"] is False
+    st, work = req(B, "GET", "/api/background")     # the owner's Jobs > Server: the admin page's Status bars
+    assert st == 200 and isinstance(work["rows"], list) and isinstance(work["finished"], list) and work["at"], work
     st, fresh = req(B, "GET", f"/api/meshes/{m['id']}/fresh")      # the owner's viewer's Reload: what it shows, out of date
     assert st == 200 and fresh["v"] == m["v"] and fresh["replaced_by"] is None and fresh["beta"] == b["fresh"], (fresh, b)
     st, saved = req(B, "POST", f"/api/meshes/{m['id']}/holds", {"holds": [{"p": [0.1, 0.2, 0.3], "role": "start"}]})

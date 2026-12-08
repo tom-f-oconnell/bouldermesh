@@ -23154,6 +23154,10 @@ class Handler(BaseHTTPRequestHandler):
                                        # where the admin page is, and how to reach it over SSH (the server's own address,
                                        # which Cloudflare otherwise hides): for the owner only
                                        "admin": admin_link() if self.is_owner() else None})
+            if p == "/api/background":    # the owner's Jobs > Server: how far the background work has got, as the admin page's Status
+                if not self.is_owner():
+                    return self.send_json({"error": "the site's owner only"}, 403)
+                return self.send_json(background.state())
             if p == "/api/jobs":     # what a restart would interrupt now, and what it would only pause
                 return self.send_json(jobs_state())
             if p == "/api/deploy":   # for deploy.sh, from this machine only

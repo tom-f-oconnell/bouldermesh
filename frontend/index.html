@@ -164,6 +164,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   .subtabs{display:flex;gap:6px;padding:8px 14px 0} .subtabs[hidden]{display:none}
   .subtabs button{background:transparent;color:var(--mute);border:1px solid var(--line);border-radius:999px;padding:3px 12px;font-size:12px;font-weight:600}
   .subtabs button.on{color:var(--fg);border-color:var(--acc)}
+  .srvrow{margin:12px 0} .srvrow>div:first-child{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:13px}
+  .srvrow .bad{color:var(--bad)} .srvrow .fig{color:var(--mute);font-variant-numeric:tabular-nums} .srvrow progress{width:100%;height:12px;margin-top:4px;accent-color:var(--acc)}
   /* Outdoor: the areas under the part of the world each is in, and the lists; Indoor's gyms the same way */
   #oareas details,.olist{border:1px solid var(--line);border-radius:8px;background:var(--bg);margin-bottom:8px}
   #oareas summary{padding:8px 10px;font-size:13px;color:var(--fg);font-weight:600} #oareas summary small{font-weight:400;color:var(--mute);margin-left:6px}
@@ -815,7 +817,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     <!-- a tab's own tabs: each shows one pane (pane-<data-pane>) -->
     <div class="subtabs" data-of="outdoor" hidden><button data-pane="oareas" class="on">Areas</button><button data-pane="lists">Lists</button></div>
     <div class="subtabs" data-of="indoor" hidden><button data-pane="gyms" class="on">Gyms</button><button data-pane="boards">Boards</button></div>
-    <div class="subtabs" data-of="jobs" hidden><button data-pane="projects" class="on">Projects</button><button data-pane="climbs">Climbs</button><button data-pane="areas">Areas</button><button data-pane="bjobs">Boards</button></div>
+    <div class="subtabs" data-of="jobs" hidden><button data-pane="projects" class="on">Projects</button><button data-pane="climbs">Climbs</button><button data-pane="areas">Areas</button><button data-pane="bjobs">Boards</button><button data-pane="server">Server</button></div>
 
     <!-- ============================ MESHES ============================ -->
     <div class="pane on" id="pane-meshes">
@@ -1033,6 +1035,17 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
         <h2>Areas <small class="meta" id="areas-tally" style="text-transform:none;font-weight:normal"></small>
           <small class="meta" id="areas-loading" style="text-transform:none;font-weight:normal"><span class="minispin"></span> loading…</small></h2>
         <div id="campaigns"></div>
+      </section>
+    </div>
+
+    <!-- ============================ JOBS: SERVER (the owner's): the admin page's Status bars ============================ -->
+    <div class="pane" id="pane-server">
+      <section class="w">
+        <h2>Work in the background</h2>
+        <div id="srv-rows"><div class="meta">Looking…</div></div>
+        <details id="srv-done" hidden style="margin-top:10px"><summary></summary><div></div></details>
+        <div class="meta" style="margin-top:8px">As the admin page's Status tab shows it: each bar is of what's been asked for since there was last none of it
+          left, and carries on over a restart; for a pass over every mesh, of those it goes through.</div>
       </section>
     </div>
 
@@ -1834,6 +1847,7 @@ function goTab(name){
   document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.id === 'pane-' + pane));
   if (pane === 'projects' || pane === 'upload') { if (pane === 'upload') showUpload(); if (editor || account) { if (polling) { projectDetails(); pollWake?.(); } poll(); } }     // followed while it shows (poll() draws them)
   if (pane === 'areas') campaignLoop();      // every 5 s while it shows
+  if (pane === 'server') serverLoop();       // every 5 s while it shows
   if (pane === 'oareas' || pane === 'lists') renderOutdoor();
   if (pane === 'boards' || pane === 'bjobs') loadBoards(true);
   if (pane === 'gyms') { loadGyms(); if (!phone.matches) showGyms(true); }      // their map beside them, or the gym picked
@@ -8706,6 +8720,35 @@ async function campaignLoop(first = null){
   // every 5 s while the Areas tab shows them working; otherwise each minute, to notice new meshes (a phone's lists
   // were refetched and rebuilt every 5 s, over a MB, while areas ran)
   campaignTimer = setTimeout(campaignLoop, active && shown('areas') ? 5000 : 60000);
+}
+// Jobs > Server: how far the background work has got (background.py), as the admin page's Status tab, every 5 s while it shows
+let serverTimer = null, serverAsked = 0;
+async function serverLoop(){
+  clearTimeout(serverTimer);
+  if (!paneOn('server') || document.hidden) return;
+  const mine = ++serverAsked;
+  try { const s = await api('/api/background'); if (mine === serverAsked) renderServerWork(s); }
+  catch (e) { if (mine === serverAsked) $('#srv-rows').innerHTML = `<div class="meta">Couldn't get it: ${esc(e.message)}. Trying again.</div>`; }
+  if (mine === serverAsked) serverTimer = setTimeout(serverLoop, 5000);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && paneOn('server')) serverLoop(); });
+function renderServerWork(s){
+  const span = t => t < 90 ? `${Math.max(1, Math.round(t))} s` : t < 5400 ? `${Math.round(t / 60)} min` : t < 172800 ? `${(t / 3600).toFixed(1)} h` : `${Math.round(t / 86400)} days`;
+  const many = (n, unit) => `${n.toLocaleString()} ${unit}${n === 1 ? '' : unit === 'mesh' ? 'es' : 's'}`;
+  $('#srv-rows').innerHTML = s.rows.length ? s.rows.map(r => {
+    if (r.status === 'unknown') return `<div class="srvrow"><div><b>${esc(r.label)}</b> <span class="bad">${esc(r.note)}</span></div></div>`;
+    const bits = [r.now.length ? `on ${r.now.map(esc).join(', ')}` : r.status === 'waiting' ? 'none being done now' : '',
+      r.note ? esc(r.note) : '', r.eta != null ? `about ${span(r.eta)} to go` : '', r.began ? `going ${span(s.at - r.began)}` : ''].filter(Boolean);
+    return `<div class="srvrow"><div><b>${esc(r.label)}</b> <span class="fig">${r.done.toLocaleString()} of ${esc(many(r.of, r.unit))}${
+      r.failed ? ` <span class="bad">(${r.failed.toLocaleString()} failed)</span>` : ''}</span></div>
+      <progress max="1" value="${r.frac}" aria-label="${esc(r.label)}: ${r.done} of ${r.of}"></progress><div class="meta">${bits.join(' · ')}</div></div>`; }).join('')
+    : '<div class="meta">Nothing: all of it is done.</div>';
+  const done = $('#srv-done');
+  done.hidden = !s.finished.length;
+  done.querySelector('summary').textContent = `Finished in the last day (${s.finished.length})`;
+  done.querySelector('div').innerHTML = s.finished.map(f => `<div class="srvrow"><div><b>${esc(f.label)}</b> <span class="fig">${esc(many(f.done, f.unit))}${
+    f.state === 'stopped' ? ` of ${f.of.toLocaleString()}: stopped` : ''}${f.failed ? ` <span class="bad">(${f.failed} failed)</span>` : ''}</span></div>
+    <div class="meta">${[f.began ? `took ${span(f.ended - f.began)}` : '', `ended ${span(s.at - f.ended)} ago`].filter(Boolean).join(' · ')}</div></div>`).join('');
 }
 // "count failures" only means something with a limit to count toward
 $('#ca-max').oninput = () => { const f = $('#ca-countfail'); f.disabled = !$('#ca-max').value.trim(); if (f.disabled) f.checked = false; };
