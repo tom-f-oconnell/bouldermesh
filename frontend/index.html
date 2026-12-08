@@ -606,7 +606,9 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #rate{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
   #rate[hidden],#ratemenu[hidden]{display:none}
   /* less of the mesh in view shown than it has, as Data use (or Auto, on a slow connection) asked */
-  #lowpill{align-self:flex-end;font-size:11px;font-weight:600;padding:2px 9px;border-radius:999px;background:#f2c94c;color:#1b1f27;white-space:nowrap}
+  #lowpill{align-self:flex-end;font:600 11px/1.45 inherit;padding:2px 9px;border:0;border-radius:999px;background:#f2c94c;color:#1b1f27;white-space:nowrap;cursor:pointer}
+  #lowwhy{grid-column:1/-1;max-width:300px;font-size:12px;padding:6px 8px;border-radius:6px;background:var(--warn-bg);border:1px solid var(--warn-line)} #lowwhy[hidden]{display:none}
+  #datamode.flash{outline:2px solid #f2c94c;outline-offset:2px}
   #lowpill[hidden]{display:none}
   #detail[hidden]{display:none} #detail.busy{pointer-events:none;opacity:.8}
   #detail svg.up{width:.85em;height:1em;vertical-align:-.12em} #vtopr>#detail svg.up{filter:drop-shadow(0 0 .6px var(--bg))}     /* its thick strokes need less halo than the icons' */
@@ -1125,7 +1127,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
       <div id="linkmenu" hidden></div>
       <div id="vtop">
         <div id="vtopr">
-          <span id="lowpill" hidden title="Data use is Low, or Auto found the connection slow: a simplified copy of this mesh, with smaller textures, shows. The settings' Data use, or the button below when there is one, shows its full detail">Low detail</span>
+          <button id="lowpill" hidden>Low detail</button>
           <button class="sec sm" id="detail" hidden></button>
           <div id="tilehud" hidden></div>
           <div id="pieces"></div>
@@ -1221,6 +1223,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   <span class="seg" id="bgmode" title="Behind a mesh: the plain page colour, or a scene: a sky over ground the colour of the rock's foot, and around a reconstructed mesh, where its photos show it, what's really there"><button data-bg="solid">Solid</button><button data-bg="scene" class="on">Scene</button></span>
   <span class="plabel">Splats</span>
   <span class="seg" id="splatmode" title="With the Scene background, around a rock captured with its surroundings: what's near it, as its photos show it, over the blurred backdrop and behind the rock. Hide: the backdrop alone."><button data-splat="1" class="on">Show</button><button data-splat="0">Hide</button></span>
+  <div id="lowwhy" hidden></div>
   <span class="plabel">Data use</span>
   <span class="seg" id="datamode" title="How much each mesh downloads. Auto: all its detail where the view needs it, unless the connection looks too slow (then a button offers more); a big mesh's rest is fetched ahead and kept on this device only where the connection isn't mobile data or slow (on computers, where the browser doesn't say). Low: a simplified copy, or a big mesh's coarser parts, and nothing fetched ahead: for mobile data or a slow connection. Everything: all of each mesh's detail, and a big mesh's rest fetched ahead and kept on this device on any connection, which may use a lot of mobile data (a big mesh is 100 MB or more)."><button data-data="low">Low</button><button data-data="auto" class="on">Auto</button><button data-data="all">Everything</button></span>
   <span class="plabel">Walls in the way</span>
@@ -4935,6 +4938,7 @@ document.querySelectorAll('#unitsmode button').forEach(b => b.onclick = () => {
 const prefs = $('#prefs');
 function setPrefs(open, btn){
   document.body.classList.toggle('prefs-open', open);
+  if (!open) $('#lowwhy').hidden = true;
   document.querySelectorAll('.prefsbtn').forEach(b => b.setAttribute('aria-expanded', String(open && b === btn)));
   if (!open) return;
   renderLearnt();
@@ -5351,7 +5355,32 @@ function showDetail(text, onclick, title = ''){
 function stopDetail(){ detailLoad?.abort.abort(); detailLoad = null; regions = null; stopTiles(); showDetail(''); lowDetail(false); }
 // The "Low detail" pill: a big mesh's tiles chosen coarser for Data use Low, or a mesh's simplified copy kept, its full
 // detail on the button (Low, or Auto on a slow connection)
-const lowDetail = on => { $('#lowpill').hidden = !on; };
+// detail (Low, or Auto on a slow connection). Its title says how to change that; a click (a tap, on a phone) says so
+// too and opens the settings at Data use
+const LOW_WHY = {
+  low: 'Data use is set to Low, so a simplified copy of this mesh shows, with smaller textures.',
+  slow: 'The connection looks slow, so a simplified copy of this mesh shows, with smaller textures.',
+};
+const LOW_HOW = {
+  low: 'For full detail on every mesh, set Data use to Everything (or Auto) in the settings (⚙). Full detail, under this, loads it for this mesh alone.',
+  slow: 'Full detail, under this, loads it for this mesh. To always load it, set Data use to Everything in the settings (⚙).',
+};
+function lowDetail(on){
+  const el = $('#lowpill'), why = detailChoice === 'preview' ? 'low' : 'slow';
+  el.hidden = !on;
+  el.dataset.why = why;
+  el.title = `${LOW_WHY[why]} ${LOW_HOW[why]} Click to open the settings.`;
+}
+$('#lowpill').onclick = () => {
+  const why = $('#lowpill').dataset.why, btn = [...document.querySelectorAll('.prefsbtn')].find(b => b.offsetParent);
+  const note = $('#lowwhy'), dm = $('#datamode');
+  // said in the settings, over Data use, as a toast isn't shown over the view on a phone
+  note.textContent = `${LOW_WHY[why]} For full detail, choose Everything here.`;
+  note.hidden = false;
+  if (btn) setPrefs(true, btn);
+  dm.classList.add('flash');
+  setTimeout(() => dm.classList.remove('flash'), 2500);
+};
 function moreDetail(d){
   if (d.pk.tiles && !NO_TEXTURES && !(pieces?.id === d.id && pieces.editing)) {      // a big mesh's tiles (startTiles())
     Object.assign(d, { steps: [], over: [], abort: new AbortController(), view: Math.random().toString(36).slice(2, 10) });
