@@ -600,6 +600,10 @@ def init_db() -> None:
         # meshes were named as their projects, "(harvest)", "(boulder)" or "(pooled)" after: without, since 2026-11-11
         for suffix in (" (harvest)", " (boulder)", " (pooled)"):
             con.execute("UPDATE meshes SET name=substr(name, 1, length(name) - ?) WHERE name LIKE ?", (len(suffix), "%" + suffix))
+        # the apps' "Capture more" of a capture's mesh named the new one "... (capture) (capture)" (before 2026-12-07)
+        for table in ("projects", "meshes"):
+            for r in con.execute(f"SELECT id, name FROM {table} WHERE name LIKE ?", ("%" + CAPTURE_SUFFIX * 2,)).fetchall():
+                con.execute(f"UPDATE {table} SET name=? WHERE id=?", (one_capture_suffix(r["name"]), r["id"]))
         # areas named as holding several boulders were left without one; now their lowest area, for pooling by photos
         for r in con.execute("SELECT campaign_id, source_id, data FROM campaign_items WHERE boulder IS NULL AND data IS NOT NULL").fetchall():
             try:
@@ -9852,6 +9856,16 @@ def run_harvest(pid: str, sources: set[str], reconstruct: bool, relevance_filter
 # ------------------------------------------------------------------ a boulder's own mesh, from every climb on it
 BOULDER_SUFFIX = " (boulder)"   # the name of a boulder's project
 PROJECT_SUFFIXES = (" (harvest)", BOULDER_SUFFIX, " (pooled)")     # what a project's name says of it, which its mesh's doesn't
+
+
+CAPTURE_SUFFIX = " (capture)"      # what the apps add to a capture's name
+
+
+def one_capture_suffix(name: str) -> str:
+    """`name` with the apps' " (capture)" only once: older apps added it again to a capture adding to a capture's mesh."""
+    while name.endswith(CAPTURE_SUFFIX * 2):
+        name = name[: -len(CAPTURE_SUFFIX)]
+    return name
 
 
 def mesh_name(project_name: str) -> str:
@@ -23669,7 +23683,7 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/api/projects":
                 body = self.read_json()
                 pid = new_id()
-                name = (body.get("name") or f"project {pid}").strip()[:80]
+                name = one_capture_suffix((body.get("name") or f"project {pid}").strip())[:80]
                 if limited(me) and user_used(me["id"]) >= user_quota(me):
                     return self.send_json({"error": "you're at your storage limit: export and delete something you added, or wait for it to be approved"}, 413)
                 (PROJECTS / pid / "photos").mkdir(parents=True)

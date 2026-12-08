@@ -11,6 +11,7 @@ import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import sh.boulderme.core.CaptureContents
 import sh.boulderme.core.CaptureRecord
+import sh.boulderme.core.oneCaptureSuffix
 import sh.boulderme.core.ContentGroup
 import sh.boulderme.core.GuideMesh
 import sh.boulderme.core.SentCapture
@@ -245,6 +246,7 @@ class Store(context: Context) {
                       val photos: Int = 0, val note: String = "")
 
     fun upload(id: String): Upload? = runCatching { json.decodeFromString(Upload.serializer(), File(captureDir(id), "upload.json").readText()) }.getOrNull()
+        ?.let { it.copy(name = oneCaptureSuffix(it.name)) }
     fun saveUpload(id: String, u: Upload) = File(captureDir(id), "upload.json").writeText(json.encodeToString(Upload.serializer(), u))
     fun captureIds(): List<String> = (captures.listFiles { f -> f.isDirectory && File(f, "upload.json").exists() } ?: emptyArray()).sortedByDescending { it.lastModified() }.map { it.name }
     fun deleteCapture(id: String) { File(captures, id).deleteRecursively() }

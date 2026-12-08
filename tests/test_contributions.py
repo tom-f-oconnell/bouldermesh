@@ -213,6 +213,16 @@ try:
     (server.PROJECTS / dump / "photos" / "IMG_2.jpg").write_bytes(b"more")
     assert server._new_photos(mesh_rec, time.time()) == 1 and not server.pooled_same(bp, leaf)
     print("uploads and captures pooled OK")
+
+    # a capture adding to a capture's mesh, named "... (capture) (capture)" by apps before 2026-12-07: once, as it starts
+    server.q("INSERT INTO projects(id,name,created,status) VALUES(?,?,?,?)", "dbl", "TB1 (capture) (capture)", 1.0, "done", write=True)
+    server.q("INSERT INTO meshes(id,name,filename,source,created) VALUES(?,?,?,?,?)", "dblm", "TB1 (capture) (capture) (capture)",
+             "mesh.ply", "project:dbl", 1.0, write=True)
+    server.init_db()
+    assert server.q("SELECT name FROM projects WHERE id='dbl'", one=True)["name"] == "TB1 (capture)"
+    assert server.q("SELECT name FROM meshes WHERE id='dblm'", one=True)["name"] == "TB1 (capture)"
+    assert server.one_capture_suffix("A (capture)") == "A (capture)" and server.one_capture_suffix("A") == "A"
+    print("doubled capture suffixes OK")
     print("ALL CONTRIBUTION TESTS PASSED")
 finally:
     import shutil

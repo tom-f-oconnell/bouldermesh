@@ -183,7 +183,14 @@ private val RUNNING = setOf("running", "harvesting")
 const val CAPTURE_SUFFIX = " (capture)"
 
 /** `name` as a capture's, once: a capture adding to one ("Capture more") is named after it, suffix and all. */
-fun captureName(name: String): String = name.removeSuffix(CAPTURE_SUFFIX) + CAPTURE_SUFFIX
+fun captureName(name: String): String = oneCaptureSuffix(name).removeSuffix(CAPTURE_SUFFIX) + CAPTURE_SUFFIX
+
+/** `name` with the suffix the apps before e5b54e6 added again ("Capture more" of a capture's mesh) only once. */
+fun oneCaptureSuffix(name: String): String {
+    var n = name
+    while (n.endsWith(CAPTURE_SUFFIX + CAPTURE_SUFFIX)) n = n.removeSuffix(CAPTURE_SUFFIX)
+    return n
+}
 
 /**
  * One of the account's captures as the server keeps it (an entry of its /api/account/projects): listed by the apps when
@@ -193,7 +200,7 @@ fun captureName(name: String): String = name.removeSuffix(CAPTURE_SUFFIX) + CAPT
 data class SentCapture(val id: String, val name: String = "", val created: Double = 0.0, val status: String = "", val mesh: String? = null,
                        val photos: Int = 0) {
     /** Its name without the " (capture)" the apps add to a new rock's. */
-    val title: String get() = name.removeSuffix(CAPTURE_SUFFIX).ifEmpty { id }
+    val title: String get() = oneCaptureSuffix(name).removeSuffix(CAPTURE_SUFFIX).ifEmpty { id }
 
     companion object {
         /** Those of `all` that aren't any of the phone's own captures (`here`: their projects), newest first. */

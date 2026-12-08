@@ -11,6 +11,7 @@ import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import sh.boulderme.core.CaptureContents
 import sh.boulderme.core.CaptureRecord
+import sh.boulderme.core.oneCaptureSuffix
 import sh.boulderme.core.ContentGroup
 import sh.boulderme.core.GuideMesh
 import sh.boulderme.core.SentCapture
@@ -152,6 +153,7 @@ class IosStore {
     // ---- captures -----------------------------------------------------------------------------------------------------
     fun captureDir(id: String): String = "$captures/$id".also { Files.mkdirs("$it/photos") }
     fun upload(id: String): UploadState? = Files.readText("$captures/$id/upload.json")?.let { runCatching { json.decodeFromString(UploadState.serializer(), it) }.getOrNull() }
+        ?.let { it.copy(name = oneCaptureSuffix(it.name)) }
     fun saveUpload(id: String, u: UploadState) { Files.write("${captureDir(id)}/upload.json", json.encodeToString(UploadState.serializer(), u)) }
     fun captureIds(): List<String> = Files.list(captures).filter { Files.exists("$captures/$it/upload.json") }.sortedByDescending { Files.modified("$captures/$it/upload.json") }
     fun photos(id: String): List<String> = Files.list("$captures/$id/photos").filter { it.endsWith(".jpg") }

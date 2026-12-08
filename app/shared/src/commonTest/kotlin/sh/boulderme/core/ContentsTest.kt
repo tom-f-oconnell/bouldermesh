@@ -97,5 +97,9 @@ class ContentsTest {
     @Test fun captureMoreKeepsOneSuffix() {
         assertEquals("gym (capture)", captureName("gym"))
         assertEquals("gym (capture)", captureName("gym (capture)"))
+        assertEquals("gym (capture)", captureName("gym (capture) (capture)"))
+        assertEquals("gym (capture)", oneCaptureSuffix("gym (capture) (capture) (capture)"))
+        assertEquals("on the phone", oneCaptureSuffix("on the phone"))
+        assertEquals("gym", SentCapture("a1", "gym (capture) (capture)").title)
     }
 }
