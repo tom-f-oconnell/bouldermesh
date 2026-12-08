@@ -1163,8 +1163,8 @@ def contacts_of(video: dict) -> dict:
     return out
 
 
-KEPT_M = .2         # a hand whose point's line from the camera passes within this of a hold it was or will be on, while
-                    # no hand is on any: on that hold then too (the lines of hands beta has on holds pass a median 3 cm
+KEPT_M = .2         # a hand whose point's line from the camera stays within this of the hold it was last on, while no
+                    # hand is on any: still on that hold (the lines of hands beta has on holds pass a median 3 cm
                     # from them, 95% within 10 cm: 13,664 frames of 118 goes, Dec 7, 2026)
 
 
@@ -1204,9 +1204,10 @@ def kept(contacts: dict, frames: list[dict], cams: dict, vcams: dict, mpu: float
     go's first and last hand contacts: a climber on steep rock is held by a hand, and beta drops one that's hidden at
     the chest or whose point wanders (its contacts() and on_body()). Each such run of frames: a hand's contact before
     it goes on, frame by frame, while the line from the camera through the hand's point stays within KEPT_M of its
-    hold, and the hand's next contact begins as much earlier. A hand seen elsewhere is left off (a move to a hold beta
-    didn't find, a jump, a fall): there's nothing to say where it is. What's added is joined with the same hold's
-    contact it carries on from or runs into; contacts itself is left as it was.
+    hold. A hand seen elsewhere is left off (a move to a hold beta didn't find, a jump, a fall): there's nothing to say
+    where it is; nor does a hand's next contact begin any earlier for being seen by that hold (the owner, Dec 7, 2026:
+    a hand nearing a hold isn't on it yet). What's added is joined with the same hold's contact it carries on from or
+    runs into; contacts itself is left as it was.
 
     Args:
         frames: beta's frames of the go ({t, kp, sc, ref, H}); cams, vcams: as solve()'s.
@@ -1230,26 +1231,15 @@ def kept(contacts: dict, frames: list[dict], cams: dict, vcams: dict, mpu: float
             spans = out.get(l) or []
             near = lambda f, p: (ray := _hand_ray(f, l, cams, vcams)) is not None and _off_line(p, ray) * mpu <= KEPT_M  # noqa: E731,B023
             before = max((n for n, s in enumerate(spans) if s[1] + .3 < run[0]["t"] and s[2] is not None), key=lambda n: spans[n][1], default=None)
-            after = min((n for n, s in enumerate(spans) if s[0] - .3 > run[-1]["t"] and s[2] is not None), key=lambda n: spans[n][0], default=None)
-            add = []
+            till = None
             if before is not None:
-                till = None
                 for f in run:
                     if not near(f, spans[before][2]):
                         break
                     till = f["t"]
-                if till is not None:
-                    add.append((run[0]["t"], till, *spans[before][2:]))
-            if after is not None:
-                since = None
-                for f in reversed(run):
-                    if (add and f["t"] <= add[0][1]) or not near(f, spans[after][2]):
-                        break
-                    since = f["t"]
-                if since is not None:
-                    add.append((since, run[-1]["t"], *spans[after][2:]))
-            for new in add:     # joined with the same hold's contact it carries on from or runs into
-                for n, s in enumerate(spans):
+            if till is not None:
+                new = (run[0]["t"], till, *spans[before][2:])
+                for n, s in enumerate(spans):     # joined with the same hold's contact it carries on from or runs into
                     if s[2:] == new[2:] and (0 <= new[0] - s[1] <= step or 0 <= s[0] - new[1] <= step):
                         new = (min(s[0], new[0]), max(s[1], new[1]), *new[2:])
                         spans[n] = None

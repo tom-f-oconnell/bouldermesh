@@ -139,7 +139,7 @@ for cam_R in (down, side):
         assert moved < np.abs(d0[:, :2]).max(), ("seen edge on: moved across its picture less than if free to", moved)
 print("hands OK")
 
-# kept(): with no hand on a hold, one seen staying by its hold is still on it, and one arriving at its next early is on that
+# kept(): with no hand on a hold, one seen staying by its hold is still on it; one seen by its next hold early isn't on that yet
 kcam = {"q": [1.0, 0, 0, 0], "t": [0.0, 0, 0], "lens": {"model": 0, "width": 2000, "height": 2000, "params": [1000.0, 1000.0, 1000.0]}}
 pA, pB = [0.0, 0.0, 3.0], [.6, 0.0, 3.0]        # holds 3 m off: at (1000, 1000) and (1200, 1000) in the frame
 
@@ -161,10 +161,13 @@ was = {"lh": [(0.0, 1.0, pA, 1)], "rh": [(4.0, 5.0, pB, 2)], "lf": [(0.0, 5.0, N
 for vcams, cams in (({}, {"r": kcam}), ({str(f["t"]): kcam for f in kfr}, {})):      # its placed photo's camera, or its own
     got = body.kept(was, kfr, cams, vcams, 1.0)
     assert got["lh"] == [(0.0, 2.5, pA, 1)], ("stays by its hold three frames more (one of them barely seen), then leaves", got)
-    assert got["rh"] == [(3.5, 5.0, pB, 2)] and got["lf"] == was["lf"], ("at its next hold a frame early", got)
+    assert got["rh"] == was["rh"] and got["lf"] == was["lf"], ("by its next hold a frame early: not on it till beta says", got)
 assert was["lh"] == [(0.0, 1.0, pA, 1)], "what it was given isn't changed"
 far = [kframe(f["t"], away, away) if 1.0 < f["t"] < 4.0 else f for f in kfr]
 assert body.kept(was, far, {"r": kcam}, {}, 1.0) == was, "hands seen elsewhere (a jump, a hold not found): left off"
+back = {**was, "lh": [(0.0, 1.0, pA, 1), (3.0, 5.0, pA, 1)], "rh": []}
+stay = [kframe(f["t"], (1000, 1000), away) for f in kfr]
+assert body.kept(back, stay, {"r": kcam}, {}, 1.0)["lh"] == [(0.0, 5.0, pA, 1)], "by its hold till beta has it on again: one contact"
 both = {**was, "rh": [(0.0, 5.0, pB, 2)]}
 assert body.kept(both, kfr, {"r": kcam}, {}, 1.0) == both, "a hand on throughout: nothing to keep"
 print("hands kept OK")
