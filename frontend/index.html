@@ -51,6 +51,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   :root[data-theme=light]{--bg:#f3f4f7;--panel:#fff;--line:#d7dbe3;--fg:#1b1f27;--mute:#5d6676;--dim:#4a515e;--acc:#0a78c0;--acc-fg:#fff;--ok:#1d8a47;--bad:#c93c3c;--warn:#8a5a00;--climb:#b9541a;--time:#6a4fc0;
     --deep:#e9ebf0;--overlay:rgba(255,255,255,.92);--overlay-soft:rgba(255,255,255,.8);--warn-bg:#fff4cf;--warn-line:#e4c76a;--climb-bg:#fde4d4;--ok-bg:#d9f2e2;--bad-bg:#fbdede;--src-bg:#dde9f7;--swatch-line:rgba(0,0,0,.35);color-scheme:light}
   *{box-sizing:border-box}
+  /* the page fits the window and never scrolls itself (its panes scroll inside): nothing that overflows can show a bar below */
+  html,body{overflow:hidden}
   body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;height:100vh;height:100dvh;display:grid;grid-template-rows:auto 1fr}
   header{display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--panel)}
   header h1{font-size:16px;margin:0;letter-spacing:.3px} header h1 a.home{color:inherit;text-decoration:none;display:inline-flex;align-items:center;gap:7px} header h1 .logo{width:22px;height:22px}
@@ -523,7 +525,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #pieces .done{border:1px solid var(--acc)} #pieces .phead{display:flex;align-items:flex-start;gap:8px}
   #pieces .phead .done{flex:none} #pieces .narrow{contain:inline-size} #pieces .phead .narrow{flex:1;min-width:12em}
   #pieces .tools{margin-left:0} #pieces .tools button{padding:4px 8px} #pieces label{display:inline-flex;gap:4px;align-items:center}
-  #stroke{position:absolute;pointer-events:none;z-index:1;overflow:visible}
+  /* placed over the view as a stroke starts; until then nothing, not a 300x150 box below the view that the page scrolls to */
+  #stroke{position:absolute;pointer-events:none;z-index:1;overflow:visible;left:0;top:0;width:0;height:0}
   /* while a change to its stray pieces is being made: in the middle of the view, which can still be moved */
   #vbusy{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:2;pointer-events:none;display:grid;justify-items:center;gap:6px;
     max-width:min(280px,calc(100% - 32px));padding:12px 14px;border-radius:10px;background:color-mix(in srgb,var(--panel) 85%,transparent);
