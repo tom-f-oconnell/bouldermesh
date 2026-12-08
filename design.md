@@ -2335,7 +2335,10 @@ and holds in `beta.json`), so no video is looked at again:
    ends in a fall isn't a send, nor are its last holds finish holds (Dec 8). On 258 meshes that changed 13 goes'
    "fell" to lost or end, all 13 rightly by eye, and took the send from 7 videos: 3 fell from the last move, 3
    dropped or jumped off on purpose after topping out (one after downclimbing), 1 unclear. Those can't yet be
-   told apart: where both hands were, how long they'd held, and whether it was the video's last go don't.
+   told apart: where both hands were, how long they'd held, and whether it was the video's last go don't. Left for
+   now (Dec 8). A lead to try: a climb's Mountain Project description (kept in its record's `description` and
+   `location`, as `scale.py` reads them) often says how it ends: "drop off from the jug", "no topout", "top out
+   and walk off". A climb that ends with a drop-off would have its finish falls be sends.
    A fall counts against a hold (`falls()`, kept as each climb's zone's `falls`): the hold the hands took last; a
    go went on from every other hold it held, and from its last if it got to the finish without falling. A go lost
    short of the finish says nothing of its last hold, as about half the falls end so. On 258 meshes (before
