@@ -5145,6 +5145,12 @@ async function loadLocalGltf(url){
   return { gltf, note: missing.length ? `Showing plain grey: choose its texture${missing.length > 1 ? 's' : ''} along with it (${missing.join(', ')}).`
                                       : 'Showing plain grey: this browser couldn\'t read its texture.' };
 }
+// The most of a listed mesh's own file fetched whole before its copies packed for viewing exist (a new one, or one left
+// untextured, whose PLY is never packed): past it, it waits for them unless asked for anyway (unpackedAnyway).
+// Vanishing Point Boulder's untextured 28M faces (a 532 MB PLY) crashed a laptop, Dec 8.
+const UNPACKED_MOST = 150e6;
+const unpackedMost = () => Math.min(UNPACKED_MOST, gpuBudget() / 3);
+let unpackedAnyway = null;
 // A mesh's progress while it loads: on a phone over whichever view is showing, moving to the view once it's ready to see,
 // rather than to an empty view; on a wider screen over the middle of the view. Returns what to call when it's done.
 let loadSeq = 0, loadingUpdate = null;
@@ -5209,6 +5215,16 @@ async function loadMeshUrl(url, filename, label, id, local = false){
   let v = id ? meshesById[id]?.v : null;
   const at = (u, query = '') => { const qs = [query, v ? `v=${v}` : ''].filter(Boolean).join('&'); return qs ? `${u}?${qs}` : u; };
   const base = url.slice(0, url.lastIndexOf('/') + 1);
+  const own = id && !local ? meshesById[id] : null;
+  if (own && !own.pack && own.size > unpackedMost() && unpackedAnyway !== id) {
+    loaded();
+    if (loadingView?.id === id) loadingView = null;
+    const why = `${own.name || label} isn't ready to view yet: its copies for viewing aren't made, and its own file (${mb(own.size)} MB`
+      + `${/\.ply$/i.test(filename) ? ', untextured' : ''}) is expected to crash the page. Try again later.`;
+    $('#viewing').textContent = `${own.name || label}: not ready to view yet`;
+    toast(why, 10000);
+    return viewNote(why, () => { unpackedAnyway = id; again(); }, `Load it anyway (${mb(own.size)} MB)`);
+  }
   $('#viewing').textContent = `Loading ${label}…`;
   try {
     let obj, note = '', detail = null, greyRetry = null;
