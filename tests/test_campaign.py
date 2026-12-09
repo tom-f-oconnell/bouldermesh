@@ -4571,6 +4571,13 @@ try:
     with server._claim_lock:
         server._claim(server.Worker("regular"), low=False)
     assert server.campaign_status("lw0000000002") == "done"
+    # and its low priority ends there: a retry asked for in a finished area isn't left behind every backfill (The
+    # Tramway, Dec 9, 2026: Vanishing Point's left-out scene waited 17 min behind bodies made again)
+    assert server.q("SELECT low_priority FROM campaigns WHERE id='lw0000000002'", one=True)["low_priority"] == 0
+    assert not server.low_ends("lw0000000002"), "nothing left to end"
+    server.q("UPDATE campaigns SET status='running', low_priority=1 WHERE id='lw0000000002'", write=True)
+    assert not server.low_ends("lw0000000002"), "one still going stays low"
+    assert server.q("SELECT low_priority FROM campaigns WHERE id='lw0000000002'", one=True)["low_priority"] == 1
 finally:
     server.q("DELETE FROM campaign_items WHERE campaign_id='lw0000000002'", write=True)
     server.q("DELETE FROM campaigns WHERE id='lw0000000002'", write=True)

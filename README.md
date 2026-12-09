@@ -310,7 +310,8 @@ COLMAP try.
 
 *Low priority* puts an area after everyone else's work: its climbs are taken, and its projects' jobs (here and on
 the machines, waiting now or made later) run, only when nothing else is waiting. It stays so through restarts until
-*Regular priority*.
+*Regular priority*, or until the area finishes: what's asked for in a finished area (a retry, a mesh made again) goes
+in turn with everyone else's, and so does the area if it's run again.
 
 *Stop now* pauses the climb in progress and *Stop after this climb* finishes it. Every finished mesh
 stays, and *Resume* carries on from the last step the climb finished. *Pause* beside one climb in progress

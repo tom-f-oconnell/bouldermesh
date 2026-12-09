@@ -643,6 +643,8 @@ def init_db() -> None:
         con.execute("UPDATE campaigns SET status='running', only_retries=1, note=NULL WHERE status='done' AND EXISTS (SELECT 1 FROM "
                     "campaign_items i WHERE i.campaign_id=campaigns.id AND i.status='pending' AND i.redo IS NOT NULL "
                     "AND COALESCE(i.old_rerun, 0)=0 AND i.paused IS NULL)")
+        # low priority ends with the area's run (low_ends()): those that finished before that was so
+        con.execute("UPDATE campaigns SET low_priority=0 WHERE status='done' AND low_priority=1")
         started = con.execute("SELECT id, status, job, harvest FROM projects WHERE status IN ('running','harvesting','harvested') "
                               "AND job IS NOT NULL AND job_started IS NOT NULL").fetchall()     # not an area's climb's, run as part of it
         for r in started:
@@ -6809,7 +6811,8 @@ def take_job(low: bool) -> dict | None:
 def set_area_low(cid: str, low: bool) -> dict | None:
     """Put an area at low priority, or back to regular: its climbs are taken only once no regular area has one to take
     and no regular job is waiting, and its projects' jobs (here and on machines, those waiting now and those made
-    later) go after everyone else's, kept so over restarts. Returns the area, or None if there's none."""
+    later) go after everyone else's, kept so over restarts, until the area finishes (low_ends()). Returns the area, or
+    None if there's none."""
     if not q("SELECT 1 FROM campaigns WHERE id=?", cid, one=True):
         return None
     q("UPDATE campaigns SET low_priority=? WHERE id=?", int(low), cid, write=True)
@@ -6824,6 +6827,17 @@ def set_area_low(cid: str, low: bool) -> dict | None:
         moved += MACHINES.reprioritise(pid, prio) + MACHINES.reprioritise(f"filter: {r['name']}", prio)
     low_projects(fresh=True)
     return {"id": cid, "low_priority": low, "machine_jobs": moved}
+
+
+def low_ends(cid: str) -> bool:
+    """An area that has finished is at low priority no longer (the user, Dec 9, 2026): what's asked for in it afterwards
+    (a retry of one of its projects, a mesh made again) goes in turn with everyone else's, and so does the area if it's
+    run again, until it's set low again. Until then a finished area's setting stayed, and a retry in The Tramway waited
+    behind every backfill. Returns whether it was at low priority."""
+    if not q("SELECT 1 FROM campaigns WHERE id=? AND status='done' AND low_priority=1", cid, one=True):
+        return False
+    set_area_low(cid, False)
+    return True
 
 
 def append_log(pid: str, line: str) -> None:
@@ -13223,6 +13237,8 @@ def _claim(w: Worker, low: bool | None = None):
                 else:
                     q("UPDATE campaigns SET status=?, only_retries=0, note=NULL WHERE id=? AND status='running'",
                       "stopped" if waiting else "done", camp["id"], write=True)
+                    if camp.get("low_priority"):
+                        low_ends(camp["id"])
             continue
         item = free[0]
         set_item(camp["id"], item["source_id"], status="running")
