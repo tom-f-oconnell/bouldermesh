@@ -417,4 +417,32 @@ with tempfile.TemporaryDirectory() as tmp:
         body.finish, body.Rock = real_finish, real_rock
 print("made again from what its frames showed OK")
 
+# SAM 3D Body's device: a GPU, or what was asked for, and never the CPU by itself
+import os  # noqa: E402
+import types  # noqa: E402
+real_torch, cpu_before = sys.modules.get("torch"), os.environ.pop("BODY_CPU", None)
+try:
+    for has_gpu in (True, False):
+        sys.modules["torch"] = types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda: has_gpu))
+        assert body.sam_device("mps") == "mps", "the device asked for"
+        if has_gpu:
+            assert body.sam_device() == "cuda"
+            continue
+        try:
+            body.sam_device()
+            raise AssertionError("SAM 3D Body on the CPU, with no GPU and nothing asking for it")
+        except RuntimeError as e:
+            assert "BODY_CPU=1" in str(e), e
+        os.environ["BODY_CPU"] = "1"
+        assert body.sam_device() == "cpu", "the CPU where BODY_CPU=1 says so"
+finally:
+    os.environ.pop("BODY_CPU", None)
+    if cpu_before is not None:
+        os.environ["BODY_CPU"] = cpu_before
+    if real_torch is None:
+        sys.modules.pop("torch", None)
+    else:
+        sys.modules["torch"] = real_torch
+print("SAM's device OK")
+
 print("ALL BODY TESTS PASSED")
