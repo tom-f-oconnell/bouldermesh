@@ -67,6 +67,16 @@ if memreport._libc() is not None and hasattr(memreport._libc(), "mallopt"):
     assert memreport.limit_arenas()
 print("report OK")
 
+import tracemalloc  # noqa: E402
+assert memreport.traced() is None or tracemalloc.is_tracing()
+tracemalloc.start(4)
+blob = np.ones(5_000_000)
+top = memreport.traced(3)
+tracemalloc.stop()
+assert top and top[0]["mb"] >= 38 and any("test_memreport.py" in w for w in top[0]["where"]), top
+del blob
+print("traced OK")
+
 # the watch: a jump between looks two apart, then the machine short, each said once per QUIET
 held = iter([1000, 1100, 1500, 1500, 1500, 1500])
 share = iter([0.5, 0.5, 0.5, 0.05, 0.05, 0.05])

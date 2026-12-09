@@ -70,6 +70,18 @@ def allocator() -> dict | None:
             "own_blocks": round(m.hblkhd / MB, 1), "own_blocks_n": m.hblks}
 
 
+def traced(top: int = 15) -> list[dict] | None:
+    """Where what's allocated now was allocated (tracemalloc's, numpy's arrays among it), by traceback, most first:
+    [{mb, blocks, where: [file:line, innermost last]}]; None if tracemalloc isn't tracing."""
+    import tracemalloc
+    if not tracemalloc.is_tracing():
+        return None
+    stats = tracemalloc.take_snapshot().statistics("traceback")[:top]
+    return [{"mb": round(st.size / MB, 1), "blocks": st.count,
+             "where": [f"{f.filename.rsplit('/', 2)[-1] if '/backend/' not in f.filename else f.filename.rsplit('/backend/', 1)[-1]}:{f.lineno}"
+                       for f in st.traceback]} for st in stats]
+
+
 def limit_arenas(most: int = ARENAS) -> bool:
     """Have the C allocator make at most this many heaps (glibc's M_ARENA_MAX): with its own limit, 8 a core, each of
     the server's many threads can be given a heap of its own, and what one frees stays kept there for that thread

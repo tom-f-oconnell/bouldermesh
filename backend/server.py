@@ -27536,6 +27536,16 @@ def memory_event(why: str) -> None:
     the allocator's view, written down (diagnostics.dump_threads()), before anything is killed for it."""
     path = diagnostics.dump_threads(DIAGNOSTICS, f"{why}; allocator {memreport.allocator()}", native=False)
     print(f"memory: {why}: what each thread is doing is in data/diagnostics/{path.name}", flush=True)
+    try:
+        got = memreport.traced()
+        if got is not None:
+            with open(path, "a") as f:
+                f.write("\nallocated now, by where (tracemalloc; innermost first):\n")
+                for t in got:
+                    f.write(f"{t['mb']:8.1f} MB {t['blocks']:8d} blocks  " + " < ".join(reversed(t["where"])) + "\n")
+            print("memory: biggest now: " + "; ".join(f"{t['mb']:.0f} MB at {t['where'][-1]}" for t in got[:4]), flush=True)
+    except Exception as e:  # noqa: BLE001 - the threads are written down anyway
+        print(f"memory: tracemalloc's look failed: {type(e).__name__}: {e}", flush=True)
 
 
 def admin_measure(_: dict) -> dict:
@@ -28876,6 +28886,9 @@ class Site(ThreadingHTTPServer):
 def main() -> None:
     began = time.time()
     memreport.limit_arenas()     # before the threads below, each of which could have a heap of its own
+    if (frames := int(os.environ.get("TRACE_MEMORY_FRAMES") or 8)) > 0:     # where memory goes, for memory_event() (Dec 8, 2026:
+        import tracemalloc                                                      # killed every 2-3 min, no step found to blame)
+        tracemalloc.start(frames)
     _started.clear()
     stale = clear_stale_stages()
     if stale:
