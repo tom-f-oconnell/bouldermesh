@@ -2412,6 +2412,9 @@ def run_clean(key: str) -> bool:
     try:
         with _cleanup_lock:
             if texrepack.stamp(glb) != stamp:
+                if not pending and not mending:     # still wanted: from the mesh as it is now
+                    log("its mesh changed meanwhile, so what came back wasn't used: worked out again from it as it is now")
+                    return True
                 raise RuntimeError("its mesh changed meanwhile, so what came back wasn't used")
             if pending and meshclean.record_stamp(d) != pending.get("base"):
                 raise RuntimeError("its cleanup changed meanwhile, so the hand edit wasn't applied: draw it again")
@@ -15488,6 +15491,11 @@ def run_repack(mid: str) -> bool:
         if texrepack.packed(mesh_dir):
             st.update(status="done", frac=1.0, error=None, finished=time.time())
             return False
+        if mid in _texturing_again:     # its textures are to be made anew: packed once they are (textured_again())
+            if st.get("status") != "waiting for its texturing":
+                log(f"-- {time.strftime('%Y-%m-%d %H:%M')}: waiting while it's textured again, as that would undo the packing")
+            st.update(status="waiting for its texturing", error=None)
+            return True
         stamp = texrepack.stamp(glb)
         files = {"mesh/mesh.glb": glb, **{f"mesh/{u}": mesh_dir / u for u in texrepack.images_of(glb) if (mesh_dir / u).is_file()}}
         args = {"slow": True, "mesh": stamp}
@@ -17354,6 +17362,8 @@ def run_texture_again(mid: str) -> None:
 # itself: its own TextureMesh takes about 5 times a machine's (2 cores, 3.8 GB of memory: design.md, "How sharp a texture is")
 TEXTURE_SCRIPT = 37     # the oldest machines' script that textures a mesh again
 TEXTURE_WAIT = 1800     # seconds before trying again, when no machine could take it, or its photos are on their way back
+TEXTURE_CHANGED_TRIES = 2   # times a mesh is textured again from scratch, its mesh having changed while it was (Dec 9, 2026:
+                            # Vanishing Point Boulder's 112 min on hal-2 dropped, its textures packed tighter meanwhile)
 TEXTURE_AT_ONCE = 2     # meshes handed to machines at a time
 TEXTURE_ASKED = "texture-again.json"    # in DATA: the meshes asked for and not done yet, queued again after a restart
 _textures: "queue.PriorityQueue[tuple[int, float, str]]" = queue.PriorityQueue()   # (those asked for by name first, when, mesh)
@@ -17562,7 +17572,13 @@ def run_texture_remote(mid: str) -> bool:
                                     same=machine_identity("texture", files, args, pipeline.TEXTURE_VERSION), mem_gb=need, hold=True)
         try:
             if texrepack.stamp(glb) != stamp:
-                raise RuntimeError("its mesh changed while it was textured again (its textures packed tighter?), so what came back wasn't used")
+                st["changed"] = st.get("changed", 0) + 1
+                if st["changed"] <= TEXTURE_CHANGED_TRIES:     # from its mesh as it is now: what was asked for still wanted
+                    log("its mesh changed while it was textured again (its textures packed tighter?), so what came back "
+                        "wasn't used: textured again from it as it is now")
+                    st.update(status="queued", step=None, frac=0.0, error="its mesh changed meanwhile: textured again")
+                    return True
+                raise RuntimeError(f"its mesh changed while it was textured again, {st['changed']} times, so what came back wasn't used")
             new, order = textureagain.checked(mesh_dir, back / "out")
             textured_again(mid, new, back / "out" / textureagain.TEXTURE_FILE, log, order)
         finally:     # kept till here: a restart before it's in place takes it up again (the job's held), not texturing it again

@@ -5,6 +5,7 @@ meanwhile. Offline: the machine is remote_job.clean_task() run here on what it w
 import contextlib
 import io
 import json
+import os
 import pathlib
 import shutil
 import struct
@@ -96,6 +97,17 @@ meshclean.too_big = lambda path: "800 faces would need ~9 GB, and 3 GB is free" 
 # ---- its first cleanup: queued for a machine, not worked out here; put in place once back
 server.clean_mesh(MID, print)
 assert meshclean.load(d) is None and server._cleans.get_nowait() == MID and server._clean_busy == {MID}
+# its mesh changed while the machine worked (its textures packed tighter, say): worked out again from it as it is now
+machine_task = task
+def changing(*a, **kw):
+    got = machine_task(*a, **kw)
+    os.utime(d / "mesh.glb", ns=(5, 5))
+    return got
+server.MACHINES.task = changing
+assert server.run_clean(MID) is True and meshclean.load(d) is None
+assert "worked out again from it as it is now" in (d / "cleanup.log").read_text()
+server.MACHINES.task = task
+del sent[:]
 assert server.run_clean(MID) is False
 s = sent[-1]
 assert (s["kind"], s["files"], s["args"]["op"], s["version"]) == ("clean", ["mesh/mesh.glb"], "clean", server.CLEAN_SCRIPT), s

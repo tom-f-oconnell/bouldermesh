@@ -153,7 +153,8 @@ def task(kind, files, args, label, log, tracker=None, version=None, take_within=
     if machine["mode"] == "changed":       # its textures were packed tighter meanwhile, say
         glb = files["mesh/mesh.glb"]
         write_glb(glb, SQUARE, [[0, 1, 2], [1, 3, 2]])
-        os.utime(glb, ns=(1, 1))
+        machine["changes"] = machine.get("changes", 0) + 1
+        os.utime(glb, ns=(machine["changes"], machine["changes"]))
     return {"mesh": "", "files": sorted(f.name for f in out.iterdir())}, out.parent
 
 
@@ -233,6 +234,9 @@ for mode, why in (("moved", "aren't the mesh's own"), ("notpicture", "isn't a pi
     d = mesh(mid)
     before = (d / "mesh.glb").read_bytes()
     machine["mode"] = mode
+    for _ in range(server.TEXTURE_CHANGED_TRIES if mode == "changed" else 0):      # textured again from it as it is now
+        assert server.run_texture_remote(mid) is True, mode
+        assert server._texture_again_state[mid]["status"] == "queued" and "textured again from it as it is now" in (d / "texture-again.log").read_text()
     assert server.run_texture_remote(mid) is False, mode
     st = server._texture_again_state[mid]
     assert st["status"] == "failed" and why in st["error"], (mode, st)

@@ -137,6 +137,11 @@ assert not server.run_repack("aaaaaaaaaaaa") and len(sent) == 1, "packed already
 print("packing a new mesh OK")
 
 # no machine: waits, to be tried again; a failure: not tried again by itself until its mesh changes
+n = len(sent)
+server._texturing_again.add("bbbbbbbbbbbb")      # its textures to be made anew: waits for that, nothing sent
+assert server.run_repack("bbbbbbbbbbbb") is True and len(sent) == n and server._repack_state["bbbbbbbbbbbb"]["status"] == "waiting for its texturing"
+assert server.run_repack("bbbbbbbbbbbb") is True and (small / "texrepack.log").read_text().count("waiting while it's textured again") == 1
+server._texturing_again.discard("bbbbbbbbbbbb")
 machine["mode"] = "away"
 assert server.run_repack("bbbbbbbbbbbb") is True and server._repack_state["bbbbbbbbbbbb"]["status"] == "queued"
 assert not (small / "texture-before").exists()
