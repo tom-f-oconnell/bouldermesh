@@ -241,12 +241,8 @@ def ply_room(path: Path, more_per_face: int = 0) -> None:
     here: a capture whose texturing failed kept a mesh.ply of 25M faces, read at every start by the pictures' and the
     lines' threads, and the 4 GB server ran out of memory every ~75 s (Dec 4)."""
     import meshclean
-    free = meshclean.memory_free()
-    if free is None:
-        return
-    need = path.stat().st_size + ply_faces(path) * (meshclean.BYTES_PER_FACE + more_per_face)
-    if need > 0.8 * free:
-        why = f"{ply_faces(path) / 1e6:.1f}M faces would need ~{need / 2**30:.1f} GB, and {free / 2**30:.1f} GB is free"
+    faces = ply_faces(path)
+    if why := meshclean.room(path.stat().st_size + faces * (meshclean.BYTES_PER_FACE + more_per_face), faces):
         raise MemoryError(f"{path.name} is too big to read here: {why}")
 
 

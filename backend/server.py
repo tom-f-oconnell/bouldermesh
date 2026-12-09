@@ -26795,6 +26795,8 @@ def too_big_here(path: Path, why: str) -> None:
 
 
 meshclean.on_too_big = too_big_here
+# any one read of a mesh here takes at most this much, whatever's free: bigger ones are left to machines, or undone
+meshclean.READ_MOST = int(float(os.environ.get("BIG_READ_MOST_GB") or 1) * 2**30)
 
 
 def want_skipped() -> dict:

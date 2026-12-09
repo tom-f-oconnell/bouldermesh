@@ -404,9 +404,9 @@ def read_mesh(mesh_dir: Path, lean: bool = False):
     if path is None:
         raise ValueError("it has no mesh file")
     if lean:
-        free, need = meshclean.memory_free(), path.stat().st_size + meshclean.faces_in(path) * LEAN_BYTES
-        if free is not None and need > 0.8 * free:
-            raise MemoryError(f"{path.name} is too big to read here: ~{need / 2**30:.1f} GB, and {free / 2**30:.1f} GB is free")
+        faces = meshclean.faces_in(path)
+        if why := meshclean.room(path.stat().st_size + faces * LEAN_BYTES, faces):
+            raise MemoryError(f"{path.name} is too big to read here: {why}")
     j, bufs = meshclean._read_glb(path, check=not lean)
     P, I, _ = meshclean._geometry(j, bufs)
     del j, bufs

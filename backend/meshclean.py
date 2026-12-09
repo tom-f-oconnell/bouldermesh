@@ -52,6 +52,11 @@ MEND_NEAR = 0.05     # a corner this share of the median edge from a shown one i
 MEND_SHARE = 0.5     # and a piece whose corners are this share or more so is part of that surface
 on_too_big: Callable[[Path, str], None] | None = None     # told of each GLB refused by check_room(): the path, and why
 BYTES_PER_FACE = 300  # what finding a mesh's pieces needs at its peak, measured, besides the GLB read whole
+READ_MOST: int | None = None  # bytes: the most one read may need (room()), whatever's free; the server sets it, machines don't
+CLAIM_OVER = 200 * 2**20     # bytes: a read needing this much or more is claimed (room()) for CLAIM_FOR seconds
+CLAIM_FOR = 120
+_claims: list[tuple[float, int]] = []     # (until, bytes) of the reads room() let through lately
+_claims_lock = threading.Lock()
 _DTYPES = {5126: "<f4", 5125: "<u4", 5123: "<u2", 5121: "u1"}
 _COMPONENTS = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
 
@@ -125,21 +130,39 @@ def memory_free() -> int | None:
     return free
 
 
-def too_big(path: Path) -> str | None:
-    """Why a GLB is too big to find its pieces here without running out of memory, or None if it isn't."""
+def room(need: int, faces: int, claim: bool = True) -> str | None:
+    """Why a read needing `need` bytes (of a mesh of `faces` faces) can't be done here now, or None if it can: over
+    READ_MOST, or over 0.8 of the memory free less what the reads let through in the last CLAIM_FOR seconds claimed.
+    A big one let through is claimed in turn, so that two big reads don't each find room in the same free memory (Dec 8,
+    2026: each step checked on its own, and the 3.7 GB server was killed again and again). The claim isn't given back
+    when the read is done: the memory it took is then no longer free, so counting both errs on the side of room."""
+    said = f"{faces / 1e6:.1f}M faces would need ~{need / 2**30:.1f} GB"
+    if READ_MOST is not None and need > READ_MOST:
+        return f"{said}, over the {READ_MOST / 2**30:.1f} GB any one read may take here"
     free = memory_free()
     if free is None:
         return None
-    faces = faces_in(path)
-    need = path.stat().st_size + faces * BYTES_PER_FACE
-    if need > 0.8 * free:
-        return f"{faces / 1e6:.1f}M faces would need ~{need / 2**30:.1f} GB, and {free / 2**30:.1f} GB is free"
+    with _claims_lock:
+        now = time.monotonic()
+        _claims[:] = [c for c in _claims if c[0] > now]
+        claimed = sum(b for _, b in _claims)
+        if need > 0.8 * (free - claimed):
+            return f"{said}, and {free / 2**30:.1f} GB is free" + (f", {claimed / 2**30:.1f} GB of it claimed by reads just begun" if claimed else "")
+        if claim and need >= CLAIM_OVER:
+            _claims.append((now + CLAIM_FOR, need))
     return None
+
+
+def too_big(path: Path, claim: bool = False) -> str | None:
+    """Why a GLB is too big to find its pieces here without running out of memory (room()), or None if it isn't.
+    claim: as room()'s, for a caller about to read it (check_room()); a question of where to do a step claims nothing."""
+    faces = faces_in(path)
+    return room(path.stat().st_size + faces * BYTES_PER_FACE, faces, claim)
 
 
 def check_room(path: Path) -> None:
     """Raise MemoryError, telling on_too_big first, if a GLB is too big to read and work on here (too_big())."""
-    if why := too_big(path):
+    if why := too_big(path, claim=True):
         if on_too_big:
             try:
                 on_too_big(path, why)

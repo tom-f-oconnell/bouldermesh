@@ -34,7 +34,10 @@ ALSO = {"seen": ("body", "looking")}
 # cc9d351d820d, 5489af37a00a and 21ae8d5e4a4e are from before meshclean._read_glb() took `check` (9dc4160, Dec 8, 2026),
 # which every step reaches and none passes: that commit left them out, and its deploy set all 2,384 videos' beta to be
 # found again.
-SAME: dict[str, set[str]] = {"found": {"cc9d351d820d"}, "body": {"5489af37a00a"}, "seen": {"@@FIRST@@", "21ae8d5e4a4e"}}
+# faf22e56310c, 30bf379c4864 and 397410434c77 are from before meshclean.room() (Dec 8, 2026): one shared check of
+# room before a big read, on the server with a ceiling; a read it refuses fails, and makes nothing other than before.
+SAME: dict[str, set[str]] = {"found": {"cc9d351d820d", "faf22e56310c"}, "body": {"5489af37a00a", "30bf379c4864"},
+                             "seen": {"@@FIRST@@", "21ae8d5e4a4e", "397410434c77"}}
 _SKIP = ("ctx", "type_comment", "kind")
 
 

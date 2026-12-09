@@ -566,4 +566,27 @@ for nv, nf in ((50, 12), (2000, 800), (5000, 6000), (40000, 30000)):
 chain = np.c_[np.arange(0, 3000), np.arange(1, 3001), np.arange(1, 3001)]     # a long thin strip, the slowest shape to resolve
 assert len(np.unique(meshclean._components(chain, 3001))) == 1
 print("components OK")
+# room(): a ceiling on any one read, and big reads let through claimed for a while, so two don't share the same free memory
+GB = 2**30
+free, now = meshclean.memory_free, [1000.0]
+mono = meshclean.time.monotonic
+meshclean.memory_free = lambda: 3 * GB
+meshclean.time.monotonic = lambda: now[0]
+try:
+    meshclean.READ_MOST = 1 * GB
+    assert "over the 1.0 GB" in meshclean.room(int(1.5 * GB), 4_000_000), "over the ceiling, with 3 GB free"
+    assert meshclean.room(int(0.5 * GB), 1_000_000, claim=False) is None and not meshclean._claims, "a question claims nothing"
+    assert meshclean.room(int(0.9 * GB), 2_000_000) is None and len(meshclean._claims) == 1
+    assert meshclean.room(int(0.9 * GB), 2_000_000) is None, "3 GB less 0.9 still fits another"
+    why = meshclean.room(1 * GB, 2_000_000)     # 0.8 of (3 GB less the 1.8 claimed) is under 1 GB
+    assert why and "claimed by reads just begun" in why, why
+    assert meshclean.room(10 * 2**20, 1000) is None and len(meshclean._claims) == 2, "small reads go, unclaimed"
+    now[0] += meshclean.CLAIM_FOR + 1
+    assert meshclean.room(int(0.9 * GB), 2_000_000) is None, "claims lapse"
+    meshclean.READ_MOST = None
+    assert meshclean.room(int(1.5 * GB), 4_000_000) is None, "no ceiling on a machine"
+finally:
+    meshclean.memory_free, meshclean.time.monotonic, meshclean.READ_MOST = free, mono, None
+    meshclean._claims.clear()
+print("room OK")
 print("ALL MESH CLEANUP TESTS PASSED")
