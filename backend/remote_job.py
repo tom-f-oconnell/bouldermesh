@@ -750,7 +750,8 @@ def main() -> int:
             try:
                 mesh, demo = pipeline.reconstruct(a.job / "photos", a.job / "work", a.job / "out", log, a.gpu, internet=a.internet,
                                                   tracker=PrintedTracker(pipeline.steps()),
-                                                  add_to=kept if kept.is_dir() and not cameras else None, kept=kept if cameras else None)
+                                                  add_to=kept if kept.is_dir() and not cameras else None, kept=kept if cameras else None,
+                                                  carry=given.get("carry") if isinstance(given.get("carry"), list) else None)
             except Exception as e:  # killed for memory: for a machine with more, with what's done, where one's been about
                 need = e.need_gb if isinstance(e, pipeline.NeedsMoreMemory) else pipeline.bigger_elsewhere(e)
                 if not need:

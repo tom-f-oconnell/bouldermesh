@@ -1,0 +1,50 @@
+{
+ "2fdd39267af9": {
+  "before": "861908ba21c8",
+  "absent": 0.253
+ },
+ "446168999779": {
+  "before": "9634f2a74bd8",
+  "absent": 0.062
+ },
+ "5f65b7de61a4": {
+  "before": "0970a161ea23",
+  "absent": 0.226
+ },
+ "b8d8555fbfd7": {
+  "before": "88b1bcf33c59",
+  "absent": 0.082
+ },
+ "bd8775823b8a": {
+  "before": "47fdec0ac0ae",
+  "absent": 0.068
+ },
+ "c1db65bcf4e1": {
+  "before": "f6dad8a6bbb8",
+  "absent": 0.085
+ },
+ "eb199a55d8a2": {
+  "before": "1a3c2970399f",
+  "absent": 0.173
+ },
+ "334ea9a5decf": {
+  "before": "345bd4428f9b",
+  "absent": 0.094
+ },
+ "4d20e755a2d6": {
+  "before": "bf271307ff2c",
+  "absent": 0.05
+ },
+ "8453e9662970": {
+  "before": "fe355c167094",
+  "absent": 0.055
+ },
+ "52bb12db4c0b": {
+  "before": "be940b065735",
+  "absent": 0.015
+ },
+ "e971d15d7703": {
+  "before": "5e7551da25a3",
+  "absent": 0.05
+ }
+}

@@ -8,6 +8,9 @@ An add gives way to a full re-solve (resolve_due()) when the model would grow by
 solve, when under half of 6 or more new photos linked to it can be placed, when photos joined to it by verified matches
 are left out (a quarter as many as it places), or when the model passed its own check before and fails it with the new photos. Each decision is
 kept beside the new mesh (ADD_FILE), with the measure it was taken on, for the admin page to count and tune by.
+The full solve then stands only if it places nine in ten of the photos the mesh placed; else the add does, with the
+mesh's cameras as they were (pipeline._resolve_or_add(); not where the add's model failed its check): a solve of
+everything keeps its largest model whatever is in it, and has left a mesh's own photos out of one made again with more.
 
     add(kept, images, masks, work, log)      the add, into work/ as the pipeline would have left its placing; or Resolve
 """
@@ -342,7 +345,12 @@ def add(kept_mesh: Path, unpacked: Path, images: Path, masks: Path | None, work:
               "left": len(left), "old_lost": sorted(was - now), "solve_placed": at_solve, "decision": decision,
               "seconds": {**seconds, "all": round(time.time() - t0, 1)}}
     if decision["due"]:
-        shutil.rmtree(out, ignore_errors=True)
-        raise Resolve({**record, "kind": "resolve", "why": decision["why"]})
+        # but where it fails its own check, the model is sound: the mesh's cameras as they were, and what joined them. Left
+        # in place, for its caller to fall back on if the full solve doesn't keep the mesh's cameras
+        # (pipeline._resolve_or_add())
+        sound = decision["gate"] != "check"
+        if not sound:
+            shutil.rmtree(out, ignore_errors=True)
+        raise Resolve({**record, "kind": "resolve", "why": decision["why"], **({"kept": True} if sound else {})})
     log(f"added {len(placed)} of {len(new)} photo(s): {len(now)} placed in all, {len(left)} left out; {decision['why']}")
     return record

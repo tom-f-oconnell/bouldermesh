@@ -1240,6 +1240,16 @@ at 2.5x the density, and looks like real rock.
 "Main" is only the piece with the most faces, which nothing checks is the boulder in question. And the
 rule can hide real rock: the piece beside White Rastafarian looks real, at 7x sparser than the main one.
 
+**Pieces the mesh before showed (2026-12-09).** The rule is against the main piece, and more photos of the main piece
+raise its faces and its density, so a mesh made again with more hid real surface its older version showed (Johnny
+can't lead: two pieces, 5% of its old surface). Judging pieces instead by their triangles' size in the pixels of the
+photo that sees them largest was measured and left: far scenery is as fine in its photos as the rock, and under 10 px
+with 2,000 faces would show pieces in 71 of 140 meshes, a median 20% of the main piece's area and up to 6 times it.
+So a new mesh shows the pieces its rule hid that the mesh before showed: half or more of a piece's area within 1% of
+the mesh's size of the older shown surface, the two lined up by their cameras (`lostsurface.compare(show=True)`). Not
+a piece hidden by hand. Meshes made before this have theirs shown once at a start, from a list made on hal from every
+older version (`backend/shown_before.json`: 5 meshes).
+
 So it's a step on top of the mesh rather than a change to it: which pieces are hidden is kept beside the
 mesh's files, can be edited piece by piece, and can be deleted. It costs at most 3 MB and 2 s per mesh.
 The list of faces is what the viewer needs to hide pieces without working them out itself. A cleaned
@@ -1677,6 +1687,37 @@ visitors may see count (not `withheld_projects()`); one added to a climb's harve
   capture's mesh's climbs' harvested photos it lacks (`unfed()`), and a boulder's or pool's uploads' and captures' own
   photos it didn't pool (`contributions_unpooled()`), which `pooled_same()` checks too. No `MESH_RULES` raise: meshes
   pooled before Dec 7 with no contributions to take aren't touched.
+
+## A mesh made again keeps what it had (Dec 9, 2026)
+
+Meshes made again with more photos came out with less surface: Vanishing Point Boulder lost three quarters of it,
+Johnny can't lead and TB1 patches. `experiments/lostsurface/` has the measurements; three causes, each with its fix.
+
+| Cause | What was measured | What's done |
+|---|---|---|
+| Every remake placed all the photos again, and kept the largest model whatever was in it | 3 of 1,103 meshes were made by adding; 18 current meshes place under 75% of the photos an older version placed; Vanishing Point's kept 2 of 24 | New photos are added to the current mesh's model by default (`server.add_default()`); a pool keeps the photos its mesh placed (`hold_placed()`); a full solve a gate asks for stands only if it places 90% of them, else the add does (`pipeline._resolve_or_add()`) |
+| OpenMVS's fusion drops points when photos are added: depth maps over 1% of depth apart knock each other out | Johnny, 207 frames added to 78 photos, same cameras: 2.5% of faces, 12.9% of surface gone | The mesh before's dense cloud is carried over (`backend/densecloud.py`): its points where the new cloud has none within 4 times its spacing, less those two or more new photos see past. 0.11% of faces gone |
+| The cleanup rule is against the main piece, which more photos make denser | Johnny: over half of the old surface not shown is in the file, hidden | Pieces the mesh before showed are shown (above, *Stray pieces and sheets*) |
+
+**Judging a remake.** `keep_better` went by faces (under half: kept aside), which a mesh with more photos passes while
+lacking a tenth of the old one. Now: the photos the mesh before placed that this one places (90%, of those it was
+given), then the surface (`backend/lostsurface.py`): 100,000 points of the older mesh's shown faces, taken to the newer
+mesh's world by the cameras both placed (`camalign.py`: their rotations agree on one, their spacing gives the scale;
+then a trimmed ICP that may change the scale by a tenth), counted lost with none of the newer shown surface within 3%
+of the mesh's size. Over 5%, the newer one is kept aside. It can't be told with under 3 shared cameras that agree, or
+cameras placed over 15% of their spread apart: then faces decide, as before. It reads the GLBs through a memory map,
+some 15 to 35 s a pair.
+
+**Kept clouds' cost.** About 12 bytes a point (points in order of place, bytes in planes, zlib), 139 MB for Johnny's
+11 million. They're offloaded to the backup with the features, and asked
+back with them. A mesh made before this has none: the photos it placed are densified again alone, with the new
+cameras (2 min for Johnny's 78), which needs 90% of them placed. A machine on an older image neither keeps nor carries.
+
+**The list to make again.** Ten current meshes place an older version's photos and lack 5 to 25% of its surface, by
+the census; with Johnny can't lead and The Falcon, seen by eye, twelve (`backend/lost_before.json`, the tier *Restore lost surface*: from their cameras, the older version's points carried
+over). Those that lost the older version's cameras aren't in it (nor TB1, whose cameras were placed again a little off): no
+remake from the current mesh brings those back. For them the older version is made current from the mesh's Versions,
+where it's the better of the two by eye, and its new photos then added to it, its cameras as they were.
 
 ## Old meshes, made again (`queue_old()`, `retire_covered()`)
 

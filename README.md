@@ -271,10 +271,14 @@ again.
 - *Don't mesh a boulder again from the same photos*: a boulder whose current mesh was made from the photos its climbs'
   harvests hold now isn't meshed again when one of its climbs comes round again (as after a restart interrupted it); that
   climb is done with the boulder's mesh. New photos, or a new climb on it, still mesh it again, as does *Rebuild*.
-- *Keep the mesh before when a rebuild places fewer of the same photos, or has under half its faces*: COLMAP can place
+- *Keep the mesh before when a rebuild places fewer of the same photos, or lacks what it had*: COLMAP can place
   fewer photos of the same set from one run to the next. When a rebuild had every photo the mesh before placed and
-  places fewer, or has under half the faces the mesh before has (one OpenMVS cropped, say), the mesh before stays the
-  current one, and the new one is kept as an older version of it. Neither holds back a mesh made under newer rules. Rebuilds
+  places fewer, the mesh before stays the current one, and the new one is kept as an older version of it. So it does
+  when the rebuild places under 90% of the photos the mesh before placed, of those it was given (a solve of everything
+  keeps its largest model, whatever is in it), or lacks over 5% of the mesh before's shown surface (`backend/lostsurface.py`:
+  the two lined up by the cameras both placed, each mesh's `lost-surface.json` saying what was found); where the surfaces
+  can't be compared, when it has under half the faces. Pieces the cleanup rule hid that the mesh before showed are shown
+  first. None of this holds back a mesh made under newer rules. Rebuilds
   outside areas (Reconstruct, Retry, uploads) always do this; a version kept aside is made current from its mesh's Versions.
 - *When COLMAP places under 75% of the photos, try 0 more seeds, keeping the best*: within one meshing, COLMAP's placing
   of the photos can be tried again with another random seed (a minute or so for most, much more for big boulders) while
@@ -394,14 +398,27 @@ Results (each run's tool time, photos placed, faces, its check, and whether it w
 each test's folder in `data/abtests/` keeps both meshes, their logs and `summary.json`. Machines do them from script
 version 30 on.
 
-**Adding photos to a model.** *Add new photos* on the admin page adds the photos a mesh wasn't made from to its model
+**Adding photos to a model.** A mesh made again with photos it wasn't made from has them added to its model, its
+cameras as they were, whatever asked for it (since Dec 9, 2026; before, only *Add new photos* on the admin page did,
+and every other remake placed all the photos again): not an old mesh, one a tier would place again, one whose own
+photos changed, or an area's *Rebuild all* (every photo placed again). A pool's photos keep those its mesh
+placed when its climbs' harvests no longer have them. The dense cloud is carried over too (`backend/densecloud.py`):
+each mesh keeps the cloud it was made from (`dense-cloud.bin`, about 12 bytes a point, offloaded with its features),
+and the next is given its points wherever the new cloud has none near, less those its new photos see past
+(`dense-carry.json` says how many), since OpenMVS's fusion of more photos drops surface fewer photos gave.
+*Restore lost surface* on the admin page makes again, from their cameras, the twelve meshes found lacking surface an
+older version had though they place its photos (`backend/lost_before.json`), with that version's photos densified
+alone for the points to carry.
+
+*Add new photos* on the admin page adds the photos a mesh wasn't made from to its model
 (backend/incremental.py, through [pycolmap](https://github.com/colmap/colmap/tree/main/src/pycolmap) 4.2.1 in the machines' image), rather than placing every photo again: the new
 photos' features made as the mesh's were, matched with every photo, registered with the model's cameras and lenses held
 and refined alone, then levelled, sized and meshed as any mesh is. Only meshes that kept their features (since pipeline
 version 2) can be; others are remade whole. It gives way to a full re-solve when the model would grow by more than half
 since its last full solve, when under half of 6 or more new photos linked to it can be placed, when photos joined to it
 by verified matches are left out that weren't at its last full solve, or when it passed its own check and fails it with
-them. Each new mesh keeps `add.json` saying which happened, and for a re-solve the gate and what it measured; the admin
+them. The full solve then stands only if it places 90% of the photos the mesh placed; else the add does (unless its
+model failed its check), the solve set aside. Each new mesh keeps `add.json` saying which happened, and for a re-solve the gate and what it measured; the admin
 page counts them, with the latest re-solves. In a job's timings, an add is the step *Add photos to its model*, and the
 features-to-rest steps have no time; a re-solve has both. Machines take adds from script version 29 on.
 
@@ -2130,6 +2147,9 @@ gets every optional check ([xatlas](https://github.com/mworchel/xatlas-python) p
     python3 tests/test_terrain.py     # offline: elevation squares, with stand-ins for USGS's and IGN's services
     python3 tests/test_skyline.py     # offline: facing from a made-up skyline, and each way it gives up early
     python3 tests/test_incremental.py # offline: adding photos to a kept model: the re-solve gates, the pipeline's side
+    python3 tests/test_add_default.py # offline: which remakes add to the current mesh, pools keeping placed photos, the solve or the add
+    python3 tests/test_densecloud.py  # offline: a mesh's dense cloud kept and carried over to its remake
+    python3 tests/test_lostsurface.py # offline: what a remake lacks of the mesh before's surface, pieces shown again
     python3 tests/test_whole.py       # offline: harvesting or meshing a climb again with its boulder or group
     python3 tests/test_abtest.py      # offline: A/B tests of COLMAP 3.9.1 against 4.2.1: options, a machine's job, the queue
     python3 tests/test_video_holds.py # offline: boulders and climbs held up by videos, the phone told, a boulder at a time, harvests before beta

@@ -2631,6 +2631,11 @@ m2 = server.run_reconstruct(kept)      # kept aside by default
 assert current() == m1 and server.q("SELECT replaced_by FROM meshes WHERE id=?", m2, one=True)["replaced_by"] == m1, "the one before stays"
 assert "fewer than the 4 mesh" in server.read_log(kept) and not server.q("SELECT replaced_by FROM meshes WHERE id=?", m1, one=True)["replaced_by"]
 (server.PROJECTS / kept / "photos" / "d.jpg").unlink()      # not the same photos: one the mesh before placed is gone
+m3 = server.run_reconstruct(kept, keep_better=True)         # but of the three it placed that this was given, it places two
+assert current() == m1 and server.q("SELECT replaced_by FROM meshes WHERE id=?", m3, one=True)["replaced_by"] == m1, \
+    "under 90% of the photos the mesh before placed, of those given: the one before stays (lost_placed())"
+assert f"this places 2 of the 3 photos mesh {m1} placed that it was given" in server.read_log(kept)
+placing[:] = "abc"
 m3 = server.run_reconstruct(kept, keep_better=True)
 assert current() == m3 and server.q("SELECT replaced_by FROM meshes WHERE id=?", m1, one=True)["replaced_by"] == m3
 placing[:] = "a"

@@ -24,6 +24,8 @@ import time
 from pathlib import Path
 from typing import Callable
 
+import camalign
+import densecloud
 import diagnostics
 import gputurn
 import siftmem
@@ -1108,6 +1110,114 @@ def _upright(model: Path, images: Path, work: Path, log: Log, tracker: Tracker) 
         return model
 
 
+CARRY_RESIDUAL = 0.02   # cameras placed over this share of their spread from where the cloud before's were: not carried by them
+CARRY_SHARE = 0.9       # of the photos the mesh before placed, how many this must place for theirs to be densified alone
+
+
+def _densify_alone(names: list[str], dense: Path, work: Path, densify: list[str], log: Log, use_gpu: bool) -> "densecloud.Cloud | None":
+    """The dense cloud of these photos alone, as they're placed now: what a mesh of them would have been made from, where
+    its own cloud wasn't kept (meshes from before clouds were). In work/alone, removed after; None if it comes to none."""
+    aside = work / "alone"
+    shutil.rmtree(aside, ignore_errors=True)
+    (aside / "dense" / "sparse").mkdir(parents=True)
+    try:
+        others = aside / "others.txt"
+        others.write_text("\n".join(c["name"] for c in orientation.read_cameras(dense / "sparse") if c["name"] not in set(names)) + "\n")
+        _run([COLMAP, "image_deleter", "--input_path", str(dense / "sparse"), "--output_path", str(aside / "dense" / "sparse"),
+              "--image_names_path", str(others)], work, log)
+        (aside / "dense" / "images").symlink_to((dense / "images").resolve(), target_is_directory=True)
+        import_scene(aside / "dense", aside, log)
+        _densify([str(aside) if a == str(work) else a for a in densify], aside, log, Tracker([]), use_gpu)
+        order = neighbours.order(aside / "scene.mvs", names)
+        if order is None or not (aside / "scene_dense.ply").exists():
+            return None
+        return densecloud.read_ply(aside / "scene_dense.ply", order)
+    finally:
+        shutil.rmtree(aside, ignore_errors=True)
+
+
+def _cloud_before(prior: Path | None, carry: list[str] | None, cams: list[dict], dense: Path, work: Path, densify: list[str],
+                  log: Log, use_gpu: bool) -> tuple["densecloud.Cloud | None", dict | None, str]:
+    """The dense cloud of the mesh this one is made from more photos than, to carry over (densecloud.carry()): (the
+    cloud, what takes its world to this model's, how it was had).
+
+    The one kept with that mesh (prior: its folder, or what a machine was sent of it), where its cameras are placed here
+    as they were there, to CARRY_RESIDUAL; else, where this places CARRY_SHARE of the photos it placed (carry, or its
+    kept model's) and more besides, those photos densified again alone (_densify_alone()), as they're placed now.
+    """
+    before, was = carry, None
+    kept_model = work / "kept" / "model"      # its kept reconstruction, taken out by _add_photos() or _use_kept()
+    if prior is not None and not kept_model.is_dir():
+        reconstruction.unpack(prior, work / "kept")
+    if kept_model.is_dir():
+        was = orientation.read_cameras(kept_model)
+        before = before or [c["name"] for c in was]
+    now = {c["name"] for c in cams}
+    shared = sorted(set(before or []) & now)
+    if not before or len(shared) == len(now):       # no photos but that mesh's: nothing was added to it
+        return None, None, "none"
+    if was is not None and not carry and (prior / densecloud.FILE).is_file():
+        T = camalign.similarity(camalign.cameras(was), camalign.cameras(cams))
+        if T is not None and T["residual"] is not None and T["residual"] <= CARRY_RESIDUAL:
+            return densecloud.load(prior / densecloud.FILE), T, "kept"
+        log("its cloud before isn't carried over as kept: " + ("too few of its cameras are placed here" if T is None else
+            f"its cameras are placed {T['residual']:.1%} of their spread from where they were"))
+    if len(shared) < max(MIN_REGISTERED, CARRY_SHARE * len(set(before))):
+        return None, None, "none"
+    log(f"no cloud was kept of the mesh of {len(shared)} of these {len(now)} photos: densifying those alone, to carry its points over")
+    return _densify_alone(shared, dense, work, densify, log, use_gpu), None, "densified alone"
+
+
+def _carry_cloud(prior: Path | None, carry: list[str] | None, dense: Path, work: Path, densify: list[str], log: Log,
+                 tracker: Tracker, use_gpu: bool) -> None:
+    """Between densifying and meshing: the points of the mesh before's dense cloud that this one has none near are added
+    to it (densecloud.py), so that photos added to a mesh don't take surface away from it; and the cloud the mesh is
+    made from is kept (work/densecloud.FILE, then beside the mesh) for the next. Only costs that if it fails."""
+    ply = work / "scene_dense.ply"
+    try:
+        cams = orientation.read_cameras(dense / "sparse")
+        names = neighbours.order(work / "scene.mvs", [c["name"] for c in cams])
+        if names is None:
+            log("its dense cloud isn't kept or added to: its scene doesn't have each photo once")
+            return
+        new = densecloud.read_ply(ply, names)
+    except Cancelled:
+        raise
+    except Exception as e:  # noqa: BLE001
+        log(f"its dense cloud couldn't be read to keep or add to ({type(e).__name__}: {e})")
+        return
+    if prior is not None or carry:
+        try:
+            tracker.update("dense", 0.99, "carrying over the cloud before")
+            old, T, how = _cloud_before(prior, carry, cams, dense, work, densify, log, use_gpu)
+            (work / densecloud.RECORD).write_text(json.dumps({"from": how, "carried": 0}))      # looked for, whatever was found
+            if old is not None:
+                more, report = densecloud.carry(new, old, T, cams, threads=cpu_budget() or 1)
+                report["from"] = how
+                densecloud.append_ply(ply, more)
+                new = densecloud.merged(new, more)
+                (work / densecloud.RECORD).write_text(json.dumps(report))
+                log(f"carried over {report['carried']:,} of the {report['old']:,} points of the cloud before ({how}), where this "
+                    f"one's {report['new']:,} had none within {report['radius']:.4g}" +
+                    (f"; {report['gone']:,} left out as its new photos see past them" if report["gone"] else "") +
+                    (f"; {report['unseen']:,} of photos it hasn't" if report["unseen"] else ""))
+        except Cancelled:
+            raise
+        except Exception as e:  # noqa: BLE001 - then it's meshed from its own cloud alone, as before
+            log(f"carrying over the cloud before failed ({type(e).__name__}: {e}): meshed from its own alone")
+    try:
+        densecloud.save(work / densecloud.FILE, new)
+    except Exception as e:  # noqa: BLE001
+        log(f"keeping its dense cloud failed ({type(e).__name__}: {e})")
+
+
+def _keep_cloud(work: Path, out_dir: Path) -> None:
+    """The cloud the mesh was made from, and what it took from the one before, beside the mesh."""
+    for name in (densecloud.FILE, densecloud.RECORD):
+        if (work / name).exists():
+            shutil.copyfile(work / name, out_dir / name)
+
+
 def _add_photos(add_to: Path, images: Path, masks: Path | None, work: Path, log: Log, tracker: Tracker, use_gpu: bool) -> dict | None:
     """Add the photos a mesh's model lacks to it (incremental.add()), leaving work/ as placing them all would have, with
     its steps up to the rest step marked done. None where that can't be done here (no pycolmap, no kept model or
@@ -1128,6 +1238,17 @@ def _add_photos(add_to: Path, images: Path, masks: Path | None, work: Path, log:
     except incremental.Resolve as e:
         log(f"FULL RE-SOLVE: {e}")
         (work / incremental.ADD_FILE).write_text(json.dumps(e.info, indent=1))
+        if e.info.get("kept") and (work / "sparse" / "0").is_dir():     # sound (it passed its check): kept, for _resolve_or_add()
+            aside = work / ADD_ASIDE
+            shutil.rmtree(aside, ignore_errors=True)
+            aside.mkdir()
+            for f in [*work.glob("database.db*"), work / "sparse"]:
+                f.rename(aside / f.name)
+            build = json.loads((unpacked / "build.json").read_text())
+            (aside / EXTRACT_FILE).write_text(json.dumps(build.get("extract") or {}))
+            (aside / MAPPER_FILE).write_text(json.dumps({"mapper": "add", "to": add_to.name, "colmap": colmap_build(), "before": build.get("mapper"),
+                                                         "why": "photos added to its model, as the full solve asked for instead "
+                                                                "didn't place the photos it had"}, indent=1))
     except incremental.Unavailable as e:
         log(f"photos can't be added to its model here ({e}): placing every photo")
         (work / incremental.ADD_FILE).write_text(json.dumps({"kind": "unavailable", "to": add_to.name, "why": str(e)}, indent=1))
@@ -1149,6 +1270,49 @@ def _add_photos(add_to: Path, images: Path, masks: Path | None, work: Path, log:
     for step in ("features", "matching", "mapper", "rest", "sift-judged"):
         _finish(work, step)
     return record
+
+
+ADD_ASIDE = "added"     # in work/: the model photos were added to, where a gate asked for them all to be placed again instead
+
+
+def _resolve_or_add(work: Path, sparse: Path, model: Path | None, registered: int, log: Log) -> tuple[Path | None, int]:
+    """After the full solve an add's gates asked for (incremental.resolve_due()): that solve is kept where it places
+    CARRY_SHARE of the photos the mesh before placed; else the model the photos were added to (set aside by
+    _add_photos()) takes its place, with those cameras as they were, and the full solve goes to work/resolved. A solve
+    of everything keeps the largest model whatever is in it: Vanishing Point Boulder's, with 366 photos more, kept 2 of
+    the mesh before's 24 cameras, and a quarter of its surface (Dec 2026)."""
+    aside = work / ADD_ASIDE
+    try:
+        was = {c["name"] for c in orientation.read_cameras(work / "kept" / "model")}
+        now = {c["name"] for c in orientation.read_cameras(model)} if model is not None else set()
+        added = len(orientation.read_cameras(aside / "sparse" / "0"))
+    except (OSError, struct.error) as e:
+        log(f"couldn't tell whether the full solve kept the mesh before's cameras ({type(e).__name__}: {e}): it's kept")
+        shutil.rmtree(aside, ignore_errors=True)
+        return model, registered
+    kept = len(was & now)
+    if was and kept >= CARRY_SHARE * len(was):
+        log(f"the full solve places {kept} of the {len(was)} photos the mesh before placed: kept")
+        shutil.rmtree(aside, ignore_errors=True)
+        return model, registered
+    log(f"the full solve places only {kept} of the {len(was)} photos the mesh before placed ({registered} in all): the model its "
+        f"new photos were added to is kept instead ({added} placed, the mesh before's cameras as they were)")
+    solved = work / "resolved"
+    shutil.rmtree(solved, ignore_errors=True)
+    solved.mkdir()
+    for pattern in PLACING_FILES:
+        for f in work.glob(pattern):
+            f.rename(solved / f.name)
+    for f in aside.iterdir():
+        f.rename(work / f.name)
+    aside.rmdir()
+    try:
+        record = json.loads((work / incremental.ADD_FILE).read_text())
+    except (OSError, ValueError):
+        record = {}
+    (work / incremental.ADD_FILE).write_text(json.dumps({**record, "kind": "add", "resolved": {
+        "placed": registered, "placed_before": kept, "of": len(was), "kept": "add"}}, indent=1))
+    return _largest_model(sparse)
 
 
 def _was_added(work: Path) -> bool:
@@ -2141,9 +2305,12 @@ def _swap_back_placing(work: Path) -> None:
 
 def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log, use_gpu: bool,
                                internet: bool = False, min_registered: int = MIN_REGISTERED, tracker: Tracker | None = None,
-                               add_to: Path | None = None, kept: Path | None = None) -> Path:
+                               add_to: Path | None = None, kept: Path | None = None, carry: list[str] | None = None) -> Path:
     """internet=True tunes COLMAP for unordered photos from many cameras (per-image intrinsics,
     affine-shape SIFT, domain-size pooling, guided matching) - slower but far more tolerant.
+
+    carry: the photos an older mesh of these was made from, where no dense cloud was kept of it: densified alone, and
+    its points carried over (_carry_cloud()), as the cloud kept with add_to's or kept's mesh is.
 
     add_to: a mesh's folder (or its kept reconstruction and features alone) to add the photos it lacks to its model,
     rather than place every photo again (_add_photos()); placed from scratch where it can't be, or a gate says so.
@@ -2305,6 +2472,8 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
                                                   "the CPU's did no better, so the GPU's is kept"),
                    log, gpu=record["gpu"], cpu=cpu, better=record["better"], kept=record["kept"])
     _finish(work, "sift-judged")
+    if (work / ADD_ASIDE).is_dir():     # all placed again as an add's growth asked: that, or the add, by the cameras it keeps
+        model, registered = _resolve_or_add(work, sparse, model, registered, log)
     if not _finished(work, "consistent") and model is not None:
         model, registered = _keep_consistent(db, images, sparse, work, log, tracker, model, registered, n_images,
                                              min_registered, internet)
@@ -2409,11 +2578,11 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
         import_scene(dense, work, log)
         _finish(work, "import")
 
+    densify = ["scene.mvs", "-w", str(work), "--resolution-level", "2", *mask_args, *mvs_threads(),
+               *(["--mask-path", str(dense / "images")] if mask_args else []), *_mvs24(MVS24_DENSIFY)]
     if not _finished(work, "dense"):
         log("== OpenMVS: densify")
         tracker.update("dense")
-        densify = ["scene.mvs", "-w", str(work), "--resolution-level", "2", *mask_args, *mvs_threads(),
-                   *(["--mask-path", str(dense / "images")] if mask_args else []), *_mvs24(MVS24_DENSIFY)]
         if (work / neighbours.FILE).exists():   # an interrupted run's, whose depth maps these go with
             densify += ["--view-neighbors-file", str(work / neighbours.FILE)]
         began = time.time()
@@ -2422,6 +2591,10 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
             _densify_lone(densify, dense, work, log, tracker, use_gpu)
         (work / DENSE_TIME_FILE).write_text(json.dumps({"seconds": round(time.time() - began)}))   # checkpoint.py weighs it
         _finish(work, "dense")
+
+    if not _finished(work, "carry") and (work / "scene_dense.ply").exists():
+        _carry_cloud(add_to if add_to is not None else kept, carry, dense, work, densify, log, tracker, use_gpu)
+        _finish(work, "carry")
 
     if not _finished(work, "mesh"):
         if not (work / "scene_dense.ply").exists():    # densified to no points: OpenMVS writes none, and ReconstructMesh stops
@@ -2466,6 +2639,7 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
                 plain_glb(glb)
                 out_dir.mkdir(parents=True, exist_ok=True)
                 keep_orientation()
+                _keep_cloud(work, out_dir)
                 write_record(work, out_dir, texture_record(dense / "images", mask_args, limbs))
                 if limbs:       # what scale.py would look for again, kept beside the mesh
                     shutil.copyfile(work / "poses" / "poses.json", out_dir / "poses.json")
@@ -2479,6 +2653,7 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
 
     out_dir.mkdir(parents=True, exist_ok=True)
     keep_orientation()
+    _keep_cloud(work, out_dir)
     write_record(work, out_dir, None)
     dst = out_dir / "mesh.ply"
     shutil.copyfile(mesh, dst)    # not its mode: OpenMVS writes PLYs readable only by whoever ran it
@@ -2621,14 +2796,14 @@ def demo_relief(images: Path, out_dir: Path, log: Log, grid: int = 96) -> Path:
 # --------------------------------------------------------------------------
 def reconstruct(images: Path, work: Path, out_dir: Path, log: Log, use_gpu: bool = False,
                 internet: bool = False, tracker: Tracker | None = None, add_to: Path | None = None,
-                kept: Path | None = None) -> tuple[Path, bool]:
-    """Returns (mesh_path, is_demo). internet=True for harvested web photo collections; add_to and kept as
+                kept: Path | None = None, carry: list[str] | None = None) -> tuple[Path, bool]:
+    """Returns (mesh_path, is_demo). internet=True for harvested web photo collections; add_to, kept and carry as
     reconstruct_colmap_openmvs() has them."""
     n = len([p for p in images.iterdir() if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg", ".png")])
     log(f"{n} photo(s) in {images}")
     if real_pipeline_ready():
         return reconstruct_colmap_openmvs(images, work, out_dir, log, use_gpu, internet=internet, tracker=tracker, add_to=add_to,
-                                          kept=kept), False
+                                          kept=kept, carry=carry), False
     missing = [k for k, v in tools_available().items() if not v and k != "TextureMesh"]
     log(f"COLMAP/OpenMVS not found ({', '.join(missing)} missing) - falling back to DEMO mode. "
         "Install them (see Dockerfile) for real photogrammetry.")

@@ -90,6 +90,8 @@ import heading as heading_mod  # noqa: E402
 import skyline as skyline_mod  # noqa: E402
 import terrain as terrain_mod  # noqa: E402
 import meshclean  # noqa: E402
+import lostsurface  # noqa: E402
+import densecloud  # noqa: E402
 import dbconn  # noqa: E402
 import feedback as feedback_mod  # noqa: E402
 import marks as marks_mod  # noqa: E402
@@ -8230,7 +8232,7 @@ _tiers: dict = {"at": 0.0, "report": None}
 # remade by the admin page's buttons at low priority, after old meshes (old_rerun 1) and YouTube's re-searches (2):
 # old_rerun's value for each, the order _claim_old() takes them in
 REMAKE_RANKS = {"pipeline": 3, "new_data": 3, "grouping": 3, "fallback": 4, "roi": 3, "collapsed": 1, "vggt": 3, "clip": 3,
-                "frames": 3, "alone": 3}
+                "frames": 3, "alone": 3, "lost": 3}
 ROI_URGENT_RANK = 1     # a mesh OpenMVS cut over roicrop.URGENT of goes with old meshes
 
 
@@ -8528,7 +8530,8 @@ def mesh_tiers(fresh: bool = False) -> dict:
         print(f"tiers: alone: {type(e).__name__}: {e}", flush=True)
         alone = {"climbs": 0, "carriers": []}
     ids["alone"] = alone["carriers"]
-    report = {"alone": alone["climbs"], "alone_boulders": len(alone["carriers"]), "roi": len(cropped), "roi_urgent": sum(s is not None and s > roicrop.URGENT for s in shares),
+    ids["lost"] = [x["mid"] for x in lost_tier()]
+    report = {"lost": len(ids["lost"]), "alone": alone["climbs"], "alone_boulders": len(alone["carriers"]), "roi": len(cropped), "roi_urgent": sum(s is not None and s > roicrop.URGENT for s in shares),
               "roi_flagged": sum(s is not None and s > roicrop.FLAG for s in shares), "roi_unknown": shares.count(None),
               "roi_replace": len(replace), "collapsed": len(ids["collapsed"]), "vggt": len(ids["vggt"]), "clip": len(ids["clip"]), "clip_waits": clip_waits,
               "frames": len(ids["frames"]), "frames_unchecked": len(framing["unchecked"]), "frames_check": dict(_frames_check),
@@ -8693,12 +8696,25 @@ def queue_remakes(mids: list[str], tier: str, add: bool = False) -> dict:
     return out
 
 
-def queue_kept(mids: list[str], why: str) -> dict:
+LOST_LIST = Path(__file__).resolve().parent / "lost_before.json"     # {mesh: {"before": older version, "absent": share}}
+
+
+def lost_tier() -> list[dict]:
+    """The current meshes that lack surface an older version of them had, though they place its photos (LOST_LIST, from
+    the census of Dec 9, 2026: experiments/lostsurface): [{mid, before, absent}], to be made again from their cameras
+    with that version's points carried over (queue_kept()'s carry). One made again since is another mesh, and no longer
+    in it; from then on lost_surface() judges each remake as it's made."""
+    return [{"mid": mid, **x} for mid, x in (_read_json(LOST_LIST) or {}).items()
+            if q("SELECT 1 FROM meshes WHERE id=? AND replaced_by IS NULL", mid, one=True)]
+
+
+def queue_kept(mids: list[str], why: str, carry: str | None = None) -> dict:
     """Queue these meshes, in this order, to be made again from their cameras as they were (run_kept()), each as a job of
     its project at low priority: taken only once no regular job or area's climb is waiting (take_job()). Left (counted
     apart): one that isn't its project's current mesh, whose project isn't done (busy, or with a job of its own to
     retry) or that's queued already ("busy"), and one that kept no reconstruction ("unkept"). Returns {queued, busy,
-    unkept}."""
+    unkept}. carry: an older version of the mesh, whose photos are densified alone and those points carried over
+    (run_reconstruct()'s carry)."""
     out = {"queued": 0, "busy": 0, "unkept": 0}
     with jobs.mutex:
         waiting = {j.get("mid") for j in jobs.queue if j.get("type") == "from-cameras"}
@@ -8713,7 +8729,8 @@ def queue_kept(mids: list[str], why: str) -> dict:
         else:
             q("UPDATE projects SET status='queued' WHERE id=?", pid, write=True)
             append_log(pid, f"-- queued to be made again from the cameras of mesh {mid}, at low priority: {why}")
-            queue_job({"type": "from-cameras", "pid": pid, "mid": mid, "internet": proj["kind"] in ("harvest", "boulder"), "low": True, "why": why})
+            queue_job({"type": "from-cameras", "pid": pid, "mid": mid, "internet": proj["kind"] in ("harvest", "boulder"), "low": True, "why": why,
+                       **({"carry": carry} if carry else {})})
             out["queued"] += 1
     return out
 
@@ -8743,7 +8760,8 @@ def run_kept(job: dict) -> None:
         kept_cameras(mid, PROJECTS / pid, False, log)       # whether they can be taken, before anything is sent anywhere
         if not job.get("resume"):
             log(f"-- made again from the cameras of mesh {mid} as they were: {job.get('why') or 'asked for'}")
-        made = run_reconstruct(pid, job.get("internet", True), resume=job.get("resume", False), keep_better=True, from_kept=mid)
+        made = run_reconstruct(pid, job.get("internet", True), resume=job.get("resume", False), keep_better=True, from_kept=mid,
+                               carry=job.get("carry"))
     except (KeptUnusable, LostData) as e:
         log(f"not made again from its cameras: {e}" + ("; it needs its photos placed again" if isinstance(e, KeptUnusable) else ""))
         roi_note(mid, kept="unusable" if isinstance(e, KeptUnusable) else "failed", why=str(e))
@@ -9120,6 +9138,99 @@ def fewer_placed(before: str, mid: str, photos: Path) -> tuple[int, int, int] | 
 FEWER_FACES = 0.5
 
 
+# a rebuild that places under this share of the photos the mesh before placed (of those it was still given) leaves that
+# one current (lost_placed()): on Dec 8 a remake of Vanishing Point Boulder with 366 photos more placed 286, 2 of them
+# among the 24 the mesh before placed, and had a quarter of its surface
+PLACED_LEAST = 0.9
+PLACED_GIVEN = 0.5      # given under this share of the photos the mesh before placed, it's a mesh of other photos: not judged by them
+
+
+def lost_placed(before: str, mid: str, photos: Path) -> tuple[int, int] | None:
+    """(how many of the photos mesh before placed mesh mid places too, of how many), if that's under PLACED_LEAST of
+    them; else None. Of the photos mid was given (PLACED_GIVEN of before's, at least: fewer and it isn't judged by
+    them), and as fewer_placed() has it, not those mid's checks dropped as misplaced."""
+    was, now = placed_photos(before), placed_photos(mid)
+    if not was or now is None:
+        return None
+    given, dropped = {f.name for f in photos.iterdir()} if photos.is_dir() else set(), dropped_by_checks(mid)
+    counted = [n for n in was if n in given and n not in dropped]
+    if len(counted) < PLACED_GIVEN * len(was):
+        return None
+    kept = len(set(counted) & set(now))
+    return (kept, len(counted)) if kept < PLACED_LEAST * len(counted) else None
+
+
+def lost_surface(before: str, mid: str, log) -> dict | None:
+    """What mesh mid lacks of mesh before's shown surface (lostsurface.compare()), kept beside mid (lostsurface.FILE) and
+    said in the log; None if it couldn't be looked for. Only costs that if it fails.
+
+    The pieces mid's cleanup rule hid that are surface mesh before showed are shown first (show_pieces()): the rule
+    goes by the main piece's faces and density, which more photos of it raise, so that a mesh made again with more
+    hid real surface its older version showed (two pieces of Johnny can't lead's, 5% of its surface, Dec 2026)."""
+    try:
+        found = lostsurface.compare(MESHES / before, MESHES / mid, show=True)
+        if found.get("show"):
+            found["shown"] = show_pieces(mid, found["show"], f"mesh {before} showed them", log)
+        lostsurface.save(MESHES / mid, found, before)
+    except Exception as e:  # noqa: BLE001 - then it's judged by its faces, as before
+        log(f"what it lacks of mesh {before}'s surface couldn't be looked for ({type(e).__name__}: {e})")
+        return None
+    if "unknown" in found:
+        log(f"what it lacks of mesh {before}'s surface isn't known: {found['unknown']}")
+    else:
+        log(f"of mesh {before}'s shown surface, {found['lost']:.1%} isn't in this one's ({found['absent']:.1%} not in its file at "
+            f"all), by the {found['agree']} of {found['shared']} cameras both placed that agree")
+    return found
+
+
+def show_pieces(mid: str, pieces: list[int], why: str, log) -> list[int]:
+    """Show these pieces of a mesh that its cleanup rule hid (not one hidden by hand since, or no longer a piece), as a
+    change to its cleanup like an editor's: noted, and to put back or undo. Returns those shown."""
+    d = MESHES / mid
+    with _cleanup_lock:
+        rec = meshclean.load(d) or {}
+        back = sorted(set(pieces) & set(rec.get("removed") or []) & set(rec.get("automatic") or []))
+        if not back:
+            return []
+        changing_cleanup(None, mid, d, f"cleanup: {plural(len(back), 'piece')} the rule hid shown ({why})",
+                         lambda: meshclean.set_removed(d, [x for x in rec["removed"] if x not in back]))
+    faces = sum(p["faces"] for p in rec["pieces"] if p["id"] in back)
+    log(f"cleanup: {plural(len(back), 'piece')} the rule hid ({faces:,} faces) shown: {why}")
+    return back
+
+
+SHOWN_BEFORE_LIST = Path(__file__).resolve().parent / "shown_before.json"      # {mesh: {"before": older version, "faces": its faces, "show": [pieces]}}
+SHOWN_BEFORE_DONE = DATA / "shown-before.json"
+
+
+def show_before_existing() -> int:
+    """Once, for the meshes made before lost_surface() did this as they were made: show the pieces their cleanup rule
+    hid that an older version of them showed, from a list worked out away from the server (SHOWN_BEFORE_LIST, by
+    experiments/lostsurface/shown.py from every older version's mesh: the server has neither the room nor most of
+    those files). A mesh is done once (SHOWN_BEFORE_DONE), so that pieces hidden again by hand stay hidden; one
+    replaced since, or whose cleanup isn't of the faces the list saw, is left. How many meshes changed."""
+    todo = _read_json(SHOWN_BEFORE_LIST) or {}
+    done = _read_json(SHOWN_BEFORE_DONE) or {}
+    changed = 0
+    for mid, one in todo.items():
+        if mid in done:
+            continue
+        try:
+            rec = meshclean.load(MESHES / mid) or {}
+            current = q("SELECT 1 FROM meshes WHERE id=? AND replaced_by IS NULL", mid, one=True)
+            shown = (show_pieces(mid, one["show"], f"its older version {one['before']} showed them", lambda line, m=mid: print(f"{m}: {line}", flush=True))
+                     if current and rec.get("faces") == one["faces"] else [])
+            done[mid] = {"at": time.time(), "shown": shown}
+            changed += bool(shown)
+        except Exception as e:  # noqa: BLE001 - tried again at the next start
+            print(f"{mid}: showing the pieces its older version showed failed ({type(e).__name__}: {e})", flush=True)
+    if todo and done != (_read_json(SHOWN_BEFORE_DONE) or {}):
+        tmp = SHOWN_BEFORE_DONE.with_suffix(".partial")
+        tmp.write_text(json.dumps(done))
+        tmp.replace(SHOWN_BEFORE_DONE)
+    return changed
+
+
 def mesh_faces(mid: str) -> int | None:
     """How many faces a mesh has: from its GLB's header, else as its cleanup recorded them (its GLB offloaded)."""
     return timings_mod.face_count(MESHES / mid) or (_read_json(MESHES / mid / "cleanup.json") or {}).get("faces")
@@ -9187,6 +9298,82 @@ def kept_cameras(mid: str, pdir: Path, remote: bool, log) -> Path:
     kept.mkdir()
     shutil.copyfile(d / reconstruction.FILE, kept / reconstruction.FILE)
     return kept
+
+
+def add_default(pid: str, inputs: dict | None, log, to: str | None = None) -> str | None:
+    """The mesh a project's new photos are added to where nothing says (run_reconstruct()): its current one (or to: the
+    mesh a capture was taken to add to, whose photos have joined it, merge_capture()), with its cameras held
+    (incremental.py), so that a mesh made again with more photos keeps what it had. Until Dec 2026 only
+    the admin page's remakes for new photos did; every other one placed all the photos again, and kept the largest model
+    whatever it had of the mesh before's (Vanishing Point Boulder's kept 2 of 24 cameras).
+
+    None, and every photo is placed, where the mesh is old, a demo, or one a tier would have placed again (an older
+    pipeline, the CPU's SIFT unjudged, VGGT needed and not run, photos placed collapsed); where a photo it placed isn't
+    among the project's now, or isn't the file it was; and where the project has no photo it wasn't made from (a
+    rebuild of the same photos is one from scratch).
+    """
+    mid = to or (q("SELECT mesh_id FROM projects WHERE id=?", pid, one=True) or {}).get("mesh_id")
+    m = q("SELECT source, rules, demo FROM meshes WHERE id=? AND replaced_by IS NULL", mid, one=True) if mid else None
+    if not m or m["demo"] or mesh_is_old(m):
+        return None
+    rec = meshinputs.load(MESHES / mid) or {}
+    made = rec.get("pipeline") or {}
+    was, now = (rec.get("photos") or {}).get("files") or {}, ((inputs or {}).get("photos") or {}).get("files") or {}
+    placed = placed_photos(mid)
+    if not placed or not was or not now or not set(now) - set(was):
+        return None
+    why = ("it was made by an older pipeline" if (made.get("version") or 0) < pipeline.PIPELINE_VERSION else
+           "it was made from the CPU's SIFT, unjudged" if pipeline.fallback_tier(made) else
+           "its photos needed VGGT, which couldn't run where it was made" if pipeline.vggt_tier(made) else
+           "it placed some photos collapsed" if (rec.get("collapsed") or {}).get("n") else None)
+    changed = [n for n in placed if n not in now or n in was and list(was[n]) != list(now[n])]
+    if not why and changed:
+        why = (f"{plural(len(changed), 'photo')} it placed {'is' if len(changed) == 1 else 'are'}n't among its photos now, or "
+               f"not as {'it was' if len(changed) == 1 else 'they were'} ({', '.join(changed[:3])}{'...' if len(changed) > 3 else ''})")
+    if why:
+        log(f"its new photos aren't added to mesh {mid}'s model: {why}. Every photo is placed")
+        return None
+    return mid
+
+
+def hold_placed(pdir: Path, mid: str | None) -> dict[str, dict]:
+    """Before a boulder's or pool's photos are pooled again: the photos its current mesh placed that its climbs' harvests
+    gave it ({name: its sources.json entry}), linked aside (placed-before/), for put_back_placed(). Not an upload's or a
+    capture's photos, which come and go with their project; nothing for an old mesh, or none."""
+    m = q("SELECT source, rules FROM meshes WHERE id=? AND replaced_by IS NULL", mid, one=True) if mid else None
+    aside = pdir / "placed-before"
+    shutil.rmtree(aside, ignore_errors=True)
+    if not m or mesh_is_old(m):
+        return {}
+    given = {e.get("file"): e for e in (_read_json(pdir / "sources.json") or {}).get("files") or [] if e.get("pooled_from")}
+    held = {}
+    for n in placed_photos(mid) or []:
+        src = pdir / "photos" / n
+        if n in given and src.is_file():
+            aside.mkdir(exist_ok=True)
+            _link_or_copy(src, aside / n)
+            held[n] = given[n]
+    return held
+
+
+def put_back_placed(pdir: Path, held: dict[str, dict], log) -> int:
+    """After pooling: the photos hold_placed() set aside that the harvests no longer gave (a harvest done again finds
+    other photos on the web: 9 of the 24 Vanishing Point Boulder's mesh placed were gone from its pool on Dec 8, 2026)
+    put back among the project's, with where they came from, so that its mesh keeps the cameras it had. Not one that
+    was pooled again and then judged a duplicate or off-topic. Returns how many."""
+    aside = pdir / "placed-before"
+    try:
+        record = _read_json(pdir / "sources.json") or {}
+        pooled = {e.get("file") for e in record.get("files") or []}
+        back = [n for n in sorted(held) if n not in pooled and not (pdir / "photos" / n).exists() and (aside / n).is_file()]
+        for n in back:
+            _link_or_copy(aside / n, pdir / "photos" / n)
+        if back:
+            (pdir / "sources.json").write_text(json.dumps({**record, "files": [*(record.get("files") or []), *({**held[n], "held": True} for n in back)]}))
+            log(f"{plural(len(back), 'photo')} its mesh placed, which its climbs' harvests no longer have, kept among its photos")
+        return len(back)
+    finally:
+        shutil.rmtree(aside, ignore_errors=True)
 
 
 KEPT_ASK_WAIT = 12 * 3600   # how long the photos a mesh's cameras are of are waited for from the backup's archive
@@ -9313,16 +9500,17 @@ def kept_for_add(mid: str, pdir: Path, remote: bool, log) -> Path | None:
     if offload_mod.lost(q, [path]):
         log(f"mesh {mid}'s features were lost from the backup: every photo is placed")
         return None
-    if offload_mod.want(DATA, q, [path]):
-        raise PhotosAway(f"adding photos to mesh {mid}: its features are in the backup, and have been asked for back", [path])
+    cloud = f"meshes/{mid}/{densecloud.FILE}"       # its dense cloud, offloaded with them: back with them, unless lost there
+    if away := offload_mod.want(DATA, q, [path] + ([] if offload_mod.lost(q, [cloud]) else [cloud])):
+        raise PhotosAway(f"adding photos to mesh {mid}: its features are in the backup, and have been asked for back", away)
     if not remote:
         return d
     kept = pdir / "kept"
     shutil.rmtree(kept, ignore_errors=True)
     kept.mkdir()
-    for name in (reconstruction.FILE, reconstruction.FEATURES_FILE, "check.json", incremental_mod.ADD_FILE):
-        if (d / name).is_file():
-            shutil.copyfile(d / name, kept / name)
+    for name in (reconstruction.FILE, reconstruction.FEATURES_FILE, "check.json", incremental_mod.ADD_FILE, densecloud.FILE):
+        if (d / name).is_file():     # its dense cloud too, whose points the new one is given where it has none (densecloud.py)
+            _link_or_copy(d / name, kept / name)
     return kept
 
 
@@ -9373,17 +9561,24 @@ def made_already(pid: str) -> dict | None:
 
 
 def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = None, resume: bool = False,
-                    keep_better: bool = True, add_to: str | None = None, from_kept: str | None = None) -> str | None:
+                    keep_better: bool = True, add_to: str | None = None, from_kept: str | None = None, fresh: bool = False,
+                    carry: str | None = None) -> str | None:
     """Make a project's mesh.
 
     Args:
         resume: carry on from the last step an interrupted run finished, rather than from scratch.
         add_to: a mesh whose model the project's photos it lacks are added to (incremental.py), where it kept its
             reconstruction and features (asked back from the backup first, if offloaded); else every photo is placed.
+            Where none is given, nor from_kept, the project's current mesh, if it has photos that wasn't made from
+            (add_default()).
+        fresh: place every photo, whatever the project's current mesh: for a remake asked for to place them again.
+        carry: with from_kept, an older version of that mesh, made from fewer of its photos, whose dense cloud wasn't
+            kept: those photos are densified alone, and what that gives carried over (pipeline's carry).
         keep_better: if this places fewer photos than the project's mesh before, from photos that included every one
-            that mesh placed (fewer_placed()), or has under half its faces (fewer_faces()), that one stays the current
-            one, and this is kept as an older version of it (its mesh's Versions make it current). Never where the mesh
-            before is old. On for every rebuild unless an area turns it off: on Dec 3, 2026 a remake of Johnny can't
+            that mesh placed (fewer_placed()), places under PLACED_LEAST of the photos that mesh placed (lost_placed()),
+            lacks over lostsurface.LOST_MOST of its shown surface (lost_surface()), or, where that can't be told, has
+            under half its faces (fewer_faces()), that one stays the current one, and this is kept as an older version
+            of it (its mesh's Versions make it current). Never where the mesh before is old. On for every rebuild unless an area turns it off: on Dec 3, 2026 a remake of Johnny can't
             lead that placed 7 of 78 photos (the GPU had left out the rest) took over from one that placed 43.
         from_kept: a mesh whose cameras are taken as they were (kept_cameras(), pipeline._use_kept()): only the dense,
             mesh and texture steps run, and what's made from its cameras is carried over (carry_kept()), its beta and
@@ -9422,6 +9617,11 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
                                              "and no other machines are set up")
         build = _executor.reconstruct if remote else pipeline.reconstruct
         inputs = (kept_inputs(from_kept) if from_kept else None) or inputs_record(pid, log)
+        if add_to is None and not from_kept and not fresh and not (resume and made_before):
+            add_to = add_default(pid, inputs, log, added_to)
+            if add_to:
+                log(f"it has photos mesh {add_to} wasn't made from: they're added to its model, its cameras as they were")
+        more = {"carry": sorted(placed_photos(carry) or [])} if carry and from_kept else {}
         for st in tracker.snapshot()["steps"]:      # the harvest's last, which was left running until a next one began
             if st["state"] == "running" and not st.get("parallel"):
                 tracker.end(st["key"])
@@ -9438,10 +9638,14 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
             try:
                 try:
                     mesh_path, demo = build(pdir / "photos", work, MESHES / mid, log, USE_GPU, internet=internet, tracker=tracker, **same,
-                                            **({"kept": kept} if kept and from_kept else {"add_to": kept} if kept else {}))
+                                            **({"kept": kept} if kept and from_kept else {"add_to": kept} if kept else {}),
+                                            **(more if more.get("carry") else {}))
                 finally:
                     if kept is not None and kept.parent == pdir:
                         shutil.rmtree(kept, ignore_errors=True)
+                if more.get("carry") and not (MESHES / mid / densecloud.RECORD).is_file():
+                    # made to carry an older version's points over, by a machine whose image doesn't yet: nothing gained
+                    raise RuntimeError(f"the machine that made it doesn't carry dense clouds over (an older image): mesh {from_kept} stays")
                 carried = carry_kept(from_kept, mid, log) if from_kept else False
                 made_now(pid, mid, mesh_path.name, demo, carried)
             finally:     # noted (or failed): its job's results no longer kept to take up after a restart
@@ -9504,13 +9708,20 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
                 log(f"gym: finding which gym it's of failed ({type(e).__name__}: {e})")
         before = proj["mesh_id"] if proj["mesh_id"] and proj["mesh_id"] != mid and q("SELECT id FROM meshes WHERE id=?", proj["mesh_id"]) else None
         judged = before and keep_better and not mesh_is_old(q("SELECT source, rules FROM meshes WHERE id=?", before, one=True))
+        clean_mesh(mid, log)    # before it's judged: what it shows is what's looked for of the mesh before's surface
         placed = fewer_placed(before, mid, pdir / "photos") if judged else None      # never an old one over it
-        smaller = fewer_faces(before, mid) if judged and not placed else None
-        worse = placed or smaller
+        dropped = lost_placed(before, mid, pdir / "photos") if judged and not placed else None
+        surface = lost_surface(before, mid, log) if judged and not placed and not dropped else None
+        gone = surface if lostsurface.worse(surface) else None
+        smaller = fewer_faces(before, mid) if judged and not (placed or dropped) and (surface is None or "unknown" in surface) else None
+        worse = placed or dropped or gone or smaller
         if worse:
             supersede(mid, before)
             log((f"this placed {placed[0]} of its photos, fewer than the {placed[1]} mesh {before} placed from them"
                  + (f" (not counting {placed[2]} this one's checks dropped as misplaced)" if placed[2] else "") if placed else
+                 f"this places {dropped[0]} of the {dropped[1]} photos mesh {before} placed that it was given, under "
+                 f"{PLACED_LEAST:.0%} of them" if dropped else
+                 f"this lacks {gone['lost']:.1%} of mesh {before}'s shown surface, over {lostsurface.LOST_MOST:.0%}" if gone else
                  f"this has {smaller[0]:,} faces, under half the {smaller[1]:,} of mesh {before}") +
                 ": that one stays the current one, and this is kept as an older version of it")
         elif before:
@@ -9518,7 +9729,6 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
             q("UPDATE meshes SET preferred=(SELECT preferred FROM meshes WHERE id=?) WHERE id=?", before, mid, write=True)   # the choice made of it
             log(f"this replaces mesh {before}, which stays as an older version")
         current = before if worse else mid
-        clean_mesh(mid, log)
         queue_pack(mid, urgent=True)
         maybe_repack(mid)
         record_sources(mid, pid, log)
@@ -10385,7 +10595,7 @@ def then_boulder(job: dict) -> None:
 
 
 def run_boulder(pid: str, resume: bool = False, fetch: bool = True, keep_better: bool = True, add_to: str | None = None,
-                wait: bool = False) -> None:
+                wait: bool = False, fresh: bool = False) -> None:
     """Mesh a whole boulder from every photo its climbs' harvests found, in a project and mesh of its own, which
     take nothing from any climb's own; then work out where on it each climb is seen from (viewpoints.py), by the
     photos from its own page and videos. A climb's own harvests stay as they are, to mesh it from on its own.
@@ -10395,12 +10605,12 @@ def run_boulder(pid: str, resume: bool = False, fetch: bool = True, keep_better:
             already go straight on to meshing, from the last step that finished.
         fetch: first harvest each of its climbs that has no harvest yet, in a project of its own, as an area would
             (new_harvest_project()). Otherwise only what has been harvested is used.
-        keep_better: as run_reconstruct() has it.
+        keep_better, fresh: as run_reconstruct() has them.
         wait: rather than pool its climbs' photos now, leave it "waiting" while volunteers are still fetching videos
             for any of their harvests (videos_moving()), those it harvested itself just now included, or one of them is
             being harvested: to be meshed once, with them (settle_boulder() for an area's, settle_late() otherwise).
     """
-    proj = q("SELECT boulder, harvest FROM projects WHERE id=?", pid, one=True)
+    proj = q("SELECT boulder, harvest, mesh_id FROM projects WHERE id=?", pid, one=True)
     boulder, pdir = proj["boulder"], PROJECTS / pid
     if is_rest(boulder):     # what a boulder's mesh left out: from that mesh's own photos
         q("UPDATE projects SET status='harvesting' WHERE id=?", pid, write=True)
@@ -10475,6 +10685,7 @@ def run_boulder(pid: str, resume: bool = False, fetch: bool = True, keep_better:
             log("its climbs' photos were already pooled")
             q("UPDATE projects SET status='harvested' WHERE id=?", pid, write=True)      # what it's left as, if it isn't meshed
         else:
+            held = hold_placed(pdir, proj["mesh_id"])     # what its mesh placed, kept in its pool whatever its harvests give now
             for partial in ("photos", "rejected"):
                 shutil.rmtree(pdir / partial, ignore_errors=True)
             (pdir / "photos").mkdir()
@@ -10506,6 +10717,7 @@ def run_boulder(pid: str, resume: bool = False, fetch: bool = True, keep_better:
             summary = harvest_mod.harvest(c0, pdir, log, set(), tracker=tracker, pool_from=others,
                                           **({"contributed": [(PROJECTS / p, pairs) for p, pairs in named.items()]} if named else {}))
             summary.pop("videos", None)
+            summary["images"] = summary.get("images", 0) + put_back_placed(pdir, held, log)
             summary["climbs"] = {"pooled": sum(bool(r["projects"]) for r in record), "of": len(record)}
             q("UPDATE projects SET harvest=?, status='harvested' WHERE id=?", json.dumps(summary), pid, write=True)
         verdict = diversity_mod.judge(summary.get("diversity"))
@@ -10514,7 +10726,7 @@ def run_boulder(pid: str, resume: bool = False, fetch: bool = True, keep_better:
             log("not enough viewpoint diversity for photogrammetry, even with every climb's photos - skipping reconstruction")
             tracker.skip_rest()
             return
-        run_reconstruct(pid, internet=True, tracker=tracker, resume=resume, keep_better=keep_better, add_to=add_to)
+        run_reconstruct(pid, internet=True, tracker=tracker, resume=resume, keep_better=keep_better, add_to=add_to, fresh=fresh)
         done = q("SELECT status, mesh_id FROM projects WHERE id=?", pid, one=True)
         if done["status"] == "done":
             shutil.rmtree(pdir / "work", ignore_errors=True)   # most of its disk use, and only useful to itself
@@ -12460,9 +12672,11 @@ def offload_candidates() -> list[tuple[str, str, str]]:
                     out.append((f"projects/{p['id']}/{part}", "photos", p["id"]))
     # the features meshes keep for adding photos to them (reconstruction.FEATURES_FILE), of meshes made a while ago:
     # asked back when photos are added
+    # (and their dense clouds, densecloud.FILE, kept for the same)
     for m in q("SELECT id FROM meshes WHERE replaced_by IS NULL AND created < ? ORDER BY created", now - FEATURES_DAYS * 86400):
-        if (MESHES / m["id"] / reconstruction.FEATURES_FILE).is_file():
-            out.append((f"meshes/{m['id']}/{reconstruction.FEATURES_FILE}", "features", m["id"]))
+        for name in (reconstruction.FEATURES_FILE, densecloud.FILE):
+            if (MESHES / m["id"] / name).is_file():
+                out.append((f"meshes/{m['id']}/{name}", "features", m["id"]))
     # older versions of meshes, replaced a while ago: their big files
     for m in q("SELECT m.id, n.created AS replaced FROM meshes m JOIN meshes n ON n.id=m.replaced_by WHERE n.created < ? ORDER BY m.created",
                now - min(KEPT_DAYS, FEATURES_DAYS) * 86400):
@@ -13688,8 +13902,9 @@ def _rebuild(cid: str, row: dict, log) -> dict:
     p = q("SELECT status,mesh_id FROM projects WHERE id=?", pid, one=True)
     if made and p["status"] == "done" and row["mesh_id"] and p["mesh_id"] == row["mesh_id"] != made:
         shutil.rmtree(PROJECTS / pid / "work", ignore_errors=True)
-        return {"status": "done", "mesh_id": row["mesh_id"], "changed": 0, "note": "rebuilt, but that placed fewer of the same "
-                "photos or had under half the faces: the mesh before stays the current one, and the new one is kept as an older version of it"}
+        return {"status": "done", "mesh_id": row["mesh_id"], "changed": 0, "note": "rebuilt, but that lacks too much of the mesh "
+                "before (the photos it placed, its surface or its faces): the mesh before stays the current one, and the new one is "
+                "kept as an older version of it"}
     if p["status"] == "done" and p["mesh_id"] and p["mesh_id"] != row["mesh_id"]:
         shutil.rmtree(PROJECTS / pid / "work", ignore_errors=True)
         return {"status": "done", "mesh_id": p["mesh_id"], "note": "rebuilt" + (": the one before is kept as an older version" if row["mesh_id"] else ""),
@@ -13721,7 +13936,7 @@ def _boulder_again(cid: str, row: dict) -> dict:
     pid = boulder_project_made(boulder)
     set_item(cid, row["source_id"], redo_started=1)
     add_to = (proj or {}).get("mesh_id") if row.get("redo") == "boulder+add" else None     # its climbs' new photos, added to its model
-    run_boulder(pid, resume=resume, keep_better=camp.get("keep_better", 1) != 0, add_to=add_to, wait=not force)
+    run_boulder(pid, resume=resume, keep_better=camp.get("keep_better", 1) != 0, add_to=add_to, wait=not force, fresh=force)
     p = q("SELECT status, mesh_id, harvest FROM projects WHERE id=?", pid, one=True)
     if p["status"] == "waiting":    # for its climbs' videos: it waits as harvested for it, and settle_boulder() queues it again
         return {"status": "harvested", "note": BOULDER_WAITS_NOTE, "waits": True}
@@ -28418,6 +28633,14 @@ def admin_remake_tier(body: dict) -> dict:
                 + (f"; {kept['busy']} busy or queued already" if kept["busy"] else "")
                 + (f"; {full['queued']} that kept no cameras to be made from scratch" if full and full["queued"] else "")
                 + (f" ({full['not_in_area']} of those in no area, left)" if full and full["not_in_area"] else "")}
+    if tier == "lost":      # from their cameras as they were, an older version's points carried over
+        got = {"queued": 0, "busy": 0, "unkept": 0}
+        for x in lost_tier():
+            one = queue_kept([x["mid"]], f"it lacks {x['absent']:.0%} of the surface of its older version {x['before']}", carry=x["before"])
+            got = {k: got[k] + one[k] for k in got}
+        return {"result": f"queued {got['queued']} to be made again from their cameras as they were, their older versions' points carried "
+                          "over, at low priority" + (f"; {got['busy']} busy or queued already" if got["busy"] else "")
+                + (f"; {got['unkept']} kept no cameras, left" if got["unkept"] else "")}
     if tier == "alone":     # each boulder's climbs in smaller pools, or on their own, by a climb of it in its area
         run, n = alone_progress(), 0
         if run and not any(run[k] for k in ("queued", "running", "waiting", "meshing")):
@@ -28621,6 +28844,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     threading.Thread(target=ground_existing, daemon=True, name="ground-existing").start()
     threading.Thread(target=reap_machines, daemon=True).start()
     threading.Thread(target=clean_existing_meshes, daemon=True).start()
+    threading.Thread(target=show_before_existing, daemon=True).start()
     threading.Thread(target=mend_existing, daemon=True, name="mend-cleanups").start()
     threading.Thread(target=orient_existing_meshes, daemon=True).start()
     threading.Thread(target=source_existing_meshes, daemon=True).start()

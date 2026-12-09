@@ -1136,7 +1136,7 @@ class Board:
     # -- the climb's side: what compute.RemoteExecutor does, for these machines ---------------------------------------
     def reconstruct(self, images: Path, work: Path, out_dir: Path, log, use_gpu: bool = True, internet: bool = False,
                     tracker=None, same: dict | None = None, add_to: Path | None = None, kept: Path | None = None,
-                    hold: bool = False) -> tuple[Path, bool]:
+                    hold: bool = False, carry: list[str] | None = None) -> tuple[Path, bool]:
         """Reconstruct a project's photos on a machine that connects here: what pipeline.reconstruct does, there.
 
         Args:
@@ -1145,6 +1145,8 @@ class Board:
                 added to it there (pipeline.reconstruct()'s add_to), from a machine's script of version 29 on.
             kept: a folder of a mesh's kept reconstruction, sent as kept/ with "kept_cameras" in task.json: its cameras
                 are taken as they were there (pipeline.reconstruct()'s kept), likewise.
+            carry: the photos an older version of kept's mesh was made from, sent in task.json: densified alone there,
+                and what that gives carried over (pipeline.reconstruct()'s carry), by a machine whose image has it.
             hold: as task()'s: its results stay kept, the job done over a restart, until let_go(out_dir), which the
                 caller calls once it has noted the mesh made (a restart before then takes the job up again).
             same: {"rules": MESH_RULES, "fingerprint": its inputs' fingerprint (meshinputs.py), or None if unknown}: the
@@ -1175,7 +1177,8 @@ class Board:
                 tar.with_suffix(".json").unlink(missing_ok=True)
             return mesh, bool(result.get("demo"))
         mapper = meshopts.given()     # an area's settings for COLMAP's mapper, sent as task.json
-        args = {"internet": internet, **({"mapper": mapper} if mapper else {}), **({"kept_cameras": True} if "kept" in files and kept else {})}
+        args = {"internet": internet, **({"mapper": mapper} if mapper else {}), **({"kept_cameras": True} if "kept" in files and kept else {}),
+                **({"carry": list(carry)} if carry else {})}
         most = self.most_memory()
         if most:    # for its machine to tell whether it's the biggest, before it makes the mesh coarser to fit (pipeline.py)
             args["most_memory_gb"] = round(most, 1)
