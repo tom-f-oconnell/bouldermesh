@@ -57,6 +57,14 @@ t = memreport.trim()
 assert t["before"]["rss"] and t["after"]["rss"]
 path = memreport.save(rep, pathlib.Path(tempfile.mkdtemp()))
 assert path.name.startswith("memory-") and '"holders"' in path.read_text()
+# near running out, the census (a list of every object) is left out, as are holders
+real_available = memreport.available
+memreport.available = lambda: 300 * memreport.MB
+short = memreport.report([mod])
+memreport.available = real_available
+assert "census" not in short and "holders" not in short and "300 MB" in short["left_out"] and short["process"]["rss"]
+if memreport._libc() is not None and hasattr(memreport._libc(), "mallopt"):
+    assert memreport.limit_arenas()
 print("report OK")
 
 # the watch: a jump between looks two apart, then the machine short, each said once per QUIET
@@ -64,6 +72,10 @@ held = iter([1000, 1100, 1500, 1500, 1500, 1500])
 share = iter([0.5, 0.5, 0.5, 0.05, 0.05, 0.05])
 memreport.process = lambda: {"rss": next(held), "swap": 0}
 memreport.available_share = lambda: next(share)
+kept = iter([10, 10, 900, 10, 10, 10])      # what the allocator keeps free: handed back once it's over TRIM_OVER
+memreport.allocator = lambda: {"free_kept": next(kept)}
+trimmed = []
+memreport.trim = lambda: trimmed.append(1)
 
 
 class Done(BaseException):
@@ -95,4 +107,5 @@ try:
 except Done:
     pass
 assert len(said) == 1 and "memory up 500 MB" in said[0], said
+assert trimmed == [1], trimmed
 print("ALL MEMORY REPORT TESTS PASSED")

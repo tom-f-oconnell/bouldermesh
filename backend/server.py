@@ -28852,6 +28852,7 @@ class Site(ThreadingHTTPServer):
 
 def main() -> None:
     began = time.time()
+    memreport.limit_arenas()     # before the threads below, each of which could have a heap of its own
     _started.clear()
     stale = clear_stale_stages()
     if stale:

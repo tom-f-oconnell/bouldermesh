@@ -26,6 +26,9 @@ JUMP = 300 * MB     # a rise in the process's memory within WATCH_EVERY * 2 that
 SHORT = 0.12        # of the machine's memory left available, below which watch() writes down what's going on
 WATCH_EVERY = 20    # seconds between watch()'s looks
 QUIET = 600         # seconds at least between two of watch()'s reports
+TRIM_OVER = 256 * MB      # free memory the C allocator keeps, over which watch() hands it back (trim())
+ARENAS = 2          # the C allocator's heaps at most (limit_arenas()); glibc's own is 8 a core
+CENSUS_ROOM = 1024 * MB   # the machine's memory available below which report() leaves out its census and holders
 FOLLOW_MOST = 300_000    # objects followed from one module-level name at most (holders()), so a report takes seconds
 
 
@@ -65,6 +68,15 @@ def allocator() -> dict | None:
     m = libc.mallinfo2()
     return {"heaps": round(m.arena / MB, 1), "in_use": round(m.uordblks / MB, 1), "free_kept": round(m.fordblks / MB, 1),
             "own_blocks": round(m.hblkhd / MB, 1), "own_blocks_n": m.hblks}
+
+
+def limit_arenas(most: int = ARENAS) -> bool:
+    """Have the C allocator make at most this many heaps (glibc's M_ARENA_MAX): with its own limit, 8 a core, each of
+    the server's many threads can be given a heap of its own, and what one frees stays kept there for that thread
+    alone. On Dec 8, 2026 the server's heaps held 961 MB free of 1388 MB, with 3.7 GB for everything. Takes effect for
+    threads that ask for memory from then on."""
+    libc = _libc()
+    return bool(libc is not None and hasattr(libc, "mallopt") and libc.mallopt(-8, most))
 
 
 def trim() -> dict:
@@ -193,7 +205,13 @@ def report(modules: list[types.ModuleType], deep: bool = True) -> dict:
     """The whole report: process, allocator, census and, with deep, holders(). Takes a few seconds on a big process,
     holding the interpreter meanwhile."""
     began = time.time()
-    out = {"at": began, "process": process(), "allocator": allocator(), "census": census()}
+    out = {"at": began, "process": process(), "allocator": allocator()}
+    room = available()
+    if room is not None and room < CENSUS_ROOM:     # its lists of every object could be what runs the machine out
+        out["left_out"] = f"census and holders: only {room / MB:.0f} MB of the machine's memory available"
+        deep = False
+    else:
+        out["census"] = census()
     if deep:
         out["holders"] = holders(modules)
     out["seconds"] = round(time.time() - began, 1)
@@ -206,6 +224,17 @@ def save(report_: dict, dest: Path) -> Path:
     path = dest / time.strftime(f"memory-%Y%m%d-%H%M%S-{os.getpid()}.json", time.localtime(report_.get("at") or time.time()))
     path.write_text(json.dumps(report_, indent=1))
     return path
+
+
+def available() -> int | None:
+    """The machine's memory available, in bytes (MemAvailable)."""
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
 
 
 def available_share() -> float | None:
@@ -222,12 +251,15 @@ def watch(on_event: Callable[[str], None], every: float = WATCH_EVERY) -> None:
     """Loop for a thread of its own: when the process's memory rises by JUMP or more between looks two apart, or the
     machine's available memory falls under SHORT, on_event(why) is called (once per QUIET at most), for the caller to
     write down what each thread is doing. The census isn't taken then: a list of every object, near running out, could
-    be what does."""
+    be what does. It also hands back what the C allocator keeps free, when that's over TRIM_OVER."""
     marks: collections.deque = collections.deque(maxlen=3)
     last = None
     while True:
         time.sleep(every)
         try:
+            kept = (allocator() or {}).get("free_kept") or 0
+            if kept * MB > TRIM_OVER:
+                trim()
             p = process()
             held = ((p["rss"] or 0) + (p["swap"] or 0)) * MB
             marks.append(held)

@@ -1663,7 +1663,8 @@ function memReport(r){
     + (t ? ` Handing back free memory took it from ${mb(t.before.rss)} to ${mb(t.after.rss)} resident.` : '') + '</p>'
     + (a ? `<p>The C allocator: ${mb(a.heaps)} in its heaps, ${mb(a.in_use)} in use there and <b>${mb(a.free_kept)} free but kept</b>; `
       + `${mb(a.own_blocks)} in ${a.own_blocks_n} big blocks of their own.</p>` : '')
-    + `<p>Python's objects: ${mb(c.mb)} in ${(c.objects || 0).toLocaleString()}; numpy arrays over 1 MB: ${mb(c.arrays_mb)}. Took ${r.seconds} s; kept in ${esc(r.file || '')}.</p>`
+    + (r.left_out ? `<p>Left out, the server being short of memory: ${esc(r.left_out)}. Took ${r.seconds} s; kept in ${esc(r.file || '')}.</p>`
+      : `<p>Python's objects: ${mb(c.mb)} in ${(c.objects || 0).toLocaleString()}; numpy arrays over 1 MB: ${mb(c.arrays_mb)}. Took ${r.seconds} s; kept in ${esc(r.file || '')}.</p>`)
     + `<details open><summary>By type</summary>${rows(c.by_type || [], x => `<tr><td>${esc(x.type)}</td><td>${x.n.toLocaleString()}</td><td>${mb(x.mb)}</td></tr>`)}</details>`
     + (r.holders ? `<details open><summary>Names holding the most</summary>${rows(r.holders, x => `<tr><td>${esc(x.name)}</td><td>${x.at_least ? '≥ ' : ''}${mb(x.mb)}</td><td>${x.objects.toLocaleString()} objects</td></tr>`)}</details>` : '')
     + ((c.biggest_arrays || []).length ? `<details><summary>Biggest arrays</summary>${rows(c.biggest_arrays, x => `<tr><td>${mb(x.mb)}</td><td>${esc(JSON.stringify(x.shape))}</td><td>${esc(x.dtype)}</td></tr>`)}</details>` : '')
