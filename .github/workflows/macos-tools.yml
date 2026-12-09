@@ -11,7 +11,7 @@
 #     gh workflow run macos-tools.yml [-f release=true] [-f from_run=<an earlier run's id>]
 # With from_run, nothing is built: that run's build is fetched and checked as above, in minutes (for a change to the
 # checks, the fence, or the pipeline's code, which isn't part of the build).
-# The first run takes 1 to 2 hours (vcpkg builds OpenMVS's libraries, kept for the next run; COLMAP is compiled twice).
+# The first run takes 1 to 2 hours (vcpkg builds OpenMVS's libraries, kept for the next run).
 name: Tools for Apple Silicon Macs
 on:
   workflow_dispatch:
@@ -69,6 +69,7 @@ jobs:
       - name: The logs' ends, if that failed
         if: failure()
         run: |
+          set +e +o pipefail
           for f in "$WORK"/*.log; do [ -f "$f" ] && { echo "==== $f"; tail -60 "$f"; }; done
           find "$WORK/vcpkg/buildtrees" -name '*.log' -size +0 2> /dev/null | xargs ls -t 2> /dev/null | head -4 \
             | while read -r f; do echo "==== $f"; tail -80 "$f"; done

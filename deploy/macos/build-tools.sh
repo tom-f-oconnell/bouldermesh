@@ -18,7 +18,7 @@
 # OUT: the folder made (./bouldermesh-tools). WORK: where it builds (./build-macos-tools); a step finished there isn't
 # done again. JOBS: compiles at once. VCPKG_CACHE: where vcpkg keeps the libraries it has built, for the next run.
 # TRIPLET: vcpkg's (arm64-osx-release, which leaves out debug builds of each library).
-# The first build takes 1 to 2 hours, most of it vcpkg's libraries and COLMAP twice (its tool, then pycolmap).
+# The first build takes 1 to 2 hours, most of it vcpkg's libraries and COLMAP.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
@@ -122,9 +122,11 @@ if ! done_ colmap; then
     git clone -q --depth 1 --branch "$COLMAP_TAG" https://github.com/colmap/colmap.git "$WORK/colmap"
     "$PY" "$REPO/experiments/mapper/patch_colmap.py" "$WORK/colmap"
     cmake -S "$WORK/colmap" -B "$WORK/colmap/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-O3 \
+        -DCMAKE_INSTALL_PREFIX="$WORK/colmap-install" \
         -DCUDA_ENABLED=OFF -DONNX_ENABLED=OFF -DGUI_ENABLED=OFF -DOPENGL_ENABLED=OFF -DMVS_ENABLED=OFF -DTESTS_ENABLED=OFF \
         -DCASPAR_ENABLED=OFF -DDOWNLOAD_ENABLED=OFF -DCCACHE_ENABLED=OFF
     cmake --build "$WORK/colmap/build" -j "$JOBS"
+    rm -rf "$WORK/colmap-install" && cmake --install "$WORK/colmap/build" > /dev/null     # its libraries, for pycolmap to link
     cp "$WORK/colmap/build/src/colmap/exe/colmap" "$OUT/bin/colmap4"
     bundle "$OUT/bin/colmap4"
     mark colmap
@@ -134,8 +136,12 @@ if ! done_ pycolmap; then
     say "pycolmap, from the same source"
     rm -rf "$WORK/wheels" "$WORK/wheels-own" "$WORK/pycolmap-build"
     pip scikit-build-core "pybind11==3.0.4" delocate
+    # pycolmap links the COLMAP installed above, found by its CMake package
+    colmap_dir=$(dirname "$(find "$WORK/colmap-install" -name colmap-config.cmake | head -1)")
+    [ -f "$colmap_dir/colmap-config.cmake" ] || { echo "COLMAP's install has no colmap-config.cmake" >&2; exit 1; }
     (cd "$WORK/colmap" && CMAKE_BUILD_PARALLEL_LEVEL="$JOBS" "$PY" -m pip wheel --no-cache-dir --no-build-isolation --no-deps \
         -w "$WORK/wheels" . -Ccmake.define.GENERATE_STUBS=OFF -Ccmake.define.CCACHE_ENABLED=OFF -Cbuild-dir="$WORK/pycolmap-build" \
+        -Ccmake.define.colmap_DIR="$colmap_dir" \
         -Ccmake.define.CUDA_ENABLED=OFF -Ccmake.define.ONNX_ENABLED=OFF -Ccmake.define.CASPAR_ENABLED=OFF \
         -Ccmake.define.DOWNLOAD_ENABLED=OFF -Ccmake.define.GUI_ENABLED=OFF -Ccmake.define.OPENGL_ENABLED=OFF \
         -Ccmake.define.CMAKE_BUILD_TYPE=Release -Ccmake.build-type=Release)
