@@ -2183,6 +2183,22 @@ def take_over(mid: str, pid: str, log, demo: bool = False, carried: bool = False
         queue_beta(mid)     # while its videos are still in the cache
 
 
+# The steps that read a whole mesh here run one at a time: on Dec 8, 2026, after a restart, the skyline, the lines,
+# gyms and ground backfills each found room for their mesh in the same free memory, and the 3.7 GB server was
+# killed every 2-3 min. meshclean.room() then refuses what's too big for what's left.
+BIG_WORK = threading.RLock()
+
+
+def one_big(fn):
+    """Run fn holding BIG_WORK (waiting for it): a step that reads a whole mesh."""
+    @functools.wraps(fn)
+    def run(*a, **k):
+        with BIG_WORK:
+            return fn(*a, **k)
+    return run
+
+
+@one_big
 def clean_mesh(mid: str, log) -> None:
     """Work out which of a new mesh's pieces to hide: here, or on a machine for one too big for this server's memory
     (queue_clean()). Only costs that cleanup if it fails."""
@@ -4414,6 +4430,7 @@ def gym_ties(mid: str, pid: str, others: list[str], cams: list[dict], log) -> tu
     return ties, waiting
 
 
+@one_big
 def make_gym(mid: str, force: bool = False) -> bool:
     """Look a gym capture's mesh over (gyms.run()): its panels and holds, kept with it (gymholds.json), its holds put in
     its gym's library, the gym's walls made again from all its captures, and the holds the library doesn't know all
@@ -6004,6 +6021,7 @@ def regroup_due(mid: str, d: Path, record: dict) -> bool:
     return any(v.get("grouped") != had[1] for v in todo)
 
 
+@one_big
 def make_lines(mid: str) -> bool:
     """Make a mesh's climbs' lines (betalines.py), unless those kept are of its beta, its climbs' videos and the lines
     drawn on it as they are now, or its beta is still being found (its tracks are still coming), or it has neither
@@ -6359,7 +6377,8 @@ def lines_existing_meshes() -> None:
             if had.get(m["id"]) == stamp:
                 checked[m["id"]] = stamp
                 continue
-            changed, lines = beta_mod.redraw_lines(d), make_lines(m["id"])
+            with BIG_WORK:
+                changed, lines = beta_mod.redraw_lines(d), make_lines(m["id"])
             n, made = n + changed, made + lines
             # nothing to do, unless that's as its beta is still being found, or it settled its goes as it looked
             if not changed and not lines and (beta_mod.brief(d) or {}).get("status") != "running" and lines_stamp(m["id"], code) == stamp:
@@ -6396,6 +6415,7 @@ def queue_skyline(mid: str) -> None:
     _skylines.put(mid)
 
 
+@one_big
 def skyline_mesh(mid: str) -> None:
     """Which way a mesh faces from its photos' skyline, kept in its heading.json whether found or not."""
     m = q("SELECT source, lat, lng FROM meshes WHERE id=?", mid, one=True)
@@ -15095,6 +15115,7 @@ _splat_now: dict = {}       # {mid} while one is fitted
 _ground_lock = threading.Lock()
 
 
+@one_big
 def find_ground(mid: str, pid: str | None) -> None:
     """Find the ground by a capture's mesh (ground.py), from the points its phone tracked, unless that's known: for where the
     viewer's person stands. Nothing that goes wrong with it matters to the mesh. One at a time: reading a big mesh takes memory."""
