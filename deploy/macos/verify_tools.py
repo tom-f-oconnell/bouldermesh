@@ -41,10 +41,39 @@ def run(cmd: list[str], env: dict | None = None, timeout: float = 300) -> tuple[
     return p.returncode, p.stdout + p.stderr
 
 
-def outside(otool: str) -> list[str]:
-    """The libraries an `otool -L` listing names that are neither in the folder nor macOS's own."""
-    names = [line.split(" (")[0].strip() for line in otool.splitlines()[1:] if line.startswith(("\t", " "))]
-    return [n for n in names if n and not n.startswith(OURS + SYSTEM)]
+def loads(f: Path) -> list[str]:
+    """The libraries a program or library names to load (`otool -L`), without a library's name for itself, which
+    that lists first (`otool -D`): only what it loads matters, not what it's called."""
+    own = [line.strip() for line in run(["otool", "-D", str(f)])[1].splitlines()[1:]]
+    names = [line.split(" (")[0].strip() for line in run(["otool", "-L", str(f)])[1].splitlines()[1:] if line.startswith(("\t", " "))]
+    return [n for n in names if n and n not in own]
+
+
+def outside(names: list[str]) -> list[str]:
+    """Those of loads() that are neither in the folder nor macOS's own."""
+    return [n for n in names if not n.startswith(OURS + SYSTEM)]
+
+
+def absent(f: Path, names: list[str], tools: Path) -> list[str]:
+    """Those of loads() that name a place in the folder where nothing is: by the program's place (every program is in
+    bin/, Python's in python/bin), by the file's own, or by a search path (the file's own, lib/, its folder)."""
+    exe = tools / "python" / "bin" if tools / "python" in f.parents else tools / "bin"
+    def at(name: str) -> Path:
+        return exe / name[len("@executable_path/"):] if name.startswith("@executable_path/") else f.parent / name[len("@loader_path/"):]
+    rpaths, lines = [tools / "lib", f.parent], run(["otool", "-l", str(f)])[1].splitlines()
+    for i, line in enumerate(lines):
+        if "LC_RPATH" in line and i + 2 < len(lines) and lines[i + 2].strip().startswith("path "):
+            r = lines[i + 2].strip().split()[1]
+            if r.startswith(("@executable_path/", "@loader_path/")):
+                rpaths.append(at(r))
+    gone = []
+    for n in names:
+        if n.startswith(("@executable_path/", "@loader_path/")):
+            if not at(n).exists():
+                gone.append(n)
+        elif n.startswith("@rpath/") and not any((r / n[len("@rpath/"):]).exists() for r in rpaths):
+            gone.append(n)
+    return gone
 
 
 def machos(tools: Path) -> list[Path]:
@@ -73,38 +102,51 @@ def main() -> int:
     files = machos(tools)
     wrong = [f.name for f in files if "arm64" not in run(["lipo", "-archs", str(f)])[1].split()]
     check("built for Apple Silicon", bool(files) and not wrong, f"{len(files)} programs and libraries" + (f"; not: {', '.join(wrong[:8])}" if wrong else ""))
-    strays = {f.name: outside(run(["otool", "-L", str(f)])[1]) for f in files}
-    strays = {k: v for k, v in strays.items() if v}
+    named = {f: loads(f) for f in files}
+    strays = {f.name: outside(n) for f, n in named.items() if outside(n)}
     check("no library found outside the folder", not strays, "; ".join(f"{k} loads {', '.join(v[:3])}" for k, v in list(strays.items())[:6]))
+    gone = {f.name: absent(f, n, tools) for f, n in named.items() if absent(f, n, tools)}
+    check("every library named is in the folder", not gone, "; ".join(f"{k} names {', '.join(v[:3])}" for k, v in list(gone.items())[:8]))
+    omps = sorted((tools / "python").rglob("libomp*.dylib"))
+    check("one OpenMP runtime", {f.resolve() for f in omps} <= {(tools / "lib" / "libomp.dylib").resolve()},
+          f"the Python's {len(omps)} are lib/'s: a process that loads two different ones stops"
+          + "".join(f"; {f.relative_to(tools)} is its own" for f in omps if f.resolve() != (tools / "lib" / "libomp.dylib").resolve()))
     unsigned = [f.name for f in files if run(["codesign", "--verify", str(f)])[0] != 0]
     check("signed", not unsigned, ", ".join(unsigned[:8]))
 
     # ---- COLMAP
     colmap = str(tools / "bin" / "colmap4")
     code, out = run([colmap, "-h"], env)
-    first = out.strip().splitlines()[0] if out.strip() else ""
-    check("COLMAP starts", f"COLMAP {built.get('colmap', '?')}" in out, first[:120] or f"exit {code}")
+    started = f"COLMAP {built.get('colmap', '?')}" in out
+    said = out.strip().splitlines()
+    check("COLMAP starts", started, (said[0][:120] if started else " / ".join(line.strip() for line in said[:5])[:900]) if said else f"exit {code}")
     check("COLMAP has the global mapper", "GlobalMapper.min_model_size" in run([colmap, "global_mapper", "-h"], env)[1])
     check("COLMAP has the commands the pipeline runs", all(c in out for c in ("mapper", "image_registrator", "bundle_adjuster", "image_undistorter")))
     check("COLMAP is the patched one", b"BENCH_BA" in Path(colmap).read_bytes(), "its solves say which solver they used (BENCH_BA)")
     sparse = [k for k in ("suitesparse", "accelerate_sparse") if built.get(f"ceres_{k}")]
     check("Ceres has a sparse solver", bool(sparse), f"Ceres {built.get('ceres')}: {', '.join(sparse) or 'neither SuiteSparse nor Accelerate: large solves would be dense'}")
-    libs = run(["otool", "-L", colmap])[1]
-    check("COLMAP loads", None, ", ".join(sorted({Path(line.split(" (")[0].strip()).name.split(".")[0] for line in libs.splitlines()[1:]
-                                                    if any(k in line.lower() for k in ("cholmod", "ceres", "omp", "accelerate", "openblas", "spqr"))})))
-    check("COLMAP has OpenMP", "omp" in libs.lower(), "its feature extraction and matching use every core")
+    libs = sorted({Path(n).name.split(".")[0] for n in loads(Path(colmap))})
+    check("COLMAP loads", None, ", ".join(n for n in libs if any(k in n.lower() for k in ("cholmod", "ceres", "omp", "accelerate", "openblas", "spqr"))))
+    check("COLMAP has OpenMP", "libomp" in libs, "its feature extraction and matching use every core")
 
     # ---- OpenMVS
     helps = {t: run([str(tools / "bin" / t), "--help"], env)[1] for t in MVS_TOOLS}
     for t in MVS_TOOLS:
         check(f"{t} starts", "--working-folder" in helps[t] or "Generic options" in helps[t], (helps[t].strip().splitlines() or ["nothing printed"])[0][:120])
     check("OpenMVS is develop", "--max-edge-scale" in helps["ReconstructMesh"] and "--ignore-mask-label" in helps["TextureMesh"])
-    dense = run(["otool", "-L", str(tools / "bin" / "DensifyPointCloud")])[1]
-    check("OpenMVS has OpenMP", "omp" in dense.lower(), "without it every step runs on one core")
-    check("OpenMVS has Metal", "--gpu-device" in helps["DensifyPointCloud"] and "Metal.framework" in dense, "depth maps on the Mac's GPU (--gpu-device)")
+    dense = [Path(n).name.split(".")[0] for n in loads(tools / "bin" / "DensifyPointCloud")]
+    without = [t for t in MVS_TOOLS if "libomp" not in [Path(n).name.split(".")[0] for n in loads(tools / "bin" / t)]]
+    check("OpenMVS has OpenMP", not without, "without it every step runs on one core" + (f": {', '.join(without)}" if without else ""))
+    check("OpenMVS has Metal", "--gpu-device" in helps["DensifyPointCloud"] and "Metal" in dense, "depth maps on the Mac's GPU (--gpu-device)")
     check("TextureMesh is the patched one", b"OPENMVS_THREADS_FILE" in (tools / "bin" / "TextureMesh").read_bytes())
 
-    # ---- Python's packages
+    # ---- Python's packages: first in a process of their own, since what's wrong between two of them (two OpenMP
+    # runtimes) stops the process rather than raising
+    code, out = run([sys.executable, "-c", "import cv2, numpy, onnxruntime, open_clip, PIL, pycolmap, rtmlib, scipy, torch, torchvision, "
+                     "vggt.models.vggt, xatlas; x = torch.ones(256, 256); assert float((x @ x).sum()) == 256.0 ** 3; print('together')"], env, timeout=600)
+    if not check("Python's packages load together", code == 0 and "together" in out,
+                 "" if code == 0 else f"exit {code}: " + " / ".join(line.strip() for line in out.strip().splitlines()[-4:])[:700]):
+        return finish(tools)
     try:
         import cv2
         import numpy

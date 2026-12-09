@@ -6,6 +6,8 @@
 # (Metal), which a runner's virtual GPU may not do: that second mesh only says, and fails nothing. Last, the fence a
 # Mac's worker puts round each job (the worker script's fence_profile(), macOS's sandbox) is checked to keep the
 # account's files out of reach, and the checks and a mesh are run inside it; those only say, too.
+# A build whose checks fail is packed and kept all the same, and the steps after still run on it (the run fails): one
+# run then says everything that's wrong with it, and from_run can check it again.
 # The build is kept with the run for 14 days; with `release`, it's published as the release macos-tools-v<N>, N being
 # backend/native.py's MAC_TOOLS, where Macs' worker scripts fetch it from. By hand:
 #     gh workflow run macos-tools.yml [-f release=true] [-f from_run=<an earlier run's id>]
@@ -70,7 +72,7 @@ jobs:
         if: failure()
         run: |
           set +e +o pipefail
-          for f in "$WORK"/*.log; do [ -f "$f" ] && { echo "==== $f"; tail -60 "$f"; }; done
+          for f in "$WORK"/*.log; do [ -f "$f" ] && { echo "==== $f"; grep -v 'invalidate the code signature' "$f" | tail -40; }; done
           find "$WORK/vcpkg/buildtrees" -name '*.log' -size +0 2> /dev/null | xargs ls -t 2> /dev/null | head -4 \
             | while read -r f; do echo "==== $f"; tail -80 "$f"; done
           df -h /
@@ -80,24 +82,32 @@ jobs:
         with:
           path: ${{ runner.temp }}/vcpkg-cache
           key: macos-tools-vcpkg-${{ github.run_id }}
+      - name: Whether there's a packed copy, which a build whose checks failed leaves too
+        if: always()
+        run: |
+          if ls "$RUNNER_TEMP"/bouldermesh-tools-macos-arm64-v*.tar.gz > /dev/null 2>&1; then echo "PACKED=1" >> "$GITHUB_ENV"; fi
       - name: The packed copy, unpacked somewhere else, checked again
+        if: ${{ !cancelled() && env.PACKED == '1' }}
         run: |
           mkdir -p "$ELSEWHERE" && tar -xzf "$RUNNER_TEMP"/bouldermesh-tools-macos-arm64-v*.tar.gz -C "$ELSEWHERE"
           if [ -d "$OUT" ]; then mv "$OUT" "$OUT-as-built" && mv "$WORK" "$WORK-done"; fi     # so that nothing is found where it was built
           "$ELSEWHERE/python/bin/python3" deploy/macos/verify_tools.py "$ELSEWHERE" "$GITHUB_WORKSPACE" --moved
       - name: A real mesh with it, on the CPU
+        if: ${{ !cancelled() && env.PACKED == '1' }}
         timeout-minutes: 90
         run: |
           git clone -q --depth 1 https://github.com/openMVG/ImageDataset_SceauxCastle "$RUNNER_TEMP/castle"
           "$ELSEWHERE/python/bin/python3" deploy/macos/smoke.py "$ELSEWHERE" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/castle/images" \
             --out "$RUNNER_TEMP/smoke-cpu" --metal 0
       - name: And with depth maps on the GPU (Metal), if this runner's does them
+        if: ${{ !cancelled() && env.PACKED == '1' }}
         timeout-minutes: 60
         continue-on-error: true
         run: |
           "$ELSEWHERE/python/bin/python3" deploy/macos/smoke.py "$ELSEWHERE" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/castle/images" \
             --out "$RUNNER_TEMP/smoke-metal" --metal 1
       - name: The fence round a Mac's jobs keeps the account's files out of reach
+        if: ${{ !cancelled() && env.PACKED == '1' }}
         continue-on-error: true
         run: |
           py="$ELSEWHERE/python/bin/python3"
@@ -114,6 +124,7 @@ jobs:
           echo "### The fence: ${bad:-kept everything tried out of reach}" >> "$GITHUB_STEP_SUMMARY"
           [ -z "$bad" ]
       - name: The checks again, inside the fence
+        if: ${{ !cancelled() && env.PACKED == '1' }}
         continue-on-error: true
         run: |
           "$ELSEWHERE/python/bin/python3" deploy/macos/fenced.py --read "$ELSEWHERE" --read "$GITHUB_WORKSPACE" -- \
@@ -121,6 +132,7 @@ jobs:
             && echo "### The checks pass inside the fence" >> "$GITHUB_STEP_SUMMARY" \
             || { echo "### The checks FAIL inside the fence" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
       - name: And a mesh, inside the fence
+        if: ${{ !cancelled() && env.PACKED == '1' }}
         timeout-minutes: 60
         continue-on-error: true
         run: |
@@ -135,7 +147,7 @@ jobs:
             echo '```'; ls -la "$RUNNER_TEMP"/bouldermesh-tools-macos-arm64-v*.tar.gz* 2> /dev/null || echo "no packed copy"; echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the build with this run
-        if: inputs.from_run == ''
+        if: ${{ !cancelled() && env.PACKED == '1' && inputs.from_run == '' }}
         uses: actions/upload-artifact@v4
         with:
           name: bouldermesh-tools-macos-arm64
@@ -148,7 +160,7 @@ jobs:
           retention-days: 14
           compression-level: 0
       - name: Publish it as a release
-        if: inputs.release && inputs.from_run == ''
+        if: success() && inputs.release && inputs.from_run == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

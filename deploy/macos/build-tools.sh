@@ -54,15 +54,60 @@ mark() { touch "$WORK/.done-$1"; }
 # A tool's libraries that macOS doesn't have itself, copied to lib/ and found from there (by where the tool is: every
 # tool is in bin/, so one prefix serves them all and the libraries that load each other), and Homebrew's own search
 # paths taken out. dylibbundler asks at the terminal for a library it can't find: with none, it fails instead.
+# They're gathered in a folder of the tool's own, and only those lib/ lacks are moved in: a library there already is
+# the same one (a library's copy differs by nothing the tool that needed it decides), and a file macOS has run once
+# mustn't change underneath it, which remembers the signature it had.
 bundle() {
-    local bin=$1
+    local bin=$1 name gathered f d
     shift
+    name=$(basename "$bin")
+    gathered="$WORK/gathered-$name"
     local search=()
-    local d
     for d in "$@"; do search+=(-s "$d"); done
-    dylibbundler -of -cd -b -x "$bin" -d "$OUT/lib" -p "@executable_path/../lib/" ${search[@]+"${search[@]}"} \
-        < /dev/null > "$WORK/bundle-$(basename "$bin").log" 2>&1 \
-        || { tail -30 "$WORK/bundle-$(basename "$bin").log" >&2; echo "couldn't gather $(basename "$bin")'s libraries" >&2; exit 1; }
+    dylibbundler -od -b -x "$bin" -d "$gathered" -p "@executable_path/../lib/" ${search[@]+"${search[@]}"} \
+        < /dev/null > "$WORK/bundle-$name.log" 2>&1 \
+        || { tail -30 "$WORK/bundle-$name.log" >&2; echo "couldn't gather $name's libraries" >&2; exit 1; }
+    for f in "$gathered"/*; do
+        [ -e "$f" ] || continue
+        [ -e "$OUT/lib/$(basename "$f")" ] || mv "$f" "$OUT/lib/"
+    done
+}
+# The libraries a file names in lib/ that aren't there.
+lacking() {
+    otool -L "$1" | awk 'NR > 1 {print $1}' | grep '^@executable_path/\.\./lib/' | while IFS= read -r n; do
+        [ -e "$OUT/lib/${n##*/}" ] || echo "    $(basename "$1") names ${n##*/}, which lib/ lacks"
+    done || true
+}
+# A tool just gathered starts (starts <tool> <what it prints, a pattern> <arguments>), or this says what dyld said and
+# what's wrong with what it names. The build goes on, to say what else is wrong, and fails at its end.
+rm -f "$WORK/not-starting"
+starts() {
+    local bin="$OUT/bin/$1" words=$2 out
+    shift 2
+    out=$("$bin" "$@" 2>&1 < /dev/null || true)
+    grep -q -E -- "$words" <<< "$out" && return 0
+    basename "$bin" >> "$WORK/not-starting"
+    (
+        set +e +o pipefail
+        echo "$(basename "$bin") DOESN'T START:"
+        head -12 <<< "$out"
+        named=$(sed -nE 's/.*Library not loaded: .*\/([^/ ]+)$/\1/p' <<< "$out" | head -1)
+        for f in "$bin" ${named:+"$OUT/lib/$named"}; do
+            echo "-- $f"
+            ls -la "$f"
+            file -b "$f"
+            codesign --verify --verbose=2 "$f" 2>&1 | head -4
+            otool -l "$f" | grep -A2 LC_RPATH | grep path
+            otool -L "$f" | head -70
+        done
+        echo "-- named, and not in lib/:"
+        for f in "$bin" "$OUT"/lib/*; do lacking "$f"; done
+        echo "-- lib/:"
+        ls "$OUT/lib" | tr '\n' ' '
+        echo
+        echo "-- what gathering said:"
+        grep -n -i -E -B2 -A2 'error|cannot|not found|does not exist' "$WORK/bundle-$(basename "$bin").log" | head -80
+    ) >&2
 }
 brew_prefix=$(brew --prefix)
 unbrew() {      # a file's search paths (LC_RPATH) under Homebrew or the build, which another Mac hasn't
@@ -129,6 +174,7 @@ if ! done_ colmap; then
     rm -rf "$WORK/colmap-install" && cmake --install "$WORK/colmap/build" > /dev/null     # its libraries, for pycolmap to link
     cp "$WORK/colmap/build/src/colmap/exe/colmap" "$OUT/bin/colmap4"
     bundle "$OUT/bin/colmap4"
+    starts colmap4 "COLMAP $COLMAP_TAG" -h
     mark colmap
 fi
 
@@ -187,6 +233,7 @@ if ! done_ openmvs; then
         cp "$f" "$OUT/bin/$t"
         strip -x "$OUT/bin/$t"
         bundle "$OUT/bin/$t" "$WORK/openMVS/installed/lib" "$WORK/openMVS/installed/lib/OpenMVS" "$OpenMP_ROOT/lib"
+        starts "$t" "working-folder|Generic options" --help
     done
     mark openmvs
 fi
@@ -215,17 +262,43 @@ if ! done_ ffmpeg; then
         cp "$(brew --prefix ffmpeg)/bin/$t" "$OUT/bin/$t"
         chmod u+w "$OUT/bin/$t"
         bundle "$OUT/bin/$t"
+        starts "$t" "^$t version" -version
     done
     mark ffmpeg
 fi
 
-# ---- as one folder: nothing found through Homebrew or the build's folders, everything signed
+# ---- as one folder: one OpenMP, nothing found through Homebrew or the build's folders, everything signed
+# torch's wheel and pycolmap's each hold a copy of OpenMP's runtime (libomp), and a process that loads two stops
+# ("OMP: Error #15"): a job imports both. Every copy in the Python becomes a link to lib/'s, Homebrew's, the one
+# COLMAP and OpenMVS were built with, which dyld then loads once.
+say "One OpenMP"
+"$PY" - "$OUT" <<'PYEOF'
+import os
+import sys
+from pathlib import Path
+
+out = Path(sys.argv[1])
+one = out / "lib" / "libomp.dylib"
+assert one.is_file() and not one.is_symlink(), f"{one} isn't there"
+for f in sorted((out / "python").rglob("libomp*.dylib")):
+    if not f.is_symlink():
+        f.unlink()
+        f.symlink_to(os.path.relpath(one, f.parent))
+    print(f"{f.relative_to(out)} -> {os.readlink(f)}")
+PYEOF
+
+# Each is changed and signed as a copy, then put in the place of the one it was: macOS remembers the signature of a
+# file it has run (the build starts every tool once), and stops a program whose file changed underneath it.
 say "Signing"
+rm -rf "$WORK/signing" && mkdir -p "$WORK/signing"
 find "$OUT/bin" "$OUT/lib" -type f | while IFS= read -r f; do
     if file -b "$f" | grep -q "Mach-O"; then
-        chmod u+w "$f"
-        unbrew "$f"
-        codesign --force --sign - "$f" > /dev/null 2>&1 || { echo "couldn't sign $f" >&2; exit 1; }
+        t="$WORK/signing/$(basename "$f")"
+        cp -p "$f" "$t"
+        chmod u+w "$t"
+        unbrew "$t"
+        codesign --force --sign - "$t" > /dev/null 2>&1 || { echo "couldn't sign $f" >&2; exit 1; }
+        mv -f "$t" "$f"
     fi
 done
 
@@ -250,11 +323,17 @@ EOF
 cp "$REPO/deploy/macos/NOTICE.md" "$OUT/NOTICE.md"
 
 say "Checking the folder"
-"$PY" "$HERE/verify_tools.py" "$OUT" "$REPO"
+checked=0
+"$PY" "$HERE/verify_tools.py" "$OUT" "$REPO" || checked=$?
 
+# packed whatever the checks said: a build that failed them can then be looked at, and checked again without building
 say "Packing"
 tarball="$(dirname "$OUT")/bouldermesh-tools-macos-arm64-v$VERSION.tar.gz"
 tar -czf "$tarball" -C "$OUT" .
 shasum -a 256 "$tarball" | cut -d' ' -f1 > "$tarball.sha256"
 du -sh "$OUT" "$tarball"
 echo "built $tarball ($(cat "$tarball.sha256"))"
+if [ "$checked" != 0 ] || [ -s "$WORK/not-starting" ]; then
+    echo "its checks failed (above$([ -s "$WORK/not-starting" ] && echo "; didn't start when gathered: $(tr '\n' ' ' < "$WORK/not-starting")")): not one to publish" >&2
+    exit 1
+fi
