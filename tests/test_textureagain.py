@@ -17,7 +17,8 @@ def glb(path, P, F):
     pb, fb = P.tobytes(), F.tobytes()
     j = {"asset": {"version": "2.0"}, "buffers": [{"byteLength": len(pb) + len(fb)}],
          "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": len(pb)}, {"buffer": 0, "byteOffset": len(pb), "byteLength": len(fb)}],
-         "accessors": [{"bufferView": 0, "componentType": 5126, "count": len(P), "type": "VEC3"},
+         "accessors": [{"bufferView": 0, "componentType": 5126, "count": len(P), "type": "VEC3",
+                        "min": P.min(axis=0).tolist(), "max": P.max(axis=0).tolist()},
                        {"bufferView": 1, "componentType": 5125, "count": F.size, "type": "SCALAR"}],
          "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}]}
     js = json.dumps(j).encode()
@@ -132,6 +133,36 @@ with tempfile.TemporaryDirectory() as td:
         raise AssertionError("fewer faces")
     except textureagain.NotSame as e:
         assert "1 faces, where the mesh had 2" in str(e), e
+
+    # shape_match() of a GLB too big for both meshes to be read here (meshclean.room()): without a cleanup, as many
+    # faces in the same box will do, as nothing is to be carried; with one, refused
+    import meshclean
+    sm = d / "sm"
+    sm.mkdir()
+    (sm / "mesh.glb").write_bytes((d / "many.glb").read_bytes())
+    assert textureagain.shape_match(sm, d / "shuffled.glb").order is not None, "it fits: matched"
+    meshclean.READ_MOST = 1000
+    try:
+        got = textureagain.shape_match(sm, d / "shuffled.glb")
+        assert got.order is None and not got.near
+        for other, why in (("old.glb", "2 faces"), ("bad.glb", "bounds")):
+            if other == "bad.glb":
+                c = moved.copy()
+                c[5] += 5.0
+                glb(d / "bad.glb", c.reshape(-1, 3), np.arange(3 * n).reshape(n, 3))
+            try:
+                textureagain.shape_match(sm, d / other)
+                raise AssertionError(other)
+            except textureagain.NotSame as e:
+                assert why in str(e), e
+        (sm / meshclean.JSON_FILE).write_text(json.dumps({"hidden": []}))
+        try:
+            textureagain.shape_match(sm, d / "shuffled.glb")
+            raise AssertionError("too big here, with a cleanup")
+        except textureagain.NotSame as e:
+            assert "too big to match" in str(e), e
+    finally:
+        meshclean.READ_MOST = None
 
     # put in place: mesh.glb and the textures replaced, shrunk copies dropped, the old ones kept in texture-before/
     mesh = d / "mesh"

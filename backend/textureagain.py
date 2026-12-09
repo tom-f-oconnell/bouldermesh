@@ -90,6 +90,21 @@ def source(mesh_dir: Path) -> Path | None:
     return None
 
 
+def _bounds(glb: Path):
+    """A GLB's box, (lowest, highest) corner, from its positions' min and max as its JSON gives them; None if not all do."""
+    import numpy as np
+    j = glb_json(glb)
+    lo, hi = [], []
+    for m in j.get("meshes", []):
+        for p in m.get("primitives", []):
+            a = j["accessors"][p["attributes"]["POSITION"]]
+            if "min" not in a or "max" not in a:
+                return None
+            lo.append(a["min"])
+            hi.append(a["max"])
+    return (np.min(lo, axis=0), np.max(hi, axis=0)) if lo else None
+
+
 def faces_count(path: Path) -> int:
     """How many faces a mesh file (a GLB, or a PLY) has, from its header."""
     if path.suffix.lower() == ".ply":
@@ -583,14 +598,35 @@ UNTEXTURED_OFF = 0.01   # share of an untextured mesh's faces its first texture 
 
 def shape_match(mesh_dir: Path, new: Path) -> Match:
     """match() of a mesh textured again against its own mesh.glb; for one that had only its untextured PLY (source()),
-    which has no cleanup or hand edits to carry, only that it has as many faces, within UNTEXTURED_OFF.
+    which has no cleanup or hand edits to carry, only that it has as many faces, within UNTEXTURED_OFF. A GLB too big
+    for both to be read whole here (meshclean.room()) is matched so only if it has no cleanup either, and its bounds
+    are the mesh's, within SHAPE_MOST of its size.
 
     Raises:
-        NotSame: as match(), or for a PLY, it hasn't as many faces.
+        NotSame: as match(), or for a PLY, it hasn't as many faces; or too big to match here, with a cleanup.
     """
     old = source(mesh_dir)
     if old is None or old.suffix.lower() == ".glb":
-        return match(mesh_dir / "mesh.glb", new)
+        old, faces = mesh_dir / "mesh.glb", meshclean.faces_in(new)
+        # both meshes read whole: on Dec 8, 2026 Vanishing Point Boulder's (28M faces) would have run the 3.7 GB server out
+        # of memory at every restart, its result held to be checked again after each (pullwork's hold)
+        why = meshclean.room(old.stat().st_size + new.stat().st_size + 2 * faces * meshclean.BYTES_PER_FACE, faces)
+        if not why:
+            return match(old, new)
+        if meshclean.load(mesh_dir) is not None:
+            raise NotSame(f"not used: too big to match to the mesh's faces here, to carry its cleanup ({why})")
+        # no cleanup or hand edits to carry, so its faces' order needn't be known: as many, in the same box, as a PLY's
+        had, box_old, box_new = meshclean.faces_in(old), _bounds(old), _bounds(new)
+        if abs(faces - had) > UNTEXTURED_OFF * had:
+            raise NotSame(f"not used: textured again, it has {faces} faces, where the mesh had {had}")
+        if box_old is None or box_new is None:
+            raise NotSame(f"not used: too big to match here ({why}), and its bounds aren't given")
+        import numpy as np
+        size = float(np.max(box_old[1] - box_old[0]))
+        off = float(np.abs(np.r_[box_new[0] - box_old[0], box_new[1] - box_old[1]]).max())
+        if off > SHAPE_MOST * size:
+            raise NotSame(f"not used: textured again, its bounds are {off:.3g} from the mesh's, over {SHAPE_MOST:g} of its size")
+        return Match()
     had, got = faces_count(old), meshclean.faces_in(new)
     if not had or abs(got - had) > UNTEXTURED_OFF * had:
         raise NotSame(f"not used: textured, it has {got} faces, where the untextured mesh had {had}")
