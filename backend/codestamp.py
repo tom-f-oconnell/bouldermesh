@@ -36,8 +36,11 @@ ALSO = {"seen": ("body", "looking")}
 # found again.
 # faf22e56310c, 30bf379c4864 and 397410434c77 are from before meshclean.room() (Dec 8, 2026): one shared check of
 # room before a big read, on the server with a ceiling; a read it refuses fails, and makes nothing other than before.
-SAME: dict[str, set[str]] = {"found": {"cc9d351d820d", "faf22e56310c"}, "body": {"5489af37a00a", "30bf379c4864"},
-                             "seen": {"@@FIRST@@", "21ae8d5e4a4e", "397410434c77"}}
+# 8507d4dfa441, 33f4985360c9 and 411102ed66ef are from before glbjson.py (Dec 8, 2026): a GLB's JSON read without the
+# buffers put in it, on the server, and those put in the BIN chunk by plain_glb(): the same points and faces read.
+SAME: dict[str, set[str]] = {"found": {"cc9d351d820d", "faf22e56310c", "8507d4dfa441"},
+                             "body": {"5489af37a00a", "30bf379c4864", "33f4985360c9"},
+                             "seen": {"@@FIRST@@", "21ae8d5e4a4e", "397410434c77", "411102ed66ef"}}
 _SKIP = ("ctx", "type_comment", "kind")
 
 

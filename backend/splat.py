@@ -24,6 +24,7 @@ one), and meshes placed from few photos give poor splats: design.md, "Scenes aro
 from __future__ import annotations
 
 import argparse
+import glbjson
 import json
 import math
 import os
@@ -199,6 +200,8 @@ def mesh_points(path: Path, most: int = 2_000_000):
     with open(path, "rb") as f:
         magic, _, _ = struct.unpack("<III", f.read(12))
         n, _ = struct.unpack("<II", f.read(8))
+        if meshclean.READ_MOST is not None and n > glbjson.WHOLE_MOST:    # its buffers in its JSON (glbjson.py)
+            raise MemoryError(f"{Path(path).name}'s JSON is {n / 2**20:.0f} MB, its buffers in it: not read here")
         j = json.loads(f.read(n))
         head = f.read(8)
     bin_at = 20 + n + 8

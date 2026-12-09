@@ -8,6 +8,7 @@ CPU time and memory. Meshes made before this was kept get it from their project'
 """
 from __future__ import annotations
 
+import glbjson
 import json
 import re
 import statistics
@@ -116,7 +117,7 @@ def face_count(mesh_dir: Path) -> int | None:
             length, kind = struct.unpack("<II", fh.read(8))
             if magic != b"glTF" or kind != 0x4E4F534A:
                 return None
-            j = json.loads(fh.read(length))
+            j = glbjson.load(fh, length)
     except (OSError, ValueError, struct.error):
         return None
     acc = j.get("accessors") or []

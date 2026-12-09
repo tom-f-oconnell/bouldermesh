@@ -29,6 +29,7 @@ the server checks that (checked()) before install().
 """
 from __future__ import annotations
 
+import glbjson
 import json
 import re
 import shutil
@@ -717,7 +718,7 @@ def glb_json(path: Path) -> dict:
         if magic != 0x46546C67:
             raise ValueError("not a GLB file")
         n, _ = struct.unpack("<II", f.read(8))
-        return json.loads(f.read(n))
+        return glbjson.load(f, n)
 
 
 def checked(mesh_dir: Path, out: Path) -> Path:

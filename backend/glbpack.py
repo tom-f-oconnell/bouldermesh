@@ -18,6 +18,7 @@ They're kept beside the GLB they're made from: mesh.glb, permitted/mesh.glb, or 
 """
 from __future__ import annotations
 
+import glbjson
 import json
 import os
 import shutil
@@ -216,7 +217,7 @@ def _header(src: Path) -> dict:
         magic, _, _, n, kind = struct.unpack("<IIIII", f.read(20))
         if magic != 0x46546C67 or kind != 0x4E4F534A:
             raise ValueError("not a GLB file")
-        return json.loads(f.read(n))
+        return glbjson.load(f, n)
 
 
 def marked(src: Path, copyright: str) -> tuple[bytes, int]:
@@ -226,7 +227,9 @@ def marked(src: Path, copyright: str) -> tuple[bytes, int]:
         magic, version, _, n, kind = struct.unpack("<IIIII", f.read(20))
         if magic != 0x46546C67 or kind != 0x4E4F534A:
             raise ValueError("not a GLB file")
-        j = json.loads(f.read(n))
+        j = glbjson.load(f, n)
+    if glbjson.stripped(j):
+        raise ValueError(f"{src.name} has its buffers in its JSON (glbjson.py): not sent whole from here")
     j["asset"] = {**j.get("asset", {}), "copyright": copyright}
     text = json.dumps(j, separators=(",", ":")).encode()
     text += b" " * (-len(text) % 4)

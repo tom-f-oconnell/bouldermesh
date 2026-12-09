@@ -394,8 +394,10 @@ def mvs_develop() -> bool:
 
 def plain_glb(path: Path) -> bool:
     """Take the turn develop's TextureMesh puts in a GLB's node (Z-up to glTF's Y-up) back out, rewriting only its JSON
-    chunk, so that its points are where the scene's are, as 2.4.0 wrote them and as everything here reads them. Whether
-    it had one."""
+    chunk, so that its points are where the scene's are, as 2.4.0 wrote them and as everything here reads them; and
+    put the buffers it writes into its JSON as base64 (all but its first) in its BIN chunk: Vanishing Point Boulder's
+    JSON was 923 MB so, several GB to read (glbjson.py). Whether it changed it."""
+    import base64
     import struct
     b = path.read_bytes()
     n = struct.unpack("<I", b[12:16])[0]
@@ -404,11 +406,35 @@ def plain_glb(path: Path) -> bool:
     for node in j.get("nodes", []):
         for k in ("matrix", "rotation", "translation", "scale"):
             turned |= node.pop(k, None) is not None
+    rest = b[20 + n:]
+    buffers = j.get("buffers", [])
+    inline = [i for i, buf in enumerate(buffers) if str(buf.get("uri", "")).startswith("data:") and ";base64," in buf["uri"]]
+    if inline and buffers and "uri" not in buffers[0] and len(rest) >= 8:
+        blen, kind = struct.unpack("<II", rest[:8])
+        if kind == 0x004E4942:
+            data = bytearray(rest[8:8 + blen])[:buffers[0].get("byteLength", blen)]
+            at = {}
+            for i in inline:
+                data += b"\0" * (-len(data) % 4)
+                at[i] = len(data)
+                data += base64.b64decode(buffers[i]["uri"].split(";base64,", 1)[1])
+            data += b"\0" * (-len(data) % 4)
+            keep = [i for i in range(len(buffers)) if i not in at]       # the first, and any not in the JSON
+            renum = {old: k for k, old in enumerate(keep)}
+            for view in j.get("bufferViews", []):
+                old = view.get("buffer", 0)
+                if old in at:
+                    view["buffer"], view["byteOffset"] = 0, view.get("byteOffset", 0) + at[old]
+                else:
+                    view["buffer"] = renum[old]
+            j["buffers"] = [buffers[i] for i in keep]
+            j["buffers"][0] = {**j["buffers"][0], "byteLength": len(data)}
+            rest = struct.pack("<II", len(data), 0x004E4942) + bytes(data) + rest[8 + blen:]
+            turned = True
     if not turned:
         return False
     text = json.dumps(j, separators=(",", ":")).encode()
     text += b" " * (-len(text) % 4)
-    rest = b[20 + n:]
     out = struct.pack("<III", 0x46546C67, 2, 12 + 8 + len(text) + len(rest)) + struct.pack("<II", len(text), 0x4E4F534A) + text + rest
     tmp = path.with_suffix(".plain")
     tmp.write_bytes(out)

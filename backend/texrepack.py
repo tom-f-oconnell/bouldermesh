@@ -23,6 +23,7 @@ of at least viewer.repack_faces faces, and install() puts what they made in plac
 from __future__ import annotations
 
 import importlib.util
+import glbjson
 import json
 import re
 import shutil
@@ -64,7 +65,7 @@ def header(glb: Path) -> dict:
         n, kind = struct.unpack("<II", head[12:20])
         if kind != 0x4E4F534A:
             raise ValueError(f"{glb.name} doesn't start with its JSON")
-        return json.loads(f.read(n))
+        return glbjson.load(f, n)
 
 
 def faces_in(glb: Path) -> int:

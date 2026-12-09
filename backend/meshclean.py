@@ -22,6 +22,7 @@ design.md has the measurements behind the rule.
 from __future__ import annotations
 
 import base64
+import glbjson
 import contextlib
 import copy
 import importlib.util
@@ -89,6 +90,8 @@ def _read_glb(path: Path, check: bool = True) -> tuple[dict, list[bytes]]:
         if magic != 0x46546C67:
             raise ValueError("not a GLB file")
         n, _ = struct.unpack("<II", f.read(8))
+        if READ_MOST is not None and n > glbjson.WHOLE_MOST:    # its buffers in its JSON (glbjson.py): read whole, GBs
+            raise MemoryError(f"{Path(path).name}'s JSON is {n / 2**20:.0f} MB, its buffers in it: not read here")
         j = json.loads(f.read(n))
         head = f.read(8)
         bin_chunk = f.read(struct.unpack("<II", head)[0]) if len(head) == 8 else b""
@@ -107,7 +110,7 @@ def faces_in(path: Path) -> int:
         if struct.unpack("<III", f.read(12))[0] != 0x46546C67:
             raise ValueError("not a GLB file")
         n, _ = struct.unpack("<II", f.read(8))
-        j = json.loads(f.read(n))
+        j = glbjson.load(f, n)
     return sum(j["accessors"][p["indices"]]["count"] // 3 for _, _, p in _primitives(j) if "indices" in p)
 
 
