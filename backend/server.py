@@ -7174,6 +7174,8 @@ def keep_rest(mid: str, pid: str, log, queue: bool = True, untied: bool = True) 
                 had = {m.get("name"): m.get("attempt") for m in old.get("models") or []}
                 for m in record["models"]:
                     m["attempt"] = had.get(m["name"])
+                save_rest(mid, record)      # before any is queued: its job reads the record, and can start at once
+                for m in record["models"]:
                     if queue and m["counts"] and rest_due(m["attempt"]):
                         m["attempt"] = queue_rest(mid, leaf, m["name"], m["climbs"], resume=bool(m["attempt"]))
                         queued += 1
