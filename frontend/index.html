@@ -10011,7 +10011,15 @@ function viewMesh(id, from, via = '', climb = null){
   const label = soleClimb(m) ? meshTitle(m) : m.name + (own.length ? ` — ${own.map(c => c.name).join(', ')}` : on.length ? ` — ${plural(on.length, 'climb')}` : '');
   // the mesh in the viewer already: shown as it is, not loaded again
   const same = id === shownMesh && current?.userData.meshId === id && !loadingView && !localMesh && !nearby && !cmp && !thumbMode;
-  if (!same) { loadedV = { id, v: m.v || null, replaced: !!m.replaced_by }; $('#vstale').hidden = true; }
+  if (!same) {
+    const lv = loadedV = { id, v: m.v || null, replaced: !!m.replaced_by };
+    $('#vstale').hidden = true;
+    // the owner's Reload (checkView()) compares with the files as they are now, which is what the viewer is sent: the
+    // list's version can be older (a copy saved before a restart, given while it's made again), and every reload showed
+    // Reload again while that lasted (Dec 8, a crash loop with the list from before a texture made again)
+    if (isOwner() && !APP && !embedMode && !thumbMode)
+      api(`/api/meshes/${id}/fresh`).then(r => { if (loadedV === lv && r.v && !r.replaced_by) lv.v = r.v; }).catch(() => {});
+  }
   const pending = same ? reshowMesh(id, climb !== climbWas) : loadMeshUrl(`/meshes/${id}/${m.filename}`, m.filename, label, id);
   navWrite();     // the right side as loading it left it
   const all = [...own, ...on.filter(c => !own.some(o => o.id === c.id))];
