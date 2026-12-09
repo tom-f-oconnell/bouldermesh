@@ -12,7 +12,8 @@
 # backend/native.py's MAC_TOOLS, where Macs' worker scripts fetch it from. By hand:
 #     gh workflow run macos-tools.yml [-f release=true] [-f from_run=<an earlier run's id>]
 # With from_run, nothing is built: that run's build is fetched and checked as above, in minutes (for a change to the
-# checks, the fence, or the pipeline's code, which isn't part of the build).
+# checks, the fence, or the pipeline's code, which isn't part of the build), and with `release` too it's that build,
+# checked once more, that's published.
 # The first run takes 1 to 2 hours (vcpkg builds OpenMVS's libraries, kept for the next run).
 name: Tools for Apple Silicon Macs
 on:
@@ -179,7 +180,7 @@ jobs:
           retention-days: 14
           compression-level: 0
       - name: Publish it as a release
-        if: success() && inputs.release && inputs.from_run == ''
+        if: success() && inputs.release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -188,7 +189,10 @@ jobs:
           if gh release view "$tag" > /dev/null 2>&1; then
             echo "$tag is published already: raise MAC_TOOLS for a new build, as Macs that have v$n keep it" >&2; exit 1
           fi
+          # the commit it was built at, which with from_run isn't this run's
+          built=$(sed -nE 's/.*"commit": "([0-9a-f]{40})".*/\1/p' "$ELSEWHERE/tools.json")
+          [ -n "$built" ] || { echo "tools.json doesn't say which commit it was built at" >&2; exit 1; }
           cd "$RUNNER_TEMP"
-          gh release create "$tag" --target "$GITHUB_SHA" --title "Tools for Apple Silicon Macs, v$n" \
-            --notes "What a Mac's worker script runs BoulderMesh's jobs with, without Docker: built by deploy/macos/build-tools.sh at $GITHUB_SHA. NOTICE.md in it says what each part is and its licence." \
+          gh release create "$tag" --target "$built" --title "Tools for Apple Silicon Macs, v$n" \
+            --notes "What a Mac's worker script runs BoulderMesh's jobs with, without Docker: built by deploy/macos/build-tools.sh at $built, checked at $GITHUB_SHA. NOTICE.md in it says what each part is and its licence." \
             "bouldermesh-tools-macos-arm64-v$n.tar.gz" "bouldermesh-tools-macos-arm64-v$n.tar.gz.sha256"
