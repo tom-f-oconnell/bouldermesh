@@ -526,22 +526,18 @@ def board_libraries(root: Path | None) -> list[Path]:
 
 def board_sites(board: dict | None, panels: list, holds: list, metres_per_unit: float, log=None) -> dict[str, str] | None:
     """Which of a capture's holds on a board is at which site of its grid (boardholds.identify_grid(), on where each was
-    cut, before any is matched to the library): {hold id: site ("F7"), or None for one on the board's face at no site
-    (bumps between its sites, holds round it)}, a site one hold's at most; holds on its kickboard, which has no grid,
+    cut, before any is matched to the library), the TB1's sites between its grid's among them (boards.grid_between():
+    "F.5 7.5"): {hold id: site ("F7"), or None for one on the board's face at no site (bumps between its sites, holds
+    round it)}, a site one hold's at most; holds on its kickboard, which has no grid,
     aren't in it, but for those beyond the board's own columns (a kickboard runs on under the walls beside a board):
     None; every hold at none where there are BOARD_SAMPLE or more and they couldn't be put on it. None where the
     board has no grid, or too few holds are on it to tell: then nothing is said of sites."""
-    import boardholds
     import boards as boards_mod
     sites = boards_mod.grid(board.get("variant") or "") if board else None
     if not sites or not holds:
         return None
     vid = board["variant"]
-    rec = {"metres_per_unit": metres_per_unit, "panels": [p.record() for p in panels],
-           "holds": [{"id": h.id, "panel": panels[h.panel].id, "kind": h.kind,
-                      "matrix": holdlib.matrix(panels[h.panel], h.at, None, metres_per_unit, h.lift)} for h in holds]}
-    got = boardholds.identify_grid(rec, sites, max(x["col"] for x in sites) + 1, max(x["row"] for x in sites), boards_mod.grid_pitch(vid),
-                                   kick=boards_mod.has_kickboard(vid), stray=BOARD_STRAY)
+    got = _grid_fit(vid, sites, panels, holds, metres_per_unit)
     if not got.get("ok"):
         if len(holds) < BOARD_SAMPLE:      # too few to fit a grid to: nothing's said of them
             return None
@@ -564,6 +560,51 @@ def board_sites(board: dict | None, panels: list, holds: list, metres_per_unit: 
         log(f"gym: {len(sited)} of its {len(out)} holds on the board's face are at sites of its grid ({got.get('rms_mm')} mm off it): "
             "only those may be new to the board's library")
     return out
+
+
+def _grid_fit(vid: str, sites: list[dict], panels: list, holds: list, metres_per_unit: float) -> dict:
+    """A board's grid fitted to a capture's holds on it (boardholds.identify_grid()'s answer)."""
+    import boardholds
+    import boards as boards_mod
+    rec = {"metres_per_unit": metres_per_unit, "panels": [p.record() for p in panels],
+           "holds": [{"id": h.id, "panel": panels[h.panel].id, "kind": h.kind,
+                      "matrix": holdlib.matrix(panels[h.panel], h.spot or h.at, None, metres_per_unit, h.lift)} for h in holds]}
+    return boardholds.identify_grid(rec, sites, max(x["col"] for x in sites) + 1, max(x["row"] for x in sites), boards_mod.grid_pitch(vid),
+                                    kick=boards_mod.has_kickboard(vid), stray=BOARD_STRAY, between=boards_mod.grid_between(vid))
+
+
+def board_seeds(board: dict | None, panels: list, holds: list, metres_per_unit: float) -> dict[int, "object"] | None:
+    """Where a board's grid has a hold each, on each panel of its face: {panel index: [n, 2] (u, v) on it}, every site
+    of the grid as fitted to the holds cut so far (on its panels: board_panels()) and its sites between them
+    (boards.grid_between()), for the bumps that are two holds or more to be parted by (holdlib.cut()'s seeds). A grid a row off (its rows named from the top holds, not its kickboard) has the same sites but for a row. None with no grid, or one that couldn't be fitted, or where no bump
+    of the face has two sites on it.
+    """
+    import numpy as np
+    import boards as boards_mod
+    sites = boards_mod.grid(board.get("variant") or "") if board else None
+    on = board_panels(panels, holds) if sites and holds else set()
+    mine = [h for h in holds if h.panel in on]
+    if not mine:
+        return None
+    got = _grid_fit(board["variant"], sites, panels, mine, metres_per_unit)
+    if not got.get("ok") or not got.get("to_board"):
+        return None
+    back = np.linalg.inv(np.array(got["to_board"], float).reshape(4, 4))
+    spots = sites + boards_mod.grid_between(board["variant"])
+    P = (np.c_[[[x["x"] / 1000.0, x["y"] / 1000.0, 0.0] for x in spots], np.ones(len(spots))] @ back.T)[:, :3]
+    _, flat = board_face(panels, mine)
+    seeds = {k: np.stack(panels[k].coords(P)[:2], axis=1) for k in flat}
+    r = int(round(holdlib.SEED_M / holdlib.CELL))
+    yy, xx = np.mgrid[-r:r + 1, -r:r + 1]
+    disc = yy * yy + xx * xx <= r * r
+
+    def sites_on(h) -> int:
+        H, half = np.pad(np.asarray(h.H), r), h.H.shape[0] // 2
+        j, i = (np.round((seeds[h.panel] - np.asarray(h.at[:2])) / holdlib.CELL).astype(np.int64) + half).T
+        return sum(1 for a, b in zip(i.tolist(), j.tolist()) if 0 <= a < h.H.shape[0] and 0 <= b < h.H.shape[1]
+                   and (H[a:a + 2 * r + 1, b:b + 2 * r + 1][disc] >= holdlib.PEAK_MIN).any())
+
+    return seeds if any(h.panel in flat and sites_on(h) >= 2 for h in mine) else None
 
 
 def board_face(panels: list, holds: list) -> tuple[int, set[int]]:
@@ -674,16 +715,28 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
     else:
         own, owner = gymwall.panels(Vm, F, eyes=eyes)
         panels, lent = gymwall.with_prior(own, prior) if prior else (own, [])
-        holds, notes = holdlib.cut(Vm, F, panels, owner, cs or None, floors) if panels else ([], [])
+
+    def cut(seeds=None) -> tuple[list, list[str]]:
+        holds, notes = holdlib.cut(Vm, F, panels, owner, cs or None, floors, seeds=seeds) if panels else ([], [])
+        if lent:        # a bump on a panel only other captures saw, that's one of its own panels' already: once
+            mine = [h for h in holds if h.panel < len(own)]
+            holds = mine + [h for h in holds if h.panel >= len(own) and all(float(np.linalg.norm(h.p - o.p)) > max(h.r_m, o.r_m) for o in mine)]
+            holds.sort(key=lambda h: -h.area)
+            for i, h in enumerate(holds):
+                h.id = f"h{i + 1}"
+        return holdlib.once(holds, panels), notes
+
+    if not untrusted:
+        holds, notes = cut()
+        # a board's holds are a grid's pitch apart: a bump with two of its sites on it is two holds, cut again as two
+        seeds = board_seeds(board, panels, holds, metres_per_unit) if board else None
+        if seeds:
+            holds, notes = cut(seeds)
+            for n in notes:
+                if "parted" in n:
+                    say(f"gym: {n}")
         if not own:
             notes.append("no flat panel of wall found in it")
-    if lent:        # a bump on a panel only other captures saw, that's one of its own panels' already: once
-        mine = [h for h in holds if h.panel < len(own)]
-        holds = mine + [h for h in holds if h.panel >= len(own) and all(float(np.linalg.norm(h.p - o.p)) > max(h.r_m, o.r_m) for o in mine)]
-        holds.sort(key=lambda h: -h.area)
-        for i, h in enumerate(holds):
-            h.id = f"h{i + 1}"
-    holds = holdlib.once(holds, panels)
     if not whole and holds:     # each hold's own piece, for its model, of every face the capture has
         del V, Vm, F, owner
         Vf, Ff = read_mesh(mesh_dir, lean=True)

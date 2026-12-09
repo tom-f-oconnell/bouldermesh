@@ -63,11 +63,13 @@ from pathlib import Path
 
 import gymwall
 
-VERSION = 7     # 2: the mesher's fill isn't counted as seen; 3: nor are the holes where nothing was meshed (gaps()); 4: sightings' pieces kept and merged; 5: slivers and swells aren't holds; 6: a bump stands out from the wall where it is (Level), each once across a fold, none cut short; 7: a hold's flat top isn't wall, nor is it cut from the next band of a wall that bows, and an entry an editor deleted stays what was deleted
+VERSION = 8     # 2: the mesher's fill isn't counted as seen; 3: nor are the holes where nothing was meshed (gaps()); 4: sightings' pieces kept and merged; 5: slivers and swells aren't holds; 6: a bump stands out from the wall where it is (Level), each once across a fold, none cut short; 7: a hold's flat top isn't wall, nor is it cut from the next band of a wall that bows, and an entry an editor deleted stays what was deleted; 8: a board's bump with two of its grid's places on it is parted into as many holds, and the TB1's places between its grid's are sites
 FILE = "library.json"
 CELL = 0.004            # a height map's cell, metres
 H_MIN = 0.006           # a spot this far out from its panel is part of a hold: under it is the mesh's own roughness
 PEAK_MIN = 0.010        # and a hold stands out at least this far somewhere
+SEED_M = 0.03           # a board's site is on a bump that stands PEAK_MIN out within this of it (a grid is fitted to a centimetre or two),
+PART_STEP = 0.002       # and a bump with two on it is parted by heights told this coarsely (_part())
 CUT_M = 0.003           # a hold's model is the faces with a corner this far out: the wall round and under it is left out
 AREA_MIN = 3e-4         # a hold's footprint, square metres: at least 3 square cm,
 AREA_MOST = 0.6         # and at most this: bigger is the building
@@ -125,6 +127,9 @@ class Hold:
         S: which of its faces cameras saw (cut()'s, not the mesher's fill over what none did); None: all.
         rough: how rough its capture's mesh is (its panel's, gymwall.Panel.rough).
         lift: how far out from its panel's plane the wall just round it is, which its heights are measured from.
+        spot: for one parted from a bump of several (cut()'s seeds), the seed it's the part of, (u, v) on its panel:
+            where the board's grid has it, which its own middle may be centimetres off (it has some of what joined
+            it to the next: a bridge of mesh, a skirt of wall); else None.
         open: the share of its whole surface that isn't there: holes in its piece of the mesh (gaps()).
     """
 
@@ -140,6 +145,7 @@ class Hold:
         self.h_m = height(self.H)
         self.volume = float(self.H[foot].sum()) * CELL * CELL
         self.seen, self.lab, self.faces, self.rough, self.lift = float(seen), None, faces, float(rough), float(lift)
+        self.spot = None
         self.open = float(open_share)
         self.cut = None     # what refine() needs of how cut() found it
 
@@ -374,13 +380,16 @@ def gaps(V, E, loop, h, mine, within):
     return area, np.concatenate(fills) if fills else np.zeros((0, 3, 3))
 
 
-def cut(V, F, panels: list[gymwall.Panel], owner, cams: list[dict] | None = None, floors: bool = False) -> tuple[list[Hold], list[str]]:
+def cut(V, F, panels: list[gymwall.Panel], owner, cams: list[dict] | None = None, floors: bool = False,
+        seeds: dict[int, "object"] | None = None) -> tuple[list[Hold], list[str]]:
     """The holds on a mesh's panels.
 
     Args:
         V, F: the mesh, metres. panels, owner: gymwall.panels()'s of it.
         cams: its cameras (cameras()), to say what of each hold was seen; None: all of it counts as seen.
         floors: bumps on floors count too (holds laid out on one to be captured).
+        seeds: where a hold each is known to be, by panel ({index: [n, 2] (u, v) on it}: the sites of a board's grid,
+            gyms.board_seeds()): a bump with two or more on it is parted into as many (_part()).
 
     Returns:
         (the holds, biggest first, named h1, h2, …; notes of what was left out and why). A bump that stands out over
@@ -449,6 +458,12 @@ def cut(V, F, panels: list[gymwall.Panel], owner, cams: list[dict] | None = None
         lab, count = gymwall.label(gymwall.dilate(gymwall.erode(bump, 1), 1) & bump)
         if not count:
             continue
+        middles = {}
+        if seeds is not None and k in seeds and len(seeds[k]):
+            lab, count, parted = _part(lab, count, top, np.asarray(seeds[k], float), u0, v0)
+            if parted:
+                middles = parted[2]
+                notes.append(f"panel {pan.id}: {parted[0]} bump(s) parted into {parted[1]}: each had two or more of the board's sites on it")
         sizes = np.bincount(lab[lab >= 0], minlength=count)
         peaks = np.zeros(count, np.float32)
         np.maximum.at(peaks, lab[lab >= 0], top[lab >= 0])
@@ -517,6 +532,8 @@ def cut(V, F, panels: list[gymwall.Panel], owner, cams: list[dict] | None = None
                 tri = tri[:, ::-1]
             out.append(Hold("", k, at, pan.point(at[0], at[1], lift[2]), H, M, local, tri, seen, faces, pan.rough, lift[2], missing / (own_area + missing)))
             out[-1].S = seen_face[faces]
+            if piece in middles:
+                out[-1].spot = (u0 + (middles[piece][1] + 0.5) * CELL, v0 + (middles[piece][0] + 0.5) * CELL)
             out[-1].cut = {"near": near_it, "origin": (u0 + j0 * CELL, v0 + i0 * CELL), "lift": lift, "missing": missing, "level": level}     # for refine()
         if slivers:
             notes.append(f"panel {pan.id}: {slivers} bump(s) left out: each stands out over {TALL:g} times as far as its footprint's radius, "
@@ -528,6 +545,77 @@ def cut(V, F, panels: list[gymwall.Panel], owner, cams: list[dict] | None = None
     for i, hold in enumerate(out):
         hold.id = f"h{i + 1}"
     return out, notes
+
+
+def _part(lab, count: int, top, seeds, u0: float, v0: float) -> tuple:
+    """Parts the bumps that have two or more seeds on them, a part a seed.
+
+    A seed is on a bump where the bump stands PEAK_MIN out within SEED_M of it (a hold covers its own bolt; the skirt
+    of a neighbour over an empty site doesn't count). Such a bump's cells are then shared out from those spots
+    downhill, the highest cells first (heights told to PART_STEP, so that across a top as flat as the mesh's
+    roughness it's the nearer seed's): the parts meet in the dip between two holds where there's one, and half way
+    between their seeds where the mesh never dips (holds that touch, or a coarse mesh's bridge from one to the next).
+
+    Args:
+        lab, count: each cell's bump (-1: none), and how many there are. top: each cell's height.
+        seeds: [n, 2] (u, v). u0, v0: where the grid's first cell starts.
+
+    Returns:
+        (lab, count) with those parted, and (how many were, into how many, {part: its seed's cell}) or None.
+    """
+    import heapq
+
+    import numpy as np
+    h, w = lab.shape
+    r = int(round(SEED_M / CELL))
+    marks: dict[int, list] = {}     # {bump: [its seeds' cells]}
+    for su, sv in seeds:
+        j, i = int((su - u0) / CELL), int((sv - v0) / CELL)
+        i0, i1, j0, j1 = max(0, i - r), min(h, i + r + 1), max(0, j - r), min(w, j + r + 1)
+        if i0 >= i1 or j0 >= j1:
+            continue
+        ii, jj = np.mgrid[i0:i1, j0:j1]
+        ok = ((ii - i) ** 2 + (jj - j) ** 2 <= r * r) & (lab[i0:i1, j0:j1] >= 0) & (top[i0:i1, j0:j1] >= PEAK_MIN)
+        if not ok.any():
+            continue
+        of = lab[i0:i1, j0:j1][ok]
+        bump = int(np.bincount(of).argmax())
+        marks.setdefault(bump, []).append((ii[ok][of == bump], jj[ok][of == bump], (i, j)))
+    lab = lab.copy()
+    bumps = parts = 0
+    middles: dict[int, tuple[int, int]] = {}
+    for bump, its in marks.items():
+        if len(its) < 2:
+            continue
+        ii, jj = np.nonzero(lab == bump)
+        i0, j0 = int(ii.min()), int(jj.min())
+        mine = np.zeros((int(ii.max()) - i0 + 1, int(jj.max()) - j0 + 1), bool)
+        mine[ii - i0, jj - j0] = True
+        level = np.round(top[i0:i0 + mine.shape[0], j0:j0 + mine.shape[1]] / PART_STEP).astype(np.int64)
+        part = np.full(mine.shape, -1, np.int64)
+        heap, n = [], 0
+        for which, (si, sj, _) in enumerate(its):
+            for a, b in zip((si - i0).tolist(), (sj - j0).tolist()):
+                if part[a, b] < 0:
+                    part[a, b] = which
+                    heap.append((-int(level[a, b]), n, a, b))
+                    n += 1
+        heapq.heapify(heap)
+        while heap:
+            _, _, a, b = heapq.heappop(heap)
+            for c, d in ((a - 1, b), (a + 1, b), (a, b - 1), (a, b + 1)):
+                if 0 <= c < mine.shape[0] and 0 <= d < mine.shape[1] and mine[c, d] and part[c, d] < 0:
+                    part[c, d] = part[a, b]
+                    heapq.heappush(heap, (-int(level[c, d]), n, c, d))
+                    n += 1
+        got = part[ii - i0, jj - j0]
+        middles[bump] = its[0][2]
+        for which in range(1, len(its)):
+            lab[ii[got == which], jj[got == which]] = count
+            middles[count] = its[which][2]
+            count += 1
+        bumps, parts = bumps + 1, parts + len(its)
+    return lab, count, ((bumps, parts, middles) if bumps else None)
 
 
 def refine(holds: list[Hold], panels: list[gymwall.Panel], V, F, cams: list[dict] | None = None, chunk: int = 1_000_000,

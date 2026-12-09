@@ -580,11 +580,14 @@ for gd, rec_ in ((gco, plain), (gco2, detailed)):
 for x, y, z in zip(*(sorted(r["holds"], key=lambda r: r["p"]) for r in (whole, plain, detailed))):
     assert y["faces"] * 5 < z["faces"] and 0.85 < z["faces"] / x["faces"] < 1.15, (x["faces"], y["faces"], z["faces"])
 
-# ---- a board on a grid (the TB1): only a hold at one of its sites may be new to its library, and a site's entry is tried first
+# ---- a board on a grid (the TB1): only a hold at one of its sites may be new to its library, and a site's entry is tried
+# first; its sites between the grid's (the middle of each four) are sites too, and a bump half way along a row is at none
 pitch = 0.2032
 on_grid = [{"seed": 40 + (c + r) % 4, "at": (0.18 + c * pitch, 0.25 + r * pitch), "turn_deg": 0.0, "r": 0.045, "h": 0.03}
            for c in range(11) for r in range(6)]
 between = [{"seed": 60, "at": (0.18 + (c + 0.5) * pitch, 0.25 + 2.5 * pitch), "turn_deg": 0.0, "r": 0.02, "h": 0.03} for c in (2, 5, 8)]
+stray = [{"seed": 61, "at": (0.18 + (c + 0.5) * pitch, 0.25 + pitch), "turn_deg": 0.0, "r": 0.02, "h": 0.03} for c in (1, 7)]
+between = between + stray
 tb = wall(on_grid + between, size=(2.4, 1.6), seed=41, noise_m=0.0005, overhang_deg=40.0)
 ktb, ctb = tb["metres_per_unit"], front(tb)
 tb1 = {"id": "tb1", "name": "Tension Board 1", "variant": "tb1-no-kickboard"}
@@ -597,17 +600,19 @@ ra = gyms.run(tmp / "tb-a", gtb, "gtb", "tb-a", "pa", ktb, ctb, board=tb1, board
 assert any("at sites of its grid" in x for x in said), said
 on = [r for r in ra["holds"] if r.get("board")]
 sited = [r for r in on if r["board"].get("site")]
-assert len(sited) == 66 and len({r["board"]["site"] for r in sited}) == 66, (len(on), len(sited))
+assert len(sited) == 69 and len({r["board"]["site"] for r in sited}) == 69, (len(on), len(sited))
+half = sorted(r["board"]["site"] for r in sited if "." in r["board"]["site"])
+assert half == ["C.5 15.5", "F.5 15.5", "I.5 15.5"] and all(r["board"].get("lib") for r in sited), half     # its top row seen is the 18th
 off = [r for r in on if not r["board"].get("site")]
-assert len(off) == 3 and not any(r["board"].get("new") for r in off), [(r["r_m"], r["board"]) for r in off]
+assert len(off) == 2 and not any(r["board"].get("new") for r in off), [(r["r_m"], r["board"]) for r in off]
 blib = holdlib.Library(gyms.board_dir(blibs, "tb1"))
-assert all(i.get("site") for e in blib.holds for i in e["instances"]), "nothing between the sites is an entry"
+assert all(i.get("site") for e in blib.holds for i in e["instances"]), "nothing at no site is an entry"
 # the same board captured again: every hold at a site its entry, none new
 write_mesh(tmp / "tb-b", tb)
 rb = gyms.run(tmp / "tb-b", gtb, "gtb", "tb-b", "pb", ktb, ctb, board=tb1, boards_dir=blibs, now=61.0)
 lib_at = {r["board"]["site"]: r["board"]["lib"] for r in sited}
 again = [r for r in rb["holds"] if (r.get("board") or {}).get("site")]
-assert len(again) == 66 and not any(r["board"]["new"] for r in again) and all(lib_at[r["board"]["site"]] == r["board"]["lib"] for r in again)
+assert len(again) == 69 and not any(r["board"]["new"] for r in again) and all(lib_at[r["board"]["site"]] == r["board"]["lib"] for r in again)
 assert len(holdlib.Library(gyms.board_dir(blibs, "tb1")).holds) == len(blib.holds)
 # a hold at a site that fits its entry there badly is still that entry's, a loose sighting kept out of its model
 n_entries = len(blib.holds)
@@ -619,6 +624,25 @@ assert len(blib.holds) == n_entries and not any(r["board"]["new"] for r in rc["h
 loose = [(e, i) for e in blib.holds for i in e["instances"] if i.get("loose")]
 assert len(loose) == 1 and loose[0][0]["id"] == lib_at[loose[0][1]["site"]], loose
 assert not any(i is loose[0][1] for i, _ in blib._use(loose[0][0]))
+# two of its holds joined by a bridge of mesh (a coarse mesh's, between holds no photo saw between), and one joined to a
+# hold between sites: each bump is parted at the grid's places, a hold a part, where cut alone they're one bump each
+bridges = [{"seed": 0, "at": (0.18 + 3.5 * pitch, 0.25 + 4 * pitch), "flat": (0.06, 0.02)},
+           {"seed": 0, "at": (0.18 + 2.25 * pitch, 0.25 + 2.25 * pitch), "flat": (0.05, 0.02)}]
+tbd = wall(on_grid + between + bridges, size=(2.4, 1.6), seed=41, noise_m=0.0005, overhang_deg=40.0)
+Vd = tbd["V"] * tbd["metres_per_unit"]
+pd_, od_ = gymwall.panels(Vd, tbd["F"])
+alone = holdlib.once(holdlib.cut(Vd, tbd["F"], pd_, od_)[0], pd_)
+assert len(alone) == 69 and sum(h.r_m > 0.068 for h in alone) == 2, (len(alone), sorted(round(h.r_m, 3) for h in alone)[-4:])
+write_mesh(tmp / "tb-d", tbd)
+(tmp / "gym-tbd").mkdir()
+said_d = []
+rd = gyms.run(tmp / "tb-d", tmp / "gym-tbd", "gtbd", "tb-d", "pd", tbd["metres_per_unit"], front(tbd), board=tb1, boards_dir=tmp / "board-libs-d",
+              log=said_d.append, now=63.0)
+assert any("2 bump(s) parted into 4" in x for x in said_d), said_d
+on_d = [r for r in rd["holds"] if r.get("board")]
+sited_d = [r for r in on_d if r["board"].get("site")]
+assert len(on_d) == 71 and len(sited_d) == 69 and len({r["board"]["site"] for r in sited_d}) == 69, (len(on_d), len(sited_d))
+assert max(r["r_m"] for r in on_d) < 0.085, sorted(r["r_m"] for r in on_d)[-4:]        # the bridge is one hold's part: it's cut off both
 
 # ---- each bump once: a hold cut from a panel lying over another, parallel, is the hold cut from that one (holdlib.once())
 front_p = gymwall.Panel(wallp.o + 0.02 * wallp.n, wallp.n, wallp.mask, wallp.u0, wallp.v0, wallp.area, u=wallp.u, v=wallp.v)

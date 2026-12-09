@@ -189,6 +189,20 @@ said, truth = {h["hold"]: h["id"] for h in tg["holds"]}, {h["id"]: h["truth"] fo
 assert tg["ok"] and tg["rows_by"] == "kickboard" and said == truth, (tg.get("why"), {k: (said.get(k), v) for k, v in truth.items() if said.get(k) != v})
 by_top = boardholds.identify_grid(tr, TB1, 11, 18, boards.grid_pitch("tb1-full"))
 assert by_top["rows_by"] == "top" and {h["id"] for h in by_top["holds"]} >= {"A7", "K18"}, "without it, its top holds would be the 18th row"
+# its sites between the grid's (the middle of each four, the half rows printed down its side): holds there are named too,
+# with nearly as many holds there (18) as at the grid's own (20): every hold says where both sets are, and the grid's own
+# is the set more of them are at
+TBB = boards.grid_between("tb1-full")
+assert len(TBB) == 170 and TBB[0]["id"] == "A.5 1.5" and TBB[-1]["id"] == "J.5 17.5" and not {x["id"] for x in TBB} & set(tsite)
+assert [x["id"] for x in boards.grid_between("tb1-short-narrow")][:2] == ["C1.5", "D1.5"] and boards.grid_between("moonboard-masters-2019") == []
+bname = ["A.5 1.5", "J.5 1.5", "C.5 2.5", "E.5 3.5", "G.5 4.5", "I.5 5.5", "B.5 6.5", "D.5 7.5", "F.5 8.5", "H.5 9.5", "J.5 10.5", "A.5 11.5",
+         "C.5 9.5", "E.5 6.5", "G.5 2.5", "I.5 8.5", "F.5 4.5", "B.5 3.5"]
+trb = moon(tname + bname, 1.0, "F", {**tsite, **{x["id"]: x for x in TBB}})
+trb["panels"].append(tr["panels"][-1])
+tgb = boardholds.identify_grid(trb, TB1, 11, 18, boards.grid_pitch("tb1-full"), kick=True, between=TBB)
+said_b, truth_b = {h["hold"]: h["id"] for h in tgb["holds"]}, {h["id"]: h["truth"] for h in trb["holds"]}
+assert tgb["ok"] and tgb["rows_by"] == "kickboard" and said_b == truth_b, (tgb.get("why"), {k: (said_b.get(k), v) for k, v in truth_b.items() if said_b.get(k) != v})
+assert {h["hold"]: h["id"] for h in boardholds.identify_grid(tr, TB1, 11, 18, boards.grid_pitch("tb1-full"), kick=True, between=TBB)["holds"]} == truth
 # a kicker that runs on under the walls beside the board, taller there: it's the board's kickboard where it's under its holds
 import gymwall  # noqa: E402
 cell = gymwall.CELL

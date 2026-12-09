@@ -4385,10 +4385,63 @@ stands out from a panel is a hold or a volume (`holdlib.cut()`).
 
   *Not handled.* Holds joined into one bump: 49 bumps on the board over 10 cm in radius, where 16 were. With their
   tops cut too, neighbours join where the mesh between them never comes down to the wall (bbd6f454b6e3's lower right,
-  a few faces a hold). Parting a bump where it's under 1 cm high would part 6 of the library's 10 largest shapes,
-  and 4 of the kept entries under 10 cm in radius that may each be one hold: not built before those are looked at. A
-  board's grid says where its holds are, which could part the rest. And nothing stops a fragment at a site of the
+  a few faces a hold): parted at the board's grid since (below). And nothing stops a fragment at a site of the
   grid from being an entry.
+- *A board's joined holds are parted at its grid* (Dec 9, the user: "use the grid to split them"). A board's holds
+  are a pitch apart, so a bump with two of its grid's places on it is two holds. `gyms.run()` cuts once, fits the
+  grid to what it cut (`board_seeds()`: every site as the fit has it, on each panel of the board's face), and where a
+  bump has two cuts again with those as `holdlib.cut()`'s seeds:
+  - A seed is on a bump that stands `PEAK_MIN` out within `SEED_M` (3 cm) of it: a hold covers its own bolt, a
+    neighbour's skirt over an empty site doesn't count, and the fit is 2 to 4 cm off at the edges of a mesh that bows.
+  - The bump's cells are shared out from the seeds downhill, the highest first (`_part()`, heights told to 2 mm): the
+    parts meet in the dip between two holds where there is one, else half way between their seeds. What joined them
+    with no seed of its own (a coarse mesh's bridge) goes to whichever it's joined to higher.
+  - A part's own middle can be centimetres off its site for what it has of the join, so it keeps its seed
+    (`Hold.spot`) and the grid's sites are told from that; its height map stays centred on itself, as an entry's is
+    (`align()` slides a model by 15% of its radius, not by centimetres).
+  - The TB1 has a second set of holds in the middle of each four sites (`boards.grid_between()`), 14 cm from each:
+    the nearest neighbours, so those are seeds too.
+  - A capture found to be a board's by its holds isn't parted until it's looked over again (it's said to be one from
+    then on): the grid is fitted before the libraries are read.
+
+- *The TB1's places between its grid's sites are sites too* (Dec 9, the user: "make the in-between places sites
+  too"). The grid kept here had the board's 11 by 18 named places only, and by the rule above a hold at none of them
+  was never a new entry: about a quarter of the board's real holds, by The Post's (`bbd6f454b6e3`: wooden holds
+  bolted at about 60 of the 102 in-between places its photos see squarely, bare T-nuts at the rest; shown to the user
+  on the Dev tab from the photos alone, who had doubted any were real).
+  - They're named by halves, as the board's side is printed (10, 9.5, 9 ...): "A.5 1.5" is between A1, B1, A2 and
+    B2. The columns' halves aren't read off the board: they follow the rows', and the narrow board's "B.5" columns.
+    The fitted grid's rows were checked against the printed numbers in one photo (K10, K6 and K5 at the bolts beside
+    "10", "6" and "5").
+  - `boardholds.identify_grid()` takes them as `between`: a hold at none of the grid's own sites is the nearest of
+    these within the same 60 mm, one hold a site. So a capture's record, the board's shapes by site and the per-hold
+    detail meshes all have them (the last is 2 to 4 minutes a hold more, as backfill).
+  - The grid's place is told from both sets together: along the diagonals they're one lattice a pitch apart, so
+    every hold says where it is, and the grid's own is then the set more holds are at. Held against the grid alone,
+    a capture with nearly as many holds between (the close-ups' had 48% at no site) says its place only by the
+    difference. With more holds at the in-between places than the grid's own it would be put a half pitch off both
+    ways, every name wrong: not seen, and only the kickboard's or the board's edges could tell (not built).
+  - A bump half way along a row or column is still at no site, and no entry.
+
+  The Post's three TB1 captures looked over again on a copy of the live libraries (Dec 9), against the 94 entries
+  the user had deleted and the 64 kept:
+
+  | | Live | f7588b8 | Parted | And between sites |
+  |---|---|---|---|---|
+  | Bumps on the board | 1,024 | 716 | 857 | 856 |
+  | Over 10 cm in radius | 16 | 49 | 18 | 17 |
+  | Under 2.5 cm in radius | 524 | 122 | 132 | 131 |
+  | At a site | 379 | 355 | 448 | 649 (202 between) |
+  | Kept entries still entries | 64 | 51 | 56 | 56 |
+  | Deleted entries with no sighting | 0 | 69 | 68 | 68 |
+  | New entries | | 30 | 28 | 37 (9 first seen between) |
+  | New entries under 400 faces | | 9 | 8 | 12 (4 between) |
+
+  Of the 8 kept entries lost, 5 were two holds or more joined (8 to 14 cm in radius), each part now another entry's;
+  one is a 90-face fragment; two were cut larger (4.3 to 6.7 cm, 6.2 to 7.2) and matched other entries. Not handled:
+  a fragment at a site is still a new entry (12 of the 37); what joins a hold to mesh with no site on it stays the
+  hold's (the bumps still over 10 cm, where the mesh is coarse); and a few holds the photos show aren't cut at all.
+
 - *Big meshes are looked over as a simplified copy* (Dec 7). A capture added to another can be millions of faces (the
   TB1's "capture more" was 8.0M), and reading it whole for its holds ran the server (4 GB) out of memory. Over
   `gyms.LOOK_FACES` (1.5M), panels and holds are found on a copy simplified to that many (`glbpack.mjs --simplify`),

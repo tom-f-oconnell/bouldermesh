@@ -25,7 +25,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-VERSION = 2             # captures identified by an older identify() are identified again (2: the TB1 by its grid)
+VERSION = 3             # captures identified by an older identify() are identified again (2: the TB1 by its grid; 3: its sites between the grid's)
 PHOTOS_MOST = 8         # photos lined up with the layout, at most: the ones that show most of the holds, spread out
 SEEN_LEAST = 5          # a photo is tried only if the mesh's cameras put this many of the holds in it
 MATCH_MM = 50.0         # a hold is the layout's hold within this of where it's put (the lattice's sites are 141 mm apart)
@@ -214,12 +214,13 @@ def _kickboard(rec: dict, pan: dict, B, R, t, o, u, v, n) -> float | None:
     return best
 
 
-def identify_grid(rec: dict, sites: list[dict], columns: int, rows: int, pitch: float, kick: bool = False, stray: float = GRID_STRAY) -> dict:
+def identify_grid(rec: dict, sites: list[dict], columns: int, rows: int, pitch: float, kick: bool = False, stray: float = GRID_STRAY,
+                  between: list[dict] | None = None) -> dict:
     """Which of a gym capture's holds is at which site of a board's grid (boards.grid()), from its holds alone.
 
     The board is the panel most of the holds are on (gyms.RECORD's panels: v up it, u to the right). The holds' places
     on it are held against an even grid of `pitch`, turned a few degrees each way, its offset the one most of them sit
-    nearest (a circular mean), and holds round it on the same wall left out where they'd span more than the board does;
+    nearest (a circular mean; with `between`, of both sets together, the grid's own then the set more holds are at), and holds round it on the same wall left out where they'd span more than the board does;
     which row is which is said by its kickboard where it has one (`kick`: its bottom row is where the kickboard meets
     it), else by the highest holds, on the top row; and which column by the outermost holds where they span the board,
     else by the panel's middle being the middle column. Then the grid is
@@ -227,11 +228,16 @@ def identify_grid(rec: dict, sites: list[dict], columns: int, rows: int, pitch: 
 
     Args:
         stray: of the holds on its wall, at most this share may be round the board, not on it.
+        between: the board's sites between its grid's (boards.grid_between()): a hold at none of the grid's is the
+            one of these nearest where the fit puts it. They're taken to be in the middle of each four of the grid's
+            (the TB1's). The fit is to the holds at the grid's own, which more of the holds must be at than at these:
+            else the grid is put a half pitch off both ways.
 
     Returns:
         as identify()'s, each hold's `id` and `shape` its site's name, its shape_matrix taking its library model to the
         board at its site (the turn it's set at, as no layout says it), and `grid` True; and `columns_by` ("holds" or
-        "panel"), and `rows_by` ("kickboard" or "top").
+        "panel"), and `rows_by` ("kickboard" or "top"); and `to_board`, the mesh's metres to the board's (its grid's
+        x and y, metres, and out from it), 16 numbers, row by row.
     """
     import numpy as np
     mpu = float(rec.get("metres_per_unit") or 0)
@@ -257,14 +263,26 @@ def identify_grid(rec: dict, sites: list[dict], columns: int, rows: int, pitch: 
     for deg in np.arange(-GRID_ROTATE_DEG, GRID_ROTATE_DEG + 1e-9, 0.25):
         a = math.radians(deg)
         q = uv @ np.array([[math.cos(a), math.sin(a)], [-math.sin(a), math.cos(a)]])
-        ang = q / pitch * 2 * math.pi
+        # with sites between the grid's, both sets are a pitch apart along the diagonals: every hold says where they are
+        d = np.c_[q[:, 0] + q[:, 1], q[:, 0] - q[:, 1]] if between else q
+        ang = d / pitch * 2 * math.pi
         off = np.array([math.atan2(np.sin(ang[:, k]).mean(), np.cos(ang[:, k]).mean()) for k in (0, 1)]) / (2 * math.pi) * pitch
+        if between:
+            off = np.array([off[0] + off[1], off[0] - off[1]]) / 2
         r = q - off
         miss = np.abs(r - np.round(r / pitch) * pitch)
-        score = float(np.median(np.hypot(miss[:, 0], miss[:, 1])))
+        miss, own = np.hypot(miss[:, 0], miss[:, 1]), np.ones(len(q), bool)
+        if between:     # which set is the grid's own: the one more of the holds are at
+            r = q - off - pitch / 2
+            other = np.abs(r - np.round(r / pitch) * pitch)
+            other = np.hypot(other[:, 0], other[:, 1])
+            if (other < miss).sum() > (miss < other).sum():
+                off, miss, other = off + pitch / 2, other, miss
+            own, miss = miss <= other, np.minimum(miss, other)
+        score = float(np.median(miss))
         if best is None or score < best[0]:
-            best = (score, deg, q, off)
-    _, deg, q, off = best
+            best = (score, deg, q, off, own)
+    _, deg, q, off, own = best
     ci, ri = np.round((q - off) / pitch).astype(int).T
     if ci.max() - ci.min() + 1 > columns or ri.max() - ri.min() + 1 > rows + 1:
         # more than the board's span: what's found round it on the same wall left out, the board being where most are
@@ -273,7 +291,10 @@ def identify_grid(rec: dict, sites: list[dict], columns: int, rows: int, pitch: 
         inside = (ci >= c_lo) & (ci < c_lo + columns) & (ri >= r_lo) & (ri < r_lo + rows)
         if inside.sum() < max(PAIRS_LEAST, (1 - stray) * len(ci)):
             return {**base, "ok": False, "why": f"its holds span {ci.max() - ci.min() + 1} columns and {ri.max() - ri.min() + 1} rows, more than the board has"}
-        mine, uv, q, ci, ri = [h for h, k in zip(mine, inside) if k], uv[inside], q[inside], ci[inside], ri[inside]
+        mine, uv, q, ci, ri, own = [h for h, k in zip(mine, inside) if k], uv[inside], q[inside], ci[inside], ri[inside], own[inside]
+    if not own.any():
+        return {**base, "ok": False, "why": "none of its holds sit on the board's grid"}
+    ci, ri = ci[own], ri[own]      # which column and row is which, from the holds at the grid's own sites
     if ci.max() - ci.min() + 1 == columns:
         c0, columns_by = ci.min(), "holds"
     else:       # the panel's middle is the board's
@@ -287,7 +308,7 @@ def identify_grid(rec: dict, sites: list[dict], columns: int, rows: int, pitch: 
     xy = np.array([[s["x"], s["y"]] for s in sites], float)
     down = 0        # rows the top hold is below the top row: said by the kickboard, where there is one
     for _ in range(2):
-        first = {k: by.get((int(c - c0), int(r - ri.max() + rows - down))) for k, (c, r) in enumerate(zip(ci, ri))}
+        first = {int(k): by.get((int(c - c0), int(r - ri.max() + rows - down))) for k, c, r in zip(np.nonzero(own)[0], ci, ri)}
         pairs = [(k, s) for k, s in first.items() if s]
         if len(pairs) < PAIRS_LEAST:
             return {**base, "ok": False, "why": f"only {len(pairs)} of its holds sit on the board's grid"}
@@ -311,15 +332,17 @@ def identify_grid(rec: dict, sites: list[dict], columns: int, rows: int, pitch: 
     to_board[:3, :3] = np.array([bx, byy, n])
     to_board[:3, 3] = -to_board[:3, :3] @ o + [t[0] / 1000.0, t[1] / 1000.0, 0.0]
     out = []
-    for k, (j, d) in sorted(matched.items()):
-        h, site = mine[k], sites[j]
+    rest = [k for k in range(len(mine)) if k not in matched] if between else []
+    also = _nearest(B[rest], np.array([[s["x"], s["y"]] for s in between], float), GRID_MATCH_MM) if rest else {}
+    for h, site, d in [(mine[k], sites[j], d) for k, (j, d) in sorted(matched.items())] + [(mine[rest[i]], between[j], d) for i, (j, d) in sorted(also.items())]:
         A = np.array(h["matrix"], float).reshape(4, 4).T
         M = to_board @ np.diag([mpu, mpu, mpu, 1.0]) @ A
         M[:3, 3] -= [site["x"] / 1000.0, site["y"] / 1000.0, 0.0]
         out.append({"hold": h["id"], "lib": h.get("lib"), "id": site["id"], "shape": site["id"], "mirrored": False, "turn": None, "grid": True,
                     "off_mm": round(d, 1), "shape_matrix": [round(float(x), 6) for x in M.T.ravel()], "full": bool(h.get("full")),
                     "seen": float(h.get("seen") or 0)})
-    return {**base, "ok": True, "holds": out, "rms_mm": round(rms, 1), "scale": 1.0, "columns_by": columns_by, "rows_by": rows_by, "turn_deg": round(float(deg), 2)}
+    return {**base, "ok": True, "holds": out, "rms_mm": round(rms, 1), "scale": 1.0, "columns_by": columns_by, "rows_by": rows_by, "turn_deg": round(float(deg), 2),
+            "to_board": [round(float(x), 6) for x in to_board.ravel()]}
 
 
 def pool(identified: list[dict]) -> dict[str, dict]:

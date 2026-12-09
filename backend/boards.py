@@ -465,6 +465,27 @@ def has_kickboard(vid: str) -> bool:
     return vid in ("tb1-full", "tb1-half-kickboard")
 
 
+def grid_between(vid: str) -> list[dict]:
+    """A board's sites between its grid's, as grid()'s: [{id ("F.5 7.5"), col, row (each a half more than the site's
+    below it to the left), x, y}]. A Tension Board 1 has a second set in the middle of each four sites, 14 cm from each,
+    its rows printed down the board's side as halves (10, 9.5, 9 ...: The Post's, Dec 9, 2026, with holds at about 60
+    of the 102 its photos see squarely); its columns are named the same way here. No other board's are known. A fit
+    of the grid is to grid()'s sites alone (boardholds.identify_grid()): these are a half pitch off them both ways."""
+    sites = grid(vid) if vid.startswith("tb1-") else None
+    if not sites:
+        return []
+    at = {(s["col"], s["row"]): s for s in sites}
+    out = []
+    for (c, r), s in at.items():
+        o = at.get((c + 1, r + 1))
+        if o:
+            left = s["id"][:-len(str(r))].strip()      # "A" → "A.5"; the narrow board's "B.5" → "C"
+            col = f"{left}.5" if len(left) == 1 else chr(ord(left[0]) + 1)
+            out.append({"id": f"{col}{r}.5" if len(col) == 1 else f"{col} {r}.5", "col": c + 0.5, "row": r + 0.5,
+                        "x": (s["x"] + o["x"]) / 2, "y": (s["y"] + o["y"]) / 2})
+    return out
+
+
 def grid_pitch(vid: str) -> float:
     return KILTER_PITCH_MM if vid.startswith("kilter-") else TB1_PITCH_MM if vid.startswith("tb1-") else MOON_PITCH_MM
 

@@ -4693,7 +4693,7 @@ _details_queued: set[str] = set()
 def board_detail_holds(mid: str) -> list[dict] | None:
     """The holds of a board's mesh to mesh again in full detail: those at a site of its grid, if it's a confirmed board
     capture's whose holds no other mesh speaks for (gym_spoken_for()), made with every photo of its gym's other
-    captures of the board (its joint mesh, or the only one), as holddetail.run() takes them ({id: its site, p, r_m:
+    captures of the board (its joint mesh, or the only one), as holddetail.run() takes them ({id: its site's name, p, r_m:
     reaching round all of it}); None for any other mesh."""
     rec = gyms_mod.record(MESHES / mid)
     board = capture_board(rec.get("project") or "") if rec else None
@@ -4705,7 +4705,9 @@ def board_detail_holds(mid: str) -> list[dict] | None:
               and not (gyms_mod.record(MESHES / c["mesh"]) or {"untrusted": True}).get("untrusted")}
     if not others <= set(merged_projects(pid)):     # other captures of it to be meshed with it first (want_board_joint())
         return None
-    out = [{"id": h["board"]["site"], "p": h["p"], "r_m": round(min(0.15, max(0.03, 1.5 * h["r_m"] + 0.5 * h["h_m"])), 4)}
+    # its id names its files on the machine, where what follows a dot is taken for a file's ending ("A.5 1.5", a site
+    # between the grid's)
+    out = [{"id": h["board"]["site"].replace(".", "_"), "p": h["p"], "r_m": round(min(0.15, max(0.03, 1.5 * h["r_m"] + 0.5 * h["h_m"])), 4)}
            for h in rec.get("holds") or [] if (h.get("board") or {}).get("site")]
     return out or None
 
@@ -26681,7 +26683,7 @@ def board_identify(pid: str) -> dict | None:
             cams = []
         got = boardholds.identify(rec, cams, PROJECTS / pid / "photos", layout) if layout else \
             boardholds.identify_grid(rec, sites, max(x["col"] for x in sites) + 1, max(x["row"] for x in sites), boards_mod.grid_pitch(vid),
-                                     kick=boards_mod.has_kickboard(vid))
+                                     kick=boards_mod.has_kickboard(vid), between=boards_mod.grid_between(vid))
     BOARDS.keep_holds(pid, {**head, **got})
     measure_board(boards_mod.variants()[vid]["family"], lambda line: append_log(pid, line))
     label = boards_mod.variants()[vid]["label"]
