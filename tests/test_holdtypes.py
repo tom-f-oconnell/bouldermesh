@@ -41,7 +41,21 @@ holdtypes.mark(gym, ["bb"], state="deleted", kind="jug", fixed=False)
 assert holdtypes.marks(gym) == {"aa": {"state": "hidden"}, "bb": {"state": "deleted", "type": "jug", "fixed": False}} and holdtypes.gone(gym) == {"bb"}
 holdtypes.mark(gym, ["aa", "bb"], state="shown", kind="auto", clear_fixed=True)
 assert holdtypes.marks(gym) == {}
-for wrong in ({"state": "gone"}, {"kind": "bucket"}):
+entry = {"id": "aa", "kind": "hold", "r_m": 0.05, "faces": 900, "instances": [{"mesh": "m1", "hold": "h1", "project": "p1", "seen": 0.4}]}
+holdtypes.mark(gym, ["aa"], state="hidden")
+holdtypes.mark(gym, ["aa", "bb"], bad={}, who={"id": 1, "name": "Ed", "role": "editor"}, snapshots={"aa": holdtypes.bad_snapshot(entry, 6)})
+got = holdtypes.marks(gym)
+assert got["aa"]["state"] == got["bb"]["state"] == "deleted" and got["aa"]["bad"]["was"] == "hidden" and got["bb"]["bad"]["was"] == "shown"
+assert got["aa"]["bad"]["snapshot"]["of"] == [{"mesh": "m1", "hold": "h1", "project": "p1"}] and "reasons" not in got["aa"]["bad"]
+first = got["aa"]["bad"]["at"]
+holdtypes.mark(gym, ["aa"], bad={"reasons": ["part", "part"], "note": "x"}, who={"id": 2, "name": "Al", "role": "editor"})
+b = holdtypes.marks(gym)["aa"]["bad"]
+assert b["reasons"] == ["part"] and b["by"]["name"] == "Ed" and b["said_by"]["name"] == "Al" and b["at"] == first and b["snapshot"]["faces"] == 900
+holdtypes.mark(gym, ["bb"], bad=False)
+assert "bad" not in holdtypes.marks(gym)["bb"] and holdtypes.marks(gym)["bb"]["state"] == "deleted", "not bad: still deleted"
+holdtypes.mark(gym, ["aa", "bb"], state="shown")
+assert holdtypes.marks(gym) == {} and len((gym / holdtypes.BAD_LOG).read_text().splitlines()) == 4
+for wrong in ({"state": "gone"}, {"kind": "bucket"}, {"bad": {"reasons": ["meh"]}}, {"bad": {"reasons": "wall"}}):
     try:
         holdtypes.mark(gym, ["aa"], **wrong)
         raise AssertionError(wrong)

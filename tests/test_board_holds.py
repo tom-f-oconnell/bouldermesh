@@ -326,4 +326,19 @@ assert st[one] == ("hidden", "jug", True) and st["000000ff"][0] == "deleted", st
 assert holdtypes.marks(bdir)[one] == {"state": "hidden", "type": "jug"}
 assert models() == len(names) - 2, "a deleted hold's two sites have no model now"
 assert call("/api/boards/moonboard/holds", "POST", {"ids": ["000000ff"], "state": "shown"}, "s3cret")[0] == 200 and models() == len(names)
+# bad: several at once (deleted with it), why said after; editors see who said so; restoring takes it off
+two = [one, hex_of("l1")]
+assert call("/api/boards/moonboard/holds", "POST", {"ids": two, "bad": {"reasons": ["nope"]}}, "s3cret")[0] == 400
+assert call("/api/boards/moonboard/holds", "POST", {"ids": two, "bad": True}, "s3cret") == (200, {"marked": 2})
+assert call("/api/boards/moonboard/holds", "POST", {"ids": two, "bad": {"reasons": ["wall", "rough"], "note": " a bump "}}, "s3cret")[0] == 200
+page = call("/api/boards/moonboard", token="s3cret")[1]
+said = {h["id"]: h for h in page["library"]}
+assert all(said[h]["state"] == "deleted" and said[h]["bad"]["reasons"] == ["wall", "rough"] and said[h]["bad"]["note"] == "a bump" for h in two), said[one]
+assert said[one]["bad"]["by"]["role"] == "owner" and said[one]["bad"]["was"] == "hidden" and "snapshot" not in said[one]["bad"] and dict(page["bad_reasons"])["wall"]
+kept = holdtypes.marks(bdir)[one]["bad"]["snapshot"]
+assert kept["faces"] == 100 and kept["holdlib"] == holdlib.VERSION and kept["of"][0]["mesh"] == hmid, kept
+assert call("/api/boards/moonboard/holds", "POST", {"ids": [one], "state": "shown"}, "s3cret")[0] == 200
+assert "bad" not in holdtypes.marks(bdir).get(one, {}) and holdtypes.marks(bdir)[two[1]]["bad"]
+log = [json.loads(x) for x in (bdir / holdtypes.BAD_LOG).read_text().splitlines()]
+assert [x.get("bad") or x.get("cleared") for x in log] == [two, two, [one]] and log[1]["reasons"] == ["wall", "rough"], log
 print("ok")

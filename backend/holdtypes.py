@@ -13,8 +13,12 @@ editor's own choice (below) always wins.
 the library itself, so that the same bump found again isn't a new hold). type: one of TYPES, in place of classify()'s.
 fixed: a volume that's part of the wall as far as setting goes (True), or one setters move (False). merge: {project:
 true or false}: whether the hold's model may take what that capture saw of it (holdlib.merge()), where an editor said;
-else it may if the capture's account's uploads are approved as they come (server.py's gym_may_merge()). Kept apart from
-library.json, which only the gyms' thread writes.
+else it may if the capture's account's uploads are approved as they come (server.py's gym_may_merge()). bad: an
+editor's say that an entry isn't a good hold, and why (BAD_REASONS, a note), with who said so and when, and what the
+entry was then (bad_snapshot(): its size, how much was seen, its faces, holdlib's version, its sightings), for setting
+the hold finder's rules against later. A bad hold is deleted as well; restoring it (shown) takes the label back off.
+Every say of bad is also added to `<gym>/bad.jsonl`, which nothing takes back. Kept apart from library.json, which only
+the gyms' thread writes.
 
 **Upright** (UPRIGHT): the types drawn with their one edge, or the one face a hand grabs, at the top (grip.upright()).
 """
@@ -22,12 +26,17 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from pathlib import Path
 
 TYPES = ("jug", "crimp", "edge", "pinch", "sloper", "pocket", "chip", "volume", "unsorted")
 PLURAL = {"jug": "Jugs", "crimp": "Crimps", "edge": "Edges", "pinch": "Pinches", "sloper": "Slopers", "pocket": "Pockets", "chip": "Chips",
           "volume": "Volumes", "unsorted": "Not sorted yet"}
 STATES = ("shown", "hidden", "deleted")
+BAD_REASONS = (("wall", "Wall or floor, not a hold"), ("joined", "Two or more holds as one"), ("part", "Only part of a hold"),
+               ("rough", "Model too rough or holey"), ("twice", "A hold already in the library (a doubled or offset copy)"),
+               ("elsewhere", "Not of this wall or board (a mat, a person, another wall's)"), ("other", "Something else (see the note)"))
+BAD_LOG = "bad.jsonl"
 UPRIGHT = ("jug", "crimp", "edge", "sloper", "pocket")
 FILE = "marks.json"
 SMALL_R_M = 0.03        # a chip's footprint is at most a circle of this radius (6 cm across),
@@ -90,25 +99,61 @@ def gone(gym_dir: Path) -> set[str]:
     return {k for k, v in marks(gym_dir).items() if v.get("state") == "deleted"}
 
 
+def bad_snapshot(entry: dict, version: int | None = None) -> dict:
+    """What a library entry (holdlib's) was when an editor said it's bad: its size, how much of it was seen, its model's
+    faces and version, holdlib's version (version) and its sightings (mesh, hold and project of each, 50 at most)."""
+    inst = entry.get("instances") or []
+    return {**{k: entry.get(k) for k in ("kind", "r_m", "h_m", "seen", "full", "count", "faces", "area_m2", "rough", "model_v") if entry.get(k) is not None},
+            "colour": ((entry.get("colours") or [{}])[0] or {}).get("name"), "holdlib": version, "sightings": len(inst),
+            "of": [{k: i.get(k) for k in ("mesh", "hold", "project") if i.get(k)} for i in inst[:50]]}
+
+
+def _bad(old: dict | None, said: dict, who: dict | None, at: float, snapshot: dict | None, state: str | None) -> dict:
+    """A hold's bad label once said again (said: {reasons?, note?}): the first say's when, who, what it was and its
+    state before kept; the reasons and note as now said, with who said them and when."""
+    got = dict(old or {}) or {"at": at, "by": who, "was": state or "shown", **({"snapshot": snapshot} if snapshot else {})}
+    if "reasons" in said or "note" in said:
+        got.update({k: said[k] for k in ("reasons", "note") if k in said}, said_by=who, said_at=at)
+    return got
+
+
 def mark(gym_dir: Path, ids: list[str], state: str | None = None, kind: str | None = None, fixed: bool | None = None, clear_fixed: bool = False,
-         merge: tuple[str, bool | None] | None = None) -> dict[str, dict]:
-    """Say something of holds, all at once: state (STATES; "shown" for neither hidden nor deleted), kind (a type, or
-    "auto" for classify()'s again), fixed (a volume's), merge ((project, whether its sighting may be merged; None:
-    as its account's uploads are)). Returns the marks.
+         merge: tuple[str, bool | None] | None = None, bad: dict | bool | None = None, who: dict | None = None,
+         snapshots: dict[str, dict] | None = None) -> dict[str, dict]:
+    """Say something of holds, all at once: state (STATES; "shown" for neither hidden nor deleted, which takes a bad
+    label off too), kind (a type, or "auto" for classify()'s again), fixed (a volume's), merge ((project, whether its
+    sighting may be merged; None: as its account's uploads are)), bad ({reasons?: some of BAD_REASONS' keys, note?}:
+    bad, and deleted unless state says otherwise; False: not bad, its state left as it is), said by who ({id, name,
+    role}) with snapshots (bad_snapshot() by hold) kept of what each was. Returns the marks.
 
     Raises:
-        ValueError: for a state or type that isn't one.
+        ValueError: for a state, type or reason that isn't one.
     """
     if state is not None and state not in STATES:
         raise ValueError("state: one of " + ", ".join(STATES))
     if kind is not None and kind != "auto" and kind not in TYPES:
         raise ValueError("type: auto, or one of " + ", ".join(TYPES))
+    if isinstance(bad, dict):
+        known = {k for k, _ in BAD_REASONS}
+        if "reasons" in bad and (not isinstance(bad["reasons"], list) or not set(bad["reasons"]) <= known):
+            raise ValueError("bad: reasons, some of " + ", ".join(sorted(known)))
+        bad = {**({"reasons": list(dict.fromkeys(bad["reasons"]))} if "reasons" in bad else {}),
+               **({"note": str(bad.get("note") or "").strip()[:500] or None} if "note" in bad else {})}
+    at = round(time.time(), 1)
     with _lock:
-        all_marks = marks(gym_dir)
+        all_marks, cleared = marks(gym_dir), []
         for hid in ids:
             m = dict(all_marks.get(hid) or {})
+            was = m.get("state")
             if state is not None:
                 m.pop("state", None) if state == "shown" else m.update(state=state)
+            if isinstance(bad, dict):
+                m["bad"] = _bad(m.get("bad"), bad, who, at, (snapshots or {}).get(hid), was)
+                if state is None:
+                    m["state"] = "deleted"
+            elif (bad is False or state == "shown") and m.get("bad"):
+                m.pop("bad")
+                cleared.append(hid)
             if kind is not None:
                 m.pop("type", None) if kind == "auto" else m.update(type=kind)
             if clear_fixed:
@@ -128,4 +173,8 @@ def mark(gym_dir: Path, ids: list[str], state: str | None = None, kind: str | No
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(all_marks))
         tmp.replace(path)
+        if isinstance(bad, dict) or cleared:
+            line = {"at": at, "by": who, **({"bad": ids, **bad} if isinstance(bad, dict) else {"cleared": cleared})}
+            with open(Path(gym_dir) / BAD_LOG, "a") as f:
+                f.write(json.dumps(line) + "\n")
         return all_marks

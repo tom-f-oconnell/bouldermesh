@@ -5246,8 +5246,34 @@ def gym_view(gid: str, hidden: set[str] | None, capture: bool = False, mod=None)
                     key=lambda o: o["m"]) if editor else None
     osm = gym.get("osm") if gym.get("osm") and gym.get("name") == gym["osm"].get("name") and not gym.get("named") else None
     return {**head, "captures": caps, "library": holds, "sections": sections, "boards": list(boards.values()), "radius_m": float(settings().get("gyms.radius_m") or gyms_mod.RADIUS_M),
-            "types": [[t, holdtypes.PLURAL[t]] for t in holdtypes.TYPES], "editor": editor, "moderate": mod is not None, **({"osm": osm["osm"]} if osm else {}),
+            "types": [[t, holdtypes.PLURAL[t]] for t in holdtypes.TYPES], "bad_reasons": holdtypes.BAD_REASONS, "editor": editor, "moderate": mod is not None, **({"osm": osm["osm"]} if osm else {}),
             **({"others": others} if others is not None and (others or mod is None) else {})}
+
+
+def hold_bad_args(body: dict, lib_dir: Path, ids: list[str], who: dict | None) -> dict:
+    """holdtypes.mark()'s bad, who and snapshots for a request's bad ({reasons?, note?} or true: bad; null: not), or
+    nothing where it says nothing of bad."""
+    if "bad" not in body:
+        return {}
+    said = body["bad"]
+    if said is None or said is False:
+        return {"bad": False, "who": None}
+    if said is not True and not isinstance(said, dict):
+        return {"bad": "?"}     # holdtypes.mark() turns it down
+    by = {"id": (who or {}).get("id"), "name": (who or {}).get("name"), "role": (who or {}).get("role")}
+    entries = {e["id"]: e for e in holdlib.Library(lib_dir).holds}
+    return {"bad": said if isinstance(said, dict) else {}, "who": by,
+            "snapshots": {h: holdtypes.bad_snapshot(entries[h], holdlib.VERSION) for h in ids if h in entries}}
+
+
+def hold_bad_said(bad, n: int) -> str:
+    """The changes log's line for a request's bad (hold_bad_args())."""
+    holds = f"{n} library hold{'s' if n != 1 else ''}"
+    if not bad:
+        return f"{holds} no longer bad"
+    why = ", ".join((bad.get("reasons") or [])) if isinstance(bad, dict) else ""
+    note = str(bad.get("note") or "")[:100] if isinstance(bad, dict) else ""
+    return f"{holds} bad" + (f": {why}" if why else "") + (f" ({note})" if note else "")
 
 
 def library_hold(e: dict, mark: dict, sightings: list[dict], lib_dir: Path, glb: str, editor: bool) -> dict:
@@ -5267,7 +5293,8 @@ def library_hold(e: dict, mark: dict, sightings: list[dict], lib_dir: Path, glb:
             "grip": str((summary or {}).get("text") or "")[:200] or None,
             "type": mark.get("type") or auto, "type_auto": auto, "type_why": why, "typed": bool(mark.get("type")),
             **({"fixed": mark.get("fixed")} if (mark.get("type") or auto) == "volume" else {}),
-            **({"state": mark.get("state") or "shown"} if editor else {})}
+            **({"state": mark.get("state") or "shown"} if editor else {}),
+            **({"bad": {k: v for k, v in mark["bad"].items() if k != "snapshot"}} if editor and mark.get("bad") else {})}
 
 
 def gym_hold_makers(gid: str, holds: list[dict], editor: bool) -> None:
@@ -24749,7 +24776,7 @@ class Handler(BaseHTTPRequestHandler):
                     for hid in ids:
                         holdshapes.set_name(GYMS, holdshapes.member(m[1], hid), said, who)
                     record_change(self.who(), "gym-holds", None, f"gym {m[1]}: " + ",".join(ids)[:200], f"said to be {json.dumps(said)[:200]}" if said else "maker taken back")
-                    if not any(k in body for k in ("state", "type", "fixed", "merge")):
+                    if not any(k in body for k in ("state", "type", "fixed", "merge", "bad")):
                         return self.send_json({"marked": len(ids)})
                 merge = body.get("merge")
                 if merge is not None:
@@ -24758,10 +24785,14 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send_json({"error": "merge: {project, ok: true, false or null}"}, 400)
                     merge = (pid, merge.get("ok"))
                 try:
+                    if body.get("bad") not in (None, False, True) and not isinstance(body.get("bad"), dict):
+                        raise ValueError("bad: {reasons?, note?}, true or null")
                     holdtypes.mark(GYMS / m[1], ids, body.get("state"), body.get("type"), body["fixed"] if isinstance(body.get("fixed"), bool) else None,
-                                   clear_fixed="fixed" in body and body["fixed"] is None, merge=merge)
+                                   clear_fixed="fixed" in body and body["fixed"] is None, merge=merge, **hold_bad_args(body, GYMS / m[1], ids, self.who()))
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)
+                if "bad" in body:
+                    record_change(self.who(), "gym-holds", None, f"gym {m[1]}: " + ",".join(ids)[:200], hold_bad_said(body["bad"], len(ids)))
                 if merge is not None:
                     for hid in ids:
                         _gyms_wanted.put(("merge", m[1], hid))
@@ -24777,12 +24808,14 @@ class Handler(BaseHTTPRequestHandler):
                 if not ids or not set(ids) <= {e["id"] for e in holdlib.Library(lib_dir).holds}:
                     return self.send_json({"error": "no such holds"}, 404)
                 try:
+                    if body.get("bad") not in (None, False, True) and not isinstance(body.get("bad"), dict):
+                        raise ValueError("bad: {reasons?, note?}, true or null")
                     holdtypes.mark(lib_dir, ids, body.get("state"), body.get("type"), body["fixed"] if isinstance(body.get("fixed"), bool) else None,
-                                   clear_fixed="fixed" in body and body["fixed"] is None)
+                                   clear_fixed="fixed" in body and body["fixed"] is None, **hold_bad_args(body, lib_dir, ids, self.who()))
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)
                 said = [f"{len(ids)} library hold{'s' if len(ids) != 1 else ''} {body['state']}" if body.get("state") else "",
-                        f"sorted as {body['type']}" if body.get("type") else ""]
+                        f"sorted as {body['type']}" if body.get("type") else "", hold_bad_said(body["bad"], len(ids)) if "bad" in body else ""]
                 record_change(self.who(), "board-holds", None, f"board {m[1]}: " + ",".join(ids)[:200], ", ".join(x for x in said if x) or "said of")
                 return self.send_json({"marked": len(ids)})
             m = re.fullmatch(r"/api/gyms/([0-9a-f]{8})(/again|/move|/seen)?", p)
@@ -26733,7 +26766,7 @@ def board_view(fam: str, may_see: Callable[[str], bool]) -> dict | None:
     names = {r["id"]: r["name"] for mid in {x["mesh"] for h in holds for x in h["sightings"]}
              if (r := q("SELECT id, name FROM meshes WHERE id=?", mid, one=True))}
     return {"id": f["id"], "name": f["name"], "maker": f["maker"], "about": f["about"], "library": holds, "names": names,
-            "types": [[t, holdtypes.PLURAL[t]] for t in holdtypes.TYPES], "editor": True,
+            "types": [[t, holdtypes.PLURAL[t]] for t in holdtypes.TYPES], "bad_reasons": holdtypes.BAD_REASONS, "editor": True,
             **{k: known[k] for k in ("captures", "meshes", "of")}}
 
 
