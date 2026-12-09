@@ -110,6 +110,7 @@ import links as links_mod  # noqa: E402
 import thumbs as thumbs_mod  # noqa: E402
 import limbmask  # noqa: E402
 import meshinputs  # noqa: E402
+import memreport  # noqa: E402
 import meshmetrics  # noqa: E402
 import modelcheck  # noqa: E402
 import meshopts  # noqa: E402
@@ -27489,6 +27490,28 @@ def admin_clear_rejected(body: dict) -> dict:
     return {"result": f"deleted the rejected photos of {n} project(s): {freed / 2**30:.1f} GB"}
 
 
+def admin_memory(body: dict) -> dict:
+    """The admin page's memory report (memreport.report()) of this server's process, kept in data/diagnostics: {deep:
+    with which module-level names hold the most (slower), trim: first hand back what the C allocator keeps free}."""
+    trimmed = memreport.trim() if body.get("trim") else None
+    backend = str(Path(__file__).resolve().parent)
+    mods = [m for m in list(sys.modules.values()) if (getattr(m, "__file__", None) or "").startswith(backend)]
+    rep = memreport.report(mods, deep=bool(body.get("deep", True)))
+    if trimmed:
+        rep["trimmed"] = trimmed
+    path = memreport.save(rep, DIAGNOSTICS)
+    p = rep["process"]
+    print(f"memory report: {p['rss']} MB resident, {p['swap']} MB swapped, in {rep['seconds']} s: data/diagnostics/{path.name}", flush=True)
+    return {**rep, "file": f"data/diagnostics/{path.name}"}
+
+
+def memory_event(why: str) -> None:
+    """memreport.watch()'s: this process's memory jumped or the machine's ran short: what each thread is doing, with
+    the allocator's view, written down (diagnostics.dump_threads()), before anything is killed for it."""
+    path = diagnostics.dump_threads(DIAGNOSTICS, f"{why}; allocator {memreport.allocator()}", native=False)
+    print(f"memory: {why}: what each thread is doing is in data/diagnostics/{path.name}", flush=True)
+
+
 def admin_measure(_: dict) -> dict:
     u = measure_usage()
     return {"result": f"the data takes {u['total'] / 2**30:.1f} GB" + (f" of {data_cap() / 2**30:g}" if data_cap() else "")}
@@ -28457,6 +28480,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     if not diagnostics.allow_tracing():     # so that py-spy can attach to it, from a stall's dump or inside its container
         print("diagnostics: couldn't let py-spy attach to this process; a thread dump will only have Python's side", flush=True)
     threading.Thread(target=stall_watch, daemon=True, name="stall-watch").start()
+    threading.Thread(target=memreport.watch, args=(memory_event,), daemon=True, name="memory-watch").start()
     threading.Thread(target=VOLUNTEERS.recompare, daemon=True, name="recompare-checks").start()
     threading.Thread(target=VOLUNTEERS.resume_checks, daemon=True, name="resume-checks").start()
     threading.Thread(target=clip_sweep, daemon=True, name="clip-sweep").start()
@@ -28595,7 +28619,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
                                        "machine-approve": admin_machine_approve, "machine-deny": admin_machine_deny,
                                        "machine-diagnostics": admin_machine_diagnostics,
                                        "notify-topics": admin_notify_topics, "changes": admin_changes, "change-revert": admin_change_revert, "notify-test": admin_notify_test, "edit-pair": admin_edit_pair,
-                                       "measure": admin_measure, "dev-delete": admin_dev_delete, "mark-resolve": admin_mark_resolve}, DEBUG / "dev",
+                                       "measure": admin_measure, "memory": admin_memory, "dev-delete": admin_dev_delete, "mark-resolve": admin_mark_resolve}, DEBUG / "dev",
                                        MARKS),
                     os.environ.get("ADMIN_HOST", "0.0.0.0" if in_docker else "127.0.0.1"), ADMIN_PORT)
     if VOLUNTEER_PORT:

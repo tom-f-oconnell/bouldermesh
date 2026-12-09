@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""The owner's memory report (memreport.py): arrays, strings and bytes counted though the collector doesn't follow
+them, the module-level names that hold the most, handing back what the allocator keeps, and the watch's calls on a
+jump or the machine running short (once per QUIET). Offline, in a second or two. Needs numpy.
+
+    python3 tests/test_memreport.py
+"""
+from __future__ import annotations
+
+import pathlib
+import sys
+import tempfile
+import types
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "backend"))
+
+import numpy as np  # noqa: E402
+
+import memreport  # noqa: E402
+
+mod = types.ModuleType("held")
+mod.cache = {"a": np.zeros((2000, 1000)), "s": "x" * (4 * memreport.MB), "b": [b"y" * (3 * memreport.MB)]}
+mod.small = [1, 2, 3]
+rep = memreport.report([mod])
+c = rep["census"]
+assert c["biggest_arrays"][0]["shape"] == [2000, 1000] and c["arrays_mb"] >= 15, c["biggest_arrays"]
+kinds = {b["kind"] for b in c["biggest_strings"]}
+assert {"str", "bytes"} <= kinds, c["biggest_strings"]
+assert any(t["type"] == "numpy.ndarray" and t["mb"] >= 15 for t in c["by_type"]), c["by_type"]
+h = rep["holders"]
+assert h[0]["name"] == "held.cache" and h[0]["mb"] >= 22 and not any(r["name"] == "held.small" for r in h), h
+assert rep["process"]["rss"] and rep["process"]["threads"] >= 1
+if rep["allocator"] is not None:
+    assert set(rep["allocator"]) >= {"heaps", "in_use", "free_kept"}
+t = memreport.trim()
+assert t["before"]["rss"] and t["after"]["rss"]
+path = memreport.save(rep, pathlib.Path(tempfile.mkdtemp()))
+assert path.name.startswith("memory-") and '"holders"' in path.read_text()
+print("report OK")
+
+# the watch: a jump between looks two apart, then the machine short, each said once per QUIET
+held = iter([1000, 1100, 1500, 1500, 1500, 1500])
+share = iter([0.5, 0.5, 0.5, 0.05, 0.05, 0.05])
+memreport.process = lambda: {"rss": next(held), "swap": 0}
+memreport.available_share = lambda: next(share)
+
+
+class Done(BaseException):
+    pass
+
+
+looks = [0]
+
+
+def sleep(_):
+    looks[0] += 1
+    if looks[0] > 6:
+        raise Done
+
+
+memreport.time.sleep = sleep
+now = [0.0]
+memreport.time.time = lambda: now[0]
+said = []
+
+
+def event(why):
+    said.append(why)
+    now[0] += 30 if len(said) == 1 else memreport.QUIET   # the next look is soon after the first: kept quiet till QUIET
+
+
+try:
+    memreport.watch(event)
+except Done:
+    pass
+assert len(said) == 1 and "memory up 500 MB" in said[0], said
+print("ALL MEMORY REPORT TESTS PASSED")

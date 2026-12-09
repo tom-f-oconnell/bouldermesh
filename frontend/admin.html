@@ -154,6 +154,15 @@
       <div><label>Stopped this many days or more</label><input type="number" id="room-stopped-days" min="0" max="365" step="0.5"></div></div>
     <div class="row"><button class="sec" id="room-measure">Measure now</button><button class="danger" id="room-rejected">Delete the photos the filter rejected</button></div>
   </section>
+  <section id="memory">
+    <h2>Server memory</h2>
+    <div class="note">What the server's process holds: its memory, the C allocator's, Python's objects by type, and the
+      names in its code that hold the most. It takes a few seconds (the site waits meanwhile), and is kept in
+      data/diagnostics. Jumps and the machine running short are written down there by themselves, with what each thread was doing.</div>
+    <div class="row"><button class="sec" id="mem-report">Memory report</button><button class="sec" id="mem-trim"
+      title="First hand back to the system what the allocator keeps free, then report">Hand back free memory, then report</button></div>
+    <div id="mem-body"></div>
+  </section>
   <section id="backups">
     <h2>Backups</h2>
     <div class="note" id="backupnote"></div>
@@ -1646,6 +1655,22 @@ $('#mach-list').addEventListener('click', async ev => {
   try { msg((await call(`/api/admin/actions/${action}`, { id })).result); refresh(); } catch (e) { msg(e.message, 8000); }
 });
 $('#room-save').onclick = async () => { await save({ 'storage.cap_gb': +$('#room-cap').value, 'storage.warn_percent': +$('#room-warn-pct').value, 'storage.warn_gb': +$('#room-warn-gb').value, 'storage.offload_percent': +$('#room-offload').value, 'storage.offload_stopped': $('#room-stopped').checked, 'storage.stopped_days': +$('#room-stopped-days').value }); try { await call('/api/admin/actions/measure', {}); refresh(); } catch (e) { msg(e.message, 8000); } };
+function memReport(r){
+  const p = r.process || {}, a = r.allocator, c = r.census || {}, t = r.trimmed;
+  const mb = x => x == null ? '?' : `${Math.round(x).toLocaleString()} MB`;
+  const rows = (list, f) => `<table>${list.map(f).join('')}</table>`;
+  $('#mem-body').innerHTML = `<p>The process: <b>${mb(p.rss)}</b> resident, ${mb(p.swap)} swapped, at most ${mb(p.peak)} resident; ${p.threads} threads.`
+    + (t ? ` Handing back free memory took it from ${mb(t.before.rss)} to ${mb(t.after.rss)} resident.` : '') + '</p>'
+    + (a ? `<p>The C allocator: ${mb(a.heaps)} in its heaps, ${mb(a.in_use)} in use there and <b>${mb(a.free_kept)} free but kept</b>; `
+      + `${mb(a.own_blocks)} in ${a.own_blocks_n} big blocks of their own.</p>` : '')
+    + `<p>Python's objects: ${mb(c.mb)} in ${(c.objects || 0).toLocaleString()}; numpy arrays over 1 MB: ${mb(c.arrays_mb)}. Took ${r.seconds} s; kept in ${esc(r.file || '')}.</p>`
+    + `<details open><summary>By type</summary>${rows(c.by_type || [], x => `<tr><td>${esc(x.type)}</td><td>${x.n.toLocaleString()}</td><td>${mb(x.mb)}</td></tr>`)}</details>`
+    + (r.holders ? `<details open><summary>Names holding the most</summary>${rows(r.holders, x => `<tr><td>${esc(x.name)}</td><td>${x.at_least ? '≥ ' : ''}${mb(x.mb)}</td><td>${x.objects.toLocaleString()} objects</td></tr>`)}</details>` : '')
+    + ((c.biggest_arrays || []).length ? `<details><summary>Biggest arrays</summary>${rows(c.biggest_arrays, x => `<tr><td>${mb(x.mb)}</td><td>${esc(JSON.stringify(x.shape))}</td><td>${esc(x.dtype)}</td></tr>`)}</details>` : '')
+    + ((c.biggest_strings || []).length ? `<details><summary>Biggest strings and bytes</summary>${rows(c.biggest_strings, x => `<tr><td>${mb(x.mb)}</td><td>${esc(x.kind)}</td></tr>`)}</details>` : '');
+}
+for (const [id, trim] of [['#mem-report', false], ['#mem-trim', true]])
+  $(id).onclick = async () => { msg('Looking through the server\'s memory…', 120000); try { memReport(await call('/api/admin/actions/memory', { trim })); msg('Done'); } catch (e) { msg(e.message, 8000); } };
 $('#room-measure').onclick = async () => { msg('Measuring…', 60000); try { msg((await call('/api/admin/actions/measure', {})).result); refresh(); } catch (e) { msg(e.message, 8000); } };
 $('#room-rejected').onclick = async () => {
   // how many of them the backup doesn't hold (rejected since its last good copy began): to say before deleting
