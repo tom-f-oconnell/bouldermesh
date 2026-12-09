@@ -444,6 +444,10 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   #vlegend{order:1;flex:0 0 100%;box-sizing:border-box;display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;padding:5px 8px;font-size:12px;
     background:var(--overlay);border:1px solid var(--line);border-radius:6px} #vlegend[hidden]{display:none}
   #vlegend span{display:inline-flex;align-items:center;gap:5px} #vlegend .away{margin-left:auto}
+  /* what Coverage's colours mean, and which of its two measures they show: a row of its own too, while the mesh is drawn so */
+  #vcover{order:2;flex:0 0 100%;box-sizing:border-box;display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;padding:5px 8px;font-size:12px;
+    background:var(--overlay);border:1px solid var(--line);border-radius:6px} #vcover[hidden]{display:none}
+  #vcover span{display:inline-flex;align-items:center;gap:5px} #vcover .seg{margin-left:0;gap:0} #vcover .swatch{border-radius:2px} #vcover .sum{color:var(--mute)}
   hr.bsep{border:0;border-top:1px solid var(--line);margin:6px 0}
   #vbetavids .bvclimb{font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute);margin:8px 4px 2px}
   #vbetavids .bvclimb:first-of-type{margin-top:2px}
@@ -746,7 +750,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
     #nearby.turning .list,#nearby.turning .note{display:none}     /* turning one: only that, so the view shows */
     #nearby.turning{top:auto;bottom:12px;max-height:45%} #vfrom{flex:0 1 auto;min-width:0}
     #code,#admin,#hdonate,#halo{display:none!important}
-    #prefs .seg button{padding:6px 10px;font-size:13px}
+    #prefs .seg button{padding:6px 10px;font-size:13px} #wiremode{flex-wrap:wrap}     /* its four are wider than a phone leaves it: a row more */
     /* the notes, when shown: how it's framed and scaled under its name, a passing note over that, its stray pieces at the
        foot, left of the rating; not the mouse's controls */
     #hud{display:none!important}
@@ -1220,6 +1224,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
         <span class="bpair"><button class="sm sec" id="vlines" hidden aria-pressed="true">Lines</button>
         <button class="sm sec" id="vldraw" hidden aria-pressed="false" aria-label="Draw a climb's line" title="Draw a climb's line by hand, or draw one again: click the rock from its start to its top"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.4 1.2l2.4 2.4-6.6 6.6-3.1.7.7-3.1zM10 2.6l2.4 2.4"/><path d="M1.5 14c1.5-1.7 2.9-1.7 4.3 0s2.9 1.7 4.3 0 2.9-1.7 4.3 0" stroke-width="1.3"/></svg></button></span>
         <div id="vlegend" hidden role="note" aria-label="What the holds' colours mean"></div>
+        <div id="vcover" hidden role="note" aria-label="What Coverage's colours mean"></div>
         <div id="vold" hidden title="Made before the rules for what an area meshes last changed (which climbs make one boulder, which photos the filter keeps): to be made again under them">old</div>
       </div>
       <div id="splattune" hidden title="For trying how a splat fades into the backdrop: kept in this browser only, for you alone. Sizes are in times the rock's own radius, or the backdrop wall's">
@@ -1261,7 +1266,7 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
 <div id="srctip" role="tooltip"></div>
 <span id="prefs">
   <span class="plabel wire">Mesh</span>
-  <span class="seg wire" id="wiremode" title="The mesh's surface; its shape alone, coloured by how far it is from where you look (yellow nearest, purple furthest, with a line every tenth of the way), the colours spread over what's in view, so that zoomed in on a flat part its small bumps show; or only the edges of its triangles, to see how it's built"><button data-view="surface" class="on">Surface</button><button data-view="depth">Depth</button><button data-view="wire">Wireframe</button></span>
+  <span class="seg wire" id="wiremode" title="The mesh's surface; its shape alone, coloured by how far it is from where you look (yellow nearest, purple furthest, with a line every tenth of the way), the colours spread over what's in view, so that zoomed in on a flat part its small bumps show; coloured by how well its photos saw each part of it, red where more are needed; or only the edges of its triangles, to see how it's built"><button data-view="surface" class="on">Surface</button><button data-view="depth">Depth</button><button data-view="cover">Coverage</button><button data-view="wire">Wireframe</button></span>
   <span class="plabel">Background</span>
   <span class="seg" id="bgmode" title="Behind a mesh: the plain page colour, or a scene: a sky over ground the colour of the rock's foot, and around a reconstructed mesh, where its photos show it, what's really there"><button data-bg="solid">Solid</button><button data-bg="scene" class="on">Scene</button></span>
   <span class="plabel">Splats</span>
@@ -3084,6 +3089,7 @@ renderer.setAnimationLoop(now => {
   syncBacks();
   updateXray();
   updateDepth(now);
+  updateCover();
   pickRatio(now);
   const alone = splatOnly() ? scene.children.filter(o => o !== splat.viewer && o.visible && !o.isLight) : [];
   for (const o of alone) o.visible = false;     // the owner's "Splat only": nothing else drawn, for this frame
@@ -3194,7 +3200,7 @@ function clearBacks(){ for (const b of backs) for (const m of b.meshes) scene.re
 // both sides, the backs plain grey
 function applySeeThrough(){
   for (const { of: o } of backs) sideFor(o);
-  if (viewMode === 'depth') applyWire();     // the depth copies follow their surfaces' sides
+  if (viewMode === 'depth' || viewMode === 'cover') applyWire();     // the depth and coverage copies follow their surfaces' sides
   seePerson();
   showXrayButtons();
   woke();
@@ -4543,9 +4549,10 @@ document.querySelectorAll('#gymmode button').forEach(b => b.onclick = () => {
   gymLib = b.dataset.gymlib === '1'; try { localStorage.setItem('bm_gymholds', gymLib ? '1' : '0'); } catch {}
   showGymHolds();
 });
-// How the mesh is drawn: its surface; its shape alone, lit, coloured by depth from the view; or the
-// wireframe: only the edges of its triangles, in the accent colour, in place of its surface
-const VIEW_MODES = ['surface', 'depth', 'wire'];
+// How the mesh is drawn: its surface; its shape alone, lit, coloured by depth from the view, or by how well its photos
+// saw each part of it (Coverage, which isn't kept for the next visit: each mesh's costs the server some work the first
+// time); or the wireframe: only the edges of its triangles, in the accent colour, in place of its surface
+const VIEW_MODES = ['surface', 'depth', 'cover', 'wire'];
 let viewMode = 'surface'; try { viewMode = localStorage.getItem('bm_view') || (localStorage.getItem('bm_wire') === '1' ? 'wire' : 'surface'); } catch {}
 if (!VIEW_MODES.includes(viewMode)) viewMode = 'surface';
 // ?notex: a copy of the mesh kept on a phone without its textures (the apps' offline viewer): its shape alone, as a wireframe
@@ -4619,12 +4626,197 @@ function updateDepth(now){
   if (!(hi > lo)) return;
   depthUniforms.depthLo.value = lo; depthUniforms.depthHi.value = hi;
 }
+// Coverage: the mesh coloured by how well its photos saw each part of it, to show where more are needed. From the light
+// copy of it the server keeps for the phone apps' captures (backend/captureplan.py's guide.bin: each face with how many
+// directions, 15° or more apart, photos saw it from, with nothing in the way and not edge-on, and how much rock a pixel
+// of the closest covered). Directions rather than photos: a hundred frames of one video from one spot fix a
+// surface no better than one does. The copy's faces go into a grid of cells over the mesh (COVER_N along its longest
+// side, each cell the mean of the faces in it, then grown COVER_GROW cells outwards, as the copy's surface is a little
+// off the full mesh's), which the mesh's own surface looks itself up in, whichever copy or tiles of it are drawn.
+// A cell is (directions / 8, fineness, share seen) with alpha 1, or all 0 for none, so that between cells the mean is
+// of those there are (each over alpha). Fineness: 0 at half a millimetre a pixel, 1 at 32, by the logarithm.
+const COVER_N = 96, COVER_GROW = 3, COVER_WANT = 3, COVER_STOPS = ['#d93025', '#f08c00', '#f2cc0c', '#2fa84f'];    // none, or 16 mm; …; 3 directions, or 2 mm
+let coverBy = 'views';      // or 'detail'
+let coverSaid = '';         // the legend's words as they stand
+let cover = null;           // {id, state: 'loading' | 'ready' | 'none' | 'error', tex, short, median, guessed}: the mesh's whose it is
+const coverUniforms = { coverTex: { value: null }, coverLo: { value: new THREE.Vector3() }, coverSpan: { value: new THREE.Vector3(1, 1, 1) },
+  coverFromWorld: { value: new THREE.Matrix4() }, coverDetail: { value: 0 } };
+const coverPatch = plain => sh => {
+  Object.assign(sh.uniforms, coverUniforms);
+  sh.vertexShader = 'varying vec3 vCoverAt; uniform mat4 coverFromWorld;\n' + sh.vertexShader.replace('#include <project_vertex>',
+    '#include <project_vertex>\n  vCoverAt = (coverFromWorld * modelMatrix * vec4(transformed, 1.0)).xyz;');
+  sh.fragmentShader = `precision highp sampler3D;
+varying vec3 vCoverAt; uniform sampler3D coverTex; uniform vec3 coverLo; uniform vec3 coverSpan; uniform float coverDetail;
+vec3 coverRamp(float t){
+  ${COVER_STOPS.map((c, i) => `const vec3 k${i} = vec3(${new THREE.Color(c).convertLinearToSRGB().toArray().map(x => x.toFixed(4)).join(', ')});`).join(' ')}
+  t = clamp(t, 0.0, 1.0) * 3.0;
+  return t < 1.0 ? mix(k0, k1, t) : t < 2.0 ? mix(k1, k2, t - 1.0) : mix(k2, k3, t - 2.0);
+}
+` + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+  if (${plain ? 'gl_FrontFacing' : 'true'}) {
+    vec3 at = (vCoverAt - coverLo) / coverSpan;
+    vec4 cell = texture(coverTex, at);
+    vec3 shade = vec3(0.45);
+    if (cell.a > 0.02 && all(greaterThanEqual(at, vec3(0.0))) && all(lessThanEqual(at, vec3(1.0)))) {
+      cell.rgb /= cell.a;
+      shade = coverDetail < 0.5 ? coverRamp(cell.r * 8.0 / ${COVER_WANT.toFixed(1)}) : cell.b < 0.5 ? coverRamp(0.0) : coverRamp(1.0 - (cell.g - 1.0 / 3.0) * 2.0);
+    }
+    diffuseColor.rgb = pow(shade, vec3(2.2));
+  }`);
+};
+function coverViewMaterial(o){
+  const surface = o.userData.surface || o.material, plain = !seeThroughOn && backs.some(b => b.of === o);
+  let m = o.userData.coverMat;
+  if (!m || m.userData.plain !== plain) {
+    m?.dispose();
+    m = o.userData.coverMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    m.userData.plain = plain;
+    seeThrough(m, plain, coverPatch(plain), 'cover');
+  }
+  for (const k of ['side', 'stencilWrite', 'stencilRef', 'stencilFunc', 'stencilZPass']) m[k] = surface[k];
+  return m;
+}
+// guide.bin (captureplan.py has its layout): the copy's vertices and faces, and each face's units a pixel (0: unseen) and directions
+function parseGuide(buf){
+  const d = new DataView(buf);
+  if (buf.byteLength < 16 || d.getUint32(0, true) !== 0x31474d42) throw new Error('not a guide');
+  const nv = d.getUint32(4, true), nf = d.getUint32(8, true), at = 16 + 12 * nv + 12 * nf + 2 * nf;
+  if (buf.byteLength < at + 5 * nf) throw new Error('a guide cut short');
+  return { V: new Float32Array(buf, 16, 3 * nv), F: new Uint32Array(buf, 16 + 12 * nv, 3 * nf), fine: new Float32Array(buf.slice(at, at + 4 * nf)),
+           views: new Uint8Array(buf, at + 4 * nf, nf) };
+}
+// The grid of a guide's faces: {data (RGBA bytes), dims, lo, span, short: the share of its surface seen from fewer than
+// COVER_WANT directions, unseen: from none, median: millimetres a pixel over half of what was seen, or null}
+function coverGrid({ V, F, fine, views }, mmPerUnit){
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < F.length; i++) for (let k = 0; k < 3; k++) { const x = V[3 * F[i] + k]; if (x < lo[k]) lo[k] = x; if (x > hi[k]) hi[k] = x; }
+  const pad = COVER_GROW + 1, cell = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], 1e-9) / (COVER_N - 2 * pad);
+  const dims = lo.map((l, k) => Math.max(1, Math.ceil((hi[k] - l) / cell)) + 2 * pad), [nx, ny, nz] = dims, n = nx * ny * nz;
+  for (let k = 0; k < 3; k++) lo[k] -= pad * cell;
+  const count = new Float32Array(n), sumViews = new Float32Array(n), sumFine = new Float32Array(n), seen = new Float32Array(n);
+  const areas = [], ab = [0, 0, 0], ac = [0, 0, 0];
+  let total = 0, short = 0, unseen = 0;
+  for (let f = 0; f < views.length; f++) {
+    const a = 3 * F[3 * f], b = 3 * F[3 * f + 1], c = 3 * F[3 * f + 2];
+    for (let k = 0; k < 3; k++) { ab[k] = V[b + k] - V[a + k]; ac[k] = V[c + k] - V[a + k]; }
+    const area = Math.hypot(ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0]) / 2;
+    const mm = fine[f] > 0 ? fine[f] * mmPerUnit : 0, tone = mm ? THREE.MathUtils.clamp(Math.log2(mm / .5) / 6, 0, 1) : 0;
+    total += area;
+    if (views[f] < COVER_WANT) short += area;
+    if (!mm) unseen += area; else areas.push([mm, area]);
+    // at points across the face, closer together than a cell is wide
+    const longest = Math.max(Math.hypot(ab[0], ab[1], ab[2]), Math.hypot(ac[0], ac[1], ac[2]), Math.hypot(ab[0] - ac[0], ab[1] - ac[1], ab[2] - ac[2]));
+    const steps = Math.min(40, Math.max(2, Math.ceil(longest / (.6 * cell))));
+    const x0 = (V[a] - lo[0]) / cell, y0 = (V[a + 1] - lo[1]) / cell, z0 = (V[a + 2] - lo[2]) / cell, by = 1 / (steps * cell), n8 = Math.min(views[f], 8);
+    for (let i = 0; i <= steps; i++) for (let j = 0; j <= steps - i; j++) {
+      const u = i * by, w = j * by;     // inside the faces' box, so inside the grid, whose margin is wider than it grows
+      const at = (Math.floor(z0 + ab[2] * u + ac[2] * w) * ny + Math.floor(y0 + ab[1] * u + ac[1] * w)) * nx + Math.floor(x0 + ab[0] * u + ac[0] * w);
+      count[at]++; sumViews[at] += n8;
+      if (mm) { seen[at]++; sumFine[at] += tone; }
+    }
+  }
+  let edge = [];
+  for (let i = 0; i < n; i++) if (count[i]) { sumViews[i] /= count[i]; sumFine[i] = seen[i] ? sumFine[i] / seen[i] : 1; seen[i] /= count[i]; count[i] = 1; edge.push(i); }
+  // grown a cell at a time: each empty cell beside those there takes the mean of them
+  const beside = [1, -1, nx, -nx, nx * ny, -nx * ny], asked = new Uint8Array(n);
+  for (let pass = 0; pass < COVER_GROW; pass++) {
+    const grown = [];
+    for (const from of edge) for (let e = 0; e < 6; e++) {
+      const i = from + beside[e];
+      if (count[i] || asked[i]) continue;
+      asked[i] = 1;
+      let m = 0, v = 0, t = 0, s = 0;
+      for (let k = 0; k < 6; k++) { const j = i + beside[k]; if (count[j]) { m++; v += sumViews[j]; t += sumFine[j]; s += seen[j]; } }
+      grown.push(i, v / m, t / m, s / m);
+    }
+    edge = [];
+    for (let g = 0; g < grown.length; g += 4) { const i = grown[g]; count[i] = 1; sumViews[i] = grown[g + 1]; sumFine[i] = grown[g + 2]; seen[i] = grown[g + 3]; edge.push(i); }
+  }
+  const data = new Uint8Array(4 * n);
+  for (let i = 0; i < n; i++) if (count[i]) { data[4 * i] = Math.round(255 * sumViews[i] / 8); data[4 * i + 1] = Math.round(255 * sumFine[i]); data[4 * i + 2] = Math.round(255 * seen[i]); data[4 * i + 3] = 255; }
+  areas.sort((p, q) => p[0] - q[0]);
+  let median = null, run = 0;
+  for (const [mm, area] of areas) { run += area; if (run >= (total - unseen) / 2) { median = mm; break; } }
+  return { data, dims, lo, span: dims.map(d => d * cell), short: total ? short / total : 0, unseen: total ? unseen / total : 0, median };
+}
+// Whether the mesh in view is to be drawn by its coverage now: asked for, one of the site's, and its coverage here; fetched if not
+function wantCover(){
+  const id = viewMode === 'cover' && !thumbMode && !cmp && shownMesh && current?.userData.meshId === shownMesh ? shownMesh : null;
+  if (cover && cover.id !== id) dropCover();
+  if (id && !cover) loadCover(id);
+  showCoverLegend();
+  return cover?.state === 'ready';
+}
+function dropCover(){
+  cover?.tex?.dispose();
+  if (coverUniforms.coverTex.value === cover?.tex) coverUniforms.coverTex.value = null;
+  cover = null;
+}
+async function loadCover(id){
+  const mine = cover = { id, state: 'loading' };
+  try {
+    const res = await fetch(`/api/capture/plan/${id}`, token ? { headers: { Authorization: 'Bearer ' + token } } : {});
+    if (!res.ok) throw new Error(`the server answered ${res.status}`);
+    const plan = await res.json();
+    if (cover !== mine) return;
+    if (!plan.cameras?.length || !plan.guide?.faces) mine.state = 'none';       // an upload, or a mesh whose photos' places weren't kept
+    else {
+      const bin = await fetch(plan.guide_url);
+      if (!bin.ok) throw new Error(`the server answered ${bin.status}`);
+      const grid = coverGrid(parseGuide(await bin.arrayBuffer()), 1000 * plan.frame.metres_per_unit);
+      if (cover !== mine) return;
+      const tex = mine.tex = new THREE.Data3DTexture(grid.data, ...grid.dims);
+      Object.assign(tex, { format: THREE.RGBAFormat, type: THREE.UnsignedByteType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, unpackAlignment: 1, needsUpdate: true });
+      coverUniforms.coverTex.value = tex; coverUniforms.coverLo.value.fromArray(grid.lo); coverUniforms.coverSpan.value.fromArray(grid.span);
+      Object.assign(mine, { state: 'ready', short: grid.short, unseen: grid.unseen, median: grid.median, guessed: !!plan.frame.scale_guessed });
+    }
+  } catch (e) {
+    if (cover !== mine) return;
+    mine.state = 'error'; mine.why = e.message;
+  }
+  applyWire();
+}
+// The mesh's own coordinates from the view's, for the grid, each frame it's drawn by (the mesh sways, and is fitted to others)
+function updateCover(){
+  if (cover?.state !== 'ready' || viewMode !== 'cover' || !current) return;
+  const node = meshNode();
+  node.updateWorldMatrix(true, false);
+  coverUniforms.coverFromWorld.value.copy(node.matrixWorld).invert();
+}
+function showCoverLegend(){
+  const el = $('#vcover'), on = viewMode === 'cover' && !thumbMode && !!current;
+  el.hidden = !on;
+  if (!on) return;
+  const sw = (i, text) => `<span><span class="swatch" style="background:${COVER_STOPS[i]}"></span>${text}</span>`;
+  const pct = x => x > 0 && x < .01 ? 'under 1%' : Math.round(100 * x) + '%';
+  let say;
+  if (cmp || !shownMesh || current.userData.meshId !== shownMesh) say = '<span class="sum">Coverage is only for a mesh of the site\'s, shown on its own.</span>';
+  else if (!cover || cover.state === 'loading') say = '<span class="sum"><span class="minispin"></span> Working out what its photos saw…</span>';
+  else if (cover.state === 'none') say = '<span class="sum">No coverage: where this mesh\'s photos were taken isn\'t known.</span>';
+  else if (cover.state === 'error') say = `<span class="sum">Its coverage wouldn't load: ${esc(cover.why || '')}.</span>`;
+  else {
+    const detail = coverBy === 'detail', mm = cover.median;
+    say = `<span class="seg" role="group" aria-label="What the colours show"><button data-by="views" class="${detail ? '' : 'on'}" title="How many directions, 15° or more apart, photos saw each part from: three or more fix a surface well. Many frames of one video from one spot count once.">Directions</button><button data-by="detail" class="${detail ? 'on' : ''}" title="How much rock one pixel of the closest photo of each part covered: its detail can be no finer.">Detail</button></span>`
+      + (detail ? sw(3, '2 mm a pixel or finer') + sw(2, '4') + sw(1, '8') + sw(0, '16 or coarser, or unseen')
+        + `<span class="sum">${mm == null ? 'none of it seen' : `half of it at ${mm < 10 ? mm.toFixed(1) : Math.round(mm)} mm or finer`}${cover.guessed ? ', its size a guess' : ''}</span>`
+        : sw(0, 'Seen from no direction') + sw(1, '1') + sw(2, '2') + sw(3, '3 or more')
+        + `<span class="sum">${pct(cover.short)} of it from under 3${cover.unseen ? `, ${pct(cover.unseen)} from none` : ''}</span>`);
+  }
+  if (coverSaid !== say) el.innerHTML = coverSaid = say;
+}
+$('#vcover').onclick = e => {
+  const by = e.target.closest('button[data-by]')?.dataset.by;
+  if (!by || by === coverBy) return;
+  coverBy = by; coverUniforms.coverDetail.value = by === 'detail' ? 1 : 0;
+  showCoverLegend(); woke();
+};
 function applyWire(){
   wire = viewMode === 'wire';
   wireMaterial.color.set(getComputedStyle(document.documentElement).getPropertyValue('--acc').trim());
+  const covered = wantCover();
   current?.traverse(o => {
     if (!o.userData.model) return;
-    const want = wire ? wireMaterial : viewMode === 'depth' ? depthViewMaterial(o) : null;
+    const want = wire ? wireMaterial : viewMode === 'depth' ? depthViewMaterial(o) : covered ? coverViewMaterial(o) : null;
     if (want) { if (!o.userData.surface) o.userData.surface = o.material; o.material = want; }
     else if (o.userData.surface) { o.material = o.userData.surface; delete o.userData.surface; }
   });
@@ -4633,7 +4825,7 @@ function applyWire(){
   woke();
 }
 document.querySelectorAll('#wiremode button').forEach(b => b.onclick = () => {
-  viewMode = b.dataset.view; try { localStorage.setItem('bm_view', viewMode); } catch {} applyWire();
+  viewMode = b.dataset.view; try { localStorage.setItem('bm_view', viewMode === 'cover' ? 'surface' : viewMode); } catch {} applyWire();
 });
 // The background: the theme's plain colour, or a scene: a sky over ground the colour of the rock's foot, with a soft
 // shadow under the rock, and where a mesh has one, the splat of what its photos show around it (backend/splat.py),
@@ -13403,6 +13595,7 @@ async function openPair(keys){
 async function startCompare(a, b){
   const c = cmp = { a, b, job: 0, mode: 'diff', solo: null, T: noFit(), undo: null, top: 'auto', dist: new Map(), geo: [], size: 0, fitG: null, parts: null,
                     say: '', warn: false, busy: null, v: new THREE.Vector3(), hit: {}, last: 0 };
+  if (viewMode === 'cover') applyWire();     // Coverage is of one mesh on its own: A's surface back, for the comparison's colours
   renderLocal();
   const loaded = loading(nameOf(b));
   let obj;
@@ -13447,6 +13640,7 @@ function endCompare(){
   }
   for (const m of [...c.flat || [], ...c.heat || []]) m.dispose();
   if (current) current.visible = true;
+  if (viewMode === 'cover') applyWire();
   showPerson();
 }
 function cmpSay(c, text, warn = false){ c.say = text; c.warn = warn; if (cmp === c) renderCmp(); }

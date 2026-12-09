@@ -863,7 +863,9 @@ If a browser can't load a mesh's texture, the viewer tries it smaller, then says
 on a mesh means no photo shows that side, including the backs of surfaces.
 
 The settings, under ⚙ at the right of the view's bar, hold the mesh as *Surface*, *Depth* (its shape
-alone, coloured from yellow for nearest to purple for furthest, or by *Height*, a line every tenth of the way) or
+alone, coloured from yellow for nearest to purple for furthest, or by *Height*, a line every tenth of the way),
+*Coverage* (coloured by how well its photos saw each part: red where more are needed, by *Directions* seen from or by
+*Detail*, the rock a pixel of the closest photo covered) or
 *Wireframe*, what's behind it, how much detail to load, walls in the way, the person for scale, and colours. ⓘ beside it shows the notes over the view
 (texture problems, stray-piece cleanup, how it was levelled and sized, and on a computer how to move round it), which are
 hidden each time the page opens; a dot on it means a note came while they were. Its *Info* box and *Stray pieces* fold

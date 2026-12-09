@@ -3937,6 +3937,22 @@ photos already gave it, from the cameras COLMAP placed: on real meshes that's ab
 holds, so nearly every hold starts undone. The numbers are judgement, not measurement: 0.5 mm is where a crimp's edge
 and texture show.
 
+**The same, on the site: Coverage.** The viewer's *Coverage* setting colours a mesh by what `guide.bin` has for each
+face, from red to green: by *Directions* (none, 1, 2, 3 or more) or by *Detail* (16 mm a pixel or unseen, down to 2).
+Directions rather than photos placed: most meshes are of video frames, and a hundred from one tripod fix a surface no
+better than one does, while three 15° apart do. Detail is apart from that, since a part seen from all round at 9 mm a
+pixel is well placed and still blurred.
+
+The page puts the guide's faces into a grid of cells over the mesh (96 along its longest side, grown three cells
+outwards) that the mesh's own surface looks itself up in, as a 3D texture. So it colours whichever copy or tiles of the
+mesh are drawn, at full detail, with no second geometry; the guide's 60,000 faces set how fine it is, about 5 cm on a
+boulder. It isn't kept between visits, as a mesh's plan costs the server some work the first time it's asked for.
+
+What it can't show: where the dense step found no surface though photos looked (smooth or dark rock, which the mesh
+then bridges), since it goes by where the cameras looked at the finished mesh, not by what they matched. The dense
+cloud's points by each face would say that (`densecloud.py` keeps them, with the photos each was fused from, beside
+meshes made since Dec 9, 2026), and aren't used for it yet.
+
 **Lining the mesh up.** The phone's tracking and a levelled mesh both have up as +Y, so a turn about Y, a size and a
 shift are all that's unknown: two spots tapped on both give them (`Registration.fromTaps()`), and need not be
 accurate, because the fit is then tightened against the points the phone tracks on the rock (point-to-plane, the

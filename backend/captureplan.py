@@ -11,7 +11,8 @@ are in the mesh's own coordinates too, and what each needs (NEED) is in millimet
 
 guide.bin, little-endian: "BMG1", then uint32 vertices, faces, patches; float32 x, y, z for each vertex; uint32 a, b, c
 for each face; uint16 patch for each face (65535: none); float32 units a pixel for each face (0: not seen); uint8
-directions seen from for each face.
+directions seen from for each face. The site's viewer reads it too, for its Coverage setting (frontend/index.html's
+parseGuide()).
 """
 from __future__ import annotations
 
