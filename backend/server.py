@@ -3512,6 +3512,24 @@ def capture_plan(mid: str) -> dict | None:
             "guide_url": f"/api/capture/guide/{mid}.bin?v={plan['guide']['sha1']}", "locate_url": locate_url(mid)}
 
 
+_measured_lock = threading.Lock()      # one cloud read at a time, and not under the plans' lock: a big one takes seconds
+
+
+def capture_measured(mid: str) -> Path | None:
+    """What of a mesh's surface its dense cloud measured, for the viewer's Coverage: the file with, for each face of its
+    guide as its plan has that now, the photos the cloud's points there were fused from (captureplan.measured(), made
+    when first asked for). None if there's no such mesh, or nothing kept to tell from: a mesh from before clouds were
+    kept (densecloud.py), or whose cloud was offloaded before its support was made.
+
+    Raises:
+        ValueError: it has no mesh that can be read.
+    """
+    if not capture_plan(mid):       # its guide, made again if it's due
+        return None
+    with _measured_lock:
+        return captureplan.measured(MESHES / mid, log=print)
+
+
 def locate_url(mid: str) -> str | None:
     """Where the apps fetch a mesh's locate pack (locateapi.pack()), by its version once it's made (when it was), or
     None if the mesh has no reconstruction to make one from. Asking doesn't make it: fetching it does."""
@@ -24166,6 +24184,15 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/api/capture/guide/([0-9a-f]+)\.bin", p)
             if m:   # and the light copy of it they draw, by the version its plan names
                 return self.send_file(MESHES / m[1] / captureplan.DIR / captureplan.GUIDE_FILE, cache="public, max-age=31536000, immutable")
+            m = re.fullmatch(r"/api/capture/measured/([0-9a-f]+)\.bin", p)
+            if m:   # for the viewer's Coverage: what of the guide's faces the dense cloud measured; nothing where that isn't known
+                if not may_see(withheld_meshes().get(m[1]), self.who()):
+                    return self.send_json({"error": "not found"}, 404)
+                try:
+                    path = capture_measured(m[1])
+                except ValueError:
+                    path = None
+                return self.send_bytes(path.read_bytes() if path else b"", "application/octet-stream", "no-cache")
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/beta/debug/([0-9a-f]{8})", p)
             if m:   # the site's owner's look at one video's beta beside it: its climber in each frame, and the holds seen
                 if READ_ONLY or (EDIT_TOKEN and not self.is_editor()):

@@ -214,6 +214,35 @@ assert both["role"] == "start" and with_sets["made"] != ranked["made"], "the hol
 assert both["holds"] == [beta.hold_id([0.0, 1.0, 2.0])] and both["detail_m"] == beta.HOLD_R_M == captureplan.HOLD_DETAIL_M, both
 beta.delete_set(mdir, one["id"])
 print("the server's plans OK")
+# what of the mesh its dense cloud measured, for the viewer's Coverage: by the guide's faces, from the cloud kept beside it
+# (its points on the wall, fused from 4 photos, none in a patch of it), then from its support alone once the cloud has gone
+import densecloud  # noqa: E402
+
+assert server.capture_measured("nosuchmesh00") is None and server.capture_measured(mid) is None, "nothing kept to tell from"
+grid_a, grid_y = np.meshgrid(np.arange(-1.0, 1.0, 0.005), np.arange(0.0, 3.0, 0.01), indexing="ij")
+on = ~((grid_a > 0.2) & (grid_a < 0.6) & (grid_y > 1.0) & (grid_y < 2.0)).ravel()
+pts = np.column_stack([2 * np.sin(grid_a.ravel()), grid_y.ravel(), 2 * np.cos(grid_a.ravel())])[on].astype(np.float32)
+densecloud.save(mdir / densecloud.FILE, densecloud.Cloud(pts, np.full(len(pts), 4, np.uint8), np.tile(np.arange(4, dtype=np.uint32), len(pts)),
+                                                         np.ones(4 * len(pts), np.float32), [c["name"] for c in cams[:4]]))
+got = server.capture_measured(mid)
+blob = got.read_bytes()
+gV, gF, _, _ = captureplan.read_guide((mdir / "capture" / "guide.bin").read_bytes())
+assert got == mdir / "capture" / "measured.bin" and blob[:4] == b"BMM1" and struct.unpack("<I", blob[4:8])[0] == len(gF) == len(blob) - 8
+tenths = np.frombuffer(blob, np.uint8, offset=8)
+mids = gV[gF].mean(axis=1)
+at_a, at_y = np.arctan2(mids[:, 0], mids[:, 2]), mids[:, 1]
+inside = (at_a > 0.33) & (at_a < 0.47) & (at_y > 1.3) & (at_y < 1.7)
+outside = (at_a < 0.0) | (at_a > 0.8) | (at_y < 0.7) | (at_y > 2.3)
+assert inside.sum() >= 2 and (tenths[inside] == 0).all(), "no points there: the mesh's surface in the patch is a guess"
+assert (tenths[outside] == 40).all(), f"4 photos' points everywhere else: {np.unique(tenths[outside])}"
+assert (mdir / densecloud.SUPPORT).is_file(), "the cloud's support, kept for when the cloud is offloaded"
+made = got.stat().st_mtime_ns
+assert server.capture_measured(mid).stat().st_mtime_ns == made, "kept"
+(mdir / densecloud.FILE).unlink()
+assert server.capture_measured(mid).read_bytes() == blob and got.stat().st_mtime_ns == made, "still there with the cloud gone"
+(mdir / "capture" / "measured.json").unlink()
+assert server.capture_measured(mid).read_bytes() == blob, "and made again from the support alone"
+print("what the dense cloud measured OK")
 # what the viewer fetches of a mesh, for the apps to keep for viewing it with no signal
 off = server.offline_bundle(mid)
 urls = [f["url"] for f in off["files"]]

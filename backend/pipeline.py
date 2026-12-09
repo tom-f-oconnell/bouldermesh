@@ -1223,7 +1223,8 @@ def _carry_cloud(prior: Path | None, carry: list[str] | None, dense: Path, work:
                  tracker: Tracker, use_gpu: bool) -> None:
     """Between densifying and meshing: the points of the mesh before's dense cloud that this one has none near are added
     to it (densecloud.py), so that photos added to a mesh don't take surface away from it; and the cloud the mesh is
-    made from is kept (work/densecloud.FILE, then beside the mesh) for the next. Only costs that if it fails."""
+    made from is kept (work/densecloud.FILE, then beside the mesh) for the next, with where it has points (SUPPORT),
+    for the viewer's Coverage. Only costs that if it fails."""
     ply = work / "scene_dense.ply"
     try:
         cams = orientation.read_cameras(dense / "sparse")
@@ -1260,11 +1261,16 @@ def _carry_cloud(prior: Path | None, carry: list[str] | None, dense: Path, work:
         densecloud.save(work / densecloud.FILE, new)
     except Exception as e:  # noqa: BLE001
         log(f"keeping its dense cloud failed ({type(e).__name__}: {e})")
+    try:    # and where it has points, which stays beside the mesh when the cloud is offloaded: what of the surface was measured
+        if (support := densecloud.support(new.xyz, new.counts)) is not None:
+            densecloud.save_support(work / densecloud.SUPPORT, support)
+    except Exception as e:  # noqa: BLE001
+        log(f"keeping where its dense cloud has points failed ({type(e).__name__}: {e})")
 
 
 def _keep_cloud(work: Path, out_dir: Path) -> None:
-    """The cloud the mesh was made from, and what it took from the one before, beside the mesh."""
-    for name in (densecloud.FILE, densecloud.RECORD):
+    """The cloud the mesh was made from, where it has points, and what it took from the one before, beside the mesh."""
+    for name in (densecloud.FILE, densecloud.SUPPORT, densecloud.RECORD):
         if (work / name).exists():
             shutil.copyfile(work / name, out_dir / name)
 

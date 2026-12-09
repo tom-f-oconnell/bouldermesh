@@ -27,8 +27,8 @@ FILE = "checkpoint.tar"
 NOTE = "checkpoint.json"
 AFTER_PLACING = ("undistort", "people-undistorted", "import", "dense", "carry", "mesh")     # pipeline.py's steps from densifying on
 AFTER_DENSE = ("mesh",)
-# what densifying makes in work/, with *.dmap; and what carrying the cloud before over to it does (densecloud.FILE, RECORD)
-DENSE = ("dense", "scene.mvs", "scene_dense.mvs", "scene_dense.ply", "dense-cloud.bin", "dense-carry.json", "alone")
+# what densifying makes in work/, with *.dmap; and what carrying the cloud before over to it does (densecloud.FILE, SUPPORT, RECORD)
+DENSE = ("dense", "scene.mvs", "scene_dense.mvs", "scene_dense.ply", "dense-cloud.bin", "dense-support.bin", "dense-carry.json", "alone")
 DENSE_TIME = "dense-time.json"      # pipeline.DENSE_TIME_FILE: how long densifying took here
 UNKNOWN_RATE = 2.5e6    # bytes a second a link is taken to manage where its machine hasn't said (20 Mbit/s: a slow home
                         # upload), so that what's quick to make again isn't sent

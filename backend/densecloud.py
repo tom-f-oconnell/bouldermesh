@@ -12,6 +12,14 @@ would hide that) is left out as gone from the rock: a pad moved, a climber.
     carry(new, old, ...)        new's points, and old's where new has none near; what was carried, to append_ply()
     append_ply(ply, cloud)      those added to the PLY ReconstructMesh reads
     save(path, cloud), load(path)
+
+The cloud is also what says where a mesh's surface was measured: ReconstructMesh joins it up across what no photos
+agreed on, and nothing in the mesh tells the two apart. The cloud itself is big, and is offloaded within days, so its
+support is kept beside the mesh as well (SUPPORT, a megabyte or so): the cells of a grid that hold points of it, with how
+many, and how many photos they were fused from.
+
+    support(xyz, counts)        those cells; save_support(path, s), load_support(path)
+    measured(s, P, reach)       for each spot of P, the photos the points about it were fused from; 0: none there
 """
 from __future__ import annotations
 
@@ -32,6 +40,18 @@ PAST = 0.02         # a photo sees past a point when it has surface this share o
 PAST_LEAST = 2      # photos the old cloud hadn't that must see past a point for it to be left out
 CELL = 8            # pixels a side of the squares a photo's points are gathered into, to tell what it sees past
 CHUNK = 2_000_000
+SUPPORT = "dense-support.bin"   # beside a mesh: where its cloud has points (support()), which stays when the cloud is offloaded
+SUPPORT_MAGIC = b"BMDS1\n"
+REACH = 4.0             # times the cloud's spacing: surface with none of its points this near wasn't measured (as RADIUS)
+SUPPORT_CELL = 2 / 3    # of that reach, a cell of the support's grid: a cell and those round it hold what's about that near
+SUPPORT_MOST = 1_000_000    # cells kept at most: coarser cells where a cloud would fill more
+POINTS_LEAST = 3        # points about a spot for it to count as measured: fewer are stray
+DENSITY_CELLS = 256     # along the cloud's size: the grid its spacing is told from, without a tree of all its points
+DENSITY_LEAST = 16      # points in the cell of the median point, for that grid to tell: twice as coarse till it has
+# a point's nearest is about this share of 1 / sqrt(points an area): 0.0093 by spacing() against 0.0130 on a boulder's
+# 538,000 points (Dec 2026), the same within 2% for grids of 64 to 256 cells
+DENSITY_NEAREST = 0.7
+SPAN = 1 << 20          # cells along an axis, at most, for a cell's three numbers to pack into one
 
 
 @dataclass
@@ -329,3 +349,161 @@ def merged(new: Cloud, more: Cloud) -> Cloud:
     import numpy as np
     return Cloud(np.concatenate([new.xyz, more.xyz]), np.concatenate([new.counts, more.counts]),
                  np.concatenate([new.views, more.views]), np.concatenate([new.weights, more.weights]), list(new.names))
+
+
+def _binned(xyz, counts, lo, cell: float):
+    """The cells of a grid (its corner at lo, each `cell` across) that hold points: (each one's three numbers packed
+    into one, in order; how many points it holds; the sum of their counts, or None without counts). CHUNK points at a
+    time, so a cloud of any size costs little more than its cells."""
+    import numpy as np
+    keys, ns, sums = [], [], []
+    for at in range(0, len(xyz), CHUNK):
+        ijk = np.floor((xyz[at:at + CHUNK].astype(np.float64) - lo) / cell).astype(np.int64)
+        ok = ((ijk >= 0) & (ijk < SPAN)).all(axis=1)
+        u, inv = np.unique((ijk[ok, 0] * SPAN + ijk[ok, 1]) * SPAN + ijk[ok, 2], return_inverse=True)
+        keys.append(u)
+        ns.append(np.bincount(inv, minlength=len(u)))
+        if counts is not None:
+            sums.append(np.bincount(inv, weights=np.asarray(counts[at:at + CHUNK])[ok], minlength=len(u)))
+    if not keys:
+        return np.zeros(0, np.int64), np.zeros(0, np.int64), None if counts is None else np.zeros(0)
+    u, inv = np.unique(np.concatenate(keys), return_inverse=True)
+    n = np.bincount(inv, weights=np.concatenate(ns), minlength=len(u)).astype(np.int64)
+    return u, n, None if counts is None else np.bincount(inv, weights=np.concatenate(sums), minlength=len(u))
+
+
+def spacing_by_cells(xyz) -> float:
+    """A cloud's spacing, about as spacing() has it, from how many points share a cell of a grid: no tree of its
+    points, which the server has no room for. 0 for a cloud too small to say."""
+    import numpy as np
+    if len(xyz) < 2 * DENSITY_LEAST:
+        return 0.0
+    some = xyz[np.random.default_rng(0).choice(len(xyz), min(1_000_000, len(xyz)), replace=False)]
+    size = float((np.percentile(some, 99, axis=0) - np.percentile(some, 1, axis=0)).max())
+    if not size > 0:
+        return 0.0
+    lo, cell = xyz.min(axis=0).astype(np.float64), size / DENSITY_CELLS
+    for _ in range(8):
+        _, n, _ = _binned(xyz, None, lo, cell)
+        order = np.argsort(n)
+        run = np.cumsum(n[order])
+        median = int(n[order][np.searchsorted(run, run[-1] / 2)])      # of the cell the median point is in
+        if median >= DENSITY_LEAST:
+            break
+        cell *= 2
+    return DENSITY_NEAREST * cell / median ** 0.5
+
+
+def support(xyz, counts) -> dict | None:
+    """Where a cloud has points: the cells of a grid that hold some (SUPPORT_CELL of REACH times its spacing across,
+    coarser for a cloud that would fill over SUPPORT_MOST), or None for a cloud too small to tell its spacing.
+
+    Returns:
+        {lo (the grid's corner), cell, reach, spacing, points, key (each cell's numbers packed into one, in order),
+        n (the points in each), photos (how many each of them was fused from, on average)}
+    """
+    import numpy as np
+    gap = spacing_by_cells(xyz)
+    if not gap > 0:
+        return None
+    lo, reach = xyz.min(axis=0).astype(np.float64), REACH * gap
+    cell = SUPPORT_CELL * reach
+    while True:
+        key, n, total = _binned(xyz, counts, lo, cell)
+        if len(key) <= SUPPORT_MOST:
+            break
+        cell *= 1.5
+    return {"lo": lo, "cell": float(cell), "reach": float(reach), "spacing": float(gap), "points": int(len(xyz)), "key": key, "n": n,
+            "photos": total / np.maximum(n, 1)}
+
+
+def save_support(path: Path, s: dict) -> int:
+    """Keep a cloud's support: its cells' numbers, their points (to 65,535) and photos (to a tenth). Returns the bytes written."""
+    import numpy as np
+    key = s["key"]
+    parts = [b"".join(_planes(((key >> shift) & (SPAN - 1)).astype("<u4")) for shift in (40, 20, 0)),
+             _planes(np.minimum(s["n"], 65535).astype("<u2")), np.clip(np.round(s["photos"] * 10), 0, 255).astype(np.uint8).tobytes()]
+    packed = [zlib.compress(p, 6) for p in parts]
+    tmp = path.with_name(path.name + ".partial")
+    with open(tmp, "wb") as f:
+        f.write(SUPPORT_MAGIC)
+        f.write(np.array([len(key), s["points"], *(len(p) for p in packed)], "<u8").tobytes())
+        f.write(np.array([*s["lo"], s["cell"], s["reach"], s["spacing"]], "<f8").tobytes())
+        for p in packed:
+            f.write(p)
+    os.replace(tmp, path)
+    return path.stat().st_size
+
+
+def load_support(path: Path) -> dict:
+    """A support save_support() kept. ValueError if it isn't one."""
+    import numpy as np
+    with open(path, "rb") as f:
+        if f.read(len(SUPPORT_MAGIC)) != SUPPORT_MAGIC:
+            raise ValueError(f"{path.name} isn't a kept cloud's support")
+        k, points, *sizes = np.frombuffer(f.read(8 * 5), "<u8").astype(np.int64).tolist()
+        *lo, cell, reach, gap = np.frombuffer(f.read(8 * 6), "<f8").tolist()
+        parts = [zlib.decompress(f.read(size)) for size in sizes]
+    i, j, c = (_unplanes(parts[0][4 * k * a:4 * k * (a + 1)], "<u4", k).astype(np.int64) for a in range(3))
+    return {"lo": np.array(lo), "cell": cell, "reach": reach, "spacing": gap, "points": points, "key": (i * SPAN + j) * SPAN + c,
+            "n": _unplanes(parts[1], "<u2", k).astype(np.int64), "photos": np.frombuffer(parts[2], np.uint8) / 10}
+
+
+def measured(s: dict, P, reach: float | None = None) -> "np.ndarray":
+    """For each spot of P (m, 3), how many photos the cloud's points about it were fused from, on average; 0 where it
+    has fewer than POINTS_LEAST there: surface nothing measured.
+
+    Args:
+        s: the cloud's support(), or load_support().
+        reach: how near counts as about a spot, where that's further than the support's own reach (a spot on a coarse
+            copy of the mesh is off the surface by up to the copy's coarseness). The cells are gathered into ones
+            SUPPORT_CELL of it across, and a spot has its own cell's points and those of the 26 round it.
+    """
+    import numpy as np
+    P = np.asarray(P, dtype=np.float64).reshape(-1, 3)
+    cell = SUPPORT_CELL * max(s["reach"], reach or 0.0, s["cell"] / SUPPORT_CELL)
+    key = s["key"]
+    mid = (np.stack([key >> 40, (key >> 20) & (SPAN - 1), key & (SPAN - 1)], axis=1) + 0.5) * (s["cell"] / cell)
+    ijk = np.floor(mid).astype(np.int64)
+    u, inv = np.unique((ijk[:, 0] * SPAN + ijk[:, 1]) * SPAN + ijk[:, 2], return_inverse=True)
+    n = np.bincount(inv, weights=s["n"], minlength=len(u))
+    photos = np.bincount(inv, weights=s["n"] * s["photos"], minlength=len(u))
+    at = np.floor((P - s["lo"]) / cell).astype(np.int64)
+    points, total = np.zeros(len(P)), np.zeros(len(P))
+    if not len(u):
+        return total
+    for di in (-1, 0, 1):
+        for dj in (-1, 0, 1):
+            for dk in (-1, 0, 1):
+                q = at + (di, dj, dk)
+                ok = ((q >= 0) & (q < SPAN)).all(axis=1)
+                flat = (q[:, 0] * SPAN + q[:, 1]) * SPAN + q[:, 2]
+                where = np.minimum(np.searchsorted(u, flat), len(u) - 1)
+                ok &= u[where] == flat
+                points[ok] += n[where[ok]]
+                total[ok] += photos[where[ok]]
+    return np.where(points >= POINTS_LEAST, total / np.maximum(points, 1), 0.0)
+
+
+def load_points(path: Path) -> tuple["np.ndarray", "np.ndarray"]:
+    """A kept cloud's points and how many photos each was fused from, without the photos themselves (most of load()'s
+    memory). ValueError if it isn't one."""
+    import numpy as np
+    with open(path, "rb") as f:
+        if f.read(len(MAGIC)) != MAGIC:
+            raise ValueError(f"{path.name} isn't a kept dense cloud")
+        n, _, _, *sizes = np.frombuffer(f.read(8 * 10), "<u8").astype(np.int64).tolist()
+        f.seek(sizes[0], 1)     # its photos' names
+        xyz = np.empty((n, 3), np.float32)
+        for a in range(3):
+            xyz[:, a] = _unplanes(zlib.decompress(f.read(sizes[1 + a])), "<f4", n)
+        return xyz, np.frombuffer(zlib.decompress(f.read(sizes[4])), np.uint8)
+
+
+def points_in(path: Path) -> int:
+    """How many points a kept cloud has, from its first bytes."""
+    import numpy as np
+    with open(path, "rb") as f:
+        if f.read(len(MAGIC)) != MAGIC:
+            raise ValueError(f"{path.name} isn't a kept dense cloud")
+        return int(np.frombuffer(f.read(8), "<u8")[0])

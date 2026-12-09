@@ -13,6 +13,12 @@ guide.bin, little-endian: "BMG1", then uint32 vertices, faces, patches; float32 
 for each face; uint16 patch for each face (65535: none); float32 units a pixel for each face (0: not seen); uint8
 directions seen from for each face. The site's viewer reads it too, for its Coverage setting (frontend/index.html's
 parseGuide()).
+
+For that setting alone, where the mesh's dense cloud or its support is kept (densecloud.py):
+
+  capture/measured.bin  "BMM1", uint32 faces, then for each face of the guide a uint8: tenths of how many photos the
+                        cloud's points by it were fused from (measured()); 0: no points there, so the mesh's surface
+                        there is joined up from what's round it
 """
 from __future__ import annotations
 
@@ -21,10 +27,13 @@ import json
 import math
 import struct
 import time
+import zlib
 from pathlib import Path
 
 VERSION = 5             # goes up when a plan or guide made before would be read wrongly, or should be made again
 DIR, PLAN_FILE, GUIDE_FILE = "capture", "plan.json", "guide.bin"
+MEASURED_FILE, MEASURED_NOTE = "measured.bin", "measured.json"
+MEASURED_VERSION = 1    # goes up when a measured.bin made before should be made again
 GUIDE_FACES = 60000     # at most, in the light mesh: fine enough for the small model to show holds, zoomed in on
 PATCH_CELLS = 10        # a patch: a box this share of the mesh's size, and the way its faces face
 VIEW_DEG = 15.0         # directions further apart than this count as different
@@ -495,3 +504,78 @@ def make(mesh_dir: Path, holds: list[dict], climbs: list[dict], metres_per_unit:
     (out / (PLAN_FILE + ".part")).write_text(json.dumps(plan))
     (out / (PLAN_FILE + ".part")).replace(out / PLAN_FILE)
     return plan
+
+
+def read_guide(guide: bytes):
+    """A guide.bin's vertices, faces, and each face's units a pixel and directions (the patches left out)."""
+    import numpy as np
+    if guide[:4] != b"BMG1":
+        raise ValueError("not a guide")
+    nv, nf, _ = struct.unpack("<III", guide[4:16])
+    at = 16 + 12 * nv + 14 * nf
+    return (np.frombuffer(guide, "<f4", 3 * nv, 16).reshape(-1, 3), np.frombuffer(guide, "<u4", 3 * nf, 16 + 12 * nv).reshape(-1, 3),
+            np.frombuffer(guide, "<f4", nf, at), np.frombuffer(guide, "u1", nf, at + 4 * nf))
+
+
+def measure(V, F, support: dict):
+    """For each face of a guide, how many photos the dense cloud's points by it were fused from, on average, and 0
+    where it has none: the mean of four spots on the face (its middle, and halfway from there to each corner), each as
+    densecloud.measured() has it, with points counted as by the face that are within the cloud's own reach or a face's
+    width of it, whichever is more (the guide's surface is off the mesh's by up to that)."""
+    import numpy as np
+    import densecloud
+    V = np.asarray(V, dtype=np.float64)
+    corners = V[np.asarray(F, dtype=np.int64)]
+    middle = corners.mean(axis=1)
+    cross = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    width = float(np.sqrt(np.median(np.linalg.norm(cross, axis=1)))) if len(F) else 0.0     # the side of a square of a face's two
+    spots = np.concatenate([middle[:, None], (corners + middle[:, None]) / 2], axis=1)
+    return densecloud.measured(support, spots.reshape(-1, 3), width).reshape(-1, 4).mean(axis=1)
+
+
+def measured(mesh_dir: Path, log=None) -> Path | None:
+    """A mesh's measured.bin for its guide as it stands, made if it isn't there or was made from another guide or
+    cloud; None where the mesh has no guide, or neither its cloud's support nor the cloud to make that from (a mesh from
+    before clouds were kept, or one whose cloud was offloaded before its support was), or the cloud is too big to read
+    in the memory free here. A support made here is kept beside the mesh, for when the cloud has gone."""
+    import numpy as np
+    import densecloud
+    out = mesh_dir / DIR
+    try:
+        guide = (out / GUIDE_FILE).read_bytes()
+    except OSError:
+        return None
+    kept, cloud = mesh_dir / densecloud.SUPPORT, mesh_dir / densecloud.FILE
+    if not kept.is_file():
+        if not cloud.is_file():
+            return None
+        import meshclean
+        try:
+            if why := meshclean.room(48 * densecloud.points_in(cloud), 0):
+                if log:
+                    log(f"{mesh_dir.name}'s dense cloud isn't read for what of it was measured: {why}")
+                return None
+            support = densecloud.support(*densecloud.load_points(cloud))
+        except (OSError, ValueError, zlib.error):
+            return None
+        if support is None:
+            return None
+        densecloud.save_support(kept, support)
+    stamp = f"{MEASURED_VERSION}|{hashlib.sha1(guide).hexdigest()[:16]}|{kept.stat().st_mtime_ns}"
+    try:
+        if json.loads((out / MEASURED_NOTE).read_text()).get("stamp") == stamp and (out / MEASURED_FILE).is_file():
+            return out / MEASURED_FILE
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        support = densecloud.load_support(kept)
+        V, F, _, _ = read_guide(guide)
+    except (OSError, ValueError, zlib.error, struct.error):
+        return None
+    photos = measure(V, F, support)
+    (out / (MEASURED_FILE + ".part")).write_bytes(b"BMM1" + struct.pack("<I", len(F)) + np.clip(np.round(photos * 10), 0, 255).astype(np.uint8).tobytes())
+    (out / (MEASURED_FILE + ".part")).replace(out / MEASURED_FILE)
+    (out / (MEASURED_NOTE + ".part")).write_text(json.dumps({"stamp": stamp, "made": time.time(), "faces": len(F), "none": int((photos == 0).sum()),
+                                                            "reach": support["reach"], "spacing": support["spacing"], "points": support["points"]}))
+    (out / (MEASURED_NOTE + ".part")).replace(out / MEASURED_NOTE)
+    return out / MEASURED_FILE

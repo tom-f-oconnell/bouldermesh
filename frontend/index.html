@@ -4630,23 +4630,26 @@ function updateDepth(now){
 // copy of it the server keeps for the phone apps' captures (backend/captureplan.py's guide.bin: each face with how many
 // directions, 15° or more apart, photos saw it from, with nothing in the way and not edge-on, and how much rock a pixel
 // of the closest covered). Directions rather than photos: a hundred frames of one video from one spot fix a
-// surface no better than one does. The copy's faces go into a grid of cells over the mesh (COVER_N along its longest
+// surface no better than one does. And, for a mesh whose dense cloud's support is kept (measured.bin: densecloud.py),
+// how many photos the cloud's points by each face were fused from: none where the mesh joined its surface up across
+// what no photos agreed on, which the first two can't tell, as they go by where the cameras looked.
+// The copy's faces go into a grid of cells over the mesh (COVER_N along its longest
 // side, each cell the mean of the faces in it, then grown COVER_GROW cells outwards, as the copy's surface is a little
 // off the full mesh's), which the mesh's own surface looks itself up in, whichever copy or tiles of it are drawn.
-// A cell is (directions / 8, fineness, share seen) with alpha 1, or all 0 for none, so that between cells the mean is
-// of those there are (each over alpha). Fineness: 0 at half a millimetre a pixel, 1 at 32, by the logarithm.
+// A cell is (directions / 8, fineness, photos fused / 8) with alpha 1, or all 0 for none, so that between cells the mean
+// is of those there are (each over alpha). Fineness: 0 at half a millimetre a pixel, 1 at 32 or unseen, by the logarithm.
 const COVER_N = 96, COVER_GROW = 3, COVER_WANT = 3, COVER_STOPS = ['#d93025', '#f08c00', '#f2cc0c', '#2fa84f'];    // none, or 16 mm; …; 3 directions, or 2 mm
-let coverBy = 'views';      // or 'detail'
+let coverBy = 'views';      // or 'detail', or 'dense' (shown as 'views' on a mesh with no measured.bin)
 let coverSaid = '';         // the legend's words as they stand
-let cover = null;           // {id, state: 'loading' | 'ready' | 'none' | 'error', tex, short, median, guessed}: the mesh's whose it is
+let cover = null;           // {id, state: 'loading' | 'ready' | 'none' | 'error', tex, short, median, guessed, dense, bridged}: the mesh's whose it is
 const coverUniforms = { coverTex: { value: null }, coverLo: { value: new THREE.Vector3() }, coverSpan: { value: new THREE.Vector3(1, 1, 1) },
-  coverFromWorld: { value: new THREE.Matrix4() }, coverDetail: { value: 0 } };
+  coverFromWorld: { value: new THREE.Matrix4() }, coverBy: { value: 0 } };
 const coverPatch = plain => sh => {
   Object.assign(sh.uniforms, coverUniforms);
   sh.vertexShader = 'varying vec3 vCoverAt; uniform mat4 coverFromWorld;\n' + sh.vertexShader.replace('#include <project_vertex>',
     '#include <project_vertex>\n  vCoverAt = (coverFromWorld * modelMatrix * vec4(transformed, 1.0)).xyz;');
   sh.fragmentShader = `precision highp sampler3D;
-varying vec3 vCoverAt; uniform sampler3D coverTex; uniform vec3 coverLo; uniform vec3 coverSpan; uniform float coverDetail;
+varying vec3 vCoverAt; uniform sampler3D coverTex; uniform vec3 coverLo; uniform vec3 coverSpan; uniform float coverBy;
 vec3 coverRamp(float t){
   ${COVER_STOPS.map((c, i) => `const vec3 k${i} = vec3(${new THREE.Color(c).convertLinearToSRGB().toArray().map(x => x.toFixed(4)).join(', ')});`).join(' ')}
   t = clamp(t, 0.0, 1.0) * 3.0;
@@ -4659,7 +4662,9 @@ vec3 coverRamp(float t){
     vec3 shade = vec3(0.45);
     if (cell.a > 0.02 && all(greaterThanEqual(at, vec3(0.0))) && all(lessThanEqual(at, vec3(1.0)))) {
       cell.rgb /= cell.a;
-      shade = coverDetail < 0.5 ? coverRamp(cell.r * 8.0 / ${COVER_WANT.toFixed(1)}) : cell.b < 0.5 ? coverRamp(0.0) : coverRamp(1.0 - (cell.g - 1.0 / 3.0) * 2.0);
+      float fused = cell.b * 8.0;     // 3 photos make a point: orange; none, red; 5, green
+      shade = coverBy < 0.5 ? coverRamp(cell.r * 8.0 / ${COVER_WANT.toFixed(1)}) : coverBy < 1.5 ? coverRamp(1.0 - (cell.g - 1.0 / 3.0) * 2.0)
+        : coverRamp(fused < 3.0 ? fused / 9.0 : (fused - 2.0) / 3.0);
     }
     diffuseColor.rgb = pow(shade, vec3(2.2));
   }`);
@@ -4685,22 +4690,31 @@ function parseGuide(buf){
   return { V: new Float32Array(buf, 16, 3 * nv), F: new Uint32Array(buf, 16 + 12 * nv, 3 * nf), fine: new Float32Array(buf.slice(at, at + 4 * nf)),
            views: new Uint8Array(buf, at + 4 * nf, nf) };
 }
+// measured.bin (captureplan.py): for each of the guide's faces, tenths of the photos the dense cloud's points by it were
+// fused from; null if it isn't that, or isn't of this guide
+function parseMeasured(buf, faces){
+  if (buf.byteLength !== 8 + faces || new DataView(buf).getUint32(0, true) !== 0x314d4d42 || new DataView(buf).getUint32(4, true) !== faces) return null;
+  return new Uint8Array(buf, 8, faces);
+}
 // The grid of a guide's faces: {data (RGBA bytes), dims, lo, span, short: the share of its surface seen from fewer than
-// COVER_WANT directions, unseen: from none, median: millimetres a pixel over half of what was seen, or null}
-function coverGrid({ V, F, fine, views }, mmPerUnit){
+// COVER_WANT directions, unseen: from none, median: millimetres a pixel over half of what was seen, or null, bridged:
+// the share with no points of the dense cloud by it (fused: each face's, or null)}
+function coverGrid({ V, F, fine, views }, mmPerUnit, fused){
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < F.length; i++) for (let k = 0; k < 3; k++) { const x = V[3 * F[i] + k]; if (x < lo[k]) lo[k] = x; if (x > hi[k]) hi[k] = x; }
   const pad = COVER_GROW + 1, cell = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], 1e-9) / (COVER_N - 2 * pad);
   const dims = lo.map((l, k) => Math.max(1, Math.ceil((hi[k] - l) / cell)) + 2 * pad), [nx, ny, nz] = dims, n = nx * ny * nz;
   for (let k = 0; k < 3; k++) lo[k] -= pad * cell;
-  const count = new Float32Array(n), sumViews = new Float32Array(n), sumFine = new Float32Array(n), seen = new Float32Array(n);
+  const count = new Float32Array(n), sumViews = new Float32Array(n), sumFine = new Float32Array(n), sumFused = new Float32Array(n);
   const areas = [], ab = [0, 0, 0], ac = [0, 0, 0];
-  let total = 0, short = 0, unseen = 0;
+  let total = 0, short = 0, unseen = 0, bridged = 0;
   for (let f = 0; f < views.length; f++) {
     const a = 3 * F[3 * f], b = 3 * F[3 * f + 1], c = 3 * F[3 * f + 2];
     for (let k = 0; k < 3; k++) { ab[k] = V[b + k] - V[a + k]; ac[k] = V[c + k] - V[a + k]; }
     const area = Math.hypot(ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0]) / 2;
-    const mm = fine[f] > 0 ? fine[f] * mmPerUnit : 0, tone = mm ? THREE.MathUtils.clamp(Math.log2(mm / .5) / 6, 0, 1) : 0;
+    const mm = fine[f] > 0 ? fine[f] * mmPerUnit : 0, tone = mm ? THREE.MathUtils.clamp(Math.log2(mm / .5) / 6, 0, 1) : 1;
+    const photos = fused ? Math.min(fused[f] / 10, 8) : 0;
+    if (fused && !fused[f]) bridged += area;
     total += area;
     if (views[f] < COVER_WANT) short += area;
     if (!mm) unseen += area; else areas.push([mm, area]);
@@ -4711,12 +4725,11 @@ function coverGrid({ V, F, fine, views }, mmPerUnit){
     for (let i = 0; i <= steps; i++) for (let j = 0; j <= steps - i; j++) {
       const u = i * by, w = j * by;     // inside the faces' box, so inside the grid, whose margin is wider than it grows
       const at = (Math.floor(z0 + ab[2] * u + ac[2] * w) * ny + Math.floor(y0 + ab[1] * u + ac[1] * w)) * nx + Math.floor(x0 + ab[0] * u + ac[0] * w);
-      count[at]++; sumViews[at] += n8;
-      if (mm) { seen[at]++; sumFine[at] += tone; }
+      count[at]++; sumViews[at] += n8; sumFine[at] += tone; sumFused[at] += photos;
     }
   }
   let edge = [];
-  for (let i = 0; i < n; i++) if (count[i]) { sumViews[i] /= count[i]; sumFine[i] = seen[i] ? sumFine[i] / seen[i] : 1; seen[i] /= count[i]; count[i] = 1; edge.push(i); }
+  for (let i = 0; i < n; i++) if (count[i]) { sumViews[i] /= count[i]; sumFine[i] /= count[i]; sumFused[i] /= count[i]; count[i] = 1; edge.push(i); }
   // grown a cell at a time: each empty cell beside those there takes the mean of them
   const beside = [1, -1, nx, -nx, nx * ny, -nx * ny], asked = new Uint8Array(n);
   for (let pass = 0; pass < COVER_GROW; pass++) {
@@ -4726,18 +4739,19 @@ function coverGrid({ V, F, fine, views }, mmPerUnit){
       if (count[i] || asked[i]) continue;
       asked[i] = 1;
       let m = 0, v = 0, t = 0, s = 0;
-      for (let k = 0; k < 6; k++) { const j = i + beside[k]; if (count[j]) { m++; v += sumViews[j]; t += sumFine[j]; s += seen[j]; } }
+      for (let k = 0; k < 6; k++) { const j = i + beside[k]; if (count[j]) { m++; v += sumViews[j]; t += sumFine[j]; s += sumFused[j]; } }
       grown.push(i, v / m, t / m, s / m);
     }
     edge = [];
-    for (let g = 0; g < grown.length; g += 4) { const i = grown[g]; count[i] = 1; sumViews[i] = grown[g + 1]; sumFine[i] = grown[g + 2]; seen[i] = grown[g + 3]; edge.push(i); }
+    for (let g = 0; g < grown.length; g += 4) { const i = grown[g]; count[i] = 1; sumViews[i] = grown[g + 1]; sumFine[i] = grown[g + 2]; sumFused[i] = grown[g + 3]; edge.push(i); }
   }
   const data = new Uint8Array(4 * n);
-  for (let i = 0; i < n; i++) if (count[i]) { data[4 * i] = Math.round(255 * sumViews[i] / 8); data[4 * i + 1] = Math.round(255 * sumFine[i]); data[4 * i + 2] = Math.round(255 * seen[i]); data[4 * i + 3] = 255; }
+  for (let i = 0; i < n; i++) if (count[i]) { data[4 * i] = Math.round(255 * sumViews[i] / 8); data[4 * i + 1] = Math.round(255 * sumFine[i]); data[4 * i + 2] = Math.round(255 * sumFused[i] / 8); data[4 * i + 3] = 255; }
   areas.sort((p, q) => p[0] - q[0]);
   let median = null, run = 0;
   for (const [mm, area] of areas) { run += area; if (run >= (total - unseen) / 2) { median = mm; break; } }
-  return { data, dims, lo, span: dims.map(d => d * cell), short: total ? short / total : 0, unseen: total ? unseen / total : 0, median };
+  return { data, dims, lo, span: dims.map(d => d * cell), short: total ? short / total : 0, unseen: total ? unseen / total : 0, median,
+           bridged: total ? bridged / total : 0 };
 }
 // Whether the mesh in view is to be drawn by its coverage now: asked for, one of the site's, and its coverage here; fetched if not
 function wantCover(){
@@ -4763,12 +4777,17 @@ async function loadCover(id){
     else {
       const bin = await fetch(plan.guide_url);
       if (!bin.ok) throw new Error(`the server answered ${bin.status}`);
-      const grid = coverGrid(parseGuide(await bin.arrayBuffer()), 1000 * plan.frame.metres_per_unit);
+      const guide = parseGuide(await bin.arrayBuffer());
+      // what its dense cloud measured, where that's kept: nothing comes for a mesh it isn't known of
+      const more = await fetch(`/api/capture/measured/${id}.bin?v=${plan.guide.sha1}`, token ? { headers: { Authorization: 'Bearer ' + token } } : {}).catch(() => null);
+      const fused = more?.ok ? parseMeasured(await more.arrayBuffer(), guide.views.length) : null;
+      const grid = coverGrid(guide, 1000 * plan.frame.metres_per_unit, fused);
       if (cover !== mine) return;
       const tex = mine.tex = new THREE.Data3DTexture(grid.data, ...grid.dims);
       Object.assign(tex, { format: THREE.RGBAFormat, type: THREE.UnsignedByteType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, unpackAlignment: 1, needsUpdate: true });
       coverUniforms.coverTex.value = tex; coverUniforms.coverLo.value.fromArray(grid.lo); coverUniforms.coverSpan.value.fromArray(grid.span);
-      Object.assign(mine, { state: 'ready', short: grid.short, unseen: grid.unseen, median: grid.median, guessed: !!plan.frame.scale_guessed });
+      Object.assign(mine, { state: 'ready', short: grid.short, unseen: grid.unseen, median: grid.median, guessed: !!plan.frame.scale_guessed,
+                            dense: !!fused, bridged: grid.bridged });
     }
   } catch (e) {
     if (cover !== mine) return;
@@ -4783,8 +4802,10 @@ function updateCover(){
   node.updateWorldMatrix(true, false);
   coverUniforms.coverFromWorld.value.copy(node.matrixWorld).invert();
 }
+const coverShown = () => coverBy === 'dense' && !cover?.dense ? 'views' : coverBy;
 function showCoverLegend(){
   const el = $('#vcover'), on = viewMode === 'cover' && !thumbMode && !!current;
+  coverUniforms.coverBy.value = ['views', 'detail', 'dense'].indexOf(coverShown());
   el.hidden = !on;
   if (!on) return;
   const sw = (i, text) => `<span><span class="swatch" style="background:${COVER_STOPS[i]}"></span>${text}</span>`;
@@ -4795,10 +4816,18 @@ function showCoverLegend(){
   else if (cover.state === 'none') say = '<span class="sum">No coverage: where this mesh\'s photos were taken isn\'t known.</span>';
   else if (cover.state === 'error') say = `<span class="sum">Its coverage wouldn't load: ${esc(cover.why || '')}.</span>`;
   else {
-    const detail = coverBy === 'detail', mm = cover.median;
-    say = `<span class="seg" role="group" aria-label="What the colours show"><button data-by="views" class="${detail ? '' : 'on'}" title="How many directions, 15° or more apart, photos saw each part from: three or more fix a surface well. Many frames of one video from one spot count once.">Directions</button><button data-by="detail" class="${detail ? 'on' : ''}" title="How much rock one pixel of the closest photo of each part covered: its detail can be no finer.">Detail</button></span>`
-      + (detail ? sw(3, '2 mm a pixel or finer') + sw(2, '4') + sw(1, '8') + sw(0, '16 or coarser, or unseen')
+    const by = coverShown(), mm = cover.median;
+    const pick = (key, name, title, off = false) => `<button data-by="${key}" class="${by === key ? 'on' : ''}"${off ? ' disabled' : ''} title="${title}">${name}</button>`;
+    say = '<span class="seg" role="group" aria-label="What the colours show">'
+      + pick('views', 'Directions', 'How many directions, 15° or more apart, photos saw each part from: three or more fix a surface well. Many frames of one video from one spot count once.')
+      + pick('detail', 'Detail', 'How much rock one pixel of the closest photo of each part covered: its detail can be no finer.')
+      + pick('dense', 'Measured', cover.dense ? 'How many photos agreed on where each part of the surface is, when the mesh was made (three make a point). Where none did, the mesh joined its surface up from what\'s round it: a guess, though photos may have looked there.'
+        : 'What the photos agreed on when the mesh was made isn\'t kept for this mesh: it is for those made since December 2026.', !cover.dense)
+      + '</span>'
+      + (by === 'detail' ? sw(3, '2 mm a pixel or finer') + sw(2, '4') + sw(1, '8') + sw(0, '16 or coarser, or unseen')
         + `<span class="sum">${mm == null ? 'none of it seen' : `half of it at ${mm < 10 ? mm.toFixed(1) : Math.round(mm)} mm or finer`}${cover.guessed ? ', its size a guess' : ''}</span>`
+        : by === 'dense' ? sw(0, 'No photos agreed: a guess') + sw(1, '3 did') + sw(2, '4') + sw(3, '5 or more')
+        + `<span class="sum">${pct(cover.bridged)} of it a guess</span>`
         : sw(0, 'Seen from no direction') + sw(1, '1') + sw(2, '2') + sw(3, '3 or more')
         + `<span class="sum">${pct(cover.short)} of it from under 3${cover.unseen ? `, ${pct(cover.unseen)} from none` : ''}</span>`);
   }
@@ -4807,7 +4836,7 @@ function showCoverLegend(){
 $('#vcover').onclick = e => {
   const by = e.target.closest('button[data-by]')?.dataset.by;
   if (!by || by === coverBy) return;
-  coverBy = by; coverUniforms.coverDetail.value = by === 'detail' ? 1 : 0;
+  coverBy = by;
   showCoverLegend(); woke();
 };
 function applyWire(){

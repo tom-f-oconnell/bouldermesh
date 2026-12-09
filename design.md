@@ -3948,10 +3948,29 @@ outwards) that the mesh's own surface looks itself up in, as a 3D texture. So it
 mesh are drawn, at full detail, with no second geometry; the guide's 60,000 faces set how fine it is, about 5 cm on a
 boulder. It isn't kept between visits, as a mesh's plan costs the server some work the first time it's asked for.
 
-What it can't show: where the dense step found no surface though photos looked (smooth or dark rock, which the mesh
-then bridges), since it goes by where the cameras looked at the finished mesh, not by what they matched. The dense
-cloud's points by each face would say that (`densecloud.py` keeps them, with the photos each was fused from, beside
-meshes made since Dec 9, 2026), and aren't used for it yet.
+**Measured.** Directions and Detail go by where the cameras looked at the finished mesh, not by what they matched.
+Smooth or dark rock that photos looked at and agreed nothing on is joined up by ReconstructMesh from what's round it,
+and reads as well seen. The dense cloud tells the two apart, so Coverage's third choice colours by it: red where the
+cloud has no points (the surface is a guess), orange where its points were fused from 3 photos (the fewest that make
+one), yellow for 4, green for 5 or more.
+
+The cloud itself is offloaded a day after its mesh is made, so where it has points is kept beside the mesh for good
+(`densecloud.support()`, `dense-support.bin`, made in the pipeline's carry step): the cells of a grid that hold points,
+each with how many and the photos they were fused from. A cell is two thirds of the cloud's reach across, and its reach
+four times its spacing, as for carrying. `captureplan.measured()` looks four spots of each of the guide's faces up in it,
+counting points within the cloud's reach or a face's width of the spot, whichever is more, since the guide's surface is
+off the mesh's by up to that.
+
+| On a boulder's kept run (46 photos, 538,000 points) | |
+|---|---|
+| Spacing from points sharing a grid's cells, against a tree's | 0.0092 against 0.0093 |
+| The support | 235,000 cells, 0.4 MB (the cloud: 6.7 MB) |
+| Surface with no points by it | 11% (1.8% of the guide's faces: joined-up faces are the big ones) |
+| The rest | mostly 3 or 4 photos; 57% of the cloud's points are from 3 |
+
+The spacing is told without a tree of the points because the server, at 4 GB, has no room for one. Only a mesh made
+since its support is kept has one; for a mesh whose cloud is still on the server, the support is made there when
+Coverage first asks, and the choice is greyed out for the rest.
 
 **Lining the mesh up.** The phone's tracking and a levelled mesh both have up as +Y, so a turn about Y, a size and a
 shift are all that's unknown: two spots tapped on both give them (`Registration.fromTaps()`), and need not be

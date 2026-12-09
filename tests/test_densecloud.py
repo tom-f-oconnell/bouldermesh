@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Carrying a mesh's dense cloud over to its remake (densecloud.py): reading and adding to OpenMVS's cloud, the kept
-file, which points are carried, and those new photos see past. On small clouds built here. Offline."""
+file, which points are carried, and those new photos see past; and where a cloud has points (its support), for what of a
+mesh's surface was measured. On small clouds built here. Offline."""
 from __future__ import annotations
 
 import pathlib
@@ -129,4 +130,62 @@ beside = np.column_stack([rng.uniform(1.2, 1.5, 3000), rng.uniform(0, 1, 3000), 
 new = cloud(beside, new_names, [0, 4])          # new photos' points only off to the side of it: they don't see past it
 assert densecloud.carry(new, old, cams=cams)[1]["gone"] == 0
 print("seeing past OK")
+
+# ---- where a cloud has points (its support, kept small beside the mesh), and what of a surface that says was measured
+g = 0.01        # a wall 4 by 2, its points a grid's with some scatter, as depth maps' are; none in a disc of it
+ii, jj = np.meshgrid(np.arange(400), np.arange(200), indexing="ij")
+flat = np.column_stack([(ii.ravel() + rng.uniform(-0.3, 0.3, ii.size)) * g, (jj.ravel() + rng.uniform(-0.3, 0.3, ii.size)) * g, np.zeros(ii.size)]).astype(np.float32)
+pts = flat[np.hypot(flat[:, 0] - 3, flat[:, 1] - 1) >= 0.4]
+fused = np.where(pts[:, 0] < 2, 3, 5).astype(np.uint8)      # its left half fused from 3 photos, its right from 5
+by_tree, by_cells = densecloud.spacing(pts), densecloud.spacing_by_cells(pts)
+assert 0.6 < by_cells / by_tree < 1.4, f"its spacing without a tree, about as with one: {by_cells} against {by_tree}"
+assert densecloud.spacing_by_cells(pts[:10]) == 0.0 and densecloud.support(pts[:10], fused[:10]) is None, "too few points to say"
+s = densecloud.support(pts, fused)
+assert s["points"] == len(pts) == int(s["n"].sum()) and len(s["key"]) < len(pts) / 3, (len(s["key"]), len(pts))
+assert abs(s["reach"] - densecloud.REACH * s["spacing"]) < 1e-12 and abs(s["cell"] - densecloud.SUPPORT_CELL * s["reach"]) < 1e-12
+size = densecloud.save_support(tmp / "support.bin", s)
+back = densecloud.load_support(tmp / "support.bin")
+assert size == (tmp / "support.bin").stat().st_size < 12 * len(s["key"]), "small"
+assert np.array_equal(back["key"], s["key"]) and np.array_equal(back["n"], s["n"]) and np.abs(back["photos"] - s["photos"]).max() <= 0.05 + 1e-9
+assert np.allclose(back["lo"], s["lo"]) and (back["cell"], back["reach"], back["spacing"], back["points"]) == (s["cell"], s["reach"], s["spacing"], s["points"])
+try:
+    densecloud.load_support(tmp / "kept.bin")
+    raise AssertionError("a file that isn't a support is refused")
+except ValueError:
+    pass
+spots = [[1, 1, 0], [2.5, 0.3, 0], [3, 1, 0], [3, 1.25, 0], [1, 1, 0.5], [9, 9, 9], [-1, -1, -1]]
+m = densecloud.measured(back, spots)
+assert abs(m[0] - 3) < 0.06 and abs(m[1] - 5) < 0.06, f"the photos its points there were fused from: {m}"
+assert m[2:].tolist() == [0] * 5, f"none in the hole, off the wall, or past the cloud: {m}"
+edge = densecloud.measured(back, [[3 + 0.4 - s["reach"] / 2, 1, 0], [3 + 0.4 - 3 * s["reach"], 1, 0]])
+assert edge[0] > 0 and edge[1] == 0, f"within its reach of points counts, three times that doesn't: {edge}"
+wide = densecloud.measured(back, spots, reach=0.5)
+assert wide[2] > 0 and wide[3] > 0 and wide[4] > 0 and wide[5] == 0, f"a spot on a coarse copy of the surface reaches further: {wide}"
+mixed = float(densecloud.measured(back, [[2, 1, 0]], reach=0.5)[0])
+assert wide[0] == 3 and wide[1] == 5 and 3.2 < mixed < 4.8, f"and its photos are of all that's that near: {mixed} where the halves meet"
+most = densecloud.SUPPORT_MOST
+densecloud.SUPPORT_MOST = 500      # a cloud that would fill more cells than are kept: coarser ones
+try:
+    few = densecloud.support(pts, fused)
+finally:
+    densecloud.SUPPORT_MOST = most
+assert len(few["key"]) <= 500 and few["cell"] > s["cell"] and few["reach"] == s["reach"] and int(few["n"].sum()) == len(pts)
+m = densecloud.measured(few, spots)
+assert abs(m[0] - 3) < 0.01 and abs(m[1] - 5) < 0.01 and m[2] == 0 and m[4:].tolist() == [0, 0, 0], f"which still tell the hole: {m}"
+# the kept cloud's points alone, without the photos each was fused from
+whole = cloud(pts, ["a.jpg", "b.jpg", "c.jpg"], [0, 1, 2])
+densecloud.save(tmp / "whole.bin", whole)
+xyz, counts = densecloud.load_points(tmp / "whole.bin")
+full = densecloud.load(tmp / "whole.bin")
+assert densecloud.points_in(tmp / "whole.bin") == len(pts) and np.array_equal(xyz, full.xyz) and np.array_equal(counts, full.counts)
+# and the pipeline puts it beside the mesh with the cloud
+import pipeline  # noqa: E402
+
+(tmp / "work").mkdir()
+(tmp / "out").mkdir()
+for name in (densecloud.FILE, densecloud.SUPPORT, densecloud.RECORD):
+    (tmp / "work" / name).write_bytes(b"x")
+pipeline._keep_cloud(tmp / "work", tmp / "out")
+assert sorted(f.name for f in (tmp / "out").iterdir()) == sorted([densecloud.FILE, densecloud.SUPPORT, densecloud.RECORD])
+print("support and what was measured OK")
 print("ALL DENSE CLOUD TESTS PASSED")
