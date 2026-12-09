@@ -2,7 +2,7 @@
 model's rock (per the rough similarity), that mosaic matched with the real photo (SIFT), and the photo placed in the
 main model from the matches (3D from the close-up each mosaic pixel came from).
 Usage: s2.py <similarity json in /work> <out json> [min share of main's points in view]"""
-import json, sys
+import json, os, sys
 sys.path.insert(0, "/j/t")
 from jl import *
 import cv2
@@ -87,6 +87,19 @@ for n in sorted(rest.by):
         Hs[ci] = np.linalg.inv(Hm); used += 1
     cover = float((index >= 0).mean())
     cv2.imwrite(str(work / "renders" / f"{Path(n).stem}.render.jpg"), canvas)
+    if os.environ.get("DUMP"):          # the mosaic's 3D point at every pixel, for other matchers; no matching here
+        xyz = np.full((H, W, 3), np.nan, np.float32)
+        for ci in Hs:
+            ys, xs = np.nonzero(index == ci)
+            if not len(ys):
+                continue
+            q = (Hs[ci] @ np.column_stack([xs, ys, np.ones(len(xs))]).T).T
+            X, ok = main.at(closeups[ci], q[:, :2] / q[:, 2:3])
+            xyz[ys[ok], xs[ok]] = X[ok]
+        np.save(work / "renders" / f"{Path(n).stem}.xyz.npy", xyz)
+        json.dump({"Rv": Rv.tolist(), "tv": tv.tolist()}, open(work / "renders" / f"{Path(n).stem}.expected.json", "w"))
+        print(f"{n[-26:]}: mosaic of {used} close-ups, {np.isfinite(xyz[..., 0]).mean() * 100:.1f}% of the frame with a 3D point", flush=True)
+        continue
     real = cv2.imread(f"/vp/photos/{n}")
     if real is None or real.shape[1] != W or real.shape[0] != H:
         print(f"{n[-26:]}: photo {None if real is None else real.shape} doesn't match camera {W}x{H}; skipped"); continue

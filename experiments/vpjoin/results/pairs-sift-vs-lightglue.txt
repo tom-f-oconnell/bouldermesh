@@ -1,0 +1,10 @@
+ALIKED at 1600 px, up to 4096 keypoints (median 4096; SIFT's median 9804): extraction 31 s for 84 photos, LightGlue 128 s for 3486 pairs (37 ms a pair)
+all pairs                          pairs  3486 | tied (15+ agreeing): SIFT  431, LightGlue  424, both  380, only SIFT  51, only LightGlue  44 | median agreeing where either ties: SIFT 317, LightGlue 521
+one 1-1.5x closer                  pairs  1058 | tied (15+ agreeing): SIFT  325, LightGlue  350, both  313, only SIFT  12, only LightGlue  37 | median agreeing where either ties: SIFT 432, LightGlue 662
+one 1.5-3x closer                  pairs   885 | tied (15+ agreeing): SIFT   67, LightGlue   70, both   63, only SIFT   4, only LightGlue   7 | median agreeing where either ties: SIFT 213, LightGlue 277
+one 3-6x closer                    pairs   676 | tied (15+ agreeing): SIFT   35, LightGlue    4, both    4, only SIFT  31, only LightGlue   0 | median agreeing where either ties: SIFT 58, LightGlue 0
+one 6-12x closer                   pairs   347 | tied (15+ agreeing): SIFT    4, LightGlue    0, both    0, only SIFT   4, only LightGlue   0 | median agreeing where either ties: SIFT 38, LightGlue 0
+one 12-upx closer                  pairs   520 | tied (15+ agreeing): SIFT    0, LightGlue    0, both    0, only SIFT   0, only LightGlue   0 | median agreeing where either ties: SIFT 0, LightGlue 0
+phone-phone                        pairs  2346 | tied (15+ agreeing): SIFT  356, LightGlue  355, both  332, only SIFT  24, only LightGlue  23 | median agreeing where either ties: SIFT 497, LightGlue 612
+phone-web                          pairs  1035 | tied (15+ agreeing): SIFT   35, LightGlue    8, both    8, only SIFT  27, only LightGlue   0 | median agreeing where either ties: SIFT 49, LightGlue 1
+web-web                            pairs   105 | tied (15+ agreeing): SIFT   40, LightGlue   61, both   40, only SIFT   0, only LightGlue  21 | median agreeing where either ties: SIFT 65, LightGlue 425

@@ -20,6 +20,33 @@ frames). Could the two be joined? Offline only; nothing here is in the pipeline.
 Only web photos see the main mesh's rock from afar, at 25-30x smaller scale; that carries the join, and it is too
 loose for one seamless mesh (about 20 cm at 4-5 m), though enough to show where the close-ups sit on the boulder.
 
+## With a learned matcher (ALIKED + LightGlue)
+
+Through the LightGlue package in PyTorch (`lgA.py`, `lgB.py`): the worker image's COLMAP 4.2.1 is built with
+`ONNX_ENABLED=OFF`, so its own ALIKED can't run there.
+
+| | SIFT | ALIKED + LightGlue |
+|---|---|---|
+| Web photos placed in the main model through the mosaic (`lgA.py`) | 3, on 35-74 inliers | 4, on 361-731 (128-244 with no hint of where to look) |
+| The join, each photo held out (`s6.py`: its 3D point pairs against the others' similarity) | about 20 cm (5% of the camera's distance) | a median 4-5 cm, 90th percentile 15-20 cm; scale 1.457-1.467 |
+| The three YouTube cameras' rotations between the models | 2 degrees apart | 0.4-0.7 degrees apart |
+
+On ordinary pairs (`lgB.py`: all 3,486 pairs of the left-out side's 84 photos, ALIKED at 1600 px with 4,096 keypoints
+against the pipeline's GPU SIFT at 2400 px with about 9,800, both counted as matches agreeing with the model's
+cameras; `results/pairs-sift-vs-lightglue.txt`):
+
+| Pairs | Tied by SIFT | Tied by LightGlue | Median agreeing matches (SIFT, LightGlue) |
+|---|---|---|---|
+| one photo up to 1.5x closer (1,058) | 325 | 350 | 432, 662 |
+| 1.5-3x closer (885) | 67 | 70 | 213, 277 |
+| 3-6x closer (676) | 35 | 4 | 58, 0 |
+| 6-12x closer (347) | 4 | 0 | |
+| two web photos (105) | 40 | 61 | 65, 425 |
+| a phone photo and a web photo (1,035) | 35 | 8 | |
+
+LightGlue took 37 ms a pair on hal's shared 3090 (extraction 0.4 s a photo). It is better at the same scale and far
+better across videos' lighting, and gives out past a 3x difference in distance, where SIFT still ties some pairs.
+
 ## Lessons
 
 - A loose search window with a loose ratio test lets a far-off camera "fit" everything (many mosaic features onto one
@@ -32,4 +59,5 @@ loose for one seamless mesh (about 20 cm at 4-5 m), though enough to show where 
 In the worker image, with `/work` holding the two models unpacked (`unpacked/`, `rest-unpacked/`: `reconstruction.unpack()`)
 and the main mesh's `database.db` (`reconstruction.full_database()`), `/j/t` these scripts, `/j/mainphotos` and `/vp/photos`
 the two sets of photos: `s0.py`, `s1b.py s0.json`, `s2.py sim3-rough.json s2a.json 0.9`, then `s2.py` again from the
-similarity of the placed photos, and `s5.py`.
+similarity of the placed photos, and `s5.py`. For the learned matcher: LightGlue's repository on `PYTHONPATH` with kornia,
+`DUMP=1 s2.py sim3-final.json x.json 0.7` (mosaics with a 3D point a pixel), `lgA.py`, `s6.py lgA.json out.json`; `lgB.py 1600 4096`.
