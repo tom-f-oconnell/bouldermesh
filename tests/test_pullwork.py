@@ -420,6 +420,7 @@ assert not list((TMP / "mac" / "tools").glob("*")), "nothing kept of a pack that
 (served / "tools.tar.gz.sha256").write_text(hashlib.sha256((served / "tools.tar.gz").read_bytes()).hexdigest() + "  tools.tar.gz\n")
 there = TMP / "mac" / "tools" / f"{KIND}-v2"
 native_job = (made + f' && test "$DATA_DIR" = "{TMP / "mac" / "data"}" && test "$COLMAP4_BIN" = "{there}/bin/colmap4" && test "$TOOLS_PYTHON" = 1'
+              f' && test "$HOME" = "{TMP / "mac" / "data" / "home"}" && test -d "$TMPDIR" && test "$(dirname "$TMPDIR")" = "$(dirname "$JOB")"'
               f' && test "$BOULDERMESH_CPUS" = 3 && test "$(command -v python3)" = "{there}/bin/python3"')
 r = worker(hal["token"], "--once", *mac, "--cpus", "3", env={**ENV, "FAKE_JOB": native_job})
 got["thread"].join(30)
@@ -1141,6 +1142,15 @@ assert not (TMP / "unpacked").exists() or not list((TMP / "unpacked").iterdir())
 bw.unpack_within(packed("lib/x", tarfile.SYMTYPE, "../bin/y"), TMP / "unpacked", links=True)      # a link within it is fine
 assert (TMP / "unpacked" / "lib" / "x").is_symlink()
 assert bw.native_platform() == KIND and "body" not in bw.NATIVE_TASKS and "reconstruct" in bw.NATIVE_TASKS
+# the fence a Mac's job runs under: writes only under its own folders, nothing read of the account's but what it's given
+fence = bw.fenced(["python3", "x.py"], read=[TMP / "its tools"], write=[TMP / 'a "job"'])
+assert fence[:2] == [bw.SANDBOX_EXEC, "-p"] and fence[3:] == ["python3", "x.py"], fence
+lines = fence[2].splitlines()
+real = os.path.realpath(TMP)
+assert lines[:3] == ["(version 1)", "(allow default)", "(deny file-write*)"] and f'(subpath "{real}/a \\"job\\"")' in lines[3], lines
+assert lines[4] == '(deny file-read-data (subpath "/Users") (subpath "/Volumes") (subpath "/private/var/root"))', lines
+assert lines[5] == f'(allow file-read-data (subpath "{real}/its tools") (subpath "{real}/a \\"job\\""))', lines[5]
+assert lines.index("(deny signal)") < lines.index("(allow signal (target same-sandbox))") and "(deny appleevent-send)" in lines
 VM_STAT = ("Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:    1000.\nPages active:   9.\n"
            "Pages inactive:   2000.\nPages speculative:   500.\nPages purgeable:   596.\n")
 real_run = bw.subprocess.run

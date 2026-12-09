@@ -2921,8 +2921,16 @@ What a job needs splits in two, by how often it changes:
   build.
 
 Trust is as for the script itself, which already replaces itself with the server's newer one: the server's owner
-decides what runs. What's lost is the container between a job and the account's files. A Seatbelt profile
-(`sandbox-exec`) around each job is the intended stand-in, not built yet.
+decides what runs. What's lost is the container between a job and the account's files. In its place each job runs
+under a Seatbelt profile (`sandbox-exec`, the script's `fence_profile()`): everything allowed, then writes denied
+but under the job's folder, the models' cache and macOS's per-user temporary folders, reads denied under `/Users` and
+`/Volumes` but of those and the tools and code, signals to other programs and Apple events denied. The job gets a
+home and temporary folder of its own (as a container's `HOME=/tmp`), so the script's token isn't readable either.
+Starting from "allow" keeps Metal, Chromium and OpenMP's shared memory working without a Mac to find each service
+they need, at the price of not being a boundary against code that sets out to cross it (it can still ask other
+services of the account's to act); a profile that starts from "deny" is the stronger form, to write with a Mac in
+hand. The workflow checks that the fence keeps a file of the account's from being read, listed or written, and runs
+the tools' checks and a mesh inside it.
 
 Not on a Mac: splats (gsplat is CUDA's), bodies (SAM 3D Body refuses without CUDA), VGGT's rescue of photos COLMAP
 can't place (the same), and a board's holds in full detail.

@@ -1617,8 +1617,11 @@ machine. *Run more on* adds up to that many machines (2 by default):
   server, and then takes every kind of job but those that need an NVIDIA GPU (a capture's scenery, climbers' bodies, a
   board's holds in full detail). A climb's depth maps are made on the Mac's GPU (Metal), the rest on its CPU
   (`MVS_METAL=0` in its environment keeps depth maps on the CPU too). `--cpus` and `--nice` hold it down as elsewhere;
-  `--docker` goes back to Docker. No container stands between such a job and the account's files, so it's for a server
-  whose owner you'd run a program of. The tools are a release of this repository
+  `--docker` goes back to Docker. No container holds such a job; each runs under a profile of macOS's own sandbox
+  instead, which keeps it from reading or changing the account's files (all but its own folder, the models' cache and
+  the tools), from signalling other programs and from sending Apple events. It's a fence, not a container (the job is
+  otherwise a program of the account's), so it's for a server whose owner you trust; `BOULDERMESH_SANDBOX=0` runs jobs
+  without it. The tools are a release of this repository
   (`.github/workflows/macos-tools.yml`, started by hand, builds and checks them, and publishes `macos-tools-v<N>` when
   asked to); a server whose machines' image isn't in GitHub's registry says where its own are with
   `BOULDERMESH_MAC_TOOLS_URL`. Raise `MAC_TOOLS` in `backend/native.py` when the build changes, and publish that

@@ -3,10 +3,14 @@
 # makes it fast (OpenMVS's OpenMP and Metal, a sparse solver in COLMAP's Ceres, torch's MPS) and loads nothing from
 # outside its folder. The packed copy is then unpacked somewhere else and checked again, and makes a real mesh from a
 # small public set of photos (openMVG's Sceaux Castle, 11 photos), on the CPU and then with depth maps on the GPU
-# (Metal), which a runner's virtual GPU may not do: that second mesh only says, and fails nothing.
+# (Metal), which a runner's virtual GPU may not do: that second mesh only says, and fails nothing. Last, the fence a
+# Mac's worker puts round each job (the worker script's fence_profile(), macOS's sandbox) is checked to keep the
+# account's files out of reach, and the checks and a mesh are run inside it; those only say, too.
 # The build is kept with the run for 14 days; with `release`, it's published as the release macos-tools-v<N>, N being
 # backend/native.py's MAC_TOOLS, where Macs' worker scripts fetch it from. By hand:
-#     gh workflow run macos-tools.yml [-f release=true]
+#     gh workflow run macos-tools.yml [-f release=true] [-f from_run=<an earlier run's id>]
+# With from_run, nothing is built: that run's build is fetched and checked as above, in minutes (for a change to the
+# checks, the fence, or the pipeline's code, which isn't part of the build).
 # The first run takes 1 to 2 hours (vcpkg builds OpenMVS's libraries, kept for the next run; COLMAP is compiled twice).
 name: Tools for Apple Silicon Macs
 on:
@@ -16,8 +20,13 @@ on:
         description: "publish it as the release macos-tools-v<N> (otherwise it's only kept with this run)"
         type: boolean
         default: false
+      from_run:
+        description: "check an earlier run's build instead of building (that run's id)"
+        type: string
+        default: ""
 permissions:
   contents: write
+  actions: read
 concurrency: { group: macos-tools, cancel-in-progress: false }
 defaults:
   run:
@@ -37,13 +46,26 @@ jobs:
             echo "VCPKG_CACHE=$RUNNER_TEMP/vcpkg-cache"; echo "ELSEWHERE=$RUNNER_TEMP/elsewhere"
           } >> "$GITHUB_ENV"
       - name: vcpkg's libraries, from the last run
+        if: inputs.from_run == ''
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/vcpkg-cache
           key: macos-tools-vcpkg-${{ github.run_id }}
           restore-keys: macos-tools-vcpkg-
       - name: Build, and check what was built
+        if: inputs.from_run == ''
         run: deploy/macos/build-tools.sh
+      - name: Or an earlier run's build
+        if: inputs.from_run != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: bouldermesh-tools-macos-arm64
+          path: ${{ runner.temp }}/earlier
+          run-id: ${{ inputs.from_run }}
+          github-token: ${{ github.token }}
+      - name: Its packed copy, where a build's would be
+        if: inputs.from_run != ''
+        run: mv "$RUNNER_TEMP"/earlier/bouldermesh-tools-macos-arm64-v*.tar.gz* "$RUNNER_TEMP/"
       - name: The logs' ends, if that failed
         if: failure()
         run: |
@@ -52,7 +74,7 @@ jobs:
             | while read -r f; do echo "==== $f"; tail -80 "$f"; done
           df -h /
       - name: Keep vcpkg's libraries for the next run, whether or not this one built
-        if: always()
+        if: always() && inputs.from_run == ''
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/vcpkg-cache
@@ -60,7 +82,7 @@ jobs:
       - name: The packed copy, unpacked somewhere else, checked again
         run: |
           mkdir -p "$ELSEWHERE" && tar -xzf "$RUNNER_TEMP"/bouldermesh-tools-macos-arm64-v*.tar.gz -C "$ELSEWHERE"
-          mv "$OUT" "$OUT-as-built" && mv "$WORK" "$WORK-done"      # so that nothing is found where it was built
+          if [ -d "$OUT" ]; then mv "$OUT" "$OUT-as-built" && mv "$WORK" "$WORK-done"; fi     # so that nothing is found where it was built
           "$ELSEWHERE/python/bin/python3" deploy/macos/verify_tools.py "$ELSEWHERE" "$GITHUB_WORKSPACE" --moved
       - name: A real mesh with it, on the CPU
         timeout-minutes: 90
@@ -74,6 +96,35 @@ jobs:
         run: |
           "$ELSEWHERE/python/bin/python3" deploy/macos/smoke.py "$ELSEWHERE" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/castle/images" \
             --out "$RUNNER_TEMP/smoke-metal" --metal 1
+      - name: The fence round a Mac's jobs keeps the account's files out of reach
+        continue-on-error: true
+        run: |
+          py="$ELSEWHERE/python/bin/python3"
+          echo "the account's" > "$HOME/fence-test" && mkdir -p "$RUNNER_TEMP/fence-ok"
+          "$py" deploy/macos/fenced.py --write "$RUNNER_TEMP/fence-ok" -- /usr/bin/touch "$RUNNER_TEMP/fence-ok/made"
+          "$py" deploy/macos/fenced.py --read "$ELSEWHERE" -- /bin/cat "$ELSEWHERE/tools.json" > /dev/null
+          bad=""
+          "$py" deploy/macos/fenced.py -- /bin/cat "$HOME/fence-test" && bad="$bad read-a-file"
+          "$py" deploy/macos/fenced.py -- /bin/ls "$HOME" > /dev/null && bad="$bad listed-the-home"
+          "$py" deploy/macos/fenced.py -- /usr/bin/touch "$HOME/fence-made" && bad="$bad wrote-a-file"
+          "$py" deploy/macos/fenced.py --read "$ELSEWHERE" -- /usr/bin/touch "$ELSEWHERE/fence-made" && bad="$bad wrote-where-it-may-only-read"
+          "$py" deploy/macos/fenced.py -- /bin/kill -0 $$ && bad="$bad signalled-another-program"
+          "$py" deploy/macos/fenced.py -- /usr/bin/osascript -e 'tell application "Finder" to get name of startup disk' && bad="$bad sent-an-Apple-event"
+          echo "### The fence: ${bad:-kept everything tried out of reach}" >> "$GITHUB_STEP_SUMMARY"
+          [ -z "$bad" ]
+      - name: The checks again, inside the fence
+        continue-on-error: true
+        run: |
+          "$ELSEWHERE/python/bin/python3" deploy/macos/fenced.py --read "$ELSEWHERE" --read "$GITHUB_WORKSPACE" -- \
+            /usr/bin/env -u GITHUB_STEP_SUMMARY "$ELSEWHERE/python/bin/python3" deploy/macos/verify_tools.py "$ELSEWHERE" "$GITHUB_WORKSPACE" --moved \
+            && echo "### The checks pass inside the fence" >> "$GITHUB_STEP_SUMMARY" \
+            || { echo "### The checks FAIL inside the fence" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
+      - name: And a mesh, inside the fence
+        timeout-minutes: 60
+        continue-on-error: true
+        run: |
+          "$ELSEWHERE/python/bin/python3" deploy/macos/smoke.py "$ELSEWHERE" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/castle/images" \
+            --out "$RUNNER_TEMP/smoke-fenced" --metal 1 --fenced
       - name: What was built
         if: always()
         run: |
@@ -83,6 +134,7 @@ jobs:
             echo '```'; ls -la "$RUNNER_TEMP"/bouldermesh-tools-macos-arm64-v*.tar.gz* 2> /dev/null || echo "no packed copy"; echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the build with this run
+        if: inputs.from_run == ''
         uses: actions/upload-artifact@v4
         with:
           name: bouldermesh-tools-macos-arm64
@@ -91,10 +143,11 @@ jobs:
             ${{ runner.temp }}/bouldermesh-tools-macos-arm64-v*.tar.gz.sha256
             ${{ runner.temp }}/smoke-cpu/smoke.json
             ${{ runner.temp }}/smoke-metal/smoke.json
+            ${{ runner.temp }}/smoke-fenced/smoke.json
           retention-days: 14
           compression-level: 0
       - name: Publish it as a release
-        if: inputs.release
+        if: inputs.release && inputs.from_run == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

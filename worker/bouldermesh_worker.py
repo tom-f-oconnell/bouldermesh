@@ -40,8 +40,10 @@ On an Apple Silicon Mac, --native runs jobs without Docker, where a container ge
 from where the server says, checked against the SHA-256 published beside them), and the jobs' code from the server
 itself, the same as the server's Docker image holds. A climb's depth maps are then made on the Mac's GPU (Metal), and
 the rest on its CPU; it takes every kind of job but those that need an NVIDIA GPU (a capture's scenery, climbers'
-bodies). No container stands between such a job and this account's files, as Docker's does: run it for a server you
-trust as you would a program of its owner's. --docker goes back to Docker.
+bodies). No container holds such a job, as Docker's does. In its place each runs under a profile of macOS's own
+sandbox, which keeps it from reading or changing this account's files (but its own folder, the models' cache and the
+tools), from signalling other programs and from sending Apple events; it's still a program of this account's
+otherwise, so run it for a server you trust. --docker goes back to Docker.
 
 More than one can run on a machine, each with its own --home (and so its own token) and the same --data
 (deploy/bouldermesh-worker@.service). Their jobs' GPU steps then take turns, by a lock file in --data, so that two never
@@ -150,7 +152,8 @@ from pathlib import Path
 # 50: --skip-tasks: every kind of job it would take but those, so that kinds added later are taken too
 # 51: meshes a board's holds again at their photos' full size (--task detail), on machines with a GPU
 # 52: --native: jobs without Docker on an Apple Silicon Mac, from tools it fetches and the server's own job code
-VERSION = 52
+# 53: a Mac's jobs without Docker are fenced off from the account's files by macOS's sandbox, with a home of their own
+VERSION = 53
 SCRIPT_PATH = "/worker/bouldermesh_worker.py"     # where the server serves it
 LINK_FILE = "link.json"     # in its settings folder, and given each job: {up, down}, bytes a second to and from the server
 RATE_LEAST = 16 * 2**20     # bytes a transfer must be for its rate to count (note_rate())
@@ -238,6 +241,35 @@ def unpack_within(tar_path: Path, dest: Path, top: str | None = None, links: boo
             if not fine or not parts or ".." in parts or Path(t.name).is_absolute() or top and parts[0] != top:
                 raise RuntimeError(f"the pack holds something it shouldn't: {t.name!r}")
         tar.extractall(dest, members=members, **({"filter": "tar" if links else "data"} if hasattr(tarfile, "data_filter") else {}))
+
+
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"      # macOS's own: runs a command under a Seatbelt profile
+
+
+def fence_profile(read: list, write: list) -> str:
+    """The Seatbelt profile a job without Docker runs under on a Mac (sandbox-exec), in place of a container's walls:
+    it may write only under the folders in write (its own, the models' cache) and macOS's per-user temporary folders,
+    read nothing under /Users or /Volumes but those and the folders in read (the tools, the jobs' code), signal only
+    its own processes, and send no Apple events. So a job's code can't read or change the account's files, this
+    script's token among them. Everything else is as for any program of the account's (the network, the GPU, other
+    services it can ask things of), which a container would wall off too: a fence, not a container."""
+    def paths(folders) -> str:
+        return " ".join('(subpath "%s")' % os.path.realpath(str(f)).replace("\\", "\\\\").replace('"', '\\"') for f in folders)
+    return "\n".join((
+        "(version 1)",
+        "(allow default)",
+        "(deny file-write*)",
+        f'(allow file-write* {paths(write)} (subpath "/private/var/folders") (subpath "/private/tmp") (subpath "/dev"))',
+        '(deny file-read-data (subpath "/Users") (subpath "/Volumes") (subpath "/private/var/root"))',
+        f"(allow file-read-data {paths([*read, *write])})",
+        "(deny signal)",
+        "(allow signal (target same-sandbox))",
+        "(deny appleevent-send)"))
+
+
+def fenced(cmd: list[str], read: list, write: list) -> list[str]:
+    """cmd, run under fence_profile()."""
+    return [SANDBOX_EXEC, "-p", fence_profile(read, write), *cmd]
 
 
 def mac_free_gb() -> float | None:
@@ -1376,6 +1408,9 @@ class Worker:
         self.native = native_platform() if getattr(args, "native", None) is not None else None
         self.tools_root = Path(args.native or self.settings / "tools").expanduser().resolve() if self.native else None
         self.tools = tools_here(self.tools_root, self.native) if self.native else {}
+        # a Mac's jobs are fenced off from the account's files (fence_profile()), unless BOULDERMESH_SANDBOX=0 says not
+        self.fence = bool(self.native) and sys.platform == "darwin" and os.path.exists(SANDBOX_EXEC) \
+            and os.environ.get("BOULDERMESH_SANDBOX") != "0"
         # --in-image: the GPU's docker arguments go unused, but say whether jobs get it
         self.gpu = [] if self.native else (["--gpus", "all"] if args.gpu != "none" and driver_answers() else []) if self.in_image \
             else self.gpu_args(args.gpu)
@@ -1599,20 +1634,29 @@ class Worker:
                 lock.touch()
             # with --native, the tools' own Python, and a limit on cores the jobs' code keeps to itself (cores.py)
             env = {**os.environ, "DATA_DIR": str(self.home / "data"), **({"GPU_LOCK": str(lock)} if self.gpu else {})}
-            if self.native:
-                env = {**tools_env(tools, env), **({"BOULDERMESH_CPUS": f"{self.args.cpus:g}"} if self.args.cpus else {})}
+            if self.native:     # and a home and temporary folder of its own, as a container's are: nothing of the account's
+                env = {**tools_env(tools, env), **({"BOULDERMESH_CPUS": f"{self.args.cpus:g}"} if self.args.cpus else {}),
+                       "HOME": str(self.home / "data" / "home"), "TMPDIR": str(work / "tmp"), "PYTHONNOUSERSITE": "1"}
+                for k in ("PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP"):
+                    env.pop(k, None)
+                (self.home / "data" / "home").mkdir(exist_ok=True)
+                (work / "tmp").mkdir()
             python = shutil.which("python3", path=env.get("PATH")) if self.native else "python3"
             if not python:
                 raise NotHere(f"the tools in {tools} have no python3")
-            job_args = ["nice", "-n", str(self.args.nice), python, f"{app}/backend/remote_job.py",
+            job_args = [python, f"{app}/backend/remote_job.py",
                         str(work / "job") if here else "/job", *(["--task", task] if task != "reconstruct" else []),
                         *(["--internet"] if job.get("internet") else []), *(["--gpu"] if self.gpu else [])]
+            if self.fence:
+                job_args = fenced(job_args, read=[tools, app], write=[work, self.home / "data"])
+            job_args = ["nice", "-n", str(self.args.nice), *job_args]
             if here:   # run here (in this container of the image, or without one): as its own process group, to stop it whole
                 if self.watch:
                     self.watch.job_start(None)
                 self.doing = {"what": f"running job {jid} ({task})", "since": time.time()}
                 code, last = self.stream(api, job_args, f"remote: running on {socket.gethostname()}, "
-                                         + (f"without Docker ({self.native}, tools v{nat.get('tools')})" if self.native else "in its image")
+                                         + (f"without Docker ({self.native}, tools v{nat.get('tools')}"
+                                            f"{', fenced off from the account' if self.fence else ''})" if self.native else "in its image")
                                          + (" with its GPU" if self.gpu else ""), env=env)
             else:
                 code, last = self.in_docker(api, jid, image, lock, job_args)
@@ -2332,8 +2376,8 @@ def main() -> None:
                     "of IMAGE (as a rented vast.ai one, which the server starts with this): only jobs in IMAGE are taken")
     ap.add_argument("--native", metavar="DIR", nargs="?", const="", help="run jobs here without Docker, on an Apple Silicon "
                     "Mac, with its GPU for depth maps: from tools fetched once into DIR (the tools folder under --home if "
-                    "not given), and the jobs' code from the server. No container isolates such a job (remembered; --docker "
-                    "goes back)")
+                    "not given), and the jobs' code from the server. A job is fenced off from this account's files by "
+                    "macOS's sandbox, not held in a container (remembered; --docker goes back)")
     ap.add_argument("--docker", action="store_true", help="run jobs in Docker again, after --native")
     ap.add_argument("--setup", action="store_true", help="install what's missing of Docker and NVIDIA's container toolkit, "
                     "on Debian or Ubuntu, asking before each step, and stop")
