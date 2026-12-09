@@ -285,6 +285,26 @@ def glb_problem(path: Path) -> str | None:
     return None
 
 
+FIT_SIDE = MAX_TEXTURE - 32     # the longer side undistorted photos are held to, where held (undistort_fit())
+FIT_NEAR = 1.05                 # photos within this much of FIT_SIDE, either way, are held to it as a matter of course
+NO_FIT = "cannot fit a patch"   # in TextureMesh's last line where a patch is over --max-texture-size a side
+
+
+def undistort_fit(model: Path, always: bool = False) -> list[str]:
+    """image_undistorter's arguments that hold the undistorted photos to FIT_SIDE on their longer side, where that's
+    wanted. TextureMesh cuts patches as large as a whole photo, and ends without a texture where one is over
+    MAX_TEXTURE a side ("the maximum texture size chosen cannot fit a patch"); COLMAP undistorts a Pixel's 3072 x 4080
+    photos to 3082 x 4108 (Vanishing Point's left-out scene, Dec 9, 2026: a patch of 1354 x 4104, twice). Held from the
+    start where the model's largest photo is within FIT_NEAR of FIT_SIDE (undistorting may add to it), which costs it
+    under 5% of its size; larger ones (a 24 MP phone's 5712 px, whose patches mostly fit) only with always: texturing
+    again once it has failed so (textureagain.texture_again()), not to make every such mesh's depth maps and texture
+    from smaller photos."""
+    sides = [max(lens["width"], lens["height"]) for lens in orientation.read_lenses(model).values()]
+    if not sides or not (always or FIT_SIDE / FIT_NEAR <= max(sides) <= FIT_SIDE * FIT_NEAR):
+        return []
+    return ["--max_image_size", str(FIT_SIDE)]
+
+
 def texture_args(work: Path, images: Path, mask_args: list[str], log=None, faces: int | None = None) -> list[str]:
     """TextureMesh's arguments after its input, output and work folder, as every mesh is textured (here and by
     textureagain.py); with faces, the mesh's, its quickest packing if it has FAST_PACK_FACES or more."""
@@ -505,11 +525,13 @@ def limbs_for_texturing(work: Path, images: Path, masks: Path | None, model: Pat
         return None
 
 
-def texture_record(images: Path, mask_args: list[str], limbs: int | None = None) -> dict:
+def texture_record(images: Path, mask_args: list[str], limbs: int | None = None, fit: bool = False) -> dict:
     """How a mesh was textured, for its pipeline record: TEXTURE_VERSION, whether people and text were masked (text
     if textmask.add_to_masks() ran over these photos: its shares beside them), how many of the photos it was
-    textured from were made again sharper, of those asked for (sharper_photos(); None if none was), and limbs: the
-    limbmask.VERSION its people's bodies were masked by too, where they were (texturing again, once poses are found)."""
+    textured from were made again sharper, of those asked for (sharper_photos(); None if none was), limbs: the
+    limbmask.VERSION its people's bodies were masked by too, where they were (texturing again, once poses are found),
+    and fit: FIT_SIDE, where its photos were held to that only as a patch of one fitted no texture (undistort_fit()'s
+    always)."""
     try:
         sharp = json.loads((images.parent / undistort.RECORD).read_text())
         sharp = [sharp["sharp"], sharp["of"]]
@@ -518,7 +540,7 @@ def texture_record(images: Path, mask_args: list[str], limbs: int | None = None)
     return {"version": TEXTURE_VERSION, "masked": bool(mask_args), "text": (images.parent / textmask.SHARES).exists(),
             "sky": (images.parent / skymask.SHARES).exists(),
             "max_size": MAX_TEXTURE, "every": int(meshopts.mapper().get("texture_every") or 1), "sharp": sharp,
-            **({"limbs": limbs} if limbs else {})}
+            **({"limbs": limbs} if limbs else {}), **({"fit": FIT_SIDE} if fit else {})}
 
 
 def features_record(extract: dict | None, how: dict | None, fell: list[dict]) -> dict:
@@ -2569,7 +2591,7 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
         log("== COLMAP: undistort")
         tracker.update("undistort")
         _run([COLMAP, "image_undistorter", "--image_path", str(images), "--input_path", str(model),
-              "--output_path", str(dense), "--output_type", "COLMAP"], work, log,
+              "--output_path", str(dense), "--output_type", "COLMAP", *undistort_fit(model)], work, log,
              _phases(tracker, "undistort", (r"Undistorting image \[(\d+)/(\d+)\]", 0, 1)))
         _finish(work, "undistort")
 

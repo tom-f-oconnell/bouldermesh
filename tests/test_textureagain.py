@@ -271,6 +271,66 @@ with tempfile.TemporaryDirectory() as td:
         raise AssertionError("no reconstruction kept")
     except RuntimeError as e:
         assert "reconstruction wasn't kept" in str(e)
+# photos just over the largest texture's side are undistorted to fit it; far larger ones only once texturing failed so
+import diagnostics, pipeline
+with tempfile.TemporaryDirectory() as td:
+    d = pathlib.Path(td)
+
+    def lenses(*sizes):
+        (d / "cameras.bin").write_bytes(struct.pack("<Q", len(sizes)) + b"".join(
+            struct.pack("<iiQQ4d", i + 1, 2, w, h, 3000.0, w / 2, h / 2, 0.0) for i, (w, h) in enumerate(sizes)))
+        return d
+    held = ["--max_image_size", str(pipeline.FIT_SIDE)]
+    assert pipeline.FIT_SIDE < pipeline.MAX_TEXTURE
+    assert pipeline.undistort_fit(lenses((3072, 4080), (1920, 1080))) == held, "a Pixel's: 4108 px once undistorted"
+    assert pipeline.undistort_fit(lenses((1920, 1080), (3024, 3600))) == [], "none near the limit"
+    assert pipeline.undistort_fit(lenses((5712, 4284))) == [] and pipeline.undistort_fit(lenses((5712, 4284)), True) == held
+    assert pipeline.undistort_fit(d / "nothing", True) == []
+
+    # texturing that ends on a patch no texture fits is done again with the photos held; any other failure isn't
+    calls, said = [], []
+
+    def fake_prepare(mesh_dir, photos, masks, work, log, use_gpu=False, progress=None, fit=False):
+        work.mkdir(parents=True, exist_ok=True)
+        (work / "kept" / "model").mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(d / "cameras.bin", work / "kept" / "model" / "cameras.bin")
+        calls.append(fit)
+        return textureagain.Prepared("scene.mvs", "mesh.ply", ["--x"], [], None, fit)
+
+    def fake_run(why):
+        def run(cmd, cwd, log, watch=None):
+            if why and not calls[-1]:
+                log(f"19:14:29 [ScnTextr] error: {why}")
+                raise diagnostics.ToolFailed(cmd[0], 1, None, 0)
+            (cwd / textureagain.GLB).write_bytes(b"glb")
+        return run
+    import shutil
+    kept = {n: getattr(o, n) for o, n in ((textureagain, "prepare"), (textureagain, "shape_match"), (pipeline, "_run"),
+                                           (pipeline, "_mvs"), (pipeline, "plain_glb"))}
+    try:
+        textureagain.prepare, textureagain.shape_match = fake_prepare, lambda mesh_dir, new: None
+        pipeline._mvs, pipeline.plain_glb = lambda name: name, lambda glb: None
+        lenses((5712, 4284))
+        pipeline._run = fake_run("the maximum texture size chosen cannot fit a patch: a patch of size 5500 x 4187 does not fit the texture")
+        new = textureagain.texture_again(d / "m", d, None, d / "wf", said.append)
+        assert calls == [False, True] and new == d / "wf" / textureagain.GLB, calls
+        assert json.loads((d / "wf" / textureagain.TEXTURE_FILE).read_text())["fit"] == pipeline.FIT_SIDE
+        assert any("held to" in line for line in said), said
+        calls.clear()
+        pipeline._run = fake_run("out of memory")
+        try:
+            textureagain.texture_again(d / "m", d, None, d / "wo", said.append)
+            raise AssertionError("another failure")
+        except diagnostics.ToolFailed:
+            assert calls == [False]
+        calls.clear()
+        pipeline._run = fake_run(None)
+        textureagain.texture_again(d / "m", d, None, d / "wk", said.append)
+        assert calls == [False] and "fit" not in json.loads((d / "wk" / textureagain.TEXTURE_FILE).read_text())
+    finally:
+        textureagain.prepare, textureagain.shape_match = kept["prepare"], kept["shape_match"]
+        pipeline._run, pipeline._mvs, pipeline.plain_glb = kept["_run"], kept["_mvs"], kept["plain_glb"]
+print("photos held to fit a texture OK")
 # how far it is, from the tools' own counts, as a fraction of the whole
 seen = []
 w = textureagain._watch("undistort", lambda step, f: seen.append((step, round(f, 3))))

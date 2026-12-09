@@ -301,6 +301,12 @@ from the next best photo that sees it.
   Such a mesh is queued to be textured again as soon as it's made, ahead of a tier's, and again as the server starts
   (until it has failed twice): the viewer can't show it meanwhile, its PLY never being packed (Vanishing Point
   Boulder, 28M faces, waited at a tier's priority behind every body job, Dec 8).
+- **Patches no texture fits.** TextureMesh cuts patches as large as a whole photo and ends without a texture where
+  one is over 4096 px a side. COLMAP undistorts a Pixel's 3072 x 4080 photos to 3082 x 4108, so a patch the height of
+  one did that to Vanishing Point's left-out scene (Dec 9, 2026; twice, once as it was made and once textured
+  again). Photos within 5% of the limit are now undistorted to 4064 px on their longer side
+  (`pipeline.undistort_fit()`), at under 5% of their size. Far larger ones (a 24 MP phone's 5712 px) are left whole,
+  as their patches mostly fit; where one doesn't, texture again does it a second time from photos held to 4064.
 - **Mending the mesh it textures.** Texture again rebuilds the mesh TextureMesh colours from its GLB, welding the
   copies of each vertex OpenMVS split along texture seams. Those copies can be a hair apart (on Spots of Time up to
   about a tenth of an edge), so welding only exact matches left cracks (11,700 vertices unjoined on Spots of Time,

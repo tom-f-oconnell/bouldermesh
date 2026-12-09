@@ -29,6 +29,7 @@ the server checks that (checked()) before install().
 """
 from __future__ import annotations
 
+import diagnostics
 import glbjson
 import json
 import re
@@ -568,6 +569,7 @@ class Prepared(NamedTuple):
     args: list[str]
     mask_args: list[str]
     limbs: int | None
+    fit: bool = False     # its photos held to pipeline.FIT_SIDE whatever their size (prepare()'s fit)
 
 
 def texture_again(mesh_dir: Path, photos: Path, masks: Path | None, work: Path, log: Log, use_gpu: bool = False,
@@ -577,17 +579,30 @@ def texture_again(mesh_dir: Path, photos: Path, masks: Path | None, work: Path, 
     poses (limbmask.FILE); the new GLB, its textures beside it. Raises RuntimeError if what's
     needed isn't there or a step fails, NotSame if the faces didn't stay as they were. progress(step, fraction): how far
     it is, from 0 to 1 of the whole."""
-    p = prepare(mesh_dir, photos, masks, work, log, use_gpu, progress)
-    dense = work / "dense"
-    if progress:
-        progress("texture", STEPS["texture"][0])
-    pipeline._run([pipeline._mvs("TextureMesh"), p.scene, "-m", p.mesh, "-o", "scene_dense_mesh_texture.mvs",
-                   "-w", str(work), *p.args], work, log, _watch("texture", progress))
+    dense, no_fit = work / "dense", []
+
+    def noting(line: str) -> None:
+        if pipeline.NO_FIT in line:
+            no_fit.append(line)
+        log(line)
+    for fit in (False, True):
+        p = prepare(mesh_dir, photos, masks, work, log, use_gpu, progress, fit)
+        if progress:
+            progress("texture", STEPS["texture"][0])
+        try:
+            pipeline._run([pipeline._mvs("TextureMesh"), p.scene, "-m", p.mesh, "-o", "scene_dense_mesh_texture.mvs",
+                           "-w", str(work), *p.args], work, noting, _watch("texture", progress))
+            break
+        except diagnostics.ToolFailed:
+            if fit or not no_fit or not pipeline.undistort_fit(work / "kept" / "model", always=True):
+                raise
+            log(f"texture: a patch as large as one of its photos fits no texture of {pipeline.MAX_TEXTURE} px: textured again "
+                f"from its photos held to {pipeline.FIT_SIDE} px a side")
     new = work / GLB
     if not new.is_file():
         raise RuntimeError("TextureMesh made no GLB")
     pipeline.plain_glb(new)
-    (work / TEXTURE_FILE).write_text(json.dumps(pipeline.texture_record(dense / "images", p.mask_args, p.limbs if p.mask_args else None)))
+    (work / TEXTURE_FILE).write_text(json.dumps(pipeline.texture_record(dense / "images", p.mask_args, p.limbs if p.mask_args else None, p.fit)))
     if progress:
         progress("check", 0.98)
     shape_match(mesh_dir, new)     # the same faces, in whatever order, or the same shape (the server matches them again as it takes them)
@@ -635,10 +650,10 @@ def shape_match(mesh_dir: Path, new: Path) -> Match:
 
 
 def prepare(mesh_dir: Path, photos: Path, masks: Path | None, work: Path, log: Log, use_gpu: bool = False,
-            progress: Progress | None = None) -> Prepared:
+            progress: Progress | None = None, fit: bool = False) -> Prepared:
     """Every step of texture_again() before TextureMesh, in work/ (made empty first): the scene and mesh it textures,
-    and its arguments; also for timing TextureMesh alone on any mesh (remote_job.py's texture tests). Raises as
-    texture_again() does."""
+    and its arguments; also for timing TextureMesh alone on any mesh (remote_job.py's texture tests). fit: its photos
+    held to pipeline.FIT_SIDE whatever their size (pipeline.undistort_fit()'s always). Raises as texture_again() does."""
     say = progress or (lambda step, frac: None)
     say("cameras", 0.0)
     old = source(mesh_dir)
@@ -659,7 +674,8 @@ def prepare(mesh_dir: Path, photos: Path, masks: Path | None, work: Path, log: L
     log(f"== texture again: {len(wanted)} placed photos")
     say("undistort", STEPS["undistort"][0])
     pipeline._run([pipeline.COLMAP, "image_undistorter", "--image_path", str(photos), "--input_path", str(model),
-                   "--output_path", str(dense), "--output_type", "COLMAP"], work, log, _watch("undistort", progress))
+                   "--output_path", str(dense), "--output_type", "COLMAP", *pipeline.undistort_fit(model, fit)], work, log,
+                  _watch("undistort", progress))
     mask_args, limbs = [], None
     say("masks", STEPS["masks"][0])
     if masks and masks.is_dir() and (mesh_dir / limbmask.FILE).exists():
@@ -697,7 +713,7 @@ def prepare(mesh_dir: Path, photos: Path, masks: Path | None, work: Path, log: L
     args = pipeline.texture_args(work, dense / "images", mask_args, log, n)
     say("sharpen", STEPS["sharpen"][0])
     pipeline.sharper_photos(work, photos, model, dense, args, log)
-    return Prepared("scene.mvs", "mesh.ply", args, mask_args, limbs)
+    return Prepared("scene.mvs", "mesh.ply", args, mask_args, limbs, fit)
 
 
 def collect(new: Path, out: Path) -> list[str]:

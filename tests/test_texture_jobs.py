@@ -228,6 +228,18 @@ assert st["status"] == "failed" and "untextured mesh had 1" in st["error"] and (
 server.texture_asked_drop("baaaaaaaaaa1")
 server.texture_asked_drop("baaaaaaaaaa2")
 assert packs == ["aaaaaaaaaaaa"]
+# a try that failed on a machine is in its log twice, the machine's line and this server's: one try, not two
+log_before = (d / "texture-again.log").read_text() if (d / "texture-again.log").exists() else None
+(d / "texture-again.log").write_text("== texture again\nFAILED: ToolFailed: TextureMesh exited with code 1\n"
+                                     "FAILED: RuntimeError: ToolFailed: TextureMesh exited with code 1\n")
+assert server.texture_tries_failed("baaaaaaaaaa2") == 1 < server.UNTEXTURED_TRIES
+with open(d / "texture-again.log", "a") as f:
+    f.write("== texture again\nFAILED: RuntimeError: no machine\n")
+assert server.texture_tries_failed("baaaaaaaaaa2") == 2 and server.texture_tries_failed("nosuchmesh00") == 0
+if log_before is None:
+    (d / "texture-again.log").unlink()
+else:
+    (d / "texture-again.log").write_text(log_before)
 print("an untextured mesh textured OK")
 
 # ---- what comes back that isn't the mesh textured again: refused, the mesh left as it was

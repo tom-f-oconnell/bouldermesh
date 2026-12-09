@@ -17790,6 +17790,17 @@ def untextured(mid: str) -> bool:
         mid, textureagain.UNTEXTURED, one=True))
 
 
+def texture_tries_failed(mid: str) -> int:
+    """How many tries to texture a mesh again have failed, by its texture-again.log. A try on a machine says so twice,
+    one line after the other (the machine's "FAILED:", then this server's of the job): counted once. Until Dec 9,
+    2026 each line counted, so an untextured mesh was left for the owner after one try."""
+    try:
+        lines = (MESHES / mid / "texture-again.log").read_text(errors="replace").splitlines()
+    except OSError:
+        return 0
+    return sum(1 for i, line in enumerate(lines) if line.startswith("FAILED: ") and not (i and lines[i - 1].startswith("FAILED: ")))
+
+
 def untextured_existing() -> int:
     """As the server starts, after texture_again_existing(): queue to be textured again, ahead of a tier's, each current
     mesh left untextured as it was made, which the viewer can't show (it's never packed), unless textured again and
@@ -17798,11 +17809,7 @@ def untextured_existing() -> int:
     for r in q("SELECT id FROM meshes WHERE filename=? AND replaced_by IS NULL AND source LIKE 'project:%'", textureagain.UNTEXTURED):
         if not untextured(r["id"]):
             continue
-        try:
-            failed = (MESHES / r["id"] / "texture-again.log").read_text(errors="replace").count("\nFAILED: ")
-        except OSError:
-            failed = 0
-        if failed >= UNTEXTURED_TRIES:
+        if texture_tries_failed(r["id"]) >= UNTEXTURED_TRIES:
             continue
         low = (_texture_again_state.get(r["id"]) or {}).get("low")
         n += queue_texture_again(r["id"], save=False) or bool(low)
