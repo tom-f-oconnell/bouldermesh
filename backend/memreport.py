@@ -79,11 +79,10 @@ def _nbytes(o) -> int:
     """An object's own memory: for a numpy array, its data's too (if it owns it)."""
     try:
         size = sys.getsizeof(o)
-    except TypeError:
+    except Exception:  # noqa: BLE001 - one that won't say
         return 0
-    nb = getattr(o, "nbytes", None)
-    if isinstance(nb, int) and type(o).__module__ == "numpy" and getattr(o, "base", None) is None:
-        size += nb
+    if type(o).__module__ == "numpy" and type(o).__name__ == "ndarray" and o.base is None:
+        size += o.nbytes
     return size
 
 
@@ -157,7 +156,11 @@ def holders(modules: list[types.ModuleType], top: int = 30) -> list[dict]:
     object counted for the first name that reaches it, biggest names first by a quick look), most first."""
     roots = []
     for mod in modules:
-        for name, value in list(vars(mod).items()):
+        try:
+            names = list(object.__getattribute__(mod, "__dict__").items())
+        except Exception:  # noqa: BLE001 - left out
+            continue
+        for name, value in names:
             if isinstance(value, (types.ModuleType, type, types.FunctionType, types.BuiltinFunctionType, str, int, float, bool)) \
                     or value is None or name.startswith("__"):
                 continue
@@ -170,6 +173,20 @@ def holders(modules: list[types.ModuleType], top: int = 30) -> list[dict]:
             out.append({"name": name, "mb": round(size / MB, 1), "objects": n, **({"at_least": True} if short else {})})
     out.sort(key=lambda r: -r["mb"])
     return out[:top]
+
+
+def modules_under(folder: Path) -> list[types.ModuleType]:
+    """The modules loaded from files in folder (or under it). A lazily loaded one (dbm's, the server's: asking its
+    __file__ loads it, and _gdbm isn't installed) is told by its own dict, without loading it."""
+    out = []
+    for m in list(sys.modules.values()):
+        try:
+            f = object.__getattribute__(m, "__dict__").get("__file__")
+        except Exception:  # noqa: BLE001 - not a module as others are
+            continue
+        if isinstance(f, str) and Path(f).resolve().is_relative_to(folder):
+            out.append(m)
+    return out
 
 
 def report(modules: list[types.ModuleType], deep: bool = True) -> dict:

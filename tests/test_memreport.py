@@ -22,7 +22,27 @@ import memreport  # noqa: E402
 mod = types.ModuleType("held")
 mod.cache = {"a": np.zeros((2000, 1000)), "s": "x" * (4 * memreport.MB), "b": [b"y" * (3 * memreport.MB)]}
 mod.small = [1, 2, 3]
-rep = memreport.report([mod])
+# a module loaded lazily whose loading fails (the server's dbm.gnu, without _gdbm): not loaded by the report
+import importlib.abc  # noqa: E402
+import importlib.util  # noqa: E402
+
+
+class Failing(importlib.abc.Loader):
+    def create_module(self, spec):
+        return None
+
+    def exec_module(self, module):
+        raise ImportError("No module named '_gdbm'")
+
+
+spec = importlib.util.spec_from_loader("lazy_fails", importlib.util.LazyLoader(Failing()))
+lazy = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(lazy)
+sys.modules["lazy_fails"] = lazy
+mod.lazy = lazy
+assert memreport.modules_under(ROOT / "backend") and lazy not in memreport.modules_under(ROOT / "backend")
+rep = memreport.report([mod, lazy])
+del sys.modules["lazy_fails"]
 c = rep["census"]
 assert c["biggest_arrays"][0]["shape"] == [2000, 1000] and c["arrays_mb"] >= 15, c["biggest_arrays"]
 kinds = {b["kind"] for b in c["biggest_strings"]}

@@ -27499,9 +27499,7 @@ def admin_memory(body: dict) -> dict:
     """The admin page's memory report (memreport.report()) of this server's process, kept in data/diagnostics: {deep:
     with which module-level names hold the most (slower), trim: first hand back what the C allocator keeps free}."""
     trimmed = memreport.trim() if body.get("trim") else None
-    backend = str(Path(__file__).resolve().parent)
-    mods = [m for m in list(sys.modules.values()) if (getattr(m, "__file__", None) or "").startswith(backend)]
-    rep = memreport.report(mods, deep=bool(body.get("deep", True)))
+    rep = memreport.report(memreport.modules_under(Path(__file__).resolve().parent), deep=bool(body.get("deep", True)))
     if trimmed:
         rep["trimmed"] = trimmed
     path = memreport.save(rep, DIAGNOSTICS)
