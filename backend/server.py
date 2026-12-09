@@ -567,6 +567,8 @@ def init_db() -> None:
         cols = {r[1] for r in con.execute("PRAGMA table_info(meshes)")}
         if "adds_to" not in cols:       # a capture's mesh: the mesh its photos were taken to add to, which stays beside it
             con.execute("ALTER TABLE meshes ADD COLUMN adds_to TEXT")
+        if "asked_back" not in cols:    # when an editor last asked its offloaded files back (its Versions): kept KEPT_DAYS
+            con.execute("ALTER TABLE meshes ADD COLUMN asked_back REAL")
         if "preferred" not in cols:     # when an editor chose it to be the one its climbs show first, of those tied by adds_to
             con.execute("ALTER TABLE meshes ADD COLUMN preferred REAL")
         if "hidden" not in cols:        # why an editor hid it from visitors as a failure (hide_mesh()), NULL while shown
@@ -12519,22 +12521,22 @@ def project_away(pid: str) -> list[dict]:
     return _away([f"projects/{pid}/photos", f"projects/{pid}/masks"])
 
 
-def bring_back(away: list[dict], what: str) -> int:
+def bring_back(away: list[dict], what: str, doing: str = "resumed") -> int:
     """Ask the backup for these back (area_away(), project_away()), if there's room for them: on the disk above what
     areas keep free (CAMPAIGN_MIN_FREE), and under the data's cap. Returns the bytes asked for; ValueError, saying why,
-    if there isn't room (nothing is asked for then)."""
+    if there isn't room (nothing is asked for then). doing: what what can't be without them, for that."""
     need = sum(r["bytes"] or 0 for r in away)
     if not need:
         return 0
     gb = lambda b: f"{b / 2**30:.1f} GB" if b >= 2**30 else f"{max(1, round(b / 2**20))} MB"  # noqa: E731
     free = disk_free() - CAMPAIGN_MIN_FREE
     if need > free:
-        raise ValueError(f"{what} can't be resumed: {gb(need)} of its data is in the backup, and bringing it back needs that much "
+        raise ValueError(f"{what} can't be {doing}: {gb(need)} of its data is in the backup, and bringing it back needs that much "
                          f"room, but the server has {gb(max(free, 0))} free above the {gb(CAMPAIGN_MIN_FREE)} areas keep. Make room first "
                          "(the admin page's Room for data)")
     cap = data_cap()
     if cap and _usage.get("total", 0) + need > cap:
-        raise ValueError(f"{what} can't be resumed: bringing back the {gb(need)} of its data in the backup would take the data "
+        raise ValueError(f"{what} can't be {doing}: bringing back the {gb(need)} of its data in the backup would take the data "
                          f"over its {gb(cap)} cap ({gb(_usage['total'])} now). Make room first, or raise the cap")
     offload_mod.want(DATA, q, [r["path"] for r in away])
     return need
@@ -12686,8 +12688,12 @@ def offload_candidates() -> list[tuple[str, str, str]]:
                     out.append((f"projects/{p['id']}/{part}", "photos", p["id"]))
     # the features meshes keep for adding photos to them (reconstruction.FEATURES_FILE), of meshes made a while ago:
     # asked back when photos are added
-    # (and their dense clouds, densecloud.FILE, kept for the same)
+    # (and their dense clouds, densecloud.FILE, kept for the same). Neither kind of a mesh asked back by hand (its
+    # Versions: mesh_away()) KEPT_DAYS ago or less
+    asked = {r["id"] for r in q("SELECT id FROM meshes WHERE asked_back > ?", now - KEPT_DAYS * 86400)}
     for m in q("SELECT id FROM meshes WHERE replaced_by IS NULL AND created < ? ORDER BY created", now - FEATURES_DAYS * 86400):
+        if m["id"] in asked:
+            continue
         for name in (reconstruction.FEATURES_FILE, densecloud.FILE):
             if (MESHES / m["id"] / name).is_file():
                 out.append((f"meshes/{m['id']}/{name}", "features", m["id"]))
@@ -12695,7 +12701,7 @@ def offload_candidates() -> list[tuple[str, str, str]]:
     for m in q("SELECT m.id, n.created AS replaced FROM meshes m JOIN meshes n ON n.id=m.replaced_by WHERE n.created < ? ORDER BY m.created",
                now - min(KEPT_DAYS, FEATURES_DAYS) * 86400):
         d = MESHES / m["id"]
-        for f in sorted(d.iterdir()) if d.is_dir() else []:
+        for f in sorted(d.iterdir()) if d.is_dir() and m["id"] not in asked else []:
             if m["replaced"] >= now - (FEATURES_DAYS if f.name == reconstruction.FEATURES_FILE else KEPT_DAYS) * 86400:
                 continue
             if f.name == meshclean.FACES_FILE:      # its stray pieces: kept for viewing it from its packed copies, which stay
@@ -12703,6 +12709,53 @@ def offload_candidates() -> list[tuple[str, str, str]]:
             if f.is_file() and f.suffix != ".json" and f.stat().st_size >= MESH_FILE_MIN and offload_mod.PATH.fullmatch(f"meshes/{m['id']}/{f.name}"):
                 out.append((f"meshes/{m['id']}/{f.name}", "older meshes", m["id"]))
     return out
+
+
+MESH_OFFLOAD_KINDS = ("older meshes", "features")
+
+
+def mesh_away(mid: str) -> dict:
+    """A mesh's own files offloaded to the backup (an older version's big files, its features): {files, bytes} of those
+    there now, lost: how many the backup lost, wanted: when they were first asked back (None if not), and kept_until:
+    until when those asked back by hand stay here (KEPT_DAYS after asking), or None."""
+    rows = q(f"SELECT path, bytes, wanted, lost FROM offloads WHERE ref=? AND done IS NOT NULL AND approved IS NULL "
+             f"AND kind IN ({','.join('?' * len(MESH_OFFLOAD_KINDS))})", mid, *MESH_OFFLOAD_KINDS)
+    there = [r for r in rows if not r["lost"]]
+    asked = (q("SELECT asked_back FROM meshes WHERE id=?", mid, one=True) or {}).get("asked_back")
+    return {"files": len(there), "bytes": sum(r["bytes"] or 0 for r in there), "lost": len(rows) - len(there),
+            "wanted": min((r["wanted"] for r in there if r["wanted"]), default=None),
+            "kept_until": asked + KEPT_DAYS * 86400 if asked and asked + KEPT_DAYS * 86400 > time.time() else None}
+
+
+def mesh_version_list(mid: str) -> list[dict] | None:
+    """Every version of a mesh (those its newest replaced, and so on), newest first: {id, name, created (when it was
+    made), current, faces, placed (photos), hidden, away (mesh_away())}. None if there's no such mesh."""
+    head = newest_version(mid)
+    if not head:
+        return None
+    ids, frontier = [head["id"]], [head["id"]]
+    while frontier:
+        found = q(f"SELECT id FROM meshes WHERE replaced_by IN ({','.join('?' * len(frontier))})", *frontier)
+        frontier = [r["id"] for r in found if r["id"] not in ids]
+        ids += frontier
+    out = []
+    for r in q(f"SELECT id, name, created, replaced_by, hidden FROM meshes WHERE id IN ({','.join('?' * len(ids))})", *ids):
+        metrics = meshmetrics.load(MESHES / r["id"]) or {}
+        out.append({"id": r["id"], "name": r["name"], "created": (mesh_timings(r["id"]) or {}).get("ended") or r["created"],
+                    "current": not r["replaced_by"], "faces": mesh_faces(r["id"]) or metrics.get("faces"),
+                    "placed": metrics.get("placed"), "hidden": r["hidden"], "away": mesh_away(r["id"])})
+    out.sort(key=lambda v: (not v["current"], -(v["created"] or 0)))
+    return out
+
+
+def ask_mesh_back(mid: str) -> int:
+    """Ask the backup for a mesh's offloaded files back (mesh_away()), and keep them here KEPT_DAYS from now. Returns
+    the bytes asked for; ValueError, saying why, if there isn't room."""
+    away = q(f"SELECT path, bytes FROM offloads WHERE ref=? AND done IS NOT NULL AND approved IS NULL AND lost IS NULL "
+             f"AND kind IN ({','.join('?' * len(MESH_OFFLOAD_KINDS))})", mid, *MESH_OFFLOAD_KINDS)
+    need = bring_back(away, "This version", "brought back")
+    q("UPDATE meshes SET asked_back=? WHERE id=?", time.time(), mid, write=True)
+    return need
 
 
 def prune_web_cache(need: float) -> int:
@@ -24123,6 +24176,12 @@ class Handler(BaseHTTPRequestHandler):
                 if time.time() - _looked.get(m[1], 0) > 60 or (editor and m[1] not in _looked_editor):    # opened: its beta and bodies first
                     threading.Thread(target=mesh_opened, args=(m[1], editor), daemon=True).start()
                 return self.send_json(mesh_lines(m[1], editor))
+            m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/versions", p)
+            if m:   # an editor's viewer: every version of a mesh, with what of each is in the backup (mesh_version_list())
+                if READ_ONLY or EDIT_TOKEN and not self.is_editor():
+                    return self.send_json({"error": "editors only"}, 403)
+                got = mesh_version_list(m[1])
+                return self.send_json({"versions": got}) if got is not None else self.send_json({"error": "not found"}, 404)
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/fresh", p)
             if m:   # the owner's viewer: whether what it shows of a mesh is out of date (mesh_freshness())
                 if not self.is_owner():
@@ -25494,6 +25553,16 @@ class Handler(BaseHTTPRequestHandler):
             if m:   # {why}: hidden from visitors as a failure, its climbs failed; {why: null} shows it again
                 why = self.read_json().get("why", "hidden by an editor")
                 return self.send_json(*hide_mesh(m[1], str(why) if why else None))
+            m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/bring-back", p)
+            if m:   # its files offloaded to the backup, asked back (ask_mesh_back())
+                if EDIT_TOKEN and not self.is_editor():
+                    return self.send_json({"error": "editors only"}, 403)
+                if not q("SELECT 1 FROM meshes WHERE id=?", m[1]):
+                    return self.send_json({"error": "not found"}, 404)
+                try:
+                    return self.send_json({"bytes": ask_mesh_back(m[1]), "away": mesh_away(m[1])})
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 507)
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/make-current", p)
             if m:
                 if not q("SELECT replaced_by FROM meshes WHERE id=? AND replaced_by IS NOT NULL", m[1]):

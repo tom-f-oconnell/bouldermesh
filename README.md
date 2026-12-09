@@ -447,7 +447,9 @@ climbs' photos instead (once, on its highest-ranked climb; *Rebuild all* even if
 climbs whose photos match, with any of those climbs in them, are meshed together again once their climbs are through.
 These are queued like retries. A rebuilt mesh takes over
 its climbs, and the one before it stays as an older version: *Show older versions*, under the *Meshes*
-tab's *Filter*, lists those, and *Use this version* goes back to one. The API can also look only for new videos
+tab's *Filter*, lists those, and *Use this version* goes back to one. In the viewer, editors' *Versions* button
+(over the bottom right's) lists every version of the mesh in view, with its faces, photos placed and when it was made,
+and which have files in the backup, with *Bring back* to ask for them (kept 3 days from then before they may go again). The API can also look only for new videos
 (`{"videos_only": true}`), and rebuild each climb as soon as it has new photos (`{"then_rebuild": true}`). *Retry* on a failed project does the same for
 that one, and its card and log say what ended it, including when something outside the app killed a tool.
 
@@ -1420,7 +1422,7 @@ or failed) and its beta has been found in each of its meshes (each video's as so
 are); the photos and people masks of climbs and boulders meshed 2
 weeks ago, or skipped a month ago, none of whose boulder's climbs is still to be harvested or meshed; the features meshes
 keep for adding photos to them, of meshes made 3 days ago; and the big files of older versions of meshes replaced 3 days
-ago. While the data's own disk has less than twice `CAMPAIGN_MIN_FREE` free (20 GB on the public server), it offloads
+ago (but for 3 days after an editor asks a mesh's back, from its *Versions*). While the data's own disk has less than twice `CAMPAIGN_MIN_FREE` free (20 GB on the public server), it offloads
 under the cap too, taking what's on that disk first: the fetched videos in `data/cache`, on the system disk, free nothing there. Areas stopped a day or more (*Room for data*'s *Offload the data of areas stopped a while*, on by default, and its
 days) stop counting as in use: their climbs' photos and videos still to mesh may go too. Such an area, or a project, then
 says *data offloaded* (in orange, saying how much); resuming it asks the backup for its data back first, or says it can't

@@ -151,7 +151,15 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
   body.embed .toast{left:10px;right:auto;bottom:50px;max-width:calc(100% - 20px)}
   #vback{position:absolute;top:12px;left:12px;z-index:4}    /* a mesh opened from a gym's page: back to it, as it was */
   #vextra{position:absolute;right:12px;bottom:calc(var(--vcorner-h,22px) + 18px);z-index:3;display:flex;flex-direction:column;align-items:flex-end;gap:6px}  /* over Rate */
-  #vnewest[hidden],#vcurrent[hidden],#vothers[hidden]{display:none}
+  #vnewest[hidden],#vcurrent[hidden],#vothers[hidden],#vversions[hidden],#vverbox[hidden]{display:none}
+  #vverbox{display:flex;flex-direction:column;gap:2px;width:min(340px,calc(100vw - 48px));max-height:min(420px,50vh);overflow-y:auto;box-sizing:border-box;
+    padding:6px;border-radius:8px;background:var(--overlay);border:1px solid var(--line);box-shadow:0 4px 16px rgba(0,0,0,.3);font-size:13px}
+  #vverbox .ver{padding:5px 6px;border-radius:6px} #vverbox .ver.on{background:var(--line)}
+  #vverbox .ver .line{display:flex;flex-wrap:wrap;align-items:center;gap:4px 0} #vverbox .ver .line>a{color:var(--fg);font-weight:600}
+  #vverbox .ver .meta{margin-top:2px} #vverbox .cur{font-size:11px;color:var(--mute);margin-left:6px}
+  #vverbox .tag.away{background:none;border:1px solid var(--line);color:var(--acc)} #vverbox .tag.asked{background:none;border:1px solid var(--line);color:var(--warn)}
+  #vverbox .tag.lost{background:none;border:1px solid var(--line);color:var(--bad)} #vverbox .tag.kept{background:none;border:1px solid var(--line);color:var(--dim)}
+  #vverbox button.back{margin-left:6px;padding:1px 8px;font-size:11px}
   #linkmenu .hint{font-size:11px;color:var(--mute)} #viewnote a.same{color:inherit;margin-left:6px;text-decoration:underline}
   #code:hover,#volunteer:hover,#hdonate:hover{border-color:var(--acc)} #hdonate[hidden]{display:none}
   main{display:grid;grid-template-columns:400px 1fr;min-height:0}
@@ -1194,6 +1202,8 @@ try { const t = localStorage.getItem('bm_theme'); if (!APP && (t === 'light' || 
         </div>
       </div>
       <div id="vextra">
+        <div id="vverbox" hidden role="dialog" aria-label="This mesh's versions"></div>
+        <button class="sm sec" id="vversions" hidden aria-expanded="false" title="Every version of this mesh: each rebuild, with its faces, photos placed and when it was made, and which are in the backup, to ask back. Click again to fold the list away.">Versions</button>
         <button class="sm sec" id="vnewest" hidden>Newest</button>
         <button class="sm sec" id="vcurrent" hidden title="Makes this the mesh its climbs link to again, instead of the rebuild that replaced it">Use this version</button>
         <button class="sm sec" id="vothers" hidden></button>
@@ -9797,7 +9807,7 @@ $('#vprior').onclick = ev => {
 };
 // Newest, over Rate, on an old mesh with a newer one to switch to
 function showNewer(){
-  showPrior();
+  showPrior(); showVersions();
   const b = $('#vnewest'), n = shownMesh && !localMesh ? newerOf(shownMesh) : null;
   b.hidden = !n;
   // an editor can go back to it from here too, as from its card's "Use this version"
@@ -14758,6 +14768,50 @@ $('#vcurrent').onclick = async () => {
     if (shownMesh === id) showNewer();
   } catch (e) { toast(e.message, 8000); }
 };
+// Versions, over Newest, for editors where the mesh in view has more than one: each with its faces, photos placed and
+// when it was made, and which have files in the backup (an older version's big files, or its features), to ask back
+function versionCount(id){
+  const head = newestOf(id);
+  return head ? (meshesCache || []).filter(x => x.id === head || x.replaced_by && newestOf(x.id) === head).length : 0;
+}
+function showVersions(){
+  const b = $('#vversions'), n = editor && shownMesh && !localMesh && !thumbMode ? versionCount(shownMesh) : 0;
+  b.hidden = n < 2;
+  if (n > 1) b.textContent = `Versions (${n})`;
+  if (b.hidden || $('#vverbox').dataset.of !== shownMesh) closeVersions();
+}
+function closeVersions(){ $('#vverbox').hidden = true; $('#vversions').setAttribute('aria-expanded', 'false'); }
+function versionAway(v){
+  const a = v.away || {};
+  let s = a.lost ? `<span class="tag lost" title="${plural(a.lost, 'file')} of it the backup no longer holds: they can't be brought back">lost from the backup</span>` : '';
+  if (a.files && a.wanted) s += `<span class="tag asked" title="Asked back ${esc(fmtWhen(a.wanted))}: the backup's next run brings it (every 5 min), ${gbOf(a.bytes)}">asked back</span>`;
+  else if (a.files) s += `<span class="tag away" title="${plural(a.files, 'file')} (${gbOf(a.bytes)}): its full mesh and textures, or the features kept for adding photos to it, are only in the backup now. It still opens here, from its simplified copies">in the backup</span><button class="sm sec back" data-id="${v.id}" title="Ask the backup for its files back (${gbOf(a.bytes)}): they come on its next run, every 5 min, and stay here 3 days before they may be offloaded again">Bring back</button>`;
+  else if (a.kept_until) s += `<span class="tag kept" title="Brought back from the backup at an editor's asking: kept here until ${esc(fmtWhen(a.kept_until))}, then it may be offloaded again">back from the backup</span>`;
+  return s;
+}
+async function openVersions(){
+  const box = $('#vverbox'), id = shownMesh;
+  box.dataset.of = id; box.hidden = false; $('#vversions').setAttribute('aria-expanded', 'true');
+  if (!box.querySelector('.ver')) box.innerHTML = '<div class="meta"><span class="minispin"></span> Loading its versions…</div>';
+  let got;
+  try { got = await api(`/api/meshes/${id}/versions`); }
+  catch (e) { if (shownMesh === id && !box.hidden) box.innerHTML = `<div class="meta">${esc(e.message)}</div>`; return; }
+  if (shownMesh !== id || box.hidden) return;
+  const n = got.versions.length;
+  box.innerHTML = got.versions.map((v, i) => `<div class="ver${v.id === id ? ' on' : ''}"><div class="line">${v.id === id ? `<span>Version ${n - i}</span>` :
+    `<a href="/m/${v.id}" data-id="${v.id}" title="View this version">Version ${n - i}</a>`}${v.current ? '<span class="cur">current</span>' : ''}${v.id === id ? '<span class="cur">in view</span>' : ''}${v.hidden ? `<span class="tag lost" title="Hidden from visitors: ${esc(v.hidden)}">hidden</span>` : ''}${versionAway(v)}</div>
+    <div class="meta">${[v.faces != null && `${v.faces.toLocaleString()} faces`, v.placed != null && `${plural(v.placed, 'photo')} placed`, v.created && `made ${fmtWhen(v.created)}`].filter(Boolean).join(' · ')}</div></div>`).join('');
+  for (const a of box.querySelectorAll('a[data-id]')) a.onclick = ev => { ev.preventDefault(); viewMesh(a.dataset.id, null, 'version', viewedClimb); };
+  for (const b of box.querySelectorAll('button.back')) b.onclick = async () => {
+    b.disabled = true;
+    try {
+      const r = await api(`/api/meshes/${b.dataset.id}/bring-back`, { method: 'POST' });
+      toast(r.bytes ? `Asked the backup for ${gbOf(r.bytes)} back: it comes on its next run, within about 5 min` : 'Nothing of it is in the backup now', 6000);
+    } catch (e) { toast(e.message, 8000); }
+    if (shownMesh === id && !box.hidden) openVersions();
+  };
+}
+$('#vversions').onclick = () => $('#vverbox').hidden ? openVersions() : closeVersions();
 $('#vothers').onclick = ev => guardedPress(ev, async () => {
   const b = meshesById[shownMesh]?.boulder_link, el = $('#vothers');
   if (!b) return;
