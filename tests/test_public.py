@@ -343,6 +343,17 @@ def with_token(tmp: Path) -> None:
         req(B, "POST", "/api/mesh-views", {"mesh": mid, "event": "tiles", "view": "a2w4y6zz", "how": "away", "held_mb": 62},
             headers={"X-Real-IP": "198.51.100.26"})
         assert json.loads((tmp / "data" / "mesh-views.jsonl").read_text().splitlines()[-1])["how"] == "away"
+        # a view lost in a hidden tab, with what the site's other tabs held then and what it had let go while hidden
+        req(B, "POST", "/api/mesh-views", {"mesh": mid, "event": "tiles", "view": "h3d9k2mm", "how": "lost", "held_mb": 26,
+                                           "others_mb": 258, "tabs": 1, "released": 2, "released_mb": 233, "hidden": 1},
+            headers={"X-Real-IP": "198.51.100.27"})
+        req(B, "POST", "/api/mesh-views", {"mesh": mid, "event": "detail", "view": "h3d9k2mm", "how": "lost", "gpu_mb": 26,
+                                           "others_mb": 258, "tabs": "x", "hidden": 1}, headers={"X-Real-IP": "198.51.100.27"})
+        tabs_tl, tabs_dl = [json.loads(x) for x in (tmp / "data" / "mesh-views.jsonl").read_text().splitlines()[-2:]]
+        assert {k: tabs_tl.get(k) for k in ("how", "others_mb", "tabs", "released", "released_mb", "hidden")} == \
+            {"how": "lost", "others_mb": 258, "tabs": 1, "released": 2, "released_mb": 233, "hidden": 1}, tabs_tl
+        assert {k: tabs_dl.get(k) for k in ("event", "how", "others_mb", "tabs", "hidden")} == \
+            {"event": "detail", "how": "lost", "others_mb": 258, "tabs": None, "hidden": 1}, tabs_dl
         # whether a view's tiles fetch the rest of the mesh, and what the connection was said to be
         req(B, "POST", "/api/mesh-views", {"mesh": mid, "event": "prefetch", "view": "p4q8r2st", "how": "change", "why": "cellular",
                                            "on": True, "setting": "sometimes", "prefetched_mb": 41, "stored_mb": 12,

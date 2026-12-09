@@ -5260,10 +5260,12 @@ function renderLearnt(){
   try { learnt = +localStorage.getItem(GPU_LEARNT) || 0; set = +localStorage.getItem(GPU_SET) || 0; } catch {}
   const el = $('#learnt'), now = gpuBudget();
   const why = learnt && now < (set || Infinity) ? 'lowered, as a view was lost with more' : set ? 'as set here' : 'as for any device like this';
+  const others = othersHeld(), n = tabsHolding();      // (this site's other tabs: gpuRoom())
   el.innerHTML = `<input type="number" min="64" step="64" inputmode="numeric" placeholder="${isFinite(now) ? Math.round(now / 1e6) : 'no limit'}"
       value="${set ? Math.round(set / 1e6) : ''}" title="The most graphics memory a mesh's detail may take on this device, in MB: empty for what devices like it get. More looks sharper; too much drops the view" style="width:6em"> MB
     ${learnt || set ? '<button class="sm sec" title="Forget the limit set here and any learnt from a lost view">Reset</button>' : ''}
-    <br><small>${isFinite(now) ? `${Math.round(now / 1e6)} MB now, ` : 'None now, '}${why}</small>`;
+    <br><small>${isFinite(now) ? `${Math.round(now / 1e6)} MB now, ` : 'None now, '}${why}${others && isFinite(now)
+      ? `; ${Math.round(others / 1e6)} MB of it held by this site's ${n === 1 ? 'other tab' : `${n} other tabs`}` : ''}</small>`;
   const again = msg => {
     renderLearnt();
     if (tiling) chooseTiles();
@@ -5274,12 +5276,12 @@ function renderLearnt(){
     const v = Math.round(+ev.target.value);
     try {
       if (v > 0) localStorage.setItem(GPU_SET, String(Math.max(64, v) * 1e6)); else localStorage.removeItem(GPU_SET);
-      localStorage.removeItem(GPU_LEARNT); localStorage.removeItem(DETAIL_TRY);
+      localStorage.removeItem(GPU_LEARNT); clearTry();
     } catch {}
     again(v > 0 ? `Detail limited to ${Math.max(64, v)} MB` : 'Detail limited as for devices like this');
   };
   el.querySelector('button')?.addEventListener('click', () => {
-    try { localStorage.removeItem(GPU_SET); localStorage.removeItem(GPU_LEARNT); localStorage.removeItem(DETAIL_TRY); } catch {}
+    try { localStorage.removeItem(GPU_SET); localStorage.removeItem(GPU_LEARNT); clearTry(); } catch {}
     again('Detail limit reset');
   });
 }
@@ -5289,9 +5291,12 @@ document.addEventListener('pointerdown', ev => { if (document.body.classList.con
 addEventListener('keydown', ev => { if (ev.key === 'Escape') setPrefs(false); });
 renderer.domElement.addEventListener('webglcontextlost', ev => { ev.preventDefault(); $('#viewing').textContent = 'The view stopped working: reload the page';
   reportError('webgl-lost', 'the graphics card dropped the view', { mesh: shownMesh || undefined, gpu: gpuName() });
-  const d = detailLoad?.id === shownMesh ? detailLoad : null;     // next time, less detail than was in it (or coming)
+  // next time, less detail than was in it (or coming), with what the site's other tabs held then, as their views went
+  // with it (the graphics process is one for them all); a hidden tab's teaches nothing, as the one in view says it all
+  const d = detailLoad?.id === shownMesh ? detailLoad : null, others = othersHeld() + othersLost();
   if (tiling) sendTiles(tiling, 'lost');
-  if (d) { reportDetail(d, 'lost'); lowerBudget(d.fetching ? d.steps.at(-1)?.gpu : d.gpu, 'the view was lost'); try { localStorage.removeItem(DETAIL_TRY); } catch {} }
+  if (d) { reportDetail(d, 'lost'); if (!document.hidden) lowerBudget(((d.fetching ? d.steps.at(-1)?.gpu : d.gpu) || 0) + others, 'the view was lost'); }
+  lostHeld = heldNow(); glLost = true; tileMarkDrop(); clearTry(); sayHeld(true);
   if (phone.matches) showTitle('The view stopped working: reload the page');     // where a phone has room to say so
   viewNote('The graphics card dropped this view, usually because it ran out of memory. Close other tabs that use it and reload the page.'); });
 // A 1×1 image, for a GLB whose shape alone is wanted: the mesh in view has its textures already
@@ -5472,7 +5477,7 @@ async function loadMeshUrl(url, filename, label, id, local = false){
       const mark = { gpu: pk ? (pk.faces?.[lod] || 0) * GPU_FACE_BYTES + texGpu(texOf(pk, lod), first) : 0, t: Date.now(), mesh: id, lod, side: first };
       const greyNeeds = grey ? mark.gpu + texGpu(texOf(pk, lod), FIRST_SIDES.at(-1)) : 0;
       if (pk && !grey) setTry(mark);
-      setTimeout(() => { try { if (JSON.parse(localStorage.getItem(DETAIL_TRY) || 'null')?.t === mark.t) localStorage.removeItem(DETAIL_TRY); } catch {} }, 20000);
+      setTimeout(() => clearTry(mark.t), 20000);
       try {
         got = grey ? { gltf: await gltfLoader(0, true).loadAsync(at(url, `lod=${lod}`), progress), note: '' }
           : await loadGltfWithTexture(lod ? at(url, `lod=${lod}`) : at(url), base, label, first);
@@ -5584,6 +5589,19 @@ const GPU_FACE_BYTES = 40, GPU_BUDGET = { ios: 256e6, small: 640e6 }, GPU_LEARNT
 // was at 31 MB on Dec 2, which then asked before every mesh's detail for days though it held 523 MB
 const GPU_LEARNT_LEAST = 128e6;
 const GPU_SET = 'bm_gpu_set';     // a budget set by hand in the settings (renderLearnt())
+// This tab's own name for its mark (DETAIL_TRY), kept through its reloads: sessionStorage is the tab's own, and a tab
+// the browser drops and loads again keeps it. With one mark for every tab, a tab opened beside another that was showing
+// a mesh took that one's mark for its own as it started, as if a page of its own had gone with that in it: 4 of the 12
+// such drops reported to Dec 9, 2026 were tabs still open, which lowered budgets all the same (a laptop's to 128 MB).
+// A duplicated tab has its tab's name too, till the first answers it (renameTab())
+let TAB = '';
+try { TAB = sessionStorage.getItem('bm_tab') || ''; } catch {}
+if (!TAB) { TAB = Math.random().toString(36).slice(2, 10); try { sessionStorage.setItem('bm_tab', TAB); } catch {} }
+const PAGE = Math.random().toString(36).slice(2, 10);      // this page's own: a reload, or a duplicate, has the tab's
+const tryKey = () => `${DETAIL_TRY}:${TAB}`;
+const getTry = () => { try { return JSON.parse(localStorage.getItem(tryKey()) || 'null'); } catch { return null; } };
+// this tab's mark let go: whatever it is, or only the one made at t
+function clearTry(t){ try { if (t == null || getTry()?.t === t) localStorage.removeItem(tryKey()); } catch {} }
 const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 const texGpu = (t, side) => texAt(t?.pixels, side) * 4 * 4 / 3;
 // A pack's pixels or bytes at a side its record may not list (the smallest copies, made as asked for: server.py's
@@ -5598,7 +5616,7 @@ function texAt(by, side){
 // one so big that it goes grey (its textures on a button) rather than drop the page, and load it again, over and over
 const FIRST_SIDES = [2048, 1024, 512, 256];
 function firstSide(pk){
-  const lod = pk.preview ? 'preview' : 'full', budget = gpuBudget(), faces = (pk.faces?.[lod] ?? 0) * GPU_FACE_BYTES;
+  const lod = pk.preview ? 'preview' : 'full', budget = gpuRoom(), faces = (pk.faces?.[lod] ?? 0) * GPU_FACE_BYTES;
   return FIRST_SIDES.find(s => faces + texGpu(texOf(pk, lod), s) <= budget) || 0;
 }
 // The textures a copy of a mesh (lod) shows: its own baked one (glbpack.py, for a copy that couldn't be simplified as far
@@ -5631,10 +5649,21 @@ function raiseBudget(bytes){
   reportError('gpu-budget', `held ${mb(bytes)} MB of detail: limit raised from ${mb(learnt)} MB`, { mesh: shownMesh || undefined, gpu: gpuName() });
 }
 // The page went while detail was coming in or just after, without leaving (pagehide clears it): a browser that drops a
-// page short of memory (iOS) sometimes does so without saying the view was lost first
+// page short of memory (iOS) sometimes does so without saying the view was lost first. Only this tab's mark is read;
+// other tabs' too old to learn from are let go (tabs closed after going), as were the budgets learnt before tabs were
+// told apart, once
 try {
-  const tried = JSON.parse(localStorage.getItem(DETAIL_TRY) || 'null');
-  localStorage.removeItem(DETAIL_TRY);
+  localStorage.removeItem(DETAIL_TRY);      // the one all tabs shared
+  for (let i = localStorage.length; i--;) {
+    const k = localStorage.key(i);
+    if (!k?.startsWith(`${DETAIL_TRY}:`) || k === tryKey()) continue;
+    let t = 0;
+    try { t = JSON.parse(localStorage.getItem(k)).t; } catch {}
+    if (!(Date.now() - t < 10 * 60e3)) localStorage.removeItem(k);
+  }
+  if (!localStorage.getItem('bm_gpu_tabs')) { localStorage.removeItem(GPU_LEARNT); localStorage.setItem('bm_gpu_tabs', '1'); }
+  const tried = getTry();
+  clearTry();
   if (tried && Date.now() - tried.t < 10 * 60e3) setTimeout(() => {
     const how = tried.away ? 'away' : 'reloaded';
     if (tried.tiles) sendTiles({ d: { id: tried.mesh, view: tried.view } }, how, tried.tiles);
@@ -5642,15 +5671,181 @@ try {
     if (!tried.away) lowerBudget(tried.gpu, 'the page went as more detail came');
   }, 0);
 } catch {}
-addEventListener('pagehide', () => { tileMarkDrop(); try { localStorage.removeItem(DETAIL_TRY); } catch {} });
+addEventListener('pagehide', () => { tileMarkDrop(); clearTry(); });
 // DETAIL_TRY, marked away while the page is hidden: iOS drops a page in the background (another app or tab in front) to
 // free memory whatever it holds, which says nothing of this device's room for detail. Three such drops took an iPhone's
 // budget to the floor, where its tiles were let go and fetched again as it turned (Dec 6, 2026)
 function setTry(mark){
-  try { localStorage.setItem(DETAIL_TRY, JSON.stringify(document.hidden ? { ...mark, away: true } : { ...mark, away: undefined })); } catch {}
+  if (glLost) return;     // (its tiles carried on, and their marks had the view lost twice over)
+  try { localStorage.setItem(tryKey(), JSON.stringify({ ...mark, page: PAGE, away: document.hidden || undefined })); } catch {}
+}
+document.addEventListener('visibilitychange', () => { const m = getTry(); if (m) setTry(m); });
+// ---- the site's other tabs on this device, told apart by a BroadcastChannel: each says what it holds of the graphics
+// memory (heldNow()) and whether it's hidden. A device's budget is for them all together: the graphics process is one
+// for every tab, and when it went on a laptop on Dec 3 and 5, 2026, every tab's view went with it, three and two at
+// once, each lowering the budget from what it alone held (to 22 MB, from the least of them). So a tab's room is the
+// budget less what the others hold (gpuRoom(), tileRoom()); a view lost in a tab that's hidden teaches nothing; and a
+// hidden tab lets go of its detail (releaseDetail()) when one in view is short of room (askRoom()), or as it's hidden
+// where releaseAfter() says, taking it up again from what's kept here when it's back in view
+const openTabs = () => typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('bm-tabs') : null;
+let tabsChannel = openTabs();
+const otherTabs = new Map();        // page → {tab, gpu, hidden, rel, at, lost}: as each last said (rel: let go already)
+let glLost = false, lostHeld = 0;   // this page's view was lost (with lostHeld in it): it holds nothing and learns nothing more
+const heldNow = () => glLost ? 0 : detailLoad?.gpu || 0;
+// A page in view says again every TABS_AGAIN_MS; one not heard from for three of those has gone (crashed, as one closed
+// says so). A hidden one may be frozen (Chrome freezes background tabs) and still hold what it said, so it's kept longer.
+const TABS_AGAIN_MS = 30e3, TABS_HIDDEN_MS = 30 * 60e3;
+function othersHeld(){
+  const now = Date.now();
+  let n = 0;
+  for (const [p, o] of otherTabs) {
+    if (now - o.at > (o.hidden ? TABS_HIDDEN_MS : 3 * TABS_AGAIN_MS)) otherTabs.delete(p);
+    else n += o.gpu;
+  }
+  return n;
+}
+const tabsHolding = () => { othersHeld(); return [...otherTabs.values()].filter(o => o.gpu > 0).length; };
+// What the others had as their views were lost in the last few seconds: when the graphics process goes, every tab's view
+// goes at once, in whatever order their pages hear of it
+const othersLost = () => [...otherTabs.values()].reduce((n, o) => n + (o.lost && Date.now() - o.at < 10e3 ? o.lost : 0), 0);
+// What this tab has room for: the device's budget less what the site's other tabs hold, and a quarter of it at least
+// (for others that don't let go: frozen in the background, or in view beside this one)
+const roomLess = b => isFinite(b) ? Math.max(b - othersHeld(), b / 4) : b;
+const gpuRoom = () => roomLess(gpuBudget());
+let saidHeld = -1, saidHidden = null, saidRel = null, sayTimer = 0;
+// What this tab holds, said to the others: at once (force), or within half a second of the last change of 4 MB or more
+function sayHeld(force = false){
+  if (!tabsChannel) return;
+  const say = () => {
+    clearTimeout(sayTimer); sayTimer = 0;
+    const gpu = Math.round(heldNow()), rel = !!detailLoad?.released;
+    if (!force && Math.abs(gpu - saidHeld) < 4e6 && saidHidden === document.hidden && saidRel === rel) return;
+    saidHeld = gpu; saidHidden = document.hidden; saidRel = rel;
+    tabsChannel.postMessage({ k: 'held', tab: TAB, page: PAGE, gpu, hidden: document.hidden, rel, lost: glLost ? Math.round(lostHeld) : undefined });
+  };
+  if (force) say(); else if (!sayTimer) sayTimer = setTimeout(say, 500);
+}
+// A tab in view short of room for what the view wants, while others hold some they haven't let go of: those hidden let
+// go of theirs
+let askedRoom = -Infinity;
+function askRoom(){
+  if (!tabsChannel || document.hidden || glLost || performance.now() - askedRoom < 5000) return;
+  othersHeld();
+  if (![...otherTabs.values()].some(o => o.gpu > 8e6 && o.hidden && !o.rel)) return;
+  askedRoom = performance.now();
+  tabsChannel.postMessage({ k: 'need', page: PAGE });
+}
+// Another tab let go of some (or took more): the view in this one fits itself to its room again
+function roomChanged(){
+  if (document.hidden || glLost) return;
+  if (tiling && !tiling.away) { clearTimeout(tiling.timer); tiling.timer = setTimeout(chooseTiles, TILE_SETTLE_MS); }
+  regions?.settle?.();
+}
+// A duplicated tab (its sessionStorage copied) takes a name of its own, with its mark if it's made one
+function renameTab(){
+  const old = tryKey(), mark = getTry();
+  TAB = Math.random().toString(36).slice(2, 10);
+  try { sessionStorage.setItem('bm_tab', TAB); } catch {}
+  if (mark?.page === PAGE) try { localStorage.removeItem(old); localStorage.setItem(tryKey(), JSON.stringify(mark)); } catch {}
+  sayHeld(true);
+}
+// What another of the site's pages says (k): hello, starting; held, what it holds; bye, gone; mine, this one's a
+// duplicate of its tab; need, short of room
+function heard({ data: m }){
+  if (!m || m.page === PAGE) return;
+  const before = othersHeld();
+  if (m.k === 'hello') {      // a page starting: the one before it in its tab has gone; the rest say what they hold
+    for (const [p, o] of otherTabs) if (o.tab === m.tab) otherTabs.delete(p);
+    if (m.tab === TAB) tabsChannel.postMessage({ k: 'mine', tab: TAB, page: PAGE, to: m.page });
+    sayHeld(true);
+  }
+  else if (m.k === 'held') otherTabs.set(m.page, { tab: m.tab, gpu: Math.max(0, +m.gpu || 0), hidden: !!m.hidden, rel: !!m.rel, at: Date.now(), lost: Math.max(0, +m.lost || 0) });
+  else if (m.k === 'bye') otherTabs.delete(m.page);
+  else if (m.k === 'mine' && m.to === PAGE) renameTab();
+  else if (m.k === 'need') releaseDetail('asked');
+  if (Math.abs(othersHeld() - before) > 16e6) roomChanged();
+}
+if (tabsChannel) {
+  tabsChannel.onmessage = heard;
+  tabsChannel.postMessage({ k: 'hello', tab: TAB, page: PAGE });
+  // gone, or into the back-forward cache (closed, as an open channel may keep a page out of it), and back from that
+  addEventListener('pagehide', ev => {
+    tabsChannel?.postMessage({ k: 'bye', page: PAGE });
+    if (ev.persisted) { tabsChannel?.close(); tabsChannel = null; }
+  });
+  addEventListener('pageshow', ev => {
+    if (!ev.persisted || tabsChannel) return;
+    tabsChannel = openTabs();
+    tabsChannel.onmessage = heard;
+    otherTabs.clear(); saidHeld = -1;
+    tabsChannel.postMessage({ k: 'hello', tab: TAB, page: PAGE });
+    sayHeld(true);
+  });
+  setInterval(() => { if (!document.hidden && heldNow() > 0) sayHeld(true); }, TABS_AGAIN_MS);
+}
+// ---- what a hidden tab lets go of (releaseDetail()): a big mesh's tiles but the root, a grouped texture's regions to
+// REGION_FIRST, a texture sharpened past its first side back to that. In view again, it comes back as before (tiles from
+// what's kept on this device, textures as the browser keeps them for a day). A tab opened hidden (in the background)
+// holds back its detail till it's looked at, where it would let it go (holdBack()).
+// releaseAfter(): at once on an iPhone or iPad, as iOS suspends a page seconds after it's hidden, and drops those in the
+// background short of memory (its biggest first) to load them again whole when they're looked at; after a while on
+// another device with a budget (another phone or tablet, or a budget learnt from a view it lost, or set in the
+// settings), so that flicking between tabs doesn't fetch detail again and again: tiles kept on the device took a median
+// 465 ms each to come back on a laptop with Intel HD 520 graphics, 75-122 ms on phones (Dec 9, 2026), and a view of
+// 100+ of them takes 6 at a time; and on other devices, only when asked for room (askRoom())
+const RELEASE_AFTER_MS = { small: 30e3, other: 120e3 };
+let releaseTimer = 0;
+const releaseAfter = () => iOS ? 0 : smallDevice() ? RELEASE_AFTER_MS.small : isFinite(gpuBudget()) ? RELEASE_AFTER_MS.other : null;
+const holdBack = () => document.hidden && releaseAfter() != null;
+function scheduleRelease(){
+  clearTimeout(releaseTimer); releaseTimer = 0;
+  const ms = releaseAfter();
+  if (ms === 0) releaseDetail('hidden');
+  else if (ms != null) releaseTimer = setTimeout(() => releaseDetail('hidden'), ms);
+}
+function releaseDetail(why){
+  clearTimeout(releaseTimer); releaseTimer = 0;
+  const d = detailLoad;
+  if (!document.hidden || !d || d.released || glLost) return;
+  if (tiling?.d === d) releaseTiles(tiling);
+  else if (regions?.d === d) { regions.away = true; sharpenRegions(); }
+  else if (d.first && d.side > d.first && !d.fetching) {
+    const was = { side: d.side, gpu: d.gpu }, job = d.texJob = (d.texJob || 0) + 1, t = texOf(d.pk, d.lod);
+    d.restore = was;
+    sharpenTexture(d, { side: d.first }, () => {}, job).then(() => {
+      if (detailLoad !== d || d.texJob !== job) return;
+      d.side = d.first; d.gpu = Math.max(0, was.gpu - texGpu(t, was.side) + texGpu(t, d.first));
+      sayHeld();
+    }).catch(e => { if (e.name !== 'AbortError') reportError('mesh-detail', e, { mesh: d.id }); });
+  }
+  else return;
+  d.released = why;
+  console.debug(`detail let go, hidden (${why}): held ${mb(d.gpu || 0)} MB; others ${mb(othersHeld())} MB`);
+  sayHeld(true);
+}
+function restoreDetail(){
+  clearTimeout(releaseTimer); releaseTimer = 0;
+  const d = detailLoad;
+  if (!d?.released || glLost) return;
+  console.debug(`detail back in view (let go: ${d.released}): held ${mb(d.gpu || 0)} MB; others ${mb(othersHeld())} MB`);
+  d.released = null;
+  if (tiling?.d === d) { tiling.away = false; chooseTiles(); }
+  if (regions?.d === d) { regions.away = false; regions.settle(); }
+  if (d.deferred) { d.deferred = false; fetchDetail(d); }
+  else if (d.restore) {
+    const was = d.restore, job = d.texJob = (d.texJob || 0) + 1;
+    d.restore = null;
+    sharpenTexture(d, { side: was.side }, () => {}, job).then(() => {
+      if (detailLoad !== d || d.texJob !== job) return;
+      d.side = was.side; d.gpu = was.gpu;
+      sayHeld();
+    }).catch(e => { if (e.name !== 'AbortError') reportError('mesh-detail', e, { mesh: d.id }); });
+  }
+  sayHeld(true);
 }
 document.addEventListener('visibilitychange', () => {
-  try { const m = JSON.parse(localStorage.getItem(DETAIL_TRY) || 'null'); if (m) setTry(m); } catch {}
+  if (document.hidden) scheduleRelease(); else restoreDetail();
+  sayHeld(true);
 });
 // and the budgets iPhones and iPads learnt before that, mostly from such drops: forgotten, once
 if (iOS) try { if (!localStorage.getItem('bm_gpu_away')) { localStorage.removeItem(GPU_LEARNT); localStorage.setItem('bm_gpu_away', '1'); } } catch {}
@@ -5674,7 +5869,7 @@ function showDetail(text, onclick, title = ''){
   if (text?.startsWith('↑')) { el.textContent = text.slice(1); el.insertAdjacentHTML('afterbegin', UP_ARROW); }
   el.classList.toggle('busy', !onclick);
 }
-function stopDetail(){ detailLoad?.abort.abort(); detailLoad = null; regions = null; stopTiles(); showDetail(''); lowDetail(false); }
+function stopDetail(){ detailLoad?.abort.abort(); detailLoad = null; regions = null; stopTiles(); showDetail(''); lowDetail(false); sayHeld(); }
 // The "Low detail" pill: a big mesh's tiles chosen coarser for Data use Low, or a mesh's simplified copy kept, its full
 // detail on the button (Low, or Auto on a slow connection)
 // detail (Low, or Auto on a slow connection). Its title says how to change that; a click (a tap, on a phone) says so
@@ -5705,13 +5900,15 @@ $('#lowpill').onclick = () => {
 };
 function moreDetail(d){
   if (d.pk.tiles && !NO_TEXTURES && !(pieces?.id === d.id && pieces.editing)) {      // a big mesh's tiles (startTiles())
-    Object.assign(d, { steps: [], over: [], abort: new AbortController(), view: Math.random().toString(36).slice(2, 10) });
+    Object.assign(d, { steps: [], over: [], abort: new AbortController(), view: Math.random().toString(36).slice(2, 10),
+                       released: holdBack() ? 'background' : null });
     detailLoad = d;
     lowDetail(detailChoice === 'preview');
     return startTiles(d).catch(e => { if (e.name !== 'AbortError') { reportError('mesh-tiles', e, { mesh: d.id }); viewNote(`Showing less detail: ${e.message}`); } });
   }
-  // what fits this device's budget of graphics memory (gpuBudget()) comes as before; the rest (over) only on a button
-  const steps = [], over = [], faces = d.pk.faces || {}, budget = gpuBudget(), baked = d.pk.baked || {};
+  // what fits this tab's room in the device's budget of graphics memory (gpuRoom()) comes as before; the rest (over) only
+  // on a button
+  const steps = [], over = [], faces = d.pk.faces || {}, budget = gpuRoom(), baked = d.pk.baked || {};
   // a copy with a baked texture of its own (texOf()) is swapped whole for another copy, textures and all (a "swap" step)
   const shownBaked = !!baked[d.lod], regionsN = d.pk.regions || groupedTextures(d.gltf), grouped = shownBaked ? 0 : groupedTextures(d.gltf);
   const t = regionsN ? null : d.pk.texture;
@@ -5755,12 +5952,19 @@ function moreDetail(d){
       else over.push(full);
     }
   }
-  Object.assign(d, { steps, over, abort: new AbortController() });
+  // (a tab opened in the background holds it back till it's looked at: holdBack(), restoreDetail())
+  Object.assign(d, { steps, over, abort: new AbortController(), released: holdBack() ? 'background' : null, deferred: false, restore: null });
   detailLoad = d;
+  sayHeld();
+  if (over.length) askRoom();
   if (grouped) startRegions(d);
   if (!steps.length) return offerOver(d);
   const bytes = steps.reduce((n, s) => n + s.bytes, 0), rate = linkRate(d);
-  if (detailChoice === 'full' || (detailChoice === 'auto' && !slowLink() && bytes / rate < DETAIL_SECONDS)) return fetchDetail(d);
+  if (detailChoice === 'full' || (detailChoice === 'auto' && !slowLink() && bytes / rate < DETAIL_SECONDS)) {
+    if (!d.released) return fetchDetail(d);
+    d.deferred = true;
+    return;
+  }
   reportDetail(d, 'button');
   lowDetail(true);
   showDetail(`Full detail · ${mb(bytes)} MB`, () => fetchDetail(d), `Load this mesh's full detail (${mb(bytes)} MB more)`);
@@ -5833,15 +6037,18 @@ function reportDetail(d, how){
   try { learnt = +localStorage.getItem(GPU_LEARNT) > 0; } catch {}
   sendView({ event: 'detail', mesh: d.id, view: d.view, how, lod: d.lod, side: d.side || undefined, faces: d.pk.faces?.[d.lod],
              gpu_mb: MB(how === 'lost' && d.fetching ? d.steps.at(-1)?.gpu : d.gpu), budget_mb: MB(budget), learnt: learnt || undefined,
-             over_mb: MB(Math.max(0, ...(d.over || []).map(o => o.gpu || 0))), device: deviceInfo() });
+             over_mb: MB(Math.max(0, ...(d.over || []).map(o => o.gpu || 0))), others_mb: MB(othersHeld()), tabs: tabsHolding() || undefined,
+             hidden: document.hidden ? 1 : undefined, device: deviceInfo() });
 }
 async function fetchDetail(d){
   if (d.fetching) return;
   lowDetail(false);
   d.fetching = true;
+  d.texJob = (d.texJob || 0) + 1;     // (a texture coming back from a release is wanted no more: restoreDetail())
   const mark = { gpu: d.steps.at(-1)?.gpu || 0, t: Date.now(), mesh: d.id, view: d.view, lod: d.lod, side: d.side };
   setTry(mark);
-  const done = () => { d.fetching = false; setTimeout(() => { try { if (JSON.parse(localStorage.getItem(DETAIL_TRY) || 'null')?.t === mark.t) localStorage.removeItem(DETAIL_TRY); } catch {} }, 20000); };
+  // (a tab hidden as it came lets go of it then, as it would have)
+  const done = () => { d.fetching = false; setTimeout(() => clearTry(mark.t), 20000); if (document.hidden && detailLoad === d) scheduleRelease(); };
   const total = Math.max(1, d.steps.reduce((n, s) => n + s.bytes, 0));
   let before = 0;
   const progress = n => { if (detailLoad === d) showDetail(`Sharpening… ${Math.min(99, Math.round(100 * (before + n) / total))}%`, null, 'Loading more of its detail'); };
@@ -5862,10 +6069,15 @@ async function fetchDetail(d){
     if (detailLoad !== d) return done();
     before += step.bytes;
     d.gpu = step.gpu ?? d.gpu;
+    // (a step's counts grouped textures at REGION_FIRST: those kept through a shape step are as sharp as they've come)
+    if (step.gpu != null && !step.swap && regions?.d === d)
+      d.gpu += regions.list.reduce((n, r) => n + texBytes(r.side, r.aspect), 0) - REGION_FIRST_GPU * regions.list.length;
     if (step.kind === 'texture' || step.swap) d.side = step.side;
+    sayHeld();
   }
   done();
-  setTimeout(() => { if (detailLoad === d && d.reported !== 'lost') raiseBudget(d.gpu); }, 60e3);
+  // (the device held that, and what the site's other tabs did then)
+  setTimeout(() => { if (detailLoad === d && d.reported !== 'lost' && !glLost) raiseBudget(d.gpu + othersHeld()); }, 60e3);
   offerOver(d);
 }
 async function fetchBlob(url, onBytes, signal, headers){
@@ -5890,8 +6102,10 @@ async function decodeImage(blob, like){
 }
 const clearGlErrors = gl => { for (let i = 0; i < 8 && gl.getError() !== gl.NO_ERROR; i++); };
 // Each texture on the mesh in view, fetched again at step.side pixels and put in its place, unless the graphics card
-// hasn't room for it, which leaves the one before
-async function sharpenTexture(d, step, progress){
+// hasn't room for it, which leaves the one before. job: d.texJob as it was asked for, for one wanted no more since
+// (releaseDetail(), restoreDetail()). Each new texture is its image's in the glTF's record too, as the one it replaces
+// was: without that, another texture step found none of them, and did nothing
+async function sharpenTexture(d, step, progress, job){
   const json = d.gltf.parser.json, maps = new Map();
   current.traverse(o => { if (o.userData.model) for (const m of [o.userData.surface || o.material].flat()) if (m?.map) maps.set(m.map, [...(maps.get(m.map) || []), m]); });
   let done = 0;
@@ -5904,12 +6118,13 @@ async function sharpenTexture(d, step, progress){
     const t = old.clone();
     t.source = new THREE.Source(decoded); t.needsUpdate = true;
     t.addEventListener('dispose', () => { decoded.close?.(); if (url) URL.revokeObjectURL(url); });
-    if (detailLoad !== d) return t.dispose();
+    if (detailLoad !== d || (job != null && d.texJob !== job)) return t.dispose();
     const gl = renderer.getContext();
     clearGlErrors(gl);
     renderer.initTexture(t);
     if (gl.getError() === gl.OUT_OF_MEMORY) { t.dispose(); throw new Error(`this graphics card hasn't the memory for it at ${step.side} pixels`); }
     for (const m of materials) m.map = t;
+    d.gltf.parser.associations.set(t, at);
     old.dispose(); old.image?.close?.();
   }
 }
@@ -5951,7 +6166,7 @@ function startRegions(d){
     const r = byMap.get((o.userData.surface || o.material)?.map);
     if (r) r.objects.push(o);
   });
-  regions = { d, list: [...byMap.values()], timer: 0, running: 0 };
+  regions = { d, list: [...byMap.values()], timer: 0, running: 0, away: !!d.released };     // (away: releaseDetail())
   const settle = () => { clearTimeout(regions?.timer); if (regions) regions.timer = setTimeout(sharpenRegions, REGION_SETTLE_MS); };
   regions.settle = settle;
   settle();
@@ -5997,11 +6212,13 @@ function regionWants(){
     const need = REGION_SHARP * size * perUnit / dist;
     let want = seen ? (REGION_SIDES.find(s => s >= need) || 4096) : REGION_FIRST;
     if (navigator.onLine === false && want > REGION_FIRST) want = 1024;     // what a phone keeps for no signal (server.py's OFFLINE_REGION_SIDES)
+    if (regions.away) want = REGION_FIRST;     // a hidden tab's, let go (releaseDetail())
     return { r, seen, dist, want: Math.min(want, top, r.top || Infinity) };
   });
-  // within the budget: the farthest in view given less, a step at a time, till it fits
-  const faces = (d.pk.faces?.[d.lod] || 0) * GPU_FACE_BYTES, room = gpuBudget() - faces;
+  // within this tab's room: the farthest in view given less, a step at a time, till it fits
+  const faces = (d.pk.faces?.[d.lod] || 0) * GPU_FACE_BYTES, room = gpuRoom() - faces;
   let total = rows.reduce((n, x) => n + texBytes(x.want, x.r.aspect), 0);
+  if (total > room) askRoom();
   const order = rows.filter(x => x.seen).sort((a, b) => b.dist - a.dist);
   while (total > room) {
     const x = order.find(x => x.want > REGION_FIRST);
@@ -6021,12 +6238,15 @@ async function sharpenRegions(){
   const downs = rows.filter(x => x.want < x.r.side && !x.r.busy).sort((a, b) => (a.seen - b.seen) || (b.dist - a.dist));
   const extra = ups.reduce((n, x) => n + texBytes(x.want, x.r.aspect) - texBytes(x.r.side, x.r.aspect), 0);
   const jobs = [];
-  for (let over = used() + extra - room; over > 0 && downs.length;) {     // room made first, far ones and those out of view
-    const x = downs.shift();
-    over -= texBytes(x.r.side, x.r.aspect) - texBytes(x.want, x.r.aspect);
-    jobs.push(x);
+  if (st.away) jobs.push(...downs);       // all of them, for other tabs and apps
+  else {
+    for (let over = used() + extra - room; over > 0 && downs.length;) {     // room made first, far ones and those out of view
+      const x = downs.shift();
+      over -= texBytes(x.r.side, x.r.aspect) - texBytes(x.want, x.r.aspect);
+      jobs.push(x);
+    }
+    jobs.push(...ups);
   }
-  jobs.push(...ups);
   if (!jobs.length) return;
   st.running++;
   let failed = null;
@@ -6047,7 +6267,8 @@ async function sharpenRegions(){
     return viewNote(`Some of its texture is less sharp than it could be: ${failed.message}`);
   }
   st.d.gpu = used() + (st.d.pk.faces?.[st.d.lod] || 0) * GPU_FACE_BYTES;
-  st.settle();      // the view may have moved meanwhile
+  sayHeld();
+  st.settle();      // the view may have moved meanwhile (or the tab been hidden: releaseDetail())
 }
 // One region's texture fetched at side pixels and put in place of the one it has
 async function regionSide(st, r, side){
@@ -6313,8 +6534,10 @@ async function startTiles(d){
   for (const n of nodes.values()) for (const c of n.children) nodes.get(c).parent = n;
   for (const n of nodes.values()) { n.depth = 0; for (let p = n.parent; p; p = p.parent) n.depth++; }
   if (detailLoad !== d) return;
+  if (!d.released && holdBack()) d.released = 'background';      // (hidden since it was asked for)
   const removed = pieces?.id === d.id && !pieces.deleted ? new Set(pieces.record?.removed || []) : null;
-  tiling = { d, rec, nodes, maps: new Map(), shown: new Set(), cut: [], loading: 0, timer: 0, removed: removed?.size ? removed : null,
+  // (away: a hidden tab's, let go but the root: releaseTiles(); or opened in the background, held back: holdBack())
+  tiling = { d, rec, nodes, maps: new Map(), shown: new Set(), cut: [], loading: 0, timer: 0, removed: removed?.size ? removed : null, away: !!d.released,
              stamp: removed?.size ? pieces.record?.stamp : null,
              incoming: 0, began: performance.now(), stats: { loaded: 0, failed: 0, dropped: 0, peak: 0, fetched: 0, ms: [], held: 0, sent: 0 },
              moves: 0, movedAt: performance.now(), q: tileQualityStart(),
@@ -6406,6 +6629,27 @@ try {
     }
   }).observe({ type: 'long-animation-frame', buffered: false });
 } catch {}
+// A hidden tab's tiles let go but the root, and the leaves' textures with them (releaseDetail()); chooseTiles() takes
+// the view's again once it's in view (away cleared), mostly from what's kept on the device
+function releaseTiles(st){
+  st.away = true;
+  clearTimeout(st.timer); clearTimeout(st.paced); clearTimeout(st.retry); clearTimeout(st.pre?.timer);
+  const before = tileHeld(st);
+  tilesToRoot(st);
+  st.stats.released = (st.stats.released || 0) + 1;
+  st.stats.releasedBytes = (st.stats.releasedBytes || 0) + Math.max(0, before - tileHeld(st));
+}
+function tilesToRoot(st){
+  for (const n of st.nodes.values()) {
+    if (n.state !== 'ready' || n.id === st.rec.root) continue;
+    dropTile(n);
+    const k = st.q.loads.get(n.id);
+    if (k) st.q.loads.set(n.id, k - 1);     // (coming again then isn't a view's "again")
+  }
+  for (const [uri, m] of st.maps) if (!m.users.size && !m.busy) { m.tex.dispose(); st.maps.delete(uri); }
+  showTiles(st, new Set([st.rec.root]));
+  tileTally(st);
+}
 function stopTiles(){
   const st = tiling;
   if (!st) return;
@@ -6413,7 +6657,7 @@ function stopTiles(){
   clearTimeout(st.timer); clearTimeout(st.paced); clearTimeout(st.retry); clearTimeout(st.pre?.timer); clearTimeout(st.waitT);
   sendTiles(st, 'end');
   tileMarkDrop();
-  try { if (JSON.parse(localStorage.getItem(DETAIL_TRY) || 'null')?.tiles) localStorage.removeItem(DETAIL_TRY); } catch {}
+  if (getTry()?.tiles) clearTry();
   tileHud(null);
   for (const n of st.nodes.values()) dropTile(n);
   for (const m of st.maps.values()) m.tex?.dispose();
@@ -6481,7 +6725,8 @@ function deviceMemoryRoom(){
   const gb = navigator.deviceMemory || 8;
   return gb * 1e9 * 0.25;
 }
-const tileRoom = () => Math.min(gpuBudget(), deviceMemoryRoom());
+// (less what the site's other tabs hold: gpuRoom())
+const tileRoom = () => roomLess(Math.min(gpuBudget(), deviceMemoryRoom()));
 // Graphics memory the tiles hold now: their faces and own textures, and the leaves' shared textures
 const tileHeld = st => [...st.nodes.values()].reduce((t, n) => t + (n.state === 'ready' ? n.gpu : 0), 0)
   + [...st.maps.values()].reduce((t, m) => t + (m.side ? texBytes(m.side, 1) : 0), 0);
@@ -6494,6 +6739,7 @@ function tileTally(st){
   const held = tileHeld(st), s = st.stats;
   s.held = held; s.peak = Math.max(s.peak, held + st.incoming);
   st.d.gpu = held + st.incoming;
+  sayHeld();
   tileMarkSet({ gpu: held + st.incoming, t: Date.now(), mesh: st.d.id, view: st.d.view, tiles: tileSummary(st) });
   tileHud(st);
   if (performance.now() - (s.sentAt || st.began) > 120e3 && (s.peak !== s.sentPeak || st.q.steady !== s.sentSteady)) sendTiles(st, 'progress');
@@ -6543,7 +6789,9 @@ function tileSummary(st){
            long_first_ms: longTasks ? Math.round(s.longFirstMs || 0) : undefined, long_most_ms: longTasks ? Math.round(s.longMost || 0) : undefined,
            ...(s.worstMs ? { long_worst_ms: Math.round(s.worstMs), long_worst_at_s: Math.round(s.worstAt), long_worst_render_ms: Math.round(s.worstRender),
                              long_worst_script_ms: Math.round(s.worstScript), long_worst_fn: s.worstFn } : {}),
-           by_depth: Array.from(q.byDepth, x => x || 0), again: q.again, freed: q.freed, hot };
+           by_depth: Array.from(q.byDepth, x => x || 0), again: q.again, freed: q.freed, hot,
+           others_mb: MB(othersHeld()) || undefined, tabs: tabsHolding() || undefined, released: s.released || undefined,
+           released_mb: MB(s.releasedBytes || 0) || undefined, hidden: document.hidden ? 1 : undefined };
 }
 // how: progress (every few minutes while it changes), end (another mesh, Edit, or the page left), lost (the view
 // dropped), reloaded (the page went while tiles were held: sent from the next page)
@@ -6659,9 +6907,11 @@ function tileOverlay(st){
 }
 async function chooseTiles(){
   const st = tiling;
-  if (!st || detailLoad !== st.d || !current) return;
+  if (!st || detailLoad !== st.d || !current || glLost) return;
+  if (st.away) return tilesToRoot(st);      // hidden, let go (releaseTiles()): what came since too
   const { cut } = tileCut();
   st.cut = cut;
+  if (cut.some(x => x.full)) askRoom();     // short of room
   const want = new Set(cut.map(x => x.n.id));
   // what to fetch: the cut's tiles, nearest the error first; the root before anything
   const todo = cut.filter(x => x.n.state === 'none').sort((a, b) => b.err - a.err).map(x => x.n);

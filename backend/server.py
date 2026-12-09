@@ -22484,6 +22484,7 @@ TILES_NUMBERS = ("room_mb", "held_mb", "peak_mb", "budget_mb", "shown", "loaded"
                  "leaves_seen", "settle_ms", "settle_p90_ms", "again", "freed", "settles_net", "settle_net_ms", "settle_net_p90_ms",
                  "settles_kept", "settle_kept_ms", "settle_slow", "tex_n", "tex_ms", "tex_p90_ms", "long_n", "long_ms", "long_first_ms",
                  "long_most_ms", "long_worst_ms", "long_worst_at_s", "long_worst_render_ms", "long_worst_script_ms",
+                 "others_mb", "tabs", "released", "released_mb", "hidden",
                  *(f"{k}_{w}_{x}" for w in ("kept", "net") for k, x in (("load", "n"), ("load", "ms"), ("get", "ms"),
                                                                                          ("get", "p90_ms"), ("tex", "n"), ("tex", "ms"))))
 TILES_TENTHS = ("geo_worst_px", "tex_worst")
@@ -22523,9 +22524,10 @@ def record_mesh_view(report: dict, sender: str, editor: bool) -> bool | None:
       and how many took over 100 ms (slow); with the browser's graphics (gpu), memory (GB) and cores, roughly.
     - detail: what one view of it (view, the page's own random name for it) came to, and why no more (how, DETAIL_HOWS):
       the copy (lod) and texture side shown, its faces, the graphics memory they take (gpu_mb), the device's budget
-      (budget_mb, learnt if it's from a view it lost), what more on the button would take (over_mb); with the device:
-      its graphics as named, system and browser by kind, memory, cores, screen and biggest texture
-      (sitehealth.devices() counts which get stuck on what).
+      (budget_mb, learnt if it's from a view it lost), what more on the button would take (over_mb), what the site's
+      other tabs on the device held then and how many held any (others_mb, tabs: the budget is for them all), and
+      whether the tab was hidden (hidden: 1); with the device: its graphics as named, system and browser by kind,
+      memory, cores, screen and biggest texture (sitehealth.devices() counts which get stuck on what).
     - tiles: what one view of a big mesh's tiles came to (how, TILES_HOWS): the graphics memory the device was given
       (room_mb) and its budget (budget_mb), what the tiles held at the end and at most (held_mb, peak_mb), how many
       tiles showed, came, failed and were let go, how deep, the leaves' textures (maps, map_mb), the median milliseconds
@@ -22538,7 +22540,9 @@ def record_mesh_view(report: dict, sender: str, editor: bool) -> bool | None:
       for the view's textures (freed), and the most loaded tiles (hot: [[id, times], ...]). The views' waits apart by
       whether they fetched over the network (settles_net, settle_net_ms, settle_net_p90_ms) or had all they wanted on the
       device already (settles_kept, settle_kept_ms), how many waited over 2 s (settle_slow), MB fetched ahead
-      (prefetched_mb) and why it did or didn't (prefetch_why: sitehealth.tile_lag() sums these by device). How long
+      (prefetched_mb) and why it did or didn't (prefetch_why: sitehealth.tile_lag() sums these by device). The site's
+      other tabs as for detail (others_mb, tabs, hidden), and how often the tab let go of its tiles while hidden and how
+      much (released, released_mb). How long
       leaves' textures took to come and be decoded (tex_n, tex_ms, tex_p90_ms), and the page's main thread held up over
       50 ms at a time (Chrome's long tasks: long_n, long_ms in all, long_first_ms in the tiles' first 30 s, long_most_ms), and the longest
       frame of them (Chrome's long animation frames): long_worst_ms, how long into the tiles (long_worst_at_s), its drawing
@@ -22622,7 +22626,8 @@ def record_mesh_view(report: dict, sender: str, editor: bool) -> bool | None:
             line.update(how=report.get("how") if report.get("how") in DETAIL_HOWS else None,
                         lod=report.get("lod") if report.get("lod") in glbpack.LODS else None, side=num("side", 0),
                         faces=num("faces", 0), gpu_mb=num("gpu_mb", 0), budget_mb=num("budget_mb", 0), over_mb=num("over_mb", 0),
-                        learnt=True if report.get("learnt") is True else None)
+                        learnt=True if report.get("learnt") is True else None, others_mb=num("others_mb", 0), tabs=num("tabs", 0),
+                        hidden=num("hidden", 0))
     else:
         f = report.get("frames") if isinstance(report.get("frames"), dict) else {}
         line.update(frames={k: num(k, 0, f) for k in ("n", "median_ms", "p95_ms", "slow")}, gpu=str(report.get("gpu") or "")[:120] or None,

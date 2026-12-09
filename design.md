@@ -491,6 +491,19 @@ own files) showed in 28 s, where its own files would take almost 4 minutes, and 
   are too much for finds its own. The first view is fitted too: its textures come at 2048, or at 1024, 512 or 256 if
   that's what fits with the preview's faces; a mesh whose smallest textures don't fit is shown grey, its textures on
   the note's button. A page that goes while the first view loads lowers the budget as one that goes during detail does.
+- **Tabs share the budget.** The site's tabs on a device tell each other (a BroadcastChannel) what each holds of the
+  graphics memory, and whether it's hidden. The graphics process is one for every tab: when it went on a laptop on Dec 3
+  and 5, 2026, every tab's view went at once, and each lowered the budget from what it alone held. So a tab's room is
+  the budget less what the others hold (a quarter of it at least). A view lost in a hidden tab teaches nothing; one lost
+  in view learns from all the tabs held.
+- **Hidden tabs let go.** A hidden tab drops its detail (tiles but the root, grouped textures to 256, a texture to its
+  first side) when a tab in view is short of room. It also does at once on an iPhone or iPad, after 30 s on another phone
+  or tablet, and after 2 min on another device with a budget. Back in view, the detail comes again from what's kept on
+  the device. A tab opened in the background holds its detail back till it's looked at.
+- **Each tab's own mark.** The mark of detail on its way (for a page dropped as it came) is kept under the tab's own
+  name, from its sessionStorage, which a reload keeps. With one mark for every tab, a tab opened beside another took that
+  one's mark for its own: 4 of the 12 drops reported to Dec 9, 2026 were tabs still open, and budgets learnt till then
+  were forgotten once.
 - **Baked copies.** A copy with a texture of its own (the list's `pack.baked`, per copy: glbpack's bake, for meshes whose
   own textures' seams stop simplifying) can't take the next copy's shapes primitive by primitive, as the shapes' and
   textures' parts differ. The viewer swaps it whole instead (`swapModel()`): the next copy comes with its own textures, at
