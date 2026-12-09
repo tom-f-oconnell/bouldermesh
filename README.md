@@ -1615,7 +1615,7 @@ machine. *Run more on* adds up to that many machines (2 by default):
 
       python3 bouldermesh_worker.py --server https://<site> --native --check
 
-  It fetches the tools jobs run with once (COLMAP, OpenMVS, Python and the rest, built for Macs: about 1.5 GB, into
+  It fetches the tools jobs run with once (COLMAP, OpenMVS, Python and the rest, built for Macs: 640 MB to fetch and 2.1 GB unpacked, into
   `~/.bouldermesh-worker/tools`, checked against the SHA-256 published beside them) and the jobs' code from this
   server, and then takes every kind of job but those that need an NVIDIA GPU (a capture's scenery, climbers' bodies, a
   board's holds in full detail). A climb's depth maps are made on the Mac's GPU (Metal), the rest on its CPU

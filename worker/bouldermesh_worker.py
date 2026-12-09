@@ -36,8 +36,9 @@ what's free; it tells the server why, which keeps a record of how often each mac
 climb it has started, it finishes. Its CPU use is held down by --nice and --cpus.
 
 On an Apple Silicon Mac, --native runs jobs without Docker, where a container gets no GPU: from tools it fetches once
-(COLMAP, OpenMVS, Python and what else jobs use, built for Macs: about 1.5 GB to fetch, under ~/.bouldermesh-worker/tools,
-from where the server says, checked against the SHA-256 published beside them), and the jobs' code from the server
+(COLMAP, OpenMVS, Python and what else jobs use, built for Macs: 640 MB to fetch, 2.1 GB unpacked under
+~/.bouldermesh-worker/tools, from where the server says, checked against the SHA-256 published beside them), and the
+jobs' code from the server
 itself, the same as the server's Docker image holds. A climb's depth maps are then made on the Mac's GPU (Metal), and
 the rest on its CPU; it takes every kind of job but those that need an NVIDIA GPU (a capture's scenery, climbers'
 bodies). No container holds such a job, as Docker's does. In its place each runs under a profile of macOS's own
