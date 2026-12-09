@@ -421,7 +421,8 @@ assert not list((TMP / "mac" / "tools").glob("*")), "nothing kept of a pack that
 there = TMP / "mac" / "tools" / f"{KIND}-v2"
 native_job = (made + f' && test "$DATA_DIR" = "{TMP / "mac" / "data"}" && test "$COLMAP4_BIN" = "{there}/bin/colmap4" && test "$TOOLS_PYTHON" = 1'
               f' && test "$HOME" = "{TMP / "mac" / "data" / "home"}" && test -d "$TMPDIR" && test "$(dirname "$TMPDIR")" = "$(dirname "$JOB")"'
-              f' && test "$BOULDERMESH_CPUS" = 3 && test "$(command -v python3)" = "{there}/bin/python3"')
+              f' && test "$BOULDERMESH_CPUS" = 3 && test "$(command -v python3)" = "{there}/bin/python3"'
+              ' && test "$(pwd -P)" = "$(cd "$(dirname "$JOB")" && pwd -P)"')     # run in its own folder
 r = worker(hal["token"], "--once", *mac, "--cpus", "3", env={**ENV, "FAKE_JOB": native_job})
 got["thread"].join(30)
 assert "value" in got and got["value"][0]["files"] == ["beta.json"], (got, r.stdout, r.stderr)

@@ -58,7 +58,8 @@ def main() -> int:
         import bouldermesh_worker
         cmd = bouldermesh_worker.fenced(cmd, read=[a.tools.resolve(), a.repo.resolve() / "backend"], write=[job])
     steps, order, result, last, t0, gave_up = {}, [], None, None, time.time(), []
-    proc = subprocess.Popen(cmd, env=env, text=True, errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    # in its own folder, as the worker script runs it: where this was started is a folder the fence may not let it read
+    proc = subprocess.Popen(cmd, env=env, cwd=job, text=True, errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     for line in proc.stdout:
         line = line.rstrip("\n")
         now = time.time()

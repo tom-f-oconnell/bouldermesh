@@ -153,7 +153,7 @@ from pathlib import Path
 # 51: meshes a board's holds again at their photos' full size (--task detail), on machines with a GPU
 # 52: --native: jobs without Docker on an Apple Silicon Mac, from tools it fetches and the server's own job code
 # 53: a Mac's jobs without Docker are fenced off from the account's files by macOS's sandbox, with a home of their own
-VERSION = 53
+VERSION = 54
 SCRIPT_PATH = "/worker/bouldermesh_worker.py"     # where the server serves it
 LINK_FILE = "link.json"     # in its settings folder, and given each job: {up, down}, bytes a second to and from the server
 RATE_LEAST = 16 * 2**20     # bytes a transfer must be for its rate to count (note_rate())
@@ -1657,7 +1657,10 @@ class Worker:
                 code, last = self.stream(api, job_args, f"remote: running on {socket.gethostname()}, "
                                          + (f"without Docker ({self.native}, tools v{nat.get('tools')}"
                                             f"{', fenced off from the account' if self.fence else ''})" if self.native else "in its image")
-                                         + (" with its GPU" if self.gpu else ""), env=env)
+                                         + (" with its GPU" if self.gpu else ""), env=env,
+                                         # in its own folder: inside the fence, asking where it is (os.getcwd(), as
+                                         # Python's imports can) fails in a folder it may not read, this script's
+                                         cwd=work if self.native else None)
             else:
                 code, last = self.in_docker(api, jid, image, lock, job_args)
             used = {"gpu": self.watch.job_end()} if self.watch else {}
@@ -1927,7 +1930,7 @@ class Worker:
                     sent = e.answer["received"]
         self.note_rate("up", sent - had, time.time() - start)
 
-    def stream(self, api: str, cmd: list[str], first: str, env: dict | None = None) -> tuple[int, str]:
+    def stream(self, api: str, cmd: list[str], first: str, env: dict | None = None, cwd: Path | None = None) -> tuple[int, str]:
         """Run a command, sending what it prints to the server every few seconds (and saying it's alive even when it
         prints nothing). Stops it if the server no longer wants the job. While the server is out of reach (as it
         restarts), the command carries on, and what it prints is kept (KEPT_LINES), and sent once the server is back,
@@ -1940,7 +1943,7 @@ class Worker:
         lines: queue.Queue = queue.Queue()
         group = env is not None     # --in-image: the job's own process group, to stop it whole
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, errors="replace",
-                                env=env, start_new_session=group)
+                                env=env, start_new_session=group, cwd=cwd)
 
         def read():
             for line in proc.stdout:

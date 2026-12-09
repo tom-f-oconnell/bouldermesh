@@ -147,8 +147,9 @@ jobs:
           job="$RUNNER_TEMP/fence-people"
           mkdir -p "$job/photos" "$job/data/home" "$job/tmp"
           ls "$RUNNER_TEMP"/castle/images/*.[jJ][pP][gG] | head -2 | while read -r f; do cp "$f" "$job/photos/"; done
+          cd "$job"       # as a job is run: where this step starts is a folder the fence doesn't let it read
           DATA_DIR="$job/data" HOME="$job/data/home" TMPDIR="$job/tmp" PYTHONNOUSERSITE=1 \
-            "$py" deploy/macos/fenced.py --read "$ELSEWHERE" --read "$GITHUB_WORKSPACE/backend" --write "$job" -- "$py" -X faulthandler -c '
+            "$py" "$GITHUB_WORKSPACE/deploy/macos/fenced.py" --read "$ELSEWHERE" --read "$GITHUB_WORKSPACE/backend" --write "$job" -- "$py" -X faulthandler -c '
           import sys
           from pathlib import Path
           sys.path.insert(0, sys.argv[1])
