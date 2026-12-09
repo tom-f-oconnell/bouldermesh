@@ -67,9 +67,24 @@ bundle() {
     dylibbundler -od -b -x "$bin" -d "$gathered" -p "@executable_path/../lib/" ${search[@]+"${search[@]}"} \
         < /dev/null > "$WORK/bundle-$name.log" 2>&1 \
         || { tail -30 "$WORK/bundle-$name.log" >&2; echo "couldn't gather $name's libraries" >&2; exit 1; }
-    for f in "$gathered"/*; do
+    for f in "$bin" "$gathered"/*; do
         [ -e "$f" ] || continue
-        [ -e "$OUT/lib/$(basename "$f")" ] || mv "$f" "$OUT/lib/"
+        once "$f"
+        [ "$f" = "$bin" ] || [ -e "$OUT/lib/$(basename "$f")" ] || mv "$f" "$OUT/lib/"
+    done
+}
+# A file's search paths (LC_RPATH), and each of them left in it once: dylibbundler makes every one a library had the
+# same path (lib/), and macOS 15.4 on loads nothing that names a search path twice ("duplicate LC_RPATH").
+rpaths() { otool -l "$1" | awk '/LC_RPATH/{getline; getline; print $2}'; }
+once() {
+    local f=$1 r n
+    rpaths "$f" | sort | uniq -d | while IFS= read -r r; do
+        n=$(rpaths "$f" | grep -c -x -F -- "$r" || true)
+        while [ "$n" -gt 1 ]; do
+            install_name_tool -delete_rpath "$r" "$f" 2> /dev/null || { echo "couldn't take a repeated search path out of $f" >&2; exit 1; }
+            n=$((n - 1))
+        done
+        codesign --force --sign - "$f" > /dev/null 2>&1 || { echo "couldn't sign $f" >&2; exit 1; }
     done
 }
 # The libraries a file names in lib/ that aren't there.
@@ -112,7 +127,7 @@ starts() {
 brew_prefix=$(brew --prefix)
 unbrew() {      # a file's search paths (LC_RPATH) under Homebrew or the build, which another Mac hasn't
     local f=$1 rpath
-    otool -l "$f" | awk '/LC_RPATH/{getline; getline; print $2}' | while IFS= read -r rpath; do
+    rpaths "$f" | while IFS= read -r rpath; do
         case "$rpath" in "$brew_prefix"/*|"$WORK"/*|/usr/local/*) install_name_tool -delete_rpath "$rpath" "$f" 2> /dev/null || true ;; esac
     done
 }

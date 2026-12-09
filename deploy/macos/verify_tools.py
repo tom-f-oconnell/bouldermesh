@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -107,6 +108,15 @@ def main() -> int:
     check("no library found outside the folder", not strays, "; ".join(f"{k} loads {', '.join(v[:3])}" for k, v in list(strays.items())[:6]))
     gone = {f.name: absent(f, n, tools) for f, n in named.items() if absent(f, n, tools)}
     check("every library named is in the folder", not gone, "; ".join(f"{k} names {', '.join(v[:3])}" for k, v in list(gone.items())[:8]))
+    twice = {}
+    for f in files:
+        lines = run(["otool", "-l", str(f)])[1].splitlines()
+        paths = [lines[i + 2].strip().split()[1] for i, line in enumerate(lines)
+                 if "LC_RPATH" in line and i + 2 < len(lines) and lines[i + 2].strip().startswith("path ")]
+        if len(paths) != len(set(paths)):
+            twice[f.name] = sorted({p for p in paths if paths.count(p) > 1})
+    check("no search path named twice", not twice, "macOS 15.4 on loads nothing that does (duplicate LC_RPATH)"
+          + "".join(f"; {k}: {', '.join(v)}" for k, v in list(twice.items())[:8]))
     omps = sorted((tools / "python").rglob("libomp*.dylib"))
     check("one OpenMP runtime", {f.resolve() for f in omps} <= {(tools / "lib" / "libomp.dylib").resolve()},
           f"the Python's {len(omps)} are lib/'s: a process that loads two different ones stops"
@@ -194,12 +204,19 @@ def main() -> int:
     import thumbs
     check("meshes' copies can be made", glbpack.available(), "glbpack.py finds node")
     check("meshes' pictures can be drawn", thumbs.available(), "thumbs.py finds node and playwright-core")
-    js = ("const {chromium} = require(process.env.PLAYWRIGHT_CORE); (async () => { const b = await chromium.launch(); const p = await b.newPage(); "
+    # started as the backend starts it for meshes' pictures (thumbs.mjs's ARGS: WebGL drawn on the CPU, which every
+    # machine has), then as it comes, which only says what this Mac's own would be
+    args = re.search(r"THUMB_CHROMIUM_ARGS \|\| '([^']+)'", (repo / "backend" / "thumbs.mjs").read_text())
+    LAUNCH = f"chromium.launch({{args: {json.dumps(args.group(1).split() if args else [])}}})"
+    js = (f"const {{chromium}} = require(process.env.PLAYWRIGHT_CORE); (async () => {{ const b = await {LAUNCH}; const p = await b.newPage(); "
           "const gl = await p.evaluate(() => { const c = document.createElement('canvas'); const g = c.getContext('webgl2'); "
           "if (!g) return null; const i = g.getExtension('WEBGL_debug_renderer_info'); return i ? g.getParameter(i.UNMASKED_RENDERER_WEBGL) : 'WebGL 2'; }); "
           "console.log('webgl=' + gl); await b.close(); })().catch(e => { console.error(String(e)); process.exit(1); });")
     code, out = run(["node", "-e", js], env, timeout=120)
-    check("Chromium starts, with WebGL", code == 0 and "webgl=" in out and "webgl=null" not in out, out.strip().splitlines()[-1][:160] if out.strip() else f"exit {code}")
+    check("Chromium starts, with WebGL", code == 0 and "webgl=" in out and "webgl=null" not in out,
+          (out.strip().splitlines()[-1][:160] if out.strip() else f"exit {code}") + ", started as thumbs.mjs starts it")
+    code, out = run(["node", "-e", js.replace(LAUNCH, "chromium.launch()")], env, timeout=120)
+    check("Chromium's WebGL as it comes", None, out.strip().splitlines()[-1][:160] if out.strip() else f"exit {code}")
     for t in ("ffmpeg", "ffprobe"):
         code, out = run([t, "-version"], env)
         check(f"{t} starts", code == 0 and str(tools) in (subprocess.run(["which", t], capture_output=True, text=True, env=env).stdout), out.splitlines()[0][:80] if out else f"exit {code}")
