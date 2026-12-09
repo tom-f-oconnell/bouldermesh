@@ -465,6 +465,11 @@ for mid in ("0e0e0e0e0e01", "0e0e0e0e0e02", "0e0e0e0e0e03", "0e0e0e0e0e04"):
     (d / "mesh.glb").unlink()
     textureagain.write_ply(d / "mesh.ply", SQUARE, [[0, 1, 2], [1, 3, 2]])
     q("UPDATE meshes SET filename='mesh.ply' WHERE id=?", mid, write=True)
+d = mesh("0e0e0e0e0e05", placed=())     # a PLY without a reconstruction kept (no TextureMesh where it was made): not one
+(d / "mesh.glb").unlink()
+textureagain.write_ply(d / "mesh.ply", SQUARE, [[0, 1, 2], [1, 3, 2]])
+q("UPDATE meshes SET filename='mesh.ply' WHERE id='0e0e0e0e0e05'", write=True)
+assert not server.untextured("0e0e0e0e0e05")
 (server.MESHES / "0e0e0e0e0e03" / "texture-again.log").write_text("-- one\nFAILED: x\n-- two\nFAILED: y\n")
 q("UPDATE meshes SET replaced_by='aaaaaaaaaaaa' WHERE id='0e0e0e0e0e04'", write=True)
 q("UPDATE meshes SET replaced_by='aaaaaaaaaaaa' WHERE id='baaaaaaaaaa2'", write=True)     # left untextured above
@@ -482,7 +487,7 @@ for mid in ("0e0e0e0e0e01", "0e0e0e0e0e02"):
     server.texture_asked_drop(mid)
 while not server._textures.empty():
     server._textures.get_nowait()
-assert "queue_texture_again(mid)" in open(server.__file__).read().split("if not worse and untextured(mid):", 1)[1][:200]
+assert "queue_texture_again(mid)" in open(server.__file__).read().split("            if untextured(mid):", 1)[1][:200]
 print("untextured meshes queued OK")
 
 # ---- climbers' limbs the people masks missed: checked once per poses, queued to be textured again once, sent along

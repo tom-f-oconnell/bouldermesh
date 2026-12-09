@@ -2285,6 +2285,7 @@ def remote_filter(kind, files, args, label, log, tracker=None, version=None, tak
 
 real_filter = server.relevance_mod.filter_photos
 saved = (server.MACHINES.task, server.MACHINES.can, server._local_meshing, server._executor, server.relevance_mod.CACHE_FILE)
+began, server.PROCESS_BEGAN = server.PROCESS_BEGAN, 0.0      # long started: no wait for machines to ask again (machines_back())
 server.relevance_mod.CACHE_FILE = pathlib.Path(tempfile.mkdtemp()) / "relevance.sqlite"
 server.relevance_mod.filter_photos = lambda paths, rejected, log, **kw: (here.append(kw), {"kept": [p.name for p in paths], "rejected": {}})[1]
 server.MACHINES.task = remote_filter
@@ -2363,6 +2364,7 @@ try:
 finally:
     (server.MACHINES.task, server.MACHINES.can, server._local_meshing, server._executor, server.relevance_mod.CACHE_FILE) = saved
     server.relevance_mod.filter_photos = real_filter
+    server.PROCESS_BEGAN = began
 server.apply_settings()
 assert server.relevance_mod.RUNNER is server.filter_anywhere, "harvests filter through it"
 print("filtering on machines OK")

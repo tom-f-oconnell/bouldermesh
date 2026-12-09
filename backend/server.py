@@ -9507,9 +9507,9 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
                 queue_scenery(pid)
             if settings().get("beta.auto") and beta_mod.videos(MESHES / mid) and not (carried and (MESHES / mid / "beta.json").exists()):
                 queue_beta(mid)     # while its videos are still in the cache
-        if not worse and untextured(mid):
-            log("its texturing failed: queued to be textured again, on a machine with the memory for it")
-            queue_texture_again(mid)
+            if untextured(mid):
+                log("its texturing failed: queued to be textured again, on a machine with the memory for it")
+                queue_texture_again(mid)
         return mid
     except compute.ComputeUnavailable as e:    # not the climb's failure: it waits for a machine
         log(f"waiting for a machine to mesh it on: {e}")
@@ -17079,6 +17079,9 @@ def _opencv_version() -> str | None:
 
 FILTER_VERSION = 12     # the oldest machines' script that filters a harvest's photos (remote_job.py --task filter)
 FILTER_TAKE = 180       # seconds a machine has to take a harvest's filtering, before it's done here instead
+# photos (with the anchors matched against) past which a harvest's filtering waits for a machine rather than be done here,
+# while any is in touch: the server's 4 GB doesn't hold their features and CLIP beside itself (268 ran it out, Dec 8)
+FILTER_HERE_MOST = 120
 
 
 class _StepProgress:
@@ -17101,22 +17104,47 @@ class _StepProgress:
 def filter_anywhere(paths: list[Path], rejected: Path | None, log, **kw) -> dict:
     """relevance_mod.RUNNER: a harvest's filtering (relevance.filter_photos()) on a machine that connects here, when this
     server meshes on machines (offloading()), the admin page's relevance.machines is on, and one with a script that
-    does it has been in touch; otherwise, or if no machine takes it within FILTER_TAKE or it fails, here (filter_here(),
-    one at a time). Either way the report is the same, and the photos it rejects are moved here."""
+    does it has been in touch (waited for just after a start: machines_back()); otherwise, or if no machine takes it within
+    FILTER_TAKE or it fails, here (filter_here(), one at a time), unless it has more than FILTER_HERE_MOST photos: then
+    offered to machines again while any is in touch, and one failed on a machine fails. Either way the report is the
+    same, and the photos it rejects are moved here."""
+    if paths and settings().get("relevance.machines") and offloading() and kw.get("anchors") is None:
+        machines_back()
     if not (paths and settings().get("relevance.machines") and offloading() and MACHINES.can(FILTER_VERSION)) or kw.get("anchors") is not None:
         kw.pop("assess", None)
         return filter_here(paths, rejected, log, **kw)
-    try:
-        return filter_remote(paths, rejected, log, **kw)
-    except Cancelled:
-        raise
-    except Exception as e:
-        log(f"relevance: not on a machine ({e if isinstance(e, compute.ComputeUnavailable) else f'{type(e).__name__}: {e}'}): "
-            "filtering here")
-        if hasattr(kw.get("progress"), "at"):
-            kw["progress"].at("server")
-        kw.pop("assess", None)
-        return filter_here(paths, rejected, log, **kw)
+    while True:
+        try:
+            return filter_remote(paths, rejected, log, **kw)
+        except Cancelled:
+            raise
+        except Exception as e:
+            waits = isinstance(e, compute.ComputeUnavailable)
+            why = e if waits else f"{type(e).__name__}: {e}"
+            if len(paths) + len(kw.get("more_anchors") or []) > FILTER_HERE_MOST and (MACHINES.connected() or not waits):
+                if not waits:   # failed on a machine: not tried here instead, where it would run the server out of memory
+                    raise RuntimeError(f"filtering on a machine failed ({why}), and it has too many photos to filter on the server") from e
+                log(f"relevance: not on a machine ({why}), and too many photos to filter on the server: offered to the machines again")
+                for _ in range(15):
+                    jobctl.check()
+                    time.sleep(2)
+                continue
+            log(f"relevance: not on a machine ({why}): filtering here")
+            break
+    if hasattr(kw.get("progress"), "at"):
+        kw["progress"].at("server")
+    kw.pop("assess", None)
+    return filter_here(paths, rejected, log, **kw)
+
+
+def machines_back() -> None:
+    """Just after this server starts, wait until a machine has asked for work again (or as long as one that was on a
+    job takes to: pullwork.CONNECTED): which are in touch is only known from their asking since. Without it a boulder's
+    pooled harvest, taken up at once after a restart, was filtered here (268 photos' features), which ran this server
+    out of memory, and again at every start after (Iron Man Boulder, three times on Dec 8)."""
+    while time.time() - PROCESS_BEGAN < pullwork.CONNECTED + 10 and not MACHINES.connected():
+        jobctl.check()
+        time.sleep(2)
 
 
 _filtering_here = threading.Lock()      # the server's own filtering: one harvest's at a time (filter_here())
@@ -17379,9 +17407,11 @@ UNTEXTURED_TRIES = 2    # failed tries to texture again (in its texture-again.lo
 
 def untextured(mid: str) -> bool:
     """Whether a mesh is current and was left untextured as it was made (its texturing failed: textureagain.UNTEXTURED),
-    from a project's photos, so that it can be textured again."""
-    return bool(q("SELECT 1 FROM meshes WHERE id=? AND filename=? AND replaced_by IS NULL AND source LIKE 'project:%'",
-                  mid, textureagain.UNTEXTURED, one=True))
+    from a project's photos, its reconstruction kept, so that it can be textured again. (A mesh made where OpenMVS has no
+    TextureMesh, or a demo's, is a PLY too, without a reconstruction kept.)"""
+    return (MESHES / mid / reconstruction.FILE).is_file() and bool(q(
+        "SELECT 1 FROM meshes WHERE id=? AND filename=? AND replaced_by IS NULL AND COALESCE(demo, 0)=0 AND source LIKE 'project:%'",
+        mid, textureagain.UNTEXTURED, one=True))
 
 
 def untextured_existing() -> int:
@@ -17390,6 +17420,8 @@ def untextured_existing() -> int:
     failed UNTEXTURED_TRIES times already. Returns how many were queued, or raised ahead of a tier's."""
     n = 0
     for r in q("SELECT id FROM meshes WHERE filename=? AND replaced_by IS NULL AND source LIKE 'project:%'", textureagain.UNTEXTURED):
+        if not untextured(r["id"]):
+            continue
         try:
             failed = (MESHES / r["id"] / "texture-again.log").read_text(errors="replace").count("\nFAILED: ")
         except OSError:
