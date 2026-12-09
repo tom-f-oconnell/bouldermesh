@@ -5103,8 +5103,9 @@ HOLD_PHOTOS = 4     # a hold's sighting links to this many of its capture's phot
 
 def hold_photos(gid: str, hid: str, hidden: set[str] | None, me: dict | None, view: dict | None = None) -> list[dict] | None:
     """The photos a library hold is seen in, by each capture's mesh it was found in: [{mesh, name (the capture's), hold,
-    photos: [{name, url, x, y, r (where the hold is in it and how big: shares of the photo's width and height, r of its
-    width)}], and for an editor project, merge and merged (gym_view()'s)}], the photos that see it nearest and most square on first. What's in the way isn't looked for. None for no
+    at (when the capture was uploaded), by (who from: capture_by()), photos: [{name, url, view (a VIEW_PX copy, quicker
+    to load), thumb, w, h (its size in pixels), x, y, r (where the hold is in it and how big: shares of the photo's
+    width and height, r of its width)}], and for an editor project, merge and merged (gym_view()'s)}], the photos that see it nearest and most square on first. What's in the way isn't looked for. None for no
     such hold, or one whoever asks may not see. view: gym_view()'s, if it's at hand."""
     import numpy as np
     view = view or gym_view(gid, hidden)
@@ -5120,6 +5121,7 @@ def hold_photos(gid: str, hid: str, hidden: set[str] | None, me: dict | None, vi
         pid = (row["source"] or "").split(":", 1)[1] if row and (row["source"] or "").startswith("project:") else None
         if not h or not pid:
             continue
+        proj = q("SELECT created, user_id FROM projects WHERE id=?", pid, one=True)
         try:
             cams = holdlib.cameras(json.loads((MESHES / mid / "cameras.json").read_text()))
         except (OSError, ValueError):
@@ -5145,16 +5147,19 @@ def hold_photos(gid: str, hid: str, hidden: set[str] | None, me: dict | None, vi
         kept = photos_kept(pid)
         if kept and not may_see(kept, me):      # an upload's photos kept from who asks: the hold without them
             scored = []
-        sign = "?" + photo_link(pid) if kept else ""
+        sign = "&" + photo_link(pid) if kept else ""
         photos = []
         for _, cam, u, v, z in sorted(scored, key=lambda t: t[0]):
             if len(photos) >= HOLD_PHOTOS:
                 break
             if not re.fullmatch(r"[A-Za-z0-9._-]+", cam["name"]) or not (PROJECTS / pid / "photos" / cam["name"]).is_file():
                 continue
-            photos.append({"name": cam["name"], "url": f"/photos/{pid}/{cam['name']}{sign}", "x": round(u / cam["w"], 4), "y": round(v / cam["h"], 4),
+            url = f"/photos/{pid}/{cam['name']}"
+            photos.append({"name": cam["name"], "url": url + ("?" + sign[1:] if sign else ""), "view": f"{url}?view{sign}", "thumb": f"{url}?thumb{sign}",
+                           "w": int(cam["w"]), "h": int(cam["h"]), "x": round(u / cam["w"], 4), "y": round(v / cam["h"], 4),
                            "r": round(max(0.01, min(0.5, 1.6 * cam["fx"] * r / z / cam["w"])), 4)})
-        out.append({"mesh": mid, "name": row["name"], "hold": s["hold"], "photos": photos, **{k: s[k] for k in ("project", "merge", "merged") if k in s}})
+        out.append({"mesh": mid, "name": row["name"], "hold": s["hold"], "photos": photos, "at": proj["created"] if proj else None,
+                    "by": capture_by(proj["user_id"] if proj else None, hidden is None), **{k: s[k] for k in ("project", "merge", "merged") if k in s}})
     return out
 
 
@@ -18061,6 +18066,7 @@ def record_put_back(pid: str, name: str) -> None:
 
 PHOTO_THUMBS = DATA / "cache" / "photo-thumbs"     # small copies of projects' photos (photo_thumb())
 THUMB_PX = 320
+VIEW_PX = 1600      # a photo's ?view copy: big enough to look at in a page, far quicker to send than a phone's photo
 SMALL_PX = 160      # the most a photo not clearly free to copy is shown at (site.small_thumbs), as image search engines do
 
 
@@ -24089,11 +24095,18 @@ class Handler(BaseHTTPRequestHandler):
                 if kept and not photo_link_ok(m[1], qs) and not may_see(kept, self.who()):
                     return self.send_json({"error": "not found"}, 404)
                 private = "private, no-store" if kept else None
-                thumb = "thumb" in parse_qs(u.query, keep_blank_values=True)
+                asked = parse_qs(u.query, keep_blank_values=True)
+                thumb, view = "thumb" in asked, "view" in asked and "thumb" not in asked
                 shown = policy.source_access(settings().get("site.sources"), photo_entry(m[1], name)) == "show"
                 if not shown and not (thumb and settings().get("site.small_thumbs")):
                     return self.send_json({"error": "not shown: it isn't clearly free to copy"}, 403)
                 folder = "rejected" if m[2] else "photos"
+                if view:    # a VIEW_PX copy, as it's shown whole (shown, so free to copy)
+                    try:
+                        mid_copy = photo_thumb(m[1], folder, m[3], VIEW_PX)
+                    except (OSError, ValueError) as e:
+                        return self.send_json({"error": f"no copy: {e}"}, 500)
+                    return self.send_file(mid_copy, cache=private or "public, max-age=86400") if mid_copy else self.send_json({"error": "not found"}, 404)
                 if thumb:   # one not clearly free to copy: only a SMALL_PX copy
                     try:
                         small = photo_thumb(m[1], folder, m[3], THUMB_PX if shown else SMALL_PX)

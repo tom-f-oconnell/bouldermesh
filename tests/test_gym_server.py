@@ -301,6 +301,12 @@ seen_in = get(f"/api/gyms/{g['id']}/holds/{a}/photos")["sightings"]
 assert seen_in and all(s["photos"] and s["mesh"].startswith("bbbb") for s in seen_in), seen_in
 first = seen_in[0]["photos"][0]
 assert 0 <= first["x"] <= 1 and 0 <= first["y"] <= 1 and 0 < first["r"] <= 0.5 and get(first["url"], raw=True)[1]["Content-Type"] == "image/jpeg", first
+from PIL import Image  # noqa: E402
+import io  # noqa: E402
+for k in ("view", "thumb"):
+    body, head = get(first[k], raw=True)
+    assert head["Content-Type"] == "image/jpeg" and max(Image.open(io.BytesIO(body)).size) <= (server.VIEW_PX if k == "view" else server.THUMB_PX), (k, head)
+assert first["w"] > 0 and first["h"] > 0 and seen_in[0]["at"] and seen_in[0]["by"] is None, seen_in[0]
 print("photos:", seen_in[0]["hold"], [(ph["name"], ph["x"], ph["y"], ph["r"]) for ph in seen_in[0]["photos"]])
 assert [c["by"] for c in lib_view["captures"]] == [None] * len(lib_view["captures"]), "the site's own captures are from nobody"
 
