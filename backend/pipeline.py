@@ -394,6 +394,23 @@ def mvs_develop() -> bool:
     return "--max-edge-scale" in out.stdout + out.stderr
 
 
+@functools.cache
+def mvs_metal() -> bool:
+    """Whether the OpenMVS here makes depth maps on a Mac's GPU itself: develop built on macOS has a Metal backend in
+    its one build (no CUDA build beside it), chosen by --gpu-device, and uses the GPU unless told not to."""
+    import sys
+    tool = _mvs("DensifyPointCloud")
+    if sys.platform != "darwin" or not tool:
+        return False
+    import tempfile
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            out = subprocess.run([tool, "--help"], capture_output=True, text=True, timeout=60, cwd=td)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return "--gpu-device" in out.stdout + out.stderr
+
+
 def plain_glb(path: Path) -> bool:
     """Take the turn develop's TextureMesh puts in a GLB's node (Z-up to glTF's Y-up) back out, rewriting only its JSON
     chunk, so that its points are where the scene's are, as 2.4.0 wrote them and as everything here reads them; and
@@ -895,7 +912,7 @@ def drop_near_points(model: Path, log: Log) -> int:
 
 def _densify(densify: list[str], work: Path, log: Log, tracker: Tracker, use_gpu: bool) -> None:
     """Run DensifyPointCloud with these arguments: OpenMVS's CUDA build where the image has one and a GPU has room, else
-    (or if that fails) the CPU build."""
+    (or if that fails) the CPU build. On a Mac, whose one build has Metal (mvs_metal()), on its GPU, then the CPU."""
     cuda, passes = _mvs_cuda("DensifyPointCloud"), GEOMETRIC_ITERS if "--geometric-iters" in densify else 2
     watch = _geometric(tracker, passes)
     if cuda:
@@ -909,6 +926,18 @@ def _densify(densify: list[str], work: Path, log: Log, tracker: Tracker, use_gpu
                 except RuntimeError as e:   # the CPU build carries on from the depth maps made so far
                     log(f"DensifyPointCloud: GPU run failed ({e}), carrying on with the CPU")
                     _fell_back(work, "DensifyPointCloud", f"the GPU run failed ({e}): carried on with the CPU build", log)
+    elif mvs_metal():   # a Mac's one build: on its GPU (Metal) unless MVS_METAL=0, and on the CPU if that fails
+        gpu = os.environ.get("MVS_METAL", "1") != "0"
+        log(f"DensifyPointCloud: using the {'GPU (Metal)' if gpu else 'CPU (MVS_METAL=0)'}")
+        if gpu:
+            try:
+                _run([_mvs("DensifyPointCloud"), *densify, "--gpu-device", "-1"], work, log, watch)
+                return
+            except RuntimeError as e:
+                log(f"DensifyPointCloud: GPU run failed ({e}), carrying on with the CPU")
+                _fell_back(work, "DensifyPointCloud", f"the GPU (Metal) run failed ({e}): carried on with the CPU", log)
+        _run([_mvs("DensifyPointCloud"), *densify, "--gpu-device", "cpu"], work, log, watch)
+        return
     _run([_mvs("DensifyPointCloud"), *densify], work, log, watch)
 
 

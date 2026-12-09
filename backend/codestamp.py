@@ -40,9 +40,11 @@ ALSO = {"seen": ("body", "looking")}
 # buffers put in it, on the server, and those put in the BIN chunk by plain_glb(): the same points and faces read.
 # c62e4b415e5e is from before body.sam_device() (Dec 9, 2026): SAM 3D Body no longer runs on the CPU where no CUDA GPU
 # is seen (the job fails instead), and bodies made on a GPU are made as before.
+# d9871ad9699e and 2d3df226633b are from before cores.py knew a Mac (Dec 9, 2026): memory free from vm_stat there, and
+# a limit on cores from BOULDERMESH_CPUS, which nothing sets on Linux, where both count as before.
 SAME: dict[str, set[str]] = {"found": {"cc9d351d820d", "faf22e56310c", "8507d4dfa441"},
-                             "body": {"5489af37a00a", "30bf379c4864", "33f4985360c9", "c62e4b415e5e"},
-                             "seen": {"@@FIRST@@", "21ae8d5e4a4e", "397410434c77", "411102ed66ef"}}
+                             "body": {"5489af37a00a", "30bf379c4864", "33f4985360c9", "c62e4b415e5e", "d9871ad9699e"},
+                             "seen": {"@@FIRST@@", "21ae8d5e4a4e", "397410434c77", "411102ed66ef", "2d3df226633b"}}
 _SKIP = ("ctx", "type_comment", "kind")
 
 

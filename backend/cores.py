@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import math
 import os
+import re
+import subprocess
+import sys
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -17,6 +20,20 @@ T, R = TypeVar("T"), TypeVar("R")
 RESERVE_GB = 2.0        # memory left aside for the rest of the job and the machine, as photo_threads() counts it
 
 
+def _given(count: Callable[[], int]) -> Callable[[], int]:
+    """count()'s cores, or fewer where BOULDERMESH_CPUS says so (rounded up): a worker's --cpus for jobs it runs
+    without a container (on a Mac), which no quota holds them to."""
+    def limited() -> int:
+        n = count()
+        try:
+            return max(1, min(n, math.ceil(float(os.environ["BOULDERMESH_CPUS"]))))
+        except (KeyError, ValueError, OverflowError):
+            return n
+    limited.__wrapped__, limited.__doc__ = count, count.__doc__
+    return limited
+
+
+@_given
 def cpu_budget() -> int:
     """The cores this process may use: those it may run on, or fewer where a CPU quota (cgroup cpu.max, which Docker's
     --cpus sets; cgroup v1's cfs_quota_us) allows fewer, rounded up."""
@@ -34,9 +51,25 @@ def cpu_budget() -> int:
     return max(1, min(n, math.ceil(quota)) if quota else n)
 
 
+def mac_free_gb(vm_stat: str) -> float | None:
+    """Memory free on a Mac, from what vm_stat prints: its free pages and those it gives up when asked (inactive,
+    speculative, purgeable), as Linux's MemAvailable counts; None if it doesn't say."""
+    size = re.search(r"page size of (\d+) bytes", vm_stat)
+    pages = {m[1]: int(m[2]) for m in re.finditer(r'^"?Pages ([a-z ]+?)"?:\s+(\d+)\.', vm_stat, re.M)}
+    if not size or "free" not in pages:
+        return None
+    return sum(pages.get(k, 0) for k in ("free", "inactive", "speculative", "purgeable")) * int(size[1]) / 2**30
+
+
 def memory_free_gb() -> float | None:
     """Memory free for this process: MemAvailable, or less where a memory limit (cgroup memory.max) leaves less of it
-    unused (its anonymous memory counted, not the page cache, which gives way); None if neither says."""
+    unused (its anonymous memory counted, not the page cache, which gives way); on a Mac, what vm_stat says is free
+    (mac_free_gb()); None if nothing says."""
+    if sys.platform == "darwin":
+        try:
+            return mac_free_gb(subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=10).stdout)
+        except (OSError, subprocess.SubprocessError):
+            return None
     free = None
     try:
         with open("/proc/meminfo") as f:

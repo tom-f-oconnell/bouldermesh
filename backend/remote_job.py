@@ -577,7 +577,7 @@ def texturetest_task(job: Path, log) -> int:
     if built.exists():
         built.chmod(0o755)
         env["LD_LIBRARY_PATH"] = ":".join(p for p in (str(job / "openmvs" / "lib"), env.get("LD_LIBRARY_PATH")) if p)
-    threads = int(args.get("threads") or 0) or len(os.sched_getaffinity(0))
+    threads = int(args.get("threads") or 0) or (len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1)
     given = [*set_args, *(str(a) for a in args.get("args") or [])]
     for flag in ("--max-threads", "--verbosity", "-w", "-o"):     # set here
         while flag in given:

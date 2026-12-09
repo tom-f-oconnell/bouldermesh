@@ -674,6 +674,37 @@ assert any("GPU run failed" in l for l in dlog), dlog
 runs, _, dlog = dense_cmds(17000, cuda_dir=False)
 assert [r[0] for r in runs] == ["DensifyPointCloud"] and not any("DensifyPointCloud: using" in l for l in dlog), "an image with no CUDA build: as before"
 
+# a Mac's OpenMVS, whose one build has Metal: its GPU by --gpu-device, the CPU if that fails or MVS_METAL=0 says so
+saved_metal = pipeline.mvs_metal
+pipeline.mvs_metal = lambda: True
+try:
+    runs, _, dlog = dense_cmds(None, cuda_dir=False)
+    assert [r[0] for r in runs] == ["DensifyPointCloud"] and runs[0][-2:] == ["--gpu-device", "-1"], runs
+    assert any("using the GPU (Metal)" in l for l in dlog), dlog
+    os.environ["MVS_METAL"] = "0"
+    runs, _, dlog = dense_cmds(None, cuda_dir=False)
+    assert len(runs) == 1 and runs[0][-2:] == ["--gpu-device", "cpu"] and any("MVS_METAL=0" in l for l in dlog), (runs, dlog)
+    del os.environ["MVS_METAL"]
+    with tempfile.TemporaryDirectory() as td:
+        made, dlog = [], []
+
+        def fake(cmd, cwd, log, watch=None):
+            made.append(cmd)
+            if cmd[-2:] == ["--gpu-device", "-1"]:
+                raise RuntimeError("DensifyPointCloud exited with -6")
+        saved_run, saved_mvs = pipeline._run, pipeline._mvs
+        pipeline._run, pipeline._mvs = fake, lambda name: name
+        try:
+            pipeline._densify(["scene.mvs"], pathlib.Path(td), dlog.append, Tracker([("dense", "dense", 1)]), True)
+        finally:
+            pipeline._run, pipeline._mvs = saved_run, saved_mvs
+        assert [c[-2:] for c in made] == [["--gpu-device", "-1"], ["--gpu-device", "cpu"]], made
+        assert any("GPU run failed" in l for l in dlog) and (pathlib.Path(td) / pipeline.FALLBACKS_FILE).exists(), dlog
+finally:
+    os.environ.pop("MVS_METAL", None)
+    pipeline.mvs_metal = saved_metal
+assert pipeline.mvs_metal() is False, "not on Linux, whatever its build takes"
+
 # OpenMVS's develop: --gpu-device for 2.4.0's --cuda-device, lids kept (--max-edge-scale 0), no packing heuristic, and
 # the Y-up turn in its GLBs' node taken back out
 saved_dev = pipeline.mvs_develop
@@ -1639,6 +1670,25 @@ for r, ident in cores.each(slow, range(20), 3):
 assert got == [i * i for i in range(20)] and most_ahead[0] <= 7, (got, most_ahead)
 assert [r for r, _ in cores.each(slow, range(4), 1)] == [0, 1, 4, 9]
 assert cores.photo_threads(0.001, most=3) <= 3 and cores.photo_threads(1e6) == 1, "the memory free bounds it"
+# a Mac's memory free, from vm_stat (no /proc there), and a limit on cores given where no container holds a job to it
+VM_STAT = """Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                               65536.
+Pages active:                            400000.
+Pages inactive:                          131072.
+Pages speculative:                        32768.
+Pages wired down:                        150000.
+Pages purgeable:                          32768.
+"Translation faults":                 123456789.
+"""
+assert cores.mac_free_gb(VM_STAT) == 4.0, cores.mac_free_gb(VM_STAT)
+assert cores.mac_free_gb("no such thing") is None
+os.environ["BOULDERMESH_CPUS"] = "1.5"
+try:
+    assert cores.cpu_budget() == min(2, cores.cpu_budget.__wrapped__()), "a limit given rounds up, and never adds cores"
+    os.environ["BOULDERMESH_CPUS"] = "many"
+    assert cores.cpu_budget() == cores.cpu_budget.__wrapped__(), "one that isn't a number is no limit"
+finally:
+    del os.environ["BOULDERMESH_CPUS"]
 print("photos side by side OK")
 # ---- threads: one a core the container is given, and for feature extraction, no more than the memory free can take
 saved = pipeline.cpu_budget, pipeline.memory_free_gb
