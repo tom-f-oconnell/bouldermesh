@@ -123,7 +123,7 @@ sent: list[dict] = []
 machine = {"mode": "work"}
 
 
-def task(kind, files, args, label, log, tracker=None, version=None, take_within=None, same=None, mem_gb=0.0):
+def task(kind, files, args, label, log, tracker=None, version=None, take_within=None, same=None, mem_gb=0.0, hold=False):
     """A machine that connects here, as a stub: what textureagain.collect() would send back of the mesh it was sent."""
     sent.append({"kind": kind, "files": sorted(files), "args": args, "label": label, "version": version, "same": same, "mem_gb": mem_gb,
                  "prio": getattr(pullwork._prio, "value", pullwork.PRIO_OWNER)})

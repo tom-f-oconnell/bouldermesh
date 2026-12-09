@@ -253,6 +253,7 @@ class Board:
         self.seen: dict[str, float] = {}
         self.takes: dict[str, set[str] | None] = {}     # what each machine last said it takes (None: all), for able()
         self._part_locks: dict[str, threading.Lock] = {}    # by job: held while a part of its results is written (part())
+        self._held: dict[str, "Job"] = {}     # by the folder task(hold=True) gave: its done job, kept till release()
         self._takes_kept: dict[str, set[str] | None] = {}   # as it said before this server started (machines.takes)
         self.asked: dict[str, dict] = {}    # what each machine last said as it asked for work (_could()), for YIELDING
         db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1208,7 +1209,7 @@ class Board:
 
     def task(self, kind: str, files: dict[str, Path], args: dict, label: str, log, tracker=None,
              version: int | None = None, take_within: float | None = None, same: dict | None = None,
-             on: str | None = None, cpu_image: str | None = None, mem_gb: float = 0.0) -> tuple[dict, Path]:
+             on: str | None = None, cpu_image: str | None = None, mem_gb: float = 0.0, hold: bool = False) -> tuple[dict, Path]:
         """Run another kind of job (remote_job.py's --task: "beta", "scale", "filter", "splat", "repack" or "texture") on
         a machine that connects here.
 
@@ -1224,9 +1225,13 @@ class Board:
             cpu_image: the image it runs in on a machine without a GPU, if not cpu_image()'s choice (which for the
                 machines' image is the slim one, without COLMAP or OpenMVS).
             mem_gb: the memory, in GB, a machine must say it has free to take it; 0: any.
+            hold: a lasting job's results are kept (it stays done, to take up again after a restart) until the caller
+                has put them in place and calls release() with the folder: a restart before then (the server killed
+                as it took them in) doesn't lose hours of a machine's work, as Vanishing Point Boulder's texture was.
 
         Returns:
-            What the job said it made, and a new folder holding its out/, which is the caller's to delete.
+            What the job said it made, and a new folder holding its out/, which is the caller's to delete (with
+            release(), if hold).
 
         Raises:
             compute.ComputeUnavailable: no machine has been in touch lately, the one doing it went quiet, or none took
@@ -1234,22 +1239,43 @@ class Board:
         """
         self.files.mkdir(parents=True, exist_ok=True)
         result, back, job = self._run(kind, files, args, label, self.files, log, tracker, version, take_within, same,
-                                      on=on, cpu_image=cpu_image, mem_gb=mem_gb)
+                                      on=on, cpu_image=cpu_image, mem_gb=mem_gb, hold=hold)
+        held = hold and job.lasting
         try:
             safe_extract(job.output, back, ("out",))
         except BaseException:
             shutil.rmtree(back, ignore_errors=True)
+            if held:
+                self._let_go(job)
             raise
         finally:
-            job.output.unlink(missing_ok=True)
+            if not held:
+                job.output.unlink(missing_ok=True)
+        if held:
+            with self.cond:
+                self._held[str(back)] = job
         return result, back
+
+    def release(self, back: Path) -> None:
+        """Done with what task(hold=True) gave in back, put in place or not: the folder deleted, and its job's results with
+        it, which are no longer kept to take up again after a restart."""
+        shutil.rmtree(back, ignore_errors=True)
+        with self.cond:
+            job = self._held.pop(str(back), None)
+        if job is not None:
+            self._let_go(job)
+
+    def _let_go(self, job: "Job") -> None:
+        self._settle(job)
+        job.output.unlink(missing_ok=True)
 
     def _run(self, kind: str, files: dict[str, Path], args: dict, label: str, near: Path, log, tracker,
              version: int | None = None, take_within: float | None = None, same: dict | None = None,
-             on: str | None = None, cpu_image: str | None = None, mem_gb: float = 0.0) -> tuple[dict, Path, "Job"]:
+             on: str | None = None, cpu_image: str | None = None, mem_gb: float = 0.0, hold: bool = False) -> tuple[dict, Path, "Job"]:
         """Hand a job to a machine and follow it until it's done: its result, a new folder in near for its results,
         and the job, whose output (a tar) is the caller's to unpack and delete. With same (reconstruct()'s), one kept
-        from before a restart is taken up instead, if made under the same."""
+        from before a restart is taken up instead, if made under the same. With hold, one that's done stays kept over
+        a restart (its caller lets go of it: task()'s release())."""
         from progress import Tracker
         tracker = tracker or Tracker([])
         job = self._reattach(kind, label, same, log) if same is not None else None
@@ -1310,7 +1336,8 @@ class Board:
                 self.jobs.pop(job.id, None)
                 if job.state not in ("done", "failed"):
                     self._ended(job, "gone")
-            self._settle(job)
+            if not (hold and job.state == "done" and job.lasting):
+                self._settle(job)
             job.input.unlink(missing_ok=True)
 
     def most_memory(self, but: str | None = None) -> float | None:

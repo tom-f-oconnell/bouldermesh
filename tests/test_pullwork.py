@@ -413,6 +413,31 @@ assert "remote_job.py /job --task texture" in run and "texture" in pullwork.LAST
 assert not board.jobs and not list((TMP / "data" / "compute" / "jobs").glob("*"))
 print("other jobs OK")
 
+# held (hold=True): what came back stays kept until released, so that a restart while it's put in place (the server
+# killed as it took in a texture, Dec 8) takes it up again rather than have it made again; released, nothing's left
+got = in_thread(board.task, "texture", files, {"version": 3, "mesh": [13, 1]}, "texture again: 0123456789ab", tex_log.append, version=37,
+                same={"rules": 3, "fingerprint": "f1"}, hold=True)
+time.sleep(0.5)
+r = subprocess.run([sys.executable, str(SCRIPT), "--server", URL, "--token", hal["token"], "--home", str(TMP / "home"), "--gpu", "none",
+                    "--tasks", ALL_TASKS + ",texture", "--once"], env={**ENV, "FAKE_JOB": textured}, capture_output=True, text=True, timeout=120)
+got["thread"].join(30)
+result, back = got["value"]
+assert (back / "out" / "scene_dense_mesh_texture.glb").is_file() and list((TMP / "data" / "compute" / "jobs").glob("*.out.tar")), "kept"
+after = pullwork.Board(board.db_path, board.files, lambda: image[0], ctl)     # the server restarted before it was put in place
+kept = [j for j in after.jobs.values() if j.label == "texture again: 0123456789ab"]
+assert len(kept) == 1 and kept[0].state == "done", [(j.label, j.state) for j in after.jobs.values()]
+again_log = []
+result2, back2 = after.task("texture", files, {"version": 3, "mesh": [13, 1]}, "texture again: 0123456789ab", again_log.append, version=37,
+                           same={"rules": 3, "fingerprint": "f1"}, hold=True)
+assert result2 == result and (back2 / "out" / "scene_dense_mesh_texture.glb").read_bytes() == b"glTF its mesh", "taken up, not made again"
+assert any("taking up job" in line for line in again_log), again_log
+after.release(back2)
+board.release(back)
+assert not back.exists() and not back2.exists() and not list((TMP / "data" / "compute" / "jobs").glob("*")), "all let go"
+assert not [j for j in pullwork.Board(board.db_path, board.files, lambda: image[0], ctl).jobs.values()
+            if j.label == "texture again: 0123456789ab"], "and not kept over another restart"
+print("held results OK")
+
 # --- --data: jobs and the models they download somewhere other than --home, remembered -----------------------------------
 got = in_thread(board.task, "beta", {"mesh/cameras.json": src / "cameras.json"}, {"why": "test"}, "beta: m2", print)
 time.sleep(0.5)

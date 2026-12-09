@@ -17533,14 +17533,14 @@ def run_texture_remote(mid: str) -> bool:
         log(f"-- {time.strftime('%Y-%m-%d %H:%M')}: texturing again, on a machine: {sum(k.startswith('photos/') for k in files)} placed photos")
         with pullwork.priority(pullwork.PRIO_BACKFILL if st.get("low") else pullwork.PRIO_OWNER):
             _, back = MACHINES.task("texture", files, args, f"texture again: {mid}", log, tracker=_TextureProgress(st), version=TEXTURE_SCRIPT,
-                                    same=machine_identity("texture", files, args, pipeline.TEXTURE_VERSION), mem_gb=need)
+                                    same=machine_identity("texture", files, args, pipeline.TEXTURE_VERSION), mem_gb=need, hold=True)
         try:
             if texrepack.stamp(glb) != stamp:
                 raise RuntimeError("its mesh changed while it was textured again (its textures packed tighter?), so what came back wasn't used")
             new, order = textureagain.checked(mesh_dir, back / "out")
             textured_again(mid, new, back / "out" / textureagain.TEXTURE_FILE, log, order)
-        finally:
-            shutil.rmtree(back, ignore_errors=True)
+        finally:     # kept till here: a restart before it's in place takes it up again (the job's held), not texturing it again
+            MACHINES.release(back)
         st.update(status="done", step=None, frac=1.0, error=None, finished=time.time())
     except compute.ComputeUnavailable as e:     # no machine, or (PhotosAway) its photos are in the backup, asked for back
         log(f"waiting: {e}")
