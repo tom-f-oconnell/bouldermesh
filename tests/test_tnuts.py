@@ -126,4 +126,25 @@ assert tnuts.ringed(np.where(rr < 5, 30, 110).astype(np.uint8), 100, 100, 5) == 
 # several captures' finds as one
 m = tnuts.merged([{"p": [0, 0, 0], "views": 2, "d_mm": 10}, {"p": [0.005, 0, 0], "views": 3, "d_mm": 12}, {"p": [0.1, 0, 0], "views": 2, "d_mm": 11}])
 assert len(m) == 2 and m[0]["views"] == 5 and abs(m[0]["p"][0] - 0.003) < 1e-6, m
+# a photo's spots kept (SPOTS_CACHE): the same as found afresh, and found again only when the photo changes
+import os  # noqa: E402
+import time  # noqa: E402
+
+from PIL import Image  # noqa: E402
+spot_dir = pathlib.Path(tempfile.mkdtemp())
+pic = np.full((300, 400), 120, np.uint8)
+yy, xx = np.mgrid[:300, :400]
+pic[(yy - 150) ** 2 + (xx - 200) ** 2 < 36] = 30
+Image.fromarray(pic).save(spot_dir / "p.png")
+fresh = tnuts.spots(pic)
+tnuts.SPOTS_CACHE = spot_dir / "kept"
+first, again = tnuts.photo_spots(spot_dir / "p.png"), tnuts.photo_spots(spot_dir / "p.png")
+assert np.array_equal(first[0], fresh) and np.array_equal(again[0], fresh) and again[1] == (300, 400) and len(fresh)
+assert len(list((spot_dir / "kept").iterdir())) == 1
+pic[(yy - 50) ** 2 + (xx - 50) ** 2 < 36] = 30
+Image.fromarray(pic).save(spot_dir / "p.png")
+os.utime(spot_dir / "p.png", ns=(time.time_ns() + 10**9,) * 2)
+assert len(tnuts.photo_spots(spot_dir / "p.png")[0]) > len(fresh), "a changed photo's found again"
+assert tnuts.photo_spots(spot_dir / "none.png") is None
+tnuts.SPOTS_CACHE = None
 print("ok")

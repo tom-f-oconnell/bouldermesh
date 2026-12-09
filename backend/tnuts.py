@@ -55,6 +55,53 @@ SPOT_PX_LEAST = 4.5     # and near enough that a T-nut is this many pixels acros
 TNUT_MM = 10.0          # a T-nut's hole, for that
 
 
+SPOTS_CACHE = None      # a folder for each photo's spots() (Path), kept by the server: a gym made again (each capture
+                        # added, or asked for) finds them again in every photo of every capture, 1-2 s each
+
+
+def _spots_key() -> str:
+    """What spots() finds depends on: its code and the constants it reads."""
+    import hashlib
+    import inspect
+    made = (inspect.getsource(spots), SIGMAS, GROW, DARK_LEAST, ROUND_MOST, ACROSS, SPOTS_MOST)
+    return hashlib.sha1(repr(made).encode()).hexdigest()[:12]
+
+
+def photo_spots(path):
+    """spots() of a photo, in grey, with its size: (S, (h, w)), from SPOTS_CACHE where it was found before (the same
+    file, size and time, and code); None where the photo can't be read."""
+    np = _np()
+    import hashlib
+    from pathlib import Path
+    path = Path(path)
+    kept = None
+    try:
+        st = path.stat()
+        if SPOTS_CACHE is not None:
+            name = hashlib.sha1(f"{_spots_key()}|{path.resolve()}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:24]
+            kept = Path(SPOTS_CACHE) / f"{name}.npz"
+            with np.load(kept) as z:
+                return z["S"], tuple(int(x) for x in z["shape"])
+    except (OSError, ValueError, KeyError):
+        pass
+    from PIL import Image
+    try:
+        with Image.open(path) as im:
+            gray = np.asarray(im.convert("L"))
+    except (OSError, ValueError):
+        return None
+    S = spots(gray)
+    if kept is not None:
+        try:
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            tmp = kept.with_suffix(".tmp.npz")
+            np.savez(tmp, S=S, shape=np.asarray(gray.shape[:2]))
+            tmp.replace(kept)
+        except OSError:
+            pass
+    return S, gray.shape[:2]
+
+
 def _np():
     import numpy as np
     return np
@@ -107,14 +154,20 @@ def spots(gray, sigmas=SIGMAS, most: int = SPOTS_MOST):
     # one spot at each place: the darkest of those within its size, at whatever scale
     keep = []
     taken = np.zeros(len(S), bool)
+    try:    # only those near each kept one looked at: every spot was, for each, ~6 s a photo (gym tests timed out, Dec 8)
+        from scipy.spatial import cKDTree
+        tree, reach = cKDTree(S[:, :2]), 0.6 * ACROSS * float(S[:, 2].max()) * 1.001 + 1e-6
+    except ImportError:
+        tree = None
     for i in range(len(S)):
         if taken[i]:
             continue
         keep.append(i)
         if len(keep) >= most:
             break
-        near = np.hypot(S[:, 0] - S[i, 0], S[:, 1] - S[i, 1]) < 0.6 * ACROSS * np.maximum(S[:, 2], S[i, 2])     # within its edge
-        taken |= near
+        j = np.asarray(tree.query_ball_point(S[i, :2], reach), np.int64) if tree is not None else slice(None)
+        near = np.hypot(S[j, 0] - S[i, 0], S[j, 1] - S[i, 1]) < 0.6 * ACROSS * np.maximum(S[j, 2], S[i, 2])     # within its edge
+        taken[j] |= near
     return S[keep]
 
 
@@ -297,14 +350,13 @@ def find(panels: list, holds: list, cams: list[dict], photos, own: int | None = 
             pieces.append(_Piece(h, pan.point(h.V[:, 0] + h.at[0], h.V[:, 1] + h.at[1], h.V[:, 2]), np.asarray(h.F)))
     wall_spots, hold_spots = [], {h.id: [] for h in holds}
     for ci, cam in enumerate(usable):
-        try:
-            with Image.open(Path(photos) / cam["name"]) as im:
-                gray = np.asarray(im.convert("L"))
-        except (OSError, ValueError):
+        got = photo_spots(Path(photos) / cam["name"])
+        if got is None:
             continue
-        if abs(gray.shape[1] - cam["w"]) > 2 or abs(gray.shape[0] - cam["h"]) > 2:
+        S, (gh, gw) = got
+        if abs(gw - cam["w"]) > 2 or abs(gh - cam["h"]) > 2:
             continue
-        S = spots(gray)
+        gray = None     # read only if a spot's ring is to be looked at (ringed())
         if not len(S):
             continue
         d = _rays(cam, S)
@@ -345,6 +397,9 @@ def find(panels: list, holds: list, cams: list[dict], photos, own: int | None = 
             lu, lv, lz = pan.coords(c + on_hold[k] * d[k])
             dm = size_px[k] * on_hold[k] / cam["fx"] * 1000 / math.sqrt(max(0.3, float(-(d[k] @ pan.n))))
             if HOLE_MM[0] <= dm <= HOLE_MM[1]:
+                if gray is None:
+                    with Image.open(Path(photos) / cam["name"]) as im:
+                        gray = np.asarray(im.convert("L"))
                 rim = ringed(gray, S[k, 0], S[k, 1], size_px[k] / 2)
                 hold_spots[h.id].append((lu - h.at[0], lv - h.at[1], lz, dm, ci, S[k, 3], float(rim > 0)))
         walled = np.flatnonzero(~held & (which >= 0))

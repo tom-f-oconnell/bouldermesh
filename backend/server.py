@@ -3351,6 +3351,7 @@ def pack_progress() -> dict:
 # ------------------------------------------------------------------ which way meshes face, and those nearby (heading.py)
 NEARBY_MOST = 40                  # the most meshes Nearby lists, nearest first
 TERRAIN = DATA / "cache" / "terrain"    # squares of elevation around meshes (terrain.py)
+gyms_mod.tnuts_mod.SPOTS_CACHE = DATA / "cache" / "tnut-spots"     # each gym photo's dark spots, found again at every remake
 NEARBY_RADIUS = (5.0, 1000.0)     # the radius it may be asked for, in metres
 
 
