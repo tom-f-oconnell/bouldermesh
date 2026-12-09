@@ -457,6 +457,35 @@ def mvs_version() -> tuple[int, int] | None:
     return (int(m[1]), int(m[2])) if m else None
 
 
+def limbs_for_texturing(work: Path, images: Path, masks: Path | None, model: Path, dense: Path, mask_args: list[str], log) -> int | None:
+    """Climbers' limbs, feet and hands, which the people masker misses, taken out of the undistorted photos' masks
+    (dense/images/<stem>.mask.png) for texturing alone, as texturing again does (limbmask.py): their poses found
+    (scale.find_poses(), in work/poses/poses.json) in the placed photos with people. Without it a mesh was textured
+    again for them once its size was found (Vanishing Point Boulder: 112 min more of a GPU machine, Dec 2026). The
+    limbmask.VERSION used, or None where they weren't (no masks, no pose model, or it failed: never fails texturing)."""
+    if not mask_args or not masks or not masks.is_dir() or os.environ.get("LIMB_MASKS", "1") == "0":
+        return None
+    try:
+        import limbmask
+        import scale
+        if not scale.available():
+            return None
+        d = work / "poses"
+        d.mkdir(exist_ok=True)
+        cams = orientation.read_cameras(model)
+        (d / "cameras.json").write_text(json.dumps([{"name": c["name"]} for c in cams]))
+        scale.find_poses(d, images, masks, log)
+        n = limbmask.combine(masks, d / limbmask.FILE, work / "masks-limbs")
+        if n:
+            occlusion.warp_masks(work / "masks-limbs", cams, orientation.read_cameras(dense / "sparse"), dense / "images",
+                                 lambda f: f"{f.stem}.mask.png", log)
+        log(f"limbs: {n} photos' masks take more of their people in, for texturing")
+        return limbmask.VERSION
+    except Exception as e:  # noqa: BLE001 - textured with the masker's alone, and again later for them (limbs_check())
+        log(f"limbs: not masked for texturing ({type(e).__name__}: {e})")
+        return None
+
+
 def texture_record(images: Path, mask_args: list[str], limbs: int | None = None) -> dict:
     """How a mesh was textured, for its pipeline record: TEXTURE_VERSION, whether people and text were masked (text
     if textmask.add_to_masks() ran over these photos: its shares beside them), how many of the photos it was
@@ -2415,6 +2444,7 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
     if tex:
         log("== OpenMVS: texture mesh")
         tracker.update("texture")
+        limbs = limbs_for_texturing(work, images, masks, model, dense, mask_args, log)
         mask_args = textmask.for_texturing(dense / "images", mask_args, log)
         mask_args = skymask.for_texturing(dense / "images", mask_args, log)
         try:
@@ -2436,7 +2466,9 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
                 plain_glb(glb)
                 out_dir.mkdir(parents=True, exist_ok=True)
                 keep_orientation()
-                write_record(work, out_dir, texture_record(dense / "images", mask_args))
+                write_record(work, out_dir, texture_record(dense / "images", mask_args, limbs))
+                if limbs:       # what scale.py would look for again, kept beside the mesh
+                    shutil.copyfile(work / "poses" / "poses.json", out_dir / "poses.json")
                 for f in work.glob("scene_dense_mesh_texture_*"):
                     shutil.copyfile(f, out_dir / f.name)
                 return Path(shutil.copyfile(glb, out_dir / "mesh.glb"))

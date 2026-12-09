@@ -84,6 +84,58 @@ def stamp(glb: Path) -> list[int]:
     return [s.st_size, s.st_mtime_ns]
 
 
+_COMP = {5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4}
+_NCOMP = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
+
+
+def shape_stamp(glb: Path) -> str | None:
+    """A hash of a GLB's shape alone: each primitive's positions and faces, in order, read in pieces from its BIN chunk
+    (its textures, texture coordinates and file aside). Repacking keeps it (as install() checks by their counts), so
+    work on the shape done meanwhile (texturing again, a cleanup) still fits; regrouping puts faces in another order,
+    and changes it. None where it can't be told (buffers outside the BIN chunk, or another layout)."""
+    import hashlib
+    import struct
+    import numpy as np
+    h = hashlib.sha1()
+    with open(glb, "rb") as f:
+        magic, _, _ = struct.unpack("<III", f.read(12))
+        n, kind = struct.unpack("<II", f.read(8))
+        if magic != 0x46546C67 or kind != 0x4E4F534A:
+            return None
+        j = glbjson.load(f, n)
+        f.seek(20 + n)
+        head = f.read(8)
+        if len(head) < 8 or any(b.get("uri") for b in j.get("buffers", [])):
+            return None
+        at = 20 + n + 8
+        for m in j.get("meshes", []):
+            for p in m.get("primitives", []):
+                for key in (p.get("attributes", {}).get("POSITION"), p.get("indices")):
+                    if key is None:
+                        return None
+                    acc = j["accessors"][key]
+                    view = j["bufferViews"][acc["bufferView"]]
+                    elem = _COMP[acc["componentType"]] * _NCOMP[acc["type"]]
+                    start, count = at + view.get("byteOffset", 0) + acc.get("byteOffset", 0), acc["count"]
+                    stride = view.get("byteStride") or elem
+                    h.update(f"{acc['componentType']}{acc['type']}{count}".encode())
+                    if stride == elem:
+                        f.seek(start)
+                        left = count * elem
+                        while left > 0:
+                            got = f.read(min(left, 16 * 2**20))
+                            if not got:
+                                return None
+                            h.update(got)
+                            left -= len(got)
+                    else:       # interleaved: its rows, read as a strided view of the file
+                        mm = np.memmap(glb, np.uint8, "r", start, (count - 1) * stride + elem)
+                        for i in range(0, count, 1 << 20):
+                            rows = np.lib.stride_tricks.as_strided(mm[i * stride:], (min(1 << 20, count - i), elem), (stride, 1))
+                            h.update(np.ascontiguousarray(rows).tobytes())
+    return h.hexdigest()[:20]
+
+
 def packed(mesh_dir: Path) -> dict | None:
     """Whether a mesh's textures have been packed tighter: install()'s record, if it's for its mesh.glb as it is now
     (texturing it again replaces that), or, for a mesh packed by hand before that record was kept (the 32 biggest, on

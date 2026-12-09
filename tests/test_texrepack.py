@@ -102,6 +102,8 @@ with tempfile.TemporaryDirectory() as td:
         assert not t0["kept"] and t0["pad"] == 2 and t0["corners_off"] <= texrepack.BLEED and t0["now"][0] * t0["now"][1] < 0.25 * S * S, t0
         assert t0["pixels_of_two_patches"] == 0 and t0["middles_off"] == 0 and t0["patches"] == 36, t0
         assert t1["kept"] and t1["now"] == [64, 64], "a texture that's no smaller packed is kept as it was"
+        # its shape alone unchanged: what was worked out on it meanwhile (a cleanup, texturing again) still fits
+        assert texrepack.shape_stamp(out / "mesh.glb") == texrepack.shape_stamp(d / "mesh.glb") is not None
         assert len(rec["textures"]) == 2 and rec["share"] < 0.3 and len(lines) == 2, (rec, lines)
         assert sorted(p.name for p in out.iterdir()) == ["mesh.glb", "tex_0-tight.png", "tex_1.png", "texrepack.json"]
         assert json.loads((out / "texrepack.json").read_text()) == rec
@@ -244,6 +246,7 @@ with tempfile.TemporaryDirectory() as td:
     assert all(max(r["now"]) <= 2 * texrepack.REGION_SIDE for r in rec["textures"]), "the patch of no size kept inside"
     j, bufs = meshclean._read_glb(d / "out" / "mesh.glb")
     P1, I1, counts = meshclean._geometry(j, bufs)
+    assert texrepack.shape_stamp(d / "out" / "mesh.glb") != texrepack.shape_stamp(d / "mesh.glb"), "grouped: faces in another order"
     order = np.frombuffer((d / "out" / texrepack.ORDER_FILE).read_bytes(), "<u4").astype(np.int64)
     assert sorted(order) == list(range(len(I0))) and np.array_equal(P1[I1], P0[I0[order]]), "the same faces, in another order"
     assert [p["material"] for p in j["meshes"][0]["primitives"]] == list(range(rec["grouped"])) and len(j["buffers"]) == 1

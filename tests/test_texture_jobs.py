@@ -150,10 +150,13 @@ def task(kind, files, args, label, log, tracker=None, version=None, take_within=
         picture(out / TEX, 200)
     if machine["mode"] != "norecord":
         (out / textureagain.TEXTURE_FILE).write_text(json.dumps({"version": pipeline.TEXTURE_VERSION, "masked": True, "sharp": [2, 2]}))
-    if machine["mode"] == "changed":       # its textures were packed tighter meanwhile, say
+    if machine["mode"] in ("changed", "reshaped"):   # its textures were packed tighter meanwhile, or its shape changed
         glb = files["mesh/mesh.glb"]
-        write_glb(glb, SQUARE, [[0, 1, 2], [1, 3, 2]])
         machine["changes"] = machine.get("changes", 0) + 1
+        if machine["mode"] == "reshaped":
+            write_glb(glb, SQUARE, [[0, 1, 2], [1, 3, 2]] + [[0, 3, 2]] * machine["changes"])
+        else:       # the same shape, written anew
+            glb.write_bytes(glb.read_bytes())
         os.utime(glb, ns=(machine["changes"], machine["changes"]))
     return {"mesh": "", "files": sorted(f.name for f in out.iterdir())}, out.parent
 
@@ -229,21 +232,36 @@ print("an untextured mesh textured OK")
 
 # ---- what comes back that isn't the mesh textured again: refused, the mesh left as it was
 for mode, why in (("moved", "aren't the mesh's own"), ("notpicture", "isn't a picture"), ("extra", "isn't a mesh and its textures"),
-                  ("norecord", "can't be read"), ("changed", "its mesh changed"), ("fail", "TextureMesh exited")):
+                  ("norecord", "can't be read"), ("reshaped", "its mesh changed"), ("fail", "TextureMesh exited")):
     mid = f"b{len(sent):011d}"
     d = mesh(mid)
     before = (d / "mesh.glb").read_bytes()
     machine["mode"] = mode
-    for _ in range(server.TEXTURE_CHANGED_TRIES if mode == "changed" else 0):      # textured again from it as it is now
-        assert server.run_texture_remote(mid) is True, mode
+    for _ in range(server.TEXTURE_CHANGED_TRIES if mode == "reshaped" else 0):      # textured again from it as it is now
+        assert server.run_texture_remote(mid) is True, (mode, server._texture_again_state[mid], (d / "texture-again.log").read_text()[-400:])
         assert server._texture_again_state[mid]["status"] == "queued" and "textured again from it as it is now" in (d / "texture-again.log").read_text()
     assert server.run_texture_remote(mid) is False, mode
     st = server._texture_again_state[mid]
     assert st["status"] == "failed" and why in st["error"], (mode, st)
     assert not (d / "texture-before").exists() and Image.open(d / TEX).getpixel((0, 0)) == (40, 40, 40), mode
-    assert mode == "changed" or (d / "mesh.glb").read_bytes() == before, mode
+    assert mode == "reshaped" or (d / "mesh.glb").read_bytes() == before, mode
     assert meshinputs.load(d)["texture"] == {"version": 1} and "FAILED" in (d / "texture-again.log").read_text(), mode
 assert packs == ["aaaaaaaaaaaa"], "nothing else changed"
+# its textures being packed tighter on a machine: waits for that, nothing sent
+mid = "c00000000001"
+d = mesh(mid)
+n = len(sent)
+server._repack_busy.add(mid)
+server._repack_state[mid] = {"status": "running"}
+assert server.run_texture_remote(mid) is True and len(sent) == n and "being packed tighter" in (d / "texture-again.log").read_text()
+server._repack_busy.discard(mid)
+# only its textures changed meanwhile (packed tighter): what came back still fits, and is put in place
+mid = f"b{len(sent):011d}"
+d = mesh(mid)
+machine["mode"] = "changed"
+assert server.run_texture_remote(mid) is False and server._texture_again_state[mid]["status"] == "done", server._texture_again_state[mid]
+assert "but not its shape: what came back still fits" in (d / "texture-again.log").read_text()
+del packs[1:]
 machine["mode"] = "work"
 print("refusing what isn't it OK")
 

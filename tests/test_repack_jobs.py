@@ -141,7 +141,14 @@ n = len(sent)
 server._texturing_again.add("bbbbbbbbbbbb")      # its textures to be made anew: waits for that, nothing sent
 assert server.run_repack("bbbbbbbbbbbb") is True and len(sent) == n and server._repack_state["bbbbbbbbbbbb"]["status"] == "waiting for its texturing"
 assert server.run_repack("bbbbbbbbbbbb") is True and (small / "texrepack.log").read_text().count("waiting while it's textured again") == 1
+# one of a tier's, which may wait days for a machine: not waited for until a machine has it
+server._texture_again_state["bbbbbbbbbbbb"] = {"low": True, "status": "waiting for a machine"}
+assert not server.texturing_soon("bbbbbbbbbbbb")
+server._texture_again_state["bbbbbbbbbbbb"].update(machine="hal-2")
+assert server.texturing_soon("bbbbbbbbbbbb")
+server._texture_again_state.pop("bbbbbbbbbbbb")
 server._texturing_again.discard("bbbbbbbbbbbb")
+assert not server.texturing_soon("bbbbbbbbbbbb")
 machine["mode"] = "away"
 assert server.run_repack("bbbbbbbbbbbb") is True and server._repack_state["bbbbbbbbbbbb"]["status"] == "queued"
 assert not (small / "texture-before").exists()

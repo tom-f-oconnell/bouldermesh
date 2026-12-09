@@ -134,6 +134,7 @@ import pipeline  # noqa: E402
 import proxy_ranges  # noqa: E402
 import pullwork  # noqa: E402
 import redolog  # noqa: E402
+import failmemo  # noqa: E402
 import ground as ground_mod  # noqa: E402
 import splat as splat_mod  # noqa: E402
 import bowl as bowl_mod  # noqa: E402
@@ -2381,7 +2382,7 @@ def run_clean(key: str) -> bool:
         log(f"-- {time.strftime('%Y-%m-%d %H:%M')}: its hand edit ({pending.get('op')}) dropped: it has no cleanup now")
         _clean_unpend(d)
         return False
-    stamp = texrepack.stamp(glb)
+    stamp, shape = texrepack.stamp(glb), texrepack.shape_stamp(glb)
     files = {"mesh/mesh.glb": glb}
     args = {"op": "clean", "mesh": stamp}
     if pending:
@@ -2412,7 +2413,9 @@ def run_clean(key: str) -> bool:
         raise
     try:
         with _cleanup_lock:
-            if texrepack.stamp(glb) != stamp:
+            if texrepack.stamp(glb) != stamp and shape and texrepack.shape_stamp(glb) == shape:
+                log("its textures were changed meanwhile (packed tighter?), but not its shape: what came back still fits")
+            elif texrepack.stamp(glb) != stamp:
                 redone("clean", f"stray pieces: {mid}", "its mesh changed meanwhile")
                 if not pending and not mending:     # still wanted: from the mesh as it is now
                     log("its mesh changed meanwhile, so what came back wasn't used: worked out again from it as it is now")
@@ -2716,7 +2719,7 @@ def shrunk_texture(path: Path, side: int, make: bool = True) -> Path | None:
 _packs: "queue.PriorityQueue[tuple[int, float, str]]" = queue.PriorityQueue()
 _pack_lock = threading.Lock()
 _packing: dict[str, int] = {}          # meshes queued, and how soon: 0 asked for by a viewer or new, 1 catching up
-_pack_failed: dict[str, list] = {}     # meshes whose packing failed, and the version of the GLB that failed
+_pack_failed = failmemo.Failed(DATA / "failed-copies.json", glbpack.VERSION)    # meshes whose packing failed, and the version of the GLB that failed
 _pack_now: dict[str, float] = {}       # the meshes being packed now, and since when
 
 
@@ -2932,8 +2935,9 @@ def pack_worker() -> None:
         with _pack_lock:
             if mid in _pack_now or _packing.pop(mid, None) is None:
                 continue     # queued again sooner, and done then
-            if soon and mid in _repack_busy:
-                continue     # its textures are to be packed tighter, which replaces them: queued again after (repack_worker())
+            if soon and (mid in _repack_busy or texturing_soon(mid)):
+                continue     # its textures are to be packed tighter or made anew, which replaces them: queued again after
+                             # (repack_worker(), texture_again_worker())
             _pack_now[mid] = began = time.time()
         use_processing_cores()
         ok = None       # nothing to make
@@ -2974,7 +2978,7 @@ BAKE_WAIT = 1800        # seconds before trying again, when no machine could tak
 _bakes: "queue.PriorityQueue[tuple[int, float, str]]" = queue.PriorityQueue()
 _bake_busy: set[str] = set()
 _bake_now: dict[str, float] = {}
-_bake_failed: dict[str, list] = {}  # meshes whose baking failed, and the version of the GLB it failed for
+_bake_failed = failmemo.Failed(DATA / "failed-bake.json", copybake.BAKE)     # meshes whose baking failed, and the version of the GLB it failed for
 
 
 def bake_wanted(mid: str) -> tuple[Path, dict[str, int]] | None:
@@ -2986,7 +2990,8 @@ def bake_wanted(mid: str) -> tuple[Path, dict[str, int]] | None:
     mode = texture_mode(mid, m["source"])
     src = viewer_glb(mid, mode, m["filename"]) if mode != "hidden" else None
     rec = glbpack.record(src) if src else None
-    if not rec or not glbpack.made_for(rec, settings().get("viewer.preview_faces")) or _bake_failed.get(mid) == glbpack.stamp(src):
+    if not rec or not glbpack.made_for(rec, settings().get("viewer.preview_faces")) or _bake_failed.get(mid) == glbpack.stamp(src) \
+            or texturing_soon(mid):
         return None
     wants = copybake.stalled(rec)
     return (src, wants) if wants else None
@@ -3133,7 +3138,7 @@ TILES_WAIT = 1800       # seconds before trying again, when no machine could tak
 _tiles_q: "queue.PriorityQueue[tuple[int, float, str]]" = queue.PriorityQueue()
 _tiles_busy: set[str] = set()
 _tiles_now: dict[str, float] = {}
-_tiles_failed: dict[str, list] = {}     # meshes whose tiles failed, and the version of the GLB they failed for
+_tiles_failed = failmemo.Failed(DATA / "failed-tiles.json", tiles_mod.TILES)    # meshes whose tiles failed, and the version of the GLB they failed for
 
 
 def tiles_wanted(mid: str) -> Path | None:
@@ -3144,7 +3149,7 @@ def tiles_wanted(mid: str) -> Path | None:
         return None
     mode = texture_mode(mid, m["source"])
     src = viewer_glb(mid, mode, m["filename"]) if mode != "hidden" else None
-    if not src or mid in _repack_busy or _tiles_failed.get(mid) == glbpack.stamp(src):
+    if not src or mid in _repack_busy or texturing_soon(mid) or _tiles_failed.get(mid) == glbpack.stamp(src):
         return None
     return src if tiles_mod.wanted(src) and not tiles_mod.current(src) else None
 
@@ -15363,7 +15368,7 @@ PRIO_GROUPING = pullwork.PRIO_BACKFILL - .4     # a machine's grouping of a mesh
                                                 # (bodies are PRIO_BODY), after the site's A/B tests (PRIO_TEST)
 _repack_rank: dict[str, tuple[int, int]] = {}   # mesh: its place in _repacks (repack_rank())
 _repack_busy: set[str] = set()
-_repack_failed: dict[str, list] = {}    # mesh: its mesh.glb's stamp when packing it failed, not tried again by itself until it changes
+_repack_failed = failmemo.Failed(DATA / "failed-repack.json", texrepack.VERSION)  # mesh: its mesh.glb's stamp when packing it failed, not tried again by itself until it changes
 # each mesh asked to be packed since the server started: {mid, name, status (queued, waiting for a machine, running, done,
 # failed), frac, why, queued, started, finished, error, share}, for the admin page
 _repack_state: dict[str, dict] = {}
@@ -15497,7 +15502,7 @@ def run_repack(mid: str) -> bool:
         if texrepack.packed(mesh_dir):
             st.update(status="done", frac=1.0, error=None, finished=time.time())
             return False
-        if mid in _texturing_again:     # its textures are to be made anew: packed once they are (textured_again())
+        if texturing_soon(mid):     # its textures are to be made anew: packed once they are (textured_again())
             if st.get("status") != "waiting for its texturing":
                 log(f"-- {time.strftime('%Y-%m-%d %H:%M')}: waiting while it's textured again, as that would undo the packing")
             st.update(status="waiting for its texturing", error=None)
@@ -17369,6 +17374,14 @@ def run_texture_again(mid: str) -> None:
 # itself: its own TextureMesh takes about 5 times a machine's (2 cores, 3.8 GB of memory: design.md, "How sharp a texture is")
 TEXTURE_SCRIPT = 37     # the oldest machines' script that textures a mesh again
 TEXTURE_WAIT = 1800     # seconds before trying again, when no machine could take it, or its photos are on their way back
+def texturing_soon(mid: str) -> bool:
+    """Whether a mesh is to be textured again soon, so that what's made from its textures (packing them tighter, copies,
+    tiles, baked copies) waits for that rather than being made twice: one asked for by name, or one of a tier's (low,
+    which may wait days for a machine) once a machine has it. Those wait till it's done (texture_again_worker())."""
+    st = _texture_again_state.get(mid) or {}
+    return mid in _texturing_again and (not st.get("low") or bool(st.get("machine")) or st.get("status") == "running")
+
+
 TEXTURE_CHANGED_TRIES = 2   # times a mesh is textured again from scratch, its mesh having changed while it was (Dec 9, 2026:
                             # Vanishing Point Boulder's 112 min on hal-2 dropped, its textures packed tighter meanwhile)
 TEXTURE_AT_ONCE = 2     # meshes handed to machines at a time
@@ -17501,6 +17514,9 @@ def texture_again_worker() -> None:
         else:
             texture_asked_drop(mid)
             TEXTURE_WORK.ended(st.get("status") == "done")
+            if st.get("status") != "done":      # what waited for it (texturing_soon()), queued again (as textured_again() does)
+                queue_pack(mid)
+                queue_tiles(mid)
 
 
 class _TextureProgress:
@@ -17566,10 +17582,14 @@ def run_texture_remote(mid: str) -> bool:
             log("not textured again: a newer mesh replaced it after it was queued with the others")    # a tier's are current ones
             st.update(status="done", step=None, frac=1.0, error=None, note="a newer mesh replaced it meanwhile: left as it was", finished=time.time())
             return False
+        if mid in _repack_busy and (_repack_state.get(mid) or {}).get("status") == "running":
+            log("waiting: its textures are being packed tighter on a machine, which this would undo")
+            st.update(status="queued", step=None, error="waiting for its textures' packing to finish")
+            return True
         need_back([pid], "texturing again")
         files = texture_again_files(mid, pid)
         glb = textureagain.source(mesh_dir)
-        stamp = texrepack.stamp(glb)
+        stamp, shape = texrepack.stamp(glb), texrepack.shape_stamp(glb)
         need = textureagain.mem_gb(textureagain.faces_count(glb))
         args = {"version": pipeline.TEXTURE_VERSION, "mesh": stamp}
         st.update(status="waiting for a machine", where="machine", machine=None, step=None, frac=0.0, started=None, error=None)
@@ -17578,7 +17598,9 @@ def run_texture_remote(mid: str) -> bool:
             _, back = MACHINES.task("texture", files, args, f"texture again: {mid}", log, tracker=_TextureProgress(st), version=TEXTURE_SCRIPT,
                                     same=machine_identity("texture", files, args, pipeline.TEXTURE_VERSION), mem_gb=need, hold=True)
         try:
-            if texrepack.stamp(glb) != stamp:
+            if texrepack.stamp(glb) != stamp and shape and texrepack.shape_stamp(glb) == shape:
+                log("its textures were changed meanwhile (packed tighter?), but not its shape: what came back still fits")
+            elif texrepack.stamp(glb) != stamp:
                 st["changed"] = st.get("changed", 0) + 1
                 redone("texture", f"texture again: {mid}", "its mesh changed meanwhile (its textures packed tighter?)")
                 if st["changed"] <= TEXTURE_CHANGED_TRIES:     # from its mesh as it is now: what was asked for still wanted

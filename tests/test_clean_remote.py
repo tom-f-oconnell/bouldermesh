@@ -97,16 +97,31 @@ meshclean.too_big = lambda path: "800 faces would need ~9 GB, and 3 GB is free" 
 # ---- its first cleanup: queued for a machine, not worked out here; put in place once back
 server.clean_mesh(MID, print)
 assert meshclean.load(d) is None and server._cleans.get_nowait() == MID and server._clean_busy == {MID}
-# its mesh changed while the machine worked (its textures packed tighter, say): worked out again from it as it is now
+# its file changed while the machine worked but not its shape (its textures packed tighter, say): what came back fits
 machine_task = task
-def changing(*a, **kw):
-    got = machine_task(*a, **kw)
-    os.utime(d / "mesh.glb", ns=(5, 5))
-    return got
-server.MACHINES.task = changing
+
+
+def changing(shape):
+    def run(*a, **kw):
+        got = machine_task(*a, **kw)
+        if shape:       # another shape: a speck more
+            write_glb(d / "mesh.glb", [sheet(20, 20, 0), sheet(1, 1, 100), sheet(1, 1, 200)])
+        os.utime(d / "mesh.glb", ns=(5, 5))
+        return got
+    return run
+
+
+server.MACHINES.task = changing(False)
+assert server.run_clean(MID) is False and meshclean.load(d) is not None
+assert "but not its shape: what came back still fits" in (d / "cleanup.log").read_text()
+for f in (meshclean.JSON_FILE, meshclean.FACES_FILE):
+    (d / f).unlink()
+# its shape changed: worked out again from it as it is now
+server.MACHINES.task = changing(True)
 assert server.run_clean(MID) is True and meshclean.load(d) is None
 assert "worked out again from it as it is now" in (d / "cleanup.log").read_text()
 server.MACHINES.task = task
+write_glb(d / "mesh.glb", [sheet(20, 20, 0), sheet(1, 1, 100)])
 del sent[:]
 assert server.run_clean(MID) is False
 s = sent[-1]
