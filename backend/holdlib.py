@@ -63,7 +63,7 @@ from pathlib import Path
 
 import gymwall
 
-VERSION = 8     # 2: the mesher's fill isn't counted as seen; 3: nor are the holes where nothing was meshed (gaps()); 4: sightings' pieces kept and merged; 5: slivers and swells aren't holds; 6: a bump stands out from the wall where it is (Level), each once across a fold, none cut short; 7: a hold's flat top isn't wall, nor is it cut from the next band of a wall that bows, and an entry an editor deleted stays what was deleted; 8: a board's bump with two of its grid's places on it is parted into as many holds, and the TB1's places between its grid's are sites
+VERSION = 9     # 2: the mesher's fill isn't counted as seen; 3: nor are the holes where nothing was meshed (gaps()); 4: sightings' pieces kept and merged; 5: slivers and swells aren't holds; 6: a bump stands out from the wall where it is (Level), each once across a fold, none cut short; 7: a hold's flat top isn't wall, nor is it cut from the next band of a wall that bows, and an entry an editor deleted stays what was deleted; 8: a board's bump with two of its grid's places on it is parted into as many holds, and the TB1's places between its grid's are sites; 9: a board's grid is bent to a mesh that bows
 FILE = "library.json"
 CELL = 0.004            # a height map's cell, metres
 H_MIN = 0.006           # a spot this far out from its panel is part of a hold: under it is the mesh's own roughness

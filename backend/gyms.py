@@ -591,7 +591,13 @@ def board_seeds(board: dict | None, panels: list, holds: list, metres_per_unit: 
         return None
     back = np.linalg.inv(np.array(got["to_board"], float).reshape(4, 4))
     spots = sites + boards_mod.grid_between(board["variant"])
-    P = (np.c_[[[x["x"] / 1000.0, x["y"] / 1000.0, 0.0] for x in spots], np.ones(len(spots))] @ back.T)[:, :3]
+    xy = np.array([[x["x"], x["y"]] for x in spots], float)
+    if got.get("bend"):     # where the fit, bent to a mesh that bows, has each site: where a hold there would be put, less what it'd be moved
+        import boardholds
+        bend, pitch = np.array(got["bend"], float), boards_mod.grid_pitch(board["variant"])
+        at = xy - boardholds.local(xy, bend[:, :2], bend[:, 2:], pitch)
+        xy = xy - boardholds.local(at, bend[:, :2], bend[:, 2:], pitch)
+    P = (np.c_[xy / 1000.0, np.zeros(len(xy)), np.ones(len(xy))] @ back.T)[:, :3]
     _, flat = board_face(panels, mine)
     seeds = {k: np.stack(panels[k].coords(P)[:2], axis=1) for k in flat}
     r = int(round(holdlib.SEED_M / holdlib.CELL))

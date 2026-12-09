@@ -4435,6 +4435,20 @@ stands out from a panel is a hold or a volume (`holdlib.cut()`).
     difference. With more holds at the in-between places than the grid's own it would be put a half pitch off both
     ways, every name wrong: not seen, and only the kickboard's or the board's edges could tell (not built).
   - A bump half way along a row or column is still at no site, and no entry.
+- *A board's grid is bent to a mesh that bows* (Dec 9, the user: "build the grid fix"). The grid is fitted rigidly,
+  and `bbd6f454b6e3`'s board bows in the mesh: in its lower right, holds were cut 5 cm and more from where the fit had
+  their sites (I4, C2, I2), past the 60 mm a hold may be off one, and the seeds for parting sat beside the holds.
+  After the rigid fit each hold is moved by what the holds round it are off their sites (`boardholds.local()`: a mean
+  weighted by nearness, a pitch and a half or so wide, less where few are near), and sites are told again from
+  there, up to four times as holds further out come within reach. `gyms.board_seeds()` puts the seeds where the
+  bent fit has the sites. The replay's three captures: 657 holds at a site (649), 16 bumps over 10 cm in radius
+  (17), the kept and deleted entries as before; the gain is small because few holds were out of reach. A made-up
+  board drifting 11 cm off an even grid at one corner is named whole; at 13 cm its corner hold was missed.
+- *Holds the mesh has no surface for can't be cut* (looked into Dec 9). `bbd6f454b6e3` has about 11 real holds in its
+  top rows (A16 to B18, E16 to F17, D.5 15.5, E.5 16.5) with no vertex of the full 8M-face mesh within 5 cm: 2 to 6
+  photos see each, 2 to 4 of them within 2 m, against 22 to 45 for holds mid-board, and the dense step keeps a point
+  three depth maps agree on. Cleanup (0.02% of faces hidden) and the simplified look-over copy aren't the cause. It
+  wants a pass of close photos along the top rows.
 
   The Post's three TB1 captures looked over again on a copy of the live libraries (Dec 9), against the 94 entries
   the user had deleted and the 64 kept:

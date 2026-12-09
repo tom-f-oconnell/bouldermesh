@@ -203,6 +203,20 @@ tgb = boardholds.identify_grid(trb, TB1, 11, 18, boards.grid_pitch("tb1-full"), 
 said_b, truth_b = {h["hold"]: h["id"] for h in tgb["holds"]}, {h["id"]: h["truth"] for h in trb["holds"]}
 assert tgb["ok"] and tgb["rows_by"] == "kickboard" and said_b == truth_b, (tgb.get("why"), {k: (said_b.get(k), v) for k, v in truth_b.items() if said_b.get(k) != v})
 assert {h["hold"]: h["id"] for h in boardholds.identify_grid(tr, TB1, 11, 18, boards.grid_pitch("tb1-full"), kick=True, between=TBB)["holds"]} == truth
+# a mesh that bows: its holds drift up to 11 cm off an even grid towards one corner, further than a hold may be from its
+# site; each is moved by what the holds round it are off theirs, and all are named
+every = {**tsite, **{x["id"]: x for x in TBB}}
+bowed = {k: {**x, "x": x["x"] + 110.0 * ((x["x"] + 1016) / 2032) * (1 - x["y"] / 3454) ** 2, "y": x["y"] - 75.0 * ((x["x"] + 1016) / 2032) ** 2 * (1 - x["y"] / 3454)}
+         for k, x in every.items()}
+wname = [x["id"] for x in TB1 if (x["col"] + x["row"]) % 2 == 0] + [x["id"] for x in TBB if (x["col"] + x["row"]) % 3 == 0]
+trw = moon(wname, 1.0, "F", bowed)
+trw["panels"].append(tr["panels"][-1])
+tgw_ = boardholds.identify_grid(trw, TB1, 11, 18, boards.grid_pitch("tb1-full"), kick=True, between=TBB)
+said_w, truth_w = {h["hold"]: h["id"] for h in tgw_["holds"]}, {h["id"]: h["truth"] for h in trw["holds"]}
+assert tgw_["ok"] and said_w == truth_w, (tgw_.get("why"), len(said_w), len(truth_w), {k: (said_w.get(k), v) for k, v in truth_w.items() if said_w.get(k) != v})
+assert tgw_["rms_mm"] > 20 > 8 > tgw_["bent_mm"], (tgw_["rms_mm"], tgw_["bent_mm"])
+flat_pull = boardholds.local([[0.0, 0.0]], np.zeros((0, 2)), np.zeros((0, 2)), 203.2)
+assert not flat_pull.any() and abs(boardholds.local([[0.0, 0.0]], [[10.0, 0.0]], [[30.0, 0.0]], 203.2)[0, 0] - 20.0) < 0.1, "one neighbour alone moves it by two thirds"
 # a kicker that runs on under the walls beside the board, taller there: it's the board's kickboard where it's under its holds
 import gymwall  # noqa: E402
 cell = gymwall.CELL

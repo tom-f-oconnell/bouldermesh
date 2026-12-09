@@ -25,7 +25,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-VERSION = 3             # captures identified by an older identify() are identified again (2: the TB1 by its grid; 3: its sites between the grid's)
+VERSION = 4             # captures identified by an older identify() are identified again (2: the TB1 by its grid; 3: its sites between the grid's; 4: bent to a bowed mesh)
 PHOTOS_MOST = 8         # photos lined up with the layout, at most: the ones that show most of the holds, spread out
 SEEN_LEAST = 5          # a photo is tried only if the mesh's cameras put this many of the holds in it
 MATCH_MM = 50.0         # a hold is the layout's hold within this of where it's put (the lattice's sites are 141 mm apart)
@@ -64,6 +64,18 @@ def _nearest(B, xy, most: float) -> dict[int, tuple[int, float]]:
             out[int(i)] = (int(j), float(d[i, j]))
             used.add(j)
     return out
+
+
+def local(at, src, res, pitch: float):
+    """How far off a board's rigid grid the holds round each of `at`'s points are: the mean of `res` ([n, 2], what
+    each hold at a site is off it) weighted by how near its hold (`src`, [n, 2]) is, within a pitch and a half or so,
+    and less where few are near (none: nothing). All in the board's millimetres."""
+    import numpy as np
+    at, src, res = np.atleast_2d(np.asarray(at, float)), np.asarray(src, float).reshape(-1, 2), np.asarray(res, float).reshape(-1, 2)
+    if not len(src):
+        return np.zeros_like(at)
+    w = np.exp(-((at[:, None, :] - src[None, :, :]) ** 2).sum(axis=2) / (2 * (GRID_BEND_PITCHES * pitch) ** 2))
+    return (w @ res) / (w.sum(axis=1, keepdims=True) + GRID_BEND_LEAST)
 
 
 def identify(rec: dict, cams: list[dict], photos: Path, layout: list[dict], most: int = PHOTOS_MOST) -> dict:
@@ -167,6 +179,9 @@ def identify(rec: dict, cams: list[dict], photos: Path, layout: list[dict], most
 
 GRID_ROTATE_DEG = 4.0   # the grid's turn on its panel is looked for this far either way (the mesh's up is a few degrees off at worst)
 GRID_MATCH_MM = 60.0    # a hold is the grid's site within this of where it's put
+GRID_BEND_PITCHES = 1.5 # a hold is moved by what the holds at sites within about this many pitches of it are off them
+GRID_BEND_LEAST = 0.5   # as though this much of a hold there were on its site: one neighbour alone moves it by two thirds
+GRID_BEND_TRIES = 4
 GRID_STRAY = 0.1        # of the holds on its wall, at most this share may be round the board, not on it (TB1 at The Post: 5 of 145)
 
 
@@ -237,7 +252,10 @@ def identify_grid(rec: dict, sites: list[dict], columns: int, rows: int, pitch: 
         as identify()'s, each hold's `id` and `shape` its site's name, its shape_matrix taking its library model to the
         board at its site (the turn it's set at, as no layout says it), and `grid` True; and `columns_by` ("holds" or
         "panel"), and `rows_by` ("kickboard" or "top"); and `to_board`, the mesh's metres to the board's (its grid's
-        x and y, metres, and out from it), 16 numbers, row by row.
+        x and y, metres, and out from it), 16 numbers, row by row: the rigid fit, which `rms_mm` is of. On top of it each hold is
+        moved by what the holds round it are off their sites (local(): a mesh that bows puts its far holds centimetres
+        off a rigid grid), and its site told from there: `bend`, each hold at a site as [x, y (mm, where to_board puts
+        it), dx, dy (to its site)], for local(), and `bent_mm`, how far off their sites they are then.
     """
     import numpy as np
     mpu = float(rec.get("metres_per_unit") or 0)
@@ -327,22 +345,42 @@ def identify_grid(rec: dict, sites: list[dict], columns: int, rows: int, pitch: 
         down += int(round(fold / pitch))       # the bottom row is the one at the kickboard's top
     rows_by = "kickboard" if kick and fold is not None else "top"
     rms = float(np.sqrt(np.mean([d ** 2 for _, d in matched.values()])))
+    # a mesh that bows puts its far holds centimetres off a rigid grid: each hold is moved by what the holds round it are
+    # off their sites, and the sites told again from that, a few times as holds further out come within reach
+    every = sites + list(between or [])
+    exy = np.array([[s["x"], s["y"]] for s in every], float)
+    pairs = {k: j for k, (j, _) in matched.items()}
+    for _ in range(GRID_BEND_TRIES):
+        ks = sorted(pairs)
+        src, res = B[ks], exy[[pairs[k] for k in ks]] - B[ks]
+        Bc = B + local(B, src, res, pitch)
+        got = _nearest(Bc, xy, GRID_MATCH_MM)
+        rest = [k for k in range(len(mine)) if k not in got]
+        also = _nearest(Bc[rest], exy[len(sites):], GRID_MATCH_MM) if rest and between else {}
+        new = {**{k: j for k, (j, _) in got.items()}, **{rest[i]: len(sites) + j for i, (j, _) in also.items()}}
+        if len(new) < PAIRS_LEAST or new == pairs:
+            break
+        pairs = new
+    ks = sorted(pairs)
+    src, res = B[ks], exy[[pairs[k] for k in ks]] - B[ks]
+    bend = local(B, src, res, pitch)
+    off = {k: float(np.linalg.norm(B[k] + bend[k] - exy[pairs[k]])) for k in ks}
     bx, byy = R[0, 0] * u + R[0, 1] * v, R[1, 0] * u + R[1, 1] * v
     to_board = np.eye(4)        # mesh metres to the board's, its origin where the grid's (0, 0) is
     to_board[:3, :3] = np.array([bx, byy, n])
     to_board[:3, 3] = -to_board[:3, :3] @ o + [t[0] / 1000.0, t[1] / 1000.0, 0.0]
     out = []
-    rest = [k for k in range(len(mine)) if k not in matched] if between else []
-    also = _nearest(B[rest], np.array([[s["x"], s["y"]] for s in between], float), GRID_MATCH_MM) if rest else {}
-    for h, site, d in [(mine[k], sites[j], d) for k, (j, d) in sorted(matched.items())] + [(mine[rest[i]], between[j], d) for i, (j, d) in sorted(also.items())]:
+    for k in sorted(ks, key=lambda k: (pairs[k] >= len(sites), k)):
+        h, site, d = mine[k], every[pairs[k]], off[k]
         A = np.array(h["matrix"], float).reshape(4, 4).T
         M = to_board @ np.diag([mpu, mpu, mpu, 1.0]) @ A
-        M[:3, 3] -= [site["x"] / 1000.0, site["y"] / 1000.0, 0.0]
+        M[:3, 3] -= [(site["x"] - bend[k][0]) / 1000.0, (site["y"] - bend[k][1]) / 1000.0, 0.0]
         out.append({"hold": h["id"], "lib": h.get("lib"), "id": site["id"], "shape": site["id"], "mirrored": False, "turn": None, "grid": True,
                     "off_mm": round(d, 1), "shape_matrix": [round(float(x), 6) for x in M.T.ravel()], "full": bool(h.get("full")),
                     "seen": float(h.get("seen") or 0)})
     return {**base, "ok": True, "holds": out, "rms_mm": round(rms, 1), "scale": 1.0, "columns_by": columns_by, "rows_by": rows_by, "turn_deg": round(float(deg), 2),
-            "to_board": [round(float(x), 6) for x in to_board.ravel()]}
+            "to_board": [round(float(x), 6) for x in to_board.ravel()], "bent_mm": round(float(np.sqrt(np.mean([d ** 2 for d in off.values()]))), 1),
+            "bend": [[round(float(x), 1) for x in (*a, *b)] for a, b in zip(src, res)]}
 
 
 def pool(identified: list[dict]) -> dict[str, dict]:
