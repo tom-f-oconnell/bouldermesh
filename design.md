@@ -2938,8 +2938,9 @@ services of the account's to act); a profile that starts from "deny" is the stro
 hand. The workflow checks that the fence keeps a file of the account's from being read, listed or written, and runs
 the tools' checks and a mesh inside it.
 
-Not on a Mac: splats (gsplat is CUDA's), bodies (SAM 3D Body refuses without CUDA), VGGT's rescue of photos COLMAP
-can't place (the same), and a board's holds in full detail.
+Not on a Mac: splats (gsplat is CUDA's), bodies (SAM 3D Body refuses without CUDA: its code names CUDA outright, and
+on a CPU a frame took 82 s against a GPU's 0.8 s, `experiments/samspeed`), VGGT's rescue of photos COLMAP can't place
+(it refuses too), and a board's holds in full detail.
 
 ## Scenes around meshes (`backend/splat.py`)
 

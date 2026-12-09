@@ -725,8 +725,8 @@ code that makes bodies changes: from what its frames showed when it was made (ke
 machine's CPU without its video, or with its video and the GPU where that isn't kept or no longer fits.
 
 They're made on machines with a GPU of 7 GB or more (worker script 40 on), with [SAM 3D Body](https://github.com/facebookresearch/sam-3d-body) (Meta's, under the SAM
-License). A job that sees no CUDA GPU fails, saying so, where it would otherwise run SAM on the CPU, far slower
-(`BODY_CPU=1` in the job's environment runs it there all the same). Its weights (2.8 GB) are kept on the server, in `data/cache/models/sam-3d-body/` with its `LICENSE` (not backed up), and handed out
+License). A job that sees no CUDA GPU fails, saying so: SAM's code runs on nothing else as it is, and on a CPU a frame took
+100 times a GPU's (`experiments/samspeed`). Its weights (2.8 GB) are kept on the server, in `data/cache/models/sam-3d-body/` with its `LICENSE` (not backed up), and handed out
 only to approved machines, which keep them in their models cache. Without them there, none are made, and the admin page
 says so. To put them there, from Hugging Face's `facebook/sam-3d-body-dinov3`, gated (ask for access, then `hf auth
 login`): `model.ckpt`, `model_config.yaml`, `assets/mhr_model.pt` and `LICENSE`. Each mesh keeps `body.json` (which

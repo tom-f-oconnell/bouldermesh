@@ -366,17 +366,15 @@ def go_cameras(vcams: dict) -> dict:
 
 # ---------------------------------------------------------------------------------------------- SAM 3D Body
 def sam_device(device: str | None = None) -> str:
-    """Where SAM 3D Body runs: the device asked for, else a CUDA GPU. With none it raises, as VGGT and splats do:
-    on the CPU a job's every frame would take far longer than a GPU's (not measured), with nothing to say why.
-    BODY_CPU=1 runs it there all the same."""
+    """Where SAM 3D Body runs: the device asked for, else a CUDA GPU. With none it raises, as VGGT and splats do. On
+    the CPU a frame took 82 s on 8 threads, where a GPU took 0.8 s (Dec 9, 2026, experiments/samspeed: hours a go),
+    and SAM's own code moves every frame "to cuda" whatever its model is on, so it would only fail at the first."""
     import torch
     if device:
         return device
     if torch.cuda.is_available():
         return "cuda"
-    if os.environ.get("BODY_CPU") == "1":
-        return "cpu"
-    raise RuntimeError("no CUDA GPU is visible here for SAM 3D Body: not made on the CPU instead (BODY_CPU=1 does, slowly)")
+    raise RuntimeError("no CUDA GPU is visible here for SAM 3D Body, which runs on nothing else")
 
 
 class Sam:

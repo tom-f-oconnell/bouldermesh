@@ -43,7 +43,7 @@ ALSO = {"seen": ("body", "looking")}
 # d9871ad9699e and 2d3df226633b are from before cores.py knew a Mac (Dec 9, 2026): memory free from vm_stat there, and
 # a limit on cores from BOULDERMESH_CPUS, which nothing sets on Linux, where both count as before.
 SAME: dict[str, set[str]] = {"found": {"cc9d351d820d", "faf22e56310c", "8507d4dfa441"},
-                             "body": {"5489af37a00a", "30bf379c4864", "33f4985360c9", "c62e4b415e5e", "d9871ad9699e"},
+                             "body": {"5489af37a00a", "30bf379c4864", "33f4985360c9", "c62e4b415e5e", "d9871ad9699e", "45d5e86493db"},
                              "seen": {"@@FIRST@@", "21ae8d5e4a4e", "397410434c77", "411102ed66ef", "2d3df226633b"}}
 _SKIP = ("ctx", "type_comment", "kind")
 
