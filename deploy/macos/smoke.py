@@ -57,7 +57,7 @@ def main() -> int:
         sys.path.insert(0, str(a.repo.resolve() / "worker"))
         import bouldermesh_worker
         cmd = bouldermesh_worker.fenced(cmd, read=[a.tools.resolve(), a.repo.resolve() / "backend"], write=[job])
-    steps, order, result, last, t0 = {}, [], None, None, time.time()
+    steps, order, result, last, t0, gave_up = {}, [], None, None, time.time(), []
     proc = subprocess.Popen(cmd, env=env, text=True, errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     for line in proc.stdout:
         line = line.rstrip("\n")
@@ -73,6 +73,8 @@ def main() -> int:
             continue
         if line.startswith("@@result "):
             result = json.loads(line[len("@@result "):])
+        if " failed (" in line or ": not masked for texturing (" in line:     # a step the pipeline went on without
+            gave_up.append(line.strip()[:300])
         print(line, flush=True)
     code = proc.wait()
     if last:
@@ -81,7 +83,8 @@ def main() -> int:
     read = lambda name: json.loads((out / name).read_text()) if (out / name).is_file() else None  # noqa: E731
     mesh = out / result["mesh"] if result and result.get("mesh") else None
     summary = {"photos": len(photos), "seconds": round(time.time() - t0, 1), "exit": code, "result": result, "metal": a.metal,
-               "steps": {k: round(steps[k], 1) for k in order}, "fallbacks": read("fallbacks.json"), "pipeline": read("pipeline.json"),
+               "steps": {k: round(steps[k], 1) for k in order}, "fallbacks": read("fallbacks.json"), "gave_up": gave_up,
+               "pipeline": read("pipeline.json"),
                "mesh_bytes": mesh.stat().st_size if mesh and mesh.is_file() else None,
                "files": sorted(f.name for f in out.iterdir()) if out.is_dir() else []}
     (job / "smoke.json").write_text(json.dumps(summary, indent=1))
@@ -90,7 +93,7 @@ def main() -> int:
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
             f.write(f"### A mesh from {len(photos)} photos, depth maps {'on the GPU (Metal)' if a.metal == '1' else 'on the CPU'}"
                     f"{', fenced' if a.fenced else ''}\n\n```json\n"
-                    + json.dumps({k: summary[k] for k in ("seconds", "exit", "result", "steps", "fallbacks", "mesh_bytes")}, indent=1) + "\n```\n\n")
+                    + json.dumps({k: summary[k] for k in ("seconds", "exit", "result", "steps", "fallbacks", "gave_up", "mesh_bytes")}, indent=1) + "\n```\n\n")
     for f in summary["fallbacks"] or []:
         print(f"smoke: fell back: {f}", flush=True)
     problems = []
@@ -100,6 +103,9 @@ def main() -> int:
         problems.append("it made the demo mesh: the pipeline didn't find COLMAP or OpenMVS")
     elif not summary["mesh_bytes"]:
         problems.append("it named a mesh that isn't there")
+    elif not result["mesh"].endswith(".glb"):
+        problems.append(f"the mesh was left untextured ({result['mesh']})")
+    problems += [f"a step gave up: {line}" for line in gave_up]
     if not a.out:
         shutil.rmtree(job, ignore_errors=True)
     for p in problems:

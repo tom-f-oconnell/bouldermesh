@@ -138,6 +138,25 @@ jobs:
         run: |
           "$ELSEWHERE/python/bin/python3" deploy/macos/smoke.py "$ELSEWHERE" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/castle/images" \
             --out "$RUNNER_TEMP/smoke-fenced" --metal 1 --fenced
+      - name: Finding people, inside the fence, on its own (what stops it is said in full)
+        if: ${{ !cancelled() && env.PACKED == '1' }}
+        continue-on-error: true
+        run: |
+          py="$ELSEWHERE/python/bin/python3"
+          job="$RUNNER_TEMP/fence-people"
+          mkdir -p "$job/photos" "$job/data/home" "$job/tmp"
+          ls "$RUNNER_TEMP"/castle/images/*.[jJ][pP][gG] | head -2 | while read -r f; do cp "$f" "$job/photos/"; done
+          DATA_DIR="$job/data" HOME="$job/data/home" TMPDIR="$job/tmp" PYTHONNOUSERSITE=1 \
+            "$py" deploy/macos/fenced.py --read "$ELSEWHERE" --read "$GITHUB_WORKSPACE/backend" --write "$job" -- "$py" -X faulthandler -c '
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, sys.argv[1])
+          import occlusion
+          job = Path(sys.argv[2])
+          print(occlusion.write_masks(job / "photos", job / "masks", lambda f: f"{f.name}.png", print, gpu=False))
+          ' "$GITHUB_WORKSPACE/backend" "$job" \
+            && echo "### People are found inside the fence" >> "$GITHUB_STEP_SUMMARY" \
+            || { echo "### Finding people FAILS inside the fence" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
       - name: What was built
         if: always()
         run: |

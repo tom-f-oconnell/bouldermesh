@@ -5,6 +5,7 @@ Run: python3 tests/test_limbs_texturing.py
 """
 import json
 import pathlib
+import shutil
 import sys
 import tempfile
 
@@ -35,6 +36,17 @@ occlusion.warp_masks = lambda first, cams, und, out, name_for, log: warped.appen
 assert pipeline.limbs_for_texturing(work, images, masks, model, dense, ["--ignore-mask-label", "0"], said.append) == limbmask.VERSION
 assert warped == [("masks-limbs", dense / "images")] and (work / "poses" / limbmask.FILE).is_file(), warped
 assert any("1 photos' masks take more" in s for s in said), said
+out = pathlib.Path(tempfile.mkdtemp())
+assert pipeline.keep_poses(work, out) and (out / limbmask.FILE).is_file(), "the poses found are kept beside the mesh"
+# photos with no people in them: nothing is looked at, so there are no poses to keep, and that's no failure (it threw
+# a finished texture away)
+shutil.rmtree(work / "poses")
+(out / limbmask.FILE).unlink()
+scale.find_poses, combine = (lambda mesh_dir, photos, m, log, **kw: {}), limbmask.combine
+limbmask.combine = lambda m, poses, o: 0
+assert pipeline.limbs_for_texturing(work, images, masks, model, dense, ["--ignore-mask-label", "0"], said.append) == limbmask.VERSION
+assert not pipeline.keep_poses(work, out) and not (out / limbmask.FILE).exists()
+scale.find_poses, limbmask.combine = find_poses, combine
 # without masks, or the pose model: nothing done
 assert pipeline.limbs_for_texturing(work, images, masks, model, dense, [], said.append) is None
 assert pipeline.limbs_for_texturing(work, images, None, model, dense, ["--ignore-mask-label", "0"], said.append) is None

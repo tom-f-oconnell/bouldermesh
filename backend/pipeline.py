@@ -496,6 +496,17 @@ def mvs_version() -> tuple[int, int] | None:
     return (int(m[1]), int(m[2])) if m else None
 
 
+def keep_poses(work: Path, out_dir: Path) -> bool:
+    """The poses limbs_for_texturing() found, kept beside the mesh: what scale.py would look for again. There are none
+    where no photo had people to look at (scale.find_poses() then writes nothing), which until Dec 9, 2026 threw the
+    finished texture away: the copy failed, and the mesh was kept untextured."""
+    found = work / "poses" / "poses.json"
+    if not found.is_file():
+        return False
+    shutil.copyfile(found, out_dir / "poses.json")
+    return True
+
+
 def limbs_for_texturing(work: Path, images: Path, masks: Path | None, model: Path, dense: Path, mask_args: list[str], log) -> int | None:
     """Climbers' limbs, feet and hands, which the people masker misses, taken out of the undistorted photos' masks
     (dense/images/<stem>.mask.png) for texturing alone, as texturing again does (limbmask.py): their poses found
@@ -2698,8 +2709,8 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
                 keep_orientation()
                 _keep_cloud(work, out_dir)
                 write_record(work, out_dir, texture_record(dense / "images", mask_args, limbs))
-                if limbs:       # what scale.py would look for again, kept beside the mesh
-                    shutil.copyfile(work / "poses" / "poses.json", out_dir / "poses.json")
+                if limbs:
+                    keep_poses(work, out_dir)
                 for f in work.glob("scene_dense_mesh_texture_*"):
                     shutil.copyfile(f, out_dir / f.name)
                 return Path(shutil.copyfile(glb, out_dir / "mesh.glb"))
