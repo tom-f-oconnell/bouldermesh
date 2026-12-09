@@ -1,6 +1,6 @@
 # BoulderMesh — prototype photogrammetry web app for boulders
 
-Upload photos or a video → reconstruct a mesh (COLMAP + OpenMVS) → view it in the browser.
+Upload photos or a video → reconstruct a mesh ([COLMAP](https://github.com/colmap/colmap) + [OpenMVS](https://github.com/cdcseacave/openMVS)) → view it in the browser.
 Import climbs from Mountain Project / climbing-history.org / OpenBeta / Kaya, put them on a map, link meshes to
 the problems on them, and try **rough photogrammetry from publicly available photos**
 of a boulder (source-page photos, Google Images, geotagged Commons/Flickr photos, beta
@@ -14,16 +14,16 @@ Optional extras, each unlocks a feature and is detected at runtime:
 
 | extra | gives you |
 |---|---|
-| `pip install pillow` | demo-mode mesh, image de-duplication, blurry-frame rejection |
-| `pip install opencv-python-headless numpy` | the view-graph diversity estimate (how many photos would register); rejecting harvested photos of other rocks |
-| `pip install torch torchvision` | keeps climbers and spotters out of reconstructions (in the Docker image) |
-| `pip install torch open_clip_torch` | also rejects harvested photos that don't look like a boulder at all (350 MB model download; rarely adds much) |
-| `yt-dlp` + `ffmpeg` on PATH | frames from linked YouTube/Vimeo beta videos |
+| `pip install pillow` ([Pillow](https://github.com/python-pillow/Pillow)) | demo-mode mesh, image de-duplication, blurry-frame rejection |
+| `pip install opencv-python-headless numpy` ([OpenCV](https://github.com/opencv/opencv), [NumPy](https://github.com/numpy/numpy)) | the view-graph diversity estimate (how many photos would register); rejecting harvested photos of other rocks |
+| `pip install torch torchvision` ([PyTorch](https://github.com/pytorch/pytorch), [torchvision](https://github.com/pytorch/vision)) | keeps climbers and spotters out of reconstructions (in the Docker image) |
+| `pip install torch open_clip_torch` ([OpenCLIP](https://github.com/mlfoundations/open_clip)) | also rejects harvested photos that don't look like a boulder at all (350 MB model download; rarely adds much) |
+| [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) + [`ffmpeg`](https://github.com/FFmpeg/FFmpeg) on PATH | frames from linked YouTube/Vimeo beta videos |
 | `ffmpeg` on PATH | videos you upload to a project, turned into its photos (its 200 sharpest frames, spread over its length, less those that repeat a frame kept: a camera that didn't move, or only turned or zoomed) |
 | COLMAP + OpenMVS (see Docker section) | real photogrammetry instead of demo relief meshes |
 | `GOOGLE_CSE_KEY` + `GOOGLE_CSE_CX` | Google Images via the Custom Search JSON API (100 free queries/day; existing keys only, see Known gaps) |
 | `FLICKR_KEY` | geotagged Flickr photos around the climb's coordinates |
-| `pip install segno` | QR codes of the notifications' topic on the admin page, for a phone to scan (in the Docker image) |
+| `pip install segno` ([segno](https://github.com/heuer/segno)) | QR codes of the notifications' topic on the admin page, for a phone to scan (in the Docker image) |
 
 Set `BOULDERMESH_UA="BoulderMesh/0.2 (you@example.com)"` so the sites you fetch from can reach you.
 
@@ -141,7 +141,7 @@ area_path, boulder_name, description/location/protection, images[], videos[], cr
   `... Area`, `... Cluster`). Areas used to link a climb to the mesh made for another climb on its
   boulder rather than mesh it; those links show as "made for" that climb, as such a mesh may not
   show the other side of the rock.
-* `GET /api/geojson` serves climbs + meshes for the map tab (Leaflet, OSM/OpenTopoMap).
+* `GET /api/geojson` serves climbs + meshes for the map tab ([Leaflet](https://github.com/Leaflet/Leaflet), OSM/OpenTopoMap).
 * The *Meshes* tab sorts by newest, faces, photos placed, distinct viewpoints, coverage around the
   rock, or the share of its photos placed, either way, and *Filter* narrows it to what they're of
   (*Climbs*: one climb's; *Boulders* and *Groups*: as their cards say, under "On the cards" below), to the areas ticked,
@@ -395,7 +395,7 @@ each test's folder in `data/abtests/` keeps both meshes, their logs and `summary
 version 30 on.
 
 **Adding photos to a model.** *Add new photos* on the admin page adds the photos a mesh wasn't made from to its model
-(backend/incremental.py, through pycolmap 4.2.1 in the machines' image), rather than placing every photo again: the new
+(backend/incremental.py, through [pycolmap](https://github.com/colmap/colmap/tree/main/src/pycolmap) 4.2.1 in the machines' image), rather than placing every photo again: the new
 photos' features made as the mesh's were, matched with every photo, registered with the model's cameras and lenses held
 and refined alone, then levelled, sized and meshed as any mesh is. Only meshes that kept their features (since pipeline
 version 2) can be; others are remade whole. It gives way to a full re-solve when the model would grow by more than half
@@ -704,7 +704,7 @@ longer show the go. With the admin page's *Make again bodies made by older code*
 code that makes bodies changes: from what its frames showed when it was made (kept beside it since Dec 7, 2026), on a
 machine's CPU without its video, or with its video and the GPU where that isn't kept or no longer fits.
 
-They're made on machines with a GPU of 7 GB or more (worker script 40 on), with SAM 3D Body (Meta's, under the SAM
+They're made on machines with a GPU of 7 GB or more (worker script 40 on), with [SAM 3D Body](https://github.com/facebookresearch/sam-3d-body) (Meta's, under the SAM
 License). Its weights (2.8 GB) are kept on the server, in `data/cache/models/sam-3d-body/` with its `LICENSE` (not backed up), and handed out
 only to approved machines, which keep them in their models cache. Without them there, none are made, and the admin page
 says so. To put them there, from Hugging Face's `facebook/sam-3d-body-dinov3`, gated (ask for access, then `hf auth
@@ -740,7 +740,7 @@ download the first time), measures each one standing on the ground in the mesh, 
 (`PORT=<n> docker compose up --build` if 8470 is taken), or natively on Ubuntu: `apt install colmap python3-opencv ffmpeg`, build OpenMVS (see
 Dockerfile, including its one-line patch), `pip install yt-dlp`, then `python3 backend/server.py`.
 
-**With an NVIDIA GPU** (and its container toolkit), photo matching takes 2-3 minutes rather than
+**With an NVIDIA GPU** (and its [container toolkit](https://github.com/NVIDIA/nvidia-container-toolkit)), photo matching takes 2-3 minutes rather than
 12 for 100 photos. Give the container the GPU with `docker-compose.gpu.yml`, which this makes the
 default on that machine:
 
@@ -765,7 +765,7 @@ makes one geometric-consistency pass over the depth maps, not OpenMVS's two (`GE
 Whenever a step falls back from the GPU to the CPU (a GPU run that failed, or GPU SIFT's placing that fell short), the
 job's log says so in a line starting `FALLBACK:` (which a machine's worker script also logs as its own), and the server
 keeps a line for it in `fallbacks.jsonl` in its data folder: the mesh, the step, why, where it ran, and for GPU SIFT
-both placings and whether the CPU's did better (`"better"`). A round of VGGT's placing that fails is kept the same way
+both placings and whether the CPU's did better (`"better"`). A round of [VGGT](https://github.com/facebookresearch/vggt)'s placing that fails is kept the same way
 (step `vggt_round`: which round, its tolerances, the points it started from, and COLMAP's error); a later round's
 failure leaves the round before's model for the model's check to judge, and what the failed round started from is kept
 beside the mesh as `vggt-failed-round*.tar.gz`.
@@ -865,7 +865,7 @@ has no box there. The admin page's Changes can put it back. The admin page sets 
 (`viewer.splat_clear_ground`, in times its radius on the ground: 0.6), which splats are too poor to show visitors
 (`viewer.splat_min_psnr`: those drawing their held-back frames under 20 dB; the owner's viewer can still show them), and whether splats made without a
 capture's scenery walk show (`viewer.splats_no_walk`, on), saying how many there are. Fitting splats is off (`SPLATS=1` turns it on for new meshes, and `python3 cli.py splat <mesh_id>` fits one),
-as it needs CUDA builds of torch and gsplat, and the few photos most meshes are placed from make poor ones: design.md,
+as it needs CUDA builds of torch and [gsplat](https://github.com/nerfstudio-project/gsplat), and the few photos most meshes are placed from make poor ones: design.md,
 "Scenes around meshes". A splat is learnt from all of a mesh's photos, so it's shown only where the site shows all its textures.
 A capture from the phone apps can walk round the rock for its scenery (the capture screen's *Scenery*): its frames
 are fitted as a splat on a machine with a GPU once the capture's mesh is made, with a panorama of what's far off from
@@ -917,7 +917,7 @@ apps. The server draws them itself with the site's own viewer in a browser with 
 photos were taken, moved back to show the whole rock, as soon as the mesh is packed for viewing, and again when it's
 rebuilt, levelled, cleaned up or textured differently. An editor can choose one: turn the view, then *Share* → *Use
 this view*; *Back to automatic* undoes it. The Docker image for the server has the browser (about 0.6 GB); without it
-(`THUMBS=0`, or no node and playwright-core outside Docker) there are no pictures (design.md, "Pictures of meshes").
+(`THUMBS=0`, or no node and [playwright-core](https://github.com/microsoft/playwright) outside Docker) there are no pictures (design.md, "Pictures of meshes").
 
 Each mesh's card has a bar of where its photos came from, by source, in the same colour for each
 source everywhere. Hovering it, focusing it or tapping it shows each source's licence terms, and the
@@ -1111,7 +1111,7 @@ To have systemd start the Docker Compose stack at boot, restart it if it fails, 
 It runs as the user who ran the installer, who must be in the `docker` group, from this
 directory, and reads `.env` here (`COMPOSE_FILE` for the GPU, `PORT`). Each start rebuilds the image
 first, which takes seconds when nothing has changed, so `sudo systemctl reload bouldermesh` deploys
-new code, replacing only the app's container (`restart` stops Caddy too, in the public setup, and so refuses visitors
+new code, replacing only the app's container (`restart` stops [Caddy](https://github.com/caddyserver/caddy) too, in the public setup, and so refuses visitors
 meanwhile). Reinstall the unit when `deploy/bouldermesh.service` changes (`deploy.sh` does). To remove it: `sudo systemctl disable --now bouldermesh`, then delete the unit file.
 
 **Restarting.** A restart only pauses areas' climbs and finding beta, which carry on afterwards. Jobs started outside an
@@ -1128,7 +1128,7 @@ after"). Only a project from before jobs were recorded comes back *interrupted*,
 **When it hangs.** A job whose progress hasn't moved for 20 minutes while the server stays busy (half a core or more of
 its own threads' time) gets what each of the server's threads is doing written down, in
 `data/diagnostics/threads-*.txt`: the threads busiest first, with their CPU time, state and context switches (one
-switching millions of times while it holds a core is spinning), each Python thread's stack, and py-spy's dump with
+switching millions of times while it holds a core is spinning), each Python thread's stack, and [py-spy](https://github.com/benfred/py-spy)'s dump with
 native frames, as where a thread spins inside a library. The job's log says where, and your phone is told; at most one
 such dump every 30 minutes. To write one down at any time, or to look interactively, on the server:
 
@@ -1165,7 +1165,7 @@ for the machines that mesh (see "Running reconstructions elsewhere"). The server
 registry, so a ship moves only the layers that changed, usually a few MB. Its earlier builds' images go once nothing runs
 them. `NO_PUSH=1` sends the image whole instead. `GPU=0 deploy/build.sh` builds only the server's and the CPU workers'.
 Those, from `deploy/worker-cpu.Dockerfile`, hold only what filtering photos and finding beta need (Python, OpenCV, CLIP on torch's CPU
-build, ffmpeg, and rtmlib's pose model on onnxruntime, which downloads 150 MB the first time), for x86-64 and ARM64
+build, ffmpeg, and [rtmlib](https://github.com/Tau-J/rtmlib)'s pose model on [onnxruntime](https://github.com/microsoft/onnxruntime), which downloads 150 MB the first time), for x86-64 and ARM64
 (Apple Silicon Macs), under one name; `CPU=0` skips them. Where Docker here can't build ARM64 images (no QEMU registered
 with the kernel, as on hal), build.sh builds x86-64 only, and ship.sh then has GitHub build the ARM64 half on its ARM64
 runners (`.github/workflows/worker-cpu-arm64.yml`, about 15 min), which adds it to the same name. Its commit must be on
@@ -1246,7 +1246,7 @@ same way: asking, waiting or not; `--restart --after` waits without asking.
 stays in that browser) and the controls appear, with the *Jobs* tab (the owner's: an editor's account has the controls without it). The button is then replaced by
 *Forget edit token*, which forgets the token in that browser. On a phone, rather than type it, press *Show a QR for
 a phone* on the admin page and scan it, with *Scan* in *Edit…* or with the phone's camera app. The QR holds a code that
-gets the token once, within 5 minutes, not the token itself; each use is logged, and sent through ntfy if notifications
+gets the token once, within 5 minutes, not the token itself; each use is logged, and sent through [ntfy](https://github.com/binwiederhier/ntfy) if notifications
 are on. The camera app's link needs `SITE_URL`, which the public setup sets from `SITE_HOST`. Without the token, the
 site shows only what's there, and every change sent to it is refused before its body is read, and logged with the sender's address. Scripts
 send `Authorization: Bearer <token>` with each POST, PATCH or DELETE. Viewers need nothing. Leave `EDIT_TOKEN` out of
@@ -1293,7 +1293,7 @@ such an address, files are kept a year (`MESH_CACHE_SECONDS`), as nothing there 
 which carry photos, only a day (`TEXTURE_CACHE_SECONDS`, also for textures without it), so that one the site stops
 showing is gone from caches by then. A request with an old version gets what's there now, kept by no one. Cloudflare's
 rule for `/meshes/` takes these times as they are, for its own copies and browsers'. Caddy compresses text, meshes and cleanups on the way (not photos, or what machines lent for
-meshing fetch), and the app says each file's own size in `X-File-Size`, which three.js reads for its progress. The page itself is sent with `Cache-Control: no-transform`, so that a proxy in front leaves
+meshing fetch), and the app says each file's own size in `X-File-Size`, which [three.js](https://github.com/mrdoob/three.js) reads for its progress. The page itself is sent with `Cache-Control: no-transform`, so that a proxy in front leaves
 it as it is: Cloudflare, for one, adds its Web Analytics script to free plans' pages unless that's turned off, and the
 page's policy would only block it. Harvests fetch only `http(s)` URLs, and never from private, loopback or link-local addresses,
 such as a cloud machine's metadata service (`HTTP_ALLOW_PRIVATE=1` lifts that, for tests).
@@ -1747,7 +1747,7 @@ volunteers and for connecting the public site to whichever server harvests.
 - **Which yt-dlp:** the scripts (version 11 on) install yt-dlp's nightly builds, which follow YouTube's changes days or
   weeks before a release does, and update them daily. The admin page's Volunteers section switches them to stable, to
   roll back (`volunteers.yt_dlp`); each script switches at its next ask for work.
-- **PO tokens:** scripts 13 and 14 installed bgutil-ytdlp-pot-provider for YouTube's "proof of origin" tokens; script
+- **PO tokens:** scripts 13 and 14 installed [bgutil-ytdlp-pot-provider](https://github.com/Brainicism/bgutil-ytdlp-pot-provider) for YouTube's "proof of origin" tokens; script
   15 removes it again, as tokens didn't stop the 403s, and with the mweb client made them three times as common
   (design.md, "PO tokens and mweb didn't help"). *How YouTube treated them* still shows the rows from then.
 - **Trials (A/B tests):** the menu beside a volunteer's YouTube health puts it in one of `TRIALS` (backend/volunteers.py),
@@ -1959,6 +1959,8 @@ Security, then WAF, then *Rate limiting rules* (or *Security rules*, then a rate
     deploy/                        systemd services and an installer, the public setup's Caddyfile, and ship.sh for a public server
     data/                          created at runtime; DATA_DIR overrides
 
+The viewer's compressed copies use [meshoptimizer](https://github.com/zeux/meshoptimizer), kept in `backend/vendor/`.
+
 ## API
 
 With `EDIT_TOKEN` set, every POST, PATCH and DELETE needs `Authorization: Bearer <token>`; with `READ_ONLY=1`, none is
@@ -2091,7 +2093,7 @@ accepted. `GET /api/status` says which (`editing`: open, token or none, and `edi
 
 [design.md](design.md) has the measurements behind the relevance filter and people masking.
 `python3 -m venv venv && ./venv/bin/pip install pillow numpy opencv-python-headless torch torchvision open_clip_torch xatlas`
-gets every optional check; the tests also pass without them.
+gets every optional check ([xatlas](https://github.com/mworchel/xatlas-python) packs textures tighter); the tests also pass without them.
 
     python3 tests/test_parsers.py     # offline: MP/OpenBeta/Kaya parsers on fixtures
     python3 tests/test_climbinghistory.py   # offline: climbing-history.org's pages and lists, a climb imported, a list meshed as an area's job
