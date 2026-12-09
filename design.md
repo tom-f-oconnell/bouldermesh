@@ -2898,6 +2898,35 @@ fixed when it's rented, so the board gives such a machine only jobs made for its
 ends them once their climb is done. Community hosts take everything, private uploads included (the user, Dec 1),
 though their owners can read what jobs send. Offers taken meanwhile are common, so the next few are tried.
 
+## Jobs on a Mac, without Docker (`backend/native.py`, the worker script's `--native`; Dec 9, 2026)
+
+Docker on a Mac runs Linux in a virtual machine that no Metal reaches, so a Mac lent through Docker works as a CPU-only
+ARM machine. Run as plain processes, jobs get the Mac's GPU where the tools can use one, which today is OpenMVS's depth
+maps: the develop branch we build (8dad1e7) carries a Metal PatchMatch beside its CUDA one, picked with
+`--gpu-device` (`pipeline.mvs_metal()`, and `MVS_METAL=0` for the CPU). COLMAP's features and matching have no Metal
+path and run on the CPU; the mapper, meshing and texturing are CPU code everywhere.
+
+What a job needs splits in two, by how often it changes:
+
+- **The tools** (COLMAP, pycolmap, OpenMVS, Python and its packages, node, Chromium, ffmpeg) change rarely and take
+  an hour or two to build. `deploy/macos/build-tools.sh` builds them into one folder that works wherever it's put
+  (libraries gathered beside the binaries, signed ad hoc), with a `tools.json` saying its version and where each tool
+  is. `verify_tools.py` checks the folder from what was built (each tool starts, is the patched one, has OpenMP,
+  Metal, a sparse solver; nothing loads from outside), and the workflow checks the packed copy again elsewhere and
+  makes a real mesh with it. `MAC_TOOLS` names the version; a Mac fetches the one the server's build needs before it's
+  given a job.
+- **The jobs' code** (`backend/`) changes with every deploy. The server packs its own (`pullwork.pack_code()`, the
+  same bytes for the same code, named by their SHA-256) and a Mac fetches that with a job whose code it hasn't, so a
+  Mac's code is always the server's, with no image to pull. It's given only jobs made under the server's current
+  build.
+
+Trust is as for the script itself, which already replaces itself with the server's newer one: the server's owner
+decides what runs. What's lost is the container between a job and the account's files. A Seatbelt profile
+(`sandbox-exec`) around each job is the intended stand-in, not built yet.
+
+Not on a Mac: splats (gsplat is CUDA's), bodies (SAM 3D Body refuses without CUDA), VGGT's rescue of photos COLMAP
+can't place (the same), and a board's holds in full detail.
+
 ## Scenes around meshes (`backend/splat.py`)
 
 The viewer's *Scene* background is a sky over ground the colour of the rock's foot (the mean colour of its lowest 6% by

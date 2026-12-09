@@ -27,6 +27,11 @@ it's gone, and a new one made, as before. An unclaimed job isn't given out while
 The other jobs (filtering, beta, size) are kept only in memory: a restart ends them, and they run again after it, as
 their callers ask again; a machine still running one is told it's gone.
 
+A machine that runs jobs without Docker (the script's --native: an Apple Silicon Mac, native.py) says so as it asks
+for work, with the versions it has of the tools jobs run with. It's told where to fetch the version this build needs
+before it's given anything, then given only this build's jobs, each with the name of this server's own job code,
+packed (pack_code()), which it fetches from here if it hasn't it.
+
 A machine says which kinds of job it takes (worker script 13 on): one without a GPU only filters harvests' photos, by
 default, and is given a CPU image to run them in (cpu_image): the slim worker one (2.9 GB, x86-64 and ARM64) where built.
 A machine whose owner's work keeps its GPU busy, or whose memory is short, says it's held back, and gets no job; one
@@ -42,6 +47,8 @@ and logged, for the admin page's share of time in each.
 """
 from __future__ import annotations
 
+import gzip
+import hashlib
 import io
 import json
 import os
@@ -118,6 +125,7 @@ MAX_LINES = 5000            # lines in one report
 STEPS_SAVE = 60             # s between keeping a lasting job's steps (Job.steps) while none starts
 CLIENT_VERSION = 1          # the oldest script that speaks to this
 SCRIPT = Path(__file__).resolve().parents[1] / "worker" / "bouldermesh_worker.py"
+CODE_DIR = Path(__file__).resolve().parent     # the jobs' code, packed for machines that run them without Docker (pack_code())
 TOP = ("out", "masks")      # what a job's results may hold
 # the admin page's settings by default (machines.* there): whether a provisional machine gets work, and how many may register
 RULES = {"provisional_work": False, "registrations_per_address": 5, "max_waiting": 30}
@@ -226,6 +234,8 @@ class Board:
         gpu_fault: called with (a machine's row, what nvidia-smi says) once when its worker says its GPU stopped answering,
             and with None once it answers again.
         models: the folder of the models handed to machines for their jobs (JOB_MODELS), a folder each.
+        native: the tools this site has for machines that run jobs without Docker (the worker script's --native), by
+            platform: {"macos-arm64": {"version": 1, "url": where the build is}} (native.offered()).
     """
 
     def __init__(self, db_path: Path, files: Path, image: Callable[[], str], jobctl, rules: Callable[[], dict] = lambda: RULES,
@@ -234,8 +244,11 @@ class Board:
                  downloaded: Callable[[dict], None] = lambda info: None,
                  idle_why: Callable[[], str | None] = lambda: None, cpu_image: Callable[[str], str] = lambda image: image,
                  describe: Callable[[str, str], dict] = lambda task, label: {},
-                 gpu_fault: Callable[[dict, str | None], None] = lambda m, fault: None, models: Path | None = None):
+                 gpu_fault: Callable[[dict, str | None], None] = lambda m, fault: None, models: Path | None = None,
+                 native: Callable[[], dict] = lambda: {}):
         self.db_path, self.files, self.image, self.jobctl = db_path, files, image, jobctl
+        self.native = native            # the tools for machines that run jobs without Docker, by platform
+        self._code: tuple[str, bytes] | None = None     # this server's job code, packed once (code())
         self.cpu_image = cpu_image      # the image to run a job in on a machine without a GPU, for the one it was made with
         self.refingerprint: Callable[[Job], str | None] = lambda job: None     # a kept job's fingerprint, from the files it was sent
         self.describe = describe        # a job's {what, url} for its machine's log: what it does, of which project or mesh
@@ -724,6 +737,19 @@ class Board:
             self._state(m, "awaiting approval")
             return {"wait": APPROVAL_WAIT, "why": "waiting for approval by whoever runs this site: only approved machines filter photos, "
                                         "find beta or find sizes", "provisional": True}
+        # one that runs jobs without Docker (worker script 52 on, --native): what it is, and the tools' versions it has
+        native = client.get("native") if isinstance(client.get("native"), dict) else None
+        if native:
+            kind = str(native.get("platform") or "")[:40]
+            tools = (self.native() or {}).get(kind)
+            if not tools:
+                why = f"this site has no tools for a machine like it ({kind}) to run jobs with, without Docker"
+                self._state(m, "idle", why)
+                return {"wait": APPROVAL_WAIT, "why": f"nothing for it: {why}"}
+            has = native.get("tools") if isinstance(native.get("tools"), list) else []
+            if tools["version"] not in has:    # it fetches them, and asks again
+                self._state(m, "idle", f"fetching the tools jobs run with (version {tools['version']})")
+                return {"wait": POLL, "why": f"it needs version {tools['version']} of the tools jobs run with", "tools": tools}
         fault = str(client.get("gpu_fault") or "")[:200] or None     # worker script 39 on
         if fault != self._faults.get(m["id"]) and (fault or m["id"] in self._faults):
             if fault:
@@ -765,6 +791,7 @@ class Board:
                 in_image = client.get("in_image")     # a machine that's itself a container of one image (vast.ai's)
                 kept_for = reserved(m)
                 asked = {"id": m["id"], "version": int(_number(client.get("version")) or 1), "in_image": in_image,
+                         "native": self.image() if native else None,     # only jobs of this build, whose code it's given
                          "kept_for": kept_for, "waiting": waiting, "tasks": tasks, "short": short,
                          "memory_gb": _number(client.get("memory_gb")) or 0, "free": free, "total": _number(client.get("gpu_total_mb"))}
                 self.asked[m["id"]] = asked
@@ -791,6 +818,10 @@ class Board:
                     why = f"its GPU has {free / 1024:.1f} GB free, and the next job may need {least / 1024:.1f} GB"
                     self._state(m, "held back", why)
                     return {"wait": POLL, "why": f"held back: {why}", "held": True}
+                if not mine and native and any(j.state == "queued" and j.image != asked["native"] for j in self.jobs.values()):
+                    why = "it runs this build's jobs, and those waiting are an earlier build's"
+                    self._state(m, "idle", why)
+                    return {"wait": POLL, "why": f"nothing for it: {why}"}
                 if not mine and in_image and any(j.state == "queued" and j.image != in_image for j in self.jobs.values()):
                     why = f"it runs only in {in_image}, and the jobs waiting are for another image"
                     self._state(m, "idle", why)
@@ -823,6 +854,9 @@ class Board:
             except Exception:  # noqa: BLE001 - only the log's words are lost
                 said = {}
             models = {name: self.model_files(name) for name in JOB_MODELS.get(mine.task, ())}
+            if native:      # the code to run it with, which it fetches if it hasn't it (code_part())
+                code = self.code()
+                said["native"] = {"code": {"id": code[0], "size": len(code[1])}, "tools": tools["version"]}
             return {"job": {"id": mine.id, "image": mine.image if client.get("gpu") else mine.cpu_image or self.cpu_image(mine.image),
                             "internet": mine.internet, "size": mine.size, "part": PART_MAX, "task": mine.task, **said,
                             **({"models": models} if models else {})}}
@@ -831,7 +865,7 @@ class Board:
         """Whether a machine that asked for work saying a (work()'s) could take this job, but for its GPU's memory."""
         return (j.state == "queued" and j.version <= a["version"] and j.owner != 0
                 and (not j.on or j.on == a["id"]) and (a["kept_for"] is None or j.task in a["kept_for"])
-                and (not a["in_image"] or j.image == a["in_image"])
+                and (not a["in_image"] or j.image == a["in_image"]) and (not a.get("native") or j.image == a["native"])
                 and (not a["waiting"] or j.task == "reconstruct") and (a["tasks"] is None or j.task in a["tasks"])
                 and (a["short"] is None or j.task in a["short"])
                 and (not j.mem_gb or a["memory_gb"] >= j.mem_gb)
@@ -865,6 +899,25 @@ class Board:
         if not d or not d.is_dir():
             return []
         return sorted([str(f.relative_to(d)), f.stat().st_size] for f in d.rglob("*") if f.is_file() and not f.name.startswith("."))
+
+    def code(self) -> tuple[str, bytes]:
+        """This server's job code (CODE_DIR), packed for machines that run jobs without Docker: its SHA-256, which
+        names it, and the pack itself (pack_code()). Made once: the code a running server has doesn't change."""
+        with self.cond:
+            if self._code is None:
+                blob = pack_code(CODE_DIR)
+                self._code = hashlib.sha256(blob).hexdigest(), blob
+            return self._code
+
+    def code_part(self, m: dict, name: str, offset: int) -> bytes:
+        """A part of the job code's pack, from offset: only this server's own (code()), by its name."""
+        have, blob = self.code()
+        if name != have:
+            raise LookupError("that isn't this server's code now: ask for work again")
+        if not 0 <= offset <= len(blob):
+            raise ValueError(f"offset {offset} is outside the {len(blob)} bytes")
+        self._touch(m)
+        return blob[offset:offset + PART_MAX]
 
     def model_part(self, m: dict, name: str, rel: str, offset: int) -> bytes:
         """A part of a model's file, from offset, for an approved machine whose kinds of job need it."""
@@ -1533,6 +1586,24 @@ The script: {base}/worker/bouldermesh_worker.py
 """
 
 
+def pack_code(folder: Path) -> bytes:
+    """The jobs' code in folder (backend/) as a gzipped tar, under backend/, for a machine that runs jobs without Docker
+    to unpack and run remote_job.py from: every file but caches and hidden ones, in order and without times or owners,
+    so that the same code always packs to the same bytes, and its SHA-256 names it."""
+    out = io.BytesIO()
+    with gzip.GzipFile(fileobj=out, mode="wb", mtime=0) as gz, tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        for f in sorted(folder.rglob("*")):
+            rel = f.relative_to(folder)
+            if not f.is_file() or f.is_symlink() or any(p.startswith(".") or p == "__pycache__" for p in rel.parts) \
+                    or f.suffix in (".pyc", ".orig", ".rej"):
+                continue
+            info = tarfile.TarInfo(f"backend/{rel.as_posix()}")
+            info.size, info.mode = f.stat().st_size, 0o755 if os.access(f, os.X_OK) else 0o644
+            with open(f, "rb") as fh:
+                tar.addfile(info, fh)
+    return out.getvalue()
+
+
 def handler_for(board: Board, log: Callable[[str], None]):
     class Handler(BaseHTTPRequestHandler):
         server_version = "BoulderMeshWorkers"
@@ -1609,6 +1680,13 @@ def handler_for(board: Board, log: Callable[[str], None]):
                 who = self.who()
                 if who:
                     self.handle_errors(lambda: self.send(200, board.model_part(who, got[1], got[2], int((qs.get("offset") or ["0"])[0] or 0)),
+                                                         "application/octet-stream"))
+                return
+            got = re.fullmatch(r"/worker/api/code/([0-9a-f]{64})", u.path)
+            if got:     # the jobs' code, for a machine that runs them without Docker
+                who = self.who()
+                if who:
+                    self.handle_errors(lambda: self.send(200, board.code_part(who, got[1], int((qs.get("offset") or ["0"])[0] or 0)),
                                                          "application/octet-stream"))
                 return
             m = re.fullmatch(r"/worker/api/jobs/([0-9a-f]{12})/(input|output)", u.path)

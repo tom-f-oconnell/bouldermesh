@@ -31,6 +31,18 @@ with tempfile.TemporaryDirectory() as td:
     assert native.env(tools)["PATH"].startswith(str(real / "bin") + os.pathsep), "over this process's own, if no other is given"
 print("a tools folder's environment OK")
 
+# where a site's tools are: a release of the repository whose registry holds the machines' image, or where it says
+got = native.offered("ghcr.io/me/bouldermesh:abc123-gpu")
+n = native.MAC_TOOLS
+assert got == {"macos-arm64": {"version": n, "url": f"https://github.com/me/bouldermesh/releases/download/macos-tools-v{n}/"
+                                                    f"bouldermesh-tools-macos-arm64-v{n}.tar.gz"}}, got
+assert native.offered("ghcr.io/me/bouldermesh/worker@sha256:0123") == got, "an image below the repository's name, by digest"
+assert native.offered("bouldermesh:local") == {} and native.offered(None) == {} and native.offered("docker.io/me/bouldermesh:x") == {}, \
+    "no one's told to fetch tools from a place that may not have them"
+assert native.offered("bouldermesh:local", "https://tools.example/mac-v{version}.tar.gz") == {
+    "macos-arm64": {"version": n, "url": f"https://tools.example/mac-v{n}.tar.gz"}}
+print("where the tools are fetched from OK")
+
 # the build reads the version from native.py by this line's shape (deploy/macos/build-tools.sh, macos-tools.yml)
 import re
 src = pathlib.Path(native.__file__).read_text()

@@ -134,6 +134,7 @@ import texturecheck  # noqa: E402
 import settings as settings_mod  # noqa: E402
 import pipeline  # noqa: E402
 import proxy_ranges  # noqa: E402
+import native as native_tools  # noqa: E402
 import pullwork  # noqa: E402
 import redolog  # noqa: E402
 import failmemo  # noqa: E402
@@ -22098,7 +22099,8 @@ MACHINES = pullwork.Board(DATA / "compute" / "machines.sqlite", DATA / "compute"
                           jobctl, machine_rules, lambda m: NOTIFIER.registered("machine", m, f" ({m['client'] or 'a worker script'})"),
                           came_went=came_went("machine"), idle_why=lambda: machines_idle_why(), downloaded=script_downloaded("worker"),
                           cpu_image=lambda image: cpu_image_for(image), describe=lambda task, label: describe_job(task, label),
-                          gpu_fault=lambda m, fault: machine_gpu_fault(m, fault), models=MODELS)
+                          gpu_fault=lambda m, fault: machine_gpu_fault(m, fault), models=MODELS,
+                          native=lambda: native_tools.offered(compute_settings()["compute.image"], os.environ.get("BOULDERMESH_MAC_TOOLS_URL")))
 MACHINES.refingerprint = kept_fingerprint
 redolog.FILE = DATA / "redone.jsonl"
 

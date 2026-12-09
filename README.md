@@ -1607,6 +1607,23 @@ machine. *Run more on* adds up to that many machines (2 by default):
   stops. Elsewhere it says what to install by hand. Started without Docker, or without the toolkit on a machine with an
   NVIDIA GPU, the script says so and stops, before registering.
 
+  **Apple Silicon Macs, without Docker**: a container on a Mac gets no GPU, so there the script can run jobs as
+  processes of its own instead:
+
+      python3 bouldermesh_worker.py --server https://<site> --native --check
+
+  It fetches the tools jobs run with once (COLMAP, OpenMVS, Python and the rest, built for Macs: about 1.5 GB, into
+  `~/.bouldermesh-worker/tools`, checked against the SHA-256 published beside them) and the jobs' code from this
+  server, and then takes every kind of job but those that need an NVIDIA GPU (a capture's scenery, climbers' bodies, a
+  board's holds in full detail). A climb's depth maps are made on the Mac's GPU (Metal), the rest on its CPU
+  (`MVS_METAL=0` in its environment keeps depth maps on the CPU too). `--cpus` and `--nice` hold it down as elsewhere;
+  `--docker` goes back to Docker. No container stands between such a job and the account's files, so it's for a server
+  whose owner you'd run a program of. The tools are a release of this repository
+  (`.github/workflows/macos-tools.yml`, started by hand, builds and checks them, and publishes `macos-tools-v<N>` when
+  asked to); a server whose machines' image isn't in GitHub's registry says where its own are with
+  `BOULDERMESH_MAC_TOOLS_URL`. Raise `MAC_TOOLS` in `backend/native.py` when the build changes, and publish that
+  version before deploying.
+
   **EC2 machines that connect here**: with this choice, *Start an EC2 machine* (under *Machines*) starts an EC2 GPU
   instance of the AWS settings' type (or the one typed beside the button; both have a list to pick g4dn.xlarge, g4dn.2xlarge or g6.xlarge from, with the vCPUs of quota each needs) if the AWS settings' *EC2 machines at once* (1 by default) aren't already running; machines that join on their own aren't counted in it that runs this script as a service, with a
   token of its own, so it works alongside the machines you run yourself. Nothing starts or ends one by itself: it runs
@@ -2177,6 +2194,7 @@ gets every optional check ([xatlas](https://github.com/mworchel/xatlas-python) p
     python3 tests/test_provenance.py  # offline: where each mesh's photos came from
     python3 tests/test_compute.py     # offline: running reconstructions on other machines, through stand-ins for ssh and AWS
     python3 tests/test_pullwork.py    # offline: machines that connect here for work, through the script and a stand-in for docker; registering, approval, held meshes
+    python3 tests/test_native.py      # offline: a tools folder's environment for jobs without Docker, and where a site's tools are fetched from
     python3 tests/test_ec2fleet.py    # offline: EC2 machines that connect here, started and ended from the admin page, through stand-ins for AWS
     python3 tests/test_vastfleet.py   # offline: vast.ai machines the same way, through a stand-in for its API
     python3 tests/test_notify.py      # offline: ntfy notifications, their signed Approve and Deny, following the replies

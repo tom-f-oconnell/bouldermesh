@@ -35,6 +35,14 @@ while less than 24 GB of memory is free (--need-ram-gb; 4 GB for filtering and b
 what's free; it tells the server why, which keeps a record of how often each machine works, waits or is held back. A
 climb it has started, it finishes. Its CPU use is held down by --nice and --cpus.
 
+On an Apple Silicon Mac, --native runs jobs without Docker, where a container gets no GPU: from tools it fetches once
+(COLMAP, OpenMVS, Python and what else jobs use, built for Macs: about 1.5 GB to fetch, under ~/.bouldermesh-worker/tools,
+from where the server says, checked against the SHA-256 published beside them), and the jobs' code from the server
+itself, the same as the server's Docker image holds. A climb's depth maps are then made on the Mac's GPU (Metal), and
+the rest on its CPU; it takes every kind of job but those that need an NVIDIA GPU (a capture's scenery, climbers'
+bodies). No container stands between such a job and this account's files, as Docker's does: run it for a server you
+trust as you would a program of its owner's. --docker goes back to Docker.
+
 More than one can run on a machine, each with its own --home (and so its own token) and the same --data
 (deploy/bouldermesh-worker@.service). Their jobs' GPU steps then take turns, by a lock file in --data, so that two never
 run the GPU out of memory together: a job waits for the other's step to finish, its CPU steps going on meanwhile. Nor
@@ -81,6 +89,7 @@ import tarfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import platform
 from collections import deque
@@ -140,7 +149,8 @@ from pathlib import Path
 # 49: makes big meshes' tiles, for the viewer to load each part only as finely as the view needs (--task tiles), on x86-64
 # 50: --skip-tasks: every kind of job it would take but those, so that kinds added later are taken too
 # 51: meshes a board's holds again at their photos' full size (--task detail), on machines with a GPU
-VERSION = 51
+# 52: --native: jobs without Docker on an Apple Silicon Mac, from tools it fetches and the server's own job code
+VERSION = 52
 SCRIPT_PATH = "/worker/bouldermesh_worker.py"     # where the server serves it
 LINK_FILE = "link.json"     # in its settings folder, and given each job: {up, down}, bytes a second to and from the server
 RATE_LEAST = 16 * 2**20     # bytes a transfer must be for its rate to count (note_rate())
@@ -168,6 +178,80 @@ BOOT_GRACE = 300            # seconds after the computer starts in which a GPU's
 # hasn't (no wheel of it for ARM64); texturing a mesh again needs COLMAP and OpenMVS, which the slim image hasn't. A
 # texture test runs in the server's own image (x86-64 only), which has OpenMVS, and goes only to the machine it names
 CPU_TASKS = ("filter", "beta", "pack", "thumb", "bowl", "makers", "clean") + (("repack", "texturetest", "bake", "tiles") if platform.machine().lower() in ("x86_64", "amd64") else ())
+# what a machine that runs jobs without Docker takes (--native: an Apple Silicon Mac), unless --tasks says otherwise:
+# all but what needs CUDA (a capture's scenery, climbers' bodies, a board's holds in full detail) and the other COLMAP
+# (meshing photos with two to compare them), which it never takes
+NATIVE_NEVER = ("splat", "body", "abtest", "detail")
+NATIVE_TASKS = tuple(t for t in TASKS if t not in NATIVE_NEVER)
+NATIVE = False              # --native: jobs run here, so the memory free for them is this machine's own (mem_available_gb())
+TOOLS_FILE = "tools.json"   # in a tools folder: its version and platform, and how a job finds what's in it (the server's
+                            # backend/native.py)
+TOOLS_GB = 6.0              # room the tools need while fetched and unpacked (the pack, and the folder it becomes)
+CODE_ID = re.compile(r"[0-9a-f]{64}")      # the jobs' code as the server packs it: its SHA-256
+
+
+def native_platform() -> str:
+    """This machine, as the builds of the tools for running jobs without Docker name theirs: macos-arm64 for an Apple
+    Silicon Mac, the only one built so far (the server says if it has none for another)."""
+    machine = platform.machine().lower()
+    return f"{ {'darwin': 'macos'}.get(sys.platform, sys.platform)}-{ {'aarch64': 'arm64', 'amd64': 'x86_64'}.get(machine, machine)}"
+
+
+def tools_here(root: Path, plat: str) -> dict[int, Path]:
+    """The tools for running jobs without Docker that are under root, whole, for this kind of machine: {version: folder}.
+    A folder for each version, <platform>-v<N>, as fetched (Worker.fetch_tools() renames it to that once it's all
+    there); or root itself, where it's a tools folder (one built here, by deploy/macos/build-tools.sh)."""
+    out: dict[int, Path] = {}
+    for d in [root, *sorted(root.glob(f"{plat}-v*"))] if root.is_dir() else []:
+        try:
+            rec = json.loads((d / TOOLS_FILE).read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(rec, dict) and isinstance(rec.get("version"), int) and rec.get("platform") == plat \
+                and (d == root or d.name == f"{plat}-v{rec['version']}"):
+            out.setdefault(rec["version"], d)
+    return out
+
+
+def tools_env(tools: Path, base: dict) -> dict:
+    """A job's environment with a tools folder's own in it, over base: its folders first on PATH, and the variables
+    the jobs' code finds each tool by, as its tools.json lists them, relative to the folder."""
+    rec = json.loads((tools / TOOLS_FILE).read_text())
+    front = [str(tools / p) for p in rec.get("path") or []]
+    out = dict(base)
+    out["PATH"] = os.pathsep.join(front + [p for p in out.get("PATH", "").split(os.pathsep) if p and p not in front])
+    out.update({str(k): str(tools / str(v)) for k, v in (rec.get("env") or {}).items()})
+    return out
+
+
+def unpack_within(tar_path: Path, dest: Path, top: str | None = None, links: bool = False) -> None:
+    """Unpack a tar fetched for running jobs without Docker (the jobs' code, the tools) into dest: only files and
+    folders, all under top if given, and with links, links to what's inside it; nothing that would land outside dest."""
+    with tarfile.open(tar_path) as tar:
+        members = [t for t in tar.getmembers() if Path(t.name).parts or not t.isdir()]     # not "." itself
+        for t in members:
+            parts = Path(t.name).parts
+            fine = t.isfile() or t.isdir() or links and (t.issym() or t.islnk())
+            if fine and (t.issym() or t.islnk()):
+                to = os.path.normpath(os.path.join(os.path.dirname(t.name) if t.issym() else "", t.linkname))
+                fine = not os.path.isabs(t.linkname) and to.split(os.sep)[0] != ".."
+            if not fine or not parts or ".." in parts or Path(t.name).is_absolute() or top and parts[0] != top:
+                raise RuntimeError(f"the pack holds something it shouldn't: {t.name!r}")
+        tar.extractall(dest, members=members, **({"filter": "tar" if links else "data"} if hasattr(tarfile, "data_filter") else {}))
+
+
+def mac_free_gb() -> float | None:
+    """Memory a job could have on a Mac, as vm_stat counts it: pages free, inactive, speculative and purgeable (what
+    macOS gives up without swapping); None if vm_stat won't say."""
+    try:
+        text = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=30).stdout
+        page = int(re.search(r"page size of (\d+) bytes", text)[1])
+        pages = sum(int(re.search(rf"^Pages {k}:\s+(\d+)\.", text, re.M)[1]) for k in ("free", "inactive", "speculative", "purgeable"))
+    except (OSError, subprocess.SubprocessError, TypeError, ValueError):
+        return None
+    return pages * page / GB
+
+
 def skipping(tasks: tuple[str, ...], skip: str | None) -> tuple[str, ...]:
     """The kinds of job it takes (tasks) but those --skip-tasks names (skip, comma-separated)."""
     left = set((skip or "").replace(" ", "").split(","))
@@ -454,7 +538,9 @@ class GpuWatch:
 
 def mem_available_gb() -> float | None:
     """Memory free for a job (MemAvailable), or where /proc/meminfo isn't there (a Mac), all that Docker's virtual
-    machine has (docker_memory_gb()), or None."""
+    machine has (docker_memory_gb()), or with --native, what the Mac itself could give (mac_free_gb()); or None."""
+    if NATIVE and sys.platform == "darwin":
+        return mac_free_gb()
     try:
         for line in Path("/proc/meminfo").read_text().splitlines():
             if line.startswith("MemAvailable:"):
@@ -1286,8 +1372,13 @@ class Worker:
         self.link = self.load_link()    # how fast its link to the server has been (note_rate())
         self.server = Server(args.server, args.token)
         self.in_image = getattr(args, "in_image", None)
+        # --native: jobs run here without Docker, from the tools under self.tools_root; no NVIDIA GPU is given them
+        self.native = native_platform() if getattr(args, "native", None) is not None else None
+        self.tools_root = Path(args.native or self.settings / "tools").expanduser().resolve() if self.native else None
+        self.tools = tools_here(self.tools_root, self.native) if self.native else {}
         # --in-image: the GPU's docker arguments go unused, but say whether jobs get it
-        self.gpu = (["--gpus", "all"] if args.gpu != "none" and driver_answers() else []) if self.in_image else self.gpu_args(args.gpu)
+        self.gpu = [] if self.native else (["--gpus", "all"] if args.gpu != "none" and driver_answers() else []) if self.in_image \
+            else self.gpu_args(args.gpu)
         self.gpu_info = gpu_report()            # sent with every ask, the first before any job
         self.doing = {"what": "starting", "since": time.time()}     # for diagnostics
         self.diag_busy = False
@@ -1300,6 +1391,11 @@ class Worker:
         # small_gpu: a GPU there is, too small for any job: what it is, for the server to say
         cap = GpuWatch.compute_capability() if self.gpu else None
         self.gpu, self.tasks, self.small_gpu, said = self.fit_gpu(self.gpu, args.gpu, card, first[2] if first else None, given, cap)
+        if self.native:
+            never = [t for t in given if t in NATIVE_NEVER]
+            said += [f"without Docker it can't do {', '.join(never)} (they need an NVIDIA GPU, or tools not built for it): "
+                     "not taking those"] if never else []
+            self.tasks = tuple(t for t in given if t not in NATIVE_NEVER) if given else NATIVE_TASKS
         self.tasks = skipping(self.tasks, getattr(args, "skip_tasks", None))
         for line in said:
             log(line)
@@ -1434,6 +1530,8 @@ class Worker:
     def client(self) -> dict:
         if self.in_image:
             runs = f"in {self.in_image}"
+        elif self.native:
+            runs = f"without Docker ({self.native}, tools {', '.join(f'v{v}' for v in sorted(self.tools)) or 'not fetched yet'})"
         else:
             docker = subprocess.run(["docker", "version", "--format", "{{.Server.Version}}"], capture_output=True, text=True)
             if docker.returncode:
@@ -1445,7 +1543,8 @@ class Worker:
                 + (f"; won't update itself: {blocked.split(',')[0]}" if blocked else "")
                 + ("" if getattr(self.args, "diagnostics", None) is not False else "; sends no diagnostics"),
                 "gpu": bool(self.gpu), "cpus": self.args.cpus, "gpu_name": self.watch.name if self.watch else None, "gpu_small": self.small_gpu,
-                "tasks": list(self.tasks), "gpu_info": self.gpu_info, **({"in_image": self.in_image} if self.in_image else {})}
+                "tasks": list(self.tasks), "gpu_info": self.gpu_info, **({"in_image": self.in_image} if self.in_image else {}),
+                **({"native": {"platform": self.native, "tools": sorted(self.tools)}} if self.native else {})}
 
     # -- one job --------------------------------------------------------------------------------------------------------
     def do(self, job: dict) -> None:
@@ -1463,10 +1562,16 @@ class Worker:
         if self.in_image and image != self.in_image:    # a server too old to know (pullwork.Board.work())
             self.server.call(f"{api}/done", {"status": "released"})
             raise NotHere(f"the job is for {image}, and this machine runs only in {self.in_image}")
-        if self.args.image_prefix and not image.startswith(self.args.image_prefix):
+        here = bool(self.in_image or self.native)      # run as a process of this script's, not in a container
+        if self.args.image_prefix and not self.native and not image.startswith(self.args.image_prefix):
             self.server.call(f"{api}/done", {"status": "released"})
             raise SystemExit(f"the server asked for {image}, and this machine only runs images starting {self.args.image_prefix}")
-        short = self.data_room() or (self.image_room(image) if not self.in_image and not have_image(image) else None)
+        nat = job.get("native") if isinstance(job.get("native"), dict) else {}
+        tools = self.tools.get(nat.get("tools")) if self.native else None
+        if self.native and not tools:      # a server too old to know it runs without Docker, or tools gone since it asked
+            self.server.call(f"{api}/done", {"status": "released"})
+            raise NotHere(f"the job needs version {nat.get('tools')} of the tools jobs run with, which isn't in {self.tools_root}")
+        short = self.data_room() or (self.image_room(image) if not here and not have_image(image) else None)
         if short:
             self.server.call(f"{api}/done", {"status": "released"})
             raise SystemExit(f"not enough room for the job, so it's given back: {short}")
@@ -1482,7 +1587,8 @@ class Worker:
                 (work / "job" / LINK_FILE).write_text(json.dumps(self.link))
             if job.get("models"):
                 self.fetch_models(api, job["models"])
-            if not self.in_image and not have_image(image):
+            app = self.fetch_code(nat.get("code")) if self.native else APP if self.in_image else "/app"
+            if not here and not have_image(image):
                 self.doing = {"what": f"pulling {image} for job {jid}", "since": time.time()}
                 code, last = self.stream(api, ["docker", "pull", "-q", image], f"remote: pulling {image}")
                 if code:
@@ -1491,20 +1597,27 @@ class Worker:
             lock = self.home / GPU_LOCK     # shared by the workers on this machine whose --data is the same
             if self.gpu:
                 lock.touch()
-            job_args = ["nice", "-n", str(self.args.nice), "python3", f"{APP if self.in_image else '/app'}/backend/remote_job.py",
-                        str(work / "job") if self.in_image else "/job", *(["--task", task] if task != "reconstruct" else []),
+            # with --native, the tools' own Python, and a limit on cores the jobs' code keeps to itself (cores.py)
+            env = {**os.environ, "DATA_DIR": str(self.home / "data"), **({"GPU_LOCK": str(lock)} if self.gpu else {})}
+            if self.native:
+                env = {**tools_env(tools, env), **({"BOULDERMESH_CPUS": f"{self.args.cpus:g}"} if self.args.cpus else {})}
+            python = shutil.which("python3", path=env.get("PATH")) if self.native else "python3"
+            if not python:
+                raise NotHere(f"the tools in {tools} have no python3")
+            job_args = ["nice", "-n", str(self.args.nice), python, f"{app}/backend/remote_job.py",
+                        str(work / "job") if here else "/job", *(["--task", task] if task != "reconstruct" else []),
                         *(["--internet"] if job.get("internet") else []), *(["--gpu"] if self.gpu else [])]
-            if self.in_image:   # run here, in this container of the image: as its own process group, to stop it whole
-                env = {**os.environ, "DATA_DIR": str(self.home / "data"), **({"GPU_LOCK": str(lock)} if self.gpu else {})}
+            if here:   # run here (in this container of the image, or without one): as its own process group, to stop it whole
                 if self.watch:
                     self.watch.job_start(None)
                 self.doing = {"what": f"running job {jid} ({task})", "since": time.time()}
-                code, last = self.stream(api, job_args, f"remote: running on {socket.gethostname()}, in its image"
+                code, last = self.stream(api, job_args, f"remote: running on {socket.gethostname()}, "
+                                         + (f"without Docker ({self.native}, tools v{nat.get('tools')})" if self.native else "in its image")
                                          + (" with its GPU" if self.gpu else ""), env=env)
             else:
                 code, last = self.in_docker(api, jid, image, lock, job_args)
             used = {"gpu": self.watch.job_end()} if self.watch else {}
-            if code == DOCKER_FAILED and not self.in_image:     # Docker couldn't start it (a full disk, the daemon
+            if code == DOCKER_FAILED and not here:     # Docker couldn't start it (a full disk, the daemon
                 raise NotHere(f"Docker couldn't run it: {self.docker_said or last}")    # restarting): this machine's trouble
             if code and task == "abtest" and self.result_seen:     # its summary written: what failed after is no loss
                 log(f"job {jid} exited with {code} after its result: sending what it made")
@@ -1571,6 +1684,124 @@ class Worker:
         if self.container:
             subprocess.run(["docker", "rm", "-f", self.container], capture_output=True)
             self.container = None
+
+    def fetch_code(self, code) -> Path:
+        """The jobs' code the server runs a job with ({"id": its pack's SHA-256, "size": bytes}), for --native: where
+        it's unpacked (holding backend/), fetched from the server unless it's here already. The last one is deleted
+        once a newer is here, as the server's changes with each build of it."""
+        if not isinstance(code, dict) or not CODE_ID.fullmatch(str(code.get("id") or "")) or not isinstance(code.get("size"), int) \
+                or not 0 < code["size"] < 2**30:
+            raise RuntimeError(f"the server sent no code this script can run a job with: {code}")
+        root = self.settings / "code"
+        dest = root / code["id"]
+        if (dest / "backend" / "remote_job.py").is_file():
+            return dest
+        import hashlib
+        root.mkdir(parents=True, exist_ok=True)
+        log(f"fetching the jobs' code from the server ({code['size'] / 1e6:.1f} MB): {code['id'][:12]}")
+        self.doing = {"what": "fetching the jobs' code", "since": time.time()}
+        pack, part = root / f"{code['id']}.tar.gz", root / f"{code['id']}.part"
+        with open(pack, "wb") as f:
+            while f.tell() < code["size"]:
+                got = self.server.call(f"/worker/api/code/{code['id']}?offset={f.tell()}", raw=True, patience=AWAY_MAX)
+                if not got:
+                    raise RuntimeError("the server sent less of the jobs' code than it said")
+                f.write(got)
+        try:
+            if hashlib.sha256(pack.read_bytes()).hexdigest() != code["id"]:
+                raise RuntimeError("the jobs' code the server sent isn't what its name says")
+            shutil.rmtree(part, ignore_errors=True)
+            unpack_within(pack, part, top="backend")
+            os.replace(part, dest)
+        finally:
+            pack.unlink(missing_ok=True)
+        for old in root.iterdir():      # earlier builds'
+            if old != dest and CODE_ID.fullmatch(old.name):
+                shutil.rmtree(old, ignore_errors=True)
+        return dest
+
+    def fetch_tools(self, tools) -> None:
+        """Fetch and unpack the tools jobs run with, for --native, as the server names them ({"version": N, "url":
+        where their pack is, with its SHA-256 in <url>.sha256 beside it}), into the tools folder as <platform>-v<N>;
+        earlier versions there are deleted after. Raises RuntimeError saying why if it can't."""
+        import hashlib
+        version, url = (tools.get("version"), str(tools.get("url") or "")) if isinstance(tools, dict) else (None, "")
+        if not isinstance(version, int) or not re.fullmatch(r"[\x21-\x7e]{1,500}", url):
+            raise RuntimeError(f"the server named no tools this script can fetch: {tools}")
+        # over HTTPS, or from the server's own host (a test's): never a file of this machine's, or plain HTTP elsewhere
+        if not url.startswith("https://") and urllib.parse.urlsplit(url).hostname != urllib.parse.urlsplit(self.server.url).hostname:
+            raise RuntimeError(f"the server named tools at {url}, which isn't fetched over HTTPS")
+        if (self.tools_root / TOOLS_FILE).is_file():    # a folder of tools itself, built here: not this script's to replace
+            raise RuntimeError(f"{self.tools_root} holds version {', '.join(map(str, self.tools)) or '?'} of the tools, and the server's "
+                               f"jobs need version {version}: build that there (deploy/macos/build-tools.sh), or give --native "
+                               "another folder, to fetch them into")
+        self.tools_root.mkdir(parents=True, exist_ok=True)
+        free = free_gb(self.tools_root)
+        if free < TOOLS_GB:
+            raise RuntimeError(f"{self.tools_root} has {free:.1f} GB free, and the tools need about {TOOLS_GB:g} GB while they're unpacked")
+        name = f"{self.native}-v{version}"
+        pack, part, dest = self.tools_root / f"{name}.tar.gz.part", self.tools_root / f"{name}.part", self.tools_root / name
+        self.doing = {"what": f"fetching version {version} of the tools jobs run with", "since": time.time()}
+
+        def get(what: str, start: int = 0):
+            req = urllib.request.Request(what, headers={"User-Agent": f"bouldermesh-worker/{VERSION}",
+                                                        **({"Range": f"bytes={start}-"} if start else {})})
+            return urllib.request.urlopen(req, timeout=300)
+
+        try:
+            with get(url + ".sha256") as r:
+                want = r.read(4096).decode("ascii", "replace").split()[0].lower()
+            if not CODE_ID.fullmatch(want):
+                raise RuntimeError(f"{url}.sha256 holds no SHA-256")
+            log(f"fetching version {version} of the tools jobs run with, once, from {url}")
+            for attempt in range(8):    # carrying on from what's here after a dropped connection
+                had = pack.stat().st_size if pack.is_file() else 0
+                try:
+                    with get(url, had) as r, open(pack, "ab" if had and r.status == 206 else "wb") as f:
+                        size = f.tell() + int(r.headers.get("Content-Length") or 0)
+                        self.doing.update(of=size)
+                        while True:
+                            got = r.read(2**20)
+                            if not got:
+                                break
+                            f.write(got)
+                            self.doing.update(done=f.tell())
+                    if pack.stat().st_size >= size:
+                        break
+                except urllib.error.HTTPError as e:
+                    if e.code != 416:   # (416: all of it was here already)
+                        raise
+                    break
+                except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+                    if attempt == 7:
+                        raise
+                    log(f"fetching the tools was cut short ({e or repr(e)}): carrying on in a minute")
+                    time.sleep(60)
+            digest = hashlib.sha256()
+            with open(pack, "rb") as f:
+                for block in iter(lambda: f.read(2**22), b""):
+                    digest.update(block)
+            if digest.hexdigest() != want:
+                pack.unlink()
+                raise RuntimeError(f"what came from {url} isn't the file its .sha256 names: deleted")
+            log(f"unpacking the tools ({pack.stat().st_size / 1e9:.2f} GB) into {dest}")
+            shutil.rmtree(part, ignore_errors=True)
+            unpack_within(pack, part, links=True)
+            if tools_here(part, self.native).get(version) != part:
+                raise RuntimeError(f"what came from {url} isn't version {version} of the tools for {self.native}")
+            shutil.rmtree(dest, ignore_errors=True)
+            os.replace(part, dest)
+            pack.unlink()
+        except (urllib.error.URLError, OSError, http.client.HTTPException, tarfile.TarError, IndexError) as e:
+            raise RuntimeError(f"couldn't fetch the tools from {url}: {e or repr(e)}") from None
+        finally:
+            shutil.rmtree(part, ignore_errors=True)
+        self.tools = tools_here(self.tools_root, self.native)
+        for v, old in self.tools.items():       # earlier versions, which no job of this server's needs now
+            if v != version and old.parent == self.tools_root and old.name == f"{self.native}-v{v}":
+                shutil.rmtree(old, ignore_errors=True)
+        self.tools = tools_here(self.tools_root, self.native)
+        log(f"the tools are in {dest}")
 
     def fetch_models(self, api: str, models: dict) -> None:
         """The model files a job needs that the server hands out ({name: [[file, bytes]]}), into the models cache, once:
@@ -1822,8 +2053,10 @@ class Worker:
                    ", waiting for approval" + ("; it may get climbs meanwhile" if r.get("may_work") else "; no climbs until then")))
             if short:
                 raise SystemExit(f"but there isn't room for jobs: {short}")
-            log(f"room for jobs in {self.home}: {free_gb(self.home):.0f} GB free; Docker's images: "
-                + (", ".join(f"{w} {free:.0f} GB free" for w, free in docker_free()) or "not known"))
+            log(f"room for jobs in {self.home}: {free_gb(self.home):.0f} GB free; " + (
+                f"jobs run without Docker, with the tools in {self.tools_root}: "
+                + (", ".join(f"version {v}" for v in sorted(self.tools)) or "none yet, fetched when it starts") if self.native else
+                "Docker's images: " + (", ".join(f"{w} {free:.0f} GB free" for w, free in docker_free()) or "not known")))
             log(f"it takes {', '.join(self.tasks)}, " + (f"with its GPU ({self.gpu_said})" if self.gpu_said else
                                                          "with its GPU" if self.gpu else "on the CPU"))
             st = autostart_state()
@@ -1836,7 +2069,7 @@ class Worker:
         if short:
             raise SystemExit(f"not starting: {short}")
         blocked = update_blocked(self.server.url)
-        log(f"working for {self.server.url}: {client['client']}" + (", with the GPU" if self.gpu else ", without a GPU")
+        log(f"working for {self.server.url}: {client['client']}" + (", with the GPU" if self.gpu else "" if self.native else ", without a GPU")
             + ("" if self.tasks == TASKS else f", taking {', '.join(self.tasks)} only")
             + (f", at most {self.args.cpus} cores" if self.args.cpus else "")
             + (f"; it doesn't update itself ({blocked})" if blocked else "; it updates itself when the server says to"))
@@ -1870,6 +2103,16 @@ class Worker:
             if "update" in r:       # between one job and the next: none is interrupted
                 if not update_itself(self.server.url, r["update"], Path(self.args.home).expanduser()):
                     updates = False     # it carries on as it is, and the server gives it climbs again
+                continue
+            if self.native and "tools" in r and "job" not in r:     # the tools this server's jobs need aren't here yet
+                try:
+                    self.fetch_tools(r["tools"])
+                except RuntimeError as e:
+                    if self.args.once:
+                        raise SystemExit(str(e)) from None
+                    log(f"{e}; trying again in 30 min")
+                    time.sleep(1800)
+                client = self.client()
                 continue
             if r.get("newer") and r["newer"] != getattr(self, "newer", None):
                 log(f"the server has a newer version of this script ({r['newer']}): curl -O {self.server.url}{SCRIPT_PATH}")
@@ -2087,6 +2330,11 @@ def main() -> None:
                     "has one (it says so instead)")
     ap.add_argument("--in-image", metavar="IMAGE", help="run jobs here, without Docker, as this machine is itself a container "
                     "of IMAGE (as a rented vast.ai one, which the server starts with this): only jobs in IMAGE are taken")
+    ap.add_argument("--native", metavar="DIR", nargs="?", const="", help="run jobs here without Docker, on an Apple Silicon "
+                    "Mac, with its GPU for depth maps: from tools fetched once into DIR (the tools folder under --home if "
+                    "not given), and the jobs' code from the server. No container isolates such a job (remembered; --docker "
+                    "goes back)")
+    ap.add_argument("--docker", action="store_true", help="run jobs in Docker again, after --native")
     ap.add_argument("--setup", action="store_true", help="install what's missing of Docker and NVIDIA's container toolkit, "
                     "on Debian or Ubuntu, asking before each step, and stop")
     args = ap.parse_args()
@@ -2121,17 +2369,26 @@ def main() -> None:
         conf.pop("skip_tasks", None)
     if args.skip_tasks is not None or args.tasks is None and conf.get("skip_tasks") is not None:
         conf.pop("tasks", None)     # (both remembered: a list kept for scripts before 50)
+    if args.docker and args.native is not None or args.in_image and args.native is not None:
+        ap.error("--native runs jobs without Docker or an image: not with --docker or --in-image")
+    if args.docker or args.in_image:
+        conf.pop("native", None)
     for k in ("server", "token", "cpus", "gpu", "image_prefix", "data", "busy_gpu_util", "need_ram_gb", "tasks", "skip_tasks",
-              "diagnostics"):
+              "diagnostics", "native"):
         if getattr(args, k) is None:
             setattr(args, k, conf.get(k))
         else:
             conf[k] = getattr(args, k)
     args.gpu = args.gpu or "auto"
-    problem = None if args.in_image else docker_problem(machine_state(), args.gpu)
+    global NATIVE
+    NATIVE = args.native is not None
+    problem = None if args.in_image or NATIVE else docker_problem(machine_state(), args.gpu)
     if problem:     # before registering a machine that can't work
         if problem.startswith("you can't use Docker yet"):     # nothing to install
             raise SystemExit(problem)
+        if native_platform() == "macos-arm64":
+            raise SystemExit(f"{problem}. --native runs jobs without Docker, and with this Mac's GPU for depth maps, which "
+                             f"a container doesn't get; for Docker, see {INSTALL_DOCS}")
         raise SystemExit(f"{problem}. On Debian or Ubuntu, python3 {Path(sys.argv[0]).name} --setup can fix that; "
                          f"elsewhere, see {INSTALL_DOCS}")
     if args.data:

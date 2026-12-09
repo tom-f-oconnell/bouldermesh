@@ -8,11 +8,18 @@ That folder's tools.json says what it is and how a job finds what's in it:
      "env": {"COLMAP4_BIN": "bin/colmap4", "OPENMVS_BIN": "bin", ...}, "built": {...}}
 
 `path` and `env`'s values are relative to the folder; env() makes them a job's environment.
+
+A machine's worker script run with --native says what it is ("macos-arm64") and which versions of the tools it has as
+it asks for work (pullwork.Board.work()). The server tells it where to fetch the version this build's jobs need
+(offered()), and with each job, the jobs' code to run it with: the server's own backend/, packed, which the script
+fetches from the server when it hasn't that one (pullwork.pack_code()). So only the tools are fetched from elsewhere,
+and a Mac's code is this build's without an image to pull.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 # The tools' version: raised with any change to what deploy/macos/build-tools.sh builds that jobs depend on (a tool's
@@ -21,6 +28,29 @@ from pathlib import Path
 MAC_TOOLS = 1
 PLATFORM = "macos-arm64"
 FILE = "tools.json"
+PACKED = "bouldermesh-tools-{platform}-v{version}.tar.gz"     # the build's name, with its SHA-256 in <name>.sha256 beside it
+GHCR = re.compile(r"ghcr\.io/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:/[A-Za-z0-9_./-]+)?(?:[:@].*)?")
+
+
+def offered(image: str | None, where: str | None = None) -> dict:
+    """The tools this site has for machines that run jobs without Docker, by platform, as a machine is told of them:
+    {"macos-arm64": {"version": MAC_TOOLS, "url": the packed build's}}.
+
+    The build is a release of the GitHub repository whose registry the machines' image is in (ghcr.io/<owner>/<repo>:
+    release macos-tools-v<N>, as .github/workflows/macos-tools.yml publishes it), unless where (the server's
+    BOULDERMESH_MAC_TOOLS_URL) gives another place, with {version} in it. Nothing for an image kept anywhere else with
+    no such place given: no one's told to fetch tools that may not be there. Publish a version's release before a
+    build that needs it is deployed.
+    """
+    name = PACKED.format(platform=PLATFORM, version=MAC_TOOLS)
+    if where:
+        url = where.replace("{version}", str(MAC_TOOLS))
+    else:
+        got = GHCR.fullmatch(image or "")
+        if not got:
+            return {}
+        url = f"https://github.com/{got[1]}/{got[2]}/releases/download/macos-tools-v{MAC_TOOLS}/{name}"
+    return {PLATFORM: {"version": MAC_TOOLS, "url": url}}
 
 
 def read(tools: Path) -> dict | None:

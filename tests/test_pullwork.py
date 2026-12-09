@@ -382,6 +382,89 @@ hal_now = board.machine(hal["token"])
 assert hal_now["sent_bytes"] > 0 and hal_now["got_bytes"] > 0, "the bytes it was sent, and sent, counted (for vast.ai's prices)"
 assert f"in {image[0]}, script" in board.machine(hal["token"])["client"], board.machine(hal["token"])["client"]
 print("in its image OK")
+# without Docker (--native, as on an Apple Silicon Mac): the tools fetched from where the server says, once, the jobs'
+# code from the server itself, and the job run here with the tools' Python and environment
+import functools  # noqa: E402
+import hashlib  # noqa: E402
+import http.server  # noqa: E402
+import platform as platform_mod  # noqa: E402
+machine = platform_mod.machine().lower()
+KIND = f"{ {'darwin': 'macos'}.get(sys.platform, sys.platform)}-{ {'aarch64': 'arm64', 'amd64': 'x86_64'}.get(machine, machine)}"
+built = TMP / "tools-built"
+(built / "bin").mkdir(parents=True)
+(built / "bin" / "python3").write_text(f'#!/bin/sh\nexport TOOLS_PYTHON=1\nexec {sys.executable} "$@"\n')
+(built / "bin" / "python3").chmod(0o755)
+(built / "bin" / "python").symlink_to("python3")
+(built / "tools.json").write_text(json.dumps({"version": 2, "platform": KIND, "path": ["bin"], "env": {"COLMAP4_BIN": "bin/colmap4"}}))
+served = TMP / "tools-served"
+served.mkdir()
+with tarfile.open(served / "tools.tar.gz", "w:gz") as tar:
+    tar.add(built, arcname=".")      # as deploy/macos/build-tools.sh packs it
+(served / "tools.tar.gz.sha256").write_text("0" * 64 + "\n")
+tools_httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(served)))
+threading.Thread(target=tools_httpd.serve_forever, daemon=True).start()
+mac = ("--home", str(TMP / "mac"))      # a home of its own, as --native is remembered
+pullwork.CODE_DIR, board._code = TMP / "app" / "backend", None      # the stand-in remote_job.py, as this server's job code
+code_id = board.code()[0]
+assert board.code()[1] == pullwork.pack_code(pullwork.CODE_DIR) and hashlib.sha256(board.code()[1]).hexdigest() == code_id, "packed the same each time"
+with tarfile.open(fileobj=io.BytesIO(board.code()[1])) as tar:
+    assert tar.getnames() == ["backend/remote_job.py"], tar.getnames()
+got = in_thread(board.task, "beta", {"mesh/cameras.json": src / "cameras.json"}, {"why": "test"}, "beta: native", print)
+time.sleep(0.5)
+r = worker(hal["token"], "--once", *mac, "--native", env={**ENV, "FAKE_JOB": made})
+assert "no tools for a machine like it" in r.stdout + r.stderr and "value" not in got, r.stdout + r.stderr
+board.native = lambda: {KIND: {"version": 2, "url": f"http://127.0.0.1:{tools_httpd.server_address[1]}/tools.tar.gz"}}
+r = worker(hal["token"], "--once", *mac, env={**ENV, "FAKE_JOB": made})
+assert r.returncode and "isn't the file its .sha256 names" in r.stderr and "value" not in got, (r.stdout, r.stderr)
+assert not list((TMP / "mac" / "tools").glob("*")), "nothing kept of a pack that isn't what was published"
+(served / "tools.tar.gz.sha256").write_text(hashlib.sha256((served / "tools.tar.gz").read_bytes()).hexdigest() + "  tools.tar.gz\n")
+there = TMP / "mac" / "tools" / f"{KIND}-v2"
+native_job = (made + f' && test "$DATA_DIR" = "{TMP / "mac" / "data"}" && test "$COLMAP4_BIN" = "{there}/bin/colmap4" && test "$TOOLS_PYTHON" = 1'
+              f' && test "$BOULDERMESH_CPUS" = 3 && test "$(command -v python3)" = "{there}/bin/python3"')
+r = worker(hal["token"], "--once", *mac, "--cpus", "3", env={**ENV, "FAKE_JOB": native_job})
+got["thread"].join(30)
+assert "value" in got and got["value"][0]["files"] == ["beta.json"], (got, r.stdout, r.stderr)
+shutil.rmtree(got["value"][1])
+assert (fake / "calls").read_text() == docker_calls, "no Docker"
+assert (there / "bin" / "python").is_symlink() and os.access(there / "bin" / "python3", os.X_OK) and not list((TMP / "mac" / "tools").glob("*.part"))
+assert (TMP / "mac" / "code" / code_id / "backend" / "remote_job.py").is_file() and "fetching the jobs' code" in r.stdout + r.stderr
+assert f"without Docker ({KIND}, tools v2), script" in board.machine(hal["token"])["client"], board.machine(hal["token"])["client"]
+got = in_thread(board.task, "beta", {"mesh/cameras.json": src / "cameras.json"}, {"why": "test"}, "beta: native again", print)
+time.sleep(0.5)
+m = board.machine(hal["token"])
+asks = {"version": SCRIPT_VERSION, "tasks": ["beta"], "native": {"platform": KIND, "tools": [2]}}
+image[0] = "ghcr.io/me/bouldermesh:def456"      # a newer build's server: its jobs' code isn't what the waiting job was made for
+assert "an earlier build's" in board.work(m, ip, asks).get("why", ""), "only this build's jobs, whose code it's given"
+image[0] = "ghcr.io/me/bouldermesh:abc123"
+assert board.work(m, ip, {**asks, "native": {"platform": KIND, "tools": [1]}}).get("tools", {}).get("version") == 2, "told to fetch the tools first"
+assert "no tools" in board.work(m, ip, {**asks, "native": {"platform": "plan9-mips", "tools": [2]}}).get("why", "")
+r = worker(hal["token"], "--once", *mac, env={**ENV, "FAKE_JOB": native_job})
+got["thread"].join(30)
+assert "value" in got and "fetching the jobs' code" not in r.stdout + r.stderr and "fetching version" not in r.stdout + r.stderr, \
+    (got, r.stdout, r.stderr)     # the tools and code are there already
+shutil.rmtree(got["value"][1])
+stale = TMP / "mac" / "code" / ("0" * 64)
+stale.mkdir()
+pullwork.CODE_DIR, board._code = TMP / "app2" / "backend", None      # the server's next build
+shutil.copytree(TMP / "app" / "backend", pullwork.CODE_DIR)
+(pullwork.CODE_DIR / "added.py").write_text("")
+(pullwork.CODE_DIR / "__pycache__").mkdir()
+(pullwork.CODE_DIR / "__pycache__" / "added.cpython-312.pyc").write_text("")
+got = in_thread(board.task, "beta", {"mesh/cameras.json": src / "cameras.json"}, {"why": "test"}, "beta: native, new code", print)
+time.sleep(0.5)
+r = worker(hal["token"], "--once", *mac, env={**ENV, "FAKE_JOB": native_job})
+got["thread"].join(30)
+assert "value" in got, (got, r.stdout, r.stderr)
+shutil.rmtree(got["value"][1])
+assert [d.name for d in (TMP / "mac" / "code").iterdir()] == [board.code()[0]] != [code_id], "the earlier builds' code is deleted"
+assert sorted(f.name for f in (TMP / "mac" / "code" / board.code()[0] / "backend").iterdir()) == ["added.py", "remote_job.py"]
+status, _ = call(f"/worker/api/code/{code_id}", token=hal["token"])
+assert status == 409, "only this server's own code, by its name"
+r = worker(hal["token"], "--check", *mac, "--docker")      # and back to Docker
+assert "Docker's images" in r.stdout + r.stderr and "native" not in json.loads((TMP / "mac" / "config.json").read_text())
+tools_httpd.shutdown()
+pullwork.CODE_DIR, board._code = ROOT / "backend", None
+print("without Docker OK")
 # texturing a mesh again (script 37 on): its GLB, kept reconstruction, placed photos and masks laid out for the job, the
 # new GLB and its texture back; the CPU's alone, and kept over a restart for what asked for it to take up again
 tex = project("texture-in")
@@ -1034,6 +1117,39 @@ assert any(x["event"] == "job" and x["outcome"] == "done" and x["task"] == "reco
 assert any(x["event"] == "state" and x["state"] in ("idle", "working") for x in lines)
 sys.path.insert(0, str(SCRIPT.parent))
 import bouldermesh_worker as bw  # noqa: E402
+# what a pack fetched for running jobs without Docker may hold: nothing that lands outside its folder
+def packed(name: str, kind: bytes = tarfile.REGTYPE, link: str = "") -> Path:
+    out = TMP / "pack-test.tar"
+    with tarfile.open(out, "w") as tar:
+        info = tarfile.TarInfo(name)
+        info.type, info.linkname = kind, link
+        tar.addfile(info, io.BytesIO(b"") if kind == tarfile.REGTYPE else None)
+    return out
+for bad in (("../out.py",), ("/etc/out",), ("frontend/x.py",), ("backend/x", tarfile.SYMTYPE, "y"), ("backend/dev", tarfile.CHRTYPE)):
+    try:
+        bw.unpack_within(packed(*bad), TMP / "unpacked", top="backend")
+        raise AssertionError(f"unpacked {bad}")
+    except RuntimeError as e:
+        assert "something it shouldn't" in str(e), e
+for bad in (("bin/x", tarfile.SYMTYPE, "../../x"), ("bin/x", tarfile.SYMTYPE, "/bin/sh"), ("x", tarfile.LNKTYPE, "../y"), ("../x",)):
+    try:
+        bw.unpack_within(packed(*bad), TMP / "unpacked", links=True)
+        raise AssertionError(f"unpacked {bad}")
+    except RuntimeError as e:
+        assert "something it shouldn't" in str(e), e
+assert not (TMP / "unpacked").exists() or not list((TMP / "unpacked").iterdir())
+bw.unpack_within(packed("lib/x", tarfile.SYMTYPE, "../bin/y"), TMP / "unpacked", links=True)      # a link within it is fine
+assert (TMP / "unpacked" / "lib" / "x").is_symlink()
+assert bw.native_platform() == KIND and "body" not in bw.NATIVE_TASKS and "reconstruct" in bw.NATIVE_TASKS
+VM_STAT = ("Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:    1000.\nPages active:   9.\n"
+           "Pages inactive:   2000.\nPages speculative:   500.\nPages purgeable:   596.\n")
+real_run = bw.subprocess.run
+bw.subprocess.run = lambda *a, **k: subprocess.CompletedProcess(a, 0, VM_STAT, "")
+try:
+    assert abs(bw.mac_free_gb() - 4096 * 16384 / 2**30) < 1e-9, bw.mac_free_gb()
+finally:
+    bw.subprocess.run = real_run
+print("packs for jobs without Docker OK")
 u = bw.Usage(TMP / "usage-test")
 (TMP / "usage-test").mkdir()
 u.to("idle", "nothing for it")
