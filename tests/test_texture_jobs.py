@@ -596,6 +596,14 @@ assert json.loads(printed[-1].removeprefix("@@result ")) == {"mesh": "", "files"
 assert sorted(f.name for f in (job / "out").iterdir()) == sorted(made) and not (job / "work").exists(), "only what goes back, and its work cleared"
 steps = [p.split(" ", 3) for p in printed if p.startswith("@@progress texture ")]
 assert 20 < len(steps) < 40 and steps[0][3] == '"starting"' and steps[-1][2:] == ["0.4500", '"texture"'], (len(steps), steps[-1])
+read_glb = meshclean._read_glb
+meshclean._read_glb = lambda path, check=True: (_ for _ in ()).throw(AssertionError("read whole: a big one's geometry is more than the server holds"))
+try:     # an untextured one's (a PLY of 1 face, against 2 back): checked without reading the geometry back
+    textureagain.checked(server.MESHES / "baaaaaaaaaa2", job / "out")
+    raise AssertionError("taken")
+except textureagain.NotSame as e:
+    assert "untextured mesh had 1" in str(e), e
+meshclean._read_glb = read_glb
 assert textureagain.checked(server.MESHES / "ffffffffffff", job / "out") == (job / "out" / textureagain.GLB, textureagain.Match()), "what the server takes"
 # as a job of its own, where the tools aren't (this computer, unless it has them): it says so, for another machine
 if not textureagain.available():

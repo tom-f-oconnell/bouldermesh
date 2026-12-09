@@ -32,6 +32,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import struct
 import time
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
@@ -672,6 +673,17 @@ def collect(new: Path, out: Path) -> list[str]:
     return [f.name for f in made]
 
 
+def glb_json(path: Path) -> dict:
+    """A GLB's JSON alone, without reading its geometry: the server can't hold that of a big mesh (Vanishing Point
+    Boulder's 28M faces, Dec 8), as checked() once read it."""
+    with open(path, "rb") as f:
+        magic, _, _ = struct.unpack("<III", f.read(12))
+        if magic != 0x46546C67:
+            raise ValueError("not a GLB file")
+        n, _ = struct.unpack("<II", f.read(8))
+        return json.loads(f.read(n))
+
+
 def checked(mesh_dir: Path, out: Path) -> Path:
     """What a machine sent back of a mesh textured again there (collect()'s out/), looked at before it's put in place
     (install()); the new GLB.
@@ -690,7 +702,7 @@ def checked(mesh_dir: Path, out: Path) -> Path:
         raise RuntimeError("what came back has no mesh")
     try:
         record = json.loads((out / TEXTURE_FILE).read_text())
-        uris = [i.get("uri") for i in meshclean._read_glb(new)[0].get("images", [])]
+        uris = [i.get("uri") for i in glb_json(new).get("images", [])]
     except (OSError, ValueError, AttributeError, TypeError) as e:
         raise RuntimeError(f"what came back can't be read ({type(e).__name__}: {e})") from e
     if not isinstance(record, dict) or not isinstance(record.get("version"), int) or len(json.dumps(record)) > 4096:
