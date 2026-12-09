@@ -133,6 +133,7 @@ import settings as settings_mod  # noqa: E402
 import pipeline  # noqa: E402
 import proxy_ranges  # noqa: E402
 import pullwork  # noqa: E402
+import redolog  # noqa: E402
 import ground as ground_mod  # noqa: E402
 import splat as splat_mod  # noqa: E402
 import bowl as bowl_mod  # noqa: E402
@@ -2412,6 +2413,7 @@ def run_clean(key: str) -> bool:
     try:
         with _cleanup_lock:
             if texrepack.stamp(glb) != stamp:
+                redone("clean", f"stray pieces: {mid}", "its mesh changed meanwhile")
                 if not pending and not mending:     # still wanted: from the mesh as it is now
                     log("its mesh changed meanwhile, so what came back wasn't used: worked out again from it as it is now")
                     return True
@@ -2944,6 +2946,7 @@ def pack_worker() -> None:
                 queue_tiles(mid)
         except PackChanged as e:
             print(f"{mid}: its mesh changed while its copies were made ({e}): queued again", flush=True)
+            redolog.note("copies", f"copies: {mid}", f"its mesh changed meanwhile ({e})"[:300])
             again = True
         except Exception as e:  # never let the thread die
             ok = False
@@ -3100,6 +3103,7 @@ def take_bake(mid: str, src: Path, began: list[int], wants: dict[str, int], out:
         file = src.parent / glbpack.DIR / f"{src.stem}.json"
         rec = json.loads(file.read_text())
         if glbpack.stamp(src) != began or copybake.stalled(glbpack.record(src)) != wants:
+            redone("bake", f"baked copies: {mid}", "its mesh or copies changed meanwhile")
             return False
         from PIL import Image
         for lod, info in made.items():
@@ -3242,6 +3246,7 @@ def take_tiles(mid: str, src: Path, began: list[int], out: Path) -> bool:
                 or (out / f"t{n['id']}.faces.bin").stat().st_size != 4 * n["faces"] or (n.get("texture") and not (out / n["texture"]).is_file()):
             raise RuntimeError(f"tile {n['id']} didn't come back whole")
     if glbpack.stamp(src) != began:
+        redone("tiles", f"tiles: {mid}", "its mesh changed meanwhile")
         return False
     new, old, dest = src.parent / f"{tiles_mod.DIR}.new", src.parent / f"{tiles_mod.DIR}.old", src.parent / tiles_mod.DIR
     shutil.rmtree(new, ignore_errors=True)
@@ -15514,6 +15519,7 @@ def run_repack(mid: str) -> bool:
             return True
         try:
             if texrepack.stamp(glb) != stamp:
+                redone("repack", f"textures: {mid}", "its mesh changed meanwhile (textured again?)")
                 raise RuntimeError("its mesh changed while its textures were packed (textured again?), so what came back wasn't used")
             if texrepack.wants_group(glb) and not json.loads((back / "out" / texrepack.RECORD).read_text()).get("grouped"):
                 raise RuntimeError(f"{texrepack.LACKED}: its image packs textures without grouping them by place")
@@ -17574,6 +17580,7 @@ def run_texture_remote(mid: str) -> bool:
         try:
             if texrepack.stamp(glb) != stamp:
                 st["changed"] = st.get("changed", 0) + 1
+                redone("texture", f"texture again: {mid}", "its mesh changed meanwhile (its textures packed tighter?)")
                 if st["changed"] <= TEXTURE_CHANGED_TRIES:     # from its mesh as it is now: what was asked for still wanted
                     log("its mesh changed while it was textured again (its textures packed tighter?), so what came back "
                         "wasn't used: textured again from it as it is now")
@@ -21758,6 +21765,13 @@ MACHINES = pullwork.Board(DATA / "compute" / "machines.sqlite", DATA / "compute"
                           cpu_image=lambda image: cpu_image_for(image), describe=lambda task, label: describe_job(task, label),
                           gpu_fault=lambda m, fault: machine_gpu_fault(m, fault), models=MODELS)
 MACHINES.refingerprint = kept_fingerprint
+redolog.FILE = DATA / "redone.jsonl"
+
+
+def redone(task: str, label: str, why: str) -> None:
+    """Note a machine's finished work thrown away, to be done again or not (redolog.py), with the minutes it ran."""
+    machine, minutes = MACHINES.ran.get(label, (None, None))
+    redolog.note(task, label, why, machine, minutes)
 FLEET = ec2fleet.Fleet(DATA / "compute" / "ec2.sqlite", MACHINES, lambda: compute_settings(),
                        lambda: {k: settings().secret(k) for k in ("aws.access_key_id", "aws.secret_access_key")},
                        lambda: server_id(), lambda: WORKER_URL, notify=lambda title, text: NOTIFIER.send(title, text, priority=4))
@@ -28672,7 +28686,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
                                        "machine-approve": admin_machine_approve, "machine-deny": admin_machine_deny,
                                        "machine-diagnostics": admin_machine_diagnostics,
                                        "notify-topics": admin_notify_topics, "changes": admin_changes, "change-revert": admin_change_revert, "notify-test": admin_notify_test, "edit-pair": admin_edit_pair,
-                                       "measure": admin_measure, "memory": admin_memory, "dev-delete": admin_dev_delete, "mark-resolve": admin_mark_resolve}, DEBUG / "dev",
+                                       "measure": admin_measure, "memory": admin_memory, "redone": lambda body: redolog.summary(float(body.get("days") or 7)), "dev-delete": admin_dev_delete, "mark-resolve": admin_mark_resolve}, DEBUG / "dev",
                                        MARKS),
                     os.environ.get("ADMIN_HOST", "0.0.0.0" if in_docker else "127.0.0.1"), ADMIN_PORT)
     if VOLUNTEER_PORT:

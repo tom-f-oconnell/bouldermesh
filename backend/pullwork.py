@@ -49,6 +49,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+import sys
 import tarfile
 import tempfile
 import threading
@@ -62,6 +63,7 @@ from urllib.parse import parse_qs, urlparse
 import checkpoint
 import compute
 import dbconn
+import redolog
 import meshopts
 import siftmem
 import presence
@@ -253,6 +255,7 @@ class Board:
         self.seen: dict[str, float] = {}
         self.takes: dict[str, set[str] | None] = {}     # what each machine last said it takes (None: all), for able()
         self._part_locks: dict[str, threading.Lock] = {}    # by job: held while a part of its results is written (part())
+        self.ran: dict[str, tuple[str, float]] = {}   # by label: the machine and minutes of its last job done (redone())
         self._held: dict[str, "Job"] = {}     # by the folder task(hold=True) gave: its done job, kept till release()
         self._takes_kept: dict[str, set[str] | None] = {}   # as it said before this server started (machines.takes)
         self.asked: dict[str, dict] = {}    # what each machine last said as it asked for work (_could()), for YIELDING
@@ -540,6 +543,8 @@ class Board:
             stale = [j for j in self.jobs.values() if j.owner == 0 and j.orphaned and now - j.orphaned > ORPHAN_AFTER]
         for j in stale:     # kept over a restart, and no climb took it up
             self.log(f"machines: dropping {j.task} {j.label}, kept over a restart: nothing took it up in {ORPHAN_AFTER // 3600} h")
+            if j.state == "done":       # its machine's work, finished: nothing came back for it
+                redolog.note(j.task, j.label, f"kept over a restart, done, but nothing took it up in {ORPHAN_AFTER // 3600} h", j.machine_name)
             self._drop(j)
         for r in self.q("SELECT s.rowid, s.machine_id, m.name, m.last_seen FROM machine_states s JOIN machines m ON m.id=s.machine_id "
                         "WHERE s.end IS NULL AND s.state!='offline' AND COALESCE(m.last_seen, 0) < ?", now - CONNECTED):
@@ -1050,6 +1055,12 @@ class Board:
         if j.taken:
             self.log(f"machines: {j.machine_name} {outcome} {j.task} {j.label} in {(now - j.taken) / 60:.1f} min, "
                      f"after waiting {j.taken - j.created:.0f} s for a machine")
+            if outcome == "done":
+                self.ran[j.label] = (j.machine_name, (now - j.taken) / 60)
+                while len(self.ran) > 1000:
+                    self.ran.pop(next(iter(self.ran)))
+            elif outcome != "failed":   # its machine's time lost: lost, released, given way, handed back, stopped here
+                redolog.note(j.task, j.label, f"{outcome}" + (f": {error}" if error else ""), j.machine_name, (now - j.taken) / 60)
 
     def running(self) -> list[dict]:
         """The jobs machines are on now, and those waiting for one: {id, task, label, state, machine, created, taken,
@@ -1352,7 +1363,8 @@ class Board:
             with self.cond:     # a machine still on it hears it's gone the next time it reports
                 self.jobs.pop(job.id, None)
                 if job.state not in ("done", "failed"):
-                    self._ended(job, "gone")
+                    why = sys.exc_info()[1]
+                    self._ended(job, "gone", str(why)[:300] if why else None)
             if not (hold and job.state == "done" and job.lasting):
                 self._settle(job)
             job.input.unlink(missing_ok=True)

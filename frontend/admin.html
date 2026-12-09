@@ -163,6 +163,13 @@
       title="First hand back to the system what the allocator keeps free, then report">Hand back free memory, then report</button></div>
     <div id="mem-body"></div>
   </section>
+  <section id="redone">
+    <h2>Work done again</h2>
+    <div class="note">Machines' work thrown away in the last week, and why: its mesh changed while it ran, its machine was
+      lost or gave way, or a restart dropped it. Most machine time first, to see which causes to design out.</div>
+    <div class="row"><button class="sec" id="redone-show">Show</button></div>
+    <div id="redone-body"></div>
+  </section>
   <section id="backups">
     <h2>Backups</h2>
     <div class="note" id="backupnote"></div>
@@ -1670,6 +1677,15 @@ function memReport(r){
     + ((c.biggest_arrays || []).length ? `<details><summary>Biggest arrays</summary>${rows(c.biggest_arrays, x => `<tr><td>${mb(x.mb)}</td><td>${esc(JSON.stringify(x.shape))}</td><td>${esc(x.dtype)}</td></tr>`)}</details>` : '')
     + ((c.biggest_strings || []).length ? `<details><summary>Biggest strings and bytes</summary>${rows(c.biggest_strings, x => `<tr><td>${mb(x.mb)}</td><td>${esc(x.kind)}</td></tr>`)}</details>` : '');
 }
+$('#redone-show').onclick = async () => {
+  let r;
+  try { r = await call('/api/admin/actions/redone', { days: 7 }); } catch (e) { msg(e.message, 8000); return; }
+  const min = m => m ? `${Math.round(m).toLocaleString()} min` : '';
+  const when = t => new Date(t * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  $('#redone-body').innerHTML = !r.recent.length ? '<p>None in the last week.</p>'
+    : `<table><tr><th>Job</th><th>Why</th><th>Times</th><th>Machine time</th></tr>${r.by_cause.map(g => `<tr><td>${esc(g.task)}</td><td>${esc(g.cause)}</td><td>${g.n}</td><td>${min(g.minutes)}</td></tr>`).join('')}</table>`
+      + `<details><summary>Latest</summary><table>${r.recent.map(x => `<tr><td>${when(x.at)}</td><td>${esc(x.label)}</td><td>${esc(x.why)}</td><td>${esc(x.machine || '')}</td><td>${min(x.minutes)}</td></tr>`).join('')}</table></details>`;
+};
 for (const [id, trim] of [['#mem-report', false], ['#mem-trim', true]])
   $(id).onclick = async () => { msg('Looking through the server\'s memory…', 120000); try { memReport(await call('/api/admin/actions/memory', { trim })); msg('Done'); } catch (e) { msg(e.message, 8000); } };
 $('#room-measure').onclick = async () => { msg('Measuring…', 60000); try { msg((await call('/api/admin/actions/measure', {})).result); refresh(); } catch (e) { msg(e.message, 8000); } };
