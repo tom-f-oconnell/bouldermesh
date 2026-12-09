@@ -28,6 +28,8 @@ services:
       YOUTUBE_VIA:                # from .env, optional: here | volunteers_when_refused (the default) | volunteers
       VIDEO_CACHE_GB:             # from .env, optional: room for fetched videos, kept for beta and harvesting again (50)
       DATA_CAP_GB:                # from .env, optional: over this much in ./data, volunteers and areas wait for room (no cap); the admin page changes it
+      BIG_READ_MOST_GB:           # from .env, optional: the most memory any one read of a mesh may take here (1)
+      TRACE_MEMORY_FRAMES:        # from .env, optional: trace where memory goes, this many frames deep, for memory jumps' records (0: off; slows the server)
       EDIT_TOKEN:                 # from .env, optional: then every change needs "Authorization: Bearer <token>" (README: Putting it on the public internet)
       READ_ONLY:                  # from .env, optional: "1" refuses every change over HTTP; "auto" does unless EDIT_TOKEN is set
       CSP:                        # from .env, optional: "0" turns the page's Content-Security-Policy off, or a policy to use instead

@@ -28886,8 +28886,8 @@ class Site(ThreadingHTTPServer):
 def main() -> None:
     began = time.time()
     memreport.limit_arenas()     # before the threads below, each of which could have a heap of its own
-    if (frames := int(os.environ.get("TRACE_MEMORY_FRAMES") or 8)) > 0:     # where memory goes, for memory_event() (Dec 8, 2026:
-        import tracemalloc                                                      # killed every 2-3 min, no step found to blame)
+    if (frames := int(os.environ.get("TRACE_MEMORY_FRAMES") or 0)) > 0:    # where memory goes, for memory_event(): on Dec 8, 2026
+        import tracemalloc      # 8 frames found what killed the server every 2-3 min, but slowed its start from 5 s to 7 min
         tracemalloc.start(frames)
     _started.clear()
     stale = clear_stale_stages()
