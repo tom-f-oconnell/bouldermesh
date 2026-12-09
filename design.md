@@ -4311,7 +4311,7 @@ stands out from a panel is a hold or a volume (`holdlib.cut()`).
   aren't kept, 2 of the 3 feet aren't either (cut with more wall round them than their likes, they match none), and
   the glare is one more sighting of a foot's entry: what happens to fit an entry is still taken as it.
 - *Flat tops aren't wall, and a wall that bows is one wall* (Dec 9). The user deleted 94 of the TB1 library's 158
-  entries and kept 64: the deleted ones were 200 faces and 2.0 cm across in the middle (the kept: 2,600 and 5.5 cm),
+  entries and kept 64: the deleted ones were 200 faces and 2.0 cm in radius in the middle (the kept: 2,600 and 5.5 cm),
   88 of them under 1,200 faces. Slivers, crescents and rings: the sides of holds whose tops had been taken as bare
   wall, two ways.
 
@@ -4323,7 +4323,7 @@ stands out from a panel is a hold or a volume (`holdlib.cut()`).
   | `holdlib.Level` read a panel's wall from its own bare wall only, which ends where the next band begins | by a band's edge the level was that of its last squares, a centimetre off where the wall falls away at 5 in 100: holds cut short, or with a skirt of wall | the bare wall of other panels at its angle counts, to 5 cm from its plane (`MOST`, was 3) |
   | Of a hold cut from two parallel panels `once()` kept the taller | by a band's edge that's the one cut from the wrong band: with the strip between, or without its foot (the other band's bare wall) | the one whose panel's plane the wall round it is nearer, where they differ by `H_MIN` (`Hold.lift`); else the taller as before (a plane of tops in front of a wall) |
 
-  bbd6f454b6e3, looked over on a copy: 681 bumps, 2.1 cm across in the middle, became 436 of 4.7 cm. The Post's own
+  bbd6f454b6e3, looked over on a copy: 681 bumps, 2.1 cm in radius in the middle, became 436 of 4.7 cm. The Post's own
   walls (no board) give the same 10 entries from nothing as before.
 
   *Deleted entries.* An entry keeps its id at a board's site, and one whose sightings all fit badly takes the newest
@@ -4341,16 +4341,16 @@ stands out from a panel is a hold or a volume (`holdlib.cut()`).
 
   | | live (caffa64) | now |
   |---|---|---|
-  | Bumps on the board under 2.5 cm across, the three captures | 524 of 1,024 | 122 of 716 |
+  | Bumps on the board under 2.5 cm in radius, the three captures | 524 of 1,024 | 122 of 716 |
   | The TB1's library | 158 entries | 106 |
   | Of the 94 deleted | | 69 are no entry; 25 are the same shape found again, deleted still |
   | Of the 64 kept | | 51 are entries; 13 aren't: 6 are now another entry's shape, 7 were cut with a neighbour or not at all |
-  | New entries | | 30: 9 fragments (under 400 faces), 4 of two holds or more (over 10 cm across) |
+  | New entries | | 30: 9 fragments (under 400 faces), 4 of two holds or more (over 10 cm in radius) |
 
-  *Not handled.* Holds joined into one bump: 49 bumps on the board over 10 cm across, where 16 were. With their
+  *Not handled.* Holds joined into one bump: 49 bumps on the board over 10 cm in radius, where 16 were. With their
   tops cut too, neighbours join where the mesh between them never comes down to the wall (bbd6f454b6e3's lower right,
   a few faces a hold). Parting a bump where it's under 1 cm high would part 6 of the library's 10 largest shapes,
-  and 4 of the kept entries under 10 cm across that may each be one hold: not built before those are looked at. A
+  and 4 of the kept entries under 10 cm in radius that may each be one hold: not built before those are looked at. A
   board's grid says where its holds are, which could part the rest. And nothing stops a fragment at a site of the
   grid from being an entry.
 - *Big meshes are looked over as a simplified copy* (Dec 7). A capture added to another can be millions of faces (the
