@@ -438,6 +438,22 @@ assert not [j for j in pullwork.Board(board.db_path, board.files, lambda: image[
             if j.label == "texture again: 0123456789ab"], "and not kept over another restart"
 print("held results OK")
 
+# a reconstruction held likewise (hold=True), till its caller has noted the mesh made (let_go(out_dir))
+p = project("held-mesh")
+HELD = {"rules": 3, "fingerprint": "cd" * 20}
+got = in_thread(board.reconstruct, p / "photos", p / "work", TMP / "out-kept-mesh", print, True, True, None, HELD, hold=True)
+time.sleep(0.5)
+ply = 'mkdir -p "$JOB/out" && echo ply > "$JOB/out/mesh.ply" && echo \'@@result {"mesh": "mesh.ply", "demo": false}\''
+r = worker(hal["token"], "--once", "--tasks", "reconstruct", env={**ENV, "FAKE_JOB": ply})
+got["thread"].join(30)
+assert "value" in got and got["value"][0].name == "mesh.ply", (got, r.stdout, r.stderr)
+after = pullwork.Board(board.db_path, board.files, lambda: image[0], ctl)     # killed before it was noted
+assert [j.state for j in after.jobs.values() if j.label == p.name] == ["done"], [(j.label, j.state) for j in after.jobs.values()]
+board.let_go(TMP / "out-kept-mesh")
+assert not list((TMP / "data" / "compute" / "jobs").glob("*")), "let go: its results with it"
+assert not [j for j in pullwork.Board(board.db_path, board.files, lambda: image[0], ctl).jobs.values() if j.label == p.name]
+print("held reconstruction OK")
+
 # --- --data: jobs and the models they download somewhere other than --home, remembered -----------------------------------
 got = in_thread(board.task, "beta", {"mesh/cameras.json": src / "cameras.json"}, {"why": "test"}, "beta: m2", print)
 time.sleep(0.5)

@@ -9391,7 +9391,8 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
                 tracker.end(st["key"])
         tracker.at("machine" if remote else "server")
         # on machines that connect here, the job outlasts a restart, and is taken up again under the same rules and inputs
-        same = {"same": job_identity(inputs, add_to, from_kept)} if remote and _executor is MACHINES else {}
+        # and what came back of it is kept so till made_now() below has noted it (pullwork's hold)
+        same = {"same": job_identity(inputs, add_to, from_kept), "hold": True} if remote and _executor is MACHINES else {}
         if made_before:     # its mesh came back before a restart cut short what follows: that carries on, with nothing made again
             mesh_path, demo, carried = MESHES / mid / made_before["file"], made_before["demo"], made_before["carried"]
             log(f"its mesh {mid} was made before the restart (and its reconstruction and features kept with it): carrying on "
@@ -9399,13 +9400,17 @@ def run_reconstruct(pid: str, internet: bool = False, tracker: Tracker | None = 
         else:
             kept = kept_for_add(add_to, pdir, remote, log) if add_to else kept_cameras(from_kept, pdir, remote, log) if from_kept else None
             try:
-                mesh_path, demo = build(pdir / "photos", work, MESHES / mid, log, USE_GPU, internet=internet, tracker=tracker, **same,
-                                        **({"kept": kept} if kept and from_kept else {"add_to": kept} if kept else {}))
-            finally:
-                if kept is not None and kept.parent == pdir:
-                    shutil.rmtree(kept, ignore_errors=True)
-            carried = carry_kept(from_kept, mid, log) if from_kept else False
-            made_now(pid, mid, mesh_path.name, demo, carried)
+                try:
+                    mesh_path, demo = build(pdir / "photos", work, MESHES / mid, log, USE_GPU, internet=internet, tracker=tracker, **same,
+                                            **({"kept": kept} if kept and from_kept else {"add_to": kept} if kept else {}))
+                finally:
+                    if kept is not None and kept.parent == pdir:
+                        shutil.rmtree(kept, ignore_errors=True)
+                carried = carry_kept(from_kept, mid, log) if from_kept else False
+                made_now(pid, mid, mesh_path.name, demo, carried)
+            finally:     # noted (or failed): its job's results no longer kept to take up after a restart
+                if same:
+                    MACHINES.let_go(MESHES / mid)
         broken = pipeline.glb_problem(mesh_path) if mesh_path.suffix == ".glb" else None
         if broken:      # a machine on an older image doesn't look (pipeline.IncompleteOutput): kept aside, as a flat one is
             aside = pdir / "incomplete-mesh"
@@ -16069,14 +16074,14 @@ def run_body(mid: str) -> bool:
         with pullwork.priority(pullwork.PRIO_OWNER if looking(mid) else PRIO_BODY_EVERY if every else PRIO_BODY):
             args = {"goes": goes, "videos": names}
             _, back = MACHINES.task("body", files, args, f"bodies: {mid}", log, version=BODY_SCRIPT,
-                                    same=machine_identity("body", files, args, body_mod.VERSION))
+                                    same=machine_identity("body", files, args, body_mod.VERSION), hold=True)
     except compute.ComputeUnavailable as e:
         log(f"waiting for a machine: {e}")
         return True
     try:
         record = take_body(back / "out", mid, goes)
-    finally:
-        shutil.rmtree(back, ignore_errors=True)
+    finally:     # kept till here: a restart before they're in place takes the job up again (held), not making them again
+        MACHINES.release(back)
     unseen = [record["goes"][g["key"]]["no_seen"] for g in goes if g.get("seen") and (record["goes"].get(g["key"]) or {}).get("no_seen")]
     made = sum(1 for g in goes if g["key"] in record["goes"]) - len(unseen)
     failed = [record["failed"][g["key"]] for g in goes if g["key"] in record["failed"]]
@@ -16606,11 +16611,11 @@ def remote_beta(mid: str, pid: str, log) -> None:
         prio = pullwork.PRIO_BACKFILL if rec.get("again") and not looking(mid) else pullwork.PRIO_OWNER
         with pullwork.priority(prio):
             _, back = MACHINES.task("beta", files, args, f"beta: {mid}", log, tracker=_BetaProgress(mesh_dir), take_within=TAKE_WITHIN,
-                                    same=machine_identity("beta", files, args, 0))
+                                    same=machine_identity("beta", files, args, 0), hold=True)
         try:
             log(f"beta: back from the machine: {', '.join(take_made(back, mid, 'beta')) or 'nothing'}")
-        finally:
-            shutil.rmtree(back, ignore_errors=True)
+        finally:     # held till it's in place, as bodies are
+            MACHINES.release(back)
     finally:
         shutil.rmtree(stage, ignore_errors=True)
     rec = beta_mod.load(mesh_dir) or {}

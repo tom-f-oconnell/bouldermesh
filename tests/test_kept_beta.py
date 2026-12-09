@@ -37,7 +37,7 @@ server.jobctl.run = lambda cmd, timeout=None: (cuts.append(cmd), pathlib.Path(cm
 sent, meanwhile, told, prios = [], [], [], []
 
 
-def task(kind, files, args, label, log, tracker=None, version=None, take_within=None, same=None):
+def task(kind, files, args, label, log, tracker=None, version=None, take_within=None, same=None, hold=False):
     """A machine: does the videos it was sent (the first job's, if it was kept), while others may come."""
     sent.append((sorted(n for n in files if n.startswith("videos/")), same["fingerprint"]))
     prios.append(getattr(server.pullwork._prio, "value", None))

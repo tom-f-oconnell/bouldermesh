@@ -57,7 +57,7 @@ assert server.body_ready() is None
 sent, mode, sames = [], {"fail": set()}, []
 
 
-def task(kind, files, args, label, log, tracker=None, version=None, take_within=None, same=None):
+def task(kind, files, args, label, log, tracker=None, version=None, take_within=None, same=None, hold=False):
     sent.append((kind, sorted(files), args, getattr(pullwork._prio, "value", None), version))
     sames.append(same)
     back = pathlib.Path(tempfile.mkdtemp(dir=tmp))

@@ -1124,7 +1124,8 @@ class Board:
 
     # -- the climb's side: what compute.RemoteExecutor does, for these machines ---------------------------------------
     def reconstruct(self, images: Path, work: Path, out_dir: Path, log, use_gpu: bool = True, internet: bool = False,
-                    tracker=None, same: dict | None = None, add_to: Path | None = None, kept: Path | None = None) -> tuple[Path, bool]:
+                    tracker=None, same: dict | None = None, add_to: Path | None = None, kept: Path | None = None,
+                    hold: bool = False) -> tuple[Path, bool]:
         """Reconstruct a project's photos on a machine that connects here: what pipeline.reconstruct does, there.
 
         Args:
@@ -1133,6 +1134,8 @@ class Board:
                 added to it there (pipeline.reconstruct()'s add_to), from a machine's script of version 29 on.
             kept: a folder of a mesh's kept reconstruction, sent as kept/ with "kept_cameras" in task.json: its cameras
                 are taken as they were there (pipeline.reconstruct()'s kept), likewise.
+            hold: as task()'s: its results stay kept, the job done over a restart, until let_go(out_dir), which the
+                caller calls once it has noted the mesh made (a restart before then takes the job up again).
             same: {"rules": MESH_RULES, "fingerprint": its inputs' fingerprint (meshinputs.py), or None if unknown}: the
                 job is kept over a restart, and one kept from before it for this project is taken up if made under
                 the same (_reattach()), and dropped otherwise. Without it, nothing is kept or taken up.
@@ -1166,7 +1169,8 @@ class Board:
         if most:    # for its machine to tell whether it's the biggest, before it makes the mesh coarser to fit (pipeline.py)
             args["most_memory_gb"] = round(most, 1)
         result, back, job = self._run("reconstruct", files, args, project.name, project, log, tracker,
-                                      version=29 if "kept" in files else None, same=same)
+                                      version=29 if "kept" in files else None, same=same, hold=hold)
+        held = hold and job.lasting
         m = self.get(job.machine or "")
         if registration.provisional(m):     # held until its machine is approved
             shutil.rmtree(back, ignore_errors=True)
@@ -1179,9 +1183,17 @@ class Board:
         try:
             safe_extract(job.output, back, TOP)
             mesh = compute.take_results(back, out_dir, project, result)
+        except BaseException:
+            if held:
+                self._let_go(job)
+            raise
         finally:
             shutil.rmtree(back, ignore_errors=True)
-            job.output.unlink(missing_ok=True)
+            if not held:
+                job.output.unlink(missing_ok=True)
+        if held:
+            with self.cond:
+                self._held[str(out_dir)] = job
         return mesh, bool(result.get("demo"))
 
     def _take_held(self, project: Path, files: dict[str, Path], log) -> tuple[dict, Path] | None:
@@ -1260,8 +1272,13 @@ class Board:
         """Done with what task(hold=True) gave in back, put in place or not: the folder deleted, and its job's results with
         it, which are no longer kept to take up again after a restart."""
         shutil.rmtree(back, ignore_errors=True)
+        self.let_go(back)
+
+    def let_go(self, key: Path) -> None:
+        """The job held for key (task()'s folder, or reconstruct()'s out_dir) is no longer kept to take up again after a
+        restart, nor its results; nothing if none is."""
         with self.cond:
-            job = self._held.pop(str(back), None)
+            job = self._held.pop(str(key), None)
         if job is not None:
             self._let_go(job)
 

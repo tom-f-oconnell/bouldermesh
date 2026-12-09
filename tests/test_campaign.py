@@ -2022,7 +2022,7 @@ url = "https://www.youtube.com/watch?v=aaaaaaaaaaa"
 sent, heard = [], []
 
 
-def fake_task(kind, files, args, label, log, tracker=None, take_within=None, same=None):
+def fake_task(kind, files, args, label, log, tracker=None, take_within=None, same=None, hold=False):
     sent.append((kind, files, args))
     if kind == "beta":  # the machine's progress lines (remote_job.py) go to the mesh's beta.json as they come
         at = server.beta_mod.progress_at(0, 2, (30, 120), 0.0, 0.0)
