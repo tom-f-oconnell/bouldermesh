@@ -39,6 +39,12 @@ SMALL_SHARE = 0.25      # of a mesh of less wall than a few panels (a close-up o
 SMALL_AREA = 0.02       # and never less than this
 BUMP_OVER = 0.6         # a flat piece smaller than MIN_AREA with this share of it over a bigger panel, standing out
 BUMP_OUT = (0.006, 0.45)    # from it by this much, is something on that panel (a hold's flat face, a volume), not wall
+PIECE = 0.02            # which of a panel's bare wall is one piece with which is told on cells this size (_on_others()): finer
+                        # than CELL, as the flat tops of a board's holds are centimetres apart,
+PIECE_STEP = 0.004      # where neighbouring cells' wall isn't this near level they're two pieces: a flat top beside wall it's on,
+PIECE_DEG = 10.0        # and a piece is something on another panel only if that one lies this near its own angle
+CARRY = 1.5             # a panel's bare wall carries on past TOL where it's level with it cell after cell (CARRY_STEP, 1 in 10: a
+CARRY_STEP = 0.002      # smooth mesh's hold has sides no steeper than 1 in 5), to this many times TOL: under the 2 cm of a board's thinnest holds
 MOST = 24               # panels looked for in one mesh
 SAME_DEG = 4.0          # panels of two captures are one if their normals are this near,
 SAME_M = 0.03           # their planes this near where they meet,
@@ -326,7 +332,9 @@ def panels(V, F, up=(0.0, 1.0, 0.0), eyes=None, min_area: float | None = None, m
     most of them are, its plane fitted to the faces near it, and its faces taken out; then the next, until what's left
     has no flat piece of min_area. A plane's faces that don't touch (two panels in line, either side of a corner) are
     panels of their own. A piece smaller than MIN_AREA that lies over a bigger panel and stands out from it is left as
-    something on that panel (BUMP_OVER, BUMP_OUT), for the holds to be cut from.
+    something on that panel (BUMP_OVER, BUMP_OUT), for the holds to be cut from; so, once all are found, are the pieces
+    of a panel that lie over another's bare wall (_on_others(): the flat tops of holds all as thick), and each panel
+    is given the wall that carries its own on past TOL (_carried_on(): a wall that bows).
 
     Args:
         V, F: the mesh, metres.
@@ -418,10 +426,199 @@ def panels(V, F, up=(0.0, 1.0, 0.0), eyes=None, min_area: float | None = None, m
             made = True
         if not made:
             spent[in_bin] = True
+    out, owner = _on_others(out, owner, C, N, A, min_area)
+    owner = _carried_on(out, owner, C, N, A)
     order = sorted(range(len(out)), key=lambda k: -out[k].area)
     rank = np.full(len(out) + 1, -1, np.int64)
     rank[order] = np.arange(len(order))
     return [out[k] for k in order], rank[owner]
+
+
+def _on_others(found: list[Panel], owner, C, N, A, min_area: float) -> tuple[list[Panel], "object"]:
+    """Takes out of the panels found the pieces of each that are something on another: a piece of its bare wall (cells
+    of PIECE that touch side to side and are level with each other, PIECE_STEP) smaller than MIN_AREA, lying over the
+    bare wall of a panel at its own angle (PIECE_DEG) and standing out from it (BUMP_OVER, BUMP_OUT, as _on_a_panel()):
+    from that panel's wall where the piece is (_wall_round()), not from its plane, as where two such planes meet the
+    wall of one is the other's too, a centimetre out of its plane. The panel's own wall counts as such a panel's: its
+    pieces of MIN_AREA and more, which a hold's flat top lies in the plane of as well where the wall is low in it (TOL
+    either way is more than such a hold is thick).
+
+    A board's wooden holds are all as thick, with flat tops: together their tops are a plane of a square metre and more,
+    its pieces near enough each other to be one at CELL, and a wall that bows is found as planes a centimetre or two
+    apart, one of which the tops of the holds on the next lie in. Either way the tops were bare wall, and what was
+    cut of those holds was their sides: rims and slivers (the TB1 at The Post, Dec 9, 2026).
+
+    Returns:
+        (the panels left, each with its mask, area and faces as they are without those pieces; each face's panel as an
+        index into them, -1 for none). A panel left with under min_area isn't one.
+    """
+    import numpy as np
+    round_ = [_wall_round(p, C[owner == k], A[owner == k]) for k, p in enumerate(found)]
+    cos_near = math.cos(math.radians(PIECE_DEG))
+    gone = np.zeros(len(owner), bool)
+    for k, p in enumerate(found):
+        others = [j for j, q in enumerate(found) if j != k and abs(float(q.n @ p.n)) > cos_near]
+        mine = np.flatnonzero(owner == k)
+        if not len(mine):
+            continue
+        u, v, out = p.coords(C[mine])
+        flat = A[mine] * np.abs(N[mine] @ p.n)
+        jj, ii = np.floor(u / PIECE).astype(np.int64), np.floor(v / PIECE).astype(np.int64)
+        jj, ii = jj - int(jj.min()), ii - int(ii.min())
+        w, h = int(jj.max()) + 1, int(ii.max()) + 1
+        cover = np.bincount(ii * w + jj, flat, w * h).reshape(h, w)
+        level = np.bincount(ii * w + jj, flat * out, w * h).reshape(h, w) / np.maximum(cover, 1e-12)
+        has = cover > 0.1 * PIECE * PIECE
+        idx = np.full((h, w), -1, np.int64)
+        idx[has] = np.arange(int(has.sum()))
+        a, b = [], []
+        for one, two in (((slice(None), slice(0, w - 1)), (slice(None), slice(1, w))), ((slice(0, h - 1), slice(None)), (slice(1, h), slice(None)))):
+            join = has[one] & has[two] & (np.abs(level[one] - level[two]) < PIECE_STEP)
+            a.append(idx[one][join]); b.append(idx[two][join])
+        root = components(int(has.sum()), np.concatenate(a), np.concatenate(b))
+        _, small = np.unique(root, return_inverse=True)
+        count = int(small.max()) + 1 if len(small) else 0
+        lab = np.full((h, w), -1, np.int64)
+        lab[has] = small
+        piece = lab[ii, jj]
+        on = piece >= 0
+        if not count or not on.any():
+            continue
+        area = np.maximum(np.bincount(piece[on], flat[on], count), 1e-12)
+        hit = np.zeros(count, bool)
+        whole = on & (area >= MIN_AREA)[np.maximum(piece, 0)]       # the panel's own wall: its pieces too big to be something on it
+        own = (_wall_round(p, C[mine[whole]], A[mine[whole]]), float(area[area >= MIN_AREA].sum())) if whole.any() else None
+        for q, (near_q, u0, v0, base), q_area in [(found[j], round_[j], found[j].area) for j in others] + ([(p, *own)] if own else []):
+            qu, qv, qh = q.coords(C[mine[on]])
+            near = inside(near_q, u0, v0, qu, qv)
+            qi, qj = np.floor((qv - v0) / CELL).astype(np.int64), np.floor((qu - u0) / CELL).astype(np.int64)
+            above = np.where(near, qh - base[np.clip(qi, 0, base.shape[0] - 1), np.clip(qj, 0, base.shape[1] - 1)], 0.0)
+            over = np.bincount(piece[on], flat[on] * near, count) / area
+            stands = np.bincount(piece[on], flat[on] * above, count) / np.maximum(over * area, 1e-12)      # out from that wall, where it is
+            hit |= (area < MIN_AREA) & (q_area >= 2 * area) & (over >= BUMP_OVER) & (stands >= BUMP_OUT[0]) & (stands <= BUMP_OUT[1])
+        gone[mine[on][hit[piece[on]]]] = True
+    if not gone.any():
+        return found, owner
+    owner = np.where(gone, -1, owner)
+    left, index = [], np.full(len(found) + 1, -1, np.int64)
+    for k, p in enumerate(found):
+        mine = np.flatnonzero(owner == k)
+        if len(mine) == len(p.faces if p.faces is not None else mine):
+            index[k] = len(left)
+            left.append(p)
+            continue
+        got = float((A[mine] * np.abs(N[mine] @ p.n)).sum())
+        if got < min_area:
+            continue
+        u, v, _ = p.coords(C[mine])
+        i, j = p.cells(u, v)
+        h, w = p.mask.shape
+        ok = (i >= 0) & (i < h) & (j >= 0) & (j < w)
+        cover = np.bincount(i[ok] * w + j[ok], A[mine][ok], w * h).reshape(h, w) / (CELL * CELL)
+        p.mask, p.area, p.faces = p.mask & (cover > 0.15), got, mine
+        index[k] = len(left)
+        left.append(p)
+    return left, index[owner]
+
+
+def _carried_on(found: list[Panel], owner, C, N, A):
+    """Gives each panel the wall that carries its bare wall on past TOL: faces that are no panel's, facing its way and
+    within CARRY * TOL of its plane, in cells of PIECE that are level (CARRY_STEP) with a cell of its bare wall they
+    touch side to side, or with one given it so, cell after cell. One that two panels' wall carries on to is the
+    nearer plane's.
+
+    A wall that bows is found as planes a centimetre or two apart, each with a band of it, and between two bands is a
+    strip further than TOL from both planes: no panel's, so a low bump to both, which joined the holds on it into
+    one, and with no wall of its own for how far out the wall is there to be read from (holdlib.Level). A hold's
+    flat top isn't level with the wall its sides step down to, nor a sheet set proud of a wall with that wall.
+
+    Returns:
+        each face's panel, with those. The panels' masks, areas and faces are theirs with them.
+    """
+    import numpy as np
+    cos_face = math.cos(math.radians(FACING_DEG))
+    free = np.flatnonzero(owner < 0)
+    whose, how_near = np.full(len(owner), -1, np.int64), np.full(len(owner), np.inf)
+    for k, p in enumerate(found):
+        mine = np.flatnonzero(owner == k)
+        off = (C[free] - p.o) @ p.n
+        more = free[(np.abs(off) < CARRY * TOL) & (N[free] @ p.n > cos_face)]
+        if not len(mine) or not len(more):
+            continue
+        both = np.concatenate([mine, more])
+        u, v, out = p.coords(C[both])
+        flat = A[both] * np.abs(N[both] @ p.n)
+        jj, ii = np.floor(u / PIECE).astype(np.int64), np.floor(v / PIECE).astype(np.int64)
+        jj, ii = jj - int(jj.min()), ii - int(ii.min())
+        w, h = int(jj.max()) + 1, int(ii.max()) + 1
+        cell, is_mine = ii * w + jj, np.arange(len(both)) < len(mine)
+
+        def laid(sel):
+            cover = np.bincount(cell[sel], flat[sel], w * h).reshape(h, w)
+            return cover > 0.1 * PIECE * PIECE, np.bincount(cell[sel], flat[sel] * out[sel], w * h).reshape(h, w) / np.maximum(cover, 1e-12)
+
+        (wall, wall_out), (open_, open_out) = laid(is_mine), laid(~is_mine)
+        got = open_ & wall & (np.abs(open_out - wall_out) < CARRY_STEP)
+        level = np.where(wall, wall_out, np.where(got, open_out, 0.0))
+        reached = wall | got
+        for _ in range(w + h):
+            new = np.zeros((h, w), bool)
+            for src, dst in (((slice(None), slice(0, w - 1)), (slice(None), slice(1, w))), ((slice(None), slice(1, w)), (slice(None), slice(0, w - 1))),
+                             ((slice(0, h - 1), slice(None)), (slice(1, h), slice(None))), ((slice(1, h), slice(None)), (slice(0, h - 1), slice(None)))):
+                new[dst] |= reached[src] & open_[dst] & ~reached[dst] & (np.abs(open_out[dst] - level[src]) < CARRY_STEP)
+            if not new.any():
+                break
+            level[new] = open_out[new]
+            reached |= new
+            got |= new
+        take = more[got.ravel()[cell[~is_mine]]]
+        nearer = np.abs((C[take] - p.o) @ p.n) < how_near[take]
+        whose[take[nearer]], how_near[take[nearer]] = k, np.abs((C[take[nearer]] - p.o) @ p.n)
+    if not (whose >= 0).any():
+        return owner
+    owner = np.where(whose >= 0, whose, owner)
+    for k, p in enumerate(found):
+        if not (whose == k).any():
+            continue
+        mine = np.flatnonzero(owner == k)
+        u, v, _ = p.coords(C[mine])
+        i, j = p.cells(u, v)
+        h, w = p.mask.shape
+        up, left, down, right = max(0, -int(i.min())), max(0, -int(j.min())), max(0, int(i.max()) + 1 - h), max(0, int(j.max()) + 1 - w)
+        mask = np.pad(p.mask, ((up, down), (left, right)))
+        h, w = mask.shape
+        cover = np.bincount((i + up) * w + j + left, A[mine], w * h).reshape(h, w) / (CELL * CELL)
+        p.mask, p.u0, p.v0 = mask | (cover > 0.15), p.u0 - left * CELL, p.v0 - up * CELL
+        p.area, p.faces = float((A[mine] * np.abs(N[mine] @ p.n)).sum()), mine
+    return owner
+
+
+def _wall_round(p: Panel, C, A) -> tuple:
+    """Where a panel's bare wall is and how far out of its plane, on cells of CELL: (which cells are within two of some
+    of it, the u and v the first cell starts at, how far out the wall is at each: where there's none, as the nearest
+    cells' that have some). For faces of the panel with middles C and areas A."""
+    import numpy as np
+    pad = 3
+    h, w = p.mask.shape[0] + 2 * pad, p.mask.shape[1] + 2 * pad
+    u0, v0 = p.u0 - pad * CELL, p.v0 - pad * CELL
+    u, v, out = p.coords(C)
+    i, j = np.floor((v - v0) / CELL).astype(np.int64), np.floor((u - u0) / CELL).astype(np.int64)
+    ok = (i >= 0) & (i < h) & (j >= 0) & (j < w)
+    got = np.bincount(i[ok] * w + j[ok], A[ok], h * w).reshape(h, w)
+    lvl = np.bincount(i[ok] * w + j[ok], A[ok] * out[ok], h * w).reshape(h, w) / np.maximum(got, 1e-12)
+    has = got > 0
+    for _ in range(2):
+        tot, n = np.zeros((h, w)), np.zeros((h, w))
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                src = (slice(max(0, -dy), h - max(0, dy)), slice(max(0, -dx), w - max(0, dx)))
+                dst = (slice(max(0, dy), h - max(0, -dy)), slice(max(0, dx), w - max(0, -dx)))
+                tot[dst] += np.where(has[src], lvl[src], 0.0)
+                n[dst] += has[src]
+        fill = ~has & (n > 0)
+        lvl[fill] = tot[fill] / n[fill]
+        has = has | fill
+    return has, u0, v0, lvl
 
 
 def _on_a_panel(P, area: float, found: list[Panel]) -> bool:

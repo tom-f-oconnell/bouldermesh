@@ -63,7 +63,7 @@ from pathlib import Path
 
 import gymwall
 
-VERSION = 6     # 2: the mesher's fill isn't counted as seen; 3: nor are the holes where nothing was meshed (gaps()); 4: sightings' pieces kept and merged; 5: slivers and swells aren't holds; 6: a bump stands out from the wall where it is (Level), each once across a fold, none cut short
+VERSION = 7     # 2: the mesher's fill isn't counted as seen; 3: nor are the holes where nothing was meshed (gaps()); 4: sightings' pieces kept and merged; 5: slivers and swells aren't holds; 6: a bump stands out from the wall where it is (Level), each once across a fold, none cut short; 7: a hold's flat top isn't wall, nor is it cut from the next band of a wall that bows, and an entry an editor deleted stays what was deleted
 FILE = "library.json"
 CELL = 0.004            # a height map's cell, metres
 H_MIN = 0.006           # a spot this far out from its panel is part of a hold: under it is the mesh's own roughness
@@ -257,39 +257,56 @@ class Level:
     hold counts as bare wall where it's low enough, and mustn't lift the wall round it. A square with no bare wall
     near has what the nearest have; a panel with none at all (one other captures lent) is level.
 
+    A wall that bows more is found as several panels, planes a centimetre or two apart that each hold a band of it
+    (gymwall.TOL), and a panel's own bare wall ends where the next one's begins though the wall goes on, often with
+    a strip between that is neither's. So the bare wall of other panels at its angle counts as this one's where it's
+    within MOST of its plane (`beside`): else what stands by the edge of a band is measured from the level of the
+    band's last squares, a centimetre off where the wall falls away at 5 in 100, and the wall beyond is a low bump
+    joining the holds on it (the TB1 at The Post, Dec 9, 2026).
+
     Args:
         u, v, h: where a panel's bare-wall faces are on it, and how far out (Panel.coords()). a: their areas.
+        beside: the same (u, v, h, a) of the bare wall of other panels that lie at its angle, on this panel; or None.
     """
-    STEP, MOST = 0.0005, 0.03       # how far out is told to half a millimetre, up to this far either way
+    STEP, MOST = 0.0005, 0.05       # how far out is told to half a millimetre, up to this far either way: two bands on from its own
 
-    def __init__(self, u, v, h, a):
+    def __init__(self, u, v, h, a, beside=None):
         import numpy as np
         self.grid = np.zeros((1, 1))
         self.u0 = self.v0 = 0.0
         if not len(u):
             return
-        self.u0, self.v0 = math.floor(float(np.min(u)) / LEVEL_CELL) * LEVEL_CELL, math.floor(float(np.min(v)) / LEVEL_CELL) * LEVEL_CELL
-        j, i = ((np.asarray(u) - self.u0) / LEVEL_CELL).astype(np.int64), ((np.asarray(v) - self.v0) / LEVEL_CELL).astype(np.int64)
-        w, n, bins = int(j.max()) + 1, int(i.max()) + 1, int(round(2 * self.MOST / self.STEP))
-        b = np.clip(((np.asarray(h) + self.MOST) / self.STEP).astype(np.int64), 0, bins - 1)
-        hist = np.bincount((i * w + j) * bins + b, a, w * n * bins).reshape(n, w, bins)
+        if beside is not None and not len(beside[0]):
+            beside = None
+        us, vs = (np.concatenate([u, beside[0]]), np.concatenate([v, beside[1]])) if beside is not None else (u, v)
+        self.u0, self.v0 = math.floor(float(np.min(us)) / LEVEL_CELL) * LEVEL_CELL, math.floor(float(np.min(vs)) / LEVEL_CELL) * LEVEL_CELL
+        w, n = int((float(np.max(us)) - self.u0) / LEVEL_CELL) + 1, int((float(np.max(vs)) - self.v0) / LEVEL_CELL) + 1
+        bins = int(round(2 * self.MOST / self.STEP))
+
+        def counted(u, v, h, a):
+            j, i = ((np.asarray(u) - self.u0) / LEVEL_CELL).astype(np.int64), ((np.asarray(v) - self.v0) / LEVEL_CELL).astype(np.int64)
+            b = np.clip(((np.asarray(h) + self.MOST) / self.STEP).astype(np.int64), 0, bins - 1)
+            return np.bincount((i * w + j) * bins + b, a, w * n * bins).reshape(n, w, bins)
 
         def round_it(x):
             p = np.pad(x, ((1, 1), (1, 1), (0, 0)))
             return sum(p[di:di + n, dj:dj + w] for di in range(3) for dj in range(3))
 
-        hist = round_it(hist)
+        def middle(hist):
+            up = np.cumsum(hist, axis=2)
+            half = 0.5 * up[:, :, -1]
+            k = np.minimum((up < half[:, :, None]).sum(axis=2), bins - 1)       # the step the middle is in, and how far through it
+            below = np.take_along_axis(up, np.maximum(k - 1, 0)[:, :, None], axis=2)[:, :, 0] * (k > 0)
+            there = np.take_along_axis(hist, k[:, :, None], axis=2)[:, :, 0]
+            return (k + np.clip((half - below) / np.maximum(there, 1e-12), 0, 1)) * self.STEP - self.MOST
+
+        hist = round_it(counted(u, v, h, a) + (counted(*beside) if beside is not None else 0.0))
         for _ in range(max(w, n)):
             empty = hist.sum(axis=2) <= 0
             if not empty.any():
                 break
             hist = np.where(empty[:, :, None], round_it(hist), hist)
-        up = np.cumsum(hist, axis=2)
-        half = 0.5 * up[:, :, -1]
-        k = np.minimum((up < half[:, :, None]).sum(axis=2), bins - 1)       # the step the middle is in, and how far through it
-        below = np.take_along_axis(up, np.maximum(k - 1, 0)[:, :, None], axis=2)[:, :, 0] * (k > 0)
-        there = np.take_along_axis(hist, k[:, :, None], axis=2)[:, :, 0]
-        self.grid = (k + np.clip((half - below) / np.maximum(there, 1e-12), 0, 1)) * self.STEP - self.MOST
+        self.grid = middle(hist)
 
     def __call__(self, u, v):
         """How far out the wall is at (u, v) on the panel, metres."""
@@ -385,7 +402,9 @@ def cut(V, F, panels: list[gymwall.Panel], owner, cams: list[dict] | None = None
         grid, gu0, gv0 = pan.reach()
         hv = (V - pan.o) @ pan.n
         wall = np.flatnonzero(owner == k)
-        level = Level(cu[wall], cv[wall], ch[wall], A[wall])
+        beside = np.flatnonzero(np.isin(owner, [j for j, q in enumerate(panels) if j != k and abs(float(q.n @ pan.n)) > math.cos(math.radians(gymwall.PIECE_DEG))])
+                                & gymwall.inside(grid, gu0, gv0, cu, cv) & (np.abs(ch) < Level.MOST))
+        level = Level(cu[wall], cv[wall], ch[wall], A[wall], (cu[beside], cv[beside], ch[beside], A[beside]))
         fh = hv[F] - level(cu, cv)[:, None]     # each face's corners, out from the wall where it is
         cand = np.flatnonzero(((owner < 0) | (owner == k)) & gymwall.inside(grid, gu0, gv0, cu, cv) & (fh.max(axis=1) > H_MIN)
                               & (fh.min(axis=1) > -0.05) & (ch < REACH_MOST))
@@ -689,7 +708,10 @@ def once(holds: list[Hold], panels: list[gymwall.Panel]) -> list[Hold]:
     One cut from two panels lying one over the other, parallel (gymwall.SAME_DEG), is one hold, kept as cut from the
     one it stands out most from (the wall behind), biggest first. A board's flat wooden holds were found as a plane of
     their own 2 cm in front of it, and its holds cut again from that (the TB1 at The Post: 43 of 310 holds twice, Dec
-    7, 2026); doubles()'s, of what was kept of a mesh before this.
+    7, 2026); doubles()'s, of what was kept of a mesh before this. Unless the wall round it is nearer the other's
+    plane, by H_MIN and more (Hold.lift): two such panels are then two bands of one wall that bows, and the hold is on
+    the band whose wall is round it. From the other its foot is that band's bare wall, so it's cut short, or it's cut
+    with the strip of wall between the bands that is neither's, and its neighbours with it.
 
     One cut from two panels at an angle is the hold of the panel it stands out least from, the one it's on: by a fold
     (a board's bottom row, over its kickboard) it stands out from the other panel too, seen from the side and taller.
@@ -703,8 +725,12 @@ def once(holds: list[Hold], panels: list[gymwall.Panel]) -> list[Hold]:
     near = math.cos(math.radians(gymwall.SAME_DEG))
     kept: list[Hold] = []
     for h in sorted(holds, key=lambda h: -h.h_m):
-        if not any(o.panel != h.panel and abs(float(panels[o.panel].n @ panels[h.panel].n)) >= near
-                   and float(np.linalg.norm(h.p - o.p)) <= max(h.r_m, o.r_m) for o in kept):
+        same = [o for o in kept if o.panel != h.panel and abs(float(panels[o.panel].n @ panels[h.panel].n)) >= near
+                and float(np.linalg.norm(h.p - o.p)) <= max(h.r_m, o.r_m)]
+        if same and all(abs(o.lift) >= abs(h.lift) + H_MIN for o in same):
+            kept = [o for o in kept if not any(o is x for x in same)]
+            same = []
+        if not same:
             kept.append(h)
     with_faces = [h for h in kept if h.faces is not None and len(h.faces)]
     if len({h.panel for h in with_faces}) > 1:
@@ -1281,11 +1307,19 @@ class Library:
     Args:
         may_merge: whether an entry's model may take a sighting (entry id, the sighting's instance -> bool); None:
             any. A model made of none it may take is made of the one that saw most, so an entry always has one.
+        gone: the entries an editor deleted; None: as the folder's marks say (holdtypes.gone()). A deleted entry is
+            kept so that the same bump found again isn't a new hold, and for that it stays what was deleted: its
+            model isn't made again (remodel()), and a hold is it only by its shape, never for being set where it
+            was (find()). Else the whole hold later cut where a sliver was deleted would be that entry, deleted too.
     """
 
-    def __init__(self, gym_dir: Path, may_merge=None):
+    def __init__(self, gym_dir: Path, may_merge=None, gone: set[str] | None = None):
         self.dir = Path(gym_dir)
         self.may_merge = may_merge
+        if gone is None:
+            import holdtypes
+            gone = holdtypes.gone(self.dir)
+        self.gone = set(gone)
         self._dirty: set[str] = set()
         try:
             rec = json.loads((self.dir / FILE).read_text())
@@ -1386,7 +1420,9 @@ class Library:
         that saw most of all, if it may take none. One made under an older VERSION is made again (its `v`), as what's
         kept of a model (how far it stands out: height()) changes with them. Not for an entry with a sighting whose
         piece wasn't kept (from before they were): its model stays as it is until that one's mesh is looked over
-        again. Whether its model changed."""
+        again; nor for one that was deleted (`gone`), which stays what was deleted. Whether its model changed."""
+        if e["id"] in self.gone and (self.dir / "holds" / f"{e['id']}.npz").is_file():
+            return False
         use = self._use(e)
         if use is None:
             return False
@@ -1430,19 +1466,21 @@ class Library:
         empty by forget(), that a mesh looked over again would otherwise find itself in). site: where it's set on a
         board (gyms.board_sites()): a board's hold stays where it's set, so the entry seen there before is the one it
         is, and no other is tried: it's posed as it fits that entry if as well as SITE_SCORE, else it's a `loose`
-        sighting (its pose not to be trusted, so kept out of the entry's model: _use())."""
+        sighting (its pose not to be trusted, so kept out of the entry's model: _use()). Not an entry that was
+        deleted (`gone`): a hold is that one only if it's its shape, as anywhere."""
         if site:
-            at = [e for e in self.holds if any(i.get("site") == site for i in e.get("instances") or [])]
+            there = [e for e in self.holds if any(i.get("site") == site for i in e.get("instances") or [])]
+            at = [e for e in there if e["id"] not in self.gone]
+            best = None
+            for e in there:
+                most = SCORE_MOST if e["id"] in self.gone else SITE_SCORE
+                model = self.map(e["id"])
+                pose = align((hold.H, hold.M), (model["H"], model["M"]), most / 2, (hold.rough, e.get("rough_m") or 0.0)) if model is not None else None
+                if pose and pose["score"] <= most and pose["iou"] >= IOU_LEAST and (best is None or pose["score"] < best[1]["score"]):
+                    best = (e, pose)
+            if best:
+                return best
             if at:
-                best = None
-                for e in at:
-                    model = self.map(e["id"])
-                    pose = align((hold.H, hold.M), (model["H"], model["M"]), SITE_SCORE / 2, (hold.rough, e.get("rough_m") or 0.0)) \
-                        if model is not None else None
-                    if pose and pose["score"] <= SITE_SCORE and pose["iou"] >= IOU_LEAST and (best is None or pose["score"] < best[1]["score"]):
-                        best = (e, pose)
-                if best:
-                    return best
                 e = max(at, key=lambda e: sum(i.get("site") == site for i in e["instances"]))
                 return e, {"turn_deg": 0.0, "shift": [0.0, 0.0], "score": None, "cover": 0.0, "iou": 0.0, "loose": True}
         near = []

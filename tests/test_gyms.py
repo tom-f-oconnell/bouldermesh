@@ -692,6 +692,44 @@ by = {h["id"]: h for h in rh["holds"]}
 assert by[part[0].id]["new"] and by[part[0].id]["marked"] == "g1", by[part[0].id]
 assert all(not by[h.id]["lib"] for h in part[1:]) and all(by[h.id]["new"] for h in holds2 if h.seen >= holdlib.FULL), [(h["id"], h["seen"], h["lib"]) for h in rh["holds"]]
 assert len(holdlib.Library(tmp / "addgym").holds) == 1 + sum(h.seen >= holdlib.FULL for h in holds2)
+# ---- flat tops aren't wall: a board's wooden holds are all as thick, and their tops together are a plane of their own ----------
+blocks = [{"seed": 0, "at": (0.15 + 0.16 * c, 0.15 + 0.16 * r), "flat": (0.05, 0.021)} for c in range(14) for r in range(9)]
+wood = wall(blocks, size=(2.4, 1.6), noise_m=0.0005, seed=21, floor=False, overhang_deg=40.0)
+Vw, fw = wood["V"] * wood["metres_per_unit"], wood["frame"]
+pw, ow = gymwall.panels(Vw, wood["F"])
+assert len(pw) == 1 and 2.3 < pw[0].area < 2.9, ([round(p.area, 2) for p in pw], "the tops, 0.8 square metres 21 mm out, are no panel")
+hw, _ = holdlib.cut(Vw, wood["F"], pw, ow)
+assert len(hw) == len(blocks) and all(0.05 < h.r_m < 0.065 and abs(h.h_m - 0.021) < 0.003 for h in hw), (len(hw), sorted(round(h.r_m, 3) for h in hw)[::20])
+# and on a wall that bows 2 cm either way, found as planes a centimetre or two apart, the tops on one lie in the next one's
+# plane: each block is still cut whole, as far out as it is, and those where two of the planes meet aren't joined by the wall there
+Vw2 = Vw + np.multiply.outer(0.02 * np.cos(2 * math.pi * ((Vw - fw["o"]) @ fw["u"]) / 2.4), fw["n"])
+pw2, ow2 = gymwall.panels(Vw2, wood["F"])
+assert len(pw2) >= 2, [round(p.area, 2) for p in pw2]
+hw2 = holdlib.once(holdlib.cut(Vw2, wood["F"], pw2, ow2)[0], pw2)
+assert len(hw2) == len(blocks) and all(0.05 < h.r_m < 0.065 and abs(h.h_m - 0.021) < 0.004 for h in hw2), \
+    (len(hw2), [round(p.area, 2) for p in pw2], sorted(round(h.r_m, 3) for h in hw2)[::20], sorted(round(h.h_m, 3) for h in hw2)[::20])
+
+# ---- an entry an editor deleted stays what was deleted: the hold cut later where it was set isn't it, the same bump again is --------
+with tempfile.TemporaryDirectory() as td:
+    gd = pathlib.Path(td)
+    by_size = sorted(holds, key=lambda h: h.r_m)
+    small, big = by_size[0], by_size[-1]
+    lib_ = holdlib.Library(gd)
+    t1 = lib_.take(small, "ma", "pa", 1.0, site="D4")
+    lib_.save()
+    kept_model = (gd / "holds" / f"{t1['lib']}.npz").read_bytes()
+    loose_ = holdlib.Library(gd).find(big, site="D4")
+    assert loose_ and loose_[0]["id"] == t1["lib"] and loose_[1].get("loose"), "at its site, a hold is the entry seen there"
+    (gd / "marks.json").write_text(json.dumps({t1["lib"]: {"state": "deleted"}}))
+    lib_ = holdlib.Library(gd)
+    assert lib_.gone == {t1["lib"]}
+    t2 = lib_.take(big, "mb", "pb", 2.0, site="D4")
+    assert t2["new"] and t2["lib"] != t1["lib"], t2
+    t3 = lib_.take(small, "mb", "pb", 2.0, site="D4")
+    assert not t3["new"] and t3["lib"] == t1["lib"] and (gd / "holds" / f"{t1['lib']}.npz").read_bytes() == kept_model, t3
+    lib_.forget("ma")
+    assert lib_.settle() == 0 and (gd / "holds" / f"{t1['lib']}.npz").read_bytes() == kept_model
+
 # ---- a kickboard under a board: its wall isn't one plane, a hold by the fold is one hold, and what goes on beyond is none ------
 # a wall that bows 9 mm either way along its length (more than H_MIN): each of its low feet is found, as far out as it is
 feet = [{"seed": 3, "at": (0.2 + 0.2 * i, 0.2), "turn_deg": 0.0, "r": 0.025, "h": 0.012} for i in range(11)]
