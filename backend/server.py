@@ -23202,6 +23202,9 @@ def record_client_error(report: dict, sender: str, user_agent: str, editor: bool
     line = {"kind": text("kind", 40), "message": text("message", 1000), "mesh": text("mesh", 40), "file": text("file", 200),
             "page": text("page", 300), "source": text("source", 300), "gpu": text("gpu", 120), "browser": user_agent[:300] or None,
             "editor": editor, **page_build_of(report)}
+    tab = report.get("tab")      # a tab gone without closing: what it and the site's other tabs held (index.html's tellGone())
+    if isinstance(tab, dict) and len(json.dumps(tab)) <= 3000:
+        line["tab"] = tab
     if not _client_report("error", sender, CLIENT_ERRORS, line):
         return False
     print(f"browser error ({line['kind']}){' in mesh ' + line['mesh'] if line['mesh'] else ''}{' from an old page' if line.get('old') else ''}: "
