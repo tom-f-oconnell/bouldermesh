@@ -349,6 +349,26 @@ try:
     assert look() == every, "a file that can't be read"
     assert code() == code() and len(code()) == 40
     server.lines_code, server.make_lines = code, real_make
+    # lines left unmade for want of memory: asked for again after a wait, and as soon as the mesh's copies are made
+    import time as time_
+    server.LINES_ROOM_WAITS = (0.2, 30)
+    while not server._lines_wanted.empty():
+        server._lines_wanted.get_nowait()
+    with server._lines_lock:
+        server._lines_queued.clear()
+    server.lines_room("aa11")
+    assert server._lines_wanted.empty(), "nothing waited for room"
+    server.lines_no_room("aa11", MemoryError("mesh.glb is too big to read here"), "climbs' lines")
+    assert server._lines_no_room == {"aa11": 1} and server._lines_wanted.empty()
+    time_.sleep(0.6)
+    assert server._lines_wanted.get_nowait() == "aa11", "tried again after the first wait"
+    with server._lines_lock:
+        server._lines_queued.clear()
+    server.lines_no_room("aa11", MemoryError("still"), "climbs' lines")
+    assert server._lines_no_room == {"aa11": 2} and server._lines_wanted.empty(), "the second wait is longer"
+    server.lines_room("aa11")
+    assert server._lines_wanted.get_nowait() == "aa11", "its copies were made: tried at once"
+    server._lines_no_room.clear()
     print("ALL CLIMB LINES TESTS PASSED")
 finally:
     shutil.rmtree(tmp, ignore_errors=True)

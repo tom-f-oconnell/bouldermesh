@@ -2958,6 +2958,7 @@ def pack_worker() -> None:
                 ok = True
                 queue_bake(mid)
                 queue_tiles(mid)
+                lines_room(mid)
         except PackChanged as e:
             print(f"{mid}: its mesh changed while its copies were made ({e}): queued again", flush=True)
             redolog.note("copies", f"copies: {mid}", f"its mesh changed meanwhile ({e})"[:300])
@@ -3139,6 +3140,7 @@ def take_bake(mid: str, src: Path, began: list[int], wants: dict[str, int], out:
         partial.write_text(json.dumps(rec))
         partial.replace(file)
     print(f"{mid}: baked copies in place: " + ", ".join(f"{lod} of {i['faces']:,} faces, {i['bytes'] / 1e6:.1f} MB" for lod, i in made.items()), flush=True)
+    lines_room(mid)
     return True
 
 
@@ -6058,6 +6060,33 @@ LINES_ASKED_MANY = 30       # wanted this often in an hour: noted, with by what,
                             # again, its whole 3M faces read each time, kept the server busy for hours, Dec 6)
 
 
+LINES_ROOM_WAITS = (150, 600, 1800, 3600)   # seconds before lines left unmade for want of memory are tried again: first
+                                            # once other reads' claims have lapsed (meshclean.CLAIM_FOR), then less often
+_lines_no_room: dict[str, int] = {}         # by mesh: how often its lines were left unmade for want of memory, in a row
+
+
+def lines_no_room(mid: str, e: MemoryError, what: str) -> None:
+    """A mesh's lines weren't made for want of memory to read it: asked for again later (LINES_ROOM_WAITS; lines_room()
+    as soon as its copies are made), and said only the first time. Twenty small meshes' lines were refused within a
+    minute of a start, the free memory claimed by other reads just begun, and left until the next start; and a mesh too
+    big to read here, whose copies were being made again after its textures were, kept lines of before (Dec 10, 2026)."""
+    with _lines_lock:
+        n = _lines_no_room[mid] = _lines_no_room.get(mid, 0) + 1
+    wait = LINES_ROOM_WAITS[min(n, len(LINES_ROOM_WAITS)) - 1]
+    if n == 1:
+        print(f"{what} for mesh {mid} not made yet ({e}): tried again in {wait // 60} min, and when its copies are made", flush=True)
+    timer = threading.Timer(wait, lambda: mid in _lines_no_room and want_lines(mid))
+    timer.daemon = True
+    timer.start()
+
+
+def lines_room(mid: str) -> None:
+    """A mesh's copies were made: its lines, if they wait for memory to read it (lines_no_room()), can be made of them
+    (beta.geometry_or_copy())."""
+    if mid in _lines_no_room:
+        want_lines(mid)
+
+
 def want_lines(mid: str) -> None:
     """Have a mesh's climbs' lines made, soon (lines_worker())."""
     now = time.time()
@@ -6177,7 +6206,14 @@ def lines_worker() -> None:
         try:
             use_processing_cores()
             _lines_now.update(mid=mid)
+            if mid in _lines_no_room:   # as lines_existing_meshes() would have, had there been room
+                beta_mod.redraw_lines(MESHES / mid)
             ok = make_lines(mid) or None
+            if _lines_no_room.pop(mid, None):
+                print(f"climbs' lines for mesh {mid}, which waited for memory: {'made' if ok else 'as they were'}", flush=True)
+        except MemoryError as e:
+            ok = None
+            lines_no_room(mid, e, "climbs' lines")
         except Exception as e:  # never let the thread die
             ok = False
             print(f"climbs' lines for mesh {mid} failed ({type(e).__name__}: {e})", flush=True)
@@ -6469,6 +6505,8 @@ def lines_existing_meshes() -> None:
             if time.monotonic() - last > 60:
                 keep_lines_checked({**had, **checked})
                 last = time.monotonic()
+        except MemoryError as e:    # not looked at as checked: made by lines_worker() once there's room
+            lines_no_room(m["id"], e, "beta lines")
         except Exception as e:
             print(f"beta lines for mesh {m['id']} failed ({type(e).__name__}: {e})", flush=True)
         time.sleep(0.05)
