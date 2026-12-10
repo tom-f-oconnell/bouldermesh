@@ -1340,13 +1340,6 @@ HELPER_JOBS = {"filter": "sorts each climb's photos from the web into those that
                "clean": "finds the stray pieces of meshes too big for the server to look over itself"}
 
 
-def helper_jobs_text() -> str:
-    """The Compute helper button's second line: what it does, from HELPER_JOBS."""
-    jobs = list(HELPER_JOBS.values())
-    text = jobs[0] if len(jobs) == 1 else "; ".join(jobs[:-1]) + "; and " + jobs[-1]
-    return text[0].upper() + text[1:] + ", in Docker, on Linux, a Mac or Windows."
-
-
 COPY_ICON = ('<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" '
              'stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/>'
              '<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>')
@@ -1389,13 +1382,13 @@ ul{padding-left:1.2em} li{margin:.2em 0}
 </style>
 <a class="lead" href="/volunteer/leaderboard" title="Who has fetched the most videos, and whose computers have made the most meshes">Leaderboard</a>
 <h1>Volunteer for <a class="home" href="/" title="BoulderMesh's meshes">boulderme.sh</a></h1>
-<p>BoulderMesh makes 3D models of boulders from photos and climbing videos. You can help from your own computer in three
-ways now: each script makes a token for you, asks your name (shown on the leaderboard; you can leave it out), and registers itself with this
-site, and whoever runs it then approves it. A fourth way, collecting data yourself, is coming soon.</p>
+<p>BoulderMesh makes 3D models of boulders from photos and climbing videos. You can help in four
+ways. For the first three, from your own computer, each script makes a token for you, asks your name (shown on the leaderboard; you can leave it out), and registers itself with this
+site, and whoever runs it then approves it.</p>
 <div class="choose">
   <a href="#videos" data-show="videos">Collect videos<small>Fetch YouTube videos of climbs from your address, slowly. Python is all it needs.</small></a>
-  <a href="#compute" data-show="compute">Compute meshes <span class="req">(requires Linux + GPU)</span><small>Turn climbs' photos into 3D models on your computer's NVIDIA GPU, in Docker.</small></a>
-  <a href="#helper" data-show="helper">Compute helper <span class="req">(all platforms; CPU only)</span><small>{helper_jobs}</small></a>
+  <a href="#compute" data-show="compute">Compute meshes <span class="req">(NVIDIA GPU or Apple Silicon Mac)</span><small>Turn climbs' photos into 3D models, and videos into climbers' bodies: on Linux or Windows with an NVIDIA GPU, or on an M1 or newer Mac.</small></a>
+  <a href="#helper" data-show="helper">Compute helper <span class="req">(any computer; CPU only)</span><small>The smaller jobs around the meshes, on any computer's processor, in Docker.</small></a>
   <a href="#data" data-show="data">Data collection<small>Test the phone apps: photograph boulders so their meshes come out whole, level and the right size.</small></a>
 </div>
 
@@ -1423,8 +1416,11 @@ your network may be asked to sign in or prove they're not a bot for a while.</p>
 <section id="compute">
 <h2>Help compute meshes</h2>
 <p>A small script asks this site for a climb to mesh, fetches its photos, runs the reconstruction in this site's own
-Docker image on your computer's GPU, and sends back the mesh: one climb at a time, each most of an hour. Only your
-computer connects out, over HTTPS; nothing needs to reach it. Ctrl-C stops it, and the climb goes to another computer.</p>
+Docker image on your computer's GPU, and sends back the mesh: one climb at a time, each from a few minutes to an hour. It
+also makes climbers' bodies in 3D from their videos. Only your computer connects out, over HTTPS; nothing needs to reach
+it. Ctrl-C stops it, and the climb goes to another computer.</p>
+<p><b>On a Mac with Apple Silicon</b> (M1 or newer), it meshes without Docker or an NVIDIA GPU: follow
+<a href="#helper" data-os-link="mac">the Mac steps, under Compute helper</a>. What follows is for Linux and Windows.</p>
 <h3>What it needs</h3>
 <ul>
 <li><b>An NVIDIA GPU</b>, with a current driver (535 or newer): GTX 900 series or newer (CUDA compute capability 5.0), and
@@ -1432,14 +1428,13 @@ computer connects out, over HTTPS; nothing needs to reach it. Ctrl-C stops it, a
 sizes on the GPU, and with less, helps on the CPU, as a <a href="#helper">compute helper</a> does.</li>
 <li><b>Linux on an x86-64 computer</b>, with Docker and NVIDIA's Container Toolkit, Docker usable without sudo (in the
 <code>docker</code> group), and Python 3.9 or newer. On Windows, use WSL 2 with Docker's GPU support, and run everything
-below inside it. A Mac with Apple Silicon meshes too, another way: see <a href="#helper">Mac, under Compute
-helper</a>.</li>
+below inside it.</li>
 <li><b>16 GB of memory</b> or more (32 is better), and as many CPU cores as you'll give it: some steps use only the CPU.</li>
 <li><b>Disk:</b> about 18 GB where Docker keeps its images (it checks before downloading the image), and 12 GB where the
 script keeps its jobs and the models they download, which <code>--data</code> can put on another disk.</li>
 <li><b>Internet:</b> a climb's photos are 50 to 300 MB down, and its mesh 20 to 60 MB up.</li>
 </ul>
-<p><b>No NVIDIA GPU, or not Linux?</b> See <a href="#helper">Compute helper</a>: the same script helps without one.</p>
+<p><b>No NVIDIA GPU, and not an Apple Silicon Mac?</b> See <a href="#helper">Compute helper</a>: the same script helps without one.</p>
 <h3>1. Get the script</h3>
 <div class="box"><pre>curl -O {base}/worker/bouldermesh_worker.py</pre><button class="copy" title="Copy" aria-label="Copy">{icon}</button></div>
 <p><a href="/worker/bouldermesh_worker.py" download="bouldermesh_worker.py">Or download it here</a>.</p>
@@ -1466,7 +1461,7 @@ it starts again with <code>systemctl --user start bouldermesh-worker</code>, or 
 
 <section id="helper">
 <h2>Help as a compute helper</h2>
-<p>The same script as for meshes, on a computer without an NVIDIA GPU, does the work for meshes that
+<p>The same script as for meshes, on a computer without an NVIDIA GPU, does the work around meshes that
 needs only a processor: it {helper_list}. It runs in this site's small Docker image for it (about 2.9 GB, for Intel and AMD
 processors and for Apple Silicon), one job at a time, each a few minutes. Only your computer connects out, over HTTPS;
 nothing needs to reach it. Ctrl-C stops it, and the job goes to another computer. It takes no jobs until whoever runs
@@ -1683,6 +1678,7 @@ function showOs(os){
   for (const d of document.querySelectorAll('.os')) d.classList.toggle('on', d.dataset.os === os);
 }
 for (const b of document.querySelectorAll('.tabs button')) b.onclick = () => showOs(b.dataset.os);
+for (const a of document.querySelectorAll('[data-os-link]')) a.addEventListener('click', () => showOs(a.dataset.osLink));
 showOs(/Mac/.test(navigator.platform || navigator.userAgent) ? 'mac' : /Win/.test(navigator.platform || navigator.userAgent) ? 'windows' : 'linux');
 </script>
 """
@@ -1771,8 +1767,7 @@ def handler_for(broker: Broker, log: Callable[[str], None]):
             u = urlparse(self.path)
             base = f"https://{self.headers.get('X-Forwarded-Host') or self.headers.get('Host') or 'this-site'}"
             if u.path in ("/volunteer", "/volunteer/"):
-                page = PAGE.replace("{helper_jobs}", html.escape(helper_jobs_text()))
-                page = page.replace("{helper_list}", html.escape("; ".join(HELPER_JOBS.values())))
+                page = PAGE.replace("{helper_list}", html.escape("; ".join(HELPER_JOBS.values())))
                 page = page.replace("{android_apk}", ANDROID_APK)
                 return self.send(200, page.replace("{base}", base).replace("{icon}", COPY_ICON).encode(), "text/html; charset=utf-8")
             if u.path in ("/volunteer/leaderboard", "/volunteer/leaderboard/"):

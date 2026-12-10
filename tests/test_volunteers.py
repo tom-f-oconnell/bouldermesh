@@ -361,8 +361,8 @@ def script_and_broker() -> None:
         # the compute helper: what it does, from HELPER_JOBS, which says each kind of job the worker script takes without a GPU
         worker_cpu = re.search(r'^CPU_TASKS = \(([^)]*)\)', (ROOT / "worker" / "bouldermesh_worker.py").read_text(), re.M)[1]
         assert set(volunteers.HELPER_JOBS) == set(re.findall(r'"(\w+)"', worker_cpu)), "the page says what a CPU-only worker does"
-        assert b'(requires Linux + GPU)</span>' in page and b'(all platforms; CPU only)</span>' in page
-        assert volunteers.html.escape(volunteers.helper_jobs_text()).encode() in page and b"{helper" not in page
+        assert b'(NVIDIA GPU or Apple Silicon Mac)</span>' in page and b'(any computer; CPU only)</span>' in page
+        assert volunteers.html.escape("; ".join(volunteers.HELPER_JOBS.values())).encode() in page and b"{helper" not in page
         assert all(f'data-os="{os}"'.encode() in page for os in ("linux", "mac", "windows")), "a tab for each system"
         fetched_by = []
         b.downloaded = fetched_by.append
