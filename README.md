@@ -1367,7 +1367,7 @@ are. Part of the data can sit on another disk: `deploy/to-system-disk.sh` moves 
 `data/cache/models` (they come and go, or can be downloaded again, and the backup leaves them out) onto the public
 server's system disk, mounted back at the same paths. *Room for data* then shows that disk in a section of its own, with
 its own cap and warning (`storage.system_cap_gb`, `storage.system_warn_gb`), and the debug files kept there; the first
-cap is then only for the Volume. With less than `OTHER_DISK_FLOOR_GB` (15) free on that disk, volunteers and areas
+cap is then only for the Volume. With less than its floor (15 GB, `storage.system_floor_gb`, beside its cap; `OTHER_DISK_FLOOR_GB` starts it) free on that disk, volunteers and areas
 wait, as at a cap. (`deploy/cache-to-system-disk.sh` did the same for all of `data/cache` from Nov 24 to Nov 29, 2026,
 until `deploy/cache-to-volume.sh` moved it back.) Above 70% of the cap, what the backup holds and nothing uses is offloaded to it ("Offloading to the backup", below).
 ship.sh deletes the server's images no container uses before sending a new one, so that each ship leaves only the build

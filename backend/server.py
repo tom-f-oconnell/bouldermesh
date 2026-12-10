@@ -225,9 +225,15 @@ DATA_WINDOW = 8         # "data" order: how many waiting climbs' pages to have r
 VIDEO_WORTH = 20        # "data" order: roughly how many usable photos a beta video gives
 OUTAGE_LIMIT = 5        # stop a campaign after this many climbs in a row fail before finishing a harvest
 CAMPAIGN_MIN_FREE = float(os.environ.get("CAMPAIGN_MIN_FREE_GB", "50")) * 2**30   # stop rather than fill a shared disk
-# part of DATA_DIR on another disk (a folder mounted there, as the public server's data/cache from its system disk): under
-# this much free on that disk, volunteers and areas wait, as at the cap, so that it keeps room for what else it holds
-OTHER_DISK_FLOOR = float(os.environ.get("OTHER_DISK_FLOOR_GB", "15")) * 2**30
+
+
+def other_floor() -> float:
+    """Under this much free (bytes) on a disk part of DATA_DIR is mounted from (the public server's system disk), volunteers
+    and areas wait, as at the cap, so that it keeps room for what else it holds: the admin page's
+    storage.system_floor_gb (OTHER_DISK_FLOOR_GB starts it; an environment variable alone until Dec 10, 2026)."""
+    return settings().get("storage.system_floor_gb") * 2**30
+
+
 # the most DATA_DIR may hold is the admin page's storage.cap_gb (DATA_CAP_GB starts it; 0: no limit): over it, volunteers
 # are given nothing and areas take no new climb, until room is made (the admin page shows what takes it, and can delete
 # photos the filter rejected)
@@ -12751,7 +12757,7 @@ def other_disks() -> dict[str, tuple]:
 
 def full() -> str | None:
     """Why no more is fetched (the data's cap is reached, or the system disk's, or a disk part of the data is on is under
-    OTHER_DISK_FLOOR), or None."""
+    other_floor()), or None."""
     cap = data_cap()
     if cap and _usage.get("total", 0) > cap:
         return (f"the server is out of room ({_usage['total'] / 2**30:.1f} of {cap / 2**30:g} GB): "
@@ -12761,9 +12767,9 @@ def full() -> str | None:
         return (f"the system disk is out of room for the data ({sys_['total'] / 2**30:.1f} of its {cap / 2**30:g} GB "
                 "cap): waiting for some to be made")
     for path, du in (_usage.get("disks") or {}).items():
-        if du["free"] < OTHER_DISK_FLOOR:
+        if du["free"] < other_floor():
             return (f"the disk data/{path} is on has {du['free'] / 2**30:.1f} GB free, under the "
-                    f"{OTHER_DISK_FLOOR / 2**30:g} GB kept free there: waiting for room")
+                    f"{other_floor() / 2**30:g} GB kept free there: waiting for room")
     return None
 
 
@@ -12789,7 +12795,7 @@ _system_warned = False  # the same for the system disk's cap
 
 
 DISK_WARN_TIMES = 2     # the disk's free space is told of under this many times CAMPAIGN_MIN_FREE, ahead of areas stopping
-_other_told: set[str] = set()     # other disks (other_disks()) told of as under OTHER_DISK_FLOOR
+_other_told: set[str] = set()     # other disks (other_disks()) told of as under other_floor()
 _disk_level = 0         # told of: 1 under DISK_WARN_TIMES x CAMPAIGN_MIN_FREE, 2 under CAMPAIGN_MIN_FREE (areas can't start)
 
 
@@ -12816,17 +12822,17 @@ def check_disk() -> None:
         _disk_level = 0
     told_disk = set()
     for path, du in (_usage.get("disks") or {}).items():     # other disks the data is partly on: told once under their floor
-        under = du["free"] < OTHER_DISK_FLOOR
+        under = du["free"] < other_floor()
         if under and (du["free"], du["disk"]) in told_disk:      # another folder of a disk just told of
             _other_told.add(path)
             continue
         if under and path not in _other_told:
             told_disk.add((du["free"], du["disk"]))
             NOTIFIER.send("BoulderMesh's other disk is full",
-                          f"{gb(du['free'])} free on the disk data/{path} is on, under the {gb(OTHER_DISK_FLOOR)} kept free there: "
+                          f"{gb(du['free'])} free on the disk data/{path} is on, under the {gb(other_floor())} kept free there: "
                           "areas and volunteers wait until there's room.", priority=4, tags=["floppy_disk"])
             _other_told.add(path)
-        elif not under and du["free"] > 1.25 * OTHER_DISK_FLOOR:
+        elif not under and du["free"] > 1.25 * other_floor():
             _other_told.discard(path)
 
 
@@ -13309,15 +13315,14 @@ def want_ahead(log=None) -> list[str]:
 # where offloading is on (a cap and its %), it goes on under the cap too while the data's own disk has less than this
 # free: twice what areas need to go on (CAMPAIGN_MIN_FREE)
 OWN_DISK_ROOM = DISK_WARN_TIMES * CAMPAIGN_MIN_FREE
-OTHER_DISK_ROOM = DISK_WARN_TIMES * OTHER_DISK_FLOOR    # the same for another disk the fetched videos are on (cache_over())
 
 
 def cache_over() -> float:
-    """How far the disk the fetched videos are on is under OTHER_DISK_ROOM free, in bytes, where that's another disk
+    """How far the disk the fetched videos are on is under DISK_WARN_TIMES its floor (other_floor()) free, in bytes, where that's another disk
     than the data's own (0 where it's the same: OWN_DISK_ROOM is for that)."""
     for mount, du in (_usage.get("disks") or {}).items():      # as last measured (measure_usage()), like full()
         if mount == "cache/videos" or "cache/videos".startswith(mount + "/"):
-            return max(0.0, OTHER_DISK_ROOM - du["free"])
+            return max(0.0, DISK_WARN_TIMES * other_floor() - du["free"])
     return 0.0
 
 
@@ -13355,7 +13360,7 @@ def offload_step() -> dict:
             offload_mod.drop(q, [r["path"]])
     over = max(0.0, _usage["total"] - cap * pct / 100)
     videos_over = max(0.0, videos_size() - youtube_mod.CACHE_BYTES)
-    # the disk the videos are on, where that's not the data's own, short of OTHER_DISK_ROOM: the videos nothing needs go
+    # the disk the videos are on, where that's not the data's own, short of DISK_WARN_TIMES its floor: the videos nothing needs go
     # too, or it fills to its floor far under VIDEO_CACHE_GB, with nothing to make room (and none for those asked back
     # to be looked at again: beta_again_step())
     videos_over += cache_over()
@@ -15181,7 +15186,7 @@ def again_room() -> float:
     coming = sum(r["bytes"] or 0 for r in q("SELECT bytes FROM offloads WHERE done IS NOT NULL AND wanted IS NOT NULL AND lost IS NULL"))
     coming += sum(sizes.get(r["path"], 0) for r in q("SELECT path FROM archive_wants"))
     youtube_mod.VIDEO_CACHE.mkdir(parents=True, exist_ok=True)
-    floor = CAMPAIGN_MIN_FREE if on_own_disk("cache/videos") else OTHER_DISK_FLOOR
+    floor = CAMPAIGN_MIN_FREE if on_own_disk("cache/videos") else other_floor()
     room = shutil.disk_usage(youtube_mod.VIDEO_CACHE).free - floor - AGAIN_KEEP_FREE - coming
     cap, pct = data_cap(), settings().get("storage.offload_percent")
     if cap and pct and "total" in _usage:
@@ -22719,7 +22724,7 @@ def admin_machine_diagnostics(body: dict) -> dict:
 
 # ----------------------------------------------------------------- errors in visitors' browsers
 # what the owner's phone sends for debugging (POST /api/debug/files): <kind>/<session>/<file>. The public server keeps it
-# on its system disk, outside DATA_DIR (docker-compose.public.yml), with OTHER_DISK_FLOOR kept free there
+# on its system disk, outside DATA_DIR (docker-compose.public.yml), with other_floor() kept free there
 DEBUG = Path(os.environ.get("DEBUG_DIR") or DATA / "debug")
 DEBUG_FILE_MAX = 30 * 2**20
 CLIENT_ERRORS = DATA / "client-errors.jsonl"   # one report a line; the one before it, client-errors.jsonl.1, once it's full
@@ -23698,8 +23703,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"error": f"a file of up to {DEBUG_FILE_MAX // 2**20} MB"}, 413)
         d = DEBUG / parts[0] / parts[1]
         d.mkdir(parents=True, exist_ok=True)
-        if shutil.disk_usage(d).free - n < OTHER_DISK_FLOOR:
-            return self.send_json({"error": f"under {OTHER_DISK_FLOOR / 2**30:g} GB would be left free where debug files are kept"}, 507)
+        if shutil.disk_usage(d).free - n < other_floor():
+            return self.send_json({"error": f"under {other_floor() / 2**30:g} GB would be left free where debug files are kept"}, 507)
         tmp = d / (parts[2] + ".partial")
         tmp.write_bytes(self.rfile.read(n))
         tmp.replace(d / parts[2])

@@ -1730,12 +1730,12 @@ try:
     # part of the data on another disk (a folder mounted from it): under its floor, areas and volunteers wait, told once
     assert server.other_disks() == {}, "nothing mounted under this test's data"
     n, had_total = len(told), server._usage["total"]
-    server._usage.update(total=1 * 2**30, disks={"cache": {"free": int(0.5 * server.OTHER_DISK_FLOOR), "disk": 75 * 2**30}})
+    server._usage.update(total=1 * 2**30, disks={"cache": {"free": int(0.5 * server.other_floor()), "disk": 75 * 2**30}})
     try:
         assert "data/cache is on has" in server.full(), server.full()
         server.check_room(); server.check_room()
         assert len(told) == n + 1 and told[-1][0] == "BoulderMesh's other disk is full", told[n:]
-        server._usage["disks"]["cache"]["free"] = int(2 * server.OTHER_DISK_FLOOR)
+        server._usage["disks"]["cache"]["free"] = int(2 * server.other_floor())
         assert not server.full()
         server.check_room()
         server._usage["disks"]["cache"]["free"] = 0

@@ -4,7 +4,7 @@
 # ~16 GB on Dec 9, 2026) and data/cache/models (models' weights, downloaded again if lost: ~4 GB). Each is a folder of
 # /srv/bouldermesh-system bind-mounted at its old path, so the site, deploy.sh and the backup (which leaves both out)
 # need no change, and the Volume has that much more room. The admin page's Room for data then counts them under the
-# system disk, with its own cap (storage.system_cap_gb); the server also keeps OTHER_DISK_FLOOR_GB (15) free there.
+# system disk, with its own cap (storage.system_cap_gb); the server also keeps its floor (storage.system_floor_gb, 15 GB) free there.
 #
 #     deploy/to-system-disk.sh       on the server, from the repo's folder (ssh -t: it asks questions)
 #

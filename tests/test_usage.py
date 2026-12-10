@@ -78,6 +78,10 @@ try:
         server.NOTIFIER.send = real_send
     server.settings().update({"storage.system_cap_gb": 0.0})
     assert not server.full() and server.system_room() == {}
+    assert server.other_floor() == 15 * 2**30, "the system disk's floor: 15 GB unless set"
+    server.settings().update({"storage.system_floor_gb": 100000})     # more than the disk has free: areas wait
+    assert "GB kept free there" in server.full(), server.full()
+    server.settings().update({"storage.system_floor_gb": 15.0})
 finally:
     server.other_disks = real
 print("ALL USAGE TESTS PASSED")

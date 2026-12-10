@@ -159,6 +159,7 @@
       <div id="room-sys-bars" class="bars" role="table" aria-label="What the data takes on the system disk, by kind"></div>
       <div class="grid"><div><label>The most the data may take on the system disk (GB; 0 for no limit)</label><input type="number" id="room-sys-cap" min="0" step="2.5"></div>
         <div><label>Notify me when less than this many GB is left under it (0: the % above)</label><input type="number" id="room-sys-warn-gb" min="0" step="0.5"></div></div>
+      <div class="grid"><div><label>Keep at least this many GB free on the disk, whatever the cap</label><input type="number" id="room-sys-floor" min="1" step="1"></div></div>
       <div class="note" id="room-sys-note"></div>
     </div>
     <div class="row"><button class="sec" id="room-save2">Save</button><button class="sec" id="room-measure">Measure now</button><button class="danger" id="room-rejected">Delete the photos the filter rejected</button></div>
@@ -1106,6 +1107,7 @@ function render(s){
   if (document.activeElement !== $('#room-cap')) $('#room-cap').value = v['storage.cap_gb'];
   if (document.activeElement !== $('#room-sys-cap')) $('#room-sys-cap').value = v['storage.system_cap_gb'];
   if (document.activeElement !== $('#room-sys-warn-gb')) $('#room-sys-warn-gb').value = v['storage.system_warn_gb'];
+  if (document.activeElement !== $('#room-sys-floor')) $('#room-sys-floor').value = v['storage.system_floor_gb'];
   const worth = n => Math.round(n) === 1 ? "1 climb's worth" : `${Math.round(n).toLocaleString()} climbs' worth`;
   const amount = b => b >= 2 ** 30 ? gb(b) : `${(b / 2 ** 20).toFixed(0)} MB`;
   if (document.activeElement !== $('#room-warn-pct')) $('#room-warn-pct').value = v['storage.warn_percent'];
@@ -1185,7 +1187,7 @@ function render(s){
       + `The disk has ${gb(sy.free)} free of ${gb(sy.disk)}, with the system and Docker's images.`;
     $('#room-sys-note').innerHTML = (sy.warn_at === undefined ? 'With a cap, your phone is told when the room left under it is less than this, and when it\'s reached.'
       : `Told when less than <b>${amount(sy.warn_at)}</b> is left; ${amount(Math.max(0, sy.left))} is left now.`)
-      + ' At the cap, areas and volunteers wait for room, as at the data\'s own; and whatever the cap, they wait with under 15 GB free on this disk.';
+      + ` At the cap, areas and volunteers wait for room, as at the data's own; and whatever the cap, they wait with under ${v['storage.system_floor_gb']} GB free on this disk: room for Docker's images (a deploy's new one beside the old), the logs, and jobs' files that come between measurings.`;
   }
   const pr = s.proxy_ranges, box = $('#ranges');
   box.hidden = !pr;
@@ -1706,7 +1708,7 @@ $('#mach-list').addEventListener('click', async ev => {
   if (!action || (ask && !confirm(ask))) return;
   try { msg((await call(`/api/admin/actions/${action}`, { id })).result); refresh(); } catch (e) { msg(e.message, 8000); }
 });
-$('#room-save').onclick = $('#room-save2').onclick = async () => { await save({ 'storage.cap_gb': +$('#room-cap').value, 'storage.system_cap_gb': +$('#room-sys-cap').value, 'storage.system_warn_gb': +$('#room-sys-warn-gb').value, 'storage.warn_percent': +$('#room-warn-pct').value, 'storage.warn_gb': +$('#room-warn-gb').value, 'storage.offload_percent': +$('#room-offload').value, 'storage.offload_stopped': $('#room-stopped').checked, 'storage.stopped_days': +$('#room-stopped-days').value }); try { await call('/api/admin/actions/measure', {}); refresh(); } catch (e) { msg(e.message, 8000); } };
+$('#room-save').onclick = $('#room-save2').onclick = async () => { await save({ 'storage.cap_gb': +$('#room-cap').value, 'storage.system_cap_gb': +$('#room-sys-cap').value, 'storage.system_warn_gb': +$('#room-sys-warn-gb').value, 'storage.system_floor_gb': +$('#room-sys-floor').value, 'storage.warn_percent': +$('#room-warn-pct').value, 'storage.warn_gb': +$('#room-warn-gb').value, 'storage.offload_percent': +$('#room-offload').value, 'storage.offload_stopped': $('#room-stopped').checked, 'storage.stopped_days': +$('#room-stopped-days').value }); try { await call('/api/admin/actions/measure', {}); refresh(); } catch (e) { msg(e.message, 8000); } };
 function memReport(r){
   const p = r.process || {}, a = r.allocator, c = r.census || {}, t = r.trimmed;
   const mb = x => x == null ? '?' : `${Math.round(x).toLocaleString()} MB`;
