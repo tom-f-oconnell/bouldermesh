@@ -207,6 +207,21 @@ def with_token(tmp: Path) -> None:
         assert codes == [202] * 20 + [429], codes
         assert req(B, "POST", "/api/client-errors", report, headers={"X-Real-IP": "198.51.100.9"})[0] == 202, "others still can"
 
+        # a tab's crash, told by the browser itself (the Reporting API) as the page named the place: kept as a "crash"
+        # with why and whether it was hidden; its other reports, and those of other sites' pages, left
+        st, h, _ = req(B, "GET", "/m/abc123")
+        assert h["Reporting-Endpoints"] == 'default="/api/browser-reports"' and "crash" in h["Document-Policy"], h
+        crash = {"type": "crash", "age": 4200, "url": f"http://127.0.0.1:{port}/m/abc123?x=1", "user_agent": "TestBrowser/2",
+                 "body": {"reason": "oom", "visibility_state": "hidden", "is_top_level": True}}
+        others = [{"type": "deprecation", "url": crash["url"], "body": {"id": "x"}}, {**crash, "url": "https://evil.example/m/abc123"}]
+        st, _, r = req(B, "POST", "/api/browser-reports", json.dumps([crash, *others]).encode(), headers={"X-Real-IP": "198.51.100.11"})
+        assert st == 202, (st, r)
+        lines = [json.loads(x) for x in (tmp / "data" / "client-errors.jsonl").read_text().splitlines()]
+        got = [x for x in lines if x["kind"] == "crash"]
+        assert len(got) == 1 and got[0]["reason"] == "oom" and got[0]["hidden"] is True and got[0]["page"] == "/m/abc123?x=1", got
+        assert got[0]["browser"] == "TestBrowser/2" and got[0]["age_s"] == 4 and "198.51.100.11" not in json.dumps(got), got
+        assert req(B, "POST", "/api/browser-reports", b"x" * 70000)[0] == 413 and req(B, "POST", "/api/browser-reports", b"{")[0] == 400
+
         # an address blocked from the admin page: refused everything here, others not; unblocked, answered again
         A = f"http://127.0.0.1:{srv.admin_port}"
         st, _, r = req(A, "POST", "/api/admin/actions/address", {"ip": "8.8.8.8", "mark": "block"})

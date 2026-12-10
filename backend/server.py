@@ -21931,7 +21931,7 @@ def mesh_list_note() -> str | None:
 
 # visitors' reports, and an account's page settings (sent as its page is hidden: its next page waited minutes for the
 # list made again, Dec 6), which change nothing in the list of meshes
-REPORT_PATH = re.compile(r"/api/(client-errors|mesh-views|page-views|nearby-overlaps|feedback|account/prefs)")
+REPORT_PATH = re.compile(r"/api/(client-errors|mesh-views|page-views|nearby-overlaps|feedback|account/prefs|browser-reports)")
 
 
 def meshes_mark() -> str:
@@ -23144,6 +23144,35 @@ def page_build_of(report: dict) -> dict:
     return {"build": build, "old": True if f"app.{build}.js" not in page_parts()["assets"] else None}
 
 
+BROWSER_REPORTS_PATH = "/api/browser-reports"     # where browsers send what they tell of the page by themselves (Reporting API)
+BROWSER_REPORTS_MAX = 65536                       # the largest batch of them taken
+
+
+def record_browser_reports(reports, sender: str, host: str) -> bool:
+    """Keep the crashes among what a browser told of the site's pages by itself (the Reporting API's "crash" reports,
+    sent by the browser after the tab has gone: send_page()'s Reporting-Endpoints) in CLIENT_ERRORS, as kind "crash":
+    why (oom: out of memory; unresponsive: hung, with the script's stack where Document-Policy asked for it), whether it
+    was hidden, and the page. The rest (deprecations, interventions) is left. Only reports of this host's pages. Returns
+    False if that address has sent too many lately."""
+    kept = True
+    for r in reports if isinstance(reports, list) else []:
+        if not isinstance(r, dict) or r.get("type") != "crash" or not isinstance(r.get("body"), dict):
+            continue
+        url = urlparse(str(r.get("url") or ""))
+        if url.hostname != host:
+            continue
+        b = r["body"]
+        text = lambda k, n: str(b.get(k))[:n] if b.get(k) is not None else None  # noqa: E731
+        line = {"kind": "crash", "message": f"the tab crashed ({text('reason', 40) or 'no reason given'})",
+                "page": (url.path + (f"?{url.query}" if url.query else ""))[:300], "reason": text("reason", 40),
+                "hidden": {"hidden": True, "visible": False}.get(b.get("visibility_state")), "top": b.get("is_top_level"),
+                "stack": text("stack", 2000), "age_s": round(r["age"] / 1000) if isinstance(r.get("age"), (int, float)) else None,
+                "browser": str(r.get("user_agent") or "")[:300] or None}
+        kept = _client_report("error", sender, CLIENT_ERRORS, line) and kept
+        print(f"browser report: a tab crashed ({line['reason']}{', hidden' if line['hidden'] else ''}) on {line['page']}", flush=True)
+    return kept
+
+
 def record_client_error(report: dict, sender: str, user_agent: str, editor: bool) -> bool:
     """Keep what a visitor's browser said went wrong (a mesh that wouldn't load, an error in the page), for looking at
     later: in CLIENT_ERRORS and the log. Who sent it isn't kept, only their browser. Returns False if that address has
@@ -23759,7 +23788,10 @@ class Handler(BaseHTTPRequestHandler):
             self.frameable = True
             csp = csp and csp.replace("frame-ancestors 'none'", "frame-ancestors *")
         headers = {"Cache-Control": "no-cache, no-transform", "ETag": tag, "Vary": "Accept-Encoding",
-                   **({"Content-Security-Policy": csp} if csp else {})}
+                   **({"Content-Security-Policy": csp} if csp else {}),
+                   # a tab that crashes (out of memory, or hung: with its script's stack) is told of by the browser
+                   # (record_browser_reports()), as the page itself can't say
+                   "Reporting-Endpoints": f'default="{BROWSER_REPORTS_PATH}"', "Document-Policy": "include-js-call-stacks-in-crash-reports"}
         if status == 200 and tag in (self.headers.get("If-None-Match") or ""):
             return self.send_body(b"", "text/html; charset=utf-8", 304, headers)
         self.send_body(body, "text/html; charset=utf-8", status, headers)
@@ -24397,6 +24429,26 @@ class Handler(BaseHTTPRequestHandler):
         if kept is None:
             return self.send_json({"error": "no such mesh"}, 404)
         if not kept:
+            return self.send_json({"error": "too many reports from here lately"}, 429)
+        self.send_json({"kept": True}, 202)
+
+    def browser_reports(self) -> None:
+        """POST /api/browser-reports: what a browser tells of the site's pages by itself (record_browser_reports()), as
+        application/reports+json. Sent by the browser, not the page, so without the page's Origin to check: only reports
+        of this host's pages are kept, and not too many from one address."""
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = -1
+        if not 0 < n <= BROWSER_REPORTS_MAX:
+            self.close_connection = True    # its body, unread, would otherwise be taken for the next request
+            return self.send_json({"error": f"reports are 1 byte to {BROWSER_REPORTS_MAX // 1024} KB of JSON"}, 413 if n > 0 else 400)
+        try:
+            reports = json.loads(self.rfile.read(n))
+        except ValueError:
+            return self.send_json({"error": "reports are a JSON list"}, 400)
+        host = (self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or "").split(":")[0].lower()
+        if not record_browser_reports(reports, self.address_string(), host):
             return self.send_json({"error": "too many reports from here lately"}, 429)
         self.send_json({"kept": True}, 202)
 
@@ -25515,6 +25567,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.client_report({"/api/client-errors": "error", "/api/mesh-views": "view", "/api/page-views": "page"}.get(p, "overlap"))
         if p == "/api/feedback":    # also from any visitor
             return self.feedback()
+        if p == BROWSER_REPORTS_PATH:    # from browsers themselves, about any visitor's tab
+            return self.browser_reports()
         if p == "/api/pair":    # also from any visitor: the code is what's checked
             return self.pair()
         if p.startswith("/api/account/"):    # an account's own: joining, its terms, its devices
