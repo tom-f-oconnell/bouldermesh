@@ -153,9 +153,12 @@ from pathlib import Path
 # 50: --skip-tasks: every kind of job it would take but those, so that kinds added later are taken too
 # 51: meshes a board's holds again at their photos' full size (--task detail), on machines with a GPU
 # 52: --native: jobs without Docker on an Apple Silicon Mac, from tools it fetches and the server's own job code
+# 57: a tools folder that can't be on PATH (a URL given to --native, a ':' in it) is refused, and one remembered is
+#     forgotten; a job's Python is the tools' own, never the account's; a job that dies without saying why sends its last lines
 # 56: an Apple Silicon Mac set up anew runs jobs without Docker (--native) unasked; --setup there says there's nothing to install
 # 53: a Mac's jobs without Docker are fenced off from the account's files by macOS's sandbox, with a home of their own
-VERSION = 56
+VERSION = 57
+TAIL_LINES, TAIL_CHARS = 6, 900     # of a job that dies without a "FAILED:" line: what's sent as why (stream())
 SCRIPT_PATH = "/worker/bouldermesh_worker.py"     # where the server serves it
 LINK_FILE = "link.json"     # in its settings folder, and given each job: {up, down}, bytes a second to and from the server
 RATE_LEAST = 16 * 2**20     # bytes a transfer must be for its rate to count (note_rate())
@@ -216,6 +219,28 @@ def tools_here(root: Path, plat: str) -> dict[int, Path]:
                 and (d == root or d.name == f"{plat}-v{rec['version']}"):
             out.setdefault(rec["version"], d)
     return out
+
+
+def bad_tools_dir(where: str | None) -> str | None:
+    """What's wrong with a folder given to --native for the tools, if anything: None for none given, or one that will
+    do. A folder with PATH's separator in it can't be put on PATH, so a job would run with another Python, the
+    account's own, which the fence then keeps from its own files; and --native https://<site> (the server's address
+    where --server was meant) makes such a folder, as it did on the first Mac tried (Dec 9, 2026)."""
+    if not where:
+        return None
+    if "://" in where:
+        return f"{where} is an address, not a folder: the server goes after --server, and --native needs nothing after it"
+    full = str(Path(where).expanduser().resolve())
+    if os.pathsep in full:
+        return f"{full} has '{os.pathsep}' in it, so it can't be on PATH for jobs to find the tools in"
+    return None
+
+
+def tools_python(tools: Path) -> str | None:
+    """The tools' own python3, which a job without Docker runs with: only in the folders its tools.json lists, never
+    one of the account's that is on PATH (which can't read its own files inside the fence)."""
+    rec = json.loads((tools / TOOLS_FILE).read_text())
+    return shutil.which("python3", path=os.pathsep.join(str(tools / p) for p in rec.get("path") or []))
 
 
 def tools_env(tools: Path, base: dict) -> dict:
@@ -1656,7 +1681,7 @@ class Worker:
                     env.pop(k, None)
                 (self.home / "data" / "home").mkdir(exist_ok=True)
                 (work / "tmp").mkdir()
-            python = shutil.which("python3", path=env.get("PATH")) if self.native else "python3"
+            python = tools_python(tools) if self.native else "python3"
             if not python:
                 raise NotHere(f"the tools in {tools} have no python3")
             job_args = [python, f"{app}/backend/remote_job.py",
@@ -1967,6 +1992,7 @@ class Worker:
 
         threading.Thread(target=read, daemon=True).start()
         pending, last, sent, ended = [first], "", 0.0, False
+        tail: deque = deque(maxlen=TAIL_LINES)
         self.docker_said, self.result_seen = None, False
         away, wait = None, SEND_EVERY     # since when the server's been out of reach, and the wait before trying again
         try:
@@ -1978,6 +2004,8 @@ class Worker:
                     else:
                         pending.append(line)
                         last = line if line and not line.startswith("@@") else last
+                        if line.strip() and not line.startswith("@@"):
+                            tail.append(line.strip())
                         self.result_seen = self.result_seen or line.startswith("@@result ")
                         if line.startswith("docker: "):     # Docker's own complaint, before its "Run 'docker run --help'"
                             self.docker_said = line[:400]
@@ -2007,6 +2035,10 @@ class Worker:
                 self.report(api, pending, patience=max(AWAY_MAX - (time.time() - away if away else 0), SEND_EVERY))
                 if away is not None:
                     log(f"reached {self.server.url} again after {time.time() - away:.0f} s: sent what the job printed meanwhile")
+            if code and "FAILED:" not in last and len(tail) > 1:
+                # it died without saying why in a line of its own (a crash, a Python that can't start): its last
+                # lines together, as the last alone can be "<no Python frame>"
+                last = " | ".join(tail)[-TAIL_CHARS:]
             return code, last
         except BaseException:
             self.stop_container()
@@ -2433,6 +2465,11 @@ def main() -> None:
         conf.pop("tasks", None)     # (both remembered: a list kept for scripts before 50)
     if args.docker and args.native is not None or args.in_image and args.native is not None:
         ap.error("--native runs jobs without Docker or an image: not with --docker or --in-image")
+    if bad_tools_dir(args.native):
+        ap.error(bad_tools_dir(args.native))
+    if bad_tools_dir(conf.get("native")):   # remembered from a script that took it: the tools are fetched again, where they go
+        log(f"forgetting the tools folder remembered ({bad_tools_dir(conf['native'])}): they go in the settings folder instead")
+        conf["native"] = ""
     if args.docker or args.in_image:
         conf.pop("native", None)
     elif native_default(conf, args.native, args.token):

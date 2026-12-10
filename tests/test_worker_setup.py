@@ -476,4 +476,29 @@ try:
 finally:
     worker.native_platform = was
 print("a new Mac without Docker OK")
+# --- a tools folder that can't be on PATH is refused (--native https://<site>, as the first Mac's owner typed), and a job's
+# Python is the tools' own, whatever else is on PATH; a job that dies without a FAILED line is reported by its last lines
+assert worker.bad_tools_dir(None) is None and worker.bad_tools_dir("") is None and worker.bad_tools_dir("~/tools") is None
+assert "after --server" in worker.bad_tools_dir("https://boulderme.sh")
+assert "can't be on PATH" in worker.bad_tools_dir("/tmp/a:b")
+with tempfile.TemporaryDirectory() as tmp:
+    tools = pathlib.Path(tmp) / "tools"
+    (tools / "python" / "bin").mkdir(parents=True)
+    (tools / "tools.json").write_text('{"path": ["bin", "python/bin"]}')
+    assert worker.tools_python(tools) is None, "not the account's python3, where the tools have none"
+    (tools / "python" / "bin" / "python3").write_text("#!/bin/sh\n")
+    (tools / "python" / "bin" / "python3").chmod(0o755)
+    assert worker.tools_python(tools) == str(tools / "python" / "bin" / "python3")
+
+    class Quiet(worker.Worker):
+        def __init__(self):
+            self.docker_said = self.result_seen = None
+
+        def report(self, api, lines, patience=None):
+            return {}
+    code, last = Quiet().stream("", ["sh", "-c", "echo 'Fatal Python error: init_fs_encoding'; echo '  <no Python frame>'; exit 1"], "first")
+    assert code == 1 and last == "Fatal Python error: init_fs_encoding | <no Python frame>", last
+    code, last = Quiet().stream("", ["sh", "-c", "echo before; echo 'FAILED: only 2 image(s)'; exit 1"], "first")
+    assert last == "FAILED: only 2 image(s)", last
+print("the tools' own folder and Python, and a crash's last lines OK")
 print("ALL WORKER SETUP TESTS PASSED")
