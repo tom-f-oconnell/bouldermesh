@@ -2283,3 +2283,18 @@ gets every optional check ([xatlas](https://github.com/mworchel/xatlas-python) p
   Meta (SAM License).
 
 The apps list these at the bottom of Settings (`app/shared/.../HoldModel.kt`'s `CREDITS` and `Credits.kt`).
+
+## Licence
+
+BoulderMesh is under the [GNU Affero General Public License, version 3](LICENSE) only. Whoever runs a modified copy
+as a service for others has to offer those users its source. Others' code kept here stays under its own licence:
+`backend/vendor/` (Apache 2.0, BSD 3-Clause and MIT, as their files say), and `patches/openmvs-develop/` (OpenMVS's
+AGPLv3).
+
+**Additional permission under GNU AGPL version 3 section 7.** If you modify this Program, or any covered work, by
+linking or combining it with [SAM 3D Body](https://github.com/facebookresearch/sam-3d-body),
+[DINOv3](https://github.com/facebookresearch/dinov3) or [VGGT](https://github.com/facebookresearch/vggt) (or a
+modified version of any of them, or their model weights), containing parts covered by the terms of their own licences,
+the licensors of this Program grant you additional permission to convey the resulting work. Corresponding Source for a
+non-source form of such a combination shall include the source code for the parts of those libraries used as well as
+that of the covered work.
