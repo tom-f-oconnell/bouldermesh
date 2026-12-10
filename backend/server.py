@@ -6489,12 +6489,25 @@ def queue_skyline(mid: str) -> None:
     _skylines.put(mid)
 
 
-@one_big
+SKYLINE_INSIDE = "a gym's, inside"     # skyline_note's why for gym meshes, which aren't looked at
+
+
 def skyline_mesh(mid: str) -> None:
-    """Which way a mesh faces from its photos' skyline, kept in its heading.json whether found or not."""
+    """Which way a mesh faces from its photos' skyline, kept in its heading.json whether found or not. Never a gym's:
+    it's inside, so any skyline it was given before is taken away."""
     m = q("SELECT source, lat, lng FROM meshes WHERE id=?", mid, one=True)
-    if not m or not m["source"].startswith("project:") or m["lat"] is None or not (MESHES / mid).is_dir():
+    if not m or not m["source"].startswith("project:") or not (MESHES / mid).is_dir():
         return
+    if is_gym_mesh(mid, m["source"]):
+        heading_mod.set_skyline(MESHES / mid, None, {"version": skyline_mod.VERSION, "at": time.time(), "why": SKYLINE_INSIDE})
+        print(f"{mid}: skyline: not looked at, {SKYLINE_INSIDE}", flush=True)
+        return
+    if m["lat"] is not None:
+        _skyline_look(mid, m)
+
+
+@one_big
+def _skyline_look(mid: str, m: dict) -> None:
     pid = m["source"].split(":", 1)[1]
     if photos_away(pid):
         heading_mod.set_skyline(MESHES / mid, None, {"version": skyline_mod.VERSION, "at": time.time(), "retry": True,
@@ -6529,9 +6542,15 @@ def skyline_worker() -> None:
 
 def skyline_wanted(mid: str) -> bool:
     """Whether a mesh's skyline is still to be looked at: never, not since skyline.py changed, or it's worth trying
-    again (its size wasn't known then, or elevation data couldn't be had). Only once its size is known."""
-    note = (heading_mod.load(MESHES / mid) or {}).get("skyline_note") or {}
-    return bool(metres_per_unit(mid)) and (note.get("version") != skyline_mod.VERSION or bool(note.get("retry")))
+    again (its size wasn't known then, or elevation data couldn't be had), once its size is known. Or a gym's, given a
+    skyline's facing before gyms were left out, for skyline_mesh() to take it away."""
+    record = heading_mod.load(MESHES / mid) or {}
+    note = record.get("skyline_note") or {}
+    if note.get("why") == SKYLINE_INSIDE and not record.get("skyline"):
+        return False
+    if bool(metres_per_unit(mid)) and (note.get("version") != skyline_mod.VERSION or bool(note.get("retry"))):
+        return True
+    return bool(record.get("skyline")) and is_gym_mesh(mid, (q("SELECT source FROM meshes WHERE id=?", mid, one=True) or {}).get("source"))
 
 
 def skyline_existing_meshes() -> None:

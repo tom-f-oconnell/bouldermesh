@@ -83,6 +83,15 @@ assert server.make_gym("bbbb00000001") is False, "looked over already"
 assert not [s for s in beta.load_sets(server.MESHES / "bbbb00000001") if (s.get("from") or {}).get("gym")], "all known all round: nothing to ask for"
 assert gyms.get(server.GYMS, g["id"])["captures"][0]["mesh"] == "bbbb00000001"
 
+# a gym's mesh is inside: its skyline isn't looked at, and a facing one gave it before is taken away
+import heading  # noqa: E402
+heading.set_skyline(server.MESHES / "bbbb00000001", {"deg": 120.0}, {"version": server.skyline_mod.VERSION, "at": 1.0, "why": "found"})
+server.q("UPDATE meshes SET lat=?, lng=? WHERE id=?", *HERE, "bbbb00000001", write=True)
+assert server.skyline_wanted("bbbb00000001"), "a gym's mesh given a skyline before is looked at again, to take it away"
+server.skyline_mesh("bbbb00000001")
+sky = heading.load(server.MESHES / "bbbb00000001")
+assert sky["skyline"] is None and sky["skyline_note"]["why"] == server.SKYLINE_INSIDE, sky
+assert not server.skyline_wanted("bbbb00000001")
 # ---- the same holds set again, seen from below, 150 m off by its fix; and a hold the library has never seen ---------------------
 north = lambda m: (HERE[0] + m / 111_195.0, HERE[1])  # noqa: E731
 again = [{"seed": s, "at": at, "turn_deg": 100.0 + 70.0 * s} for s, at in zip((3, 1, 4, 30), ((0.4, 0.7), (1.0, 0.7), (1.6, 0.7), (1.0, 1.2)))]
