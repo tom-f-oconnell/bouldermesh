@@ -516,5 +516,9 @@ u.unfetched = (2, _time.time())
 assert u.unfetched_now() == {"unfetched": 2}
 u.unfetched = (2, _time.time() - worker.TOOLS_RETRY - 1)
 assert u.unfetched_now() == {} and u.unfetched is None
+u.native, u.tools, u.unfetched = "macos-arm64", {1: "x"}, (2, _time.time())
+assert u.native_now() == {"platform": "macos-arm64", "tools": [1], "unfetched": 2}
+u.unfetched = (2, _time.time() - worker.TOOLS_RETRY - 1)
+assert u.native_now() == {"platform": "macos-arm64", "tools": [1]}, "told to fetch again once TOOLS_RETRY has passed"
 print("tools that couldn't be fetched OK")
 print("ALL WORKER SETUP TESTS PASSED")

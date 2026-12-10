@@ -160,7 +160,7 @@ from pathlib import Path
 #     forgotten; a job's Python is the tools' own, never the account's; a job that dies without saying why sends its last lines
 # 56: an Apple Silicon Mac set up anew runs jobs without Docker (--native) unasked; --setup there says there's nothing to install
 # 53: a Mac's jobs without Docker are fenced off from the account's files by macOS's sandbox, with a home of their own
-VERSION = 59
+VERSION = 60
 TOOLS_RETRY = 30 * 60       # seconds between tries to fetch tools that couldn't be fetched (not published yet)
 TAIL_LINES, TAIL_CHARS = 6, 900     # of a job that dies without a "FAILED:" line: what's sent as why (stream())
 SCRIPT_PATH = "/worker/bouldermesh_worker.py"     # where the server serves it
@@ -1660,7 +1660,13 @@ class Worker:
                 + ("" if getattr(self.args, "diagnostics", None) is not False else "; sends no diagnostics"),
                 "gpu": bool(self.gpu), "cpus": self.args.cpus, "gpu_name": self.watch.name if self.watch else None, "gpu_small": self.small_gpu,
                 "tasks": list(self.tasks_now()), "gpu_info": self.gpu_info, **({"in_image": self.in_image} if self.in_image else {}),
-                **({"native": {"platform": self.native, "tools": sorted(self.tools), **self.unfetched_now()}} if self.native else {})}
+                **({"native": self.native_now()} if self.native else {})}
+
+    def native_now(self) -> dict:
+        """What it tells the server of running without Docker: its platform, the tools here, and any it couldn't fetch
+        (unfetched_now()). Asked afresh each time it asks for work: until script 60, the "unfetched" it was started
+        with or last fetched under was told for good, so a Mac never tried again (Dec 9, 2026)."""
+        return {"platform": self.native, "tools": sorted(self.tools), **self.unfetched_now()}
 
     # -- one job --------------------------------------------------------------------------------------------------------
     def do(self, job: dict) -> None:
@@ -2214,7 +2220,7 @@ class Worker:
         usage = Usage(Path(self.args.home).expanduser())
         while True:
             held, self.short = self.held_back(), self.memory_short()
-            asking = {**client, "updates": updates, "held": held,     # a GPU whose memory it can't read isn't measured: --gpu all, cdi
+            asking = {**client, **({"native": self.native_now()} if self.native else {}), "updates": updates, "held": held,     # a GPU whose memory it can't read isn't measured: --gpu all, cdi
                       **({"short": self.short[0], "short_tasks": self.short[1]} if self.short and not held else {}),
                       **({"gpu_free_mb": self.watch.free_mb(), "gpu_total_mb": self.watch.total_mb()} if self.watch else {}),
                       **({"gpu_fault": self.watch.fault} if self.watch and self.watch.fault else {}),
