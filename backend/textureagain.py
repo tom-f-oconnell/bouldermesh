@@ -53,6 +53,7 @@ import textmask
 Log = Callable[[str], None]
 GLB = "scene_dense_mesh_texture.glb"
 TEXTURE_FILE = "texture.json"   # in work/: how it was textured again (pipeline.texture_record()), for the mesh's record
+MATCH_FILE = "match.npz"        # in work/: the match() made where it was textured, sent back with it (sent_match())
 TEXTURES = re.compile(r"scene_dense_mesh_texture_\w+\.(?:png|jpe?g)")     # a textured mesh's images, beside its GLB
 LACKED = "COLMAP and OpenMVS aren't here"   # why a machine can't texture (available()): not the mesh's failure
 MAX_SIDE = 2 * pipeline.MAX_TEXTURE     # the largest texture taken from elsewhere: none is made over pipeline.MAX_TEXTURE
@@ -607,18 +608,64 @@ def texture_again(mesh_dir: Path, photos: Path, masks: Path | None, work: Path, 
     (work / TEXTURE_FILE).write_text(json.dumps(pipeline.texture_record(dense / "images", p.mask_args, p.limbs if p.mask_args else None, p.fit)))
     if progress:
         progress("check", 0.98)
-    shape_match(mesh_dir, new)     # the same faces, in whatever order, or the same shape (the server matches them again as it takes them)
+    m = shape_match(mesh_dir, new)     # the same faces, in whatever order, or the same shape (the server matches them again as it takes them)
+    save_match(work / MATCH_FILE, m)
     return new
+
+
+def save_match(path: Path, m: Match) -> None:
+    """A match() kept, for a server that can't read the mesh whole to match it itself (sent_match())."""
+    import numpy as np
+    order = np.zeros(0, "<u4") if m.order is None else np.asarray(m.order, "<u4")
+    np.savez_compressed(path, order=order, reordered=np.array(m.order is not None), near=np.array(int(m.near)), moved=np.array(float(m.moved)))
+
+
+def sent_match(mesh_dir: Path, new: Path, path: Path, why: str) -> Match:
+    """The match() a machine made of a mesh textured again there, against the same mesh.glb as this one's (the
+    server checks that it hasn't changed since), for a mesh too big to read whole here (why: meshclean.room()'s):
+    taken where it fits, for as many faces as both have, each new face one of the old ones; the new mesh's bounds
+    must be the old one's, within SHAPE_MOST of its size. Vanishing Point Boulder's 35M faces, textured again on
+    hal-2 in 67 min, were thrown away for want of it (Dec 10, 2026).
+
+    Raises:
+        NotSame: none was sent, or it doesn't fit.
+    """
+    import numpy as np
+    old = mesh_dir / "mesh.glb"
+    if not path.is_file():
+        raise NotSame(f"not used: too big to match to the mesh's faces here, to carry its cleanup, and no match came with it ({why})")
+    try:
+        with np.load(path) as z:
+            order, reordered, near, moved = z["order"], bool(z["reordered"]), int(z["near"]), float(z["moved"])
+    except (OSError, ValueError, KeyError) as e:
+        raise NotSame(f"not used: the match that came with it can't be read ({type(e).__name__}: {e})") from e
+    had, faces = meshclean.faces_in(old), meshclean.faces_in(new)
+    if had != faces:
+        raise NotSame(f"not used: textured again, it has {faces} faces, where the mesh had {had}")
+    if reordered and (len(order) != faces or (faces and int(order.max()) >= had)):
+        raise NotSame("not used: the match that came with it doesn't fit the mesh's faces")
+    if not reordered and near:
+        raise NotSame("not used: the match that came with it says faces moved, but not where to")
+    if not 0 <= near <= NEAR_MOST * faces or not 0 <= moved <= SHAPE_MOST:
+        raise NotSame(f"not used: the match that came with it moved {near} faces, by {moved:.3g} of its size")
+    box_old, box_new = _bounds(old), _bounds(new)
+    if box_old is None or box_new is None:
+        raise NotSame(f"not used: too big to match here ({why}), and its bounds aren't given")
+    size = float(np.max(box_old[1] - box_old[0]))
+    off = float(np.abs(np.r_[box_new[0] - box_old[0], box_new[1] - box_old[1]]).max())
+    if off > SHAPE_MOST * size:
+        raise NotSame(f"not used: textured again, its bounds are {off:.3g} from the mesh's, over {SHAPE_MOST:g} of its size")
+    return Match(order.astype(np.int64) if reordered else None, near, moved)
 
 
 UNTEXTURED_OFF = 0.01   # share of an untextured mesh's faces its first texture may have more or fewer of (shape_match())
 
 
-def shape_match(mesh_dir: Path, new: Path) -> Match:
+def shape_match(mesh_dir: Path, new: Path, sent: Path | None = None) -> Match:
     """match() of a mesh textured again against its own mesh.glb; for one that had only its untextured PLY (source()),
     which has no cleanup or hand edits to carry, only that it has as many faces, within UNTEXTURED_OFF. A GLB too big
     for both to be read whole here (meshclean.room()) is matched so only if it has no cleanup either, and its bounds
-    are the mesh's, within SHAPE_MOST of its size.
+    are the mesh's, within SHAPE_MOST of its size; or, with sent (MATCH_FILE: one a machine made), so (sent_match()).
 
     Raises:
         NotSame: as match(), or for a PLY, it hasn't as many faces; or too big to match here, with a cleanup.
@@ -631,6 +678,8 @@ def shape_match(mesh_dir: Path, new: Path) -> Match:
         why = meshclean.room(old.stat().st_size + new.stat().st_size + 2 * faces * meshclean.BYTES_PER_FACE, faces)
         if not why:
             return match(old, new)
+        if sent is not None:
+            return sent_match(mesh_dir, new, sent, why)
         if meshclean.load(mesh_dir) is not None:
             raise NotSame(f"not used: too big to match to the mesh's faces here, to carry its cleanup ({why})")
         # no cleanup or hand edits to carry, so its faces' order needn't be known: as many, in the same box, as a PLY's
@@ -723,7 +772,7 @@ def collect(new: Path, out: Path) -> list[str]:
     """Copy a mesh textured again (texture_again()'s GLB), its textures and how it was textured (TEXTURE_FILE) into
     out/, for a machine to send back; their names."""
     out.mkdir(parents=True, exist_ok=True)
-    made = [new, *(f for f in sorted(new.parent.iterdir()) if f.is_file() and (TEXTURES.fullmatch(f.name) or f.name == TEXTURE_FILE))]
+    made = [new, *(f for f in sorted(new.parent.iterdir()) if f.is_file() and (TEXTURES.fullmatch(f.name) or f.name in (TEXTURE_FILE, MATCH_FILE)))]
     for f in made:
         shutil.copyfile(f, out / f.name)
     return [f.name for f in made]
@@ -774,7 +823,7 @@ def checked(mesh_dir: Path, out: Path) -> Path:
                 im.verify()
         except Exception as e:  # noqa: BLE001 - whatever Pillow makes of it
             raise RuntimeError(f"a texture that came back isn't a picture a texture could be ({name}: {e})") from e
-    return new, shape_match(mesh_dir, new)
+    return new, shape_match(mesh_dir, new, out / MATCH_FILE)
 
 
 def install(mesh_dir: Path, new: Path, log: Log, order=None) -> bool:
@@ -813,7 +862,10 @@ def install(mesh_dir: Path, new: Path, log: Log, order=None) -> bool:
     if staged:
         meshclean.reorder_finish(mesh_dir, staged, _primitive_faces(mesh_dir / "mesh.glb"), m.order)
     if m.near and summary and not carry:
-        meshclean.clean(mesh_dir, log, force=True)
+        if meshclean.too_big(mesh_dir / "mesh.glb"):     # too big to work out here: its pieces carried to the nearest faces
+            log("too big to work its cleanup out again here: its pieces carried to the nearest faces instead")
+        else:
+            meshclean.clean(mesh_dir, log, force=True)
     (before / "info.json").write_text(json.dumps({"why": "textured again (textureagain.py)", "reordered": m.order is not None,
                                                   "near": m.near, "moved": m.moved, "carried": carry, "untextured": bool(untextured)}))
     log(("textured: the mesh had no texture, and has one now; its untextured mesh.ply kept in texture-before/" if untextured else
@@ -894,7 +946,13 @@ def put_back(mesh_dir: Path, log: Log) -> None:
 
 
 def _primitive_faces(glb: Path) -> list[dict]:
-    """A GLB's primitives and their faces, as meshclean's record keeps them."""
-    j, bufs = meshclean._read_glb(glb)
-    return meshclean._geometry(j, bufs)[2]
+    """A GLB's primitives and their faces, as meshclean's record keeps them: from its JSON alone, as a server can't read
+    a big mesh's geometry (meshclean._geometry()'s counts)."""
+    j = glb_json(glb)
+    out = []
+    for mi, pi, p in meshclean._primitives(j):
+        if p.get("mode", 4) != 4 or "indices" not in p:
+            raise ValueError("only indexed triangles are supported")
+        out.append({"mesh": mi, "primitive": pi, "faces": j["accessors"][p["indices"]]["count"] // 3})
+    return out
 

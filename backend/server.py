@@ -8272,8 +8272,8 @@ def startup_records() -> None:
     """What the server works out of the meshes as it starts, one after another, each only for those it hasn't yet: what
     they were made from, what made them, whether OpenMVS cropped them, whether they placed photos collapsed. The admin
     page's out-of-date counts, and their buttons, wait for all of it (_records_state). Then, not waited for, which
-    meshes' people masks miss their limbs (limbs_existing_meshes()), and which were textured from videos' bars
-    (bars_existing_meshes())."""
+    meshes' people masks miss their limbs (limbs_existing_meshes()), which were textured from videos' bars
+    (bars_existing_meshes()), and which were textured again in vain for want of a match (unmatched_again())."""
     _records_state["state"] = "running"
     try:
         for step in (inputs_existing_meshes, pipeline_existing_meshes, roi_existing_meshes, collapsed_existing_meshes):
@@ -8285,7 +8285,7 @@ def startup_records() -> None:
         _records_state["state"] = "done"
         tiers_changed()
         climbers_changed()
-        threading.Thread(target=lambda: (limbs_existing_meshes(), bars_existing_meshes()), name="limbs",
+        threading.Thread(target=lambda: (limbs_existing_meshes(), bars_existing_meshes(), unmatched_again()), name="limbs",
                          daemon=True).start()    # minutes: not waited for
 
 
@@ -8391,6 +8391,31 @@ def bars_existing_meshes() -> int:
             print(f"{m['id']}: its videos' bars: {type(e).__name__}: {e}", flush=True)
     if n:
         tiers_changed()
+    return n
+
+
+UNMATCHED = "not used: too big to match to the mesh's faces here, to carry its cleanup ("     # before machines sent theirs
+
+
+def unmatched_again() -> int:
+    """Queue again (low) the meshes whose last texturing again was thrown away as too big to match here, from before a
+    machine sent the match it made with what it textured (textureagain.sent_match()): Vanishing Point Boulder's, 67 min
+    on hal-2 (Dec 10, 2026), which the tier that asked for it (bars_check()) won't ask for again. Returns how many."""
+    n = 0
+    for m in q("SELECT id FROM meshes WHERE replaced_by IS NULL AND source LIKE 'project:%'"):
+        f = MESHES / m["id"] / "texture-again.log"
+        try:
+            with open(f, "rb") as g:
+                g.seek(max(0, f.stat().st_size - 2000))
+                last = g.read().decode("utf-8", "replace").rstrip().splitlines()[-1:]
+        except OSError:
+            continue
+        if last and last[0].startswith("FAILED: NotSame: " + UNMATCHED) and queue_texture_again(m["id"], low=True):
+            with open(f, "a") as g:
+                g.write(f"-- {time.strftime('%Y-%m-%d %H:%M')}: queued again: machines now send the match of its faces they make\n")
+            n += 1
+    if n:
+        print(f"{plural(n, 'mesh', 'meshes')} textured again in vain for want of a match of their faces: queued again", flush=True)
     return n
 
 

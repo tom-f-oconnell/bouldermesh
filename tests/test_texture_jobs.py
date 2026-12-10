@@ -407,6 +407,14 @@ try:
     run_worker(1)
     assert ended == [True, False] and "eeeeeeeeeeee" not in server._texturing_again, "failed: counted so, and not tried again by itself"
     machine["mode"] = "work"
+    # thrown away as too big to match here, before machines sent their match: queued again once at a start
+    with open(e / "texture-again.log", "a") as h:
+        h.write("FAILED: NotSame: " + server.UNMATCHED + "35.2M faces would need ~21.3 GB)\n")
+    server._texturing_again.discard("eeeeeeeeeeee")
+    assert server.unmatched_again() == 1 and "eeeeeeeeeeee" in server._texturing_again
+    assert server._textures.get_nowait()[2] == "eeeeeeeeeeee"
+    server._texturing_again.discard("eeeeeeeeeeee")
+    assert server.unmatched_again() == 0, "once: its log says so"
     # those asked for by name before a tier's, whenever they were asked for
     f, g = mesh("ffffffffffff"), mesh("f00000000002")
     server.queue_texture_again("ffffffffffff", low=True)
@@ -648,8 +656,8 @@ assert textureagain.checked(server.MESHES / "ffffffffffff", job / "out") == (job
 if not textureagain.available():
     job2 = pathlib.Path(tempfile.mkdtemp(dir=tmp))
     r = subprocess.run([sys.executable, str(ROOT / "backend" / "remote_job.py"), str(job2), "--task", "texture"], capture_output=True, text=True, timeout=120)
-    assert r.returncode == 1 and r.stdout.splitlines()[-1] == f"FAILED: {textureagain.LACKED}", (r.stdout, r.stderr)
-    assert textureagain.LACKED in str(compute.job_failed(r.stdout.splitlines()[-1])), "as the server reads it"
+    assert r.returncode == 1 and [ln for ln in r.stdout.splitlines() if not ln.startswith("@@")][-1] == f"FAILED: {textureagain.LACKED}", (r.stdout, r.stderr)
+    assert textureagain.LACKED in str(compute.job_failed([ln for ln in r.stdout.splitlines() if not ln.startswith("@@")][-1])), "as the server reads it"
 print("the machine's side OK")
 shutil.rmtree(tmp, ignore_errors=True)
 print("ALL TEXTURE JOB TESTS PASSED")

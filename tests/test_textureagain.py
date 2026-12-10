@@ -140,7 +140,8 @@ with tempfile.TemporaryDirectory() as td:
     sm = d / "sm"
     sm.mkdir()
     (sm / "mesh.glb").write_bytes((d / "many.glb").read_bytes())
-    assert textureagain.shape_match(sm, d / "shuffled.glb").order is not None, "it fits: matched"
+    right = textureagain.shape_match(sm, d / "shuffled.glb")
+    assert right.order is not None, "it fits: matched"
     meshclean.READ_MOST = 1000
     try:
         got = textureagain.shape_match(sm, d / "shuffled.glb")
@@ -161,6 +162,29 @@ with tempfile.TemporaryDirectory() as td:
             raise AssertionError("too big here, with a cleanup")
         except textureagain.NotSame as e:
             assert "too big to match" in str(e), e
+        # with a match a machine made of the same mesh (sent_match()): taken where it fits
+        textureagain.save_match(d / "m.npz", right)
+        got = textureagain.shape_match(sm, d / "shuffled.glb", d / "m.npz")
+        assert got.order is not None and (got.order == right.order).all() and got.near == right.near, "the machine's match"
+        try:
+            textureagain.shape_match(sm, d / "shuffled.glb", d / "none.npz")
+            raise AssertionError("none came")
+        except textureagain.NotSame as e:
+            assert "no match came" in str(e), e
+        textureagain.save_match(d / "short.npz", textureagain.Match(np.asarray(right.order)[:-1]))
+        textureagain.save_match(d / "far.npz", textureagain.Match(np.asarray(right.order) + 10 ** 6))
+        for bad in ("short.npz", "far.npz"):
+            try:
+                textureagain.shape_match(sm, d / "shuffled.glb", d / bad)
+                raise AssertionError(bad)
+            except textureagain.NotSame as e:
+                assert "doesn't fit" in str(e), (bad, e)
+        try:
+            textureagain.shape_match(sm, d / "bad.glb", d / "m.npz")
+            raise AssertionError("moved")
+        except textureagain.NotSame as e:
+            assert "bounds" in str(e), e
+        assert textureagain._primitive_faces(d / "shuffled.glb") == meshclean._geometry(*meshclean._read_glb(d / "shuffled.glb", check=False))[2]
     finally:
         meshclean.READ_MOST = None
 
@@ -308,7 +332,7 @@ with tempfile.TemporaryDirectory() as td:
     kept = {n: getattr(o, n) for o, n in ((textureagain, "prepare"), (textureagain, "shape_match"), (pipeline, "_run"),
                                            (pipeline, "_mvs"), (pipeline, "plain_glb"))}
     try:
-        textureagain.prepare, textureagain.shape_match = fake_prepare, lambda mesh_dir, new: None
+        textureagain.prepare, textureagain.shape_match = fake_prepare, lambda mesh_dir, new: textureagain.Match()
         pipeline._mvs, pipeline.plain_glb = lambda name: name, lambda glb: None
         lenses((5712, 4284))
         pipeline._run = fake_run("the maximum texture size chosen cannot fit a patch: a patch of size 5500 x 4187 does not fit the texture")
