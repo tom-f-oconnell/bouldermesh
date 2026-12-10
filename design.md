@@ -4678,6 +4678,12 @@ stands out from a panel is a hold or a volume (`holdlib.cut()`).
   and then each hold's own piece is cut again from every face of the full mesh, read lean (`holdlib.refine()`, by
   where `cut()` found it), so a hold's model in the library has all the detail the capture has. The 8M-face mesh:
   at most 1.2 GB at once (the simplifying), not 3.5.
+- *On the server, a machine does that part* (Dec 10). Even so, the read before simplifying was over the 1 GB any one
+  read may take there, so the TB1's 8M-face captures were never looked over. The server sends a mesh over
+  `gyms.LOOK_FACES` to a machine (`remote_job.py --task gymlook`: `gyms.look()`, its panels and holds, kept beside the
+  mesh as `gymlook/`), keyed by the mesh, its cleanup and look()'s arguments (`gyms.look_key()`); the rest of the
+  look-over (colours, T-nuts, the libraries) is done here once it's come, from what came back as from a look of its
+  own. What comes back is arrays and JSON only, never a pickle: machines are other people's.
 - *Not handled.* Holds that touch (one bump: one hold); a hold on a volume too small to be a panel; curved walls
   (they come out as many small panels, or none); holds thinner than 6 mm; a facet of the next wall too small to be a
   panel, at the edge of a close-up (it's a bump with sides, as a volume's face is: one of the 36).

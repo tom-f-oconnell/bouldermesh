@@ -27,9 +27,11 @@ task.json; out/ gets its whole log and the time each of its stages ended. Or emb
 (whole: true, todo: [[hold, crop file]]); out/ gets pieces.npz. Or finding a mesh's
 stray pieces (meshclean.py), for one too big for the server's memory: mesh/ (its mesh.glb, and for a hand edit, its
 cleanup and edit.bin, a bit for each face, or stroke.json, the line drawn on a simplified copy) and task.json {op: clean,
-cut, hide or show}; out/ gets cleanup.json and cleanup_faces.bin.
+cut, hide or show}; out/ gets cleanup.json and cleanup_faces.bin. Or looking a gym capture's mesh over (gyms.look()),
+for one too big for the server's memory: mesh/ (its mesh.glb, and its cleanup), details/ (its holds meshed again in
+full detail, as PLYs), task.json and prior.npz (gyms.look_task()); out/ gets look.json and look.npz (gyms.pack_look()).
 
-usage: remote_job.py <job dir> [--task beta|scale|filter|splat|repack|pack|thumb|bowl|texture|body|texturetest|makers|bake|clean]
+usage: remote_job.py <job dir> [--task beta|scale|filter|splat|repack|pack|thumb|bowl|texture|body|texturetest|makers|bake|clean|gymlook]
        [--internet] [--gpu]
 
 Prints the pipeline's log, with its progress as "@@progress <step> <fraction> <detail as JSON>" lines
@@ -703,11 +705,28 @@ def task(job: Path, kind: str, log) -> int:
     return 0
 
 
+def gymlook_task(job: Path, log) -> int:
+    """Look a gym capture's mesh over (gyms.look_from_task()), into out/: look.json and look.npz."""
+    import gyms
+    args = json.loads((job / "task.json").read_text())
+    tracker = PrintedTracker([("gymlook", "Look its walls and holds over", 1)])
+    tracker.update("gymlook", 0.0)
+    try:
+        looked = gyms.look_from_task(job, log)
+        gyms.pack_look(looked, job / "out", args.get("key"))
+    except Exception as e:
+        print(f"FAILED: {type(e).__name__}: {e}", flush=True)
+        return 1
+    tracker.update("gymlook", 1.0)
+    print("@@result " + json.dumps({"mesh": "", "files": [gyms.LOOK_JSON, gyms.LOOK_NPZ], "panels": len(looked["own"]), "holds": len(looked["holds"])}), flush=True)
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("job", type=Path)
     ap.add_argument("--task", choices=("beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl", "texture", "body",
-                                       "texturetest", "makers", "bake", "clean", "tiles", "detail"))
+                                       "texturetest", "makers", "bake", "clean", "tiles", "detail", "gymlook"))
     ap.add_argument("--internet", action="store_true")
     ap.add_argument("--gpu", action="store_true")
     a = ap.parse_args()
@@ -736,6 +755,8 @@ def main() -> int:
         return clean_task(a.job, log)
     if a.task == "tiles":
         return tiles_task(a.job, log)
+    if a.task == "gymlook":
+        return gymlook_task(a.job, log)
     if a.task == "detail":
         return detail_task(a.job, a.gpu, log)
     if a.task in ("pack", "thumb"):

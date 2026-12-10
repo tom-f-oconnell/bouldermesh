@@ -669,7 +669,7 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
         photos: Path | None = None, marked: list[dict] | None = None, floors: bool = False, ties: dict[str, dict] | None = None,
         log=None, now: float | None = None, replaces: list[str] | None = None, prior: list[gymwall.Panel] | None = None, untrusted: str | None = None,
         may_merge=None, board: dict | None = None, boards: list[dict] | None = None, boards_dir: Path | None = None,
-        spoken_for: str | None = None, details: list[dict] | None = None) -> dict:
+        spoken_for: str | None = None, details: list[dict] | None = None, looked: dict | None = None) -> dict:
     """Look a gym capture's mesh over: its panels, its holds, and which library holds they are. The library takes those
     that are new to it (seen well enough: SEEN_LEAST; in a capture taken to add holds, one its phone didn't mark only
     if it's known all round), and what the mesh gave it before is left out first, so a mesh looked over again changes
@@ -704,6 +704,8 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
         details: holds of it meshed again at their photos' full size (holddetail.run(): a board's, server.board_detail()),
             each {p: where (the mesh's units, as its record's holds' p), V, F (metres, the mesh's frame)}: the hold
             there has its piece cut again from that (holdlib.refine()), for its library model.
+        looked: its panels and holds as look() found them with these arguments elsewhere (a machine's: load_look()),
+            for a mesh too big to read here; else look() finds them here.
 
     Returns:
         What's kept as RECORD.
@@ -711,62 +713,11 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
     import numpy as np
     say = log or (lambda s: None)
     t0 = time.time()
-    whole = mesh_faces(mesh_dir) <= LOOK_FACES
-    V, F = read_mesh(mesh_dir) if whole else simplified(mesh_dir, LOOK_FACES, say)
-    Vm = V * metres_per_unit
+    if looked is None:
+        looked = look(mesh_dir, metres_per_unit, cams, floors, prior, untrusted, board, details, log)
+    own, panels, holds, notes = looked["own"], looked["panels"], looked["holds"], list(looked["notes"])
+    lent = panels[len(own):]
     cs = holdlib.cameras(cams, metres_per_unit)
-    eyes = np.array([c["c"] for c in cs]) if cs else None
-    if untrusted:       # a mesh not to be believed: nothing of it becomes wall or hold, and what an older version of it gave goes
-        own, owner, panels, lent, holds, notes = [], None, [], [], [], [untrusted]
-    else:
-        own, owner = gymwall.panels(Vm, F, eyes=eyes)
-        panels, lent = gymwall.with_prior(own, prior) if prior else (own, [])
-
-    def cut(seeds=None) -> tuple[list, list[str]]:
-        holds, notes = holdlib.cut(Vm, F, panels, owner, cs or None, floors, seeds=seeds) if panels else ([], [])
-        if lent:        # a bump on a panel only other captures saw, that's one of its own panels' already: once
-            mine = [h for h in holds if h.panel < len(own)]
-            holds = mine + [h for h in holds if h.panel >= len(own) and all(float(np.linalg.norm(h.p - o.p)) > max(h.r_m, o.r_m) for o in mine)]
-            holds.sort(key=lambda h: -h.area)
-            for i, h in enumerate(holds):
-                h.id = f"h{i + 1}"
-        return holdlib.once(holds, panels), notes
-
-    if not untrusted:
-        holds, notes = cut()
-        # a board's holds are a grid's pitch apart: a bump with two of its sites on it is two holds, cut again as two
-        seeds = board_seeds(board, panels, holds, metres_per_unit) if board else None
-        if seeds:
-            holds, notes = cut(seeds)
-            for n in notes:
-                if "parted" in n:
-                    say(f"gym: {n}")
-        if not own:
-            notes.append("no flat panel of wall found in it")
-    if not whole and holds:     # each hold's own piece, for its model, of every face the capture has
-        del V, Vm, F, owner
-        Vf, Ff = read_mesh(mesh_dir, lean=True)
-        Vf *= metres_per_unit
-        holdlib.refine(holds, panels, Vf, Ff, cs or None, keep=bool(details))
-        del Vf, Ff
-    if details and holds:       # and those meshed again at full size, of those faces
-        n = 0
-        for d in details:
-            at = np.asarray(d["p"], float) * metres_per_unit
-            near = [h for h in holds if h.cut is not None and float(np.linalg.norm(h.p - at)) <= h.r_m + h.h_m]
-            if near:
-                h = min(near, key=lambda h: float(np.linalg.norm(h.p - at)))
-                was = (h.V, h.F, h.S, h.faces, h.seen, h.open)
-                if holdlib.refine([h], panels, d["V"], d["F"], cs or None, keep=True):
-                    if len(h.F) <= len(was[1]):     # its photos at full size gave less than the mesh had: as it was
-                        h.V, h.F, h.S, h.faces, h.seen, h.open = was
-                    else:
-                        n += 1
-        notes.append(f"{n} of its holds' pieces cut from their own meshes, made at their photos' full size (of {len(details)}; the rest "
-                     "had as many faces in the mesh)")
-        say(f"gym: {notes[-1]}")
-        for h in holds:
-            h.cut = None
     if photos is not None and cs and holds:
         try:
             holdlib.paint(holds, panels, cs, Path(photos), log=log)
@@ -917,6 +868,199 @@ def run(mesh_dir: Path, gym_dir: Path, gym: str, mesh: str, project: str | None,
                 + (f" ({', '.join(ph['sides_out'])} left out on the phone)" if ph.get("sides_out") else "")
                 + (f"; in {ph['views']} photos" if ph.get("views") is not None else ""))
     return rec
+
+
+def look(mesh_dir: Path, metres_per_unit: float, cams: list[dict], floors: bool = False, prior: list[gymwall.Panel] | None = None,
+         untrusted: str | None = None, board: dict | None = None, details: list[dict] | None = None, log=None) -> dict:
+    """What of run()'s look over a capture reads its mesh: its panels (prior's lent to them) and the holds cut from them,
+    each its piece of every face the mesh has (and of details'). The arguments are run()'s.
+
+    Returns:
+        {own: its own panels, panels: those with prior's (own's, then those lent), holds, notes}.
+    """
+    import numpy as np
+    say = log or (lambda s: None)
+    whole = mesh_faces(mesh_dir) <= LOOK_FACES
+    V, F = read_mesh(mesh_dir) if whole else simplified(mesh_dir, LOOK_FACES, say)
+    Vm = V * metres_per_unit
+    cs = holdlib.cameras(cams, metres_per_unit)
+    eyes = np.array([c["c"] for c in cs]) if cs else None
+    if untrusted:       # a mesh not to be believed: nothing of it becomes wall or hold, and what an older version of it gave goes
+        own, owner, panels, lent, holds, notes = [], None, [], [], [], [untrusted]
+    else:
+        own, owner = gymwall.panels(Vm, F, eyes=eyes)
+        panels, lent = gymwall.with_prior(own, prior) if prior else (own, [])
+
+    def cut(seeds=None) -> tuple[list, list[str]]:
+        holds, notes = holdlib.cut(Vm, F, panels, owner, cs or None, floors, seeds=seeds) if panels else ([], [])
+        if lent:        # a bump on a panel only other captures saw, that's one of its own panels' already: once
+            mine = [h for h in holds if h.panel < len(own)]
+            holds = mine + [h for h in holds if h.panel >= len(own) and all(float(np.linalg.norm(h.p - o.p)) > max(h.r_m, o.r_m) for o in mine)]
+            holds.sort(key=lambda h: -h.area)
+            for i, h in enumerate(holds):
+                h.id = f"h{i + 1}"
+        return holdlib.once(holds, panels), notes
+
+    if not untrusted:
+        holds, notes = cut()
+        # a board's holds are a grid's pitch apart: a bump with two of its sites on it is two holds, cut again as two
+        seeds = board_seeds(board, panels, holds, metres_per_unit) if board else None
+        if seeds:
+            holds, notes = cut(seeds)
+            for n in notes:
+                if "parted" in n:
+                    say(f"gym: {n}")
+        if not own:
+            notes.append("no flat panel of wall found in it")
+    if not whole and holds:     # each hold's own piece, for its model, of every face the capture has
+        del V, Vm, F, owner
+        Vf, Ff = read_mesh(mesh_dir, lean=True)
+        Vf *= metres_per_unit
+        holdlib.refine(holds, panels, Vf, Ff, cs or None, keep=bool(details))
+        del Vf, Ff
+    if details and holds:       # and those meshed again at full size, of those faces
+        n = 0
+        for d in details:
+            at = np.asarray(d["p"], float) * metres_per_unit
+            near = [h for h in holds if h.cut is not None and float(np.linalg.norm(h.p - at)) <= h.r_m + h.h_m]
+            if near:
+                h = min(near, key=lambda h: float(np.linalg.norm(h.p - at)))
+                was = (h.V, h.F, h.S, h.faces, h.seen, h.open)
+                if holdlib.refine([h], panels, d["V"], d["F"], cs or None, keep=True):
+                    if len(h.F) <= len(was[1]):     # its photos at full size gave less than the mesh had: as it was
+                        h.V, h.F, h.S, h.faces, h.seen, h.open = was
+                    else:
+                        n += 1
+        notes.append(f"{n} of its holds' pieces cut from their own meshes, made at their photos' full size (of {len(details)}; the rest "
+                     "had as many faces in the mesh)")
+        say(f"gym: {notes[-1]}")
+        for h in holds:
+            h.cut = None
+    return {"own": own, "panels": panels, "holds": holds, "notes": notes}
+
+
+LOOK_DIR = "gymlook"    # beside a mesh: look()'s finds made on a machine (save_look()), for run()'s looked
+LOOK_JSON, LOOK_NPZ = "look.json", "look.npz"
+_PANEL_ARRAYS, _HOLD_ARRAYS = ("mask", "faces"), ("H", "M", "V", "F", "S", "faces")
+
+
+def _pack_panels(panels: list, tag: str, arrays: dict) -> list[dict]:
+    """Panels as JSON, every number as it is (not record()'s, rounded), their arrays put in arrays by name."""
+    import numpy as np
+    out = []
+    for i, pan in enumerate(panels):
+        for a in _PANEL_ARRAYS:
+            if getattr(pan, a) is not None:
+                arrays[f"{tag}{i}.{a}"] = np.asarray(getattr(pan, a))
+        out.append({"id": pan.id, "o": pan.o.tolist(), "n": pan.n.tolist(), "u": pan.u.tolist(), "v": pan.v.tolist(), "up": pan.up.tolist(),
+                    "u0": pan.u0, "v0": pan.v0, "area": pan.area, "seen": pan.seen, "rough": pan.rough})
+    return out
+
+
+def _unpack_panels(recs: list[dict], tag: str, arrays) -> list:
+    out = []
+    for i, r in enumerate(recs):
+        faces = arrays[f"{tag}{i}.faces"] if f"{tag}{i}.faces" in arrays else None
+        out.append(gymwall.Panel(r["o"], r["n"], arrays[f"{tag}{i}.mask"], r["u0"], r["v0"], r["area"], r["up"], r["id"], r["seen"],
+                                 r["u"], r["v"], faces=faces, rough=r["rough"]))
+    return out
+
+
+def pack_look(looked: dict, out: Path, key: str | None = None) -> None:
+    """Keep what look() found in out/ (LOOK_JSON and LOOK_NPZ, its arrays: no pickles, for what came from a machine),
+    with key, what it was found from (look_key())."""
+    import numpy as np
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    arrays: dict = {}
+    holds = []
+    for i, h in enumerate(looked["holds"]):
+        for a in _HOLD_ARRAYS:
+            if getattr(h, a) is not None:
+                arrays[f"h{i}.{a}"] = np.asarray(getattr(h, a))
+        holds.append({"id": h.id, "panel": h.panel, "at": list(h.at), "p": h.p.tolist(), "seen": h.seen, "rough": h.rough, "lift": h.lift,
+                      "open": h.open, "spot": list(h.spot) if h.spot is not None else None})
+    rec = {"v": VERSION, "holdlib": holdlib.VERSION, "key": key, "own": _pack_panels(looked["own"], "o", arrays),
+           "panels": _pack_panels(looked["panels"], "p", arrays), "holds": holds, "notes": list(looked["notes"])}
+    with open(out / LOOK_NPZ, "wb") as f:
+        np.savez(f, **arrays)
+    (out / LOOK_JSON).write_text(json.dumps(rec))
+
+
+def load_look(where: Path, key: str | None = None) -> dict | None:
+    """What pack_look() kept in where/, as look() returns it; None if there's none, or it's of another key or version.
+
+    Raises:
+        ValueError: it isn't whole.
+    """
+    import numpy as np
+    where = Path(where)
+    try:
+        rec = json.loads((where / LOOK_JSON).read_text())
+    except (OSError, ValueError):
+        return None
+    if rec.get("v") != VERSION or rec.get("holdlib") != holdlib.VERSION or (key is not None and rec.get("key") != key):
+        return None
+    try:
+        with np.load(where / LOOK_NPZ, allow_pickle=False) as z:
+            arrays = {k: z[k] for k in z.files}
+        holds = []
+        for i, r in enumerate(rec["holds"]):
+            g = lambda a: arrays.get(f"h{i}.{a}")  # noqa: E731
+            h = holdlib.Hold(r["id"], r["panel"], r["at"], r["p"], g("H"), g("M"), g("V"), g("F"), r["seen"], g("faces"), r["rough"],
+                             r["lift"], r["open"])
+            h.S, h.spot = g("S"), tuple(r["spot"]) if r.get("spot") is not None else None
+            holds.append(h)
+        own, panels = _unpack_panels(rec["own"], "o", arrays), _unpack_panels(rec["panels"], "p", arrays)
+    except (OSError, KeyError, TypeError, ValueError, IndexError) as e:
+        raise ValueError(f"what came back of its look isn't whole ({type(e).__name__}: {e})") from e
+    if any(not 0 <= h.panel < len(panels) for h in holds) or len(own) > len(panels):
+        raise ValueError("what came back of its look names panels it hasn't")
+    return {"own": own, "panels": panels, "holds": holds, "notes": rec["notes"]}
+
+
+def look_key(mesh_dir: Path, task: dict) -> str:
+    """What a look() is found from, for a machine's to be known as of the mesh as it is (load_look()): the mesh's GLB and
+    cleanup as they are now, its details' files, the code's versions, and the task's arguments (look_task())."""
+    import hashlib
+
+    import meshclean
+    glb = meshclean.mesh_file(Path(mesh_dir))
+    st = glb.stat() if glb else None
+    stamp = [VERSION, holdlib.VERSION, LOOK_FACES, [st.st_size, st.st_mtime_ns] if st else None, meshclean.record_stamp(Path(mesh_dir)), task]
+    return hashlib.sha1(json.dumps(stamp, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def look_task(metres_per_unit: float, cams: list[dict], floors: bool = False, prior: list | None = None, untrusted: str | None = None,
+              board: dict | None = None, details: list[dict] | None = None) -> tuple[dict, dict]:
+    """look()'s arguments for a machine: (task.json's, with prior's panels and details' places, and the arrays of those,
+    for prior.npz). details: each {p, file}, the file a PLY its machine is sent as details/<its name>."""
+    import numpy as np
+    arrays: dict = {}
+    task = {"metres_per_unit": metres_per_unit, "cams": cams, "floors": bool(floors), "prior": _pack_panels(prior or [], "q", arrays),
+            "untrusted": untrusted, "board": board, "details": [{"p": d["p"], "file": Path(d["file"]).name} for d in details or []]}
+    if not arrays:
+        arrays["none"] = np.zeros(0)
+    return task, arrays
+
+
+def look_from_task(job: Path, log=None) -> dict:
+    """look() on a machine, of job/mesh/ by job/task.json and job/prior.npz (look_task()), details from job/details/."""
+    import numpy as np
+
+    import holddetail
+    job = Path(job)
+    task = json.loads((job / "task.json").read_text())
+    with np.load(job / "prior.npz", allow_pickle=False) as z:
+        arrays = {k: z[k] for k in z.files}
+    prior = _unpack_panels(task.get("prior") or [], "q", arrays)
+    details = []
+    for d in task.get("details") or []:
+        V, F = holddetail.read_ply(job / "details" / Path(d["file"]).name)
+        if len(F):
+            details.append({"p": d["p"], "V": V, "F": F})
+    return look(job / "mesh", task["metres_per_unit"], task["cams"], task.get("floors", False), prior or None, task.get("untrusted"),
+                task.get("board"), details or None, log)
 
 
 def told(mark: dict, off_m: float, normal) -> dict:

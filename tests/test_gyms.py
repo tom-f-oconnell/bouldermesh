@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import math
 import pathlib
+import shutil
 import struct
 import sys
 import tempfile
@@ -579,6 +580,57 @@ for gd, rec_ in ((gco, plain), (gco2, detailed)):
         row["faces"] = len(lib_.piece(e["id"], next(i for i in e["instances"] if i["hold"] == row["id"]))["F"])
 for x, y, z in zip(*(sorted(r["holds"], key=lambda r: r["p"]) for r in (whole, plain, detailed))):
     assert y["faces"] * 5 < z["faces"] and 0.85 < z["faces"] / x["faces"] < 1.15, (x["faces"], y["faces"], z["faces"])
+
+# its walls and holds looked at on a machine (gyms.look_task(), remote_job.py --task gymlook: look_from_task(), pack_look()),
+# for a mesh too big for the server: the look-over of what came back (load_look(), run()'s looked) is the same as here
+job = tmp / "look-job"
+(job / "details").mkdir(parents=True)
+shutil.copytree(tmp / "coarse", job / "mesh")
+files = []
+for k, dd in enumerate(details):
+    holddetail.write_ply(job / "details" / f"h{k}.ply", dd["V"], dd["F"])
+    files.append({"p": dd["p"], "file": job / "details" / f"h{k}.ply"})
+lend = gymwall.panels(fine["V"] * kf, fine["F"], eyes=np.array([c["c"] for c in cc]))[0]
+task_, arrays_ = gyms.look_task(kf, front(fine), prior=lend, details=files)
+key_ = gyms.look_key(tmp / "coarse", task_)
+assert key_ == gyms.look_key(tmp / "coarse", json.loads(json.dumps(task_))) and key_ != gyms.look_key(tmp / "coarse", {**task_, "floors": True})
+(job / "task.json").write_text(json.dumps({**task_, "key": key_}))
+np.savez(job / "prior.npz", **arrays_)
+gyms.pack_look(gyms.look_from_task(job), job / "out", key_)
+assert gyms.load_look(job / "out", "another") is None, "not of what it's asked of now"
+came = gyms.load_look(job / "out", key_)
+here = gyms.look(tmp / "coarse", kf, front(fine), prior=lend, details=details)
+assert [h.id for h in came["holds"]] == [h.id for h in here["holds"]] and len(came["panels"]) == len(here["panels"]) and came["notes"] == here["notes"]
+for x, y in zip(came["holds"], here["holds"]):
+    assert np.array_equal(x.V, y.V) and np.array_equal(x.F, y.F) and np.array_equal(x.H, y.H) and x.seen == y.seen and x.r_m == y.r_m
+for x, y in zip(came["panels"], here["panels"]):
+    assert np.array_equal(x.mask, y.mask) and np.array_equal(x.o, y.o)       # (its id's its own: each look names them anew)
+gfar, gnear = tmp / "gym-far", tmp / "gym-near"
+gfar.mkdir()
+gnear.mkdir()
+far = gyms.run(tmp / "coarse", gfar, a["id"], "coarse", "pc", kf, front(fine), now=50.0, prior=lend, looked=came)
+near = gyms.run(tmp / "coarse", gnear, a["id"], "coarse", "pc", kf, front(fine), now=50.0, prior=lend, details=details)
+
+
+def strip(r: dict) -> str:
+    """A record without its time taken, its panels' and library entries' ids (each look's and library's own) by their order."""
+    text = json.dumps({k: v for k, v in r.items() if k != "seconds"})
+    for i, x in enumerate([pan["id"] for pan in r["panels"] + r["lent"]] + [h["lib"] for h in r["holds"] if h.get("lib")]):
+        text = text.replace(f'"{x}"', f'"id{i}"')
+    return text
+
+
+if strip(far) != strip(near):
+    import difflib
+    print("\n".join(difflib.unified_diff(strip(near).split(", "), strip(far).split(", "), lineterm="", n=1)))
+    raise AssertionError("the same look-over, from what came back")
+(job / "out" / gyms.LOOK_NPZ).write_bytes(b"not an npz")
+try:
+    gyms.load_look(job / "out", key_)
+    raise AssertionError("took a look that isn't whole")
+except ValueError:
+    pass
+print("looked over on a machine OK")
 
 # ---- a board on a grid (the TB1): only a hold at one of its sites may be new to its library, and a site's entry is tried
 # first; its sites between the grid's (the middle of each four) are sites too, and a bump half way along a row is at none

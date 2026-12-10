@@ -679,7 +679,7 @@ config:
 ---
 flowchart TB
   subgraph gymlook["`Gym look-over (walls and holds)
-_server (gyms' thread)_`"]
+_server (gyms' thread), or machine when too big_`"]
     gymlook_m0["panels: the wall's flat planes"]
     gymlook_m1["holds: what stands out from a panel"]
     gymlook_m2["T-nuts and holds' bolt holes, in the photos"]
@@ -938,7 +938,7 @@ _server_`"]
   subgraph st_gym["Gyms"]
     direction TB
     subgraph gymlook["`Gym look-over (walls and holds)
-_server (gyms' thread)_`"]
+_server (gyms' thread), or machine when too big_`"]
       gymlook_m0["panels: the wall's flat planes"]
       gymlook_m1["holds: what stands out from a panel"]
       gymlook_m2["T-nuts and holds' bolt holes, in the photos"]
@@ -1056,7 +1056,7 @@ Where each runs (a machine: `remote_job.py --task ...`), and what it writes:
 | Climbers' bodies | machine (`--task body`) | `body.json`, `body-<go>.json`, `sam-<go>.json.gz` |
 | Muscles (effort) | server | `effort/<go>.json` |
 | Climber crop of uploaded videos | server | (in its record) |
-| Gym look-over (walls and holds) | server (gyms' thread) | `gymholds.json`, `the gym's library and walls (gyms/<id>/)` |
+| Gym look-over (walls and holds) | server (gyms' thread), or machine when too big (`--task gymlook`) | `gymholds.json`, `the gym's library and walls (gyms/<id>/)` |
 | Board look-up | server (gyms' thread) | `which board a capture is (boards' records)` |
 | Board holds identified | server (gyms' thread) | `the board's library (boards/<family>/)` |
 | Hold shapes across gyms | server (gyms' thread) | `shapes (gyms/)` |

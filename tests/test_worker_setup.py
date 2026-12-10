@@ -359,7 +359,7 @@ fit = worker.Worker.fit_gpu
 gpu, tasks, small, said = fit(GPU, "auto", "NVIDIA GeForce GTX 1060 3GB", 3072, ())
 assert gpu == [] and tasks == worker.CPU_TASKS and small == "NVIDIA GeForce GTX 1060 3GB (3.0 GB)" and "on the CPU" in said[0], "Gerty"
 gpu, tasks, small, said = fit(GPU, "auto", "NVIDIA GeForce RTX 2060", 6144, ())
-assert gpu == GPU and tasks == ("beta", "scale", "filter", "repack", "pack", "thumb", "bowl", "texture", "texturetest", "makers", "bake", "clean", "tiles", "detail") and small is None, tasks
+assert gpu == GPU and tasks == ("beta", "scale", "filter", "repack", "pack", "thumb", "bowl", "texture", "texturetest", "makers", "bake", "clean", "tiles", "detail", "gymlook") and small is None, tasks
 assert said == ["NVIDIA GeForce RTX 2060 (6.0 GB in all) can't hold reconstruct (7.4 GB), splat (7.8 GB), abtest (7.4 GB), body (6.8 GB): "
                 "not taking those"], said
 gpu, tasks, _, said = fit(GPU, "auto", "NVIDIA GeForce RTX 2070", 8192, ())

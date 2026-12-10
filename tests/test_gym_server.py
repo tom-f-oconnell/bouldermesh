@@ -671,4 +671,65 @@ assert json.loads((server.PROJECTS / "aaaa00000010" / "masks" / "holds.json").re
 assert not (server.PROJECTS / "aaaa00000011" / "masks").exists(), "only of a capture of holds"
 assert json.loads((p9 / "masks" / "holds.json").read_text()) == {"a.jpg": [[640.0, 960.0, 350.0]]} and len(said) == 1, said
 
+# ---- a capture too big to look over on the server: its walls and holds on a machine (run_gym_look(), remote_job.py
+# --task gymlook), the rest of its look-over here once they've come
+import contextlib  # noqa: E402
+import io  # noqa: E402
+import shutil  # noqa: E402
+
+import meshclean  # noqa: E402
+import remote_job  # noqa: E402
+
+w20 = wall(spots, size=(2.0, 1.6), seed=20, noise_m=0.0015)
+capture("aaaa00000020", "bbbb00000020", w20, front(w20), {"gym": {"name": "green", "holds": []}, "mode": "orbit"})
+assert server.project_gym("aaaa00000020")
+sent = []
+
+
+def machine(kind, files, args, label, log, version=None, same=None, mem_gb=0.0, **kw):
+    """A machine: remote_job.gymlook_task() on what it was sent, in a job folder of its own."""
+    sent.append({"kind": kind, "files": sorted(files), "label": label, "version": version, "mem_gb": mem_gb, "same": same})
+    job = pathlib.Path(tempfile.mkdtemp(dir=tmp))
+    for key, f in files.items():
+        (job / key).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(f, job / key)
+    (job / "task.json").write_text(json.dumps(args))
+    was = meshclean.READ_MOST
+    meshclean.READ_MOST = None      # a machine's: no ceiling
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert remote_job.gymlook_task(job, log) == 0
+    finally:
+        meshclean.READ_MOST = was
+    return {}, job
+
+
+was_task, was_most, was_look = server.MACHINES.task, meshclean.READ_MOST, gyms.LOOK_FACES
+server.MACHINES.task, meshclean.READ_MOST, gyms.LOOK_FACES = machine, 2**40, gyms.mesh_faces(server.MESHES / "bbbb00000020") // 4
+try:
+    assert server.make_gym("bbbb00000020") is False, "not here: asked of a machine"
+    assert server._gymlooks.get_nowait() == "bbbb00000020" and "too many to look over on the server: on a machine" in log_of("aaaa00000020")
+    assert server.make_gym("bbbb00000020") is False and server._gymlooks.empty(), "asked once"
+    assert server.run_gym_look("bbbb00000020", *server._gymlook_wanted["bbbb00000020"]) is False
+    assert sent[-1]["kind"] == "gymlook" and sent[-1]["version"] == server.GYMLOOK_SCRIPT and sent[-1]["mem_gb"] > 1 and sent[-1]["same"]
+    assert "mesh/mesh.glb" in sent[-1]["files"] and "prior.npz" in sent[-1]["files"], sent[-1]["files"]
+    assert (server.MESHES / "bbbb00000020" / gyms.LOOK_DIR / gyms.LOOK_JSON).is_file() and "looked over on a machine" in log_of("aaaa00000020")
+    server._gymlook_wanted.pop("bbbb00000020")
+    assert server.make_gym("bbbb00000020", force=True) is True
+    rec20 = gyms.record(server.MESHES / "bbbb00000020")
+    assert len(rec20["holds"]) == 5 and all(h["colour"]["name"] == "green" for h in rec20["holds"]), rec20["holds"]
+    n = len(sent)
+    os.utime(server.MESHES / "bbbb00000020" / "mesh.glb", ns=(5, 5))     # its mesh changed: what came back is of the mesh before
+    assert server.make_gym("bbbb00000020", force=True) is False and server._gymlooks.get_nowait() == "bbbb00000020" and len(sent) == n
+    server._gymlook_wanted.pop("bbbb00000020")
+    meshclean.READ_MOST = None      # a machine's own server, or a test's: looked over where it is
+    assert not server.gym_look_far("bbbb00000020") and server.make_gym("bbbb00000020", force=True) is True and len(sent) == n
+    keep = ("id", "at", "p", "r_m", "h_m", "seen", "open", "marked", "colour", "full")      # (not new: the first made them)
+    here20 = gyms.record(server.MESHES / "bbbb00000020")
+    a20, b20 = [{k: h.get(k) for k in keep} for h in here20["holds"]], [{k: h.get(k) for k in keep} for h in rec20["holds"]]
+    assert a20 == b20, ("the same as looked over here", [(x, y) for x, y in zip(a20, b20) if x != y])
+finally:
+    server.MACHINES.task, meshclean.READ_MOST, gyms.LOOK_FACES = was_task, was_most, was_look
+print("looked over on a machine OK")
+
 print("ok")

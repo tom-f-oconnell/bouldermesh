@@ -1338,7 +1338,8 @@ HELPER_JOBS = {"filter": "sorts each climb's photos from the web into those that
                "thumb": "draws the picture of each mesh on its card and links",
                "bowl": "paints the ground and surroundings behind each mesh, from the photos it was made from",
                "makers": "reads the hold makers' catalogue pictures, so that a gym's holds can be matched to the holds they sell",
-               "clean": "finds the stray pieces of meshes too big for the server to look over itself"}
+               "clean": "finds the stray pieces of meshes too big for the server to look over itself",
+               "gymlook": "finds the walls and holds of gym captures' meshes too big for the server to look over itself"}
 
 
 COPY_ICON = ('<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" '

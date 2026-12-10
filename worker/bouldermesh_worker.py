@@ -153,6 +153,7 @@ from pathlib import Path
 # 50: --skip-tasks: every kind of job it would take but those, so that kinds added later are taken too
 # 51: meshes a board's holds again at their photos' full size (--task detail), on machines with a GPU
 # 52: --native: jobs without Docker on an Apple Silicon Mac, from tools it fetches and the server's own job code
+# 61: looks gym captures' meshes over that are too big for the server's memory (--task gymlook), on any machine
 # 59: a Mac that can't fetch the tools the server names (not published yet) says so and carries on with those it has,
 #     trying again every half hour, where it stopped asking for work meanwhile
 # 58: a Mac without Docker takes climbers' bodies too, on its own GPU, once it has version 2 of the tools and 16 GB of memory
@@ -160,7 +161,7 @@ from pathlib import Path
 #     forgotten; a job's Python is the tools' own, never the account's; a job that dies without saying why sends its last lines
 # 56: an Apple Silicon Mac set up anew runs jobs without Docker (--native) unasked; --setup there says there's nothing to install
 # 53: a Mac's jobs without Docker are fenced off from the account's files by macOS's sandbox, with a home of their own
-VERSION = 60
+VERSION = 61
 TOOLS_RETRY = 30 * 60       # seconds between tries to fetch tools that couldn't be fetched (not published yet)
 TAIL_LINES, TAIL_CHARS = 6, 900     # of a job that dies without a "FAILED:" line: what's sent as why (stream())
 SCRIPT_PATH = "/worker/bouldermesh_worker.py"     # where the server serves it
@@ -168,7 +169,7 @@ LINK_FILE = "link.json"     # in its settings folder, and given each job: {up, d
 RATE_LEAST = 16 * 2**20     # bytes a transfer must be for its rate to count (note_rate())
 AGENT = "bouldermesh-worker"
 TASKS = ("reconstruct", "beta", "scale", "filter", "splat", "abtest", "repack", "pack", "thumb", "bowl", "texture", "body",
-         "texturetest", "makers", "bake", "clean", "tiles", "detail")  # remote_job.py's: meshing a climb, finding
+         "texturetest", "makers", "bake", "clean", "tiles", "detail", "gymlook")  # remote_job.py's: meshing a climb, finding
                                                     # its beta, finding its size, filtering a harvest's photos, fitting a
                                                     # capture's scenery, meshing photos with two COLMAPs to compare them,
                                                     # packing a mesh's textures tighter, making its copies for viewing,
@@ -177,11 +178,12 @@ TASKS = ("reconstruct", "beta", "scale", "filter", "splat", "abtest", "repack", 
                                                     # embedding hold makers' shop pictures, baking viewing copies
                                                     # that stalled (47 on; it gives way to any other work),
                                                     # finding a big mesh's stray pieces (48 on), a board's
-                                                    # holds in full detail (51 on)
+                                                    # holds in full detail (51 on), looking a big gym
+                                                    # capture's mesh over (61 on)
 # the least GPU memory the server reckons each kind of job may need (pullwork.gpu_need_mb(task, 0)), in MB: a GPU with
 # less than that in all is never given one, so it doesn't take it; with less than any, it works on the CPU instead
 GPU_LEAST_MB = {"reconstruct": 7600, "beta": 4000, "scale": 4000, "filter": 4000, "splat": 8000, "abtest": 7600, "repack": 0, "pack": 0, "thumb": 0, "bowl": 0,
-                "texture": 0, "body": 7000, "texturetest": 0, "makers": 0, "bake": 0, "clean": 0, "tiles": 0, "detail": 4000}
+                "texture": 0, "body": 7000, "texturetest": 0, "makers": 0, "bake": 0, "clean": 0, "tiles": 0, "detail": 4000, "gymlook": 0}
 SMALL_GPU_MB = min(v for v in GPU_LEAST_MB.values() if v)
 GPU_LEAST_CAP = {"splat": 7.5}     # the oldest GPUs each kind of job runs on (CUDA compute capability): gsplat is built
                                     # for 7.5 on (the Dockerfile's TORCH_CUDA_ARCH_LIST), so not a GTX 1080's 6.1
@@ -189,7 +191,7 @@ BOOT_GRACE = 300            # seconds after the computer starts in which a GPU's
 # what a machine without a GPU takes, unless --tasks says otherwise: packing textures and baking copies need xatlas, which the ARM64 image
 # hasn't (no wheel of it for ARM64); texturing a mesh again needs COLMAP and OpenMVS, which the slim image hasn't. A
 # texture test runs in the server's own image (x86-64 only), which has OpenMVS, and goes only to the machine it names
-CPU_TASKS = ("filter", "beta", "pack", "thumb", "bowl", "makers", "clean") + (("repack", "texturetest", "bake", "tiles") if platform.machine().lower() in ("x86_64", "amd64") else ())
+CPU_TASKS = ("filter", "beta", "pack", "thumb", "bowl", "makers", "clean", "gymlook") + (("repack", "texturetest", "bake", "tiles") if platform.machine().lower() in ("x86_64", "amd64") else ())
 # what a machine that runs jobs without Docker takes (--native: an Apple Silicon Mac), unless --tasks says otherwise:
 # all but what needs CUDA (a capture's scenery, a board's holds in full detail) and the other COLMAP (meshing photos
 # with two to compare them), which it never takes. Climbers' bodies (SAM 3D Body, on the Mac's own GPU) it takes from

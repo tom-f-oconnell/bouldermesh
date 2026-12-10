@@ -4545,11 +4545,18 @@ def make_gym(mid: str, force: bool = False) -> bool:
     spoken = gym_spoken_for(pid, gym)
     if spoken:
         log(f"gym: mesh {spoken} was made with all of its photos, and more: its holds in the libraries are that one's, not this one's")
-    details = None if spoken or untrusted else board_details(mid)
+    looked, details = None, None
+    if gym_look_far(mid):
+        looked = gym_look_of(mid, size, cams, rec.get("mode") == "holds", prior, untrusted, capture_board(pid),
+                             None if spoken or untrusted else board_detail_files(mid), log)
+        if looked is None:      # once a machine's made it
+            return False
+    elif not spoken and not untrusted:
+        details = board_details(mid)
     found = gyms_mod.run(MESHES / mid, GYMS / gym["id"], gym["id"], mid, pid, size, cams, PROJECTS / pid / "photos", marked,
                          floors=rec.get("mode") == "holds", ties=ties, log=log, replaces=before, prior=prior, untrusted=untrusted,
                          may_merge=gym_may_merge(gym["id"]), board=capture_board(pid), boards=gym_boards(gym["id"], pid), boards_dir=BOARD_LIBS,
-                         spoken_for=spoken, details=details)
+                         spoken_for=spoken, details=details, looked=looked)
     if joined and not untrusted:    # theirs, looked over again, to say so (their sightings went with `before`)
         for c in gym.get("captures") or []:
             had = gyms_mod.record(MESHES / c["mesh"]) if c["project"] in joined and c.get("mesh") else None
@@ -4732,21 +4739,140 @@ def board_detail_holds(mid: str) -> list[dict] | None:
     return out or None
 
 
-def board_details(mid: str) -> list[dict] | None:
-    """A board's mesh's holds as meshed again in full detail for it (board_detail()), as gyms.run()'s details: each
-    {p, V, F}; None if there are none for this mesh."""
-    import holddetail
+def board_detail_files(mid: str) -> list[dict] | None:
+    """A board's mesh's holds as meshed again in full detail for it (board_detail()): each {p, file (its PLY)}; None if
+    there are none for this mesh."""
     d = MESHES / mid / DETAIL_DIR
     got = _read_json(d / "details.json") or {}
     if got.get("mesh") != mid:
         return None
+    return [{"p": h["p"], "file": d / f"{h['id']}.ply"} for h in got.get("holds") or []
+            if h.get("status") != "untied" and (d / f"{h['id']}.ply").is_file()] or None
+
+
+def board_details(mid: str) -> list[dict] | None:
+    """board_detail_files() read, as gyms.run()'s details: each {p, V, F}; None if there are none for this mesh."""
+    import holddetail
     out = []
-    for h in got.get("holds") or []:
-        if h.get("status") != "untied" and (d / f"{h['id']}.ply").is_file():
-            V, F = holddetail.read_ply(d / f"{h['id']}.ply")
-            if len(F):
-                out.append({"p": h["p"], "V": V, "F": F})
+    for h in board_detail_files(mid) or []:
+        V, F = holddetail.read_ply(h["file"])
+        if len(F):
+            out.append({"p": h["p"], "V": V, "F": F})
     return out or None
+
+
+# ---- a big gym capture's mesh looked over on machines (remote_job.py --task gymlook): its walls and holds (gyms.look()),
+# the rest of the look-over (the libraries, colours, T-nuts) here. Reading it whole and simplifying it for the look take
+# more than any one read may here: TB1's 8M faces were refused at every start from Dec 8, 2026, never looked over
+GYMLOOK_SCRIPT = 61     # the oldest machines' script that does it
+GYMLOOK_WAIT = 600      # seconds before trying again, when no machine could take it
+_gymlooks: "queue.Queue[str]" = queue.Queue()
+_gymlook_wanted: dict[str, tuple] = {}     # by mesh: (key, task, arrays, details' files) of the look a machine is to make
+_gymlook_now: dict = {}
+
+
+def gym_look_far(mid: str) -> bool:
+    """Whether a gym capture's mesh is looked over on a machine: here, on the server (meshclean.READ_MOST), one too big
+    to look over whole (gyms.LOOK_FACES), which would be read whole and simplified."""
+    return meshclean.READ_MOST is not None and gyms_mod.mesh_faces(MESHES / mid) > gyms_mod.LOOK_FACES
+
+
+def gym_look_of(mid: str, size: float, cams: list[dict], floors: bool, prior: list, untrusted: str | None, board: dict | None,
+                details: list[dict] | None, log) -> dict | None:
+    """A big gym capture's look (gyms.look()) as a machine made it of these, as gyms.run()'s looked; or None, a machine
+    asked for it (gym_look_worker()), when it has none of the mesh and these as they are now. Its look-over is then
+    asked for again (_gym_again()) once it's come."""
+    task, arrays = gyms_mod.look_task(size, cams, floors, prior, untrusted, board, details)
+    key = gyms_mod.look_key(MESHES / mid, task)
+    try:
+        found = gyms_mod.load_look(MESHES / mid / gyms_mod.LOOK_DIR, key)
+    except ValueError as e:
+        log(f"gym: {e}: asked of a machine again")
+        found = None
+    if found is not None:
+        return found
+    with _gyms_lock:
+        queued = mid in _gymlook_wanted
+        _gymlook_wanted[mid] = (key, task, arrays, [Path(d["file"]) for d in details or []])
+    if not queued:
+        log(f"gym: its {gyms_mod.mesh_faces(MESHES / mid):,} faces too many to look over on the server: on a machine")
+        _gymlooks.put(mid)
+    return None
+
+
+def gym_look_worker() -> None:
+    while True:
+        mid = _gymlooks.get()
+        with _gyms_lock:
+            job = _gymlook_wanted.get(mid)
+        if not job:
+            continue
+        _gymlook_now.update(mid=mid)
+        again, ok = False, True
+        try:
+            again = run_gym_look(mid, *job)
+        except Exception as e:      # never let the thread die
+            print(f"{mid}: gym look-over on a machine: {type(e).__name__}: {e}", flush=True)
+            ok = False
+        _gymlook_now.clear()
+        with _gyms_lock:
+            newer = _gymlook_wanted.get(mid) is not job
+            if not again and not newer:
+                _gymlook_wanted.pop(mid, None)
+        if again or newer:      # (newer: asked for meanwhile, of what's changed since)
+            threading.Timer(GYMLOOK_WAIT if again else 0, lambda mid=mid: _gymlooks.put(mid)).start()
+        else:
+            GYMLOOK_WORK.ended(ok)
+
+
+def run_gym_look(mid: str, key: str, task: dict, arrays: dict, details: list[Path]) -> bool:
+    """Have a machine look a gym capture's mesh over (gyms.look()), kept beside it (gyms.LOOK_DIR) for gyms.run(), and
+    its look-over asked for again; whether to try again later (no machine could take it)."""
+    import numpy as np
+    d = MESHES / mid
+    m = q("SELECT source FROM meshes WHERE id=?", mid, one=True)
+    pid = m["source"].split(":", 1)[1] if m and (m["source"] or "").startswith("project:") else None
+    glb = meshclean.mesh_file(d)
+    if not glb or not pid:
+        return False
+    log = lambda line: append_log(pid, line) if "gym: " in line or "FAILED" in line else None  # noqa: E731
+    (DATA / "compute").mkdir(exist_ok=True)
+    with tempfile.NamedTemporaryFile(prefix="bm-inputs-", suffix=".npz", dir=DATA / "compute", delete=False) as g:
+        np.savez(g, **arrays)
+    files = {f"mesh/{glb.name}": glb, "prior.npz": Path(g.name),
+             **{f"mesh/{f}": d / f for f in (meshclean.JSON_FILE, meshclean.FACES_FILE) if (d / f).is_file()},
+             **{f"details/{f.name}": f for f in details if f.is_file()}}
+    args = {**task, "key": key}
+    faces = meshclean.faces_in(glb)
+    need = round((glb.stat().st_size + faces * (gyms_mod.LEAN_BYTES + 150)) * 1.3 / 2**30 + 1, 1)
+    try:
+        with pullwork.priority(pullwork.PRIO_USER):
+            _, back = MACHINES.task("gymlook", files, args, f"gym look-over: {mid}", log, version=GYMLOOK_SCRIPT,
+                                    same=machine_identity("gymlook", files, args, [GYMLOOK_SCRIPT]), mem_gb=need)
+    except compute.ComputeUnavailable as e:
+        print(f"{mid}: gym look-over: waiting for a machine ({e})", flush=True)
+        return True
+    except Exception as e:
+        append_log(pid, f"gym: looking its mesh over on a machine failed ({type(e).__name__}: {e})")
+        raise
+    finally:
+        Path(g.name).unlink(missing_ok=True)
+    try:
+        found = gyms_mod.load_look(back / "out", key)
+        if found is None:
+            raise ValueError("what came back of its look isn't of this mesh as it is, or of this version of the code")
+        new, dest = d / f"{gyms_mod.LOOK_DIR}.new", d / gyms_mod.LOOK_DIR
+        shutil.rmtree(new, ignore_errors=True)
+        new.mkdir()
+        for f in (gyms_mod.LOOK_JSON, gyms_mod.LOOK_NPZ):
+            shutil.copy(back / "out" / f, new / f)
+        shutil.rmtree(dest, ignore_errors=True)
+        new.rename(dest)
+    finally:
+        shutil.rmtree(back, ignore_errors=True)
+    append_log(pid, f"gym: looked over on a machine: {plural(len(found['own']), 'panel')} of wall, {plural(len(found['holds']), 'hold')}")
+    _gym_again(mid)
+    return False
 
 
 def want_board_detail(mid: str) -> None:
@@ -22366,7 +22492,7 @@ ANDROID_RELEASE = "https://github.com/tom-f-oconnell/bouldermesh/releases/downlo
 JOB_KINDS = {"reconstruct": "meshing", "beta": "finding beta for", "scale": "finding the size of", "filter": "filtering photos of",
              "splat": "fitting the scenery of", "repack": "packing the textures of", "pack": "making the copies of", "thumb": "drawing the picture of",
              "bowl": "painting the backdrop of", "texture": "texturing again", "texturetest": "timing TextureMesh for",
-             "makers": "embedding hold makers'", "clean": "finding the stray pieces of"}
+             "makers": "embedding hold makers'", "clean": "finding the stray pieces of", "gymlook": "looking over the gym capture"}
 
 
 def describe_job(task: str, label: str) -> dict:
@@ -22374,7 +22500,7 @@ def describe_job(task: str, label: str) -> dict:
     one}, from its label (a project's id; "beta: <mesh>", "size: <mesh>", "scenery: <mesh>", "textures: <mesh>", "texture again: <mesh>";
     "filter: <name>")."""
     kind, base = JOB_KINDS.get(task, task), SITE_URL.rstrip("/") if SITE_URL else ""
-    m = re.fullmatch(r"(?:beta|size|scenery|textures|copies|picture|backdrop|texture again): ([0-9a-f]{12})", label or "")
+    m = re.fullmatch(r"(?:beta|size|scenery|textures|copies|picture|backdrop|texture again|gym look-over): ([0-9a-f]{12})", label or "")
     if m:
         row = q("SELECT name FROM meshes WHERE id=?", m[1], one=True)
         return {"what": f"{kind} {row['name'] if row else m[1]}", "url": f"{base}/m/{m[1]}" if base and row else None}
@@ -28196,6 +28322,9 @@ REPACK_WORK = background.queue("repack", "Textures packed tighter, on machines",
 BETA_WORK = background.queue("beta", "Beta", _beta_left)
 LINES_WORK = background.queue("lines", "Climbs' lines", _lines_left)
 GYM_WORK = background.queue("gyms", "Gym captures' walls and holds", lambda: {"waiting": len(_gyms_queued), "running": _work_named(_gym_now)}, "capture")
+GYMLOOK_WORK = background.queue("gymlook", "Big gym captures' walls and holds, on machines",
+                                lambda: {"waiting": max(0, len(_gymlook_wanted) - bool(_gymlook_now)), "running": _work_named({"mid": _gymlook_now.get("mid")})},
+                                "capture")
 DETAIL_WORK = background.queue("details", "Boards' holds in full detail, on machines",
                                lambda: {"waiting": len(_details_queued), "running": _work_named(_detail_now)})
 REPLICA_WORK = background.queue("replicas", "Climbs set in gyms", lambda: {"waiting": _replicas_wanted.qsize(), "running": _work_named(_replica_now)}, "plan")
@@ -29634,6 +29763,7 @@ def _start_work(server: ThreadingHTTPServer) -> None:
     cleans_left()
     threading.Thread(target=keep_closeups_existing, daemon=True, name="keep-closeups").start()
     threading.Thread(target=clean_worker, daemon=True, name="clean").start()
+    threading.Thread(target=gym_look_worker, daemon=True, name="gymlook").start()
     for i in range(BOWL_AT_ONCE):
         threading.Thread(target=bowl_worker, daemon=True, name=f"bowl-{i}").start()
     threading.Thread(target=bowl_existing, daemon=True, name="bowl-existing").start()

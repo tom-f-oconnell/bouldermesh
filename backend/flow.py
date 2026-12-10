@@ -240,13 +240,14 @@ STEPS = [
          again=[Again("an uploaded video's beta", "server.crop_plans", "the streams' poll")]),
 
     # ---- gyms
-    Step("gymlook", "Gym look-over (walls and holds)", "gym", ["server.make_gym", "gyms.run"], "server (gyms' thread)",
+    Step("gymlook", "Gym look-over (walls and holds)", "gym", ["server.make_gym", "gyms.run", "gyms.look"],
+         "server (gyms' thread), or machine when too big",
          [Model("panels: the wall's flat planes", "gymwall.panels", tool=True),
           Model("holds: what stands out from a panel", "holdlib.Library", tool=True),
           Model("T-nuts and holds' bolt holes, in the photos", "tnuts.find", tool=True),
           Model("library: each hold matched to the gym's known ones, its model made from every sighting", "holdlib.refine", tool=True)],
          order=[(0, 1, ""), (1, 2, ""), (1, 3, "")],
-         feeds=["boardlook", "shapes", "detail", "replica"], writes=["gymholds.json", "the gym's library and walls (gyms/<id>/)"],
+         feeds=["boardlook", "shapes", "detail", "replica"], writes=["gymholds.json", "the gym's library and walls (gyms/<id>/)"], tasks=["gymlook"],
          buttons=[Button("Merge / Leave out a sighting (gym page)", "gym page", "data-merge")],
          again=[Again("a gym capture's mesh made", "server.want_gym", "after its cleanup"),
                 Again("gyms.VERSION or holdlib.VERSION raised", "server.gyms_existing", "at start"),
