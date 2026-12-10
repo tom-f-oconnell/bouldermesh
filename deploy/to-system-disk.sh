@@ -6,7 +6,7 @@
 # need no change, and the Volume has that much more room. The admin page's Room for data then counts them under the
 # system disk, with its own cap (storage.system_cap_gb); the server also keeps OTHER_DISK_FLOOR_GB (15) free there.
 #
-#     deploy/to-system-disk.sh       on the server, from the repo's folder
+#     deploy/to-system-disk.sh       on the server, from the repo's folder (ssh -t: it asks questions)
 #
 # 1. copies both to /srv/bouldermesh-system while the site runs;
 # 2. stops the site, now or once what's in progress has finished (as deploy.sh's [a]), copies what changed meanwhile,
@@ -38,7 +38,8 @@ echo "== 1. copying data/compute/jobs and data/cache/models ($(( need / 2**30 ))
 sudo mkdir -p "$dest" && sudo chown "$(id -u):$(id -g)" "$dest"
 for m in $moves; do
     mkdir -p "$dest/${m#*:}"
-    nice -n 19 ionice -c3 rsync -aH --info=progress2 "data/${m%%:*}/" "$dest/${m#*:}/"
+    # 24: a job's file came or went meanwhile (step 2 copies what changed with the site stopped)
+    nice -n 19 ionice -c3 rsync -aH --info=progress2 "data/${m%%:*}/" "$dest/${m#*:}/" || [ $? = 24 ]
 done
 
 read -r -p "== 2. stop the site, copy what changed and switch to the system disk's copies: [a]fter what's in progress finishes (taking no new work meanwhile, as deploy.sh's [a]), [n]ow, or [c]ancel? " go
