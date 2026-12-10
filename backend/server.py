@@ -5475,6 +5475,9 @@ def library_hold(e: dict, mark: dict, sightings: list[dict], lib_dir: Path, glb:
             **({"state_said": {"at": mark.get("state_at"), "by": (mark.get("state_by") or {}).get("name")}} if editor and mark.get("state_at") else {}),
             **({"made": {"at": e.get("created"), "code": e.get("code"), "mesh": (e.get("source") or {}).get("mesh")
                          or next((i.get("mesh") for i in e.get("instances") or []), None)}} if editor else {}),
+            **({"model": {"v": int(e.get("model_v") or 1), "at": e.get("made_at"), "code": e.get("made_code"), "mesh": (e.get("source") or {}).get("mesh")},
+                "was": [{"v": w["model_v"], "at": w.get("made_at"), "code": w.get("made_code"), "mesh": (w.get("source") or {}).get("mesh"),
+                         "seen": w.get("seen"), "faces": w.get("faces"), "glb": f"{glb[:-4]}.v{w['model_v']}.glb"} for w in reversed(e.get("was") or [])]} if editor else {}),
             **({"bad": {k: v for k, v in mark["bad"].items() if k != "snapshot"}} if editor and mark.get("bad") else {})}
 
 
@@ -24748,11 +24751,15 @@ class Handler(BaseHTTPRequestHandler):
                 if gym_seen_by(self.who(), self.is_editor()) is not None and not ((self.who() or {}).get("role") == "moderator" and (self.who() or {}).get("mod_gyms")):
                     return self.send_json({"error": "not found"}, 404)     # editors' and gyms' moderators'
                 return self.send_file(HOLDMAKERS / "images" / m[1], cache="private, max-age=86400")      # not Cloudflare's to keep
-            m = re.fullmatch(r"/gyms/([0-9a-f]{8})/holds/([0-9a-f]{8})\.glb", p)
-            if m:   # a library hold's model: named by its version (?v=), so kept a year
+            m = re.fullmatch(r"/gyms/([0-9a-f]{8})/holds/([0-9a-f]{8})(?:\.v(\d+))?\.glb", p)
+            if m and m[3] and self.is_editor():   # one of its models before the present one (holdlib's was): editors'
+                return self.send_file(holdlib.was_path(GYMS / m[1], m[2], int(m[3])), cache="private, max-age=86400")
+            if m and not m[3]:   # a library hold's model: named by its version (?v=), so kept a year
                 return self.send_file(GYMS / m[1] / "holds" / f"{m[2]}.glb", cache=ASSET_CACHE if qs.get("v") else None)
-            m = re.fullmatch(r"/boards/([a-z0-9-]+)/holds/([0-9a-f]{8})\.glb", p)
-            if m and boards_mod.family(m[1]):     # a board's library's hold's model, likewise
+            m = re.fullmatch(r"/boards/([a-z0-9-]+)/holds/([0-9a-f]{8})(?:\.v(\d+))?\.glb", p)
+            if m and m[3] and boards_mod.family(m[1]) and self.is_editor():
+                return self.send_file(holdlib.was_path(gyms_mod.board_dir(BOARD_LIBS, m[1]), m[2], int(m[3])), cache="private, max-age=86400")
+            if m and not m[3] and boards_mod.family(m[1]):     # a board's library's hold's model, likewise
                 return self.send_file(gyms_mod.board_dir(BOARD_LIBS, m[1]) / "holds" / f"{m[2]}.glb", cache=ASSET_CACHE if qs.get("v") else None)
             m = re.fullmatch(r"/api/meshes/([0-9a-f]+)/gym", p)
             if m:   # what a gym capture's mesh holds: its holds, and the library's model of each

@@ -372,4 +372,24 @@ assert call("/api/boards/moonboard/holds", "POST", {"ids": [one], "state": "show
 assert "bad" not in holdtypes.marks(bdir).get(one, {}) and holdtypes.marks(bdir)[two[1]]["bad"]
 log = [json.loads(x) for x in (bdir / holdtypes.BAD_LOG).read_text().splitlines()]
 assert [x.get("bad") or x.get("cleared") for x in log] == [two, two, [one]] and log[1]["reasons"] == ["wall", "rough"], log
+# a hold's models before its present one are kept, and shown to editors alone: the latest holdlib.WAS_KEPT
+lib = holdlib.Library(bdir)
+e = next(x for x in lib.holds if x["id"] == one)
+H, M = np.full((9, 9), 0.02, np.float32), np.ones((9, 9), bool)
+V, F = np.array([[0, 0, 0], [0.01, 0, 0], [0, 0.01, 0.01]], np.float32), np.array([[0, 1, 2]], np.int32)
+for k in range(holdlib.WAS_KEPT + 2):
+    lib._keep_model(e, H, M, V, F, None, 0.5 + k / 100, {"mesh": hmid})
+lib.save()
+v_now = e["model_v"]
+assert [w["model_v"] for w in e["was"]] == list(range(v_now - holdlib.WAS_KEPT, v_now)) and e["was"][-1]["seen"] == round(0.5 + (holdlib.WAS_KEPT) / 100, 3)
+assert not holdlib.was_path(bdir, one, v_now - holdlib.WAS_KEPT - 1).exists() and holdlib.was_path(bdir, one, v_now - 1).is_file()
+h = next(x for x in call("/api/boards/moonboard", token="s3cret")[1]["library"] if x["id"] == one)
+assert h["model"]["v"] == v_now and h["model"]["mesh"] == hmid and h["was"][0]["v"] == v_now - 1 and h["was"][0]["glb"].endswith(f"/{one}.v{v_now - 1}.glb"), h["was"][:2]
+def fetch(path, token=None):
+    try:
+        with urllib.request.urlopen(urllib.request.Request(B + path, headers={"Authorization": f"Bearer {token}"} if token else {})) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as err:
+        return err.code, b""
+assert fetch(h["was"][0]["glb"], "s3cret") == (200, holdlib.was_path(bdir, one, v_now - 1).read_bytes()) and fetch(h["was"][0]["glb"])[0] in (401, 403, 404)
 print("ok")

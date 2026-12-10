@@ -66,6 +66,7 @@ import gymwall
 
 VERSION = 9     # 2: the mesher's fill isn't counted as seen; 3: nor are the holes where nothing was meshed (gaps()); 4: sightings' pieces kept and merged; 5: slivers and swells aren't holds; 6: a bump stands out from the wall where it is (Level), each once across a fold, none cut short; 7: a hold's flat top isn't wall, nor is it cut from the next band of a wall that bows, and an entry an editor deleted stays what was deleted; 8: a board's bump with two of its grid's places on it is parted into as many holds, and the TB1's places between its grid's are sites; 9: a board's grid is bent to a mesh that bows
 FILE = "library.json"
+WAS_KEPT = 12           # a hold's models before its present one kept (holds/was/<id>.<model_v>.glb), the latest this many
 CODE = os.environ.get("BOULDERMESH_COMMIT") or None    # the build this is (deploy/build.sh): kept with each entry and sighting it makes
 CELL = 0.004            # a height map's cell, metres
 H_MIN = 0.006           # a spot this far out from its panel is part of a hold: under it is the mesh's own roughness
@@ -1391,6 +1392,11 @@ def key(inst: dict) -> str:
     return f"{inst.get('mesh')}_{inst.get('hold')}"
 
 
+def was_path(lib_dir: Path, eid: str, model_v: int) -> Path:
+    """Where a library entry's model before its present one, of that version (Library._keep_was()), is kept."""
+    return Path(lib_dir) / "holds" / "was" / f"{eid}.{int(model_v)}.glb"
+
+
 class Library:
     """A gym's holds, as kept in its folder. One writer at a time (the server's gym work is one thread).
 
@@ -1468,6 +1474,8 @@ class Library:
             self._maps.pop(e["id"], None)
             for ext in ("npz", "glb"):
                 (self.dir / "holds" / f"{e['id']}.{ext}").unlink(missing_ok=True)
+            for w in e.get("was") or []:
+                was_path(self.dir, e["id"], w["model_v"]).unlink(missing_ok=True)
             pieces = self.dir / "holds" / e["id"]
             if pieces.is_dir():
                 for f in pieces.glob("*.npz"):
@@ -1600,17 +1608,38 @@ class Library:
         arrays = {"H": np.asarray(H, np.float32), "M": np.asarray(M, bool), "cell": np.float32(CELL), "V": np.asarray(V, np.float32), "F": np.asarray(F, np.int32)}
         if C is not None:
             arrays["C"] = np.asarray(C, np.uint8)
+        self._keep_was(e)
         tmp = self.dir / "holds" / f"{e['id']}.tmp.npz"
         np.savez_compressed(tmp, **arrays)
         tmp.replace(self.dir / "holds" / f"{e['id']}.npz")
         rgb = (e.get("colours") or [{}])[0].get("rgb")
         write_glb(self.dir / "holds" / f"{e['id']}.glb", V, F, C, rgb)
         foot = arrays["H"] > H_MIN
+        e.update(made_at=time.time(), made_code=CODE, made_v=VERSION)
         e.update(r_m=round(math.sqrt(float(foot.sum()) * CELL * CELL / math.pi), 4), h_m=round(height(arrays["H"]), 4),
                  area_m2=round(float(foot.sum()) * CELL * CELL, 5), volume_m3=round(float(arrays["H"][foot].sum()) * CELL * CELL, 7),
                  seen=round(seen, 3), open=round(open_share, 3), full=seen >= FULL, source=source, rough_m=round(rough, 5), n=int(arrays["H"].shape[0]), faces=int(len(F)), model_v=int(e.get("model_v") or 0) + 1)
         e["kind"] = "volume" if e["r_m"] >= VOLUME_R else "hold"
         self._maps[e["id"]] = {**arrays, "cell": CELL, "C": arrays.get("C")}
+
+    def _keep_was(self, e: dict) -> None:
+        """Keep an entry's model as it is (its glb, and in e["was"] what it was: its version, when and of what it was
+        made, by which build, its size and how much of it was seen) before a new one's made: WAS_KEPT of them."""
+        glb = self.dir / "holds" / f"{e['id']}.glb"
+        if not e.get("model_v") or not glb.is_file():
+            return
+        was = self.dir / "holds" / "was"
+        was.mkdir(exist_ok=True)
+        n = int(e["model_v"])
+        try:
+            import shutil
+            shutil.copyfile(glb, was / f"{e['id']}.{n}.glb")
+        except OSError:
+            return
+        e.setdefault("was", []).append({"model_v": n, **{k: e.get(k) for k in ("made_at", "made_code", "made_v", "source", "seen", "open", "faces", "r_m", "h_m")
+                                                           if e.get(k) is not None}})
+        while len(e["was"]) > WAS_KEPT:
+            was_path(self.dir, e["id"], e["was"].pop(0)["model_v"]).unlink(missing_ok=True)
 
     def take(self, hold: Hold, mesh: str, project: str | None = None, at: float | None = None, add: bool = True,
              site: str | None = None) -> dict | None:

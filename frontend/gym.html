@@ -91,7 +91,7 @@
   <div id="page"></div>
 </main>
 <div id="badwhy" hidden role="dialog" aria-label="Why the holds are bad"></div>
-<dialog id="look"><canvas id="big"></canvas><div class="body"><div id="about"></div><p class="mute">Drag to turn it, scroll or pinch to zoom. The flat grey under it is the wall. A hold with one edge, or one face to grab, is shown with that at the top.</p><button id="close" autofocus>Close</button></div></dialog>
+<dialog id="look"><canvas id="big"></canvas><div class="body"><div id="versions"></div><div id="about"></div><p class="mute">Drag to turn it, scroll or pinch to zoom, double-click or double-tap a spot to turn about it. The flat grey under it is the wall. A hold with one edge, or one face to grab, is shown with that at the top.</p><button id="close" autofocus>Close</button></div></dialog>
 <dialog id="photo"><div class="frame"><div class="box" id="photobox"><img id="photolow" alt=""><img id="photoimg" alt=""><div class="ring" id="ring"></div><div class="cap" id="photocap"></div></div>
   <button class="step prev" id="photoprev" aria-label="The photo before" title="The photo before (←)"><span>‹</span></button><button class="step next" id="photonext" aria-label="The photo after" title="The photo after (→)"><span>›</span></button></div><div class="body"><span id="photosay"></span> <button id="photoclose" autofocus>Close</button></div></dialog>
 <script type="module">
@@ -221,12 +221,28 @@ async function picture(hold, canvas) {
 }
 let big = null;
 async function look(hold) {
-  const dlg = $('#look'), canvas = $('#big');
+  const dlg = $('#look');
   $('#about').innerHTML = about(hold, true) + (isEditor && !isBoard ? whoMade(hold) : '') + seenSection(hold);
   dlg.showModal();
   seenIn(hold);
   if (isEditor && !isBoard) whoMadeTools(hold);
-  const obj = await model(hold.glb), { scene, box } = stage(hold, obj, true);
+  versionPicker(hold);
+  await showModel(hold, hold.glb);
+}
+// An editor may look at a hold's models before its present one (the latest few, kept since Dec 10), to see whether a
+// later look-over made it worse: picked above what's said of it, each with when it was made, of which capture, by which build
+const madeWhen = t => t ? new Date(t * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'when not kept';
+function versionPicker(hold) {
+  const el = $('#versions');
+  if (!hold.was?.length) { el.innerHTML = ''; return; }
+  const said = (m, now) => `${now ? 'Now' : 'Before'}: model ${m.v}, ${madeWhen(m.at)}${m.mesh ? `, of ${m.mesh}` : ''}${m.code ? `, build ${m.code.slice(0, 7)}` : ''}${!now && m.faces ? `, ${m.faces.toLocaleString()} faces` : ''}${!now && m.seen != null ? `, ${Math.round(m.seen * 100)}% seen` : ''}`;
+  el.innerHTML = `<label>Model <select id="pickv"><option value="">${esc(said(hold.model || { v: '?' }, true))}</option>${hold.was.map((w, i) => `<option value="${i}">${esc(said(w, false))}</option>`).join('')}</select></label>`;
+  $('#pickv').onchange = ev => showModel(hold, ev.target.value === '' ? hold.glb : hold.was[+ev.target.value].glb, true);
+}
+// the hold's model (glb) in the big view; again: another of its models, seen from where the view was
+async function showModel(hold, glb, again) {
+  const canvas = $('#big'), was = again && big ? { pos: big.camera.position.clone(), target: big.controls.target.clone() } : null;
+  const obj = await model(glb), { scene, box } = stage(hold, obj, true);
   big?.stop();
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -235,9 +251,29 @@ async function look(hold) {
   const target = eye(camera, box);
   const controls = new OrbitControls(camera, canvas);
   controls.target.copy(target);
+  if (was) { camera.position.copy(was.pos); controls.target.copy(was.target); }
+  // a double-click, or a double tap, on the hold: the view turns about that spot from then on, as in the mesh viewer
+  const ray = new THREE.Raycaster(), turnAbout = (x, y) => {
+    const r = canvas.getBoundingClientRect();
+    ray.setFromCamera(new THREE.Vector2((x - r.left) / r.width * 2 - 1, -(y - r.top) / r.height * 2 + 1), camera);
+    const hit = ray.intersectObjects(scene.children, true).find(h => h.object.isMesh);
+    if (!hit) return;
+    camera.position.add(hit.point.clone().sub(controls.target));
+    controls.target.copy(hit.point);
+  };
+  const dbl = ev => turnAbout(ev.clientX, ev.clientY);
+  let lastTap = null;
+  const tap = ev => {     // touch: no dblclick on every phone, so two quick taps close together
+    if (ev.pointerType !== 'touch' || !ev.isPrimary) return;
+    const now = performance.now();
+    if (lastTap && now - lastTap.t < 350 && Math.hypot(ev.clientX - lastTap.x, ev.clientY - lastTap.y) < 30) { lastTap = null; turnAbout(ev.clientX, ev.clientY); }
+    else lastTap = { t: now, x: ev.clientX, y: ev.clientY };
+  };
+  canvas.addEventListener('dblclick', dbl);
+  canvas.addEventListener('pointerup', tap);
   let on = true;
   const frame = () => { if (!on) return; controls.update(); renderer.render(scene, camera); requestAnimationFrame(frame); };
-  big = { stop() { on = false; controls.dispose(); renderer.dispose(); } };
+  big = { camera, controls, stop() { on = false; canvas.removeEventListener('dblclick', dbl); canvas.removeEventListener('pointerup', tap); controls.dispose(); renderer.dispose(); } };
   frame();
 }
 $('#close').onclick = () => $('#look').close();
