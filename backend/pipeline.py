@@ -1934,6 +1934,15 @@ BIGGEST_SHARE = 0.9     # of MOST_MEMORY_GB free here, to count as the machine w
 MEM_MORE = 1.5          # times what a tool came to, or what was free here, that a machine handed one killed for memory needs
 
 
+class NeedsAnotherMachine(RuntimeError):
+    """A step failed here in a way another machine may not (its people finder, above all): the job is handed back for
+    one that hasn't tried it, with what it had done (remote_job.py's checkpoint), rather than failed. The server fails
+    it once OTHER_MOST machines have handed it back, or where there's no other to give it to (pullwork.py)."""
+
+    def __init__(self, why: str):
+        super().__init__(f"{why}: handed back for another machine (needs_other_machine=1)")
+
+
 class NeedsMoreMemory(RuntimeError):
     """A tool was killed for memory, and a machine with more has been about lately: the job is handed back for one with
     need_gb free, with what it had done (remote_job.py's checkpoint), rather than made coarser or failed here."""
@@ -2403,18 +2412,19 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
     masks = images.parent / "masks"
     if (work / "masks").is_dir() and not masks.exists():    # where they used to be kept
         (work / "masks").rename(masks)
-    if not _finished(work, "people") and occlusion.available():
+    if not _finished(work, "people"):
+        # no mesh without them: people then give features, are meshed as rock and painted on it, and only the last can
+        # be put right without making the mesh again (until Dec 9, 2026 a failure here, or no people finder at all,
+        # only went without). Another machine may do better, so it's that one's (NeedsAnotherMachine)
+        if not occlusion.available():
+            raise NeedsAnotherMachine("people can't be found in the photos here, to leave them out (no torch and torchvision)")
         log("== Finding people to ignore")
         try:
             with _gpu_turn("occlusion", log, use_gpu):
                 occlusion.write_masks(images, masks, lambda f: f"{f.name}.png", log, tracker.callback("people"), gpu=use_gpu)
             _finish(work, "people")
         except Exception as e:  # e.g. the model can't be downloaded
-            # the job fails, where until Dec 9, 2026 it went on without masks: people then give features, are meshed as
-            # rock and painted on it, and only the last can be put right without making the mesh again
-            raise RuntimeError(f"people couldn't be found in the photos, to leave them out ({type(e).__name__}: {e})") from e
-    if not _finished(work, "people"):
-        masks = None
+            raise NeedsAnotherMachine(f"people couldn't be found in the photos, to leave them out ({type(e).__name__}: {e})") from e
 
     rejected = work / PLAIN_SIFT_FILE
 
@@ -2636,7 +2646,7 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
             mask_args = ["--ignore-mask-label", "0"]
             _finish(work, "people-undistorted")
         except Exception as e:      # as above: no mesh rather than one with people in it
-            raise RuntimeError(f"people couldn't be left out of the dense steps ({type(e).__name__}: {e})") from e
+            raise NeedsAnotherMachine(f"people couldn't be left out of the dense steps ({type(e).__name__}: {e})") from e
 
     if not _finished(work, "import"):
         if model_points(dense / "sparse") == 0:     # InterfaceCOLMAP stops with std::out_of_range (map::at) on a model with none

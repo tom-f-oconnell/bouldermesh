@@ -207,6 +207,7 @@ class Job:
     on: str | None = None           # the machine (id) it must go to, as a test is (texture tests): None, any
     queued_at: float = 0.0          # when it was last queued (made, or given back by a machine lost or revoked): 0, created
     cpu_image: str | None = None    # the image it runs in on a machine without a GPU, where not cpu_image()'s choice
+    not_on: list[str] = field(default_factory=list)   # machines (ids) that handed it back for another (HANDED_BACK_OTHER)
 
     @property
     def lasting(self) -> bool:
@@ -327,7 +328,7 @@ class Board:
                 "machine": j.machine, "machine_name": j.machine_name, "taken": j.taken, "out_size": j.out_size, "error": j.error,
                 "version": j.version, "gpu_mb": j.gpu_mb, "gpu_least": j.gpu_least, "same": j.same, "result_line": j.result_line, "prio": j.prio,
                 "orphaned": j.orphaned, "mem_gb": j.mem_gb, "steps": j.steps, "on": j.on, "cpu_image": j.cpu_image,
-                "queued_at": j.queued_at}
+                "queued_at": j.queued_at, "not_on": j.not_on}
         j.steps_saved = time.time()
         self.q("UPDATE machine_jobs SET live=1, spec=? WHERE id=?", json.dumps(spec), j.id)
 
@@ -357,7 +358,8 @@ class Board:
                         error=s.get("error"), task=r["task"], version=int(s.get("version") or 1), gpu_mb=int(s.get("gpu_mb") or 0),
                         gpu_least=int(s.get("gpu_least") or 0), owner=0, same=s.get("same"), result_line=s.get("result_line"), orphaned=s.get("orphaned") or now, prio=float(s.get("prio") or 0),
                         mem_gb=float(s.get("mem_gb") or 0), steps=dict(s.get("steps") or {}), on=s.get("on"),
-                        cpu_image=s.get("cpu_image"), queued_at=float(s.get("queued_at") or 0))
+                        cpu_image=s.get("cpu_image"), queued_at=float(s.get("queued_at") or 0),
+                        not_on=[str(x) for x in s.get("not_on") or []])
             except (TypeError, ValueError, KeyError):
                 self.q("UPDATE machine_jobs SET live=0, outcome=COALESCE(outcome, 'gone'), ended=COALESCE(ended, ?) WHERE id=?", now, r["id"])
                 continue
@@ -868,7 +870,7 @@ class Board:
                 and (not a["in_image"] or j.image == a["in_image"]) and (not a.get("native") or j.image == a["native"])
                 and (not a["waiting"] or j.task == "reconstruct") and (a["tasks"] is None or j.task in a["tasks"])
                 and (a["short"] is None or j.task in a["short"])
-                and (not j.mem_gb or a["memory_gb"] >= j.mem_gb)
+                and (not j.mem_gb or a["memory_gb"] >= j.mem_gb) and a["id"] not in j.not_on
                 and (not self.paused or j.task in DRAIN_TASKS))     # paused: only short jobs, as a harvest's filtering
 
     def _give_way(self, j: Job) -> bool:
@@ -1069,6 +1071,14 @@ class Board:
         more = HANDED_BACK_MEM.search(str(report.get("error") or "")) if status not in ("ok", "released") else None
         if more:
             return self._handed_back_mem(m, job_id, float(more[1]), str(report.get("error")))
+        if status not in ("ok", "released") and HANDED_BACK_OTHER.search(str(report.get("error") or "")):
+            with self.cond:     # for another machine, while few have handed it back and there's another to take it
+                j = self._mine(m, job_id)
+                other = len(j.not_on) + 1 < OTHER_MOST and any(
+                    mid != m["id"] and mid not in j.not_on and j.version <= a["version"] and (a["tasks"] is None or j.task in a["tasks"])
+                    for mid, a in self.asked.items())
+            if other:
+                return self._handed_back_mem(m, job_id, 0.0, str(report.get("error")), other=True)
         with self.cond:
             j = self._mine(m, job_id)
             if status == "released":
@@ -1154,10 +1164,11 @@ class Board:
                                                                                    for k, v in mins.items() if v > 0)
                      + (f"; jobs {jobs}" if ended else "; no jobs"))
 
-    def _handed_back_mem(self, m: dict, job_id: str, need: float, error: str) -> dict:
+    def _handed_back_mem(self, m: dict, job_id: str, need: float, error: str, other: bool = False) -> dict:
         """A reconstruction its machine handed back for one with need GB of memory free, as a tool was killed for memory
         there (pipeline.NeedsMoreMemory): queued again for such a machine, with what it had done (checkpoint.py), if
-        that came whole, added to its input for that machine to carry on from."""
+        that came whole, added to its input for that machine to carry on from. other: handed back instead for a
+        machine other than this one, where a step failed that may not there (pipeline.NeedsAnotherMachine)."""
         with self.cond:
             j = self._mine(m, job_id)
             whole = j.out_size is not None and j.output.exists() and j.output.stat().st_size == j.out_size
@@ -1172,9 +1183,13 @@ class Board:
             if size:    # only for a script that takes it in a job's input
                 j.size, j.version = size, max(j.version, CHECKPOINT_VERSION)
             j.mem_gb = max(j.mem_gb, need)
+            if other:
+                j.not_on.append(m["id"])
             self._ended(j, "handed back", error[:1000])
-            self._requeue(j, f"remote: {j.machine_name} handed it back, as it ran out of memory: waiting for a machine with "
-                             f"{j.mem_gb:.0f} GB of memory free" + (", to carry on from what it had done" if size else ", to start again"))
+            self._requeue(j, f"remote: {j.machine_name} handed it back, as "
+                             + ("a step failed there that may not on another machine: waiting for another" if other else
+                                f"it ran out of memory: waiting for a machine with {j.mem_gb:.0f} GB of memory free")
+                             + (", to carry on from what it had done" if size else ", to start again"))
         return {"ok": True}
 
     def _requeue(self, j: Job, note: str) -> None:
@@ -1546,6 +1561,8 @@ def gpu_need_on(j: Job, total: float | None) -> int:
 
 
 HANDED_BACK = re.compile(r"needs_gpu_mb=(\d+)")
+HANDED_BACK_OTHER = re.compile(r"needs_other_machine=1")    # ... for a machine other than this one (pipeline.NeedsAnotherMachine)
+OTHER_MOST = 2      # machines that may hand a job back so before it fails: two failing the same way is the job's own trouble
 HANDED_BACK_MEM = re.compile(r"needs_mem_gb=(\d+)")     # ... for a machine with this much memory free (pipeline.NeedsMoreMemory)     # in a reconstruction's error: handed back for a GPU this big
 
 

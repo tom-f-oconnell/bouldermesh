@@ -273,6 +273,40 @@ assert "value" in got, (got, r.stdout, r.stderr, logged)
 assert any("carrying on from what another machine had done" in line for line in logged), logged
 print("handed back with what it had done OK")
 
+# --- a job handed back for another machine, as its people couldn't be found on this one (pipeline.NeedsAnotherMachine):
+# failed where there's no other, else queued again with what was done, for any machine but this; a second one handing
+# it back fails it ----------------------------------------------------------------------------------------------------
+other = (f'mkdir -p "$JOB/out" && cp {ck} "$JOB/out/{checkpoint.FILE}" && '
+         "echo 'FAILED: people couldn'\"'\"'t be found in the photos: handed back for another machine (needs_other_machine=1)'; exit 1")
+p = project("other-none")
+got = in_thread(board.reconstruct, p / "photos", p / "work", TMP / "out-other0", print)
+board.asked = {k: v for k, v in board.asked.items() if k == board.machine(hal["token"])["id"]}
+r = worker(hal["token"], "--once", env={**ENV, "FAKE_JOB": other})
+got["thread"].join(30)
+assert isinstance(got.get("error"), RuntimeError) and "needs_other_machine=1" in str(got["error"]), (got, r.stdout)
+p = project("other")
+logged = []
+got = in_thread(board.reconstruct, p / "photos", p / "work", TMP / "out-other", logged.append)
+me = board.machine(hal["token"])["id"]
+board.asked["another"] = {**board.asked[me], "id": "another"}
+r = worker(hal["token"], "--once", env={**ENV, "FAKE_JOB": other})
+assert "sending what it had done" in r.stdout, r.stdout + r.stderr
+for _ in range(50):
+    if any("waiting for another, to carry on from what it had done" in line for line in logged):
+        break
+    time.sleep(0.1)
+assert any("a step failed there that may not on another machine" in line for line in logged), logged
+(job,) = [j for j in board.jobs.values() if j.state == "queued"]
+assert job.not_on == [me], job
+ask = {"version": SCRIPT_VERSION, "client": "test", "memory_gb": 64, "tasks": ALL_TASKS.split(",")}
+assert "job" not in board.work(board.machine(hal["token"]), "127.0.0.1", ask), "not the machine that handed it back"
+job.not_on = ["another"]        # as if this were the next machine: its handing it back too fails the job
+r = worker(hal["token"], "--once", env={**ENV, "FAKE_JOB": other})
+got["thread"].join(30)
+assert isinstance(got.get("error"), RuntimeError) and "needs_other_machine=1" in str(got["error"]), (got, r.stdout, logged)
+del board.asked["another"]
+print("handed back for another machine OK")
+
 # --- a climb stopped here stops the job there -----------------------------------------------------------------------------
 p = project("stopped")
 logged = []

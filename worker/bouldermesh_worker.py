@@ -154,7 +154,7 @@ from pathlib import Path
 # 51: meshes a board's holds again at their photos' full size (--task detail), on machines with a GPU
 # 52: --native: jobs without Docker on an Apple Silicon Mac, from tools it fetches and the server's own job code
 # 53: a Mac's jobs without Docker are fenced off from the account's files by macOS's sandbox, with a home of their own
-VERSION = 54
+VERSION = 55
 SCRIPT_PATH = "/worker/bouldermesh_worker.py"     # where the server serves it
 LINK_FILE = "link.json"     # in its settings folder, and given each job: {up, down}, bytes a second to and from the server
 RATE_LEAST = 16 * 2**20     # bytes a transfer must be for its rate to count (note_rate())
@@ -1671,7 +1671,7 @@ class Worker:
                 log(f"job {jid} exited with {code} after its result: sending what it made")
                 code = 0
             kept = work / "job" / "out" / "checkpoint.tar"
-            if code and task == "reconstruct" and "needs_mem_gb=" in (last or "") and kept.is_file():
+            if code and task == "reconstruct" and kept.is_file() and ("needs_mem_gb=" in (last or "") or "needs_other_machine=" in (last or "")):
                 try:    # handed back for a machine with more memory: what it had done, for that one to carry on from
                     log(f"job {jid} ran out of memory here: sending what it had done, for a machine with more to carry on from")
                     self.send(api, kept)

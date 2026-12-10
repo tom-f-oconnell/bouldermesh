@@ -12,9 +12,17 @@ import pullwork
 from climbs.common import Cancelled
 from progress import Tracker
 
-# these tests' photos are stand-ins no model can read, and a reconstruction whose people can't be found fails (it went
-# on without masks before): no people finder here, but where a test puts its own in
-occlusion.available = lambda: False
+# most of these tests' photos are stand-ins of a byte, which no model can read, and a reconstruction whose people can't
+# be found fails (it went on without masks before): in those the people finder finds none
+_write_masks = occlusion.write_masks
+
+
+def write_masks(images, out, *a, **k):
+    photos = [f for f in images.iterdir() if f.is_file()] if images.is_dir() else []
+    return _write_masks(images, out, *a, **k) if any(f.stat().st_size > 16 for f in photos) else {}
+
+
+occlusion.available, occlusion.write_masks = (lambda: True), write_masks
 
 # the incremental mapper's tests below run as on a machine with no COLMAP 4, whatever this one has; the global
 # mapper's own tests (near the end) stand it in
@@ -472,6 +480,17 @@ try:    # people that can't be found fail the job: a mesh made without masks has
     raise AssertionError("a reconstruction went on without people masks")
 except RuntimeError as e:
     assert "people couldn't be found" in str(e) and "no network" in str(e), e
+    assert isinstance(e, pipeline.NeedsAnotherMachine) and "needs_other_machine=1" in str(e), "for another machine to try"
+with tempfile.TemporaryDirectory() as td:       # and so does a machine with no people finder at all
+    (pathlib.Path(td) / "images").mkdir()
+    was, occlusion.available = occlusion.available, lambda: False
+    try:
+        pipeline.reconstruct_colmap_openmvs(pathlib.Path(td) / "images", pathlib.Path(td) / "work", pathlib.Path(td) / "out", lambda s: None, False)
+        raise AssertionError("a reconstruction went on with no people finder")
+    except pipeline.NeedsAnotherMachine as e:
+        assert "no torch" in str(e), e
+    finally:
+        occlusion.available = was
 
 # the undistorted photos' masks are the first ones moved (occlusion.warp_masks()): people are looked for again only in
 # the photos that couldn't be, or in all of them if moving fails (as here above, where the stub undistorts nothing)
@@ -514,25 +533,25 @@ else:
         occlusion._load, occlusion._read, occlusion._found = (lambda log: None), fake_read, fake_found
         occlusion._full = lambda found, size, grow=0.02: found
         try:
-            shares = occlusion.write_masks(images, out, lambda f: f"{f.name}.png", print)
+            shares = _write_masks(images, out, lambda f: f"{f.name}.png", print)
             assert sorted(looked) == ["0.jpg", "1.jpg", "2.jpg"] and shares == {f"{i}.jpg": 0.125 for i in range(3)}, (looked, shares)
             assert json.loads((out / occlusion.SHARES).read_text()) == shares
             looked.clear()
-            assert occlusion.write_masks(images, out, lambda f: f"{f.name}.png", print) == shares and looked == [], looked
+            assert _write_masks(images, out, lambda f: f"{f.name}.png", print) == shares and looked == [], looked
             future = time.time() + 5
             os.utime(images / "1.jpg", (future, future))     # changed since its mask was made
             (images / "3.jpg").write_bytes(b"x")
-            occlusion.write_masks(images, out, lambda f: f"{f.name}.png", print)
+            _write_masks(images, out, lambda f: f"{f.name}.png", print)
             assert sorted(looked) == ["1.jpg", "3.jpg"], looked
             # nothing near a hold being captured is a person, elsewhere in the photo still is; and its mask is made again
             looked.clear()
             (out / occlusion.HOLDS).write_text(json.dumps({"2.jpg": [[0, 0, 1]]}))
             os.utime(out / occlusion.HOLDS, (future, future))
-            shares = occlusion.write_masks(images, out, lambda f: f"{f.name}.png", print)
+            shares = _write_masks(images, out, lambda f: f"{f.name}.png", print)
             assert "2.jpg" in looked and "0.jpg" not in looked and shares["2.jpg"] == 0.0 and shares["0.jpg"] == 0.125, (looked, shares)
             (out / occlusion.HOLDS).write_text(json.dumps({"2.jpg": [[3, 3, 1]]}))
             os.utime(out / occlusion.HOLDS, (future + 5, future + 5))
-            assert occlusion.write_masks(images, out, lambda f: f"{f.name}.png", print)["2.jpg"] == 0.125
+            assert _write_masks(images, out, lambda f: f"{f.name}.png", print)["2.jpg"] == 0.125
             # on a GPU, photos of one size go through the model together, GPU_BATCH at most
             batches, many = [], pathlib.Path(td) / "many"
             many.mkdir()
@@ -542,7 +561,7 @@ else:
             occlusion._found = lambda xs, log: batches.append(len(xs)) or fake_found(xs, log)
             was, occlusion._where = occlusion._where, "cuda"
             try:
-                assert len(occlusion.write_masks(many, pathlib.Path(td) / "many-masks", lambda f: f"{f.name}.png", print)) == 11
+                assert len(_write_masks(many, pathlib.Path(td) / "many-masks", lambda f: f"{f.name}.png", print)) == 11
             finally:
                 occlusion._where = was
             assert batches == [8, 1, 1, 1], batches
@@ -597,7 +616,7 @@ def gpu_run(cuda, free, internet=True, fails=(), raises=None) -> tuple[list[list
                 raise Stop()
         saved = pipeline._run, pipeline.COLMAP, pipeline.colmap_has_cuda, pipeline.gpu_free_mb, occlusion.available
         pipeline._run, pipeline.COLMAP = fake_run, "colmap"
-        pipeline.colmap_has_cuda, pipeline.gpu_free_mb, occlusion.available = (lambda: cuda), (lambda: free), (lambda: False)
+        pipeline.colmap_has_cuda, pipeline.gpu_free_mb, occlusion.available = (lambda: cuda), (lambda: free), (lambda: True)
         try:
             pipeline.reconstruct_colmap_openmvs(images, work, tmp / "out", logged.append, True, internet=internet)
         except Stop:
@@ -651,7 +670,7 @@ def dense_cmds(free, fails=False, cuda_dir=True):
                 (work / "scene_dense_mesh.ply").write_bytes(b"ply")
         saved = pipeline._run, pipeline.COLMAP, pipeline._mvs, pipeline.gpu_free_mb, occlusion.available, pipeline._MVS_CUDA_DIR
         pipeline._run, pipeline.COLMAP, pipeline._mvs = fake_run, "colmap", lambda name: name
-        pipeline.gpu_free_mb, occlusion.available = (lambda: free), (lambda: False)
+        pipeline.gpu_free_mb, occlusion.available = (lambda: free), (lambda: True)
         pipeline._MVS_CUDA_DIR = str(cudabin) if cuda_dir else str(tmp / "none")
         try:
             pipeline.reconstruct_colmap_openmvs(images, work, tmp / "out", logged.append, True)
@@ -814,7 +833,7 @@ def lone_run(marked, scene_has=None, fails=False, pairs=0, points=120):
                 assert neighbours.ply_points(work / "scene_dense.ply") == (points if runs[-1] == "forced" else 100), "the cloud that goes with it"
                 (work / "scene_dense_mesh.ply").write_bytes(b"ply")
         saved = pipeline._run, pipeline.COLMAP, pipeline._mvs, occlusion.available
-        pipeline._run, pipeline.COLMAP, pipeline._mvs, occlusion.available = fake_run, "colmap", (lambda name: name), (lambda: False)
+        pipeline._run, pipeline.COLMAP, pipeline._mvs, occlusion.available = fake_run, "colmap", (lambda name: name), (lambda: True)
         try:
             pipeline.reconstruct_colmap_openmvs(images, work, tmp / "out", logged.append, False)
         finally:
@@ -930,7 +949,7 @@ def sift_fallback(gpu_ok: bool, interrupt_cpu: bool = False, gpu_n: int = 12, cp
         saved = (pipeline._run, pipeline.COLMAP, pipeline.colmap_has_cuda, pipeline.gpu_free_mb, occlusion.available,
                  pipeline.placing_summary, pipeline.GPU_SIFT)
         pipeline._run, pipeline.COLMAP, pipeline.colmap_has_cuda, pipeline.gpu_free_mb = fake_run, "colmap", (lambda: True), (lambda: 17000)
-        occlusion.available, pipeline.placing_summary, pipeline.GPU_SIFT = (lambda: False), summary, True
+        occlusion.available, pipeline.placing_summary, pipeline.GPU_SIFT = (lambda: True), summary, True
         try:
             for _ in range(2):      # an interrupted job is run again on the same work/
                 try:
@@ -1625,7 +1644,7 @@ with tempfile.TemporaryDirectory() as td:
     saved = pipeline._run, pipeline.COLMAP, pipeline._upright, pipeline.occlusion.available
     pipeline._run, pipeline.COLMAP = stop_at_undistort, "colmap"
     pipeline._upright = lambda *a, **k: (_ for _ in ()).throw(AssertionError("levelled again"))
-    pipeline.occlusion.available = lambda: False
+    pipeline.occlusion.available = lambda: True
     try:
         try:
             pipeline.reconstruct_colmap_openmvs(images, work, out, said.append, False, internet=True, kept=mesh)

@@ -753,15 +753,16 @@ def main() -> int:
                                                   add_to=kept if kept.is_dir() and not cameras else None, kept=kept if cameras else None,
                                                   carry=given.get("carry") if isinstance(given.get("carry"), list) else None)
             except Exception as e:  # killed for memory: for a machine with more, with what's done, where one's been about
-                need = e.need_gb if isinstance(e, pipeline.NeedsMoreMemory) else pipeline.bigger_elsewhere(e)
-                if not need:
+                other = isinstance(e, pipeline.NeedsAnotherMachine)     # or a step that may work on another machine
+                need = e.need_gb if isinstance(e, pipeline.NeedsMoreMemory) else None if other else pipeline.bigger_elsewhere(e)
+                if not need and not other:
                     raise
                 try:    # how fast this machine's link to the server has been, as its script measured (script 43 on)
                     link = json.loads((a.job / "link.json").read_text())
                 except (OSError, ValueError):
                     link = None
                 checkpoint.make(a.job / "work", a.job / "out", log, link)
-                raise (e if isinstance(e, pipeline.NeedsMoreMemory) else pipeline.NeedsMoreMemory(str(e), need)) from e
+                raise (e if other or isinstance(e, pipeline.NeedsMoreMemory) else pipeline.NeedsMoreMemory(str(e), need)) from e
     except Exception as e:
         print(f"FAILED: {e}", flush=True)
         return 1
