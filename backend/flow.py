@@ -421,11 +421,15 @@ def table() -> str:
     return "\n".join(rows)
 
 
+WRAP = 260     # px a label wraps at: GitHub's default (120) wraps a box's title for its size, but draws it on fewer lines,
+               # leaving that room empty in the box
+
 def _block(diagram: str, elk: bool = False) -> list[str]:
     """A diagram as a README code block; elk: laid out by ELK (GitHub's Mermaid has it), for boxes in boxes, each as big
     as what's in it (the default, dagre, left room below a step's models). The summary and the starts diagrams keep
     dagre, whose layout of them reads better."""
-    return ["```mermaid", *(["---", "config:", "  layout: elk", "---"] if elk else []), diagram, "```"]
+    return ["```mermaid", *(["---", "config:", "  layout: elk", "  flowchart:", f"    wrappingWidth: {WRAP}", "---"] if elk else []),
+            diagram, "```"]
 
 
 def render() -> str:

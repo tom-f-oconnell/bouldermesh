@@ -194,6 +194,8 @@ Each stage: first its steps with their models inside (purple: learned models; gr
 ---
 config:
   layout: elk
+  flowchart:
+    wrappingWidth: 260
 ---
 flowchart TB
   subgraph intake["`Harvest and uploads
@@ -246,6 +248,8 @@ flowchart LR
 ---
 config:
   layout: elk
+  flowchart:
+    wrappingWidth: 260
 ---
 flowchart TB
   subgraph masks["`People masks
@@ -316,6 +320,8 @@ flowchart LR
 ---
 config:
   layout: elk
+  flowchart:
+    wrappingWidth: 260
 ---
 flowchart TB
   subgraph dense["`Depth maps and mesh
@@ -396,6 +402,8 @@ flowchart LR
 ---
 config:
   layout: elk
+  flowchart:
+    wrappingWidth: 260
 ---
 flowchart TB
   subgraph scale["`Size (scale)
@@ -453,6 +461,8 @@ flowchart LR
 ---
 config:
   layout: elk
+  flowchart:
+    wrappingWidth: 260
 ---
 flowchart TB
   subgraph retexture["`Texture again
@@ -572,6 +582,8 @@ flowchart LR
 ---
 config:
   layout: elk
+  flowchart:
+    wrappingWidth: 260
 ---
 flowchart TB
   subgraph beta["`Beta (who climbed, where they held)
@@ -662,6 +674,8 @@ flowchart LR
 ---
 config:
   layout: elk
+  flowchart:
+    wrappingWidth: 260
 ---
 flowchart TB
   subgraph gymlook["`Gym look-over (walls and holds)
@@ -768,6 +782,8 @@ flowchart LR
 ---
 config:
   layout: elk
+  flowchart:
+    wrappingWidth: 260
 ---
 flowchart TB
   subgraph st_in["Photos and videos in"]
