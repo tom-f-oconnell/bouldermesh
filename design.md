@@ -225,6 +225,10 @@ reach, places photos an earlier model has too, and never merges the two.
   75 s a merge on 12 cores. All three models: 378 photos in one.
 - **The merger's tolerance is raised** from its 64 px to 6.25% of the longest photo (256 px of 4080). At 64 it dropped
   a third of the points before the adjustment could bring them in (200,000 left of 327,000; 321,000 at 256).
+- **The mesh made of it** (offline, by the whole pipeline): 35.2M faces from 378 photos, every one of the live mesh's
+  286 and its left-out scene's 84 among them, and 8 that neither placed. Fitted surface to surface, the live mesh lies
+  a median 3.4 mm from it (2 mm mid-face, about 1 cm at the thinly seen ends); no doubled surface. Its texturing took
+  49.5 GB of memory (the live mesh's 28M faces are of the same order).
 - **Gates:** every photo of both in the result, 80% of their points left, photos' points within 1.3 times their error
   apart, no more photos left with few points, and the model's own check passing (unless the largest alone failed it).
   Refused, the two are tried as below, which on these would refuse them too.

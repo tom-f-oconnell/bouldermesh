@@ -88,6 +88,9 @@ has what it does and its gates. What building it in found:
 The fit has more than one answer here: starts, clouds and held-out frames land 1-2 cm apart along the face, with the
 same residuals. Three tied frames, two of one video, don't say more.
 
+`sheets.py <out> <photos> "label=mesh folder" ... -- <photo> ...` draws meshes side by side from the same photos' cameras,
+each in its own frame (shaded, then textured): how the 378-photo mesh was compared with the live one.
+
 ## Lessons
 
 - A loose search window with a loose ratio test lets a far-off camera "fit" everything (many mosaic features onto one
