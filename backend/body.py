@@ -49,6 +49,8 @@ SAM_FILES = ("model.ckpt", "model_config.yaml", "assets/mhr_model.pt", "LICENSE"
 SAM_CODE = os.environ.get("SAM3D_CODE", "/opt/sam-3d-body")    # its code (github.com/facebookresearch/sam-3d-body), in the image
 # DINOv3's code, which SAM 3D Body builds its backbone from (torch.hub, from GitHub's main otherwise, fetched each job)
 DINOV3_CODE = os.environ.get("DINOV3_CODE", "/opt/dinov3")
+# before torch is first imported: what a Mac's GPU can't do yet is done on its CPU instead of stopping the job
+os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 SAM_AGREE = .08     # SAM's keypoints within this share of the climber's size in the frame of beta's, at the median
 SAM_GPU_MB = 7000   # what SAM 3D Body (its DINOv3-H+ backbone) needs free on a GPU
 
@@ -365,38 +367,154 @@ def go_cameras(vcams: dict) -> dict:
 
 
 # ---------------------------------------------------------------------------------------------- SAM 3D Body
+# SAM's code at the image's commit (b5c765a), where it says CUDA whatever device its model is on (its estimator and its
+# model move each frame "to cuda" in eight places), and moves a frame's numbers as they are, 64-bit ones too, which a
+# Mac's GPU has none of: what a copy has changed to run on another device (anywhere())
+ANYWHERE = {"sam_3d_body/sam_3d_body_estimator.py": [('recursive_to(batch, "cuda")', "recursive_to(batch, self.device)", 1)],
+            "sam_3d_body/models/meta_arch/sam3d_body.py": [
+                (".cuda()", ".to(next(self.parameters()).device)", 5),
+                ('recursive_to(batch_lhand, "cuda")', "recursive_to(batch_lhand, next(self.parameters()).device)", 1),
+                ('recursive_to(batch_rhand, "cuda")', "recursive_to(batch_rhand, next(self.parameters()).device)", 1)],
+            "sam_3d_body/utils/dist.py": [
+                ("            return x.to(target)",
+                 '            return (x.float() if x.dtype == torch.float64 and str(target).startswith("mps") else x).to(target)', 1)]}
+SAM_SAMPLE = "notebook/images/dancing.jpg"      # SAM's own sample picture, in its code
+SAM_CHECK = Path(__file__).with_name("samcheck.json")   # where a CUDA GPU put that picture's joints (Sam.check())
+SAM_CHECK_M = .03       # the median a device's may be off those by, in metres, for its bodies to be kept
+# what a Mac's GPU runs SAM's backbone in, tried in turn: it has no bfloat16, the model's own, and float32 is the slower
+MPS_DTYPES = tuple(t for t in os.environ.get("SAM_MPS_DTYPES", "float16,float32").split(",") if t in ("float16", "float32", "bfloat16"))
+
+
+def anywhere(code: str) -> str:
+    """A copy of SAM's code that runs on its model's device, whichever that is (ANYWHERE), in a temporary folder.
+
+    Raises:
+        RuntimeError: the code isn't the commit ANYWHERE was written for.
+    """
+    copy = Path(tempfile.mkdtemp(prefix="sam-anywhere-")) / "sam-3d-body"
+    shutil.copytree(code, copy, ignore=shutil.ignore_patterns("assets", "notebook", ".git", "__pycache__"))
+    for name, changes in ANYWHERE.items():
+        text = (copy / name).read_text()
+        for old, new, count in changes:
+            if text.count(old) != count:
+                raise RuntimeError(f"SAM 3D Body's {name} isn't the code this was written for: {old.strip()!r} is in it "
+                                   f"{text.count(old)} times, not {count}")
+            text = text.replace(old, new)
+        (copy / name).write_text(text)
+    return str(copy)
+
+
 def sam_device(device: str | None = None) -> str:
-    """Where SAM 3D Body runs: the device asked for, else a CUDA GPU. With none it raises, as VGGT and splats do. On
-    the CPU a frame took 82 s on 8 threads, where a GPU took 0.8 s (Dec 9, 2026, experiments/samspeed: hours a go),
-    and SAM's own code moves every frame "to cuda" whatever its model is on, so it would only fail at the first."""
+    """Where SAM 3D Body runs: the device asked for, else a CUDA GPU, else a Mac's (MPS; BODY_MPS=0 leaves that out).
+    With neither it raises, as VGGT and splats do: on the CPU a frame took 82 s on 8 threads, where a GPU took 0.8 s
+    (Dec 9, 2026, experiments/samspeed: hours a go)."""
     import torch
     if device:
         return device
     if torch.cuda.is_available():
         return "cuda"
-    raise RuntimeError("no CUDA GPU is visible here for SAM 3D Body, which runs on nothing else")
+    mps = getattr(getattr(torch, "backends", None), "mps", None)
+    if mps is not None and mps.is_available() and os.environ.get("BODY_MPS") != "0":
+        return "mps"
+    raise RuntimeError("no CUDA GPU is visible here for SAM 3D Body, nor a Mac's, and it runs on nothing else")
 
 
 class Sam:
-    """SAM 3D Body, loaded once: its weights from weights_dir (SAM_FILES), its code from SAM_CODE."""
+    """SAM 3D Body, loaded once: its weights from weights_dir (SAM_FILES), its code from SAM_CODE. On a CUDA GPU, as
+    its code is; on another device, from a copy that runs there (anywhere()), and on a Mac's GPU with its backbone in
+    the first of MPS_DTYPES that loads and puts its sample picture's joints where a CUDA GPU does (check()), so that a
+    device it can't run on, or runs wrongly on, fails the job before any go is looked at."""
 
-    def __init__(self, weights_dir: Path, device: str = "cuda"):
-        if SAM_CODE not in sys.path:
-            sys.path.insert(0, SAM_CODE)
+    def __init__(self, weights_dir: Path, device: str = "cuda", log=None, dtypes: tuple | None = None):
+        self.device, self.dtype, self.checked = device, None, None
+        dtypes = dtypes or (MPS_DTYPES if device == "mps" else None)
+        code = SAM_CODE if device.startswith("cuda") else anywhere(SAM_CODE)
+        if code not in sys.path:
+            sys.path.insert(0, code)
+        import gc
         import torch
+        import sam_3d_body.build_models as build
         from sam_3d_body import SAM3DBodyEstimator, load_sam_3d_body
-        hub_load = torch.hub.load
+        hub_load, get_config = torch.hub.load, build.get_config
 
         def local(repo, model, *args, **kwargs):     # DINOv3 from the image's copy, at the commit pinned there
             if repo == "facebookresearch/dinov3" and Path(DINOV3_CODE, "hubconf.py").is_file():
                 repo, kwargs["source"] = DINOV3_CODE, "local"
             return hub_load(repo, model, *args, **kwargs)
-        torch.hub.load = local
-        try:
-            model, cfg = load_sam_3d_body(str(weights_dir / "model.ckpt"), device=device, mhr_path=str(weights_dir / "assets" / "mhr_model.pt"))
-        finally:
-            torch.hub.load = hub_load
-        self.est = SAM3DBodyEstimator(sam_3d_body_model=model, model_cfg=cfg)
+
+        def load(dtype: str | None, device: str = device):
+            def config(path):       # its backbone's numbers, where they aren't to be the model's own
+                cfg = get_config(path)
+                cfg.defrost()
+                cfg.TRAIN.USE_FP16, cfg.TRAIN.FP16_TYPE = dtype != "float32", "float16" if dtype == "float32" else dtype
+                cfg.freeze()
+                return cfg
+            torch.hub.load, build.get_config = local, config if dtype else get_config
+            try:
+                model, cfg = load_sam_3d_body(str(weights_dir / "model.ckpt"), device=device, mhr_path=str(weights_dir / "assets" / "mhr_model.pt"))
+            finally:
+                torch.hub.load, build.get_config = hub_load, get_config
+            return SAM3DBodyEstimator(sam_3d_body_model=model, model_cfg=cfg)
+        if not dtypes:
+            self.est = load(None)
+            return
+        # a Mac whose GPU won't run it at all runs it on its CPU, in float32: 5 s a frame on 8 of a Threadripper 3960X's
+        # threads, where the model's own bfloat16 took 82 s there (Dec 9, 2026), and 1.6 mm off a CUDA GPU's joints
+        tries = [(device, d) for d in dtypes] + ([("cpu", "float32")] if device == "mps" and os.environ.get("BODY_MPS_CPU") != "0" else [])
+        failed = []
+        for where, dtype in tries:
+            try:
+                self.est, self.dtype, self.device = load(dtype, where), dtype, where
+                self.checked = self.check()
+                break
+            except Exception as e:  # noqa: BLE001 - the next kind of number is tried
+                failed.append(f"{where}, {dtype}: {type(e).__name__}: {str(e)[:300]}")
+                if log:
+                    log(f"body: SAM 3D Body won't run on {failed[-1]}")
+                self.est = None
+                gc.collect()
+                if where == "mps":
+                    torch.mps.empty_cache()
+        if self.est is None:
+            raise RuntimeError(f"SAM 3D Body doesn't run on this machine's {device}: " + "; ".join(failed))
+        if log and self.checked:
+            log(f"body: SAM 3D Body on {self.device}, its backbone in {self.dtype}: its sample's joints a median "
+                f"{self.checked['median_mm']:.1f} mm from a CUDA GPU's ({self.checked['max_mm']:.1f} mm at most), "
+                f"a frame in {self.checked['seconds']:.1f} s, {self.checked['full_seconds']:.1f} s with its hand decoder")
+
+    def sample(self, kind: str = "body") -> tuple[list, float]:
+        """SAM's body in its own sample picture, the box all of it: its 3D keypoints (metres, as it gives them) and
+        the seconds it took."""
+        import cv2
+        import numpy as np
+        rgb = cv2.cvtColor(cv2.imread(str(Path(SAM_CODE, SAM_SAMPLE))), cv2.COLOR_BGR2RGB)
+        h, w = rgb.shape[:2]
+        t = time.time()
+        res = self.est.process_one_image(rgb, bboxes=np.array([0, 0, w, h], np.float32), cam_int=None, inference_type=kind)
+        if not res:
+            raise RuntimeError("SAM 3D Body found no body in its own sample picture")
+        return np.asarray(res[0]["pred_keypoints_3d"], float).tolist(), time.time() - t
+
+    def check(self) -> dict | None:
+        """Whether this device puts the sample picture's joints where a CUDA GPU did (SAM_CHECK): how far off they
+        are, and a frame's seconds (the second, as the first has its start-up in it), with its hand decoder too. None
+        where the code here has no sample picture, or there's nothing to hold it to.
+
+        Raises:
+            RuntimeError: their median is over SAM_CHECK_M off, or a joint isn't a number.
+        """
+        import numpy as np
+        if not Path(SAM_CODE, SAM_SAMPLE).is_file() or not SAM_CHECK.is_file():
+            return None
+        want = np.asarray(json.loads(SAM_CHECK.read_text())["kp3"], float)
+        self.sample()
+        got, seconds = self.sample()
+        _, full = self.sample("full")
+        off = np.linalg.norm(np.asarray(got, float) - want, axis=1)
+        if not np.isfinite(off).all() or float(np.median(off)) > SAM_CHECK_M:
+            raise RuntimeError(f"its sample's joints are a median {float(np.nanmedian(off)) * 1000:.0f} mm from a CUDA GPU's "
+                               f"(over {SAM_CHECK_M * 1000:.0f} mm, or not numbers)")
+        return {"median_mm": float(np.median(off)) * 1000, "max_mm": float(off.max()) * 1000, "seconds": seconds, "full_seconds": full}
 
     def frame(self, rgb, pose: dict, focal: float | None, closely: bool = False) -> dict | None:
         """SAM's body in a frame (rgb, as beta looked at it), given beta's keypoints there (pose: kp, sc) for the box round
@@ -1871,7 +1989,7 @@ def make(mesh_dir: Path, videos: dict[str, Path], goes: list[dict], out: Path, w
                     try:
                         _look(rock, sam, ready, lambda f, n=n: report and report(.5 * (n + f) / len(goes)), q)
                     except Exception as e:  # noqa: BLE001 - said, and the other goes still made
-                        if "CUDA" in str(e) or type(e).__name__ == "OutOfMemoryError":
+                        if "CUDA" in str(e) or "MPS" in str(e) or type(e).__name__ == "OutOfMemoryError":
                             raise       # this machine's GPU, not the go: the job fails, and isn't kept as the go's failing
                         say(go, e)
                     finally:
@@ -1880,7 +1998,7 @@ def make(mesh_dir: Path, videos: dict[str, Path], goes: list[dict], out: Path, w
                 import gputurn
                 where = sam_device(device)      # before the wait for a turn of a GPU there may be none of
                 with gputurn.turn("SAM 3D Body", log):
-                    sam = Sam(weights, where)
+                    sam = Sam(weights, where, log)
                     look_all(sam)
                     del sam
             else:

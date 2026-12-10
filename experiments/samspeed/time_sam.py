@@ -34,34 +34,14 @@ import tempfile
 import time
 from pathlib import Path
 
-# SAM's code at the image's commit (b5c765a): where it says CUDA whatever device the model is on
-ANYWHERE = {"sam_3d_body/sam_3d_body_estimator.py": [('recursive_to(batch, "cuda")', "recursive_to(batch, self.device)", 1)],
-            "sam_3d_body/models/meta_arch/sam3d_body.py": [
-                (".cuda()", ".to(next(self.parameters()).device)", 5),
-                ('recursive_to(batch_lhand, "cuda")', "recursive_to(batch_lhand, next(self.parameters()).device)", 1),
-                ('recursive_to(batch_rhand, "cuda")', "recursive_to(batch_rhand, next(self.parameters()).device)", 1)]}
-
-
-def anywhere(code: str) -> str:
-    """A copy of SAM's code that runs on the model's device, whichever it is."""
-    copy = Path(tempfile.mkdtemp(prefix="sam-anywhere-")) / "sam-3d-body"
-    shutil.copytree(code, copy, ignore=shutil.ignore_patterns("assets", "notebook", ".git"))
-    for name, changes in ANYWHERE.items():
-        text = (copy / name).read_text()
-        for old, new, count in changes:
-            if text.count(old) != count:
-                raise SystemExit(f"{name} isn't the code this was written for: {old!r} is in it {text.count(old)} times, not {count}")
-            text = text.replace(old, new)
-        (copy / name).write_text(text)
-    return str(copy)
-
-
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("weights", type=Path)
     ap.add_argument("--device", default="cpu")
     ap.add_argument("--threads", type=int, default=0, help="torch's threads on the CPU (0: its own choice)")
     ap.add_argument("--frames", type=int, default=6)
+    ap.add_argument("--dtype", choices=("float16", "float32", "bfloat16"), help="its backbone's numbers, where not the "
+                    "model's own (bfloat16) or, on a Mac's GPU, the first of body.MPS_DTYPES that runs")
     ap.add_argument("--full", action="store_true", help="time its hand decoder's frames too")
     ap.add_argument("--image", type=Path)
     ap.add_argument("--backend", type=Path, default=Path("/app/backend"))
@@ -75,13 +55,13 @@ def main() -> int:
     if args.threads:
         torch.set_num_threads(args.threads)
     image = args.image or Path(body.SAM_CODE, "notebook", "images", "dancing.jpg")
-    if args.device != "cuda":
-        body.SAM_CODE = anywhere(body.SAM_CODE)
     rgb = cv2.cvtColor(cv2.imread(str(image)), cv2.COLOR_BGR2RGB)
     h, w = rgb.shape[:2]
     box = np.array([0, 0, w, h], np.float32)
     t = time.time()
-    sam = body.Sam(args.weights, args.device)
+    # off CUDA, body.Sam loads a changed copy of SAM's code itself (body.anywhere()); --dtype: its backbone's numbers
+    sam = body.Sam(args.weights, args.device, lambda line: print(line, file=sys.stderr, flush=True),
+                   dtypes=(args.dtype,) if args.dtype else None)
     out = {"device": args.device, "threads": torch.get_num_threads(), "cores": os.cpu_count(), "torch": torch.__version__,
            "image": [w, h], "load_s": round(time.time() - t, 1)}
     if args.device == "cuda":

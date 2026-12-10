@@ -189,6 +189,38 @@ def main() -> int:
     if here is not None:
         check("torch runs on this Mac's GPU", True if here else None, "a matrix product on MPS" if here else "MPS isn't available on this machine (a virtual one's GPU often isn't)")
     check("onnxruntime's providers", None, ", ".join(onnxruntime.get_available_providers()))
+
+    # ---- climbers' bodies: SAM 3D Body's code is the commit body.py's changes fit, it imports, and its backbone's
+    # kind of network (DINOv3, a small one, not its weights) runs on this Mac's GPU in the numbers body.py tries
+    import body
+    sam = Path(env.get("SAM3D_CODE", ""))
+    try:
+        copy = body.anywhere(str(sam))
+        check("SAM 3D Body's code is the commit body.py changes", (sam / body.SAM_SAMPLE).is_file(), f"{built.get('sam3d', '')[:7]}: {len(body.ANYWHERE)} files changed in a copy")
+        code, out = run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import sam_3d_body.build_models; "
+                         "from sam_3d_body import SAM3DBodyEstimator, load_sam_3d_body; print('imports')", copy], env, timeout=600)
+        check("SAM 3D Body's code imports", code == 0 and "imports" in out, "" if code == 0 else " / ".join(out.strip().splitlines()[-3:])[:500])
+    except Exception as e:  # noqa: BLE001
+        check("SAM 3D Body's code is the commit body.py changes", False, f"{type(e).__name__}: {e}")
+    try:
+        import time
+        net = torch.hub.load(env.get("DINOV3_CODE", ""), "dinov3_vits16", source="local", pretrained=False).eval()
+        x = torch.rand(1, 3, 224, 224)
+        with torch.no_grad():
+            want = net(x)
+            if torch.backends.mps.is_available():
+                said = []
+                for dtype in body.MPS_DTYPES:
+                    there = net.to("mps", getattr(torch, dtype))
+                    t = time.time()
+                    got = there(x.to("mps", getattr(torch, dtype))).float().cpu()
+                    said.append(f"{dtype}: off the CPU's by {float((got - want).abs().max()):.3g} of {float(want.abs().max()):.3g}, {time.time() - t:.2f} s")
+                    net = net.float().cpu()
+                check("DINOv3 runs on this Mac's GPU", True, "; ".join(said))
+            else:
+                check("DINOv3 runs on this Mac's GPU", None, "MPS isn't available on this machine; on its CPU it runs")
+    except Exception as e:  # noqa: BLE001
+        check("DINOv3 runs on this Mac's GPU", False, f"{type(e).__name__}: {str(e)[:400]}")
     import contextlib
     import io
     blas = io.StringIO()

@@ -1214,7 +1214,11 @@ for bad in (("bin/x", tarfile.SYMTYPE, "../../x"), ("bin/x", tarfile.SYMTYPE, "/
 assert not (TMP / "unpacked").exists() or not list((TMP / "unpacked").iterdir())
 bw.unpack_within(packed("lib/x", tarfile.SYMTYPE, "../bin/y"), TMP / "unpacked", links=True)      # a link within it is fine
 assert (TMP / "unpacked" / "lib" / "x").is_symlink()
-assert bw.native_platform() == KIND and "body" not in bw.NATIVE_TASKS and "reconstruct" in bw.NATIVE_TASKS
+assert bw.native_platform() == KIND and "splat" not in bw.NATIVE_TASKS and "reconstruct" in bw.NATIVE_TASKS
+# climbers' bodies only from the tools that have SAM's code, on a Mac with the memory for its model
+assert "body" in bw.native_tasks(bw.NATIVE_TASKS, 2, 16.0) and "body" in bw.native_tasks(bw.NATIVE_TASKS, 3, 64.0)
+assert "body" not in bw.native_tasks(bw.NATIVE_TASKS, 1, 64.0) and "body" not in bw.native_tasks(bw.NATIVE_TASKS, 2, 8.0)
+assert "body" not in bw.native_tasks(bw.NATIVE_TASKS, 0, None) and "reconstruct" in bw.native_tasks(bw.NATIVE_TASKS, 0, None)
 # the fence a Mac's job runs under: writes only under its own folders, nothing read of the account's but what it's given
 fence = bw.fenced(["python3", "x.py"], read=[TMP / "its tools"], write=[TMP / 'a "job"'])
 assert fence[:2] == [bw.SANDBOX_EXEC, "-p"] and fence[3:] == ["python3", "x.py"], fence

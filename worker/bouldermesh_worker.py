@@ -40,8 +40,8 @@ On an Apple Silicon Mac, --native runs jobs without Docker, where a container ge
 ~/.bouldermesh-worker/tools, from where the server says, checked against the SHA-256 published beside them), and the
 jobs' code from the server
 itself, the same as the server's Docker image holds. A climb's depth maps are then made on the Mac's GPU (Metal), and
-the rest on its CPU; it takes every kind of job but those that need an NVIDIA GPU (a capture's scenery, climbers'
-bodies). No container holds such a job, as Docker's does. In its place each runs under a profile of macOS's own
+the rest on its CPU; it takes every kind of job but those that need an NVIDIA GPU (a capture's scenery), and climbers'
+bodies on its own GPU where it has 16 GB of memory. No container holds such a job, as Docker's does. In its place each runs under a profile of macOS's own
 sandbox, which keeps it from reading or changing this account's files (but its own folder, the models' cache and the
 tools), from signalling other programs and from sending Apple events; it's still a program of this account's
 otherwise, so run it for a server you trust. --docker goes back to Docker.
@@ -153,11 +153,12 @@ from pathlib import Path
 # 50: --skip-tasks: every kind of job it would take but those, so that kinds added later are taken too
 # 51: meshes a board's holds again at their photos' full size (--task detail), on machines with a GPU
 # 52: --native: jobs without Docker on an Apple Silicon Mac, from tools it fetches and the server's own job code
+# 58: a Mac without Docker takes climbers' bodies too, on its own GPU, once it has version 2 of the tools and 16 GB of memory
 # 57: a tools folder that can't be on PATH (a URL given to --native, a ':' in it) is refused, and one remembered is
 #     forgotten; a job's Python is the tools' own, never the account's; a job that dies without saying why sends its last lines
 # 56: an Apple Silicon Mac set up anew runs jobs without Docker (--native) unasked; --setup there says there's nothing to install
 # 53: a Mac's jobs without Docker are fenced off from the account's files by macOS's sandbox, with a home of their own
-VERSION = 57
+VERSION = 58
 TAIL_LINES, TAIL_CHARS = 6, 900     # of a job that dies without a "FAILED:" line: what's sent as why (stream())
 SCRIPT_PATH = "/worker/bouldermesh_worker.py"     # where the server serves it
 LINK_FILE = "link.json"     # in its settings folder, and given each job: {up, down}, bytes a second to and from the server
@@ -187,9 +188,13 @@ BOOT_GRACE = 300            # seconds after the computer starts in which a GPU's
 # texture test runs in the server's own image (x86-64 only), which has OpenMVS, and goes only to the machine it names
 CPU_TASKS = ("filter", "beta", "pack", "thumb", "bowl", "makers", "clean") + (("repack", "texturetest", "bake", "tiles") if platform.machine().lower() in ("x86_64", "amd64") else ())
 # what a machine that runs jobs without Docker takes (--native: an Apple Silicon Mac), unless --tasks says otherwise:
-# all but what needs CUDA (a capture's scenery, climbers' bodies, a board's holds in full detail) and the other COLMAP
-# (meshing photos with two to compare them), which it never takes
-NATIVE_NEVER = ("splat", "body", "abtest", "detail")
+# all but what needs CUDA (a capture's scenery, a board's holds in full detail) and the other COLMAP (meshing photos
+# with two to compare them), which it never takes. Climbers' bodies (SAM 3D Body, on the Mac's own GPU) it takes from
+# the version of the tools that has SAM's code (NATIVE_FROM), with NATIVE_BODY_GB of memory in all: the model is 2.8
+# GB of weights, in memory the GPU shares with everything else
+NATIVE_NEVER = ("splat", "abtest", "detail")
+NATIVE_FROM = {"body": 2}
+NATIVE_BODY_GB = 16
 NATIVE_TASKS = tuple(t for t in TASKS if t not in NATIVE_NEVER)
 NATIVE = False              # --native: jobs run here, so the memory free for them is this machine's own (mem_available_gb())
 TOOLS_FILE = "tools.json"   # in a tools folder: its version and platform, and how a job finds what's in it (the server's
@@ -297,6 +302,21 @@ def fence_profile(read: list, write: list) -> str:
 def fenced(cmd: list[str], read: list, write: list) -> list[str]:
     """cmd, run under fence_profile()."""
     return [SANDBOX_EXEC, "-p", fence_profile(read, write), *cmd]
+
+
+def mac_total_gb() -> float | None:
+    """All of a Mac's memory, in GB (sysctl hw.memsize); None if it won't say."""
+    try:
+        return int(subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True, timeout=30).stdout) / GB
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def native_tasks(tasks: tuple[str, ...], tools: int, memory_gb: float | None) -> tuple[str, ...]:
+    """Of the kinds of job a machine without Docker takes (tasks), those it can do now: with the newest version of the
+    tools it has (tools; 0 for none) and its memory in all. Bodies need NATIVE_FROM's version and NATIVE_BODY_GB."""
+    return tuple(t for t in tasks if NATIVE_FROM.get(t, 0) <= tools
+                 and (t != "body" or (memory_gb or 0) >= NATIVE_BODY_GB - .5))
 
 
 def mac_free_gb() -> float | None:
@@ -1448,6 +1468,7 @@ class Worker:
         self.native = native_platform() if getattr(args, "native", None) is not None else None
         self.tools_root = Path(args.native or self.settings / "tools").expanduser().resolve() if self.native else None
         self.tools = tools_here(self.tools_root, self.native) if self.native else {}
+        self.total_gb: float | None = None      # a Mac's memory in all, once asked (tasks_now())
         # a Mac's jobs are fenced off from the account's files (fence_profile()), unless BOULDERMESH_SANDBOX=0 says not
         self.fence = bool(self.native) and sys.platform == "darwin" and os.path.exists(SANDBOX_EXEC) \
             and os.environ.get("BOULDERMESH_SANDBOX") != "0"
@@ -1602,6 +1623,14 @@ class Worker:
                 left.append(old)    # in use, or gone already: tried again next time
         state.write_text(json.dumps(left))
 
+    def tasks_now(self) -> tuple[str, ...]:
+        """The kinds of job it takes now: without Docker, those the tools it has so far can do (native_tasks())."""
+        if not self.native:
+            return self.tasks
+        if self.total_gb is None:
+            self.total_gb = mac_total_gb() or 0.0
+        return native_tasks(self.tasks, max(self.tools, default=0), self.total_gb)
+
     def client(self) -> dict:
         if self.in_image:
             runs = f"in {self.in_image}"
@@ -1614,11 +1643,11 @@ class Worker:
             runs = f"docker {docker.stdout.strip()}"
         blocked = update_blocked(self.server.url)
         return {"version": VERSION, "client": f"{socket.gethostname()}: {runs}, script {VERSION}"
-                + ("" if self.tasks == TASKS else f"; takes {', '.join(self.tasks)} only")
+                + ("" if self.tasks_now() == TASKS else f"; takes {', '.join(self.tasks_now())} only")
                 + (f"; won't update itself: {blocked.split(',')[0]}" if blocked else "")
                 + ("" if getattr(self.args, "diagnostics", None) is not False else "; sends no diagnostics"),
                 "gpu": bool(self.gpu), "cpus": self.args.cpus, "gpu_name": self.watch.name if self.watch else None, "gpu_small": self.small_gpu,
-                "tasks": list(self.tasks), "gpu_info": self.gpu_info, **({"in_image": self.in_image} if self.in_image else {}),
+                "tasks": list(self.tasks_now()), "gpu_info": self.gpu_info, **({"in_image": self.in_image} if self.in_image else {}),
                 **({"native": {"platform": self.native, "tools": sorted(self.tools)}} if self.native else {})}
 
     # -- one job --------------------------------------------------------------------------------------------------------
@@ -1676,7 +1705,9 @@ class Worker:
             env = {**os.environ, "DATA_DIR": str(self.home / "data"), **({"GPU_LOCK": str(lock)} if self.gpu else {})}
             if self.native:     # and a home and temporary folder of its own, as a container's are: nothing of the account's
                 env = {**tools_env(tools, env), **({"BOULDERMESH_CPUS": f"{self.args.cpus:g}"} if self.args.cpus else {}),
-                       "HOME": str(self.home / "data" / "home"), "TMPDIR": str(work / "tmp"), "PYTHONNOUSERSITE": "1"}
+                       "HOME": str(self.home / "data" / "home"), "TMPDIR": str(work / "tmp"), "PYTHONNOUSERSITE": "1",
+                       # what torch can't do on a Mac's GPU yet, it does on the CPU instead of stopping the job
+                       "PYTORCH_ENABLE_MPS_FALLBACK": "1"}
                 for k in ("PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP"):
                     env.pop(k, None)
                 (self.home / "data" / "home").mkdir(exist_ok=True)
@@ -2151,7 +2182,7 @@ class Worker:
                 f"jobs run without Docker, with the tools in {self.tools_root}: "
                 + (", ".join(f"version {v}" for v in sorted(self.tools)) or "none yet, fetched when it starts") if self.native else
                 "Docker's images: " + (", ".join(f"{w} {free:.0f} GB free" for w, free in docker_free()) or "not known")))
-            log(f"it takes {', '.join(self.tasks)}, " + (f"with its GPU ({self.gpu_said})" if self.gpu_said else
+            log(f"it takes {', '.join(self.tasks_now())}, " + (f"with its GPU ({self.gpu_said})" if self.gpu_said else
                                                          "with its GPU" if self.gpu else "on the CPU"))
             st = autostart_state()
             offer, note = autostart_offer(st)
@@ -2164,7 +2195,7 @@ class Worker:
             raise SystemExit(f"not starting: {short}")
         blocked = update_blocked(self.server.url)
         log(f"working for {self.server.url}: {client['client']}" + (", with the GPU" if self.gpu else "" if self.native else ", without a GPU")
-            + ("" if self.tasks == TASKS else f", taking {', '.join(self.tasks)} only")
+            + ("" if self.tasks_now() == TASKS else f", taking {', '.join(self.tasks_now())} only")
             + (f", at most {self.args.cpus} cores" if self.args.cpus else "")
             + (f"; it doesn't update itself ({blocked})" if blocked else "; it updates itself when the server says to"))
         updates = not blocked and not self.args.once

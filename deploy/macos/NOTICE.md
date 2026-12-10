@@ -12,6 +12,8 @@ under its own licence:
 | Libraries those load (Ceres, Boost, OpenImageIO, CGAL, SuiteSparse, OpenMP's runtime and others), from Homebrew | `lib/` | each its own; Homebrew's formula for each names it |
 | Python, from python-build-standalone | `python/` | PSF licence |
 | Python packages (PyTorch, torchvision, NumPy, SciPy, OpenCV, Pillow, OpenCLIP, rtmlib, ONNX Runtime, VGGT, xatlas and what they need) | `python/lib/` | each its own, in its `*.dist-info` folder; VGGT's is in [its repository](https://github.com/facebookresearch/vggt) |
+| SAM 3D Body's code (Meta), without its weights | `sam-3d-body/` | SAM License (`sam-3d-body/LICENSE`) |
+| DINOv3's code (Meta), without its weights | `dinov3/` | DINOv3 License (`dinov3/LICENSE.md`) |
 | Node.js | `bin/node` | MIT, with others' parts (`node-LICENSE`) |
 | playwright-core, and the Chromium it downloads | `playwright-core/`, `ms-playwright/` | Apache 2.0; Chromium's BSD-style licence and its parts' |
 

@@ -25,7 +25,7 @@ from pathlib import Path
 # The tools' version: raised with any change to what deploy/macos/build-tools.sh builds that jobs depend on (a tool's
 # version or patches, a Python package they import), so that a Mac fetches the new build before taking jobs whose
 # code needs it. The build stamps it into tools.json, and names its release by it (macos-tools-v<N>).
-MAC_TOOLS = 1
+MAC_TOOLS = 2
 PLATFORM = "macos-arm64"
 FILE = "tools.json"
 PACKED = "bouldermesh-tools-{platform}-v{version}.tar.gz"     # the build's name, with its SHA-256 in <name>.sha256 beside it

@@ -42,9 +42,13 @@ ALSO = {"seen": ("body", "looking")}
 # is seen (the job fails instead), and bodies made on a GPU are made as before.
 # d9871ad9699e and 2d3df226633b are from before cores.py knew a Mac (Dec 9, 2026): memory free from vm_stat there, and
 # a limit on cores from BOULDERMESH_CPUS, which nothing sets on Linux, where both count as before.
+# 8393a480ad37 and 8f9a3ac347f3 are from before SAM 3D Body ran on a Mac's GPU (Dec 9, 2026): on another device than
+# CUDA it's loaded from a changed copy of its code, and held to a CUDA GPU's joints for its sample picture; on a CUDA
+# GPU it's loaded and called as before.
 SAME: dict[str, set[str]] = {"found": {"cc9d351d820d", "faf22e56310c", "8507d4dfa441"},
-                             "body": {"5489af37a00a", "30bf379c4864", "33f4985360c9", "c62e4b415e5e", "d9871ad9699e", "45d5e86493db"},
-                             "seen": {"@@FIRST@@", "21ae8d5e4a4e", "397410434c77", "411102ed66ef", "2d3df226633b"}}
+                             "body": {"5489af37a00a", "30bf379c4864", "33f4985360c9", "c62e4b415e5e", "d9871ad9699e", "45d5e86493db",
+                                      "8393a480ad37"},
+                             "seen": {"@@FIRST@@", "21ae8d5e4a4e", "397410434c77", "411102ed66ef", "2d3df226633b", "8f9a3ac347f3"}}
 _SKIP = ("ctx", "type_comment", "kind")
 
 

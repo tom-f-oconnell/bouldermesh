@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pathlib
 import tempfile
+import os
 import sys
 
 import numpy as np
@@ -432,6 +433,18 @@ try:
             raise AssertionError("SAM 3D Body on the CPU, with no GPU and nothing asking for it")
         except RuntimeError as e:
             assert "no CUDA GPU" in str(e), e
+        # a Mac's GPU, where there's no CUDA one (and BODY_MPS=0 leaves it out)
+        sys.modules["torch"] = types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda: False),
+                                                     backends=types.SimpleNamespace(mps=types.SimpleNamespace(is_available=lambda: True)))
+        assert body.sam_device() == "mps"
+        os.environ["BODY_MPS"] = "0"
+        try:
+            body.sam_device()
+            raise AssertionError("a Mac's GPU, though BODY_MPS=0")
+        except RuntimeError:
+            pass
+        finally:
+            del os.environ["BODY_MPS"]
 finally:
     if real_torch is None:
         sys.modules.pop("torch", None)

@@ -82,7 +82,7 @@ for module, name in codestamp.STEPS.values():
 # the costly steps' fingerprints as they stood at the last change to what they make: one that has moved made what's on
 # the server old (9dc4160's argument for meshclean._read_glb(), which every step reaches, set 2,384 videos' beta to be
 # found again at its deploy, Dec 8, 2026), so whoever moved it says here whether that was meant
-PINNED = {"found": "3ec11b79931f", "body": "8393a480ad37", "seen": "8f9a3ac347f3"}
+PINNED = {"found": "3ec11b79931f", "body": "7230ee8fa299", "seen": "8f7c53895317"}
 now = {"found": codestamp.of("found"), "body": codestamp.of("body"), "seen": codestamp.also("seen")}
 moved = {k: f"{PINNED[k]} -> {v}" for k, v in now.items() if v != PINNED[k]}
 assert not moved, (f"fingerprints moved: {moved}. If the change (yours, or another's uncommitted one in this checkout) can't change what that step "

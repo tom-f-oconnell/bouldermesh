@@ -175,6 +175,30 @@ print('numpy', numpy.__version__, 'opencv', cv2.__version__, 'torch', torch.__ve
     mark packages
 fi
 
+# ---- SAM 3D Body's code and DINOv3's, for climbers' bodies (backend/body.py): as the Dockerfile has them, at its
+# commits. Their weights aren't here: the server hands those to approved machines.
+SAM_COMMIT=b5c765a0d89d789985e186d396315e7590887b94
+DINOV3_COMMIT=6876159a11b4df116f30f667f8c9888617df0751
+if ! done_ body; then
+    say "SAM 3D Body's code"
+    pip pytorch-lightning==2.6.6 roma==1.8.0 timm==1.0.31 yacs==0.1.8 omegaconf==2.3.1 hydra-core==1.3.8 braceexpand==0.1.7 termcolor==3.3.0
+    rm -rf "$OUT/sam-3d-body" "$OUT/dinov3"
+    curl -fsSL "https://github.com/facebookresearch/sam-3d-body/archive/$SAM_COMMIT.tar.gz" | tar xz -C "$OUT"
+    mv "$OUT/sam-3d-body-$SAM_COMMIT" "$OUT/sam-3d-body"
+    curl -fsSL "https://github.com/facebookresearch/dinov3/archive/$DINOV3_COMMIT.tar.gz" | tar xz -C "$OUT"
+    mv "$OUT/dinov3-$DINOV3_COMMIT" "$OUT/dinov3"
+    test -f "$OUT/sam-3d-body/LICENSE" && test -f "$OUT/sam-3d-body/notebook/images/dancing.jpg" && test -f "$OUT/dinov3/hubconf.py"
+    # the packages above mustn't have replaced numpy or torch with others
+    "$PY" -c "import sys, numpy, torch
+assert numpy.__version__ == '$NUMPY' and torch.__version__.split('+')[0] == '$TORCH', (numpy.__version__, torch.__version__)
+sys.path.insert(0, '$OUT/sam-3d-body')
+from sam_3d_body import SAM3DBodyEstimator, load_sam_3d_body
+import scipy.optimize, scipy.spatial, scipy.spatial.transform
+torch.hub.load('$OUT/dinov3', 'dinov3_vits16', source='local', pretrained=False)
+print('SAM 3D Body and DINOv3 import')"
+    mark body
+fi
+
 # ---- COLMAP
 if ! done_ colmap; then
     say "COLMAP $COLMAP_TAG"
@@ -326,12 +350,13 @@ cat > "$OUT/tools.json" <<EOF
  "macos": "$MACOSX_DEPLOYMENT_TARGET",
  "path": ["bin", "python/bin"],
  "env": {"COLMAP4_BIN": "bin/colmap4", "OPENMVS_BIN": "bin", "PLAYWRIGHT_CORE": "playwright-core",
-         "PLAYWRIGHT_BROWSERS_PATH": "ms-playwright"},
+         "PLAYWRIGHT_BROWSERS_PATH": "ms-playwright", "SAM3D_CODE": "sam-3d-body", "DINOV3_CODE": "dinov3"},
  "built": {"commit": "$(git -C "$REPO" rev-parse HEAD 2> /dev/null || echo unknown)", "on": "macOS $(sw_vers -productVersion)",
            "colmap": "$COLMAP_TAG", "openmvs": "$OPENMVS_COMMIT", "vcpkg": "$VCPKG_COMMIT", "triplet": "$TRIPLET",
            "ceres": "$(brew list --versions ceres-solver | awk '{print $2}')",
            "ceres_suitesparse": $(has SUITESPARSE), "ceres_accelerate_sparse": $(has ACCELERATE_SPARSE),
            "torch": "$TORCH", "numpy": "$NUMPY", "playwright": "$PLAYWRIGHT",
+           "sam3d": "$SAM_COMMIT", "dinov3": "$DINOV3_COMMIT",
            "node": "$("$OUT/bin/node" --version)", "ffmpeg": "$(brew list --versions ffmpeg | awk '{print $2}')"}
 }
 EOF
