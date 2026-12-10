@@ -229,6 +229,11 @@ reach, places photos an earlier model has too, and never merges the two.
   286 and its left-out scene's 84 among them, and 8 that neither placed. Fitted surface to surface, the live mesh lies
   a median 3.4 mm from it (2 mm mid-face, about 1 cm at the thinly seen ends); no doubled surface. Its texturing took
   49.5 GB of memory (the live mesh's 28M faces are of the same order).
+- **Against the mesh of the other join** (the 370-photo one of the two models moved rigidly together, below): the
+  same on the close-ups, fewer holes on the whole face, the two surfaces a median 4-6 mm apart mid-face. At one far
+  end, on surface only the wide photos see, they're about 10 cm apart, and 1% apart in scale: the rigid join's scale
+  was loose by that much, where this one's comes from the shared photos' tracks in one adjustment. Which is nearer
+  the rock there wasn't measured. Taken in as https://boulderme.sh/m/765d64a6786a (Dec 9).
 - **Gates:** every photo of both in the result, 80% of their points left, photos' points within 1.3 times their error
   apart, no more photos left with few points, and the model's own check passing (unless the largest alone failed it).
   Refused, the two are tried as below, which on these would refuse them too.
