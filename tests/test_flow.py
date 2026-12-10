@@ -68,7 +68,8 @@ assert not bad, "refs in backend/flow.py that aren't in the code (renamed? updat
 print(f"{sum(1 for _ in refs())} refs OK")
 
 # ---- buttons and admin actions
-pages = {"admin": (ROOT / "frontend" / "admin.html").read_text(), "site": (ROOT / "frontend" / "index.html").read_text()}
+pages = {"admin": (ROOT / "frontend" / "admin.html").read_text(), "site": (ROOT / "frontend" / "index.html").read_text(),
+         "gym page": (ROOT / "frontend" / "gym.html").read_text(), "replica page": (ROOT / "frontend" / "replica.html").read_text()}
 server = (BACKEND / "server.py").read_text()
 start = server[server.index("def _start_work"):]
 actions = set(re.findall(r'"([a-z0-9-]+)": admin_[a-z_]+', start[:start.index("\ndef ", 10)]))

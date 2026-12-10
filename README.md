@@ -95,10 +95,16 @@ flowchart TB
     crop["Climber crop of uploaded videos"]
   end
   subgraph st_gym["Gyms"]
+    gymlook["Gym look-over (walls and holds)"]
+    boardlook["Board look-up"]
+    boardholds["Board holds identified"]
+    shapes["Hold shapes across gyms"]
+    replica["A climb set in a gym (replica)"]
     makers["Hold makers' catalogue"]
     detail["Hold close-up detail"]
   end
   intake --> filter
+  intake --> splat
   filter --> masks
   masks --> features
   features --> mapping
@@ -111,9 +117,11 @@ flowchart TB
   texture --> scale
   texture --> copies
   texture --> beta
+  texture --> splat
   lost --> cleanup
   cleanup --> copies
   cleanup --> bowl
+  cleanup --> gymlook
   scale --> facing
   scale --> retexture
   scale --> climbers
@@ -126,8 +134,18 @@ flowchart TB
   beta --> lines
   beta --> scale
   beta --> crop
+  beta --> replica
   lines --> bodies
   bodies --> effort
+  gymlook --> boardlook
+  gymlook --> shapes
+  gymlook --> detail
+  gymlook --> replica
+  boardlook --> boardholds
+  boardholds --> replica
+  boardholds --> detail
+  shapes --> makers
+  detail --> gymlook
   click intake href "https://github.com/tom-f-oconnell/bouldermesh#stage-in" "Harvest and uploads: its models and what starts it" _top
   click filter href "https://github.com/tom-f-oconnell/bouldermesh#stage-in" "Off-topic filter: its models and what starts it" _top
   click masks href "https://github.com/tom-f-oconnell/bouldermesh#stage-place" "People masks: its models and what starts it" _top
@@ -154,6 +172,11 @@ flowchart TB
   click bodies href "https://github.com/tom-f-oconnell/bouldermesh#stage-beta" "Climbers' bodies: its models and what starts it" _top
   click effort href "https://github.com/tom-f-oconnell/bouldermesh#stage-beta" "Muscles (effort): its models and what starts it" _top
   click crop href "https://github.com/tom-f-oconnell/bouldermesh#stage-beta" "Climber crop of uploaded videos: its models and what starts it" _top
+  click gymlook href "https://github.com/tom-f-oconnell/bouldermesh#stage-gym" "Gym look-over (walls and holds): its models and what starts it" _top
+  click boardlook href "https://github.com/tom-f-oconnell/bouldermesh#stage-gym" "Board look-up: its models and what starts it" _top
+  click boardholds href "https://github.com/tom-f-oconnell/bouldermesh#stage-gym" "Board holds identified: its models and what starts it" _top
+  click shapes href "https://github.com/tom-f-oconnell/bouldermesh#stage-gym" "Hold shapes across gyms: its models and what starts it" _top
+  click replica href "https://github.com/tom-f-oconnell/bouldermesh#stage-gym" "A climb set in a gym (replica): its models and what starts it" _top
   click makers href "https://github.com/tom-f-oconnell/bouldermesh#stage-gym" "Hold makers' catalogue: its models and what starts it" _top
   click detail href "https://github.com/tom-f-oconnell/bouldermesh#stage-gym" "Hold close-up detail: its models and what starts it" _top
 ```
@@ -179,14 +202,16 @@ flowchart TB
     filter_m1 --> filter_m2
   end
   masks["People masks (Placing the photos)"]
+  splat["Scenery splats (captures' walks) (What the viewer loads)"]
   intake --> filter
+  intake --> splat
   filter --> masks
   classDef ml fill:#e8e0f8,stroke:#7a5cc4,color:#1b1030
   classDef tool fill:#f4f4f4,stroke:#888,color:#1a1a1a
   classDef away fill:none,stroke:#888,stroke-dasharray:4 3
   class filter_m1 ml
   class intake_m0,filter_m0,filter_m2 tool
-  class masks away
+  class masks,splat away
 ```
 
 ```mermaid
@@ -295,7 +320,9 @@ flowchart TB
   scale["Size (scale) (Measuring it)"]
   copies["Viewing copies (What the viewer loads)"]
   bowl["Backdrop (What the viewer loads)"]
+  splat["Scenery splats (captures' walks) (What the viewer loads)"]
   beta["Beta (who climbed, where they held) (Beta and climbers)"]
+  gymlook["Gym look-over (walls and holds) (Gyms)"]
   mapping --> dense
   join --> dense
   dense --> texture
@@ -304,15 +331,17 @@ flowchart TB
   texture --> scale
   texture --> copies
   texture --> beta
+  texture --> splat
   lost --> cleanup
   cleanup --> copies
   cleanup --> bowl
+  cleanup --> gymlook
   classDef ml fill:#e8e0f8,stroke:#7a5cc4,color:#1b1030
   classDef tool fill:#f4f4f4,stroke:#888,color:#1a1a1a
   classDef away fill:none,stroke:#888,stroke-dasharray:4 3
   class texture_m0,texture_m1,texture_m2 ml
   class dense_m0,dense_m1,texture_m3,texture_m4 tool
-  class beta,bowl,copies,join,mapping,scale away
+  class beta,bowl,copies,gymlook,join,mapping,scale,splat away
 ```
 
 ```mermaid
@@ -414,13 +443,18 @@ flowchart TB
   end
   bowl["Backdrop · server or machine"]
   subgraph splat["Scenery splats (captures' walks) · machine"]
-    splat_m0["gsplat (Gaussian splats)"]
+    splat_m0["walk frames tied to the mesh's cameras (phone tracking)"]
+    splat_m1["gsplat (Gaussian splats)"]
+    splat_m0 --> splat_m1
   end
+  intake["Harvest and uploads (Photos and videos in)"]
   texture["Texture (first) (Making the mesh)"]
   cleanup["Cleanup (stray pieces) (Making the mesh)"]
   scale["Size (scale) (Measuring it)"]
   lines["Goes and climbs' lines (Beta and climbers)"]
+  intake --> splat
   texture --> copies
+  texture --> splat
   cleanup --> copies
   cleanup --> bowl
   scale --> retexture
@@ -434,8 +468,8 @@ flowchart TB
   classDef tool fill:#f4f4f4,stroke:#888,color:#1a1a1a
   classDef away fill:none,stroke:#888,stroke-dasharray:4 3
   class retexture_m0,retexture_m1,retexture_m2 ml
-  class retexture_m3,retexture_m4,repack_m0,copies_m0,thumb_m0,splat_m0 tool
-  class cleanup,lines,scale,texture away
+  class retexture_m3,retexture_m4,repack_m0,copies_m0,thumb_m0,splat_m0,splat_m1 tool
+  class cleanup,intake,lines,scale,texture away
 ```
 
 ```mermaid
@@ -510,11 +544,13 @@ flowchart TB
   texture["Texture (first) (Making the mesh)"]
   scale["Size (scale) (Measuring it)"]
   copies["Viewing copies (What the viewer loads)"]
+  replica["A climb set in a gym (replica) (Gyms)"]
   texture --> beta
   copies --> lines
   beta --> lines
   beta --> scale
   beta --> crop
+  beta --> replica
   lines --> bodies
   bodies --> effort
   classDef ml fill:#e8e0f8,stroke:#7a5cc4,color:#1b1030
@@ -522,7 +558,7 @@ flowchart TB
   classDef away fill:none,stroke:#888,stroke-dasharray:4 3
   class beta_m0,beta_m1,beta_m2,bodies_m0,bodies_m1 ml
   class beta_m3,bodies_m2 tool
-  class copies,scale,texture away
+  class copies,replica,scale,texture away
 ```
 
 ```mermaid
@@ -567,6 +603,25 @@ flowchart LR
 
 ```mermaid
 flowchart TB
+  subgraph gymlook["Gym look-over (walls and holds) · server (gyms' thread)"]
+    gymlook_m0["panels: the wall's flat planes"]
+    gymlook_m1["holds: what stands out from a panel"]
+    gymlook_m2["T-nuts and holds' bolt holes, in the photos"]
+    gymlook_m3["library: each hold matched to the gym's known ones, its model made from every sighting"]
+    gymlook_m0 --> gymlook_m1
+    gymlook_m1 --> gymlook_m2
+    gymlook_m1 --> gymlook_m3
+  end
+  subgraph boardlook["Board look-up · server (gyms' thread)"]
+    boardlook_m0["photos lined up with the boards' layouts (holds as spots, a lattice fitted)"]
+  end
+  boardholds["Board holds identified · server (gyms' thread)"]
+  shapes["Hold shapes across gyms · server (gyms' thread)"]
+  subgraph replica["A climb set in a gym (replica) · server"]
+    replica_m0["what a hand gets from each hold (rock and gym)"]
+    replica_m1["plan: which gym hold where, turned how (T-nuts if asked)"]
+    replica_m0 --> replica_m1
+  end
   subgraph makers["Hold makers' catalogue · server or machine"]
     makers_m0(["DINOv2 ViT-S/14"])
   end
@@ -577,22 +632,63 @@ flowchart TB
     detail_m0 --> detail_m2
     detail_m1 --> detail_m2
   end
+  cleanup["Cleanup (stray pieces) (Making the mesh)"]
+  beta["Beta (who climbed, where they held) (Beta and climbers)"]
+  cleanup --> gymlook
+  beta --> replica
+  gymlook --> boardlook
+  gymlook --> shapes
+  gymlook --> detail
+  gymlook --> replica
+  boardlook --> boardholds
+  boardholds --> replica
+  boardholds --> detail
+  shapes --> makers
+  detail --> gymlook
   classDef ml fill:#e8e0f8,stroke:#7a5cc4,color:#1b1030
   classDef tool fill:#f4f4f4,stroke:#888,color:#1a1a1a
   classDef away fill:none,stroke:#888,stroke-dasharray:4 3
   class makers_m0,detail_m0,detail_m1 ml
-  class detail_m2 tool
+  class gymlook_m0,gymlook_m1,gymlook_m2,gymlook_m3,boardlook_m0,replica_m0,replica_m1,detail_m2 tool
+  class beta,cleanup away
 ```
 
 ```mermaid
 flowchart LR
+  gymlook["Gym look-over (walls and holds)"]
+  gymlook_b0(["Merge / Leave out a sighting (gym page) · gym page"]) --> gymlook
+  gymlook_a0{{"a gym capture's mesh made"}} -.->|"after its cleanup"| gymlook
+  gymlook_a1{{"gyms.VERSION or holdlib.VERSION raised"}} -.->|"at start"| gymlook
+  gymlook_a2{{"a mesh of the gym deleted, or one it spoke for"}} -.->|"at once"| gymlook
+  gymlook_a3{{"its holds meshed in full detail"}} -.->|"after that"| gymlook
+  boardlook["Board look-up"]
+  boardlook_b0(["Confirm / Not a board (Indoor, Boards) · site"]) --> boardlook
+  boardlook_a0{{"a gym capture looked over"}} -.->|"after it"| boardlook
+  boardlook_a1{{"boards.look's version raised"}} -.->|"at start"| boardlook
+  boardholds["Board holds identified"]
+  boardholds_a0{{"a capture confirmed as a board"}} -.->|"at once"| boardholds
+  boardholds_a1{{"boardholds.VERSION raised"}} -.->|"at start"| boardholds
+  shapes["Hold shapes across gyms"]
+  shapes_a0{{"a library's holds changed"}} -.->|"after the gyms' other work"| shapes
+  replica["A climb set in a gym (replica)"]
+  replica_b0(["Set it (replica page, from a mesh card's gym button) · replica page"]) --> replica
   makers["Hold makers' catalogue"]
   makers_a0{{"gyms.maker_catalogue on"}} -.->|"daily"| makers
   detail["Hold close-up detail"]
   detail_a0{{"a board's joint mesh made"}} -.->|"after it"| detail
+  gymlook ==> boardlook
+  gymlook ==> shapes
+  gymlook ==> detail
+  gymlook ==> replica
+  boardlook ==> boardholds
+  boardholds ==> replica
+  boardholds ==> detail
+  shapes ==> makers
+  detail ==> gymlook
   classDef button fill:#dfeefa,stroke:#3a7bbf,color:#0d2238
   classDef event fill:#f2f2f2,stroke:#888,color:#1a1a1a
-  class makers_a0,detail_a0 event
+  class gymlook_b0,boardlook_b0,replica_b0 button
+  class gymlook_a0,gymlook_a1,gymlook_a2,gymlook_a3,boardlook_a0,boardlook_a1,boardholds_a0,boardholds_a1,shapes_a0,makers_a0,detail_a0 event
 ```
 
 <details>
@@ -696,7 +792,9 @@ flowchart TB
     end
     bowl["Backdrop · server or machine"]
     subgraph splat["Scenery splats (captures' walks) · machine"]
-      splat_m0["gsplat (Gaussian splats)"]
+      splat_m0["walk frames tied to the mesh's cameras (phone tracking)"]
+      splat_m1["gsplat (Gaussian splats)"]
+      splat_m0 --> splat_m1
     end
   end
   subgraph st_beta["Beta and climbers"]
@@ -723,6 +821,25 @@ flowchart TB
   end
   subgraph st_gym["Gyms"]
     direction TB
+    subgraph gymlook["Gym look-over (walls and holds) · server (gyms' thread)"]
+      gymlook_m0["panels: the wall's flat planes"]
+      gymlook_m1["holds: what stands out from a panel"]
+      gymlook_m2["T-nuts and holds' bolt holes, in the photos"]
+      gymlook_m3["library: each hold matched to the gym's known ones, its model made from every sighting"]
+      gymlook_m0 --> gymlook_m1
+      gymlook_m1 --> gymlook_m2
+      gymlook_m1 --> gymlook_m3
+    end
+    subgraph boardlook["Board look-up · server (gyms' thread)"]
+      boardlook_m0["photos lined up with the boards' layouts (holds as spots, a lattice fitted)"]
+    end
+    boardholds["Board holds identified · server (gyms' thread)"]
+    shapes["Hold shapes across gyms · server (gyms' thread)"]
+    subgraph replica["A climb set in a gym (replica) · server"]
+      replica_m0["what a hand gets from each hold (rock and gym)"]
+      replica_m1["plan: which gym hold where, turned how (T-nuts if asked)"]
+      replica_m0 --> replica_m1
+    end
     subgraph makers["Hold makers' catalogue · server or machine"]
       makers_m0(["DINOv2 ViT-S/14"])
     end
@@ -735,6 +852,7 @@ flowchart TB
     end
   end
   intake --> filter
+  intake --> splat
   filter --> masks
   masks --> features
   features --> mapping
@@ -747,9 +865,11 @@ flowchart TB
   texture --> scale
   texture --> copies
   texture --> beta
+  texture --> splat
   lost --> cleanup
   cleanup --> copies
   cleanup --> bowl
+  cleanup --> gymlook
   scale --> facing
   scale --> retexture
   scale --> climbers
@@ -762,12 +882,22 @@ flowchart TB
   beta --> lines
   beta --> scale
   beta --> crop
+  beta --> replica
   lines --> bodies
   bodies --> effort
+  gymlook --> boardlook
+  gymlook --> shapes
+  gymlook --> detail
+  gymlook --> replica
+  boardlook --> boardholds
+  boardholds --> replica
+  boardholds --> detail
+  shapes --> makers
+  detail --> gymlook
   classDef ml fill:#e8e0f8,stroke:#7a5cc4,color:#1b1030
   classDef tool fill:#f4f4f4,stroke:#888,color:#1a1a1a
   class filter_m1,masks_m0,mapping_m1,join_m1,texture_m0,texture_m1,texture_m2,scale_m0,scale_m1,scale_m2,facing_m0,retexture_m0,retexture_m1,retexture_m2,beta_m0,beta_m1,beta_m2,bodies_m0,bodies_m1,makers_m0,detail_m0,detail_m1 ml
-  class intake_m0,filter_m0,filter_m2,features_m0,features_m1,mapping_m0,join_m0,dense_m0,dense_m1,texture_m3,texture_m4,retexture_m3,retexture_m4,repack_m0,copies_m0,thumb_m0,splat_m0,beta_m3,bodies_m2,detail_m2 tool
+  class intake_m0,filter_m0,filter_m2,features_m0,features_m1,mapping_m0,join_m0,dense_m0,dense_m1,texture_m3,texture_m4,retexture_m3,retexture_m4,repack_m0,copies_m0,thumb_m0,splat_m0,splat_m1,beta_m3,bodies_m2,gymlook_m0,gymlook_m1,gymlook_m2,gymlook_m3,boardlook_m0,replica_m0,replica_m1,detail_m2 tool
 ```
 
 </details>
@@ -776,7 +906,7 @@ Where each runs (a machine: `remote_job.py --task ...`), and what it writes:
 
 | Step | Runs on | Writes |
 |---|---|---|
-| Harvest and uploads | server | `photos/ (project)`, `sources.json`, `diversity.json` |
+| Harvest and uploads | server | `photos/ (project)`, `sources.json`, `diversity.json`, `scenery/ (a capture's walk)` |
 | Off-topic filter | server or machine (`--task filter`) | `relevance.json`, `rejected/` |
 | People masks | server or machine (with meshing) | `masks/<photo>.png`, `masks/people.json` |
 | Features and matching | server or machine (with meshing) | `features.db.gz` |
@@ -802,6 +932,11 @@ Where each runs (a machine: `remote_job.py --task ...`), and what it writes:
 | Climbers' bodies | machine (`--task body`) | `body.json`, `body-<go>.json`, `sam-<go>.json.gz` |
 | Muscles (effort) | server | `effort/<go>.json` |
 | Climber crop of uploaded videos | server | (in its record) |
+| Gym look-over (walls and holds) | server (gyms' thread) | `gymholds.json`, `the gym's library and walls (gyms/<id>/)` |
+| Board look-up | server (gyms' thread) | `which board a capture is (boards' records)` |
+| Board holds identified | server (gyms' thread) | `the board's library (boards/<family>/)` |
+| Hold shapes across gyms | server (gyms' thread) | `shapes (gyms/)` |
+| A climb set in a gym (replica) | server | `the plan (gyms/<id>/replicas/)` |
 | Hold makers' catalogue | server or machine (`--task makers`) | `catalog.json`, `pieces.npz` |
 | Hold close-up detail | machine (`--task detail`) | `details/` |
 
