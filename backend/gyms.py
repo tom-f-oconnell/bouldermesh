@@ -1034,7 +1034,7 @@ def look_key(mesh_dir: Path, task: dict) -> str:
 def look_task(metres_per_unit: float, cams: list[dict], floors: bool = False, prior: list | None = None, untrusted: str | None = None,
               board: dict | None = None, details: list[dict] | None = None) -> tuple[dict, dict]:
     """look()'s arguments for a machine: (task.json's, with prior's panels and details' places, and the arrays of those,
-    for prior.npz). details: each {p, file}, the file a PLY its machine is sent as details/<its name>."""
+    for prior.npz). details: each {p, file}, the file a PLY its machine is sent as details/<its name> (look_from_task())."""
     import numpy as np
     arrays: dict = {}
     task = {"metres_per_unit": metres_per_unit, "cams": cams, "floors": bool(floors), "prior": _pack_panels(prior or [], "q", arrays),
@@ -1045,18 +1045,20 @@ def look_task(metres_per_unit: float, cams: list[dict], floors: bool = False, pr
 
 
 def look_from_task(job: Path, log=None) -> dict:
-    """look() on a machine, of job/mesh/ by job/task.json and job/prior.npz (look_task()), details from job/details/."""
+    """look() on a machine, of job/mesh/ by job/task.json and its prior.npz (look_task()), details from its details/: both
+    in job/mesh/LOOK_DIR, as the worker script takes only what's in the folders it knows."""
     import numpy as np
 
     import holddetail
     job = Path(job)
     task = json.loads((job / "task.json").read_text())
-    with np.load(job / "prior.npz", allow_pickle=False) as z:
+    sent = job / "mesh" / LOOK_DIR
+    with np.load(sent / "prior.npz", allow_pickle=False) as z:
         arrays = {k: z[k] for k in z.files}
     prior = _unpack_panels(task.get("prior") or [], "q", arrays)
     details = []
     for d in task.get("details") or []:
-        V, F = holddetail.read_ply(job / "details" / Path(d["file"]).name)
+        V, F = holddetail.read_ply(sent / "details" / Path(d["file"]).name)
         if len(F):
             details.append({"p": d["p"], "V": V, "F": F})
     return look(job / "mesh", task["metres_per_unit"], task["cams"], task.get("floors", False), prior or None, task.get("untrusted"),

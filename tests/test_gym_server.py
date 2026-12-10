@@ -712,7 +712,10 @@ try:
     assert server.make_gym("bbbb00000020") is False and server._gymlooks.empty(), "asked once"
     assert server.run_gym_look("bbbb00000020", *server._gymlook_wanted["bbbb00000020"]) is False
     assert sent[-1]["kind"] == "gymlook" and sent[-1]["version"] == server.GYMLOOK_SCRIPT and sent[-1]["mem_gb"] > 1 and sent[-1]["same"]
-    assert "mesh/mesh.glb" in sent[-1]["files"] and "prior.npz" in sent[-1]["files"], sent[-1]["files"]
+    assert "mesh/mesh.glb" in sent[-1]["files"] and f"mesh/{gyms.LOOK_DIR}/prior.npz" in sent[-1]["files"], sent[-1]["files"]
+    sys.path.insert(0, str(ROOT / "worker"))
+    import bouldermesh_worker  # noqa: E402
+    assert all(pathlib.Path(f).parts[0] in bouldermesh_worker.INPUTS for f in sent[-1]["files"]), "only what the worker script takes"
     assert (server.MESHES / "bbbb00000020" / gyms.LOOK_DIR / gyms.LOOK_JSON).is_file() and "looked over on a machine" in log_of("aaaa00000020")
     server._gymlook_wanted.pop("bbbb00000020")
     assert server.make_gym("bbbb00000020", force=True) is True

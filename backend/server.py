@@ -4839,9 +4839,10 @@ def run_gym_look(mid: str, key: str, task: dict, arrays: dict, details: list[Pat
     (DATA / "compute").mkdir(exist_ok=True)
     with tempfile.NamedTemporaryFile(prefix="bm-inputs-", suffix=".npz", dir=DATA / "compute", delete=False) as g:
         np.savez(g, **arrays)
-    files = {f"mesh/{glb.name}": glb, "prior.npz": Path(g.name),
+    sent = f"mesh/{gyms_mod.LOOK_DIR}"     # (the worker script takes only what's in the folders it knows: gyms.look_from_task())
+    files = {f"mesh/{glb.name}": glb, f"{sent}/prior.npz": Path(g.name),
              **{f"mesh/{f}": d / f for f in (meshclean.JSON_FILE, meshclean.FACES_FILE) if (d / f).is_file()},
-             **{f"details/{f.name}": f for f in details if f.is_file()}}
+             **{f"{sent}/details/{f.name}": f for f in details if f.is_file()}}
     args = {**task, "key": key}
     faces = meshclean.faces_in(glb)
     need = round((glb.stat().st_size + faces * (gyms_mod.LEAN_BYTES + 150)) * 1.3 / 2**30 + 1, 1)

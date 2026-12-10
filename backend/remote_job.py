@@ -28,8 +28,8 @@ task.json; out/ gets its whole log and the time each of its stages ended. Or emb
 stray pieces (meshclean.py), for one too big for the server's memory: mesh/ (its mesh.glb, and for a hand edit, its
 cleanup and edit.bin, a bit for each face, or stroke.json, the line drawn on a simplified copy) and task.json {op: clean,
 cut, hide or show}; out/ gets cleanup.json and cleanup_faces.bin. Or looking a gym capture's mesh over (gyms.look()),
-for one too big for the server's memory: mesh/ (its mesh.glb, and its cleanup), details/ (its holds meshed again in
-full detail, as PLYs), task.json and prior.npz (gyms.look_task()); out/ gets look.json and look.npz (gyms.pack_look()).
+for one too big for the server's memory: mesh/ (its mesh.glb, and its cleanup; in mesh/gymlook/, prior.npz and details/,
+its holds meshed again in full detail, as PLYs) and task.json (gyms.look_task()); out/ gets look.json and look.npz.
 
 usage: remote_job.py <job dir> [--task beta|scale|filter|splat|repack|pack|thumb|bowl|texture|body|texturetest|makers|bake|clean|gymlook]
        [--internet] [--gpu]

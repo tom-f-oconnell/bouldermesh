@@ -584,18 +584,18 @@ for x, y, z in zip(*(sorted(r["holds"], key=lambda r: r["p"]) for r in (whole, p
 # its walls and holds looked at on a machine (gyms.look_task(), remote_job.py --task gymlook: look_from_task(), pack_look()),
 # for a mesh too big for the server: the look-over of what came back (load_look(), run()'s looked) is the same as here
 job = tmp / "look-job"
-(job / "details").mkdir(parents=True)
 shutil.copytree(tmp / "coarse", job / "mesh")
+(job / "mesh" / gyms.LOOK_DIR / "details").mkdir(parents=True)
 files = []
 for k, dd in enumerate(details):
-    holddetail.write_ply(job / "details" / f"h{k}.ply", dd["V"], dd["F"])
-    files.append({"p": dd["p"], "file": job / "details" / f"h{k}.ply"})
+    holddetail.write_ply(job / "mesh" / gyms.LOOK_DIR / "details" / f"h{k}.ply", dd["V"], dd["F"])
+    files.append({"p": dd["p"], "file": job / "mesh" / gyms.LOOK_DIR / "details" / f"h{k}.ply"})
 lend = gymwall.panels(fine["V"] * kf, fine["F"], eyes=np.array([c["c"] for c in cc]))[0]
 task_, arrays_ = gyms.look_task(kf, front(fine), prior=lend, details=files)
 key_ = gyms.look_key(tmp / "coarse", task_)
 assert key_ == gyms.look_key(tmp / "coarse", json.loads(json.dumps(task_))) and key_ != gyms.look_key(tmp / "coarse", {**task_, "floors": True})
 (job / "task.json").write_text(json.dumps({**task_, "key": key_}))
-np.savez(job / "prior.npz", **arrays_)
+np.savez(job / "mesh" / gyms.LOOK_DIR / "prior.npz", **arrays_)
 gyms.pack_look(gyms.look_from_task(job), job / "out", key_)
 assert gyms.load_look(job / "out", "another") is None, "not of what it's asked of now"
 came = gyms.load_look(job / "out", key_)
