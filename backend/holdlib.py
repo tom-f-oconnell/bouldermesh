@@ -64,7 +64,7 @@ from pathlib import Path
 
 import gymwall
 
-VERSION = 9     # 2: the mesher's fill isn't counted as seen; 3: nor are the holes where nothing was meshed (gaps()); 4: sightings' pieces kept and merged; 5: slivers and swells aren't holds; 6: a bump stands out from the wall where it is (Level), each once across a fold, none cut short; 7: a hold's flat top isn't wall, nor is it cut from the next band of a wall that bows, and an entry an editor deleted stays what was deleted; 8: a board's bump with two of its grid's places on it is parted into as many holds, and the TB1's places between its grid's are sites; 9: a board's grid is bent to a mesh that bows
+VERSION = 10    # 10: a model's pieces apart from the hold, and what floats in front of it, left out (tidy()); 2: the mesher's fill isn't counted as seen; 3: nor are the holes where nothing was meshed (gaps()); 4: sightings' pieces kept and merged; 5: slivers and swells aren't holds; 6: a bump stands out from the wall where it is (Level), each once across a fold, none cut short; 7: a hold's flat top isn't wall, nor is it cut from the next band of a wall that bows, and an entry an editor deleted stays what was deleted; 8: a board's bump with two of its grid's places on it is parted into as many holds, and the TB1's places between its grid's are sites; 9: a board's grid is bent to a mesh that bows
 FILE = "library.json"
 WAS_KEPT = 12           # a hold's models before its present one kept (holds/was/<id>.<model_v>.glb), the latest this many
 CODE = os.environ.get("BOULDERMESH_COMMIT") or None    # the build this is (deploy/build.sh): kept with each entry and sighting it makes
@@ -73,6 +73,10 @@ H_MIN = 0.006           # a spot this far out from its panel is part of a hold: 
 PEAK_MIN = 0.010        # and a hold stands out at least this far somewhere
 SEED_M = 0.03           # a board's site is on a bump that stands PEAK_MIN out within this of it (a grid is fitted to a centimetre or two),
 PART_STEP = 0.002       # and a bump with two on it is parted by heights told this coarsely (_part())
+ABOVE_M = 0.01          # a model's face further out than its map's top by this floats in front of the hold (a person, another surface): not it
+APART_M = 0.003         # a piece of a model (its faces joined at a corner) this far from its biggest one is apart from it,
+APART_MOST = 0.25       # and left out if under this share of the model's area; one under SPECK is left out wherever it is
+SPECK = 0.02
 CUT_M = 0.003           # a hold's model is the faces with a corner this far out: the wall round and under it is left out
 AREA_MIN = 3e-4         # a hold's footprint, square metres: at least 3 square cm,
 AREA_MOST = 0.6         # and at most this: bigger is the building
@@ -1392,6 +1396,54 @@ def key(inst: dict) -> str:
     return f"{inst.get('mesh')}_{inst.get('hold')}"
 
 
+def tidy(V, F, top: float):
+    """Which of a hold model's faces (V, F: metres, standing out along z) are the hold: not those further out than its
+    map's top (ABOVE_M), nor the pieces apart from its biggest piece (APART_M, under APART_MOST of its area) or specks
+    (under SPECK). Pieces are told by where faces meet, not by shared vertices, as a textured mesh repeats a vertex at
+    each texture patch's edge. From the TB1 labels of Dec 10: 6 models had faces about a metre out (not one of the kept
+    ones had any), and the 18 said to be in "disconnected fragments" had pieces 4 to 22 mm off theirs. Returns a mask."""
+    import numpy as np
+    V, F = np.asarray(V, np.float64), np.asarray(F)
+    keep = V[F][:, :, 2].mean(axis=1) <= top + ABOVE_M
+    if not keep.any():
+        return keep
+    _, w = np.unique(np.round(V / 2e-4).astype(np.int64), axis=0, return_inverse=True)
+    w = np.asarray(w).ravel()
+    Fw = w[F[keep]]
+    n = int(w.max()) + 1
+    lab = np.arange(n)
+    edges = np.concatenate([Fw[:, [0, 1]], Fw[:, [1, 2]]])
+    while True:     # each vertex takes the least label of those it meets, then of its label's: till none changes
+        lo = np.minimum(lab[edges[:, 0]], lab[edges[:, 1]])
+        new = lab.copy()
+        np.minimum.at(new, edges[:, 0], lo)
+        np.minimum.at(new, edges[:, 1], lo)
+        new = new[new]
+        if np.array_equal(new, lab):
+            break
+        lab = new
+    fl = lab[Fw[:, 0]]
+    P = V[F[keep]]
+    A = np.linalg.norm(np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0]), axis=1) / 2
+    ids, inv = np.unique(fl, return_inverse=True)
+    area = np.bincount(inv, weights=A)
+    tot = max(float(area.sum()), 1e-12)
+    main = int(area.argmax())
+    if len(ids) > 1:
+        from scipy.spatial import cKDTree
+        tree = cKDTree(P[inv == main].reshape(-1, 3))
+        drop = np.zeros(len(ids), bool)
+        for k in range(len(ids)):
+            if k == main:
+                continue
+            share = area[k] / tot
+            if share < SPECK or (share < APART_MOST and tree.query(P[inv == k].reshape(-1, 3), distance_upper_bound=APART_M)[0].min() > APART_M):
+                drop[k] = True
+        sub = ~drop[inv]
+        keep[np.flatnonzero(keep)[~sub]] = False
+    return keep
+
+
 def was_path(lib_dir: Path, eid: str, model_v: int) -> Path:
     """Where a library entry's model before its present one, of that version (Library._keep_was()), is kept."""
     return Path(lib_dir) / "holds" / "was" / f"{eid}.{int(model_v)}.glb"
@@ -1607,6 +1659,12 @@ class Library:
     def _keep_model(self, e: dict, H, M, V, F, C, seen: float, source: dict, rough: float = 0.0, open_share: float = 0.0) -> None:
         import numpy as np
         (self.dir / "holds").mkdir(parents=True, exist_ok=True)
+        if len(F) and len(V):      # what isn't the hold left out (tidy()), and the vertices no face uses then
+            ok = tidy(V, F, float(np.asarray(H).max()) if np.size(H) else 0.0)
+            if ok.any() and not ok.all():
+                used, inv = np.unique(np.asarray(F)[ok].ravel(), return_inverse=True)
+                V, F = np.asarray(V)[used], inv.reshape(-1, 3)
+                C = None if C is None else np.asarray(C)[used]
         arrays = {"H": np.asarray(H, np.float32), "M": np.asarray(M, bool), "cell": np.float32(CELL), "V": np.asarray(V, np.float32), "F": np.asarray(F, np.int32)}
         if C is not None:
             arrays["C"] = np.asarray(C, np.uint8)
