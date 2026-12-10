@@ -107,6 +107,7 @@ flowchart TB
   intake --> splat
   filter --> masks
   masks --> features
+  masks --> splat
   features --> mapping
   mapping --> join
   mapping --> dense
@@ -257,8 +258,10 @@ flowchart TB
   end
   filter["Off-topic filter (Photos and videos in)"]
   dense["Depth maps and mesh (Making the mesh)"]
+  splat["Scenery splats (captures' walks) (What the viewer loads)"]
   filter --> masks
   masks --> features
+  masks --> splat
   features --> mapping
   mapping --> join
   mapping --> dense
@@ -268,7 +271,7 @@ flowchart TB
   classDef away fill:none,stroke:#888,stroke-dasharray:4 3
   class masks_m0,mapping_m1,join_m1 ml
   class features_m0,features_m1,mapping_m0,join_m0 tool
-  class dense,filter away
+  class dense,filter,splat away
 ```
 
 ```mermaid
@@ -444,15 +447,19 @@ flowchart TB
   bowl["Backdrop · server or machine"]
   subgraph splat["Scenery splats (captures' walks) · machine"]
     splat_m0["walk frames tied to the mesh's cameras (phone tracking)"]
-    splat_m1["gsplat (Gaussian splats)"]
+    splat_m1(["walk frames' people masks: DeepLabV3 MobileNetV3 (the photos have theirs)"])
+    splat_m2["gsplat (Gaussian splats)"]
     splat_m0 --> splat_m1
+    splat_m1 --> splat_m2
   end
   intake["Harvest and uploads (Photos and videos in)"]
+  masks["People masks (Placing the photos)"]
   texture["Texture (first) (Making the mesh)"]
   cleanup["Cleanup (stray pieces) (Making the mesh)"]
   scale["Size (scale) (Measuring it)"]
   lines["Goes and climbs' lines (Beta and climbers)"]
   intake --> splat
+  masks --> splat
   texture --> copies
   texture --> splat
   cleanup --> copies
@@ -467,9 +474,9 @@ flowchart TB
   classDef ml fill:#e8e0f8,stroke:#7a5cc4,color:#1b1030
   classDef tool fill:#f4f4f4,stroke:#888,color:#1a1a1a
   classDef away fill:none,stroke:#888,stroke-dasharray:4 3
-  class retexture_m0,retexture_m1,retexture_m2 ml
-  class retexture_m3,retexture_m4,repack_m0,copies_m0,thumb_m0,splat_m0,splat_m1 tool
-  class cleanup,intake,lines,scale,texture away
+  class retexture_m0,retexture_m1,retexture_m2,splat_m1 ml
+  class retexture_m3,retexture_m4,repack_m0,copies_m0,thumb_m0,splat_m0,splat_m2 tool
+  class cleanup,intake,lines,masks,scale,texture away
 ```
 
 ```mermaid
@@ -793,8 +800,10 @@ flowchart TB
     bowl["Backdrop · server or machine"]
     subgraph splat["Scenery splats (captures' walks) · machine"]
       splat_m0["walk frames tied to the mesh's cameras (phone tracking)"]
-      splat_m1["gsplat (Gaussian splats)"]
+      splat_m1(["walk frames' people masks: DeepLabV3 MobileNetV3 (the photos have theirs)"])
+      splat_m2["gsplat (Gaussian splats)"]
       splat_m0 --> splat_m1
+      splat_m1 --> splat_m2
     end
   end
   subgraph st_beta["Beta and climbers"]
@@ -855,6 +864,7 @@ flowchart TB
   intake --> splat
   filter --> masks
   masks --> features
+  masks --> splat
   features --> mapping
   mapping --> join
   mapping --> dense
@@ -896,8 +906,8 @@ flowchart TB
   detail --> gymlook
   classDef ml fill:#e8e0f8,stroke:#7a5cc4,color:#1b1030
   classDef tool fill:#f4f4f4,stroke:#888,color:#1a1a1a
-  class filter_m1,masks_m0,mapping_m1,join_m1,texture_m0,texture_m1,texture_m2,scale_m0,scale_m1,scale_m2,facing_m0,retexture_m0,retexture_m1,retexture_m2,beta_m0,beta_m1,beta_m2,bodies_m0,bodies_m1,makers_m0,detail_m0,detail_m1 ml
-  class intake_m0,filter_m0,filter_m2,features_m0,features_m1,mapping_m0,join_m0,dense_m0,dense_m1,texture_m3,texture_m4,retexture_m3,retexture_m4,repack_m0,copies_m0,thumb_m0,splat_m0,splat_m1,beta_m3,bodies_m2,gymlook_m0,gymlook_m1,gymlook_m2,gymlook_m3,boardlook_m0,replica_m0,replica_m1,detail_m2 tool
+  class filter_m1,masks_m0,mapping_m1,join_m1,texture_m0,texture_m1,texture_m2,scale_m0,scale_m1,scale_m2,facing_m0,retexture_m0,retexture_m1,retexture_m2,splat_m1,beta_m0,beta_m1,beta_m2,bodies_m0,bodies_m1,makers_m0,detail_m0,detail_m1 ml
+  class intake_m0,filter_m0,filter_m2,features_m0,features_m1,mapping_m0,join_m0,dense_m0,dense_m1,texture_m3,texture_m4,retexture_m3,retexture_m4,repack_m0,copies_m0,thumb_m0,splat_m0,splat_m2,beta_m3,bodies_m2,gymlook_m0,gymlook_m1,gymlook_m2,gymlook_m3,boardlook_m0,replica_m0,replica_m1,detail_m2 tool
 ```
 
 </details>
@@ -1861,7 +1871,9 @@ as it needs CUDA builds of torch and [gsplat](https://github.com/nerfstudio-proj
 "Scenes around meshes". A splat is learnt from all of a mesh's photos, so it's shown only where the site shows all its textures.
 A capture from the phone apps can walk round the rock for its scenery (the capture screen's *Scenery*): its frames
 are fitted as a splat on a machine with a GPU once the capture's mesh is made, with a panorama of what's far off from
-the turn the capture starts with, and shown whatever the texture setting, as they're the capture's own photos.
+the turn the capture starts with, and shown whatever the texture setting, as they're the capture's own photos. People
+are left out of the fit as they are out of the mesh: the capture's photos by their people masks, and the walk's frames
+by the same masker, run on them as they're fitted (since Dec 10, 2026; those fitted before are fitted again).
 
 The climbs list hides climbs without meshes until that box is unticked. Under *More options*, it can show only climbs
 whose coordinates look wrong, or pick out those with more than one mesh (their own, pools of them with others, and their

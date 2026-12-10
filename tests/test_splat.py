@@ -274,6 +274,23 @@ with tempfile.TemporaryDirectory() as td:
         cv2.imwrite(str(proj / "photos" / c["name"]), np.full((480, 640, 3), 50, np.uint8))
     read = splat.task_views(proj, task, max_side=320)
     assert len(read) == 10 and read[0]["image"].shape == (240, 320, 3) and np.isclose(read[0]["K"][0, 0], 250.0)
+    # a walk's frames, which have no masks of their own, are masked for people as they're read; the photos keep theirs
+    real_mask, asked = splat._walk_mask, []
+
+    def half(path):
+        asked.append(path.parent.name)
+        m = np.full((480, 640), 255, np.uint8)
+        m[:, :320] = 0
+        return m
+    try:
+        splat._walk_mask = half
+        read = splat.task_views(proj, task, max_side=320)
+    finally:
+        splat._walk_mask = real_mask
+    walk = [v for v in read if v["kind"] != "photo"]
+    assert walk and set(asked) == {"scenery"} and len(asked) == len(walk), asked
+    assert all(not v["valid"][:, :150].any() and v["valid"][:, 170:].all() for v in walk)
+    assert all(v["valid"].all() for v in read if v["kind"] == "photo")
     try:
         (proj / "capture.json").write_text(json.dumps({"v": 4, "shots": shots, "scenery": []}))
         splat.capture_task(mesh, proj)

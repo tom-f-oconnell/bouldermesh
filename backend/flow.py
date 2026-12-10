@@ -115,7 +115,7 @@ STEPS = [
 
     # ---- placing the photos
     Step("masks", "People masks", "place", ["occlusion.write_masks"], "server or machine (with meshing)",
-         [DEEPLAB], feeds=["features"], writes=["masks/<photo>.png", "masks/people.json"]),
+         [DEEPLAB], feeds=["features", "splat"], writes=["masks/<photo>.png", "masks/people.json"]),
     Step("features", "Features and matching", "place", ["pipeline._match_near"], "server or machine (with meshing)",
          [Model("COLMAP SIFT (GPU or CPU)", "pipeline.AFFINE_SIFT", tool=True), Model("COLMAP matcher (all pairs, or near pairs)", "pipeline._match_near", tool=True)],
          feeds=["mapping"], writes=["features.db.gz"], in_turn=True),
@@ -200,6 +200,7 @@ STEPS = [
          again=[Again("a new mesh", "server.queue_bowl", "soon"), Again("bowl.VERSION raised", "bowl.VERSION", "3 min after start")]),
     Step("splat", "Scenery splats (captures' walks)", "view", ["server.run_scenery", "splat.capture_task", "splat.fit_capture"], "machine",
          [Model("walk frames tied to the mesh's cameras (phone tracking)", "splat.capture_task", tool=True),
+          Model("walk frames' people masks: DeepLabV3 MobileNetV3 (the photos have theirs)", "splat._walk_mask"),
           Model("gsplat (Gaussian splats)", "splat.fit_capture", tool=True)], in_turn=True, writes=["scene.splat", "scene.json"], tasks=["splat"],
          again=[Again("a capture with a scenery walk", "server.queue_scenery", "after meshing"),
                 Again("asked for a mesh (admin action scenery-fit)", "server.admin_scenery_fit", "ahead of the queue")]),

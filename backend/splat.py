@@ -54,8 +54,9 @@ MIN_OPACITY = 0.02
 MAX_SPLATS = 400_000    # about 13 MB
 MAX_SIDE = 1000         # photos are fitted at most this many pixels across
 SHELL = 5.0             # far points start on a sphere this many times the scene's radius out
-FIT_VERSION = 2         # raised when a capture's fit would come out otherwise: older ones are fitted again (2: frames
-                        # get SCENERY_SHARE of the steps, every HOLD_EVERY-th walk frame scores the fit, loose spells left out)
+FIT_VERSION = 3         # raised when a capture's fit would come out otherwise: older ones are fitted again (2: frames
+                        # get SCENERY_SHARE of the steps, every HOLD_EVERY-th walk frame scores the fit, loose spells left out;
+                        # 3: people masked in the walk's frames too, as they were only in the capture's photos)
 SCENERY_SHARE = 0.7     # of the steps, on the capture's own frames of its scenery rather than its photos of the rock (whose
                         # part of the splat is dropped): with views drawn evenly, the Crack's 173 frames among 907 photos had 16%
                         # (Dec 6, 2026: 70% fitted its held-back frames 1 dB better)
@@ -584,6 +585,16 @@ def capture_task(mesh_dir: Path, project_dir: Path) -> dict:
             "frames": len(scenery), "placed": sum(1 for v in views if v["kind"] != "photo")}
 
 
+def _walk_mask(path: Path):
+    """A walk frame's people mask, as the project's masks are (0 where a person is, 255 elsewhere), by the masker the
+    pipeline uses (occlusion.py); None where it isn't installed (a test's)."""
+    import numpy as np
+    import occlusion
+    if not occlusion.available():
+        return None
+    return np.where(occlusion.person_mask(path, lambda s: None), 0, 255).astype(np.uint8)
+
+
 def task_views(job: Path, task: dict, max_side: int = MAX_SIDE) -> list[dict]:
     """capture_task()'s views, read from a job's folders and shrunk to fit: as views() gives them."""
     import cv2
@@ -603,6 +614,8 @@ def task_views(job: Path, task: dict, max_side: int = MAX_SIDE) -> list[dict]:
         valid = np.ones(img.shape[:2], np.uint8)
         mask = job / "masks" / f"{v['name']}.png"
         m = cv2.imread(str(mask), cv2.IMREAD_GRAYSCALE | cv2.IMREAD_IGNORE_ORIENTATION) if mask.is_file() else None
+        if m is None and v["folder"] == "scenery":      # a walk's frames have no masks of their own: the people in them
+            m = _walk_mask(job / v["folder"] / v["name"])
         if m is not None:
             valid = (cv2.resize(m, (img.shape[1], img.shape[0]), interpolation=cv2.INTER_NEAREST) > 127).astype(np.uint8)
         scale = min(1.0, max_side / max(img.shape[:2]))
