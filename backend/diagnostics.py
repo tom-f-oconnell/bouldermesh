@@ -15,6 +15,7 @@ import resource
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 import traceback
@@ -162,6 +163,22 @@ def machine_state(data_dir: Path | str = "/data") -> str:
     return "; ".join(parts)
 
 
+def memory_used(pid: int) -> int:
+    """Bytes of memory a process has used at most (Linux: its VmHWM), or on a Mac, which has no /proc, what it holds
+    now (ps's rss: sampled, so a peak between two looks is missed, and memory its GPU work holds isn't in it); 0 where
+    neither says. Until Dec 9, 2026 a Mac's tools had no peak recorded at all."""
+    try:
+        if sys.platform == "darwin":
+            out = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True, timeout=10).stdout
+            return int(out.split()[0]) * 1024
+        for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+            if line.startswith("VmHWM:"):
+                return int(line.split()[1]) * 1024
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        pass
+    return 0
+
+
 class ToolWatch:
     """Keeps an eye on a running tool and on the machine's memory, from its own thread."""
 
@@ -192,12 +209,7 @@ class ToolWatch:
             self.total = mem["MemTotal"]
             if self.lowest is None or mem["MemAvailable"] < self.lowest[0]:
                 self.lowest = (mem["MemAvailable"], mem["SwapFree"], time.monotonic())
-        try:
-            for line in Path(f"/proc/{self.pid}/status").read_text().splitlines():
-                if line.startswith("VmHWM:"):
-                    self.peak = max(self.peak, int(line.split()[1]) * 1024)
-        except (OSError, ValueError, IndexError):
-            pass
+        self.peak = max(self.peak, memory_used(self.pid))
 
     def _loop(self) -> None:
         while not self._done.wait(SAMPLE_SECONDS):

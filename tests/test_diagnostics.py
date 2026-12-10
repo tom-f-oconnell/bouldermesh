@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import types
 import pathlib
 import shutil
 import signal
@@ -99,6 +100,18 @@ except ToolFailed as e:
 print("real tools OK")
 
 # ---- running out of memory, as a watchdog sees it
+# a process's memory: its high-water mark here, and on a Mac what ps says it holds now (no /proc there)
+assert diagnostics.memory_used(os.getpid()) > 2**20 and diagnostics.memory_used(2**22 + 12345) == 0
+import subprocess  # noqa: E402
+real_platform, real_run = sys.platform, subprocess.run
+try:
+    sys.platform = "darwin"
+    subprocess.run = lambda cmd, **kw: types.SimpleNamespace(stdout=" 204800\n" if cmd[:3] == ["ps", "-o", "rss="] else "")
+    assert diagnostics.memory_used(1) == 204800 * 1024
+    subprocess.run = lambda cmd, **kw: types.SimpleNamespace(stdout="")    # the process has ended
+    assert diagnostics.memory_used(1) == 0
+finally:
+    sys.platform, subprocess.run = real_platform, real_run
 watch = diagnostics.ToolWatch(os.getpid())
 watch.stop()
 watch.lowest = (2 * diagnostics.GB, 0, watch.started)
