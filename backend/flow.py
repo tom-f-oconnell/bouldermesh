@@ -388,17 +388,17 @@ def table() -> str:
 def render() -> str:
     """README.md's part made from STEPS, between BEGIN and END."""
     jump = " · ".join(f"[{title}](#{stage_anchor(stage)})" for stage, title in STAGES.items())
-    parts = [BEGIN, "", "In short (a step's box links to its stage below):", "", "```mermaid", summary(), "```", "",
+    parts = [BEGIN, "", '<a name="flow-summary"></a>', "", "In short (a step's box links to its stage below):", "", "```mermaid", summary(), "```", "",
              f"Stages: {jump}", "",
              "Each stage: first its steps with their models inside (purple: learned models; grey "
              "boxes: tools and checks without one; dashed: other stages' steps), the arrows inside a step the order its "
              "models run in (\"else\": only where the one before fell short); then what starts each step (blue: buttons "
              "and settings, on the admin page or the site; grey: what starts it again, dashed, with when).", ""]
     for stage, title in STAGES.items():
-        parts += [f'<a name="{stage_anchor(stage)}"></a>', "", f"**{title}**", "",
+        parts += [f'<a name="{stage_anchor(stage)}"></a>', "", f"**{title}** · [↑ back to the summary](#flow-summary)", "",
                   "```mermaid", stage_models(stage), "```", "", "```mermaid", starts(stage), "```", ""]
-    parts += ["<details>", "<summary><b>Everything in one diagram</b></summary>", "", "```mermaid", overview(), "```",
-              "", "</details>", ""]
+    parts += ["<details>", "<summary><b>Everything in one diagram</b></summary>", "", "[↑ back to the summary](#flow-summary)",
+              "", "```mermaid", overview(), "```", "", "</details>", ""]
     parts += ["Where each runs (a machine: `remote_job.py --task ...`), and what it writes:", "", table(), "", END]
     return "\n".join(parts)
 

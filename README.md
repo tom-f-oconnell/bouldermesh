@@ -50,6 +50,8 @@ against the code (every function, button, action and machine task it names, and 
 
 <!-- flow: made by backend/flow.py from its STEPS; edit there, then: python3 backend/flow.py --write -->
 
+<a name="flow-summary"></a>
+
 In short (a step's box links to its stage below):
 
 ```mermaid
@@ -162,7 +164,7 @@ Each stage: first its steps with their models inside (purple: learned models; gr
 
 <a name="stage-in"></a>
 
-**Photos and videos in**
+**Photos and videos in** · [↑ back to the summary](#flow-summary)
 
 ```mermaid
 flowchart TB
@@ -206,7 +208,7 @@ flowchart LR
 
 <a name="stage-place"></a>
 
-**Placing the photos**
+**Placing the photos** · [↑ back to the summary](#flow-summary)
 
 ```mermaid
 flowchart TB
@@ -266,7 +268,7 @@ flowchart LR
 
 <a name="stage-mesh"></a>
 
-**Making the mesh**
+**Making the mesh** · [↑ back to the summary](#flow-summary)
 
 ```mermaid
 flowchart TB
@@ -334,7 +336,7 @@ flowchart LR
 
 <a name="stage-measure"></a>
 
-**Measuring it**
+**Measuring it** · [↑ back to the summary](#flow-summary)
 
 ```mermaid
 flowchart TB
@@ -384,7 +386,7 @@ flowchart LR
 
 <a name="stage-view"></a>
 
-**What the viewer loads**
+**What the viewer loads** · [↑ back to the summary](#flow-summary)
 
 ```mermaid
 flowchart TB
@@ -482,7 +484,7 @@ flowchart LR
 
 <a name="stage-beta"></a>
 
-**Beta and climbers**
+**Beta and climbers** · [↑ back to the summary](#flow-summary)
 
 ```mermaid
 flowchart TB
@@ -561,7 +563,7 @@ flowchart LR
 
 <a name="stage-gym"></a>
 
-**Gyms**
+**Gyms** · [↑ back to the summary](#flow-summary)
 
 ```mermaid
 flowchart TB
@@ -595,6 +597,8 @@ flowchart LR
 
 <details>
 <summary><b>Everything in one diagram</b></summary>
+
+[↑ back to the summary](#flow-summary)
 
 ```mermaid
 flowchart TB
