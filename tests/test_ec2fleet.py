@@ -452,4 +452,35 @@ assert ec2.instances["i-stray"]["State"]["Name"] == "terminated" and not fleet.r
 assert any("taken on" in t[0] for t in told) and any("neither it nor its machine" in t[1] for t in told), told
 fleet.stop("i-orphan")
 print("instances started as the server stopped OK")
+
+# --- one with no job for IDLE_END, and none waiting that it could take: ended; one with work waiting for it: kept ----
+idle = fleet.start("g4dn.xlarge")
+fleet.sweep()
+assert not fleet.row(idle["instance_id"])["ended"], "just started: booting"
+fleet.q("UPDATE ec2 SET started=? WHERE instance_id=?", time.time() - ec2fleet.BOOT_GRACE - ec2fleet.IDLE_END - 60, idle["instance_id"])
+fleet.sweep()
+assert not fleet.row(idle["instance_id"])["ended"], "not idle from before the server started"
+fleet._up = 0
+waiting = pullwork.Job(id="jobidle", label="climb", input=TMP / "jobs" / "jobidle.tar", size=0, internet=False, image="x")
+waiting.state, waiting.created = "queued", time.time() - 600
+with board.cond:
+    board.jobs[waiting.id] = waiting
+fleet.sweep()
+assert not fleet.row(idle["instance_id"])["ended"], "work waiting it could take"
+board.paused = True
+with board.cond:
+    del board.jobs[waiting.id]
+fleet.sweep()
+assert not fleet.row(idle["instance_id"])["ended"], "not while the board is paused"
+board.paused = False
+board.q("INSERT INTO machine_jobs(id, task, machine_id, created, taken, ended, outcome) VALUES('jobidle2','beta',?,?,?,?,'done')",
+        idle["machine_id"], time.time() - 700, time.time() - 650, time.time() - 600)
+fleet.sweep()
+assert not fleet.row(idle["instance_id"])["ended"], "a job done 10 min ago"
+board.q("UPDATE machine_jobs SET ended=? WHERE id='jobidle2'", time.time() - ec2fleet.IDLE_END - 60)
+fleet.sweep()
+got = fleet.row(idle["instance_id"])
+assert got["ended"] and "no work for it" in got["ended_why"] and ec2.instances[idle["instance_id"]]["State"]["Name"] == "terminated", got
+assert board.get(idle["machine_id"])["revoked"], "its token revoked"
+print("idle ones ended OK")
 print("ALL EC2 FLEET TESTS PASSED")

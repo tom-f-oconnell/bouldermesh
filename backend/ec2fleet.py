@@ -4,8 +4,10 @@ With machines that connect here (compute.provider "pull"), the admin page can al
 default, or one without (as a big-memory r6i for texture tests), which takes only the jobs machines without a GPU take.
 It runs the worker script with a token of its own, so it works like any other machine there, alongside the rest, or it
 can be kept for some kinds of job only from the start (pullwork.Board.reserve()). Nothing
-starts or ends one by itself. It runs until it's ended from the admin page, either at once (its climb goes back to
-wait for another machine) or once its climb is done (it's given no new one meanwhile).
+starts one by itself (but a spot one's replacement, below). It runs until it's ended from the admin page, either at once
+(its climb goes back to wait for another machine) or once its climb is done (it's given no new one meanwhile), or until
+it has had no job for IDLE_END with none waiting that it could take: as AWS bills by the second, a machine is cheaper
+ended and started again by hand than kept idle (the three c6a.4xlarge of Dec 5-6, 2026 were busy a third of the time).
 
 AWS can still end one itself, as when it takes back a spot instance. That's noticed within a minute: its token is
 revoked, and you're told. A spot instance AWS ended is started again (the same type, kept for the same work) while there's
@@ -52,6 +54,8 @@ QUOTAS = {("Standard", True): ("compute.aws.quota_standard_spot", "L-34B43A08"),
 SIZES = {"medium": 1, "large": 2, "xlarge": 4, "metal": 0}  # vCPUs by size; "<n>xlarge" is 4n
 DISK_RATE = 0.08 / 730      # dollars a GB-hour of gp3 (us-east-1's $0.08 a GB-month; a little more in some regions)
 ADDRESS_RATE = 0.005        # dollars an hour for its public IPv4 address
+IDLE_END = 1800             # seconds with no job and none waiting that it could take, after which one is ended
+BOOT_GRACE = 1200           # seconds a new one has to boot and fetch its image before it counts as idle (a g4dn: ~10 min)
 SPOT_EVERY = 3600           # seconds between looking up a spot instance's price again
 MIN_HOURS = 1               # a new instance needs this many hours of itself left in the balance
 WARN = 0.2                  # you're told when this share of the balance after the last top-up is left
@@ -90,6 +94,7 @@ class Fleet:
             {**self.settings(), "compute.aws.region": "us-east-1"} if service == "pricing" else self.settings(), self.creds(), service))
         self.lock = threading.RLock()
         self._prices: dict[tuple[str, str], float] = {}     # on-demand prices found, by (type, region)
+        self._up = time.time()      # none counts as idle from before this: the board's jobs are reloaded after a restart
         db_path.parent.mkdir(parents=True, exist_ok=True)
         with self.db() as con:
             con.execute("""CREATE TABLE IF NOT EXISTS ec2(instance_id TEXT PRIMARY KEY, machine_id TEXT, name TEXT,
@@ -336,8 +341,27 @@ systemctl enable --now bouldermesh-worker
                         "balance": f"as the {self.KIND} balance ran out",
                         "image": "as a newer image was deployed"}.get(r["stop_why"], "as asked"))
         live = [r for r in live if not self.row(r["instance_id"])["ended"]]
+        for r in [r for r in live if not r["stop_after_job"]]:
+            if self._idle(r):
+                self._end(r, f"ended after {IDLE_END // 60} min with no work for it")
+        live = [r for r in live if not self.row(r["instance_id"])["ended"]]
         if live:
             self._refresh(live)
+
+    def _idle(self, r: dict) -> bool:
+        """Whether one has had no job for IDLE_END (since its boot, its last job, or this server's start), and none is
+        waiting that it could take. Not while the board is paused (a deploy waiting), whose work is only held back."""
+        mid = r["machine_id"]
+        if self.board.paused or self.board.busy(mid):
+            return False
+        last = (self.board.q("SELECT MAX(ended) AS t FROM machine_jobs WHERE machine_id=?", mid, one=True) or {}).get("t") or 0
+        if time.time() - max(r["started"] + BOOT_GRACE, last, self._up) < IDLE_END:
+            return False
+        return not self.board.waiting_for(self.gpu_of(r), self._kept(r), {mid})
+
+    def gpu_of(self, r: dict) -> bool:
+        """Whether an instance has a GPU."""
+        return has_gpu(r["instance_type"])
 
     def _refresh(self, live: list[dict]) -> None:
         """Notice those AWS ended itself, and each one's state, address and (hourly, for spot) price."""

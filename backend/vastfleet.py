@@ -250,6 +250,9 @@ while true; do python3 w.py {args}; sleep 30; done"""
             f"{found}; it would run {image}, its worker reaching {url}"
 
     # -- ending one, and noticing them ----------------------------------------------------------------------------------
+    def gpu_of(self, r: dict) -> bool:
+        return True     # each rented for its GPU (query())
+
     def _terminate(self, r: dict) -> None:
         self.vast().destroy(r["instance_id"])
 

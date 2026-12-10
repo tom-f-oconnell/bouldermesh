@@ -375,8 +375,8 @@
         machines above, alongside them, or only on what it's kept for. One without a GPU takes only what the CPU does. A spot
         instance AWS takes back is started again (the same type, kept for the same work) while there's work waiting it could
         take, its own job first, for up to 6 hours: never more at once than you started, fewer while there's less work, and
-        not once the balance is spent until a top-up. Otherwise it runs until you end it here (you're told when AWS ends one,
-        and when one is started again). It uses the AWS settings above (region, spot, disk, AMI, subnet, security
+        not once the balance is spent until a top-up. Otherwise it runs until you end it here, or until it has had no job for
+        30 minutes with none waiting that it could take (you're told when AWS ends one, and when one is started again). It uses the AWS settings above (region, spot, disk, AMI, subnet, security
         group) and the AWS credentials on this page, and needs this server's address for machines (WORKER_URL, else VOLUNTEER_URL or SITE_HOST). Its first climb waits for the image to
         download (about 18 GB).</div>
       <div class="note">What they cost comes out of a balance you top up here: estimated each minute from each one's price
@@ -415,7 +415,8 @@
       <div class="note">Each rents the cheapest vast.ai offer within the limits below, on demand, and runs the worker script
         in this server's image for machines (above), with a token of its own, alongside the other machines. It needs the
         vast.ai API key under Credentials, with credit on the vast.ai account. Its host downloads the image first (often
-        5-20 minutes); one that hasn't asked for work within 45 minutes is ended, and you're told. Once a newer image is
+        5-20 minutes); one that hasn't asked for work within 45 minutes is ended, and you're told. One with no job for 30 minutes, and none
+        waiting that it could take, is ended too. Once a newer image is
         deployed, those in the old one are given no new climb and end once theirs is done.</div>
       <div class="note">Most vast.ai hosts are people's own machines: they can see the photos a job sends, and the
         machine's token. What they cost comes out of a balance of its own, separate from EC2's, at vast.ai's hourly price
@@ -1597,7 +1598,7 @@ $('#save').onclick = () => save({
 $('#vast-save').onclick = () => $('#save').click();
 $('#vast-start').onclick = async () => {
   if (editing) { msg('Save the settings first', 6000); return; }
-  if (!confirm(`Rent the cheapest vast.ai machine with one of ${$('#vast-gpus').value}, at most $${(+$('#vast-price').value).toFixed(2)} an hour? It costs money until you end it here.`)) return;
+  if (!confirm(`Rent the cheapest vast.ai machine with one of ${$('#vast-gpus').value}, at most $${(+$('#vast-price').value).toFixed(2)} an hour? It costs money until you end it here, or it has had no work for 30 minutes.`)) return;
   msg('Renting…', 90000);
   try { msg((await call('/api/admin/actions/vast-start', {})).result, 12000); refresh(); } catch (e) { msg(e.message, 12000); }
 };
@@ -1622,7 +1623,7 @@ $('#savecreds').onclick = async () => {
 };
 $('#ec2-start').onclick = async () => {
   const type = $('#ec2-type').value.trim() || $('#ec2-type').placeholder;
-  if (!confirm(`Start an EC2 ${type}${$('#ec2-spot').checked ? ' spot' : ''} instance? It costs money until you end it here.`)) return;
+  if (!confirm(`Start an EC2 ${type}${$('#ec2-spot').checked ? ' spot' : ''} instance? It costs money until you end it here, or it has had no work for 30 minutes.`)) return;
   msg('Starting…', 60000);
   const reserve = $('#ec2-reserve').value ? [$('#ec2-reserve').value] : null;
   try { msg((await call('/api/admin/actions/ec2-start', { instance_type: $('#ec2-type').value.trim(), reserve, spot: $('#ec2-spot').checked })).result, 12000); refresh(); } catch (e) { msg(e.message, 12000); }
