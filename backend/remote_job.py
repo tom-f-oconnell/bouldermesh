@@ -775,14 +775,18 @@ def main() -> int:
     return 0
 
 
-def cpu_used() -> float:
-    """Processor seconds this job has taken, over all cores: its own, and its tools' (the processes it waited for)."""
+def cpu_used() -> tuple[float, float]:
+    """Processor seconds this job has taken, over all cores, its own and its tools' (the processes it waited for); and
+    the most memory (MB) it or any one of them held at once."""
     import resource
     own, kids = resource.getrusage(resource.RUSAGE_SELF), resource.getrusage(resource.RUSAGE_CHILDREN)
-    return own.ru_utime + own.ru_stime + kids.ru_utime + kids.ru_stime
+    unit = 1 if sys.platform == "darwin" else 1024      # ru_maxrss: bytes on macOS, KB on Linux
+    return (own.ru_utime + own.ru_stime + kids.ru_utime + kids.ru_stime,
+            max(own.ru_maxrss, kids.ru_maxrss) * unit / 2**20)
 
 
 if __name__ == "__main__":
     code = main()
-    print(f"@@cpu {cpu_used():.1f}", flush=True)     # kept with the job (pullwork.Board.report()), for the leaderboard
+    print("@@cpu {:.1f} {:.0f}".format(*cpu_used()), flush=True)    # kept with the job (pullwork.Board.report()): the
+    # leaderboard's processor time, and what jobs of each kind use of a machine, to size those rented for them
     sys.exit(code)

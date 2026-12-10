@@ -445,8 +445,8 @@ with board.cond:     # a result kept whole, other lines cut (The Crack's 53 grou
     board.report(m, job["id"], ["x" * 3000, '@@result {"mesh": "mesh.glb", "demo": false, "files": [' + ", ".join(f'"f{i}.png"' for i in range(500)) + "]}"])
     kept = board.jobs[job["id"]].lines[-2:]
 assert len(kept[0]) == 2000 and kept[1].endswith('"f499.png"]}') and len(kept[1]) > 4000, [len(x) for x in kept]
-board.report(m, job["id"], ["@@cpu 12.5"])      # the processor time its job took (remote_job.py), for the leaderboard
-assert board.q("SELECT cpu_seconds FROM machine_jobs WHERE id=?", job["id"], one=True)["cpu_seconds"] == 12.5
+board.report(m, job["id"], ["@@cpu 12.5 900"])      # the processor time its job took (remote_job.py), and its peak memory
+assert board.q("SELECT cpu_seconds, peak_mb FROM machine_jobs WHERE id=?", job["id"], one=True) == {"cpu_seconds": 12.5, "peak_mb": 900}
 assert call(f"/worker/api/jobs/{job['id']}/done", {"status": "ok"}, hal["token"])[0] == 200
 got["thread"].join(10)
 assert isinstance(got.get("error"), ValueError) and "shouldn't" in str(got["error"]), got
