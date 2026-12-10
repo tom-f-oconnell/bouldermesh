@@ -61,6 +61,7 @@ class Step:
     buttons: list[Button] = field(default_factory=list)
     again: list[Again] = field(default_factory=list)
     tasks: list[str] = field(default_factory=list)      # its remote_job.py --task names
+    in_turn: bool = False           # its models run one after another, each on what the one before kept (drawn so)
 
 
 STAGES = {      # in order: the diagrams' groups
@@ -90,8 +91,10 @@ STEPS = [
          again=[Again("an area's climbs harvested", "server.run_campaign_item", "as the area's queue gets to it"),
                 Again("photos or a video uploaded", "server.start_upload", "at once")]),
     Step("filter", "Off-topic filter", "in", ["climbs.relevance.run_filter"], "server or machine",
-         [Model("CLIP ViT-B/32 (LAION-2B)", "climbs.relevance.CLIP_MODEL"), Model("SIFT same-rock check (OpenCV)", "climbs.relevance.filter_photos", tool=True)],
-         feeds=["masks"], writes=["relevance.json", "rejected/"], tasks=["filter"],
+         [Model("1. title cards: flat frames (no model)", "climbs.relevance.FLAT_MAX", tool=True),
+          Model("2. CLIP ViT-B/32 (LAION-2B): a boulder at all?", "climbs.relevance.CLIP_MODEL"),
+          Model("3. same rock: SIFT + RANSAC against the climb's own photos (OpenCV)", "climbs.relevance.same_rock", tool=True)],
+         feeds=["masks"], writes=["relevance.json", "rejected/"], tasks=["filter"], in_turn=True,
          again=[Again("photos not yet checked", "server.clip_sweep", "every 15 min"),
                 Again("before meshing", "server.clip_unchecked", "at once")]),
 
@@ -252,6 +255,8 @@ def overview() -> str:
                 for i, m in enumerate(s.models):
                     shape = f"[{_q(m.name)}]" if m.tool else f"([{_q(m.name)}])"
                     out.append(f"      {_id(s.key)}_m{i}{shape}")
+                if s.in_turn:
+                    out += [f"      {_id(s.key)}_m{i} --> {_id(s.key)}_m{i + 1}" for i in range(len(s.models) - 1)]
                 out.append("    end")
             else:
                 out.append(f"    {_id(s.key)}[{_q(label)}]")
@@ -259,10 +264,14 @@ def overview() -> str:
     for s in STEPS:
         for f in s.feeds:
             out.append(f"  {_id(s.key)} --> {_id(f)}")
-    out.append("  classDef ml fill:#e8e0f8,stroke:#7a5cc4")
+    out.append("  classDef ml fill:#e8e0f8,stroke:#7a5cc4,color:#1b1030")
+    out.append("  classDef tool fill:#f4f4f4,stroke:#888,color:#1a1a1a")
     ml = [f"{_id(s.key)}_m{i}" for s in STEPS for i, m in enumerate(s.models) if not m.tool]
     if ml:
         out.append(f"  class {','.join(ml)} ml")
+    tools = [f"{_id(s.key)}_m{i}" for s in STEPS for i, m in enumerate(s.models) if m.tool]
+    if tools:
+        out.append(f"  class {','.join(tools)} tool")
     return "\n".join(out)
 
 
@@ -280,8 +289,8 @@ def starts(stage: str) -> str:
         for f in s.feeds:
             if any(t.key == f and t.stage == stage for t in STEPS):
                 out.append(f"  {_id(s.key)} ==> {_id(f)}")
-    out.append("  classDef button fill:#dfeefa,stroke:#3a7bbf")
-    out.append("  classDef event fill:#f2f2f2,stroke:#888")
+    out.append("  classDef button fill:#dfeefa,stroke:#3a7bbf,color:#0d2238")
+    out.append("  classDef event fill:#f2f2f2,stroke:#888,color:#1a1a1a")
     btn = [f"{_id(s.key)}_b{i}" for s in STEPS if s.stage == stage for i in range(len(s.buttons))]
     ev = [f"{_id(s.key)}_a{i}" for s in STEPS if s.stage == stage for i in range(len(s.again))]
     if btn:
@@ -302,8 +311,9 @@ def table() -> str:
 def render() -> str:
     """README.md's part made from STEPS, between BEGIN and END."""
     parts = [BEGIN, "",
-             "The whole flow, each step's models inside it (purple: learned models; plain boxes: tools). Arrows: what each "
-             "hands on to.", "", "```mermaid", overview(), "```", ""]
+             "The whole flow, each step's models inside it (purple: learned models; grey boxes: tools and checks without "
+             "one). Arrows: what each hands on to; inside a step, the order its checks run in, each on what the one "
+             "before kept.", "", "```mermaid", overview(), "```", ""]
     for stage, title in STAGES.items():
         parts += [f"**{title}: what starts each step.** Blue: buttons and settings (admin page or site). Grey: what "
                   "starts it again, dashed, with when.", "", "```mermaid", starts(stage), "```", ""]

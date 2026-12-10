@@ -2187,7 +2187,7 @@ against the code (every function, button, action and machine task it names, and 
 
 <!-- flow: made by backend/flow.py from its STEPS; edit there, then: python3 backend/flow.py --write -->
 
-The whole flow, each step's models inside it (purple: learned models; plain boxes: tools). Arrows: what each hands on to.
+The whole flow, each step's models inside it (purple: learned models; grey boxes: tools and checks without one). Arrows: what each hands on to; inside a step, the order its checks run in, each on what the one before kept.
 
 ```mermaid
 flowchart TB
@@ -2197,8 +2197,11 @@ flowchart TB
       intake_m0["ffmpeg (frames by shot)"]
     end
     subgraph filter["Off-topic filter · server or machine"]
-      filter_m0(["CLIP ViT-B/32 (LAION-2B)"])
-      filter_m1["SIFT same-rock check (OpenCV)"]
+      filter_m0["1. title cards: flat frames (no model)"]
+      filter_m1(["2. CLIP ViT-B/32 (LAION-2B): a boulder at all?"])
+      filter_m2["3. same rock: SIFT + RANSAC against the climb's own photos (OpenCV)"]
+      filter_m0 --> filter_m1
+      filter_m1 --> filter_m2
     end
   end
   subgraph st_place["Placing the photos"]
@@ -2328,8 +2331,10 @@ flowchart TB
   beta --> crop
   lines --> bodies
   bodies --> effort
-  classDef ml fill:#e8e0f8,stroke:#7a5cc4
-  class filter_m0,masks_m0,mapping_m1,join_m0,texture_m1,texture_m2,texture_m4,scale_m0,scale_m1,scale_m2,facing_m0,retexture_m1,retexture_m2,retexture_m3,beta_m0,beta_m1,beta_m2,bodies_m0,bodies_m1,makers_m0,detail_m0,detail_m1 ml
+  classDef ml fill:#e8e0f8,stroke:#7a5cc4,color:#1b1030
+  classDef tool fill:#f4f4f4,stroke:#888,color:#1a1a1a
+  class filter_m1,masks_m0,mapping_m1,join_m0,texture_m1,texture_m2,texture_m4,scale_m0,scale_m1,scale_m2,facing_m0,retexture_m1,retexture_m2,retexture_m3,beta_m0,beta_m1,beta_m2,bodies_m0,bodies_m1,makers_m0,detail_m0,detail_m1 ml
+  class intake_m0,filter_m0,filter_m2,features_m0,features_m1,mapping_m0,join_m1,dense_m0,dense_m1,texture_m0,texture_m3,retexture_m0,repack_m0,copies_m0,thumb_m0,splat_m0,beta_m3,bodies_m2,detail_m2 tool
 ```
 
 **Photos and videos in: what starts each step.** Blue: buttons and settings (admin page or site). Grey: what starts it again, dashed, with when.
@@ -2345,8 +2350,8 @@ flowchart LR
   filter_a0{{"photos not yet checked"}} -.->|"every 15 min"| filter
   filter_a1{{"before meshing"}} -.->|"at once"| filter
   intake ==> filter
-  classDef button fill:#dfeefa,stroke:#3a7bbf
-  classDef event fill:#f2f2f2,stroke:#888
+  classDef button fill:#dfeefa,stroke:#3a7bbf,color:#0d2238
+  classDef event fill:#f2f2f2,stroke:#888,color:#1a1a1a
   class intake_b0,intake_b1 button
   class intake_a0,intake_a1,filter_a0,filter_a1 event
 ```
@@ -2367,8 +2372,8 @@ flowchart LR
   masks ==> features
   features ==> mapping
   mapping ==> join
-  classDef button fill:#dfeefa,stroke:#3a7bbf
-  classDef event fill:#f2f2f2,stroke:#888
+  classDef button fill:#dfeefa,stroke:#3a7bbf,color:#0d2238
+  classDef event fill:#f2f2f2,stroke:#888,color:#1a1a1a
   class mapping_b0 button
   class mapping_a0,mapping_a1,mapping_a2,join_a0 event
 ```
@@ -2388,8 +2393,8 @@ flowchart LR
   texture ==> lost
   texture ==> cleanup
   lost ==> cleanup
-  classDef button fill:#dfeefa,stroke:#3a7bbf
-  classDef event fill:#f2f2f2,stroke:#888
+  classDef button fill:#dfeefa,stroke:#3a7bbf,color:#0d2238
+  classDef event fill:#f2f2f2,stroke:#888,color:#1a1a1a
   class cleanup_b0 button
   class lost_a0,cleanup_a0 event
 ```
@@ -2409,8 +2414,8 @@ flowchart LR
   climbers_a0{{"a size found"}} -.->|"at once"| climbers
   scale ==> facing
   scale ==> climbers
-  classDef button fill:#dfeefa,stroke:#3a7bbf
-  classDef event fill:#f2f2f2,stroke:#888
+  classDef button fill:#dfeefa,stroke:#3a7bbf,color:#0d2238
+  classDef event fill:#f2f2f2,stroke:#888,color:#1a1a1a
   class scale_b0 button
   class scale_a0,scale_a1,facing_a0,facing_a1,climbers_a0 event
 ```
@@ -2455,8 +2460,8 @@ flowchart LR
   copies ==> bake
   copies ==> tiles
   copies ==> thumb
-  classDef button fill:#dfeefa,stroke:#3a7bbf
-  classDef event fill:#f2f2f2,stroke:#888
+  classDef button fill:#dfeefa,stroke:#3a7bbf,color:#0d2238
+  classDef event fill:#f2f2f2,stroke:#888,color:#1a1a1a
   class retexture_b0,retexture_b1,retexture_b2,repack_b0,thumb_b0 button
   class retexture_a0,retexture_a1,retexture_a2,retexture_a3,repack_a0,repack_a1,copies_a0,copies_a1,bake_a0,bake_a1,tiles_a0,tiles_a1,thumb_a0,thumb_a1,bowl_a0,bowl_a1,splat_a0,splat_a1 event
 ```
@@ -2493,8 +2498,8 @@ flowchart LR
   beta ==> crop
   lines ==> bodies
   bodies ==> effort
-  classDef button fill:#dfeefa,stroke:#3a7bbf
-  classDef event fill:#f2f2f2,stroke:#888
+  classDef button fill:#dfeefa,stroke:#3a7bbf,color:#0d2238
+  classDef event fill:#f2f2f2,stroke:#888,color:#1a1a1a
   class beta_b0,beta_b1,beta_b2,lines_b0,bodies_b0,bodies_b1,bodies_b2,effort_b0 button
   class beta_a0,beta_a1,beta_a2,lines_a0,lines_a1,lines_a2,bodies_a0,bodies_a1,bodies_a2,bodies_a3,crop_a0 event
 ```
@@ -2507,8 +2512,8 @@ flowchart LR
   makers_a0{{"gyms.maker_catalogue on"}} -.->|"daily"| makers
   detail["Hold close-up detail"]
   detail_a0{{"a board's joint mesh made"}} -.->|"after it"| detail
-  classDef button fill:#dfeefa,stroke:#3a7bbf
-  classDef event fill:#f2f2f2,stroke:#888
+  classDef button fill:#dfeefa,stroke:#3a7bbf,color:#0d2238
+  classDef event fill:#f2f2f2,stroke:#888,color:#1a1a1a
   class makers_a0,detail_a0 event
 ```
 
