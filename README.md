@@ -1,10 +1,520 @@
-# BoulderMesh — prototype photogrammetry web app for boulders
+# [boulderme.sh](https://boulderme.sh) — photogrammetry web app for boulders
 
-Upload photos or a video → reconstruct a mesh ([COLMAP](https://github.com/colmap/colmap) + [OpenMVS](https://github.com/cdcseacave/openMVS)) → view it in the browser.
+Upload photos or a video, or take them with the capture apps (Android and iPhone: [Phone apps](#phone-apps)) →
+reconstruct a mesh ([COLMAP](https://github.com/colmap/colmap) + [OpenMVS](https://github.com/cdcseacave/openMVS)) → view it in the browser.
 Import climbs from Mountain Project / climbing-history.org / OpenBeta / Kaya, put them on a map, link meshes to
 the problems on them, and try **rough photogrammetry from publicly available photos**
 of a boulder (source-page photos, Google Images, geotagged Commons/Flickr photos, beta
 video frames).
+
+<!-- contents: made by backend/flow.py from the headings; python3 backend/flow.py --write -->
+<details open><summary>Contents</summary>
+
+- [How it fits together](#how-it-fits-together)
+- [Run it (no dependencies beyond Python 3.10+)](#run-it-no-dependencies-beyond-python-310)
+- [Climb metadata — what each source gives you](#climb-metadata--what-each-source-gives-you)
+  - [CLI](#cli)
+- [Linking meshes to climbs](#linking-meshes-to-climbs)
+- [Harvest → rough photogrammetry](#harvest--rough-photogrammetry)
+- [Mesh a whole area](#mesh-a-whole-area)
+- [A boulder's own mesh](#a-boulders-own-mesh)
+- [Beta: hold detection](#beta-hold-detection)
+  - [Climbs' lines](#climbs-lines)
+  - [Climbers' bodies](#climbers-bodies)
+- [How big a boulder is](#how-big-a-boulder-is)
+- [Real photogrammetry](#real-photogrammetry)
+- [Phone apps](#phone-apps)
+- [Gyms](#gyms)
+  - [A climb from the rock, set in a gym](#a-climb-from-the-rock-set-in-a-gym)
+- [Areas from GPS](#areas-from-gps)
+- [Run it as a service](#run-it-as-a-service)
+- [Putting it on the public internet](#putting-it-on-the-public-internet)
+- [The admin page](#the-admin-page)
+- [Running reconstructions elsewhere](#running-reconstructions-elsewhere)
+- [Volunteers fetching YouTube videos](#volunteers-fetching-youtube-videos)
+- [Approving volunteers and machines](#approving-volunteers-and-machines)
+- [Layout](#layout)
+- [API](#api)
+- [Development](#development)
+- [Known gaps](#known-gaps)
+- [Credits](#credits)
+- [Licence](#licence)
+
+</details>
+<!-- /contents -->
+
+## How it fits together
+
+Each larger step, the models it runs, what it hands on to, and what starts it: buttons on the admin page or the
+site, and what starts it again by itself, when. Made from `backend/flow.py`, which `tests/test_flow.py` checks
+against the code (every function, button, action and machine task it names, and every module that loads a model).
+
+<!-- flow: made by backend/flow.py from its STEPS; edit there, then: python3 backend/flow.py --write -->
+
+In short:
+
+```mermaid
+flowchart TB
+  subgraph st_in["Photos and videos in"]
+    intake["Harvest and uploads"]
+    filter["Off-topic filter"]
+  end
+  subgraph st_place["Placing the photos"]
+    masks["People masks"]
+    features["Features and matching"]
+    mapping["Placing (mapping)"]
+    join["Joining split models"]
+  end
+  subgraph st_mesh["Making the mesh"]
+    dense["Depth maps and mesh"]
+    texture["Texture (first)"]
+    lost["Lost-surface check"]
+    cleanup["Cleanup (stray pieces)"]
+  end
+  subgraph st_measure["Measuring it"]
+    scale["Size (scale)"]
+    facing["Facing (heading, skyline)"]
+    climbers["Climbers' size factors"]
+  end
+  subgraph st_view["What the viewer loads"]
+    retexture["Texture again"]
+    repack["Textures packed tighter"]
+    copies["Viewing copies"]
+    bake["Baked copies"]
+    tiles["Tiles"]
+    thumb["Picture"]
+    bowl["Backdrop"]
+    splat["Scenery splats (captures' walks)"]
+  end
+  subgraph st_beta["Beta and climbers"]
+    beta["Beta (who climbed, where they held)"]
+    lines["Goes and climbs' lines"]
+    bodies["Climbers' bodies"]
+    effort["Muscles (effort)"]
+    crop["Climber crop of uploaded videos"]
+  end
+  subgraph st_gym["Gyms"]
+    makers["Hold makers' catalogue"]
+    detail["Hold close-up detail"]
+  end
+  intake --> filter
+  filter --> masks
+  masks --> features
+  features --> mapping
+  mapping --> join
+  mapping --> dense
+  join --> dense
+  dense --> texture
+  texture --> lost
+  texture --> cleanup
+  texture --> scale
+  texture --> copies
+  texture --> beta
+  lost --> cleanup
+  cleanup --> copies
+  cleanup --> bowl
+  scale --> facing
+  scale --> retexture
+  scale --> climbers
+  retexture --> repack
+  repack --> copies
+  copies --> bake
+  copies --> tiles
+  copies --> thumb
+  copies --> lines
+  beta --> lines
+  beta --> scale
+  beta --> crop
+  lines --> bodies
+  bodies --> effort
+```
+
+The whole flow, each step's models inside it (purple: learned models; grey boxes: tools and checks without one). Arrows: what each hands on to; inside a step, the order its models run in ("else": only where the one before fell short).
+
+```mermaid
+flowchart TB
+  subgraph st_in["Photos and videos in"]
+    direction TB
+    subgraph intake["Harvest and uploads · server"]
+      intake_m0["ffmpeg (frames by shot)"]
+    end
+    subgraph filter["Off-topic filter · server or machine"]
+      filter_m0["1. title cards: flat frames (no model)"]
+      filter_m1(["2. CLIP ViT-B/32 (LAION-2B): a boulder at all?"])
+      filter_m2["3. same rock: SIFT + RANSAC against the climb's own photos (OpenCV)"]
+      filter_m0 --> filter_m1
+      filter_m1 --> filter_m2
+    end
+  end
+  subgraph st_place["Placing the photos"]
+    direction TB
+    subgraph masks["People masks · server or machine (with meshing)"]
+      masks_m0(["DeepLabV3 MobileNetV3 (people)"])
+    end
+    subgraph features["Features and matching · server or machine (with meshing)"]
+      features_m0["COLMAP SIFT (GPU or CPU)"]
+      features_m1["COLMAP matcher (all pairs, or near pairs)"]
+      features_m0 --> features_m1
+    end
+    subgraph mapping["Placing (mapping) · server or machine (with meshing)"]
+      mapping_m0["COLMAP global / incremental mapper"]
+      mapping_m1(["VGGT-1B (where COLMAP places too few)"])
+      mapping_m0 -->|"else"| mapping_m1
+    end
+    subgraph join["Joining split models · server or machine (with meshing)"]
+      join_m0["COLMAP model_merger (models that share photos)"]
+      join_m1(["ALIKED features + LightGlue matcher (tied across the gap)"])
+      join_m0 -->|"else"| join_m1
+    end
+  end
+  subgraph st_mesh["Making the mesh"]
+    direction TB
+    subgraph dense["Depth maps and mesh · server or machine"]
+      dense_m0["OpenMVS DensifyPointCloud"]
+      dense_m1["OpenMVS ReconstructMesh"]
+      dense_m0 --> dense_m1
+    end
+    subgraph texture["Texture (first) · server or machine"]
+      texture_m0(["limbs: RTMPose-m (Halpe26, with feet)"])
+      texture_m1(["text: RapidOCR PP-OCRv3 detector"])
+      texture_m2(["sky: SegFormer-b0 (ADE20K)"])
+      texture_m3["bars: blurred or black sides (no model)"]
+      texture_m4["OpenMVS TextureMesh"]
+      texture_m0 --> texture_m1
+      texture_m1 --> texture_m2
+      texture_m2 --> texture_m3
+      texture_m3 --> texture_m4
+    end
+    lost["Lost-surface check · server"]
+    cleanup["Cleanup (stray pieces) · server, or machine when too big"]
+  end
+  subgraph st_measure["Measuring it"]
+    direction TB
+    subgraph scale["Size (scale) · server or machine"]
+      scale_m0(["YOLOX-m person detector"])
+      scale_m1(["RTMPose-m (Halpe26, with feet)"])
+      scale_m2(["Faster R-CNN ResNet50 (bottles)"])
+      scale_m0 --> scale_m1
+    end
+    subgraph facing["Facing (heading, skyline) · server"]
+      facing_m0(["SegFormer-b0 (ADE20K)"])
+    end
+    climbers["Climbers' size factors · server"]
+  end
+  subgraph st_view["What the viewer loads"]
+    direction TB
+    subgraph retexture["Texture again · machine (or server)"]
+      retexture_m0(["limbs: RTMPose-m (Halpe26, with feet)"])
+      retexture_m1(["text: RapidOCR PP-OCRv3 detector"])
+      retexture_m2(["sky: SegFormer-b0 (ADE20K)"])
+      retexture_m3["bars: blurred or black sides (no model)"]
+      retexture_m4["OpenMVS TextureMesh"]
+      retexture_m0 --> retexture_m1
+      retexture_m1 --> retexture_m2
+      retexture_m2 --> retexture_m3
+      retexture_m3 --> retexture_m4
+    end
+    subgraph repack["Textures packed tighter · machine"]
+      repack_m0["xatlas"]
+    end
+    subgraph copies["Viewing copies · machine (or server)"]
+      copies_m0["meshoptimizer (glbpack.mjs)"]
+    end
+    bake["Baked copies · machine"]
+    tiles["Tiles · machine"]
+    subgraph thumb["Picture · server or machine"]
+      thumb_m0["the site's own viewer, in Chromium (playwright)"]
+    end
+    bowl["Backdrop · server or machine"]
+    subgraph splat["Scenery splats (captures' walks) · machine"]
+      splat_m0["gsplat (Gaussian splats)"]
+    end
+  end
+  subgraph st_beta["Beta and climbers"]
+    direction TB
+    subgraph beta["Beta (who climbed, where they held) · server or machine"]
+      beta_m0(["YOLOX-m person detector"])
+      beta_m1(["RTMPose-m (Halpe26, with feet)"])
+      beta_m2(["RTMDet-nano hand + RTMPose hand (close-ups)"])
+      beta_m3["ORB matching of frames to the placed ones (OpenCV)"]
+      beta_m0 --> beta_m1
+      beta_m1 --> beta_m2
+      beta_m2 --> beta_m3
+    end
+    lines["Goes and climbs' lines · server"]
+    subgraph bodies["Climbers' bodies · machine"]
+      bodies_m0(["SAM 3D Body (DINOv3-H+ backbone), every frame on the GPU"])
+      bodies_m1(["MHR body model (SAM 3D Body's output)"])
+      bodies_m2["the solve on the CPU: cameras (solvePnP), hands, feet, grips"]
+      bodies_m0 --> bodies_m2
+      bodies_m1 --> bodies_m2
+    end
+    effort["Muscles (effort) · server"]
+    crop["Climber crop of uploaded videos · server"]
+  end
+  subgraph st_gym["Gyms"]
+    direction TB
+    subgraph makers["Hold makers' catalogue · server or machine"]
+      makers_m0(["DINOv2 ViT-S/14"])
+    end
+    subgraph detail["Hold close-up detail · machine"]
+      detail_m0(["RTMDet-nano hand + RTMPose hand"])
+      detail_m1(["DeepLabV3 MobileNetV3 (people)"])
+      detail_m2["OpenMVS"]
+      detail_m0 --> detail_m2
+      detail_m1 --> detail_m2
+    end
+  end
+  intake --> filter
+  filter --> masks
+  masks --> features
+  features --> mapping
+  mapping --> join
+  mapping --> dense
+  join --> dense
+  dense --> texture
+  texture --> lost
+  texture --> cleanup
+  texture --> scale
+  texture --> copies
+  texture --> beta
+  lost --> cleanup
+  cleanup --> copies
+  cleanup --> bowl
+  scale --> facing
+  scale --> retexture
+  scale --> climbers
+  retexture --> repack
+  repack --> copies
+  copies --> bake
+  copies --> tiles
+  copies --> thumb
+  copies --> lines
+  beta --> lines
+  beta --> scale
+  beta --> crop
+  lines --> bodies
+  bodies --> effort
+  classDef ml fill:#e8e0f8,stroke:#7a5cc4,color:#1b1030
+  classDef tool fill:#f4f4f4,stroke:#888,color:#1a1a1a
+  class filter_m1,masks_m0,mapping_m1,join_m1,texture_m0,texture_m1,texture_m2,scale_m0,scale_m1,scale_m2,facing_m0,retexture_m0,retexture_m1,retexture_m2,beta_m0,beta_m1,beta_m2,bodies_m0,bodies_m1,makers_m0,detail_m0,detail_m1 ml
+  class intake_m0,filter_m0,filter_m2,features_m0,features_m1,mapping_m0,join_m0,dense_m0,dense_m1,texture_m3,texture_m4,retexture_m3,retexture_m4,repack_m0,copies_m0,thumb_m0,splat_m0,beta_m3,bodies_m2,detail_m2 tool
+```
+
+**Photos and videos in: what starts each step.** Blue: buttons and settings (admin page or site). Grey: what starts it again, dashed, with when.
+
+```mermaid
+flowchart LR
+  intake["Harvest and uploads"]
+  intake_b0(["Rebuild / Rebuild to try it · site"]) --> intake
+  intake_b1(["Rebuild changed / Rebuild all (an area) · site"]) --> intake
+  intake_a0{{"an area's climbs harvested"}} -.->|"as the area's queue gets to it"| intake
+  intake_a1{{"photos or a video uploaded"}} -.->|"at once"| intake
+  filter["Off-topic filter"]
+  filter_a0{{"photos not yet checked"}} -.->|"every 15 min"| filter
+  filter_a1{{"before meshing"}} -.->|"at once"| filter
+  intake ==> filter
+  classDef button fill:#dfeefa,stroke:#3a7bbf,color:#0d2238
+  classDef event fill:#f2f2f2,stroke:#888,color:#1a1a1a
+  class intake_b0,intake_b1 button
+  class intake_a0,intake_a1,filter_a0,filter_a1 event
+```
+
+**Placing the photos: what starts each step.** Blue: buttons and settings (admin page or site). Grey: what starts it again, dashed, with when.
+
+```mermaid
+flowchart LR
+  masks["People masks"]
+  features["Features and matching"]
+  mapping["Placing (mapping)"]
+  mapping_b0(["Remake a tier (pipeline, fallback, vggt, collapsed, new data...) · admin"]) --> mapping
+  mapping_a0{{"new photos of a meshed boulder"}} -.->|"at its next mesh: added to the kept model"| mapping
+  mapping_a1{{"a mesh made under older rules"}} -.->|"areas remake it"| mapping
+  mapping_a2{{"PIPELINE_VERSION raised"}} -.->|"its tier, by the button"| mapping
+  join["Joining split models"]
+  join_a0{{"a mesh whose photos split into models that could join"}} -.->|"the split tier, by the button"| join
+  masks ==> features
+  features ==> mapping
+  mapping ==> join
+  classDef button fill:#dfeefa,stroke:#3a7bbf,color:#0d2238
+  classDef event fill:#f2f2f2,stroke:#888,color:#1a1a1a
+  class mapping_b0 button
+  class mapping_a0,mapping_a1,mapping_a2,join_a0 event
+```
+
+**Making the mesh: what starts each step.** Blue: buttons and settings (admin page or site). Grey: what starts it again, dashed, with when.
+
+```mermaid
+flowchart LR
+  dense["Depth maps and mesh"]
+  texture["Texture (first)"]
+  lost["Lost-surface check"]
+  lost_a0{{"a new mesh of a boulder that had one"}} -.->|"as it's made: too much lost keeps the older"| lost
+  cleanup["Cleanup (stray pieces)"]
+  cleanup_b0(["Hand edits of the mesh (site) · site"]) --> cleanup
+  cleanup_a0{{"a mesh not cleaned yet"}} -.->|"at start"| cleanup
+  dense ==> texture
+  texture ==> lost
+  texture ==> cleanup
+  lost ==> cleanup
+  classDef button fill:#dfeefa,stroke:#3a7bbf,color:#0d2238
+  classDef event fill:#f2f2f2,stroke:#888,color:#1a1a1a
+  class cleanup_b0 button
+  class lost_a0,cleanup_a0 event
+```
+
+**Measuring it: what starts each step.** Blue: buttons and settings (admin page or site). Grey: what starts it again, dashed, with when.
+
+```mermaid
+flowchart LR
+  scale["Size (scale)"]
+  scale_b0(["Find again (size) · site"]) --> scale
+  scale_a0{{"a new mesh"}} -.->|"after meshing"| scale
+  scale_a1{{"beta found (climbers' reach)"}} -.->|"after its beta"| scale
+  facing["Facing (heading, skyline)"]
+  facing_a0{{"a new mesh"}} -.->|"after meshing"| facing
+  facing_a1{{"skyline.VERSION raised"}} -.->|"the skyline queue, at start"| facing
+  climbers["Climbers' size factors"]
+  climbers_a0{{"a size found"}} -.->|"at once"| climbers
+  scale ==> facing
+  scale ==> climbers
+  classDef button fill:#dfeefa,stroke:#3a7bbf,color:#0d2238
+  classDef event fill:#f2f2f2,stroke:#888,color:#1a1a1a
+  class scale_b0 button
+  class scale_a0,scale_a1,facing_a0,facing_a1,climbers_a0 event
+```
+
+**What the viewer loads: what starts each step.** Blue: buttons and settings (admin page or site). Grey: what starts it again, dashed, with when.
+
+```mermaid
+flowchart LR
+  retexture["Texture again"]
+  retexture_b0(["Texture again (ids) · admin"]) --> retexture
+  retexture_b1(["Texture again the black-patched · admin"]) --> retexture
+  retexture_b2(["Drop: stops a queued one · admin"]) --> retexture
+  retexture_a0{{"limbmask.VERSION raised and masks would grow"}} -.->|"at start, low; only if its texture would change"| retexture
+  retexture_a1{{"barmask.VERSION raised and bars seen"}} -.->|"at start, low; only if its texture would change"| retexture
+  retexture_a2{{"TEXTURE_VERSION raised"}} -.->|"the texture tier, by the button"| retexture
+  retexture_a3{{"left untextured"}} -.->|"at start"| retexture
+  repack["Textures packed tighter"]
+  repack_b0(["Pack textures tighter · admin"]) --> repack
+  repack_a0{{"a new or retextured mesh of viewer.repack_faces faces or more"}} -.->|"at once"| repack
+  repack_a1{{"one not packed yet"}} -.->|"2 min after start"| repack
+  copies["Viewing copies"]
+  copies_a0{{"a new mesh, retexture or repack"}} -.->|"at once (new mesh first)"| copies
+  copies_a1{{"no room for it here"}} -.->|"15 min later"| copies
+  bake["Baked copies"]
+  bake_a0{{"copies made"}} -.->|"at once"| bake
+  bake_a1{{"copybake.BAKE raised"}} -.->|"4 min after start"| bake
+  tiles["Tiles"]
+  tiles_a0{{"copies made or textures repacked"}} -.->|"at once"| tiles
+  tiles_a1{{"tiles.TILES raised"}} -.->|"5 min after start"| tiles
+  thumb["Picture"]
+  thumb_b0(["Use this view / Automatic view · site"]) --> thumb
+  thumb_a0{{"listed without one, once copies are made"}} -.->|"at once; a failure hourly"| thumb
+  thumb_a1{{"thumbs.VERSION raised"}} -.->|"as listed"| thumb
+  bowl["Backdrop"]
+  bowl_a0{{"a new mesh"}} -.->|"soon"| bowl
+  bowl_a1{{"bowl.VERSION raised"}} -.->|"3 min after start"| bowl
+  splat["Scenery splats (captures' walks)"]
+  splat_a0{{"a capture with a scenery walk"}} -.->|"after meshing"| splat
+  splat_a1{{"asked for a mesh (admin action scenery-fit)"}} -.->|"ahead of the queue"| splat
+  retexture ==> repack
+  repack ==> copies
+  copies ==> bake
+  copies ==> tiles
+  copies ==> thumb
+  classDef button fill:#dfeefa,stroke:#3a7bbf,color:#0d2238
+  classDef event fill:#f2f2f2,stroke:#888,color:#1a1a1a
+  class retexture_b0,retexture_b1,retexture_b2,repack_b0,thumb_b0 button
+  class retexture_a0,retexture_a1,retexture_a2,retexture_a3,repack_a0,repack_a1,copies_a0,copies_a1,bake_a0,bake_a1,tiles_a0,tiles_a1,thumb_a0,thumb_a1,bowl_a0,bowl_a1,splat_a0,splat_a1 event
+```
+
+**Beta and climbers: what starts each step.** Blue: buttons and settings (admin page or site). Grey: what starts it again, dashed, with when.
+
+```mermaid
+flowchart LR
+  beta["Beta (who climbed, where they held)"]
+  beta_b0(["Find beta / Find again (viewer) · site"]) --> beta
+  beta_b1(["Find beta in all meshes not done · admin"]) --> beta
+  beta_b2(["Find beta in all (owner's Jobs) · site"]) --> beta
+  beta_a0{{"a new mesh, with beta.auto on"}} -.->|"after meshing"| beta
+  beta_a1{{"beta.WHO_VERSION raised, or its code changed with beta.again_old on"}} -.->|"a few meshes every 2 min"| beta
+  beta_a2{{"videos back from volunteers"}} -.->|"at once"| beta
+  lines["Goes and climbs' lines"]
+  lines_b0(["Draw or hide a climb's line (viewer) · site"]) --> lines
+  lines_a0{{"beta found"}} -.->|"at once"| lines
+  lines_a1{{"its key changed (versions, scale, drawn lines)"}} -.->|"when the viewer asks"| lines
+  lines_a2{{"no room for the mesh"}} -.->|"2.5, 10, 30, 60 min, and when copies are made"| lines
+  bodies["Climbers' bodies"]
+  bodies_b0(["Bodies for every shown go · admin"]) --> bodies
+  bodies_b1(["Bodies for every shown go (owner's Jobs) · site"]) --> bodies
+  bodies_b2(["Make old bodies again (setting) · admin"]) --> bodies
+  bodies_a0{{"lines made"}} -.->|"at once"| bodies
+  bodies_a1{{"a go's poses re-found"}} -.->|"at once"| bodies
+  bodies_a2{{"its code changed with bodies.again_old on"}} -.->|"hourly scan"| bodies
+  bodies_a3{{"full-size clips arrived"}} -.->|"at once (waits up to 8 h for them)"| bodies
+  effort["Muscles (effort)"]
+  effort_b0(["Muscles (viewer) · site"]) --> effort
+  crop["Climber crop of uploaded videos"]
+  crop_a0{{"an uploaded video's beta"}} -.->|"the streams' poll"| crop
+  beta ==> lines
+  beta ==> crop
+  lines ==> bodies
+  bodies ==> effort
+  classDef button fill:#dfeefa,stroke:#3a7bbf,color:#0d2238
+  classDef event fill:#f2f2f2,stroke:#888,color:#1a1a1a
+  class beta_b0,beta_b1,beta_b2,lines_b0,bodies_b0,bodies_b1,bodies_b2,effort_b0 button
+  class beta_a0,beta_a1,beta_a2,lines_a0,lines_a1,lines_a2,bodies_a0,bodies_a1,bodies_a2,bodies_a3,crop_a0 event
+```
+
+**Gyms: what starts each step.** Blue: buttons and settings (admin page or site). Grey: what starts it again, dashed, with when.
+
+```mermaid
+flowchart LR
+  makers["Hold makers' catalogue"]
+  makers_a0{{"gyms.maker_catalogue on"}} -.->|"daily"| makers
+  detail["Hold close-up detail"]
+  detail_a0{{"a board's joint mesh made"}} -.->|"after it"| detail
+  classDef button fill:#dfeefa,stroke:#3a7bbf,color:#0d2238
+  classDef event fill:#f2f2f2,stroke:#888,color:#1a1a1a
+  class makers_a0,detail_a0 event
+```
+
+Where each runs (a machine: `remote_job.py --task ...`), and what it writes:
+
+| Step | Runs on | Writes |
+|---|---|---|
+| Harvest and uploads | server | `photos/ (project)`, `sources.json`, `diversity.json` |
+| Off-topic filter | server or machine (`--task filter`) | `relevance.json`, `rejected/` |
+| People masks | server or machine (with meshing) | `masks/<photo>.png`, `masks/people.json` |
+| Features and matching | server or machine (with meshing) | `features.db.gz` |
+| Placing (mapping) | server or machine (with meshing) | `cameras.json`, `reconstruction.tar.gz`, `mapper.json`, `models.json` |
+| Joining split models | server or machine (with meshing) | `join.json` |
+| Depth maps and mesh | server or machine | `dense-cloud.bin` |
+| Texture (first) | server or machine | `mesh.glb`, `textures`, `pipeline.json`, `poses.json` |
+| Lost-surface check | server | `lost-surface.json` |
+| Cleanup (stray pieces) | server, or machine when too big (`--task clean`) | `cleanup.json`, `cleanup_faces.bin` |
+| Size (scale) | server or machine (`--task scale`) | `scale.json`, `poses.json`, `objects.json` |
+| Facing (heading, skyline) | server | `heading.json` |
+| Climbers' size factors | server | `scale.json (corrected)`, `climber_factors.json (DATA)` |
+| Texture again | machine (or server) (`--task texture`) | `mesh.glb`, `textures`, `texture-again.log` |
+| Textures packed tighter | machine (`--task repack`) | `texrepack.json`, `grouped textures` |
+| Viewing copies | machine (or server) (`--task pack`) | `packed/ full, middle, preview` |
+| Baked copies | machine (`--task bake`) | `*.baked.jpg` |
+| Tiles | machine (`--task tiles`) | `tiles/` |
+| Picture | server or machine (`--task thumb`) | `thumb/` |
+| Backdrop | server or machine (`--task bowl`) | `scene-bowl.webp`, `bowl.json` |
+| Scenery splats (captures' walks) | machine (`--task splat`) | `scene.splat`, `scene.json` |
+| Beta (who climbed, where they held) | server or machine (`--task beta`) | `beta.json`, `beta_poses.json` |
+| Goes and climbs' lines | server | `lines.json` |
+| Climbers' bodies | machine (`--task body`) | `body.json`, `body-<go>.json`, `sam-<go>.json.gz` |
+| Muscles (effort) | server | `effort/<go>.json` |
+| Climber crop of uploaded videos | server | (in its record) |
+| Hold makers' catalogue | server or machine (`--task makers`) | `catalog.json`, `pieces.npz` |
+| Hold close-up detail | machine (`--task detail`) | `details/` |
+
+<!-- /flow -->
 
 ## Run it (no dependencies beyond Python 3.10+)
 
@@ -587,7 +1097,7 @@ The import adds the boulders' projects and meshes, the harvests behind them, and
 by their Mountain Project id, and replaces nothing. A public server's database is replaced each time
 `deploy/ship.sh` runs, so import into the server you ship from.
 
-## Beta: the holds climbers use
+## Beta: hold detection
 
 The *Beta* button over the view shows a mesh's holds, coloured as the Tension Board app does: green start holds,
 blue hand holds, magenta foot-only holds and red finish holds (start and hand holds can be used as feet
@@ -978,7 +1488,7 @@ licence recorded for each photo where the source gives one (Commons, Flickr). It
 placed in the mesh, or for meshes from before Nov 1, every photo it was given.
 `GET /api/meshes/{id}/sources` lists each photo with its URL, page, credit and licence.
 
-A reconstruction is levelled from the phone gravity readings in its photos (those BoulderMesh's apps
+A reconstruction is levelled from the phone gravity readings in its photos (those boulderme.sh's apps
 record, or an iPhone's own), if any of its placed photos has one. Otherwise down is estimated by
 assuming most photos were taken upright. The view shows both and how far apart they are, or why there's no reading. A mesh's size is found separately ("How big a boulder is").
 
@@ -1777,7 +2287,7 @@ machine. *Run more on* adds up to that many machines (2 by default):
   name, in orange what nvidia-smi couldn't read. Its *Diagnostics* button asks for more, which the machine sends
   within a minute while it waits for work, or with its next lines of a job's log: what it's doing and for how long
   (fetching a job's photos, pulling an image, running a job, sending results, with bytes done), nvidia-smi's view
-  again and its last GPU readings, Docker's version, its `bmw-` containers and BoulderMesh images, free room and
+  again and its last GPU readings, Docker's version, its `bmw-` containers and boulderme.sh's images, free room and
   memory, its last 150 lines of log, a running job's last lines, and its service's journal. *Show* puts the last
   ones below the list. That set is the script's own: the server can't name a command for a machine to run.
   `--no-diagnostics` (remembered) answers every ask with only that its owner turned them off.
@@ -2183,479 +2693,6 @@ accepted. `GET /api/status` says which (`editing`: open, token or none, and `edi
     POST /api/gyms/<id>/seen {seen}                    who may see it and its captures: owner, editors or all (the owner's to say)
     POST /api/gyms/<id>/move {project, to}             put one of its captures in another gym (to: its id) or one of its own ("new")
 
-## How it fits together
-
-Each larger step, the models it runs, what it hands on to, and what starts it: buttons on the admin page or the
-site, and what starts it again by itself, when. Made from `backend/flow.py`, which `tests/test_flow.py` checks
-against the code (every function, button, action and machine task it names, and every module that loads a model).
-
-<!-- flow: made by backend/flow.py from its STEPS; edit there, then: python3 backend/flow.py --write -->
-
-In short:
-
-```mermaid
-flowchart TB
-  subgraph st_in["Photos and videos in"]
-    intake["Harvest and uploads"]
-    filter["Off-topic filter"]
-  end
-  subgraph st_place["Placing the photos"]
-    masks["People masks"]
-    features["Features and matching"]
-    mapping["Placing (mapping)"]
-    join["Joining split models"]
-  end
-  subgraph st_mesh["Making the mesh"]
-    dense["Depth maps and mesh"]
-    texture["Texture (first)"]
-    lost["Lost-surface check"]
-    cleanup["Cleanup (stray pieces)"]
-  end
-  subgraph st_measure["Measuring it"]
-    scale["Size (scale)"]
-    facing["Facing (heading, skyline)"]
-    climbers["Climbers' size factors"]
-  end
-  subgraph st_view["What the viewer loads"]
-    retexture["Texture again"]
-    repack["Textures packed tighter"]
-    copies["Viewing copies"]
-    bake["Baked copies"]
-    tiles["Tiles"]
-    thumb["Picture"]
-    bowl["Backdrop"]
-    splat["Scenery splats (captures' walks)"]
-  end
-  subgraph st_beta["Beta and climbers"]
-    beta["Beta (who climbed, where they held)"]
-    lines["Goes and climbs' lines"]
-    bodies["Climbers' bodies"]
-    effort["Muscles (effort)"]
-    crop["Climber crop of uploaded videos"]
-  end
-  subgraph st_gym["Gyms"]
-    makers["Hold makers' catalogue"]
-    detail["Hold close-up detail"]
-  end
-  intake --> filter
-  filter --> masks
-  masks --> features
-  features --> mapping
-  mapping --> join
-  mapping --> dense
-  join --> dense
-  dense --> texture
-  texture --> lost
-  texture --> cleanup
-  texture --> scale
-  texture --> copies
-  texture --> beta
-  lost --> cleanup
-  cleanup --> copies
-  cleanup --> bowl
-  scale --> facing
-  scale --> retexture
-  scale --> climbers
-  retexture --> repack
-  repack --> copies
-  copies --> bake
-  copies --> tiles
-  copies --> thumb
-  copies --> lines
-  beta --> lines
-  beta --> scale
-  beta --> crop
-  lines --> bodies
-  bodies --> effort
-```
-
-The whole flow, each step's models inside it (purple: learned models; grey boxes: tools and checks without one). Arrows: what each hands on to; inside a step, the order its models run in ("else": only where the one before fell short).
-
-```mermaid
-flowchart TB
-  subgraph st_in["Photos and videos in"]
-    direction TB
-    subgraph intake["Harvest and uploads · server"]
-      intake_m0["ffmpeg (frames by shot)"]
-    end
-    subgraph filter["Off-topic filter · server or machine"]
-      filter_m0["1. title cards: flat frames (no model)"]
-      filter_m1(["2. CLIP ViT-B/32 (LAION-2B): a boulder at all?"])
-      filter_m2["3. same rock: SIFT + RANSAC against the climb's own photos (OpenCV)"]
-      filter_m0 --> filter_m1
-      filter_m1 --> filter_m2
-    end
-  end
-  subgraph st_place["Placing the photos"]
-    direction TB
-    subgraph masks["People masks · server or machine (with meshing)"]
-      masks_m0(["DeepLabV3 MobileNetV3 (people)"])
-    end
-    subgraph features["Features and matching · server or machine (with meshing)"]
-      features_m0["COLMAP SIFT (GPU or CPU)"]
-      features_m1["COLMAP matcher (all pairs, or near pairs)"]
-      features_m0 --> features_m1
-    end
-    subgraph mapping["Placing (mapping) · server or machine (with meshing)"]
-      mapping_m0["COLMAP global / incremental mapper"]
-      mapping_m1(["VGGT-1B (where COLMAP places too few)"])
-      mapping_m0 -->|"else"| mapping_m1
-    end
-    subgraph join["Joining split models · server or machine (with meshing)"]
-      join_m0["COLMAP model_merger (models that share photos)"]
-      join_m1(["ALIKED features + LightGlue matcher (tied across the gap)"])
-      join_m0 -->|"else"| join_m1
-    end
-  end
-  subgraph st_mesh["Making the mesh"]
-    direction TB
-    subgraph dense["Depth maps and mesh · server or machine"]
-      dense_m0["OpenMVS DensifyPointCloud"]
-      dense_m1["OpenMVS ReconstructMesh"]
-      dense_m0 --> dense_m1
-    end
-    subgraph texture["Texture (first) · server or machine"]
-      texture_m0(["limbs: RTMPose-m (Halpe26, with feet)"])
-      texture_m1(["text: RapidOCR PP-OCRv3 detector"])
-      texture_m2(["sky: SegFormer-b0 (ADE20K)"])
-      texture_m3["bars: blurred or black sides (no model)"]
-      texture_m4["OpenMVS TextureMesh"]
-      texture_m0 --> texture_m1
-      texture_m1 --> texture_m2
-      texture_m2 --> texture_m3
-      texture_m3 --> texture_m4
-    end
-    lost["Lost-surface check · server"]
-    cleanup["Cleanup (stray pieces) · server, or machine when too big"]
-  end
-  subgraph st_measure["Measuring it"]
-    direction TB
-    subgraph scale["Size (scale) · server or machine"]
-      scale_m0(["YOLOX-m person detector"])
-      scale_m1(["RTMPose-m (Halpe26, with feet)"])
-      scale_m2(["Faster R-CNN ResNet50 (bottles)"])
-      scale_m0 --> scale_m1
-    end
-    subgraph facing["Facing (heading, skyline) · server"]
-      facing_m0(["SegFormer-b0 (ADE20K)"])
-    end
-    climbers["Climbers' size factors · server"]
-  end
-  subgraph st_view["What the viewer loads"]
-    direction TB
-    subgraph retexture["Texture again · machine (or server)"]
-      retexture_m0(["limbs: RTMPose-m (Halpe26, with feet)"])
-      retexture_m1(["text: RapidOCR PP-OCRv3 detector"])
-      retexture_m2(["sky: SegFormer-b0 (ADE20K)"])
-      retexture_m3["bars: blurred or black sides (no model)"]
-      retexture_m4["OpenMVS TextureMesh"]
-      retexture_m0 --> retexture_m1
-      retexture_m1 --> retexture_m2
-      retexture_m2 --> retexture_m3
-      retexture_m3 --> retexture_m4
-    end
-    subgraph repack["Textures packed tighter · machine"]
-      repack_m0["xatlas"]
-    end
-    subgraph copies["Viewing copies · machine (or server)"]
-      copies_m0["meshoptimizer (glbpack.mjs)"]
-    end
-    bake["Baked copies · machine"]
-    tiles["Tiles · machine"]
-    subgraph thumb["Picture · server or machine"]
-      thumb_m0["the site's own viewer, in Chromium (playwright)"]
-    end
-    bowl["Backdrop · server or machine"]
-    subgraph splat["Scenery splats (captures' walks) · machine"]
-      splat_m0["gsplat (Gaussian splats)"]
-    end
-  end
-  subgraph st_beta["Beta and climbers"]
-    direction TB
-    subgraph beta["Beta (who climbed, where they held) · server or machine"]
-      beta_m0(["YOLOX-m person detector"])
-      beta_m1(["RTMPose-m (Halpe26, with feet)"])
-      beta_m2(["RTMDet-nano hand + RTMPose hand (close-ups)"])
-      beta_m3["ORB matching of frames to the placed ones (OpenCV)"]
-      beta_m0 --> beta_m1
-      beta_m1 --> beta_m2
-      beta_m2 --> beta_m3
-    end
-    lines["Goes and climbs' lines · server"]
-    subgraph bodies["Climbers' bodies · machine"]
-      bodies_m0(["SAM 3D Body (DINOv3-H+ backbone), every frame on the GPU"])
-      bodies_m1(["MHR body model (SAM 3D Body's output)"])
-      bodies_m2["the solve on the CPU: cameras (solvePnP), hands, feet, grips"]
-      bodies_m0 --> bodies_m2
-      bodies_m1 --> bodies_m2
-    end
-    effort["Muscles (effort) · server"]
-    crop["Climber crop of uploaded videos · server"]
-  end
-  subgraph st_gym["Gyms"]
-    direction TB
-    subgraph makers["Hold makers' catalogue · server or machine"]
-      makers_m0(["DINOv2 ViT-S/14"])
-    end
-    subgraph detail["Hold close-up detail · machine"]
-      detail_m0(["RTMDet-nano hand + RTMPose hand"])
-      detail_m1(["DeepLabV3 MobileNetV3 (people)"])
-      detail_m2["OpenMVS"]
-      detail_m0 --> detail_m2
-      detail_m1 --> detail_m2
-    end
-  end
-  intake --> filter
-  filter --> masks
-  masks --> features
-  features --> mapping
-  mapping --> join
-  mapping --> dense
-  join --> dense
-  dense --> texture
-  texture --> lost
-  texture --> cleanup
-  texture --> scale
-  texture --> copies
-  texture --> beta
-  lost --> cleanup
-  cleanup --> copies
-  cleanup --> bowl
-  scale --> facing
-  scale --> retexture
-  scale --> climbers
-  retexture --> repack
-  repack --> copies
-  copies --> bake
-  copies --> tiles
-  copies --> thumb
-  copies --> lines
-  beta --> lines
-  beta --> scale
-  beta --> crop
-  lines --> bodies
-  bodies --> effort
-  classDef ml fill:#e8e0f8,stroke:#7a5cc4,color:#1b1030
-  classDef tool fill:#f4f4f4,stroke:#888,color:#1a1a1a
-  class filter_m1,masks_m0,mapping_m1,join_m1,texture_m0,texture_m1,texture_m2,scale_m0,scale_m1,scale_m2,facing_m0,retexture_m0,retexture_m1,retexture_m2,beta_m0,beta_m1,beta_m2,bodies_m0,bodies_m1,makers_m0,detail_m0,detail_m1 ml
-  class intake_m0,filter_m0,filter_m2,features_m0,features_m1,mapping_m0,join_m0,dense_m0,dense_m1,texture_m3,texture_m4,retexture_m3,retexture_m4,repack_m0,copies_m0,thumb_m0,splat_m0,beta_m3,bodies_m2,detail_m2 tool
-```
-
-**Photos and videos in: what starts each step.** Blue: buttons and settings (admin page or site). Grey: what starts it again, dashed, with when.
-
-```mermaid
-flowchart LR
-  intake["Harvest and uploads"]
-  intake_b0(["Rebuild / Rebuild to try it · site"]) --> intake
-  intake_b1(["Rebuild changed / Rebuild all (an area) · site"]) --> intake
-  intake_a0{{"an area's climbs harvested"}} -.->|"as the area's queue gets to it"| intake
-  intake_a1{{"photos or a video uploaded"}} -.->|"at once"| intake
-  filter["Off-topic filter"]
-  filter_a0{{"photos not yet checked"}} -.->|"every 15 min"| filter
-  filter_a1{{"before meshing"}} -.->|"at once"| filter
-  intake ==> filter
-  classDef button fill:#dfeefa,stroke:#3a7bbf,color:#0d2238
-  classDef event fill:#f2f2f2,stroke:#888,color:#1a1a1a
-  class intake_b0,intake_b1 button
-  class intake_a0,intake_a1,filter_a0,filter_a1 event
-```
-
-**Placing the photos: what starts each step.** Blue: buttons and settings (admin page or site). Grey: what starts it again, dashed, with when.
-
-```mermaid
-flowchart LR
-  masks["People masks"]
-  features["Features and matching"]
-  mapping["Placing (mapping)"]
-  mapping_b0(["Remake a tier (pipeline, fallback, vggt, collapsed, new data...) · admin"]) --> mapping
-  mapping_a0{{"new photos of a meshed boulder"}} -.->|"at its next mesh: added to the kept model"| mapping
-  mapping_a1{{"a mesh made under older rules"}} -.->|"areas remake it"| mapping
-  mapping_a2{{"PIPELINE_VERSION raised"}} -.->|"its tier, by the button"| mapping
-  join["Joining split models"]
-  join_a0{{"a mesh whose photos split into models that could join"}} -.->|"the split tier, by the button"| join
-  masks ==> features
-  features ==> mapping
-  mapping ==> join
-  classDef button fill:#dfeefa,stroke:#3a7bbf,color:#0d2238
-  classDef event fill:#f2f2f2,stroke:#888,color:#1a1a1a
-  class mapping_b0 button
-  class mapping_a0,mapping_a1,mapping_a2,join_a0 event
-```
-
-**Making the mesh: what starts each step.** Blue: buttons and settings (admin page or site). Grey: what starts it again, dashed, with when.
-
-```mermaid
-flowchart LR
-  dense["Depth maps and mesh"]
-  texture["Texture (first)"]
-  lost["Lost-surface check"]
-  lost_a0{{"a new mesh of a boulder that had one"}} -.->|"as it's made: too much lost keeps the older"| lost
-  cleanup["Cleanup (stray pieces)"]
-  cleanup_b0(["Hand edits of the mesh (site) · site"]) --> cleanup
-  cleanup_a0{{"a mesh not cleaned yet"}} -.->|"at start"| cleanup
-  dense ==> texture
-  texture ==> lost
-  texture ==> cleanup
-  lost ==> cleanup
-  classDef button fill:#dfeefa,stroke:#3a7bbf,color:#0d2238
-  classDef event fill:#f2f2f2,stroke:#888,color:#1a1a1a
-  class cleanup_b0 button
-  class lost_a0,cleanup_a0 event
-```
-
-**Measuring it: what starts each step.** Blue: buttons and settings (admin page or site). Grey: what starts it again, dashed, with when.
-
-```mermaid
-flowchart LR
-  scale["Size (scale)"]
-  scale_b0(["Find again (size) · site"]) --> scale
-  scale_a0{{"a new mesh"}} -.->|"after meshing"| scale
-  scale_a1{{"beta found (climbers' reach)"}} -.->|"after its beta"| scale
-  facing["Facing (heading, skyline)"]
-  facing_a0{{"a new mesh"}} -.->|"after meshing"| facing
-  facing_a1{{"skyline.VERSION raised"}} -.->|"the skyline queue, at start"| facing
-  climbers["Climbers' size factors"]
-  climbers_a0{{"a size found"}} -.->|"at once"| climbers
-  scale ==> facing
-  scale ==> climbers
-  classDef button fill:#dfeefa,stroke:#3a7bbf,color:#0d2238
-  classDef event fill:#f2f2f2,stroke:#888,color:#1a1a1a
-  class scale_b0 button
-  class scale_a0,scale_a1,facing_a0,facing_a1,climbers_a0 event
-```
-
-**What the viewer loads: what starts each step.** Blue: buttons and settings (admin page or site). Grey: what starts it again, dashed, with when.
-
-```mermaid
-flowchart LR
-  retexture["Texture again"]
-  retexture_b0(["Texture again (ids) · admin"]) --> retexture
-  retexture_b1(["Texture again the black-patched · admin"]) --> retexture
-  retexture_b2(["Drop: stops a queued one · admin"]) --> retexture
-  retexture_a0{{"limbmask.VERSION raised and masks would grow"}} -.->|"at start, low; only if its texture would change"| retexture
-  retexture_a1{{"barmask.VERSION raised and bars seen"}} -.->|"at start, low; only if its texture would change"| retexture
-  retexture_a2{{"TEXTURE_VERSION raised"}} -.->|"the texture tier, by the button"| retexture
-  retexture_a3{{"left untextured"}} -.->|"at start"| retexture
-  repack["Textures packed tighter"]
-  repack_b0(["Pack textures tighter · admin"]) --> repack
-  repack_a0{{"a new or retextured mesh of viewer.repack_faces faces or more"}} -.->|"at once"| repack
-  repack_a1{{"one not packed yet"}} -.->|"2 min after start"| repack
-  copies["Viewing copies"]
-  copies_a0{{"a new mesh, retexture or repack"}} -.->|"at once (new mesh first)"| copies
-  copies_a1{{"no room for it here"}} -.->|"15 min later"| copies
-  bake["Baked copies"]
-  bake_a0{{"copies made"}} -.->|"at once"| bake
-  bake_a1{{"copybake.BAKE raised"}} -.->|"4 min after start"| bake
-  tiles["Tiles"]
-  tiles_a0{{"copies made or textures repacked"}} -.->|"at once"| tiles
-  tiles_a1{{"tiles.TILES raised"}} -.->|"5 min after start"| tiles
-  thumb["Picture"]
-  thumb_b0(["Use this view / Automatic view · site"]) --> thumb
-  thumb_a0{{"listed without one, once copies are made"}} -.->|"at once; a failure hourly"| thumb
-  thumb_a1{{"thumbs.VERSION raised"}} -.->|"as listed"| thumb
-  bowl["Backdrop"]
-  bowl_a0{{"a new mesh"}} -.->|"soon"| bowl
-  bowl_a1{{"bowl.VERSION raised"}} -.->|"3 min after start"| bowl
-  splat["Scenery splats (captures' walks)"]
-  splat_a0{{"a capture with a scenery walk"}} -.->|"after meshing"| splat
-  splat_a1{{"asked for a mesh (admin action scenery-fit)"}} -.->|"ahead of the queue"| splat
-  retexture ==> repack
-  repack ==> copies
-  copies ==> bake
-  copies ==> tiles
-  copies ==> thumb
-  classDef button fill:#dfeefa,stroke:#3a7bbf,color:#0d2238
-  classDef event fill:#f2f2f2,stroke:#888,color:#1a1a1a
-  class retexture_b0,retexture_b1,retexture_b2,repack_b0,thumb_b0 button
-  class retexture_a0,retexture_a1,retexture_a2,retexture_a3,repack_a0,repack_a1,copies_a0,copies_a1,bake_a0,bake_a1,tiles_a0,tiles_a1,thumb_a0,thumb_a1,bowl_a0,bowl_a1,splat_a0,splat_a1 event
-```
-
-**Beta and climbers: what starts each step.** Blue: buttons and settings (admin page or site). Grey: what starts it again, dashed, with when.
-
-```mermaid
-flowchart LR
-  beta["Beta (who climbed, where they held)"]
-  beta_b0(["Find beta / Find again (viewer) · site"]) --> beta
-  beta_b1(["Find beta in all meshes not done · admin"]) --> beta
-  beta_b2(["Find beta in all (owner's Jobs) · site"]) --> beta
-  beta_a0{{"a new mesh, with beta.auto on"}} -.->|"after meshing"| beta
-  beta_a1{{"beta.WHO_VERSION raised, or its code changed with beta.again_old on"}} -.->|"a few meshes every 2 min"| beta
-  beta_a2{{"videos back from volunteers"}} -.->|"at once"| beta
-  lines["Goes and climbs' lines"]
-  lines_b0(["Draw or hide a climb's line (viewer) · site"]) --> lines
-  lines_a0{{"beta found"}} -.->|"at once"| lines
-  lines_a1{{"its key changed (versions, scale, drawn lines)"}} -.->|"when the viewer asks"| lines
-  lines_a2{{"no room for the mesh"}} -.->|"2.5, 10, 30, 60 min, and when copies are made"| lines
-  bodies["Climbers' bodies"]
-  bodies_b0(["Bodies for every shown go · admin"]) --> bodies
-  bodies_b1(["Bodies for every shown go (owner's Jobs) · site"]) --> bodies
-  bodies_b2(["Make old bodies again (setting) · admin"]) --> bodies
-  bodies_a0{{"lines made"}} -.->|"at once"| bodies
-  bodies_a1{{"a go's poses re-found"}} -.->|"at once"| bodies
-  bodies_a2{{"its code changed with bodies.again_old on"}} -.->|"hourly scan"| bodies
-  bodies_a3{{"full-size clips arrived"}} -.->|"at once (waits up to 8 h for them)"| bodies
-  effort["Muscles (effort)"]
-  effort_b0(["Muscles (viewer) · site"]) --> effort
-  crop["Climber crop of uploaded videos"]
-  crop_a0{{"an uploaded video's beta"}} -.->|"the streams' poll"| crop
-  beta ==> lines
-  beta ==> crop
-  lines ==> bodies
-  bodies ==> effort
-  classDef button fill:#dfeefa,stroke:#3a7bbf,color:#0d2238
-  classDef event fill:#f2f2f2,stroke:#888,color:#1a1a1a
-  class beta_b0,beta_b1,beta_b2,lines_b0,bodies_b0,bodies_b1,bodies_b2,effort_b0 button
-  class beta_a0,beta_a1,beta_a2,lines_a0,lines_a1,lines_a2,bodies_a0,bodies_a1,bodies_a2,bodies_a3,crop_a0 event
-```
-
-**Gyms: what starts each step.** Blue: buttons and settings (admin page or site). Grey: what starts it again, dashed, with when.
-
-```mermaid
-flowchart LR
-  makers["Hold makers' catalogue"]
-  makers_a0{{"gyms.maker_catalogue on"}} -.->|"daily"| makers
-  detail["Hold close-up detail"]
-  detail_a0{{"a board's joint mesh made"}} -.->|"after it"| detail
-  classDef button fill:#dfeefa,stroke:#3a7bbf,color:#0d2238
-  classDef event fill:#f2f2f2,stroke:#888,color:#1a1a1a
-  class makers_a0,detail_a0 event
-```
-
-Where each runs (a machine: `remote_job.py --task ...`), and what it writes:
-
-| Step | Runs on | Writes |
-|---|---|---|
-| Harvest and uploads | server | `photos/ (project)`, `sources.json`, `diversity.json` |
-| Off-topic filter | server or machine (`--task filter`) | `relevance.json`, `rejected/` |
-| People masks | server or machine (with meshing) | `masks/<photo>.png`, `masks/people.json` |
-| Features and matching | server or machine (with meshing) | `features.db.gz` |
-| Placing (mapping) | server or machine (with meshing) | `cameras.json`, `reconstruction.tar.gz`, `mapper.json`, `models.json` |
-| Joining split models | server or machine (with meshing) | `join.json` |
-| Depth maps and mesh | server or machine | `dense-cloud.bin` |
-| Texture (first) | server or machine | `mesh.glb`, `textures`, `pipeline.json`, `poses.json` |
-| Lost-surface check | server | `lost-surface.json` |
-| Cleanup (stray pieces) | server, or machine when too big (`--task clean`) | `cleanup.json`, `cleanup_faces.bin` |
-| Size (scale) | server or machine (`--task scale`) | `scale.json`, `poses.json`, `objects.json` |
-| Facing (heading, skyline) | server | `heading.json` |
-| Climbers' size factors | server | `scale.json (corrected)`, `climber_factors.json (DATA)` |
-| Texture again | machine (or server) (`--task texture`) | `mesh.glb`, `textures`, `texture-again.log` |
-| Textures packed tighter | machine (`--task repack`) | `texrepack.json`, `grouped textures` |
-| Viewing copies | machine (or server) (`--task pack`) | `packed/ full, middle, preview` |
-| Baked copies | machine (`--task bake`) | `*.baked.jpg` |
-| Tiles | machine (`--task tiles`) | `tiles/` |
-| Picture | server or machine (`--task thumb`) | `thumb/` |
-| Backdrop | server or machine (`--task bowl`) | `scene-bowl.webp`, `bowl.json` |
-| Scenery splats (captures' walks) | machine (`--task splat`) | `scene.splat`, `scene.json` |
-| Beta (who climbed, where they held) | server or machine (`--task beta`) | `beta.json`, `beta_poses.json` |
-| Goes and climbs' lines | server | `lines.json` |
-| Climbers' bodies | machine (`--task body`) | `body.json`, `body-<go>.json`, `sam-<go>.json.gz` |
-| Muscles (effort) | server | `effort/<go>.json` |
-| Climber crop of uploaded videos | server | (in its record) |
-| Hold makers' catalogue | server or machine (`--task makers`) | `catalog.json`, `pieces.npz` |
-| Hold close-up detail | machine (`--task detail`) | `details/` |
-
-<!-- /flow -->
-
 ## Development
 
 [design.md](design.md) has the measurements behind the relevance filter and people masking.
@@ -2801,12 +2838,12 @@ The apps list these at the bottom of Settings (`app/shared/.../HoldModel.kt`'s `
 
 ## Licence
 
-BoulderMesh is under the [GNU Affero General Public License, version 3](LICENSE) only. Whoever runs a modified copy
+boulderme.sh is under the [GNU Affero General Public License, version 3](LICENSE) only. Whoever runs a modified copy
 as a service for others has to offer those users its source. Others' code kept here stays under its own licence:
 `backend/vendor/` (Apache 2.0, BSD 3-Clause and MIT, as their files say), and `patches/openmvs-develop/` (OpenMVS's
 AGPLv3).
 
-**Commercial licences.** To use BoulderMesh in a product or service without the AGPL's terms (keeping your
+**Commercial licences.** To use boulderme.sh in a product or service without the AGPL's terms (keeping your
 changes private, for one), a commercial licence is available from its author: ask through a GitHub issue. So that
 this stays possible, contributions are accepted only with permission to license them the same way.
 

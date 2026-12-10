@@ -109,5 +109,7 @@ text = flow.README.read_text()
 assert flow.BEGIN in text and flow.END in text, "README.md has no place for flow.py's diagrams (its BEGIN and END markers)"
 got = text[text.index(flow.BEGIN):text.index(flow.END) + len(flow.END)]
 assert got == flow.render(), "README.md's diagrams aren't flow.py's now: python3 backend/flow.py --write"
+assert flow.TOC_BEGIN in text and flow.TOC_END in text, "README.md has no place for its table of contents"
+assert flow.made(text) == text, "README.md's table of contents isn't as its headings make it now: python3 backend/flow.py --write"
 print("README.md OK")
 print("ALL FLOW TESTS PASSED")

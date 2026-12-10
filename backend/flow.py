@@ -1,8 +1,9 @@
-"""How BoulderMesh's work fits together, as data: each larger step, the models in it, what it hands on to which
+"""How boulderme.sh's work fits together, as data: each larger step, the models in it, what it hands on to which
 step, and what starts it (buttons, and what makes it run again, when). README.md's diagrams of it are made from this
 (render()), and tests/test_flow.py keeps the two in step with the code: every function, constant, button, admin
 action and machine task named here must exist, every machine task and every module that loads a model must be
-named here, and README.md must hold what render() makes now.
+named here, and README.md must hold what render() makes now. It makes README.md's table of contents too
+(contents()), from its headings.
 
     python3 backend/flow.py --write     README.md's diagrams made again from this, after a change here
     python3 backend/flow.py             what they'd be, printed
@@ -20,6 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 README = ROOT / "README.md"
 BEGIN, END = "<!-- flow: made by backend/flow.py from its STEPS; edit there, then: python3 backend/flow.py --write -->", "<!-- /flow -->"
+TOC_BEGIN, TOC_END = "<!-- contents: made by backend/flow.py from the headings; python3 backend/flow.py --write -->", "<!-- /contents -->"
 
 
 @dataclass
@@ -346,11 +348,43 @@ def render() -> str:
     return "\n".join(parts)
 
 
-def write() -> bool:
-    """Put render() in README.md in place of what's between BEGIN and END there. Returns whether it changed."""
-    text = README.read_text()
+def _anchor(title: str, used: dict[str, int]) -> str:
+    """GitHub's link to a heading: lower case, without punctuation, spaces as hyphens; -1, -2... for repeats."""
+    a = re.sub(r"[^\w\- ]", "", title.lower()).replace(" ", "-")
+    n = used.get(a, 0)
+    used[a] = n + 1
+    return a if not n else f"{a}-{n}"
+
+
+def contents(text: str) -> str:
+    """README.md's table of contents, from its ## and ### headings (not those in code blocks), folded away, between
+    TOC_BEGIN and TOC_END."""
+    lines, used, fenced = [], {}, False
+    for line in text.splitlines():
+        if line.startswith("```"):
+            fenced = not fenced
+        m = None if fenced else re.match(r"(#{1,3}) (.+?)\s*$", line)
+        if not m:
+            continue
+        title = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", m[2])     # a linked title's text
+        anchor = _anchor(title.replace("`", ""), used)
+        if len(m[1]) > 1:
+            lines.append(f"{'  ' * (len(m[1]) - 2)}- [{title}](#{anchor})")
+    return "\n".join([TOC_BEGIN, "<details open><summary>Contents</summary>", "", *lines, "", "</details>", TOC_END])
+
+
+def made(text: str) -> str:
+    """README.md's text with its made parts as they'd be made now: the diagrams, then the table of contents."""
     a, b = text.index(BEGIN), text.index(END) + len(END)
-    new = text[:a] + render() + text[b:]
+    text = text[:a] + render() + text[b:]
+    a, b = text.index(TOC_BEGIN), text.index(TOC_END) + len(TOC_END)
+    return text[:a] + contents(text) + text[b:]
+
+
+def write() -> bool:
+    """Put render() and contents() in README.md in place of what's between their markers. Returns whether it changed."""
+    text = README.read_text()
+    new = made(text)
     if new != text:
         README.write_text(new)
     return new != text
