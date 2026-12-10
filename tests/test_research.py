@@ -125,4 +125,32 @@ try:
     raise AssertionError("nothing to do: refused")
 except ValueError:
     pass
+
+# a newer method searched again only where it would search or match otherwise (youtube.searched_same())
+server.q("UPDATE climbs SET yt_method=2", write=True)
+server.q("UPDATE climbs SET name='Beta (aka Kingpin)' WHERE name='Beta'", write=True)
+st = server.research_status()
+assert st["stale"] == 1 and [r["climb_id"] for r in server.research_stale()] == [items()["Beta"]["climb_id"]], st
+assert server.q("SELECT yt_method FROM climbs WHERE name='Alpha'", one=True)["yt_method"] == server.youtube_mod.SEARCH_METHOD
+
+# the "found" tier: a harvest's videos it would choose otherwise now, or its searches by other words, harvested again
+alpha = items()["Alpha"]
+url = lambda i: f"https://www.youtube.com/watch?v={i * 11}"  # noqa: E731
+had = [{"url": url(x), "found_by": "page", "title": None, "frames": 2, "way": "stretches", "duration": 60} for x in "abcdef"]
+had += [{"url": url("g"), "found_by": "page", "title": "Alpha V1 Horse Flats", "frames": 0}, {"url": url("h"), "found_by": "page", "frames": 0}]
+c = server.climb_obj(alpha["climb_id"])
+rec = {"images": 20, "queries": server.harvest_mod.search_terms(c), "videos": had}
+server.q("UPDATE projects SET harvest=? WHERE id=?", json.dumps(rec), alpha["project_id"], write=True)
+found = server.found_tier()
+assert found == {"videos": {alpha["project_id"]: 2}, "searches": {}}, found
+mid = server.q("SELECT mesh_id FROM projects WHERE id=?", alpha["project_id"], one=True)["mesh_id"]
+assert server.mesh_tiers(fresh=True)["ids"]["found"] == [mid], server.mesh_tiers(fresh=True)["ids"]["found"]
+assert server.queue_refinds([mid])["queued"] == 1
+got = items()["Alpha"]
+assert (got["status"], got["redo"], got["old_rerun"]) == ("pending", "more+rebuild", server.REMAKE_RANKS["found"]), got
+server.q("UPDATE campaign_items SET status='done', redo=NULL WHERE campaign_id=? AND source_id=?", got["campaign_id"], got["source_id"], write=True)
+server.q("UPDATE projects SET harvest=? WHERE id=?", json.dumps({**rec, "queries": ['"Alpha" bouldering'], "video_choice": 1}),
+         alpha["project_id"], write=True)
+assert server.found_tier() == {"videos": {}, "searches": {alpha["project_id"]: True}}, "chosen the new way: only its searches"
+assert server.queue_refinds([mid])["queued"] == 1 and items()["Alpha"]["redo"] == "new+rebuild"
 print("ALL RESEARCH TESTS PASSED")

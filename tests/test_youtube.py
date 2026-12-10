@@ -72,6 +72,21 @@ assert not yt.matches(zinger, title) and yt.names_only_its_boulder(zinger, title
 assert yt.matches(zinger, "Zinger Boulder. Zinger. V2 - Joshua Tree"), "named outside its boulder's name too"
 assert yt.matches(zinger, "Zinger Boulder V2 - Joshua Tree"), "no other climb of its boulder named"
 assert yt.matches(Climb(**{**zinger.__dict__, "boulder_mates": []}), title), "with no other climbs known, as before"
+# a name's other names (Tour de France (aka Firewall), Dec 10, 2026: 14 of 15 results missed, as titles don't give the aka)
+assert yt.names("Tour de France (aka Firewall)") == ("Tour de France", ["Firewall"])
+assert yt.names("Dragon Fly, AKA: Dogmatics") == ("Dragon Fly", ["Dogmatics"])
+assert yt.names("The Pearl a.k.a. The Whale") == ("The Pearl", ["The Whale"])
+assert yt.names("Picture Perfect (sit)") == ("Picture Perfect (sit)", []), "only an aka is another name"
+assert yt.names("Akasha Traverse") == ("Akasha Traverse", [])
+tdf = Climb(source="mountainproject", source_id="109090499", url="", name="Tour de France (aka Firewall)", grade="V7 7A+",
+            boulder_name="Boulder Basin", area_path=["California", "San Jacinto Mountains", "Black Mountain", "Boulder Basin",
+                                                      "Tour De France Area"], search_place="Black Mountain")
+assert yt.query(tdf) == "Tour de France V7 Black Mountain" and yt.wide(tdf) == "Tour de France V7", (yt.query(tdf), yt.wide(tdf))
+assert yt.matches(tdf, "Black Mountain - Tour de France") and yt.matches(tdf, "Tour De France v7 (aka Firewall) - Black Mountain")
+assert yt.matches(tdf, "Firewall V7 Black Mountain"), "a distinctive other name counts in a title"
+assert not yt.matches(Climb(**{**tdf.__dict__, "name": "Dancing Queen (aka The Cube)"}), "The Cube V7 Black Mountain"), "a plain one doesn't"
+assert yt.searched_same("Relic", 2) and not yt.searched_same("Tour de France (aka Firewall)", 2)
+assert not yt.searched_same("Relic", None) and yt.searched_same("Tour de France (aka Firewall)", yt.SEARCH_METHOD)
 assert yt.video_id("https://www.youtube.com/watch?v=e-mg8jg4fT4") == "e-mg8jg4fT4"
 assert yt.video_id("https://youtu.be/H2EeJEvxpJI") == "H2EeJEvxpJI"
 
@@ -283,4 +298,25 @@ said = {"Grade: V5\n🧗 Climber: Bailey Schmidt\r\n": "Bailey Schmidt", "Climbe
         "Climber: ann@mail.com": None, "Climber: 5'6 (-1 ape index)": None, "Climbers: Male, 192 cm & Male, 172 cm": None, "Climbing: a fun day": None, "Climber:\nnext": None, None: None}
 assert {t: yt.climber_said(t) for t in said} == said, {t: yt.climber_said(t) for t in said}
 print("climber from a description OK")
+
+# which of a climb's videos a harvest takes frames from (harvest.choose_videos()): those named for it first, a long one last
+from climbs import harvest  # noqa: E402
+from climbs.common import Media  # noqa: E402
+page = lambda i, title=None: Media(url=f"https://www.youtube.com/watch?v={i * 11}", kind="video", title=title, source="mountainproject")  # noqa: E731
+vids = [page("a"), page("b"), page("c"), page("d"), page("e"), page("f"), page("g"), page("h"), page("i"), page("j"), page("k"), page("l")]
+facts = {vids[0].url: {"title": "Black Mountain - Part 2/6 - Getting Shut Down", "duration": 949.0},
+         vids[1].url: {"title": "Tour de France v10", "duration": 87.0},
+         vids[7].url: {"title": "Tour De France v7 (aka Firewall) - Black Mountain (Boulder Basin)", "duration": 90.0}}
+got = harvest.choose_videos(tdf, vids, facts)
+assert len(got) == harvest.MAX_VIDEOS and got[0] is vids[7], [v.url[-11:] for v in got]
+assert vids[0] not in got and got[1:3] == [vids[1], vids[2]], "the long one last, the rest in their order"
+ch = Climb(**{**tdf.__dict__, "source": "climbinghistory"})
+assert harvest.choose_videos(ch, vids, facts) == vids[:6], "a climbing-history.org climb's as its page lists them"
+assert harvest.choose_videos(tdf, [Media(url=vids[0].url, kind="video", start=120.0)], facts), "a long one with its moment linked is taken"
+
+# the web searches' words: the main name only, and the area it's listed in for a boulder guessed from an area above it
+assert harvest.search_terms(tdf) == ['"Tour De France Area" Boulder Basin boulder', '"Tour De France Area" bouldering Black Mountain',
+                                     '"Tour de France" V7 7A+ boulder Boulder Basin', '"Tour de France" bouldering Black Mountain'], harvest.search_terms(tdf)
+assert harvest.search_terms(relic)[:2] == ['"Tidal Wave Boulder" Outback Bouldering boulder', '"Tidal Wave Boulder" bouldering Joshua Tree National Park']
+print("video choice and search words OK")
 print("ALL YOUTUBE TESTS PASSED")

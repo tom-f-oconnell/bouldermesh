@@ -45,18 +45,28 @@ POOL_MAX = 400            # photos pooled into one harvest at most
 PEOPLE_WORDS = re.compile(r"\b(climber|climbing|sends?|sending|flash|topping out|dyno|mantle)\b", re.I)
 
 
+MAX_VIDEOS = 10         # videos a harvest takes frames from, the best first (choose_videos()); 6 before Dec 10, 2026
+VIDEO_CHOICE = 1        # how they're chosen, kept in each harvest's record: 1 (Dec 10, 2026), choose_videos()'s order and
+                        # MAX_VIDEOS of them; before, the first 6 as the climb's page and its search listed them
+
+
 # ----------------------------------------------------------------------------- queries
 def search_terms(c: Climb) -> list[str]:
-    """Query strings that tend to return the rock rather than the climber."""
+    """Query strings that tend to return the rock rather than the climber. The climb by its main name only
+    (youtube.names(): "Tour de France", not "Tour de France (aka Firewall)"); its boulder by the area it's listed in
+    where the boulder's name was guessed from an area above that ("Boulder Basin", an area, not a boulder)."""
+    name = youtube.names(c.name)[0]
     boulder = c.boulder_name or c.guess_boulder_name()
+    if boulder and c.area_path and boulder != c.area_path[-1] and boulder in c.area_path[:-1]:
+        boulder = c.area_path[-1]
     area = c.area_path[-2] if len(c.area_path) >= 2 else (c.area_path[-1] if c.area_path else "")
     region = next((p for p in c.area_path if re.search(r"\b(park|forest|valley|canyon|mountain|national)\b", p, re.I)), "")
     terms = []
-    if boulder and boulder.lower() != c.name.lower():
-        terms += [f'"{boulder}" {area} boulder', f'"{boulder}" bouldering {region}'.strip()]
-    terms += [f'"{c.name}" {c.grade or ""} boulder {area}'.strip(), f'"{c.name}" bouldering {region}'.strip()]
+    if boulder and boulder.lower() not in (c.name.lower(), name.lower()):
+        terms += [f'"{boulder}" {area if area != boulder else ""} boulder', f'"{boulder}" bouldering {region}'.strip()]
+    terms += [f'"{name}" {c.grade or ""} boulder {area}'.strip(), f'"{name}" bouldering {region}'.strip()]
     if c.kind == "area":
-        terms = [f'"{c.name}" boulder {area}'.strip(), f'"{c.name}" bouldering']
+        terms = [f'"{name}" boulder {area}'.strip(), f'"{name}" bouldering']
     seen, out = set(), []
     for t in terms:
         t = re.sub(r"\s+", " ", t).strip()
@@ -64,6 +74,31 @@ def search_terms(c: Climb) -> list[str]:
             seen.add(t.lower())
             out.append(t)
     return out
+
+
+def video_rank(c: Climb, v: Media, fact: dict | None) -> int:
+    """Where a video goes in choose_videos(): 0, its title names this climb (youtube.matches()); 1, its title isn't
+    known yet, or it's linked from the climb's page under another title; 2, a search's under another title, or longer
+    than youtube.MAX_MINUTES with no moment linked (compilations and trip films, with little of any one rock: the
+    16-minute "Black Mountain - Part 2/6" placed 1 of its 18 frames for Tour de France, Dec 10, 2026)."""
+    fact = fact or {}
+    title = v.title or fact.get("title")
+    if (fact.get("duration") or 0) > youtube.MAX_MINUTES * 60 and v.start is None:
+        return 2
+    if not title:
+        return 1
+    if youtube.matches(c, title, fact.get("description")):
+        return 0
+    return 2 if v.source == "youtube-search" else 1
+
+
+def choose_videos(c: Climb, videos: list[Media], facts: dict[str, dict]) -> list[Media]:
+    """The videos a harvest takes frames from: MAX_VIDEOS of them, by video_rank(), in their order otherwise (the
+    climb's page's first). A climbing-history.org climb's as its page lists them, 6 at most, as before: its page links
+    the climb's ascents, newest last, framed by their shots (extract_frames()'s edits). `facts`: youtube.known()."""
+    if c.source == "climbinghistory":
+        return videos[:6]
+    return sorted(videos, key=lambda v: video_rank(c, v, facts.get(v.url)))[:MAX_VIDEOS]
 
 
 # ----------------------------------------------------------------------------- sources
@@ -957,8 +992,13 @@ def harvest(c: Climb, project_dir: Path, log: Log, sources: set[str] | None = No
             if add and len(new) < len(videos):
                 log(f"youtube: {len(videos) - len(new)} video(s) framed before, kept as they are")
             if new:
-                frames.extend(video_frames(new, photos_dir, log, progress=progress("video"), infos=infos, want=want,
-                                           asked=asked["videos"], edits=lambda v: hard or v.source == "climbinghistory"))
+                chosen = choose_videos(c, new, youtube.known(c, [v.url for v in new]))
+                if len(chosen) < len(new) or chosen != new[:len(chosen)]:
+                    log(f"youtube: taking frames from {len(chosen)} of {len(new)} video(s), those named for this climb first: "
+                        + ", ".join(youtube.video_id(v.url) or v.url for v in chosen))
+                frames.extend(video_frames(chosen, photos_dir, log, progress=progress("video"), infos=infos, want=want,
+                                           asked=asked["videos"], edits=lambda v: hard or v.source == "climbinghistory",
+                                           max_videos=len(chosen)))
             if tracker:
                 tracker.end("video", detail=f"{len(frames)} frame(s) from {len(videos)} video(s)"
                             + (f"; volunteers asked for {len(asked['searches'])} search(es) and {len(asked['videos'])} video(s)"
@@ -1069,7 +1109,8 @@ def harvest(c: Climb, project_dir: Path, log: Log, sources: set[str] | None = No
             "relevance": {k: filtered[k] for k in ("methods", "counts")} if filtered else None, "asked": asked,
             **({"reused": reused} if reused else {}),
             "youtube_checked": yt["checked"], **({} if yt["checked"] else {"unsearched": yt.get("words")}),
-            **({"youtube_method": youtube.SEARCH_METHOD} if yt["checked"] and yt.get("words") else {})}
+            **({"youtube_method": youtube.SEARCH_METHOD} if yt["checked"] and yt.get("words") else {}),
+            **({"video_choice": VIDEO_CHOICE} if "youtube" in sources else {})}
 
 
 def _people(v: Media) -> tuple[str | None, str | None]:

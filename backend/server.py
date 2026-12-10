@@ -8596,7 +8596,7 @@ _tiers: dict = {"at": 0.0, "report": None}
 # remade by the admin page's buttons at low priority, after old meshes (old_rerun 1) and YouTube's re-searches (2):
 # old_rerun's value for each, the order _claim_old() takes them in
 REMAKE_RANKS = {"pipeline": 3, "new_data": 3, "grouping": 3, "fallback": 4, "roi": 3, "collapsed": 1, "vggt": 3, "clip": 3,
-                "frames": 3, "alone": 3, "lost": 3, "split": 3}
+                "frames": 3, "alone": 3, "lost": 3, "split": 3, "found": 3}
 ROI_URGENT_RANK = 1     # a mesh OpenMVS cut over roicrop.URGENT of goes with old meshes
 
 
@@ -8778,6 +8778,72 @@ def queue_reframes(mids: list[str]) -> dict:
     return out
 
 
+def found_tier() -> dict:
+    """What the admin page's "found" tier is worked out from, over every harvest of a climb: {videos: {harvest's project
+    id: how many of its videos, never framed, harvest.choose_videos() would take now}, searches: {project id: True
+    where the words its web searches were made with aren't harvest.search_terms()'s now}}. Its videos only where it
+    was harvested before harvest.VIDEO_CHOICE 1 and had more than the 6 taken then; those it didn't take are told from
+    its record alone, and their titles from it or youtube.known(), so nothing is fetched."""
+    videos, searches = {}, {}
+    rows = q("SELECT p.id, p.harvest, p.climb_id, c.data, c.name, c.grade, c.boulder_name FROM projects p JOIN climbs c "
+             "ON c.id=p.climb_id WHERE p.kind='harvest' AND p.harvest IS NOT NULL AND p.deleted_at IS NULL")
+    for p in rows:
+        try:
+            h = json.loads(p["harvest"])
+            c = Climb.from_dict(json.loads(p["data"]))
+        except (TypeError, ValueError):
+            continue
+        c.name, c.grade, c.boulder_name = p["name"], p["grade"], p["boulder_name"]     # as climb_obj() has them
+        if h.get("queries") and h["queries"] != harvest_mod.search_terms(c):
+            searches[p["id"]] = True
+        had = [v for v in h.get("videos") or [] if v.get("url")]
+        if (h.get("video_choice") or 0) >= harvest_mod.VIDEO_CHOICE or len(had) <= 6 or c.source == ch_mod.SOURCE:
+            continue
+        never = {v["url"] for v in had if not v.get("frames") and not v.get("way")}
+        if not never:
+            continue
+        try:
+            c = climb_obj(p["climb_id"])    # with the area its search names, for youtube.known()
+        except KeyError:
+            continue
+        media = [harvest_mod.Media(url=v["url"], kind="video", title=v.get("title"), start=v.get("start"),
+                                    source="youtube-search" if v.get("found_by") == "search" else "page") for v in had]
+        facts = {**{v["url"]: {"title": v.get("title"), "duration": v.get("duration")} for v in had},
+                 **youtube_mod.known(c, [v["url"] for v in had if not v.get("title")])}
+        n = sum(m.url in never for m in harvest_mod.choose_videos(c, media, facts))
+        if n:
+            videos[p["id"]] = n
+    return {"videos": videos, "searches": searches}
+
+
+def queue_refinds(mids: list[str]) -> dict:
+    """Queue the climbs of these meshes whose harvests are in found_tier() to be harvested again, adding to what they
+    have, and rebuilt at low priority: with new searches ("new+rebuild") where their searches' words changed, else
+    adding the videos now chosen ("more+rebuild"). Their boulder, or the climbs their photos match, is meshed again
+    with them, as after any harvest again. Returns {queued, busy, not_in_area}."""
+    found = found_tier()
+    out = {"queued": 0, "busy": 0, "not_in_area": 0}
+    pids = dict.fromkeys(h for mid in dict.fromkeys(mids) for h in mesh_harvests(meshinputs.load(MESHES / mid) or {})
+                         if h in found["videos"] or h in found["searches"])
+    for pid in pids:
+        rows = q("SELECT campaign_id, source_id, status, redo, blocked FROM campaign_items WHERE project_id=? ORDER BY rank", pid)
+        free = [r for r in rows if r["status"] in ("done", "skipped", "failed", "hidden") and not r["redo"] and not r["blocked"]]
+        if not free:
+            out["busy" if rows else "not_in_area"] += 1
+            continue
+        redo = "new+rebuild" if pid in found["searches"] else "more+rebuild"
+        why = "its searches' words changed" if pid in found["searches"] else ""
+        if found["videos"].get(pid):
+            why += (" and " if why else "") + f"{plural(found['videos'][pid], 'video')} of it it didn't take frames from would be taken now"
+        r = free[0]
+        set_item(r["campaign_id"], r["source_id"], status="pending", retry=0, redo=redo, was=r["status"], redo_started=0,
+                 old_rerun=REMAKE_RANKS["found"], note=f"queued to {REDO_NAMES[redo]}, at low priority: {why}")
+        out["queued"] += 1
+    if out["queued"]:
+        tiers_changed()
+    return out
+
+
 def _new_photos(rec: dict, mesh_made: float) -> int | None:
     """How many photos a mesh's project, or for a boulder's or a pool's mesh its climbs' harvests, has that it wasn't
     made from: a climb's own photos it wasn't made from; for a boulder's or a pool's, the photos of harvests it didn't
@@ -8841,8 +8907,9 @@ def mesh_tiers(fresh: bool = False) -> dict:
     if not fresh and _tiers["report"] and time.time() - _tiers["at"] < TIERS_EVERY:
         return _tiers["report"]
     ids: dict[str, list[str]] = {"pipeline": [], "fallback": [], "texture": [], "new_data": [], "grouping": grouping_tier(),
-                                 "collapsed": [], "vggt": [], "clip": [], "frames": [], "split": []}
+                                 "collapsed": [], "vggt": [], "clip": [], "frames": [], "split": [], "found": []}
     framing = frames_tier()
+    found = found_tier()
     rules, unkept, why, photos, clip_waits = 0, 0, collections.Counter(), 0, 0
     cropped: list[tuple[str, float | None]] = []
     replace: list[str] = []     # cropped, but not to be made from their cameras as they were (run_kept())
@@ -8864,6 +8931,8 @@ def mesh_tiers(fresh: bool = False) -> dict:
             ids["split"].append(m["id"])
         if any(h in framing["differ"] for h in mesh_harvests(rec)):     # a video of it would give other frames now
             ids["frames"].append(m["id"])
+        if any(h in found["videos"] or h in found["searches"] for h in mesh_harvests(rec)):     # other videos or searches now
+            ids["found"].append(m["id"])
         out, waits = filtered_from(rec)     # made again from what today's filter keeps
         if out:
             ids["clip"].append(m["id"])
@@ -8904,6 +8973,7 @@ def mesh_tiers(fresh: bool = False) -> dict:
               "roi_flagged": sum(s is not None and s > roicrop.FLAG for s in shares), "roi_unknown": shares.count(None),
               "roi_replace": len(replace), "collapsed": len(ids["collapsed"]), "vggt": len(ids["vggt"]), "split": len(ids["split"]), "clip": len(ids["clip"]), "clip_waits": clip_waits,
               "frames": len(ids["frames"]), "frames_unchecked": len(framing["unchecked"]), "frames_check": dict(_frames_check),
+              "found": len(ids["found"]),
               "pipeline_version": pipeline.PIPELINE_VERSION, "texture_version": pipeline.TEXTURE_VERSION, "meshes": len(rows), "adds": adds,
               "rules": rules, "pipeline": len(ids["pipeline"]), "fallback": {"n": len(ids["fallback"]), "why": dict(why)},
               "texture": len(ids["texture"]), "texture_unkept": unkept, "new_data": len(ids["new_data"]), "new_photos": photos,
@@ -10888,7 +10958,7 @@ def run_harvest(pid: str, sources: set[str], reconstruct: bool, relevance_filter
                     had = {v.get("url") for v in summary["videos"]}
                     summary["videos"] = [v for v in was.get("videos") or [] if v.get("url") not in had] + summary["videos"]
                     summary["video_frames"] = (was.get("video_frames") or 0) + (summary.get("video_frames") or 0)
-                    summary["queries"] = was.get("queries") or summary.get("queries")
+                    summary["queries"] = (summary.get("queries") if refresh else None) or was.get("queries") or summary.get("queries")
                 q("UPDATE projects SET harvest=?, status='harvested' WHERE id=?", json.dumps(summary), pid, write=True)
             finally:     # once its harvest is recorded, for those after it to be judged against (boulder_projects())
                 if turn:
@@ -27066,9 +27136,21 @@ _STALE_FROM = ("FROM campaign_items ci JOIN climbs c ON c.id=ci.climb_id JOIN pr
                "JOIN campaigns ca ON ca.id=ci.campaign_id WHERE p.harvest IS NOT NULL AND COALESCE(c.yt_method, 1)<?")
 
 
+def research_settle() -> int:
+    """Count as searched the newest way the stale climbs (research_stale()) whose search would be made and matched as
+    it was (youtube.searched_same()), so that only those whose search changes are searched again. Returns how many."""
+    rows = q("SELECT DISTINCT c.id, c.name, c.yt_method " + _STALE_FROM, youtube_mod.SEARCH_METHOD)
+    same = [r["id"] for r in rows if youtube_mod.searched_same(r["name"], r["yt_method"])]
+    for i in range(0, len(same), 500):
+        part = same[i:i + 500]
+        q(f"UPDATE climbs SET yt_method=? WHERE id IN ({','.join('?' * len(part))})", youtube_mod.SEARCH_METHOD, *part, write=True)
+    return len(same)
+
+
 def research_stale() -> list[dict]:
     """Areas' climbs harvested before whose YouTube search was made by an older youtube.SEARCH_METHOD, in the areas'
     order and each one's own: {climb_id, project_id, campaign_id, source_id, tried}."""
+    research_settle()
     return q("SELECT ci.climb_id, ci.project_id, ci.campaign_id, ci.source_id, c.yt_tried AS tried " + _STALE_FROM
              + " GROUP BY ci.climb_id ORDER BY ca.priority, ca.created, ci.rank", youtube_mod.SEARCH_METHOD)
 
@@ -27076,6 +27158,7 @@ def research_stale() -> list[dict]:
 def research_status() -> dict:
     """The admin page's: how many climbs' searches are older than youtube.SEARCH_METHOD, whether they're being searched
     again, and why its button can't be pressed, if it can't."""
+    research_settle()
     n = q("SELECT COUNT(DISTINCT ci.climb_id) AS n " + _STALE_FROM, youtube_mod.SEARCH_METHOD, one=True)["n"]
     on = bool(settings().get("youtube.research"))
     why = (f"every area's climb has been searched for the newest way (method {youtube_mod.SEARCH_METHOD})" if not n else
@@ -29535,7 +29618,7 @@ def admin_holder_set(body: dict) -> dict:
 
 def admin_remake_tier(body: dict) -> dict:
     """Queue the meshes of one of mesh_tiers()'s tiers to be made again at low priority (queue_remakes()):
-    {"tier": "pipeline" | "fallback" | "new_data" | "grouping" | "roi" | "collapsed" | "vggt" | "split" | "clip" | "frames" | "alone" | "lost", "add": true to add new photos to meshes' models rather than
+    {"tier": "pipeline" | "fallback" | "new_data" | "grouping" | "roi" | "collapsed" | "vggt" | "split" | "clip" | "frames" | "found" | "alone" | "lost", "add": true to add new photos to meshes' models rather than
     remake, "urgent": with "roi", only those OpenMVS cut over roicrop.URGENT of}."""
     tier = body.get("tier")
     if tier not in REMAKE_RANKS:
@@ -29575,6 +29658,11 @@ def admin_remake_tier(body: dict) -> dict:
         tiers_changed()
         return {"result": f"queued {plural(n, 'boulder')} whose climbs' photos weren't enough together, to mesh their climbs in smaller "
                           "pools where their photos match, or on their own, at low priority"}
+    if tier == "found":     # their climbs harvested again, adding the videos and photos found now, then meshed again
+        got = queue_refinds(mesh_tiers(fresh=True)["ids"]["found"])
+        return {"result": f"queued {got['queued']} climb(s) to be harvested again, adding to what they have, and rebuilt at low priority"
+                + (f"; {got['busy']} already queued or busy" if got["busy"] else "")
+                + (f"; {got['not_in_area']} not in any area, left (harvest each again from its climb's card)" if got["not_in_area"] else "")}
     if tier == "frames":    # their climbs harvested again, for the frames, then meshed again
         got = queue_reframes(mesh_tiers(fresh=True)["ids"]["frames"])
         return {"result": f"queued {got['queued']} climb(s) to be harvested again and rebuilt at low priority"

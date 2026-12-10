@@ -41,8 +41,11 @@ Log = Callable[[str], None]
 MAX_RESULTS = 15           # search results to look through per climb
 MAX_MATCHES = 4            # of which at most this many are kept
 MAX_MINUTES = 15           # longer videos are mostly compilations and vlogs, with little of any one rock
-SEARCH_METHOD = 2           # how climbs' searches are made: raised when query(), wide() or matches() change, so that
-                            # those searched before can be searched again (the admin page's "search YouTube again")
+SEARCH_METHOD = 3           # how climbs' searches are made: raised when query(), wide() or matches() change, so that
+                            # those searched before can be searched again (the admin page's "search YouTube again");
+                            # searched_same() says which an older method's search is the same for. 3: a name's other
+                            # names ("(aka ...)") left out of its search, and matched apart (Dec 10, 2026)
+AKA = re.compile(r"\s*\(\s*a\.?k\.?a\.?:?\s+([^)]*)\)|[\s,;]+a\.?k\.?a\.?:?\s+(.+)$", re.I)
 REGION_SUFFIX = re.compile(r"\b(national|state|regional|county)\s+(park|forest|monument|recreation area)\b|\bbouldering\b|\barea\b", re.I)
 GENERIC = {"boulder", "boulders", "the boulder", "area", "bouldering"}
 # words many climbs' names share, which don't tell one from another (distinctive())
@@ -238,6 +241,23 @@ def norm(text: str | None) -> str:
     return " " + " ".join(re.sub(r"[^a-z0-9]+", " ", text).split()) + " "
 
 
+def names(name: str | None) -> tuple[str, list[str]]:
+    """A climb's name apart from the other names it's given ("Tour de France (aka Firewall)", "Slot Machine AKA
+    Re-Animator"): (its main name, [the others]). Its search names only the main one: an "aka" is often a name few use."""
+    name = name or ""
+    others = [(m[1] or m[2]).strip() for m in AKA.finditer(name)]
+    main = " ".join(AKA.sub(" ", name).split())
+    return (main, [o for o in others if o]) if main else (name, [])
+
+
+def searched_same(name: str | None, method: int | None) -> bool:
+    """Whether a climb's search made by an older SEARCH_METHOD (`method`, None for before they were counted) is made and
+    matched the same way now: since 2, all but those of names with other names (names())."""
+    if (method or 1) >= SEARCH_METHOD:
+        return True
+    return (method or 1) >= 2 and not names(name)[1]
+
+
 def short(place: str) -> str:
     """A place's name as people write it: "Joshua Tree National Park" and "Bishop Area" are "Joshua Tree" and "Bishop"."""
     return " ".join(REGION_SUFFIX.sub(" ", place or "").split())
@@ -281,12 +301,12 @@ def said_grade(c: Climb) -> str | None:
 
 
 def query(c: Climb) -> str:
-    return " ".join(x for x in (c.name, said_grade(c), place(c)) if x)
+    return " ".join(x for x in (names(c.name)[0], said_grade(c), place(c)) if x)
 
 
 def wide(c: Climb) -> str:
     """Its search without the place, for when the one with it finds nothing of it (youtube.wide_retry)."""
-    return " ".join(x for x in (c.name, said_grade(c)) if x)
+    return " ".join(x for x in (names(c.name)[0], said_grade(c)) if x)
 
 
 def context(c: Climb) -> list[str]:
@@ -308,12 +328,16 @@ def distinctive(name: str) -> bool:
 
 
 def name_forms(name: str) -> list[str]:
-    """A climb's name as a title may give it, normalised: as it is, without a leading "the", and with its last word
+    """A climb's name as a title may give it, normalised: its main name and each other name it's given (names()) that
+    is distinctive() ("Firewall", not "The Cube"), each as it is, without a leading "the", and with its last word
     singular ("Arbor Days" is often "Arbor Day")."""
-    out = [norm(name)]
-    words = out[0].split()
-    if len(words) > 1 and words[0] == "the":
-        out.append(" " + " ".join(words[1:]) + " ")
+    main, others = names(name)
+    out = []
+    for one in [main, *(o for o in others if distinctive(o))]:
+        out.append(norm(one))
+        words = out[-1].split()
+        if len(words) > 1 and words[0] == "the":
+            out.append(" " + " ".join(words[1:]) + " ")
     for w in list(out):
         ws = w.split()
         if ws and len(ws[-1]) > 3 and ws[-1].endswith("s") and not ws[-1].endswith("ss"):
@@ -346,7 +370,24 @@ def matches(c: Climb, title: str | None, description: str | None = None) -> bool
     if any(x in text for x in context(c)):
         return True
     grades = [g.lower() for g in [v_grade(c)] if g] + font_grades(c)
-    return any(re.search(rf"\b{g}\b", norm(title)) for g in grades) and distinctive(c.name)
+    return any(re.search(rf"\b{g}\b", norm(title)) for g in grades) and distinctive(names(c.name)[0])
+
+
+def known(c: Climb, urls: list[str]) -> dict[str, dict]:
+    """What's known of videos without fetching them, by URL: {title, description, duration}, from the cache's details
+    of one fetched before, else from what a search for this climb found, of any age (by its words now, or before
+    SEARCH_METHOD 3, by its whole name)."""
+    found: dict[str, dict] = {}
+    for name in dict.fromkeys((names(c.name)[0], c.name)):
+        for words in dict.fromkeys((" ".join(x for x in (name, said_grade(c), place(c)) if x), " ".join(x for x in (name, said_grade(c)) if x))):
+            for e in (cached_search(words, days=1e9) or {}).get("results") or []:
+                found.setdefault(e.get("id"), e)
+    out = {}
+    for u in urls:
+        d = cached_details(u) or found.get(video_id(u) or "")
+        if d:
+            out[u] = {k: d.get(k) for k in ("title", "description", "duration")}
+    return out
 
 
 def _ytdlp(args: list[str], timeout: int = 180, video: bool = True) -> dict:
