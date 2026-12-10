@@ -47,6 +47,31 @@ cameras; `results/pairs-sift-vs-lightglue.txt`):
 LightGlue took 37 ms a pair on hal's shared 3090 (extraction 0.4 s a photo). It is better at the same scale and far
 better across videos' lighting, and gives out past a 3x difference in distance, where SIFT still ties some pairs.
 
+## One mesh from both (Dec 9)
+
+The join made tight enough to mesh, and meshed:
+
+1. **The join from two kinds of evidence** (`both.py`). The tie points in three YouTube frames pin it along the face
+   (4-5 px); the main model's sparse points lying on the left-out side's mesh pin it across the face (a median 6.6 mm,
+   from 20 mm by the ties alone). Either alone is worse: the ties alone leave it 2 cm off the surface (`join.py`), and
+   the surfaces alone slide along the flat face and in scale (`surf.py`: scale 1.59 where the ties say 1.43-1.47, ties
+   16-21 px off). Each photo's ties held out, the rock moves 0-3 mm; the weighting varied 10x each way, 1.0-1.4 cm.
+   The Mountain Project photo is left out: its own camera in the left-out model is off (its ties 18-20 px off whatever
+   is fitted).
+2. **The two models as one** (`merge.py`): the left-out model moved by that similarity and written into the main
+   model's, ids shifted; 370 photos, 322,344 points, each photo's own points still a median 1.3 px off.
+3. **The pipeline's steps from undistorting on** (`run_joined.py`, `kept=` as for a dense-steps-only remake): 28.9M
+   dense points, 35.4M faces (the main mesh 28.0M, the left-out side's 7.7M), 143 textures; 49 minutes on hal.
+
+What came out (`look.py`, `seam.py`): every vertex of both meshes is within 1 cm of the joined mesh (medians 0.3 and
+0.2 mm). Where both cover the same rock (45% of the joined mesh), the joined surface is the close-ups': 99% of it
+within 1 mm of the main mesh's, as smooth as the main mesh alone (0.05 mm against 0.04), so nothing is doubled. The two
+source surfaces are a median 7.5 mm apart there (90th percentile 2.1 cm), which is the step to expect at the edges of
+the detailed patches.
+
+Not done: a bundle adjustment over both models with the ties as real observations (the join stays one rigid move, so
+what each model bends by on its own stays); the 14 photos in neither model and the 6 of the third.
+
 ## Lessons
 
 - A loose search window with a loose ratio test lets a far-off camera "fit" everything (many mosaic features onto one

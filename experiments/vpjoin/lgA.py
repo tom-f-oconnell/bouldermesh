@@ -59,7 +59,8 @@ for xyzf in sorted((work / "renders").glob("*.xyz.npy")):
             if sane and r[2] >= 30 and (n not in out or r[2] > out[n]["inliers"]):
                 Xr, okr = rest.at(n, kr[m[:, 1]][r[3]], radius=100.0)
                 out[n] = {"in": "main", "R": r[0].tolist(), "C": r[1].tolist(), "inliers": r[2], "of": len(m),
-                          "pairs": [Xr[okr].tolist(), X[r[3]][okr].tolist()]}
+                          "pairs": [Xr[okr].tolist(), X[r[3]][okr].tolist()],
+                          "ties": [kr[m[:, 1]][r[3]].tolist(), X[r[3]].tolist()]}      # the photo's pixels and main's 3D points
         line += note + ";"
     print(line, flush=True)
 json.dump(out, open(work / "lgA.json", "w"))
