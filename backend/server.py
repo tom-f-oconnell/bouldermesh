@@ -16733,6 +16733,23 @@ def body_set_aside(d: Path, f: Path) -> None:
     os.replace(f, to)
 
 
+def kept_goes(mid: str, goes: list[dict]) -> list[dict] | None:
+    """The goes of a mesh's body job kept over a restart that a machine is on or has done, where each is still
+    wanted just as it was and others are wanted besides (goes: those wanted now): run_body() takes that job up with
+    them, rather than dropping it as made from something else, and the rest are made after it. A go added meanwhile
+    (a video come, a line found) dropped whole jobs at restarts: 6 at one on Dec 9, 2026, one a Mac's finished.
+    None where there's no such job."""
+    for j in MACHINES.kept("body", f"bodies: {mid}"):
+        try:
+            with tarfile.open(j.input) as tar:
+                had = json.loads(tar.extractfile("task.json").read()).get("goes") or []
+        except (OSError, KeyError, ValueError, AttributeError, tarfile.TarError):
+            continue
+        if had and len(had) < len(goes) and all(g in goes for g in had):
+            return had
+    return None
+
+
 def run_body(mid: str) -> bool:
     """Make a mesh's bodies (body.py) on a machine that connects here (remote_job.py --task body): given the mesh's own
     files, the goes' videos from the cache, and which goes; a go made again from what its frames showed (bodies_seen())
@@ -16741,6 +16758,9 @@ def run_body(mid: str) -> bool:
     goes = body_wanted(mid)
     seen = bodies_seen(mid, goes)
     goes = [{**g, "seen": True} if g["key"] in seen else g for g in goes]
+    under_way = kept_goes(mid, goes)
+    if under_way:       # those wanted since are made next (body_worker() queues the mesh again)
+        goes = under_way
     m = q("SELECT source FROM meshes WHERE id=?", mid, one=True)
     if not goes or not m or not (m["source"] or "").startswith("project:"):
         return False
@@ -16750,7 +16770,8 @@ def run_body(mid: str) -> bool:
         with open(mesh_dir / "body.log", "a") as f:
             f.write(line.rstrip() + "\n")
     log(f"-- {time.strftime('%Y-%m-%d %H:%M')}: the climber's body through {plural(len(goes), 'go', 'goes')}"
-        + (f", {len(seen)} of them made again from what their frames showed, without their videos or SAM" if seen else ""))
+        + (f", {len(seen)} of them made again from what their frames showed, without their videos or SAM" if seen else "")
+        + (", those of the job from before the restart, the rest after it" if under_way else ""))
     files = {k: f for k, f in mesh_inputs(mid, pid, []).items() if not k.startswith("mesh/body")}     # not the bodies it has
     for g in goes:
         if g.get("seen"):

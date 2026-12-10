@@ -501,4 +501,29 @@ server.body_tidy(MID)
 assert sorted(f.stem for f in d.glob(effort.FILE.format(key="*"))) == [k], "a go's that's gone: its effort too"
 print("effort OK")
 
+# a job kept over a restart that a machine is on or has done, of goes all still wanted with others besides: taken up
+# with its own goes, the others after it, rather than dropped as made from something else
+import io, tarfile, types  # noqa: E401, E402
+def kept_job(goes):
+    path = pathlib.Path(tempfile.mkdtemp(dir=tmp)) / "in.tar"
+    with tarfile.open(path, "w") as tar:
+        data = json.dumps({"goes": goes, "videos": {}}).encode()
+        info = tarfile.TarInfo("task.json")
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    return types.SimpleNamespace(input=path)
+g1, g2, g3 = ({"url": A, "t0": t, "t1": t + 5, "key": f"k{t}", "mpu": 0.5, "stature": [174.0, 176.0]} for t in (1.0, 2.0, 3.0))
+was_kept, asked = server.MACHINES.kept, []
+try:
+    server.MACHINES.kept = lambda task, label: asked.append((task, label)) or [kept_job([g2, g1])]
+    assert server.kept_goes(MID, [g1, g2, g3]) == [g2, g1], "its own goes, in its own order"
+    assert asked == [("body", f"bodies: {MID}")], asked
+    assert server.kept_goes(MID, [g1, g2]) is None, "the same goes: taken up as it is"
+    assert server.kept_goes(MID, [g1, {**g2, "t1": 9.0}, g3]) is None, "one of its goes changed: dropped"
+    server.MACHINES.kept = lambda task, label: [types.SimpleNamespace(input=pathlib.Path(tmp) / "nonesuch.tar")]
+    assert server.kept_goes(MID, [g1, g2, g3]) is None
+finally:
+    server.MACHINES.kept = was_kept
+print("a kept job of fewer goes OK")
+
 print("ALL BODY JOB TESTS PASSED")

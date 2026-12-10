@@ -1248,6 +1248,13 @@ class Board:
             elif outcome != "failed":   # its machine's time lost: lost, released, given way, handed back, stopped here
                 redolog.note(j.task, j.label, f"{outcome}" + (f": {error}" if error else ""), j.machine_name, (now - j.taken) / 60)
 
+    def kept(self, task: str, label: str) -> list[Job]:
+        """The jobs of this task and label kept over a restart that nothing has taken up yet, and that a machine is on
+        or has done: work that taking them up keeps (newest first)."""
+        with self.cond:
+            return sorted((j for j in self.jobs.values() if j.owner == 0 and j.task == task and j.label == label and j.lasting
+                           and j.state in ("running", "done")), key=lambda j: j.created, reverse=True)
+
     def running(self) -> list[dict]:
         """The jobs machines are on now, and those waiting for one: {id, task, label, state, machine, created, taken,
         owner (the thread waiting for it; 0 for one kept over a restart that nothing has taken up yet), lasting (whether

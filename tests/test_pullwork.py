@@ -1591,6 +1591,15 @@ moved.owner, logged = 0, []
 assert board._reattach("reconstruct", "parted", {**SAME, "fingerprint": "ef" * 20, "parts": now}, logged.append) is None
 assert any(f"dropping job {moved.id}" in line and "made from changed: args.goes[0].stature: [174, 176] -> [163, 168]" in line
            for line in logged), logged
+# kept ones a machine is on or has done are listed, for their climb to see what they're of
+listed = board._new_job("body", {"photos": p2 / "photos"}, {}, "bodies: m1", image[0], same=SAME)
+listed.owner = 0
+assert board.kept("body", "bodies: m1") == [], "waiting: nothing to keep"
+listed.state = "running"
+assert board.kept("body", "bodies: m1") == [listed] and board.kept("body", "bodies: m2") == []
+listed.owner = 5
+assert board.kept("body", "bodies: m1") == [], "taken up already"
+board._drop(listed)
 # and kept ones nothing takes up go after ORPHAN_AFTER
 orphan = board._new_job("reconstruct", {"photos": p / "photos"}, {}, "forgotten", image[0], same=SAME)
 orphan.owner, orphan.orphaned = 0, time.time() - pullwork.ORPHAN_AFTER - 1
