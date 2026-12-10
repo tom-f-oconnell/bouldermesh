@@ -19731,6 +19731,23 @@ def machine_compute(measured_from: dict[str, float] | None = None) -> tuple[dict
     return out, first
 
 
+def jobs_cpu_hours(per: list[dict]) -> dict[str, tuple[float, bool]]:
+    """Each machine's processor time on its jobs done but meshing (whose is in the meshes' timings, machine_compute()):
+    {machine id: (core-hours, whether partly estimated)}. per: machine_jobs summed by machine and task, as leaderboard()
+    has them. Jobs whose time wasn't measured (before remote_job.py said it) are estimated from their length, at the
+    cores the machine's measured jobs of that task kept busy, else all machines', else one core."""
+    ratio = lambda rows: (sum(r["cpu"] or 0 for r in rows) / sum(r["timed"] or 0 for r in rows)    # noqa: E731
+                          if sum(r["timed"] or 0 for r in rows) > 0 else None)
+    rows = [r for r in per if r["task"] != "reconstruct"]
+    by_task = {t: ratio([r for r in rows if r["task"] == t]) for t in {r["task"] for r in rows}}
+    out: dict[str, tuple[float, bool]] = {}
+    for r in rows:
+        guess = (r["untimed"] or 0) * next(x for x in (ratio([r]), by_task[r["task"]], 1.0) if x is not None)
+        had, rough = out.get(r["machine_id"], (0.0, False))
+        out[r["machine_id"]] = (had + ((r["cpu"] or 0) + guess) / 3600, rough or bool(r["untimed"]))
+    return out
+
+
 def leaderboard() -> dict:
     """The public leaderboard (/volunteer/leaderboard): volunteers by what they fetched (Broker.contributions()), and
     machines by meshes made (from the meshes' timings), bodies and beta found, hours of all jobs done (machine_jobs), with
@@ -19752,10 +19769,15 @@ def leaderboard() -> dict:
     made, since = machine_compute({m["name"]: measured[m["id"]]["since"] for m in machines if m["id"] in measured and measured[m["id"]]["since"]})
     jobs: dict[str, dict] = {}
     hours: dict[str, float] = {}
-    for r in MACHINES.q("SELECT machine_id, task, COUNT(*) AS n, SUM(ended-taken) AS s FROM machine_jobs WHERE outcome='done' "
-                        "GROUP BY machine_id, task"):
+    per = MACHINES.q("SELECT machine_id, task, COUNT(*) AS n, SUM(ended-taken) AS s, SUM(cpu_seconds) AS cpu, "
+                     "SUM(CASE WHEN cpu_seconds IS NOT NULL THEN ended-taken END) AS timed, "
+                     "SUM(CASE WHEN cpu_seconds IS NULL THEN ended-taken END) AS untimed "
+                     "FROM machine_jobs WHERE outcome='done' "
+                     "GROUP BY machine_id, task")
+    for r in per:
         jobs.setdefault(r["machine_id"], {})[r["task"]] = r["n"]
         hours[r["machine_id"]] = hours.get(r["machine_id"], 0.0) + (r["s"] or 0) / 3600
+    job_cpu = jobs_cpu_hours(per)
     jobs_since = (MACHINES.q("SELECT MIN(created) AS t FROM machine_jobs", one=True) or {}).get("t")
     try:
         ec2_type = {r["machine_id"]: r["instance_type"] for r in FLEET.q("SELECT machine_id, instance_type FROM ec2") if r["machine_id"]}
@@ -19770,7 +19792,8 @@ def leaderboard() -> dict:
         k = gpu_factor(m["gpu_name"])
         estimated = c.get("gpu_hours", 0.0) * (k if k is not None else 1.0)      # from the steps, before measuring
         w = {"m": m, "meshes": meshes, "bodies": j.get("body", 0), "beta": j.get("beta", 0), "hours": hours.get(m["id"], 0.0),
-             "revoked": bool(m["revoked"]), "cpu_hours": c.get("cpu_hours", 0.0), "gpu_hours": estimated + (g["hours"] if g else 0.0),
+             "revoked": bool(m["revoked"]), "cpu_hours": c.get("cpu_hours", 0.0) + job_cpu.get(m["id"], (0.0, False))[0],
+             "cpu_rough": job_cpu.get(m["id"], (0.0, False))[1], "gpu_hours": estimated + (g["hours"] if g else 0.0),
              "gpu": m["gpu_name"], "gpu_rough": bool(estimated) or k is None or bool(g and not g["known"]), "count": 1}
         itype = ec2_type.get(m["id"])
         if itype and itype in by_type:      # another of this type: added to its entry
@@ -19780,6 +19803,7 @@ def leaderboard() -> dict:
             t["revoked"] = t["revoked"] and w["revoked"]
             t["gpu"] = t["gpu"] or w["gpu"]
             t["gpu_rough"] = t["gpu_rough"] or w["gpu_rough"]
+            t["cpu_rough"] = t["cpu_rough"] or w["cpu_rough"]
             continue
         if itype:
             w["m"] = {**m, "name": f"EC2 {itype}", "created": float("inf")}    # ours: its name always shown

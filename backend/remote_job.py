@@ -770,5 +770,14 @@ def main() -> int:
     return 0
 
 
+def cpu_used() -> float:
+    """Processor seconds this job has taken, over all cores: its own, and its tools' (the processes it waited for)."""
+    import resource
+    own, kids = resource.getrusage(resource.RUSAGE_SELF), resource.getrusage(resource.RUSAGE_CHILDREN)
+    return own.ru_utime + own.ru_stime + kids.ru_utime + kids.ru_stime
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    code = main()
+    print(f"@@cpu {cpu_used():.1f}", flush=True)     # kept with the job (pullwork.Board.report()), for the leaderboard
+    sys.exit(code)

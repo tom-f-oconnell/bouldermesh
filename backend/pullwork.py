@@ -295,7 +295,8 @@ class Board:
             # the GPU a machine has (its script's GpuWatch, from version 10), and each job's share of its use, in seconds
             if "gpu_name" not in {r[1] for r in con.execute("PRAGMA table_info(machines)")}:
                 con.execute("ALTER TABLE machines ADD COLUMN gpu_name TEXT")
-            for col, kind in (("gpu_busy", "REAL"), ("gpu_name", "TEXT")):
+            # cpu_seconds: the processor time its job said it took (remote_job.py's "@@cpu" line, from Dec 9 2026's image)
+            for col, kind in (("gpu_busy", "REAL"), ("gpu_name", "TEXT"), ("cpu_seconds", "REAL")):
                 if col not in {r[1] for r in con.execute("PRAGMA table_info(machine_jobs)")}:
                     con.execute(f"ALTER TABLE machine_jobs ADD COLUMN {col} {kind}")
             for col, kind in (("live", "INTEGER"), ("spec", "TEXT")):     # meshing jobs kept over a restart (_save())
@@ -1059,6 +1060,9 @@ class Board:
                     j.steps[key] = line
             if j.lasting and (got or fresh or (j.steps and time.time() - j.steps_saved > STEPS_SAVE)):
                 self._save(j)
+        cpu = next((_number(line.split(" ", 1)[1]) for line in reversed(new) if line.startswith("@@cpu ")), None)
+        if cpu is not None:
+            self.q("UPDATE machine_jobs SET cpu_seconds=? WHERE id=?", max(0.0, cpu), job_id)
         self._touch(m)
         return {"ok": True}
 

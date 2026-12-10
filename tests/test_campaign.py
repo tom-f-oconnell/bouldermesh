@@ -4249,13 +4249,20 @@ try:
     b = server.leaderboard()
     w = b["workers"][0]
     assert w["name"] == ("Jane's PC" if box.get("created", time.time()) >= server.NAMES_SHOWN_SINCE else "anonymous computer 1"), w
-    assert (w["meshes"], w["bodies"], w["beta"], w["hours"], w["cpu_hours"], w["gpu_hours"]) == (1, 0, 1, 0.0, 2.0, 1.0), w
+    assert (w["meshes"], w["bodies"], w["beta"], w["hours"], w["cpu_hours"], w["gpu_hours"]) == (1, 0, 1, 0.0, 2.0, 1.0) and w["cpu_rough"], w
     # EC2 machines: one entry per instance type, summed, named for it whatever leaderboard.names says
     ec2s = [server.MACHINES.add(f"EC2 g4dn.xlarge{s}") for s in ("", "-2")]
     for i, e in enumerate(ec2s):
         server.FLEET.q("INSERT INTO ec2(instance_id, machine_id, name, instance_type) VALUES(?,?,?,?)", f"i-lb{i}", e["id"], e["name"], "g4dn.xlarge")
         server.MACHINES.q("INSERT INTO machine_jobs(id, task, machine_id, machine, created, taken, ended, outcome) VALUES(?,'body',?,?,1,2,3602,'done')",
                           f"lbjob00000e{i}", e["id"], e["name"])
+    # processor time of jobs but meshing: as measured ("@@cpu"), else by their length at the cores measured ones kept busy
+    per = [{"machine_id": "a", "task": "beta", "cpu": 7200, "timed": 3600, "untimed": 1800},     # 2 cores measured here
+           {"machine_id": "b", "task": "beta", "cpu": None, "timed": None, "untimed": 3600},     # all machines' 2 cores
+           {"machine_id": "b", "task": "thumb", "cpu": None, "timed": None, "untimed": 3600},    # nothing measured: 1 core
+           {"machine_id": "c", "task": "reconstruct", "cpu": 99999, "timed": 1, "untimed": 1}]  # in the meshes' timings
+    assert server.jobs_cpu_hours(per) == {"a": (3.0, True), "b": (3.0, True)}, server.jobs_cpu_hours(per)
+    assert server.jobs_cpu_hours([{**per[0], "untimed": None}]) == {"a": (2.0, False)}
     e = [x for x in server.leaderboard()["workers"] if x["name"].startswith("EC2")]
     assert len(e) == 1 and (e[0]["name"], e[0]["bodies"], e[0]["count"]) == ("EC2 g4dn.xlarge", 2, 2) and e[0]["hours"] == 2.0, e
     assert b["since"] == 1794400000.0 and b["jobs_since"] == 1, b

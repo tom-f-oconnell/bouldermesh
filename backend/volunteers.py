@@ -1703,7 +1703,7 @@ td.gone{color:var(--mute)} .wrap{overflow-x:auto}
 <h2>Compute</h2>
 <p class="note">Computers lent to make meshes, climbers' bodies and their beta, and the many smaller jobs around them (sizes, textures, filtering videos...). Rented cloud machines (EC2) are one row per kind, with how many there were.</p>
 <div class="wrap"><table id="workers"><thead><tr><th>#</th><th>Computer</th><th>Meshes</th><th title="Climbers' bodies in 3D, from videos' frames">Bodies</th><th title="Where climbers' hands and feet go, found in videos">Beta</th>
-<th title="Time spent on all its jobs done, of every kind">Hours</th><th title="Processor time, summed over its cores, in meshing">CPU core-hours</th><th title="The GPU's use by its jobs, measured as they ran (from worker script 10), in hours of an RTX 3090's: each GPU's hours weighed by its single-precision speed. ≈: partly estimated, from the time of the steps that use a GPU, or a GPU not known">GPU hours <small>(3090)</small></th></tr></thead><tbody></tbody></table></div>
+<th title="Time spent on all its jobs done, of every kind">Hours</th><th title="Processor time, summed over its cores, on all its jobs. ≈: partly estimated, for jobs from before their time was measured (Dec 2026), by how long they took">CPU core-hours</th><th title="The GPU's use by its jobs, measured as they ran (from worker script 10), in hours of an RTX 3090's: each GPU's hours weighed by its single-precision speed. ≈: partly estimated, from the time of the steps that use a GPU, or a GPU not known">GPU hours <small>(3090)</small></th></tr></thead><tbody></tbody></table></div>
 <p class="note" id="updated"></p>
 <script>
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -1713,7 +1713,7 @@ fetch('/volunteer/api/leaderboard').then(r => r.json()).then(b => {
   document.querySelector('#vols tbody').innerHTML = b.volunteers.map((v, i) => row([i + 1, esc(v.name), v.videos, num(v.gb, 1), v.searches, v.details], v.revoked)).join('')
     || '<tr><td colspan="6" class="note">No one yet.</td></tr>';
   document.querySelector('#workers tbody').innerHTML = b.workers.map((w, i) => row([i + 1, esc(w.name) + (w.count > 1 ? ` <small class="note">×${w.count}</small>` : '') + (w.gpu ? ` <small class="note">${esc(w.gpu.replace(/^NVIDIA (GeForce )?/, ''))}</small>` : ''),
-    w.meshes, w.bodies, w.beta, num(w.hours, 1), num(w.cpu_hours, 1), (w.gpu_rough && w.gpu_hours ? '≈' : '') + num(w.gpu_hours, 1)], w.revoked)).join('')
+    w.meshes, w.bodies, w.beta, num(w.hours, 1), (w.cpu_rough && w.cpu_hours ? '≈' : '') + num(w.cpu_hours, 1), (w.gpu_rough && w.gpu_hours ? '≈' : '') + num(w.gpu_hours, 1)], w.revoked)).join('')
     || '<tr><td colspan="8" class="note">No one yet.</td></tr>';
   document.querySelector('#updated').textContent = b.since ? `Meshes counted since ${new Date(b.since * 1000).toLocaleDateString()}; bodies, beta and hours since ${new Date(b.jobs_since * 1000).toLocaleDateString()}.` : '';
 }).catch(e => { document.querySelector('#updated').textContent = "Couldn't load it: " + e.message; });
