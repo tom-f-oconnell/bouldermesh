@@ -268,7 +268,7 @@ def stage_anchor(stage: str) -> str:
 
 def summary() -> str:
     """The steps alone in their stages, and what each hands on to: the flow at a glance, without models or triggers.
-    Each step links to its stage's details below (where GitHub lets a diagram's links through)."""
+    Each step links to its stage's diagrams below (GitHub lets a diagram's links through, checked Dec 10, 2026)."""
     out = ["flowchart TB"]
     for stage, title in STAGES.items():
         out.append(f"  subgraph {_id('st_' + stage)}[{_q(title)}]")
@@ -387,13 +387,13 @@ def table() -> str:
 def render() -> str:
     """README.md's part made from STEPS, between BEGIN and END."""
     parts = [BEGIN, "", "In short (a step's box links to its stage below):", "", "```mermaid", summary(), "```", "",
-             "Each stage, opened by its name: first its steps with their models inside (purple: learned models; grey "
+             "Each stage: first its steps with their models inside (purple: learned models; grey "
              "boxes: tools and checks without one; dashed: other stages' steps), the arrows inside a step the order its "
              "models run in (\"else\": only where the one before fell short); then what starts each step (blue: buttons "
              "and settings, on the admin page or the site; grey: what starts it again, dashed, with when).", ""]
     for stage, title in STAGES.items():
-        parts += [f'<a name="{stage_anchor(stage)}"></a>', "<details>", f"<summary><b>{title}</b></summary>", "",
-                  "```mermaid", stage_models(stage), "```", "", "```mermaid", starts(stage), "```", "", "</details>", ""]
+        parts += [f'<a name="{stage_anchor(stage)}"></a>', "", f"**{title}**", "",
+                  "```mermaid", stage_models(stage), "```", "", "```mermaid", starts(stage), "```", ""]
     parts += ["<details>", "<summary><b>Everything in one diagram</b></summary>", "", "```mermaid", overview(), "```",
               "", "</details>", ""]
     parts += ["Where each runs (a machine: `remote_job.py --task ...`), and what it writes:", "", table(), "", END]

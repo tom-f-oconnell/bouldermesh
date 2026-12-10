@@ -156,11 +156,11 @@ flowchart TB
   click detail href "https://github.com/tom-f-oconnell/bouldermesh/blob/main/README.md#stage-gym" "Hold close-up detail: its models and what starts it" _top
 ```
 
-Each stage, opened by its name: first its steps with their models inside (purple: learned models; grey boxes: tools and checks without one; dashed: other stages' steps), the arrows inside a step the order its models run in ("else": only where the one before fell short); then what starts each step (blue: buttons and settings, on the admin page or the site; grey: what starts it again, dashed, with when).
+Each stage: first its steps with their models inside (purple: learned models; grey boxes: tools and checks without one; dashed: other stages' steps), the arrows inside a step the order its models run in ("else": only where the one before fell short); then what starts each step (blue: buttons and settings, on the admin page or the site; grey: what starts it again, dashed, with when).
 
 <a name="stage-in"></a>
-<details>
-<summary><b>Photos and videos in</b></summary>
+
+**Photos and videos in**
 
 ```mermaid
 flowchart TB
@@ -202,11 +202,9 @@ flowchart LR
   class intake_a0,intake_a1,filter_a0,filter_a1 event
 ```
 
-</details>
-
 <a name="stage-place"></a>
-<details>
-<summary><b>Placing the photos</b></summary>
+
+**Placing the photos**
 
 ```mermaid
 flowchart TB
@@ -264,11 +262,9 @@ flowchart LR
   class mapping_a0,mapping_a1,mapping_a2,join_a0 event
 ```
 
-</details>
-
 <a name="stage-mesh"></a>
-<details>
-<summary><b>Making the mesh</b></summary>
+
+**Making the mesh**
 
 ```mermaid
 flowchart TB
@@ -334,11 +330,9 @@ flowchart LR
   class lost_a0,cleanup_a0 event
 ```
 
-</details>
-
 <a name="stage-measure"></a>
-<details>
-<summary><b>Measuring it</b></summary>
+
+**Measuring it**
 
 ```mermaid
 flowchart TB
@@ -386,11 +380,9 @@ flowchart LR
   class scale_a0,scale_a1,facing_a0,facing_a1,climbers_a0 event
 ```
 
-</details>
-
 <a name="stage-view"></a>
-<details>
-<summary><b>What the viewer loads</b></summary>
+
+**What the viewer loads**
 
 ```mermaid
 flowchart TB
@@ -486,11 +478,9 @@ flowchart LR
   class retexture_a0,retexture_a1,retexture_a2,retexture_a3,repack_a0,repack_a1,copies_a0,copies_a1,bake_a0,bake_a1,tiles_a0,tiles_a1,thumb_a0,thumb_a1,bowl_a0,bowl_a1,splat_a0,splat_a1 event
 ```
 
-</details>
-
 <a name="stage-beta"></a>
-<details>
-<summary><b>Beta and climbers</b></summary>
+
+**Beta and climbers**
 
 ```mermaid
 flowchart TB
@@ -567,11 +557,9 @@ flowchart LR
   class beta_a0,beta_a1,beta_a2,lines_a0,lines_a1,lines_a2,bodies_a0,bodies_a1,bodies_a2,bodies_a3,crop_a0 event
 ```
 
-</details>
-
 <a name="stage-gym"></a>
-<details>
-<summary><b>Gyms</b></summary>
+
+**Gyms**
 
 ```mermaid
 flowchart TB
@@ -602,8 +590,6 @@ flowchart LR
   classDef event fill:#f2f2f2,stroke:#888,color:#1a1a1a
   class makers_a0,detail_a0 event
 ```
-
-</details>
 
 <details>
 <summary><b>Everything in one diagram</b></summary>
