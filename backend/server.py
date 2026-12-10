@@ -25361,11 +25361,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"thumb": thumb_now(m[1], mode), "queued": m[1] in _thumbing,
                                        "failed": rec.get("failed") if rec.get("failed_key") == want else None})
             m = re.fullmatch(r"/meshes/([0-9a-f]+)/tiles/(tiles\.json|t\d+\.(?:glb|jpg|labels))", p)
-            if m:   # a big mesh's tiles (tiles.py), and each one's stray-piece labels
+            if m:   # a big mesh's tiles (tiles.py), and each one's stray-piece labels: open as its GLB and textures are
+                # (OPEN_MESH_FILES), as the page fetches them without its token; a kept-back mesh's, kept by no cache.
+                # Refused before, every kept-back big mesh (a gym's capture, an upload of no area) had no tiles (Dec 10)
                 mid, name = m[1], m[2]
                 kept = withheld_meshes().get(mid)
-                if kept and not may_see(kept, self.who()):
-                    return self.send_json({"error": "not found"}, 404)
                 mode = texture_mode(mid)
                 row = q("SELECT filename FROM meshes WHERE id=?", mid, one=True)
                 src = viewer_glb(mid, mode, row["filename"]) if row and mode != "hidden" else None
@@ -25378,7 +25378,7 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send_json({"error": "no stray pieces for this tile"}, 404)
                     if qs.get("c"):
                         same = qs["c"][0] == cleanup_stamp(src.parent)
-                    return self.send_bytes(data, cache=f"public, max-age={MESH_CACHE}, immutable" if same else "no-cache")
+                    return self.send_bytes(data, cache="private, no-store" if kept else f"public, max-age={MESH_CACHE}, immutable" if same else "no-cache")
                 f = src.parent / tiles_mod.DIR / name
                 if not f.is_file():
                     return self.send_json({"error": "not found"}, 404)
