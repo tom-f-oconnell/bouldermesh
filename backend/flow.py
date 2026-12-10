@@ -143,7 +143,7 @@ STEPS = [
          feeds=["cleanup"], writes=["lost-surface.json"],
          again=[Again("a new mesh of a boulder that had one", "server.lost_surface", "as it's made: too much lost keeps the older")]),
     Step("cleanup", "Cleanup (stray pieces)", "mesh", ["server.clean_mesh", "meshclean.clean"], "server, or machine when too big",
-         feeds=["copies"], writes=["cleanup.json", "cleanup_faces.bin"], tasks=["clean"],
+         feeds=["copies", "bowl"], writes=["cleanup.json", "cleanup_faces.bin"], tasks=["clean"],
          buttons=[Button("Hand edits of the mesh (site)", "site", "/cleanup`")],
          again=[Again("a mesh not cleaned yet", "server.clean_existing_meshes", "at start")]),
 
@@ -256,6 +256,17 @@ def _q(s: str) -> str:
     return '"' + s.replace('"', "#quot;").replace("<", "#lt;").replace(">", "#gt;") + '"'
 
 
+def summary() -> str:
+    """The steps alone in their stages, and what each hands on to: the flow at a glance, without models or triggers."""
+    out = ["flowchart TB"]
+    for stage, title in STAGES.items():
+        out.append(f"  subgraph {_id('st_' + stage)}[{_q(title)}]")
+        out += [f"    {_id(s.key)}[{_q(s.name)}]" for s in STEPS if s.stage == stage]
+        out.append("  end")
+    out += [f"  {_id(s.key)} --> {_id(f)}" for s in STEPS for f in s.feeds]
+    return "\n".join(out)
+
+
 def overview() -> str:
     """The steps in their stages, each step's models inside it, and what each hands on to."""
     out = ["flowchart TB"]
@@ -324,7 +335,7 @@ def table() -> str:
 
 def render() -> str:
     """README.md's part made from STEPS, between BEGIN and END."""
-    parts = [BEGIN, "",
+    parts = [BEGIN, "", "In short:", "", "```mermaid", summary(), "```", "",
              "The whole flow, each step's models inside it (purple: learned models; grey boxes: tools and checks without "
              "one). Arrows: what each hands on to; inside a step, the order its models run in (\"else\": only where the one "
              "before fell short).", "", "```mermaid", overview(), "```", ""]

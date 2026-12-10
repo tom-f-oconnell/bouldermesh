@@ -2187,6 +2187,84 @@ against the code (every function, button, action and machine task it names, and 
 
 <!-- flow: made by backend/flow.py from its STEPS; edit there, then: python3 backend/flow.py --write -->
 
+In short:
+
+```mermaid
+flowchart TB
+  subgraph st_in["Photos and videos in"]
+    intake["Harvest and uploads"]
+    filter["Off-topic filter"]
+  end
+  subgraph st_place["Placing the photos"]
+    masks["People masks"]
+    features["Features and matching"]
+    mapping["Placing (mapping)"]
+    join["Joining split models"]
+  end
+  subgraph st_mesh["Making the mesh"]
+    dense["Depth maps and mesh"]
+    texture["Texture (first)"]
+    lost["Lost-surface check"]
+    cleanup["Cleanup (stray pieces)"]
+  end
+  subgraph st_measure["Measuring it"]
+    scale["Size (scale)"]
+    facing["Facing (heading, skyline)"]
+    climbers["Climbers' size factors"]
+  end
+  subgraph st_view["What the viewer loads"]
+    retexture["Texture again"]
+    repack["Textures packed tighter"]
+    copies["Viewing copies"]
+    bake["Baked copies"]
+    tiles["Tiles"]
+    thumb["Picture"]
+    bowl["Backdrop"]
+    splat["Scenery splats (captures' walks)"]
+  end
+  subgraph st_beta["Beta and climbers"]
+    beta["Beta (who climbed, where they held)"]
+    lines["Goes and climbs' lines"]
+    bodies["Climbers' bodies"]
+    effort["Muscles (effort)"]
+    crop["Climber crop of uploaded videos"]
+  end
+  subgraph st_gym["Gyms"]
+    makers["Hold makers' catalogue"]
+    detail["Hold close-up detail"]
+  end
+  intake --> filter
+  filter --> masks
+  masks --> features
+  features --> mapping
+  mapping --> join
+  mapping --> dense
+  join --> dense
+  dense --> texture
+  texture --> lost
+  texture --> cleanup
+  texture --> scale
+  texture --> copies
+  texture --> beta
+  lost --> cleanup
+  cleanup --> copies
+  cleanup --> bowl
+  scale --> facing
+  scale --> retexture
+  scale --> climbers
+  retexture --> repack
+  repack --> copies
+  copies --> bake
+  copies --> tiles
+  copies --> thumb
+  copies --> lines
+  beta --> lines
+  beta --> scale
+  beta --> crop
+  lines --> bodies
+  bodies --> effort
+```
+
 The whole flow, each step's models inside it (purple: learned models; grey boxes: tools and checks without one). Arrows: what each hands on to; inside a step, the order its models run in ("else": only where the one before fell short).
 
 ```mermaid
@@ -2338,6 +2416,7 @@ flowchart TB
   texture --> beta
   lost --> cleanup
   cleanup --> copies
+  cleanup --> bowl
   scale --> facing
   scale --> retexture
   scale --> climbers
