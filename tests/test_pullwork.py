@@ -1582,6 +1582,9 @@ assert said == ('args.goes[0].stature: [174, 176] -> [163, 168]; args.videos.u: 
                 'files.videos/x.mp4: gone (was null); files.videos/x.webm: added null'), said
 assert pullwork.changed_parts(None, now) is None and pullwork.changed_parts(was, was) is None
 assert pullwork.changed_parts({"args": [1, 2]}, {"args": [1, 2, 3]}) == "args: [1, 2] -> [1, 2, 3]"
+g1, g2 = {"url": "a", "t0": 1}, {"url": "b", "t0": 2}
+assert pullwork.changed_parts({"goes": [g1]}, {"goes": [g1, g2]}) == 'goes: added {"url": "b", "t0": 2}', "a go added: which"
+assert pullwork.changed_parts({"goes": [g1, g2]}, {"goes": [g2]}) == 'goes: gone (was {"url": "a", "t0": 1})'
 same_parts = board._new_job("reconstruct", {"photos": p2 / "photos"}, {}, "parted", image[0], same={**SAME, "parts": was})
 same_parts.owner = 0
 assert board._reattach("reconstruct", "parted", {**SAME, "parts": now}, logged.append) is same_parts, "parts alone: taken up"

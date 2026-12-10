@@ -244,6 +244,11 @@ def changed_parts(was, now, most: int = 6) -> str | None:
         elif isinstance(a, list) and isinstance(b, list) and len(a) == len(b) and any(isinstance(x, (dict, list)) for x in a):
             for i, (x, y) in enumerate(zip(a, b)):
                 walk(x, y, f"{path}[{i}]")
+        elif isinstance(a, list) and isinstance(b, list) and any(isinstance(x, (dict, list)) for x in a + b):
+            seen = [json.dumps(x, sort_keys=True, default=str) for x in a]      # of another length: which came or went
+            came = [json.dumps(y, sort_keys=True, default=str) for y in b]
+            out.extend(f"{path}: added {short(y)}" for y, j in zip(b, came) if j not in seen)
+            out.extend(f"{path}: gone (was {short(x)})" for x, j in zip(a, seen) if j not in came)
         else:
             out.append(f"{path}: {short(a)} -> {short(b)}")
     walk(was, now, "")
