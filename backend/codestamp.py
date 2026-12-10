@@ -44,11 +44,11 @@ ALSO = {"seen": ("body", "looking")}
 # a limit on cores from BOULDERMESH_CPUS, which nothing sets on Linux, where both count as before.
 # 8393a480ad37 and 8f9a3ac347f3 are from before SAM 3D Body ran on a Mac's GPU (Dec 9, 2026): on another device than
 # CUDA it's loaded from a changed copy of its code, and held to a CUDA GPU's joints for its sample picture; on a CUDA
-# GPU it's loaded and called as before.
+# GPU it's loaded and called as before. 7230ee8fa299 and 8f7c53895317 had a Mac's GPU try float16 first, which none had run.
 SAME: dict[str, set[str]] = {"found": {"cc9d351d820d", "faf22e56310c", "8507d4dfa441"},
                              "body": {"5489af37a00a", "30bf379c4864", "33f4985360c9", "c62e4b415e5e", "d9871ad9699e", "45d5e86493db",
-                                      "8393a480ad37"},
-                             "seen": {"@@FIRST@@", "21ae8d5e4a4e", "397410434c77", "411102ed66ef", "2d3df226633b", "8f9a3ac347f3"}}
+                                      "8393a480ad37", "7230ee8fa299"},
+                             "seen": {"@@FIRST@@", "21ae8d5e4a4e", "397410434c77", "411102ed66ef", "2d3df226633b", "8f9a3ac347f3", "8f7c53895317"}}
 _SKIP = ("ctx", "type_comment", "kind")
 
 

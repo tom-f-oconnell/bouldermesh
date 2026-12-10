@@ -1627,8 +1627,8 @@ machine. *Run more on* adds up to that many machines (2 by default):
   It fetches the tools jobs run with once (COLMAP, OpenMVS, Python and the rest, built for Macs: 640 MB to fetch and 2.1 GB unpacked, into
   `~/.bouldermesh-worker/tools`, checked against the SHA-256 published beside them) and the jobs' code from this
   server, and then takes every kind of job but those that need an NVIDIA GPU (a capture's scenery, a
-  board's holds in full detail). Climbers' bodies it makes on its own GPU (SAM 3D Body on MPS, its backbone in float16
-  or else float32, held at each start to where a CUDA GPU puts SAM's sample picture's joints; on its CPU if its GPU
+  board's holds in full detail). Climbers' bodies it makes on its own GPU (SAM 3D Body on MPS, its backbone in float32,
+  held at each start to where a CUDA GPU puts SAM's sample picture's joints; on its CPU if its GPU
   won't run it), where it has 16 GB of memory and version 2 of the tools. A climb's depth maps are made on the Mac's GPU (Metal), the rest on its CPU
   (`MVS_METAL=0` in its environment keeps depth maps on the CPU too). `--cpus` and `--nice` hold it down as elsewhere;
   `--docker` goes back to Docker. No container holds such a job; each runs under a profile of macOS's own sandbox

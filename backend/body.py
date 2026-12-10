@@ -381,8 +381,10 @@ ANYWHERE = {"sam_3d_body/sam_3d_body_estimator.py": [('recursive_to(batch, "cuda
 SAM_SAMPLE = "notebook/images/dancing.jpg"      # SAM's own sample picture, in its code
 SAM_CHECK = Path(__file__).with_name("samcheck.json")   # where a CUDA GPU put that picture's joints (Sam.check())
 SAM_CHECK_M = .03       # the median a device's may be off those by, in metres, for its bodies to be kept
-# what a Mac's GPU runs SAM's backbone in, tried in turn: it has no bfloat16, the model's own, and float32 is the slower
-MPS_DTYPES = tuple(t for t in os.environ.get("SAM_MPS_DTYPES", "float16,float32").split(",") if t in ("float16", "float32", "bfloat16"))
+# what a Mac's GPU runs SAM's backbone in (SAM_MPS_DTYPES: several, tried in turn): float32, as it has no bfloat16, the
+# model's own. Not float16 unasked, the nearest in size: it tops out near 65,000, where bfloat16 has float32's range,
+# and one sample picture's joints (check()) wouldn't show a frame that overflows; nor has it been run anywhere yet
+MPS_DTYPES = tuple(t for t in os.environ.get("SAM_MPS_DTYPES", "float32").split(",") if t in ("float16", "float32", "bfloat16"))
 
 
 def anywhere(code: str) -> str:
