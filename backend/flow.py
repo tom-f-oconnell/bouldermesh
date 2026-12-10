@@ -387,7 +387,9 @@ def table() -> str:
 
 def render() -> str:
     """README.md's part made from STEPS, between BEGIN and END."""
+    jump = " · ".join(f"[{title}](#{stage_anchor(stage)})" for stage, title in STAGES.items())
     parts = [BEGIN, "", "In short (a step's box links to its stage below):", "", "```mermaid", summary(), "```", "",
+             f"Stages: {jump}", "",
              "Each stage: first its steps with their models inside (purple: learned models; grey "
              "boxes: tools and checks without one; dashed: other stages' steps), the arrows inside a step the order its "
              "models run in (\"else\": only where the one before fell short); then what starts each step (blue: buttons "

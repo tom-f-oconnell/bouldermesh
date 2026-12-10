@@ -156,6 +156,8 @@ flowchart TB
   click detail href "https://github.com/tom-f-oconnell/bouldermesh#stage-gym" "Hold close-up detail: its models and what starts it" _top
 ```
 
+Stages: [Photos and videos in](#stage-in) · [Placing the photos](#stage-place) · [Making the mesh](#stage-mesh) · [Measuring it](#stage-measure) · [What the viewer loads](#stage-view) · [Beta and climbers](#stage-beta) · [Gyms](#stage-gym)
+
 Each stage: first its steps with their models inside (purple: learned models; grey boxes: tools and checks without one; dashed: other stages' steps), the arrows inside a step the order its models run in ("else": only where the one before fell short); then what starts each step (blue: buttons and settings, on the admin page or the site; grey: what starts it again, dashed, with when).
 
 <a name="stage-in"></a>
