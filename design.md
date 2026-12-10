@@ -203,6 +203,90 @@ Not covered yet:
 - The viewpoint check still skips the harvests it judges too poor before COLMAP or VGGT see them.
 - More tests wait for videos: [experiments/depth](experiments/depth/README.md#queued-for-when-videos-are-back).
 
+## Models the mapper makes apart, joined (`backend/joinmodels.py`, Dec 9, 2026)
+
+Vanishing Point's 391 photos (an upload's walk and close-up bursts, 366 photos of one phone, and 25 from the web) have
+come out as more than one model each time they were placed, in two different ways. The site then shows several
+meshes, none of them the boulder. Each way has its own join, tried in this order by every reconstruction whose mapper
+makes more than one model.
+
+### Models that share photos: COLMAP's own merge, then bundle adjustment
+
+Placed again on Dec 9 by the pipeline as it is now, the photos came out as models of 324, 68 and 26 photos, the second
+sharing 20 photos with the first and 20 with the third: COLMAP's mapper starts a new model from photos it couldn't
+reach, places photos an earlier model has too, and never merges the two.
+
+- **Moved rigidly together they don't fit.** With 11 shared photos agreeing on how the models are turned, the best
+  similarity left one photo's points 1.09% of its size off (44 px): the two models bend apart, and each refined the
+  phone's lens for itself.
+- **COLMAP's `model_merger` and a bundle adjustment of the whole do.** The merger aligns the two by the shared
+  photos, joins their tracks, and writes one model; adjusted, each photo's own points are a median 1.26 px off, as in
+  the models apart (1.26 and 1.20), and the model's check of itself passes (369 of 372 photos in one agreeing group).
+  75 s a merge on 12 cores. All three models: 378 photos in one.
+- **The merger's tolerance is raised** from its 64 px to 6.25% of the longest photo (256 px of 4080). At 64 it dropped
+  a third of the points before the adjustment could bring them in (200,000 left of 327,000; 321,000 at 256).
+- **Gates:** every photo of both in the result, 80% of their points left, photos' points within 1.3 times their error
+  apart, no more photos left with few points, and the model's own check passing (unless the largest alone failed it).
+  Refused, the two are tried as below, which on these would refuse them too.
+
+### Models with no photo in common, across a gap in distance
+
+When the mesh on the site was made, the same photos had come out as the close-up bursts in one model (286 photos) and
+the walk's wider shots with the web photos in another (84), with no photo in both: SIFT matches hold across about a 3x
+gap in distance, and the close-ups are 25-30x smaller in the wide photos.
+[experiments/vpjoin](experiments/vpjoin/README.md) worked out a join on those two; this is that.
+
+**What was tried and didn't work**, so that it isn't tried again:
+- Placing one model's photos in the other from the database's matches: 0 placed, on loose terms too.
+- Matching a close-up shrunk 4-12x against tiles of a wide photo with SIFT: 4-6x the matches within one model, none
+  across the two.
+- ALIKED + LightGlue on photo pairs as they are: strong across lighting and cameras, and gone past a 3x gap in
+  distance like SIFT (ALIKED describes each point at one scale).
+
+**What works** is to close the gap in distance before matching: one model's photos warped into the view of a photo of
+the other, as one picture (each by the homography of its own triangulated points, within their hull), and that picture
+matched with the real photo by ALIKED + LightGlue. Each match is then a pixel of the photo and a 3D point of the other
+model, and the photo is placed in the other model from them (PnP). The warp needs a rough similarity first; that comes
+from the database's few matches between the two models' photos, with a 3D point taken at each matched pixel in both
+models (depth from the photo's own triangulated points nearby) and the similarity most pairs agree on.
+
+**The fit takes both kinds of evidence.** Ties alone left the two surfaces 2 cm apart on Vanishing Point (three frames
+seeing the face from one side say little about depth); the surface alone (one model's points on the other's dense
+cloud) slides along a flat face and in scale (1.59 against 1.43-1.47). Together: ties off 3-4 px of a 1920 px frame,
+surfaces a median 5-6 mm apart. For the surface, the smaller model is densified alone first (44 s for 84 photos on a
+3090), its cloud thinned to cells of 0.2% of the scene.
+
+**What it stays unsure of.** Three tied frames leave the answer loose along the face by 1-2 cm of a 2.3 m scene:
+fits from different starts, clouds or with one frame left out land that far apart, each with the same residuals. The
+gate on steadiness is set at 1% of the scene for that reason. The models are moved rigidly, not adjusted together, so
+whatever each bends by on its own stays.
+
+**A photo weakly placed in its own model ties well and says something else.** A Mountain Project photo hanging on a
+few dozen points of the close-up model tied to the other by 852 matches, turned 6 degrees from what the three frames
+agreed on, and pulled the first fit 4% off. So tied photos must agree on how the models are turned (within 3 degrees of
+most of the others; of two that disagree neither is kept), and each photo's ties weigh alike however many it has.
+
+**Gates** (all as shares of a photo's or the scene's size, as the metric scale isn't known yet): 2 photos tied by 30
+points or more (3 where under 300 of the larger model's sampled points lie on the other's cloud), ties within 0.5% of
+the photo's longer side, surfaces within 0.5% of the scene, steady to 1% when any one photo is left out. A join that
+fails any is refused and the models are meshed apart as before. The joined model is the two written as one: the
+smaller's cameras and points moved into the larger's frame, its copy of any photo both place dropped, and a camera
+both used given a number of its own for the smaller's photos (in the database too), since each model refined that lens
+for itself.
+
+**Why the matcher is carried in `backend/vendor/lightglue/`, not COLMAP's own.** COLMAP 4.2.1 has ALIKED and LightGlue
+behind `ONNX_ENABLED`, which our build leaves off. The join needs its own code whichever is used (COLMAP has no step
+that matches a made-up picture with a photo and hands back 3D ties), COLMAP's was 6-9x slower a pair and ran out of
+memory on a 12 GB card in the Nov 15 benchmark, and three vendored files reach every machine with the job's code,
+Macs without Docker included, with no image or tools build. It runs on the GPU where there's one (taking its turn
+like other GPU steps) and on the CPU otherwise.
+
+### Which meshes are made again
+
+A join changes which photos a mesh is made from, but only for meshes whose photos the mapper split, and `models.json` says which those are without remaking anything: so they're a tier of their own
+("split", `joinmodels.could_join()`), and `MESH_RULES` isn't raised. A mesh made with the step, joined or refused,
+isn't in it again.
+
 ## People (`backend/occlusion.py`)
 
 Nearly every photo of a boulder problem has a climber or spotter in it (6.6% of the pixels on

@@ -30,6 +30,7 @@ import diagnostics
 import gputurn
 import siftmem
 import incremental
+import joinmodels
 import lenses
 import meshopts
 import neighbours
@@ -1340,6 +1341,54 @@ def _add_photos(add_to: Path, images: Path, masks: Path | None, work: Path, log:
     return record
 
 
+def _cloud_alone(model: Path, images: Path, work: Path, log: Log, use_gpu: bool):
+    """The dense points (n, 3) of one of the mapper's models alone, in its own frame, for joinmodels to lay another
+    model's points on: undistorted and densified in work/join-alone, removed after. People aren't masked (the fit
+    takes points off the surface in its stride). None if it comes to none."""
+    aside = work / "join-alone"
+    shutil.rmtree(aside, ignore_errors=True)
+    aside.mkdir(parents=True)
+    try:
+        dense = aside / "dense"
+        _run([COLMAP, "image_undistorter", "--image_path", str(images), "--input_path", str(model), "--output_path", str(dense),
+              "--output_type", "COLMAP", *undistort_fit(model)], work, log)
+        if model_points(dense / "sparse") == 0:
+            return None
+        import_scene(dense, aside, log)
+        _densify(["scene.mvs", "-w", str(aside), "--resolution-level", "2", *mvs_threads(), *_mvs24(MVS24_DENSIFY)], aside, log,
+                 Tracker([]), use_gpu)
+        order = neighbours.order(aside / "scene.mvs", [c["name"] for c in orientation.read_cameras(dense / "sparse")])
+        if order is None or not (aside / "scene_dense.ply").exists():
+            return None
+        return densecloud.read_ply(aside / "scene_dense.ply", order).xyz
+    finally:
+        shutil.rmtree(aside, ignore_errors=True)
+
+
+def _join_models(db: Path, images: Path, sparse: Path, work: Path, log: Log, tracker: Tracker, model: Path, registered: int,
+                 use_gpu: bool) -> tuple[Path, int]:
+    """Where the mapper made more than one model, join to the largest those that can be (joinmodels.join(): models
+    that share photos, which the mapper doesn't merge, and a boulder's close-ups and the photos of its whole face,
+    COLMAP's matches not reaching across the gap in distance), so that one mesh is made of them. Whatever goes wrong, the models are as the mapper left them. Returns
+    the model to go on with and how many photos it places."""
+    if not joinmodels.enabled() or sum((m / "images.bin").exists() for m in sparse.iterdir()) < 2:
+        return model, registered
+    log("== joining the mapper's models")
+    tracker.update("rest", 0, "joining the models the mapper made apart")
+    try:
+        record = joinmodels.join(sparse, db, images, work, log, lambda m: _cloud_alone(m, images, work, log, use_gpu), use_gpu,
+                                 lambda: _gpu_turn("join", log, use_gpu), COLMAP4 or COLMAP, lambda cmd: _run(cmd, work, log),
+                                 cpu_budget() or 1)
+    except Exception as e:      # noqa: BLE001 - only costs the join
+        log(f"join: failed ({type(e).__name__}: {e}); the models are left apart")
+        joinmodels.restore(sparse, work)
+        return _largest_model(sparse)
+    if record.get("joined"):
+        how = json.loads((work / MAPPER_FILE).read_text()) if (work / MAPPER_FILE).exists() else {}
+        (work / MAPPER_FILE).write_text(json.dumps({**how, "joined": len(record["joined"])}, indent=1))
+    return _largest_model(sparse)
+
+
 ADD_ASIDE = "added"     # in work/: the model photos were added to, where a gate asked for them all to be placed again instead
 
 
@@ -2505,6 +2554,8 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
             if any(sparse.iterdir()):   # what an interrupted run left may be half written, and it'll be made again
                 sparse.rename(work / f"interrupted_sparse{len(list(work.glob('interrupted_sparse*')))}")
                 sparse.mkdir()
+                shutil.rmtree(work / joinmodels.ASIDE, ignore_errors=True)     # and its models are joined again (_join_models())
+                (work / "finished" / "join").unlink(missing_ok=True)
             how, why = _global_mapper(db, images, sparse, work, log, tracker, n_images, min_registered, internet, use_gpu)
             if how is None:
                 if mapper_method() == "global":
@@ -2561,6 +2612,9 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
     if not _finished(work, "phone") and kept is None and not internet and not _was_added(work):    # placed again in full too
         model, registered = _place_by_phone(db, images, sparse, work, log, tracker, model, registered)
         _finish(work, "phone")
+    if not _finished(work, "join") and model is not None and kept is None and not _was_added(work):
+        model, registered = _join_models(db, images, sparse, work, log, tracker, model, registered, use_gpu)
+        _finish(work, "join")
     log(f"registered {registered}/{n_images} images in the largest model")
     try:
         rec = write_models(sparse, work, db, model)
@@ -2608,6 +2662,8 @@ def reconstruct_colmap_openmvs(images: Path, work: Path, out_dir: Path, log: Log
             shutil.copyfile(work / "phoneplace.json", out_dir / "phoneplace.json")
         if (work / incremental.ADD_FILE).exists():     # photos added to a mesh's model, or a full solve a gate asked for
             shutil.copyfile(work / incremental.ADD_FILE, out_dir / incremental.ADD_FILE)
+        if (work / joinmodels.RECORD).exists():        # what joining the mapper's models came to (joinmodels.py)
+            shutil.copyfile(work / joinmodels.RECORD, out_dir / joinmodels.RECORD)
         how = json.loads((work / MAPPER_FILE).read_text()) if (work / MAPPER_FILE).exists() else None
         if how:
             (out_dir / MAPPER_FILE).write_text(json.dumps(how, indent=1))

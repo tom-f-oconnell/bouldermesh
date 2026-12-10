@@ -367,6 +367,13 @@ pools where their photos match, and each left whose own photos are enough on its
 harvested). A machine's failure isn't taken for that: it's retried as it is. The admin page counts the climbs on
 boulders from before this that would be tried so, and *Smaller pools, then alone* queues them at low priority.
 
+**Meshes whose models might join.** Since the mapper's models are joined where they can be (*Joining the models*,
+below), a mesh made before that from photos the mapper split may come out whole if made again. The admin page counts
+the current meshes with another model of 6 photos or more of which at least 2 share 15 verified matches with photos the
+mesh places (from `models.json`, without remaking anything), and that haven't had the join tried (`join.json`).
+*Remake where models may join* queues them to be placed again from scratch at low priority. Where the join is refused
+the mesh comes out as it was, and isn't counted again.
+
 **Meshes OpenMVS cropped.** From Nov 15 to Nov 24, 2026, OpenMVS 2.4 guessed a region of interest for each mesh, chose
 each depth map's neighbouring photos by it and dropped the dense points outside it (93% of Swing Dance Boulder's).
 `backend/roicrop.py` reads from each such mesh's job log whether it was densified so and how much was cut (kept in its
@@ -477,6 +484,27 @@ well.
 - **Placing the rest.** Every reconstruction tries the photos COLMAP's mapper left out again, one at a time, against the
   model it finished (*Place the rest*, `_place_rest()` in `backend/pipeline.py`). Fewer of a photo's matches need to fit
   than the mapper asks for, and those that join are refined with the rest.
+- **Joining the models.** Where the mapper made more than one model, each other one of 6 photos or more is joined to
+  the largest if the photos allow (*joining the mapper's models*, `backend/joinmodels.py`), and one mesh is made of
+  them. There are two ways models come apart, and a join for each:
+  - *They share photos.* COLMAP's mapper may place a photo in a second model without joining the two. With 5 or more
+    in both, COLMAP's own `model_merger` merges them by those photos and the whole is bundle-adjusted. It's kept if
+    every photo of both is in it, each photo's points fit within 1.3 times what they did apart, and the model passes
+    its own check.
+  - *They share none, across a gap in distance.* A boulder photographed close up and from afar comes out as the
+    close-ups in one model and its whole face in the other: COLMAP's matches reach across about a 3x gap in distance
+    and no further. One model's photos are warped into the view of a photo of the other as one picture, which closes
+    the gap; that picture is matched with the photo by [ALIKED](https://github.com/Shiaoming/ALIKED) keypoints and
+    [LightGlue](https://github.com/cvg/LightGlue), which ties the photo to the other model; and the two are fitted
+    together by those ties and by one's points lying on the other's surface. They're joined, the smaller moved rigidly,
+    only if at least 2 photos are tied (3 where the two share too little surface to check by), the tied photos agree
+    on how the models are turned, the ties land within 0.5% of a photo's size, the surfaces lie within 0.5% of the
+    scene's size of each other, and leaving any one photo out moves the rock by under 1% of it. This one needs torch
+    on the machine and fetches 50 MB of weights the first time.
+
+  A join that's refused, or can't run where the mesh is made, leaves the models apart, as below. What happened is kept
+  beside the mesh (`join.json`) and said in its log. `JOIN_MODELS=0` turns the step off.
+  [design.md](design.md#models-the-mapper-makes-apart-joined-backendjoinmodelspy-dec-9-2026) has the measurements.
 - **Scenes from the same run.** COLMAP's mapper makes a model of each set of photos that fit together, keeping any of
   6 or more (what a mesh needs). Every reconstruction records each model beside the mesh (`models.json`), and for each
   photo the mesh left out, the placed photo it shares most verified matches with (`write_models()`).
@@ -1977,6 +2005,8 @@ Security, then WAF, then *Rate limiting rules* (or *Security rules*, then a rate
     backend/devshow.py             the admin page's Dev tab; deploy/show.py puts things on it
     backend/marks.py               areas of meshes editors mark as bad (the editor's Mark bad tool), kept for review
     backend/devasks.py             what the owner's tools ask of volunteers (videos, searches); deploy/ask.py asks and copies
+    backend/joinmodels.py          models the mapper made apart of one boulder, joined into one before its mesh is made
+    backend/vendor/lightglue/      ALIKED and LightGlue (Apache 2.0, BSD 3-Clause), which joinmodels.py matches with
     backend/devintake.py           meshes made outside the queue, taken in as a project's; deploy/intake.py sends one
     backend/settings.py            the admin page's settings, and credentials kept encrypted
     backend/volunteers.py          volunteers fetching YouTube videos: their tokens, the queue, and their port
@@ -2227,6 +2257,7 @@ gets every optional check ([xatlas](https://github.com/mworchel/xatlas-python) p
     python3 tests/test_devshow.py     # offline: the admin page's Dev tab, and what's put up on it
     python3 tests/test_marks.py       # offline: areas marked bad, from any copy, given back in another's order, ticked off
     python3 tests/test_devasks.py     # offline: asks of volunteers from the owner's tools, their statuses, and deploy/ask.py
+    python3 tests/test_joinmodels.py  # offline: joining the mapper's models: the fit to ties and a surface, its gates, which meshes might join
     python3 tests/test_intake.py      # offline: a mesh made outside the queue taken in as a project's, refused or kept as older
     python3 tests/test_boards.py      # offline: a made-up board lined up with its layout from a known camera (experiments/boards)
     python3 tests/test_board_models.py  # offline: a made-up board's heights, its holds cut out by shape, and a board put together again
@@ -2281,6 +2312,9 @@ gets every optional check ([xatlas](https://github.com/mworchel/xatlas-python) p
   by johns-workspace (Public Domain). CC BY 4.0: [creativecommons.org/licenses/by/4.0](https://creativecommons.org/licenses/by/4.0).
 - A climber's body acting out a go is worked out with [SAM 3D Body](https://github.com/facebookresearch/sam-3d-body) by
   Meta (SAM License).
+- Models of one boulder made apart are joined with [LightGlue](https://github.com/cvg/LightGlue) by Lindenberger,
+  Sarlin and Pollefeys (Apache 2.0) and [ALIKED](https://github.com/Shiaoming/ALIKED) by Zhao et al. (BSD 3-Clause),
+  whose code is in `backend/vendor/lightglue/`.
 
 The apps list these at the bottom of Settings (`app/shared/.../HoldModel.kt`'s `CREDITS` and `Credits.kt`).
 
@@ -2290,6 +2324,10 @@ BoulderMesh is under the [GNU Affero General Public License, version 3](LICENSE)
 as a service for others has to offer those users its source. Others' code kept here stays under its own licence:
 `backend/vendor/` (Apache 2.0, BSD 3-Clause and MIT, as their files say), and `patches/openmvs-develop/` (OpenMVS's
 AGPLv3).
+
+**Commercial licences.** To use BoulderMesh in a product or service without the AGPL's terms (keeping your
+changes private, for one), a commercial licence is available from its author: ask through a GitHub issue. So that
+this stays possible, contributions are accepted only with permission to license them the same way.
 
 **Additional permission under GNU AGPL version 3 section 7.** If you modify this Program, or any covered work, by
 linking or combining it with [SAM 3D Body](https://github.com/facebookresearch/sam-3d-body),

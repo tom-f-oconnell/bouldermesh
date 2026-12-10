@@ -124,8 +124,21 @@ try:
     pid = mesh("clipped", made=current, tex=tex_now, photos=("b.jpg",))
     (server.PROJECTS / pid / "relevance.json").write_text(json.dumps({"kept": ["a.jpg", "b.jpg"], "rejected": {"c.jpg": "card"},
                                                                       "scores": {"a.jpg": {}, "b.jpg": {"boulder": 0.9}}, "settings": now_key}))
+    # the mapper made another model of its photos, tied to its own: might be joined now; not one too small, untied, or
+    # where the join was tried already (unless it couldn't run there)
+    apart = {"models": [{"name": "0", "photos": ["a.jpg"]}, {"name": "1", "photos": [f"w{i}.jpg" for i in range(6)]}], "main": "0",
+             "left": {f"w{i}.jpg": {"with": "a.jpg", "inliers": 40 if i < 2 else 0} for i in range(6)}}
+    for name, models, join in (("split", apart, None), ("splitsmall", {**apart, "models": [apart["models"][0], {"name": "1", "photos": ["w0.jpg", "w1.jpg"]}]}, None),
+                               ("splituntied", {**apart, "left": {k: {"with": None, "inliers": 0} for k in apart["left"]}}, None),
+                               ("splittried", apart, {"version": server.joinmodels.VERSION, "models": [{"name": "1", "joined": False}]}),
+                               ("splitskipped", apart, {"version": server.joinmodels.VERSION, "skipped": "torch isn't here"})):
+        mesh(name, made=current, tex=tex_now)
+        (server.MESHES / name / "models.json").write_text(json.dumps(models))
+        if join:
+            (server.MESHES / name / server.joinmodels.RECORD).write_text(json.dumps(join))
     t = server.mesh_tiers(fresh=True)
-    assert (t["meshes"], t["rules"], t["pipeline"], t["fallback"]["n"]) == (15, 1, 2, 1), t
+    assert set(t["ids"]["split"]) == {"split", "splitskipped"} and t["split"] == 2, t["ids"]["split"]
+    assert (t["meshes"], t["rules"], t["pipeline"], t["fallback"]["n"]) == (20, 1, 2, 1), t
     assert t["ids"]["vggt"] == ["novggt"] and t["vggt"] == 1, "VGGT needed where it couldn't run: a tier of its own"
     assert t["ids"]["clip"] == ["filtered"] and t["clip"] == 1 and t["clip_waits"] == 1, (t["ids"]["clip"], t["clip_waits"])
     assert set(t["ids"]["pipeline"]) == {"oldpipe", "before"} and t["ids"]["fallback"] == ["cpu"] and t["fallback"]["why"] == {"not-tried": 1}

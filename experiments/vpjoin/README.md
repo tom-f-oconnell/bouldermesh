@@ -72,6 +72,22 @@ the detailed patches.
 Not done: a bundle adjustment over both models with the ties as real observations (the join stays one rigid move, so
 what each model bends by on its own stays); the 14 photos in neither model and the 6 of the third.
 
+## Built into the pipeline (Dec 9)
+
+`backend/joinmodels.py` is this join as a step of every reconstruction whose mapper makes more than one model
+(`pipeline._join_models()`); [design.md](../../design.md#models-the-mapper-makes-apart-joined-backendjoinmodelspy-dec-9-2026)
+has what it does and its gates. What building it in found:
+
+| Tried on | Result |
+|---|---|
+| The two models here, from a start knocked 11% off | 3 frames tied by 450-600 points each; a 4th photo (Mountain Project, weak in its own model) tied by 852 and 6 degrees off the rest, left out by the agreement check |
+| The same, fitted with the pipeline's own dense cloud of the smaller model (44 s) | scale 1.447, ties 3.0-3.2 px of 1920, surfaces 5 mm apart; 1.9 cm from `sim3-both.json`, each with the same residuals |
+| The main model and a model of the 84 left-out photos made from one database, through `_join_models()` | joined in 303 s: ties 0.09% of a photo off, surfaces 0.15% of the scene apart, steady to 0.04% with a frame left out; 370 photos |
+| All 391 photos placed again by today's pipeline | models of 324, 68 and 26 photos *sharing* 20 photos pairwise: not this case. Rigidly they don't fit (1.09% of a photo off), so COLMAP's `model_merger` and a bundle adjustment join them (`merge_shared()`): 378 photos, points 1.26 px off as before |
+
+The fit has more than one answer here: starts, clouds and held-out frames land 1-2 cm apart along the face, with the
+same residuals. Three tied frames, two of one video, don't say more.
+
 ## Lessons
 
 - A loose search window with a loose ratio test lets a far-off camera "fit" everything (many mosaic features onto one
