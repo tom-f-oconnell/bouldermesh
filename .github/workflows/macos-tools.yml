@@ -187,13 +187,13 @@ jobs:
         run: |
           n=$(sed -nE 's/^MAC_TOOLS = ([0-9]+).*/\1/p' backend/native.py)
           tag="macos-tools-v$n"
-          if gh release view "$tag" > /dev/null 2>&1; then
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             echo "$tag is published already: raise MAC_TOOLS for a new build, as Macs that have v$n keep it" >&2; exit 1
           fi
           # the commit it was built at, which with from_run isn't this run's
           built=$(sed -nE 's/.*"commit": "([0-9a-f]{40})".*/\1/p' "$ELSEWHERE/tools.json")
           [ -n "$built" ] || { echo "tools.json doesn't say which commit it was built at" >&2; exit 1; }
           cd "$RUNNER_TEMP"
-          gh release create "$tag" --target "$built" --title "Tools for Apple Silicon Macs, v$n" \
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$built" --title "Tools for Apple Silicon Macs, v$n" \
             --notes "What a Mac's worker script runs BoulderMesh's jobs with, without Docker: built by deploy/macos/build-tools.sh at $built, checked at $GITHUB_SHA. NOTICE.md in it says what each part is and its licence." \
             "bouldermesh-tools-macos-arm64-v$n.tar.gz" "bouldermesh-tools-macos-arm64-v$n.tar.gz.sha256"
