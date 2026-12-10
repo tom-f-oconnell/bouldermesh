@@ -17198,7 +17198,23 @@ def machine_identity(kind: str, files: dict[str, Path], args: dict, rules) -> di
             sizes[key] = Path(f).stat().st_size if key.startswith(STABLE_INPUTS) else None
         except OSError:
             sizes[key] = None
-    return {"rules": rules, "fingerprint": _machine_fingerprint(kind, sizes, args)}
+    return {"rules": rules, "fingerprint": _machine_fingerprint(kind, sizes, args), "parts": _machine_parts(kind, sizes, args)}
+
+
+PARTS_MOST = 16_000     # characters of a job's arguments kept whole in its parts; beyond, each top-level one's hash
+
+
+def _machine_parts(kind: str, sizes: dict[str, int | None], args: dict) -> dict:
+    """What machine_identity()'s fingerprint is of, kept beside it so that a job dropped after a restart can say what
+    changed (pullwork.changed_parts()): its arguments, whole where short, and the names (and sizes, where counted) of
+    its files that count. Its body jobs were dropped as changed at restarts with nothing to tell why (Dec 9, 2026)."""
+    plain = json.loads(json.dumps(args, default=str))
+    if len(json.dumps(plain)) > PARTS_MOST:
+        plain = {k: hashlib.sha1(json.dumps(v, sort_keys=True).encode()).hexdigest()[:12] for k, v in plain.items()} \
+            if isinstance(plain, dict) else hashlib.sha1(json.dumps(plain, sort_keys=True).encode()).hexdigest()[:12]
+    counted = {k: (sizes[k] if k.startswith(STABLE_INPUTS) else None) for k in sorted(sizes) if not k.startswith(PASSING_INPUTS.get(kind, ()))}
+    files = counted if len(counted) <= 200 else hashlib.sha1(json.dumps(counted, sort_keys=True).encode()).hexdigest()[:12]
+    return {"args": plain, "files": files}
 
 
 def files_stamp(files: dict[str, Path], prefix: str = "") -> list:

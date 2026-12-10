@@ -1574,6 +1574,23 @@ old_way = board._new_job("reconstruct", {"photos": p2 / "photos"}, {}, "old-way"
 old_way.owner = 0
 assert board._reattach("reconstruct", "old-way", SAME, logged.append) is None and old_way.id not in board.jobs, "really another's: dropped"
 board.refingerprint = lambda j: None
+# what its fingerprint is of (parts) doesn't count in taking one up, but says what changed when one is dropped
+was = {"args": {"goes": [{"key": "a", "stature": [174, 176], "climb": "c1"}], "videos": {"u": "x.mp4"}}, "files": {"videos/x.mp4": None}}
+now = {"args": {"goes": [{"key": "a", "stature": [163, 168], "climb": "c1"}], "videos": {"u": "x.webm"}}, "files": {"videos/x.webm": None}}
+said = pullwork.changed_parts(was, now)
+assert said == ('args.goes[0].stature: [174, 176] -> [163, 168]; args.videos.u: "x.mp4" -> "x.webm"; '
+                'files.videos/x.mp4: gone (was null); files.videos/x.webm: added null'), said
+assert pullwork.changed_parts(None, now) is None and pullwork.changed_parts(was, was) is None
+assert pullwork.changed_parts({"args": [1, 2]}, {"args": [1, 2, 3]}) == "args: [1, 2] -> [1, 2, 3]"
+same_parts = board._new_job("reconstruct", {"photos": p2 / "photos"}, {}, "parted", image[0], same={**SAME, "parts": was})
+same_parts.owner = 0
+assert board._reattach("reconstruct", "parted", {**SAME, "parts": now}, logged.append) is same_parts, "parts alone: taken up"
+board._drop(same_parts)
+moved = board._new_job("reconstruct", {"photos": p2 / "photos"}, {}, "parted", image[0], same={**SAME, "parts": was})
+moved.owner, logged = 0, []
+assert board._reattach("reconstruct", "parted", {**SAME, "fingerprint": "ef" * 20, "parts": now}, logged.append) is None
+assert any(f"dropping job {moved.id}" in line and "made from changed: args.goes[0].stature: [174, 176] -> [163, 168]" in line
+           for line in logged), logged
 # and kept ones nothing takes up go after ORPHAN_AFTER
 orphan = board._new_job("reconstruct", {"photos": p / "photos"}, {}, "forgotten", image[0], same=SAME)
 orphan.owner, orphan.orphaned = 0, time.time() - pullwork.ORPHAN_AFTER - 1

@@ -322,6 +322,7 @@ INTERRUPTED: the server restarted during this job: Retry carries on from the las
     ph.write_bytes(b"12345")
     one = server.machine_identity("filter", {"photos/ph.jpg": ph, "cache.sqlite": pathlib.Path(tmp) / "nonesuch"}, {"a": 1}, [1, 1])
     assert one == server.machine_identity("filter", {"photos/ph.jpg": ph, "cache.sqlite": pathlib.Path(tmp) / "x"}, {"a": 1}, [1, 1])
+    assert one["parts"] == {"args": {"a": 1}, "files": {"photos/ph.jpg": ph.stat().st_size, "cache.sqlite": None}}, one
     assert one["fingerprint"] != server.machine_identity("filter", {"photos/ph.jpg": ph}, {"a": 2}, [1, 1])["fingerprint"]
     ph.write_bytes(b"123456")
     assert one["fingerprint"] != server.machine_identity("filter", {"photos/ph.jpg": ph, "cache.sqlite": ph}, {"a": 1}, [1, 1])["fingerprint"]

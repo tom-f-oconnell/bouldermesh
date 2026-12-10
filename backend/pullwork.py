@@ -220,6 +220,37 @@ class Job:
         return self.input.with_name(f"{self.id}.out.tar")
 
 
+def changed_parts(was, now, most: int = 6) -> str | None:
+    """What differs between two jobs' parts (their same's "parts": what their fingerprint is of, as server.py's
+    machine_identity() keeps it), for the log of a job dropped after a restart: "goes[1].stature: [174, 176] ->
+    [163, 168]; files: + videos/x.mp4", the first `most`. None where either has none (made before they were kept)."""
+    if not isinstance(was, dict) or not isinstance(now, dict):
+        return None
+    out: list[str] = []
+    short = lambda v: (s if len(s := json.dumps(v, default=str)) <= 80 else s[:77] + "...")    # noqa: E731
+
+    def walk(a, b, path: str) -> None:
+        if a == b or len(out) > most:
+            return
+        if isinstance(a, dict) and isinstance(b, dict):
+            for k in sorted(set(a) | set(b), key=str):
+                if k not in a:
+                    out.append(f"{path}{'.' if path else ''}{k}: added {short(b[k])}")
+                elif k not in b:
+                    out.append(f"{path}{'.' if path else ''}{k}: gone (was {short(a[k])})")
+                else:
+                    walk(a[k], b[k], f"{path}{'.' if path else ''}{k}")
+        elif isinstance(a, list) and isinstance(b, list) and len(a) == len(b) and any(isinstance(x, (dict, list)) for x in a):
+            for i, (x, y) in enumerate(zip(a, b)):
+                walk(x, y, f"{path}[{i}]")
+        else:
+            out.append(f"{path}: {short(a)} -> {short(b)}")
+    walk(was, now, "")
+    if not out:
+        return None
+    return "; ".join(out[:most]) + (f"; and {len(out) - most} more" if len(out) > most else "")
+
+
 class Board:
     """The machines that connect here, and the reconstructions waiting for them.
 
@@ -403,17 +434,18 @@ class Board:
         """The job kept over a restart for this project, taken up by this thread, if it was made under the same
         MESH_RULES and inputs fingerprint as same's (or its own files give that fingerprint now: refingerprint, as how
         it's worked out may have changed since); any other kept for it is dropped (_drop())."""
-        but = lambda s: {k: v for k, v in (s or {}).items() if k != "fingerprint"}  # noqa: E731
+        but = lambda s: {k: v for k, v in (s or {}).items() if k not in ("fingerprint", "parts")}  # noqa: E731
+        ident = lambda s: {k: v for k, v in (s or {}).items() if k != "parts"}     # noqa: E731 - parts only say what changed
         with self.cond:
             unsure = [j for j in self.jobs.values() if j.owner == 0 and j.task == kind and j.label == label and j.lasting
-                      and j.same != same and same.get("fingerprint") and but(j.same) == but(same)]
+                      and ident(j.same) != ident(same) and same.get("fingerprint") and but(j.same) == but(same)]
         again = {j.id for j in unsure if self.refingerprint(j) == same["fingerprint"]}      # (reads its files, so not under the lock)
         with self.cond:
             old = sorted((j for j in self.jobs.values() if j.owner == 0 and j.task == kind and j.label == label),
                          key=lambda j: j.created, reverse=True)
             mine = None
             for j in old:
-                if mine is None and j.lasting and same.get("fingerprint") and (j.same == same or j.id in again):
+                if mine is None and j.lasting and same.get("fingerprint") and (ident(j.same) == ident(same) or j.id in again):
                     mine = j
             if mine:
                 mine.owner, mine.orphaned, mine.same = threading.get_ident(), None, dict(same)
@@ -427,6 +459,8 @@ class Board:
             if j is not mine:
                 why = ("MESH_RULES changed" if (j.same or {}).get("rules") != same.get("rules") else
                        "what it's made from can't be told now" if not same.get("fingerprint") else "what it's made from changed")
+                if why.endswith("changed") and (said := changed_parts((j.same or {}).get("parts"), same.get("parts"))):
+                    why += f": {said}"
                 log(f"remote: dropping job {j.id} from before the restart: {why}")
                 self._drop(j)
         return mine
