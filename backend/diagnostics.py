@@ -38,13 +38,14 @@ def signal_name(number: int) -> str | None:
         return None
 
 
-def describe_exit(code: int, sender: str | None = None, oom_kills: int = 0) -> str:
+def describe_exit(code: int, sender: str | None = None, oom_kills: int = 0, starved: str | None = None) -> str:
     """Say how a process ended.
 
     Args:
         code: its return code, which is negative for the signal that killed it.
         sender: who sent that signal, if known.
         oom_kills: how many times the kernel's out-of-memory killer fired while it ran.
+        starved: on a Mac, which counts no such kills: how memory was nearly out while it ran (ToolWatch.starved()).
     """
     if code >= 0:
         name = signal_name(code - 128) if code > 128 else None
@@ -57,17 +58,22 @@ def describe_exit(code: int, sender: str | None = None, oom_kills: int = 0) -> s
         return f"{text}: {sender}"
     if oom_kills:
         return f"{text}: the kernel's out-of-memory killer fired {oom_kills} time(s) while it ran"
+    if starved and code == -signal.SIGKILL:
+        return f"{text}: {starved}, and macOS ends programs then"
     return text
 
 
 class ToolFailed(RuntimeError):
     """A tool ended with something other than success."""
 
-    def __init__(self, tool: str, code: int, sender: str | None = None, oom_kills: int = 0, detail: str = ""):
+    def __init__(self, tool: str, code: int, sender: str | None = None, oom_kills: int = 0, detail: str = "",
+                 starved: str | None = None):
         self.tool = Path(tool).name
         self.code = code
-        self.oom = code == -9 and not sender and oom_kills > 0     # killed for memory: worth trying again with less
-        super().__init__(f"{self.tool} {describe_exit(code, sender, oom_kills)}" + (f": {detail}" if detail else ""))
+        # killed for memory: worth trying again with less. On a Mac, where nothing counts such kills, one killed
+        # while memory was nearly out (starved)
+        self.oom = code == -9 and not sender and (oom_kills > 0 or bool(starved))
+        super().__init__(f"{self.tool} {describe_exit(code, sender, oom_kills, starved)}" + (f": {detail}" if detail else ""))
 
 
 def last_line(output: str | bytes | None) -> str:
@@ -99,9 +105,40 @@ def read_sender(line: str) -> str | None:
     return f"sent by process {pid} ({name}), uid {uid}"
 
 
+MAC_PRESSURE = {1: "normal", 2: "warning", 4: "critical"}     # kern.memorystatus_vm_pressure_level's values
+
+
+def mac_meminfo(vm_stat: str, sysctl: str) -> dict[str, int]:
+    """A Mac's memory as meminfo() gives Linux's, in bytes, from what `vm_stat` and `sysctl hw.memsize vm.swapusage
+    kern.memorystatus_vm_pressure_level` print: MemTotal, MemAvailable (cores.mac_free_gb(): free pages and those
+    given up when asked), SwapTotal and SwapFree, and Pressure (the level's number: MAC_PRESSURE). Only what they
+    said; {} if not the memory itself."""
+    import cores
+    out: dict[str, int] = {}
+    free = cores.mac_free_gb(vm_stat)
+    total = re.search(r"^hw\.memsize: (\d+)", sysctl, re.M)
+    if free is None or not total:
+        return {}
+    out["MemTotal"], out["MemAvailable"] = int(total[1]), int(free * GB)
+    swap = re.search(r"^vm\.swapusage: total = ([\d.]+)M\s+used = [\d.]+M\s+free = ([\d.]+)M", sysctl, re.M)
+    out["SwapTotal"], out["SwapFree"] = (int(float(swap[1]) * 2**20), int(float(swap[2]) * 2**20)) if swap else (0, 0)
+    level = re.search(r"^kern\.memorystatus_vm_pressure_level: (\d+)", sysctl, re.M)
+    if level:
+        out["Pressure"] = int(level[1])
+    return out
+
+
 def meminfo() -> dict[str, int]:
-    """/proc/meminfo in bytes. This is the whole machine's, even in a container."""
+    """/proc/meminfo in bytes. This is the whole machine's, even in a container. On a Mac, which has none, the same
+    from vm_stat and sysctl (mac_meminfo())."""
     out = {}
+    if sys.platform == "darwin":
+        try:
+            said = [subprocess.run(cmd, capture_output=True, text=True, timeout=10).stdout for cmd in
+                    (["vm_stat"], ["sysctl", "hw.memsize", "vm.swapusage", "kern.memorystatus_vm_pressure_level"])]
+            return mac_meminfo(*said)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return {}
     try:
         for line in Path("/proc/meminfo").read_text().splitlines():
             key, value = line.split(":", 1)
@@ -144,10 +181,11 @@ def machine_state(data_dir: Path | str = "/data") -> str:
         parts.append(f"{mem['MemAvailable'] / GB:.1f} of {mem['MemTotal'] / GB:.1f} GB memory available, "
                      f"{mem['SwapFree'] / GB:.1f} of {mem['SwapTotal'] / GB:.1f} GB swap free")
     try:
-        load = Path("/proc/loadavg").read_text().split()[:3]
-        parts.append(f"load {' '.join(load)} on {os.cpu_count()} cores")
+        parts.append(f"load {' '.join(f'{x:.2f}' for x in os.getloadavg())} on {os.cpu_count()} cores")
     except OSError:
         pass
+    if mem.get("Pressure"):     # a Mac's
+        parts.append(f"memory pressure {MAC_PRESSURE.get(mem['Pressure'], mem['Pressure'])}")
     try:
         full = next(line for line in Path("/proc/pressure/memory").read_text().splitlines() if line.startswith("full"))
         parts.append("memory pressure " + full.split()[1])
@@ -188,6 +226,7 @@ class ToolWatch:
         self.seconds = 0.0
         self.peak = 0                   # bytes of memory the tool has used at most
         self.lowest: tuple[int, int, float] | None = None   # bytes available, bytes of swap free, when
+        self.pressure = 0               # a Mac's highest memory pressure level while it ran (MAC_PRESSURE)
         self.total = 0
         self.oom_kills = 0
         self._ooms = oom_kills()
@@ -209,6 +248,7 @@ class ToolWatch:
             self.total = mem["MemTotal"]
             if self.lowest is None or mem["MemAvailable"] < self.lowest[0]:
                 self.lowest = (mem["MemAvailable"], mem["SwapFree"], time.monotonic())
+            self.pressure = max(self.pressure, mem.get("Pressure", 0))
         self.peak = max(self.peak, memory_used(self.pid))
 
     def _loop(self) -> None:
@@ -223,6 +263,18 @@ class ToolWatch:
         machine, container = oom_kills()
         self.oom_kills = max(machine - self._ooms[0], container - self._ooms[1])
         self.cpu = self._children_cpu() - self._cpu
+
+    def starved(self) -> str | None:
+        """On a Mac, how memory was nearly out while the tool ran, if it was: the least available under
+        SHORT_OF_MEMORY of it all, or macOS's memory pressure critical. A tool killed then was most likely killed
+        for memory, which macOS keeps no count of as Linux does (oom_kills). None on Linux, or where it wasn't."""
+        if sys.platform != "darwin":
+            return None
+        if self.pressure >= 4:
+            return "macOS's memory pressure was critical while it ran"
+        if self.lowest and self.total and self.lowest[0] < SHORT_OF_MEMORY * self.total:
+            return f"only {self.lowest[0] / GB:.1f} of {self.total / GB:.1f} GB of memory was available while it ran"
+        return None
 
     def summary(self) -> str:
         """A line for the log about any run of a tool, as how big they get is useful in itself."""
@@ -239,7 +291,8 @@ class ToolWatch:
             short = available < SHORT_OF_MEMORY * self.total
             lines.append(f"diagnostics: lowest memory available while it ran: {available / GB:.1f} of {self.total / GB:.1f} GB, "
                          f"{self.started + self.seconds - when:.0f} s before it ended, with {swap / GB:.1f} GB swap free; "
-                         f"out-of-memory kills while it ran: {self.oom_kills}")
+                         + (f"memory pressure at most {MAC_PRESSURE.get(self.pressure, self.pressure)}" if self.pressure else
+                            f"out-of-memory kills while it ran: {self.oom_kills}"))
         lines.append(f"diagnostics: machine now: {machine_state(data_dir)}")
         if code in (-signal.SIGTERM, -signal.SIGKILL) and short:
             lines.append("diagnostics: memory was nearly out, so a memory watchdog (like earlyoom) or the kernel is the likeliest sender")

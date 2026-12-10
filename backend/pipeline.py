@@ -706,7 +706,7 @@ def _run(cmd: list[str], cwd: Path, log: Log, watch: Callable[[str], None] | Non
     jobctl.check()
     log(running.summary())
     if code != 0:
-        failure = diagnostics.ToolFailed(cmd[0], code, sender, running.oom_kills)
+        failure = diagnostics.ToolFailed(cmd[0], code, sender, running.oom_kills, starved=running.starved())
         failure.peak_gb = running.peak / diagnostics.GB     # what it had come to, where it was killed for memory
         log(f"{failure}")
         for line in running.report(code, cwd):

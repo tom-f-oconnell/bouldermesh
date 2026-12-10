@@ -112,6 +112,41 @@ try:
     assert diagnostics.memory_used(1) == 0
 finally:
     sys.platform, subprocess.run = real_platform, real_run
+# a Mac's memory, as vm_stat and sysctl print it; and a tool killed there while it was nearly out counts as killed for memory
+VM_STAT = """Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                               10000.
+Pages active:                            400000.
+Pages inactive:                           20000.
+Pages speculative:                         5000.
+Pages purgeable:                           1000.
+"""
+SYSCTL = """hw.memsize: 17179869184
+vm.swapusage: total = 2048.00M  used = 1034.75M  free = 1013.25M  (encrypted)
+kern.memorystatus_vm_pressure_level: 4
+"""
+mac = diagnostics.mac_meminfo(VM_STAT, SYSCTL)
+assert mac == {"MemTotal": 17179869184, "MemAvailable": 36000 * 16384, "SwapTotal": 2048 * 2**20, "SwapFree": int(1013.25 * 2**20),
+               "Pressure": 4}, mac
+assert diagnostics.mac_meminfo("", SYSCTL) == {} and diagnostics.mac_meminfo(VM_STAT, "") == {}
+assert "Pressure" not in diagnostics.mac_meminfo(VM_STAT, "hw.memsize: 17179869184\n")
+watch = diagnostics.ToolWatch(os.getpid())
+watch.stop()
+assert watch.starved() is None, "Linux counts its kills"
+try:
+    sys.platform = "darwin"
+    watch.total, watch.lowest, watch.pressure = 16 * diagnostics.GB, (8 * diagnostics.GB, 0, watch.started), 1
+    assert watch.starved() is None, "plenty left"
+    watch.lowest = (1 * diagnostics.GB, 0, watch.started)
+    assert "only 1.0 of 16.0 GB" in watch.starved()
+    watch.lowest, watch.pressure = (8 * diagnostics.GB, 0, watch.started), 4
+    assert "critical" in watch.starved()
+    assert any("memory pressure at most critical" in line for line in watch.report(-9, tmp))
+finally:
+    sys.platform = real_platform
+killed = ToolFailed("DensifyPointCloud", -9, starved="macOS's memory pressure was critical while it ran")
+assert killed.oom and "macOS ends programs then" in str(killed), killed
+assert not ToolFailed("DensifyPointCloud", -11, starved="x").oom and not ToolFailed("DensifyPointCloud", -9).oom
+assert not ToolFailed("DensifyPointCloud", -9, "sent by process 1 (x), uid 0", starved="x").oom, "sent by someone: not for memory"
 watch = diagnostics.ToolWatch(os.getpid())
 watch.stop()
 watch.lowest = (2 * diagnostics.GB, 0, watch.started)

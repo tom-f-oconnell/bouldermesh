@@ -45,10 +45,13 @@ ALSO = {"seen": ("body", "looking")}
 # 8393a480ad37 and 8f9a3ac347f3 are from before SAM 3D Body ran on a Mac's GPU (Dec 9, 2026): on another device than
 # CUDA it's loaded from a changed copy of its code, and held to a CUDA GPU's joints for its sample picture; on a CUDA
 # GPU it's loaded and called as before. 7230ee8fa299 and 8f7c53895317 had a Mac's GPU try float16 first, which none had run.
-SAME: dict[str, set[str]] = {"found": {"cc9d351d820d", "faf22e56310c", "8507d4dfa441"},
+# 3ec11b79931f, 17903c2c00ba and 24c538410cf3 are from before diagnostics.py knew a Mac's memory (Dec 9, 2026): its
+# memory, swap and pressure from vm_stat and sysctl, and a tool killed there while memory was nearly out counted as
+# killed for memory; on Linux all is read and counted as before.
+SAME: dict[str, set[str]] = {"found": {"cc9d351d820d", "faf22e56310c", "8507d4dfa441", "3ec11b79931f"},
                              "body": {"5489af37a00a", "30bf379c4864", "33f4985360c9", "c62e4b415e5e", "d9871ad9699e", "45d5e86493db",
-                                      "8393a480ad37", "7230ee8fa299"},
-                             "seen": {"@@FIRST@@", "21ae8d5e4a4e", "397410434c77", "411102ed66ef", "2d3df226633b", "8f9a3ac347f3", "8f7c53895317"}}
+                                      "8393a480ad37", "7230ee8fa299", "17903c2c00ba"},
+                             "seen": {"@@FIRST@@", "21ae8d5e4a4e", "397410434c77", "411102ed66ef", "2d3df226633b", "8f9a3ac347f3", "8f7c53895317", "24c538410cf3"}}
 _SKIP = ("ctx", "type_comment", "kind")
 
 
