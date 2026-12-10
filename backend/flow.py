@@ -5,7 +5,7 @@ action and machine task named here must exist, every machine task and every modu
 named here, and README.md must hold what render() makes now. It makes README.md's table of contents too
 (contents()), from its headings.
 
-    python3 backend/flow.py --write     README.md's diagrams made again from this, after a change here
+    python3 backend/flow.py --write     README.md's diagrams and tables of contents (design.md's too) made again
     python3 backend/flow.py             what they'd be, printed
 
 A reference ("ref") is a module and a name in it as backend/ has them ("server.queue_pack", "beta.POSE",
@@ -20,6 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 README = ROOT / "README.md"
+TOC_ONLY = [ROOT / "design.md"]      # other docs given a table of contents the same way
 BEGIN, END = "<!-- flow: made by backend/flow.py from its STEPS; edit there, then: python3 backend/flow.py --write -->", "<!-- /flow -->"
 TOC_BEGIN, TOC_END = "<!-- contents: made by backend/flow.py from the headings; python3 backend/flow.py --write -->", "<!-- /contents -->"
 
@@ -424,25 +425,32 @@ def contents(text: str) -> str:
     return "\n".join([TOC_BEGIN, "<details open><summary>Contents</summary>", "", *lines, "", "</details>", TOC_END])
 
 
-def made(text: str) -> str:
-    """README.md's text with its made parts as they'd be made now: the diagrams, then the table of contents."""
-    a, b = text.index(BEGIN), text.index(END) + len(END)
-    text = text[:a] + render() + text[b:]
+def made(text: str, diagrams: bool = True) -> str:
+    """README.md's text (or another doc's, without diagrams) with its made parts as they'd be made now: the diagrams,
+    then the table of contents."""
+    if diagrams:
+        a, b = text.index(BEGIN), text.index(END) + len(END)
+        text = text[:a] + render() + text[b:]
     a, b = text.index(TOC_BEGIN), text.index(TOC_END) + len(TOC_END)
     return text[:a] + contents(text) + text[b:]
 
 
-def write() -> bool:
-    """Put render() and contents() in README.md in place of what's between their markers. Returns whether it changed."""
-    text = README.read_text()
-    new = made(text)
-    if new != text:
-        README.write_text(new)
-    return new != text
+def write() -> list[str]:
+    """Put render() and contents() in README.md in place of what's between their markers, and contents() in each of
+    TOC_ONLY. Returns the names of those that changed."""
+    changed = []
+    for path in [README, *TOC_ONLY]:
+        text = path.read_text()
+        new = made(text, diagrams=path == README)
+        if new != text:
+            path.write_text(new)
+            changed.append(path.name)
+    return changed
 
 
 if __name__ == "__main__":
     if "--write" in sys.argv[1:]:
-        print("README.md: " + ("made again" if write() else "as it was"))
+        changed = write()
+        print(", ".join(changed) + ": made again" if changed else "as they were")
     else:
         print(render())
