@@ -261,7 +261,9 @@ def add(kept_mesh: Path, unpacked: Path, images: Path, masks: Path | None, work:
     if threads and "--FeatureExtraction.num_threads" in args:     # the kept count is the machine's that made the model
         i = args.index("--FeatureExtraction.num_threads") + 1
         args[i] = str(min(int(args[i]), threads))
-    device = "1" if extract.get("device") == "gpu" else "0"
+    # as the model's own were found, but on the CPU where this machine has no GPU for COLMAP: one without CUDA (a Mac)
+    # refuses use_gpu outright, and the 14 photos to add became all 921 placed again there (Dec 9, 2026)
+    device = "1" if extract.get("device") == "gpu" and use_gpu else "0"
     names = work / "new-photos.txt"
     names.write_text("\n".join(new) + "\n")
     run([colmap, "feature_extractor", *args, "--image_list_path", str(names), "--FeatureExtraction.use_gpu", device])
