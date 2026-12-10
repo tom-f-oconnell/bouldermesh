@@ -5844,7 +5844,13 @@ function restoreDetail(){
   sayHeld(true);
 }
 document.addEventListener('visibilitychange', () => {
+  const released = !!detailLoad?.released;
   if (document.hidden) scheduleRelease(); else restoreDetail();
+  // back before it let go: what the view wanted meanwhile, as a hidden tab fetches no more (chooseTiles(), sharpenRegions())
+  if (!document.hidden && !released && !glLost && detailLoad) {
+    if (tiling?.d === detailLoad && !tiling.away) chooseTiles();
+    if (regions?.d === detailLoad && !regions.away) regions.settle();
+  }
   sayHeld(true);
 });
 // and the budgets iPhones and iPads learnt before that, mostly from such drops: forgotten, once
@@ -6245,7 +6251,7 @@ async function sharpenRegions(){
       over -= texBytes(x.r.side, x.r.aspect) - texBytes(x.want, x.r.aspect);
       jobs.push(x);
     }
-    jobs.push(...ups);
+    if (!document.hidden) jobs.push(...ups);     // (sharper only in view: settled again once shown)
   }
   if (!jobs.length) return;
   st.running++;
@@ -6667,7 +6673,7 @@ function stopTiles(){
 function dropTile(n){
   if (n.group) {
     const mine = new Set();
-    n.group.traverse(o => { if (o.isMesh) mine.add(o); });
+    n.group.traverse(o => { if (o.isMesh) { mine.add(o); outlinesDue.delete(o); } });     // (a hidden tab's waited for a frame, held)
     backs = backs.filter(b => { if (!mine.has(b.of)) return true; for (const m of b.meshes) scene.remove(m); return false; });
     for (const m of tiling?.maps.values() || []) for (const o of mine) m.users.delete(o);
     n.group.parent?.remove(n.group);
@@ -6918,6 +6924,9 @@ async function chooseTiles(){
   const root = st.nodes.get(st.rec.root);
   if (root.state === 'none' && !todo.includes(root)) todo.unshift(root);
   showTiles(st, want);      // (letting go of what's no longer wanted first)
+  // hidden: nothing more fetched till it's in view again, as nothing can be drawn (Chrome gives a hidden tab no frames,
+  // so what came stayed in the page's memory, unsent to the graphics card, besides the work of it)
+  if (document.hidden) { st.pending = todo.length > 0; tileTally(st); return; }
   leafTextures(st, cut);
   // within the room: what's held, what's coming, and this
   const room = tileRoom() * TILE_MARGIN;
