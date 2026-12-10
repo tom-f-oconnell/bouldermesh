@@ -169,10 +169,15 @@ def texture_task(job: Path, log) -> int:
         if step != at["step"] or frac - at["frac"] >= 0.01:
             at.update(step=step, frac=frac)
             tracker.update("texture", min(max(frac, 0.0), 1.0), step)
+    args = json.loads((job / "task.json").read_text()) if (job / "task.json").exists() else {}
     try:
         new = textureagain.texture_again(job / "mesh", job / "photos", job / "masks" if (job / "masks").is_dir() else None,
-                                         job / "work", log, progress=progress)
+                                         job / "work", log, progress=progress, was=args.get("if_changed"))
         made = textureagain.collect(new, job / "out")
+    except textureagain.Unchanged as e:
+        log(f"not textured again: {e}")
+        print("@@result " + json.dumps({"mesh": "", "files": [], "unchanged": str(e)}), flush=True)
+        return 0
     except Exception as e:
         print(f"FAILED: {type(e).__name__}: {e}", flush=True)
         return 1

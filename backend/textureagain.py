@@ -68,6 +68,32 @@ class NotSame(RuntimeError):
     """The mesh textured again doesn't have the old one's faces in the same order and places."""
 
 
+class Unchanged(RuntimeError):
+    """Texturing again would make the mesh's texture as it was made already (same_way()): not done."""
+
+
+SAME_WAY = ("version", "masked", "text", "sky", "limbs", "max_size", "every", "sharp", "fit")   # pipeline.texture_record()'s
+
+
+def same_way(old: dict | None, new: dict, images: Path) -> bool:
+    """Whether a mesh textured as its record says (old: its inputs.json's "texture") would be textured as new says,
+    from the undistorted photos in images/ with their masks: the same pipeline.texture_record() but for bars, where
+    old has none and no photo has any (barmask.SHARES beside images/). Vanishing Point Boulder's (Dec 10, 2026): a
+    tier's quick look at its videos' first and last frames saw bars in one photo, and 67 min on hal-2 found none, to
+    make the texture it had again."""
+    if not old or any(old.get(k) != new.get(k) for k in SAME_WAY):
+        return False
+    if old.get("bars") == new.get("bars"):
+        return True
+    if old.get("bars"):
+        return False
+    try:
+        shares = json.loads((images.parent / barmask.SHARES).read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(shares, dict) and not any(v for v in shares.values())
+
+
 class Match(NamedTuple):
     """Which old face each face of a mesh textured again is (match())."""
     order: Any = None       # face_order()'s: None for the same order, else which old face each new one is
@@ -576,12 +602,14 @@ class Prepared(NamedTuple):
 
 
 def texture_again(mesh_dir: Path, photos: Path, masks: Path | None, work: Path, log: Log, use_gpu: bool = False,
-                  progress: Progress | None = None) -> Path:
+                  progress: Progress | None = None, was: dict | None = None) -> Path:
     """Texture mesh_dir's mesh.glb again in work/ (made empty first), from its kept reconstruction, the project's photos
     and its people masks (<photo name>.png, or None), with its people's bodies taken out too where mesh_dir has their
     poses (limbmask.FILE); the new GLB, its textures beside it. Raises RuntimeError if what's
     needed isn't there or a step fails, NotSame if the faces didn't stay as they were. progress(step, fraction): how far
-    it is, from 0 to 1 of the whole."""
+    it is, from 0 to 1 of the whole. was: how its texture was made (its inputs.json's "texture"), to raise Unchanged,
+    before TextureMesh, where it would be made so again (same_way()): for a tier's, asked for by what a quick look
+    said its masks would gain."""
     dense, no_fit = work / "dense", []
 
     def noting(line: str) -> None:
@@ -590,6 +618,10 @@ def texture_again(mesh_dir: Path, photos: Path, masks: Path | None, work: Path, 
         log(line)
     for fit in (False, True):
         p = prepare(mesh_dir, photos, masks, work, log, use_gpu, progress, fit)
+        if was and not fit and source(mesh_dir).suffix.lower() == ".glb":
+            now = pipeline.texture_record(dense / "images", p.mask_args, p.limbs if p.mask_args else None, p.fit)
+            if same_way(was, now, dense / "images"):
+                raise Unchanged("its texture would be made as it was already: the same photos, masks and settings")
         if progress:
             progress("texture", STEPS["texture"][0])
         try:

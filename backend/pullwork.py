@@ -86,6 +86,7 @@ CONNECTED = 120             # seconds since a machine last asked or reported for
 APPROVAL_WAIT = 90          # seconds a machine awaiting approval waits between asks: under CONNECTED, not to count as gone
 QUIET = 15 * 60             # a job whose machine hasn't been heard from for this long is lost
 POLL = 15                   # seconds a machine with nothing to do waits before asking again
+WITHDRAWN = "withdrawn here before a machine took it"
 LASTING = ("reconstruct", "abtest", "filter", "beta", "scale", "repack", "texture", "body", "texturetest",    # the kinds of job kept over a
            "makers", "pack", "bowl", "splat", "bake", "clean", "tiles", "detail")    # restart, for what asked: those a deploy otherwise waits for or loses (Dec 4, 2026)
                                                                 # for them to take up again
@@ -378,6 +379,19 @@ class Board:
             for j in mine:
                 j.prio = prio
                 self._save(j)
+        return len(mine)
+
+    def withdraw(self, label: str) -> int:
+        """End the jobs of this label that no machine has taken yet, as failed (WITHDRAWN): the thread waiting for each
+        hears at once. Returns how many."""
+        with self.cond:
+            mine = [j for j in self.jobs.values() if j.state == "queued" and j.label == label]
+            for j in mine:
+                j.state, j.error = "failed", WITHDRAWN
+                self._save(j)
+            self.cond.notify_all()
+        for j in mine:
+            self._ended(j, "gone", WITHDRAWN)
         return len(mine)
 
     def _settle(self, j: Job) -> None:

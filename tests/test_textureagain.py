@@ -367,3 +367,28 @@ t("Leveled patch borders 500 (50.00%, 1h, ETA 1h)...")    # the image's patched 
 t("Packed patches 500 (50.00%, 1h, ETA 1h)...")             # placements quicken as fewer patches are left: weighed
 assert seen == [("undistort", 0.175), ("texture", 0.476), ("texture", 0.954), ("texture", 0.741), ("texture", 0.895)], seen
 print("ALL TEXTURE AGAIN TESTS PASSED")
+
+
+# ---- same_way(): a tier's re-texture that would make the texture as it was made, stopped before TextureMesh
+def _same_way_case():
+    import json as _json
+    import tempfile as _tempfile
+    import pathlib as _pathlib
+    import barmask as _barmask
+    d = _pathlib.Path(_tempfile.mkdtemp())
+    (d / "images").mkdir()
+    was = {"version": 3, "masked": True, "text": True, "sky": True, "max_size": 4096, "every": 2, "sharp": [378, 378], "limbs": 1}
+    now = {**was, "bars": _barmask.VERSION}
+    assert not textureagain.same_way(was, now, d / "images"), "bars looked for, but no record of what was found"
+    (d / _barmask.SHARES).write_text(_json.dumps({"a.jpg": 0.0, "b.jpg": 0.0}))
+    assert textureagain.same_way(was, now, d / "images"), "no bars in any photo: as it was"
+    (d / _barmask.SHARES).write_text(_json.dumps({"a.jpg": 0.0, "b.jpg": 0.2}))
+    assert not textureagain.same_way(was, now, d / "images"), "bars in one photo: masked now"
+    assert textureagain.same_way(now, now, d / "images")
+    assert not textureagain.same_way({**was, "limbs": None}, now, d / "images"), "limbs masked now, not then"
+    assert not textureagain.same_way({**now, "sharp": [300, 378]}, now, d / "images")
+    assert not textureagain.same_way(None, now, d / "images") and not textureagain.same_way({}, now, d / "images")
+    print("same_way OK")
+
+
+_same_way_case()

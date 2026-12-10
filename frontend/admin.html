@@ -941,10 +941,10 @@ function render(s){
   // meshes being textured again: on the machines that connect here, a few at a time, after meshing; or on this server
   // where it meshes too, one at a time per worker, at low priority, after the jobs queued before
   const ta = s.texture_again || [], tc = s.texture_again_counts || {}, mins = t => t < 90 ? `${Math.round(t)} s` : `${Math.round(t / 60)} min`;
-  const taN = (tc.queued || 0) + (tc.waiting || 0) + (tc.running || 0) + (tc.done || 0) + (tc.failed || 0);
+  const taN = (tc.queued || 0) + (tc.waiting || 0) + (tc.running || 0) + (tc.done || 0) + (tc.failed || 0) + (tc.dropped || 0);
   $('#texagain-counts').innerHTML = !taN ? '' : `Textured again since the server started: ${tc.done || 0} of ${taN} done`
     + (tc.running ? `, ${tc.running} ${tc.machines ? 'on machines' : 'here'} now` : '') + (tc.waiting ? `, ${tc.waiting} waiting for a machine to take ${tc.waiting === 1 ? 'it' : 'them'}` : '')
-    + (tc.queued ? `, ${tc.queued} queued` : '') + (tc.failed ? `, <span class="bad">${tc.failed} failed</span> (each one's texture-again.log says why)` : '')
+    + (tc.queued ? `, ${tc.queued} queued` : '') + (tc.dropped ? `, ${tc.dropped} dropped` : '') + (tc.failed ? `, <span class="bad">${tc.failed} failed</span> (each one's texture-again.log says why)` : '')
     + (tc.machines && tc.connected === false && (tc.queued || tc.waiting) ? '. <span class="warn">No machine is connected to do them.</span>' : '.')
     + (taN > ta.length ? ` Below, ${ta.length} of them: those on now, the latest to end, and the next.` : '');
   $('#texagain-list').innerHTML = ta.length ? `<table style="margin-top:6px"><tr><th>Mesh</th><th>Status</th><th style="width:40%">Progress</th></tr>${ta.map(x => {
@@ -953,8 +953,11 @@ function render(s){
                                           : `queued, low priority${x.ahead ? `: ${x.ahead} job${x.ahead === 1 ? '' : 's'} ahead of it` : ''}`)
       : x.status === 'waiting for a machine' ? 'waiting for a machine to take it'
       : x.status === 'running' ? `${x.where === 'machine' ? `on ${esc(x.machine || 'a machine')}: ` : ''}${esc(x.step || 'starting')}${took != null ? `, ${mins(took)}` : ''}`
+      : x.status === 'dropped' ? 'dropped before a machine took it'
       : x.status === 'done' ? (x.note ? `not needed: ${esc(x.note)}` : `done${took != null ? ` in ${mins(took)}` : ''}${x.where === 'machine' && x.machine ? ` on ${esc(x.machine)}` : ''}`) : `failed: ${esc(x.error || '')}`;
-    return `<tr><td>${esc(x.name || x.mid)} <small>${esc(x.mid)}</small></td><td style="color:${x.status === 'failed' ? 'var(--bad)' : x.status === 'done' ? 'var(--ok)' : 'inherit'}">${said}</td>
+    const drop = (x.status === 'queued' || x.status === 'waiting for a machine') && !x.machine
+      ? ` <button class="sec texagain-drop" data-mid="${esc(x.mid)}" title="Don't texture this mesh again: it stays as it is">Drop</button>` : '';
+    return `<tr><td>${esc(x.name || x.mid)} <small>${esc(x.mid)}</small></td><td style="color:${x.status === 'failed' ? 'var(--bad)' : x.status === 'done' ? 'var(--ok)' : 'inherit'}">${said}${drop}</td>
       <td><progress max="1" value="${x.status === 'done' ? 1 : x.frac || 0}" style="width:100%"></progress></td></tr>`; }).join('')}</table>` : '';
   // meshes whose hand edits were carried by nearness to a new texture (textureagain.install()): kept or put back
   const tcr = s.texture_carried || [], site = s.pairing?.site_url;
@@ -1909,6 +1912,11 @@ $('#frames-check').onclick = async () => {
   const n = state?.tiers?.frames_unchecked || 0;
   if (!n || !confirm(`Look at ${n} video(s) for what choosing their frames by shots would add? A couple of seconds each for most, up to a minute for some, one at a time at low priority: about ${Math.max(1, Math.round(n * 6 / 60))} min in all. Those offloaded to the backup are left.`)) return;
   try { msg((await call('/api/admin/actions/frames-check', {})).result, 10000); refresh(); } catch (e) { msg(e.message, 8000); }
+};
+$('#texagain-list').onclick = async e => {
+  const b = e.target.closest('.texagain-drop');
+  if (!b) return;
+  try { msg((await call('/api/admin/actions/texture-again-drop', { ids: b.dataset.mid })).result, 8000); refresh(); } catch (err) { msg(err.message, 8000); }
 };
 $('#texagain').onclick = async () => { try { msg((await call('/api/admin/actions/texture-again', { ids: $('#texagain-ids').value })).result, 8000); refresh(); } catch (e) { msg(e.message, 8000); } };
 $('#retex').onclick = async () => { try { msg((await call('/api/admin/actions/retexture', {})).result, 8000); refresh(); } catch (e) { msg(e.message, 8000); } };

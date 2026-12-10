@@ -135,6 +135,10 @@ def task(kind, files, args, label, log, tracker=None, version=None, take_within=
         raise RuntimeError("TextureMesh exited with 134")
     assert all(pathlib.Path(f).is_file() for f in files.values()), "every file sent is there"
     log("remote: hal-2 (GPU) took it after 3 s")
+    if machine["mode"] == "unchanged":      # textureagain.Unchanged there: nothing sent back but that
+        out = pathlib.Path(tempfile.mkdtemp(dir=tmp)) / "out"
+        out.mkdir()
+        return {"mesh": "", "files": [], "unchanged": "its texture would be made as it was already"}, out.parent
     tracker.update("texture", 0.0, "starting")
     tracker.update("texture", 0.5, "texture")
     st = server._texture_again_state[label.rsplit(" ", 1)[1]]
@@ -415,6 +419,37 @@ try:
     assert server._textures.get_nowait()[2] == "eeeeeeeeeeee"
     server._texturing_again.discard("eeeeeeeeeeee")
     assert server.unmatched_again() == 0, "once: its log says so"
+    # a tier's, only if its texture would be made otherwise: the machine's told how it was made, and says it would be so again
+    meshinputs.save(e, {**meshinputs.load(e), "texture": {"version": pipeline.TEXTURE_VERSION, "masked": True, "limbs": 1}})
+    server.queue_texture_again("eeeeeeeeeeee", low=True, if_changed=True)
+    assert [a["if_changed"] for a in asked() if a["mid"] == "eeeeeeeeeeee"] == [True]
+    machine["mode"], n = "unchanged", len(ended)
+    run_worker(1)
+    assert sent[-1]["args"]["if_changed"] == {"version": pipeline.TEXTURE_VERSION, "masked": True, "limbs": 1}
+    st = server._texture_again_state["eeeeeeeeeeee"]
+    assert ended[n:] == [True] and st["status"] == "done" and "as it was" in st["note"] and "eeeeeeeeeeee" not in server._texturing_again
+    assert "not textured again: its texture would be made as it was already" in (e / "texture-again.log").read_text()
+    # asked for by name meanwhile: textured whatever
+    server.queue_texture_again("eeeeeeeeeeee", low=True, if_changed=True)
+    server.queue_texture_again("eeeeeeeeeeee")
+    assert not server._texture_again_state["eeeeeeeeeeee"]["if_changed"]
+    machine["mode"] = "work"
+    run_worker(1)
+    assert "if_changed" not in sent[-1]["args"] and server._texture_again_state["eeeeeeeeeeee"]["status"] == "done"
+    # dropped before a machine took it: the worker passes it by, and it may be asked for again
+    server.queue_texture_again("eeeeeeeeeeee", low=True, if_changed=True)
+    n, m = len(sent), len(ended)
+    assert server.texture_again_drop("eeeeeeeeeeee") == "dropped" and asked() == []
+    assert server.texture_again_drop("eeeeeeeeeeee") == "not queued to be textured again"
+    run_worker(1)
+    assert len(sent) == n and ended[m:] == [] and server._texture_again_state["eeeeeeeeeeee"]["status"] == "dropped"
+    assert (e / "texture-again.log").read_text().rstrip().endswith("dropped by the owner before a machine took it")
+    assert server.texture_again_counts()["dropped"] == 1
+    server.queue_texture_again("eeeeeeeeeeee", low=True)
+    server._texture_again_state["eeeeeeeeeeee"]["machine"] = "hal-2"
+    assert "hal-2 is texturing it now" in server.admin_texture_again_drop({"ids": "eeeeeeeeeeee"})["result"]
+    run_worker(1)
+    assert len(sent) == n + 1 and server._texture_again_state["eeeeeeeeeeee"]["status"] == "done"
     # those asked for by name before a tier's, whenever they were asked for
     f, g = mesh("ffffffffffff"), mesh("f00000000002")
     server.queue_texture_again("ffffffffffff", low=True)
@@ -439,7 +474,7 @@ finally:
 print("the worker's thread OK")
 
 # ---- here, where this server meshes too (run_texture_again(), its job): the same checks and the same putting in place
-def textured_here(mesh_dir, photos_dir, masks_dir, work, log, use_gpu=False, progress=None):
+def textured_here(mesh_dir, photos_dir, masks_dir, work, log, use_gpu=False, progress=None, was=None):
     """As textureagain.texture_again(), without the tools: the new GLB, its texture and its record in work/."""
     assert (photos_dir, masks_dir) == (photos, masks)
     work.mkdir(parents=True)
@@ -578,7 +613,7 @@ rows = server.texture_again_state()
 assert len(rows) == 30 and [r["mid"] for r in rows[:6]] == ["r00000000001", "w00000000001", "x00000000001", "d00000000001", "n00000000001", "q00000000000"], [r["mid"] for r in rows[:6]]
 assert rows[4]["ahead"] is None, "not in this server's own queue"
 c = server.texture_again_counts()
-assert c == {"queued": 41, "waiting": 1, "running": 1, "done": 1, "failed": 1, "machines": True, "connected": True}, c
+assert c == {"queued": 41, "waiting": 1, "running": 1, "done": 1, "failed": 1, "dropped": 0, "machines": True, "connected": True}, c
 json.dumps(rows)
 server._texture_again_state.clear()
 # hand edits carried by nearness (textureagain.install()): listed, then kept, or put back with copies queued after
@@ -614,7 +649,7 @@ logged: list[str] = []
 real = (textureagain.available, textureagain.texture_again)
 
 
-def textured(mesh_dir, photos_dir, masks_dir, work, log, use_gpu=False, progress=None):
+def textured(mesh_dir, photos_dir, masks_dir, work, log, use_gpu=False, progress=None, was=None):
     """As textureagain.texture_again(), without the tools: the GLB, its texture and its record in work/, and what else
     a run leaves there."""
     assert (mesh_dir, photos_dir, masks_dir, use_gpu) == (job / "mesh", job / "photos", None, False), "no masks sent: none looked for"
