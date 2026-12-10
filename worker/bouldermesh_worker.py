@@ -153,8 +153,9 @@ from pathlib import Path
 # 50: --skip-tasks: every kind of job it would take but those, so that kinds added later are taken too
 # 51: meshes a board's holds again at their photos' full size (--task detail), on machines with a GPU
 # 52: --native: jobs without Docker on an Apple Silicon Mac, from tools it fetches and the server's own job code
+# 56: an Apple Silicon Mac set up anew runs jobs without Docker (--native) unasked; --setup there says there's nothing to install
 # 53: a Mac's jobs without Docker are fenced off from the account's files by macOS's sandbox, with a home of their own
-VERSION = 55
+VERSION = 56
 SCRIPT_PATH = "/worker/bouldermesh_worker.py"     # where the server serves it
 LINK_FILE = "link.json"     # in its settings folder, and given each job: {up, down}, bytes a second to and from the server
 RATE_LEAST = 16 * 2**20     # bytes a transfer must be for its rate to count (note_rate())
@@ -843,6 +844,11 @@ def setup() -> int:
     before each step. Never from a self-update or a service: only when its user asks, at a terminal."""
     st = machine_state()
     print(f"This machine: {describe(st)}.")
+    if native_platform() == "macos-arm64":
+        print("Nothing to install: on an Apple Silicon Mac, jobs run without Docker, with tools the script fetches itself "
+              "the first time it's run (--docker, with Docker Desktop, OrbStack or Colima running, has it use Docker "
+              "instead: it then only filters photos and finds beta, as Docker can't use a Mac's GPU).")
+        return 0
     if sys.platform == "darwin":
         print("--setup installs only on Debian and Ubuntu. On a Mac, install Docker Desktop "
               "(https://docs.docker.com/desktop/setup/install/mac-install/), OrbStack or Colima, start it, and give it at least "
@@ -1372,6 +1378,14 @@ def register(server: str, name: str | None, patient: bool = False) -> tuple[str,
     log(f"registered with {server} as {r.get('name')!r}: it gives this machine climbs once whoever runs it approves it"
         + (" (meanwhile it may give it some, whose meshes wait for that approval)" if r.get("may_work") else ""))
     return token, name
+
+
+def native_default(conf: dict, native: str | None, token: str | None, kind: str | None = None) -> bool:
+    """Whether a machine that wasn't told how to run jobs runs them without Docker (as --native): an Apple Silicon Mac
+    set up anew, where Docker gives jobs no GPU. Not one with a token already (remembered, or given), which has run
+    with Docker: that isn't changed under its owner."""
+    return (native is None and conf.get("native") is None and not conf.get("token") and not token
+            and (kind or native_platform()) == "macos-arm64")
 
 
 def load_conf(home) -> dict:
@@ -2421,6 +2435,10 @@ def main() -> None:
         ap.error("--native runs jobs without Docker or an image: not with --docker or --in-image")
     if args.docker or args.in_image:
         conf.pop("native", None)
+    elif native_default(conf, args.native, args.token):
+        args.native = ""
+        log("an Apple Silicon Mac: jobs run here without Docker, with its GPU for depth maps, each fenced off from this "
+            "account's files by macOS's sandbox rather than held in a container (--docker has it use Docker instead)")
     for k in ("server", "token", "cpus", "gpu", "image_prefix", "data", "busy_gpu_util", "need_ram_gb", "tasks", "skip_tasks",
               "diagnostics", "native"):
         if getattr(args, k) is None:

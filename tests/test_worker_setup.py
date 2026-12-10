@@ -463,4 +463,17 @@ try:
 finally:
     httpd.shutdown()
 print("a download cut short OK")
+# --- an Apple Silicon Mac set up anew runs jobs without Docker unasked; one that has run with Docker isn't changed ---------
+M = "macos-arm64"
+assert worker.native_default({}, None, None, M), "a new Mac"
+assert not worker.native_default({"token": "t"}, None, None, M), "one that has a token has run with Docker"
+assert not worker.native_default({}, None, "given", M), "nor one given a token"
+assert not worker.native_default({"native": ""}, None, None, M) and not worker.native_default({}, "", None, M), "asked for already"
+assert not worker.native_default({}, None, None, "linux-x86_64") and not worker.native_default({}, None, None, "macos-x86_64")
+was, worker.native_platform = worker.native_platform, lambda: M
+try:
+    assert worker.setup() == 0, "--setup on such a Mac: nothing to install"
+finally:
+    worker.native_platform = was
+print("a new Mac without Docker OK")
 print("ALL WORKER SETUP TESTS PASSED")

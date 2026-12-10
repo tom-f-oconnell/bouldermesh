@@ -1421,7 +1421,8 @@ computer connects out, over HTTPS; nothing needs to reach it. Ctrl-C stops it, a
 sizes on the GPU, and with less, helps on the CPU, as a <a href="#helper">compute helper</a> does.</li>
 <li><b>Linux on an x86-64 computer</b>, with Docker and NVIDIA's Container Toolkit, Docker usable without sudo (in the
 <code>docker</code> group), and Python 3.9 or newer. On Windows, use WSL 2 with Docker's GPU support, and run everything
-below inside it. A Mac won't do: it has no NVIDIA GPU, and Docker on a Mac can't use the one it has.</li>
+below inside it. A Mac with Apple Silicon meshes too, another way: see <a href="#helper">Mac, under Compute
+helper</a>.</li>
 <li><b>16 GB of memory</b> or more (32 is better), and as many CPU cores as you'll give it: some steps use only the CPU.</li>
 <li><b>Disk:</b> about 18 GB where Docker keeps its images (it checks before downloading the image), and 12 GB where the
 script keeps its jobs and the models they download, which <code>--data</code> can put on another disk.</li>
@@ -1497,11 +1498,15 @@ it starts again with <code>systemctl --user start bouldermesh-worker</code>, or 
 <div class="os" data-os="mac">
 <h3>What it needs</h3>
 <ul>
-<li>A Mac with Apple Silicon (M1 or newer) or an Intel processor.</li>
-<li><b>Docker:</b> <a href="https://docs.docker.com/desktop/setup/install/mac-install/">Docker Desktop</a> (free for
-personal use), or OrbStack or Colima. In Docker Desktop's Settings, under Resources, give it at least 4 GB of memory, and
-under General, start it when you sign in, if you'd like the script to run then too. A Mac's own GPU can't be used from
-Docker, so a Mac helps this way only.</li>
+<li><b>A Mac with Apple Silicon</b> (M1 or newer) needs nothing else installed, and makes meshes as well as helping:
+Docker can't use a Mac's GPU, so there the script runs jobs itself, with tools it fetches the first time (640 MB down,
+2.1 GB on disk, in <code>.bouldermesh-worker</code> in your home folder). No container holds those jobs: each runs
+inside macOS's own sandbox, which keeps it from reading or changing your files, so run it only for a site you trust.
+<code>--docker</code> has it use Docker instead, as below, to help only.</li>
+<li><b>A Mac with an Intel processor</b> needs Docker, and helps only:
+<a href="https://docs.docker.com/desktop/setup/install/mac-install/">Docker Desktop</a> (free for personal use), or
+OrbStack or Colima. In Docker Desktop's Settings, under Resources, give it at least 4 GB of memory, and under General,
+start it when you sign in, if you'd like the script to run then too.</li>
 <li><b>Python 3.9 or newer:</b> <code>python3 --version</code> in Terminal says; if it offers to install the command line
 developer tools, say yes, or install Python from <a href="https://www.python.org/downloads/macos/">python.org</a>.</li>
 </ul>
@@ -1509,7 +1514,7 @@ developer tools, say yes, or install Python from <a href="https://www.python.org
 <p>In Terminal (Applications, Utilities):</p>
 <div class="box"><pre>curl -O {base}/worker/bouldermesh_worker.py</pre><button class="copy" title="Copy" aria-label="Copy">{icon}</button></div>
 <h3>2. Check it can work</h3>
-<p>With Docker running:</p>
+<p>On an Intel Mac, with Docker running:</p>
 <div class="box"><pre>python3 bouldermesh_worker.py --server {base} --check</pre><button class="copy" title="Copy" aria-label="Copy">{icon}</button></div>
 <p>The first time, it makes this computer's token, asks your name (optional) and registers with this site. It says
 whether it's approved yet. <code>--cpus N</code> limits the cores jobs use. It remembers them all.</p>
@@ -1538,8 +1543,8 @@ cat > ~/Library/LaunchAgents/sh.boulderme.worker.plist &lt;&lt;EOF
 EOF
 launchctl load -w ~/Library/LaunchAgents/sh.boulderme.worker.plist</pre><button class="copy" title="Copy" aria-label="Copy">{icon}</button></div>
 <p><code>tail -f ~/Library/Logs/bouldermesh-worker.log</code> shows what it's doing, and
-<code>launchctl unload -w ~/Library/LaunchAgents/sh.boulderme.worker.plist</code> stops it for good. It waits while
-Docker isn't running, and carries on once it is.</p>
+<code>launchctl unload -w ~/Library/LaunchAgents/sh.boulderme.worker.plist</code> stops it for good. Where it uses
+Docker, it waits while Docker isn't running, and carries on once it is.</p>
 </div>
 
 <div class="os" data-os="windows">

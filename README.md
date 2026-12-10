@@ -1610,10 +1610,13 @@ machine. *Run more on* adds up to that many machines (2 by default):
   stops. Elsewhere it says what to install by hand. Started without Docker, or without the toolkit on a machine with an
   NVIDIA GPU, the script says so and stops, before registering.
 
-  **Apple Silicon Macs, without Docker**: a container on a Mac gets no GPU, so there the script can run jobs as
-  processes of its own instead:
+  **Apple Silicon Macs, without Docker**: a container on a Mac gets no GPU, so there the script runs jobs as
+  processes of its own instead, with the same commands as elsewhere (`--setup` says there's nothing to install):
 
-      python3 bouldermesh_worker.py --server https://<site> --native --check
+      python3 bouldermesh_worker.py --server https://<site> --check
+
+  A Mac set up anew does so unasked and remembers it; `--native` asks for it on one that has run with Docker (which
+  isn't changed under its owner), and `--docker` goes back.
 
   It fetches the tools jobs run with once (COLMAP, OpenMVS, Python and the rest, built for Macs: 640 MB to fetch and 2.1 GB unpacked, into
   `~/.bouldermesh-worker/tools`, checked against the SHA-256 published beside them) and the jobs' code from this
