@@ -12534,38 +12534,68 @@ def settle_waiting(camp_id: str, only_old: bool = False) -> None:
 
 
 # ------------------------------------------------------------------ how much room the data takes (storage.cap_gb)
-_usage: dict = {}       # {total, by: {name: bytes}, checked}
+_usage: dict = {}       # {total, by: {name: bytes}, checked, ..., system: {total, by, free, disk, mounts} or None}
 
 
 USAGE_PARTS = {"photos": "photos", "rejected": "rejected photos", "videos": "videos", "masks": "people masks",
                "work": "reconstructions' work"}    # a project's folders, and what the admin page calls each
+USAGE_CACHE = {"videos": "videos", "videos-full": "full-size videos", "http": "web cache", "http-kept": "kept web photos",
+               "models": "models"}                 # the cache's folders with bars of their own; the rest is "other cache"
+USAGE_TOP = {"meshes": "meshes", "texturetests": "texture tests"}    # DATA_DIR's own folders with bars of their own
+
+
+def _usage_name(parts: tuple) -> str:
+    """The admin page's bar a folder under DATA_DIR (its path's parts) is counted under."""
+    if parts[:1] == ("projects",) and len(parts) >= 3 and parts[2] in USAGE_PARTS:
+        return USAGE_PARTS[parts[2]]
+    if parts[:1] == ("cache",):
+        return USAGE_CACHE.get(parts[1], "other cache") if len(parts) > 1 else "other cache"
+    if parts[:2] == ("compute", "jobs"):
+        return "jobs' inputs"
+    return USAGE_TOP.get(parts[0], "other") if parts else "other"
+
+
+def _walk_size(top: Path, on) -> None:
+    """Add up the files under a folder outside DATA_DIR: on(bytes) for each folder in it."""
+    for root, _, names in os.walk(top):
+        total = 0
+        for f in names:
+            try:
+                total += os.lstat(os.path.join(root, f)).st_size
+            except OSError:
+                continue
+        on(total)
 
 
 def measure_usage() -> dict:
-    """How much DATA_DIR holds, by what (the admin page's bars): projects' photos, the photos their filter rejected,
-    videos (fetched, in the cache, and uploaded to projects), meshes, people masks, what reconstructions left, the
-    web cache, models, the rest of the cache, and everything else (the databases, their snapshots, logs). With how many
-    climbs, meshes, photos and videos that is, and the disk's room. One walk of the whole folder: until Dec 7, 2026 it
-    was walked about three times over (the cache's parts twice, then everything for "other"), ~2 GB of the disk's reads
-    every USAGE_EVERY on the server's network volume."""
-    by = dict.fromkeys(USAGE_PARTS.values(), 0)
-    by.update(dict.fromkeys(("meshes", "web cache", "models", "other cache", "other"), 0))
+    """How much DATA_DIR holds, by what (the admin page's bars), and on which disk: projects' photos, the photos their
+    filter rejected, videos (fetched, in the cache, and uploaded to projects), meshes, people masks, what
+    reconstructions left, the web cache, models, jobs' inputs, the rest of the cache, and everything else (the
+    databases, their snapshots, logs). With how many climbs, meshes, photos and videos that is, and the disk's room.
+    What's in folders mounted from another disk (other_disks(): the public server's system disk, since Dec 2026
+    data/compute/jobs and data/cache/models) is counted apart, as "system", with the owner's phone's debug files and
+    the texture tests' sets kept there where they're on that disk too: it has a cap of its own (storage.system_cap_gb),
+    and the data's cap (storage.cap_gb) is for what's on DATA_DIR's own disk. One walk of the whole folder: until Dec 7,
+    2026 it was walked about three times over (the cache's parts twice, then everything for "other"), ~2 GB of the
+    disk's reads every USAGE_EVERY on the server's network volume."""
+    names_ = [*USAGE_PARTS.values(), "meshes", *dict.fromkeys(USAGE_CACHE.values()), "jobs' inputs", "texture tests", "other cache", "other"]
+    by = dict.fromkeys(dict.fromkeys(names_), 0)
+    sys_by: dict[str, int] = {}
+    others = other_disks()
     counted = {"photos": [], "rejected": [], "videos": []}
     fetched: list = []
-    cached = {"videos": "videos", "http": "web cache", "models": "models"}
     projects = [d for d in PROJECTS.iterdir() if d.is_dir()] if PROJECTS.exists() else []
     for root, _, names in os.walk(DATA):
         if not names:
             continue
-        parts = Path(root).relative_to(DATA).parts
+        rel = Path(root).relative_to(DATA)
+        parts, there = rel.parts, str(rel)
+        name = _usage_name(parts)
         files = None
         if parts[:1] == ("projects",) and len(parts) >= 3 and parts[2] in USAGE_PARTS:
-            name, files = USAGE_PARTS[parts[2]], counted.get(parts[2])
-        elif parts[:1] == ("cache",):
-            name = cached.get(parts[1], "other cache") if len(parts) > 1 else "other cache"
-            files = fetched if len(parts) > 1 and parts[1] == "videos" else None
-        else:
-            name = "meshes" if parts[:1] == ("meshes",) else "other"
+            files = counted.get(parts[2])
+        elif parts[:2] == ("cache", "videos"):
+            files = fetched
         total = 0
         for f in names:
             try:
@@ -12574,13 +12604,31 @@ def measure_usage() -> dict:
                 continue
             if files is not None:
                 files.append(f)
-        by[name] += total
+        if any(there == m or there.startswith(m + "/") for m in others):
+            sys_by[name] = sys_by.get(name, 0) + total
+        else:
+            by[name] += total
+    system = None
+    own = os.stat(DATA).st_dev
+    extra = {}      # folders outside DATA_DIR on the same other disk: {bar's name: folder}
+    for name, top in (("debug files", DEBUG), ("texture tests' sets", TEXTEST_SYSTEM_SETS)):
+        try:
+            if top.is_dir() and os.stat(top).st_dev != own and not str(top).startswith(str(DATA) + "/"):
+                extra[name] = top
+        except OSError:
+            continue
+    if others or extra:
+        for name, top in extra.items():
+            _walk_size(top, lambda n, name=name: sys_by.__setitem__(name, sys_by.get(name, 0) + n))
+        du = next(iter(others.values()), None) or shutil.disk_usage(next(iter(extra.values())))
+        system = {"total": sum(sys_by.values()), "by": {k: v for k, v in sorted(sys_by.items(), key=lambda kv: -kv[1])},
+                  "free": du.free, "disk": du.total, "mounts": sorted(others), "outside": sorted(extra)}
     names = {d.name for d in projects}
     climbs = {r["climb_id"] for r in q("SELECT id, climb_id FROM projects WHERE climb_id IS NOT NULL") if r["id"] in names}
     meshes = sum(1 for d in MESHES.iterdir() if d.is_dir()) if MESHES.exists() else 0
     disk = shutil.disk_usage(DATA)
     _usage.update(total=sum(by.values()), by=by, checked=time.time(), free=disk.free, disk=disk.total,
-                  disks={p: {"free": du.free, "disk": du.total} for p, du in other_disks().items()},
+                  disks={p: {"free": du.free, "disk": du.total} for p, du in others.items()}, system=system,
                   counts={"climbs": len(climbs), "projects": len(projects), "meshes": meshes, "photos": len(counted["photos"]),
                           "rejected photos": len(counted["rejected"]), "videos": len(counted["videos"]) + len(fetched)},
                   # a climb's data: its projects' folders (photos, rejected, masks, videos, work), over the climbs that have any
@@ -12594,32 +12642,53 @@ def data_cap() -> float:
     return settings().get("storage.cap_gb") * 2**30
 
 
+def system_cap() -> float:
+    """The most what's on the system disk may take, in bytes (storage.system_cap_gb), or 0 for no limit."""
+    return settings().get("storage.system_cap_gb") * 2**30
+
+
+def system_room() -> dict:
+    """What the admin page says of the room left under the system disk's cap: {left, warn_at}, or {} without a cap or
+    anything there."""
+    cap, sys_ = system_cap(), _usage.get("system")
+    if not cap or not sys_:
+        return {}
+    return {"left": cap - sys_["total"], "warn_at": settings().get("storage.system_warn_gb") * 2**30
+            or cap * settings().get("storage.warn_percent") / 100}
+
+
 def other_disks() -> dict[str, tuple]:
-    """The disks other than DATA_DIR's own that parts of it are mounted from: {mount point: its disk_usage()}."""
+    """The folders of DATA_DIR mounted from disks other than its own: {mount point: its disk's disk_usage()}. Each
+    mount is listed, though several can be of the one disk (the public server's data/compute/jobs and data/cache/models
+    from its system disk)."""
     try:
         top, dev = DATA.resolve(), os.stat(DATA).st_dev
         points = [Path(line.split()[1].encode().decode("unicode_escape")) for line in Path("/proc/self/mounts").read_text().splitlines()]
     except (OSError, IndexError, UnicodeDecodeError):
         return {}
-    out, seen = {}, {dev}
+    out = {}
     for m in sorted(points, key=lambda m: len(m.parts)):
         try:
-            if top in m.parents and (d := os.stat(m).st_dev) not in seen:
-                seen.add(d)
+            rel = str(m.relative_to(top)) if top in m.parents else None
+            if rel and os.stat(m).st_dev != dev and not any(rel.startswith(o + "/") for o in out):
                 if (du := shutil.disk_usage(m)).total:     # not /proc and the like
-                    out[str(m.relative_to(top))] = du
+                    out[rel] = du
         except OSError:
             continue
     return out
 
 
 def full() -> str | None:
-    """Why no more is fetched (the cap is reached, or a disk part of the data is on is under OTHER_DISK_FLOOR), or
-    None."""
+    """Why no more is fetched (the data's cap is reached, or the system disk's, or a disk part of the data is on is under
+    OTHER_DISK_FLOOR), or None."""
     cap = data_cap()
     if cap and _usage.get("total", 0) > cap:
         return (f"the server is out of room ({_usage['total'] / 2**30:.1f} of {cap / 2**30:g} GB): "
                 "waiting for some to be made")
+    cap, sys_ = system_cap(), _usage.get("system")
+    if cap and sys_ and sys_["total"] > cap:
+        return (f"the system disk is out of room for the data ({sys_['total'] / 2**30:.1f} of its {cap / 2**30:g} GB "
+                "cap): waiting for some to be made")
     for path, du in (_usage.get("disks") or {}).items():
         if du["free"] < OTHER_DISK_FLOOR:
             return (f"the disk data/{path} is on has {du['free'] / 2**30:.1f} GB free, under the "
@@ -12645,6 +12714,7 @@ def room_left() -> dict:
 
 
 _room_warned = False    # told of: not again until there's room again (half as much more than the warning's)
+_system_warned = False  # the same for the system disk's cap
 
 
 DISK_WARN_TIMES = 2     # the disk's free space is told of under this many times CAMPAIGN_MIN_FREE, ahead of areas stopping
@@ -12673,9 +12743,14 @@ def check_disk() -> None:
         _disk_level = level
     elif level == 0 and free > 1.25 * DISK_WARN_TIMES * floor:
         _disk_level = 0
+    told_disk = set()
     for path, du in (_usage.get("disks") or {}).items():     # other disks the data is partly on: told once under their floor
         under = du["free"] < OTHER_DISK_FLOOR
+        if under and (du["free"], du["disk"]) in told_disk:      # another folder of a disk just told of
+            _other_told.add(path)
+            continue
         if under and path not in _other_told:
+            told_disk.add((du["free"], du["disk"]))
             NOTIFIER.send("BoulderMesh's other disk is full",
                           f"{gb(du['free'])} free on the disk data/{path} is on, under the {gb(OTHER_DISK_FLOOR)} kept free there: "
                           "areas and volunteers wait until there's room.", priority=4, tags=["floppy_disk"])
@@ -12686,12 +12761,14 @@ def check_disk() -> None:
 
 def check_room() -> None:
     """After measuring: tell your phone (notify.py) once the room left under the cap is under warn_room(), and once
-    the cap is reached, each once until there's room again; and of the disk's own free space (check_disk())."""
+    the cap is reached, each once until there's room again; the same for the system disk's cap (check_system_room());
+    and of the disk's own free space (check_disk())."""
     global _room_warned
     try:
         check_disk()
     except OSError:
         pass
+    check_system_room()
     room = room_left()
     if not room:
         return
@@ -12708,6 +12785,26 @@ def check_room() -> None:
                       priority=4, tags=["floppy_disk"])
     elif left > 1.5 * at:
         _room_warned = False
+
+
+def check_system_room() -> None:
+    """Tell your phone once what the data has on the system disk leaves less than its warning's room under its cap
+    (storage.system_cap_gb), and once it's over it, each once until there's room again."""
+    global _system_warned
+    room = system_room()
+    if not room:
+        return
+    left, at, gb = room["left"], room["warn_at"], lambda b: f"{b / 2**30:.1f} GB"
+    if left <= at and not _system_warned:
+        _system_warned = True
+        cap = system_cap() / 2**30
+        NOTIFIER.send("BoulderMesh's system disk is out of room" if left <= 0 else "BoulderMesh's system disk is nearly out of room",
+                      (f"{gb(_usage['system']['total'])} of its {cap:g} GB cap there: areas and volunteers wait until there's room."
+                       if left <= 0 else f"{gb(left)} left under its {cap:g} GB cap there. At the cap, areas and volunteers "
+                       "wait until there's room.") + " The admin page's Room for data shows what takes it.",
+                      priority=4, tags=["floppy_disk"])
+    elif left > 1.5 * at:
+        _system_warned = False
 
 
 # ------------------------------------------------------------------ offloading to the backup (offload.py)
@@ -28081,7 +28178,8 @@ def _admin_state() -> dict:
             "worker_image": compute_settings()["compute.image"], "own_image": OWN_IMAGE, "machines_image": MACHINES_IMAGE,
             "volunteers": {**VOLUNTEERS.state(), "served": bool(VOLUNTEER_PORT), "url": VOLUNTEER_URL, "asks": devasks.listing(DEBUG / "asks")},
             "notify": NOTIFIER.state(), "pairing": pairing_state(), "hold_makers": holdmakers_mod.health(HOLDMAKERS), "feedback": feedback_mod.recent(FEEDBACK), "marks": marks_mod.state(MARKS), "mesh_list": mesh_list_stats(),
-            "usage": {**_usage, "cap": data_cap() or None, "full": full(), **room_left()}, "timings": timings_summary(),
+            "usage": {**_usage, "cap": data_cap() or None, "full": full(), **room_left(),
+                      "system": _usage.get("system") and {**_usage["system"], "cap": system_cap() or None, **system_room()}}, "timings": timings_summary(),
             "stops": [dict(r) for r in q("SELECT at, kind, id, name, was FROM job_stops ORDER BY at DESC LIMIT 30")],
             "texture_again": texture_again_state(), "texture_again_counts": texture_again_counts(), "texture_carried": texture_carried(), "black_textures": black_textures(), "repack": repack_progress(), "beta_again": again_state(),
             "packing": pack_progress(), "splats": splat_counts(), "skyline": skyline_progress(), "rest_waiting": len(rest_waiting()), "youtube_research": research_status(), "untied_meshes": len(untied_meshes()), "old_meshes": old_mesh_report(), "abtests": abtests_state(), "texture_tests": texture_tests_state(), "video_holds": q("SELECT what, since, coming, notified FROM video_holds ORDER BY since"), "tiers": {k: v for k, v in mesh_tiers().items() if k != "ids"} | {"texture_ids": mesh_tiers()["ids"]["texture"], "alone_run": alone_progress(), "collapsed_scan": dict(_collapsed_scan), "records": dict(_records_state)}, "boulder_shares": SLOW["boulder_shares"].get(), "cpu_count": len(os.sched_getaffinity(os.getpid())) if hasattr(os, "sched_getaffinity") else os.cpu_count(),
@@ -28303,7 +28401,10 @@ def memory_event(why: str) -> None:
 
 def admin_measure(_: dict) -> dict:
     u = measure_usage()
-    return {"result": f"the data takes {u['total'] / 2**30:.1f} GB" + (f" of {data_cap() / 2**30:g}" if data_cap() else "")}
+    sys_ = u.get("system")
+    return {"result": f"the data takes {u['total'] / 2**30:.1f} GB" + (f" of {data_cap() / 2**30:g}" if data_cap() else "")
+            + (f" on its own disk, and {sys_['total'] / 2**30:.1f} GB" + (f" of {system_cap() / 2**30:g}" if system_cap() else "")
+               + " on the system disk" if sys_ else "")}
 
 
 def admin_lost_decide(body: dict) -> dict:

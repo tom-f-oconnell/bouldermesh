@@ -97,6 +97,11 @@ DEFAULTS = {
     # many GB if set (0: the %)
     "storage.warn_percent": 0.5,
     "storage.warn_gb": 0.0,
+    # the same for what the data has on the public server's system disk (folders of it mounted from there, its debug
+    # files and texture tests' sets): its own cap, in GB (0: no limit, only OTHER_DISK_FLOOR_GB kept free there), and
+    # the room left under it that's told of (0: storage.warn_percent of it)
+    "storage.system_cap_gb": 0.0,
+    "storage.system_warn_gb": 0.0,
     # above this % of the cap, what the backup holds and isn't in use is offloaded to it (offload.py), down to it (0: never)
     "storage.offload_percent": 70.0,
     # areas stopped this many days or more stop counting as in play: their climbs' photos and videos may be offloaded,
@@ -191,7 +196,7 @@ CHOICES = {"compute.provider": ("none", "ssh", "aws", "pull"), "site.textures": 
            "volunteers.yt_dlp": ("nightly", "stable"),
            "areas.meshes": ("boulders", "climbs"), "mesh.mapper": ("global", "incremental"), "relevance.matcher": ("brute", "flann"), "leaderboard.names": ("new", "all", "none"),
            "beta.names": ("uploader", "title")}
-LIMITS = {"users.quota_mb": (0, 1_000_000), "site.map_km": (0.05, 2000), "gyms.radius_m": (20, 5000), "boulders.placed_percent": (0, 100), "beta.parallel": (1, 16), "beta.minutes": (1, 600), "viewer.preview_faces": (0, 5_000_000), "viewer.splat_clear_ground": (0, 10), "viewer.splat_min_psnr": (0, 50), "viewer.repack_faces": (0, 100_000_000), "storage.cap_gb": (0, 100000), "storage.warn_percent": (0, 50), "storage.warn_gb": (0, 100000), "storage.offload_percent": (0, 100), "storage.stopped_days": (0, 365), "compute.local_workers": (0, 4), "compute.processing_cores": (1, os.cpu_count() or 1), "compute.remote_workers": (0, 16), "compute.idle_minutes": (1, 240),
+LIMITS = {"users.quota_mb": (0, 1_000_000), "site.map_km": (0.05, 2000), "gyms.radius_m": (20, 5000), "boulders.placed_percent": (0, 100), "beta.parallel": (1, 16), "beta.minutes": (1, 600), "viewer.preview_faces": (0, 5_000_000), "viewer.splat_clear_ground": (0, 10), "viewer.splat_min_psnr": (0, 50), "viewer.repack_faces": (0, 100_000_000), "storage.cap_gb": (0, 100000), "storage.warn_percent": (0, 50), "storage.warn_gb": (0, 100000), "storage.system_cap_gb": (0, 100000), "storage.system_warn_gb": (0, 100000), "storage.offload_percent": (0, 100), "storage.stopped_days": (0, 365), "compute.local_workers": (0, 4), "compute.processing_cores": (1, os.cpu_count() or 1), "compute.remote_workers": (0, 16), "compute.idle_minutes": (1, 240),
           "compute.aws.volume_gb": (30, 2000), "compute.aws.max_machines": (1, 64), "compute.aws.quota_standard_spot": (0, 100_000),
           "compute.aws.quota_standard_ondemand": (0, 100_000), "compute.aws.quota_g_spot": (0, 100_000), "compute.vast.max_price": (0.01, 20), "compute.vast.min_gpu_gb": (8, 200),
           "compute.vast.min_ram_gb": (8, 2000), "compute.vast.min_reliability": (0, 1), "compute.vast.min_down_mbps": (0, 100000),

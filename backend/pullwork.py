@@ -1384,7 +1384,7 @@ class Board:
         if registration.provisional(m):     # held until its machine is approved
             shutil.rmtree(back, ignore_errors=True)
             self.held.mkdir(parents=True, exist_ok=True)
-            os.replace(job.output, self.held / f"{project.name}.tar")
+            shutil.move(job.output, self.held / f"{project.name}.tar")     # jobs/ can be on another disk (the system disk)
             (self.held / f"{project.name}.json").write_text(json.dumps({"machine": m["id"], "name": m["name"], "inputs": _inputs(files),
                                                                        "result": result, "made": time.time()}))
             raise compute.ComputeUnavailable(f"meshed on {m['name']}, which waits for approval: once it's approved on the admin page, "

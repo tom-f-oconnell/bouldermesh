@@ -138,10 +138,11 @@
   </section>
   <section id="room">
     <h2>Room for data</h2>
+    <h3 id="room-vol-head" hidden>The data's own disk (the Volume)</h3>
     <div id="room-body" class="note"></div>
     <div id="room-bars" class="bars" role="table" aria-label="What the data takes, by kind"></div>
     <div id="room-more" class="note"></div>
-    <div class="grid"><div><label>The most the data may take (GB; 0 for no limit)</label><input type="number" id="room-cap" min="0" step="2.5"></div>
+    <div class="grid"><div><label>The most the data may take on its own disk (GB; 0 for no limit)</label><input type="number" id="room-cap" min="0" step="2.5"></div>
       <div class="row" style="margin-top:22px"><button id="room-save">Save</button></div></div>
     <div class="grid"><div><label>Notify me when less than this % of the cap is left</label><input type="number" id="room-warn-pct" min="0" max="50" step="0.1"></div>
       <div><label>Or when less than this many GB is (0: use the %)</label><input type="number" id="room-warn-gb" min="0" step="0.5"></div></div>
@@ -152,7 +153,15 @@
     <div class="grid"><div><label class="choice" style="margin-top:8px"><input type="checkbox" id="room-stopped"> Offload the data of areas stopped a while
       <small>(their climbs still to mesh stop counting as in use; resuming one brings its data back first, if there's room)</small></label></div>
       <div><label>Stopped this many days or more</label><input type="number" id="room-stopped-days" min="0" max="365" step="0.5"></div></div>
-    <div class="row"><button class="sec" id="room-measure">Measure now</button><button class="danger" id="room-rejected">Delete the photos the filter rejected</button></div>
+    <div id="room-sys" hidden>
+      <h3>The system disk</h3>
+      <div id="room-sys-body" class="note"></div>
+      <div id="room-sys-bars" class="bars" role="table" aria-label="What the data takes on the system disk, by kind"></div>
+      <div class="grid"><div><label>The most the data may take on the system disk (GB; 0 for no limit)</label><input type="number" id="room-sys-cap" min="0" step="2.5"></div>
+        <div><label>Notify me when less than this many GB is left under it (0: the % above)</label><input type="number" id="room-sys-warn-gb" min="0" step="0.5"></div></div>
+      <div class="note" id="room-sys-note"></div>
+    </div>
+    <div class="row"><button class="sec" id="room-save2">Save</button><button class="sec" id="room-measure">Measure now</button><button class="danger" id="room-rejected">Delete the photos the filter rejected</button></div>
   </section>
   <section id="memory">
     <h2>Server memory</h2>
@@ -1095,6 +1104,8 @@ function render(s){
   const u = s.usage || {}, gb = b => (b / 2 ** 30).toFixed(1) + ' GB';
   $('#room').classList.toggle('alert', !!u.full);
   if (document.activeElement !== $('#room-cap')) $('#room-cap').value = v['storage.cap_gb'];
+  if (document.activeElement !== $('#room-sys-cap')) $('#room-sys-cap').value = v['storage.system_cap_gb'];
+  if (document.activeElement !== $('#room-sys-warn-gb')) $('#room-sys-warn-gb').value = v['storage.system_warn_gb'];
   const worth = n => Math.round(n) === 1 ? "1 climb's worth" : `${Math.round(n).toLocaleString()} climbs' worth`;
   const amount = b => b >= 2 ** 30 ? gb(b) : `${(b / 2 ** 20).toFixed(0)} MB`;
   if (document.activeElement !== $('#room-warn-pct')) $('#room-warn-pct').value = v['storage.warn_percent'];
@@ -1152,9 +1163,30 @@ function render(s){
   $('#room-more').innerHTML = (u.counts ? `<div>It holds the data of <b>${num(cnt.climbs)}</b> climbs (in ${num(cnt.projects)} projects) and <b>${num(cnt.meshes)}</b> meshes:
       ${num(cnt.photos)} photos, ${num(cnt['rejected photos'])} more the filter rejected, and ${num(cnt.videos)} videos.
       ${u.per_climb ? `On average, a climb's data takes <b>${size(u.per_climb)}</b>` : ''}${u.per_mesh ? `${u.per_climb ? ', and' : 'On average,'} a mesh <b>${size(u.per_mesh)}</b>` : ''}${u.per_climb || u.per_mesh ? '.' : ''}</div>` : '')
-    + Object.entries(u.disks || {}).map(([p, d]) => `<div>data/${esc(p)} is on another disk: <b>${gb(d.free)}</b> free of ${gb(d.disk)}.</div>`).join('')
     + (u.full ? `<div class="warn">${esc(u.full)}. Volunteers are given nothing, and areas take no new climb, until there's room again.</div>` : '')
     + '<div>The photos the filter rejected are only kept to put one back by hand (on the Projects tab), and are usually most of what harvests leave.</div>';
+  const sy = u.system;
+  $('#room-sys').hidden = $('#room-vol-head').hidden = !sy;
+  if (sy) {
+    const sparts = Object.entries(sy.by).filter(([, b]) => b > 0).sort((a, b) => b[1] - a[1]);
+    const scapped = sy.cap && sy.cap - sy.total < sy.free, sfree = Math.max(0, scapped ? sy.cap - sy.total : sy.free);
+    const stop = Math.max(1, sfree, ...sparts.map(([, b]) => b));
+    $('#room-sys-bars').innerHTML = sparts.map(([k, b]) => {
+      const pct = sy.total ? 100 * b / sy.total : 0;
+      return `<div class="row" role="row" title="${esc(`${k}: ${gb(b)}, ${pct.toFixed(1)}% of ${gb(sy.total)}`)}"><span class="name" role="rowheader">${esc(k)}</span>`
+        + `<span class="track" role="cell"><span class="bar" style="width:${(100 * b / stop).toFixed(1)}%"></span></span>`
+        + `<span class="fig" role="cell">${pct < 1 ? '<1%' : pct.toFixed(0) + '%'} · ${size(b)}</span></div>`;
+    }).join('') + `<div class="row free" role="row" title="${esc(scapped ? `${gb(sfree)} left under the cap of ${gb(sy.cap)}; ${gb(sy.free)} free on the disk` : `${gb(sy.free)} free on the disk, of ${gb(sy.disk)}`)}">`
+      + `<span class="name" role="rowheader">${scapped ? 'free under the cap' : 'free on the disk'}</span>`
+      + `<span class="track" role="cell"><span class="bar" style="width:${(100 * sfree / stop).toFixed(1)}%"></span></span>`
+      + `<span class="fig" role="cell">${gb(sfree)}</span></div>`;
+    const where = [...sy.mounts.map(m => `data/${m}`), ...sy.outside].map(esc).join(', ');
+    $('#room-sys-body').innerHTML = `The data takes <b>${gb(sy.total)}</b> here${sy.cap ? ` of its cap of ${gb(sy.cap)}` : ''}: ${where}. `
+      + `The disk has ${gb(sy.free)} free of ${gb(sy.disk)}, with the system and Docker's images.`;
+    $('#room-sys-note').innerHTML = (sy.warn_at === undefined ? 'With a cap, your phone is told when the room left under it is less than this, and when it\'s reached.'
+      : `Told when less than <b>${amount(sy.warn_at)}</b> is left; ${amount(Math.max(0, sy.left))} is left now.`)
+      + ' At the cap, areas and volunteers wait for room, as at the data\'s own; and whatever the cap, they wait with under 15 GB free on this disk.';
+  }
   const pr = s.proxy_ranges, box = $('#ranges');
   box.hidden = !pr;
   if (pr) {
@@ -1674,7 +1706,7 @@ $('#mach-list').addEventListener('click', async ev => {
   if (!action || (ask && !confirm(ask))) return;
   try { msg((await call(`/api/admin/actions/${action}`, { id })).result); refresh(); } catch (e) { msg(e.message, 8000); }
 });
-$('#room-save').onclick = async () => { await save({ 'storage.cap_gb': +$('#room-cap').value, 'storage.warn_percent': +$('#room-warn-pct').value, 'storage.warn_gb': +$('#room-warn-gb').value, 'storage.offload_percent': +$('#room-offload').value, 'storage.offload_stopped': $('#room-stopped').checked, 'storage.stopped_days': +$('#room-stopped-days').value }); try { await call('/api/admin/actions/measure', {}); refresh(); } catch (e) { msg(e.message, 8000); } };
+$('#room-save').onclick = $('#room-save2').onclick = async () => { await save({ 'storage.cap_gb': +$('#room-cap').value, 'storage.system_cap_gb': +$('#room-sys-cap').value, 'storage.system_warn_gb': +$('#room-sys-warn-gb').value, 'storage.warn_percent': +$('#room-warn-pct').value, 'storage.warn_gb': +$('#room-warn-gb').value, 'storage.offload_percent': +$('#room-offload').value, 'storage.offload_stopped': $('#room-stopped').checked, 'storage.stopped_days': +$('#room-stopped-days').value }); try { await call('/api/admin/actions/measure', {}); refresh(); } catch (e) { msg(e.message, 8000); } };
 function memReport(r){
   const p = r.process || {}, a = r.allocator, c = r.census || {}, t = r.trimmed;
   const mb = x => x == null ? '?' : `${Math.round(x).toLocaleString()} MB`;
