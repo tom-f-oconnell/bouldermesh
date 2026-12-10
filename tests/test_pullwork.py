@@ -307,6 +307,44 @@ assert isinstance(got.get("error"), RuntimeError) and "needs_other_machine=1" in
 del board.asked["another"]
 print("handed back for another machine OK")
 
+# --- a job that dies at once, with no FAILED line (a crash, a Python that won't start): its machine's trouble. It goes
+# to another machine where one could take it, and a machine that has never finished a job is rested after DIED_MOST --
+crash = "echo 'Fatal Python error: init_fs_encoding'; echo '  <no Python frame>'; exit 1"
+p = project("died")
+logged = []
+got = in_thread(board.reconstruct, p / "photos", p / "work", TMP / "out-died", logged.append)
+board.asked["another"] = {**board.asked[me], "id": "another"}
+r = worker(hal["token"], "--once", env={**ENV, "FAKE_JOB": crash})
+for _ in range(50):
+    if any("died at once on" in line for line in logged):
+        break
+    time.sleep(0.1)
+assert any("died at once on" in line and "init_fs_encoding" in line and "waiting for another machine" in line for line in logged), (logged, r.stdout)
+(job,) = [j for j in board.jobs.values() if j.state == "queued"]
+assert job.not_on == [me] and board.died[me] == 1 and me not in board.rested, (job, board.died)
+del board.asked["another"]      # no other left: it fails there as any job does
+job.not_on = []
+r = worker(hal["token"], "--once", env={**ENV, "FAKE_JOB": crash})
+got["thread"].join(30)
+assert isinstance(got.get("error"), RuntimeError) and "init_fs_encoding" in str(got["error"]), (got, r.stdout)
+assert board.died[me] == 2 and me not in board.rested, "a machine that has finished jobs isn't rested"
+m = dict(board.machine(hal["token"]), done=0)       # as one that never has: the third rests it
+p = project("died3")
+got = in_thread(board.reconstruct, p / "photos", p / "work", TMP / "out-died3", print)
+for _ in range(100):
+    if any(j.state == "queued" for j in board.jobs.values()):
+        break
+    time.sleep(0.1)
+took = board.work(m, "127.0.0.1", ask)
+assert "job" in took, took
+board.finish(m, took["job"]["id"], {"status": "failed", "error": "Fatal Python error | <no Python frame>"})
+got["thread"].join(30)
+assert me in board.rested and "died within" in board.rested[me][2], board.rested
+assert "held back" in board.work(m, "127.0.0.1", ask).get("why", ""), "given nothing while rested"
+assert "held" not in board.work(m, "127.0.0.1", {**ask, "version": SCRIPT_VERSION + 1}), "another script: tried again"
+assert me not in board.rested and me not in board.died
+print("jobs that die at once OK")
+
 # --- a climb stopped here stops the job there -----------------------------------------------------------------------------
 p = project("stopped")
 logged = []

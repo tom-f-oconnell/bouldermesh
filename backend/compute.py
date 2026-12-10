@@ -181,7 +181,7 @@ def follow(line: str, tracker, log: Log) -> dict | None:
 
 def job_failed(last: str) -> RuntimeError:
     """A remote job that ended without a mesh, from the last line it printed (pipeline's "FAILED: why")."""
-    return RuntimeError(last[len("FAILED: "):] if last.startswith("FAILED: ") else f"the remote job ended without a mesh: {last[-200:]}")
+    return RuntimeError(last[len("FAILED: "):] if last.startswith("FAILED: ") else f"the remote job ended without a mesh: {last[-600:]}")
 
 
 def take_results(back: Path, out_dir: Path, project: Path, result: dict) -> Path:

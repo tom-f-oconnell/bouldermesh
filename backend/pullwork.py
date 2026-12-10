@@ -273,6 +273,9 @@ class Board:
         self._held: dict[str, "Job"] = {}     # by the folder task(hold=True) gave: its done job, kept till release()
         self._takes_kept: dict[str, set[str] | None] = {}   # as it said before this server started (machines.takes)
         self.asked: dict[str, dict] = {}    # what each machine last said as it asked for work (_could()), for YIELDING
+        self.died: dict[str, int] = {}      # by machine: jobs that died at once on it (DIED_WITHIN), since one it finished
+        self.rested: dict[str, tuple[float, int, str]] = {}   # by machine: until when it's given nothing, the script
+                                            # it had, and why: DIED_MOST jobs died at once on it
         db_path.parent.mkdir(parents=True, exist_ok=True)
         with self.db() as con:
             con.executescript("""
@@ -761,6 +764,14 @@ class Board:
             with self.db() as con:
                 con.execute("UPDATE machines SET gpu_fault=? WHERE id=?", (fault, m["id"]))
             self.gpu_fault(m, fault)
+        rest = self.rested.get(m["id"])
+        if rest and (time.time() >= rest[0] or int(_number(client.get("version")) or 1) != rest[1]):
+            self.rested.pop(m["id"], None)      # an hour on, or with another script, which may have put it right
+            self.died.pop(m["id"], None)
+            rest = None
+        if rest:
+            self._state(m, "held back", rest[2])
+            return {"wait": POLL * 4, "why": f"held back: {rest[2]}", "held": True}
         parked = self.parked.get(m["id"])
         if parked and not self.busy(m["id"]):
             self._state(m, "held back", parked)
@@ -1079,6 +1090,12 @@ class Board:
                     for mid, a in self.asked.items())
             if other:
                 return self._handed_back_mem(m, job_id, 0.0, str(report.get("error")), other=True)
+        if status not in ("ok", "released"):
+            again = self._died_at_once(m, job_id, str(report.get("error") or ""))
+            if again:
+                return again
+        elif status == "ok":
+            self.died.pop(m["id"], None)
         with self.cond:
             j = self._mine(m, job_id)
             if status == "released":
@@ -1163,6 +1180,44 @@ class Board:
             self.log(f"machines: {m['name']} in the last hour: " + ", ".join(f"{k} {v:.0f} min" if v >= 1 else f"{k} <1 min"
                                                                                    for k, v in mins.items() if v > 0)
                      + (f"; jobs {jobs}" if ended else "; no jobs"))
+
+    def _died_at_once(self, m: dict, job_id: str, error: str) -> dict | None:
+        """A job that failed within DIED_WITHIN of being taken, without a line of its own to say why (no "FAILED:": a
+        crash, or a Python that couldn't start): its machine's trouble, not the job's. It's queued again for another
+        machine, where one that could take it has asked for work and DIED_OTHERS haven't had it die so already;
+        None otherwise, for it to fail as any does. Either way it's counted against the machine, which is rested
+        (given nothing for DIED_REST, or until its script changes) once DIED_MOST have died so with none finished
+        between and none ever finished: one that fails all it takes would otherwise take every job of a kind as it came, as the first Mac
+        without Docker did with five harvests' filtering in ten minutes (Dec 9, 2026)."""
+        with self.cond:
+            j = self._mine(m, job_id)
+            if "FAILED:" in error or j.taken is None or time.time() - j.taken > DIED_WITHIN:
+                return None
+            n = self.died[m["id"]] = self.died.get(m["id"], 0) + 1
+            # only a machine that has never finished a job: one that has is set up right, and jobs dying at once on
+            # it are more likely a fault of this build's that every machine has, which would rest them all
+            if n >= DIED_MOST and m["id"] not in self.rested and not (m.get("done") or 0):
+                why = (f"its last {n} jobs died within {DIED_WITHIN // 60} min of starting, with none finished between "
+                       f"(the last: {error[-300:].strip()}): given no more for {DIED_REST // 60} min, or until its script changes")
+                self.rested[m["id"]] = (time.time() + DIED_REST, int((self.asked.get(m["id"]) or {}).get("version") or 0), why)
+                print(f"machines: {m['name']} rested: {why}", flush=True)
+            others = len(j.not_on) < DIED_OTHERS and any(
+                mid != m["id"] and mid not in j.not_on and mid not in self.rested and self._could_take(j, a)
+                for mid, a in self.asked.items())
+            if not others:
+                return None
+            j.not_on.append(m["id"])
+            self._ended(j, "handed back", error[:1000])
+            self._requeue(j, f"remote: it died at once on {j.machine_name} ({error[-200:].strip()}): waiting for another machine")
+        self.q("UPDATE machines SET failed=failed+1 WHERE id=?", m["id"])
+        return {"ok": True}
+
+    def _could_take(self, j: Job, a: dict) -> bool:
+        """Whether a machine that last asked for work saying a could take this job once it's queued again."""
+        return (j.version <= a["version"] and (a["tasks"] is None or j.task in a["tasks"])
+                and (a["kept_for"] is None or j.task in a["kept_for"]) and (not j.on or j.on == a["id"])
+                and (not a["in_image"] or j.image == a["in_image"]) and (not a.get("native") or j.image == a["native"])
+                and (not j.mem_gb or a["memory_gb"] >= j.mem_gb))
 
     def _handed_back_mem(self, m: dict, job_id: str, need: float, error: str, other: bool = False) -> dict:
         """A reconstruction its machine handed back for one with need GB of memory free, as a tool was killed for memory
@@ -1561,6 +1616,10 @@ def gpu_need_on(j: Job, total: float | None) -> int:
 
 
 HANDED_BACK = re.compile(r"needs_gpu_mb=(\d+)")
+DIED_WITHIN = 120   # seconds from a job's being taken within which its failing with no "FAILED:" line is its machine's trouble
+DIED_OTHERS = 2     # machines a job may die at once on and still go to another
+DIED_MOST = 3       # such deaths on a machine, with no job finished between, that rest it
+DIED_REST = 60 * 60     # seconds it's then given nothing (or until its script's version changes)
 HANDED_BACK_OTHER = re.compile(r"needs_other_machine=1")    # ... for a machine other than this one (pipeline.NeedsAnotherMachine)
 OTHER_MOST = 2      # machines that may hand a job back so before it fails: two failing the same way is the job's own trouble
 HANDED_BACK_MEM = re.compile(r"needs_mem_gb=(\d+)")     # ... for a machine with this much memory free (pipeline.NeedsMoreMemory)     # in a reconstruction's error: handed back for a GPU this big
